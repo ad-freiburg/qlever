@@ -9,6 +9,7 @@
 #include <string>
 
 #include "./util/GTestHelpers.h"
+#include "./util/IdTestHelpers.h"
 #include "./util/LocalVocabTestHelpers.h"
 #include "./util/TripleComponentTestHelpers.h"
 #include "backports/StartsWithAndEndsWith.h"
@@ -36,6 +37,7 @@
 #include "util/LocalVocabEntryTestHelpers.h"
 #include "util/OperationTestHelpers.h"
 
+using ad_utility::testing::BlankNodeId;
 using ad_utility::testing::makeLocalVocab;
 
 using ad_utility::testing::colIndices;
@@ -304,6 +306,49 @@ TEST(LocalVocab, numSetsAndIsLocalVocabIndexContained) {
   EXPECT_TRUE(vocA.isLocalVocabIndexContained(idxA));
   EXPECT_TRUE(vocA.isLocalVocabIndexContained(idxB));
   EXPECT_FALSE(vocA.isLocalVocabIndexContained(idxC));
+}
+
+// Test that the labeled blank nodes are found in the same and in merged
+// `LocalVocab`s, but nowhere else.
+TEST(LocalVocab, getOrCreateLabeledBlankNode) {
+  ad_utility::BlankNodeManager bnm;
+  auto token1 = BlankNodeId(1);
+  auto token2 = BlankNodeId(2);
+  LocalVocab vocabA = makeLocalVocab();
+  auto a1 = vocabA.getOrCreateLabeledBlankNode(&bnm, token1, "a");
+  EXPECT_EQ(a1.getDatatype(), Datatype::BlankNodeIndex);
+  EXPECT_TRUE(vocabA.isBlankNodeIndexContained(a1.getBlankNodeIndex()));
+  EXPECT_EQ(vocabA.getOrCreateLabeledBlankNode(&bnm, token1, "a"), a1);
+  auto b1 = vocabA.getOrCreateLabeledBlankNode(&bnm, token1, "b");
+  auto a2 = vocabA.getOrCreateLabeledBlankNode(&bnm, token2, "a");
+  EXPECT_NE(a1, b1);
+  EXPECT_NE(a1, a2);
+  EXPECT_NE(b1, a2);
+
+  // A clone (and transitively also its clones) and a merged `LocalVocab` find
+  // the blank nodes of `vocabA`.
+  LocalVocab vocabB = vocabA.clone();
+  auto c1 = vocabB.getOrCreateLabeledBlankNode(&bnm, token1, "c");
+  LocalVocab vocabC = vocabB.clone();
+  EXPECT_EQ(vocabC.getOrCreateLabeledBlankNode(&bnm, token1, "a"), a1);
+  EXPECT_EQ(vocabC.getOrCreateLabeledBlankNode(&bnm, token1, "c"), c1);
+  LocalVocab vocabD = makeLocalVocab();
+  vocabD.mergeWith(vocabB);
+  EXPECT_EQ(vocabD.getOrCreateLabeledBlankNode(&bnm, token2, "a"), a2);
+
+  // An unrelated `LocalVocab` creates new blank nodes.
+  LocalVocab vocabE = makeLocalVocab();
+  EXPECT_NE(vocabE.getOrCreateLabeledBlankNode(&bnm, token1, "a"), a1);
+
+  // Merging `vocabB` back into `vocabA` (which then gets its own primary map
+  // via `vocabB`) makes the blank nodes of `vocabB` available in `vocabA`.
+  vocabA.mergeWith(vocabB);
+  EXPECT_EQ(vocabA.getOrCreateLabeledBlankNode(&bnm, token1, "c"), c1);
+
+  // Once `vocabA` is shared, it can't create new labeled blank nodes anymore.
+  EXPECT_EQ(vocabA.getOrCreateLabeledBlankNode(&bnm, token1, "a"), a1);
+  EXPECT_THROW(vocabA.getOrCreateLabeledBlankNode(&bnm, token1, "d"),
+               ad_utility::Exception);
 }
 
 // _____________________________________________________________________________

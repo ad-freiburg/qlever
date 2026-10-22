@@ -28,6 +28,8 @@ EvaluationContext::EvaluationContext(
       _allocator{allocator},
       _localVocab{localVocab},
       _variableToColumnMapPreviousResults{allocator},
+      labeledBlankNodesPerRow_{allocator},
+      labeledBlankNodesPerGroup_{allocator},
       cancellationHandle_{std::move(cancellationHandle)},
       orderByComparator_{qec.getLocalVocabContext()} {
   AD_CONTRACT_CHECK(cancellationHandle_);
