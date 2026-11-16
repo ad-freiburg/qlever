@@ -12,10 +12,10 @@
 
 namespace ad_utility {
 
-  // TODO: description of class
-  class HashJoin {
-    // TODO: class
-  };
+// TODO: description of class
+class HashJoin {
+  // TODO: class
+};
 }  // namespace ad_utility
 
 #endif  // QLEVER_SRC_ENGINE_HASHJOIN_H
