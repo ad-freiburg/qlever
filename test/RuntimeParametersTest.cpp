@@ -113,7 +113,7 @@ TEST(RuntimeParameters, queryQueueFullStatusCodeIsKnownErrorCode) {
   EXPECT_NO_THROW(params.setFromAssignment("query-queue-full-status-code=429"));
 
   // A success code, a code of another class and an unknown code are rejected.
-  for (std::string_view code : {"200", "302", "499", "600", "0"}) {
+  for (std::string_view code : {"200", "302", "498", "600", "0"}) {
     AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
         params.setFromAssignment(
             absl::StrCat("query-queue-full-status-code=", code)),
