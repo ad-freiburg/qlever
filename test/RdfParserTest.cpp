@@ -1804,6 +1804,7 @@ TEST(RdfParserTest, parseErrorOfStringParserHasNoInputName) {
 // Test the static `parseTriplesFromString`, with and without an input name for
 // the error messages.
 TEST(RdfParserTest, parseTriplesFromString) {
+  // All triples of the input are returned, in the order of the input.
   auto triples = Re2Parser::parseTriplesFromString(
       "<s> <p> <o> . <s> <p> \"lit\" .", encodedIriManager());
   ASSERT_EQ(triples.size(), 2u);
@@ -1812,9 +1813,12 @@ TEST(RdfParserTest, parseTriplesFromString) {
   EXPECT_EQ(triples[1].object_,
             ad_utility::testing::tripleComponentLiteral("\"lit\""));
 
+  // An empty input has no triples.
   EXPECT_TRUE(
       Re2Parser::parseTriplesFromString("", encodedIriManager()).empty());
 
+  // The message of a parse error names the input if and only if an input name
+  // is given.
   AD_EXPECT_THROW_WITH_MESSAGE(
       Re2Parser::parseTriplesFromString("<s> <p> .", encodedIriManager(), {},
                                         "someInput"),

@@ -40,9 +40,23 @@ struct TripleDelta {
 };
 
 // Return the difference between the Turtle files `oldTurtleFile` and
-// `newTurtleFile`, both parsed with the `EncodedIriManager` of the `index` and
-// the `settings`. The `settings` have to be the ones with which the `index` was
-// built (they are not stored in the index): otherwise, the same triple can get
+// `newTurtleFile` as a `TripleDelta` for the `index`. Both files are parsed
+// with the `EncodedIriManager` of the `index` and the `settings`. Throw if one
+// of the files contains a blank node. To apply the result, use
+// `Qlever::applyTripleDelta`.
+//
+// The difference is computed on the level of the `Id`s, which are exact and
+// normalized: a change of a literal that only affects its lexical form (for
+// example `"1"^^xsd:int` to `"01"^^xsd:int`) gives the same `Id` and is thus no
+// change, whereas a change of the type (for example from `1` to `1.0`) is. A
+// comparison of the string representations of the parsed triples would get both
+// cases wrong.
+//
+// Words that are not in the vocabulary of the `index` become `LocalVocabIndex`
+// `Id`s, which are kept alive by the `localVocab_` of the result.
+//
+// NOTE 1: The `settings` have to be the ones with which the `index` was built
+// (they are not stored in the index). Otherwise, the same triple can get
 // different `Id`s in the index and in the parsed files (for example, an integer
 // that was converted to a double during the index build), and the delta would
 // fail to delete it and insert it a second time.
@@ -50,25 +64,14 @@ struct TripleDelta {
 // available to all other users of the RDF parser, like `INSERT DATA` or
 // `LOAD`), and remove the `settings` argument again.
 //
-// The difference is computed on the level of the `Id`s, which are exact and
-// normalized: a change of a literal that only affects its lexical form (for
-// example `"1"^^xsd:int` to `"01"^^xsd:int`) gives the same `Id` and is thus no
-// change, whereas a change of the type (for example from `1` to `1.0`) is. A
-// comparison of the string representations of the parsed triples would get both
-// cases wrong. Words that are not in the vocabulary of the `index` become
-// `LocalVocabIndex` `Id`s, which are kept alive by the `localVocab_` of the
-// result.
+// NOTE 2: Both files are read and parsed completely in RAM, and their triples
+// are kept in RAM at the same time, so the files have to be small enough for
+// that.
 //
-// NOTE: Both files are read and parsed completely in RAM, and their triples are
-// kept in RAM at the same time, so the files have to be small enough for that.
-//
-// Throw if one of the files contains a blank node. Blank nodes cannot be
-// diffed: the same label gets a different `Id` in each parsed file, and the
-// `Id`s that the blank nodes of the old file got when the `index` was built are
-// not stored anywhere. A delta with blank nodes would thus silently fail to
-// delete their triples and insert them a second time.
-//
-// To apply the result, use `Qlever::applyTripleDelta`.
+// NOTE 3: Blank nodes cannot be diffed: the same label gets a different `Id` in
+// each parsed file, and the `Id`s that the blank nodes of the old file got when
+// the `index` was built are not stored anywhere. A delta with blank nodes would
+// thus silently fail to delete their triples and insert them a second time.
 TripleDelta computeTripleDelta(const ql::filesystem::path& oldTurtleFile,
                                const ql::filesystem::path& newTurtleFile,
                                std::shared_ptr<const Index> index,

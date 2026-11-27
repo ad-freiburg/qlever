@@ -40,22 +40,28 @@ constexpr std::string_view oldData =
 // messages of a parse error and of a blank node (labeled or anonymous, in any
 // position) name the file.
 TEST(TurtleDelta, parseTurtleFile) {
+  // An index built from `oldData`, and a file with the same three triples.
   const Index& index =
       ad_utility::testing::getQec(std::string{oldData})->getIndex();
   std::string filename = absl::StrCat(gtestCurrentTestName(), ".ttl");
   absl::Cleanup cleanup = [&filename] { ad_utility::deleteFile(filename); };
   ad_utility::makeOfstream(filename) << oldData;
+
+  // The triples are returned in the order of the file.
   auto triples = blobDiff::detail::parseTurtleFile(filename, index, {});
   ASSERT_EQ(triples.size(), 3u);
   EXPECT_EQ(triples[2].subject_, ad_utility::testing::iri("<a>"));
   EXPECT_EQ(triples[2].predicate_, ad_utility::testing::iri("<r>"));
   EXPECT_EQ(triples[2].object_, ad_utility::testing::iri("<b>"));
 
+  // The message of a parse error names the file.
   ad_utility::makeOfstream(filename) << "<a> <p> .\n";
   AD_EXPECT_THROW_WITH_MESSAGE(
       blobDiff::detail::parseTurtleFile(filename, index, {}),
       HasSubstr(absl::StrCat("Parse error in \"", filename, "\"")));
 
+  // A blank node (labeled or anonymous, as subject or object) is rejected with
+  // a message that names the file.
   for (std::string_view withBlankNode :
        {"<a> <p> <b> .\n_:b <p> <c> .\n", "<a> <p> _:b .\n", "<a> <p> [] .\n",
         "<a> <p> [ <q> <c> ] .\n"}) {
@@ -82,6 +88,9 @@ TEST(TurtleDelta, parseTurtleFile) {
 // lexical form get the same `Id`, a word that is not in the vocabulary becomes
 // a `LocalVocabIndex`, and blank nodes are rejected.
 TEST(TurtleDelta, toIdTriples) {
+  // An index built from `oldData`, and five triples with three distinct ones:
+  // two that are in the index (one of them with two lexical forms of the same
+  // integer, the other twice) and one with words that are not in the index.
   const Index& index =
       ad_utility::testing::getQec(std::string{oldData})->getIndex();
   LocalVocab localVocab{index.getImpl().allocator()};
@@ -93,6 +102,8 @@ TEST(TurtleDelta, toIdTriples) {
           "<a> <q> \"x\" .\n"
           "<c> <p> \"brand new\" .\n",
           &index.encodedIriManager());
+
+  // The result is sorted, free of duplicates, and all in the same graph.
   auto idTriples =
       blobDiff::detail::toIdTriples(std::move(triples), index, localVocab);
   ASSERT_EQ(idTriples.size(), 3u);
@@ -101,6 +112,8 @@ TEST(TurtleDelta, toIdTriples) {
     EXPECT_EQ(triple.ids()[3], idTriples[0].ids()[3]);
   }
 
+  // The two triples with subject `<a>` have `Id`s from the vocabulary of the
+  // index.
   auto getId = ad_utility::testing::makeGetId(index);
   auto fromA = ql::ranges::count_if(idTriples, [&getId](const auto& triple) {
     return triple.ids()[0] == getId("<a>");
@@ -113,6 +126,7 @@ TEST(TurtleDelta, toIdTriples) {
   ASSERT_NE(fromC, idTriples.end());
   EXPECT_EQ(fromC->ids()[0].getDatatype(), Datatype::LocalVocabIndex);
 
+  // A blank node is rejected.
   auto withBlankNode =
       RdfStringParser<TurtleParser<Tokenizer>>::parseTriplesFromString(
           "<a> <p> _:b .\n", &index.encodedIriManager());
