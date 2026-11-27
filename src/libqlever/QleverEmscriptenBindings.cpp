@@ -127,6 +127,8 @@ EMSCRIPTEN_BINDINGS(qlever) {
       .constructor<>()
       .function("validate", &qlever::IndexBuilderConfig::validate)
       .property("inputFiles", &qlever::IndexBuilderConfig::inputFiles_)
+      // The settings are exposed as a JSON string, because embind has no
+      // binding for `nlohmann::json`.
       .property("settingsJson",
                 optional_override([](const qlever::IndexBuilderConfig& self) {
                   return self.settingsJson_.dump();

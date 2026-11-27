@@ -25,6 +25,8 @@ using namespace testing;
 // missing keys get their defaults, and that invalid configs are rejected with a
 // descriptive message.
 TEST(BlobDiffConfig, parsing) {
+  // The config with five named queries, two of them with a geo index, is read
+  // correctly.
   auto config = BlobDiffConfig::fromFile(
       absl::StrCat(QLEVER_LIBQLEVER_TEST_DATA_DIR, "/snapshot-config.yaml"));
   EXPECT_EQ(config.vocabularyType_,
@@ -59,6 +61,8 @@ TEST(BlobDiffConfig, parsing) {
   EXPECT_EQ(withNulls.diffCompressionLevel_,
             blobDiff::defaultBlobDiffCompressionLevel);
 
+  // Helpers that parse a config, and that return a config with a single named
+  // query with the given `name`, followed by the lines `extra`.
   auto parse = [](std::string_view yaml) {
     return BlobDiffConfig::fromYaml(yaml);
   };
@@ -180,6 +184,7 @@ TEST(BlobDiffConfig, parsing) {
 // content of the blob, including the content (but not the path) of the
 // settings file.
 TEST(BlobDiffConfig, fingerprint) {
+  // The config with five named queries and without a settings file.
   auto config = BlobDiffConfig::fromFile(
       absl::StrCat(QLEVER_LIBQLEVER_TEST_DATA_DIR, "/snapshot-config.yaml"));
   const auto original = config.fingerprint();

@@ -74,6 +74,7 @@ TEST(BlobDiffQueries, prologueLength) {
 // its variables (the keys of an explicit `INTERNAL SORT BY` first), and rejects
 // the queries that cannot be wrapped like this.
 TEST(BlobDiffQueries, withCanonicalSortOrder) {
+  // A small index, which is only needed to parse the queries.
   auto [config, cleanup] = buildIndexWithCleanup();
   Qlever qlever{EngineConfig{config}};
 
@@ -138,6 +139,8 @@ TEST(BlobDiffQueries, withCanonicalSortOrder) {
 // each sorted by all its variables (respecting an explicit `INTERNAL SORT BY`),
 // and that an invalid config leaves the pinned results unchanged.
 TEST(BlobDiffQueries, pinAllQueries) {
+  // A small index with two triples with predicate `<p>`, and a helper that
+  // returns a config with one query for these triples per given name.
   auto [indexConfig, cleanup] = buildIndexWithCleanup();
   Qlever qlever{EngineConfig{indexConfig}};
   auto configWithQueries = [](std::vector<std::string> names) {
@@ -150,9 +153,11 @@ TEST(BlobDiffQueries, pinAllQueries) {
     return config;
   };
 
+  // All queries of the config are pinned.
   pinAllQueries(qlever, configWithQueries({"first", "second"}));
   EXPECT_TRUE(qlever.namedResultCache().contains("first"));
   EXPECT_TRUE(qlever.namedResultCache().contains("second"));
+
   // The pinned result is sorted by all of its variables.
   auto readPinned = [&qlever](const std::string& name) {
     return qlever.query(

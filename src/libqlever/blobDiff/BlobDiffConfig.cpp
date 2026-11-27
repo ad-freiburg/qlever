@@ -93,9 +93,11 @@ BlobDiffConfig parseConfig(const YAML::Node& yaml) {
   using NamedQuery = BlobDiffConfig::NamedQuery;
   checkKeys(yaml, "<root>", {"index", "blob", "geoCompaction", "namedQueries"});
   BlobDiffConfig config;
+
+  // Parse the `index` section. The vocabulary type has to be one that is held
+  // in memory.
   if (hasKey(yaml, "index")) {
     const YAML::Node index = yaml["index"];
-
     checkKeys(index, "index",
               {"vocabularyType", "numThreads", "blankNodeIriRegexes",
                "prefixesForIdEncodedIris", "settingsFile"});
@@ -131,6 +133,8 @@ BlobDiffConfig parseConfig(const YAML::Node& yaml) {
     config.settingsFile_ =
         getOr<std::string>(index, "settingsFile", "index", "");
   }
+
+  // Parse the `blob` section.
   if (hasKey(yaml, "blob")) {
     const YAML::Node blob = yaml["blob"];
     checkKeys(blob, "blob", {"excludedEntryRegexes", "diffCompressionLevel"});
@@ -142,6 +146,8 @@ BlobDiffConfig parseConfig(const YAML::Node& yaml) {
       configError("`blob.diffCompressionLevel` has to be in [1, 22].");
     }
   }
+
+  // Parse the `geoCompaction` section.
   if (hasKey(yaml, "geoCompaction")) {
     const YAML::Node geo = yaml["geoCompaction"];
     checkKeys(geo, "geoCompaction", {"maxSegments", "maxDeadShapeRatio"});
@@ -158,6 +164,10 @@ BlobDiffConfig parseConfig(const YAML::Node& yaml) {
       configError("`geoCompaction.maxDeadShapeRatio` has to be in [0, 1].");
     }
   }
+
+  // Parse the `namedQueries` section, which is the only mandatory one (but
+  // may be an empty sequence). Each query needs a unique name and a query
+  // string, the geo index and its simplification are optional.
   if (!hasKey(yaml, "namedQueries") || !yaml["namedQueries"].IsSequence()) {
     configError("`namedQueries` has to be a YAML sequence.");
   }
