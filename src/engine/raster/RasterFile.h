@@ -24,14 +24,15 @@
 
 namespace qlever::raster {
 
-// The value of one pixel: `int64_t` for integer bands, `double` for floating
-// point bands.
-using PixelValue = std::variant<int64_t, double>;
+// The values of one band, one per pixel: `int64_t` for integer bands, `double`
+// for floating point bands. Where the band is NoData, `isNoData_` is 1 and the
+// value has no meaning.
+struct BandValues {
+  std::variant<qlm::vector<int64_t>, qlm::vector<double>> values_;
+  qlm::vector<uint8_t> isNoData_;
+};
 
-// The values of one band, one per pixel. Empty where the band is NoData.
-using BandValues = qlm::vector<std::optional<PixelValue>>;
-
-// What a lookup returns, the same for every geometry of a query.
+// The settings of a lookup, the same for every geometry of a query.
 struct LookupOptions {
   // The bands to return, numbered from 1 as in GDAL, in the order of the
   // result columns.

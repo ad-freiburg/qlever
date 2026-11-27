@@ -82,18 +82,9 @@ qlever::raster::PixelTable lookupPixels(
 // The number of cells that are written between two cancellation checks.
 constexpr size_t CHUNK_SIZE = 10'000;
 
-// The `Id` of a pixel value: Int for integer bands, Double for all others, and
-// UNDEF where the band is NoData.
-Id pixelValueToId(const std::optional<qlever::raster::PixelValue>& value) {
-  if (!value.has_value()) {
-    return Id::makeUndefined();
-  }
-  return std::visit(
-      ad_utility::OverloadCallOperator{
-          [](int64_t intValue) { return Id::makeFromInt(intValue); },
-          [](double doubleValue) { return Id::makeFromDouble(doubleValue); }},
-      value.value());
-}
+// The `Id` of a pixel value: Int for integer bands and Double for all others.
+Id valueToId(int64_t value) { return Id::makeFromInt(value); }
+Id valueToId(double value) { return Id::makeFromDouble(value); }
 
 // The name of the raster in a row of a variable dataset: the content of a
 // literal, or the name in a dataset IRI. Nothing for other `Id`s (UNDEF,
@@ -473,16 +464,24 @@ Result RasterLookup::computeResult([[maybe_unused]] bool requestLaziness) {
       }
       for (size_t bandIndex = 0; bandIndex < options.bands_.size();
            ++bandIndex) {
-        const qlever::raster::BandValues& values =
+        const qlever::raster::BandValues& band =
             pixels.valuesPerBand_[bandIndex];
         auto column =
             output.getColumn(firstBandColumn + bandIndex).subspan(firstRow);
-        ad_utility::chunkedForLoop<CHUNK_SIZE>(
-            0, values.size(),
-            [&](size_t pixelIndex) {
-              column[pixelIndex] = pixelValueToId(values[pixelIndex]);
+        // The type of the band is fixed inside the loop. UNDEF is written where
+        // the band is NoData.
+        std::visit(
+            [&](const auto& values) {
+              ad_utility::chunkedForLoop<CHUNK_SIZE>(
+                  0, pixels.numPixels_,
+                  [&](size_t pixelIndex) {
+                    column[pixelIndex] = band.isNoData_[pixelIndex]
+                                             ? Id::makeUndefined()
+                                             : valueToId(values[pixelIndex]);
+                  },
+                  checkCancellationCallback);
             },
-            checkCancellationCallback);
+            band.values_);
       }
       if (config_.center_.has_value()) {
         auto column = output.getColumn(firstBandColumn + options.bands_.size())
