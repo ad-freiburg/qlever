@@ -1,6 +1,7 @@
 addLinkAndDiscoverTestNoLibs(BlobDiffTest qlever testUtil)
 addLinkAndDiscoverTestNoLibs(BlobDiffConfigTest qlever testUtil)
 addLinkAndDiscoverTestNoLibs(BlobDiffQueriesTest qlever testUtil)
+addLinkAndDiscoverTestNoLibs(TurtleDeltaTest qlever testUtil)
 # `BlobDiffConfigTest` reads `data/snapshot-config.yaml` from the source tree.
 # The macro holds the absolute path of the `data` directory, so the test does
 # not depend on the directory from which it is run.
