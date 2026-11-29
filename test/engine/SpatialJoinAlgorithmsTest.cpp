@@ -1800,7 +1800,8 @@ TEST(SpatialJoin, LibspatialJoinWithParsedGeometries) {
 
   // For an `INTERSECTS` join and a `WITHIN_DIST` join (which pads the
   // bounding boxes), the results agree, and only the second index provides
-  // parsed geometries: the two areas on each of the two sides.
+  // parsed geometries: the two areas (this is a self-join, so the geometries
+  // of the two sides are read only once).
   for (auto task : {LibSpatialJoinConfig{SpatialJoinType::INTERSECTS},
                     LibSpatialJoinConfig{SpatialJoinType::WITHIN_DIST, 5000,
                                          std::nullopt}}) {
@@ -1810,7 +1811,7 @@ TEST(SpatialJoin, LibspatialJoinWithParsedGeometries) {
     EXPECT_GE(rows.size(), 3);
     EXPECT_EQ(rowsFromIndex, rows);
     EXPECT_EQ(numFromIndex, 0);
-    EXPECT_EQ(numFromIndexFromIndex, 4);
+    EXPECT_EQ(numFromIndexFromIndex, 2);
   }
 }
 
