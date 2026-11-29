@@ -14,7 +14,7 @@
 #include <yaml-cpp/yaml.h>
 
 #include <cmath>
-#include <ios>
+#include <filesystem>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -287,8 +287,6 @@ YAML::Node loadSingleDocument(Input& input, std::string_view source) {
     documents = YAML::LoadAll(input);
   } catch (const YAML::Exception& e) {
     configError(absl::StrCat(source, " is not valid YAML (", e.what(), ")."));
-  } catch (const std::ios_base::failure& e) {
-    configError(absl::StrCat(source, " cannot be read (", e.what(), ")."));
   }
   if (documents.size() != 1) {
     configError(absl::StrCat(source,
@@ -315,6 +313,12 @@ BlobDiffConfig BlobDiffConfig::fromYaml(std::string_view yaml) {
 
 // _____________________________________________________________________________
 BlobDiffConfig BlobDiffConfig::fromFile(const std::string& path) {
+  // Reject a directory explicitly (opening it succeeds, and what happens when
+  // reading from it depends on the standard library).
+  if (std::filesystem::is_directory(path)) {
+    configError(absl::StrCat("the file `", path,
+                             "` cannot be read (it is a directory)."));
+  }
   auto stream = ad_utility::makeIfstream(path);
   return parseConfig(
       loadSingleDocument(stream, absl::StrCat("the file `", path, "`")));
