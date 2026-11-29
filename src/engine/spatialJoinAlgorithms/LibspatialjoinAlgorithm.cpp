@@ -385,6 +385,12 @@ Result LibspatialjoinAlgorithm::run() {
   const auto storeId = cache.addStore(&store);
   ad_utility::Timer tParse{ad_utility::Timer::Started};
 
+  // A self-join has the same table and the same column on both sides (the
+  // results of two children with the same cache key are one shared table).
+  bool isSelfJoin = idTableLeft == idTableRight &&
+                    leftJoinCol == rightJoinCol &&
+                    boundingBoxColsLeft_ == boundingBoxColsRight_;
+
   // Parse the geometries from the left and right input table, starting with the
   // smaller one. Use the bounding box of the smaller table (appropriately
   // inflated for `WITHIN_DIST` joins) to skip geometries of the larger table
@@ -410,13 +416,23 @@ Result LibspatialjoinAlgorithm::run() {
     spatialJoin_.value()->runtimeInfo().addDetail(
         "num-geoms-after-block-prefilter", numGeomsAfterBlockPrefilter);
 
-    // Parse and add all geometries of the smaller side
+    // Parse and add all geometries of the smaller side. For a self-join, each
+    // geometry is added to the event lists of both sides right away, so that
+    // the geometries are read, parsed and stored only once.
     auto& eventsSmall = events[smallerIsRight];
     auto& eventsLarge = events[!smallerIsRight];
+    sj::PreparedGeomMetaCb addToSmall = eventsSmall.addCb(storeId);
+    if (isSelfJoin) {
+      addToSmall = [addToSmall, addToLarge = eventsLarge.addCb(storeId)](
+                       size_t thread, const std::string& id,
+                       const sj::PreparedGeomMeta& meta) {
+        addToSmall(thread, id, meta);
+        addToLarge(thread, id, meta);
+      };
+    }
     auto [boxSmall, countSmall, droppedSmall, droppedSmallByCell, invalidSmall,
           threadsSmall, fromIndexSmall] =
-        parse(smaller, store, eventsSmall.addCb(storeId), NUM_THREADS,
-              std::nullopt);
+        parse(smaller, store, addToSmall, NUM_THREADS, std::nullopt);
     AD_CORRECTNESS_CHECK(droppedSmall == 0);
     auto numValidGeomsSmall = eventsSmall.numObjects();
 
@@ -433,13 +449,25 @@ Result LibspatialjoinAlgorithm::run() {
     // skipped by bounding box (see above): those whose bounding box does not
     // intersect the bounding box of the smaller side, or does not lie inside
     // it if the join type requires that (see `sideMustBeContained`).
+    //
+    // NOTE: For a self-join, the larger side is the smaller side, which was
+    // already added to both event lists above. None of its geometries can be
+    // skipped, and its invalid geometries are the same.
     auto [boxLarge, countLarge, droppedLarge, droppedLargeByCell, invalidLarge,
           threadsLarge, fromIndexLarge] =
-        parse(larger, store, eventsLarge.addCb(storeId), NUM_THREADS,
-              store.getPaddedBoundingBox(boxSmall),
-              sideMustBeContained(!smallerIsRight));
+        isSelfJoin
+            ? ParseMetadata{boxSmall, countSmall, 0, 0, invalidSmall, 0, 0}
+            : parse(larger, store, eventsLarge.addCb(storeId), NUM_THREADS,
+                    store.getPaddedBoundingBox(boxSmall),
+                    sideMustBeContained(!smallerIsRight));
     auto numValidGeomsLarge = eventsLarge.numObjects();
-    auto numValidGeomsTotal = numValidGeomsSmall + numValidGeomsLarge;
+    auto numValidGeomsTotal = isSelfJoin
+                                  ? numValidGeomsSmall
+                                  : numValidGeomsSmall + numValidGeomsLarge;
+    if (isSelfJoin) {
+      spatialJoin_.value()->runtimeInfo().addDetail("self-join-parsed-once",
+                                                    true);
+    }
 
     spatialJoin_.value()->runtimeInfo().addDetail(
         "num-geoms-after-cell-prefilter",
