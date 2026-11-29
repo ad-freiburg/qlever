@@ -78,8 +78,7 @@ struct BlobDiffConfig {
   // directly into their `Id` (`--encode-as-id`).
   std::vector<std::string> prefixesForIdEncodedIris_;
   // The JSON file with further settings of the index build
-  // (`--settings-file`), no file if empty. Its content is passed on as
-  // `IndexBuilderConfig::settingsJson_` (see `readSettingsJson`).
+  // (`--settings-file`), no file if empty.
   std::string settingsFile_;
 
   // The vocabulary entries that are left out of the blob, see

@@ -212,9 +212,7 @@ class Index {
 
   void setOnDiskBase(const std::string& onDiskBase);
 
-  // Set the additional settings of the index build, see
-  // `IndexBuilderConfig::settingsJson_` in `Qlever.h`.
-  void setSettingsJson(nlohmann::json settingsJson);
+  void setSettingsFile(const std::string& filename);
 
   void setNumTriplesPerBatch(uint64_t numTriplesPerBatch);
 
