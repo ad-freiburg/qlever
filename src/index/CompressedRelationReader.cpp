@@ -736,7 +736,7 @@ IdTable CompressedRelationReader::getDistinctColIdsAndCounts(
   // the blocks that yield at least the rows up to the end of the LIMIT.
   std::vector<std::pair<Id, size_t>> countsFromMetadata;
   std::vector<CompressedBlockMetadata> blocksToRead;
-  uint64_t numRowsNeeded =
+  const uint64_t numRowsNeeded =
       limitOffset.upperBound(std::numeric_limits<uint64_t>::max());
   uint64_t numRowsLowerBound = 0;
   for (const auto& block : scanSpecAndBlocks.getBlockMetadataView()) {
@@ -822,26 +822,24 @@ IdTable CompressedRelationReader::getDistinctColIdsAndCounts(
 
   // Apply the `limitOffset` to the rows of the scan that the counts stand for.
   // Each group stands for the rows [groupBegin, groupEnd) of the scan. Keep
-  // the groups that intersect the rows [offset, end) of the `limitOffset`,
-  // with the size of that intersection as their count.
+  // the groups that intersect the rows [offset, numRowsNeeded) of the
+  // `limitOffset`, with the size of that intersection as their count.
   if (limitOffset.isUnconstrained()) {
     return std::move(table).toDynamic();
   }
   const uint64_t offset = limitOffset._offset;
-  const uint64_t end =
-      limitOffset.upperBound(std::numeric_limits<uint64_t>::max());
   auto counts = table.getColumn(1);
   uint64_t groupBegin = 0;
   size_t firstRow = 0;
   size_t endRow = 0;
-  for (; endRow < table.numRows() && groupBegin < end; ++endRow) {
+  for (; endRow < table.numRows() && groupBegin < numRowsNeeded; ++endRow) {
     uint64_t groupEnd =
         groupBegin + static_cast<uint64_t>(counts[endRow].getInt());
     if (groupEnd <= offset) {
       firstRow = endRow + 1;
     } else {
       counts[endRow] = Id::makeFromInt(static_cast<int64_t>(
-          std::min(groupEnd, end) - std::max(groupBegin, offset)));
+          std::min(groupEnd, numRowsNeeded) - std::max(groupBegin, offset)));
     }
     groupBegin = groupEnd;
   }
