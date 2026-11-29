@@ -220,7 +220,9 @@ static auto fixBlockAfterPatternJoin(T block) {
   ql::ranges::for_each(
       block.value().getColumn(ADDITIONAL_COLUMN_INDEX_OBJECT_PATTERN),
       [](IdRef id) {
-        id = id.isUndefined() ? Id::makeFromInt(Pattern::NoPattern) : id;
+        if (id.isUndefined()) {
+          id = Id::makeFromInt(Pattern::NoPattern);
+        }
       });
   return std::move(block.value()).template toStatic<0>();
 }
@@ -1444,8 +1446,12 @@ void IndexImpl::writeConfiguration() const {
   // interchangeable; `readConfiguration` throws if the configuration of the
   // loaded index does not match the current binary.
   configuration["has-icu-support"] = ad_utility::useICUDefault;
-  auto f = ad_utility::makeOfstream(onDiskBase_ + CONFIGURATION_FILE);
-  f << configuration;
+  // Write the file atomically, so that a failure while it is written (for
+  // example when it is rewritten for an existing index that a text index is
+  // added to) does not leave an index that cannot be loaded anymore.
+  std::string serialized = configuration.dump();
+  qlever::util::writeFileAtomically(onDiskBase_ + CONFIGURATION_FILE,
+                                    serialized);
 }
 
 // ____________________________________________________________________________

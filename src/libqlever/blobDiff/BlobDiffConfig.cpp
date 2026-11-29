@@ -14,11 +14,13 @@
 #include <yaml-cpp/yaml.h>
 
 #include <cmath>
+#include <filesystem>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 #include "backports/StartsWithAndEndsWith.h"
+#include "backports/algorithm.h"
 #include "rdfTypes/Variable.h"
 #include "util/Algorithm.h"
 #include "util/CryptographicHashUtils.h"
@@ -88,14 +90,32 @@ T getOr(const YAML::Node& node, const std::string& key,
   }
 }
 
+// Return the value of `node[key]` as a list of strings, or an empty list if the
+// key is missing. Throw like `getOr`, and if an entry of the list has no value
+// (`yaml-cpp` would silently convert it to the string `null`).
+std::vector<std::string> getStringsOr(const YAML::Node& node,
+                                      const std::string& key,
+                                      const std::string& context) {
+  auto strings = getOr<std::vector<std::string>>(node, key, context, {});
+  if (hasKey(node, key) &&
+      ql::ranges::any_of(
+          node[key], [](const YAML::Node& entry) { return entry.IsNull(); })) {
+    configError(absl::StrCat("`", context, ".", key,
+                             "` has an entry without a value."));
+  }
+  return strings;
+}
+
 // Parse and validate the root node of a config.
 BlobDiffConfig parseConfig(const YAML::Node& yaml) {
   using NamedQuery = BlobDiffConfig::NamedQuery;
   checkKeys(yaml, "<root>", {"index", "blob", "geoCompaction", "namedQueries"});
   BlobDiffConfig config;
+
+  // Parse the `index` section. The vocabulary type has to be one that is held
+  // in memory.
   if (hasKey(yaml, "index")) {
     const YAML::Node index = yaml["index"];
-
     checkKeys(index, "index",
               {"vocabularyType", "numThreads", "blankNodeIriRegexes",
                "prefixesForIdEncodedIris", "settingsFile"});
@@ -124,24 +144,28 @@ BlobDiffConfig parseConfig(const YAML::Node& yaml) {
       }
       config.numThreads_ = numThreads;
     }
-    config.blankNodeIriRegexes_ = getOr<std::vector<std::string>>(
-        index, "blankNodeIriRegexes", "index", {});
-    config.prefixesForIdEncodedIris_ = getOr<std::vector<std::string>>(
-        index, "prefixesForIdEncodedIris", "index", {});
+    config.blankNodeIriRegexes_ =
+        getStringsOr(index, "blankNodeIriRegexes", "index");
+    config.prefixesForIdEncodedIris_ =
+        getStringsOr(index, "prefixesForIdEncodedIris", "index");
     config.settingsFile_ =
         getOr<std::string>(index, "settingsFile", "index", "");
   }
+
+  // Parse the `blob` section.
   if (hasKey(yaml, "blob")) {
     const YAML::Node blob = yaml["blob"];
     checkKeys(blob, "blob", {"excludedEntryRegexes", "diffCompressionLevel"});
-    config.excludedEntryRegexes_ = getOr<std::vector<std::string>>(
-        blob, "excludedEntryRegexes", "blob", {});
+    config.excludedEntryRegexes_ =
+        getStringsOr(blob, "excludedEntryRegexes", "blob");
     config.diffCompressionLevel_ = getOr<int>(
         blob, "diffCompressionLevel", "blob", config.diffCompressionLevel_);
     if (config.diffCompressionLevel_ < 1 || config.diffCompressionLevel_ > 22) {
       configError("`blob.diffCompressionLevel` has to be in [1, 22].");
     }
   }
+
+  // Parse the `geoCompaction` section.
   if (hasKey(yaml, "geoCompaction")) {
     const YAML::Node geo = yaml["geoCompaction"];
     checkKeys(geo, "geoCompaction", {"maxSegments", "maxDeadShapeRatio"});
@@ -158,6 +182,10 @@ BlobDiffConfig parseConfig(const YAML::Node& yaml) {
       configError("`geoCompaction.maxDeadShapeRatio` has to be in [0, 1].");
     }
   }
+
+  // Parse the `namedQueries` section, which is the only mandatory one (but
+  // may be an empty sequence). Each query needs a unique name and a query
+  // string, the geo index and its simplification are optional.
   if (!hasKey(yaml, "namedQueries") || !yaml["namedQueries"].IsSequence()) {
     configError("`namedQueries` has to be a YAML sequence.");
   }
@@ -285,6 +313,12 @@ BlobDiffConfig BlobDiffConfig::fromYaml(std::string_view yaml) {
 
 // _____________________________________________________________________________
 BlobDiffConfig BlobDiffConfig::fromFile(const std::string& path) {
+  // Reject a directory explicitly (opening it succeeds, and what happens when
+  // reading from it depends on the standard library).
+  if (std::filesystem::is_directory(path)) {
+    configError(absl::StrCat("the file `", path,
+                             "` cannot be read (it is a directory)."));
+  }
   auto stream = ad_utility::makeIfstream(path);
   return parseConfig(
       loadSingleDocument(stream, absl::StrCat("the file `", path, "`")));
