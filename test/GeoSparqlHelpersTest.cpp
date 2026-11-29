@@ -123,29 +123,256 @@ TEST(GeoSparqlHelpers, WktDist) {
 }
 
 // _____________________________________________________________________________
+// Wrap a WKT geometry (without quotes or datatype) as a `geo:wktLiteral`
+// string, as required by `GeoPointOrWkt`.
+std::string wkt(const std::string& body) {
+  return "\"" + body + "\"^^<http://www.opengis.net/ont/geosparql#wktLiteral>";
+}
+
+// Check that `WktGeometricRelation<SJType>()(a, b)` evaluates to `expected`.
 template <SpatialJoinType::Enum SJType>
-void checkGeoRelationDummyImpl(
-    source_location sourceLocation = AD_CURRENT_SOURCE_LOC()) {
+void checkGeoRelation(
+    const ad_utility::GeoPointOrWkt& a, const ad_utility::GeoPointOrWkt& b,
+    bool expected, source_location sourceLocation = AD_CURRENT_SOURCE_LOC()) {
   auto l = generateLocationTrace(sourceLocation);
   const auto geoRelationFunction = WktGeometricRelation<SJType>();
-  AD_EXPECT_THROW_WITH_MESSAGE(
-      geoRelationFunction(GeoPoint{1, 1}, GeoPoint{2, 2}),
-      ::testing::HasSubstr(
-          "currently only implemented for a subset of all possible queries"));
+  EXPECT_EQ(geoRelationFunction(a, b), ValueId::makeFromBool(expected));
+}
+
+namespace geoRelationTestGeometries {
+// A 10x10 square with corners (0,0) and (10,10).
+const std::string polyBig = wkt("POLYGON((0 0, 10 0, 10 10, 0 10, 0 0))");
+// Strictly inside `polyBig`.
+const std::string polySmallInside = wkt("POLYGON((2 2, 4 2, 4 4, 2 4, 2 2))");
+// Overlaps `polyBig` partially (shares the corner region around (5..10,
+// 5..10), but each has area outside the other).
+const std::string polyOverlap = wkt("POLYGON((5 5, 15 5, 15 15, 5 15, 5 5))");
+// Shares the edge x=10 with `polyBig`, but has disjoint interiors.
+const std::string polyAdjacent =
+    wkt("POLYGON((10 0, 20 0, 20 10, 10 10, 10 0))");
+// Same shape as `polyBig`.
+const std::string polyEqual = wkt("POLYGON((0 0, 10 0, 10 10, 0 10, 0 0))");
+// Disjoint from all of the above.
+const std::string polyFarAway =
+    wkt("POLYGON((60 60, 70 60, 70 70, 60 70, 60 60))");
+
+// A horizontal line from (0,0) to (10,0).
+const std::string lineHoriz = wkt("LINESTRING(0 0, 10 0)");
+// Crosses `lineHoriz` at the interior point (5,0).
+const std::string lineCrossing = wkt("LINESTRING(5 -5, 5 5)");
+// A strict, non-endpoint-sharing subset of `lineHoriz`'s interior.
+const std::string lineSubset = wkt("LINESTRING(2 0, 8 0)");
+// Overlaps `lineHoriz` collinearly, but sticks out on both ends.
+const std::string lineOverlap = wkt("LINESTRING(5 0, 15 0)");
+// Touches `lineHoriz` only at the shared endpoint (10,0).
+const std::string lineTouching = wkt("LINESTRING(10 0, 10 10)");
+// Disjoint from all of the above.
+const std::string lineFarAway = wkt("LINESTRING(60 60, 70 60)");
+
+// Strictly inside `polyBig`/interior of `lineHoriz`.
+const GeoPoint pointInside{5, 5};
+const std::string pointOnLineInterior = wkt("POINT(5 0)");
+// On the boundary of `polyBig`/an endpoint of `lineHoriz`.
+const std::string pointOnPolyBoundary = wkt("POINT(0 5)");
+const std::string pointOnLineEndpoint = wkt("POINT(0 0)");
+// Disjoint from all of the above.
+const GeoPoint pointFarAway{50, 50};
+}  // namespace geoRelationTestGeometries
+
+// _____________________________________________________________________________
+TEST(GeoSparqlHelpers, WktGeometricRelationIntersects) {
+  using enum SpatialJoinType::Enum;
+  using namespace geoRelationTestGeometries;
+  checkGeoRelation<INTERSECTS>(polyBig, polySmallInside, true);
+  checkGeoRelation<INTERSECTS>(polyBig, polyOverlap, true);
+  checkGeoRelation<INTERSECTS>(polyBig, polyAdjacent, true);
+  checkGeoRelation<INTERSECTS>(polyBig, polyFarAway, false);
+  checkGeoRelation<INTERSECTS>(lineHoriz, lineCrossing, true);
+  checkGeoRelation<INTERSECTS>(lineHoriz, lineFarAway, false);
+  checkGeoRelation<INTERSECTS>(polyBig, pointInside, true);
+  checkGeoRelation<INTERSECTS>(polyBig, pointFarAway, false);
 }
 
 // _____________________________________________________________________________
-TEST(GeoSparqlHelpers, WktGeometricRelation) {
-  // Currently the geometric relation functions are only a dummy implementation
+TEST(GeoSparqlHelpers, WktGeometricRelationContainsWithin) {
   using enum SpatialJoinType::Enum;
-  checkGeoRelationDummyImpl<INTERSECTS>();
-  checkGeoRelationDummyImpl<CONTAINS>();
-  checkGeoRelationDummyImpl<COVERS>();
-  checkGeoRelationDummyImpl<CROSSES>();
-  checkGeoRelationDummyImpl<TOUCHES>();
-  checkGeoRelationDummyImpl<EQUALS>();
-  checkGeoRelationDummyImpl<OVERLAPS>();
-  checkGeoRelationDummyImpl<WITHIN>();
+  using namespace geoRelationTestGeometries;
+  checkGeoRelation<CONTAINS>(polyBig, polySmallInside, true);
+  checkGeoRelation<WITHIN>(polySmallInside, polyBig, true);
+  checkGeoRelation<CONTAINS>(polySmallInside, polyBig, false);
+  checkGeoRelation<CONTAINS>(polyBig, polyOverlap, false);
+  checkGeoRelation<CONTAINS>(polyBig, polyFarAway, false);
+  checkGeoRelation<CONTAINS>(polyBig, pointInside, true);
+  checkGeoRelation<CONTAINS>(polyBig, pointOnPolyBoundary, false);
+  checkGeoRelation<CONTAINS>(lineHoriz, lineSubset, true);
+  checkGeoRelation<CONTAINS>(polyBig, polyEqual, true);
+}
+
+// Test the relations for geometries that consist of several parts.
+TEST(GeoSparqlHelpers, WktGeometricRelationSeveralParts) {
+  using enum SpatialJoinType::Enum;
+  using namespace geoRelationTestGeometries;
+
+  // Two squares, `polyBig` and `polyFarAway`, as one geometry.
+  const std::string twoSquares =
+      wkt("MULTIPOLYGON(((0 0, 10 0, 10 10, 0 10, 0 0)), "
+          "((60 60, 70 60, 70 70, 60 70, 60 60)))");
+  const std::string pointInSecondSquare = wkt("POINT(65 65)");
+  const std::string twoPointsInBothSquares = wkt("MULTIPOINT((5 5), (65 65))");
+  const std::string twoPointsOneOutside = wkt("MULTIPOINT((5 5), (30 30))");
+
+  // A geometry inside one of the parts is inside the whole geometry.
+  checkGeoRelation<CONTAINS>(twoSquares, pointInside, true);
+  checkGeoRelation<CONTAINS>(twoSquares, pointInSecondSquare, true);
+  checkGeoRelation<WITHIN>(pointInSecondSquare, twoSquares, true);
+  checkGeoRelation<COVERS>(twoSquares, polySmallInside, true);
+  checkGeoRelation<CONTAINS>(twoSquares, pointFarAway, false);
+
+  // The parts of a geometry may lie inside different parts of the other one.
+  checkGeoRelation<CONTAINS>(twoSquares, twoPointsInBothSquares, true);
+  checkGeoRelation<WITHIN>(twoPointsInBothSquares, twoSquares, true);
+  checkGeoRelation<CONTAINS>(twoSquares, twoPointsOneOutside, false);
+  checkGeoRelation<INTERSECTS>(twoSquares, twoPointsOneOutside, true);
+
+  // The whole geometry is not inside one of its parts.
+  checkGeoRelation<WITHIN>(twoSquares, polyBig, false);
+  checkGeoRelation<CONTAINS>(twoSquares, polyBig, true);
+  checkGeoRelation<EQUALS>(twoSquares, polyBig, false);
+  checkGeoRelation<EQUALS>(twoSquares, twoSquares, true);
+  checkGeoRelation<OVERLAPS>(twoSquares, polyOverlap, true);
+}
+
+// Test that geometries that are close to each other, but do not meet, are not
+// related (two ways from OpenStreetMap whose end points are 20 cm apart).
+TEST(GeoSparqlHelpers, WktGeometricRelationCloseButApart) {
+  using enum SpatialJoinType::Enum;
+  const std::string way1 = wkt(
+      "LINESTRING(-89.6267376 40.8058372,-89.6230979 40.8021824,-89.623221 "
+      "40.8024196,-89.6230867 40.8024789,-89.6228517 40.8022586,-89.6260451 "
+      "40.8056021)");
+  const std::string way2 =
+      wkt("LINESTRING(-89.6140491 40.8096372,-89.6133102 40.8096345,-89.613444 "
+          "40.8123253,-89.6132762 40.8124781,-89.6130982 40.8124757,-89.612966 "
+          "40.80938,-89.6213306 40.8093539,-89.6212961 40.8055788,-89.6260431 "
+          "40.8056021)");
+  checkGeoRelation<TOUCHES>(way1, way2, false);
+  checkGeoRelation<INTERSECTS>(way1, way2, false);
+
+  // With the same end point, the two ways touch.
+  const std::string way3 =
+      wkt("LINESTRING(-89.6212961 40.8055788,-89.6260451 40.8056021)");
+  checkGeoRelation<TOUCHES>(way1, way3, true);
+  checkGeoRelation<INTERSECTS>(way1, way3, true);
+}
+
+// Test the check of a relation on the bounding boxes of two geometries.
+TEST(GeoSparqlHelpers, BoundingBoxesAllowRelation) {
+  using enum SpatialJoinType::Enum;
+  using ad_utility::BoundingBox;
+  using ad_utility::detail::boundingBoxesAllowRelation;
+
+  // A box, a box inside it, a box that overlaps it and a box far away. The
+  // arguments of `GeoPoint` are latitude and longitude.
+  BoundingBox big{GeoPoint{0, 0}, GeoPoint{10, 10}};
+  BoundingBox inside{GeoPoint{2, 2}, GeoPoint{4, 4}};
+  BoundingBox overlapping{GeoPoint{5, 5}, GeoPoint{15, 15}};
+  BoundingBox farAway{GeoPoint{60, 60}, GeoPoint{70, 70}};
+
+  // All relations need boxes that intersect.
+  for (auto relation : {INTERSECTS, CONTAINS, COVERS, CROSSES, TOUCHES, EQUALS,
+                        OVERLAPS, WITHIN}) {
+    EXPECT_FALSE(boundingBoxesAllowRelation(relation, big, farAway));
+    EXPECT_TRUE(boundingBoxesAllowRelation(relation, big, big));
+  }
+  for (auto relation : {INTERSECTS, CROSSES, TOUCHES, OVERLAPS}) {
+    EXPECT_TRUE(boundingBoxesAllowRelation(relation, big, overlapping));
+  }
+
+  // Some relations need one box inside the other.
+  for (auto relation : {CONTAINS, COVERS}) {
+    EXPECT_TRUE(boundingBoxesAllowRelation(relation, big, inside));
+    EXPECT_FALSE(boundingBoxesAllowRelation(relation, inside, big));
+    EXPECT_FALSE(boundingBoxesAllowRelation(relation, big, overlapping));
+  }
+  EXPECT_TRUE(boundingBoxesAllowRelation(WITHIN, inside, big));
+  EXPECT_FALSE(boundingBoxesAllowRelation(WITHIN, big, inside));
+  EXPECT_FALSE(boundingBoxesAllowRelation(EQUALS, big, inside));
+  EXPECT_FALSE(boundingBoxesAllowRelation(EQUALS, inside, big));
+}
+
+// _____________________________________________________________________________
+TEST(GeoSparqlHelpers, WktGeometricRelationCovers) {
+  using enum SpatialJoinType::Enum;
+  using namespace geoRelationTestGeometries;
+  checkGeoRelation<COVERS>(polyBig, polySmallInside, true);
+  checkGeoRelation<COVERS>(polyBig, pointOnPolyBoundary, true);
+  checkGeoRelation<COVERS>(polyBig, polyFarAway, false);
+  checkGeoRelation<COVERS>(polyBig, polyOverlap, false);
+}
+
+// _____________________________________________________________________________
+TEST(GeoSparqlHelpers, WktGeometricRelationTouches) {
+  using enum SpatialJoinType::Enum;
+  using namespace geoRelationTestGeometries;
+  checkGeoRelation<TOUCHES>(polyBig, polyAdjacent, true);
+  checkGeoRelation<TOUCHES>(polyBig, polySmallInside, false);
+  checkGeoRelation<TOUCHES>(polyBig, polyOverlap, false);
+  checkGeoRelation<TOUCHES>(polyBig, polyFarAway, false);
+  checkGeoRelation<TOUCHES>(lineHoriz, lineTouching, true);
+  checkGeoRelation<TOUCHES>(lineHoriz, pointOnLineEndpoint, true);
+  checkGeoRelation<TOUCHES>(lineHoriz, pointOnLineInterior, false);
+  checkGeoRelation<TOUCHES>(polyBig, pointOnPolyBoundary, true);
+  checkGeoRelation<TOUCHES>(polyBig, pointInside, false);
+}
+
+// _____________________________________________________________________________
+TEST(GeoSparqlHelpers, WktGeometricRelationEquals) {
+  using enum SpatialJoinType::Enum;
+  using namespace geoRelationTestGeometries;
+  checkGeoRelation<EQUALS>(polyBig, polyEqual, true);
+  checkGeoRelation<EQUALS>(polyBig, polySmallInside, false);
+  checkGeoRelation<EQUALS>(polyBig, polyFarAway, false);
+}
+
+// _____________________________________________________________________________
+TEST(GeoSparqlHelpers, WktGeometricRelationCrosses) {
+  using enum SpatialJoinType::Enum;
+  using namespace geoRelationTestGeometries;
+  // Two lines crossing at a single interior point.
+  checkGeoRelation<CROSSES>(lineHoriz, lineCrossing, true);
+  // Collinear lines never cross.
+  checkGeoRelation<CROSSES>(lineHoriz, lineSubset, false);
+  checkGeoRelation<CROSSES>(lineHoriz, lineOverlap, false);
+  // `crosses` is not defined between two geometries of equal, non-1
+  // dimension: not even a point crosses itself.
+  checkGeoRelation<CROSSES>(polyBig, polyOverlap, false);
+  checkGeoRelation<CROSSES>(pointFarAway, pointFarAway, false);
+  checkGeoRelation<CROSSES>(polyBig, polyFarAway, false);
+}
+
+// _____________________________________________________________________________
+TEST(GeoSparqlHelpers, WktGeometricRelationOverlaps) {
+  using enum SpatialJoinType::Enum;
+  using namespace geoRelationTestGeometries;
+  checkGeoRelation<OVERLAPS>(polyBig, polyOverlap, true);
+  checkGeoRelation<OVERLAPS>(polyBig, polySmallInside, false);
+  checkGeoRelation<OVERLAPS>(polyBig, polyEqual, false);
+  checkGeoRelation<OVERLAPS>(polyBig, polyFarAway, false);
+  checkGeoRelation<OVERLAPS>(lineHoriz, lineOverlap, true);
+  checkGeoRelation<OVERLAPS>(lineHoriz, lineSubset, false);
+  // Two lines that only cross at a single point do not overlap (`overlaps`
+  // requires the shared interior to be 1-dimensional, not a point).
+  checkGeoRelation<OVERLAPS>(lineHoriz, lineCrossing, false);
+}
+
+// _____________________________________________________________________________
+TEST(GeoSparqlHelpers, WktGeometricRelationUndefinedForInvalidWkt) {
+  using enum SpatialJoinType::Enum;
+  const auto geoRelationFunction = WktGeometricRelation<INTERSECTS>();
+  EXPECT_EQ(geoRelationFunction(std::nullopt, wkt("POINT(0 0)")),
+            ValueId::makeUndefined());
+  EXPECT_EQ(geoRelationFunction(wkt("POLYGON(bla bli blu)"), wkt("POINT(0 0)")),
+            ValueId::makeUndefined());
 }
 
 // _____________________________________________________________________________

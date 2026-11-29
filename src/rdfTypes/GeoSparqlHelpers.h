@@ -10,6 +10,7 @@
 
 #include <cmath>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <string_view>
 #include <type_traits>
@@ -100,6 +101,40 @@ const auto wktLiteralIri =
 // Calculate geographic distance between geometries in meters using `pb_util`.
 std::optional<double> wktDistLibSpatialJoinImpl(const GeoPointOrWkt& a,
                                                 const GeoPointOrWkt& b);
+
+// A geometry in the form needed to evaluate the `geof:sf...` relations on it.
+// Preparing a geometry (parsing the WKT and sorting its parts) is much more
+// expensive than copying the result, which shares the prepared data.
+class GeometryForRelation {
+ public:
+  struct Impl;
+
+  // Prepare the given geometry, return `std::nullopt` if it cannot be parsed.
+  static std::optional<GeometryForRelation> fromGeoPointOrWkt(
+      const GeoPointOrWkt& geometry);
+
+  const Impl& impl() const { return *impl_; }
+
+ private:
+  explicit GeometryForRelation(std::shared_ptr<const Impl> impl)
+      : impl_{std::move(impl)} {}
+  std::shared_ptr<const Impl> impl_;
+};
+
+// Evaluate one of the `geof:sf...` relations on a pair of geometries via their
+// DE-9IM matrix (as opposed to rewriting to a `SpatialJoin`). `Relation` must
+// not be `WITHIN_DIST` or `DE9IM`. Explicitly instantiated in the .cpp file for
+// the other eight relations to avoid including `GeometryInfoHelpersImpl.h`.
+template <SpatialJoinType::Enum Relation>
+bool georel(const GeometryForRelation& left, const GeometryForRelation& right);
+
+// Return `false` if two geometries with the given bounding boxes cannot be in
+// the given `Relation`, without looking at the geometries. All eight relations
+// require that the boxes intersect. `CONTAINS`, `COVERS`, `WITHIN` and `EQUALS`
+// also require that one box lies inside the other.
+bool boundingBoxesAllowRelation(SpatialJoinType::Enum relation,
+                                const BoundingBox& left,
+                                const BoundingBox& right);
 
 }  // namespace detail
 
@@ -372,20 +407,27 @@ class WktAsGeoJson {
 };
 
 // A generic operation for all geometric relation functions, like
-// `geof:sfIntersects`.
+// `geof:sfIntersects`, on one pair of geometries. The result is undefined if
+// one of them is not a valid geometry.
+//
+// NOTE: To evaluate a relation for many pairs, use `GeoRelationExpression`,
+// which first checks the bounding boxes and reuses a prepared geometry.
 template <SpatialJoinType::Enum Relation>
 class WktGeometricRelation {
  public:
-  ValueId operator()(
-      // TODO<ullingerc> For implementation, use a new appropriate value getter
-      // for geometry literals and points.
-      [[maybe_unused]] const std::optional<GeoPoint>& geoLeft,
-      [[maybe_unused]] const std::optional<GeoPoint>& geoRight) const {
-    AD_THROW(
-        "Geometric relations via the `geof:sfIntersects` ... functions are "
-        "currently only implemented for a subset of all possible queries. More "
-        "details on GeoSPARQL support can be found in the QLever Docs "
-        "(https://docs.qlever.dev/geosparql/).");
+  ValueId operator()(const std::optional<GeoPointOrWkt>& geoLeft,
+                     const std::optional<GeoPointOrWkt>& geoRight) const {
+    if (!geoLeft.has_value() || !geoRight.has_value()) {
+      return ValueId::makeUndefined();
+    }
+    auto left = detail::GeometryForRelation::fromGeoPointOrWkt(geoLeft.value());
+    auto right =
+        detail::GeometryForRelation::fromGeoPointOrWkt(geoRight.value());
+    if (!left.has_value() || !right.has_value()) {
+      return ValueId::makeUndefined();
+    }
+    return ValueId::makeFromBool(
+        detail::georel<Relation>(left.value(), right.value()));
   }
 };
 
