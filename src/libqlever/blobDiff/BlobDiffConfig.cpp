@@ -320,8 +320,18 @@ BlobDiffConfig BlobDiffConfig::fromFile(const std::string& path) {
                              "` cannot be read (it is a directory)."));
   }
   auto stream = ad_utility::makeIfstream(path);
-  return parseConfig(
+  auto config = parseConfig(
       loadSingleDocument(stream, absl::StrCat("the file `", path, "`")));
+
+  // Resolve a relative settings file against the directory of the config.
+  std::filesystem::path settingsFile{config.settingsFile_};
+  if (!config.settingsFile_.empty() && settingsFile.is_relative()) {
+    config.settingsFile_ =
+        (std::filesystem::path{path}.parent_path() / settingsFile)
+            .lexically_normal()
+            .string();
+  }
+  return config;
 }
 
 // _____________________________________________________________________________

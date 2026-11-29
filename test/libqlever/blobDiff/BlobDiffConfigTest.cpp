@@ -11,6 +11,7 @@
 #include <absl/strings/str_cat.h>
 #include <gmock/gmock.h>
 
+#include <filesystem>
 #include <string>
 #include <string_view>
 
@@ -22,8 +23,9 @@ using namespace qlever;
 using namespace testing;
 
 // Test that a config is read from a file and round-trips through YAML, that
-// missing keys get their defaults, and that invalid configs are rejected with a
-// descriptive message.
+// missing keys get their defaults, that invalid configs are rejected with a
+// descriptive message, and that a relative settings file is resolved against
+// the directory of the config file.
 TEST(BlobDiffConfig, parsing) {
   // The config with five named queries, two of them with a geo index, is read
   // correctly.
@@ -191,6 +193,28 @@ TEST(BlobDiffConfig, parsing) {
   EXPECT_ANY_THROW(BlobDiffConfig::fromFile(filename + ".missing"));
   AD_EXPECT_THROW_WITH_MESSAGE(BlobDiffConfig::fromFile("."),
                                HasSubstr("the file `.` cannot be read"));
+
+  // A relative settings file in a config file is resolved against the
+  // directory of the config file, an absolute one is kept.
+  std::filesystem::path directory =
+      absl::StrCat(gtestCurrentTestName(), ".dir");
+  std::filesystem::create_directory(directory);
+  absl::Cleanup directoryCleanup = [&directory] {
+    std::filesystem::remove_all(directory);
+  };
+  std::string configFile = (directory / "config.yaml").string();
+  ad_utility::makeOfstream(configFile)
+      << "index:\n  settingsFile: settings.json\nnamedQueries: []";
+  ad_utility::makeOfstream((directory / "settings.json").string())
+      << R"({"a": 1})";
+  auto withSettingsFile = BlobDiffConfig::fromFile(configFile);
+  EXPECT_EQ(withSettingsFile.settingsFile_,
+            (directory / "settings.json").string());
+  EXPECT_EQ(withSettingsFile.readSettingsJson(), (nlohmann::json{{"a", 1}}));
+  ad_utility::makeOfstream(configFile)
+      << "index:\n  settingsFile: /settings.json\nnamedQueries: []";
+  EXPECT_EQ(BlobDiffConfig::fromFile(configFile).settingsFile_,
+            "/settings.json");
 }
 
 // Test that the fingerprint covers exactly the settings that influence the

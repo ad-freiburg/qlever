@@ -78,7 +78,8 @@ struct BlobDiffConfig {
   // directly into their `Id` (`--encode-as-id`).
   std::vector<std::string> prefixesForIdEncodedIris_;
   // The JSON file with further settings of the index build
-  // (`--settings-file`), no file if empty.
+  // (`--settings-file`), no file if empty. A relative path is relative to the
+  // working directory (see `fromFile` for a path from a config file).
   std::string settingsFile_;
 
   // The vocabulary entries that are left out of the blob, see
@@ -103,7 +104,10 @@ struct BlobDiffConfig {
   // out of range, or an on-disk vocabulary type.
   static BlobDiffConfig fromYaml(std::string_view yaml);
 
-  // Read the file `path` and call `fromYaml` on its content.
+  // Read the file `path` and call `fromYaml` on its content. A relative
+  // `index.settingsFile` is resolved against the directory of `path`, so that a
+  // config file and its settings file can be moved together and do not depend
+  // on the working directory.
   static BlobDiffConfig fromFile(const std::string& path);
 
   // Return the config as YAML (the inverse of `fromYaml`).
