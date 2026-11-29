@@ -616,6 +616,46 @@ TEST(OptionalJoin, limitAndOffsetArePushedDownToLeftChild) {
 }
 
 // _____________________________________________________________________________
+// `OptionalJoin` pushes a `LIMIT` down to its left child, but still applies it
+// to its own result. For a lazy result, the runtime information of the
+// `OptionalJoin` then counts the rows after the `LIMIT`, as for an operation
+// that handles the `LIMIT` fully, and gets no `LIMIT` row as its parent. The
+// rows of the `OptionalJoin` must not be counted for its left child either.
+TEST(OptionalJoin, lazyResultWithLimitCountsRowsAfterLimit) {
+  using Vars = std::vector<std::optional<Variable>>;
+  auto qec = ad_utility::testing::getQec();
+  auto makeLazyChild = [qec](IdTable table, Vars variables) {
+    std::vector<IdTable> tables;
+    tables.push_back(std::move(table));
+    return ad_utility::makeExecutionTree<ValuesForTesting>(
+        qec, std::move(tables), std::move(variables), false,
+        std::vector<ColumnIndex>{0});
+  };
+  // The runtime information of a lazy result is only updated if the operation
+  // is owned by a `shared_ptr`.
+  auto optionalJoin = std::make_shared<OptionalJoin>(
+      qec, makeLazyChild(makeIdTableFromVector({{1}, {2}}), {Variable{"?x"}}),
+      makeLazyChild(makeIdTableFromVector({{1, 10}, {1, 20}}),
+                    {Variable{"?x"}, Variable{"?y"}}));
+  optionalJoin->applyLimitOffset({1}, false);
+
+  auto result =
+      optionalJoin->getResult(true, ComputationMode::LAZY_IF_SUPPORTED);
+  ASSERT_FALSE(result->isFullyMaterialized());
+  // The left child yields one row because of the pushed-down `LIMIT`, which
+  // has two partners, so the `OptionalJoin` has two rows before its own
+  // `LIMIT` and one after it.
+  EXPECT_EQ(aggregateTables(result->idTables(), 2).first,
+            makeIdTableFromVector({{1, 10}}));
+
+  const auto& rti = optionalJoin->runtimeInfo();
+  EXPECT_EQ(rti.descriptor_, optionalJoin->getDescriptor());
+  EXPECT_EQ(rti.numRows_, 1);
+  ASSERT_EQ(rti.children_.size(), 2);
+  EXPECT_EQ(rti.children_.at(0)->numRows_, 1);
+}
+
+// _____________________________________________________________________________
 TEST(OptionalJoin, lazyOptionalJoin) {
   std::vector<IdTable> expected;
   expected.push_back(makeIdTableFromVector({{V(1), V(11), U},

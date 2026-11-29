@@ -1145,6 +1145,42 @@ TEST(Union, limitAndOffsetArePushedDownToChildren) {
   }
 }
 
+// _____________________________________________________________________________
+// `Union` pushes a `LIMIT` down to its children, but still applies it to its
+// own result. For a lazy result, the runtime information of the `Union` then
+// counts the rows after the `LIMIT`, as for an operation that handles the
+// `LIMIT` fully, and gets no `LIMIT` row as its parent. The rows of the `Union`
+// must not be counted for its first child either.
+TEST(Union, lazyResultWithLimitCountsRowsAfterLimit) {
+  auto* qec = ad_utility::testing::getQec();
+  auto makeLazyChild = [qec](IdTable table) {
+    std::vector<IdTable> tables;
+    tables.push_back(std::move(table));
+    return ad_utility::makeExecutionTree<ValuesForTesting>(
+        qec, std::move(tables), Vars{Variable{"?a"}});
+  };
+  // The runtime information of a lazy result is only updated if the operation
+  // is owned by a `shared_ptr`.
+  auto unionOperation = std::make_shared<Union>(
+      qec, makeLazyChild(makeIdTableFromVector({{1}, {2}})),
+      makeLazyChild(makeIdTableFromVector({{3}, {4}})));
+  unionOperation->applyLimitOffset({1}, false);
+
+  auto result =
+      unionOperation->getResult(true, ComputationMode::LAZY_IF_SUPPORTED);
+  ASSERT_FALSE(result->isFullyMaterialized());
+  // Each child yields one row because of the pushed-down `LIMIT`, so the
+  // `Union` has two rows before its own `LIMIT` and one after it.
+  EXPECT_EQ(aggregateTables(result->idTables(), 1).first,
+            makeIdTableFromVector({{1}}));
+
+  const auto& rti = unionOperation->runtimeInfo();
+  EXPECT_EQ(rti.descriptor_, unionOperation->getDescriptor());
+  EXPECT_EQ(rti.numRows_, 1);
+  ASSERT_EQ(rti.children_.size(), 2);
+  EXPECT_EQ(rti.children_.at(0)->numRows_, 1);
+}
+
 // Test that `SortedUnionImpl` requires a cancellation handle.
 TEST(Union, sortedUnionImplRequiresCancellationHandle) {
   auto makeUnion = [](ad_utility::SharedCancellationHandle handle) {

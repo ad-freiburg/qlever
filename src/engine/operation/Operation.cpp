@@ -89,16 +89,21 @@ void Operation::addUnboundVariableWarningOrThrow(std::string warning) const {
 void Operation::updateRuntimeStats(bool applyToLimit, uint64_t numRows,
                                    uint64_t numCols,
                                    std::chrono::microseconds duration) const {
-  bool isRtiWrappedInLimit = !applyToLimit && externalLimitApplied_;
+  // Only an operation with `LimitOffsetHandling::NONE` gets its runtime
+  // information wrapped in a `LIMIT` row (see `runComputation`).
+  bool isRtiWrappedInLimit = !applyToLimit && externalLimitApplied_ &&
+                             handlesLimitOffset() == LimitOffsetHandling::NONE;
   auto& rti =
       isRtiWrappedInLimit ? *runtimeInfo().children_.at(0) : runtimeInfo();
   rti.updateTotalTimeOfOptimizedOutChildren();
   rti.totalTime_ += duration;
   rti.originalTotalTime_ = rti.totalTime_;
   rti.originalOperationTime_ = rti.getOperationTime();
-  // Don't update the number of rows/cols twice if the rti for the limit and the
-  // rti for the actual operation are the same.
-  if (!applyToLimit || externalLimitApplied_) {
+  // Don't count the rows twice if the rti for the limit and the rti for the
+  // actual operation are the same (`LimitOffsetHandling::PARTIAL`). Then only
+  // the rows after the `LIMIT` are counted, as for an operation that handles
+  // the `LIMIT` itself.
+  if (isRtiWrappedInLimit || applyToLimit == externalLimitApplied_) {
     rti.numRows_ += numRows;
     rti.numCols_ = numCols;
   }
