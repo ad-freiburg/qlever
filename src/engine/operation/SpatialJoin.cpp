@@ -568,6 +568,18 @@ std::optional<ad_utility::GeoRectangle> SpatialJoin::boundingRectangleOfColumn(
 }
 
 // ____________________________________________________________________________
+bool SpatialJoin::hasScanForGeoBlockPrefilter(const QueryExecutionTree& tree,
+                                              const Variable& variable) {
+  std::vector<PrefilterVariablePair> pairs;
+  pairs.emplace_back(
+      std::make_unique<prefilterExpressions::GeoRectangleExpression>(
+          ad_utility::GeoRectangle{-180.0, -90.0, 180.0, 90.0}),
+      variable);
+  return tree.getUpdatedQueryExecutionTreeWithPrefilterApplied(std::move(pairs))
+      .has_value();
+}
+
+// ____________________________________________________________________________
 SpatialJoin::ChildrenAfterRuntimeGeoBlockPrefilter
 SpatialJoin::applyRuntimeGeoBlockPrefilter(
     std::shared_ptr<QueryExecutionTree> childLeft,
@@ -602,6 +614,15 @@ SpatialJoin::applyRuntimeGeoBlockPrefilter(
     smallResult = smallChild->getResult();
     const auto& smallTable = smallResult->idTableView();
     ad_utility::Timer timer{ad_utility::Timer::Started};
+
+    // The rectangle needs the geometry info of every row of the smaller side.
+    // If that side is large, first check whether the other side has a scan
+    // whose blocks can be pruned at all.
+    static constexpr size_t minNumRowsForCheck = 10'000;
+    if (smallTable.size() >= minNumRowsForCheck &&
+        !hasScanForGeoBlockPrefilter(*bigChild, bigVar)) {
+      return std::nullopt;
+    }
     auto rectangle = boundingRectangleOfColumn(
         smallTable, smallChild->getVariableColumn(smallVar),
         getExecutionContext()->getIndex());
