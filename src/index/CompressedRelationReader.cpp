@@ -724,7 +724,7 @@ IdTable CompressedRelationReader::getDistinctColIdsAndCounts(
   // counts.
   IdTableStatic<2> table(allocator_);
 
-  // For LIMIT 0 we need to abort early for correctness (and its also more
+  // For LIMIT 0 we need to abort early for correctness (and it is also more
   // efficient).
   if (limitOffset.limitOrDefault() == 0) {
     return std::move(table).toDynamic();
