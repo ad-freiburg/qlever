@@ -14,11 +14,13 @@
 #include <yaml-cpp/yaml.h>
 
 #include <cmath>
+#include <ios>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 #include "backports/StartsWithAndEndsWith.h"
+#include "backports/algorithm.h"
 #include "rdfTypes/Variable.h"
 #include "util/Algorithm.h"
 #include "util/CryptographicHashUtils.h"
@@ -88,6 +90,22 @@ T getOr(const YAML::Node& node, const std::string& key,
   }
 }
 
+// Return the value of `node[key]` as a list of strings, or an empty list if the
+// key is missing. Throw like `getOr`, and if an entry of the list has no value
+// (`yaml-cpp` would silently convert it to the string `null`).
+std::vector<std::string> getStringsOr(const YAML::Node& node,
+                                      const std::string& key,
+                                      const std::string& context) {
+  auto strings = getOr<std::vector<std::string>>(node, key, context, {});
+  if (hasKey(node, key) &&
+      ql::ranges::any_of(
+          node[key], [](const YAML::Node& entry) { return entry.IsNull(); })) {
+    configError(absl::StrCat("`", context, ".", key,
+                             "` has an entry without a value."));
+  }
+  return strings;
+}
+
 // Parse and validate the root node of a config.
 BlobDiffConfig parseConfig(const YAML::Node& yaml) {
   using NamedQuery = BlobDiffConfig::NamedQuery;
@@ -126,10 +144,10 @@ BlobDiffConfig parseConfig(const YAML::Node& yaml) {
       }
       config.numThreads_ = numThreads;
     }
-    config.blankNodeIriRegexes_ = getOr<std::vector<std::string>>(
-        index, "blankNodeIriRegexes", "index", {});
-    config.prefixesForIdEncodedIris_ = getOr<std::vector<std::string>>(
-        index, "prefixesForIdEncodedIris", "index", {});
+    config.blankNodeIriRegexes_ =
+        getStringsOr(index, "blankNodeIriRegexes", "index");
+    config.prefixesForIdEncodedIris_ =
+        getStringsOr(index, "prefixesForIdEncodedIris", "index");
     config.settingsFile_ =
         getOr<std::string>(index, "settingsFile", "index", "");
   }
@@ -138,8 +156,8 @@ BlobDiffConfig parseConfig(const YAML::Node& yaml) {
   if (hasKey(yaml, "blob")) {
     const YAML::Node blob = yaml["blob"];
     checkKeys(blob, "blob", {"excludedEntryRegexes", "diffCompressionLevel"});
-    config.excludedEntryRegexes_ = getOr<std::vector<std::string>>(
-        blob, "excludedEntryRegexes", "blob", {});
+    config.excludedEntryRegexes_ =
+        getStringsOr(blob, "excludedEntryRegexes", "blob");
     config.diffCompressionLevel_ = getOr<int>(
         blob, "diffCompressionLevel", "blob", config.diffCompressionLevel_);
     if (config.diffCompressionLevel_ < 1 || config.diffCompressionLevel_ > 22) {
@@ -269,6 +287,8 @@ YAML::Node loadSingleDocument(Input& input, std::string_view source) {
     documents = YAML::LoadAll(input);
   } catch (const YAML::Exception& e) {
     configError(absl::StrCat(source, " is not valid YAML (", e.what(), ")."));
+  } catch (const std::ios_base::failure& e) {
+    configError(absl::StrCat(source, " cannot be read (", e.what(), ")."));
   }
   if (documents.size() != 1) {
     configError(absl::StrCat(source,

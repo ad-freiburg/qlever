@@ -148,6 +148,16 @@ TEST(BlobDiffConfig, parsing) {
   AD_EXPECT_THROW_WITH_MESSAGE(
       parse("index:\n  blankNodeIriRegexes: abc\nnamedQueries: []"),
       HasSubstr("`index.blankNodeIriRegexes` has the wrong type"));
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      parse("blob:\n  excludedEntryRegexes: [a, ~]\nnamedQueries: []"),
+      HasSubstr("`blob.excludedEntryRegexes` has an entry without a value"));
+
+  // Strings that look like a YAML null are kept by the round trip.
+  auto nullLike = parse(
+      "blob:\n  excludedEntryRegexes: [\"null\", \"~\", \"\"]\n"
+      "namedQueries: []");
+  EXPECT_THAT(parse(nullLike.toYaml()).excludedEntryRegexes_,
+              ElementsAre("null", "~", ""));
 
   // The ranges of the geo compaction and of the diff compression level are
   // checked.
@@ -167,7 +177,8 @@ TEST(BlobDiffConfig, parsing) {
       parse("blob:\n  diffCompressionLevel: 23\nnamedQueries: []"),
       HasSubstr("diffCompressionLevel"));
 
-  // A file that is not YAML, and a file that does not exist, are rejected.
+  // A file that is not YAML, a file that does not exist, and a directory are
+  // rejected.
   std::string filename = absl::StrCat(gtestCurrentTestName(), ".yaml");
   {
     auto stream = ad_utility::makeOfstream(filename);
@@ -178,6 +189,8 @@ TEST(BlobDiffConfig, parsing) {
       BlobDiffConfig::fromFile(filename),
       HasSubstr(absl::StrCat("the file `", filename, "` is not valid YAML")));
   EXPECT_ANY_THROW(BlobDiffConfig::fromFile(filename + ".missing"));
+  AD_EXPECT_THROW_WITH_MESSAGE(BlobDiffConfig::fromFile("."),
+                               HasSubstr("the file `.` cannot be read"));
 }
 
 // Test that the fingerprint covers exactly the settings that influence the
