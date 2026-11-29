@@ -8,6 +8,8 @@
 // which can be found in the `LICENSE` file at the root of the QLever project.
 
 #include <absl/cleanup/cleanup.h>
+#include <absl/strings/str_cat.h>
+#include <absl/strings/str_replace.h>
 #include <gmock/gmock.h>
 
 #include <string>
@@ -124,6 +126,34 @@ TEST(BlobDiffQueries, withCanonicalSortOrder) {
             qlever, absl::StrCat("SELECT ?s ", clause, " { ?s <p> ?o }")),
         HasSubstr("cannot have a `FROM` or `FROM NAMED` clause"));
   }
+
+  // A `SELECT *` that exposes the variables of another pinned result cannot
+  // be wrapped, also not if the result is nested.
+  std::string_view pinned = "SERVICE ql:cached-result-with-name-other {}";
+  for (std::string_view body :
+       {"{ $ }", "{ $ ?s <p> ?o }", "{ ?s <p> ?o OPTIONAL { $ } }",
+        "{ { $ } UNION { ?s <p> ?o } }", "{ { SELECT * { $ } } }"}) {
+    AD_EXPECT_THROW_WITH_MESSAGE(
+        withCanonicalSortOrder(
+            qlever, absl::StrCat("SELECT * ",
+                                 absl::StrReplaceAll(body, {{"$", pinned}}))),
+        HasSubstr("has to select its variables explicitly"));
+  }
+
+  // With explicitly selected variables (also only in a subquery around the
+  // pinned result), such a query is wrapped like any other query.
+  EXPECT_EQ(withCanonicalSortOrder(
+                qlever, absl::StrCat("SELECT ?s ?o { ", pinned, " }")),
+            absl::StrCat(" SELECT * WHERE { { SELECT ?s ?o { ", pinned,
+                         " }\n} } INTERNAL SORT BY ?o ?s"));
+  EXPECT_THAT(
+      withCanonicalSortOrder(qlever, absl::StrCat("SELECT * { { SELECT ?s { ",
+                                                  pinned, " } } ?s <p> ?o }")),
+      EndsWith("INTERNAL SORT BY ?o ?s"));
+  EXPECT_THAT(withCanonicalSortOrder(
+                  qlever, absl::StrCat("SELECT * { ?s <p> ?o MINUS { ", pinned,
+                                       " } }")),
+              EndsWith("INTERNAL SORT BY ?o ?s"));
 
   // A query without variables is returned unchanged.
   std::string noVariables = "SELECT * { <a> <p> <b> }";

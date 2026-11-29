@@ -14,12 +14,15 @@
 
 #include <algorithm>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
 #include "backports/algorithm.h"
+#include "parser/GraphPatternOperation.h"
 #include "parser/ParserAndVisitorBase.h"
 #include "util/Algorithm.h"
+#include "util/TypeTraits.h"
 
 namespace qlever::blobDiff {
 
@@ -43,6 +46,34 @@ std::vector<std::string> sortedSelectedVariables(const ParsedQuery& parsedQuery,
   return variables;
 }
 
+// Return true if the `pattern` contains a named cached result whose variables
+// are visible outside of the `pattern`. This is the case if the result is not
+// inside of a subquery with explicitly selected variables or of a `MINUS`.
+bool exposesNamedCachedResult(const parsedQuery::GraphPattern& pattern) {
+  namespace pq = parsedQuery;
+  return ql::ranges::any_of(
+      pattern._graphPatterns, [](const pq::GraphPatternOperation& operation) {
+        return operation.visit([](const auto& arg) {
+          using T = std::decay_t<decltype(arg)>;
+          if constexpr (std::is_same_v<T, pq::NamedCachedResult>) {
+            return true;
+          } else if constexpr (ad_utility::SameAsAny<T, pq::Optional,
+                                                     pq::GroupGraphPattern>) {
+            return exposesNamedCachedResult(arg._child);
+          } else if constexpr (std::is_same_v<T, pq::Union>) {
+            return exposesNamedCachedResult(arg._child1) ||
+                   exposesNamedCachedResult(arg._child2);
+          } else if constexpr (std::is_same_v<T, pq::Subquery>) {
+            const ParsedQuery& subquery = arg.get();
+            return subquery.selectClause().isAsterisk() &&
+                   exposesNamedCachedResult(subquery._rootGraphPattern);
+          } else {
+            return false;
+          }
+        });
+      });
+}
+
 // Implementation of `withCanonicalSortOrder` for the already parsed `query`.
 std::string withCanonicalSortOrderImpl(const ParsedQuery& parsedQuery,
                                        const std::string& query) {
@@ -51,6 +82,15 @@ std::string withCanonicalSortOrderImpl(const ParsedQuery& parsedQuery,
     throw std::runtime_error{absl::StrCat(
         "A pinned query cannot have a `FROM` or `FROM NAMED` clause, because "
         "it is wrapped as a subquery. The query is: ",
+        query)};
+  }
+  if (parsedQuery.selectClause().isAsterisk() &&
+      exposesNamedCachedResult(parsedQuery._rootGraphPattern)) {
+    throw std::runtime_error{absl::StrCat(
+        "A pinned query that reads another pinned result has to select its "
+        "variables explicitly instead of via `SELECT *`, because the "
+        "variables of a pinned result are not known when the query is "
+        "parsed. The query is: ",
         query)};
   }
   if (variables.empty()) {

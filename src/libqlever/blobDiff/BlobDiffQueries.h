@@ -35,8 +35,9 @@ size_t prologueLength(std::string_view query);
 // explicit `INTERNAL SORT BY` itself, then its keys come first (in their
 // order). The remaining variables follow in the lexicographic order of their
 // names. A query without variables is returned unchanged. Throw if the `query`
-// is not a `SELECT` query, if it has a `FROM` or `FROM NAMED` clause, or if a
-// key of its `INTERNAL SORT BY` is not selected.
+// is not a `SELECT` query, if it has a `FROM` or `FROM NAMED` clause, if a key
+// of its `INTERNAL SORT BY` is not selected, or if it is a `SELECT *` that
+// reads another pinned result (see NOTE 4).
 //
 // NOTE 1: The sort order that the plan of the `query` itself produces may
 // differ between two runs (even for the same data), which would make the
@@ -49,6 +50,11 @@ size_t prologueLength(std::string_view query);
 //
 // NOTE 3: A subquery cannot have a `FROM` or `FROM NAMED` clause, so a query
 // with such a clause cannot be wrapped.
+//
+// NOTE 4: The variables of `SERVICE ql:cached-result-with-name-<name> {}` are
+// not known when the `query` is parsed. A `SELECT *` over such a result would
+// therefore not be sorted by all of its variables, so a query that reads
+// another pinned result has to select its variables explicitly.
 std::string withCanonicalSortOrder(const Qlever& qlever,
                                    const std::string& query);
 
