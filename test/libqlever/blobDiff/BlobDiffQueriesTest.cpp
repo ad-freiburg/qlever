@@ -137,7 +137,8 @@ TEST(BlobDiffQueries, withCanonicalSortOrder) {
 
 // Test that `pinAllQueries` replaces all pinned results by those of the config,
 // each sorted by all its variables (respecting an explicit `INTERNAL SORT BY`),
-// and that an invalid config leaves the pinned results unchanged.
+// that an invalid config leaves the pinned results unchanged, and that a geo
+// index and a query that reads another pinned result work.
 TEST(BlobDiffQueries, pinAllQueries) {
   // A small index with two triples with predicate `<p>`, and a helper that
   // returns a config with one query for these triples per given name.
@@ -199,4 +200,24 @@ TEST(BlobDiffQueries, pinAllQueries) {
                                HasSubstr("Only SELECT queries can be pinned"));
   EXPECT_TRUE(qlever.namedResultCache().contains("sorted"));
   EXPECT_FALSE(qlever.namedResultCache().contains("valid"));
+
+  // A query with a `geoIndexVar` gets a geo index on that variable, and a
+  // query can read the pinned result of a query before it.
+  BlobDiffConfig withGeoIndex;
+  withGeoIndex.namedQueries_.push_back(
+      {"geo",
+       "SELECT ?wkt ?s { VALUES (?s ?wkt) { (<a> \"POINT(7.8 48.0)\"^^"
+       "<http://www.opengis.net/ont/geosparql#wktLiteral>) } }",
+       std::string{"?wkt"}, 1.0});
+  withGeoIndex.namedQueries_.push_back(
+      {"dependent", "SELECT ?s { SERVICE ql:cached-result-with-name-geo {} }",
+       std::nullopt, std::nullopt});
+  pinAllQueries(qlever, withGeoIndex);
+  const auto& cache = qlever.namedResultCache();
+  EXPECT_TRUE(cache.get("geo")->cachedGeoIndex_.has_value());
+  EXPECT_FALSE(cache.get("dependent")->cachedGeoIndex_.has_value());
+  EXPECT_EQ(qlever.query(
+                "SELECT ?s { SERVICE ql:cached-result-with-name-dependent {} }",
+                ad_utility::MediaType::tsv),
+            "?s\n<a>\n");
 }
