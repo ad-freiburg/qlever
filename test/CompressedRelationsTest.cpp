@@ -1677,8 +1677,8 @@ TEST(CompressedRelationReader, getDistinctColIdsAndCounts) {
     IdTable expected{2, ad_utility::makeUnlimitedAllocator<Id>()};
     for (Id colId : scan.getColumn(0)) {
       if (!expected.empty() && expected.getColumn(0).back() == colId) {
-        auto& count = expected.getColumn(1).back();
-        count = I(count.getInt() + 1);
+        Id count = expected.getColumn(1).back();
+        expected.getColumn(1).back() = I(count.getInt() + 1);
       } else {
         expected.push_back({colId, I(1)});
       }
