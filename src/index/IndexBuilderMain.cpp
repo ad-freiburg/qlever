@@ -459,8 +459,17 @@ int main(int argc, char** argv) {
                                                defaultGraphs, parseParallel);
     config.writeMaterializedViews_ =
         parseMaterializedViewsJson(materializedViewsJson);
+    // Read the settings file, whatever its name (`ad_utility::fileToJson`
+    // rejects every filename that does not end with `.json`).
     if (!settingsFile.empty()) {
-      config.settingsJson_ = fileToJson<nlohmann::json>(settingsFile);
+      try {
+        config.settingsJson_ =
+            nlohmann::json::parse(ad_utility::makeIfstream(settingsFile));
+      } catch (const nlohmann::json::exception& e) {
+        throw std::runtime_error{
+            absl::StrCat("The settings file `", settingsFile,
+                         "` could not be parsed as JSON: ", e.what())};
+      }
     }
     if (indexRowsPerBlock.has_value()) {
       config.indexRowsPerBlock_ = indexRowsPerBlock.value();
