@@ -4731,35 +4731,22 @@ TEST(QueryPlanner, plannerAllocationsCountTowardsMemoryLimit) {
   EXPECT_EQ(allocator.amountMemoryLeft(), memoryLeftBefore);
 }
 
-// Test that the scans of a group graph pattern are prefiltered once at the
-// seed level (`QueryPlanner::applyPrefiltersToIndexScans`): the `Filter` on top
-// of the final plan sits on a prefiltered scan and finds nothing left to
-// prefilter. With prefiltering disabled, the scan stays as it is.
-TEST(QueryPlanner, prefilterIndexScansOnce) {
-  using ::testing::AllOf;
-  using ::testing::Eq;
-  using ::testing::ResultOf;
+// Test that the scans of a group graph pattern are prefiltered at the seed
+// level (`QueryPlanner::applyPrefiltersToIndexScans`), so that the `Filter` on
+// top of the final plan sits on a prefiltered scan. With prefiltering disabled,
+// the scan stays as it is.
+TEST(QueryPlanner, prefilterIndexScans) {
   auto qec = ad_utility::testing::getQec(
       "<a> <p> 1 . <b> <p> 2 . <c> <p> 3 . <d> <p> 4 . <e> <p> 5 .");
   std::string query = "SELECT * { ?x <p> ?o FILTER(?o > 3) }";
-  auto prefilter = parseQuery(query)
-                       ._rootGraphPattern._filters.at(0)
-                       .expression_.getPrefilterExpressionForMetadata(
-                           qec->getLocalVocabContext());
 
   // A prefiltered scan is not cached (this is also how `FilterTest` checks
-  // for prefiltering), and the filter's prefilter applies to it no more.
-  auto scan = [&prefilter](bool isPrefiltered) {
-    auto prefilterApplies = [&prefilter](const IndexScan& indexScan) {
-      return indexScan
-          .getUpdatedQueryExecutionTreeWithPrefilterApplied(prefilter)
-          .has_value();
-    };
-    return AllOf(
+  // for prefiltering).
+  auto scan = [](bool isPrefiltered) {
+    return ::testing::AllOf(
         h::IndexScanFromStrings("?x", "<p>", "?o"),
-        h::RootOperation<IndexScan>(
-            AllOf(AD_PROPERTY(IndexScan, canResultBeCached, Eq(!isPrefiltered)),
-                  ResultOf(prefilterApplies, Eq(!isPrefiltered)))));
+        h::RootOperation<IndexScan>(AD_PROPERTY(
+            IndexScan, canResultBeCached, ::testing::Eq(!isPrefiltered))));
   };
 
   h::expect(query, h::Filter("?o > 3", scan(true)), qec);

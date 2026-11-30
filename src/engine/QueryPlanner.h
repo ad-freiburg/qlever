@@ -167,6 +167,10 @@ class QueryPlanner {
     std::shared_ptr<Result> _cachedResult;
     uint64_t _idsOfIncludedNodes = 0;
     uint64_t _idsOfIncludedFilters = 0;
+    // The filters whose prefilters were already applied to the `IndexScan` of
+    // this plan (see `applyPrefiltersToIndexScans`), so that the `Filter` on
+    // top doesn't apply them again. Only set for the seed scans.
+    uint64_t idsOfPrefilteredFilters_ = 0;
     uint64_t idsOfIncludedTextLimits_ = 0;
     bool containsFilterSubstitute_ = false;
     bool containsBindSubstitute_ = false;
@@ -694,6 +698,8 @@ class QueryPlanner {
   // here instead of in the `Filter` of every candidate plan evaluates each
   // prefilter once per scan, not once per candidate, and gives the dynamic
   // programming the prefiltered size estimates from the first round on. The
+  // `Filter`s on top of these scans skip the prefilters (see
+  // `SubtreePlan::idsOfPrefilteredFilters_`). The
   // plans of nested groups (`OPTIONAL`, `MINUS`, subqueries) are left alone,
   // and so are filters with a substitute (see `seedFilterSubstitutes`).
   void applyPrefiltersToIndexScans(

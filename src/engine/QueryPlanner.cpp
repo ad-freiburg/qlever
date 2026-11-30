@@ -1611,8 +1611,10 @@ void QueryPlanner::applyFiltersIfPossible(
           plan._qet->getRootOperation()->areVariablesAlwaysDefined(
               filterAndSubst.filter_.expression_.containedVariables())) {
         // Apply this filter regularly.
+        bool isPrefiltered = ((plan.idsOfPrefilteredFilters_ >> i) & 1) != 0;
         SubtreePlan newPlan = makeSubtreePlan<Filter>(
-            _qec, plan._qet, filterAndSubst.filter_.expression_);
+            _qec, plan._qet, filterAndSubst.filter_.expression_,
+            !isPrefiltered);
         mergeSubtreePlanIds(newPlan, newPlan, plan);
         newPlan._idsOfIncludedFilters |= (size_t(1) << i);
         newPlan.type = plan.type;
@@ -1966,11 +1968,13 @@ void QueryPlanner::applyPrefiltersToIndexScans(
   // a substitute (a special join) are handled by the substitute's own logic.
   using PrefilterVariablePair = sparqlExpression::PrefilterExprVariablePair;
   std::vector<std::vector<PrefilterVariablePair>> prefilters;
-  for (const auto& filterAndSubst : filters) {
+  uint64_t idsOfPrefilteredFilters = 0;
+  for (const auto& [i, filterAndSubst] : ::ranges::views::enumerate(filters)) {
     const auto& expression = filterAndSubst.filter_.expression_;
     if (expression.isDeterministic() && !filterAndSubst.hasSubstitute()) {
       prefilters.push_back(expression.getPrefilterExpressionForMetadata(
           _qec->getLocalVocabContext()));
+      idsOfPrefilteredFilters |= uint64_t{1} << i;
     } else {
       prefilters.emplace_back();
     }
@@ -1996,6 +2000,7 @@ void QueryPlanner::applyPrefiltersToIndexScans(
         seed._qet = std::move(prefiltered.value());
       }
     }
+    seed.idsOfPrefilteredFilters_ = idsOfPrefilteredFilters;
     checkCancellation();
   }
 }
@@ -2013,12 +2018,12 @@ SubtreePlanMatrix QueryPlanner::fillDpTab(const QueryPlanner::TripleGraph& tg,
   // If we have FILTER statements that can also be answered by a special join,
   // add the respective query plans as filter substitutes.
   auto filtersAndOptSubstitutes = seedFilterSubstitutes(filters);
-  applyPrefiltersToIndexScans(initialPlans, tg._nodeMap.size(),
-                              filtersAndOptSubstitutes);
 
   if (filters.size() > 64) {
     AD_THROW("At most 64 filters allowed at the moment.");
   }
+  applyPrefiltersToIndexScans(initialPlans, tg._nodeMap.size(),
+                              filtersAndOptSubstitutes);
 
   auto componentIndices = QueryGraph::computeConnectedComponents(
       initialPlans, filtersAndOptSubstitutes);

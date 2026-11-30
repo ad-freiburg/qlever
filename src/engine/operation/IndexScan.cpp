@@ -334,26 +334,14 @@ IndexScan::getUpdatedQueryExecutionTreeWithPrefilterApplied(
     // No prefilter applies.
     return std::nullopt;
   }
-
-  // A prefilter that was already applied to this scan would not remove any
-  // further blocks, so skip the (block metadata walk of the) evaluation.
-  auto key = absl::StrCat(it->first->asString(0), " on ", sortedVar.name());
-  if (ad_utility::contains(appliedPrefilters_, key)) {
-    return std::nullopt;
-  }
-
   const auto& blockMetadataRanges =
       prefilterExpressions::detail::logicalOps::getIntersectionOfBlockRanges(
           it->first->evaluate(getIndex(),
                               getScanSpecAndBlocks().getBlockMetadataSpan(),
                               colIndex),
           scanSpecAndBlocks_.blockMetadata_);
-  auto copy = makeCopyWithPrefilteredScanSpecAndBlocks(
+  return makeCopyWithPrefilteredScanSpecAndBlocks(
       {scanSpecAndBlocks_.scanSpec_, blockMetadataRanges});
-  auto& copiedScan = dynamic_cast<IndexScan&>(*copy->getRootOperation());
-  copiedScan.appliedPrefilters_ = appliedPrefilters_;
-  copiedScan.appliedPrefilters_.push_back(std::move(key));
-  return copy;
 }
 
 // _____________________________________________________________________________
