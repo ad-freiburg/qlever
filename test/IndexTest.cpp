@@ -486,8 +486,8 @@ TEST(IndexTest, buildPartialVocabulariesFirstPassNumThreads) {
 }
 
 // Test that the `parser-integer-overflow-behavior` setting from the settings
-// JSON reaches the parsers of the index build, for an input
-// that is parsed in parallel as well as for one that is parsed serially. With
+// JSON reaches the parsers of the index build, for an input that is parsed in
+// parallel as well as for one that is parsed serially. With
 // the default behavior, an integer literal that overflows QLever's 64-bit
 // integers is an error and the index build fails. With
 // `overflowing-integers-become-doubles`, the literal is stored as a double, and
@@ -1195,8 +1195,13 @@ TEST(IndexTest, parallelParsingFromSettingsJson) {
 // and that an empty object and `null` are accepted.
 TEST(IndexTest, settingsJsonMustBeAnObjectOrNull) {
   Index index = makeIndexWithTestSettings();
+
+  // An empty object and `null` (which is what `nlohmann::json{}` is) are
+  // accepted.
   EXPECT_NO_THROW(index.setSettingsJson(nlohmann::json::object()));
   EXPECT_NO_THROW(index.setSettingsJson(nlohmann::json{}));
+
+  // Every other type is rejected, and the error message names the type.
   for (const auto& [json, type] :
        std::vector<std::pair<nlohmann::json, std::string>>{
            {nlohmann::json::array({1, 2}), "array"},

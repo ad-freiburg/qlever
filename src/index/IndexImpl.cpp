@@ -385,8 +385,8 @@ void IndexImpl::updateInputFileSpecificationsAndLog(
     std::optional<bool> parallelParsingSpecifiedViaJson) {
   std::string pleaseUseParallelParsingOption =
       "please use the command-line option --parallel-parsing or -p";
-  // Parallel parsing specified in the `settings.json` file. This is deprecated
-  // for a single input stream and forbidden for multiple input streams.
+  // Parallel parsing specified in the settings JSON. This is deprecated for a
+  // single input stream and forbidden for multiple input streams.
   if (parallelParsingSpecifiedViaJson.has_value()) {
     if (spec.size() == 1) {
       AD_LOG_WARN << "Parallel parsing set in the settings JSON "

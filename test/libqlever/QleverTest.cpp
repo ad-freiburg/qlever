@@ -582,7 +582,7 @@ RebuildSetup setUpRebuild(const std::string& baseFolder) {
   ad_utility::testing::makeTestIndex(oldBase, "<a> <b> <c> .");
   Index rebuilt = ad_utility::testing::makeTestIndex(
       rebuiltBase, "<a> <b> <c> . <d> <e> <f> .");
-  // Remove the input file of the index build (which are not part of the index
+  // Remove the input file of the index build (which is not part of the index
   // itself), so that the temporary directory holds nothing but the rebuilt
   // index and can hence be removed once that index has been moved out of it
   // (see `moveRebuiltIndexIntoPlace`, and

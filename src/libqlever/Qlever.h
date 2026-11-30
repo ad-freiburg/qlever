@@ -131,15 +131,15 @@ struct IndexBuilderConfig : CommonConfig {
   std::optional<size_t> indexRowsPerBlock_;
 
   // Additional settings as a JSON object, typically the content of the file
-  // `--settings-file` of `qlever-index`. Examples can be seen in
+  // `--settings-file` of `qlever-index`. With the default `{}`, the default
+  // settings are used, and `null` is treated like `{}`. Examples can be seen in
   // https://github.com/ad-freiburg/qlever-control/tree/main/src/qlever/Qleverfiles
-  // Must be a JSON object (or `null`, which is treated as `{}`); if empty (the
-  // default `{}`), default settings are used. In the WASM bindings, this is the
-  // property `settingsJson`, which takes the JSON as a string (where the empty
-  // string means `{}`).
   //
-  // NOTE: The practically most relevant key, for which a non-default value is
-  // often needed, is `num-triples-per-batch`. In determines the number of
+  // NOTE 1: In the WASM bindings, this is the property `settingsJson`. It
+  // takes the JSON as a string, where the empty string means `{}`.
+  //
+  // NOTE 2: The practically most relevant key, for which a non-default value is
+  // often needed, is `num-triples-per-batch`. It determines the number of
   // triples processed at once during index building by a single thread. If this
   // batch size is too small, there is an overhead of merging the related
   // intermediate files. If this batch size is too large, then the memory
