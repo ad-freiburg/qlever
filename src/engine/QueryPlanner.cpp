@@ -1987,7 +1987,6 @@ void QueryPlanner::applyPrefiltersToIndexScans(
   // node id below `numTripleNodes`; the plans of nested groups have higher ids.
   for (auto& seed : seeds) {
     if (seed._idsOfIncludedNodes >= (uint64_t{1} << numTripleNodes) ||
-        seed._idsOfIncludedFilters != 0 ||
         dynamic_cast<const IndexScan*>(seed._qet->getRootOperation().get()) ==
             nullptr) {
       continue;

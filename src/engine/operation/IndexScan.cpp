@@ -537,7 +537,7 @@ std::pair<bool, size_t> IndexScan::computeSizeEstimate() const {
       if (scanSpecAndBlocksIsPrefiltered_) {
         if (auto estimate = sizeEstimateFromDroppedBlocks(*metadata);
             estimate.has_value()) {
-          return estimate.value();
+          return {true, estimate.value()};
         }
       } else {
         const auto& blocks = scanSpecAndBlocks_.getBlockMetadataView();
@@ -565,14 +565,14 @@ std::pair<bool, size_t> IndexScan::computeSizeEstimate() const {
 }
 
 // _____________________________________________________________________________
-std::optional<std::pair<bool, size_t>> IndexScan::sizeEstimateFromDroppedBlocks(
+std::optional<size_t> IndexScan::sizeEstimateFromDroppedBlocks(
     const CompressedRelationMetadata& metadata) const {
   // All blocks of the relation, and the ranges of them that were kept.
   auto allBlocks = getScanSpecAndBlocks().getBlockMetadataSpan();
   const auto& keptRanges = scanSpecAndBlocks_.blockMetadata_;
   size_t numKept = scanSpecAndBlocks_.sizeBlockMetadata_;
-  if (allBlocks.empty() || numKept == 0 ||
-      allBlocks.size() - numKept >= numKept) {
+  AD_CORRECTNESS_CHECK(!allBlocks.empty());
+  if (numKept == 0 || allBlocks.size() - numKept >= numKept) {
     return std::nullopt;
   }
   if (permutation()
@@ -582,18 +582,17 @@ std::optional<std::pair<bool, size_t>> IndexScan::sizeEstimateFromDroppedBlocks(
     return std::nullopt;
   }
   // Subtract the rows of the dropped blocks (the gaps before, between, and
-  // after the kept ranges). A dropped block that also holds rows of a
-  // neighboring relation (possible for the first and last block of the
-  // relation) makes the estimate inexact.
+  // after the kept ranges). A relation with a metadata entry is stored in
+  // blocks of its own (see `CompressedRelationMetadata`), so the result is
+  // the exact size.
   size_t rows = metadata.numRows_;
-  bool exact = true;
-  auto dropBlocksBefore = [&rows, &exact, &metadata](
+  auto dropBlocksBefore = [&rows, &metadata](
                               const CompressedBlockMetadata* it,
                               const CompressedBlockMetadata* until) {
     for (; it != until; ++it) {
+      AD_EXPENSIVE_CHECK(it->firstTriple_.col0Id_ == metadata.col0Id_ &&
+                         it->lastTriple_.col0Id_ == metadata.col0Id_);
       rows -= std::min(rows, it->numRows_);
-      exact = exact && it->firstTriple_.col0Id_ == metadata.col0Id_ &&
-              it->lastTriple_.col0Id_ == metadata.col0Id_;
     }
   };
   const CompressedBlockMetadata* next = allBlocks.data();
@@ -606,7 +605,7 @@ std::optional<std::pair<bool, size_t>> IndexScan::sizeEstimateFromDroppedBlocks(
     next = rangeBegin + range.size();
   }
   dropBlocksBefore(next, allBlocks.data() + allBlocks.size());
-  return std::pair{exact, rows};
+  return rows;
 }
 
 // _____________________________________________________________________________

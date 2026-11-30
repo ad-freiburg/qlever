@@ -4751,6 +4751,12 @@ TEST(QueryPlanner, prefilterIndexScans) {
 
   h::expect(query, h::Filter("?o > 3", scan(true)), qec);
 
+  // A seed that is not an `IndexScan` is left as it is.
+  h::expect(
+      "SELECT * { ?text ql:contains-word \"test\" FILTER(?text > 3) }",
+      h::Filter("?text > 3", h::TextIndexScanForWord(Var{"?text"}, "test")),
+      getQecWithTextIndex());
+
   [[maybe_unused]] const auto& rtp = setRuntimeParameterForTest<
       &RuntimeParameters::enablePrefilterOnIndexScans_>(false);
   h::expect(query, h::Filter("?o > 3", scan(false)), qec);
