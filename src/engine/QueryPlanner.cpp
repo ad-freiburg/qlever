@@ -2962,18 +2962,9 @@ auto QueryPlanner::createJoinWithPathSearch(
     }
   }
 
-  // The path search might be shared with other plans, so bind a copy.
-  auto boundPathSearch = std::dynamic_pointer_cast<PathSearch>(
-      std::shared_ptr<Operation>{pathSearch.clone()});
-  if (siblingSourceCol.has_value() && siblingTargetCol.has_value()) {
-    boundPathSearch->bindSourceAndTargetSide(
-        sibling._qet, siblingSourceCol.value(), siblingTargetCol.value());
-  } else if (siblingSourceCol.has_value()) {
-    boundPathSearch->bindSourceSide(sibling._qet, siblingSourceCol.value());
-  } else {
-    // `jcs` is never empty, so at least one side is bound.
-    boundPathSearch->bindTargetSide(sibling._qet, siblingTargetCol.value());
-  }
+  // `jcs` is never empty, so at least one side is bound.
+  auto boundPathSearch =
+      pathSearch.bindSides(sibling._qet, siblingSourceCol, siblingTargetCol);
 
   SubtreePlan plan = makeSubtreePlan(boundPathSearch);
   mergeSubtreePlanIds(plan, a, b);

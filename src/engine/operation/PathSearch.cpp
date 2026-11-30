@@ -208,26 +208,28 @@ qlm::vector<ColumnIndex> PathSearch::resultSortedOn() const {
 }
 
 // _____________________________________________________________________________
-void PathSearch::bindSourceSide(std::shared_ptr<QueryExecutionTree> sourcesOp,
-                                size_t inputCol) {
-  sourceTree_ = sourcesOp;
-  sourceCol_ = inputCol;
-}
-
-// _____________________________________________________________________________
-void PathSearch::bindTargetSide(std::shared_ptr<QueryExecutionTree> targetsOp,
-                                size_t inputCol) {
-  targetTree_ = targetsOp;
-  targetCol_ = inputCol;
-}
-
-// _____________________________________________________________________________
-void PathSearch::bindSourceAndTargetSide(
-    std::shared_ptr<QueryExecutionTree> sourceAndTargetOp, size_t sourceCol,
-    size_t targetCol) {
-  sourceAndTargetTree_ = sourceAndTargetOp;
-  sourceCol_ = sourceCol;
-  targetCol_ = targetCol;
+std::shared_ptr<PathSearch> PathSearch::bindSides(
+    std::shared_ptr<QueryExecutionTree> op, std::optional<size_t> sourceCol,
+    std::optional<size_t> targetCol) const {
+  AD_CONTRACT_CHECK(sourceCol.has_value() || targetCol.has_value());
+  AD_CONTRACT_CHECK(!sourceCol.has_value() || !isSourceBound());
+  AD_CONTRACT_CHECK(!targetCol.has_value() || !isTargetBound());
+  // The subtrees are shared, they are never modified.
+  auto copy = std::make_shared<PathSearch>(*this);
+  if (sourceCol.has_value() && targetCol.has_value()) {
+    copy->sourceAndTargetTree_ = std::move(op);
+  } else if (sourceCol.has_value()) {
+    copy->sourceTree_ = std::move(op);
+  } else {
+    copy->targetTree_ = std::move(op);
+  }
+  if (sourceCol.has_value()) {
+    copy->sourceCol_ = sourceCol;
+  }
+  if (targetCol.has_value()) {
+    copy->targetCol_ = targetCol;
+  }
+  return copy;
 }
 
 // _____________________________________________________________________________
@@ -274,7 +276,8 @@ Result PathSearch::computeResult([[maybe_unused]] bool requestLaziness) {
         allSources = binSearch.getSources();
         sources = allSources;
       }
-      // Sources and targets from the same tree are pairs.
+      // A tree that binds both sides yields (source, target) pairs. Their
+      // cartesian product would contain pairs that are not in the tree.
       bool cartesian = config_.cartesian_ && !sourceAndTargetTree_.has_value();
       paths = allPaths(sources, targets, binSearch, cartesian,
                        config_.numPathsPerTarget_, config_.maxDepth_);

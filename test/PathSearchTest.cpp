@@ -764,9 +764,9 @@ TEST(PathSearchTest, sourceBound) {
   Vars sourceTreeVars = {Var{"?source"}};
   auto sourceTree = ad_utility::makeExecutionTree<ValuesForTesting>(
       qec, std::move(sourceTable), sourceTreeVars);
-  pathSearch.bindSourceSide(sourceTree, 0);
+  auto bound = pathSearch.bindSides(sourceTree, 0);
 
-  auto resultTable = pathSearch.computeResult(false);
+  auto resultTable = bound->computeResult(false);
   ASSERT_THAT(resultTable.idTableView(),
               ::testing::UnorderedElementsAreArray(expected));
 }
@@ -800,9 +800,9 @@ TEST(PathSearchTest, targetBound) {
   Vars targetTreeVars = {Var{"?target"}};
   auto targetTree = ad_utility::makeExecutionTree<ValuesForTesting>(
       qec, std::move(targetTable), targetTreeVars);
-  pathSearch.bindTargetSide(targetTree, 0);
+  auto bound = pathSearch.bindSides(targetTree, std::nullopt, 0);
 
-  auto resultTable = pathSearch.computeResult(false);
+  auto resultTable = bound->computeResult(false);
   ASSERT_THAT(resultTable.idTableView(),
               ::testing::UnorderedElementsAreArray(expected));
 }
@@ -835,9 +835,9 @@ TEST(PathSearchTest, sourceAndTargetBound) {
   Vars sideTreeVars = {Var{"?source"}, Var{"?target"}};
   auto sideTree = ad_utility::makeExecutionTree<ValuesForTesting>(
       qec, std::move(sideTable), sideTreeVars);
-  pathSearch.bindSourceAndTargetSide(sideTree, 0, 1);
+  auto bound = pathSearch.bindSides(sideTree, 0, 1);
 
-  auto resultTable = pathSearch.computeResult(false);
+  auto resultTable = bound->computeResult(false);
   ASSERT_THAT(resultTable.idTableView(),
               ::testing::UnorderedElementsAreArray(expected));
 }
@@ -871,9 +871,9 @@ TEST(PathSearchTest, sourceAndTargetBoundArePairs) {
   Vars sideTreeVars = {Var{"?source"}, Var{"?target"}};
   auto sideTree = ad_utility::makeExecutionTree<ValuesForTesting>(
       qec, std::move(sideTable), sideTreeVars);
-  pathSearch.bindSourceAndTargetSide(sideTree, 0, 1);
+  auto bound = pathSearch.bindSides(sideTree, 0, 1);
 
-  auto resultTable = pathSearch.computeResult(false);
+  auto resultTable = bound->computeResult(false);
   ASSERT_THAT(resultTable.idTableView(),
               ::testing::UnorderedElementsAreArray(expected));
 }
@@ -891,11 +891,9 @@ TEST(PathSearchTest, boundSideIsEmpty) {
                                  {}};
   auto qec = getQec();
 
-  auto makePathSearch = [&qec, &config, &vars]() {
-    auto subtree = ad_utility::makeExecutionTree<ValuesForTesting>(
-        qec, makeIdTableFromVector({{0, 1}, {1, 2}}), vars);
-    return PathSearch{qec, std::move(subtree), config};
-  };
+  auto subtree = ad_utility::makeExecutionTree<ValuesForTesting>(
+      qec, makeIdTableFromVector({{0, 1}, {1, 2}}), vars);
+  PathSearch pathSearch{qec, std::move(subtree), std::move(config)};
   auto makeEmptySide = [&qec](size_t numCols) {
     Vars sideVars = {Var{"?source"}, Var{"?target"}};
     sideVars.resize(numCols);
@@ -903,17 +901,14 @@ TEST(PathSearchTest, boundSideIsEmpty) {
         qec, IdTable{numCols, ad_utility::testing::makeAllocator()}, sideVars);
   };
 
-  auto sourceBound = makePathSearch();
-  sourceBound.bindSourceSide(makeEmptySide(1), 0);
-  EXPECT_EQ(sourceBound.computeResult(false).idTableView().numRows(), 0);
+  auto sourceBound = pathSearch.bindSides(makeEmptySide(1), 0);
+  EXPECT_EQ(sourceBound->computeResult(false).idTableView().numRows(), 0);
 
-  auto targetBound = makePathSearch();
-  targetBound.bindTargetSide(makeEmptySide(1), 0);
-  EXPECT_EQ(targetBound.computeResult(false).idTableView().numRows(), 0);
+  auto targetBound = pathSearch.bindSides(makeEmptySide(1), std::nullopt, 0);
+  EXPECT_EQ(targetBound->computeResult(false).idTableView().numRows(), 0);
 
-  auto bothBound = makePathSearch();
-  bothBound.bindSourceAndTargetSide(makeEmptySide(2), 0, 1);
-  EXPECT_EQ(bothBound.computeResult(false).idTableView().numRows(), 0);
+  auto bothBound = pathSearch.bindSides(makeEmptySide(2), 0, 1);
+  EXPECT_EQ(bothBound->computeResult(false).idTableView().numRows(), 0);
 }
 
 // _____________________________________________________________________________
@@ -940,12 +935,51 @@ TEST(PathSearchTest, clone) {
   EXPECT_THAT(pathSearch, IsDeepCopy(*clone));
   EXPECT_EQ(clone->getDescriptor(), pathSearch.getDescriptor());
 
-  pathSearch.bindSourceSide(subtree, 0);
-  pathSearch.bindTargetSide(subtree, 0);
-  pathSearch.bindSourceAndTargetSide(subtree, 0, 0);
+  std::array bounds{
+      pathSearch.bindSides(subtree, 0)->bindSides(subtree, std::nullopt, 0),
+      pathSearch.bindSides(subtree, 0, 0)};
+  for (const auto& bound : bounds) {
+    clone = bound->clone();
+    ASSERT_TRUE(clone);
+    EXPECT_THAT(*bound, IsDeepCopy(*clone));
+    EXPECT_EQ(clone->getDescriptor(), bound->getDescriptor());
+  }
+}
 
-  clone = pathSearch.clone();
-  ASSERT_TRUE(clone);
-  EXPECT_THAT(pathSearch, IsDeepCopy(*clone));
-  EXPECT_EQ(clone->getDescriptor(), pathSearch.getDescriptor());
+// `bindSides` binds a copy and leaves the original unbound.
+TEST(PathSearchTest, bindSides) {
+  Vars vars = {Variable{"?start"}, Variable{"?end"}};
+  PathSearchConfiguration config{PathSearchAlgorithm::ALL_PATHS,
+                                 Var{"?source"},
+                                 Var{"?target"},
+                                 Var{"?start"},
+                                 Var{"?end"},
+                                 Var{"?edgeIndex"},
+                                 Var{"?pathIndex"},
+                                 {}};
+
+  auto qec = getQec();
+  auto subtree = ad_utility::makeExecutionTree<ValuesForTesting>(
+      qec, makeIdTableFromVector({{0, 1}}), vars);
+  PathSearch pathSearch{qec, subtree, std::move(config)};
+
+  auto sourceBound = pathSearch.bindSides(subtree, 0);
+  EXPECT_TRUE(sourceBound->isSourceBound());
+  EXPECT_FALSE(sourceBound->isTargetBound());
+  EXPECT_FALSE(pathSearch.isSourceBound());
+
+  auto targetBound = pathSearch.bindSides(subtree, std::nullopt, 0);
+  EXPECT_FALSE(targetBound->isSourceBound());
+  EXPECT_TRUE(targetBound->isTargetBound());
+  EXPECT_FALSE(pathSearch.isTargetBound());
+
+  auto bothBound = pathSearch.bindSides(subtree, 0, 1);
+  EXPECT_TRUE(bothBound->isSourceBound());
+  EXPECT_TRUE(bothBound->isTargetBound());
+
+  // At least one side must be given, and a side cannot be bound twice.
+  EXPECT_ANY_THROW(pathSearch.bindSides(subtree, std::nullopt, std::nullopt));
+  EXPECT_ANY_THROW(sourceBound->bindSides(subtree, 0));
+  EXPECT_ANY_THROW(targetBound->bindSides(subtree, std::nullopt, 0));
+  EXPECT_ANY_THROW(sourceBound->bindSides(subtree, 0, 1));
 }

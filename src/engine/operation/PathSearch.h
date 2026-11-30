@@ -229,14 +229,13 @@ class PathSearch : public Operation {
 
   qlm::vector<ColumnIndex> resultSortedOn() const override;
 
-  void bindSourceSide(std::shared_ptr<QueryExecutionTree> sourcesOp,
-                      size_t inputCol);
-  void bindTargetSide(std::shared_ptr<QueryExecutionTree> targetsOp,
-                      size_t inputCol);
-
-  void bindSourceAndTargetSide(
-      std::shared_ptr<QueryExecutionTree> sourceAndTargetOp, size_t sourceCol,
-      size_t targetCol);
+  // Return a copy of this path search with the sources and/or targets bound to
+  // the given columns of `op`. If both are given, each row of `op` is one
+  // (source, target) pair. At least one column must be given, and each given
+  // side must not be bound yet.
+  std::shared_ptr<PathSearch> bindSides(
+      std::shared_ptr<QueryExecutionTree> op, std::optional<size_t> sourceCol,
+      std::optional<size_t> targetCol = std::nullopt) const;
 
   bool isSourceBound() const {
     return sourceTree_.has_value() || sourceAndTargetTree_.has_value() ||
