@@ -34,13 +34,15 @@ struct SortTriple {
       AD_EXPENSIVE_CHECK(a.size() >= ADDITIONAL_COLUMN_GRAPH_ID &&
                          b.size() >= ADDITIONAL_COLUMN_GRAPH_ID);
     }
-    // Compare the bits of the columns `i0`, `i1`, `i2` (and the graph column,
-    // if any) lexicographically via small arrays. During the index build there
-    // are no `Id`s of a local vocabulary, so the bits order the `Id`s exactly
-    // like `compareWithoutLocalVocab`, but are much cheaper to compare (see
-    // the note at `pickBitsOfColumns` in `CompressedRelationHelpersImpl.h`).
-    // The graph column is the last tie breaker, which is necessary to handle
-    // UPDATEs correctly.
+    // Compare the bits of the columns `i0`, `i1`, `i2` (and of the graph
+    // column, if any) lexicographically via small arrays. The graph column is
+    // the last tie breaker, which is necessary to handle UPDATEs correctly.
+    //
+    // NOTE: During the index build there are no `Id`s of a local vocabulary,
+    // so the bits order the `Id`s correctly, exactly like a chain of
+    // `compareWithoutLocalVocab` calls. Comparing the arrays is about as fast
+    // as such a chain with an early exit, see the note at `pickBitsOfColumns`
+    // in `CompressedRelationHelpersImpl.h`.
     auto bits = [](const Id& id) {
       AD_EXPENSIVE_CHECK(id.canBeComparedBitwise());
       return id.getBits();

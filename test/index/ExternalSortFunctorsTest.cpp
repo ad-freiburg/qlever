@@ -105,16 +105,22 @@ void testSortTriple(unsigned seed) {
       numLess += expected;
     }
   }
-  // The rows are neither all equal nor all different in their keys.
+  // Make sure that the comparisons above are not all `false` (for example,
+  // because all the rows are equal).
   EXPECT_GT(numLess, 0u);
 }
 }  // namespace
 
-// _____________________________________________________________________________
+// Test that `SortTriple` orders rows exactly like the chain of three-way
+// comparisons that it used before.
 TEST(ExternalSortFunctors, sortTripleMatchesThreeWayComparison) {
+  // With the graph column, one case per order of the key columns that the
+  // index build uses (SPO, PSO, OSP).
   testSortTriple<0, 1, 2, true>(1);
   testSortTriple<1, 0, 2, true>(2);
   testSortTriple<2, 0, 1, true>(3);
+
+  // Without the graph column, which is then an ordinary payload column.
   testSortTriple<1, 0, 2, false>(4);
   testSortTriple<2, 1, 0, false>(5);
 }
