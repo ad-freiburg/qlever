@@ -1,4 +1,5 @@
 addLinkAndDiscoverTestNoLibs(BlobDiffTest qlever testUtil)
+addLinkAndDiscoverTestNoLibs(TurtleDeltaTest qlever testUtil)
 addLinkAndDiscoverTestNoLibs(BlobDiffConfigTest qlever testUtil)
 addLinkAndDiscoverTestNoLibs(BlobDiffQueriesTest qlever testUtil)
 # `BlobDiffConfigTest` reads `data/snapshot-config.yaml` from the source tree.
