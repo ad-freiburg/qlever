@@ -13,6 +13,8 @@
 #include <random>
 #include <vector>
 
+#include "../util/AllocatorTestHelpers.h"
+#include "engine/idTable/IdTable.h"
 #include "global/Id.h"
 #include "index/ConstantsIndexBuilding.h"
 #include "index/ExternalSortFunctors.h"
@@ -71,7 +73,9 @@ bool referenceLess(const std::vector<Id>& a, const std::vector<Id>& b) {
 
 // Check that `SortTriple<i0, i1, i2, hasGraphColumn>` agrees with
 // `referenceLess` on all pairs of a set of random rows (with a payload column
-// after the graph column, which must be ignored).
+// after the graph column, which must be ignored). The rows are compared both
+// as `std::vector<Id>` and as rows of an `IdTable` (whose elements are proxy
+// objects with `USE_SPLIT_LAYOUT`), as well as mixed.
 template <int i0, int i1, int i2, bool hasGraphColumn>
 void testSortTriple(unsigned seed) {
   std::mt19937_64 engine{seed};
@@ -83,12 +87,21 @@ void testSortTriple(unsigned seed) {
     }
     rows.push_back(std::move(row));
   }
+  IdTable table{ADDITIONAL_COLUMN_GRAPH_ID + 2,
+                ad_utility::testing::makeAllocator()};
+  for (const auto& row : rows) {
+    table.push_back(row);
+  }
   SortTriple<i0, i1, i2, hasGraphColumn> comparator;
   size_t numLess = 0;
-  for (const auto& a : rows) {
-    for (const auto& b : rows) {
-      bool expected = referenceLess<i0, i1, i2, hasGraphColumn>(a, b);
-      ASSERT_EQ(comparator(a, b), expected);
+  for (size_t i = 0; i < rows.size(); ++i) {
+    for (size_t j = 0; j < rows.size(); ++j) {
+      bool expected =
+          referenceLess<i0, i1, i2, hasGraphColumn>(rows[i], rows[j]);
+      ASSERT_EQ(comparator(rows[i], rows[j]), expected);
+      ASSERT_EQ(comparator(table[i], table[j]), expected);
+      ASSERT_EQ(comparator(rows[i], table[j]), expected);
+      ASSERT_EQ(comparator(table[i], rows[j]), expected);
       numLess += expected;
     }
   }
