@@ -197,8 +197,8 @@ IdTable LocatedTriplesPerBlock::mergeTriplesImpl(size_t blockIndex,
   };
 
   while (rowIt != block.end() && locatedTripleIt != locatedTripleEnd) {
-    // A single three-way comparison instead of `<` and `==` (always inlined,
-    // see `util/Tie.h`).
+    // Compare the located triple and the row only once (three-way instead of
+    // `<` and then `==`, always inlined, see `util/Tie.h`).
     const auto& row = *rowIt;
     auto order =
         tieLocatedTriple<numIndexColumns, includeGraphColumn>(locatedTripleIt)
