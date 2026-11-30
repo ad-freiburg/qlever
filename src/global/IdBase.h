@@ -32,6 +32,7 @@
 #include "index/IdBitRepresentation.h"
 #include "rdfTypes/GeoPoint.h"
 #include "util/Algorithm.h"
+#include "util/CompilerExtensions.h"
 #include "util/DateYearDuration.h"
 #include "util/Exception.h"
 #include "util/TypeTraits.h"
@@ -440,13 +441,28 @@ class IdBase {
   // uses, rejects the branches below in a relaxed-constexpr function
   // ("expression `<statement>` is not a constant expression"), and nothing
   // compares `Id`s at compile time anyway.
-  [[nodiscard]] QL_CONSTEXPR auto compareThreeWay(const Derived& other) const {
+  //
+  // The common case (no `LocalVocabIndex`) is always inlined, the rest is a
+  // separate function that is never inlined, so that the comparison is cheap
+  // to inline into hot loops like the row comparisons of `LocatedTriples`.
+  [[nodiscard]] AD_ALWAYS_INLINE QL_CONSTEXPR ql::strong_ordering
+  compareThreeWay(const Derived& other) const {
+    using enum Datatype;
+    if (getDatatype() != LocalVocabIndex &&
+        other.getDatatype() != LocalVocabIndex) [[likely]] {
+      return derived().compareBitwiseImpl(other);
+    }
+    return compareThreeWayWithLocalVocab(other);
+  }
+
+ private:
+  // The part of `compareThreeWay` above where at least one of the two `Id`s is
+  // of type `LocalVocabIndex`.
+  [[nodiscard]] AD_NO_INLINE QL_CONSTEXPR ql::strong_ordering
+  compareThreeWayWithLocalVocab(const Derived& other) const {
     using enum Datatype;
     const auto type = getDatatype();
     const auto otherType = other.getDatatype();
-    if (type != LocalVocabIndex && otherType != LocalVocabIndex) {
-      return derived().compareBitwiseImpl(other);
-    }
     if (type == LocalVocabIndex && otherType == LocalVocabIndex) [[unlikely]] {
       return ql::compareThreeWay(*getLocalVocabIndex(),
                                  *other.getLocalVocabIndex());
@@ -486,6 +502,7 @@ class IdBase {
     return derived().compareBitwiseImpl(other);
   }
 
+ public:
   // The same as a static function with two arguments, for
   // `QL_DEFINE_CUSTOM_THREEWAY_OPERATOR` below.
   static QL_CONSTEXPR auto compareThreeWay(const Derived& left,
