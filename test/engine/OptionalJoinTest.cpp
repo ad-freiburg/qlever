@@ -615,7 +615,6 @@ TEST(OptionalJoin, limitAndOffsetArePushedDownToLeftChild) {
   }
 }
 
-// _____________________________________________________________________________
 // `OptionalJoin` pushes a `LIMIT` down to its left child, but still applies it
 // to its own result. For a lazy result, the runtime information of the
 // `OptionalJoin` then counts the rows after the `LIMIT`, as for an operation

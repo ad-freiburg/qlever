@@ -89,10 +89,8 @@ void Operation::addUnboundVariableWarningOrThrow(std::string warning) const {
 void Operation::updateRuntimeStats(bool applyToLimit, uint64_t numRows,
                                    uint64_t numCols,
                                    std::chrono::microseconds duration) const {
-  // Only an operation with `LimitOffsetHandling::NONE` gets its runtime
-  // information wrapped in a `LIMIT` row (see `runComputation`).
-  bool isRtiWrappedInLimit = !applyToLimit && externalLimitApplied_ &&
-                             handlesLimitOffset() == LimitOffsetHandling::NONE;
+  bool isRtiWrappedInLimit =
+      !applyToLimit && externalLimit_ == ExternalLimit::APPLIED_WITH_LIMIT_ROW;
   auto& rti =
       isRtiWrappedInLimit ? *runtimeInfo().children_.at(0) : runtimeInfo();
   rti.updateTotalTimeOfOptimizedOutChildren();
@@ -100,10 +98,11 @@ void Operation::updateRuntimeStats(bool applyToLimit, uint64_t numRows,
   rti.originalTotalTime_ = rti.totalTime_;
   rti.originalOperationTime_ = rti.getOperationTime();
   // Don't count the rows twice if the rti for the limit and the rti for the
-  // actual operation are the same (`LimitOffsetHandling::PARTIAL`). Then only
-  // the rows after the `LIMIT` are counted, as for an operation that handles
-  // the `LIMIT` itself.
-  if (isRtiWrappedInLimit || applyToLimit == externalLimitApplied_) {
+  // actual operation are the same (no `LIMIT` row). Then only the rows after
+  // the `LIMIT` are counted, as for an operation that handles the `LIMIT`
+  // itself.
+  if (isRtiWrappedInLimit ||
+      applyToLimit == (externalLimit_ != ExternalLimit::NOT_APPLIED)) {
     rti.numRows_ += numRows;
     rti.numCols_ = numCols;
   }
@@ -228,12 +227,16 @@ Result Operation::runComputation(const ad_utility::Timer& timer,
   // means that a lot of the time the limit is only artificially applied
   // during export, allowing the cache to reuse the same operation for
   // different limits and offsets.
-  if (handlesLimitOffset() == LimitOffsetHandling::NONE) {
-    runtimeInfo().addLimitOffsetRow(limitOffset_, true);
-  }
   if (handlesLimitOffset() != LimitOffsetHandling::FULL) {
-    AD_CONTRACT_CHECK(!externalLimitApplied_);
-    externalLimitApplied_ = !limitOffset_.isUnconstrained();
+    AD_CONTRACT_CHECK(externalLimit_ == ExternalLimit::NOT_APPLIED);
+    if (!limitOffset_.isUnconstrained()) {
+      externalLimit_ = handlesLimitOffset() == LimitOffsetHandling::NONE
+                           ? ExternalLimit::APPLIED_WITH_LIMIT_ROW
+                           : ExternalLimit::APPLIED_WITHOUT_LIMIT_ROW;
+    }
+    if (externalLimit_ == ExternalLimit::APPLIED_WITH_LIMIT_ROW) {
+      runtimeInfo().addLimitOffsetRow(limitOffset_, true);
+    }
     // See the NOTE above `runOnNewChunkComputed` for the `weak_ptr`.
     result.applyLimitOffset(
         limitOffset_,

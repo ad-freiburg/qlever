@@ -1145,7 +1145,6 @@ TEST(Union, limitAndOffsetArePushedDownToChildren) {
   }
 }
 
-// _____________________________________________________________________________
 // `Union` pushes a `LIMIT` down to its children, but still applies it to its
 // own result. For a lazy result, the runtime information of the `Union` then
 // counts the rows after the `LIMIT`, as for an operation that handles the
