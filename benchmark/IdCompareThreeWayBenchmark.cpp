@@ -10,8 +10,9 @@
 // Measure the comparison of `Id`s (`IdBase::compareThreeWay`) in the loops
 // where it matters: the sort of an `IdTable` by several columns and a zipper
 // join (both with the real functions of the engine), sorting a vector of `Id`s,
-// the lexicographic comparison of triples (as in `LocatedTriples.cpp`), and
-// comparisons where one `Id` is of type `LocalVocabIndex` (the rare case).
+// the plain comparison of two `Id`s, the lexicographic comparison of triples
+// via `std::tie` (as in `LocatedTriples.cpp`), and comparisons where one `Id`
+// is of type `LocalVocabIndex` (the rare case).
 
 #include <algorithm>
 #include <array>
@@ -38,7 +39,7 @@ namespace {
 // The sizes are chosen such that the data of every measurement is much larger
 // than the caches, so that each comparison works on fresh data.
 constexpr size_t numIds = 10'000'000;
-constexpr size_t numTriplePairs = 60'000'000;
+constexpr size_t numTriplePairs = 30'000'000;
 constexpr size_t numIdPairs = 60'000'000;
 constexpr size_t numRows = 5'000'000;
 
@@ -75,6 +76,17 @@ std::vector<std::pair<Triple, Triple>> makeTriplePairs(std::mt19937_64& gen) {
       b[1] = randomId(gen);
     }
     pairs.emplace_back(a, b);
+  }
+  return pairs;
+}
+
+// Pairs of `Id`s of which every third pair is equal.
+std::vector<std::pair<Id, Id>> makeIdPairs(std::mt19937_64& gen) {
+  std::vector<std::pair<Id, Id>> pairs;
+  pairs.reserve(numIdPairs);
+  for (size_t i = 0; i < numIdPairs; ++i) {
+    Id left = randomId(gen);
+    pairs.emplace_back(left, i % 3 == 0 ? left : randomId(gen));
   }
   return pairs;
 }
@@ -128,6 +140,15 @@ countLessPairs(const std::vector<std::pair<Id, Id>>& pairs) {
   size_t count = 0;
   for (const auto& [a, b] : pairs) {
     count += a < b;
+  }
+  return count;
+}
+
+AD_NO_INLINE size_t
+countEqualPairs(const std::vector<std::pair<Id, Id>>& pairs) {
+  size_t count = 0;
+  for (const auto& [a, b] : pairs) {
+    count += a == b;
   }
   return count;
 }
@@ -191,7 +212,7 @@ class IdCompareThreeWayBenchmark : public BenchmarkInterface {
     BenchmarkResults results{};
     std::mt19937_64 gen{42};
     // Every data set only lives in its own scope, so that the largest one (the
-    // pairs of triples, about 6 GB with the split layout) is never in memory
+    // pairs of triples, about 3 GB with the split layout) is never in memory
     // together with the others. `addMeasurement` measures right away.
     {
       const auto table = makeTable(gen);
@@ -221,14 +242,23 @@ class IdCompareThreeWayBenchmark : public BenchmarkInterface {
           });
     }
     {
+      const auto idPairs = makeIdPairs(gen);
+      results.addMeasurement("60 million pairs of Ids, a < b", [&idPairs] {
+        AD_LOG_INFO << "Less " << countLessPairs(idPairs) << std::endl;
+      });
+      results.addMeasurement("60 million pairs of Ids, a == b", [&idPairs] {
+        AD_LOG_INFO << "Equal " << countEqualPairs(idPairs) << std::endl;
+      });
+    }
+    {
       const auto triplePairs = makeTriplePairs(gen);
       results.addMeasurement(
-          "60 million pairs of triples, tie(a) < tie(b)", [&triplePairs] {
+          "30 million pairs of triples, tie(a) < tie(b)", [&triplePairs] {
             AD_LOG_INFO << "Less " << countLessTriples(triplePairs)
                         << std::endl;
           });
       results.addMeasurement(
-          "60 million pairs of triples, tie(a) == tie(b)", [&triplePairs] {
+          "30 million pairs of triples, tie(a) == tie(b)", [&triplePairs] {
             AD_LOG_INFO << "Equal " << countEqualTriples(triplePairs)
                         << std::endl;
           });
