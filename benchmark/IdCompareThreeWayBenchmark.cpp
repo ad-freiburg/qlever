@@ -11,8 +11,9 @@
 // where it matters: the sort of an `IdTable` by several columns and a zipper
 // join (both with the real functions of the engine), sorting a vector of `Id`s,
 // the plain comparison of two `Id`s, the lexicographic comparison of triples
-// via `std::tie` and via `ad_utility::tie` (as in `LocatedTriples.cpp`), and
-// comparisons where one `Id` is of type `LocalVocabIndex` (the rare case).
+// via `std::tie` and via `ad_utility::tie`, comparisons where one `Id` is of
+// type `LocalVocabIndex` (the rare case), and the functions of
+// `LocatedTriples.cpp` that compare `Id`s.
 
 #include <algorithm>
 #include <array>
@@ -25,9 +26,14 @@
 #include "../benchmark/infrastructure/Benchmark.h"
 #include "engine/idTable/IdTable.h"
 #include "global/Id.h"
+#include "global/IdTriple.h"
+#include "index/CompressedRelationMetadata.h"
 #include "index/IdTableUtils.h"
+#include "index/KeyOrder.h"
+#include "index/LocatedTriples.h"
 #include "index/SortConfig.h"
 #include "util/AllocatorWithLimit.h"
+#include "util/CancellationHandle.h"
 #include "util/CompilerExtensions.h"
 #include "util/GlobalExecutor.h"
 #include "util/Log.h"
@@ -43,6 +49,9 @@ constexpr size_t numIds = 10'000'000;
 constexpr size_t numTriplePairs = 30'000'000;
 constexpr size_t numIdPairs = 60'000'000;
 constexpr size_t numRows = 5'000'000;
+constexpr size_t numIdTriples = 5'000'000;
+constexpr size_t numBlocks = 100'000;
+constexpr size_t numLocatedTriples = 1'000'000;
 
 // A random `Id` of one of the most common datatypes of an index.
 Id randomId(std::mt19937_64& gen) {
@@ -167,17 +176,25 @@ countEqualPairs(const std::vector<std::pair<Id, Id>>& pairs) {
   return count;
 }
 
-// A table with three columns, of which the first two have few distinct values,
-// so that the sort by all three columns has to compare several columns.
-IdTable makeTable(std::mt19937_64& gen) {
+// A row of three columns, of which the first two have few distinct values, so
+// that the comparison of two rows has to compare several columns.
+Triple randomRow(std::mt19937_64& gen) {
   std::uniform_int_distribution<uint64_t> few(0, 1'000);
   std::uniform_int_distribution<uint64_t> many(0, 1'000'000'000);
+  return {Id::makeFromVocabIndex(VocabIndex::make(few(gen))),
+          Id::makeFromInt(static_cast<int64_t>(few(gen))),
+          Id::makeFromVocabIndex(VocabIndex::make(many(gen)))};
+}
+
+// A table of `numRows` rows from `randomRow`.
+IdTable makeTable(std::mt19937_64& gen) {
   IdTable table{3, ad_utility::makeUnlimitedAllocator<Id>()};
   table.resize(numRows);
   for (size_t i = 0; i < numRows; ++i) {
-    table(i, 0) = Id::makeFromVocabIndex(VocabIndex::make(few(gen)));
-    table(i, 1) = Id::makeFromInt(static_cast<int64_t>(few(gen)));
-    table(i, 2) = Id::makeFromVocabIndex(VocabIndex::make(many(gen)));
+    auto row = randomRow(gen);
+    for (size_t j = 0; j < 3; ++j) {
+      table(i, j) = row[j];
+    }
   }
   return table;
 }
@@ -214,6 +231,55 @@ AD_NO_INLINE size_t zipperJoin(const std::vector<Id>& left,
       left, right, std::less<>{}, [&count](auto, auto) { ++count; },
       ad_utility::noop, ad_utility::noop);
   return count;
+}
+
+// Random `IdTriple`s with the rows of `randomRow` and a fixed graph.
+std::vector<IdTriple<0>> makeIdTriples(size_t n, std::mt19937_64& gen) {
+  std::vector<IdTriple<0>> triples;
+  triples.reserve(n);
+  for (size_t i = 0; i < n; ++i) {
+    auto [a, b, c] = randomRow(gen);
+    triples.emplace_back(std::array<Id, 4>{
+        a, b, c, Id::makeFromVocabIndex(VocabIndex::make(0))});
+  }
+  return triples;
+}
+
+// The metadata of `numBlocks` blocks of a permutation, with the first and last
+// triples of the blocks taken from sorted random triples.
+std::vector<CompressedBlockMetadata> makeBlockMetadata(std::mt19937_64& gen) {
+  auto borders = makeIdTriples(2 * numBlocks, gen);
+  std::sort(borders.begin(), borders.end());
+  std::vector<CompressedBlockMetadata> blocks;
+  blocks.reserve(numBlocks);
+  for (size_t i = 0; i < numBlocks; ++i) {
+    blocks.push_back(
+        CompressedBlockMetadata{{{},
+                                 0,
+                                 borders[2 * i].toPermutedTriple(),
+                                 borders[2 * i + 1].toPermutedTriple(),
+                                 std::nullopt,
+                                 false},
+                                i});
+  }
+  return blocks;
+}
+
+// `numLocatedTriples` inserted and deleted triples, all in block 0.
+LocatedTriplesPerBlock makeLocatedTriples(std::mt19937_64& gen) {
+  std::vector<LocatedTriple> locatedTriples;
+  locatedTriples.reserve(numLocatedTriples);
+  for (const auto& triple : makeIdTriples(numLocatedTriples, gen)) {
+    locatedTriples.push_back({0, triple, locatedTriples.size() % 2 == 0});
+  }
+  LocatedTriplesPerBlock result;
+  result.add(locatedTriples);
+  result.consolidateAllBlocks();
+  return result;
+}
+
+AD_NO_INLINE void sortIdTriples(std::vector<IdTriple<0>>& triples) {
+  std::sort(triples.begin(), triples.end());
 }
 
 class IdCompareThreeWayBenchmark : public BenchmarkInterface {
@@ -290,6 +356,36 @@ class IdCompareThreeWayBenchmark : public BenchmarkInterface {
           [&pairsWithLocalVocab] {
             AD_LOG_INFO << "Less " << countLessPairs(pairsWithLocalVocab)
                         << std::endl;
+          });
+    }
+    // The functions of `LocatedTriples.cpp` that compare `Id`s via
+    // `IdTriple::compareThreeWay` and `ad_utility::tie`.
+    {
+      const auto idTriples = makeIdTriples(numIdTriples, gen);
+      results.addMeasurement("sort 5 million IdTriples", [&idTriples] {
+        auto copy = idTriples;
+        sortIdTriples(copy);
+        AD_LOG_INFO << "Sorted " << copy.size() << std::endl;
+      });
+      const auto blocks = makeBlockMetadata(gen);
+      results.addMeasurement(
+          "locateTriplesInPermutation, 5 million triples into 100k blocks",
+          [&idTriples, &blocks] {
+            auto located = LocatedTriple::locateTriplesInPermutation(
+                idTriples, blocks, qlever::KeyOrder{0, 1, 2, 3}, true,
+                std::make_shared<ad_utility::CancellationHandle<>>());
+            AD_LOG_INFO << "Located " << located.size() << std::endl;
+          });
+    }
+    {
+      IdTable block = makeTable(gen);
+      sortTable(block);
+      const auto locatedTriples = makeLocatedTriples(gen);
+      results.addMeasurement(
+          "mergeTriples, block of 5 million rows with 1 million updates",
+          [&block, &locatedTriples] {
+            auto merged = locatedTriples.mergeTriples(0, block, 3, false);
+            AD_LOG_INFO << "Merged " << merged.numRows() << std::endl;
           });
     }
     return results;

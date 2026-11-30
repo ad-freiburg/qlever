@@ -170,15 +170,6 @@ IdTable LocatedTriplesPerBlock::mergeTriplesImpl(size_t blockIndex,
 
   const auto& locatedTriples = *map_.at(blockIndex);
 
-  auto lessThan = [](const auto& lt, const auto& row) {
-    return tieLocatedTriple<numIndexColumns, includeGraphColumn>(lt) <
-           tieIdTableRow<numIndexColumns, includeGraphColumn>(row);
-  };
-  auto equal = [](const auto& lt, const auto& row) {
-    return tieLocatedTriple<numIndexColumns, includeGraphColumn>(lt) ==
-           tieIdTableRow<numIndexColumns, includeGraphColumn>(row);
-  };
-
   auto rowIt = block.begin();
   auto sortedLocatedTriples = locatedTriples.getSortedView();
   auto locatedTripleIt = sortedLocatedTriples.begin();
@@ -206,13 +197,20 @@ IdTable LocatedTriplesPerBlock::mergeTriplesImpl(size_t blockIndex,
   };
 
   while (rowIt != block.end() && locatedTripleIt != locatedTripleEnd) {
-    if (lessThan(locatedTripleIt, *rowIt)) {
+    // A single three-way comparison instead of `<` and `==` (always inlined,
+    // see `util/Tie.h`).
+    const auto& row = *rowIt;
+    auto order =
+        tieLocatedTriple<numIndexColumns, includeGraphColumn>(locatedTripleIt)
+            .compareThreeWay(
+                tieIdTableRow<numIndexColumns, includeGraphColumn>(row));
+    if (order < 0) {
       if (locatedTripleIt->insertOrDelete_) {
         // Insertion of a non-existent triple.
         writeLocatedTripleToResult(*locatedTripleIt);
       }
       locatedTripleIt++;
-    } else if (equal(locatedTripleIt, *rowIt)) {
+    } else if (order == 0) {
       if (!locatedTripleIt->insertOrDelete_) {
         // Deletion of an existing triple.
         rowIt++;
