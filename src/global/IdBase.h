@@ -500,13 +500,17 @@ class IdBase {
   // `std::three_way_comparable` and thus the comparison of tuples of `Id`s.
   QL_DEFINE_CUSTOM_THREEWAY_OPERATOR(Derived)
 
-  // NOTE: Equal bits imply equal `Id`s (also for `LocalVocabIndex`, where the
-  // bits are a pointer to the entry), and if neither `Id` is a
-  // `LocalVocabIndex`, different bits imply different `Id`s. Only the
-  // remaining case needs `compareThreeWay`. The non-short-circuiting `|` allows
-  // the compiler to not branch on `sameBits` (GCC does so), which is hard to
-  // predict when equal and different `Id`s alternate (for example, small
-  // groups in a `GROUP BY`).
+  // Return true iff the two `Id`s are equal. Compare the bits first, and only
+  // call `compareThreeWay` if the bits differ and one of the `Id`s is a
+  // `LocalVocabIndex`.
+  //
+  // NOTE 1: Equal bits imply equal `Id`s (also for a `LocalVocabIndex`, where
+  // the bits are a pointer to the entry). If neither `Id` is a
+  // `LocalVocabIndex`, different bits imply different `Id`s.
+  //
+  // NOTE 2: The non-short-circuiting `|` allows the compiler to not branch on
+  // `sameBits` (GCC does so), which is hard to predict when equal and
+  // different `Id`s alternate (for example, small groups in a `GROUP BY`).
   friend QL_CONSTEXPR bool operator==(const Derived& left,
                                       const Derived& right) {
     using enum Datatype;
