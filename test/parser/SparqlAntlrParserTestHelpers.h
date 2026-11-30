@@ -1260,13 +1260,14 @@ auto parse =
       // We might parse updates here, should we move the blank node manager out
       // to make it testable/accessible?
       static ad_utility::BlankNodeManager blankNodeManager;
-      ParserAndVisitor p{&blankNodeManager,
-                         encodedIriManager(),
-                         ad_utility::testing::makeAllocator(),
-                         input,
-                         std::move(prefixes),
-                         std::move(clauses),
-                         disableSomeChecks};
+      ParserAndVisitor p{
+          &blankNodeManager,
+          encodedIriManager(),
+          ad_utility::testing::makeAllocator(),
+          ParserAndVisitor::unescapeUnicodeSequences(input).input_,
+          std::move(prefixes),
+          std::move(clauses),
+          disableSomeChecks};
       if (testInsideConstructTemplate) {
         p.visitor_.setParseModeToInsideConstructTemplateForTesting();
       }
