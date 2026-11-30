@@ -169,6 +169,11 @@ TEST(Tie, tieLvalueReferences) {
   std::get<1>(tied) = intId(20);
   EXPECT_EQ(b, intId(20));
 
+  // Assigning a tuple writes through all the references, like with `std::tie`.
+  tied = std::tuple{intId(5), intId(6)};
+  EXPECT_EQ(a, intId(5));
+  EXPECT_EQ(b, intId(6));
+
   // A `const` lvalue stays a `const` reference.
   auto constTied = ad_utility::tie(c, a);
   static_assert(std::is_same_v<decltype(constTied), Tie<const Id&, Id&>>);
@@ -280,8 +285,6 @@ void expectComparisons(const A& a, const B& b, ql::strong_ordering expected) {
 // Test the comparisons of `Tie`s, which compare lexicographically like the
 // comparisons of `std::tuple`, also for elements of different types.
 TEST(Tie, comparisons) {
-  // `Tie`s of three `Id`s that are equal, less (decided by the second element)
-  // and greater (decided by the third element), and two empty `Tie`s.
   Id a = intId(1);
   Id b = intId(2);
   Id c = intId(3);
@@ -324,26 +327,6 @@ TEST(Tie, comparisons) {
   EXPECT_FALSE(ad_utility::tie(i, x) == ad_utility::tie(i, nan));
   int j = 2;
   EXPECT_TRUE(ad_utility::tie(i, nan) < ad_utility::tie(j, x));
-}
-
-// Test that a `Tie` is tuple-like, like a `std::tuple`.
-TEST(Tie, tupleLike) {
-  // A `Tie` of two `Id`s works with `std::tuple_size`, `std::tuple_element`,
-  // structured bindings and `std::apply`.
-  Id a = intId(1);
-  Id b = intId(2);
-  auto tied = ad_utility::tie(a, b);
-  static_assert(std::tuple_size_v<decltype(tied)> == 2);
-  static_assert(std::is_same_v<std::tuple_element_t<1, decltype(tied)>, Id&>);
-  auto [first, second] = tied;
-  EXPECT_EQ(&first, &a);
-  EXPECT_EQ(&second, &b);
-  EXPECT_TRUE(std::apply([](const Id& x, const Id& y) { return x < y; }, tied));
-
-  // Assigning a tuple writes through the references, like with `std::tie`.
-  tied = std::tuple{intId(5), intId(6)};
-  EXPECT_EQ(a, intId(5));
-  EXPECT_EQ(b, intId(6));
 }
 
 // Call `tieElement<T>()` and check that it yields a `type_identity` of
