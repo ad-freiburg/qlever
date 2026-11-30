@@ -48,14 +48,27 @@ class QueryExecutionContext;
 // the left input in `WrittenRow`, and `finishPreviousLeftRows` are only needed
 // for the lazy join, which finishes the left rows per block, when the block may
 // already be gone.
+//
+// Terminology:
+// - A *pair* is a row that the join writes from a left and a right row.
+// - A pair *matches* if the condition holds for it.
+// - A *candidate* is a left row (only its columns from the left) that has at
+//   least one pair, but no matching pair so far. It is stored outside of the
+//   result (in `candidates_`) and becomes a row with UNDEF on the right when
+//   its left row is *finished* (gets no more partners, see
+//   `finishPreviousLeftRows`) without a match. If a matching pair comes later,
+//   the candidate becomes invalid.
+// - The *state* of a left row is `MATCHED` or the index of its candidate.
 class OptionalJoinConditionFilter : public ad_utility::RowFilter {
  public:
   using Condition = std::vector<sparqlExpression::SparqlExpressionPimpl>;
 
  private:
   const QueryExecutionContext& qec_;
-  // All expressions have to be true, like several FILTERs. It must stay alive
-  // as long as this object.
+  // The expressions of the condition. All of them have to evaluate to `true`
+  // for a row to match (like several FILTER clauses, which behave like a
+  // logical AND). The object this reference refers to has to stay alive longer
+  // than this `OptionalJoinConditionFilter`.
   const Condition& condition_;
   // The variables of the rows that the `AddCombinedRowToIdTable` writes, in
   // the order of its columns.
@@ -112,7 +125,7 @@ class OptionalJoinConditionFilter : public ad_utility::RowFilter {
   // Keep only the rows `begin + i` of `result` for which `isKept[i]` is true.
   // The order of the kept rows stays the same.
   void removeRowsThatAreNotKept(IdTable& result, size_t begin,
-                                const std::vector<char>& isKept) const;
+                                ql::span<const char> isKept) const;
 
   // Append a row with UNDEF on the right to `result` for each valid candidate.
   void appendValidCandidates(IdTable& result, LocalVocab& localVocab);

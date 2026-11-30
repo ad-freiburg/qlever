@@ -76,7 +76,7 @@ void OptionalJoinConditionFilter::addCandidate(
 
 // _____________________________________________________________________________
 void OptionalJoinConditionFilter::removeRowsThatAreNotKept(
-    IdTable& result, size_t begin, const std::vector<char>& isKept) const {
+    IdTable& result, size_t begin, ql::span<const char> isKept) const {
   const size_t numKept = ql::ranges::count(isKept, 1);
   // Nothing to remove.
   if (numKept == isKept.size()) {
