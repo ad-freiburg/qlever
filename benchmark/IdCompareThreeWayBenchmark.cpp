@@ -11,8 +11,8 @@
 // where it matters: the sort of an `IdTable` by several columns and a zipper
 // join (both with the real functions of the engine), sorting a vector of `Id`s,
 // the plain comparison of two `Id`s, the lexicographic comparison of triples
-// via `std::tie` (as in `LocatedTriples.cpp`), and comparisons where one `Id`
-// is of type `LocalVocabIndex` (the rare case).
+// via `std::tie` and via `ad_utility::tie` (as in `LocatedTriples.cpp`), and
+// comparisons where one `Id` is of type `LocalVocabIndex` (the rare case).
 
 #include <algorithm>
 #include <array>
@@ -31,6 +31,7 @@
 #include "util/CompilerExtensions.h"
 #include "util/GlobalExecutor.h"
 #include "util/Log.h"
+#include "util/Tie.h"
 #include "util/TransparentFunctors.h"
 #include "util/joinAlgorithms/JoinAlgorithms.h"
 
@@ -117,20 +118,33 @@ AD_NO_INLINE void sortIds(std::vector<Id>& ids) {
   std::sort(ids.begin(), ids.end());
 }
 
-AD_NO_INLINE size_t
-countLessTriples(const std::vector<std::pair<Triple, Triple>>& pairs) {
+// The two ways to tie the elements of a triple: `std::tie` and
+// `ad_utility::tie`, whose comparisons are always inlined.
+struct StdTie {
+  auto operator()(const Triple& t) const { return std::tie(t[0], t[1], t[2]); }
+};
+struct AdUtilityTie {
+  auto operator()(const Triple& t) const {
+    return ad_utility::tie(t[0], t[1], t[2]);
+  }
+};
+
+template <typename TieFunction>
+AD_NO_INLINE size_t countLessTriples(
+    const std::vector<std::pair<Triple, Triple>>& pairs, TieFunction tie) {
   size_t count = 0;
   for (const auto& [a, b] : pairs) {
-    count += std::tie(a[0], a[1], a[2]) < std::tie(b[0], b[1], b[2]);
+    count += tie(a) < tie(b);
   }
   return count;
 }
 
-AD_NO_INLINE size_t
-countEqualTriples(const std::vector<std::pair<Triple, Triple>>& pairs) {
+template <typename TieFunction>
+AD_NO_INLINE size_t countEqualTriples(
+    const std::vector<std::pair<Triple, Triple>>& pairs, TieFunction tie) {
   size_t count = 0;
   for (const auto& [a, b] : pairs) {
-    count += std::tie(a[0], a[1], a[2]) == std::tie(b[0], b[1], b[2]);
+    count += tie(a) == tie(b);
   }
   return count;
 }
@@ -252,16 +266,22 @@ class IdCompareThreeWayBenchmark : public BenchmarkInterface {
     }
     {
       const auto triplePairs = makeTriplePairs(gen);
-      results.addMeasurement(
-          "30 million pairs of triples, tie(a) < tie(b)", [&triplePairs] {
-            AD_LOG_INFO << "Less " << countLessTriples(triplePairs)
-                        << std::endl;
-          });
-      results.addMeasurement(
-          "30 million pairs of triples, tie(a) == tie(b)", [&triplePairs] {
-            AD_LOG_INFO << "Equal " << countEqualTriples(triplePairs)
-                        << std::endl;
-          });
+      auto measureTie = [&results, &triplePairs](std::string name, auto tie) {
+        results.addMeasurement(
+            "30 million pairs of triples, " + name + "(a) < " + name + "(b)",
+            [&triplePairs, tie] {
+              AD_LOG_INFO << "Less " << countLessTriples(triplePairs, tie)
+                          << std::endl;
+            });
+        results.addMeasurement(
+            "30 million pairs of triples, " + name + "(a) == " + name + "(b)",
+            [&triplePairs, tie] {
+              AD_LOG_INFO << "Equal " << countEqualTriples(triplePairs, tie)
+                          << std::endl;
+            });
+      };
+      measureTie("std::tie", StdTie{});
+      measureTie("ad_utility::tie", AdUtilityTie{});
     }
     {
       const auto pairsWithLocalVocab = makePairsWithLocalVocab(gen);

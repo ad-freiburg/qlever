@@ -10,6 +10,7 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <limits>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -22,6 +23,7 @@
 #include "util/ConstexprUtils.h"
 #include "util/Tie.h"
 
+using ad_utility::Tie;
 using ad_utility::tieElement;
 using ad_utility::TieElement;
 using ad_utility::tieElementsByIndexSequence;
@@ -62,7 +64,7 @@ TEST(Tie, lvalueReferences) {
 
   TableOfIds::row_reference row = table[0];
   auto tied = tieElementsByIndexSequence(row, std::index_sequence<0, 2>{});
-  static_assert(std::is_same_v<decltype(tied), std::tuple<Id&, Id&>>);
+  static_assert(std::is_same_v<decltype(tied), Tie<Id&, Id&>>);
 
   // The tuple refers to the elements of the table ...
   EXPECT_EQ(&std::get<0>(tied), &table(0, 0));
@@ -78,8 +80,7 @@ TEST(Tie, lvalueReferences) {
   TableOfIds::const_row_reference constRow = constTable[1];
   auto constTied =
       tieElementsByIndexSequence(constRow, std::index_sequence<1, 2>{});
-  static_assert(
-      std::is_same_v<decltype(constTied), std::tuple<const Id&, const Id&>>);
+  static_assert(std::is_same_v<decltype(constTied), Tie<const Id&, const Id&>>);
   EXPECT_EQ(std::get<0>(constTied), intId(5));
   EXPECT_EQ(std::get<1>(constTied), intId(6));
 
@@ -109,9 +110,8 @@ TEST(Tie, proxies) {
   column.push_back(intId(30));
 
   auto tied = tieElementsByIndexSequence(column, std::index_sequence<0, 2>{});
-  static_assert(
-      std::is_same_v<decltype(tied),
-                     std::tuple<splitLayout::IdRef, splitLayout::IdRef>>);
+  static_assert(std::is_same_v<decltype(tied),
+                               Tie<splitLayout::IdRef, splitLayout::IdRef>>);
   EXPECT_EQ(static_cast<Id>(std::get<0>(tied)), intId(10));
   EXPECT_EQ(static_cast<Id>(std::get<1>(tied)), intId(30));
 
@@ -138,8 +138,8 @@ TEST(Tie, proxies) {
   auto constTied =
       tieElementsByIndexSequence(constColumn, std::index_sequence<1, 2>{});
   static_assert(
-      std::is_same_v<decltype(constTied), std::tuple<splitLayout::ConstIdRef,
-                                                     splitLayout::ConstIdRef>>);
+      std::is_same_v<decltype(constTied),
+                     Tie<splitLayout::ConstIdRef, splitLayout::ConstIdRef>>);
   EXPECT_EQ(static_cast<Id>(std::get<0>(constTied)), Id::makeFromBool(true));
   EXPECT_EQ(static_cast<Id>(std::get<1>(constTied)), intId(31));
 
@@ -150,15 +150,15 @@ TEST(Tie, proxies) {
   EXPECT_EQ(static_cast<Id>(std::get<1>(viaValueSequence)), intId(11));
 }
 
-// Test that `ad_utility::tie` with lvalues behaves exactly like `std::tie`.
+// Test that `ad_utility::tie` with lvalues behaves like `std::tie`.
 TEST(Tie, tieLvalueReferences) {
   Id a = intId(1);
   Id b = intId(2);
   const Id c = intId(3);
 
   auto tied = ad_utility::tie(a, b);
-  static_assert(std::is_same_v<decltype(tied), decltype(std::tie(a, b))>);
-  static_assert(std::is_same_v<decltype(tied), std::tuple<Id&, Id&>>);
+  static_assert(std::is_base_of_v<decltype(std::tie(a, b)), decltype(tied)>);
+  static_assert(std::is_same_v<decltype(tied), Tie<Id&, Id&>>);
 
   // The tuple refers to the variables ...
   EXPECT_EQ(&std::get<0>(tied), &a);
@@ -171,8 +171,7 @@ TEST(Tie, tieLvalueReferences) {
 
   // A `const` lvalue stays a `const` reference.
   auto constTied = ad_utility::tie(c, a);
-  static_assert(
-      std::is_same_v<decltype(constTied), std::tuple<const Id&, Id&>>);
+  static_assert(std::is_same_v<decltype(constTied), Tie<const Id&, Id&>>);
   EXPECT_EQ(&std::get<0>(constTied), &c);
 
   // The elements of a table can be compared lexicographically, like with
@@ -200,9 +199,8 @@ TEST(Tie, tieProxies) {
   column.push_back(intId(30));
 
   auto tied = ad_utility::tie(column[0], column[2]);
-  static_assert(
-      std::is_same_v<decltype(tied),
-                     std::tuple<splitLayout::IdRef, splitLayout::IdRef>>);
+  static_assert(std::is_same_v<decltype(tied),
+                               Tie<splitLayout::IdRef, splitLayout::IdRef>>);
   EXPECT_EQ(static_cast<Id>(std::get<0>(tied)), intId(10));
   EXPECT_EQ(static_cast<Id>(std::get<1>(tied)), intId(30));
 
@@ -217,8 +215,7 @@ TEST(Tie, tieProxies) {
   // Proxies and lvalues can be mixed.
   Id a = intId(5);
   auto mixed = ad_utility::tie(a, column[1]);
-  static_assert(
-      std::is_same_v<decltype(mixed), std::tuple<Id&, splitLayout::IdRef>>);
+  static_assert(std::is_same_v<decltype(mixed), Tie<Id&, splitLayout::IdRef>>);
   std::get<0>(mixed) = intId(6);
   std::get<1>(mixed) = intId(7);
   EXPECT_EQ(a, intId(6));
@@ -228,8 +225,8 @@ TEST(Tie, tieProxies) {
   const auto& constColumn = column;
   auto constTied = ad_utility::tie(constColumn[0], constColumn[1]);
   static_assert(
-      std::is_same_v<decltype(constTied), std::tuple<splitLayout::ConstIdRef,
-                                                     splitLayout::ConstIdRef>>);
+      std::is_same_v<decltype(constTied),
+                     Tie<splitLayout::ConstIdRef, splitLayout::ConstIdRef>>);
   EXPECT_EQ(static_cast<Id>(std::get<0>(constTied)), intId(11));
   EXPECT_EQ(static_cast<Id>(std::get<1>(constTied)), intId(7));
 
@@ -259,9 +256,90 @@ TEST(Tie, constexprAndEdgeCases) {
   static_assert(std::get<0>(viaHelper) == 1 && std::get<1>(viaHelper) == 3);
 
   Id a = intId(1);
-  static_assert(std::is_same_v<decltype(ad_utility::tie()), std::tuple<>>);
-  static_assert(std::is_same_v<decltype(ad_utility::tie(a)), std::tuple<Id&>>);
+  static_assert(std::is_same_v<decltype(ad_utility::tie()), Tie<>>);
+  static_assert(std::is_same_v<decltype(ad_utility::tie(a)), Tie<Id&>>);
   EXPECT_EQ(&std::get<0>(ad_utility::tie(a)), &a);
+}
+
+// Check all comparison operators of the `Tie`s `a` and `b` against `expected`,
+// the expected result of their three-way comparison.
+template <typename A, typename B>
+void expectComparisons(const A& a, const B& b, ql::strong_ordering expected) {
+  EXPECT_TRUE(a.compareThreeWay(b) == expected);
+  EXPECT_EQ(a == b, expected == 0);
+  EXPECT_EQ(a != b, expected != 0);
+  EXPECT_EQ(a < b, expected < 0);
+  EXPECT_EQ(a <= b, expected <= 0);
+  EXPECT_EQ(a > b, expected > 0);
+  EXPECT_EQ(a >= b, expected >= 0);
+#ifndef QLEVER_CPP_17
+  EXPECT_TRUE((a <=> b) == expected);
+#endif
+}
+
+// Test the comparisons of `Tie`s, which compare lexicographically like the
+// comparisons of `std::tuple`, also for elements of different types.
+TEST(Tie, comparisons) {
+  Id a = intId(1);
+  Id b = intId(2);
+  Id c = intId(3);
+  static_assert(std::is_same_v<decltype(ad_utility::tie(a).compareThreeWay(
+                                   ad_utility::tie(b))),
+                               ql::strong_ordering>);
+  expectComparisons(ad_utility::tie(a, b, c), ad_utility::tie(a, b, c),
+                    ql::strong_ordering::equal);
+  expectComparisons(ad_utility::tie(a, b, c), ad_utility::tie(a, c, a),
+                    ql::strong_ordering::less);
+  expectComparisons(ad_utility::tie(a, b, c), ad_utility::tie(a, b, b),
+                    ql::strong_ordering::greater);
+  expectComparisons(ad_utility::tie(), ad_utility::tie(),
+                    ql::strong_ordering::equal);
+
+  // `Id`s and proxies of the split layout are compared with each other.
+  IdColumnVector<TestAllocator> column{testAllocator()};
+  column.push_back(intId(1));
+  column.push_back(intId(3));
+  const auto& constColumn = column;
+  expectComparisons(ad_utility::tie(a, c),
+                    ad_utility::tie(column[0], column[1]),
+                    ql::strong_ordering::equal);
+  expectComparisons(ad_utility::tie(constColumn[0], constColumn[1]),
+                    ad_utility::tie(a, b), ql::strong_ordering::greater);
+  expectComparisons(ad_utility::tie(column[0], b),
+                    ad_utility::tie(constColumn[0], column[1]),
+                    ql::strong_ordering::less);
+
+  // The result is the common comparison category of the elements, here a
+  // `partial_ordering`, because of the `double`s.
+  int i = 1;
+  double x = 1.0;
+  double nan = std::numeric_limits<double>::quiet_NaN();
+  auto order = ad_utility::tie(i, x).compareThreeWay(ad_utility::tie(i, nan));
+  static_assert(std::is_same_v<decltype(order), ql::partial_ordering>);
+  EXPECT_TRUE(order == ql::partial_ordering::unordered);
+  EXPECT_FALSE(ad_utility::tie(i, x) < ad_utility::tie(i, nan));
+  EXPECT_FALSE(ad_utility::tie(i, x) > ad_utility::tie(i, nan));
+  EXPECT_FALSE(ad_utility::tie(i, x) == ad_utility::tie(i, nan));
+  int j = 2;
+  EXPECT_TRUE(ad_utility::tie(i, nan) < ad_utility::tie(j, x));
+}
+
+// Test that a `Tie` is tuple-like, like a `std::tuple`.
+TEST(Tie, tupleLike) {
+  Id a = intId(1);
+  Id b = intId(2);
+  auto tied = ad_utility::tie(a, b);
+  static_assert(std::tuple_size_v<decltype(tied)> == 2);
+  static_assert(std::is_same_v<std::tuple_element_t<1, decltype(tied)>, Id&>);
+  auto [first, second] = tied;
+  EXPECT_EQ(&first, &a);
+  EXPECT_EQ(&second, &b);
+  EXPECT_TRUE(std::apply([](const Id& x, const Id& y) { return x < y; }, tied));
+
+  // Assigning a tuple writes through the references, like with `std::tie`.
+  tied = std::tuple{intId(5), intId(6)};
+  EXPECT_EQ(a, intId(5));
+  EXPECT_EQ(b, intId(6));
 }
 
 // Call `tieElement<T>()` and check that it yields a `type_identity` of
@@ -357,7 +435,7 @@ template <typename Table>
 void expectTieConstRowReferencesByValue(const Table& table) {
   using ConstRef = typename Table::const_row_reference::Base;
   auto tied = ad_utility::tie(ConstRef{&table, 0}, ConstRef{&table, 1});
-  static_assert(std::is_same_v<decltype(tied), std::tuple<ConstRef, ConstRef>>);
+  static_assert(std::is_same_v<decltype(tied), Tie<ConstRef, ConstRef>>);
 
   // The proxies in the tuple refer to the rows of the table.
   EXPECT_EQ(std::get<0>(tied).rowIndex(), 0u);
@@ -370,7 +448,7 @@ void expectTieConstRowReferencesByValue(const Table& table) {
   // An lvalue stays a reference, in contrast to the proxies above.
   ConstRef row{&table, 0};
   auto lvalueTied = ad_utility::tie(row);
-  static_assert(std::is_same_v<decltype(lvalueTied), std::tuple<ConstRef&>>);
+  static_assert(std::is_same_v<decltype(lvalueTied), Tie<ConstRef&>>);
   EXPECT_EQ(&std::get<0>(lvalueTied), &row);
 }
 
@@ -380,7 +458,7 @@ template <typename Table>
 void expectTieRowReferencesByValue(Table& table) {
   using Ref = typename Table::row_reference::Base;
   auto tied = ad_utility::tie(Ref{&table, 0}, Ref{&table, 1});
-  static_assert(std::is_same_v<decltype(tied), std::tuple<Ref, Ref>>);
+  static_assert(std::is_same_v<decltype(tied), Tie<Ref, Ref>>);
 
   EXPECT_EQ(std::get<1>(tied).rowIndex(), 1u);
   std::move(std::get<1>(tied))[1] = intId(1000);
@@ -390,7 +468,7 @@ void expectTieRowReferencesByValue(Table& table) {
 
   Ref row{&table, 0};
   auto lvalueTied = ad_utility::tie(row);
-  static_assert(std::is_same_v<decltype(lvalueTied), std::tuple<Ref&>>);
+  static_assert(std::is_same_v<decltype(lvalueTied), Tie<Ref&>>);
   EXPECT_EQ(&std::get<0>(lvalueTied), &row);
 
   expectTieConstRowReferencesByValue(std::as_const(table));
