@@ -268,7 +268,7 @@ Index makeTestIndex(const std::string& indexBasename, TestIndexConfig c) {
     index.rowsPerBlock() = c.rowsPerBlock;
     index.setOnDiskBase(indexBasename);
     index.usePatterns() = c.usePatterns;
-    index.setSettingsJson(settingsJson);
+    index.setSettingsJson(std::move(settingsJson));
     index.loadAllPermutations() = c.loadAllPermutations;
     index.addHasWordTriples() = c.addHasWordTriples;
     index.getImpl().setHasWordNormalization(c.hasWordNormalization);

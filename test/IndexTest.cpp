@@ -1191,15 +1191,15 @@ TEST(IndexTest, parallelParsingFromSettingsJson) {
                                ::testing::HasSubstr("multiline string"));
 }
 
-// Test that settings that are not a JSON object are rejected, and that an
-// empty object is accepted.
-TEST(IndexTest, settingsJsonMustBeAnObject) {
+// Test that settings that are neither a JSON object nor `null` are rejected,
+// and that an empty object and `null` are accepted.
+TEST(IndexTest, settingsJsonMustBeAnObjectOrNull) {
   Index index = makeIndexWithTestSettings();
   EXPECT_NO_THROW(index.setSettingsJson(nlohmann::json::object()));
+  EXPECT_NO_THROW(index.setSettingsJson(nlohmann::json{}));
   for (const auto& [json, type] :
        std::vector<std::pair<nlohmann::json, std::string>>{
            {nlohmann::json::array({1, 2}), "array"},
-           {nlohmann::json{}, "null"},
            {nlohmann::json(42), "number"},
            {nlohmann::json("settings.json"), "string"}}) {
     AD_EXPECT_THROW_WITH_MESSAGE(

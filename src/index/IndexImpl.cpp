@@ -1424,10 +1424,14 @@ bool& IndexImpl::doNotLoadPermutations() { return doNotLoadPermutations_; }
 
 // ____________________________________________________________________________
 void IndexImpl::setSettingsJson(nlohmann::json settingsJson) {
+  // Treat `null` like an empty object, because `nlohmann::json{}` is `null`.
+  if (settingsJson.is_null()) {
+    settingsJson = nlohmann::json::object();
+  }
   if (!settingsJson.is_object()) {
     throw std::runtime_error{
         absl::StrCat("The settings of the index build must be a JSON object, "
-                     "but have type `",
+                     "but they have the type `",
                      jsonToTypeString(settingsJson), "`")};
   }
   settingsJson_ = std::move(settingsJson);
