@@ -426,25 +426,15 @@ class IdBase {
   // order, then the negative doubles in reversed order. This is a direct
   // consequence of comparing the bit representation of these values as
   // unsigned integers.
-  // NOTE: An `Id` of type `LocalVocabIndex` does not carry its value in its
-  // bits (they are a pointer), so it is ordered by the position that its word
-  // has in the vocabularies of the index (see
-  // `LocalVocabEntry::positionInVocab`). That position only has to be looked up
-  // if the other `Id` is of one of the datatypes that such a position can have
-  // (`datatypesOfPositionInVocab_`, see there). For all other datatypes the
-  // comparison of the bits already yields the same result, because
-  // `LocalVocabIndex` is directly adjacent to `VocabIndex` and
-  // `SecondaryVocabIndex` (see the `static_assert`s above), so an `Id` of any
-  // other datatype compares to the datatype bits of a `LocalVocabIndex` exactly
-  // like it compares to the datatype bits of the position.
+  //
+  // Only the common case without a `LocalVocabIndex` is always inlined, the
+  // rest is in `compareThreeWayWithLocalVocab` below, which is never inlined,
+  // so that the inlined comparison stays small.
+  //
   // NOTE: This is only `constexpr` in C++20 mode. GCC 8, which the C++17 CI job
   // uses, rejects the branches below in a relaxed-constexpr function
   // ("expression `<statement>` is not a constant expression"), and nothing
   // compares `Id`s at compile time anyway.
-  //
-  // The common case (no `LocalVocabIndex`) is always inlined, the rest is a
-  // separate function that is never inlined, so that the comparison is cheap
-  // to inline into hot loops like the row comparisons of `LocatedTriples`.
   [[nodiscard]] AD_ALWAYS_INLINE QL_CONSTEXPR ql::strong_ordering
   compareThreeWay(const Derived& other) const {
     using enum Datatype;
@@ -458,6 +448,18 @@ class IdBase {
  private:
   // The part of `compareThreeWay` above where at least one of the two `Id`s is
   // of type `LocalVocabIndex`.
+  //
+  // NOTE: An `Id` of type `LocalVocabIndex` does not carry its value in its
+  // bits (they are a pointer), so it is ordered by the position that its word
+  // has in the vocabularies of the index (see
+  // `LocalVocabEntry::positionInVocab`). That position only has to be looked up
+  // if the other `Id` is of one of the datatypes that such a position can have
+  // (`datatypesOfPositionInVocab_`, see there). For all other datatypes the
+  // comparison of the bits already yields the same result, because
+  // `LocalVocabIndex` is directly adjacent to `VocabIndex` and
+  // `SecondaryVocabIndex` (see the `static_assert`s above), so an `Id` of any
+  // other datatype compares to the datatype bits of a `LocalVocabIndex` exactly
+  // like it compares to the datatype bits of the position.
   [[nodiscard]] AD_NO_INLINE QL_CONSTEXPR ql::strong_ordering
   compareThreeWayWithLocalVocab(const Derived& other) const {
     using enum Datatype;
