@@ -157,9 +157,11 @@ void writeFileAtomically(const ql::filesystem::path& path,
 
 // Copy the file `from` atomically to `to` (via a temporary file, see
 // `writeFileAtomically`). An existing file `to` is replaced and keeps its
-// permissions (if the file system supports that, see NOTE 2 of
-// `writeFileAtomically`); a newly created file `to` gets the permissions of
-// `from`.
+// permissions; a newly created file `to` gets the permissions of `from`. In
+// both cases, the permissions are only kept if the file system supports that;
+// otherwise only a warning is logged (see NOTE 2 of `writeFileAtomically`).
+// Throw if `from` cannot be opened or read, or if `to` cannot be written, with
+// the reason in the message.
 void copyFileAtomically(const ql::filesystem::path& from,
                         const ql::filesystem::path& to);
 }  // namespace qlever::util

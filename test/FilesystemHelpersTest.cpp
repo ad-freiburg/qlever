@@ -693,6 +693,43 @@ TEST(FilesystemHelpers, writeFileAtomicallyKeepsPermissions) {
   EXPECT_EQ(readBinaryFile<std::string>(file), "second");
 }
 
+// Test that `copyFileAtomically` gives a newly created copy the permissions of
+// the source, that an existing copy keeps its own permissions, that files
+// larger than one chunk of the copy are copied completely, and that a source
+// that cannot be read is reported.
+TEST(FilesystemHelpers, copyFileAtomicallyPermissionsAndLargeFiles) {
+  TempDir dir;
+  auto from = dir.path() / "from";
+  auto to = dir.path() / "to";
+  // More than two chunks of 1 MiB, with a size that is not a multiple of the
+  // chunk size.
+  std::string contents;
+  for (size_t i = 0; contents.size() < 2'500'000; ++i) {
+    contents += std::to_string(i);
+  }
+  writeFileAtomically(from, contents);
+  const auto ownerOnly = fs::perms::owner_read | fs::perms::owner_write;
+  fs::permissions(from, ownerOnly);
+
+  // A new copy gets the permissions of the source.
+  copyFileAtomically(from, to);
+  EXPECT_EQ(fs::status(to).permissions(), ownerOnly);
+  EXPECT_EQ(readBinaryFile<std::string>(to), contents);
+
+  // An existing copy keeps its own permissions.
+  const auto ownerAll = fs::perms::owner_all;
+  fs::permissions(to, ownerAll);
+  writeFileAtomically(from, std::string{"new"});
+  copyFileAtomically(from, to);
+  EXPECT_EQ(fs::status(to).permissions(), ownerAll);
+  EXPECT_EQ(readBinaryFile<std::string>(to), "new");
+
+  // A directory can be opened, but not read.
+  AD_EXPECT_THROW_WITH_MESSAGE(copyFileAtomically(dir.path(), to),
+                               HasSubstr("Could not read the file"));
+  EXPECT_EQ(readBinaryFile<std::string>(to), "new");
+}
+
 // Test `detail::copyPermissionsIfPossible`: the permissions are copied, a
 // source that does not exist is ignored, and a failure to set the permissions
 // (provoked by a target that does not exist, as a file system without support
