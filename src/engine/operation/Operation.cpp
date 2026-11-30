@@ -9,9 +9,6 @@
 
 #include "engine/operation/Operation.h"
 
-#include <absl/cleanup/cleanup.h>
-#include <absl/container/inlined_vector.h>
-
 #include "engine/NamedResultCache.h"
 #include "engine/QueryExecutionTree.h"
 #include "engine/SpatialJoinCachedIndex.h"
@@ -21,7 +18,6 @@
 #include "util/Algorithm.h"
 #include "util/OnDestructionDontThrowDuringStackUnwinding.h"
 #include "util/ParseException.h"
-#include "util/TransparentFunctors.h"
 #include "util/Views.h"
 
 using namespace std::chrono_literals;
@@ -295,12 +291,37 @@ CacheValue Operation::runComputationAndPrepareForCache(
 }
 
 // ________________________________________________________________________
+std::shared_ptr<const Result> Operation::materializeLazyResult(
+    const Result& lazyResult) {
+  // Set before the conversion, so it is also visible if the conversion fails.
+  runtimeInfo().addDetail("lazy-result-materialized-for-parent", true);
+  IdTable idTable{getResultWidth(), allocator()};
+  LocalVocab localVocab{allocator()};
+  for (auto& pair : lazyResult.idTables()) {
+    checkCancellation();
+    idTable.insertAtEnd(pair.idTable_);
+    localVocab.mergeWith(pair.localVocab_);
+  }
+  return makeShared<const Result>(std::move(idTable), lazyResult.sortedBy(),
+                                  std::move(localVocab));
+}
+
+// ________________________________________________________________________
 std::shared_ptr<const Result> Operation::getResult(
     bool isRoot, ComputationMode computationMode) {
   // Use the precomputed Result if it exists.
   if (precomputedResultBecauseSiblingOfService_.has_value()) {
     auto result = std::move(precomputedResultBecauseSiblingOfService_).value();
     precomputedResultBecauseSiblingOfService_.reset();
+    // The precomputed result may be lazy (see
+    // `Service::precomputeSiblingResult`) even if the caller requested a fully
+    // materialized result. Converting it here is not ideal and only required
+    // for correctness: it copies the whole result once more, which is slower
+    // than computing it fully materialized in the first place.
+    if (computationMode == ComputationMode::FULLY_MATERIALIZED &&
+        !result->isFullyMaterialized()) {
+      return materializeLazyResult(*result);
+    }
     return result;
   }
 
@@ -730,7 +751,7 @@ const VariableToColumnMap& Operation::getExternallyVisibleVariableColumns()
 void Operation::setSelectedVariablesForSubquery(
     const std::vector<Variable>& selectedVariables) {
   const auto& internalVariables = getInternallyVisibleVariableColumns();
-  externallyVisibleVariableToColumnMap_.emplace();
+  externallyVisibleVariableToColumnMap_.emplace(allocator());
   auto& externalVariables = externallyVisibleVariableToColumnMap_.value();
   for (const Variable& variable : selectedVariables) {
     if (internalVariables.contains(variable)) {
@@ -1044,19 +1065,20 @@ Operation::pushDownBindToAnyChild(
 }
 
 // _____________________________________________________________________________
-bool Operation::columnOriginatesFromGraphOrUndef(
+bool Operation::columnContainsOnlyKnowledgeGraphNodes(
     const Variable& variable) const {
   AD_CONTRACT_CHECK(getExternallyVisibleVariableColumns().contains(variable));
-  // Returning false does never lead to a wrong result, but it might be
+  // Returning false never leads to a wrong result, but it might be
   // inefficient.
-  if (ql::ranges::none_of(getChildren(), [&variable](const auto* child) {
+  if (!isVariableAlwaysDefined(variable) ||
+      ql::ranges::none_of(getChildren(), [&variable](const auto* child) {
         return child->getVariableColumnOrNullopt(variable).has_value();
       })) {
     return false;
   }
   return ql::ranges::all_of(getChildren(), [&variable](const auto* child) {
     return !child->getVariableColumnOrNullopt(variable).has_value() ||
-           child->getRootOperation()->columnOriginatesFromGraphOrUndef(
+           child->getRootOperation()->columnContainsOnlyKnowledgeGraphNodes(
                variable);
   });
 }

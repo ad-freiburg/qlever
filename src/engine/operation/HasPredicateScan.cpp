@@ -5,15 +5,12 @@
 
 #include "engine/operation/HasPredicateScan.h"
 
-#include "engine/AddCombinedRowToTable.h"
 #include "engine/CallFixedSize.h"
 #include "engine/PermutationSelector.h"
 #include "engine/operation/IndexScan.h"
 #include "engine/operation/Join.h"
-#include "index/IndexImpl.h"
 #include "index/TripleComponentConversions.h"
 #include "util/ChunkedForLoop.h"
-#include "util/joinAlgorithms/JoinColumnMapping.h"
 
 // Assert that the `type` is a valid value for the `ScanType` enum.
 static void checkType(HasPredicateScan::ScanType type) {
@@ -165,12 +162,15 @@ VariableToColumnMap HasPredicateScan::computeVariableToColumnMap() const {
   checkType(type_);
   switch (type_) {
     case ScanType::FREE_S:
-      return {{subject_.getVariable(), col(0)}};
+      return VariableToColumnMap{{{subject_.getVariable(), col(0)}},
+                                 allocator()};
     case ScanType::FREE_O:
-      return {{object_.getVariable(), col(0)}};
+      return VariableToColumnMap{{{object_.getVariable(), col(0)}},
+                                 allocator()};
     case ScanType::FULL_SCAN:
-      return {{subject_.getVariable(), col(0)},
-              {object_.getVariable(), col(1)}};
+      return VariableToColumnMap{
+          {{subject_.getVariable(), col(0)}, {object_.getVariable(), col(1)}},
+          allocator()};
     case ScanType::SUBQUERY_S:
       return subtree().getVariableColumns();
   }
