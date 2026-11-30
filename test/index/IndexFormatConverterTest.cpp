@@ -480,6 +480,21 @@ TEST_F(IndexFormatConverterTest, refusesToConvertUnsuitableIndexes) {
         convertIndexToCurrentFormat(oldBasename_, newBasename_, executor()),
         HasSubstr("Please rebuild the index"));
   }
+  // An index in the source format, but built with the other layout of `Id`
+  // (see `qlever::indexFormatFlags`).
+  {
+    auto modifiedConfiguration = configuration;
+    auto otherLayout =
+        sourceVersion.prNumber_ ^ qlever::splitLayoutIndexFormatFlag;
+    modifiedConfiguration["index-format-version"]["pull-request-number"] =
+        otherLayout;
+    ad_utility::makeOfstream(configurationFilename)
+        << modifiedConfiguration.dump();
+    AD_EXPECT_THROW_WITH_MESSAGE(
+        convertIndexToCurrentFormat(oldBasename_, newBasename_, executor()),
+        ::testing::AllOf(HasSubstr(absl::StrCat("PR = ", otherLayout)),
+                         HasSubstr("Please rebuild the index")));
+  }
   {
     auto modifiedConfiguration = configuration;
     modifiedConfiguration.erase("index-format-version");

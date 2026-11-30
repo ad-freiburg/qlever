@@ -1518,6 +1518,24 @@ void IndexImpl::readConfiguration() {
                           numObjects_.normal);
 }
 
+namespace {
+// Return an error message if the index was built with other flags (the upper 32
+// bits of `prNumber_`) than this binary (see `qlever::indexFormatFlags`).
+std::optional<std::string> checkIndexFormatFlags(
+    const qlever::IndexFormatVersion& indexFormatVersion) {
+  uint64_t indexFlags = indexFormatVersion.prNumber_ >> 32;
+  uint64_t binaryFlags = qlever::indexFormatFlags >> 32;
+  if (indexFlags == binaryFlags) {
+    return std::nullopt;
+  }
+  return absl::StrCat("The index was built with the flags ", indexFlags,
+                      ", but this version of QLever with the flags ",
+                      binaryFlags,
+                      " (1 = ACTIVE_FLAG). Rebuild the index or use a "
+                      "matching version of QLever.");
+}
+}  // namespace
+
 // ___________________________________________________________________________
 std::optional<std::string> IndexImpl::checkIndexFormatVersion(
     const nlohmann::json& configuration) const {
@@ -1558,6 +1576,10 @@ std::optional<std::string> IndexImpl::checkIndexFormatVersion(
                                                 date.value()};
   if (qlever::isLoadableIndexFormatVersion(indexFormatVersion)) {
     return std::nullopt;
+  }
+  if (auto error = checkIndexFormatFlags(indexFormatVersion);
+      error.has_value()) {
+    return error;
   }
   auto versionDescription = absl::StrCat(
       "(PR = ", indexFormatVersion.prNumber_,

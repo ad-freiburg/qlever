@@ -55,9 +55,9 @@ namespace qlever::indexFormatConverter {
 // `qlever::isLoadableIndexFormatVersion`), so that this converter cannot
 // silently be applied to a different change of the index format.
 inline const IndexFormatVersion sourceVersion{
-    1572, DateYearOrDuration{Date{2024, 10, 22}}};
+    1572 | indexFormatFlags, DateYearOrDuration{Date{2024, 10, 22}}};
 inline const IndexFormatVersion targetVersion{
-    3159, DateYearOrDuration{Date{2026, 9, 1}}};
+    3159 | indexFormatFlags, DateYearOrDuration{Date{2026, 9, 1}}};
 
 // Return a human-readable description of the two index formats above and of
 // their difference. This is the overview message of `qlever-upgrade-index`.

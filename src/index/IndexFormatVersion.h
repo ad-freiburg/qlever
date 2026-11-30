@@ -16,7 +16,9 @@ namespace qlever {
 // structure. If the contents in this struct differ between a built index and a
 // server executable, then the index has to be rebuilt.
 struct IndexFormatVersion {
-  // The number of the pull request that changed the index format most recently.
+  // The number of the pull request that changed the index format most recently
+  // in the lower 32 bits, and the flags of the binary that built the index in
+  // the upper 32 bits (see `indexFormatFlags` below).
   uint64_t prNumber_;
   // The date of the last breaking change of the index format.
   DateYearOrDuration date_{Date{1900, 1, 1}};
@@ -37,6 +39,25 @@ struct IndexFormatVersion {
                                               date_)
 };
 
+// The flags in the upper 32 bits of `IndexFormatVersion::prNumber_`, one for
+// each option of the binary that changes the bytes of the index. A set flag
+// makes the number larger, so an index and a binary that differ in a flag never
+// have the same version, and the binary refuses to load the index.
+//
+// `USE_SPLIT_LAYOUT`: the `Id`s of the index have the split layout (see
+// `global/Id.h`).
+inline constexpr uint64_t splitLayoutIndexFormatFlag = uint64_t{1} << 32;
+
+// The flags of this binary, which are part of all the versions below: no flag,
+// plus the flag of every option that this binary was built with.
+inline constexpr uint64_t indexFormatFlags = [] {
+  uint64_t flags = 0;
+#ifdef QLEVER_USE_SPLIT_LAYOUT
+  flags |= splitLayoutIndexFormatFlag;
+#endif
+  return flags;
+}();
+
 // The actual index version. Change it once the binary format of the index
 // changes.
 //
@@ -49,7 +70,7 @@ struct IndexFormatVersion {
 // `indexFormatVersionWithLatMajorGeoPoints`: an index in that format is loaded
 // without conversion only as long as your change does not affect it.
 inline const IndexFormatVersion& indexFormatVersion{
-    3470, DateYearOrDuration{Date{2026, 9, 26}}};
+    3470 | indexFormatFlags, DateYearOrDuration{Date{2026, 9, 26}}};
 
 // The index format that directly precedes `indexFormatVersion` above. It
 // differs from the current format only in that it always encodes geo points
@@ -58,7 +79,7 @@ inline const IndexFormatVersion& indexFormatVersion{
 // format supports that encoding as well, so an index in this format is loaded
 // without any conversion.
 inline const IndexFormatVersion& indexFormatVersionWithLatMajorGeoPoints{
-    3159, DateYearOrDuration{Date{2026, 9, 1}}};
+    3159 | indexFormatFlags, DateYearOrDuration{Date{2026, 9, 1}}};
 
 // The index format that the standalone index converter (see
 // `index/IndexFormatConverter.h`) converts from, which is the only place that
@@ -66,7 +87,7 @@ inline const IndexFormatVersion& indexFormatVersionWithLatMajorGeoPoints{
 // format `indexFormatVersionWithLatMajorGeoPoints`, which the current version
 // of QLever loads as it is (see above).
 inline const IndexFormatVersion& previousIndexFormatVersion{
-    1572, DateYearOrDuration{Date{2024, 10, 22}}};
+    1572 | indexFormatFlags, DateYearOrDuration{Date{2024, 10, 22}}};
 
 // Return true iff an index in the given format can be loaded by the current
 // version of QLever without conversion.
