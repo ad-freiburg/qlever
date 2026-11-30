@@ -61,10 +61,12 @@ struct IdTriple {
   // Note: The payload is not part of the value representation and therefore not
   // compared.
   ql::strong_ordering compareThreeWay(const IdTriple& other) const {
-    // Note: Libc++ in our clang build neither has three-way comparisons for
+    // Compare the four `Id`s lexicographically via `ad_utility::tie` (and not
+    // via `std::tie`, because only its comparison is always inlined, see
+    // `util/Tie.h`).
+    //
+    // NOTE: Libc++ in our clang build neither has three-way comparisons for
     // `std::array`, nor the `lexicographical_compare_three_way` function.
-    // `ad_utility::tie` instead of `std::tie`, because its comparison is always
-    // inlined (see `util/Tie.h`).
     static_assert(NumCols == 4);
     auto tie = [](const auto& ids) {
       return ad_utility::tie(ids[0], ids[1], ids[2], ids[3]);

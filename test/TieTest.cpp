@@ -280,6 +280,8 @@ void expectComparisons(const A& a, const B& b, ql::strong_ordering expected) {
 // Test the comparisons of `Tie`s, which compare lexicographically like the
 // comparisons of `std::tuple`, also for elements of different types.
 TEST(Tie, comparisons) {
+  // `Tie`s of three `Id`s that are equal, less (decided by the second element)
+  // and greater (decided by the third element), and two empty `Tie`s.
   Id a = intId(1);
   Id b = intId(2);
   Id c = intId(3);
@@ -326,6 +328,8 @@ TEST(Tie, comparisons) {
 
 // Test that a `Tie` is tuple-like, like a `std::tuple`.
 TEST(Tie, tupleLike) {
+  // A `Tie` of two `Id`s works with `std::tuple_size`, `std::tuple_element`,
+  // structured bindings and `std::apply`.
   Id a = intId(1);
   Id b = intId(2);
   auto tied = ad_utility::tie(a, b);
