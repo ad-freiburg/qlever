@@ -156,14 +156,4 @@ constexpr auto tieElementsByIndexSequence(Row& row, Tp<size_t, I...>) {
 
 }  // namespace ad_utility
 
-// `Tie` is tuple-like, like `std::tuple`, for example for structured bindings
-// and `std::apply`.
-namespace std {
-template <typename... Ts>
-struct tuple_size<ad_utility::Tie<Ts...>> : tuple_size<tuple<Ts...>> {};
-template <size_t I, typename... Ts>
-struct tuple_element<I, ad_utility::Tie<Ts...>>
-    : tuple_element<I, tuple<Ts...>> {};
-}  // namespace std
-
 #endif  // QLEVER_SRC_UTIL_TIE_H
