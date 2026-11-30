@@ -640,6 +640,10 @@ void Operation::createRuntimeInfoFromEstimates(
   _runtimeInfo->numCols_ = numCols;
   _runtimeInfo->descriptor_ = getDescriptor();
 
+  // Start with an empty list of children (this function is called once for
+  // each place where this operation occurs in the tree, and the same subtree
+  // can occur in several places).
+  _runtimeInfo->children_.clear();
   auto chargedCosts = getCostEstimatesChargedForChildren();
   auto children = getChildren();
   AD_CORRECTNESS_CHECK(chargedCosts.size() == children.size());
@@ -825,6 +829,11 @@ std::unique_ptr<Operation> Operation::clone() const {
   auto result = cloneImpl();
   keepHiddenVariablesHidden(*result);
   result->limitOffset_ = limitOffset_;
+  // Give the clone its own `RuntimeInformation` (a `cloneImpl` that uses the
+  // copy constructor shares it with the original, and both operations would
+  // then write their children and statistics to the same object).
+  result->_runtimeInfo = makeShared<RuntimeInformation>();
+  result->_rootRuntimeInfo = result->_runtimeInfo;
 
   auto compareTypes = [this, &result]() {
     const auto& reference = *result;

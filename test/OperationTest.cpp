@@ -543,6 +543,49 @@ TEST(Operation, createRuntimInfoFromEstimates) {
   EXPECT_EQ(operation.runtimeInfo().details_["offset"], 3);
 }
 
+// Test that the clone of an operation has its own `RuntimeInformation`, and
+// that the `RuntimeInformation` of an operation contains each child exactly
+// once, also when the operation is cloned or occurs twice in a tree.
+TEST(Operation, runtimeInformationOfClonedAndSharedOperations) {
+  auto* qec = getQec();
+  // A `UNION` of two small tables and a clone of it.
+  auto makeChild = [qec]() {
+    return ad_utility::makeExecutionTree<ValuesForTesting>(
+        qec, makeIdTableFromVector({{1}, {2}}),
+        std::vector<std::optional<Variable>>{Variable{"?a"}});
+  };
+  auto unionTree =
+      ad_utility::makeExecutionTree<Union>(qec, makeChild(), makeChild());
+  auto cloneTree = unionTree->clone();
+  auto getInfo = [](const std::shared_ptr<QueryExecutionTree>& tree) {
+    return tree->getRootOperation()->getRuntimeInfoPointer();
+  };
+  auto getChildInfo = [](const std::shared_ptr<QueryExecutionTree>& tree) {
+    auto* child = tree->getRootOperation()->getChildren().at(0);
+    return child->getRootOperation()->getRuntimeInfoPointer();
+  };
+
+  // The clone and its children have their own `RuntimeInformation`.
+  EXPECT_NE(getInfo(unionTree), getInfo(cloneTree));
+  EXPECT_NE(getChildInfo(unionTree), getChildInfo(cloneTree));
+
+  // In a tree with the original and the clone, each of the two has its two
+  // children.
+  Union root{qec, unionTree, cloneTree};
+  root.createRuntimeInfoFromEstimates(root.getRuntimeInfoPointer());
+  EXPECT_EQ(root.runtimeInfo().children_.size(), 2u);
+  EXPECT_EQ(getInfo(unionTree)->children_.size(), 2u);
+  EXPECT_EQ(getInfo(cloneTree)->children_.size(), 2u);
+
+  // In a tree where the same subtree occurs twice, the subtree still has its
+  // two children.
+  Union rootWithSharedChild{qec, unionTree, unionTree};
+  rootWithSharedChild.createRuntimeInfoFromEstimates(
+      rootWithSharedChild.getRuntimeInfoPointer());
+  EXPECT_EQ(rootWithSharedChild.runtimeInfo().children_.size(), 2u);
+  EXPECT_EQ(getInfo(unionTree)->children_.size(), 2u);
+}
+
 // _____________________________________________________________________________
 TEST(Operation, lazilyEvaluatedOperationIsNotCached) {
   using V = Variable;
