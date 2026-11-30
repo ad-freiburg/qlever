@@ -14,6 +14,7 @@
 #include "parser/data/ConstructQueryExportContext.h"
 #include "parser/data/Types.h"
 #include "util/HashSet.h"
+#include "util/NoCopyNoMove.h"
 
 namespace qlever::constructExport {
 
@@ -22,19 +23,15 @@ namespace qlever::constructExport {
 // - constants (IRIs/literals): evaluates and stores the string value.
 // - variables: precomputes the column index into the `IdTable`.
 // - blank nodes: precomputes the format prefix/suffix.
-class ConstructTemplatePreprocessor {
+//
+// This is a single-use builder: it is constructed as a temporary by the static
+// entry points below, run exactly once, and then discarded, so it may neither
+// be copied nor moved.
+class ConstructTemplatePreprocessor : public ad_utility::NoCopyNoMove {
  public:
   using Triples = ad_utility::sparql_types::Triples;
   using Iri = ad_utility::triple_component::Iri;
 
-  // Single-use builder: constructed as a temporary by the static entry points
-  // below, run exactly once, then discarded.
-  ConstructTemplatePreprocessor(const ConstructTemplatePreprocessor&) = delete;
-  ConstructTemplatePreprocessor& operator=(
-      const ConstructTemplatePreprocessor&) = delete;
-  ConstructTemplatePreprocessor(ConstructTemplatePreprocessor&&) = delete;
-  ConstructTemplatePreprocessor& operator=(ConstructTemplatePreprocessor&&) =
-      delete;
   ~ConstructTemplatePreprocessor() = default;
 
   // Preprocess the template triples. Returns the preprocessed triples together
@@ -42,13 +39,15 @@ class ConstructTemplatePreprocessor {
   // triples for specific result-table rows. Constant terms (IRIs/literals) are
   // resolved to a stable `ValueId` (their full-triple deduplication key
   // component) using `index`; constants not present in the vocabulary are
-  // assigned a fresh id in the returned template's `localVocabForConstants_`.
+  // assigned a fresh id in the returned template's `localVocabForConstants_`,
+  // which uses `allocator`.
   //
   // This is a thin factory over the internal single-use builder: it constructs
   // a `ConstructTemplatePreprocessor` and runs it once.
   static PreprocessedConstructTemplate preprocess(
       const Triples& templateTriples,
-      const VariableToColumnMap& variableColumns, const Index& index);
+      const VariableToColumnMap& variableColumns, const Index& index,
+      const LocalVocab::Allocator& allocator);
 
   // Preprocess a single `GraphTerm` into a `PreprocessedTerm`. Returns
   // `std::nullopt` if the term is undefined (e.g. an unbound variable).
@@ -80,9 +79,11 @@ class ConstructTemplatePreprocessor {
   // Constructor for the full-template flow: constants go into `result_`'s own
   // vocab, which is returned alongside the template.
   ConstructTemplatePreprocessor(const VariableToColumnMap& variableColumns,
-                                const Index& index)
+                                const Index& index,
+                                const LocalVocab::Allocator& allocator)
       : variableColumns_{variableColumns},
         index_{index},
+        result_{{}, {}, {}, LocalVocab{allocator}},
         localVocab_{result_.localVocabForConstants_} {}
 
   // Constructor for the per-term flow: constants go into a caller-owned vocab.
@@ -91,6 +92,7 @@ class ConstructTemplatePreprocessor {
                                 const Index& index, LocalVocab& localVocab)
       : variableColumns_{variableColumns},
         index_{index},
+        result_{{}, {}, {}, LocalVocab{localVocab.allocator()}},
         localVocab_{localVocab} {}
 
   // Run the preprocessing over all template triples and return the (moved-out)

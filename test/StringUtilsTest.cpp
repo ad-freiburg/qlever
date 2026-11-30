@@ -92,33 +92,58 @@ TEST(StringUtils, utf8ToLowerUpperNoICU) {
             utf8ToUpper("Schindler's List"));
 }
 
+// Test that `removeAccentsUtf8` removes exactly the accents.
+TEST(StringUtils, removeAccentsUtf8) {
+  using ad_utility::removeAccentsUtf8;
+
+  // Pure ASCII is returned unchanged.
+  EXPECT_EQ(removeAccentsUtf8("plain ascii"), "plain ascii");
+
+  // Accents are removed from composed and decomposed characters.
+  EXPECT_EQ(removeAccentsUtf8("Café"), "Cafe");
+  EXPECT_EQ(removeAccentsUtf8("Cafe\xcc\x81"), "Cafe");
+  EXPECT_EQ(removeAccentsUtf8("äöüñçÅ"), "aouncA");
+
+  // "ß" and "ø" have no decomposition and are kept.
+  EXPECT_EQ(removeAccentsUtf8("ßø"), "ßø");
+
+  // Hangul syllables decompose into jamo (not marks) and are recomposed.
+  EXPECT_EQ(removeAccentsUtf8("한"), "한");
+
+  // Without ICU, the input is returned unchanged.
+  EXPECT_EQ(removeAccentsUtf8<false>("Café"), "Café");
+}
+
 // _____________________________________________________________________________
-// Test the ICU-free (`useICU == false`) implementation of `getUTF8Prefix`,
-// which treats every byte as a single codepoint.
-TEST(StringUtils, getUTF8PrefixNoICU) {
+// `getUTF8Prefix` counts Unicode codepoints, never splits a multi-byte
+// character, and is ICU-free.
+TEST(StringUtils, getUTF8Prefix) {
   using ad_utility::getUTF8Prefix;
-  // Pure ASCII: identical to the ICU-based version.
+  // Pure ASCII.
   {
-    auto [num, prefix] = getUTF8Prefix<false>("Apfelsaft", 3);
+    auto [num, prefix] = getUTF8Prefix("Apfelsaft", 3);
     EXPECT_EQ(num, 3u);
     EXPECT_EQ(prefix, "Apf");
   }
-  // "Flöhe" where 'ö' occupies two bytes (0xC3 0xB6).
+  // "Flöhe" where 'ö' occupies two bytes (0xC3 0xB6): codepoints are counted,
+  // so the prefix of length 3 is "Flö" (four bytes) and the multi-byte
+  // character is never split.
   {
-    // The ICU-free version cuts after two bytes ("Fl").
-    auto [num, prefix] = getUTF8Prefix<false>("Flöhe", 2);
-    EXPECT_EQ(num, 2u);
-    EXPECT_EQ(prefix, "Fl");
-    // The ICU-based version counts three codepoints ("Flö", four bytes).
-    auto [numIcu, prefixIcu] = getUTF8Prefix<true>("Flöhe", 3);
-    EXPECT_EQ(numIcu, 3u);
-    EXPECT_EQ(prefixIcu, "Flö");
+    auto [num, prefix] = getUTF8Prefix("Flöhe", 3);
+    EXPECT_EQ(num, 3u);
+    EXPECT_EQ(prefix, "Flö");
   }
-  // Requesting more bytes than available returns the whole string.
+  // Requesting more codepoints than available returns the whole string.
   {
-    auto [num, prefix] = getUTF8Prefix<false>("ab", 100);
+    auto [num, prefix] = getUTF8Prefix("ab", 100);
     EXPECT_EQ(num, 2u);
     EXPECT_EQ(prefix, "ab");
+  }
+  // Malformed UTF-8 is rejected: a stray continuation byte, a truncated
+  // sequence, an overlong encoding, and a surrogate.
+  for (std::string_view malformed :
+       {"\x80", "\xC3", "\xC0\xAF", "\xED\xA0\x80"}) {
+    EXPECT_THROW(getUTF8Prefix(malformed, 1), std::runtime_error);
   }
 }
 
@@ -568,4 +593,70 @@ TEST(StringUtils, commonPrefix) {
   EXPECT_EQ(ad_utility::commonPrefix("a", "ab"), "a");
   EXPECT_EQ(ad_utility::commonPrefix("ab", "b"), "");
   EXPECT_EQ(ad_utility::commonPrefix("b", "ab"), "");
+}
+
+// _____________________________________________________________________________
+TEST(StringUtils, makeCharLookupTableAndFindFirstOfWithLookupTable) {
+  using ad_utility::findFirstOfWithLookupTable;
+  using ad_utility::makeCharLookupTable;
+  constexpr std::string_view delimiters = " \t\r\n,;[]():";
+  constexpr ad_utility::CharLookupTable table = makeCharLookupTable(delimiters);
+  constexpr size_t npos = std::string_view::npos;
+
+  // `makeCharLookupTable` sets exactly the entries of the given characters.
+  // Note that this also covers the bytes >= 128, which must not be interpreted
+  // as negative indices.
+  for (size_t i = 0; i < table.size(); ++i) {
+    bool isDelimiter = delimiters.find(static_cast<char>(i)) != npos;
+    EXPECT_EQ(table[i], isDelimiter) << "for the byte " << i;
+  }
+  static_assert(table[static_cast<unsigned char>(':')]);
+  static_assert(!table[static_cast<unsigned char>('x')]);
+  // The empty set of characters matches nothing.
+  EXPECT_EQ(findFirstOfWithLookupTable(delimiters, makeCharLookupTable("")),
+            npos);
+  // All the calls to `makeCharLookupTable` above are evaluated at compile time
+  // (or have an empty argument); check that the result is also correct when it
+  // is called at runtime with a nonempty argument.
+  std::string delimitersAtRuntime{delimiters};
+  EXPECT_EQ(makeCharLookupTable(delimitersAtRuntime), table);
+
+  // Each single delimiter is found at the correct position.
+  for (char c : delimiters) {
+    std::string input = std::string{"ab"} + c + "cd";
+    EXPECT_EQ(findFirstOfWithLookupTable(input, table), 2u)
+        << "for the delimiter " << static_cast<int>(c);
+  }
+
+  // Input without any delimiter, including non-ASCII input (the UTF-8 encoding
+  // of "ä" consists of the bytes 0xC3 and 0xA4).
+  EXPECT_EQ(findFirstOfWithLookupTable("", table), npos);
+  EXPECT_EQ(findFirstOfWithLookupTable("abc", table), npos);
+  EXPECT_EQ(findFirstOfWithLookupTable("äöü", table), npos);
+
+  // The `pos` argument skips a prefix of the input; `pos == view.size()` is
+  // allowed and yields `npos`.
+  EXPECT_EQ(findFirstOfWithLookupTable("a:b:c", table), 1u);
+  EXPECT_EQ(findFirstOfWithLookupTable("a:b:c", table, 1), 1u);
+  EXPECT_EQ(findFirstOfWithLookupTable("a:b:c", table, 2), 3u);
+  EXPECT_EQ(findFirstOfWithLookupTable("a:b:c", table, 4), npos);
+  EXPECT_EQ(findFirstOfWithLookupTable("a:b:c", table, 5), npos);
+  EXPECT_EQ(findFirstOfWithLookupTable("", table, 0), npos);
+
+  // For all positions, the result is the same as that of the
+  // `std::string_view::find_first_of` that `findFirstOfWithLookupTable`
+  // replaces.
+  auto expectSameAsFindFirstOf = [&table, &delimiters](std::string_view view) {
+    for (size_t pos = 0; pos <= view.size(); ++pos) {
+      EXPECT_EQ(findFirstOfWithLookupTable(view, table, pos),
+                view.find_first_of(delimiters, pos))
+          << "for the input \"" << view << "\" and the position " << pos;
+    }
+  };
+  expectSameAsFindFirstOf("");
+  expectSameAsFindFirstOf(":");
+  expectSameAsFindFirstOf("wd:Q430 someotherContent");
+  expectSameAsFindFirstOf("noDelimiterAtAll");
+  expectSameAsFindFirstOf("[](),;:\t\r\n ");
+  expectSameAsFindFirstOf("<http://example.org/äöü> ;");
 }

@@ -1,6 +1,6 @@
 // Copyright 2025 - 2026 The QLever Authors, in particular:
 //
-// 2025 - 2026 Christoph Ullinger <ullingec@informatik.uni-freiburg.de>, UFR
+// 2025 - 2026 Christoph Ullinger <ullingec@cs.uni-freiburg.de>, UFR
 //
 // UFR = University of Freiburg, Chair of Algorithms and Data Structures
 
@@ -12,6 +12,9 @@
 
 #include <absl/strings/str_join.h>
 #include <gmock/gmock.h>
+#include <spatialjoin/GeometryCache.h>
+#include <spatialjoin/GeometryStore.h>
+#include <spatialjoin/SweepEventList.h>
 #include <spatialjoin/Sweeper.h>
 #include <util/geo/Geo.h>
 
@@ -23,15 +26,15 @@
 #include "./SpatialJoinTestHelpers.h"
 #include "engine/QueryExecutionContext.h"
 #include "engine/QueryExecutionTree.h"
-#include "engine/SpatialJoin.h"
-#include "engine/SpatialJoinAlgorithms.h"
 #include "engine/SpatialJoinConfig.h"
+#include "engine/operation/SpatialJoin.h"
+#include "engine/spatialJoinAlgorithms/LibspatialjoinAlgorithm.h"
 #include "global/RuntimeParameters.h"
+#include "rdfTypes/GeoSparqlHelpers.h"
 #include "rdfTypes/GeometryInfo.h"
 #include "rdfTypes/GeometryInfoHelpersImpl.h"
 #include "rdfTypes/Literal.h"
 #include "rdfTypes/Variable.h"
-#include "util/GeoSparqlHelpers.h"
 #include "util/SourceLocation.h"
 
 // _____________________________________________________________________________
@@ -77,8 +80,7 @@ struct SweeperTestResult {
   // ___________________________________________________________________________
   void printResults(const ValIdToGeomName& vMap) const {
     for (const auto& [sjType, valIdLeft, valIdRight, dist] : results_) {
-      std::cout << "RESULTS: type="
-                << SpatialJoinTypeString.at(static_cast<int>(sjType))
+      std::cout << "RESULTS: type=" << sjType.toString()
                 << " left=" << vMap.at(valIdLeft)
                 << " right=" << vMap.at(valIdRight) << " dist=" << dist
                 << std::endl;
@@ -184,15 +186,13 @@ inline ValIdTable resolveValIdTable(QueryExecutionContext* qec,
   return {std::move(vMap), std::move(nMap)};
 }
 
-// Helper to construct the `SweeperCfg` configuration struct for
+// Helper to construct the `SpatialJoinCfg` configuration struct for
 // `runParsingAndSweeper`
-inline sj::SweeperCfg makeSweeperCfg(const LibSpatialJoinConfig& libSJConfig,
-                                     SweeperResult& results,
-                                     SweeperDistResult& resultDists,
-                                     double withinDist) {
-  using enum SpatialJoinType;
-  sj::SweeperCfg cfg =
-      SpatialJoinAlgorithms::libspatialjoinSweeperConfig(1, 1_GB);
+inline sj::SpatialJoinCfg makeSweeperCfg(
+    const LibSpatialJoinConfig& libSJConfig, SweeperResult& results,
+    SweeperDistResult& resultDists, double withinDist) {
+  using enum SpatialJoinType::Enum;
+  sj::SpatialJoinCfg cfg = LibspatialjoinAlgorithm::sweeperConfig(1, 1_GB);
   cfg.withinDist = withinDist;
   auto joinTypeVal = libSJConfig.joinType_;
   cfg.writeRelCb = [&results, &resultDists, joinTypeVal](
@@ -202,8 +202,8 @@ inline sj::SweeperCfg makeSweeperCfg(const LibSpatialJoinConfig& libSJConfig,
       results[t].push_back({WITHIN_DIST, std::atoi(a), std::atoi(b)});
       resultDists[t].push_back(atof(pred));
     } else {
-      results[t].push_back(
-          {static_cast<SpatialJoinType>(pred[0]), std::atoi(a), std::atoi(b)});
+      results[t].push_back({static_cast<SpatialJoinType::Enum>(pred[0]),
+                            std::atoi(a), std::atoi(b)});
     }
   };
   return cfg;
@@ -244,14 +244,17 @@ inline void runParsingAndSweeper(
   std::shared_ptr<Operation> op = spatialJoinOperation->getRootOperation();
   SpatialJoin* spatialJoin = static_cast<SpatialJoin*>(op.get());
 
-  // Build `SpatialJoinAlgorithms` instance from spatial join operation
+  // Build `LibspatialjoinAlgorithm` instance from spatial join operation
   auto prepared = spatialJoin->onlyForTestingGetPrepareJoin();
-  SpatialJoinAlgorithms sjAlgo{qec, prepared, config, spatialJoin};
+  auto [bbLeft, bbRight] =
+      spatialJoin->onlyForTestingGetLibspatialjoinBoundingBoxCols();
+  LibspatialjoinAlgorithm sjAlgo{qec,         prepared, config,
+                                 spatialJoin, bbLeft,   bbRight};
 
   // The regular implementation can also be tested instead of this mock version,
   // but then only limited information is available.
   if (useRegularImplementation) {
-    auto result = sjAlgo.LibspatialjoinAlgorithm();
+    auto result = sjAlgo.run();
     auto varToCol = spatialJoin->computeVariableToColumnMap();
     auto leftCol = varToCol.at(varLeft).columnIndex_;
     auto rightCol = varToCol.at(varRight).columnIndex_;
@@ -272,44 +275,49 @@ inline void runParsingAndSweeper(
     return;
   }
 
-  // Instantiate a libspatialjoin `Sweeper`
+  // Instantiate a libspatialjoin `GeometryStore` and one `SweepEventList`
+  // per side
   SweeperResult results{{}};
   SweeperDistResult resultDists{{}};
   double withinDist = sjTask.maxDist_.value_or(-1);
   auto sweeperCfg = makeSweeperCfg(sjTask, results, resultDists, withinDist);
   std::string sweeperPath = qec->getIndex().getOnDiskBase() + ".spatialjoin";
-  sj::Sweeper sweeper(sweeperCfg, ".", sweeperPath);
-
-  ASSERT_EQ(sweeper.numElements(), 0);
+  sj::GeometryStore store(sweeperCfg, ".", sweeperPath, false);
+  sj::GeometryCache cache(sweeperCfg);
+  const uint8_t storeId = cache.addStore(&store);
+  std::array events{sj::SweepEventList{sweeperCfg, ".", sweeperPath},
+                    sj::SweepEventList{sweeperCfg, ".", sweeperPath}};
+  auto& [eventsLeft, eventsRight] = events;
 
   // Run first parsing step (left side)
   auto [aggBoundingBoxLeft, numGeomAddedLeft, numGeomDroppedLeft,
-        numThreadsLeft] =
-      sjAlgo.libspatialjoinParse(
-          false, {prepared.idTableLeft_, prepared.leftJoinCol_, std::nullopt},
-          sweeper, 1, std::nullopt);
-  // Due to problems in `Sweeper` when a side is empty, we don't use
-  // `sweeper.setFilterBox(box);` here.
+        numGeomInvalidLeft, numThreadsLeft] =
+      sjAlgo.parse({prepared.idTableLeft_, prepared.leftJoinCol_, std::nullopt},
+                   store, eventsLeft.addCb(storeId), 1, std::nullopt);
+  // Only the prefilter of the parser is tested here, so the filter box of the
+  // store (see `LibspatialjoinAlgorithm::run`) is not set.
 
   // Run second parsing step (right side)
   std::optional<util::geo::I32Box> prefilterBox = std::nullopt;
   if (usePrefilter) {
-    prefilterBox = sweeper.getPaddedBoundingBox(aggBoundingBoxLeft);
+    prefilterBox = store.getPaddedBoundingBox(aggBoundingBoxLeft);
   }
   auto [aggBoundingBoxRight, numGeomAddedRight, numGeomDroppedRight,
-        numThreadsRight] =
-      sjAlgo.libspatialjoinParse(
-          true, {prepared.idTableRight_, prepared.rightJoinCol_, std::nullopt},
-          sweeper, 1, prefilterBox);
-
-  sweeper.flush();
+        numGeomInvalidRight, numThreadsRight] =
+      sjAlgo.parse(
+          {prepared.idTableRight_, prepared.rightJoinCol_, std::nullopt}, store,
+          eventsRight.addCb(storeId), 1, prefilterBox);
 
   // Check counters
   size_t numSkipped = numGeomDroppedLeft + numGeomDroppedRight;
+  size_t numEl = eventsLeft.numObjects() + eventsRight.numObjects();
 
-  size_t numEl = sweeper.numElements();
-  if (numGeomAddedLeft && numGeomAddedRight) {
-    sweeper.sweep();
+  // Prepare and run the sweep if both sides have a valid geometry (as in
+  // `LibspatialjoinAlgorithm::run`).
+  if (eventsLeft.numObjects() > 0 && eventsRight.numObjects() > 0) {
+    LibspatialjoinAlgorithm::prepareSweep(store, events, cache, 1);
+    sj::Sweeper sweeper(sweeperCfg, &cache);
+    sweeper.sweep(&eventsLeft, &eventsRight);
   }
 
   ASSERT_EQ(results.size(), 1);
@@ -414,7 +422,7 @@ inline void checkSweeperTestResult(
     GeoRelationWithIds key{sjType, valIdLeft, valIdRight};
     ASSERT_TRUE(expectedResultsAndDist.contains(key))
         << "Unexpected result found " << vMap.at(valIdLeft) << " "
-        << vMap.at(valIdRight) << " of type " << static_cast<size_t>(sjType);
+        << vMap.at(valIdRight) << " of type " << sjType;
     ASSERT_NEAR(expectedResultsAndDist[key], dist, 0.01);
     ++numActualResults;
   }
@@ -443,7 +451,7 @@ inline void checkSweeperTestResult(
 
 // Construct a bounding box for a list of geometries simply by computing the
 // bounding box of a geometry collection with all geometries. Use to compute the
-// expected bounding box after adding the geometries to `Sweeper`.
+// expected bounding box after adding the geometries to the `GeometryStore`.
 inline util::geo::DBox makeAggregatedBoundingBox(
     const std::vector<std::string>& wktGeometries) {
   std::vector<std::string> wktWithoutDatatype;

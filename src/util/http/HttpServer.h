@@ -8,12 +8,14 @@
 
 #include <absl/cleanup/cleanup.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <future>
 #include <thread>
 
 #include "backports/span.h"
+#include "util/AsioHelpers.h"
 #include "util/Exception.h"
 #include "util/Log.h"
 #include "util/http/HttpUtils.h"
@@ -35,6 +37,92 @@ ad_utility::MemorySize getRequestBodyLimit();
 // while sending the response (Lazy).
 enum class BodyReadMode { Eager, Lazy };
 
+// Sends HTTP messages to the `stream` of a session of the `HttpServer`. This is
+// the `send` argument of the `HttpHandler` (see below).
+class HttpMessageSender {
+ public:
+  using StreamableResponse =
+      http::response<ad_utility::httpUtils::httpStreams::streamable_body>;
+
+ private:
+  beast::tcp_stream& stream_;
+  // Set if a message that was sent requires the closing of the connection.
+  std::atomic<bool>& streamNeedsClosing_;
+
+ public:
+  HttpMessageSender(beast::tcp_stream& stream,
+                    std::atomic<bool>& streamNeedsClosing)
+      : stream_{stream}, streamNeedsClosing_{streamNeedsClosing} {}
+
+  // Send a `message` with a body that is fully materialized (e.g. a
+  // `string_body`). Responses with a `streamable_body` require an executor, see
+  // the overload below.
+  template <typename Message>
+  requires(!std::is_same_v<Message, StreamableResponse>)
+  net::awaitable<void> operator()(Message message) {
+    co_await http::async_write(stream_, message, net::use_awaitable);
+    updateStreamNeedsClosing(message);
+  }
+
+  // Send a `response` with a `streamable_body`. Its body is a generator that is
+  // advanced while the response is being serialized. This serialization runs
+  // on the `bodyExecutor`, only the writing to the `stream_` happens on the
+  // executor of the calling coroutine (the IO threads of the `HttpServer`).
+  //
+  // NOTE: For a body that is expensive to compute (e.g. the result of a query),
+  // the `bodyExecutor` must therefore not be an executor of the IO threads, as
+  // these would otherwise be blocked and unable to serve other connections in
+  // the meantime. For a body that is cheap to compute (e.g. a single string),
+  // the executor of the calling coroutine (`co_await net::this_coro::executor`)
+  // can be used.
+  net::awaitable<void> operator()(StreamableResponse response,
+                                  net::any_io_executor bodyExecutor) {
+    AD_CONTRACT_CHECK(bodyExecutor);
+    http::response_serializer<
+        ad_utility::httpUtils::httpStreams::streamable_body>
+        serializer{response};
+    // The serializer produces a sequence of buffers (e.g. the header, the size
+    // of the next chunk, the data of the chunk, and a trailing CRLF), which it
+    // passes to a callback. We store (non-owning) views of these buffers, s.t.
+    // they can be written after `serializeNext` has returned. The underlying
+    // data remains valid until the call to `serializer.consume`.
+    std::vector<net::const_buffer> buffers;
+    // Get the next buffers to write from the `serializer`. These are empty if
+    // the `serializer` completes without producing any (e.g. at the end of a
+    // body that is not chunked, as for HTTP/1.0).
+    auto serializeNext = [&serializer, &buffers]() {
+      buffers.clear();
+      beast::error_code ec;
+      serializer.next(ec, [&buffers](beast::error_code&, const auto& next) {
+        buffers.assign(net::buffer_sequence_begin(next),
+                       net::buffer_sequence_end(next));
+      });
+      if (ec) {
+        throw beast::system_error{ec};
+      }
+    };
+    while (!serializer.is_done()) {
+      co_await ad_utility::runFunctionOnExecutor(bodyExecutor, serializeNext,
+                                                 net::use_awaitable);
+      if (buffers.empty()) {
+        continue;
+      }
+      serializer.consume(
+          co_await net::async_write(stream_, buffers, net::use_awaitable));
+    }
+    updateStreamNeedsClosing(response);
+  }
+
+ private:
+  // Inform the session if the `message` requires the closing of the
+  // connection.
+  void updateStreamNeedsClosing(const auto& message) {
+    if (message.need_eof()) {
+      streamNeedsClosing_ = true;
+    }
+  }
+};
+
 // A simple `HttpServer`, based on Boost::Beast. It can be configured via
 // the mandatory `HttpHandler` parameter.
 //
@@ -52,9 +140,12 @@ enum class BodyReadMode { Eager, Lazy };
 //   the next call. `co_await bodyGetter()` returns `std::nullopt` when the
 //   body is fully consumed and throws on network errors.
 //
-// In both modes `send` is a callable that takes a `http::message` and returns
-// `net::awaitable<void>`; the handler is responsible for sending the response
-// via `co_await send(response)`.
+// In both modes, `send` is an `HttpMessageSender` (see above); the handler is
+// responsible for sending the response via `co_await send(response)`, or via
+// `co_await send(response, executor)` for a response with a `streamable_body`.
+//
+// NOTE: `BodyReadMode` only concerns the body of the request, not the body of
+// the response.
 //
 // A very basic `HttpHandler`, which simply serves files from a directory, can
 // be obtained via `ad_utility::httpUtils::makeFileServer()`.
@@ -68,8 +159,8 @@ CPP_template(BodyReadMode bodyReadMode, typename HttpHandler,
              typename WebSocketHandler)(
     requires ad_utility::InvocableWithExactReturnType<
         WebSocketHandler, net::awaitable<void>,
-        const http::request<http::string_body>&,
-        tcp::socket>) class HttpServer {
+        const http::request<http::string_body>&, tcp::socket>)
+class HttpServer {
  private:
   // Returned by `handleEagerRequest` and `handleLazyRequest` to indicate
   // whether the session loop should close the connection after this request.
@@ -90,9 +181,9 @@ CPP_template(BodyReadMode bodyReadMode, typename HttpHandler,
   WebSocketHandler webSocketHandler_;
   ad_utility::MemorySize lazyBodyChunkSize_;
   // All code that uses the `acceptor_` must run within this strand.
-  // Note that the `acceptor_` might be concurrently accessed by the `listener`
-  // and the `shutdown` function, the latter of which is currently only used in
-  // unit tests.
+  // Note that the `acceptor_` might be concurrently accessed by the
+  // `acceptLoop` and the `shutdown` function, the latter of which is currently
+  // only used in unit tests.
   // Use strand<any_io_executor> so that coroutines (which use any_io_executor
   // internally) and socket type conversions all work without type friction.
   // The any_io_executor wraps our InstrumentedExecutor, so every handler
@@ -108,9 +199,10 @@ CPP_template(BodyReadMode bodyReadMode, typename HttpHandler,
   std::atomic<int> numActiveSessions_ = 0;
 
  public:
-  /// Construct from the `queryRegistry`, port and ip address, on which this
-  /// server will listen, as well as the HttpHandler. This constructor only
-  /// initializes several member functions
+  /// Construct from the port and ip address on which this server will listen,
+  /// as well as the `HttpHandler`. The constructor opens the socket, binds it
+  /// and starts listening, so that an error with the address or port is thrown
+  /// right here. Connections are only accepted once `run()` is called.
   ///
   // `lazyBodyChunkSize` is only used in `BodyReadMode::Lazy` mode: the body is
   // read in chunks of `lazyBodyChunkSize` bytes; each chunk is filled
@@ -123,24 +215,16 @@ CPP_template(BodyReadMode bodyReadMode, typename HttpHandler,
       ad_utility::InvocableWithConvertibleReturnType<
           HandlerSupplier, WebSocketHandler, net::any_io_executor&>;
   CPP_template_2(typename HandlerSupplier)(
-      requires isSupplier<
-          HandlerSupplier>) explicit HttpServer(unsigned short port,
-                                                std::string_view ipAddress =
-                                                    "0.0.0.0",
-                                                int numServerThreads = 1,
-                                                HttpHandler handler =
-                                                    HttpHandler{},
-                                                HandlerSupplier
-                                                    webSocketHandlerSupplier =
-                                                        {},
-                                                ad_utility::MemorySize
-                                                    lazyBodyChunkSize =
-                                                        ad_utility::MemorySize::
-                                                            megabytes(1))
+              requires isSupplier<HandlerSupplier>)
+  explicit HttpServer(unsigned short port,
+                      std::string_view ipAddress = "0.0.0.0",
+                      int numServerThreads = 1,
+                      HttpHandler handler = HttpHandler{},
+                      HandlerSupplier webSocketHandlerSupplier = {},
+                      ad_utility::MemorySize lazyBodyChunkSize =
+                          ad_utility::MemorySize::megabytes(1))
       : httpHandler_{std::move(handler)},
-        // We need at least two threads to avoid blocking.
-        // TODO<joka921> why is that?
-        numServerThreads_{std::max(2, numServerThreads)},
+        numServerThreads_{std::max(1, numServerThreads)},
         ioContext_{numServerThreads_},
         instrumentedExec_{ioContext_.get_executor(), ioContextMetrics_},
         executor_{instrumentedExec_},
@@ -156,23 +240,26 @@ CPP_template(BodyReadMode bodyReadMode, typename HttpHandler,
       acceptor_.set_option(option);
       // Bind to the server address.
       acceptor_.bind(endpoint);
+      // Start listening right away, s.t. errors are reported synchronously
+      // to the caller (and not silently swallowed inside the `acceptLoop`
+      // coroutine). Incoming connections are queued by the operating system
+      // until the `acceptLoop` coroutine starts accepting them in `run()`.
+      acceptor_.listen(boost::asio::socket_base::max_listen_connections);
     } catch (const boost::system::system_error& b) {
-      logBeastError(b.code(), "Opening or binding the socket failed");
+      logBeastError(b.code(),
+                    "Opening, binding, or listening on the socket failed");
       throw;
     }
   }
 
-  /// Run the server using the specified number of threads. Note that this
-  /// function never returns, unless the Server crashes. The second argument
-  /// limits the number of connections/sessions that may be handled concurrently
-  /// (this is not equal to the number of threads due to the asynchronous
-  /// implementation of this Server).
+  /// Run the server using the number of threads given to the constructor.
+  /// Note that this function never returns, unless the server crashes.
   void run() {
-    // Create the listener coroutine.
-    auto listenerCoro = listener();
+    // Create the `acceptLoop` coroutine.
+    auto acceptLoopCoro = acceptLoop();
 
-    // Schedule the listener onto the `acceptorStrand_`.
-    net::co_spawn(acceptorStrand_, std::move(listenerCoro), net::detached);
+    // Schedule the `acceptLoop` onto the `acceptorStrand_`.
+    net::co_spawn(acceptorStrand_, std::move(acceptLoopCoro), net::detached);
 
     // Add some threads to the io context, s.t. the work can actually be
     // scheduled.
@@ -184,7 +271,7 @@ CPP_template(BodyReadMode bodyReadMode, typename HttpHandler,
 
     // This will run forever, because the destructor of the JThreads blocks
     // until ioContext.run() completes, which should never happen, because the
-    // listener contains an infinite loop.
+    // `acceptLoop` contains an infinite loop.
   }
 
   // Get the server port.
@@ -201,7 +288,7 @@ CPP_template(BodyReadMode bodyReadMode, typename HttpHandler,
   // case, the server runs forever.
   void shutDown() {
     // The actual code for the shutdown is being executed on the same `strand`
-    // as the `listener`. By the way strands work, there will then be no
+    // as the `acceptLoop`. By the way strands work, there will then be no
     // concurrent access to `acceptor_`.
     auto future =
         net::post(acceptorStrand_,
@@ -248,7 +335,10 @@ CPP_template(BodyReadMode bodyReadMode, typename HttpHandler,
     auto websocketErrorResponse = ad_utility::websocket::WebSocketSession::
         getErrorResponseIfPathIsInvalid(req);
     if (websocketErrorResponse.has_value()) {
-      co_await sendMessage(std::move(websocketErrorResponse.value()));
+      // The body of the error response is a single string, so it can be
+      // serialized on the executor of this coroutine.
+      co_await sendMessage(std::move(websocketErrorResponse.value()),
+                           co_await net::this_coro::executor);
     } else {
       // Prevent cleanup after socket has been moved from.
       releaseConnection.cancel();
@@ -264,7 +354,8 @@ CPP_template(BodyReadMode bodyReadMode, typename HttpHandler,
   net::awaitable<SessionControl> handleEagerRequest(
       beast::tcp_stream& stream, beast::flat_buffer& buffer,
       SendMessage& sendMessage, ReleaseConnection& releaseConnection)
-      requires(bodyReadMode == BodyReadMode::Eager) {
+      requires(bodyReadMode == BodyReadMode::Eager)
+  {
     http::request_parser<http::string_body> requestParser;
     auto bodyLimit = getRequestBodyLimit().getBytes();
     requestParser.body_limit(
@@ -411,7 +502,8 @@ CPP_template(BodyReadMode bodyReadMode, typename HttpHandler,
   net::awaitable<SessionControl> handleLazyRequest(
       beast::tcp_stream& stream, beast::flat_buffer& buffer,
       SendMessage& sendMessage, ReleaseConnection& releaseConnection)
-      requires(bodyReadMode == BodyReadMode::Lazy) {
+      requires(bodyReadMode == BodyReadMode::Lazy)
+  {
     http::request_parser<http::buffer_body> requestParser;
     // Apply the configured body limit (same as eager mode) to guard against
     // excessively large requests.
@@ -456,13 +548,7 @@ CPP_template(BodyReadMode bodyReadMode, typename HttpHandler,
 
   // The loop which accepts TCP connections and delegates their handling
   // to the session() coroutine below.
-  boost::asio::awaitable<void> listener() {
-    try {
-      acceptor_.listen(boost::asio::socket_base::max_listen_connections);
-    } catch (const boost::system::system_error& b) {
-      logBeastError(b.code(), "Listening on the socket failed");
-      co_return;
-    }
+  boost::asio::awaitable<void> acceptLoop() {
     serverIsReady_ = true;
 
     // While the `acceptor_` is open, accept connections and handle each
@@ -518,20 +604,9 @@ CPP_template(BodyReadMode bodyReadMode, typename HttpHandler,
     // request/response pair.
     std::atomic<bool> streamNeedsClosing = false;
 
-    // This lambda sends an http message to the `stream` and sets
-    // `streamNeedsClosing` if the closing of the session is requested by the
-    // session.
-    auto sendMessage = [&stream, &streamNeedsClosing](
-                           auto message) -> boost::asio::awaitable<void> {
-      // Write the response
-      co_await http::async_write(stream, message, boost::asio::use_awaitable);
-
-      // Inform the session if the message requires the closing of the
-      // connection.
-      if (message.need_eof()) {
-        streamNeedsClosing = true;
-      }
-    };
+    // Sends http messages to the `stream` and sets `streamNeedsClosing` if the
+    // closing of the session is requested by a message.
+    HttpMessageSender sendMessage{stream, streamNeedsClosing};
 
     // Sessions might be reused for multiple request/response pairs.
     while (true) {

@@ -7,6 +7,8 @@
 
 #include <string_view>
 
+#include "index/IndexImpl.h"
+#include "index/TripleComponentConversions.h"
 #include "parser/MagicServiceIriConstants.h"
 #include "parser/SparqlTriple.h"
 
@@ -77,19 +79,19 @@ void PathQuery::addParameter(const SparqlTriple& triple) {
 }
 
 // ____________________________________________________________________________
-std::variant<Variable, std::vector<Id>> PathQuery::toSearchSide(
+std::variant<Variable, IdColumn> PathQuery::toSearchSide(
     std::vector<TripleComponent> side, const IndexImpl& index) const {
   if (side.size() == 1 && side[0].isVariable()) {
     return side[0].getVariable();
   } else {
-    std::vector<Id> sideIds;
+    IdColumn sideIds;
     for (const auto& comp : side) {
       if (comp.isVariable()) {
         throw PathSearchException(
             "Only one variable is allowed per search side");
       }
-      LocalVocab lv;
-      auto id = TripleComponent{comp}.toValueId(index, lv);
+      LocalVocab lv{index.allocator()};
+      auto id = toValueId(TripleComponent{comp}, index, lv);
       if (id.getDatatype() == Datatype::LocalVocabIndex) {
         throw PathSearchException("No vocabulary entry for " + comp.toString());
       } else {

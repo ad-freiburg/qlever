@@ -20,12 +20,39 @@
 #include "global/RuntimeParameters.h"
 #include "index/ConstantsIndexBuilding.h"
 #include "libqlever/Qlever.h"
+#include "util/KernelBugWorkaround.h"
 #include "util/ProgramOptionsHelpers.h"
 #include "util/ReadableNumberFacet.h"
 #include "util/ResourceMonitor.h"
 #include "util/json.h"
 
 using std::string;
+
+// The configuration of jemalloc for this binary: reuse freed allocations of
+// any size instead of returning the large ones to the OS at once, and use only
+// two arenas. Both settings can be overridden by the `MALLOC_CONF` environment
+// variable. The symbol is ignored if jemalloc was not found at build time (see
+// `CMakeLists.txt`).
+//
+// NOTE 1: The index builder allocates, frees, and reallocates very large
+// buffers (sorter blocks, merge output blocks) all the time. By default,
+// jemalloc returns an allocation above its `oversize_threshold` (8 MB) to the
+// OS as soon as it is freed. The next such allocation is then faulted in page
+// by page again, which costs a large share of the CPU time of the index build.
+//
+// NOTE 2: A freed buffer is only reused by allocations from the same arena. A
+// small number of arenas makes the reuse work across threads and keeps the
+// resident memory lower.
+//
+// NOTE 3: Transparent huge pages (`thp:always`) were measured to make the
+// index build slower, because every freshly faulted huge page is zeroed
+// completely.
+//
+// NOTE 4: Keep the pointer itself non-`const`. A `const` pointer has internal
+// linkage, so jemalloc would silently not see the symbol.
+extern "C" {
+const char* malloc_conf = "oversize_threshold:0,narenas:2";
+}
 
 namespace po = boost::program_options;
 
@@ -187,6 +214,8 @@ int main(int argc, char** argv) {
   ad_utility::ReadableNumberFacet facet(1);
   std::locale locWithNumberGrouping(loc, &facet);
   ad_utility::Log::imbue(locWithNumberGrouping);
+  // Avoid a bug of some Linux kernels on arm64, see `KernelBugWorkaround.h`.
+  ad_utility::kernelBugWorkaround::applyIfNeeded();
 
   qlever::IndexBuilderConfig config;
   std::vector<string> filetype;
@@ -194,6 +223,11 @@ int main(int argc, char** argv) {
   std::vector<string> defaultGraphs;
   std::vector<bool> parseParallel;
   std::string materializedViewsJson;
+  // NOTE: Not parsed into `config.indexRowsPerBlock_` directly, because
+  // `boost::program_options` cannot parse a `std::optional<size_t>` (see the
+  // `validate` functions in `util/ProgramOptionsHelpers.h`). `NonNegative` also
+  // rejects a negative value right away.
+  std::optional<ad_utility::NonNegative> indexRowsPerBlock;
   bool noResourceUsageLog = false;
   uint32_t resourceUsageIntervalS = 1;
 
@@ -271,10 +305,36 @@ int main(int argc, char** argv) {
   add("add-has-word-triples", po::bool_switch(&config.addHasWordTriples_),
       "Add `ql:has-word` triples for each word in each literal. This enables "
       "keyword search in literals via `?literal ql:has-word \"word\"`.");
+  auto hasWordNormalizationDescription = absl::StrCat(
+      "The normalization of the words of the `ql:has-word` triples. Literals "
+      "are always split at non-alphanumeric characters and the words are "
+      "lowercased; with `lowercase-no-accents`, all combining marks are also "
+      "removed (e.g. \"Café\" becomes \"cafe\"). The latter is meant for "
+      "text in the Latin, Greek or Cyrillic script; in other scripts it also "
+      "removes marks that are not accents (e.g. the vowel signs of Thai). One "
+      "of ",
+      ad_utility::HasWordNormalization::getListOfSupportedValues(),
+      ", the default is `lowercase`.");
+  add("has-word-normalization", po::value(&config.hasWordNormalization_),
+      hasWordNormalizationDescription.c_str());
+  add("has-word-restrict-predicates",
+      po::value(&config.hasWordRestrictPredicates_)->composing()->multitoken(),
+      "Space-separated list of predicate IRIs in angle brackets. If "
+      "specified, the `ql:has-word` triples are only added for literals that "
+      "are the object of a triple with one of these predicates. Requires "
+      "`--add-has-word-triples`.");
   auto msg = absl::StrCat(
       "The vocabulary implementation for strings in qlever, can be any of ",
-      ad_utility::VocabularyType::getListOfSupportedValues());
+      ad_utility::VocabularyType::getListOfValuesForIndexBuilding());
   add("vocabulary-type", po::value(&config.vocabType_), msg.c_str());
+
+  add("geo-point-encoding", po::value(&config.geoPointEncoding_),
+      "How geo points are encoded in the IDs of the index: `z-order` (the "
+      "default), or `lat-major`, which is how they were encoded before "
+      "2026-09-26. The encoding `lat-major` is deprecated, only use it if "
+      "you need to be compatible with software that decodes the IDs of an "
+      "index. With it, a spatial prefilter on points can only restrict the "
+      "latitude.");
 
   add("encode-as-id",
       po::value(&config.prefixesForIdEncodedIris_)->composing()->multitoken(),
@@ -308,6 +368,17 @@ int main(int argc, char** argv) {
   add("parser-buffer-size,b", po::value(&config.parserBufferSize_),
       "The size of the buffer used for parsing the input files. This must be "
       "large enough to hold a single input triple. Default: 10 MB.");
+  auto rowsPerBlockDescription = absl::StrCat(
+      "The number of rows of one block of the permutations (and of the other "
+      "sorted lists of the index, like materialized views). Index scans "
+      "always read whole blocks, so a smaller value makes selective scans "
+      "read fewer rows, at the price of more block metadata (which is held in "
+      "RAM) and a slightly larger index. The value is stored in the index, so "
+      "that the server uses the same block size when it writes sorted lists "
+      "(for example, for a materialized view). Default: ",
+      DEFAULT_INDEX_ROWS_PER_BLOCK, ".");
+  add("index-rows-per-block", po::value(&indexRowsPerBlock),
+      rowsPerBlockDescription.c_str());
   add("keep-temporary-files,k", po::bool_switch(&config.keepTemporaryFiles_),
       "Do not delete temporary files from index creation for debugging.");
   add("materialized-views", po::value(&materializedViewsJson),
@@ -315,8 +386,9 @@ int main(int argc, char** argv) {
       "mapping view names to SELECT queries for writing the view, for example: "
       R"({"view1": "SELECT ...", "view2": "SELECT ..."})");
   add("no-resource-usage-log", po::bool_switch(&noResourceUsageLog),
-      "Disable the resource-usage log. By default a TSV log of the RSS and "
-      "CPU usage of the index build is written next to the index files "
+      "Disable the resource-usage log. By default a TSV log of the RSS, CPU "
+      "and disk I/O of the index build, plus the system-wide I/O stall (Linux "
+      "only), is written next to the index files "
       "(`<index-basename>.index.resource-usage-log.tsv`).");
   add("resource-usage-interval-s",
       po::value(&resourceUsageIntervalS)->default_value(1),
@@ -324,12 +396,22 @@ int main(int argc, char** argv) {
   auto logLevelDescription = absl::StrCat(
       "Runtime log level: FATAL, ERROR, WARN, INFO, DEBUG, TIMING, or TRACE. "
       "Default is INFO. The compile-time level (",
-      LogLevel{LOGLEVEL}.toString(),
+      LogLevel{ad_utility::compileTimeLogLevel}.toString(),
       ") applies as an upper bound — messages above it are never emitted "
       "regardless of this setting.");
   add("log-level",
       optionFactory.getProgramOption<&RuntimeParameters::logLevel_>(),
       logLevelDescription.c_str());
+  add("num-threads,j", po::value(&config.numThreads_),
+      "The number of threads used during the index build. Must be at least 1. "
+      "Default: the number of hardware threads of the machine. NOTE: Currently "
+      "the first pass (parsing the input and creating the partial "
+      "vocabularies), the conversion to global IDs, and the shared thread pool "
+      "that the permutation writer runs on use this number; the other phases "
+      "use their own parallelism (making all phases respect this option is "
+      "work in progress). The memory of the first pass grows "
+      "linearly with this number, since each thread holds one batch of "
+      "`num-triples-per-batch` triples with its partial vocabulary in RAM.");
 
   // Process command line arguments.
   po::variables_map optionsMap;
@@ -365,15 +447,32 @@ int main(int argc, char** argv) {
                             ad_utility::ResourceMonitor::Mode::Truncate,
                             std::chrono::seconds{resourceUsageIntervalS});
     }
+    // When no `--kg-input-file` is given, the KG data is read from stdin (as
+    // documented in `--help`), except when only a text index is added to an
+    // existing index (`--add-text-index`), which needs no KG input.
+    if (inputFile.empty() && !config.onlyAddTextIndex_) {
+      inputFile.emplace_back("-");
+    }
     config.inputFiles_ = getFileSpecifications(filetype, inputFile,
                                                defaultGraphs, parseParallel);
     config.writeMaterializedViews_ =
         parseMaterializedViewsJson(materializedViewsJson);
+    if (indexRowsPerBlock.has_value()) {
+      config.indexRowsPerBlock_ = indexRowsPerBlock.value();
+    }
     config.validate();
-    // For index building, use more threads for writing permutations than the
-    // default (which is optimized for `rebuild-index`, where six permutations
-    // are written simultaneously).
-    setRuntimeParameter<&RuntimeParameters::permutationWriterNumThreads_>(5);
+    // For index building, let each permutation writer keep two blocks in flight
+    // per thread of the global thread pool (whose size is only set to
+    // `config.numThreads_` inside `Qlever::buildIndex`), such that the writer
+    // can make progress while all the threads are compressing blocks. The
+    // default is optimized for `rebuild-index`, where six permutations are
+    // written simultaneously.
+    //
+    // NOTE: `config.validate()` guarantees that `config.numThreads_` is at
+    // least 1.
+    setRuntimeParameter<
+        &RuntimeParameters::permutationWriterNumBlocksInFlight_>(
+        2 * config.numThreads_);
     qlever::Qlever::buildIndex(config);
   } catch (std::exception& e) {
     AD_LOG_ERROR << "Creating the index for QLever failed with the following "

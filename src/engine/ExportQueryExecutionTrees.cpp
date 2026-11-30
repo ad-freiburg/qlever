@@ -14,7 +14,6 @@
 #include "engine/ExportQueryExecutionTrees.h"
 
 #include <absl/strings/str_cat.h>
-#include <absl/strings/str_join.h>
 #include <absl/strings/str_replace.h>
 
 #include <optional>
@@ -23,15 +22,12 @@
 #include "backports/StartsWithAndEndsWith.h"
 #include "backports/algorithm.h"
 #include "engine/ConstructTripleGenerator.h"
+#include "engine/binaryExport/BinaryExport.h"
 #include "global/RuntimeParameters.h"
-#include "index/EncodedIriManager.h"
 #include "index/ExportIds.h"
-#include "index/IndexImpl.h"
 #include "rdfTypes/RdfEscaping.h"
 #include "util/ConstexprUtils.h"
-#include "util/ValueIdentity.h"
 #include "util/http/MediaTypes.h"
-#include "util/json.h"
 #include "util/views/TakeUntilInclusiveView.h"
 
 using ad_utility::InputRangeTypeErased;
@@ -67,7 +63,7 @@ STREAMABLE_GENERATOR_TYPE computeResultForAsk(
   }
 
   // Compute the result of the ASK query.
-  bool result = getResultForAsk(qet.getResult(true));
+  const bool result = getResultForAsk(qet.getResult(true));
 
   // Lambda that returns the result bool in XML format.
   auto getXmlResult = [result]() {
@@ -111,14 +107,13 @@ STREAMABLE_GENERATOR_TYPE computeResultForAsk(
 // __________________________________________________________________________
 InputRangeTypeErased<TableConstRefWithVocab>
 ExportQueryExecutionTrees::getIdTables(const Result& result) {
-  using namespace ad_utility;
   if (result.isFullyMaterialized()) {
-    return InputRangeTypeErased(lazySingleValueRange([&result]() {
+    return InputRangeTypeErased(ad_utility::lazySingleValueRange([&result]() {
       return TableConstRefWithVocab{result.idTableView(), result.localVocab()};
     }));
   }
 
-  return InputRangeTypeErased(CachingTransformInputRange(
+  return InputRangeTypeErased(ad_utility::CachingTransformInputRange(
       result.idTables(), [](const Result::IdTableVocabPair& pair) {
         return TableConstRefWithVocab{pair.idTable_.asStaticView<0>(),
                                       pair.localVocab_};
@@ -129,7 +124,6 @@ ExportQueryExecutionTrees::getIdTables(const Result& result) {
 InputRangeTypeErased<TableWithRange> ExportQueryExecutionTrees::getRowIndices(
     const LimitOffsetClause& limitOffset, const Result& result,
     uint64_t& resultSize, uint64_t resultSizeMultiplicator) {
-  using namespace ad_utility;
   // The first call initializes the `resultSize` to zero (no need to
   // initialize it outside of the function).
   resultSize = 0;
@@ -169,8 +163,8 @@ InputRangeTypeErased<TableWithRange> ExportQueryExecutionTrees::getRowIndices(
   // each block, see `updateEffectiveOffsetAndLimits` below. If they were not
   // specified, they are initialized to their default values (0 for the offset
   // and `std::numeric_limits<uint64_t>::max()` for the two limits).
-  uint64_t effectiveOffset = limitOffset._offset;
-  uint64_t effectiveLimit = limitOffset.limitOrDefault();
+  const uint64_t effectiveOffset = limitOffset._offset;
+  const uint64_t effectiveLimit = limitOffset.limitOrDefault();
   uint64_t effectiveExportLimit = limitOffset.exportLimitOrDefault();
 
   // Make sure that the export limit is at most the limit (increasing the
@@ -191,7 +185,7 @@ InputRangeTypeErased<TableWithRange> ExportQueryExecutionTrees::getRowIndices(
        limit = effectiveLimit, exportLimit = effectiveExportLimit,
        offset = effectiveOffset](
           TableConstRefWithVocab& tableWithVocab) mutable -> State {
-    uint64_t blockSize = tableWithVocab.idTable().numRows();
+    const uint64_t blockSize = tableWithVocab.idTable().numRows();
     if (offset >= blockSize) {
       offset -= blockSize;
       return BeforeOffset{};
@@ -205,10 +199,10 @@ InputRangeTypeErased<TableWithRange> ExportQueryExecutionTrees::getRowIndices(
 
     // Compute the range of rows to be exported (can be zero) and to be
     // counted.
-    uint64_t rangeBegin = std::exchange(offset, 0);
-    uint64_t numRowsToBeExported =
+    const uint64_t rangeBegin = std::exchange(offset, 0);
+    const uint64_t numRowsToBeExported =
         std::min(exportLimit, blockSize - rangeBegin);
-    uint64_t numRowsToBeCounted = std::min(limit, blockSize - rangeBegin);
+    const uint64_t numRowsToBeCounted = std::min(limit, blockSize - rangeBegin);
 
     AD_CORRECTNESS_CHECK(rangeBegin + numRowsToBeExported <= blockSize);
     AD_CORRECTNESS_CHECK(rangeBegin + numRowsToBeCounted <= blockSize);
@@ -246,13 +240,13 @@ InputRangeTypeErased<TableWithRange> ExportQueryExecutionTrees::getRowIndices(
       // We have to consume, but do nothing for `BeforeOffset`
       | v::drop_while(ad_utility::holdsAlternative<BeforeOffset>)
       // As soon as we encoounter `AfterLimit`, we can immediately stop.
-      | v::take_while(std::not_fn(holdsAlternative<AfterLimit>))
+      | v::take_while(std::not_fn(ad_utility::holdsAlternative<AfterLimit>))
       // Also make sure to not trigger the result computation of the first
       // (unneeded) block after the last needed block. Note: With this, the
       // `take_while` above seems redundant, but it might be that no IdTable is
       // yielded at all.
       | ad_utility::views::takeUntilInclusive([](const State& state) {
-          auto ptr = std::get_if<Export>(&state);
+          const auto* ptr = std::get_if<Export>(&state);
           return ptr && ptr->isLast_;
         })
       // At this stage we only see `Export` or `OnlyCountForExport`. For the
@@ -266,6 +260,18 @@ InputRangeTypeErased<TableWithRange> ExportQueryExecutionTrees::getRowIndices(
       | v::transform([](State&& state) -> TableWithRange {
           return std::get<Export>(state).tableWithRange_;
         })};
+}
+
+// _____________________________________________________________________________
+qlever::constructExport::EvaluationConfig
+ExportQueryExecutionTrees::makeConstructEvaluationConfig(
+    const QueryExecutionTree& qet, CancellationHandle cancellationHandle) {
+  const auto mode =
+      getRuntimeParameter<&RuntimeParameters::constructDeduplication_>();
+  qlever::constructExport::EvaluationConfig config{
+      qet.getQec()->getIndex(), std::move(cancellationHandle), *qet.getQec(),
+      mode};
+  return config;
 }
 
 // _____________________________________________________________________________
@@ -283,9 +289,10 @@ auto ExportQueryExecutionTrees::constructQueryResultToStringTriples(
                                   constructTriples.size());
 
   return qlever::constructExport::ConstructTripleGenerator::
-      generateStringTriples(constructTriples, qet.getVariableColumns(),
-                            qet.getQec()->getIndex(), cancellationHandle,
-                            std::move(rowIndices), limitAndOffset._offset);
+      generateStringTriples(
+          constructTriples, qet.getVariableColumns(), std::move(rowIndices),
+          limitAndOffset._offset,
+          makeConstructEvaluationConfig(qet, std::move(cancellationHandle)));
 }
 
 // _____________________________________________________________________________
@@ -358,7 +365,7 @@ auto ExportQueryExecutionTrees::idTableToQLeverJSONBindings(
                return ql::ranges::transform_view(
                    tableWithView.view_, [&](uint64_t rowIndex) {
                      cancellationHandle->throwIfCancelled();
-                     TableConstRefWithVocab tableWithVocab =
+                     const TableConstRefWithVocab tableWithVocab =
                          tableWithView.tableWithVocab_;
                      return idTableToQLeverJSONRow(
                                 qet, columns, tableWithVocab.localVocab(),
@@ -367,12 +374,29 @@ auto ExportQueryExecutionTrees::idTableToQLeverJSONBindings(
                    });
              }) |
          ql::views::join;
-};
+}
 
-// Convert a stringvalue and optional type to JSON binding.
+// Return true iff the `id` is a word or a text record of the text index. For
+// those, `idToStringAndType` returns the plain text, which (unlike the
+// representation of a literal) is not surrounded by quotes, but might contain
+// quotes.
+static bool isTextIndexEntry(Id id) {
+  return id.getDatatype() == Datatype::TextRecordIndex ||
+         id.getDatatype() == Datatype::WordVocabIndex;
+}
+
+// Convert a stringvalue and optional type to JSON binding. If `isPlainText` is
+// true, the `entitystr` is the plain content of a literal, see
+// `isTextIndexEntry` above.
 static nlohmann::json stringAndTypeToBinding(std::string_view entitystr,
-                                             const char* xsdType) {
+                                             const char* xsdType,
+                                             bool isPlainText = false) {
   nlohmann::ordered_json b;
+  if (isPlainText) {
+    b["value"] = entitystr;
+    b["type"] = "literal";
+    return b;
+  }
   if (xsdType) {
     b["value"] = entitystr;
     b["type"] = "literal";
@@ -395,7 +419,8 @@ static nlohmann::json stringAndTypeToBinding(std::string_view entitystr,
     // that there are datatype IRIs which contain quotes.
     size_t quotePos = entitystr.rfind('"');
     if (quotePos == std::string::npos) {
-      // TEXT entries are currently not surrounded by quotes
+      // A string without quotes cannot occur here (the entries of the text
+      // index are handled above), but export it as a plain literal to be safe.
       b["value"] = entitystr;
       b["type"] = "literal";
     } else {
@@ -484,10 +509,16 @@ STREAMABLE_GENERATOR_TYPE ExportQueryExecutionTrees::selectQueryResultToStream(
          getRowIndices(limitAndOffset, *result, resultSize)) {
       for (uint64_t i : range) {
         for (const auto& columnIndex : selectedColumnIndices) {
+          // Copy the ID, since the element access of the split-layout
+          // `IdTable` returns a proxy and not a reference to an `Id`.
+          //
+          // TODO<pas-kes>: Decide on the binary export format of the IDs. Once
+          // an `Id` no longer fits into 64 bits, sending `sizeof(Id)` bytes per
+          // ID is wasteful (128 bits for 72 bits of payload, the rest is
+          // padding).
+          Id id = pair.idTable()(i, columnIndex.value().columnIndex_);
           STREAMABLE_YIELD(
-              std::string_view{reinterpret_cast<const char*>(&pair.idTable()(
-                                   i, columnIndex.value().columnIndex_)),
-                               sizeof(Id)});
+              std::string_view{reinterpret_cast<const char*>(&id), sizeof(Id)});
         }
         cancellationHandle->throwIfCancelled();
       }
@@ -571,6 +602,9 @@ static std::string idToXMLBinding(std::string_view variable, Id id,
     } else {
       size_t quotePos = entitystr.rfind('"');
       if (quotePos == std::string::npos) {
+        // A string without quotes cannot occur here (the entries of the text
+        // index are handled below), but export it as a plain literal to be
+        // safe.
         absl::StrAppend(&result, "<literal>"sv, escape(entitystr),
                         "</literal>"sv);
       } else {
@@ -597,7 +631,9 @@ static std::string idToXMLBinding(std::string_view variable, Id id,
       }
     }
   };
-  if (!xsdType) {
+  if (isTextIndexEntry(id)) {
+    append("<literal>"sv, escape(stringValue), "</literal>"sv);
+  } else if (!xsdType) {
     // No xsdType, this means that `stringValue` is a plain string literal
     // or entity.
     strToBinding(stringValue);
@@ -695,13 +731,13 @@ STREAMABLE_GENERATOR_TYPE ExportQueryExecutionTrees::selectQueryResultToStream<
   auto getBinding = [&](const TableConstRefWithVocab& pair, const uint64_t& i) {
     auto binding = nlohmann::ordered_json::object();
     for (const auto& column : columns) {
+      Id id = pair.idTable()(i, column->columnIndex_);
       auto optionalStringAndType = ql::exportIds::idToStringAndType(
-          qet.getQec()->getIndex(), pair.idTable()(i, column->columnIndex_),
-          pair.localVocab());
+          qet.getQec()->getIndex(), id, pair.localVocab());
       if (optionalStringAndType.has_value()) [[likely]] {
         const auto& [stringValue, xsdType] = optionalStringAndType.value();
         binding[column->variable_] =
-            stringAndTypeToBinding(stringValue, xsdType);
+            stringAndTypeToBinding(stringValue, xsdType, isTextIndexEntry(id));
       }
     }
     return binding.dump();
@@ -729,11 +765,15 @@ STREAMABLE_GENERATOR_TYPE ExportQueryExecutionTrees::selectQueryResultToStream<
 
   STREAMABLE_YIELD("]}");
 
-  // Optionally add field `meta` with timing information.
-  if (getRuntimeParameter<&RuntimeParameters::sparqlResultsJsonWithTime_>()) {
-    auto timeMs = requestTimer.msecs().count();
-    STREAMABLE_YIELD(absl::StrCat(R"(,"meta":{"query-time-ms":)", timeMs,
-                                  R"(,"result-size-total":)", resultSize, "}"));
+  // Optionally add field `meta` with timing information, the total result
+  // size, and the warnings. The warnings are collected only now, so that
+  // warnings that were added during the lazy computation are included.
+  if (getRuntimeParameter<&RuntimeParameters::sparqlResultsJsonWithMeta_>()) {
+    nlohmann::ordered_json meta;
+    meta["query-time-ms"] = requestTimer.msecs().count();
+    meta["result-size-total"] = resultSize;
+    meta["warnings"] = qet.collectWarnings();
+    STREAMABLE_YIELD(absl::StrCat(R"(,"meta":)", meta.dump()));
   }
 
   STREAMABLE_YIELD("}");
@@ -750,9 +790,14 @@ STREAMABLE_GENERATOR_TYPE ExportQueryExecutionTrees::selectQueryResultToStream<
     [[maybe_unused]] CancellationHandle cancellationHandle,
     [[maybe_unused]] const ad_utility::Timer& requestTimer,
     [[maybe_unused]] STREAMABLE_YIELDER_TYPE streamableYielder) {
-  throw std::runtime_error(
-      "The binary export of QLever results is not yet implemented, please have "
-      "a little patience");
+#ifndef QLEVER_REDUCED_FEATURE_SET_FOR_CPP17
+  return qlever::binary_export::exportAsQLeverBinary(
+      qet, selectClause, limitAndOffset, std::move(cancellationHandle));
+#else
+  throw std::runtime_error{
+      "The special binary export is currently not supported in the reduced "
+      "feature mode for C++17"};
+#endif
 }
 
 // _____________________________________________________________________________
@@ -785,10 +830,10 @@ ExportQueryExecutionTrees::constructQueryResultToStream(
                                   constructTriples.size());
 
   auto triples = qlever::constructExport::ConstructTripleGenerator::
-      generateFormattedTriples(constructTriples, qet.getVariableColumns(),
-                               qet.getQec()->getIndex(), cancellationHandle,
-                               std::move(rowIndices), limitAndOffset._offset,
-                               format);
+      generateFormattedTriples(
+          constructTriples, qet.getVariableColumns(), std::move(rowIndices),
+          limitAndOffset._offset, format,
+          makeConstructEvaluationConfig(qet, std::move(cancellationHandle)));
 
   for (const std::string& triple : triples) {
     STREAMABLE_YIELD(triple);
@@ -986,8 +1031,8 @@ ExportQueryExecutionTrees::computeResultAsQLeverJSON(
   // backwards compatibility, in particular, because the QLever UI uses it
   // at many places.
   nlohmann::json jsonSuffix;
-  jsonSuffix["runtimeInformation"]["meta"] = nlohmann::ordered_json(
-      qet.getRootOperation()->getRuntimeInfoWholeQuery());
+  jsonSuffix["runtimeInformation"]["meta"] =
+      nlohmann::ordered_json(qet.getRootOperation()->getQueryPlanningInfo());
   jsonSuffix["runtimeInformation"]["query_execution_tree"] =
       nlohmann::ordered_json(runtimeInformation);
   jsonSuffix["resultSizeExported"] = numBindingsExported;

@@ -13,6 +13,8 @@
 #include "rdfTypes/Variable.h"
 #include "util/HashSet.h"
 
+class TripleComponent;
+
 namespace sparqlExpression {
 
 class SparqlExpression;
@@ -58,6 +60,12 @@ class SparqlExpressionPimpl {
   // SUM, AVG, COUNT, etc. in any form.
   bool containsAggregate() const;
 
+  // Returns true iff this expression or any of its subexpressions reads all
+  // the columns that are visible in the query body without explicitly
+  // mentioning the corresponding variables (currently only
+  // `COUNT(DISTINCT *)`). See `SparqlExpression::readsAllVisibleColumns`.
+  bool readsAllVisibleColumns() const;
+
   struct VariableAndDistinctness {
     ::Variable variable_;
     bool isDistinct_;
@@ -84,6 +92,11 @@ class SparqlExpressionPimpl {
   // Return true iff this expression is guaranteed to produce the same result
   // on every invocation. Delegates to `SparqlExpression::isDeterministic()`.
   [[nodiscard]] bool isDeterministic() const;
+
+  // Return the value of this expression if it is a simple constant (an IRI, a
+  // literal, or an `Id`), else `std::nullopt`. Delegates to
+  // `SparqlExpression::getConstantValue()`.
+  [[nodiscard]] std::optional<TripleComponent> getConstantValue() const;
 
   // Return true if we statically (without evaluating the expression) can
   // determine that its result will never contain undefined values / expression
@@ -141,6 +154,11 @@ class SparqlExpressionPimpl {
 
   // Create a `SparqlExpressionPimpl` from a single variable.
   static SparqlExpressionPimpl makeVariableExpression(const Variable& variable);
+
+  // Split this expression at its top-level `&&` operators, and return one
+  // expression per conjunct (from left to right). The conjuncts share the
+  // subtrees of this expression, which is not changed.
+  std::vector<SparqlExpressionPimpl> splitConjunction() const;
 
   // Convenience functions, that delegate to the respective `SparqlExpression`.
   std::vector<const SparqlExpression*> getExistsExpressions() const;

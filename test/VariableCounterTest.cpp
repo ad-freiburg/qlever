@@ -10,8 +10,8 @@
 #include <gmock/gmock.h>
 
 #include "./util/GTestHelpers.h"
+#include "./util/ParsedQueryTestHelpers.h"
 #include "parser/GraphPatternOperation.h"
-#include "parser/SparqlParser.h"
 #include "parser/TripleComponent.h"
 #include "parser/VariableCounter.h"
 
@@ -19,13 +19,13 @@
 namespace {
 
 using namespace ::testing;
+using ad_utility::testing::parseQuery;
 using parsedQuery::VariableCounter;
 using V = Variable;
 
 // Apply `VariableCounter` to the root graph pattern of the given SPARQL query.
 VariableCounter parseAndCount(std::string sparql) {
-  static EncodedIriManager encodedIriManager;
-  auto pq = SparqlParser::parseQuery(&encodedIriManager, std::move(sparql));
+  auto pq = parseQuery(std::move(sparql));
   VariableCounter counter;
   counter(pq._rootGraphPattern);
   return counter;
@@ -116,6 +116,17 @@ TEST(VariableCounterTest, VariableCounts) {
   EXPECT_THAT(
       parseAndCount("SELECT * { ?x <p> ?y . { SELECT * { ?y <q> ?z } } }"),
       counts({{V{"?x"}, 1}, {V{"?y"}, 2}, {V{"?z"}, 1}}));
+  EXPECT_THAT(parseAndCount("SELECT * { ?x <p> ?y . { SELECT * { ?y <q> ?z } "
+                            "VALUES ?x { 1 } } }"),
+              counts({{V{"?x"}, 2}, {V{"?y"}, 2}, {V{"?z"}, 1}}));
+  EXPECT_THAT(parseAndCount("SELECT * { ?x <p> ?y . { SELECT ?y { ?y <q> ?z } "
+                            "GROUP BY ?y VALUES ?x { 1 } } }"),
+              counts({{V{"?x"}, 2}, {V{"?y"}, 2}, {V{"?z"}, 1}}));
+  // The target of an alias in the `SELECT` clause of a subquery with a
+  // `GROUP BY` (which is not turned into a `BIND` of the subquery).
+  EXPECT_THAT(parseAndCount("SELECT * { ?x <p> ?y . { SELECT (COUNT(?z) AS ?c) "
+                            "{ ?y <q> ?z } GROUP BY ?y } }"),
+              counts({{V{"?x"}, 1}, {V{"?y"}, 2}, {V{"?z"}, 1}, {V{"?c"}, 1}}));
 
   // Describe.
   EXPECT_THAT(parseAndCount("DESCRIBE <x>"), counts({}));
@@ -142,7 +153,13 @@ TEST(VariableCounterTest, VariableCounts) {
   {
     VariableCounter count;
     parsedQuery::TransPath tp{
-        {V{"?left"}}, {V{"?right"}}, {V{"?ileft"}}, {V{"?iright"}}, 0, 5, {}};
+        {V{"?left"}},
+        {V{"?right"}},
+        {V{"?ileft"}},
+        {V{"?iright"}},
+        0,
+        5,
+        parsedQuery::GraphPattern{ad_utility::testing::makeAllocator()}};
     count(tp);
     EXPECT_THAT(count, counts({{V{"?left"}, 1},
                                {V{"?right"}, 1},
@@ -202,7 +219,8 @@ TEST(VariableCounterTest, MagicServices) {
           "SERVICE qlss: {"
           "_:config qlss:left ?e ;"
           "qlss:right ?z ;"
-          "qlss:maxDistance 500 . } }"),
+          "qlss:maxDistance 500 ;"
+          "qlss:algorithm qlss:s2 . } }"),
       counts({{V{"?e"}, 1}, {V{"?z"}, 1}}));
   EXPECT_THAT(
       parseAndCount(
@@ -212,6 +230,8 @@ TEST(VariableCounterTest, MagicServices) {
           "_:config qlss:left ?e ;"
           "qlss:right ?z ;"
           "qlss:maxDistance 500 ;"
+          "qlss:algorithm qlss:s2 ;"
+          "qlss:distanceUnit <http://qudt.org/vocab/unit/KiloM> ;"
           "qlss:bindDistance ?dist . } }"),
       counts({{V{"?e"}, 1}, {V{"?z"}, 1}, {V{"?dist"}, 1}}));
   EXPECT_THAT(
@@ -222,6 +242,7 @@ TEST(VariableCounterTest, MagicServices) {
           "_:config qlss:left ?e ;"
           "qlss:right ?z ;"
           "qlss:numNearestNeighbors 3 ;"
+          "qlss:algorithm qlss:s2 ;"
           "qlss:payload ?z ;"
           "qlss:payload ?w ."
           "{ ?a <q> ?z . ?b <r> ?w } } }"),
@@ -283,6 +304,14 @@ TEST(VariableCounterTest, MagicServices) {
           "qlext:variable ?x ;"
           "qlext:variable ?y . } }"),
       counts({{V{"?x"}, 1}, {V{"?y"}, 1}}));
+
+  // Row number.
+  EXPECT_THAT(
+      parseAndCount("SELECT * {"
+                    "SERVICE <https://qlever.cs.uni-freiburg.de/rowNumber/> {"
+                    "[] <bind> ?n ."
+                    "{ SELECT ?x { ?x <p> ?y } ORDER BY ?x } } }"),
+      counts({{V{"?n"}, 1}, {V{"?x"}, 1}, {V{"?y"}, 1}}));
 }
 
 }  // namespace

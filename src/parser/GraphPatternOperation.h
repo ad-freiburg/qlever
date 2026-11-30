@@ -12,18 +12,21 @@
 #include <vector>
 
 #include "backports/concepts.h"
-#include "engine/PathSearch.h"
+#include "engine/operation/PathSearch.h"
 #include "engine/sparqlExpressions/SparqlExpressionPimpl.h"
+#include "global/Id.h"
 #include "parser/DatasetClauses.h"
 #include "parser/ExternalValuesQuery.h"
 #include "parser/GraphPattern.h"
 #include "parser/MaterializedViewQuery.h"
 #include "parser/NamedCachedResult.h"
 #include "parser/PathQuery.h"
+#include "parser/RowNumberQuery.h"
 #include "parser/SpatialQuery.h"
 #include "parser/TextSearchQuery.h"
 #include "parser/TripleComponent.h"
 #include "rdfTypes/Variable.h"
+#include "util/ContainersWithAllocator.h"
 #include "util/TransparentFunctors.h"
 #include "util/VisitMixin.h"
 
@@ -78,7 +81,7 @@ struct Load {
 
 /// A `BasicGraphPattern` represents a consecutive block of triples.
 struct BasicGraphPattern {
-  std::vector<SparqlTriple> _triples;
+  qlm::vector<SparqlTriple> _triples;
   /// Append the triples from `other` to this `BasicGraphPattern`
   void appendTriples(BasicGraphPattern other);
 
@@ -126,13 +129,22 @@ struct GroupGraphPattern {
 struct Optional {
   Optional(GraphPattern child) : _child{std::move(child)} {
     _child._optional = true;
-  };
+  }
   GraphPattern _child;
 };
 
 /// A SPARQL `MINUS` construct.
 struct Minus {
   GraphPattern _child;
+  // The variables that are in scope (see section 18.2.1 of the SPARQL 1.1
+  // standard) in the `_child` and in the patterns that precede the MINUS clause
+  // in the same group, respectively. They are filled by the parser.
+  //
+  // NOTE: Inside a `GRAPH ?g {...}` clause, the query planner adds `?g` as an
+  // implicit column to all index scans, so it needs these to decide whether
+  // `?g` is actually shared between both sides.
+  std::vector<Variable> visibleVariables_;
+  std::vector<Variable> visibleVariablesOfPrecedingPatterns_;
 };
 
 /// A SPARQL `UNION` construct.
@@ -159,7 +171,7 @@ class Subquery {
   // `Subquery` is like a `ParsedQuery`, just with an own type).
   Subquery(const ParsedQuery&);
   Subquery(ParsedQuery&&) noexcept;
-  Subquery();
+  explicit Subquery(const qlever::Allocator<Id>& allocator);
   ~Subquery();
   Subquery(const Subquery&);
   Subquery(Subquery&&) noexcept;
@@ -218,11 +230,14 @@ using GraphPatternOperationVariant =
     std::variant<Optional, Union, Subquery, TransPath, Bind, BasicGraphPattern,
                  Values, Service, PathQuery, SpatialQuery, TextSearchQuery,
                  Minus, GroupGraphPattern, Describe, Load, NamedCachedResult,
-                 MaterializedViewQuery, ExternalValuesQuery>;
+                 MaterializedViewQuery, ExternalValuesQuery, RowNumberQuery>;
 struct GraphPatternOperation
     : public GraphPatternOperationVariant,
       public VisitMixin<GraphPatternOperation, GraphPatternOperationVariant> {
   using GraphPatternOperationVariant::GraphPatternOperationVariant;
+  // Since C++26, `std::variant` also has a `visit` member function, so
+  // explicitly choose the one from the mixin to avoid an ambiguity.
+  using VisitMixin<GraphPatternOperation, GraphPatternOperationVariant>::visit;
 
   // TODO<joka921> First refactor `SparqlParserTest.cpp`,
   // then get rid of this function.

@@ -10,23 +10,27 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <range/v3/range/conversion.hpp>
+#include <type_traits>
 #include <vector>
 
+#include "backports/algorithm.h"
 #include "backports/concepts.h"
 #include "util/AllocatorWithLimit.h"
 #include "util/GTestHelpers.h"
 #include "util/VectorWithMemoryLimit.h"
 
 using ad_utility::AllocatorWithLimit;
-using ad_utility::makeAllocationMemoryLeftThreadsafeObject;
 using ad_utility::VectorWithMemoryLimit;
 using namespace ad_utility::memory_literals;
 
 namespace {
-// Create an `AllocatorWithLimit<T>` with the given `limit`.
+// Create an `AllocatorWithLimit<T>` with the given `limit`. Note that we have
+// to use the backend-agnostic factory function here, because the constructors
+// of the various allocator backends differ (see `util/Allocator.h`).
 template <typename T = int>
 AllocatorWithLimit<T> makeAllocator(ad_utility::MemorySize limit) {
-  return AllocatorWithLimit<T>{makeAllocationMemoryLeftThreadsafeObject(limit)};
+  return ad_utility::makeAllocatorWithLimit<T>(limit);
 }
 }  // namespace
 
@@ -104,4 +108,13 @@ TEST(VectorWithMemoryLimit, memoryLimitIsEnforced) {
   // Allocate 16 bytes -> fails (allocate before freeing the old 8).
   EXPECT_THROW(v.push_back(1),
                ad_utility::detail::AllocationExceedsLimitException);
+}
+
+// Test that `::ranges::to<VectorWithMemoryLimit>` deduces the element type,
+// also when the allocator is for a different element type.
+TEST(VectorWithMemoryLimit, rangesToDeducesElementType) {
+  auto v = ql::views::iota(int64_t{3}, int64_t{6}) |
+           ::ranges::to<VectorWithMemoryLimit>(makeAllocator<char>(1_MB));
+  static_assert(std::is_same_v<decltype(v), VectorWithMemoryLimit<int64_t>>);
+  EXPECT_THAT(v, ::testing::ElementsAre(3, 4, 5));
 }

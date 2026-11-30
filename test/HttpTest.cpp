@@ -2,17 +2,22 @@
 // Chair of Algorithms and Data Structures.
 // Author: Hannah Bast (bast@cs.uni-freiburg.de)
 
+#include <absl/strings/escaping.h>
 #include <absl/strings/str_cat.h>
 #include <gmock/gmock.h>
 
 #include <boost/url/url_view.hpp>
 #include <charconv>
+#include <future>
 #include <thread>
 
 #include "HttpTestHelpers.h"
 #include "global/RuntimeParameters.h"
 #include "util/GTestHelpers.h"
 #include "util/Random.h"
+#include "util/RuntimeParametersTestHelpers.h"
+#include "util/TestException.h"
+#include "util/Timer.h"
 #include "util/http/HttpClient.h"
 #include "util/http/HttpServer.h"
 #include "util/http/HttpUtils.h"
@@ -67,7 +72,8 @@ auto makeEchoHandler() {
         co_await send(
             createOkResponse(absl::StrCat(verbName(req.method()), "\n",
                                           toStd(req.target()), "\n", body),
-                             req, ad_utility::MediaType::textPlain));
+                             req, ad_utility::MediaType::textPlain),
+            co_await boost::asio::this_coro::executor);
       };
 }
 
@@ -84,8 +90,9 @@ template <BodyReadMode mode>
 auto makeIgnoreBodyServer(size_t chunkSize) {
   auto handler = [](auto req, auto&& send,
                     auto...) -> boost::asio::awaitable<void> {
-    co_await send(createOkResponse("ignored body", req,
-                                   ad_utility::MediaType::textPlain));
+    co_await send(
+        createOkResponse("ignored body", req, ad_utility::MediaType::textPlain),
+        co_await boost::asio::this_coro::executor);
   };
   return TestHttpServer<decltype(handler), mode>(std::move(handler), chunkSize);
 }
@@ -98,7 +105,8 @@ boost::asio::awaitable<void> throwingEchoBody(const Req& req, Send& send,
                                               std::exception_ptr exception) {
   co_await send(createOkResponse(absl::StrCat(verbName(req.method()), "\n",
                                               toStd(req.target()), "\n", body),
-                                 req, ad_utility::MediaType::textPlain));
+                                 req, ad_utility::MediaType::textPlain),
+                co_await boost::asio::this_coro::executor);
   std::rethrow_exception(exception);
 }
 
@@ -123,7 +131,8 @@ boost::asio::awaitable<void> redirectHandlerCore(const Req& req, Send& send,
   auto redirectIt = url.params().find("location");
   if (redirectIt == url.params().end()) {
     co_return co_await send(
-        createOkResponse("Success", req, ad_utility::MediaType::textPlain));
+        createOkResponse("Success", req, ad_utility::MediaType::textPlain),
+        co_await boost::asio::this_coro::executor);
   }
   http::response<http::string_body> resp;
   unsigned redirectStatus = 200;
@@ -386,10 +395,16 @@ TYPED_TEST(HttpServerBodyTest, ErrorHandlingInSession) {
   EXPECT_THAT(s, AnyOf(HasSubstr(expectedHostNotFound), Eq("")));
 
   // The `timeout` and `eof` exceptions are only logged at `TRACE` level;
-  // normally they are silently caught and ignored.
-  s = throwAndCaptureLog(beast::system_error{beast::error::timeout});
-  s += throwAndCaptureLog(beast::system_error{boost::asio::error::eof});
-  if (LOGLEVEL >= TRACE) {
+  // normally they are silently caught and ignored. The runtime log level
+  // defaults to `INFO`, so raise it for these two calls (if `TRACE` is not
+  // compiled in, it is clamped to the compile-time log level).
+  {
+    ad_utility::ScopedLogLevel traceLevel{ad_utility::LogLevel::Enum::TRACE};
+    s = throwAndCaptureLog(beast::system_error{beast::error::timeout});
+    s += throwAndCaptureLog(beast::system_error{boost::asio::error::eof});
+  }
+  if constexpr (ad_utility::compileTimeLogLevel >=
+                ad_utility::LogLevel::Enum::TRACE) {
     EXPECT_THAT(s,
                 AllOf(HasSubstr("due to a timeout"), HasSubstr("End of file")));
   } else {
@@ -397,17 +412,14 @@ TYPED_TEST(HttpServerBodyTest, ErrorHandlingInSession) {
   }
 
   // Handling of `std::exception`.
-  if constexpr (LOGLEVEL >= ERROR) {
-    s = throwAndCaptureLog(std::runtime_error{"The runtime error for testing"});
-    EXPECT_THAT(s, HasSubstr("The runtime error for testing"));
-  }
+  s = throwAndCaptureLog(TestException{"The runtime error for testing"});
+  EXPECT_THAT(s, ifLogLevelIsCompiledIn<LogLevel::Enum::ERROR>(
+                     HasSubstr("The runtime error for testing")));
 
   // Thrown object that is not a `std::exception`.
-  if constexpr (LOGLEVEL >= ERROR) {
-    s = throwAndCaptureLog(47);
-    EXPECT_THAT(
-        s, HasSubstr("Weird exception not inheriting from std::exception"));
-  }
+  s = throwAndCaptureLog(47);
+  EXPECT_THAT(s, ifLogLevelIsCompiledIn<LogLevel::Enum::ERROR>(HasSubstr(
+                     "Weird exception not inheriting from std::exception")));
 }
 
 // Test the request body size limit (eager mode) and basic body handling (lazy).
@@ -467,7 +479,9 @@ TYPED_TEST(HttpServerBodyTest, RequestBodySizeLimit) {
     constexpr auto testingRequestBodyLimit = 50_kB;
 
     // Set a smaller limit for testing. The default of 100 MB is quite large.
-    setRuntimeParameter<&RuntimeParameters::requestBodyLimit_>(50_kB);
+    auto requestBodyLimitCleanup =
+        setRuntimeParameterForTest<&RuntimeParameters::requestBodyLimit_>(
+            50_kB);
     // Requests with bodies smaller than the request body limit are processed.
     expectRequestSucceeds(3_B);
     // Exactly the limit is allowed.
@@ -589,6 +603,179 @@ TYPED_TEST(HttpServerBodyTest, Redirects) {
 }
 
 namespace {
+
+// Test that a body that is computed on an executor passed to `send` does not
+// block the threads of the server: while the body of one response is still
+// being computed, the server (which runs with a single thread in this test)
+// still answers other requests.
+TYPED_TEST(HttpServerBodyTest, SlowResponseBodyDoesNotBlockServer) {
+  std::promise<void> releaseSlowBody;
+  std::shared_future<void> slowBodyReleased =
+      releaseSlowBody.get_future().share();
+  net::thread_pool bodyThreadPool{1};
+  auto handler = [slowBodyReleased, &bodyThreadPool](
+                     auto req, auto&& send,
+                     auto...) -> boost::asio::awaitable<void> {
+    if (req.target() != "/slow") {
+      co_return co_await send(
+          createOkResponse("fast", req, ad_utility::MediaType::textPlain),
+          co_await boost::asio::this_coro::executor);
+    }
+    auto slowBody = [](std::shared_future<void> released)
+        -> cppcoro::generator<std::string> {
+      co_yield "slow-start";
+      // Don't block forever if the test fails.
+      released.wait_for(std::chrono::seconds(10));
+      co_yield "slow-end";
+    };
+    co_await send(createOkResponse(slowBody(slowBodyReleased), req,
+                                   ad_utility::MediaType::textPlain),
+                  bodyThreadPool.get_executor());
+  };
+  TestHttpServer<decltype(handler), TypeParam::value> httpServer{
+      std::move(handler), this->lazyChunkSize};
+  httpServer.runInOwnThread();
+  auto port = std::to_string(httpServer.getPort());
+
+  auto slowResponse =
+      HttpClient::sendRequest(std::make_unique<HttpClient>("localhost", port),
+                              verb::get, "localhost", "/slow", this->handle_);
+  EXPECT_EQ(slowResponse.status_, boost::beast::http::status::ok);
+
+  // The body of the slow response is still being computed.
+  ad_utility::Timer timer{ad_utility::Timer::Started};
+  auto fastResponse =
+      HttpClient::sendRequest(std::make_unique<HttpClient>("localhost", port),
+                              verb::get, "localhost", "/fast", this->handle_);
+  EXPECT_EQ(toString(std::move(fastResponse.body_)), "fast");
+  EXPECT_LT(timer.msecs(), std::chrono::seconds(5));
+
+  releaseSlowBody.set_value();
+  EXPECT_EQ(toString(std::move(slowResponse.body_)), "slow-startslow-end");
+}
+
+// Test that an exception while computing the body of a response is logged and
+// closes the connection, so that the client receives an incomplete response.
+TYPED_TEST(HttpServerBodyTest, ExceptionInResponseBody) {
+  auto [cleanup, logStream] = setGlobalLoggingStreamToStringStream();
+  net::thread_pool bodyThreadPool{1};
+  auto handler = [&bodyThreadPool](auto req, auto&& send,
+                                   auto...) -> boost::asio::awaitable<void> {
+    auto throwingBody = []() -> cppcoro::generator<std::string> {
+      co_yield "partial";
+      throw TestException{"body generation failed"};
+    };
+    co_await send(
+        createOkResponse(throwingBody(), req, ad_utility::MediaType::textPlain),
+        bodyThreadPool.get_executor());
+  };
+  TestHttpServer<decltype(handler), TypeParam::value> httpServer{
+      std::move(handler), this->lazyChunkSize};
+  httpServer.runInOwnThread();
+  auto response = HttpClient::sendRequest(
+      std::make_unique<HttpClient>("localhost",
+                                   std::to_string(httpServer.getPort())),
+      verb::get, "localhost", "/target", this->handle_);
+  EXPECT_EQ(response.status_, boost::beast::http::status::ok);
+  EXPECT_ANY_THROW(toString(std::move(response.body_)));
+
+  // Shut down the server first to not have a race condition on the logging
+  // stream.
+  httpServer.shutDown();
+  EXPECT_THAT(logStream.str(), ifLogLevelIsCompiledIn<LogLevel::Enum::ERROR>(
+                                   HasSubstr("body generation failed")));
+}
+
+// Test that sending a response with a `streamable_body` requires a (non-empty)
+// executor on which its body is computed.
+TYPED_TEST(HttpServerBodyTest, StreamableResponseRequiresExecutor) {
+  auto [cleanup, logStream] = setGlobalLoggingStreamToStringStream();
+  auto handler = [](auto req, auto&& send,
+                    auto...) -> boost::asio::awaitable<void> {
+    co_await send(
+        createOkResponse("never sent", req, ad_utility::MediaType::textPlain),
+        net::any_io_executor{});
+  };
+  TestHttpServer<decltype(handler), TypeParam::value> httpServer{
+      std::move(handler), this->lazyChunkSize};
+  httpServer.runInOwnThread();
+  EXPECT_ANY_THROW(HttpClient::sendRequest(
+      std::make_unique<HttpClient>("localhost",
+                                   std::to_string(httpServer.getPort())),
+      verb::get, "localhost", "/target", this->handle_));
+
+  // Shut down the server first to not have a race condition on the logging
+  // stream.
+  httpServer.shutDown();
+  EXPECT_THAT(logStream.str(), ifLogLevelIsCompiledIn<LogLevel::Enum::ERROR>(
+                                   HasSubstr("bodyExecutor")));
+}
+
+// Test that the session is closed after a response that announces this via
+// `Connection: close`.
+TYPED_TEST(HttpServerBodyTest, ConnectionCloseEndsSession) {
+  auto httpServer = makeEchoServer<TypeParam::value>(this->lazyChunkSize);
+  httpServer.runInOwnThread();
+
+  // A request with `Connection: close` on a raw socket, so that the closing of
+  // the connection can be observed below.
+  net::io_context ioContext;
+  tcp::socket socket{ioContext};
+  socket.connect(
+      tcp::endpoint{net::ip::address_v4::loopback(), httpServer.getPort()});
+  http::request<http::empty_body> request{verb::get, "/target", 11};
+  request.set(field::host, "localhost");
+  request.keep_alive(false);
+  http::write(socket, request);
+
+  // The response is complete and announces the closing of the connection.
+  beast::flat_buffer buffer;
+  http::response<http::string_body> response;
+  http::read(socket, buffer, response);
+  EXPECT_EQ(response.body(), "GET\n/target\n");
+  EXPECT_TRUE(response.need_eof());
+
+  // The server has closed the connection.
+  beast::error_code ec;
+  socket.read_some(buffer.prepare(1), ec);
+  EXPECT_EQ(ec, net::error::eof);
+}
+
+// Test that a response with a `streamable_body` to an HTTP/1.0 request (for
+// which the body is not chunked, but ends with the connection) is sent exactly
+// once.
+TYPED_TEST(HttpServerBodyTest, StreamableResponseToHttp10Request) {
+  auto handler = [](auto req, auto&& send,
+                    auto...) -> boost::asio::awaitable<void> {
+    auto body = []() -> cppcoro::generator<std::string> {
+      co_yield "first";
+      co_yield "second";
+    };
+    co_await send(
+        createOkResponse(body(), req, ad_utility::MediaType::textPlain),
+        co_await boost::asio::this_coro::executor);
+  };
+  TestHttpServer<decltype(handler), TypeParam::value> httpServer{
+      std::move(handler), this->lazyChunkSize};
+  httpServer.runInOwnThread();
+
+  net::io_context ioContext;
+  tcp::socket socket{ioContext};
+  socket.connect(
+      tcp::endpoint{net::ip::address_v4::loopback(), httpServer.getPort()});
+  http::request<http::empty_body> request{verb::get, "/target", 10};
+  request.set(field::host, "localhost");
+  http::write(socket, request);
+
+  // Without a `Content-Length`, the body of the response extends to the end of
+  // the connection, so anything sent after the body would be part of it.
+  beast::flat_buffer buffer;
+  http::response<http::string_body> response;
+  http::read(socket, buffer, response);
+  EXPECT_EQ(response.version(), 10);
+  EXPECT_FALSE(response.chunked());
+  EXPECT_EQ(response.body(), "firstsecond");
+}
 
 // Minimal stubs to instantiate `HttpServer` solely for accessing its public
 // static helpers `readIntoBuffer` and `materializeBody`. No actual server is
@@ -727,4 +914,212 @@ TYPED_TEST(HttpServerBodyTest, MaterializeBody) {
           EXPECT_EQ(result, expected);
         }));
   }
+}
+
+// _____________________________________________________________________________
+// Tests for routing requests through an HTTP proxy, see `HttpProxyConfig.h`.
+namespace {
+using ad_utility::httpProxy::Proxy;
+
+// An echo handler that reports the request target, the `Host` header, and the
+// `Proxy-Authorization` header, which is what a proxy sees when it relays a
+// plain HTTP request.
+auto makeProxyEchoServer() {
+  auto handler = [](auto req, auto&& send,
+                    auto...) -> boost::asio::awaitable<void> {
+    co_await send(
+        createOkResponse(
+            absl::StrCat(toStd(req.target()), "\n", toStd(req[field::host]),
+                         "\n", toStd(req[field::proxy_authorization])),
+            req, ad_utility::MediaType::textPlain),
+        co_await boost::asio::this_coro::executor);
+  };
+  return TestHttpServer{std::move(handler)};
+}
+
+// A minimal fake proxy that accepts a single connection, reads one `CONNECT`
+// request from it, remembers the relevant parts of that request, and replies
+// with `response` (which must be a complete HTTP response). It never speaks
+// TLS, so a client that proceeds to the TLS handshake after a successful
+// `CONNECT` will fail there; that is intentional, and lets us verify the
+// tunnel setup itself without a TLS server.
+class FakeConnectProxy {
+ private:
+  net::io_context ioContext_;
+  tcp::acceptor acceptor_{ioContext_, tcp::endpoint{tcp::v4(), 0}};
+  std::string response_;
+  std::string request_;
+  ad_utility::JThread thread_;
+
+ public:
+  explicit FakeConnectProxy(std::string response)
+      : response_{std::move(response)}, thread_{[this]() { runOnce(); }} {}
+
+  unsigned short getPort() const { return acceptor_.local_endpoint().port(); }
+
+  // The method, target, `Host` and `Proxy-Authorization` of the `CONNECT`
+  // request that the client sent. Only valid once the connection has been
+  // handled, so call `join()` first.
+  const std::string& getRequest() const { return request_; }
+
+  void join() {
+    if (thread_.joinable()) {
+      thread_.join();
+    }
+  }
+
+  ~FakeConnectProxy() { join(); }
+
+ private:
+  void runOnce() {
+    boost::system::error_code ec;
+    tcp::socket socket{ioContext_};
+    acceptor_.accept(socket, ec);
+    if (ec) {
+      return;
+    }
+    // Read until the end of the request header. `CONNECT` has no body.
+    beast::flat_buffer buffer;
+    http::request_parser<http::empty_body> parser;
+    parser.skip(true);
+    http::read_header(socket, buffer, parser, ec);
+    if (ec) {
+      return;
+    }
+    request_ = absl::StrCat(toStd(to_string(parser.get().method())), " ",
+                            toStd(parser.get().target()),
+                            "\nhost: ", toStd(parser.get()[field::host]),
+                            "\nproxy-authorization: ",
+                            toStd(parser.get()[field::proxy_authorization]));
+    net::write(socket, net::buffer(response_), ec);
+    // Keep the socket open briefly so the client can attempt its handshake and
+    // observe a TLS error rather than a premature EOF on the read above.
+    socket.shutdown(tcp::socket::shutdown_send, ec);
+  }
+};
+}  // namespace
+
+// A plain HTTP request that is relayed by a proxy connects to the proxy instead
+// of to the target host, and names its target in absolute form while keeping
+// `Host` pointed at the target server.
+TEST(HttpProxy, plainHttpRequestIsRelayedByTheProxy) {
+  auto proxyServer = makeProxyEchoServer();
+  proxyServer.runInOwnThread();
+  auto handle = std::make_shared<ad_utility::CancellationHandle<>>();
+
+  Proxy proxy{"localhost", std::to_string(proxyServer.getPort()), ""};
+  // Note that the target host `example.org` is never contacted; the connection
+  // goes to the proxy, which is our echo server here.
+  auto response = sendHttpOrHttpsRequestWithProxy(
+      Url{"http://example.org:8080/sparql?query=X"}, handle, verb::get, "",
+      "text/plain", "text/plain", 0, proxy);
+  EXPECT_EQ(response.status_, status::ok);
+  EXPECT_EQ(toString(std::move(response.body_)),
+            "http://example.org:8080/sparql?query=X\nexample.org\n");
+}
+
+// Credentials in the proxy configuration are sent as a `Proxy-Authorization`
+// header on every relayed plain HTTP request; the proxy consumes this header
+// and does not forward it (RFC 9110, 11.7.2).
+TEST(HttpProxy, plainHttpRequestSendsProxyAuthorization) {
+  auto proxyServer = makeProxyEchoServer();
+  proxyServer.runInOwnThread();
+  auto handle = std::make_shared<ad_utility::CancellationHandle<>>();
+
+  std::string authorization =
+      absl::StrCat("Basic ", absl::Base64Escape("user:password"));
+  Proxy proxy{"localhost", std::to_string(proxyServer.getPort()),
+              authorization};
+  auto response = sendHttpOrHttpsRequestWithProxy(
+      Url{"http://example.org:8080/sparql"}, handle, verb::get, "",
+      "text/plain", "text/plain", 0, proxy);
+  EXPECT_EQ(response.status_, status::ok);
+  EXPECT_EQ(toString(std::move(response.body_)),
+            absl::StrCat("http://example.org:8080/sparql\nexample.org\n",
+                         authorization));
+}
+
+// For HTTPS, the client first asks the proxy for a tunnel via `CONNECT`. Check
+// that the `CONNECT` request is well-formed (authority-form target with an
+// explicit port, matching `Host`) and that the client proceeds to the TLS
+// handshake after a `200`. The handshake then fails because our fake proxy
+// does not speak TLS, which is exactly how we know we got that far.
+TEST(HttpProxy, httpsRequestEstablishesConnectTunnel) {
+  FakeConnectProxy fakeProxy{"HTTP/1.1 200 Connection established\r\n\r\n"};
+  Proxy proxy{"localhost", std::to_string(fakeProxy.getPort()), ""};
+
+  // The TLS handshake with a non-TLS peer fails, but it must fail *in the
+  // handshake*, not in the tunnel setup: the `200` has to be accepted.
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      HttpsClient("example.org", "443", proxy),
+      ::testing::Not(HasSubstr("refused to open a tunnel")));
+  fakeProxy.join();
+  EXPECT_EQ(fakeProxy.getRequest(),
+            "CONNECT example.org:443\nhost: example.org:443\n"
+            "proxy-authorization: ");
+}
+
+// Credentials in the proxy URL are sent as a `Proxy-Authorization` header on
+// the `CONNECT` request.
+TEST(HttpProxy, connectTunnelSendsProxyAuthorization) {
+  FakeConnectProxy fakeProxy{"HTTP/1.1 200 Connection established\r\n\r\n"};
+  auto proxyWithAuth = ad_utility::httpProxy::parseProxyUrl(
+      absl::StrCat("http://user:password@localhost:", fakeProxy.getPort()));
+  ASSERT_TRUE(proxyWithAuth.has_value());
+
+  EXPECT_ANY_THROW(HttpsClient("example.org", "443", proxyWithAuth.value()));
+  fakeProxy.join();
+  EXPECT_THAT(fakeProxy.getRequest(),
+              HasSubstr(absl::StrCat("proxy-authorization: Basic ",
+                                     absl::Base64Escape("user:password"))));
+}
+
+// If the proxy refuses the tunnel, the error message names the proxy, the
+// target and the status the proxy returned.
+TEST(HttpProxy, connectTunnelRefusedByProxy) {
+  FakeConnectProxy fakeProxy{
+      "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n"};
+  Proxy proxy{"localhost", std::to_string(fakeProxy.getPort()), ""};
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      HttpsClient("example.org", "443", proxy),
+      ::testing::AllOf(HasSubstr("refused to open a tunnel"),
+                       HasSubstr("example.org:443"), HasSubstr("403"),
+                       HasSubstr("Forbidden")));
+}
+
+// A `407` from the proxy additionally hints at how to supply credentials.
+TEST(HttpProxy, connectTunnelRequiresAuthentication) {
+  FakeConnectProxy fakeProxy{
+      "HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: "
+      "0\r\n\r\n"};
+  Proxy proxy{"localhost", std::to_string(fakeProxy.getPort()), ""};
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      HttpsClient("example.org", "443", proxy),
+      ::testing::AllOf(HasSubstr("407"),
+                       HasSubstr("user:password@proxy:3128")));
+}
+
+// Bytes that follow the response to the `CONNECT` request immediately would
+// already belong to the tunneled TLS session, which we cannot forward into the
+// TLS stream, so this is rejected instead of silently corrupting the handshake.
+TEST(HttpProxy, connectTunnelWithUnexpectedTrailingBytes) {
+  FakeConnectProxy fakeProxy{
+      "HTTP/1.1 200 Connection established\r\n\r\nsurprise"};
+  Proxy proxy{"localhost", std::to_string(fakeProxy.getPort()), ""};
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      HttpsClient("example.org", "443", proxy),
+      ::testing::AllOf(HasSubstr("sent 8 unexpected byte(s)"),
+                       HasSubstr("cannot forward into the TLS session")));
+}
+
+// Test that a second server on a port that is already in use fails
+// synchronously in its constructor, which binds *and* listens on the socket.
+// The first server does not even have to be running for this (a second bind to
+// a socket that is bound but not yet listening would succeed).
+TEST(HttpServer, PortAlreadyInUseThrowsInConstructor) {
+  auto handler = makeEchoHandler();
+  using Server = TestHttpServer<decltype(handler)>;
+  Server first{handler};
+  EXPECT_THROW(Server(handler, 100u, first.getPort()),
+               boost::system::system_error);
 }

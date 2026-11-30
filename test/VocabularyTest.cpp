@@ -8,12 +8,17 @@
 #include <cstdio>
 #include <vector>
 
-#include "index/Vocabulary.h"
+#include "global/Constants.h"
+#include "index/vocabulary/CompressedVocabulary.h"
+#include "index/vocabulary/SplitVocabulary.h"
+#include "index/vocabulary/Vocabulary.h"
+#include "index/vocabulary/VocabularyInternalExternal.h"
 #include "index/vocabulary/VocabularyTestHelpers.h"
 #include "index/vocabulary/VocabularyType.h"
+#include "rdfTypes/GeoCellGrid.h"
 #include "util/GTestHelpers.h"
-#include "util/Serializer/ByteBufferSerializer.h"
 #include "util/json.h"
+#include "util/serializer/ByteBufferSerializer.h"
 
 using json = nlohmann::json;
 using std::string;
@@ -87,6 +92,68 @@ RdfsVocabularyHandle createExampleVocabulary(
                               words};
 }
 }  // namespace
+
+// Test that the geo cell grid (see `GeoVocabulary`) is forwarded through the
+// `Vocabulary` to a geo split vocabulary, and that the indices of such a
+// vocabulary carry the grid cell. Other vocabularies have no grid.
+TEST(VocabularyTest, geoCellGrid) {
+  using ad_utility::GeoCellGrid;
+  VocabularyType type{VocabularyType::Enum::OnDiskCompressedGeoSplit};
+  std::string filename = absl::StrCat(gtestCurrentTestName(), ".dat");
+  auto deleteFiles = [&filename, &type]() {
+    for (std::string_view suffix : PolymorphicVocabulary::fileSuffixes(type)) {
+      ad_utility::deleteFile(absl::StrCat(filename, suffix), false);
+    }
+  };
+  deleteFiles();
+  absl::Cleanup cleanup{deleteFiles};
+
+  // With a grid of level 2, the first literal is in cell 3, the other two in
+  // cell 12. The words have to be written in this order.
+  auto wkt = [](std::string_view content) {
+    return absl::StrCat("\"", content, GEO_LITERAL_SUFFIX);
+  };
+  std::string w3 = wkt("LINESTRING(170 -80, 171 -81)");
+  std::string w12 = wkt("LINESTRING(-170 80, -171 81)");
+  std::string w12b = wkt("LINESTRING(-170 80, -172 82)");
+  GeoCellGrid grid{2};
+
+  RdfsVocabulary vocab;
+  vocab.resetToType(type);
+  EXPECT_FALSE(vocab.getGeoCellGrid().has_value());
+  vocab.setGeoCellGrid(grid);
+  EXPECT_EQ(vocab.getGeoCellGrid(), std::optional{grid});
+  {
+    auto writer = vocab.makeWordWriterPtr(filename);
+    writer->readableName() = "test";
+    for (const auto& word : {"<a>", w3.c_str(), w12.c_str(), w12b.c_str()}) {
+      (*writer)(word, false);
+    }
+    writer->finish();
+  }
+  vocab.readFromFile(filename);
+  EXPECT_EQ(vocab.getGeoCellGrid(), std::optional{grid});
+
+  // The WKT literals are found under their cell-carrying indices, the other
+  // word in the main vocabulary.
+  using SGV =
+      SplitGeoVocabulary<CompressedVocabulary<VocabularyInternalExternal>>;
+  auto indexOf = [&grid](uint64_t cell, uint64_t position) {
+    return VocabIndex::make(
+        SGV::addMarker(grid.indexFromCellAndPosition(cell, position), 1));
+  };
+  EXPECT_EQ(vocab[indexOf(3, 0)], w3);
+  EXPECT_EQ(vocab[indexOf(12, 1)], w12);
+  EXPECT_EQ(vocab[indexOf(12, 2)], w12b);
+  VocabIndex idx;
+  ASSERT_TRUE(vocab.getId("<a>", &idx));
+  EXPECT_EQ(vocab[idx], "<a>");
+
+  // A vocabulary that cannot hold a `GeoVocabulary` ignores the grid.
+  TextVocabulary textVocab;
+  textVocab.setGeoCellGrid(grid);
+  EXPECT_FALSE(textVocab.getGeoCellGrid().has_value());
+}
 
 // _____________________________________________________________________________
 TEST(VocabularyTest, getIdForWordTest) {
@@ -162,6 +229,15 @@ TEST(VocabularyTest, getIdRangeForFullTextPrefixTest) {
   retVal = v.getIdRangeForFullTextPrefix("foo*");
   ASSERT_FALSE(retVal.has_value());
   ad_utility::deleteFile(filename);
+}
+
+// Test that `getIdRangeForFullTextPrefix` finds nothing in an empty text
+// vocabulary (the state on a server without a text index), in particular for
+// the bare `*`, whose range used to underflow to `[0, UINT64_MAX]`.
+TEST(VocabularyTest, getIdRangeForFullTextPrefixEmptyVocabulary) {
+  TextVocabulary v;
+  EXPECT_FALSE(v.getIdRangeForFullTextPrefix("*").has_value());
+  EXPECT_FALSE(v.getIdRangeForFullTextPrefix("word*").has_value());
 }
 
 // _____________________________________________________________________________
@@ -283,13 +359,19 @@ TEST(VocabularyTest, LookupBatchesStreamedEmptyStreamYieldsNothing) {
   EXPECT_EQ(ql::ranges::distance(streamed), 0);
 }
 
-// _____________________________________________________________________________
-TEST(Vocabulary, ZeroCopyRoundTripPolymorphic) {
-  using ad_utility::VocabularyType;
-  using enum VocabularyType::Enum;
+namespace {
+// Write an `RdfsVocabulary` of the given `type` to an aligned buffer via
+// `writeAsZeroCopyBlob`, read it back via `loadFromZeroCopyDeserializer`, and
+// check that the round trip preserves all words. Use this for all vocabulary
+// types that support zero-copy (de)serialization, so that the same code tests
+// the compressed as well as the uncompressed in-memory vocabulary.
+void testZeroCopyRoundTripPolymorphic(
+    ad_utility::VocabularyType type,
+    ad_utility::source_location l = AD_CURRENT_SOURCE_LOC()) {
+  auto trace = generateLocationTrace(l);
 
   RdfsVocabulary vocabulary;
-  vocabulary.resetToType(VocabularyType{InMemoryUncompressed});
+  vocabulary.resetToType(type);
   ad_utility::HashSet<string> words{"alpha", "beta", "car", "delta"};
   auto filename = gtestCurrentTestName();
   absl::Cleanup cleanup = [&filename]() { ad_utility::deleteFile(filename); };
@@ -300,7 +382,10 @@ TEST(Vocabulary, ZeroCopyRoundTripPolymorphic) {
 
   ad_utility::serialization::AlignedByteBufferReadSerializer readSerializer{
       std::move(writeSerializer).data()};
+  // The reader has to select the matching type before loading, exactly as with
+  // the regular `open` mechanism.
   RdfsVocabulary readVocabulary;
+  readVocabulary.resetToType(type);
   readVocabulary.loadFromZeroCopyDeserializer(readSerializer);
 
   ASSERT_EQ(vocabulary.size(), readVocabulary.size());
@@ -309,16 +394,44 @@ TEST(Vocabulary, ZeroCopyRoundTripPolymorphic) {
               readVocabulary[VocabIndex::make(i)]);
   }
 }
+}  // namespace
 
 // _____________________________________________________________________________
-TEST(Vocabulary, WriteAsZeroCopyBlobThrowsWhenNotInMemory) {
-  using ad_utility::VocabularyType;
-  using enum VocabularyType::Enum;
+TEST(Vocabulary, ZeroCopyRoundTripPolymorphicUncompressed) {
+  testZeroCopyRoundTripPolymorphic(
+      ad_utility::VocabularyType::InMemoryUncompressed);
+}
 
+// _____________________________________________________________________________
+TEST(Vocabulary, ZeroCopyRoundTripPolymorphicCompressed) {
+  testZeroCopyRoundTripPolymorphic(
+      ad_utility::VocabularyType::InMemoryCompressed);
+}
+
+// _____________________________________________________________________________
+TEST(Vocabulary, ZeroCopyBlobThrowsWhenNotInMemory) {
   RdfsVocabulary vocabulary;
-  vocabulary.resetToType(VocabularyType{OnDiskCompressed});
+  vocabulary.resetToType(ad_utility::VocabularyType::OnDiskCompressed);
+
+  // Note that the messages only differ in their first few words, which is
+  // exactly what distinguishes the two directions.
   ad_utility::serialization::AlignedByteBufferWriteSerializer writeSerializer;
-  EXPECT_ANY_THROW(vocabulary.writeAsZeroCopyBlob(writeSerializer));
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      vocabulary.writeAsZeroCopyBlob(writeSerializer),
+      ::testing::HasSubstr(
+          "Writing a vocabulary to a zero-copy blob is only supported for the "
+          "in-memory (uncompressed or compressed) vocabulary implementations"));
+
+  // Reading throws before the buffer is touched at all, so the (empty) buffer
+  // of the write serializer above is sufficient here.
+  ad_utility::serialization::AlignedByteBufferReadSerializer readSerializer{
+      std::move(writeSerializer).data()};
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      vocabulary.loadFromZeroCopyDeserializer(readSerializer),
+      ::testing::HasSubstr(
+          "Loading a vocabulary from a zero-copy blob is only supported for "
+          "the in-memory (uncompressed or compressed) vocabulary "
+          "implementations"));
 }
 
 // _____________________________________________________________________________

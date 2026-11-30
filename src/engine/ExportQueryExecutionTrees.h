@@ -14,12 +14,10 @@
 #ifndef QLEVER_SRC_ENGINE_EXPORTQUERYEXECUTIONTREES_H
 #define QLEVER_SRC_ENGINE_EXPORTQUERYEXECUTIONTREES_H
 
-#include <functional>
-
+#include "engine/ConstructTripleGenerator.h"
 #include "engine/QueryExecutionTree.h"
 #include "engine/QueryExportTypes.h"
 #include "parser/data/LimitOffsetClause.h"
-#include "util/Algorithm.h"
 #include "util/CancellationHandle.h"
 #include "util/http/MediaTypes.h"
 #include "util/stream_generator.h"
@@ -45,8 +43,14 @@ class ExportQueryExecutionTrees {
       turtle, csv, tsv, ntriples, qleverJson};
   static constexpr std::array supportedMediaTypesForAskQueries{
       qleverJson, sparqlJson, sparqlXml};
+  // NOTE: The binary format is not supported in the reduced feature mode for
+  // C++17, such that clients fall back to a different format.
   static constexpr std::array supportedMediaTypesForSelectQueries{
-      octetStream, csv, tsv, sparqlXml, sparqlJson, qleverJson};
+      octetStream,        csv, tsv, sparqlXml, sparqlJson, qleverJson,
+#ifndef QLEVER_REDUCED_FEATURE_SET_FOR_CPP17
+      binaryQleverExport,
+#endif
+  };
   // The media types the result-serialization templates may be instantiated
   // with.
   static constexpr std::array staticallySupportedMediaTypes{
@@ -139,6 +143,13 @@ class ExportQueryExecutionTrees {
       const QueryExecutionTree::ColumnIndicesAndTypes columns,
       std::shared_ptr<const Result> result, uint64_t& resultSize,
       CancellationHandle cancellationHandle);
+
+  // Return a `qlever::constructExport::EvaluationConfig` for
+  // `ConstructTripleGenerator`, including
+  // `RuntimeParameters::constructDeduplication_`.
+  static qlever::constructExport::EvaluationConfig
+  makeConstructEvaluationConfig(const QueryExecutionTree& qet,
+                                CancellationHandle cancellationHandle);
 
   // Helper function that generates the result of a CONSTRUCT query as
   // `StringTriple`s.

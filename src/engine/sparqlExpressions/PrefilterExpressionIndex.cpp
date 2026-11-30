@@ -17,11 +17,18 @@
 #include "global/ValueIdComparators.h"
 #include "index/IndexImpl.h"
 #include "util/ConstexprMap.h"
+#include "util/Exception.h"
 #include "util/OverloadCallOperator.h"
 
 namespace prefilterExpressions {
 
-using LVE = LocalVocabEntry;
+// Return the smallest possible IRI `<>`.
+static IdOrLocalVocabEntry smallestIri(const IndexImpl& index) {
+  return toIdOrLocalVocabEntry(
+      ad_utility::triple_component::LiteralOrIri::fromStringRepresentation(
+          "<>"),
+      index.getLocalVocabContext());
+}
 
 // HELPER FUNCTIONS
 
@@ -31,32 +38,25 @@ std::unique_ptr<PrefilterExpression> make(Args&&... args) {
   return std::make_unique<PrefilterT>(std::forward<Args>(args)...);
 }
 
-// Given a PermutedTriple retrieve the suitable Id w.r.t. a column (index).
-static Id getIdFromColumnIndex(
-    const CompressedBlockMetadata::PermutedTriple& triple, size_t columnIndex) {
-  switch (columnIndex) {
-    case 0:
-      return triple.col0Id_;
-    case 1:
-      return triple.col1Id_;
-    case 2:
-      return triple.col2Id_;
-    default:
-      // columnIndex out of bounds
-      AD_FAIL();
-  }
-}
-
 // Check for the following conditions.
 // (1) All `CompressedBlockMetadata` values in `input` must be unique.
 // (2) `input` must contain those `CompressedBlockMetadata` values in sorted
 // order.
 // (3) Columns with `column index < evaluationColumn` must contain equal
 // values (`ValueId`s).
+//
+// NOTE: These are invariants of the block metadata of an index, which no query
+// can violate, and the check is linear in the number of blocks. It is run at
+// query planning time, once per prefilter evaluation, so it is only enabled
+// together with the other expensive checks (like the same check in the
+// constructor of `ScanSpecAndBlocks`).
 static void checkRequirementsBlockMetadata(
-    ql::span<const CompressedBlockMetadata> input, size_t evaluationColumn) {
-  CompressedRelationReader::ScanSpecAndBlocks::checkBlockMetadataInvariant(
-      input, evaluationColumn);
+    [[maybe_unused]] ql::span<const CompressedBlockMetadata> input,
+    [[maybe_unused]] size_t evaluationColumn) {
+  if constexpr (ad_utility::areExpensiveChecksEnabled) {
+    CompressedRelationReader::ScanSpecAndBlocks::checkBlockMetadataInvariant(
+        input, evaluationColumn);
+  }
 }
 
 namespace detail {
@@ -348,6 +348,8 @@ static std::string getDatatypeIsTypeStr(const IsDatatype isDtype) {
       return "Numeric";
     case ENCODED_IRI:
       return "EncodedIri";
+    case GEO_POINT:
+      return "GeoPoint";
     default:
       AD_FAIL();
   }
@@ -377,15 +379,14 @@ static std::string getLogicalOpStr(const LogicalOperator logOp) {
 ValueId AccessValueIdFromBlockMetadata::operator()(
     BlockMetadataSpan randomAccessContainer, uint64_t i) const {
   const CompressedBlockMetadata& block = randomAccessContainer[i / 2];
-  return i % 2 == 0
-             ? getIdFromColumnIndex(block.firstTriple_, evaluationColumn_)
-             : getIdFromColumnIndex(block.lastTriple_, evaluationColumn_);
+  return i % 2 == 0 ? block.firstTriple_.getId(evaluationColumn_)
+                    : block.lastTriple_.getId(evaluationColumn_);
 }
 
 // SECTION PREFILTER EXPRESSION (BASE CLASS)
 
 BlockMetadataRanges PrefilterExpression::evaluate(
-    const LocalVocabContext& context, BlockMetadataSpan blockRange,
+    const IndexImpl& index, BlockMetadataSpan blockRange,
     size_t evaluationColumn) const {
   if (blockRange.size() < 3) {
     return {{blockRange.begin(), blockRange.end()}};
@@ -410,7 +411,7 @@ BlockMetadataRanges PrefilterExpression::evaluate(
         ValueIdIt{&blockRange, 0, accessValueIdOp},
         ValueIdIt{&blockRange, blockRange.size() * 2, accessValueIdOp}};
     result = detail::logicalOps::mergeRelevantBlockItRanges<true>(
-        evaluateImpl(context, idRange, blockRange, false),
+        evaluateImpl(index, idRange, blockRange, false),
         // always add mixed datatype blocks
         getRangesMixedDatatypeBlocks(idRange, blockRange));
   }
@@ -471,20 +472,21 @@ std::string PrefixRegexExpression::asString(
 
 //______________________________________________________________________________
 BlockMetadataRanges PrefixRegexExpression::evaluateImpl(
-    const LocalVocabContext& context, const ValueIdSubrange& idRange,
+    const IndexImpl& index, const ValueIdSubrange& idRange,
     BlockMetadataSpan blockRange, bool getTotalComplement) const {
   static_assert(Datatype::LocalVocabIndex > Datatype::VocabIndex);
   static_assert(Vocab::PrefixRanges::Ranges{}.size() == 1);
-  LocalVocab localVocab{};
-  auto prefixQuoted =
-      absl::StrCat("\"", asStringViewUnsafe(prefixLiteral_.getContent()));
+  // The local vocab holds at most the one prefix word, so it needs no memory
+  // limit.
+  LocalVocab localVocab{ad_utility::makeUnlimitedAllocator<Id>()};
+  auto prefixQuoted = absl::StrCat("\"", prefixLiteral_.getContent());
   auto [lowerVocabIndex, upperVocabIndex] =
-      context.getVocab().prefixRanges(prefixQuoted).ranges().front();
+      index.getVocab().prefixRanges(prefixQuoted).ranges().front();
 
   // Set lower reference.
   const auto& lowerIdVocab = Id::makeFromVocabIndex(lowerVocabIndex);
-  const auto& beginIdIri = getValueIdFromIdOrLocalVocabEntry(
-      LVE::fromStringRepresentation("<>", context), localVocab);
+  const auto& beginIdIri =
+      getValueIdFromIdOrLocalVocabEntry(smallestIri(index), localVocab);
 
   // The `vocab.prefixRanges` returns the correct bounds only for preindexed
   // vocab entries, there might be local vocab entries in `(lowerVocabIndex-1,
@@ -500,7 +502,7 @@ BlockMetadataRanges PrefixRegexExpression::evaluateImpl(
                make<LessThanExpression>(lowerIdVocab),
                make<AndExpression>(make<GreaterThanExpression>(upperIdAdjusted),
                                    make<LessThanExpression>(beginIdIri)))
-        .evaluateImpl(context, idRange, blockRange, getTotalComplement);
+        .evaluateImpl(index, idRange, blockRange, getTotalComplement);
   }
 
   // Set expression associated with the lower reference.
@@ -510,13 +512,13 @@ BlockMetadataRanges PrefixRegexExpression::evaluateImpl(
                                 lowerVocabIndex.decremented()));
   // Set expression associated with the upper reference.
   auto upperRefExpr =
-      upperVocabIndex.get() == context.getVocab().size()
+      upperVocabIndex.get() == index.getVocab().size()
           ? make<LessThanExpression>(beginIdIri)
           : make<LessThanExpression>(Id::makeFromVocabIndex(upperVocabIndex));
   // Case `STRSTARTS(?var, "prefix")` or `REGEX(?var, "^prefix")`.
   // Prefilter ?var > Id(prev("prefix)) && ?var < Id(next("prefix)).
   return AndExpression(std::move(lowerRefExpr), std::move(upperRefExpr))
-      .evaluateImpl(context, idRange, blockRange, getTotalComplement);
+      .evaluateImpl(index, idRange, blockRange, getTotalComplement);
 }
 
 // SECTION RELATIONAL OPERATIONS
@@ -536,8 +538,10 @@ RelationalExpression<Comparison>::logicalComplement() const {
   // (4) ?var > referenceValue -> ?var <= referenceValue
   // (5) ?var = referenceValue -> ?var != referenceValue
   // (6) ?var != referenceValue -> ?var = referenceValue
-  constexpr ConstexprMap<CompOp, CompOp, 6> complementMap(std::array<P, 6>{
-      P{LT, GE}, P{LE, GT}, P{GE, LT}, P{GT, LE}, P{EQ, NE}, P{NE, EQ}});
+  constexpr size_t numCompOps = qlever::enumSize<CompOp>;
+  constexpr ConstexprMap<CompOp, CompOp, numCompOps> complementMap(
+      std::array<P, numCompOps>{P{LT, GE}, P{LE, GT}, P{GE, LT}, P{GT, LE},
+                                P{EQ, NE}, P{NE, EQ}});
   return make<RelationalExpression<complementMap.at(Comparison)>>(
       rightSideReferenceValue_);
 }
@@ -545,26 +549,31 @@ RelationalExpression<Comparison>::logicalComplement() const {
 //______________________________________________________________________________
 template <CompOp Comparison>
 BlockMetadataRanges RelationalExpression<Comparison>::evaluateImpl(
-    [[maybe_unused]] const LocalVocabContext& context,
-    const ValueIdSubrange& idRange, BlockMetadataSpan blockRange,
-    bool getTotalComplement) const {
+    [[maybe_unused]] const IndexImpl& index, const ValueIdSubrange& idRange,
+    BlockMetadataSpan blockRange, bool getTotalComplement) const {
   using namespace valueIdComparators;
   // If `rightSideReferenceValue_` contains a `LocalVocabEntry` value, we use
-  // the here created `LocalVocab` to retrieve a corresponding `ValueId`.
-  LocalVocab localVocab{};
+  // the here created `LocalVocab` to retrieve a corresponding `ValueId`. It
+  // holds at most this one word, so it needs no memory limit.
+  LocalVocab localVocab{ad_utility::makeUnlimitedAllocator<Id>()};
   auto referenceId =
       getValueIdFromIdOrLocalVocabEntry(rightSideReferenceValue_, localVocab);
-  // Use getRangesForId (from valueIdComparators) to extract the ranges
-  // containing the relevant ValueIds.
-  // For pre-filtering with CompOp::EQ, we have to consider empty ranges.
-  // Reason: The referenceId could be contained within the bounds formed by
-  // the IDs of firstTriple_ and lastTriple_ (set false flag to keep
-  // empty ranges).
-  auto relevantIdRanges = Comparison != CompOp::EQ
-                              ? getRangesForId(idRange.begin(), idRange.end(),
-                                               referenceId, Comparison)
-                              : getRangesForId(idRange.begin(), idRange.end(),
-                                               referenceId, Comparison, false);
+  // Compute the ranges of the block boundary IDs (`idRange` holds the first
+  // and the last ID of each block) that satisfy the comparison, and map them
+  // to blocks.
+  //
+  // NOTE: A range is empty if the reference value lies between two
+  // consecutive boundary IDs, neither of which satisfies the comparison. If
+  // these are the first and the last ID of the same block, that block can
+  // still contain matching values, so empty ranges must be kept (last
+  // argument `false`). Besides `=`, this happens for a block that spans the
+  // boundary between non-negative and negative numbers, which are sorted after
+  // the non-negative ones: for `> 63000`, a block with the first ID 62950 and
+  // the last ID -10 yields an empty range but may contain 70000.
+  // `mapValueIdItPairToBlockRange` maps an empty range at a block's last ID to
+  // that block, and one at a block's first ID to no block.
+  auto relevantIdRanges = getRangesForId(idRange.begin(), idRange.end(),
+                                         referenceId, Comparison, false);
   return getTotalComplement
              ? detail::mapping::mapValueIdItRangesToBlockItRangesComplemented(
                    relevantIdRanges, idRange, blockRange)
@@ -655,10 +664,9 @@ std::string IsDatatypeExpression<Datatype>::asString(
 }
 
 //______________________________________________________________________________
-static BlockMetadataRanges getRangesForDatatypes(const ValueIdSubrange& idRange,
-                                                 BlockMetadataSpan blockRange,
-                                                 const bool isNegated,
-                                                 ql::span<Datatype> datatypes) {
+static BlockMetadataRanges getRangesForDatatypes(
+    const ValueIdSubrange& idRange, BlockMetadataSpan blockRange,
+    const bool isNegated, ql::span<const Datatype> datatypes) {
   std::vector<ValueIdItPair> relevantRanges;
   for (Datatype datatype : datatypes) {
     relevantRanges.emplace_back(valueIdComparators::getRangeForDatatype(
@@ -675,49 +683,54 @@ static BlockMetadataRanges getRangesForDatatypes(const ValueIdSubrange& idRange,
 }
 
 //______________________________________________________________________________
-template <>
-BlockMetadataRanges IsDatatypeExpression<IsDatatype::BLANK>::evaluateImpl(
-    [[maybe_unused]] const LocalVocabContext& context,
-    const ValueIdSubrange& idRange, BlockMetadataSpan blockRange,
+// `BLANK`, `NUMERIC`, `ENCODED_IRI`, and `GEO_POINT` hold for exactly the
+// `Id`s of their datatypes (for `GEO_POINT`, the WKT literals of the vocabulary
+// are not points), see `getDatatypes`. `IRI` and `LITERAL` are specialized
+// below.
+template <IsDatatype Datatype>
+BlockMetadataRanges IsDatatypeExpression<Datatype>::evaluateImpl(
+    [[maybe_unused]] const IndexImpl& index, const ValueIdSubrange& idRange,
+    BlockMetadataSpan blockRange,
     [[maybe_unused]] bool getTotalComplement) const {
-  std::array datatypes{Datatype::BlankNodeIndex};
-  return getRangesForDatatypes(idRange, blockRange, isNegated_, datatypes);
-}
-
-//______________________________________________________________________________
-template <>
-BlockMetadataRanges IsDatatypeExpression<IsDatatype::NUMERIC>::evaluateImpl(
-    [[maybe_unused]] const LocalVocabContext& context,
-    const ValueIdSubrange& idRange, BlockMetadataSpan blockRange,
-    [[maybe_unused]] bool getTotalComplement) const {
-  std::array datatypes{Datatype::Int, Datatype::Double};
-  return getRangesForDatatypes(idRange, blockRange, isNegated_, datatypes);
+  return getRangesForDatatypes(idRange, blockRange, isNegated_,
+                               getDatatypes<Datatype>());
 }
 
 //______________________________________________________________________________
 template <>
 BlockMetadataRanges IsDatatypeExpression<IsDatatype::IRI>::evaluateImpl(
-    const LocalVocabContext& context, const ValueIdSubrange& idRange,
+    const IndexImpl& index, const ValueIdSubrange& idRange,
     BlockMetadataSpan blockRange,
     [[maybe_unused]] bool getTotalComplement) const {
-  // IRIs are represented in one of two disjoint `ValueId` ranges: regular
-  // vocabulary IRIs (datatype `VocabIndex`/`LocalVocabIndex`) and encoded IRIs
-  // (datatype `EncodedVal`). We therefore have to keep the blocks for *both*
-  // representations.
+  // IRIs are represented in several disjoint `ValueId` ranges, two of which are
+  // handled here: regular vocabulary IRIs (datatype
+  // `VocabIndex`/`LocalVocabIndex`) and encoded IRIs (datatype `EncodedVal`).
+  // We therefore have to keep the blocks for *both* representations.
+  //
+  // TODO<joka921> There is a third range: the IRIs of a secondary vocabulary
+  // (datatype `SecondaryVocabIndex`, see
+  // `index/vocabulary/SecondaryVocabulary.h`). Those sort after all of the
+  // ranges below, so neither the `> <>` prefilter nor the datatype range of
+  // the encoded IRIs covers them, which means that blocks consisting entirely
+  // of such IRIs are incorrectly pruned. This is a known limitation for now,
+  // because apart from unit tests, a secondary vocabulary is only created when
+  // a blob of `NamedCachedQueryBlobManager` that contains new words is loaded,
+  // but it has to be fixed before it is used more widely, together with the
+  // semantic comparison of those `Id`s (see the detailed note at
+  // `valueIdComparators::detail::compareIdsImpl`).
   //
   // (1) Vocabulary IRIs: Ids containing LITERAL values precede IRI related Ids
   // in order. The smallest possible IRI is represented by "<>", we use its
   // corresponding ValueId later on as a lower bound.
   auto vocabIriRanges =
-      make<GreaterThanExpression>(LVE::fromStringRepresentation("<>", context))
-          ->evaluateImpl(context, idRange, blockRange, isNegated_);
+      make<GreaterThanExpression>(smallestIri(index))
+          ->evaluateImpl(index, idRange, blockRange, isNegated_);
   // (2) Encoded IRIs: These sort *after* all vocabulary IRIs, so the `> <>`
   // prefilter above does not cover them and we have to add their datatype range
   // explicitly. Otherwise, blocks that consist entirely of encoded IRIs would
   // be incorrectly pruned.
-  std::array datatypes{Datatype::EncodedVal};
-  auto encodedIriRanges =
-      getRangesForDatatypes(idRange, blockRange, isNegated_, datatypes);
+  auto encodedIriRanges = getRangesForDatatypes(
+      idRange, blockRange, isNegated_, getDatatypes<IsDatatype::IRI>());
   // `IRI = vocabIri || encodedIri` (an intersection under negation, see the
   // helper for details).
   return detail::logicalOps::getNegationAwareUnionOfBlockRanges(
@@ -726,31 +739,22 @@ BlockMetadataRanges IsDatatypeExpression<IsDatatype::IRI>::evaluateImpl(
 
 //______________________________________________________________________________
 template <>
-BlockMetadataRanges IsDatatypeExpression<IsDatatype::ENCODED_IRI>::evaluateImpl(
-    [[maybe_unused]] const LocalVocabContext& context,
-    const ValueIdSubrange& idRange, BlockMetadataSpan blockRange,
-    [[maybe_unused]] bool getTotalComplement) const {
-  // Encoded IRIs are exactly the `ValueId`s of datatype `EncodedVal`.
-  std::array datatypes{Datatype::EncodedVal};
-  return getRangesForDatatypes(idRange, blockRange, isNegated_, datatypes);
-}
-
-//______________________________________________________________________________
-template <>
 BlockMetadataRanges IsDatatypeExpression<IsDatatype::LITERAL>::evaluateImpl(
-    const LocalVocabContext& context, const ValueIdSubrange& idRange,
+    const IndexImpl& index, const ValueIdSubrange& idRange,
     BlockMetadataSpan blockRange,
     [[maybe_unused]] bool getTotalComplement) const {
   // For pre-filtering LITERAL related ValueIds we use the ValueId representing
   // the beginning of IRI values as an upper bound and add all the value types
   // that are literals inlined into a compact representation.
-  std::array datatypes{Datatype::Int, Datatype::Double, Datatype::Date,
-                       Datatype::Bool, Datatype::GeoPoint};
-  auto inlinedRanges =
-      getRangesForDatatypes(idRange, blockRange, isNegated_, datatypes);
+  //
+  // TODO<joka921> Just as for `IsDatatype::IRI` above, the literals of a
+  // secondary vocabulary are not covered, because their `Id`s sort after the
+  // `< <>` bound that is used here. See the note there.
+  auto inlinedRanges = getRangesForDatatypes(
+      idRange, blockRange, isNegated_, getDatatypes<IsDatatype::LITERAL>());
   auto nonInlinedRanges =
-      make<LessThanExpression>(LVE::fromStringRepresentation("<>", context))
-          ->evaluateImpl(context, idRange, blockRange, isNegated_);
+      make<LessThanExpression>(smallestIri(index))
+          ->evaluateImpl(index, idRange, blockRange, isNegated_);
 
   // `LITERAL = inlined || nonInlined` (an intersection under negation, see the
   // helper for details).
@@ -790,7 +794,7 @@ std::string IsInExpression::asString([[maybe_unused]] size_t depth) const {
 
 //______________________________________________________________________________
 BlockMetadataRanges IsInExpression::evaluateImpl(
-    const LocalVocabContext& context, const ValueIdSubrange& idRange,
+    const IndexImpl& index, const ValueIdSubrange& idRange,
     BlockMetadataSpan blockRange,
     [[maybe_unused]] bool getTotalComplement) const {
   if (referenceValues_.empty()) {
@@ -810,7 +814,7 @@ BlockMetadataRanges IsInExpression::evaluateImpl(
                           : make<OrExpression>(AD_FWD(c1), AD_FWD(c2));
       });
 
-  return prefilterExpr.value()->evaluateImpl(context, idRange, blockRange,
+  return prefilterExpr.value()->evaluateImpl(index, idRange, blockRange,
                                              isNegated_);
 }
 
@@ -838,20 +842,18 @@ LogicalExpression<Operation>::logicalComplement() const {
 //______________________________________________________________________________
 template <LogicalOperator Operation>
 BlockMetadataRanges LogicalExpression<Operation>::evaluateImpl(
-    const LocalVocabContext& context, const ValueIdSubrange& idRange,
+    const IndexImpl& index, const ValueIdSubrange& idRange,
     BlockMetadataSpan blockRange, bool getTotalComplement) const {
   using enum LogicalOperator;
   if constexpr (Operation == AND) {
     return detail::logicalOps::mergeRelevantBlockItRanges<false>(
-        child1_->evaluateImpl(context, idRange, blockRange, getTotalComplement),
-        child2_->evaluateImpl(context, idRange, blockRange,
-                              getTotalComplement));
+        child1_->evaluateImpl(index, idRange, blockRange, getTotalComplement),
+        child2_->evaluateImpl(index, idRange, blockRange, getTotalComplement));
   } else {
     static_assert(Operation == OR);
     return detail::logicalOps::mergeRelevantBlockItRanges<true>(
-        child1_->evaluateImpl(context, idRange, blockRange, getTotalComplement),
-        child2_->evaluateImpl(context, idRange, blockRange,
-                              getTotalComplement));
+        child1_->evaluateImpl(index, idRange, blockRange, getTotalComplement),
+        child2_->evaluateImpl(index, idRange, blockRange, getTotalComplement));
   }
 }
 
@@ -885,8 +887,8 @@ std::string LogicalExpression<Operation>::asString(size_t depth) const {
   std::stringstream stream;
   stream << "Prefilter LogicalExpression<" << getLogicalOpStr(Operation)
          << ">\n"
-         << "child1 {" << child1Info << "}" << "child2 {" << child2Info << "}"
-         << std::endl;
+         << "child1 {" << child1Info << "}"
+         << "child2 {" << child2Info << "}" << std::endl;
   return stream.str();
 }
 
@@ -901,10 +903,11 @@ std::unique_ptr<PrefilterExpression> NotExpression::logicalComplement() const {
 }
 
 //______________________________________________________________________________
-BlockMetadataRanges NotExpression::evaluateImpl(
-    const LocalVocabContext& context, const ValueIdSubrange& idRange,
-    BlockMetadataSpan blockRange, bool getTotalComplement) const {
-  return child_->evaluateImpl(context, idRange, blockRange, getTotalComplement);
+BlockMetadataRanges NotExpression::evaluateImpl(const IndexImpl& index,
+                                                const ValueIdSubrange& idRange,
+                                                BlockMetadataSpan blockRange,
+                                                bool getTotalComplement) const {
+  return child_->evaluateImpl(index, idRange, blockRange, getTotalComplement);
 }
 
 //______________________________________________________________________________
@@ -944,6 +947,7 @@ template class IsDatatypeExpression<IsDatatype::BLANK>;
 template class IsDatatypeExpression<IsDatatype::LITERAL>;
 template class IsDatatypeExpression<IsDatatype::NUMERIC>;
 template class IsDatatypeExpression<IsDatatype::ENCODED_IRI>;
+template class IsDatatypeExpression<IsDatatype::GEO_POINT>;
 
 template class LogicalExpression<LogicalOperator::AND>;
 template class LogicalExpression<LogicalOperator::OR>;
@@ -969,9 +973,9 @@ void checkPropertiesForPrefilterConstruction(
 
 //______________________________________________________________________________
 CPP_template_def(typename T)(requires(std::is_same_v<T, int64_t> ||
-                                      std::is_same_v<T, double>))
-    std::unique_ptr<PrefilterExpression> makePrefilterExpressionYearImpl(
-        CompOp comparison, T year) {
+                                        std::is_same_v<T, double>))
+std::unique_ptr<PrefilterExpression> makePrefilterExpressionYearImpl(
+    CompOp comparison, T year) {
   // Derive integer bounds `yearFloor` and `yearCeil` from the reference `year`.
   // When the `year` is an `int64_t`, they coincide. When it is a non-integer
   // `double`, they differ by 1 so that the code below does the right thing for
@@ -1071,9 +1075,10 @@ std::vector<PrefilterExprVariablePair> makePrefilterExpressionVec(
     // the given `CompOp comparison` template argument. E.g., this
     // procedure will transform the relational expression
     // `referenceValue > ?var` into `?var < referenceValue`.
-    constexpr ad_utility::ConstexprMap<CompOp, CompOp, 6> mirrorMap(
-        std::array<P, 6>{P{LT, GT}, P{LE, GE}, P{GE, LE}, P{GT, LT}, P{EQ, EQ},
-                         P{NE, NE}});
+    constexpr size_t numCompOps = qlever::enumSize<CompOp>;
+    constexpr ad_utility::ConstexprMap<CompOp, CompOp, numCompOps> mirrorMap(
+        std::array<P, numCompOps>{P{LT, GT}, P{LE, GE}, P{GE, LE}, P{GT, LT},
+                                  P{EQ, EQ}, P{NE, NE}});
     resVec.emplace_back(
         makePrefilterExpressionVecImpl<mirrorMap.at(comparison)>(
             referenceValue, prefilterDateByYear),
@@ -1090,7 +1095,7 @@ std::vector<PrefilterExprVariablePair> makePrefilterExpressionVec(
 #define INSTANTIATE_MAKE_PREFILTER(Comparison)                       \
   template std::vector<PrefilterExprVariablePair>                    \
   makePrefilterExpressionVec<Comparison>(const IdOrLocalVocabEntry&, \
-                                         const Variable&, bool, bool);
+                                         const Variable&, bool, bool)
 INSTANTIATE_MAKE_PREFILTER(CompOp::LT);
 INSTANTIATE_MAKE_PREFILTER(CompOp::LE);
 INSTANTIATE_MAKE_PREFILTER(CompOp::GE);

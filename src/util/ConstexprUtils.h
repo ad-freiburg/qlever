@@ -18,6 +18,21 @@
 
 namespace ad_utility {
 
+// True iff all the elements of the given `array` are distinct. Note that this
+// needs a quadratic number of comparisons, which is fine for the small
+// compile-time arrays that this is intended for.
+template <typename T, size_t N>
+constexpr bool allDistinct(const std::array<T, N>& array) {
+  for (size_t i = 0; i < N; ++i) {
+    for (size_t j = i + 1; j < N; ++j) {
+      if (array[i] == array[j]) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 // Compute `base ^ exponent` where `^` denotes exponentiation. This is consteval
 // because for all runtime calls, a better optimized algorithm from the standard
 // library should be chosen.
@@ -33,7 +48,7 @@ constexpr auto pow(T base, int exponent) {
     result *= base;
   }
   return result;
-};
+}
 
 /*
  * @brief A compile time for loop, which passes the loop index to the
@@ -81,15 +96,15 @@ CPP_concept InvocableWithCase =
 template <auto FirstCase, auto... Cases>
 struct ConstexprSwitch {
   CPP_template(typename FuncType, typename ValueType, typename... Args)(
-      requires ql::concepts::equality_comparable_with<ValueType,
-                                                      decltype(FirstCase)>
-          CPP_and(ql::concepts::equality_comparable_with<ValueType,
-                                                         decltype(Cases)>&&...)
-              CPP_and InvocableWithCase<FuncType, FirstCase, Args...>
-                  CPP_and(InvocableWithCase<FuncType, Cases,
-                                            Args...>&&...)) constexpr auto
-  operator()(FuncType&& function, const ValueType& value,
-             Args&&... args) const -> decltype(auto) {
+              requires ql::concepts::equality_comparable_with<
+                  ValueType, decltype(FirstCase)> &&
+              (ql::concepts::equality_comparable_with<ValueType,
+                                                      decltype(Cases)> &&
+               ...) &&
+              InvocableWithCase<FuncType, FirstCase, Args...> &&
+              (InvocableWithCase<FuncType, Cases, Args...> && ...))
+  constexpr auto operator()(FuncType&& function, const ValueType& value,
+                            Args&&... args) const -> decltype(auto) {
     if (value == FirstCase) {
       return AD_FWD(function).template operator()<FirstCase>(AD_FWD(args)...);
     } else if constexpr (sizeof...(Cases) > 0) {
@@ -186,7 +201,7 @@ struct ValueSequenceImpl {};
 
 template <typename T, const T&... values>
 struct ValueSequenceRefImpl {};
-};  // namespace detail
+}  // namespace detail
 
 template <typename T, T... values>
 using ValueSequence = detail::ValueSequenceImpl<T, values...>;
@@ -236,15 +251,16 @@ auto toIntegerSequenceRef() {
 // the range
 // `[0, ..., (maxValue)]`
 CPP_template(typename Int, size_t NumIntegers)(
-    requires ql::concepts::integral<Int>) constexpr std::
-    array<Int, NumIntegers> integerToArray(Int value, Int numValues) {
+    requires ql::concepts::integral<Int>)
+constexpr std::array<Int, NumIntegers> integerToArray(Int value,
+                                                      Int numValues) {
   std::array<Int, NumIntegers> res{};
   for (auto& el : res | ql::views::reverse) {
     el = value % numValues;
     value /= numValues;
   }
   return res;
-};
+}
 
 // Store the result of `integerToArray` in a `constexpr` variable which has
 // linkage, and can therefore be used in C++17 mode as a `const&` template
@@ -258,8 +274,8 @@ constexpr inline std::array<Int, NumIntegers> integerToArrayStaticVar =
 // value from `[0, ..., Upper - 1] ^ Num` exactly once. `^` denotes the
 // cartesian power.
 CPP_template(auto Upper, size_t Num)(
-    requires ql::concepts::integral<
-        decltype(Upper)>) constexpr auto cartesianPowerAsArray() {
+    requires ql::concepts::integral<decltype(Upper)>)
+constexpr auto cartesianPowerAsArray() {
   using Int = decltype(Upper);
   constexpr auto numValues = pow(Upper, Num);
   std::array<std::array<Int, Num>, numValues> arr{};
@@ -273,17 +289,16 @@ CPP_template(auto Upper, size_t Num)(
 // variable with linkage that can be used as a `const&` template parameter in
 // C++17 mode.
 CPP_template(auto Upper, size_t Num)(
-    requires ql::concepts::integral<
-        decltype(Upper)>) constexpr auto cartesianPowerAsArrayVal =
-    cartesianPowerAsArray<Upper, Num>();
+            requires ql::concepts::integral<decltype(Upper)>)
+constexpr auto cartesianPowerAsArrayVal = cartesianPowerAsArray<Upper, Num>();
 
 // Return a `ad_utility::ValueSequence<Int,...>` that contains each
 // value from `[0, ..., Upper - 1] X Num` exactly once. `X` denotes the
 // cartesian product of sets. The elements of the `integer_sequence` are
 // of type `std::array<Int, Num>` where `Int` is the type of `Upper`.
-CPP_template(auto Upper,
-             size_t Num)(requires ql::concepts::integral<
-                         decltype(Upper)>) auto cartesianPowerAsIntegerArray() {
+CPP_template(auto Upper, size_t Num)(
+    requires ql::concepts::integral<decltype(Upper)>)
+auto cartesianPowerAsIntegerArray() {
   return toIntegerSequenceRef<cartesianPowerAsArrayVal<Upper, Num>>();
 }
 

@@ -6,41 +6,53 @@
 #include <absl/strings/str_join.h>
 #include <gmock/gmock.h>
 
+#include "./util/ColumnStrippingTestHelpers.h"
 #include "./util/GTestHelpers.h"
 #include "./util/IdTableHelpers.h"
+#include "./util/LocalVocabTestHelpers.h"
 #include "./util/RuntimeParametersTestHelpers.h"
 #include "./util/TripleComponentTestHelpers.h"
-#include "engine/GroupBy.h"
-#include "engine/GroupByImpl.h"
-#include "engine/IndexScan.h"
-#include "engine/Join.h"
 #include "engine/MaterializedViews.h"
 #include "engine/NamedResultCache.h"
 #include "engine/QueryPlanner.h"
-#include "engine/Sort.h"
-#include "engine/SpatialJoinAlgorithms.h"
-#include "engine/Values.h"
 #include "engine/ValuesForTesting.h"
+#include "engine/operation/ExistsJoin.h"
+#include "engine/operation/GroupBy.h"
+#include "engine/operation/GroupByImpl.h"
+#include "engine/operation/IndexScan.h"
+#include "engine/operation/Join.h"
+#include "engine/operation/Sort.h"
+#include "engine/operation/StripColumns.h"
+#include "engine/operation/Values.h"
 #include "engine/sparqlExpressions/AggregateExpression.h"
 #include "engine/sparqlExpressions/BlankNodeExpression.h"
 #include "engine/sparqlExpressions/CountStarExpression.h"
+#include "engine/sparqlExpressions/ExistsExpression.h"
 #include "engine/sparqlExpressions/GroupConcatExpression.h"
 #include "engine/sparqlExpressions/LiteralExpression.h"
 #include "engine/sparqlExpressions/NaryExpression.h"
 #include "engine/sparqlExpressions/RegexExpression.h"
 #include "engine/sparqlExpressions/SampleExpression.h"
 #include "engine/sparqlExpressions/StdevExpression.h"
+#include "engine/spatialJoinAlgorithms/SpatialJoinAlgorithmBase.h"
 #include "global/RuntimeParameters.h"
 #include "index/DeltaTriples.h"
 #include "index/IndexImpl.h"
 #include "parser/SparqlParser.h"
 #include "util/DateYearDuration.h"
 #include "util/IndexTestHelpers.h"
+#include "util/LocalVocabEntryTestHelpers.h"
 #include "util/OperationTestHelpers.h"
+#include "util/VariableToColumnMapTestHelpers.h"
+
+using ad_utility::testing::makeLocalVocab;
+
+static constexpr auto executor = &ad_utility::testing::singleThreadExecutor;
 
 using namespace ad_utility::testing;
 using ::testing::Eq;
 using ::testing::Optional;
+using V = Variable;
 
 namespace {
 auto I = IntId;
@@ -448,7 +460,7 @@ TEST_F(GroupByOptimizations, countStarOptimizationWorksAsExpected) {
         qec,
         makeIdTableFromVector({{Id::makeUndefined()}, {1}, {2}, {2}, {4}, {8}}),
         std::vector<std::optional<Variable>>{Variable{"?a"}}, false,
-        std::vector<ColumnIndex>{}, LocalVocab{}, std::nullopt, true);
+        std::vector<ColumnIndex>{}, makeLocalVocab(), std::nullopt, true);
     GroupByImpl groupBy{
         qec,
         {},
@@ -525,9 +537,9 @@ TEST_F(GroupByOptimizations, checkIfHashMapOptimizationPossible) {
 
   std::vector<Variable> variablesXAndY{varX, varY};
 
-  std::vector<ColumnIndex> sortedColumns = {0};
+  auto sortedColumns = colIndices({0});
   Tree subtreeWithSort =
-      makeExecutionTree<Sort>(qec, validJoinWhenGroupingByX, sortedColumns);
+      ::makeExecutionTree<Sort>(qec, validJoinWhenGroupingByX, sortedColumns);
 
   SparqlExpressionPimpl avgXPimpl = makeAvgPimpl(varX);
   SparqlExpressionPimpl avgDistinctXPimpl = makeAvgPimpl(varX, true);
@@ -679,6 +691,150 @@ TEST_F(GroupByOptimizations, hashMapOptimizationLazyAndMaterializedInputs) {
 }
 
 // _____________________________________________________________________________
+// An `EXISTS` inside a `GROUP BY` alias reads from a column that is constant
+// within each group, so it has to be substituted like a grouped variable during
+// the evaluation of the alias. This test checks that this works for all three
+// variants of the group by (hash map optimization, lazy, and fully
+// materialized), both for a top-level `EXISTS` and for an `EXISTS` nested
+// inside another expression. We use a real `ExistsJoin` (built from a `VALUES`
+// clause), so that column stripping (enabled by default) is exercised as well.
+TEST_F(GroupByOptimizations, existsInGroupByAlias) {
+  using namespace sparqlExpression;
+  const auto T = Id::makeFromBool(true);
+  const auto F = Id::makeFromBool(false);
+
+  auto makeExistsArgument = [](const std::vector<Variable>& variables,
+                               const std::vector<std::vector<int64_t>>& rows) {
+    ParsedQuery pq{makeAllocator()};
+    parsedQuery::Values valuesClause;
+    valuesClause._inlineValues._variables = variables;
+    for (const auto& row : rows) {
+      valuesClause._inlineValues._values.push_back(
+          ::ranges::to<std::vector<TripleComponent>>(row));
+    }
+    pq._rootGraphPattern._graphPatterns.emplace_back(std::move(valuesClause));
+    for (const auto& variable : variables) {
+      pq.registerVariableVisibleInQueryBody(variable);
+    }
+    pq.selectClause().setAsterisk();
+    return pq;
+  };
+
+  // Creates the group by `SELECT ?x
+  // (makeAliasExpression(EXISTS{existsArgument}) AS ?e) GROUP BY ?x` over the
+  // given input. `inputSorted` and `inputLazy` (together with `hashMapEnabled`
+  // in `runTest`) select the group-by variant.
+  auto makeGroupBy = [&](const auto& makeAliasExpression,
+                         ParsedQuery existsArgument,
+                         std::vector<std::optional<Variable>> inputVariables,
+                         const VectorTable& inputTable, bool inputSorted,
+                         bool inputLazy) {
+    auto exists = std::make_unique<ExistsExpression>(std::move(existsArgument));
+    Alias alias{
+        SparqlExpressionPimpl{makeAliasExpression(std::move(exists)), "alias"},
+        Variable{"?e"}};
+
+    std::vector<ColumnIndex> sortedColumns;
+    if (inputSorted) {
+      sortedColumns.push_back(0);
+    }
+    auto subtree = ad_utility::makeExecutionTree<ValuesForTesting>(
+        qec, makeIdTableFromVector(inputTable, I), std::move(inputVariables),
+        false, sortedColumns);
+    dynamic_cast<ValuesForTesting&>(*subtree->getRootOperation())
+        .forceFullyMaterialized() = !inputLazy;
+
+    return std::make_unique<GroupByImpl>(qec, variablesOnlyX,
+                                         std::vector<Alias>{std::move(alias)},
+                                         std::move(subtree));
+  };
+
+  // Runs the group by created by `makeGroupBy` (see above) and checks that the
+  // result equals `expected`.
+  auto runTest = [&](const auto& makeAliasExpression,
+                     ParsedQuery existsArgument,
+                     std::vector<std::optional<Variable>> inputVariables,
+                     const VectorTable& inputTable, bool hashMapEnabled,
+                     bool inputSorted, bool inputLazy,
+                     const VectorTable& expected) {
+    auto hashMapCleanup =
+        setRuntimeParameterForTest<&RuntimeParameters::groupByHashMapEnabled_>(
+            hashMapEnabled);
+    qec->getQueryTreeCache().clearAll();
+
+    auto groupBy = makeGroupBy(makeAliasExpression, std::move(existsArgument),
+                               std::move(inputVariables), inputTable,
+                               inputSorted, inputLazy);
+    auto result = groupBy->computeResultOnlyForTesting(false);
+    ASSERT_TRUE(result.isFullyMaterialized());
+    EXPECT_THAT(result.idTableView(), matchesIdTableFromVector(expected));
+  };
+
+  auto identity = [](auto exists) {
+    return SparqlExpression::Ptr{std::move(exists)};
+  };
+  auto negate = [](auto exists) {
+    return makeUnaryNegateExpression(std::move(exists));
+  };
+
+  // The default input: a single grouped column `?x = {1, 1, 1, 2, 2, 3}`.
+  std::vector<std::optional<Variable>> inputX{varX};
+  VectorTable tableX{{1}, {1}, {1}, {2}, {2}, {3}};
+
+  // Correlated `EXISTS` on the grouped variable: the value varies per group
+  // (`?x == 1` and `?x == 3` exist). The sorted input keeps the `ExistsJoin`
+  // output sorted on `?x` (so no `Sort` is inserted and the hash map
+  // optimization does not apply); we thus reach the lazy and the fully
+  // materialized (sequential) variants.
+  // Lazy group by:
+  runTest(identity, makeExistsArgument({varX}, {{1}, {3}}), inputX, tableX,
+          false, true, true, {{I(1), T}, {I(2), F}, {I(3), T}});
+  // Fully materialized (sequential) group by:
+  runTest(identity, makeExistsArgument({varX}, {{1}, {3}}), inputX, tableX,
+          false, true, false, {{I(1), T}, {I(2), F}, {I(3), T}});
+  // Nested `!EXISTS`, which exercises the substitution of the `EXISTS` inside a
+  // larger expression:
+  runTest(negate, makeExistsArgument({varX}, {{1}, {3}}), inputX, tableX, false,
+          true, true, {{I(1), F}, {I(2), T}, {I(3), F}});
+
+  // Uncorrelated `EXISTS` (its body shares no variable with the outer query):
+  // the value is constant for all groups. The unsorted input forces a `Sort`,
+  // which enables the hash map optimization.
+  runTest(identity, makeExistsArgument({Variable{"?w"}}, {{1}}), inputX, tableX,
+          true, false, false, {{I(1), T}, {I(2), T}, {I(3), T}});
+
+  // Edge case: the body of the `EXISTS` has multiple variables, but only `?x`
+  // is correlated with the outer query, while the value of the novel variable
+  // `?c` is irrelevant. The outer query has an additional non-grouped variable
+  // `?y` that is not used by the `EXISTS`. So the `EXISTS` is `true` exactly
+  // for the groups whose `?x` appears in the body (here `?x == 1`).
+  const std::vector<std::optional<Variable>> inputXY{varX, varY};
+  const VectorTable tableXY{{1, 10}, {1, 11}, {2, 12}};
+  auto multiVarBody = [&] {
+    return makeExistsArgument({varX, Variable{"?c"}}, {{1, 999}});
+  };
+  // Lazy group by:
+  runTest(identity, multiVarBody(), inputXY, tableXY, false, true, true,
+          {{I(1), T}, {I(2), F}});
+  // Fully materialized (sequential) group by:
+  runTest(identity, multiVarBody(), inputXY, tableXY, false, true, false,
+          {{I(1), T}, {I(2), F}});
+
+  // An `EXISTS` that is correlated with a non-grouped variable (here `?y`) is
+  // rejected, because the SPARQL standard doesn't clearly define the semantics
+  // of this case.
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      makeGroupBy(
+          identity,
+          makeExistsArgument({varX, varY, Variable{"?c"}}, {{1, 999, 999}}),
+          inputXY, tableXY, true, true),
+      ::testing::HasSubstr(
+          "The EXISTS in the expression (alias as ?e) uses the variable ?y "
+          "from the query body, but this variable is not part of the GROUP "
+          "BY."));
+}
+
+// _____________________________________________________________________________
 TEST_F(GroupByOptimizations, correctResultForHashMapOptimizationForCountStar) {
   /* Setup query:
   SELECT ?x (COUNT(*) as ?c) WHERE {
@@ -766,11 +922,11 @@ TEST_F(GroupByOptimizations,
   // Check the result.
   auto d = DoubleId;
   using enum ColumnIndexAndTypeInfo::UndefStatus;
-  VariableToColumnMap expectedVariables{
-      {Variable{"?a"}, {0, AlwaysDefined}},
-      {Variable{"?b"}, {1, AlwaysDefined}},
-      {Variable{"?x"}, {2, PossiblyUndefined}},
-      {Variable{"?y"}, {3, PossiblyUndefined}}};
+  auto expectedVariables =
+      makeVariableToColumnMap({{Variable{"?a"}, {0, AlwaysDefined}},
+                               {Variable{"?b"}, {1, AlwaysDefined}},
+                               {Variable{"?x"}, {2, PossiblyUndefined}},
+                               {Variable{"?y"}, {3, PossiblyUndefined}}});
   EXPECT_THAT(groupBy.getExternallyVisibleVariableColumns(),
               ::testing::UnorderedElementsAreArray(expectedVariables));
   auto expected = makeIdTableFromVector(
@@ -823,10 +979,10 @@ TEST_F(GroupByOptimizations,
   // Check the result.
   auto d = DoubleId;
   using enum ColumnIndexAndTypeInfo::UndefStatus;
-  VariableToColumnMap expectedVariables{
-      {Variable{"?a"}, {0, AlwaysDefined}},
-      {Variable{"?b"}, {1, AlwaysDefined}},
-      {Variable{"?x"}, {2, PossiblyUndefined}}};
+  auto expectedVariables =
+      makeVariableToColumnMap({{Variable{"?a"}, {0, AlwaysDefined}},
+                               {Variable{"?b"}, {1, AlwaysDefined}},
+                               {Variable{"?x"}, {2, PossiblyUndefined}}});
   EXPECT_THAT(groupBy.getExternallyVisibleVariableColumns(),
               ::testing::UnorderedElementsAreArray(expectedVariables));
   auto expected = makeIdTableFromVector(
@@ -879,10 +1035,10 @@ TEST_F(GroupByOptimizations,
   // Check the result.
   auto d = DoubleId;
   using enum ColumnIndexAndTypeInfo::UndefStatus;
-  VariableToColumnMap expectedVariables{
-      {Variable{"?a"}, {0, AlwaysDefined}},
-      {Variable{"?c"}, {1, AlwaysDefined}},
-      {Variable{"?x"}, {2, PossiblyUndefined}}};
+  auto expectedVariables =
+      makeVariableToColumnMap({{Variable{"?a"}, {0, AlwaysDefined}},
+                               {Variable{"?c"}, {1, AlwaysDefined}},
+                               {Variable{"?x"}, {2, PossiblyUndefined}}});
   EXPECT_THAT(groupBy.getExternallyVisibleVariableColumns(),
               ::testing::UnorderedElementsAreArray(expectedVariables));
   auto expected = makeIdTableFromVector(
@@ -943,14 +1099,14 @@ TEST_F(GroupByOptimizations, correctResultForHashMapOptimizationManyVariables) {
   // Check the result.
   auto d = DoubleId;
   using enum ColumnIndexAndTypeInfo::UndefStatus;
-  VariableToColumnMap expectedVariables{
-      {Variable{"?a"}, {0, AlwaysDefined}},
-      {Variable{"?b"}, {1, AlwaysDefined}},
-      {Variable{"?c"}, {2, AlwaysDefined}},
-      {Variable{"?d"}, {3, AlwaysDefined}},
-      {Variable{"?e"}, {4, AlwaysDefined}},
-      {Variable{"?f"}, {5, AlwaysDefined}},
-      {Variable{"?x"}, {6, PossiblyUndefined}}};
+  auto expectedVariables =
+      makeVariableToColumnMap({{Variable{"?a"}, {0, AlwaysDefined}},
+                               {Variable{"?b"}, {1, AlwaysDefined}},
+                               {Variable{"?c"}, {2, AlwaysDefined}},
+                               {Variable{"?d"}, {3, AlwaysDefined}},
+                               {Variable{"?e"}, {4, AlwaysDefined}},
+                               {Variable{"?f"}, {5, AlwaysDefined}},
+                               {Variable{"?x"}, {6, PossiblyUndefined}}});
   EXPECT_THAT(groupBy.getExternallyVisibleVariableColumns(),
               ::testing::UnorderedElementsAreArray(expectedVariables));
   auto expected =
@@ -1017,11 +1173,11 @@ TEST_F(GroupByOptimizations, hashMapOptimizationGroupedVariable) {
   // Check the result.
   auto d = DoubleId;
   using enum ColumnIndexAndTypeInfo::UndefStatus;
-  VariableToColumnMap expectedVariables{
-      {Variable{"?a"}, {0, AlwaysDefined}},
-      {Variable{"?x"}, {1, PossiblyUndefined}},
-      {Variable{"?y"}, {2, PossiblyUndefined}},
-      {Variable{"?z"}, {3, PossiblyUndefined}}};
+  auto expectedVariables =
+      makeVariableToColumnMap({{Variable{"?a"}, {0, AlwaysDefined}},
+                               {Variable{"?x"}, {1, PossiblyUndefined}},
+                               {Variable{"?y"}, {2, PossiblyUndefined}},
+                               {Variable{"?z"}, {3, PossiblyUndefined}}});
   EXPECT_THAT(groupBy.getExternallyVisibleVariableColumns(),
               ::testing::UnorderedElementsAreArray(expectedVariables));
   auto expected = makeIdTableFromVector(
@@ -1092,16 +1248,21 @@ TEST_F(GroupByOptimizations, hashMapOptimizationMinMaxSum) {
   auto i = IntId;
   auto undef = ValueId::makeUndefined();
   using enum ColumnIndexAndTypeInfo::UndefStatus;
-  VariableToColumnMap expectedVariables{
-      {Variable{"?a"}, {0, AlwaysDefined}},
-      {Variable{"?x"}, {1, PossiblyUndefined}},
-      {Variable{"?z"}, {2, PossiblyUndefined}},
-      {Variable{"?w"}, {3, PossiblyUndefined}}};
+  auto expectedVariables =
+      makeVariableToColumnMap({{Variable{"?a"}, {0, AlwaysDefined}},
+                               {Variable{"?x"}, {1, PossiblyUndefined}},
+                               {Variable{"?z"}, {2, PossiblyUndefined}},
+                               {Variable{"?w"}, {3, PossiblyUndefined}}});
   EXPECT_THAT(groupBy.getExternallyVisibleVariableColumns(),
               ::testing::UnorderedElementsAreArray(expectedVariables));
-  auto expected = makeIdTableFromVector({{d(1), i(3), i(42), d(54)},
-                                         {d(3), d(1), d(13.37), d(18.37)},
-                                         {d(4), undef, undef, undef}});
+  // The sum `13.37 + 1.0 + 4.0` differs from the double `18.37` in the lowest
+  // bit of the mantissa. The legacy `Id` drops that bit, the split `Id` keeps
+  // it, so the expected value is spelled as the sum (the same in every
+  // summation order).
+  auto expected =
+      makeIdTableFromVector({{d(1), i(3), i(42), d(54)},
+                             {d(3), d(1), d(13.37), d(13.37 + 1.0 + 4.0)},
+                             {d(4), undef, undef, undef}});
   EXPECT_EQ(table, expected);
 }
 
@@ -1175,11 +1336,11 @@ TEST_F(GroupByOptimizations, hashMapOptimizationMinMaxSumIntegers) {
   // Check the result.
   auto i = IntId;
   using enum ColumnIndexAndTypeInfo::UndefStatus;
-  VariableToColumnMap expectedVariables{
-      {Variable{"?a"}, {0, AlwaysDefined}},
-      {Variable{"?x"}, {1, PossiblyUndefined}},
-      {Variable{"?z"}, {2, PossiblyUndefined}},
-      {Variable{"?w"}, {3, PossiblyUndefined}}};
+  auto expectedVariables =
+      makeVariableToColumnMap({{Variable{"?a"}, {0, AlwaysDefined}},
+                               {Variable{"?x"}, {1, PossiblyUndefined}},
+                               {Variable{"?z"}, {2, PossiblyUndefined}},
+                               {Variable{"?w"}, {3, PossiblyUndefined}}});
   EXPECT_THAT(groupBy.getExternallyVisibleVariableColumns(),
               ::testing::UnorderedElementsAreArray(expectedVariables));
   auto expected = makeIdTableFromVector(
@@ -1204,8 +1365,8 @@ TEST_F(GroupByOptimizations, hashMapOptimizationGroupConcatIndex) {
       SparqlTripleSimple{varX, iri("<label>"), varY});
 
   // Optimization will not be used if subtree is not sort
-  std::vector<ColumnIndex> sortedColumns = {0};
-  Tree subtreeWithSort = makeExecutionTree<Sort>(qec, xyScan, sortedColumns);
+  auto sortedColumns = colIndices({0});
+  Tree subtreeWithSort = ::makeExecutionTree<Sort>(qec, xyScan, sortedColumns);
 
   auto groupConcatExpression1 = makeGroupConcatPimpl(varY);
   auto aliasGC1 = Alias{groupConcatExpression1, varZ};
@@ -1295,8 +1456,8 @@ TEST_F(GroupByOptimizations, hashMapOptimizationMinMaxIndex) {
       SparqlTripleSimple{varX, iri("<label>"), varY});
 
   // Optimization will not be used if subtree is not sort
-  std::vector<ColumnIndex> sortedColumns = {0};
-  Tree subtreeWithSort = makeExecutionTree<Sort>(qec, xyScan, sortedColumns);
+  auto sortedColumns = colIndices({0});
+  Tree subtreeWithSort = ::makeExecutionTree<Sort>(qec, xyScan, sortedColumns);
 
   auto minExpression = makeMinPimpl(varY);
   auto aliasMin = Alias{minExpression, varZ};
@@ -1339,8 +1500,8 @@ TEST_F(GroupByOptimizations, hashMapOptimizationNonTrivial) {
       qec, Permutation::Enum::PSO,
       SparqlTripleSimple{Variable{"?z"}, iri("<is>"), Variable{"?y"}});
   Tree join = makeExecutionTree<Join>(qec, zxScan, zyScan, 0, 0);
-  std::vector<ColumnIndex> sortedColumns = {1};
-  Tree sortedJoin = makeExecutionTree<Sort>(qec, join, sortedColumns);
+  auto sortedColumns = colIndices({1});
+  Tree sortedJoin = ::makeExecutionTree<Sort>(qec, join, sortedColumns);
 
   // (AVG(?y) as ?avg)
   Variable varAvg{"?avg"};
@@ -1475,7 +1636,7 @@ TEST_F(GroupByOptimizations, computeGroupByForJoinWithFullScan) {
     // The join cannot have a `LIMIT` or `OFFSET` for this optimization.
     auto join =
         makeExecutionTree<Join>(qec, xyzScanSortedByX, xyzScanSortedByX, 0, 0);
-    join->applyLimitOffset({1});
+    join->applyLimitOffset({1}, false);
     GroupByImpl joinHasLimitAndOffset{qec, variablesOnlyX, aliasesCountX,
                                       std::move(join)};
     EXPECT_EQ(std::nullopt,
@@ -1604,21 +1765,21 @@ TEST_F(GroupByOptimizations,
   // LIMIT OR OFFSET should prevent this optimization.
   {
     auto clone = xyzScanSortedByX->clone();
-    clone->applyLimitOffset({3});
+    clone->applyLimitOffset({3}, false);
     GroupByImpl groupBy{qec, emptyVariables, aliasesCountDistinctX,
                         std::move(clone)};
     EXPECT_EQ(groupBy.computeGroupByForSingleIndexScan(), std::nullopt);
   }
   {
     auto clone = xyzScanSortedByX->clone();
-    clone->applyLimitOffset({std::nullopt, 1});
+    clone->applyLimitOffset({std::nullopt, 1}, false);
     GroupByImpl groupBy{qec, emptyVariables, aliasesCountDistinctX,
                         std::move(clone)};
     EXPECT_EQ(groupBy.computeGroupByForSingleIndexScan(), std::nullopt);
   }
   {
     auto clone = xyzScanSortedByX->clone();
-    clone->applyLimitOffset({3, 1});
+    clone->applyLimitOffset({3, 1}, false);
     GroupByImpl groupBy{qec, emptyVariables, aliasesCountDistinctX,
                         std::move(clone)};
     EXPECT_EQ(groupBy.computeGroupByForSingleIndexScan(), std::nullopt);
@@ -1626,7 +1787,7 @@ TEST_F(GroupByOptimizations,
   // `LIMIT` and `OFFSET` should be regarded in the result.
   {
     auto clone = xyzScanSortedByX->clone();
-    clone->applyLimitOffset({1, 2});
+    clone->applyLimitOffset({1, 2}, false);
     GroupByImpl groupBy{qec, emptyVariables, aliasesCountX, std::move(clone)};
     auto optional = groupBy.computeGroupByForSingleIndexScan();
     // The test index currently consists of 5 triples that have the predicate
@@ -1635,7 +1796,7 @@ TEST_F(GroupByOptimizations,
   }
   {
     auto clone = xyzScanSortedByX->clone();
-    clone->applyLimitOffset({100, 2});
+    clone->applyLimitOffset({100, 2}, false);
     GroupByImpl groupBy{qec, emptyVariables, aliasesCountX, std::move(clone)};
     auto optional = groupBy.computeGroupByForSingleIndexScan();
     // The 15 elements should be reduced by 2.
@@ -1643,7 +1804,7 @@ TEST_F(GroupByOptimizations,
   }
   {
     auto clone = xyzScanSortedByX->clone();
-    clone->applyLimitOffset({std::nullopt, 1000});
+    clone->applyLimitOffset({std::nullopt, 1000}, false);
     GroupByImpl groupBy{qec, emptyVariables, aliasesCountX, std::move(clone)};
     auto optional = groupBy.computeGroupByForSingleIndexScan();
     // The value should never be reduced below 0.
@@ -1653,7 +1814,7 @@ TEST_F(GroupByOptimizations,
   // `LIMIT` and `OFFSET` should be regarded in the result.
   {
     auto clone = xyScan->clone();
-    clone->applyLimitOffset({1, 2});
+    clone->applyLimitOffset({1, 2}, false);
     GroupByImpl groupBy{qec, emptyVariables, aliasesCountX, std::move(clone)};
     auto optional = groupBy.computeGroupByForSingleIndexScan();
     // The test index currently consists of 5 triples that have the predicate
@@ -1662,7 +1823,7 @@ TEST_F(GroupByOptimizations,
   }
   {
     auto clone = xyScan->clone();
-    clone->applyLimitOffset({100, 2});
+    clone->applyLimitOffset({100, 2}, false);
     GroupByImpl groupBy{qec, emptyVariables, aliasesCountX, std::move(clone)};
     auto optional = groupBy.computeGroupByForSingleIndexScan();
     // The test index currently consists of 5 triples that have the predicate
@@ -1671,7 +1832,7 @@ TEST_F(GroupByOptimizations,
   }
   {
     auto clone = xyScan->clone();
-    clone->applyLimitOffset({std::nullopt, 1000});
+    clone->applyLimitOffset({std::nullopt, 1000}, false);
     GroupByImpl groupBy{qec, emptyVariables, aliasesCountX, std::move(clone)};
     auto optional = groupBy.computeGroupByForSingleIndexScan();
     // The value should never be reduced below 0.
@@ -1795,7 +1956,7 @@ TEST_F(GroupByOptimizations, computeGroupByObjectWithCountWithLimitAndOffset) {
   auto getId = makeGetId(qec->getIndex());
   {
     auto clone = xyScan->clone();
-    clone->applyLimitOffset({1, 3});
+    clone->applyLimitOffset({1, 3}, false);
     GroupByImpl groupBy{qec, variablesOnlyX, aliasesCountX, std::move(clone)};
     EXPECT_THAT(groupBy.computeGroupByObjectWithCount(),
                 optionalHasTable({{getId("<x>"), I(1)}}));
@@ -1804,7 +1965,7 @@ TEST_F(GroupByOptimizations, computeGroupByObjectWithCountWithLimitAndOffset) {
   // Group by object.
   {
     auto clone = yxScan->clone();
-    clone->applyLimitOffset({2, 2});
+    clone->applyLimitOffset({2, 2}, false);
     GroupByImpl groupBy{qec, variablesOnlyY, aliasesCountY, std::move(clone)};
     EXPECT_THAT(groupBy.computeGroupByObjectWithCount(),
                 optionalHasTable(
@@ -1814,7 +1975,7 @@ TEST_F(GroupByOptimizations, computeGroupByObjectWithCountWithLimitAndOffset) {
   // LIMIT 0 edge case
   {
     auto clone = xyScan->clone();
-    clone->applyLimitOffset({0, 1});
+    clone->applyLimitOffset({0, 1}, false);
     GroupByImpl groupBy{qec, variablesOnlyX, aliasesCountX, std::move(clone)};
     EXPECT_THAT(groupBy.computeGroupByObjectWithCount(), optionalHasTable({}));
   }
@@ -1829,7 +1990,7 @@ TEST_F(GroupByOptimizations, computeGroupByObjectWithCountWithLimitAndOffset) {
 TEST(GroupByOptimizationsRegression,
      computeGroupByObjectWithCountWithNonUniformCol0) {
   // All triples share the same predicate `<p>` but have different objects.
-  // Use a non-default `blocksizePermutations` so that multiple triples land in
+  // Use a non-default `rowsPerBlock` so that multiple triples land in
   // the same block.
   TestIndexConfig config{
       "<s1> <p> <o1> . "
@@ -1837,7 +1998,7 @@ TEST(GroupByOptimizationsRegression,
       "<s3> <p> <o3> . "
       "<s4> <p> <o4> . "
       "<s5> <p> <o5> ."};
-  config.blocksizePermutations = 1_kB;
+  config.rowsPerBlock = 125;
   auto* qec = getQec(std::move(config));
 
   auto scan = makeExecutionTree<IndexScan>(
@@ -1872,9 +2033,9 @@ struct QecWrapper {
         index_,
         &cache_,
         makeAllocator(ad_utility::MemorySize::megabytes(100)),
-        SortPerformanceEstimator{},
         &namedCache_,
-        materializedViewsManager_};
+        materializedViewsManager_,
+        executor()};
   }
 };
 
@@ -2013,6 +2174,82 @@ TEST(GroupByOptimizationsDeltaTriples,
               optionalHasTable({{getId("<x>"), I(3)}}));
 }
 
+// Test that `computeGroupByForFullIndexScan` yields the same result as the
+// GROUP BY without this optimization, for blocks with many distinct subjects,
+// with delta triples, and with LIMIT and OFFSET.
+TEST(GroupByOptimizationsDeltaTriples, fullIndexScanManyDistinctPerBlock) {
+  // The subject `<s0>` has 12 triples, which fill blocks of their own. The
+  // subjects `<s1>` to `<s20>` have one to three triples each, so most of their
+  // blocks contain several subjects.
+  std::string turtle;
+  for (int i = 0; i < 12; ++i) {
+    turtle += "<s0> <p> <o" + std::to_string(i) + "> . ";
+  }
+  for (int s = 1; s <= 20; ++s) {
+    for (int i = 0; i <= s % 3; ++i) {
+      turtle +=
+          "<s" + std::to_string(s) + "> <p> <o" + std::to_string(i) + "> . ";
+    }
+  }
+  TestIndexConfig config{std::move(turtle)};
+  config.rowsPerBlock = 4;
+  QecWrapper ctx{std::make_shared<Index>(makeTestIndex(std::move(config)))};
+
+  // Insert triples into a block of `<s0>` and into blocks with several
+  // subjects (one of them with a new subject `<o5>`), and delete a triple of
+  // `<s0>` and of `<s7>`.
+  auto getId = makeGetId(*ctx.index_);
+  auto g = getId(std::string(DEFAULT_GRAPH_IRI));
+  auto p = getId("<p>");
+  auto cancellationHandle =
+      std::make_shared<ad_utility::CancellationHandle<>>();
+  ctx.index_->deltaTriplesManager().modify<void>([&](DeltaTriples& dt) {
+    dt.insertTriples(cancellationHandle,
+                     {IdTriple<0>{{getId("<o5>"), p, getId("<s3>"), g}},
+                      IdTriple<0>{{getId("<s0>"), p, getId("<s1>"), g}},
+                      IdTriple<0>{{getId("<s1>"), p, getId("<o11>"), g}}});
+    dt.deleteTriples(cancellationHandle,
+                     {IdTriple<0>{{getId("<s0>"), p, getId("<o3>"), g}},
+                      IdTriple<0>{{getId("<s7>"), p, getId("<o0>"), g}}});
+  });
+  auto qec = ctx.makeQec();
+
+  // `SELECT ?x (COUNT(?x) AS ?count) WHERE { ?x ?y ?z } GROUP BY ?x`, with
+  // the `limitOffset` applied to the index scan.
+  Variable varX{"?x"};
+  auto makeGroupBy = [&](LimitOffsetClause limitOffset) {
+    auto scan = makeExecutionTree<IndexScan>(
+        &qec, Permutation::Enum::SPO,
+        SparqlTripleSimple{varX, Variable{"?y"}, Variable{"?z"}});
+    scan->applyLimitOffset(limitOffset, true);
+    auto countXPimpl = SparqlExpressionPimpl{
+        std::make_unique<CountExpression>(
+            false, std::make_unique<VariableExpression>(varX)),
+        "COUNT(?x)"};
+    std::vector<Alias> aliases{
+        Alias{std::move(countXPimpl), Variable{"?count"}}};
+    return GroupByImpl{&qec, {varX}, aliases, std::move(scan)};
+  };
+
+  // The optimization yields the result of the GROUP BY without it, also when
+  // the LIMIT and OFFSET start or end in the middle of a block or of a group.
+  for (LimitOffsetClause limitOffset :
+       {LimitOffsetClause{}, LimitOffsetClause{5, 3},
+        LimitOffsetClause{9, 13}}) {
+    auto expected = [&]() {
+      auto cleanup = setRuntimeParameterForTest<
+          &RuntimeParameters::groupByDisableIndexScanOptimizations_>(true);
+      return makeGroupBy(limitOffset)
+          .computeResultOnlyForTesting(false)
+          .idTableView()
+          .clone();
+    }();
+    auto result = makeGroupBy(limitOffset).computeGroupByForFullIndexScan();
+    ASSERT_TRUE(result.has_value());
+    EXPECT_EQ(result.value(), expected);
+  }
+}
+
 // _____________________________________________________________________________
 TEST(GroupByOptimizationsDeltaTriples, joinWithFullScanCardinalityAfterInsert) {
   // Index with 3 triples, all with subject <a>. SPO cardinality of <a> = 3.
@@ -2146,7 +2383,7 @@ TEST_F(GroupByOptimizations, computeGroupByForFullIndexScanWithLimitAndOffset) {
   auto V = VocabId;
   {
     auto clone = xyzScanSortedByX->clone();
-    clone->applyLimitOffset({8, 3});
+    clone->applyLimitOffset({8, 3}, false);
     GroupByImpl groupBy{qec, variablesOnlyX, aliasesCountX, std::move(clone)};
 
     auto optional = groupBy.computeGroupByForFullIndexScan();
@@ -2155,7 +2392,7 @@ TEST_F(GroupByOptimizations, computeGroupByForFullIndexScanWithLimitAndOffset) {
   }
   {
     auto clone = xyzScanSortedByX->clone();
-    clone->applyLimitOffset({0, 1});
+    clone->applyLimitOffset({0, 1}, false);
     GroupByImpl groupBy{qec, variablesOnlyX, aliasesCountX, std::move(clone)};
 
     auto optional = groupBy.computeGroupByForFullIndexScan();
@@ -2163,7 +2400,7 @@ TEST_F(GroupByOptimizations, computeGroupByForFullIndexScanWithLimitAndOffset) {
   }
   {
     auto clone = xyzScanSortedByX->clone();
-    clone->applyLimitOffset({8, 3});
+    clone->applyLimitOffset({8, 3}, false);
     GroupByImpl groupBy{qec, variablesOnlyX, aliasesCountNotExisting,
                         std::move(clone)};
 
@@ -2232,10 +2469,10 @@ TEST(GroupBy, GroupedVariableInExpressions) {
   // Check the result.
   auto d = DoubleId;
   using enum ColumnIndexAndTypeInfo::UndefStatus;
-  VariableToColumnMap expectedVariables{
-      {Variable{"?a"}, {0, AlwaysDefined}},
-      {Variable{"?x"}, {1, PossiblyUndefined}},
-      {Variable{"?y"}, {2, PossiblyUndefined}}};
+  auto expectedVariables =
+      makeVariableToColumnMap({{Variable{"?a"}, {0, AlwaysDefined}},
+                               {Variable{"?x"}, {1, PossiblyUndefined}},
+                               {Variable{"?y"}, {2, PossiblyUndefined}}});
   EXPECT_THAT(groupBy.getExternallyVisibleVariableColumns(),
               ::testing::UnorderedElementsAreArray(expectedVariables));
   auto expected =
@@ -2295,10 +2532,10 @@ TEST(GroupBy, AliasResultReused) {
   // Check the result.
   auto d = DoubleId;
   using enum ColumnIndexAndTypeInfo::UndefStatus;
-  VariableToColumnMap expectedVariables{
-      {Variable{"?a"}, {0, AlwaysDefined}},
-      {Variable{"?x"}, {1, PossiblyUndefined}},
-      {Variable{"?y"}, {2, PossiblyUndefined}}};
+  auto expectedVariables =
+      makeVariableToColumnMap({{Variable{"?a"}, {0, AlwaysDefined}},
+                               {Variable{"?x"}, {1, PossiblyUndefined}},
+                               {Variable{"?y"}, {2, PossiblyUndefined}}});
   EXPECT_THAT(groupBy.getExternallyVisibleVariableColumns(),
               ::testing::UnorderedElementsAreArray(expectedVariables));
   auto expected =
@@ -2317,28 +2554,161 @@ TEST(GroupBy, AddedHavingRows) {
       " VALUES (?x ?y) {(0 1) (0 3) (0 5) (1 4) (1 3) } }"
       "GROUP BY ?x HAVING (?count > 2)";
   auto qec = ad_utility::testing::getQec();
-  auto pq =
-      SparqlParser::parseQuery(&qec->getIndex().encodedIriManager(), query);
+  auto pq = SparqlParser::parseQuery(&qec->getIndex().encodedIriManager(),
+                                     makeAllocator(), query);
   QueryPlanner qp{qec, std::make_shared<ad_utility::CancellationHandle<>>()};
   auto tree = qp.createExecutionTree(pq);
 
-  auto res = tree.getResult();
+  auto res = tree->getResult();
 
   // The HAVING is implemented as an alias that creates an internal variable
   // which becomes part of the result, but is not selected by the query.
   EXPECT_THAT(pq.selectClause().getSelectedVariables(),
               ::testing::ElementsAre(Variable{"?x"}, Variable{"?count"}));
   using enum ColumnIndexAndTypeInfo::UndefStatus;
-  VariableToColumnMap expectedVariables{
-      {Variable{"?x"}, {0, AlwaysDefined}},
-      {Variable{"?count"}, {1, PossiblyUndefined}},
-      {Variable{"?_QLever_internal_variable_0"}, {2, PossiblyUndefined}}};
-  EXPECT_THAT(tree.getVariableColumns(),
+  auto expectedVariables = makeVariableToColumnMap(
+      {{Variable{"?x"}, {0, AlwaysDefined}},
+       {Variable{"?count"}, {1, PossiblyUndefined}},
+       {Variable{"?_QLever_internal_variable_0"}, {2, PossiblyUndefined}}});
+  EXPECT_THAT(tree->getVariableColumns(),
               ::testing::UnorderedElementsAreArray(expectedVariables));
   const auto& table = res->idTableView();
   auto i = IntId;
   auto expected = makeIdTableFromVector({{i(0), i(3), Id::makeFromBool(true)}});
   EXPECT_EQ(table, expected);
+}
+
+// _____________________________________________________________________________
+TEST(GroupBy, CountDistinctStarIsNotAffectedByStrippedColumns) {
+  // `COUNT(DISTINCT *)` reads all the columns that are visible in the query
+  // body, although it doesn't explicitly mention any of the corresponding
+  // variables. The columns of the subtree therefore must not be stripped away
+  // (regression test for #3158). A plain `COUNT(*)` in contrast only looks at
+  // the number of rows, which stripping columns doesn't change.
+  auto* qec = ad_utility::testing::getQec();
+  auto i = IntId;
+  auto V = ad_utility::testing::VocabId;
+  Variable varR{"?r"};
+  Variable varA{"?a"};
+
+  // The input has 8 rows, of which 7 are distinct (the pair `(1, 200)` occurs
+  // twice), and 4 distinct values for `?r`.
+  auto makeInput = []() {
+    return makeIdTableFromVector({{0, 1000},
+                                  {1, 200},
+                                  {2, 300},
+                                  {3, 400},
+                                  {1, 500},
+                                  {1, 700},
+                                  {3, 200},
+                                  {1, 200}});
+  };
+
+  // Run the `GROUP BY` given by `groupByVariables` and `aliases` on the input
+  // above, once with and once without the optimization that strips the columns
+  // which none of the variables in the query refers to. Both runs must yield
+  // the `expected` result.
+  auto expectResult = [&](const std::vector<Variable>& groupByVariables,
+                          const std::vector<Alias>& aliases,
+                          const IdTable& expected,
+                          ad_utility::source_location l =
+                              AD_CURRENT_SOURCE_LOC()) {
+    auto trace = generateLocationTrace(l);
+    for (bool stripColumns : {false, true}) {
+      // The stripping happens in the constructor of `GroupByImpl`, so the
+      // parameter has to be set before creating it.
+      auto cleanup =
+          setRuntimeParameterForTest<&RuntimeParameters::stripColumns_>(
+              stripColumns);
+      auto subtree = ad_utility::makeExecutionTree<ValuesForTesting>(
+          qec, makeInput(), std::vector<std::optional<Variable>>{varR, varA});
+      GroupByImpl groupBy{qec, groupByVariables, aliases, std::move(subtree)};
+      EXPECT_EQ(groupBy.computeResultOnlyForTesting().idTableView(), expected)
+          << "stripColumns = " << stripColumns;
+    }
+  };
+
+  // The case from the issue: `(COUNT(*) AS ?total) (COUNT(DISTINCT *) AS ?d)`
+  // without a `GROUP BY`. Neither alias mentions a variable, so without the fix
+  // both columns were stripped and the distinct count collapsed to 1.
+  expectResult({},
+               {Alias{SparqlExpressionPimpl{makeCountStarExpression(false),
+                                            "COUNT(*) AS ?total"},
+                      Variable{"?total"}},
+                Alias{SparqlExpressionPimpl{makeCountStarExpression(true),
+                                            "COUNT(DISTINCT *) AS ?d"},
+                      Variable{"?d"}}},
+               makeIdTableFromVector({{i(8), i(7)}}));
+
+  // The same, but with the `COUNT(DISTINCT *)` nested inside a larger
+  // expression: `(COUNT(DISTINCT *) + 1 AS ?d)`.
+  expectResult(
+      {},
+      {Alias{SparqlExpressionPimpl{
+                 makeAddExpression(makeCountStarExpression(true),
+                                   std::make_unique<IdExpression>(i(1))),
+                 "COUNT(DISTINCT *) + 1 AS ?d"},
+             Variable{"?d"}}},
+      makeIdTableFromVector({{i(8)}}));
+
+  // Grouping doesn't help either: the group columns alone are not sufficient to
+  // compute the distinct count within a group, so `?a` must be kept as well.
+  expectResult({varR},
+               {Alias{SparqlExpressionPimpl{makeCountStarExpression(true),
+                                            "COUNT(DISTINCT *) AS ?d"},
+                      Variable{"?d"}}},
+               makeIdTableFromVector(
+                   {{V(0), i(1)}, {V(1), i(3)}, {V(2), i(1)}, {V(3), i(2)}}));
+}
+
+// _____________________________________________________________________________
+TEST(GroupBy, ColumnsThatAreUsedByNoAliasAreStripped) {
+  // The counterpart to the test above: as long as none of the aliases reads all
+  // the visible columns, the columns that are neither grouped nor used by any
+  // of the aliases are stripped from the subtree.
+  auto* qec = ad_utility::testing::getQec();
+  auto i = IntId;
+  auto V = ad_utility::testing::VocabId;
+  Variable varR{"?r"};
+  Variable varA{"?a"};
+  Variable varB{"?b"};
+
+  // `?r` is grouped and `?a` is used by the alias, but `?b` is used by neither,
+  // so only `?b` may be stripped.
+  std::vector<Alias> aliases{
+      Alias{SparqlExpressionPimpl{
+                std::make_unique<CountExpression>(
+                    false, std::make_unique<VariableExpression>(varA)),
+                "COUNT(?a) AS ?c"},
+            Variable{"?c"}}};
+  auto expected = makeIdTableFromVector({{V(0), i(2)}, {V(1), i(1)}});
+
+  using ::testing::Pair;
+  for (bool stripColumns : {false, true}) {
+    // The stripping happens in the constructor of `GroupByImpl`, so the
+    // parameter has to be set before creating it.
+    auto cleanup =
+        setRuntimeParameterForTest<&RuntimeParameters::stripColumns_>(
+            stripColumns);
+    auto subtree = ad_utility::makeExecutionTree<ValuesForTesting>(
+        qec, makeIdTableFromVector({{0, 10, 100}, {1, 20, 200}, {0, 30, 300}}),
+        std::vector<std::optional<Variable>>{varR, varA, varB});
+    GroupByImpl groupBy{qec, {varR}, aliases, std::move(subtree)};
+
+    // `?b` is only visible in the subtree if it wasn't stripped away.
+    auto expectedVariables =
+        stripColumns
+            ? std::vector{Pair(varR, ::testing::_), Pair(varA, ::testing::_)}
+            : std::vector{Pair(varR, ::testing::_), Pair(varA, ::testing::_),
+                          Pair(varB, ::testing::_)};
+    EXPECT_THAT(groupBy.getChildren().at(0)->getVariableColumns(),
+                ::testing::UnorderedElementsAreArray(expectedVariables))
+        << "stripColumns = " << stripColumns;
+
+    // Stripping the unused column doesn't change the result.
+    EXPECT_EQ(groupBy.computeResultOnlyForTesting().idTableView(), expected)
+        << "stripColumns = " << stripColumns;
+  }
 }
 
 TEST(GroupBy, Descriptor) {
@@ -2376,9 +2746,9 @@ TEST(GroupBy, knownEmptyResult) {
 namespace {
 class SetOfIntervalsExpression : public SparqlExpression {
  public:
-  ExpressionResult evaluate(EvaluationContext*) const override {
+  ExpressionResult evaluate(EvaluationContext* context) const override {
     using SOI = ad_utility::SetOfIntervals;
-    return SOI{SOI::Vec{}};
+    return SOI{SOI::Vec{}, context->size()};
   }
 
   std::string getCacheKey(const VariableToColumnMap&) const override {
@@ -2573,11 +2943,11 @@ TEST(GroupBy, strOnGroupedVariableWorks) {
   const auto& [idTable0, localVocab0] = resultPairs.at(0);
   EXPECT_EQ(localVocab0.size(), 2);
   auto localVocabIndex0 =
-      localVocab0.getIndexOrNullopt(LocalVocabEntry::fromStringRepresentation(
+      localVocab0.getIndexOrNullopt(localVocabEntryFromStringRepresentation(
           "\"1\"", qec->getLocalVocabContext()));
   ASSERT_TRUE(localVocabIndex0.has_value());
   auto localVocabIndex1 =
-      localVocab0.getIndexOrNullopt(LocalVocabEntry::fromStringRepresentation(
+      localVocab0.getIndexOrNullopt(localVocabEntryFromStringRepresentation(
           "\"2\"", qec->getLocalVocabContext()));
   ASSERT_TRUE(localVocabIndex1.has_value());
   EXPECT_EQ(idTable0,
@@ -2590,7 +2960,7 @@ TEST(GroupBy, strOnGroupedVariableWorks) {
   const auto& [idTable1, localVocab1] = resultPairs.at(1);
   EXPECT_EQ(localVocab1.size(), 1);
   auto localVocabIndex2 =
-      localVocab1.getIndexOrNullopt(LocalVocabEntry::fromStringRepresentation(
+      localVocab1.getIndexOrNullopt(localVocabEntryFromStringRepresentation(
           "\"3\"", qec->getLocalVocabContext()));
   ASSERT_TRUE(localVocabIndex2.has_value());
   EXPECT_EQ(idTable1,
@@ -2607,8 +2977,8 @@ TEST(GroupBy, localVocabIsProperlyCloned) {
   idTables.push_back(makeIdTableFromVector({{1}, {2}}, &Id::makeFromInt));
   idTables.push_back(makeIdTableFromVector({{2}}, &Id::makeFromInt));
   // This issue occurs only when the vocab contains any actual values.
-  LocalVocab dummy{};
-  dummy.getIndexAndAddIfNotContained(LocalVocabEntry::fromStringRepresentation(
+  LocalVocab dummy = makeLocalVocab();
+  dummy.getIndexAndAddIfNotContained(localVocabEntryFromStringRepresentation(
       "\"dummy\"", qec->getLocalVocabContext()));
   auto subtree = makeExecutionTree<ValuesForTesting>(
       qec, std::move(idTables),
@@ -2638,12 +3008,11 @@ TEST(GroupBy, localVocabIsProperlyCloned) {
               expected.at(expectedIndex));
     // New value + dummy value
     EXPECT_EQ(localVocab.size(), 2);
-    EXPECT_TRUE(
-        localVocab
-            .getIndexOrNullopt(LocalVocabEntry::fromStringRepresentation(
-                std::string{expected.at(expectedIndex)},
-                qec->getLocalVocabContext()))
-            .has_value());
+    EXPECT_TRUE(localVocab
+                    .getIndexOrNullopt(localVocabEntryFromStringRepresentation(
+                        std::string{expected.at(expectedIndex)},
+                        qec->getLocalVocabContext()))
+                    .has_value());
     expectedIndex++;
   }
   EXPECT_EQ(expectedIndex, expected.size());
@@ -2862,9 +3231,8 @@ TEST_P(GroupByLazyFixture, nestedAggregateFunctionsWork) {
 
   // Acquire the local vocab index for a given string representation if present.
   auto makeEntry = [this](std::string string, const LocalVocab& localVocab) {
-    return localVocab.getIndexOrNullopt(
-        LocalVocabEntry::fromStringRepresentation(
-            std::move(string), qec_->getLocalVocabContext()));
+    return localVocab.getIndexOrNullopt(localVocabEntryFromStringRepresentation(
+        std::move(string), qec_->getLocalVocabContext()));
   };
 
   auto entryToId = [](std::optional<LocalVocabIndex> entry) {
@@ -2978,6 +3346,32 @@ TEST(GroupBy, isDeterministic) {
   }
 }
 
+// _____________________________________________________________________________
+TEST(GroupBy, isDeterministicOfNestedGroupBys) {
+  auto* qec = ad_utility::testing::getQec();
+  Variable x{"?x"};
+  std::shared_ptr<QueryExecutionTree> tree =
+      ad_utility::makeExecutionTree<ValuesForTestingCountingDeterminismChecks>(
+          qec, makeIdTableFromVector({{1}}),
+          std::vector<std::optional<Variable>>{x}, false,
+          std::vector<ColumnIndex>{0});
+  auto leaf = std::dynamic_pointer_cast<
+      const ValuesForTestingCountingDeterminismChecks>(
+      tree->getRootOperation());
+  ASSERT_NE(leaf, nullptr);
+
+  // The leaf of a chain of nested `GROUP BY`s must be visited exactly once.
+  // Previously, `GroupBy::isDeterministicImpl()` recursed into the subtree in
+  // addition to `Operation::isDeterministic()`, which made this exponential in
+  // the nesting depth, see https://github.com/ad-freiburg/qlever/issues/3557.
+  for (size_t i = 0; i < 40; ++i) {
+    tree = ad_utility::makeExecutionTree<GroupBy>(
+        qec, std::vector<Variable>{x}, std::vector<Alias>{}, std::move(tree));
+  }
+  EXPECT_TRUE(tree->getRootOperation()->isDeterministic());
+  EXPECT_EQ(leaf->numDeterminismChecks(), 1);
+}
+
 // Regression tests for https://github.com/ad-freiburg/qlever/issues/2960
 
 // _____________________________________________________________________________
@@ -3040,8 +3434,8 @@ TEST(GroupBy, RegexOnGroupedVariableHashMapOptimization) {
   auto values = ad_utility::makeExecutionTree<ValuesForTesting>(
       qec, makeIdTableFromVector({{abc, I(1)}, {abc, I(2)}, {xyz, I(3)}}),
       std::vector<std::optional<Variable>>{o, y});
-  auto sorted = ad_utility::makeExecutionTree<Sort>(
-      qec, values, std::vector<ColumnIndex>{0});
+  auto sorted =
+      ad_utility::makeExecutionTree<Sort>(qec, values, colIndices({0}));
 
   auto count = std::make_unique<CountExpression>(
       false, std::make_unique<VariableExpression>(y));
@@ -3153,6 +3547,103 @@ TEST(GroupBy, CoalesceWithAggregatesOfOptionalValues) {
 }
 
 // _____________________________________________________________________________
+// An aggregate that is wrapped inside a `COALESCE` used to make an implicit
+// `GROUP BY` (no `GROUP BY` variables) over an empty input fail, because the
+// `COALESCE` returned an empty vector (the evaluation context has size zero)
+// where `GroupBy` requires a constant.
+TEST(GroupBy, CoalesceWithAggregateOnEmptyImplicitGroup) {
+  auto* qec = getQec();
+  Variable o{"?o"};
+  Id U = Id::makeUndefined();
+
+  // Build `SELECT (COALESCE(makeChildren()...) AS ?c) WHERE { ... }` without a
+  // `GROUP BY` over an input with zero rows.
+  auto makeGroupBy = [qec, &o](const auto& makeChildren, bool inputIsLazy) {
+    auto subtree = ad_utility::makeExecutionTree<ValuesForTesting>(
+        qec, IdTable{1, qec->getAllocator()},
+        std::vector<std::optional<Variable>>{o});
+    // The `GroupBy` always requests a lazy input (all the aggregates below
+    // support that), so the input has to be forced to be materialized for the
+    // materialized code path to be taken.
+    dynamic_cast<ValuesForTesting&>(*subtree->getRootOperation())
+        .forceFullyMaterialized() = !inputIsLazy;
+    return GroupByImpl{
+        qec,
+        {},
+        {Alias{SparqlExpressionPimpl{makeCoalesceExpression(makeChildren()),
+                                     "coalesce"},
+               Variable{"?c"}}},
+        std::move(subtree)};
+  };
+
+  // Check the value of that `COALESCE` for both the fully materialized code
+  // path (`doGroupBy`) and the lazy code path (`processEmptyImplicitGroup`).
+  auto expectCoalesce = [qec, &makeGroupBy](const auto& makeChildren,
+                                            Id expected,
+                                            ad_utility::source_location l =
+                                                AD_CURRENT_SOURCE_LOC()) {
+    auto trace = generateLocationTrace(l);
+    auto expectedTable = makeIdTableFromVector({{expected}});
+
+    // The two runs below compute the same subtree, so the cache has to be
+    // cleared in between, else the second run reuses the (materialized)
+    // result of the first one.
+    qec->getQueryTreeCache().clearAll();
+    EXPECT_EQ(makeGroupBy(makeChildren, false)
+                  .computeResultOnlyForTesting(false)
+                  .idTableView(),
+              expectedTable);
+
+    qec->getQueryTreeCache().clearAll();
+    auto groupBy = makeGroupBy(makeChildren, true);
+    auto result = groupBy.computeResultOnlyForTesting(true);
+    ASSERT_FALSE(result.isFullyMaterialized());
+    std::vector<IdTable> tables;
+    for (auto& [idTable, localVocab] : result.idTables()) {
+      tables.push_back(std::move(idTable));
+    }
+    ASSERT_EQ(tables.size(), 1);
+    EXPECT_EQ(tables.at(0), expectedTable);
+  };
+
+  auto sum = [&o]() {
+    return std::make_unique<SumExpression>(
+        false, std::make_unique<VariableExpression>(o));
+  };
+  auto min = [&o]() {
+    return std::make_unique<MinExpression>(
+        false, std::make_unique<VariableExpression>(o));
+  };
+  auto max = [&o]() {
+    return std::make_unique<MaxExpression>(
+        false, std::make_unique<VariableExpression>(o));
+  };
+  auto constant = [](Id id) {
+    return [id]() { return std::make_unique<IdExpression>(id); };
+  };
+  // Turn a set of factories for the individual children into a factory for the
+  // whole vector of children (which has to be created anew for each `GroupBy`).
+  auto children = [](auto... makeChild) {
+    return [makeChild...]() {
+      std::vector<SparqlExpression::Ptr> result;
+      (result.push_back(makeChild()), ...);
+      return result;
+    };
+  };
+
+  // `SUM` of the empty group is `0`, so the first child already binds the
+  // result.
+  expectCoalesce(children(sum, constant(I(1))), I(0));
+  // `MIN` and `MAX` of the empty group are UNDEF, so the fallback is used.
+  expectCoalesce(children(min, constant(I(1))), I(1));
+  expectCoalesce(children(max, constant(I(1))), I(1));
+  // If all the children are unbound, the result is UNDEF.
+  expectCoalesce(children(min, max), U);
+  // A `COALESCE` without any children is always UNDEF.
+  expectCoalesce(children(), U);
+}
+
+// _____________________________________________________________________________
 TEST(GroupBy, BlankNodeInGroupBy) {
   auto* qec = getQec();
   Variable o{"?o"};
@@ -3177,4 +3668,419 @@ TEST(GroupBy, BlankNodeInGroupBy) {
   EXPECT_EQ(table(0, 1).getDatatype(), Datatype::BlankNodeIndex);
   EXPECT_EQ(table(1, 1).getDatatype(), Datatype::BlankNodeIndex);
   EXPECT_NE(table(0, 1), table(1, 1));
+}
+
+// Test that `makeTreeWithStrippedColumns` strips the subtree to the requested
+// variables plus the variables that the `GroupBy` groups by or that its
+// aliases read, drops the aliases whose target is not requested, and adds a
+// `StripColumns` operation for the variables that the parent did not request.
+TEST(GroupBy, makeTreeWithStrippedColumns) {
+  using ::column_stripping_test_helpers::hasRootOperation;
+  using ::column_stripping_test_helpers::isStrippedColumns;
+  using ::testing::ElementsAre;
+  using ::testing::Key;
+  using ::testing::UnorderedElementsAre;
+  // A subtree with the variables `?a`, `?b`, `?c` and `?d`.
+  auto qec = ad_utility::testing::getQec();
+  auto values = ad_utility::makeExecutionTree<ValuesForTesting>(
+      qec,
+      makeIdTableFromVector({{I(6), I(6), I(3), I(6)},
+                             {I(6), I(6), I(3), I(5)},
+                             {I(3), I(5), I(5), I(4)},
+                             {I(1), I(2), I(5), I(1)}}),
+      std::vector<std::optional<V>>{V{"?a"}, V{"?b"}, V{"?c"}, V{"?d"}});
+  auto strip = [&](std::vector<Variable> groupByVariables,
+                   std::vector<Alias> aliases, std::set<V> requestedVariables) {
+    GroupBy groupBy(qec, groupByVariables, aliases, values);
+    auto tree = groupBy.makeTreeWithStrippedColumns(requestedVariables);
+    AD_CONTRACT_CHECK(tree.has_value() && tree.value() != nullptr);
+    return std::move(tree).value();
+  };
+  Alias alias(
+      SparqlExpressionPimpl{
+          std::make_unique<SumExpression>(
+              false, std::make_unique<VariableExpression>(Variable{"?b"})),
+          "SUM(?b)"},
+      Variable{"?sumB"});
+
+  // `GroupBy` `?a` and compute alias `?sumB` from `?b`. `?a` and `?sumB`
+  // requested: the result has `?a` and `?sumB`.
+  {
+    auto tree = strip({V{"?a"}}, {alias}, {V{"?a"}, V{"?sumB"}});
+    EXPECT_THAT(tree.get(),
+                isStrippedColumns<GroupBy>(
+                    {V{"?a"}, V{"?sumB"}},
+                    matchesIdTableFromVector(
+                        {{I(1), I(2)}, {I(3), I(5)}, {I(6), I(12)}})));
+  }
+
+  // `GroupBy` `?b` and `?c` and compute alias `?sumB` from `?b`. `?b`, `?c` and
+  // `?sumB` requested: `?a` and `?d` are stripped and the columns are
+  // renumbered.
+  {
+    auto tree =
+        strip({V{"?b"}, V{"?c"}}, {alias}, {V{"?b"}, V{"?c"}, V{"?sumB"}});
+    auto groupBy = std::dynamic_pointer_cast<GroupBy>(tree->getRootOperation());
+    ASSERT_TRUE(groupBy);
+    EXPECT_THAT(groupBy->resultSortedOn(), ElementsAre(0, 1));
+    EXPECT_EQ(tree->getVariableColumn(V{"?b"}), 0u);
+    EXPECT_EQ(tree->getVariableColumn(V{"?c"}), 1u);
+    EXPECT_EQ(tree->getVariableColumn(V{"?sumB"}), 2u);
+  }
+
+  // A requested variable that the subtree does not have is ignored.
+  {
+    auto tree =
+        strip({V{"?a"}}, {alias}, {V{"?a"}, V{"?sumB"}, V{"?notValid"}});
+    EXPECT_THAT(tree->getVariableColumns(),
+                UnorderedElementsAre(Key(V{"?a"}), Key(V{"?sumB"})));
+  }
+
+  // `GroupBy` `?a` and `?c` and compute alias `?sumB` from `?b`. `?sumB` and
+  // `?c` requested: the result has `?sumB` and `?c`, a `StripColumns` on top
+  // removes `?a`.
+  {
+    auto tree = strip({V{"?a"}, V{"?c"}}, {alias}, {V{"?c"}, V{"?sumB"}});
+    EXPECT_THAT(tree.get(),
+                isStrippedColumns<StripColumns>(
+                    {V{"?c"}, V{"?sumB"}},
+                    matchesIdTableFromVector(
+                        {{I(5), I(2)}, {I(5), I(5)}, {I(3), I(12)}})));
+
+    EXPECT_THAT(tree->getRootOperation()->getChildren().at(0),
+                isStrippedColumns<GroupBy>(
+                    {V{"?a"}, V{"?c"}, V{"?sumB"}},
+                    matchesIdTableFromVector({{I(1), I(5), I(2)},
+                                              {I(3), I(5), I(5)},
+                                              {I(6), I(3), I(12)}})));
+  }
+
+  // All variables requested: nothing is stripped and the result has the
+  // additional column `?sumB`.
+  {
+    auto tree = strip({V{"?a"}, V{"?b"}, V{"?c"}, V{"?d"}}, {alias},
+                      {V{"?a"}, V{"?b"}, V{"?c"}, V{"?d"}, V{"?sumB"}});
+    EXPECT_THAT(
+        tree.get(),
+        isStrippedColumns<GroupBy>(
+            {V{"?a"}, V{"?b"}, V{"?c"}, V{"?d"}, V{"?sumB"}},
+            matchesIdTableFromVector({{I(1), I(2), I(5), I(1), I(2)},
+                                      {I(3), I(5), I(5), I(4), I(5)},
+                                      {I(6), I(6), I(3), I(5), I(6)},
+                                      {I(6), I(6), I(3), I(6), I(6)}})));
+  }
+
+  // `GroupBy` `?a` and `?c` and compute alias `?sumB` from `?b`. `?a` and `?c`
+  // requested: the result has `?a` and `?c`, the alias is erased from the
+  // `GroupBy` operation, as its target is not requested.
+  {
+    auto tree = strip({V{"?a"}, V{"?c"}}, {alias}, {V{"?a"}, V{"?c"}});
+    EXPECT_THAT(tree.get(),
+                isStrippedColumns<GroupBy>(
+                    {V{"?a"}, V{"?c"}},
+                    matchesIdTableFromVector(
+                        {{I(1), I(5)}, {I(3), I(5)}, {I(6), I(3)}})));
+    auto groupBy = std::dynamic_pointer_cast<GroupBy>(tree->getRootOperation());
+    ASSERT_TRUE(groupBy);
+    EXPECT_EQ(groupBy->aliases(), std::vector<Alias>{});
+  }
+
+  // The alias `?twiceSumB` reads the target of the alias `?sumB`. Only
+  // `?twiceSumB` requested: both aliases are kept, a `StripColumns` on top
+  // removes `?a` and `?sumB`.
+  {
+    Alias twiceSumB(
+        SparqlExpressionPimpl{
+            makeMultiplyExpression(
+                std::make_unique<VariableExpression>(Variable{"?sumB"}),
+                std::make_unique<IdExpression>(I(2))),
+            "?sumB * 2"},
+        Variable{"?twiceSumB"});
+    auto tree = strip({V{"?a"}}, {alias, twiceSumB}, {V{"?twiceSumB"}});
+    EXPECT_THAT(tree.get(),
+                isStrippedColumns<StripColumns>(
+                    {V{"?twiceSumB"}},
+                    matchesIdTableFromVector({{I(4)}, {I(10)}, {I(24)}})));
+    EXPECT_THAT(tree->getRootOperation()->getChildren().at(0),
+                isStrippedColumns<GroupBy>(
+                    {V{"?a"}, V{"?sumB"}, V{"?twiceSumB"}},
+                    matchesIdTableFromVector({{I(1), I(2), I(4)},
+                                              {I(3), I(5), I(10)},
+                                              {I(6), I(12), I(24)}})));
+  }
+
+  // A `COUNT(DISTINCT *)` alias reads all columns of the subtree. If it is
+  // requested, nothing can be stripped (`std::nullopt`), if it is not
+  // requested, it is dropped like any other alias.
+  {
+    Alias countDistinctStar(SparqlExpressionPimpl{makeCountStarExpression(true),
+                                                  "COUNT(DISTINCT *)"},
+                            Variable{"?count"});
+    GroupBy groupBy(qec, {V{"?a"}}, {countDistinctStar}, values);
+    EXPECT_EQ(groupBy.makeTreeWithStrippedColumns({V{"?count"}}), std::nullopt);
+    auto tree =
+        strip({V{"?a"}}, {countDistinctStar, alias}, {V{"?a"}, V{"?sumB"}});
+    EXPECT_THAT(tree.get(),
+                isStrippedColumns<GroupBy>(
+                    {V{"?a"}, V{"?sumB"}},
+                    matchesIdTableFromVector(
+                        {{I(1), I(2)}, {I(3), I(5)}, {I(6), I(12)}})));
+  }
+
+  // A `GroupBy` on a variable that the subtree does not have groups by nothing,
+  // but unlike an implicit `GroupBy` has no group for an empty input. This is
+  // preserved by the stripping.
+  {
+    auto emptyValues = ad_utility::makeExecutionTree<ValuesForTesting>(
+        qec, IdTable{4, qec->getAllocator()},
+        std::vector<std::optional<V>>{V{"?a"}, V{"?b"}, V{"?c"}, V{"?d"}});
+    Alias sumC(
+        SparqlExpressionPimpl{
+            std::make_unique<SumExpression>(
+                false, std::make_unique<VariableExpression>(V{"?c"})),
+            "SUM(?c)"},
+        Variable{"?sumC"});
+    GroupBy groupBy(qec, {V{"?notInSubtree"}}, {alias, sumC}, emptyValues);
+    auto tree = groupBy.makeTreeWithStrippedColumns({V{"?sumB"}}).value();
+    EXPECT_THAT(tree.get(), hasRootOperation<GroupBy>());
+    EXPECT_EQ(tree->getRootOperation()->getDescriptor(),
+              "GroupBy on unbound variables");
+    EXPECT_EQ(tree->getResult(false)->idTableView().numRows(), 0u);
+  }
+
+  // An alias with an `EXISTS`: the constructor of `GroupBy` adds an
+  // `ExistsJoin` for it. When the constructor is called with a subtree that
+  // already contains this `ExistsJoin` (in `clone` and in
+  // `makeTreeWithStrippedColumns`), the column of the `EXISTS` must survive the
+  // stripping in the constructor, otherwise a second `ExistsJoin` is added.
+  {
+    // The constructor of `GroupBy` only strips columns if this is enabled (the
+    // default is `false`).
+    auto cleanup =
+        setRuntimeParameterForTest<&RuntimeParameters::stripColumns_>(true);
+
+    // `EXISTS { ?a <predicate> ?x }`, correlated only with the grouped `?a`.
+    using ::column_stripping_test_helpers::countOperations;
+    using ::column_stripping_test_helpers::makeExistsExpression;
+    auto [existsPimpl, existsVar] = makeExistsExpression("<predicate>");
+    Alias existsAlias(std::move(existsPimpl), Variable{"?target"});
+
+    // `GroupBy` `?a` with an `EXISTS` expression should result in one added
+    // `ExistsJoin` operation as a child of `GroupBy`. The columns delivered by
+    // `ExistsJoin` are `?a` and `existsVar`, `?b`, `?c` and `?d` are stripped.
+    GroupBy groupBy(qec, {V{"?a"}}, {existsAlias}, values);
+    ASSERT_EQ(groupBy.computeVariableToColumnMap().size(), 2u);
+    ASSERT_EQ(groupBy.getChildren().size(), 1u);
+    ASSERT_FALSE(groupBy.getChildren().at(0)->containsVariable(V{"?b"}));
+    ASSERT_TRUE(groupBy.getChildren().at(0)->containsVariable(existsVar));
+    ASSERT_TRUE(groupBy.getChildren().at(0)->containsVariable(V{"?a"}));
+    ASSERT_EQ(countOperations<ExistsJoin>(groupBy), 1u);
+
+    // There should only be one `ExistsJoin` in the tree after cloning.
+    auto clone = groupBy.clone();
+    EXPECT_EQ(countOperations<ExistsJoin>(*clone), 1u);
+
+    // There should only be one `ExistsJoin` in the tree after stripping (with
+    // and without the `StripColumns` on top).
+    for (const auto& requested :
+         {std::set<V>{V{"?a"}, V{"?target"}}, std::set<V>{V{"?target"}}}) {
+      auto tree = groupBy.makeTreeWithStrippedColumns(requested);
+      ASSERT_TRUE(tree.has_value() && tree.value() != nullptr);
+      EXPECT_EQ(countOperations<ExistsJoin>(*tree.value()), 1u);
+    }
+  }
+}
+
+// Test that a `GROUP BY` on unbound variables has one group for a non-empty
+// input, but, unlike an implicit `GROUP BY`, none for an empty input.
+TEST(GroupBy, GroupByUnboundVariable) {
+  auto* qec = getQec();
+  Variable x{"?x"};
+  Variable unbound{"?unbound"};
+
+  auto makeSubtree = [qec, &x](IdTable input, bool inputIsLazy) {
+    auto subtree = ad_utility::makeExecutionTree<ValuesForTesting>(
+        qec, std::move(input), std::vector<std::optional<Variable>>{x});
+    dynamic_cast<ValuesForTesting&>(*subtree->getRootOperation())
+        .forceFullyMaterialized() = !inputIsLazy;
+    return subtree;
+  };
+  auto sum = [&x]() {
+    return Alias{SparqlExpressionPimpl{
+                     std::make_unique<SumExpression>(
+                         false, std::make_unique<VariableExpression>(x)),
+                     "SUM(?x)"},
+                 Variable{"?sum"}};
+  };
+  // `COUNT(*)` is computed by `computeCountStar` for an implicit `GROUP BY`.
+  auto countStar = []() {
+    return Alias{
+        SparqlExpressionPimpl{makeCountStarExpression(false), "COUNT(*)"},
+        Variable{"?count"}};
+  };
+
+  // Compute `GROUP BY ?unbound` (implicit `GROUP BY` if `implicit`) with the
+  // alias `makeAlias()` (none for `nullptr`) on the materialized and the lazy
+  // path, check that both agree, and return the result.
+  auto compute = [&](IdTable input, auto makeAlias, bool implicit,
+                     ad_utility::source_location l = AD_CURRENT_SOURCE_LOC()) {
+    auto trace = generateLocationTrace(l);
+    std::optional<IdTable> firstResult;
+    for (bool inputIsLazy : {false, true}) {
+      // Clear the cache, else the second run reuses the first one's result.
+      qec->getQueryTreeCache().clearAll();
+      std::vector<Alias> aliases;
+      if constexpr (!std::is_same_v<decltype(makeAlias), std::nullptr_t>) {
+        aliases.push_back(makeAlias());
+      }
+      GroupByImpl groupBy{
+          qec,
+          implicit ? std::vector<Variable>{} : std::vector<Variable>{unbound},
+          std::move(aliases), makeSubtree(input.clone(), inputIsLazy)};
+      EXPECT_TRUE(groupBy.groupByVariables().empty());
+      auto result = groupBy.computeResultOnlyForTesting(inputIsLazy);
+      IdTable table{groupBy.getResultWidth(), qec->getAllocator()};
+      if (result.isFullyMaterialized()) {
+        table = result.idTableView().clone();
+      } else {
+        for (auto& [idTable, localVocab] : result.idTables()) {
+          table.insertAtEnd(idTable);
+        }
+      }
+      if (firstResult.has_value()) {
+        EXPECT_EQ(table, firstResult.value());
+      } else {
+        firstResult = std::move(table);
+      }
+    }
+    return std::move(firstResult).value();
+  };
+
+  auto emptyInput = [qec]() { return IdTable{1, qec->getAllocator()}; };
+  auto nonEmptyInput = []() {
+    return makeIdTableFromVector({{I(1)}, {I(2)}, {I(4)}});
+  };
+
+  // Empty input: no group, but one for the implicit `GROUP BY`.
+  EXPECT_EQ(compute(emptyInput(), sum, false).numRows(), 0);
+  EXPECT_EQ(compute(emptyInput(), countStar, false).numRows(), 0);
+  EXPECT_EQ(compute(emptyInput(), nullptr, false).numRows(), 0);
+  EXPECT_EQ(compute(emptyInput(), sum, true), makeIdTableFromVector({{I(0)}}));
+  EXPECT_EQ(compute(emptyInput(), countStar, true),
+            makeIdTableFromVector({{I(0)}}));
+
+  // Non-empty input: one group in both cases.
+  for (bool implicit : {false, true}) {
+    EXPECT_EQ(compute(nonEmptyInput(), sum, implicit),
+              makeIdTableFromVector({{I(7)}}));
+    EXPECT_EQ(compute(nonEmptyInput(), countStar, implicit),
+              makeIdTableFromVector({{I(3)}}));
+    EXPECT_EQ(compute(nonEmptyInput(), nullptr, implicit).numRows(), 1);
+  }
+
+  // Both cases differ in the cache key, descriptor and `knownEmptyResult()`.
+  auto subtree = ad_utility::makeExecutionTree<ValuesForTesting>(
+      qec, emptyInput(), std::vector<std::optional<Variable>>{x});
+  GroupBy groupByUnbound{qec, {unbound}, {sum()}, subtree};
+  GroupBy groupByImplicit{qec, {}, {sum()}, subtree};
+  EXPECT_NE(groupByUnbound.getCacheKey(), groupByImplicit.getCacheKey());
+  EXPECT_EQ(groupByUnbound.getDescriptor(), "GroupBy on unbound variables");
+  EXPECT_EQ(groupByImplicit.getDescriptor(), "GroupBy (implicit)");
+  EXPECT_TRUE(groupByUnbound.knownEmptyResult());
+  EXPECT_FALSE(groupByImplicit.knownEmptyResult());
+
+  auto clone = groupByUnbound.clone();
+  EXPECT_THAT(groupByUnbound, IsDeepCopy(*clone));
+  EXPECT_EQ(clone->getCacheKey(), groupByUnbound.getCacheKey());
+  EXPECT_TRUE(clone->knownEmptyResult());
+}
+
+// Test that the hash map optimization is not applied to a `GROUP BY` without
+// `GROUP BY` columns. It used to be applied anyway (if the input is a `Sort`),
+// which crashed for a non-empty input and returned no row for an empty input
+// with an implicit `GROUP BY`.
+TEST(GroupBy, HashMapOptimizationWithoutGroupByColumns) {
+  auto* qec = getQec();
+  Variable x{"?x"};
+  auto cleanup =
+      setRuntimeParameterForTest<&RuntimeParameters::groupByHashMapEnabled_>(
+          true);
+
+  auto compute = [&](IdTable input, std::vector<Variable> groupByVariables) {
+    qec->getQueryTreeCache().clearAll();
+    auto values = ad_utility::makeExecutionTree<ValuesForTesting>(
+        qec, std::move(input), std::vector<std::optional<Variable>>{x});
+    auto sorted = ad_utility::makeExecutionTree<Sort>(qec, std::move(values),
+                                                      colIndices({0}));
+    GroupByImpl groupBy{
+        qec,
+        std::move(groupByVariables),
+        {Alias{SparqlExpressionPimpl{
+                   std::make_unique<SumExpression>(
+                       false, std::make_unique<VariableExpression>(x)),
+                   "SUM(?x)"},
+               Variable{"?sum"}}},
+        std::move(sorted)};
+    return groupBy.computeResultOnlyForTesting(false).idTableView().clone();
+  };
+
+  auto emptyInput = [qec]() { return IdTable{1, qec->getAllocator()}; };
+  auto nonEmptyInput = []() { return makeIdTableFromVector({{I(1)}, {I(2)}}); };
+  Variable unbound{"?unbound"};
+
+  EXPECT_EQ(compute(emptyInput(), {}), makeIdTableFromVector({{I(0)}}));
+  EXPECT_EQ(compute(nonEmptyInput(), {}), makeIdTableFromVector({{I(3)}}));
+  EXPECT_EQ(compute(emptyInput(), {unbound}).numRows(), 0);
+  EXPECT_EQ(compute(nonEmptyInput(), {unbound}),
+            makeIdTableFromVector({{I(3)}}));
+}
+
+// Test that an IRI that is computed inside of an aggregate and that can be
+// encoded directly in an `Id` (see `EncodedIriManager`) gets that `Id`, both
+// with and without the hash map optimization.
+TEST(GroupBy, aggregateOfComputedEncodableIri) {
+  TestIndexConfig config{"<http://example.org/1> <p> <o> ."};
+  config.encodedPrefixesWithoutAngleBrackets =
+      std::vector<std::string>{"http://example.org/"};
+  auto* qec = getQec(std::move(config));
+  const auto& encodedIriManager = qec->getIndex().encodedIriManager();
+  auto encoded = [&](std::string_view iri) {
+    return encodedIriManager.encode(iri).value();
+  };
+
+  std::string query =
+      "SELECT ?g (MIN(IRI(CONCAT(\"http://example.org/\", ?n))) AS ?min) "
+      "(MAX(IRI(CONCAT(\"http://example.org/\", ?n))) AS ?max) "
+      "WHERE { VALUES (?g ?n) { (1 \"5\") (2 \"6\") (2 \"7\") } } GROUP BY ?g";
+  for (bool hashMapEnabled : {true, false}) {
+    auto cleanup =
+        setRuntimeParameterForTest<&RuntimeParameters::groupByHashMapEnabled_>(
+            hashMapEnabled);
+    qec->clearCacheUnpinnedOnly();
+    auto parsedQuery = SparqlParser::parseQuery(&encodedIriManager,
+                                                makeAllocator(), query, {});
+    QueryPlanner qp{qec, std::make_shared<ad_utility::CancellationHandle<>>()};
+    auto qet = qp.createExecutionTree(parsedQuery);
+    auto result = qet->getResult();
+    // `timeMapLookup` is only reported by the hash map optimization.
+    auto groupBy =
+        std::dynamic_pointer_cast<const GroupBy>(qet->getRootOperation());
+    ASSERT_NE(groupBy, nullptr);
+    EXPECT_EQ(
+        groupBy->getImpl().runtimeInfo().details_.contains("timeMapLookup"),
+        hashMapEnabled);
+    auto e5 = encoded("<http://example.org/5>");
+    auto e6 = encoded("<http://example.org/6>");
+    auto e7 = encoded("<http://example.org/7>");
+    const auto& table = result->idTableView();
+    EXPECT_THAT(table,
+                matchesIdTableFromVector({{I(1), e5, e5}, {I(2), e6, e7}}));
+    // The comparison above also succeeds for a `LocalVocabIndex` of the same
+    // IRIs, so check the datatype explicitly.
+    for (size_t col : {1, 2}) {
+      for (Id id : table.getColumn(col)) {
+        EXPECT_EQ(id.getDatatype(), Datatype::EncodedVal);
+      }
+    }
+  }
 }

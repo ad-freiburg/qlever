@@ -4,9 +4,14 @@
 
 #include <gtest/gtest.h>
 
+#include "./util/LocalVocabTestHelpers.h"
 #include "engine/Result.h"
+#include "util/ContainersWithAllocator.h"
 #include "util/IdTableHelpers.h"
 #include "util/IndexTestHelpers.h"
+#include "util/VariableToColumnMapTestHelpers.h"
+
+using ad_utility::testing::makeLocalVocab;
 
 using namespace std::chrono_literals;
 using ::testing::AnyOf;
@@ -17,6 +22,13 @@ using ::testing::Values;
 
 namespace {
 using IdTableVocabPair = Result::IdTableVocabPair;
+
+// The `qlm::vector` of sort columns that the `Result` constructors expect.
+qlm::vector<ColumnIndex> sortOrder(
+    const std::vector<ColumnIndex>& columns = {}) {
+  return {columns.begin(), columns.end(),
+          ad_utility::makeUnlimitedAllocator<ColumnIndex>()};
+}
 
 // Helper function to generate all possible splits of an IdTable in order to
 // exhaustively test generator variants.
@@ -38,7 +50,7 @@ std::vector<Result::Generator> getAllSubSplits(const IdTable& idTable) {
       for (size_t i = 0; i < clone.size(); ++i) {
         subSplit.push_back(clone[i]);
         if (splitIndex < split.size() && split[splitIndex] == i) {
-          IdTableVocabPair pair{std::move(subSplit), LocalVocab{}};
+          IdTableVocabPair pair{std::move(subSplit), makeLocalVocab()};
           co_yield pair;
           // Move back if not moved out to reuse buffer.
           subSplit = std::move(pair.idTable_);
@@ -47,7 +59,7 @@ std::vector<Result::Generator> getAllSubSplits(const IdTable& idTable) {
         }
       }
       if (subSplit.size() > 0) {
-        co_yield {std::move(subSplit), LocalVocab{}};
+        co_yield {std::move(subSplit), makeLocalVocab()};
       }
     }(std::move(reverseIndex), idTable.clone()));
   }
@@ -63,7 +75,7 @@ void consumeGenerator(Result::LazyResult generator) {
 }  // namespace
 
 TEST(Result, verifyIdTableThrowsWhenActuallyLazy) {
-  Result result{[]() -> Result::Generator { co_return; }(), {}};
+  Result result{[]() -> Result::Generator { co_return; }(), sortOrder()};
   EXPECT_FALSE(result.isFullyMaterialized());
   EXPECT_THROW(result.idTableView(), ad_utility::Exception);
 }
@@ -71,7 +83,7 @@ TEST(Result, verifyIdTableThrowsWhenActuallyLazy) {
 // _____________________________________________________________________________
 TEST(Result, idTableViewReturnsViewOfMaterializedTable) {
   auto idTable = makeIdTableFromVector({{1, 2}, {3, 4}});
-  Result result{idTable.clone(), {}, LocalVocab{}};
+  Result result{idTable.clone(), sortOrder(), makeLocalVocab()};
   ASSERT_TRUE(result.isFullyMaterialized());
   IdTableView<0> view = result.idTableView();
   EXPECT_EQ(view.numRows(), 2u);
@@ -82,7 +94,7 @@ TEST(Result, idTableViewReturnsViewOfMaterializedTable) {
 
 // _____________________________________________________________________________
 TEST(Result, idTableViewThrowsWhenActuallyLazy) {
-  Result result{[]() -> Result::Generator { co_return; }(), {}};
+  Result result{[]() -> Result::Generator { co_return; }(), sortOrder()};
   EXPECT_FALSE(result.isFullyMaterialized());
   EXPECT_THROW(result.idTableView(), ad_utility::Exception);
 }
@@ -90,24 +102,25 @@ TEST(Result, idTableViewThrowsWhenActuallyLazy) {
 // _____________________________________________________________________________
 TEST(Result, cloneIdTableReturnsCopy) {
   auto idTable = makeIdTableFromVector({{1, 2}, {3, 4}});
-  Result result{idTable.clone(), {}, LocalVocab{}};
+  Result result{idTable.clone(), sortOrder(), makeLocalVocab()};
   ASSERT_TRUE(result.isFullyMaterialized());
   IdTable cloned = result.cloneIdTable();
   EXPECT_EQ(cloned, idTable);
   // Verify it is a deep copy, not a reference to the same data.
-  EXPECT_NE(&cloned(0, 0), &result.idTableView()(0, 0));
+  EXPECT_NE(memoryOf(cloned.getColumn(0)),
+            memoryOf(result.idTableView().getColumn(0)));
 }
 
 // _____________________________________________________________________________
 TEST(Result, cloneIdTableThrowsWhenActuallyLazy) {
-  Result result{[]() -> Result::Generator { co_return; }(), {}};
+  Result result{[]() -> Result::Generator { co_return; }(), sortOrder()};
   EXPECT_FALSE(result.isFullyMaterialized());
   EXPECT_THROW(result.cloneIdTable(), ad_utility::Exception);
 }
 
 // _____________________________________________________________________________
 TEST(Result, verifyIdTableThrowsOnSecondAccess) {
-  const Result result{[]() -> Result::Generator { co_return; }(), {}};
+  const Result result{[]() -> Result::Generator { co_return; }(), sortOrder()};
   // First access should work
   for ([[maybe_unused]] IdTableVocabPair& _ : result.idTables()) {
     ADD_FAILURE() << "Generator is empty";
@@ -118,14 +131,13 @@ TEST(Result, verifyIdTableThrowsOnSecondAccess) {
 
 // _____________________________________________________________________________
 TEST(Result, verifyIdTablesThrowsWhenFullyMaterialized) {
-  Result result1{
-      IdTable{ad_utility::makeUnlimitedAllocator<IdTable>()}, {}, LocalVocab{}};
+  Result result1{IdTable{ad_utility::makeUnlimitedAllocator<IdTable>()},
+                 sortOrder(), makeLocalVocab()};
   EXPECT_TRUE(result1.isFullyMaterialized());
   EXPECT_THROW(result1.idTables(), ad_utility::Exception);
 
   Result result2{IdTable{ad_utility::makeUnlimitedAllocator<IdTable>()},
-                 {},
-                 result1.getSharedLocalVocab()};
+                 sortOrder(), result1.getSharedLocalVocab()};
   EXPECT_TRUE(result2.isFullyMaterialized());
   EXPECT_THROW(result2.idTables(), ad_utility::Exception);
 }
@@ -141,7 +153,7 @@ TEST_P(ResultSortTest, verifyAssertSortOrderIsRespectedSucceedsWhenSorted) {
   auto idTable = makeIdTableFromVector({{1, 6, 0}, {2, 5, 0}, {3, 4, 0}});
 
   for (auto& generator : getAllSubSplits(idTable)) {
-    Result result{std::move(generator), std::get<1>(GetParam())};
+    Result result{std::move(generator), sortOrder(std::get<1>(GetParam()))};
     if (std::get<0>(GetParam())) {
       EXPECT_NO_THROW(consumeGenerator(result.idTables()));
     } else {
@@ -153,10 +165,12 @@ TEST_P(ResultSortTest, verifyAssertSortOrderIsRespectedSucceedsWhenSorted) {
 
   if (std::get<0>(GetParam())) {
     EXPECT_NO_THROW(
-        (Result{std::move(idTable), std::get<1>(GetParam()), LocalVocab{}}));
+        (Result{std::move(idTable), sortOrder(std::get<1>(GetParam())),
+                makeLocalVocab()}));
   } else {
     AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
-        (Result{std::move(idTable), std::get<1>(GetParam()), LocalVocab{}}),
+        (Result{std::move(idTable), sortOrder(std::get<1>(GetParam())),
+                makeLocalVocab()}),
         HasSubstr("compareRowsBySortColumns"), ad_utility::Exception);
   }
 }
@@ -177,19 +191,21 @@ TEST(Result,
   auto matcher = HasSubstr("colIndex < idTable.numColumns()");
 
   AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
-      (Result{idTable.clone(), {3}, LocalVocab{}}), matcher, Exception);
+      (Result{idTable.clone(), sortOrder({3}), makeLocalVocab()}), matcher,
+      Exception);
 
   for (auto& generator : getAllSubSplits(idTable)) {
-    Result result{std::move(generator), {3}};
+    Result result{std::move(generator), sortOrder({3})};
     AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(consumeGenerator(result.idTables()),
                                           matcher, Exception);
   }
 
   AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
-      (Result{idTable.clone(), {2, 1337}, LocalVocab{}}), matcher, Exception);
+      (Result{idTable.clone(), sortOrder({2, 1337}), makeLocalVocab()}),
+      matcher, Exception);
 
   for (auto& generator : getAllSubSplits(idTable)) {
-    Result result{std::move(generator), {2, 1337}};
+    Result result{std::move(generator), sortOrder({2, 1337})};
     AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(consumeGenerator(result.idTables()),
                                           matcher, Exception);
   }
@@ -197,11 +213,11 @@ TEST(Result,
 
 // _____________________________________________________________________________
 TEST(Result, verifyRunOnNewChunkComputedThrowsWithFullyMaterializedResult) {
-  Result result{makeIdTableFromVector({{}}), {}, LocalVocab{}};
+  Result result{makeIdTableFromVector({{}}), sortOrder(), makeLocalVocab()};
 
   EXPECT_THROW(result.runOnNewChunkComputed(
                    [](const IdTableVocabPair&, std::chrono::microseconds) {},
-                   [](Result::GeneratorState) {}),
+                   [](Result::GeneratorState, std::chrono::microseconds) {}),
                ad_utility::Exception);
 }
 
@@ -215,17 +231,19 @@ TEST(Result, verifyRunOnNewChunkComputedFiresCorrectly) {
   Result result{
       [](auto* qec, auto& t1, auto& t2, auto& t3) -> Result::Generator {
         std::this_thread::sleep_for(1ms);
-        LocalVocab localVocab{};
+        LocalVocab localVocab = makeLocalVocab();
         localVocab.getIndexAndAddIfNotContained(
             LocalVocabEntry::literalWithoutQuotes("Test",
                                                   qec->getLocalVocabContext()));
         co_yield {t1.clone(), std::move(localVocab)};
         std::this_thread::sleep_for(3ms);
-        co_yield {t2.clone(), LocalVocab{}};
+        co_yield {t2.clone(), makeLocalVocab()};
         std::this_thread::sleep_for(5ms);
-        co_yield {t3.clone(), LocalVocab{}};
+        co_yield {t3.clone(), makeLocalVocab()};
+        // Work after the last chunk is reported to `onGeneratorFinished`.
+        std::this_thread::sleep_for(5ms);
       }(queryExecutionContext, idTable1, idTable2, idTable3),
-      {}};
+      sortOrder()};
   uint32_t callCounter = 0;
   bool finishedConsuming = false;
 
@@ -247,8 +265,9 @@ TEST(Result, verifyRunOnNewChunkComputedFiresCorrectly) {
           EXPECT_GE(duration, 5ms);
         }
       },
-      [&](Result::GeneratorState state) {
+      [&](Result::GeneratorState state, std::chrono::microseconds duration) {
         EXPECT_EQ(state, Result::GeneratorState::FINISHED);
+        EXPECT_GE(duration, 5ms);
         finishedConsuming = true;
       });
 
@@ -265,7 +284,7 @@ TEST(Result, verifyRunOnNewChunkCallsFinishOnError) {
         throw std::runtime_error{"verifyRunOnNewChunkCallsFinishOnError"};
         co_return;
       }(),
-      {}};
+      sortOrder()};
   uint32_t callCounterGenerator = 0;
   uint32_t callCounterFinished = 0;
 
@@ -273,8 +292,9 @@ TEST(Result, verifyRunOnNewChunkCallsFinishOnError) {
       [&](const IdTableVocabPair&, std::chrono::microseconds) {
         ++callCounterGenerator;
       },
-      [&](Result::GeneratorState state) {
+      [&](Result::GeneratorState state, std::chrono::microseconds duration) {
         EXPECT_EQ(state, Result::GeneratorState::FAILED);
+        EXPECT_GE(duration, std::chrono::microseconds::zero());
         ++callCounterFinished;
       });
 
@@ -294,7 +314,7 @@ TEST(Result, verifyRunOnNewChunkCallsFinishOnCancellation) {
                       "verifyRunOnNewChunkCallsFinishOnCancellation"};
                   co_return;
                 }(),
-                {}};
+                sortOrder()};
   uint32_t callCounterGenerator = 0;
   uint32_t callCounterFinished = 0;
 
@@ -302,8 +322,9 @@ TEST(Result, verifyRunOnNewChunkCallsFinishOnCancellation) {
       [&](const IdTableVocabPair&, std::chrono::microseconds) {
         ++callCounterGenerator;
       },
-      [&](Result::GeneratorState state) {
+      [&](Result::GeneratorState state, std::chrono::microseconds duration) {
         EXPECT_EQ(state, Result::GeneratorState::CANCELLED);
+        EXPECT_GE(duration, std::chrono::microseconds::zero());
         ++callCounterFinished;
       });
 
@@ -317,22 +338,52 @@ TEST(Result, verifyRunOnNewChunkCallsFinishOnCancellation) {
 }
 
 // _____________________________________________________________________________
+TEST(Result, verifyRunOnNewChunkDoesNotReportChunkTimeTwiceOnError) {
+  Result result{[](IdTable idTable) -> Result::Generator {
+                  std::this_thread::sleep_for(1ms);
+                  co_yield {std::move(idTable), makeLocalVocab()};
+                }(makeIdTableFromVector({{}})),
+                sortOrder()};
+  uint32_t callCounterFinished = 0;
+
+  result.runOnNewChunkComputed(
+      [](const IdTableVocabPair&, std::chrono::microseconds) {
+        throw std::runtime_error{
+            "verifyRunOnNewChunkDoesNotReportChunkTimeTwiceOnError"};
+      },
+      [&](Result::GeneratorState state, std::chrono::microseconds duration) {
+        EXPECT_EQ(state, Result::GeneratorState::FAILED);
+        // The time of the chunk was already passed to `onNewChunk`.
+        EXPECT_EQ(duration, std::chrono::microseconds::zero());
+        ++callCounterFinished;
+      });
+
+  AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
+      consumeGenerator(result.idTables()),
+      HasSubstr("verifyRunOnNewChunkDoesNotReportChunkTimeTwiceOnError"),
+      std::runtime_error);
+
+  EXPECT_EQ(callCounterFinished, 1);
+}
+
+// _____________________________________________________________________________
 TEST(Result, verifyRunOnNewChunkCallsFinishOnPartialConsumption) {
   uint32_t callCounterGenerator = 0;
   uint32_t callCounterFinished = 0;
 
   {
     Result result{[](IdTable idTable) -> Result::Generator {
-                    co_yield {std::move(idTable), LocalVocab{}};
+                    co_yield {std::move(idTable), makeLocalVocab()};
                   }(makeIdTableFromVector({{}})),
-                  {}};
+                  sortOrder()};
 
     result.runOnNewChunkComputed(
         [&](const IdTableVocabPair&, std::chrono::microseconds) {
           ++callCounterGenerator;
         },
-        [&](Result::GeneratorState state) {
+        [&](Result::GeneratorState state, std::chrono::microseconds duration) {
           EXPECT_EQ(state, Result::GeneratorState::FINISHED);
+          EXPECT_EQ(duration, std::chrono::microseconds::zero());
           ++callCounterFinished;
         });
 
@@ -345,7 +396,7 @@ TEST(Result, verifyRunOnNewChunkCallsFinishOnPartialConsumption) {
 
 // _____________________________________________________________________________
 TEST(Result, verifyCacheDuringConsumptionThrowsWhenFullyMaterialized) {
-  Result result{makeIdTableFromVector({{}}), {}, LocalVocab{}};
+  Result result{makeIdTableFromVector({{}}), sortOrder(), makeLocalVocab()};
   EXPECT_THROW(result.cacheDuringConsumption(
                    [](const std::optional<IdTableVocabPair>&,
                       const IdTableVocabPair&) { return true; },
@@ -359,7 +410,7 @@ TEST(Result, verifyCacheDuringConsumptionRespectsPassedParameters) {
 
   // Test positive case
   for (auto& generator : getAllSubSplits(idTable)) {
-    Result result{std::move(generator), {0}};
+    Result result{std::move(generator), sortOrder({0})};
     result.cacheDuringConsumption(
         [predictedSize = 0](const std::optional<IdTableVocabPair>& aggregator,
                             const IdTableVocabPair& newTable) mutable {
@@ -374,14 +425,14 @@ TEST(Result, verifyCacheDuringConsumptionRespectsPassedParameters) {
         [&](Result aggregatedResult) {
           EXPECT_TRUE(aggregatedResult.isFullyMaterialized());
           EXPECT_EQ(aggregatedResult.idTableView(), idTable);
-          EXPECT_EQ(aggregatedResult.sortedBy(), std::vector<ColumnIndex>{0});
+          EXPECT_THAT(aggregatedResult.sortedBy(), ::testing::ElementsAre(0));
         });
   }
 
   // Test negative case
   for (auto& generator : getAllSubSplits(idTable)) {
     uint32_t callCounter = 0;
-    Result result{std::move(generator), {}};
+    Result result{std::move(generator), sortOrder()};
     result.cacheDuringConsumption(
         [&](const std::optional<IdTableVocabPair>& aggregator,
             const IdTableVocabPair&) {
@@ -400,13 +451,13 @@ TEST(Result, cacheDuringConsumptionAbortsValueWhenRunningIntoMemoryLimit) {
   Result result{[](bool& innerFlag) -> Result::Generator {
                   co_yield {IdTable{1, ad_utility::makeAllocatorWithLimit<Id>(
                                            ad_utility::MemorySize::bytes(0))},
-                            LocalVocab{}};
+                            makeLocalVocab()};
                   IdTable idTable{1, ad_utility::makeUnlimitedAllocator<Id>()};
                   idTable.push_back({Id::makeFromBool(true)});
-                  co_yield {std::move(idTable), LocalVocab{}};
+                  co_yield {std::move(idTable), makeLocalVocab()};
                   innerFlag = true;
                 }(flag),
-                {0}};
+                sortOrder({0})};
   result.cacheDuringConsumption(
       [](const std::optional<IdTableVocabPair>&, const IdTableVocabPair&) {
         return true;
@@ -422,14 +473,14 @@ TEST(
     cacheDuringConsumptionAbortsValueWhenRunningIntoMemoryLimitOnInitialClone) {
   bool flag = false;
   Result result{[](bool& innerFlag) -> Result::Generator {
-                  IdTable idTable{
-                      1, ad_utility::makeAllocatorWithLimit<Id>(
-                             ad_utility::MemorySize::bytes(1) * sizeof(Id))};
+                  IdTable idTable{1, ad_utility::makeAllocatorWithLimit<Id>(
+                                         ad_utility::MemorySize::bytes(1) *
+                                         BYTES_PER_ID_COLUMN_ENTRY)};
                   idTable.push_back({Id::makeFromBool(true)});
-                  co_yield {std::move(idTable), LocalVocab{}};
+                  co_yield {std::move(idTable), makeLocalVocab()};
                   innerFlag = true;
                 }(flag),
-                {0}};
+                sortOrder({0})};
   result.cacheDuringConsumption(
       [](const std::optional<IdTableVocabPair>&, const IdTableVocabPair&) {
         return true;
@@ -454,15 +505,15 @@ TEST(Result, verifyApplyLimitOffsetDoesCorrectlyApplyLimitAndOffset) {
       ++callCounter;
     };
     {
-      Result result{idTable.clone(), {}, LocalVocab{}};
+      Result result{idTable.clone(), sortOrder(), makeLocalVocab()};
       result.applyLimitOffset(limitOffset, callback);
       EXPECT_EQ(callCounter, 1);
       EXPECT_EQ(result.idTableView(), comparisonTable);
     }
     {
       // Now test the limit offset application for shared results;
-      Result result2{
-          std::make_shared<const IdTable>(idTable.clone()), {}, LocalVocab{}};
+      Result result2{std::make_shared<const IdTable>(idTable.clone()),
+                     sortOrder(), makeLocalVocab()};
       result2.applyLimitOffset(limitOffset, callback);
       EXPECT_EQ(callCounter, 2);
       EXPECT_EQ(result2.idTableView(), comparisonTable);
@@ -472,7 +523,7 @@ TEST(Result, verifyApplyLimitOffsetDoesCorrectlyApplyLimitAndOffset) {
   for (auto& generator : getAllSubSplits(idTable)) {
     std::vector<size_t> colSizes{};
     uint32_t totalRows = 0;
-    Result result{std::move(generator), {}};
+    Result result{std::move(generator), sortOrder()};
     result.applyLimitOffset(limitOffset, [&](std::chrono::microseconds,
                                              const IdTableView<0>& innerTable) {
       // NOTE: duration can't be tested here, processors are too fast
@@ -511,7 +562,7 @@ TEST(Result, verifyApplyLimitOffsetHandlesZeroLimitCorrectly) {
   LimitOffsetClause limitOffset{0, 1};
   {
     uint32_t callCounter = 0;
-    Result result{idTable.clone(), {}, LocalVocab{}};
+    Result result{idTable.clone(), sortOrder(), makeLocalVocab()};
     result.applyLimitOffset(limitOffset, [&](std::chrono::microseconds,
                                              const IdTableView<0>& innerTable) {
       EXPECT_EQ(innerTable.numRows(), 0);
@@ -522,7 +573,7 @@ TEST(Result, verifyApplyLimitOffsetHandlesZeroLimitCorrectly) {
 
   for (auto& generator : getAllSubSplits(idTable)) {
     uint32_t callCounter = 0;
-    Result result{std::move(generator), {}};
+    Result result{std::move(generator), sortOrder()};
     result.applyLimitOffset(
         limitOffset, [&](std::chrono::microseconds, const IdTableView<0>&) {
           ++callCounter;
@@ -540,7 +591,7 @@ TEST(Result, verifyApplyLimitOffsetHandlesNonZeroOffsetWithoutLimitCorrectly) {
   LimitOffsetClause limitOffset{std::nullopt, 1};
   {
     uint32_t callCounter = 0;
-    Result result{idTable.clone(), {}, LocalVocab{}};
+    Result result{idTable.clone(), sortOrder(), makeLocalVocab()};
     result.applyLimitOffset(limitOffset, [&](std::chrono::microseconds,
                                              const IdTableView<0>& innerTable) {
       EXPECT_EQ(innerTable.numRows(), 3);
@@ -551,7 +602,7 @@ TEST(Result, verifyApplyLimitOffsetHandlesNonZeroOffsetWithoutLimitCorrectly) {
 
   for (auto& generator : getAllSubSplits(idTable)) {
     uint32_t callCounter = 0;
-    Result result{std::move(generator), {}};
+    Result result{std::move(generator), sortOrder()};
     result.applyLimitOffset(limitOffset, [&](std::chrono::microseconds,
                                              const IdTableView<0>& innerTable) {
       for (const auto& row : innerTable) {
@@ -576,7 +627,7 @@ TEST(Result, verifyApplyLimitOffsetIsNoOpWhenLimitClauseIsRedundant) {
   LimitOffsetClause limitOffset{std::nullopt, 0};
   uint32_t callCounter = 0;
   {
-    Result result{idTable.clone(), {}, LocalVocab{}};
+    Result result{idTable.clone(), sortOrder(), makeLocalVocab()};
     result.applyLimitOffset(
         limitOffset, [&](std::chrono::microseconds, const IdTableView<0>&) {
           ++callCounter;
@@ -585,7 +636,7 @@ TEST(Result, verifyApplyLimitOffsetIsNoOpWhenLimitClauseIsRedundant) {
   }
 
   for (auto& generator : getAllSubSplits(idTable)) {
-    Result result{std::move(generator), {}};
+    Result result{std::move(generator), sortOrder()};
     result.applyLimitOffset(
         limitOffset, [&](std::chrono::microseconds, const IdTableView<0>&) {
           ++callCounter;
@@ -605,7 +656,7 @@ TEST_P(ResultLimitTest,
        verifyAssertThatLimitWasRespectedDoesNotThrowIfLimitWasRespected) {
   auto idTable = makeIdTableFromVector({{0, 7}, {1, 6}, {2, 5}, {3, 4}});
   {
-    Result result{idTable.clone(), {}, LocalVocab{}};
+    Result result{idTable.clone(), sortOrder(), makeLocalVocab()};
     if (std::get<0>(GetParam())) {
       EXPECT_NO_THROW(
           result.assertThatLimitWasRespected(std::get<1>(GetParam())));
@@ -616,7 +667,7 @@ TEST_P(ResultLimitTest,
   }
 
   for (auto& generator : getAllSubSplits(idTable)) {
-    Result result{std::move(generator), {}};
+    Result result{std::move(generator), sortOrder()};
     result.assertThatLimitWasRespected(std::get<1>(GetParam()));
 
     if (std::get<0>(GetParam())) {
@@ -654,12 +705,13 @@ TEST_P(ResultDefinednessTest,
   if constexpr (!ad_utility::areExpensiveChecksEnabled) {
     GTEST_SKIP_("Expensive checks are disabled, skipping test.");
   }
-  VariableToColumnMap map{
-      {Variable{"?a"}, {0, ColumnIndexAndTypeInfo::AlwaysDefined}},
-      {Variable{"?b"}, {1, ColumnIndexAndTypeInfo::PossiblyUndefined}}};
+  auto map = makeVariableToColumnMap(
+      {{Variable{"?a"}, {0, ColumnIndexAndTypeInfo::AlwaysDefined}},
+       {Variable{"?b"}, {1, ColumnIndexAndTypeInfo::PossiblyUndefined}}});
 
   {
-    Result result{std::get<1>(GetParam())->clone(), {}, LocalVocab{}};
+    Result result{std::get<1>(GetParam())->clone(), sortOrder(),
+                  makeLocalVocab()};
     if (std::get<0>(GetParam())) {
       EXPECT_NO_THROW(result.checkDefinedness(map));
     } else {
@@ -667,7 +719,7 @@ TEST_P(ResultDefinednessTest,
     }
   }
   for (auto& generator : getAllSubSplits(*std::get<1>(GetParam()))) {
-    Result result{std::move(generator), {}};
+    Result result{std::move(generator), sortOrder()};
     result.checkDefinedness(map);
     if (std::get<0>(GetParam())) {
       EXPECT_NO_THROW(consumeGenerator(result.idTables()));
@@ -688,7 +740,13 @@ INSTANTIATE_TEST_SUITE_P(
 
 // _____________________________________________________________________________
 TEST(Result, assertionOnNullptrConstruction) {
-  EXPECT_ANY_THROW(Result(Result::IdTablePtr(nullptr), {}, LocalVocab{}));
+  EXPECT_ANY_THROW(
+      Result(Result::IdTablePtr(nullptr), sortOrder(), makeLocalVocab()));
+}
+
+// Test that merging the local vocabs of zero results throws.
+TEST(Result, getMergedLocalVocabThrowsWithoutResults) {
+  EXPECT_ANY_THROW(Result::getMergedLocalVocab(std::vector<Result>{}));
 }
 
 // _____________________________________________________________________________
@@ -698,10 +756,11 @@ TEST(Result, assertionOnNullptrConstruction) {
 TEST(Result, viewBackedResultIsFullyMaterialized) {
   auto idTable = makeIdTableFromVector({{1, 2}, {3, 4}, {5, 6}});
   IdTableView<0> view = idTable.asStaticView<0>();
-  Result result{view, {}, LocalVocab{}};
+  Result result{view, sortOrder(), makeLocalVocab()};
   EXPECT_TRUE(result.isFullyMaterialized());
   // The returned view must alias the original data, not a copy.
-  EXPECT_EQ(&result.idTableView()(0, 0), &idTable(0, 0));
+  EXPECT_EQ(memoryOf(result.idTableView().getColumn(0)),
+            memoryOf(idTable.getColumn(0)));
   EXPECT_EQ(result.idTableView(), idTable);
 }
 
@@ -709,17 +768,17 @@ TEST(Result, viewBackedResultIsFullyMaterialized) {
 TEST(Result, viewBackedResultCloneIdTable) {
   auto idTable = makeIdTableFromVector({{1, 2}, {3, 4}});
   IdTableView<0> view = idTable.asStaticView<0>();
-  Result result{view, {}, LocalVocab{}};
+  Result result{view, sortOrder(), makeLocalVocab()};
   IdTable cloned = result.cloneIdTable();
   EXPECT_EQ(cloned, idTable);
   // Must be a deep copy, not an alias into the original data.
-  EXPECT_NE(&cloned(0, 0), &idTable(0, 0));
+  EXPECT_NE(memoryOf(cloned.getColumn(0)), memoryOf(idTable.getColumn(0)));
 }
 
 // _____________________________________________________________________________
 TEST(Result, viewBackedResultThrowsOnIdTables) {
   auto idTable = makeIdTableFromVector({{1, 2}});
-  Result result{idTable.asStaticView<0>(), {}, LocalVocab{}};
+  Result result{idTable.asStaticView<0>(), sortOrder(), makeLocalVocab()};
   EXPECT_THROW(result.idTables(), ad_utility::Exception);
 }
 
@@ -732,18 +791,20 @@ TEST(Result, viewBackedApplyLimitOffset) {
   LimitOffsetClause limitOffset{2, 2};
   auto comparisonTable = makeIdTableFromVector({{2, 7}, {3, 6}});
   uint32_t callCounter = 0;
-  Result result{view, {}, LocalVocab{}};
+  Result result{view, sortOrder(), makeLocalVocab()};
   result.applyLimitOffset(limitOffset, [&](std::chrono::microseconds,
                                            const IdTableView<0>& innerTable) {
     EXPECT_EQ(innerTable, comparisonTable);
     // The sub-view must alias the original data at offset 2 (no copy).
-    EXPECT_EQ(&innerTable(0, 0), &idTable(2, 0));
+    EXPECT_EQ(memoryOf(innerTable.getColumn(0)),
+              memoryOf(idTable.getColumn(0).subspan(2)));
     ++callCounter;
   });
   EXPECT_EQ(callCounter, 1);
   EXPECT_EQ(result.idTableView(), comparisonTable);
   // After the limit/offset the result view still aliases the original data.
-  EXPECT_EQ(&result.idTableView()(0, 0), &idTable(2, 0));
+  EXPECT_EQ(memoryOf(result.idTableView().getColumn(0)),
+            memoryOf(idTable.getColumn(0).subspan(2)));
 }
 
 // _____________________________________________________________________________
@@ -754,10 +815,10 @@ TEST(Result, viewBackedSortOrderIsRespected) {
   // Sorted by column 0 — must not throw.
   auto idTable = makeIdTableFromVector({{1, 6}, {2, 5}, {3, 4}});
   IdTableView<0> view = idTable.asStaticView<0>();
-  EXPECT_NO_THROW((Result{view, {0}, LocalVocab{}}));
+  EXPECT_NO_THROW((Result{view, sortOrder({0}), makeLocalVocab()}));
 
   // Not sorted by column 1 — must throw.
-  AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE((Result{view, {1}, LocalVocab{}}),
-                                        HasSubstr("compareRowsBySortColumns"),
-                                        ad_utility::Exception);
+  AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
+      (Result{view, sortOrder({1}), makeLocalVocab()}),
+      HasSubstr("compareRowsBySortColumns"), ad_utility::Exception);
 }

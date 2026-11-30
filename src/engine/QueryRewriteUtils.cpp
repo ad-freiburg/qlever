@@ -6,47 +6,140 @@
 
 #include <stdexcept>
 
-#include "engine/sparqlExpressions/NaryExpression.h"
+#include "engine/QueryExecutionTree.h"
+#include "engine/filterFacts/Recognizers.h"
+#include "engine/operation/SpatialJoin.h"
+#include "engine/operation/Values.h"
 #include "engine/sparqlExpressions/QueryRewriteExpressionHelpers.h"
 #include "engine/sparqlExpressions/RelationalExpressions.h"
 
+namespace {
+
+// A `TripleComponent` geo function operand resolved to a `Variable` (for
+// `SpatialJoinConfiguration`) together with, for a fixed value, the one-row
+// `VALUES` tree that binds it to a fresh internal variable.
+struct ResolvedGeoOperand {
+  Variable variable_;
+  std::optional<std::shared_ptr<QueryExecutionTree>> child_ = std::nullopt;
+};
+
 // _____________________________________________________________________________
-std::optional<SpatialJoinConfiguration> rewriteFilterToSpatialJoinConfig(
-    const SparqlFilter& filter) {
-  const auto& filterBody = *filter.expression_.getPimpl();
+ResolvedGeoOperand resolveGeoOperand(
+    const TripleComponent& operand, QueryExecutionContext* qec,
+    absl::FunctionRef<Variable()> generateUniqueVarName) {
+  if (operand.isVariable()) {
+    return {operand.getVariable()};
+  }
+  Variable var = generateUniqueVarName();
+  auto tree = makeValuesForSingleValue(qec, var, operand);
+  return {std::move(var), std::move(tree)};
+}
 
-  // Currently, we can only optimize GeoSPARQL filters:
-  // Analyze the expression: Check if the body of the filter directly is an
-  // optimizable geof: function
-  auto geoFuncCall = getGeoFunctionExpressionParameters(filterBody);
-  std::optional<double> maxDist = std::nullopt;
+}  // namespace
 
-  if (!geoFuncCall.has_value()) {
-    // If the filter body is no geof: function, it can still be a maximum
-    // distance spatial search (direct body of filter is comparison).
-    auto distFilterRes = getGeoDistanceFilter(filterBody);
-    if (!distFilterRes.has_value()) {
-      return std::nullopt;
-    }
-    geoFuncCall = distFilterRes.value().first;
-    maxDist = distFilterRes.value().second;
+// Try the three supported filter patterns in turn and directly build the
+// resulting `LibSpatialJoinConfig` together with the joined variables. Kept
+// as a separate function (as opposed to three loose `optional`s in the
+// caller that have to be kept in sync manually) so that the join type,
+// maximum distance, and DE-9IM filter pattern -- which depend on each other
+// -- can only leave this function bundled together in a single consistent
+// `LibSpatialJoinConfig`.
+static std::optional<
+    std::pair<LibSpatialJoinConfig, sparqlExpression::GeoFunctionCall>>
+getSpatialJoinConfigForFilter(
+    const sparqlExpression::SparqlExpressionPimpl& filter) {
+  const auto& filterBody = *filter.getPimpl();
+
+  // The filter body directly is an optimizable `geof:sf...` function.
+  if (auto call = getGeoFunctionExpressionParameters(filterBody)) {
+    return std::pair{LibSpatialJoinConfig{call.value().function_},
+                     std::move(call).value()};
+  }
+  // The filter body is a `geof:relate` call with an explicit DE-9IM filter
+  // pattern.
+  if (auto call = getDe9imRelationExpressionParameters(filterBody)) {
+    LibSpatialJoinConfig config{call.value().function_, std::nullopt,
+                                call.value().pattern_};
+    return std::pair{std::move(config), std::move(call).value()};
+  }
+  // The filter body bounds the distance between two geometries (see
+  // `filterFacts::recognizeDistanceBound`).
+  auto conjuncts = filterFacts::canonicalize(filter);
+  if (conjuncts.size() != 1) {
+    return std::nullopt;
+  }
+  if (auto bound = filterFacts::recognizeDistanceBound(conjuncts[0])) {
+    using enum SpatialJoinType::Enum;
+    return std::pair{
+        LibSpatialJoinConfig{WITHIN_DIST, bound->maxMeters_, std::nullopt},
+        sparqlExpression::GeoFunctionCall{WITHIN_DIST,
+                                          std::move(bound->distance_.a_),
+                                          std::move(bound->distance_.b_)}};
+  }
+  return std::nullopt;
+}
+
+// _____________________________________________________________________________
+std::shared_ptr<SpatialJoin> rewriteFilterToSpatialJoin(
+    const SparqlFilter& filter, QueryExecutionContext* qec,
+    absl::FunctionRef<Variable()> generateUniqueVarName) {
+  // Currently, we can only optimize GeoSPARQL filters.
+  auto configAndCall = getSpatialJoinConfigForFilter(filter.expression_);
+  if (!configAndCall.has_value()) {
+    return nullptr;
+  }
+  auto& [config, call] = configAndCall.value();
+
+  // If neither side is a variable, rewriting is not possible.
+  bool leftIsVar = call.left_.isVariable();
+  bool rightIsVar = call.right_.isVariable();
+  if (!leftIsVar && !rightIsVar) {
+    return nullptr;
   }
 
-  // Construct spatial join
-  auto [type, left, right] = geoFuncCall.value();
-  if (left == right) {
+  if (leftIsVar && rightIsVar &&
+      call.left_.getVariable() == call.right_.getVariable()) {
     // TODO<ullingerc> As soon as we have a baseline implementation of
-    // `WktGeometricRelation`, replace this `throw` by `return std::nullopt;`.
+    // `WktGeometricRelation`, replace this `throw` by `return nullptr;`.
     throw std::runtime_error(
-        absl::StrCat("Unsupported GeoSPARQL filter: Variable ", left.name(),
+        absl::StrCat("Unsupported GeoSPARQL filter: Variable ",
+                     call.left_.getVariable().name(),
                      " on both sides. Is this what you intended?"));
   }
-  return SpatialJoinConfiguration{LibSpatialJoinConfig{type, maxDist},
-                                  std::move(left),
-                                  std::move(right),
-                                  std::nullopt,
-                                  PayloadVariables::all(),
-                                  SpatialJoinAlgorithm::LIBSPATIALJOIN,
-                                  type,
-                                  std::nullopt};
+
+  auto left = resolveGeoOperand(call.left_, qec, generateUniqueVarName);
+  auto right = resolveGeoOperand(call.right_, qec, generateUniqueVarName);
+  return qec->makeShared<SpatialJoin>(
+      qec,
+      SpatialJoinConfiguration{
+          std::move(config), std::move(left.variable_),
+          std::move(right.variable_), std::nullopt, PayloadVariables::all(),
+          SpatialJoinAlgorithm::LIBSPATIALJOIN, std::nullopt},
+      std::move(left.child_), std::move(right.child_), true);
+}
+
+// _____________________________________________________________________________
+void splitFiltersWithFacts(qlm::vector<SparqlFilter>& filters) {
+  qlm::vector<SparqlFilter> result{filters.get_allocator()};
+  for (auto& filter : filters) {
+    auto conjuncts = filterFacts::canonicalize(filter.expression_);
+    bool hasFact = ql::ranges::any_of(conjuncts, [](const auto& conjunct) {
+      return filterFacts::recognizeDistanceBound(conjunct).has_value();
+    });
+
+    // Split the FILTER only if one of its conjuncts is a fact.
+    //
+    // NOTE: This is for efficiency, not for correctness. Splitting every
+    // FILTER would also be correct (a FILTER holds iff all its conjuncts
+    // hold), but each conjunct would then become its own `Filter` operation
+    // and its own filter in the query planning, without any rewrite.
+    if (conjuncts.size() > 1 && hasFact) {
+      for (auto& conjunct : conjuncts) {
+        result.push_back(SparqlFilter{std::move(conjunct.expression_)});
+      }
+    } else {
+      result.push_back(std::move(filter));
+    }
+  }
+  filters = std::move(result);
 }

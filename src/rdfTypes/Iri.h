@@ -18,11 +18,13 @@
 
 #include "backports/concepts.h"
 #include "backports/three_way_comparison.h"
-#include "parser/NormalizedString.h"
 #include "util/Exception.h"
 #include "util/ParsedUri.h"
 
 namespace ad_utility::triple_component {
+
+class Iri;
+class IriView;
 
 // A class template to hold IRIs. When `isOwning = true` (the default), storage
 // is `std::string`. When `isOwning = false`, storage is `std::string_view` and
@@ -45,6 +47,10 @@ class BasicIri {
   static constexpr std::string_view schemePattern = "://";
 
  private:
+  // Required for `toOwned` below.
+  template <bool>
+  friend class BasicIri;
+
   // Store the string value of the IRI including the angle brackets.
   StorageType iri_;
 
@@ -57,13 +63,16 @@ class BasicIri {
   // A default constructed IRI is empty.
   BasicIri() = default;
 
-  CPP_template(typename H,
-               typename I)(requires ql::concepts::same_as<I, BasicIri>) friend H
-      AbslHashValue(H h, const I& iri) {
+  CPP_template(typename H, typename I)(
+      requires ql::concepts::same_as<I, BasicIri>)
+  friend H AbslHashValue(H h, const I& iri) {
     return H::combine(std::move(h), iri.iri_);
   }
 
   QL_DEFINE_DEFAULTED_EQUALITY_OPERATOR_LOCAL(BasicIri, iri_)
+
+  // Return an owning copy of this IRI.
+  Iri toOwned() const;
 
   // Build an `Iri` from a string that is already in QLever's internal
   // normalized format (see the class comment). The string is stored verbatim
@@ -105,7 +114,7 @@ class BasicIri {
 
   // Return the string value of the iri object without any leading or trailing
   // angled brackets.
-  NormalizedStringView getContent() const;
+  std::string_view getContent() const;
 };
 
 // Owning IRI type (stores its own `std::string`).
@@ -114,7 +123,16 @@ class Iri : public BasicIri<true> {
   using BasicIri<true>::BasicIri;
 
  private:
+  // The qualified name is needed, because inside a class derived from
+  // `BasicIri<...>` GCC 8 resolves a plain `BasicIri` to the specialization
+  // of the base class.
+  template <bool>
+  friend class ::ad_utility::triple_component::BasicIri;
   explicit Iri(BasicIri<true>&& base) : BasicIri<true>(std::move(base)) {}
+
+  // The implementation of the `fromIriref` overload for owned strings (see
+  // below).
+  static Iri fromOwnedIriref(std::string stringWithBrackets);
 
  public:
   using BasicIri<true>::toStringRepresentation;
@@ -126,8 +144,34 @@ class Iri : public BasicIri<true> {
 
   static Iri fromStringRepresentation(std::string s);
 
-  // Create a new `Iri` given an IRI string with brackets.
+  // Create a new `Iri` given an IRI string with brackets, resolving all
+  // `\u`/`\U` escape sequences (see the class comment). The input must start
+  // with `<` and end with `>`.
   static Iri fromIriref(std::string_view stringWithBrackets);
+
+  // Overload of `fromIriref` for callers that already own the input string. If
+  // it contains no escape sequence (by far the most common case), the string
+  // is moved into the `Iri` instead of being copied. Note that this only binds
+  // to rvalues of exactly `std::string`; for everything else (in particular
+  // lvalues) the `std::string_view` overload above is chosen.
+  CPP_template(typename S)(requires ql::concepts::same_as<S, std::string>)
+  static Iri fromIriref(S&& stringWithBrackets) {
+    return fromOwnedIriref(std::move(stringWithBrackets));
+  }
+
+  // Create a new `Iri` for QLever's internal representation of a
+  // language-tagged predicate, which prefixes the IRI with the language tag,
+  // e.g. `@en@<http://www.w3.org/2000/01/rdf-schema#label>`. The `langtag` must
+  // be non-empty and must not include the leading `@`; `stringWithBrackets` is
+  // handled exactly as in `fromIriref`.
+  static Iri fromLangtagAndIriref(std::string_view langtag,
+                                  std::string_view stringWithBrackets);
+
+  // Create QLever's internal entity IRI for the language tag `langtag` (e.g.
+  // `en` -> `<http://qlever.cs.uni-freiburg.de/builtin-functions/@en>`). Those
+  // IRIs are the objects of the internal `ql:langtag` triples that implement
+  // the efficient language filter.
+  static Iri fromLangtag(std::string_view langtag);
 
   // Like `fromIriref`, but first validate that `stringWithBrackets` is a
   // syntactically valid `IRIREF` and `throw` an `ad_utility::Exception`
@@ -154,6 +198,19 @@ class Iri : public BasicIri<true> {
   static Iri fromIrirefConsiderBase(std::string_view iriStringWithBrackets,
                                     const qlever::util::ParsedUri& baseUri);
 
+  // Like `fromIrirefConsiderBase`, but for an `Iri` that is already in QLever's
+  // internal representation (see the class comment). Its escape sequences have
+  // already been resolved, so they must not be resolved a second time; a
+  // backslash in this `Iri` is therefore an ordinary character and not the
+  // start of an escape sequence.
+  Iri resolveAgainstBase(const qlever::util::ParsedUri& baseUri) const;
+
+  // Like `fromLangtagAndIriref`, but for an `Iri` that is already in QLever's
+  // internal representation (see the class comment), so that its escape
+  // sequences are not resolved a second time. The `langtag` must be non-empty
+  // and must not include the leading `@`.
+  Iri withLanguageTag(std::string_view langtag) const;
+
   // Create an `Iri` object given from the given `ParsedUri` object.
   static Iri fromUri(const qlever::util::ParsedUri& uri);
 };
@@ -164,7 +221,22 @@ class IriView : public BasicIri<false> {
   using BasicIri<false>::BasicIri;
 
  private:
+  // The qualified name is needed, because inside a class derived from
+  // `BasicIri<...>` GCC 8 resolves a plain `BasicIri` to the specialization
+  // of the base class.
+  template <bool>
+  friend class ::ad_utility::triple_component::BasicIri;
   explicit IriView(BasicIri<false>&& base) : BasicIri<false>(std::move(base)) {}
+
+  // Only for the corresponding constructor of `LiteralOrIriView` (see there).
+  friend class LiteralOrIriView;
+  template <bool isOwning>
+  IriView(const BasicIri<isOwning>& equal [[maybe_unused]],
+          std::string_view storage)
+      : BasicIri<false>{storage} {
+    AD_EXPENSIVE_CHECK(storage ==
+                       std::string_view{equal.toStringRepresentation()});
+  }
 
  public:
   template <typename H>
@@ -176,6 +248,12 @@ class IriView : public BasicIri<false> {
     return IriView{BasicIri<false>::fromStringRepresentation(sv)};
   }
 };
+
+// _____________________________________________________________________________
+template <bool isOwning>
+Iri BasicIri<isOwning>::toOwned() const {
+  return Iri{BasicIri<true>{std::string{iri_}}};
+}
 
 }  // namespace ad_utility::triple_component
 

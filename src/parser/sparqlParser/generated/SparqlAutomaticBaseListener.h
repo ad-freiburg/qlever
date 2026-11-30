@@ -24,6 +24,13 @@ class SparqlAutomaticBaseListener : public SparqlAutomaticListener {
   virtual void exitPrologue(
       SparqlAutomaticParser::PrologueContext* /*ctx*/) override {}
 
+  virtual void enterNamedSubqueryDefinition(
+      SparqlAutomaticParser::NamedSubqueryDefinitionContext* /*ctx*/) override {
+  }
+  virtual void exitNamedSubqueryDefinition(
+      SparqlAutomaticParser::NamedSubqueryDefinitionContext* /*ctx*/) override {
+  }
+
   virtual void enterBaseDecl(
       SparqlAutomaticParser::BaseDeclContext* /*ctx*/) override {}
   virtual void exitBaseDecl(
@@ -304,6 +311,11 @@ class SparqlAutomaticBaseListener : public SparqlAutomaticListener {
       SparqlAutomaticParser::GraphPatternNotTriplesContext* /*ctx*/) override {}
   virtual void exitGraphPatternNotTriples(
       SparqlAutomaticParser::GraphPatternNotTriplesContext* /*ctx*/) override {}
+
+  virtual void enterIncludeClause(
+      SparqlAutomaticParser::IncludeClauseContext* /*ctx*/) override {}
+  virtual void exitIncludeClause(
+      SparqlAutomaticParser::IncludeClauseContext* /*ctx*/) override {}
 
   virtual void enterOptionalGraphPattern(
       SparqlAutomaticParser::OptionalGraphPatternContext* /*ctx*/) override {}
@@ -602,6 +614,21 @@ class SparqlAutomaticBaseListener : public SparqlAutomaticListener {
       SparqlAutomaticParser::VarOrTermContext* /*ctx*/) override {}
   virtual void exitVarOrTerm(
       SparqlAutomaticParser::VarOrTermContext* /*ctx*/) override {}
+
+  virtual void enterTripleTerm(
+      SparqlAutomaticParser::TripleTermContext* /*ctx*/) override {}
+  virtual void exitTripleTerm(
+      SparqlAutomaticParser::TripleTermContext* /*ctx*/) override {}
+
+  virtual void enterTripleTermSubject(
+      SparqlAutomaticParser::TripleTermSubjectContext* /*ctx*/) override {}
+  virtual void exitTripleTermSubject(
+      SparqlAutomaticParser::TripleTermSubjectContext* /*ctx*/) override {}
+
+  virtual void enterTripleTermObject(
+      SparqlAutomaticParser::TripleTermObjectContext* /*ctx*/) override {}
+  virtual void exitTripleTermObject(
+      SparqlAutomaticParser::TripleTermObjectContext* /*ctx*/) override {}
 
   virtual void enterVarOrIri(
       SparqlAutomaticParser::VarOrIriContext* /*ctx*/) override {}

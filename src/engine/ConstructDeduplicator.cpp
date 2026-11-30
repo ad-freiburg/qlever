@@ -26,22 +26,22 @@ bool TripleDeduplicator::insert(const DeduplicationKey& key) {
 TripleDeduplicator::Deduplicator TripleDeduplicator::makeDeduplicator(
     const DeduplicationMode& mode,
     const QueryExecutionContext& queryExecutionContext) {
-  return std::visit(
-      OverloadCallOperator{
-          [](const DeduplicationMode::None&) -> Deduplicator {
-            AD_CONTRACT_CHECK(false,
+  return std::visit(OverloadCallOperator{
+                        [](const DeduplicationMode::None&) -> Deduplicator {
+                          AD_CONTRACT_CHECK(
+                              false,
                               "No `Deduplicator` may be constructed for "
                               "`DeduplicationMode::None`.");
-          },
-          [&queryExecutionContext](
-              const DeduplicationMode::Global&) -> Deduplicator {
-            return HashSetWithMemoryLimit<DeduplicationKey>{
-                queryExecutionContext.getAllocator()};
-          },
-          [](const DeduplicationMode::BatchWise& batchWise) -> Deduplicator {
-            return LruDeduplicationCache{batchWise.batchSize_};
-          }},
-      mode.value_);
+                        },
+                        [&queryExecutionContext](
+                            const DeduplicationMode::Full&) -> Deduplicator {
+                          return HashSetWithMemoryLimit<DeduplicationKey>{
+                              queryExecutionContext.getAllocator()};
+                        },
+                        [](const DeduplicationMode::Lru& lru) -> Deduplicator {
+                          return LruDeduplicationCache{lru.capacity_};
+                        }},
+                    mode.value_);
 }
 
 //______________________________________________________________________________
@@ -52,6 +52,7 @@ ConstructDeduplicator::ConstructDeduplicator(
     : mode_{mode},
       queryExecutionContext_{queryExecutionContext},
       maxDedupVocabBytes_{computeMaxDedupVocabBytes(mode, maxDedupVocabSize)},
+      dedupVocab_{queryExecutionContext.getAllocator()},
       filter_{mode, queryExecutionContext} {}
 
 //______________________________________________________________________________
@@ -64,7 +65,9 @@ DeduplicationKey ConstructDeduplicator::makeFullTripleKey(
         return c.dedupId_.value();
       },
       [&ctx, rowIdxInIdTable](const PrecomputedVariable& v) {
-        return ctx.idTable_[rowIdxInIdTable][v.columnIndex_];
+        // Convert to `Id`, because the element access may yield a proxy
+        // reference, but all overloads have to return the same type.
+        return static_cast<Id>(ctx.idTable_[rowIdxInIdTable][v.columnIndex_]);
       },
       [](const PrecomputedBlankNode&) -> ValueId {
         // Blank-node triples bypass deduplication, so
@@ -93,13 +96,6 @@ bool ConstructDeduplicator::isNew(size_t templateTripleIdx,
       tmpl.preprocessedTriples_[templateTripleIdx], rowIdxInIdTable, ctx));
 }
 
-//______________________________________________________________________________
-void ConstructDeduplicator::seedGroundTriple(const DeduplicationKey& key) {
-  // Reset only at a triple boundary, never mid-key (would dangle the key).
-  resetIfVocabTooLarge();
-  filter_.insert(canonicalizeKey(key));
-}
-
 // Approximate size of a single full-triple dedup key: three `ValueId`s. Used to
 // relate the `dedupVocab_` budget to the number of keys the filter itself
 // holds.
@@ -114,12 +110,11 @@ size_t ConstructDeduplicator::computeMaxDedupVocabBytes(
   if (maxDedupVocabSize.has_value()) {
     return maxDedupVocabSize.value().getBytes();
   }
-  if (const auto* batchWise =
-          std::get_if<DeduplicationMode::BatchWise>(&mode.value_)) {
-    return batchWise->batchSize_ * bytesPerDedupKey;
+  if (const auto* lru = std::get_if<DeduplicationMode::Lru>(&mode.value_)) {
+    return lru->capacity_ * bytesPerDedupKey;
   }
   // We do not track the memory usage of the `dedupVocab_` for
-  // `DeduplicationMode::Global` explicitly, thus this threshold is unused.
+  // `DeduplicationMode::Full` explicitly, thus this threshold is unused.
   // Return a dummy `0`.
   return 0;
 }
@@ -130,49 +125,37 @@ ValueId ConstructDeduplicator::canonicalize(ValueId id) {
     return id;
   }  // fast path
   const auto& entry = *id.getLocalVocabIndex();
-  // If the same term also exists in the index vocabulary, use its `VocabIndex`
-  // `Id`. Otherwise the term reached via a `LocalVocab` (e.g. produced by
-  // `STR`) and the same term coming from the data would yield different `Id`s,
-  // and since `DeduplicationKey`s compare bitwise, that duplicate would be
-  // missed. `positionInVocab` returns a half-open range that is at most one
-  // wide, so `lowerBound != upperBound` means an exact match at `lowerBound`.
-  const auto [lowerBound, upperBound] = entry.positionInVocab();
-  if (lowerBound != upperBound) {
-    return ValueId::fromBits(lowerBound.get());
-  }
   const size_t sizeBefore = dedupVocab_.size();
-  const auto* index = dedupVocab_.getIndexAndAddIfNotContained(entry);
-  // Only `BatchWise` bounds the size of `dedupVocab_`, so only there do we
-  // track the vocab's byte size and check the threshold. We do not track the
-  // size of the `dedupVocab_` for `Global` mode, but delegate it in this case
-  // to the `LocalVocab` class itself.
+  // NOTE: `getIdAndAddIfNotContained` (not `getIndexAndAddIfNotContained`) is
+  // essential here: a term reached via a `LocalVocab` (e.g. produced by `STR`)
+  // and the same term coming from the data would otherwise yield different
+  // `Id`s, and since `DeduplicationKey`s compare bitwise, that duplicate would
+  // be missed.
+  ValueId canonicalId = dedupVocab_.getIdAndAddIfNotContained(entry);
+  // Only `Lru` bounds the size of `dedupVocab_`, so only there do we
+  // track the vocab's byte size and check the threshold. In `Full` mode, the
+  // size of the `dedupVocab_` is only bounded by the memory limit of the
+  // query, toward which its words count (see the class comment of
+  // `LocalVocab`).
   const bool addedNewString = dedupVocab_.size() != sizeBefore;
-  if (isBatchWise() && addedNewString) {
+  if (isLru() && addedNewString) {
     dedupVocabBytes_ += entry.toStringRepresentation().size();
   }
-  return ValueId::makeFromLocalVocabIndex(index);
-}
-
-//______________________________________________________________________________
-DeduplicationKey ConstructDeduplicator::canonicalizeKey(DeduplicationKey key) {
-  for (ValueId& id : key) {
-    id = canonicalize(id);
-  }
-  return key;
+  return canonicalId;
 }
 
 //______________________________________________________________________________
 void ConstructDeduplicator::resetIfVocabTooLarge() {
-  // Only `BatchWise` bounds its vocab here; `Global` must stay exact and is
+  // Only `Lru` bounds its vocab here; `Full` must stay exact and is
   // never reset.
-  if (!isBatchWise()) {
+  if (!isLru()) {
     return;
   }
   if (dedupVocabBytes_ < maxDedupVocabBytes_) {
     return;
   }
   filter_ = TripleDeduplicator{mode_, queryExecutionContext_};
-  dedupVocab_ = LocalVocab();
+  dedupVocab_ = LocalVocab{queryExecutionContext_.get().getAllocator()};
   dedupVocabBytes_ = 0;
 }
 

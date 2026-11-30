@@ -186,7 +186,7 @@ TEST(SparqlParser, Create) {
 TEST(SparqlParser, Add) {
   auto expectAdd = ExpectCompleteParse<&Parser::add>{defaultPrefixMap};
   auto expectAddFails = ExpectParseFails<&Parser::add>{defaultPrefixMap};
-  auto Iri = TripleComponent::Iri::fromIriref;
+  auto Iri = ad_utility::testing::iri;
 
   auto addMatcher = ElementsAre(m::AddAll(Iri("<foo>"), Iri("<bar>")));
   expectAdd("ADD GRAPH <baz> to GRAPH <baz>", IsEmpty());
@@ -203,7 +203,7 @@ TEST(SparqlParser, Add) {
 TEST(SparqlParser, Clear) {
   auto expectClear = ExpectCompleteParse<&Parser::clear>{defaultPrefixMap};
   auto expectClearFails = ExpectParseFails<&Parser::clear>{defaultPrefixMap};
-  auto Iri = TripleComponent::Iri::fromIriref;
+  auto Iri = ad_utility::testing::iri;
 
   using GVB = parsedQuery::GroupGraphPattern::GraphVariableBehaviour;
   expectClear("CLEAR ALL", m::Clear(Variable("?g"), GVB::ALL));
@@ -218,7 +218,7 @@ TEST(SparqlParser, Drop) {
   // graph existence)
   auto expectDrop = ExpectCompleteParse<&Parser::drop>{defaultPrefixMap};
   auto expectDropFails = ExpectParseFails<&Parser::drop>{defaultPrefixMap};
-  auto Iri = TripleComponent::Iri::fromIriref;
+  auto Iri = ad_utility::testing::iri;
 
   using GVB = parsedQuery::GroupGraphPattern::GraphVariableBehaviour;
   expectDrop("DROP ALL", m::Clear(Variable("?g"), GVB::ALL));
@@ -231,7 +231,7 @@ TEST(SparqlParser, Drop) {
 TEST(SparqlParser, Move) {
   auto expectMove = ExpectCompleteParse<&Parser::move>{defaultPrefixMap};
   auto expectMoveFails = ExpectParseFails<&Parser::move>{defaultPrefixMap};
-  auto Iri = TripleComponent::Iri::fromIriref;
+  auto Iri = ad_utility::testing::iri;
 
   // Moving a graph onto itself changes nothing
   expectMove("MOVE SILENT DEFAULT TO DEFAULT", testing::IsEmpty());
@@ -246,7 +246,7 @@ TEST(SparqlParser, Move) {
 TEST(SparqlParser, Copy) {
   auto expectCopy = ExpectCompleteParse<&Parser::copy>{defaultPrefixMap};
   auto expectCopyFails = ExpectParseFails<&Parser::copy>{defaultPrefixMap};
-  auto Iri = TripleComponent::Iri::fromIriref;
+  auto Iri = ad_utility::testing::iri;
 
   // Copying a graph onto itself changes nothing
   expectCopy("COPY SILENT DEFAULT TO DEFAULT", testing::IsEmpty());
@@ -408,5 +408,48 @@ TEST(SparqlParser, BlankNodesInUpdate) {
   // DELETE with blank nodes is forbidden by the SPARQL standard.
   expectUpdateFails("DELETE WHERE { _:b <p> _:b}");
   expectUpdateFails("DELETE DATA { _:b <p> _:b}");
+}
+
+// Test that the triples of an update count towards the memory limit of the
+// allocator that is passed to the parser. The memory of the parsed update has
+// to grow with the number of its triples by at least the size of the triples.
+TEST(SparqlParser, updateTriplesAllocationsCountTowardsMemoryLimit) {
+  // Parse the update that is created by `makeUpdate(n)` and return the memory
+  // (in bytes) that the resulting `ParsedQuery` has allocated from the
+  // allocator.
+  auto memoryUsedByParsedUpdate = [](const auto& makeUpdate, size_t n) {
+    ad_utility::BlankNodeManager blankNodeManager;
+    auto allocator = ad_utility::testing::makeAllocator(
+        ad_utility::MemorySize::megabytes(100));
+    const size_t memoryLeftBefore = allocator.amountMemoryLeft().getBytes();
+    auto parsed = SparqlParser::parseUpdate(
+        &blankNodeManager, ad_utility::testing::encodedIriManager(), allocator,
+        makeUpdate(n));
+    return memoryLeftBefore - allocator.amountMemoryLeft().getBytes();
+  };
+  auto expectGrowth = [&memoryUsedByParsedUpdate](const auto& makeUpdate) {
+    constexpr size_t numSmall = 10;
+    constexpr size_t numLarge = 1000;
+    EXPECT_GE(memoryUsedByParsedUpdate(makeUpdate, numLarge),
+              memoryUsedByParsedUpdate(makeUpdate, numSmall) +
+                  (numLarge - numSmall) * sizeof(SparqlTripleSimpleWithGraph));
+  };
+  // Create `n` different triples that can be used in all of the updates below.
+  auto triples = [](size_t n) {
+    std::string result;
+    for (size_t i = 0; i < n; ++i) {
+      absl::StrAppend(&result, "<s", i, "> <p> <o", i, "> . ");
+    }
+    return result;
+  };
+  expectGrowth([&triples](size_t n) {
+    return absl::StrCat("INSERT DATA { ", triples(n), "}");
+  });
+  expectGrowth([&triples](size_t n) {
+    return absl::StrCat("DELETE DATA { ", triples(n), "}");
+  });
+  expectGrowth([&triples](size_t n) {
+    return absl::StrCat("INSERT { ", triples(n), "} WHERE { ?s ?p ?o }");
+  });
 }
 }  // namespace

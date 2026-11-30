@@ -4,9 +4,13 @@
 
 #include "IndexTestHelpers.h"
 
+#include <absl/base/no_destructor.h>
 #include <absl/strings/str_cat.h>
 
 #include <array>
+#include <boost/asio/thread_pool.hpp>
+#include <memory>
+#include <utility>
 
 #include "./GTestHelpers.h"
 #include "./TripleComponentTestHelpers.h"
@@ -19,7 +23,10 @@
 #include "global/SpecialIds.h"
 #include "index/IndexImpl.h"
 #include "index/TextIndexBuilder.h"
+#include "index/TripleComponentConversions.h"
+#include "index/vocabulary/SecondaryVocabulary.h"
 #include "index/vocabulary/VocabularyType.h"
+#include "util/Algorithm.h"
 #include "util/FilesystemHelpers.h"
 #include "util/ProgressBar.h"
 
@@ -27,14 +34,25 @@ using qlever::TextScoringMetric;
 namespace ad_utility::testing {
 
 // ______________________________________________________________
+qlever::Executor singleThreadExecutor() {
+  // Deliberately never destroyed (like the global thread pool, see
+  // `util/GlobalExecutor.h`), such that it outlives the static
+  // `QueryExecutionContext`s of `getQec` that refer to it.
+  static absl::NoDestructor<boost::asio::thread_pool> pool{1};
+  return pool->get_executor();
+}
+
+// ______________________________________________________________
+qlever::Executor multiThreadExecutor() {
+  // Deliberately never destroyed, see `singleThreadExecutor` above.
+  static absl::NoDestructor<boost::asio::thread_pool> pool{4};
+  return pool->get_executor();
+}
+
+// ______________________________________________________________
 Index makeIndexWithTestSettings(ad_utility::MemorySize parserBufferSize) {
   Index index{ad_utility::makeUnlimitedAllocator<Id>()};
   index.setNumTriplesPerBatch(2);
-  EXTERNAL_ID_TABLE_SORTER_IGNORE_MEMORY_LIMIT_FOR_TESTING = true;
-  // Decrease various default batch sizes such that there are multiple batches
-  // also for the very small test indices (important for test coverage).
-  BUFFER_SIZE_PARTIAL_TO_GLOBAL_ID_MAPPINGS() = 10;
-  DEFAULT_PROGRESS_BAR_BATCH_SIZE = 2;
   index.memoryLimitIndexBuilding() = 50_MB;
   index.parserBufferSize() =
       parserBufferSize;  // Note that the default value remains unchanged, but
@@ -45,32 +63,15 @@ Index makeIndexWithTestSettings(ad_utility::MemorySize parserBufferSize) {
   return index;
 }
 
-std::vector<std::string> getAllIndexFilenames(
-    const std::string& indexBasename) {
-  return {indexBasename + ".ttl",
-          indexBasename + ".index.pos",
-          indexBasename + ".index.pos.meta",
-          indexBasename + ".index.pso",
-          indexBasename + ".index.pso.meta",
-          indexBasename + ".index.sop",
-          indexBasename + ".index.sop.meta",
-          indexBasename + ".index.spo",
-          indexBasename + ".index.spo.meta",
-          indexBasename + ".index.ops",
-          indexBasename + ".index.ops.meta",
-          indexBasename + ".index.osp",
-          indexBasename + ".index.osp.meta",
-          indexBasename + ".index.patterns",
-          indexBasename + ".meta-data.json",
-          indexBasename + ".prefixes",
-          indexBasename + ".vocabulary.internal",
-          indexBasename + ".vocabulary.external",
-          indexBasename + ".vocabulary.external.offsets",
-          indexBasename + ".wordsfile",
-          indexBasename + ".docsfile",
-          indexBasename + ".text.index",
-          indexBasename + ".text.vocabulary",
-          indexBasename + ".text.docsDB"};
+// _____________________________________________________________________________
+void deleteTestIndexFiles(const std::string& indexBasename) {
+  std::string prefix = absl::StrCat(indexBasename, ".");
+  qlever::util::deleteFilesInDirectory(
+      ql::filesystem::current_path(),
+      [&prefix](const ql::filesystem::path& path) {
+        return ql::starts_with(path.filename().string(), prefix);
+      },
+      false);
 }
 
 namespace {
@@ -93,13 +94,13 @@ void checkConsistencyBetweenPatternPredicateAndAdditionalColumn(
                              &indexImpl](size_t patternIdx, Id id) {
     const auto& permutation =
         indexImpl.getPermutation(Permutation::Enum::PSO).internalPermutation();
-    auto scanResultHasPattern =
-        permutation.scan(permutation.getScanSpecAndBlocks(
-                             ScanSpecificationAsTripleComponent{
-                                 iriOfHasPattern, id, std::nullopt}
-                                 .toScanSpecification(indexImpl),
-                             locatedTriplesSnapshot),
-                         {}, cancellationDummy, locatedTriplesSnapshot);
+    auto scanResultHasPattern = permutation.scan(
+        permutation.getScanSpecAndBlocks(
+            ScanSpecificationAsTripleComponent{iriOfHasPattern, id,
+                                               std::nullopt}
+                .toScanSpecification(indexImpl),
+            locatedTriplesSnapshot),
+        {}, cancellationDummy, locatedTriplesSnapshot, singleThreadExecutor());
     // Each ID has at most one pattern, it can have none if it doesn't
     // appear as a subject in the knowledge graph.
     AD_CORRECTNESS_CHECK(scanResultHasPattern.numRows() <= 1);
@@ -115,15 +116,25 @@ void checkConsistencyBetweenPatternPredicateAndAdditionalColumn(
   auto checkConsistencyForCol0IdAndPermutation =
       [&](Id col0Id, const Permutation& permutation, size_t subjectColIdx,
           size_t objectColIdx) {
+        // Name the permutation and the relation in the messages of the checks
+        // below, so that a failure can be attributed.
+        SCOPED_TRACE(absl::StrCat(
+            "permutation ", Permutation::toString(permutation.permutation()),
+            ", col0Id ", ::testing::PrintToString(col0Id)));
         auto scanResult = permutation.scan(
             permutation.getScanSpecAndBlocks(
                 ScanSpecification{col0Id, std::nullopt, std::nullopt},
                 locatedTriplesSnapshot),
             std::array{ColumnIndex{ADDITIONAL_COLUMN_INDEX_SUBJECT_PATTERN},
                        ColumnIndex{ADDITIONAL_COLUMN_INDEX_OBJECT_PATTERN}},
-            cancellationDummy, locatedTriplesSnapshot);
+            cancellationDummy, locatedTriplesSnapshot, singleThreadExecutor());
         ASSERT_EQ(scanResult.numColumns(), 4u);
         for (const auto& row : scanResult) {
+          SCOPED_TRACE(absl::StrCat("row ",
+                                    ::testing::PrintToString(Id{row[0]}), " ",
+                                    ::testing::PrintToString(Id{row[1]}), " ",
+                                    ::testing::PrintToString(Id{row[2]}), " ",
+                                    ::testing::PrintToString(Id{row[3]})));
           auto patternIdx = row[2].getInt();
           Id subjectId = row[subjectColIdx];
           checkSingleElement(patternIdx, subjectId);
@@ -149,17 +160,39 @@ void checkConsistencyBetweenPatternPredicateAndAdditionalColumn(
   };
 
   auto predicates = index.getImpl().PSO().getDistinctCol0IdsAndCounts(
-      cancellationDummy, locatedTriplesSnapshot, {});
+      cancellationDummy, locatedTriplesSnapshot, multiThreadExecutor(), {});
   for (const auto& predicate : predicates.getColumn(0)) {
     checkConsistencyForPredicate(predicate);
   }
   auto objects = index.getImpl().OSP().getDistinctCol0IdsAndCounts(
-      cancellationDummy, locatedTriplesSnapshot, {});
+      cancellationDummy, locatedTriplesSnapshot, multiThreadExecutor(), {});
   for (const auto& object : objects.getColumn(0)) {
     checkConsistencyForObject(object);
   }
   // NOTE: The SPO and SOP permutations currently don't have patterns stored.
   // with them.
+}
+
+// Set the global settings that make the index building of the very small test
+// indices exercise the same code paths as that of large indices, and return a
+// cleanup that restores the previous values of these settings when it is
+// destroyed.
+//
+// NOTE: The settings are global, so setting them without such a cleanup would
+// make every test that runs afterwards silently depend on them.
+[[nodiscard]] auto setGlobalIndexBuildingSettingsForTesting() {
+  bool previousIgnoreMemoryLimit =
+      EXTERNAL_ID_TABLE_SORTER_IGNORE_MEMORY_LIMIT_FOR_TESTING.exchange(true);
+  // Decrease various default batch sizes such that there are multiple batches
+  // also for the very small test indices (important for test coverage).
+  size_t previousProgressBarBatchSize =
+      std::exchange(DEFAULT_PROGRESS_BAR_BATCH_SIZE, 2);
+  return absl::Cleanup{
+      [previousIgnoreMemoryLimit, previousProgressBarBatchSize] {
+        EXTERNAL_ID_TABLE_SORTER_IGNORE_MEMORY_LIMIT_FOR_TESTING =
+            previousIgnoreMemoryLimit;
+        DEFAULT_PROGRESS_BAR_BATCH_SIZE = previousProgressBarBatchSize;
+      }};
 }
 }  // namespace
 
@@ -170,6 +203,9 @@ Index makeTestIndex(const std::string& indexBasename, TestIndexConfig c) {
   // stream when it goes out of scope at the end of this function.
   std::ostringstream ignoreLogStream;
   auto logCleanup = setGlobalLoggingStreamForTesting(&ignoreLogStream);
+  // The returned cleanup likewise restores the previous global settings for the
+  // index building at the end of this function.
+  auto settingsCleanup = setGlobalIndexBuildingSettingsForTesting();
   // Remove previous index files. This is necessary because if we previously
   // built the same index without patterns or all 6 permutations, we wouldn't
   // overwrite the patterns or the missing permutations. This would lead to a
@@ -180,11 +216,16 @@ Index makeTestIndex(const std::string& indexBasename, TestIndexConfig c) {
   static constexpr std::array<std::string_view, 6> suffixes{
       VOCAB_SUFFIX,       ".index",          ".internal.index",
       CONFIGURATION_FILE, ".update-triples", ".allocated-graphs-state"};
+  // Build the prefixes once, the directory may contain many files.
+  auto prefixes = ad_utility::transformArray(
+      suffixes, [&indexBasename](std::string_view suffix) {
+        return absl::StrCat(indexBasename, suffix);
+      });
   qlever::util::deleteFilesInDirectory(
-      fs::current_path(), [&indexBasename](const auto& path) {
+      fs::current_path(), [&prefixes](const auto& path) {
         std::string name = path.filename().string();
-        return ql::ranges::any_of(suffixes, [&](std::string_view suffix) {
-          return ql::starts_with(name, absl::StrCat(indexBasename, suffix));
+        return ql::ranges::any_of(prefixes, [&name](const std::string& prefix) {
+          return ql::starts_with(name, prefix);
         });
       });
   std::string inputFilename = indexBasename + ".ttl";
@@ -195,6 +236,14 @@ Index makeTestIndex(const std::string& indexBasename, TestIndexConfig c) {
         "<label> \"Beta\". <x> <is-a> <y>. <y> <is-a> <x>. <z> <label> "
         "\"zz\"@en . <zz> <label> <zz> .";
   }
+
+  // Use the explicitly configured vocabulary type, or a random one otherwise.
+  // Name it in the messages of all the checks of the index below, so that a
+  // failure that only occurs with one of the random types can be reproduced.
+  VocabularyType vocabularyType =
+      c.vocabularyType.has_value() ? c.vocabularyType.value()
+                                   : VocabularyType::randomForIndexBuilding();
+  SCOPED_TRACE(absl::StrCat("vocabulary type ", vocabularyType.toString()));
 
   BUFFER_SIZE_JOIN_PATTERNS_WITH_OSP() = 2;
   {
@@ -210,32 +259,41 @@ Index makeTestIndex(const std::string& indexBasename, TestIndexConfig c) {
       settingsJson["prefixes-external"] = std::vector<std::string>{""};
       settingsJson["languages-internal"] = std::vector<std::string>{""};
     }
+    for (const auto& [key, value] : c.additionalSettings) {
+      settingsJson[key] = nlohmann::json::parse(value);
+    }
     settingsFile << settingsJson.dump();
   }
   {
     Index index = makeIndexWithTestSettings(c.parserBufferSize);
-    // This is enough for 2 triples per block. This is deliberately chosen as a
-    // small value, s.t. the tiny knowledge graphs from unit tests also contain
-    // multiple blocks. Should this value or the semantics of it (how many
-    // triples it may store) ever change, then some unit tests might have to be
-    // adapted.
-    index.blocksizePermutationsPerColumn() = c.blocksizePermutations;
+    // By default 2 triples per block. This is deliberately chosen as a small
+    // value, s.t. the tiny knowledge graphs from unit tests also contain
+    // multiple blocks. Should this value ever change, then some unit tests
+    // might have to be adapted.
+    index.rowsPerBlock() = c.rowsPerBlock;
     index.setOnDiskBase(indexBasename);
     index.usePatterns() = c.usePatterns;
     index.setSettingsFile(inputFilename + ".settings.json");
     index.loadAllPermutations() = c.loadAllPermutations;
     index.addHasWordTriples() = c.addHasWordTriples;
+    index.getImpl().setHasWordNormalization(c.hasWordNormalization);
+    index.getImpl().setHasWordRestrictPredicates(c.hasWordRestrictPredicates);
     qlever::InputFileSpecification spec{inputFilename, c.indexType,
                                         std::nullopt};
-    // randomly choose one of the vocabulary implementations
-    index.getImpl().setVocabularyTypeForIndexBuilding(
-        c.vocabularyType.has_value() ? c.vocabularyType.value()
-                                     : VocabularyType::random());
-    if (c.encodedPrefixesWithoutAngleBrackets.has_value()) {
-      index.getImpl().setPrefixesForEncodedValues(
-          std::move(c.encodedPrefixesWithoutAngleBrackets.value()));
+    if (c.parseInParallel.has_value()) {
+      spec.parseInParallel_ = c.parseInParallel.value();
+      spec.parseInParallelSetExplicitly_ = true;
     }
-    index.createFromFiles({spec});
+    index.getImpl().setVocabularyTypeForIndexBuilding(vocabularyType);
+    index.getImpl().setGeoPointEncodingForIndexBuilding(c.geoPointEncoding);
+    if (c.encodedPrefixesWithoutAngleBrackets.has_value() ||
+        !c.encodedIriPatterns.empty()) {
+      index.getImpl().setPrefixesForEncodedValues(
+          std::move(c.encodedPrefixesWithoutAngleBrackets)
+              .value_or(std::vector<std::string>{}),
+          std::move(c.encodedIriPatterns));
+    }
+    index.createFromFiles({spec}, c.numThreads);
     if (c.createTextIndex) {
 #ifdef QLEVER_REDUCED_FEATURE_SET_FOR_CPP17
       throw std::runtime_error("The text index is not available in C++17 mode");
@@ -311,6 +369,11 @@ Index makeTestIndex(const std::string& indexBasename, TestIndexConfig c) {
     index.addTextFromOnDiskIndex();
   }
 
+  if (c.secondaryVocabWords.has_value()) {
+    index.getImpl().setSecondaryVocab(
+        std::make_shared<SecondaryVocabulary>(c.secondaryVocabWords.value()));
+  }
+
   if (c.usePatterns && c.loadAllPermutations) {
     checkConsistencyBetweenPatternPredicateAndAdditionalColumn(index);
   }
@@ -351,6 +414,11 @@ QueryExecutionContext* getQec(const std::string& indexBasenamePrefix,
   // inside the `QueryExecutionContext` remain stable even when moving the
   // `Context`.
   struct Context {
+    // The owner of the memory limit of `qec_`, which only holds a non-owning
+    // copy, so that copying its allocator costs no atomic operation. It is
+    // declared first, so that it outlives all the copies of that allocator
+    // (e.g. those in the results stored in `cache_`).
+    ad_utility::AllocatorWithLimit<Id> owningAllocator_;
     TypeErasedCleanup cleanup_;
     std::shared_ptr<Index> index_;
     std::unique_ptr<QueryResultCache> cache_;
@@ -358,9 +426,9 @@ QueryExecutionContext* getQec(const std::string& indexBasenamePrefix,
     std::shared_ptr<MaterializedViewsManager> materializedViewsManager_;
     std::shared_ptr<QueryExecutionContext> qec_ =
         std::make_unique<QueryExecutionContext>(
-            index_, cache_.get(), makeAllocator(MemorySize::megabytes(100)),
-            SortPerformanceEstimator{}, namedCache_.get(),
-            materializedViewsManager_);
+            index_, cache_.get(), owningAllocator_.nonOwningCopy(),
+            namedCache_.get(), materializedViewsManager_,
+            singleThreadExecutor());
   };
 
   static ad_utility::HashMap<std::pair<TestIndexConfig, std::string>, Context>
@@ -375,14 +443,9 @@ QueryExecutionContext* getQec(const std::string& indexBasenamePrefix,
                      contextMap.size());
     contextMap.emplace(
         std::pair<TestIndexConfig, std::string>{c, indexBasenamePrefix},
-        Context{TypeErasedCleanup{[testIndexBasename]() {
-                  for (const std::string& indexFilename :
-                       getAllIndexFilenames(testIndexBasename)) {
-                    // Don't log when a file can't be deleted,
-                    // because the logging might already be
-                    // destroyed.
-                    ad_utility::deleteFile(indexFilename, false);
-                  }
+        Context{makeAllocator(MemorySize::megabytes(100)),
+                TypeErasedCleanup{[testIndexBasename]() {
+                  deleteTestIndexFiles(testIndexBasename);
                 }},
                 std::make_shared<Index>(makeTestIndex(testIndexBasename, c)),
                 std::make_unique<QueryResultCache>(),
@@ -417,7 +480,7 @@ std::function<Id(const std::string&)> makeGetId(const Index& index) {
         return TripleComponent::Literal::fromStringRepresentation(el);
       }
     }();
-    auto id = literalOrIri.toValueId(index);
+    auto id = toValueId(literalOrIri, index);
     AD_CONTRACT_CHECK(id.has_value());
     return id.value();
   };

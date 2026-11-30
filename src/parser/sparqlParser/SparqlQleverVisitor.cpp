@@ -8,6 +8,7 @@
 
 #include "parser/sparqlParser/SparqlQleverVisitor.h"
 
+#include <absl/cleanup/cleanup.h>
 #include <absl/functional/function_ref.h>
 #include <absl/strings/str_split.h>
 #include <absl/time/time.h>
@@ -16,6 +17,7 @@
 #include <string>
 #include <type_traits>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "backports/StartsWithAndEndsWith.h"
@@ -37,6 +39,7 @@
 #include "generated/SparqlAutomaticParser.h"
 #include "global/Constants.h"
 #include "global/RuntimeParameters.h"
+#include "index/TripleComponentConversions.h"
 #include "parser/GraphPatternOperation.h"
 #include "parser/MagicServiceIriConstants.h"
 #include "parser/MagicServiceQuery.h"
@@ -45,7 +48,6 @@
 #include "parser/PathQuery.h"
 #include "parser/Quads.h"
 #include "parser/RdfParser.h"
-#include "parser/SparqlParser.h"
 #include "parser/SpatialQuery.h"
 #include "parser/TextSearchQuery.h"
 #include "parser/TokenizerCtre.h"
@@ -60,6 +62,21 @@
 namespace {
 // CTRE regex pattern for C++17 compatibility
 constexpr ctll::fixed_string iriSchemeRegex = "<[A-Za-z]*[A-Za-z0-9+-.]:";
+
+// Return true iff `lit` is a WKT literal that is invalid according to the
+// strict WKT parsing mode.
+bool isInvalidWkt(const ad_utility::triple_component::Literal& lit) {
+  return lit.hasDatatype() && lit.getDatatype() == GEO_WKT_LITERAL &&
+         !ad_utility::GeometryInfo::isValidWktStrict(
+             lit.toStringRepresentation());
+}
+
+// Error message for an invalid WKT literal passed to a geo function.
+std::string invalidWktMessage(
+    const ad_utility::triple_component::Literal& lit) {
+  return absl::StrCat("Invalid WKT literal given to a GeoSPARQL function: ",
+                      lit.toStringRepresentation());
+}
 }  // namespace
 
 using namespace ad_utility::sparql_types;
@@ -83,6 +100,30 @@ namespace {
 const ad_utility::triple_component::Iri a =
     ad_utility::triple_component::Iri::fromIriref(
         "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>");
+}  // namespace
+
+namespace {
+// Call `function` with `argList[Idxs]...`, moved. Used by
+// `createNaryExpression` below to turn a compile-time `N` into that many moved
+// arguments.
+template <typename F, size_t... Idxs>
+ExpressionPtr invokeWithMovedArgs(F& function, ql::span<ExpressionPtr> argList,
+                                  std::index_sequence<Idxs...>) {
+  return function(std::move(argList[Idxs])...);
+}
+
+// Factory for a callable that creates a `SparqlExpression` with exactly `N`
+// children taken from `argList`, after checking the number of arguments via
+// `checkNumArgs`. Used by `Visitor::processIriFunctionCall` to avoid
+// duplicating this logic for every fixed arity (unary, binary, ternary, ...).
+template <size_t N, typename ArgList, typename CheckNumArgs>
+auto createNaryExpression(ArgList& argList, CheckNumArgs& checkNumArgs) {
+  return [&argList, &checkNumArgs](auto function) {
+    checkNumArgs(N);
+    return invokeWithMovedArgs(function, argList,
+                               std::make_index_sequence<N>{});
+  };
+}
 }  // namespace
 
 // _____________________________________________________________________________
@@ -123,6 +164,24 @@ Variable Visitor::blankNodeToInternalVariable(std::string_view blankNode) {
 }
 
 // _____________________________________________________________________________
+void Visitor::checkBlankNodeLabelIsNotReusedAcrossBasicGraphPatterns(
+    const std::string& label, const antlr4::ParserRuleContext* ctx) {
+  // If the label was already used in the current basic graph pattern, then this
+  // is a legal repetition and there is nothing to do. Otherwise it must not
+  // have been used anywhere else in the query before.
+  if (blankNodeLabelsInCurrentBasicGraphPattern_.insert(label).second &&
+      !allBlankNodeLabels_.insert(label).second) {
+    reportError(
+        ctx,
+        absl::StrCat("The blank node label \"", label,
+                     "\" may not be used in more than one basic graph "
+                     "pattern. Consistently replace that label by a variable "
+                     "if you want the occurrences to match, or by distinct "
+                     "variables or blank node labels if not."));
+  }
+}
+
+// _____________________________________________________________________________
 std::string Visitor::getOriginalInputForContext(
     const antlr4::ParserRuleContext* context) {
   const auto& fullInput = context->getStart()->getInputStream()->toString();
@@ -142,11 +201,66 @@ std::string Visitor::currentTimeAsXsdString() {
 }
 
 // ___________________________________________________________________________
+void Visitor::checkGeoFunctionArgs(ql::span<const ExpressionPtr> args,
+                                   const antlr4::ParserRuleContext* ctx) {
+  // Without the runtime parameter, invalid WKT literals are not an error here,
+  // but only make the geo function evaluate to UNDEF.
+  if (!getRuntimeParameter<&RuntimeParameters::throwOnInvalidWkt_>()) {
+    return;
+  }
+  for (const auto& arg : args) {
+    if (auto var = arg->getVariableOrNullopt()) {
+      geoFunctionArgVariables_.insert(std::move(var).value());
+    } else if (auto lit = dynamic_cast<
+                   const sparqlExpression::StringLiteralExpression*>(
+                   arg.get())) {
+      if (isInvalidWkt(lit->value())) {
+        reportError(ctx, invalidWktMessage(lit->value()));
+      }
+    }
+  }
+}
+
+// ___________________________________________________________________________
+void Visitor::checkWktInValues(ql::span<const GraphPatternOperation> ops,
+                               const antlr4::ParserRuleContext* ctx) const {
+  // Always empty if the runtime parameter `throw-on-invalid-wkt` is not set.
+  if (geoFunctionArgVariables_.empty()) {
+    return;
+  }
+  for (const auto& op : ops) {
+    const auto* values = std::get_if<Values>(&op);
+    if (values == nullptr) {
+      continue;
+    }
+    const auto& [variables, rows] = values->_inlineValues;
+    for (size_t col = 0; col < variables.size(); ++col) {
+      if (!geoFunctionArgVariables_.contains(variables[col])) {
+        continue;
+      }
+      for (const auto& row : rows) {
+        if (row[col].isLiteral() && isInvalidWkt(row[col].getLiteral())) {
+          reportError(ctx, invalidWktMessage(row[col].getLiteral()));
+        }
+      }
+    }
+  }
+}
+
+// ___________________________________________________________________________
 ExpressionPtr Visitor::processIriFunctionCall(
-    const TripleComponent::Iri& iri, std::vector<ExpressionPtr> argList,
-    const antlr4::ParserRuleContext* ctx) {
-  std::string_view functionName = asStringViewUnsafe(iri.getContent());
+    const TripleComponent::Iri& iri, qlm::vector<ExpressionPtr> argList,
+    bool distinct, const antlr4::ParserRuleContext* ctx) {
+  std::string_view functionName = iri.getContent();
   std::string_view prefixName;
+
+  // Only a custom aggregate may have `DISTINCT` before its argument list
+  // (SPARQL 1.1 grammar note 15), and `ql:stdev` is currently the only one.
+  if (distinct && functionName != absl::StrCat(QL_PREFIX.second, "stdev")) {
+    reportNotSupported(ctx,
+                       "DISTINCT for the argument list of an IRI function "
+                       "that is not an aggregate is");
+  }
   // Helper lambda that checks if `functionName` starts with the given prefix.
   // If yes, remove the prefix from `functionName` and set
   // `prefixName` to the short name of the prefix; see `global/Constants.h`.
@@ -169,30 +283,20 @@ ExpressionPtr Visitor::processIriFunctionCall(
     static std::array<std::string, 6> wordForNumArgs = {
         "no", "one", "two", "three", "four", "five"};
     if (argList.size() != numArgs) {
-      reportError(ctx,
-                  absl::StrCat("Function ", prefixName, functionName, " takes ",
-                               numArgs < 5 ? wordForNumArgs[numArgs]
-                                           : std::to_string(numArgs),
-                               numArgs == 1 ? " argument" : " arguments"));
+      reportError(ctx, absl::StrCat("Function ", prefixName, ":", functionName,
+                                    " takes ",
+                                    numArgs < 5 ? wordForNumArgs[numArgs]
+                                                : std::to_string(numArgs),
+                                    numArgs == 1 ? " argument" : " arguments"));
     }
   };
 
   using namespace sparqlExpression;
-  // Create `SparqlExpression` with one child.
-  auto createUnary =
-      CPP_template_lambda(&argList, &checkNumArgs)(typename F)(F function)(
-          requires std::is_invocable_r_v<ExpressionPtr, F, ExpressionPtr>) {
-    checkNumArgs(1);  // Check is unary.
-    return function(std::move(argList[0]));
-  };
-  // Create `SparqlExpression` with two children.
-  auto createBinary =
-      CPP_template_lambda(&argList, &checkNumArgs)(typename F)(F function)(
-          requires std::is_invocable_r_v<ExpressionPtr, F, ExpressionPtr,
-                                         ExpressionPtr>) {
-    checkNumArgs(2);  // Check is binary.
-    return function(std::move(argList[0]), std::move(argList[1]));
-  };
+  // Create `SparqlExpression`s with a fixed number of children, checking the
+  // number of arguments beforehand.
+  auto createUnary = createNaryExpression<1>(argList, checkNumArgs);
+  auto createBinary = createNaryExpression<2>(argList, checkNumArgs);
+  auto createTernary = createNaryExpression<3>(argList, checkNumArgs);
   // Create `SparqlExpression` with two or three children (currently used for
   // backward-compatible geof:distance function)
   auto createBinaryOrTernary =
@@ -226,6 +330,7 @@ ExpressionPtr Visitor::processIriFunctionCall(
       {"centroid", &makeCentroidExpression},
       {"envelope", &makeEnvelopeExpression},
       {"geometryType", &makeGeometryTypeExpression},
+      {"getSRID", &makeCrsTypeExpression},
       {"minX", &makeBoundingCoordinateExpression<MIN_X>},
       {"minY", &makeBoundingCoordinateExpression<MIN_Y>},
       {"maxX", &makeBoundingCoordinateExpression<MAX_X>},
@@ -233,13 +338,15 @@ ExpressionPtr Visitor::processIriFunctionCall(
       {"metricArea", &makeMetricAreaExpression},
       {"numGeometries", &makeNumGeometriesExpression},
       {"metricLength", &makeMetricLengthExpression},
+      {"asGeoJSON", &makeAsGeoJsonExpression},
   };
-  using enum SpatialJoinType;
+  using enum SpatialJoinType::Enum;
   static const BinaryFuncTable geoBinaryFuncs{
       {"metricDistance", &makeMetricDistExpression},
       {"length", &makeLengthExpression},
       {"area", &makeAreaExpression},
       {"geometryN", &makeGeometryNExpression},
+      {"transform", &makeTransformExpression},
       // Geometric relation functions
       {"sfIntersects", &makeGeoRelationExpression<INTERSECTS>},
       {"sfContains", &makeGeoRelationExpression<CONTAINS>},
@@ -250,8 +357,11 @@ ExpressionPtr Visitor::processIriFunctionCall(
       {"sfOverlaps", &makeGeoRelationExpression<OVERLAPS>},
       {"sfWithin", &makeGeoRelationExpression<WITHIN>}};
   if (checkPrefix(GEOF_PREFIX)) {
+    checkGeoFunctionArgs(argList, ctx);
     if (functionName == "distance") {
       return createBinaryOrTernary(&makeDistWithUnitExpression);
+    } else if (functionName == "relate") {
+      return createTernary(&makeDe9imRelationExpression);
     } else if (ad_utility::contains(geoUnaryFuncs, functionName)) {
       return createUnary(geoUnaryFuncs.at(functionName));
     } else if (ad_utility::contains(geoBinaryFuncs, functionName)) {
@@ -302,12 +412,21 @@ ExpressionPtr Visitor::processIriFunctionCall(
       {"toEpoch", &makeToEpochExpression},
   };
   if (checkPrefix(QL_PREFIX)) {
+    if (ql::starts_with(functionName, "envelope") ||
+        functionName == "simplifyGeometry") {
+      checkGeoFunctionArgs(argList, ctx);
+    }
     if (ad_utility::contains(unaryInternalFuncs, functionName)) {
       return createUnary(unaryInternalFuncs.at(functionName));
     } else if (functionName == "prefix-match") {
       return createBinary(&makePrefixMatchExpression);
     } else if (functionName == "simplifyGeometry") {
       return createBinary(&makeSimplifyGeometryExpression);
+    } else if (functionName == "stdev") {
+      // Alias for the non-standard `STDEV` aggregate.
+      return createUnary([distinct](Ptr child) -> Ptr {
+        return std::make_unique<StdevExpression>(distinct, std::move(child));
+      });
     }
   }
 
@@ -331,12 +450,10 @@ void Visitor::addVisibleVariable(Variable var) {
 template <typename List>
 PathObjectPairs joinPredicateAndObject(const VarOrPath& predicate,
                                        List objectList) {
-  PathObjectPairs tuples;
-  tuples.reserve(objectList.first.size());
-  for (auto& object : objectList.first) {
-    tuples.emplace_back(predicate, std::move(object));
-  }
-  return tuples;
+  return objectList.first | ql::views::transform([&predicate](auto& object) {
+           return PathObjectPairs::value_type{predicate, std::move(object)};
+         }) |
+         ::ranges::to_vector;
 }
 
 // ___________________________________________________________________________
@@ -350,11 +467,20 @@ ParsedQuery Visitor::visit(Parser::QueryContext* ctx) {
   // The prologue (BASE and PREFIX declarations)  only affects the internal
   // state of the visitor.
   visit(ctx->prologue());
+  // The definitions of named subqueries also only affect the internal state.
+  // They are visited in the order in which they appear, so a definition can
+  // `INCLUDE` previously defined named subqueries.
+  visitVector(ctx->namedSubqueryDefinition());
+  // The trailing `VALUES` clause is joined before the projection, so its
+  // variables are also selected by `SELECT *`. The SPARQL 1.1 spec is vague
+  // here, see https://github.com/w3c/rdf-tests/issues/381 for details.
+  postQueryValues_ = visit(ctx->valuesClause());
   auto query =
       visitAlternative<ParsedQuery>(ctx->selectQuery(), ctx->constructQuery(),
                                     ctx->describeQuery(), ctx->askQuery());
-
-  query.postQueryValuesClause_ = visit(ctx->valuesClause());
+  AD_CORRECTNESS_CHECK(!postQueryValues_.has_value(),
+                       "The trailing `VALUES` clause must be consumed by the "
+                       "visitor of the respective query type.");
 
   query._originalString = ctx->getStart()->getInputStream()->toString();
 
@@ -378,13 +504,15 @@ void SparqlQleverVisitor::resetStateForMultipleUpdates() {
     activeDatasetClauses_ = {};
   }
   prologueString_ = {};
-  parsedQuery_ = {};
+  parsedQuery_ = ParsedQuery{allocator()};
   treatBlankNodesAs_ = TreatBlankNodesAs::InternalVariables;
+  allBlankNodeLabels_.clear();
+  blankNodeLabelsInCurrentBasicGraphPattern_.clear();
 }
 
 // ____________________________________________________________________________________
 SelectClause Visitor::visit(Parser::SelectClauseContext* ctx) {
-  SelectClause select;
+  SelectClause select{allocator()};
 
   select.distinct_ = static_cast<bool>(ctx->DISTINCT());
   select.reduced_ = static_cast<bool>(ctx->REDUCED());
@@ -392,7 +520,7 @@ SelectClause Visitor::visit(Parser::SelectClauseContext* ctx) {
   if (ctx->asterisk) {
     select.setAsterisk();
   } else {
-    select.setSelected(visitVector(ctx->varOrAlias()));
+    select.setSelected(visitQlmVector(ctx->varOrAlias()));
   }
   return select;
 }
@@ -417,7 +545,7 @@ Alias Visitor::visit(Parser::AliasWithoutBracketsContext* ctx) {
 // ____________________________________________________________________________________
 parsedQuery::BasicGraphPattern Visitor::toGraphPattern(
     const ad_utility::sparql_types::Triples& triples) const {
-  parsedQuery::BasicGraphPattern pattern{};
+  parsedQuery::BasicGraphPattern pattern{{{}, allocator()}};
   pattern._triples.reserve(triples.size());
   auto toTripleComponent = [this](const auto& item) {
     using T = std::decay_t<decltype(item)>;
@@ -434,11 +562,11 @@ parsedQuery::BasicGraphPattern Visitor::toGraphPattern(
       if (auto encodedId = encodedIriManager_->encode(iriString)) {
         return TripleComponent{*encodedId};
       }
-      return RdfStringParser<TurtleParser<Tokenizer>>::parseTripleObject(
+      return RdfStringParser<TurtleParser<TokenizerCtre>>::parseTripleObject(
           iriString);
     } else {
       static_assert(ad_utility::isSimilar<T, Literal>);
-      return RdfStringParser<TurtleParser<Tokenizer>>::parseTripleObject(
+      return RdfStringParser<TurtleParser<TokenizerCtre>>::parseTripleObject(
           item.toSparql());
     }
   };
@@ -495,12 +623,12 @@ SparqlQleverVisitor::setAndGetDatasetClausesForQuery(
 
 // ____________________________________________________________________________________
 ParsedQuery Visitor::visit(Parser::ConstructQueryContext* ctx) {
-  ParsedQuery query;
+  ParsedQuery query{allocator()};
   query.datasetClauses_ =
       setAndGetDatasetClausesForQuery(visitVector(ctx->datasetClause()));
   if (ctx->constructTemplate()) {
     query._clause = visit(ctx->constructTemplate())
-                        .value_or(parsedQuery::ConstructClause{});
+                        .value_or(parsedQuery::ConstructClause{allocator()});
     visitWhereClause(ctx->whereClause(), query);
   } else {
     // For `CONSTRUCT WHERE`, the CONSTRUCT template and the WHERE clause are
@@ -508,24 +636,26 @@ ParsedQuery Visitor::visit(Parser::ConstructQueryContext* ctx) {
     // variables during `toGraphPattern`.
     auto cleanup = setBlankNodeTreatmentForScope(TreatBlankNodesAs::BlankNodes);
     query._clause = parsedQuery::ConstructClause{
-        visitOptional(ctx->triplesTemplate()).value_or(Triples{})};
+        allocator(), visitOptional(ctx->triplesTemplate()).value_or(Triples{})};
     query._rootGraphPattern._graphPatterns.emplace_back(
         toGraphPattern(query.constructClause().triples_));
   }
   query.addSolutionModifiers(visit(ctx->solutionModifier()),
-                             makeInternalVariableGenerator());
+                             makeInternalVariableGenerator(),
+                             std::exchange(postQueryValues_, std::nullopt));
 
   return query;
 }
 
 // ____________________________________________________________________________________
 ParsedQuery Visitor::visit(Parser::DescribeQueryContext* ctx) {
-  auto describeClause = parsedQuery::Describe{};
+  auto describeClause =
+      parsedQuery::Describe{{}, {}, parsedQuery::Subquery{allocator()}};
   auto describedResources = visitVector(ctx->varOrIri());
 
   // Convert the describe resources (variables or IRIs) from the format that the
   // parser delivers to the one that the `parsedQuery::Describe` struct expects.
-  std::vector<Variable> describedVariables;
+  qlm::vector<Variable> describedVariables{allocator()};
   for (VarOrIri& resource : describedResources) {
     std::visit(ad_utility::OverloadCallOperator{
                    [&describeClause, &describedVariables](const Variable& var) {
@@ -542,38 +672,49 @@ ParsedQuery Visitor::visit(Parser::DescribeQueryContext* ctx) {
   describeClause.datasetClauses_ =
       setAndGetDatasetClausesForQuery(visitVector(ctx->datasetClause()));
 
-  // Parse the WHERE clause and construct a SELECT query from it. For `DESCRIBE
-  // *`, add each visible variable as a resource to describe.
+  // Parse the WHERE clause and construct a SELECT query from it, which computes
+  // the resources to describe. The solution modifiers and the trailing `VALUES`
+  // clause belong to this query, because they apply to the solutions of the
+  // WHERE clause and not to the triples of the description (SPARQL 1.1, sec. 15
+  // and 16.4). For example, `LIMIT 1` describes the resources of one solution.
+  //
+  // NOTE: For `DESCRIBE *`, the query is a `SELECT *` while the solution
+  // modifiers are added (so that a `GROUP BY` is rejected like for `SELECT *`),
+  // and the visible variables are selected and described afterwards, when the
+  // variables of the trailing `VALUES` clause are visible, too.
   visitWhereClause(ctx->whereClause(), parsedQuery_);
+  auto& selectClause = parsedQuery_.selectClause();
   if (describedResources.empty()) {
-    const auto& visibleVariables =
-        parsedQuery_.selectClause().getVisibleVariables();
+    selectClause.setAsterisk();
+  } else {
+    selectClause.setSelected(std::move(describedVariables));
+  }
+  parsedQuery_.addSolutionModifiers(
+      visit(ctx->solutionModifier()), makeInternalVariableGenerator(),
+      std::exchange(postQueryValues_, std::nullopt));
+  if (describedResources.empty()) {
+    auto visibleVariables = selectClause.getVisibleVariables();
     ql::ranges::copy(visibleVariables,
                      std::back_inserter(describeClause.resources_));
-    describedVariables = visibleVariables;
+    selectClause.setSelected(std::move(visibleVariables));
   }
-  auto& selectClause = parsedQuery_.selectClause();
-  selectClause.setSelected(std::move(describedVariables));
   describeClause.whereClause_ = std::move(parsedQuery_);
 
   // Set up the final `ParsedQuery` object for the DESCRIBE query. The clause is
   // a CONSTRUCT query of the form `CONSTRUCT { ?subject ?predicate ?object} {
   // ... }`, with the `parsedQuery::Describe` object from above as the root
-  // graph pattern. The solution modifiers (in particular ORDER BY) are part of
-  // the CONSTRUCT query.
+  // graph pattern.
   //
   // NOTE: The dataset clauses are stored once in `parsedQuery_.datasetClauses_`
   // (which pertains to the CONSTRUCT query that computes the result of the
   // DESCRIBE), and once in `parsedQuery_.describeClause_.datasetClauses_`
   // (which pertains to the SELECT query that computes the resources to be
   // described).
-  parsedQuery_ = ParsedQuery{};
-  parsedQuery_.addSolutionModifiers(visit(ctx->solutionModifier()),
-                                    makeInternalVariableGenerator());
+  parsedQuery_ = ParsedQuery{allocator()};
   parsedQuery_._rootGraphPattern._graphPatterns.emplace_back(
       std::move(describeClause));
   parsedQuery_.datasetClauses_ = activeDatasetClauses_;
-  auto constructClause = ParsedQuery::ConstructClause{};
+  auto constructClause = ParsedQuery::ConstructClause{allocator()};
   using G = GraphTerm;
   using V = Variable;
   constructClause.triples_.push_back(
@@ -585,7 +726,7 @@ ParsedQuery Visitor::visit(Parser::DescribeQueryContext* ctx) {
 
 // ____________________________________________________________________________________
 ParsedQuery Visitor::visit(Parser::AskQueryContext* ctx) {
-  parsedQuery_._clause = ParsedQuery::AskClause{};
+  parsedQuery_._clause = ParsedQuery::AskClause{allocator()};
   parsedQuery_.datasetClauses_ =
       setAndGetDatasetClausesForQuery(visitVector(ctx->datasetClause()));
   visitWhereClause(ctx->whereClause(), parsedQuery_);
@@ -602,18 +743,19 @@ ParsedQuery Visitor::visit(Parser::AskQueryContext* ctx) {
     solutionModifiers.limitOffset_._limit = 1;
     return solutionModifiers;
   };
-  parsedQuery_.addSolutionModifiers(getSolutionModifiers(),
-                                    makeInternalVariableGenerator());
+  parsedQuery_.addSolutionModifiers(
+      getSolutionModifiers(), makeInternalVariableGenerator(),
+      std::exchange(postQueryValues_, std::nullopt));
   return parsedQuery_;
 }
 
 // ____________________________________________________________________________________
 DatasetClause Visitor::visit(Parser::DatasetClauseContext* ctx) {
   if (ctx->defaultGraphClause()) {
-    return {.dataset_ = visit(ctx->defaultGraphClause()), .isNamed_ = false};
+    return {visit(ctx->defaultGraphClause()), false};
   } else {
     AD_CORRECTNESS_CHECK(ctx->namedGraphClause());
-    return {.dataset_ = visit(ctx->namedGraphClause()), .isNamed_ = true};
+    return {visit(ctx->namedGraphClause()), true};
   }
 }
 
@@ -652,6 +794,7 @@ GraphPatternOperation Visitor::visit(Parser::BindContext* ctx) {
   }
 
   auto expression = visitExpressionPimpl(ctx->expression());
+  throwIfContainsAggregate(ctx, expression, "BIND");
   warnOrThrowIfUnboundVariables(ctx, expression, "BIND");
   addVisibleVariable(target);
   return GraphPatternOperation{Bind{std::move(expression), std::move(target)}};
@@ -719,8 +862,9 @@ std::vector<ParsedQuery> Visitor::visit(Parser::Update1Context* ctx) {
         ctx->create(), ctx->copy(), ctx->move(), ctx->add(), ctx->load());
   }
   AD_CORRECTNESS_CHECK(ctx->insertData() || ctx->deleteData());
-  parsedQuery_._clause = visitAlternative<parsedQuery::UpdateClause>(
-      ctx->insertData(), ctx->deleteData());
+  parsedQuery_._clause = parsedQuery::UpdateClause{
+      allocator(),
+      visitAlternative<GraphUpdate>(ctx->insertData(), ctx->deleteData())};
   parsedQuery_.datasetClauses_ = activeDatasetClauses_;
   return {std::move(parsedQuery_)};
 }
@@ -728,7 +872,7 @@ std::vector<ParsedQuery> Visitor::visit(Parser::Update1Context* ctx) {
 // ____________________________________________________________________________________
 ParsedQuery Visitor::visit(Parser::LoadContext* ctx) {
   AD_CORRECTNESS_CHECK(visibleVariables_.empty());
-  GraphPattern pattern;
+  GraphPattern pattern{allocator()};
   auto iri = visit(ctx->iri());
   // The `LOAD` Update operation is translated into something like
   // `INSERT { ?s ?p ?o } WHERE { LOAD_OP <iri> [SILENT] }`. Where `LOAD_OP` is
@@ -743,12 +887,16 @@ ParsedQuery Visitor::visit(Parser::LoadContext* ctx) {
   parsedQuery_.registerVariablesVisibleInQueryBody(visibleVariables_);
   visibleVariables_.clear();
   using Quad = SparqlTripleSimpleWithGraph;
-  std::vector<Quad> toInsert{
-      Quad{Variable("?s"), Variable("?p"), Variable("?o"),
-           ctx->graphRef() ? Quad::Graph(visit(ctx->graphRef()))
-                           : Quad::Graph(std::monostate{})}};
-  parsedQuery_._clause =
-      parsedQuery::UpdateClause{GraphUpdate{{toInsert, LocalVocab{}}, {}}};
+  qlm::vector<Quad> toInsert{
+      {Quad{Variable("?s"), Variable("?p"), Variable("?o"),
+            ctx->graphRef() ? Quad::Graph(visit(ctx->graphRef()))
+                            : Quad::Graph(std::monostate{})}},
+      allocator()};
+  parsedQuery_._clause = parsedQuery::UpdateClause{
+      allocator(),
+      GraphUpdate{{std::move(toInsert),
+                   LocalVocab{ad_utility::makeUnlimitedAllocator<Id>()}},
+                  updateClause::UpdateTriples{allocator()}}};
   return parsedQuery_;
 }
 
@@ -765,13 +913,15 @@ TripleComponent::Iri transformGraph(const GraphOrDefault& graph) {
           }},
       graph);
 }
+}  // namespace
 
 // _____________________________________________________________________________
 // Make a `GraphPatternOperation` that matches all triples in the given graph.
-GraphPatternOperation makeAllTripleGraphPattern(TripleComponent::Iri graphIri) {
-  GraphPattern inner;
+GraphPatternOperation Visitor::makeAllTripleGraphPattern(
+    TripleComponent::Iri graphIri) const {
+  GraphPattern inner{allocator()};
   inner._graphPatterns.emplace_back(BasicGraphPattern{
-      {{{Variable("?s")}, Variable("?p"), {Variable("?o")}}}});
+      {{{{Variable("?s")}, Variable("?p"), {Variable("?o")}}}, allocator()}});
   return {
       parsedQuery::GroupGraphPattern{std::move(inner), std::move(graphIri)}};
 }
@@ -779,16 +929,17 @@ GraphPatternOperation makeAllTripleGraphPattern(TripleComponent::Iri graphIri) {
 // _____________________________________________________________________________
 // Make a `GraphPatternOperation` that matches all triples in either all graphs,
 // or just named graphs, depending on the value of `behaviour`.
-GraphPatternOperation makeAllTripleGraphPattern(
+GraphPatternOperation Visitor::makeAllTripleGraphPattern(
     Variable graphVariable,
-    parsedQuery::GroupGraphPattern::GraphVariableBehaviour behaviour) {
-  GraphPattern inner;
+    parsedQuery::GroupGraphPattern::GraphVariableBehaviour behaviour) const {
+  GraphPattern inner{allocator()};
   inner._graphPatterns.emplace_back(BasicGraphPattern{
-      {{{Variable("?s")}, Variable("?p"), {Variable("?o")}}}});
+      {{{{Variable("?s")}, Variable("?p"), {Variable("?o")}}}, allocator()}});
   return {parsedQuery::GroupGraphPattern{std::move(inner),
                                          std::move(graphVariable), behaviour}};
 }
 
+namespace {
 // ____________________________________________________________________________________
 // Make a `SparqlTripleSimpleWithGraph` that templates all triples in the graph.
 SparqlTripleSimpleWithGraph makeAllTripleTemplate(
@@ -810,29 +961,33 @@ ParsedQuery Visitor::makeClear(const GraphRefAll& graph) {
       std::pair<GraphPatternOperation, SparqlTripleSimpleWithGraph::Graph>;
   auto [graphPattern, updatePattern] = std::visit(
       ad_utility::OverloadCallOperator{
-          [](const GraphRef& graph) -> P {
+          [this](const GraphRef& graph) -> P {
             return {makeAllTripleGraphPattern(graph), graph};
           },
-          [](const DEFAULT&) -> P {
+          [this](const DEFAULT&) -> P {
             auto defaultGraph = ad_utility::triple_component::Iri::fromIriref(
                 DEFAULT_GRAPH_IRI);
             auto copy = defaultGraph;
             return {makeAllTripleGraphPattern(std::move(defaultGraph)),
                     std::move(copy)};
           },
-          [](const NAMED&) -> P {
+          [this](const NAMED&) -> P {
             return {makeAllTripleGraphPattern(Variable{"?g"}, GVB::NAMED),
                     Variable{"?g"}};
           },
-          [](const ALL&) -> P {
+          [this](const ALL&) -> P {
             return {makeAllTripleGraphPattern(Variable{"?g"}, GVB::ALL),
                     Variable{"?g"}};
           }},
       graph);
   parsedQuery_._rootGraphPattern._graphPatterns.push_back(
       std::move(graphPattern));
-  parsedQuery_._clause = parsedQuery::UpdateClause{GraphUpdate{
-      {}, {{makeAllTripleTemplate(std::move(updatePattern))}, LocalVocab{}}}};
+  parsedQuery_._clause = parsedQuery::UpdateClause{
+      allocator(),
+      GraphUpdate{
+          updateClause::UpdateTriples{allocator()},
+          {{{makeAllTripleTemplate(std::move(updatePattern))}, allocator()},
+           LocalVocab{ad_utility::makeUnlimitedAllocator<Id>()}}}};
   parsedQuery_.datasetClauses_ = activeDatasetClauses_;
   return parsedQuery_;
 }
@@ -842,8 +997,12 @@ ParsedQuery Visitor::makeAdd(const GraphOrDefault& source,
                              const GraphOrDefault& target) {
   parsedQuery_._rootGraphPattern._graphPatterns.push_back(
       makeAllTripleGraphPattern(transformGraph(source)));
-  parsedQuery_._clause = parsedQuery::UpdateClause{GraphUpdate{
-      {{makeAllTripleTemplate(transformGraph(target))}, LocalVocab{}}, {}}};
+  parsedQuery_._clause = parsedQuery::UpdateClause{
+      allocator(),
+      GraphUpdate{
+          {{{makeAllTripleTemplate(transformGraph(target))}, allocator()},
+           LocalVocab{ad_utility::makeUnlimitedAllocator<Id>()}},
+          updateClause::UpdateTriples{allocator()}}};
   parsedQuery_.datasetClauses_ = activeDatasetClauses_;
   return parsedQuery_;
 }
@@ -888,7 +1047,7 @@ std::pair<GraphOrDefault, GraphOrDefault> Visitor::visitFromTo(
     std::vector<Parser::GraphOrDefaultContext*> ctxs) {
   AD_CORRECTNESS_CHECK(ctxs.size() == 2);
   return {visit(ctxs[0]), visit(ctxs[1])};
-};
+}
 
 // ____________________________________________________________________________________
 std::vector<ParsedQuery> Visitor::visit(Parser::MoveContext* ctx) {
@@ -918,35 +1077,40 @@ std::vector<ParsedQuery> Visitor::visit(Parser::CopyContext* ctx) {
 
 // ____________________________________________________________________________________
 GraphUpdate Visitor::visit(Parser::InsertDataContext* ctx) {
-  Quads::BlankNodeAdder bn{{}, {}, blankNodeManager_};
-  return {visit(ctx->quadData()).toTriplesWithGraph(std::monostate{}, bn), {}};
+  BlankNodeAdder bn{blankNodeManager_};
+  return {visit(ctx->quadData())
+              .toTriplesWithGraph(std::monostate{}, bn, allocator()),
+          updateClause::UpdateTriples{allocator()}};
 }
 
 // ____________________________________________________________________________________
 GraphUpdate Visitor::visit(Parser::DeleteDataContext* ctx) {
-  Quads::BlankNodeAdder bn{{}, {}, blankNodeManager_};
+  BlankNodeAdder bn{blankNodeManager_};
   auto cleanup = setBlankNodeTreatmentForScope(TreatBlankNodesAs::Illegal);
   auto quads = visit(ctx->quadData());
-  return {{}, quads.toTriplesWithGraph(std::monostate{}, bn)};
+  return {updateClause::UpdateTriples{allocator()},
+          quads.toTriplesWithGraph(std::monostate{}, bn, allocator())};
 }
 
 // ____________________________________________________________________________________
 ParsedQuery Visitor::visit(Parser::DeleteWhereContext* ctx) {
   AD_CORRECTNESS_CHECK(visibleVariables_.empty());
   parsedQuery_.datasetClauses_ = activeDatasetClauses_;
-  GraphPattern pattern;
+  GraphPattern pattern{allocator()};
   auto cleanup = setBlankNodeTreatmentForScope(TreatBlankNodesAs::Illegal);
   auto triples = visit(ctx->quadPattern());
-  pattern._graphPatterns = triples.toGraphPatternOperations();
+  pattern._graphPatterns = triples.toGraphPatternOperations(allocator());
   parsedQuery_._rootGraphPattern = std::move(pattern);
   // The query body and template are identical. No need to check that variables
   // are visible. But they need to be registered.
   triples.forAllVariables([this](const Variable& v) { addVisibleVariable(v); });
   parsedQuery_.registerVariablesVisibleInQueryBody(visibleVariables_);
   visibleVariables_.clear();
-  Quads::BlankNodeAdder bn{{}, {}, blankNodeManager_};
+  BlankNodeAdder bn{blankNodeManager_};
   parsedQuery_._clause = parsedQuery::UpdateClause{
-      GraphUpdate{{}, triples.toTriplesWithGraph(std::monostate{}, bn)}};
+      allocator(), GraphUpdate{updateClause::UpdateTriples{allocator()},
+                               triples.toTriplesWithGraph(std::monostate{}, bn,
+                                                          allocator())}};
   return parsedQuery_;
 }
 
@@ -964,8 +1128,8 @@ ParsedQuery Visitor::visit(Parser::ModifyContext* ctx) {
     if (ctx) {
       auto quads = this->visit(ctx);
       quads.forAllVariables(ensureVariableIsVisible);
-      Quads::BlankNodeAdder bn{{}, {}, blankNodeManager_};
-      *target = quads.toTriplesWithGraph(defaultGraph, bn);
+      BlankNodeAdder bn{blankNodeManager_};
+      *target = quads.toTriplesWithGraph(defaultGraph, bn, allocator());
     }
   };
 
@@ -1004,7 +1168,7 @@ ParsedQuery Visitor::visit(Parser::ModifyContext* ctx) {
   parsedQuery_._rootGraphPattern = std::move(graphPattern);
   parsedQuery_.registerVariablesVisibleInQueryBody(visibleVariables_);
   visibleVariables_.clear();
-  auto op = GraphUpdate{};
+  auto op = GraphUpdate{allocator()};
 
   // If there was a `WITH` clause, then the specified graph is used for all
   // triples inside the INSERT/DELETE templates that are outside explicit `GRAPH
@@ -1018,7 +1182,7 @@ ParsedQuery Visitor::visit(Parser::ModifyContext* ctx) {
         setBlankNodeTreatmentForScope(TreatBlankNodesAs::Illegal);
     visitTemplateClause(ctx->deleteClause(), &op.toDelete_, withGraph);
   }
-  parsedQuery_._clause = parsedQuery::UpdateClause{op};
+  parsedQuery_._clause = parsedQuery::UpdateClause{allocator(), op};
 
   return parsedQuery_;
 }
@@ -1115,7 +1279,11 @@ void Visitor::selectExistsVariables(SparqlFilter& filter) const {
 
 // _____________________________________________________________________________
 GraphPattern Visitor::visit(Parser::GroupGraphPatternContext* ctx) {
-  GraphPattern pattern;
+  GraphPattern pattern{allocator()};
+
+  // The triples inside a group belong to a basic graph pattern of their own,
+  // no matter which basic graph pattern was active in the enclosing scope.
+  blankNodeLabelsInCurrentBasicGraphPattern_.clear();
 
   // The following code makes sure that the variables from outside the graph
   // pattern are NOT visible inside the graph pattern, but the variables from
@@ -1131,16 +1299,18 @@ GraphPattern Visitor::visit(Parser::GroupGraphPatternContext* ctx) {
                                      visibleVariablesSoFar.end());
           });
   if (ctx->subSelect()) {
-    auto parsedQuerySoFar = std::exchange(parsedQuery_, ParsedQuery{});
-    auto [subquery, valuesOpt] = visit(ctx->subSelect());
-    pattern._graphPatterns.emplace_back(std::move(subquery));
-    if (valuesOpt.has_value()) {
-      pattern._graphPatterns.emplace_back(std::move(valuesOpt.value()));
-    }
+    auto parsedQuerySoFar =
+        std::exchange(parsedQuery_, ParsedQuery{allocator()});
+    pattern._graphPatterns.emplace_back(visit(ctx->subSelect()));
     parsedQuery_ = std::move(parsedQuerySoFar);
     return pattern;
   }
   AD_CORRECTNESS_CHECK(ctx->groupGraphPatternSub());
+  // If the body of the group is exactly one `INCLUDE`, the group becomes a
+  // copy of the pattern of the corresponding named subquery.
+  if (auto* includeCtx = getSoleIncludeClause(ctx->groupGraphPatternSub())) {
+    return visitSoleInclude(includeCtx, ctx);
+  }
   auto [subOps, filters] = visit(ctx->groupGraphPatternSub());
   pattern._graphPatterns = std::move(subOps);
   for (auto& filter : filters) {
@@ -1159,8 +1329,10 @@ GraphPattern Visitor::visit(Parser::GroupGraphPatternContext* ctx) {
 
 Visitor::OperationsAndFilters Visitor::visit(
     Parser::GroupGraphPatternSubContext* ctx) {
-  std::vector<GraphPatternOperation> ops;
-  std::vector<SparqlFilter> filters;
+  qlm::vector<GraphPatternOperation> ops{allocator()};
+  qlm::vector<SparqlFilter> filters{allocator()};
+  auto outerGeoFunctionArgVariables =
+      std::exchange(geoFunctionArgVariables_, {});
 
   auto filter = [&filters](SparqlFilter filter) {
     filters.emplace_back(std::move(filter));
@@ -1182,18 +1354,26 @@ Visitor::OperationsAndFilters Visitor::visit(
       continue;
     }
     if (ops.empty() || !std::holds_alternative<BasicGraphPattern>(ops.back())) {
-      ops.emplace_back(BasicGraphPattern{});
+      ops.emplace_back(BasicGraphPattern{{{}, allocator()}});
     }
     std::get<BasicGraphPattern>(ops.back())
         .appendTriples(std::move(triples.value()));
   }
+  checkWktInValues(ops, ctx);
+  geoFunctionArgVariables_ = std::move(outerGeoFunctionArgVariables);
   return {std::move(ops), std::move(filters)};
 }
 
 Visitor::OperationOrFilterAndMaybeTriples Visitor::visit(
     Parser::GraphPatternNotTriplesAndMaybeTriplesContext* ctx) {
-  return {visit(ctx->graphPatternNotTriples()),
-          visitOptional(ctx->triplesBlock())};
+  auto operationOrFilter = visit(ctx->graphPatternNotTriples());
+  // A `FILTER` is part of the surrounding basic graph pattern, everything else
+  // (`OPTIONAL`, `GRAPH`, `UNION`, `BIND`, ...) ends it, so the triples that
+  // follow belong to a new basic graph pattern.
+  if (!std::holds_alternative<SparqlFilter>(operationOrFilter)) {
+    blankNodeLabelsInCurrentBasicGraphPattern_.clear();
+  }
+  return {std::move(operationOrFilter), visitOptional(ctx->triplesBlock())};
 }
 
 // ____________________________________________________________________________________
@@ -1215,8 +1395,9 @@ BasicGraphPattern Visitor::visit(Parser::TriplesBlockContext* ctx) {
             graphTermToTripleComponentWithEncoding(triple.object_)};
   };
 
-  BasicGraphPattern triples = {ad_utility::transform(
-      visit(ctx->triplesSameSubjectPath()), convertAndRegisterTriple)};
+  BasicGraphPattern triples = {
+      ad_utility::transform(visit(ctx->triplesSameSubjectPath()),
+                            convertAndRegisterTriple, allocator())};
   if (ctx->triplesBlock()) {
     triples.appendTriples(visit(ctx->triplesBlock()));
   }
@@ -1229,7 +1410,8 @@ Visitor::OperationOrFilter Visitor::visit(
   return visitAlternative<std::variant<GraphPatternOperation, SparqlFilter>>(
       ctx->filterR(), ctx->optionalGraphPattern(), ctx->minusGraphPattern(),
       ctx->bind(), ctx->inlineData(), ctx->groupOrUnionGraphPattern(),
-      ctx->graphGraphPattern(), ctx->serviceGraphPattern());
+      ctx->graphGraphPattern(), ctx->serviceGraphPattern(),
+      ctx->includeClause());
 }
 
 // ____________________________________________________________________________________
@@ -1241,8 +1423,8 @@ GraphPatternOperation Visitor::visit(Parser::OptionalGraphPatternContext* ctx) {
 // _____________________________________________________________________________
 CPP_variadic_template_def(typename T, typename... Args)(
     requires std::is_constructible_v<T, Args...>)
-    parsedQuery::GraphPatternOperation Visitor::visitMagicServiceQuery(
-        Parser::ServiceGraphPatternContext* ctx, Args&&... args) {
+parsedQuery::GraphPatternOperation Visitor::visitMagicServiceQuery(
+    Parser::ServiceGraphPatternContext* ctx, Args&&... args) {
   T target{AD_FWD(args)...};
   auto parseGraphPattern =
       [&target](const parsedQuery::GraphPatternOperation& op) {
@@ -1307,16 +1489,18 @@ GraphPatternOperation Visitor::visit(Parser::ServiceGraphPatternContext* ctx) {
     return visitMagicServiceQuery<parsedQuery::SpatialQuery>(ctx);
   } else if (serviceIri.toStringRepresentation() == TEXT_SEARCH_IRI) {
     return visitMagicServiceQuery<parsedQuery::TextSearchQuery>(ctx);
+  } else if (serviceIri.toStringRepresentation() == ROW_NUMBER_IRI) {
+    return visitMagicServiceQuery<parsedQuery::RowNumberQuery>(ctx);
   } else if (serviceIri.toStringRepresentation() == EXTERNAL_VALUES_IRI ||
              ql::starts_with(serviceIri.toStringRepresentation(),
                              EXTERNAL_VALUES_IRI_PREFIX)) {
     return visitMagicServiceQuery<parsedQuery::ExternalValuesQuery>(ctx,
                                                                     serviceIri);
-  } else if (ql::starts_with(asStringViewUnsafe(serviceIri.getContent()),
+  } else if (ql::starts_with(serviceIri.getContent(),
                              CACHED_RESULT_WITH_NAME_PREFIX)) {
     return visitMagicServiceQuery<parsedQuery::NamedCachedResult>(ctx,
                                                                   serviceIri);
-  } else if (ql::starts_with(asStringViewUnsafe(serviceIri.getContent()),
+  } else if (ql::starts_with(serviceIri.getContent(),
                              MATERIALIZED_VIEW_IRI_WITHOUT_BRACKETS)) {
     return visitMagicServiceQuery<parsedQuery::MaterializedViewQuery>(
         ctx, serviceIri);
@@ -1325,7 +1509,13 @@ GraphPatternOperation Visitor::visit(Parser::ServiceGraphPatternContext* ctx) {
   // SERVICE clause to the visible variables so far, but also remember them
   // separately (with duplicates removed) because we need them in `Service.cpp`
   // when computing the result for this operation.
-  std::vector<Variable> visibleVariablesSoFar = std::move(visibleVariables_);
+  qlm::vector<Variable> visibleVariablesSoFar = std::move(visibleVariables_);
+  // Remember that we are inside a remote `SERVICE` while parsing the body (an
+  // `INCLUDE` is rejected there), and restore the previous state afterwards.
+  bool wasInsideRemoteService = std::exchange(isInsideRemoteService_, true);
+  absl::Cleanup restoreIsInsideRemoteService{[this, wasInsideRemoteService]() {
+    isInsideRemoteService_ = wasInsideRemoteService;
+  }};
   parsedQuery::GraphPattern graphPattern = visit(ctx->groupGraphPattern());
   // Note: The `visit` call in the line above has filled the `visibleVariables_`
   // member with all the variables visible inside the graph pattern.
@@ -1377,7 +1567,7 @@ Visitor::PatternAndVisibleVariables Visitor::visit(
   // variables so far because they might not all be visible in the outer query.
   // Adding appropriately to the visible variables so far is then taken care of
   // in `visit(SubSelectContext*)`.
-  std::vector<Variable> visibleVariablesSoFar = std::move(visibleVariables_);
+  qlm::vector<Variable> visibleVariablesSoFar = std::move(visibleVariables_);
   auto graphPatternWhereClause = visit(ctx->groupGraphPattern());
   // Using `std::exchange` as per Johannes' suggestion. I am slightly irritated
   // that this calls the move constructor AND the move assignment operator for
@@ -1391,7 +1581,10 @@ Visitor::PatternAndVisibleVariables Visitor::visit(
 
 // ____________________________________________________________________________________
 SolutionModifiers Visitor::visit(Parser::SolutionModifierContext* ctx) {
-  SolutionModifiers modifiers;
+  SolutionModifiers modifiers{
+      qlm::vector<GroupKey>{allocator()},
+      qlm::vector<SparqlFilter>{allocator()},
+      OrderClause{IsInternalSort::False, qlm::vector<OrderKey>{allocator()}}};
   visitIf(&modifiers.groupByVariables_, ctx->groupClause());
   visitIf(&modifiers.havingClauses_, ctx->havingClause());
   visitIf(&modifiers.orderBy_, ctx->orderClause());
@@ -1409,8 +1602,8 @@ LimitOffsetClause Visitor::visit(Parser::LimitOffsetClausesContext* ctx) {
 }
 
 // ____________________________________________________________________________________
-std::vector<SparqlFilter> Visitor::visit(Parser::HavingClauseContext* ctx) {
-  return visitVector(ctx->havingCondition());
+qlm::vector<SparqlFilter> Visitor::visit(Parser::HavingClauseContext* ctx) {
+  return visitQlmVector(ctx->havingCondition());
 }
 
 // ____________________________________________________________________________________
@@ -1420,7 +1613,7 @@ SparqlFilter Visitor::visit(Parser::HavingConditionContext* ctx) {
 
 // ____________________________________________________________________________________
 OrderClause Visitor::visit(Parser::OrderClauseContext* ctx) {
-  auto orderKeys = visitVector(ctx->orderCondition());
+  auto orderKeys = visitQlmVector(ctx->orderCondition());
 
   if (ctx->internalSortBy) {
     auto isDescending = [](const auto& variant) {
@@ -1439,8 +1632,8 @@ OrderClause Visitor::visit(Parser::OrderClauseContext* ctx) {
 }
 
 // ____________________________________________________________________________________
-std::vector<GroupKey> Visitor::visit(Parser::GroupClauseContext* ctx) {
-  return visitVector(ctx->groupCondition());
+qlm::vector<GroupKey> Visitor::visit(Parser::GroupClauseContext* ctx) {
+  return visitQlmVector(ctx->groupCondition());
 }
 
 // ____________________________________________________________________________________
@@ -1448,24 +1641,30 @@ std::optional<parsedQuery::ConstructClause> Visitor::visit(
     Parser::ConstructTemplateContext* ctx) {
   if (ctx->constructTriples()) {
     auto cleanup = setBlankNodeTreatmentForScope(TreatBlankNodesAs::BlankNodes);
-    return parsedQuery::ConstructClause{visit(ctx->constructTriples())};
+    return parsedQuery::ConstructClause{allocator(),
+                                        visit(ctx->constructTriples())};
   } else {
     return std::nullopt;
   }
 }
 
 // ____________________________________________________________________________________
-RdfEscaping::NormalizedRDFString Visitor::visit(Parser::StringContext* ctx) {
+std::string Visitor::visit(Parser::StringContext* ctx) {
   return RdfEscaping::normalizeRDFLiteral(ctx->getText());
 }
 
 // ____________________________________________________________________________________
 TripleComponent::Iri Visitor::visit(Parser::IriContext* ctx) {
-  std::string langtag =
-      ctx->PREFIX_LANGTAG() ? ctx->PREFIX_LANGTAG()->getText() : "";
-  return TripleComponent::Iri::fromIriref(
-      langtag +
-      visitAlternative<std::string>(ctx->iriref(), ctx->prefixedName()));
+  auto iri = visitAlternative<std::string>(ctx->iriref(), ctx->prefixedName());
+  if (!ctx->PREFIX_LANGTAG()) {
+    return TripleComponent::Iri::fromIriref(std::move(iri));
+  }
+  // The text of a `PREFIX_LANGTAG` is the language tag enclosed in `@`, e.g.
+  // `@en@`; strip those to obtain the bare language tag.
+  std::string prefixLangtag = ctx->PREFIX_LANGTAG()->getText();
+  AD_CORRECTNESS_CHECK(prefixLangtag.size() > 2);
+  return TripleComponent::Iri::fromLangtagAndIriref(
+      std::string_view{prefixLangtag}.substr(1, prefixLangtag.size() - 2), iri);
 }
 
 // ____________________________________________________________________________________
@@ -1521,9 +1720,9 @@ DatasetClause SparqlQleverVisitor::visit(Parser::UsingClauseContext* ctx) {
                 "`using-named-graph-uri` http parameters are used");
   }
   if (ctx->NAMED()) {
-    return {.dataset_ = visit(ctx->iri()), .isNamed_ = true};
+    return {visit(ctx->iri()), true};
   } else {
-    return {.dataset_ = visit(ctx->iri()), .isNamed_ = false};
+    return {visit(ctx->iri()), false};
   }
 }
 
@@ -1558,7 +1757,7 @@ void Visitor::visit(Parser::BaseDeclContext* ctx) {
   }
   auto iri =
       TripleComponent::Iri::fromStringRepresentation(visit(ctx->iriref()));
-  baseIri_ = qlever::util::ParsedUri{asStringViewUnsafe(iri.getContent())};
+  baseIri_ = qlever::util::ParsedUri{iri.getContent()};
 }
 
 // ____________________________________________________________________________________
@@ -1576,42 +1775,182 @@ ParsedQuery Visitor::visit(Parser::SelectQueryContext* ctx) {
   parsedQuery_.datasetClauses_ =
       setAndGetDatasetClausesForQuery(visitVector(ctx->datasetClause()));
   visitWhereClause(ctx->whereClause(), parsedQuery_);
-  parsedQuery_.addSolutionModifiers(visit(ctx->solutionModifier()),
-                                    makeInternalVariableGenerator());
+  parsedQuery_.addSolutionModifiers(
+      visit(ctx->solutionModifier()), makeInternalVariableGenerator(),
+      std::exchange(postQueryValues_, std::nullopt));
   return parsedQuery_;
 }
 
 // ____________________________________________________________________________________
-Visitor::SubQueryAndMaybeValues Visitor::visit(Parser::SubSelectContext* ctx) {
+template <typename Ctx>
+auto Visitor::visitInFreshQueryContext(Ctx* ctx)
+    -> FreshQueryContextResult<
+        decltype(std::declval<SparqlQleverVisitor&>().visit(ctx))> {
+  auto queryBackup = std::exchange(parsedQuery_, ParsedQuery{allocator()});
+  auto variablesBackup = std::move(visibleVariables_);
+  visibleVariables_.clear();
+  // The visited group starts a basic graph pattern of its own, but the basic
+  // graph pattern of the outer query continues afterwards (an `EXISTS` is part
+  // of a `FILTER`, which does not end it), so its blank node labels must be
+  // restored as well.
+  auto blankNodeLabelsBackup =
+      std::exchange(blankNodeLabelsInCurrentBasicGraphPattern_, {});
+  // The restoring assignments are moves and cannot throw, so the cleanup
+  // is safe also during stack unwinding.
+  static_assert(std::is_nothrow_move_assignable_v<ParsedQuery>);
+  static_assert(std::is_nothrow_move_assignable_v<qlm::vector<Variable>>);
+  static_assert(std::is_nothrow_move_assignable_v<
+                decltype(blankNodeLabelsInCurrentBasicGraphPattern_)>);
+  absl::Cleanup restoreBackups{
+      [this, &queryBackup, &variablesBackup, &blankNodeLabelsBackup]() {
+        parsedQuery_ = std::move(queryBackup);
+        visibleVariables_ = std::move(variablesBackup);
+        blankNodeLabelsInCurrentBasicGraphPattern_ =
+            std::move(blankNodeLabelsBackup);
+      }};
+  auto result = visit(ctx);
+  // NOTE: The following moves happen before `restoreBackups` runs, which then
+  // assigns the backups over the moved-from members.
+  return {std::move(result), std::move(parsedQuery_),
+          std::move(visibleVariables_)};
+}
+
+// ____________________________________________________________________________________
+void Visitor::visit(Parser::NamedSubqueryDefinitionContext* ctx) {
+  auto name = ctx->NAMED_SUBQUERY_NAME()->getText();
+  // The second alternative of the grammar rule matches Blazegraph's syntax
+  // for named subqueries, where the name comes after the body. It exists only
+  // so that we can report the following informative error for it.
+  if (ctx->NAMED_SUBQUERY_NAME()->getSymbol()->getTokenIndex() >
+      ctx->AS()->getSymbol()->getTokenIndex()) {
+    reportError(
+        ctx,
+        absl::StrCat("QLever expects the name of a named subquery before its "
+                     "body, that is, `WITH ",
+                     name, " AS { ... }`. The reverse order `WITH { ... } AS ",
+                     name, "`, as used by Blazegraph, is not supported"));
+  }
+  // The pattern of a named subquery is parsed in a clean environment: it sees
+  // no variables from the outside, and its variables only become visible via
+  // the SELECT clause of the subquery around an `INCLUDE`.
+  auto freshContextResult = visitInFreshQueryContext(ctx->groupGraphPattern());
+  auto [it, isNewName] = namedSubqueries_.emplace(
+      std::move(name),
+      NamedSubquery{std::move(freshContextResult.result_),
+                    std::move(freshContextResult.visibleVariables_)});
+  if (!isNewName) {
+    reportError(ctx, absl::StrCat("The named subquery \"", it->first,
+                                  "\" is defined more than once"));
+  }
+}
+
+// ____________________________________________________________________________________
+GraphPatternOperation Visitor::visit(Parser::IncludeClauseContext* ctx) {
+  // A valid `INCLUDE` (as the entire body of a subquery) is expanded in
+  // `visit(GroupGraphPatternContext*)` and never reaches this function.
+  reportError(
+      ctx, absl::StrCat(
+               "An INCLUDE must be the entire body of a subquery, whose SELECT "
+               "clause lists the variables of the named subquery that become "
+               "visible, for example `{ SELECT ?x (?y AS ?z) WHERE { INCLUDE ",
+               ctx->NAMED_SUBQUERY_NAME()->getText(), " } }`"));
+}
+
+// ____________________________________________________________________________________
+Parser::IncludeClauseContext* Visitor::getSoleIncludeClause(
+    Parser::GroupGraphPatternSubContext* ctx) {
+  const auto& operations = ctx->graphPatternNotTriplesAndMaybeTriples();
+  if (ctx->triplesBlock() != nullptr || operations.size() != 1 ||
+      operations[0]->triplesBlock() != nullptr) {
+    return nullptr;
+  }
+  return operations[0]->graphPatternNotTriples()->includeClause();
+}
+
+// ____________________________________________________________________________________
+ParsedQuery::GraphPattern Visitor::visitSoleInclude(
+    Parser::IncludeClauseContext* includeCtx,
+    Parser::GroupGraphPatternContext* ctx) {
+  const auto name = includeCtx->NAMED_SUBQUERY_NAME()->getText();
+  // The body of a remote `SERVICE` is sent to the remote endpoint as the
+  // original query text, where the definition of the named subquery does not
+  // exist. (The body of a magic `SERVICE` is evaluated by QLever itself.)
+  if (isInsideRemoteService_) {
+    reportError(includeCtx,
+                absl::StrCat("`INCLUDE ", name,
+                             "` is not supported inside SERVICE, because the "
+                             "body of a SERVICE is evaluated by the remote "
+                             "endpoint, which does not know the named "
+                             "subquery"));
+  }
+  // The group must be the body of a subquery. The `visit` call reports the
+  // error for a misplaced `INCLUDE` and does not return.
+  auto* whereClause = dynamic_cast<Parser::WhereClauseContext*>(ctx->parent);
+  auto* subSelect =
+      whereClause == nullptr
+          ? nullptr
+          : dynamic_cast<Parser::SubSelectContext*>(whereClause->parent);
+  if (subSelect == nullptr) {
+    visit(includeCtx);
+  }
+  // The subquery must make explicit which variables of the pattern it uses.
+  if (subSelect->selectClause()->asterisk != nullptr) {
+    reportError(
+        includeCtx,
+        absl::StrCat("The subquery around `INCLUDE ", name,
+                     "` must list the variables that become visible, `SELECT "
+                     "*` is not allowed here"));
+  }
+  auto it = namedSubqueries_.find(name);
+  if (it == namedSubqueries_.end()) {
+    reportError(
+        includeCtx,
+        absl::StrCat("The named subquery \"", name,
+                     "\" is not defined. Named subqueries must be defined "
+                     "before the query body via `WITH ",
+                     name, " AS { ... }`"));
+  }
+  const auto& [pattern, visibleVariables] = it->second;
+  ql::ranges::for_each(visibleVariables, [this](const Variable& variable) {
+    addVisibleVariable(variable);
+  });
+  // Deliberately copy the stored pattern, it can be included multiple times.
+  return pattern;
+}
+
+// ____________________________________________________________________________________
+parsedQuery::Subquery Visitor::visit(Parser::SubSelectContext* ctx) {
   ParsedQuery& query = parsedQuery_;
   query._clause = visit(ctx->selectClause());
   visitWhereClause(ctx->whereClause(), query);
+  // The trailing `VALUES` clause belongs to the subquery, it is joined before
+  // the subquery's `ORDER BY`, `DISTINCT`, projection, and `LIMIT`/`OFFSET`
+  // (SPARQL 1.1, sec. 18.2.4.3). Its variables are thus also selected by
+  // `SELECT *`.
   query.addSolutionModifiers(visit(ctx->solutionModifier()),
-                             makeInternalVariableGenerator());
-  auto values = visit(ctx->valuesClause());
+                             makeInternalVariableGenerator(),
+                             visit(ctx->valuesClause()));
   // Variables that are selected in this query are visible in the parent query.
   for (const auto& variable : query.selectClause().getSelectedVariables()) {
     addVisibleVariable(variable);
   }
-  return {parsedQuery::Subquery{std::move(query)}, std::move(values)};
+  return parsedQuery::Subquery{std::move(query)};
 }
 
 // ____________________________________________________________________________________
 GroupKey Visitor::visit(Parser::GroupConditionContext* ctx) {
   if (ctx->var() && !ctx->expression()) {
     return Variable{ctx->var()->getText()};
-  } else if (ctx->builtInCall() || ctx->functionCall()) {
-    // builtInCall and functionCall are both also an Expression
-    return (ctx->builtInCall() ? visitExpressionPimpl(ctx->builtInCall())
-                               : visitExpressionPimpl(ctx->functionCall()));
+  }
+  // `builtInCall` and `functionCall` are both also an `Expression`.
+  auto expr = ctx->builtInCall()    ? visitExpressionPimpl(ctx->builtInCall())
+              : ctx->functionCall() ? visitExpressionPimpl(ctx->functionCall())
+                                    : visitExpressionPimpl(ctx->expression());
+  throwIfContainsAggregate(ctx, expr, "GROUP BY");
+  if (ctx->AS() && ctx->var()) {
+    return Alias{std::move(expr), visit(ctx->var())};
   } else {
-    AD_CORRECTNESS_CHECK(ctx->expression());
-    auto expr = visitExpressionPimpl(ctx->expression());
-    if (ctx->AS() && ctx->var()) {
-      return Alias{std::move(expr), visit(ctx->var())};
-    } else {
-      return expr;
-    }
+    return expr;
   }
 }
 
@@ -1695,7 +2034,7 @@ TripleComponent Visitor::visit(Parser::DataBlockValueContext* ctx) {
   if (ctx->iri()) {
     return visit(ctx->iri());
   } else if (ctx->rdfLiteral()) {
-    return RdfStringParser<TurtleParser<Tokenizer>>::parseTripleObject(
+    return RdfStringParser<TurtleParser<TokenizerCtre>>::parseTripleObject(
         visit(ctx->rdfLiteral()));
   } else if (ctx->numericLiteral()) {
     return std::visit(
@@ -1711,9 +2050,14 @@ TripleComponent Visitor::visit(Parser::DataBlockValueContext* ctx) {
 
 // ____________________________________________________________________________________
 GraphPatternOperation Visitor::visit(Parser::MinusGraphPatternContext* ctx) {
+  // As every group starts with no visible variables, these are exactly the
+  // variables of the patterns that precede the MINUS clause in its group.
   auto visibleVariables = std::move(visibleVariables_);
-  GraphPatternOperation operation{
-      parsedQuery::Minus{visit(ctx->groupGraphPattern())}};
+  visibleVariables_.clear();
+  auto child = visit(ctx->groupGraphPattern());
+  GraphPatternOperation operation{parsedQuery::Minus{
+      std::move(child), ad_utility::removeDuplicates(visibleVariables_),
+      ad_utility::removeDuplicates(visibleVariables)}};
   // Make sure that the variables from the minus graph pattern are NOT added to
   // visible variables.
   visibleVariables_ = std::move(visibleVariables);
@@ -1722,8 +2066,9 @@ GraphPatternOperation Visitor::visit(Parser::MinusGraphPatternContext* ctx) {
 
 // ____________________________________________________________________________________
 namespace {
-GraphPattern wrap(GraphPatternOperation op) {
-  auto pattern = GraphPattern();
+GraphPattern wrap(GraphPatternOperation op,
+                  const qlever::Allocator<Id>& allocator) {
+  auto pattern = GraphPattern{allocator};
   pattern._graphPatterns.emplace_back(std::move(op));
   return pattern;
 }
@@ -1736,9 +2081,9 @@ GraphPatternOperation Visitor::visit(
   if (children.size() > 1) {
     // https://en.cppreference.com/w/cpp/algorithm/accumulate
     // a similar thing is done in QueryPlaner::uniteGraphPatterns
-    auto foldOp = [](GraphPatternOperation op1, GraphPattern op2) {
-      return GraphPatternOperation{
-          parsedQuery::Union{wrap(std::move(op1)), std::move(op2)}};
+    auto foldOp = [this](GraphPatternOperation op1, GraphPattern op2) {
+      return GraphPatternOperation{parsedQuery::Union{
+          wrap(std::move(op1), allocator()), std::move(op2)}};
     };
     // TODO<joka921> QLever should support Nary UNIONs directly.
     return std::accumulate(std::next(children.begin(), 2), children.end(),
@@ -1774,12 +2119,27 @@ void Visitor::warnOrThrowIfUnboundVariables(
 }
 
 // ____________________________________________________________________________________
+void Visitor::throwIfContainsAggregate(const antlr4::ParserRuleContext* ctx,
+                                       const SparqlExpressionPimpl& expression,
+                                       std::string_view clauseName) {
+  if (expression.containsAggregate()) {
+    reportError(
+        ctx,
+        absl::StrCat("Aggregate functions are not allowed in a ", clauseName,
+                     " clause, they may only be used in SELECT, HAVING, "
+                     "and ORDER BY clauses."));
+  }
+}
+
+// ____________________________________________________________________________________
 SparqlFilter Visitor::visit(Parser::FilterRContext* ctx) {
   // NOTE: We cannot add a warning or throw an exception if the FILTER
   // expression contains unbound variables, because the variables of the FILTER
   // might be bound after the filter appears in the query (which is perfectly
   // legal).
-  return SparqlFilter{visitExpressionPimpl(ctx->constraint())};
+  auto expression = visitExpressionPimpl(ctx->constraint());
+  throwIfContainsAggregate(ctx, expression, "FILTER");
+  return SparqlFilter{std::move(expression)};
 }
 
 // ____________________________________________________________________________________
@@ -1790,25 +2150,16 @@ ExpressionPtr Visitor::visit(Parser::ConstraintContext* ctx) {
 
 // ____________________________________________________________________________________
 ExpressionPtr Visitor::visit(Parser::FunctionCallContext* ctx) {
-  return processIriFunctionCall(visit(ctx->iri()), visit(ctx->argList()), ctx);
+  return processIriFunctionCall(visit(ctx->iri()), visit(ctx->argList()),
+                                ctx->argList()->DISTINCT() != nullptr, ctx);
 }
 
 // ____________________________________________________________________________________
-std::vector<Visitor::ExpressionPtr> Visitor::visit(
+qlm::vector<Visitor::ExpressionPtr> Visitor::visit(
     Parser::ArgListContext* ctx) {
-  // If no arguments, return empty expression vector.
-  if (ctx->NIL()) {
-    return std::vector<ExpressionPtr>{};
-  }
-  // The grammar allows an optional DISTINCT before the argument list (the
-  // whole list, not the individual arguments), but we currently don't support
-  // it.
-  if (ctx->DISTINCT()) {
-    reportNotSupported(
-        ctx, "DISTINCT for the argument lists of an IRI functions is ");
-  }
-  // Visit the expression of each argument.
-  return visitVector(ctx->expression());
+  // Visit the expression of each argument (none for `NIL`). An optional
+  // `DISTINCT` before the argument list is handled by `processIriFunctionCall`.
+  return visitQlmVector(ctx->expression());
 }
 
 // ____________________________________________________________________________________
@@ -2375,7 +2726,18 @@ SubjectOrObjectAndPathTriples Visitor::visit(
 
 // ____________________________________________________________________________________
 GraphTerm Visitor::visit(Parser::VarOrTermContext* ctx) {
-  return visitAlternative<GraphTerm>(ctx->var(), ctx->graphTerm());
+  return visitAlternative<GraphTerm>(ctx->var(), ctx->graphTerm(),
+                                     ctx->tripleTerm());
+}
+
+// ____________________________________________________________________________________
+GraphTerm Visitor::visit(const Parser::TripleTermContext* ctx) {
+  // TODO<Prashanth0703> Translate the triple term once `GraphTerm` can
+  // represent one. A triple term in a pattern only matches a triple term in
+  // the data, it does not assert the contained triple. A triple term in the
+  // subject position never matches, because an RDF triple cannot have a
+  // triple term as its subject (SPARQL 1.2, definition of a triple pattern).
+  reportNotSupported(ctx, "The triple-term syntax <<( ... )>> is");
 }
 
 // ____________________________________________________________________________________
@@ -2417,6 +2779,15 @@ ExpressionPtr Visitor::visit(Parser::ConditionalOrExpressionContext* ctx) {
 ExpressionPtr Visitor::visit(Parser::ConditionalAndExpressionContext* ctx) {
   auto children = visitVector(ctx->valueLogical());
   AD_CONTRACT_CHECK(!children.empty());
+  // Give each conjunct its original input as descriptor, for the FILTERs that
+  // are split into their conjuncts (see
+  // `SparqlExpressionPimpl::splitConjunction`).
+  if (children.size() > 1) {
+    for (auto&& [child, childCtx] :
+         ::ranges::views::zip(children, ctx->valueLogical())) {
+      child->descriptor() = getOriginalInputForContext(childCtx);
+    }
+  }
   auto result = std::move(children.front());
   std::for_each(children.begin() + 1, children.end(),
                 [&result](ExpressionPtr& ptr) {
@@ -2639,7 +3010,7 @@ ExpressionPtr Visitor::visit(Parser::PrimaryExpressionContext* ctx) {
       return make_unique<StringLiteralExpression>(tripleComponent.getLiteral());
     } else {
       return make_unique<IdExpression>(
-          tripleComponent.toValueIdIfNotString(encodedIriManager_).value());
+          toValueIdIfNotString(tripleComponent, encodedIriManager_).value());
     }
   } else if (ctx->numericLiteral()) {
     auto integralWrapper = [](int64_t x) {
@@ -2882,16 +3253,10 @@ ExpressionPtr Visitor::visitExists(Parser::GroupGraphPatternContext* pattern,
                                    bool negate) {
   // The argument of 'EXISTS` is a `GroupGraphPattern` that is independent from
   // the rest of the query (except for the `FROM` and `FROM NAMED` clauses,
-  // which also apply to the argument of `EXISTS`). We therefore have to back up
-  // and restore all global state when parsing `EXISTS`.
-  auto queryBackup = std::exchange(parsedQuery_, ParsedQuery{});
-  auto visibleVariablesBackup = std::move(visibleVariables_);
-  visibleVariables_.clear();
-
-  // Parse the argument of `EXISTS`.
-  auto group = visit(pattern);
-  ParsedQuery argumentOfExists =
-      std::exchange(parsedQuery_, std::move(queryBackup));
+  // which also apply to the argument of `EXISTS`). It is therefore parsed in a
+  // fresh query context.
+  auto freshContextResult = visitInFreshQueryContext(pattern);
+  ParsedQuery argumentOfExists = std::move(freshContextResult.parsedQuery_);
   SelectClause& selectClause = argumentOfExists.selectClause();
   // Even though we set the `SELECT` clause to `*`, we will limit the visible
   // variables to a potentially smaller subset when finishing the parsing of the
@@ -2901,15 +3266,14 @@ ExpressionPtr Visitor::visitExists(Parser::GroupGraphPatternContext* pattern,
   // they don't have a proper hierarchy of dependent variables. Because of that,
   // we need to manually add all variables that are visible after parsing the
   // body of `EXISTS`.
-  for (const Variable& variable : visibleVariables_) {
+  for (const Variable& variable : freshContextResult.visibleVariables_) {
     selectClause.addVisibleVariable(variable);
   }
-  argumentOfExists._rootGraphPattern = std::move(group);
+  argumentOfExists._rootGraphPattern = std::move(freshContextResult.result_);
 
   // The argument of `EXISTS` inherits the `FROM` and `FROM NAMED` clauses from
   // the outer query.
   argumentOfExists.datasetClauses_ = activeDatasetClauses_;
-  visibleVariables_ = std::move(visibleVariablesBackup);
   auto exists = std::make_unique<sparqlExpression::ExistsExpression>(
       std::move(argumentOfExists));
 
@@ -2975,7 +3339,7 @@ ExpressionPtr Visitor::visit(Parser::AggregateContext* ctx) {
       // TODO: The string rule also allow triple quoted strings with different
       //  escaping rules. These are currently not handled. They should be
       //  parsed into a typesafe format with a unique representation.
-      separator = visit(ctx->string()).get();
+      separator = visit(ctx->string());
       // If there was a separator, we have to strip the quotation marks
       AD_CONTRACT_CHECK(separator.size() >= 2);
       separator = separator.substr(1, separator.size() - 2);
@@ -2985,6 +3349,13 @@ ExpressionPtr Visitor::visit(Parser::AggregateContext* ctx) {
 
     return makePtr(ti<GroupConcatExpression>, std::move(separator));
   } else if (functionName == "stdev") {
+    // Warn once per query, also when `STDEV` occurs several times.
+    static constexpr std::string_view deprecationWarning =
+        "The non-standard STDEV aggregate is deprecated. Use the "
+        "standard-conforming ql:stdev instead.";
+    if (!ad_utility::contains(parsedQuery_.warnings(), deprecationWarning)) {
+      parsedQuery_.addWarning(std::string{deprecationWarning});
+    }
     return makePtr(ti<StdevExpression>);
   } else {
     AD_CORRECTNESS_CHECK(functionName == "sample");
@@ -2999,7 +3370,8 @@ ExpressionPtr Visitor::visit(Parser::IriOrFunctionContext* ctx) {
     return std::make_unique<sparqlExpression::IriExpression>(visit(ctx->iri()));
   }
   // Case 2: Function call, where the function name is an IRI.
-  return processIriFunctionCall(visit(ctx->iri()), visit(ctx->argList()), ctx);
+  return processIriFunctionCall(visit(ctx->iri()), visit(ctx->argList()),
+                                ctx->argList()->DISTINCT() != nullptr, ctx);
 }
 
 // ____________________________________________________________________________________
@@ -3062,7 +3434,7 @@ std::variant<int64_t, double> Visitor::visit(
 
 // ____________________________________________________________________________________
 bool Visitor::visit(Parser::BooleanLiteralContext* ctx) {
-  return ctx->getText() == "true";
+  return static_cast<bool>(ctx->BOOL_TRUE());
 }
 
 // ____________________________________________________________________________________
@@ -3076,25 +3448,30 @@ GraphTerm Visitor::visit(Parser::BlankNodeContext* ctx) {
     return newBlankNodeOrVariable();
   } else {
     AD_CORRECTNESS_CHECK(ctx->BLANK_NODE_LABEL());
+    const std::string label = ctx->BLANK_NODE_LABEL()->getText();
     if (mode == TreatBlankNodesAs::BlankNodes) {
+      // In this mode the label denotes an actual blank node in the data that is
+      // constructed or inserted, not a variable, so the scoping rule for basic
+      // graph patterns doesn't apply here. Repeating a label is in fact the
+      // only way to refer to the same blank node twice.
+      //
       // Strip `_:` prefix from string.
       constexpr size_t length = std::string_view{"_:"}.length();
-      const std::string label =
-          ctx->BLANK_NODE_LABEL()->getText().substr(length);
       // `False` means the blank node is not automatically generated, but
       // explicitly specified in the query.
-      return BlankNode{false, label};
+      return BlankNode{false, label.substr(length)};
     } else {
       AD_CORRECTNESS_CHECK(mode == TreatBlankNodesAs::InternalVariables);
-      return blankNodeToInternalVariable(ctx->BLANK_NODE_LABEL()->getText());
+      checkBlankNodeLabelIsNotReusedAcrossBasicGraphPatterns(label, ctx);
+      return blankNodeToInternalVariable(label);
     }
   }
 }
 
 // ____________________________________________________________________________________
 CPP_template_def(typename Ctx)(
-    requires Visitor::voidWhenVisited<Visitor, Ctx>) void Visitor::
-    visitVector(const std::vector<Ctx*>& childContexts) {
+    requires Visitor::voidWhenVisited<Visitor, Ctx>)
+void Visitor::visitVector(const std::vector<Ctx*>& childContexts) {
   for (const auto& child : childContexts) {
     visit(child);
   }
@@ -3102,11 +3479,24 @@ CPP_template_def(typename Ctx)(
 
 // ____________________________________________________________________________________
 CPP_template_def(typename Ctx)(
-    requires CPP_NOT(Visitor::voidWhenVisited<Visitor, Ctx>))
-    [[nodiscard]] auto Visitor::visitVector(
-        const std::vector<Ctx*>& childContexts)
-        -> std::vector<decltype(visit(childContexts[0]))> {
+            requires CPP_NOT(Visitor::voidWhenVisited<Visitor, Ctx>))
+[[nodiscard]] auto Visitor::visitVector(const std::vector<Ctx*>& childContexts)
+    -> std::vector<decltype(visit(childContexts[0]))> {
   std::vector<decltype(visit(childContexts[0]))> children;
+  for (const auto& child : childContexts) {
+    children.emplace_back(visit(child));
+  }
+  return children;
+}
+
+// ____________________________________________________________________________
+CPP_template_def(typename Ctx)(
+            requires CPP_NOT(Visitor::voidWhenVisited<Visitor, Ctx>))
+[[nodiscard]] auto Visitor::visitQlmVector(
+    const std::vector<Ctx*>& childContexts)
+    -> qlm::vector<decltype(visit(childContexts[0]))> {
+  qlm::vector<decltype(visit(childContexts[0]))> children{allocator()};
+  children.reserve(childContexts.size());
   for (const auto& child : childContexts) {
     children.emplace_back(visit(child));
   }
@@ -3148,8 +3538,9 @@ void Visitor::visitIf(Target* target, Ctx* ctx) {
 }
 
 // _____________________________________________________________________________
-CPP_template_def(typename Ctx)(requires Visitor::voidWhenVisited<
-                               Visitor, Ctx>) void Visitor::visitIf(Ctx* ctx) {
+CPP_template_def(typename Ctx)(
+    requires Visitor::voidWhenVisited<Visitor, Ctx>)
+void Visitor::visitIf(Ctx* ctx) {
   if (ctx) {
     visit(ctx);
   }

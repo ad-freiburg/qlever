@@ -10,6 +10,9 @@
 #ifndef QLEVER_NO_UNICODE
 #include <unicode/bytestream.h>
 #include <unicode/casemap.h>
+#include <unicode/normalizer2.h>
+#include <unicode/uchar.h>
+#include <unicode/unistr.h>
 #endif
 
 #include <cctype>
@@ -17,7 +20,6 @@
 
 #include "backports/StartsWithAndEndsWith.h"
 #include "global/Constants.h"
-#include "util/Algorithm.h"
 #include "util/Exception.h"
 #include "util/Forward.h"
 #include "util/StringUtilsImpl.h"
@@ -124,38 +126,44 @@ void utf8EncodeCodepoint(uint32_t codepoint, std::string& output) {
 }
 
 // ___________________________________________________________________________
-template <bool useICU>
 std::pair<size_t, std::string_view> getUTF8Prefix(std::string_view sv,
                                                   size_t prefixLength) {
-  if constexpr (useICU) {
-    QLEVER_UNICODE_ONLY("getUTF8Prefix", {
-      const char* s = sv.data();
-      int32_t length = sv.length();
-      size_t numCodepoints = 0;
-      int32_t i = 0;
-      for (i = 0; i < length && numCodepoints < prefixLength;) {
-        UChar32 c;
-        U8_NEXT(s, i, length, c);
-        if (c >= 0) {
-          ++numCodepoints;
-        } else {
-          throw std::runtime_error(
-              "Illegal UTF sequence in ad_utility::getUTF8Prefix");
-        }
-      }
-      return {numCodepoints, sv.substr(0, i)};
-    });
-  } else {
-    // Without ICU we treat every byte as a single codepoint.
-    auto length = std::min(prefixLength, sv.size());
-    return {length, sv.substr(0, length)};
+  // Counting codepoints only requires the byte structure of UTF-8 and no
+  // Unicode tables, so this implementation is ICU-free. Malformed UTF-8
+  // (invalid lead or continuation bytes, overlong encodings, surrogates,
+  // values beyond U+10FFFF) is rejected exactly like by ICU's `U8_NEXT`.
+  size_t numCodepoints = 0;
+  size_t i = 0;
+  while (i < sv.size() && numCodepoints < prefixLength) {
+    auto lead = static_cast<unsigned char>(sv[i]);
+    // The length of the sequence and the payload bits of the lead byte.
+    size_t sequenceLength = lead < 0x80             ? 1
+                            : (lead & 0xE0) == 0xC0 ? 2
+                            : (lead & 0xF0) == 0xE0 ? 3
+                            : (lead & 0xF8) == 0xF0 ? 4
+                                                    : 0;
+    static constexpr uint32_t leadMask[] = {0, 0x7F, 0x1F, 0x0F, 0x07};
+    bool valid = sequenceLength > 0 && i + sequenceLength <= sv.size();
+    uint32_t codepoint = valid ? lead & leadMask[sequenceLength] : 0;
+    for (size_t j = 1; valid && j < sequenceLength; ++j) {
+      auto continuation = static_cast<unsigned char>(sv[i + j]);
+      valid = (continuation & 0xC0) == 0x80;
+      codepoint = (codepoint << 6) | (continuation & 0x3F);
+    }
+    static constexpr uint32_t minimumBySequenceLength[] = {0, 0, 0x80, 0x800,
+                                                           0x10000};
+    valid = valid && codepoint >= minimumBySequenceLength[sequenceLength] &&
+            codepoint <= 0x10FFFF &&
+            !(codepoint >= 0xD800 && codepoint <= 0xDFFF);
+    if (!valid) {
+      throw std::runtime_error(
+          "Illegal UTF sequence in ad_utility::getUTF8Prefix");
+    }
+    i += sequenceLength;
+    ++numCodepoints;
   }
+  return {numCodepoints, sv.substr(0, i)};
 }
-// Explicit instantiations for both configurations.
-template std::pair<size_t, std::string_view> getUTF8Prefix<true>(
-    std::string_view, size_t);
-template std::pair<size_t, std::string_view> getUTF8Prefix<false>(
-    std::string_view, size_t);
 
 #ifndef QLEVER_NO_UNICODE
 namespace detail {
@@ -229,6 +237,59 @@ std::string utf8ToUpper(std::string_view s, const char* localeName) {
 // Explicit instantiations for both configurations.
 template std::string utf8ToUpper<true>(std::string_view, const char*);
 template std::string utf8ToUpper<false>(std::string_view, const char*);
+
+// ____________________________________________________________________________
+template <bool useICU>
+std::string removeAccentsUtf8(std::string_view s) {
+  if constexpr (useICU) {
+    // Only use ICU if `s` contains non-ASCII characters (pure ASCII has no
+    // accents and is returned unchanged below).
+    if (!ql::ranges::all_of(s, [](unsigned char c) { return c < 0x80; })) {
+      QLEVER_UNICODE_ONLY("removeAccentsUtf8", {
+        // Get the NFD and NFC normalizers (singletons owned by ICU, so this is
+        // cheap) and throw if an ICU call fails.
+        auto raise = [](UErrorCode err) {
+          if (U_FAILURE(err)) {
+            throw std::runtime_error(u_errorName(err));
+          }
+        };
+        UErrorCode err = U_ZERO_ERROR;
+        const icu::Normalizer2* nfd = icu::Normalizer2::getNFDInstance(err);
+        raise(err);
+        const icu::Normalizer2* nfc = icu::Normalizer2::getNFCInstance(err);
+        raise(err);
+
+        // Decompose `s`, so that each accent becomes a separate nonspacing
+        // mark, and drop these marks.
+        icu::UnicodeString decomposed =
+            nfd->normalize(icu::UnicodeString::fromUTF8(icu::StringPiece{
+                               s.data(), static_cast<int32_t>(s.size())}),
+                           err);
+        raise(err);
+        icu::UnicodeString stripped;
+        for (int32_t i = 0; i < decomposed.length();) {
+          UChar32 c = decomposed.char32At(i);
+          if (u_charType(c) != U_NON_SPACING_MARK) {
+            stripped.append(c);
+          }
+          i += U16_LENGTH(c);
+        }
+
+        // Recompose the remaining characters (otherwise, e.g. Hangul syllables
+        // would stay decomposed into their jamo) and convert back to UTF-8.
+        icu::UnicodeString recomposed = nfc->normalize(stripped, err);
+        raise(err);
+        std::string result;
+        recomposed.toUTF8String(result);
+        return result;
+      });
+    }
+  }
+  return std::string(s);
+}
+// Explicit instantiations for both configurations.
+template std::string removeAccentsUtf8<true>(std::string_view);
+template std::string removeAccentsUtf8<false>(std::string_view);
 
 // ____________________________________________________________________________
 std::string_view getUTF8Substring(const std::string_view str, size_t start,

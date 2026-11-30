@@ -10,20 +10,31 @@
 
 #include <array>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include "./util/AllocatorTestHelpers.h"
 #include "./util/GTestHelpers.h"
+#include "./util/IdTableHelpers.h"
 #include "./util/IdTestHelpers.h"
 #include "engine/idTable/IdTable.h"
+#include "engine/idTable/splitLayout/IdColumnVector.h"
 #include "global/Id.h"
 #include "util/CompilerWarnings.h"
+#include "util/Forward.h"
 #include "util/TypeIdentity.h"
 
 using namespace ad_utility::testing;
 using ad_utility::use_type_identity::ti;
 namespace {
 auto V = ad_utility::testing::VocabId;
+
+// An `IdTable` whose columns have the split layout (two arrays per column). The
+// split columns also work with the legacy `Id`, so all the tests that run for
+// this type test the split columns without `USE_SPLIT_LAYOUT`.
+using SplitColumnIdTable = columnBasedIdTable::IdTable<
+    Id, 0,
+    columnBasedIdTable::splitLayout::IdColumnVector<detail::DefaultAllocator>>;
 
 // A storage type that only differs from a plain `std::vector` in that it has an
 // additional constructor that takes (and ignores) the arguments that the old
@@ -259,7 +270,9 @@ void runTestForDifferentTypes(T testCase, std::string testCaseName) {
     }
     allocators.emplace_back(makeAllocator());
   }
+  auto splitAllocators = allocators;
   testCase(ti<IdTable>, V, std::move(allocators));
+  testCase(ti<SplitColumnIdTable>, V, std::move(splitAllocators));
   testCase(ti<BufferedTable>, V, std::move(buffers));
   auto makeInt = [](auto el) { return static_cast<int>(el); };
   testCase(ti<IntTable>, makeInt);
@@ -1164,28 +1177,43 @@ TEST(IdTable, cornerCases) {
   }
 }
 
+namespace {
+// Match an allocator with the memory limit from which exactly `numIds`
+// entries of an `Id` column are allocated.
+MATCHER_P2(hasAllocatedIds, numIds, limit,
+           (negation ? "has not " : "has ") + std::to_string(numIds) +
+               " Ids allocated") {
+  const auto memoryLeft = arg.amountMemoryLeft();
+  *result_listener << "which has " << memoryLeft.getBytes() << " bytes left";
+  return memoryLeft == limit - ad_utility::MemorySize::bytes(
+                                   numIds * BYTES_PER_ID_COLUMN_ENTRY);
+}
+}  // namespace
+
 TEST(IdTable, shrinkToFit) {
   // Note: The behavior of the following test case depends on the implementation
   // of `std::vector::reserve` and `std::vector::push_back`. It might be
   // necessary to change them if one of our used standard libraries has a
   // different behavior, but this is unlikely due to ABI stability goals between
   // library versions.
-  auto memory = ad_utility::makeAllocationMemoryLeftThreadsafeObject(1_kB);
-  IdTable table{2, ad_utility::AllocatorWithLimit<Id>{memory}};
   using namespace ad_utility::memory_literals;
-  ASSERT_EQ(memory.ptr().get()->wlock()->amountMemoryLeft(), 1_kB);
+  const auto limit = 1_kB;
+  auto allocator = qlever::makeAllocatorWithLimit<Id>(limit);
+  IdTable table{2, allocator};
+  ASSERT_THAT(allocator, hasAllocatedIds(0, limit));
+  // Reserving 20 rows allocates 20 rows of 2 columns, and two `emplace_back`s
+  // do not change that.
   table.reserve(20);
   ASSERT_TRUE(table.empty());
-  // 20 rows * 2 columns * 8 bytes per ID were allocated.
-  ASSERT_EQ(memory.ptr().get()->wlock()->amountMemoryLeft(), 680_B);
+  ASSERT_THAT(allocator, hasAllocatedIds(20 * 2, limit));
   table.emplace_back();
   table.emplace_back();
   ASSERT_EQ(table.numRows(), 2u);
-  ASSERT_EQ(memory.ptr().get()->wlock()->amountMemoryLeft(), 680_B);
+  ASSERT_THAT(allocator, hasAllocatedIds(20 * 2, limit));
+  // `shrinkToFit` releases all but the 2 rows of 2 columns.
   table.shrinkToFit();
   ASSERT_EQ(table.numRows(), 2u);
-  // Now only 2 rows * 2 columns * 8 bytes were allocated.
-  ASSERT_EQ(memory.ptr().get()->wlock()->amountMemoryLeft(), 968_B);
+  ASSERT_THAT(allocator, hasAllocatedIds(2 * 2, limit));
 }
 
 TEST(IdTable, staticAsserts) {
@@ -1229,6 +1257,52 @@ TEST(IdTable, addEmptyColumn) {
   EXPECT_EQ(table.getColumn(1).size(), 2);
 }
 
+// Test that a range algorithm accepts a function that takes `IdRef`,
+// `ConstIdRef`, `auto&&` or `Id` for a column of an `IdTable` in both layouts
+// (see `std::indirectly_unary_invocable` and the comment above
+// `CanRangesForEach` in `IdColumnTest.cpp`). Without `USE_SPLIT_LAYOUT`,
+// `IdRef` and `ConstIdRef` are `Id&` and `const Id&`, with it they are proxies
+// that can also refer to an `Id` (see `IdRef.h`).
+TEST(IdTable, rangeAlgorithmOnColumnWithIdRef) {
+  // A table with one column and three rows, and a const reference to it.
+  IdTable table{1, ad_utility::makeUnlimitedAllocator<Id>()};
+  table.push_back({V(1)});
+  table.push_back({V(2)});
+  table.push_back({V(3)});
+  const auto& constTable = table;
+
+  // Write via `IdRef`.
+  ql::ranges::for_each(table.getColumn(0), [](IdRef id) { id = V(7); });
+  EXPECT_THAT(table.getColumn(0), ::testing::ElementsAre(V(7), V(7), V(7)));
+
+  // Read via `ConstIdRef`.
+  size_t numSevens = 0;
+  ql::ranges::for_each(constTable.getColumn(0), [&numSevens](ConstIdRef id) {
+    numSevens += (id == V(7)) ? 1 : 0;
+  });
+  EXPECT_EQ(numSevens, 3);
+
+  // Write via `auto&&`. This needs `AD_FWD`, because the proxy of the split
+  // layout can only be assigned to as an rvalue.
+  ql::ranges::for_each(table.getColumn(0),
+                       [](auto&& id) -> void { AD_FWD(id) = V(8); });
+  EXPECT_THAT(table.getColumn(0), ::testing::ElementsAre(V(8), V(8), V(8)));
+
+  // Read via `auto&&`.
+  size_t numEights = 0;
+  ql::ranges::for_each(
+      constTable.getColumn(0),
+      [&numEights](auto&& id) -> void { numEights += (id == V(8)) ? 1 : 0; });
+  EXPECT_EQ(numEights, 3);
+
+  // Read via `Id` (by value).
+  numEights = 0;
+  ql::ranges::for_each(table.getColumn(0), [&numEights](const Id id) {
+    numEights += (id == V(8)) ? 1 : 0;
+  });
+  EXPECT_EQ(numEights, 3);
+}
+
 // _____________________________________________________________________________
 TEST(IdTable, moveOrClone) {
   IdTable table{1, ad_utility::makeUnlimitedAllocator<Id>()};
@@ -1253,19 +1327,19 @@ TEST(IdTable, moveOrCloneOnView) {
   // `moveOrClone()` on a view (lvalue) returns a deep-owned clone, not a view.
   IdTable cloned = view.moveOrClone();
   EXPECT_EQ(cloned, table);
-  EXPECT_NE(&cloned(0, 0), &table(0, 0));
+  EXPECT_NE(memoryOf(cloned.getColumn(0)), memoryOf(table.getColumn(0)));
 
   // `moveOrClone()` on a view rvalue also returns a deep-owned clone, since
   // views cannot transfer ownership.
   IdTable cloned2 = std::move(view).moveOrClone();
   EXPECT_EQ(cloned2, table);
-  EXPECT_NE(&cloned2(0, 0), &table(0, 0));
+  EXPECT_NE(memoryOf(cloned2.getColumn(0)), memoryOf(table.getColumn(0)));
 }
 
 // ____________________________________________________________________________
 TEST(IdTable, fromColumns) {
-  std::vector<Id> col0{V(1), V(2), V(3)};
-  std::vector<Id> col1{V(4), V(5), V(6)};
+  IdColumn col0{V(1), V(2), V(3)};
+  IdColumn col1{V(4), V(5), V(6)};
   auto allocator = makeAllocator();
 
   IdTableView<0>::ViewSpans columns{col0, col1};
@@ -1276,11 +1350,11 @@ TEST(IdTable, fromColumns) {
   for (size_t i = 0; i < 3; ++i) {
     EXPECT_EQ(view(i, 0), col0[i]);
     EXPECT_EQ(view(i, 1), col1[i]);
-    // The view must not copy the data: its elements are the very same
-    // objects as those in `col0`/`col1`.
-    EXPECT_EQ(&view(i, 0), &col0[i]);
-    EXPECT_EQ(&view(i, 1), &col1[i]);
   }
+  // The view must not copy the data: its columns are the very same memory as
+  // `col0`/`col1`.
+  EXPECT_EQ(memoryOf(view.getColumn(0)), memoryOf(col0));
+  EXPECT_EQ(memoryOf(view.getColumn(1)), memoryOf(col1));
 
   // The `columns` and the passed in `numColumns` must be consistent.
   AD_EXPECT_THROW_WITH_MESSAGE(
@@ -1305,22 +1379,26 @@ TEST(IdTable, fromColumns) {
   for (size_t i = 0; i < 3; ++i) {
     EXPECT_EQ(staticView(i, 0), col0[i]);
     EXPECT_EQ(staticView(i, 1), col1[i]);
-    EXPECT_EQ(&staticView(i, 0), &col0[i]);
-    EXPECT_EQ(&staticView(i, 1), &col1[i]);
   }
+  EXPECT_EQ(memoryOf(staticView.getColumn(0)), memoryOf(col0));
+  EXPECT_EQ(memoryOf(staticView.getColumn(1)), memoryOf(col1));
 }
 
 // ____________________________________________________________________________
-// Typed test fixture for `subView`, covering both owned `IdTable` and
-// `IdTableView<0>`.
+// Typed test fixture for `subView`, covering the owned `IdTable`, an
+// `IdTableView<0>` and an `IdTable` with split columns.
 template <typename T>
 class IdTableSubViewTest : public testing::Test {};
-using SubViewTestTypes = testing::Types<IdTable, IdTableView<0>>;
+using SubViewTestTypes =
+    testing::Types<IdTable, IdTableView<0>, SplitColumnIdTable>;
 TYPED_TEST_SUITE(IdTableSubViewTest, SubViewTestTypes);
 
 TYPED_TEST(IdTableSubViewTest, subView) {
   auto alloc = ad_utility::makeUnlimitedAllocator<Id>();
-  IdTable table{2, alloc};
+  // The table that owns the data: a view refers to an `IdTable`.
+  using Table = std::conditional_t<std::is_same_v<TypeParam, IdTableView<0>>,
+                                   IdTable, TypeParam>;
+  Table table{2, alloc};
   for (int i = 0; i < 5; ++i) {
     table.push_back({V(i * 10), V(i * 10 + 1)});
   }
@@ -1332,7 +1410,13 @@ TYPED_TEST(IdTableSubViewTest, subView) {
     auto fullView = target.subView(0, 5);
     EXPECT_EQ(fullView.numRows(), 5u);
     EXPECT_EQ(fullView.numColumns(), 2u);
-    EXPECT_EQ(fullView, table);
+    // A view compares directly with an `IdTable` of the default columns, a
+    // view of split columns only via a copy.
+    if constexpr (std::is_same_v<Table, IdTable>) {
+      EXPECT_EQ(fullView, table);
+    } else {
+      EXPECT_EQ(fullView.clone(), table);
+    }
 
     // Empty sub-view: `subView(0, 0)` must have zero rows.
     auto emptyView = target.subView(0, 0);
@@ -1353,8 +1437,18 @@ TYPED_TEST(IdTableSubViewTest, subView) {
     EXPECT_EQ(sliceView(1, 0), V(20));
 
     // `subView` is non-owning: data pointers point into the original table.
-    EXPECT_EQ(&sliceView(0, 0), &table(1, 0));
-    EXPECT_EQ(&sliceView(1, 0), &table(2, 0));
+    if constexpr (std::is_reference_v<typename Table::reference>) {
+      EXPECT_EQ(&sliceView(0, 0), &table(1, 0));
+      EXPECT_EQ(&sliceView(1, 0), &table(2, 0));
+    } else {
+      // The entries of split columns (also of `IdTable` with
+      // `USE_SPLIT_LAYOUT`) are proxies without an address, so the pointers of
+      // their two arrays are compared.
+      EXPECT_EQ(sliceView.getColumn(0).rawPayloads().data(),
+                table.getColumn(0).rawPayloads().data() + 1);
+      EXPECT_EQ(sliceView.getColumn(0).rawDatatypes().data(),
+                table.getColumn(0).rawDatatypes().data() + 1);
+    }
 
     // Out-of-range access must trigger a contract check.
     EXPECT_ANY_THROW(target.subView(3, 3));  // offset + size > numRows.
@@ -1362,11 +1456,252 @@ TYPED_TEST(IdTableSubViewTest, subView) {
   };
 
   if constexpr (std::is_same_v<TypeParam, IdTableView<0>>) {
-    auto view = table.asStaticView<0>();
+    auto view = table.template asStaticView<0>();
     runTests(view);
   } else {
     runTests(table);
   }
+}
+
+namespace {
+// A proxy object for an `Id`, like the element access of a column storage that
+// does not store plain `Id`s would return it.
+struct Proxy {
+  Id id_;
+  // Count the conversions to `Id`, so that a test can check that an operation
+  // really went through the proxy.
+  static inline size_t numConversions = 0;
+  operator Id() const {
+    ++numConversions;
+    return id_;
+  }
+};
+
+// The minimal interface of a table that the `RowReference` class needs, with an
+// element access that returns a `Proxy` by value (and not an `Id&`).
+struct TableReturningProxies {
+  // Both are required by `RowReference`
+  // (`Table::single_value_type` and `Table::numStaticColumns`).
+  using single_value_type = Id;
+  static constexpr int numStaticColumns = 2;
+  std::array<Id, 2> row_{V(3), V(4)};
+
+  size_t numColumns() const { return 2; }
+  Proxy operator()(size_t, size_t column) const { return Proxy{row_[column]}; }
+};
+}  // namespace
+
+// Test that `operator[]` of the `RowReference` (which uses
+// `operatorBracketImpl`) returns exactly what the element access of the table
+// returns: the `reference` of the `IdTable`, and the proxy for a table that
+// returns proxies by value.
+TEST(IdTable, rowReferenceOperatorBracket) {
+  // The `IdTable` returns its `reference`.
+  IdTable idTable{2, makeAllocator()};
+  idTable.push_back({V(1), V(2)});
+  IdTable::row_reference row = idTable[0];
+  static_assert(std::is_same_v<decltype(row[0]), IdTable::reference>);
+  row[1] = V(20);
+  EXPECT_EQ(idTable(0, 1), V(20));
+
+  // A table that returns proxies.
+  using ConstRow = columnBasedIdTable::RowReference<TableReturningProxies,
+                                                    ad_utility::IsConst::True>;
+  using MutableRow =
+      columnBasedIdTable::RowReference<TableReturningProxies,
+                                       ad_utility::IsConst::False>;
+  TableReturningProxies table;
+  const ConstRow constRow{&table, 0};
+  static_assert(std::is_same_v<decltype(constRow[0]), Proxy>);
+  EXPECT_EQ(constRow[0].id_, V(3));
+  EXPECT_EQ(constRow[1].id_, V(4));
+
+  // The same for a non-const row reference.
+  MutableRow mutableRow{&table, 0};
+  static_assert(std::is_same_v<decltype(mutableRow[0]), Proxy>);
+  EXPECT_EQ(mutableRow[1].id_, V(4));
+
+  // Iterating over a row uses the same element access.
+  std::vector<Id> ids;
+  for (const auto& proxy : constRow) {
+    ids.push_back(proxy.id_);
+  }
+  EXPECT_THAT(ids, ::testing::ElementsAre(V(3), V(4)));
+}
+
+// Test that a `RowReference` whose element access returns proxies can be
+// materialized as a `Row` or `std::array` and compared to a `Row`. The
+// elements are `Proxy`s inside `RowReference`, and only the conversion
+// `Proxy` -> `Id` makes them `Id`s again, which is what `numConversions`
+// counts.
+TEST(IdTable, rowReferenceConversionAndComparisonWithProxies) {
+  using ConstRow = columnBasedIdTable::RowReference<TableReturningProxies,
+                                                    ad_utility::IsConst::True>;
+  TableReturningProxies table;
+  const ConstRow constRow{&table, 0};
+
+  // Test that the elements that the conversions and the comparison read (via
+  // `operator[]` of a temporary row reference and via the iterators) are
+  // proxies.
+  static_assert(std::is_same_v<decltype(std::move(constRow)[0]), Proxy>);
+  static_assert(std::is_same_v<decltype(*constRow.begin()), Proxy>);
+
+  // Test the conversion to a `Row`: each of the two proxies is converted.
+  Proxy::numConversions = 0;
+  columnBasedIdTable::Row<Id, 2> row = constRow;
+  EXPECT_EQ(Proxy::numConversions, 2u);
+  EXPECT_EQ(row[0], V(3));
+  EXPECT_EQ(row[1], V(4));
+
+  // Test the conversion to a `std::array`.
+  Proxy::numConversions = 0;
+  const auto array = static_cast<std::array<Id, 2>>(constRow);
+  EXPECT_EQ(Proxy::numConversions, 2u);
+  EXPECT_THAT(array, ::testing::ElementsAre(V(3), V(4)));
+
+  // Test the comparison with a `Row`: the proxies are converted to compare
+  // them to the `Id`s of the `Row`.
+  Proxy::numConversions = 0;
+  EXPECT_TRUE(constRow == row);
+  EXPECT_GT(Proxy::numConversions, 0u);
+  row[1] = V(5);
+  EXPECT_TRUE(constRow != row);
+}
+
+namespace {
+// Like in the split layout, the mutable and the const element access return
+// different proxy types, and there is no conversion from the mutable to the
+// const one.
+struct MutableProxy {
+  Id* id_;
+};
+struct ConstProxy {
+  const Id* id_;
+};
+struct TableWithMutableAndConstProxies {
+  using single_value_type = Id;
+  static constexpr int numStaticColumns = 2;
+  std::array<Id, 2> row_{V(3), V(4)};
+
+  size_t numColumns() const { return 2; }
+  MutableProxy operator()(size_t, size_t column) {
+    return MutableProxy{&row_[column]};
+  }
+  ConstProxy operator()(size_t, size_t column) const {
+    return ConstProxy{&row_[column]};
+  }
+};
+}  // namespace
+
+// Test that `reference` and `const_reference` of the `RowReference` are the
+// types that the non-const and the const element access of the table return,
+// and that `operator[]` only gives const access, also if the table has a
+// mutable element access.
+TEST(IdTable, rowReferenceReferenceTypedefs) {
+  // The element types of the `IdTable` (`Id&` without the split layout).
+  using Ref = IdTable::reference;
+  using ConstRef = IdTable::const_reference;
+  using Row = IdTable::row_reference;
+  static_assert(std::is_same_v<Row::reference, Ref>);
+  static_assert(std::is_same_v<Row::const_reference, ConstRef>);
+
+  // A const row reference only has const access, so both typedefs are const.
+  using ConstRow = IdTable::const_row_reference;
+  static_assert(std::is_same_v<ConstRow::reference, ConstRef>);
+  static_assert(std::is_same_v<ConstRow::const_reference, ConstRef>);
+
+  IdTable idTable{2, makeAllocator()};
+  idTable.push_back({V(1), V(2)});
+  Row row = idTable[0];
+  const Row& constRow = row;
+  static_assert(std::is_same_v<decltype(row[0]), Ref>);
+  static_assert(std::is_same_v<decltype(constRow[0]), ConstRef>);
+  EXPECT_EQ(constRow[1], V(2));
+
+  // A view has no mutable element access, so both typedefs are const.
+  using ViewRow = IdTableView<0>::const_row_reference;
+  static_assert(std::is_same_v<ViewRow::reference, ConstRef>);
+  static_assert(std::is_same_v<ViewRow::const_reference, ConstRef>);
+
+  // A table that only has a const element access, which returns proxies by
+  // value (see above), has the proxy for both typedefs.
+  using ProxyRow = columnBasedIdTable::RowReference<TableReturningProxies,
+                                                    ad_utility::IsConst::False>;
+  static_assert(std::is_same_v<ProxyRow::reference, Proxy>);
+  static_assert(std::is_same_v<ProxyRow::const_reference, Proxy>);
+
+  // The base class of the `RowReference` only allows mutable access for
+  // rvalues, all other values (also a const rvalue) get const access.
+  using Restricted = Row::Base;
+  static_assert(std::is_same_v<decltype(std::declval<Restricted&&>()[0]), Ref>);
+  static_assert(
+      std::is_same_v<decltype(std::declval<Restricted&>()[0]), ConstRef>);
+  static_assert(
+      std::is_same_v<decltype(std::declval<const Restricted&>()[0]), ConstRef>);
+  static_assert(std::is_same_v<decltype(std::declval<const Restricted&&>()[0]),
+                               ConstRef>);
+  Restricted restricted{&idTable, 0};
+  std::move(restricted)[1] = V(7);
+  EXPECT_EQ(restricted[1], V(7));
+}
+
+// Test that a const `RowReference` uses the const element access of the table,
+// also if the mutable one returns a type that cannot be converted to the result
+// of the const one.
+TEST(IdTable, rowReferenceWithMutableAndConstProxies) {
+  using Row = columnBasedIdTable::RowReference<TableWithMutableAndConstProxies,
+                                               ad_utility::IsConst::False>;
+  static_assert(std::is_same_v<Row::reference, MutableProxy>);
+  static_assert(std::is_same_v<Row::const_reference, ConstProxy>);
+
+  TableWithMutableAndConstProxies table;
+  Row row{&table, 0};
+  const Row& constRow = row;
+  static_assert(std::is_same_v<decltype(row[0]), MutableProxy>);
+  static_assert(std::is_same_v<decltype(constRow[0]), ConstProxy>);
+
+  *row[0].id_ = V(5);
+  EXPECT_EQ(*constRow[0].id_, V(5));
+  EXPECT_EQ(*constRow[1].id_, V(4));
+}
+
+// Test that `clone` and `moveOrClone` copy the table in chunks of the given
+// size, call the `chunkOperation` once per chunk and column, and propagate its
+// exceptions.
+TEST(IdTable, cloneWithChunkOperation) {
+  IdTable table{2, makeAllocator()};
+  for (size_t i = 0; i < 10; ++i) {
+    table.push_back({V(i), V(100 + i)});
+  }
+  size_t numCalls = 0;
+  auto countCalls = [&numCalls]() { ++numCalls; };
+
+  // 10 rows in chunks of 3 rows are 4 chunks per column.
+  IdTable clone = table.clone(countCalls, 3);
+  EXPECT_EQ(clone, table);
+  EXPECT_EQ(numCalls, 8);
+
+  // The same for a view, which results in an owning table.
+  numCalls = 0;
+  IdTable cloneOfView = table.asStaticView<0>().clone(countCalls, 100);
+  EXPECT_EQ(cloneOfView, table);
+  EXPECT_EQ(numCalls, 2);
+
+  // `moveOrClone` only calls the `chunkOperation` if it actually clones.
+  numCalls = 0;
+  EXPECT_EQ(table.moveOrClone(countCalls, 3), table);
+  EXPECT_EQ(numCalls, 8);
+  numCalls = 0;
+  EXPECT_EQ(table.asStaticView<0>().moveOrClone(countCalls, 3), table);
+  EXPECT_EQ(numCalls, 8);
+  numCalls = 0;
+  IdTable moved = std::move(clone).moveOrClone(countCalls, 3);
+  EXPECT_EQ(moved, table);
+  EXPECT_EQ(numCalls, 0);
+
+  // Exceptions from the `chunkOperation` are propagated.
+  auto throwException = []() { throw std::runtime_error{"cancelled"}; };
+  EXPECT_THROW(table.clone(throwException), std::runtime_error);
 }
 
 // Check that we can completely instantiate `IdTable`s with a different value

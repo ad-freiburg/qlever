@@ -1,8 +1,13 @@
-// Copyright 2023 - 2025, University of Freiburg,
-// Chair of Algorithms and Data Structures.
-// Authors: Björn Buchhold <buchhold@gmail.com> [2014 - 2017]
-//          Johannes Kalmbach <kalmbach@cs.uni-freiburg.de>
-//          Hannah Bast <bast@cs.uni-freiburg.de>
+// Copyright 2014 - 2026 The QLever Authors, in particular:
+//
+// 2014 - 2017 Björn Buchhold <buchhold@informatik.uni-freiburg.de>, UFR
+// 2014 - 2026 Hannah Bast <bast@cs.uni-freiburg.de>, UFR
+// 2018 - 2026 Johannes Kalmbach <kalmbach@informatik.uni-freiburg.de>, UFR
+//
+// UFR = University of Freiburg, Chair of Algorithms and Data Structures
+
+// You may not use this file except in compliance with the Apache 2.0 License,
+// which can be found in the `LICENSE` file at the root of the QLever project.
 
 #ifndef QLEVER_SRC_GLOBAL_CONSTANTS_H
 #define QLEVER_SRC_GLOBAL_CONSTANTS_H
@@ -12,8 +17,8 @@
 #include <string>
 #include <string_view>
 
-#include "util/MemorySize/MemorySize.h"
 #include "util/StringUtils.h"
+#include "util/memorySize/MemorySize.h"
 
 // For access to `memorySize` literals.
 using namespace ad_utility::memory_literals;
@@ -21,6 +26,8 @@ using namespace ad_utility::memory_literals;
 constexpr inline ad_utility::MemorySize DEFAULT_MEMORY_LIMIT_INDEX_BUILDING =
     5_GB;
 constexpr inline ad_utility::MemorySize DEFAULT_PARSER_BUFFER_SIZE = 10_MB;
+// Maximum recursive nesting of RDF 1.2 triple terms accepted by the RDF parser.
+constexpr inline size_t MAX_TRIPLE_TERM_NESTING_DEPTH = 128;
 
 constexpr inline ad_utility::MemorySize DEFAULT_MEM_FOR_QUERIES = 4_GB;
 
@@ -31,6 +38,10 @@ constexpr inline char PREFIX_CHAR = '*';
 constexpr inline size_t BUFFER_SIZE_DOCSFILE_LINE = 100'000'000;
 
 constexpr inline size_t TEXT_PREDICATE_CARDINALITY_ESTIMATE = 1'000'000'000;
+
+// The size estimate of a join is multiplied by this factor to account for the
+// typical overestimation of the result size.
+constexpr inline double JOIN_SIZE_ESTIMATE_CORRECTION_FACTOR = 0.7;
 
 constexpr inline size_t GALLOP_THRESHOLD = 1000;
 
@@ -46,6 +57,22 @@ constexpr inline size_t VOCABULARY_SCAN_MAX_WORDS_PER_BATCH = 10'000;
 // necessarily exceeded (a word must not be split).
 constexpr inline ad_utility::MemorySize
     VOCABULARY_SCAN_MAX_WORD_DATA_PER_BATCH = 10_MB;
+
+// Read-ahead of `VocabularyOnDisk::operator[]`: when a thread looks up words
+// (nearly) sequentially, the following words are read together with the
+// requested one and cached (one window per thread).
+//
+// A lookup is considered to be sequential if it is at most this many words
+// after the previous lookup of the same thread in the same vocabulary.
+constexpr inline size_t VOCABULARY_READ_AHEAD_MAX_GAP = 64;
+// The window of the read-ahead starts with one word and doubles with every
+// sequential lookup that is not in it, up to this many words (8 bytes of offset
+// each).
+constexpr inline size_t VOCABULARY_READ_AHEAD_MAX_WORDS = 4096;
+// The maximum size of the word data in a window, which bounds the memory per
+// thread.
+constexpr inline ad_utility::MemorySize VOCABULARY_READ_AHEAD_MAX_WORD_DATA =
+    1_MB;
 
 constexpr inline char QLEVER_INTERNAL_PREFIX_NAME[] = "ql";
 constexpr inline std::string_view QLEVER_INTERNAL_PREFIX_URL =
@@ -88,6 +115,13 @@ constexpr inline std::string_view contains_word = "contains-word";
 }  // namespace string_constants::detail
 constexpr inline std::string_view CONTAINS_WORD_PREDICATE =
     makeQleverInternalIriConst<string_constants::detail::contains_word>();
+
+// Whether `predicate` is one of the full-text pseudo-predicates, which are
+// rewritten into dedicated text operations rather than plain index scans.
+constexpr bool isFullTextPseudoPredicate(std::string_view predicate) {
+  return predicate == CONTAINS_ENTITY_PREDICATE ||
+         predicate == CONTAINS_WORD_PREDICATE;
+}
 
 namespace string_constants::detail {
 constexpr inline std::string_view text = "text";
@@ -143,9 +177,9 @@ constexpr inline std::string_view CACHED_RESULT_WITH_NAME_PREFIX =
         string_constants::detail::cachedResultWithNamePrefix>();
 
 constexpr inline std::pair<std::string_view, std::string_view> GEOF_PREFIX = {
-    "geof:", "http://www.opengis.net/def/function/geosparql/"};
+    "geof", "http://www.opengis.net/def/function/geosparql/"};
 constexpr inline std::pair<std::string_view, std::string_view> MATH_PREFIX = {
-    "math:", "http://www.w3.org/2005/xpath-functions/math#"};
+    "math", "http://www.w3.org/2005/xpath-functions/math#"};
 constexpr inline std::pair<std::string_view, std::string_view> XSD_PREFIX = {
     "xsd", "http://www.w3.org/2001/XMLSchema#"};
 constexpr inline std::pair<std::string_view, std::string_view> QL_PREFIX = {
@@ -171,6 +205,9 @@ constexpr inline std::string_view hasWord{"has-word"};
 }  // namespace constants::details::strings
 constexpr inline std::string_view LANGUAGE_PREDICATE =
     makeQleverInternalIriConst<constants::details::strings::langtag>();
+// The prefix of QLever's internal representation of a language-tagged
+// predicate, which is the language tag enclosed in `@`, e.g. `@en@<...>`.
+constexpr inline std::string_view LANGUAGE_TAGGED_PREDICATE_PREFIX = "@";
 constexpr inline std::string_view HAS_WORD_PREDICATE =
     makeQleverInternalIriConst<constants::details::strings::hasWord>();
 
@@ -226,6 +263,8 @@ constexpr inline char RDF_LANGTAG_STRING[] =
 
 constexpr inline std::string_view GEO_WKT_LITERAL =
     "http://www.opengis.net/ont/geosparql#wktLiteral";
+constexpr inline std::string_view GEO_JSON_LITERAL =
+    "http://www.opengis.net/ont/geosparql#geoJSONLiteral";
 namespace string_constants::detail {
 constexpr inline std::string_view geo_literal_prefix = "\"^^<";
 }  // namespace string_constants::detail
@@ -281,10 +320,6 @@ constexpr inline uint8_t NUM_COMPRESSION_PREFIXES = 126;
 constexpr inline uint8_t NO_PREFIX_CHAR =
     MIN_COMPRESSION_PREFIX + NUM_COMPRESSION_PREFIXES;
 
-// When initializing a sort performance estimator, at most this percentage of
-// the number of triples in the index is being sorted at once.
-constexpr inline size_t PERCENTAGE_OF_TRIPLES_FOR_SORT_ESTIMATE = 5;
-
 // When asked to make room for X ids in the cache, actually make room for X
 // times this factor.
 constexpr inline size_t MAKE_ROOM_SLACK_FACTOR = 2;
@@ -321,31 +356,6 @@ constexpr inline size_t ADDITIONAL_COLUMN_GRAPH_ID = 3;
 constexpr inline size_t ADDITIONAL_COLUMN_INDEX_SUBJECT_PATTERN = 4;
 constexpr inline size_t ADDITIONAL_COLUMN_INDEX_OBJECT_PATTERN = 5;
 
-#ifdef _PARALLEL_SORT
-constexpr inline bool USE_PARALLEL_SORT = true;
-#include <parallel/algorithm>
-namespace ad_utility {
-template <typename... Args>
-auto parallel_sort(Args&&... args) {
-  return __gnu_parallel::sort(std::forward<Args>(args)...);
-}
-using parallel_tag = __gnu_parallel::parallel_tag;
-
-}  // namespace ad_utility
-
-#else
-constexpr inline bool USE_PARALLEL_SORT = false;
-namespace ad_utility {
-template <typename... Args>
-auto parallel_sort([[maybe_unused]] Args&&... args) {
-  throw std::runtime_error(
-      "Triggered the parallel sort although it was disabled. Please report to "
-      "the developers!");
-}
-using parallel_tag = int;
-}  // namespace ad_utility
-#endif
-constexpr inline size_t NUM_SORT_THREADS = 4;
 /// ANSI escape sequence for bold text in the console
 constexpr inline std::string_view EMPH_ON = "\033[1m";
 /// ANSI escape sequence to print "normal" text again in the console.

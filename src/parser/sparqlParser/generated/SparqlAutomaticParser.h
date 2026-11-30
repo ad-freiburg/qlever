@@ -75,280 +75,289 @@ class SparqlAutomaticParser : public antlr4::Parser {
     INSERT = 64,
     DELETE = 65,
     WITH = 66,
-    USING = 67,
-    DEFAULT = 68,
-    GRAPH = 69,
-    ALL = 70,
-    OPTIONAL = 71,
-    SERVICE = 72,
-    BIND = 73,
-    UNDEF = 74,
-    MINUS = 75,
-    UNION = 76,
-    FILTER = 77,
-    NOT = 78,
-    IN = 79,
-    STR = 80,
-    LANG = 81,
-    LANGMATCHES = 82,
-    DATATYPE = 83,
-    BOUND = 84,
-    IRI = 85,
-    URI = 86,
-    BNODE = 87,
-    RAND = 88,
-    ABS = 89,
-    CEIL = 90,
-    FLOOR = 91,
-    ROUND = 92,
-    CONCAT = 93,
-    STRLEN = 94,
-    UCASE = 95,
-    LCASE = 96,
-    ENCODE_FOR_URI = 97,
-    FOR = 98,
-    CONTAINS = 99,
-    STRSTARTS = 100,
-    STRENDS = 101,
-    STRBEFORE = 102,
-    STRAFTER = 103,
-    YEAR = 104,
-    MONTH = 105,
-    DAY = 106,
-    HOURS = 107,
-    MINUTES = 108,
-    SECONDS = 109,
-    TIMEZONE = 110,
-    TZ = 111,
-    NOW = 112,
-    UUID = 113,
-    STRUUID = 114,
-    SHA1 = 115,
-    SHA256 = 116,
-    SHA384 = 117,
-    SHA512 = 118,
-    MD5 = 119,
-    COALESCE = 120,
-    IF = 121,
-    STRLANG = 122,
-    STRDT = 123,
-    SAMETERM = 124,
-    ISIRI = 125,
-    ISURI = 126,
-    ISBLANK = 127,
-    ISLITERAL = 128,
-    ISNUMERIC = 129,
-    REGEX = 130,
-    SUBSTR = 131,
-    REPLACE = 132,
-    EXISTS = 133,
-    COUNT = 134,
-    SUM = 135,
-    MIN = 136,
-    MAX = 137,
-    AVG = 138,
-    STDEV = 139,
-    SAMPLE = 140,
-    SEPARATOR = 141,
-    IRI_REF = 142,
-    PNAME_NS = 143,
-    PNAME_LN = 144,
-    BLANK_NODE_LABEL = 145,
-    VAR1 = 146,
-    VAR2 = 147,
-    LANGTAG = 148,
-    PREFIX_LANGTAG = 149,
-    INTEGER = 150,
-    DECIMAL = 151,
-    DOUBLE = 152,
-    INTEGER_POSITIVE = 153,
-    DECIMAL_POSITIVE = 154,
-    DOUBLE_POSITIVE = 155,
-    INTEGER_NEGATIVE = 156,
-    DECIMAL_NEGATIVE = 157,
-    DOUBLE_NEGATIVE = 158,
-    EXPONENT = 159,
-    STRING_LITERAL1 = 160,
-    STRING_LITERAL2 = 161,
-    STRING_LITERAL_LONG1 = 162,
-    STRING_LITERAL_LONG2 = 163,
-    ECHAR = 164,
-    NIL = 165,
-    ANON = 166,
-    PN_CHARS_U = 167,
-    VARNAME = 168,
-    PN_PREFIX = 169,
-    PN_LOCAL = 170,
-    PLX = 171,
-    PERCENT = 172,
-    HEX = 173,
-    PN_LOCAL_ESC = 174,
-    WS = 175,
-    COMMENTS = 176
+    INCLUDE = 67,
+    USING = 68,
+    DEFAULT = 69,
+    GRAPH = 70,
+    ALL = 71,
+    OPTIONAL = 72,
+    SERVICE = 73,
+    BIND = 74,
+    UNDEF = 75,
+    MINUS = 76,
+    UNION = 77,
+    FILTER = 78,
+    NOT = 79,
+    IN = 80,
+    STR = 81,
+    LANG = 82,
+    LANGMATCHES = 83,
+    DATATYPE = 84,
+    BOUND = 85,
+    IRI = 86,
+    URI = 87,
+    BNODE = 88,
+    RAND = 89,
+    ABS = 90,
+    CEIL = 91,
+    FLOOR = 92,
+    ROUND = 93,
+    CONCAT = 94,
+    STRLEN = 95,
+    UCASE = 96,
+    LCASE = 97,
+    ENCODE_FOR_URI = 98,
+    FOR = 99,
+    CONTAINS = 100,
+    STRSTARTS = 101,
+    STRENDS = 102,
+    STRBEFORE = 103,
+    STRAFTER = 104,
+    YEAR = 105,
+    MONTH = 106,
+    DAY = 107,
+    HOURS = 108,
+    MINUTES = 109,
+    SECONDS = 110,
+    TIMEZONE = 111,
+    TZ = 112,
+    NOW = 113,
+    UUID = 114,
+    STRUUID = 115,
+    SHA1 = 116,
+    SHA256 = 117,
+    SHA384 = 118,
+    SHA512 = 119,
+    MD5 = 120,
+    COALESCE = 121,
+    IF = 122,
+    STRLANG = 123,
+    STRDT = 124,
+    SAMETERM = 125,
+    ISIRI = 126,
+    ISURI = 127,
+    ISBLANK = 128,
+    ISLITERAL = 129,
+    ISNUMERIC = 130,
+    REGEX = 131,
+    SUBSTR = 132,
+    REPLACE = 133,
+    EXISTS = 134,
+    COUNT = 135,
+    SUM = 136,
+    MIN = 137,
+    MAX = 138,
+    AVG = 139,
+    STDEV = 140,
+    SAMPLE = 141,
+    SEPARATOR = 142,
+    BOOL_TRUE = 143,
+    BOOL_FALSE = 144,
+    IRI_REF = 145,
+    PNAME_NS = 146,
+    PNAME_LN = 147,
+    BLANK_NODE_LABEL = 148,
+    VAR1 = 149,
+    VAR2 = 150,
+    LANGTAG = 151,
+    PREFIX_LANGTAG = 152,
+    INTEGER = 153,
+    DECIMAL = 154,
+    DOUBLE = 155,
+    INTEGER_POSITIVE = 156,
+    DECIMAL_POSITIVE = 157,
+    DOUBLE_POSITIVE = 158,
+    INTEGER_NEGATIVE = 159,
+    DECIMAL_NEGATIVE = 160,
+    DOUBLE_NEGATIVE = 161,
+    EXPONENT = 162,
+    STRING_LITERAL1 = 163,
+    STRING_LITERAL2 = 164,
+    STRING_LITERAL_LONG1 = 165,
+    STRING_LITERAL_LONG2 = 166,
+    ECHAR = 167,
+    NIL = 168,
+    ANON = 169,
+    PN_CHARS_U = 170,
+    VARNAME = 171,
+    NAMED_SUBQUERY_NAME = 172,
+    PN_PREFIX = 173,
+    PN_LOCAL = 174,
+    PLX = 175,
+    PERCENT = 176,
+    HEX = 177,
+    PN_LOCAL_ESC = 178,
+    WS = 179,
+    COMMENTS = 180
   };
 
   enum {
     RuleQuery = 0,
     RulePrologue = 1,
-    RuleBaseDecl = 2,
-    RulePrefixDecl = 3,
-    RuleSelectQuery = 4,
-    RuleSubSelect = 5,
-    RuleSelectClause = 6,
-    RuleVarOrAlias = 7,
-    RuleAlias = 8,
-    RuleAliasWithoutBrackets = 9,
-    RuleConstructQuery = 10,
-    RuleDescribeQuery = 11,
-    RuleAskQuery = 12,
-    RuleDatasetClause = 13,
-    RuleDefaultGraphClause = 14,
-    RuleNamedGraphClause = 15,
-    RuleSourceSelector = 16,
-    RuleWhereClause = 17,
-    RuleSolutionModifier = 18,
-    RuleGroupClause = 19,
-    RuleGroupCondition = 20,
-    RuleHavingClause = 21,
-    RuleHavingCondition = 22,
-    RuleOrderClause = 23,
-    RuleOrderCondition = 24,
-    RuleLimitOffsetClauses = 25,
-    RuleLimitClause = 26,
-    RuleOffsetClause = 27,
-    RuleTextLimitClause = 28,
-    RuleValuesClause = 29,
-    RuleUpdate = 30,
-    RuleUpdate1 = 31,
-    RuleLoad = 32,
-    RuleClear = 33,
-    RuleDrop = 34,
-    RuleCreate = 35,
-    RuleAdd = 36,
-    RuleMove = 37,
-    RuleCopy = 38,
-    RuleInsertData = 39,
-    RuleDeleteData = 40,
-    RuleDeleteWhere = 41,
-    RuleModify = 42,
-    RuleDeleteClause = 43,
-    RuleInsertClause = 44,
-    RuleUsingClause = 45,
-    RuleGraphOrDefault = 46,
-    RuleGraphRef = 47,
-    RuleGraphRefAll = 48,
-    RuleQuadPattern = 49,
-    RuleQuadData = 50,
-    RuleQuads = 51,
-    RuleQuadsNotTriples = 52,
-    RuleTriplesTemplate = 53,
-    RuleGroupGraphPattern = 54,
-    RuleGroupGraphPatternSub = 55,
-    RuleGraphPatternNotTriplesAndMaybeTriples = 56,
-    RuleTriplesBlock = 57,
-    RuleGraphPatternNotTriples = 58,
-    RuleOptionalGraphPattern = 59,
-    RuleGraphGraphPattern = 60,
-    RuleServiceGraphPattern = 61,
-    RuleBind = 62,
-    RuleInlineData = 63,
-    RuleDataBlock = 64,
-    RuleInlineDataOneVar = 65,
-    RuleInlineDataFull = 66,
-    RuleDataBlockSingle = 67,
-    RuleDataBlockValue = 68,
-    RuleMinusGraphPattern = 69,
-    RuleGroupOrUnionGraphPattern = 70,
-    RuleFilterR = 71,
-    RuleConstraint = 72,
-    RuleFunctionCall = 73,
-    RuleArgList = 74,
-    RuleExpressionList = 75,
-    RuleConstructTemplate = 76,
-    RuleConstructTriples = 77,
-    RuleTriplesSameSubject = 78,
-    RulePropertyList = 79,
-    RulePropertyListNotEmpty = 80,
-    RuleVerb = 81,
-    RuleObjectList = 82,
-    RuleObjectR = 83,
-    RuleTriplesSameSubjectPath = 84,
-    RulePropertyListPath = 85,
-    RulePropertyListPathNotEmpty = 86,
-    RuleVerbPath = 87,
-    RuleVerbSimple = 88,
-    RuleTupleWithoutPath = 89,
-    RuleTupleWithPath = 90,
-    RuleVerbPathOrSimple = 91,
-    RuleObjectListPath = 92,
-    RuleObjectPath = 93,
-    RulePath = 94,
-    RulePathAlternative = 95,
-    RulePathSequence = 96,
-    RulePathElt = 97,
-    RulePathEltOrInverse = 98,
-    RulePathMod = 99,
-    RulePathSyntaxExtension = 100,
-    RuleExactLength = 101,
-    RuleOnlyMin = 102,
-    RuleMinMax = 103,
-    RuleOnlyMax = 104,
-    RulePathPrimary = 105,
-    RulePathNegatedPropertySet = 106,
-    RulePathOneInPropertySet = 107,
-    RuleInteger = 108,
-    RuleTriplesNode = 109,
-    RuleBlankNodePropertyList = 110,
-    RuleTriplesNodePath = 111,
-    RuleBlankNodePropertyListPath = 112,
-    RuleCollection = 113,
-    RuleCollectionPath = 114,
-    RuleGraphNode = 115,
-    RuleGraphNodePath = 116,
-    RuleVarOrTerm = 117,
-    RuleVarOrIri = 118,
-    RuleVar = 119,
-    RuleGraphTerm = 120,
-    RuleExpression = 121,
-    RuleConditionalOrExpression = 122,
-    RuleConditionalAndExpression = 123,
-    RuleValueLogical = 124,
-    RuleRelationalExpression = 125,
-    RuleNumericExpression = 126,
-    RuleAdditiveExpression = 127,
-    RuleMultiplicativeExpressionWithSign = 128,
-    RulePlusSubexpression = 129,
-    RuleMinusSubexpression = 130,
-    RuleMultiplicativeExpressionWithLeadingSignButNoSpace = 131,
-    RuleMultiplicativeExpression = 132,
-    RuleMultiplyOrDivideExpression = 133,
-    RuleMultiplyExpression = 134,
-    RuleDivideExpression = 135,
-    RuleUnaryExpression = 136,
-    RulePrimaryExpression = 137,
-    RuleBrackettedExpression = 138,
-    RuleBuiltInCall = 139,
-    RuleRegexExpression = 140,
-    RuleLangExpression = 141,
-    RuleSubstringExpression = 142,
-    RuleStrReplaceExpression = 143,
-    RuleExistsFunc = 144,
-    RuleNotExistsFunc = 145,
-    RuleAggregate = 146,
-    RuleIriOrFunction = 147,
-    RuleRdfLiteral = 148,
-    RuleNumericLiteral = 149,
-    RuleNumericLiteralUnsigned = 150,
-    RuleNumericLiteralPositive = 151,
-    RuleNumericLiteralNegative = 152,
-    RuleBooleanLiteral = 153,
-    RuleString = 154,
-    RuleIri = 155,
-    RulePrefixedName = 156,
-    RuleBlankNode = 157,
-    RuleIriref = 158,
-    RulePnameLn = 159,
-    RulePnameNs = 160
+    RuleNamedSubqueryDefinition = 2,
+    RuleBaseDecl = 3,
+    RulePrefixDecl = 4,
+    RuleSelectQuery = 5,
+    RuleSubSelect = 6,
+    RuleSelectClause = 7,
+    RuleVarOrAlias = 8,
+    RuleAlias = 9,
+    RuleAliasWithoutBrackets = 10,
+    RuleConstructQuery = 11,
+    RuleDescribeQuery = 12,
+    RuleAskQuery = 13,
+    RuleDatasetClause = 14,
+    RuleDefaultGraphClause = 15,
+    RuleNamedGraphClause = 16,
+    RuleSourceSelector = 17,
+    RuleWhereClause = 18,
+    RuleSolutionModifier = 19,
+    RuleGroupClause = 20,
+    RuleGroupCondition = 21,
+    RuleHavingClause = 22,
+    RuleHavingCondition = 23,
+    RuleOrderClause = 24,
+    RuleOrderCondition = 25,
+    RuleLimitOffsetClauses = 26,
+    RuleLimitClause = 27,
+    RuleOffsetClause = 28,
+    RuleTextLimitClause = 29,
+    RuleValuesClause = 30,
+    RuleUpdate = 31,
+    RuleUpdate1 = 32,
+    RuleLoad = 33,
+    RuleClear = 34,
+    RuleDrop = 35,
+    RuleCreate = 36,
+    RuleAdd = 37,
+    RuleMove = 38,
+    RuleCopy = 39,
+    RuleInsertData = 40,
+    RuleDeleteData = 41,
+    RuleDeleteWhere = 42,
+    RuleModify = 43,
+    RuleDeleteClause = 44,
+    RuleInsertClause = 45,
+    RuleUsingClause = 46,
+    RuleGraphOrDefault = 47,
+    RuleGraphRef = 48,
+    RuleGraphRefAll = 49,
+    RuleQuadPattern = 50,
+    RuleQuadData = 51,
+    RuleQuads = 52,
+    RuleQuadsNotTriples = 53,
+    RuleTriplesTemplate = 54,
+    RuleGroupGraphPattern = 55,
+    RuleGroupGraphPatternSub = 56,
+    RuleGraphPatternNotTriplesAndMaybeTriples = 57,
+    RuleTriplesBlock = 58,
+    RuleGraphPatternNotTriples = 59,
+    RuleIncludeClause = 60,
+    RuleOptionalGraphPattern = 61,
+    RuleGraphGraphPattern = 62,
+    RuleServiceGraphPattern = 63,
+    RuleBind = 64,
+    RuleInlineData = 65,
+    RuleDataBlock = 66,
+    RuleInlineDataOneVar = 67,
+    RuleInlineDataFull = 68,
+    RuleDataBlockSingle = 69,
+    RuleDataBlockValue = 70,
+    RuleMinusGraphPattern = 71,
+    RuleGroupOrUnionGraphPattern = 72,
+    RuleFilterR = 73,
+    RuleConstraint = 74,
+    RuleFunctionCall = 75,
+    RuleArgList = 76,
+    RuleExpressionList = 77,
+    RuleConstructTemplate = 78,
+    RuleConstructTriples = 79,
+    RuleTriplesSameSubject = 80,
+    RulePropertyList = 81,
+    RulePropertyListNotEmpty = 82,
+    RuleVerb = 83,
+    RuleObjectList = 84,
+    RuleObjectR = 85,
+    RuleTriplesSameSubjectPath = 86,
+    RulePropertyListPath = 87,
+    RulePropertyListPathNotEmpty = 88,
+    RuleVerbPath = 89,
+    RuleVerbSimple = 90,
+    RuleTupleWithoutPath = 91,
+    RuleTupleWithPath = 92,
+    RuleVerbPathOrSimple = 93,
+    RuleObjectListPath = 94,
+    RuleObjectPath = 95,
+    RulePath = 96,
+    RulePathAlternative = 97,
+    RulePathSequence = 98,
+    RulePathElt = 99,
+    RulePathEltOrInverse = 100,
+    RulePathMod = 101,
+    RulePathSyntaxExtension = 102,
+    RuleExactLength = 103,
+    RuleOnlyMin = 104,
+    RuleMinMax = 105,
+    RuleOnlyMax = 106,
+    RulePathPrimary = 107,
+    RulePathNegatedPropertySet = 108,
+    RulePathOneInPropertySet = 109,
+    RuleInteger = 110,
+    RuleTriplesNode = 111,
+    RuleBlankNodePropertyList = 112,
+    RuleTriplesNodePath = 113,
+    RuleBlankNodePropertyListPath = 114,
+    RuleCollection = 115,
+    RuleCollectionPath = 116,
+    RuleGraphNode = 117,
+    RuleGraphNodePath = 118,
+    RuleVarOrTerm = 119,
+    RuleTripleTerm = 120,
+    RuleTripleTermSubject = 121,
+    RuleTripleTermObject = 122,
+    RuleVarOrIri = 123,
+    RuleVar = 124,
+    RuleGraphTerm = 125,
+    RuleExpression = 126,
+    RuleConditionalOrExpression = 127,
+    RuleConditionalAndExpression = 128,
+    RuleValueLogical = 129,
+    RuleRelationalExpression = 130,
+    RuleNumericExpression = 131,
+    RuleAdditiveExpression = 132,
+    RuleMultiplicativeExpressionWithSign = 133,
+    RulePlusSubexpression = 134,
+    RuleMinusSubexpression = 135,
+    RuleMultiplicativeExpressionWithLeadingSignButNoSpace = 136,
+    RuleMultiplicativeExpression = 137,
+    RuleMultiplyOrDivideExpression = 138,
+    RuleMultiplyExpression = 139,
+    RuleDivideExpression = 140,
+    RuleUnaryExpression = 141,
+    RulePrimaryExpression = 142,
+    RuleBrackettedExpression = 143,
+    RuleBuiltInCall = 144,
+    RuleRegexExpression = 145,
+    RuleLangExpression = 146,
+    RuleSubstringExpression = 147,
+    RuleStrReplaceExpression = 148,
+    RuleExistsFunc = 149,
+    RuleNotExistsFunc = 150,
+    RuleAggregate = 151,
+    RuleIriOrFunction = 152,
+    RuleRdfLiteral = 153,
+    RuleNumericLiteral = 154,
+    RuleNumericLiteralUnsigned = 155,
+    RuleNumericLiteralPositive = 156,
+    RuleNumericLiteralNegative = 157,
+    RuleBooleanLiteral = 158,
+    RuleString = 159,
+    RuleIri = 160,
+    RulePrefixedName = 161,
+    RuleBlankNode = 162,
+    RuleIriref = 163,
+    RulePnameLn = 164,
+    RulePnameNs = 165
   };
 
   explicit SparqlAutomaticParser(antlr4::TokenStream* input);
@@ -370,6 +379,7 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
   class QueryContext;
   class PrologueContext;
+  class NamedSubqueryDefinitionContext;
   class BaseDeclContext;
   class PrefixDeclContext;
   class SelectQueryContext;
@@ -427,6 +437,7 @@ class SparqlAutomaticParser : public antlr4::Parser {
   class GraphPatternNotTriplesAndMaybeTriplesContext;
   class TriplesBlockContext;
   class GraphPatternNotTriplesContext;
+  class IncludeClauseContext;
   class OptionalGraphPatternContext;
   class GraphGraphPatternContext;
   class ServiceGraphPatternContext;
@@ -486,6 +497,9 @@ class SparqlAutomaticParser : public antlr4::Parser {
   class GraphNodeContext;
   class GraphNodePathContext;
   class VarOrTermContext;
+  class TripleTermContext;
+  class TripleTermSubjectContext;
+  class TripleTermObjectContext;
   class VarOrIriContext;
   class VarContext;
   class GraphTermContext;
@@ -541,6 +555,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
     ConstructQueryContext* constructQuery();
     DescribeQueryContext* describeQuery();
     AskQueryContext* askQuery();
+    std::vector<NamedSubqueryDefinitionContext*> namedSubqueryDefinition();
+    NamedSubqueryDefinitionContext* namedSubqueryDefinition(size_t i);
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
@@ -562,6 +578,22 @@ class SparqlAutomaticParser : public antlr4::Parser {
   };
 
   PrologueContext* prologue();
+
+  class NamedSubqueryDefinitionContext : public antlr4::ParserRuleContext {
+   public:
+    NamedSubqueryDefinitionContext(antlr4::ParserRuleContext* parent,
+                                   size_t invokingState);
+    virtual size_t getRuleIndex() const override;
+    antlr4::tree::TerminalNode* WITH();
+    antlr4::tree::TerminalNode* NAMED_SUBQUERY_NAME();
+    antlr4::tree::TerminalNode* AS();
+    GroupGraphPatternContext* groupGraphPattern();
+
+    virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
+    virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+  };
+
+  NamedSubqueryDefinitionContext* namedSubqueryDefinition();
 
   class BaseDeclContext : public antlr4::ParserRuleContext {
    public:
@@ -1413,12 +1445,27 @@ class SparqlAutomaticParser : public antlr4::Parser {
     FilterRContext* filterR();
     BindContext* bind();
     InlineDataContext* inlineData();
+    IncludeClauseContext* includeClause();
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
   };
 
   GraphPatternNotTriplesContext* graphPatternNotTriples();
+
+  class IncludeClauseContext : public antlr4::ParserRuleContext {
+   public:
+    IncludeClauseContext(antlr4::ParserRuleContext* parent,
+                         size_t invokingState);
+    virtual size_t getRuleIndex() const override;
+    antlr4::tree::TerminalNode* INCLUDE();
+    antlr4::tree::TerminalNode* NAMED_SUBQUERY_NAME();
+
+    virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
+    virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+  };
+
+  IncludeClauseContext* includeClause();
 
   class OptionalGraphPatternContext : public antlr4::ParserRuleContext {
    public:
@@ -2226,12 +2273,65 @@ class SparqlAutomaticParser : public antlr4::Parser {
     virtual size_t getRuleIndex() const override;
     VarContext* var();
     GraphTermContext* graphTerm();
+    TripleTermContext* tripleTerm();
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
   };
 
   VarOrTermContext* varOrTerm();
+
+  class TripleTermContext : public antlr4::ParserRuleContext {
+   public:
+    TripleTermContext(antlr4::ParserRuleContext* parent, size_t invokingState);
+    virtual size_t getRuleIndex() const override;
+    TripleTermSubjectContext* tripleTermSubject();
+    VerbContext* verb();
+    TripleTermObjectContext* tripleTermObject();
+
+    virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
+    virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+  };
+
+  TripleTermContext* tripleTerm();
+
+  class TripleTermSubjectContext : public antlr4::ParserRuleContext {
+   public:
+    TripleTermSubjectContext(antlr4::ParserRuleContext* parent,
+                             size_t invokingState);
+    virtual size_t getRuleIndex() const override;
+    VarContext* var();
+    IriContext* iri();
+    RdfLiteralContext* rdfLiteral();
+    NumericLiteralContext* numericLiteral();
+    BooleanLiteralContext* booleanLiteral();
+    BlankNodeContext* blankNode();
+    TripleTermContext* tripleTerm();
+
+    virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
+    virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+  };
+
+  TripleTermSubjectContext* tripleTermSubject();
+
+  class TripleTermObjectContext : public antlr4::ParserRuleContext {
+   public:
+    TripleTermObjectContext(antlr4::ParserRuleContext* parent,
+                            size_t invokingState);
+    virtual size_t getRuleIndex() const override;
+    VarContext* var();
+    IriContext* iri();
+    RdfLiteralContext* rdfLiteral();
+    NumericLiteralContext* numericLiteral();
+    BooleanLiteralContext* booleanLiteral();
+    BlankNodeContext* blankNode();
+    TripleTermContext* tripleTerm();
+
+    virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
+    virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+  };
+
+  TripleTermObjectContext* tripleTermObject();
 
   class VarOrIriContext : public antlr4::ParserRuleContext {
    public:
@@ -2814,6 +2914,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
     BooleanLiteralContext(antlr4::ParserRuleContext* parent,
                           size_t invokingState);
     virtual size_t getRuleIndex() const override;
+    antlr4::tree::TerminalNode* BOOL_TRUE();
+    antlr4::tree::TerminalNode* BOOL_FALSE();
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;

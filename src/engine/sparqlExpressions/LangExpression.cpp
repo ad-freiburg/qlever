@@ -6,7 +6,6 @@
 // Unit tests for the functionality from this file can be
 // found in LanguageExpressionsTest.h
 
-#include "engine/sparqlExpressions/LiteralExpression.h"
 #include "engine/sparqlExpressions/NaryExpressionImpl.h"
 #include "engine/sparqlExpressions/SparqlExpressionTypes.h"
 
@@ -22,8 +21,8 @@ struct GetLanguageTag {
     if (!optLangTag.has_value()) {
       return Id::makeUndefined();
     } else {
-      return LiteralOrIri{Lit::literalWithNormalizedContent(
-          asNormalizedStringViewUnsafe(std::move(optLangTag.value())))};
+      return LiteralOrIri{
+          Lit::literalWithNormalizedContent(optLangTag.value())};
     }
   }
 };

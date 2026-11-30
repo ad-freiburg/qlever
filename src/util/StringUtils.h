@@ -5,6 +5,7 @@
 #ifndef QLEVER_SRC_UTIL_STRINGUTILS_H
 #define QLEVER_SRC_UTIL_STRINGUTILS_H
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -15,6 +16,7 @@
 #include "backports/span.h"
 #include "util/Concepts.h"
 #include "util/ConstexprSmallString.h"
+#include "util/Exception.h"
 #include "util/UnicodeSupport.h"
 
 namespace ad_utility {
@@ -55,6 +57,12 @@ std::string utf8ToLower(std::string_view s, const char* localeName = "");
 template <bool useICU = useICUDefault>
 std::string utf8ToUpper(std::string_view s, const char* localeName = "");
 
+// Remove all accents from a UTF-8 string, e.g. "Café" becomes "Cafe". This
+// decomposes `s` (NFD), drops all nonspacing marks (Unicode category `Mn`) and
+// recomposes the result (NFC). If `useICU == false`, `s` is returned unchanged.
+template <bool useICU = useICUDefault>
+std::string removeAccentsUtf8(std::string_view s);
+
 /**
  * Get the substring from the UTF8-encoded str that starts at the start-th
  * codepoint as has a length of size codepoints. If start >= the number of
@@ -86,10 +94,9 @@ std::string_view getUTF8Substring(const std::string_view str, size_t start);
  * @return the first max(prefixLength, numCodepointsInArgSP) Unicode
  * codepoints of sv, encoded as UTF-8
  *
- * If `useICU == false`, only an ASCII prefix is formed (each byte is treated as
- * a codepoint).
+ * NOTE: Counting codepoints only requires the byte structure of UTF-8, so this
+ * function is ICU-free and does not depend on the build configuration.
  */
-template <bool useICU = useICUDefault>
 std::pair<size_t, std::string_view> getUTF8Prefix(std::string_view s,
                                                   size_t prefixLength);
 
@@ -118,17 +125,16 @@ streams.
 of the range elements.
 */
 CPP_template(typename Range)(
-    requires ql::ranges::input_range<Range> CPP_and
-        ad_utility::Streamable<ql::iter_reference_t<ql::ranges::iterator_t<
-            Range>>>) void lazyStrJoin(std::ostream* stream, Range&& r,
-                                       std::string_view separator);
+    requires ql::ranges::input_range<Range> &&
+    ad_utility::Streamable<ql::iter_reference_t<ql::ranges::iterator_t<Range>>>)
+void lazyStrJoin(std::ostream* stream, Range&& r, std::string_view separator);
 
 // Similar to the overload of `lazyStrJoin` above, but the result is returned as
 // a string.
 CPP_template(typename Range)(
-    requires ql::ranges::input_range<Range> CPP_and ad_utility::Streamable<
-        ql::iter_reference_t<ql::ranges::iterator_t<Range>>>) std::string
-    lazyStrJoin(Range&& r, std::string_view separator);
+    requires ql::ranges::input_range<Range> &&
+    ad_utility::Streamable<ql::iter_reference_t<ql::ranges::iterator_t<Range>>>)
+std::string lazyStrJoin(Range&& r, std::string_view separator);
 
 /*
 @brief Adds indentation before the given string and directly after new line
@@ -204,10 +210,9 @@ inline QL_CONSTEXPR bool constantTimeEquals(std::string_view view1,
 
 // _________________________________________________________________________
 CPP_template_def(typename Range)(
-    requires ql::ranges::input_range<Range> CPP_and_def
-        ad_utility::Streamable<ql::iter_reference_t<ql::ranges::iterator_t<
-            Range>>>) void lazyStrJoin(std::ostream* stream, Range&& r,
-                                       std::string_view separator) {
+    requires ql::ranges::input_range<Range> &&
+    ad_utility::Streamable<ql::iter_reference_t<ql::ranges::iterator_t<Range>>>)
+void lazyStrJoin(std::ostream* stream, Range&& r, std::string_view separator) {
   auto begin = std::begin(r);
   auto end = std::end(r);
 
@@ -230,9 +235,9 @@ CPP_template_def(typename Range)(
 
 // _________________________________________________________________________
 CPP_template_def(typename Range)(
-    requires ql::ranges::input_range<Range> CPP_and_def ad_utility::Streamable<
-        ql::iter_reference_t<ql::ranges::iterator_t<Range>>>) std::string
-    lazyStrJoin(Range&& r, std::string_view separator) {
+    requires ql::ranges::input_range<Range> &&
+    ad_utility::Streamable<ql::iter_reference_t<ql::ranges::iterator_t<Range>>>)
+std::string lazyStrJoin(Range&& r, std::string_view separator) {
   std::ostringstream stream;
   lazyStrJoin(&stream, AD_FWD(r), separator);
   return std::move(stream).str();
@@ -256,7 +261,7 @@ constexpr std::array<char, sz + 1> catImpl(
     }
   }
   return buf;
-};
+}
 // Concatenate the `strings` into a single `std::array<char>` with an
 // additional zero byte at the end.
 // TODO<joka921>: C++17 doesn't support template values. This needs some
@@ -286,6 +291,39 @@ constexpr std::string_view constexprStrCat() {
   const auto& b =
       detail::constexpr_str_cat_impl::constexprStrCatBufferVar<strings...>;
   return {b.data(), b.size() - 1};
+}
+
+// A lookup table that stores for each of the 256 possible byte values whether
+// it is contained in a given set of characters, see `makeCharLookupTable`.
+using CharLookupTable = std::array<bool, 256>;
+
+// Create a `CharLookupTable` in which exactly the entries for the characters in
+// `chars` are `true`.
+constexpr CharLookupTable makeCharLookupTable(std::string_view chars) {
+  CharLookupTable table{};
+  for (char c : chars) {
+    table[static_cast<unsigned char>(c)] = true;
+  }
+  return table;
+}
+
+// Same as `view.find_first_of(chars, pos)` with
+// `table == makeCharLookupTable(chars)`, but faster: `find_first_of` rescans
+// `chars` for each character of `view` (in libstdc++ with a call to `memchr`
+// each time), whereas the table needs a single lookup per character. `pos` must
+// not be greater than `view.size()`.
+//
+// NOTE: This function is defined in the header, because it is used in hot
+// loops where inlining matters.
+inline size_t findFirstOfWithLookupTable(std::string_view view,
+                                         const CharLookupTable& table,
+                                         size_t pos = 0) {
+  AD_EXPENSIVE_CHECK(pos <= view.size());
+  auto rest = view.substr(pos);
+  auto it = ql::ranges::find_if(
+      rest, [&table](char c) { return table[static_cast<unsigned char>(c)]; });
+  return it == rest.end() ? std::string_view::npos
+                          : pos + static_cast<size_t>(it - rest.begin());
 }
 
 // Truncates the operation string. The length is computed in codepoints, not in

@@ -26,7 +26,7 @@ DatasetClauses DatasetClauses::fromClauses(
 DatasetClauses DatasetClauses::fromWithClause(
     const TripleComponent::Iri& withGraph) {
   DatasetClauses result;
-  result.defaultGraphs_.emplace({withGraph});
+  result.defaultGraphs_.emplace({TripleComponent{withGraph}});
   result.defaultGraphKind_ = DefaultGraphKind::With;
   return result;
 }
@@ -35,7 +35,7 @@ DatasetClauses DatasetClauses::fromWithClause(
 DatasetClauses DatasetClauses::fromImplicitDefaultGraph() {
   DatasetClauses result;
   result.defaultGraphs_.emplace(
-      {TripleComponent::Iri::fromIriref(DEFAULT_GRAPH_IRI)});
+      {TripleComponent{TripleComponent::Iri::fromIriref(DEFAULT_GRAPH_IRI)}});
   result.defaultGraphKind_ = DefaultGraphKind::Implicit;
   return result;
 }

@@ -7,13 +7,17 @@
 #include <gtest/gtest.h>
 
 #include <iostream>
+#include <limits>
 #include <typeindex>
 #include <utility>
 
 #include "../QueryPlannerTestHelpers.h"
 #include "../SparqlExpressionTestHelpers.h"
+#include "../util/IndexTestHelpers.h"
+#include "../util/ParsedQueryTestHelpers.h"
 #include "../util/RuntimeParametersTestHelpers.h"
 #include "../util/TripleComponentTestHelpers.h"
+#include "../util/VariableToColumnMapTestHelpers.h"
 #include "SparqlAntlrParserTestHelpers.h"
 #include "backports/type_traits.h"
 #include "global/RuntimeParameters.h"
@@ -24,21 +28,15 @@
 
 namespace {
 using namespace sparqlParserTestHelpers;
+using ad_utility::testing::encodedIriManager;
 using std::string;
 
 auto iri = ad_utility::testing::iri;
 auto lit = ad_utility::testing::tripleComponentLiteral;
 
-PropertyPath PathIri(std::string_view iri) {
-  return PropertyPath::fromIri(
-      ad_utility::triple_component::Iri::fromIriref(iri));
+PropertyPath PathIri(std::string_view iriref) {
+  return PropertyPath::fromIri(ad_utility::testing::iri(iriref));
 }
-
-const EncodedIriManager* encodedIriManager() {
-  static EncodedIriManager encodedIriManager_;
-  return &encodedIriManager_;
-}
-
 using GVB = parsedQuery::GroupGraphPattern::GraphVariableBehaviour;
 }  // namespace
 
@@ -66,12 +64,26 @@ TEST(SparqlParser, NumericLiterals) {
   expectNumericLiteralFails("-4.2E550");
 }
 
+// _____________________________________________________________________________
+TEST(SparqlParser, BooleanLiterals) {
+  auto expectBooleanLiteral = ExpectCompleteParse<&Parser::booleanLiteral>{};
+  expectBooleanLiteral("true", true);
+  expectBooleanLiteral("TRUE", true);
+  expectBooleanLiteral("True", true);
+  expectBooleanLiteral("tRuE", true);
+  expectBooleanLiteral("false", false);
+  expectBooleanLiteral("FALSE", false);
+  expectBooleanLiteral("False", false);
+  expectBooleanLiteral("fAlSe", false);
+}
+
 TEST(SparqlParser, Prefix) {
   SparqlQleverVisitor::PrefixMap prefixMap{{"wd", "<www.wikidata.org/>"}};
 
   {
     static ad_utility::BlankNodeManager blankNodeManager;
     ParserAndVisitor p{&blankNodeManager, encodedIriManager(),
+                       ad_utility::testing::makeAllocator(),
                        "PREFIX wd: <www.wikidata.org/>"};
     auto defaultPrefixes = p.visitor_.prefixMap();
     ASSERT_EQ(defaultPrefixes.size(), 0);
@@ -107,19 +119,18 @@ TEST(SparqlExpressionParser, First) {
   EXPECT_EQ(resultofParse.remainingText_.length(), 6);
   auto resultAsExpression = std::move(resultofParse.resultOfParse_);
 
-  VariableToColumnMap map;
+  auto map = makeVariableToColumnMap();
   ad_utility::AllocatorWithLimit<Id> alloc{
       ad_utility::testing::makeAllocator()};
   IdTable table{alloc};
-  LocalVocab localVocab;
+  LocalVocab localVocab{ad_utility::testing::makeAllocator()};
   sparqlExpression::EvaluationContext input{
       *ad_utility::testing::getQec(),
       map,
       table.asStaticView<0>(),
       alloc,
       localVocab,
-      std::make_shared<ad_utility::CancellationHandle<>>(),
-      sparqlExpression::EvaluationContext::TimePoint::max()};
+      std::make_shared<ad_utility::CancellationHandle<>>()};
   auto result = resultAsExpression->evaluate(&input);
   AD_CONTRACT_CHECK(std::holds_alternative<Id>(result));
   ASSERT_EQ(std::get<Id>(result).getDatatype(), Datatype::Int);
@@ -167,6 +178,97 @@ TEST(SparqlParser, GraphTerm) {
   }
   expectGraphTerm("\"abc\"", m::Literal("\"abc\""));
   expectGraphTerm("()", m::Iri(nil));
+}
+
+// Test that the grammar accepts the triple-term syntax `<<( s p o )>>` of
+// SPARQL 1.2, including nested triple terms in the subject and the object.
+// The parser is invoked without the `SparqlQleverVisitor`, which does not
+// translate triple terms yet.
+TEST(SparqlParser, RecursiveTripleTermGrammar) {
+  auto check = [](const std::string& input) {
+    SCOPED_TRACE(input);
+    sparqlParserHelpers::ParserAndVisitorBase<int> p{input};
+    auto* term = p.parser_.tripleTerm();
+    EXPECT_EQ(p.parser_.getNumberOfSyntaxErrors(), 0);
+    // The whole input must be consumed. (`antlr4::Token::EOF` cannot be
+    // named here, `EOF` is a macro.)
+    EXPECT_EQ(p.parser_.getCurrentToken()->getType(),
+              std::numeric_limits<size_t>::max());
+    return term != nullptr;
+  };
+  for (const std::string input :
+       {"<<(?subject <predicate> <object>)>>", "<<( <s> a ?o )>>",
+        "<<( _:s ?predicate [] )>>", "<<( \"subject\" <p> \"object\"@en )>>",
+        "<<( 1 <p> true )>>", "<<( :s :p :o )>>",
+        "<<( <<(?s <p> ?o)>> <p> ?o )>>", "<<( ?s <p> <<(?s <p> ?o)>> )>>",
+        "<<( <<(?s <p> ?o)>> ?p <<(?s <p> <<(?s a 42)>>)>> )>>"}) {
+    EXPECT_TRUE(check(input));
+  }
+
+  // Verify the recursive parse-tree structure, not just token acceptance.
+  sparqlParserHelpers::ParserAndVisitorBase<int> p{
+      "<<( <<(?s <p> ?o)>> <p> <<(?s a 42)>> )>>"};
+  auto* term = p.parser_.tripleTerm();
+  ASSERT_NE(term->tripleTermSubject()->tripleTerm(), nullptr);
+  auto* object = term->tripleTermObject()->tripleTerm();
+  ASSERT_NE(object, nullptr);
+  ASSERT_NE(object->tripleTermObject()->numericLiteral(), nullptr);
+  EXPECT_THAT(object->tripleTermObject()->numericLiteral()->getText(),
+              StrEq("42"));
+
+  // Exercise both `graphNodePath` (WHERE) and `graphNode` (CONSTRUCT) routes.
+  for (const std::string query :
+       {"SELECT * WHERE { ?s <p> <<(?s <p> <<(?s a 42)>>)>> }",
+        "SELECT * WHERE { <<(?s <p> ?o)>> <p> ?o }",
+        "CONSTRUCT { ?s <p> <<(?s <p> ?o)>> } WHERE { ?s <p> ?o }"}) {
+    SCOPED_TRACE(query);
+    sparqlParserHelpers::ParserAndVisitorBase<int> parser{query};
+    EXPECT_NO_THROW(parser.parser_.query());
+    EXPECT_EQ(parser.parser_.getCurrentToken()->getType(),
+              std::numeric_limits<size_t>::max());
+  }
+}
+
+// Test that malformed triple terms are syntax errors.
+TEST(SparqlParser, InvalidTripleTermGrammar) {
+  for (const std::string input :
+       {"<<(?s <p>)>>", "<<(?s <p> ?o ?extra)>>", "<<(?s <p> ?o)>> extra",
+        "<<(?s <p> ?o)", "<<(?s \"predicate\" ?o)>>", "<<(?s <p>/<q> ?o)>>",
+        "<<( () <p> ?o )>>", "<<(?s <p> ())>>", "<<(?s <p> [<p> ?o])>>",
+        "<<(?s <p> <<(?s <p>)>>)>>", "<< ?s <p> ?o >>"}) {
+    SCOPED_TRACE(input);
+    sparqlParserHelpers::ParserAndVisitorBase<int> parser{
+        "SELECT * WHERE { ?s <p> " + input + " }"};
+    AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
+        parser.parser_.query(), testing::HasSubstr("Invalid SPARQL query:"),
+        InvalidSparqlQueryException);
+  }
+}
+
+// Test that a syntactically valid triple term in a `WHERE` pattern or in a
+// `CONSTRUCT` template is rejected with a `NotSupportedException`.
+TEST(SparqlParser, TripleTermTranslationNotSupported) {
+  for (const std::string input :
+       {"<<(?subject <predicate> <object>)>>", "<<( <s> a ?o )>>",
+        "<<( _:s ?p \"object\" )>>", "<<( <<(?s <p> ?o)>> <p> ?o )>>",
+        "<<( ?s <p> <<(?s <p> ?o)>> )>>"}) {
+    SCOPED_TRACE(input);
+    auto fails = testing::HasSubstr(
+        "The triple-term syntax <<( ... )>> is currently not supported by "
+        "QLever.");
+    AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(parse<&Parser::varOrTerm>(input),
+                                          fails, NotSupportedException);
+    AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
+        parse<&Parser::query>("SELECT * WHERE { ?s <p> " + input + " }"), fails,
+        NotSupportedException);
+    AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
+        parse<&Parser::query>("SELECT * WHERE { " + input + " <p> ?o }"), fails,
+        NotSupportedException);
+    AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
+        parse<&Parser::query>("CONSTRUCT { ?s <p> " + input +
+                              " } WHERE { ?s <p> ?o }"),
+        fails, NotSupportedException);
+  }
 }
 
 TEST(SparqlParser, RdfCollectionSingleVar) {
@@ -414,6 +516,11 @@ TEST(SparqlParser, VarOrTermVariable) {
 
 TEST(SparqlParser, VarOrTermGraphTerm) {
   expectCompleteParse(parseVarOrTerm("()"), m::Iri(nil));
+  expectCompleteParse(parseVarOrTerm("<iri>"), m::Iri("<iri>"));
+  expectCompleteParse(parseVarOrTerm("42"), m::Literal("42"));
+  expectCompleteParse(parseVarOrTerm("true"), m::Literal("true"));
+  expectCompleteParse(parseVarOrTerm("\"text\""), m::Literal("\"text\""));
+  expectCompleteParse(parseVarOrTerm("[]"), m::InternalVariable("0"));
 }
 
 TEST(SparqlParser, Iri) {
@@ -454,6 +561,62 @@ TEST(SparqlParser, Bind) {
   auto expectBind = ExpectCompleteParse<&Parser::bind>{{}, noChecks};
   expectBind("BIND (10 - 5 as ?a)", m::Bind(Var{"?a"}, "10 - 5"));
   expectBind("bInD (?age - 10 As ?s)", m::Bind(Var{"?s"}, "?age - 10"));
+}
+
+// Aggregate functions may only be used in SELECT, HAVING, and ORDER BY clauses
+// (see section 11.1 of the SPARQL 1.1 standard), in particular not in a BIND.
+// The same test for FILTER is `FilterWithAggregateIsRejected` below.
+TEST(SparqlParser, BindWithAggregateIsRejected) {
+  auto noChecks = SparqlQleverVisitor::DisableSomeChecksOnlyForTesting::True;
+  auto expectBindFails = ExpectParseFails<&Parser::bind>{{}, noChecks};
+  auto messageMatcher = ::testing::HasSubstr(
+      "Aggregate functions are not allowed in a BIND clause");
+  expectBindFails("BIND(SAMPLE(?human) AS ?a)", messageMatcher);
+  expectBindFails("BIND(COUNT(?x) AS ?a)", messageMatcher);
+  // The aggregate is nested inside another expression.
+  expectBindFails("BIND(1 + SUM(?x) AS ?a)", messageMatcher);
+  // An aggregate inside the body of an `EXISTS` has its own scope and is
+  // therefore fine.
+  auto expectBind = ExpectCompleteParse<&Parser::bind>{{}, noChecks};
+  expectBind(
+      "BIND(EXISTS { SELECT (COUNT(?x) AS ?c) WHERE { ?x ?y ?z } } AS ?a)",
+      m::Bind(Var{"?a"},
+              "EXISTS { SELECT (COUNT(?x) AS ?c) WHERE { ?x ?y ?z } }"));
+}
+
+// Same as `BindWithAggregateIsRejected` above, but for FILTER. Note that the
+// correct way to filter on the value of an aggregate is a HAVING clause.
+TEST(SparqlParser, FilterWithAggregateIsRejected) {
+  auto noChecks = SparqlQleverVisitor::DisableSomeChecksOnlyForTesting::True;
+  auto expectFilterFails = ExpectParseFails<&Parser::filterR>{{}, noChecks};
+  auto messageMatcher = ::testing::HasSubstr(
+      "Aggregate functions are not allowed in a FILTER clause");
+  expectFilterFails("FILTER(COUNT(?x) > 1)", messageMatcher);
+  expectFilterFails("FILTER(SAMPLE(?human) = ?x)", messageMatcher);
+  // The aggregate is nested inside another expression.
+  expectFilterFails("FILTER(1 + SUM(?x) > 0)", messageMatcher);
+  // An aggregate inside the body of an `EXISTS` has its own scope and is
+  // therefore fine.
+  auto expectFilter = ExpectCompleteParse<&Parser::filterR>{{}, noChecks};
+  expectFilter("FILTER(EXISTS { SELECT (COUNT(?x) AS ?c) WHERE { ?x ?y ?z } })",
+               m::stringMatchesFilter(
+                   "(EXISTS { SELECT (COUNT(?x) AS ?c) WHERE { ?x ?y ?z } })"));
+}
+
+// Same as `BindWithAggregateIsRejected` above, but for the expressions of a
+// GROUP BY clause.
+TEST(SparqlParser, GroupByWithAggregateIsRejected) {
+  auto expectGroupConditionFails = ExpectParseFails<&Parser::groupCondition>{};
+  auto messageMatcher = ::testing::HasSubstr(
+      "Aggregate functions are not allowed in a GROUP BY clause");
+  expectGroupConditionFails("COUNT(?x)", messageMatcher);
+  expectGroupConditionFails("(SAMPLE(?x))", messageMatcher);
+  expectGroupConditionFails("(1 + SUM(?x) AS ?y)", messageMatcher);
+  auto expectGroupCondition = ExpectCompleteParse<&Parser::groupCondition>{};
+  expectGroupCondition(
+      "(EXISTS { SELECT (COUNT(?x) AS ?c) WHERE { ?x ?y ?z } })",
+      m::ExpressionGroupKey(
+          "EXISTS { SELECT (COUNT(?x) AS ?c) WHERE { ?x ?y ?z } }"));
 }
 
 TEST(SparqlParser, Integer) {
@@ -531,7 +694,7 @@ TEST(SparqlParser, GroupCondition) {
   expectGroupCondition("(?test AS ?mehr)",
                        m::AliasGroupKey("?test", Var{"?mehr"}));
   // builtInCall
-  expectGroupCondition("COUNT(?test)", m::ExpressionGroupKey("COUNT(?test)"));
+  expectGroupCondition("STR(?test)", m::ExpressionGroupKey("STR(?test)"));
   // functionCall
   expectGroupCondition(
       "<http://www.opengis.net/def/function/geosparql/latitude>(?test)",
@@ -542,9 +705,9 @@ TEST(SparqlParser, GroupCondition) {
 TEST(SparqlParser, GroupClause) {
   expectCompleteParse(
       parse<&Parser::groupClause>(
-          "GROUP BY ?test (?foo - 10 as ?bar) COUNT(?baz)"),
+          "GROUP BY ?test (?foo - 10 as ?bar) STR(?baz)"),
       m::GroupKeys(
-          {Var{"?test"}, std::pair{"?foo - 10", Var{"?bar"}}, "COUNT(?baz)"}));
+          {Var{"?test"}, std::pair{"?foo - 10", Var{"?bar"}}, "STR(?baz)"}));
 }
 
 TEST(SparqlParser, SolutionModifier) {
@@ -612,6 +775,31 @@ TEST(SparqlParser, DataBlock) {
                                              {1, lit("\"f\"")}}));
   // TODO<joka921/qup42> implement
   expectDataBlockFails(R"(( ) { (<foo>) })");
+
+  // String literals in every syntactic form (both quote styles, long strings,
+  // language tag, datatype, escape sequences, multiple lines) are parsed to
+  // the expected `TripleComponent`.
+  auto expectLiteral = [&](std::string_view literal, TripleComponent expected,
+                           ad_utility::source_location l =
+                               AD_CURRENT_SOURCE_LOC()) {
+    expectDataBlock(absl::StrCat("?a { ", literal, " }"),
+                    m::Values({Var{"?a"}}, {{std::move(expected)}}), l);
+  };
+  expectLiteral(R"("foo")", lit("\"foo\""));
+  expectLiteral(R"('foo')", lit("\"foo\""));
+  expectLiteral(R"("")", lit("\"\""));
+  expectLiteral(R"('''a'b''c''')", lit("\"a'b''c\""));
+  expectLiteral(R"("foo"@en-US)", lit("\"foo\"", "@en-US"));
+  expectLiteral(R"("foo"^^<http://www.w3.org/2001/XMLSchema#string>)",
+                lit("\"foo\"", "^^<http://www.w3.org/2001/XMLSchema#string>"));
+  expectLiteral(R"("42"^^<http://www.w3.org/2001/XMLSchema#integer>)", 42);
+  expectLiteral(R"("foo"^^<http://example.org/dt>)",
+                lit("\"foo\"", "^^<http://example.org/dt>"));
+  expectLiteral(R"("a\"b\\c\nz")", lit(R"("a\"b\\c\nz")"));
+  expectLiteral(R"("ä\U0001F600")", lit("\"ä😀\""));
+  expectLiteral(R"("""multi
+"line" ""string""")",
+                lit(R"("multi\n\"line\" \"\"string")"));
 }
 
 TEST(SparqlParser, InlineData) {
@@ -852,6 +1040,9 @@ TEST(SparqlParser, HavingCondition) {
                         m::stringMatchesFilter("(?predicate < \"<Z\")"));
   expectHavingCondition("(LANG(?x) = \"en\")",
                         m::stringMatchesFilter("(LANG(?x) = \"en\")"));
+  // In contrast to BIND and FILTER, aggregates are allowed here.
+  expectHavingCondition("(COUNT(?x) > 1)",
+                        m::stringMatchesFilter("(COUNT(?x) > 1)"));
 }
 
 TEST(SparqlParser, GroupGraphPattern) {
@@ -888,6 +1079,28 @@ TEST(SparqlParser, GroupGraphPattern) {
   expectGraphPattern("{ MINUS { ?a <foo> <bar> } }",
                      m::GraphPattern(m::MinusGraphPattern(m::Triples(
                          {{Var{"?a"}, iri("<foo>"), iri("<bar>")}}))));
+  // A MINUS clause stores the variables that are in scope in it and in the
+  // patterns before it in the same group. The variables of a nested MINUS, and
+  // the non-target variables of a BIND, are not in scope, but the variable of a
+  // GRAPH clause is.
+  expectGraphPattern(
+      "{ ?a <p> ?b . { ?c <p> ?d } MINUS { ?a <q> ?e MINUS { ?f <r> ?g } } "
+      "BIND(?i AS ?j) MINUS { GRAPH ?k { ?l <s> ?m } } }",
+      m::GraphPattern(
+          ::testing::_, ::testing::_,
+          m::MinusWithVisibleVariables(
+              {Var{"?a"}, Var{"?e"}},
+              {Var{"?a"}, Var{"?b"}, Var{"?c"}, Var{"?d"}}),
+          ::testing::_,
+          m::MinusWithVisibleVariables(
+              {Var{"?k"}, Var{"?l"}, Var{"?m"}},
+              {Var{"?a"}, Var{"?b"}, Var{"?c"}, Var{"?d"}, Var{"?j"}})));
+  // The variables before a MINUS clause in an enclosing group are not in scope.
+  expectGraphPattern(
+      "{ ?a <p> ?b { MINUS { ?a <q> ?c } } }",
+      m::GraphPattern(::testing::_,
+                      m::GroupGraphPattern(m::MinusWithVisibleVariables(
+                          {Var{"?a"}, Var{"?c"}}, {}))));
   expectGraphPattern(
       "{ FILTER (?a = 10) . ?x ?y ?z }",
       m::GraphPattern(false, {"(?a = 10)"}, DummyTriplesMatcher));
@@ -963,12 +1176,33 @@ TEST(SparqlParser, GroupGraphPattern) {
       m::GraphPattern(m::Triples({{Var{"?x"}, iri("<is-a>"), iri("<Actor>")}}),
                       m::OptionalGraphPattern(m::Triples(
                           {{Var{"?x"}, iri("<foo>"), iri("<bar>")}}))));
+  // The trailing `VALUES` clause of a subquery belongs to the subquery, and its
+  // variables are selected by `SELECT *`. Without `GROUP BY`, it is joined with
+  // the (separately grouped) `WHERE` clause.
   expectGraphPattern(
       "{ SELECT *  WHERE { ?x ?y ?z } VALUES ?a { <a> <b> } }",
-      m::GraphPattern(
-          m::SubSelect(m::AsteriskSelect(false, false),
-                       m::GraphPattern(DummyTriplesMatcher)),
-          m::InlineData({Var{"?a"}}, {{iri("<a>")}, {iri("<b>")}})));
+      m::GraphPattern(::testing::AllOf(
+          m::SubSelect(
+              m::AsteriskSelect(false, false),
+              m::GraphPattern(
+                  m::GroupGraphPattern(DummyTriplesMatcher),
+                  m::InlineData({Var{"?a"}}, {{iri("<a>")}, {iri("<b>")}}))),
+          ::testing::VariantWith<parsedQuery::Subquery>(AD_PROPERTY(
+              parsedQuery::Subquery, get,
+              ::testing::AllOf(AD_FIELD(ParsedQuery, postQueryValuesClause_,
+                                        ::testing::Eq(std::nullopt)),
+                               AD_PROPERTY(ParsedQuery, getVisibleVariables,
+                                           ::testing::ElementsAre(
+                                               Var{"?x"}, Var{"?y"}, Var{"?z"},
+                                               Var{"?a"}))))))));
+  // With `GROUP BY`, it is joined after the grouping by the `QueryPlanner`.
+  expectGraphPattern(
+      "{ SELECT ?x WHERE { ?x ?y ?z } GROUP BY ?x VALUES ?a { <a> } }",
+      m::GraphPattern(::testing::VariantWith<parsedQuery::Subquery>(AD_PROPERTY(
+          parsedQuery::Subquery, get,
+          AD_FIELD(
+              ParsedQuery, postQueryValuesClause_,
+              ::testing::Optional(m::Values({Var{"?a"}}, {{iri("<a>")}})))))));
   expectGraphPattern("{ SERVICE <endpoint> { ?s ?p ?o } }",
                      m::GraphPattern(m::Service(
                          iri("<endpoint>"), {Var{"?s"}, Var{"?p"}, Var{"?o"}},
@@ -1150,10 +1384,88 @@ TEST(SparqlParser, SelectQuery) {
       contains(
           "The target ?x of an AS clause was already used in the query body."));
 
-  // HAVING is not allowed without GROUP BY
-  expectSelectQueryFails(
+  // Without GROUP BY and without aggregates, HAVING is equivalent to a FILTER
+  // on the WHERE clause, which then gets its own group. This is valid, but
+  // yields a warning.
+  expectSelectQuery(
       "SELECT ?x WHERE { ?x ?y ?z } HAVING (?x < 3)",
-      contains("HAVING clause is only supported in queries with GROUP BY"));
+      testing::AllOf(
+          m::SelectQuery(
+              m::Select({Var{"?x"}}),
+              m::GraphPattern(m::Group(m::GraphPattern(
+                  false, {"(?x < 3)"},
+                  m::Triples({{Var{"?x"}, Var{"?y"}, Var{"?z"}}}))))),
+          m::WarningsOfParsedQuery({"HAVING clause without GROUP BY"})));
+
+  // The aliases of the SELECT clause are computed after the HAVING clause, so
+  // they are not visible inside of it.
+  expectSelectQuery(
+      "SELECT (?x AS ?a) WHERE { ?x ?y ?z } HAVING (?a < 3)",
+      testing::AllOf(
+          m::SelectQuery(
+              m::Select({Var{"?a"}}),
+              m::GraphPattern(
+                  m::Group(m::GraphPattern(
+                      false, {"(?a < 3)"},
+                      m::Triples({{Var{"?x"}, Var{"?y"}, Var{"?z"}}}))),
+                  m::Bind(Var{"?a"}, "?x"))),
+          m::WarningsOfParsedQuery(
+              {"HAVING clause without GROUP BY",
+               "?a was used by HAVING in expression \"(?a < 3)\", but is not "
+               "defined in the query body. It is bound in the SELECT clause, "
+               "which is evaluated after the HAVING clause."})));
+
+  // An aggregate in the HAVING or ORDER BY clause implies a GROUP BY (with a
+  // single group), also if the SELECT clause has no aggregate.
+  auto isAggregating =
+      AD_PROPERTY(ParsedQuery, isAggregatingQuery, testing::IsTrue());
+  expectSelectQuery(
+      "SELECT (42 AS ?v) WHERE { ?x ?y ?z } HAVING (COUNT(?x) > 3)",
+      testing::AllOf(
+          m::SelectQuery(
+              m::Select({std::pair{"42", Var{"?v"}}}, false, false,
+                        {std::pair{"(COUNT(?x) > 3)",
+                                   Var{"?_QLever_internal_variable_0"}}}),
+              DummyGraphPatternMatcher),
+          m::pq::GroupKeys({}), m::pq::Having({"?_QLever_internal_variable_0"}),
+          isAggregating, m::WarningsOfParsedQuery({})));
+  expectSelectQuery(
+      "SELECT (42 AS ?v) WHERE { ?x ?y ?z } ORDER BY COUNT(?x)",
+      testing::AllOf(
+          m::SelectQuery(
+              m::Select({std::pair{"42", Var{"?v"}}}, false, false,
+                        {std::pair{"COUNT(?x)",
+                                   Var{"?_QLever_internal_variable_0"}}}),
+              DummyGraphPatternMatcher),
+          m::pq::GroupKeys({}),
+          m::pq::OrderKeys({{Var{"?_QLever_internal_variable_0"}, false}}),
+          isAggregating,
+          m::WarningsOfParsedQuery(
+              {"The ORDER BY clause has no effect, because the query has an "
+               "implicit GROUP BY with a single group and therefore returns at "
+               "most one row. Note: The GROUP BY is implicit only because of "
+               "the aggregate in the ORDER BY clause. Is a GROUP BY clause "
+               "missing?"})));
+  // With the implicit GROUP BY, the variables of the WHERE clause can only be
+  // used inside of aggregates.
+  expectSelectQueryFails(
+      "SELECT ?x WHERE { ?x ?y ?z } HAVING (COUNT(?x) > 3)",
+      contains("Variable ?x is selected but not aggregated. All "
+               "non-aggregated variables must be part of the GROUP BY clause. "
+               "Note: The GROUP BY in this query is implicit because an "
+               "aggregate expression was used in the SELECT, HAVING, or ORDER "
+               "BY clause"));
+  expectSelectQueryFails(
+      "SELECT ?x WHERE { ?x ?y ?z } ORDER BY COUNT(?x)",
+      contains("Variable ?x is selected but not aggregated"));
+  expectSelectQueryFails(
+      "SELECT * WHERE { ?x ?y ?z } GROUP BY ?x HAVING (COUNT(?y) > 3)",
+      contains("GROUP BY is not allowed when all variables are selected via "
+               "SELECT *"));
+  expectSelectQueryFails("SELECT * WHERE { ?x ?y ?z } HAVING (COUNT(?x) > 3)",
+                         contains("GROUP BY is not allowed when all variables "
+                                  "are selected via SELECT *. Note: The GROUP "
+                                  "BY in this query is implicit"));
 
   // The target of the alias (`?y`) is already bound in the WHERE clause. This
   // is forbidden by the SPARQL standard.
@@ -1221,13 +1533,33 @@ TEST(SparqlParser, ConstructQuery) {
       "CONSTRUCT { } FROM <foo> FROM NAMED <foo2> FROM NAMED <foo3> WHERE { }",
       m::ConstructQuery({}, m::GraphPattern(), m::Graphs{iri("<foo>")},
                         m::Graphs{iri("<foo2>"), iri("<foo3>")}));
+
+  // An aggregate in HAVING or ORDER BY implies a GROUP BY (with a single
+  // group), so the variables of the WHERE clause can't be used in the template.
+  expectConstructQuery(
+      "CONSTRUCT { <a> <b> <c> } WHERE { ?a ?b ?c } HAVING (COUNT(?a) > 3)",
+      testing::AllOf(
+          m::ConstructQuery(
+              {{iri("<a>"), iri("<b>"), iri("<c>")}},
+              m::GraphPattern(m::Triples({{Var{"?a"}, Var{"?b"}, Var{"?c"}}}))),
+          m::pq::Having({"?_QLever_internal_variable_0"}),
+          AD_PROPERTY(ParsedQuery, isAggregatingQuery, testing::IsTrue())));
+  expectConstructQueryFails(
+      "CONSTRUCT { ?a <b> <c> } WHERE { ?a ?b ?c } HAVING (COUNT(?a) > 3)",
+      testing::HasSubstr("Variable ?a is used but not aggregated"));
+  expectConstructQueryFails(
+      "CONSTRUCT { ?a <b> <c> } WHERE { ?a ?b ?c } ORDER BY COUNT(?a)",
+      testing::HasSubstr("Variable ?a is used but not aggregated"));
 }
 
 // _____________________________________________________________________________
 TEST(SparqlParser, ensureExceptionOnInvalidGraphTerm) {
   static ad_utility::BlankNodeManager blankNodeManager;
-  SparqlQleverVisitor visitor{
-      &blankNodeManager, encodedIriManager(), {}, std::nullopt};
+  SparqlQleverVisitor visitor{&blankNodeManager,
+                              encodedIriManager(),
+                              ad_utility::testing::makeAllocator(),
+                              {},
+                              std::nullopt};
 
   EXPECT_THROW(
       visitor.toGraphPattern({{Var{"?a"}, BlankNode{true, "0"}, Var{"?b"}}}),
@@ -1237,10 +1569,84 @@ TEST(SparqlParser, ensureExceptionOnInvalidGraphTerm) {
       ad_utility::Exception);
 }
 
+// Test that the triples, the filters, and the nested graph patterns of a
+// `WHERE` clause count towards the memory limit of the allocator that is
+// passed to the parser. The memory of the `ParsedQuery` has to grow with the
+// number of these elements by at least the size of the elements.
+TEST(SparqlParser, graphPatternAllocationsCountTowardsMemoryLimit) {
+  // Parse a query that consists of `n` patterns, where the `i`-th pattern is
+  // created by `makePattern(i)`, and return the memory (in bytes) that the
+  // resulting `ParsedQuery` has allocated from the allocator.
+  auto memoryUsedByParsedQuery = [](size_t n, const auto& makePattern) {
+    std::string query = "SELECT ?s { ?s <p> ?o ";
+    for (size_t i = 0; i < n; ++i) {
+      query += makePattern(i);
+    }
+    query += "}";
+    auto allocator = ad_utility::testing::makeAllocator(
+        ad_utility::MemorySize::megabytes(100));
+    const size_t memoryLeftBefore = allocator.amountMemoryLeft().getBytes();
+    auto pq = SparqlParser::parseQuery(encodedIriManager(), allocator, query);
+    return memoryLeftBefore - allocator.amountMemoryLeft().getBytes();
+  };
+  auto expectGrowth = [&memoryUsedByParsedQuery](const auto& makePattern,
+                                                 size_t sizeOfElement) {
+    constexpr size_t numSmall = 10;
+    constexpr size_t numLarge = 1000;
+    EXPECT_GE(memoryUsedByParsedQuery(numLarge, makePattern),
+              memoryUsedByParsedQuery(numSmall, makePattern) +
+                  (numLarge - numSmall) * sizeOfElement);
+  };
+  expectGrowth(
+      [](size_t i) { return absl::StrCat(". ?s <p", i, "> ?o", i, " "); },
+      sizeof(SparqlTriple));
+  expectGrowth(
+      [](size_t i) { return absl::StrCat("FILTER(?s != <x", i, ">) "); },
+      sizeof(SparqlFilter));
+  expectGrowth(
+      [](size_t i) { return absl::StrCat("OPTIONAL { ?s <q", i, "> ?x } "); },
+      sizeof(parsedQuery::GraphPatternOperation));
+}
+
+// Test that the parser respects the memory limit of the passed allocator.
+TEST(SparqlParser, parsingRespectsTheMemoryLimitOfTheAllocator) {
+  EncodedIriManager encodedIriManager;
+  auto parseWithLimit = [&encodedIriManager](ad_utility::MemorySize limit) {
+    return SparqlParser::parseQuery(&encodedIriManager,
+                                    ad_utility::testing::makeAllocator(limit),
+                                    "SELECT * { ?s ?p ?o FILTER(?s = ?o) }");
+  };
+  EXPECT_NO_THROW(parseWithLimit(ad_utility::MemorySize::megabytes(1)));
+  EXPECT_THROW(parseWithLimit(ad_utility::MemorySize::bytes(1)),
+               ad_utility::detail::AllocationExceedsLimitException);
+}
+
+// Test that the containers of the `ParsedQuery` and of its clauses use the
+// allocator that is passed to the parser, i.e. they count towards its memory
+// limit and release the memory when the query is destroyed.
+TEST(SparqlParser, parsedQueryAllocationsCountTowardsMemoryLimit) {
+  auto expectLimited = [](const std::string& query) {
+    auto allocator = ad_utility::testing::makeAllocator(
+        ad_utility::MemorySize::megabytes(1));
+    const auto memoryLeftBefore = allocator.amountMemoryLeft();
+    {
+      auto pq = SparqlParser::parseQuery(encodedIriManager(), allocator, query);
+      EXPECT_LT(allocator.amountMemoryLeft(), memoryLeftBefore);
+    }
+    EXPECT_EQ(allocator.amountMemoryLeft(), memoryLeftBefore);
+  };
+  expectLimited("SELECT ?x ?y { ?x <p> ?y }");
+  expectLimited("SELECT * { ?x <p> ?y }");
+  expectLimited(
+      "SELECT ?x (COUNT(?y) AS ?c) { ?x <p> ?y } GROUP BY ?x HAVING (?c > 1) "
+      "ORDER BY ?x");
+  expectLimited("CONSTRUCT { ?x <q> ?y } WHERE { ?x <p> ?y }");
+  expectLimited("ASK { ?x <p> ?y }");
+}
+
 // Test that ASK queries are parsed as they should.
 TEST(SparqlParser, AskQuery) {
   // Some helper functions and abbreviations.
-  auto contains = [](const std::string& s) { return ::testing::HasSubstr(s); };
   auto expectAskQuery =
       ExpectCompleteParse<&Parser::askQuery>{defaultPrefixMap};
   auto expectAskQueryFails = ExpectParseFails<&Parser::askQuery>{};
@@ -1293,10 +1699,42 @@ TEST(SparqlParser, AskQuery) {
                  testing::AllOf(m::AskQuery(DummyGraphPatternMatcher),
                                 m::pq::GroupKeys({Var{"?x"}})));
 
-  // HAVING is not allowed without GROUP BY
-  expectAskQueryFails(
+  // HAVING without GROUP BY is equivalent to a FILTER (with a warning).
+  expectAskQuery(
       "ASK { ?x ?y ?z } HAVING (?x < 3)",
-      contains("HAVING clause is only supported in queries with GROUP BY"));
+      testing::AllOf(
+          m::AskQuery(m::GraphPattern(m::Group(m::GraphPattern(
+              false, {"(?x < 3)"},
+              m::Triples({{Var{"?x"}, Var{"?y"}, Var{"?z"}}}))))),
+          m::WarningsOfParsedQuery({"HAVING clause without GROUP BY"})));
+  // An aggregate in HAVING or ORDER BY implies a GROUP BY (with a single
+  // group). The aliases are internal, as there is no SELECT clause.
+  auto aggregatingWithAliases = [](std::vector<std::string> descriptors) {
+    return testing::AllOf(
+        AD_PROPERTY(ParsedQuery, isAggregatingQuery, testing::IsTrue()),
+        AD_PROPERTY(ParsedQuery, getAliases,
+                    testing::ElementsAreArray(ad_utility::transform(
+                        descriptors, [](const std::string& descriptor) {
+                          return AD_FIELD(
+                              Alias, _expression,
+                              AD_PROPERTY(
+                                  sparqlExpression::SparqlExpressionPimpl,
+                                  getDescriptor, testing::Eq(descriptor)));
+                        }))));
+  };
+  expectAskQuery("ASK { ?x ?y ?z } HAVING (COUNT(?x) > 3)",
+                 testing::AllOf(m::AskQuery(DummyGraphPatternMatcher),
+                                m::pq::GroupKeys({}),
+                                m::pq::Having({"?_QLever_internal_variable_0"}),
+                                aggregatingWithAliases({"(COUNT(?x) > 3)"}),
+                                m::WarningsOfParsedQuery({})));
+  expectAskQuery(
+      "ASK { ?x ?y ?z } GROUP BY ?x HAVING (COUNT(?y) > 3) ORDER BY SUM(?z)",
+      testing::AllOf(
+          m::AskQuery(DummyGraphPatternMatcher), m::pq::GroupKeys({Var{"?x"}}),
+          m::pq::Having({"?_QLever_internal_variable_0"}),
+          m::pq::OrderKeys({{Var{"?_QLever_internal_variable_1"}, false}}),
+          aggregatingWithAliases({"(COUNT(?y) > 3)", "SUM(?z)"})));
 }
 
 // Tests for additional features of the SPARQL parser.
@@ -1406,6 +1844,42 @@ TEST(SparqlParser, Query) {
     expectQuery("DESCRIBE * { ?y <is-a> ?v }",
                 m::DescribeQuery(m::Describe(yv, {}, selectQueryMatcher2)));
 
+    // A trailing `VALUES` clause belongs to the WHERE clause of the DESCRIBE,
+    // and for `DESCRIBE *` its variables are also described.
+    expectQuery(
+        "DESCRIBE * { ?y <is-a> ?v } VALUES ?w { <a> }",
+        m::DescribeQuery(m::Describe(
+            Resources{Var{"?y"}, Var{"?v"}, Var{"?w"}}, {},
+            m::SelectQuery(
+                m::Select({Var{"?y"}, Var{"?v"}, Var{"?w"}}),
+                m::GraphPattern(m::GroupGraphPattern(m::Triples(
+                                    {{Var{"?y"}, iri("<is-a>"), Var{"?v"}}})),
+                                m::InlineData({Var{"?w"}}, {{iri("<a>")}}))))));
+
+    // The solution modifiers belong to the WHERE clause of the DESCRIBE, not to
+    // the CONSTRUCT query that computes the description.
+    expectQuery(
+        "DESCRIBE <x> ?y <z> { ?y <is-a> ?v } ORDER BY ?v LIMIT 2 OFFSET 1",
+        ::testing::AllOf(
+            m::DescribeQuery(m::Describe(
+                xyz, {},
+                ::testing::AllOf(selectQueryMatcher1,
+                                 m::pq::OrderKeys({{Var{"?v"}, false}}),
+                                 m::pq::LimitOffset({2, 1})))),
+            m::pq::OrderKeys({}), m::pq::LimitOffset({})));
+
+    // With a `GROUP BY`, the described variables must be grouped, like the
+    // selected variables of a `SELECT` query, and `DESCRIBE *` is an error.
+    expectQuery("DESCRIBE ?y { ?y <is-a> ?v } GROUP BY ?y",
+                m::DescribeQuery(m::Describe(
+                    Resources{Var{"?y"}}, {},
+                    ::testing::AllOf(selectQueryMatcher1,
+                                     m::pq::GroupKeys({Var{"?y"}})))));
+    expectQueryFails("DESCRIBE ?v { ?y <is-a> ?v } GROUP BY ?y",
+                     contains("?v is selected but not aggregated"));
+    expectQueryFails("DESCRIBE * { ?y <is-a> ?v } GROUP BY ?y",
+                     contains("GROUP BY is not allowed"));
+
     // DESCRIBE with FROM and FROM NAMED clauses.
     //
     // NOTE: The clauses are relevant *both* for the retrieval of the resources
@@ -1432,6 +1906,73 @@ TEST(SparqlParser, Query) {
                   {"?a was used in the expression of a BIND clause"}));
   expectQuery("SELECT * { } ORDER BY ?s",
               m::WarningsOfParsedQuery({"?s was used by ORDER BY"}));
+  expectQuery("SELECT (STDEV(?x) AS ?s) { ?x <p> ?y }",
+              m::WarningsOfParsedQuery({"STDEV aggregate is deprecated"}));
+  // The deprecation warning is given once per query.
+  expectQuery("SELECT (STDEV(?x) AS ?s) (STDEV(?y) AS ?t) { ?x <p> ?y }",
+              m::WarningsOfParsedQuery({"STDEV aggregate is deprecated"}));
+
+  // The variables of a trailing `VALUES` clause are visible in `ORDER BY` and
+  // the `SELECT` clause (also with `GROUP BY`), but not in `GROUP BY` itself.
+  expectQuery(
+      "SELECT ?x (STR(?x) AS ?y) {} ORDER BY ?x STR(?x) VALUES ?x { 1 }",
+      m::WarningsOfParsedQuery({}));
+  expectQuery("SELECT ?p { ?s ?p ?o } GROUP BY ?p ORDER BY ?v VALUES ?v { 1 }",
+              m::WarningsOfParsedQuery({}));
+  expectQuery("SELECT ?p { ?s ?p ?o } GROUP BY ?p ORDER BY ?s VALUES ?v { 1 }",
+              m::WarningsOfParsedQuery({"?s was used in an ORDER BY clause"}));
+  expectQuery(
+      "SELECT ?p ?v (STR(?v) AS ?w) { ?s ?p ?o } GROUP BY ?p "
+      "VALUES ?v { 1 }",
+      m::WarningsOfParsedQuery({}));
+  expectQuery("CONSTRUCT { ?p ?p ?v } { ?s ?p ?o } GROUP BY ?p VALUES ?v { 1 }",
+              m::WarningsOfParsedQuery({}));
+  expectQueryFails(
+      "SELECT ?p (?o + ?v AS ?x) { ?s ?p ?o } GROUP BY ?p VALUES ?v { 1 }",
+      contains("does not aggregate ?o"));
+  expectQueryFails("SELECT ?o { ?s ?p ?o } GROUP BY ?p VALUES ?v { 1 }",
+                   contains("?o is selected but not aggregated"));
+  expectQuery("SELECT ?v { ?s ?p ?o } GROUP BY ?v VALUES ?v { 1 }",
+              m::WarningsOfParsedQuery({"?v was used by GROUP BY"}));
+  expectQueryFails("SELECT (1 AS ?x) {} VALUES ?x { 2 }",
+                   contains("?x of an AS clause was already used"));
+  expectQueryFails(
+      "SELECT (COUNT(?s) AS ?x) { ?s ?p ?o } GROUP BY ?p VALUES ?x { 2 }",
+      contains("?x of an AS clause was already used"));
+
+  // Without GROUP BY, a trailing `VALUES` clause is joined after the HAVING
+  // clause, so its variables are not visible inside of it.
+  expectQuery(
+      "SELECT ?o ?v { ?s ?p ?o } HAVING (?v = 1 && ?o = 2) VALUES ?v { 1 }",
+      m::WarningsOfParsedQuery(
+          {"HAVING clause without GROUP BY",
+           "?v was used by HAVING in expression \"(?v = 1 && ?o = 2)\", but "
+           "is not defined in the query body. It is bound by the VALUES "
+           "clause at the end of the query, which is joined after the HAVING "
+           "clause."}));
+  // Other variables that are not visible get the usual warning.
+  expectQuery("SELECT ?o { ?s ?p ?o } HAVING (?unbound = 1)",
+              m::WarningsOfParsedQuery({"HAVING clause without GROUP BY",
+                                        "?unbound was used by HAVING"}));
+
+  // With an implicit GROUP BY, the result has at most one row, so an ORDER BY
+  // has no effect, unless a trailing `VALUES` clause adds more rows.
+  expectQuery(
+      "SELECT (COUNT(?s) AS ?c) { ?s ?p ?o } ORDER BY ?c",
+      m::WarningsOfParsedQuery(
+          {"The ORDER BY clause has no effect, because the query has an "
+           "implicit GROUP BY with a single group and therefore returns at "
+           "most one row. Note: The GROUP BY in this query is implicit "
+           "because an aggregate expression was used in the SELECT, HAVING, "
+           "or ORDER BY clause"}));
+  expectQuery("ASK { ?s ?p ?o } HAVING (COUNT(?s) > 1) ORDER BY COUNT(?o)",
+              m::WarningsOfParsedQuery({"ORDER BY clause has no effect"}));
+  expectQuery(
+      "SELECT (COUNT(?s) AS ?c) ?v { ?s ?p ?o } ORDER BY ?v "
+      "VALUES ?v { 1 2 }",
+      m::WarningsOfParsedQuery({}));
+  expectQuery("SELECT (COUNT(?s) AS ?c) { ?s ?p ?o } GROUP BY ?p ORDER BY ?c",
+              m::WarningsOfParsedQuery({}));
 
   // An `EXISTS` introduces its own scope: variables that occur only inside its
   // body (here `?x`) must not trigger an "unbound variable" warning, neither in
@@ -1455,6 +1996,9 @@ TEST(SparqlParser, Query) {
                    contains("?a was used in the expression of a BIND clause"));
   expectQueryFails("SELECT * { } ORDER BY ?s",
                    contains("?s was used by ORDER BY"));
+  expectQueryFails("SELECT ?p { ?s ?p ?o } GROUP BY ?p ORDER BY ?o",
+                   contains("?o was used in an ORDER BY clause, but is "
+                            "neither grouped nor created as an alias"));
   // An `EXISTS`-internal variable must not throw either, but a variable used
   // directly outside the `EXISTS` still does.
   expectQuery("SELECT (EXISTS { ?a <p> ?x } AS ?e) { ?a <q> ?b }",
@@ -1669,7 +2213,9 @@ TEST(ParserTest, propertyPathInCollection) {
       "SELECT * { ?s ?p ([:p* 123] [^:r \"hello\"]) }";
   EncodedIriManager encodedIriManager;
   EXPECT_THAT(
-      SparqlParser::parseQuery(&encodedIriManager, std::move(query)),
+      SparqlParser::parseQuery(&encodedIriManager,
+                               ad_utility::testing::makeAllocator(),
+                               std::move(query)),
       m::SelectQuery(
           m::AsteriskSelect(),
           m::GraphPattern(m::Triples(
@@ -1754,7 +2300,8 @@ TEST(SparqlParser, EncodedIriManagerUsage) {
 
   auto parseWithEncoding = [&](const std::string& input) {
     static ad_utility::BlankNodeManager blankNodeManager;
-    return ParserAndVisitor{&blankNodeManager, encodedIriManager.get(), input}
+    return ParserAndVisitor{&blankNodeManager, encodedIriManager.get(),
+                            ad_utility::testing::makeAllocator(), input}
         .parseTypesafe(&SparqlAutomaticParser::query);
   };
 
@@ -1798,4 +2345,181 @@ TEST(SparqlParser, EncodedIriManagerUsage) {
             m::GraphPattern(m::OrderedTriples(
                 {{{encoded123, unencoded456, encoded789}}}))));
   }
+}
+
+// _____________________________________________________________________________
+// According to the SPARQL 1.1 standard (section 5.1.1), a blank node label
+// "can be used in only a single basic graph pattern in any query". The tests
+// below are modeled after the `syn-blabel-cross-*` syntax conformance tests
+// from the W3C SPARQL test suite.
+TEST(SparqlParser, blankNodeLabelsAreScopedToASingleBasicGraphPattern) {
+  auto expectQuery = ExpectCompleteParse<&Parser::query>{};
+  auto expectQueryFails = ExpectParseFails<&Parser::query>{};
+  auto expectUpdate = ExpectCompleteParse<&Parser::update>{};
+  auto expectUpdateFails = ExpectParseFails<&Parser::update>{};
+  auto reusedLabel = ::testing::HasSubstr(
+      "The blank node label \"_:who\" may not be used in more than one basic "
+      "graph pattern");
+  auto bn = [](std::string_view label) {
+    return Var{absl::StrCat(QLEVER_INTERNAL_BLANKNODE_VARIABLE_PREFIX, label)};
+  };
+
+  // A `FILTER` does not end a basic graph pattern (conformance test
+  // `syn-blabel-cross-filter`).
+  expectQuery(
+      "ASK { _:who <homepage> ?homepage FILTER(?homepage > 3) "
+      "_:who <schoolHomepage> ?schoolPage }",
+      m::AskQuery(m::GraphPattern(
+          false, {"(?homepage > 3)"},
+          m::OrderedTriples(
+              {{bn("who"), iri("<homepage>"), Var{"?homepage"}},
+               {bn("who"), iri("<schoolHomepage>"), Var{"?schoolPage"}}}))));
+
+  // Also not when the `FILTER` contains an `EXISTS`, whose argument is parsed
+  // in a fresh context.
+  expectQuery("ASK { _:who <p> ?x FILTER EXISTS { ?y <q> ?z } _:who <r> ?w }",
+              m::AskQuery(m::GraphPattern(
+                  false, {"EXISTS { ?y <q> ?z }"},
+                  m::OrderedTriples({{bn("who"), iri("<p>"), Var{"?x"}},
+                                     {bn("who"), iri("<r>"), Var{"?w"}}}))));
+
+  expectQuery("ASK { _:who <p> _:who . _:who <q> ?x }",
+              m::AskQuery(m::GraphPattern(
+                  m::OrderedTriples({{bn("who"), iri("<p>"), bn("who")},
+                                     {bn("who"), iri("<q>"), Var{"?x"}}}))));
+
+  // The conformance tests `syn-blabel-cross-{graph,optional,union}-bad`.
+  expectQueryFails(
+      "ASK { _:who <homepage> ?homepage GRAPH ?g { ?someone <made> ?homepage } "
+      "_:who <schoolHomepage> ?schoolPage }",
+      reusedLabel);
+  expectQueryFails(
+      "ASK { _:who <homepage> ?homepage OPTIONAL { ?someone <made> ?homepage } "
+      "_:who <schoolHomepage> ?schoolPage }",
+      reusedLabel);
+  expectQueryFails(
+      "ASK { _:who <homepage> ?homepage { ?someone <made> ?homepage } UNION "
+      "{ ?homepage <maker> ?someone } _:who <schoolHomepage> ?schoolPage }",
+      reusedLabel);
+
+  expectQueryFails("ASK { _:who <p> ?x MINUS { ?x <q> ?y } _:who <r> ?y }",
+                   reusedLabel);
+  expectQueryFails("ASK { _:who <p> ?x BIND(3 AS ?y) _:who <q> ?y }",
+                   reusedLabel);
+  expectQueryFails("ASK { _:who <p> ?x VALUES ?y { 3 } _:who <q> ?y }",
+                   reusedLabel);
+  expectQueryFails("ASK { _:who <p> ?x { ?x <q> ?y } _:who <r> ?y }",
+                   reusedLabel);
+  expectQueryFails("ASK { _:who <p> ?x OPTIONAL { _:who <q> ?y } }",
+                   reusedLabel);
+  expectQueryFails("ASK { { _:who <p> ?x } UNION { _:who <q> ?y } }",
+                   reusedLabel);
+  expectQueryFails("ASK { _:who <p> ?x FILTER EXISTS { _:who <q> ?y } }",
+                   reusedLabel);
+  expectQueryFails("SELECT * { _:who <p> ?x { SELECT * { _:who <q> ?y } } }",
+                   reusedLabel);
+
+  expectQuery("ASK { _:who <p> ?x OPTIONAL { _:someone <q> ?y } }",
+              m::AskQuery(m::GraphPattern(
+                  m::Triples({{bn("who"), iri("<p>"), Var{"?x"}}}),
+                  m::OptionalGraphPattern(
+                      m::Triples({{bn("someone"), iri("<q>"), Var{"?y"}}})))));
+
+  // Blank nodes in a CONSTRUCT template are real blank nodes, so repeating a
+  // label there is allowed and denotes the same blank node.
+  expectQuery(
+      "CONSTRUCT { _:who <p> ?x . _:who <q> ?x } WHERE { ?s <p> ?x }",
+      m::ConstructQuery(
+          {{BlankNode(false, "who"), iri("<p>"), Var{"?x"}},
+           {BlankNode(false, "who"), iri("<q>"), Var{"?x"}}},
+          m::GraphPattern(m::Triples({{Var{"?s"}, iri("<p>"), Var{"?x"}}}))));
+
+  expectUpdateFails(
+      "INSERT { <a> <b> <c> } WHERE { _:who <p> ?x OPTIONAL { _:who <q> ?y } }",
+      reusedLabel);
+  // The operations of a request with multiple updates are independent.
+  expectUpdate(
+      "INSERT { <a> <b> ?x } WHERE { _:who <p> ?x } ; "
+      "INSERT { <a> <b> ?x } WHERE { _:who <p> ?x }",
+      ::testing::SizeIs(2));
+}
+
+// Test that with the runtime parameter `throw-on-invalid-wkt`, an invalid WKT
+// literal given inline to a geo function is a parse error.
+TEST(SparqlParser, strictInlineWktForGeoFunctions) {
+  auto parse = [](std::string_view body) {
+    EncodedIriManager encodedIriManager;
+    return SparqlParser::parseQuery(
+        &encodedIriManager, ad_utility::testing::makeAllocator(),
+        absl::StrCat("PREFIX geo: <http://www.opengis.net/ont/geosparql#> "
+                     "PREFIX geof: <http://www.opengis.net/def/function/"
+                     "geosparql/> PREFIX ql: <",
+                     QLEVER_INTERNAL_PREFIX_URL,
+                     "> SELECT * { ?s geo:asWKT ?g ", body, " }"));
+  };
+  auto valid = "\"LINESTRING(1 2, 3 4)\"^^geo:wktLiteral"s;
+  auto empty = "\"LINESTRING EMPTY\"^^geo:wktLiteral"s;
+  auto invalid = "\"LINESTRING(1 2, 3 a)\"^^geo:wktLiteral"s;
+  auto invalidPoint = "\"POINT(1 a)\"^^geo:wktLiteral"s;
+  auto fails = ::testing::HasSubstr("Invalid WKT literal");
+  auto cleanup =
+      setRuntimeParameterForTest<&RuntimeParameters::throwOnInvalidWkt_>(true);
+
+  // With `throw-on-invalid-wkt`, inline WKT literals passed to a geo function
+  // directly or via `VALUES` in the same group are parsed strictly.
+  for (const auto& wkt : {valid, empty}) {
+    EXPECT_NO_THROW(
+        parse(absl::StrCat("FILTER geof:sfIntersects(?g, ", wkt, ")")));
+    EXPECT_NO_THROW(parse(absl::StrCat("VALUES ?p { ", wkt,
+                                       " } FILTER geof:sfIntersects(?g, ?p)")));
+  }
+  for (const auto& wkt : {invalid, invalidPoint}) {
+    AD_EXPECT_THROW_WITH_MESSAGE(
+        parse(absl::StrCat("FILTER geof:sfIntersects(?g, ", wkt, ")")), fails);
+    AD_EXPECT_THROW_WITH_MESSAGE(
+        parse(absl::StrCat("BIND(geof:metricArea(", wkt, ") AS ?a)")), fails);
+    AD_EXPECT_THROW_WITH_MESSAGE(
+        parse(absl::StrCat("BIND(ql:simplifyGeometry(", wkt, ", 1) AS ?a)")),
+        fails);
+    AD_EXPECT_THROW_WITH_MESSAGE(
+        parse(absl::StrCat("BIND(ql:envelopeLowerLeft(", wkt, ") AS ?a)")),
+        fails);
+    AD_EXPECT_THROW_WITH_MESSAGE(
+        parse(absl::StrCat("VALUES ?p { ", wkt,
+                           " } FILTER geof:sfIntersects(?g, ?p)")),
+        fails);
+    AD_EXPECT_THROW_WITH_MESSAGE(
+        parse(absl::StrCat("VALUES (?x ?p) { (1 ", wkt,
+                           ") } BIND(geof:distance(?g, ?p) AS ?d)")),
+        fails);
+
+    // Invalid WKT literals that are not passed to a geo function are allowed.
+    EXPECT_NO_THROW(parse(absl::StrCat("BIND(", wkt, " AS ?p)")));
+    EXPECT_NO_THROW(parse(absl::StrCat("BIND(STR(", wkt, ") AS ?p)")));
+    EXPECT_NO_THROW(parse(absl::StrCat("VALUES ?p { ", wkt, " }")));
+    EXPECT_NO_THROW(parse(absl::StrCat("VALUES ?p { ", wkt,
+                                       " } FILTER geof:sfIntersects(?g, ?q)")));
+    // The `VALUES` must be in the same group as the geo function.
+    EXPECT_NO_THROW(parse(absl::StrCat(
+        "{ VALUES ?p { ", wkt, " } } FILTER geof:sfIntersects(?g, ?p)")));
+  }
+
+  // Arguments that are not WKT literals (a plain string, a literal of another
+  // datatype, a nested expression, `UNDEF` or an IRI in a `VALUES` clause) are
+  // not checked.
+  EXPECT_NO_THROW(parse("FILTER geof:sfIntersects(?g, \"not wkt\")"));
+  EXPECT_NO_THROW(parse(
+      "FILTER geof:sfIntersects(?g, \"not wkt\"^^<http://example.org/dt>)"));
+  EXPECT_NO_THROW(parse("BIND(geof:metricLength(geof:envelope(?g)) AS ?a)"));
+  EXPECT_NO_THROW(
+      parse("VALUES ?p { UNDEF <x> } FILTER geof:sfIntersects(?g, ?p)"));
+
+  // Without `throw-on-invalid-wkt` (the default), invalid inline WKT literals
+  // are no error during parsing (the geo functions evaluate to UNDEF instead).
+  auto cleanupOff =
+      setRuntimeParameterForTest<&RuntimeParameters::throwOnInvalidWkt_>(false);
+  EXPECT_NO_THROW(
+      parse(absl::StrCat("FILTER geof:sfIntersects(?g, ", invalid, ")")));
+  EXPECT_NO_THROW(parse(absl::StrCat("VALUES ?p { ", invalid,
+                                     " } FILTER geof:sfIntersects(?g, ?p)")));
 }

@@ -7,6 +7,7 @@
 #include "engine/ExportQueryExecutionTrees.h"
 #include "engine/UpdateMetadata.h"
 #include "index/IndexImpl.h"
+#include "index/TripleComponentConversions.h"
 
 // _____________________________________________________________________________
 UpdateMetadata ExecuteUpdate::executeUpdate(
@@ -53,7 +54,7 @@ UpdateMetadata ExecuteUpdate::executeUpdate(
 std::pair<std::vector<ExecuteUpdate::TransformedTriple>, LocalVocab>
 ExecuteUpdate::transformTriplesTemplate(
     const IndexImpl& index, const VariableToColumnMap& variableColumns,
-    const std::vector<SparqlTripleSimpleWithGraph>& triples) {
+    ql::span<const SparqlTripleSimpleWithGraph> triples) {
   const auto& encodedIriManager = index.encodedIriManager();
   // We collect all `TripleComponent`s from `triples` in a hash set.
   ad_utility::HashSet<TripleComponent> lookupItems;
@@ -112,7 +113,7 @@ ExecuteUpdate::transformTriplesTemplate(
   // NOTE: Not necessarily all of these will be added to the `LocalVocab` of
   // the `DeltaTriple`. For example, with `<a> <b> ?c` in an `INSERT` template,
   // `<a>` and `<b>` would not become part of it if `?c` has no solutions.
-  LocalVocab localVocab{};
+  LocalVocab localVocab{index.allocator()};
 
   // Lookup the `TripleComponent`s in sorted order.
   //
@@ -123,7 +124,7 @@ ExecuteUpdate::transformTriplesTemplate(
   for (auto& tc : lookupVec) {
     TripleComponent copy{tc};
     lookupMap.emplace(std::move(tc),
-                      std::move(copy).toValueId(index, localVocab));
+                      toValueId(std::move(copy), index, localVocab));
   }
 
   // Lookup the given `TripleComponent` in `lookupMap`. For a variable, return
@@ -134,7 +135,7 @@ ExecuteUpdate::transformTriplesTemplate(
       AD_CORRECTNESS_CHECK(variableColumns.contains(tc.getVariable()));
       return variableColumns.at(tc.getVariable()).columnIndex_;
     }
-    if (auto optionalId = tc.toValueIdIfNotString(&encodedIriManager)) {
+    if (auto optionalId = toValueIdIfNotString(tc, &encodedIriManager)) {
       return optionalId.value();
     }
     auto found = lookupMap.find(tc);
@@ -233,8 +234,8 @@ ExecuteUpdate::computeGraphUpdateQuads(
   tracer.beginTrace("computeIds");
 
   auto prepareTemplateAndResultContainer =
-      [&index, &variableColumns, &result](
-          const std::vector<SparqlTripleSimpleWithGraph>& tripleTemplates) {
+      [&index, &variableColumns,
+       &result](ql::span<const SparqlTripleSimpleWithGraph> tripleTemplates) {
         auto [transformedTripleTemplates, localVocab] =
             transformTriplesTemplate(index, variableColumns, tripleTemplates);
         std::vector<IdTriple<>> updateTriples;

@@ -14,7 +14,8 @@
 #include "global/Constants.h"
 #include "global/RuntimeParameters.h"
 #include "parser/SparqlParser.h"
-#include "util/Conversions.h"
+#include "rdfTypes/Iri.h"
+#include "util/ParsedQueryTestHelpers.h"
 #include "util/RuntimeParametersTestHelpers.h"
 #include "util/TripleComponentTestHelpers.h"
 
@@ -23,6 +24,7 @@ namespace p = parsedQuery;
 
 using Var = Variable;
 namespace {
+using ad_utility::testing::parseQuery;
 auto lit = ad_utility::testing::tripleComponentLiteral;
 auto iri = ad_utility::testing::iri;
 auto iriV = ad_utility::testing::iriV;
@@ -31,11 +33,6 @@ const std::string& getIriString(
     const ad_utility::sparql_types::VarOrPath& varOrPath) {
   const auto& tripleComponent = std::get<PropertyPath>(varOrPath).getIri();
   return tripleComponent.toStringRepresentation();
-}
-auto parseQuery(std::string query,
-                const std::vector<DatasetClause>& datasets = {}) {
-  static EncodedIriManager evM;
-  return SparqlParser::parseQuery(&evM, std::move(query), datasets);
 }
 }  // namespace
 
@@ -1030,6 +1027,112 @@ TEST(ParserTest, testGroupByAndAlias) {
 }
 
 // _____________________________________________________________________________
+TEST(ParserTest, isAggregatingQuery) {
+  // Explicit `GROUP BY`.
+  EXPECT_TRUE(parseQuery("SELECT ?a (COUNT(?b) as ?c) WHERE { ?a <rel> ?b } "
+                         "GROUP BY ?a")
+                  .isAggregatingQuery());
+  // Implicit `GROUP BY` (aggregate in `SELECT`, no explicit `GROUP BY`).
+  EXPECT_TRUE(parseQuery("SELECT (COUNT(?b) as ?c) WHERE { ?a <rel> ?b }")
+                  .isAggregatingQuery());
+  // Neither.
+  EXPECT_FALSE(
+      parseQuery("SELECT ?a ?b WHERE { ?a <rel> ?b }").isAggregatingQuery());
+}
+
+// Test `ParsedQuery::isDeterministic()` for all the places where a
+// non-deterministic expression can occur.
+TEST(ParserTest, isDeterministic) {
+  auto isDeterministic = [](std::string query) {
+    return parseQuery(std::move(query)).isDeterministic();
+  };
+  EXPECT_TRUE(isDeterministic(
+      "SELECT * { ?a <rel> ?b FILTER(?b > 3) BIND(?b + 1 AS ?c) }"));
+  EXPECT_TRUE(
+      isDeterministic("SELECT * { ?a <rel> ?b FILTER EXISTS { ?b ?p ?o } }"));
+  EXPECT_TRUE(
+      isDeterministic("SELECT * { { ?a <rel> ?b } UNION { ?a <rel2> ?b } }"));
+
+  // Non-deterministic expressions in all the places where they can occur.
+  EXPECT_FALSE(
+      isDeterministic("SELECT * { ?a <rel> ?b FILTER(RAND() < 0.5) }"));
+  EXPECT_FALSE(isDeterministic("SELECT * { ?a <rel> ?b BIND(UUID() AS ?c) }"));
+  EXPECT_FALSE(isDeterministic("SELECT ?a (RAND() AS ?c) { ?a <rel> ?b }"));
+  EXPECT_FALSE(isDeterministic("SELECT * { ?a <rel> ?b } ORDER BY RAND()"));
+  EXPECT_FALSE(isDeterministic(
+      "SELECT ?a { ?a <rel> ?b } GROUP BY ?a HAVING (SUM(RAND()) > 1)"));
+  EXPECT_FALSE(isDeterministic(
+      "SELECT ?a { ?a <rel> ?b } GROUP BY ?a HAVING (RAND() < 0.5)"));
+  EXPECT_FALSE(isDeterministic(
+      "SELECT * { ?a <rel> ?b OPTIONAL { BIND(BNODE() AS ?c) } }"));
+  EXPECT_FALSE(isDeterministic(
+      "SELECT * { { ?a <rel> ?b } UNION { BIND(STRUUID() AS ?c) } }"));
+  EXPECT_FALSE(isDeterministic(
+      "SELECT * { { BIND(STRUUID() AS ?c) } UNION { ?a <rel> ?b } }"));
+  EXPECT_FALSE(isDeterministic(
+      "SELECT * { ?a <rel> ?b { SELECT ?c { BIND(RAND() AS ?c) } } }"));
+  // With a `GROUP BY` and a trailing `VALUES`, an alias that uses a `VALUES`
+  // variable is computed after the join with the `VALUES` (see
+  // `moveAliasesAfterPostQueryValues`).
+  EXPECT_FALSE(isDeterministic(
+      "SELECT ?a (RAND() + ?v AS ?c) { ?a <rel> ?b } GROUP BY ?a "
+      "VALUES ?v { 1 }"));
+  EXPECT_FALSE(isDeterministic(
+      "SELECT * { ?a <rel> ?b FILTER EXISTS { BIND(RAND() AS ?c) } }"));
+
+  // A `SERVICE` is deterministic iff its results are cached.
+  std::string serviceQuery =
+      "SELECT * { SERVICE <http://example.org/sparql> { ?a <rel> ?b } }";
+  EXPECT_FALSE(isDeterministic(serviceQuery));
+  auto cleanup =
+      setRuntimeParameterForTest<&RuntimeParameters::cacheServiceResults_>(
+          true);
+  EXPECT_TRUE(isDeterministic(serviceQuery));
+
+  // Magic services with a child graph pattern depend on it.
+  auto pathSearch = [](std::string_view child) {
+    return absl::StrCat(
+        "PREFIX pathSearch: <https://qlever.cs.uni-freiburg.de/pathSearch/>"
+        "SELECT * { SERVICE pathSearch: {"
+        "_:p pathSearch:algorithm pathSearch:allPaths ;"
+        "pathSearch:source <x> ; pathSearch:target <z> ;"
+        "pathSearch:pathColumn ?path ; pathSearch:edgeColumn ?edge ;"
+        "pathSearch:start ?start ; pathSearch:end ?end ."
+        "{ SELECT * { ",
+        child, " } } } }");
+  };
+  EXPECT_TRUE(isDeterministic(pathSearch("?start <p> ?end")));
+  EXPECT_FALSE(
+      isDeterministic(pathSearch("?start <p> ?end BIND(RAND() AS ?r)")));
+  EXPECT_TRUE(isDeterministic(
+      "PREFIX qlss: <https://qlever.cs.uni-freiburg.de/spatialSearch/>"
+      "SELECT * { ?e <p> ?z SERVICE qlss: {"
+      "_:config qlss:left ?e ; qlss:right ?z ; qlss:maxDistance 500 ;"
+      "qlss:algorithm qlss:s2 . } }"));
+
+  // External values are never deterministic.
+  EXPECT_FALSE(isDeterministic(
+      "PREFIX qlext: <https://qlever.cs.uni-freiburg.de/external-values/>"
+      "SELECT * { SERVICE qlext: { _:b qlext:name \"myId\" ;"
+      "qlext:variable ?x . } }"));
+
+  // `Describe`, `TransPath` and `Load` never occur in the argument of an
+  // `EXISTS`, the only place where `isDeterministic()` is called.
+  auto allocator = ad_utility::testing::makeAllocator();
+  auto expectUnreachable = [&allocator](p::GraphPatternOperation op) {
+    ParsedQuery::GraphPattern pattern{allocator};
+    pattern._graphPatterns.push_back(std::move(op));
+    AD_EXPECT_THROW_WITH_MESSAGE(std::ignore = pattern.isDeterministic(),
+                                 ::testing::HasSubstr("unreachable"));
+  };
+  expectUnreachable(p::Describe{{}, {}, p::Subquery{allocator}});
+  expectUnreachable(
+      p::TransPath{{}, {}, {}, {}, 0, 0, ParsedQuery::GraphPattern{allocator}});
+  expectUnreachable(p::Load{
+      TripleComponent::Iri::fromIriref("<https://example.org>"), false});
+}
+
+// _____________________________________________________________________________
 TEST(ParserTest, Bind) {
   ParsedQuery pq = parseQuery("SELECT ?a WHERE { BIND (10 - 5 as ?a) . }");
   ASSERT_TRUE(pq.hasSelectClause());
@@ -1157,11 +1260,11 @@ TEST(ParserTest, Group) {
   {
     // grouping by a builtin call
     ParsedQuery pq = parseQuery(
-        "SELECT ?x WHERE { ?x <test/myrel> ?y } GROUP BY COUNT(?x) ?x");
+        "SELECT ?x WHERE { ?x <test/myrel> ?y } GROUP BY STR(?x) ?x");
     auto variant = pq._rootGraphPattern._graphPatterns[1];
     ASSERT_TRUE(holds_alternative<p::Bind>(variant));
     auto helperBind = get<p::Bind>(variant);
-    ASSERT_THAT(helperBind, m::BindExpression("COUNT(?x)"));
+    ASSERT_THAT(helperBind, m::BindExpression("STR(?x)"));
     EXPECT_THAT(pq, m::GroupByVariables({helperBind._target, Var{"?x"}}));
   }
   {
@@ -1190,8 +1293,7 @@ TEST(ParserTest, Group) {
 // _____________________________________________________________________________
 TEST(ParserTest, LanguageFilterPostProcessing) {
   auto makeTaggedPath = [](std::string_view iriString, std::string langTag) {
-    return PropertyPath::fromIri(ad_utility::convertToLanguageTaggedPredicate(
-        iri(iriString), std::move(langTag)));
+    return PropertyPath::fromIri(iri(iriString).withLanguageTag(langTag));
   };
   {
     ParsedQuery q = parseQuery(
@@ -1277,10 +1379,10 @@ TEST(ParserTest, LanguageFilterPostProcessing) {
     EXPECT_TRUE(q._rootGraphPattern._filters.empty());
     SparqlTriple tripleA{Var{"?y"},
                          PropertyPath::fromIri(iri(LANGUAGE_PREDICATE)),
-                         ad_utility::convertLangtagToEntityUri("en")};
+                         ad_utility::triple_component::Iri::fromLangtag("en")};
     SparqlTriple tripleB{Var{"?y"},
                          PropertyPath::fromIri(iri(LANGUAGE_PREDICATE)),
-                         ad_utility::convertLangtagToEntityUri("de")};
+                         ad_utility::triple_component::Iri::fromLangtag("de")};
 
     auto hasSingleTriple = [](const SparqlTriple& triple) {
       return AD_FIELD(
@@ -1323,7 +1425,7 @@ TEST(ParserTest, LanguageFilterPostProcessing) {
                   Var{"?y"},
                   PropertyPath::fromIri(iri("<http://qlever.cs.uni-freiburg.de/"
                                             "builtin-functions/langtag>")),
-                  ad_utility::convertLangtagToEntityUri("en")}),
+                  ad_utility::triple_component::Iri::fromLangtag("en")}),
               triples[1]);
   }
   {
@@ -1339,7 +1441,7 @@ TEST(ParserTest, LanguageFilterPostProcessing) {
     EXPECT_THAT(patterns[2].getBasic()._triples,
                 ::testing::ElementsAre(SparqlTriple{
                     Var{"?y"}, PropertyPath::fromIri(iri(LANGUAGE_PREDICATE)),
-                    ad_utility::convertLangtagToEntityUri("en")}));
+                    ad_utility::triple_component::Iri::fromLangtag("en")}));
   }
 
   // Test that the language filter never changes triples with
@@ -1396,6 +1498,19 @@ TEST(ParserTest, LanguageFilterPostProcessing) {
     ASSERT_EQ(q._rootGraphPattern._filters[0].expression_.getDescriptor(),
               "(LANG(?x) = \"en\")");
   }
+  // Ensure filter is applied regularly if the language is a literal with a
+  // language tag or a datatype (which `LANG(?y)` never equals).
+  auto filtersFor = [](std::string_view language) {
+    return parseQuery(
+               absl::StrCat("PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> "
+                            "SELECT * { ?x <label> ?y . FILTER (LANG(?y) = ",
+                            language, ")}"))
+        ._rootGraphPattern._filters.size();
+  };
+  EXPECT_EQ(filtersFor("\"en\"@de"), 1u);
+  EXPECT_EQ(filtersFor("\"en\"^^<x>"), 1u);
+  // A literal with the datatype `xsd:string` is a plain literal.
+  EXPECT_EQ(filtersFor("\"en\"^^xsd:string"), 0u);
   // Ensure filter is applied regularly if list is empty.
   {
     ParsedQuery q =
@@ -1465,6 +1580,11 @@ TEST(ParserTest, HandlesBasicUnicodeEscapeSequences) {
   // Ensure we don't double-unescape, \u sequences are not allowed in literals
   EXPECT_THROW(parseQuery(R"(SELECT * WHERE { "\u005Cu2764" ?p 1. })"),
                InvalidSparqlQueryException);
+
+  // A full code point beyond U+10FFFF is not valid Unicode and is encoded as
+  // the Unicode replacement character (U+FFFD).
+  ParsedQuery q5 = parseQuery(R"(SELECT * WHERE { ?s ?p "\UFFFFFFFF" . })");
+  EXPECT_EQ(getFirstTriple(q5), "{s: ?s, p: ?p, o: \"\uFFFD\"}");
 }
 
 // _____________________________________________________________________________
@@ -1584,17 +1704,18 @@ TEST(ParserTest, parseWithDatasets) {
 
   ad_utility::BlankNodeManager bnm;
   EncodedIriManager ev;
+  auto alloc = ad_utility::testing::makeAllocator();
   // If the datasets are specified externally, then `USING [NAMED]` is forbidden
   // by the SPARQL standard.
   AD_EXPECT_THROW_WITH_MESSAGE(
-      SparqlParser::parseUpdate(&bnm, &ev,
+      SparqlParser::parseUpdate(&bnm, &ev, alloc,
                                 "DELETE { ?x <b> <c> } USING <g> WHERE { ?x ?y "
                                 "?z FILTER EXISTS {?a ?b ?c} }",
                                 {{{iri("<h>"), false}}}),
       ::testing::HasSubstr("`USING [NAMED]` is disallowed"));
   // Same goes for `WITH`
   AD_EXPECT_THROW_WITH_MESSAGE(
-      SparqlParser::parseUpdate(&bnm, &ev,
+      SparqlParser::parseUpdate(&bnm, &ev, alloc,
                                 "WITH <g> DELETE { ?x <b> <c> } WHERE { "
                                 "?x ?y ?z "
                                 "FILTER EXISTS {?a ?b ?c} }",
@@ -1632,18 +1753,18 @@ TEST(ParserTest, parseWithDatasets) {
   auto insertDataOp = m::GraphUpdate(
       {}, {SparqlTripleSimpleWithGraph{iri("<a>"), iri("<b>"), iri("<c>"),
                                        std::monostate{}}});
-  EXPECT_THAT(
-      SparqlParser::parseUpdate(
-          &bnm, &ev, "DELETE WHERE { ?s ?p ?o }; INSERT DATA { <a> <b> <c> }",
-          {DatasetClause{iri("<foo>"), false},
-           DatasetClause{iri("<bar>"), true}}),
-      testing::ElementsAre(
-          m::UpdateClause(
-              deleteWhereOp, deleteWherePattern,
-              m::datasetClausesMatcher({{iri("<foo>")}}, {{iri("<bar>")}})),
-          m::UpdateClause(
-              insertDataOp, m::GraphPattern(),
-              m::datasetClausesMatcher({{iri("<foo>")}}, {{iri("<bar>")}}))));
+  EXPECT_THAT(SparqlParser::parseUpdate(
+                  &bnm, &ev, alloc,
+                  "DELETE WHERE { ?s ?p ?o }; INSERT DATA { <a> <b> <c> }",
+                  {DatasetClause{iri("<foo>"), false},
+                   DatasetClause{iri("<bar>"), true}}),
+              testing::ElementsAre(
+                  m::UpdateClause(deleteWhereOp, deleteWherePattern,
+                                  m::datasetClausesMatcher({{iri("<foo>")}},
+                                                           {{iri("<bar>")}})),
+                  m::UpdateClause(insertDataOp, m::GraphPattern(),
+                                  m::datasetClausesMatcher({{iri("<foo>")}},
+                                                           {{iri("<bar>")}}))));
 }
 
 // _____________________________________________________________________________
@@ -1705,12 +1826,13 @@ TEST(ParserTest, unionGraphAsDefaultGraphRuntimeParameter) {
   // default for queries.
   ad_utility::BlankNodeManager bnm;
   EncodedIriManager ev;
+  auto alloc = ad_utility::testing::makeAllocator();
   auto deleteWhereOp =
       m::GraphUpdate({SparqlTripleSimpleWithGraph{Var("?s"), Var("?p"),
                                                   Var("?o"), std::monostate{}}},
                      {});
   EXPECT_THAT(
-      SparqlParser::parseUpdate(&bnm, &ev, "DELETE WHERE { ?s ?p ?o }"),
+      SparqlParser::parseUpdate(&bnm, &ev, alloc, "DELETE WHERE { ?s ?p ?o }"),
       testing::ElementsAre(m::UpdateClause(deleteWhereOp, graphPatternMatcher,
                                            m::datasetClausesMatcher())));
 

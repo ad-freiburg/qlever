@@ -9,20 +9,31 @@
 
 #include <memory>
 
+#include "../util/FileTestHelpers.h"
 #include "../util/GTestHelpers.h"
 #include "../util/IdTableHelpers.h"
 #include "../util/IndexTestHelpers.h"
 #include "../util/RuntimeParametersTestHelpers.h"
+#include "./QleverTestHelpers.h"
 #include "backports/filesystem.h"
-#include "engine/ExternalValues.h"
 #include "engine/MaterializedViews.h"
+#include "engine/UpdateMetadata.h"
+#include "engine/operation/ExternalValues.h"
 #include "global/FileSuffixConstants.h"
+#include "global/RuntimeParameters.h"
+#include "index/DeltaTriples.h"
 #include "index/IndexImpl.h"
 #include "libqlever/Qlever.h"
+#include "libqlever/blobDiff/TurtleDelta.h"
+#include "parser/SparqlParser.h"
+#include "util/BlankNodeManager.h"
 #include "util/FilesystemHelpers.h"
+#include "util/GlobalExecutor.h"
 
 using namespace qlever;
 using namespace testing;
+
+using ad_utility::testing::buildTestEngineConfig;
 
 // _____________________________________________________________________________
 TEST(LibQlever, buildIndexAndRunQuery) {
@@ -52,7 +63,17 @@ TEST(LibQlever, buildIndexAndRunQuery) {
   // Test materialized views to be written at index build time.
   c.writeMaterializedViews_ = {{"demoView", "SELECT ?s { ?s <p> <o> }"}};
 
+  // A non-default block size of the permutations, which the index records so
+  // that it is also used when further permutations of it are written.
+  c.indexRowsPerBlock_ = 8;
+
   EXPECT_NO_THROW(Qlever::buildIndex(c));
+
+  {
+    Index index{ad_utility::makeUnlimitedAllocator<Id>()};
+    index.createFromOnDiskIndex(c.baseName_, false);
+    EXPECT_EQ(index.rowsPerBlock(), 8);
+  }
 
   {
     EngineConfig ec{c};
@@ -120,6 +141,30 @@ TEST(LibQlever, buildIndexAndRunQuery) {
   ec.loadTextIndex_ = true;
   Qlever engine{ec};
 #endif
+}
+
+// _____________________________________________________________________________
+TEST(LibQlever, buildIndexWithAnExistingGlobalThreadPool) {
+  // The global thread pool is created on its first use and cannot be resized
+  // afterwards. An index build in a process where the pool already exists with
+  // a different number of threads still works and only logs a warning.
+  ad_utility::globalExecutor();
+  size_t numThreadsOfPool = ad_utility::globalExecutorNumThreads();
+  std::string filename = absl::StrCat(gtestCurrentTestName(), ".ttl");
+  ad_utility::makeOfstream(filename) << "<s> <p> <o> .";
+  absl::Cleanup cleanup = [&filename] { ad_utility::deleteFile(filename); };
+  IndexBuilderConfig config;
+  config.inputFiles_.push_back({filename, Filetype::Turtle, std::nullopt});
+  config.baseName_ = gtestCurrentTestName();
+  config.numThreads_ = numThreadsOfPool + 1;
+  auto [logCleanup, logStream] = setGlobalLoggingStreamToStringStream();
+  EXPECT_NO_THROW(Qlever::buildIndex(config));
+  EXPECT_THAT(
+      logStream.str(),
+      ifLogLevelIsCompiledIn<LogLevel::Enum::WARN>(HasSubstr(absl::StrCat(
+          "The global thread pool already exists with ", numThreadsOfPool,
+          " threads, so the ", numThreadsOfPool + 1, " threads"))));
+  EXPECT_EQ(ad_utility::globalExecutorNumThreads(), numThreadsOfPool);
 }
 
 // _____________________________________________________________________________
@@ -203,6 +248,29 @@ TEST(IndexBuilderConfig, validate) {
   AD_EXPECT_THROW_WITH_MESSAGE(c.validate(), HasSubstr("must be between"));
 
   c = IndexBuilderConfig{};
+  c.hasWordRestrictPredicates_ = {"<p>"};
+  AD_EXPECT_THROW_WITH_MESSAGE(c.validate(), HasSubstr("require the option"));
+  c.addHasWordTriples_ = true;
+  EXPECT_NO_THROW(c.validate());
+
+  c = IndexBuilderConfig{};
+  c.numThreads_ = 0;
+  AD_EXPECT_THROW_WITH_MESSAGE(c.validate(), HasSubstr("must be at least 1"));
+
+  c = IndexBuilderConfig{};
+  c.indexRowsPerBlock_ = 0;
+  AD_EXPECT_THROW_WITH_MESSAGE(c.validate(),
+                               HasSubstr("must be between 1 and 3125000"));
+  // A negative value on the command line becomes a huge number.
+  c.indexRowsPerBlock_ = MAX_INDEX_ROWS_PER_BLOCK + 1;
+  AD_EXPECT_THROW_WITH_MESSAGE(c.validate(),
+                               HasSubstr("must be between 1 and 3125000"));
+  c.indexRowsPerBlock_ = 128;
+  EXPECT_NO_THROW(c.validate());
+  c.indexRowsPerBlock_ = MAX_INDEX_ROWS_PER_BLOCK;
+  EXPECT_NO_THROW(c.validate());
+
+  c = IndexBuilderConfig{};
   c.wordsfile_ = "blibb";
   AD_EXPECT_THROW_WITH_MESSAGE(c.validate(),
                                HasSubstr("Only specified wordsfile"));
@@ -211,26 +279,51 @@ TEST(IndexBuilderConfig, validate) {
   c.wordsfile_ = "";
   AD_EXPECT_THROW_WITH_MESSAGE(c.validate(),
                                HasSubstr("Only specified docsfile"));
+
+  // The vocabulary types with "holes" cannot be built word by word and hence
+  // are rejected, all other types are accepted.
+  c = IndexBuilderConfig{};
+  for (auto type : ad_utility::VocabularyType::all()) {
+    c.vocabType_ = ad_utility::VocabularyType{type};
+    if (c.vocabType_.isSupportedForIndexBuilding()) {
+      EXPECT_NO_THROW(c.validate());
+    } else {
+      AD_EXPECT_THROW_WITH_MESSAGE(
+          c.validate(), AllOf(HasSubstr("cannot be used for index building"),
+                              HasSubstr(c.vocabType_.toString()),
+                              HasSubstr("on-disk-compressed")));
+    }
+  }
+
+  // `Qlever::buildIndex` validates its config, such that the informative error
+  // message is also reported when the library API is used directly (and not
+  // via `IndexBuilderMain`, which validates the config explicitly).
+  c = IndexBuilderConfig{};
+  c.vocabType_ = ad_utility::VocabularyType{
+      ad_utility::VocabularyType::Enum::InMemoryCompressedWithHoles};
+  AD_EXPECT_THROW_WITH_MESSAGE(Qlever::buildIndex(c),
+                               HasSubstr("cannot be used for index building"));
+}
+
+// _____________________________________________________________________________
+// The descriptions from the `EngineConfig` replace the names stored in the
+// index files.
+TEST(LibQlever, indexAndTextDescription) {
+  EngineConfig ec = buildTestEngineConfig("<s> <p> <o> .");
+  ec.indexDescription_ = "Some dataset, version 42";
+  ec.textDescription_ = "Some text";
+  Qlever engine{ec};
+  const auto& index = engine.indexAndViewsSnapshot()->index_;
+  EXPECT_EQ(index.getKbName(), "Some dataset, version 42");
+  EXPECT_EQ(index.getTextName(), "Some text");
 }
 
 // _____________________________________________________________________________
 TEST(LibQlever, loadIndexWithoutPermutations) {
-  std::string filename = "libQleverLoadIndexWithoutPermutations.ttl";
-  {
-    auto ofs = ad_utility::makeOfstream(filename);
-    ofs << "<s> <p> <o>. <s2> <p2> \"literal\".";
-  }
-
-  IndexBuilderConfig c;
-  c.inputFiles_.push_back({filename, Filetype::Turtle, std::nullopt});
-  c.baseName_ = "LibQlever.loadIndexWithoutPermutations";
-  c.memoryLimit_ = std::nullopt;
-
-  // Build the index normally.
-  EXPECT_NO_THROW(Qlever::buildIndex(c));
+  EngineConfig ec =
+      buildTestEngineConfig("<s> <p> <o>. <s2> <p2> \"literal\".");
 
   // Load the index with `doNotLoadPermutations` set to true.
-  EngineConfig ec{c};
   ec.doNotLoadPermutations_ = true;
   Qlever engine{ec};
 
@@ -257,17 +350,7 @@ TEST(LibQlever, loadIndexWithoutPermutations) {
 // named result cache is not empty (its entries are only valid for one specific
 // snapshot). Uses `FRIEND_TEST` to reach the otherwise private method.
 TEST(LibQlever, swapIndexAndViewsThrowsWithNonEmptyNamedCache) {
-  std::string filename = "libQleverSwapIndexAndViews.ttl";
-  {
-    auto ofs = ad_utility::makeOfstream(filename);
-    ofs << "<s> <p> <o>.";
-  }
-  IndexBuilderConfig c;
-  c.inputFiles_.push_back({filename, Filetype::Turtle, std::nullopt});
-  c.baseName_ = "LibQlever.swapIndexAndViews";
-  EXPECT_NO_THROW(Qlever::buildIndex(c));
-
-  Qlever qlever{EngineConfig{c}};
+  Qlever qlever{buildTestEngineConfig("<s> <p> <o>.")};
 
   // With an empty named result cache, swapping (here: with the current
   // snapshot) is allowed.
@@ -285,21 +368,8 @@ TEST(LibQlever, swapIndexAndViewsThrowsWithNonEmptyNamedCache) {
 
 // _____________________________________________________________________________
 TEST(LibQlever, disableCaching) {
-  std::string filename = "libQleverDisableCaching.ttl";
-  {
-    auto ofs = ad_utility::makeOfstream(filename);
-    ofs << "<s> <p> <o>. <s2> <p2> \"literal\".";
-  }
-
-  IndexBuilderConfig c;
-  c.inputFiles_.push_back({filename, Filetype::Turtle, std::nullopt});
-  c.baseName_ = "LibQlever.disableCaching";
-  c.memoryLimit_ = std::nullopt;
-
-  // Build the index normally.
-  EXPECT_NO_THROW(Qlever::buildIndex(c));
-
-  EngineConfig ec{c};
+  EngineConfig ec =
+      buildTestEngineConfig("<s> <p> <o>. <s2> <p2> \"literal\".");
   {
     // Load the index with `disableCaching` set to true.
     ec.disableCaching_ = QueryExecutionContext::DisableCaching::True;
@@ -342,20 +412,92 @@ TEST(LibQlever, disableCaching) {
   }
 }
 
-// _____________________________________________________________________________
-TEST(LibQlever, externallySpecifiedValues) {
-  std::string filename = "libQleverExternalValues.ttl";
+// Test that the cache of an engine follows the runtime parameters, and that
+// the destructor of the engine removes the actions that bind the parameters to
+// it. Without that, changing the parameters after the engine is destroyed
+// would access the destroyed engine (which AddressSanitizer reports).
+TEST(LibQlever, destructorUnbindsRuntimeParameters) {
+  using namespace ad_utility::memory_literals;
+
+  // While the engine lives, its cache follows the parameters.
   {
-    auto ofs = ad_utility::makeOfstream(filename);
-    ofs << "<s1> <p> 1 . <s2> <p> 2 . <s3> <p> 3 .";
+    Qlever engine{buildTestEngineConfig("<s> <p> <o> .")};
+    auto cleanupMaxSize =
+        setRuntimeParameterForTest<&RuntimeParameters::cacheMaxSize_>(3_MB);
+    auto cleanupMaxSizeSingleEntry = setRuntimeParameterForTest<
+        &RuntimeParameters::cacheMaxSizeSingleEntry_>(2_MB);
+    EXPECT_EQ(engine.cache().getMaxSize(), 3_MB);
+    EXPECT_EQ(engine.cache().getMaxSizeSingleEntry(), 2_MB);
   }
 
-  IndexBuilderConfig c;
-  c.inputFiles_.push_back({filename, Filetype::Turtle, std::nullopt});
-  c.baseName_ = "testIndexForExternalValues";
-  EXPECT_NO_THROW(Qlever::buildIndex(c));
+  // After the engine is destroyed, changing the parameters must not touch it
+  // (the cleanups restore the default values at the end of the test).
+  auto cleanupMaxNumEntries =
+      setRuntimeParameterForTest<&RuntimeParameters::cacheMaxNumEntries_>(42);
+  auto cleanupMaxSize =
+      setRuntimeParameterForTest<&RuntimeParameters::cacheMaxSize_>(4_MB);
+  auto cleanupMaxSizeSingleEntry =
+      setRuntimeParameterForTest<&RuntimeParameters::cacheMaxSizeSingleEntry_>(
+          1_MB);
+  auto cleanupMemoryForQueries =
+      setRuntimeParameterForTest<&RuntimeParameters::memoryForQueries_>(1_GB);
+  auto cleanupThreadSharePercent = setRuntimeParameterForTest<
+      &RuntimeParameters::backgroundThreadSharePercent_>(50.0);
+}
 
-  EngineConfig ec{c};
+namespace {
+// The memory that `numIds` `Id`s occupy.
+ad_utility::MemorySize memoryOfIds(size_t numIds) {
+  return ad_utility::MemorySize::bytes(numIds * sizeof(Id));
+}
+}  // namespace
+
+// Test that the runtime parameter `memory-for-queries` mirrors and controls
+// the memory limit of the engine's allocator.
+TEST(LibQlever, memoryForQueriesRuntimeParameter) {
+  using namespace ad_utility::memory_literals;
+  EngineConfig ec = buildTestEngineConfig("<s> <p> <o>.");
+  ec.memoryLimit_ = 50_MB;
+  Qlever engine{ec};
+  // Restore the default state of the parameter for the later tests.
+  absl::Cleanup cleanup = [] {
+    auto runtimeParameters = globalRuntimeParameters.wlock();
+    runtimeParameters->memoryForQueries_.clearOnUpdateAction();
+    runtimeParameters->memoryForQueries_.set(DEFAULT_MEM_FOR_QUERIES);
+  };
+
+  // Constructing the engine has synced the parameter to the configured limit.
+  EXPECT_EQ(getRuntimeParameter<&RuntimeParameters::memoryForQueries_>(),
+            50_MB);
+  auto initialMemoryLeft = engine.allocator().amountMemoryLeft();
+  EXPECT_LE(initialMemoryLeft, 50_MB);
+
+  // Increasing the limit always works.
+  setRuntimeParameter<&RuntimeParameters::memoryForQueries_>(100_MB);
+  EXPECT_EQ(engine.allocator().amountMemoryLeft(), initialMemoryLeft + 50_MB);
+
+  // Decreasing works as long as the freed part is currently unused, i.e. not
+  // below the `Id`s allocated here (plus what the engine itself has
+  // allocated).
+  Id* chunk = engine.allocator().allocate(4'000'000);
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      setRuntimeParameter<&RuntimeParameters::memoryForQueries_>(20_MB),
+      HasSubstr("Cannot reduce the memory limit"));
+  // The rejected decrease left both the parameter and the limit unchanged.
+  EXPECT_EQ(getRuntimeParameter<&RuntimeParameters::memoryForQueries_>(),
+            100_MB);
+  EXPECT_EQ(engine.allocator().amountMemoryLeft(),
+            initialMemoryLeft + 50_MB - memoryOfIds(4'000'000));
+
+  engine.allocator().deallocate(chunk, 4'000'000);
+  setRuntimeParameter<&RuntimeParameters::memoryForQueries_>(20_MB);
+  EXPECT_EQ(engine.allocator().amountMemoryLeft(), initialMemoryLeft - 30_MB);
+}
+
+// _____________________________________________________________________________
+TEST(LibQlever, externallySpecifiedValues) {
+  EngineConfig ec =
+      buildTestEngineConfig("<s1> <p> 1 . <s2> <p> 2 . <s3> <p> 3 .");
   // Caching must be disabled for externally specified values.
   ec.disableCaching_ = QueryExecutionContext::DisableCaching::True;
   Qlever engine{ec};
@@ -440,6 +582,15 @@ RebuildSetup setUpRebuild(const std::string& baseFolder) {
   ad_utility::testing::makeTestIndex(oldBase, "<a> <b> <c> .");
   Index rebuilt = ad_utility::testing::makeTestIndex(
       rebuiltBase, "<a> <b> <c> . <d> <e> <f> .");
+  // Remove the input files of the index build (which are not part of the index
+  // itself), so that the temporary directory holds nothing but the rebuilt
+  // index and can hence be removed once that index has been moved out of it
+  // (see `moveRebuiltIndexIntoPlace`, and
+  // `moveRebuiltIndexIntoPlaceWithNonRemovableBuildDirectory` for the opposite
+  // case).
+  for (auto suffix : {".ttl", ".ttl.settings.json"}) {
+    ql::filesystem::remove(rebuiltBase + suffix);
+  }
   auto indexAndViews = std::make_shared<qlever::Qlever::IndexAndViews>(
       std::move(rebuilt), MaterializedViewsManager{rebuiltBase});
   return {std::move(oldBase), std::move(rebuiltBase), std::move(indexAndViews)};
@@ -447,200 +598,640 @@ RebuildSetup setUpRebuild(const std::string& baseFolder) {
 }  // namespace
 
 // _____________________________________________________________________________
-// Build an "old" index and a freshly "rebuilt" index (in a temporary
-// directory), then move the rebuilt index into the place of the old one and
-// check the resulting on-disk layout and the re-anchored in-memory state.
+// `Qlever::moveRebuiltIndexIntoPlace` performs the on-disk swap (which is
+// tested in detail in `test/index/IndexSwapTest.cpp`) and then re-anchors the
+// path-derived in-memory state of the new index to its final base name. Only
+// the latter is tested here.
 TEST(Qlever, moveRebuiltIndexIntoPlace) {
-  std::string baseFolder = gtestCurrentTestName();
-  absl::Cleanup removeFiles{
-      [&baseFolder] { ql::filesystem::remove_all(baseFolder); }};
-  auto setup = setUpRebuild(baseFolder);
+  // The re-anchoring of the filenames for the persisted updates only happens
+  // for an index that persists its updates, so run the test for both cases.
+  for (bool persistUpdates : {false, true}) {
+    std::string baseFolder =
+        absl::StrCat(gtestCurrentTestName(), persistUpdates);
+    absl::Cleanup removeFiles{
+        [&baseFolder] { ql::filesystem::remove_all(baseFolder); }};
+    auto setup = setUpRebuild(baseFolder);
+    auto& index = setup.indexAndViews_->index_;
 
-  // Use a base name for the old index that lives in a not-yet-existing
-  // directory AND uses a different file-name prefix than the original index.
-  // This exercises that the individual files are re-prefixed, not just moved.
-  std::string oldIndexBackup = baseFolder + "/previous/old-index";
-  std::string newBase = baseFolder + "/index";
-  qlever::IndexRebuildConfig config{setup.oldBase_, setup.rebuiltBase_,
-                                    oldIndexBackup, newBase};
+    if (persistUpdates) {
+      index.getImpl().setFilenamesForPersistentUpdates(false);
+    }
+    ASSERT_EQ(index.deltaTriplesManager().persists(), persistUpdates);
+    ASSERT_EQ(index.getOnDiskBase(), setup.rebuiltBase_);
 
-  // The old index carries a build log, and the rebuilt index a rebuild log;
-  // both must travel with their respective index (exercising the log-moving
-  // branches).
-  auto touch = [](const std::string& path) {
-    ad_utility::makeOfstream(path) << "log";
+    std::string newBase = baseFolder + "/index";
+    qlever::IndexSwapConfig config{setup.oldBase_, setup.rebuiltBase_,
+                                   baseFolder + "/previous/index", newBase};
+    qlever::Qlever::moveRebuiltIndexIntoPlace(*setup.indexAndViews_, config);
+
+    // The on-disk swap happened, and the in-memory state of the new index was
+    // re-anchored to the final base name, with its persistence of updates
+    // unchanged.
+    EXPECT_TRUE(ql::filesystem::exists(newBase + CONFIGURATION_FILE));
+    EXPECT_EQ(index.getOnDiskBase(), newBase);
+    EXPECT_EQ(index.deltaTriplesManager().persists(), persistUpdates);
+  }
+}
+
+// _____________________________________________________________________________
+// Test `parseQuery` + `planQuery` + `PlannedQuery::cloneQetInPlace`, which
+// together make it possible to plan a query once and then execute it
+// repeatedly with varying values: copying the resulting `PlannedQuery` shares
+// its `QueryExecutionTree`, and `cloneQetInPlace` gives the copy a tree of its
+// own, which can then be modified without affecting the original.
+TEST(LibQlever, planQueryOfParsedQueryAndCloneQetInPlace) {
+  EngineConfig ec =
+      buildTestEngineConfig("<s1> <p> 1 . <s2> <p> 2 . <s3> <p> 3 .");
+  // Caching must be disabled for externally specified values.
+  ec.disableCaching_ = QueryExecutionContext::DisableCaching::True;
+  Qlever engine{ec};
+
+  std::string query = R"(
+    SELECT ?x ?o WHERE {
+      ?x <p> ?o .
+      SERVICE <https://qlever.cs.uni-freiburg.de/external-values/> {
+        [] <name> "myValues" .
+        [] <variable> ?x .
+      }
+    } ORDER BY ?o
+  )";
+
+  // Parsing is instance-independent, planning is not, so the same
+  // `ParsedQuery` can be planned more than once.
+  // `parseQuery` returns the `ParsedQuery` together with the
+  // `QueryExecutionContext` it was parsed against, and `planQuery` plans it
+  // against exactly that context.
+  ParsedQueryAndContext parsedQuery = engine.parseQuery(query);
+  EXPECT_EQ(&parsedQuery.queryExecutionContext(),
+            parsedQuery.sharedQueryExecutionContext().get());
+  PlannedQuery plan = engine.planQuery(parsedQuery);
+  EXPECT_EQ(&plan.queryExecutionContext(),
+            &parsedQuery.queryExecutionContext());
+
+  // Inject `iris` into the single `ExternalValues` placeholder of `plan`,
+  // execute it, and return the objects that it yields (ordered by `?o`).
+  auto runWith = [](PlannedQuery& plan, const std::vector<std::string>& iris) {
+    std::vector<ExternalValues*> values;
+    plan.queryExecutionTree().getRootOperation()->getExternalValues(values);
+    AD_CONTRACT_CHECK(values.size() == 1);
+    parsedQuery::SparqlValues newValues;
+    newValues._variables = {Variable{"?x"}};
+    for (const auto& iri : iris) {
+      newValues._values.push_back({TripleComponent::Iri::fromIriref(iri)});
+    }
+    values.at(0)->updateValues(std::move(newValues));
+
+    const auto& qet = plan.queryExecutionTree();
+    auto result = qet.getResult();
+    auto objectColumn = qet.getVariableColumn(Variable{"?o"});
+    std::vector<int64_t> objects;
+    for (size_t i = 0; i < result->idTableView().numRows(); ++i) {
+      objects.push_back(result->idTableView()(i, objectColumn).getInt());
+    }
+    return objects;
   };
-  touch(setup.oldBase_ + INDEX_LOG_SUFFIX);
-  touch(setup.rebuiltBase_ + REBUILD_INDEX_LOG_SUFFIX);
 
-  // Enable persistence of updates for the rebuilt index, so that the re-anchor
-  // of the persisted-updates filenames is exercised.
-  setup.indexAndViews_->index_.getImpl().setFilenamesForPersistentUpdates(
-      false);
-  ASSERT_TRUE(setup.indexAndViews_->index_.deltaTriplesManager().persists());
+  // A copy of a `PlannedQuery` shares the `QueryExecutionTree`, so modifying
+  // the copy would also modify `plan`.
+  PlannedQuery firstCopy = plan;
+  EXPECT_EQ(&firstCopy.queryExecutionTree(), &plan.queryExecutionTree());
 
-  qlever::Qlever::moveRebuiltIndexIntoPlace(*setup.indexAndViews_, config);
+  // `cloneQetInPlace` gives the copy its own tree, while the
+  // `QueryExecutionContext` stays shared.
+  firstCopy.cloneQetInPlace();
+  EXPECT_NE(&firstCopy.queryExecutionTree(), &plan.queryExecutionTree());
+  EXPECT_EQ(&firstCopy.queryExecutionContext(), &plan.queryExecutionContext());
 
-  // The old index's files were moved to the base name for the old index, with
-  // their file-name prefix changed to match that base name. This includes the
-  // build log.
-  EXPECT_TRUE(ql::filesystem::exists(oldIndexBackup + CONFIGURATION_FILE));
-  EXPECT_TRUE(ql::filesystem::exists(oldIndexBackup + ".index.pso"));
-  EXPECT_TRUE(ql::filesystem::exists(oldIndexBackup + INDEX_LOG_SUFFIX));
+  PlannedQuery secondCopy = plan;
+  secondCopy.cloneQetInPlace();
+  EXPECT_NE(&secondCopy.queryExecutionTree(), &firstCopy.queryExecutionTree());
 
-  // The rebuilt index now lives at the final base name (the place of the old
-  // index) and no longer in the temporary directory. Its rebuild log traveled
-  // with it to the final base name.
-  EXPECT_TRUE(ql::filesystem::exists(newBase + CONFIGURATION_FILE));
-  EXPECT_TRUE(ql::filesystem::exists(newBase + ".index.pso"));
-  EXPECT_TRUE(ql::filesystem::exists(newBase + REBUILD_INDEX_LOG_SUFFIX));
-  EXPECT_TRUE(IndexImpl::allIndexFiles(setup.rebuiltBase_).empty());
+  // The two copies can be given different values and executed independently.
+  EXPECT_THAT(runWith(firstCopy, {"<s1>", "<s3>"}), ElementsAre(1, 3));
+  EXPECT_THAT(runWith(secondCopy, {"<s2>"}), ElementsAre(2));
 
-  // The in-memory state of the new index was re-anchored to the final base, and
-  // it still persists its updates (now under the new base name).
-  EXPECT_EQ(setup.indexAndViews_->index_.getOnDiskBase(), newBase);
-  EXPECT_TRUE(setup.indexAndViews_->index_.deltaTriplesManager().persists());
+  // `firstCopy` still has its own tree, so it can be given new values again,
+  // without `secondCopy` interfering.
+  EXPECT_THAT(runWith(firstCopy, {"<s1>", "<s2>"}), ElementsAre(1, 2));
+  EXPECT_THAT(runWith(secondCopy, {"<s3>"}), ElementsAre(3));
 }
 
 // _____________________________________________________________________________
-// The base name for the retired old index may also be a plain directory (given
-// with a trailing separator). The directory does not exist yet and has to be
-// created; the old index's files then live directly inside it, with an empty
-// file-name prefix (e.g. `<dir>/.index.pso`).
-TEST(Qlever, moveRebuiltIndexIntoPlaceWithDirectoryBasename) {
-  std::string baseFolder = gtestCurrentTestName();
-  absl::Cleanup removeFiles{
-      [&baseFolder] { ql::filesystem::remove_all(baseFolder); }};
-  auto setup = setUpRebuild(baseFolder);
+// Test that `parseAndPlanQuery` is exactly `parseQuery` followed by
+// `planQuery`, and that all the arguments of the former reach the two halves.
+TEST(LibQlever, parseAndPlanQueryIsParseThenPlan) {
+  Qlever engine{buildTestEngineConfig("<s> <p> <o> . <s2> <p> <o2> .")};
 
-  std::string oldDir = baseFolder + "/previous/";
-  std::string newBase = baseFolder + "/index";
-  qlever::IndexRebuildConfig config{setup.oldBase_, setup.rebuiltBase_, oldDir,
-                                    newBase};
+  std::string query = "SELECT ?s WHERE { ?s <p> ?o }";
 
-  // Complementary to `moveRebuiltIndexIntoPlace` above: here neither index has
-  // a log file and the rebuilt index does not persist its updates, so this test
-  // covers the "no log file to move" and "index does not persist" branches
-  // (whereas the other test covers their counterparts). Do not add log files or
-  // enable persistence here, or that negative coverage is lost.
-  qlever::Qlever::moveRebuiltIndexIntoPlace(*setup.indexAndViews_, config);
+  // Both paths produce the same result.
+  auto viaCombined =
+      engine.query(engine.parseAndPlanQuery(query), ad_utility::MediaType::tsv);
+  auto viaSplit = engine.query(engine.planQuery(engine.parseQuery(query)),
+                               ad_utility::MediaType::tsv);
+  EXPECT_EQ(viaCombined, viaSplit);
+  EXPECT_EQ(viaCombined, "?s\n<s>\n<s2>\n");
 
-  // The (previously non-existent) directory was created and the old index's
-  // files now live inside it (with an empty base-name prefix).
-  EXPECT_TRUE(ql::filesystem::is_directory(oldDir));
-  EXPECT_TRUE(ql::filesystem::exists(oldDir + CONFIGURATION_FILE));
-  EXPECT_TRUE(ql::filesystem::exists(oldDir + ".index.pso"));
+  // `requestTimer` reaches the query planner through `planQuery` and ends up in
+  // the runtime information, just as it does via `parseAndPlanQuery`.
+  ad_utility::Timer requestTimer{ad_utility::Timer::Started};
+  auto plan = engine.planQuery(engine.parseQuery(query), requestTimer);
+  EXPECT_GT(plan.queryExecutionTree()
+                .getRootOperation()
+                ->getQueryPlanningInfo()
+                .timeQueryPlanning.count(),
+            -1);
+  // The information about how the query was planned ends up there as well, one
+  // entry for the single connected component of the query.
+  const auto& queryPlanning = plan.queryExecutionTree()
+                                  .getRootOperation()
+                                  ->getQueryPlanningInfo()
+                                  .queryPlanning;
+  ASSERT_EQ(queryPlanning.size(), 1u);
+  EXPECT_EQ(queryPlanning[0].numNodes_, 1u);
 
-  // The new index is installed at its final base name as usual, and no rebuild
-  // log was created for it.
-  EXPECT_TRUE(ql::filesystem::exists(newBase + CONFIGURATION_FILE));
-  EXPECT_TRUE(ql::filesystem::exists(newBase + ".index.pso"));
-  EXPECT_FALSE(ql::filesystem::exists(newBase + REBUILD_INDEX_LOG_SUFFIX));
-  EXPECT_FALSE(setup.indexAndViews_->index_.deltaTriplesManager().persists());
+  // The cancellation handle that is passed to `parseQuery` (or
+  // `bindParsedQuery`) is stored in the `QueryExecutionContext` of the query,
+  // where all its operations (including the ones that are only created during
+  // the execution) get it from.
+  auto handle = std::make_shared<ad_utility::CancellationHandle<>>();
+  auto parseWithHandle = [&engine, &query](auto cancellationHandle) {
+    return engine.parseQuery(query, {}, ad_utility::noop, false, false,
+                             std::move(cancellationHandle));
+  };
+  auto planWithHandle = engine.planQuery(parseWithHandle(handle));
+  EXPECT_EQ(planWithHandle.queryExecutionContext().cancellationHandle(),
+            handle);
+  EXPECT_EQ(planWithHandle.queryExecutionTree()
+                .getRootOperation()
+                ->cancellationHandle(),
+            handle);
+  EXPECT_EQ(engine
+                .bindParsedQuery(planWithHandle.parsedQuery(), ad_utility::noop,
+                                 false, false, handle)
+                .queryExecutionContext()
+                .cancellationHandle(),
+            handle);
+
+  // A cancellation handle that is already cancelled makes planning fail, which
+  // shows that the handle reaches the query planner as well.
+  auto cancelledHandle = std::make_shared<ad_utility::CancellationHandle<>>();
+  cancelledHandle->cancel(ad_utility::CancellationState::MANUAL);
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      engine.planQuery(parseWithHandle(cancelledHandle)),
+      HasSubstr("manually cancelled"));
 }
 
 // _____________________________________________________________________________
-// The standard production layout: the index is served with a BARE base name
-// (no directory component) from the current working directory, which is how
-// `qlever-control` starts the server. The file enumeration must then return
-// bare file names as well, otherwise the base-name prefix substitution of the
-// move fails on the globbed files (vocabulary, views).
-TEST(Qlever, moveRebuiltIndexIntoPlaceWithBareBasename) {
-  std::string baseFolder = gtestCurrentTestName();
-  auto oldCwd = ql::filesystem::current_path();
-  ql::filesystem::create_directory(baseFolder);
-  ql::filesystem::current_path(baseFolder);
-  // Restore the working directory before `baseFolder` is removed (cleanups run
-  // in reverse order of declaration).
-  absl::Cleanup removeFiles{
-      [&baseFolder] { ql::filesystem::remove_all(baseFolder); }};
-  absl::Cleanup restoreCwd{[&oldCwd] { ql::filesystem::current_path(oldCwd); }};
+// Test `bindParsedQuery`: a query that was parsed once can be planned on a
+// second `Qlever` instance, as long as that instance has an equivalent
+// `EncodedIriManager` (see the note on reusing a parsed query in `parseQuery`).
+TEST(LibQlever, bindParsedQueryReusesAParsedQuery) {
+  // Two indexes over the same data and with the same configuration, so their
+  // `EncodedIriManager`s are equivalent.
+  std::string_view turtle = "<s> <p> <o> . <s2> <p> <o2> .";
+  Qlever first{buildTestEngineConfig(turtle, std::nullopt, ".first")};
+  Qlever second{buildTestEngineConfig(turtle, std::nullopt, ".second")};
 
-  ad_utility::testing::makeTestIndex("index", "<a> <b> <c> .");
-  ql::filesystem::create_directory("rebuild.tmp");
-  Index rebuilt = ad_utility::testing::makeTestIndex(
-      "rebuild.tmp/index", "<a> <b> <c> . <d> <e> <f> .");
-  auto indexAndViews = std::make_shared<qlever::Qlever::IndexAndViews>(
-      std::move(rebuilt), MaterializedViewsManager{"rebuild.tmp/index"});
+  std::string query = "SELECT ?s WHERE { ?s <p> ?o }";
+  std::string expected = "?s\n<s>\n<s2>\n";
 
-  qlever::IndexRebuildConfig config{"index", "rebuild.tmp/index",
-                                    "previous/index", "index"};
-  qlever::Qlever::moveRebuiltIndexIntoPlace(*indexAndViews, config);
+  // Parse once on `first`, then plan on both instances.
+  ParsedQueryAndContext parsedOnFirst = first.parseQuery(query);
+  EXPECT_EQ(
+      first.query(first.planQuery(parsedOnFirst), ad_utility::MediaType::tsv),
+      expected);
 
-  // The old index (including its vocabulary, which is enumerated via the glob)
-  // was moved away completely, and the new index is installed in its place.
-  EXPECT_TRUE(ql::filesystem::exists(std::string{"previous/index"} +
-                                     std::string{CONFIGURATION_FILE}));
-  EXPECT_FALSE(
-      qlever::util::filesWithBaseNameAndSuffix("previous/index", VOCAB_SUFFIX)
-          .empty());
-  EXPECT_TRUE(ql::filesystem::exists(std::string{"index"} +
-                                     std::string{CONFIGURATION_FILE}));
-  EXPECT_FALSE(
-      qlever::util::filesWithBaseNameAndSuffix("index", VOCAB_SUFFIX).empty());
-  EXPECT_TRUE(IndexImpl::allIndexFiles("rebuild.tmp/index").empty());
-  EXPECT_EQ(indexAndViews->index_.getOnDiskBase(), "index");
-  // A bare base name has no directory component, so nothing has to be created
-  // for it. In particular, the base name itself must not be mistaken for a
-  // directory to create.
-  EXPECT_FALSE(ql::filesystem::exists("index"));
+  // `bindParsedQuery` pairs the parsed query with a context of `second`, so the
+  // parsing is not repeated. The context of the plan is one of `second`, not
+  // the one the query was parsed with.
+  ParsedQueryAndContext boundToSecond =
+      second.bindParsedQuery(parsedOnFirst.parsedQuery());
+  EXPECT_NE(&boundToSecond.queryExecutionContext(),
+            &parsedOnFirst.queryExecutionContext());
+  PlannedQuery planOnSecond = second.planQuery(boundToSecond);
+  EXPECT_EQ(&planOnSecond.queryExecutionContext(),
+            &boundToSecond.queryExecutionContext());
+  EXPECT_EQ(second.query(planOnSecond, ad_utility::MediaType::tsv), expected);
 }
 
 // _____________________________________________________________________________
-// The `IndexRebuildConfig` constructor rejects base-name combinations that
-// would collide destructively. Because the validation lives in the constructor,
-// this needs no index on disk at all.
-TEST(Qlever, indexRebuildConfigRejectsCollidingBaseNames) {
-  using qlever::IndexRebuildConfig;
-  // The four positional arguments are: current index, rebuilt index, retired
-  // old index, new index. The common (valid) case has the new index served
-  // from the place of the current index.
-  EXPECT_NO_THROW(
-      IndexRebuildConfig("index", "tmp/index", "previous/old", "index"));
+// Test the trivial getters of `ParsedQueryAndContext`, both the `const` and the
+// non-`const` overloads. All of them refer to the same objects.
+TEST(LibQlever, parsedQueryAndContextGetters) {
+  Qlever engine{buildTestEngineConfig("<s> <p> <o> .")};
 
-  // The currently served index and the freshly rebuilt index must differ.
-  AD_EXPECT_THROW_WITH_MESSAGE(
-      IndexRebuildConfig("index", "index", "previous/old", "index"),
-      ::testing::HasSubstr(
-          "currently served index and the freshly rebuilt index"));
+  std::string query = "SELECT ?s WHERE { ?s <p> ?o }";
+  ParsedQueryAndContext parsedQuery = engine.parseQuery(query);
+  const ParsedQueryAndContext& constParsedQuery = parsedQuery;
 
-  // The retired-old-index base name must differ from the currently served
-  // index, ...
-  AD_EXPECT_THROW_WITH_MESSAGE(
-      IndexRebuildConfig("index", "tmp/index", "index", "index"),
-      ::testing::HasSubstr("differ from the currently served index"));
+  // The non-`const` and the `const` getter yield the same `ParsedQuery`, which
+  // is the one that was parsed from `query`.
+  EXPECT_EQ(&parsedQuery.parsedQuery(), &constParsedQuery.parsedQuery());
+  EXPECT_EQ(constParsedQuery.parsedQuery()._originalString, query);
+  EXPECT_TRUE(constParsedQuery.parsedQuery().hasSelectClause());
 
-  // ... from the freshly rebuilt index, ...
-  AD_EXPECT_THROW_WITH_MESSAGE(
-      IndexRebuildConfig("index", "tmp/index", "tmp/index", "index"),
-      ::testing::HasSubstr("differ from the freshly rebuilt index"));
+  // The same holds for the `QueryExecutionContext`, which is also the one that
+  // the (only `const`) getter for the `shared_ptr` yields.
+  EXPECT_EQ(&parsedQuery.queryExecutionContext(),
+            &constParsedQuery.queryExecutionContext());
+  EXPECT_EQ(constParsedQuery.sharedQueryExecutionContext().get(),
+            &constParsedQuery.queryExecutionContext());
+}
 
-  // ... and from the new index.
-  AD_EXPECT_THROW_WITH_MESSAGE(
-      IndexRebuildConfig("index", "tmp/index", "shared", "shared"),
-      ::testing::HasSubstr("retired old index and the new index must differ"));
+// _____________________________________________________________________________
+// Test `Qlever::clearCache`, and trivially the `const` getter for the named
+// result cache.
+TEST(LibQlever, clearCache) {
+  Qlever engine{buildTestEngineConfig("<s> <p> <o> . <s2> <p> <o2> .")};
 
-  // Collisions are detected up to lexical path normalization, so `abc/../index`
-  // (which denotes `index`) collides with the currently served index `index`.
-  AD_EXPECT_THROW_WITH_MESSAGE(
-      IndexRebuildConfig("index", "tmp/index", "abc/../index", "index"),
-      ::testing::HasSubstr("differ from the currently served index"));
+  // The cache starts out empty.
+  ASSERT_EQ(engine.cache().numPinnedEntries(), 0U);
+  ASSERT_EQ(engine.cache().numNonPinnedEntries(), 0U);
 
-  // Base names that merely share a string prefix (e.g. `index` and `indexdata`)
-  // do NOT collide: the `.`-delimited file-name suffixes keep the two indexes'
-  // files apart, so such a configuration is valid.
-  EXPECT_NO_THROW(
-      IndexRebuildConfig("index", "tmp/index", "indexdata", "index"));
+  // Run a query with `pinResult`, so that its result is stored in the cache as
+  // a pinned entry.
+  PlannedQuery plan = engine.planQuery(engine.parseQuery(
+      "SELECT ?s WHERE { ?s <p> ?o }", {}, ad_utility::noop, false, true));
+  EXPECT_EQ(engine.query(plan, ad_utility::MediaType::tsv), "?s\n<s>\n<s2>\n");
+  EXPECT_GT(engine.cache().numPinnedEntries(), 0U);
 
-  // But a base name that is another base name followed by a '.' DOES collide:
-  // `index.view` sits inside the `index.view.*` glob that enumerates `index`'s
-  // materialized views, so retiring the old index to `index.view` would sweep
-  // up the current index's view files.
+  // `clearCache` clears the pinned as well as the unpinned entries.
+  engine.clearCache();
+  EXPECT_EQ(engine.cache().numPinnedEntries(), 0U);
+  EXPECT_EQ(engine.cache().numNonPinnedEntries(), 0U);
+
+  // The named result cache is a separate cache, and its `const` getter yields
+  // the same cache as the non-`const` one.
+  const Qlever& constEngine = engine;
+  EXPECT_EQ(&constEngine.namedResultCache(), &engine.namedResultCache());
+}
+
+// _____________________________________________________________________________
+// Test that `Qlever::applyUpdate` is directly usable through `Qlever`,
+// independent of the HTTP `Server` layer (which only wraps this in
+// thread/timer/response-formatting concerns, see `Server::processUpdate`).
+TEST(LibQlever, applyUpdate) {
+  // Never persist updates to disk in this test (would leave files behind
+  // after the test, and pollute a re-run of the same test that reuses the
+  // same on-disk base name).
+  auto config = buildTestEngineConfig("<s> <p> <o> .");
+  config.persistUpdates_ = false;
+  Qlever engine{config};
+
+  // Populate the cache with a pinned query result, so that clearing the
+  // cache as a side effect of `applyUpdate` is actually observable below.
+  PlannedQuery plan = engine.planQuery(engine.parseQuery(
+      "SELECT ?s WHERE { ?s <p> ?o }", {}, ad_utility::noop, false, true));
+  engine.query(plan, ad_utility::MediaType::tsv);
+  ASSERT_GT(engine.cache().numPinnedEntries(), 0U);
+
+  // `Qlever::parseQuery`/`parseAndPlanQuery` only accept SPARQL queries, not
+  // updates (see `SparqlParser::parseQuery` vs. `parseUpdate`), so an update
+  // has to be parsed separately and then planned via `bindParsedQuery`.
+  ad_utility::BlankNodeManager bnm;
+  auto parsedUpdates = SparqlParser::parseUpdate(
+      &bnm, ad_utility::testing::encodedIriManager(), engine.allocator(),
+      "INSERT DATA { <a> <b> <c> }");
+  ASSERT_THAT(parsedUpdates, SizeIs(1));
+  auto plannedUpdate =
+      engine.planQuery(engine.bindParsedQuery(std::move(parsedUpdates[0])));
+  ASSERT_TRUE(plannedUpdate.parsedQuery().hasUpdateClause());
+
+  auto handle = std::make_shared<ad_utility::CancellationHandle<>>();
+  // NOTE: This takes a fresh index snapshot, independent of the one
+  // `plannedUpdate` was planned against a few lines above. In general this
+  // is not thread-safe: if a concurrent index rebuild swapped in a new
+  // `IndexAndViews` between the two calls, `deltaTriples` here would belong
+  // to a different `Index` than the one `plannedUpdate` was planned
+  // against, violating `applyUpdate`'s precondition. This test gets away
+  // with it because it is single-threaded and nothing swaps the index in
+  // between. `PlannedQuery`/`QueryExecutionContext` currently don't expose
+  // a way to get back the exact snapshot a query was planned against (only
+  // a `const Index&`), so there is no easy way to avoid the second
+  // snapshot here yet. A future API that threads the `IndexAndViews`
+  // snapshot explicitly through parsing/planning/execution would close
+  // this gap, but that is a larger redesign, out of scope for now.
+  auto snapshot = engine.indexAndViewsSnapshot();
+  UpdateMetadata updateMetadata =
+      snapshot->index_.deltaTriplesManager().modify<UpdateMetadata>(
+          [&](DeltaTriples& deltaTriples) {
+            return engine.applyUpdate(plannedUpdate, handle, deltaTriples);
+          });
+
+  EXPECT_THAT(updateMetadata.countBefore_,
+              Optional(Eq(DeltaTriplesCount{0, 0})));
+  EXPECT_THAT(updateMetadata.countAfter_,
+              Optional(Eq(DeltaTriplesCount{1, 0})));
+
+  // The query result cache is invalidated as a side effect of `applyUpdate`.
+  EXPECT_EQ(engine.cache().numPinnedEntries(), 0U);
+  EXPECT_EQ(engine.cache().numNonPinnedEntries(), 0U);
+}
+
+// `applyUpdateToEngine` (used below) is defined in `QleverTestHelpers.h`; see
+// the comment there for why the update has to be parsed separately and for
+// the thread-safety caveat of taking the snapshot only here.
+using ad_utility::testing::applyUpdateToEngine;
+
+// _____________________________________________________________________________
+// Direct counterpart to `ServerTest.clearDeltaTriples`: populate the delta
+// triples via `applyUpdate` and clear them directly through `Qlever`,
+// independent of the HTTP `Server` layer.
+TEST(LibQlever, clearDeltaTriples) {
+  auto config = buildTestEngineConfig("<s> <p> <o> .");
+  config.persistUpdates_ = false;
+  Qlever engine{config};
+
+  auto metadata = applyUpdateToEngine(engine, "INSERT DATA { <a> <b> <c> }");
+  EXPECT_THAT(metadata.countAfter_, Optional(Eq(DeltaTriplesCount{1, 0})));
+
+  auto runQuery = [&engine]() {
+    return engine.query(
+        engine.planQuery(engine.parseQuery("SELECT ?s WHERE { ?s <b> ?o }")),
+        ad_utility::MediaType::tsv);
+  };
+  // The result of this query is cached.
+  EXPECT_EQ(runQuery(), "?s\n<a>\n");
+  ASSERT_GT(engine.cache().numNonPinnedEntries(), 0U);
+
+  EXPECT_THAT(engine.clearDeltaTriples(), Eq(DeltaTriplesCount{0, 0}));
+
+  // The cached result from before the clear must not be reused.
+  EXPECT_EQ(runQuery(), "?s\n");
+}
+
+// _____________________________________________________________________________
+// Direct counterpart to `ServerTest.vacuumDeltaTriples`: insert a triple that
+// is already in the index (a redundant insertion that `vacuum` removes) and
+// vacuum directly through `Qlever`, independent of the HTTP `Server` layer.
+TEST(LibQlever, vacuumDeltaTriples) {
+  auto config = buildTestEngineConfig("<a> <b> <c> .");
+  config.persistUpdates_ = false;
+  Qlever engine{config};
+
+  // Without this, the single block of the (tiny) test index doesn't meet the
+  // minimum size for `vacuum` to process it.
+  auto cleanup =
+      setRuntimeParameterForTest<&RuntimeParameters::vacuumMinimumBlockSize_>(
+          size_t{0});
+
+  auto metadata = applyUpdateToEngine(engine, "INSERT DATA { <a> <b> <c> }");
+  EXPECT_THAT(metadata.countAfter_, Optional(Eq(DeltaTriplesCount{1, 0})));
+
+  auto handle = std::make_shared<ad_utility::CancellationHandle<>>();
+  auto stats = engine.vacuumDeltaTriples(handle);
+  EXPECT_EQ(stats["external"]["insertionsRemoved"], 1);
+  EXPECT_THAT(engine.indexAndViewsSnapshot()
+                  ->index_.deltaTriplesManager()
+                  .getCurrentLocatedTriplesSharedState()
+                  ->counts_,
+              Optional(Eq(DeltaTriplesCount{0, 0})));
+}
+
+// _____________________________________________________________________________
+// The non-`const` getter for the allocator yields a mutable reference to the
+// allocator of the engine, so that memory allocated through it counts towards
+// the engine's memory limit, which the `const` getter observes.
+TEST(LibQlever, allocatorGetter) {
+  Qlever engine{buildTestEngineConfig("<s> <p> <o> .")};
+  const Qlever& constEngine = engine;
+  ASSERT_EQ(&engine.allocator(), &constEngine.allocator());
+
+  auto& allocator = engine.allocator();
+  const auto memoryLeftBefore = constEngine.allocator().amountMemoryLeft();
+  constexpr size_t numIds = 16;
+  Id* ptr = allocator.allocate(numIds);
+  EXPECT_EQ(constEngine.allocator().amountMemoryLeft(),
+            memoryLeftBefore - memoryOfIds(numIds));
+  allocator.deallocate(ptr, numIds);
+  EXPECT_EQ(constEngine.allocator().amountMemoryLeft(), memoryLeftBefore);
+}
+
+// Test the constructor with a caller-provided allocator: the engine uses it
+// as-is (the memory limit from the config is not applied), and can answer
+// queries.
+TEST(LibQlever, callerProvidedAllocator) {
+  using namespace ad_utility::memory_literals;
+  EngineConfig ec = buildTestEngineConfig("<s> <p> <o> .");
+  ec.memoryLimit_ = 50_MB;
+  auto allocator = ad_utility::makeAllocatorWithLimit<Id>(1_GB);
+  Qlever engine{ec, false, allocator};
+  EXPECT_GT(engine.allocator().amountMemoryLeft(), 50_MB);
+
+  // The engine allocates from the caller's allocator.
+  const auto memoryLeftBefore = allocator.amountMemoryLeft();
+  constexpr size_t numIds = 16;
+  Id* ptr = engine.allocator().allocate(numIds);
+  EXPECT_EQ(allocator.amountMemoryLeft(),
+            memoryLeftBefore - memoryOfIds(numIds));
+  engine.allocator().deallocate(ptr, numIds);
+
+  EXPECT_EQ(
+      engine.query("SELECT ?o { <s> <p> ?o }", ad_utility::MediaType::tsv),
+      "?o\n<o>\n");
+}
+
+// _____________________________________________________________________________
+// The `clearOnAllocation` hook that `Qlever` installs in its allocator (see the
+// constructor in `Qlever.cpp`) evicts entries from the query result cache when
+// an allocation would otherwise exceed the memory limit.
+TEST(LibQlever, allocatorMakesRoomByClearingTheCache) {
+  EngineConfig config = buildTestEngineConfig("<s> <p> <o> . <s2> <p> <o2> .");
+  config.memoryLimit_ = ad_utility::MemorySize::megabytes(1);
+  // The engine sets `memory-for-queries` to its memory limit.
+  auto restoreMemoryForQueries = restoreRuntimeParameterOnScopeExit<
+      &RuntimeParameters::memoryForQueries_>();
+  Qlever engine{config};
+
+  // Run a query, the result of which is then stored in the cache as an unpinned
+  // entry. The memory of that result is held by the engine's allocator.
+  EXPECT_EQ(
+      engine.query("SELECT ?s WHERE { ?s <p> ?o }", ad_utility::MediaType::tsv),
+      "?s\n<s>\n<s2>\n");
+  ASSERT_GT(engine.cache().numNonPinnedEntries(), 0U);
+
+  // Request slightly more memory than is left. This exceeds the limit, so the
+  // hook is called, which makes room by evicting the cache entry, after which
+  // the allocation succeeds.
+  auto& allocator = engine.allocator();
+  const size_t numIds =
+      allocator.amountMemoryLeft().getBytes() / sizeof(Id) + 1;
+  Id* ptr = allocator.allocate(numIds);
+  EXPECT_EQ(engine.cache().numNonPinnedEntries(), 0U);
+  allocator.deallocate(ptr, numIds);
+}
+
+// _____________________________________________________________________________
+// `Qlever::makeIndexRebuildConfig` is a thin wrapper around
+// `qlever::makeIndexSwapConfig` (which is tested in detail in
+// `test/index/IndexSwapTest.cpp`): it takes the base name of the current index
+// from the `Index` and fills in the naming scheme of `qlever-server`'s index
+// rebuild. Only that is tested here. The test runs in a fresh working
+// directory, because the default directories are created relative to the
+// directory of the current index.
+TEST(Qlever, makeIndexRebuildConfig) {
+  auto cleanup = ad_utility::testing::useFreshWorkingDirectory();
+  Index index = ad_utility::testing::makeTestIndex("index", "<a> <b> <c> .");
+  auto makeConfig = [&index](
+                        std::optional<std::string> rebuildTmpDir,
+                        std::optional<std::string> rebuildPreviousIndexDir) {
+    return Qlever::makeIndexRebuildConfig(index, std::move(rebuildTmpDir),
+                                          std::move(rebuildPreviousIndexDir));
+  };
+
+  // The base name of the current index is where the old index is taken from
+  // and where the new index has to end up, the new index is staged in
+  // `rebuild.<current datetime>.tmp`, and the old index is retired to
+  // `previous.<datetime of the build of the current index>`.
+  auto config = makeConfig(std::nullopt, std::nullopt);
+  EXPECT_EQ(config.oldIndexSource(), index.getOnDiskBase());
+  EXPECT_EQ(config.newIndexTarget(), index.getOnDiskBase());
+  EXPECT_THAT(config.newIndexSource(),
+              AllOf(StartsWith("rebuild."), EndsWith(".tmp/index")));
+  EXPECT_EQ(
+      config.oldIndexTarget(),
+      absl::StrCat("previous.", index.getImpl().dateOfIndexBuild(), "/index"));
+
+  // The two directories can also be given explicitly, in which case the file
+  // name of the current index is used inside them.
+  EXPECT_EQ(makeConfig("tmpForRebuild", "oldIndex").newIndexSource(),
+            "tmpForRebuild/index");
+  EXPECT_EQ(makeConfig("tmpForRebuild", "oldIndex").oldIndexTarget(),
+            "oldIndex/index");
+
+  // If the default directory for the old index and all of its uniquified
+  // variants are taken, the error message points at the command parameter with
+  // which the directory can be chosen explicitly.
+  std::string defaultPreviousDir =
+      absl::StrCat("previous.", index.getImpl().dateOfIndexBuild());
+  ql::filesystem::create_directory(defaultPreviousDir);
+  ad_utility::makeOfstream(defaultPreviousDir + "/index.meta-data.json")
+      << "occupied";
+  for (size_t i = 1; i <= 99; ++i) {
+    ql::filesystem::create_directory(absl::StrCat(defaultPreviousDir, ".", i));
+  }
+  AD_EXPECT_THROW_WITH_MESSAGE(makeConfig(std::nullopt, std::nullopt),
+                               AllOf(HasSubstr("all already exist"),
+                                     HasSubstr("rebuild-previous-index-dir")));
+}
+
+// _____________________________________________________________________________
+// A `PlannedQuery` always needs an actual `QueryExecutionTree`, as all of its
+// accessors dereference it.
+TEST(LibQlever, plannedQueryRequiresQueryExecutionTree) {
+  auto* qec = ad_utility::testing::getQec();
+  ParsedQuery parsedQuery =
+      SparqlParser::parseQuery(&qec->getIndex().encodedIriManager(),
+                               qec->getAllocator(), "SELECT * { ?s ?p ?o }");
   AD_EXPECT_THROW_WITH_MESSAGE(
-      IndexRebuildConfig("index", "tmp/index", "index.view", "index"),
-      ::testing::HasSubstr("differ from the currently served index"));
-  // The same holds regardless of which of the two base names is the longer one.
+      PlannedQuery(std::move(parsedQuery), nullptr, *qec),
+      HasSubstr("Assertion `queryExecutionTree_ != nullptr` failed."));
+}
+
+// Test that a `Qlever` instance with `EngineConfig::compressedBlobFilename_`
+// set is populated from that blob file instead of from the on-disk index, and
+// that it rejects the options and operations that it does not support.
+TEST(LibQlever, loadFromCompressedBlobFile) {
+  std::string filename = gtestCurrentTestName() + ".blob";
+  ad_utility::testing::writeTestBlobFile(filename);
+  absl::Cleanup cleanup = [&filename] { ad_utility::deleteFile(filename); };
+
+  // The index basename deliberately does not exist, to verify that nothing is
+  // loaded from disk.
+  EngineConfig config;
+  config.baseName_ = "nonExistingIndexBasename";
+  config.compressedBlobFilename_ = filename;
+
+  // `persistUpdates_` is true by default, but not supported for a blob.
   AD_EXPECT_THROW_WITH_MESSAGE(
-      IndexRebuildConfig("index", "index.view", "previous/old", "newidx"),
-      ::testing::HasSubstr("currently served index and the freshly rebuilt"));
+      Qlever{config},
+      HasSubstr("(`persistUpdates_`, which is true by default, or "
+                "`--persist-updates`)"));
+  config.persistUpdates_ = false;
+
+  // The other unsupported options.
+  auto expectUnsupported = [&config](auto setOption, std::string_view option,
+                                     ad_utility::source_location l =
+                                         AD_CURRENT_SOURCE_LOC()) {
+    auto trace = generateLocationTrace(l);
+    auto invalidConfig = config;
+    setOption(invalidConfig);
+    AD_EXPECT_THROW_WITH_MESSAGE(
+        Qlever{invalidConfig},
+        AllOf(HasSubstr("loaded from a blob"), HasSubstr(option)));
+  };
+  expectUnsupported([](EngineConfig& c) { c.loadTextIndex_ = true; },
+                    "`loadTextIndex_`");
+  expectUnsupported(
+      [](EngineConfig& c) {
+        c.rebuildIndexStrategy_ =
+            RebuildIndexStrategy::parse("automatic:1:2:0.5");
+      },
+      "`rebuildIndexStrategy_`");
+  expectUnsupported(
+      [](EngineConfig& c) { c.preloadMaterializedViews_ = {"someView"}; },
+      "`preloadMaterializedViews_`");
+
+  // The index description is applied also for an index loaded from a blob.
+  config.indexDescription_ = "blob index";
+  Qlever qlever{config};
+  EXPECT_TRUE(qlever.isLoadedFromBlob());
+  EXPECT_EQ(qlever.query(std::string{ad_utility::testing::testBlobFileQuery},
+                         ad_utility::MediaType::tsv),
+            ad_utility::testing::testBlobFileQueryResult);
+  EXPECT_EQ(qlever.indexAndViewsSnapshot()->index_.getKbName(), "blob index");
+
+  // A query that needs a permutation fails with a readable message (the
+  // permutations of such an instance are never loaded).
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      qlever.query("SELECT * { ?s <p> ?o }", ad_utility::MediaType::tsv),
+      AllOf(HasSubstr("This query requires the permutation"),
+            HasSubstr("which was not loaded")));
+
+  // Updates, materialized views, and index rebuilds are not supported.
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      ad_utility::testing::applyUpdateToEngine(qlever,
+                                               "INSERT DATA { <a> <b> <c> }"),
+      HasSubstr("An update is not supported for an index that is loaded from "
+                "a blob"));
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      qlever.vacuumDeltaTriples(
+          std::make_shared<ad_utility::CancellationHandle<>>()),
+      HasSubstr("Vacuuming the delta triples is not supported"));
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      qlever.applyTripleDelta(blobDiff::TripleDelta{
+          qlever.indexSnapshot(),
+          LocalVocab{qlever.indexSnapshot()->getImpl().allocator()},
+          {},
+          {}}),
+      HasSubstr("Applying a triple delta is not supported"));
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      qlever.writeMaterializedView("someView", "SELECT * { ?s ?p ?o }"),
+      HasSubstr("Writing a materialized view is not supported"));
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      qlever.loadMaterializedView("someView"),
+      HasSubstr("Loading a materialized view is not supported"));
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      qlever.deleteMaterializedView("someView"),
+      HasSubstr("Deleting a materialized view is not supported"));
+  auto snapshot = qlever.indexAndViewsSnapshot();
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      (void)qlever.rebuildIndexToDisk(
+          snapshot->index_,
+          IndexSwapConfig{"oldSource", "newSource", "oldTarget", "newTarget"},
+          std::make_shared<ad_utility::CancellationHandle<>>()),
+      HasSubstr("An index rebuild is not supported"));
+
+  // A blob file that does not exist, or that is a directory, is reported
+  // with a readable error message.
+  config.compressedBlobFilename_ = "nonExistingBlobFile";
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      Qlever{config},
+      HasSubstr("\"nonExistingBlobFile\" does not exist or is not a regular "
+                "file"));
+  config.compressedBlobFilename_ = ".";
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      Qlever{config},
+      HasSubstr("\".\" does not exist or is not a regular file"));
 }
