@@ -42,14 +42,16 @@ std::string extractRasterDatasetName(const TripleComponent::Iri& iri);
 //        raster:band2 ?height ;
 //        raster:radius 500 ;
 //        raster:geometry ?geometry ;
-//        raster:center ?center .
+//        raster:center ?center ;
+//        raster:centerAccuracy raster:exact .
 //     { ?plot geo:hasGeometry/geo:asWKT ?geometry }
 //   }
 // }
-// At least one band is required. The radius (in metres) and the center are
-// optional. The prefix `rds:` stands for the namespace
-// <https://qlever.cs.uni-freiburg.de/raster/dataset/>. The dataset can also be
-// a string literal ("vorratskarte") or a variable bound by the pattern.
+// At least one band is required. The radius (in metres), the center and its
+// accuracy (`raster:approximate` by default) are optional. The prefix `rds:`
+// stands for the namespace <https://qlever.cs.uni-freiburg.de/raster/dataset/>.
+// The dataset can also be a string literal ("vorratskarte") or a variable
+// bound by the pattern.
 struct RasterQuery : MagicServiceQuery {
   // Empty until set by a configuration triple.
   std::optional<RasterLookupConfiguration::Dataset> dataset_;
@@ -58,6 +60,7 @@ struct RasterQuery : MagicServiceQuery {
   std::optional<double> radius_;
   std::optional<Variable> geometry_;
   std::optional<Variable> center_;
+  std::optional<qlever::raster::CenterAccuracy> centerAccuracy_;
 
   // See MagicServiceQuery - processes configuration triples.
   void addParameter(const SparqlTriple& triple) override;

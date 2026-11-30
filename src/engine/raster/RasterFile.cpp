@@ -996,8 +996,11 @@ PixelTable RasterFile::Impl::lookupOgrGeometry(
   // them.
   qlm::vector<GeoPoint> centers{allocator};
   if (options.wantCenters_) {
-    // With a spacing, only some centers are converted exactly.
-    centers = exactCenterSpacingPixels_.has_value()
+    // With a spacing and if the lookup allows it, only some centers are
+    // converted exactly.
+    bool approximate = exactCenterSpacingPixels_.has_value() &&
+                       options.centerAccuracy_ == CenterAccuracy::APPROXIMATE;
+    centers = approximate
                   ? approximateCenters(window.value(), resultIndices, allocator)
                   : exactCenters(window.value(), resultIndices, allocator);
   }

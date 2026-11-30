@@ -324,8 +324,13 @@ qlm::string RasterLookup::getCacheKeyImpl() const {
           ? absl::StrFormat(" radius %.17g", config_.radius_.value())
           : "",
       " geometry column ", subtree_->getVariableColumn(config_.geometry_),
-      config_.center_.has_value() ? " with center" : "", "\n",
-      subtree_->getCacheKey());
+      config_.center_.has_value() ? " with center" : "",
+      // Only with centers, because the accuracy changes nothing else.
+      config_.center_.has_value() &&
+              config_.centerAccuracy_ == qlever::raster::CenterAccuracy::EXACT
+          ? " exact"
+          : "",
+      "\n", subtree_->getCacheKey());
 }
 
 // _____________________________________________________________________________
@@ -386,6 +391,7 @@ Result RasterLookup::computeResult([[maybe_unused]] bool requestLaziness) {
     }
     options.radius_ = config_.radius_;
     options.wantCenters_ = config_.center_.has_value();
+    options.centerAccuracy_ = config_.centerAccuracy_;
     // A fixed dataset is opened once and used for all rows, so GDAL's cache of
     // read blocks stays warm. Closed at the end of this block.
     std::optional<qlever::raster::RasterFile> fixedRasterFile;

@@ -15,6 +15,7 @@
 #include <variant>
 #include <vector>
 
+#include "engine/raster/RasterFile.h"
 #include "rdfTypes/Variable.h"
 
 // What a `RasterLookup` needs to know, filled from the SERVICE by the parser.
@@ -44,6 +45,9 @@ struct RasterLookupConfiguration {
   Variable geometry_;
   // The variable that is bound to the pixel centers, if wanted.
   std::optional<Variable> center_;
+  // How exactly the centers are computed, if `center_` is set.
+  qlever::raster::CenterAccuracy centerAccuracy_ =
+      qlever::raster::DEFAULT_CENTER_ACCURACY;
 };
 
 #endif  // QLEVER_SRC_ENGINE_RASTERLOOKUPCONFIG_H

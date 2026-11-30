@@ -125,11 +125,29 @@ void RasterQuery::addParameter(const SparqlTriple& triple) {
     setVariable("geometry", object, geometry_);
   } else if (predString == "center") {
     setVariable("center", object, center_);
+  } else if (predString == "centerAccuracy") {
+    if (centerAccuracy_.has_value()) {
+      throw RasterException(
+          "The parameter `<centerAccuracy>` must not be set more than once");
+    }
+    // Like the parameters, the value is an IRI with or without the prefix.
+    std::string_view accuracy =
+        object.isIri() ? extractParameterName(object, RASTER_IRI) : "";
+    if (accuracy == "approximate") {
+      centerAccuracy_ = qlever::raster::CenterAccuracy::APPROXIMATE;
+    } else if (accuracy == "exact") {
+      centerAccuracy_ = qlever::raster::CenterAccuracy::EXACT;
+    } else {
+      throw RasterException(
+          "The parameter `<centerAccuracy>` expects `raster:approximate` or "
+          "`raster:exact`");
+    }
   } else {
     throw RasterException(absl::StrCat(
         "Unknown parameter for raster lookup: `<", predString,
         ">`. Supported parameters: `<dataset>`, `<bandN>` (for example "
-        "`<band1>`), `<radius>`, `<geometry>`, `<center>`"));
+        "`<band1>`), `<radius>`, `<geometry>`, `<center>`, "
+        "`<centerAccuracy>`"));
   }
 }
 
@@ -148,6 +166,11 @@ void RasterQuery::validate() const {
         "A raster lookup requires at least one band, for example "
         "`raster:band1 ?value`");
   }
+  // Without centers, the accuracy has no effect, so it is likely a mistake.
+  if (centerAccuracy_.has_value() && !center_.has_value()) {
+    throw RasterException(
+        "The parameter `<centerAccuracy>` requires the parameter `<center>`");
+  }
   if (!childGraphPattern_.has_value()) {
     throw RasterException(
         "A raster lookup requires a group graph pattern that binds the "
@@ -160,8 +183,13 @@ void RasterQuery::validate() const {
 RasterLookupConfiguration RasterQuery::toRasterLookupConfiguration() const {
   AD_CORRECTNESS_CHECK(dataset_.has_value() && geometry_.has_value() &&
                        !bands_.empty());
-  return RasterLookupConfiguration{dataset_.value(), bands_, radius_,
-                                   geometry_.value(), center_};
+  return RasterLookupConfiguration{
+      dataset_.value(),
+      bands_,
+      radius_,
+      geometry_.value(),
+      center_,
+      centerAccuracy_.value_or(qlever::raster::DEFAULT_CENTER_ACCURACY)};
 }
 
 }  // namespace parsedQuery

@@ -32,6 +32,17 @@ struct BandValues {
   qlm::vector<uint8_t> isNoData_;
 };
 
+// How exactly the centers of the pixels are computed. With `APPROXIMATE`, only
+// some centers are converted exactly and the others are computed from them,
+// at most `MAX_CENTER_ERROR_DEGREES` (in `RasterFile.cpp`) off. This needs a
+// raster in a projected CRS with pixels at most 50 m wide, otherwise every
+// center is converted exactly. With `EXACT`, every center is converted
+// exactly.
+enum class CenterAccuracy { APPROXIMATE, EXACT };
+
+// The accuracy of a lookup that does not set one.
+constexpr CenterAccuracy DEFAULT_CENTER_ACCURACY = CenterAccuracy::APPROXIMATE;
+
 // The settings of a lookup, the same for every geometry of a query.
 struct LookupOptions {
   // The bands to return, numbered from 1 as in GDAL, in the order of the
@@ -42,6 +53,8 @@ struct LookupOptions {
   // Whether to return the center of each pixel. Computing the centers is
   // expensive, so a query without `raster:center` skips them.
   bool wantCenters_ = true;
+  // How exactly the centers are computed, if they are wanted.
+  CenterAccuracy centerAccuracy_ = DEFAULT_CENTER_ACCURACY;
 };
 
 // Pixels with their values in several bands and, if requested, their centers,
