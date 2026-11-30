@@ -503,15 +503,16 @@ class IdBase {
   // NOTE: Equal bits imply equal `Id`s (also for `LocalVocabIndex`, where the
   // bits are a pointer to the entry), and if neither `Id` is a
   // `LocalVocabIndex`, different bits imply different `Id`s. Only the
-  // remaining case needs `compareThreeWay`. The non-short-circuiting `|` and
-  // `&` avoid a branch on `sameBits`, which is hard to predict when equal and
-  // different `Id`s alternate (for example, small groups in a `GROUP BY`).
+  // remaining case needs `compareThreeWay`. The non-short-circuiting `|` allows
+  // the compiler to not branch on `sameBits` (GCC does so), which is hard to
+  // predict when equal and different `Id`s alternate (for example, small
+  // groups in a `GROUP BY`).
   friend QL_CONSTEXPR bool operator==(const Derived& left,
                                       const Derived& right) {
     using enum Datatype;
     const bool sameBits = left.getBits() == right.getBits();
-    if (sameBits | ((left.getDatatype() != LocalVocabIndex) &
-                    (right.getDatatype() != LocalVocabIndex))) [[likely]] {
+    if (sameBits | (left.getDatatype() != LocalVocabIndex &&
+                    right.getDatatype() != LocalVocabIndex)) [[likely]] {
       return sameBits;
     }
     return compareThreeWay(left, right) == 0;
