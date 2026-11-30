@@ -460,14 +460,7 @@ int main(int argc, char** argv) {
     config.writeMaterializedViews_ =
         parseMaterializedViewsJson(materializedViewsJson);
     if (!settingsFile.empty()) {
-      try {
-        config.settingsJson_ =
-            nlohmann::json::parse(ad_utility::makeIfstream(settingsFile));
-      } catch (const nlohmann::json::exception& e) {
-        throw std::runtime_error{
-            absl::StrCat("The settings file `", settingsFile,
-                         "` is not valid JSON: ", e.what())};
-      }
+      config.settingsJson_ = fileToJson<nlohmann::json>(settingsFile);
     }
     if (indexRowsPerBlock.has_value()) {
       config.indexRowsPerBlock_ = indexRowsPerBlock.value();

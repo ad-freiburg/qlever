@@ -485,15 +485,15 @@ TEST(IndexTest, buildPartialVocabulariesFirstPassNumThreads) {
   runWithNumThreads(3);
 }
 
-// Test that the `parser-integer-overflow-behavior` setting from the
-// `.settings.json` file reaches the parsers of the index build, for an input
+// Test that the `parser-integer-overflow-behavior` setting from the settings
+// JSON reaches the parsers of the index build, for an input
 // that is parsed in parallel as well as for one that is parsed serially. With
 // the default behavior, an integer literal that overflows QLever's 64-bit
 // integers is an error and the index build fails. With
 // `overflowing-integers-become-doubles`, the literal is stored as a double, and
 // with `all-integers-become-doubles`, all integer literals are.
 // _____________________________________________________________________________
-TEST(IndexTest, parserIntegerOverflowBehaviorFromSettingsFile) {
+TEST(IndexTest, parserIntegerOverflowBehaviorFromSettingsJson) {
   using enum Permutation::Enum;
   std::string kb = "<a> <b> 99999999999999999999999 .\n<a> <c> 42 .\n";
   auto makeConfig = [&kb](bool parseInParallel, std::string_view behavior) {
@@ -1189,6 +1189,24 @@ TEST(IndexTest, parallelParsingFromSettingsJson) {
   EXPECT_NO_THROW(buildIndex(false));
   AD_EXPECT_THROW_WITH_MESSAGE(buildIndex(true),
                                ::testing::HasSubstr("multiline string"));
+}
+
+// Test that settings that are not a JSON object are rejected, and that an
+// empty object is accepted.
+TEST(IndexTest, settingsJsonMustBeAnObject) {
+  Index index = makeIndexWithTestSettings();
+  EXPECT_NO_THROW(index.setSettingsJson(nlohmann::json::object()));
+  for (const auto& [json, type] :
+       std::vector<std::pair<nlohmann::json, std::string>>{
+           {nlohmann::json::array({1, 2}), "array"},
+           {nlohmann::json{}, "null"},
+           {nlohmann::json(42), "number"},
+           {nlohmann::json("settings.json"), "string"}}) {
+    AD_EXPECT_THROW_WITH_MESSAGE(
+        index.setSettingsJson(json),
+        ::testing::AllOf(::testing::HasSubstr("must be a JSON object"),
+                         ::testing::HasSubstr(absl::StrCat("`", type, "`"))));
+  }
 }
 
 // Test that an index can be built from a type-erased range of input files.
@@ -2164,8 +2182,8 @@ TEST(IndexImpl, allIndexFilesAreListed) {
   // Exhaustiveness: every regular file in the directory that shares the base
   // name is either listed as an index file or one of the files that are
   // deliberately left out: the build/rebuild logs, the materialized-view files
-  // (`.view.` infix), and the input files left over from the build
-  // (`<base>.ttl` and the settings input `<base>.ttl.settings.json`).
+  // (`.view.` infix), and the input file left over from the build
+  // (`<base>.ttl`).
   std::string baseName = ql::pathFilename(base).string();
   for (const auto& entry : ql::directoryRange(directory)) {
     if (!ql::isRegularFile(entry)) {

@@ -127,7 +127,9 @@ struct IndexBuilderConfig : CommonConfig {
   // Additional settings as a JSON object, typically the content of the file
   // `--settings-file` of `qlever-index`. Examples can be seen in
   // https://github.com/ad-freiburg/qlever-control/tree/main/src/qlever/Qleverfiles
-  // If empty, default settings are used.
+  // Must be a JSON object; if empty (the default `{}`), default settings are
+  // used. In the WASM bindings, this is the property `settingsJson`, which
+  // takes the JSON as a string (where the empty string means `{}`).
   //
   // NOTE: The practically most relevant key, for which a non-default value is
   // often needed, is `num-triples-per-batch`. In determines the number of

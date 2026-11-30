@@ -10,6 +10,7 @@
 #include <emscripten/bind.h>
 
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -23,6 +24,14 @@ using namespace emscripten;
 // convert to an exact `MemorySize`.
 ad_utility::MemorySize memorySizeFromMegabytes(double numMegabytes) {
   return ad_utility::MemorySize::megabytes(numMegabytes);
+}
+
+// Throw the error for the removed property `IndexBuilderConfig.settingsFile`.
+[[noreturn]] void throwSettingsFileRemoved() {
+  throw std::runtime_error{
+      "The property `settingsFile` of `IndexBuilderConfig` was replaced by "
+      "`settingsJson`, which takes the content of the settings JSON instead "
+      "of a filename"};
 }
 }  // namespace
 
@@ -133,8 +142,22 @@ EMSCRIPTEN_BINDINGS(qlever) {
                 }),
                 optional_override([](qlever::IndexBuilderConfig& self,
                                      const std::string& json) {
-                  self.settingsJson_ = nlohmann::json::parse(json);
+                  self.settingsJson_ = json.empty()
+                                           ? nlohmann::json::object()
+                                           : nlohmann::json::parse(json);
                 }))
+      // The former property `settingsFile` was replaced by `settingsJson`. Fail
+      // loudly when it is used, because otherwise JavaScript would silently
+      // create a new property that has no effect.
+      .property("settingsFile",
+                optional_override(
+                    []([[maybe_unused]] const qlever::IndexBuilderConfig& self)
+                        -> std::string { throwSettingsFileRemoved(); }),
+                optional_override(
+                    []([[maybe_unused]] qlever::IndexBuilderConfig& self,
+                       [[maybe_unused]] const std::string& filename) {
+                      throwSettingsFileRemoved();
+                    }))
       .property("keepTemporaryFiles",
                 &qlever::IndexBuilderConfig::keepTemporaryFiles_)
       .property("prefixesForIdEncodedIris",

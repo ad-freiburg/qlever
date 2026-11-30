@@ -389,16 +389,16 @@ void IndexImpl::updateInputFileSpecificationsAndLog(
   // for a single input stream and forbidden for multiple input streams.
   if (parallelParsingSpecifiedViaJson.has_value()) {
     if (spec.size() == 1) {
-      AD_LOG_WARN
-          << "Parallel parsing set in the `.settings.json` file; this is "
-             "deprecated, "
-          << pleaseUseParallelParsingOption << std::endl;
+      AD_LOG_WARN << "Parallel parsing set in the settings JSON "
+                     "(`--settings-file`); this is deprecated, "
+                  << pleaseUseParallelParsingOption << std::endl;
       spec.at(0).parseInParallel_ = parallelParsingSpecifiedViaJson.value();
     } else {
-      throw std::runtime_error{absl::StrCat(
-          "Parallel parsing set in the `.settings.json` file; this is "
-          "forbidden for multiple input streams, ",
-          pleaseUseParallelParsingOption)};
+      throw std::runtime_error{
+          absl::StrCat("Parallel parsing set in the settings JSON "
+                       "(`--settings-file`); this is forbidden for multiple "
+                       "input streams, ",
+                       pleaseUseParallelParsingOption)};
     }
   }
   // For a single input stream, if parallel parsing is not specified explicitly
@@ -1424,6 +1424,12 @@ bool& IndexImpl::doNotLoadPermutations() { return doNotLoadPermutations_; }
 
 // ____________________________________________________________________________
 void IndexImpl::setSettingsJson(nlohmann::json settingsJson) {
+  if (!settingsJson.is_object()) {
+    throw std::runtime_error{
+        absl::StrCat("The settings of the index build must be a JSON object, "
+                     "but have type `",
+                     jsonToTypeString(settingsJson), "`")};
+  }
   settingsJson_ = std::move(settingsJson);
 }
 
