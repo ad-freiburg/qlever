@@ -818,6 +818,14 @@ TEST(IdBase, compareThreeWayWithLocalVocabIndex) {
   EXPECT_GT(localVocabId, intId);
   EXPECT_LT(localVocabId, dateId);
   EXPECT_LT(localVocabId, encodedId);
+
+  // `operator==` compares the bits first: different bits are only equal if one
+  // of the `Id`s is a `LocalVocabIndex`, for example two different entries
+  // with the same word.
+  LocalVocabEntry otherEntryInVocab = iriLocalVocabEntry("<b>", ctx);
+  EXPECT_TRUE(getLocalVocabId(otherEntryInVocab) == localVocabId);
+  EXPECT_FALSE(localVocabId == intId);
+  EXPECT_FALSE(mkId("<a>") == localVocabId);
   // NOTE: For the second condition, the combination
   // `type != LocalVocabIndex` and `isDatatypeOfPositionInVocab(otherType) ==
   // true` is unreachable by the same argument as above: `type !=
