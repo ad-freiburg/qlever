@@ -25,13 +25,12 @@ ParserAndVisitor::ParserAndVisitor(
     std::string input,
     std::optional<ParsedQuery::DatasetClauses> datasetClauses,
     SparqlQleverVisitor::DisableSomeChecksOnlyForTesting disableSomeChecks)
-    : Base{unescapeUnicodeSequences(std::move(input)),
-           SparqlQleverVisitor{blankNodeManager,
-                               encodedIriManager,
-                               std::move(allocator),
-                               {},
-                               std::move(datasetClauses),
-                               disableSomeChecks}} {}
+    : Base{std::move(input), SparqlQleverVisitor{blankNodeManager,
+                                                 encodedIriManager,
+                                                 std::move(allocator),
+                                                 {},
+                                                 std::move(datasetClauses),
+                                                 disableSomeChecks}} {}
 
 // _____________________________________________________________________________
 ParserAndVisitor::ParserAndVisitor(
@@ -47,12 +46,14 @@ ParserAndVisitor::ParserAndVisitor(
 }
 
 // _____________________________________________________________________________
-std::string ParserAndVisitor::unescapeUnicodeSequences(std::string input) {
+ParserAndVisitor::UnescapedInput ParserAndVisitor::unescapeUnicodeSequences(
+    std::string input) {
   std::string_view view{input};
   std::string output;
   bool noEscapeSequenceFound = true;
   size_t lastPos = 0;
   uint32_t highSurrogate = 0;
+  bool containsSurrogatePair = false;
 
   // The UTF-16 surrogate ranges and the combination of a surrogate pair into a
   // supplementary codepoint. This is plain arithmetic, so this function works
@@ -115,6 +116,7 @@ std::string ParserAndVisitor::unescapeUnicodeSequences(std::string input) {
                  "A low surrogate cannot be the first surrogate.");
       codePoint = combineSurrogates(highSurrogate, codePoint);
       highSurrogate = 0;
+      containsSurrogatePair = true;
     } else {
       throwError(
           highSurrogate == 0,
@@ -126,13 +128,20 @@ std::string ParserAndVisitor::unescapeUnicodeSequences(std::string input) {
 
   // Avoid redundant copy if no escape sequences were found.
   if (noEscapeSequenceFound) {
-    return input;
+    return {std::move(input), std::nullopt};
   }
 
   throwError(highSurrogate == 0,
              "A high surrogate must be followed by a low surrogate.");
 
   output += view.substr(lastPos);
-  return output;
+  std::optional<std::string> warning;
+  if (containsSurrogatePair) {
+    warning =
+        "The query contains a UTF-16 surrogate pair encoded as two \\u escape "
+        "sequences, which the SPARQL 1.2 standard forbids. Use a single "
+        "\\UXXXXXXXX escape sequence or plain UTF-8 instead.";
+  }
+  return {std::move(output), std::move(warning)};
 }
 }  // namespace sparqlParserHelpers

@@ -774,6 +774,35 @@ TEST(RdfParserTest, numericLiteralErrorBehavior) {
   runCommonTests(ctreParser());
 }
 
+// _____________________________________________________________________________
+TEST(RdfParserTest, invalidNumericEscapes) {
+  auto runTests = [](auto parser, ad_utility::source_location loc =
+                                      AD_CURRENT_SOURCE_LOC()) {
+    auto trace = generateLocationTrace(loc);
+    // RDF 1.2 forbids numeric escapes of UTF-16 surrogates, also in pairs.
+    for (std::string_view input :
+         {R"(<a> <b> "\uD808\uDEC0"@akk .)", R"(<a> <b> "\uDEC0" .)",
+          R"(<a> <b> "\U0000D808" .)", R"(<a> <b> "\U00110000" .)",
+          R"(<a\uD808\uDEC0> <b> <c> .)"}) {
+      expectParseFailure(parser, input, "numeric escape sequence for U+");
+    }
+
+    // Triples with such literals can be skipped, but invalid IRIs are always
+    // an error.
+    parser.settings().invalidLiteralsAreSkipped_ = true;
+    EXPECT_THAT(
+        parseAllTriples(
+            parser,
+            R"(<a> <b> "\uD808\uDEC0"@akk . <c> <d> "\U000122C0"@akk .)"),
+        ::testing::ElementsAre(TurtleTriple{iri("<c>"), iri("<d>"),
+                                            lit("\"\U000122C0\"", "@akk")}));
+    expectParseFailure(parser, R"(<a\uD808> <b> <c> .)",
+                       "numeric escape sequence for U+");
+  };
+  runTests(re2Parser());
+  runTests(ctreParser());
+}
+
 TEST(RdfParserTest, DateLiterals) {
   std::vector<std::string> dateLiterals{
       R"("2000-10-15"^^<)"s + XSD_DATE_TYPE + ">",

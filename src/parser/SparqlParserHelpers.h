@@ -6,6 +6,7 @@
 #define QLEVER_SPARQLPARSERHELPERS_H
 
 #include <memory>
+#include <optional>
 #include <string>
 
 #include "global/Id.h"
@@ -21,14 +22,22 @@ namespace sparqlParserHelpers {
 // `SparqlQLeverVisitor`.
 struct ParserAndVisitor : public ParserAndVisitorBase<SparqlQleverVisitor> {
  private:
-  // Unescapes unicode sequences like \U01234567 and \u0123 in the input string
-  // before beginning with actual parsing as the SPARQL standard mandates. This
-  // works identically with and without ICU support.
-  static std::string unescapeUnicodeSequences(std::string input);
-
   using Base = ParserAndVisitorBase<SparqlQleverVisitor>;
 
  public:
+  struct UnescapedInput {
+    std::string input_;
+    std::optional<std::string> warning_;
+  };
+
+  // Unescapes unicode sequences like \U01234567 and \u0123 in the input string
+  // before beginning with actual parsing as the SPARQL standard mandates. This
+  // works identically with and without ICU support. Surrogate pairs (two \u
+  // escapes) are combined, but with a warning because SPARQL 1.2 forbids them.
+  static UnescapedInput unescapeUnicodeSequences(std::string input);
+
+  // The `input` must already have been passed through
+  // `unescapeUnicodeSequences`.
   // The `allocator` is used for the containers of the parsed query and for
   // the ones that are only needed during parsing, see `SparqlQleverVisitor`.
   ParserAndVisitor(
