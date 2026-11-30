@@ -180,6 +180,17 @@ void addStatisticsToDetails(RuntimeInformation& runtimeInfo,
                           milliseconds(statistics.timeCollectingPixels_));
     runtimeInfo.addDetail("time-converting-centers",
                           milliseconds(statistics.timeConvertingCenters_));
+    runtimeInfo.addDetail(
+        "time-converting-centers-exactly",
+        milliseconds(statistics.timeConvertingCentersExactly_));
+    runtimeInfo.addDetail("num-centers-converted-exactly",
+                          statistics.numCentersConvertedExactly_);
+    runtimeInfo.addDetail("num-center-conversion-calls",
+                          statistics.numCenterConversionCalls_);
+    runtimeInfo.addDetail("num-centers-interpolated",
+                          statistics.numCentersInterpolated_);
+    runtimeInfo.addDetail("num-cells-too-inaccurate",
+                          statistics.numCellsTooInaccurate_);
   }
 }
 

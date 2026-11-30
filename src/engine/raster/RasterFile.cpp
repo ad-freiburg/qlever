@@ -16,6 +16,7 @@
 #include <gdal_priv.h>
 #include <ogr_spatialref.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <map>
@@ -46,6 +47,184 @@ constexpr double MAX_SEGMENT_LENGTH_DEGREES = 0.01;
 // radius. With 8, the polygon is at most 0.5% of the radius away from the true
 // circle, which is far less than a pixel for usual radii.
 constexpr int BUFFER_SEGMENTS_PER_QUARTER_CIRCLE = 8;
+
+// The largest error, in degrees, of a pixel center that is interpolated
+// instead of transformed exactly. This is about 1 mm, far below the
+// resolution of a `GeoPoint` (about 1.7e-7 degrees).
+constexpr double MAX_CENTER_ERROR_DEGREES = 1e-8;
+
+// The distance in meters between two pixel centers that are converted
+// exactly. The centers in between are computed from the nearest exactly
+// converted ones. For 100 m, the error is about 2e-9 degrees, a fifth of
+// `MAX_CENTER_ERROR_DEGREES`.
+constexpr double EXACT_CENTER_SPACING_METERS = 100.0;
+
+// Return the offsets, along one side of a window with `numPixels` pixels, at
+// which centers are converted exactly: every `spacing` pixels, and the last.
+std::vector<int> gridPointOffsets(int numPixels, int spacing) {
+  std::vector<int> offsets;
+  for (int offset = 0; offset < numPixels - 1; offset += spacing) {
+    offsets.push_back(offset);
+  }
+  offsets.push_back(numPixels - 1);
+  return offsets;
+}
+
+// Return the point inside a cell with the given corners. The fractions go
+// from 0 at the left or top corners to 1 at the right or bottom corners.
+GeoPoint interpolateInCell(const GeoPoint& topLeft, const GeoPoint& topRight,
+                           const GeoPoint& bottomLeft,
+                           const GeoPoint& bottomRight, double columnFraction,
+                           double rowFraction) {
+  // The value at `fraction` of the way from `from` to `to`.
+  auto between = [](double from, double to, double fraction) {
+    return from + fraction * (to - from);
+  };
+  double topLat = between(topLeft.getLat(), topRight.getLat(), columnFraction);
+  double topLng = between(topLeft.getLng(), topRight.getLng(), columnFraction);
+  double bottomLat =
+      between(bottomLeft.getLat(), bottomRight.getLat(), columnFraction);
+  double bottomLng =
+      between(bottomLeft.getLng(), bottomRight.getLng(), columnFraction);
+  return GeoPoint{between(topLat, bottomLat, rowFraction),
+                  between(topLng, bottomLng, rowFraction)};
+}
+
+// Divides a window into cells to interpolate the centers of its pixels. The
+// grid points are the pixels every `spacing_` pixels in each direction, and
+// those in the last column and row. A cell is the rectangle between four
+// neighboring grid points. The center of a pixel inside a cell is computed
+// from the centers of its four grid points.
+class InterpolationGrid {
+ private:
+  // The columns and rows of the window that have grid points.
+  std::vector<int> columnOffsets_;
+  std::vector<int> rowOffsets_;
+  // The number of pixels between two neighboring grid points.
+  int spacing_;
+  // The width of the window, to turn a position into a column and row.
+  int windowWidth_;
+
+ public:
+  // The window must be at least two pixels wide and high, so that it has at
+  // least one cell.
+  InterpolationGrid(int windowWidth, int windowHeight, int spacing)
+      : columnOffsets_{gridPointOffsets(windowWidth, spacing)},
+        rowOffsets_{gridPointOffsets(windowHeight, spacing)},
+        spacing_{spacing},
+        windowWidth_{windowWidth} {
+    AD_CONTRACT_CHECK(numCells() > 0);
+  }
+
+  // The number of cells in each direction, and in total.
+  size_t numCellColumns() const { return columnOffsets_.size() - 1; }
+  size_t numCellRows() const { return rowOffsets_.size() - 1; }
+  size_t numCells() const { return numCellColumns() * numCellRows(); }
+
+  // The number of grid points in each row, and in total.
+  size_t numGridPointColumns() const { return columnOffsets_.size(); }
+  size_t numGridPoints() const {
+    return columnOffsets_.size() * rowOffsets_.size();
+  }
+
+  // Return the cell of the pixel at `position`, counted row by row. A pixel on
+  // the last column or row of the window belongs to the last cell.
+  size_t cellOf(size_t position) const {
+    size_t column = position % windowWidth_;
+    size_t row = position / windowWidth_;
+    size_t cellColumn = std::min(column / spacing_, numCellColumns() - 1);
+    size_t cellRow = std::min(row / spacing_, numCellRows() - 1);
+    return cellRow * numCellColumns() + cellColumn;
+  }
+
+  // Return the position of the grid point with the given number, counted row
+  // by row.
+  size_t gridPointPosition(size_t gridPoint) const {
+    size_t column = columnOffsets_[gridPoint % numGridPointColumns()];
+    size_t row = rowOffsets_[gridPoint / numGridPointColumns()];
+    return row * windowWidth_ + column;
+  }
+
+  // Return the position of the check pixel of `cell`, the pixel in its middle.
+  // Its exact center is compared with the interpolated one.
+  size_t checkPixelPosition(size_t cell) const {
+    size_t cellColumn = cell % numCellColumns();
+    size_t cellRow = cell / numCellColumns();
+    size_t column =
+        (columnOffsets_[cellColumn] + columnOffsets_[cellColumn + 1]) / 2;
+    size_t row = (rowOffsets_[cellRow] + rowOffsets_[cellRow + 1]) / 2;
+    return row * windowWidth_ + column;
+  }
+
+  // Return the cells that contain at least one of `positions`, in order.
+  qlm::vector<size_t> usedCells(ql::span<const size_t> positions,
+                                const qlm::Allocator<char>& allocator) const {
+    qlm::vector<uint8_t> isUsed(numCells(), 0, allocator);
+    for (size_t position : positions) {
+      isUsed[cellOf(position)] = 1;
+    }
+    qlm::vector<size_t> cells{allocator};
+    for (size_t cell = 0; cell < numCells(); ++cell) {
+      if (isUsed[cell]) {
+        cells.push_back(cell);
+      }
+    }
+    return cells;
+  }
+
+  // Return the grid points at the corners of `cell`: top left, top right,
+  // bottom left and bottom right.
+  std::array<size_t, 4> cornersOf(size_t cell) const {
+    size_t topLeft = cell / numCellColumns() * numGridPointColumns() +
+                     cell % numCellColumns();
+    return {topLeft, topLeft + 1, topLeft + numGridPointColumns(),
+            topLeft + numGridPointColumns() + 1};
+  }
+
+  // Return the grid points at the corners of `cells`, each once and in order.
+  qlm::vector<size_t> gridPointsOf(
+      ql::span<const size_t> cells,
+      const qlm::Allocator<char>& allocator) const {
+    qlm::vector<uint8_t> isUsed(numGridPoints(), 0, allocator);
+    for (size_t cell : cells) {
+      for (size_t gridPoint : cornersOf(cell)) {
+        isUsed[gridPoint] = 1;
+      }
+    }
+    qlm::vector<size_t> gridPoints{allocator};
+    for (size_t gridPoint = 0; gridPoint < isUsed.size(); ++gridPoint) {
+      if (isUsed[gridPoint]) {
+        gridPoints.push_back(gridPoint);
+      }
+    }
+    return gridPoints;
+  }
+
+  // Return the center of the pixel at `position`, computed from the centers of
+  // the four grid points of its cell. `cell` must be the cell of `position`.
+  // `gridPointCenters` holds the center of each grid point by its number.
+  GeoPoint interpolateCenter(size_t position, size_t cell,
+                             ql::span<const GeoPoint> gridPointCenters) const {
+    AD_EXPENSIVE_CHECK(cell == cellOf(position));
+    size_t cellColumn = cell % numCellColumns();
+    size_t cellRow = cell / numCellColumns();
+    size_t column = position % windowWidth_;
+    size_t row = position / windowWidth_;
+    size_t left = columnOffsets_[cellColumn];
+    size_t right = columnOffsets_[cellColumn + 1];
+    size_t top = rowOffsets_[cellRow];
+    size_t bottom = rowOffsets_[cellRow + 1];
+    // How far the pixel lies from the left and the top edge of its cell, from 0
+    // to 1.
+    double columnFraction = static_cast<double>(column - left) / (right - left);
+    double rowFraction = static_cast<double>(row - top) / (bottom - top);
+    auto [topLeft, topRight, bottomLeft, bottomRight] = cornersOf(cell);
+    return interpolateInCell(
+        gridPointCenters[topLeft], gridPointCenters[topRight],
+        gridPointCenters[bottomLeft], gridPointCenters[bottomRight],
+        columnFraction, rowFraction);
+  }
+};
 
 // GDAL's drivers must be registered once per process, before the first file
 // is opened.
@@ -253,6 +432,13 @@ struct RasterFile::Impl {
   // CRS84 to the CRS of the file, and back.
   std::unique_ptr<OGRCoordinateTransformation> crs84ToRaster_;
   std::unique_ptr<OGRCoordinateTransformation> rasterToCrs84_;
+  // Whether the file uses CRS84. Then the center of a pixel already is its
+  // longitude and latitude, and nothing has to be converted.
+  bool isCrs84_ = false;
+  // How many pixels apart two exactly converted centers are (see
+  // `EXACT_CENTER_SPACING_METERS`). Empty if every center is converted
+  // exactly.
+  std::optional<int> exactCenterSpacingPixels_;
   // How many metres one unit of the CRS of the file is: 1 for metres, 0.3048
   // for feet. Empty for a CRS in degrees, where a radius cannot be used.
   std::optional<double> metresPerUnit_;
@@ -266,6 +452,22 @@ struct RasterFile::Impl {
 
   // Return the center of the pixel at `column`, `row`.
   GeoPoint pixelCenter(int column, int row);
+
+  // Return the centers of the pixels at `positions` in `window` as longitude
+  // and latitude. A position is the index of a pixel in the window, counted
+  // row by row. Throws if a center cannot be converted.
+  qlm::vector<GeoPoint> exactCenters(const PixelWindow& window,
+                                     ql::span<const size_t> positions,
+                                     const qlm::Allocator<char>& allocator);
+
+  // Like `exactCenters`, but the window is divided into cells of
+  // `exactCenterSpacingPixels_` pixels. Only the corners and the middle pixel
+  // of each cell with pixels of the result are converted exactly, and the
+  // other centers are computed from the corners. Cells where that is too
+  // inaccurate, and lookups with few pixels, are converted exactly.
+  qlm::vector<GeoPoint> approximateCenters(
+      const PixelWindow& window, ql::span<const size_t> positions,
+      const qlm::Allocator<char>& allocator);
 
   // Return the pixels under `envelope`, which is in the CRS of the file,
   // clipped to the grid. Return nothing if `envelope` misses the grid. Not
@@ -333,9 +535,28 @@ RasterFile::Impl::Impl(const std::string& path) {
         "Could not transform between CRS84 and the CRS of raster file \"", path,
         "\": ", CPLGetLastErrorMsg()));
   }
+  isCrs84_ = rasterCrs.IsSame(&crs84);
   // A CRS in degrees also reports 1 here, so check that it is projected.
   if (rasterCrs.IsProjected()) {
     metresPerUnit_ = rasterCrs.GetLinearUnits();
+  }
+  // Without meters (a CRS in degrees), every center is converted exactly.
+  if (metresPerUnit_.has_value()) {
+    // The length in meters of one step to the next column and to the next
+    // row. `std::hypot` also gives the right length for a rotated raster,
+    // where such a step changes both x and y.
+    double columnStepMeters = std::hypot(pixelToRaster_[1], pixelToRaster_[4]) *
+                              metresPerUnit_.value();
+    double rowStepMeters = std::hypot(pixelToRaster_[2], pixelToRaster_[5]) *
+                           metresPerUnit_.value();
+    // With the longer step, the spacing is at most 100 m in both directions.
+    int spacingPixels =
+        static_cast<int>(EXACT_CENTER_SPACING_METERS /
+                         std::max(columnStepMeters, rowStepMeters));
+    // With a spacing of one pixel, every center is converted exactly anyway.
+    if (spacingPixels >= 2) {
+      exactCenterSpacingPixels_ = spacingPixels;
+    }
   }
 
   for (int index = 1; index <= dataset_->GetRasterCount(); ++index) {
@@ -420,6 +641,139 @@ GeoPoint RasterFile::Impl::pixelCenter(int column, int row) {
   AD_CORRECTNESS_CHECK(rasterToCrs84_->Transform(1, &x, &y));
   // `GeoPoint` takes the latitude first.
   return GeoPoint{y, x};
+}
+
+// _____________________________________________________________________________
+qlm::vector<GeoPoint> RasterFile::Impl::exactCenters(
+    const PixelWindow& window, ql::span<const size_t> positions,
+    const qlm::Allocator<char>& allocator) {
+  // Record the time and number of the centers converted exactly.
+  ad_utility::Timer timer{ad_utility::Timer::Started};
+  statistics_.numCentersConvertedExactly_ += positions.size();
+  // The centers in the CRS of the file.
+  qlm::vector<double> centersX(positions.size(), 0.0, allocator);
+  qlm::vector<double> centersY(positions.size(), 0.0, allocator);
+  for (size_t index = 0; index < positions.size(); ++index) {
+    size_t column = positions[index] % window.width_;
+    size_t row = positions[index] / window.width_;
+    GDALApplyGeoTransform(pixelToRaster_.data(), window.column_ + column + 0.5,
+                          window.row_ + row + 0.5, &centersX[index],
+                          &centersY[index]);
+  }
+  // In CRS84, the centers already are longitudes and latitudes.
+  if (!isCrs84_ && !positions.empty()) {
+    // GDAL sets an entry to 0 if it could not convert that center.
+    qlm::vector<int> success(positions.size(), 0, allocator);
+    ++statistics_.numCenterConversionCalls_;
+    rasterToCrs84_->Transform(positions.size(), centersX.data(),
+                              centersY.data(), /*z=*/nullptr, success.data());
+    if (ql::ranges::find(success, 0) != success.end()) {
+      throw std::runtime_error(absl::StrCat(
+          "Could not convert the pixel centers of raster file \"",
+          dataset_->GetDescription(), "\" to longitude and latitude"));
+    }
+  }
+  qlm::vector<GeoPoint> centers{allocator};
+  centers.reserve(positions.size());
+  for (size_t index = 0; index < positions.size(); ++index) {
+    // `GeoPoint` takes the latitude first.
+    centers.push_back(GeoPoint{centersY[index], centersX[index]});
+  }
+  statistics_.timeConvertingCentersExactly_ += timer.value();
+  return centers;
+}
+
+// _____________________________________________________________________________
+qlm::vector<GeoPoint> RasterFile::Impl::approximateCenters(
+    const PixelWindow& window, ql::span<const size_t> positions,
+    const qlm::Allocator<char>& allocator) {
+  // A window that is only one pixel wide or high has no cells.
+  if (window.width_ < 2 || window.height_ < 2) {
+    return exactCenters(window, positions, allocator);
+  }
+  InterpolationGrid grid{window.width_, window.height_,
+                         exactCenterSpacingPixels_.value()};
+  // Only the cells with pixels of the result need their grid points and
+  // check pixels.
+  qlm::vector<size_t> usedCells = grid.usedCells(positions, allocator);
+  qlm::vector<size_t> gridPoints = grid.gridPointsOf(usedCells, allocator);
+  // With few pixels, converting them all is cheaper.
+  if (gridPoints.size() + usedCells.size() >= positions.size()) {
+    return exactCenters(window, positions, allocator);
+  }
+
+  // Convert the grid points and the check pixels of the used cells exactly, in
+  // one call. The check pixels are used to check the interpolation in each
+  // cell.
+  qlm::vector<size_t> exactPositions{allocator};
+  exactPositions.reserve(gridPoints.size() + usedCells.size());
+  for (size_t gridPoint : gridPoints) {
+    exactPositions.push_back(grid.gridPointPosition(gridPoint));
+  }
+  for (size_t cell : usedCells) {
+    exactPositions.push_back(grid.checkPixelPosition(cell));
+  }
+  qlm::vector<GeoPoint> exact = exactCenters(window, exactPositions, allocator);
+  // The result has the grid points first, then the check pixels, each in the
+  // order of `gridPoints` and `usedCells`.
+  ql::span<const GeoPoint> exactGridPointCenters =
+      ql::span<const GeoPoint>{exact}.first(gridPoints.size());
+  ql::span<const GeoPoint> exactCheckPixelCenters =
+      ql::span<const GeoPoint>{exact}.subspan(gridPoints.size());
+
+  // The exact centers of the grid points by their number. Only those of the
+  // used cells are set.
+  qlm::vector<GeoPoint> gridPointCenters(grid.numGridPoints(), GeoPoint{0, 0},
+                                         allocator);
+  for (size_t index = 0; index < gridPoints.size(); ++index) {
+    gridPointCenters[gridPoints[index]] = exactGridPointCenters[index];
+  }
+
+  // Whether the interpolation is accurate enough in each used cell, judged by
+  // its check pixel. The pixels of the other cells are converted exactly.
+  qlm::vector<uint8_t> isAccurate(grid.numCells(), 0, allocator);
+  for (size_t index = 0; index < usedCells.size(); ++index) {
+    size_t cell = usedCells[index];
+    GeoPoint interpolated = grid.interpolateCenter(
+        grid.checkPixelPosition(cell), cell, gridPointCenters);
+    const GeoPoint& exactCenter = exactCheckPixelCenters[index];
+    double error = std::abs(interpolated.getLat() - exactCenter.getLat()) +
+                   std::abs(interpolated.getLng() - exactCenter.getLng());
+    isAccurate[cell] = error <= MAX_CENTER_ERROR_DEGREES;
+    statistics_.numCellsTooInaccurate_ += !isAccurate[cell];
+  }
+
+  // The centers of the pixels at `positions`. Those in inaccurate cells fall
+  // back to an exact conversion below.
+  qlm::vector<GeoPoint> centers(positions.size(), GeoPoint{0, 0}, allocator);
+  // The pixels in inaccurate cells, as indices into `positions`.
+  qlm::vector<size_t> fallbackIndices{allocator};
+  for (size_t index = 0; index < positions.size(); ++index) {
+    size_t cell = grid.cellOf(positions[index]);
+    if (isAccurate[cell]) {
+      centers[index] =
+          grid.interpolateCenter(positions[index], cell, gridPointCenters);
+    } else {
+      fallbackIndices.push_back(index);
+    }
+  }
+  statistics_.numCentersInterpolated_ +=
+      positions.size() - fallbackIndices.size();
+
+  // Convert the pixels of inaccurate cells exactly, all in one call.
+  if (!fallbackIndices.empty()) {
+    qlm::vector<size_t> fallbackPositions{allocator};
+    fallbackPositions.reserve(fallbackIndices.size());
+    for (size_t index : fallbackIndices) {
+      fallbackPositions.push_back(positions[index]);
+    }
+    qlm::vector<GeoPoint> fallbackCenters =
+        exactCenters(window, fallbackPositions, allocator);
+    for (size_t entry = 0; entry < fallbackIndices.size(); ++entry) {
+      centers[fallbackIndices[entry]] = fallbackCenters[entry];
+    }
+  }
+  return centers;
 }
 
 // _____________________________________________________________________________
@@ -634,41 +988,18 @@ PixelTable RasterFile::Impl::lookupOgrGeometry(
         windowValuesPerBand[bandIndex]));
   }
 
-  // Pass 3: the centers of the pixels of the result in the CRS of the file,
-  // only if the lookup asked for them.
-  qlm::vector<double> centersX{allocator};
-  qlm::vector<double> centersY{allocator};
-  if (options.wantCenters_) {
-    centersX.reserve(resultIndices.size());
-    centersY.reserve(resultIndices.size());
-    for (size_t index : resultIndices) {
-      // The position of the pixel inside the window.
-      size_t column = index % window->width_;
-      size_t row = index / window->width_;
-      double x = 0.0;
-      double y = 0.0;
-      GDALApplyGeoTransform(pixelToRaster_.data(),
-                            window->column_ + column + 0.5,
-                            window->row_ + row + 0.5, &x, &y);
-      centersX.push_back(x);
-      centersY.push_back(y);
-    }
-  }
   statistics_.numPixelsInsideGeometry_ += numPixelsInsideGeometry;
-  // Record the time to collect the values and centers of the pixels inside the
-  // geometry.
+  // Record the time to collect the values of the pixels inside the geometry.
   addTimeTo(statistics_.timeCollectingPixels_);
 
-  // Transform all centers to CRS84 in one call.
-  if (!centersX.empty()) {
-    AD_CORRECTNESS_CHECK(rasterToCrs84_->Transform(
-        centersX.size(), centersX.data(), centersY.data()));
-  }
+  // The centers of the pixels of the result, only if the lookup asked for
+  // them.
   qlm::vector<GeoPoint> centers{allocator};
-  centers.reserve(centersX.size());
-  for (size_t pixelIndex = 0; pixelIndex < centersX.size(); ++pixelIndex) {
-    // `GeoPoint` takes the latitude first.
-    centers.push_back(GeoPoint{centersY[pixelIndex], centersX[pixelIndex]});
+  if (options.wantCenters_) {
+    // With a spacing, only some centers are converted exactly.
+    centers = exactCenterSpacingPixels_.has_value()
+                  ? approximateCenters(window.value(), resultIndices, allocator)
+                  : exactCenters(window.value(), resultIndices, allocator);
   }
   // Record the time to convert the centers to longitude and latitude.
   addTimeTo(statistics_.timeConvertingCenters_);

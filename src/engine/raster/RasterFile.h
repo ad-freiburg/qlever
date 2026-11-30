@@ -85,6 +85,15 @@ struct LookupStatistics {
   ad_utility::Timer::Duration timeReadingPixels_{};
   ad_utility::Timer::Duration timeCollectingPixels_{};
   ad_utility::Timer::Duration timeConvertingCenters_{};
+  // How the centers were found: converted exactly by PROJ, in how many calls,
+  // or interpolated in a cell. A cell is too inaccurate if its check pixel was
+  // too far off, so that its pixels were converted exactly after all.
+  size_t numCentersConvertedExactly_ = 0;
+  size_t numCenterConversionCalls_ = 0;
+  size_t numCentersInterpolated_ = 0;
+  size_t numCellsTooInaccurate_ = 0;
+  // The part of `timeConvertingCenters_` spent converting centers exactly.
+  ad_utility::Timer::Duration timeConvertingCentersExactly_{};
 
   // Add the statistics of `other`, for example of another file in the same
   // query.
@@ -101,6 +110,11 @@ struct LookupStatistics {
     timeReadingPixels_ += other.timeReadingPixels_;
     timeCollectingPixels_ += other.timeCollectingPixels_;
     timeConvertingCenters_ += other.timeConvertingCenters_;
+    numCentersConvertedExactly_ += other.numCentersConvertedExactly_;
+    numCenterConversionCalls_ += other.numCenterConversionCalls_;
+    numCentersInterpolated_ += other.numCentersInterpolated_;
+    numCellsTooInaccurate_ += other.numCellsTooInaccurate_;
+    timeConvertingCentersExactly_ += other.timeConvertingCentersExactly_;
     return *this;
   }
 };
