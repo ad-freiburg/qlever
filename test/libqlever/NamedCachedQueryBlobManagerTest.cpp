@@ -435,8 +435,8 @@ TEST(NamedCachedQueryBlobManager, compressionLevel) {
                     "\" .\n");
   }
 
-  // Return the size of `original` when compressed with the given `level`, and
-  // check that it decompresses to `original` again.
+  // Return `original` compressed with the given `level`, and check that it
+  // decompresses to `original` again.
   auto compressWithLevel = [&original](int level) {
     auto compressed =
         Manager::compressBlob(ql::span<const char>{original}, level);
@@ -448,8 +448,8 @@ TEST(NamedCachedQueryBlobManager, compressionLevel) {
     return compressed;
   };
 
-  // A higher level gives a smaller result, and the level of `compressBlob`
-  // defaults to `defaultBlobCompressionLevel`.
+  // The level makes a difference, and the level of `compressBlob` defaults to
+  // `defaultBlobCompressionLevel`.
   auto fast = compressWithLevel(-50);
   auto defaultLevel = compressWithLevel(defaultBlobCompressionLevel);
   auto strong = compressWithLevel(19);
