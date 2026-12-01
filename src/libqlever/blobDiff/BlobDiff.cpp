@@ -197,9 +197,10 @@ DecompressedBlobOrError applyBlobDiffToDecompressedBase(
 }
 
 // _____________________________________________________________________________
-BlobOrError applyBlobDiffToCompressedBase(
-    ql::span<const char> compressedBase, ql::span<const char> diffFile,
-    ad_utility::MemorySize maxTargetSize) {
+BlobOrError applyBlobDiffToCompressedBase(ql::span<const char> compressedBase,
+                                          ql::span<const char> diffFile,
+                                          ad_utility::MemorySize maxTargetSize,
+                                          int compressionLevel) {
   // Run the cheap checks before the (possibly large) base is decompressed:
   // First validate the header of the diff, then compare the size of the
   // decompressed base, which is stored in the header of its ZSTD frame, with
@@ -232,7 +233,8 @@ BlobOrError applyBlobDiffToCompressedBase(
     return std::move(*error);
   }
   return Manager::compressBlob(
-      ql::span<const char>{std::get<DecompressedBlob>(target)});
+      ql::span<const char>{std::get<DecompressedBlob>(target)},
+      compressionLevel);
 }
 
 // _____________________________________________________________________________

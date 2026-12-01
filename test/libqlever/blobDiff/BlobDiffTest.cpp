@@ -313,6 +313,38 @@ TEST(BlobDiff, maxTargetSizeIsRespected) {
               matcher);
 }
 
+// Test that `applyBlobDiffToCompressedBase` compresses the target with the
+// given compression level, and with `defaultBlobCompressionLevel` by default.
+TEST(BlobDiff, compressionLevelOfTheTarget) {
+  using Manager = qlever::NamedCachedQueryBlobManager;
+  // Compressible inputs, such that different levels give different results.
+  std::string text;
+  for (size_t i = 0; i < 20'000; ++i) {
+    absl::StrAppend(&text, "entry ", i % 997, " -> ", i * 7919 % 10'007, "\n");
+  }
+  Bytes base{text.begin(), text.end()};
+  auto target = base;
+  target.insert(target.begin() + 1'000, base.begin() + 5'000,
+                base.begin() + 9'000);
+  auto diff = diffAndCheck(base, target);
+  auto compressedBase = Manager::compressBlob(base);
+
+  EXPECT_THAT(
+      applyBlobDiffToCompressedBase(compressedBase, diff, maxTargetSize),
+      isBlob(Manager::compressBlob(target)));
+  for (int level : {-5, 1, 3, 19}) {
+    auto result = applyBlobDiffToCompressedBase(compressedBase, diff,
+                                                maxTargetSize, level);
+    EXPECT_THAT(result, isBlob(Manager::compressBlob(target, level)));
+    // The level only changes the compressed bytes, not the decompressed target.
+    EXPECT_THAT(decompressOrFail(std::get<Bytes>(result)),
+                ElementsAreArray(target));
+  }
+  // The level is actually used.
+  EXPECT_NE(Manager::compressBlob(target, 1),
+            Manager::compressBlob(target, 19));
+}
+
 // Test the diff between the blobs of a real index before and after an update
 // with new words: the diff is small, applying it to the compressed base gives
 // the compressed target byte for byte, the result loads and answers queries,
