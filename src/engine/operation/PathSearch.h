@@ -273,7 +273,15 @@ class PathSearch : public Operation {
 
   std::unique_ptr<Operation> cloneImpl() const override;
 
-  std::pair<ConstIdColumnRef, ConstIdColumnRef> handleSearchSides() const;
+  // The sources and targets of a search, an empty column is an unbound side.
+  // The columns of the sides that are bound to a tree point into `results_`,
+  // which keeps them alive (a result that is not cached has no other owner).
+  struct SearchSides {
+    ConstIdColumnRef sources_;
+    ConstIdColumnRef targets_;
+    std::vector<std::shared_ptr<const Result>> results_;
+  };
+  SearchSides handleSearchSides() const;
 
   /**
    * @brief Finds paths based on the configured algorithm.

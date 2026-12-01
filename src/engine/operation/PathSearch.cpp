@@ -260,7 +260,7 @@ Result PathSearch::computeResult([[maybe_unused]] bool requestLaziness) {
     auto buildingTime = timer.msecs();
     timer.start();
 
-    auto [sources, targets] = handleSearchSides();
+    auto [sources, targets, sideResults] = handleSearchSides();
 
     timer.stop();
     auto sideTime = timer.msecs();
@@ -317,37 +317,36 @@ VariableToColumnMap PathSearch::computeVariableToColumnMap() const {
 }
 
 // _____________________________________________________________________________
-std::pair<ConstIdColumnRef, ConstIdColumnRef> PathSearch::handleSearchSides()
-    const {
-  ConstIdColumnRef sourceIds;
-  ConstIdColumnRef targetIds;
+PathSearch::SearchSides PathSearch::handleSearchSides() const {
+  SearchSides sides;
+  // Compute the result of `tree`, keep it alive, and return its table.
+  auto getTable =
+      [&sides](const std::shared_ptr<QueryExecutionTree>& tree) -> const auto& {
+    return sides.results_.emplace_back(tree->getResult())->idTableView();
+  };
 
   if (sourceAndTargetTree_.has_value()) {
-    auto resultTable = sourceAndTargetTree_.value()->getResult();
-    sourceIds = resultTable->idTableView().getColumn(sourceCol_.value());
-    targetIds = resultTable->idTableView().getColumn(targetCol_.value());
-    return {sourceIds, targetIds};
+    const auto& table = getTable(sourceAndTargetTree_.value());
+    sides.sources_ = table.getColumn(sourceCol_.value());
+    sides.targets_ = table.getColumn(targetCol_.value());
+    return sides;
   }
 
   if (sourceTree_.has_value()) {
-    sourceIds = sourceTree_.value()->getResult()->idTableView().getColumn(
-        sourceCol_.value());
-  } else if (config_.sourceIsVariable()) {
-    sourceIds = {};
-  } else {
-    sourceIds = std::get<IdColumn>(config_.sources_);
+    sides.sources_ =
+        getTable(sourceTree_.value()).getColumn(sourceCol_.value());
+  } else if (!config_.sourceIsVariable()) {
+    sides.sources_ = std::get<IdColumn>(config_.sources_);
   }
 
   if (targetTree_.has_value()) {
-    targetIds = targetTree_.value()->getResult()->idTableView().getColumn(
-        targetCol_.value());
-  } else if (config_.targetIsVariable()) {
-    targetIds = {};
-  } else {
-    targetIds = std::get<IdColumn>(config_.targets_);
+    sides.targets_ =
+        getTable(targetTree_.value()).getColumn(targetCol_.value());
+  } else if (!config_.targetIsVariable()) {
+    sides.targets_ = std::get<IdColumn>(config_.targets_);
   }
 
-  return {sourceIds, targetIds};
+  return sides;
 }
 
 // _____________________________________________________________________________

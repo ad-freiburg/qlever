@@ -911,6 +911,49 @@ TEST(PathSearchTest, boundSideIsEmpty) {
   EXPECT_EQ(bothBound->computeResult(false).idTableView().numRows(), 0);
 }
 
+// Test that the results of the bound trees stay alive during the search when
+// they are not cached (the search then holds their only reference).
+TEST(PathSearchTest, boundSidesWithoutCaching) {
+  // A graph with the edges `i -> i + numNodes` and one row `(i, i + numNodes)`
+  // per edge in the side table.
+  size_t numNodes = 10'000;
+  IdTable sub{2, ad_utility::testing::makeAllocator()};
+  for (size_t i = 0; i < numNodes; ++i) {
+    sub.push_back({V(i), V(i + numNodes)});
+  }
+  IdTable sideTable = sub.clone();
+
+  Vars vars = {Variable{"?start"}, Variable{"?end"}};
+  PathSearchConfiguration config{PathSearchAlgorithm::ALL_PATHS,
+                                 Var{"?source"},
+                                 Var{"?target"},
+                                 Var{"?start"},
+                                 Var{"?end"},
+                                 Var{"?edgeIndex"},
+                                 Var{"?pathIndex"},
+                                 {}};
+
+  auto qecCopy = *getQec();
+  qecCopy.setDisableCachingOnlyForTesting(true);
+  auto* qec = &qecCopy;
+  auto subtree = ad_utility::makeExecutionTree<ValuesForTesting>(
+      qec, std::move(sub), vars);
+  PathSearch pathSearch{qec, std::move(subtree), std::move(config)};
+  Vars sideVars = {Var{"?source"}, Var{"?target"}};
+  auto sideTree = ad_utility::makeExecutionTree<ValuesForTesting>(
+      qec, std::move(sideTable), sideVars);
+
+  // Each source has exactly one path, which ends at its target.
+  auto sourceBound = pathSearch.bindSides(sideTree, 0);
+  EXPECT_EQ(sourceBound->computeResult(false).idTableView().numRows(),
+            numNodes);
+  auto targetBound = pathSearch.bindSides(sideTree, std::nullopt, 1);
+  EXPECT_EQ(targetBound->computeResult(false).idTableView().numRows(),
+            numNodes);
+  auto bothBound = pathSearch.bindSides(sideTree, 0, 1);
+  EXPECT_EQ(bothBound->computeResult(false).idTableView().numRows(), numNodes);
+}
+
 // _____________________________________________________________________________
 TEST(PathSearchTest, clone) {
   auto sub = makeIdTableFromVector({{0, 1}});
