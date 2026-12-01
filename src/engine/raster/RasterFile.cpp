@@ -22,16 +22,23 @@
 
 #include "backports/algorithm.h"
 #include "util/Exception.h"
+#include "util/memorySize/MemorySize.h"
 
 namespace qlever::raster {
 
 namespace {
 
-// GDAL's drivers must be registered once per process, before the first file
-// is opened.
-void registerGdalDrivers() {
-  [[maybe_unused]] static const bool registered = [] {
+// GDAL keeps the blocks of pixels it has unpacked in a block cache of at most
+// this size. The cache is shared by all raster files, and the memory limit of
+// queries does not count it.
+constexpr ad_utility::MemorySize GDAL_BLOCK_CACHE_SIZE =
+    ad_utility::MemorySize::megabytes(256);
+
+// Set up GDAL once per process, before the first file is opened.
+void setUpGdal() {
+  [[maybe_unused]] static const bool isSetUp = [] {
     GDALAllRegister();
+    GDALSetCacheMax64(static_cast<GIntBig>(GDAL_BLOCK_CACHE_SIZE.getBytes()));
     return true;
   }();
 }
@@ -50,7 +57,7 @@ std::optional<PixelValue> readNoData(GDALRasterBand& band) {
   GDALDataType type = band.GetRasterDataType();
   int clamped = 0;
   int rounded = 0;
-  double storedNoData =
+  double noDataInBandType =
       GDALAdjustValueToDataType(type, noData, &clamped, &rounded);
   if (clamped || rounded) {
     throw std::runtime_error(absl::StrCat(
@@ -59,9 +66,9 @@ std::optional<PixelValue> readNoData(GDALRasterBand& band) {
         ", which its type ", GDALGetDataTypeName(type), " cannot hold"));
   }
   if (GDALDataTypeIsInteger(type)) {
-    return PixelValue{static_cast<int64_t>(storedNoData)};
+    return PixelValue{static_cast<int64_t>(noDataInBandType)};
   }
-  return PixelValue{storedNoData};
+  return PixelValue{noDataInBandType};
 }
 
 }  // namespace
@@ -121,7 +128,7 @@ struct RasterFile::Impl {
 
 // _____________________________________________________________________________
 RasterFile::Impl::Impl(const std::string& path) {
-  registerGdalDrivers();
+  setUpGdal();
   dataset_.reset(
       GDALDataset::Open(path.c_str(), GDAL_OF_RASTER | GDAL_OF_READONLY));
   if (!dataset_) {
@@ -186,24 +193,21 @@ RasterFile::Impl::Impl(const std::string& path) {
 // _____________________________________________________________________________
 PixelValue RasterFile::Impl::Band::readPixel(int column, int row) const {
   // GDAL converts the pixel to `type` while reading it into `value`.
-  auto read = [this, column, row](void* value, GDALDataType type) {
+  auto read = [this, column, row](auto value, GDALDataType type) {
+    // Reading one pixel at a time is cheap. A raster file stores its pixels
+    // in blocks, and GDAL keeps each block it has read in its block cache, so
+    // pixels near earlier ones are read from memory.
     if (handle_->RasterIO(GF_Read, column, row, /*nXSize=*/1, /*nYSize=*/1,
-                          value, /*nBufXSize=*/1, /*nBufYSize=*/1, type,
+                          &value, /*nBufXSize=*/1, /*nBufYSize=*/1, type,
                           /*nPixelSpace=*/0, /*nLineSpace=*/0) != CE_None) {
       throw std::runtime_error(absl::StrCat(
           "Could not read pixel (", column, ", ", row, ") of raster file \"",
           handle_->GetDataset()->GetDescription(),
           "\": ", CPLGetLastErrorMsg()));
     }
-  };
-  if (isInteger_) {
-    int64_t value = 0;
-    read(&value, GDT_Int64);
     return PixelValue{value};
-  }
-  double value = 0.0;
-  read(&value, GDT_Float64);
-  return PixelValue{value};
+  };
+  return isInteger_ ? read(int64_t{0}, GDT_Int64) : read(0.0, GDT_Float64);
 }
 
 // _____________________________________________________________________________
@@ -248,7 +252,9 @@ RasterFile::RasterFile(RasterFile&&) noexcept = default;
 RasterFile& RasterFile::operator=(RasterFile&&) noexcept = default;
 
 // _____________________________________________________________________________
-int RasterFile::numBands() const { return impl_->dataset_->GetRasterCount(); }
+int RasterFile::numBands() const {
+  return static_cast<int>(impl_->bands_.size());
+}
 
 // _____________________________________________________________________________
 PixelTable RasterFile::lookupPoint(const GeoPoint& point,
@@ -256,7 +262,9 @@ PixelTable RasterFile::lookupPoint(const GeoPoint& point,
                                    const qlm::Allocator<char>& allocator) {
   Impl& impl = *impl_;
   impl.checkBands(bands);
-  auto noPixels = [&]() { return PixelTable(bands.size(), allocator); };
+  auto noPixels = [&bands, &allocator]() {
+    return PixelTable(bands.size(), allocator);
+  };
 
   // Transform the point to the CRS of the file.
   double x = point.getLng();
@@ -265,19 +273,18 @@ PixelTable RasterFile::lookupPoint(const GeoPoint& point,
     return noPixels();
   }
 
-  // Find the pixel that contains the point. Use `floor` and not a cast to
-  // `int`, because a cast turns -0.5 into 0 and accepts a point just outside
-  // the grid.
+  // Find the pixel that contains the point.
   double column = 0.0;
   double row = 0.0;
   GDALApplyGeoTransform(impl.rasterToPixel_.data(), x, y, &column, &row);
-  column = std::floor(column);
-  row = std::floor(row);
   // The condition checks for "inside", so that NaN counts as outside.
   if (!(0 <= column && column < impl.dataset_->GetRasterXSize() && 0 <= row &&
         row < impl.dataset_->GetRasterYSize())) {
     return noPixels();
   }
+  // These casts are safe, because GDAL stores the size of the grid as `int`
+  // and the check above keeps both values inside the grid. For values that
+  // are not negative, cutting off the fraction rounds down.
   int pixelColumn = static_cast<int>(column);
   int pixelRow = static_cast<int>(row);
 
