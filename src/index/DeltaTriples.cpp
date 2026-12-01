@@ -12,13 +12,9 @@
 
 #include "index/DeltaTriples.h"
 
-#include <absl/strings/str_cat.h>
-
 #include "Permutation.h"
 #include "backports/algorithm.h"
 #include "backports/filesystem.h"
-#include "engine/ExecuteUpdate.h"
-#include "engine/ExportQueryExecutionTrees.h"
 #include "index/ExportIds.h"
 #include "index/Index.h"
 #include "index/IndexImpl.h"
@@ -26,7 +22,8 @@
 #include "index/LocatedTriples.h"
 #include "index/TripleComponentConversions.h"
 #include "util/ChunkedForLoop.h"
-#include "util/Serializer/TripleSerializer.h"
+#include "util/FilesystemHelpers.h"
+#include "util/serializer/TripleSerializer.h"
 
 // ____________________________________________________________________________
 template <bool isInternal>
@@ -582,7 +579,12 @@ DeltaTriples::DeltaTriples(const Index& index)
     : DeltaTriples(index.getImpl()) {}
 
 // ____________________________________________________________________________
-DeltaTriples::DeltaTriples(const IndexImpl& index) : index_{index} {}
+DeltaTriples::DeltaTriples(const IndexImpl& index)
+    : index_{index},
+      // The delta triples are part of the state of the index, not of a query,
+      // so they must not count toward the memory limit of the queries (which
+      // the allocator of the index typically is).
+      localVocab_{ad_utility::makeUnlimitedAllocator<Id>()} {}
 
 // ____________________________________________________________________________
 DeltaTriplesManager::DeltaTriplesManager(const IndexImpl& index)
@@ -740,13 +742,14 @@ void DeltaTriples::writeToDisk() const {
                }) |
            ql::views::join;
   };
-  ql::filesystem::path tempPath = filenameForPersisting_.value();
-  tempPath += ".tmp";
-  ad_utility::serializeIds(
-      tempPath, localVocab_,
-      std::array{toRange(triplesSetsNormal_.triplesDeleted_),
-                 toRange(triplesSetsNormal_.triplesInserted_)});
-  ql::filesystem::rename(tempPath, filenameForPersisting_.value());
+  qlever::util::writeFileAtomically(
+      filenameForPersisting_.value(),
+      [this, &toRange](const ql::filesystem::path& temporaryPath) {
+        ad_utility::serializeIds(
+            temporaryPath, localVocab_,
+            std::array{toRange(triplesSetsNormal_.triplesDeleted_),
+                       toRange(triplesSetsNormal_.triplesInserted_)});
+      });
 }
 
 // _____________________________________________________________________________
@@ -756,7 +759,8 @@ void DeltaTriples::readFromDisk() {
   }
   AD_CONTRACT_CHECK(localVocab_.empty());
   auto [vocab, idRanges] = ad_utility::deserializeIds(
-      filenameForPersisting_.value(), index_.getLocalVocabContext());
+      filenameForPersisting_.value(), index_.getLocalVocabContext(),
+      localVocab_.allocator());
   if (idRanges.empty()) {
     return;
   }
@@ -826,7 +830,7 @@ DeltaTriples::copyLocalVocab() const {
   std::vector<LocalVocabIndex> entries = ::ranges::to_vector(
       localVocab_.primaryWordSet() |
       ql::views::transform(
-          [](const LocalVocabEntry& entry) { return &entry; }));
+          [](const LocalVocabEntryView& entry) { return &entry; }));
   return std::make_pair(std::move(entries),
                         localVocab_.getOwnedLocalBlankNodeBlocks());
 }
@@ -892,9 +896,10 @@ void DeltaTriples::remapId(
       // first seen by updates after the rebuild snapshot was taken). It still
       // points to an entry that is anchored to the OLD index; in particular,
       // its lazily cached position refers to the old vocabulary. Insert a
-      // *re-anchored* copy (anchored to the new index, with an empty position
-      // cache) into the local vocab and rewrite the id, so that no entry of the
-      // new index references the old index, which is destroyed after the swap.
+      // *re-anchored* view of it (anchored to the new index, with an empty
+      // position cache) into the local vocab, which copies its characters, and
+      // rewrite the id, so that no entry of the new index references the old
+      // index, which is destroyed after the swap.
       id = Id::makeFromLocalVocabIndex(localVocab.getIndexAndAddIfNotContained(
           id.getLocalVocabIndex()->reanchoredTo(index.getLocalVocabContext())));
     }

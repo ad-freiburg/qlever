@@ -7,7 +7,7 @@
 #include "index/Index.h"
 
 #include "index/IndexImpl.h"
-#include "util/MemorySize/MemorySize.h"
+#include "util/memorySize/MemorySize.h"
 
 // ____________________________________________________________________________
 Index::Index(ad_utility::AllocatorWithLimit<Id> allocator)
@@ -193,8 +193,8 @@ void Index::setOnDiskBase(const std::string& onDiskBase) {
 }
 
 // ____________________________________________________________________________
-void Index::setSettingsFile(const std::string& filename) {
-  return pimpl_->setSettingsFile(filename);
+void Index::setSettingsJson(nlohmann::json settingsJson) {
+  return pimpl_->setSettingsJson(std::move(settingsJson));
 }
 
 // ____________________________________________________________________________

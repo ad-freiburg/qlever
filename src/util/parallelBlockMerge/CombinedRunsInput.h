@@ -17,8 +17,8 @@
 #include "backports/algorithm.h"
 #include "util/Exception.h"
 #include "util/Forward.h"
-#include "util/MemorySize/MemorySize.h"
 #include "util/NoCopyNoMove.h"
+#include "util/memorySize/MemorySize.h"
 #include "util/parallelBlockMerge/RunsInputPolicy.h"
 
 namespace ad_utility::parallelBlockMerge {
@@ -88,6 +88,11 @@ class CombinedRunsInput : public ad_utility::NoCopy {
   // ___________________________________________________________________________
   OutputBlock makeEmptyBlock() const {
     return inputs_.front().makeEmptyBlock();
+  }
+
+  // ___________________________________________________________________________
+  void reserveBlock(OutputBlock& block, size_t numElements) const {
+    inputs_.front().reserveBlock(block, numElements);
   }
 
   // ___________________________________________________________________________
