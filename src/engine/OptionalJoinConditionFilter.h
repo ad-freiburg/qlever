@@ -11,6 +11,7 @@
 #define QLEVER_SRC_ENGINE_OPTIONALJOINCONDITIONFILTER_H
 
 #include <limits>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -58,6 +59,22 @@ class QueryExecutionContext;
 //   `finishPreviousLeftRows`) without a match. If a matching pair comes later,
 //   the candidate becomes invalid.
 // - The *state* of a left row is `MATCHED` or the index of its candidate.
+//
+// If the left rows are written in order (`leftRowsInOrder`), the filter needs
+// neither the state of all left rows nor more than one candidate. Then the
+// pairs of a left row are written consecutively, and the rows of the left input
+// come in increasing order. If a left row ends without a match, its first pair
+// becomes the row with UNDEF on the right, so the order of the result is kept.
+// Only the last left row of a call might get more pairs in the next call. If
+// none of its pairs matches so far, it becomes the only candidate, so there is
+// a candidate iff the last left row has no match so far. If one of its pairs
+// in the next call matches, the candidate is dropped. Otherwise, its row with
+// UNDEF is inserted at `begin` of the call in which the next left row starts,
+// or appended by `finishPreviousLeftRows`. So the filter never changes
+// a row that an earlier call has written, which might already be passed on by
+// the blockwise callback of the `AddCombinedRowToIdTable`. The left input may
+// only change after `finishPreviousLeftRows`, so the local vocab of the current
+// left input covers the candidate.
 class OptionalJoinConditionFilter : public ad_utility::RowFilter {
  public:
   using Condition = std::vector<sparqlExpression::SparqlExpressionPimpl>;
@@ -93,12 +110,18 @@ class OptionalJoinConditionFilter : public ad_utility::RowFilter {
   // See `numRowsWithoutMatch()`.
   size_t numRowsWithoutMatch_ = 0;
 
+  // See the comment above the class.
+  bool leftRowsInOrder_;
+  // Only used if `leftRowsInOrder_`: the left row of the last written row.
+  std::optional<std::pair<const Id*, size_t>> lastLeftRow_;
+
  public:
   OptionalJoinConditionFilter(
       const QueryExecutionContext& qec, const Condition& condition,
       VariableToColumnMap columns, size_t firstRightColumn,
       ad_utility::SharedCancellationHandle cancellationHandle,
-      ad_utility::AllocatorWithLimit<Id> allocator);
+      ad_utility::AllocatorWithLimit<Id> allocator,
+      bool leftRowsInOrder = false);
 
   void filterWrittenRows(IdTable& result, size_t begin,
                          ql::span<const ad_utility::WrittenRow> writtenRows,
@@ -108,7 +131,8 @@ class OptionalJoinConditionFilter : public ad_utility::RowFilter {
 
   // The number of rows that `finishPreviousLeftRows` has appended so far, that
   // is, of left rows that have partners, but none for which the condition
-  // holds.
+  // holds. These rows are out of order. With `leftRowsInOrder`, this is always
+  // zero.
   size_t numRowsWithoutMatch() const { return numRowsWithoutMatch_; }
 
  private:
@@ -126,8 +150,23 @@ class OptionalJoinConditionFilter : public ad_utility::RowFilter {
   void removeRowsThatAreNotKept(IdTable& result, size_t begin,
                                 ql::span<const char> isKept) const;
 
+  // The part of `filterWrittenRows` for `leftRowsInOrder_`, see the comment
+  // above the class. `isKept` is as in `filterWrittenRows`.
+  void filterLeftRowsInOrder(IdTable& result, size_t begin,
+                             ql::span<const ad_utility::WrittenRow> writtenRows,
+                             const IdTableView<0>& leftColumns,
+                             const LocalVocab& localVocab,
+                             std::vector<char> isKept);
+
+  // Insert the only candidate as a row with UNDEF on the right at row `row` of
+  // `result`. The rows from `row` on move back by one.
+  void insertCandidate(IdTable& result, size_t row) const;
+
   // Append a row with UNDEF on the right to `result` for each valid candidate.
   void appendValidCandidates(IdTable& result, LocalVocab& localVocab);
+
+  // Remove all candidates.
+  void clearCandidates();
 };
 
 #endif  // QLEVER_SRC_ENGINE_OPTIONALJOINCONDITIONFILTER_H

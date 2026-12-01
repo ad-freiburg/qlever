@@ -38,13 +38,16 @@ class RowFilter {
   virtual ~RowFilter() = default;
 
   // The rows `[begin, result.size())` of `result` have just been written, the
-  // `i`-th of them is described by `writtenRows[i]`. The filter may remove
-  // some of these rows. `leftColumns` are the columns of the current left
-  // input that are part of the result, they are the first columns of
-  // `result`. Its row `leftRowIndex_` is what `addOptionalRow` writes to these
-  // columns for that left row (unlike the written row, which takes the value
-  // of a join column from the right if it is UNDEF on the left). The Ids of the
-  // written rows and of the `leftColumns` are covered by `localVocab`.
+  // `i`-th of them is described by `writtenRows[i]`. The filter may change or
+  // remove some of these rows, and insert rows at `begin` for left rows of
+  // earlier calls. It must not change the rows before `begin`, which the
+  // blockwise callback might already have passed on, as for a lazy result.
+  // `leftColumns` are the columns of the current left input that are part of
+  // the result, they are the first columns of `result`. Its row
+  // `leftRowIndex_` is what `addOptionalRow` writes to these columns for that
+  // left row (unlike the written row, which takes the value of a join column
+  // from the right if it is UNDEF on the left). The Ids of the written rows and
+  // of the `leftColumns` are covered by `localVocab`.
   virtual void filterWrittenRows(IdTable& result, size_t begin,
                                  ql::span<const WrittenRow> writtenRows,
                                  const IdTableView<0>& leftColumns,

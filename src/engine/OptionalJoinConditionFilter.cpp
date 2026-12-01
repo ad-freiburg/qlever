@@ -19,7 +19,7 @@ OptionalJoinConditionFilter::OptionalJoinConditionFilter(
     const QueryExecutionContext& qec, const Condition& condition,
     VariableToColumnMap columns, size_t firstRightColumn,
     ad_utility::SharedCancellationHandle cancellationHandle,
-    ad_utility::AllocatorWithLimit<Id> allocator)
+    ad_utility::AllocatorWithLimit<Id> allocator, bool leftRowsInOrder)
     : qec_{qec},
       condition_{condition},
       columns_{std::move(columns)},
@@ -28,7 +28,8 @@ OptionalJoinConditionFilter::OptionalJoinConditionFilter(
       allocator_{std::move(allocator)},
       stateOfLeftRow_{allocator_},
       candidates_{firstRightColumn_, allocator_},
-      candidatesVocab_{allocator_} {
+      candidatesVocab_{allocator_},
+      leftRowsInOrder_{leftRowsInOrder} {
   AD_CONTRACT_CHECK(!condition_.empty());
 }
 
@@ -110,6 +111,11 @@ void OptionalJoinConditionFilter::filterWrittenRows(
                        firstRightColumn_ <= result.numColumns());
   // At first, `isKept[i]` says whether the condition holds for row `begin + i`.
   auto isKept = evaluateCondition(result, begin, result.size());
+  if (leftRowsInOrder_) {
+    filterLeftRowsInOrder(result, begin, writtenRows, leftColumns, localVocab,
+                          std::move(isKept));
+    return;
+  }
   const size_t numCandidatesBefore = candidates_.size();
   for (size_t i = 0; i < writtenRows.size(); ++i) {
     const auto& row = writtenRows[i];
@@ -141,6 +147,87 @@ void OptionalJoinConditionFilter::filterWrittenRows(
 }
 
 // _____________________________________________________________________________
+void OptionalJoinConditionFilter::filterLeftRowsInOrder(
+    IdTable& result, size_t begin,
+    ql::span<const ad_utility::WrittenRow> writtenRows,
+    const IdTableView<0>& leftColumns, const LocalVocab& localVocab,
+    std::vector<char> isKept) {
+  // Whether a pair of the current left row `lastLeftRow_` matches. At first,
+  // this is the last left row of the previous call, which has the candidate iff
+  // it has no match so far.
+  bool hasMatch = candidates_.empty();
+  // The first pair of the current left row in this call, empty as long as the
+  // last left row of the previous call continues.
+  std::optional<size_t> firstPair;
+  for (size_t i = 0; i < writtenRows.size(); ++i) {
+    const auto& row = writtenRows[i];
+    const std::pair leftRow{row.leftInput_, row.leftRowIndex_};
+    if (leftRow != lastLeftRow_) {
+      // The left input only changes after `finishPreviousLeftRows`, which
+      // resets `lastLeftRow_`.
+      AD_CORRECTNESS_CHECK(
+          !lastLeftRow_.has_value() || (lastLeftRow_->first == leftRow.first &&
+                                        lastLeftRow_->second < leftRow.second),
+          "The left rows are not written in order");
+      // The current left row has ended. Without a match, its first pair
+      // becomes its row with UNDEF on the right, with the values of the left
+      // row (see `RowFilter`). If it has started in the previous call, its
+      // candidate is inserted below.
+      if (!hasMatch && firstPair.has_value()) {
+        for (size_t col = 0; col < result.numColumns(); ++col) {
+          result(begin + *firstPair, col) =
+              col < firstRightColumn_ ? leftColumns(lastLeftRow_->second, col)
+                                      : Id::makeUndefined();
+        }
+        isKept[*firstPair] = 1;
+      }
+      lastLeftRow_ = leftRow;
+      hasMatch = false;
+      firstPair = i;
+    }
+    // A left row without a partner stays, whatever the condition says.
+    isKept[i] = isKept[i] || !row.hasPartner_;
+    if (isKept[i] && !hasMatch) {
+      hasMatch = true;
+      // The left row of the candidate continues and has found a match.
+      if (!firstPair.has_value()) {
+        clearCandidates();
+      }
+    }
+  }
+  removeRowsThatAreNotKept(result, begin, isKept);
+  if (firstPair.has_value()) {
+    // The left row of the candidate has ended without a match, so its row with
+    // UNDEF comes before the rows of this call.
+    if (!candidates_.empty()) {
+      insertCandidate(result, begin);
+      clearCandidates();
+    }
+    // The last left row might get more pairs in the next call, so without a
+    // match so far, it becomes the candidate.
+    if (!hasMatch) {
+      addCandidate(leftColumns, lastLeftRow_->second);
+      candidatesVocab_.mergeWith(localVocab);
+    }
+  }
+}
+
+// _____________________________________________________________________________
+void OptionalJoinConditionFilter::insertCandidate(IdTable& result,
+                                                  size_t row) const {
+  AD_CORRECTNESS_CHECK(candidates_.size() == 1);
+  const size_t oldSize = result.size();
+  result.resize(oldSize + 1);
+  for (size_t col = 0; col < result.numColumns(); ++col) {
+    decltype(auto) column = result.getColumn(col);
+    std::copy_backward(column.begin() + row, column.begin() + oldSize,
+                       column.end());
+    column[row] =
+        col < firstRightColumn_ ? candidates_(0, col) : Id::makeUndefined();
+  }
+}
+
+// _____________________________________________________________________________
 void OptionalJoinConditionFilter::appendValidCandidates(
     IdTable& result, LocalVocab& localVocab) {
   std::vector<size_t> validRows;
@@ -168,7 +255,11 @@ void OptionalJoinConditionFilter::appendValidCandidates(
                      Id::makeUndefined());
   }
   localVocab.mergeWith(candidatesVocab_);
-  numRowsWithoutMatch_ += validRows.size();
+  // With `leftRowsInOrder_`, the only candidate is the last left row, so
+  // appending it keeps the order.
+  if (!leftRowsInOrder_) {
+    numRowsWithoutMatch_ += validRows.size();
+  }
 }
 
 // _____________________________________________________________________________
@@ -178,6 +269,12 @@ void OptionalJoinConditionFilter::finishPreviousLeftRows(
   // The finished left rows get no more partners, so their state is no longer
   // needed.
   stateOfLeftRow_.clear();
+  lastLeftRow_.reset();
+  clearCandidates();
+}
+
+// _____________________________________________________________________________
+void OptionalJoinConditionFilter::clearCandidates() {
   candidates_.clear();
   isCandidateValid_.clear();
   candidatesVocab_ = LocalVocab{allocator_};
