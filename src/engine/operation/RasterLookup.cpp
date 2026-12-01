@@ -453,6 +453,7 @@ Result RasterLookup::computeResult([[maybe_unused]] bool requestLaziness) {
       checkCancellation();
       // Send the runtime information now and then, so that the client sees
       // that the query is still running while this operation computes.
+      runtimeInfo().addDetail("num-input-rows-done", inputRow);
       signalQueryUpdate(RuntimeInformation::SendPriority::IfDue);
       qlever::raster::RasterFile* rasterFile = rasterFileForRow(inputRow);
       if (rasterFile == nullptr) {
@@ -516,6 +517,8 @@ Result RasterLookup::computeResult([[maybe_unused]] bool requestLaziness) {
       }
       timeWritingRows += timer.value();
     }
+    // The progress is only meaningful while the rows are processed.
+    runtimeInfo().eraseDetail("num-input-rows-done");
     runtimeInfo().addDetail("num-input-rows-without-pixels",
                             numRowsWithoutPixels);
     // A fixed dataset always has a raster, so the counter would always be 0.
