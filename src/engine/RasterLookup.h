@@ -14,8 +14,8 @@
 #include <optional>
 #include <string>
 
-#include "engine/Operation.h"
 #include "engine/RasterLookupConfig.h"
+#include "engine/operation/Operation.h"
 
 // For each row of the child, looks up the pixels under its geometry and
 // returns one row per pixel: the child's columns plus one value per band (and

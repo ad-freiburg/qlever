@@ -110,7 +110,8 @@ class IndexImpl {
   // Private data members.
  protected:
   std::string onDiskBase_;
-  std::string settingsFileName_;
+  // The additional settings of the index build, see `setSettingsJson`.
+  nlohmann::json settingsJson_ = nlohmann::json::object();
   bool onlyAsciiTurtlePrefixes_ = false;
   // Note: `std::nullopt` means `not specified by the user`.
   std::optional<bool> useParallelParser_ = std::nullopt;
@@ -138,9 +139,11 @@ class IndexImpl {
 
   // Pattern trick data
   bool usePatterns_ = false;
-  double avgNumDistinctPredicatesPerSubject_;
-  double avgNumDistinctSubjectsPerPredicate_;
-  uint64_t numDistinctSubjectPredicatePairs_;
+  // Always set by building, loading, or rebuilding the index before they are
+  // read; the zeros only guard against a path that forgets to set them.
+  double avgNumDistinctPredicatesPerSubject_ = 0;
+  double avgNumDistinctSubjectsPerPredicate_ = 0;
+  uint64_t numDistinctSubjectPredicatePairs_ = 0;
 
   // If true, add `ql:has-word` triples for each word in each literal.
   bool addHasWordTriples_ = false;
@@ -288,7 +291,7 @@ class IndexImpl {
       size_t numThreads);
 
  private:
-  // Check the configuration and read the settings file, before the input files
+  // Check the configuration and read the settings JSON, before the input files
   // of `createFromFiles` are processed.
   void prepareIndexBuild();
 
@@ -655,7 +658,7 @@ class IndexImpl {
   static std::vector<ql::filesystem::path> allIndexFiles(
       std::string_view onDiskBase);
 
-  void setSettingsFile(const std::string& filename);
+  void setSettingsJson(nlohmann::json settingsJson);
 
   void setNumTriplesPerBatch(uint64_t numTriplesPerBatch) {
     numTriplesPerBatch_ = numTriplesPerBatch;
@@ -1002,7 +1005,7 @@ class IndexImpl {
   void readConfiguration();
 
   // initialize the index-build-time settings for the vocabulary
-  void readIndexBuilderSettingsFromFile();
+  void readIndexBuilderSettings();
 
   /**
    * Delete a temporary file unless the keepTempFiles_ flag is set
@@ -1169,7 +1172,8 @@ class IndexImpl {
 
   // Overwrite the config of this instance of `IndexImpl` with the config of
   // `other`, adjusting the name to `newName` and the statistics to
-  // `newStats`.
+  // `newStats`. The pattern statistics are copied from `other`, matching the
+  // patterns, which the rebuild also copies from `other`.
   void loadConfigFromOldIndex(const std::string& newName,
                               const IndexImpl& other,
                               const nlohmann::json& newStats);

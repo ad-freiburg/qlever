@@ -21,9 +21,10 @@
 namespace sparqlExpression {
 namespace detail {
 
-NARY_EXPRESSION(
-    CentroidExpression, 1,
-    FV<ad_utility::WktCentroid, GeometryInfoValueGetter<ad_utility::Centroid>>);
+NARY_EXPRESSION(CentroidExpression, 1,
+                FV<ad_utility::WktCentroid,
+                   GeometryInfoValueGetter<
+                       ad_utility::WithSourceCrs<ad_utility::Centroid>>>);
 
 NARY_EXPRESSION(
     AreaExpression, 2,
@@ -35,7 +36,8 @@ NARY_EXPRESSION(MetricAreaExpression, 1,
 
 NARY_EXPRESSION(EnvelopeExpression, 1,
                 FV<ad_utility::WktEnvelope,
-                   GeometryInfoValueGetter<ad_utility::BoundingBox>>);
+                   GeometryInfoValueGetter<
+                       ad_utility::WithSourceCrs<ad_utility::BoundingBox>>>);
 NARY_EXPRESSION(
     EnvelopeLowerLeftExpression, 1,
     FV<ad_utility::WktEnvelopeCorner<ad_utility::BoundingBoxCorner::LOWER_LEFT>,
@@ -44,6 +46,10 @@ NARY_EXPRESSION(EnvelopeUpperRightExpression, 1,
                 FV<ad_utility::WktEnvelopeCorner<
                        ad_utility::BoundingBoxCorner::UPPER_RIGHT>,
                    GeometryInfoValueGetter<ad_utility::BoundingBox>>);
+
+NARY_EXPRESSION(GeometryStoreIdExpression, 1,
+                FV<ad_utility::WktGeometryStoreId,
+                   GeometryInfoValueGetter<ad_utility::GeometryStoreId>>);
 
 NARY_EXPRESSION(GeometryTypeExpression, 1,
                 FV<ad_utility::WktGeometryType,
@@ -140,6 +146,12 @@ SparqlExpression::Ptr makeEnvelopeLowerLeftExpression(
 SparqlExpression::Ptr makeEnvelopeUpperRightExpression(
     SparqlExpression::Ptr child) {
   return std::make_unique<EnvelopeUpperRightExpression>(std::move(child));
+}
+
+// _____________________________________________________________________________
+SparqlExpression::Ptr makeGeometryStoreIdExpression(
+    SparqlExpression::Ptr child) {
+  return std::make_unique<GeometryStoreIdExpression>(std::move(child));
 }
 
 }  // namespace sparqlExpression

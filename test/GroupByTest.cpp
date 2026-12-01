@@ -12,18 +12,18 @@
 #include "./util/LocalVocabTestHelpers.h"
 #include "./util/RuntimeParametersTestHelpers.h"
 #include "./util/TripleComponentTestHelpers.h"
-#include "engine/ExistsJoin.h"
-#include "engine/GroupBy.h"
-#include "engine/GroupByImpl.h"
-#include "engine/IndexScan.h"
-#include "engine/Join.h"
 #include "engine/MaterializedViews.h"
 #include "engine/NamedResultCache.h"
 #include "engine/QueryPlanner.h"
-#include "engine/Sort.h"
-#include "engine/StripColumns.h"
-#include "engine/Values.h"
 #include "engine/ValuesForTesting.h"
+#include "engine/operation/ExistsJoin.h"
+#include "engine/operation/GroupBy.h"
+#include "engine/operation/GroupByImpl.h"
+#include "engine/operation/IndexScan.h"
+#include "engine/operation/Join.h"
+#include "engine/operation/Sort.h"
+#include "engine/operation/StripColumns.h"
+#include "engine/operation/Values.h"
 #include "engine/sparqlExpressions/AggregateExpression.h"
 #include "engine/sparqlExpressions/BlankNodeExpression.h"
 #include "engine/sparqlExpressions/CountStarExpression.h"
@@ -43,6 +43,7 @@
 #include "util/IndexTestHelpers.h"
 #include "util/LocalVocabEntryTestHelpers.h"
 #include "util/OperationTestHelpers.h"
+#include "util/VariableToColumnMapTestHelpers.h"
 
 using ad_utility::testing::makeLocalVocab;
 
@@ -704,7 +705,7 @@ TEST_F(GroupByOptimizations, existsInGroupByAlias) {
 
   auto makeExistsArgument = [](const std::vector<Variable>& variables,
                                const std::vector<std::vector<int64_t>>& rows) {
-    ParsedQuery pq;
+    ParsedQuery pq{makeAllocator()};
     parsedQuery::Values valuesClause;
     valuesClause._inlineValues._variables = variables;
     for (const auto& row : rows) {
@@ -921,11 +922,11 @@ TEST_F(GroupByOptimizations,
   // Check the result.
   auto d = DoubleId;
   using enum ColumnIndexAndTypeInfo::UndefStatus;
-  VariableToColumnMap expectedVariables{
-      {Variable{"?a"}, {0, AlwaysDefined}},
-      {Variable{"?b"}, {1, AlwaysDefined}},
-      {Variable{"?x"}, {2, PossiblyUndefined}},
-      {Variable{"?y"}, {3, PossiblyUndefined}}};
+  auto expectedVariables =
+      makeVariableToColumnMap({{Variable{"?a"}, {0, AlwaysDefined}},
+                               {Variable{"?b"}, {1, AlwaysDefined}},
+                               {Variable{"?x"}, {2, PossiblyUndefined}},
+                               {Variable{"?y"}, {3, PossiblyUndefined}}});
   EXPECT_THAT(groupBy.getExternallyVisibleVariableColumns(),
               ::testing::UnorderedElementsAreArray(expectedVariables));
   auto expected = makeIdTableFromVector(
@@ -978,10 +979,10 @@ TEST_F(GroupByOptimizations,
   // Check the result.
   auto d = DoubleId;
   using enum ColumnIndexAndTypeInfo::UndefStatus;
-  VariableToColumnMap expectedVariables{
-      {Variable{"?a"}, {0, AlwaysDefined}},
-      {Variable{"?b"}, {1, AlwaysDefined}},
-      {Variable{"?x"}, {2, PossiblyUndefined}}};
+  auto expectedVariables =
+      makeVariableToColumnMap({{Variable{"?a"}, {0, AlwaysDefined}},
+                               {Variable{"?b"}, {1, AlwaysDefined}},
+                               {Variable{"?x"}, {2, PossiblyUndefined}}});
   EXPECT_THAT(groupBy.getExternallyVisibleVariableColumns(),
               ::testing::UnorderedElementsAreArray(expectedVariables));
   auto expected = makeIdTableFromVector(
@@ -1034,10 +1035,10 @@ TEST_F(GroupByOptimizations,
   // Check the result.
   auto d = DoubleId;
   using enum ColumnIndexAndTypeInfo::UndefStatus;
-  VariableToColumnMap expectedVariables{
-      {Variable{"?a"}, {0, AlwaysDefined}},
-      {Variable{"?c"}, {1, AlwaysDefined}},
-      {Variable{"?x"}, {2, PossiblyUndefined}}};
+  auto expectedVariables =
+      makeVariableToColumnMap({{Variable{"?a"}, {0, AlwaysDefined}},
+                               {Variable{"?c"}, {1, AlwaysDefined}},
+                               {Variable{"?x"}, {2, PossiblyUndefined}}});
   EXPECT_THAT(groupBy.getExternallyVisibleVariableColumns(),
               ::testing::UnorderedElementsAreArray(expectedVariables));
   auto expected = makeIdTableFromVector(
@@ -1098,14 +1099,14 @@ TEST_F(GroupByOptimizations, correctResultForHashMapOptimizationManyVariables) {
   // Check the result.
   auto d = DoubleId;
   using enum ColumnIndexAndTypeInfo::UndefStatus;
-  VariableToColumnMap expectedVariables{
-      {Variable{"?a"}, {0, AlwaysDefined}},
-      {Variable{"?b"}, {1, AlwaysDefined}},
-      {Variable{"?c"}, {2, AlwaysDefined}},
-      {Variable{"?d"}, {3, AlwaysDefined}},
-      {Variable{"?e"}, {4, AlwaysDefined}},
-      {Variable{"?f"}, {5, AlwaysDefined}},
-      {Variable{"?x"}, {6, PossiblyUndefined}}};
+  auto expectedVariables =
+      makeVariableToColumnMap({{Variable{"?a"}, {0, AlwaysDefined}},
+                               {Variable{"?b"}, {1, AlwaysDefined}},
+                               {Variable{"?c"}, {2, AlwaysDefined}},
+                               {Variable{"?d"}, {3, AlwaysDefined}},
+                               {Variable{"?e"}, {4, AlwaysDefined}},
+                               {Variable{"?f"}, {5, AlwaysDefined}},
+                               {Variable{"?x"}, {6, PossiblyUndefined}}});
   EXPECT_THAT(groupBy.getExternallyVisibleVariableColumns(),
               ::testing::UnorderedElementsAreArray(expectedVariables));
   auto expected =
@@ -1172,11 +1173,11 @@ TEST_F(GroupByOptimizations, hashMapOptimizationGroupedVariable) {
   // Check the result.
   auto d = DoubleId;
   using enum ColumnIndexAndTypeInfo::UndefStatus;
-  VariableToColumnMap expectedVariables{
-      {Variable{"?a"}, {0, AlwaysDefined}},
-      {Variable{"?x"}, {1, PossiblyUndefined}},
-      {Variable{"?y"}, {2, PossiblyUndefined}},
-      {Variable{"?z"}, {3, PossiblyUndefined}}};
+  auto expectedVariables =
+      makeVariableToColumnMap({{Variable{"?a"}, {0, AlwaysDefined}},
+                               {Variable{"?x"}, {1, PossiblyUndefined}},
+                               {Variable{"?y"}, {2, PossiblyUndefined}},
+                               {Variable{"?z"}, {3, PossiblyUndefined}}});
   EXPECT_THAT(groupBy.getExternallyVisibleVariableColumns(),
               ::testing::UnorderedElementsAreArray(expectedVariables));
   auto expected = makeIdTableFromVector(
@@ -1247,11 +1248,11 @@ TEST_F(GroupByOptimizations, hashMapOptimizationMinMaxSum) {
   auto i = IntId;
   auto undef = ValueId::makeUndefined();
   using enum ColumnIndexAndTypeInfo::UndefStatus;
-  VariableToColumnMap expectedVariables{
-      {Variable{"?a"}, {0, AlwaysDefined}},
-      {Variable{"?x"}, {1, PossiblyUndefined}},
-      {Variable{"?z"}, {2, PossiblyUndefined}},
-      {Variable{"?w"}, {3, PossiblyUndefined}}};
+  auto expectedVariables =
+      makeVariableToColumnMap({{Variable{"?a"}, {0, AlwaysDefined}},
+                               {Variable{"?x"}, {1, PossiblyUndefined}},
+                               {Variable{"?z"}, {2, PossiblyUndefined}},
+                               {Variable{"?w"}, {3, PossiblyUndefined}}});
   EXPECT_THAT(groupBy.getExternallyVisibleVariableColumns(),
               ::testing::UnorderedElementsAreArray(expectedVariables));
   // The sum `13.37 + 1.0 + 4.0` differs from the double `18.37` in the lowest
@@ -1335,11 +1336,11 @@ TEST_F(GroupByOptimizations, hashMapOptimizationMinMaxSumIntegers) {
   // Check the result.
   auto i = IntId;
   using enum ColumnIndexAndTypeInfo::UndefStatus;
-  VariableToColumnMap expectedVariables{
-      {Variable{"?a"}, {0, AlwaysDefined}},
-      {Variable{"?x"}, {1, PossiblyUndefined}},
-      {Variable{"?z"}, {2, PossiblyUndefined}},
-      {Variable{"?w"}, {3, PossiblyUndefined}}};
+  auto expectedVariables =
+      makeVariableToColumnMap({{Variable{"?a"}, {0, AlwaysDefined}},
+                               {Variable{"?x"}, {1, PossiblyUndefined}},
+                               {Variable{"?z"}, {2, PossiblyUndefined}},
+                               {Variable{"?w"}, {3, PossiblyUndefined}}});
   EXPECT_THAT(groupBy.getExternallyVisibleVariableColumns(),
               ::testing::UnorderedElementsAreArray(expectedVariables));
   auto expected = makeIdTableFromVector(
@@ -2173,6 +2174,82 @@ TEST(GroupByOptimizationsDeltaTriples,
               optionalHasTable({{getId("<x>"), I(3)}}));
 }
 
+// Test that `computeGroupByForFullIndexScan` yields the same result as the
+// GROUP BY without this optimization, for blocks with many distinct subjects,
+// with delta triples, and with LIMIT and OFFSET.
+TEST(GroupByOptimizationsDeltaTriples, fullIndexScanManyDistinctPerBlock) {
+  // The subject `<s0>` has 12 triples, which fill blocks of their own. The
+  // subjects `<s1>` to `<s20>` have one to three triples each, so most of their
+  // blocks contain several subjects.
+  std::string turtle;
+  for (int i = 0; i < 12; ++i) {
+    turtle += "<s0> <p> <o" + std::to_string(i) + "> . ";
+  }
+  for (int s = 1; s <= 20; ++s) {
+    for (int i = 0; i <= s % 3; ++i) {
+      turtle +=
+          "<s" + std::to_string(s) + "> <p> <o" + std::to_string(i) + "> . ";
+    }
+  }
+  TestIndexConfig config{std::move(turtle)};
+  config.rowsPerBlock = 4;
+  QecWrapper ctx{std::make_shared<Index>(makeTestIndex(std::move(config)))};
+
+  // Insert triples into a block of `<s0>` and into blocks with several
+  // subjects (one of them with a new subject `<o5>`), and delete a triple of
+  // `<s0>` and of `<s7>`.
+  auto getId = makeGetId(*ctx.index_);
+  auto g = getId(std::string(DEFAULT_GRAPH_IRI));
+  auto p = getId("<p>");
+  auto cancellationHandle =
+      std::make_shared<ad_utility::CancellationHandle<>>();
+  ctx.index_->deltaTriplesManager().modify<void>([&](DeltaTriples& dt) {
+    dt.insertTriples(cancellationHandle,
+                     {IdTriple<0>{{getId("<o5>"), p, getId("<s3>"), g}},
+                      IdTriple<0>{{getId("<s0>"), p, getId("<s1>"), g}},
+                      IdTriple<0>{{getId("<s1>"), p, getId("<o11>"), g}}});
+    dt.deleteTriples(cancellationHandle,
+                     {IdTriple<0>{{getId("<s0>"), p, getId("<o3>"), g}},
+                      IdTriple<0>{{getId("<s7>"), p, getId("<o0>"), g}}});
+  });
+  auto qec = ctx.makeQec();
+
+  // `SELECT ?x (COUNT(?x) AS ?count) WHERE { ?x ?y ?z } GROUP BY ?x`, with
+  // the `limitOffset` applied to the index scan.
+  Variable varX{"?x"};
+  auto makeGroupBy = [&](LimitOffsetClause limitOffset) {
+    auto scan = makeExecutionTree<IndexScan>(
+        &qec, Permutation::Enum::SPO,
+        SparqlTripleSimple{varX, Variable{"?y"}, Variable{"?z"}});
+    scan->applyLimitOffset(limitOffset, true);
+    auto countXPimpl = SparqlExpressionPimpl{
+        std::make_unique<CountExpression>(
+            false, std::make_unique<VariableExpression>(varX)),
+        "COUNT(?x)"};
+    std::vector<Alias> aliases{
+        Alias{std::move(countXPimpl), Variable{"?count"}}};
+    return GroupByImpl{&qec, {varX}, aliases, std::move(scan)};
+  };
+
+  // The optimization yields the result of the GROUP BY without it, also when
+  // the LIMIT and OFFSET start or end in the middle of a block or of a group.
+  for (LimitOffsetClause limitOffset :
+       {LimitOffsetClause{}, LimitOffsetClause{5, 3},
+        LimitOffsetClause{9, 13}}) {
+    auto expected = [&]() {
+      auto cleanup = setRuntimeParameterForTest<
+          &RuntimeParameters::groupByDisableIndexScanOptimizations_>(true);
+      return makeGroupBy(limitOffset)
+          .computeResultOnlyForTesting(false)
+          .idTableView()
+          .clone();
+    }();
+    auto result = makeGroupBy(limitOffset).computeGroupByForFullIndexScan();
+    ASSERT_TRUE(result.has_value());
+    EXPECT_EQ(result.value(), expected);
+  }
+}
+
 // _____________________________________________________________________________
 TEST(GroupByOptimizationsDeltaTriples, joinWithFullScanCardinalityAfterInsert) {
   // Index with 3 triples, all with subject <a>. SPO cardinality of <a> = 3.
@@ -2392,10 +2469,10 @@ TEST(GroupBy, GroupedVariableInExpressions) {
   // Check the result.
   auto d = DoubleId;
   using enum ColumnIndexAndTypeInfo::UndefStatus;
-  VariableToColumnMap expectedVariables{
-      {Variable{"?a"}, {0, AlwaysDefined}},
-      {Variable{"?x"}, {1, PossiblyUndefined}},
-      {Variable{"?y"}, {2, PossiblyUndefined}}};
+  auto expectedVariables =
+      makeVariableToColumnMap({{Variable{"?a"}, {0, AlwaysDefined}},
+                               {Variable{"?x"}, {1, PossiblyUndefined}},
+                               {Variable{"?y"}, {2, PossiblyUndefined}}});
   EXPECT_THAT(groupBy.getExternallyVisibleVariableColumns(),
               ::testing::UnorderedElementsAreArray(expectedVariables));
   auto expected =
@@ -2455,10 +2532,10 @@ TEST(GroupBy, AliasResultReused) {
   // Check the result.
   auto d = DoubleId;
   using enum ColumnIndexAndTypeInfo::UndefStatus;
-  VariableToColumnMap expectedVariables{
-      {Variable{"?a"}, {0, AlwaysDefined}},
-      {Variable{"?x"}, {1, PossiblyUndefined}},
-      {Variable{"?y"}, {2, PossiblyUndefined}}};
+  auto expectedVariables =
+      makeVariableToColumnMap({{Variable{"?a"}, {0, AlwaysDefined}},
+                               {Variable{"?x"}, {1, PossiblyUndefined}},
+                               {Variable{"?y"}, {2, PossiblyUndefined}}});
   EXPECT_THAT(groupBy.getExternallyVisibleVariableColumns(),
               ::testing::UnorderedElementsAreArray(expectedVariables));
   auto expected =
@@ -2477,8 +2554,8 @@ TEST(GroupBy, AddedHavingRows) {
       " VALUES (?x ?y) {(0 1) (0 3) (0 5) (1 4) (1 3) } }"
       "GROUP BY ?x HAVING (?count > 2)";
   auto qec = ad_utility::testing::getQec();
-  auto pq =
-      SparqlParser::parseQuery(&qec->getIndex().encodedIriManager(), query);
+  auto pq = SparqlParser::parseQuery(&qec->getIndex().encodedIriManager(),
+                                     makeAllocator(), query);
   QueryPlanner qp{qec, std::make_shared<ad_utility::CancellationHandle<>>()};
   auto tree = qp.createExecutionTree(pq);
 
@@ -2489,10 +2566,10 @@ TEST(GroupBy, AddedHavingRows) {
   EXPECT_THAT(pq.selectClause().getSelectedVariables(),
               ::testing::ElementsAre(Variable{"?x"}, Variable{"?count"}));
   using enum ColumnIndexAndTypeInfo::UndefStatus;
-  VariableToColumnMap expectedVariables{
-      {Variable{"?x"}, {0, AlwaysDefined}},
-      {Variable{"?count"}, {1, PossiblyUndefined}},
-      {Variable{"?_QLever_internal_variable_0"}, {2, PossiblyUndefined}}};
+  auto expectedVariables = makeVariableToColumnMap(
+      {{Variable{"?x"}, {0, AlwaysDefined}},
+       {Variable{"?count"}, {1, PossiblyUndefined}},
+       {Variable{"?_QLever_internal_variable_0"}, {2, PossiblyUndefined}}});
   EXPECT_THAT(tree->getVariableColumns(),
               ::testing::UnorderedElementsAreArray(expectedVariables));
   const auto& table = res->idTableView();
@@ -3980,7 +4057,8 @@ TEST(GroupBy, aggregateOfComputedEncodableIri) {
         setRuntimeParameterForTest<&RuntimeParameters::groupByHashMapEnabled_>(
             hashMapEnabled);
     qec->clearCacheUnpinnedOnly();
-    auto parsedQuery = SparqlParser::parseQuery(&encodedIriManager, query, {});
+    auto parsedQuery = SparqlParser::parseQuery(&encodedIriManager,
+                                                makeAllocator(), query, {});
     QueryPlanner qp{qec, std::make_shared<ad_utility::CancellationHandle<>>()};
     auto qet = qp.createExecutionTree(parsedQuery);
     auto result = qet->getResult();

@@ -16,14 +16,15 @@
 #include "../util/RuntimeParametersTestHelpers.h"
 #include "./QleverTestHelpers.h"
 #include "backports/filesystem.h"
-#include "engine/ExternalValues.h"
 #include "engine/MaterializedViews.h"
 #include "engine/UpdateMetadata.h"
+#include "engine/operation/ExternalValues.h"
 #include "global/FileSuffixConstants.h"
 #include "global/RuntimeParameters.h"
 #include "index/DeltaTriples.h"
 #include "index/IndexImpl.h"
 #include "libqlever/Qlever.h"
+#include "libqlever/blobDiff/TurtleDelta.h"
 #include "parser/SparqlParser.h"
 #include "util/BlankNodeManager.h"
 #include "util/FilesystemHelpers.h"
@@ -581,15 +582,13 @@ RebuildSetup setUpRebuild(const std::string& baseFolder) {
   ad_utility::testing::makeTestIndex(oldBase, "<a> <b> <c> .");
   Index rebuilt = ad_utility::testing::makeTestIndex(
       rebuiltBase, "<a> <b> <c> . <d> <e> <f> .");
-  // Remove the input files of the index build (which are not part of the index
+  // Remove the input file of the index build (which is not part of the index
   // itself), so that the temporary directory holds nothing but the rebuilt
   // index and can hence be removed once that index has been moved out of it
   // (see `moveRebuiltIndexIntoPlace`, and
   // `moveRebuiltIndexIntoPlaceWithNonRemovableBuildDirectory` for the opposite
   // case).
-  for (auto suffix : {".ttl", ".ttl.settings.json"}) {
-    ql::filesystem::remove(rebuiltBase + suffix);
-  }
+  ql::filesystem::remove(rebuiltBase + ".ttl");
   auto indexAndViews = std::make_shared<qlever::Qlever::IndexAndViews>(
       std::move(rebuilt), MaterializedViewsManager{rebuiltBase});
   return {std::move(oldBase), std::move(rebuiltBase), std::move(indexAndViews)};
@@ -889,9 +888,9 @@ TEST(LibQlever, applyUpdate) {
   // updates (see `SparqlParser::parseQuery` vs. `parseUpdate`), so an update
   // has to be parsed separately and then planned via `bindParsedQuery`.
   ad_utility::BlankNodeManager bnm;
-  auto parsedUpdates =
-      SparqlParser::parseUpdate(&bnm, ad_utility::testing::encodedIriManager(),
-                                "INSERT DATA { <a> <b> <c> }");
+  auto parsedUpdates = SparqlParser::parseUpdate(
+      &bnm, ad_utility::testing::encodedIriManager(), engine.allocator(),
+      "INSERT DATA { <a> <b> <c> }");
   ASSERT_THAT(parsedUpdates, SizeIs(1));
   auto plannedUpdate =
       engine.planQuery(engine.bindParsedQuery(std::move(parsedUpdates[0])));
@@ -1120,8 +1119,9 @@ TEST(Qlever, makeIndexRebuildConfig) {
 // accessors dereference it.
 TEST(LibQlever, plannedQueryRequiresQueryExecutionTree) {
   auto* qec = ad_utility::testing::getQec();
-  ParsedQuery parsedQuery = SparqlParser::parseQuery(
-      &qec->getIndex().encodedIriManager(), "SELECT * { ?s ?p ?o }");
+  ParsedQuery parsedQuery =
+      SparqlParser::parseQuery(&qec->getIndex().encodedIriManager(),
+                               qec->getAllocator(), "SELECT * { ?s ?p ?o }");
   AD_EXPECT_THROW_WITH_MESSAGE(
       PlannedQuery(std::move(parsedQuery), nullptr, *qec),
       HasSubstr("Assertion `queryExecutionTree_ != nullptr` failed."));
@@ -1197,6 +1197,13 @@ TEST(LibQlever, loadFromCompressedBlobFile) {
       qlever.vacuumDeltaTriples(
           std::make_shared<ad_utility::CancellationHandle<>>()),
       HasSubstr("Vacuuming the delta triples is not supported"));
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      qlever.applyTripleDelta(blobDiff::TripleDelta{
+          qlever.indexSnapshot(),
+          LocalVocab{qlever.indexSnapshot()->getImpl().allocator()},
+          {},
+          {}}),
+      HasSubstr("Applying a triple delta is not supported"));
   AD_EXPECT_THROW_WITH_MESSAGE(
       qlever.writeMaterializedView("someView", "SELECT * { ?s ?p ?o }"),
       HasSubstr("Writing a materialized view is not supported"));

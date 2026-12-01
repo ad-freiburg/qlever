@@ -220,7 +220,9 @@ static auto fixBlockAfterPatternJoin(T block) {
   ql::ranges::for_each(
       block.value().getColumn(ADDITIONAL_COLUMN_INDEX_OBJECT_PATTERN),
       [](IdRef id) {
-        id = id.isUndefined() ? Id::makeFromInt(Pattern::NoPattern) : id;
+        if (id.isUndefined()) {
+          id = Id::makeFromInt(Pattern::NoPattern);
+        }
       });
   return std::move(block.value()).template toStatic<0>();
 }
@@ -383,20 +385,20 @@ void IndexImpl::updateInputFileSpecificationsAndLog(
     std::optional<bool> parallelParsingSpecifiedViaJson) {
   std::string pleaseUseParallelParsingOption =
       "please use the command-line option --parallel-parsing or -p";
-  // Parallel parsing specified in the `settings.json` file. This is deprecated
-  // for a single input stream and forbidden for multiple input streams.
+  // Parallel parsing specified in the settings JSON. This is deprecated for a
+  // single input stream and forbidden for multiple input streams.
   if (parallelParsingSpecifiedViaJson.has_value()) {
     if (spec.size() == 1) {
-      AD_LOG_WARN
-          << "Parallel parsing set in the `.settings.json` file; this is "
-             "deprecated, "
-          << pleaseUseParallelParsingOption << std::endl;
+      AD_LOG_WARN << "Parallel parsing set in the settings JSON "
+                     "(`--settings-file`); this is deprecated, "
+                  << pleaseUseParallelParsingOption << std::endl;
       spec.at(0).parseInParallel_ = parallelParsingSpecifiedViaJson.value();
     } else {
-      throw std::runtime_error{absl::StrCat(
-          "Parallel parsing set in the `.settings.json` file; this is "
-          "forbidden for multiple input streams, ",
-          pleaseUseParallelParsingOption)};
+      throw std::runtime_error{
+          absl::StrCat("Parallel parsing set in the settings JSON "
+                       "(`--settings-file`); this is forbidden for multiple "
+                       "input streams, ",
+                       pleaseUseParallelParsingOption)};
     }
   }
   // For a single input stream, if parallel parsing is not specified explicitly
@@ -425,7 +427,7 @@ void IndexImpl::updateInputFileSpecificationsAndLog(
 // _____________________________________________________________________________
 void IndexImpl::createFromFiles(
     std::vector<Index::InputFileSpecification> files, size_t numThreads) {
-  // The settings file (read by `prepareIndexBuild`) may set
+  // The settings JSON (read by `prepareIndexBuild`) may set
   // `useParallelParser_`, so it must be read before the file specifications
   // are updated.
   prepareIndexBuild();
@@ -484,7 +486,7 @@ void IndexImpl::prepareIndexBuild() {
 
   vocab_.resetToType(vocabularyTypeForIndexBuilding_);
 
-  readIndexBuilderSettingsFromFile();
+  readIndexBuilderSettings();
 }
 
 // _____________________________________________________________________________
@@ -1421,8 +1423,18 @@ bool IndexImpl::addHasWordTriples() const { return addHasWordTriples_; }
 bool& IndexImpl::doNotLoadPermutations() { return doNotLoadPermutations_; }
 
 // ____________________________________________________________________________
-void IndexImpl::setSettingsFile(const std::string& filename) {
-  settingsFileName_ = filename;
+void IndexImpl::setSettingsJson(nlohmann::json settingsJson) {
+  // Treat `null` like an empty object, because `nlohmann::json{}` is `null`.
+  if (settingsJson.is_null()) {
+    settingsJson = nlohmann::json::object();
+  }
+  if (!settingsJson.is_object()) {
+    throw std::runtime_error{
+        absl::StrCat("The settings of the index build must be a JSON object, "
+                     "but they have the type `",
+                     jsonToTypeString(settingsJson), "`")};
+  }
+  settingsJson_ = std::move(settingsJson);
 }
 
 // ____________________________________________________________________________
@@ -1444,8 +1456,12 @@ void IndexImpl::writeConfiguration() const {
   // interchangeable; `readConfiguration` throws if the configuration of the
   // loaded index does not match the current binary.
   configuration["has-icu-support"] = ad_utility::useICUDefault;
-  auto f = ad_utility::makeOfstream(onDiskBase_ + CONFIGURATION_FILE);
-  f << configuration;
+  // Write the file atomically, so that a failure while it is written (for
+  // example when it is rewritten for an existing index that a text index is
+  // added to) does not leave an index that cannot be loaded anymore.
+  std::string serialized = configuration.dump();
+  qlever::util::writeFileAtomically(onDiskBase_ + CONFIGURATION_FILE,
+                                    serialized);
 }
 
 // ____________________________________________________________________________
@@ -1896,13 +1912,10 @@ ProcessedTriple IndexImpl::processTriple(TurtleTriple&& triple) const {
 }
 
 // ___________________________________________________________________________
-void IndexImpl::readIndexBuilderSettingsFromFile() {
-  nlohmann::json j;  // if we have no settings, we still have to initialize some
-                     // default values
-  if (!settingsFileName_.empty()) {
-    auto f = ad_utility::makeIfstream(settingsFileName_);
-    f >> j;
-  }
+void IndexImpl::readIndexBuilderSettings() {
+  // A copy, because `operator[]` below is not allowed on a `const` JSON for a
+  // missing key. If there are no settings, then default values are used.
+  nlohmann::json j = settingsJson_;
 
   if (j.find("prefixes-external") != j.end()) {
     vocab_.initializeExternalizePrefixes(j["prefixes-external"]);
@@ -1930,7 +1943,7 @@ void IndexImpl::readIndexBuilderSettingsFromFile() {
       country = std::string{j["locale"]["country"]};
       ignorePunctuation = bool{j["locale"]["ignore-punctuation"]};
     } else {
-      AD_LOG_INFO << "Locale was not specified in settings file, default is "
+      AD_LOG_INFO << "Locale was not specified in the settings, default is "
                      "en_US"
                   << std::endl;
     }
@@ -2461,6 +2474,11 @@ void IndexImpl::loadConfigFromOldIndex(const std::string& newName,
       static_cast<NumNormalAndInternal>(newStats.at("num-predicates"));
   numSubjects_ = newStats.value("num-subjects", NumNormalAndInternal{});
   numObjects_ = newStats.value("num-objects", NumNormalAndInternal{});
+  avgNumDistinctPredicatesPerSubject_ =
+      other.avgNumDistinctPredicatesPerSubject_;
+  avgNumDistinctSubjectsPerPredicate_ =
+      other.avgNumDistinctSubjectsPerPredicate_;
+  numDistinctSubjectPredicatePairs_ = other.numDistinctSubjectPredicatePairs_;
   writeConfiguration();
 }
 
