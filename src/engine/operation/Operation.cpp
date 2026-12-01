@@ -230,12 +230,12 @@ Result Operation::runComputation(const ad_utility::Timer& timer,
   if (handlesLimitOffset() != LimitOffsetHandling::FULL) {
     AD_CONTRACT_CHECK(externalLimit_ == ExternalLimit::NOT_APPLIED);
     if (!limitOffset_.isUnconstrained()) {
-      externalLimit_ = handlesLimitOffset() == LimitOffsetHandling::NONE
-                           ? ExternalLimit::APPLIED_WITH_LIMIT_ROW
-                           : ExternalLimit::APPLIED_WITHOUT_LIMIT_ROW;
-    }
-    if (externalLimit_ == ExternalLimit::APPLIED_WITH_LIMIT_ROW) {
-      runtimeInfo().addLimitOffsetRow(limitOffset_, true);
+      if (handlesLimitOffset() == LimitOffsetHandling::NONE) {
+        externalLimit_ = ExternalLimit::APPLIED_WITH_LIMIT_ROW;
+        runtimeInfo().addLimitOffsetRow(limitOffset_, true);
+      } else {
+        externalLimit_ = ExternalLimit::APPLIED_WITHOUT_LIMIT_ROW;
+      }
     }
     // See the NOTE above `runOnNewChunkComputed` for the `weak_ptr`.
     result.applyLimitOffset(
