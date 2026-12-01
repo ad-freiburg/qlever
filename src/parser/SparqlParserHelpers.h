@@ -24,7 +24,6 @@ struct ParserAndVisitor : public ParserAndVisitorBase<SparqlQleverVisitor> {
  private:
   using Base = ParserAndVisitorBase<SparqlQleverVisitor>;
 
- public:
   struct UnescapedInput {
     std::string input_;
     std::optional<std::string> warning_;
@@ -36,8 +35,17 @@ struct ParserAndVisitor : public ParserAndVisitorBase<SparqlQleverVisitor> {
   // escapes) are combined, but with a warning because SPARQL 1.2 forbids them.
   static UnescapedInput unescapeUnicodeSequences(std::string input);
 
-  // The `input` must already have been passed through
-  // `unescapeUnicodeSequences`.
+  // Called by the public constructors with the already unescaped input. A
+  // warning from the unescaping is added to every parsed operation.
+  ParserAndVisitor(
+      UnescapedInput input, ad_utility::BlankNodeManager* blankNodeManager,
+      const EncodedIriManager* encodedIriManager,
+      qlever::Allocator<Id> allocator,
+      std::optional<ParsedQuery::DatasetClauses> datasetClauses,
+      SparqlQleverVisitor::DisableSomeChecksOnlyForTesting disableSomeChecks);
+
+ public:
+  // The `input` is unescaped via `unescapeUnicodeSequences` before parsing.
   // The `allocator` is used for the containers of the parsed query and for
   // the ones that are only needed during parsing, see `SparqlQleverVisitor`.
   ParserAndVisitor(

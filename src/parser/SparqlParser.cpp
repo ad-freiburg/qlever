@@ -25,14 +25,11 @@ auto parseOperation(BnodeMgr bnodeMgr,
   // The second argument is the `PrefixMap` for QLever's internal IRIs.
   // The third argument are the datasets from outside the query, which override
   // any datasets in the query.
-  using sparqlParserHelpers::ParserAndVisitor;
-  auto [unescapedOperation, warning] =
-      ParserAndVisitor::unescapeUnicodeSequences(std::move(operation));
-  ParserAndVisitor p{
+  sparqlParserHelpers::ParserAndVisitor p{
       bnodeMgr,
       encodedIriManager,
       std::move(allocator),
-      std::move(unescapedOperation),
+      std::move(operation),
       {{S{QLEVER_INTERNAL_PREFIX_NAME}, S{QLEVER_INTERNAL_PREFIX_IRI}}},
       datasets.empty()
           ? std::nullopt
@@ -42,17 +39,7 @@ auto parseOperation(BnodeMgr bnodeMgr,
   // input. If this is not the case a ParseException should have been thrown at
   // an earlier point.
   AD_CONTRACT_CHECK(resultOfParseAndRemainingText.remainingText_.empty());
-  auto result = std::move(resultOfParseAndRemainingText.resultOfParse_);
-  if (warning.has_value()) {
-    if constexpr (std::is_same_v<decltype(result), ParsedQuery>) {
-      result.addWarning(std::move(warning.value()));
-    } else {
-      for (auto& parsedQuery : result) {
-        parsedQuery.addWarning(warning.value());
-      }
-    }
-  }
-  return result;
+  return std::move(resultOfParseAndRemainingText.resultOfParse_);
 }
 }  // namespace
 

@@ -20,17 +20,35 @@ constexpr ctll::fixed_string unicodeEscapeRegex =
 
 // _____________________________________________________________________________
 ParserAndVisitor::ParserAndVisitor(
+    UnescapedInput input, ad_utility::BlankNodeManager* blankNodeManager,
+    const EncodedIriManager* encodedIriManager, qlever::Allocator<Id> allocator,
+    std::optional<ParsedQuery::DatasetClauses> datasetClauses,
+    SparqlQleverVisitor::DisableSomeChecksOnlyForTesting disableSomeChecks)
+    : Base{std::move(input.input_),
+           SparqlQleverVisitor{blankNodeManager,
+                               encodedIriManager,
+                               std::move(allocator),
+                               {},
+                               std::move(datasetClauses),
+                               disableSomeChecks}} {
+  if (input.warning_.has_value()) {
+    visitor_.addWarningForEveryOperation(std::move(input.warning_.value()));
+  }
+}
+
+// _____________________________________________________________________________
+ParserAndVisitor::ParserAndVisitor(
     ad_utility::BlankNodeManager* blankNodeManager,
     const EncodedIriManager* encodedIriManager, qlever::Allocator<Id> allocator,
     std::string input,
     std::optional<ParsedQuery::DatasetClauses> datasetClauses,
     SparqlQleverVisitor::DisableSomeChecksOnlyForTesting disableSomeChecks)
-    : Base{std::move(input), SparqlQleverVisitor{blankNodeManager,
-                                                 encodedIriManager,
-                                                 std::move(allocator),
-                                                 {},
-                                                 std::move(datasetClauses),
-                                                 disableSomeChecks}} {}
+    : ParserAndVisitor{unescapeUnicodeSequences(std::move(input)),
+                       blankNodeManager,
+                       encodedIriManager,
+                       std::move(allocator),
+                       std::move(datasetClauses),
+                       disableSomeChecks} {}
 
 // _____________________________________________________________________________
 ParserAndVisitor::ParserAndVisitor(
