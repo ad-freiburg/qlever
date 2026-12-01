@@ -16,7 +16,6 @@
 #include <deque>
 #include <future>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <string>
 #include <utility>
@@ -286,18 +285,22 @@ class GeoVocabulary {
   // store of `libspatialjoin`, appends the parsed geometry to the file (its
   // number of bytes, then the bytes) and sets its offset in the `GeometryInfo`
   // of the literal. Both writers compute the `GeometryInfo`s on the global
-  // thread pool, so `store` is thread-safe: the store and the file are used
-  // under a mutex. The order of the parsed geometries in the file is therefore
-  // not deterministic, which does not matter, because each `GeometryInfo`
-  // stores its own offset.
+  // thread pool, so `store` is thread-safe, and it takes no lock (with many
+  // threads, a mutex around the parsing or even only around the append makes
+  // the threads queue up): each thread parses with a geometry store of its
+  // own, reserves the range of the file for its parsed geometry by advancing
+  // the atomic `fileSize_`, and writes to that range with a positional write.
+  // The order of the parsed geometries in the file is therefore not
+  // deterministic, which does not matter, because each `GeometryInfo` stores
+  // its own offset.
   class ParsedGeometriesWriter {
    private:
     ad_utility::File file_;
     size_t minLength_;
-    uint64_t fileSize_ = 0;
-    // Only if `minLength_` is not 0.
-    std::unique_ptr<sj::GeometryStore> store_;
-    std::mutex mutex_;
+    std::atomic<uint64_t> fileSize_ = 0;
+    // The directory and the name prefix of the geometry stores.
+    std::string storeDir_;
+    std::string storeName_;
     // The literals of at least the minimum length that got a parsed geometry,
     // and those that did not (because they are invalid, or because
     // `libspatialjoin` yields no geometry for them), which `finish` logs.
