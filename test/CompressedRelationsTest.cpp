@@ -1670,9 +1670,10 @@ TEST(CompressedRelationReader, getDistinctColIdsAndCounts) {
                                 LimitOffsetClause limitOffset = {},
                                 source_location l = AD_CURRENT_SOURCE_LOC()) {
     auto trace = generateLocationTrace(l);
+    auto augmentedMetadata = locatedTriples.getAugmentedMetadataForTesting();
     CompressedRelationReader::ScanSpecAndBlocks scanSpecAndBlocks{
         ScanSpecification{col0Id, std::nullopt, std::nullopt},
-        getBlockMetadataRangesfromVec(locatedTriples.getAugmentedMetadata())};
+        getBlockMetadataRangesfromVec(augmentedMetadata)};
     auto scan = reader->scan(scanSpecAndBlocks, {}, cancellationHandle,
                              locatedTriples, executor(), limitOffset);
     IdTable expected{2, ad_utility::makeUnlimitedAllocator<Id>()};
@@ -1893,10 +1894,11 @@ TEST(CompressedRelationReader, getResultSizeOfScanDuplicatesInGraphs) {
   // block then has only a deleted triple and is read for that reason alone).
   auto oneOccurrenceDeleted = makeLocatedTriplesPerBlock(
       blocks, {IdTriple<>{{V(1), V(0), V(16), V(43)}}}, false);
+  auto augmentedMetadata =
+      oneOccurrenceDeleted.getAugmentedMetadataForTesting();
   CompressedRelationReader::ScanSpecAndBlocks scanSpecAndAugmentedBlocks{
       ScanSpecification{V(1), std::nullopt, std::nullopt},
-      getBlockMetadataRangesfromVec(
-          oneOccurrenceDeleted.getAugmentedMetadata())};
+      getBlockMetadataRangesfromVec(augmentedMetadata)};
   EXPECT_EQ(reader->getResultSizeOfScan(
                 scanSpecAndAugmentedBlocks, oneOccurrenceDeleted,
                 std::make_shared<ad_utility::CancellationHandle<>>()),
@@ -1905,9 +1907,10 @@ TEST(CompressedRelationReader, getResultSizeOfScanDuplicatesInGraphs) {
   // Deleting a triple that occurs in one graph only reduces the size by one.
   auto otherTripleDeleted = makeLocatedTriplesPerBlock(
       blocks, {IdTriple<>{{V(1), V(0), V(18), V(42)}}}, false);
+  auto augmentedMetadata2 = otherTripleDeleted.getAugmentedMetadataForTesting();
   CompressedRelationReader::ScanSpecAndBlocks scanSpecAndAugmentedBlocks2{
       ScanSpecification{V(1), std::nullopt, std::nullopt},
-      getBlockMetadataRangesfromVec(otherTripleDeleted.getAugmentedMetadata())};
+      getBlockMetadataRangesfromVec(augmentedMetadata2)};
   EXPECT_EQ(reader->getResultSizeOfScan(
                 scanSpecAndAugmentedBlocks2, otherTripleDeleted,
                 std::make_shared<ad_utility::CancellationHandle<>>()),
