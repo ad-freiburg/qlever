@@ -146,18 +146,23 @@ qlm::string PathSearch::getCacheKeyImpl() const {
   AD_CORRECTNESS_CHECK(subtree_);
   os << "Subtree:\n" << subtree_->getCacheKey() << '\n';
 
+  // The columns of the bound sides are part of the key, because the cache key
+  // of a subtree does not depend on which of its columns is the source and
+  // which is the target (`?source <p> ?target` and `?target <p> ?source` are
+  // the same scan).
   if (sourceTree_.has_value()) {
-    os << "Source Side subtree:\n"
+    os << "Source Side subtree (column " << sourceCol_.value() << "):\n"
        << sourceTree_.value()->getCacheKey() << '\n';
   }
 
   if (targetTree_.has_value()) {
-    os << "Target Side subtree:\n"
+    os << "Target Side subtree (column " << targetCol_.value() << "):\n"
        << targetTree_.value()->getCacheKey() << '\n';
   }
 
   if (sourceAndTargetTree_.has_value()) {
-    os << "Source And Target Side subtree:\n"
+    os << "Source And Target Side subtree (columns " << sourceCol_.value()
+       << " and " << targetCol_.value() << "):\n"
        << sourceAndTargetTree_.value()->getCacheKey() << '\n';
   }
 

@@ -983,3 +983,32 @@ TEST(PathSearchTest, bindSides) {
   EXPECT_ANY_THROW(targetBound->bindSides(subtree, std::nullopt, 0));
   EXPECT_ANY_THROW(sourceBound->bindSides(subtree, 0, 1));
 }
+
+// Test that the cache key depends on which columns of the bound tree are the
+// sources and the targets.
+TEST(PathSearchTest, cacheKeyDependsOnBoundColumns) {
+  Vars vars = {Variable{"?start"}, Variable{"?end"}};
+  PathSearchConfiguration config{PathSearchAlgorithm::ALL_PATHS,
+                                 Var{"?source"},
+                                 Var{"?target"},
+                                 Var{"?start"},
+                                 Var{"?end"},
+                                 Var{"?edgeIndex"},
+                                 Var{"?pathIndex"},
+                                 {}};
+
+  auto qec = getQec();
+  auto subtree = ad_utility::makeExecutionTree<ValuesForTesting>(
+      qec, makeIdTableFromVector({{0, 1}}), vars);
+  PathSearch pathSearch{qec, subtree, std::move(config)};
+
+  // The same tree bound as (source, target) pairs in both column orders.
+  EXPECT_NE(pathSearch.bindSides(subtree, 0, 1)->getCacheKey(),
+            pathSearch.bindSides(subtree, 1, 0)->getCacheKey());
+
+  // The same tree bound as source only and as target only, with each column.
+  EXPECT_NE(pathSearch.bindSides(subtree, 0)->getCacheKey(),
+            pathSearch.bindSides(subtree, 1)->getCacheKey());
+  EXPECT_NE(pathSearch.bindSides(subtree, std::nullopt, 0)->getCacheKey(),
+            pathSearch.bindSides(subtree, std::nullopt, 1)->getCacheKey());
+}
