@@ -424,7 +424,9 @@ class WktNumGeometries {
   }
 };
 
-// The mask of the 60 bits of a `GeometryStoreId`.
+// The mask of the 60 bits that a `GeometryStoreId` uses. These are the 56 bits
+// of the ID in the store and the lower 4 of the 8 bits for the type (the 16
+// values of `sj::GeomType` need no more).
 constexpr inline uint64_t GEOMETRY_STORE_ID_MASK = bitMaskForLowerBits(60);
 
 // Get the ID of a geometry in the `sj::GeometryStore` of the `GeoVocabulary` as
