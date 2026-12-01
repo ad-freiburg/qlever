@@ -14,6 +14,8 @@
 #include <random>
 #include <vector>
 
+#include "../util/AllocatorTestHelpers.h"
+#include "engine/idTable/IdTable.h"
 #include "global/Id.h"
 #include "index/ConstantsIndexBuilding.h"
 #include "index/ExternalSortFunctors.h"
@@ -72,7 +74,9 @@ bool referenceLess(const std::vector<Id>& a, const std::vector<Id>& b) {
 
 // Check that `SortTriple<i0, i1, i2, hasGraphColumn>` agrees with
 // `referenceLess` on all pairs of a set of random rows (with a payload column
-// after the graph column, which must be ignored).
+// after the graph column, which must be ignored). The rows are compared both
+// as `std::vector<Id>` and as rows of an `IdTable` (whose elements are proxy
+// objects with `USE_SPLIT_LAYOUT`), as well as mixed.
 template <int i0, int i1, int i2, bool hasGraphColumn>
 void testSortTriple(unsigned seed) {
   std::mt19937_64 engine{seed};
@@ -84,30 +88,46 @@ void testSortTriple(unsigned seed) {
     }
     rows.push_back(std::move(row));
   }
+  IdTable table{ADDITIONAL_COLUMN_GRAPH_ID + 2,
+                ad_utility::testing::makeAllocator()};
+  for (const auto& row : rows) {
+    table.push_back(row);
+  }
   SortTriple<i0, i1, i2, hasGraphColumn> comparator;
   size_t numLess = 0;
-  for (const auto& a : rows) {
-    for (const auto& b : rows) {
-      bool expected = referenceLess<i0, i1, i2, hasGraphColumn>(a, b);
-      ASSERT_EQ(comparator(a, b), expected);
+  for (size_t i = 0; i < rows.size(); ++i) {
+    for (size_t j = 0; j < rows.size(); ++j) {
+      bool expected =
+          referenceLess<i0, i1, i2, hasGraphColumn>(rows[i], rows[j]);
+      ASSERT_EQ(comparator(rows[i], rows[j]), expected);
+      ASSERT_EQ(comparator(table[i], table[j]), expected);
+      ASSERT_EQ(comparator(rows[i], table[j]), expected);
+      ASSERT_EQ(comparator(table[i], rows[j]), expected);
       numLess += expected;
     }
   }
-  // The rows are neither all equal nor all different in their keys.
+  // Make sure that the comparisons above are not all `false` (for example,
+  // because all the rows are equal).
   EXPECT_GT(numLess, 0u);
 }
 }  // namespace
 
-// _____________________________________________________________________________
+// Test that `SortTriple` orders rows exactly like the chain of three-way
+// comparisons that it used before.
 TEST(ExternalSortFunctors, sortTripleMatchesThreeWayComparison) {
+  // With the graph column, one case per order of the key columns that the
+  // index build uses (SPO, PSO, OSP).
   testSortTriple<0, 1, 2, true>(1);
   testSortTriple<1, 0, 2, true>(2);
   testSortTriple<2, 0, 1, true>(3);
+
+  // Without the graph column, which is then an ordinary payload column.
   testSortTriple<1, 0, 2, false>(4);
   testSortTriple<2, 1, 0, false>(5);
 }
 
-// _____________________________________________________________________________
+// Test that `bitwiseKeyColumns` lists the columns that `SortTriple` compares,
+// in the order in which it compares them.
 TEST(ExternalSortFunctors, bitwiseKeyColumns) {
   EXPECT_THAT(SortByPSO::bitwiseKeyColumns,
               ::testing::ElementsAre(1, 0, 2, ADDITIONAL_COLUMN_GRAPH_ID));

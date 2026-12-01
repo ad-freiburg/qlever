@@ -33,6 +33,7 @@ struct SortTriple {
       return std::array<size_t, 3>{i0, i1, i2};
     }
   }();
+
   // comparison function
   template <typename T1, typename T2>
   bool operator()(const T1& a, const T2& b) const {
@@ -42,10 +43,15 @@ struct SortTriple {
       AD_EXPENSIVE_CHECK(a.size() >= ADDITIONAL_COLUMN_GRAPH_ID &&
                          b.size() >= ADDITIONAL_COLUMN_GRAPH_ID);
     }
-    // Compare the bits of the key columns lexicographically (see
-    // `bitwiseKeyColumns`) via small arrays. This is faster than a chain of
-    // three-way comparisons, because it compiles to straight-line code (see
-    // the NOTE at `pickBitsOfColumns` in `CompressedRelationHelpersImpl.h`).
+    // Compare the bits of the columns `i0`, `i1`, `i2` (and of the graph
+    // column, if any) lexicographically via small arrays. The graph column is
+    // the last tie breaker, which is necessary to handle UPDATEs correctly.
+    //
+    // NOTE: During the index build there are no `Id`s of a local vocabulary,
+    // so the bits order the `Id`s correctly, exactly like a chain of
+    // `compareWithoutLocalVocab` calls. Comparing the arrays is about as fast
+    // as such a chain with an early exit, see the note at `pickBitsOfColumns`
+    // in `CompressedRelationHelpersImpl.h`.
     auto bits = [](const Id& id) {
       AD_EXPENSIVE_CHECK(id.canBeComparedBitwise());
       return id.getBits();
