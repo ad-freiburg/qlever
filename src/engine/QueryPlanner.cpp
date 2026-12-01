@@ -66,9 +66,9 @@
 #include "engine/sparqlExpressions/NaryExpression.h"
 #include "engine/sparqlExpressions/RelationalExpressions.h"
 #include "engine/sparqlExpressions/SparqlExpression.h"
+#include "engine/sparqlExpressions/TripleComponentExpression.h"
 #include "global/Id.h"
 #include "global/RuntimeParameters.h"
-#include "index/TripleComponentConversions.h"
 #include "parser/Alias.h"
 #include "parser/GraphPatternOperation.h"
 #include "parser/MagicServiceIriConstants.h"
@@ -882,16 +882,26 @@ void QueryPlanner::seedFromOrdinaryTriple(
   const size_t numVars = static_cast<size_t>(triple.s_.isVariable()) +
                          static_cast<size_t>(triple.p_.isVariable()) +
                          static_cast<size_t>(triple.o_.isVariable());
-  // First only record the scans (and the filters that they require) that would
-  // be used if all permutations were loaded.
-  std::vector<std::pair<Permutation::Enum, std::optional<SparqlTripleSimple>>>
-      scans;
+  // Of the scans that would be used if all permutations were loaded, add those
+  // whose permutation is loaded. If no permutation is loaded at all (for
+  // example, for an index that was loaded from a blob), add all of them, their
+  // execution then reports the missing permutation. The filters that these
+  // scans require only depend on the triple, not on the permutation. They are
+  // only recorded here and added below, because they are not needed if none of
+  // the scans can be used (see `seedWithoutSuitablePermutation`).
+  const auto& index = _qec->getIndex();
+  bool noPermutationIsLoaded = index.loadedPermutations().empty();
+  bool anyScanWasAdded = false;
   std::vector<SparqlFilter> filters;
-  auto recordScan = [&scans](Permutation::Enum permutation,
-                             std::optional<SparqlTripleSimple> scanTriple =
-                                 std::nullopt) {
-    scans.emplace_back(permutation, std::move(scanTriple));
-  };
+  auto recordScan =
+      [&index, noPermutationIsLoaded, &anyScanWasAdded, &addIndexScan](
+          Permutation::Enum permutation,
+          std::optional<SparqlTripleSimple> scanTriple = std::nullopt) {
+        if (noPermutationIsLoaded || index.hasPermutation(permutation)) {
+          addIndexScan(permutation, std::move(scanTriple));
+          anyScanWasAdded = true;
+        }
+      };
   auto recordFilter = [&filters](SparqlFilter filter) {
     filters.push_back(std::move(filter));
   };
@@ -907,21 +917,10 @@ void QueryPlanner::seedFromOrdinaryTriple(
     indexScanThreeVarsCase(triple, recordScan, recordFilter);
   }
 
-  // Use those of the recorded scans whose permutation is loaded. The recorded
-  // filters only depend on the triple, not on the permutation. If no
-  // permutation is loaded at all (for example, for an index that was loaded
-  // from a blob), the recorded scans are used, and their execution reports
-  // the missing permutation.
-  const auto& index = _qec->getIndex();
-  bool noPermutationIsLoaded = index.loadedPermutations().empty();
-  bool anyScanWasAdded = false;
-  for (auto& [permutation, scanTriple] : scans) {
-    if (noPermutationIsLoaded || index.hasPermutation(permutation)) {
-      addIndexScan(permutation, std::move(scanTriple));
-      anyScanWasAdded = true;
-    }
-  }
   if (!anyScanWasAdded) {
+    // The recorded `filters` are deliberately dropped: they check the equality
+    // of repeated variables, and `seedWithoutSuitablePermutation` adds its own
+    // filter for each repeated variable.
     seedWithoutSuitablePermutation(triple, addIndexScan, addFilter);
     return;
   }
@@ -951,70 +950,49 @@ void QueryPlanner::seedWithoutSuitablePermutation(
     }
     return result;
   };
-  std::optional<Permutation::Enum> best;
-  for (auto permutation : _qec->getIndex().loadedPermutations()) {
-    if (!best.has_value() ||
-        numFixedPrefixColumns(permutation) > numFixedPrefixColumns(*best)) {
-      best = permutation;
-    }
-  }
-  AD_CORRECTNESS_CHECK(best.has_value());
-  auto keyOrder = Permutation::toKeyOrder(best.value());
+  auto permutations = _qec->getIndex().loadedPermutations();
+  AD_CORRECTNESS_CHECK(!permutations.empty());
+  auto best = *ql::ranges::max_element(permutations, std::less{},
+                                       numFixedPrefixColumns);
+  auto keyOrder = Permutation::toKeyOrder(best);
   const auto& keys = keyOrder.keys();
 
   // Replace each fixed column after the prefix and each repeated occurrence of
   // a variable by a new variable, and add a filter that checks for the
   // equality with the original value.
-  size_t prefixLength = numFixedPrefixColumns(best.value());
+  size_t prefixLength = numFixedPrefixColumns(best);
   ad_utility::HashSet<Variable> seenVariables;
-  for (size_t i = 0; i < 3; ++i) {
+  for (size_t i = prefixLength; i < 3; ++i) {
     TripleComponent& component = *components.at(keys.at(i));
-    if (i < prefixLength) {
+    bool isNewVariable = component.isVariable() &&
+                         seenVariables.insert(component.getVariable()).second;
+    if (isNewVariable) {
       continue;
     }
-    if (component.isVariable()) {
-      if (seenVariables.insert(component.getVariable()).second) {
-        continue;
-      }
-      Variable newVariable = generateUniqueVarName();
-      addFilter(
-          createEqualFilter(newVariable, component.getVariable(), allocator()));
-      component = newVariable;
-    } else {
-      Variable newVariable = generateUniqueVarName();
-      addFilter(createEqualFilterWithConstant(newVariable, component));
-      component = newVariable;
-    }
+    Variable newVariable = generateUniqueVarName();
+    addFilter(component.isVariable()
+                  ? createEqualFilter(newVariable, component.getVariable(),
+                                      allocator())
+                  : createEqualFilterWithConstant(newVariable, component));
+    component = std::move(newVariable);
   }
   warnings_.push_back(absl::StrCat(
       "None of the loaded permutations is suitable for the triple pattern ",
       triple.s_.toString(), " ", triple.p_.toString(), " ",
       triple.o_.toString(), ", it is therefore evaluated by a scan of the ",
-      Permutation::toString(best.value()),
+      Permutation::toString(best),
       " permutation followed by a FILTER, which can be very slow. To make "
       "this efficient, build and load an index with a permutation that starts "
       "with the fixed positions of this triple pattern"));
-  addIndexScan(best.value(), std::move(scanTriple));
+  addIndexScan(best, std::move(scanTriple));
 }
 
 // _____________________________________________________________________________
 SparqlFilter QueryPlanner::createEqualFilterWithConstant(
     const Variable& variable, const TripleComponent& constant) const {
   using namespace sparqlExpression;
-  SparqlExpression::Ptr constantExpression;
-  if (constant.isIri()) {
-    constantExpression = std::make_unique<IriExpression>(constant.getIri());
-  } else if (constant.isLiteral()) {
-    constantExpression =
-        std::make_unique<StringLiteralExpression>(constant.getLiteral());
-  } else {
-    // All other constants (numbers, dates, ...) are directly encoded in an
-    // `Id`.
-    auto id =
-        toValueIdIfNotString(constant, &_qec->getIndex().encodedIriManager());
-    AD_CORRECTNESS_CHECK(id.has_value());
-    constantExpression = std::make_unique<IdExpression>(id.value());
-  }
+  auto constantExpression = makeExpressionFromTripleComponent(
+      constant, &_qec->getIndex().encodedIriManager());
   // TODO<joka921> The `=` of SPARQL compares the values of terms, so for
   // example the integer `1` is equal to the decimal `1.0`, while a triple
   // pattern only matches the exact term. Use `sameTerm` instead once it is

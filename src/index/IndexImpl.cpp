@@ -2112,7 +2112,8 @@ IndexImpl::NumNormalAndInternal IndexImpl::numTriples() const {
 }
 
 // ____________________________________________________________________________
-IndexImpl::PermutationPtr IndexImpl::getPermutationPtr(Permutation::Enum p) {
+const IndexImpl::PermutationPtr& IndexImpl::permutationMember(
+    Permutation::Enum p) const {
   using enum Permutation::Enum;
   switch (p) {
     case PSO:
@@ -2136,7 +2137,7 @@ Permutation& IndexImpl::getPermutation(Permutation::Enum p) {
   // Note: the `const_cast` is fine here, we only access objects, that are
   // actually mutable.
   return const_cast<Permutation&>(
-      getPermutationImpl(getPermutationPtr(p), Permutation::toString(p)));
+      getPermutationImpl(permutationMember(p), Permutation::toString(p)));
 }
 
 // ____________________________________________________________________________
@@ -2147,18 +2148,21 @@ const Permutation& IndexImpl::getPermutation(Permutation::Enum p) const {
 // ____________________________________________________________________________
 std::shared_ptr<const Permutation> IndexImpl::getPermutationPtr(
     Permutation::Enum p) const {
-  return const_cast<IndexImpl&>(*this).getPermutationPtr(p);
+  const auto& permutationPtr = permutationMember(p);
+  // Throw the descriptive exception if the permutation is not loaded.
+  getPermutationImpl(permutationPtr, Permutation::toString(p));
+  return permutationPtr;
 }
 
 // ____________________________________________________________________________
 bool IndexImpl::hasPermutation(Permutation::Enum permutation) const {
-  auto permutationPtr = getPermutationPtr(permutation);
+  const auto& permutationPtr = permutationMember(permutation);
   return permutationPtr != nullptr && permutationPtr->isLoaded();
 }
 
 // ____________________________________________________________________________
 const Permutation* IndexImpl::firstLoadedPermutation(
-    std::initializer_list<Permutation::Enum> permutations) const {
+    const PermutationList& permutations) const {
   for (auto permutation : permutations) {
     if (hasPermutation(permutation)) {
       return &getPermutation(permutation);
@@ -2169,7 +2173,7 @@ const Permutation* IndexImpl::firstLoadedPermutation(
 
 // ____________________________________________________________________________
 const Permutation& IndexImpl::getFirstLoadedPermutation(
-    std::initializer_list<Permutation::Enum> permutations) const {
+    const PermutationList& permutations) const {
   const auto* result = firstLoadedPermutation(permutations);
   if (result == nullptr) {
     throw std::runtime_error{absl::StrCat(
@@ -2265,9 +2269,8 @@ std::vector<float> IndexImpl::getMultiplicities(
   // The number of distinct subjects (objects) is only known if a permutation
   // that starts with the subject (object) is loaded. Otherwise, we
   // (optimistically) assume that they are all distinct.
-  auto multiplicity = [this, numTriples](
-                          std::initializer_list<Permutation::Enum> perms,
-                          auto getNumDistinct) {
+  auto multiplicity = [this, numTriples](const PermutationList& perms,
+                                         auto getNumDistinct) {
     if (firstLoadedPermutation(perms) == nullptr) {
       return 1.0f;
     }

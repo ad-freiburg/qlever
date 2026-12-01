@@ -37,10 +37,6 @@ namespace qlever {
 std::shared_ptr<const Permutation> getPermutationForTriple(
     Permutation::Enum permutation, const Index& index,
     const SparqlTripleSimple& triple) {
-  // Throw the descriptive exception of `getPermutation` if the permutation
-  // does not exist (for example, because the index was loaded with
-  // `doNotLoadPermutations`).
-  index.getImpl().getPermutation(permutation);
   auto actualPermutation = index.getImpl().getPermutationPtr(permutation);
 
   if (containsInternalIri(triple)) {

@@ -32,7 +32,8 @@ add_library(sparqlExpressions
         GeoRelationExpression.cpp
         GeometryInfoExpression.cpp
         BlankNodeExpression.cpp
-        GroupConcatExpression.cpp)
+        GroupConcatExpression.cpp
+        TripleComponentExpression.cpp)
 
 qlever_target_link_libraries(sparqlExpressions qlever_util index)
 if (NOT REDUCED_FEATURE_SET_FOR_CPP17)

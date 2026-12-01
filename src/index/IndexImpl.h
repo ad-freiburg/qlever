@@ -7,6 +7,7 @@
 #ifndef QLEVER_SRC_INDEX_INDEXIMPL_H
 #define QLEVER_SRC_INDEX_INDEXIMPL_H
 
+#include <absl/container/inlined_vector.h>
 #include <absl/strings/str_cat.h>
 #include <absl/time/time.h>
 #include <gtest/gtest_prod.h>
@@ -107,6 +108,10 @@ class IndexImpl {
   using TextVec = ad_utility::CompressedExternalIdTableSorter<SortText, 5>;
 
   using NumNormalAndInternal = Index::NumNormalAndInternal;
+
+  // A short list of permutations. Up to six of them (that is, all distinct
+  // permutations) are stored without a heap allocation.
+  using PermutationList = absl::InlinedVector<Permutation::Enum, 6>;
 
   // Private data members.
  protected:
@@ -278,10 +283,11 @@ class IndexImpl {
   auto& SPOForTesting() { return const_cast<Permutation&>(SPO()); }
 
   // For a given `Permutation::Enum` (e.g. `PSO`) return the corresponding
-  // `Permutation` object by reference or shared pointer (`pso_`).
+  // `Permutation` object by reference or shared pointer (`pso_`). Throw if the
+  // permutation does not exist (for example, because the index was loaded with
+  // `doNotLoadPermutations`).
   Permutation& getPermutation(Permutation::Enum p);
   const Permutation& getPermutation(Permutation::Enum p) const;
-  PermutationPtr getPermutationPtr(Permutation::Enum p);
   std::shared_ptr<const Permutation> getPermutationPtr(
       Permutation::Enum p) const;
 
@@ -730,12 +736,12 @@ class IndexImpl {
   // Return the first of the `permutations` that is loaded, or `nullptr` if
   // none of them is loaded.
   const Permutation* firstLoadedPermutation(
-      std::initializer_list<Permutation::Enum> permutations) const;
+      const PermutationList& permutations) const;
 
   // Return the first of the `permutations` that is loaded. Throw if none of
   // them is loaded.
   const Permutation& getFirstLoadedPermutation(
-      std::initializer_list<Permutation::Enum> permutations) const;
+      const PermutationList& permutations) const;
 
   // ___________________________________________________________________________
   std::vector<float> getMultiplicities(
@@ -1032,6 +1038,10 @@ class IndexImpl {
   // The `permutationName` is used to enrich the error message.
   static const Permutation& getPermutationImpl(
       const PermutationPtr& permutationPtr, std::string_view permutationName);
+
+  // Return the member (e.g. `pso_`) that stores the permutation `p`. The result
+  // is `nullptr` if the permutation does not exist.
+  const PermutationPtr& permutationMember(Permutation::Enum p) const;
 
   void writeConfiguration() const;
   void readConfiguration();
