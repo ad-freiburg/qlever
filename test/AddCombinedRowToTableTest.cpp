@@ -2,16 +2,22 @@
 //                  Chair of Algorithms and Data Structures.
 //  Author: Johannes Kalmbach <kalmbach@cs.uni-freiburg.de>
 
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
+
+#include <optional>
 
 #include "./util/IdTableHelpers.h"
 #include "./util/LocalVocabTestHelpers.h"
 #include "backports/concepts.h"
 #include "backports/type_traits.h"
 #include "engine/AddCombinedRowToTable.h"
+#include "engine/RowFilter.h"
 #include "util/IndexTestHelpers.h"
 
 using ad_utility::testing::makeLocalVocab;
+using ::testing::ElementsAre;
+using ::testing::FieldsAre;
 
 namespace {
 static constexpr auto U = Id::makeUndefined();
@@ -440,6 +446,164 @@ TEST(AddCombinedRowToTable, localVocabIsOnlyClearedWhenLegal) {
   EXPECT_TRUE(vocabContainsString(localVocab, "c", localVocabContext));
   EXPECT_TRUE(vocabContainsString(localVocab, "d", localVocabContext));
   EXPECT_THAT(localVocab.getAllWordsForTesting(), ::testing::SizeIs(4));
+}
+
+// A `RowFilter` that removes the rows of the left rows in `removedLeftRows_`
+// and records the written rows and the left columns it gets. When the left rows
+// are finished, it appends `rowsToAppend_`.
+struct TestRowFilter : ad_utility::RowFilter {
+  std::vector<size_t> removedLeftRows_;
+  std::optional<IdTable> rowsToAppend_;
+  std::vector<ad_utility::WrittenRow> writtenRows_;
+  std::optional<IdTable> leftColumns_;
+
+  void filterWrittenRows(IdTable& result, size_t begin,
+                         ql::span<const ad_utility::WrittenRow> writtenRows,
+                         const IdTableView<0>& leftColumns,
+                         const LocalVocab&) override {
+    ql::ranges::copy(writtenRows, std::back_inserter(writtenRows_));
+    leftColumns_ = leftColumns.clone();
+    size_t next = begin;
+    for (size_t i = 0; i < writtenRows.size(); ++i) {
+      if (!ad_utility::contains(removedLeftRows_,
+                                writtenRows[i].leftRowIndex_)) {
+        for (size_t col = 0; col < result.numColumns(); ++col) {
+          result(next, col) = result(begin + i, col);
+        }
+        ++next;
+      }
+    }
+    result.resize(next);
+  }
+
+  void finishPreviousLeftRows(IdTable& result, LocalVocab&) override {
+    if (rowsToAppend_.has_value()) {
+      result.insertAtEnd(rowsToAppend_.value());
+    }
+  }
+};
+
+// An `AddCombinedRowToIdTable` with one join column, which is kept, for two
+// inputs with two columns each.
+ad_utility::AddCombinedRowToIdTable makeAdderWithThreeColumns(
+    const IdTable& left, const IdTable& right, size_t bufferSize = 100,
+    ad_utility::AddCombinedRowToIdTable::BlockwiseCallback callback =
+        ad_utility::noop) {
+  return ad_utility::AddCombinedRowToIdTable{
+      1,
+      left.asStaticView<0>(),
+      right.asStaticView<0>(),
+      IdTable{3, ad_utility::testing::makeAllocator()},
+      std::make_shared<ad_utility::CancellationHandle<>>(),
+      true,
+      bufferSize,
+      std::move(callback)};
+}
+
+// _____________________________________________________________________________
+// The `RowFilter` gets each written row with its left row, and the columns of
+// the left input that are part of the result (here without the join column).
+TEST(AddCombinedRowToTable, rowFilterGetsTheWrittenRows) {
+  auto left = makeIdTableFromVector({{1, 10}, {2, 20}});
+  auto right = makeIdTableFromVector({{1, 100}});
+  TestRowFilter filter;
+  ad_utility::AddCombinedRowToIdTable adder{
+      1,
+      left.asStaticView<0>(),
+      right.asStaticView<0>(),
+      IdTable{2, ad_utility::testing::makeAllocator()},
+      std::make_shared<ad_utility::CancellationHandle<>>(),
+      false};
+  adder.setRowFilter(&filter);
+  adder.addRow(0, 0);
+  adder.addOptionalRow(1);
+  EXPECT_EQ(std::move(adder).resultTable(),
+            makeIdTableFromVector({{10, 100}, {20, U}}));
+
+  // A left row is identified by the address of the left input and its index.
+  const Id* leftInput = left.getColumn(0).data();
+  EXPECT_THAT(filter.writtenRows_,
+              ElementsAre(FieldsAre(leftInput, 0u, true),
+                          FieldsAre(leftInput, 1u, false)));
+  EXPECT_EQ(filter.leftColumns_, makeIdTableFromVector({{10}, {20}}));
+}
+
+// _____________________________________________________________________________
+// The rows that the `RowFilter` removes are not part of the result.
+TEST(AddCombinedRowToTable, rowFilterRemovesRows) {
+  auto left = makeIdTableFromVector({{1, 10}, {1, 20}, {1, 30}});
+  auto right = makeIdTableFromVector({{1, 100}});
+  // With a small buffer, the filter gets the rows in several calls.
+  for (size_t bufferSize : {1, 2, 100}) {
+    TestRowFilter filter;
+    filter.removedLeftRows_ = {1};
+    auto adder = makeAdderWithThreeColumns(left, right, bufferSize);
+    adder.setRowFilter(&filter);
+    adder.addRows(std::vector<size_t>{0, 1, 2}, std::vector<size_t>{0});
+    EXPECT_EQ(std::move(adder).resultTable(),
+              makeIdTableFromVector({{1, 10, 100}, {1, 30, 100}}))
+        << "buffer size " << bufferSize;
+  }
+}
+
+// _____________________________________________________________________________
+// `finishPreviousLeftRows` writes the buffered rows and lets the `RowFilter`
+// append rows, which are then passed to the blockwise callback.
+TEST(AddCombinedRowToTable,
+     finishPreviousLeftRowsPassesAppendedRowsToCallback) {
+  auto left = makeIdTableFromVector({{1, 10}});
+  auto right = makeIdTableFromVector({{1, 100}});
+  TestRowFilter filter;
+  filter.rowsToAppend_ = makeIdTableFromVector({{1, 10, U}});
+  IdTable seenByCallback{3, ad_utility::testing::makeAllocator()};
+  auto adder = makeAdderWithThreeColumns(
+      left, right, 100, [&seenByCallback](IdTable& table, LocalVocab&) {
+        seenByCallback = table.clone();
+      });
+  adder.setRowFilter(&filter);
+  adder.addRow(0, 0);
+  adder.finishPreviousLeftRows();
+  EXPECT_EQ(seenByCallback, makeIdTableFromVector({{1, 10, 100}, {1, 10, U}}));
+}
+
+// _____________________________________________________________________________
+// Moving the result out finishes the left rows, so the rows that the
+// `RowFilter` appends then are part of the result.
+TEST(AddCombinedRowToTable, resultTableFinishesTheLeftRows) {
+  auto left = makeIdTableFromVector({{1, 10}});
+  auto right = makeIdTableFromVector({{1, 100}});
+  TestRowFilter filter;
+  filter.rowsToAppend_ = makeIdTableFromVector({{1, 10, U}});
+  auto adder = makeAdderWithThreeColumns(left, right);
+  adder.setRowFilter(&filter);
+  adder.addRow(0, 0);
+  EXPECT_EQ(std::move(adder).resultTable(),
+            makeIdTableFromVector({{1, 10, 100}, {1, 10, U}}));
+}
+
+// _____________________________________________________________________________
+// A `RowFilter` can only be set before the first row is added, and it must not
+// be `nullptr`.
+TEST(AddCombinedRowToTable, setRowFilterBeforeTheFirstRow) {
+  auto left = makeIdTableFromVector({{1, 10}});
+  auto right = makeIdTableFromVector({{1, 100}});
+  TestRowFilter filter;
+  auto adder = makeAdderWithThreeColumns(left, right);
+  EXPECT_THROW(adder.setRowFilter(nullptr), ad_utility::Exception);
+  adder.addRow(0, 0);
+  EXPECT_THROW(adder.setRowFilter(&filter), ad_utility::Exception);
+}
+
+// _____________________________________________________________________________
+// The number of UNDEF values per column is counted before the rows are
+// filtered, so it is not available with a `RowFilter`.
+TEST(AddCombinedRowToTable, noNumUndefinedPerColumnWithRowFilter) {
+  auto left = makeIdTableFromVector({{1, 10}});
+  auto right = makeIdTableFromVector({{1, 100}});
+  TestRowFilter filter;
+  auto adder = makeAdderWithThreeColumns(left, right);
+  adder.setRowFilter(&filter);
+  EXPECT_THROW(adder.numUndefinedPerColumn(), ad_utility::Exception);
 }
 
 INSTANTIATE_TEST_SUITE_P(AddCombinedRowToTable, RowAdderTest,

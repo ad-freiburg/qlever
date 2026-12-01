@@ -1,0 +1,230 @@
+// Copyright 2026 The QLever Authors, in particular:
+//
+// 2026 Nino Frey, UFR
+//
+// UFR = University of Freiburg, Chair of Algorithms and Data Structures
+//
+// You may not use this file except in compliance with the Apache 2.0 License,
+// which can be found in the `LICENSE` file at the root of the QLever project.
+
+// Tests for the `OptionalJoinConditionFilter`, which applies the condition of
+// an OPTIONAL join to the rows that an `AddCombinedRowToIdTable` writes. The
+// filter is tested together with an `AddCombinedRowToIdTable`, without an
+// `OptionalJoin`.
+
+#include <gmock/gmock.h>
+
+#include "../util/IdTableHelpers.h"
+#include "../util/IndexTestHelpers.h"
+#include "../util/LocalVocabEntryTestHelpers.h"
+#include "../util/ParsedQueryTestHelpers.h"
+#include "engine/AddCombinedRowToTable.h"
+#include "engine/OptionalJoinConditionFilter.h"
+
+using namespace ad_utility::testing;
+
+namespace {
+
+constexpr auto U = Id::makeUndefined();
+auto I = IntId;
+
+// Parse a SPARQL expression, e.g. `?y < ?z`.
+sparqlExpression::SparqlExpressionPimpl parseExpression(
+    const std::string& expression) {
+  auto query = parseQuery(
+      absl::StrCat("SELECT * { ?s ?p ?o FILTER(", expression, ") }"));
+  return query._rootGraphPattern._filters.at(0).expression_;
+}
+
+// _____________________________________________________________________________
+IdTable intTable(const VectorTable& content) {
+  return makeIdTableFromVector(content, IntId);
+}
+
+// The columns `?x ?y ?z` of the rows that the `rowAdder_` of
+// `FilterOnRowAdder` writes.
+VariableToColumnMap xyzColumns() {
+  return VariableToColumnMap{{{Variable{"?x"}, makePossiblyUndefinedColumn(0)},
+                              {Variable{"?y"}, makeAlwaysDefinedColumn(1)},
+                              {Variable{"?z"}, makePossiblyUndefinedColumn(2)}},
+                             makeAllocator()};
+}
+
+// An `AddCombinedRowToIdTable` for the inputs `left_` and `right_` (columns
+// `?x ?y` and `?x ?z`) that uses an `OptionalJoinConditionFilter` with the
+// condition `?y < ?z`.
+struct FilterOnRowAdder {
+  IdTable left_;
+  IdTable right_;
+  OptionalJoinConditionFilter::Condition condition_{parseExpression("?y < ?z")};
+  OptionalJoinConditionFilter filter_;
+  // The rows that the blockwise callback of the `rowAdder_` has seen last.
+  IdTable seenByCallback_{3, makeAllocator()};
+  ad_utility::AddCombinedRowToIdTable rowAdder_;
+
+  explicit FilterOnRowAdder(
+      size_t bufferSize,
+      IdTable left = intTable({{1, 10}, {1, 20}, {2, 30}, {3, 40}}),
+      IdTable right = intTable({{1, 15}, {1, 25}, {2, 5}, {3, 50}}),
+      ad_utility::SharedCancellationHandle handleOfFilter =
+          std::make_shared<ad_utility::CancellationHandle<>>())
+      : left_{std::move(left)},
+        right_{std::move(right)},
+        filter_{*getQec(),
+                condition_,
+                xyzColumns(),
+                2,
+                std::move(handleOfFilter),
+                makeAllocator()},
+        rowAdder_{1,
+                  left_.asStaticView<0>(),
+                  right_.asStaticView<0>(),
+                  IdTable{3, makeAllocator()},
+                  std::make_shared<ad_utility::CancellationHandle<>>(),
+                  true,
+                  bufferSize,
+                  [this](IdTable& table, LocalVocab&) {
+                    seenByCallback_ = table.clone();
+                  }} {
+    rowAdder_.setRowFilter(&filter_);
+  }
+};
+
+}  // namespace
+
+// _____________________________________________________________________________
+// The pairs for which the condition doesn't hold are removed. The left row 1
+// (`?y = 20`) only has a match in its second pair, the left row 2 has no
+// match, so it gets a row with UNDEF on the right at the end.
+TEST(OptionalJoinConditionFilter, filterAndAddRowsWithoutMatch) {
+  for (size_t bufferSize : {1, 2, 3, 100}) {
+    FilterOnRowAdder f{bufferSize};
+    auto& r = f.rowAdder_;
+    // Join value 1: (10, 15) true, (10, 25) true, (20, 15) false, (20, 25)
+    // true.
+    r.addRow(0, 0);
+    r.addRow(0, 1);
+    r.addRow(1, 0);
+    r.addRow(1, 1);
+    // Join value 2: (30, 5) false.
+    r.addRow(2, 2);
+    // Join value 3: (40, 50) true.
+    r.addRow(3, 3);
+    auto result = std::move(r).resultTable();
+    EXPECT_EQ(
+        result,
+        intTable(
+            {{1, 10, 15}, {1, 10, 25}, {1, 20, 25}, {3, 40, 50}, {2, 30, U}}))
+        << "buffer size " << bufferSize;
+    EXPECT_EQ(f.filter_.numRowsWithoutMatch(), 1u);
+  }
+}
+
+// _____________________________________________________________________________
+// The row with UNDEF for a left row without a match is only written when the
+// left rows are finished, because the left row might get another partner.
+TEST(OptionalJoinConditionFilter, finishPreviousLeftRows) {
+  FilterOnRowAdder f{1};
+  auto& r = f.rowAdder_;
+  r.addRow(2, 2);
+  r.flush();
+  EXPECT_EQ(f.seenByCallback_.size(), 0);
+  r.finishPreviousLeftRows();
+  EXPECT_EQ(f.seenByCallback_, intTable({{2, 30, U}}));
+  // Rows without a partner are not affected by the condition.
+  r.addOptionalRow(3);
+  EXPECT_EQ(std::move(r).resultTable(), intTable({{2, 30, U}, {3, 40, U}}));
+  EXPECT_EQ(f.filter_.numRowsWithoutMatch(), 1u);
+}
+
+// _____________________________________________________________________________
+// The row with UNDEF for a left row without a match takes the values of the
+// left row, also in the join column, which is UNDEF there, but bound in the
+// joined row.
+TEST(OptionalJoinConditionFilter, rowWithoutMatchHasValuesOfLeftRow) {
+  FilterOnRowAdder f{100, intTable({{U, 10}}), intTable({{1, 5}})};
+  f.rowAdder_.addRow(0, 0);
+  EXPECT_EQ(std::move(f.rowAdder_).resultTable(), intTable({{U, 10, U}}));
+}
+
+namespace {
+// A block of an input with its own local vocab, like the blocks of a lazy
+// result, as an input of `AddCombinedRowToIdTable::setInput`.
+struct BlockWithLocalVocab {
+  IdTable table_;
+  LocalVocab localVocab_;
+  template <size_t NumColumns>
+  IdTableView<NumColumns> asStaticView() const {
+    return table_.asStaticView<NumColumns>();
+  }
+  const LocalVocab& getLocalVocab() const { return localVocab_; }
+};
+}  // namespace
+
+// _____________________________________________________________________________
+// A candidate keeps the local vocab of its left row, even if the row adder has
+// dropped that vocab in the meantime. This happens if the input changes to
+// another left block while the result is empty.
+TEST(OptionalJoinConditionFilter, candidatesKeepTheirLocalVocab) {
+  auto* qec = getQec();
+  auto word = localVocabEntryFromStringRepresentation(
+      "\"a\"", qec->getLocalVocabContext());
+  // Columns `?x ?y ?s`, the word is only in the local vocab of block `a`.
+  BlockWithLocalVocab a{intTable({{1, 10, 0}}), makeLocalVocab()};
+  a.table_(0, 2) = Id::makeFromLocalVocabIndex(
+      a.localVocab_.getIndexAndAddIfNotContained(word));
+  BlockWithLocalVocab b{intTable({{1, 20, 0}}), makeLocalVocab()};
+  IdTable right = intTable({{1, 5}});
+
+  OptionalJoinConditionFilter::Condition condition{parseExpression("?y < ?z")};
+  auto handle = std::make_shared<ad_utility::CancellationHandle<>>();
+  OptionalJoinConditionFilter filter{
+      *qec,
+      condition,
+      VariableToColumnMap{{{Variable{"?x"}, makeAlwaysDefinedColumn(0)},
+                           {Variable{"?y"}, makeAlwaysDefinedColumn(1)},
+                           {Variable{"?s"}, makeAlwaysDefinedColumn(2)},
+                           {Variable{"?z"}, makePossiblyUndefinedColumn(3)}},
+                          makeAllocator()},
+      3,
+      handle,
+      makeAllocator()};
+  // Like a lazy join, yield each non-empty result.
+  std::vector<Result::IdTableVocabPair> yielded;
+  ad_utility::AddCombinedRowToIdTable rowAdder{
+      1,
+      IdTable{4, makeAllocator()},
+      handle,
+      true,
+      1,
+      [&yielded](IdTable& table, LocalVocab& localVocab) {
+        if (!table.empty()) {
+          yielded.emplace_back(std::move(table), std::move(localVocab));
+        }
+      }};
+  rowAdder.setRowFilter(&filter);
+  // The only pair of the left row in `a` fails, it becomes a candidate.
+  rowAdder.setInput(a, right);
+  rowAdder.addRow(0, 0);
+  // The result is still empty, so the row adder drops the local vocab of `a`.
+  rowAdder.setInput(b, right);
+  rowAdder.addRow(0, 0);
+  rowAdder.finishPreviousLeftRows();
+  EXPECT_TRUE(std::move(rowAdder).toIdTableVocabPair().idTable_.empty());
+
+  ASSERT_EQ(yielded.size(), 1u);
+  const auto& [table, localVocab] = yielded.at(0);
+  EXPECT_EQ(table, makeIdTableFromVector({{I(1), I(10), a.table_(0, 2), U},
+                                          {I(1), I(20), I(0), U}}));
+  EXPECT_THAT(localVocab.getAllWordsForTesting(), ::testing::Contains(word));
+}
+
+// _____________________________________________________________________________
+// The evaluation of the condition can be cancelled.
+TEST(OptionalJoinConditionFilter, cancellation) {
+  auto handle = std::make_shared<ad_utility::CancellationHandle<>>();
+  handle->cancel(ad_utility::CancellationState::MANUAL);
+  FilterOnRowAdder f{100, intTable({{1, 10}}), intTable({{1, 15}}), handle};
+  f.rowAdder_.addRow(0, 0);
+  EXPECT_THROW(f.rowAdder_.flush(), ad_utility::CancellationException);
+}
