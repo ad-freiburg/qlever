@@ -850,7 +850,13 @@ void TurtleParser<Tokenizer_T>::setPrefixOrThrow(
 template <class Tokenizer_T>
 void TurtleParser<Tokenizer_T>::setBaseIriOrThrow(
     const ad_utility::triple_component::Iri& iri) {
-  qlever::util::ParsedUri uri{iri.getContent()};
+  qlever::util::ParsedIri uri{iri.getContent()};
+  // A relative base IRI is resolved against the previous base IRI (if any) by
+  // `iriref()`, so a base IRI without a scheme cannot be used for anything.
+  if (!uri.hasScheme()) {
+    raise(absl::StrCat("The base IRI ", iri.toStringRepresentation(),
+                       " is not an absolute IRI (it has no scheme)"));
+  }
   if (useSimplifiedGrammar_ &&
       (!baseIri().has_value() || baseIri().value() != uri)) {
     raiseDisallowedPrefixOrBaseError();

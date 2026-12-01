@@ -1671,6 +1671,19 @@ TEST(ParserTest, BaseDeclaration) {
       parseQuery("BASE <http://example.com> BASE <relative> "
                  "SELECT * WHERE { ?s ?p ?o }"),
       ::testing::HasSubstr("absolute IRI"), InvalidSparqlQueryException);
+
+  // Non-ASCII characters are allowed in IRIs (regression test for #3885).
+  auto query4 =
+      parseQuery("BASE <http://ex/> SELECT * WHERE { <escé> <p> <\\u00E9> }");
+  EXPECT_EQ(getFirstTriple(query4),
+            "{s: <http://ex/escé>, p: <http://ex/p>, o: <http://ex/é>}");
+
+  // IRI references that are not valid according to RFC 3987 are resolved
+  // leniently, the invalid parts are kept as they are.
+  auto query5 = parseQuery(
+      "BASE <http://ex/> SELECT * WHERE { <a%zz> <http://[x/../p> <../%> }");
+  EXPECT_EQ(getFirstTriple(query5),
+            "{s: <http://ex/a%zz>, p: <http://[x/p>, o: <http://ex/%>}");
 }
 
 TEST(ParserTest, parseWithDatasets) {

@@ -988,6 +988,56 @@ TEST(RdfParserTest, iriref) {
   runTestsForParser(ctreParser());
 }
 
+// Test the parsing of IRI references in the presence of a base IRI.
+TEST(RdfParserTest, irirefWithBase) {
+  auto runTestsForParser = [](auto parser) {
+    auto parse = [&parser](std::string input) {
+      parser.setInputStream(absl::StrCat("@base <http://ex/> . ", input));
+      EXPECT_TRUE(parser.base());
+      EXPECT_TRUE(parser.iriref());
+      return parser.lastParseResult_.getIri().toStringRepresentation();
+    };
+    EXPECT_EQ(parse("<a>"), "<http://ex/a>");
+    EXPECT_EQ(parse("<../a/./b>"), "<http://ex/a/b>");
+    EXPECT_EQ(parse("<http://other/a>"), "<http://other/a>");
+    // Non-ASCII characters are allowed in IRIs (regression test for #3885).
+    EXPECT_EQ(parse("<escé>"), "<http://ex/escé>");
+    EXPECT_EQ(parse("<http://ex/escé>"), "<http://ex/escé>");
+    EXPECT_EQ(parse(R"(<esc\u00E9>)"), "<http://ex/escé>");
+    // IRI references that are not valid according to RFC 3987 are resolved
+    // leniently, the invalid parts are kept as they are.
+    EXPECT_EQ(parse(R"(<a\u0020b>)"), "<http://ex/a b>");
+    EXPECT_EQ(parse("<a%zz>"), "<http://ex/a%zz>");
+    EXPECT_EQ(parse("<http://[x/../y>"), "<http://[x/y>");
+
+    // A base IRI must be absolute, but it doesn't have to be valid.
+    for (std::string input : {"@base <relative> .", "@base <//ex/a> ."}) {
+      parser.baseIri().reset();
+      parser.setInputStream(input);
+      AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
+          parser.base(), ::testing::HasSubstr("not an absolute IRI"),
+          TurtleParser<Tokenizer>::ParseException);
+    }
+    parser.baseIri().reset();
+    parser.setInputStream(R"(@base <http://ex/\u0020/> . <a>)");
+    EXPECT_TRUE(parser.base());
+    EXPECT_TRUE(parser.iriref());
+    EXPECT_EQ(parser.lastParseResult_.getIri().toStringRepresentation(),
+              "<http://ex/ /a>");
+
+    // A relative base IRI is resolved against the previous one.
+    parser.baseIri().reset();
+    parser.setInputStream("@base <http://ex/a/> . @base <b/> . <c>");
+    EXPECT_TRUE(parser.base());
+    EXPECT_TRUE(parser.base());
+    EXPECT_TRUE(parser.iriref());
+    EXPECT_EQ(parser.lastParseResult_.getIri().toStringRepresentation(),
+              "<http://ex/a/b/c>");
+  };
+  runTestsForParser(re2Parser());
+  runTestsForParser(ctreParser());
+}
+
 // True iff `Parser` is one of the parsers that read several input files at
 // once, which `forAllMultifileParsers` below iterates over. These are
 // constructed from an `InputRangeTypeErased` of file specifications, unlike all
