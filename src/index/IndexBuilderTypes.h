@@ -386,14 +386,17 @@ void mapTripleToIds(Triple&& triple, ItemMapManager& map, IndexPtr* index,
           "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>")}),
       map.getId(TripleComponent{ad_utility::triple_component::Iri::fromIriref(
           "<http://www.w3.org/1999/02/22-rdf-syntax-ns#Property>")}),
-      tripleGraphId});
+      map.getId(TripleComponent{
+          ad_utility::triple_component::Iri::fromIriref(ENTAILED_GRAPH_IRI)})});
 
   // Entail the triple '?p rdfs:subPropertyOf ?p' (rdfs5)
   result.push_back(IdRow{
       spoIds[1],
       map.getId(TripleComponent{ad_utility::triple_component::Iri::fromIriref(
           "<http://www.w3.org/2000/01/rdf-schema#subPropertyOf>")}),
-      spoIds[1], tripleGraphId});
+      spoIds[1],
+      map.getId(TripleComponent{
+          ad_utility::triple_component::Iri::fromIriref(ENTAILED_GRAPH_IRI)})});
 }
 
 // Return type of `IndexImpl::buildPartialVocabularies`.

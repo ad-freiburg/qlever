@@ -42,7 +42,8 @@ QueryExecutionContext::QueryExecutionContext(
     qlever::Executor executor, std::function<void(std::string)> updateCallback,
     const bool pinSubtrees, const bool pinResult,
     const DisableCaching disableCaching, bool disableMaterializedViewRewriting,
-    ad_utility::SharedCancellationHandle cancellationHandle)
+    ad_utility::SharedCancellationHandle cancellationHandle,
+    const bool enableEntailment)
     : _pinSubtrees(pinSubtrees),
       _pinResult(pinResult),
       _index(std::move(index)),
@@ -52,7 +53,8 @@ QueryExecutionContext::QueryExecutionContext(
       namedResultCache_(namedResultCache),
       materializedViewsManager_(std::move(materializedViewsManager)),
       executor_(std::move(executor)),
-      cancellationHandle_(std::move(cancellationHandle)) {
+      cancellationHandle_(std::move(cancellationHandle)),
+      enableEntailment_(enableEntailment) {
   disableCaching_ = [disableCaching]() {
     if (disableCaching == DisableCaching::True) {
       return true;

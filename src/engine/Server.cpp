@@ -371,6 +371,7 @@ auto Server::prepareOperation(
   auto [cancellationHandle, cancelTimeoutOnDestruction] =
       setupCancellationHandle(messageSender.getQueryId(), timeLimit);
   auto resultPinning = qlever::http_api_helpers::determineResultPinning(params);
+  bool enableEntailment = qlever::http_api_helpers::determineEntailment(params);
 
   AD_LOG_INFO << "Processing the following " << operationName
               << (clientIp.empty() ? std::string{}
@@ -388,7 +389,7 @@ auto Server::prepareOperation(
   MakeQueryExecutionContext makeQec =
       [this, sharedMessageSender = std::move(sharedMessageSender),
        resultPinning = std::move(resultPinning), accessTokenOk,
-       cancellationHandle](SharedIndexAndView indexAndViews) mutable {
+       cancellationHandle, enableEntailment](SharedIndexAndView indexAndViews) mutable {
         auto qec = qlever().createQueryExecutionContext(
             std::move(indexAndViews), makeQueryExecutor(qlever().executor()),
             [sharedMessageSender](std::string json) {
@@ -396,7 +397,7 @@ auto Server::prepareOperation(
             },
             resultPinning.pinSubtrees_, resultPinning.pinResult_,
             QueryExecutionContext::DisableCaching::FromRuntimeParameter,
-            cancellationHandle);
+            cancellationHandle, enableEntailment);
         configurePinnedResultWithName(
             std::move(resultPinning.pinResultWithName_), accessTokenOk, *qec);
         return qec;

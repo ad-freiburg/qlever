@@ -148,6 +148,14 @@ constexpr inline std::string_view internal_graph = "internal-graph";
 }  // namespace string_constants::detail
 constexpr inline std::string_view QLEVER_INTERNAL_GRAPH_IRI =
     makeQleverInternalIriConst<string_constants::detail::internal_graph>();
+
+// The graph that contains triples that are added by entailment rules.
+namespace string_constants::detail {
+constexpr inline std::string_view entailed_graph = "entailed-graph";
+}  // namespace string_constants::detail
+constexpr inline std::string_view ENTAILED_GRAPH_IRI =
+    makeQleverInternalIriConst<string_constants::detail::entailed_graph>();
+
 namespace string_constants::detail {
 constexpr inline std::string_view blank_node_prefix = "blank-node/";
 }  // namespace string_constants::detail

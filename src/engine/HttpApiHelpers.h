@@ -70,6 +70,9 @@ struct ResultPinning {
 ResultPinning determineResultPinning(
     const ad_utility::url_parser::ParamValueMap& params);
 
+// Determine if entailment is active. Defaults to false.
+bool determineEntailment(const ad_utility::url_parser::ParamValueMap& params);
+
 // Determine the export limit for a response of the given `mediaType` from
 // the `send` parameter (see `parseSendLimit`). Always validates `send`
 // (throws on an invalid or duplicated value) regardless of `mediaType`, but

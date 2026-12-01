@@ -116,6 +116,11 @@ ResultPinning determineResultPinning(const ParamValueMap& params) {
 }
 
 // _____________________________________________________________________________
+bool determineEntailment(const ParamValueMap& params) {
+  return checkParameter(params, "entailment", "true").has_value();
+}
+
+// _____________________________________________________________________________
 std::string ResultPinning::describeForLog() const {
   std::string namePart;
   if (pinResultWithName_.has_value()) {

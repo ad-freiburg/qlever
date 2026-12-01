@@ -517,7 +517,8 @@ class Qlever : public ad_utility::NoCopyNoMove {
       std::function<void(std::string)> updateCallback = ad_utility::noop,
       bool pinSubtrees = false, bool pinResult = false,
       SharedCancellationHandle handle =
-          std::make_shared<ad_utility::CancellationHandle<>>()) const;
+          std::make_shared<ad_utility::CancellationHandle<>>(),
+      bool enableEntailment = false) const;
 
   // Bundle an already-parsed query with a fresh `QueryExecutionContext` of this
   // instance, so that it can be planned here. Together with `parseQuery` this
@@ -533,7 +534,8 @@ class Qlever : public ad_utility::NoCopyNoMove {
       std::function<void(std::string)> updateCallback = ad_utility::noop,
       bool pinSubtrees = false, bool pinResult = false,
       SharedCancellationHandle handle =
-          std::make_shared<ad_utility::CancellationHandle<>>()) const;
+          std::make_shared<ad_utility::CancellationHandle<>>(),
+      bool enableEntailment = false) const;
 
   // Parse and plan the given `query` (see `planQuery` above; despite the
   // name, `query` may also be a SPARQL update operation). This is exactly
@@ -555,7 +557,8 @@ class Qlever : public ad_utility::NoCopyNoMove {
           std::make_shared<ad_utility::CancellationHandle<>>(),
       boost::optional<const ad_utility::Timer&> requestTimer = boost::none,
       std::function<void(std::string)> updateCallback = ad_utility::noop,
-      bool pinSubtrees = false, bool pinResult = false) const;
+      bool pinSubtrees = false, bool pinResult = false,
+      bool enableEntailment = false) const;
 
   // Run the given parsed and planned query. The result is returned as a
   // string; see `src/util/http/MediaTypes.h` for the supported formats.
@@ -725,7 +728,8 @@ class Qlever : public ad_utility::NoCopyNoMove {
       QueryExecutionContext::DisableCaching disableCaching =
           QueryExecutionContext::DisableCaching::FromRuntimeParameter,
       SharedCancellationHandle handle =
-          std::make_shared<ad_utility::CancellationHandle<>>()) const;
+          std::make_shared<ad_utility::CancellationHandle<>>(),
+      bool enableEntailment = false) const;
 
   // Atomically snapshot both the `Index` and the `MaterializedViewsManager`
   // under a single read lock, so that all code paths handling a single request

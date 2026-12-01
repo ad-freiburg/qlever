@@ -124,7 +124,8 @@ class QueryExecutionContext
       DisableCaching = DisableCaching::FromRuntimeParameter,
       bool disableMaterializedViewRewriting = false,
       ad_utility::SharedCancellationHandle cancellationHandle =
-          std::make_shared<ad_utility::CancellationHandle<>>());
+          std::make_shared<ad_utility::CancellationHandle<>>(),
+      bool enableEntailment = false);
 
   QueryResultCache& getQueryTreeCache() { return *_subtreeCache; }
 
@@ -288,6 +289,9 @@ class QueryExecutionContext
     return cancellationHandle_;
   }
 
+  // If set to true, entailed triples will be considered.
+  bool enableEntailment() { return enableEntailment_; }
+
  private:
   // Helper functions to avoid including `global/RuntimeParameters.h` in this
   // header.
@@ -361,6 +365,9 @@ class QueryExecutionContext
 
   // See the documentation for the getter with the same name above.
   ad_utility::SharedCancellationHandle cancellationHandle_;
+
+  // See the documentation for the getter with the same name above.
+  bool enableEntailment_;
 
   // See the documentation for the getter with the same name above. Declared
   // after `executor_` and `cancellationHandle_`, from which it is created.

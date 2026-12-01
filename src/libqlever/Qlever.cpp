@@ -483,10 +483,12 @@ PlannedQuery Qlever::planQuery(
 ParsedQueryAndContext Qlever::parseQuery(
     std::string query, const std::vector<DatasetClause>& datasetClauses,
     std::function<void(std::string)> updateCallback, bool pinSubtrees,
-    bool pinResult, SharedCancellationHandle handle) const {
+    bool pinResult, SharedCancellationHandle handle,
+    bool enableEntailment) const {
   auto qecPtr = createQueryExecutionContext(
       indexAndViewsSnapshot(), executor_, std::move(updateCallback),
-      pinSubtrees, pinResult, disableCaching_, std::move(handle));
+      pinSubtrees, pinResult, disableCaching_, std::move(handle),
+      enableEntailment);
 
   auto parsedQuery = SparqlParser::parseQuery(
       &qecPtr->getIndex().getImpl().encodedIriManager(), allocator(),
@@ -498,10 +500,12 @@ ParsedQueryAndContext Qlever::parseQuery(
 // ___________________________________________________________________________
 ParsedQueryAndContext Qlever::bindParsedQuery(
     ParsedQuery parsedQuery, std::function<void(std::string)> updateCallback,
-    bool pinSubtrees, bool pinResult, SharedCancellationHandle handle) const {
+    bool pinSubtrees, bool pinResult, SharedCancellationHandle handle,
+    bool enableEntailment) const {
   auto qecPtr = createQueryExecutionContext(
       indexAndViewsSnapshot(), executor_, std::move(updateCallback),
-      pinSubtrees, pinResult, disableCaching_, std::move(handle));
+      pinSubtrees, pinResult, disableCaching_, std::move(handle),
+      enableEntailment);
   return ParsedQueryAndContext{std::move(parsedQuery), std::move(qecPtr)};
 }
 
@@ -511,11 +515,11 @@ PlannedQuery Qlever::parseAndPlanQuery(
     SharedCancellationHandle handle,
     boost::optional<const ad_utility::Timer&> requestTimer,
     std::function<void(std::string)> updateCallback, bool pinSubtrees,
-    bool pinResult) const {
-  return planQuery(
-      parseQuery(std::move(query), datasetClauses, std::move(updateCallback),
-                 pinSubtrees, pinResult, std::move(handle)),
-      requestTimer);
+    bool pinResult, bool enableEntailment) const {
+  return planQuery(parseQuery(std::move(query), datasetClauses,
+                              std::move(updateCallback), pinSubtrees, pinResult,
+                              std::move(handle), enableEntailment),
+                   requestTimer);
 }
 
 // ___________________________________________________________________________
@@ -657,12 +661,13 @@ std::shared_ptr<QueryExecutionContext> Qlever::createQueryExecutionContext(
     std::shared_ptr<IndexAndViews> indexAndViews, qlever::Executor executor,
     std::function<void(std::string)> updateCallback, bool pinSubtrees,
     bool pinResult, QueryExecutionContext::DisableCaching disableCaching,
-    SharedCancellationHandle handle) const {
+    SharedCancellationHandle handle, bool enableEntailment) const {
   auto [index, viewsManager] = getPointerPair(std::move(indexAndViews));
   return std::make_shared<QueryExecutionContext>(
       std::move(index), &cache_, allocator_, &namedResultCache_,
       std::move(viewsManager), std::move(executor), std::move(updateCallback),
-      pinSubtrees, pinResult, disableCaching, false, std::move(handle));
+      pinSubtrees, pinResult, disableCaching, false, std::move(handle),
+      enableEntailment);
 }
 
 // ___________________________________________________________________________
