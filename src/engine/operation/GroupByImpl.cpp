@@ -26,7 +26,6 @@
 #include "engine/sparqlExpressions/SampleExpression.h"
 #include "engine/sparqlExpressions/SparqlExpression.h"
 #include "engine/sparqlExpressions/SparqlExpressionGenerators.h"
-#include "engine/sparqlExpressions/StdevExpression.h"
 #include "global/Constants.h"
 #include "global/RuntimeParameters.h"
 #include "index/Index.h"
@@ -447,7 +446,7 @@ std::vector<ColumnIndex> GroupByImpl::computeSortColumns(
 
 // ____________________________________________________________________
 VariableToColumnMap GroupByImpl::computeVariableToColumnMap() const {
-  VariableToColumnMap result;
+  VariableToColumnMap result{allocator()};
   // The returned columns are all groupByVariables followed by aggregates.
   const auto& subtreeVars = _subtree->getVariableColumns();
   size_t colIndex = 0;
@@ -1026,7 +1025,7 @@ std::optional<IdTable> GroupByImpl::computeGroupByObjectWithCount() const {
   const auto& permutation = indexScan->permutation();
   auto result = permutation.getDistinctCol1IdsAndCounts(
       col0Id.value(), cancellationHandle(), indexScan->locatedTriplesState(),
-      indexScan->getLimitOffset());
+      executor(), indexScan->getLimitOffset());
 
   indexScan->updateRuntimeInformationWhenOptimizedOut({});
 
@@ -1086,7 +1085,7 @@ std::optional<IdTable> GroupByImpl::computeGroupByForFullIndexScan() const {
   // NOTE: Use the `LocatedTriplesState` of the `IndexScan` (see
   // `computeGroupByForSingleIndexScan` for details).
   auto table = permutation.value().getDistinctCol0IdsAndCounts(
-      cancellationHandle(), operation->locatedTriplesState(),
+      cancellationHandle(), operation->locatedTriplesState(), executor(),
       operation->getLimitOffset());
   if (numCounts == 0) {
     table.setColumnSubset(std::array{ColumnIndex{0}});

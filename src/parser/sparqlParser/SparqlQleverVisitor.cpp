@@ -48,7 +48,6 @@
 #include "parser/PathQuery.h"
 #include "parser/Quads.h"
 #include "parser/RdfParser.h"
-#include "parser/SparqlParser.h"
 #include "parser/SpatialQuery.h"
 #include "parser/TextSearchQuery.h"
 #include "parser/TokenizerCtre.h"
@@ -408,12 +407,14 @@ ExpressionPtr Visitor::processIriFunctionCall(
   static const UnaryFuncTable unaryInternalFuncs{
       {"envelopeLowerLeft", &makeEnvelopeLowerLeftExpression},
       {"envelopeUpperRight", &makeEnvelopeUpperRightExpression},
+      {"geometryStoreId", &makeGeometryStoreIdExpression},
       {"isGeoPoint", &makeIsGeoPointExpression},
       {"isEncodedIri", &makeIsEncodedIriExpression},
       {"toEpoch", &makeToEpochExpression},
   };
   if (checkPrefix(QL_PREFIX)) {
     if (ql::starts_with(functionName, "envelope") ||
+        functionName == "geometryStoreId" ||
         functionName == "simplifyGeometry") {
       checkGeoFunctionArgs(argList, ctx);
     }
