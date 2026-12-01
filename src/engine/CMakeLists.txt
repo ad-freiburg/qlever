@@ -20,7 +20,6 @@ add_subdirectory(spatialJoinAlgorithms)
 add_subdirectory(binaryExport)
 if (USE_GDAL)
     add_subdirectory(raster)
-    target_sources(engine PRIVATE RasterLookup.cpp)
     target_link_libraries(engine PUBLIC raster)
 endif ()
 
