@@ -85,8 +85,8 @@ void readFileIntoBuffer(const ql::filesystem::path& path,
 // Give the file `to` the permissions of the file `from`. Do nothing if `from`
 // cannot be examined (in particular if it does not exist). If setting the
 // permissions fails (for example because the file system of `to` does not
-// support permissions), only log a warning: the permissions are a nicety, and
-// not being able to keep them must not make the whole operation fail.
+// support permissions), only log a warning (keeping the permissions is not
+// worth failing the whole operation).
 void copyPermissionsIfPossible(const ql::filesystem::path& from,
                                const ql::filesystem::path& to);
 }  // namespace detail
@@ -115,9 +115,9 @@ Container readBinaryFile(const ql::filesystem::path& path,
 
 // Create the file `path` atomically: call `writeTemporaryFile` with the path of
 // a temporary file, which has to create that file, and then rename the
-// temporary file to `path`. An existing file is replaced (see NOTE 2 for which
-// of its properties are kept). If `path` is a symbolic link, the file it
-// (finally) points to is written instead, so that the link is kept. If
+// temporary file to `path`. An existing file is replaced (see NOTE 2 and NOTE 3
+// for which of its properties are kept). If `path` is a symbolic link, the file
+// it (finally) points to is written instead, so that the link is kept. If
 // `writeTemporaryFile` or the renaming throws, the temporary file is removed,
 // the file is left unchanged, and the exception is propagated.
 //
@@ -130,19 +130,22 @@ Container readBinaryFile(const ql::filesystem::path& path,
 // writers of the same `path` do not collide), and the suffix `.tmp`. The
 // directory is removed in the end.
 //
-// NOTE 2: The replacement creates a new file. Its permission bits are copied
-// from the replaced file if the file system supports that; otherwise only a
-// warning is logged, and the new file keeps the default permissions with which
-// it was created (see `detail::copyPermissionsIfPossible`). In that case, a
-// file that was only readable by its owner may become readable by everyone (the
-// private directory from NOTE 1 only protects the contents while they are
-// written). The owner and group of the new file are those of the writing
-// process (only a privileged process could keep the original owner), and other
-// hard links to the replaced file keep referring to the old contents. Creating
-// the new file requires write permission on the directory of the file. The data
-// is not explicitly synced to disk (no `fsync`), so the replacement is atomic
-// with respect to other processes and to crashes of this process, but not
-// necessarily with respect to a crash of the operating system.
+// NOTE 2: The replacement creates a new file, which gets the permission bits
+// of the replaced file. If the file system does not support setting
+// permissions, only a warning is logged and the new file keeps the default
+// permissions with which it was created (see
+// `detail::copyPermissionsIfPossible`). A file that was only readable by its
+// owner may then become readable by everyone (the private directory from NOTE 1
+// only protects the contents while they are written).
+//
+// NOTE 3: The owner and group of the new file are those of the writing process
+// (only a privileged process could keep the original owner), and other hard
+// links to the replaced file keep referring to the old contents. Creating the
+// new file requires write permission on the directory of the file.
+//
+// NOTE 4: The data is not explicitly synced to disk (no `fsync`), so the
+// replacement is atomic with respect to other processes and to crashes of this
+// process, but not necessarily with respect to a crash of the operating system.
 void writeFileAtomically(
     const ql::filesystem::path& path,
     absl::FunctionRef<void(const ql::filesystem::path& temporaryPath)>
@@ -150,18 +153,18 @@ void writeFileAtomically(
 
 // Write `bytes` atomically to `path` (via a temporary file, see the overload
 // above). An existing file `path` is replaced (for which of its properties are
-// kept, see NOTE 2 of the overload above). Throw if the file cannot be opened,
-// written, or closed, with the reason (e.g. a full disk) in the message.
+// kept, see NOTE 2 and NOTE 3 of the overload above). Throw if the file cannot
+// be opened, written, or closed, with the reason (e.g. a full disk) in the
+// message.
 void writeFileAtomically(const ql::filesystem::path& path,
                          ql::span<const char> bytes);
 
 // Copy the file `from` atomically to `to` (via a temporary file, see
 // `writeFileAtomically`). An existing file `to` is replaced and keeps its
-// permissions; a newly created file `to` gets the permissions of `from`. In
-// both cases, the permissions are only kept if the file system supports that;
-// otherwise only a warning is logged (see NOTE 2 of `writeFileAtomically`).
-// Throw if `from` cannot be opened or read, or if `to` cannot be written, with
-// the reason in the message.
+// permissions, a newly created file `to` gets the permissions of `from`. If the
+// file system does not support setting permissions, only a warning is logged
+// (see NOTE 2 of `writeFileAtomically`). Throw if `from` cannot be opened or
+// read, or if `to` cannot be written, with the reason in the message.
 void copyFileAtomically(const ql::filesystem::path& from,
                         const ql::filesystem::path& to);
 }  // namespace qlever::util
