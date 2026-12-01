@@ -47,17 +47,21 @@ namespace qlever::blobDiff {
 //             diff of a prototype; neither is supported)
 //   uint8_t   the `BlobChecksumType` of the two checksums below
 //   uint64_t  the size of the decompressed base
-//   32 bytes  the checksum of the decompressed base
+//   32 bytes  the checksum of the decompressed base (see `blobChecksum` for
+//             the bytes that each `BlobChecksumType` uses)
 //   uint64_t  the size of the decompressed target
 //   32 bytes  the checksum of the decompressed target
 //   uint64_t  the size of the payload
 //   payload   a ZSTD frame of the decompressed target, compressed with the
 //             decompressed base as reference
 // The checksums identify the base (a diff applies to exactly one base) and
-// verify the result of applying the diff. The payload itself stores a 32-bit
-// checksum of the target (see `ZstdWrapper::compressWithReference`), which
-// detects a corrupted payload or a wrong base with high probability, also if
-// the diff has no checksums (`BlobChecksumType::none`).
+// verify the result of applying the diff. They are optional (see
+// `BlobChecksumType`).
+//
+// NOTE: The payload itself stores a 32-bit checksum of the target (see
+// `ZstdWrapper::compressWithReference`). It detects a corrupted payload or a
+// wrong base with high probability, also if the diff has no checksums
+// (`BlobChecksumType::none`).
 
 // The fields of the header of a diff file (see the file format above).
 struct BlobDiffHeader {

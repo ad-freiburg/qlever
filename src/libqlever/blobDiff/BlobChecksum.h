@@ -64,12 +64,12 @@ const inline BlobChecksumType BlobChecksumType::none{Enum::none};
 const inline BlobChecksumType BlobChecksumType::crc32c{Enum::crc32c};
 const inline BlobChecksumType BlobChecksumType::sha256{Enum::sha256};
 
-// A checksum of the given `BlobChecksumType`, large enough for all of them.
+// The checksum of a blob, large enough for each `BlobChecksumType`.
 using BlobChecksum = std::array<char, 32>;
 
 // Compute the checksum of the given `type` of `bytes`. The checksum fills
-// only the first bytes of the `BlobChecksum` (4 bytes for `crc32c`, none for
-// `none`), the remaining bytes are zero.
+// only the first bytes of the `BlobChecksum` (4 bytes in the native byte order
+// for `crc32c`, none for `none`), the remaining bytes are zero.
 BlobChecksum blobChecksum(ql::span<const char> bytes, BlobChecksumType type);
 
 }  // namespace qlever::blobDiff

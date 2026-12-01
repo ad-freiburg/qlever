@@ -187,8 +187,9 @@ DecompressedBlobOrError applyBlobDiffToDecompressedBase(
                      "decompressed (the file is corrupted): ",
                      error->message_);
   }
-  // NOTE: The decompression has already verified the checksum that is stored
-  // in the payload.
+  // Check the size and, if the diff has checksums, the checksum of the result
+  // (the decompression has already verified the checksum that is stored in the
+  // payload).
   if (std::get<size_t>(size) != target.size() ||
       (hasChecksums &&
        blobChecksum(target, header.checksumType_) != header.targetChecksum_)) {
