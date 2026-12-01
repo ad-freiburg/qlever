@@ -140,7 +140,11 @@ void Server::configureQueryEventLog(const ql::filesystem::path& path) {
   // `to_json`) and push it; the log appends the trailing newline.
   auto logEvent = [log](const auto& info) {
     nlohmann::ordered_json line = info;
-    log->push(line.dump());
+    // Values sent by the client, such as the User-Agent, may be invalid UTF-8.
+    // The default `dump` then throws and the query fails, so `replace` writes
+    // U+FFFD for each invalid byte instead.
+    log->push(line.dump(-1, ' ', false,
+                        nlohmann::ordered_json::error_handler_t::replace));
   };
   queryRegistry_.addOnStart(logEvent);
   queryRegistry_.addOnEnd(std::move(logEvent));
@@ -846,12 +850,13 @@ Awaitable<void> Server::processSparqlOperation(
     // event, which contains the operation type.
     const bool isUpdateOperation =
         ql::ranges::all_of(operations, &ParsedQuery::hasUpdateClause);
-    // Empty when the header is absent.
-    std::string_view clientIp = request.base()["X-Real-IP"];
+    // A header lookup returns an empty value if the header is missing.
+    ad_utility::websocket::ClientInfo client{
+        request.base()["X-Real-IP"], request.base()[http::field::user_agent]};
     ad_utility::websocket::MessageSender messageSender = createMessageSender(
         queryHub_, request, operationString,
         isUpdateOperation ? QueryOperation::UPDATE : QueryOperation::QUERY,
-        clientIp);
+        client);
     // Grab the shared handle before `messageSender` is moved below.
     using enum ad_utility::websocket::QueryStatus;
     auto queryStatus = messageSender.sharedStatus();
@@ -863,7 +868,7 @@ Awaitable<void> Server::processSparqlOperation(
     // lives across one (gcc.gnu.org bug 124584).
     auto preparedOp = prepareOperation(operationName, operationString,
                                        std::move(messageSender), parameters,
-                                       timeLimit, accessTokenOk, clientIp);
+                                       timeLimit, accessTokenOk, client.ip_);
     auto& [makeQec, cancellationHandle, cancelTimeoutOnDestruction] =
         preparedOp;
     try {
@@ -1123,14 +1128,14 @@ CPP_template_def(typename RequestT)(
 ad_utility::websocket::OwningQueryId Server::getQueryId(
     const RequestT& request, std::string_view query,
     ad_utility::websocket::QueryOperation operationType,
-    std::string_view clientIp) {
+    ad_utility::websocket::ClientInfo client) {
   using ad_utility::websocket::OwningQueryId;
   std::string_view queryIdHeader = request.base()["Query-Id"];
   if (queryIdHeader.empty()) {
-    return queryRegistry_.uniqueId(query, operationType, clientIp);
+    return queryRegistry_.uniqueId(query, operationType, client);
   }
   auto queryId = queryRegistry_.uniqueIdFromString(
-      std::string(queryIdHeader), query, operationType, clientIp);
+      std::string(queryIdHeader), query, operationType, client);
   if (!queryId) {
     throw QueryAlreadyInUseError{queryIdHeader};
   }
@@ -1205,11 +1210,11 @@ ad_utility::websocket::MessageSender Server::createMessageSender(
     const std::weak_ptr<ad_utility::websocket::QueryHub>& queryHub,
     const RequestT& request, std::string_view operationString,
     ad_utility::websocket::QueryOperation operationType,
-    std::string_view clientIp) {
+    ad_utility::websocket::ClientInfo client) {
   auto queryHubLock = queryHub.lock();
   AD_CORRECTNESS_CHECK(queryHubLock);
   ad_utility::websocket::MessageSender messageSender{
-      getQueryId(request, operationString, operationType, clientIp),
+      getQueryId(request, operationString, operationType, client),
       *queryHubLock};
   return messageSender;
 }
@@ -1664,7 +1669,7 @@ template ad_utility::websocket::MessageSender
 Server::createMessageSender<Server::StringBodyRequest>(
     const std::weak_ptr<ad_utility::websocket::QueryHub>&,
     const StringBodyRequest&, std::string_view,
-    ad_utility::websocket::QueryOperation, std::string_view);
+    ad_utility::websocket::QueryOperation, ad_utility::websocket::ClientInfo);
 
 // _____________________________________________________________________________
 Awaitable<qlever::IndexSwapConfig> Server::rebuildIndex(
