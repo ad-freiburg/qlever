@@ -215,7 +215,7 @@ std::shared_ptr<PathSearch> PathSearch::bindSides(
   AD_CONTRACT_CHECK(!sourceCol.has_value() || !isSourceBound());
   AD_CONTRACT_CHECK(!targetCol.has_value() || !isTargetBound());
   // The subtrees are shared, they are never modified.
-  auto copy = std::make_shared<PathSearch>(*this);
+  auto copy = makeShared<PathSearch>(*this);
   if (sourceCol.has_value() && targetCol.has_value()) {
     copy->sourceAndTargetTree_ = std::move(op);
   } else if (sourceCol.has_value()) {

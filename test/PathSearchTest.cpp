@@ -842,8 +842,8 @@ TEST(PathSearchTest, sourceAndTargetBound) {
               ::testing::UnorderedElementsAreArray(expected));
 }
 
-// Sources and targets from the same tree are pairs, even for a cartesian
-// search, and duplicate pairs yield duplicate paths.
+// Test that sources and targets from the same tree are pairs, even for a
+// cartesian search, and that duplicate pairs yield duplicate paths.
 TEST(PathSearchTest, sourceAndTargetBoundArePairs) {
   auto sub = makeIdTableFromVector({{0, 1}, {1, 2}, {3, 2}});
   auto sideTable = makeIdTableFromVector({{0, 1}, {3, 2}, {3, 2}});
@@ -878,7 +878,7 @@ TEST(PathSearchTest, sourceAndTargetBoundArePairs) {
               ::testing::UnorderedElementsAreArray(expected));
 }
 
-// A side that is bound to an empty result matches no paths.
+// Test that a side that is bound to an empty result matches no paths.
 TEST(PathSearchTest, boundSideIsEmpty) {
   Vars vars = {Variable{"?start"}, Variable{"?end"}};
   PathSearchConfiguration config{PathSearchAlgorithm::ALL_PATHS,
@@ -946,7 +946,7 @@ TEST(PathSearchTest, clone) {
   }
 }
 
-// `bindSides` binds a copy and leaves the original unbound.
+// Test that `bindSides` binds a copy and leaves the original unbound.
 TEST(PathSearchTest, bindSides) {
   Vars vars = {Variable{"?start"}, Variable{"?end"}};
   PathSearchConfiguration config{PathSearchAlgorithm::ALL_PATHS,

@@ -1679,8 +1679,8 @@ TEST(QueryPlanner, PathSearchBothBoundIndividually) {
       qec);
 }
 
-// A sibling with columns other than the source or target is not bound, because
-// the path search does not output these columns.
+// Test that a sibling with columns other than the source or target is not
+// bound, because the path search does not output these columns.
 TEST(QueryPlanner, PathSearchSourceNotBoundToSiblingWithOtherColumns) {
   auto scan = h::IndexScanFromStrings;
   auto qec = ad_utility::testing::getQec("<x> <p> <y>. <y> <p> <z>");
@@ -1715,8 +1715,8 @@ TEST(QueryPlanner, PathSearchSourceNotBoundToSiblingWithOtherColumns) {
       qec);
 }
 
-// A possibly undefined sibling column is not bound, because an undefined value
-// matches paths from any source.
+// Test that a possibly undefined sibling column is not bound, because an
+// undefined value matches paths from any source.
 TEST(QueryPlanner, PathSearchSourceNotBoundToUndefinedColumn) {
   auto scan = h::IndexScanFromStrings;
   auto qec = ad_utility::testing::getQec("<x> <p> <y>. <y> <p> <z>");
