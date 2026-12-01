@@ -440,15 +440,21 @@ TEST(NamedCachedQueryBlobManager, compressionLevel) {
         Manager::compressBlob(ql::span<const char>{original}, level);
     EXPECT_THAT(decompressOrFail(compressed),
                 ::testing::ElementsAreArray(original));
-    return compressed.size();
+    // The blob is exactly the ZSTD frame of the given level.
+    EXPECT_EQ(compressed,
+              ZstdWrapper::compress(original.data(), original.size(), level));
+    return compressed;
   };
   auto fast = compressWithLevel(-50);
   auto defaultLevel = compressWithLevel(defaultBlobCompressionLevel);
   auto strong = compressWithLevel(19);
-  EXPECT_EQ(Manager::compressBlob(ql::span<const char>{original}).size(),
+  EXPECT_EQ(Manager::compressBlob(ql::span<const char>{original}),
             defaultLevel);
-  EXPECT_GT(fast, defaultLevel);
-  EXPECT_LT(strong, defaultLevel);
+  EXPECT_GT(fast.size(), defaultLevel.size());
+  // A higher level does not necessarily give a smaller result (e.g. with
+  // ZSTD 1.4.8, level 19 is larger than level 1 for this input), so only check
+  // that the level makes a difference.
+  EXPECT_NE(strong, defaultLevel);
 
   // The level of `BlobSerializationConfig` is passed on, and blobs of all
   // levels can be loaded.
