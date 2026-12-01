@@ -379,6 +379,21 @@ void mapTripleToIds(Triple&& triple, ItemMapManager& map, IndexPtr* index,
     // Update the counter for the number of `ql:has-word` triples.
     numHasWordTriples += lt.wordFrequencies_.size();
   }
+  // Entail the triple '?p rdf:type rdf:Property' (rdf-predicates)
+  result.push_back(IdRow{
+      spoIds[1],
+      map.getId(TripleComponent{ad_utility::triple_component::Iri::fromIriref(
+          "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>")}),
+      map.getId(TripleComponent{ad_utility::triple_component::Iri::fromIriref(
+          "<http://www.w3.org/1999/02/22-rdf-syntax-ns#Property>")}),
+      tripleGraphId});
+
+  // Entail the triple '?p rdfs:subPropertyOf ?p' (rdfs5)
+  result.push_back(IdRow{
+      spoIds[1],
+      map.getId(TripleComponent{ad_utility::triple_component::Iri::fromIriref(
+          "<http://www.w3.org/2000/01/rdf-schema#subPropertyOf>")}),
+      spoIds[1], tripleGraphId});
 }
 
 // Return type of `IndexImpl::buildPartialVocabularies`.
