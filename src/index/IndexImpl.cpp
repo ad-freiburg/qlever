@@ -1195,9 +1195,6 @@ void IndexImpl::createFromOnDiskIndex(const std::string& onDiskBase,
   auto recordLoadedPermutations = [this](auto allPermutations,
                                          auto& loadedPermutations) {
     loadedPermutations.clear();
-    if (doNotLoadPermutations_) {
-      return;
-    }
     ql::ranges::copy_if(
         allPermutations, std::back_inserter(loadedPermutations),
         [this](auto permutation) { return hasPermutation(permutation); });
@@ -2155,7 +2152,8 @@ std::shared_ptr<const Permutation> IndexImpl::getPermutationPtr(
 
 // ____________________________________________________________________________
 bool IndexImpl::hasPermutation(Permutation::Enum permutation) const {
-  return getPermutation(permutation).isLoaded();
+  auto permutationPtr = getPermutationPtr(permutation);
+  return permutationPtr != nullptr && permutationPtr->isLoaded();
 }
 
 // ____________________________________________________________________________

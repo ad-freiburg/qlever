@@ -55,6 +55,14 @@ const std::vector<std::string> queries{
     "SELECT ?p (COUNT(?s) AS ?c) { ?s ?p ?o } GROUP BY ?p ORDER BY ?p",
 };
 
+// Copy the `permutations` (a `ql::span`) into a `std::vector`. This is needed
+// for the matchers of GoogleTest, which cannot print the `ql::span` of the
+// C++17 mode.
+std::vector<Permutation::Enum> toVector(
+    ql::span<const Permutation::Enum> permutations) {
+  return {permutations.begin(), permutations.end()};
+}
+
 // Return the results of all the `queries` on the `engine` in TSV format.
 std::vector<std::string> runQueries(Qlever& engine) {
   std::vector<std::string> results;
@@ -110,7 +118,7 @@ TEST(PermutationSubset, sameResultsAsWithAllPermutations) {
   Qlever engine{buildIndex(true, "psoPos")};
   {
     const auto& index = engine.indexAndViewsSnapshot()->index_;
-    EXPECT_THAT(index.loadedPermutations(),
+    EXPECT_THAT(toVector(index.loadedPermutations()),
                 ElementsAre(Permutation::PSO, Permutation::POS));
     EXPECT_TRUE(index.hasPermutation(Permutation::PSO));
     EXPECT_FALSE(index.hasPermutation(Permutation::SPO));
@@ -158,6 +166,6 @@ TEST(PermutationSubset, firstLoadedPermutation) {
   AD_EXPECT_THROW_WITH_MESSAGE(
       index.getFirstLoadedPermutation({Permutation::SPO, Permutation::OSP}),
       HasSubstr("None of the permutations SPO, OSP is loaded"));
-  EXPECT_THAT(index.loadedPermutations<true>(),
+  EXPECT_THAT(toVector(index.loadedPermutations<true>()),
               ElementsAre(Permutation::PSO, Permutation::POS));
 }

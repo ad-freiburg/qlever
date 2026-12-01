@@ -943,7 +943,8 @@ void QueryPlanner::seedWithoutSuitablePermutation(
   // is fixed in the `triple` (in case of a tie the first one in the order of
   // `Permutation::ALL`).
   auto numFixedPrefixColumns = [&components](Permutation::Enum permutation) {
-    const auto& keys = Permutation::toKeyOrder(permutation).keys();
+    auto keyOrder = Permutation::toKeyOrder(permutation);
+    const auto& keys = keyOrder.keys();
     size_t result = 0;
     while (result < 3 && !components.at(keys.at(result))->isVariable()) {
       ++result;
@@ -958,7 +959,8 @@ void QueryPlanner::seedWithoutSuitablePermutation(
     }
   }
   AD_CORRECTNESS_CHECK(best.has_value());
-  const auto& keys = Permutation::toKeyOrder(best.value()).keys();
+  auto keyOrder = Permutation::toKeyOrder(best.value());
+  const auto& keys = keyOrder.keys();
 
   // Replace each fixed column after the prefix and each repeated occurrence of
   // a variable by a new variable, and add a filter that checks for the
