@@ -274,6 +274,9 @@ class NamedCachedQueryBlobManager {
   // `compressionLevel` (the negative levels are the fast levels of ZSTD). The
   // level is not stored in the blob, and a blob can be decompressed regardless
   // of its level.
+  //
+  // NOTE: Level 0 is the default level of ZSTD (3, not a level between -1 and
+  // 1), and a level outside of the range of ZSTD is clamped to that range.
   static std::vector<char> compressBlob(
       ql::span<const char> uncompressedBlob,
       int compressionLevel = defaultBlobCompressionLevel);

@@ -153,21 +153,23 @@ DecompressedBlobOrError applyBlobDiffToDecompressedBase(
     ad_utility::MemorySize maxTargetSize);
 
 // Apply `diffFile` to the compressed blob `compressedBase` and return the
-// compressed target blob (a standard blob that can be loaded by
-// `Qlever::deserializeVocabAndNamedCacheFromCompressedBlob`), which is
-// compressed with the ZSTD `compressionLevel`. Report an error if the base
-// cannot be decompressed, or in the cases of `applyBlobDiffToDecompressedBase`.
-// The `maxTargetSize` limits the size of the decompressed target (see
-// `readBlobDiffHeader`). Do not throw for any input, except if the decompressed
-// base or the target cannot be allocated.
+// target blob, compressed with the ZSTD `compressionLevel` (a standard blob
+// that can be loaded by
+// `Qlever::deserializeVocabAndNamedCacheFromCompressedBlob`). The
+// `maxTargetSize` limits the size of the decompressed target (see
+// `readBlobDiffHeader`).
+//
+// Report an error if the base cannot be decompressed, or in the cases of
+// `applyBlobDiffToDecompressedBase`. Do not throw for any input, except if the
+// decompressed base or the target cannot be allocated.
 //
 // NOTE: The compression level is not stored in a blob or in a diff. The result
 // is thus identical byte for byte to the compressed target on the side that
-// computed the diff only if both sides use the same `compressionLevel`. This is
-// not a correctness issue (the decompressed target is always validated against
-// the checksum in the diff, and a blob can be decompressed regardless of its
-// level), but a different level makes sanity checks that compare the
-// compressed blobs directly harder.
+// computed the diff only if both sides use the same `compressionLevel` (and
+// the same version of ZSTD). A different level is not a correctness issue (the
+// decompressed target is always validated against the checksum in the diff,
+// and a blob can be decompressed regardless of its level). It only rules out
+// sanity checks that compare the compressed blobs directly.
 BlobOrError applyBlobDiffToCompressedBase(
     ql::span<const char> compressedBase, ql::span<const char> diffFile,
     ad_utility::MemorySize maxTargetSize,
