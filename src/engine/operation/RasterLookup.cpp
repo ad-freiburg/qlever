@@ -451,6 +451,9 @@ Result RasterLookup::computeResult([[maybe_unused]] bool requestLaziness) {
     size_t firstBandColumn = input.numColumns();
     for (size_t inputRow = 0; inputRow < input.numRows(); ++inputRow) {
       checkCancellation();
+      // Send the runtime information now and then, so that the client sees
+      // that the query is still running while this operation computes.
+      signalQueryUpdate(RuntimeInformation::SendPriority::IfDue);
       qlever::raster::RasterFile* rasterFile = rasterFileForRow(inputRow);
       if (rasterFile == nullptr) {
         ++numRowsWithoutRaster;
