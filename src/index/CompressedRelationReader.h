@@ -369,8 +369,9 @@ class CompressedRelationReader {
   // Get the exact size of the result of the scan, taking the given located
   // triples into account. This requires locating the triples exactly in each
   // of the relevant blocks, which reads the first and the last block of the
-  // scan and all the blocks that contain located triples. The
-  // `cancellationHandle` is checked before each of these reads.
+  // scan and all the blocks that contain located triples or a triple that
+  // occurs in several graphs. The `cancellationHandle` is checked before each
+  // of these reads.
   size_t getResultSizeOfScan(
       const ScanSpecAndBlocks& scanSpecAndBlocks,
       const LocatedTriplesPerBlock& locatedTriplesPerBlock,
@@ -471,18 +472,26 @@ class CompressedRelationReader {
   // its first `numColumns` columns, are already known from its metadata alone,
   // including the number of triples. In addition to
   // `columnValuesAreKnownFromMetadata` this requires that there are no delta
-  // triples for the block at all.
+  // triples for the block at all, and no triples that occur in several graphs
+  // (which a scan without the graph column yields only once).
   static bool contentsAreKnownFromMetadata(
       const CompressedBlockMetadata& block, size_t numColumns,
       const LocatedTriplesPerBlock& locatedTriples);
 
   // Determine the distinct values and their counts for the column at
-  // `columnIndex` (must be 0 or 1). Used for GROUP BY optimizations.
+  // `columnIndex` (must be 0 or 1, and the first column that the `scanSpec`
+  // doesn't fix). Used for GROUP BY optimizations. The `limitOffset` applies
+  // to the rows of the scan, not to the result.
+  //
+  // NOTE: The counts of the blocks whose contents are known from their
+  // metadata (see `contentsAreKnownFromMetadata`) are taken from there. The
+  // other blocks are read, decompressed, and counted on the `executor` (see
+  // `lazyScan`), so this function must not be called from one of its threads.
   IdTable getDistinctColIdsAndCounts(
       ColumnIndex columnIndex, const ScanSpecAndBlocks& scanSpecAndBlocks,
       const CancellationHandle& cancellationHandle,
       const LocatedTriplesPerBlock& locatedTriplesPerBlock,
-      const LimitOffsetClause& limitOffset) const;
+      qlever::Executor executor, const LimitOffsetClause& limitOffset) const;
 
   std::optional<CompressedRelationMetadata> getMetadataForSmallRelation(
       const ScanSpecAndBlocks& scanSpecAndBlocks, Id col0Id,
@@ -591,6 +600,20 @@ class CompressedRelationReader {
       const CompressedBlockMetadata& blockMetadata,
       std::optional<std::reference_wrapper<LazyScanMetadata>> scanMetadata,
       const LocatedTriplesPerBlock&) const;
+
+  // Read, decompress, and postprocess the `relevantBlockMetadata` concurrently
+  // on the `executor` (see `lazyScan`), and apply the `transform` to each of
+  // the blocks there as well. Return a view that yields, in order, a pair of
+  // the transformed block (`std::nullopt` if the block was skipped because of
+  // its graphs) and the statistics of reading it.
+  template <typename Transform>
+  auto readBlocksConcurrently(
+      const ScanSpecification& scanSpec,
+      std::vector<CompressedBlockMetadata> relevantBlockMetadata,
+      ColumnIndicesRef additionalColumns, CancellationHandle cancellationHandle,
+      const LocatedTriplesPerBlock& locatedTriplesPerBlock,
+      qlever::Executor executor, std::optional<ColumnIndices> columnSubset,
+      Transform transform) const;
 
   // Return a vector that consists of the concatenation of `baseColumns` and
   // `additionalColumns`

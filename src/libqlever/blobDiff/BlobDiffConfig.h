@@ -18,12 +18,14 @@
 
 #include "index/vocabulary/VocabularyType.h"
 #include "libqlever/blobDiff/BlobDiff.h"
+#include "util/json.h"
 
 namespace qlever {
 
-// The configuration of the weekly blob diff workflow (see `BlobDiffProducer`).
-// It is read from a YAML file of the following form (all keys of `index`,
-// `blob`, and `geoCompaction` are optional, unknown keys are rejected):
+// The configuration of the weekly blob diff workflow. It is read from a YAML
+// file of the following form (all keys of `index`, `blob`, and `geoCompaction`
+// are optional; unknown keys, duplicate keys, and more than one YAML document
+// are rejected):
 //
 // index:
 //   vocabularyType: in-memory-compressed
@@ -58,14 +60,28 @@ struct BlobDiffConfig {
     std::optional<double> simplificationMeters_;
   };
 
-  // The vocabulary of the index. It has to be one that is held in memory,
-  // because the on-disk vocabularies cannot be serialized into a blob.
+  // The settings of the `index` section. They are passed on unchanged to the
+  // fields of `IndexBuilderConfig` (see `Qlever.h`) with the same names (the
+  // `vocabularyType_` to its `vocabType_`), which correspond to the options of
+  // `qlever-index` that are named below. See there for their meaning.
+
+  // The vocabulary of the index (`--vocabulary-type`). It has to be one that is
+  // held in memory, because the on-disk vocabularies cannot be serialized into
+  // a blob.
   ad_utility::VocabularyType vocabularyType_{
       ad_utility::VocabularyType::Enum::InMemoryCompressed};
-  // The number of threads for building the index (the default if unset).
+  // The number of threads for building the index (`--num-threads`, the default
+  // of `IndexBuilderConfig` if unset).
   std::optional<size_t> numThreads_;
+  // The regexes of the IRIs that are treated as blank nodes
+  // (`--iri-as-blank-node-regexes`).
   std::vector<std::string> blankNodeIriRegexes_;
+  // The IRI prefixes whose IRIs (the prefix followed by digits) are encoded
+  // directly into their `Id` (`--encode-as-id`).
   std::vector<std::string> prefixesForIdEncodedIris_;
+  // The JSON file with further settings of the index build
+  // (`--settings-file`), no file if empty. A relative path is relative to the
+  // working directory (see `fromFile` for a path from a config file).
   std::string settingsFile_;
 
   // The vocabulary entries that are left out of the blob, see
@@ -87,25 +103,41 @@ struct BlobDiffConfig {
   size_t maxGeoSegments_ = 8;
   double maxDeadShapeRatio_ = 0.3;
 
+  // The queries whose results are pinned, in the order of the config.
   std::vector<NamedQuery> namedQueries_;
 
   // Parse and validate a config from its YAML representation. Throw with a
-  // descriptive message if the YAML is malformed, contains unknown keys, has
-  // duplicate query names, a geo variable that does not start with `?`, a
-  // simplification that is not positive, or an on-disk vocabulary type.
+  // descriptive message if the YAML is malformed, has more than one document,
+  // contains unknown or duplicate keys, has duplicate query names, a geo
+  // variable that is not a valid variable starting with `?`, a value that is
+  // out of range, or an on-disk vocabulary type.
   static BlobDiffConfig fromYaml(std::string_view yaml);
 
-  // Read the file `path` and call `fromYaml` on its content.
+  // Read the file `path` and call `fromYaml` on its content. A relative
+  // `index.settingsFile` is resolved against the directory of `path`, so that a
+  // config file and its settings file can be moved together and do not depend
+  // on the working directory.
   static BlobDiffConfig fromFile(const std::string& path);
 
   // Return the config as YAML (the inverse of `fromYaml`).
   std::string toYaml() const;
 
+  // Return the content of the `settingsFile_` as JSON, or an empty JSON object
+  // if there is no settings file. Throw if the file cannot be read or is not
+  // valid JSON.
+  nlohmann::json readSettingsJson() const;
+
   // Return a hex string that identifies all settings that influence the
   // content of the index and of the decompressed blob (everything except the
   // geo compaction thresholds, the number of threads, the compression levels,
-  // and the checksums of the diffs). It is stored in the state of the producer
-  // to detect that the config changed between two weeks.
+  // and the checksums of the diffs). Throw like `readSettingsJson`.
+  //
+  // NOTE 1: The fingerprint covers the content of the `settingsFile_` (see
+  // `readSettingsJson`), not its path. The content is hashed in its parsed
+  // form, so changes of its formatting do not change the fingerprint.
+  //
+  // NOTE 2: The producer of the diffs stores the fingerprint in its state, to
+  // detect that the config changed between two weeks.
   std::string fingerprint() const;
 };
 

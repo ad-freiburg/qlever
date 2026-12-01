@@ -26,7 +26,7 @@
 #include "libqlever/blobDiff/BlobDiff.h"
 #include "libqlever/blobDiff/BlobDiffQueries.h"
 #include "libqlever/blobDiff/TurtleDelta.h"
-#include "parser/BlankNodeAdder.h"
+#include "parser/RdfParser.h"
 #include "util/CryptographicHashUtils.h"
 #include "util/File.h"
 #include "util/FilesystemHelpers.h"
@@ -205,20 +205,19 @@ BlobDiffProducer::WeeklyResult stepImpl(const BlobDiffConfig& config,
                                         const nlohmann::json& oldState) {
   BlobDiffProducer::WeeklyResult result;
   Qlever qlever{engineConfigOf(paths)};
-  auto snapshot = qlever.indexAndViewsSnapshot();
-  Index& index = snapshot->index_;
 
-  // Compute the changes of the data as delta triples, and apply them. The
-  // `adder` keeps the new words alive until the delta triples are applied.
-  BlankNodeAdder adder{index.getBlankNodeManager()};
+  // Compute the changes of the data as delta triples, and apply them (which
+  // also clears the caches).
+  //
+  // TODO<joka921> Pass the parser settings of the index build. They are
+  // currently not stored in the index (see the `TODO` at
+  // `blobDiff::computeTripleDelta`), so the defaults are used.
   auto delta = blobDiff::computeTripleDelta(paths.currentTurtle_, newTurtleFile,
-                                            index, adder);
+                                            qlever.indexSnapshot(), {});
   result.numInsertedTriples_ = delta.toInsert_.size();
   result.numDeletedTriples_ = delta.toDelete_.size();
-  blobDiff::applyTripleDelta(index, std::move(delta));
+  qlever.applyTripleDelta(std::move(delta));
 
-  // The direct update path does not clear the caches, but
-  // `blobDiff::pinAllQueries` does.
   blobDiff::pinAllQueries(qlever, config);
 
   // The base is the previous blob, loaded into an instance without index.
@@ -274,7 +273,7 @@ std::vector<char> BlobDiffProducer::init(const BlobDiffConfig& config,
   }
   indexConfig.blankNodeIriRegexes_ = config.blankNodeIriRegexes_;
   indexConfig.prefixesForIdEncodedIris_ = config.prefixesForIdEncodedIris_;
-  indexConfig.settingsFile_ = config.settingsFile_;
+  indexConfig.settingsJson_ = config.readSettingsJson();
   Qlever::buildIndex(indexConfig);
 
   Qlever qlever{engineConfigOf(paths)};

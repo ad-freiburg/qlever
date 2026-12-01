@@ -1,5 +1,5 @@
 # The config of the weekly blob diff workflow that is used by the tests of
-# `BlobDiffProducer` and `BlobDiffConfig` (see `BlobDiffConfig.h`).
+# `BlobDiffConfig` (see `BlobDiffConfig.h`).
 index:
   vocabularyType: in-memory-compressed
   numThreads: 4

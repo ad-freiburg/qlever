@@ -13,6 +13,15 @@
 #include <absl/strings/str_join.h>
 #include <yaml-cpp/yaml.h>
 
+#include <cmath>
+#include <filesystem>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "backports/StartsWithAndEndsWith.h"
+#include "backports/algorithm.h"
+#include "rdfTypes/Variable.h"
 #include "util/Algorithm.h"
 #include "util/CryptographicHashUtils.h"
 #include "util/File.h"
@@ -33,13 +42,19 @@ bool hasKey(const YAML::Node& node, const std::string& key) {
   return value.IsDefined() && !value.IsNull();
 }
 
-// Throw if `node` is not a map or has a key that is not in `allowedKeys`.
-// `context` describes where `node` is located in the config.
+// Throw if `node` is not a map, has a key that is not in `allowedKeys`, or has
+// a key more than once. `context` describes where `node` is located in the
+// config.
+//
+// NOTE: YAML forbids duplicate keys, but `yaml-cpp` accepts them, and
+// `node[key]` then silently returns the first value. The iteration below,
+// however, visits all entries, including the duplicates.
 void checkKeys(const YAML::Node& node, const std::string& context,
                const std::vector<std::string>& allowedKeys) {
   if (!node.IsMap()) {
     configError(absl::StrCat("`", context, "` has to be a YAML map."));
   }
+  ad_utility::HashSet<std::string> seenKeys;
   for (const auto& entry : node) {
     if (!entry.first.IsScalar()) {
       configError(
@@ -50,6 +65,10 @@ void checkKeys(const YAML::Node& node, const std::string& context,
       configError(absl::StrCat(
           "unknown key `", key, "` in `", context,
           "`. The allowed keys are: ", absl::StrJoin(allowedKeys, ", "), "."));
+    }
+    if (!seenKeys.insert(key).second) {
+      configError(
+          absl::StrCat("the key `", key, "` occurs twice in `", context, "`."));
     }
   }
 }
@@ -71,14 +90,32 @@ T getOr(const YAML::Node& node, const std::string& key,
   }
 }
 
+// Return the value of `node[key]` as a list of strings, or an empty list if the
+// key is missing. Throw like `getOr`, and if an entry of the list has no value
+// (`yaml-cpp` would silently convert it to the string `null`).
+std::vector<std::string> getStringsOr(const YAML::Node& node,
+                                      const std::string& key,
+                                      const std::string& context) {
+  auto strings = getOr<std::vector<std::string>>(node, key, context, {});
+  if (hasKey(node, key) &&
+      ql::ranges::any_of(
+          node[key], [](const YAML::Node& entry) { return entry.IsNull(); })) {
+    configError(absl::StrCat("`", context, ".", key,
+                             "` has an entry without a value."));
+  }
+  return strings;
+}
+
 // Parse and validate the root node of a config.
 BlobDiffConfig parseConfig(const YAML::Node& yaml) {
   using NamedQuery = BlobDiffConfig::NamedQuery;
   checkKeys(yaml, "<root>", {"index", "blob", "geoCompaction", "namedQueries"});
   BlobDiffConfig config;
+
+  // Parse the `index` section. The vocabulary type has to be one that is held
+  // in memory.
   if (hasKey(yaml, "index")) {
     const YAML::Node index = yaml["index"];
-
     checkKeys(index, "index",
               {"vocabularyType", "numThreads", "blankNodeIriRegexes",
                "prefixesForIdEncodedIris", "settingsFile"});
@@ -107,20 +144,22 @@ BlobDiffConfig parseConfig(const YAML::Node& yaml) {
       }
       config.numThreads_ = numThreads;
     }
-    config.blankNodeIriRegexes_ = getOr<std::vector<std::string>>(
-        index, "blankNodeIriRegexes", "index", {});
-    config.prefixesForIdEncodedIris_ = getOr<std::vector<std::string>>(
-        index, "prefixesForIdEncodedIris", "index", {});
+    config.blankNodeIriRegexes_ =
+        getStringsOr(index, "blankNodeIriRegexes", "index");
+    config.prefixesForIdEncodedIris_ =
+        getStringsOr(index, "prefixesForIdEncodedIris", "index");
     config.settingsFile_ =
         getOr<std::string>(index, "settingsFile", "index", "");
   }
+
+  // Parse the `blob` section.
   if (hasKey(yaml, "blob")) {
     const YAML::Node blob = yaml["blob"];
     checkKeys(blob, "blob",
               {"excludedEntryRegexes", "compressionLevel",
                "diffCompressionLevel", "diffChecksum"});
-    config.excludedEntryRegexes_ = getOr<std::vector<std::string>>(
-        blob, "excludedEntryRegexes", "blob", {});
+    config.excludedEntryRegexes_ =
+        getStringsOr(blob, "excludedEntryRegexes", "blob");
     config.blobCompressionLevel_ = getOr<int>(blob, "compressionLevel", "blob",
                                               config.blobCompressionLevel_);
     if (config.blobCompressionLevel_ < -100 ||
@@ -143,18 +182,28 @@ BlobDiffConfig parseConfig(const YAML::Node& yaml) {
     }
     config.diffChecksumType_ = checksumType.value();
   }
+
+  // Parse the `geoCompaction` section.
   if (hasKey(yaml, "geoCompaction")) {
     const YAML::Node geo = yaml["geoCompaction"];
     checkKeys(geo, "geoCompaction", {"maxSegments", "maxDeadShapeRatio"});
     config.maxGeoSegments_ = getOr<size_t>(geo, "maxSegments", "geoCompaction",
                                            config.maxGeoSegments_);
+    if (config.maxGeoSegments_ == 0) {
+      configError("`geoCompaction.maxSegments` has to be positive.");
+    }
     config.maxDeadShapeRatio_ = getOr<double>(
         geo, "maxDeadShapeRatio", "geoCompaction", config.maxDeadShapeRatio_);
+    // NOTE: The negated form also rejects NaN.
     if (!(config.maxDeadShapeRatio_ >= 0.0 &&
           config.maxDeadShapeRatio_ <= 1.0)) {
       configError("`geoCompaction.maxDeadShapeRatio` has to be in [0, 1].");
     }
   }
+
+  // Parse the `namedQueries` section, which is the only mandatory one (but
+  // may be an empty sequence). Each query needs a unique name and a query
+  // string, the geo index and its simplification are optional.
   if (!hasKey(yaml, "namedQueries") || !yaml["namedQueries"].IsSequence()) {
     configError("`namedQueries` has to be a YAML sequence.");
   }
@@ -183,11 +232,11 @@ BlobDiffConfig parseConfig(const YAML::Node& yaml) {
     }
     if (hasKey(entry, "geoIndexVar")) {
       auto var = getOr<std::string>(entry, "geoIndexVar", "namedQueries[]", "");
-      if (var.size() < 2 || var[0] != '?') {
+      if (!ql::starts_with(var, "?") || !Variable::isValidVariableName(var)) {
         configError(absl::StrCat("`geoIndexVar` of the named query `",
                                  query.name_,
-                                 "` has to be a variable that starts with `?`, "
-                                 "but is `",
+                                 "` has to be a valid variable that starts "
+                                 "with `?`, but is `",
                                  var, "`."));
       }
       query.geoIndexVar_ = std::move(var);
@@ -195,9 +244,11 @@ BlobDiffConfig parseConfig(const YAML::Node& yaml) {
     if (hasKey(entry, "simplificationMeters")) {
       double meters =
           getOr<double>(entry, "simplificationMeters", "namedQueries[]", 0.0);
-      if (!(meters > 0.0)) {
+      // NOTE: The negated form also rejects NaN.
+      if (!(meters > 0.0) || !std::isfinite(meters)) {
         configError(absl::StrCat("`simplificationMeters` of the named query `",
-                                 query.name_, "` has to be positive."));
+                                 query.name_,
+                                 "` has to be positive and finite."));
       }
       if (!query.geoIndexVar_.has_value()) {
         configError(absl::StrCat("the named query `", query.name_,
@@ -248,6 +299,25 @@ YAML::Node toNode(const BlobDiffConfig& config) {
   return yaml;
 }
 
+// Parse the YAML `input` (a string or a stream), which has to consist of
+// exactly one document. `source` names the `input` in error messages.
+template <typename Input>
+YAML::Node loadSingleDocument(Input& input, std::string_view source) {
+  std::vector<YAML::Node> documents;
+  try {
+    documents = YAML::LoadAll(input);
+  } catch (const YAML::Exception& e) {
+    configError(absl::StrCat(source, " is not valid YAML (", e.what(), ")."));
+  }
+  if (documents.size() != 1) {
+    configError(absl::StrCat(source,
+                             " has to consist of exactly one YAML document, "
+                             "but consists of ",
+                             documents.size(), "."));
+  }
+  return documents.front();
+}
+
 // Return `node` as a YAML string.
 std::string emit(const YAML::Node& node) {
   YAML::Emitter emitter;
@@ -258,42 +328,64 @@ std::string emit(const YAML::Node& node) {
 
 // _____________________________________________________________________________
 BlobDiffConfig BlobDiffConfig::fromYaml(std::string_view yaml) {
-  YAML::Node root;
-  try {
-    root = YAML::Load(std::string{yaml});
-  } catch (const YAML::Exception& e) {
-    configError(absl::StrCat("the config is not valid YAML (", e.what(), ")."));
-  }
-  return parseConfig(root);
+  std::string input{yaml};
+  return parseConfig(loadSingleDocument(input, "the config"));
 }
 
 // _____________________________________________________________________________
 BlobDiffConfig BlobDiffConfig::fromFile(const std::string& path) {
-  auto stream = ad_utility::makeIfstream(path);
-  YAML::Node root;
-  try {
-    root = YAML::Load(stream);
-  } catch (const YAML::Exception& e) {
-    configError(absl::StrCat("the file ", path, " is not valid YAML (",
-                             e.what(), ")."));
+  // Reject a directory explicitly (opening it succeeds, and what happens when
+  // reading from it depends on the standard library).
+  if (std::filesystem::is_directory(path)) {
+    configError(absl::StrCat("the file `", path,
+                             "` cannot be read (it is a directory)."));
   }
-  return parseConfig(root);
+  auto stream = ad_utility::makeIfstream(path);
+  auto config = parseConfig(
+      loadSingleDocument(stream, absl::StrCat("the file `", path, "`")));
+
+  // Resolve a relative settings file against the directory of the config.
+  std::filesystem::path settingsFile{config.settingsFile_};
+  if (!config.settingsFile_.empty() && settingsFile.is_relative()) {
+    config.settingsFile_ =
+        (std::filesystem::path{path}.parent_path() / settingsFile)
+            .lexically_normal()
+            .string();
+  }
+  return config;
 }
 
 // _____________________________________________________________________________
 std::string BlobDiffConfig::toYaml() const { return emit(toNode(*this)); }
 
 // _____________________________________________________________________________
+nlohmann::json BlobDiffConfig::readSettingsJson() const {
+  if (settingsFile_.empty()) {
+    return nlohmann::json::object();
+  }
+  try {
+    return nlohmann::json::parse(ad_utility::makeIfstream(settingsFile_));
+  } catch (const nlohmann::json::exception& e) {
+    configError(absl::StrCat("the settings file `", settingsFile_,
+                             "` is not valid JSON (", e.what(), ")."));
+  }
+}
+
+// _____________________________________________________________________________
 std::string BlobDiffConfig::fingerprint() const {
   auto yaml = toNode(*this);
+  // Remove the settings that influence neither the content of the index nor
+  // the decompressed blob: the geo compaction thresholds, the number of
+  // threads, the compression levels of the blobs and of the diffs, and the
+  // checksums of the diffs.
   yaml.remove("geoCompaction");
-  // The number of threads does not influence the content of the index, the
-  // compression levels do not influence the decompressed blobs, and the
-  // checksums of the diffs do not influence the blobs at all.
   yaml["index"].remove("numThreads");
   yaml["blob"].remove("compressionLevel");
   yaml["blob"].remove("diffCompressionLevel");
   yaml["blob"].remove("diffChecksum");
+  // Replace the path of the settings file by its content.
+  yaml["index"].remove("settingsFile");
+  yaml["index"]["settingsJson"] = readSettingsJson().dump();
   auto digest = ad_utility::HashSha256{}(emit(yaml));
   return absl::StrJoin(digest, "", ad_utility::hexFormatter);
 }
