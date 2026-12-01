@@ -106,11 +106,15 @@ EngineConfig buildIndex(bool onlyPsoAndPos, std::string_view suffix) {
 
 }  // namespace
 
-// Check that all queries (also after updates) have the same results with only
+// Test that all queries (also after updates) have the same results with only
 // the PSO and POS permutations as with all six permutations.
 TEST(PermutationSubset, sameResultsAsWithAllPermutations) {
+  // The same knowledge graph with all six permutations (`reference`) and with
+  // only PSO and POS (`engine`).
   Qlever reference{buildIndex(false, "all")};
   Qlever engine{buildIndex(true, "psoPos")};
+
+  // The loaded permutations are as expected.
   {
     const auto& index = engine.indexAndViewsSnapshot()->index_;
     EXPECT_THAT(::ranges::to_vector(index.loadedPermutations()),
@@ -121,6 +125,8 @@ TEST(PermutationSubset, sameResultsAsWithAllPermutations) {
         reference.indexAndViewsSnapshot()->index_.loadedPermutations().size(),
         6);
   }
+
+  // Without updates.
   expectResults(engine, runQueries(reference));
 
   // Apply the same updates to both indexes and compare the results again.
@@ -133,34 +139,45 @@ TEST(PermutationSubset, sameResultsAsWithAllPermutations) {
   expectResults(engine, runQueries(reference));
 }
 
-// A query for which none of the loaded permutations is suitable is answered
-// with a warning.
+// Test that a query for which none of the loaded permutations is suitable is
+// answered with a warning.
 TEST(PermutationSubset, warningForDegenerateScan) {
   Qlever engine{buildIndex(true, "")};
+
+  // For this query, neither PSO nor POS is suitable.
   auto result =
       engine.query("SELECT * { <a> ?p ?o }", ad_utility::MediaType::qleverJson);
   EXPECT_THAT(result, HasSubstr("None of the loaded permutations is suitable "
                                 "for the triple pattern <a> ?p ?o"));
+
   // For this query, the PSO permutation is suitable.
   result = engine.query("SELECT * { <a> <p> ?o }",
                         ad_utility::MediaType::qleverJson);
   EXPECT_THAT(result, Not(HasSubstr("None of the loaded permutations")));
 }
 
-// _____________________________________________________________________________
+// Test `firstLoadedPermutation`, `getFirstLoadedPermutation`, and the list of
+// the loaded internal permutations for an index with only PSO and POS.
 TEST(PermutationSubset, firstLoadedPermutation) {
   Qlever engine{buildIndex(true, "")};
   const auto& index = engine.indexAndViewsSnapshot()->index_.getImpl();
+
+  // The result is `nullptr` if none of the permutations is loaded, otherwise
+  // the first one that is loaded.
   EXPECT_EQ(index.firstLoadedPermutation({Permutation::SPO, Permutation::OSP}),
             nullptr);
   EXPECT_EQ(index.firstLoadedPermutation({Permutation::SPO, Permutation::POS}),
             &index.getPermutation(Permutation::POS));
+
+  // The same, but with an exception if none of the permutations is loaded.
   EXPECT_EQ(
       &index.getFirstLoadedPermutation({Permutation::SPO, Permutation::PSO}),
       &index.getPermutation(Permutation::PSO));
   AD_EXPECT_THROW_WITH_MESSAGE(
       index.getFirstLoadedPermutation({Permutation::SPO, Permutation::OSP}),
       HasSubstr("None of the permutations SPO, OSP is loaded"));
+
+  // The internal permutations are loaded together with PSO and POS.
   EXPECT_THAT(::ranges::to_vector(index.loadedPermutations<true>()),
               ElementsAre(Permutation::PSO, Permutation::POS));
 }

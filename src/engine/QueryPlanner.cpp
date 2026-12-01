@@ -883,12 +883,16 @@ void QueryPlanner::seedFromOrdinaryTriple(
                          static_cast<size_t>(triple.p_.isVariable()) +
                          static_cast<size_t>(triple.o_.isVariable());
   // Of the scans that would be used if all permutations were loaded, add those
-  // whose permutation is loaded. If no permutation is loaded at all (for
-  // example, for an index that was loaded from a blob), add all of them, their
-  // execution then reports the missing permutation. The filters that these
-  // scans require only depend on the triple, not on the permutation. They are
-  // only recorded here and added below, because they are not needed if none of
-  // the scans can be used (see `seedWithoutSuitablePermutation`).
+  // whose permutation is loaded. If there is none, fall back to
+  // `seedWithoutSuitablePermutation`.
+  //
+  // NOTE 1: If no permutation is loaded at all (for example, for an index that
+  // was loaded from a blob), all the scans are added. The creation of the
+  // first one then throws an exception that names the missing permutation.
+  //
+  // NOTE 2: The filters that these scans require only depend on the triple,
+  // not on the permutation. They are only recorded here and added below,
+  // because they are not needed for the fallback.
   const auto& index = _qec->getIndex();
   bool noPermutationIsLoaded = index.loadedPermutations().empty();
   bool anyScanWasAdded = false;

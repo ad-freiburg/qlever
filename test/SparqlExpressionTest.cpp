@@ -3291,7 +3291,8 @@ TEST(SparqlExpression, structureInspection) {
 
 }  // anonymous namespace
 
-// _____________________________________________________________________________
+// Test that `makeExpressionFromTripleComponent` creates the right kind of
+// expression for each kind of `TripleComponent`.
 TEST(TripleComponentExpression, makeExpressionFromTripleComponent) {
   using namespace sparqlExpression;
   using ad_utility::testing::iri;
@@ -3313,6 +3314,7 @@ TEST(TripleComponentExpression, makeExpressionFromTripleComponent) {
   };
   using ad_utility::use_type_identity::ti;
 
+  // Variables, IRIs, and literals have an expression type of their own.
   EXPECT_THAT(valueAs(make(Variable{"?x"}), ti<Variable>),
               ::testing::Optional(Variable{"?x"}));
   EXPECT_THAT(valueAs(make(iri("<a>")), ti<TripleComponent::Iri>),
@@ -3320,6 +3322,7 @@ TEST(TripleComponentExpression, makeExpressionFromTripleComponent) {
   auto literal = tripleComponentLiteral("\"x\"", "@en");
   EXPECT_THAT(valueAs(make(literal), ti<TripleComponent::Literal>),
               ::testing::Optional(literal));
+
   // All other values are directly encoded in an `Id`.
   EXPECT_THAT(valueAs(make(42), ti<Id>),
               ::testing::Optional(Id::makeFromInt(42)));
