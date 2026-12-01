@@ -9,15 +9,11 @@
 
 #include "libqlever/blobDiff/BlobDiff.h"
 
-#include <absl/crc/crc32c.h>
 #include <absl/strings/str_cat.h>
 #include <absl/strings/str_format.h>
 
-#include <cstring>
-
 #include "backports/algorithm.h"
 #include "libqlever/NamedCachedQueryBlobManager.h"
-#include "util/CryptographicHashUtils.h"
 #include "util/Exception.h"
 #include "util/TransparentFunctors.h"
 #include "util/compressionUsingZstd/ZstdWrapper.h"
@@ -62,55 +58,6 @@ BlobDiffError wrongBaseError() {
 }  // namespace
 
 // _____________________________________________________________________________
-std::string_view toString(BlobChecksumType type) {
-  switch (type) {
-    case BlobChecksumType::none:
-      return "none";
-    case BlobChecksumType::crc32c:
-      return "crc32c";
-    case BlobChecksumType::sha256:
-      return "sha256";
-  }
-  AD_FAIL();
-}
-
-// _____________________________________________________________________________
-std::optional<BlobChecksumType> blobChecksumTypeFromString(
-    std::string_view name) {
-  for (auto type : {BlobChecksumType::none, BlobChecksumType::crc32c,
-                    BlobChecksumType::sha256}) {
-    if (toString(type) == name) {
-      return type;
-    }
-  }
-  return std::nullopt;
-}
-
-// _____________________________________________________________________________
-BlobDiffHeader::Checksum blobChecksum(ql::span<const char> bytes,
-                                      BlobChecksumType type) {
-  BlobDiffHeader::Checksum result{};
-  std::string_view view{bytes.data(), bytes.size()};
-  switch (type) {
-    case BlobChecksumType::none:
-      break;
-    case BlobChecksumType::crc32c: {
-      auto crc = static_cast<uint32_t>(absl::ComputeCrc32c(view));
-      std::memcpy(result.data(), &crc, sizeof(crc));
-      break;
-    }
-    case BlobChecksumType::sha256: {
-      auto digest = ad_utility::HashSha256{}(view);
-      AD_CORRECTNESS_CHECK(digest.size() == result.size());
-      ql::ranges::transform(digest, result.begin(),
-                            ad_utility::staticCast<char>);
-      break;
-    }
-  }
-  return result;
-}
-
-// _____________________________________________________________________________
 std::vector<char> computeBlobDiff(ql::span<const char> base,
                                   ql::span<const char> target,
                                   const BlobDiffOptions& options) {
@@ -120,7 +67,7 @@ std::vector<char> computeBlobDiff(ql::span<const char> base,
   writer.reserve(headerSize + payload.size());
   writer << diffFileMagic;
   writer << diffFileVersion;
-  writer << static_cast<uint8_t>(options.checksumType_);
+  writer << static_cast<uint8_t>(options.checksumType_.value());
   writer << static_cast<uint64_t>(base.size());
   writer << blobChecksum(base, options.checksumType_);
   writer << static_cast<uint64_t>(target.size());
@@ -156,13 +103,13 @@ BlobDiffHeaderOrError readBlobDiffHeader(ql::span<const char> diffFile,
   BlobDiffHeader header;
   uint8_t checksumType = 0;
   reader >> checksumType;
-  if (checksumType > static_cast<uint8_t>(BlobChecksumType::sha256)) {
+  if (checksumType >= BlobChecksumType::numValues()) {
     return makeError(ErrorType::invalidChecksumType,
                      "The blob diff file has the unknown checksum type ",
                      static_cast<int>(checksumType),
                      " (the file is corrupted)");
   }
-  header.checksumType_ = static_cast<BlobChecksumType>(checksumType);
+  header.checksumType_ = static_cast<BlobChecksumType::Enum>(checksumType);
   reader >> header.baseSize_;
   reader >> header.baseChecksum_;
   reader >> header.targetSize_;
@@ -313,7 +260,7 @@ std::string describeBlobDiff(ql::span<const char> diffFile) {
       "checksums: %s",
       diffFile.size(), header.baseSize_, header.targetSize_,
       header.payloadSize_, percent(header.payloadSize_, header.targetSize_),
-      toString(header.checksumType_));
+      header.checksumType_.toString());
 }
 
 }  // namespace qlever::blobDiff

@@ -180,20 +180,18 @@ TEST(BlobDiffConfig, parsing) {
       parse("blob:\n  diffCompressionLevel: 23\nnamedQueries: []"),
       HasSubstr("diffCompressionLevel"));
   // The checksums of the diffs.
-  for (auto type :
-       {blobDiff::BlobChecksumType::none, blobDiff::BlobChecksumType::crc32c,
-        blobDiff::BlobChecksumType::sha256}) {
-    auto parsed =
-        parse(absl::StrCat("blob:\n  diffChecksum: ", blobDiff::toString(type),
-                           "\nnamedQueries: []"));
+  for (blobDiff::BlobChecksumType type : blobDiff::BlobChecksumType::all()) {
+    auto parsed = parse(
+        absl::StrCat("blob:\n  diffChecksum: ", type, "\nnamedQueries: []"));
     EXPECT_EQ(parsed.diffChecksumType_, type);
     EXPECT_EQ(BlobDiffConfig::fromYaml(parsed.toYaml()).diffChecksumType_,
               type);
   }
   AD_EXPECT_THROW_WITH_MESSAGE(
       parse("blob:\n  diffChecksum: md5\nnamedQueries: []"),
-      HasSubstr("`blob.diffChecksum` has to be one of `none`, `crc32c`, and "
-                "`sha256`, but is `md5`"));
+      HasSubstr("`blob.diffChecksum`: \"md5\" is not a valid blob diff "
+                "checksum type. The currently supported values are none, "
+                "crc32c, sha256"));
 
   // A file that is not YAML, a file that does not exist, and a directory are
   // rejected.

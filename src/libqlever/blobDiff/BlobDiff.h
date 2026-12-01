@@ -12,13 +12,12 @@
 
 #include <array>
 #include <cstdint>
-#include <optional>
 #include <string>
-#include <string_view>
 #include <variant>
 #include <vector>
 
 #include "backports/span.h"
+#include "libqlever/blobDiff/BlobChecksum.h"
 #include "util/UninitializedAllocator.h"
 #include "util/memorySize/MemorySize.h"
 
@@ -60,30 +59,9 @@ namespace qlever::blobDiff {
 // detects a corrupted payload or a wrong base with high probability, also if
 // the diff has no checksums (`BlobChecksumType::none`).
 
-// The kind of the checksums of the base and the target of a diff. Computing
-// a SHA-256 checksum takes a significant part of the time to apply a diff, so
-// it is optional.
-enum class BlobChecksumType : uint8_t {
-  // No checksums. A wrong base is then only detected by its size, or by the
-  // checksum of the payload (with a `corruptedPayload` error).
-  none = 0,
-  // The CRC32C checksum (hardware accelerated on most platforms).
-  crc32c = 1,
-  // The SHA-256 checksum.
-  sha256 = 2
-};
-
-// Return the name of the `type` (`none`, `crc32c`, or `sha256`).
-std::string_view toString(BlobChecksumType type);
-
-// Return the `BlobChecksumType` with the given `name` (see `toString`), or
-// `std::nullopt` if there is none.
-std::optional<BlobChecksumType> blobChecksumTypeFromString(
-    std::string_view name);
-
 // The fields of the header of a diff file (see the file format above).
 struct BlobDiffHeader {
-  using Checksum = std::array<char, 32>;
+  using Checksum = BlobChecksum;
   BlobChecksumType checksumType_ = BlobChecksumType::none;
   uint64_t baseSize_ = 0;
   Checksum baseChecksum_{};
@@ -97,13 +75,6 @@ struct BlobDiffHeader {
 // smaller than the default level 3 on the data that was measured), and the
 // diff of a blob of a few hundred megabytes still takes only seconds.
 constexpr int defaultBlobDiffCompressionLevel = 19;
-
-// Compute the checksum of the given `type` of `bytes`. The checksum fills
-// only the first bytes of the `Checksum` (4 bytes for `crc32c`, none for
-// `none`), the remaining bytes are zero.
-BlobDiffHeader::Checksum blobChecksum(
-    ql::span<const char> bytes,
-    BlobChecksumType type = BlobChecksumType::sha256);
 
 // The options of `computeBlobDiff`.
 struct BlobDiffOptions {

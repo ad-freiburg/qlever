@@ -11,7 +11,6 @@
 #include <absl/strings/str_split.h>
 #include <gmock/gmock.h>
 
-#include <algorithm>
 #include <cstring>
 #include <random>
 #include <string>
@@ -203,41 +202,9 @@ TEST(BlobDiff, syntheticBytes) {
     options.compressionLevel_ = level;
     diffAndCheck(base, target, options);
   }
-  for (auto type : {BlobChecksumType::none, BlobChecksumType::crc32c,
-                    BlobChecksumType::sha256}) {
+  for (BlobChecksumType type : BlobChecksumType::all()) {
     diffAndCheck(base, target, withChecksums(type));
   }
-}
-
-// Test the names of the checksum types, and the checksums themselves.
-TEST(BlobDiff, checksumTypes) {
-  for (auto type : {BlobChecksumType::none, BlobChecksumType::crc32c,
-                    BlobChecksumType::sha256}) {
-    EXPECT_THAT(blobChecksumTypeFromString(toString(type)), Optional(type));
-  }
-  EXPECT_EQ(toString(BlobChecksumType::crc32c), "crc32c");
-  EXPECT_EQ(blobChecksumTypeFromString("md5"), std::nullopt);
-
-  // The checksums of an empty input: only the first 4 bytes of a CRC32C are
-  // used, and nothing of `none`.
-  Bytes empty;
-  BlobDiffHeader::Checksum zeros{};
-  EXPECT_EQ(blobChecksum(empty, BlobChecksumType::none), zeros);
-  EXPECT_EQ(blobChecksum(empty, BlobChecksumType::crc32c), zeros);
-  std::string abc = "abc";
-  ql::span<const char> abcSpan{abc.data(), abc.size()};
-  auto crc = blobChecksum(abcSpan, BlobChecksumType::crc32c);
-  // The CRC32C of `abc` is `0x364B3FB7`.
-  uint32_t value;
-  std::memcpy(&value, crc.data(), sizeof(value));
-  EXPECT_EQ(value, 0x364B3FB7u);
-  EXPECT_TRUE(
-      std::all_of(crc.begin() + 4, crc.end(), [](char c) { return c == 0; }));
-  // The SHA-256 of `abc` starts with `ba7816bf`.
-  auto sha = blobChecksum(abcSpan, BlobChecksumType::sha256);
-  EXPECT_EQ(sha, blobChecksum(abcSpan));
-  EXPECT_EQ(static_cast<uint8_t>(sha[0]), 0xBAu);
-  EXPECT_EQ(static_cast<uint8_t>(sha[1]), 0x78u);
 }
 
 // Test that a wrong base, garbage, a wrong version, a truncated or extended
