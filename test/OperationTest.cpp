@@ -579,6 +579,13 @@ TEST(Operation, updateRuntimeStatsWorksCorrectly) {
   EXPECT_EQ(rti.originalTotalTime_, 17ms);
   EXPECT_EQ(rti.originalOperationTime_, 17ms);
 
+  // The stats of a limit can only be updated if a limit is applied externally.
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      valuesForTesting.updateRuntimeStats(true, 5, 3, 7ms),
+      ::testing::HasSubstr("externalLimit_ != ExternalLimit::NOT_APPLIED"));
+  EXPECT_EQ(rti.numRows_, 11);
+  EXPECT_EQ(rti.totalTime_, 17ms);
+
   rti.children_ = {std::make_shared<RuntimeInformation>()};
   rti.numCols_ = 0;
   rti.numRows_ = 0;
