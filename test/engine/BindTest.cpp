@@ -291,6 +291,58 @@ INSTANTIATE_TEST_SUITE_P(BindUndefStatus, BindUndefStatusTest,
                          });
 
 // _____________________________________________________________________________
+TEST(Bind, columnContainsOnlyActiveGraphs) {
+  using ad_utility::triple_component::Iri;
+  auto* qec = ad_utility::testing::getQec();
+  auto scan = ad_utility::makeExecutionTree<IndexScan>(
+      qec, Permutation::PSO,
+      SparqlTripleSimple{
+          V{"?a"},
+          Iri::fromIriref("<b>"),
+          V{"?c"},
+          {std::pair{ADDITIONAL_COLUMN_GRAPH_ID, V{"?g"}}}});
+  // Create `BIND(?source AS ?h)` on top of the scan.
+  auto makeRenamingBind = [&](const Variable& source) {
+    return Bind{qec,
+                scan,
+                {SparqlExpressionPimpl{
+                     std::make_unique<VariableExpression>(source),
+                     absl::StrCat(source.name(), " as ?h")},
+                 V{"?h"}}};
+  };
+
+  // Renaming the graph column keeps its guarantee, both for the target and the
+  // column itself, which is passed through from the scan.
+  Bind renameGraph = makeRenamingBind(V{"?g"});
+  EXPECT_TRUE(renameGraph.columnContainsOnlyActiveGraphs(V{"?h"}));
+  EXPECT_TRUE(renameGraph.columnContainsOnlyActiveGraphs(V{"?g"}));
+  EXPECT_FALSE(renameGraph.columnContainsOnlyActiveGraphs(V{"?a"}));
+  EXPECT_FALSE(renameGraph.columnContainsOnlyActiveGraphs(V{"?c"}));
+  EXPECT_THROW(renameGraph.columnContainsOnlyActiveGraphs(V{"?notExisting"}),
+               ad_utility::Exception);
+
+  // Renaming a column without the guarantee (here the subject) doesn't create
+  // one.
+  Bind renameSubject = makeRenamingBind(V{"?a"});
+  EXPECT_FALSE(renameSubject.columnContainsOnlyActiveGraphs(V{"?h"}));
+  EXPECT_TRUE(renameSubject.columnContainsOnlyActiveGraphs(V{"?g"}));
+
+  // Renaming a variable that the scan doesn't bind yields UNDEF.
+  Bind renameUnbound = makeRenamingBind(V{"?unbound"});
+  EXPECT_FALSE(renameUnbound.columnContainsOnlyActiveGraphs(V{"?h"}));
+
+  // Any other expression computes new values, which can be arbitrary.
+  Bind constant{qec,
+                scan,
+                {SparqlExpressionPimpl{
+                     std::make_unique<IdExpression>(Id::makeFromInt(42)),
+                     "42 as ?h"},
+                 V{"?h"}}};
+  EXPECT_FALSE(constant.columnContainsOnlyActiveGraphs(V{"?h"}));
+  EXPECT_TRUE(constant.columnContainsOnlyActiveGraphs(V{"?g"}));
+}
+
+// _____________________________________________________________________________
 TEST(Bind, isDeterministic) {
   auto* qec = ad_utility::testing::getQec();
   auto isDeterministic = [qec](SparqlExpression::Ptr expression,

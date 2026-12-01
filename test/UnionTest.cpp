@@ -969,6 +969,79 @@ TEST(Union, columnContainsOnlyKnowledgeGraphNodes) {
 }
 
 // _____________________________________________________________________________
+TEST(Union, columnContainsOnlyActiveGraphs) {
+  using Var = Variable;
+  using ad_utility::triple_component::Iri;
+  auto* qec = ad_utility::testing::getQec();
+  auto values = ad_utility::makeExecutionTree<ValuesForTesting>(
+      qec, makeIdTableFromVector({{0, 1}}),
+      std::vector<std::optional<Variable>>{Variable{"?a"}, Variable{"?b"}});
+  auto valuesG = ad_utility::makeExecutionTree<ValuesForTesting>(
+      qec, makeIdTableFromVector({{0, 1}}),
+      std::vector<std::optional<Variable>>{Variable{"?a"}, Variable{"?g"}});
+  auto scan = ad_utility::makeExecutionTree<IndexScan>(
+      qec, Permutation::PSO,
+      SparqlTripleSimple{
+          Variable{"?a"},
+          Iri::fromIriref("<b>"),
+          Variable{"?c"},
+          {std::pair{ADDITIONAL_COLUMN_GRAPH_ID, Variable{"?g"}}}});
+
+  // Neither child has a column that is guaranteed to contain active graphs.
+  Union union1{qec, values, values};
+  EXPECT_FALSE(union1.columnContainsOnlyActiveGraphs(Var{"?a"}));
+  EXPECT_FALSE(union1.columnContainsOnlyActiveGraphs(Var{"?b"}));
+  EXPECT_THROW(union1.columnContainsOnlyActiveGraphs(Var{"?notExisting"}),
+               ad_utility::Exception);
+
+  // Both children have `?g` and guarantee that it only contains active graphs,
+  // so the union does as well. `?a` and `?c` are subject and object columns.
+  Union union2{qec, scan, scan};
+  EXPECT_FALSE(union2.columnContainsOnlyActiveGraphs(Var{"?a"}));
+  EXPECT_FALSE(union2.columnContainsOnlyActiveGraphs(Var{"?c"}));
+  EXPECT_TRUE(union2.columnContainsOnlyActiveGraphs(Var{"?g"}));
+  EXPECT_THROW(union2.columnContainsOnlyActiveGraphs(Var{"?notExisting"}),
+               ad_utility::Exception);
+
+  // `?g` only occurs in the scan, so it is UNDEF for the rows of `values`.
+  Union union3{qec, scan, values};
+  EXPECT_FALSE(union3.columnContainsOnlyActiveGraphs(Var{"?a"}));
+  EXPECT_FALSE(union3.columnContainsOnlyActiveGraphs(Var{"?b"}));
+  EXPECT_FALSE(union3.columnContainsOnlyActiveGraphs(Var{"?c"}));
+  EXPECT_FALSE(union3.columnContainsOnlyActiveGraphs(Var{"?g"}));
+  EXPECT_THROW(union3.columnContainsOnlyActiveGraphs(Var{"?notExisting"}),
+               ad_utility::Exception);
+
+  // The same with the order of the children swapped.
+  Union union4{qec, values, scan};
+  EXPECT_FALSE(union4.columnContainsOnlyActiveGraphs(Var{"?a"}));
+  EXPECT_FALSE(union4.columnContainsOnlyActiveGraphs(Var{"?b"}));
+  EXPECT_FALSE(union4.columnContainsOnlyActiveGraphs(Var{"?c"}));
+  EXPECT_FALSE(union4.columnContainsOnlyActiveGraphs(Var{"?g"}));
+  EXPECT_THROW(union4.columnContainsOnlyActiveGraphs(Var{"?notExisting"}),
+               ad_utility::Exception);
+
+  // Both children have `?g`, so it is always defined, but only the scan
+  // guarantees that its values are active graphs. The rows of `valuesG` could
+  // contain arbitrary values, as in `{ ?s <p> ?o } UNION { VALUES ?g { <x> }
+  // }`.
+  Union union5{qec, scan, valuesG};
+  EXPECT_FALSE(union5.columnContainsOnlyActiveGraphs(Var{"?a"}));
+  EXPECT_FALSE(union5.columnContainsOnlyActiveGraphs(Var{"?c"}));
+  EXPECT_FALSE(union5.columnContainsOnlyActiveGraphs(Var{"?g"}));
+  EXPECT_THROW(union5.columnContainsOnlyActiveGraphs(Var{"?notExisting"}),
+               ad_utility::Exception);
+
+  // The same with the order of the children swapped.
+  Union union6{qec, valuesG, scan};
+  EXPECT_FALSE(union6.columnContainsOnlyActiveGraphs(Var{"?a"}));
+  EXPECT_FALSE(union6.columnContainsOnlyActiveGraphs(Var{"?c"}));
+  EXPECT_FALSE(union6.columnContainsOnlyActiveGraphs(Var{"?g"}));
+  EXPECT_THROW(union6.columnContainsOnlyActiveGraphs(Var{"?notExisting"}),
+               ad_utility::Exception);
+}
+
+// _____________________________________________________________________________
 TEST(Union, getCostEstimate) {
   using Var = Variable;
   auto* qec = ad_utility::testing::getQec();

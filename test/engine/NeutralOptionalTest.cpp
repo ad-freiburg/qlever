@@ -9,6 +9,8 @@
 #include "../util/LocalVocabEntryTestHelpers.h"
 #include "../util/OperationTestHelpers.h"
 #include "./ValuesForTesting.h"
+#include "engine/operation/IndexScan.h"
+#include "engine/operation/IndexScan.h"
 #include "engine/QueryExecutionTree.h"
 #include "engine/operation/NeutralOptional.h"
 
@@ -183,6 +185,31 @@ TEST(NeutralOptional, getExternallyVisibleVariableColumns) {
                   Pair(Variable{"?b"},
                        ColumnIndexAndTypeInfo{
                            1, ColumnIndexAndTypeInfo::PossiblyUndefined})));
+}
+
+// _____________________________________________________________________________
+TEST(NeutralOptional, columnContainsOnlyActiveGraphs) {
+  using ad_utility::triple_component::Iri;
+  auto* qec = ad_utility::testing::getQec();
+  auto scan = ad_utility::makeExecutionTree<IndexScan>(
+      qec, Permutation::PSO,
+      SparqlTripleSimple{
+          Variable{"?a"},
+          Iri::fromIriref("<b>"),
+          Variable{"?c"},
+          {std::pair{ADDITIONAL_COLUMN_GRAPH_ID, Variable{"?g"}}}});
+  // The graph column of the scan only contains active graphs ...
+  EXPECT_TRUE(
+      scan->getRootOperation()->columnContainsOnlyActiveGraphs(Variable{"?g"}));
+
+  // ... but if the scan is empty, `NeutralOptional` yields a single row in
+  // which all columns are UNDEF, so none of its columns can give the guarantee.
+  NeutralOptional no{qec, scan};
+  EXPECT_FALSE(no.columnContainsOnlyActiveGraphs(Variable{"?a"}));
+  EXPECT_FALSE(no.columnContainsOnlyActiveGraphs(Variable{"?c"}));
+  EXPECT_FALSE(no.columnContainsOnlyActiveGraphs(Variable{"?g"}));
+  EXPECT_THROW(no.columnContainsOnlyActiveGraphs(Variable{"?notExisting"}),
+               ad_utility::Exception);
 }
 
 // _____________________________________________________________________________

@@ -3111,6 +3111,53 @@ TEST(QueryPlanner, graphSubqueryWithoutScan) {
 }
 
 // _____________________________________________________________________________
+TEST(QueryPlanner, graphVariableBoundInsideGraphClause) {
+  auto scan = h::IndexScanFromStrings;
+  auto varG = std::vector{Variable{"?g"}};
+  std::vector<ColumnIndex> graphCol{ADDITIONAL_COLUMN_GRAPH_ID};
+  auto joinWithAllGraphs = [](auto innerMatcher) {
+    return h::Join(h::Sort(h::DistinctGraphs()), innerMatcher);
+  };
+
+  // The graph column of an index scan only contains graphs, so there is no
+  // need to join it with all the graphs.
+  h::expect("SELECT * { GRAPH ?g { ?s <p> ?o } }",
+            scan("?s", "<p>", "?o", {}, NamedTag{}, varG, graphCol));
+  // This also holds if the graph column is joined with something else.
+  h::expect("SELECT * { GRAPH ?g { ?s <p> ?o . VALUES ?g { <g1> } } }",
+            h::Join(h::Sort(h::ValuesClause("VALUES (?g) { (<g1>) }")),
+                    h::Sort(scan("?s", "<p>", "?o", {}, NamedTag{}, varG,
+                                 graphCol))));
+
+  // If `?g` is bound by something else, the values might not be graphs, so
+  // they have to be joined with all the graphs.
+  h::expect(
+      "SELECT * { GRAPH ?g { VALUES ?g { UNDEF } } }",
+      joinWithAllGraphs(h::Sort(h::ValuesClause("VALUES (?g) { (UNDEF) }"))));
+  h::expect("SELECT * { GRAPH ?g { VALUES ?g { <doesNotExist> } } }",
+            joinWithAllGraphs(
+                h::Sort(h::ValuesClause("VALUES (?g) { (<doesNotExist>) }"))));
+  h::expect("SELECT * { GRAPH ?g { BIND(<x> AS ?g) } }",
+            joinWithAllGraphs(::testing::A<const QueryExecutionTree&>()));
+  // One side of the `UNION` binds `?g` via a `VALUES` clause.
+  h::expect(
+      "SELECT * { GRAPH ?g { { ?s <p> ?o } UNION { VALUES ?g { <g1> } } } }",
+      joinWithAllGraphs(::testing::A<const QueryExecutionTree&>()));
+  // A whitelist of graphs is joined via a `VALUES` clause.
+  h::expect("SELECT * FROM NAMED <g1> { GRAPH ?g { VALUES ?g { <g2> } } }",
+            h::Join(h::Sort(h::ValuesClause("VALUES (?g) { (<g1>) }")),
+                    h::Sort(h::ValuesClause("VALUES (?g) { (<g2>) }"))));
+
+  // If the graph variable is used inside the triple, the index scan binds the
+  // graph to an internal variable, which is then filtered for equality. This
+  // still guarantees that `?g` is a graph.
+  h::expect("SELECT * { GRAPH ?g { ?g <p> ?o } }",
+            h::Filter("?g = ?_QLever_internal_variable_qp_0",
+                      scan("?g", "<p>", "?o", {}, NamedTag{},
+                           {Variable{internalVar(0)}}, graphCol)));
+}
+
+// _____________________________________________________________________________
 TEST(QueryPlanner, WarningsOnUnboundVariables) {
   using enum ::OrderBy::AscOrDesc;
   // Unbound variable in ORDER BY.
@@ -3514,11 +3561,75 @@ TEST(QueryPlanner, UnconnectedMinusAndOptionalInGraphClause) {
   h::expect("SELECT * { GRAPH ?g { ?g <p> ?b OPTIONAL { ?g <q> ?y } } }",
             h::OptionalJoin(::testing::A<const QueryExecutionTree&>(),
                             ::testing::A<const QueryExecutionTree&>()));
-  // But only if the preceding pattern binds the graph variable.
+  // If the preceding pattern doesn't bind the graph variable, it is first
+  // combined with all graphs, so that the OPTIONAL is evaluated per graph.
+  h::expect("SELECT * { GRAPH ?g { VALUES ?v { 1 } OPTIONAL { ?x <q> ?y } } }",
+            h::OptionalJoin(h::Sort(h::CartesianProductJoin(
+                                h::DistinctGraphs(),
+                                h::ValuesClause("VALUES (?v) { (1) }"))),
+                            h::Sort(scan("?x", "<q>", "?y"))));
+}
+
+// _____________________________________________________________________________
+// Inside `GRAPH ?g {...}`, the patterns before an OPTIONAL or MINUS and the
+// sides of a UNION must bind `?g`, so that they are evaluated per graph.
+TEST(QueryPlanner, graphVariableBoundBeforeOptionalMinusAndUnion) {
+  auto scan = [](std::string s, std::string p, std::string o) {
+    return h::IndexScanFromStrings(std::move(s), std::move(p), std::move(o), {},
+                                   NamedTag{}, {Variable{"?g"}}, {3});
+  };
+
+  // An OPTIONAL with nothing before it: per graph, the left side is a single
+  // empty row, so every graph is in the result, also without a match.
+  h::expect("SELECT * { GRAPH ?g { OPTIONAL { ?x <q> ?y } } }",
+            h::OptionalJoin(h::Sort(h::DistinctGraphs()),
+                            h::Sort(scan("?x", "<q>", "?y"))));
+  // The same, followed by a triple that is joined afterwards.
+  h::expect("SELECT * { GRAPH ?g { OPTIONAL { ?x <q> ?y } ?x <p> ?z } }",
+            h::MultiColumnJoin(
+                h::Sort(h::OptionalJoin(h::Sort(h::DistinctGraphs()),
+                                        h::Sort(scan("?x", "<q>", "?y")))),
+                h::Sort(scan("?x", "<p>", "?z"))));
+
+  // If the left side already binds `?g` (here the graph column of a scan), no
+  // join with all graphs is added.
+  h::expect("SELECT * { GRAPH ?g { ?s <p> ?o OPTIONAL { ?s <q> ?y } } }",
+            h::OptionalJoin(h::Sort(scan("?s", "<p>", "?o")),
+                            h::Sort(scan("?s", "<q>", "?y"))));
+
+  // A left side that is connected via `?x`, but doesn't bind `?g`, is first
+  // combined with all graphs, for an OPTIONAL as well as for a MINUS.
+  auto valuesWithAllGraphs = h::CartesianProductJoin(
+      h::ValuesClause("VALUES (?x) { (<a>) }"), h::DistinctGraphs());
   h::expect(
-      "SELECT * { GRAPH ?g { VALUES ?v { 1 } OPTIONAL { ?x <q> ?y } } }",
-      h::CartesianProductJoin(h::ValuesClause("VALUES (?v) { (1) }"),
-                              h::NeutralOptional(scan("?x", "<q>", "?y"))));
+      "SELECT * { GRAPH ?g { VALUES ?x { <a> } OPTIONAL { ?x <q> ?y } } }",
+      h::OptionalJoin(h::Sort(valuesWithAllGraphs),
+                      h::Sort(scan("?x", "<q>", "?y"))));
+  h::expect(
+      "SELECT * { GRAPH ?g { VALUES ?x { <a> } MINUS { ?x <q> ?y } } }",
+      h::Minus(h::Sort(valuesWithAllGraphs), h::Sort(scan("?x", "<q>", "?y"))));
+
+  // A FILTER that is already applied to the left side is not applied a second
+  // time after the OPTIONAL join.
+  h::expect(
+      "SELECT * { GRAPH ?g { VALUES ?x { 1 2 } FILTER(?x > 1) "
+      "OPTIONAL { ?x <q> ?y } } }",
+      h::OptionalJoin(
+          h::Sort(h::CartesianProductJoin(
+              h::Filter("?x > 1", h::ValuesClause("VALUES (?x) { (1) (2) }")),
+              h::DistinctGraphs())),
+          h::Sort(scan("?x", "<q>", "?y"))));
+
+  // If only one side of a UNION binds `?g`, the other side is combined with
+  // all graphs. The scan side stays as it is.
+  h::expect(
+      "SELECT * { GRAPH ?g { { ?s <p> ?o } UNION { VALUES ?v { 1 } } } }",
+      h::Union(scan("?s", "<p>", "?o"),
+               h::CartesianProductJoin(h::ValuesClause("VALUES (?v) { (1) }"),
+                                       h::DistinctGraphs())));
+  // If both sides bind `?g`, nothing is added.
+  h::expect("SELECT * { GRAPH ?g { { ?s <p> ?o } UNION { ?a <q> ?b } } }",
+            h::Union(scan("?s", "<p>", "?o"), scan("?a", "<q>", "?b")));
 }
 
 // _____________________________________________________________________________
@@ -4252,18 +4363,23 @@ TEST(QueryPlanner, emptyPathWithLiteralsAndGraphVariable) {
                         // Sort by ?g
                         h::Sort(scan)));
   // If the graphs are restricted by the query, only those have to be matched.
+  // The graphs are then a `VALUES` clause, which is not guaranteed to contain
+  // only active graphs (see `Operation::columnContainsOnlyActiveGraphs`), so
+  // the result is joined with all graphs once more at the end of the `GRAPH`
+  // clause. This join is redundant, but cheap and correct.
+  auto namedGraphs = h::ValuesClause("VALUES (?g) { (<b>) (<c>) }");
   h::expect(
       "SELECT * FROM NAMED <b> FROM NAMED <c> { GRAPH ?g { 1 <a>* ?var } "
       "}",
-      h::transitivePath(
-          left, right, 0, std::numeric_limits<size_t>::max(),
-          h::CartesianProductJoin(
-              values, h::ValuesClause("VALUES (?g) { (<b>) (<c>) }")),
-          // Sort by ?g
-          h::Sort(h::IndexScanFromStrings(
-              "?_QLever_internal_variable_qp_0", "<a>",
-              "?_QLever_internal_variable_qp_1", {}, HS{"<b>", "<c>"},
-              {Variable{"?g"}}, {3}))));
+      h::Join(h::Sort(namedGraphs),
+              h::Sort(h::transitivePath(
+                  left, right, 0, std::numeric_limits<size_t>::max(),
+                  h::CartesianProductJoin(values, namedGraphs),
+                  // Sort by ?g
+                  h::Sort(h::IndexScanFromStrings(
+                      "?_QLever_internal_variable_qp_0", "<a>",
+                      "?_QLever_internal_variable_qp_1", {}, HS{"<b>", "<c>"},
+                      {Variable{"?g"}}, {3}))))));
 }
 
 // _____________________________________________________________________________
