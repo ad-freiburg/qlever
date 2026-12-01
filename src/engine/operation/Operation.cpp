@@ -89,6 +89,9 @@ void Operation::addUnboundVariableWarningOrThrow(std::string warning) const {
 void Operation::updateRuntimeStats(bool applyToLimit, uint64_t numRows,
                                    uint64_t numCols,
                                    std::chrono::microseconds duration) const {
+  // `applyLimitOffset` only calls back if a limit is applied.
+  AD_CORRECTNESS_CHECK(!applyToLimit ||
+                       externalLimit_ != ExternalLimit::NOT_APPLIED);
   bool isRtiWrappedInLimit =
       !applyToLimit && externalLimit_ == ExternalLimit::APPLIED_WITH_LIMIT_ROW;
   auto& rti =
@@ -97,12 +100,9 @@ void Operation::updateRuntimeStats(bool applyToLimit, uint64_t numRows,
   rti.totalTime_ += duration;
   rti.originalTotalTime_ = rti.totalTime_;
   rti.originalOperationTime_ = rti.getOperationTime();
-  // Don't count the rows twice if the rti for the limit and the rti for the
-  // actual operation are the same (no `LIMIT` row). Then only the rows after
-  // the `LIMIT` are counted, as for an operation that handles the `LIMIT`
-  // itself.
-  if (isRtiWrappedInLimit ||
-      applyToLimit == (externalLimit_ != ExternalLimit::NOT_APPLIED)) {
+  // Without a `LIMIT` row, only the rows after the `LIMIT` are counted.
+  if (applyToLimit ||
+      externalLimit_ != ExternalLimit::APPLIED_WITHOUT_LIMIT_ROW) {
     rti.numRows_ += numRows;
     rti.numCols_ = numCols;
   }

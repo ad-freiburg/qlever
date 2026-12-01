@@ -579,16 +579,6 @@ TEST(Operation, updateRuntimeStatsWorksCorrectly) {
   EXPECT_EQ(rti.originalTotalTime_, 17ms);
   EXPECT_EQ(rti.originalOperationTime_, 17ms);
 
-  // Test built-in filter
-  valuesForTesting.externalLimit_ = ExternalLimit::NOT_APPLIED;
-  valuesForTesting.updateRuntimeStats(true, 5, 3, 7ms);
-
-  EXPECT_EQ(rti.numCols_, 13);
-  EXPECT_EQ(rti.numRows_, 11);
-  EXPECT_EQ(rti.totalTime_, 17ms + 7ms);
-  EXPECT_EQ(rti.originalTotalTime_, 17ms + 7ms);
-  EXPECT_EQ(rti.originalOperationTime_, 17ms + 7ms);
-
   rti.children_ = {std::make_shared<RuntimeInformation>()};
   rti.numCols_ = 0;
   rti.numRows_ = 0;
