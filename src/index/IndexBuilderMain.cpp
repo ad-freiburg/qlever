@@ -367,6 +367,10 @@ int main(int argc, char** argv) {
   add("stxxl-memory,m", po::value(&config.memoryLimit_),
       "The amount of memory in to use for sorting during the index build. "
       "Decrease if the index builder runs out of memory.");
+  add("vocabulary-merge-memory", po::value(&config.vocabularyMergeMemoryLimit_),
+      "The amount of memory to use for merging the partial vocabularies. With "
+      "thousands of partial vocabularies (a very large input), the merge is "
+      "faster with more memory. Default: the value of `--stxxl-memory`.");
   add("parser-buffer-size,b", po::value(&config.parserBufferSize_),
       "The size of the buffer used for parsing the input files. This must be "
       "large enough to hold a single input triple. Default: 10 MB.");
