@@ -1962,16 +1962,17 @@ void QueryPlanner::applyPrefiltersToIndexScans(
     return;
   }
 
-  // The prefilters of all filters, computed once. Non-deterministic filters
-  // (e.g. `RAND() < 0.5`) are only applied at the end of the group, see
-  // `applyFiltersIfPossible`, and get no prefilter here either. Filters with
-  // a substitute (a special join) are handled by the substitute's own logic.
+  // The prefilters of all filters, computed once. Filters with a substitute (a
+  // special join) are handled by the substitute's own logic. A
+  // non-deterministic filter is only applied at the end of the group (see
+  // `applyFiltersIfPossible`), but its prefilter is still sound: it only stems
+  // from deterministic parts, e.g. `?x > 3` in `?x > 3 && RAND() < 0.5`.
   using PrefilterVariablePair = sparqlExpression::PrefilterExprVariablePair;
   std::vector<std::vector<PrefilterVariablePair>> prefilters;
   uint64_t idsOfPrefilteredFilters = 0;
   for (const auto& [i, filterAndSubst] : ::ranges::views::enumerate(filters)) {
     const auto& expression = filterAndSubst.filter_.expression_;
-    if (expression.isDeterministic() && !filterAndSubst.hasSubstitute()) {
+    if (!filterAndSubst.hasSubstitute()) {
       prefilters.push_back(expression.getPrefilterExpressionForMetadata(
           _qec->getLocalVocabContext()));
       idsOfPrefilteredFilters |= uint64_t{1} << i;

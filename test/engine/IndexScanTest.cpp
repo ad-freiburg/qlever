@@ -2641,8 +2641,8 @@ TEST(IndexScan, sizeEstimateOfPrefilteredScanFromRelationMetadata) {
   EXPECT_EQ(estimateAfter(ge(IntId(40))), EstimateAndExact(9, true));
 }
 
-// Test that the size estimate of a prefiltered scan does not use the relation
-// metadata when the relation has updates, but sums up the kept blocks.
+// Test that the size estimate of a prefiltered scan on a relation with updates
+// is still computed from the relation metadata, but marked as inexact.
 TEST(IndexScan, sizeEstimateOfPrefilteredScanWithUpdates) {
   using namespace makeFilterExpression;
   using namespace filterHelper;
@@ -2685,7 +2685,6 @@ TEST(IndexScan, sizeEstimateOfPrefilteredScanWithUpdates) {
   ASSERT_TRUE(prefiltered.has_value());
   auto& prefilteredScan =
       dynamic_cast<IndexScan&>(*prefiltered.value()->getRootOperation());
-  // The kept blocks have no updates, so their sum is exact.
   EXPECT_EQ(prefilteredScan.getSizeEstimate(), 39u);
-  EXPECT_TRUE(prefilteredScan.sizeEstimateIsExactForTesting());
+  EXPECT_FALSE(prefilteredScan.sizeEstimateIsExactForTesting());
 }
