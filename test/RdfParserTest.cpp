@@ -774,12 +774,14 @@ TEST(RdfParserTest, numericLiteralErrorBehavior) {
   runCommonTests(ctreParser());
 }
 
-// _____________________________________________________________________________
+// Test that numeric escapes of UTF-16 surrogates and of values above U+10FFFF
+// are an error in literals and in IRIs.
 TEST(RdfParserTest, invalidNumericEscapes) {
   auto runTests = [](auto parser, ad_utility::source_location loc =
                                       AD_CURRENT_SOURCE_LOC()) {
     auto trace = generateLocationTrace(loc);
-    // RDF 1.2 forbids numeric escapes of UTF-16 surrogates, also in pairs.
+    // A surrogate pair, a lone surrogate, a surrogate with eight digits, a
+    // value above U+10FFFF and a surrogate pair in an IRI.
     for (std::string_view input :
          {R"(<a> <b> "\uD808\uDEC0"@akk .)", R"(<a> <b> "\uDEC0" .)",
           R"(<a> <b> "\U0000D808" .)", R"(<a> <b> "\U00110000" .)",
@@ -787,8 +789,8 @@ TEST(RdfParserTest, invalidNumericEscapes) {
       expectParseFailure(parser, input, "numeric escape sequence for U+");
     }
 
-    // Triples with such literals can be skipped, but invalid IRIs are always
-    // an error.
+    // With `invalidLiteralsAreSkipped_`, a triple with such a literal is
+    // skipped, but such an IRI is still an error.
     parser.settings().invalidLiteralsAreSkipped_ = true;
     EXPECT_THAT(
         parseAllTriples(
