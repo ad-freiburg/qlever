@@ -46,6 +46,7 @@ const std::vector<std::string> queries{
     "SELECT * { ?s <q> <c> } ORDER BY ?s",
     "SELECT * { <a> <p> <b> }",
     "SELECT * { ?s ?p 42 } ORDER BY ?s ?p",
+    "SELECT * { ?s ?p \"x\" } ORDER BY ?s ?p",
     "SELECT * { ?x ?p ?x } ORDER BY ?x ?p",
     "SELECT * { ?x ?x ?o } ORDER BY ?x ?o",
     "SELECT * { ?s ?x ?x } ORDER BY ?s ?x",

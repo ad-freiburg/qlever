@@ -938,29 +938,14 @@ void QueryPlanner::seedWithoutSuitablePermutation(
   std::array<TripleComponent*, 3> components{&scanTriple.s_, &scanTriple.p_,
                                              &scanTriple.o_};
 
-  // Choose the loaded permutation for which the longest prefix of its columns
-  // is fixed in the `triple` (in case of a tie the first one in the order of
-  // `Permutation::ALL`).
-  auto numFixedPrefixColumns = [&components](Permutation::Enum permutation) {
-    auto keyOrder = Permutation::toKeyOrder(permutation);
-    const auto& keys = keyOrder.keys();
-    size_t result = 0;
-    while (result < 3 && !components.at(keys.at(result))->isVariable()) {
-      ++result;
-    }
-    return result;
-  };
-  auto permutations = _qec->getIndex().loadedPermutations();
-  AD_CORRECTNESS_CHECK(!permutations.empty());
-  auto best = *ql::ranges::max_element(permutations, std::less{},
-                                       numFixedPrefixColumns);
+  auto [best, prefixLength] = choosePermutationForFallback(
+      triple, _qec->getIndex().loadedPermutations());
   auto keyOrder = Permutation::toKeyOrder(best);
   const auto& keys = keyOrder.keys();
 
   // Replace each fixed column after the prefix and each repeated occurrence of
   // a variable by a new variable, and add a filter that checks for the
   // equality with the original value.
-  size_t prefixLength = numFixedPrefixColumns(best);
   ad_utility::HashSet<Variable> seenVariables;
   for (size_t i = prefixLength; i < 3; ++i) {
     TripleComponent& component = *components.at(keys.at(i));
@@ -985,6 +970,28 @@ void QueryPlanner::seedWithoutSuitablePermutation(
       "this efficient, build and load an index with a permutation that starts "
       "with the fixed positions of this triple pattern"));
   addIndexScan(best, std::move(scanTriple));
+}
+
+// _____________________________________________________________________________
+auto QueryPlanner::choosePermutationForFallback(
+    const SparqlTripleSimple& triple,
+    ql::span<const Permutation::Enum> permutations)
+    -> PermutationAndPrefixLength {
+  std::array<const TripleComponent*, 3> components{&triple.s_, &triple.p_,
+                                                   &triple.o_};
+  auto numFixedPrefixColumns = [&components](Permutation::Enum permutation) {
+    auto keyOrder = Permutation::toKeyOrder(permutation);
+    const auto& keys = keyOrder.keys();
+    size_t result = 0;
+    while (result < 3 && !components.at(keys.at(result))->isVariable()) {
+      ++result;
+    }
+    return result;
+  };
+  AD_CORRECTNESS_CHECK(!permutations.empty());
+  auto best = *ql::ranges::max_element(permutations, std::less{},
+                                       numFixedPrefixColumns);
+  return {best, numFixedPrefixColumns(best)};
 }
 
 // _____________________________________________________________________________

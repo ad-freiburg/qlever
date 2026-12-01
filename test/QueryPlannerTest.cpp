@@ -4730,3 +4730,39 @@ TEST(QueryPlanner, plannerAllocationsCountTowardsMemoryLimit) {
   // When the tree is destroyed, the memory is released again.
   EXPECT_EQ(allocator.amountMemoryLeft(), memoryLeftBefore);
 }
+
+// Test that `choosePermutationForFallback` chooses the permutation with the
+// longest fixed prefix, and the first one in case of a tie.
+TEST(QueryPlanner, choosePermutationForFallback) {
+  using enum Permutation::Enum;
+  auto expectChoice =
+      [](const SparqlTripleSimple& triple,
+         std::vector<Permutation::Enum> permutations,
+         Permutation::Enum expectedPermutation, size_t expectedPrefixLength,
+         ad_utility::source_location l = AD_CURRENT_SOURCE_LOC()) {
+        auto trace = generateLocationTrace(l);
+        auto [permutation, prefixLength] =
+            QueryPlanner::choosePermutationForFallback(triple, permutations);
+        EXPECT_EQ(permutation, expectedPermutation);
+        EXPECT_EQ(prefixLength, expectedPrefixLength);
+      };
+  TripleComponent a = iri("<a>");
+  TripleComponent b = iri("<b>");
+  TripleComponent p = iri("<p>");
+  TripleComponent x = Variable{"?x"};
+  TripleComponent y = Variable{"?y"};
+  TripleComponent z = Variable{"?z"};
+
+  // Only the predicate is fixed, so the permutations that start with the
+  // subject or object have no fixed prefix.
+  expectChoice({x, p, y}, {SPO, OSP}, SPO, 0);
+  expectChoice({x, p, y}, {OSP, SPO}, OSP, 0);
+  // The subject is fixed.
+  expectChoice({a, x, y}, {PSO, SPO}, SPO, 1);
+  // Subject and object are fixed, `SOP` has a longer prefix than `SPO`.
+  expectChoice({a, x, b}, {SPO, OPS, SOP}, SOP, 2);
+  // Everything is fixed.
+  expectChoice({a, p, b}, {OPS, PSO}, OPS, 3);
+  // Nothing is fixed.
+  expectChoice({x, y, z}, {POS, PSO}, POS, 0);
+}

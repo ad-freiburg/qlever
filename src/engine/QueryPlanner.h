@@ -287,6 +287,22 @@ class QueryPlanner {
   // of the query, which ordering of the result is best.
   SubtreePlanVec createExecutionTrees(ParsedQuery& pq, bool isSubquery = false);
 
+  // The permutation (and the length of its fixed prefix) that is chosen by
+  // `choosePermutationForFallback`.
+  struct PermutationAndPrefixLength {
+    Permutation::Enum permutation_;
+    size_t prefixLength_;
+  };
+
+  // Of the `permutations` (which must not be empty), return the one for which
+  // the longest prefix of its columns is fixed (that is, not a variable) in the
+  // `triple`, together with the length of that prefix. In case of a tie,
+  // return the first of the tied `permutations`. This is used by
+  // `seedWithoutSuitablePermutation`.
+  static PermutationAndPrefixLength choosePermutationForFallback(
+      const SparqlTripleSimple& triple,
+      ql::span<const Permutation::Enum> permutations);
+
  protected:
   QueryExecutionContext* getQec() const { return _qec; }
 
