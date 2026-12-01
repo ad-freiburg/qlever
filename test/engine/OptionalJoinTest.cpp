@@ -615,11 +615,12 @@ TEST(OptionalJoin, limitAndOffsetArePushedDownToLeftChild) {
   }
 }
 
-// `OptionalJoin` pushes a `LIMIT` down to its left child, but still applies it
-// to its own result. For a lazy result, the runtime information of the
-// `OptionalJoin` then counts the rows after the `LIMIT`, as for an operation
-// that handles the `LIMIT` fully, and gets no `LIMIT` row as its parent. The
-// rows of the `OptionalJoin` must not be counted for its left child either.
+// Test that the runtime information of a lazy `OptionalJoin` with a `LIMIT`
+// counts only the rows after the `LIMIT`, has no `LIMIT` row as its parent, and
+// does not count its rows for its left child.
+//
+// NOTE: `OptionalJoin` pushes a `LIMIT` down to its left child, but still
+// applies it to its own result (`LimitOffsetHandling::PARTIAL`).
 TEST(OptionalJoin, lazyResultWithLimitCountsRowsAfterLimit) {
   using Vars = std::vector<std::optional<Variable>>;
   auto qec = ad_utility::testing::getQec();

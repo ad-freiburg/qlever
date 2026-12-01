@@ -1145,11 +1145,12 @@ TEST(Union, limitAndOffsetArePushedDownToChildren) {
   }
 }
 
-// `Union` pushes a `LIMIT` down to its children, but still applies it to its
-// own result. For a lazy result, the runtime information of the `Union` then
-// counts the rows after the `LIMIT`, as for an operation that handles the
-// `LIMIT` fully, and gets no `LIMIT` row as its parent. The rows of the `Union`
-// must not be counted for its first child either.
+// Test that the runtime information of a lazy `Union` with a `LIMIT` counts
+// only the rows after the `LIMIT`, has no `LIMIT` row as its parent, and does
+// not count its rows for its first child.
+//
+// NOTE: `Union` pushes a `LIMIT` down to its children, but still applies it to
+// its own result (`LimitOffsetHandling::PARTIAL`).
 TEST(Union, lazyResultWithLimitCountsRowsAfterLimit) {
   auto* qec = ad_utility::testing::getQec();
   auto makeLazyChild = [qec](IdTable table) {
