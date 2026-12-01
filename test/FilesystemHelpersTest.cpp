@@ -701,8 +701,10 @@ TEST(FilesystemHelpers, copyFileAtomicallyPermissionsAndLargeFiles) {
   TempDir dir;
   auto from = dir.path() / "from";
   auto to = dir.path() / "to";
-  // More than two chunks of 1 MiB, with a size that is not a multiple of the
-  // chunk size.
+
+  // A source file that is only accessible by its owner and that is larger than
+  // two chunks of the copy (1 MiB each), with a size that is not a multiple of
+  // the chunk size.
   std::string contents;
   for (size_t i = 0; contents.size() < 2'500'000; ++i) {
     contents += std::to_string(i);
@@ -739,6 +741,8 @@ TEST(FilesystemHelpers, copyPermissionsIfPossible) {
   TempDir dir;
   auto from = dir.path() / "from";
   auto to = dir.path() / "to";
+
+  // Two existing files, the permissions of `from` are copied to `to`.
   touch(from);
   touch(to);
   const auto ownerOnly = fs::perms::owner_read | fs::perms::owner_write;
