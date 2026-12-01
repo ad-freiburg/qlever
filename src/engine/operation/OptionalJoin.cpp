@@ -8,9 +8,13 @@
 #include "engine/AddCombinedRowToTable.h"
 #include "engine/JoinHelpers.h"
 #include "engine/JoinWithIndexScanHelpers.h"
+#include "engine/OptionalJoinConditionFilter.h"
+#include "engine/operation/ColumnStrippingHelpers.h"
+#include "engine/operation/ExistsJoin.h"
 #include "engine/operation/IndexScan.h"
 #include "engine/operation/Service.h"
 #include "engine/operation/Sort.h"
+#include "engine/sparqlExpressions/ExistsExpression.h"
 #include "global/RuntimeParameters.h"
 #include "index/IdTableUtils.h"
 #include "util/Algorithm.h"
@@ -27,13 +31,36 @@ using std::string;
 OptionalJoin::OptionalJoin(QueryExecutionContext* qec,
                            std::shared_ptr<QueryExecutionTree> t1,
                            std::shared_ptr<QueryExecutionTree> t2,
-                           bool keepJoinColumns)
+                           bool keepJoinColumns, JoinCondition condition)
     : Operation(qec),
       _left{std::move(t1)},
       _right{std::move(t2)},
       _joinColumns(QueryExecutionTree::getJoinColumns(*_left, *_right)),
-      keepJoinColumns_{keepJoinColumns} {
+      keepJoinColumns_{keepJoinColumns},
+      condition_{std::move(condition)} {
   AD_CORRECTNESS_CHECK(!_joinColumns.empty());
+
+  // Each `EXISTS` in the condition is evaluated on a column that an
+  // `ExistsJoin` adds. The planner only lets an `EXISTS` into the condition if
+  // its argument uses no variable that can have another value on the left side
+  // (see `isPartOfOptionalJoinCondition`), so the `ExistsJoin` can be computed
+  // on the right side. Its column has a new internal variable, so it doesn't
+  // change the `_joinColumns`.
+  if (condition_.has_value()) {
+    _right = ExistsJoin::addExistsJoinsToSubtree(
+        condition_.value(), std::move(_right), qec, cancellationHandle());
+  }
+
+  // The condition is evaluated on the joined rows, so the join columns have to
+  // be kept if the condition uses a join variable (a variable of both inputs).
+  auto isJoinVariable = [this](const Variable* variable) {
+    return _left->containsVariable(*variable) &&
+           _right->containsVariable(*variable);
+  };
+  if (condition_.has_value() &&
+      ql::ranges::any_of(condition_->containedVariables(), isJoinVariable)) {
+    keepJoinColumns_ = true;
+  }
 
   // If `_right` contains no UNDEF in the join columns and at most one column in
   // `_left` contains UNDEF values, and that column is the last join column,
@@ -88,6 +115,11 @@ qlm::string OptionalJoin::getCacheKeyImpl() const {
     os << _joinColumns[i][1] << (i < _joinColumns.size() - 1 ? " & " : "");
   };
   os << "]";
+  if (condition_.has_value()) {
+    os << "\ncondition: ["
+       << condition_->getCacheKey(computeVariableToColumnMapWithExists())
+       << "]";
+  }
   return std::move(os).str();
 }
 
@@ -143,7 +175,11 @@ string OptionalJoin::getDescriptor() const {
         _left->getVariableAndInfoByColumnIndex(leftCol).first.name();
     joinVars += varName + " ";
   }
-  return "OptionalJoin on " + joinVars;
+  std::string result = "OptionalJoin on " + joinVars;
+  if (condition_.has_value()) {
+    result += "with condition " + condition_->getDescriptor();
+  }
+  return result;
 }
 
 // _____________________________________________________________________________
@@ -167,11 +203,13 @@ Result OptionalJoin::computeResult(bool requestLaziness) {
   // 3. There either is a single join columns, or there are 2 join columns, and
   // only the second join column in the left input can have
   //    UNDEF values.
+  // 4. There is no condition, see `optionalJoin`.
   const bool isTwoColumnSpecialOptionalJoin =
       implementation_ == Implementation::OnlyUndefInLastJoinColumnOfLeft &&
       _joinColumns.size() == 2;
   if (getRuntimeParameter<&RuntimeParameters::prefilteredOptionalJoin_>() &&
-      (_joinColumns.size() == 1 || isTwoColumnSpecialOptionalJoin)) {
+      (_joinColumns.size() == 1 || isTwoColumnSpecialOptionalJoin) &&
+      !condition_.has_value()) {
     if (auto indexScan = IndexScan::getIfSupportsPrefilteredJoin(*_right)) {
       return optionalJoinWithIndexScan(_left->getResult(true),
                                        std::move(indexScan), requestLaziness);
@@ -184,7 +222,10 @@ Result OptionalJoin::computeResult(bool requestLaziness) {
                     !keepJoinColumns_);
   // The optional join implementation does only work if there's just a single
   // join column. This might be extended in the future.
-  bool lazyJoinIsSupported = _joinColumns.size() == 1;
+  // TODO<ninofrey> Support a condition in the lazy join, too, so that the
+  // inputs of an `OPTIONAL` with a condition don't have to be materialized.
+  bool lazyJoinIsSupported =
+      _joinColumns.size() == 1 && !condition_.has_value();
 
   auto leftResult = _left->getResult(lazyJoinIsSupported);
   auto rightResult = _right->getResult(lazyJoinIsSupported);
@@ -216,10 +257,26 @@ Result OptionalJoin::computeResult(bool requestLaziness) {
 }
 
 // _____________________________________________________________________________
-VariableToColumnMap OptionalJoin::computeVariableToColumnMap() const {
+VariableToColumnMap OptionalJoin::computeVariableToColumnMapWithExists() const {
   return makeVarToColMapForJoinOperation(
       _left->getVariableColumns(), _right->getVariableColumns(), _joinColumns,
       BinOpType::OptionalJoin, _left->getResultWidth(), keepJoinColumns_);
+}
+
+// _____________________________________________________________________________
+VariableToColumnMap OptionalJoin::computeVariableToColumnMap() const {
+  // The columns of the `ExistsJoin`s are only needed to evaluate the
+  // condition. Hide them, as `Filter` does, so that parents neither join on
+  // them nor see them twice.
+  auto variableColumns = computeVariableToColumnMapWithExists();
+  if (condition_.has_value()) {
+    for (const auto* expression : condition_->getExistsExpressions()) {
+      variableColumns.erase(
+          dynamic_cast<const sparqlExpression::ExistsExpression&>(*expression)
+              .variable());
+    }
+  }
+  return variableColumns;
 }
 
 // _____________________________________________________________________________
@@ -421,7 +478,32 @@ void OptionalJoin::optionalJoin(
 
   auto rowAdder = ad_utility::AddCombinedRowToIdTable(
       joinColumns.size(), leftPermuted, rightPermuted, std::move(*result),
-      cancellationHandle(), keepJoinColumns_);
+      cancellationHandle(), keepJoinColumns_, rowAdderBufferSize_);
+  // If there is a condition, give the `rowAdder` a filter that evaluates it on
+  // the pairs that the joins below write. A left row that has partners but no
+  // partner that fulfills the condition gets a row with UNDEF on the right.
+  //
+  // NOTE: Without UNDEF in the join columns, the joins below write the pairs
+  // of a left row consecutively and the left rows in order, so
+  // `OptionalJoinConditionFilterInOrder` writes this row in place of its pairs
+  // and the result stays sorted. Otherwise,
+  // `OptionalJoinConditionFilterOutOfOrder` appends it when the result is moved
+  // out of the `rowAdder`.
+  //
+  // NOTE: The `rowAdder` owns the filter, `outOfOrderFilter` only observes it
+  // to find out below whether the result has to be sorted.
+  const OptionalJoinConditionFilterOutOfOrder* outOfOrderFilter = nullptr;
+  if (condition_.has_value()) {
+    if (implementation == Implementation::NoUndef) {
+      rowAdder.setRowFilter(
+          makeConditionFilter<OptionalJoinConditionFilterInOrder>());
+    } else {
+      auto filter =
+          makeConditionFilter<OptionalJoinConditionFilterOutOfOrder>();
+      outOfOrderFilter = filter.get();
+      rowAdder.setRowFilter(std::move(filter));
+    }
+  }
   auto rowAdderOnIterators = [&]() {
     auto addRow = [&rowAdder, beginLeft = joinColumnsLeft.begin(),
                    beginRight = joinColumnsRight.begin()](const auto& itLeft,
@@ -493,7 +575,12 @@ void OptionalJoin::optionalJoin(
   // Note: the merging only works if we don't have the arbitrary out of order
   // case.
   // TODO<joka921> We only have to do this if the sorting is required.
-  if (numOutOfOrder > 0 && keepJoinColumns_) {
+  // The rows that the `outOfOrderFilter` writes at the end are out of order as
+  // well.
+  const bool isOutOfOrder =
+      numOutOfOrder > 0 || (outOfOrderFilter != nullptr &&
+                            outOfOrderFilter->numRowsWithoutMatch() > 0);
+  if (isOutOfOrder && keepJoinColumns_) {
     std::vector<ColumnIndex> cols;
     for (size_t i = 0; i < joinColumns.size(); ++i) {
       cols.push_back(i);
@@ -640,8 +727,10 @@ bool OptionalJoin::isIndexNestedLoopJoinSuitable() const {
                                                             _right);
   };
   // This algorithm only works well if the left side is smaller and we can avoid
-  // sorting the right side. It currently doesn't support undef.
-  return std::dynamic_pointer_cast<Sort>(_right->getRootOperation()) &&
+  // sorting the right side. It currently doesn't support undef. A condition is
+  // only supported by `optionalJoin`.
+  return !condition_.has_value() &&
+         std::dynamic_pointer_cast<Sort>(_right->getRootOperation()) &&
          _left->getSizeEstimate() <= _right->getSizeEstimate() &&
          alwaysDefined();
 }
@@ -677,21 +766,23 @@ std::optional<Result> OptionalJoin::tryIndexNestedLoopJoinIfSuitable(
 std::optional<std::shared_ptr<QueryExecutionTree>>
 OptionalJoin::makeTreeWithStrippedColumns(
     const std::set<Variable>& variables) const {
-  std::set<Variable> newVariables;
-  const auto* vars = &variables;
+  // The children have to provide the requested variables, the variables of
+  // the condition, and the join columns.
+  columnStrippingHelpers::VarsRequiredFromSubtree vars{&variables};
+  using AddVarsResult =
+      columnStrippingHelpers::VarsRequiredFromSubtree::AddVarsResult;
+  if (condition_.has_value()) {
+    AD_CORRECTNESS_CHECK(
+        vars.addVarsFromExpression(condition_.value()) ==
+            AddVarsResult::Success,
+        "Aggregate functions are not allowed in a `FILTER` clause");
+  }
   for (const auto& [jcl, _] : _joinColumns) {
-    const auto& var = _left->getVariableAndInfoByColumnIndex(jcl).first;
-    if (!ad_utility::contains(variables, var)) {
-      if (vars == &variables) {
-        newVariables = variables;
-      }
-      newVariables.insert(var);
-      vars = &newVariables;
-    }
+    vars.add(_left->getVariableAndInfoByColumnIndex(jcl).first);
   }
 
-  auto left = QueryExecutionTree::makeTreeWithStrippedColumns(_left, *vars);
-  auto right = QueryExecutionTree::makeTreeWithStrippedColumns(_right, *vars);
+  auto left = vars.stripSubtree(_left);
+  auto right = vars.stripSubtree(_right);
 
   // TODO<joka921> The following could be done more efficiently in a constructor
   // (like this it is done twice).
@@ -700,9 +791,12 @@ OptionalJoin::makeTreeWithStrippedColumns(
     const auto& var = _left->getVariableAndInfoByColumnIndex(jcl[0]).first;
     return ad_utility::contains(variables, var);
   });
-  return ad_utility::makeExecutionTree<OptionalJoin>(
-      getExecutionContext(), std::move(left), std::move(right),
-      keepJoinColumns);
+  // With a condition, the new `OptionalJoin` also exports the variables of the
+  // condition that the parent did not request, the helper adds a
+  // `StripColumns` operation for them.
+  return columnStrippingHelpers::makeTreeWithOptionalStripOperation<
+      OptionalJoin>(getExecutionContext(), variables, std::move(left),
+                    std::move(right), keepJoinColumns, condition_);
 }
 
 // _____________________________________________________________________________
@@ -723,5 +817,28 @@ std::unique_ptr<Operation> OptionalJoin::cloneWithNewChildren(
     qlm::vector<std::shared_ptr<QueryExecutionTree>> children) const {
   return std::make_unique<OptionalJoin>(
       _executionContext, std::move(children.at(0)), std::move(children.at(1)),
-      keepJoinColumns_);
+      keepJoinColumns_, condition_);
+}
+
+// _____________________________________________________________________________
+template <typename Filter>
+std::unique_ptr<Filter> OptionalJoin::makeConditionFilter() const {
+  AD_CORRECTNESS_CHECK(condition_.has_value());
+  // The `AddCombinedRowToIdTable` writes the columns in the order [join
+  // columns (if kept), non-join columns of the left, non-join columns of the
+  // right], the condition is evaluated on these rows.
+  ad_utility::JoinColumnMapping mapping{_joinColumns, _left->getResultWidth(),
+                                        _right->getResultWidth(),
+                                        keepJoinColumns_};
+  const auto& permutation = mapping.permutationResult();
+  VariableToColumnMap columns = computeVariableToColumnMapWithExists();
+  for (auto& info : columns | ql::views::values) {
+    info.columnIndex_ = permutation.at(info.columnIndex_);
+  }
+  const size_t numKeptJoinColumns = keepJoinColumns_ ? _joinColumns.size() : 0;
+  const size_t firstRightColumnIdx =
+      numKeptJoinColumns + _left->getResultWidth() - _joinColumns.size();
+  return std::make_unique<Filter>(*getExecutionContext(), condition_.value(),
+                                  std::move(columns), firstRightColumnIdx,
+                                  cancellationHandle(), allocator());
 }

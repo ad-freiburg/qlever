@@ -7,13 +7,22 @@
 #define QLEVER_SRC_ENGINE_OPERATION_OPTIONALJOIN_H
 
 #include "backports/span.h"
+#include "engine/AddCombinedRowToTable.h"
 #include "engine/QueryExecutionTree.h"
 #include "engine/operation/Operation.h"
+#include "engine/sparqlExpressions/SparqlExpressionPimpl.h"
 #include "util/ContainersWithAllocator.h"
 
 // Forward declaration
 class IndexScan;
 class OptionalJoin : public Operation {
+ public:
+  // The condition of the left join: the conjunction (see
+  // `SparqlExpressionPimpl::makeConjunction`) of the FILTERs of the OPTIONAL
+  // group that use variables of the left side (see
+  // `isPartOfOptionalJoinCondition`), or `std::nullopt` if there are none.
+  using JoinCondition = std::optional<sparqlExpression::SparqlExpressionPimpl>;
+
  private:
   std::shared_ptr<QueryExecutionTree> _left;
   std::shared_ptr<QueryExecutionTree> _right;
@@ -38,11 +47,30 @@ class OptionalJoin : public Operation {
   // Specify whether the join columns should be part of the result.
   bool keepJoinColumns_ = true;
 
+  // A pair of a left and a right row is only part of the result if the
+  // condition is true for the joined row. A left row without a partner for
+  // which this holds is part of the result once, with UNDEF on the right. The
+  // filters of the joins refer to this expression, see `makeConditionFilter`.
+  JoinCondition condition_;
+
+  // The buffer size of the `AddCombinedRowToIdTable`, can be changed for
+  // testing.
+  size_t rowAdderBufferSize_ =
+      ad_utility::AddCombinedRowToIdTable::DEFAULT_BUFFER_SIZE;
+
  public:
   OptionalJoin(QueryExecutionContext* qec,
                std::shared_ptr<QueryExecutionTree> t1,
                std::shared_ptr<QueryExecutionTree> t2,
-               bool keepJoinColumns = true);
+               bool keepJoinColumns = true,
+               JoinCondition condition = std::nullopt);
+
+  const JoinCondition& condition() const { return condition_; }
+
+  void setRowAdderBufferSizeForTesting(size_t bufferSize) {
+    AD_CONTRACT_CHECK(bufferSize > 0);
+    rowAdderBufferSize_ = bufferSize;
+  }
 
  private:
   qlm::string getCacheKeyImpl() const override;
@@ -111,7 +139,17 @@ class OptionalJoin : public Operation {
                                    bool requestLaziness);
 
  private:
-  [[nodiscard]] bool isDeterministicImpl() const override { return true; }
+  [[nodiscard]] bool isDeterministicImpl() const override {
+    return !condition_.has_value() || condition_->isDeterministic();
+  }
+
+  // Return a filter that applies the `condition_` to the rows that an
+  // `AddCombinedRowToIdTable` writes for this join. `Filter` is one of the
+  // subclasses of `OptionalJoinConditionFilter`, depending on whether the join
+  // writes the left rows in order. Requires a `condition_`, which has to stay
+  // alive longer than the filter.
+  template <typename Filter>
+  std::unique_ptr<Filter> makeConditionFilter() const;
 
   std::unique_ptr<Operation> cloneImpl() const override;
 
@@ -142,6 +180,10 @@ class OptionalJoin : public Operation {
   Result computeResult(bool requestLaziness) override;
 
   VariableToColumnMap computeVariableToColumnMap() const override;
+
+  // Like `computeVariableToColumnMap`, but including the columns of the
+  // `ExistsJoin`s for the `condition_`, which the condition needs.
+  VariableToColumnMap computeVariableToColumnMapWithExists() const;
 
   // Check which of the join columns in `left` and `right` contain UNDEF values
   // and return the appropriate `Implementation`.

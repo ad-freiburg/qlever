@@ -171,10 +171,12 @@ class QueryPlanner {
     bool containsFilterSubstitute_ = false;
     bool containsBindSubstitute_ = false;
     Type type = Type::BASIC;
-    // Only for the plans of the group of an OPTIONAL: The FILTERs of the group
-    // that are the condition of the left join and thus have not been applied
-    // to the plan, see `isPartOfOptionalJoinCondition`.
-    std::vector<sparqlExpression::SparqlExpressionPimpl> optionalJoinCondition_;
+    // Only for the plans of the group of an OPTIONAL: The conjunction of the
+    // FILTERs of the group that are the condition of the left join and thus
+    // have not been applied to the plan (see `isPartOfOptionalJoinCondition`),
+    // or `std::nullopt` if there are none.
+    std::optional<sparqlExpression::SparqlExpressionPimpl>
+        optionalJoinCondition_;
 
     size_t getCostEstimate() const;
 
@@ -851,11 +853,11 @@ class QueryPlanner {
         SubtreePlanVec& candidates, const Variables& variables,
         bool isGraphVariableInScopeOnBothSidesOfMinus);
 
-    // Helper function for `graphPatternOperationVisitor`. The `OptionalJoin`
-    // can't evaluate the `optionalJoinCondition_` of the `candidates` (the
-    // plans of the group of an OPTIONAL) yet. Therefore apply its FILTERs to
-    // the group, like it was done before the condition was determined, and add
-    // a warning for each of them.
+    // Helper function for `handleUnconnectedMinusOrOptional`, for the
+    // `candidates` (the plans of the group of an OPTIONAL) if there is no
+    // `OptionalJoin` that could evaluate their `optionalJoinCondition_`. Apply
+    // its FILTERs to the group, like it was done before the condition was
+    // determined, and add a warning for each of them.
     void applyOptionalJoinConditionToGroup(
         SubtreePlanVec& candidates,
         const ad_utility::HashSet<Variable>& variablesOfLeftSideOfOptional);
