@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "index/vocabulary/VocabularyType.h"
+#include "libqlever/NamedCachedQueryBlobManager.h"
 #include "libqlever/blobDiff/BlobDiff.h"
 #include "util/json.h"
 
@@ -35,6 +36,7 @@ namespace qlever {
 //   settingsFile: ""
 // blob:
 //   excludedEntryRegexes: []
+//   compressionLevel: 1
 //   diffCompressionLevel: 19
 // geoCompaction:
 //   maxSegments: 8
@@ -85,6 +87,9 @@ struct BlobDiffConfig {
   // The vocabulary entries that are left out of the blob, see
   // `BlobSerializationConfig::excludedEntryRegexes_`.
   std::vector<std::string> excludedEntryRegexes_;
+  // The ZSTD compression level of the blobs (-100 to 22, the negative levels
+  // are the fast levels of ZSTD), see `BlobSerializationConfig`.
+  int blobCompressionLevel_ = defaultBlobCompressionLevel;
   // The ZSTD compression level of the diff files (1 to 22), see
   // `blobDiff::computeBlobDiff`.
   int diffCompressionLevel_ = blobDiff::defaultBlobDiffCompressionLevel;
@@ -121,7 +126,7 @@ struct BlobDiffConfig {
   // Return a hex string that identifies all settings that influence the
   // content of the index and of the decompressed blob (everything except the
   // geo compaction thresholds, the number of threads, and the compression
-  // level of the diffs). Throw like `readSettingsJson`.
+  // levels of the blobs and of the diffs). Throw like `readSettingsJson`.
   //
   // NOTE 1: The fingerprint covers the content of the `settingsFile_` (see
   // `readSettingsJson`), not its path. The content is hashed in its parsed

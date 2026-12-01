@@ -158,6 +158,11 @@ DecompressedBlobOrError applyBlobDiffToDecompressedBase(
 // `applyBlobDiffToDecompressedBase`. The `maxTargetSize` limits the size of the
 // decompressed target (see `readBlobDiffHeader`). Do not throw for any input,
 // except if the decompressed base or the target cannot be allocated.
+//
+// NOTE: The compression level is not stored in a blob or in a diff, so the
+// target is compressed with the `defaultBlobCompressionLevel`. It is thus
+// identical byte for byte to the compressed target on the side that computed
+// the diff only if that one was also written with the default level.
 BlobOrError applyBlobDiffToCompressedBase(ql::span<const char> compressedBase,
                                           ql::span<const char> diffFile,
                                           ad_utility::MemorySize maxTargetSize);

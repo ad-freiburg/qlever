@@ -425,6 +425,59 @@ TEST(NamedCachedQueryBlobManager, compressAndDecompressBlob) {
 }
 
 // _____________________________________________________________________________
+// Test that the compression level is honored by `compressBlob` and by
+// `serialize`, and that a blob can be loaded regardless of its level.
+TEST(NamedCachedQueryBlobManager, compressionLevel) {
+  // Compressible data that is not trivially compressible, so that the levels
+  // make a difference.
+  std::string original;
+  for (size_t i = 0; i < 20'000; ++i) {
+    absl::StrAppend(&original, "<entry", i % 1'000, "> \"literal ", i * 7,
+                    "\" .\n");
+  }
+  auto compressWithLevel = [&original](int level) {
+    auto compressed =
+        Manager::compressBlob(ql::span<const char>{original}, level);
+    EXPECT_THAT(decompressOrFail(compressed),
+                ::testing::ElementsAreArray(original));
+    return compressed.size();
+  };
+  auto fast = compressWithLevel(-50);
+  auto defaultLevel = compressWithLevel(defaultBlobCompressionLevel);
+  auto strong = compressWithLevel(19);
+  EXPECT_EQ(Manager::compressBlob(ql::span<const char>{original}).size(),
+            defaultLevel);
+  EXPECT_GT(fast, defaultLevel);
+  EXPECT_LT(strong, defaultLevel);
+
+  // The level of `BlobSerializationConfig` is passed on, and blobs of all
+  // levels can be loaded.
+  IndexBuilderConfig config =
+      buildTestIndex("<s> <p> \"a literal\" . <s> <p> \"another literal\" .");
+  Qlever source{EngineConfig{config}};
+  source.queryAndPinResultWithName("pin", "SELECT ?o WHERE { <s> <p> ?o }");
+  auto serialize = [&source](int level) {
+    BlobSerializationConfig serializationConfig;
+    serializationConfig.compressionLevel_ = level;
+    return source.serializeVocabAndNamedCacheToCompressedBlob(
+        serializationConfig);
+  };
+  auto defaultBlob = source.serializeVocabAndNamedCacheToCompressedBlob();
+  EXPECT_EQ(serialize(defaultBlobCompressionLevel), defaultBlob);
+  for (int level : {-50, 1, 19}) {
+    auto blob = serialize(level);
+    // Different levels yield the same decompressed blob.
+    EXPECT_EQ(decompressOrFail(blob), decompressOrFail(defaultBlob));
+    Qlever target{EngineConfig{}, /*skipLoading=*/true};
+    target.deserializeVocabAndNamedCacheFromCompressedBlob(blob);
+    EXPECT_EQ(target.query("SELECT ?o WHERE { SERVICE "
+                           "ql:cached-result-with-name-pin {}} ORDER BY ?o",
+                           ad_utility::MediaType::tsv),
+              "?o\n\"a literal\"\n\"another literal\"\n");
+  }
+}
+
+// _____________________________________________________________________________
 // Test that `writeBlobHeader` and `tryToSkipAndVerifyBlobHeader` mirror each
 // other, and that an invalid header is rejected.
 TEST(NamedCachedQueryBlobManager, writeAndVerifyBlobHeader) {

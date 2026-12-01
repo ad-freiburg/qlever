@@ -26,6 +26,11 @@ namespace qlever {
 
 class Qlever;
 
+// The default ZSTD compression level of a blob (see
+// `BlobSerializationConfig::compressionLevel_`). Level 1 compresses faster
+// than ZSTD's default level 3, at the cost of slightly larger blobs.
+constexpr int defaultBlobCompressionLevel = 1;
+
 // Options that control how a blob is written by
 // `NamedCachedQueryBlobManager::serialize`.
 struct BlobSerializationConfig {
@@ -84,6 +89,10 @@ struct BlobSerializationConfig {
     double maxDeadShapeRatio_ = 0.3;
   };
   std::optional<IncrementalBase> incremental_;
+
+  // The ZSTD compression level of the blob (see
+  // `NamedCachedQueryBlobManager::compressBlob`).
+  int compressionLevel_ = defaultBlobCompressionLevel;
 };
 
 // Serialize and deserialize the vocabulary and the `NamedResultCache` of a
@@ -261,8 +270,13 @@ class NamedCachedQueryBlobManager {
   // format. They are exposed publicly so that they can be unit-tested in
   // isolation.
 
-  // Compress `uncompressedBlob` into a single ZSTD frame.
-  static std::vector<char> compressBlob(ql::span<const char> uncompressedBlob);
+  // Compress `uncompressedBlob` into a single ZSTD frame with the given ZSTD
+  // `compressionLevel` (the negative levels are the fast levels of ZSTD). The
+  // level is not stored in the blob, and a blob can be decompressed regardless
+  // of its level.
+  static std::vector<char> compressBlob(
+      ql::span<const char> uncompressedBlob,
+      int compressionLevel = defaultBlobCompressionLevel);
 
   // Inverse of `compressBlob`: decompress `compressedBlob` into a freshly
   // allocated buffer that uses `allocator` for its storage (see
