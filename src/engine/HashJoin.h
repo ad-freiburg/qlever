@@ -1,21 +1,108 @@
 // Copyright 2026 The QLever Authors, in particular:
-//
+
 // 2026 Mark Veser <mark.veser87@gmail.com>, UFR
-//
+
 // UFR = University of Freiburg, Chair of Algorithms and Data Structures
-//
+
 // You may not use this file except in compliance with the Apache 2.0 License,
 // which can be found in the `LICENSE` file at the root of the QLever project.
 
 #ifndef QLEVER_SRC_ENGINE_HASHJOIN_H
 #define QLEVER_SRC_ENGINE_HASHJOIN_H
 
+#include <absl/hash/hash.h>
+#include <gtest/gtest_prod.h>
+
+#include <utility>
+#include <vector>
+
+#include "engine/idTable/IdTable.h"
+#include "global/Id.h"
+#include "util/AllocatorWithLimit.h"
+#include "util/BitUtils.h"
+
 namespace ad_utility {
 
-// TODO: description of class
+// Helpers for the hash join in `JoinImpl`, following the layout described in
+// "Saving Private Hash Join" (Kuiper et al., PVLDB 2025).
+// Each join key is hashed to 64 bits, which are split into three disjoint
+// ranges (salt, radix, bucket). Continue later...
 class HashJoin {
-  // TODO: class
+ private:
+  // Stored in the upper bits of each hash table entry and compared before the
+  // actual join keys, which avoids most random memory accesses on collisions.
+  static constexpr uint64_t numSaltBits_ = 16;
+  // There are 2^numRadixBits_ partitions.
+  uint64_t numRadixBits_ = 4;
+  // copied DuckDB's limit:
+  // https://github.com/duckdb/duckdb/blob/main/src/include/duckdb/common/radix_partitioning.hpp
+  static constexpr uint64_t maxNumRadixBits_ = 12;
+  // log2 of the hash table capacity, determined at runtime from the total
+  // number of build-side rows.
+  uint64_t numBucketBits_ = 0;
+  std::vector<IdTable> partitions_;
+  AllocatorWithLimit<Id> allocator_;
+
+  // TODO: Partition / Repartitioning:
+  // Repartition with more radix bits if the largest partition (estimated hash
+  // table size + probe-side requirement) exceeds the memory budget. Skipped if
+  // one partition holds >= 80% of the rows: such skew stems from duplicate join
+  // keys, which share a hash and cannot be split by more radix bits.
+
+ public:
+  HashJoin(size_t numColumns, AllocatorWithLimit<Id> allocator)
+      : allocator_(std::move(allocator)) {
+    AD_CONTRACT_CHECK(numColumns > 0, "HashJoin requires at least one column");
+    for (size_t i = 0; i < (size_t{1} << numRadixBits_); ++i) {
+      partitions_.emplace_back(numColumns + 1, allocator_);
+    }
+  }
+  // Return the salt bits of `hash` at their original position (not shifted),
+  // so they can be compared directly with the salt of a hash table entry.
+  static constexpr uint64_t getSaltBits(uint64_t hash) {
+    return bitMaskForHigherBits(numSaltBits_) & hash;
+  }
+  // Return the partition index of `hash`, in [0, 2^numRadixBits_).
+  size_t getRadixBits(uint64_t hash) const {
+    return (hash >> (64 - numSaltBits_ - numRadixBits_)) &
+           bitMaskForLowerBits(numRadixBits_);
+  }
+  // Return start slot of `hash` in the hash table, in [0, 2^numBucketBits_).
+  size_t getBucketBits(uint64_t hash) const {
+    return bitMaskForLowerBits(numBucketBits_) & hash;
+  }
+
+ private:
+  // Only called by the repartitioning step, which rebuilds `partitions_`.
+  // Not built yet.
+  void setNumRadixBits(uint64_t numRadixBits) {
+    bool isValid =
+        numRadixBits <= maxNumRadixBits_ && numRadixBits > numRadixBits_;
+    AD_CONTRACT_CHECK(isValid, "numRadixBits must be at most ",
+                      maxNumRadixBits_, " and larger than ", numRadixBits_,
+                      ", but was ", numRadixBits);
+    numRadixBits_ = numRadixBits;
+  }
+  // Only called after the partitioning phase. TODO: ausfürlicher beschreiben
+  void setNumBucketBits(uint64_t numBucketBits) {
+    bool isValid = 64 - numSaltBits_ - numRadixBits_ >= numBucketBits;
+    AD_CONTRACT_CHECK(isValid, "numBucketBits would overlap with radix bits.");
+    numBucketBits_ = numBucketBits;
+  }
+
+  // `absl::Hash` returns a `size_t`. The hash layout requires all 64 bits:
+  // Salt in bits 48-63, radix bits directly below. With a smaller `size_t`,
+  // the conversion to `uint64_t` would leave these bits zero.
+  // Therefore the efficiency of the hash join would be reduced, since all rows
+  // would end up in the same partition and salt would not be used at all.
+  static_assert(sizeof(size_t) == 8, "`size_t` must have 8 bytes");
+  static uint64_t hashKey(const Id val) { return absl::HashOf(val); }
+
+  FRIEND_TEST(HashJoin, radixBits);
+  FRIEND_TEST(HashJoin, bucketBits);
+  FRIEND_TEST(HashJoin, constructor);
 };
+
 }  // namespace ad_utility
 
 #endif  // QLEVER_SRC_ENGINE_HASHJOIN_H
