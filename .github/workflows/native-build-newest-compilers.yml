@@ -3,11 +3,17 @@
 #
 # NOTE: The jobs run in a container of Ubuntu 26.04, whose standard
 # repositories ship GCC 15 and GCC 16, so no PPA is needed. The GCC 16 there is
-# a pre-release snapshot (`16-20260322`, one week newer than the `16-20260315`
-# from the `ubuntu-toolchain-r/test` PPA used before). It does not behave
-# exactly like the released GCC 16: for example, the released version rejects
-# code that the snapshot accepts (see #3454), and it fixes GCC bug 124584,
-# which the snapshot still has.
+# a pre-release snapshot (`16-20260322`). With `-freflection`, that snapshot
+# compiles QLever about 4x slower than without (GCC bug 125179, which made the
+# GCC 16 job take more than three hours), and it also still has GCC bug 124584.
+# Therefore the GCC 16 job installs the released GCC 16.2 from the repositories
+# of Ubuntu 26.10 instead, see the step "Install GCC 16.2 from Ubuntu 26.10"
+# below. The released version rejects some code that the snapshot accepts (see
+# #3454).
+#
+# TODO<joka921> Temporarily, the GCC 16 job (but not the GCC 15 job) also runs
+# for PRs with the `run-manual-ci` label, to evaluate the GCC 16.2 build without
+# running the complete CI. Remove this again when the evaluation is done.
 name: Native build with the newest compilers
 
 on:
@@ -32,10 +38,12 @@ permissions:
 
 jobs:
   build:
-    # Only run for PRs with the `run-full-ci` label, see `README.md`.
+    # Only run for PRs with the `run-full-ci` label, see `README.md` (or
+    # temporarily the `run-manual-ci` label, see the TODO at the top).
     if: >-
       github.event_name != 'pull_request' ||
-      contains(github.event.pull_request.labels.*.name, 'run-full-ci')
+      contains(github.event.pull_request.labels.*.name, 'run-full-ci') ||
+      contains(github.event.pull_request.labels.*.name, 'run-manual-ci')
     strategy:
       fail-fast: false
       matrix:
@@ -63,8 +71,18 @@ jobs:
       run:
         shell: bash
 
+    # With only the temporary `run-manual-ci` label (see the TODO at the top),
+    # all the steps of the GCC 15 job are skipped. The `matrix` context is not
+    # available in the job-level `if` above, so this has to be done per step.
+    env:
+      SKIP_JOB: >-
+        ${{ github.event_name == 'pull_request' &&
+            !contains(github.event.pull_request.labels.*.name, 'run-full-ci') &&
+            matrix.compiler-version != 16 }}
+
     steps:
       - name: Prepare the container
+        if: env.SKIP_JOB != 'true'
         # A bare Ubuntu image has none of these: `actions/checkout` needs `git`
         # for the submodules, and the composite actions below use `sudo` and
         # `add-apt-repository`. The steps run as `root`, so `sudo` isn't
@@ -79,10 +97,37 @@ jobs:
           export DEBIAN_FRONTEND=noninteractive
           apt-get update
           apt-get install -y --no-install-recommends ca-certificates git sudo software-properties-common wget cmake
+      - name: Install GCC 16.2 from Ubuntu 26.10
+        # See the NOTE at the top. The packages of Ubuntu 26.10 ("stonking")
+        # get a low priority, so that only `gcc-16` and `g++-16` (and their
+        # dependencies, including a newer `libc6`) are taken from there, and
+        # everything else (e.g. Boost 1.83) is still installed from the
+        # repositories of Ubuntu 26.04. The installation of `g++-16` by the
+        # `install-compiler-ubuntu` action later on then is a no-op.
+        if: env.SKIP_JOB != 'true' && matrix.compiler-version == 16
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          cat > /etc/apt/sources.list.d/ubuntu-26.10.sources <<'EOF'
+          Types: deb
+          URIs: http://archive.ubuntu.com/ubuntu
+          Suites: stonking
+          Components: main universe
+          Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+          EOF
+          cat > /etc/apt/preferences.d/ubuntu-26.10 <<'EOF'
+          Package: *
+          Pin: release n=stonking
+          Pin-Priority: 100
+          EOF
+          apt-get update
+          apt-get install -y -t stonking gcc-16 g++-16
+          g++-16 --version
       - uses: actions/checkout@v7
+        if: env.SKIP_JOB != 'true'
         with:
           submodules: 'recursive'
       - name: Install dependencies, configure, build, and test
+        if: env.SKIP_JOB != 'true'
         uses: ./.github/workflows/native-build-steps
         with:
           matrix: ${{ toJSON(matrix) }}
