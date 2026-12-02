@@ -490,9 +490,12 @@ struct IriOrUriValueGetter : Mixin<IriOrUriValueGetter> {
                               const EvaluationContext* context) const;
 };
 
-// Value getter similar to `IriOrUriValueGetter`. Parses the base IRI once so
-// that the parsing cost is not repeated for every row when the base is a
-// constant expression.
+// Value getter for the base IRI of the expressions `IRI()`/`URI()`. Returns
+// `std::nullopt` for the empty IRI (which stands for "no base IRI").
+//
+// NOTE: A `ParsedIri` only stores the IRI as a string. The base IRI is split
+// into its components again for every IRI reference that is resolved against
+// it, which is cheap (see `ParsedIri.cpp`).
 struct ParsedIriGetter : Mixin<ParsedIriGetter> {
   using Value = std::optional<qlever::util::ParsedIri>;
   using Mixin<ParsedIriGetter>::operator();

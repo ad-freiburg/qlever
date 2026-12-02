@@ -604,14 +604,16 @@ sparqlExpression::IdOrLiteralOrIri IriOrUriValueGetter::operator()(
     return LiteralOrIri{litOrIri.getIri()};
   }
   auto content = litOrIri.getLiteral().getContent();
-  // Angle brackets can never be part of an IRI: They are excluded by the IRI
-  // grammar of RFC 3987 (section 2.2) as well as by the `IRIREF` production of
-  // SPARQL and Turtle, because they delimit an IRI. For example, `IRI("a")`
-  // becomes `<a>`, but `IRI("<a>")` would become `<<a>>`, which is not a valid
-  // IRI and which QLever also cannot represent (its internal representation
-  // of an IRI is the string with the enclosing angle brackets). Such an
-  // argument is therefore an error, which yields `UNDEF`. Other characters that
-  // are not allowed in an IRI (like spaces) are kept as they are, see
+  // An argument that contains an angle bracket is an error, which yields
+  // `UNDEF`. For example, `IRI("a")` becomes `<a>`, but `IRI("<a>")` would
+  // become `<<a>>`.
+  //
+  // NOTE: Angle brackets can never be part of an IRI. They are excluded by the
+  // IRI grammar of RFC 3987 (section 2.2) and by the `IRIREF` production of
+  // SPARQL and Turtle, because they delimit an IRI. QLever also cannot
+  // represent such an IRI (its internal representation of an IRI is the string
+  // with the enclosing angle brackets). Other characters that are not allowed
+  // in an IRI (like spaces) are kept as they are, see
   // `qlever::util::ParsedIri`.
   if (content.find_first_of("<>") != std::string_view::npos) {
     return Id::makeUndefined();

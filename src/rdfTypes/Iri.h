@@ -212,7 +212,7 @@ class Iri : public BasicIri<true> {
   // and must not include the leading `@`.
   Iri withLanguageTag(std::string_view langtag) const;
 
-  // Create an `Iri` object given from the given `ParsedIri` object.
+  // Create an `Iri` object from the given `ParsedIri` object.
   static Iri fromUri(const qlever::util::ParsedIri& uri);
 };
 

@@ -1,6 +1,6 @@
 //  Copyright 2026 The QLever Authors, in particular:
 //
-//  2026 Robin Textor-Falconi <textorr@informatik.uni-freiburg.de>, UFR
+//  2026 Robin Textor-Falconi <textorr@cs.uni-freiburg.de>, UFR
 //
 //  UFR = University of Freiburg, Chair of Algorithms and Data Structures
 
@@ -62,9 +62,8 @@ std::string removeDotSegments(std::string_view path);
 // the "directory" of the base path. For example, the base path `/a/b` and the
 // reference path `c/d` yield `/a/c/d`. The "directory" of an empty base path
 // is `/` if the base has an authority (as in `http://example.com`), and empty
-// otherwise. Dot segments are kept, they are removed
-// by `removeDotSegments` afterwards. This is the `merge` routine from RFC 3986,
-// section 5.2.3.
+// otherwise. Dot segments are kept, they are removed by `removeDotSegments`
+// afterwards. This is the `merge` routine from RFC 3986, section 5.2.3.
 std::string mergePaths(const IriReferenceComponents& base,
                        std::string_view referencePath);
 
