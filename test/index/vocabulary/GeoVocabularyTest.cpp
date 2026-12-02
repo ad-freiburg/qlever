@@ -4,9 +4,11 @@
 
 #include <absl/base/casts.h>
 #include <absl/strings/str_cat.h>
+#include <absl/strings/str_format.h>
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 #include "../../GeometryInfoTestHelpers.h"
@@ -455,6 +457,56 @@ TEST(GeoVocabularyTest, ParsedGeometries) {
     if (info.has_value()) {
       EXPECT_EQ(info.value().getParsedGeometryOffset() >= 0, isPolygon);
     }
+  }
+  geoVocab.close();
+}
+
+// Test that the parsed geometries are read back correctly when they fill many
+// write buffers of the `ParsedGeometriesWriter`, and when one of them is larger
+// than a write buffer.
+TEST(GeoVocabularyTest, ParsedGeometriesInManyWriteBuffers) {
+  // 1,000 polygons with 1,500 points each and one polygon with 1.2 million
+  // points, all of them circles with different radii around the same center.
+  auto circle = [](size_t numPoints, double radius) {
+    std::string wkt = "\"POLYGON((";
+    for (size_t i = 0; i <= numPoints; ++i) {
+      double angle = 2 * M_PI * static_cast<double>(i % numPoints) /
+                     static_cast<double>(numPoints);
+      absl::StrAppendFormat(&wkt, "%s%.7f %.7f", i == 0 ? "" : ", ",
+                            7.8 + radius * std::cos(angle),
+                            48.0 + radius * std::sin(angle));
+    }
+    return wkt + "))\"^^<http://www.opengis.net/ont/geosparql#wktLiteral>";
+  };
+  std::vector<std::string> literals;
+  for (size_t i = 0; i < 1000; ++i) {
+    literals.push_back(circle(1500, 0.01 + 0.0001 * static_cast<double>(i)));
+  }
+  literals.push_back(circle(1'200'000, 0.5));
+  ql::ranges::sort(literals);
+  const std::string filename = gtestCurrentTestName();
+  auto cleanup = vocabulary_test::makeVocabFileCleanup<AnyGeoVocab>(filename);
+
+  // Build the vocabulary.
+  AnyGeoVocab geoVocab;
+  geoVocab.setParsedGeometriesMinLength(100);
+  auto wordWriter = geoVocab.makeDiskWriterPtr(filename);
+  for (const auto& literal : literals) {
+    (*wordWriter)(literal, true);
+  }
+  wordWriter->finish();
+  geoVocab.open(filename);
+
+  // Each polygon has the parsed geometry that `ParsedGeometry` computes for
+  // it directly.
+  sj::GeometryStore store{ParsedGeometry::spatialJoinConfig(), ".",
+                          filename + ".expected", false};
+  for (size_t i = 0; i < literals.size(); ++i) {
+    auto parsed = geoVocab.getParsedGeometry(i);
+    auto expected = ParsedGeometry::fromWktLiteral(literals[i], store);
+    ASSERT_TRUE(parsed.has_value());
+    ASSERT_TRUE(expected.has_value());
+    EXPECT_EQ(parsed.value().toBytes(), expected.value().toBytes()) << i;
   }
   geoVocab.close();
 }
