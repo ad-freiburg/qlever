@@ -25,6 +25,7 @@
 #include "index/vocabulary/BuildFilteredVocabulary.h"
 #include "index/vocabulary/PolymorphicVocabulary.h"
 #include "index/vocabulary/SecondaryVocabulary.h"
+#include "libqlever/BlobCompression.h"
 #include "libqlever/CanonicalRowOrder.h"
 #include "libqlever/NamedCacheSecondaryVocabRewriter.h"
 #include "libqlever/Qlever.h"
@@ -487,9 +488,9 @@ NamedCachedQueryBlobManager::tryToSkipAndVerifyBlobHeader(
 
 // _____________________________________________________________________________
 std::vector<char> NamedCachedQueryBlobManager::compressBlob(
-    ql::span<const char> uncompressedBlob,
-    const blobCompression::BlobEncoding& encoding) {
-  return blobCompression::compressBlob(uncompressedBlob, encoding);
+    ql::span<const char> uncompressedBlob, int compressionLevel) {
+  return blobCompression::compressBlob(
+      uncompressedBlob, blobCompression::BlobEncoding{compressionLevel, 0});
 }
 
 // _____________________________________________________________________________
@@ -621,10 +622,10 @@ std::vector<char> NamedCachedQueryBlobManager::serialize(
       entriesVersion);
   auto uncompressed = std::move(serializer).data();
 
-  return compressBlob(uncompressed,
-                      blobCompression::BlobEncoding{
-                          config.compressionLevel_,
-                          config.writeStablePrefix_ ? stablePrefixSize : 0});
+  return blobCompression::compressBlob(
+      uncompressed, blobCompression::BlobEncoding{
+                        config.compressionLevel_,
+                        config.writeStablePrefix_ ? stablePrefixSize : 0});
 }
 
 // _____________________________________________________________________________

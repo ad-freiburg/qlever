@@ -166,7 +166,9 @@ std::vector<char> computeVerifiedDiff(
   diffOptions.compressionLevel_ = config.diffCompressionLevel_;
   diffOptions.checksumType_ = config.diffChecksumType_;
   // The blobs of the producer are written with an index (see
-  // `blobCompression`), which stores their encoding.
+  // `blobCompression`), which stores their encoding. The size of the stable
+  // prefix is stored in the diff, the compression level has to be passed when
+  // the diff is applied (see `applyBlobDiffToCompressedBase`).
   auto targetIndex = blobCompression::readBlobIndex(compressedTargetBlob);
   if (!targetIndex.has_value()) {
     throw std::runtime_error{
@@ -174,14 +176,16 @@ std::vector<char> computeVerifiedDiff(
         "`BlobDiffProducer`), so applying a diff cannot reproduce it byte for "
         "byte."};
   }
-  diffOptions.targetEncoding_ = targetIndex->encoding_;
+  diffOptions.targetStablePrefixSize_ =
+      targetIndex->encoding_.stablePrefixSize_;
   auto diffFile = blobDiff::computeBlobDiff(
       ql::span<const char>{baseBytes.data(), baseBytes.size()},
       ql::span<const char>{targetBytes.data(), targetBytes.size()},
       diffOptions);
   auto applied = blobDiff::applyBlobDiffToCompressedBase(
       compressedBaseBlob, diffFile,
-      ad_utility::MemorySize::bytes(targetBytes.size()));
+      ad_utility::MemorySize::bytes(targetBytes.size()),
+      targetIndex->encoding_.compressionLevel_);
   if (const auto* error = std::get_if<blobDiff::BlobDiffError>(&applied)) {
     throw std::runtime_error{absl::StrCat(
         "Self-check failed: the diff file cannot be applied to the base "
@@ -337,7 +341,8 @@ std::string BlobDiffProducer::inspect(
     ql::span<const char> blob, std::optional<ql::span<const char>> diffFile) {
   auto bytes = decompressOrThrow(blob);
   ql::span<const char> span{bytes.data(), bytes.size()};
-  auto checksum = blobDiff::blobChecksum(span);
+  auto checksum =
+      blobDiff::blobChecksum(span, blobDiff::BlobChecksumType::sha256);
   std::string result =
       absl::StrCat("Blob: ", blob.size(), " bytes compressed, ", bytes.size(),
                    " bytes decompressed, SHA-256 of the decompressed blob ",

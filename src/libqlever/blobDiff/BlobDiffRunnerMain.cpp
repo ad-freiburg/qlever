@@ -37,7 +37,7 @@ constexpr std::string_view usage =
     "  diff     --config C --state-dir S --turtle T --diff-out FILE\n"
     "           [--blob-out FILE] [--compact]\n"
     "  diff-blobs --config C --base BLOB --target BLOB --diff-out FILE\n"
-    "  apply    --base BLOB --diff DIFF --out BLOB\n"
+    "  apply    --base BLOB --diff DIFF --out BLOB [--compression-level N]\n"
     "  inspect  --blob BLOB [--diff DIFF]\n";
 
 // Parse the options of a command. The first argument (the command itself) is
@@ -128,17 +128,22 @@ int runDiffBlobs(int argc, char** argv) {
 
 int runApply(int argc, char** argv) {
   std::string base, diff, out;
+  int compressionLevel = qlever::defaultBlobCompressionLevel;
   po::options_description options{"apply options"};
   options.add_options()("base", po::value(&base)->required(),
                         "The previous blob.")(
       "diff", po::value(&diff)->required(), "The diff file.")(
-      "out", po::value(&out)->required(), "Write the new blob here.");
+      "out", po::value(&out)->required(), "Write the new blob here.")(
+      "compression-level", po::value(&compressionLevel),
+      "The ZSTD compression level of the new blob. It has to be the "
+      "`blob.compressionLevel` of the config of the producer to reproduce its "
+      "blob byte for byte.");
   parse(options, argc, argv);
   // The runner is used on trusted files, so the size of the target is not
   // limited.
   auto result = qlever::blobDiff::applyBlobDiffToCompressedBase(
-      readBinaryFile(base), readBinaryFile(diff),
-      ad_utility::MemorySize::max());
+      readBinaryFile(base), readBinaryFile(diff), ad_utility::MemorySize::max(),
+      compressionLevel);
   if (const auto* error =
           std::get_if<qlever::blobDiff::BlobDiffError>(&result)) {
     std::cerr << "Error: " << error->message_ << std::endl;

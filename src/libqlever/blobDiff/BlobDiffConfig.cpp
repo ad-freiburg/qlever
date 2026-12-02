@@ -171,16 +171,15 @@ BlobDiffConfig parseConfig(const YAML::Node& yaml) {
     if (config.diffCompressionLevel_ < 1 || config.diffCompressionLevel_ > 22) {
       configError("`blob.diffCompressionLevel` has to be in [1, 22].");
     }
-    auto checksum = getOr<std::string>(
-        blob, "diffChecksum", "blob",
-        std::string{blobDiff::toString(config.diffChecksumType_)});
-    auto checksumType = blobDiff::blobChecksumTypeFromString(checksum);
-    if (!checksumType.has_value()) {
-      configError(absl::StrCat("`blob.diffChecksum` has to be one of `none`, ",
-                               "`crc32c`, and `sha256`, but is `", checksum,
-                               "`."));
+    auto checksum =
+        getOr<std::string>(blob, "diffChecksum", "blob",
+                           std::string{config.diffChecksumType_.toString()});
+    try {
+      config.diffChecksumType_ =
+          blobDiff::BlobChecksumType::fromString(checksum);
+    } catch (const std::exception& e) {
+      configError(absl::StrCat("`blob.diffChecksum`: ", e.what()));
     }
-    config.diffChecksumType_ = checksumType.value();
   }
 
   // Parse the `geoCompaction` section.
@@ -277,8 +276,7 @@ YAML::Node toNode(const BlobDiffConfig& config) {
   blob["excludedEntryRegexes"] = config.excludedEntryRegexes_;
   blob["compressionLevel"] = config.blobCompressionLevel_;
   blob["diffCompressionLevel"] = config.diffCompressionLevel_;
-  blob["diffChecksum"] =
-      std::string{blobDiff::toString(config.diffChecksumType_)};
+  blob["diffChecksum"] = std::string{config.diffChecksumType_.toString()};
   YAML::Node geo = yaml["geoCompaction"];
   geo["maxSegments"] = config.maxGeoSegments_;
   geo["maxDeadShapeRatio"] = config.maxDeadShapeRatio_;

@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "backports/span.h"
+#include "libqlever/NamedCachedQueryBlobManager.h"
 
 // The compression of the blobs of `NamedCachedQueryBlobManager`.
 //
@@ -54,10 +55,6 @@
 // with every version.
 namespace qlever::blobCompression {
 
-// The default ZSTD compression level of a blob. The low levels are much faster
-// than the default level 3 of ZSTD and the result is only slightly larger.
-constexpr int defaultCompressionLevel = 1;
-
 // The ZSTD compression level of the stable prefix. It is higher than the
 // default level, because the stable prefix is typically compressed only once
 // and then copied (see above). Note that the levels of ZSTD that use the
@@ -73,7 +70,7 @@ constexpr uint64_t minStablePrefixSize = 4096;
 // How a blob is compressed.
 struct BlobEncoding {
   // The ZSTD compression level of everything except the stable prefix.
-  int compressionLevel_ = defaultCompressionLevel;
+  int compressionLevel_ = defaultBlobCompressionLevel;
   // The number of bytes at the start of the decompressed blob that form the
   // stable prefix (zero if there is none).
   uint64_t stablePrefixSize_ = 0;

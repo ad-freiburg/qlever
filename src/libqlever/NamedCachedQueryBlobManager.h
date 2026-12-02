@@ -18,7 +18,6 @@
 
 #include "backports/memory_resource.h"
 #include "backports/span.h"
-#include "libqlever/BlobCompression.h"
 #include "util/AlignedAllocator.h"
 #include "util/UninitializedAllocator.h"
 #include "util/serializer/ByteBufferSerializer.h"
@@ -26,6 +25,11 @@
 namespace qlever {
 
 class Qlever;
+
+// The default ZSTD compression level of a blob (see
+// `BlobSerializationConfig::compressionLevel_`). Level 1 compresses faster
+// than ZSTD's default level 3, at the cost of slightly larger blobs.
+constexpr int defaultBlobCompressionLevel = 1;
 
 // Options that control how a blob is written by
 // `NamedCachedQueryBlobManager::serialize`.
@@ -87,8 +91,8 @@ struct BlobSerializationConfig {
   std::optional<IncrementalBase> incremental_;
 
   // The ZSTD compression level of the blob (see
-  // `blobCompression::BlobEncoding`).
-  int compressionLevel_ = blobCompression::defaultCompressionLevel;
+  // `NamedCachedQueryBlobManager::compressBlob`).
+  int compressionLevel_ = defaultBlobCompressionLevel;
 
   // If true, then the start of the blob (the header, the index metadata, and
   // the vocabulary) is compressed as a stable prefix (see
@@ -274,11 +278,16 @@ class NamedCachedQueryBlobManager {
   // format. They are exposed publicly so that they can be unit-tested in
   // isolation.
 
-  // Compress `uncompressedBlob` into a single ZSTD frame with the given
-  // `encoding` (see `blobCompression::compressBlob`).
+  // Compress `uncompressedBlob` into a single ZSTD frame with the given ZSTD
+  // `compressionLevel` (the negative levels are the fast levels of ZSTD). The
+  // level is not stored in the blob, and a blob can be decompressed regardless
+  // of its level.
+  //
+  // NOTE: Level 0 is the default level of ZSTD (3, not a level between -1 and
+  // 1), and a level outside of the range of ZSTD is clamped to that range.
   static std::vector<char> compressBlob(
       ql::span<const char> uncompressedBlob,
-      const blobCompression::BlobEncoding& encoding = {});
+      int compressionLevel = defaultBlobCompressionLevel);
 
   // Inverse of `compressBlob`: decompress `compressedBlob` into a freshly
   // allocated buffer that uses `allocator` for its storage (see

@@ -230,14 +230,16 @@ struct Weeks {
   std::vector<size_t> numDeleted_;
 };
 
-// Apply the `diffFile` to the compressed `baseBlob` and return the compressed
-// result (fail the test on error).
+// Apply the `diffFile` to the compressed `baseBlob` and return the result,
+// compressed with the `compressionLevel` (fail the test on error).
 std::vector<char> applyOrFail(
     ql::span<const char> baseBlob, ql::span<const char> diffFile,
+    int compressionLevel = defaultBlobCompressionLevel,
     ad_utility::source_location l = AD_CURRENT_SOURCE_LOC()) {
   auto trace = generateLocationTrace(l);
   auto result = blobDiff::applyBlobDiffToCompressedBase(
-      baseBlob, diffFile, ad_utility::MemorySize::gigabytes(1));
+      baseBlob, diffFile, ad_utility::MemorySize::gigabytes(1),
+      compressionLevel);
   if (const auto* error = std::get_if<blobDiff::BlobDiffError>(&result)) {
     ADD_FAILURE() << error->message_;
     return {};
@@ -704,7 +706,7 @@ TEST(BlobDiffProducer, stateDirectoryBookkeeping) {
   sameConfig.diffChecksumType_ = blobDiff::BlobChecksumType::sha256;
   EXPECT_EQ(sameConfig.fingerprint(), config.fingerprint());
   auto changed = BlobDiffProducer::step(sameConfig, snapshotFile(3), stateDir);
-  EXPECT_EQ(applyOrFail(next.blob_, changed.diffFile_), changed.blob_);
+  EXPECT_EQ(applyOrFail(next.blob_, changed.diffFile_, 5), changed.blob_);
   auto index = blobCompression::readBlobIndex(changed.blob_);
   ASSERT_TRUE(index.has_value());
   EXPECT_EQ(index->encoding_.compressionLevel_, 5);

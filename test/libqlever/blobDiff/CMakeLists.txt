@@ -1,3 +1,4 @@
+addLinkAndDiscoverTestNoLibs(BlobChecksumTest qlever testUtil)
 addLinkAndDiscoverTestNoLibs(BlobDiffTest qlever testUtil)
 addLinkAndDiscoverTestNoLibs(TurtleDeltaTest qlever testUtil)
 addLinkAndDiscoverTestNoLibs(BlobDiffConfigTest qlever testUtil)

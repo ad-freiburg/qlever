@@ -20,6 +20,8 @@
 
 #include "backports/span.h"
 #include "libqlever/BlobCompression.h"
+#include "libqlever/NamedCachedQueryBlobManager.h"
+#include "libqlever/blobDiff/BlobChecksum.h"
 #include "util/UninitializedAllocator.h"
 #include "util/memorySize/MemorySize.h"
 
@@ -44,61 +46,45 @@ namespace qlever::blobDiff {
 // FILE FORMAT (all integers in the native byte order, which is little endian
 // on all platforms that QLever currently supports):
 //   8 bytes   the magic bytes `QLVRBDIF`
-//   uint16_t  the format version (currently 3; the versions 1 and 2 were
-//             written by prototypes, and are not supported)
+//   uint16_t  the format version (currently 4; version 3 had no size of the
+//             stable prefix, version 2 always stored SHA-256 checksums and had
+//             no checksum type, version 1 was a layout-based diff of a
+//             prototype; none of them is supported)
 //   uint8_t   the `BlobChecksumType` of the two checksums below
 //   uint64_t  the size of the decompressed base
-//   32 bytes  the checksum of the decompressed base
+//   32 bytes  the checksum of the decompressed base (see `blobChecksum` for
+//             the bytes that each `BlobChecksumType` uses)
 //   uint64_t  the size of the decompressed target
 //   32 bytes  the checksum of the decompressed target
-//   int32_t   the compression level of the compressed target (see
+//   uint64_t  the size of the stable prefix of the compressed target (see
 //             `blobCompression::BlobEncoding`)
-//   uint64_t  the size of the stable prefix of the compressed target
 //   uint64_t  the size of the payload
 //   payload   a ZSTD frame of the decompressed target, compressed with the
 //             decompressed base as reference
 // The checksums identify the base (a diff applies to exactly one base) and
-// verify the result of applying the diff. The payload itself stores a 32-bit
-// checksum of the target (see `ZstdWrapper::compressWithReference`), which
-// detects a corrupted payload or a wrong base with high probability, also if
-// the diff has no checksums (`BlobChecksumType::none`).
+// verify the result of applying the diff. They are optional (see
+// `BlobChecksumType`).
 //
-// The encoding of the compressed target is stored, so that applying the diff
-// to the compressed base yields the same compressed target as on the side
-// that computed the diff (provided that both use the same version of ZSTD),
-// and can copy the stable prefix of the compressed base (see
-// `BlobCompression.h`).
-
-// The kind of the checksums of the base and the target of a diff. Computing
-// a SHA-256 checksum takes a significant part of the time to apply a diff, so
-// it is optional.
-enum class BlobChecksumType : uint8_t {
-  // No checksums. A wrong base is then only detected by its size, or by the
-  // checksum of the payload (with a `corruptedPayload` error).
-  none = 0,
-  // The CRC32C checksum (hardware accelerated on most platforms).
-  crc32c = 1,
-  // The SHA-256 checksum.
-  sha256 = 2
-};
-
-// Return the name of the `type` (`none`, `crc32c`, or `sha256`).
-std::string_view toString(BlobChecksumType type);
-
-// Return the `BlobChecksumType` with the given `name` (see `toString`), or
-// `std::nullopt` if there is none.
-std::optional<BlobChecksumType> blobChecksumTypeFromString(
-    std::string_view name);
+// NOTE: The payload itself stores a 32-bit checksum of the target (see
+// `ZstdWrapper::compressWithReference`). It detects a corrupted payload or a
+// wrong base with high probability, also if the diff has no checksums
+// (`BlobChecksumType::none`).
+//
+// The size of the stable prefix of the compressed target is stored, so that
+// applying the diff to the compressed base can copy the compressed stable
+// prefix of the base (see `BlobCompression.h`), and yields the same compressed
+// target as on the side that computed the diff (provided that both use the
+// same compression level and the same version of ZSTD).
 
 // The fields of the header of a diff file (see the file format above).
 struct BlobDiffHeader {
-  using Checksum = std::array<char, 32>;
+  using Checksum = BlobChecksum;
   BlobChecksumType checksumType_ = BlobChecksumType::none;
   uint64_t baseSize_ = 0;
   Checksum baseChecksum_{};
   uint64_t targetSize_ = 0;
   Checksum targetChecksum_{};
-  blobCompression::BlobEncoding targetEncoding_;
+  uint64_t targetStablePrefixSize_ = 0;
   uint64_t payloadSize_ = 0;
 };
 
@@ -108,24 +94,18 @@ struct BlobDiffHeader {
 // diff of a blob of a few hundred megabytes still takes only seconds.
 constexpr int defaultBlobDiffCompressionLevel = 19;
 
-// Compute the checksum of the given `type` of `bytes`. The checksum fills
-// only the first bytes of the `Checksum` (4 bytes for `crc32c`, none for
-// `none`), the remaining bytes are zero.
-BlobDiffHeader::Checksum blobChecksum(
-    ql::span<const char> bytes,
-    BlobChecksumType type = BlobChecksumType::sha256);
-
 // The options of `computeBlobDiff`.
 struct BlobDiffOptions {
   // The ZSTD compression level of the payload.
   int compressionLevel_ = defaultBlobDiffCompressionLevel;
   // The kind of the checksums of the base and the target.
   BlobChecksumType checksumType_ = BlobChecksumType::none;
-  // The encoding of the compressed target. It is used when the diff is applied
-  // to a compressed base (see `applyBlobDiffToCompressedBase`), and should be
-  // the one of the compressed target on the side that computes the diff (see
+  // The size of the stable prefix of the compressed target. It is used when
+  // the diff is applied to a compressed base (see
+  // `applyBlobDiffToCompressedBase`), and should be the one of the compressed
+  // target on the side that computes the diff (see
   // `blobCompression::readBlobIndex`).
-  blobCompression::BlobEncoding targetEncoding_;
+  uint64_t targetStablePrefixSize_ = 0;
 };
 
 // Compute the diff file that turns the decompressed blob `base` into the
@@ -212,18 +192,31 @@ DecompressedBlobOrError applyBlobDiffToDecompressedBase(
     ad_utility::MemorySize maxTargetSize);
 
 // Apply `diffFile` to the compressed blob `compressedBase` and return the
-// compressed target blob (a standard blob that can be loaded by
-// `Qlever::deserializeVocabAndNamedCacheFromCompressedBlob`). The target is
-// compressed with the `targetEncoding_` of the diff, and the compressed stable
-// prefix of the `compressedBase` is copied if it is also the stable prefix of
-// the target (see `blobCompression::compressBlob`). Report an error
-// if the base cannot be decompressed, or in the cases of
-// `applyBlobDiffToDecompressedBase`. The `maxTargetSize` limits the size of the
-// decompressed target (see `readBlobDiffHeader`). Do not throw for any input,
-// except if the decompressed base or the target cannot be allocated.
-BlobOrError applyBlobDiffToCompressedBase(ql::span<const char> compressedBase,
-                                          ql::span<const char> diffFile,
-                                          ad_utility::MemorySize maxTargetSize);
+// target blob, compressed with the ZSTD `compressionLevel` (a standard blob
+// that can be loaded by
+// `Qlever::deserializeVocabAndNamedCacheFromCompressedBlob`). The
+// `maxTargetSize` limits the size of the decompressed target (see
+// `readBlobDiffHeader`). The compressed stable prefix of the `compressedBase`
+// is copied if it is also the stable prefix of the target (see
+// `BlobDiffOptions::targetStablePrefixSize_` and
+// `blobCompression::compressBlob`).
+//
+// Report an error if the base cannot be decompressed, or in the cases of
+// `applyBlobDiffToDecompressedBase`. Do not throw for any input, except if the
+// decompressed base or the target cannot be allocated.
+//
+// NOTE: The compression level is not stored in a blob or in a diff. The result
+// is thus identical byte for byte to the compressed target on the side that
+// computed the diff only if both sides use the same `compressionLevel` (and
+// the same version of ZSTD). A different level is not a correctness issue (the
+// decompressed target is validated before it is compressed, see
+// `applyBlobDiffToDecompressedBase`, and a blob can be decompressed regardless
+// of its level). It only rules out sanity checks that compare the compressed
+// blobs directly.
+BlobOrError applyBlobDiffToCompressedBase(
+    ql::span<const char> compressedBase, ql::span<const char> diffFile,
+    ad_utility::MemorySize maxTargetSize,
+    int compressionLevel = defaultBlobCompressionLevel);
 
 // Return a human-readable description of `diffFile` (the sizes of base, target
 // and payload). Throw if the header cannot be parsed.
