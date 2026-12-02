@@ -24,6 +24,7 @@
 #include "index/vocabulary/VocabularyInMemory.h"
 #include "index/vocabulary/VocabularyInternalExternal.h"
 #include "rdfTypes/GeometryInfo.h"
+#include "util/Coverage.h"
 #include "util/Exception.h"
 #include "util/File.h"
 #include "util/GlobalExecutor.h"
@@ -55,7 +56,7 @@ class GeometryStoreParser : public sj::WKTParserBase<sj::ParseJob> {
 
  private:
   // No worker threads, so there is no queue to process.
-  void processQueue(size_t) override {}
+  QL_EXCLUDE_FROM_COVERAGE void processQueue(size_t) override {}
 };
 }  // namespace
 
@@ -126,7 +127,7 @@ template <typename Words>
 std::unique_ptr<sj::WriteBatch> GeoVocabulary<V>::parseGeometries(
     sj::GeometryStore& store, const Words& words, uint64_t firstPosition,
     ql::span<const GeometryInfoBuffer> records) {
-  AD_CONTRACT_CHECK(words.size() == records.size());
+  AD_CORRECTNESS_CHECK(words.size() == records.size());
   auto geometries = std::make_unique<sj::WriteBatch>();
   GeometryStoreParser parser{&store};
   for (size_t i = 0; i < words.size(); ++i) {

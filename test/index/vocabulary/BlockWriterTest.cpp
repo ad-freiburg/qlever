@@ -399,3 +399,19 @@ TEST(GeoBlockWriter, cellOrderIsChecked) {
     writer->finish();
   }
 }
+
+// Test that the `BlockWriter` of a `GeoVocabulary` rejects a block that does
+// not start at the position after the previous block.
+TEST(GeoBlockWriter, blockPositionIsChecked) {
+  using GV = GeoVocabulary<VocabularyInMemory>;
+  const std::string filename = gtestCurrentTestName();
+  auto cleanup = vocabulary_test::makeVocabFileCleanup<GV>(filename);
+  GV vocabulary;
+  auto writer = vocabulary.makeBlockWriterPtr(filename);
+
+  // The first block starts at position 1 instead of 0.
+  auto appendBlock =
+      writer->prepare(makeGeoBlock(*writer, 1, {wkt("LINESTRING(1 2, 3 4)")}));
+  EXPECT_ANY_THROW(std::move(appendBlock)());
+  writer->finish();
+}
