@@ -25,6 +25,7 @@
 #include "global/Id.h"
 #include "util/Exception.h"
 #include "util/StringUtils.h"
+#include "util/Tie.h"
 #include "util/serializer/SerializeArrayOrTuple.h"
 #include "util/serializer/SerializeOptional.h"
 #include "util/serializer/SerializeVector.h"
@@ -93,8 +94,10 @@ struct CompressedBlockMetadataNoBlockIndex {
     }
 
     // Helper function to make `PermutedTriple` easier to compare without
-    // `graphId_`.
-    auto tieWithoutGraph() const { return std::tie(col0Id_, col1Id_, col2Id_); }
+    // `graphId_` (`ad_utility::tie`, because its comparison is always inlined).
+    auto tieWithoutGraph() const {
+      return ad_utility::tie(col0Id_, col1Id_, col2Id_);
+    }
 
     // Return the `Id` in the column with the given index (0, 1, or 2).
     Id getId(size_t columnIndex) const;

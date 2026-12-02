@@ -14,7 +14,6 @@
 
 #include "backports/algorithm.h"
 #include "libqlever/NamedCachedQueryBlobManager.h"
-#include "util/CryptographicHashUtils.h"
 #include "util/Exception.h"
 #include "util/TransparentFunctors.h"
 #include "util/compressionUsingZstd/ZstdWrapper.h"
@@ -33,12 +32,12 @@ using ErrorType = BlobDiffErrorType;
 
 constexpr std::array<char, 8> diffFileMagic{'Q', 'L', 'V', 'R',
                                             'B', 'D', 'I', 'F'};
-constexpr uint16_t diffFileVersion = 2;
+constexpr uint16_t diffFileVersion = 3;
 
 // The size of the header of a diff file in bytes (see the file format in
 // `BlobDiff.h`).
 constexpr size_t headerSize = diffFileMagic.size() + sizeof(diffFileVersion) +
-                              3 * sizeof(uint64_t) +
+                              sizeof(uint8_t) + 3 * sizeof(uint64_t) +
                               2 * sizeof(BlobDiffHeader::Checksum);
 
 // Create a `BlobDiffError` of the given `type` with a message that is the
@@ -59,29 +58,20 @@ BlobDiffError wrongBaseError() {
 }  // namespace
 
 // _____________________________________________________________________________
-BlobDiffHeader::Checksum blobChecksum(ql::span<const char> bytes) {
-  auto digest =
-      ad_utility::HashSha256{}(std::string_view{bytes.data(), bytes.size()});
-  BlobDiffHeader::Checksum result{};
-  AD_CORRECTNESS_CHECK(digest.size() == result.size());
-  ql::ranges::transform(digest, result.begin(), ad_utility::staticCast<char>);
-  return result;
-}
-
-// _____________________________________________________________________________
 std::vector<char> computeBlobDiff(ql::span<const char> base,
                                   ql::span<const char> target,
-                                  int compressionLevel) {
-  auto payload =
-      ZstdWrapper::compressWithReference(base, target, compressionLevel);
+                                  const BlobDiffOptions& options) {
+  auto payload = ZstdWrapper::compressWithReference(base, target,
+                                                    options.compressionLevel_);
   ByteBufferWriteSerializer writer;
   writer.reserve(headerSize + payload.size());
   writer << diffFileMagic;
   writer << diffFileVersion;
+  writer << static_cast<uint8_t>(options.checksumType_.value());
   writer << static_cast<uint64_t>(base.size());
-  writer << blobChecksum(base);
+  writer << blobChecksum(base, options.checksumType_);
   writer << static_cast<uint64_t>(target.size());
-  writer << blobChecksum(target);
+  writer << blobChecksum(target, options.checksumType_);
   writer << static_cast<uint64_t>(payload.size());
   AD_CORRECTNESS_CHECK(writer.getCurrentPosition() == headerSize);
   writer.serializeBytes(payload.data(), payload.size());
@@ -111,6 +101,15 @@ BlobDiffHeaderOrError readBlobDiffHeader(ql::span<const char> diffFile,
                      ")");
   }
   BlobDiffHeader header;
+  uint8_t checksumType = 0;
+  reader >> checksumType;
+  if (checksumType >= BlobChecksumType::numValues()) {
+    return makeError(ErrorType::invalidChecksumType,
+                     "The blob diff file has the unknown checksum type ",
+                     static_cast<int>(checksumType),
+                     " (the file is corrupted)");
+  }
+  header.checksumType_ = static_cast<BlobChecksumType::Enum>(checksumType);
   reader >> header.baseSize_;
   reader >> header.baseChecksum_;
   reader >> header.targetSize_;
@@ -169,9 +168,11 @@ DecompressedBlobOrError applyBlobDiffToDecompressedBase(
     return std::move(*error);
   }
   const auto& header = std::get<BlobDiffHeader>(headerOrError);
+  const bool hasChecksums = header.checksumType_ != BlobChecksumType::none;
   // The size is checked first, because it is much cheaper than the checksum.
   if (header.baseSize_ != base.size() ||
-      header.baseChecksum_ != blobChecksum(base)) {
+      (hasChecksums &&
+       header.baseChecksum_ != blobChecksum(base, header.checksumType_))) {
     return wrongBaseError();
   }
   auto payload = diffFile.subspan(headerSize);
@@ -186,8 +187,12 @@ DecompressedBlobOrError applyBlobDiffToDecompressedBase(
                      "decompressed (the file is corrupted): ",
                      error->message_);
   }
+  // Check the size and, if the diff has checksums, the checksum of the result
+  // (the decompression has already verified the checksum that is stored in the
+  // payload).
   if (std::get<size_t>(size) != target.size() ||
-      blobChecksum(target) != header.targetChecksum_) {
+      (hasChecksums &&
+       blobChecksum(target, header.checksumType_) != header.targetChecksum_)) {
     return makeError(ErrorType::corruptedPayload,
                      "Applying the blob diff did not yield the expected result "
                      "(the checksum of the result does not match), the diff "
@@ -252,9 +257,11 @@ std::string describeBlobDiff(ql::span<const char> diffFile) {
   };
   return absl::StrFormat(
       "Blob diff of %d bytes: base %d bytes, target %d bytes (both "
-      "decompressed), payload %d bytes (%.2f%% of the decompressed target)",
+      "decompressed), payload %d bytes (%.2f%% of the decompressed target), "
+      "checksums: %s",
       diffFile.size(), header.baseSize_, header.targetSize_,
-      header.payloadSize_, percent(header.payloadSize_, header.targetSize_));
+      header.payloadSize_, percent(header.payloadSize_, header.targetSize_),
+      header.checksumType_.toString());
 }
 
 }  // namespace qlever::blobDiff
