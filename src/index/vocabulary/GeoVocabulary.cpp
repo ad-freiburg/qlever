@@ -529,18 +529,17 @@ template <typename V>
 GeoVocabulary<V>::ParsedGeometriesWriter::ParsedGeometriesWriter(
     const std::string& filename, size_t minLength)
     : file_{getParsedGeometriesFilename(filename), "w"}, minLength_{minLength} {
-  fileSize_ = file_.write(&ad_utility::PARSED_GEOMETRY_VERSION,
-                          sizeof(ad_utility::PARSED_GEOMETRY_VERSION));
+  // All the writes to the file are positional, see `store`.
+  file_.write(&ad_utility::PARSED_GEOMETRY_VERSION,
+              sizeof(ad_utility::PARSED_GEOMETRY_VERSION), 0);
+  fileSize_ = sizeof(ad_utility::PARSED_GEOMETRY_VERSION);
 
-  // The store that preprocesses the parsed geometries, if any are to be
-  // stored. Nothing is added to it, so it never writes a file.
-  if (minLength_ > 0) {
-    ql::filesystem::path path{filename};
-    std::string dir = path.parent_path().string();
-    store_ = std::make_unique<sj::GeometryStore>(
-        ParsedGeometry::spatialJoinConfig(), dir.empty() ? "." : dir,
-        absl::StrCat(path.filename().string(), ".spatialjoin"), false);
-  }
+  // The stores that preprocess the parsed geometries are created on demand,
+  // see `store`.
+  ql::filesystem::path path{filename};
+  std::string dir = path.parent_path().string();
+  storeDir_ = dir.empty() ? "." : dir;
+  storeName_ = absl::StrCat(path.filename().string(), ".spatialjoin");
 }
 
 // ____________________________________________________________________________
@@ -559,24 +558,91 @@ void GeoVocabulary<V>::ParsedGeometriesWriter::store(
     return;
   }
 
-  // Parse the literal and append it to the file, see the class comment.
-  std::lock_guard lock{mutex_};
-  auto parsed = ParsedGeometry::fromWktLiteral(word, *store_);
+  // The geometry store of this thread. Nothing is added to a store, so it
+  // never writes a file, and all the stores have the same configuration, so
+  // one store per thread serves all the writers.
+  static std::atomic<size_t> numStores = 0;
+  thread_local std::unique_ptr<sj::GeometryStore> store;
+  if (store == nullptr) {
+    store = std::make_unique<sj::GeometryStore>(
+        ParsedGeometry::spatialJoinConfig(), storeDir_,
+        absl::StrCat(storeName_, ".", numStores++), false);
+  }
+
+  // Parse the literal.
+  auto parsed = ParsedGeometry::fromWktLiteral(word, *store);
   if (!parsed.has_value()) {
     ++numSkipped_;
     return;
   }
+
+  // Reserve the range of the file for the parsed geometry (its number of
+  // bytes, then the bytes) and write it there, see the class comment.
   std::string bytes = parsed.value().toBytes();
   uint64_t numBytes = bytes.size();
-  info.value().setParsedGeometryOffset(fileSize_);
-  fileSize_ += file_.write(&numBytes, sizeof(numBytes));
-  fileSize_ += file_.write(bytes.data(), bytes.size());
+  const size_t numBytesInFile = sizeof(numBytes) + numBytes;
   ++numStored_;
+
+  // A parsed geometry that does not fit into a buffer gets a range of its own
+  // and is written right away.
+  if (numBytesInFile > writeBufferSize_) {
+    uint64_t offset = fileSize_.fetch_add(numBytesInFile);
+    info.value().setParsedGeometryOffset(offset);
+    file_.write(&numBytes, sizeof(numBytes), static_cast<off_t>(offset));
+    file_.write(bytes.data(), bytes.size(),
+                static_cast<off_t>(offset + sizeof(numBytes)));
+    return;
+  }
+
+  // Append to the buffer of this thread. Write the buffer first if the parsed
+  // geometry does not fit anymore, and reserve the range of an empty buffer.
+  auto& buffer = writeBufferOfThisThread();
+  if (buffer.bytes_.size() + numBytesInFile > writeBufferSize_) {
+    flush(buffer);
+  }
+  if (buffer.bytes_.empty()) {
+    buffer.fileOffset_ = fileSize_.fetch_add(writeBufferSize_);
+  }
+  info.value().setParsedGeometryOffset(buffer.fileOffset_ +
+                                       buffer.bytes_.size());
+  buffer.bytes_.append(reinterpret_cast<const char*>(&numBytes),
+                       sizeof(numBytes));
+  buffer.bytes_.append(bytes);
+}
+
+// ____________________________________________________________________________
+template <typename V>
+auto GeoVocabulary<V>::ParsedGeometriesWriter::writeBufferOfThisThread()
+    -> WriteBuffer& {
+  WriteBuffer** buffer = writeBufferOfThread_.getOrCreate();
+  AD_CORRECTNESS_CHECK(buffer != nullptr);
+  if (*buffer == nullptr) {
+    auto newBuffer = std::make_unique<WriteBuffer>();
+    newBuffer->bytes_.reserve(writeBufferSize_);
+    *buffer = newBuffer.get();
+    writeBuffers_.wlock()->push_back(std::move(newBuffer));
+  }
+  return **buffer;
+}
+
+// ____________________________________________________________________________
+template <typename V>
+void GeoVocabulary<V>::ParsedGeometriesWriter::flush(WriteBuffer& buffer) {
+  if (buffer.bytes_.empty()) {
+    return;
+  }
+  file_.write(buffer.bytes_.data(), buffer.bytes_.size(),
+              static_cast<off_t>(buffer.fileOffset_));
+  buffer.bytes_.clear();
 }
 
 // ____________________________________________________________________________
 template <typename V>
 void GeoVocabulary<V>::ParsedGeometriesWriter::finish() {
+  // No thread stores anymore, so the buffers of all threads can be written.
+  for (auto& buffer : *writeBuffers_.wlock()) {
+    flush(*buffer);
+  }
   file_.close();
   if (numStored_ + numSkipped_ > 0) {
     AD_LOG_INFO << "Stored the parsed geometries of " << numStored_

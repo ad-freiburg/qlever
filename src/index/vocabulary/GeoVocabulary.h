@@ -16,7 +16,6 @@
 #include <deque>
 #include <future>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <string>
 #include <utility>
@@ -31,6 +30,8 @@
 #include "rdfTypes/GeometryInfo.h"
 #include "util/ExceptionHandling.h"
 #include "util/File.h"
+#include "util/Synchronized.h"
+#include "util/ThreadLocalMember.h"
 #include "util/TypeTraits.h"
 #include "util/Views.h"
 #include "util/serializer/Serializer.h"
@@ -298,23 +299,52 @@ class GeoVocabulary {
   // store of `libspatialjoin`, appends the parsed geometry to the file (its
   // number of bytes, then the bytes) and sets its offset in the `GeometryInfo`
   // of the literal. Both writers compute the `GeometryInfo`s on the global
-  // thread pool, so `store` is thread-safe: the store and the file are used
-  // under a mutex. The order of the parsed geometries in the file is therefore
-  // not deterministic, which does not matter, because each `GeometryInfo`
-  // stores its own offset.
+  // thread pool, so `store` is thread-safe, and it takes no lock (with many
+  // threads, a mutex around the parsing or even only around the append makes
+  // the threads queue up): each thread parses with a geometry store of its
+  // own, reserves the range of the file for its parsed geometry by advancing
+  // the atomic `fileSize_`, and writes to that range with a positional write.
+  // The order of the parsed geometries in the file is therefore not
+  // deterministic, which does not matter, because each `GeometryInfo` stores
+  // its own offset.
+  //
+  // NOTE: The parsed geometries are not written one by one (the file system
+  // serializes concurrent writes to one file, so many small writes make the
+  // threads queue up again). Each thread collects them in a `WriteBuffer` of
+  // its own, for which it reserves a range of `writeBufferSize_` bytes of the
+  // file, and writes the buffer when the next parsed geometry does not fit.
+  // The rest of the range then remains a hole in the file.
   class ParsedGeometriesWriter {
    private:
     ad_utility::File file_;
     size_t minLength_;
-    uint64_t fileSize_ = 0;
-    // Only if `minLength_` is not 0.
-    std::unique_ptr<sj::GeometryStore> store_;
-    std::mutex mutex_;
+    std::atomic<uint64_t> fileSize_ = 0;
+    // The directory and the name prefix of the geometry stores.
+    std::string storeDir_;
+    std::string storeName_;
     // The literals of at least the minimum length that got a parsed geometry,
     // and those that did not (because they are invalid, or because
     // `libspatialjoin` yields no geometry for them), which `finish` logs.
     std::atomic<size_t> numStored_ = 0;
     std::atomic<size_t> numSkipped_ = 0;
+
+    // The parsed geometries of one thread that are not written yet, and the
+    // offset of the first of them in the file, see the class comment.
+    struct WriteBuffer {
+      uint64_t fileOffset_ = 0;
+      std::string bytes_;
+    };
+    static constexpr size_t writeBufferSize_ = 8'000'000;
+    // The buffers of all threads (for `finish`), and for each thread a pointer
+    // to its buffer.
+    ad_utility::Synchronized<std::vector<std::unique_ptr<WriteBuffer>>>
+        writeBuffers_;
+    ad_utility::ThreadLocalMember<WriteBuffer*> writeBufferOfThread_;
+
+    // Return the buffer of the calling thread, create it if necessary.
+    WriteBuffer& writeBufferOfThisThread();
+    // Write the contents of the buffer to the file and clear it.
+    void flush(WriteBuffer& buffer);
 
    public:
     // Create the file (`filename` plus `parsedGeometriesSuffix`) and write its
