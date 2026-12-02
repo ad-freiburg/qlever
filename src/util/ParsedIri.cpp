@@ -54,7 +54,7 @@ IriReferenceComponents splitIriReference(std::string_view iriReference) {
   auto match = ctre::match<iriReferenceRegex>(iriReference);
   AD_CORRECTNESS_CHECK(match);
   // Return the content of the capture `group`, or `std::nullopt` if the group
-  // did not participate in the match (an undefined component).
+  // did not participate in the match.
   auto get = [](const auto& group) {
     return group ? std::optional{group.to_view()} : std::nullopt;
   };
@@ -156,11 +156,13 @@ std::string mergePaths(const IriReferenceComponents& base,
 
 // _____________________________________________________________________________
 std::string recompose(const IriReferenceComponents& components) {
+  std::string result;
   // Append `prefix`, `component`, and `suffix` to `result` if `component` is
-  // defined.
-  auto appendIfPresent = [](std::string& result, std::string_view prefix,
-                            const std::optional<std::string_view>& component,
-                            std::string_view suffix) {
+  // not `std::nullopt`.
+  auto appendIfPresent = [&result](
+                             std::string_view prefix,
+                             const std::optional<std::string_view>& component,
+                             std::string_view suffix) {
     if (component.has_value()) {
       absl::StrAppend(&result, prefix, component.value(), suffix);
     }
@@ -185,12 +187,11 @@ std::string recompose(const IriReferenceComponents& components) {
   //      append fragment to result;
   //   endif;
   //   return result;
-  std::string result;
-  appendIfPresent(result, "", components.scheme_, ":");
-  appendIfPresent(result, "//", components.authority_, "");
+  appendIfPresent("", components.scheme_, ":");
+  appendIfPresent("//", components.authority_, "");
   absl::StrAppend(&result, components.path_);
-  appendIfPresent(result, "?", components.query_, "");
-  appendIfPresent(result, "#", components.fragment_, "");
+  appendIfPresent("?", components.query_, "");
+  appendIfPresent("#", components.fragment_, "");
   return result;
 }
 }  // namespace detail

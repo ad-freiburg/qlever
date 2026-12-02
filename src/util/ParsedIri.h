@@ -20,22 +20,23 @@ namespace qlever::util {
 
 namespace detail {
 // The five components of an IRI reference (RFC 3986, section 3). A component
-// is `std::nullopt` ("undefined") if its delimiter does not occur in the IRI
-// reference. The path is never undefined, but it may be empty (RFC 3986,
-// section 5.2.1). The comments give the components of
-// `http://user@example.com:8080/a/b?q=1#top` and of other examples.
+// is `std::nullopt` (called "undefined" in RFC 3986) if its delimiter does not
+// occur in the IRI reference. The path is never `std::nullopt`, but it may be
+// empty (RFC 3986, section 5.2.1). The comments give the components of
+// `http://user@example.com:8080/a/b?q=1&x=2#top` and of other examples.
 struct IriReferenceComponents {
-  // `http`, undefined for `//example.com/a` and `a/b`.
+  // `http`, `std::nullopt` for `//example.com/a` and `a/b`.
   std::optional<std::string_view> scheme_;
-  // `user@example.com:8080` (the part after `//`), undefined for `urn:isbn:123`
-  // and `/a/b`, empty for `file:///a/b`.
+  // `user@example.com:8080` (the part after `//`), `std::nullopt` for
+  // `urn:isbn:123` and `/a/b`, empty for `file:///a/b`.
   std::optional<std::string_view> authority_;
   // `/a/b`, `isbn:123` for `urn:isbn:123`, empty for `http://example.com`.
   std::string_view path_;
-  // `q=1` (the part after `?`), undefined for `http://example.com/a`, empty
-  // for `http://example.com/a?`.
+  // `q=1&x=2` (the part after `?`), `std::nullopt` for `http://example.com/a`,
+  // empty for `http://example.com/a?`.
   std::optional<std::string_view> query_;
-  // `top` (the part after `#`), undefined and empty analogously to the query.
+  // `top` (the part after `#`), `std::nullopt` for `http://example.com/a`,
+  // empty for `http://example.com/a#`.
   std::optional<std::string_view> fragment_;
 };
 
