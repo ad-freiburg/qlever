@@ -94,9 +94,10 @@ TEST(TripleComponent, setAndGetId) {
   ASSERT_EQ(tcConst.getId(), id);
 }
 
-// Test that a `TripleComponent` constructed from a `LiteralOrIri` holds the
-// contained `Iri` or `Literal`.
+// Test that a `TripleComponent` constructed from a `BlankNode` holds it, and
+// that `BlankNode::fromSparql` rejects an invalid complete form.
 TEST(TripleComponent, setAndGetBlankNode) {
+  // A blank node is its own alternative, it is neither a string nor an IRI.
   TripleComponent tc{blankNode("_:u_42_b0")};
   ASSERT_TRUE(tc.isBlankNode());
   ASSERT_FALSE(tc.isString());
@@ -113,6 +114,8 @@ TEST(TripleComponent, setAndGetBlankNode) {
   EXPECT_ANY_THROW(blankNode("<x>"));
 }
 
+// Test that a `TripleComponent` constructed from a `LiteralOrIri` holds the
+// contained `Iri` or `Literal`.
 TEST(TripleComponent, constructFromLiteralOrIri) {
   using ad_utility::triple_component::LiteralOrIri;
   TripleComponent iri{LiteralOrIri::fromStringRepresentation("<x>")};
