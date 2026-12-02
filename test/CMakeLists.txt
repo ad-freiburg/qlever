@@ -228,6 +228,8 @@ addLinkAndDiscoverTestSerialNoLibs(ConcurrentCacheTest)
 # This test also seems to use the same filenames and should be fixed.
 addLinkAndDiscoverTest(FileTest)
 
+addLinkAndDiscoverTest(ConcurrentFileWriterTest)
+
 addLinkAndDiscoverTest(Simple8bTest)
 
 addLinkAndDiscoverTest(WordsAndDocsFileParserTest sparqlParser)
