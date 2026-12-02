@@ -10,10 +10,6 @@
 # of Ubuntu 26.10 instead, see the step "Install GCC 16.2 from Ubuntu 26.10"
 # below. The released version rejects some code that the snapshot accepts (see
 # #3454).
-#
-# TODO<joka921> Temporarily, the GCC 16 job (but not the GCC 15 job) also runs
-# for PRs with the `run-manual-ci` label, to evaluate the GCC 16.2 build without
-# running the complete CI. Remove this again when the evaluation is done.
 name: Native build with the newest compilers
 
 on:
@@ -38,12 +34,10 @@ permissions:
 
 jobs:
   build:
-    # Only run for PRs with the `run-full-ci` label, see `README.md` (or
-    # temporarily the `run-manual-ci` label, see the TODO at the top).
+    # Only run for PRs with the `run-full-ci` label, see `README.md`.
     if: >-
       github.event_name != 'pull_request' ||
-      contains(github.event.pull_request.labels.*.name, 'run-full-ci') ||
-      contains(github.event.pull_request.labels.*.name, 'run-manual-ci')
+      contains(github.event.pull_request.labels.*.name, 'run-full-ci')
     strategy:
       fail-fast: false
       matrix:
@@ -76,18 +70,8 @@ jobs:
       run:
         shell: bash
 
-    # With only the temporary `run-manual-ci` label (see the TODO at the top),
-    # all the steps of the GCC 15 job are skipped. The `matrix` context is not
-    # available in the job-level `if` above, so this has to be done per step.
-    env:
-      SKIP_JOB: >-
-        ${{ github.event_name == 'pull_request' &&
-            !contains(github.event.pull_request.labels.*.name, 'run-full-ci') &&
-            matrix.compiler-version != 16 }}
-
     steps:
       - name: Prepare the container
-        if: env.SKIP_JOB != 'true'
         # A bare Ubuntu image has none of these: `actions/checkout` needs `git`
         # for the submodules, and the composite actions below use `sudo` and
         # `add-apt-repository`. The steps run as `root`, so `sudo` isn't
@@ -109,7 +93,7 @@ jobs:
         # everything else (e.g. Boost 1.83) is still installed from the
         # repositories of Ubuntu 26.04. The installation of `g++-16` by the
         # `install-compiler-ubuntu` action later on then is a no-op.
-        if: env.SKIP_JOB != 'true' && matrix.compiler-version == 16
+        if: matrix.compiler-version == 16
         run: |
           export DEBIAN_FRONTEND=noninteractive
           cat > /etc/apt/sources.list.d/ubuntu-26.10.sources <<'EOF'
@@ -128,11 +112,9 @@ jobs:
           apt-get install -y -t stonking gcc-16 g++-16
           g++-16 --version
       - uses: actions/checkout@v7
-        if: env.SKIP_JOB != 'true'
         with:
           submodules: 'recursive'
       - name: Install dependencies, configure, build, and test
-        if: env.SKIP_JOB != 'true'
         uses: ./.github/workflows/native-build-steps
         with:
           matrix: ${{ toJSON(matrix) }}
