@@ -304,6 +304,24 @@ class BasicIdRefImpl {
 
    private:
     [[nodiscard]] Id toId() const { return *this; }
+
+#ifdef QLEVER_CPP_17
+   public:
+    // The common reference with a `QualifiedId` (an `Id` with qualifiers, see
+    // `basic_common_reference` at the end of this file): `IdRef`, or
+    // `ConstIdRef` for a const reference or a `const Id&`. None for an rvalue
+    // `Id`, which an `IdRef` cannot refer to.
+    template <typename QualifiedId, typename = void>
+    struct CommonReferenceWithId {};
+    template <typename QualifiedId>
+    struct CommonReferenceWithId<
+        QualifiedId,
+        std::enable_if_t<std::is_lvalue_reference_v<QualifiedId>>> {
+      using type =
+          BasicIdRef<IsConst ||
+                     std::is_const_v<std::remove_reference_t<QualifiedId>>>;
+    };
+#endif
   };
 };
 
@@ -384,11 +402,40 @@ using ConstIdRef = BasicIdRef<true>;
 // `RowReference` and its restricted base, both are proxies.
 template <bool IsConst>
 inline constexpr bool
-    qlever::isProxy<columnBasedIdTable::splitLayout::BasicIdRef<IsConst> > =
+    qlever::isProxy<columnBasedIdTable::splitLayout::BasicIdRef<IsConst>> =
         true;
 template <bool IsConst>
 inline constexpr bool
     qlever::isProxy<columnBasedIdTable::splitLayout::BasicIdRefImpl::
-                        BasicIdRefWithRestrictedAccess<IsConst> > = true;
+                        BasicIdRefWithRestrictedAccess<IsConst>> = true;
+
+#ifdef QLEVER_CPP_17
+// range-v3 (not `std::ranges`) requires functions passed to `for_each`, ... to
+// accept the common reference of `*it` and `Id&`. Make it `IdRef` (`ConstIdRef`
+// if const) instead of a prvalue `Id`, which an `IdRef` cannot refer to.
+namespace concepts {
+template <bool IsConst, template <typename> class TQual,
+          template <typename> class UQual>
+struct basic_common_reference<columnBasedIdTable::splitLayout::BasicIdRefImpl::
+                                  BasicIdRefWithRestrictedAccess<IsConst>,
+                              columnBasedIdTable::splitLayout::SplitLayoutId,
+                              TQual, UQual>
+    : columnBasedIdTable::splitLayout::BasicIdRefImpl::
+          BasicIdRefWithRestrictedAccess<IsConst>::
+              template CommonReferenceWithId<
+                  UQual<columnBasedIdTable::splitLayout::SplitLayoutId>> {};
+// The same with swapped arguments.
+template <bool IsConst, template <typename> class TQual,
+          template <typename> class UQual>
+struct basic_common_reference<columnBasedIdTable::splitLayout::SplitLayoutId,
+                              columnBasedIdTable::splitLayout::BasicIdRefImpl::
+                                  BasicIdRefWithRestrictedAccess<IsConst>,
+                              TQual, UQual>
+    : basic_common_reference<columnBasedIdTable::splitLayout::BasicIdRefImpl::
+                                 BasicIdRefWithRestrictedAccess<IsConst>,
+                             columnBasedIdTable::splitLayout::SplitLayoutId,
+                             UQual, TQual> {};
+}  // namespace concepts
+#endif
 
 #endif  // QLEVER_SRC_ENGINE_IDTABLE_SPLITLAYOUT_IDREF_H
