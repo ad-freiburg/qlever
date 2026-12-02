@@ -7,8 +7,23 @@
 // You may not use this file except in compliance with the Apache 2.0 License,
 // which can be found in the `LICENSE` file at the root of the QLever project.
 
-// The command line runner for the weekly blob diff workflow, see
-// `BlobDiffProducer.h`.
+// The command line runner `qlever-blob-diff` for the blob diff workflow (see
+// `BlobDiffProducer.h` for the scenario). It is mostly an example of how to use
+// the blob diff pipeline. Real deployments will probably write their own
+// tooling around `BlobDiffProducer` (on the producer side) and
+// `blobDiff::applyBlobDiffToCompressedBase` (on the consumer side), for example
+// for scheduling the updates and for transferring and storing the blobs and
+// diff files. The commands are:
+//  `init`: Build the state directory from the first Turtle file and write the
+//    first blob (see `BlobDiffProducer::init`).
+//  `diff`: Apply the next Turtle file to the state directory, and write the
+//    diff file and optionally the new blob (see `BlobDiffProducer::step`).
+//  `diff-blobs`: Compute the diff file between two arbitrary blobs of the same
+//    state directory, for example for a consumer that skipped an update (see
+//    `BlobDiffProducer::diffBetween`).
+//  `apply`: The consumer side, apply a diff file to a blob.
+//  `inspect`: Describe a blob, and optionally a diff file and how it relates to
+//    the blob (see `BlobDiffProducer::inspect`).
 
 #include <absl/strings/str_cat.h>
 #include <absl/strings/str_format.h>
