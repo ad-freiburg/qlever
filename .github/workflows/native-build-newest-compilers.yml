@@ -6,10 +6,10 @@
 # a pre-release snapshot (`16-20260322`). With `-freflection`, that snapshot
 # compiles QLever about 4x slower than without (GCC bug 125179, which made the
 # GCC 16 job take more than three hours), and it also still has GCC bug 124584.
-# Therefore the GCC 16 job installs the released GCC 16.2 from the repositories
-# of Ubuntu 26.10 instead, see the step "Install GCC 16.2 from Ubuntu 26.10"
-# below. The released version rejects some code that the snapshot accepts (see
-# #3454).
+# Therefore the GCC 16 job adds the repositories of Ubuntu 26.10 and installs
+# the released GCC 16.2 from there, see the step "Install GCC 16.2 from Ubuntu
+# 26.10" below. The released version rejects some code that the snapshot accepts
+# (see #3454).
 name: Native build with the newest compilers
 
 on:
@@ -87,12 +87,16 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends ca-certificates git sudo software-properties-common wget cmake
       - name: Install GCC 16.2 from Ubuntu 26.10
-        # See the NOTE at the top. The packages of Ubuntu 26.10 ("stonking")
-        # get a low priority, so that only `gcc-16` and `g++-16` (and their
-        # dependencies, including a newer `libc6`) are taken from there, and
-        # everything else (e.g. Boost 1.83) is still installed from the
-        # repositories of Ubuntu 26.04. The installation of `g++-16` by the
+        # See the NOTE at the top. The installation of `g++-16` by the
         # `install-compiler-ubuntu` action later on then is a no-op.
+        #
+        # NOTE: The repositories of Ubuntu 26.10 ("stonking") stay enabled for
+        # the rest of the job, so every package that is installed later on is
+        # taken from there if Ubuntu 26.10 has a newer version of it (for
+        # example OpenSSL 4.0 instead of 3.5). Boost 1.83 only exists in Ubuntu
+        # 26.04 and is still installed from there. Restricting Ubuntu 26.10 to
+        # the compiler with a low `Pin-Priority` does not work, because the
+        # Boost 1.83 packages can then no longer be installed.
         if: matrix.compiler-version == 16
         run: |
           export DEBIAN_FRONTEND=noninteractive
@@ -102,11 +106,6 @@ jobs:
           Suites: stonking
           Components: main universe
           Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
-          EOF
-          cat > /etc/apt/preferences.d/ubuntu-26.10 <<'EOF'
-          Package: *
-          Pin: release n=stonking
-          Pin-Priority: 100
           EOF
           apt-get update
           apt-get install -y -t stonking gcc-16 g++-16
