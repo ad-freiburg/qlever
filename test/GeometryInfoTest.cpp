@@ -246,7 +246,7 @@ TEST(GeometryInfoTest, BasicTests) {
                  {{1, 1}, {2, 2}},
                  {1.5, 1.5},
                  {2},
-                 SourceCrsType{::util::geo::CRSType::WGS84},
+                 SourceCrsType{util::geo::CRSType::WGS84},
                  MetricLength{900},
                  MetricArea{5}};
   ASSERT_EQ(g.getWktType().type(), 5);
@@ -261,7 +261,7 @@ TEST(GeometryInfoTest, BasicTests) {
   ASSERT_NEAR(g.getMetricLength().length(), 900, 0.0001);
   ASSERT_NEAR(g.getMetricArea().area(), 5, 0.0001);
   EXPECT_THAT(g.getSourceCrsType(),
-              Optional(SourceCrsType{::util::geo::CRSType::WGS84}));
+              Optional(SourceCrsType{util::geo::CRSType::WGS84}));
 
   // Too large wkt type value
   AD_EXPECT_THROW_WITH_MESSAGE(
@@ -320,7 +320,7 @@ TEST(GeometryInfoTest, FromWktLiteral) {
                    {{4, 3}, {4, 3}},
                    {4, 3},
                    {1},
-                   SourceCrsType{::util::geo::CRSType::CRS84},
+                   SourceCrsType{util::geo::CRSType::CRS84},
                    MetricLength{0},
                    MetricArea{0}};
   EXPECT_THAT(g, geoInfoMatcher(exp));
@@ -330,7 +330,7 @@ TEST(GeometryInfoTest, FromWktLiteral) {
                     {{2, 2}, {4, 4}},
                     {3, 3},
                     {1},
-                    SourceCrsType{::util::geo::CRSType::CRS84},
+                    SourceCrsType{util::geo::CRSType::CRS84},
                     len(litLineString),
                     MetricArea{0}};
   EXPECT_THAT(g2, geoInfoMatcher(exp2));
@@ -340,7 +340,7 @@ TEST(GeometryInfoTest, FromWktLiteral) {
                     {{2, 2}, {4, 4}},
                     {3, 3},
                     {1},
-                    SourceCrsType{::util::geo::CRSType::CRS84},
+                    SourceCrsType{util::geo::CRSType::CRS84},
                     len(litPolygon),
                     area(litPolygon)};
   EXPECT_THAT(g3, geoInfoMatcher(exp3));
@@ -350,7 +350,7 @@ TEST(GeometryInfoTest, FromWktLiteral) {
                     {{2, 2}, {4, 4}},
                     {3, 3},
                     {2},
-                    SourceCrsType{::util::geo::CRSType::CRS84},
+                    SourceCrsType{util::geo::CRSType::CRS84},
                     MetricLength{0},
                     MetricArea{0}};
   EXPECT_THAT(g4, geoInfoMatcher(exp4));
@@ -360,7 +360,7 @@ TEST(GeometryInfoTest, FromWktLiteral) {
                     {{2, 2}, {8, 6}},
                     {4.436542, 3.718271},
                     {2},
-                    SourceCrsType{::util::geo::CRSType::CRS84},
+                    SourceCrsType{util::geo::CRSType::CRS84},
                     len(litMultiLineString),
                     MetricArea{0}};
   EXPECT_THAT(g5, geoInfoMatcher(exp5));
@@ -370,7 +370,7 @@ TEST(GeometryInfoTest, FromWktLiteral) {
                     {{2, 2}, {6, 8}},
                     {4.5, 4.5},
                     {2},
-                    SourceCrsType{::util::geo::CRSType::CRS84},
+                    SourceCrsType{util::geo::CRSType::CRS84},
                     len(litMultiPolygon),
                     area(litMultiPolygon)};
   EXPECT_THAT(g6, geoInfoMatcher(exp6));
@@ -380,7 +380,7 @@ TEST(GeometryInfoTest, FromWktLiteral) {
                     {{2, 2}, {6, 8}},
                     {5, 5},
                     {3},
-                    SourceCrsType{::util::geo::CRSType::CRS84},
+                    SourceCrsType{util::geo::CRSType::CRS84},
                     len(litCollection),
                     area(litCollection)};
   EXPECT_THAT(g7, geoInfoMatcher(exp7));
@@ -393,7 +393,7 @@ TEST(GeometryInfoTest, FromWktLiteral) {
                     {{4, 3}, {4, 3}},
                     {4, 3},
                     {1},
-                    SourceCrsType{::util::geo::CRSType::WGS84},
+                    SourceCrsType{util::geo::CRSType::WGS84},
                     MetricLength{0},
                     MetricArea{0}};
   EXPECT_THAT(g9, geoInfoMatcher(exp9));
@@ -403,7 +403,7 @@ TEST(GeometryInfoTest, FromWktLiteral) {
                      {{4, 3}, {4, 3}},
                      {4, 3},
                      {1},
-                     SourceCrsType{::util::geo::CRSType::WEB_MERCATOR},
+                     SourceCrsType{util::geo::CRSType::WEB_MERCATOR},
                      MetricLength{0},
                      MetricArea{0}};
   EXPECT_THAT(g10, geoInfoMatcher(exp10));
@@ -477,7 +477,7 @@ TEST(GeometryInfoTest, FromGeoPoint) {
                    {p, p},
                    Centroid{p},
                    {1},
-                   SourceCrsType{::util::geo::CRSType::CRS84},
+                   SourceCrsType{util::geo::CRSType::CRS84},
                    MetricLength{0},
                    MetricArea{0}};
   EXPECT_THAT(g, geoInfoMatcher(exp));
@@ -488,7 +488,7 @@ TEST(GeometryInfoTest, FromGeoPoint) {
                     {p2, p2},
                     Centroid{p2},
                     {1},
-                    SourceCrsType{::util::geo::CRSType::CRS84},
+                    SourceCrsType{util::geo::CRSType::CRS84},
                     MetricLength{0},
                     MetricArea{0}};
   EXPECT_THAT(g2, geoInfoMatcher(exp2));
@@ -528,7 +528,7 @@ TEST(GeometryInfoTest, BoundingBoxAndCentroidAsWKT) {
   EXPECT_EQ(bb3.value().asWkt(), "POLYGON((2 4,8 4,8 8,2 8,2 4))");
 
   // Projected to another CRS (with its IRI, swapped axes for WGS84).
-  using ::util::geo::CRSType;
+  using util::geo::CRSType;
   EXPECT_EQ(bb3.value().asWkt(SourceCrsType{CRSType::WGS84}),
             "<http://www.opengis.net/def/crs/EPSG/0/4326> "
             "POLYGON((4 2,4 8,8 8,8 2,4 2))");
@@ -579,13 +579,13 @@ TEST(GeometryInfoTest, GeometryTypeAsIri) {
 
 // ____________________________________________________________________________
 TEST(GeometryInfoTest, CrsTypeAsIri) {
-  EXPECT_EQ(SourceCrsType{::util::geo::CRSType::UNSUPPORTED}.asIri(),
+  EXPECT_EQ(SourceCrsType{util::geo::CRSType::UNSUPPORTED}.asIri(),
             std::nullopt);
-  EXPECT_EQ(SourceCrsType{::util::geo::CRSType::CRS84}.asIri(),
+  EXPECT_EQ(SourceCrsType{util::geo::CRSType::CRS84}.asIri(),
             "http://www.opengis.net/def/crs/OGC/1.3/CRS84");
-  EXPECT_EQ(SourceCrsType{::util::geo::CRSType::WGS84}.asIri(),
+  EXPECT_EQ(SourceCrsType{util::geo::CRSType::WGS84}.asIri(),
             "http://www.opengis.net/def/crs/EPSG/0/4326");
-  EXPECT_EQ(SourceCrsType{::util::geo::CRSType::WEB_MERCATOR}.asIri(),
+  EXPECT_EQ(SourceCrsType{util::geo::CRSType::WEB_MERCATOR}.asIri(),
             "http://www.opengis.net/def/crs/EPSG/0/3857");
   EXPECT_EQ(SourceCrsType{4}.asIri(), std::nullopt);
 }
@@ -594,11 +594,11 @@ TEST(GeometryInfoTest, CrsTypeAsIri) {
 TEST(GeometryInfoTest, GetSourceCrsTypeFromWkt) {
   EXPECT_EQ(GeometryInfo::getSourceCrsType(litUnsupportedCrsIri), std::nullopt);
   EXPECT_EQ(GeometryInfo::getSourceCrsType(litPoint),
-            SourceCrsType{::util::geo::CRSType::CRS84});
+            SourceCrsType{util::geo::CRSType::CRS84});
   EXPECT_EQ(GeometryInfo::getSourceCrsType(litPointWGS84),
-            SourceCrsType{::util::geo::CRSType::WGS84});
+            SourceCrsType{util::geo::CRSType::WGS84});
   EXPECT_EQ(GeometryInfo::getSourceCrsType(litPointWebMerc),
-            SourceCrsType{::util::geo::CRSType::WEB_MERCATOR});
+            SourceCrsType{util::geo::CRSType::WEB_MERCATOR});
 }
 
 namespace {
@@ -847,7 +847,7 @@ TEST(GeometryInfoTest, CoordinateOutOfRangeDoesNotThrow) {
 // Test that projecting a bounding box to web mercator and back yields the
 // original bounding box.
 TEST(GeometryInfoTest, WebMercProjection) {
-  ::util::geo::DBox b1{{1, 2}, {3, 4}};
+  util::geo::DBox b1{{1, 2}, {3, 4}};
   auto b1WebMerc = boxToWebMerc(b1);
   auto result1 =
       ad_utility::detail::projectInt32WebMercToDoubleLatLng(b1WebMerc);
@@ -875,7 +875,7 @@ TEST(GeometryInfoTest, NumGeometries) {
 // Test that the `AnyGeometryMember` enum corresponds to the geometry type
 // identifiers used by `libspatialjoin`.
 TEST(GeometryInfoTest, AnyGeometryMember) {
-  using namespace ::util::geo;
+  using namespace util::geo;
   using enum AnyGeometryMember;
 
   EXPECT_THAT(DAnyGeometry{DPoint{}}, anyGeometryMemberIs(POINT));

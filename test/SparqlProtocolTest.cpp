@@ -16,15 +16,12 @@
 using namespace ad_utility::url_parser;
 using namespace ad_utility::url_parser::sparqlOperation;
 using namespace ad_utility::testing;
-// NOTE: `Operation` alone would be ambiguous with the class `Operation` of the
-// query engine.
-using SparqlOperation = ad_utility::url_parser::sparqlOperation::Operation;
 
 namespace {
 auto ParsedRequestIs =
     [](const std::string& path, const std::optional<std::string>& accessToken,
-       const ParamValueMap& parameters, const SparqlOperation& operation)
-    -> testing::Matcher<const ParsedRequest> {
+       const ParamValueMap& parameters,
+       const Operation& operation) -> testing::Matcher<const ParsedRequest> {
   return testing::AllOf(
       AD_FIELD(ad_utility::url_parser::ParsedRequest, path_, testing::Eq(path)),
       AD_FIELD(ad_utility::url_parser::ParsedRequest, accessToken_,
@@ -43,7 +40,7 @@ const std::string TURTLE = "text/turtle";
 
 auto testAccessTokenCombinations =
     [](auto parse, const http::verb& method, std::string_view pathBase,
-       const SparqlOperation& expectedOperation,
+       const Operation& expectedOperation,
        const ad_utility::HashMap<http::field, std::string>& headers = {},
        const std::optional<std::string>& body = std::nullopt,
        ad_utility::source_location l = AD_CURRENT_SOURCE_LOC()) {
@@ -86,7 +83,7 @@ auto testAccessTokenCombinations =
     };
 auto testAccessTokenCombinationsUrlEncoded = [](auto parse,
                                                 const std::string& bodyBase,
-                                                const SparqlOperation&
+                                                const Operation&
                                                     expectedOperation,
                                                 ad_utility::source_location l =
                                                     AD_CURRENT_SOURCE_LOC()) {

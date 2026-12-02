@@ -21,12 +21,7 @@
 #include "engine/idTable/splitLayout/IdColumn.h"
 #include "engine/idTable/splitLayout/IdRef.h"
 
-// NOTE: The tests are in the namespace of the tested code, because the
-// precompiled headers of the tests also declare the global `IdRef` etc. (see
-// `engine/idTable/IdTable.h`), which would make these names ambiguous with a
-// `using namespace`.
-namespace columnBasedIdTable::splitLayout {
-
+using namespace columnBasedIdTable::splitLayout;
 using testHelpers::getBitsCompat;
 using testHelpers::sampleIds;
 
@@ -322,5 +317,3 @@ TEST(IdRefTest, rangeAlgorithmOnAVectorWithIdRef) {
   ql::ranges::for_each(vector, [](RefToId id) { id = Id::makeFromBool(true); });
   EXPECT_EQ(vector, std::vector<Id>(vector.size(), Id::makeFromBool(true)));
 }
-
-}  // namespace columnBasedIdTable::splitLayout

@@ -20,12 +20,7 @@
 #include "engine/idTable/splitLayout/IdRef.h"
 #include "util/memorySize/MemorySize.h"
 
-// NOTE: The tests are in the namespace of the tested code, because the
-// precompiled headers of the tests also declare the global `IdRef` etc. (see
-// `engine/idTable/IdTable.h`), which would make these names ambiguous with a
-// `using namespace`.
-namespace columnBasedIdTable::splitLayout {
-
+using namespace columnBasedIdTable::splitLayout;
 using testHelpers::sampleIds;
 using testHelpers::testAllocator;
 using testHelpers::TestAllocator;
@@ -304,5 +299,3 @@ TEST(IdColumnVectorTest, genericConstReference) {
   expectGenericRead(vec.asConstView(), value);
   expectGenericRead(ids, value);
 }
-
-}  // namespace columnBasedIdTable::splitLayout

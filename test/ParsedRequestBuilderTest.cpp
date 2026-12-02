@@ -18,9 +18,6 @@ using namespace ad_utility::use_type_identity;
 using namespace ad_utility::url_parser;
 using namespace ad_utility::url_parser::sparqlOperation;
 using namespace ad_utility::testing;
-// NOTE: `Operation` alone would be ambiguous with the class `Operation` of the
-// query engine.
-using SparqlOperation = ad_utility::url_parser::sparqlOperation::Operation;
 
 // _____________________________________________________________________________________________
 TEST(ParsedRequestBuilderTest, Constructor) {
@@ -108,7 +105,7 @@ TEST(ParsedRequestBuilderTest, extractDatasetClause) {
 // _____________________________________________________________________________________________
 TEST(ParsedRequestBuilderTest, extractOperationIfSpecified) {
   auto expect = [](const auto& request, auto ti, std::string_view paramName,
-                   const SparqlOperation& expected,
+                   const Operation& expected,
                    const ad_utility::source_location l =
                        AD_CURRENT_SOURCE_LOC()) {
     using T = typename decltype(ti)::type;

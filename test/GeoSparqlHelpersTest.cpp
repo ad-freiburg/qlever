@@ -166,7 +166,6 @@ TEST(GeoSparqlHelpers, WktTypeIri) {
   using ad_utility::SourceCrsType;
   using ad_utility::WktCrsType;
   using ad_utility::WktGeometryType;
-  using ad_utility::triple_component::Literal;
   auto anyUri = [](std::string_view iri) {
     auto lit = Literal::literalWithoutQuotes(iri);
     lit.addDatatype(Iri::fromIrirefWithoutBrackets(XSD_ANYURI_TYPE));
@@ -194,7 +193,6 @@ TEST(GeoSparqlHelpers, WktTransform) {
   using namespace ad_utility::triple_component;
   using ad_utility::GeoPointOrWkt;
   using ad_utility::WktTransform;
-  using ad_utility::triple_component::Literal;
   auto anyWkt = [](std::string_view wkt) {
     auto lit = Literal::literalWithoutQuotes(wkt);
     lit.addDatatype(ad_utility::detail::wktLiteralIri);
@@ -310,7 +308,6 @@ TEST(GeoSparqlHelpers, WktCentroidAndEnvelopeInSourceCrs) {
   using ad_utility::WithSourceCrs;
   using ad_utility::WktCentroid;
   using ad_utility::WktEnvelope;
-  using ad_utility::triple_component::Literal;
   using util::geo::CRSType;
   auto wktLit = [](std::string_view wkt) {
     auto lit = Literal::literalWithoutQuotes(wkt);

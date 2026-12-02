@@ -24,17 +24,16 @@ TEST(BlankNodeExpression, expectBlankNodeResultEquality) {
               ::testing::VariantWith<Id>(Id::makeUndefined()));
   auto expression1 =
       makeBlankNodeExpression(std::make_unique<StringLiteralExpression>(
-          ad_utility::triple_component::Literal::literalWithoutQuotes("Test")));
+          Literal::literalWithoutQuotes("Test")));
   auto expression2 =
       makeBlankNodeExpression(std::make_unique<StringLiteralExpression>(
-          ad_utility::triple_component::Literal::literalWithoutQuotes("Test")));
+          Literal::literalWithoutQuotes("Test")));
   auto result1 = expression1->evaluate(&context.context);
   auto result2 = expression2->evaluate(&context.context);
   EXPECT_EQ(result1, result2);
   auto expression3 =
       makeBlankNodeExpression(std::make_unique<StringLiteralExpression>(
-          ad_utility::triple_component::Literal::literalWithoutQuotes(
-              "Other")));
+          Literal::literalWithoutQuotes("Other")));
   auto result3 = expression3->evaluate(&context.context);
   EXPECT_NE(result1, result3);
   EXPECT_NE(result2, result3);
@@ -74,8 +73,7 @@ TEST(BlankNodeExpression, labelsAreCorrectlyEscaped) {
     auto t = generateLocationTrace(loc);
     auto expression =
         makeBlankNodeExpression(std::make_unique<StringLiteralExpression>(
-            ad_utility::triple_component::Literal::literalWithoutQuotes(
-                input)));
+            Literal::literalWithoutQuotes(input)));
     auto result = expression->evaluate(&context.context);
     ASSERT_TRUE(
         std::holds_alternative<VectorWithMemoryLimit<IdOrLocalVocabEntry>>(
@@ -118,7 +116,7 @@ TEST(BlankNodeExpression, uniqueCacheKey) {
 
   auto expression2 =
       makeBlankNodeExpression(std::make_unique<StringLiteralExpression>(
-          ad_utility::triple_component::Literal::literalWithoutQuotes("Test")));
+          Literal::literalWithoutQuotes("Test")));
   EXPECT_THAT(
       expression2->getCacheKey(emptyMap),
       ::testing::HasSubstr(expression2->children()[0]->getCacheKey(emptyMap)));
@@ -134,7 +132,7 @@ TEST(BlankNodeExpression, correctChildren) {
   EXPECT_TRUE(expression0->children().empty());
   auto expression1 =
       makeBlankNodeExpression(std::make_unique<StringLiteralExpression>(
-          ad_utility::triple_component::Literal::literalWithoutQuotes("Test")));
+          Literal::literalWithoutQuotes("Test")));
   EXPECT_EQ(expression1->children().size(), 1);
 }
 
@@ -210,8 +208,7 @@ TEST(BlankNodeExpression, groupByReturnsSingleBlankNodePerGroup) {
   {
     auto expression =
         makeBlankNodeExpression(std::make_unique<StringLiteralExpression>(
-            ad_utility::triple_component::Literal::literalWithoutQuotes(
-                "Test")));
+            Literal::literalWithoutQuotes("Test")));
     auto result = expression->evaluate(&context.context);
     EXPECT_TRUE(std::holds_alternative<IdOrLocalVocabEntry>(result));
   }
@@ -238,8 +235,7 @@ TEST(BlankNodeExpression, insideAggregateReturnsOnePerRow) {
     auto aggregate = std::make_unique<SampleExpression>(
         false,
         makeBlankNodeExpression(std::make_unique<StringLiteralExpression>(
-            ad_utility::triple_component::Literal::literalWithoutQuotes(
-                "Test"))));
+            Literal::literalWithoutQuotes("Test"))));
     const auto* blankNode = aggregate->children()[0].get();
     ASSERT_TRUE(blankNode->isInsideAggregate());
     auto result = blankNode->evaluate(&context.context);

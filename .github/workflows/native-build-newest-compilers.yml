@@ -58,12 +58,7 @@ jobs:
           - compiler-version: 15
             additional-cmake-options: "-DCMAKE_CXX_STANDARD_MANUALLY_OVERRIDDEN=23"
           - compiler-version: 16
-            # With `-O2` instead of `-O3`, the (slow) build with GCC 16 is about
-            # 10% faster. Ninja is used because it schedules the build jobs
-            # better than the Makefiles: with Ninja, the objects of a target
-            # are compiled without waiting for the libraries the target links
-            # against.
-            additional-cmake-options: "-DCMAKE_CXX_STANDARD_MANUALLY_OVERRIDDEN=26 -DQLEVER_RELEASE_OPTIMIZATION_FLAG=-O2 -GNinja"
+            additional-cmake-options: "-DCMAKE_CXX_STANDARD_MANUALLY_OVERRIDDEN=26"
             # With `-freflection`, every TU of QLever is slower to compile, so
             # the precompiled headers save more time than for the other jobs.
             # Without this entry, `native-build-steps` uses precompiled headers
@@ -99,9 +94,6 @@ jobs:
         # available (and isn't needed) yet. For the significance of
         # `DEBIAN_FRONTEND=noninteractive`, see `cpp-17-libqlever.yml`.
         #
-        # `ninja-build` is needed for the GCC 16 job, which uses Ninja instead
-        # of Makefiles (see `additional-cmake-options` above).
-        #
         # `cmake` is installed from the repositories of Ubuntu 26.04 (version
         # 4.2), because otherwise `install-dependencies-ubuntu` installs CMake
         # 3.27, which does not know the C++26 mode of GCC (that requires at
@@ -109,7 +101,7 @@ jobs:
         run: |
           export DEBIAN_FRONTEND=noninteractive
           apt-get update
-          apt-get install -y --no-install-recommends ca-certificates git sudo software-properties-common wget cmake ninja-build
+          apt-get install -y --no-install-recommends ca-certificates git sudo software-properties-common wget cmake
       - name: Install GCC 16.2 from Ubuntu 26.10
         # See the NOTE at the top. The packages of Ubuntu 26.10 ("stonking")
         # get a low priority, so that only `gcc-16` and `g++-16` (and their

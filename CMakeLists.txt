@@ -599,11 +599,7 @@ if (${ALLOW_SHUTDOWN})
     message(STATUS "Adding -DALLOW_SHUTDOWN")
 endif ()
 
-# The optimization level of `Release` builds. It is appended to the default flags
-# of CMake for `Release` builds, so it overrides their optimization level. The CI
-# uses `-O2` for some jobs, where `-O3` only costs compile time.
-set(QLEVER_RELEASE_OPTIMIZATION_FLAG "-O3" CACHE STRING "The optimization flag for Release builds, e.g. -O2 or -O3")
-set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} ${QLEVER_RELEASE_OPTIMIZATION_FLAG}")
+set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} -O3")
 
 if (QLEVER_ENABLE_LTO)
     if (CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
