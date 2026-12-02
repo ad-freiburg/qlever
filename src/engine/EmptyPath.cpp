@@ -547,7 +547,7 @@ Result EmptyPath::computeResult(bool requestLaziness) {
 }
 
 // _____________________________________________________________________________
-std::shared_ptr<QueryExecutionTree> EmptyPath::extractChild() {
+std::shared_ptr<QueryExecutionTree> EmptyPath::extractChild() && {
   AD_CONTRACT_CHECK(checkedChild_.has_value());
   return std::move(checkedChild_->child_);
 }

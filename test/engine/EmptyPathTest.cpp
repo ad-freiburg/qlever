@@ -824,7 +824,7 @@ TEST(EmptyPath, extractChild) {
 
   EmptyPath path{getQec(), a, Graphs::All(), std::nullopt, initialChildChecked};
 
-  auto extractedChild = path.extractChild();
+  auto extractedChild = std::move(path).extractChild();
 
   EXPECT_EQ(path.getChildren().at(0), nullptr);
   EXPECT_THAT(extractedChild, initialChild);
