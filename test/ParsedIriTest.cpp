@@ -158,6 +158,9 @@ TEST(ParsedIri, RemoveDotSegments) {
   EXPECT_EQ(removeDotSegments("/a/b/."), "/a/b/");
   EXPECT_EQ(removeDotSegments("a/.."), "/");
   EXPECT_EQ(removeDotSegments("/a/.b/..c/b."), "/a/.b/..c/b.");
+  // A last segment that only starts with dots is not a dot segment.
+  EXPECT_EQ(removeDotSegments("/a/.hidden"), "/a/.hidden");
+  EXPECT_EQ(removeDotSegments("/a/..hidden"), "/a/..hidden");
   EXPECT_EQ(removeDotSegments("/a//../b"), "/a/b");
   // Percent-encoded dots are not dot segments (no normalization).
   EXPECT_EQ(removeDotSegments("/a/%2E%2E/b"), "/a/%2E%2E/b");

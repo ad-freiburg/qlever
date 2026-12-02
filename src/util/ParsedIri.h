@@ -14,18 +14,28 @@
 #include <string>
 #include <string_view>
 
+#include "backports/three_way_comparison.h"
+
 namespace qlever::util {
 
 namespace detail {
 // The five components of an IRI reference (RFC 3986, section 3). A component
 // is `std::nullopt` ("undefined") if its delimiter does not occur in the IRI
 // reference. The path is never undefined, but it may be empty (RFC 3986,
-// section 5.2.1).
+// section 5.2.1). The comments give the components of
+// `http://user@example.com:8080/a/b?q=1#top` and of other examples.
 struct IriReferenceComponents {
+  // `http`, undefined for `//example.com/a` and `a/b`.
   std::optional<std::string_view> scheme_;
+  // `user@example.com:8080` (the part after `//`), undefined for `urn:isbn:123`
+  // and `/a/b`, empty for `file:///a/b`.
   std::optional<std::string_view> authority_;
+  // `/a/b`, `isbn:123` for `urn:isbn:123`, empty for `http://example.com`.
   std::string_view path_;
+  // `q=1` (the part after `?`), undefined for `http://example.com/a`, empty
+  // for `http://example.com/a?`.
   std::optional<std::string_view> query_;
+  // `top` (the part after `#`), undefined and empty analogously to the query.
   std::optional<std::string_view> fragment_;
 };
 
@@ -39,14 +49,27 @@ struct IriReferenceComponents {
 // `iriReference`.
 IriReferenceComponents splitIriReference(std::string_view iriReference);
 
-// The `remove_dot_segments` algorithm from RFC 3986, section 5.2.4.
+// Interpret the segments `.` (current directory) and `..` (parent directory)
+// of `path`, like a file system does, and return the path without them. For
+// example, `/a/b/./c/../d` becomes `/a/b/d`. A `..` at the root is dropped, so
+// `/../a` becomes `/a`. This is the `remove_dot_segments` algorithm from
+// RFC 3986, section 5.2.4.
 std::string removeDotSegments(std::string_view path);
 
-// The `merge` routine from RFC 3986, section 5.2.3.
+// Return the path of the relative path reference `referencePath` (which does
+// not start with `/`) as seen from `base`, that is, `referencePath` appended to
+// the "directory" of the base path. For example, the base path `/a/b` and the
+// reference path `c/d` yield `/a/c/d`. The "directory" of an empty base path
+// is `/` if the base has an authority (as in `http://example.com`), and empty
+// otherwise. Dot segments are kept, they are removed
+// by `removeDotSegments` afterwards. This is the `merge` routine from RFC 3986,
+// section 5.2.3.
 std::string mergePaths(const IriReferenceComponents& base,
                        std::string_view referencePath);
 
-// The component recomposition from RFC 3986, section 5.3.
+// The inverse of `splitIriReference`: Join the components to a single string,
+// with the delimiters `:`, `//`, `?`, and `#` for the defined components. This
+// is the component recomposition from RFC 3986, section 5.3.
 std::string recompose(const IriReferenceComponents& components);
 }  // namespace detail
 
@@ -72,12 +95,7 @@ class ParsedIri {
   // Construct from the given IRI reference (without the angle brackets).
   explicit ParsedIri(std::string_view iriReference);
 
-  bool operator==(const ParsedIri& other) const { return iri_ == other.iri_; }
-
-  // In C++17 mode we need to explicitly define this.
-#ifdef QLEVER_REDUCED_FEATURE_SET_FOR_CPP17
-  bool operator!=(const ParsedIri& other) const { return !(*this == other); }
-#endif
+  QL_DEFINE_DEFAULTED_EQUALITY_OPERATOR_LOCAL(ParsedIri, iri_)
 
   // Return true iff this IRI reference has a scheme, which is required for it
   // to be used as a base IRI (RFC 3986, section 5.2.1).
@@ -86,7 +104,8 @@ class ParsedIri {
   // Resolve the IRI reference `iriReference` (without angle brackets) against
   // this as the base IRI and return the result, using the algorithm from
   // RFC 3986, section 5.2.2 in its strict form. The result always has a
-  // scheme. This must only be called if `hasScheme()` is true.
+  // scheme. Throw an `ad_utility::Exception` if this IRI reference has no
+  // scheme, so check `hasScheme()` first.
   ParsedIri resolveIri(std::string_view iriReference) const;
 
   // Serialize a string representation of this IRI with `<>`.

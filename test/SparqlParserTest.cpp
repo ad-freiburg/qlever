@@ -1678,8 +1678,11 @@ TEST(ParserTest, BaseDeclaration) {
   EXPECT_EQ(getFirstTriple(query4),
             "{s: <http://ex/escé>, p: <http://ex/p>, o: <http://ex/é>}");
 
-  // IRI references that are not valid according to RFC 3987 are resolved
-  // leniently, the invalid parts are kept as they are.
+  // The `IRIREF` production of the SPARQL grammar accepts IRI references that
+  // are not valid according to RFC 3987, like the ones below. By design, these
+  // are resolved leniently (the invalid parts are kept as they are) instead of
+  // throwing an exception, which is consistent with how QLever treats such IRIs
+  // when no base IRI is given. Also see `qlever::util::ParsedIri`.
   auto query5 = parseQuery(
       "BASE <http://ex/> SELECT * WHERE { <a%zz> <http://[x/../p> <../%> }");
   EXPECT_EQ(getFirstTriple(query5),
