@@ -345,6 +345,8 @@ TEST(SparqlParser, FunctionCall) {
                      matchUnary(&makeEnvelopeLowerLeftExpression));
   expectFunctionCall(absl::StrCat(ql, "envelopeUpperRight>(?x)"),
                      matchUnary(&makeEnvelopeUpperRightExpression));
+  expectFunctionCall(absl::StrCat(ql, "geometryStoreId>(?x)"),
+                     matchUnary(&makeGeometryStoreIdExpression));
   expectFunctionCall(
       absl::StrCat(ql,
                    "prefix-match>(?x, \"Prefix\""
@@ -432,6 +434,11 @@ TEST(SparqlParser, FunctionCall) {
   expectFunctionCall(
       absl::StrCat(geof, "geometryN>(?a, ?b)"),
       matchNary(&makeGeometryNExpression, Variable{"?a"}, Variable{"?b"}));
+
+  // Transform
+  expectFunctionCall(
+      absl::StrCat(geof, "transform>(?a, ?b)"),
+      matchNary(&makeTransformExpression, Variable{"?a"}, Variable{"?b"}));
 
   // Simplify geometry (QLever-internal function)
   expectFunctionCall(absl::StrCat(ql, "simplifyGeometry>(?a, ?b)"),
@@ -547,9 +554,9 @@ TEST(SparqlParser, FunctionCall) {
   }
 
   const std::vector<std::string> binaryGeofFunctionNames = {
-      "sfIntersects", "sfContains", "sfCovers",   "sfCrosses",
-      "sfTouches",    "sfEquals",   "sfOverlaps", "sfWithin",
-      "length",       "area",       "geometryN",  "metricDistance",
+      "sfIntersects", "sfContains", "sfCovers",       "sfCrosses", "sfTouches",
+      "sfEquals",     "sfOverlaps", "sfWithin",       "length",    "area",
+      "geometryN",    "transform",  "metricDistance",
   };
   for (const auto& func : binaryGeofFunctionNames) {
     expectFunctionCallFails(absl::StrCat(geof, func, ">()"));

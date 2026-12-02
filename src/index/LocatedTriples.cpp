@@ -13,7 +13,6 @@
 #include "backports/algorithm.h"
 #include "global/RuntimeParameters.h"
 #include "index/CompressedRelationMetadata.h"
-#include "index/ConstantsIndexBuilding.h"
 #include "index/GraphComputation.h"
 #include "index/Permutation.h"
 #include "util/ChunkedForLoop.h"
@@ -171,15 +170,6 @@ IdTable LocatedTriplesPerBlock::mergeTriplesImpl(size_t blockIndex,
 
   const auto& locatedTriples = *map_.at(blockIndex);
 
-  auto lessThan = [](const auto& lt, const auto& row) {
-    return tieLocatedTriple<numIndexColumns, includeGraphColumn>(lt) <
-           tieIdTableRow<numIndexColumns, includeGraphColumn>(row);
-  };
-  auto equal = [](const auto& lt, const auto& row) {
-    return tieLocatedTriple<numIndexColumns, includeGraphColumn>(lt) ==
-           tieIdTableRow<numIndexColumns, includeGraphColumn>(row);
-  };
-
   auto rowIt = block.begin();
   auto sortedLocatedTriples = locatedTriples.getSortedView();
   auto locatedTripleIt = sortedLocatedTriples.begin();
@@ -207,13 +197,20 @@ IdTable LocatedTriplesPerBlock::mergeTriplesImpl(size_t blockIndex,
   };
 
   while (rowIt != block.end() && locatedTripleIt != locatedTripleEnd) {
-    if (lessThan(locatedTripleIt, *rowIt)) {
+    // Compare the located triple and the row only once (three-way instead of
+    // `<` and then `==`, always inlined, see `util/Tie.h`).
+    const auto& row = *rowIt;
+    auto order =
+        tieLocatedTriple<numIndexColumns, includeGraphColumn>(locatedTripleIt)
+            .compareThreeWay(
+                tieIdTableRow<numIndexColumns, includeGraphColumn>(row));
+    if (order < 0) {
       if (locatedTripleIt->insertOrDelete_) {
         // Insertion of a non-existent triple.
         writeLocatedTripleToResult(*locatedTripleIt);
       }
       locatedTripleIt++;
-    } else if (equal(locatedTripleIt, *rowIt)) {
+    } else if (order == 0) {
       if (!locatedTripleIt->insertOrDelete_) {
         // Deletion of an existing triple.
         rowIt++;
@@ -287,7 +284,7 @@ VacuumStatistics processBlockForVacuum(
   };
 
   auto ltProj = [](const LocatedTriple& lt)
-      -> std::tuple<const Id&, const Id&, const Id&, const Id&> {
+      -> std::tuple<ConstIdRef, ConstIdRef, ConstIdRef, ConstIdRef> {
     return tieLocatedTripleValue<3, true>(lt);
   };
   auto rowProj = [](const auto& row) { return tieIdTableRow<3, true>(row); };

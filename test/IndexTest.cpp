@@ -485,15 +485,15 @@ TEST(IndexTest, buildPartialVocabulariesFirstPassNumThreads) {
   runWithNumThreads(3);
 }
 
-// Test that the `parser-integer-overflow-behavior` setting from the
-// `.settings.json` file reaches the parsers of the index build, for an input
-// that is parsed in parallel as well as for one that is parsed serially. With
+// Test that the `parser-integer-overflow-behavior` setting from the settings
+// JSON reaches the parsers of the index build, for an input that is parsed in
+// parallel as well as for one that is parsed serially. With
 // the default behavior, an integer literal that overflows QLever's 64-bit
 // integers is an error and the index build fails. With
 // `overflowing-integers-become-doubles`, the literal is stored as a double, and
 // with `all-integers-become-doubles`, all integer literals are.
 // _____________________________________________________________________________
-TEST(IndexTest, parserIntegerOverflowBehaviorFromSettingsFile) {
+TEST(IndexTest, parserIntegerOverflowBehaviorFromSettingsJson) {
   using enum Permutation::Enum;
   std::string kb = "<a> <b> 99999999999999999999999 .\n<a> <c> 42 .\n";
   auto makeConfig = [&kb](bool parseInParallel, std::string_view behavior) {
@@ -507,11 +507,7 @@ TEST(IndexTest, parserIntegerOverflowBehaviorFromSettingsFile) {
   for (bool parseInParallel : {true, false}) {
     std::string basename =
         absl::StrCat(gtestCurrentTestName(), ".", parseInParallel);
-    absl::Cleanup cleanup = [&basename] {
-      for (const auto& filename : getAllIndexFilenames(basename)) {
-        ad_utility::deleteFile(filename, false);
-      }
-    };
+    absl::Cleanup cleanup = [&basename] { deleteTestIndexFiles(basename); };
     AD_EXPECT_THROW_WITH_MESSAGE(
         makeTestIndex(basename, makeConfig(parseInParallel,
                                            "overflowing-integers-throw")),
@@ -1165,30 +1161,23 @@ TEST(IndexTest, updateInputFileSpecificationsAndLog) {
   }
 }
 
-// Test that `parallel-parsing` in the settings file is respected when building
+// Test that `parallel-parsing` in the settings JSON is respected when building
 // an index from a single input file that does not specify parallel parsing.
-TEST(IndexTest, parallelParsingFromSettingsFile) {
+TEST(IndexTest, parallelParsingFromSettingsJson) {
   std::string basename = gtestCurrentTestName();
-  std::string settingsFilename = basename + ".settings.json";
-  absl::Cleanup cleanup = [&basename, &settingsFilename] {
-    for (const auto& filename : getAllIndexFilenames(basename)) {
-      ad_utility::deleteFile(filename, false);
-    }
-    ad_utility::deleteFile(settingsFilename);
-  };
+  absl::Cleanup cleanup = [&basename] { deleteTestIndexFiles(basename); };
   // An input file with a multiline literal, which the parallel parser does not
   // support.
   ad_utility::makeOfstream(basename + ".ttl")
       << "<s> <p> \"\"\"multiline\nliteral\"\"\" .\n";
 
   // Build the index with `parallel-parsing` set to the given value in the
-  // settings file.
+  // settings JSON.
   auto buildIndex = [&](bool parallelParsing) {
-    ad_utility::makeOfstream(settingsFilename)
-        << nlohmann::json{{"parallel-parsing", parallelParsing}};
     Index index = makeIndexWithTestSettings();
     index.setOnDiskBase(basename);
-    index.setSettingsFile(settingsFilename);
+    index.setSettingsJson(
+        nlohmann::json{{"parallel-parsing", parallelParsing}});
     index.createFromFiles(
         {qlever::InputFileSpecification{
             basename + ".ttl", qlever::Filetype::Turtle, std::nullopt}},
@@ -1202,14 +1191,33 @@ TEST(IndexTest, parallelParsingFromSettingsFile) {
                                ::testing::HasSubstr("multiline string"));
 }
 
+// Test that settings that are neither a JSON object nor `null` are rejected,
+// and that an empty object and `null` are accepted.
+TEST(IndexTest, settingsJsonMustBeAnObjectOrNull) {
+  Index index = makeIndexWithTestSettings();
+
+  // An empty object and `null` (which is what `nlohmann::json{}` is) are
+  // accepted.
+  EXPECT_NO_THROW(index.setSettingsJson(nlohmann::json::object()));
+  EXPECT_NO_THROW(index.setSettingsJson(nlohmann::json{}));
+
+  // Every other type is rejected, and the error message names the type.
+  for (const auto& [json, type] :
+       std::vector<std::pair<nlohmann::json, std::string>>{
+           {nlohmann::json::array({1, 2}), "array"},
+           {nlohmann::json(42), "number"},
+           {nlohmann::json("settings.json"), "string"}}) {
+    AD_EXPECT_THROW_WITH_MESSAGE(
+        index.setSettingsJson(json),
+        ::testing::AllOf(::testing::HasSubstr("must be a JSON object"),
+                         ::testing::HasSubstr(absl::StrCat("`", type, "`"))));
+  }
+}
+
 // Test that an index can be built from a type-erased range of input files.
 TEST(IndexTest, createFromFilesTypeErased) {
   std::string basename = gtestCurrentTestName();
-  absl::Cleanup cleanup = [&basename] {
-    for (const auto& filename : getAllIndexFilenames(basename)) {
-      ad_utility::deleteFile(filename, false);
-    }
-  };
+  absl::Cleanup cleanup = [&basename] { deleteTestIndexFiles(basename); };
   // Build an index from an input file with two triples.
   ad_utility::makeOfstream(basename + ".ttl") << "<s> <p> <o1>, <o2> .\n";
   {
@@ -1442,6 +1450,9 @@ TEST(IndexImpl, loadConfigFromOldIndex) {
   auto onDiskBase = directory + "/index";
   IndexImpl other{ad_utility::makeUnlimitedAllocator<Id>()};
   other.rowsPerBlock() = 1337;
+  other.avgNumDistinctPredicatesPerSubject_ = 3.14;
+  other.avgNumDistinctSubjectsPerPredicate_ = 1337.5;
+  other.numDistinctSubjectPredicatePairs_ = 42;
   nlohmann::json stats;
 
   Index::NumNormalAndInternal numTriples{42, 1337};
@@ -1464,6 +1475,9 @@ TEST(IndexImpl, loadConfigFromOldIndex) {
   EXPECT_EQ(index.numSubjects_, numSubjects);
   EXPECT_EQ(index.numObjects_, numObjects);
   EXPECT_EQ(index.rowsPerBlock(), other.rowsPerBlock());
+  EXPECT_EQ(index.avgNumDistinctPredicatesPerSubject_, 3.14);
+  EXPECT_EQ(index.avgNumDistinctSubjectsPerPredicate_, 1337.5);
+  EXPECT_EQ(index.numDistinctSubjectPredicatePairs_, 42);
   EXPECT_EQ(index.configurationJson_, stats);
 
   // The version written to disk will also have these fields.
@@ -2173,8 +2187,8 @@ TEST(IndexImpl, allIndexFilesAreListed) {
   // Exhaustiveness: every regular file in the directory that shares the base
   // name is either listed as an index file or one of the files that are
   // deliberately left out: the build/rebuild logs, the materialized-view files
-  // (`.view.` infix), and the input files left over from the build
-  // (`<base>.ttl` and the settings input `<base>.ttl.settings.json`).
+  // (`.view.` infix), and the input file left over from the build
+  // (`<base>.ttl`).
   std::string baseName = ql::pathFilename(base).string();
   for (const auto& entry : ql::directoryRange(directory)) {
     if (!ql::isRegularFile(entry)) {
