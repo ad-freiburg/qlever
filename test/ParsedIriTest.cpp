@@ -1,6 +1,6 @@
 //  Copyright 2026 The QLever Authors, in particular:
 //
-//  2026 Robin Textor-Falconi <textorr@informatik.uni-freiburg.de>, UFR
+//  2026 Robin Textor-Falconi <textorr@cs.uni-freiburg.de>, UFR
 //
 //  UFR = University of Freiburg, Chair of Algorithms and Data Structures
 
@@ -38,7 +38,7 @@ auto componentsAsStrings(std::string_view iriReference) {
 }
 }  // namespace
 
-// _____________________________________________________________________________
+// Test that every string can be used to construct a `ParsedIri`.
 TEST(ParsedIri, ConstructFromValidUri) {
   EXPECT_NO_THROW(ParsedIri("https://example.com/path?q=1#frag"));
   EXPECT_NO_THROW(ParsedIri("http://user:pass@example.com:8080/path"));
@@ -51,7 +51,7 @@ TEST(ParsedIri, ConstructFromValidUri) {
   EXPECT_NO_THROW(ParsedIri("a b"));
 }
 
-// _____________________________________________________________________________
+// Test that `hasScheme` is true exactly for IRI references with a scheme.
 TEST(ParsedIri, HasScheme) {
   EXPECT_TRUE(ParsedIri("http://example.com").hasScheme());
   EXPECT_TRUE(ParsedIri("urn:isbn:0451450523").hasScheme());
@@ -60,7 +60,7 @@ TEST(ParsedIri, HasScheme) {
   EXPECT_FALSE(ParsedIri("").hasScheme());
 }
 
-// _____________________________________________________________________________
+// Test that two `ParsedIri`s are equal iff all of their components are equal.
 TEST(ParsedIri, EqualityOperator) {
   ParsedIri a("https://example.com/path");
   ParsedIri b("https://example.com/path");
@@ -82,7 +82,7 @@ TEST(ParsedIri, EqualityOperator) {
             ParsedIri("http://example.com:8080/"));
 }
 
-// _____________________________________________________________________________
+// Test that `operator!=` is the negation of `operator==`.
 TEST(ParsedIri, InequalityOperator) {
   EXPECT_TRUE(ParsedIri("https://example.com/a") !=
               ParsedIri("https://example.com/b"));
@@ -90,7 +90,7 @@ TEST(ParsedIri, InequalityOperator) {
                ParsedIri("https://example.com/path"));
 }
 
-// _____________________________________________________________________________
+// Test that `toIriString` returns the unchanged IRI in angle brackets.
 TEST(ParsedIri, ToIriString) {
   EXPECT_EQ(ParsedIri("https://example.com/path").toIriString(),
             "<https://example.com/path>");
@@ -103,7 +103,8 @@ TEST(ParsedIri, ToIriString) {
             "<HTTP://A/b/./c/%7e>");
 }
 
-// _____________________________________________________________________________
+// Test that `splitIriReference` splits every string into the five components
+// from RFC 3986, appendix B.
 TEST(ParsedIri, SplitIriReference) {
   using T = std::tuple<std::optional<std::string>, std::optional<std::string>,
                        std::string, std::optional<std::string>,
@@ -140,7 +141,8 @@ TEST(ParsedIri, SplitIriReference) {
       (T{"s", longPart, absl::StrCat("/", longPart), longPart, longPart}));
 }
 
-// _____________________________________________________________________________
+// Test that `removeDotSegments` interprets the segments `.` and `..` of a path
+// as specified in RFC 3986, section 5.2.4.
 TEST(ParsedIri, RemoveDotSegments) {
   // The two examples from RFC 3986, section 5.2.4.
   EXPECT_EQ(removeDotSegments("/a/b/c/./../../g"), "/a/g");
@@ -166,7 +168,8 @@ TEST(ParsedIri, RemoveDotSegments) {
   EXPECT_EQ(removeDotSegments("/a/%2E%2E/b"), "/a/%2E%2E/b");
 }
 
-// _____________________________________________________________________________
+// Test that `mergePaths` appends a relative path to the "directory" of the
+// base path.
 TEST(ParsedIri, MergePaths) {
   auto merge = [](std::string_view base, std::string_view path) {
     return mergePaths(splitIriReference(base), path);
@@ -179,7 +182,7 @@ TEST(ParsedIri, MergePaths) {
   EXPECT_EQ(merge("s:", "g"), "g");
 }
 
-// _____________________________________________________________________________
+// Test that `recompose` is the inverse of `splitIriReference`.
 TEST(ParsedIri, Recompose) {
   for (std::string_view iri :
        {"", "s:", "s://", "s://?#", "//a/b", "s:a?q#f", "s://a:1/b/c?d#e"}) {
@@ -187,9 +190,8 @@ TEST(ParsedIri, Recompose) {
   }
 }
 
-// _____________________________________________________________________________
+// Test `resolveIri` for the normal examples from RFC 3986, section 5.4.1.
 TEST(ParsedIri, ResolveUriRfc3986NormalExamples) {
-  // RFC 3986, section 5.4.1.
   std::string_view base = "http://a/b/c/d;p?q";
   auto r = [base](std::string_view reference) {
     return resolve(base, reference);
@@ -219,9 +221,8 @@ TEST(ParsedIri, ResolveUriRfc3986NormalExamples) {
   EXPECT_EQ(r("../../g"), "http://a/g");
 }
 
-// _____________________________________________________________________________
+// Test `resolveIri` for the abnormal examples from RFC 3986, section 5.4.2.
 TEST(ParsedIri, ResolveUriRfc3986AbnormalExamples) {
-  // RFC 3986, section 5.4.2.
   std::string_view base = "http://a/b/c/d;p?q";
   auto r = [base](std::string_view reference) {
     return resolve(base, reference);
@@ -252,7 +253,9 @@ TEST(ParsedIri, ResolveUriRfc3986AbnormalExamples) {
   EXPECT_EQ(r("http:g"), "http:g");
 }
 
-// _____________________________________________________________________________
+// Test `resolveIri` for bases without an authority or with an empty path, and
+// that neither normalization nor special treatment of non-ASCII characters is
+// applied.
 TEST(ParsedIri, ResolveUriSpecialCases) {
   // A base without an authority.
   EXPECT_EQ(resolve("urn:a/b", "c"), "urn:a/c");
@@ -280,10 +283,9 @@ TEST(ParsedIri, ResolveUriSpecialCases) {
   EXPECT_EQ(resolve("http://exä/", "/a"), "http://exä/a");
 }
 
-// _____________________________________________________________________________
-// IRI references that are not valid according to RFC 3987 are resolved
-// leniently: their components are determined by the regex from RFC 3986,
-// appendix B, and the invalid characters are kept as they are.
+// Test that IRI references that are not valid according to RFC 3987 are
+// resolved leniently: their components are determined by the regex from RFC
+// 3986, appendix B, and the invalid characters are kept as they are.
 TEST(ParsedIri, ResolveInvalidReference) {
   std::string_view base = "http://example.org/a/b";
   EXPECT_EQ(resolve(base, "a b"), "http://example.org/a/a b");
@@ -299,7 +301,7 @@ TEST(ParsedIri, ResolveInvalidReference) {
   EXPECT_EQ(resolve("http://ex ample/a b/c", "d"), "http://ex ample/a b/d");
 }
 
-// _____________________________________________________________________________
+// Test that `resolveIri` throws if the base IRI has no scheme.
 TEST(ParsedIri, ResolveRelativeBase) {
   AD_EXPECT_THROW_WITH_MESSAGE(
       ParsedIri("relative/base").resolveIri("path"),
