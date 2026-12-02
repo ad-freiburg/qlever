@@ -100,7 +100,15 @@ jobs:
           if-no-files-found: error
 
   build-macos:
+    # Only run for PRs with the `run-full-ci` label, see `README.md`.
+    if: >-
+      github.event_name != 'pull_request' ||
+      contains(github.event.pull_request.labels.*.name, 'run-full-ci')
     name: portable-binaries (macos-arm64)
+    # The oldest macOS that the binaries run on. The build script and the conan
+    # cache key below both use it.
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '11.0'
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
@@ -114,20 +122,26 @@ jobs:
         run: clang++ --version
 
       # Restore and save separately, so that the conan packages (built from
-      # source, about 20 minutes) are kept even when the build below fails.
+      # source, about 20 minutes) are kept even when the build below fails. A
+      # cancelled run saves nothing, because its conan packages may be
+      # incomplete.
       - name: Restore conan packages
         id: conan-cache
-        uses: actions/cache/restore@v5
+        uses: actions/cache/restore@v6
         with:
           path: ~/.conan2
-          key: conan-portable-macos-arm64-${{ hashFiles('conanfile.txt', '.github/scripts/build-portable-binaries-macos.sh') }}
+          key: conan-portable-macos-arm64-${{ env.MACOSX_DEPLOYMENT_TARGET }}-${{ hashFiles('conanfile.txt') }}
 
+      # Link-time optimization only for the binaries published from `master`
+      # (not for pull requests, whose builds stay fast).
       - name: Build, check, and smoke-test the binaries
+        env:
+          QLEVER_ENABLE_LTO: ${{ github.event_name != 'pull_request' }}
         run: .github/scripts/build-portable-binaries-macos.sh
 
       - name: Save conan packages
-        if: always() && steps.conan-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v5
+        if: (success() || failure()) && steps.conan-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
         with:
           path: ~/.conan2
           key: ${{ steps.conan-cache.outputs.cache-primary-key }}
@@ -158,6 +172,9 @@ jobs:
   release:
     name: Update the `latest-master` release
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
+    # The release waits for all builds, so that its assets always come from the
+    # same commit. A failed macOS build therefore also holds back the Linux
+    # binaries.
     needs: [build, build-macos]
     runs-on: ubuntu-latest
     permissions:
@@ -189,7 +206,9 @@ jobs:
             for the libraries of macOS itself) of the latest successfully built
             commit on `master`:
             ${{ github.sha }} (${{ steps.commit.outputs.subject }}), published
-            ${{ steps.commit.outputs.date }}. This pre-release is replaced by
+            ${{ steps.commit.outputs.date }}. The macOS binaries use the memory
+            allocator of macOS and no OpenMP, so they build large indexes more
+            slowly than the Linux binaries. This pre-release is replaced by
             every successful build of `master`. For a stable download, use one
             of the versioned releases.
           prerelease: true

@@ -27,9 +27,13 @@ esac
 DIST_DIR="$BUILD_DIR/dist"
 NUM_THREADS=$(sysctl -n hw.ncpu)
 
-# The oldest macOS the binaries run on. The native build with Apple clang
-# (see `.github/workflows/macos-appleclang-native.yml`) uses the same value.
-DEPLOYMENT_TARGET=11.0
+# The oldest macOS the binaries run on. The CI sets this value in
+# `portable-binaries.yml`. When the script runs locally, the default is 11.0.
+DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-11.0}"
+
+# Link-time optimization (see `QLEVER_ENABLE_LTO` in `CMakeLists.txt`). The CI
+# sets it only for the binaries published from `master`.
+QLEVER_ENABLE_LTO="${QLEVER_ENABLE_LTO:-false}"
 
 # Build the third-party libraries as static libraries via conan (all used
 # recipes default to static), for the deployment target (`os.version`), with
@@ -51,7 +55,8 @@ cmake -B "$BUILD_DIR" -S "$REPO_DIR" \
     -DCMAKE_OSX_DEPLOYMENT_TARGET="$DEPLOYMENT_TARGET" \
     -DCOMPILER_SUPPORTS_MARCH_NATIVE=FALSE \
     -DUSE_PARALLEL=false \
-    -DRUN_EXPENSIVE_TESTS=false
+    -DRUN_EXPENSIVE_TESTS=false \
+    -DQLEVER_ENABLE_LTO="$QLEVER_ENABLE_LTO"
 
 cmake --build "$BUILD_DIR" --target qlever-index qlever-server -- -j "$NUM_THREADS"
 
