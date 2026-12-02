@@ -424,7 +424,6 @@ TEST(NamedCachedQueryBlobManager, compressAndDecompressBlob) {
   }
 }
 
-// _____________________________________________________________________________
 // Test that the compression level is honored by `compressBlob` and by
 // `serialize`, and that a blob can be loaded regardless of its level.
 TEST(NamedCachedQueryBlobManager, compressionLevel) {
@@ -435,6 +434,9 @@ TEST(NamedCachedQueryBlobManager, compressionLevel) {
     absl::StrAppend(&original, "<entry", i % 1'000, "> \"literal ", i * 7,
                     "\" .\n");
   }
+
+  // Return `original` compressed with the given `level`, and check that it
+  // decompresses to `original` again.
   auto compressWithLevel = [&original](int level) {
     auto compressed =
         Manager::compressBlob(ql::span<const char>{original}, level);
@@ -445,6 +447,9 @@ TEST(NamedCachedQueryBlobManager, compressionLevel) {
               ZstdWrapper::compress(original.data(), original.size(), level));
     return compressed;
   };
+
+  // The level makes a difference, and the level of `compressBlob` defaults to
+  // `defaultBlobCompressionLevel`.
   auto fast = compressWithLevel(-50);
   auto defaultLevel = compressWithLevel(defaultBlobCompressionLevel);
   auto strong = compressWithLevel(19);
@@ -456,8 +461,8 @@ TEST(NamedCachedQueryBlobManager, compressionLevel) {
   // that the level makes a difference.
   EXPECT_NE(strong, defaultLevel);
 
-  // The level of `BlobSerializationConfig` is passed on, and blobs of all
-  // levels can be loaded.
+  // An index with one pinned result, and a function that serializes it with
+  // the given `level`.
   IndexBuilderConfig config =
       buildTestIndex("<s> <p> \"a literal\" . <s> <p> \"another literal\" .");
   Qlever source{EngineConfig{config}};
@@ -468,11 +473,14 @@ TEST(NamedCachedQueryBlobManager, compressionLevel) {
     return source.serializeVocabAndNamedCacheToCompressedBlob(
         serializationConfig);
   };
+
+  // The level of `serialize` defaults to `defaultBlobCompressionLevel`.
   auto defaultBlob = source.serializeVocabAndNamedCacheToCompressedBlob();
   EXPECT_EQ(serialize(defaultBlobCompressionLevel), defaultBlob);
+
+  // Blobs of all levels have the same decompressed content and can be loaded.
   for (int level : {-50, 1, 19}) {
     auto blob = serialize(level);
-    // Different levels yield the same decompressed blob.
     EXPECT_EQ(decompressOrFail(blob), decompressOrFail(defaultBlob));
     Qlever target{EngineConfig{}, /*skipLoading=*/true};
     target.deserializeVocabAndNamedCacheFromCompressedBlob(blob);

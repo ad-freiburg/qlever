@@ -374,17 +374,21 @@ TEST(BlobDiff, compressionLevelOfTheTarget) {
   auto diff = diffAndCheck(base, target);
   auto compressedBase = Manager::compressBlob(base);
 
+  // Without a level, the target is compressed with the default level.
   EXPECT_THAT(
       applyBlobDiffToCompressedBase(compressedBase, diff, maxTargetSize),
       isBlob(Manager::compressBlob(target)));
+
+  // With a level, the target is compressed with that level. The level only
+  // changes the compressed bytes, not the decompressed target.
   for (int level : {-5, 1, 3, 19}) {
     auto result = applyBlobDiffToCompressedBase(compressedBase, diff,
                                                 maxTargetSize, level);
     EXPECT_THAT(result, isBlob(Manager::compressBlob(target, level)));
-    // The level only changes the compressed bytes, not the decompressed target.
     EXPECT_THAT(decompressOrFail(std::get<Bytes>(result)),
                 ElementsAreArray(target));
   }
+
   // The level is actually used.
   EXPECT_NE(Manager::compressBlob(target, 1),
             Manager::compressBlob(target, 19));

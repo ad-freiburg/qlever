@@ -89,7 +89,8 @@ struct BlobDiffConfig {
   // `BlobSerializationConfig::excludedEntryRegexes_`.
   std::vector<std::string> excludedEntryRegexes_;
   // The ZSTD compression level of the blobs (-100 to 22, the negative levels
-  // are the fast levels of ZSTD), see `BlobSerializationConfig`.
+  // are the fast levels of ZSTD, and 0 is the default level 3 of ZSTD), see
+  // `BlobSerializationConfig`.
   int blobCompressionLevel_ = defaultBlobCompressionLevel;
   // The ZSTD compression level of the diff files (1 to 22), see
   // `blobDiff::computeBlobDiff`.
