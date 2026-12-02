@@ -267,7 +267,7 @@ class TripleComponent {
   // was also used for variables and literals, which now have their
   // own alternative. This function checks that a stored `std::string` does not
   // store a literal or a variable.
-  // TODO<joka921> The `std::string` case is now only used by the
+  // TODO<joka921, RobinTF> The `std::string` case is now only used by the
   // `TurtleParser`, which stores the raw text of a token (for example `12.3`,
   // `@en`, or `ex:`) in a `TripleComponent` as an intermediate step. Change the
   // turtle parser to make this unnecessary and then remove the `std::string`

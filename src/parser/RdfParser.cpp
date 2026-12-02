@@ -1041,7 +1041,7 @@ const TripleComponent::Iri& TurtleParser<Tokenizer_T>::expandPrefix(
 // _____________________________________________________________________________
 template <class Tokenizer_T>
 BlankNode TurtleParser<Tokenizer_T>::createAnonNode() {
-  return BlankNode{true, absl::StrCat(blankNodePrefix_, "_", numBlankNodes_++)};
+  return {true, absl::StrCat(blankNodePrefix_, "_", numBlankNodes_++)};
 }
 
 // ________________________________________________________________________
