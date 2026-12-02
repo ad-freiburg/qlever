@@ -56,7 +56,6 @@
 #include "engine/operation/RowNumber.h"
 #include "engine/operation/Service.h"
 #include "engine/operation/SpatialJoin.h"
-#include "engine/operation/StripColumns.h"
 #include "engine/operation/TextIndexScanForEntity.h"
 #include "engine/operation/TextIndexScanForWord.h"
 #include "engine/operation/TextLimit.h"
@@ -2590,19 +2589,19 @@ std::optional<SubtreePlan> QueryPlanner::createSemiJoinWithSubstitute(
   // would occur `k` times in a column, and the `SpatialJoin` would return each
   // pair of values as often as the product of their numbers of occurrences.
   //
-  // NOTE 2: Each column is a `StripColumns` of a clone of `base`, so that each
-  // operation occurs only once in the tree (for example, with its own runtime
-  // information). The clone has the same cache key, so `base` is usually
-  // computed only once (not if its result is too large for the cache).
-  // `makeTreeWithStrippedColumns` would rebuild `base` instead, which is more
-  // expensive during the planning.
+  // NOTE 2: Each column is stripped from a clone of `base` (see
+  // `makeTreeWithStrippedColumns`), so that each operation occurs only once in
+  // the tree (for example, with its own runtime information). If the stripping
+  // adds a `StripColumns` on top, the clone has the same cache key as `base`,
+  // so `base` is usually computed only once (not if its result is too large
+  // for the cache).
   SubtreePlan substitute = filterAndSubst.substitute_.value();
   for (const auto* variable :
        filterAndSubst.filter_.expression_.containedVariables()) {
+    auto stripped = QueryExecutionTree::makeTreeWithStrippedColumns(
+        base->clone(), std::set<Variable>{*variable});
     SubtreePlan column{QueryExecutionTree::createDistinctTree(
-        makeExecutionTree<StripColumns>(_qec, base->clone(),
-                                        std::set<Variable>{*variable}),
-        std::array<ColumnIndex, 1>{0})};
+        stripped, std::array{stripped->getVariableColumn(*variable)})};
     auto candidates = createJoinCandidates(substitute, column,
                                            getJoinColumns(substitute, column));
     AD_CORRECTNESS_CHECK(!candidates.empty());
