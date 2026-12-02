@@ -21,6 +21,12 @@
 namespace qlever::blobDiff {
 
 namespace detail {
+// The values of the `BlobChecksumType`s.
+//
+// NOTE: Never change the value of an existing type and keep the values
+// consecutive from 0. The values are stored in the diff files (see the file
+// format in `BlobDiff.h`), and `readBlobDiffHeader` validates the stored value
+// against the number of types.
 enum class BlobChecksumTypeEnum : uint8_t {
   // No checksums. A wrong base is then only detected by its size, or by the
   // checksum of the payload (with a `corruptedPayload` error).
