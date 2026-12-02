@@ -9,11 +9,14 @@ name: Portable binaries
 # `.github/scripts/build-portable-binaries.sh` and
 # `build-portable-binaries-macos.sh` for the details. After a
 # successful build of `master`, the binaries also become the assets of the
-# rolling pre-release `latest-master` (see the `release` job below).
+# rolling pre-release `latest-master` (see the `release` job below). After a
+# successful build of a release tag, they become the assets of the stable
+# release of that tag (see the `release-stable` job below).
 
 on:
   push:
     branches: [ master ]
+    tags: [ 'v*.*.*' ]
   pull_request:
     branches: [ master ]
     # Also run when a label is applied, so that applying the `run-ci` or
@@ -52,9 +55,12 @@ jobs:
             runner: ubuntu-22.04-arm
     runs-on: ${{ matrix.runner }}
     steps:
+      # The full history with all tags, so that the version of the binaries
+      # names the last release (see `GitVersion.cmake`).
       - uses: actions/checkout@v7
         with:
           submodules: 'recursive'
+          fetch-depth: 0
 
       - name: Install dependencies
         run: |
@@ -111,9 +117,11 @@ jobs:
       MACOSX_DEPLOYMENT_TARGET: '11.0'
     runs-on: macos-15
     steps:
+      # The full history with all tags (see the Linux job above).
       - uses: actions/checkout@v7
         with:
           submodules: 'recursive'
+          fetch-depth: 0
 
       - name: Install dependencies
         run: brew install conan@2
@@ -218,3 +226,28 @@ jobs:
 
       - name: Move the tag to the built commit
         run: git push --force origin "${{ github.sha }}:refs/tags/latest-master"
+
+  # On a release tag, add the binaries to the stable release of that tag. A
+  # maintainer may already have written its notes, so they stay as they are.
+  release-stable:
+    name: Publish the stable release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build, build-macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: qlever-binaries-*
+          path: dist
+          merge-multiple: true
+
+      - name: Add the binaries to the release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ github.ref_name }}
+          prerelease: false
+          make_latest: true
+          files: dist/qlever-binaries-*.tar.gz
+          fail_on_unmatched_files: true
