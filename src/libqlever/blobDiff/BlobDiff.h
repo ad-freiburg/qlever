@@ -167,9 +167,10 @@ DecompressedBlobOrError applyBlobDiffToDecompressedBase(
 // is thus identical byte for byte to the compressed target on the side that
 // computed the diff only if both sides use the same `compressionLevel` (and
 // the same version of ZSTD). A different level is not a correctness issue (the
-// decompressed target is always validated against the checksum in the diff,
-// and a blob can be decompressed regardless of its level). It only rules out
-// sanity checks that compare the compressed blobs directly.
+// decompressed target is validated before it is compressed, see
+// `applyBlobDiffToDecompressedBase`, and a blob can be decompressed regardless
+// of its level). It only rules out sanity checks that compare the compressed
+// blobs directly.
 BlobOrError applyBlobDiffToCompressedBase(
     ql::span<const char> compressedBase, ql::span<const char> diffFile,
     ad_utility::MemorySize maxTargetSize,
