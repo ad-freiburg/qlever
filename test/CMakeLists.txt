@@ -29,6 +29,19 @@ endif ()
 # Needed for creating the `testUtil` library.
 add_subdirectory(util EXCLUDE_FROM_ALL)
 
+# The tests that must not reuse the precompiled headers of `testUtil`. These
+# headers also contain QLever headers (see `test/util/CMakeLists.txt`), and the
+# following tests use `using namespace` for namespaces that declare the same
+# names (e.g. `ConstIdRef` or `Literal`), so the names become ambiguous. Without
+# the precompiled headers, these tests don't include the conflicting headers.
+set(QLEVER_TESTS_WITHOUT_TEST_UTIL_PCH
+        BinaryImportTest BlankNodeExpressionTest BlankNodeManagerTest
+        DatatypeTest GeoSparqlHelpersTest GeoVocabularyTest GeometryInfoTest
+        GetPrefilterExpressionFromSparqlExpressionTest IdColumnIteratorTest
+        IdColumnSerializationTest IdColumnTest IdColumnVectorTest IdRefTest
+        LiteralOrIriTest ParsedRequestBuilderTest SparqlProtocolTest
+        ValueGetterTest)
+
 # Link binary ${basename} against QLever's own `main` function (see
 # `util/QleverTestMain.cpp`, it also checks that the tests reset the runtime
 # parameters), the threading library, the general test utilities and all
@@ -39,8 +52,10 @@ function(linkTest basename)
     # compiler flags and definitions as `testUtil`, so only tests that link
     # against `testUtil` qualify (otherwise, e.g., the definitions of
     # OpenTelemetry are missing, and GCC ignores the precompiled header, but
-    # still includes all its headers).
-    if (USE_PRECOMPILED_HEADERS AND "testUtil" IN_LIST ARGN)
+    # still includes all its headers). For the exceptions, see
+    # `QLEVER_TESTS_WITHOUT_TEST_UTIL_PCH` above.
+    if (USE_PRECOMPILED_HEADERS AND "testUtil" IN_LIST ARGN AND
+            NOT basename IN_LIST QLEVER_TESTS_WITHOUT_TEST_UTIL_PCH)
         target_precompile_headers(${basename} REUSE_FROM testUtil)
     endif ()
 endfunction()
