@@ -59,6 +59,11 @@ jobs:
             additional-cmake-options: "-DCMAKE_CXX_STANDARD_MANUALLY_OVERRIDDEN=23"
           - compiler-version: 16
             additional-cmake-options: "-DCMAKE_CXX_STANDARD_MANUALLY_OVERRIDDEN=26"
+            # With `-freflection`, every TU of QLever is slower to compile, so
+            # the precompiled headers save more time than for the other jobs.
+            # Without this entry, `native-build-steps` uses precompiled headers
+            # only for Clang 21.
+            precompiled-headers: "ON"
 
     runs-on: ubuntu-24.04
     # Run all steps of the job inside a Docker container of Ubuntu 26.04, so
