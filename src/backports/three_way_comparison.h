@@ -487,9 +487,11 @@ consteval std::string namesOfDataMembers(std::meta::info type) {
 // comparison macros (`listedMembers`, the identifiers separated by commas and
 // arbitrary whitespace) contains exactly the data members of the class `type`
 // in declaration order, none of them is a C array, and the direct base classes
-// of `type` are exactly `base` (the null reflection for no base class). This
-// is the cheap condition of the check, it doesn't allocate. The error message
-// is only computed if it fails, see `comparedMembersErrorMessage`.
+// of `type` are exactly `base` (the null reflection for no base class).
+//
+// NOTE: This is the cheap condition of the check, it doesn't allocate. The
+// error message is only computed if it fails, see
+// `comparedMembersErrorMessage`.
 consteval bool comparedMembersAreValid(std::meta::info type,
                                        std::meta::info base,
                                        std::string_view listedMembers) {
@@ -580,27 +582,26 @@ consteval std::meta::info reflectionOfOptionalBase() {
 // Fail to compile with a useful error message if the list of members that
 // `listedMembers()` returns is invalid for the class `T` (with the optional
 // base class `Base`), see `comparedMembersAreValid`. `ListedMembers` is a
-// captureless lambda (which is default-constructible and can be called at
-// compile time), because a string can't be passed as a template argument.
+// captureless lambda (which can be called at compile time), because a string
+// can't be passed as a template argument.
 //
-// NOTE: This is deliberately a non-`constexpr` function template, which is
+// NOTE 1: This is deliberately a non-`constexpr` function template, which is
 // called (outside of constant evaluation) from `membersAsTie()`. GCC only
 // instantiates the body of such a function at the end of the TU, when the
-// class is complete and all its member functions have been parsed. Calling
-// `std::meta::nonstatic_data_members_of` directly in a member function of the
-// class itself fails with GCC 16.2, if the class has member functions with a
-// deduced (`auto`) return type that haven't been parsed yet (or are currently
-// being parsed, like `membersAsTie()` itself), with the error "failed to
-// deduce ... in SFINAE context [-Werror=sfinae-incomplete=]".
+// class is complete and all its member functions have been parsed.
+//
+// NOTE 2: Calling `std::meta::nonstatic_data_members_of` directly in a member
+// function of the class itself fails with GCC 16.2, if the class has member
+// functions with a deduced (`auto`) return type that haven't been parsed yet
+// (or are currently being parsed, like `membersAsTie()` itself). The error
+// then is "failed to deduce ... in SFINAE context
+// [-Werror=sfinae-incomplete=]".
 template <typename T, typename... Base, typename ListedMembers>
-void assertValidComparedMembers([[maybe_unused]] ListedMembers listedMembers) {
-  static_assert(
-      comparedMembersAreValid(^^T, reflectionOfOptionalBase<Base...>(),
-                              ListedMembers{
-                              }()),
-      comparedMembersErrorMessage(^^T, reflectionOfOptionalBase<Base...>(),
-                                  ListedMembers{
-                                  }()));
+void assertValidComparedMembers(ListedMembers listedMembers) {
+  static_assert(comparedMembersAreValid(
+                    ^^T, reflectionOfOptionalBase<Base...>(), listedMembers()),
+                comparedMembersErrorMessage(
+                    ^^T, reflectionOfOptionalBase<Base...>(), listedMembers()));
 }
 }  // namespace ql::reflection
 
