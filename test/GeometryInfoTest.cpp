@@ -420,13 +420,12 @@ TEST(GeometryInfoTest, FromWktLiteral) {
 
   bool containedUnsupported = false;
   auto g12 =
-      GeometryInfo::fromWktLiteral(litUnsupportedCrsIri, &containedUnsupported);
+      GeometryInfo::fromWktLiteral(litUnsupportedCrsIri, containedUnsupported);
   EXPECT_THAT(g12, geoInfoMatcher(std::nullopt));
   EXPECT_TRUE(containedUnsupported);
 
   containedUnsupported = true;
-  auto g13 =
-      GeometryInfo::fromWktLiteral(litInvalidType, &containedUnsupported);
+  auto g13 = GeometryInfo::fromWktLiteral(litInvalidType, containedUnsupported);
   EXPECT_THAT(g13, geoInfoMatcher(std::nullopt));
   EXPECT_FALSE(containedUnsupported);
 }

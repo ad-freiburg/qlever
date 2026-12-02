@@ -200,7 +200,7 @@ auto GeoVocabulary<V>::computeGeoInfoRecord(
   // invalid geometry. If the parsing fails because of an unsupported CRS
   // increase `numUnsupportedCrs` instead.
   bool failsUnsupportedCrs = false;
-  auto info = GeometryInfo::fromWktLiteral(word, &failsUnsupportedCrs);
+  auto info = GeometryInfo::fromWktLiteral(word, failsUnsupportedCrs);
   if (!info.has_value()) {
     if (failsUnsupportedCrs) {
       ++numUnsupportedCrs;
