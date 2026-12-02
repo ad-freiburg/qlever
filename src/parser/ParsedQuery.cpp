@@ -432,11 +432,13 @@ std::optional<PropertyPath> restrictPathToLanguageTags(
             }
             return PropertyPath::makeAlternative(std::move(newChildren));
           }
-          case NEGATED:
-            break;
+          default:
+            // Negated paths are not supported. This is a `default` label
+            // instead of `case NEGATED` because otherwise the implicit default
+            // of the switch would be reported as an uncovered branch.
+            AD_CORRECTNESS_CHECK(modifier == NEGATED);
+            return std::nullopt;
         }
-        // Negated paths are not supported.
-        return std::nullopt;
       },
       // Paths with a length range (`*`, `+`, `?`, `{m,n}`) are not supported.
       [](const PropertyPath&, size_t, size_t) -> Result {
