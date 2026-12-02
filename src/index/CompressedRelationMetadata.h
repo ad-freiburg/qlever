@@ -83,9 +83,8 @@ struct CompressedBlockMetadataNoBlockIndex {
       return str;
     }
 
-    // Serialize the four `Id`s one by one, so that they are written in the
-    // format of the `Id` and not as the bytes of this struct (which contain
-    // the padding of the split layout).
+    // Field by field, so that the `Id`s are written without the padding of the
+    // split layout.
     AD_SERIALIZE_FRIEND_FUNCTION(PermutedTriple) {
       serializer | arg.col0Id_;
       serializer | arg.col1Id_;

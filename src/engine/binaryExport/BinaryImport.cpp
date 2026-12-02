@@ -134,8 +134,7 @@ static Result::Generator importBinaryGenerator(
 
   while (!serializer.isExhausted()) {
     cancellationHandle->throwIfCancelled();
-    // The IDs are written as their raw bytes (see `ExportBatch::addRow`), so
-    // they are read in the same way and not via `serialize` of `Id::T`.
+    // Raw bytes like in `ExportBatch::addRow`, not `serialize` of `Id::T`.
     Id::T firstId;
     serialization::triviallySerialize(serializer, firstId);
     if (firstId != vocabMarker) {

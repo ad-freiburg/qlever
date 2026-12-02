@@ -125,20 +125,13 @@ TEST(SplitLayoutId, byteRepresentation) {
   EXPECT_FALSE(
       bytesEqual(SplitLayoutId::makeFromInt(0), SplitLayoutId::makeFromInt(1)));
 
-  // The serialization writes 9 of these 16 bytes, and reading them back gives
-  // the same bytes again (see `IdBaseTest.Serialization` for the round trip
-  // of the values).
+  // The serialization writes only 9 of these 16 bytes.
   for (auto id : makeRandomIds<SplitLayoutId>()) {
     EXPECT_TRUE(bytesEqual(id, SplitLayoutId::fromBits(id.getBits())));
     ad_utility::serialization::ByteBufferWriteSerializer writer;
     writer << id;
-    auto data = std::move(writer).data();
-    EXPECT_EQ(data.size(), sizeof(SplitLayoutId::PayloadType) +
-                               sizeof(SplitLayoutId::DatatypeType));
-    ad_utility::serialization::ByteBufferReadSerializer reader{std::move(data)};
-    SplitLayoutId read;
-    reader >> read;
-    EXPECT_TRUE(bytesEqual(read, id));
+    EXPECT_EQ(std::move(writer).data().size(),
+              SplitLayoutId::T::numSemanticallyUsedBytes);
   }
 }
 }  // namespace columnBasedIdTable::splitLayout

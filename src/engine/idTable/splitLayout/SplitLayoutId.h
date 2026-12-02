@@ -128,8 +128,7 @@ class SplitLayoutId
     return SplitLayoutId{bits_.incremented()};
   }
 
-  // Serialize the payload and the datatype (9 bytes), but not the 7 bytes of
-  // padding that a `SplitLayoutId` has in memory.
+  // Serialize the bit representation (without the padding).
   AD_SERIALIZE_FRIEND_FUNCTION(SplitLayoutId) { serializer | arg.bits_; }
 
  private:
