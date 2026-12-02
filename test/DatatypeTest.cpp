@@ -44,6 +44,9 @@ TEST(DatatypeTest, isDatatypeTrivial) {
 // Test that `isListOfAllDatatypesInOrder` accepts exactly the complete list of
 // datatypes in the order of their numeric values.
 TEST(DatatypeTest, isListOfAllDatatypesInOrder) {
+  // Some enumerators have the same names as types in the global namespace
+  // (e.g. `VocabIndex`), so the `using enum` above is not sufficient here.
+  using enum Datatype;
   constexpr auto allDatatypes = std::to_array(
       {Undefined, Bool, Int, Double, VocabIndex, LocalVocabIndex,
        SecondaryVocabIndex, TextRecordIndex, Date, GeoPoint, WordVocabIndex,
@@ -65,6 +68,9 @@ TEST(DatatypeTest, isListOfAllDatatypesInOrder) {
 // Test the string of each datatype. Note that `EncodedVal` is printed as
 // `EncodedIri`.
 TEST(DatatypeTest, toString) {
+  // Some enumerators have the same names as types in the global namespace
+  // (e.g. `VocabIndex`), so the `using enum` above is not sufficient here.
+  using enum Datatype;
   constexpr std::array<std::pair<Datatype, std::string_view>,
                        qlever::enumSize<Datatype>>
       expected{{

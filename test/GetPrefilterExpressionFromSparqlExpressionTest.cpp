@@ -22,8 +22,10 @@ using namespace sparqlExpression;
 
 //______________________________________________________________________________
 // make `Literal`
-const auto L = [](const std::string& content) -> Literal {
-  return Literal::fromStringRepresentation(content);
+const auto L =
+    [](const std::string& content) -> ad_utility::triple_component::Literal {
+  return ad_utility::triple_component::Literal::fromStringRepresentation(
+      content);
 };
 
 //______________________________________________________________________________
@@ -49,8 +51,8 @@ const auto equalityCheckPrefilterVectors =
                               const PrefilterExprVariablePair& expPair) {
     if (*resPair.first != *expPair.first || resPair.second != expPair.second) {
       std::stringstream stream;
-      stream << "The following value pairs don't match:"
-             << "\nRESULT: " << *resPair.first << "EXPECTED: " << *expPair.first
+      stream << "The following value pairs don't match:" << "\nRESULT: "
+             << *resPair.first << "EXPECTED: " << *expPair.first
              << "RESULT: VARIABLE" << resPair.second.name()
              << "\nEXPECTED: VARIABLE" << expPair.second.name() << std::endl;
       ADD_FAILURE() << stream.str();
@@ -432,7 +434,7 @@ TEST(GetPrefilterExpressionFromSparqlExpression,
       makeEvalAndEqualityCheck(qec->getLocalVocabContext());
   const Variable var = Variable{"?x"};
   const Iri iri = I("<Iri>");
-  const Literal lit = L("\"lit\"");
+  const ad_utility::triple_component::Literal lit = L("\"lit\"");
   evalAndEqualityCheck(leSprql(var, var));
   evalAndEqualityCheck(neqSprql(IntId(10), DoubleId(23.3)));
   evalAndEqualityCheck(gtSprql(DoubleId(10), lit));

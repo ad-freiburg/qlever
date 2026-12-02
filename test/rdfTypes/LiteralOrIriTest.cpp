@@ -223,7 +223,9 @@ TEST(IriTest, withLanguageTag) {
 
 // _____________________________________________________________________________
 TEST(LiteralTest, LiteralTest) {
-  Literal literal = Literal::literalWithoutQuotes("Hello World");
+  ad_utility::triple_component::Literal literal =
+      ad_utility::triple_component::Literal::literalWithoutQuotes(
+          "Hello World");
 
   EXPECT_FALSE(literal.hasLanguageTag());
   EXPECT_FALSE(literal.hasDatatype());
@@ -249,13 +251,16 @@ TEST(LiteralTest, LiteralTest) {
 
 // _____________________________________________________________________________
 TEST(LiteralTest, XsdStringDatatypeIsNormalizedAway) {
-  Literal literal1 = Literal::literalWithoutQuotes(
-      "Hello World",
-      Iri::fromIriref("<http://www.w3.org/2001/XMLSchema#string>"));
-  Literal literal2 = Literal::fromStringRepresentation(
-      "\"Hello World\"^^<http://www.w3.org/2001/XMLSchema#string>");
+  ad_utility::triple_component::Literal literal1 =
+      ad_utility::triple_component::Literal::literalWithoutQuotes(
+          "Hello World",
+          Iri::fromIriref("<http://www.w3.org/2001/XMLSchema#string>"));
+  ad_utility::triple_component::Literal literal2 =
+      ad_utility::triple_component::Literal::fromStringRepresentation(
+          "\"Hello World\"^^<http://www.w3.org/2001/XMLSchema#string>");
 
-  for (const Literal& literal : {literal1, literal2}) {
+  for (const ad_utility::triple_component::Literal& literal :
+       {literal1, literal2}) {
     EXPECT_FALSE(literal.hasLanguageTag());
     EXPECT_FALSE(literal.hasDatatype());
     EXPECT_EQ("Hello World", literal.getContent());
@@ -266,8 +271,9 @@ TEST(LiteralTest, XsdStringDatatypeIsNormalizedAway) {
 
 // _____________________________________________________________________________
 TEST(LiteralTest, LiteralTestWithDatatype) {
-  Literal literal = Literal::literalWithoutQuotes(
-      "Hello World", Iri::fromIriref(myDatatypeWithBrackets));
+  ad_utility::triple_component::Literal literal =
+      ad_utility::triple_component::Literal::literalWithoutQuotes(
+          "Hello World", Iri::fromIriref(myDatatypeWithBrackets));
 
   EXPECT_FALSE(literal.hasLanguageTag());
   EXPECT_TRUE(literal.hasDatatype());
@@ -278,7 +284,9 @@ TEST(LiteralTest, LiteralTestWithDatatype) {
 
 // _____________________________________________________________________________
 TEST(LiteralTest, LiteralTestWithLanguagetag) {
-  Literal literal = Literal::literalWithoutQuotes("Hallo Welt", "@de");
+  ad_utility::triple_component::Literal literal =
+      ad_utility::triple_component::Literal::literalWithoutQuotes("Hallo Welt",
+                                                                  "@de");
 
   EXPECT_TRUE(literal.hasLanguageTag());
   EXPECT_FALSE(literal.hasDatatype());
@@ -697,8 +705,9 @@ TEST(NonOwningTest, LiteralOrIriView) {
 // Test that `toOwned` yields an equal `LiteralOrIri` with its own copy of the
 // characters, for a view as well as for an owning object.
 TEST(LiteralOrIri, toOwned) {
-  auto literal = LiteralOrIri{Literal::literalWithoutQuotes(
-      "x", Iri::fromStringRepresentation("<http://example.org/dt>"))};
+  auto literal =
+      LiteralOrIri{ad_utility::triple_component::Literal::literalWithoutQuotes(
+          "x", Iri::fromStringRepresentation("<http://example.org/dt>"))};
   auto iri = LiteralOrIri::iriref("<http://example.org/>");
   for (const auto& word : {literal, iri}) {
     // A copy of the string representation at a different address.
@@ -713,6 +722,7 @@ TEST(LiteralOrIri, toOwned) {
 }
 
 using LitTypes =
-    ::testing::Types<LiteralOrIri, LiteralOrIriView, Literal, LiteralView>;
+    ::testing::Types<LiteralOrIri, LiteralOrIriView,
+                     ad_utility::triple_component::Literal, LiteralView>;
 
 }  // namespace
