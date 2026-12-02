@@ -2562,26 +2562,45 @@ std::optional<SubtreePlan> QueryPlanner::createSemiJoinWithSubstitute(
     return std::nullopt;
   }
 
-  // Attach the distinct values of each variable of the filter in `plan` as a
+  // Find the `base` of `plan` below the semi-joins (a `Filter` of an
+  // `ExistsJoin`) on top of it, for example for the other filters of a cycle.
+  //
+  // NOTE: The values of `base` are a superset of those of `plan`, because a
+  // semi-join only removes rows, so the `ExistsJoin` with `plan` below still
+  // keeps exactly the right rows. With the clones of `plan` instead, each
+  // further semi-join would contain three copies of the previous one, and the
+  // size of the tree would grow exponentially with the number of semi-joins.
+  const QueryExecutionTree* base = plan._qet.get();
+  while (auto filter = std::dynamic_pointer_cast<const Filter>(
+             base->getRootOperation())) {
+    auto existsJoin = std::dynamic_pointer_cast<const ExistsJoin>(
+        filter->getSubtree()->getRootOperation());
+    if (existsJoin == nullptr) {
+      break;
+    }
+    base = existsJoin->getChildren().front();
+  }
+
+  // Attach the distinct values of each variable of the filter in `base` as a
   // child to the substitute. For example, for `geof:sfContains(?x, ?y)`, this
-  // gives a `SpatialJoin` of the distinct values of `?x` and `?y` in `plan`,
+  // gives a `SpatialJoin` of the distinct values of `?x` and `?y` in `base`,
   // with one row per pair of values in the relation.
   //
-  // NOTE 1: Without the `Distinct`, a value that occurs in `k` rows of `plan`
+  // NOTE 1: Without the `Distinct`, a value that occurs in `k` rows of `base`
   // would occur `k` times in a column, and the `SpatialJoin` would return each
   // pair of values as often as the product of their numbers of occurrences.
   //
-  // NOTE 2: Each column is a `StripColumns` of a clone of `plan`, so that each
+  // NOTE 2: Each column is a `StripColumns` of a clone of `base`, so that each
   // operation occurs only once in the tree (for example, with its own runtime
-  // information). The clone has the same cache key, so `plan` is usually
+  // information). The clone has the same cache key, so `base` is usually
   // computed only once (not if its result is too large for the cache).
-  // `makeTreeWithStrippedColumns` would rebuild `plan` instead, which is more
+  // `makeTreeWithStrippedColumns` would rebuild `base` instead, which is more
   // expensive during the planning.
   SubtreePlan substitute = filterAndSubst.substitute_.value();
   for (const auto* variable :
        filterAndSubst.filter_.expression_.containedVariables()) {
     SubtreePlan column{QueryExecutionTree::createDistinctTree(
-        makeExecutionTree<StripColumns>(_qec, plan._qet->clone(),
+        makeExecutionTree<StripColumns>(_qec, base->clone(),
                                         std::set<Variable>{*variable}),
         std::array<ColumnIndex, 1>{0})};
     auto candidates = createJoinCandidates(substitute, column,

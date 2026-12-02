@@ -1826,6 +1826,18 @@ TEST(QueryPlanner, SpatialJoinCycleAsSemiJoin) {
   EXPECT_THAT(columns(parallel, {"?f", "?r"}),
               matchesIdTableFromVector({{id("<f1>"), id("<r1>")}}));
 
+  // Three geometric relations between the same two variables: two are
+  // semi-joins, and both take their columns from the plan below the
+  // semi-joins (with one `SpatialJoin`), so there are 1 + 2 * 3 of them.
+  auto three = plan(
+      "FILTER geof:sfIntersects(?fg, ?rg) FILTER geof:sfContains(?fg, ?rg) "
+      "FILTER geof:sfCovers(?fg, ?rg)",
+      {"?f", "?r"});
+  EXPECT_EQ(countOperations<ExistsJoin>(*three), 2);
+  EXPECT_EQ(countOperations<SpatialJoin>(*three), 7);
+  EXPECT_THAT(columns(three, {"?f", "?r"}),
+              matchesIdTableFromVector({{id("<f1>"), id("<r1>")}}));
+
   // A plan that is not deterministic (here because of `RAND()`): no
   // semi-join, because its clones could have other rows, so the regular
   // filter fails.
