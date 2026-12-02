@@ -36,6 +36,7 @@ namespace qlever {
 // blob:
 //   excludedEntryRegexes: []
 //   diffCompressionLevel: 19
+//   diffChecksum: none
 // geoCompaction:
 //   maxSegments: 8
 //   maxDeadShapeRatio: 0.3
@@ -88,6 +89,10 @@ struct BlobDiffConfig {
   // The ZSTD compression level of the diff files (1 to 22), see
   // `blobDiff::computeBlobDiff`.
   int diffCompressionLevel_ = blobDiff::defaultBlobDiffCompressionLevel;
+  // The checksums that are stored in the diff files (`none`, `crc32c`, or
+  // `sha256`), see `blobDiff::BlobChecksumType`.
+  blobDiff::BlobChecksumType diffChecksumType_ =
+      blobDiff::BlobChecksumType::none;
 
   // The compaction thresholds for the geo indices, see
   // `BlobSerializationConfig::IncrementalBase`.
@@ -120,8 +125,8 @@ struct BlobDiffConfig {
 
   // Return a hex string that identifies all settings that influence the
   // content of the index and of the decompressed blob (everything except the
-  // geo compaction thresholds, the number of threads, and the compression
-  // level of the diffs). Throw like `readSettingsJson`.
+  // geo compaction thresholds, the number of threads, the compression level,
+  // and the checksums of the diffs). Throw like `readSettingsJson`.
   //
   // NOTE 1: The fingerprint covers the content of the `settingsFile_` (see
   // `readSettingsJson`), not its path. The content is hashed in its parsed
