@@ -155,9 +155,9 @@ BlobDiffConfig parseConfig(const YAML::Node& yaml) {
   // Parse the `blob` section.
   if (hasKey(yaml, "blob")) {
     const YAML::Node blob = yaml["blob"];
-    checkKeys(
-        blob, "blob",
-        {"excludedEntryRegexes", "compressionLevel", "diffCompressionLevel"});
+    checkKeys(blob, "blob",
+              {"excludedEntryRegexes", "compressionLevel",
+               "diffCompressionLevel", "diffChecksum"});
     config.excludedEntryRegexes_ =
         getStringsOr(blob, "excludedEntryRegexes", "blob");
     config.blobCompressionLevel_ = getOr<int>(blob, "compressionLevel", "blob",
@@ -170,6 +170,15 @@ BlobDiffConfig parseConfig(const YAML::Node& yaml) {
         blob, "diffCompressionLevel", "blob", config.diffCompressionLevel_);
     if (config.diffCompressionLevel_ < 1 || config.diffCompressionLevel_ > 22) {
       configError("`blob.diffCompressionLevel` has to be in [1, 22].");
+    }
+    auto checksum =
+        getOr<std::string>(blob, "diffChecksum", "blob",
+                           std::string{config.diffChecksumType_.toString()});
+    try {
+      config.diffChecksumType_ =
+          blobDiff::BlobChecksumType::fromString(checksum);
+    } catch (const std::exception& e) {
+      configError(absl::StrCat("`blob.diffChecksum`: ", e.what()));
     }
   }
 
@@ -267,6 +276,7 @@ YAML::Node toNode(const BlobDiffConfig& config) {
   blob["excludedEntryRegexes"] = config.excludedEntryRegexes_;
   blob["compressionLevel"] = config.blobCompressionLevel_;
   blob["diffCompressionLevel"] = config.diffCompressionLevel_;
+  blob["diffChecksum"] = std::string{config.diffChecksumType_.toString()};
   YAML::Node geo = yaml["geoCompaction"];
   geo["maxSegments"] = config.maxGeoSegments_;
   geo["maxDeadShapeRatio"] = config.maxDeadShapeRatio_;
@@ -364,11 +374,13 @@ std::string BlobDiffConfig::fingerprint() const {
   auto yaml = toNode(*this);
   // Remove the settings that influence neither the content of the index nor
   // the decompressed blob: the geo compaction thresholds, the number of
-  // threads, and the compression levels of the blobs and of the diffs.
+  // threads, the compression levels of the blobs and of the diffs, and the
+  // checksums of the diffs.
   yaml.remove("geoCompaction");
   yaml["index"].remove("numThreads");
   yaml["blob"].remove("compressionLevel");
   yaml["blob"].remove("diffCompressionLevel");
+  yaml["blob"].remove("diffChecksum");
   // Replace the path of the settings file by its content.
   yaml["index"].remove("settingsFile");
   yaml["index"]["settingsJson"] = readSettingsJson().dump();

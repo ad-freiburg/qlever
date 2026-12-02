@@ -39,6 +39,7 @@ TEST(BlobDiffConfig, parsing) {
   EXPECT_EQ(config.diffCompressionLevel_,
             blobDiff::defaultBlobDiffCompressionLevel);
   EXPECT_EQ(config.blobCompressionLevel_, defaultBlobCompressionLevel);
+  EXPECT_EQ(config.diffChecksumType_, blobDiff::BlobChecksumType::none);
   ASSERT_EQ(config.namedQueries_.size(), 5u);
   EXPECT_EQ(config.namedQueries_[2].name_, "streetGeometries");
   EXPECT_EQ(config.namedQueries_[2].geoIndexVar_, "?wkt");
@@ -192,6 +193,19 @@ TEST(BlobDiffConfig, parsing) {
                            "\nnamedQueries: []")),
         HasSubstr("`blob.compressionLevel` has to be in [-100, 22]"));
   }
+  // The checksums of the diffs.
+  for (blobDiff::BlobChecksumType type : blobDiff::BlobChecksumType::all()) {
+    auto parsed = parse(
+        absl::StrCat("blob:\n  diffChecksum: ", type, "\nnamedQueries: []"));
+    EXPECT_EQ(parsed.diffChecksumType_, type);
+    EXPECT_EQ(BlobDiffConfig::fromYaml(parsed.toYaml()).diffChecksumType_,
+              type);
+  }
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      parse("blob:\n  diffChecksum: md5\nnamedQueries: []"),
+      HasSubstr("`blob.diffChecksum`: \"md5\" is not a valid blob diff "
+                "checksum type. The currently supported values are none, "
+                "crc32c, sha256"));
 
   // A file that is not YAML, a file that does not exist, and a directory are
   // rejected.
@@ -246,6 +260,7 @@ TEST(BlobDiffConfig, fingerprint) {
   changed.numThreads_ = 1;
   changed.diffCompressionLevel_ = 3;
   changed.blobCompressionLevel_ = 7;
+  changed.diffChecksumType_ = blobDiff::BlobChecksumType::sha256;
   changed.maxGeoSegments_ = 2;
   changed.maxDeadShapeRatio_ = 0.9;
   EXPECT_EQ(changed.fingerprint(), original);
