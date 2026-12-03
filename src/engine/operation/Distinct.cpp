@@ -9,6 +9,8 @@
 #include <absl/strings/str_cat.h>
 #include <absl/strings/str_join.h>
 
+#include <algorithm>
+
 #include "engine/CallFixedSize.h"
 #include "engine/QueryExecutionTree.h"
 #include "engine/operation/ColumnStrippingHelpers.h"
@@ -29,6 +31,31 @@ Distinct::Distinct(QueryExecutionContext* qec,
   AD_CORRECTNESS_CHECK(subtree_);
   subtree_ = QueryExecutionTree::createSortedTreeAnyPermutation(
       std::move(subtree_), keepIndices_);
+}
+
+// _____________________________________________________________________________
+uint64_t Distinct::getSizeEstimateBeforeLimit() {
+  auto size = static_cast<double>(subtree_->getSizeEstimate());
+  double numDistinct = 1;
+  for (ColumnIndex col : keepIndices_) {
+    numDistinct *=
+        std::max(1.0, size / std::max(1.0f, subtree_->getMultiplicity(col)));
+    if (numDistinct >= size) {
+      return subtree_->getSizeEstimate();
+    }
+  }
+  return static_cast<uint64_t>(numDistinct);
+}
+
+// _____________________________________________________________________________
+float Distinct::getMultiplicity(size_t col) {
+  auto sizeOfSubtree = subtree_->getSizeEstimate();
+  if (sizeOfSubtree == 0) {
+    return 1.0f;
+  }
+  auto fraction = static_cast<float>(getSizeEstimateBeforeLimit()) /
+                  static_cast<float>(sizeOfSubtree);
+  return std::max(1.0f, subtree_->getMultiplicity(col) * fraction);
 }
 
 // _____________________________________________________________________________
