@@ -2699,7 +2699,8 @@ std::optional<SubtreePlan> QueryPlanner::createSemiJoinWithSubstitute(
     auto stripped = QueryExecutionTree::makeTreeWithStrippedColumns(
         base->clone(), std::set<Variable>{*variable});
     SubtreePlan column{QueryExecutionTree::createDistinctTree(
-        stripped, std::array{stripped->getVariableColumn(*variable)})};
+        stripped,
+        std::array<ColumnIndex, 1>{stripped->getVariableColumn(*variable)})};
     auto candidates = createJoinCandidates(substitute, column,
                                            getJoinColumns(substitute, column));
     AD_CORRECTNESS_CHECK(!candidates.empty());
