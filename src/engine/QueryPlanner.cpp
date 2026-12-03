@@ -1988,11 +1988,14 @@ QueryPlanner::FiltersAndOptionalSubstitutes QueryPlanner::seedFilterSubstitutes(
       // one more child completes it.
       bool forceSubstitution = sj->getChildren().size() == 1;
       // A substitute that is not enforced can also be applied to a single plan
-      // as a semi-join (see `createSemiJoinWithSubstitute`), except for a
-      // `geof:distance` filter, which can be evaluated regularly.
+      // as a semi-join (see `createSemiJoinWithSubstitute`).
+      //
+      // NOTE: This also holds for a `geof:distance` filter. It could be
+      // evaluated regularly, but that computes the distance for each row of
+      // the plan, which is much slower than a `SpatialJoin` when the plan has
+      // many rows.
       std::optional<Variable> semiJoinVariable;
-      if (!forceSubstitution &&
-          sj->getJoinType() != SpatialJoinType::WITHIN_DIST) {
+      if (!forceSubstitution) {
         semiJoinVariable = generateUniqueVarName();
       }
       auto plan = makeSubtreePlan(std::move(sj));

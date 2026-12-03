@@ -2236,13 +2236,16 @@ TEST(QueryPlanner, FilterWithoutForcedSubstituteInSingleSeedComponent) {
                 h::ExistsJoin(scan("?a", "<p>", "?b"), ::testing::_)),
       qec);
 
-  // The same for a `geof:distance` filter, which is evaluated regularly.
+  // The same for a `geof:distance` filter (although it could be evaluated
+  // regularly).
   h::expect(
       "PREFIX geof: <http://www.opengis.net/def/function/geosparql/> "
       "SELECT * WHERE {"
       "?a <p> ?b ."
       "FILTER(geof:distance(?b, ?a) <= 5) }",
-      h::Filter("geof:distance(?b, ?a) <= 5", scan("?a", "<p>", "?b")), qec);
+      h::Filter("geof:distance(?b, ?a) <= 5",
+                h::ExistsJoin(scan("?a", "<p>", "?b"), ::testing::_)),
+      qec);
 }
 
 // Test that an enforced filter substitute with a fixed side is applied after
