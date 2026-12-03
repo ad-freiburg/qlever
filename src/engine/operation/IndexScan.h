@@ -331,6 +331,17 @@ class IndexScan final : public Operation {
   // is not a lot of redundant triples in different graphs in the data set.
   std::pair<bool, size_t> computeSizeEstimate() const;
 
+  // For a prefiltered scan with a fixed first column that keeps most of the
+  // blocks of its relation (e.g. after a `!=` prefilter), the number of rows of
+  // the relation (from its `metadata`) minus the rows of the dropped blocks.
+  // This is cheap when few blocks were dropped, whereas summing the rows of the
+  // kept blocks walks almost the whole relation. Like `computeSizeEstimate`,
+  // the `bool` is true iff the estimate is exact, which is the case iff the
+  // relation has no updates. `std::nullopt` if the relation lost at least as
+  // many blocks as it kept; the caller then sums the kept blocks.
+  std::optional<std::pair<bool, size_t>> sizeEstimateFromDroppedBlocks(
+      const CompressedRelationMetadata& metadata) const;
+
   qlm::string getCacheKeyImpl() const override;
 
   // If `ScanSpecAndBlocks` contains prefiltered `BlockMetadataRanges`, the
