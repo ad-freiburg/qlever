@@ -265,6 +265,51 @@ TEST(Distinct, isDistinctBy) {
   EXPECT_FALSE(op.isDistinctBy(SC{0}));
 }
 
+// Test that the size estimate of a `Distinct` is the product of the numbers of
+// distinct values of its columns (at most the size of the subtree), and that
+// the multiplicities are scaled accordingly.
+TEST(Distinct, sizeEstimateAndMultiplicity) {
+  using Vars = std::vector<std::optional<Variable>>;
+  using SC = std::vector<ColumnIndex>;
+  auto* qec = ad_utility::testing::getQec();
+
+  // A subtree with twelve rows and three columns. Return a `Distinct` on the
+  // given `columns` of it, where each value of each column is estimated to
+  // occur `multiplicity` times.
+  auto makeDistinct = [&](SC columns, float multiplicity) {
+    IdTable table{3, makeAllocator()};
+    table.resize(12);
+    auto values = ad_utility::makeExecutionTree<ValuesForTesting>(
+        qec, std::move(table),
+        Vars{Variable{"?x"}, Variable{"?y"}, Variable{"?z"}}, false, SC{0},
+        ad_utility::testing::makeLocalVocab(), multiplicity);
+    return ad_utility::makeExecutionTree<Distinct>(qec, values, columns);
+  };
+
+  // One column with three distinct values gives three rows, and each of its
+  // values occurs once.
+  auto distinct = makeDistinct({0}, 4.0f);
+  EXPECT_EQ(distinct->getSizeEstimate(), 3);
+  EXPECT_FLOAT_EQ(distinct->getMultiplicity(0), 1.0f);
+  EXPECT_FLOAT_EQ(distinct->getMultiplicity(1), 1.0f);
+
+  // Two columns with three distinct values each give nine of the twelve rows.
+  distinct = makeDistinct({0, 1}, 4.0f);
+  EXPECT_EQ(distinct->getSizeEstimate(), 9);
+  EXPECT_FLOAT_EQ(distinct->getMultiplicity(0), 3.0f);
+
+  // The estimate is at most the size of the subtree (three columns with three
+  // distinct values each, or a column where each value occurs once).
+  distinct = makeDistinct({0, 1, 2}, 4.0f);
+  EXPECT_EQ(distinct->getSizeEstimate(), 12);
+  EXPECT_FLOAT_EQ(distinct->getMultiplicity(0), 4.0f);
+  distinct = makeDistinct({0}, 1.0f);
+  EXPECT_EQ(distinct->getSizeEstimate(), 12);
+
+  // The cost is that of the subtree plus its size, whatever the estimate.
+  EXPECT_EQ(makeDistinct({0}, 4.0f)->getCostEstimate(), 24);
+}
+
 // Test that `makeTreeWithStrippedColumns` strips the subtree to the requested
 // variables plus the variables the `DISTINCT` compares on, translates
 // `keepIndices_` accordingly, and adds a `StripColumns` for the compared
