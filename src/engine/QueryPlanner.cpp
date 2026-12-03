@@ -1534,9 +1534,10 @@ void QueryPlanner::applyFiltersIfPossible(
         }
       }
 
-      // Apply only enforced substitutes to a single plan, because they are
+      // Attach only enforced substitutes to a single plan, because they are
       // complete as soon as `plan` is attached. The other substitutes connect
-      // two plans and are applied by `merge`, see `createJoinsWithSubstitutes`.
+      // two plans and are applied by `merge`, see `createJoinsWithSubstitutes`
+      // (or as a semi-join below, if `plan` already binds all their variables).
       constexpr bool modeAllowsSubstitutes =
           ad_utility::contains(std::array{FilterMode::KeepUnfiltered,
                                           FilterMode::SeedSubstitutesOnly},

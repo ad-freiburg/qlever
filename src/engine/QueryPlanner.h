@@ -613,9 +613,11 @@ class QueryPlanner {
     // greedily. The enforced filter substitutes are applied in this mode, too.
     KeepUnfiltered,
     // Only apply matching filters (see above), but the plans with added filters
-    // replace the plans without filters. Filter substitutes are not applied.
-    // This is used in the greedy approach, where filters are always applied as
-    // early as possible, and for the final plans of the dynamic programming.
+    // replace the plans without filters. Filter substitutes are not applied,
+    // except as a semi-join (see `createSemiJoinWithSubstitute`), which is
+    // possible in all modes that apply matching filters. This is used in the
+    // greedy approach, where filters are always applied as early as possible,
+    // and for the final plans of the dynamic programming.
     ReplaceUnfilteredNoSubstitutes,
     // Only apply the enforced filter substitutes (currently a `SpatialJoin`
     // with a fixed-value side), but do not apply regular filters. Used by the
