@@ -28,6 +28,7 @@
 #include "index/vocabulary/VocabularyTypes.h"
 #include "rdfTypes/GeoCellGrid.h"
 #include "rdfTypes/GeometryInfo.h"
+#include "util/ConcurrentFileWriter.h"
 #include "util/ExceptionHandling.h"
 #include "util/File.h"
 #include "util/TypeTraits.h"
@@ -299,6 +300,9 @@ class GeoVocabulary {
    private:
     std::unique_ptr<BlockWriterBase> underlyingWriter_;
     ad_utility::File geoInfoFile_;
+    // The records are written with this writer (after the header), so that
+    // the writes of many threads do not wait for each other.
+    std::unique_ptr<ad_utility::ConcurrentFileWriter> geoInfoWriter_;
     std::optional<GeoCellGrid> grid_;
     std::optional<GeoCellGrid::CellIndex> lastCellIndex_;
     uint64_t numWords_ = 0;
