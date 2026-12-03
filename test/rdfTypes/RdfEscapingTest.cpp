@@ -27,6 +27,16 @@ TEST(RdfEscapingTest, hexadecimalCharactersToUtf8Codepoint) {
   AD_EXPECT_THROW_WITH_MESSAGE(
       hexadecimalCharactersToUtf8Codepoint("000000000"),
       ::testing::HasSubstr("Assertion `hex.size() <= 8` failed"));
+  // Surrogates and values above U+10FFFF are not valid codepoints.
+  EXPECT_EQ(hexadecimalCharactersToUtf8Codepoint("D7FF"), "\uD7FF");
+  EXPECT_EQ(hexadecimalCharactersToUtf8Codepoint("E000"), "\uE000");
+  EXPECT_EQ(hexadecimalCharactersToUtf8Codepoint("10FFFF"), "\U0010FFFF");
+  for (std::string_view hex : {"D800", "DBFF", "DC00", "DFFF", "110000"}) {
+    AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
+        hexadecimalCharactersToUtf8Codepoint(hex),
+        ::testing::HasSubstr("numeric escape sequence for U+"),
+        InvalidNumericEscapeException);
+  }
 }
 
 // ___________________________________________________________________________
