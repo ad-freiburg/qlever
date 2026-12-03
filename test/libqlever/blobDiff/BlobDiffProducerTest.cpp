@@ -735,9 +735,63 @@ TEST(BlobDiffProducer, stateDirectoryBookkeeping) {
       changed.blob_, ql::span<const char>{changed.diffFile_});
   EXPECT_THAT(description, HasSubstr("The diff yields this blob."));
   EXPECT_THAT(description, HasSubstr("checksums: sha256"));
+  // With checksums, `inspect` also recognizes the base of the diff for sure,
+  // and a blob with the same size as the target, but a different content, is
+  // recognized as unrelated.
+  EXPECT_THAT(BlobDiffProducer::inspect(
+                  next.blob_, ql::span<const char>{changed.diffFile_}),
+              HasSubstr("The diff applies to this blob."));
+  auto tampered = decompress(changed.blob_);
+  tampered.back() ^= 1;
+  auto tamperedBlob = NamedCachedQueryBlobManager::compressBlob(tampered, 5);
+  EXPECT_THAT(BlobDiffProducer::inspect(
+                  tamperedBlob, ql::span<const char>{changed.diffFile_}),
+              HasSubstr("The diff is unrelated to this blob."));
   AD_EXPECT_THROW_WITH_MESSAGE(
       BlobDiffProducer::step(config, snapshotFile(3), stateDir + "_missing"),
       HasSubstr("Run `init` first"));
+}
+
+// Test that `init` accepts an existing state directory if it is empty.
+TEST(BlobDiffProducer, initIntoExistingEmptyDirectory) {
+  std::string stateDir = freshDirectory();
+  absl::Cleanup cleanup = [&] { fs::remove_all(stateDir); };
+  fs::create_directory(stateDir);
+  auto blob =
+      BlobDiffProducer::init(snapshotConfig(), snapshotFile(0), stateDir);
+  EXPECT_EQ(readBinaryFile(stateDir + "/current.blob"), blob);
+}
+
+// Test that a failed first `step` (before which there are no persisted delta
+// triples yet) removes the delta triples that it has already persisted, such
+// that the state stays consistent with `current.ttl` and `current.blob`.
+TEST(BlobDiffProducer, failedFirstStepRemovesItsDeltaTriples) {
+  auto config = snapshotConfig();
+  std::string stateDir = freshDirectory();
+  absl::Cleanup cleanup = [&] { fs::remove_all(stateDir); };
+  auto blob0 = BlobDiffProducer::init(config, snapshotFile(0), stateDir);
+  std::string updateTriples = stateDir + "/index/index.update-triples";
+  ASSERT_FALSE(fs::exists(updateTriples));
+
+  // Force a failure while the state is rotated, that is after the delta
+  // triples have been persisted (see the same blocker in
+  // `stateDirectoryBookkeeping`).
+  std::string blocker = stateDir + "/next.ttl";
+  fs::create_directory(blocker);
+  { ad_utility::makeOfstream(blocker + "/file") << "x"; }
+  EXPECT_ANY_THROW(BlobDiffProducer::step(config, snapshotFile(1), stateDir));
+  EXPECT_FALSE(fs::exists(updateTriples));
+  EXPECT_EQ(readBinaryFile(stateDir + "/current.blob"), blob0);
+  EXPECT_EQ(readTextFile(stateDir + "/current.ttl"),
+            readTextFile(snapshotFile(0)));
+  auto stream = ad_utility::makeIfstream(stateDir + "/state.json");
+  EXPECT_EQ(nlohmann::json::parse(stream).at("week"), 0);
+
+  // After the blocker is removed, the same step succeeds.
+  fs::remove_all(blocker);
+  auto result = BlobDiffProducer::step(config, snapshotFile(1), stateDir);
+  EXPECT_TRUE(fs::exists(updateTriples));
+  EXPECT_EQ(applyOrFail(blob0, result.diffFile_), result.blob_);
 }
 
 // Test that `init` rejects settings of the index build with which the RDF

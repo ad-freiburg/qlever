@@ -27,6 +27,7 @@
 #include "libqlever/blobDiff/TurtleDelta.h"
 #include "parser/RdfParser.h"
 #include "util/CryptographicHashUtils.h"
+#include "util/Exception.h"
 #include "util/File.h"
 #include "util/FilesystemHelpers.h"
 #include "util/json.h"
@@ -146,11 +147,14 @@ std::vector<char, Manager::BlobAllocator> decompressOrThrow(
   return std::get<0>(std::move(result));
 }
 
-// Return true iff the two byte ranges are equal.
+// Return true iff the two byte ranges are equal. Both have to be non-empty
+// (which compressed blobs always are, because of their header), such that
+// `memcmp` is never called with a null pointer.
 template <typename A, typename B>
 bool sameBytes(const A& a, const B& b) {
-  return a.size() == b.size() &&
-         (a.empty() || std::memcmp(a.data(), b.data(), a.size()) == 0);
+  AD_CORRECTNESS_CHECK(!a.empty() && !b.empty(),
+                       "A compressed blob must never be empty.");
+  return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size()) == 0;
 }
 
 // Serialize the pinned results of `qlever` without a base. The blob is written
@@ -195,12 +199,16 @@ std::vector<char> computeVerifiedDiff(
       compressedBaseBlob, diffFile,
       ad_utility::MemorySize::bytes(targetBytes.size()),
       config.blobCompressionLevel_);
-  if (const auto* error = std::get_if<blobDiff::BlobDiffError>(&applied)) {
-    throw std::runtime_error{absl::StrCat(
-        "Self-check failed: the diff file cannot be applied to the base "
-        "compressed blob: ",
-        error->message_)};
-  }
+  // The diff was just computed from exactly these bytes, so applying it can
+  // only fail if `computeBlobDiff` or `applyBlobDiffToCompressedBase` is
+  // broken.
+  AD_CORRECTNESS_CHECK(
+      !std::holds_alternative<blobDiff::BlobDiffError>(applied), [&applied] {
+        return absl::StrCat(
+            "Self-check failed: the diff file cannot be applied to the base "
+            "compressed blob: ",
+            std::get<blobDiff::BlobDiffError>(applied).message_);
+      });
   if (!sameBytes(std::get<std::vector<char>>(applied), compressedTargetBlob)) {
     throw std::runtime_error{
         "Self-check failed: applying the diff file to the base compressed "
