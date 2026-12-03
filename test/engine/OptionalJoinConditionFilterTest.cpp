@@ -50,15 +50,31 @@ VariableToColumnMap xyzColumns() {
                              makeAllocator()};
 }
 
+// The filter for the columns `xyzColumns()` with the `condition`, which
+// assumes that the left rows are written in order iff `leftRowsInOrder`.
+std::unique_ptr<OptionalJoinConditionFilter> makeFilter(
+    bool leftRowsInOrder,
+    const sparqlExpression::SparqlExpressionPimpl& condition,
+    ad_utility::SharedCancellationHandle handle) {
+  if (leftRowsInOrder) {
+    return std::make_unique<OptionalJoinConditionFilterInOrder>(
+        *getQec(), condition, xyzColumns(), 2, std::move(handle),
+        makeAllocator());
+  }
+  return std::make_unique<OptionalJoinConditionFilterOutOfOrder>(
+      *getQec(), condition, xyzColumns(), 2, std::move(handle),
+      makeAllocator());
+}
+
 // An `AddCombinedRowToIdTable` for the inputs `left_` and `right_` (columns
 // `?x ?y` and `?x ?z`) that uses an `OptionalJoinConditionFilter` with the
-// condition `?y < ?z`, see there for `leftRowsInOrder`.
+// condition `?y < ?z`, see `makeFilter` for `leftRowsInOrder`.
 struct FilterOnRowAdder {
   IdTable left_;
   IdTable right_;
   sparqlExpression::SparqlExpressionPimpl condition_ =
       parseExpression("?y < ?z");
-  OptionalJoinConditionFilter filter_;
+  std::unique_ptr<OptionalJoinConditionFilter> filter_;
   // The rows that the blockwise callback of the `rowAdder_` has seen last.
   IdTable seenByCallback_{3, makeAllocator()};
   // If true, the blockwise callback takes the rows out of the result, like a
@@ -75,13 +91,8 @@ struct FilterOnRowAdder {
           std::make_shared<ad_utility::CancellationHandle<>>())
       : left_{std::move(left)},
         right_{std::move(right)},
-        filter_{*getQec(),
-                condition_,
-                xyzColumns(),
-                2,
-                std::move(handleOfFilter),
-                makeAllocator(),
-                leftRowsInOrder},
+        filter_{
+            makeFilter(leftRowsInOrder, condition_, std::move(handleOfFilter))},
         rowAdder_{1,
                   left_.asStaticView<0>(),
                   right_.asStaticView<0>(),
@@ -96,7 +107,12 @@ struct FilterOnRowAdder {
                       table.clear();
                     }
                   }} {
-    rowAdder_.setRowFilter(&filter_);
+    rowAdder_.setRowFilter(filter_.get());
+  }
+
+  // The filter if `leftRowsInOrder` was false.
+  const OptionalJoinConditionFilterOutOfOrder& outOfOrderFilter() const {
+    return dynamic_cast<const OptionalJoinConditionFilterOutOfOrder&>(*filter_);
   }
 };
 
@@ -126,7 +142,7 @@ TEST(OptionalJoinConditionFilter, filterAndAddRowsWithoutMatch) {
         intTable(
             {{1, 10, 15}, {1, 10, 25}, {1, 20, 25}, {3, 40, 50}, {2, 30, U}}))
         << "buffer size " << bufferSize;
-    EXPECT_EQ(f.filter_.numRowsWithoutMatch(), 1u);
+    EXPECT_EQ(f.outOfOrderFilter().numRowsWithoutMatch(), 1u);
   }
 }
 
@@ -175,7 +191,6 @@ TEST(OptionalJoinConditionFilter, leftRowsInOrderKeepTheOrder) {
         intTable(
             {{1, 10, 15}, {1, 10, 25}, {1, 20, 25}, {2, 30, U}, {3, 40, 50}}))
         << "buffer size " << bufferSize;
-    EXPECT_EQ(f.filter_.numRowsWithoutMatch(), 0u);
   }
 }
 
@@ -213,9 +228,10 @@ TEST(OptionalJoinConditionFilter, leftRowsInOrderMatchAfterTwoCalls) {
 
 // _____________________________________________________________________________
 // The left rows 1 and 2 have no match, each is the last left row of its call.
-// Their held back rows with UNDEF are inserted before the rows of the next
-// call, so the order is kept.
-TEST(OptionalJoinConditionFilter, leftRowsInOrderInsertHeldBackRow) {
+// Their held back rows with UNDEF are appended when the next call starts with
+// another left row, before its rows are written, so the order is kept.
+TEST(OptionalJoinConditionFilter,
+     leftRowsInOrderAppendHeldBackRowBeforeNextCall) {
   FilterOnRowAdder f{1, true};
   f.takeRows_ = true;
   auto& r = f.rowAdder_;
@@ -227,15 +243,30 @@ TEST(OptionalJoinConditionFilter, leftRowsInOrderInsertHeldBackRow) {
 }
 
 // _____________________________________________________________________________
-// The held back row with UNDEF of the last left row is appended at the end. It
-// is in order, so it doesn't count as a row without match.
+// The pairs of the left row 1 (`?y = 20`) are split between two calls, and
+// none of them matches. In the second call the left row ends, so its first pair
+// in that call becomes its row with UNDEF.
+TEST(OptionalJoinConditionFilter, leftRowsInOrderHeldBackRowEndsInNextCall) {
+  FilterOnRowAdder f{2, true, intTable({{1, 20}, {2, 30}}),
+                     intTable({{1, 15}, {1, 18}, {1, 19}, {2, 40}})};
+  f.takeRows_ = true;
+  auto& r = f.rowAdder_;
+  r.addRow(0, 0);
+  r.addRow(0, 1);
+  EXPECT_EQ(f.taken_.size(), 0);
+  r.addRow(0, 2);
+  r.addRow(1, 3);
+  EXPECT_EQ(f.taken_, intTable({{1, 20, U}, {2, 30, 40}}));
+}
+
+// _____________________________________________________________________________
+// The held back row with UNDEF of the last left row is appended at the end.
 TEST(OptionalJoinConditionFilter, leftRowsInOrderAppendHeldBackRow) {
   FilterOnRowAdder f{1, true};
   auto& r = f.rowAdder_;
   r.addRow(0, 0);
   r.addRow(1, 0);
   EXPECT_EQ(std::move(r).resultTable(), intTable({{1, 10, 15}, {1, 20, U}}));
-  EXPECT_EQ(f.filter_.numRowsWithoutMatch(), 0u);
 }
 
 // _____________________________________________________________________________
@@ -268,6 +299,24 @@ TEST(OptionalJoinConditionFilter, leftRowsInOrderThrowIfLeftInputChanges) {
 }
 
 // _____________________________________________________________________________
+// Like `leftRowsInOrderThrowIfLeftInputChanges`, but the left row of the first
+// input has no match yet, so its row with UNDEF is held back.
+TEST(OptionalJoinConditionFilter,
+     leftRowsInOrderThrowIfLeftInputChangesWithHeldBackRow) {
+  FilterOnRowAdder f{100, true};
+  auto& r = f.rowAdder_;
+  r.addRow(1, 0);
+  IdTable otherLeft = f.left_.clone();
+  EXPECT_THROW(
+      {
+        r.setInput(otherLeft, f.right_);
+        r.addRow(1, 0);
+        r.flush();
+      },
+      ad_utility::Exception);
+}
+
+// _____________________________________________________________________________
 // The row with UNDEF for a left row without a match is only written when the
 // left rows are finished, because the left row might get another partner.
 TEST(OptionalJoinConditionFilter, finishPreviousLeftRows) {
@@ -281,7 +330,7 @@ TEST(OptionalJoinConditionFilter, finishPreviousLeftRows) {
   // Rows without a partner are not affected by the condition.
   r.addOptionalRow(3);
   EXPECT_EQ(std::move(r).resultTable(), intTable({{2, 30, U}, {3, 40, U}}));
-  EXPECT_EQ(f.filter_.numRowsWithoutMatch(), 1u);
+  EXPECT_EQ(f.outOfOrderFilter().numRowsWithoutMatch(), 1u);
 }
 
 // _____________________________________________________________________________
@@ -325,7 +374,7 @@ TEST(OptionalJoinConditionFilter, candidatesKeepTheirLocalVocab) {
 
   auto condition = parseExpression("?y < ?z");
   auto handle = std::make_shared<ad_utility::CancellationHandle<>>();
-  OptionalJoinConditionFilter filter{
+  OptionalJoinConditionFilterOutOfOrder filter{
       *qec,
       condition,
       VariableToColumnMap{{{Variable{"?x"}, makeAlwaysDefinedColumn(0)},

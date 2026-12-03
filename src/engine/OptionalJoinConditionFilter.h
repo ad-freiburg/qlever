@@ -12,10 +12,9 @@
 
 #include <limits>
 #include <optional>
-#include <utility>
 #include <vector>
 
-#include "engine/RowFilter.h"
+#include "engine/AddCombinedRowToTable.h"
 #include "engine/VariableToColumnMap.h"
 #include "engine/sparqlExpressions/SparqlExpressionPimpl.h"
 #include "util/AllocatorWithLimit.h"
@@ -26,56 +25,33 @@ class QueryExecutionContext;
 
 // Applies the condition of an `OptionalJoin` (the FILTERs of the OPTIONAL group
 // that use variables from the left, see `isPartOfOptionalJoinCondition`) to the
-// rows that an `AddCombinedRowToIdTable` writes. By the SPARQL standard, a pair
-// of a left and a right row is only part of the result if the condition holds
-// for the joined row. A left row without such a pair is part of the result
-// once, with UNDEF in all columns from the right.
-//
-// The pairs for which the condition doesn't hold are removed when they are
-// written. For the first such pair of a left row, the left row is stored as a
-// candidate for its row with UNDEF on the right. The candidate becomes invalid
-// as soon as the condition holds for another pair of the same left row. The
-// valid candidates are written when the left rows are finished and get no
-// more partners (`finishPreviousLeftRows`), at the latest when the result is
-// moved out of the `AddCombinedRowToIdTable`. These rows are appended, so the
-// result is no longer sorted. A left row is identified by its input and its
-// index, see `WrittenRow`.
-//
-// The filter is deliberately more general than the materialized `optionalJoin`
-// needs, so that a lazy `OptionalJoin` with a condition can build on it. The
-// materialized join finishes all left rows at the end, when the left input is
-// still complete, so a flag per left row would suffice there. The candidates
-// (with their own local vocab), the address of the left input in `WrittenRow`,
-// and `finishPreviousLeftRows` are only needed for the lazy join, which
-// finishes the left rows per block, when the block may already be gone.
+// rows that an `AddCombinedRowToIdTable` writes, see `OptionalJoinRowFilter`
+// for how the two work together. By the SPARQL standard, a pair of a left and
+// a right row is only part of the result if the condition holds for the joined
+// row. A left row for which this holds for none of its pairs is part of the
+// result once, with UNDEF in all columns from the right.
 //
 // Terminology:
 // - A *pair* is a row that the join writes from a left and a right row.
 // - A pair *matches* if the condition holds for it.
-// - A *candidate* is a left row (only its columns from the left) that has at
-//   least one pair, but no matching pair so far. It is stored outside of the
-//   result (in `candidates_`) and becomes a row with UNDEF on the right when
-//   its left row is *finished* (gets no more partners, see
-//   `finishPreviousLeftRows`) without a match. If a matching pair comes later,
-//   the candidate becomes invalid.
-// - The *state* of a left row is `MATCHED` or the index of its candidate.
+// - A left row *has a match* if one of its pairs matches. Pairs that don't
+//   match are removed.
+// - A *candidate* is a left row that has pairs, but none of them has matched
+//   so far. If it is finished without a match, it becomes its row with UNDEF on
+//   the right. Until then, it is stored outside the result (only its columns
+//   from the left), because the rows it would be written next to might already
+//   be passed on.
 //
-// If the left rows are written in order (`leftRowsInOrder`), the filter needs
-// neither the state of all left rows nor more than one candidate. Then the
-// pairs of a left row are written consecutively, and the rows of the left input
-// come in increasing order. If a left row ends without a match, its first pair
-// becomes the row with UNDEF on the right, so the order of the result is kept.
-// Only the last left row of a call might get more pairs in the next call. If
-// none of its pairs matches so far, it becomes the only candidate, so there is
-// a candidate iff the last left row has no match so far. If one of its pairs
-// in the next call matches, the candidate is dropped. Otherwise, its row with
-// UNDEF is inserted at `begin` of the call in which the next left row starts,
-// or appended by `finishPreviousLeftRows`. So the filter never changes
-// a row that an earlier call has written, which might already be passed on by
-// the blockwise callback of the `AddCombinedRowToIdTable`. The left input may
-// only change after `finishPreviousLeftRows`, so the local vocab of the current
-// left input covers the candidate.
-class OptionalJoinConditionFilter : public ad_utility::RowFilter {
+// This is the common part of the two implementations below. Which one is used
+// depends on whether the left rows are written in order.
+class OptionalJoinConditionFilter
+    : public ad_utility::AddCombinedRowToIdTable::OptionalJoinRowFilter {
+ public:
+  using LeftRowId = ad_utility::AddCombinedRowToIdTable::LeftRowId;
+  using Matches = ql::span<
+      const ad_utility::AddCombinedRowToIdTable::TargetIndexAndRowIndices>;
+
+ private:
   const QueryExecutionContext& qec_;
   // A pair matches iff the effective boolean value of the `condition_` is
   // `true` for it. Several FILTERs are combined with `&&`. The object this
@@ -84,80 +60,141 @@ class OptionalJoinConditionFilter : public ad_utility::RowFilter {
   // The variables of the rows that the `AddCombinedRowToIdTable` writes, in
   // the order of its columns.
   VariableToColumnMap columns_;
+
+ protected:
   // The columns from this one on come from the right input.
   size_t firstRightColumn_;
   ad_utility::SharedCancellationHandle cancellationHandle_;
   ad_utility::AllocatorWithLimit<Id> allocator_;
 
-  // For each left row that has a partner and is not finished: `MATCHED` if the
-  // condition holds for one of its pairs, else the row of its candidate in
-  // `candidates_`.
-  static constexpr size_t MATCHED = std::numeric_limits<size_t>::max();
-  ad_utility::HashMapWithMemoryLimit<std::pair<const Id*, size_t>, size_t>
-      stateOfLeftRow_;
-  // The candidates, only the columns from the left (the columns from the right
-  // are UNDEF). A candidate is invalid if its left row has found a match after
-  // the candidate was added.
-  IdTable candidates_;
-  std::vector<char> isCandidateValid_;
-  // Covers the Ids of the `candidates_`.
-  LocalVocab candidatesVocab_;
-  // See `numRowsWithoutMatch()`.
-  size_t numRowsWithoutMatch_ = 0;
-
-  // See the comment above the class.
-  bool leftRowsInOrder_;
-  // Only used if `leftRowsInOrder_`: the left row of the last written row.
-  std::optional<std::pair<const Id*, size_t>> lastLeftRow_;
-
- public:
   OptionalJoinConditionFilter(
       const QueryExecutionContext& qec,
       const sparqlExpression::SparqlExpressionPimpl& condition,
       VariableToColumnMap columns, size_t firstRightColumn,
       ad_utility::SharedCancellationHandle cancellationHandle,
-      ad_utility::AllocatorWithLimit<Id> allocator,
-      bool leftRowsInOrder = false);
+      ad_utility::AllocatorWithLimit<Id> allocator);
 
-  void filterWrittenRows(IdTable& result, size_t begin,
-                         ql::span<const ad_utility::WrittenRow> writtenRows,
+  // Return for each row in `[begin, result.size())` of `result` whether the
+  // condition holds for it, that is, whether its effective boolean value is
+  // `true` (not `false` or an error).
+  std::vector<char> evaluateCondition(const IdTable& result,
+                                      size_t begin) const;
+
+  // Return for each row in `[begin, result.size())` of `result` whether it
+  // stays: The pairs in `matches` stay iff they match, all other rows (from
+  // `addOptionalRow`) stay anyway.
+  std::vector<char> rowsToKeep(const IdTable& result, size_t begin,
+                               Matches matches) const;
+
+  // Overwrite row `row` of `result` with the row with UNDEF on the right for
+  // row `leftRow` of `leftColumns`.
+  void writeRowWithoutMatch(IdTable& result, size_t row,
+                            const IdTableView<0>& leftColumns,
+                            size_t leftRow) const;
+
+  // Append a row with UNDEF on the right to `result` for each of the
+  // `candidateRows` of `candidates`, which hold the columns from the left.
+  void appendRowsWithoutMatch(IdTable& result, const IdTable& candidates,
+                              ql::span<const size_t> candidateRows) const;
+};
+
+// The implementation for the case that the left rows are written in order:
+// The pairs of a left row are written consecutively, and the indices of the
+// left rows increase. The left input may only change after
+// `finishPreviousLeftRows`.
+//
+// Then the result stays in order: A left row that ends without a match in the
+// call in which its pairs are written gets its row with UNDEF at the place of
+// its first pair. Only the last left row of a call might get more pairs in the
+// next call. Without a match so far, it becomes the only candidate. The next
+// call then shows whether it has ended: `beforeWritingRows` appends its row
+// with UNDEF if the next call starts with another left row, otherwise
+// `filterWrittenRows` continues it. So no row is ever inserted.
+class OptionalJoinConditionFilterInOrder : public OptionalJoinConditionFilter {
+  // The left row of the last pair written so far.
+  std::optional<LeftRowId> lastLeftRow_;
+  // The only candidate (zero or one row), which is the `lastLeftRow_`. It is a
+  // copy of its left row, because the hooks that write it
+  // (`beforeWritingRows`, `finishPreviousLeftRows`) don't get the left input.
+  // Its local vocab is covered by that of the current left input, which
+  // doesn't change before the candidate is written.
+  IdTable candidate_;
+
+ public:
+  OptionalJoinConditionFilterInOrder(
+      const QueryExecutionContext& qec,
+      const sparqlExpression::SparqlExpressionPimpl& condition,
+      VariableToColumnMap columns, size_t firstRightColumn,
+      ad_utility::SharedCancellationHandle cancellationHandle,
+      ad_utility::AllocatorWithLimit<Id> allocator);
+
+  // ___________________________________________________________________________
+  void beforeWritingRows(IdTable& result, LeftRowId firstLeftRow) override;
+
+  // ___________________________________________________________________________
+  void filterWrittenRows(IdTable& result, size_t begin, Matches matches,
+                         const Id* leftTableIdentifier,
                          const IdTableView<0>& leftColumns,
                          const LocalVocab& localVocab) override;
+
+  // ___________________________________________________________________________
+  void finishPreviousLeftRows(IdTable& result, LocalVocab& localVocab) override;
+
+ private:
+  // Handle the `pairs` of the left row `leftRow` that this call has written,
+  // `isLastLeftRow` says whether they are the last pairs of the call.
+  void filterPairsOfLeftRow(IdTable& result, size_t begin, Matches pairs,
+                            LeftRowId leftRow, bool isLastLeftRow,
+                            const IdTableView<0>& leftColumns,
+                            std::vector<char>& isKept);
+
+  // Append the row with UNDEF of the candidate, if there is one, and remove
+  // the candidate.
+  void appendCandidate(IdTable& result);
+};
+
+// The implementation for left rows in any order, for example if the left
+// input has UNDEF in a join column. Then a left row can get more pairs until
+// `finishPreviousLeftRows`, and only then the rows with UNDEF of the candidates
+// are appended. So the result is no longer sorted if there are such rows, see
+// `numRowsWithoutMatch()`.
+class OptionalJoinConditionFilterOutOfOrder
+    : public OptionalJoinConditionFilter {
+  // For each left row that has pairs and is not finished: `MATCHED` if it has
+  // a match, else the row of its candidate in `candidates_`.
+  static constexpr size_t MATCHED = std::numeric_limits<size_t>::max();
+  ad_utility::HashMapWithMemoryLimit<LeftRowId, size_t> stateOfLeftRow_;
+  // The candidates, only the columns from the left. A candidate is invalid if
+  // its left row has found a match after the candidate was added.
+  IdTable candidates_;
+  std::vector<char> isCandidateValid_;
+  // Covers the Ids of the `candidates_`, whose left inputs might be gone when
+  // they are written.
+  LocalVocab candidatesVocab_;
+  // See `numRowsWithoutMatch()`.
+  size_t numRowsWithoutMatch_ = 0;
+
+ public:
+  OptionalJoinConditionFilterOutOfOrder(
+      const QueryExecutionContext& qec,
+      const sparqlExpression::SparqlExpressionPimpl& condition,
+      VariableToColumnMap columns, size_t firstRightColumn,
+      ad_utility::SharedCancellationHandle cancellationHandle,
+      ad_utility::AllocatorWithLimit<Id> allocator);
+
+  // ___________________________________________________________________________
+  void filterWrittenRows(IdTable& result, size_t begin, Matches matches,
+                         const Id* leftTableIdentifier,
+                         const IdTableView<0>& leftColumns,
+                         const LocalVocab& localVocab) override;
+
+  // ___________________________________________________________________________
   void finishPreviousLeftRows(IdTable& result, LocalVocab& localVocab) override;
 
   // The number of rows that `finishPreviousLeftRows` has appended so far, that
-  // is, of left rows that have partners, but none for which the condition
-  // holds. These rows are out of order. With `leftRowsInOrder`, this is always
-  // zero.
+  // is, of left rows that have pairs, but no match. These rows are out of
+  // order.
   size_t numRowsWithoutMatch() const { return numRowsWithoutMatch_; }
-
- private:
-  // Return for each row in `[begin, end)` of `table` whether the condition
-  // holds for it. Like for a `FILTER`, this is the case iff the effective
-  // boolean value of the condition is `true` (not `false` or an error).
-  std::vector<char> evaluateCondition(const IdTable& table, size_t begin,
-                                      size_t end) const;
-
-  // Store row `row` of `leftColumns` as a new candidate.
-  void addCandidate(const IdTableView<0>& leftColumns, size_t row);
-
-  // The part of `filterWrittenRows` for `leftRowsInOrder_`, see the comment
-  // above the class. `isKept` is as in `filterWrittenRows`.
-  void filterLeftRowsInOrder(IdTable& result, size_t begin,
-                             ql::span<const ad_utility::WrittenRow> writtenRows,
-                             const IdTableView<0>& leftColumns,
-                             const LocalVocab& localVocab,
-                             std::vector<char> isKept);
-
-  // Insert the only candidate as a row with UNDEF on the right at row `row` of
-  // `result`. The rows from `row` on move back by one.
-  void insertCandidate(IdTable& result, size_t row) const;
-
-  // Append a row with UNDEF on the right to `result` for each valid candidate.
-  void appendValidCandidates(IdTable& result, LocalVocab& localVocab);
-
-  // Remove all candidates.
-  void clearCandidates();
 };
 
 #endif  // QLEVER_SRC_ENGINE_OPTIONALJOINCONDITIONFILTER_H

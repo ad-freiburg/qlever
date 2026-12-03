@@ -15,8 +15,9 @@
 #include <vector>
 
 #include "backports/concepts.h"
+#include "backports/span.h"
+#include "backports/three_way_comparison.h"
 #include "engine/Result.h"
-#include "engine/RowFilter.h"
 #include "engine/idTable/IdTable.h"
 #include "engine/idTable/IdTableConcepts.h"
 #include "global/Id.h"
@@ -68,6 +69,85 @@ class AddCombinedRowToIdTable {
   // Store the indices of OPTIONAL inputs that have not yet been written.
   std::vector<TargetIndexAndRowIndex> optionalIndexBuffer_;
 
+  // Identifies a row of a left input across calls to `setInput`.
+  struct LeftRowId {
+    // The address of the data of the first column of the left input. It is
+    // only compared for equality and never dereferenced. It stays the same if
+    // the `IdTable` is moved, and it identifies the left input also when it is
+    // set again with another right input. It is only unique as long as the left
+    // input is alive, so a left input has to stay alive until
+    // `finishPreviousLeftRows` has been called for its rows. Otherwise, a later
+    // input might get the same address.
+    const Id* leftTableIdentifier_;
+    // The index of the row in that left input.
+    size_t rowIdx_;
+
+    QL_DEFINE_DEFAULTED_EQUALITY_OPERATOR(LeftRowId, leftTableIdentifier_,
+                                          rowIdx_)
+    template <typename H>
+    friend H AbslHashValue(H h, const LeftRowId& id) {
+      return H::combine(std::move(h), id.leftTableIdentifier_, id.rowIdx_);
+    }
+  };
+
+  // A hook for an OPTIONAL join with a condition (FILTERs inside the OPTIONAL
+  // that use variables from the left, see `OptionalJoinConditionFilter`). In
+  // such a join, a pair of a left and a right row is only part of the result
+  // if the condition holds for the joined row, and a left row for which no
+  // pair is part of the result gets a row with UNDEF on the right instead. So
+  // whether a left row needs such a row is only known once the left row is
+  // *finished*, that is, once it gets no more partners.
+  //
+  // The rows of one left row may be written in several calls to `flush`, and
+  // with a lazy join also from several left inputs. The hook therefore sees the
+  // rows in three steps:
+  // - `beforeWritingRows` at the start of each `flush`,
+  // - `filterWrittenRows` with the rows that this `flush` has written,
+  // - `finishPreviousLeftRows` when the caller promises that all left rows seen
+  //   so far are finished.
+  // The hook never changes rows that an earlier `flush` has written, because
+  // the blockwise callback might already have passed them on. It may only
+  // change or remove the rows of the current `flush` and append rows.
+  //
+  // This is an abstract base class, so that this header doesn't depend on the
+  // expression module, and so that the hook can be tested with a simple
+  // implementation. There are two implementations, depending on whether the
+  // left rows are written in order or not, see `OptionalJoinConditionFilter`.
+  class OptionalJoinRowFilter {
+   public:
+    virtual ~OptionalJoinRowFilter() = default;
+
+    // Called at the start of each `flush` that writes rows, before the rows
+    // are written. `firstLeftRow` is the left row of the first of these rows.
+    // The hook may append rows to `result` for left rows that are known to be
+    // finished now. These rows may only contain values of the current left
+    // input, so that no local vocab has to be added. By default, nothing is
+    // done.
+    virtual void beforeWritingRows([[maybe_unused]] IdTable& result,
+                                   [[maybe_unused]] LeftRowId firstLeftRow) {}
+
+    // The rows `[begin, result.size())` of `result` have just been written
+    // from the current left input, which `leftTableIdentifier` identifies
+    // (see `LeftRowId`). `matches` are those of these rows that come from a
+    // left and a right row (the pairs), their `targetIndex_` is relative to
+    // `begin`. All other rows come from `addOptionalRow` and are left alone.
+    // `leftColumns` are the columns of the left input that are part of the
+    // result, they are the first columns of `result`. They hold the values of
+    // a left row as `addOptionalRow` would write them (unlike a pair, which
+    // takes the value of a join column from the right if it is UNDEF on the
+    // left). `localVocab` covers the written rows and the `leftColumns`.
+    virtual void filterWrittenRows(
+        IdTable& result, size_t begin,
+        ql::span<const TargetIndexAndRowIndices> matches,
+        const Id* leftTableIdentifier, const IdTableView<0>& leftColumns,
+        const LocalVocab& localVocab) = 0;
+
+    // All left rows seen so far are finished. The hook may append rows to
+    // `result`, then it has to add their local vocab to `localVocab`.
+    virtual void finishPreviousLeftRows(IdTable& result,
+                                        LocalVocab& localVocab) = 0;
+  };
+
   // The total number of optional and non-optional rows that are currently
   // buffered but not yet written to the result. The first row index in the
   // output for which a result has neither been written nor stored in one of the
@@ -87,10 +167,9 @@ class AddCombinedRowToIdTable {
   using CancellationHandle = ad_utility::SharedCancellationHandle;
   CancellationHandle cancellationHandle_;
 
-  // Optional filter for the written rows, see `RowFilter`. `writtenRows_` is
-  // only a member so that its memory can be reused.
-  RowFilter* rowFilter_ = nullptr;
-  std::vector<WrittenRow> writtenRows_;
+  // Optional hook for an OPTIONAL join with a condition, see
+  // `OptionalJoinRowFilter`.
+  OptionalJoinRowFilter* rowFilter_ = nullptr;
 
  public:
   // Construct from the number of join columns, the two inputs, and the output.
@@ -134,18 +213,17 @@ class AddCombinedRowToIdTable {
     indexBuffer_.reserve(bufferSize);
   }
 
-  // Set the `rowFilter`, see `RowFilter`. It must stay alive as long as rows
-  // are added.
-  void setRowFilter(RowFilter* rowFilter) {
+  // Set the `rowFilter`, see `OptionalJoinRowFilter`. It must stay alive as
+  // long as rows are added.
+  void setRowFilter(OptionalJoinRowFilter* rowFilter) {
     AD_CONTRACT_CHECK(rowFilter != nullptr && nextIndex_ == 0 &&
                       resultTable_.numColumns() > 0);
     rowFilter_ = rowFilter;
   }
 
-  // Return the number of UNDEF values per column.
+  // Return the number of UNDEF values per column. With a `rowFilter_`, the
+  // numbers are counted before it is applied, so they can be too high.
   const std::vector<size_t>& numUndefinedPerColumn() {
-    // The numbers are counted before the `rowFilter_` is applied.
-    AD_CONTRACT_CHECK(rowFilter_ == nullptr);
     flush();
     return numUndefinedPerColumn_;
   }
@@ -270,7 +348,9 @@ class AddCombinedRowToIdTable {
   // previous calls to `addRow(s)` and `addOptionalRow` gets another partner.
   // Then the buffered rows are written, the `rowFilter_` can append the rows it
   // held back for these left rows, and these are passed to the blockwise
-  // callback. Without a `rowFilter_` this only writes the buffered rows.
+  // callback. Without a `rowFilter_` this only writes the buffered rows. With a
+  // `rowFilter_`, this has to be called before a left input from which rows
+  // were added is destroyed, see `LeftRowId`.
   void finishPreviousLeftRows() {
     flush();
     if (rowFilter_ == nullptr) {
@@ -329,6 +409,10 @@ class AddCombinedRowToIdTable {
       return;
     }
     AD_CORRECTNESS_CHECK(inputLeftAndRight_.has_value());
+    if (rowFilter_ != nullptr) {
+      rowFilter_->beforeWritingRows(result, leftRowOfFirstBufferedRow());
+      oldSize = result.size();
+    }
     result.resize(oldSize + nextIndex_);
 
     // Precondition: `a` and `b` compare equal or at least one of them is UNDEF
@@ -494,29 +578,34 @@ class AddCombinedRowToIdTable {
             numJoinColumns_ * static_cast<size_t>(!keepJoinColumns_));
   }
 
-  // Describe the rows written by the current call to `flush` (which start at
-  // `oldSize`) and pass them to the `rowFilter_`.
-  void applyRowFilter(size_t oldSize) {
-    writtenRows_.resize(nextIndex_);
-    // A left row is identified by the address of the first column of the left
-    // input, see `WrittenRow`.
+  // The identifier of the current left input, see `LeftRowId`.
+  const Id* leftTableIdentifier() const {
     AD_CORRECTNESS_CHECK(inputLeft().numColumns() > 0);
-    const Id* leftInput = inputLeft().getColumn(0).data();
-    for (const auto& [targetIndex, sourceIndices] : indexBuffer_) {
-      writtenRows_[targetIndex] = {leftInput, sourceIndices[0], true};
-    }
-    for (const auto& [targetIndex, sourceIndex] : optionalIndexBuffer_) {
-      writtenRows_[targetIndex] = {leftInput, sourceIndex, false};
-    }
+    return inputLeft().getColumn(0).data();
+  }
+
+  // The left row of the first row in the buffers, which must not be empty.
+  LeftRowId leftRowOfFirstBufferedRow() const {
+    const bool firstRowIsOptional =
+        !optionalIndexBuffer_.empty() &&
+        optionalIndexBuffer_.front().targetIndex_ == 0;
+    return {leftTableIdentifier(), firstRowIsOptional
+                                       ? optionalIndexBuffer_.front().rowIndex_
+                                       : indexBuffer_.at(0).rowIndices_[0]};
+  }
+
+  // Pass the rows written by the current call to `flush` (which start at
+  // `oldSize`) to the `rowFilter_`.
+  void applyRowFilter(size_t oldSize) {
     // The columns of the left input that are part of the result.
     std::vector<ColumnIndex> leftColumns;
     for (size_t col = keepJoinColumns_ ? 0 : numJoinColumns_;
          col < inputLeft().numColumns(); ++col) {
       leftColumns.push_back(col);
     }
-    rowFilter_->filterWrittenRows(resultTable_, oldSize, writtenRows_,
-                                  inputLeft().asColumnSubsetView(leftColumns),
-                                  mergedVocab_);
+    rowFilter_->filterWrittenRows(
+        resultTable_, oldSize, indexBuffer_, leftTableIdentifier(),
+        inputLeft().asColumnSubsetView(leftColumns), mergedVocab_);
   }
 };
 }  // namespace ad_utility
