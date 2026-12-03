@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "backports/span.h"
+#include "libqlever/NamedCachedQueryBlobManager.h"
 #include "libqlever/blobDiff/BlobChecksum.h"
 #include "util/UninitializedAllocator.h"
 #include "util/memorySize/MemorySize.h"
@@ -172,15 +173,28 @@ DecompressedBlobOrError applyBlobDiffToDecompressedBase(
     ad_utility::MemorySize maxTargetSize);
 
 // Apply `diffFile` to the compressed blob `compressedBase` and return the
-// compressed target blob (a standard blob that can be loaded by
-// `Qlever::deserializeVocabAndNamedCacheFromCompressedBlob`). Report an error
-// if the base cannot be decompressed, or in the cases of
-// `applyBlobDiffToDecompressedBase`. The `maxTargetSize` limits the size of the
-// decompressed target (see `readBlobDiffHeader`). Do not throw for any input,
-// except if the decompressed base or the target cannot be allocated.
-BlobOrError applyBlobDiffToCompressedBase(ql::span<const char> compressedBase,
-                                          ql::span<const char> diffFile,
-                                          ad_utility::MemorySize maxTargetSize);
+// target blob, compressed with the ZSTD `compressionLevel` (a standard blob
+// that can be loaded by
+// `Qlever::deserializeVocabAndNamedCacheFromCompressedBlob`). The
+// `maxTargetSize` limits the size of the decompressed target (see
+// `readBlobDiffHeader`).
+//
+// Report an error if the base cannot be decompressed, or in the cases of
+// `applyBlobDiffToDecompressedBase`. Do not throw for any input, except if the
+// decompressed base or the target cannot be allocated.
+//
+// NOTE: The compression level is not stored in a blob or in a diff. The result
+// is thus identical byte for byte to the compressed target on the side that
+// computed the diff only if both sides use the same `compressionLevel` (and
+// the same version of ZSTD). A different level is not a correctness issue (the
+// decompressed target is validated before it is compressed, see
+// `applyBlobDiffToDecompressedBase`, and a blob can be decompressed regardless
+// of its level). It only rules out sanity checks that compare the compressed
+// blobs directly.
+BlobOrError applyBlobDiffToCompressedBase(
+    ql::span<const char> compressedBase, ql::span<const char> diffFile,
+    ad_utility::MemorySize maxTargetSize,
+    int compressionLevel = defaultBlobCompressionLevel);
 
 // Return a human-readable description of `diffFile` (the sizes of base, target
 // and payload). Throw if the header cannot be parsed.
