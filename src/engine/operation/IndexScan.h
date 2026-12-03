@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "engine/operation/Operation.h"
+#include "engine/operation/RuntimeJoinFilter.h"
 #include "index/CompressedRelationReader.h"
 #include "index/DeltaTriples.h"
 #include "util/ContainersWithAllocator.h"
@@ -208,21 +209,11 @@ class IndexScan final : public Operation {
       const QueryExecutionTree& tree);
 
  private:
-  // Implementation detail that allows to consume a lazy range from two other
-  // cooperating ranges. Needs to be forward declared as it is used by
-  // several member functions below.
-  struct SharedGeneratorState;
-
-  // Helper function that creates a lazy range that re-yields the input
-  // wrapped by `innerState`.
-  static Result::LazyResult createPrefilteredJoinSide(
-      std::shared_ptr<SharedGeneratorState> innerState);
-
   // Helper function that creates a lazy range yielding prefiltered rows of
   // this index scan according to the block metadata, that match the tables
-  // yielded by the input wrapped by `innerState`.
+  // yielded by the join side of `filter`.
   Result::LazyResult createPrefilteredIndexScanSide(
-      std::shared_ptr<SharedGeneratorState> innerState);
+      std::shared_ptr<RuntimeJoinFilter> filter);
 
   // Like `chunkedIndexScan`, but keep the runtime info up to date while the
   // result is consumed. `numBlocksAll` is the total number of blocks of the
