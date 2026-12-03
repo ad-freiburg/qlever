@@ -437,7 +437,7 @@ TEST(GetPrefilterExpressionFromSparqlExpression, getPrefilterExprForSameTerm) {
       [&evalAndEqualityCheck](
           const auto& arg0, const auto& arg1,
           const std::same_as<PrefilterExprVariablePair> auto&... expected) {
-        auto copy = [](const PrefilterExprVariablePair& pair) {
+        [[maybe_unused]] auto copy = [](const PrefilterExprVariablePair& pair) {
           return PrefilterExprVariablePair{pair.first->clone(), pair.second};
         };
         evalAndEqualityCheck(sameTermSprql(arg0, arg1), copy(expected)...);
