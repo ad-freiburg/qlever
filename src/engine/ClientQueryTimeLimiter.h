@@ -20,6 +20,7 @@
 #include <utility>
 #include <vector>
 
+#include "backports/algorithm.h"
 #include "util/HashMap.h"
 #include "util/Synchronized.h"
 
@@ -55,8 +56,8 @@ struct Interval {
   TimePoint end_;
 };
 
-// The queries of one client: the finished ones in the order in which they
-// ended, and the start times of those that are still running.
+// The queries of one client: the finished ones sorted by the time at which
+// they ended, and the start times of those that are still running.
 struct Client {
   std::deque<Interval> finished_;
   std::vector<TimePoint> running_;
@@ -128,7 +129,15 @@ class ClientQueryTimeLimiter {
       if (it != client.running_.end()) {
         client.running_.erase(it);
       }
-      client.finished_.push_back({begin_.value(), std::max(now, *begin_)});
+      // Keep the finished queries sorted by their end (two queries that end
+      // at almost the same time can arrive here in either order).
+      TimePoint end = std::max(now, *begin_);
+      auto position =
+          std::upper_bound(client.finished_.begin(), client.finished_.end(),
+                           end, [](TimePoint time, const Interval& interval) {
+                             return time < interval.end_;
+                           });
+      client.finished_.insert(position, {begin_.value(), end});
       begin_.reset();
       isStopped_ = true;
     }
@@ -184,14 +193,31 @@ class ClientQueryTimeLimiter {
     }
 
     // Find the time when so much of the finished queries has left the window
-    // that the rest is below the budget (the oldest query leaves first).
-    Duration excess = used - budget + Duration{1};
+    // that the rest is below the budget. For this, move the begin of the
+    // window forward from one begin or end of a query to the next. In
+    // between, the used time decreases at a rate that is the number of
+    // queries that were running at that time (queries that ran in parallel
+    // leave the window in parallel).
+    std::vector<std::pair<TimePoint, int>> events;
     for (const Interval& interval : queries.finished_) {
-      TimePoint begin = std::max(interval.begin_, windowBegin);
-      if (excess <= interval.end_ - begin) {
-        return begin + excess - windowBegin;
+      events.emplace_back(std::max(interval.begin_, windowBegin), 1);
+      events.emplace_back(interval.end_, -1);
+    }
+    ql::ranges::sort(events);
+    Duration excess = used - budget + Duration{1};
+    int numRunning = 0;
+    for (size_t i = 0; i + 1 < events.size(); ++i) {
+      numRunning += events[i].second;
+      if (numRunning <= 0) {
+        continue;
       }
-      excess -= interval.end_ - begin;
+      Duration decrease = numRunning * (events[i + 1].first - events[i].first);
+      if (excess <= decrease) {
+        Duration untilBelowBudget =
+            (excess + Duration{numRunning - 1}) / numRunning;
+        return events[i].first + untilBelowBudget - windowBegin;
+      }
+      excess -= decrease;
     }
     // Only the running queries are left, they leave the window after their
     // unknown end.

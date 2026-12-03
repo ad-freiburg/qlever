@@ -64,6 +64,54 @@ TEST(ClientQueryTimeLimiter, budgetPerWindow) {
   EXPECT_EQ(timeUntilWithinBudget("b", t0 + 30s), std::nullopt);
 }
 
+// Test that queries which ran in parallel leave the window in parallel, so
+// that the time until the client is within its budget again is later than
+// for the same queries one after the other.
+TEST(ClientQueryTimeLimiter, overlappingQueries) {
+  // A budget of 5 s per 60 s, and a client with two queries that both ran
+  // from `t0` to `t0 + 5s`, and then a third one from `t0 + 6s` to
+  // `t0 + 7s`.
+  ClientQueryTimeLimiter limiter;
+  TimePoint t0 = ClientQueryTimeLimiter::Clock::now();
+  auto timeUntilWithinBudget = [&](TimePoint now) {
+    return limiter.timeUntilWithinBudget("a", 5s, 60s, now);
+  };
+  runQuery(limiter, "a", t0, t0 + 5s);
+  runQuery(limiter, "a", t0, t0 + 5s);
+
+  // Of the 10 s of query time, more than 5 s have to leave the window. That
+  // is the case when the window begins more than 2.5 s after `t0`.
+  EXPECT_THAT(timeUntilWithinBudget(t0 + 10s),
+              Optional(Eq(52500ms + Duration{1})));
+  EXPECT_THAT(timeUntilWithinBudget(t0 + 62500ms), Optional(Eq(Duration{1})));
+  EXPECT_EQ(timeUntilWithinBudget(t0 + 62501ms), std::nullopt);
+
+  // With the third query, more than 6 s have to leave the window, which is
+  // the case when it begins more than 3 s after `t0`.
+  runQuery(limiter, "a", t0 + 6s, t0 + 7s);
+  EXPECT_THAT(timeUntilWithinBudget(t0 + 10s), Optional(Eq(53s + Duration{1})));
+}
+
+// Test that a query which ends before another one, but is reported as
+// finished after it, leaves the window first.
+TEST(ClientQueryTimeLimiter, queriesFinishedOutOfOrder) {
+  // A budget of 4 s per 60 s, and a client with a query of 10 s that is
+  // reported first and a query of 2 s that is reported second.
+  ClientQueryTimeLimiter limiter;
+  TimePoint t0 = ClientQueryTimeLimiter::Clock::now();
+  auto longQuery = limiter.makeRunningQuery("a");
+  auto shortQuery = limiter.makeRunningQuery("a");
+  longQuery.start(t0);
+  shortQuery.start(t0);
+  longQuery.stop(t0 + 10s);
+  shortQuery.stop(t0 + 2s);
+
+  // At `t0 + 65s`, the short query has left the window, and the 5 s of the
+  // long query that are still in the window exceed the budget.
+  EXPECT_THAT(limiter.timeUntilWithinBudget("a", 4s, 60s, t0 + 65s),
+              Optional(Eq(1s + Duration{1})));
+}
+
 // Test that a query which is still running counts with the time that it has
 // been running so far, and that a query which was never started does not
 // count.
