@@ -76,16 +76,11 @@ class QueryExecutionContext;
 // only change after `finishPreviousLeftRows`, so the local vocab of the current
 // left input covers the candidate.
 class OptionalJoinConditionFilter : public ad_utility::RowFilter {
- public:
-  using Condition = std::vector<sparqlExpression::SparqlExpressionPimpl>;
-
- private:
   const QueryExecutionContext& qec_;
-  // The expressions of the condition. All of them have to evaluate to `true`
-  // for a row to match (like several FILTER clauses, which behave like a
-  // logical AND). The object this reference refers to has to stay alive longer
-  // than this `OptionalJoinConditionFilter`.
-  const Condition& condition_;
+  // A pair matches iff the effective boolean value of the `condition_` is
+  // `true` for it. Several FILTERs are combined with `&&`. The object this
+  // reference refers to has to stay alive longer than this filter.
+  const sparqlExpression::SparqlExpressionPimpl& condition_;
   // The variables of the rows that the `AddCombinedRowToIdTable` writes, in
   // the order of its columns.
   VariableToColumnMap columns_;
@@ -117,7 +112,8 @@ class OptionalJoinConditionFilter : public ad_utility::RowFilter {
 
  public:
   OptionalJoinConditionFilter(
-      const QueryExecutionContext& qec, const Condition& condition,
+      const QueryExecutionContext& qec,
+      const sparqlExpression::SparqlExpressionPimpl& condition,
       VariableToColumnMap columns, size_t firstRightColumn,
       ad_utility::SharedCancellationHandle cancellationHandle,
       ad_utility::AllocatorWithLimit<Id> allocator,
@@ -138,7 +134,7 @@ class OptionalJoinConditionFilter : public ad_utility::RowFilter {
  private:
   // Return for each row in `[begin, end)` of `table` whether the condition
   // holds for it. Like for a `FILTER`, this is the case iff the effective
-  // boolean value of all expressions is `true` (not `false` or an error).
+  // boolean value of the condition is `true` (not `false` or an error).
   std::vector<char> evaluateCondition(const IdTable& table, size_t begin,
                                       size_t end) const;
 

@@ -56,7 +56,8 @@ VariableToColumnMap xyzColumns() {
 struct FilterOnRowAdder {
   IdTable left_;
   IdTable right_;
-  OptionalJoinConditionFilter::Condition condition_{parseExpression("?y < ?z")};
+  sparqlExpression::SparqlExpressionPimpl condition_ =
+      parseExpression("?y < ?z");
   OptionalJoinConditionFilter filter_;
   // The rows that the blockwise callback of the `rowAdder_` has seen last.
   IdTable seenByCallback_{3, makeAllocator()};
@@ -126,6 +127,31 @@ TEST(OptionalJoinConditionFilter, filterAndAddRowsWithoutMatch) {
             {{1, 10, 15}, {1, 10, 25}, {1, 20, 25}, {3, 40, 50}, {2, 30, U}}))
         << "buffer size " << bufferSize;
     EXPECT_EQ(f.filter_.numRowsWithoutMatch(), 1u);
+  }
+}
+
+// _____________________________________________________________________________
+// A condition with `&&` (several FILTERs are combined like that) only holds if
+// both parts hold. The pair (40, 50) holds `?y < ?z`, but not `?z < 30`, so the
+// left row 3 has no match anymore.
+TEST(OptionalJoinConditionFilter, conditionWithAndNeedsBothParts) {
+  for (bool leftRowsInOrder : {false, true}) {
+    FilterOnRowAdder f{100, leftRowsInOrder};
+    // The filter uses `condition_` by reference.
+    f.condition_ = parseExpression("?y < ?z && ?z < 30");
+    auto& r = f.rowAdder_;
+    r.addRow(0, 0);
+    r.addRow(0, 1);
+    r.addRow(1, 0);
+    r.addRow(1, 1);
+    r.addRow(2, 2);
+    r.addRow(3, 3);
+    auto result = std::move(r).resultTable();
+    EXPECT_EQ(
+        result,
+        intTable(
+            {{1, 10, 15}, {1, 10, 25}, {1, 20, 25}, {2, 30, U}, {3, 40, U}}))
+        << "leftRowsInOrder " << leftRowsInOrder;
   }
 }
 
@@ -297,7 +323,7 @@ TEST(OptionalJoinConditionFilter, candidatesKeepTheirLocalVocab) {
   BlockWithLocalVocab b{intTable({{1, 20, 0}}), makeLocalVocab()};
   IdTable right = intTable({{1, 5}});
 
-  OptionalJoinConditionFilter::Condition condition{parseExpression("?y < ?z")};
+  auto condition = parseExpression("?y < ?z");
   auto handle = std::make_shared<ad_utility::CancellationHandle<>>();
   OptionalJoinConditionFilter filter{
       *qec,

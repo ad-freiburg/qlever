@@ -16,7 +16,8 @@
 
 // _____________________________________________________________________________
 OptionalJoinConditionFilter::OptionalJoinConditionFilter(
-    const QueryExecutionContext& qec, const Condition& condition,
+    const QueryExecutionContext& qec,
+    const sparqlExpression::SparqlExpressionPimpl& condition,
     VariableToColumnMap columns, size_t firstRightColumn,
     ad_utility::SharedCancellationHandle cancellationHandle,
     ad_utility::AllocatorWithLimit<Id> allocator, bool leftRowsInOrder)
@@ -29,9 +30,7 @@ OptionalJoinConditionFilter::OptionalJoinConditionFilter(
       stateOfLeftRow_{allocator_},
       candidates_{firstRightColumn_, allocator_},
       candidatesVocab_{allocator_},
-      leftRowsInOrder_{leftRowsInOrder} {
-  AD_CONTRACT_CHECK(!condition_.empty());
-}
+      leftRowsInOrder_{leftRowsInOrder} {}
 
 // _____________________________________________________________________________
 std::vector<char> OptionalJoinConditionFilter::evaluateCondition(
@@ -58,10 +57,8 @@ std::vector<char> OptionalJoinConditionFilter::evaluateCondition(
       ++i;
     }
   };
-  for (const auto& expression : condition_) {
-    std::visit(markRowsWhereNotTrue, expression.getPimpl()->evaluate(&context));
-    cancellationHandle_->throwIfCancelled();
-  }
+  std::visit(markRowsWhereNotTrue, condition_.getPimpl()->evaluate(&context));
+  cancellationHandle_->throwIfCancelled();
   return conditionHolds;
 }
 
