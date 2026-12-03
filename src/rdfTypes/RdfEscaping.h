@@ -115,6 +115,10 @@ std::string escapeForCsv(std::string input);
 // datatype), escape quotes, backslashes, newlines, carriage returns, and tabs
 // in the content. For example, `"a"b"@en` becomes `"a\"b"@en`. In all other
 // terms, only escape newlines, carriage returns, and tabs.
+//
+// NOTE: Only pass RDF terms in QLever's internal representation or strings
+// that do not start with a quote. Any string that starts with a quote and
+// contains a second one is treated as a literal.
 std::string escapeForTsv(std::string input);
 
 // Escape a string to be compatible with XML.

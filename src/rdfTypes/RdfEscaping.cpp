@@ -24,6 +24,7 @@ namespace detail {
 // CTRE regex patterns for C++17 compatibility
 constexpr ctll::fixed_string csvSpecialCharsRegex = "[\r\n\",]";
 constexpr ctll::fixed_string tsvSpecialCharsRegex = "[\n\t\r]";
+constexpr ctll::fixed_string tsvLiteralSpecialCharsRegex = "[\\\\\"\n\t\r]";
 constexpr ctll::fixed_string xmlSpecialCharsRegex = "[&\"<>']";
 
 // _____________________________________________________________________________
@@ -341,17 +342,19 @@ std::string escapeForTsv(std::string input) {
   // again.
   size_t posLastQuote = input.rfind('"');
   if (ql::starts_with(input, '"') && posLastQuote > 0) {
-    if (input.find_first_of("\\\"\n\r\t", 1) == posLastQuote) [[likely]] {
+    std::string_view literal = input;
+    std::string_view content = literal.substr(1, posLastQuote - 1);
+    if (!ctre::search<detail::tsvLiteralSpecialCharsRegex>(content))
+        [[likely]] {
       return input;
     }
-    std::string_view literal = input;
-    std::string content = absl::StrReplaceAll(
-        literal.substr(1, posLastQuote - 1), {{R"(\)", R"(\\)"},
-                                              {R"(")", R"(\")"},
-                                              {"\n", "\\n"},
-                                              {"\r", "\\r"},
-                                              {"\t", "\\t"}});
-    return absl::StrCat("\"", content, literal.substr(posLastQuote));
+    return absl::StrCat("\"",
+                        absl::StrReplaceAll(content, {{R"(\)", R"(\\)"},
+                                                      {R"(")", R"(\")"},
+                                                      {"\n", "\\n"},
+                                                      {"\r", "\\r"},
+                                                      {"\t", "\\t"}}),
+                        literal.substr(posLastQuote));
   }
 
   // For all other terms, only escape the characters that would break the
