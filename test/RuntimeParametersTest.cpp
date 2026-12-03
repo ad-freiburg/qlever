@@ -217,6 +217,8 @@ TEST(RuntimeParameters, allParametersAreRegistered) {
   check(params.queryQueueMaxWait_);
   check(params.queryQueueFullStatusCode_);
   check(params.queryQueueFullRetryAfter_);
+  check(params.clientQueryTimeBudget_);
+  check(params.clientQueryTimeWindow_);
   check(params.sortInMemoryThreshold_);
   check(params.prefilteredOptionalJoin_);
   check(params.enableMaterializedViewQueryRewrite_);

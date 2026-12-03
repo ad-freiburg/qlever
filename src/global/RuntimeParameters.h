@@ -118,6 +118,22 @@ struct RuntimeParameters {
   SizeT queryQueueFullStatusCode_{429, "query-queue-full-status-code"};
   Duration<std::chrono::seconds> queryQueueFullRetryAfter_{
       std::chrono::seconds(5), "query-queue-full-retry-after"};
+  // The queries of one client (identified by the `X-Real-IP` header of the
+  // request) may run for at most `client-query-time-budget` in total during
+  // any time window of length `client-query-time-window`. A further query of
+  // that client is rejected with the HTTP status code 429 and a `Retry-After`
+  // header that says when the client is within its budget again. A budget of
+  // 0 means "no limit". Queries with a valid access token and requests without
+  // the header are never limited.
+  //
+  // NOTE: The time that counts is the time from when the query starts to run
+  // on a thread of the query thread pool until its result has been sent, in
+  // particular a query that runs into its timeout counts with the whole
+  // timeout.
+  Duration<std::chrono::seconds> clientQueryTimeBudget_{
+      std::chrono::seconds(0), "client-query-time-budget"};
+  Duration<std::chrono::seconds> clientQueryTimeWindow_{
+      std::chrono::seconds(180), "client-query-time-window"};
   SizeT lazyIndexScanMaxSizeMaterialization_{
       1'000'000, "lazy-index-scan-max-size-materialization"};
   Bool useBinsearchTransitivePath_{true, "use-binsearch-transitive-path"};
