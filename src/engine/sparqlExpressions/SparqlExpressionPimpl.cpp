@@ -115,75 +115,116 @@ class SharedExpression : public SparqlExpression {
     }
   }
 
-  // All the following functions forward to `wrapped_`.
+  // ___________________________________________________________________________
   ExpressionResult evaluate(EvaluationContext* context) const override {
     return wrapped().evaluate(context);
   }
+
+  // ___________________________________________________________________________
   std::vector<Variable> getUnaggregatedVariables() const override {
     return wrapped().getUnaggregatedVariables();
   }
+
+  // ___________________________________________________________________________
   AggregateStatus isAggregate() const override {
     return wrapped().isAggregate();
   }
+
+  // ___________________________________________________________________________
   Ptr replaceChild(size_t childIndex, Ptr newExpression) override {
     return wrapped().replaceChild(childIndex, std::move(newExpression));
   }
+
+  // ___________________________________________________________________________
   std::string getCacheKey(const VariableToColumnMap& varColMap) const override {
     return wrapped().getCacheKey(varColMap);
   }
+
+  // ___________________________________________________________________________
   bool isResultAlwaysDefined(
       const VariableToColumnMap& varColMap) const override {
     return wrapped().isResultAlwaysDefined(varColMap);
   }
+
+  // ___________________________________________________________________________
   bool isDeterministic() const override { return wrapped().isDeterministic(); }
+
+  // ___________________________________________________________________________
   std::optional<SparqlExpressionPimpl::VariableAndDistinctness>
   getVariableForCount() const override {
     return wrapped().getVariableForCount();
   }
+
+  // ___________________________________________________________________________
   std::optional<Variable> getVariableOrNullopt() const override {
     return wrapped().getVariableOrNullopt();
   }
+
+  // ___________________________________________________________________________
   bool isYearExpression() const override {
     return wrapped().isYearExpression();
   }
+
+  // ___________________________________________________________________________
   std::optional<LangFilterData> getLanguageFilterExpression() const override {
     return wrapped().getLanguageFilterExpression();
   }
+
+  // ___________________________________________________________________________
   Estimates getEstimatesForFilterExpression(
       uint64_t inputSizeEstimate,
       const std::optional<Variable>& primarySortKeyVariable) const override {
     return wrapped().getEstimatesForFilterExpression(inputSizeEstimate,
                                                      primarySortKeyVariable);
   }
+
+  // ___________________________________________________________________________
   std::vector<PrefilterExprVariablePair> getPrefilterExpressionForMetadata(
       const LocalVocabContext& context, bool isNegated) const override {
     return wrapped().getPrefilterExpressionForMetadata(context, isNegated);
   }
+
+  // ___________________________________________________________________________
   bool isConstantExpression() const override {
     return wrapped().isConstantExpression();
   }
+
+  // ___________________________________________________________________________
   std::optional<TripleComponent> getConstantValue() const override {
     return wrapped().getConstantValue();
   }
+
+  // ___________________________________________________________________________
   bool isStrExpression() const override { return wrapped().isStrExpression(); }
+
+  // ___________________________________________________________________________
   bool isExistsExpression() const override {
     return wrapped().isExistsExpression();
   }
+
+  // ___________________________________________________________________________
   bool readsAllVisibleColumns() const override {
     return wrapped().readsAllVisibleColumns();
   }
+
+  // ___________________________________________________________________________
   void getExistsExpressions(
       std::vector<const SparqlExpression*>& result) const override {
     wrapped().getExistsExpressions(result);
   }
+
+  // ___________________________________________________________________________
   void getExistsExpressions(std::vector<SparqlExpression*>& result) override {
     wrapped().getExistsExpressions(result);
   }
+
+  // ___________________________________________________________________________
   ql::span<const Variable> getContainedVariablesNonRecursive() const override {
     return wrapped().getContainedVariablesNonRecursive();
   }
 
  private:
+  // ___________________________________________________________________________
   ql::span<Ptr> childrenImpl() override { return wrapped().children(); }
 };
 
