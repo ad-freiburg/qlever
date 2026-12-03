@@ -214,6 +214,8 @@ class Index {
 
   void setSettingsFile(const std::string& filename);
 
+  void setMaterializeEntailment(bool materializeEntailment);
+
   void setNumTriplesPerBatch(uint64_t numTriplesPerBatch);
 
   const std::string& getTextName() const;

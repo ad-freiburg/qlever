@@ -248,6 +248,10 @@ class IndexImpl {
   LocalVocabContextImpl localVocabContext_{
       &vocab_, &encodedIriManager_, &blankNodeManager_, &secondaryVocab_};
 
+  // If set to true, when indexing, triples that follow from entailment rules
+  // will be materialized.
+  bool materializeEntailment_ = false;
+
  public:
   explicit IndexImpl(ad_utility::AllocatorWithLimit<Id> allocator);
 
@@ -464,6 +468,11 @@ class IndexImpl {
   // IRI in angle brackets.
   void setHasWordRestrictPredicates(const std::vector<std::string>& predicates);
 
+  // If materializeEntailment is true, when indexing, triples that follow from
+  // entailment rules will be materialized.
+  void setMaterializeEntailment(bool materializeEntailment) {
+    materializeEntailment_ = materializeEntailment;
+  }
   // __________________________________________________________________________
   NumNormalAndInternal numDistinctSubjects() const;
 
@@ -703,6 +712,8 @@ class IndexImpl {
   }
 
   bool hasAllPermutations() const { return SPO().isLoaded(); }
+
+  bool materializeEntailment() const { return materializeEntailment_; }
 
   // ___________________________________________________________________________
   std::vector<float> getMultiplicities(

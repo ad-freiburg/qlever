@@ -386,6 +386,7 @@ int main(int argc, char** argv) {
       "work in progress). The memory of the first pass grows "
       "linearly with this number, since each thread holds one batch of "
       "`num-triples-per-batch` triples with its partial vocabulary in RAM.");
+  add("entailment", "Materialize triples that follow from entailment rules.");
 
   // Process command line arguments.
   po::variables_map optionsMap;
@@ -434,6 +435,7 @@ int main(int argc, char** argv) {
     if (indexRowsPerBlock.has_value()) {
       config.indexRowsPerBlock_ = indexRowsPerBlock.value();
     }
+    config.materializeEntailment_ = optionsMap.count("entailment");
     config.validate();
     // For index building, let each permutation writer keep two blocks in flight
     // per thread of the global thread pool (whose size is only set to

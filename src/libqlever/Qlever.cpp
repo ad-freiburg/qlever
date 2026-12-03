@@ -278,6 +278,7 @@ void Qlever::buildIndex(IndexBuilderConfig config) {
   index.setOnDiskBase(config.baseName_);
   index.setKeepTempFiles(config.keepTemporaryFiles_);
   index.setSettingsFile(config.settingsFile_);
+  index.setMaterializeEntailment(config.materializeEntailment_);
   index.loadAllPermutations() = !config.onlyPsoAndPos_;
   index.addHasWordTriples() = config.addHasWordTriples_;
   index.getImpl().setHasWordNormalization(config.hasWordNormalization_);
@@ -516,10 +517,10 @@ PlannedQuery Qlever::parseAndPlanQuery(
     boost::optional<const ad_utility::Timer&> requestTimer,
     std::function<void(std::string)> updateCallback, bool pinSubtrees,
     bool pinResult, bool enableEntailment) const {
-  return planQuery(parseQuery(std::move(query), datasetClauses,
-                              std::move(updateCallback), pinSubtrees, pinResult,
-                              std::move(handle), enableEntailment),
-                   requestTimer);
+  return planQuery(
+      parseQuery(std::move(query), datasetClauses, std::move(updateCallback),
+                 pinSubtrees, pinResult, std::move(handle), enableEntailment),
+      requestTimer);
 }
 
 // ___________________________________________________________________________

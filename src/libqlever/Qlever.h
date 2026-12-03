@@ -220,6 +220,9 @@ struct IndexBuilderConfig : CommonConfig {
   // If set to true, add a text index to an already existing RDF index.
   bool onlyAddTextIndex_ = false;
 
+  // If set to true, when indexing, triples that follow from entailment rules
+  // will be materialized.
+  bool materializeEntailment_ = false;
   // Configuration of the parameters of the BM25 scoring function. See
   // `src/index/IndexBuilderMain.cpp` for details.
   TextScoringMetric textScoringMetric_ = TextScoringMetric::EXPLICIT;
