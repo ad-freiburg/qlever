@@ -816,13 +816,12 @@ TEST(NamedCachedQueryBlobManager, tryToDeserializeReportsFailureDetails) {
             HasSubstr("format version 63999")));
 
   // The details of the incompatible index format.
-  EXPECT_THAT(
-      loadAndGetMessage(compressedBlobWithIncompatibleIndexFormat(),
-                        ErrorType::incompatibleIndexFormat),
-      AllOf(HasSubstr("incompatible index format"),
-            HasSubstr("The index is too old for this version of "
-                      "QLever"),
-            HasSubstr(absl::StrCat("PR = ", 42 | qlever::indexFormatFlags))));
+  EXPECT_THAT(loadAndGetMessage(compressedBlobWithIncompatibleIndexFormat(),
+                                ErrorType::incompatibleIndexFormat),
+              AllOf(HasSubstr("incompatible index format"),
+                    HasSubstr("The index is too old for this version of "
+                              "QLever"),
+                    HasSubstr("PR = 42")));
 }
 
 // _____________________________________________________________________________

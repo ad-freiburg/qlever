@@ -20,10 +20,9 @@ namespace {
 constexpr uint64_t unknownFlag = uint64_t{1} << 33;
 }  // namespace
 
-// _____________________________________________________________________________
+// Test that the flags of this binary match the `Id` that it writes into the
+// index, and that every loadable version has them.
 TEST(IndexFormatVersion, indexFormatFlags) {
-  // The flags of this binary match the `Id` that it writes into the index, and
-  // every loadable version carries them.
   constexpr bool hasSplitLayout =
       std::is_same_v<Id, columnBasedIdTable::splitLayout::SplitLayoutId>;
   EXPECT_EQ(qlever::indexFormatFlags,
@@ -34,14 +33,18 @@ TEST(IndexFormatVersion, indexFormatFlags) {
             qlever::indexFormatFlags >> 32);
 }
 
-// _____________________________________________________________________________
+// Test that `indexFormatFlagsToString` names every known flag with its value
+// and gives the unknown flags as one hexadecimal number.
 TEST(IndexFormatVersion, indexFormatFlagsToString) {
   using qlever::indexFormatFlagsToString;
   using qlever::splitLayoutIndexFormatFlag;
+
   // The pull request number in the lower 32 bits is not part of the string.
   EXPECT_EQ(indexFormatFlagsToString(3470), "USE_SPLIT_LAYOUT = 0");
   EXPECT_EQ(indexFormatFlagsToString(3470 | splitLayoutIndexFormatFlag),
             "USE_SPLIT_LAYOUT = 1");
+
+  // Flags that this binary doesn't know (from a newer binary).
   EXPECT_EQ(indexFormatFlagsToString(3470 | unknownFlag),
             "USE_SPLIT_LAYOUT = 0, unknown flags = 0x2");
   EXPECT_EQ(indexFormatFlagsToString(splitLayoutIndexFormatFlag | unknownFlag |
@@ -49,9 +52,12 @@ TEST(IndexFormatVersion, indexFormatFlagsToString) {
             "USE_SPLIT_LAYOUT = 1, unknown flags = 0x80000002");
 }
 
-// _____________________________________________________________________________
+// Test that `checkIndexFormatFlags` returns an error message exactly for the
+// versions with other flags than the ones of this binary.
 TEST(IndexFormatVersion, checkIndexFormatFlags) {
   using qlever::checkIndexFormatFlags;
+
+  // The version of this binary.
   auto version = qlever::indexFormatVersion;
   EXPECT_EQ(checkIndexFormatFlags(version), std::nullopt);
 
@@ -83,4 +89,13 @@ TEST(IndexFormatVersion, checkIndexFormatFlags) {
                          binaryHasSplitLayout ? 1 : 0,
                          ". Rebuild the index or use a matching version of "
                          "QLever."));
+}
+
+// Test that `prNumberWithoutFlags` returns the lower 32 bits of `prNumber_`.
+TEST(IndexFormatVersion, prNumberWithoutFlags) {
+  qlever::IndexFormatVersion version{3470 | qlever::splitLayoutIndexFormatFlag |
+                                     unknownFlag};
+  EXPECT_EQ(version.prNumberWithoutFlags(), 3470);
+  EXPECT_EQ(qlever::indexFormatVersion.prNumberWithoutFlags(),
+            qlever::indexFormatVersion.prNumber_ ^ qlever::indexFormatFlags);
 }

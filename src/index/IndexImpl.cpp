@@ -1574,7 +1574,7 @@ std::optional<std::string> IndexImpl::checkIndexFormatVersion(
     return error;
   }
   auto versionDescription = absl::StrCat(
-      "(PR = ", indexFormatVersion.prNumber_,
+      "(PR = ", indexFormatVersion.prNumberWithoutFlags(),
       ", Date = ", indexFormatVersion.date_.toStringAndType().first, ").");
   if (indexFormatVersion.date_.toBits() > currentVersion.date_.toBits()) {
     return absl::StrCat(
@@ -1592,7 +1592,7 @@ std::optional<std::string> IndexImpl::checkIndexFormatVersion(
     return absl::StrCat(
         "The index format changed on ",
         targetVersion.date_.toStringAndType().first,
-        " (PR = ", targetVersion.prNumber_,
+        " (PR = ", targetVersion.prNumberWithoutFlags(),
         "), but your index uses the previous format\n\nWe do our best "
         "to keep index format changes rare, but sometimes they are "
         "unavoidable. Either use an older version of QLever, or rebuild "

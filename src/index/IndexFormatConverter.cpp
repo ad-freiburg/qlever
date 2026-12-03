@@ -64,7 +64,7 @@ namespace fs = ql::filesystem;
 
 // Return a human-readable representation of the given index format `version`.
 std::string versionAsString(const IndexFormatVersion& version) {
-  return absl::StrCat("PR = ", version.prNumber_,
+  return absl::StrCat("PR = ", version.prNumberWithoutFlags(),
                       ", Date = ", version.date_.toStringAndType().first);
 }
 
@@ -211,6 +211,10 @@ nlohmann::json readAndCheckConfiguration(const std::string& basename) {
         "\" already is in an index format that the current version of QLever "
         "can use (",
         versionAsString(version), "), so there is nothing to convert.")};
+  }
+  if (auto error = checkIndexFormatFlags(version); error.has_value()) {
+    throw std::runtime_error{absl::StrCat(
+        "The index \"", basename, "\" cannot be converted. ", error.value())};
   }
   if (version != sourceVersion) {
     throw std::runtime_error{absl::StrCat(

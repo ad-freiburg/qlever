@@ -1637,8 +1637,7 @@ TEST(IndexImpl, applyConfigurationIndexFormatVersion) {
       ::testing::AllOf(
           ::testing::HasSubstr("The version of QLever you are using is too old "
                                "for this index"),
-          ::testing::HasSubstr(
-              absl::StrCat("PR = ", 4711 | qlever::indexFormatFlags)),
+          ::testing::HasSubstr("PR = 4711"),
           ::testing::HasSubstr("Date = 9999-12-31"),
           ::testing::Not(::testing::HasSubstr("qlever-upgrade-index"))));
 
@@ -1651,8 +1650,7 @@ TEST(IndexImpl, applyConfigurationIndexFormatVersion) {
       ::testing::AllOf(
           ::testing::HasSubstr("The index is too old for this version of "
                                "QLever"),
-          ::testing::HasSubstr(
-              absl::StrCat("PR = ", 42 | qlever::indexFormatFlags)),
+          ::testing::HasSubstr("PR = 42"),
           ::testing::Not(::testing::HasSubstr("qlever-upgrade-index"))));
 
   // An index in the current format, but built with the other layout of `Id`.

@@ -27,6 +27,9 @@ struct IndexFormatVersion {
   // The date of the last breaking change of the index format.
   DateYearOrDuration date_{Date{1900, 1, 1}};
 
+  // Return the pull request number without the flags, for messages.
+  uint64_t prNumberWithoutFlags() const { return prNumber_ & 0xFFFF'FFFF; }
+
   // Conversion To JSON.
   friend void to_json(nlohmann::json& j, const IndexFormatVersion& version) {
     j["date"] = version.date_.toStringAndType().first;
