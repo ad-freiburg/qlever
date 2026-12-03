@@ -818,6 +818,7 @@ TEST(IdBase, compareThreeWayWithLocalVocabIndex) {
   EXPECT_GT(localVocabId, intId);
   EXPECT_LT(localVocabId, dateId);
   EXPECT_LT(localVocabId, encodedId);
+
   // NOTE: For the second condition, the combination
   // `type != LocalVocabIndex` and `isDatatypeOfPositionInVocab(otherType) ==
   // true` is unreachable by the same argument as above: `type !=
@@ -825,6 +826,15 @@ TEST(IdBase, compareThreeWayWithLocalVocabIndex) {
   // the datatypes that a position can have. Its remaining combination
   // (`type != LocalVocabIndex` and `otherType == LocalVocabIndex`) is the case
   // of `intId` and `dateId` above.
+
+  // `operator==` compares the bits first. Two `Id`s with equal bits are equal,
+  // and two `Id`s with different bits can only be equal if one of them is a
+  // `LocalVocabIndex`, for example two different entries with the same word.
+  LocalVocabEntry otherEntryInVocab = iriLocalVocabEntry("<b>", ctx);
+  EXPECT_TRUE(Id{localVocabId} == localVocabId);
+  EXPECT_TRUE(getLocalVocabId(otherEntryInVocab) == localVocabId);
+  EXPECT_FALSE(localVocabId == intId);
+  EXPECT_FALSE(mkId("<a>") == localVocabId);
 }
 
 // Test that the `Id` of the other layout fails to compare a `LocalVocabIndex`

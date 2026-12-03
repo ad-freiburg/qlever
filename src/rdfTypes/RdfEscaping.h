@@ -5,16 +5,24 @@
 #ifndef QLEVER_RDFESCAPING_H
 #define QLEVER_RDFESCAPING_H
 
+#include <stdexcept>
 #include <string>
 #include <string_view>
 
 namespace RdfEscaping {
+// Thrown if a numeric escape sequence encodes a UTF-16 surrogate (U+D800 to
+// U+DFFF) or a value above U+10FFFF, which RDF 1.2 forbids.
+class InvalidNumericEscapeException : public std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+
 namespace detail {
 // Turn a sequence of at most 8 hexadecimal characters that encode a single
 // Unicode codepoint (e.g. "00e4") into the corresponding UTF-8 string (e.g.
 // "ä"). The input must be short enough to represent a single codepoint (at most
 // 8 hex digits, the length of a `\UXXXXXXXX` escape); longer inputs violate a
-// contract check. Exposed for unit testing.
+// contract check. Throw an `InvalidNumericEscapeException` if the codepoint is
+// a surrogate or above U+10FFFF. Exposed for unit testing.
 std::string hexadecimalCharactersToUtf8Codepoint(std::string_view hex);
 }  // namespace detail
 

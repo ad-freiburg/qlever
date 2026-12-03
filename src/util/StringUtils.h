@@ -39,6 +39,12 @@ bool strIsLangTag(const std::string& strLangTag);
 // Implements a case insensitive `language-range` to `language-tag`comparison.
 bool isLanguageMatch(std::string& languageTag, std::string& languageRange);
 
+// Return true iff `codepoint` is a Unicode scalar value, that is, at most
+// U+10FFFF and not a UTF-16 surrogate (U+D800 to U+DFFF).
+constexpr bool isUnicodeScalarValue(uint32_t codepoint) {
+  return codepoint <= 0x10FFFF && (codepoint < 0xD800 || codepoint > 0xDFFF);
+}
+
 // Encode the single Unicode `codepoint` as UTF-8 and append the resulting bytes
 // to `output`. Codepoints that are not valid Unicode scalar values (larger than
 // 0x10FFFF, or in the surrogate range 0xD800-0xDFFF) are encoded as the Unicode

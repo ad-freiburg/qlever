@@ -615,6 +615,46 @@ TEST(OptionalJoin, limitAndOffsetArePushedDownToLeftChild) {
   }
 }
 
+// Test that the runtime information of a lazy `OptionalJoin` with a `LIMIT`
+// counts only the rows after the `LIMIT`, has no `LIMIT` row as its parent, and
+// does not count its rows for its left child.
+//
+// NOTE: `OptionalJoin` pushes a `LIMIT` down to its left child, but still
+// applies it to its own result (`LimitOffsetHandling::PARTIAL`).
+TEST(OptionalJoin, lazyResultWithLimitCountsRowsAfterLimit) {
+  using Vars = std::vector<std::optional<Variable>>;
+  auto qec = ad_utility::testing::getQec();
+  auto makeLazyChild = [qec](IdTable table, Vars variables) {
+    std::vector<IdTable> tables;
+    tables.push_back(std::move(table));
+    return ad_utility::makeExecutionTree<ValuesForTesting>(
+        qec, std::move(tables), std::move(variables), false,
+        std::vector<ColumnIndex>{0});
+  };
+  // The runtime information of a lazy result is only updated if the operation
+  // is owned by a `shared_ptr`.
+  auto optionalJoin = std::make_shared<OptionalJoin>(
+      qec, makeLazyChild(makeIdTableFromVector({{1}, {2}}), {Variable{"?x"}}),
+      makeLazyChild(makeIdTableFromVector({{1, 10}, {1, 20}}),
+                    {Variable{"?x"}, Variable{"?y"}}));
+  optionalJoin->applyLimitOffset({1}, false);
+
+  auto result =
+      optionalJoin->getResult(true, ComputationMode::LAZY_IF_SUPPORTED);
+  ASSERT_FALSE(result->isFullyMaterialized());
+  // The left child yields one row because of the pushed-down `LIMIT`, which
+  // has two partners, so the `OptionalJoin` has two rows before its own
+  // `LIMIT` and one after it.
+  EXPECT_EQ(aggregateTables(result->idTables(), 2).first,
+            makeIdTableFromVector({{1, 10}}));
+
+  const auto& rti = optionalJoin->runtimeInfo();
+  EXPECT_EQ(rti.descriptor_, optionalJoin->getDescriptor());
+  EXPECT_EQ(rti.numRows_, 1);
+  ASSERT_EQ(rti.children_.size(), 2);
+  EXPECT_EQ(rti.children_.at(0)->numRows_, 1);
+}
+
 // _____________________________________________________________________________
 TEST(OptionalJoin, lazyOptionalJoin) {
   std::vector<IdTable> expected;
@@ -642,6 +682,8 @@ TEST(OptionalJoin, lazyOptionalJoin) {
 // end inside the last of the `FETCH_BLOCKS` (3) right blocks fetched at once
 // and the right input continues beyond that block.
 TEST(OptionalJoin, lazyOptionalJoinMatchesEndInThirdFetchedBlock) {
+  // The number of fetched blocks is based on this constant in the code.
+  static_assert(ad_utility::detail::FETCH_BLOCKS == 3);
   // One left row and the right blocks [1] [1] [1] [1, 2] [3]. The join reads
   // the first right block and then fetches three more, so the rows with 1 end
   // in the last fetched block without the join knowing it, and the next fetch
