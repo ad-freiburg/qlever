@@ -19,8 +19,8 @@
 #include <variant>
 
 #include "backports/algorithm.h"
-#include "engine/ExplicitIdTableOperation.h"
 #include "engine/NamedResultCacheSerializer.h"
+#include "engine/operation/ExplicitIdTableOperation.h"
 #include "index/IndexImpl.h"
 #include "index/vocabulary/BuildFilteredVocabulary.h"
 #include "index/vocabulary/PolymorphicVocabulary.h"
@@ -487,9 +487,9 @@ NamedCachedQueryBlobManager::tryToSkipAndVerifyBlobHeader(
 
 // _____________________________________________________________________________
 std::vector<char> NamedCachedQueryBlobManager::compressBlob(
-    ql::span<const char> uncompressedBlob) {
-  return ZstdWrapper::compress(uncompressedBlob.data(),
-                               uncompressedBlob.size());
+    ql::span<const char> uncompressedBlob, int compressionLevel) {
+  return ZstdWrapper::compress(uncompressedBlob.data(), uncompressedBlob.size(),
+                               compressionLevel);
 }
 
 // _____________________________________________________________________________
@@ -618,7 +618,7 @@ std::vector<char> NamedCachedQueryBlobManager::serialize(
       entriesVersion);
   auto uncompressed = std::move(serializer).data();
 
-  return compressBlob(uncompressed);
+  return compressBlob(uncompressed, config.compressionLevel_);
 }
 
 // _____________________________________________________________________________

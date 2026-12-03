@@ -44,9 +44,7 @@ std::vector<TurtleTriple> GraphStoreProtocol::parseTriples(
       // of the underlying index more consistently to all parsing and update
       // functions.
       EncodedIriManager encodedIriManager;
-      auto parser = Re2Parser(&encodedIriManager);
-      parser.setInputStream(body);
-      return parser.parseAndReturnAllTriples();
+      return Re2Parser::parseTriplesFromString(body, &encodedIriManager);
     }
     default: {
       throwUnsupportedMediatype(toString(contentType));
@@ -57,7 +55,7 @@ std::vector<TurtleTriple> GraphStoreProtocol::parseTriples(
 // ____________________________________________________________________________
 updateClause::GraphUpdate::Triples GraphStoreProtocol::convertTriples(
     const GraphOrDefault& graph, std::vector<TurtleTriple>&& triples,
-    BlankNodeAdder& blankNodeAdder) {
+    BlankNodeAdder& blankNodeAdder, const qlever::Allocator<Id>& allocator) {
   SparqlTripleSimpleWithGraph::Graph tripleGraph{std::monostate{}};
   if (std::holds_alternative<GraphRef>(graph)) {
     tripleGraph = std::get<GraphRef>(graph);
@@ -76,7 +74,8 @@ updateClause::GraphUpdate::Triples GraphStoreProtocol::convertTriples(
         transformTc(std::move(triple.predicate_)),
         transformTc(std::move(triple.object_)), tripleGraph);
   };
-  return {ad_utility::transform(std::move(triples), transformTurtleTriple),
+  return {ad_utility::transform(std::move(triples), transformTurtleTriple,
+                                allocator),
           blankNodeAdder.localVocab_.clone()};
 }
 

@@ -20,6 +20,7 @@
 #include "engine/sparqlExpressions/NaryExpression.h"
 #include "engine/sparqlExpressions/PrefixMatchExpression.h"
 #include "engine/sparqlExpressions/RegexExpression.h"
+#include "util/VariableToColumnMapTestHelpers.h"
 
 using namespace sparqlExpression;
 using ad_utility::source_location;
@@ -431,9 +432,9 @@ TEST(RegexExpression, getCacheKey) {
   auto exp1 = makeRegexExpression("?first", "alp");
   auto exp2 = makeRegexExpression("?first", "alp");
 
-  VariableToColumnMap map;
-  map[Variable{"?first"}] = makeAlwaysDefinedColumn(0);
-  map[Variable{"?second"}] = makeAlwaysDefinedColumn(1);
+  auto map = makeVariableToColumnMap(
+      {{Variable{"?first"}, makeAlwaysDefinedColumn(0)},
+       {Variable{"?second"}, makeAlwaysDefinedColumn(1)}});
   // `^alp` is now a regular regex expression (which additionally supports
   // prefiltering), not a special prefix expression.
   EXPECT_FALSE(isPrefixExpression(exp0));

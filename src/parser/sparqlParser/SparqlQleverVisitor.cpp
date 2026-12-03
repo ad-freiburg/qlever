@@ -49,7 +49,6 @@
 #include "parser/PathQuery.h"
 #include "parser/Quads.h"
 #include "parser/RdfParser.h"
-#include "parser/SparqlParser.h"
 #include "parser/SpatialQuery.h"
 #include "parser/TextSearchQuery.h"
 #include "parser/TokenizerCtre.h"
@@ -409,12 +408,14 @@ ExpressionPtr Visitor::processIriFunctionCall(
   static const UnaryFuncTable unaryInternalFuncs{
       {"envelopeLowerLeft", &makeEnvelopeLowerLeftExpression},
       {"envelopeUpperRight", &makeEnvelopeUpperRightExpression},
+      {"geometryStoreId", &makeGeometryStoreIdExpression},
       {"isGeoPoint", &makeIsGeoPointExpression},
       {"isEncodedIri", &makeIsEncodedIriExpression},
       {"toEpoch", &makeToEpochExpression},
   };
   if (checkPrefix(QL_PREFIX)) {
     if (ql::starts_with(functionName, "envelope") ||
+        functionName == "geometryStoreId" ||
         functionName == "simplifyGeometry") {
       checkGeoFunctionArgs(argList, ctx);
     }
@@ -485,6 +486,9 @@ ParsedQuery Visitor::visit(Parser::QueryContext* ctx) {
                        "visitor of the respective query type.");
 
   query._originalString = ctx->getStart()->getInputStream()->toString();
+  for (const auto& warning : warningsForEveryOperation_) {
+    query.addWarning(warning);
+  }
 
   return query;
 }
@@ -496,6 +500,7 @@ void SparqlQleverVisitor::resetStateForMultipleUpdates() {
   // - datasetsAreFixed_: set for the whole request which can contain multiple
   // operations
   // - activeDatasetClauses_: if `datasetsAreFixed_` is true
+  // - warningsForEveryOperation_: they apply to the whole request
   _blankNodeCounter = 0;
   numGraphPatterns_ = 0;
   visibleVariables_ = {};
@@ -824,9 +829,13 @@ std::vector<ParsedQuery> Visitor::visit(Parser::UpdateContext* ctx) {
     // Many graph management operations are desugared into multiple updates. We
     // set the string representation of the graph management operation for all
     // the simple update operations.
-    ql::ranges::for_each(thisUpdates, [updateStringRepr](ParsedQuery& update) {
-      update._originalString = updateStringRepr;
-    });
+    ql::ranges::for_each(
+        thisUpdates, [this, &updateStringRepr](ParsedQuery& update) {
+          update._originalString = updateStringRepr;
+          for (const auto& warning : warningsForEveryOperation_) {
+            update.addWarning(warning);
+          }
+        });
     ad_utility::appendVector(updates, thisUpdates);
     resetStateForMultipleUpdates();
   }
@@ -869,15 +878,16 @@ ParsedQuery Visitor::visit(Parser::LoadContext* ctx) {
   parsedQuery_.registerVariablesVisibleInQueryBody(visibleVariables_);
   visibleVariables_.clear();
   using Quad = SparqlTripleSimpleWithGraph;
-  std::vector<Quad> toInsert{
-      Quad{Variable("?s"), Variable("?p"), Variable("?o"),
-           ctx->graphRef() ? Quad::Graph(visit(ctx->graphRef()))
-                           : Quad::Graph(std::monostate{})}};
+  qlm::vector<Quad> toInsert{
+      {Quad{Variable("?s"), Variable("?p"), Variable("?o"),
+            ctx->graphRef() ? Quad::Graph(visit(ctx->graphRef()))
+                            : Quad::Graph(std::monostate{})}},
+      allocator()};
   parsedQuery_._clause = parsedQuery::UpdateClause{
       allocator(),
-      GraphUpdate{
-          {toInsert, LocalVocab{ad_utility::makeUnlimitedAllocator<Id>()}},
-          {}}};
+      GraphUpdate{{std::move(toInsert),
+                   LocalVocab{ad_utility::makeUnlimitedAllocator<Id>()}},
+                  updateClause::UpdateTriples{allocator()}}};
   return parsedQuery_;
 }
 
@@ -965,9 +975,10 @@ ParsedQuery Visitor::makeClear(const GraphRefAll& graph) {
       std::move(graphPattern));
   parsedQuery_._clause = parsedQuery::UpdateClause{
       allocator(),
-      GraphUpdate{{},
-                  {{makeAllTripleTemplate(std::move(updatePattern))},
-                   LocalVocab{ad_utility::makeUnlimitedAllocator<Id>()}}}};
+      GraphUpdate{
+          updateClause::UpdateTriples{allocator()},
+          {{{makeAllTripleTemplate(std::move(updatePattern))}, allocator()},
+           LocalVocab{ad_utility::makeUnlimitedAllocator<Id>()}}}};
   parsedQuery_.datasetClauses_ = activeDatasetClauses_;
   return parsedQuery_;
 }
@@ -979,9 +990,10 @@ ParsedQuery Visitor::makeAdd(const GraphOrDefault& source,
       makeAllTripleGraphPattern(transformGraph(source)));
   parsedQuery_._clause = parsedQuery::UpdateClause{
       allocator(),
-      GraphUpdate{{{makeAllTripleTemplate(transformGraph(target))},
-                   LocalVocab{ad_utility::makeUnlimitedAllocator<Id>()}},
-                  {}}};
+      GraphUpdate{
+          {{{makeAllTripleTemplate(transformGraph(target))}, allocator()},
+           LocalVocab{ad_utility::makeUnlimitedAllocator<Id>()}},
+          updateClause::UpdateTriples{allocator()}}};
   parsedQuery_.datasetClauses_ = activeDatasetClauses_;
   return parsedQuery_;
 }
@@ -1057,7 +1069,9 @@ std::vector<ParsedQuery> Visitor::visit(Parser::CopyContext* ctx) {
 // ____________________________________________________________________________________
 GraphUpdate Visitor::visit(Parser::InsertDataContext* ctx) {
   BlankNodeAdder bn{blankNodeManager_};
-  return {visit(ctx->quadData()).toTriplesWithGraph(std::monostate{}, bn), {}};
+  return {visit(ctx->quadData())
+              .toTriplesWithGraph(std::monostate{}, bn, allocator()),
+          updateClause::UpdateTriples{allocator()}};
 }
 
 // ____________________________________________________________________________________
@@ -1065,7 +1079,8 @@ GraphUpdate Visitor::visit(Parser::DeleteDataContext* ctx) {
   BlankNodeAdder bn{blankNodeManager_};
   auto cleanup = setBlankNodeTreatmentForScope(TreatBlankNodesAs::Illegal);
   auto quads = visit(ctx->quadData());
-  return {{}, quads.toTriplesWithGraph(std::monostate{}, bn)};
+  return {updateClause::UpdateTriples{allocator()},
+          quads.toTriplesWithGraph(std::monostate{}, bn, allocator())};
 }
 
 // ____________________________________________________________________________________
@@ -1084,8 +1099,9 @@ ParsedQuery Visitor::visit(Parser::DeleteWhereContext* ctx) {
   visibleVariables_.clear();
   BlankNodeAdder bn{blankNodeManager_};
   parsedQuery_._clause = parsedQuery::UpdateClause{
-      allocator(),
-      GraphUpdate{{}, triples.toTriplesWithGraph(std::monostate{}, bn)}};
+      allocator(), GraphUpdate{updateClause::UpdateTriples{allocator()},
+                               triples.toTriplesWithGraph(std::monostate{}, bn,
+                                                          allocator())}};
   return parsedQuery_;
 }
 
@@ -1104,7 +1120,7 @@ ParsedQuery Visitor::visit(Parser::ModifyContext* ctx) {
       auto quads = this->visit(ctx);
       quads.forAllVariables(ensureVariableIsVisible);
       BlankNodeAdder bn{blankNodeManager_};
-      *target = quads.toTriplesWithGraph(defaultGraph, bn);
+      *target = quads.toTriplesWithGraph(defaultGraph, bn, allocator());
     }
   };
 
@@ -1143,7 +1159,7 @@ ParsedQuery Visitor::visit(Parser::ModifyContext* ctx) {
   parsedQuery_._rootGraphPattern = std::move(graphPattern);
   parsedQuery_.registerVariablesVisibleInQueryBody(visibleVariables_);
   visibleVariables_.clear();
-  auto op = GraphUpdate{};
+  auto op = GraphUpdate{allocator()};
 
   // If there was a `WITH` clause, then the specified graph is used for all
   // triples inside the INSERT/DELETE templates that are outside explicit `GRAPH
