@@ -12,6 +12,7 @@
 #include "./util/TripleComponentTestHelpers.h"
 #include "engine/sparqlExpressions/LiteralExpression.h"
 #include "engine/sparqlExpressions/NaryExpression.h"
+#include "engine/sparqlExpressions/PrefixMatchExpression.h"
 #include "engine/sparqlExpressions/RegexExpression.h"
 #include "engine/sparqlExpressions/SampleExpression.h"
 #include "util/VariableToColumnMapTestHelpers.h"
@@ -40,7 +41,7 @@ auto variable(std::string literal) {
 
 // _____________________________________________________________________________
 bool isPrefixExpression(const SparqlExpression::Ptr& expression) {
-  return dynamic_cast<PrefixRegexExpression*>(expression.get());
+  return dynamic_cast<PrefixMatchExpression*>(expression.get());
 }
 
 // Make `RegexExpression` from given the `child` (the expression on which to
@@ -315,28 +316,27 @@ namespace sparqlExpression {
 // Test the `getPrefixRegex` function (which returns `std::nullopt` if the regex
 // is not a simple prefix regex).
 TEST(RegexExpression, getPrefixRegex) {
-  ASSERT_EQ(std::nullopt, PrefixRegexExpression::getPrefixRegex("alpha"));
-  ASSERT_EQ(std::nullopt, PrefixRegexExpression::getPrefixRegex("^al.ha"));
-  ASSERT_EQ(std::nullopt, PrefixRegexExpression::getPrefixRegex("^alh*"));
-  ASSERT_EQ(std::nullopt, PrefixRegexExpression::getPrefixRegex("^a(lh)"));
+  ASSERT_EQ(std::nullopt, detail::getPrefixRegex("alpha"));
+  ASSERT_EQ(std::nullopt, detail::getPrefixRegex("^al.ha"));
+  ASSERT_EQ(std::nullopt, detail::getPrefixRegex("^alh*"));
+  ASSERT_EQ(std::nullopt, detail::getPrefixRegex("^a(lh)"));
 
-  ASSERT_EQ("alpha", PrefixRegexExpression::getPrefixRegex("^alpha"));
-  ASSERT_EQ(R"(\al*ph.a()",
-            PrefixRegexExpression::getPrefixRegex(R"(^\\al\*ph\.a\()"));
+  ASSERT_EQ("alpha", detail::getPrefixRegex("^alpha"));
+  ASSERT_EQ(R"(\al*ph.a()", detail::getPrefixRegex(R"(^\\al\*ph\.a\()"));
   // Escapes of non-special characters (e.g. `\"`) are valid regex features
   // handled by RE2 in the general regex path, so the prefix check declines
   // (returns `std::nullopt`) rather than throwing.
-  ASSERT_EQ(std::nullopt, PrefixRegexExpression::getPrefixRegex(R"(^\")"));
+  ASSERT_EQ(std::nullopt, detail::getPrefixRegex(R"(^\")"));
 }
 
 // _____________________________________________________________________________
-TEST(RegexExpression, makePrefixMatchExpression) {
+TEST(PrefixMatchExpression, makePrefixMatchExpression) {
   using namespace ::testing;
   auto hasPrefixAndVariableMatcher = [](std::string variableName,
                                         std::string_view prefix) {
-    return Pointee(WhenDynamicCastTo<const PrefixRegexExpression&>(
-        AllOf(AD_FIELD(PrefixRegexExpression, prefixRegex_, Eq(prefix)),
-              AD_FIELD(PrefixRegexExpression, variable_,
+    return Pointee(WhenDynamicCastTo<const PrefixMatchExpression&>(
+        AllOf(AD_FIELD(PrefixMatchExpression, prefix_, Eq(prefix)),
+              AD_FIELD(PrefixMatchExpression, variable_,
                        Eq(Variable{std::move(variableName)})))));
   };
   EXPECT_THAT(makePrefixMatchExpression(variable("?x"), literal("Prefix")),
@@ -516,7 +516,7 @@ TEST(RegexExpression, prefixRegexInsideAggregateIsNotFolded) {
 
 // _____________________________________________________________________________
 TEST(RegexExpression, prefixRegexOnGroupedVariableWithUnexpectedChildResult) {
-  // The child of a `PrefixRegexExpression` is always a single variable, so when
+  // The child of a `PrefixMatchExpression` is always a single variable, so when
   // the variable is grouped, the child evaluates either to a single `ValueId`
   // or (for hash-map/lazy GROUP BY) to a `VectorWithMemoryLimit<ValueId>`. Here
   // we force an unexpected result type by replacing the child with an
@@ -548,10 +548,10 @@ TEST(RegexExpression, getCacheKey) {
       {{Variable{"?first"}, makeAlwaysDefinedColumn(0)},
        {Variable{"?second"}, makeAlwaysDefinedColumn(1)}});
   EXPECT_TRUE(isPrefixExpression(exp0));
-  EXPECT_THAT(
-      exp0->getCacheKey(map),
-      AllOf(StartsWith("Prefix REGEX"), HasSubstr("str:0"), HasSubstr("alp"),
-            HasSubstr(exp0->children()[0]->getCacheKey(map))));
+  EXPECT_THAT(exp0->getCacheKey(map),
+              AllOf(StartsWith("Prefix match expression"), HasSubstr("str:0"),
+                    HasSubstr("alp"),
+                    HasSubstr(exp0->children()[0]->getCacheKey(map))));
   EXPECT_NE(exp0->getCacheKey(map), exp1->getCacheKey(map));
   ASSERT_EQ(exp1->getCacheKey(map), exp2->getCacheKey(map));
 

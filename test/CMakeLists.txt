@@ -457,6 +457,8 @@ addLinkAndDiscoverTest(CheckUsePatternTrickTest sparqlParser engine)
 
 addLinkAndDiscoverTest(RegexExpressionTest sparqlParser sparqlExpressions index engine sparqlParser)
 
+addLinkAndDiscoverTest(RegexHelpersTest sparqlExpressions)
+
 addLinkAndDiscoverTest(LocalVocabTest engine)
 
 addLinkAndDiscoverTest(LocalVocabEntryTest index)
