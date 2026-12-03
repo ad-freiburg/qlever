@@ -147,7 +147,7 @@ TYPED_TEST(IdBaseTest, makeFromDouble) {
   testSmallestNumber(-Id::minPositiveDouble);
 }
 
-// _____________________________________________________________________________
+// Test that `isNaN` is true exactly for the `Double`s that are NaN.
 TYPED_TEST(IdBaseTest, isNaN) {
   using Id = TypeParam;
   auto quietNan = std::numeric_limits<double>::quiet_NaN();

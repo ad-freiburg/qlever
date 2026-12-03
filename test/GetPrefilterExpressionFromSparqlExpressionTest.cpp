@@ -423,7 +423,8 @@ TEST(GetPrefilterExpressionFromSparqlExpression,
       pr(ge(IntId(10)), varX));
 }
 
-// `sameTerm(?x, <constant>)` reuses the prefilter of `?x = <constant>`.
+// Test that `sameTerm(?x, <constant>)` reuses the prefilter of
+// `?x = <constant>`, and that there is no prefilter where that would be wrong.
 TEST(GetPrefilterExpressionFromSparqlExpression, getPrefilterExprForSameTerm) {
   auto* qec = ad_utility::testing::getQec();
   const auto& context = qec->getLocalVocabContext();

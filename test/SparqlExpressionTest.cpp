@@ -1954,7 +1954,8 @@ TEST(SparqlExpression, DatatypeExpression) {
       ::testing::ContainsRegex("should be unreachable"));
 }
 
-// ____________________________________________________________________________
+// Test that `sameTerm` is true exactly for two equal RDF terms, no matter how
+// they are stored, and UNDEF if one of the arguments is UNDEF.
 TEST(SparqlExpression, sameTermExpression) {
   const auto& ctx = testContext();
   auto date = [](std::string_view s) {

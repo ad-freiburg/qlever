@@ -563,6 +563,7 @@ struct IntValueGetter : Mixin<IntValueGetter> {
 
 // Value getter that returns the RDF term itself (and not its value, its string,
 // etc.), unchanged. Used for the `sameTerm` function, which compares RDF terms.
+//
 // NOTE: The overload for a `LocalVocabEntry` deliberately does not take a
 // `LiteralOrIri`, because the `LocalVocabEntry` caches the position of its word
 // in the vocabulary of the index, which is required to compare it with an `Id`.
