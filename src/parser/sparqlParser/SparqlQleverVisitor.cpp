@@ -2744,9 +2744,16 @@ GraphTerm Visitor::visit(Parser::GraphTermContext* ctx) {
   } else if (ctx->NIL()) {
     return Iri::fromIrirefValidated(
         "<http://www.w3.org/1999/02/22-rdf-syntax-ns#nil>");
+  } else if (ctx->numericLiteral()) {
+    // Keep the numeric literal as it was written (and not the result of
+    // `visit`, which would be printed differently, for example `1.0` as `1`),
+    // because it is later parsed by the Turtle parser (see
+    // `GraphTerm::toTripleComponent`). The call to `visit` reports an invalid
+    // literal.
+    visit(ctx->numericLiteral());
+    return Literal{ctx->numericLiteral()->getText()};
   } else {
-    return visitAlternative<Literal>(ctx->numericLiteral(),
-                                     ctx->booleanLiteral(), ctx->rdfLiteral());
+    return visitAlternative<Literal>(ctx->booleanLiteral(), ctx->rdfLiteral());
   }
 }
 
@@ -3388,38 +3395,47 @@ std::variant<int64_t, double> Visitor::visit(
 
 // ____________________________________________________________________________________
 namespace {
+// Parse the numeric literal `ctx` with the Turtle parser, which also parses the
+// input of the index. That way, a literal has the same value in a query as in
+// the index (for example, `1.0` is an `xsd:decimal` and hence a `double`, and
+// not the integer `1`).
 template <typename Ctx>
-std::variant<int64_t, double> parseNumericLiteral(Ctx* ctx, bool parseAsInt) {
-  try {
-    if (parseAsInt) {
-      return static_cast<int64_t>(std::stoll(ctx->getText()));
-    } else {
-      return std::stod(ctx->getText());
+std::variant<int64_t, double> parseNumericLiteral(Ctx* ctx) {
+  auto text = ctx->getText();
+  auto result = [ctx, &text]() -> TripleComponent {
+    try {
+      return RdfStringParser<TurtleParser<TokenizerCtre>>::parseTripleObject(
+          text);
+    } catch (const std::exception& e) {
+      SparqlQleverVisitor::reportError(
+          ctx, absl::StrCat("Could not parse numeric literal \"", text,
+                            "\": ", e.what()));
     }
-  } catch (const std::out_of_range& range) {
-    SparqlQleverVisitor::reportError(ctx, "Could not parse numeric literal \"" +
-                                              ctx->getText() +
-                                              "\" because it is out of range.");
+  }();
+  if (result.isInt()) {
+    return result.getInt();
   }
+  AD_CORRECTNESS_CHECK(result.isDouble());
+  return result.getDouble();
 }
 }  // namespace
 
 // ____________________________________________________________________________________
 std::variant<int64_t, double> Visitor::visit(
     Parser::NumericLiteralUnsignedContext* ctx) {
-  return parseNumericLiteral(ctx, ctx->INTEGER());
+  return parseNumericLiteral(ctx);
 }
 
 // ____________________________________________________________________________________
 std::variant<int64_t, double> Visitor::visit(
     Parser::NumericLiteralPositiveContext* ctx) {
-  return parseNumericLiteral(ctx, ctx->INTEGER_POSITIVE());
+  return parseNumericLiteral(ctx);
 }
 
 // ____________________________________________________________________________________
 std::variant<int64_t, double> Visitor::visit(
     Parser::NumericLiteralNegativeContext* ctx) {
-  return parseNumericLiteral(ctx, ctx->INTEGER_NEGATIVE());
+  return parseNumericLiteral(ctx);
 }
 
 // ____________________________________________________________________________________

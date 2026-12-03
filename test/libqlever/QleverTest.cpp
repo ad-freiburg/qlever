@@ -366,6 +366,43 @@ TEST(LibQlever, swapIndexAndViewsThrowsWithNonEmptyNamedCache) {
       HasSubstr("named result cache is not empty"));
 }
 
+// Test that a numeric literal in a query or update has the same value as the
+// same literal in the input of the index, which is parsed by the Turtle
+// parser. This is a regression test: numeric literals in triple patterns and
+// updates were once printed and parsed again, so `1.0` became the integer `1`
+// and `3.14159265358979` became `3.14159`.
+TEST(LibQlever, numericLiteralsInQueriesMatchTheIndex) {
+  Qlever qlever{buildTestEngineConfig(
+      "<int> <p> 1 . <decimal> <p> 1.0 . <double> <p> 1.0E0 . "
+      "<pi> <p> 3.14159265358979 . <fortyTwo> <p> 42 . "
+      "<fortyTwoDouble> <p> 4.2E1 .")};
+  auto tsv = ad_utility::MediaType::tsv;
+  auto subjects = [&qlever, tsv](std::string_view object) {
+    return qlever.query(
+        absl::StrCat("SELECT ?s { ?s <p> ", object, " } ORDER BY ?s"), tsv);
+  };
+  // `1.0` and `1.0E0` are both stored as the `double` 1.0.
+  EXPECT_EQ(subjects("1"), "?s\n<int>\n");
+  EXPECT_EQ(subjects("1.0"), "?s\n<decimal>\n<double>\n");
+  EXPECT_EQ(subjects("1.0E0"), "?s\n<decimal>\n<double>\n");
+  EXPECT_EQ(subjects("42"), "?s\n<fortyTwo>\n");
+  EXPECT_EQ(subjects("4.2E1"), "?s\n<fortyTwoDouble>\n");
+  EXPECT_EQ(subjects("3.14159265358979"), "?s\n<pi>\n");
+  EXPECT_EQ(subjects("3.14159"), "?s\n");
+
+  // The same for `VALUES`, for an update, and for the value that is inserted.
+  EXPECT_EQ(qlever.query(
+                "SELECT ?s { VALUES ?o { 1.0 } ?s <p> ?o } ORDER BY ?s", tsv),
+            "?s\n<decimal>\n<double>\n");
+  ad_utility::testing::applyUpdateToEngine(
+      qlever,
+      "INSERT DATA { <newDecimal> <p> 1.0 . <newPi> <p> "
+      "3.14159265358979 }");
+  EXPECT_EQ(subjects("1.0"), "?s\n<decimal>\n<double>\n<newDecimal>\n");
+  EXPECT_EQ(subjects("1"), "?s\n<int>\n");
+  EXPECT_EQ(subjects("3.14159265358979"), "?s\n<newPi>\n<pi>\n");
+}
+
 // _____________________________________________________________________________
 TEST(LibQlever, disableCaching) {
   EngineConfig ec =
