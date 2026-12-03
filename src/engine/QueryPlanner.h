@@ -167,6 +167,10 @@ class QueryPlanner {
     std::shared_ptr<Result> _cachedResult;
     uint64_t _idsOfIncludedNodes = 0;
     uint64_t _idsOfIncludedFilters = 0;
+    // The filters whose prefilters were already applied to the `IndexScan` of
+    // this plan (see `applyPrefiltersToIndexScans`), so that the `Filter` on
+    // top doesn't apply them again. Only set for the seed scans.
+    uint64_t idsOfPrefilteredFilters_ = 0;
     uint64_t idsOfIncludedTextLimits_ = 0;
     // The filters whose rectangle the result of this plan is already
     // restricted to (by the block prefilter of a scan or a
@@ -718,6 +722,23 @@ class QueryPlanner {
                               TextLimitMap& textLimits,
                               const SubtreePlanMatrix& children,
                               ReplacementPlans replacementPlans);
+
+  // Apply the prefilters of `filters` to the seed scans of this group graph
+  // pattern's own triples (the first `numTripleNodes` node ids), once, before
+  // the dynamic programming starts. A prefiltered scan is semantically
+  // interchangeable with the original one within the group, because every
+  // filter is applied to each final plan of the group at the latest at its
+  // end, and prefiltering only drops blocks without matching rows. Doing it
+  // here instead of in the `Filter` of every candidate plan evaluates each
+  // prefilter once per scan, not once per candidate, and gives the dynamic
+  // programming the prefiltered size estimates from the first round on. The
+  // `Filter`s on top of these scans skip the prefilters (see
+  // `SubtreePlan::idsOfPrefilteredFilters_`). The
+  // plans of nested groups (`OPTIONAL`, `MINUS`, subqueries) are left alone,
+  // and so are filters with a substitute (see `seedFilterSubstitutes`).
+  void applyPrefiltersToIndexScans(
+      SubtreePlanVec& seeds, size_t numTripleNodes,
+      const FiltersAndOptionalSubstitutes& filters) const;
 
   // Internal subroutine of `fillDpTab` that  only works on a single connected
   // component of the input. Throws if the subtrees in the `connectedComponent`
