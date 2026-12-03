@@ -4824,3 +4824,57 @@ TEST(QueryPlanner, plannerAllocationsCountTowardsMemoryLimit) {
   // When the tree is destroyed, the memory is released again.
   EXPECT_EQ(allocator.amountMemoryLeft(), memoryLeftBefore);
 }
+
+// Test that the scans of a group graph pattern are prefiltered at the seed
+// level (`QueryPlanner::applyPrefiltersToIndexScans`), so that the `Filter` on
+// top of the final plan sits on a prefiltered scan. With prefiltering disabled,
+// the scan stays as it is.
+TEST(QueryPlanner, prefilterIndexScans) {
+  auto qec = ad_utility::testing::getQec(
+      "<a> <p> 1 . <b> <p> 2 . <c> <p> 3 . <d> <p> 4 . <e> <p> 5 .");
+  std::string query = "SELECT * { ?x <p> ?o FILTER(?o > 3) }";
+
+  // A prefiltered scan is not cached (this is also how `FilterTest` checks
+  // for prefiltering).
+  auto scan = [](bool isPrefiltered) {
+    return ::testing::AllOf(
+        h::IndexScanFromStrings("?x", "<p>", "?o"),
+        h::RootOperation<IndexScan>(AD_PROPERTY(
+            IndexScan, canResultBeCached, ::testing::Eq(!isPrefiltered))));
+  };
+
+  h::expect(query, h::Filter("?o > 3", scan(true)), qec);
+
+  // A seed that is not an `IndexScan` is left as it is.
+  h::expect(
+      "SELECT * { ?text ql:contains-word \"test\" FILTER(?text > 3) }",
+      h::Filter("?text > 3", h::TextIndexScanForWord(Var{"?text"}, "test")),
+      getQecWithTextIndex());
+
+  [[maybe_unused]] const auto& rtp = setRuntimeParameterForTest<
+      &RuntimeParameters::enablePrefilterOnIndexScans_>(false);
+  h::expect(query, h::Filter("?o > 3", scan(false)), qec);
+}
+
+// Test that the rows for the query-level modifiers (`DISTINCT`, `GROUP BY`,
+// `ORDER BY`) keep only one plan per pruning key. Without a modifier, the
+// last row has one plan per sort order of the result. With a modifier, all
+// these plans end in the same operation and become indistinguishable, and a
+// subquery or group must not hand such duplicates to the outer planning,
+// where every pair of plans of two children is tried.
+TEST(QueryPlanner, queryLevelRowsArePrunedByKey) {
+  auto numPlans = [](const std::string& query) {
+    ParsedQuery pq = parseQuery(query);
+    return makeQueryPlanner().createExecutionTrees(pq, true).size();
+  };
+  std::string triples = "WHERE { ?x <p> ?y . ?y <q> ?z . ?z <r> ?w }";
+
+  // Several plans without a modifier, one per sort order.
+  EXPECT_GT(numPlans("SELECT ?x ?z " + triples), 1u);
+
+  // One plan with a modifier.
+  EXPECT_EQ(numPlans("SELECT DISTINCT ?x ?z " + triples), 1u);
+  EXPECT_EQ(numPlans("SELECT ?x (COUNT(?z) AS ?c) " + triples + " GROUP BY ?x"),
+            1u);
+  EXPECT_EQ(numPlans("SELECT ?x ?z " + triples + " ORDER BY ?z"), 1u);
+}
