@@ -695,7 +695,8 @@ IndexBuilderDataAsExternalVector IndexImpl::passFileForVocabulary(
     writer->readableName() = "internal vocabulary";
     return ad_utility::vocabulary_merger::mergeVocabulary(
         onDiskBase_, numPartialVocabularies, sortPred, *writer,
-        memoryLimitIndexBuilding(), blankNodeIriRegexes_, geoSortKeyFn);
+        memoryLimitVocabularyMerge_.value_or(memoryLimitIndexBuilding()),
+        blankNodeIriRegexes_, geoSortKeyFn);
   }();
   AD_LOG_DEBUG << "Finished merging partial vocabularies" << std::endl;
   idOfHasPatternDuringIndexBuilding_ =
