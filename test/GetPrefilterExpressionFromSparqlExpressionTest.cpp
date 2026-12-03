@@ -423,6 +423,41 @@ TEST(GetPrefilterExpressionFromSparqlExpression,
       pr(ge(IntId(10)), varX));
 }
 
+// `sameTerm(?x, <constant>)` reuses the prefilter of `?x = <constant>`.
+TEST(GetPrefilterExpressionFromSparqlExpression, getPrefilterExprForSameTerm) {
+  auto* qec = ad_utility::testing::getQec();
+  const auto& context = qec->getLocalVocabContext();
+  auto evalAndEqualityCheck = makeEvalAndEqualityCheck(context);
+  const Variable varX{"?x"};
+  const Variable varY{"?y"};
+  evalAndEqualityCheck(sameTermSprql(varX, IntId(1)), pr(eq(IntId(1)), varX));
+  evalAndEqualityCheck(sameTermSprql(IntId(1), varX), pr(eq(IntId(1)), varX));
+  evalAndEqualityCheck(sameTermSprql(varX, DoubleId(1.5)),
+                       pr(eq(DoubleId(1.5)), varX));
+  evalAndEqualityCheck(sameTermSprql(varX, L("\"lit\"")),
+                       pr(eq(LVE("\"lit\"", context)), varX));
+  evalAndEqualityCheck(sameTermSprql(I("<iri>"), varX),
+                       pr(eq(LVE("<iri>", context)), varX));
+  evalAndEqualityCheck(
+      andSprqlExpr(sameTermSprql(varX, IntId(1)), gtSprql(varY, IntId(0))),
+      pr(eq(IntId(1)), varX), pr(gt(IntId(0)), varY));
+
+  // No variable, or no constant.
+  evalAndEqualityCheck(sameTermSprql(IntId(1), IntId(1)));
+  evalAndEqualityCheck(sameTermSprql(varX, varY));
+  evalAndEqualityCheck(sameTermSprql(varX, strSprql(varY)));
+
+  // The `=` prefilter drops all blocks for NaN.
+  const Id nan = DoubleId(std::numeric_limits<double>::quiet_NaN());
+  evalAndEqualityCheck(sameTermSprql(varX, nan));
+  evalAndEqualityCheck(sameTermSprql(nan, varX));
+
+  // The complement of the `=` prefilter drops blocks that `!sameTerm` keeps.
+  evalAndEqualityCheck(notSprqlExpr(sameTermSprql(varX, IntId(1))));
+  evalAndEqualityCheck(notSprqlExpr(orSprqlExpr(
+      sameTermSprql(varX, IntId(1)), sameTermSprql(varX, IntId(2)))));
+}
+
 //______________________________________________________________________________
 // For this test we expect that no PrefilterExpression is available.
 TEST(GetPrefilterExpressionFromSparqlExpression,
