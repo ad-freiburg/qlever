@@ -739,3 +739,33 @@ TEST(BlobDiffProducer, stateDirectoryBookkeeping) {
       BlobDiffProducer::step(config, snapshotFile(3), stateDir + "_missing"),
       HasSubstr("Run `init` first"));
 }
+
+// Test that `init` rejects settings of the index build with which the RDF
+// parser of the weekly steps would give other `Id`s than the index build.
+TEST(BlobDiffProducer, nonDefaultParserSettingsAreRejected) {
+  std::string stateDir = freshDirectory();
+  std::string settingsFile = absl::StrCat(gtestCurrentTestName(), ".json");
+  absl::Cleanup cleanup = [&] {
+    fs::remove_all(stateDir);
+    ad_utility::deleteFile(settingsFile);
+  };
+  auto config = snapshotConfig();
+  config.settingsFile_ = settingsFile;
+  auto writeSettings = [&settingsFile](std::string_view settings) {
+    ad_utility::makeOfstream(settingsFile) << settings;
+  };
+
+  // A value that is not the default is rejected before anything is written.
+  writeSettings(
+      R"({"parser-integer-overflow-behavior": "all-integers-become-doubles"})");
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      BlobDiffProducer::init(config, snapshotFile(0), stateDir),
+      HasSubstr("parser-integer-overflow-behavior"));
+  EXPECT_FALSE(fs::exists(stateDir));
+
+  // The default value and other settings are accepted.
+  writeSettings(
+      R"({"parser-integer-overflow-behavior": "overflowing-integers-throw",
+          "num-triples-per-batch": 10000})");
+  EXPECT_NO_THROW(BlobDiffProducer::init(config, snapshotFile(0), stateDir));
+}

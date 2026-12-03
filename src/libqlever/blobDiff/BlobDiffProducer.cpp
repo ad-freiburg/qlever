@@ -118,6 +118,23 @@ EngineConfig engineConfigOf(const StatePaths& paths) {
   return config;
 }
 
+// Throw if the `settings` of the index build change how the RDF parser turns
+// integers into `Id`s. The weekly steps parse the Turtle files with the default
+// settings (see the `TODO` in `stepImpl`), so with such settings they would
+// neither find the integers of the index nor write the new ones like the index
+// build, and the blobs would silently become wrong.
+void throwIfParserSettingsAreNotDefault(const nlohmann::json& settings) {
+  static constexpr std::string_view key = "parser-integer-overflow-behavior";
+  static constexpr std::string_view defaultValue = "overflowing-integers-throw";
+  auto it = settings.find(key);
+  if (it != settings.end() && *it != defaultValue) {
+    throw std::runtime_error{absl::StrCat(
+        "The setting `", key, "` of the index build has to be `", defaultValue,
+        "` (the default) for the blob diffs, but it is ", it->dump(),
+        ". The weekly updates do not support other values yet.")};
+  }
+}
+
 // Decompress `compressedBlob` or throw.
 std::vector<char, Manager::BlobAllocator> decompressOrThrow(
     ql::span<const char> compressedBlob) {
@@ -256,6 +273,8 @@ std::vector<char> BlobDiffProducer::init(const BlobDiffConfig& config,
                                          const std::string& turtleFile,
                                          const std::string& stateDir) {
   StatePaths paths{stateDir};
+  auto settingsJson = config.readSettingsJson();
+  throwIfParserSettingsAreNotDefault(settingsJson);
   if (fs::exists(paths.dir_) &&
       fs::directory_iterator{paths.dir_} != fs::directory_iterator{}) {
     throw std::runtime_error{absl::StrCat(
@@ -274,7 +293,7 @@ std::vector<char> BlobDiffProducer::init(const BlobDiffConfig& config,
   }
   indexConfig.blankNodeIriRegexes_ = config.blankNodeIriRegexes_;
   indexConfig.prefixesForIdEncodedIris_ = config.prefixesForIdEncodedIris_;
-  indexConfig.settingsJson_ = config.readSettingsJson();
+  indexConfig.settingsJson_ = std::move(settingsJson);
   Qlever::buildIndex(indexConfig);
 
   Qlever qlever{engineConfigOf(paths)};
