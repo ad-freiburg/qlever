@@ -72,7 +72,6 @@ struct SameTermImpl {
   }
 };
 
-// _____________________________________________________________________________
 // `sameTerm` with a prefilter for `sameTerm(?x, <constant>)` and
 // `sameTerm(<constant>, ?x)`. The prefilter of `?x = <constant>` keeps a
 // superset of the blocks that `sameTerm` needs, so it is reused.
@@ -87,8 +86,8 @@ class SameTerm : public SameTermBase {
     // The complement of the `=` prefilter drops blocks that `!sameTerm` must
     // keep, e.g. a block that only contains `1.0` for `!sameTerm(?x, 1)`, so
     // no prefilter is used, because it would be wrong.
-    // TODO: Implement a dedicated prefilter for `sameTerm`, which can
-    // also be used for `!sameTerm`.
+    // TODO<RobinTF>: Implement a dedicated prefilter for `sameTerm`, which
+    // can also be used for `!sameTerm`.
     if (isNegated) {
       return {};
     }
