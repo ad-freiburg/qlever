@@ -77,31 +77,6 @@ void OptionalJoinConditionFilter::addCandidate(
 }
 
 // _____________________________________________________________________________
-void OptionalJoinConditionFilter::removeRowsThatAreNotKept(
-    IdTable& result, size_t begin, ql::span<const char> isKept) const {
-  const size_t numKept = ql::ranges::count(isKept, 1);
-  // Nothing to remove.
-  if (numKept == isKept.size()) {
-    return;
-  }
-  // Per column, move each kept row forward to the next free position.
-  for (size_t col = 0; col < result.numColumns(); ++col) {
-    decltype(auto) column = result.getColumn(col);
-    size_t target = begin;
-    for (size_t i = 0; i < isKept.size(); ++i) {
-      // Compact the kept rows.
-      if (isKept[i]) {
-        column[target] = column[begin + i];
-        ++target;
-      }
-    }
-    cancellationHandle_->throwIfCancelled();
-  }
-  // Cut off the rows that are left over at the end.
-  result.resize(begin + numKept);
-}
-
-// _____________________________________________________________________________
 void OptionalJoinConditionFilter::filterWrittenRows(
     IdTable& result, size_t begin,
     ql::span<const ad_utility::WrittenRow> writtenRows,
@@ -143,7 +118,7 @@ void OptionalJoinConditionFilter::filterWrittenRows(
   if (candidates_.size() > numCandidatesBefore) {
     candidatesVocab_.mergeWith(localVocab);
   }
-  removeRowsThatAreNotKept(result, begin, isKept);
+  result.keepOnlyRows(begin, isKept);
 }
 
 // _____________________________________________________________________________
@@ -195,7 +170,7 @@ void OptionalJoinConditionFilter::filterLeftRowsInOrder(
       }
     }
   }
-  removeRowsThatAreNotKept(result, begin, isKept);
+  result.keepOnlyRows(begin, isKept);
   if (firstPair.has_value()) {
     // The left row of the candidate has ended without a match, so its row with
     // UNDEF comes before the rows of this call.

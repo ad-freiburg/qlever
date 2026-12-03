@@ -825,6 +825,33 @@ class IdTable {
     erase(it, it + 1);
   }
 
+  // Keep only those of the rows `begin + i` for which `isKept[i]` is true, and
+  // erase the others. The kept rows stay in the same order, the rows before
+  // `begin` are not changed. Requires `begin + isKept.size() == size()`.
+  CPP_member auto keepOnlyRows(size_t begin, ql::span<const char> isKept)
+      -> CPP_ret(void)(requires(!isView)) {
+    AD_CONTRACT_CHECK(begin + isKept.size() == size());
+    // The rows before the first erased row stay where they are, the following
+    // runs of kept rows are moved forward (as intervals of indices in
+    // `isKept`).
+    const auto end = isKept.end();
+    const auto firstErased = ql::ranges::find(isKept.begin(), end, 0);
+    std::vector<std::pair<size_t, size_t>> runs;
+    for (auto it = ql::ranges::find(firstErased, end, 1); it != end;) {
+      const auto runEnd = ql::ranges::find(it, end, 0);
+      runs.emplace_back(it - isKept.begin(), runEnd - isKept.begin());
+      it = ql::ranges::find(runEnd, end, 1);
+    }
+    for (auto& column : data()) {
+      auto target = column.begin() + begin + (firstErased - isKept.begin());
+      for (auto [runBegin, runEnd] : runs) {
+        target = std::copy(column.begin() + begin + runBegin,
+                           column.begin() + begin + runEnd, target);
+      }
+    }
+    resize(begin + ql::ranges::count(isKept, 1));
+  }
+
   // Add all entries from the `table` at the end of this IdTable.
   // If `beginIdx` and/or `endIdx` are specified, then only the subrange
   // `[beginIdx, endIdx)` from the input is taken.

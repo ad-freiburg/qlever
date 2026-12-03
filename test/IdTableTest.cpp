@@ -615,6 +615,47 @@ TEST(IdTable, erase) {
   ASSERT_EQ(0u, t1.size());
 }
 
+// _____________________________________________________________________________
+// The rows before `begin` stay, of the others only the kept ones, in order.
+TEST(IdTable, keepOnlyRows) {
+  auto table = makeIdTableFromVector(
+      {{1, 10}, {2, 20}, {3, 30}, {4, 40}, {5, 50}, {6, 60}});
+  table.keepOnlyRows(1, std::vector<char>{1, 0, 0, 1, 1});
+  EXPECT_EQ(table, makeIdTableFromVector({{1, 10}, {2, 20}, {5, 50}, {6, 60}}));
+}
+
+// _____________________________________________________________________________
+// Several runs of kept rows after the first removed row are moved forward one
+// after the other.
+TEST(IdTable, keepOnlyRowsSeveralRuns) {
+  auto table = makeIdTableFromVector({{1}, {2}, {3}, {4}, {5}, {6}, {7}});
+  table.keepOnlyRows(0, std::vector<char>{1, 0, 1, 1, 0, 0, 1});
+  EXPECT_EQ(table, makeIdTableFromVector({{1}, {3}, {4}, {7}}));
+}
+
+// _____________________________________________________________________________
+TEST(IdTable, keepOnlyRowsAllKept) {
+  auto table = makeIdTableFromVector({{1}, {2}, {3}});
+  table.keepOnlyRows(0, std::vector<char>{1, 1, 1});
+  EXPECT_EQ(table, makeIdTableFromVector({{1}, {2}, {3}}));
+}
+
+// _____________________________________________________________________________
+// Only the rows before `begin` stay.
+TEST(IdTable, keepOnlyRowsNoneKept) {
+  auto table = makeIdTableFromVector({{1}, {2}, {3}});
+  table.keepOnlyRows(1, std::vector<char>{0, 0});
+  EXPECT_EQ(table, makeIdTableFromVector({{1}}));
+}
+
+// _____________________________________________________________________________
+// `isKept` has to cover all rows from `begin` on.
+TEST(IdTable, keepOnlyRowsWrongSizeThrows) {
+  auto table = makeIdTableFromVector({{1}, {2}, {3}});
+  EXPECT_THROW(table.keepOnlyRows(0, std::vector<char>{1, 1}),
+               ad_utility::Exception);
+}
+
 TEST(IdTable, iterating) {
   constexpr size_t NUM_ROWS = 42;
   constexpr size_t NUM_COLS = 17;

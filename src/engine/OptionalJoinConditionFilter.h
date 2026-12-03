@@ -145,11 +145,6 @@ class OptionalJoinConditionFilter : public ad_utility::RowFilter {
   // Store row `row` of `leftColumns` as a new candidate.
   void addCandidate(const IdTableView<0>& leftColumns, size_t row);
 
-  // Keep only the rows `begin + i` of `result` for which `isKept[i]` is true.
-  // The order of the kept rows stays the same.
-  void removeRowsThatAreNotKept(IdTable& result, size_t begin,
-                                ql::span<const char> isKept) const;
-
   // The part of `filterWrittenRows` for `leftRowsInOrder_`, see the comment
   // above the class. `isKept` is as in `filterWrittenRows`.
   void filterLeftRowsInOrder(IdTable& result, size_t begin,
