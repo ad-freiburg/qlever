@@ -1838,6 +1838,23 @@ TEST(QueryPlanner, SpatialJoinCycleAsSemiJoin) {
   EXPECT_THAT(columns(three, {"?f", "?r"}),
               matchesIdTableFromVector({{id("<f1>"), id("<r1>")}}));
 
+  // A clique of four variables: three of the six relations are semi-joins
+  // with different pairs of variables (so there is a `Sort` between them),
+  // and all three take their columns from the plan below the semi-joins (with
+  // three `SpatialJoin`s), so there are 3 + 3 * 7 of them.
+  std::vector<std::string> fhrt{"?f", "?h", "?r", "?t"};
+  auto clique = plan(
+      "?h <g> ?hg . ?t <q> ?tg . FILTER geof:sfIntersects(?fg, ?hg) "
+      "FILTER geof:sfContains(?fg, ?rg) FILTER geof:sfContains(?fg, ?tg) "
+      "FILTER geof:sfContains(?hg, ?rg) FILTER geof:sfContains(?hg, ?tg) "
+      "FILTER geof:sfContains(?rg, ?tg)",
+      fhrt);
+  EXPECT_EQ(countOperations<ExistsJoin>(*clique), 3);
+  EXPECT_EQ(countOperations<SpatialJoin>(*clique), 24);
+  EXPECT_THAT(columns(clique, fhrt),
+              matchesIdTableFromVector(
+                  {{id("<f1>"), id("<f1>"), id("<r1>"), id("<t1>")}}));
+
   // A plan that is not deterministic (here because of `RAND()`): no
   // semi-join, because its clones could have other rows, so the regular
   // filter fails.

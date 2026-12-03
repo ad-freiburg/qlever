@@ -56,6 +56,7 @@
 #include "engine/operation/PathSearch.h"
 #include "engine/operation/RowNumber.h"
 #include "engine/operation/Service.h"
+#include "engine/operation/Sort.h"
 #include "engine/operation/SpatialJoin.h"
 #include "engine/operation/TextIndexScanForEntity.h"
 #include "engine/operation/TextIndexScanForWord.h"
@@ -2645,18 +2646,31 @@ std::optional<SubtreePlan> QueryPlanner::createSemiJoinWithSubstitute(
   }
 
   // Find the `base` of `plan` below the semi-joins (a `Filter` of an
-  // `ExistsJoin`) on top of it, for example for the other filters of a cycle.
+  // `ExistsJoin`) directly on top of it, for example for the other filters of
+  // a cycle. A `Sort` between two semi-joins (added by an `ExistsJoin` with
+  // other join columns than the one below) is skipped.
   //
-  // NOTE: The values of `base` are a superset of those of `plan`, because a
+  // NOTE 1: The values of `base` are a superset of those of `plan`, because a
   // semi-join only removes rows, so the `ExistsJoin` with `plan` below still
   // keeps exactly the right rows. With the clones of `plan` instead, each
   // further semi-join would contain three copies of the previous one, and the
   // size of the tree would grow exponentially with the number of semi-joins.
+  //
+  // NOTE 2: This still happens for semi-joins with another operation in
+  // between (for example, the `SpatialJoin` for one more geometry of a clique
+  // of geometric relations).
   const QueryExecutionTree* base = plan._qet.get();
-  while (auto filter = std::dynamic_pointer_cast<const Filter>(
-             base->getRootOperation())) {
-    auto existsJoin = std::dynamic_pointer_cast<const ExistsJoin>(
-        filter->getSubtree()->getRootOperation());
+  while (true) {
+    const QueryExecutionTree* tree = base;
+    if (std::dynamic_pointer_cast<const Sort>(tree->getRootOperation())) {
+      tree = tree->getRootOperation()->getChildren().front();
+    }
+    auto filter =
+        std::dynamic_pointer_cast<const Filter>(tree->getRootOperation());
+    auto existsJoin = filter == nullptr
+                          ? nullptr
+                          : std::dynamic_pointer_cast<const ExistsJoin>(
+                                filter->getSubtree()->getRootOperation());
     if (existsJoin == nullptr) {
       break;
     }
