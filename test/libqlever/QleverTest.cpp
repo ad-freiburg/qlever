@@ -372,6 +372,8 @@ TEST(LibQlever, swapIndexAndViewsThrowsWithNonEmptyNamedCache) {
 // updates were once printed and parsed again, so `1.0` became the integer `1`
 // and `3.14159265358979` became `3.14159`.
 TEST(LibQlever, numericLiteralsInQueriesMatchTheIndex) {
+  // An index with the integers `1` and `42`, the same values as a decimal and
+  // as a double, and a decimal with 15 significant digits.
   Qlever qlever{buildTestEngineConfig(
       "<int> <p> 1 . <decimal> <p> 1.0 . <double> <p> 1.0E0 . "
       "<pi> <p> 3.14159265358979 . <fortyTwo> <p> 42 . "
