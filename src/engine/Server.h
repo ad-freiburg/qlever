@@ -193,13 +193,6 @@ class Server {
       co_return;
     }
 
-    // Same signature as the corresponding function of `HttpMessageSender`.
-    // There is no connection that could be closed, so the callback is never
-    // called.
-    [[nodiscard]] auto callOnClientDisconnect(std::function<void()>) {
-      return absl::Cleanup{[]() {}};
-    }
-
     ResponseT response_;
   };
 

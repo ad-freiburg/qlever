@@ -167,23 +167,15 @@ CPP_template_def(typename RequestT, typename SendT)(
 Awaitable<void> Server::handleHttpRequest(RequestT request, SendT& send) {
   using namespace ad_utility::httpUtils;
 
-  // Like `send`, but with the access control headers added to each response.
-  struct SendWithAccessControlHeaders {
-    SendT& send_;
-    Awaitable<void> operator()(ResponseT response,
-                               net::any_io_executor bodyExecutor) const {
-      response.set(http::field::access_control_allow_origin, "*");
-      response.set(http::field::access_control_allow_headers, "*");
-      response.set(http::field::access_control_allow_methods,
-                   "GET, POST, OPTIONS");
-      co_return co_await send_(std::move(response), std::move(bodyExecutor));
-    }
-    [[nodiscard]] auto callOnClientDisconnect(
-        std::function<void()> onDisconnect) const {
-      return send_.callOnClientDisconnect(std::move(onDisconnect));
-    }
+  auto sendWithAccessControlHeaders =
+      [&send](ResponseT response,
+              net::any_io_executor bodyExecutor) -> Awaitable<void> {
+    response.set(http::field::access_control_allow_origin, "*");
+    response.set(http::field::access_control_allow_headers, "*");
+    response.set(http::field::access_control_allow_methods,
+                 "GET, POST, OPTIONS");
+    co_return co_await send(std::move(response), std::move(bodyExecutor));
   };
-  SendWithAccessControlHeaders sendWithAccessControlHeaders{send};
 
   if (request.method() == http::verb::options) {
     AD_LOG_INFO << std::endl;
@@ -907,18 +899,6 @@ Awaitable<void> Server::processSparqlOperation(
         AD_CORRECTNESS_CHECK(query.hasSelectClause() || query.hasAskClause() ||
                              query.hasConstructClause());
         metrics_->startedSparqlOperations_->Add(1, {OperationType::query});
-        // Cancel the query when the client closes the connection, because
-        // then nobody waits for the result anymore.
-        //
-        // NOTE: An update is deliberately not cancelled in that case. It
-        // changes the data, and a client may well send an update without
-        // waiting for the response.
-        auto stopCancellingOnDisconnect = send.callOnClientDisconnect(
-            [weakHandle = std::weak_ptr{cancellationHandle}]() {
-              if (auto handle = weakHandle.lock()) {
-                handle->cancel(ad_utility::CancellationState::MANUAL);
-              }
-            });
         // Queries run against a consistent snapshot taken at the start of the
         // request, so build the execution context from that snapshot here.
         auto runningQuery = checkClientQueryTimeBudget(clientIp, accessTokenOk);
