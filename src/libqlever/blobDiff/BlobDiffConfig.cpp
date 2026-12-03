@@ -156,9 +156,16 @@ BlobDiffConfig parseConfig(const YAML::Node& yaml) {
   if (hasKey(yaml, "blob")) {
     const YAML::Node blob = yaml["blob"];
     checkKeys(blob, "blob",
-              {"excludedEntryRegexes", "diffCompressionLevel", "diffChecksum"});
+              {"excludedEntryRegexes", "compressionLevel",
+               "diffCompressionLevel", "diffChecksum"});
     config.excludedEntryRegexes_ =
         getStringsOr(blob, "excludedEntryRegexes", "blob");
+    config.blobCompressionLevel_ = getOr<int>(blob, "compressionLevel", "blob",
+                                              config.blobCompressionLevel_);
+    if (config.blobCompressionLevel_ < -100 ||
+        config.blobCompressionLevel_ > 22) {
+      configError("`blob.compressionLevel` has to be in [-100, 22].");
+    }
     config.diffCompressionLevel_ = getOr<int>(
         blob, "diffCompressionLevel", "blob", config.diffCompressionLevel_);
     if (config.diffCompressionLevel_ < 1 || config.diffCompressionLevel_ > 22) {
@@ -267,6 +274,7 @@ YAML::Node toNode(const BlobDiffConfig& config) {
   index["settingsFile"] = config.settingsFile_;
   YAML::Node blob = yaml["blob"];
   blob["excludedEntryRegexes"] = config.excludedEntryRegexes_;
+  blob["compressionLevel"] = config.blobCompressionLevel_;
   blob["diffCompressionLevel"] = config.diffCompressionLevel_;
   blob["diffChecksum"] = std::string{config.diffChecksumType_.toString()};
   YAML::Node geo = yaml["geoCompaction"];
@@ -366,10 +374,11 @@ std::string BlobDiffConfig::fingerprint() const {
   auto yaml = toNode(*this);
   // Remove the settings that influence neither the content of the index nor
   // the decompressed blob: the geo compaction thresholds, the number of
-  // threads, the compression level of the diffs, and the checksums of the
-  // diffs.
+  // threads, the compression levels of the blobs and of the diffs, and the
+  // checksums of the diffs.
   yaml.remove("geoCompaction");
   yaml["index"].remove("numThreads");
+  yaml["blob"].remove("compressionLevel");
   yaml["blob"].remove("diffCompressionLevel");
   yaml["blob"].remove("diffChecksum");
   // Replace the path of the settings file by its content.

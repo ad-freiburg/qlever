@@ -38,6 +38,7 @@ TEST(BlobDiffConfig, parsing) {
   EXPECT_DOUBLE_EQ(config.maxDeadShapeRatio_, 0.3);
   EXPECT_EQ(config.diffCompressionLevel_,
             blobDiff::defaultBlobDiffCompressionLevel);
+  EXPECT_EQ(config.blobCompressionLevel_, defaultBlobCompressionLevel);
   EXPECT_EQ(config.diffChecksumType_, blobDiff::BlobChecksumType::none);
   ASSERT_EQ(config.namedQueries_.size(), 5u);
   EXPECT_EQ(config.namedQueries_[2].name_, "streetGeometries");
@@ -179,6 +180,19 @@ TEST(BlobDiffConfig, parsing) {
   AD_EXPECT_THROW_WITH_MESSAGE(
       parse("blob:\n  diffCompressionLevel: 23\nnamedQueries: []"),
       HasSubstr("diffCompressionLevel"));
+  // The compression level of the blobs, also a negative one.
+  for (int level : {-100, -3, 1, 22}) {
+    EXPECT_EQ(parse(absl::StrCat("blob:\n  compressionLevel: ", level,
+                                 "\nnamedQueries: []"))
+                  .blobCompressionLevel_,
+              level);
+  }
+  for (int level : {-101, 23}) {
+    AD_EXPECT_THROW_WITH_MESSAGE(
+        parse(absl::StrCat("blob:\n  compressionLevel: ", level,
+                           "\nnamedQueries: []")),
+        HasSubstr("`blob.compressionLevel` has to be in [-100, 22]"));
+  }
   // The checksums of the diffs.
   for (blobDiff::BlobChecksumType type : blobDiff::BlobChecksumType::all()) {
     auto parsed = parse(
@@ -245,6 +259,7 @@ TEST(BlobDiffConfig, fingerprint) {
   auto changed = config;
   changed.numThreads_ = 1;
   changed.diffCompressionLevel_ = 3;
+  changed.blobCompressionLevel_ = 7;
   changed.diffChecksumType_ = blobDiff::BlobChecksumType::sha256;
   changed.maxGeoSegments_ = 2;
   changed.maxDeadShapeRatio_ = 0.9;
