@@ -133,16 +133,15 @@ class BasicIdColumnIterator {
 
   // Compares only `payload_`: both pointers always advance together, so equal
   // payload pointers imply equal datatype pointers (see the check below).
-  //
-  // Hidden friends, not members, so that a mutable and a const iterator can be
-  // compared in both orders also in C++17 (the mutable one converts via the
-  // constructor above; with members only C++20 does, via reversed candidates).
   static auto compareThreeWay(const BasicIdColumnIterator& a,
                               const BasicIdColumnIterator& b) {
     AD_EXPENSIVE_CHECK(ql::compareThreeWay(a.payload_, b.payload_) ==
                        ql::compareThreeWay(a.datatype_, b.datatype_));
     return ql::compareThreeWay(a.payload_, b.payload_);
   }
+  // The operators of this macro (`<=>`, or `<`, `<=`, `>`, `>=` in C++17) and
+  // `==` and `!=` below are hidden friends, not members, so that a mutable and
+  // a const iterator can be compared in both orders also in C++17.
   QL_DEFINE_CUSTOM_THREEWAY_OPERATOR(BasicIdColumnIterator)
 
   // Compares only `payload_`, see `compareThreeWay`.
