@@ -7,6 +7,7 @@
 #ifndef QLEVER_SRC_LIBQLEVER_QLEVER_H
 #define QLEVER_SRC_LIBQLEVER_QLEVER_H
 
+#include <absl/functional/function_ref.h>
 #include <gtest/gtest_prod.h>
 
 #include <algorithm>
@@ -54,6 +55,11 @@
 #include "util/memorySize/MemorySize.h"
 
 namespace qlever {
+
+namespace blobDiff {
+// Forward declaration, see `libqlever/blobDiff/TurtleDelta.h`.
+struct TripleDelta;
+}  // namespace blobDiff
 
 // The common configuration shared by the index building and query execution.
 struct CommonConfig {
@@ -125,12 +131,16 @@ struct IndexBuilderConfig : CommonConfig {
   // compromise that favors large scans; see `DEFAULT_INDEX_ROWS_PER_BLOCK`.
   std::optional<size_t> indexRowsPerBlock_;
 
-  // Filename of a JSON file with additional settings. Examples can be seen in
+  // Additional settings as a JSON object, typically the content of the file
+  // `--settings-file` of `qlever-index`. With the default `{}`, the default
+  // settings are used, and `null` is treated like `{}`. Examples can be seen in
   // https://github.com/ad-freiburg/qlever-control/tree/main/src/qlever/Qleverfiles
-  // If empty, default settings are used.
   //
-  // NOTE: The practically most relevant key, for which a non-default value is
-  // often needed, is `num-triples-per-batch`. In determines the number of
+  // NOTE 1: In the WASM bindings, this is the property `settingsJson`. It
+  // takes the JSON as a string, where the empty string means `{}`.
+  //
+  // NOTE 2: The practically most relevant key, for which a non-default value is
+  // often needed, is `num-triples-per-batch`. It determines the number of
   // triples processed at once during index building by a single thread. If this
   // batch size is too small, there is an overhead of merging the related
   // intermediate files. If this batch size is too large, then the memory
@@ -138,7 +148,7 @@ struct IndexBuilderConfig : CommonConfig {
   //
   // TODO: The reason for this JSON is historical. We should have an own
   // parameter for each of the possible settings in the JSON file.
-  std::string settingsFile_;
+  nlohmann::json settingsJson_ = nlohmann::json::object();
 
   // Specify how Qlever stores its mapping from IRIs and literals to internal
   // IDs. See `src/index/vocabulary/VocabularyType.h` for the possible options.
@@ -409,6 +419,17 @@ class Qlever : public ad_utility::NoCopyNoMove {
   // `operation` is not supported for such an instance.
   void throwIfLoadedFromBlob(std::string_view operation) const;
 
+  // The common part of `applyUpdate` and `applyTripleDelta`: throw if
+  // `isLoadedFromBlob()` (with the `operation` in the message), apply the
+  // `modification` to the `deltaTriples`, add the counts before and after to
+  // the `UpdateMetadata` it returns, and clear the query and named-result
+  // caches, because all their entries have been invalidated by the
+  // modification.
+  UpdateMetadata applyToDeltaTriplesImpl(
+      std::string_view operation, DeltaTriples& deltaTriples,
+      absl::FunctionRef<UpdateMetadata(DeltaTriples&)> modification,
+      ad_utility::timer::TimeTracer& tracer);
+
  public:
   // Build an index, using an `IndexBuilderConfig` as explained above.
   static void buildIndex(IndexBuilderConfig config);
@@ -613,6 +634,14 @@ class Qlever : public ad_utility::NoCopyNoMove {
       ad_utility::timer::TimeTracer& tracer =
           ad_utility::timer::DEFAULT_TIME_TRACER);
 
+  // Apply the `delta` (see `blobDiff::computeTripleDelta`) to the delta triples
+  // of the current index in a single modification, and return metadata about
+  // the update (the counts before and after). Like `applyUpdate`, also clear
+  // the query and named-result caches, and throw if the index was loaded from a
+  // blob. The `delta` must have been computed for the current index, that is
+  // `indexSnapshot()`, which is checked.
+  UpdateMetadata applyTripleDelta(blobDiff::TripleDelta delta);
+
   // Plan, parse, and execute the given `query` and pin the result to the cache
   // with the given options (name and possibly request for building a geometry
   // index). This result can then be reused in a query as follows: `SERVICE
@@ -744,6 +773,12 @@ class Qlever : public ad_utility::NoCopyNoMove {
   // between two reads.
   std::shared_ptr<IndexAndViews> indexAndViewsSnapshot() const {
     return *indexAndViews_.rlock();
+  }
+
+  // Return the `Index` of `indexAndViewsSnapshot()`. The returned pointer keeps
+  // the complete snapshot alive (via the aliasing constructor of `shared_ptr`).
+  std::shared_ptr<const Index> indexSnapshot() const {
+    return getPointerPair(indexAndViewsSnapshot()).first;
   }
 
   // Atomically swap in a freshly built `IndexAndViews`. The old instance stays
