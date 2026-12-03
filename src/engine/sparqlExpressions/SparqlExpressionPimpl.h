@@ -8,6 +8,7 @@
 #include <optional>
 #include <vector>
 
+#include "backports/span.h"
 #include "engine/VariableToColumnMap.h"
 #include "engine/sparqlExpressions/PrefilterExpressionIndex.h"
 #include "rdfTypes/Variable.h"
@@ -159,6 +160,16 @@ class SparqlExpressionPimpl {
   // expression per conjunct (from left to right). The conjuncts share the
   // subtrees of this expression, which is not changed.
   std::vector<SparqlExpressionPimpl> splitConjunction() const;
+
+  // The inverse of `splitConjunction`: Return the `&&` of all `expressions`,
+  // which must not be empty. The result shares the `expressions` instead of
+  // copying them and is evaluated as a single `&&`. Its conjuncts are opaque
+  // to the expression tree, so `getExistsExpressions` and the methods for
+  // `FILTER`s (estimates, prefilters, ...) don't see inside of them. In
+  // particular, the `ExistsJoin`s for the `expressions` have to be added for
+  // each of them, not for the result.
+  static SparqlExpressionPimpl makeConjunction(
+      ql::span<const SparqlExpressionPimpl> expressions);
 
   // Convenience functions, that delegate to the respective `SparqlExpression`.
   std::vector<const SparqlExpression*> getExistsExpressions() const;

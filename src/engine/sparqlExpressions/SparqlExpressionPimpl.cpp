@@ -5,6 +5,8 @@
 
 #include "engine/sparqlExpressions/SparqlExpressionPimpl.h"
 
+#include <absl/strings/str_cat.h>
+
 #include "backports/algorithm.h"
 #include "engine/sparqlExpressions/LiteralExpression.h"
 #include "engine/sparqlExpressions/NaryExpression.h"
@@ -90,6 +92,82 @@ std::vector<SparqlExpressionPimpl> SparqlExpressionPimpl::splitConjunction()
   };
   split(*_pimpl, split);
   return result;
+}
+
+namespace {
+// A conjunct of `makeConjunction`, which only forwards to the expression that
+// it shares. It has no children, so the expression tree ends here (see the
+// comment of `makeConjunction`), and it doesn't support aggregates.
+class SharedConjunct : public SparqlExpression {
+  SparqlExpressionPimpl wrapped_;
+  // The variables of `wrapped_`, because `containedVariables` can only follow
+  // the children of an expression. Therefore `EXISTS` is no scope boundary
+  // here (see `containedVariables(excludeExists)`).
+  std::vector<Variable> variables_;
+
+ public:
+  explicit SharedConjunct(const SparqlExpressionPimpl& wrapped)
+      : wrapped_{wrapped},
+        variables_{::ranges::to_vector(
+            wrapped.containedVariables() |
+            ql::views::transform([](const Variable* v) { return *v; }))} {}
+
+  // ___________________________________________________________________________
+  ExpressionResult evaluate(EvaluationContext* context) const override {
+    return wrapped_.getPimpl()->evaluate(context);
+  }
+
+  // ___________________________________________________________________________
+  std::string getCacheKey(const VariableToColumnMap& varColMap) const override {
+    return wrapped_.getCacheKey(varColMap);
+  }
+
+  // ___________________________________________________________________________
+  bool isDeterministic() const override { return wrapped_.isDeterministic(); }
+
+  // ___________________________________________________________________________
+  bool isResultAlwaysDefined(
+      const VariableToColumnMap& varColMap) const override {
+    return wrapped_.isResultAlwaysDefined(varColMap);
+  }
+
+  // ___________________________________________________________________________
+  std::vector<Variable> getUnaggregatedVariables() const override {
+    return wrapped_.getUnaggregatedVariables();
+  }
+
+  // ___________________________________________________________________________
+  bool readsAllVisibleColumns() const override {
+    return wrapped_.readsAllVisibleColumns();
+  }
+
+ private:
+  // ___________________________________________________________________________
+  ql::span<Ptr> childrenImpl() override { return {}; }
+
+  // ___________________________________________________________________________
+  ql::span<const Variable> getContainedVariablesNonRecursive() const override {
+    return variables_;
+  }
+};
+}  // namespace
+
+// _____________________________________________________________________________
+SparqlExpressionPimpl SparqlExpressionPimpl::makeConjunction(
+    ql::span<const SparqlExpressionPimpl> expressions) {
+  AD_CONTRACT_CHECK(!expressions.empty());
+  if (expressions.size() == 1) {
+    return expressions.front();
+  }
+  SparqlExpression::Ptr result =
+      std::make_unique<SharedConjunct>(expressions.front());
+  std::string descriptor = expressions.front().getDescriptor();
+  for (const auto& expression : expressions.subspan(1)) {
+    result = makeAndExpression(std::move(result),
+                               std::make_unique<SharedConjunct>(expression));
+    absl::StrAppend(&descriptor, " && ", expression.getDescriptor());
+  }
+  return {std::move(result), std::move(descriptor)};
 }
 
 // ___________________________________________________________________________
