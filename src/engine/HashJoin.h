@@ -18,6 +18,7 @@
 
 #include "engine/idTable/IdTable.h"
 #include "global/Id.h"
+#include "index/LocalVocab.h"
 #include "util/AllocatorWithLimit.h"
 #include "util/BitUtils.h"
 
@@ -40,8 +41,9 @@ class HashJoin {
   // log2 of the hash table capacity, determined at runtime from the total
   // number of build-side rows.
   uint64_t numBucketBits_ = 0;
-  std::vector<IdTable> partitions_;
   AllocatorWithLimit<Id> allocator_;
+  std::vector<IdTable> partitions_;
+  LocalVocab localVocab_{allocator_};
 
   // TODO: Partition / Repartitioning:
   // Repartition with more radix bits if the largest partition (estimated hash
@@ -71,6 +73,34 @@ class HashJoin {
   size_t getBucketBits(uint64_t hash) const {
     return bitMaskForLowerBits(numBucketBits_) & hash;
   }
+  // Add all rows of `buildChunk` to the partition given by the radix bits of
+  // the hash of their join column. The hash is stored as an additional column
+  // at index 0, followed by the columns of `buildChunk`. `localVocab` is merged
+  // into the vocab of this `HashJoin`, so `buildChunk` may be destroyed
+  // afterwards. Can be called once per chunk of the build side.
+  //
+  // Requires: the join column is at index 0, `buildChunk` has the number of
+  // columns given in the constructor, and the join column contains no UNDEF.
+  void addBuildChunk(const IdTableView<0>& buildChunk,
+                     const LocalVocab& localVocab) {
+    AD_CONTRACT_CHECK(
+        buildChunk.numColumns() + 1 == partitions_[0].numColumns(),
+        "buildChunk should have the same number of columns as the partitions, "
+        "minus one for the hash");
+    AD_CONTRACT_CHECK(
+        !ql::ranges::any_of(buildChunk.getColumn(0), Id::isUndefinedL),
+        "UNDEF values not supported in the join column.");
+    for (auto auto& row : buildChunk) {
+      uint64_t hash = hashKey(row[0]);
+      auto& partition = partitions_[getRadixBits(hash)];
+      partition.emplace_back();
+      partition.back()[0] = Id::fromBits(hash);
+      for (size_t i = 0; i < row.numColumns(); ++i) {
+        partition.back()[i + 1] = row[i];
+      }
+    }
+    localVocab_.mergeWith(localVocab);
+  }
 
  private:
   // Only called by the repartitioning step, which rebuilds `partitions_`.
@@ -83,7 +113,7 @@ class HashJoin {
                       ", but was ", numRadixBits);
     numRadixBits_ = numRadixBits;
   }
-  // Only called after the partitioning phase. TODO: ausfürlicher beschreiben
+  // Only called after the partitioning phase. TODO: more details
   void setNumBucketBits(uint64_t numBucketBits) {
     bool isValid = 64 - numSaltBits_ - numRadixBits_ >= numBucketBits;
     AD_CONTRACT_CHECK(isValid, "numBucketBits would overlap with radix bits.");
