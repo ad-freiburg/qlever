@@ -1447,6 +1447,46 @@ TEST(SpatialJoin, InvalidGeometriesAreExcludedFromNonEmptyCheck) {
                   "invalid or unsupported geometry literals (?b: 2)")));
 }
 
+// Test that the size estimate of a `SpatialJoin` with a selectivity for its
+// prefiltered geometry side saturates if it does not fit into 64 bits.
+TEST(SpatialJoin, SizeEstimateWithGeometrySideSelectivitySaturates) {
+  auto* qec = ad_utility::testing::getQec();
+
+  // Two children with one point each. Return the size estimate of a
+  // `SpatialJoin` of them with the given `selectivity` after setting the size
+  // estimates of both children to `sizeOfChildren`.
+  auto getSizeEstimate = [&](uint64_t sizeOfChildren, double selectivity) {
+    auto makeChild = [&](std::string variable) {
+      auto child = ad_utility::makeExecutionTree<ValuesForTesting>(
+          qec, makeIdTableFromVector({{ValueId::makeFromGeoPoint({0, 0})}}),
+          std::vector<std::optional<Variable>>{Variable{std::move(variable)}});
+      std::dynamic_pointer_cast<ValuesForTesting>(child->getRootOperation())
+          ->sizeEstimate() = sizeOfChildren;
+      return child;
+    };
+    auto spatialJoin = ad_utility::makeExecutionTree<SpatialJoin>(
+        qec,
+        SpatialJoinConfiguration{
+            LibSpatialJoinConfig{SpatialJoinType::CONTAINS}, Variable{"?a"},
+            Variable{"?b"}, std::nullopt, PayloadVariables::all(),
+            SpatialJoinAlgorithm::LIBSPATIALJOIN},
+        makeChild("?a"), makeChild("?b"));
+    std::dynamic_pointer_cast<SpatialJoin>(spatialJoin->getRootOperation())
+        ->setGeometrySideSelectivity(selectivity);
+    return spatialJoin->getSizeEstimate();
+  };
+
+  // An estimate that fits is the product of the sizes and the selectivity,
+  // and at least one.
+  EXPECT_EQ(getSizeEstimate(1'000'000, 0.5), 500'000'000'000);
+  EXPECT_EQ(getSizeEstimate(10, 0.001), 1);
+
+  // For all geometries of OSM on both sides, the estimate is `2.7 * 10^19`,
+  // which is more than the largest `uint64_t` (and was cast to zero before).
+  EXPECT_EQ(getSizeEstimate(12'263'925'132, 0.18),
+            std::numeric_limits<uint64_t>::max());
+}
+
 // Test that no geometry of the larger side is added if the smaller side has no
 // valid geometry, also for a join type that otherwise adds geometries outside
 // of the bounding box of the smaller side.

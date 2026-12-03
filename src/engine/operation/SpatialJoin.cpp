@@ -391,10 +391,17 @@ uint64_t SpatialJoin::getSizeEstimateBeforeLimit() {
     // planner restrict first when the rectangle is large and join spatially
     // first when it is small.
     if (geometrySideSelectivity_.has_value()) {
-      auto product = static_cast<double>(childLeft_->getSizeEstimate()) *
-                     static_cast<double>(childRight_->getSizeEstimate());
-      return std::max<uint64_t>(
-          1, static_cast<uint64_t>(product * geometrySideSelectivity_.value()));
+      auto estimate = static_cast<double>(childLeft_->getSizeEstimate()) *
+                      static_cast<double>(childRight_->getSizeEstimate()) *
+                      geometrySideSelectivity_.value();
+      // An estimate beyond the range of `uint64_t` saturates. Casting it would
+      // be undefined behavior (and gives zero with GCC, so that the join of
+      // two huge inputs would look like the cheapest plan of all).
+      constexpr auto max = std::numeric_limits<uint64_t>::max();
+      if (estimate >= static_cast<double>(max)) {
+        return max;
+      }
+      return std::max<uint64_t>(1, static_cast<uint64_t>(estimate));
     }
 
     // If we don't limit the number of results, we cannot draw conclusions about
