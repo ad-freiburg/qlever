@@ -561,6 +561,18 @@ struct IntValueGetter : Mixin<IntValueGetter> {
   std::optional<int64_t> operator()(ValueId id, const EvaluationContext*) const;
 };
 
+// Value getter that returns an `Id` unchanged, used by `makeSameIdExpression`.
+// A `LocalVocabEntry` (the value of a constant IRI or literal that is not
+// stored as an `Id`) yields UNDEF.
+struct SameIdValueGetter : Mixin<SameIdValueGetter> {
+  using Value = Id;
+  using Mixin<SameIdValueGetter>::operator();
+  Id operator()(Id id, const EvaluationContext*) const { return id; }
+  Id operator()(const LocalVocabEntry&, const EvaluationContext*) const {
+    return Id::makeUndefined();
+  }
+};
+
 // Dummy value getter that always returns true, only used for unit tests.
 struct AlwaysTrueValueGetter : Mixin<AlwaysTrueValueGetter> {
   using Value = bool;

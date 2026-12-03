@@ -72,7 +72,6 @@
 #include "parser/GraphPatternOperation.h"
 #include "parser/MagicServiceIriConstants.h"
 #include "parser/MaterializedViewQuery.h"
-#include "parser/SparqlParserHelpers.h"
 #include "rdfTypes/Variable.h"
 #include "util/Algorithm.h"
 #include "util/CompilerWarnings.h"
@@ -697,24 +696,19 @@ CPP_concept TriplePosition =
     ad_utility::InvocableWithExactReturnType<Function, TripleComponent&,
                                              SparqlTripleSimple&>;
 
-// Create a `SparqlFilter` that corresponds to the expression `var1==var2`.
-// Used as a helper function below.
-SparqlFilter createEqualFilter(const Variable& var1, const Variable& var2,
-                               qlever::Allocator<Id> allocator) {
-  std::string filterString =
-      absl::StrCat("FILTER ( ", var1.name(), "=", var2.name(), ")");
-
-  ad_utility::BlankNodeManager bn;
-  static EncodedIriManager ev;
-  auto result =
-      sparqlParserHelpers::ParserAndVisitor{&bn, &ev, std::move(allocator),
-                                            filterString}
-          .parseTypesafe(&SparqlAutomaticParser::filterR)
-          .resultOfParse_;
-
-  // The `filter` rule never adds blank nodes.
-  AD_CORRECTNESS_CHECK(bn.numBlocksUsed() == 0u);
-  return result;
+// Create a `SparqlFilter` that checks that `var1` and `var2` are bound to the
+// same term. Used as a helper function below for a variable that occurs more
+// than once in a triple pattern. The filter has to match exactly the rows that
+// a scan for a triple pattern with the variable in both positions would match.
+// The `=` of SPARQL compares values, so for example `1 = 1.0` is true, which is
+// why the `Id`s are compared instead.
+SparqlFilter createEqualFilter(const Variable& var1, const Variable& var2) {
+  using namespace sparqlExpression;
+  return SparqlFilter{SparqlExpressionPimpl{
+      std::shared_ptr<SparqlExpression>{
+          makeSameIdExpression(std::make_unique<VariableExpression>(var1),
+                               std::make_unique<VariableExpression>(var2))},
+      absl::StrCat("sameTerm(", var1.name(), ", ", var2.name(), ")")}};
 }
 
 // Helper function for `handleRepeatedVariables` below. Replace a single
@@ -723,11 +717,10 @@ SparqlFilter createEqualFilter(const Variable& var1, const Variable& var2,
 // equality.
 constexpr auto rewriteSingle = CPP_template_lambda()(typename T)(
     T rewritePosition, SparqlTripleSimple& scanTriple, const auto& addFilter,
-    const auto& generateUniqueVarName,
-    const qlever::Allocator<Id>& allocator)(requires TriplePosition<T>) {
+    const auto& generateUniqueVarName)(requires TriplePosition<T>) {
   Variable filterVar = generateUniqueVarName();
   auto& target = std::invoke(rewritePosition, scanTriple).getVariable();
-  addFilter(createEqualFilter(filterVar, target, allocator));
+  addFilter(createEqualFilter(filterVar, target));
   target = filterVar;
 };
 
@@ -738,13 +731,12 @@ constexpr auto rewriteSingle = CPP_template_lambda()(typename T)(
 constexpr auto handleRepeatedVariablesImpl =
     [](const auto& triple, auto& addIndexScan,
        const auto& generateUniqueVarName, const auto& addFilter,
-       const qlever::Allocator<Id>& allocator,
        ql::span<const Permutation::Enum> permutations, auto... rewritePositions)
     -> CPP_ret(void)(
         requires(TriplePosition<decltype(rewritePositions)>&&...)) {
   auto scanTriple = triple;
   (..., rewriteSingle(rewritePositions, scanTriple, addFilter,
-                      generateUniqueVarName, allocator));
+                      generateUniqueVarName));
   for (const auto& permutation : permutations) {
     addIndexScan(permutation, scanTriple);
   }
@@ -781,13 +773,13 @@ void QueryPlanner::indexScanTwoVarsCase(
   // add an index scan for the rewritten triple.
   auto generate = [this]() { return generateUniqueVarName(); };
   auto handleRepeatedVariables =
-      [this, &triple, &addIndexScan, &addFilter, &generate](
+      [&triple, &addIndexScan, &addFilter, &generate](
           ql::span<const Permutation::Enum> permutations,
           auto... rewritePositions)
       -> CPP_ret(void)(
           requires(TriplePosition<decltype(rewritePositions)>&&...)) {
     return handleRepeatedVariablesImpl(triple, addIndexScan, generate,
-                                       addFilter, allocator(), permutations,
+                                       addFilter, permutations,
                                        rewritePositions...);
   };
 
@@ -836,13 +828,13 @@ void QueryPlanner::indexScanThreeVarsCase(
   // old and the new value for equality for this rewrite. Then also
   // add an index scan for the rewritten triple.
   auto handleRepeatedVariables =
-      [this, &triple, &addIndexScan, &addFilter, &generate](
+      [&triple, &addIndexScan, &addFilter, &generate](
           ql::span<const Permutation::Enum> permutations,
           auto... rewritePositions)
       -> CPP_ret(void)(
           requires(TriplePosition<decltype(rewritePositions)>&&...)) {
     return handleRepeatedVariablesImpl(triple, addIndexScan, generate,
-                                       addFilter, allocator(), permutations,
+                                       addFilter, permutations,
                                        rewritePositions...);
   };
 
