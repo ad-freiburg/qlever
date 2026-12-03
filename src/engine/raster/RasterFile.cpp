@@ -350,6 +350,16 @@ struct ToOgrGeometry {
   }
 };
 
+// Return whether the value of a pixel in a band with a condition is allowed.
+// NoData is never allowed, just as a FILTER removes an UNDEF value.
+bool isAllowed(const AllowedValues& allowedValues, bool isNoData,
+               double value) {
+  return !isNoData &&
+         ql::ranges::any_of(allowedValues, [value](const ValueRange& range) {
+           return range.contains(value);
+         });
+}
+
 }  // namespace
 
 // _____________________________________________________________________________
@@ -447,8 +457,11 @@ struct RasterFile::Impl {
 
   explicit Impl(const std::string& path);
 
-  // Check that `bands` is not empty and that each band exists.
-  void checkBands(ql::span<const int> bands) const;
+  // Check that `bands` is not empty, that each band exists, and that
+  // `allowedValuesPerBand` is empty or has one entry per band.
+  void checkBands(
+      ql::span<const int> bands,
+      ql::span<const std::optional<AllowedValues>> allowedValuesPerBand) const;
 
   // Return the center of the pixel at `column`, `row`.
   GeoPoint pixelCenter(int column, int row);
@@ -626,11 +639,15 @@ RasterFile::Impl::Band::readWindow(
 }
 
 // _____________________________________________________________________________
-void RasterFile::Impl::checkBands(ql::span<const int> bands) const {
+void RasterFile::Impl::checkBands(
+    ql::span<const int> bands,
+    ql::span<const std::optional<AllowedValues>> allowedValuesPerBand) const {
   AD_CONTRACT_CHECK(!bands.empty());
   for (int band : bands) {
     AD_CONTRACT_CHECK(1 <= band && band <= static_cast<int>(bands_.size()));
   }
+  AD_CONTRACT_CHECK(allowedValuesPerBand.empty() ||
+                    allowedValuesPerBand.size() == bands.size());
 }
 
 // _____________________________________________________________________________
@@ -868,7 +885,7 @@ PixelTable RasterFile::Impl::lookupOgrGeometry(
   // Short names for the options, which the steps below use often.
   ql::span<const int> bands = options.bands_;
   const std::optional<double>& radius = options.radius_;
-  checkBands(bands);
+  checkBands(bands, options.allowedValuesPerBand_);
   ++statistics_.numShapeLookups_;
   auto noPixels = [&]() { return PixelTable(bands.size(), allocator); };
   // Each step adds the time since the end of the previous step to its total.
@@ -947,6 +964,29 @@ PixelTable RasterFile::Impl::lookupOgrGeometry(
             if (!hasData[index] && belongsToGeometry[index] &&
                 !band.isNoData(windowValues[index])) {
               hasData[index] = 1;
+            }
+          }
+        },
+        windowValuesPerBand[bandIndex]);
+  }
+  // Pass 1b: unmark the pixels where a band with a condition is NoData or has
+  // a value that is not allowed (see `LookupOptions::allowedValuesPerBand_`).
+  const auto& allowedValuesPerBand = options.allowedValuesPerBand_;
+  for (size_t bandIndex = 0; bandIndex < allowedValuesPerBand.size();
+       ++bandIndex) {
+    if (!allowedValuesPerBand[bandIndex].has_value()) {
+      continue;
+    }
+    const AllowedValues& allowedValues =
+        allowedValuesPerBand[bandIndex].value();
+    const Band& band = bands_[bands[bandIndex] - 1];
+    std::visit(
+        [&](const auto& windowValues) {
+          for (size_t index = 0; index < windowSize; ++index) {
+            if (hasData[index] &&
+                !isAllowed(allowedValues, band.isNoData(windowValues[index]),
+                           static_cast<double>(windowValues[index]))) {
+              hasData[index] = 0;
             }
           }
         },
@@ -1042,7 +1082,7 @@ PixelTable RasterFile::lookupPoint(const GeoPoint& point,
   }
   ql::span<const int> bands = options.bands_;
   Impl& impl = *impl_;
-  impl.checkBands(bands);
+  impl.checkBands(bands, options.allowedValuesPerBand_);
   ++impl.statistics_.numPointLookups_;
   // Record the time of the whole lookup at whichever `return` it ends.
   ad_utility::Timer timer{ad_utility::Timer::Started};
@@ -1091,6 +1131,26 @@ PixelTable RasterFile::lookupPoint(const GeoPoint& point,
         return values.isNoData_[0] == 1;
       })) {
     return noPixels();
+  }
+  // The pixel is also left out if a band with a condition is NoData or has a
+  // value that is not allowed (see `LookupOptions::allowedValuesPerBand_`).
+  const auto& allowedValuesPerBand = options.allowedValuesPerBand_;
+  for (size_t bandIndex = 0; bandIndex < allowedValuesPerBand.size();
+       ++bandIndex) {
+    if (!allowedValuesPerBand[bandIndex].has_value()) {
+      continue;
+    }
+    const BandValues& values = valuesPerBand[bandIndex];
+    bool isAllowedValue = std::visit(
+        [&](const auto& bandValues) {
+          return isAllowed(allowedValuesPerBand[bandIndex].value(),
+                           values.isNoData_[0] == 1,
+                           static_cast<double>(bandValues[0]));
+        },
+        values.values_);
+    if (!isAllowedValue) {
+      return noPixels();
+    }
   }
 
   // A table with one row, with its center only if the lookup asked for it.

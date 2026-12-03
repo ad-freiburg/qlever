@@ -11,6 +11,7 @@
 #define QLEVER_SRC_ENGINE_RASTER_RASTERFILE_H
 
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -43,6 +44,28 @@ enum class CenterAccuracy { APPROXIMATE, EXACT };
 // The accuracy of a lookup that does not set one.
 constexpr CenterAccuracy DEFAULT_CENTER_ACCURACY = CenterAccuracy::APPROXIMATE;
 
+// A range of numbers, the building block of `AllowedValues` below. Each end is
+// included or not, and an infinite end means that the range has no bound on
+// that side.
+struct ValueRange {
+  double lower_ = -std::numeric_limits<double>::infinity();
+  bool includesLower_ = true;
+  double upper_ = std::numeric_limits<double>::infinity();
+  bool includesUpper_ = true;
+
+  // Return whether `value` lies in the range. NaN lies in no range, just as
+  // every comparison with NaN in a FILTER is false.
+  bool contains(double value) const {
+    bool aboveLower = includesLower_ ? value >= lower_ : value > lower_;
+    bool belowUpper = includesUpper_ ? value <= upper_ : value < upper_;
+    return aboveLower && belowUpper;
+  }
+};
+
+// The values that a band may have: a value is allowed if it lies in at least
+// one of the ranges. An empty list allows no value at all.
+using AllowedValues = std::vector<ValueRange>;
+
 // The settings of a lookup, the same for every geometry of a query.
 struct LookupOptions {
   // The bands to return, numbered from 1 as in GDAL, in the order of the
@@ -55,6 +78,11 @@ struct LookupOptions {
   bool wantCenters_ = true;
   // How exactly the centers are computed, if they are wanted.
   CenterAccuracy centerAccuracy_ = DEFAULT_CENTER_ACCURACY;
+  // The values that the bands may have. A pixel is left out if a band has a
+  // value that is not allowed, or NoData. Empty if no band has such a
+  // condition, otherwise one entry per entry of `bands_`, which is
+  // `std::nullopt` for a band without a condition.
+  std::vector<std::optional<AllowedValues>> allowedValuesPerBand_;
 };
 
 // Pixels with their values in several bands and, if requested, their centers,
