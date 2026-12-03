@@ -48,6 +48,9 @@ struct StatePaths {
   fs::path updateTriples_;
   fs::path currentTurtle_;
   fs::path currentBlob_;
+  // The new Turtle file and the new blob while a step rotates the state.
+  fs::path nextTurtle_;
+  fs::path nextBlob_;
   fs::path stateJson_;
 
   explicit StatePaths(const std::string& stateDir)
@@ -57,6 +60,8 @@ struct StatePaths {
         updateTriples_{indexBaseName_ + ".update-triples"},
         currentTurtle_{dir_ / "current.ttl"},
         currentBlob_{dir_ / "current.blob"},
+        nextTurtle_{dir_ / "next.ttl"},
+        nextBlob_{dir_ / "next.blob"},
         stateJson_{dir_ / "state.json"} {}
 };
 
@@ -187,8 +192,9 @@ std::vector<char> computeVerifiedDiff(
   return diffFile;
 }
 
-// Implement `BlobDiffProducer::step`. Do not roll back the persisted delta
-// triples in case of an error, that is done by the caller.
+// Implement `BlobDiffProducer::step`. In case of an error, do not roll back
+// the persisted delta triples and do not remove the files of an unfinished
+// rotation, both are done by the caller.
 BlobDiffProducer::WeeklyResult stepImpl(const BlobDiffConfig& config,
                                         const std::string& newTurtleFile,
                                         const StatePaths& paths,
@@ -229,9 +235,14 @@ BlobDiffProducer::WeeklyResult stepImpl(const BlobDiffConfig& config,
   result.diffFile_ = computeVerifiedDiff(config, previousBlob, result.blob_);
   result.statistics_ = blobDiff::describeBlobDiff(result.diffFile_);
 
-  // Rotate the state.
-  writeFileAtomically(paths.currentBlob_, result.blob_);
-  copyFileAtomically(newTurtleFile, paths.currentTurtle_);
+  // Rotate the state. First write both new files completely next to the
+  // current ones, then move them into place. A failure while writing (for
+  // example because the disk is full) thus leaves the state of the previous
+  // week unchanged (the caller removes the files that were already written).
+  writeFileAtomically(paths.nextBlob_, result.blob_);
+  copyFileAtomically(newTurtleFile, paths.nextTurtle_);
+  fs::rename(paths.nextBlob_, paths.currentBlob_);
+  fs::rename(paths.nextTurtle_, paths.currentTurtle_);
   writeState(paths, config, oldState.at("week").get<size_t>() + 1,
              oldState.at("createdAt").get<std::string>(), result.blob_.size(),
              result.diffFile_.size());
@@ -292,9 +303,11 @@ BlobDiffProducer::WeeklyResult BlobDiffProducer::step(
     fs::copy_file(paths.updateTriples_, backup,
                   fs::copy_options::overwrite_existing);
   }
-  absl::Cleanup removeBackup = [&backup] {
+  absl::Cleanup removeTemporaryFiles = [&backup, &paths] {
     std::error_code ec;
     fs::remove(backup, ec);
+    fs::remove(paths.nextBlob_, ec);
+    fs::remove(paths.nextTurtle_, ec);
   };
   try {
     return stepImpl(config, newTurtleFile, paths, forceCompaction, state);

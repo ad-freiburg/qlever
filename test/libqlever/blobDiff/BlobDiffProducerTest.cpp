@@ -687,6 +687,24 @@ TEST(BlobDiffProducer, stateDirectoryBookkeeping) {
             updatesBefore);
   EXPECT_EQ(readTextFile(stateDir + "/current.ttl"),
             readTextFile(snapshotFile(1)));
+
+  // A step that fails while it rotates the state does not change the state
+  // either. The failure is forced by a non-empty directory with the name of
+  // the temporary copy of the new Turtle file, which is written after the new
+  // blob.
+  std::string blocker = stateDir + "/next.ttl";
+  fs::create_directory(blocker);
+  { ad_utility::makeOfstream(blocker + "/file") << "x"; }
+  EXPECT_ANY_THROW(BlobDiffProducer::step(config, snapshotFile(2), stateDir));
+  EXPECT_EQ(readState().at("week"), 1);
+  EXPECT_EQ(readBinaryFile(stateDir + "/current.blob"), result.blob_);
+  EXPECT_EQ(readBinaryFile(stateDir + "/index/index.update-triples"),
+            updatesBefore);
+  EXPECT_EQ(readTextFile(stateDir + "/current.ttl"),
+            readTextFile(snapshotFile(1)));
+  EXPECT_FALSE(fs::exists(stateDir + "/next.blob"));
+  fs::remove_all(blocker);
+
   // The state is still usable.
   auto next = BlobDiffProducer::step(config, snapshotFile(2), stateDir);
   EXPECT_EQ(applyOrFail(result.blob_, next.diffFile_), next.blob_);
