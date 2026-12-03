@@ -341,10 +341,11 @@ jobs:
           path: python/qlever-bin/dist/*.whl
           if-no-files-found: error
 
-  # Install each wheel on several Linux distributions and on macOS, and run the
-  # smoke test on the installed binaries. Ubuntu 22.04 has exactly the oldest
-  # glibc that the Linux wheels support. AlmaLinux 9 has a glibc that is one
-  # version too old, so pip must refuse the wheel there.
+  # Install each wheel and run the smoke test on the installed binaries. The
+  # Linux binaries only depend on glibc, so the tests cover its edges: Ubuntu
+  # 22.04 has the oldest glibc that the wheels support, and Fedora has the
+  # newest one. On Debian 11, the glibc is too old, so pip must refuse the
+  # wheel there.
   test-wheels:
     name: test qlever-bin wheel (${{ matrix.name }})
     # TEMP: Also run in PRs.
@@ -359,24 +360,9 @@ jobs:
             container: ubuntu:22.04
             wheel: linux-x86_64
             setup: apt-get update && apt-get install -y python3 python3-venv curl
-          - name: ubuntu-24.04
-            runner: ubuntu-latest
-            container: ubuntu:24.04
-            wheel: linux-x86_64
-            setup: apt-get update && apt-get install -y python3 python3-venv curl
-          - name: debian-12
-            runner: ubuntu-latest
-            container: debian:12
-            wheel: linux-x86_64
-            setup: apt-get update && apt-get install -y python3 python3-venv curl
           - name: fedora-latest
             runner: ubuntu-latest
             container: fedora:latest
-            wheel: linux-x86_64
-            setup: dnf install -y --allowerasing python3 curl
-          - name: almalinux-10
-            runner: ubuntu-latest
-            container: almalinux:10
             wheel: linux-x86_64
             setup: dnf install -y --allowerasing python3 curl
           - name: ubuntu-22.04-arm64
@@ -387,15 +373,13 @@ jobs:
           - name: macos-15
             runner: macos-15
             wheel: macos-arm64
-          # The default Python of AlmaLinux 9 is too old for the package, so
-          # use a newer one. Then pip can only refuse the wheel because of
-          # glibc.
-          - name: almalinux-9-refused
+          # The default Python of Debian 11 is too old for the package, so use
+          # the Python image based on Debian 11. Then pip can only refuse the
+          # wheel because of glibc.
+          - name: debian-11-refused
             runner: ubuntu-latest
-            container: almalinux:9
+            container: python:3.12-slim-bullseye
             wheel: linux-x86_64
-            setup: dnf install -y python3.12
-            python: python3.12
             refused: true
     runs-on: ${{ matrix.runner }}
     container: ${{ matrix.container }}
@@ -403,7 +387,6 @@ jobs:
       run:
         shell: bash
     env:
-      PYTHON: ${{ matrix.python || 'python3' }}
       # Without this, installing Python on Ubuntu and Debian can stop and ask
       # for a time zone.
       DEBIAN_FRONTEND: noninteractive
@@ -420,7 +403,7 @@ jobs:
           path: wheel
 
       - name: Create a virtual environment
-        run: $PYTHON -m venv "$RUNNER_TEMP/venv"
+        run: python3 -m venv "$RUNNER_TEMP/venv"
 
       - name: Install the wheel and run the smoke test
         if: ${{ !matrix.refused }}
