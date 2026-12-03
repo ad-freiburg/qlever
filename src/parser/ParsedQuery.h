@@ -9,13 +9,16 @@
 #include <absl/functional/function_ref.h>
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <utility>
 #include <variant>
 #include <vector>
 
+#include "backports/span.h"
 #include "backports/three_way_comparison.h"
 #include "engine/sparqlExpressions/SparqlExpressionPimpl.h"
+#include "global/Id.h"
 #include "parser/Alias.h"
 #include "parser/ConstructClause.h"
 #include "parser/DatasetClauses.h"
@@ -28,9 +31,11 @@
 #include "parser/data/OrderKey.h"
 #include "parser/data/SolutionModifiers.h"
 #include "parser/data/SparqlFilter.h"
-#ifndef QLEVER_REDUCED_FEATURE_SET_FOR_CPP17
-#include "util/http/ResponseMiddleware.h"
-#endif
+#include "util/ContainersWithAllocator.h"
+
+// Defined in `util/http/ResponseMiddleware.h`. Only forward-declared here, so
+// that the parser doesn't depend on the HTTP library (Boost.Beast etc.).
+struct ResponseMiddleware;
 
 // Data container for prefixes
 class SparqlPrefix {
@@ -68,15 +73,28 @@ class ParsedQuery {
 
   // ASK queries have no further context in the header, so we use an empty
   // struct
-  struct AskClause : public parsedQuery::ClauseBase {};
+  struct AskClause : public parsedQuery::ClauseBase {
+    using ClauseBase::ClauseBase;
+  };
 
-  ParsedQuery() = default;
+  // The containers of the query use the `allocator`.
+  explicit ParsedQuery(const qlever::Allocator<Id>& allocator)
+      : _rootGraphPattern{allocator},
+        _havingClauses{allocator},
+        _orderBy{allocator},
+        _groupByVariables{allocator},
+        postQueryValuesBinds_{allocator},
+        internalAliasesWithoutSelectClause_{allocator},
+        _clause{SelectClause{allocator}} {}
 
   GraphPattern _rootGraphPattern;
-  std::vector<SparqlFilter> _havingClauses;
-  std::vector<VariableOrderKey> _orderBy;
+  qlm::vector<SparqlFilter> _havingClauses;
+  qlm::vector<VariableOrderKey> _orderBy;
   IsInternalSort _isInternalSort = IsInternalSort::False;
-  std::vector<Variable> _groupByVariables;
+  // If true, the `QueryPlanner` throws for a variable of the `ORDER BY` clause
+  // that is not bound, instead of ignoring it (required by `RowNumberQuery`).
+  bool orderByVariablesMustBeBound_ = false;
+  qlm::vector<Variable> _groupByVariables;
   LimitOffsetClause _limitOffset{};
   std::string _originalString;
   // The trailing `VALUES` clause of a query with `GROUP BY`, which is joined by
@@ -86,12 +104,12 @@ class ParsedQuery {
   // The aliases of a query with `GROUP BY` that use a variable of the
   // `postQueryValuesClause_` and are thus computed by the `QueryPlanner` after
   // joining it, see `moveAliasesAfterPostQueryValues`.
-  std::vector<parsedQuery::Bind> postQueryValuesBinds_;
+  qlm::vector<parsedQuery::Bind> postQueryValuesBinds_;
   // The internal aliases (e.g. from `HAVING` and `ORDER BY` with `GROUP BY`,
   // or from `moveAliasesAfterPostQueryValues`) of a query without a `SELECT`
   // clause (`CONSTRUCT` or `ASK`). For a `SELECT` query, they are stored in the
   // `SelectClause`.
-  std::vector<Alias> internalAliasesWithoutSelectClause_;
+  qlm::vector<Alias> internalAliasesWithoutSelectClause_;
 
   // Contains warnings about queries that are valid according to the SPARQL
   // standard, but are probably semantically wrong.
@@ -99,9 +117,7 @@ class ParsedQuery {
 
   using HeaderClause =
       std::variant<SelectClause, ConstructClause, UpdateClause, AskClause>;
-  // Use explicit default initialization for `SelectClause` because its
-  // constructor is private.
-  HeaderClause _clause{SelectClause{}};
+  HeaderClause _clause;
 
   // The IRIs from the FROM and FROM NAMED clauses.
   DatasetClauses datasetClauses_;
@@ -109,8 +125,11 @@ class ParsedQuery {
 #ifndef QLEVER_REDUCED_FEATURE_SET_FOR_CPP17
   // A function to modify the HTTP response for this operation before it is
   // sent. It can be used to set up responses (status code, body, ...) that
-  // depend on the operation result.
-  std::optional<ResponseMiddleware> responseMiddleware_;
+  // depend on the operation result. A `nullptr` means no middleware.
+  //
+  // NOTE: This is a pointer (and not an `std::optional`), so that the parser
+  // doesn't depend on the HTTP library, see the forward declaration above.
+  std::shared_ptr<const ResponseMiddleware> responseMiddleware_;
 #endif
 
   [[nodiscard]] bool hasSelectClause() const {
@@ -157,11 +176,10 @@ class ParsedQuery {
   void registerVariableVisibleInQueryBody(const Variable& variable);
 
   // Add variables, that were found in the query body.
-  void registerVariablesVisibleInQueryBody(
-      const std::vector<Variable>& variables);
+  void registerVariablesVisibleInQueryBody(ql::span<const Variable> variables);
 
   // Return all the warnings that have been added via `addWarning()` or
-  // `addWarningOrThrow`.
+  // `addUnboundVariableWarningOrThrow`.
   const std::vector<std::string>& warnings() const { return warnings_; }
 
   // Add a warning to the query. The warning becomes part of the return value of
@@ -172,11 +190,11 @@ class ParsedQuery {
 
   // If unbound variables that are used in a query are supposed to throw because
   // the corresponding `RuntimeParameter` is set, then throw. Else add a
-  // warning.
-  void addWarningOrThrow(std::string warning);
+  // warning. Only use this for warnings about unbound variables.
+  void addUnboundVariableWarningOrThrow(std::string warning);
 
   // Returns all variables that are visible in the Query Body.
-  const std::vector<Variable>& getVisibleVariables() const;
+  const qlm::vector<Variable>& getVisibleVariables() const;
 
   auto& children() { return _rootGraphPattern._graphPatterns; }
   [[nodiscard]] const auto& children() const {
@@ -215,12 +233,12 @@ class ParsedQuery {
   // (non-internal) targets stay selected (see
   // `SelectClause::deleteAliasesButKeepVariables`), otherwise
   // `internalAliasesWithoutSelectClause_` is cleared.
-  std::vector<Alias> takeAliases();
+  qlm::vector<Alias> takeAliases();
 
   // If the `variable` is neither visible in the query body nor contained in the
   // `additionalVisibleVariables`, add a warning or throw an exception (see
-  // `addWarningOrThrow`) that uses the `locationDescription` inside the
-  // message.
+  // `addUnboundVariableWarningOrThrow`) that uses the `locationDescription`
+  // inside the message.
   void checkVariableIsVisible(
       const Variable& variable, const std::string& locationDescription,
       const ad_utility::HashSet<Variable>& additionalVisibleVariables = {},
@@ -238,18 +256,28 @@ class ParsedQuery {
   // check whether all the variables are visible inside the query body. Uses
   // `internalVariableGenerator` to generate distinct internal variables as
   // required.
-  void addGroupByClause(std::vector<GroupKey> groupKeys,
+  void addGroupByClause(qlm::vector<GroupKey> groupKeys,
                         InternalVariableGenerator internalVariableGenerator);
 
-  // Add the `havingClause` to the query. The argument `isGroupBy` denotes
-  // whether the query performs a GROUP BY. If it is set to false, then an
-  // exception is thrown (HAVING without GROUP BY is not allowed). The function
-  // also throws if one of the variables that is used in the `havingClause` is
-  // neither grouped nor aggregate by the expression it is contained in. Uses
-  // `internalVariableGenerator` to generate distinct internal variables as
-  // required.
-  void addHavingClause(std::vector<SparqlFilter> havingClause, bool isGroupBy,
-                       InternalVariableGenerator internalVariableGenerator);
+  // Add the `havingClause` to the query. With an explicit or implicit
+  // `GROUP BY` (`isGroupBy`), each expression becomes an internal alias (using
+  // `internalVariableGenerator`). Without, see `addHavingClauseWithoutGroupBy`.
+  // Variables that are not visible yield a warning (or an exception, see
+  // `addUnboundVariableWarningOrThrow`). `postQueryValues` is only used for the
+  // warnings.
+  void addHavingClause(
+      qlm::vector<SparqlFilter> havingClause, bool isGroupBy,
+      InternalVariableGenerator internalVariableGenerator,
+      const std::optional<parsedQuery::Values>& postQueryValues);
+
+  // Helper for `addHavingClause` without (explicit or implicit) `GROUP BY`:
+  // each `HAVING` becomes a `FILTER` on the `WHERE` clause, with a warning to
+  // use `FILTER` instead. The `SELECT` aliases and the variables of the
+  // `postQueryValues` are bound only after `HAVING`, so the warning for an
+  // unbound variable explains this.
+  void addHavingClauseWithoutGroupBy(
+      qlm::vector<SparqlFilter> havingClauses,
+      const std::optional<parsedQuery::Values>& postQueryValues);
 
   // Add the `orderClause` to the query. Throw an exception if the `orderClause`
   // is not valid. This might happen if it uses variables that are not visible
@@ -285,7 +313,7 @@ class ParsedQuery {
 
   // Return all the aliases of the query, including the internal ones. For a
   // query without a `SELECT` clause, these are only internal aliases.
-  [[nodiscard]] const std::vector<Alias>& getAliases() const;
+  [[nodiscard]] ql::span<const Alias> getAliases() const;
 
   // Update the export limit based on the `send` parameter (historical name).
   // The limit controls the maximum number of bindings exported by
@@ -294,7 +322,8 @@ class ParsedQuery {
 
   // Return true if this query performs a GROUP BY, either explicitly (a
   // `GROUP BY` clause is present) or implicitly (no `GROUP BY` clause, but an
-  // aggregating expression is used in the `SELECT` clause).
+  // aggregate in the `SELECT`, `HAVING`, or `ORDER BY` clause, all of which
+  // become aliases).
   [[nodiscard]] bool isAggregatingQuery() const;
 
   // Return false if two evaluations of this query may differ (e.g. `RAND()`).

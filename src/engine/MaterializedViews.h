@@ -74,10 +74,11 @@ class MaterializedViewWriter {
   uint8_t numAddEmptyColumns_;
 
   using RangeOfIdTables = ad_utility::InputRangeTypeErased<IdTableStatic<0>>;
-  // SPO comparator
-  using Comparator = SortTriple<0, 1, 2>;
-  // Sorter for SPO permutation with a dynamic number of columns (template
-  // argument `NumStaticCols == 0`)
+  // A view is stored sorted lexicographically by all its columns in the
+  // internal order of the `Id`s, so the comparator compares whole rows.
+  using Comparator = SortText;
+  // Sorter for the view's permutation with a dynamic number of columns
+  // (template argument `NumStaticCols == 0`).
   using Sorter = ad_utility::CompressedExternalIdTableSorter<Comparator, 0>;
 
   using PlannedQuery = qlever::PlannedQuery;
@@ -91,16 +92,16 @@ class MaterializedViewWriter {
                          ad_utility::AllocatorWithLimit<Id> allocator);
 
   // Called from the constructor. A view is always stored sorted by the
-  // internal order of its first three columns (SPO). An `ORDER BY`, which
-  // requests the semantic order, is therefore never consistent with the
-  // view's storage order and always rejected; an `INTERNAL SORT BY` that does
-  // not request a prefix of the view's columns would have its requested order
-  // silently discarded when writing the view and is therefore also rejected.
+  // internal order of all its columns. An `ORDER BY`, which requests the
+  // semantic order, is therefore never consistent with the view's storage
+  // order and always rejected; an `INTERNAL SORT BY` that does not request a
+  // prefix of the view's columns would have its requested order silently
+  // discarded when writing the view and is therefore also rejected.
   void throwIfOrderByInconsistentWithViewOrder() const;
 
-  // Called from the constructor. A view is always re-sorted into SPO order for
-  // on-disk storage, so a `LIMIT`/`OFFSET` in the defining query would not even
-  // consistently determine which rows end up in the view. It is therefore
+  // Called from the constructor. A view is always re-sorted by all its columns
+  // for on-disk storage, so a `LIMIT`/`OFFSET` in the defining query would not
+  // even consistently determine which rows end up in the view. It is therefore
   // rejected. If the user wants to circumvent this, they can use an explicit
   // subquery.
   void throwIfLimitOffset() const;
@@ -170,12 +171,18 @@ class MaterializedView : public std::enable_shared_from_this<MaterializedView> {
  private:
   std::string onDiskBase_;
   std::string name_;
-  std::shared_ptr<Permutation> permutation_{std::make_shared<Permutation>(
-      Permutation::Enum::SPO, ad_utility::makeUnlimitedAllocator<Id>(), name_)};
+  // The permutation of the view. Its allocator is the one that all scans of
+  // the view allocate through, so it has to be the allocator of the query
+  // memory limit (see the constructor below), else scans of views are not
+  // counted against the limit.
+  std::shared_ptr<Permutation> permutation_;
   VariableToColumnMap varToColMap_;
   // The number of distinct values of each column over the whole view (if
   // stored in the view's info JSON), see `numDistinct` below.
   std::vector<std::optional<size_t>> numDistinct_;
+  // Whether the view is stored sorted by all its columns, see
+  // `isSortedOnAllColumns` below.
+  bool isSortedOnAllColumns_ = false;
   std::shared_ptr<LocatedTriplesState> locatedTriplesState_;
   std::optional<std::string> originalQuery_;
   std::optional<ParsedQuery> parsedQuery_;
@@ -189,15 +196,23 @@ class MaterializedView : public std::enable_shared_from_this<MaterializedView> {
 
   // Helper to create an empty `LocatedTriplesState` for `IndexScan`s as
   // materialized views do not support updates yet.
-  std::shared_ptr<LocatedTriplesState> makeEmptyLocatedTriplesState() const;
+  std::shared_ptr<LocatedTriplesState> makeEmptyLocatedTriplesState(
+      const ad_utility::AllocatorWithLimit<Id>& allocator) const;
 
   FRIEND_TEST(MaterializedViewsTest, ManualConfigurations);
 
  public:
   // Load a materialized view from disk given the filename components. The
   // constructor will throw an exception if the name is invalid or the view does
-  // not exist.
-  MaterializedView(std::string onDiskBase, std::string name);
+  // not exist. All scans of the view allocate through `allocator`, which
+  // therefore should be the allocator of the query memory limit whenever the
+  // view is used to answer queries. The overload without an allocator (for
+  // uses outside an engine, currently only tests) does not limit the memory.
+  MaterializedView(std::string onDiskBase, std::string name,
+                   ad_utility::AllocatorWithLimit<Id> allocator);
+  MaterializedView(std::string onDiskBase, std::string name)
+      : MaterializedView{std::move(onDiskBase), std::move(name),
+                         ad_utility::makeUnlimitedAllocator<Id>()} {}
 
   // Connect the permutation's back-reference to this view. Must be called
   // after the `MaterializedView` is managed by a `shared_ptr`.
@@ -218,6 +233,10 @@ class MaterializedView : public std::enable_shared_from_this<MaterializedView> {
   std::optional<size_t> numDistinct(ColumnIndex col) const {
     return col < numDistinct_.size() ? numDistinct_[col] : std::nullopt;
   }
+
+  // Return true iff the view is stored sorted by all its columns. Views written
+  // by older versions of QLever are only sorted by their first four columns.
+  bool isSortedOnAllColumns() const { return isSortedOnAllColumns_; }
 
   // Get the original query string used for writing the view.
   const std::optional<std::string>& originalQuery() const {
@@ -325,6 +344,12 @@ class MaterializedViewsManager {
  private:
   std::string onDiskBase_;
 
+  // The allocator that the views loaded by this manager allocate through when
+  // they are scanned (see `MaterializedView`). It is the allocator of the
+  // query memory limit when the manager belongs to a `Qlever` engine.
+  ad_utility::AllocatorWithLimit<Id> allocator_ =
+      ad_utility::makeUnlimitedAllocator<Id>();
+
   // Set by `retireOnDiskFiles` (see there) once the files of the index this
   // manager belongs to have been moved away by an index rebuild, after which
   // this manager must not create or delete any file under `onDiskBase_`
@@ -387,6 +412,9 @@ class MaterializedViewsManager {
   MaterializedViewsManager() = default;
   explicit MaterializedViewsManager(std::string onDiskBase)
       : onDiskBase_{std::move(onDiskBase)} {}
+  explicit MaterializedViewsManager(
+      ad_utility::AllocatorWithLimit<Id> allocator)
+      : allocator_{std::move(allocator)} {}
 
   // For use with the default constructor: set the index basename after creation
   // of the `MaterializedViewsManager`. This should only be called once and
@@ -467,7 +495,7 @@ class MaterializedViewsManager {
   //  with the given cache key. The `VariableToColumnMap` needs to be provided
   //  to apply the view's column permutation.
   std::shared_ptr<IndexScan> makeIndexScan(
-      QueryExecutionContext* qec, const std::string& cacheKey,
+      QueryExecutionContext* qec, std::string_view cacheKey,
       const VariableToColumnMap& varToCol) const;
 
   // Write a `MaterializedView` given a valid `name` (consisting only of

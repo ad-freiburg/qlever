@@ -20,11 +20,11 @@
 #include "global/Constants.h"
 #include "global/Id.h"
 #include "index/LocalVocabEntry.h"
-#include "parser/NormalizedString.h"
 #include "rdfTypes/GeoPoint.h"
 #include "rdfTypes/GeometryInfo.h"
 #include "rdfTypes/Iri.h"
 #include "rdfTypes/Literal.h"
+#include "util/BitUtils.h"
 #include "util/UnitOfMeasurement.h"
 
 // If `filter` is a syntactically valid DE-9IM filter pattern (i.e. exactly 9
@@ -35,7 +35,7 @@
 //
 // Defined here (rather than in `parser/SpatialQuery.{h,cpp}`, its original
 // home) because it is called both from `SpatialQuery.cpp` (part of the
-// `sparqlParser` library) and from `GeoExpression.cpp` (part of the
+// `sparqlParser` library) and from `GeoRelationExpression.cpp` (part of the
 // `sparqlExpressions` library); `sparqlParser` depends on `sparqlExpressions`,
 // not the other way around, so no single one of those libraries can hold the
 // only definition. `rdfTypes`, which this header belongs to, is a dependency
@@ -76,6 +76,15 @@ double wktDistImpl(GeoPoint point1, GeoPoint point2);
 
 // Helper to avoid including `GeometryInfoHelpersImpl.h`
 std::optional<std::string> geometryNAsWkt(GeoPointOrWkt wkt, int64_t n);
+
+// Helper to avoid including `GeometryInfoHelpersImpl.h`. Project the geometry
+// given by `wkt` to `targetCrs` and return it as WKT, with the IRI of the
+// target CRS in front (none for the default CRS). Returns `std::nullopt` for
+// invalid WKT, for an unsupported source or target CRS, and for a geometry
+// that reaches beyond the latitude range of Web Mercator (about 85.05 degrees)
+// when that is the target CRS.
+std::optional<std::string> transformAsWkt(
+    const GeoPointOrWkt& wkt, const ::util::geo::CRSType& targetCrs);
 
 // Simplify a WKT geometry using `pb_util`. The returned WKT string has neither
 // quotation marks nor a datatype yet.
@@ -170,27 +179,38 @@ class WktMetricLength {
   }
 };
 
-// Get the centroid of a geometry.
+// Get the centroid of a geometry, as a `GeoPoint` for a geometry in CRS84 and
+// as a WKT literal in the CRS of the geometry otherwise.
 class WktCentroid {
  public:
-  ValueId operator()(const std::optional<Centroid>& geom) const {
+  sparqlExpression::IdOrLiteralOrIri operator()(
+      const std::optional<WithSourceCrs<Centroid>>& geom) const {
     if (!geom.has_value()) {
       return ValueId::makeUndefined();
     }
-    return ValueId::makeFromGeoPoint(geom.value().centroid());
+    const auto& [centroid, sourceCrs] = geom.value();
+    if (sourceCrs == SourceCrsType{crsTypeCrs84}) {
+      return ValueId::makeFromGeoPoint(centroid.centroid());
+    }
+    using namespace triple_component;
+    auto lit = Literal::literalWithoutQuotes(centroid.asWkt(sourceCrs));
+    lit.addDatatype(detail::wktLiteralIri);
+    return {LiteralOrIri{std::move(lit)}};
   }
 };
 
-// Get the bounding box of a geometry.
+// Get the bounding box of a geometry as a WKT literal in the CRS of the
+// geometry.
 class WktEnvelope {
  public:
   sparqlExpression::IdOrLiteralOrIri operator()(
-      const std::optional<BoundingBox>& boundingBox) const {
-    if (!boundingBox.has_value()) {
+      const std::optional<WithSourceCrs<BoundingBox>>& geom) const {
+    if (!geom.has_value()) {
       return ValueId::makeUndefined();
     }
+    const auto& [boundingBox, sourceCrs] = geom.value();
     using namespace triple_component;
-    auto lit = Literal::literalWithoutQuotes(boundingBox.value().asWkt());
+    auto lit = Literal::literalWithoutQuotes(boundingBox.asWkt(sourceCrs));
     lit.addDatatype(detail::wktLiteralIri);
     return {LiteralOrIri{std::move(lit)}};
   }
@@ -226,28 +246,30 @@ class WktBoundingCoordinate {
   }
 };
 
-// Get the geometry type of WKT literal using `GeometryInfo`.
-class WktGeometryType {
+// Get the IRI of a type of a WKT literal (its `GeometryType` or its
+// `SourceCrsType` from the `GeometryInfo`) as an `xsd:anyURI` literal, which
+// is the return type of `geof:geometryType` and `geof:getSRID` in the GeoSPARQL
+// standard. `UNDEF` if there is no such type or no IRI for it.
+template <typename TypeWithIri>
+class WktTypeIri {
  public:
   sparqlExpression::IdOrLiteralOrIri operator()(
-      const std::optional<GeometryType>& geometryType) const {
-    if (!geometryType.has_value()) {
+      const std::optional<TypeWithIri>& type) const {
+    if (!type.has_value()) {
       return ValueId::makeUndefined();
     }
-
-    auto typeIri = geometryType.value().asIri();
+    auto typeIri = type.value().asIri();
     if (!typeIri.has_value()) {
       return ValueId::makeUndefined();
     }
-
-    // The geometry type should be returned as an xsd:anyURI literal according
-    // to the GeoSPARQL standard.
     using namespace triple_component;
     auto lit = Literal::literalWithoutQuotes(typeIri.value());
     lit.addDatatype(Iri::fromIrirefWithoutBrackets(XSD_ANYURI_TYPE));
     return {LiteralOrIri{std::move(lit)}};
   }
 };
+using WktGeometryType = WktTypeIri<GeometryType>;
+using WktCrsType = WktTypeIri<SourceCrsType>;
 
 // Get the WKT for the n-th element (1-indexed) of the given WKT.
 class WktGeometryN {
@@ -261,6 +283,29 @@ class WktGeometryN {
     }
 
     auto resultWkt = detail::geometryNAsWkt(wkt.value(), n.value());
+
+    if (!resultWkt.has_value()) {
+      return ValueId::makeUndefined();
+    }
+    auto lit = Literal::literalWithoutQuotes(resultWkt.value());
+    lit.addDatatype(detail::wktLiteralIri);
+    return {LiteralOrIri{std::move(lit)}};
+  }
+};
+
+// Project a geometry to the coordinate reference system `crs`, see
+// `detail::transformAsWkt`.
+class WktTransform {
+ public:
+  sparqlExpression::IdOrLiteralOrIri operator()(
+      const std::optional<GeoPointOrWkt>& wkt,
+      const ::util::geo::CRSType& crs) const {
+    using namespace triple_component;
+    if (!wkt.has_value()) {
+      return ValueId::makeUndefined();
+    }
+
+    auto resultWkt = detail::transformAsWkt(wkt.value(), crs);
 
     if (!resultWkt.has_value()) {
       return ValueId::makeUndefined();
@@ -378,6 +423,37 @@ class WktNumGeometries {
     return ValueId::makeFromInt(numGeom.value().numGeometries());
   }
 };
+
+// The mask of the 60 bits that a `GeometryStoreId` uses. These are the 56 bits
+// of the ID in the store and the lower 4 of the 8 bits for the type (the 16
+// values of `sj::GeomType` need no more).
+constexpr inline uint64_t GEOMETRY_STORE_ID_MASK = bitMaskForLowerBits(60);
+
+// Get the ID of a geometry in the `sj::GeometryStore` of the `GeoVocabulary` as
+// an integer `ValueId`, see `geometryStoreIdFromValueId` for the inverse.
+//
+// NOTE: The ID has 60 bits, which an integer `ValueId` stores exactly. With
+// the legacy `ValueId`, an ID with bit 59 set reads as a negative integer.
+class WktGeometryStoreId {
+ public:
+  ValueId operator()(const std::optional<GeometryStoreId>& id) const {
+    if (!id.has_value()) {
+      return ValueId::makeUndefined();
+    }
+    AD_CORRECTNESS_CHECK(id.value().id_ <= GEOMETRY_STORE_ID_MASK);
+    return ValueId::makeFromInt(static_cast<int64_t>(id.value().id_));
+  }
+};
+
+// Get the ID of a geometry in the `sj::GeometryStore` from a `ValueId` computed
+// by `WktGeometryStoreId`. Return `std::nullopt` if `id` is not an integer (for
+// example `UNDEF` for a geometry that is not in the store).
+inline std::optional<uint64_t> geometryStoreIdFromValueId(ValueId id) {
+  if (id.getDatatype() != Datatype::Int) {
+    return std::nullopt;
+  }
+  return static_cast<uint64_t>(id.getInt()) & GEOMETRY_STORE_ID_MASK;
+}
 
 // Compute the area of a WKT geometry.
 class WktArea {

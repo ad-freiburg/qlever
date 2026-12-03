@@ -6,7 +6,6 @@
 #include "parser/ParsedQuery.h"
 
 #include <absl/strings/str_join.h>
-#include <absl/strings/str_split.h>
 
 #include <optional>
 #include <sstream>
@@ -18,7 +17,7 @@
 #include "engine/sparqlExpressions/LiteralExpression.h"
 #include "engine/sparqlExpressions/SparqlExpressionPimpl.h"
 #include "global/RuntimeParameters.h"
-#include "parser/sparqlParser/SparqlQleverVisitor.h"
+#include "util/ParseException.h"
 #include "util/TransparentFunctors.h"
 
 using std::string;
@@ -85,11 +84,13 @@ void ParsedQuery::addInternalAlias(Alias alias) {
 }
 
 // ________________________________________________________________________
-std::vector<Alias> ParsedQuery::takeAliases() {
+qlm::vector<Alias> ParsedQuery::takeAliases() {
   if (hasSelectClause()) {
     return selectClause().deleteAliasesButKeepVariables();
   }
-  return std::exchange(internalAliasesWithoutSelectClause_, {});
+  return std::exchange(
+      internalAliasesWithoutSelectClause_,
+      qlm::vector<Alias>{internalAliasesWithoutSelectClause_.get_allocator()});
 }
 
 // ________________________________________________________________________
@@ -111,27 +112,49 @@ void ParsedQuery::addSolutionModifiers(
   addGroupByClause(std::move(modifiers.groupByVariables_),
                    internalVariableGenerator);
 
+  // Without a `GROUP BY` clause, an aggregate in the `SELECT`, `HAVING`, or
+  // `ORDER BY` clause groups all solutions into a single group (SPARQL 1.1,
+  // sec. 18.2.4.1).
+  using sparqlExpression::SparqlExpressionPimpl;
   const bool isExplicitGroupBy = !_groupByVariables.empty();
-  const bool isImplicitGroupBy =
+  const bool hasAggregateInSelectOrHaving =
       ql::ranges::any_of(getAliases(),
-                         [](const Alias& alias) {
-                           return alias._expression.containsAggregate();
-                         }) &&
-      !isExplicitGroupBy;
+                         &SparqlExpressionPimpl::containsAggregate,
+                         &Alias::_expression) ||
+      ql::ranges::any_of(modifiers.havingClauses_,
+                         &SparqlExpressionPimpl::containsAggregate,
+                         &SparqlFilter::expression_);
+  const bool hasAggregateInOrderBy = ql::ranges::any_of(
+      modifiers.orderBy_.orderKeys, [](const OrderKey& orderKey) {
+        auto* key = std::get_if<ExpressionOrderKey>(&orderKey);
+        return key != nullptr && key->expression_.containsAggregate();
+      });
+  const bool isImplicitGroupBy =
+      !isExplicitGroupBy &&
+      (hasAggregateInSelectOrHaving || hasAggregateInOrderBy);
   const bool isGroupBy = isExplicitGroupBy || isImplicitGroupBy;
   using namespace std::string_literals;
   std::string noteForImplicitGroupBy =
       isImplicitGroupBy
-          ? " Note: The GROUP BY in this query is implicit because an aggregate expression was used in the SELECT clause"s
+          ? " Note: The GROUP BY in this query is implicit because an aggregate expression was used in the SELECT, HAVING, or ORDER BY clause"s
           : ""s;
   std::string noteForGroupByError =
       " All non-aggregated variables must be part of the GROUP BY "
       "clause." +
       noteForImplicitGroupBy;
 
+  // Check this before `HAVING` and `ORDER BY` add their internal aliases, which
+  // a `SELECT *` clause doesn't support.
+  if (isGroupBy && hasSelectClause() && selectClause().isAsterisk()) {
+    throw InvalidSparqlQueryException(absl::StrCat(
+        "GROUP BY is not allowed when all variables are selected via "
+        "SELECT *.",
+        noteForImplicitGroupBy));
+  }
+
   // Process HAVING clause
   addHavingClause(std::move(modifiers.havingClauses_), isGroupBy,
-                  internalVariableGenerator);
+                  internalVariableGenerator, postQueryValues);
 
   // The trailing `VALUES` clause is joined after `GROUP BY` and `HAVING`, but
   // before the `SELECT` expressions and `ORDER BY` (SPARQL 1.1, sec. 18.2.4.3).
@@ -149,12 +172,27 @@ void ParsedQuery::addSolutionModifiers(
     if (isGroupBy) {
       postQueryValuesClause_ = std::move(postQueryValues);
     } else {
-      auto where = std::exchange(_rootGraphPattern, GraphPattern{});
+      auto where = std::exchange(
+          _rootGraphPattern,
+          GraphPattern{_rootGraphPattern._graphPatterns.get_allocator()});
       _rootGraphPattern._graphPatterns.emplace_back(
           parsedQuery::GroupGraphPattern{std::move(where)});
       _rootGraphPattern._graphPatterns.emplace_back(
           std::move(postQueryValues.value()));
     }
+  }
+
+  // With an implicit `GROUP BY`, the result has at most one row (unless it is
+  // joined with a trailing `VALUES`), so the `ORDER BY` has no effect.
+  if (isImplicitGroupBy && !modifiers.orderBy_.orderKeys.empty() &&
+      !postQueryValuesClause_.has_value()) {
+    addWarning(absl::StrCat(
+        "The ORDER BY clause has no effect, because the query has an implicit "
+        "GROUP BY with a single group and therefore returns at most one row.",
+        hasAggregateInSelectOrHaving
+            ? noteForImplicitGroupBy
+            : " Note: The GROUP BY is implicit only because of the aggregate "
+              "in the ORDER BY clause. Is a GROUP BY clause missing?"));
   }
 
   // Process ORDER BY clause
@@ -215,12 +253,6 @@ void ParsedQuery::addSolutionModifiers(
             postQueryValuesClause_->_inlineValues._variables.end());
       }
 
-      if (selectClause().isAsterisk()) {
-        throw InvalidSparqlQueryException(
-            "GROUP BY is not allowed when all variables are selected via "
-            "SELECT *");
-      }
-
       // Check if all selected variables are either aggregated or
       // part of the group by statement.
       const auto& aliases = selectClause().getAliases();
@@ -270,7 +302,7 @@ void ParsedQuery::addSolutionModifiers(
       selectClause.deleteAliasesButKeepVariables();
     }
   } else if (hasConstructClause()) {
-    if (!_groupByVariables.empty()) {
+    if (isGroupBy) {
       for (const auto& variable : constructClause().containedVariables()) {
         if (!ad_utility::contains(_groupByVariables, variable) &&
             !(postQueryValuesClause_.has_value() &&
@@ -298,14 +330,14 @@ void ParsedQuery::addSolutionModifiers(
 }
 
 // _____________________________________________________________________________
-const std::vector<Variable>& ParsedQuery::getVisibleVariables() const {
+const qlm::vector<Variable>& ParsedQuery::getVisibleVariables() const {
   return std::visit(std::mem_fn(&parsedQuery::ClauseBase::getVisibleVariables),
                     _clause);
 }
 
 // _____________________________________________________________________________
 void ParsedQuery::registerVariablesVisibleInQueryBody(
-    const vector<Variable>& variables) {
+    ql::span<const Variable> variables) {
   for (const auto& var : variables) {
     registerVariableVisibleInQueryBody(var);
   }
@@ -322,7 +354,8 @@ void ParsedQuery::registerVariableVisibleInQueryBody(const Variable& variable) {
 }
 
 // __________________________________________________________________________
-ParsedQuery::GraphPattern::GraphPattern() : _optional(false) {}
+ParsedQuery::GraphPattern::GraphPattern(const qlever::Allocator<Id>& allocator)
+    : _optional(false), _filters{allocator}, _graphPatterns{allocator} {}
 
 // __________________________________________________________________________
 bool ParsedQuery::GraphPattern::addLanguageFilter(
@@ -398,13 +431,17 @@ bool ParsedQuery::GraphPattern::addLanguageFilter(
                         "triple. "
                         "Using literal-to-language predicate instead.\n";
 
+    const auto allocator = _graphPatterns.get_allocator();
     std::vector<BasicGraphPattern> operations;
     for (const auto& langTag : langTags) {
-      operations.push_back({std::vector{SparqlTriple{
-          variable,
-          PropertyPath::fromIri(ad_utility::triple_component::Iri::fromIriref(
-              LANGUAGE_PREDICATE)),
-          ad_utility::triple_component::Iri::fromLangtag(langTag)}}});
+      operations.push_back(
+          {{{SparqlTriple{
+                variable,
+                PropertyPath::fromIri(
+                    ad_utility::triple_component::Iri::fromIriref(
+                        LANGUAGE_PREDICATE)),
+                ad_utility::triple_component::Iri::fromLangtag(langTag)}},
+            allocator}});
     }
 
     // Optimization if there already is a `BasicGraphPattern` we can use.
@@ -415,8 +452,8 @@ bool ParsedQuery::GraphPattern::addLanguageFilter(
       std::get<BasicGraphPattern>(_graphPatterns.back())
           ._triples.push_back(std::move(operations.at(0)._triples.at(0)));
     } else {
-      auto makeOp = [](GraphPatternOperation basicPattern) {
-        GraphPattern pattern;
+      auto makeOp = [this](GraphPatternOperation basicPattern) {
+        GraphPattern pattern{_graphPatterns.get_allocator()};
         pattern._graphPatterns.push_back(std::move(basicPattern));
         return pattern;
       };
@@ -432,7 +469,7 @@ bool ParsedQuery::GraphPattern::addLanguageFilter(
 }
 
 // ____________________________________________________________________________
-const std::vector<Alias>& ParsedQuery::getAliases() const {
+ql::span<const Alias> ParsedQuery::getAliases() const {
   if (hasSelectClause()) {
     return selectClause().getAliases();
   }
@@ -494,7 +531,8 @@ bool ParsedQuery::GraphPattern::isDeterministic() const {
       return op._expression.isDeterministic();
     } else if constexpr (ad_utility::SimilarToAny<
                              T, PathQuery, SpatialQuery, TextSearchQuery,
-                             NamedCachedResult, MaterializedViewQuery>) {
+                             NamedCachedResult, MaterializedViewQuery,
+                             RowNumberQuery>) {
       return isMagicServiceQueryDeterministic(op);
     } else if constexpr (std::is_same_v<T, Service>) {
       // Mirror `Service::isDeterministicImpl()`.
@@ -530,10 +568,10 @@ void ParsedQuery::checkVariableIsVisible(
     std::string_view otherPossibleLocationDescription) {
   if (!ad_utility::contains(getVisibleVariables(), variable) &&
       !additionalVisibleVariables.contains(variable)) {
-    addWarningOrThrow(absl::StrCat("Variable ", variable.name(),
-                                   " was used by " + locationDescription,
-                                   ", but is not defined in the query body",
-                                   otherPossibleLocationDescription, "."));
+    addUnboundVariableWarningOrThrow(absl::StrCat(
+        "Variable ", variable.name(), " was used by " + locationDescription,
+        ", but is not defined in the query body",
+        otherPossibleLocationDescription, "."));
   }
 }
 
@@ -557,7 +595,7 @@ void ParsedQuery::checkUsedVariablesAreVisible(
 
 // ____________________________________________________________________________
 void ParsedQuery::addGroupByClause(
-    std::vector<GroupKey> groupKeys,
+    qlm::vector<GroupKey> groupKeys,
     InternalVariableGenerator internalVariableGenerator) {
   // Deduplicate the group by variables to support e.g. `GROUP BY ?x ?x ?x`.
   // Note: The `GroupBy` class expects the grouped variables to be unique.
@@ -608,11 +646,12 @@ void ParsedQuery::addGroupByClause(
 
 // ____________________________________________________________________________
 void ParsedQuery::addHavingClause(
-    std::vector<SparqlFilter> havingClauses, bool isGroupBy,
-    InternalVariableGenerator internalVariableGenerator) {
+    qlm::vector<SparqlFilter> havingClauses, bool isGroupBy,
+    InternalVariableGenerator internalVariableGenerator,
+    const std::optional<parsedQuery::Values>& postQueryValues) {
   if (!isGroupBy && !havingClauses.empty()) {
-    throw InvalidSparqlQueryException(
-        "A HAVING clause is only supported in queries with GROUP BY");
+    addHavingClauseWithoutGroupBy(std::move(havingClauses), postQueryValues);
+    return;
   }
 
   ad_utility::HashSet<Variable> variablesFromAliases;
@@ -631,6 +670,66 @@ void ParsedQuery::addHavingClause(
         {sparqlExpression::SparqlExpressionPimpl::makeVariableExpression(
             newVariable)});
   }
+}
+
+// ____________________________________________________________________________
+void ParsedQuery::addHavingClauseWithoutGroupBy(
+    qlm::vector<SparqlFilter> havingClauses,
+    const std::optional<parsedQuery::Values>& postQueryValues) {
+  // An aggregate in the `HAVING` clause implies a `GROUP BY`.
+  AD_CORRECTNESS_CHECK(
+      ql::ranges::none_of(havingClauses, [](const SparqlFilter& having) {
+        return having.expression_.containsAggregate();
+      }));
+  addWarning(
+      "A HAVING clause without GROUP BY and without aggregates is equivalent "
+      "to a FILTER in the WHERE clause. Consider using FILTER instead.");
+
+  // Without grouping, `HAVING(E)` is `Filter(E, P)` with `P` the `WHERE` clause
+  // (SPARQL 1.1, sec. 18.2.4.2). The trailing `VALUES` and the `SELECT`
+  // expressions come later (sec. 18.2.4), so their variables are not visible.
+  //
+  // NOTE: The `WHERE` clause gets its own group, such that the filters are
+  // applied before the `BIND`s for the `SELECT` aliases and the `ORDER BY`
+  // expressions, which are added to the root graph pattern later.
+  ad_utility::HashSet<Variable> aliasTargets;
+  for (const auto& alias : getAliases()) {
+    aliasTargets.insert(alias._target);
+  }
+  auto explainWhyNotVisible =
+      [&aliasTargets,
+       &postQueryValues](const Variable& variable) -> std::string_view {
+    if (aliasTargets.contains(variable)) {
+      return ". It is bound in the SELECT clause, which is evaluated after the "
+             "HAVING clause. Use the expression of the alias directly or a "
+             "BIND in the WHERE clause instead";
+    }
+    if (postQueryValues.has_value() &&
+        ad_utility::contains(postQueryValues->_inlineValues._variables,
+                             variable)) {
+      return ". It is bound by the VALUES clause at the end of the query, "
+             "which is joined after the HAVING clause. Move the VALUES clause "
+             "into the WHERE clause instead";
+    }
+    return "";
+  };
+  auto where = std::exchange(
+      _rootGraphPattern,
+      GraphPattern{_rootGraphPattern._graphPatterns.get_allocator()});
+  for (auto& having : havingClauses) {
+    // Like `checkUsedVariablesAreVisible`, but with an explanation per
+    // variable. `true` excludes the variables that only occur inside `EXISTS`.
+    for (const auto* variable : having.expression_.containedVariables(true)) {
+      checkVariableIsVisible(
+          *variable,
+          absl::StrCat("HAVING in expression \"",
+                       having.expression_.getDescriptor(), "\""),
+          {}, explainWhyNotVisible(*variable));
+    }
+    where._filters.push_back(std::move(having));
+  }
+  _rootGraphPattern._graphPatterns.emplace_back(
+      parsedQuery::GroupGraphPattern{std::move(where)});
 }
 
 // ____________________________________________________________________________
@@ -666,7 +765,7 @@ void ParsedQuery::addOrderByClause(
       // `GROUP BY`, the variables in the `ORDER BY` must be either grouped,
       // the result of an alias in the `SELECT` clause, or bound by the
       // trailing `VALUES`.
-      addWarningOrThrow(absl::StrCat(
+      addUnboundVariableWarningOrThrow(absl::StrCat(
           "Variable " + orderKey.variable_.name(),
           " was used in an ORDER BY clause, but is neither grouped nor "
           "created as an alias in the SELECT clause.",
@@ -759,7 +858,7 @@ void ParsedQuery::moveAliasesAfterPostQueryValues(
 }
 
 // _____________________________________________________________________________
-void ParsedQuery::addWarningOrThrow(std::string warning) {
+void ParsedQuery::addUnboundVariableWarningOrThrow(std::string warning) {
   if (getRuntimeParameter<&RuntimeParameters::throwOnUnboundVariables_>()) {
     throw InvalidSparqlQueryException(std::move(warning));
   } else {

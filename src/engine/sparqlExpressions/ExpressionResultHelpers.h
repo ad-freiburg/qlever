@@ -12,6 +12,7 @@
 
 #include <type_traits>
 
+#include "engine/idTable/splitLayout/IdRef.h"
 #include "engine/sparqlExpressions/SparqlExpressionGenerators.h"
 #include "engine/sparqlExpressions/SparqlExpressionTypes.h"
 #include "engine/sparqlExpressions/SparqlExpressionValueGetters.h"
@@ -42,6 +43,19 @@ decltype(auto) convertToVectorOrConstant(T&& value,
   }
 }
 
+// Return the raw value at `i` of a vector operand, or the constant itself.
+// Works for every vector or constant result type (unlike `getIdAt` in
+// `HomogeneousNumericExpressionHelpers.h`, which is restricted to `Id`s).
+template <typename Operand>
+decltype(auto) getValueAt(const Operand& operand, size_t i) {
+  if constexpr (isVectorResult<std::decay_t<Operand>>) {
+    return operand[i];
+  } else {
+    static_assert(isConstantResult<Operand>);
+    return (operand);
+  }
+}
+
 // Return a callable that provides the converted value at index `i`. For
 // constant operands, the converted value is computed only once.
 template <typename ValueGetter, typename Operand>
@@ -55,7 +69,17 @@ auto makeIndexedValueGetter(Operand&& operand, EvaluationContext* context) {
     // getter as lvalues. This is irrelevant for the currently used value
     // getters, but should be revisited for move-sensitive value types.
     return [&operand, context](size_t i) {
-      return ValueGetter{}(operand[i], context);
+      if constexpr (ad_utility::SimilarToAny<
+                        decltype(operand[i]),
+                        columnBasedIdTable::splitLayout::ConstIdRef::Base,
+                        columnBasedIdTable::splitLayout::IdRef::Base>) {
+        // An element of a split column converts to both `ValueId` and
+        // `IdOrLocalVocabEntry`, which makes a call of a value getter
+        // ambiguous, so it is passed on as the `Id` it refers to.
+        return ValueGetter{}(Id{operand[i]}, context);
+      } else {
+        return ValueGetter{}(operand[i], context);
+      }
     };
   } else {
     // The converted constant is returned as a const rvalue reference, so that

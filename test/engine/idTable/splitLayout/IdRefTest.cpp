@@ -10,17 +10,27 @@
 #include <gtest/gtest.h>
 
 #include <sstream>
+#include <type_traits>
+#include <utility>
+#include <vector>
 
 #include "IdColumnTestHelpers.h"
+#include "backports/algorithm.h"
+#include "backports/concepts.h"
+#include "backports/type_traits.h"
+#include "engine/idTable/splitLayout/IdColumn.h"
 #include "engine/idTable/splitLayout/IdRef.h"
 
 using namespace columnBasedIdTable::splitLayout;
+using testHelpers::getBitsCompat;
 using testHelpers::sampleIds;
 
-// Test that `getBitsCompat` and `idFromBitsCompat` are inverse to each other.
-TEST(IdRefTest, getBitsCompatAndIdFromBitsCompatRoundtrip) {
+// Test that putting the datatype and the payload of an `Id` together again
+// yields the same `Id`.
+TEST(IdRefTest, datatypeAndPayloadRoundtrip) {
   for (const Id id : sampleIds()) {
-    EXPECT_EQ(idFromBitsCompat(getBitsCompat(id)), id);
+    auto [datatype, payload] = getBitsCompat(id);
+    EXPECT_EQ(Id::fromBits(datatype, payload), id);
   }
 }
 
@@ -34,20 +44,20 @@ TEST(IdRefTest, conversionAndReadApi) {
     const ConstIdRef constRef{&payload, &datatype};
     EXPECT_EQ(static_cast<Id>(constRef), id);
     EXPECT_EQ(constRef.getDatatype(), id.getDatatype());
-    EXPECT_EQ(constRef.getBits(), getBitsCompat(id));
+    EXPECT_EQ(constRef.getBits(), id.getBits());
     EXPECT_EQ(constRef.getPayloadBits(), payload);
     EXPECT_EQ(constRef.isUndefined(), id.isUndefined());
     EXPECT_TRUE(constRef == id);
     EXPECT_TRUE(id == constRef);
 
     // Assigning to the mutable proxy changes the referenced slot.
-    const IdRef mutableRef{&payload, &datatype};
+    IdRef mutableRef{&payload, &datatype};
     EXPECT_EQ(static_cast<Id>(mutableRef), id);
     const auto other = Id::makeFromInt(999);
     mutableRef = other;
     EXPECT_EQ(static_cast<Id>(mutableRef), other);
-    EXPECT_EQ(payload, getBitsCompat(other).payload_);
-    EXPECT_EQ(datatype, getBitsCompat(other).datatype_);
+    EXPECT_EQ(payload, other.getPayloadBits());
+    EXPECT_EQ(datatype, other.getDatatypeBits());
   }
 }
 
@@ -55,19 +65,19 @@ TEST(IdRefTest, conversionAndReadApi) {
 // referenced slot.
 TEST(IdRefTest, assignmentWritesThroughToTheReferencedSlot) {
   auto [datatype, payload] = getBitsCompat(Id::makeFromInt(1));
-  const IdRef ref{&payload, &datatype};
+  IdRef ref{&payload, &datatype};
 
   // Assign an `Id`.
   ref = Id::makeFromInt(2);
-  EXPECT_EQ(payload, getBitsCompat(Id::makeFromInt(2)).payload_);
-  EXPECT_EQ(datatype, getBitsCompat(Id::makeFromInt(2)).datatype_);
+  EXPECT_EQ(payload, Id::makeFromInt(2).getPayloadBits());
+  EXPECT_EQ(datatype, Id::makeFromInt(2).getDatatypeBits());
 
   // Assign another `IdRef`, which copies the referenced value.
   auto [datatype2, payload2] = getBitsCompat(Id::makeFromInt(3));
   const IdRef other{&payload2, &datatype2};
   ref = other;
   EXPECT_EQ(static_cast<Id>(ref), Id::makeFromInt(3));
-  EXPECT_EQ(payload, getBitsCompat(Id::makeFromInt(3)).payload_);
+  EXPECT_EQ(payload, Id::makeFromInt(3).getPayloadBits());
 }
 
 // Test that `swap` exchanges the referenced values, not the pointers.
@@ -79,16 +89,17 @@ TEST(IdRefTest, swapExchangesTheReferencedValues) {
   swap(a, b);
   EXPECT_EQ(static_cast<Id>(a), Id::makeFromInt(20));
   EXPECT_EQ(static_cast<Id>(b), Id::makeFromInt(10));
-  EXPECT_EQ(payloadA, getBitsCompat(Id::makeFromInt(20)).payload_);
-  EXPECT_EQ(payloadB, getBitsCompat(Id::makeFromInt(10)).payload_);
+  EXPECT_EQ(payloadA, Id::makeFromInt(20).getPayloadBits());
+  EXPECT_EQ(payloadB, Id::makeFromInt(10).getPayloadBits());
 }
 
 // Test the comparison operators between proxies and `Id`s, between two
 // proxies, and that the ordering is datatype-major like for `Id`.
 TEST(IdRefTest, comparisonOperators) {
-  auto bitsSmall = getBitsCompat(Id::makeFromInt(1));
+  const auto idSmall = Id::makeFromInt(1);
+  auto [datatypeSmall, payloadSmall] = getBitsCompat(idSmall);
   auto [datatypeLarge, payloadLarge] = getBitsCompat(Id::makeFromInt(2));
-  const ConstIdRef small{&bitsSmall.payload_, &bitsSmall.datatype_};
+  const ConstIdRef small{&payloadSmall, &datatypeSmall};
   const ConstIdRef large{&payloadLarge, &datatypeLarge};
 
   // Proxy versus `Id`, in both orders.
@@ -107,8 +118,8 @@ TEST(IdRefTest, comparisonOperators) {
   EXPECT_TRUE(large >= small);
   EXPECT_TRUE(small != large);
   EXPECT_FALSE(small == large);
-  auto bitsSmallCopy = bitsSmall;
-  const IdRef mutableSmall{&bitsSmallCopy.payload_, &bitsSmallCopy.datatype_};
+  auto [datatypeSmallCopy, payloadSmallCopy] = getBitsCompat(idSmall);
+  const IdRef mutableSmall{&payloadSmallCopy, &datatypeSmallCopy};
   EXPECT_TRUE(small == mutableSmall);
   EXPECT_TRUE(mutableSmall == small);
 
@@ -132,4 +143,177 @@ TEST(IdRefTest, streamingMatchesId) {
     idStream << id;
     EXPECT_EQ(refStream.str(), idStream.str());
   }
+}
+
+// Test the restricted reference (what `auto x = column[i];` deduces): It has
+// the read API, can be assigned to only if it is an rvalue, and converts to the
+// full `IdRef`, which writes through for lvalues, too.
+TEST(IdRefTest, restrictedReference) {
+  using Restricted = IdRef::Base;
+  using ConstRestricted = ConstIdRef::Base;
+
+  // Writing is only possible for rvalues.
+  static_assert(std::is_assignable_v<Restricted, Id>);
+  static_assert(!std::is_assignable_v<Restricted&, Id>);
+  static_assert(!std::is_assignable_v<const Restricted&, Id>);
+  static_assert(std::is_assignable_v<Restricted, Restricted>);
+  static_assert(!std::is_assignable_v<Restricted&, Restricted>);
+  static_assert(!std::is_assignable_v<Restricted&, Restricted&>);
+  static_assert(!std::is_assignable_v<ConstRestricted, Id>);
+
+  // `IdRef` is the restricted reference plus lvalue assignment.
+  static_assert(std::is_base_of_v<Restricted, IdRef>);
+  static_assert(std::is_base_of_v<ConstRestricted, ConstIdRef>);
+  static_assert(std::is_assignable_v<IdRef&, Id>);
+  static_assert(!std::is_assignable_v<ConstIdRef&, Id>);
+  static_assert(sizeof(IdRef) == sizeof(Restricted));
+
+  for (const Id id : sampleIds()) {
+    auto [datatype, payload] = getBitsCompat(id);
+    const Restricted restricted{&payload, &datatype};
+
+    // The read API is the same as for the full reference, and the restricted
+    // and the full reference can be compared with each other.
+    EXPECT_EQ(static_cast<Id>(restricted), id);
+    EXPECT_EQ(restricted.getDatatype(), id.getDatatype());
+    EXPECT_EQ(restricted.getBits(), id.getBits());
+    EXPECT_EQ(restricted.getPayloadBits(), payload);
+    EXPECT_EQ(restricted.isUndefined(), id.isUndefined());
+    EXPECT_TRUE(restricted == id);
+    EXPECT_TRUE(id == restricted);
+    const IdRef full{&payload, &datatype};
+    const ConstIdRef constFull{&payload, &datatype};
+    EXPECT_TRUE(restricted == full);
+    EXPECT_TRUE(restricted == constFull);
+    EXPECT_FALSE(restricted < full);
+    EXPECT_TRUE(restricted <= constFull);
+
+    // Assigning to an rvalue writes through to the referenced slot.
+    const Id second = Id::makeFromInt(7);
+    Restricted{&payload, &datatype} = second;
+    EXPECT_EQ(static_cast<Id>(restricted), second);
+    auto [otherDatatype, otherPayload] = getBitsCompat(Id::makeFromInt(8));
+    Restricted{&payload, &datatype} = Restricted{&otherPayload, &otherDatatype};
+    EXPECT_EQ(static_cast<Id>(restricted), Id::makeFromInt(8));
+    // Copying the referenced value does not rebind the pointers.
+    otherPayload = Id::makeFromInt(9).getPayloadBits();
+    EXPECT_EQ(static_cast<Id>(restricted), Id::makeFromInt(8));
+
+    // The full reference can be created from the restricted one and writes
+    // through to the same slot, also when assigned to as an lvalue.
+    IdRef fromRestricted = restricted;
+    const Id third = Id::makeFromInt(10);
+    fromRestricted = third;
+    EXPECT_EQ(static_cast<Id>(restricted), third);
+    EXPECT_EQ(payload, third.getPayloadBits());
+    EXPECT_EQ(datatype, third.getDatatypeBits());
+  }
+}
+
+// Test that the mutable restricted reference converts to the const one, like
+// `Id&` to `const Id&`, but not the other way round. Then the two have a common
+// reference and are totally ordered with each other, which for example a sort
+// with a const pivot row needs.
+TEST(IdRefTest, mutableRestrictedReferenceConvertsToConst) {
+  using Restricted = IdRef::Base;
+  using ConstRestricted = ConstIdRef::Base;
+  static_assert(std::is_convertible_v<Restricted, ConstRestricted>);
+  static_assert(!std::is_convertible_v<ConstRestricted, Restricted>);
+  static_assert(std::is_same_v<ql::remove_cvref_t<ql::common_reference_t<
+                                   const Restricted&, const ConstRestricted&>>,
+                               ConstRestricted>);
+  static_assert(
+      ql::concepts::totally_ordered_with<Restricted, ConstRestricted>);
+
+  for (const Id id : sampleIds()) {
+    auto [datatype, payload] = getBitsCompat(id);
+    const Restricted restricted{&payload, &datatype};
+    const ConstRestricted converted = restricted;
+    EXPECT_EQ(static_cast<Id>(converted), id);
+
+    // The converted reference refers to the same slot, it sees a later write.
+    const Id other = Id::makeFromInt(7);
+    Restricted{&payload, &datatype} = other;
+    EXPECT_EQ(static_cast<Id>(converted), other);
+
+    // The mutable and the const reference can be compared with each other.
+    EXPECT_TRUE(restricted == converted);
+    EXPECT_FALSE(ql::ranges::less{}(restricted, converted));
+    EXPECT_FALSE(ql::ranges::less{}(converted, restricted));
+  }
+}
+
+constexpr bool idIsSplitLayoutId = std::is_same_v<Id, SplitLayoutId>;
+
+// Test that with `USE_SPLIT_LAYOUT` an `IdRef` can be built from a
+// `SplitLayoutId&` and a `ConstIdRef` also from a `const SplitLayoutId&`, but
+// neither from a temporary, which would dangle. Without it, an `IdRef` refers
+// to a legacy `ValueId` and cannot be built from a `SplitLayoutId` at all.
+TEST(IdRefTest, conversionFromSplitLayoutId) {
+  static_assert(std::is_convertible_v<SplitLayoutId&, IdRef> ==
+                idIsSplitLayoutId);
+  static_assert(std::is_convertible_v<SplitLayoutId&, ConstIdRef> ==
+                idIsSplitLayoutId);
+  static_assert(std::is_convertible_v<const SplitLayoutId&, ConstIdRef> ==
+                idIsSplitLayoutId);
+  static_assert(!std::is_constructible_v<IdRef, const SplitLayoutId&>);
+  static_assert(!std::is_constructible_v<IdRef, SplitLayoutId&&>);
+  static_assert(!std::is_constructible_v<ConstIdRef, SplitLayoutId&&>);
+  static_assert(!std::is_constructible_v<ConstIdRef, const SplitLayoutId&&>);
+
+  // A range algorithm like `ql::ranges::for_each` accepts a function with an
+  // `IdRef` parameter only if it can also be called with an lvalue of the value
+  // type of the range (`std::indirectly_unary_invocable`), which is the
+  // `SplitLayoutId` with `USE_SPLIT_LAYOUT`.
+  auto setToTrue = [](IdRef id) { id = Id::makeFromBool(true); };
+  static_assert(ql::concepts::invocable<decltype(setToTrue)&, SplitLayoutId&> ==
+                idIsSplitLayoutId);
+
+  // A split column has to stay a range. With GCC it would not be one if the
+  // restricted reference that `*it` returns could also be built from an `Id&`,
+  // because then its common reference with `Id` is ambiguous.
+  static_assert(ql::ranges::random_access_range<IdColumnRef>);
+  static_assert(ql::ranges::random_access_range<ConstIdColumnRef>);
+}
+
+// The reference to an `Id` itself: the `IdRef` with `USE_SPLIT_LAYOUT`, where
+// the `Id` is the `SplitLayoutId`, and a plain `Id&` without it, because the
+// folded `Id` keeps its payload and its datatype in one word, to which no
+// `IdRef` can refer.
+using RefToId = std::conditional_t<idIsSplitLayoutId, IdRef, Id&>;
+using ConstRefToId =
+    std::conditional_t<idIsSplitLayoutId, ConstIdRef, const Id&>;
+
+// Test that a reference to an `Id` reads the current value of the `Id`, and
+// that assigning to it changes exactly this `Id`, with all its bits.
+TEST(IdRefTest, referenceToAnId) {
+  const auto ids = sampleIds();
+  for (const Id original : ids) {
+    for (const Id other : ids) {
+      Id id = original;
+      Id neighbour = Id::makeFromInt(-1);
+      RefToId ref = id;
+      ConstRefToId constRef = std::as_const(id);
+      EXPECT_EQ(getBitsCompat(ref), getBitsCompat(original));
+      EXPECT_EQ(getBitsCompat(constRef), getBitsCompat(original));
+
+      // Assigning to the reference changes the `Id`, and only this `Id`.
+      ref = other;
+      EXPECT_EQ(getBitsCompat(id), getBitsCompat(other));
+      EXPECT_EQ(neighbour, Id::makeFromInt(-1));
+
+      // The references see a later change of the `Id` (they are no copies).
+      id = original;
+      EXPECT_EQ(getBitsCompat(ref), getBitsCompat(original));
+      EXPECT_EQ(getBitsCompat(constRef), getBitsCompat(original));
+    }
+  }
+}
+
+// Test that a range algorithm accepts a function that takes a reference to an
+// `Id` for a `std::vector<Id>` and changes its `Id`s in place.
+TEST(IdRefTest, rangeAlgorithmOnAVectorWithIdRef) {
+  std::vector<Id> vector = sampleIds();
+  ql::ranges::for_each(vector, [](RefToId id) { id = Id::makeFromBool(true); });
+  EXPECT_EQ(vector, std::vector<Id>(vector.size(), Id::makeFromBool(true)));
 }

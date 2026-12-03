@@ -4,6 +4,7 @@
 //          Christoph Ullinger <ullingec@cs.uni-freiburg.de>
 
 #include <gmock/gmock.h>
+#include <util/geo/Geo.h>
 
 #include <cmath>
 #include <string>
@@ -155,6 +156,216 @@ TEST(GeoSparqlHelpers, WktDe9imRelation) {
                                      std::string{"T*T***T**"}),
       ::testing::HasSubstr(
           "currently only implemented for a subset of all possible queries"));
+}
+
+// Test that the geometry type and the CRS of a WKT literal are returned as
+// `xsd:anyURI` literals, and `UNDEF` for a missing type or a type without IRI.
+TEST(GeoSparqlHelpers, WktTypeIri) {
+  using namespace ad_utility::triple_component;
+  using ad_utility::GeometryType;
+  using ad_utility::SourceCrsType;
+  using ad_utility::WktCrsType;
+  using ad_utility::WktGeometryType;
+  auto anyUri = [](std::string_view iri) {
+    auto lit = Literal::literalWithoutQuotes(iri);
+    lit.addDatatype(Iri::fromIrirefWithoutBrackets(XSD_ANYURI_TYPE));
+    return sparqlExpression::IdOrLiteralOrIri{LiteralOrIri{std::move(lit)}};
+  };
+  sparqlExpression::IdOrLiteralOrIri undef = ValueId::makeUndefined();
+
+  // Types with an IRI.
+  EXPECT_EQ(WktGeometryType{}(GeometryType{util::geo::WKTType::POINT}),
+            anyUri("http://www.opengis.net/ont/sf#Point"));
+  EXPECT_EQ(WktCrsType{}(SourceCrsType{util::geo::CRSType::WGS84}),
+            anyUri("http://www.opengis.net/def/crs/EPSG/0/4326"));
+
+  // No type, or a type without IRI (only 0 to 7 and 0 to 3 are valid).
+  EXPECT_EQ(WktGeometryType{}(std::nullopt), undef);
+  EXPECT_EQ(WktCrsType{}(std::nullopt), undef);
+  EXPECT_EQ(WktGeometryType{}(GeometryType{8}), undef);
+  EXPECT_EQ(WktCrsType{}(SourceCrsType{4}), undef);
+}
+
+// Test that a `GeoPoint` or a WKT literal is projected to the CRS specified by
+// an IRI and returned as a new WKT literal with the transformed coordinates.
+// Also test that an unsupported CRS IRI yields `UNDEF`.
+TEST(GeoSparqlHelpers, WktTransform) {
+  using namespace ad_utility::triple_component;
+  using ad_utility::GeoPointOrWkt;
+  using ad_utility::WktTransform;
+  auto anyWkt = [](std::string_view wkt) {
+    auto lit = Literal::literalWithoutQuotes(wkt);
+    lit.addDatatype(ad_utility::detail::wktLiteralIri);
+    return sparqlExpression::IdOrLiteralOrIri{LiteralOrIri{std::move(lit)}};
+  };
+  // From `GeoPoint` to other CRS.
+  GeoPoint examplePoint{2, 1};
+  EXPECT_EQ(
+      WktTransform{}(GeoPointOrWkt{examplePoint}, util::geo::CRSType::CRS84),
+      anyWkt("POINT(1 2)"));
+  EXPECT_EQ(
+      WktTransform{}(GeoPointOrWkt{examplePoint}, util::geo::CRSType::WGS84),
+      anyWkt("<http://www.opengis.net/def/crs/EPSG/0/4326> POINT(2 1)"));
+  EXPECT_EQ(WktTransform{}(GeoPointOrWkt{examplePoint},
+                           util::geo::CRSType::WEB_MERCATOR),
+            anyWkt("<http://www.opengis.net/def/crs/EPSG/0/3857> "
+                   "POINT(111319.490793 222684.208506)"));
+
+  // From `std::string` to other CRS.
+  // CRS84:
+  std::string exampleWkt{
+      "\"POINT(1 2)\"^^<http://www.opengis.net/ont/geosparql#wktLiteral>"};
+  EXPECT_EQ(
+      WktTransform{}(GeoPointOrWkt{exampleWkt}, util::geo::CRSType::CRS84),
+      anyWkt("POINT(1 2)"));
+  EXPECT_EQ(
+      WktTransform{}(GeoPointOrWkt{exampleWkt}, util::geo::CRSType::WGS84),
+      anyWkt("<http://www.opengis.net/def/crs/EPSG/0/4326> POINT(2 1)"));
+  EXPECT_EQ(WktTransform{}(GeoPointOrWkt{exampleWkt},
+                           util::geo::CRSType::WEB_MERCATOR),
+            anyWkt("<http://www.opengis.net/def/crs/EPSG/0/3857> "
+                   "POINT(111319.490793 222684.208506)"));
+  // WGS84:
+  std::string exampleWktWgs84{
+      "\"<http://www.opengis.net/def/crs/EPSG/0/4326> POINT(2 "
+      "1)\"^^<http://www.opengis.net/ont/geosparql#wktLiteral>"};
+  EXPECT_EQ(
+      WktTransform{}(GeoPointOrWkt{exampleWktWgs84}, util::geo::CRSType::CRS84),
+      anyWkt("POINT(1 2)"));
+  EXPECT_EQ(
+      WktTransform{}(GeoPointOrWkt{exampleWktWgs84}, util::geo::CRSType::WGS84),
+      anyWkt("<http://www.opengis.net/def/crs/EPSG/0/4326> POINT(2 1)"));
+  EXPECT_EQ(WktTransform{}(GeoPointOrWkt{exampleWktWgs84},
+                           util::geo::CRSType::WEB_MERCATOR),
+            anyWkt("<http://www.opengis.net/def/crs/EPSG/0/3857> "
+                   "POINT(111319.490793 222684.208506)"));
+  // WEB_MERCATOR:
+  std::string exampleWktWebMerc{
+      "\"<http://www.opengis.net/def/crs/EPSG/0/3857> POINT(111319.490793 "
+      "222684.208506)\"^^<http://www.opengis.net/ont/geosparql#wktLiteral>"};
+  EXPECT_EQ(WktTransform{}(GeoPointOrWkt{exampleWktWebMerc},
+                           util::geo::CRSType::CRS84),
+            anyWkt("POINT(1 2)"));
+  EXPECT_EQ(WktTransform{}(GeoPointOrWkt{exampleWktWebMerc},
+                           util::geo::CRSType::WGS84),
+            anyWkt("<http://www.opengis.net/def/crs/EPSG/0/4326> POINT(2 1)"));
+  EXPECT_EQ(WktTransform{}(GeoPointOrWkt{exampleWktWebMerc},
+                           util::geo::CRSType::WEB_MERCATOR),
+            anyWkt("<http://www.opengis.net/def/crs/EPSG/0/3857> "
+                   "POINT(111319.490793 222684.208506)"));
+
+  sparqlExpression::IdOrLiteralOrIri undef = ValueId::makeUndefined();
+  // Test invalid WKT.
+  std::string invalidWkt{
+      "\"BLABLIBLU(xyz)\"^^<http://www.opengis.net/ont/geosparql#wktLiteral>"};
+  EXPECT_EQ(
+      WktTransform{}(GeoPointOrWkt{invalidWkt}, util::geo::CRSType::WGS84),
+      undef);
+
+  // Test unsupported target CRS.
+  EXPECT_EQ(WktTransform{}(GeoPointOrWkt{examplePoint},
+                           util::geo::CRSType::UNSUPPORTED),
+            undef);
+
+  // Test unsupported source CRS (the projection fails during parsing).
+  std::string unsupportedSourceCrs{
+      "\"<http://www.opengis.net/def/crs/EPSG/0/25832> POINT(500000 "
+      "5000000)\"^^<http://www.opengis.net/ont/geosparql#wktLiteral>"};
+  EXPECT_EQ(WktTransform{}(GeoPointOrWkt{unsupportedSourceCrs},
+                           util::geo::CRSType::WGS84),
+            undef);
+
+  // Test that a geometry beyond the latitude range of Web Mercator (about
+  // 85.05 degrees) cannot be projected to Web Mercator, but to WGS84.
+  GeoPoint northPole{90, 0};
+  std::string polygonBeyondRange{
+      "\"POLYGON((0 80, 10 80, 10 -86, 0 80))\""
+      "^^<http://www.opengis.net/ont/geosparql#wktLiteral>"};
+  EXPECT_EQ(WktTransform{}(GeoPointOrWkt{northPole},
+                           util::geo::CRSType::WEB_MERCATOR),
+            undef);
+  EXPECT_EQ(WktTransform{}(GeoPointOrWkt{polygonBeyondRange},
+                           util::geo::CRSType::WEB_MERCATOR),
+            undef);
+  EXPECT_EQ(WktTransform{}(GeoPointOrWkt{northPole}, util::geo::CRSType::WGS84),
+            anyWkt("<http://www.opengis.net/def/crs/EPSG/0/4326> POINT(90 0)"));
+  EXPECT_NE(WktTransform{}(GeoPointOrWkt{GeoPoint{85, 0}},
+                           util::geo::CRSType::WEB_MERCATOR),
+            undef);
+
+  // Test UNDEF from `wkt` without value.
+  EXPECT_EQ(WktTransform{}(std::nullopt, util::geo::CRSType::WGS84), undef);
+}
+
+// Test that the centroid and the envelope of a geometry are returned in the
+// CRS of the geometry: for CRS84 as a `GeoPoint` (the centroid) or a plain WKT
+// literal (the envelope), otherwise as a WKT literal with the CRS IRI.
+TEST(GeoSparqlHelpers, WktCentroidAndEnvelopeInSourceCrs) {
+  using namespace ad_utility::triple_component;
+  using ad_utility::BoundingBox;
+  using ad_utility::Centroid;
+  using ad_utility::SourceCrsType;
+  using ad_utility::WithSourceCrs;
+  using ad_utility::WktCentroid;
+  using ad_utility::WktEnvelope;
+  using util::geo::CRSType;
+  auto wktLit = [](std::string_view wkt) {
+    auto lit = Literal::literalWithoutQuotes(wkt);
+    lit.addDatatype(Iri::fromIrirefWithoutBrackets(GEO_WKT_LITERAL));
+    return sparqlExpression::IdOrLiteralOrIri{LiteralOrIri{std::move(lit)}};
+  };
+  sparqlExpression::IdOrLiteralOrIri undef = ValueId::makeUndefined();
+  Centroid centroid{50, 60};
+  BoundingBox box{{1, 2}, {3, 4}};
+
+  // The centroid (latitude 50, longitude 60) in each supported CRS.
+  EXPECT_EQ(WktCentroid{}(WithSourceCrs<Centroid>{
+                centroid, SourceCrsType{CRSType::CRS84}}),
+            sparqlExpression::IdOrLiteralOrIri{
+                ValueId::makeFromGeoPoint(GeoPoint{50, 60})});
+  EXPECT_EQ(
+      WktCentroid{}(
+          WithSourceCrs<Centroid>{centroid, SourceCrsType{CRSType::WGS84}}),
+      wktLit("<http://www.opengis.net/def/crs/EPSG/0/4326> POINT(50 60)"));
+  EXPECT_EQ(WktCentroid{}(WithSourceCrs<Centroid>{
+                centroid, SourceCrsType{CRSType::WEB_MERCATOR}}),
+            wktLit("<http://www.opengis.net/def/crs/EPSG/0/3857> "
+                   "POINT(6679169.447596 6446275.841017)"));
+  EXPECT_EQ(WktCentroid{}(std::nullopt), undef);
+
+  // The envelope (latitudes 1 to 3, longitudes 2 to 4) in CRS84 and WGS84.
+  EXPECT_EQ(WktEnvelope{}(
+                WithSourceCrs<BoundingBox>{box, SourceCrsType{CRSType::CRS84}}),
+            wktLit("POLYGON((2 1,4 1,4 3,2 3,2 1))"));
+  EXPECT_EQ(WktEnvelope{}(
+                WithSourceCrs<BoundingBox>{box, SourceCrsType{CRSType::WGS84}}),
+            wktLit("<http://www.opengis.net/def/crs/EPSG/0/4326> "
+                   "POLYGON((1 2,1 4,3 4,3 2,1 2))"));
+  EXPECT_EQ(WktEnvelope{}(std::nullopt), undef);
+}
+
+// Test that a geometry store ID survives the round trip through a `ValueId`,
+// also with all 60 bits set.
+TEST(GeoSparqlHelpers, GeometryStoreIdRoundTrip) {
+  using ad_utility::GeometryStoreId;
+  using ad_utility::geometryStoreIdFromValueId;
+  ad_utility::WktGeometryStoreId toValueId;
+
+  // Small and maximal IDs.
+  for (uint64_t id : {uint64_t{0}, uint64_t{42}, (uint64_t{13} << 56) + 7,
+                      (uint64_t{1} << 60) - 1}) {
+    auto valueId = toValueId(GeometryStoreId{id});
+    EXPECT_EQ(valueId.getDatatype(), Datatype::Int);
+    EXPECT_EQ(geometryStoreIdFromValueId(valueId), id);
+  }
+
+  // No ID gives `UNDEF`, which is not an ID.
+  auto undef = toValueId(std::nullopt);
+  EXPECT_TRUE(undef.isUndefined());
+  EXPECT_EQ(geometryStoreIdFromValueId(undef), std::nullopt);
+
+  // An ID with more than 60 bits is a bug.
+  EXPECT_ANY_THROW(toValueId(GeometryStoreId{uint64_t{1} << 60}));
 }
 
 }  // namespace

@@ -7,6 +7,7 @@
 // You may not use this file except in compliance with the Apache 2.0 License,
 // which can be found in the `LICENSE` file at the root of the QLever project.
 
+#include <absl/strings/str_cat.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
@@ -111,6 +112,27 @@ TEST(RuntimeParameters, sortNumTasksInFlightIsStrictlyPositive) {
   EXPECT_EQ(params.sortNumTasksInFlight_.get(), 1u);
 }
 
+// Test the default of `background-thread-share-percent`, that fractional
+// values are accepted, and that values outside of (0, 100) are rejected.
+TEST(RuntimeParameters, backgroundThreadSharePercentIsAPercentage) {
+  RuntimeParameters params;
+  EXPECT_EQ(params.backgroundThreadSharePercent_.get(), 25.0);
+  EXPECT_EQ(params.backgroundThreadSharePercent_.toString(), "25");
+  EXPECT_NO_THROW(
+      params.setFromAssignment("background-thread-share-percent=12.5"));
+  EXPECT_EQ(params.backgroundThreadSharePercent_.get(), 12.5);
+  EXPECT_EQ(params.backgroundThreadSharePercent_.toString(), "12.5");
+  for (std::string_view value : {"0", "100", "-1", "nan"}) {
+    AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
+        params.setFromAssignment(
+            absl::StrCat("background-thread-share-percent=", value)),
+        AllOf(HasSubstr("background-thread-share-percent"),
+              HasSubstr("strictly between 0 and 100")),
+        std::runtime_error);
+  }
+  EXPECT_EQ(params.backgroundThreadSharePercent_.get(), 12.5);
+}
+
 // Test that `getKeys` and `toMap` (the building blocks of
 // `--set-runtime-parameter help`) are consistent with each other.
 TEST(RuntimeParameters, getKeysAndToMapAreConsistent) {
@@ -122,4 +144,87 @@ TEST(RuntimeParameters, getKeysAndToMapAreConsistent) {
   for (const auto& key : keys) {
     EXPECT_TRUE(map.contains(key)) << key;
   }
+}
+
+// Test that every parameter declared in `RuntimeParameters` is registered in
+// the constructor, and can thus be set via `setFromString`. If this test fails
+// after you added a parameter, add it to the list below AND register it in the
+// constructor of `RuntimeParameters`.
+//
+// NOTE: Without reflection (which only comes with C++26), the parameters have
+// to be listed explicitly. The list is complete if the sizes of the listed
+// parameters add up to the offset of `runtimeMap_`, which is declared after
+// all the parameters.
+TEST(RuntimeParameters, allParametersAreRegistered) {
+  RuntimeParameters params;
+  auto keys = params.getKeys();
+  size_t numParameters = 0;
+  size_t totalSize = 0;
+  auto check = [&](auto& parameter,
+                   ad_utility::source_location l = AD_CURRENT_SOURCE_LOC()) {
+    auto trace = generateLocationTrace(l);
+    ++numParameters;
+    totalSize += sizeof(parameter);
+    EXPECT_THAT(keys, ::testing::Contains(parameter.name()));
+    EXPECT_NO_THROW(
+        params.setFromString(parameter.name(), parameter.toString()))
+        << parameter.name();
+  };
+  check(params.stripColumns_);
+  check(params.memoryForQueries_);
+  check(params.cacheMaxNumEntries_);
+  check(params.cacheMaxSize_);
+  check(params.cacheMaxSizeSingleEntry_);
+  check(params.lazyIndexScanNumBlocksInFlight_);
+  check(params.maxNumThreadsPerQuery_);
+  check(params.rebuildIndexMaxNumThreads_);
+  check(params.backgroundThreadSharePercent_);
+  check(params.rebuildMaxConcurrentPermutationPairs_);
+  check(params.lazyIndexScanMaxSizeMaterialization_);
+  check(params.useBinsearchTransitivePath_);
+  check(params.groupByHashMapEnabled_);
+  check(params.groupByDisableIndexScanOptimizations_);
+  check(params.serviceMaxValueRows_);
+  check(params.serviceMaxRedirects_);
+  check(params.queryPlanningBudget_);
+  check(params.throwOnUnboundVariables_);
+  check(params.cacheMaxSizeLazyResult_);
+  check(params.websocketUpdatesEnabled_);
+  check(params.websocketUpdateInterval_);
+  check(params.smallIndexScanSizeEstimateDivisor_);
+  check(params.zeroCostEstimateForCachedSubtree_);
+  check(params.requestBodyLimit_);
+  check(params.cacheServiceResults_);
+  check(params.cacheLoadResults_);
+  check(params.syntaxTestMode_);
+  check(params.divisionByZeroIsUndef_);
+  check(params.throwOnInvalidWkt_);
+  check(params.enablePrefilterOnIndexScans_);
+  check(params.spatialJoinMaxNumThreads_);
+  check(params.patternTrickNumTasksInFlight_);
+  check(params.sortNumTasksInFlight_);
+  check(params.spatialJoinPrefilterMaxSize_);
+  check(params.spatialJoinTmpDir_);
+  check(params.enableDistributiveUnion_);
+  check(params.treatDefaultGraphAsNamedGraph_);
+  check(params.sparqlResultsJsonWithMeta_);
+  check(params.materializedViewWriterMemory_);
+  check(params.defaultQueryTimeout_);
+  check(params.sortInMemoryThreshold_);
+  check(params.prefilteredOptionalJoin_);
+  check(params.enableMaterializedViewQueryRewrite_);
+  check(params.materializedViewPatternMatchNumAssignments_);
+  check(params.materializedViewPatternMatchNumReplacementPlans_);
+  check(params.serviceAllowedIriPrefixes_);
+  check(params.permutationWriterNumBlocksInFlight_);
+  check(params.vacuumMinimumBlockSize_);
+  check(params.disableCaching_);
+  check(params.logLevel_);
+  check(params.constructDeduplication_);
+  check(params.binaryServiceEnabled_);
+  check(params.serviceMaxBinaryBatchSize_);
+  EXPECT_EQ(totalSize,
+            static_cast<size_t>(reinterpret_cast<char*>(&params.runtimeMap_) -
+                                reinterpret_cast<char*>(&params)));
+  EXPECT_EQ(numParameters, keys.size());
 }

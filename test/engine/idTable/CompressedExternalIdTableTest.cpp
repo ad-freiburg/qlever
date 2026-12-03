@@ -5,6 +5,7 @@
 // UFR = University of Freiburg, Chair of Algorithms and Data Structures
 
 #include <absl/cleanup/cleanup.h>
+#include <absl/functional/any_invocable.h>
 #include <absl/strings/str_cat.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -12,17 +13,24 @@
 #include <boost/asio/executor_work_guard.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/thread_pool.hpp>
+#include <boost/asio/use_future.hpp>
+#include <chrono>
+#include <future>
+#include <tuple>
 
 #include "../../util/AllocatorTestHelpers.h"
 #include "../../util/GTestHelpers.h"
 #include "../../util/IdTableHelpers.h"
 #include "../../util/IndexTestHelpers.h"
+#include "../../util/ParallelBlockMergeTestHelpers.h"
+#include "../../util/TestException.h"
 #include "./AsyncPushTestHelpers.h"
 #include "backports/filesystem.h"
 #include "engine/idTable/CompressedExternalIdTable.h"
 #include "index/ConstantsIndexBuilding.h"
 #include "index/ExternalSortFunctors.h"
 #include "util/ConstexprUtils.h"
+#include "util/Views.h"
 #include "util/jthread.h"
 
 namespace net = boost::asio;
@@ -66,12 +74,8 @@ auto idTableFromBlockGenerator = [](auto& generator) -> CopyableIdTable<0> {
 // for details).
 template <size_t NumStaticColumns>
 auto idTableFromRowGenerator = [](auto&& generator, size_t numColumns) {
-  CopyableIdTable<NumStaticColumns> result(
-      numColumns, ad_utility::testing::makeAllocator());
-  for (const auto& row : generator) {
-    result.push_back(row);
-  }
-  return result;
+  return ::ranges::to<CopyableIdTable<NumStaticColumns>>(
+      AD_FWD(generator), numColumns, ad_utility::testing::makeAllocator());
 };
 }  // namespace
 
@@ -104,11 +108,13 @@ TEST(CompressedExternalIdTable, compressedExternalIdTableWriter) {
     ql::ranges::copy(tr, std::back_inserter(result));
     EXPECT_THAT(result, ElementsAreArray(tables));
   };
-  // With 10 bytes per block, the first and second IdTable are split up into
+  // With one `Id` per block, the first and second IdTable are split up into
   // multiple blocks.
-  runTestForBlockSize(10_B);
-  // With 48 bytes, each IdTable is stored in a single block.
-  runTestForBlockSize(48_B);
+  runTestForBlockSize(ad_utility::MemorySize::bytes(BYTES_PER_ID_COLUMN_ENTRY));
+  // With six `Id`s per block, each IdTable (at most three rows) is stored in
+  // a single block.
+  runTestForBlockSize(
+      ad_utility::MemorySize::bytes(6 * BYTES_PER_ID_COLUMN_ENTRY));
 }
 
 template <size_t NumStaticColumns>
@@ -270,6 +276,62 @@ TEST(CompressedExternalIdTable, sorterMemoryLimit) {
   AD_EXPECT_THROW_WITH_MESSAGE(
       (idTableFromRowGenerator<0>(generator(), NUM_COLS)),
       ::testing::ContainsRegex("Insufficient memory"));
+}
+
+// Test that the sorter can be cancelled via its cancellation handle, both
+// while the rows are pushed (the sorts of the blocks) and in the merge phase.
+TEST(CompressedExternalIdTable, sorterIsCancellable) {
+  auto test = [](bool cancelBeforePushing) {
+    // A sorter whose 1 KB memory limit makes the 1000 rows blocks of 15 rows.
+    std::string filename = gtestCurrentTestName();
+    auto handle = std::make_shared<ad_utility::CancellationHandle<>>();
+    ad_utility::CompressedExternalIdTableSorter<SortByOSP, 0> sorter{
+        filename,
+        NUM_COLS,
+        1_kB,
+        ad_utility::testing::makeAllocator(),
+        ad_utility::DEFAULT_BLOCKSIZE_EXTERNAL_ID_TABLE,
+        {},
+        handle};
+    CopyableIdTable<0> randomTable =
+        createRandomlyFilledIdTable(1000, NUM_COLS);
+
+    // Push all rows and consume the sorted result, cancelling before the merge
+    // phase unless the handle was already cancelled before pushing.
+    auto pushAndSort = [&]() {
+      for (const auto& row : randomTable) {
+        sorter.push(row);
+      }
+      if (!cancelBeforePushing) {
+        handle->cancel(ad_utility::CancellationState::MANUAL);
+      }
+      std::ignore = idTableFromRowGenerator<0>(sorter.sortedView(), NUM_COLS);
+    };
+
+    // Either way, the cancellation surfaces as a `CancellationException`.
+    if (cancelBeforePushing) {
+      handle->cancel(ad_utility::CancellationState::MANUAL);
+    }
+    EXPECT_THROW(pushAndSort(), ad_utility::CancellationException);
+  };
+  test(true);
+  test(false);
+}
+
+// Test that the cancellation handle of the sorter must not be `nullptr`.
+TEST(CompressedExternalIdTable, sorterRequiresCancellationHandle) {
+  auto makeSorter = []() {
+    ad_utility::CompressedExternalIdTableSorter<SortByOSP, 0> sorter{
+        gtestCurrentTestName(),
+        NUM_COLS,
+        1_kB,
+        ad_utility::testing::makeAllocator(),
+        ad_utility::DEFAULT_BLOCKSIZE_EXTERNAL_ID_TABLE,
+        {},
+        nullptr};
+  };
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      makeSorter(), ::testing::HasSubstr("cancellationHandle_ != nullptr"));
 }
 
 // Test corner case: pushing exactly blockSize rows leaves currentBlock_ empty.
@@ -442,6 +504,33 @@ TEST(CompressedExternalIdTable, pushBlockProducesCorrectSortedOutput) {
   EXPECT_THAT(result, ElementsAreArray(expected));
 }
 
+namespace {
+// A block transformation that records the address of the first column of each
+// block that it is applied to, see the tests below.
+struct RecordBuffer {
+  std::shared_ptr<std::vector<const char*>> buffers_;
+  void operator()(IdTableStatic<NUM_COLS>& block) const {
+    buffers_->push_back(memoryOf(block.getColumn(0)));
+  }
+};
+
+// A `CompressedExternalIdTableBase` that exposes the `asyncPushBlock` mode,
+// which is otherwise only available via `CompressedExternalIdTableSorter`.
+struct AsyncPushingTable
+    : public ad_utility::CompressedExternalIdTableBase<NUM_COLS, RecordBuffer> {
+  using Base =
+      ad_utility::CompressedExternalIdTableBase<NUM_COLS, RecordBuffer>;
+  using Base::Base;
+  using Base::setAsyncPushExecutor;
+  // Push the `table` via the `asyncPusher_` and wait for the push.
+  void asyncPushAndWait(const IdTable& table) {
+    this->asyncPusher_
+        ->asyncPushBlock(asyncPushTestHelpers::viewOf(table), net::use_future)
+        .get();
+  }
+};
+}  // namespace
+
 // Test that the input phase of a `CompressedExternalIdTableBase` only ever
 // allocates two block buffers: the one that the `push` calls fill, and the one
 // that the background thread transforms and writes. Each buffer that the
@@ -456,13 +545,7 @@ TEST(CompressedExternalIdTable, blockBuffersAreRecycled) {
   // The address of the first column of each block, in the order of the blocks.
   // The transformation runs on the single background thread, and each run
   // completes before the next block is handed over, so no lock is needed.
-  auto buffers = std::make_shared<std::vector<const Id*>>();
-  struct RecordBuffer {
-    std::shared_ptr<std::vector<const Id*>> buffers_;
-    void operator()(IdTableStatic<NUM_COLS>& block) const {
-      buffers_->push_back(block.getColumn(0).data());
-    }
-  };
+  auto buffers = std::make_shared<std::vector<const char*>>();
 
   // Push 20 blocks of exactly one block size each.
   constexpr size_t blockSize = 1000;
@@ -489,6 +572,45 @@ TEST(CompressedExternalIdTable, blockBuffersAreRecycled) {
   // The destructor has waited for the last block, so all of them have been
   // recorded, and from the third block on each block reuses the buffer of the
   // block before its predecessor.
+  ASSERT_EQ(buffers->size(), numBlocks);
+  for (size_t i = 2; i < numBlocks; ++i) {
+    EXPECT_EQ(buffers->at(i), buffers->at(i - 2)) << i;
+  }
+  EXPECT_NE(buffers->at(0), buffers->at(1));
+}
+
+// Test that the blocks of `asyncPushBlock` are recycled in the same way as the
+// blocks of `pushBlock` (see the previous test): the sink of the
+// `AsyncIdTablePusher` hands each complete block to the background thread and
+// gets back the block of the previous background task, which becomes the next
+// block that the pusher fills.
+TEST(CompressedExternalIdTable, asyncPushBlockBuffersAreRecycled) {
+  std::string filename = gtestCurrentTestName();
+  auto alloc = ad_utility::testing::makeAllocator();
+  auto ignoreMemoryLimit = setIgnoreMemoryLimit(true);
+  auto buffers = std::make_shared<std::vector<const char*>>();
+
+  constexpr size_t blockSize = 1000;
+  constexpr size_t numBlocks = 20;
+  // The pool has to outlive the table, see `setAsyncPushExecutor`.
+  net::thread_pool pool{2};
+  {
+    AsyncPushingTable table{filename,
+                            NUM_COLS,
+                            memoryForBlocksize(blockSize, NUM_COLS),
+                            alloc,
+                            ad_utility::DEFAULT_BLOCKSIZE_EXTERNAL_ID_TABLE,
+                            RecordBuffer{buffers}};
+    table.setAsyncPushExecutor(pool.get_executor());
+    // See the previous test for the purpose of the `blockers`.
+    std::vector<std::vector<Id>> blockers;
+    auto block = createRandomlyFilledIdTable(blockSize, NUM_COLS);
+    for ([[maybe_unused]] size_t i : ad_utility::integerRange(numBlocks)) {
+      table.asyncPushAndWait(block);
+      blockers.emplace_back(blockSize);
+    }
+  }
+
   ASSERT_EQ(buffers->size(), numBlocks);
   for (size_t i = 2; i < numBlocks; ++i) {
     EXPECT_EQ(buffers->at(i), buffers->at(i - 2)) << i;
@@ -696,6 +818,51 @@ TEST(CompressedExternalIdTable, clearResetsBoundaryMetadata) {
   checkBlockContents(writer, secondBatch, rowsPerBlockFor(blockSize));
 }
 
+// Test that the compression level of the writer does not change the stored
+// blocks, and that it is applied (a fast negative level gives a larger file).
+TEST(CompressedExternalIdTable, writerCompressionLevel) {
+  // The columns hold few distinct values, such that the blocks are highly
+  // compressible and the file sizes below differ clearly.
+  std::vector<JoinColumnAndBounds> bounds;
+  for (size_t columnIdx = 0; columnIdx < 3; ++columnIdx) {
+    bounds.push_back(JoinColumnAndBounds{columnIdx, 0, 20});
+  }
+  std::vector<CopyableIdTable<0>> tables;
+  tables.emplace_back(createRandomlyFilledIdTable(20'000, 3, bounds));
+  tables.emplace_back(createRandomlyFilledIdTable(5'000, 3, bounds));
+  auto blockSize = 8_kB;
+
+  // Write the `tables` with the given compression `level`, check that they
+  // can be read back, and return the size of the resulting file.
+  auto writeWithLevel = [&tables, blockSize](int level) {
+    std::string filename =
+        absl::StrCat(gtestCurrentTestName(), ".", level, ".dat");
+    absl::Cleanup cleanup = [&filename] {
+      ad_utility::deleteFile(filename, false);
+    };
+    ad_utility::CompressedExternalIdTableWriter writer{
+        filename, 3, ad_utility::testing::makeAllocator(), blockSize};
+    writer.setCompressionLevel(level);
+    writeAndFlush(writer, tables);
+    checkBlockMetadata(writer, tables, rowsPerBlockFor(blockSize));
+    checkBlockContents(writer, tables, rowsPerBlockFor(blockSize));
+    return ql::filesystem::file_size(filename);
+  };
+
+  auto sizeFast = writeWithLevel(-5);
+  auto sizeDefault = writeWithLevel(
+      ad_utility::compressedExternalIdTable::DEFAULT_RUN_COMPRESSION);
+  auto sizeStrong = writeWithLevel(19);
+
+  // The fast negative level gives the largest file.
+  //
+  // NOTE: For these random (and small) blocks, a higher positive level does
+  // not necessarily yield a smaller file, so only the fast negative level is
+  // compared to the others.
+  EXPECT_GT(sizeFast, sizeDefault);
+  EXPECT_GT(sizeFast, sizeStrong);
+}
+
 namespace {
 // Merge all the runs of the `writer` serially via a
 // `CompressedIdTableRunsInput` and return the merged rows.
@@ -782,7 +949,8 @@ TEST(CompressedExternalIdTable, runsInputForwardsTheBlockMetadata) {
   input.appendToBlock(block, writer.firstRowOfBlock(0, 0));
   ASSERT_EQ(block.numRows(), 1u);
   EXPECT_EQ(block.at(0), writer.firstRowOfBlock(0, 0));
-  EXPECT_EQ(input.memorySizeOfElement(block.at(0)), 3 * 8_B);
+  EXPECT_EQ(input.memorySizeOfElement(block.at(0)),
+            ad_utility::MemorySize::bytes(3 * BYTES_PER_ID_COLUMN_ENTRY));
 }
 
 // _____________________________________________________________________________
@@ -904,6 +1072,44 @@ TEST(CompressedExternalIdTable, sorterWithSerialMerge) {
   testExternalSorter<0>(NUM_COLS, 10'000, 10_kB, 1);
   testExternalSorter<0>(NUM_COLS, 1000, 1_MB, 1);
   testExternalSorter<0>(NUM_COLS, 0, 1_MB, 1);
+}
+
+namespace {
+// A `SortByOSP` that records whether it was ever called from a thread other
+// than the `callingThread_`.
+struct SortByOSPInCallingThread {
+  static inline std::thread::id callingThread_;
+  static inline std::atomic<bool> otherThreadWasSeen_ = false;
+  template <typename A, typename B>
+  bool operator()(const A& a, const B& b) const {
+    if (std::this_thread::get_id() != callingThread_) {
+      otherThreadWasSeen_ = true;
+    }
+    return SortByOSP{}(a, b);
+  }
+};
+}  // namespace
+
+// With `setDoAllWorkInCallingThread`, the sorter sorts its blocks and merges
+// them in the calling thread, and yields the same result as without it.
+TEST(CompressedExternalIdTable, sorterDoAllWorkInCallingThread) {
+  using Comp = SortByOSPInCallingThread;
+  Comp::callingThread_ = std::this_thread::get_id();
+  Comp::otherThreadWasSeen_ = false;
+  auto ignoreMemoryLimit = setIgnoreMemoryLimit(true);
+  std::string filename = gtestCurrentTestName();
+  IdTable input = createRandomlyFilledIdTable(10'000, NUM_COLS);
+  ad_utility::CompressedExternalIdTableSorter<Comp, 0> sorter{
+      filename, NUM_COLS, 10_kB, ad_utility::testing::makeAllocator(), 5_kB};
+  sorter.setDoAllWorkInCallingThread();
+  sorter.pushBlock(input);
+  auto blocks = sorter.getSortedBlocks<0>();
+  auto result = idTableFromBlockGenerator(blocks);
+  ql::ranges::sort(input, SortByOSP{});
+  EXPECT_THAT(result, ::testing::ElementsAreArray(input));
+  EXPECT_FALSE(Comp::otherThreadWasSeen_);
+  // The mode can only be set before the first row is pushed.
+  EXPECT_ANY_THROW(sorter.setDoAllWorkInCallingThread());
 }
 
 // _____________________________________________________________________________
@@ -1028,10 +1234,8 @@ TEST(CompressedExternalIdTable, sorterManyRunsParallel) {
   };
   IdTable input =
       createRandomlyFilledIdTable(NUM_ROWS_PARALLEL_MERGE, NUM_COLS);
-  CopyableIdTable<0> expected{NUM_COLS, ad_utility::testing::makeAllocator()};
-  for (const auto& row : input) {
-    expected.push_back(row);
-  }
+  auto expected = ::ranges::to<CopyableIdTable<0>>(
+      input, NUM_COLS, ad_utility::testing::makeAllocator());
   ql::ranges::sort(expected, SortByOSP{});
 
   auto result = sortWithParallelism(input, 8, filename);
@@ -1368,6 +1572,45 @@ TEST(CompressedExternalIdTable, sorterMergeSpillCompression) {
   EXPECT_GT(uncompressed.spillFileSize_, fast.spillFileSize_);
 }
 
+// Test that the compression level of the presorted runs (see
+// `setRunCompressionLevel`) does not change the sorted output, and that it is
+// applied to the file of the runs.
+TEST(CompressedExternalIdTable, sorterRunCompressionLevel) {
+  auto ignoreMemoryLimit = setIgnoreMemoryLimit(true);
+
+  // An input with few distinct values per column, so that the runs are highly
+  // compressible.
+  std::vector<JoinColumnAndBounds> bounds;
+  for (size_t columnIdx = 0; columnIdx < NUM_COLS; ++columnIdx) {
+    bounds.push_back(JoinColumnAndBounds{columnIdx, 0, 20});
+  }
+  IdTable input = createRandomlyFilledIdTable(20'000, NUM_COLS, bounds);
+  auto expected = sortedCopy(input);
+
+  // Sort the `input` with the given run compression `level` and return the
+  // size of the file of the runs.
+  auto sortWithLevel = [&input, &expected](int level) {
+    std::string filename =
+        absl::StrCat(gtestCurrentTestName(), ".", level, ".dat");
+    absl::Cleanup cleanup = [&filename] {
+      ad_utility::deleteFile(filename, false);
+    };
+    // The memory limit is small enough to yield several runs.
+    ad_utility::CompressedExternalIdTableSorter<SortByOSP, NUM_COLS> sorter{
+        filename, NUM_COLS, 100_kB, ad_utility::testing::makeAllocator()};
+    sorter.setRunCompressionLevel(level);
+    sorter.pushBlock(input);
+    auto result = sortedOutput(sorter);
+    EXPECT_THAT(result, ::testing::ElementsAreArray(expected));
+    return ql::filesystem::file_size(filename);
+  };
+
+  // The fast negative level gives a larger file than a strong level.
+  auto sizeFast = sortWithLevel(-5);
+  auto sizeStrong = sortWithLevel(19);
+  EXPECT_GT(sizeFast, sizeStrong);
+}
+
 // _____________________________________________________________________________
 // If the memory limit only permits a single in-flight chunk, then the merge
 // still works, but a warning is logged.
@@ -1431,7 +1674,8 @@ TEST(CompressedExternalIdTable, sorterReducedParallelismWarning) {
   const std::string warning =
       "merge phase of the external sorter can only merge 1 chunks "
       "concurrently instead of the 8 chunks";
-  EXPECT_THAT(logOutput, ::testing::HasSubstr(warning));
+  EXPECT_THAT(logOutput, ifLogLevelIsCompiledIn<LogLevel::Enum::WARN>(
+                             ::testing::HasSubstr(warning)));
   EXPECT_EQ(logOutput.find(warning), logOutput.rfind(warning));
   for (const auto& result : results) {
     EXPECT_EQ(result.numRows(), numRows);
@@ -1736,3 +1980,443 @@ TEST(CompressedExternalIdTable, asyncPushBlock) {
   testAsyncPushBlock(tables, 64, 20);
   testAsyncPushBlock(tables, 100'000, 20);
 }
+
+// Test that the callback of `makeAsyncPushBlockCallback` pushes its blocks via
+// `asyncPushBlock` (also from several threads at the same time), keeps them
+// alive until the push has completed, and reports the completion to its `done`
+// callback.
+TEST(CompressedExternalIdTable, makeAsyncPushBlockCallback) {
+  // A sorter with a merge executor (the pool has to outlive the sorter, see
+  // `setMergeExecutor`).
+  auto alloc = ad_utility::testing::makeAllocator();
+  auto ignoreMemoryLimit = setIgnoreMemoryLimit(true);
+  std::string filename = absl::StrCat(gtestCurrentTestName(), ".dat");
+  absl::Cleanup cleanup = [&filename] {
+    ad_utility::deleteFile(filename, false);
+  };
+  net::thread_pool pool{4};
+  ad_utility::CompressedExternalIdTableSorter<SortByOSP, 0> sorter{
+      filename, NUM_COLS, memoryForBlocksize(64, NUM_COLS), alloc};
+  sorter.setMergeExecutor(pool.get_executor(), 4);
+  auto callback = sorter.makeAsyncPushBlockCallback();
+
+  // Push eight random blocks through the callback from eight threads at the
+  // same time.
+  IdTable expected{NUM_COLS, alloc};
+  std::vector<std::future<void>> results;
+  {
+    std::vector<ad_utility::JThread> threads;
+    for (size_t i = 0; i < 8; ++i) {
+      auto table = createRandomlyFilledIdTable(200 + 37 * i, NUM_COLS);
+      expected.insertAtEnd(table);
+      // Only the callback holds on to the block, so it has to keep it alive.
+      auto block = std::make_shared<const IdTableStatic<0>>(std::move(table));
+      // The `done` callback rethrows the exception of the push (if any) into
+      // the future of the task.
+      std::packaged_task<void(std::exception_ptr)> done{
+          [](std::exception_ptr e) {
+            if (e) {
+              std::rethrow_exception(e);
+            }
+          }};
+      results.push_back(done.get_future());
+      threads.emplace_back([&callback, block = std::move(block),
+                            done = std::move(done)]() mutable {
+        callback(
+            std::move(block),
+            absl::AnyInvocable<void(std::exception_ptr) &&>{std::move(done)});
+      });
+    }
+  }
+
+  // Every push completes without an exception, and the sorter holds exactly
+  // the pushed rows.
+  for (auto& result : results) {
+    EXPECT_NO_THROW(result.get());
+  }
+  EXPECT_EQ(sorter.size(), expected.numRows());
+  ql::ranges::sort(expected, SortByOSP{});
+  EXPECT_THAT(sortedOutput(sorter), ::testing::ElementsAreArray(expected));
+}
+
+// The tests below cover the output of the sorter as the input of an external
+// merge (`finishAndGetRunsInput`) and as the input of a merge into a sink
+// (`mergeToSink`).
+namespace {
+template <size_t NumStaticCols = NUM_COLS>
+using OspSorter =
+    ad_utility::CompressedExternalIdTableSorter<SortByOSP, NumStaticCols>;
+using SorterBlock = IdTableStatic<NUM_COLS>;
+
+// Push `numRows` random rows with `NUM_COLS` columns to the `sorter` and
+// return them sorted, which is the expected output of the `sorter`.
+template <typename Sorter>
+CopyableIdTable<NUM_COLS> pushRandomRows(Sorter& sorter, size_t numRows) {
+  CopyableIdTable<NUM_COLS> table =
+      createRandomlyFilledIdTable(numRows, NUM_COLS).toStatic<NUM_COLS>();
+  for (const auto& row : table) {
+    sorter.push(row);
+  }
+  ql::ranges::sort(table, SortByOSP{});
+  return table;
+}
+
+// Return the concatenation of the `blocks`.
+template <typename Blocks>
+CopyableIdTable<NUM_COLS> concatenateBlocks(Blocks&& blocks) {
+  CopyableIdTable<NUM_COLS> result{NUM_COLS,
+                                   ad_utility::testing::makeAllocator()};
+  for (const auto& block : blocks) {
+    for (const auto& row : block) {
+      result.push_back(row);
+    }
+  }
+  return result;
+}
+}  // namespace
+
+// Test the getters that a caller needs to configure a merge of the runs.
+TEST(CompressedExternalIdTable, numColumnsAndInputBlockSizePerColumn) {
+  std::string filename = gtestCurrentTestName() + ".dat";
+  absl::Cleanup cleanup = [&filename] {
+    ad_utility::deleteFile(filename, false);
+  };
+  OspSorter<0> sorter{filename, 5, 10_kB, ad_utility::testing::makeAllocator(),
+                      3_kB};
+  EXPECT_EQ(sorter.numColumns(), 5u);
+  EXPECT_EQ(sorter.inputBlockSizePerColumn(), 3_kB);
+}
+
+// Test `finishAndGetRunsInput` for many runs, a single run (which it has to
+// write to disk first, because the sorter keeps it in memory), and no run at
+// all.
+TEST(CompressedExternalIdTable, finishAndGetRunsInput) {
+  using namespace ad_utility::parallelBlockMerge;
+  std::string filename = gtestCurrentTestName() + ".dat";
+  absl::Cleanup cleanup = [&filename] {
+    ad_utility::deleteFile(filename, false);
+  };
+  auto ignoreMemoryLimit = setIgnoreMemoryLimit(true);
+  // A sorter whose blocks hold 100 rows for the input of 5'000 rows, and all
+  // the rows otherwise.
+  auto makeSorter = [&filename](size_t numRows) {
+    return OspSorter<>{
+        filename, NUM_COLS,
+        memoryForBlocksize(numRows == 5'000 ? 100 : 10'000, NUM_COLS),
+        ad_utility::testing::makeAllocator(), 5_kB};
+  };
+  for (size_t numRows : {5'000u, 100u, 0u}) {
+    auto sorter = makeSorter(numRows);
+    auto expected = pushRandomRows(sorter, numRows);
+    {
+      auto input = sorter.finishAndGetRunsInput();
+      EXPECT_EQ(input.numRuns(), numRows == 5'000 ? 50u
+                                 : numRows == 100 ? 1u
+                                                  : 0u);
+      auto merged = serialBlockMergeToRange<true>(std::move(input), SortByOSP{},
+                                                  MergeOptions{});
+      EXPECT_THAT(concatenateBlocks(merged),
+                  ::testing::ElementsAreArray(expected))
+          << numRows;
+    }
+    // Afterwards the sorter can neither be merged nor be finished again, but
+    // it can be cleared and reused.
+    EXPECT_ANY_THROW(sorter.finishAndGetRunsInput());
+    EXPECT_ANY_THROW(sorter.getSortedBlocks());
+    sorter.clear();
+    auto expected2 = pushRandomRows(sorter, 300);
+    EXPECT_THAT(concatenateBlocks(sorter.getSortedBlocks()),
+                ::testing::ElementsAreArray(expected2));
+  }
+
+  // Without `moveResultOnMerge()` the sorter can still merge its runs itself
+  // afterwards, also the single run that `finishAndGetRunsInput` wrote to disk.
+  for (size_t numRows : {5'000u, 100u}) {
+    auto sorter = makeSorter(numRows);
+    sorter.moveResultOnMerge() = false;
+    auto expected = pushRandomRows(sorter, numRows);
+    { auto input = sorter.finishAndGetRunsInput(); }
+    EXPECT_THAT(concatenateBlocks(sorter.getSortedBlocks()),
+                ::testing::ElementsAreArray(expected))
+        << numRows;
+  }
+}
+
+// `mergeToSink` uses the parallel merge, which is not available in the C++17
+// backports mode.
+#ifndef QLEVER_REDUCED_FEATURE_SET_FOR_CPP17
+namespace {
+using parallelBlockMergeTestHelpers::CollectingBlockSink;
+using parallelBlockMergeTestHelpers::sharedTestExecutor;
+using CollectingSink = CollectingBlockSink<SorterBlock>;
+
+// Return a factory for `mergeToSink` that creates a `CollectingSink` on the
+// `executor` and stores it in `out`.
+auto collectingSinkFactory(ql::any_io_executor executor,
+                           std::shared_ptr<CollectingSink>& out) {
+  return [executor = std::move(executor), &out](size_t numChunks) {
+    out = std::make_shared<CollectingSink>(executor, numChunks);
+    return out;
+  };
+}
+
+// A `CollectingSink` that completes `asyncFinishChunk` only once the `gate` is
+// open, to check that `mergeToSink` waits for the sink.
+class GatedSink : public ad_utility::NoCopyNoMove {
+ public:
+  CollectingSink inner_;
+
+ private:
+  // The executor on which `asyncFinishChunk` waits for the `gate_`. It must
+  // not be the executor of `inner_`, which completes the waiting operation.
+  ql::any_io_executor gateExecutor_;
+  std::shared_future<void> gate_;
+
+ public:
+  GatedSink(ql::any_io_executor executor, ql::any_io_executor gateExecutor,
+            size_t numChunks, std::shared_future<void> gate)
+      : inner_{std::move(executor), numChunks},
+        gateExecutor_{std::move(gateExecutor)},
+        gate_{std::move(gate)} {}
+
+  // ________________________________________________________________________
+  bool stopRequested() const noexcept { return inner_.stopRequested(); }
+
+  // ________________________________________________________________________
+  template <typename CompletionToken>
+  auto asyncPush(size_t chunkIndex, SorterBlock block,
+                 CompletionToken&& completionToken) {
+    return inner_.asyncPush(chunkIndex, std::move(block),
+                            AD_FWD(completionToken));
+  }
+
+  // ________________________________________________________________________
+  template <typename CompletionToken>
+  auto asyncFinishChunk(size_t chunkIndex, CompletionToken&& completionToken) {
+    return ad_utility::runFunctionOnExecutor(
+        gateExecutor_,
+        [this, chunkIndex] {
+          gate_.wait();
+          return inner_.asyncFinishChunk(chunkIndex, net::use_future).get();
+        },
+        AD_FWD(completionToken));
+  }
+
+  // ________________________________________________________________________
+  template <typename CompletionToken>
+  auto asyncPushException(std::exception_ptr exception,
+                          CompletionToken&& completionToken) {
+    return inner_.asyncPushException(std::move(exception),
+                                     AD_FWD(completionToken));
+  }
+
+  // ________________________________________________________________________
+  template <typename CompletionToken>
+  auto asyncStop(CompletionToken&& completionToken) {
+    return inner_.asyncStop(AD_FWD(completionToken));
+  }
+};
+static_assert(
+    ad_utility::parallelBlockMerge::SinkConcept<GatedSink, SorterBlock>);
+
+// A `CollectingSink` whose `asyncFinishChunk` fails with a
+// `TestException`, to check that `mergeToSink` reports a sink that fails
+// to finish its chunk.
+class FailingSink : public ad_utility::NoCopyNoMove {
+ public:
+  CollectingSink inner_;
+
+ private:
+  ql::any_io_executor executor_;
+
+ public:
+  FailingSink(ql::any_io_executor executor, size_t numChunks)
+      : inner_{executor, numChunks}, executor_{std::move(executor)} {}
+
+  // ________________________________________________________________________
+  bool stopRequested() const noexcept { return inner_.stopRequested(); }
+
+  // ________________________________________________________________________
+  template <typename CompletionToken>
+  auto asyncPush(size_t chunkIndex, SorterBlock block,
+                 CompletionToken&& completionToken) {
+    return inner_.asyncPush(chunkIndex, std::move(block),
+                            AD_FWD(completionToken));
+  }
+
+  // ________________________________________________________________________
+  template <typename CompletionToken>
+  auto asyncFinishChunk([[maybe_unused]] size_t chunkIndex,
+                        CompletionToken&& completionToken) {
+    return ad_utility::runFunctionOnExecutor(
+        executor_, []() -> bool { throw TestException{"finishChunk failed"}; },
+        AD_FWD(completionToken));
+  }
+
+  // ________________________________________________________________________
+  template <typename CompletionToken>
+  auto asyncPushException(std::exception_ptr exception,
+                          CompletionToken&& completionToken) {
+    return inner_.asyncPushException(std::move(exception),
+                                     AD_FWD(completionToken));
+  }
+
+  // ________________________________________________________________________
+  template <typename CompletionToken>
+  auto asyncStop(CompletionToken&& completionToken) {
+    return inner_.asyncStop(AD_FWD(completionToken));
+  }
+};
+static_assert(
+    ad_utility::parallelBlockMerge::SinkConcept<FailingSink, SorterBlock>);
+
+// Check that the `sink` received every chunk exactly once and that the
+// concatenation of its chunks is the `expected` table.
+void expectSinkResult(const CollectingSink& sink,
+                      const CopyableIdTable<NUM_COLS>& expected,
+                      source_location l = AD_CURRENT_SOURCE_LOC()) {
+  auto tr = generateLocationTrace(l);
+  sink.rethrowIfException();
+  for (const auto& chunk : sink.chunks()) {
+    EXPECT_EQ(chunk.numSentinels_, 1u);
+    for (const auto& block : chunk.blocks_) {
+      EXPECT_FALSE(block.empty());
+    }
+  }
+  auto getBlocks = [](const CollectingSink::Chunk& chunk) -> const auto& {
+    return chunk.blocks_;
+  };
+  EXPECT_THAT(
+      concatenateBlocks(sink.chunks() | ql::views::transform(getBlocks) |
+                        ql::views::join),
+      ::testing::ElementsAreArray(expected));
+}
+
+// The configuration of a sorter in the tests of `mergeToSink`: the number of
+// rows that are pushed, and the number of rows per block of the sorter.
+struct MergeToSinkCase {
+  size_t numRows_;
+  size_t blockSize_;
+};
+// Many runs, a single block that is merged without a merge, and no rows.
+constexpr std::array mergeToSinkCases{MergeToSinkCase{20'000, 100},
+                                      MergeToSinkCase{100, 10'000},
+                                      MergeToSinkCase{0, 10'000}};
+}  // namespace
+
+// Test `mergeToSink` for many runs (merged in several chunks), a single block
+// (pushed as the only chunk without a merge) and no rows at all.
+TEST(CompressedExternalIdTable, mergeToSink) {
+  std::string filename = gtestCurrentTestName() + ".dat";
+  absl::Cleanup cleanup = [&filename] {
+    ad_utility::deleteFile(filename, false);
+  };
+  auto ignoreMemoryLimit = setIgnoreMemoryLimit(true);
+  constexpr size_t numThreads = 4;
+  // NOTE: The pool has to outlive the sorter, see `setMergeExecutor`.
+  net::thread_pool pool{numThreads};
+  for (auto [numRows, blockSize] : mergeToSinkCases) {
+    OspSorter<> sorter{filename, NUM_COLS,
+                       memoryForBlocksize(blockSize, NUM_COLS),
+                       ad_utility::testing::makeAllocator(), 5_kB};
+    sorter.setMergeExecutor(pool.get_executor(), numThreads);
+    auto expected = pushRandomRows(sorter, numRows);
+    std::shared_ptr<CollectingSink> sink;
+    sorter.mergeToSink(collectingSinkFactory(sharedTestExecutor(), sink)).get();
+    ASSERT_NE(sink, nullptr);
+    if (numRows > blockSize) {
+      // The runs are really merged, in several chunks.
+      EXPECT_GT(sink->chunks().size(), 1u);
+    } else {
+      // The single block is pushed as a single chunk (without a block if
+      // there are no rows at all).
+      ASSERT_EQ(sink->chunks().size(), 1u);
+      EXPECT_EQ(sink->chunks().at(0).blocks_.size(), numRows == 0 ? 0u : 1u);
+    }
+    expectSinkResult(*sink, expected);
+    // With `moveResultOnMerge()` (the default) the result can only be merged
+    // once.
+    EXPECT_ANY_THROW(
+        sorter.mergeToSink(collectingSinkFactory(sharedTestExecutor(), sink)));
+  }
+}
+
+// Test that the future of `mergeToSink` becomes ready only once the sink has
+// finished its chunks, and that the result can be merged several times without
+// `moveResultOnMerge()`.
+TEST(CompressedExternalIdTable, mergeToSinkWaitsForTheSink) {
+  using namespace std::chrono_literals;
+  std::string filename = gtestCurrentTestName() + ".dat";
+  absl::Cleanup cleanup = [&filename] {
+    ad_utility::deleteFile(filename, false);
+  };
+  auto ignoreMemoryLimit = setIgnoreMemoryLimit(true);
+  constexpr size_t numThreads = 4;
+  net::thread_pool pool{numThreads};
+  net::thread_pool gatePool{2};
+  for (auto [numRows, blockSize] : mergeToSinkCases) {
+    OspSorter<> sorter{filename, NUM_COLS,
+                       memoryForBlocksize(blockSize, NUM_COLS),
+                       ad_utility::testing::makeAllocator(), 5_kB};
+    sorter.setMergeExecutor(pool.get_executor(), numThreads);
+    sorter.moveResultOnMerge() = false;
+    auto expected = pushRandomRows(sorter, numRows);
+    // Without `moveResultOnMerge()` the result can be merged several times.
+    for (size_t i = 0; i < 2; ++i) {
+      std::promise<void> gate;
+      std::shared_ptr<GatedSink> sink;
+      auto merged = sorter.mergeToSink([&](size_t numChunks) {
+        sink = std::make_shared<GatedSink>(sharedTestExecutor(),
+                                           gatePool.get_executor(), numChunks,
+                                           gate.get_future().share());
+        return sink;
+      });
+      // The future is not ready while the gate is closed.
+      EXPECT_EQ(merged.wait_for(50ms), std::future_status::timeout);
+      gate.set_value();
+      merged.get();
+      ASSERT_NE(sink, nullptr);
+      expectSinkResult(sink->inner_, expected);
+    }
+    // Once the future is ready, the sorter can be cleared and reused.
+    sorter.clear();
+    auto expected2 = pushRandomRows(sorter, 300);
+    EXPECT_THAT(concatenateBlocks(sorter.getSortedBlocks()),
+                ::testing::ElementsAreArray(expected2));
+  }
+}
+
+// Test that the future of `mergeToSink` rethrows the exception of a sink that
+// fails to finish the single chunk of a result that needs no merge, and that
+// the merge is ended on this path, so that the result can be merged again.
+TEST(CompressedExternalIdTable, mergeToSinkRethrowsSinkFailure) {
+  std::string filename = gtestCurrentTestName() + ".dat";
+  absl::Cleanup cleanup = [&filename] {
+    ad_utility::deleteFile(filename, false);
+  };
+  auto ignoreMemoryLimit = setIgnoreMemoryLimit(true);
+  constexpr size_t numThreads = 4;
+  net::thread_pool pool{numThreads};
+  // The cases with a single block (one chunk without a merge) and no rows.
+  for (auto [numRows, blockSize] : mergeToSinkCases) {
+    if (numRows > blockSize) {
+      continue;
+    }
+    OspSorter<> sorter{filename, NUM_COLS,
+                       memoryForBlocksize(blockSize, NUM_COLS),
+                       ad_utility::testing::makeAllocator(), 5_kB};
+    sorter.setMergeExecutor(pool.get_executor(), numThreads);
+    sorter.moveResultOnMerge() = false;
+    auto expected = pushRandomRows(sorter, numRows);
+    auto merged = sorter.mergeToSink([](size_t numChunks) {
+      return std::make_shared<FailingSink>(sharedTestExecutor(), numChunks);
+    });
+    EXPECT_THROW(merged.get(), TestException);
+    // The failed merge has been ended, so the result can be merged again.
+    std::shared_ptr<CollectingSink> sink;
+    sorter.mergeToSink(collectingSinkFactory(sharedTestExecutor(), sink)).get();
+    ASSERT_NE(sink, nullptr);
+    expectSinkResult(*sink, expected);
+  }
+}
+#endif  // QLEVER_REDUCED_FEATURE_SET_FOR_CPP17

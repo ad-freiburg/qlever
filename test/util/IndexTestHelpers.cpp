@@ -26,6 +26,7 @@
 #include "index/TripleComponentConversions.h"
 #include "index/vocabulary/SecondaryVocabulary.h"
 #include "index/vocabulary/VocabularyType.h"
+#include "util/Algorithm.h"
 #include "util/FilesystemHelpers.h"
 #include "util/ProgressBar.h"
 
@@ -62,32 +63,15 @@ Index makeIndexWithTestSettings(ad_utility::MemorySize parserBufferSize) {
   return index;
 }
 
-std::vector<std::string> getAllIndexFilenames(
-    const std::string& indexBasename) {
-  return {indexBasename + ".ttl",
-          indexBasename + ".index.pos",
-          indexBasename + ".index.pos.meta",
-          indexBasename + ".index.pso",
-          indexBasename + ".index.pso.meta",
-          indexBasename + ".index.sop",
-          indexBasename + ".index.sop.meta",
-          indexBasename + ".index.spo",
-          indexBasename + ".index.spo.meta",
-          indexBasename + ".index.ops",
-          indexBasename + ".index.ops.meta",
-          indexBasename + ".index.osp",
-          indexBasename + ".index.osp.meta",
-          indexBasename + ".index.patterns",
-          indexBasename + ".meta-data.json",
-          indexBasename + ".prefixes",
-          indexBasename + ".vocabulary.internal",
-          indexBasename + ".vocabulary.external",
-          indexBasename + ".vocabulary.external.offsets",
-          indexBasename + ".wordsfile",
-          indexBasename + ".docsfile",
-          indexBasename + ".text.index",
-          indexBasename + ".text.vocabulary",
-          indexBasename + ".text.docsDB"};
+// _____________________________________________________________________________
+void deleteTestIndexFiles(const std::string& indexBasename) {
+  std::string prefix = absl::StrCat(indexBasename, ".");
+  qlever::util::deleteFilesInDirectory(
+      ql::filesystem::current_path(),
+      [&prefix](const ql::filesystem::path& path) {
+        return ql::starts_with(path.filename().string(), prefix);
+      },
+      false);
 }
 
 namespace {
@@ -132,6 +116,11 @@ void checkConsistencyBetweenPatternPredicateAndAdditionalColumn(
   auto checkConsistencyForCol0IdAndPermutation =
       [&](Id col0Id, const Permutation& permutation, size_t subjectColIdx,
           size_t objectColIdx) {
+        // Name the permutation and the relation in the messages of the checks
+        // below, so that a failure can be attributed.
+        SCOPED_TRACE(absl::StrCat(
+            "permutation ", Permutation::toString(permutation.permutation()),
+            ", col0Id ", ::testing::PrintToString(col0Id)));
         auto scanResult = permutation.scan(
             permutation.getScanSpecAndBlocks(
                 ScanSpecification{col0Id, std::nullopt, std::nullopt},
@@ -141,6 +130,11 @@ void checkConsistencyBetweenPatternPredicateAndAdditionalColumn(
             cancellationDummy, locatedTriplesSnapshot, singleThreadExecutor());
         ASSERT_EQ(scanResult.numColumns(), 4u);
         for (const auto& row : scanResult) {
+          SCOPED_TRACE(absl::StrCat("row ",
+                                    ::testing::PrintToString(Id{row[0]}), " ",
+                                    ::testing::PrintToString(Id{row[1]}), " ",
+                                    ::testing::PrintToString(Id{row[2]}), " ",
+                                    ::testing::PrintToString(Id{row[3]})));
           auto patternIdx = row[2].getInt();
           Id subjectId = row[subjectColIdx];
           checkSingleElement(patternIdx, subjectId);
@@ -166,12 +160,12 @@ void checkConsistencyBetweenPatternPredicateAndAdditionalColumn(
   };
 
   auto predicates = index.getImpl().PSO().getDistinctCol0IdsAndCounts(
-      cancellationDummy, locatedTriplesSnapshot, {});
+      cancellationDummy, locatedTriplesSnapshot, multiThreadExecutor(), {});
   for (const auto& predicate : predicates.getColumn(0)) {
     checkConsistencyForPredicate(predicate);
   }
   auto objects = index.getImpl().OSP().getDistinctCol0IdsAndCounts(
-      cancellationDummy, locatedTriplesSnapshot, {});
+      cancellationDummy, locatedTriplesSnapshot, multiThreadExecutor(), {});
   for (const auto& object : objects.getColumn(0)) {
     checkConsistencyForObject(object);
   }
@@ -222,11 +216,16 @@ Index makeTestIndex(const std::string& indexBasename, TestIndexConfig c) {
   static constexpr std::array<std::string_view, 6> suffixes{
       VOCAB_SUFFIX,       ".index",          ".internal.index",
       CONFIGURATION_FILE, ".update-triples", ".allocated-graphs-state"};
+  // Build the prefixes once, the directory may contain many files.
+  auto prefixes = ad_utility::transformArray(
+      suffixes, [&indexBasename](std::string_view suffix) {
+        return absl::StrCat(indexBasename, suffix);
+      });
   qlever::util::deleteFilesInDirectory(
-      fs::current_path(), [&indexBasename](const auto& path) {
+      fs::current_path(), [&prefixes](const auto& path) {
         std::string name = path.filename().string();
-        return ql::ranges::any_of(suffixes, [&](std::string_view suffix) {
-          return ql::starts_with(name, absl::StrCat(indexBasename, suffix));
+        return ql::ranges::any_of(prefixes, [&name](const std::string& prefix) {
+          return ql::starts_with(name, prefix);
         });
       });
   std::string inputFilename = indexBasename + ".ttl";
@@ -238,24 +237,27 @@ Index makeTestIndex(const std::string& indexBasename, TestIndexConfig c) {
         "\"zz\"@en . <zz> <label> <zz> .";
   }
 
+  // Use the explicitly configured vocabulary type, or a random one otherwise.
+  // Name it in the messages of all the checks of the index below, so that a
+  // failure that only occurs with one of the random types can be reproduced.
+  VocabularyType vocabularyType =
+      c.vocabularyType.has_value() ? c.vocabularyType.value()
+                                   : VocabularyType::randomForIndexBuilding();
+  SCOPED_TRACE(absl::StrCat("vocabulary type ", vocabularyType.toString()));
+
   BUFFER_SIZE_JOIN_PATTERNS_WITH_OSP() = 2;
   {
     std::fstream f(inputFilename, std::ios_base::out);
     f << c.turtleInput.value();
     f.close();
   }
-  {
-    std::fstream settingsFile(inputFilename + ".settings.json",
-                              std::ios_base::out);
-    nlohmann::json settingsJson;
-    if (!c.createTextIndex) {
-      settingsJson["prefixes-external"] = std::vector<std::string>{""};
-      settingsJson["languages-internal"] = std::vector<std::string>{""};
-    }
-    for (const auto& [key, value] : c.additionalSettings) {
-      settingsJson[key] = nlohmann::json::parse(value);
-    }
-    settingsFile << settingsJson.dump();
+  nlohmann::json settingsJson = nlohmann::json::object();
+  if (!c.createTextIndex) {
+    settingsJson["prefixes-external"] = std::vector<std::string>{""};
+    settingsJson["languages-internal"] = std::vector<std::string>{""};
+  }
+  for (const auto& [key, value] : c.additionalSettings) {
+    settingsJson[key] = nlohmann::json::parse(value);
   }
   {
     Index index = makeIndexWithTestSettings(c.parserBufferSize);
@@ -266,21 +268,18 @@ Index makeTestIndex(const std::string& indexBasename, TestIndexConfig c) {
     index.rowsPerBlock() = c.rowsPerBlock;
     index.setOnDiskBase(indexBasename);
     index.usePatterns() = c.usePatterns;
-    index.setSettingsFile(inputFilename + ".settings.json");
+    index.setSettingsJson(std::move(settingsJson));
     index.loadAllPermutations() = c.loadAllPermutations;
     index.addHasWordTriples() = c.addHasWordTriples;
+    index.getImpl().setHasWordNormalization(c.hasWordNormalization);
+    index.getImpl().setHasWordRestrictPredicates(c.hasWordRestrictPredicates);
     qlever::InputFileSpecification spec{inputFilename, c.indexType,
                                         std::nullopt};
     if (c.parseInParallel.has_value()) {
       spec.parseInParallel_ = c.parseInParallel.value();
       spec.parseInParallelSetExplicitly_ = true;
     }
-    // Use the explicitly configured vocabulary type, or a random one
-    // otherwise.
-    index.getImpl().setVocabularyTypeForIndexBuilding(
-        c.vocabularyType.has_value()
-            ? c.vocabularyType.value()
-            : VocabularyType::randomForIndexBuilding());
+    index.getImpl().setVocabularyTypeForIndexBuilding(vocabularyType);
     index.getImpl().setGeoPointEncodingForIndexBuilding(c.geoPointEncoding);
     if (c.encodedPrefixesWithoutAngleBrackets.has_value() ||
         !c.encodedIriPatterns.empty()) {
@@ -410,6 +409,11 @@ QueryExecutionContext* getQec(const std::string& indexBasenamePrefix,
   // inside the `QueryExecutionContext` remain stable even when moving the
   // `Context`.
   struct Context {
+    // The owner of the memory limit of `qec_`, which only holds a non-owning
+    // copy, so that copying its allocator costs no atomic operation. It is
+    // declared first, so that it outlives all the copies of that allocator
+    // (e.g. those in the results stored in `cache_`).
+    ad_utility::AllocatorWithLimit<Id> owningAllocator_;
     TypeErasedCleanup cleanup_;
     std::shared_ptr<Index> index_;
     std::unique_ptr<QueryResultCache> cache_;
@@ -417,9 +421,9 @@ QueryExecutionContext* getQec(const std::string& indexBasenamePrefix,
     std::shared_ptr<MaterializedViewsManager> materializedViewsManager_;
     std::shared_ptr<QueryExecutionContext> qec_ =
         std::make_unique<QueryExecutionContext>(
-            index_, cache_.get(), makeAllocator(MemorySize::megabytes(100)),
-            SortPerformanceEstimator{}, namedCache_.get(),
-            materializedViewsManager_, singleThreadExecutor());
+            index_, cache_.get(), owningAllocator_.nonOwningCopy(),
+            namedCache_.get(), materializedViewsManager_,
+            singleThreadExecutor());
   };
 
   static ad_utility::HashMap<std::pair<TestIndexConfig, std::string>, Context>
@@ -434,14 +438,9 @@ QueryExecutionContext* getQec(const std::string& indexBasenamePrefix,
                      contextMap.size());
     contextMap.emplace(
         std::pair<TestIndexConfig, std::string>{c, indexBasenamePrefix},
-        Context{TypeErasedCleanup{[testIndexBasename]() {
-                  for (const std::string& indexFilename :
-                       getAllIndexFilenames(testIndexBasename)) {
-                    // Don't log when a file can't be deleted,
-                    // because the logging might already be
-                    // destroyed.
-                    ad_utility::deleteFile(indexFilename, false);
-                  }
+        Context{makeAllocator(MemorySize::megabytes(100)),
+                TypeErasedCleanup{[testIndexBasename]() {
+                  deleteTestIndexFiles(testIndexBasename);
                 }},
                 std::make_shared<Index>(makeTestIndex(testIndexBasename, c)),
                 std::make_unique<QueryResultCache>(),

@@ -9,8 +9,6 @@
 #include <algorithm>
 
 #include "backports/algorithm.h"
-#include "engine/NamedResultCacheSerializer.h"
-#include "util/Serializer/FileSerializer.h"
 #include "util/TransparentFunctors.h"
 
 // _____________________________________________________________________________
@@ -42,6 +40,14 @@ auto NamedResultCache::get(const Key& name) const
 }
 
 // _____________________________________________________________________________
+auto NamedResultCache::getIfContained(const Key& name) const
+    -> std::shared_ptr<const Value> {
+  // For the `wlock` see the comment in `get` above. The `operator[]` of the
+  // underlying cache returns `nullptr` if the `name` is not contained.
+  return (*cache_.wlock())[name];
+}
+
+// _____________________________________________________________________________
 void NamedResultCache::store(const Key& name, Value result) {
   auto lock = cache_.wlock();
   // The underlying cache throws on insert if the key is already present. We
@@ -60,6 +66,11 @@ void NamedResultCache::clear() { cache_.wlock()->clearAll(); }
 // _____________________________________________________________________________
 size_t NamedResultCache::numEntries() const {
   return cache_.rlock()->numNonPinnedEntries();
+}
+
+// _____________________________________________________________________________
+bool NamedResultCache::contains(const Key& name) const {
+  return cache_.rlock()->contains(name);
 }
 
 // _____________________________________________________________________________

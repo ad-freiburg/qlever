@@ -13,13 +13,21 @@
 #include "../util/IdTableHelpers.h"
 #include "../util/IdTestHelpers.h"
 #include "../util/IndexTestHelpers.h"
+#include "../util/LocalVocabEntryTestHelpers.h"
+#include "../util/LocalVocabTestHelpers.h"
+#include "../util/OperationTestHelpers.h"
+#include "../util/VariableToColumnMapTestHelpers.h"
 #include "backports/algorithm.h"
 #include "engine/NamedResultCache.h"
 #include "engine/NamedResultCacheSerializer.h"
 #include "index/LocalVocabEntry.h"
-#include "util/Serializer/ByteBufferSerializer.h"
+#include "util/serializer/ByteBufferSerializer.h"
+
+using ad_utility::testing::makeLocalVocab;
 
 using namespace ad_utility::serialization;
+using ad_utility::testing::colIndices;
+using ad_utility::testing::iriLocalVocabEntry;
 using ::testing::ElementsAre;
 using ::testing::UnorderedElementsAreArray;
 
@@ -42,7 +50,12 @@ class NamedResultCacheSerializerTest : public ::testing::Test {
     ByteBufferWriteSerializer writeSerializer;
     writeSerializer << value;
     ByteBufferReadSerializer readSerializer{std::move(writeSerializer).data()};
-    NamedResultCache::Value result;
+    NamedResultCache::Value result{{},
+                                   VariableToColumnMap{allocator},
+                                   colIndices({}, allocator),
+                                   LocalVocab{allocator},
+                                   {},
+                                   {}};
     result.allocatorForSerialization_ = std::move(allocator);
     result.contextForSerialization_ = &qec_->getIndex().getLocalVocabContext();
     readSerializer >> result;
@@ -58,14 +71,14 @@ class NamedResultCacheSerializerTest : public ::testing::Test {
   // Create a simple `Value` with a two-column table, one variable per column,
   // and the given `cacheKey`.
   static NamedResultCache::Value makeSimpleValue(std::string cacheKey) {
-    VariableToColumnMap varColMap;
-    varColMap[Variable{"?x"}] = makeAlwaysDefinedColumn(0);
-    varColMap[Variable{"?y"}] = makeAlwaysDefinedColumn(1);
+    auto varColMap =
+        makeVariableToColumnMap({{Variable{"?x"}, makeAlwaysDefinedColumn(0)},
+                                 {Variable{"?y"}, makeAlwaysDefinedColumn(1)}});
     return NamedResultCache::Value{std::make_shared<const IdTable>(
                                        makeIdTableFromVector({{1, 2}, {3, 4}})),
                                    std::move(varColMap),
-                                   {0},
-                                   LocalVocab{},
+                                   colIndices({0}),
+                                   makeLocalVocab(),
                                    std::move(cacheKey),
                                    std::nullopt};
   }
@@ -73,8 +86,13 @@ class NamedResultCacheSerializerTest : public ::testing::Test {
   // Read a `Value` from the given serialized `data`.
   NamedResultCache::Value deserializeValue(std::vector<char> data) const {
     ByteBufferReadSerializer readSerializer{std::move(data)};
-    NamedResultCache::Value value;
-    value.allocatorForSerialization_ = ad_utility::makeUnlimitedAllocator<Id>();
+    NamedResultCache::Value value{{},
+                                  VariableToColumnMap{alloc_},
+                                  colIndices({}, alloc_),
+                                  LocalVocab{alloc_},
+                                  {},
+                                  {}};
+    value.allocatorForSerialization_ = alloc_;
     value.contextForSerialization_ = &qec_->getIndex().getLocalVocabContext();
     readSerializer >> value;
     return value;
@@ -84,9 +102,9 @@ class NamedResultCacheSerializerTest : public ::testing::Test {
 // Test serialization of a complete `NamedResultCache::Value`.
 TEST_F(NamedResultCacheSerializerTest, ValueSerialization) {
   // Create a test Value
-  LocalVocab localVocab;
+  LocalVocab localVocab = makeLocalVocab();
   [[maybe_unused]] auto local =
-      localVocab.getIndexAndAddIfNotContained(LocalVocabEntry::fromIriref(
+      localVocab.getIndexAndAddIfNotContained(iriLocalVocabEntry(
           "<http://example.org/test>", qec_->getLocalVocabContext()));
 
   // Note: Currently the serialization throws if we pass a `LocalVocabIndex`
@@ -95,11 +113,11 @@ TEST_F(NamedResultCacheSerializerTest, ValueSerialization) {
   // following table by `local` and adapt the remainder of the test accordingly.
   auto table = makeIdTableFromVector({{0, 7}, {9, 11}, {13, 17}});
 
-  VariableToColumnMap varColMap;
-  varColMap[Variable{"?x"}] = makeAlwaysDefinedColumn(0);
-  varColMap[Variable{"?y"}] = makePossiblyUndefinedColumn(1);
+  auto varColMap = makeVariableToColumnMap(
+      {{Variable{"?x"}, makeAlwaysDefinedColumn(0)},
+       {Variable{"?y"}, makePossiblyUndefinedColumn(1)}});
 
-  std::vector<ColumnIndex> sortedOn = {0, 1};
+  auto sortedOn = colIndices({0, 1});
 
   std::string cacheKey = "test-cache-key";
 
@@ -148,14 +166,14 @@ TEST_F(NamedResultCacheSerializerTest, ValueSerialization) {
 TEST_F(NamedResultCacheSerializerTest, ValueSerializationZeroCopy) {
   auto table = makeIdTableFromVector({{0, 7}, {9, 11}, {13, 17}});
 
-  VariableToColumnMap varColMap;
-  varColMap[Variable{"?x"}] = makeAlwaysDefinedColumn(0);
-  varColMap[Variable{"?y"}] = makePossiblyUndefinedColumn(1);
+  auto varColMap = makeVariableToColumnMap(
+      {{Variable{"?x"}, makeAlwaysDefinedColumn(0)},
+       {Variable{"?y"}, makePossiblyUndefinedColumn(1)}});
 
   NamedResultCache::Value value{std::make_shared<const IdTable>(table.clone()),
                                 varColMap,
-                                {0, 1},
-                                LocalVocab{},
+                                colIndices({0, 1}),
+                                makeLocalVocab(),
                                 "test-cache-key",
                                 std::nullopt};
 
@@ -164,7 +182,12 @@ TEST_F(NamedResultCacheSerializerTest, ValueSerializationZeroCopy) {
   AlignedByteBufferReadSerializer readSerializer{
       std::move(writeSerializer).data()};
 
-  NamedResultCache::Value deserializedValue;
+  NamedResultCache::Value deserializedValue{{},
+                                            VariableToColumnMap{alloc_},
+                                            colIndices({}, alloc_),
+                                            LocalVocab{alloc_},
+                                            {},
+                                            {}};
   deserializedValue.allocatorForSerialization_ = alloc_;
   deserializedValue.contextForSerialization_ =
       &qec_->getIndex().getLocalVocabContext();
@@ -172,8 +195,16 @@ TEST_F(NamedResultCacheSerializerTest, ValueSerializationZeroCopy) {
 
   ASSERT_TRUE(
       std::holds_alternative<IdTableView<0>>(deserializedValue.result_));
-  EXPECT_THAT(ExplicitIdTableOperation::viewOf(deserializedValue.result_),
-              matchesIdTable(table));
+  const auto view = ExplicitIdTableOperation::viewOf(deserializedValue.result_);
+  EXPECT_THAT(view, matchesIdTable(table));
+  // The columns of the view (of both layouts) lie in the buffer of the
+  // serializer, so no column was copied.
+  const auto& buffer = readSerializer.data();
+  for (const auto& column : view.getColumns()) {
+    const char* firstByte = memoryOf(column);
+    EXPECT_TRUE(firstByte >= buffer.data() &&
+                firstByte < buffer.data() + buffer.size());
+  }
   EXPECT_THAT(deserializedValue.varToColMap_,
               UnorderedElementsAreArray(varColMap));
   EXPECT_THAT(deserializedValue.resultSortedOn_, ElementsAre(0, 1));
@@ -188,39 +219,33 @@ TEST_F(NamedResultCacheSerializerTest, CacheSerialization) {
   auto table1 = makeIdTableFromVector({{1, 2}, {3, 4}});
   auto table2 = makeIdTableFromVector({{5, 6, 7}, {8, 9, 10}});
 
-  VariableToColumnMap varColMap1;
-  varColMap1[Variable{"?a"}] = makeAlwaysDefinedColumn(0);
-  varColMap1[Variable{"?b"}] = makeAlwaysDefinedColumn(1);
+  auto varColMap1 =
+      makeVariableToColumnMap({{Variable{"?a"}, makeAlwaysDefinedColumn(0)},
+                               {Variable{"?b"}, makeAlwaysDefinedColumn(1)}});
 
-  VariableToColumnMap varColMap2;
-  varColMap2[Variable{"?x"}] = makeAlwaysDefinedColumn(0);
-  varColMap2[Variable{"?y"}] = makeAlwaysDefinedColumn(1);
-  varColMap2[Variable{"?z"}] = makeAlwaysDefinedColumn(2);
+  auto varColMap2 =
+      makeVariableToColumnMap({{Variable{"?x"}, makeAlwaysDefinedColumn(0)},
+                               {Variable{"?y"}, makeAlwaysDefinedColumn(1)},
+                               {Variable{"?z"}, makeAlwaysDefinedColumn(2)}});
 
   const auto& localVocabContext = qec_->getLocalVocabContext();
-  LocalVocab vocab1;
+  LocalVocab vocab1 = makeLocalVocab();
   vocab1.getIndexAndAddIfNotContained(
-      LocalVocabEntry::fromIriref("<http://example.org/1>", localVocabContext));
+      iriLocalVocabEntry("<http://example.org/1>", localVocabContext));
 
-  LocalVocab vocab2;
+  LocalVocab vocab2 = makeLocalVocab();
   vocab2.getIndexAndAddIfNotContained(
-      LocalVocabEntry::fromIriref("<http://example.org/2>", localVocabContext));
+      iriLocalVocabEntry("<http://example.org/2>", localVocabContext));
 
-  cache.store("query-1", NamedResultCache::Value{
-                             std::make_shared<const IdTable>(table1.clone()),
-                             varColMap1,
-                             {0},
-                             std::move(vocab1),
-                             "key1",
-                             std::nullopt});
+  cache.store("query-1",
+              NamedResultCache::Value{
+                  std::make_shared<const IdTable>(table1.clone()), varColMap1,
+                  colIndices({0}), std::move(vocab1), "key1", std::nullopt});
 
-  cache.store("query-2", NamedResultCache::Value{
-                             std::make_shared<const IdTable>(table2.clone()),
-                             varColMap2,
-                             {1, 0},
-                             std::move(vocab2),
-                             "key2",
-                             std::nullopt});
+  cache.store("query-2",
+              NamedResultCache::Value{
+                  std::make_shared<const IdTable>(table2.clone()), varColMap2,
+                  colIndices({1, 0}), std::move(vocab2), "key2", std::nullopt});
 
   EXPECT_EQ(cache.numEntries(), 2);
 
@@ -317,7 +342,8 @@ TEST_F(NamedResultCacheSerializerTest, WrongMagicByteOrFormatVersionThrows) {
 TEST_F(NamedResultCacheSerializerTest, LegacyEntriesVersion) {
   using namespace namedResultCacheSerializer;
   auto writeWithVersion = [](uint16_t version) {
-    return [version](auto& serializer, const NamedResultCache::Value& v) {
+    return [version](auto& serializer, [[maybe_unused]] const std::string& key,
+                     const NamedResultCache::Value& v) {
       writeValue(serializer, v,
                  ExplicitIdTableOperation::viewOf(v.result_).getColumns(),
                  v.resultSortedOn_, /*writeLocalVocabWords=*/true, version);
@@ -406,6 +432,48 @@ TEST_F(NamedResultCacheSerializerTest, LegacyEntriesVersion) {
 }
 
 // _____________________________________________________________________________
+// Test that `writeEntries` calls `writeEntry` once per entry, in the order of
+// the keys, with the key that belongs to the value, and that `writeEntry` can
+// use the key to modify the written value.
+TEST_F(NamedResultCacheSerializerTest, WriteEntriesPassesKeyOfEachValue) {
+  using namespace namedResultCacheSerializer;
+  NamedResultCache cache;
+  for (std::string key : {"c", "a", "b"}) {
+    cache.store(key, makeSimpleValue(absl::StrCat("key-", key)));
+  }
+  std::vector<std::string> visitedKeys;
+  auto writeEntry = [&visitedKeys](auto& serializer, const std::string& key,
+                                   const NamedResultCache::Value& v) {
+    visitedKeys.push_back(key);
+    EXPECT_EQ(v.cacheKey_, absl::StrCat("key-", key));
+    // Write a copy of the value, the cache key of which is derived from the
+    // `key`.
+    NamedResultCache::Value copy{v.result_,
+                                 v.varToColMap_,
+                                 v.resultSortedOn_,
+                                 v.localVocab_.clone(),
+                                 absl::StrCat("written-", key),
+                                 std::nullopt};
+    writeValue(serializer, copy,
+               ExplicitIdTableOperation::viewOf(copy.result_).getColumns(),
+               copy.resultSortedOn_, /*writeLocalVocabWords=*/true,
+               formatVersion);
+  };
+  ByteBufferWriteSerializer writer;
+  writeEntries(writer, cache.getAllEntriesSortedByKey(), writeEntry,
+               formatVersion);
+  EXPECT_THAT(visitedKeys, ElementsAre("a", "b", "c"));
+
+  NamedResultCache readCache;
+  ByteBufferReadSerializer reader{std::move(writer).data()};
+  readCache.readFromSerializer(reader, alloc_, qec_->getLocalVocabContext());
+  ASSERT_EQ(readCache.numEntries(), 3);
+  for (std::string key : {"a", "b", "c"}) {
+    EXPECT_EQ(readCache.get(key)->cacheKey_, absl::StrCat("written-", key));
+  }
+}
+
+// _____________________________________________________________________________
 // Test that `getAllEntriesSortedByKey` returns all entries of the cache,
 // sorted by their key, no matter in which order they were stored.
 TEST_F(NamedResultCacheSerializerTest, GetAllEntriesSortedByKey) {
@@ -438,7 +506,7 @@ TEST_F(NamedResultCacheSerializerTest, SerializationIsDeterministic) {
   // order, but otherwise identical contents.
   auto makeValue = [](bool reverseInsertionOrder) {
     std::vector<std::string> names{"?d", "?c", "?b", "?a"};
-    VariableToColumnMap varColMap;
+    auto varColMap = makeVariableToColumnMap();
     for (size_t i = 0; i < names.size(); ++i) {
       size_t index = reverseInsertionOrder ? names.size() - 1 - i : i;
       varColMap[Variable{names.at(index)}] = makeAlwaysDefinedColumn(index);
@@ -447,8 +515,8 @@ TEST_F(NamedResultCacheSerializerTest, SerializationIsDeterministic) {
         std::make_shared<const IdTable>(
             makeIdTableFromVector({{0, 1, 2, 3}, {4, 5, 6, 7}})),
         std::move(varColMap),
-        {0, 1},
-        LocalVocab{},
+        colIndices({0, 1}),
+        makeLocalVocab(),
         "cache-key",
         std::nullopt};
   };
@@ -487,17 +555,17 @@ TEST_F(NamedResultCacheSerializerTest, SerializationIsDeterministic) {
 // rewritten the `Id`s to a persistent vocabulary would use it.
 TEST_F(NamedResultCacheSerializerTest, WriteValueWithReplacedColumns) {
   auto table = makeIdTableFromVector({{0, 7}, {9, 11}, {13, 17}});
-  VariableToColumnMap varColMap;
-  varColMap[Variable{"?x"}] = makeAlwaysDefinedColumn(0);
-  varColMap[Variable{"?y"}] = makePossiblyUndefinedColumn(1);
-  LocalVocab localVocab;
-  localVocab.getIndexAndAddIfNotContained(LocalVocabEntry::fromIriref(
+  auto varColMap = makeVariableToColumnMap(
+      {{Variable{"?x"}, makeAlwaysDefinedColumn(0)},
+       {Variable{"?y"}, makePossiblyUndefinedColumn(1)}});
+  LocalVocab localVocab = makeLocalVocab();
+  localVocab.getIndexAndAddIfNotContained(iriLocalVocabEntry(
       "<http://example.org/test>", qec_->getLocalVocabContext()));
   ASSERT_EQ(localVocab.size(), 1);
 
   NamedResultCache::Value value{std::make_shared<const IdTable>(table.clone()),
                                 std::move(varColMap),
-                                {0, 1},
+                                colIndices({0, 1}),
                                 std::move(localVocab),
                                 "test-cache-key",
                                 std::nullopt};
@@ -505,8 +573,7 @@ TEST_F(NamedResultCacheSerializerTest, WriteValueWithReplacedColumns) {
   // The replaced columns have the same shape as the table of the `value`, but
   // different `Id`s. The sort order is shortened, because the replacement
   // invalidates the sortedness of the second column.
-  std::vector<std::vector<Id>> replacedColumns{{V(1), V(2), V(3)},
-                                               {V(4), V(5), V(6)}};
+  std::vector<IdColumn> replacedColumns{{V(1), V(2), V(3)}, {V(4), V(5), V(6)}};
   std::vector<ColumnIndex> shortenedSortOrder{0};
 
   ByteBufferWriteSerializer writer;
@@ -530,13 +597,13 @@ TEST_F(NamedResultCacheSerializerTest, WriteValueWithReplacedColumns) {
 
   // The number of the columns and the number of rows in each column have to
   // agree with the table of the `value`.
-  std::vector<std::vector<Id>> tooFewColumns{{V(1), V(2), V(3)}};
+  std::vector<IdColumn> tooFewColumns{{V(1), V(2), V(3)}};
   AD_EXPECT_THROW_WITH_MESSAGE(
       namedResultCacheSerializer::writeValue(
           writer, value, tooFewColumns, shortenedSortOrder, false,
           namedResultCacheSerializer::formatVersion),
       ::testing::HasSubstr("resultView.numColumns()"));
-  std::vector<std::vector<Id>> tooFewRows{{V(1), V(2)}, {V(4), V(5)}};
+  std::vector<IdColumn> tooFewRows{{V(1), V(2)}, {V(4), V(5)}};
   AD_EXPECT_THROW_WITH_MESSAGE(
       namedResultCacheSerializer::writeValue(
           writer, value, tooFewRows, shortenedSortOrder, false,
