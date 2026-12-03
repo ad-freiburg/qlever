@@ -20,11 +20,24 @@
 
 namespace qlever {
 
-// The producer side of the weekly workflow: it holds the state that is needed
-// to turn the data of week `k` into a blob `B_k` and a small diff file `D_k`,
-// such that the consumer, who only holds the blob `B_{k-1}`, can compute `B_k`
-// by `blobDiff::applyBlobDiffToCompressedBase(B_{k-1}, D_k)` (byte for byte).
-// All functions are static, the whole state lives in a state directory.
+// SCENARIO: A producer regularly receives a complete new snapshot of some RDF
+// data (as a Turtle file), for example once per week. From each snapshot it
+// computes the results of a fixed set of named queries and stores them in a
+// compressed blob. Many consumers need these blobs, but downloading a complete
+// blob at every update is too expensive for them. The producer therefore
+// additionally ships a small diff file per update, which turns the previous
+// blob into the new one. Below, the updates are called "weeks", but any other
+// update interval works the same way.
+//
+// The updates are incremental: The state of the producer is modified in place
+// and always describes the most recent snapshot, called the "current" one
+// (hence `current.ttl` and `current.blob` below).
+//
+// This class is the producer side of this workflow: it holds the state that is
+// needed to turn the data of week `k` into a blob `B_k` and a small diff file
+// `D_k`, such that the consumer, who only holds the blob `B_{k-1}`, can compute
+// `B_k` by `blobDiff::applyBlobDiffToCompressedBase(B_{k-1}, D_k)` (byte for
+// byte). All functions are static, the whole state lives in a state directory.
 //
 // WHAT THE PRODUCER KEEPS between weeks (all in the state directory):
 //  1. The index of week 0 (`index/index.*`, never modified after `init`).
@@ -56,9 +69,11 @@ namespace qlever {
 // same data. The columns of every entry are written to a blob in the order of
 // their variable names, and the producer pins every query with an explicit
 // sort order on all of its variables (via QLever's `INTERNAL SORT BY`
-// modifier, see `pinAllQueries` in the implementation), which makes the blobs,
-// and hence the diffs, independent of the plan. The sort order of the query
-// itself (if any) is not preserved in the blob.
+// modifier), which makes the blobs, and hence the diffs, independent of the
+// plan. An explicit `INTERNAL SORT BY` of a pinned query is preserved: its keys
+// come first, and the remaining variables only break ties (see
+// `blobDiff::withCanonicalSortOrder`). Only a semantic `ORDER BY` is not
+// preserved, as it is never kept in a blob.
 class BlobDiffProducer {
  public:
   // The result of one weekly step.
@@ -103,11 +118,12 @@ class BlobDiffProducer {
   // `blobDiff::applyBlobDiffToCompressedBase`) yields the
   // `compressedTargetBlob` byte for byte; this is verified (otherwise throw).
   // Only the diff options of `config` are used (its compression level and
-  // checksum type), no state directory is needed or changed. The diff is a
-  // plain ZSTD "patch from" of the decompressed blobs, so it is small if the
-  // blobs stem from the same state directory (in which case the target is
-  // usually the later blob, but any order works). The `blob_` of the result is
-  // a copy of the `compressedTargetBlob`, and the numbers of inserted and
+  // checksum type; the encoding of the `compressedTargetBlob` is read from its
+  // blob index), no state directory is needed or changed. The diff is a plain
+  // ZSTD "patch from" of the decompressed blobs, so it is small if the blobs
+  // stem from the same state directory (in which case the target is usually
+  // the later blob, but any order works). The `blob_` of the result is a copy
+  // of the `compressedTargetBlob`, and the numbers of inserted and
   // deleted triples are zero (they are not known).
   static WeeklyResult diffBetween(const BlobDiffConfig& config,
                                   ql::span<const char> compressedBaseBlob,

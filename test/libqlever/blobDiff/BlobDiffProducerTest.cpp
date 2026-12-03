@@ -309,7 +309,9 @@ size_t numGeoSegments(const Qlever& qlever, std::string_view name) {
 }
 }  // namespace
 
-// _____________________________________________________________________________
+// Test that the blob of every week answers like the blob of an index that was
+// built from the snapshot of that week, that every diff only applies to the
+// blob of the week before, and the output of `inspect`.
 TEST(BlobDiffProducer, weeklyStepsAreSelfConsistentAndEquivalentToFreshBuilds) {
   auto config = snapshotConfig();
   std::string stateDir = freshDirectory();
@@ -368,7 +370,8 @@ TEST(BlobDiffProducer, weeklyStepsAreSelfConsistentAndEquivalentToFreshBuilds) {
   }
 }
 
-// _____________________________________________________________________________
+// Test that the diff of a week is small compared to the blob, and much smaller
+// than the diff to a blob that was built from scratch.
 TEST(BlobDiffProducer, diffsAreSmallAndIdsAreStable) {
   auto config = snapshotConfigWithoutCompaction();
   std::string stateDir = freshDirectory();
@@ -408,7 +411,8 @@ TEST(BlobDiffProducer, diffsAreSmallAndIdsAreStable) {
   EXPECT_GT(freshDiff.size(), 3 * weeks.diffs_[3].size());
 }
 
-// _____________________________________________________________________________
+// Test that a step with the Turtle file of the previous week gives the same
+// decompressed blob and a diff of a few bytes.
 TEST(BlobDiffProducer, stepWithoutChangesGivesTinyDiff) {
   auto config = snapshotConfig();
   std::string stateDir = freshDirectory();
@@ -426,7 +430,8 @@ TEST(BlobDiffProducer, stepWithoutChangesGivesTinyDiff) {
   EXPECT_EQ(decompress(unchanged.blob_), decompress(weeks.blobs_[1]));
 }
 
-// _____________________________________________________________________________
+// Test that `diffBetween` gives a diff between the blobs of two arbitrary
+// weeks, and that it rejects blobs that it cannot reproduce byte for byte.
 TEST(BlobDiffProducer, diffBetweenSkipsWeeks) {
   auto config = snapshotConfig();
   std::string stateDir = freshDirectory();
@@ -481,10 +486,9 @@ TEST(BlobDiffProducer, diffBetweenSkipsWeeks) {
       HasSubstr("no blob index"));
 }
 
-// _____________________________________________________________________________
-// A literal that only changes its lexical form but not its value is neither
-// inserted nor deleted (its `Id` is the same), whereas a change of the value or
-// of the type is.
+// Test that a literal that only changes its lexical form but not its value is
+// neither inserted nor deleted (its `Id` is the same), whereas a change of the
+// value or of the type is.
 TEST(BlobDiffProducer, lexicalChangeOfLiteralIsNoDelta) {
   auto config = BlobDiffConfig::fromYaml(R"(
 index:
@@ -545,7 +549,8 @@ namedQueries:
   EXPECT_EQ(applyOrFail(changed.blob_, retyped.diffFile_), retyped.blob_);
 }
 
-// _____________________________________________________________________________
+// Test that every week adds a segment to each geo index, and that a forced
+// compaction rebuilds each of them as a single segment.
 TEST(BlobDiffProducer, geoIndicesAreSegmentedAndCanBeCompacted) {
   auto config = snapshotConfigWithoutCompaction();
   std::string stateDir = freshDirectory();
@@ -594,7 +599,8 @@ TEST(BlobDiffProducer, geoIndicesAreSegmentedAndCanBeCompacted) {
       "week 2 again");
 }
 
-// _____________________________________________________________________________
+// Test that the geo indices are compacted when they exceed one of the two
+// thresholds of the config.
 TEST(BlobDiffProducer, compactionPolicyOfTheConfigIsApplied) {
   std::string stateDir = freshDirectory();
   absl::Cleanup cleanup = [&] { fs::remove_all(stateDir); };
@@ -624,7 +630,9 @@ TEST(BlobDiffProducer, compactionPolicyOfTheConfigIsApplied) {
   }
 }
 
-// _____________________________________________________________________________
+// Test the contents of the state directory after `init` and after a step, that
+// a failed step leaves it unchanged, and which changes of the config are
+// accepted between two weeks.
 TEST(BlobDiffProducer, stateDirectoryBookkeeping) {
   auto config = snapshotConfig();
   std::string stateDir = freshDirectory();
@@ -684,6 +692,24 @@ TEST(BlobDiffProducer, stateDirectoryBookkeeping) {
             updatesBefore);
   EXPECT_EQ(readTextFile(stateDir + "/current.ttl"),
             readTextFile(snapshotFile(1)));
+
+  // A step that fails while it rotates the state does not change the state
+  // either. The failure is forced by a non-empty directory with the name of
+  // the temporary copy of the new Turtle file, which is written after the new
+  // blob.
+  std::string blocker = stateDir + "/next.ttl";
+  fs::create_directory(blocker);
+  { ad_utility::makeOfstream(blocker + "/file") << "x"; }
+  EXPECT_ANY_THROW(BlobDiffProducer::step(config, snapshotFile(2), stateDir));
+  EXPECT_EQ(readState().at("week"), 1);
+  EXPECT_EQ(readBinaryFile(stateDir + "/current.blob"), result.blob_);
+  EXPECT_EQ(readBinaryFile(stateDir + "/index/index.update-triples"),
+            updatesBefore);
+  EXPECT_EQ(readTextFile(stateDir + "/current.ttl"),
+            readTextFile(snapshotFile(1)));
+  EXPECT_FALSE(fs::exists(stateDir + "/next.blob"));
+  fs::remove_all(blocker);
+
   // The state is still usable.
   auto next = BlobDiffProducer::step(config, snapshotFile(2), stateDir);
   EXPECT_EQ(applyOrFail(result.blob_, next.diffFile_), next.blob_);
@@ -715,7 +741,91 @@ TEST(BlobDiffProducer, stateDirectoryBookkeeping) {
   EXPECT_THAT(description, HasSubstr("The diff yields this blob."));
   EXPECT_THAT(description, HasSubstr("checksums: sha256"));
   EXPECT_THAT(description, HasSubstr("compressed with level 5"));
+  // With checksums, `inspect` also recognizes the base of the diff for sure,
+  // and a blob with the same size as the target, but a different content, is
+  // recognized as unrelated.
+  EXPECT_THAT(BlobDiffProducer::inspect(
+                  next.blob_, ql::span<const char>{changed.diffFile_}),
+              HasSubstr("The diff applies to this blob."));
+  auto tampered = decompress(changed.blob_);
+  tampered.back() ^= 1;
+  auto tamperedBlob = NamedCachedQueryBlobManager::compressBlob(tampered, 5);
+  EXPECT_THAT(BlobDiffProducer::inspect(
+                  tamperedBlob, ql::span<const char>{changed.diffFile_}),
+              HasSubstr("The diff is unrelated to this blob."));
   AD_EXPECT_THROW_WITH_MESSAGE(
       BlobDiffProducer::step(config, snapshotFile(3), stateDir + "_missing"),
       HasSubstr("Run `init` first"));
+}
+
+// Test that `init` accepts an existing state directory if it is empty.
+TEST(BlobDiffProducer, initIntoExistingEmptyDirectory) {
+  std::string stateDir = freshDirectory();
+  absl::Cleanup cleanup = [&] { fs::remove_all(stateDir); };
+  fs::create_directory(stateDir);
+  auto blob =
+      BlobDiffProducer::init(snapshotConfig(), snapshotFile(0), stateDir);
+  EXPECT_EQ(readBinaryFile(stateDir + "/current.blob"), blob);
+}
+
+// Test that a failed first `step` (before which there are no persisted delta
+// triples yet) removes the delta triples that it has already persisted, such
+// that the state stays consistent with `current.ttl` and `current.blob`.
+TEST(BlobDiffProducer, failedFirstStepRemovesItsDeltaTriples) {
+  auto config = snapshotConfig();
+  std::string stateDir = freshDirectory();
+  absl::Cleanup cleanup = [&] { fs::remove_all(stateDir); };
+  auto blob0 = BlobDiffProducer::init(config, snapshotFile(0), stateDir);
+  std::string updateTriples = stateDir + "/index/index.update-triples";
+  ASSERT_FALSE(fs::exists(updateTriples));
+
+  // Force a failure while the state is rotated, that is after the delta
+  // triples have been persisted (see the same blocker in
+  // `stateDirectoryBookkeeping`).
+  std::string blocker = stateDir + "/next.ttl";
+  fs::create_directory(blocker);
+  { ad_utility::makeOfstream(blocker + "/file") << "x"; }
+  EXPECT_ANY_THROW(BlobDiffProducer::step(config, snapshotFile(1), stateDir));
+  EXPECT_FALSE(fs::exists(updateTriples));
+  EXPECT_EQ(readBinaryFile(stateDir + "/current.blob"), blob0);
+  EXPECT_EQ(readTextFile(stateDir + "/current.ttl"),
+            readTextFile(snapshotFile(0)));
+  auto stream = ad_utility::makeIfstream(stateDir + "/state.json");
+  EXPECT_EQ(nlohmann::json::parse(stream).at("week"), 0);
+
+  // After the blocker is removed, the same step succeeds.
+  fs::remove_all(blocker);
+  auto result = BlobDiffProducer::step(config, snapshotFile(1), stateDir);
+  EXPECT_TRUE(fs::exists(updateTriples));
+  EXPECT_EQ(applyOrFail(blob0, result.diffFile_), result.blob_);
+}
+
+// Test that `init` rejects settings of the index build with which the RDF
+// parser of the weekly steps would give other `Id`s than the index build.
+TEST(BlobDiffProducer, nonDefaultParserSettingsAreRejected) {
+  std::string stateDir = freshDirectory();
+  std::string settingsFile = absl::StrCat(gtestCurrentTestName(), ".json");
+  absl::Cleanup cleanup = [&] {
+    fs::remove_all(stateDir);
+    ad_utility::deleteFile(settingsFile);
+  };
+  auto config = snapshotConfig();
+  config.settingsFile_ = settingsFile;
+  auto writeSettings = [&settingsFile](std::string_view settings) {
+    ad_utility::makeOfstream(settingsFile) << settings;
+  };
+
+  // A value that is not the default is rejected before anything is written.
+  writeSettings(
+      R"({"parser-integer-overflow-behavior": "all-integers-become-doubles"})");
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      BlobDiffProducer::init(config, snapshotFile(0), stateDir),
+      HasSubstr("parser-integer-overflow-behavior"));
+  EXPECT_FALSE(fs::exists(stateDir));
+
+  // The default value and other settings are accepted.
+  writeSettings(
+      R"({"parser-integer-overflow-behavior": "overflowing-integers-throw",
+          "num-triples-per-batch": 10000})");
+  EXPECT_NO_THROW(BlobDiffProducer::init(config, snapshotFile(0), stateDir));
 }

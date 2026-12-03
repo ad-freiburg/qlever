@@ -7,18 +7,35 @@
 // You may not use this file except in compliance with the Apache 2.0 License,
 // which can be found in the `LICENSE` file at the root of the QLever project.
 
-// The command line runner for the weekly blob diff workflow, see
-// `BlobDiffProducer.h`.
+// The command line runner `qlever-blob-diff` for the blob diff workflow (see
+// `BlobDiffProducer.h` for the scenario). It is mostly an example of how to use
+// the blob diff pipeline. Real deployments will probably write their own
+// tooling around `BlobDiffProducer` (on the producer side) and
+// `blobDiff::applyBlobDiffToCompressedBase` (on the consumer side), for example
+// for scheduling the updates and for transferring and storing the blobs and
+// diff files. The commands are:
+//  `init`: Build the state directory from the first Turtle file and write the
+//    first blob (see `BlobDiffProducer::init`).
+//  `diff`: Apply the next Turtle file to the state directory, and write the
+//    diff file and optionally the new blob (see `BlobDiffProducer::step`).
+//  `diff-blobs`: Compute the diff file between two arbitrary blobs of the same
+//    state directory, for example for a consumer that skipped an update (see
+//    `BlobDiffProducer::diffBetween`).
+//  `apply`: The consumer side, apply a diff file to a blob.
+//  `inspect`: Describe a blob, and optionally a diff file and how it relates to
+//    the blob (see `BlobDiffProducer::inspect`).
 
 #include <absl/strings/str_cat.h>
 #include <absl/strings/str_format.h>
 
 #include <boost/program_options.hpp>
 #include <iostream>
+#include <stdexcept>
 #include <string>
 #include <variant>
 #include <vector>
 
+#include "backports/filesystem.h"
 #include "libqlever/blobDiff/BlobDiff.h"
 #include "libqlever/blobDiff/BlobDiffProducer.h"
 #include "util/FilesystemHelpers.h"
@@ -59,6 +76,17 @@ void printSizes(size_t blobSize, size_t diffSize) {
       blobSize == 0 ? 0.0 : static_cast<double>(diffSize) / blobSize);
 }
 
+// Throw if the directory of the output file `path` does not exist. A `diff`
+// changes the state directory and keeps neither the previous blob nor the diff
+// there, so a diff that cannot be written in the end would be lost.
+void checkDirectoryOfOutputFile(const std::string& path) {
+  auto directory = ql::filesystem::absolute(path).parent_path();
+  if (!ql::filesystem::is_directory(directory)) {
+    throw std::runtime_error{absl::StrCat("The directory of the output file ",
+                                          path, " does not exist.")};
+  }
+}
+
 int runInit(int argc, char** argv) {
   std::string configFile, turtle, stateDir, blobOut;
   po::options_description options{"init options"};
@@ -92,6 +120,10 @@ int runDiff(int argc, char** argv) {
       "compact", po::bool_switch(),
       "Rebuild the geo indices as a single segment (larger diff).");
   auto map = parse(options, argc, argv);
+  checkDirectoryOfOutputFile(diffOut);
+  if (!blobOut.empty()) {
+    checkDirectoryOfOutputFile(blobOut);
+  }
   auto config = BlobDiffConfig::fromFile(configFile);
   auto result = BlobDiffProducer::step(config, turtle, stateDir,
                                        map["compact"].as<bool>());
@@ -160,7 +192,8 @@ int runInspect(int argc, char** argv) {
   std::string blob, diff;
   po::options_description options{"inspect options"};
   options.add_options()("blob", po::value(&blob)->required(), "The blob.")(
-      "diff", po::value(&diff), "A diff file whose target is the blob.");
+      "diff", po::value(&diff),
+      "A diff file that yields or applies to the blob.");
   parse(options, argc, argv);
   auto blobBytes = readBinaryFile(blob);
   std::optional<std::vector<char>> diffBytes;

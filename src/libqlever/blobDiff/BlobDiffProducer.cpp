@@ -28,6 +28,7 @@
 #include "libqlever/blobDiff/TurtleDelta.h"
 #include "parser/RdfParser.h"
 #include "util/CryptographicHashUtils.h"
+#include "util/Exception.h"
 #include "util/File.h"
 #include "util/FilesystemHelpers.h"
 #include "util/json.h"
@@ -49,6 +50,9 @@ struct StatePaths {
   fs::path updateTriples_;
   fs::path currentTurtle_;
   fs::path currentBlob_;
+  // The new Turtle file and the new blob while a step rotates the state.
+  fs::path nextTurtle_;
+  fs::path nextBlob_;
   fs::path stateJson_;
 
   explicit StatePaths(const std::string& stateDir)
@@ -58,6 +62,8 @@ struct StatePaths {
         updateTriples_{indexBaseName_ + ".update-triples"},
         currentTurtle_{dir_ / "current.ttl"},
         currentBlob_{dir_ / "current.blob"},
+        nextTurtle_{dir_ / "next.ttl"},
+        nextBlob_{dir_ / "next.blob"},
         stateJson_{dir_ / "state.json"} {}
 };
 
@@ -114,6 +120,23 @@ EngineConfig engineConfigOf(const StatePaths& paths) {
   return config;
 }
 
+// Throw if the `settings` of the index build change how the RDF parser turns
+// integers into `Id`s. The weekly steps parse the Turtle files with the default
+// settings (see the `TODO` in `stepImpl`), so with such settings they would
+// neither find the integers of the index nor write the new ones like the index
+// build, and the blobs would silently become wrong.
+void throwIfParserSettingsAreNotDefault(const nlohmann::json& settings) {
+  static constexpr std::string_view key = "parser-integer-overflow-behavior";
+  static constexpr std::string_view defaultValue = "overflowing-integers-throw";
+  auto it = settings.find(key);
+  if (it != settings.end() && *it != defaultValue) {
+    throw std::runtime_error{absl::StrCat(
+        "The setting `", key, "` of the index build has to be `", defaultValue,
+        "` (the default) for the blob diffs, but it is ", it->dump(),
+        ". The weekly updates do not support other values yet.")};
+  }
+}
+
 // Decompress `compressedBlob` or throw.
 std::vector<char, Manager::BlobAllocator> decompressOrThrow(
     ql::span<const char> compressedBlob) {
@@ -125,11 +148,14 @@ std::vector<char, Manager::BlobAllocator> decompressOrThrow(
   return std::get<0>(std::move(result));
 }
 
-// Return true iff the two byte ranges are equal.
+// Return true iff the two byte ranges are equal. Both have to be non-empty
+// (which compressed blobs always are, because of their header), such that
+// `memcmp` is never called with a null pointer.
 template <typename A, typename B>
 bool sameBytes(const A& a, const B& b) {
-  return a.size() == b.size() &&
-         (a.empty() || std::memcmp(a.data(), b.data(), a.size()) == 0);
+  AD_CORRECTNESS_CHECK(!a.empty() && !b.empty(),
+                       "A compressed blob must never be empty.");
+  return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size()) == 0;
 }
 
 // Serialize the pinned results of `qlever` without a base. The blob is written
@@ -150,13 +176,17 @@ std::vector<char> serializeWithoutBase(const Qlever& qlever,
 // Compute the diff file that turns the `compressedBaseBlob` into the
 // `compressedTargetBlob` with the diff options of `config`, and verify it:
 // applying it to the `compressedBaseBlob` has to yield the
-// `compressedTargetBlob` byte for byte (otherwise throw). NOTE:
-// `applyBlobDiffToCompressedBase` verifies the checksum of the decompressed
-// result, so the comparison of the compressed bytes only checks that the
-// recompression is deterministic (it is, because the same ZSTD version
-// compresses the same bytes with the same parameters in this process, and
-// copying the stable prefix of the base yields the same bytes as compressing it
-// again).
+// `compressedTargetBlob` byte for byte (otherwise throw). The encoding of the
+// `compressedTargetBlob` (its compression level and the size of its stable
+// prefix) is read from its blob index. The level of the `compressedBaseBlob`
+// does not matter.
+//
+// NOTE: `applyBlobDiffToCompressedBase` verifies the checksum of the
+// decompressed result, so the comparison of the compressed bytes only checks
+// that the recompression is deterministic (it is, because the same ZSTD
+// version compresses the same bytes with the same parameters in this process,
+// and copying the stable prefix of the base yields the same bytes as
+// compressing it again).
 std::vector<char> computeVerifiedDiff(
     const BlobDiffConfig& config, ql::span<const char> compressedBaseBlob,
     ql::span<const char> compressedTargetBlob) {
@@ -186,12 +216,16 @@ std::vector<char> computeVerifiedDiff(
       compressedBaseBlob, diffFile,
       ad_utility::MemorySize::bytes(targetBytes.size()),
       targetIndex->encoding_.compressionLevel_);
-  if (const auto* error = std::get_if<blobDiff::BlobDiffError>(&applied)) {
-    throw std::runtime_error{absl::StrCat(
-        "Self-check failed: the diff file cannot be applied to the base "
-        "compressed blob: ",
-        error->message_)};
-  }
+  // The diff was just computed from exactly these bytes, so applying it can
+  // only fail if `computeBlobDiff` or `applyBlobDiffToCompressedBase` is
+  // broken.
+  AD_CORRECTNESS_CHECK(
+      !std::holds_alternative<blobDiff::BlobDiffError>(applied), [&applied] {
+        return absl::StrCat(
+            "Self-check failed: the diff file cannot be applied to the base "
+            "compressed blob: ",
+            std::get<blobDiff::BlobDiffError>(applied).message_);
+      });
   if (!sameBytes(std::get<std::vector<char>>(applied), compressedTargetBlob)) {
     throw std::runtime_error{
         "Self-check failed: applying the diff file to the base compressed "
@@ -200,8 +234,9 @@ std::vector<char> computeVerifiedDiff(
   return diffFile;
 }
 
-// Implement `BlobDiffProducer::step`. Do not roll back the persisted delta
-// triples in case of an error, that is done by the caller.
+// Implement `BlobDiffProducer::step`. In case of an error, do not roll back
+// the persisted delta triples and do not remove the files of an unfinished
+// rotation, both are done by the caller.
 BlobDiffProducer::WeeklyResult stepImpl(const BlobDiffConfig& config,
                                         const std::string& newTurtleFile,
                                         const StatePaths& paths,
@@ -243,9 +278,14 @@ BlobDiffProducer::WeeklyResult stepImpl(const BlobDiffConfig& config,
   result.diffFile_ = computeVerifiedDiff(config, previousBlob, result.blob_);
   result.statistics_ = blobDiff::describeBlobDiff(result.diffFile_);
 
-  // Rotate the state.
-  writeFileAtomically(paths.currentBlob_, result.blob_);
-  copyFileAtomically(newTurtleFile, paths.currentTurtle_);
+  // Rotate the state. First write both new files completely next to the
+  // current ones, then move them into place. A failure while writing (for
+  // example because the disk is full) thus leaves the state of the previous
+  // week unchanged (the caller removes the files that were already written).
+  writeFileAtomically(paths.nextBlob_, result.blob_);
+  copyFileAtomically(newTurtleFile, paths.nextTurtle_);
+  fs::rename(paths.nextBlob_, paths.currentBlob_);
+  fs::rename(paths.nextTurtle_, paths.currentTurtle_);
   writeState(paths, config, oldState.at("week").get<size_t>() + 1,
              oldState.at("createdAt").get<std::string>(), result.blob_.size(),
              result.diffFile_.size());
@@ -259,6 +299,8 @@ std::vector<char> BlobDiffProducer::init(const BlobDiffConfig& config,
                                          const std::string& turtleFile,
                                          const std::string& stateDir) {
   StatePaths paths{stateDir};
+  auto settingsJson = config.readSettingsJson();
+  throwIfParserSettingsAreNotDefault(settingsJson);
   if (fs::exists(paths.dir_) &&
       fs::directory_iterator{paths.dir_} != fs::directory_iterator{}) {
     throw std::runtime_error{absl::StrCat(
@@ -277,7 +319,7 @@ std::vector<char> BlobDiffProducer::init(const BlobDiffConfig& config,
   }
   indexConfig.blankNodeIriRegexes_ = config.blankNodeIriRegexes_;
   indexConfig.prefixesForIdEncodedIris_ = config.prefixesForIdEncodedIris_;
-  indexConfig.settingsJson_ = config.readSettingsJson();
+  indexConfig.settingsJson_ = std::move(settingsJson);
   Qlever::buildIndex(indexConfig);
 
   Qlever qlever{engineConfigOf(paths)};
@@ -303,21 +345,21 @@ BlobDiffProducer::WeeklyResult BlobDiffProducer::step(
   backup += ".backup";
   bool hadUpdates = fs::exists(paths.updateTriples_);
   if (hadUpdates) {
-    fs::copy_file(paths.updateTriples_, backup,
-                  fs::copy_options::overwrite_existing);
+    copyFileAtomically(paths.updateTriples_, backup);
   }
-  absl::Cleanup removeBackup = [&backup] {
-    std::error_code ec;
+  absl::Cleanup removeTemporaryFiles = [&backup, &paths] {
+    ql::error_code ec;
     fs::remove(backup, ec);
+    fs::remove(paths.nextBlob_, ec);
+    fs::remove(paths.nextTurtle_, ec);
   };
   try {
     return stepImpl(config, newTurtleFile, paths, forceCompaction, state);
   } catch (...) {
     if (hadUpdates) {
-      fs::copy_file(backup, paths.updateTriples_,
-                    fs::copy_options::overwrite_existing);
+      copyFileAtomically(backup, paths.updateTriples_);
     } else {
-      std::error_code ec;
+      ql::error_code ec;
       fs::remove(paths.updateTriples_, ec);
     }
     throw;
@@ -363,7 +405,10 @@ std::string BlobDiffProducer::inspect(
     }
     const auto& validHeader = std::get<blobDiff::BlobDiffHeader>(header);
     // Without checksums, only the sizes can be compared.
-    auto diffChecksum = blobDiff::blobChecksum(span, validHeader.checksumType_);
+    auto diffChecksum =
+        validHeader.checksumType_ == blobDiff::BlobChecksumType::sha256
+            ? checksum
+            : blobDiff::blobChecksum(span, validHeader.checksumType_);
     auto matches = [&bytes, &diffChecksum](uint64_t size,
                                            const auto& expectedChecksum) {
       return size == bytes.size() && expectedChecksum == diffChecksum;
