@@ -30,10 +30,12 @@
 
 #include <boost/program_options.hpp>
 #include <iostream>
+#include <stdexcept>
 #include <string>
 #include <variant>
 #include <vector>
 
+#include "backports/filesystem.h"
 #include "libqlever/blobDiff/BlobDiff.h"
 #include "libqlever/blobDiff/BlobDiffProducer.h"
 #include "util/FilesystemHelpers.h"
@@ -74,6 +76,17 @@ void printSizes(size_t blobSize, size_t diffSize) {
       blobSize == 0 ? 0.0 : static_cast<double>(diffSize) / blobSize);
 }
 
+// Throw if the directory of the output file `path` does not exist. A `diff`
+// changes the state directory and keeps neither the previous blob nor the diff
+// there, so a diff that cannot be written in the end would be lost.
+void checkDirectoryOfOutputFile(const std::string& path) {
+  auto directory = ql::filesystem::absolute(path).parent_path();
+  if (!ql::filesystem::is_directory(directory)) {
+    throw std::runtime_error{absl::StrCat("The directory of the output file ",
+                                          path, " does not exist.")};
+  }
+}
+
 int runInit(int argc, char** argv) {
   std::string configFile, turtle, stateDir, blobOut;
   po::options_description options{"init options"};
@@ -107,6 +120,10 @@ int runDiff(int argc, char** argv) {
       "compact", po::bool_switch(),
       "Rebuild the geo indices as a single segment (larger diff).");
   auto map = parse(options, argc, argv);
+  checkDirectoryOfOutputFile(diffOut);
+  if (!blobOut.empty()) {
+    checkDirectoryOfOutputFile(blobOut);
+  }
   auto config = BlobDiffConfig::fromFile(configFile);
   auto result = BlobDiffProducer::step(config, turtle, stateDir,
                                        map["compact"].as<bool>());
