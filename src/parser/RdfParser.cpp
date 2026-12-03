@@ -29,6 +29,7 @@
 #include "parser/Tokenizer.h"
 #include "parser/TokenizerCtre.h"
 #include "rdfTypes/GeoPoint.h"
+#include "rdfTypes/RdfEscaping.h"
 #include "util/DateYearDuration.h"
 #include "util/ExceptionHandling.h"
 #include "util/StringUtils.h"
@@ -941,8 +942,14 @@ bool TurtleParser<T>::stringParseImpl(bool allowMultilineLiterals) {
     raise("Unterminated string literal");
   }
   // also include the quotation marks in the word
-  lastParseResult_ = TripleComponent::Literal::fromEscapedRdfLiteral(
-      view.substr(0, endPos + startPos));
+  try {
+    lastParseResult_ = TripleComponent::Literal::fromEscapedRdfLiteral(
+        view.substr(0, endPos + startPos));
+  } catch (const RdfEscaping::InvalidNumericEscapeException& e) {
+    raiseOrIgnoreTriple(e.what());
+    // The triple is ignored, so any literal will do.
+    lastParseResult_ = TripleComponent::Literal::fromEscapedRdfLiteral("\"\"");
+  }
   tok_.remove_prefix(endPos + startPos);
   return true;
 }
@@ -1172,11 +1179,15 @@ bool TurtleParser<T>::iriref() {
   }
 
   auto resolveIri = [this](std::string_view iri) {
-    if (baseIri().has_value()) {
-      lastParseResult_ =
-          TripleComponent::Iri::fromIrirefConsiderBase(iri, baseIri().value());
-    } else {
-      lastParseResult_ = TripleComponent::Iri::fromIriref(iri);
+    try {
+      if (baseIri().has_value()) {
+        lastParseResult_ = TripleComponent::Iri::fromIrirefConsiderBase(
+            iri, baseIri().value());
+      } else {
+        lastParseResult_ = TripleComponent::Iri::fromIriref(iri);
+      }
+    } catch (const RdfEscaping::InvalidNumericEscapeException& e) {
+      raise(e.what());
     }
   };
   // In relaxed mode, that is all we check. Otherwise, we check if the IRI is

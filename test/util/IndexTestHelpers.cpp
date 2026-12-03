@@ -160,12 +160,12 @@ void checkConsistencyBetweenPatternPredicateAndAdditionalColumn(
   };
 
   auto predicates = index.getImpl().PSO().getDistinctCol0IdsAndCounts(
-      cancellationDummy, locatedTriplesSnapshot, {});
+      cancellationDummy, locatedTriplesSnapshot, multiThreadExecutor(), {});
   for (const auto& predicate : predicates.getColumn(0)) {
     checkConsistencyForPredicate(predicate);
   }
   auto objects = index.getImpl().OSP().getDistinctCol0IdsAndCounts(
-      cancellationDummy, locatedTriplesSnapshot, {});
+      cancellationDummy, locatedTriplesSnapshot, multiThreadExecutor(), {});
   for (const auto& object : objects.getColumn(0)) {
     checkConsistencyForObject(object);
   }
@@ -251,18 +251,13 @@ Index makeTestIndex(const std::string& indexBasename, TestIndexConfig c) {
     f << c.turtleInput.value();
     f.close();
   }
-  {
-    std::fstream settingsFile(inputFilename + ".settings.json",
-                              std::ios_base::out);
-    nlohmann::json settingsJson;
-    if (!c.createTextIndex) {
-      settingsJson["prefixes-external"] = std::vector<std::string>{""};
-      settingsJson["languages-internal"] = std::vector<std::string>{""};
-    }
-    for (const auto& [key, value] : c.additionalSettings) {
-      settingsJson[key] = nlohmann::json::parse(value);
-    }
-    settingsFile << settingsJson.dump();
+  nlohmann::json settingsJson = nlohmann::json::object();
+  if (!c.createTextIndex) {
+    settingsJson["prefixes-external"] = std::vector<std::string>{""};
+    settingsJson["languages-internal"] = std::vector<std::string>{""};
+  }
+  for (const auto& [key, value] : c.additionalSettings) {
+    settingsJson[key] = nlohmann::json::parse(value);
   }
   {
     Index index = makeIndexWithTestSettings(c.parserBufferSize);
@@ -274,7 +269,7 @@ Index makeTestIndex(const std::string& indexBasename, TestIndexConfig c) {
     index.parsedGeometriesMinLength() = c.parsedGeometriesMinLength;
     index.setOnDiskBase(indexBasename);
     index.usePatterns() = c.usePatterns;
-    index.setSettingsFile(inputFilename + ".settings.json");
+    index.setSettingsJson(std::move(settingsJson));
     index.loadAllPermutations() = c.loadAllPermutations;
     index.addHasWordTriples() = c.addHasWordTriples;
     index.getImpl().setHasWordNormalization(c.hasWordNormalization);
