@@ -38,6 +38,12 @@ static void appendUtf8CodepointFromHexadecimalCharacters(std::string_view hex,
   auto result =
       std::from_chars(hex.data(), hex.data() + hex.size(), codepoint, 16);
   AD_CORRECTNESS_CHECK(result.ec == std::errc{});
+  if (!ad_utility::isUnicodeScalarValue(codepoint)) {
+    throw InvalidNumericEscapeException{absl::StrCat(
+        "The numeric escape sequence for U+", hex,
+        " is invalid: UTF-16 surrogates (U+D800 to U+DFFF) and values above "
+        "U+10FFFF are not allowed")};
+  }
   ad_utility::utf8EncodeCodepoint(codepoint, out);
 }
 
