@@ -109,13 +109,12 @@ std::string unescapePrefixedIri(std::string_view literal);
  */
 std::string escapeForCsv(std::string input);
 
-/**
- * Escape a string to be compatible with the IANA-TSV specification by
- * replacing tabs with spaces and newlines with '\n'.
- *
- * See https://www.iana.org/assignments/media-types/text/tab-separated-values
- * for more information.
- */
+// Escape a term for the TSV format of SPARQL results, see
+// https://www.w3.org/TR/sparql11-results-csv-tsv/#tsv-terms . In a literal
+// (a string of the form `"content"`, optionally followed by a language tag or
+// datatype), escape quotes, backslashes, newlines, carriage returns, and tabs
+// in the content. For example, `"a"b"@en` becomes `"a\"b"@en`. In all other
+// terms, only escape newlines, carriage returns, and tabs.
 std::string escapeForTsv(std::string input);
 
 // Escape a string to be compatible with XML.
