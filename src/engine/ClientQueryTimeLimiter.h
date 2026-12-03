@@ -40,6 +40,36 @@ class ClientQueryTimeBudgetExceededError : public std::runtime_error {
   std::chrono::seconds retryAfter_;
 };
 
+// The data of the `ClientQueryTimeLimiter` below.
+//
+// NOTE: These are not nested classes, because a class with default member
+// initializers cannot be default-constructed inside its enclosing class
+// (which `Synchronized<State>` requires).
+namespace detail::clientQueryTimeLimiter {
+using Clock = std::chrono::steady_clock;
+using TimePoint = Clock::time_point;
+
+// The time during which one query was running.
+struct Interval {
+  TimePoint begin_;
+  TimePoint end_;
+};
+
+// The queries of one client: the finished ones in the order in which they
+// ended, and the start times of those that are still running.
+struct Client {
+  std::deque<Interval> finished_;
+  std::vector<TimePoint> running_;
+};
+
+// The queries of all clients, by the name of the client.
+struct State {
+  ad_utility::HashMap<std::string, Client> clients_;
+  // The last time at which `removeClientsWithoutRecentQueries` ran.
+  TimePoint lastCleanup_ = TimePoint::min();
+};
+}  // namespace detail::clientQueryTimeLimiter
+
 // Keep track of the time that the queries of each client were running, in
 // order to limit each client to a budget of query time per time window (for
 // example, 60 seconds of query time per 3 minutes).
@@ -47,33 +77,19 @@ class ClientQueryTimeBudgetExceededError : public std::runtime_error {
 // NOTE: What counts is the time and not the number of queries, so that a
 // client with many cheap queries is not limited, but a client with few
 // expensive queries is. A query that is still running counts with the time
-// that it has been running so far, so that a client cannot exceed its budget
-// by sending many queries at once.
+// that it has been running so far. Queries that a client sends at the same
+// time are all admitted if the client is within its budget at that time, even
+// if together they exceed it.
 class ClientQueryTimeLimiter {
  public:
-  using Clock = std::chrono::steady_clock;
+  using Clock = detail::clientQueryTimeLimiter::Clock;
   using TimePoint = Clock::time_point;
   using Duration = Clock::duration;
 
  private:
-  // The time during which one query was running.
-  struct Interval {
-    TimePoint begin_;
-    TimePoint end_;
-  };
-
-  // The queries of one client: the finished ones in the order in which they
-  // ended, and the start times of those that are still running.
-  struct Client {
-    std::deque<Interval> finished_;
-    std::vector<TimePoint> running_;
-  };
-
-  struct State {
-    ad_utility::HashMap<std::string, Client> clients_;
-    // The last time at which `removeClientsWithoutRecentQueries` ran.
-    TimePoint lastCleanup_ = TimePoint::min();
-  };
+  using State = detail::clientQueryTimeLimiter::State;
+  using Client = detail::clientQueryTimeLimiter::Client;
+  using Interval = detail::clientQueryTimeLimiter::Interval;
   ad_utility::Synchronized<State> state_;
 
  public:
@@ -130,6 +146,9 @@ class ClientQueryTimeLimiter {
   RunningQuery makeRunningQuery(std::string_view client) {
     return {this, std::string{client}};
   }
+
+  // The number of clients for which queries are currently stored.
+  size_t numClients() const { return state_.rlock()->clients_.size(); }
 
   // If the queries of `client` were running for less than `budget` during the
   // `window` before `now`, return `std::nullopt`. Otherwise, return the time

@@ -7,9 +7,13 @@
 // You may not use this file except in compliance with the Apache 2.0 License,
 // which can be found in the `LICENSE` file at the root of the QLever project.
 
+#include <absl/strings/str_cat.h>
 #include <gmock/gmock.h>
 
+#include <vector>
+
 #include "engine/ClientQueryTimeLimiter.h"
+#include "util/jthread.h"
 
 namespace {
 using namespace std::chrono_literals;
@@ -92,6 +96,77 @@ TEST(ClientQueryTimeLimiter, runningQueries) {
   query2.stop(t0 + 50s);
   EXPECT_THAT(timeUntilWithinBudget(t0 + 50s), Optional(Eq(10s + Duration{1})));
   EXPECT_EQ(timeUntilWithinBudget(t0 + 61s), std::nullopt);
+}
+
+// Test that a client is forgotten when none of its queries was running during
+// the last window, and that this cleanup happens at most once per window.
+TEST(ClientQueryTimeLimiter, clientsWithoutRecentQueriesAreRemoved) {
+  // A window of 60 s, a client `a` with one query at the beginning, and a
+  // client `b` with a query that is still running.
+  ClientQueryTimeLimiter limiter;
+  TimePoint t0 = ClientQueryTimeLimiter::Clock::now();
+  auto check = [&](std::string_view client, TimePoint now) {
+    return limiter.timeUntilWithinBudget(client, 10s, 60s, now);
+  };
+  runQuery(limiter, "a", t0, t0 + 1s);
+  auto running = limiter.makeRunningQuery("b");
+  running.start(t0);
+  EXPECT_EQ(check("c", t0 + 1s), std::nullopt);
+  EXPECT_EQ(limiter.numClients(), 2u);
+
+  // The query of `a` has left the window at `t0 + 61s`, but the next cleanup
+  // is only due one window after the first check (at `t0 + 1s`).
+  EXPECT_EQ(check("c", t0 + 59s), std::nullopt);
+  EXPECT_EQ(limiter.numClients(), 2u);
+
+  // The cleanup removes `a` and keeps `b` with its running query, which has
+  // used up the budget of `b`.
+  EXPECT_EQ(check("c", t0 + 62s), std::nullopt);
+  EXPECT_EQ(limiter.numClients(), 1u);
+  EXPECT_THAT(check("b", t0 + 62s), Optional(Eq(60s)));
+
+  // When the query of `b` has ended and left the window, `b` is removed, too.
+  running.stop(t0 + 63s);
+  EXPECT_EQ(check("c", t0 + 124s), std::nullopt);
+  EXPECT_EQ(limiter.numClients(), 0u);
+}
+
+// Test that queries can be started, stopped and checked concurrently from
+// many threads, and that no query time is lost.
+TEST(ClientQueryTimeLimiter, concurrentQueries) {
+  // 16 threads, each of which runs 500 queries of 1 ms for each of two
+  // clients (one of its own and one shared by all threads), with explicit
+  // times so that the expected sums are exact.
+  ClientQueryTimeLimiter limiter;
+  TimePoint t0 = ClientQueryTimeLimiter::Clock::now();
+  const size_t numThreads = 16;
+  const size_t numQueries = 500;
+  {
+    std::vector<ad_utility::JThread> threads;
+    for (size_t i = 0; i < numThreads; ++i) {
+      threads.emplace_back([&limiter, t0, i] {
+        std::string ownClient = absl::StrCat("client", i);
+        for (size_t j = 0; j < numQueries; ++j) {
+          TimePoint begin = t0 + j * 1ms;
+          runQuery(limiter, ownClient, begin, begin + 1ms);
+          runQuery(limiter, "shared", begin, begin + 1ms);
+          limiter.timeUntilWithinBudget(ownClient, 1h, 1h, begin + 1ms);
+        }
+      });
+    }
+  }
+
+  // Each own client has used exactly 500 ms and the shared client 16 times
+  // that much (a budget is used up when the used time reaches it).
+  TimePoint end = t0 + numQueries * 1ms;
+  EXPECT_EQ(limiter.numClients(), numThreads + 1);
+  auto isUsedUp = [&](std::string_view client, Duration budget) {
+    return limiter.timeUntilWithinBudget(client, budget, 1h, end).has_value();
+  };
+  EXPECT_TRUE(isUsedUp("client0", 500ms));
+  EXPECT_FALSE(isUsedUp("client0", 500ms + Duration{1}));
+  EXPECT_TRUE(isUsedUp("shared", numThreads * 500ms));
+  EXPECT_FALSE(isUsedUp("shared", numThreads * 500ms + Duration{1}));
 }
 
 // Test that a default-constructed `RunningQuery` does nothing.
