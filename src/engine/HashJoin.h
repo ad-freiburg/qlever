@@ -33,14 +33,18 @@ class HashJoin {
   // Stored in the upper bits of each hash table entry and compared before the
   // actual join keys, which avoids most random memory accesses on collisions.
   static constexpr uint64_t numSaltBits_ = 16;
+
   // There are 2^numRadixBits_ partitions.
   uint64_t numRadixBits_ = 4;
+
   // copied DuckDB's limit:
   // https://github.com/duckdb/duckdb/blob/main/src/include/duckdb/common/radix_partitioning.hpp
   static constexpr uint64_t maxNumRadixBits_ = 12;
+
   // log2 of the hash table capacity, determined at runtime from the total
   // number of build-side rows.
   uint64_t numBucketBits_ = 0;
+
   AllocatorWithLimit<Id> allocator_;
   std::vector<IdTable> partitions_;
   LocalVocab localVocab_{allocator_};
@@ -59,20 +63,24 @@ class HashJoin {
       partitions_.emplace_back(numColumns + 1, allocator_);
     }
   }
+
   // Return the salt bits of `hash` at their original position (not shifted),
   // so they can be compared directly with the salt of a hash table entry.
   static constexpr uint64_t getSaltBits(uint64_t hash) {
     return bitMaskForHigherBits(numSaltBits_) & hash;
   }
+
   // Return the partition index of `hash`, in [0, 2^numRadixBits_).
   size_t getRadixBits(uint64_t hash) const {
     return (hash >> (64 - numSaltBits_ - numRadixBits_)) &
            bitMaskForLowerBits(numRadixBits_);
   }
+
   // Return start slot of `hash` in the hash table, in [0, 2^numBucketBits_).
   size_t getBucketBits(uint64_t hash) const {
     return bitMaskForLowerBits(numBucketBits_) & hash;
   }
+
   // Add all rows of `buildChunk` to the partition given by the radix bits of
   // the hash of their join column. The hash is stored as an additional column
   // at index 0, followed by the columns of `buildChunk`. `localVocab` is merged
@@ -90,7 +98,7 @@ class HashJoin {
     AD_CONTRACT_CHECK(
         !ql::ranges::any_of(buildChunk.getColumn(0), Id::isUndefinedL),
         "UNDEF values not supported in the join column.");
-    for (auto auto& row : buildChunk) {
+    for (const auto& row : buildChunk) {
       uint64_t hash = hashKey(row[0]);
       auto& partition = partitions_[getRadixBits(hash)];
       partition.emplace_back();
@@ -113,6 +121,7 @@ class HashJoin {
                       ", but was ", numRadixBits);
     numRadixBits_ = numRadixBits;
   }
+
   // Only called after the partitioning phase. TODO: more details
   void setNumBucketBits(uint64_t numBucketBits) {
     bool isValid = 64 - numSaltBits_ - numRadixBits_ >= numBucketBits;
