@@ -2029,7 +2029,7 @@ TripleComponent Visitor::visit(Parser::DataBlockValueContext* ctx) {
   } else if (ctx->numericLiteral()) {
     return std::visit(
         [](auto intOrDouble) { return TripleComponent{intOrDouble}; },
-        visit(ctx->numericLiteral()));
+        visit(ctx->numericLiteral()).value_);
   } else if (ctx->UNDEF()) {
     return TripleComponent::UNDEF{};
   } else {
@@ -2744,16 +2744,9 @@ GraphTerm Visitor::visit(Parser::GraphTermContext* ctx) {
   } else if (ctx->NIL()) {
     return Iri::fromIrirefValidated(
         "<http://www.w3.org/1999/02/22-rdf-syntax-ns#nil>");
-  } else if (ctx->numericLiteral()) {
-    // Keep the numeric literal as it was written (and not the result of
-    // `visit`, which would be printed differently, for example `1.0` as `1`),
-    // because it is later parsed by the Turtle parser (see
-    // `GraphTerm::toTripleComponent`). The call to `visit` reports an invalid
-    // literal.
-    visit(ctx->numericLiteral());
-    return Literal{ctx->numericLiteral()->getText()};
   } else {
-    return visitAlternative<Literal>(ctx->booleanLiteral(), ctx->rdfLiteral());
+    return visitAlternative<Literal>(ctx->numericLiteral(),
+                                     ctx->booleanLiteral(), ctx->rdfLiteral());
   }
 }
 
@@ -3018,7 +3011,7 @@ ExpressionPtr Visitor::visit(Parser::PrimaryExpressionContext* ctx) {
     };
     return std::visit(
         ad_utility::OverloadCallOperator{integralWrapper, doubleWrapper},
-        visit(ctx->numericLiteral()));
+        visit(ctx->numericLiteral()).value_);
   } else if (ctx->booleanLiteral()) {
     return make_unique<IdExpression>(
         Id::makeFromBool(visit(ctx->booleanLiteral())));
@@ -3386,11 +3379,11 @@ std::string Visitor::visit(Parser::RdfLiteralContext* ctx) {
 }
 
 // ____________________________________________________________________________________
-std::variant<int64_t, double> Visitor::visit(
-    Parser::NumericLiteralContext* ctx) {
-  return visitAlternative<std::variant<int64_t, double>>(
-      ctx->numericLiteralUnsigned(), ctx->numericLiteralPositive(),
-      ctx->numericLiteralNegative());
+Visitor::NumericLiteral Visitor::visit(Parser::NumericLiteralContext* ctx) {
+  return {visitAlternative<IntOrDouble>(ctx->numericLiteralUnsigned(),
+                                        ctx->numericLiteralPositive(),
+                                        ctx->numericLiteralNegative()),
+          ctx->getText()};
 }
 
 // ____________________________________________________________________________________

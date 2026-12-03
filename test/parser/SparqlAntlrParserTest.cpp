@@ -58,6 +58,14 @@ TEST(SparqlParser, NumericLiterals) {
   expectNumericLiteral(".234e4", m::NumericLiteralDouble(2340.0));
   expectNumericLiteral("+.0123E-3", m::NumericLiteralDouble(0.0000123));
   expectNumericLiteral("-.5123E12", m::NumericLiteralDouble(-512300000000.0));
+  // The text of the literal is kept as it was written.
+  using NumericLiteral = SparqlQleverVisitor::NumericLiteral;
+  expectNumericLiteral(
+      "4.2E1", ::testing::AllOf(m::NumericLiteralDouble(42.0),
+                                AD_FIELD(NumericLiteral, text_, "4.2E1")));
+  expectNumericLiteral(
+      "-1.0", ::testing::AllOf(m::NumericLiteralDouble(-1.0),
+                               AD_FIELD(NumericLiteral, text_, "-1.0")));
   expectNumericLiteralFails("1000000000000000000000000000000000000");
   expectNumericLiteralFails("-99999999999999999999");
   expectNumericLiteralFails("12E400");
