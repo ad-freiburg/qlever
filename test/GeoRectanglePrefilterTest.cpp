@@ -21,6 +21,7 @@
 #include "absl/strings/str_replace.h"
 #include "engine/GeoRectangleRowFilter.h"
 #include "engine/QueryExecutionTree.h"
+#include "engine/operation/Distinct.h"
 #include "engine/operation/IndexScan.h"
 #include "engine/operation/Join.h"
 #include "engine/operation/SpatialJoin.h"
@@ -533,6 +534,36 @@ TEST(GeoRectanglePrefilter, runtimeBlockPrefilter) {
   // records the time of the cache lookup instead of the computation.
   EXPECT_EQ(valuesTree->getRootOperation()->runtimeInfo().cacheStatus_,
             ad_utility::CacheStatus::computed);
+}
+
+// Test that `hasScanForGeoBlockPrefilter` finds a scan that is sorted by the
+// geometry, also below a `Join`, but not below a `Distinct`.
+TEST(GeoRectanglePrefilter, hasScanForGeoBlockPrefilter) {
+  auto* qec = geoQec();
+  Variable wktVar{"?wkt"};
+
+  // A scan that is sorted by the geometry, alone and joined with another scan
+  // on `?s` (which wraps it in a `Sort`).
+  auto scan = ad_utility::makeExecutionTree<IndexScan>(qec, Permutation::POS,
+                                                       hasGeomTriple(wktVar));
+  auto otherScan = ad_utility::makeExecutionTree<IndexScan>(
+      qec, Permutation::PSO, hasGeomTriple(Variable{"?wkt2"}));
+  auto join = ad_utility::makeExecutionTree<Join>(
+      qec, scan, otherScan, scan->getVariableColumn(Variable{"?s"}),
+      otherScan->getVariableColumn(Variable{"?s"}));
+  EXPECT_TRUE(SpatialJoin::hasScanForGeoBlockPrefilter(*scan, wktVar));
+  EXPECT_TRUE(SpatialJoin::hasScanForGeoBlockPrefilter(*join, wktVar));
+
+  // A scan that is sorted by the subject has no blocks to prune.
+  auto scanBySubject = ad_utility::makeExecutionTree<IndexScan>(
+      qec, Permutation::PSO, hasGeomTriple(wktVar));
+  EXPECT_FALSE(
+      SpatialJoin::hasScanForGeoBlockPrefilter(*scanBySubject, wktVar));
+
+  // A `Distinct` does not forward the rectangle to the scan below it.
+  auto distinct = ad_utility::makeExecutionTree<Distinct>(
+      qec, scan, std::vector<ColumnIndex>{0, 1});
+  EXPECT_FALSE(SpatialJoin::hasScanForGeoBlockPrefilter(*distinct, wktVar));
 }
 
 // The runtime block prefilter reaches a scan whose blocks it can prune even

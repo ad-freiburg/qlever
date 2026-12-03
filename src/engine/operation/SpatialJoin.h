@@ -228,6 +228,16 @@ class SpatialJoin : public Operation {
   static std::optional<ad_utility::GeoRectangle> boundingRectangleOfColumn(
       const IdTableView<0>& table, ColumnIndex column, const Index& index);
 
+  // Return whether the blocks of a scan in `tree` can be pruned with a
+  // rectangle for the geometries of `variable`. This is the case for a scan
+  // that is sorted by `variable`, also below a `Sort` or `Join`, but not, for
+  // example, below a `DISTINCT`.
+  //
+  // NOTE: This applies a rectangle that covers the whole world, which is cheap
+  // compared to `boundingRectangleOfColumn` for a large table.
+  static bool hasScanForGeoBlockPrefilter(const QueryExecutionTree& tree,
+                                          const Variable& variable);
+
   // The children of the join after `applyRuntimeGeoBlockPrefilter` below
   // (one of them possibly replaced by a tree with pruned blocks), and the
   // result of the side that was materialized for its bounding rectangle
