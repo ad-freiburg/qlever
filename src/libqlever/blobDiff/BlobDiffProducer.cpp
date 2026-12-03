@@ -319,11 +319,10 @@ BlobDiffProducer::WeeklyResult BlobDiffProducer::step(
   backup += ".backup";
   bool hadUpdates = fs::exists(paths.updateTriples_);
   if (hadUpdates) {
-    fs::copy_file(paths.updateTriples_, backup,
-                  fs::copy_options::overwrite_existing);
+    copyFileAtomically(paths.updateTriples_, backup);
   }
   absl::Cleanup removeTemporaryFiles = [&backup, &paths] {
-    std::error_code ec;
+    ql::error_code ec;
     fs::remove(backup, ec);
     fs::remove(paths.nextBlob_, ec);
     fs::remove(paths.nextTurtle_, ec);
@@ -332,10 +331,9 @@ BlobDiffProducer::WeeklyResult BlobDiffProducer::step(
     return stepImpl(config, newTurtleFile, paths, forceCompaction, state);
   } catch (...) {
     if (hadUpdates) {
-      fs::copy_file(backup, paths.updateTriples_,
-                    fs::copy_options::overwrite_existing);
+      copyFileAtomically(backup, paths.updateTriples_);
     } else {
-      std::error_code ec;
+      ql::error_code ec;
       fs::remove(paths.updateTriples_, ec);
     }
     throw;
