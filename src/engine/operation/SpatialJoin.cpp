@@ -356,6 +356,18 @@ size_t SpatialJoin::getCostEstimate() {
          childRight_->getCostEstimate();
 }
 
+namespace {
+// Return `a * b`, or the largest `uint64_t` if the product does not fit.
+//
+// NOTE: A product that wraps around can become arbitrarily small. The query
+// planner then prefers a `SpatialJoin` of two huge inputs (for example, all
+// geometries of OSM with all geometries of OSM) to every reasonable plan.
+uint64_t multiplyWithSaturation(uint64_t a, uint64_t b) {
+  constexpr auto max = std::numeric_limits<uint64_t>::max();
+  return b != 0 && a > max / b ? max : a * b;
+}
+}  // namespace
+
 // ____________________________________________________________________________
 uint64_t SpatialJoin::getSizeEstimateBeforeLimit() {
   if (childLeft_ && childRight_) {
@@ -363,14 +375,16 @@ uint64_t SpatialJoin::getSizeEstimateBeforeLimit() {
     // result can be at most `|childLeft| * k`
     auto maxResults = getMaxResults();
     if (maxResults.has_value()) {
-      return childLeft_->getSizeEstimate() * maxResults.value();
+      return multiplyWithSaturation(childLeft_->getSizeEstimate(),
+                                    maxResults.value());
     }
 
     // If we don't limit the number of results, we cannot draw conclusions about
     // the size, other than the worst case `|childLeft| * |childRight|`. However
     // to improve query planning for the average case, we apply a constant
     // factor (the asymptotic behavior remains unchanged).
-    return (childLeft_->getSizeEstimate() * childRight_->getSizeEstimate()) /
+    return multiplyWithSaturation(childLeft_->getSizeEstimate(),
+                                  childRight_->getSizeEstimate()) /
            SPATIAL_JOIN_MAX_DIST_SIZE_ESTIMATE;
   }
   return 1;  // dummy return if not both children are added
