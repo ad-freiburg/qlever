@@ -6,8 +6,10 @@
 #include "engine/sparqlExpressions/SparqlExpressionPimpl.h"
 
 #include <absl/strings/str_cat.h>
+#include <absl/strings/str_join.h>
 
 #include "backports/algorithm.h"
+#include "backports/reflection.h"
 #include "engine/sparqlExpressions/LiteralExpression.h"
 #include "engine/sparqlExpressions/NaryExpression.h"
 #include "engine/sparqlExpressions/SparqlExpression.h"
@@ -95,61 +97,120 @@ std::vector<SparqlExpressionPimpl> SparqlExpressionPimpl::splitConjunction()
 }
 
 namespace {
-// A conjunct of `makeConjunction`, which only forwards to the expression that
-// it shares. It has no children, so the expression tree ends here (see the
-// comment of `makeConjunction`), and it doesn't support aggregates.
-class SharedConjunct : public SparqlExpression {
+// An expression that shares `wrapped_` and forwards all functions to it,
+// including the children, so it behaves exactly like `wrapped_`.
+class SharedExpression : public SparqlExpression {
   SparqlExpressionPimpl wrapped_;
-  // The variables of `wrapped_`, because `containedVariables` can only follow
-  // the children of an expression. Therefore `EXISTS` is no scope boundary
-  // here (see `containedVariables(excludeExists)`).
-  std::vector<Variable> variables_;
+
+  SparqlExpression& wrapped() { return *wrapped_.getPimpl(); }
+  const SparqlExpression& wrapped() const { return *wrapped_.getPimpl(); }
 
  public:
-  explicit SharedConjunct(const SparqlExpressionPimpl& wrapped)
-      : wrapped_{wrapped},
-        variables_{::ranges::to_vector(
-            wrapped.containedVariables() |
-            ql::views::transform([](const Variable* v) { return *v; }))} {}
+  explicit SharedExpression(const SparqlExpressionPimpl& expression)
+      : wrapped_{expression} {
+    // These are not virtual, so they are set instead of forwarded.
+    descriptor() = wrapped_.getDescriptor();
+    if (wrapped().isInsideAggregate()) {
+      setIsInsideAggregate();
+    }
+  }
 
-  // ___________________________________________________________________________
+  // All the following functions forward to `wrapped_`.
   ExpressionResult evaluate(EvaluationContext* context) const override {
-    return wrapped_.getPimpl()->evaluate(context);
+    return wrapped().evaluate(context);
   }
-
-  // ___________________________________________________________________________
+  std::vector<Variable> getUnaggregatedVariables() const override {
+    return wrapped().getUnaggregatedVariables();
+  }
+  AggregateStatus isAggregate() const override {
+    return wrapped().isAggregate();
+  }
+  Ptr replaceChild(size_t childIndex, Ptr newExpression) override {
+    return wrapped().replaceChild(childIndex, std::move(newExpression));
+  }
   std::string getCacheKey(const VariableToColumnMap& varColMap) const override {
-    return wrapped_.getCacheKey(varColMap);
+    return wrapped().getCacheKey(varColMap);
   }
-
-  // ___________________________________________________________________________
-  bool isDeterministic() const override { return wrapped_.isDeterministic(); }
-
-  // ___________________________________________________________________________
   bool isResultAlwaysDefined(
       const VariableToColumnMap& varColMap) const override {
-    return wrapped_.isResultAlwaysDefined(varColMap);
+    return wrapped().isResultAlwaysDefined(varColMap);
   }
-
-  // ___________________________________________________________________________
-  std::vector<Variable> getUnaggregatedVariables() const override {
-    return wrapped_.getUnaggregatedVariables();
+  bool isDeterministic() const override { return wrapped().isDeterministic(); }
+  std::optional<SparqlExpressionPimpl::VariableAndDistinctness>
+  getVariableForCount() const override {
+    return wrapped().getVariableForCount();
   }
-
-  // ___________________________________________________________________________
+  std::optional<Variable> getVariableOrNullopt() const override {
+    return wrapped().getVariableOrNullopt();
+  }
+  bool isYearExpression() const override {
+    return wrapped().isYearExpression();
+  }
+  std::optional<LangFilterData> getLanguageFilterExpression() const override {
+    return wrapped().getLanguageFilterExpression();
+  }
+  Estimates getEstimatesForFilterExpression(
+      uint64_t inputSizeEstimate,
+      const std::optional<Variable>& primarySortKeyVariable) const override {
+    return wrapped().getEstimatesForFilterExpression(inputSizeEstimate,
+                                                     primarySortKeyVariable);
+  }
+  std::vector<PrefilterExprVariablePair> getPrefilterExpressionForMetadata(
+      const LocalVocabContext& context, bool isNegated) const override {
+    return wrapped().getPrefilterExpressionForMetadata(context, isNegated);
+  }
+  bool isConstantExpression() const override {
+    return wrapped().isConstantExpression();
+  }
+  std::optional<TripleComponent> getConstantValue() const override {
+    return wrapped().getConstantValue();
+  }
+  bool isStrExpression() const override { return wrapped().isStrExpression(); }
+  bool isExistsExpression() const override {
+    return wrapped().isExistsExpression();
+  }
   bool readsAllVisibleColumns() const override {
-    return wrapped_.readsAllVisibleColumns();
+    return wrapped().readsAllVisibleColumns();
+  }
+  void getExistsExpressions(
+      std::vector<const SparqlExpression*>& result) const override {
+    wrapped().getExistsExpressions(result);
+  }
+  void getExistsExpressions(std::vector<SparqlExpression*>& result) override {
+    wrapped().getExistsExpressions(result);
+  }
+  ql::span<const Variable> getContainedVariablesNonRecursive() const override {
+    return wrapped().getContainedVariablesNonRecursive();
   }
 
  private:
-  // ___________________________________________________________________________
-  ql::span<Ptr> childrenImpl() override { return {}; }
-
-  // ___________________________________________________________________________
-  ql::span<const Variable> getContainedVariablesNonRecursive() const override {
-    return variables_;
-  }
+  ql::span<Ptr> childrenImpl() override { return wrapped().children(); }
 };
+
+#ifdef QLEVER_HAS_REFLECTION
+// Return true iff `SharedExpression` overrides all the virtual functions of
+// `SparqlExpression` that are not `final`, so that none of them falls back to
+// the default implementation instead of forwarding to the wrapped expression.
+// Each override overrides exactly one function, so it suffices to count them.
+consteval bool overridesAllVirtualFunctions() {
+  constexpr auto ctx = std::meta::access_context::unchecked();
+  auto canBeOverridden = [](std::meta::info function) {
+    return std::meta::is_virtual(function) && !std::meta::is_final(function) &&
+           !std::meta::is_destructor(function);
+  };
+  auto isOverride = [](std::meta::info function) {
+    return std::meta::is_override(function) &&
+           !std::meta::is_destructor(function);
+  };
+  return ql::ranges::count_if(std::meta::members_of(^^SparqlExpression, ctx),
+                              canBeOverridden) ==
+         ql::ranges::count_if(std::meta::members_of(^^SharedExpression, ctx),
+                              isOverride);
+}
+static_assert(overridesAllVirtualFunctions(),
+              "`SharedExpression` has to forward all the virtual functions of "
+              "`SparqlExpression` that are not `final`");
+#endif
 }  // namespace
 
 // _____________________________________________________________________________
@@ -160,14 +221,16 @@ SparqlExpressionPimpl SparqlExpressionPimpl::makeConjunction(
     return expressions.front();
   }
   SparqlExpression::Ptr result =
-      std::make_unique<SharedConjunct>(expressions.front());
-  std::string descriptor = expressions.front().getDescriptor();
+      std::make_unique<SharedExpression>(expressions.front());
   for (const auto& expression : expressions.subspan(1)) {
     result = makeAndExpression(std::move(result),
-                               std::make_unique<SharedConjunct>(expression));
-    absl::StrAppend(&descriptor, " && ", expression.getDescriptor());
+                               std::make_unique<SharedExpression>(expression));
   }
-  return {std::move(result), std::move(descriptor)};
+  return {std::move(result),
+          absl::StrJoin(expressions, " && ",
+                        [](std::string* out, const auto& expression) {
+                          absl::StrAppend(out, expression.getDescriptor());
+                        })};
 }
 
 // ___________________________________________________________________________

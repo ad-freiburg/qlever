@@ -161,13 +161,9 @@ class SparqlExpressionPimpl {
   // subtrees of this expression, which is not changed.
   std::vector<SparqlExpressionPimpl> splitConjunction() const;
 
-  // The inverse of `splitConjunction`: Return the `&&` of all `expressions`,
-  // which must not be empty. The result shares the `expressions` instead of
-  // copying them and is evaluated as a single `&&`. Its conjuncts are opaque
-  // to the expression tree, so `getExistsExpressions` and the methods for
-  // `FILTER`s (estimates, prefilters, ...) don't see inside of them. In
-  // particular, the `ExistsJoin`s for the `expressions` have to be added for
-  // each of them, not for the result.
+  // The inverse of `splitConjunction`: Return the logical and `&&` of all
+  // `expressions`, which must not be empty. The result shares the
+  // `expressions` instead of copying them.
   static SparqlExpressionPimpl makeConjunction(
       ql::span<const SparqlExpressionPimpl> expressions);
 

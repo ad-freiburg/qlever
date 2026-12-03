@@ -3363,19 +3363,91 @@ TEST(MakeConjunction, outlivesTheExpressions) {
 }
 
 // _____________________________________________________________________________
-// The conjuncts end the expression tree, but the conjunction still has the
-// variables of all of them.
-TEST(MakeConjunction, conjunctsHaveNoChildrenButTheirVariables) {
+// Splitting the conjunction gives back the expressions.
+TEST(MakeConjunction, splitIsTheInverse) {
+  std::vector expressions{parseFilter("?a < ?b"), parseFilter("?b < ?c"),
+                          parseFilter("?c < ?d")};
+  auto split =
+      SparqlExpressionPimpl::makeConjunction(expressions).splitConjunction();
+  ASSERT_EQ(split.size(), 3);
+  for (size_t i = 0; i < split.size(); ++i) {
+    EXPECT_EQ(split[i].getDescriptor(), expressions[i].getDescriptor());
+    EXPECT_EQ(cacheKey(split[i]), cacheKey(expressions[i]));
+  }
+}
+
+// _____________________________________________________________________________
+// In the expression tree, the conjuncts have the children of their
+// expressions.
+TEST(MakeConjunction, conjunctsHaveTheChildrenOfTheirExpressions) {
   std::vector expressions{parseFilter("?a < ?b"), parseFilter("?b < ?c")};
   auto conjunction = SparqlExpressionPimpl::makeConjunction(expressions);
-  for (const auto& conjunct : conjunction.getPimpl()->childrenForTesting()) {
-    EXPECT_THAT(conjunct->childrenForTesting(), ::testing::IsEmpty());
+  auto conjuncts = conjunction.getPimpl()->childrenForTesting();
+  ASSERT_EQ(conjuncts.size(), 2);
+  for (size_t i = 0; i < conjuncts.size(); ++i) {
+    EXPECT_EQ(conjuncts[i]->childrenForTesting().data(),
+              expressions[i].getPimpl()->childrenForTesting().data());
   }
+}
+
+// Return the names of `expression.containedVariables(excludeExists)`.
+std::vector<std::string> variableNames(const SparqlExpressionPimpl& expression,
+                                       bool excludeExists = false) {
   std::vector<std::string> names;
-  for (const Variable* variable : conjunction.containedVariables()) {
+  for (const Variable* variable :
+       expression.containedVariables(excludeExists)) {
     names.push_back(variable->name());
   }
-  EXPECT_THAT(names, ::testing::ElementsAre("?a", "?b", "?b", "?c"));
+  return names;
+}
+
+// _____________________________________________________________________________
+TEST(MakeConjunction, containsTheVariablesOfAllExpressions) {
+  std::vector expressions{parseFilter("?a < ?b"), parseFilter("?b < ?c")};
+  EXPECT_THAT(
+      variableNames(SparqlExpressionPimpl::makeConjunction(expressions)),
+      ::testing::ElementsAre("?a", "?b", "?b", "?c"));
+}
+
+// _____________________________________________________________________________
+// The second expression is only a variable, which has no children.
+TEST(MakeConjunction, variableAsConjunct) {
+  std::vector expressions{parseFilter("?a < ?b"), parseFilter("?c")};
+  EXPECT_THAT(
+      variableNames(SparqlExpressionPimpl::makeConjunction(expressions)),
+      ::testing::ElementsAre("?a", "?b", "?c"));
+}
+
+// _____________________________________________________________________________
+// The `ExistsExpression`s of the conjuncts are found in the conjunction, also
+// if a conjunct is an `EXISTS` itself.
+TEST(MakeConjunction, existsAsConjunctIsFound) {
+  std::vector expressions{parseFilter("?a < ?b"),
+                          parseFilter("EXISTS { ?a ?p ?o }"),
+                          parseFilter("!EXISTS { ?b ?p ?o }")};
+  auto conjunction = SparqlExpressionPimpl::makeConjunction(expressions);
+  EXPECT_THAT(
+      conjunction.getExistsExpressions(),
+      ::testing::ElementsAre(expressions[1].getExistsExpressions().at(0),
+                             expressions[2].getExistsExpressions().at(0)));
+  EXPECT_THAT(std::as_const(conjunction).getExistsExpressions(),
+              ::testing::ElementsAre(
+                  std::as_const(expressions[1]).getExistsExpressions().at(0),
+                  std::as_const(expressions[2]).getExistsExpressions().at(0)));
+}
+
+// _____________________________________________________________________________
+// An `EXISTS` that is a conjunct is still a scope boundary. The variables of an
+// `EXISTS` are those of its body that are also visible outside of it (here
+// `?p` and `?o`).
+TEST(MakeConjunction, variablesOfExistsAsConjunct) {
+  std::vector expressions{parseFilter("?a < ?b"),
+                          parseFilter("EXISTS { ?c ?p ?o }")};
+  auto conjunction = SparqlExpressionPimpl::makeConjunction(expressions);
+  EXPECT_THAT(variableNames(conjunction),
+              ::testing::ElementsAre("?a", "?b", "?p", "?o"));
+  EXPECT_THAT(variableNames(conjunction, true),
+              ::testing::ElementsAre("?a", "?b"));
 }
 
 // _____________________________________________________________________________
@@ -3398,15 +3470,45 @@ TEST(MakeConjunction, conjunctThatReadsAllVisibleColumns) {
 }
 
 // _____________________________________________________________________________
-// The `EXISTS` inside of a conjunct is not found in the conjunction (see the
-// comment of `makeConjunction`).
-TEST(MakeConjunction, existsInConjunctIsHidden) {
+// `COUNT(DISTINCT *)` is an aggregate.
+TEST(MakeConjunction, aggregateAsConjunct) {
   std::vector expressions{parseFilter("?a < ?b"),
-                          parseFilter("EXISTS { ?a ?p ?o }")};
-  EXPECT_THAT(expressions[1].getExistsExpressions(), ::testing::SizeIs(1));
-  EXPECT_THAT(SparqlExpressionPimpl::makeConjunction(expressions)
-                  .getExistsExpressions(),
-              ::testing::IsEmpty());
+                          SparqlExpressionPimpl{makeCountStarExpression(true),
+                                                "COUNT(DISTINCT *)"}};
+  EXPECT_FALSE(expressions[0].containsAggregate());
+  EXPECT_TRUE(
+      SparqlExpressionPimpl::makeConjunction(expressions).containsAggregate());
+}
+
+// Return the conjunct for `expression` in a conjunction with `?a < ?b`. It
+// keeps the conjunction alive.
+SparqlExpressionPimpl makeConjunct(const SparqlExpressionPimpl& expression) {
+  std::vector expressions{parseFilter("?a < ?b"), expression};
+  return SparqlExpressionPimpl::makeConjunction(expressions)
+      .splitConjunction()
+      .at(1);
+}
+
+// _____________________________________________________________________________
+// The conjuncts also forward the functions that have a default implementation
+// in `SparqlExpression`.
+TEST(MakeConjunction, conjunctsForwardFunctionsWithDefault) {
+  auto language = makeConjunct(parseFilter("LANG(?c) = \"en\""))
+                      .getLanguageFilterExpression();
+  ASSERT_TRUE(language.has_value());
+  EXPECT_EQ(language->variable_, Variable{"?c"});
+
+  EXPECT_EQ(makeConjunct(parseFilter("?c")).getPimpl()->getVariableOrNullopt(),
+            Variable{"?c"});
+  EXPECT_TRUE(
+      makeConjunct(parseFilter("true")).getPimpl()->isConstantExpression());
+
+  auto prefilters =
+      makeConjunct(parseFilter("?c > 3"))
+          .getPrefilterExpressionForMetadata(
+              ad_utility::testing::getQec()->getLocalVocabContext());
+  ASSERT_EQ(prefilters.size(), 1);
+  EXPECT_EQ(prefilters[0].second, Variable{"?c"});
 }
 
 // _____________________________________________________________________________

@@ -39,6 +39,10 @@ class SparqlExpression {
   virtual std::vector<const Variable*> containedVariables(
       bool excludeExists = false) const final;
 
+  // Return the variables that occur in this expression directly, without the
+  // ones of its children. Used by `containedVariables`.
+  virtual ql::span<const Variable> getContainedVariablesNonRecursive() const;
+
   // Return all the variables that occur in the expression, but are not
   // aggregated. These variables must be grouped in a GROUP BY. The default
   // implementation works for aggregate expressions (which never have
@@ -164,9 +168,8 @@ class SparqlExpression {
   // The result is passed in as a reference to simplify the recursive
   // implementation.
   virtual void getExistsExpressions(
-      std::vector<const SparqlExpression*>& result) const final;
-  virtual void getExistsExpressions(
-      std::vector<SparqlExpression*>& result) final;
+      std::vector<const SparqlExpression*>& result) const;
+  virtual void getExistsExpressions(std::vector<SparqlExpression*>& result);
 
   // __________________________________________________________________________
   virtual ~SparqlExpression() = default;
@@ -194,11 +197,6 @@ class SparqlExpression {
 
  private:
   virtual ql::span<SparqlExpression::Ptr> childrenImpl() = 0;
-
-  // Helper function for strings(). Get all variables, iris, and string literals
-  // that are included in this expression directly, ignoring possible child
-  // expressions.
-  virtual ql::span<const Variable> getContainedVariablesNonRecursive() const;
 
  protected:
   // After calling this function, `isInsideAlias()` (see below) returns true for
