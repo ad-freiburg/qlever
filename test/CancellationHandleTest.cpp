@@ -182,7 +182,7 @@ TYPED_TEST(CancellationHandleFixture,
   // Emscripten, where every thread is a web worker.
   EXPECT_THROW(
       {
-        auto end = std::chrono::steady_clock::now() + 60s;
+        auto end = std::chrono::steady_clock::now() + 10s;
         while (std::chrono::steady_clock::now() < end) {
           handle.throwIfCancelled();
         }
