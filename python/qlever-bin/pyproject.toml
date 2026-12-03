@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=77.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "qlever-bin"
+description = "The binaries of the QLever graph database (qlever-index and qlever-server)"
+dynamic = ["version"]
+license = "Apache-2.0"
+requires-python = ">=3.10"
+
+[project.urls]
+homepage = "https://github.com/ad-freiburg/qlever"
+documentation = "https://docs.qlever.dev"
+repository = "https://github.com/ad-freiburg/qlever.git"
+
+# The binaries can also be run directly, for example by an older `qlever`
+# command-line tool that looks for them on the PATH.
+[project.scripts]
+"qlever-index" = "qlever_bin:run_index"
+"qlever-server" = "qlever_bin:run_server"
+
+[tool.setuptools]
+packages = ["qlever_bin"]
+package-data = { "qlever_bin" = ["VERSION", "bin/*"] }
+
+# The release workflow writes the version into this file before building.
+[tool.setuptools.dynamic]
+version = { file = "qlever_bin/VERSION" }
