@@ -148,13 +148,15 @@ std::vector<char> serializeWithoutBase(const Qlever& qlever,
 // Compute the diff file that turns the `compressedBaseBlob` into the
 // `compressedTargetBlob` with the diff options of `config`, and verify it:
 // applying it to the `compressedBaseBlob` has to yield the
-// `compressedTargetBlob` byte for byte (otherwise throw). NOTE:
-// `applyBlobDiffToCompressedBase` verifies the checksum of the decompressed
-// result, so the comparison of the compressed bytes only checks that the
-// recompression is deterministic (it is, because the same ZSTD version
-// compresses the same bytes with the same parameters in this process). Both
-// blobs have to be compressed with the `blobCompressionLevel_` of the `config`
-// (the level is not stored in a blob).
+// `compressedTargetBlob` byte for byte (otherwise throw). The
+// `compressedTargetBlob` has to be compressed with the `blobCompressionLevel_`
+// of the `config` (the level is not stored in a blob). The level of the
+// `compressedBaseBlob` does not matter.
+//
+// NOTE: `applyBlobDiffToCompressedBase` verifies the checksum of the
+// decompressed result, so the comparison of the compressed bytes only checks
+// that the recompression is deterministic (it is, because the same ZSTD
+// version compresses the same bytes with the same parameters in this process).
 std::vector<char> computeVerifiedDiff(
     const BlobDiffConfig& config, ql::span<const char> compressedBaseBlob,
     ql::span<const char> compressedTargetBlob) {
@@ -341,7 +343,10 @@ std::string BlobDiffProducer::inspect(
     }
     const auto& validHeader = std::get<blobDiff::BlobDiffHeader>(header);
     // Without checksums, only the sizes can be compared.
-    auto diffChecksum = blobDiff::blobChecksum(span, validHeader.checksumType_);
+    auto diffChecksum =
+        validHeader.checksumType_ == blobDiff::BlobChecksumType::sha256
+            ? checksum
+            : blobDiff::blobChecksum(span, validHeader.checksumType_);
     auto matches = [&bytes, &diffChecksum](uint64_t size,
                                            const auto& expectedChecksum) {
       return size == bytes.size() && expectedChecksum == diffChecksum;

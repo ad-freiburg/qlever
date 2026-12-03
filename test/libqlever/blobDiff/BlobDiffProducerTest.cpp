@@ -307,7 +307,9 @@ size_t numGeoSegments(const Qlever& qlever, std::string_view name) {
 }
 }  // namespace
 
-// _____________________________________________________________________________
+// Test that the blob of every week answers like the blob of an index that was
+// built from the snapshot of that week, that every diff only applies to the
+// blob of the week before, and the output of `inspect`.
 TEST(BlobDiffProducer, weeklyStepsAreSelfConsistentAndEquivalentToFreshBuilds) {
   auto config = snapshotConfig();
   std::string stateDir = freshDirectory();
@@ -365,7 +367,8 @@ TEST(BlobDiffProducer, weeklyStepsAreSelfConsistentAndEquivalentToFreshBuilds) {
   }
 }
 
-// _____________________________________________________________________________
+// Test that the diff of a week is small compared to the blob, and much smaller
+// than the diff to a blob that was built from scratch.
 TEST(BlobDiffProducer, diffsAreSmallAndIdsAreStable) {
   auto config = snapshotConfigWithoutCompaction();
   std::string stateDir = freshDirectory();
@@ -405,7 +408,8 @@ TEST(BlobDiffProducer, diffsAreSmallAndIdsAreStable) {
   EXPECT_GT(freshDiff.size(), 3 * weeks.diffs_[3].size());
 }
 
-// _____________________________________________________________________________
+// Test that a step with the Turtle file of the previous week gives the same
+// decompressed blob and a diff of a few bytes.
 TEST(BlobDiffProducer, stepWithoutChangesGivesTinyDiff) {
   auto config = snapshotConfig();
   std::string stateDir = freshDirectory();
@@ -423,7 +427,8 @@ TEST(BlobDiffProducer, stepWithoutChangesGivesTinyDiff) {
   EXPECT_EQ(decompress(unchanged.blob_), decompress(weeks.blobs_[1]));
 }
 
-// _____________________________________________________________________________
+// Test that `diffBetween` gives a diff between the blobs of two arbitrary
+// weeks, and that it rejects blobs that it cannot reproduce byte for byte.
 TEST(BlobDiffProducer, diffBetweenSkipsWeeks) {
   auto config = snapshotConfig();
   std::string stateDir = freshDirectory();
@@ -476,10 +481,9 @@ TEST(BlobDiffProducer, diffBetweenSkipsWeeks) {
       HasSubstr("does not yield the target compressed blob byte for byte"));
 }
 
-// _____________________________________________________________________________
-// A literal that only changes its lexical form but not its value is neither
-// inserted nor deleted (its `Id` is the same), whereas a change of the value or
-// of the type is.
+// Test that a literal that only changes its lexical form but not its value is
+// neither inserted nor deleted (its `Id` is the same), whereas a change of the
+// value or of the type is.
 TEST(BlobDiffProducer, lexicalChangeOfLiteralIsNoDelta) {
   auto config = BlobDiffConfig::fromYaml(R"(
 index:
@@ -540,7 +544,8 @@ namedQueries:
   EXPECT_EQ(applyOrFail(changed.blob_, retyped.diffFile_), retyped.blob_);
 }
 
-// _____________________________________________________________________________
+// Test that every week adds a segment to each geo index, and that a forced
+// compaction rebuilds each of them as a single segment.
 TEST(BlobDiffProducer, geoIndicesAreSegmentedAndCanBeCompacted) {
   auto config = snapshotConfigWithoutCompaction();
   std::string stateDir = freshDirectory();
@@ -589,7 +594,8 @@ TEST(BlobDiffProducer, geoIndicesAreSegmentedAndCanBeCompacted) {
       "week 2 again");
 }
 
-// _____________________________________________________________________________
+// Test that the geo indices are compacted when they exceed one of the two
+// thresholds of the config.
 TEST(BlobDiffProducer, compactionPolicyOfTheConfigIsApplied) {
   std::string stateDir = freshDirectory();
   absl::Cleanup cleanup = [&] { fs::remove_all(stateDir); };
@@ -619,7 +625,9 @@ TEST(BlobDiffProducer, compactionPolicyOfTheConfigIsApplied) {
   }
 }
 
-// _____________________________________________________________________________
+// Test the contents of the state directory after `init` and after a step, that
+// a failed step leaves it unchanged, and which changes of the config are
+// accepted between two weeks.
 TEST(BlobDiffProducer, stateDirectoryBookkeeping) {
   auto config = snapshotConfig();
   std::string stateDir = freshDirectory();

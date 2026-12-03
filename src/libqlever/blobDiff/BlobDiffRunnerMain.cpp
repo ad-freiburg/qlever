@@ -175,7 +175,8 @@ int runInspect(int argc, char** argv) {
   std::string blob, diff;
   po::options_description options{"inspect options"};
   options.add_options()("blob", po::value(&blob)->required(), "The blob.")(
-      "diff", po::value(&diff), "A diff file whose target is the blob.");
+      "diff", po::value(&diff),
+      "A diff file that yields or applies to the blob.");
   parse(options, argc, argv);
   auto blobBytes = readBinaryFile(blob);
   std::optional<std::vector<char>> diffBytes;
