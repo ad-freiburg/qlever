@@ -1519,6 +1519,24 @@ void IndexImpl::readConfiguration() {
 }
 
 namespace {
+// Return the flags in the upper 32 bits of `prNumber` (see
+// `qlever::indexFormatFlags`) as `NAME = 0` or `NAME = 1`, separated by commas.
+// Flags that this binary doesn't know (from a newer binary) are given as
+// `unknown flags = 0x...`.
+std::string indexFormatFlagsToString(uint64_t prNumber) {
+  uint64_t unknownFlags = prNumber >> 32 << 32;
+  std::vector<std::string> flags;
+  for (const auto& [flag, name] : qlever::allIndexFormatFlags) {
+    flags.push_back(absl::StrCat(name, " = ", (prNumber & flag) != 0 ? 1 : 0));
+    unknownFlags &= ~flag;
+  }
+  if (unknownFlags != 0) {
+    flags.push_back(
+        absl::StrCat("unknown flags = 0x", absl::Hex(unknownFlags >> 32)));
+  }
+  return absl::StrJoin(flags, ", ");
+}
+
 // Return an error message if the index was built with other flags (the upper 32
 // bits of `prNumber_`) than this binary (see `qlever::indexFormatFlags`).
 std::optional<std::string> checkIndexFormatFlags(
@@ -1528,11 +1546,12 @@ std::optional<std::string> checkIndexFormatFlags(
   if (indexFlags == binaryFlags) {
     return std::nullopt;
   }
-  return absl::StrCat("The index was built with the flags ", indexFlags,
-                      ", but this version of QLever with the flags ",
-                      binaryFlags,
-                      " (1 = ACTIVE_FLAG). Rebuild the index or use a "
-                      "matching version of QLever.");
+  return absl::StrCat(
+      "The index was built with ",
+      indexFormatFlagsToString(indexFormatVersion.prNumber_),
+      ", but this version of QLever with ",
+      indexFormatFlagsToString(qlever::indexFormatFlags),
+      ". Rebuild the index or use a matching version of QLever.");
 }
 }  // namespace
 

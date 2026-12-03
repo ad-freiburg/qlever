@@ -5,7 +5,9 @@
 #ifndef QLEVER_SRC_INDEX_INDEXFORMATVERSION_H
 #define QLEVER_SRC_INDEX_INDEXFORMATVERSION_H
 
+#include <array>
 #include <cstdint>
+#include <string_view>
 
 #include "backports/three_way_comparison.h"
 #include "util/DateYearDuration.h"
@@ -47,6 +49,15 @@ struct IndexFormatVersion {
 // `USE_SPLIT_LAYOUT`: the `Id`s of the index have the split layout (see
 // `global/Id.h`).
 inline constexpr uint64_t splitLayoutIndexFormatFlag = uint64_t{1} << 32;
+
+// Every flag above with the name of its option, for the error message when an
+// index and a binary differ in their flags.
+struct IndexFormatFlag {
+  uint64_t flag_;
+  std::string_view name_;
+};
+inline constexpr std::array<IndexFormatFlag, 1> allIndexFormatFlags{
+    {{splitLayoutIndexFormatFlag, "USE_SPLIT_LAYOUT"}}};
 
 // The flags of this binary, which are part of all the versions below: no flag,
 // plus the flag of every option that this binary was built with.

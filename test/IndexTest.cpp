@@ -1643,12 +1643,26 @@ TEST(IndexImpl, applyConfigurationIndexFormatVersion) {
         qlever::indexFormatFlags == qlever::splitLayoutIndexFormatFlag;
     applyVersionAndExpectThrow(
         otherLayout,
-        ::testing::AllOf(::testing::HasSubstr(absl::StrCat(
-                             "The index was built with the flags ",
-                             binaryHasSplitLayout ? 0 : 1,
-                             ", but this version of QLever with the flags ",
-                             binaryHasSplitLayout ? 1 : 0)),
-                         ::testing::Not(::testing::HasSubstr("too old"))));
+        ::testing::AllOf(
+            ::testing::HasSubstr(absl::StrCat(
+                "The index was built with USE_SPLIT_LAYOUT = ",
+                binaryHasSplitLayout ? 0 : 1,
+                ", but this version of QLever with USE_SPLIT_LAYOUT = ",
+                binaryHasSplitLayout ? 1 : 0, ". Rebuild the index")),
+            ::testing::Not(::testing::HasSubstr("too old"))));
+
+    // An index in the current format, but built with a flag that this binary
+    // doesn't know (by a newer binary).
+    auto unknownFlag = qlever::indexFormatVersion;
+    unknownFlag.prNumber_ |= uint64_t{1} << 33;
+    applyVersionAndExpectThrow(
+        unknownFlag,
+        ::testing::HasSubstr(absl::StrCat(
+            "The index was built with USE_SPLIT_LAYOUT = ",
+            binaryHasSplitLayout ? 1 : 0,
+            ", unknown flags = 0x2, but this version of QLever with "
+            "USE_SPLIT_LAYOUT = ",
+            binaryHasSplitLayout ? 1 : 0, ". Rebuild the index")));
   }
 
   // An index in exactly the format that the `qlever-upgrade-index` binary
