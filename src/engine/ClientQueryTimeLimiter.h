@@ -236,7 +236,9 @@ class ClientQueryTimeLimiter {
       return;
     }
     state.lastCleanup_ = now;
-    absl::erase_if(state.clients_, [windowBegin = now - window](auto& entry) {
+    // Call `erase_if` unqualified, so that it works for whichever hash map is
+    // behind `ad_utility::HashMap`.
+    erase_if(state.clients_, [windowBegin = now - window](auto& entry) {
       Client& client = entry.second;
       removeFinishedBefore(client, windowBegin);
       return client.finished_.empty() && client.running_.empty();
