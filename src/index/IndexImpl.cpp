@@ -1518,43 +1518,6 @@ void IndexImpl::readConfiguration() {
                           numObjects_.normal);
 }
 
-namespace {
-// Return the flags in the upper 32 bits of `prNumber` (see
-// `qlever::indexFormatFlags`) as `NAME = 0` or `NAME = 1`, separated by commas.
-// Flags that this binary doesn't know (from a newer binary) are given as
-// `unknown flags = 0x...`.
-std::string indexFormatFlagsToString(uint64_t prNumber) {
-  uint64_t unknownFlags = prNumber >> 32 << 32;
-  std::vector<std::string> flags;
-  for (const auto& [flag, name] : qlever::allIndexFormatFlags) {
-    flags.push_back(absl::StrCat(name, " = ", (prNumber & flag) != 0 ? 1 : 0));
-    unknownFlags &= ~flag;
-  }
-  if (unknownFlags != 0) {
-    flags.push_back(
-        absl::StrCat("unknown flags = 0x", absl::Hex(unknownFlags >> 32)));
-  }
-  return absl::StrJoin(flags, ", ");
-}
-
-// Return an error message if the index was built with other flags (the upper 32
-// bits of `prNumber_`) than this binary (see `qlever::indexFormatFlags`).
-std::optional<std::string> checkIndexFormatFlags(
-    const qlever::IndexFormatVersion& indexFormatVersion) {
-  uint64_t indexFlags = indexFormatVersion.prNumber_ >> 32;
-  uint64_t binaryFlags = qlever::indexFormatFlags >> 32;
-  if (indexFlags == binaryFlags) {
-    return std::nullopt;
-  }
-  return absl::StrCat(
-      "The index was built with ",
-      indexFormatFlagsToString(indexFormatVersion.prNumber_),
-      ", but this version of QLever with ",
-      indexFormatFlagsToString(qlever::indexFormatFlags),
-      ". Rebuild the index or use a matching version of QLever.");
-}
-}  // namespace
-
 // ___________________________________________________________________________
 std::optional<std::string> IndexImpl::checkIndexFormatVersion(
     const nlohmann::json& configuration) const {
@@ -1596,7 +1559,7 @@ std::optional<std::string> IndexImpl::checkIndexFormatVersion(
   if (qlever::isLoadableIndexFormatVersion(indexFormatVersion)) {
     return std::nullopt;
   }
-  if (auto error = checkIndexFormatFlags(indexFormatVersion);
+  if (auto error = qlever::checkIndexFormatFlags(indexFormatVersion);
       error.has_value()) {
     return error;
   }

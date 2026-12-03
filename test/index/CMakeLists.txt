@@ -10,6 +10,7 @@ addLinkAndDiscoverTestNoLibs(EncodedIriManagerTest vocabulary)
 addLinkAndDiscoverTestNoLibs(EncodedIriPatternTest vocabulary)
 addLinkAndDiscoverTestNoLibs(NibbleEncodingTest vocabulary)
 addLinkAndDiscoverTest(GraphNameManagerTest index)
+addLinkAndDiscoverTest(IndexFormatVersionTest index)
 # TODO<pas-kes>: Implement new IndexFormatConverter
 # The converter reads the packed 64-bit `Id`s of the legacy index format, so its
 # test is only meaningful for the legacy `ValueId`.

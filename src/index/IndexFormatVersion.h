@@ -7,6 +7,8 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
+#include <string>
 #include <string_view>
 
 #include "backports/three_way_comparison.h"
@@ -68,6 +70,16 @@ inline constexpr uint64_t indexFormatFlags = [] {
 #endif
   return flags;
 }();
+
+// Return the flags in the upper 32 bits of `prNumber` as `NAME = 0` or
+// `NAME = 1`, separated by commas. Flags that this binary doesn't know (from a
+// newer binary) are given as `unknown flags = 0x...`.
+std::string indexFormatFlagsToString(uint64_t prNumber);
+
+// Return an error message if the index was built with other flags (the upper 32
+// bits of `prNumber_`) than this binary (see `indexFormatFlags` above).
+std::optional<std::string> checkIndexFormatFlags(
+    const IndexFormatVersion& version);
 
 // The actual index version. Change it once the binary format of the index
 // changes.

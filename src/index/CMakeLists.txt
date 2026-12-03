@@ -16,7 +16,7 @@ add_library(localVocab LocalVocabEntry.cpp LocalVocabContext.cpp LocalVocab.cpp)
 qlever_target_link_libraries(localVocab qlever_util rdfTypes)
 
 add_library(index
-        Index.cpp IndexImpl.cpp IndexImpl.Text.cpp
+        Index.cpp IndexImpl.cpp IndexImpl.Text.cpp IndexFormatVersion.cpp
         IndexMetaData.cpp MetaDataHandler.cpp
         LocatedTriples.cpp Permutation.cpp TextMetaData.cpp
         DocsDB.cpp FTSAlgorithms.cpp

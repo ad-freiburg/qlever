@@ -1634,35 +1634,18 @@ TEST(IndexImpl, applyConfigurationIndexFormatVersion) {
               absl::StrCat("PR = ", 42 | qlever::indexFormatFlags)),
           ::testing::Not(::testing::HasSubstr("qlever-upgrade-index"))));
 
-  // An index in the current format, but built with the other layout of `Id`
-  // (see `qlever::indexFormatFlags`).
+  // An index in the current format, but built with the other layout of `Id`.
+  // Then the message is the one of `checkIndexFormatFlags` (tested in
+  // `IndexFormatVersionTest.cpp`).
   {
     auto otherLayout = qlever::indexFormatVersion;
     otherLayout.prNumber_ ^= qlever::splitLayoutIndexFormatFlag;
-    bool binaryHasSplitLayout =
-        qlever::indexFormatFlags == qlever::splitLayoutIndexFormatFlag;
     applyVersionAndExpectThrow(
         otherLayout,
         ::testing::AllOf(
-            ::testing::HasSubstr(absl::StrCat(
-                "The index was built with USE_SPLIT_LAYOUT = ",
-                binaryHasSplitLayout ? 0 : 1,
-                ", but this version of QLever with USE_SPLIT_LAYOUT = ",
-                binaryHasSplitLayout ? 1 : 0, ". Rebuild the index")),
+            ::testing::HasSubstr(
+                qlever::checkIndexFormatFlags(otherLayout).value()),
             ::testing::Not(::testing::HasSubstr("too old"))));
-
-    // An index in the current format, but built with a flag that this binary
-    // doesn't know (by a newer binary).
-    auto unknownFlag = qlever::indexFormatVersion;
-    unknownFlag.prNumber_ |= uint64_t{1} << 33;
-    applyVersionAndExpectThrow(
-        unknownFlag,
-        ::testing::HasSubstr(absl::StrCat(
-            "The index was built with USE_SPLIT_LAYOUT = ",
-            binaryHasSplitLayout ? 1 : 0,
-            ", unknown flags = 0x2, but this version of QLever with "
-            "USE_SPLIT_LAYOUT = ",
-            binaryHasSplitLayout ? 1 : 0, ". Rebuild the index")));
   }
 
   // An index in exactly the format that the `qlever-upgrade-index` binary
