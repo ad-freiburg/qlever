@@ -1,0 +1,9 @@
+addLinkAndDiscoverTestNoLibs(SampleSortTest qlever_util)
+
+addLinkAndDiscoverTestNoLibs(ParallelismTest qlever_util)
+
+addLinkAndDiscoverTestNoLibs(BuffersTest qlever_util)
+
+addLinkAndDiscoverTest(KeyRowsTest engine testUtil)
+
+addLinkAndDiscoverTest(BitwiseKeySortTest engine testUtil)
