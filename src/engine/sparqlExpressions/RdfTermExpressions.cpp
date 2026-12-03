@@ -58,19 +58,21 @@ struct SameTermImpl {
           if (id1.isUndefined() || id2.isUndefined()) {
             return Id::makeUndefined();
           }
-          auto isNaN = [](Id id) {
-            return id.getDatatype() == Datatype::Double &&
-                   std::isnan(id.getDouble());
-          };
-          if (isNaN(id1) || isNaN(id2)) {
-            return Id::makeFromBool(isNaN(id1) && isNaN(id2));
-          }
-          return Id::makeFromBool(id1 == id2);
+          // NOTE: The NaN check is necessary, because there are many
+          // different NaN `Id`s (see `Id::isNaN`), which are all the same
+          // term. The non-short-circuiting `|` and `&` avoid branches that are
+          // hard to predict (measured in a microbenchmark). See `Id::isNaN`
+          // for why the operands are named variables.
+          const bool equal = id1 == id2;
+          const bool isNaN1 = id1.isNaN();
+          const bool isNaN2 = id2.isNaN();
+          return Id::makeFromBool(equal | (isNaN1 & isNaN2));
         },
         term1, term2);
   }
 };
 
+// _____________________________________________________________________________
 // `sameTerm` with a prefilter for `sameTerm(?x, <constant>)` and
 // `sameTerm(<constant>, ?x)`. The prefilter of `?x = <constant>` keeps a
 // superset of the blocks that `sameTerm` needs, so it is reused.
@@ -79,10 +81,14 @@ class SameTerm : public SameTermBase {
  public:
   using SameTermBase::SameTermBase;
 
+  // ___________________________________________________________________________
   std::vector<PrefilterExprVariablePair> getPrefilterExpressionForMetadata(
       const LocalVocabContext& context, bool isNegated) const override {
     // The complement of the `=` prefilter drops blocks that `!sameTerm` must
-    // keep, e.g. a block that only contains `1.0` for `!sameTerm(?x, 1)`.
+    // keep, e.g. a block that only contains `1.0` for `!sameTerm(?x, 1)`, so
+    // no prefilter is used, because it would be wrong.
+    // TODO: Implement a dedicated prefilter for `sameTerm`, which can
+    // also be used for `!sameTerm`.
     if (isNegated) {
       return {};
     }
@@ -102,10 +108,10 @@ class SameTerm : public SameTermBase {
         return {};
       }
       // `?x = NaN` is never true, so its prefilter drops all blocks, but
-      // `sameTerm(?x, NaN)` is true for a NaN `?x`.
+      // `sameTerm(?x, NaN)` is true for a NaN `?x`, so no prefilter is used,
+      // because it would be wrong.
       const auto* id = std::get_if<Id>(&referenceValue.value());
-      if (id != nullptr && id->getDatatype() == Datatype::Double &&
-          std::isnan(id->getDouble())) {
+      if (id != nullptr && id->isNaN()) {
         return {};
       }
       return prefilterExpressions::detail::makePrefilterExpressionVec<
@@ -125,10 +131,12 @@ class SameTerm : public SameTermBase {
 using namespace detail::rdfExpressions;
 using Expr = SparqlExpression::Ptr;
 
+// _____________________________________________________________________________
 Expr makeDatatypeExpression(Expr child) {
   return std::make_unique<GetDatatype>(std::move(child));
 }
 
+// _____________________________________________________________________________
 Expr makeSameTermExpression(Expr child1, Expr child2) {
   return std::make_unique<SameTerm>(std::move(child1), std::move(child2));
 }

@@ -49,8 +49,8 @@ const auto equalityCheckPrefilterVectors =
                               const PrefilterExprVariablePair& expPair) {
     if (*resPair.first != *expPair.first || resPair.second != expPair.second) {
       std::stringstream stream;
-      stream << "The following value pairs don't match:"
-             << "\nRESULT: " << *resPair.first << "EXPECTED: " << *expPair.first
+      stream << "The following value pairs don't match:" << "\nRESULT: "
+             << *resPair.first << "EXPECTED: " << *expPair.first
              << "RESULT: VARIABLE" << resPair.second.name()
              << "\nEXPECTED: VARIABLE" << expPair.second.name() << std::endl;
       ADD_FAILURE() << stream.str();
@@ -430,30 +430,46 @@ TEST(GetPrefilterExpressionFromSparqlExpression, getPrefilterExprForSameTerm) {
   auto evalAndEqualityCheck = makeEvalAndEqualityCheck(context);
   const Variable varX{"?x"};
   const Variable varY{"?y"};
-  evalAndEqualityCheck(sameTermSprql(varX, IntId(1)), pr(eq(IntId(1)), varX));
-  evalAndEqualityCheck(sameTermSprql(IntId(1), varX), pr(eq(IntId(1)), varX));
-  evalAndEqualityCheck(sameTermSprql(varX, DoubleId(1.5)),
-                       pr(eq(DoubleId(1.5)), varX));
-  evalAndEqualityCheck(sameTermSprql(varX, L("\"lit\"")),
-                       pr(eq(LVE("\"lit\"", context)), varX));
-  evalAndEqualityCheck(sameTermSprql(I("<iri>"), varX),
-                       pr(eq(LVE("<iri>", context)), varX));
+
+  // `sameTerm` is symmetric, so check that `sameTerm(arg0, arg1)` and
+  // `sameTerm(arg1, arg0)` both yield the `expected` pairs.
+  auto checkBothOrders =
+      [&evalAndEqualityCheck](
+          const auto& arg0, const auto& arg1,
+          const std::same_as<PrefilterExprVariablePair> auto&... expected) {
+        auto copy = [](const PrefilterExprVariablePair& pair) {
+          return PrefilterExprVariablePair{pair.first->clone(), pair.second};
+        };
+        evalAndEqualityCheck(sameTermSprql(arg0, arg1), copy(expected)...);
+        evalAndEqualityCheck(sameTermSprql(arg1, arg0), copy(expected)...);
+      };
+
+  checkBothOrders(varX, IntId(1), pr(eq(IntId(1)), varX));
+  checkBothOrders(varX, DoubleId(1.5), pr(eq(DoubleId(1.5)), varX));
+  checkBothOrders(varX, L("\"lit\""), pr(eq(LVE("\"lit\"", context)), varX));
+  checkBothOrders(varX, I("<iri>"), pr(eq(LVE("<iri>", context)), varX));
   evalAndEqualityCheck(
       andSprqlExpr(sameTermSprql(varX, IntId(1)), gtSprql(varY, IntId(0))),
       pr(eq(IntId(1)), varX), pr(gt(IntId(0)), varY));
+  evalAndEqualityCheck(
+      andSprqlExpr(sameTermSprql(IntId(1), varX), gtSprql(varY, IntId(0))),
+      pr(eq(IntId(1)), varX), pr(gt(IntId(0)), varY));
 
   // No variable, or no constant.
-  evalAndEqualityCheck(sameTermSprql(IntId(1), IntId(1)));
-  evalAndEqualityCheck(sameTermSprql(varX, varY));
+  checkBothOrders(IntId(1), IntId(2));
+  checkBothOrders(varX, varY);
   evalAndEqualityCheck(sameTermSprql(varX, strSprql(varY)));
+  evalAndEqualityCheck(sameTermSprql(strSprql(varY), varX));
 
-  // The `=` prefilter drops all blocks for NaN.
-  const Id nan = DoubleId(std::numeric_limits<double>::quiet_NaN());
-  evalAndEqualityCheck(sameTermSprql(varX, nan));
-  evalAndEqualityCheck(sameTermSprql(nan, varX));
+  // The `=` prefilter drops all blocks for NaN, but `sameTerm(?x, NaN)` is true
+  // for a NaN `?x`, thus no prefilter is used, because it would be wrong.
+  checkBothOrders(varX, DoubleId(std::numeric_limits<double>::quiet_NaN()));
 
-  // The complement of the `=` prefilter drops blocks that `!sameTerm` keeps.
+  // The complement of the `=` prefilter drops blocks that `!sameTerm` keeps
+  // (e.g. a block that only contains `1.0` for `!sameTerm(?x, 1)`), thus no
+  // prefilter is used, because it would be wrong.
   evalAndEqualityCheck(notSprqlExpr(sameTermSprql(varX, IntId(1))));
+  evalAndEqualityCheck(notSprqlExpr(sameTermSprql(IntId(1), varX)));
   evalAndEqualityCheck(notSprqlExpr(orSprqlExpr(
       sameTermSprql(varX, IntId(1)), sameTermSprql(varX, IntId(2)))));
 }
