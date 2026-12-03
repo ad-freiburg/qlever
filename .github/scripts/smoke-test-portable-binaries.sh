@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
-# Smoke test for portable binaries of `qlever-index` and `qlever-server`
-# (see `build-portable-binaries.sh` and `build-portable-binaries-macos.sh`).
+# Smoke test for portable binaries of `qlever-index`, `qlever-server`, and
+# `qlever-upgrade-index` (see `build-portable-binaries.sh` and `build-portable-binaries-macos.sh`).
 #
 # Usage: smoke-test-portable-binaries.sh <dist-dir> <work-dir>
 # (`dist-dir` contains the binaries, `work-dir` is created for the index)
 set -euo pipefail
 DIST_DIR="$(cd "$1" && pwd)"
 SMOKE_DIR="$2"
+
+# The index upgrader is only checked to start, because the tiny index below
+# already has the current format.
+"$DIST_DIR/qlever-upgrade-index" --help > /dev/null
 
 # Smoke test: build a tiny index and answer a query whose result order
 # checks that the statically linked ICU collation data works (`Apfel` must

@@ -1,7 +1,7 @@
 name: Portable binaries
 
-# Build portable binaries of `qlever-index` and `qlever-server` for Linux
-# x86_64 and arm64 (statically linked except for glibc, so they run on any
+# Build portable binaries of `qlever-index`, `qlever-server`, and
+# `qlever-upgrade-index` for Linux x86_64 and arm64 (statically linked except for glibc, so they run on any
 # distribution with a glibc at least as new as the build runner's, which is
 # why this uses the oldest supported Ubuntu LTS) and for macOS on Apple
 # Silicon (statically linked except for the libraries of macOS itself, built
@@ -88,17 +88,17 @@ jobs:
 
       # The binaries of PR builds are only built and smoke-tested, not kept.
       # As a tar archive, uploaded as is, so that the binaries keep their
-      # executable bit (a zipped artifact loses all file permissions).
+      # executable bit (a zipped artifact loses all file permissions). Such an
+      # artifact is named after the file, including `.tar.gz`.
       # TEMP: Also pack and upload the binaries of PR builds.
       - name: Pack binaries
         run: |
           tar czf qlever-binaries-linux-${{ matrix.arch }}.tar.gz \
-            -C build-portable/dist qlever-index qlever-server
+            -C build-portable/dist qlever-index qlever-server qlever-upgrade-index
 
       - name: Upload binaries
         uses: actions/upload-artifact@v7
         with:
-          name: qlever-binaries-linux-${{ matrix.arch }}
           path: qlever-binaries-linux-${{ matrix.arch }}.tar.gz
           archive: false
           if-no-files-found: error
@@ -155,12 +155,11 @@ jobs:
       - name: Pack binaries
         run: |
           tar czf qlever-binaries-macos-arm64.tar.gz \
-            -C build-portable/dist qlever-index qlever-server
+            -C build-portable/dist qlever-index qlever-server qlever-upgrade-index
 
       - name: Upload binaries
         uses: actions/upload-artifact@v7
         with:
-          name: qlever-binaries-macos-arm64
           path: qlever-binaries-macos-arm64.tar.gz
           archive: false
           if-no-files-found: error
@@ -282,7 +281,7 @@ jobs:
 
       - uses: actions/download-artifact@v8
         with:
-          name: qlever-binaries-${{ matrix.platform }}
+          name: qlever-binaries-${{ matrix.platform }}.tar.gz
           path: ${{ runner.temp }}/binaries
 
       - name: Unpack the binaries into the package
@@ -429,6 +428,7 @@ jobs:
           venv="$RUNNER_TEMP/venv"
           "$venv/bin/pip" install wheel/*.whl
           "$venv/bin/qlever-server" --version
+          "$venv/bin/qlever-upgrade-index" --help > /dev/null
           bin_dir=$("$venv/bin/python" -c \
             'import os, qlever_bin; print(os.path.dirname(qlever_bin.binary_path("qlever-index")))')
           .github/scripts/smoke-test-portable-binaries.sh "$bin_dir" "$RUNNER_TEMP/smoke-test"

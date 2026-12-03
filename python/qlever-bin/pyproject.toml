@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "qlever-bin"
-description = "The binaries of the QLever graph database (qlever-index and qlever-server)"
+description = "The binaries of the QLever graph database (qlever-index, qlever-server, and qlever-upgrade-index)"
 dynamic = ["version"]
 license = "Apache-2.0"
 requires-python = ">=3.10"
@@ -19,6 +19,7 @@ repository = "https://github.com/ad-freiburg/qlever.git"
 [project.scripts]
 "qlever-index" = "qlever_bin:run_index"
 "qlever-server" = "qlever_bin:run_server"
+"qlever-upgrade-index" = "qlever_bin:run_upgrade_index"
 
 [tool.setuptools]
 packages = ["qlever_bin"]

@@ -1,4 +1,5 @@
-"""The binaries of QLever (`qlever-index` and `qlever-server`) for pip.
+"""The binaries of QLever (`qlever-index`, `qlever-server`, and
+`qlever-upgrade-index`) for pip.
 
 The `qlever` command-line tool calls `binary_path` to find them.
 """
@@ -31,3 +32,9 @@ def run_index() -> None:
 def run_server() -> None:
     """Run the bundled `qlever-server` (the console script of that name)."""
     _exec_binary("qlever-server")
+
+
+def run_upgrade_index() -> None:
+    """Run the bundled `qlever-upgrade-index` (the console script of that
+    name)."""
+    _exec_binary("qlever-upgrade-index")

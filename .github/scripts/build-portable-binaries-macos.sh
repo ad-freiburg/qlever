@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Build portable binaries of `qlever-index` and `qlever-server` for macOS on
-# Apple Silicon (arm64). The third-party libraries are linked statically, so
+# Build portable binaries of `qlever-index`, `qlever-server`, and
+# `qlever-upgrade-index` for macOS on Apple Silicon (arm64). The third-party libraries are linked statically, so
 # the only dynamic dependencies are the libraries that are part of macOS
 # itself (libSystem and libc++). Together with the deployment target below,
 # the binaries run on any Mac with that version of macOS or newer. This is
@@ -26,6 +26,9 @@ case "${1:-build-portable}" in
 esac
 DIST_DIR="$BUILD_DIR/dist"
 NUM_THREADS=$(sysctl -n hw.ncpu)
+
+# The binaries that are built, checked, and shipped.
+BINARIES=(qlever-index qlever-server qlever-upgrade-index)
 
 # The oldest macOS the binaries run on. The CI sets this value in
 # `portable-binaries.yml`. When the script runs locally, the default is 11.0.
@@ -58,11 +61,11 @@ cmake -B "$BUILD_DIR" -S "$REPO_DIR" \
     -DRUN_EXPENSIVE_TESTS=false \
     -DQLEVER_ENABLE_LTO="$QLEVER_ENABLE_LTO"
 
-cmake --build "$BUILD_DIR" --target qlever-index qlever-server -- -j "$NUM_THREADS"
+cmake --build "$BUILD_DIR" --target "${BINARIES[@]}" -- -j "$NUM_THREADS"
 
 # Check that nothing but the libraries of macOS itself is linked dynamically,
 # and that the binaries are built for the deployment target.
-for binary in qlever-index qlever-server; do
+for binary in "${BINARIES[@]}"; do
     dependencies=$(otool -L "$BUILD_DIR/$binary" | tail -n +2)
     if grep -vE '^[[:space:]]+(/usr/lib/|/System/Library/)' <<< "$dependencies"; then
         echo "ERROR: $binary has dynamic dependencies beyond macOS (see above)"
@@ -79,7 +82,7 @@ done
 # for debugging. Both must at least start (a crash of only the stripped one
 # would point at the stripping).
 mkdir -p "$DIST_DIR"
-for binary in qlever-index qlever-server; do
+for binary in "${BINARIES[@]}"; do
     cp "$BUILD_DIR/$binary" "$DIST_DIR/$binary"
     strip "$DIST_DIR/$binary"
     "$BUILD_DIR/$binary" --help > /dev/null
