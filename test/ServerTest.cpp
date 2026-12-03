@@ -1367,6 +1367,110 @@ TEST(ServerTest, queryQueueFull) {
   EXPECT_EQ(events[3].at("status").get<std::string>(), "ok");
 }
 
+// Test that a query of a client that has used up its
+// `client-query-time-budget` is rejected with status 429 and a `Retry-After`
+// header, that this is logged with status "rejected" in the query event log
+// and counted in the metrics, that the time of a query counts toward the
+// budget of its client, and which queries are not limited.
+TEST(ServerTest, clientQueryTimeBudget) {
+  using namespace std::chrono_literals;
+  auto cleanupBudget =
+      setRuntimeParameterForTest<&RuntimeParameters::clientQueryTimeBudget_>(
+          1s);
+  auto cleanupWindow =
+      setRuntimeParameterForTest<&RuntimeParameters::clientQueryTimeWindow_>(
+          60s);
+
+  // A query from the given client (no `X-Real-IP` header if empty).
+  auto queryRequest = [](std::string_view clientIp, bool withAccessToken) {
+    ad_utility::HashMap<http::field, std::string> headers{
+        {http::field::content_type, "application/sparql-query"}};
+    if (withAccessToken) {
+      headers[http::field::authorization] = "Bearer accessToken";
+    }
+    auto request = makeRequest(http::verb::post, "/", headers,
+                               "SELECT * WHERE { ?s ?p ?o }");
+    if (!clientIp.empty()) {
+      request.set("X-Real-IP", clientIp);
+    }
+    return request;
+  };
+  auto qec = getQec(TestIndexConfig{"<a> <b> <c> ."});
+  auto [path, cleanupLog] = ad_utility::testing::filenameForTesting();
+  {
+    ServerForTesting server{
+        1, "accessToken",
+        getDefaultConfigWithName(qec->getIndex().getOnDiskBase()), false,
+        ad_utility::metrics::initialize(true)};
+    server.configureQueryEventLog(path);
+    auto& limiter = server.server().clientQueryTimeLimiter_;
+
+    // The client `10.0.0.5` has used 2 s of query time just now, which is more
+    // than the budget of 1 s per 60 s.
+    {
+      auto now = ClientQueryTimeLimiter::Clock::now();
+      auto query = limiter.makeRunningQuery("10.0.0.5");
+      query.start(now - 2s);
+      query.stop(now);
+    }
+
+    // A query of that client is rejected with status 429, an explanation, and
+    // the time after which one of the 2 s has left the window.
+    auto response = server.process(queryRequest("10.0.0.5", false));
+    EXPECT_THAT(response, StatusIs(http::status::too_many_requests));
+    EXPECT_THAT(response, HeaderFieldIs(http::field::retry_after,
+                                        testing::MatchesRegex("5[0-9]")));
+    EXPECT_THAT(responseBodyToString(std::move(response.body())),
+                testing::HasSubstr("the queries from 10.0.0.5 have used up "
+                                   "their budget of 1s of query time per 60s"));
+
+    // Not limited are the same client with a valid access token, another
+    // client, a request without the header, and every client if the budget
+    // is 0.
+    EXPECT_THAT(server.process(queryRequest("10.0.0.5", true)),
+                StatusIs(http::status::ok));
+    EXPECT_THAT(server.process(queryRequest("10.0.0.6", false)),
+                StatusIs(http::status::ok));
+    EXPECT_THAT(server.process(queryRequest("", false)),
+                StatusIs(http::status::ok));
+    {
+      auto cleanupZero = setRuntimeParameterForTest<
+          &RuntimeParameters::clientQueryTimeBudget_>(0s);
+      EXPECT_THAT(server.process(queryRequest("10.0.0.5", false)),
+                  StatusIs(http::status::ok));
+    }
+
+    // The query of `10.0.0.6` counts toward the budget of that client, the
+    // queries with the access token and without a limit do not count.
+    auto usedMoreThanOneTick = [&limiter](std::string_view clientIp) {
+      return limiter
+          .timeUntilWithinBudget(clientIp, ClientQueryTimeLimiter::Duration{1},
+                                 60s)
+          .has_value();
+    };
+    EXPECT_TRUE(usedMoreThanOneTick("10.0.0.6"));
+    EXPECT_FALSE(usedMoreThanOneTick("10.0.0.7"));
+    EXPECT_THAT(limiter.timeUntilWithinBudget("10.0.0.5", 2s + 1ms, 60s),
+                testing::Eq(std::nullopt));
+
+    // The rejection is counted in the metrics.
+    auto metrics = server.process(makeGetRequest("/metrics", "accessToken"));
+    EXPECT_THAT(metrics, StatusIs(http::status::ok));
+    EXPECT_THAT(responseBodyToString(std::move(metrics.body())),
+                MetricIs("qlever_sparql_operation_errors_total", "1",
+                         Label{"type", "client_budget"}));
+  }
+
+  // The rejected query is logged with status "rejected", the next one with
+  // status "ok".
+  auto events = parseEventLog(ad_utility::testing::readLines(path));
+  ASSERT_EQ(events.size(), 10u);
+  EXPECT_EQ(events[0].at("event").get<std::string>(), "start");
+  EXPECT_EQ(events[1].at("event").get<std::string>(), "end");
+  EXPECT_EQ(events[1].at("status").get<std::string>(), "rejected");
+  EXPECT_EQ(events[3].at("status").get<std::string>(), "ok");
+}
+
 // Test that a `Server` can be loaded from a blob file, but rejects the
 // operations that it does not support in that mode.
 TEST(ServerTest, readFromBlobFile) {

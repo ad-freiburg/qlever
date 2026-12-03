@@ -882,11 +882,12 @@ Awaitable<void> Server::processSparqlOperation(
         metrics_->startedSparqlOperations_->Add(1, {OperationType::query});
         // Queries run against a consistent snapshot taken at the start of the
         // request, so build the execution context from that snapshot here.
+        auto runningQuery = checkClientQueryTimeBudget(clientIp, accessTokenOk);
         auto qecPtr = makeQec(indexAndViews);
         co_await processQuery(parameters, std::move(query), requestTimer,
                               cancellationHandle,
-                              queryQueueMaxWait(accessTokenOk), *qecPtr,
-                              std::move(request), send, plannedQuery);
+                              queryQueueMaxWait(accessTokenOk), runningQuery,
+                              *qecPtr, std::move(request), send, plannedQuery);
       }
       queryStatus->store(OK);
       co_return;
@@ -896,6 +897,9 @@ Awaitable<void> Server::processSparqlOperation(
                              : CANCELLED);
       throw;
     } catch (const QueryQueueFullError&) {
+      queryStatus->store(REJECTED);
+      throw;
+    } catch (const ClientQueryTimeBudgetExceededError&) {
       queryStatus->store(REJECTED);
       throw;
     }
@@ -1264,8 +1268,9 @@ Awaitable<void> Server::processQuery(
     const ParamValueMap& params, ParsedQuery&& query,
     const ad_utility::Timer& requestTimer,
     ad_utility::SharedCancellationHandle cancellationHandle,
-    std::optional<TimeLimit> maxQueueWait, QueryExecutionContext& qec,
-    const RequestT& request, SendT&& send,
+    std::optional<TimeLimit> maxQueueWait,
+    ClientQueryTimeLimiter::RunningQuery& runningQuery,
+    QueryExecutionContext& qec, const RequestT& request, SendT&& send,
     std::optional<PlannedQuery>& plannedQuery) {
   AD_CORRECTNESS_CHECK(!query.hasUpdateClause());
   ad_utility::metrics::ActiveCounterGuard queryGuard{
@@ -1291,7 +1296,11 @@ Awaitable<void> Server::processQuery(
   // an explicit variable instead of directly `co_await`-ing it.
   auto coroutine = computeInNewThread(
       queryThreadPool_,
-      [this, &query, &requestTimer, &qec]() -> std::optional<PlannedQuery> {
+      [this, &query, &requestTimer, &qec,
+       &runningQuery]() -> std::optional<PlannedQuery> {
+        // The query now has a thread, so its time counts from here on (and
+        // not the time that it waited for the thread).
+        runningQuery.start();
         return this->planQuery(std::move(query), qec, requestTimer);
       },
       cancellationHandle, maxQueueWait);
@@ -1567,6 +1576,11 @@ Awaitable<void> Server::processOperation(
         getRuntimeParameter<&RuntimeParameters::queryQueueFullRetryAfter_>()};
     exceptionErrorMsg = e.what();
     metrics_->sparqlErrors_->Add(1, {SparqlErrorType::queueFull});
+  } catch (const ClientQueryTimeBudgetExceededError& e) {
+    responseStatus = http::status::too_many_requests;
+    retryAfter = e.retryAfter();
+    exceptionErrorMsg = e.what();
+    metrics_->sparqlErrors_->Add(1, {SparqlErrorType::clientBudget});
   } catch (const HttpError& e) {
     responseStatus = e.status();
     exceptionErrorMsg = e.what();
@@ -1681,6 +1695,36 @@ std::optional<Server::TimeLimit> Server::queryQueueMaxWait(bool accessTokenOk) {
     return std::nullopt;
   }
   return maxQueueWait;
+}
+
+// _____________________________________________________________________________
+ClientQueryTimeLimiter::RunningQuery Server::checkClientQueryTimeBudget(
+    std::string_view clientIp, bool accessTokenOk) {
+  std::chrono::seconds budget{
+      getRuntimeParameter<&RuntimeParameters::clientQueryTimeBudget_>()};
+  if (accessTokenOk || clientIp.empty() || budget <= budget.zero()) {
+    return {};
+  }
+  std::chrono::seconds window{
+      getRuntimeParameter<&RuntimeParameters::clientQueryTimeWindow_>()};
+  auto timeUntilWithinBudget =
+      clientQueryTimeLimiter_.timeUntilWithinBudget(clientIp, budget, window);
+  if (timeUntilWithinBudget.has_value()) {
+    auto retryAfter =
+        std::chrono::ceil<std::chrono::seconds>(timeUntilWithinBudget.value());
+    throw ClientQueryTimeBudgetExceededError{
+        absl::StrCat(
+            "The query was rejected because the queries from ", clientIp,
+            " have used up their budget of ",
+            ad_utility::ParseableDuration{budget}.toString(),
+            " of query time per ",
+            ad_utility::ParseableDuration{window}.toString(),
+            " (see the runtime parameters `client-query-time-budget` and "
+            "`client-query-time-window`). Please retry in ",
+            ad_utility::ParseableDuration{retryAfter}.toString()),
+        retryAfter};
+  }
+  return clientQueryTimeLimiter_.makeRunningQuery(clientIp);
 }
 
 // _____________________________________________________________________________

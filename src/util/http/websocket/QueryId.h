@@ -59,8 +59,9 @@ class QueryId {
 };
 
 // Terminal status of a query, observed at `OwningQueryId` destruction.
-// `REJECTED` means that the query waited longer than `query-queue-max-wait`
-// for a free thread of the query thread pool and was never run.
+// `REJECTED` means that the query was never run, because it waited longer
+// than `query-queue-max-wait` for a free thread of the query thread pool, or
+// because its client had used up its `client-query-time-budget`.
 enum class QueryStatus { OK, FAILED, CANCELLED, TIMEOUT, REJECTED };
 QLEVER_ENUM_SIZE(QueryStatus, 5);
 
