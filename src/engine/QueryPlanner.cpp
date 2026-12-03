@@ -701,9 +701,9 @@ CPP_concept TriplePosition =
 // Create a `SparqlFilter` that corresponds to the expression `var1==var2`.
 // Used as a helper function below.
 // TODO<joka921> The `=` of SPARQL compares the values of terms (for example,
-// the integer `1` is equal to the decimal `1.0`), while a repeated variable in
-// a triple pattern only matches the exact same term. Use `sameTerm` instead
-// once it is supported (see PR ad-freiburg/qlever#3730).
+// `true` is equal to `"1"^^xsd:boolean`), while a repeated variable in a
+// triple pattern only matches the exact same term. This is fixed by PR
+// ad-freiburg/qlever#4092 (which uses `makeSameIdExpression`), merge it here.
 SparqlFilter createEqualFilter(const Variable& var1, const Variable& var2,
                                qlever::Allocator<Id> allocator) {
   std::string filterString =
