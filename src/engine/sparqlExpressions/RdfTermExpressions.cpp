@@ -123,6 +123,18 @@ class SameTerm : public SameTermBase {
     }
     return tryGetPrefilter(children[1].get(), children[0].get());
   }
+
+  // Estimate that `sameTerm` keeps one in `reductionFactor` rows, which is the
+  // estimate for `=` (see `RelationalExpressions.cpp`), so that the query
+  // planner applies a `FILTER` with `sameTerm` as early as one with `=`. The
+  // cost is that of reading all rows and writing the kept ones.
+  Estimates getEstimatesForFilterExpression(
+      uint64_t inputSizeEstimate,
+      const std::optional<Variable>&) const override {
+    static constexpr uint64_t reductionFactor = 1000;
+    uint64_t sizeEstimate = inputSizeEstimate / reductionFactor;
+    return {sizeEstimate, inputSizeEstimate + sizeEstimate};
+  }
 };
 
 }  //  namespace detail::rdfExpressions

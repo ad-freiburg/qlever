@@ -2136,6 +2136,26 @@ TEST(SparqlExpression, sameTermExpression) {
   }
 }
 
+// Test that a `FILTER` with `sameTerm` gets the size estimate of one with `=`,
+// and the cost of reading all rows and writing the kept ones.
+TEST(SparqlExpression, sameTermEstimatesForFilterExpression) {
+  using Estimates = SparqlExpression::Estimates;
+  auto hasEstimate = [](size_t sizeEstimate, size_t costEstimate) {
+    using namespace ::testing;
+    return AllOf(AD_FIELD(Estimates, sizeEstimate, Eq(sizeEstimate)),
+                 AD_FIELD(Estimates, costEstimate, Eq(costEstimate)));
+  };
+  auto sameTerm = makeSameTermExpression(
+      std::make_unique<VariableExpression>(Variable{"?x"}),
+      std::make_unique<IdExpression>(I(1)));
+
+  // The estimates do not depend on whether the input is sorted by `?x`.
+  EXPECT_THAT(sameTerm->getEstimatesForFilterExpression(10000, std::nullopt),
+              hasEstimate(10, 10010));
+  EXPECT_THAT(sameTerm->getEstimatesForFilterExpression(10000, Variable{"?x"}),
+              hasEstimate(10, 10010));
+}
+
 // ____________________________________________________________________________
 TEST(SparqlExpression, testStrToHashExpressions) {
   auto checkGetMD5Expression = testUnaryExpression<&makeMD5Expression>;
