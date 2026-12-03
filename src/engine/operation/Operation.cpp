@@ -90,16 +90,20 @@ void Operation::addUnboundVariableWarningOrThrow(std::string warning) const {
 void Operation::updateRuntimeStats(bool applyToLimit, uint64_t numRows,
                                    uint64_t numCols,
                                    std::chrono::microseconds duration) const {
-  bool isRtiWrappedInLimit = !applyToLimit && externalLimitApplied_;
+  // `applyLimitOffset` only calls back if a limit is applied.
+  AD_CORRECTNESS_CHECK(!applyToLimit ||
+                       externalLimit_ != ExternalLimit::NOT_APPLIED);
+  bool isRtiWrappedInLimit =
+      !applyToLimit && externalLimit_ == ExternalLimit::APPLIED_WITH_LIMIT_ROW;
   auto& rti =
       isRtiWrappedInLimit ? *runtimeInfo().children_.at(0) : runtimeInfo();
   rti.updateTotalTimeOfOptimizedOutChildren();
   rti.totalTime_ += duration;
   rti.originalTotalTime_ = rti.totalTime_;
   rti.originalOperationTime_ = rti.getOperationTime();
-  // Don't update the number of rows/cols twice if the rti for the limit and the
-  // rti for the actual operation are the same.
-  if (!applyToLimit || externalLimitApplied_) {
+  // Without a `LIMIT` row, only the rows after the `LIMIT` are counted.
+  if (applyToLimit ||
+      externalLimit_ != ExternalLimit::APPLIED_WITHOUT_LIMIT_ROW) {
     rti.numRows_ += numRows;
     rti.numCols_ = numCols;
   }
@@ -224,12 +228,16 @@ Result Operation::runComputation(const ad_utility::Timer& timer,
   // means that a lot of the time the limit is only artificially applied
   // during export, allowing the cache to reuse the same operation for
   // different limits and offsets.
-  if (handlesLimitOffset() == LimitOffsetHandling::NONE) {
-    runtimeInfo().addLimitOffsetRow(limitOffset_, true);
-  }
   if (handlesLimitOffset() != LimitOffsetHandling::FULL) {
-    AD_CONTRACT_CHECK(!externalLimitApplied_);
-    externalLimitApplied_ = !limitOffset_.isUnconstrained();
+    AD_CONTRACT_CHECK(externalLimit_ == ExternalLimit::NOT_APPLIED);
+    if (!limitOffset_.isUnconstrained()) {
+      if (handlesLimitOffset() == LimitOffsetHandling::NONE) {
+        externalLimit_ = ExternalLimit::APPLIED_WITH_LIMIT_ROW;
+        runtimeInfo().addLimitOffsetRow(limitOffset_, true);
+      } else {
+        externalLimit_ = ExternalLimit::APPLIED_WITHOUT_LIMIT_ROW;
+      }
+    }
     // See the NOTE above `runOnNewChunkComputed` for the `weak_ptr`.
     result.applyLimitOffset(
         limitOffset_,
@@ -662,9 +670,9 @@ void Operation::createRuntimeInfoFromEstimates(
   _runtimeInfo->numCols_ = numCols;
   _runtimeInfo->descriptor_ = getDescriptor();
 
-  // This function may run a second time on an operation that is shared
-  // between the original tree and a tree rebuilt at execution time (see
-  // `SpatialJoin::prepareJoin`), so the children are set anew, not appended.
+  // Start with an empty list of children (this function is called once for
+  // each place where this operation occurs in the tree, and the same subtree
+  // can occur in several places).
   _runtimeInfo->children_.clear();
   auto chargedCosts = getCostEstimatesChargedForChildren();
   auto children = getChildren();
@@ -862,6 +870,11 @@ std::unique_ptr<Operation> Operation::clone() const {
   auto result = cloneImpl();
   keepHiddenVariablesHidden(*result);
   result->limitOffset_ = limitOffset_;
+  // Give the clone its own `RuntimeInformation` (a `cloneImpl` that uses the
+  // copy constructor shares it with the original, and both operations would
+  // then write their children and statistics to the same object).
+  result->_runtimeInfo = makeShared<RuntimeInformation>();
+  result->_rootRuntimeInfo = result->_runtimeInfo;
 
   auto compareTypes = [this, &result]() {
     const auto& reference = *result;
