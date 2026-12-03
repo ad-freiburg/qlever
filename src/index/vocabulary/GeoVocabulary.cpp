@@ -283,8 +283,9 @@ void GeoVocabulary<V>::WordWriter::flushBatch() {
   const size_t maxNumPendingBatches =
       2 * ad_utility::globalExecutorNumThreads();
   while (pendingBatches_.size() >= maxNumPendingBatches) {
-    pendingBatches_.front().get();
+    auto batch = std::move(pendingBatches_.front());
     pendingBatches_.pop_front();
+    batch.get();
   }
   // Compute the `GeometryInfo` of every word of the batch and write it to its
   // position in the `geoInfoFile_`, or write a zero buffer of the same size
@@ -324,10 +325,11 @@ void GeoVocabulary<V>::WordWriter::finishImpl() {
   // Wait for the batches on the thread pool (and rethrow their exceptions)
   // before the file is closed.
   flushBatch();
-  for (auto& batch : pendingBatches_) {
+  while (!pendingBatches_.empty()) {
+    auto batch = std::move(pendingBatches_.front());
+    pendingBatches_.pop_front();
     batch.get();
   }
-  pendingBatches_.clear();
   geoInfoFile_.close();
   parsedGeometries_.finish();
 
@@ -363,8 +365,11 @@ GeoVocabulary<V>::BlockWriter::BlockWriter(
       geoInfoFile_{getGeoInfoFilename(filename), "w"},
       grid_{grid},
       parsedGeometries_{filename, parsedGeometriesMinLength} {
-  // The header, with a positioned write, see `WordWriter::WordWriter`.
+  // The header, with a positioned write, see `WordWriter::WordWriter`. The
+  // writer for the records continues after it.
   geoInfoFile_.write(&ad_utility::GEOMETRY_INFO_VERSION, geoInfoHeader, 0);
+  geoInfoWriter_ = std::make_unique<ad_utility::ConcurrentFileWriter>(
+      getGeoInfoFilename(filename), geoInfoHeader);
 }
 
 // ____________________________________________________________________________
@@ -453,21 +458,27 @@ void GeoVocabulary<V>::BlockWriter::appendRecords(
                       "the order of their geo grid cells");
     lastCellIndex_ = lastCellIndex;
   }
-  auto offset = static_cast<off_t>(geoInfoHeader + numWords_ * geoInfoOffset);
+  uint64_t offset = geoInfoHeader + numWords_ * geoInfoOffset;
   numWords_ += numWords;
+  geoInfoWriter_->reserve(geoInfoHeader + numWords_ * geoInfoOffset);
   std::move(appendUnderlying)();
   // The records are written by the pool, see `WordWriter::flushBatch` for
   // the bound on the writes in flight.
+  //
+  // NOTE: A future is removed before its result is read. Otherwise, when the
+  // write has failed, `finishImpl` would read the future a second time, which
+  // throws an exception that hides the reason of the failure.
   const size_t maxNumPendingWrites = 2 * ad_utility::globalExecutorNumThreads();
   while (pendingWrites_.size() >= maxNumPendingWrites) {
-    pendingWrites_.front().get();
+    auto write = std::move(pendingWrites_.front());
     pendingWrites_.pop_front();
+    write.get();
   }
   pendingWrites_.push_back(boost::asio::post(
       ad_utility::globalExecutor(),
       boost::asio::use_future([this, records = std::move(records), offset]() {
-        geoInfoFile_.write(records.data(), records.size() * geoInfoOffset,
-                           offset);
+        geoInfoWriter_->write(records.data(), records.size() * geoInfoOffset,
+                              offset);
       })));
 }
 
@@ -477,10 +488,12 @@ void GeoVocabulary<V>::BlockWriter::finishImpl() {
   underlyingWriter_->finish();
   // Wait for the writes on the pool (and rethrow their exceptions) before the
   // file is closed.
-  for (auto& write : pendingWrites_) {
+  while (!pendingWrites_.empty()) {
+    auto write = std::move(pendingWrites_.front());
+    pendingWrites_.pop_front();
     write.get();
   }
-  pendingWrites_.clear();
+  geoInfoWriter_->close(geoInfoHeader + numWords_ * geoInfoOffset);
   geoInfoFile_.close();
   parsedGeometries_.finish();
   if (numInvalidGeometries_ > 0) {
