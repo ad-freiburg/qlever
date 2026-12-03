@@ -1164,7 +1164,8 @@ TEST_F(LocatedTriplesTest, computeDiff) {
       LocatedTriple{2, IdTriple<0>{std::array{I(4), I(0), I(0), I(0)}}, false});
 
   auto newTriples = makeLocatedTriplesPerBlock(locatedTriples);
-  auto result = newTriples.computeDiff(originalTriples);
+  auto result = newTriples.computeDiff(
+      originalTriples, Permutation::toKeyOrder(Permutation::SPO));
   EXPECT_THAT(result,
               ::testing::ElementsAre(
                   ::testing::ElementsAre(
@@ -1173,4 +1174,20 @@ TEST_F(LocatedTriplesTest, computeDiff) {
                   ::testing::ElementsAre(
                       IdTriple<0>{std::array{I(0), I(0), I(0), I(0)}},
                       IdTriple<0>{std::array{I(4), I(0), I(0), I(0)}})));
+
+  // For a permutation other than SPO, the located triples are stored in the
+  // order of that permutation, and the result is converted back to SPO (and
+  // sorted in SPO order). Here, the same located triples are interpreted as
+  // located triples of the POS permutation, so `(p, o, s)` becomes
+  // `(s, p, o)`.
+  result = newTriples.computeDiff(originalTriples,
+                                  Permutation::toKeyOrder(Permutation::POS));
+  EXPECT_THAT(result,
+              ::testing::ElementsAre(
+                  ::testing::ElementsAre(
+                      IdTriple<0>{std::array{I(0), I(3), I(0), I(0)}},
+                      IdTriple<0>{std::array{I(0), I(3), I(1), I(0)}}),
+                  ::testing::ElementsAre(
+                      IdTriple<0>{std::array{I(0), I(0), I(0), I(0)}},
+                      IdTriple<0>{std::array{I(0), I(4), I(0), I(0)}})));
 }

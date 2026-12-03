@@ -344,6 +344,23 @@ auto testMultiply = testBinaryExpressionCommutative<&makeMultiplyExpression>;
 auto testMinus = std::bind_front(testNaryExpression, &makeSubtractExpression);
 auto testDivide = std::bind_front(testNaryExpression, &makeDivideExpression);
 
+// Test that `makeSameIdExpression` compares `Id`s and not values.
+TEST(SparqlExpression, sameId) {
+  auto testSameId = std::bind_front(testNaryExpression, &makeSameIdExpression);
+  auto t = B(true);
+  auto f = B(false);
+  auto nan = D(std::numeric_limits<double>::quiet_NaN());
+  // In contrast to `=`, an integer and a double with the same value are
+  // different, and NaN is equal to itself.
+  V<Id> left{{I(1), I(1), D(1.0), B(true), nan, U, I(3)}, alloc};
+  V<Id> right{{I(1), D(1.0), D(1.0), I(1), nan, I(3), U}, alloc};
+  V<Id> expected{{t, f, t, f, t, U, U}, alloc};
+  testSameId(expected, left, right);
+  testSameId(expected, right, left);
+  // A word that is not stored as an `Id` yields UNDEF.
+  testSameId(U, I(1), IdOrLocalVocabEntry{lit("1")});
+}
+
 // _____________________________________________________________________________________
 TEST(SparqlExpression, logicalOperators) {
   // Test `AndExpression` and `OrExpression`.

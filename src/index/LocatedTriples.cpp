@@ -587,10 +587,14 @@ bool LocatedTriplesPerBlock::isLocatedTriple(const IdTriple<0>& triple,
 
 // _____________________________________________________________________________
 std::array<std::vector<IdTriple<0>>, 2> LocatedTriplesPerBlock::computeDiff(
-    const LocatedTriplesPerBlock& oldBlocks) const {
+    const LocatedTriplesPerBlock& oldBlocks,
+    const qlever::KeyOrder& keyOrder) const {
   std::array<std::vector<IdTriple<0>>, 2> result;
-  auto addTriple = [&result](const LocatedTriple& lt) {
-    result.at(lt.insertOrDelete_ ? 0 : 1).push_back(lt.triple_);
+  // The located triples are stored in the order of the `keyOrder`, undo this
+  // to obtain triples in SPO order.
+  auto toSpo = keyOrder.inverse();
+  auto addTriple = [&result, &toSpo](const LocatedTriple& lt) {
+    result.at(lt.insertOrDelete_ ? 0 : 1).push_back(lt.triple_.permute(toSpo));
   };
 
   // Compute all `LocatedTriples` that are in the new snapshot, but not in the
@@ -610,8 +614,8 @@ std::array<std::vector<IdTriple<0>>, 2> LocatedTriplesPerBlock::computeDiff(
         currentTriples->getSortedView(), oldTriplesSortedView,
         ad_utility::IteratorForAssigmentOperator(addTriple));
   }
-  // Account for non-deterministic order introduced by hash map. (Or in case a
-  // permutation that is not SPO was used).
+  // Account for the non-deterministic order introduced by the hash map, and
+  // for the permutation not being SPO.
   ql::ranges::for_each(result, ql::ranges::sort);
 
   return result;

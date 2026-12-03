@@ -950,16 +950,21 @@ DeltaTriples::Triples& DeltaTriples::LocatedTriplesDiff::triples() {
 // _____________________________________________________________________________
 DeltaTriples::LocatedTriplesDiff DeltaTriples::computeLocatedTriplesDiff(
     const LocatedTriplesState& oldState, const LocatedTriplesState& newState) {
-  auto computeDifference = [&oldState, &newState](
-                               auto isInternal, Permutation::Enum permutation) {
+  // The located triples are only maintained for the permutations that are
+  // loaded (see `locateAndAddTriples`). Use the PSO permutation, which is
+  // loaded for every index that supports updates (also for an index with only
+  // the PSO and POS permutations), and which also exists for the internal
+  // triples.
+  auto computeDifference = [&oldState, &newState](auto isInternal) {
+    auto permutation = Permutation::PSO;
     return newState.getLocatedTriplesForPermutation<isInternal>(permutation)
         .computeDiff(
-            oldState.getLocatedTriplesForPermutation<isInternal>(permutation));
+            oldState.getLocatedTriplesForPermutation<isInternal>(permutation),
+            Permutation::toKeyOrder(permutation));
   };
-  auto [insertions, deletions] =
-      computeDifference(std::bool_constant<false>{}, Permutation::SPO);
+  auto [insertions, deletions] = computeDifference(std::bool_constant<false>{});
   auto [internalInsertions, internalDeletions] =
-      computeDifference(std::bool_constant<true>{}, Permutation::PSO);
+      computeDifference(std::bool_constant<true>{});
   return LocatedTriplesDiff{std::move(insertions), std::move(deletions),
                             std::move(internalInsertions),
                             std::move(internalDeletions)};

@@ -28,35 +28,81 @@ using ::testing::Not;
 namespace {
 
 // A small knowledge graph that contains repeated terms within a triple, so
-// that the queries below also cover the handling of repeated variables.
+// that the queries below also cover the handling of repeated variables. The
+// objects of the predicates `<v>`, `<w>`, and `<t>` are terms that are equal
+// (or almost equal) to each other according to the `=` of SPARQL, but are
+// different terms in the index, so that the queries below also check that
+// constants are matched exactly.
 constexpr std::string_view knowledgeGraph =
+    "@prefix xsd: <http://www.w3.org/2001/XMLSchema#> . "
     "<a> <p> <b> . <a> <p> <c> . <a> <q> \"x\" . <b> <p> <a> . <c> <q> <c> . "
-    "<a> <a> <a> . <b> <b> <d> . <d> <p> <d> . <c> <a> 42 .";
+    "<a> <a> <a> . <b> <b> <d> . <d> <p> <d> . <c> <a> 42 . "
+    "<v1> <v> 42.0 . <v2> <v> \"42\"^^xsd:double . <v3> <v> \"042\"^^xsd:int . "
+    "<v4> <v> 1 . <v5> <v> 1.0 . <v6> <v> true . <v7> <v> \"1\"^^xsd:boolean . "
+    "<v8> <v> \"NaN\"^^xsd:double . "
+    "<w1> <w> \"x\"@en . <w2> <w> \"x\"^^<dt> . <w3> <w> \"X\" . "
+    "<w4> <w> \"x\"^^xsd:string . <w5> <w> \"\u00e4\" . <w6> <w> \"a\u0308\" . "
+    "<t1> <t> \"2020-01-01\"^^xsd:date . "
+    "<t2> <t> \"2020-01-01T00:00:00\"^^xsd:dateTime . "
+    "<t3> <t> \"2020-01-01T00:00:00Z\"^^xsd:dateTime .";
+
+// Constants for the object of a triple pattern `?s ?p <constant>`, for which
+// neither PSO nor POS is suitable, see the `knowledgeGraph` above.
+const std::vector<std::string_view> objectConstants{
+    "42",
+    "42.0",
+    "\"42\"^^xsd:double",
+    "4.2E1",
+    "\"042\"^^xsd:int",
+    "1",
+    "1.0",
+    "true",
+    "\"1\"^^xsd:boolean",
+    "\"NaN\"^^xsd:double",
+    "\"x\"",
+    "\"x\"@en",
+    "\"x\"^^<dt>",
+    "\"X\"",
+    "\"x\"^^xsd:string",
+    "\"\u00e4\"",
+    "\"a\u0308\"",
+    "\"2020-01-01\"^^xsd:date",
+    "\"2020-01-01T00:00:00\"^^xsd:dateTime",
+    "\"2020-01-01T00:00:00Z\"^^xsd:dateTime"};
 
 // Queries that cover all combinations of fixed positions and repeated
 // variables. All variables are ordered, so that the results are
 // deterministic.
-const std::vector<std::string> queries{
-    "SELECT * { ?s ?p ?o } ORDER BY ?s ?p ?o",
-    "SELECT * { <a> ?p ?o } ORDER BY ?p ?o",
-    "SELECT * { ?s <p> ?o } ORDER BY ?s ?o",
-    "SELECT * { ?s ?p <c> } ORDER BY ?s ?p",
-    "SELECT * { <a> <p> ?o } ORDER BY ?o",
-    "SELECT * { <a> ?p <b> } ORDER BY ?p",
-    "SELECT * { ?s <q> <c> } ORDER BY ?s",
-    "SELECT * { <a> <p> <b> }",
-    "SELECT * { ?s ?p 42 } ORDER BY ?s ?p",
-    "SELECT * { ?s ?p \"x\" } ORDER BY ?s ?p",
-    "SELECT * { ?x ?p ?x } ORDER BY ?x ?p",
-    "SELECT * { ?x ?x ?o } ORDER BY ?x ?o",
-    "SELECT * { ?s ?x ?x } ORDER BY ?s ?x",
-    "SELECT * { ?x ?x ?x } ORDER BY ?x",
-    "SELECT * { <a> ?x ?x } ORDER BY ?x",
-    "SELECT * { ?x <p> ?x } ORDER BY ?x",
-    "SELECT * { ?x ?x <d> } ORDER BY ?x",
-    "SELECT * { ?s ?p ?o . ?o ?p2 ?o2 } ORDER BY ?s ?p ?o ?p2 ?o2",
-    "SELECT ?p (COUNT(?s) AS ?c) { ?s ?p ?o } GROUP BY ?p ORDER BY ?p",
-};
+const std::vector<std::string> queries = [] {
+  std::vector<std::string> result{
+      "SELECT * { ?s ?p ?o } ORDER BY ?s ?p ?o",
+      "SELECT * { <a> ?p ?o } ORDER BY ?p ?o",
+      "SELECT * { ?s <p> ?o } ORDER BY ?s ?o",
+      "SELECT * { ?s ?p <c> } ORDER BY ?s ?p",
+      "SELECT * { <a> <p> ?o } ORDER BY ?o",
+      "SELECT * { <a> ?p <b> } ORDER BY ?p",
+      "SELECT * { ?s <q> <c> } ORDER BY ?s",
+      "SELECT * { <a> <p> <b> }",
+      "SELECT * { ?x ?p ?x } ORDER BY ?x ?p",
+      "SELECT * { ?x ?x ?o } ORDER BY ?x ?o",
+      "SELECT * { ?s ?x ?x } ORDER BY ?s ?x",
+      "SELECT * { ?x ?x ?x } ORDER BY ?x",
+      "SELECT * { <a> ?x ?x } ORDER BY ?x",
+      "SELECT * { ?x <p> ?x } ORDER BY ?x",
+      "SELECT * { ?x ?x <d> } ORDER BY ?x",
+      "SELECT * { ?s ?p ?o . ?o ?p2 ?o2 } ORDER BY ?s ?p ?o ?p2 ?o2",
+      "SELECT ?p (COUNT(?s) AS ?c) { ?s ?p ?o } GROUP BY ?p ORDER BY ?p",
+      // This query uses the internal triples for the language tags.
+      "SELECT * { ?s <w> ?o FILTER (LANG(?o) = \"en\") } ORDER BY ?s ?o",
+  };
+  for (auto constant : objectConstants) {
+    result.push_back(
+        absl::StrCat("PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> SELECT * "
+                     "{ ?s ?p ",
+                     constant, " } ORDER BY ?s ?p"));
+  }
+  return result;
+}();
 
 // Return the results of all the `queries` on the `engine` in TSV format.
 std::vector<std::string> runQueries(Qlever& engine) {
@@ -137,7 +183,79 @@ TEST(PermutationSubset, sameResultsAsWithAllPermutations) {
         *e, "DELETE DATA { <a> <p> <b> . <c> <q> <c> }");
   }
   expectResults(engine, runQueries(reference));
+
+  // The same for updates with a WHERE clause for which neither PSO nor POS is
+  // suitable, where the constants have to be matched exactly.
+  for (auto* e : {&reference, &engine}) {
+    ad_utility::testing::applyUpdateToEngine(
+        *e, "DELETE { ?s ?p 42 } INSERT { ?s <was42> ?p } WHERE { ?s ?p 42 }");
+    ad_utility::testing::applyUpdateToEngine(
+        *e, "INSERT { ?s <wasTrue> ?p } WHERE { ?s ?p true }");
+  }
+  expectResults(engine, runQueries(reference));
 }
+
+#ifndef QLEVER_REDUCED_FEATURE_SET_FOR_CPP17
+// Test that updates that happen during an index rebuild are not lost (they are
+// carried over to the rebuilt index by `DeltaTriples::addFromSnapshotDiff`).
+// This is checked for an index with only PSO and POS, where the updates were
+// once lost, and for an index with all six permutations, where the internal
+// triples of such updates once had their subject and predicate swapped.
+TEST(PermutationSubset, updatesDuringIndexRebuild) {
+  auto handle = std::make_shared<ad_utility::CancellationHandle<>>();
+  // The updates before the rebuild are part of the rebuilt index, the updates
+  // during the rebuild have to be carried over. The language-tagged literals
+  // give rise to internal triples.
+  std::vector<std::string> beforeRebuild{
+      "INSERT DATA { <e> <p> <a> . <e> <w> \"before\"@en }",
+      "DELETE DATA { <a> <p> <b> }"};
+  std::vector<std::string> duringRebuild{
+      "INSERT DATA { <f> <p> <a> . <f> <w> \"during\"@en . <f> <v> 42 }",
+      "DELETE DATA { <c> <q> <c> . <w1> <w> \"x\"@en }"};
+  auto applyUpdates = [](Qlever& engine,
+                         const std::vector<std::string>& updates) {
+    for (const auto& update : updates) {
+      ad_utility::testing::applyUpdateToEngine(engine, update);
+    }
+  };
+
+  // The `reference` is never rebuilt.
+  Qlever reference{buildIndex(false, "reference")};
+  applyUpdates(reference, beforeRebuild);
+  applyUpdates(reference, duringRebuild);
+  auto expected = runQueries(reference);
+
+  for (bool onlyPsoAndPos : {true, false}) {
+    std::string suffix = onlyPsoAndPos ? "psoPos" : "all";
+    auto engineConfig = buildIndex(onlyPsoAndPos, suffix);
+    // The new index is built in a directory of its own, and the old index is
+    // moved to another directory of its own.
+    std::string basename = engineConfig.baseName_;
+    std::string stagingDir = absl::StrCat("staging-", basename);
+    std::string previousDir = absl::StrCat("previous-", basename);
+    absl::Cleanup cleanup = [&basename, &stagingDir, &previousDir] {
+      ql::ranges::for_each(IndexImpl::allIndexFiles(basename),
+                           [](const auto& f) { ad_utility::deleteFile(f); });
+      ql::filesystem::remove_all(stagingDir);
+      ql::filesystem::remove_all(previousDir);
+    };
+    IndexSwapConfig swapConfig{basename, absl::StrCat(stagingDir, "/index"),
+                               absl::StrCat(previousDir, "/index"), basename};
+
+    Qlever engine{engineConfig};
+    applyUpdates(engine, beforeRebuild);
+    auto oldIndexAndViews = engine.indexAndViewsSnapshot();
+    auto rebuildResult =
+        engine.rebuildIndexToDisk(oldIndexAndViews->index_, swapConfig, handle);
+    applyUpdates(engine, duringRebuild);
+    engine.swapInRebuiltIndex(oldIndexAndViews->index_,
+                              std::move(rebuildResult), handle, swapConfig,
+                              KeepPreviousIndexDirs::All);
+
+    expectResults(engine, expected);
+  }
+}
+#endif
 
 // Test that a query for which none of the loaded permutations is suitable is
 // answered with a warning.

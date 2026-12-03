@@ -1002,17 +1002,30 @@ auto QueryPlanner::choosePermutationForFallback(
 SparqlFilter QueryPlanner::createEqualFilterWithConstant(
     const Variable& variable, const TripleComponent& constant) const {
   using namespace sparqlExpression;
+  auto variableExpression = std::make_unique<VariableExpression>(variable);
   auto constantExpression = makeExpressionFromTripleComponent(
       constant, &_qec->getIndex().encodedIriManager());
-  // TODO<joka921> The `=` of SPARQL compares the values of terms, so for
-  // example the integer `1` is equal to the decimal `1.0`, while a triple
-  // pattern only matches the exact term. Use `sameTerm` instead once it is
-  // supported (see PR ad-freiburg/qlever#3730).
+  // The filter has to match exactly the rows that the index scan would match
+  // if the `constant` was a fixed column. The `=` of SPARQL compares the values
+  // of terms, so for example the integer `1` is equal to the decimal `1.0`, and
+  // `true` is equal to `"1"^^xsd:boolean`. This makes no difference for IRIs
+  // and literals, which are equal iff their strings are equal, but for the
+  // values that are directly encoded in an `Id` (numbers, dates, ...), the
+  // `Id`s have to be compared instead.
+  //
+  // TODO<joka921> Use `sameTerm` for all constants once it is supported (see PR
+  // ad-freiburg/qlever#3730).
+  if (constant.isIri() || constant.isLiteral()) {
+    return SparqlFilter{SparqlExpressionPimpl{
+        _qec->makeShared<EqualExpression>(std::array<SparqlExpression::Ptr, 2>{
+            std::move(variableExpression), std::move(constantExpression)}),
+        absl::StrCat(variable.name(), " = ", constant.toString())}};
+  }
   return SparqlFilter{SparqlExpressionPimpl{
-      _qec->makeShared<EqualExpression>(std::array<SparqlExpression::Ptr, 2>{
-          std::make_unique<VariableExpression>(variable),
-          std::move(constantExpression)}),
-      absl::StrCat(variable.name(), " = ", constant.toString())}};
+      std::shared_ptr<SparqlExpression>{makeSameIdExpression(
+          std::move(variableExpression), std::move(constantExpression))},
+      absl::StrCat("sameTerm(", variable.name(), ", ", constant.toString(),
+                   ")")}};
 }
 
 // _____________________________________________________________________________

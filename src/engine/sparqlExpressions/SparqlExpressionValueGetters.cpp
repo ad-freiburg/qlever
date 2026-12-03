@@ -757,6 +757,7 @@ TypeErasedValueGetter<ValueGetter>::operator()(ExpressionResult res,
 // classes.
 namespace sparqlExpression::detail {
 template struct TypeErasedValueGetter<NumericValueGetter>;
+template struct TypeErasedValueGetter<SameIdValueGetter>;
 template struct TypeErasedValueGetter<IsValidValueGetter>;
 template struct TypeErasedValueGetter<EffectiveBooleanValueGetter>;
 template struct TypeErasedValueGetter<StringValueGetter>;

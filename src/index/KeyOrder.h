@@ -42,6 +42,16 @@ class KeyOrder {
     return permuteImpl(input, std::make_index_sequence<NumKeys>());
   }
 
+  // Return the inverse permutation, that is, the `KeyOrder` that undoes the
+  // effect of `permuteTuple` with this `KeyOrder`.
+  KeyOrder inverse() const {
+    Array inverseKeys{};
+    for (size_t i = 0; i < NumKeys; ++i) {
+      inverseKeys[keys_[i]] = static_cast<T>(i);
+    }
+    return {inverseKeys[0], inverseKeys[1], inverseKeys[2], inverseKeys[3]};
+  }
+
   // Check that `keys()[3] == 3`, i.e that the first three keys specify a
   // permutation of the numbers `[0..3]`. Then apply this permutation to the
   // `input` same as in `permute` above. This function is sometimes used in code
