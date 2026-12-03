@@ -13,7 +13,6 @@
 #include <sys/stat.h>
 
 #include <atomic>
-#include <boost/sort/pdqsort/pdqsort.hpp>
 #include <cstdio>
 #include <functional>
 #include <future>
@@ -56,6 +55,7 @@
 #include "util/TypeTraits.h"
 #include "util/UnicodeSupport.h"
 #include "util/Views.h"
+#include "util/blockSort/BoostSortHeaders.h"
 #include "util/joinAlgorithms/JoinAlgorithms.h"
 #include "util/json.h"
 #include "util/views/UniqueBlockView.h"
@@ -385,20 +385,20 @@ void IndexImpl::updateInputFileSpecificationsAndLog(
     std::optional<bool> parallelParsingSpecifiedViaJson) {
   std::string pleaseUseParallelParsingOption =
       "please use the command-line option --parallel-parsing or -p";
-  // Parallel parsing specified in the `settings.json` file. This is deprecated
-  // for a single input stream and forbidden for multiple input streams.
+  // Parallel parsing specified in the settings JSON. This is deprecated for a
+  // single input stream and forbidden for multiple input streams.
   if (parallelParsingSpecifiedViaJson.has_value()) {
     if (spec.size() == 1) {
-      AD_LOG_WARN
-          << "Parallel parsing set in the `.settings.json` file; this is "
-             "deprecated, "
-          << pleaseUseParallelParsingOption << std::endl;
+      AD_LOG_WARN << "Parallel parsing set in the settings JSON "
+                     "(`--settings-file`); this is deprecated, "
+                  << pleaseUseParallelParsingOption << std::endl;
       spec.at(0).parseInParallel_ = parallelParsingSpecifiedViaJson.value();
     } else {
-      throw std::runtime_error{absl::StrCat(
-          "Parallel parsing set in the `.settings.json` file; this is "
-          "forbidden for multiple input streams, ",
-          pleaseUseParallelParsingOption)};
+      throw std::runtime_error{
+          absl::StrCat("Parallel parsing set in the settings JSON "
+                       "(`--settings-file`); this is forbidden for multiple "
+                       "input streams, ",
+                       pleaseUseParallelParsingOption)};
     }
   }
   // For a single input stream, if parallel parsing is not specified explicitly
@@ -427,7 +427,7 @@ void IndexImpl::updateInputFileSpecificationsAndLog(
 // _____________________________________________________________________________
 void IndexImpl::createFromFiles(
     std::vector<Index::InputFileSpecification> files, size_t numThreads) {
-  // The settings file (read by `prepareIndexBuild`) may set
+  // The settings JSON (read by `prepareIndexBuild`) may set
   // `useParallelParser_`, so it must be read before the file specifications
   // are updated.
   prepareIndexBuild();
@@ -486,7 +486,7 @@ void IndexImpl::prepareIndexBuild() {
 
   vocab_.resetToType(vocabularyTypeForIndexBuilding_);
 
-  readIndexBuilderSettingsFromFile();
+  readIndexBuilderSettings();
 }
 
 // _____________________________________________________________________________
@@ -1429,8 +1429,18 @@ bool IndexImpl::addHasWordTriples() const { return addHasWordTriples_; }
 bool& IndexImpl::doNotLoadPermutations() { return doNotLoadPermutations_; }
 
 // ____________________________________________________________________________
-void IndexImpl::setSettingsFile(const std::string& filename) {
-  settingsFileName_ = filename;
+void IndexImpl::setSettingsJson(nlohmann::json settingsJson) {
+  // Treat `null` like an empty object, because `nlohmann::json{}` is `null`.
+  if (settingsJson.is_null()) {
+    settingsJson = nlohmann::json::object();
+  }
+  if (!settingsJson.is_object()) {
+    throw std::runtime_error{
+        absl::StrCat("The settings of the index build must be a JSON object, "
+                     "but they have the type `",
+                     jsonToTypeString(settingsJson), "`")};
+  }
+  settingsJson_ = std::move(settingsJson);
 }
 
 // ____________________________________________________________________________
@@ -1908,13 +1918,10 @@ ProcessedTriple IndexImpl::processTriple(TurtleTriple&& triple) const {
 }
 
 // ___________________________________________________________________________
-void IndexImpl::readIndexBuilderSettingsFromFile() {
-  nlohmann::json j;  // if we have no settings, we still have to initialize some
-                     // default values
-  if (!settingsFileName_.empty()) {
-    auto f = ad_utility::makeIfstream(settingsFileName_);
-    f >> j;
-  }
+void IndexImpl::readIndexBuilderSettings() {
+  // A copy, because `operator[]` below is not allowed on a `const` JSON for a
+  // missing key. If there are no settings, then default values are used.
+  nlohmann::json j = settingsJson_;
 
   if (j.find("prefixes-external") != j.end()) {
     vocab_.initializeExternalizePrefixes(j["prefixes-external"]);
@@ -1942,7 +1949,7 @@ void IndexImpl::readIndexBuilderSettingsFromFile() {
       country = std::string{j["locale"]["country"]};
       ignorePunctuation = bool{j["locale"]["ignore-punctuation"]};
     } else {
-      AD_LOG_INFO << "Locale was not specified in settings file, default is "
+      AD_LOG_INFO << "Locale was not specified in the settings, default is "
                      "en_US"
                   << std::endl;
     }

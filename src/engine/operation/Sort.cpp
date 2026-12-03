@@ -178,6 +178,11 @@ Result Sort::computeResultExternal(std::vector<IdTable> collectedBlocks,
       ad_utility::DEFAULT_BLOCKSIZE_EXTERNAL_ID_TABLE,
       SortByColumns{sortColumnIndices_}, cancellationHandle());
 
+  // Let the sorter do its parallel work on the executor of the query, exactly
+  // like the in-memory sort (by default, a sorter uses all the threads of the
+  // global thread pool, which is not bound by `max-num-threads-per-query`).
+  sorter->setExecutor(sortConfig().executor_, sortConfig().numTasksInFlight_);
+
   // Push the already collected blocks and the remaining blocks from the
   // iterator. For lazy input, the iterator yields `IdTableVocabPair` (move the
   // table, merge the local vocab). For materialized input, the iterator yields

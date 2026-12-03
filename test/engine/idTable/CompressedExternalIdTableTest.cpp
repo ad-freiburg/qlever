@@ -16,6 +16,7 @@
 #include <boost/asio/use_future.hpp>
 #include <chrono>
 #include <future>
+#include <thread>
 #include <tuple>
 
 #include "../../util/AllocatorTestHelpers.h"
@@ -30,6 +31,8 @@
 #include "index/ConstantsIndexBuilding.h"
 #include "index/ExternalSortFunctors.h"
 #include "util/ConstexprUtils.h"
+#include "util/HashSet.h"
+#include "util/Synchronized.h"
 #include "util/Views.h"
 #include "util/jthread.h"
 
@@ -1110,6 +1113,68 @@ TEST(CompressedExternalIdTable, sorterDoAllWorkInCallingThread) {
   EXPECT_FALSE(Comp::otherThreadWasSeen_);
   // The mode can only be set before the first row is pushed.
   EXPECT_ANY_THROW(sorter.setDoAllWorkInCallingThread());
+}
+
+namespace {
+// A `SortByOSP` that records the threads from which it is called.
+struct SortByOSPRecordingThreads {
+  static inline ad_utility::Synchronized<ad_utility::HashSet<std::thread::id>>
+      threads_;
+  template <typename A, typename B>
+  bool operator()(const A& a, const B& b) const {
+    threads_.wlock()->insert(std::this_thread::get_id());
+    return SortByOSP{}(a, b);
+  }
+};
+}  // namespace
+
+// Test that with `setExecutor`, the sorter sorts and merges its blocks on the
+// given executor and yields the same result as without it.
+TEST(CompressedExternalIdTable, sorterSetExecutor) {
+  using Comp = SortByOSPRecordingThreads;
+  Comp::threads_.wlock()->clear();
+  auto ignoreMemoryLimit = setIgnoreMemoryLimit(true);
+  std::string filename = gtestCurrentTestName() + ".dat";
+  absl::Cleanup cleanup = [&filename] {
+    ad_utility::deleteFile(filename, false);
+  };
+
+  // A pool with a single thread, the ID of which we know. The pool has to
+  // outlive the sorter, see `setMergeExecutor`.
+  net::thread_pool pool{1};
+  std::thread::id poolThread =
+      net::post(pool,
+                net::use_future([] { return std::this_thread::get_id(); }))
+          .get();
+
+  // Random rows that are sorted in many blocks.
+  IdTable input = createRandomlyFilledIdTable(10'000, NUM_COLS);
+  ad_utility::CompressedExternalIdTableSorter<Comp, 0> sorter{
+      filename, NUM_COLS, 10_kB, ad_utility::testing::makeAllocator(), 5_kB};
+  sorter.setExecutor(pool.get_executor(), 2);
+  sorter.pushBlock(input);
+  auto blocks = sorter.getSortedBlocks<0>();
+  auto result = idTableFromBlockGenerator(blocks);
+
+  // The result is correct, and the rows were compared on the thread of the
+  // pool, and otherwise only on the calling thread (which merges such a small
+  // input itself), but never on a thread of the global thread pool.
+  ql::ranges::sort(input, SortByOSP{});
+  EXPECT_THAT(result, ::testing::ElementsAreArray(input));
+  auto threads = *Comp::threads_.rlock();
+  EXPECT_TRUE(threads.contains(poolThread));
+  EXPECT_THAT(threads,
+              ::testing::IsSubsetOf({poolThread, std::this_thread::get_id()}));
+
+  // The executor needs at least one task and can only be set before the first
+  // row is pushed.
+  EXPECT_ANY_THROW(sorter.setExecutor(pool.get_executor(), 2));
+  ad_utility::CompressedExternalIdTableSorter<SortByOSP, 0> emptySorter{
+      filename + ".empty", NUM_COLS, 10_kB,
+      ad_utility::testing::makeAllocator(), 5_kB};
+  AD_EXPECT_THROW_WITH_MESSAGE(emptySorter.setExecutor(pool.get_executor(), 0),
+                               ::testing::HasSubstr("numTasksInFlight > 0"));
+  pool.join();
 }
 
 // _____________________________________________________________________________
