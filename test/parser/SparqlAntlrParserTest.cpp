@@ -58,10 +58,23 @@ TEST(SparqlParser, NumericLiterals) {
   expectNumericLiteral(".234e4", m::NumericLiteralDouble(2340.0));
   expectNumericLiteral("+.0123E-3", m::NumericLiteralDouble(0.0000123));
   expectNumericLiteral("-.5123E12", m::NumericLiteralDouble(-512300000000.0));
+  // The text of the literal is kept as it was written.
+  using NumericLiteral = SparqlQleverVisitor::NumericLiteral;
+  expectNumericLiteral(
+      "4.2E1", ::testing::AllOf(m::NumericLiteralDouble(42.0),
+                                AD_FIELD(NumericLiteral, text_, "4.2E1")));
+  expectNumericLiteral(
+      "-1.0", ::testing::AllOf(m::NumericLiteralDouble(-1.0),
+                               AD_FIELD(NumericLiteral, text_, "-1.0")));
   expectNumericLiteralFails("1000000000000000000000000000000000000");
   expectNumericLiteralFails("-99999999999999999999");
-  expectNumericLiteralFails("12E400");
   expectNumericLiteralFails("-4.2E550");
+  // The error message names the literal and the reason from the Turtle parser.
+  expectNumericLiteralFails(
+      "12E400", ::testing::HasSubstr(
+                    "Could not parse numeric literal \"12E400\": Parse error "
+                    "at byte position 6: Value 12E400 could not be parsed as a "
+                    "floating point value"));
 }
 
 // _____________________________________________________________________________
@@ -167,6 +180,12 @@ TEST(SparqlParser, ComplexConstructTemplate) {
 TEST(SparqlParser, GraphTerm) {
   auto expectGraphTerm = ExpectCompleteParse<&Parser::graphTerm>{};
   expectGraphTerm("1337", m::Literal("1337"));
+  // Numeric literals are kept as they were written, because they are later
+  // parsed by the Turtle parser (`1.0` is a `double`, not the integer `1`).
+  expectGraphTerm("1.0", m::Literal("1.0"));
+  expectGraphTerm("4.2E1", m::Literal("4.2E1"));
+  expectGraphTerm("-.5", m::Literal("-.5"));
+  expectGraphTerm("3.14159265358979", m::Literal("3.14159265358979"));
   expectGraphTerm("true", m::Literal("true"));
   expectGraphTerm("[]", m::InternalVariable("0"));
   auto expectGraphTermConstruct =
@@ -987,8 +1006,9 @@ TEST(SparqlParser, triplesSameSubjectPath) {
       "_:one <bar> ?baz",
       {{Var{absl::StrCat(QLEVER_INTERNAL_BLANKNODE_VARIABLE_PREFIX, "one")},
         PathIri("<bar>"), Var{"?baz"}}});
+  // Numeric literals are kept as they were written (`10.0` and not `10`).
   expectTriples("10.0 <bar> true",
-                {{Literal(10.0), PathIri("<bar>"), Literal(true)}});
+                {{Literal("10.0"), PathIri("<bar>"), Literal(true)}});
   expectTriples(
       "<foo> "
       "<http://qlever.cs.uni-freiburg.de/builtin-functions/contains-word> "
