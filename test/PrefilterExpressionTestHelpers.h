@@ -242,6 +242,13 @@ std::unique_ptr<SparqlExpression> makeStrSparqlExpression(
 }
 
 //______________________________________________________________________________
+std::unique_ptr<SparqlExpression> makeSameTermSparqlExpression(
+    VariantArgs child0, VariantArgs child1) {
+  return makeSameTermExpression(std::visit(getExpr, std::move(child0)),
+                                std::visit(getExpr, std::move(child1)));
+}
+
+//______________________________________________________________________________
 template <prefilterExpressions::IsDatatype Datatype>
 std::unique_ptr<SparqlExpression> makeIsDatatypeStartsWithExpression(
     VariantArgs child) {
@@ -311,6 +318,8 @@ constexpr inline auto regexSparql = &makePrefixRegexExpression;
 constexpr inline auto prefixMatchSparql = &makePrefixMatchSparqlExpression;
 // Create SparqlExpression `STR`
 constexpr inline auto strSprql = &makeStrSparqlExpression;
+// Create SparqlExpression `sameTerm`
+constexpr inline auto sameTermSprql = &makeSameTermSparqlExpression;
 
 //______________________________________________________________________________
 // Create SparqlExpression `isIri`
