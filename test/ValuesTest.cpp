@@ -57,6 +57,26 @@ TEST(Values, basicMethods) {
               ::testing::UnorderedElementsAreArray(expectedVariables));
 }
 
+// Test that the cache keys of two `Values` operations are different if their
+// values are different numbers.
+TEST(Values, cacheKeyOfNumbers) {
+  QueryExecutionContext* testQec = ad_utility::testing::getQec();
+  auto cacheKey = [&testQec](TC value) {
+    Values valuesOp{testQec, {{Variable{"?x"}}, {{std::move(value)}}}};
+    return std::string{valuesOp.getCacheKey()};
+  };
+
+  // Equal values have the same cache key.
+  EXPECT_EQ(cacheKey(TC{1.0}), cacheKey(TC{1.0}));
+
+  // The integer `1` and the double `1.0` have different cache keys.
+  EXPECT_NE(cacheKey(TC{1}), cacheKey(TC{1.0}));
+
+  // Two doubles that only differ after the sixth significant digit have
+  // different cache keys.
+  EXPECT_NE(cacheKey(TC{3.14159}), cacheKey(TC{3.14159265358979}));
+}
+
 // Check some corner cases for an empty VALUES clause.
 TEST(Values, emptyValuesClause) {
   auto testQec = ad_utility::testing::getQec();
