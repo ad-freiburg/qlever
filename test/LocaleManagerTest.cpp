@@ -208,7 +208,7 @@ TEST(LocaleManagerTest, CodepointOrder) {
 
   // Unlike in the `LocaleManagerNoICU`, the normalization to NFC still works.
   EXPECT_EQ(loc.normalizeUtf8("e\xcc\x81"), "\xc3\xa9");
-  EXPECT_EQ(loc.getLowercaseUtf8("CAF\xc3\x89"), "caf\xc3\xa9");
+  EXPECT_EQ(loc.getLowercaseUtf8("JOS\xc3\x89"), "jos\xc3\xa9");
 
   // Copying keeps the codepoint order.
   LocaleManagerICU copy{loc};

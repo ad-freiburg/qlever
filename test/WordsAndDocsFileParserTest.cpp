@@ -172,12 +172,12 @@ TEST(WordsAndDocsFileParser, normalizeToNfc) {
       absl::StrCat(gtestCurrentTestName(), ".documents.tsv");
   {
     std::fstream f(wordsFile, std::ios_base::out);
-    f << createWordsFileLineAsString("CAF" + decomposed, false, 0, 1)
+    f << createWordsFileLineAsString("JOS" + decomposed, false, 0, 1)
       << createWordsFileLineAsString("<x" + decomposed + ">", true, 0, 1);
   }
   {
     std::fstream f(docsFile, std::ios_base::out);
-    f << createDocsFileLineAsString(3, "caf" + decomposed);
+    f << createDocsFileLineAsString(3, "jos" + decomposed);
   }
   // Without ICU, there is no normalization.
   const auto& expected = ad_utility::useICUDefault ? composed : decomposed;
@@ -188,12 +188,12 @@ TEST(WordsAndDocsFileParser, normalizeToNfc) {
     for (auto line : WordsFileParser{wordsFile, localeManager, normalize}) {
       words.push_back(line.word_);
     }
-    EXPECT_THAT(words, ::testing::ElementsAre("caf" + e, "<x" + e + ">"));
+    EXPECT_THAT(words, ::testing::ElementsAre("jos" + e, "<x" + e + ">"));
     std::vector<std::string> docs;
     for (auto line : DocsFileParser{docsFile, localeManager, normalize}) {
       docs.push_back(line.docContent_);
     }
-    EXPECT_THAT(docs, ::testing::ElementsAre("caf" + e));
+    EXPECT_THAT(docs, ::testing::ElementsAre("jos" + e));
   }
   remove(wordsFile.c_str());
   remove(docsFile.c_str());

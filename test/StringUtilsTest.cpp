@@ -120,7 +120,7 @@ TEST(StringUtils, isAscii) {
   EXPECT_TRUE(isAscii(""));
   EXPECT_TRUE(isAscii("plain ASCII with \x7f and \t"));
   // "é" (2 bytes), "€" (3 bytes), and a 4-byte emoji.
-  EXPECT_FALSE(isAscii("caf\xc3\xa9"));
+  EXPECT_FALSE(isAscii("jos\xc3\xa9"));
   EXPECT_FALSE(isAscii("\xe2\x82\xac"));
   EXPECT_FALSE(isAscii("a\xf0\x9f\xa4\xa0"));
   // A single byte >= 0x80 suffices, also an invalid one.
