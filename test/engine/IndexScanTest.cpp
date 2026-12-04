@@ -1396,12 +1396,16 @@ TEST_P(IndexScanWithLazyJoin, prefilterTablesDoesFilterCorrectly) {
 // Test that the runtime info of the scan side is up to date even if the
 // consumer stops right after the last row, without requesting the end.
 TEST_P(IndexScanWithLazyJoin, prefilterTablesUpdatesRuntimeInfoWithoutEnd) {
+  // A join side with one table, which matches two of the three blocks of the
+  // scan, with two rows each.
   IndexScan scan = makeScan();
   std::array joinSide{Result::IdTableVocabPair{
       makeIdTable({iri("<a>"), iri("<c>")}), makeLocalVocab()}};
   auto [joinSideRange, scanRange] =
       scan.prefilterTables(LazyResult{std::move(joinSide)}, 0);
 
+  // Read the scan side up to and including its last table, but do not advance
+  // the iterator to the end.
   size_t numRows = 0;
   auto it = scanRange.begin();
   while (true) {
@@ -1414,6 +1418,7 @@ TEST_P(IndexScanWithLazyJoin, prefilterTablesUpdatesRuntimeInfoWithoutEnd) {
   }
   EXPECT_EQ(numRows, 4);
 
+  // The runtime info already contains all the rows and blocks that were read.
   const auto& rti = scan.runtimeInfo();
   EXPECT_EQ(rti.numRows_, 4);
   EXPECT_EQ(rti.details_["num-blocks-read"], 2);
