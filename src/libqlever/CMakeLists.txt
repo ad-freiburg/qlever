@@ -1,4 +1,4 @@
-add_library(qlever Qlever.cpp NamedCachedQueryBlobManager.cpp
+add_library(qlever Qlever.cpp NamedCachedQueryBlobManager.cpp BlobCompression.cpp
         CanonicalRowOrder.cpp NamedCacheSecondaryVocabRewriter.cpp
         blobDiff/BlobChecksum.cpp blobDiff/BlobDiff.cpp blobDiff/BlobDiffConfig.cpp
         blobDiff/BlobDiffQueries.cpp blobDiff/TurtleDelta.cpp

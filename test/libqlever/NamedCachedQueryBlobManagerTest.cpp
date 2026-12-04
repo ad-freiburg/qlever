@@ -442,9 +442,15 @@ TEST(NamedCachedQueryBlobManager, compressionLevel) {
         Manager::compressBlob(ql::span<const char>{original}, level);
     EXPECT_THAT(decompressOrFail(compressed),
                 ::testing::ElementsAreArray(original));
-    // The blob is exactly the ZSTD frame of the given level.
-    EXPECT_EQ(compressed,
-              ZstdWrapper::compress(original.data(), original.size(), level));
+    // The blob starts with the ZSTD frame of the given level, which is
+    // followed by the skippable frame of the blob index (see
+    // `BlobCompression.h`).
+    auto frame = ZstdWrapper::compress(original.data(), original.size(), level);
+    EXPECT_GT(compressed.size(), frame.size());
+    EXPECT_TRUE(
+        ql::ranges::equal(ql::span<const char>{compressed}.first(
+                              std::min(frame.size(), compressed.size())),
+                          frame));
     return compressed;
   };
 
