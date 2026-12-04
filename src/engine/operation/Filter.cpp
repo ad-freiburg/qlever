@@ -303,6 +303,19 @@ Filter::makeTreeWithBindColumn(const parsedQuery::Bind& bind) const {
 
 // _____________________________________________________________________________
 std::optional<std::shared_ptr<QueryExecutionTree>>
+Filter::getUpdatedQueryExecutionTreeWithFilterFactsApplied(
+    const std::vector<filterFacts::Conjunct>& conjuncts) const {
+  auto newSubtree =
+      _subtree->getUpdatedQueryExecutionTreeWithFilterFactsApplied(conjuncts);
+  if (!newSubtree.has_value()) {
+    return std::nullopt;
+  }
+  return ad_utility::makeExecutionTree<Filter>(
+      _executionContext, std::move(newSubtree.value()), _expression);
+}
+
+// _____________________________________________________________________________
+std::optional<std::shared_ptr<QueryExecutionTree>>
 Filter::makeTreeWithStrippedColumns(
     const std::set<Variable>& requestedVariables) const {
   using AddVarsResult =

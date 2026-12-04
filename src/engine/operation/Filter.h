@@ -65,6 +65,15 @@ class Filter : public Operation {
 
   std::optional<std::shared_ptr<QueryExecutionTree>> makeTreeWithBindColumn(
       const parsedQuery::Bind& bind) const override;
+
+  // Pass the facts of a FILTER above this one on to the `subtree_`. Two
+  // FILTERs keep the same rows in either order, so this is always correct.
+  // Return a copy of this FILTER on the updated subtree, or `std::nullopt` if
+  // the subtree does not change.
+  std::optional<std::shared_ptr<QueryExecutionTree>>
+  getUpdatedQueryExecutionTreeWithFilterFactsApplied(
+      const std::vector<filterFacts::Conjunct>& conjuncts) const override;
+
   std::unique_ptr<Operation> cloneWithNewChildren(
       qlm::vector<std::shared_ptr<QueryExecutionTree>> children) const override;
 
