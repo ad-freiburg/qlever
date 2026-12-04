@@ -4860,3 +4860,42 @@ TEST(QueryPlanner, choosePermutationForFallback) {
   // Nothing is fixed.
   expectChoice({x, y, z}, {POS, PSO}, POS, 0);
 }
+
+// Test the plans for an index with only the PSO and POS permutations, in
+// particular the plans for triple patterns for which none of the loaded
+// permutations is suitable (see `seedWithoutSuitablePermutation`).
+TEST(QueryPlanner, fallbackForIndexWithOnlyPsoAndPos) {
+  using enum Permutation::Enum;
+  auto scan = h::IndexScanFromStrings;
+  ad_utility::testing::TestIndexConfig config{
+      "<a> <p> <b> . <b> <p> <a> . <a> <a> <a> ."};
+  config.loadAllPermutations = false;
+  config.usePatterns = false;
+  auto* qec = ad_utility::testing::getQec(std::move(config));
+
+  // For a triple pattern with a suitable permutation, there is no fallback.
+  h::expect("SELECT * { ?s <p> ?o }", scan("?s", "<p>", "?o", {PSO, POS}), qec);
+
+  // The subject is fixed, so neither PSO nor POS is suitable. The subject is
+  // replaced by a variable, which is then filtered with `sameTerm`.
+  h::expect("SELECT * { <a> ?p ?o }",
+            h::Filter("sameTerm(" + internalVar(0) + ", <a>)",
+                      scan(internalVar(0), "?p", "?o", {PSO})),
+            qec);
+
+  // The object is fixed, so neither PSO nor POS is suitable either. Both have
+  // no fixed prefix, so the first one (PSO) is chosen.
+  h::expect("SELECT * { ?s ?p <b> }",
+            h::Filter("sameTerm(" + internalVar(0) + ", <b>)",
+                      scan("?s", "?p", internalVar(0), {PSO})),
+            qec);
+
+  // A pattern with a repeated variable and a fixed subject. Both get a new
+  // variable and a `sameTerm` filter.
+  h::expect(
+      "SELECT * { <a> ?x ?x }",
+      h::Filter("sameTerm(" + internalVar(2) + ", ?x)",
+                h::Filter("sameTerm(" + internalVar(1) + ", <a>)",
+                          scan(internalVar(1), "?x", internalVar(2), {PSO}))),
+      qec);
+}

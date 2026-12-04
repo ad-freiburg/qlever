@@ -342,7 +342,24 @@ TEST(LibQlever, loadIndexWithoutPermutations) {
   std::string queryNeedingPermutations = "SELECT ?s WHERE { ?s <p> <o> }";
   AD_EXPECT_THROW_WITH_MESSAGE(
       engine.query(queryNeedingPermutations, ad_utility::MediaType::tsv),
+      HasSubstr("requires the POS permutation to be loaded"));
+
+  // The query planner adds the scans of all permutations if none of them is
+  // loaded, so the error message names the missing permutation also for
+  // triple patterns for which the PSO and POS permutations are not suitable,
+  // and for which the fallback would otherwise be used.
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      engine.query("SELECT * { <s> ?p ?o }", ad_utility::MediaType::tsv),
+      HasSubstr("requires the SPO permutation to be loaded"));
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      engine.query("SELECT * { ?x ?p ?x }", ad_utility::MediaType::tsv),
       HasSubstr("permutation to be loaded"));
+
+  // The same for `getPermutationPtr`.
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      engine.indexAndViewsSnapshot()->index_.getImpl().getPermutationPtr(
+          Permutation::PSO),
+      HasSubstr("requires the PSO permutation to be loaded"));
 }
 
 // _____________________________________________________________________________

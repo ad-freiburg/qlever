@@ -1121,16 +1121,19 @@ TEST_F(LocatedTriplesTest, identifyTriplesToVacuum) {
     }
   }
 
-  {
-    // Also has inserts and deletes past the last block with index triples.
+  // Also has inserts and deletes past the last block with index triples. This
+  // is also checked for POS, which (unlike PSO) is not its own inverse, so that
+  // the conversion of the identified triples back to SPO is checked.
+  for (auto permutation : {Permutation::PSO, Permutation::POS}) {
     auto cleanup =
         setRuntimeParameterForTest<&RuntimeParameters::vacuumMinimumBlockSize_>(
             size_t{2});
     DeltaTriples dt(index);
     dt.insertTriples(handle, {tInIdx1, tNotIdx1, tNotIdx3, tNotIdx5});
     dt.deleteTriples(handle, {tNotIdx2, tInIdx2, tNotIdx4});
-    const auto& ltpb4 = dt.getLocatedTriplesForPermutation(Permutation::PSO);
-    auto result = ltpb4.identifyTriplesToVacuum(perm, cancellationHandle);
+    const auto& ltpb4 = dt.getLocatedTriplesForPermutation(permutation);
+    auto result = ltpb4.identifyTriplesToVacuum(
+        index.getPermutation(permutation), cancellationHandle);
     EXPECT_THAT(result.insertionsToRemove_,
                 testing::UnorderedElementsAre(tInIdx1));
     EXPECT_THAT(result.deletionsToRemove_,
@@ -1140,6 +1143,16 @@ TEST_F(LocatedTriplesTest, identifyTriplesToVacuum) {
     EXPECT_EQ(result.stats_.numInsertionsKept_, 3u);
     EXPECT_EQ(result.stats_.numDeletionsKept_, 1u);
   }
+}
+
+// Test that `updateAugmentedMetadata` does nothing for a permutation that is
+// not loaded (which has neither original metadata nor located triples).
+TEST_F(LocatedTriplesTest,
+       updateAugmentedMetadataForPermutationThatIsNotLoaded) {
+  LocatedTriplesPerBlock locatedTriplesPerBlock;
+  locatedTriplesPerBlock.updateAugmentedMetadata();
+  // No augmented metadata was set, so there is still no metadata at all.
+  EXPECT_ANY_THROW(locatedTriplesPerBlock.getAugmentedMetadata());
 }
 
 // _____________________________________________________________________________

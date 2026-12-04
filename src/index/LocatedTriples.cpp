@@ -10,6 +10,8 @@
 
 #include "index/LocatedTriples.h"
 
+#include <range/v3/view/enumerate.hpp>
+
 #include "backports/algorithm.h"
 #include "global/RuntimeParameters.h"
 #include "index/CompressedRelationMetadata.h"
@@ -272,15 +274,13 @@ namespace {
 // applied).
 VacuumStatistics processBlockForVacuum(
     const IdTable& idTable, const LocatedTriples& locatedTriples,
-    const qlever::KeyOrder::Array& inverseKeys,
+    const qlever::KeyOrder& toSpoKeyOrder,
     std::vector<IdTriple<0>>& allDeletionsToRemove,
     std::vector<IdTriple<0>>& allInsertionsToRemove) {
-  auto toSpo = [&inverseKeys](auto& ids) {
-    return IdTriple<0>{[&]<size_t... I>(std::index_sequence<I...>) {
-      std::array<Id, 4> spo{};
-      ((spo[inverseKeys[I]] = std::get<I>(ids)), ...);
-      return spo;
-    }(std::make_index_sequence<4>{})};
+  auto toSpo = [&toSpoKeyOrder](const auto& ids) {
+    std::array<Id, 4> permuted{std::get<0>(ids), std::get<1>(ids),
+                               std::get<2>(ids), std::get<3>(ids)};
+    return IdTriple<0>{toSpoKeyOrder.permuteTuple(permuted)};
   };
 
   auto ltProj = [](const LocatedTriple& lt)
@@ -347,10 +347,7 @@ TriplesToVacuum LocatedTriplesPerBlock::identifyTriplesToVacuum(
 
   // The identified triples are output in `SPO` so we need to invert the
   // permutation.
-  qlever::KeyOrder::Array inverseKeys{};
-  for (uint8_t i = 0; i < 4; ++i) {
-    inverseKeys[perm.keyOrder().keys()[i]] = i;
-  }
+  auto toSpoKeyOrder = perm.keyOrder().inverse();
 
   const auto& reader = perm.reader();
   const auto& blockMetadata = perm.metaData().blockData();
@@ -365,7 +362,7 @@ TriplesToVacuum LocatedTriplesPerBlock::identifyTriplesToVacuum(
           ad_utility::makeAllocatorWithLimit<Id>(0_B);
       IdTable idTable(4, allocator);
       totalStats +=
-          processBlockForVacuum(idTable, *map_.at(blockIndex), inverseKeys,
+          processBlockForVacuum(idTable, *map_.at(blockIndex), toSpoKeyOrder,
                                 allDeletionsToRemove, allInsertionsToRemove);
       continue;
     }
@@ -375,7 +372,7 @@ TriplesToVacuum LocatedTriplesPerBlock::identifyTriplesToVacuum(
         std::vector<ColumnIndex>{ADDITIONAL_COLUMN_GRAPH_ID});
 
     totalStats +=
-        processBlockForVacuum(idTable, *map_.at(blockIndex), inverseKeys,
+        processBlockForVacuum(idTable, *map_.at(blockIndex), toSpoKeyOrder,
                               allDeletionsToRemove, allInsertionsToRemove);
     cancellationHandle->throwIfCancelled();
   }
@@ -508,8 +505,6 @@ void LocatedTriplesPerBlock::updateAugmentedMetadata() {
   if (!originalMetadata_.has_value() && map_.empty()) {
     return;
   }
-  // TODO<C++23> use view::enumerate
-  size_t blockIndex = 0;
   // Copy to preserve originalMetadata_.
   if (!originalMetadata_.has_value()) {
     AD_LOG_WARN << "The original metadata has not been set, but updates are "
@@ -518,7 +513,8 @@ void LocatedTriplesPerBlock::updateAugmentedMetadata() {
   } else {
     augmentedMetadata_ = *originalMetadata_.value();
   }
-  for (auto& blockMetadata : augmentedMetadata_.value()) {
+  for (auto&& [blockIndex, blockMetadata] :
+       ::ranges::views::enumerate(augmentedMetadata_.value())) {
     if (auto blockUpdates = getUpdatesIfPresent(blockIndex)) {
       blockMetadata.firstTriple_ =
           std::min(blockMetadata.firstTriple_,
@@ -528,10 +524,10 @@ void LocatedTriplesPerBlock::updateAugmentedMetadata() {
                    blockUpdates->back().triple_.toPermutedTriple());
       updateGraphMetadata(blockMetadata, *blockUpdates);
     }
-    blockIndex++;
   }
   // Also account for the last block that contains the triples that are larger
   // than all the inserted triples.
+  size_t blockIndex = augmentedMetadata_->size();
   if (auto blockUpdates = getUpdatesIfPresent(blockIndex)) {
     auto firstTriple = blockUpdates->front().triple_.toPermutedTriple();
     auto lastTriple = blockUpdates->back().triple_.toPermutedTriple();

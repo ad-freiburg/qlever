@@ -16,6 +16,7 @@
 #include <range/v3/range/conversion.hpp>
 
 #include "../util/GTestHelpers.h"
+#include "../util/RuntimeParametersTestHelpers.h"
 #include "./QleverTestHelpers.h"
 #include "index/IndexImpl.h"
 #include "libqlever/Qlever.h"
@@ -94,6 +95,16 @@ const std::vector<std::string> queries = [] {
       "SELECT ?p (COUNT(?s) AS ?c) { ?s ?p ?o } GROUP BY ?p ORDER BY ?p",
       // This query uses the internal triples for the language tags.
       "SELECT * { ?s <w> ?o FILTER (LANG(?o) = \"en\") } ORDER BY ?s ?o",
+      // Named graphs, see the updates in the tests below.
+      "SELECT * { GRAPH ?g { <a> ?p ?o } } ORDER BY ?g ?p ?o",
+      "SELECT * { GRAPH ?x { <a> ?x ?o } } ORDER BY ?x ?o",
+      // Constants that are not in the vocabulary of the index: `<new>` and
+      // `"newLiteral"` are only added by the updates in the tests below (so
+      // they are then in the local vocab), the other two never.
+      "SELECT * { ?s ?p <new> } ORDER BY ?s ?p",
+      "SELECT * { ?s ?p \"newLiteral\" } ORDER BY ?s ?p",
+      "SELECT * { ?s ?p <unknown> } ORDER BY ?s ?p",
+      "SELECT * { ?s ?p \"unknown\" } ORDER BY ?s ?p",
   };
   for (auto constant : objectConstants) {
     result.push_back(
@@ -178,7 +189,10 @@ TEST(PermutationSubset, sameResultsAsWithAllPermutations) {
   // Apply the same updates to both indexes and compare the results again.
   for (auto* e : {&reference, &engine}) {
     ad_utility::testing::applyUpdateToEngine(
-        *e, "INSERT DATA { <e> <p> <a> . <e> <e> <e> . <a> <p> <new> }");
+        *e,
+        "INSERT DATA { <e> <p> <a> . <e> <e> <e> . <a> <p> <new> . "
+        "<e> <q> \"newLiteral\" . "
+        "GRAPH <g> { <a> <p> <c> . <a> <g> <b> } }");
     ad_utility::testing::applyUpdateToEngine(
         *e, "DELETE DATA { <a> <p> <b> . <c> <q> <c> }");
   }
@@ -191,6 +205,20 @@ TEST(PermutationSubset, sameResultsAsWithAllPermutations) {
         *e, "DELETE { ?s ?p 42 } INSERT { ?s <was42> ?p } WHERE { ?s ?p 42 }");
     ad_utility::testing::applyUpdateToEngine(
         *e, "INSERT { ?s <wasTrue> ?p } WHERE { ?s ?p true }");
+  }
+  expectResults(engine, runQueries(reference));
+
+  // Vacuuming removes the redundant updates (here, the insertion of `<b> <p>
+  // <a>`, which is already contained in the index), which is checked for the
+  // loaded permutations only.
+  auto handle = std::make_shared<ad_utility::CancellationHandle<>>();
+  auto cleanup =
+      setRuntimeParameterForTest<&RuntimeParameters::vacuumMinimumBlockSize_>(
+          size_t{0});
+  for (auto* e : {&reference, &engine}) {
+    ad_utility::testing::applyUpdateToEngine(*e, "INSERT DATA { <b> <p> <a> }");
+    auto stats = e->vacuumDeltaTriples(handle);
+    EXPECT_EQ(stats["external"]["insertionsRemoved"], 1) << stats.dump();
   }
   expectResults(engine, runQueries(reference));
 }
@@ -298,4 +326,24 @@ TEST(PermutationSubset, firstLoadedPermutation) {
   // The internal permutations are loaded together with PSO and POS.
   EXPECT_THAT(::ranges::to_vector(index.loadedPermutations<true>()),
               ElementsAre(Permutation::PSO, Permutation::POS));
+
+  // `getPermutationPtr` returns the same permutation as `getPermutation`.
+  EXPECT_EQ(index.getPermutationPtr(Permutation::PSO).get(),
+            &index.getPermutation(Permutation::PSO));
+}
+
+// Test the multiplicities for an index with only PSO and POS. The numbers of
+// distinct subjects and objects are unknown, so their multiplicities are 1.
+TEST(PermutationSubset, multiplicities) {
+  Qlever engine{buildIndex(true, "")};
+  const auto& index = engine.indexAndViewsSnapshot()->index_.getImpl();
+  float predicateMultiplicity =
+      static_cast<float>(index.numTriples().normal) /
+      static_cast<float>(index.numDistinctPredicates().normal);
+  EXPECT_GT(predicateMultiplicity, 1.0f);
+  for (auto permutation : {Permutation::PSO, Permutation::POS}) {
+    EXPECT_THAT(
+        index.getMultiplicities(index.getPermutation(permutation)),
+        ElementsAre(::testing::FloatEq(predicateMultiplicity), 1.0f, 1.0f));
+  }
 }
