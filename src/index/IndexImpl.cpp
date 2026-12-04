@@ -1569,6 +1569,10 @@ std::optional<std::string> IndexImpl::checkIndexFormatVersion(
   if (qlever::isLoadableIndexFormatVersion(indexFormatVersion)) {
     return std::nullopt;
   }
+  if (auto error = qlever::checkIndexFormatFlags(indexFormatVersion);
+      error.has_value()) {
+    return error;
+  }
   auto versionDescription = absl::StrCat(
       "(PR = ", indexFormatVersion.prNumber_,
       ", Date = ", indexFormatVersion.date_.toStringAndType().first, ").");

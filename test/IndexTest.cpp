@@ -1632,11 +1632,13 @@ TEST(IndexImpl, applyConfigurationIndexFormatVersion) {
 
   // An index that is newer than the QLever binary that reads it.
   applyVersionAndExpectThrow(
-      qlever::IndexFormatVersion{4711, DateYearOrDuration{Date{9999, 12, 31}}},
+      qlever::IndexFormatVersion{4711 | qlever::indexFormatFlags,
+                                 DateYearOrDuration{Date{9999, 12, 31}}},
       ::testing::AllOf(
           ::testing::HasSubstr("The version of QLever you are using is too old "
                                "for this index"),
-          ::testing::HasSubstr("PR = 4711"),
+          ::testing::HasSubstr(
+              absl::StrCat("PR = ", 4711 | qlever::indexFormatFlags)),
           ::testing::HasSubstr("Date = 9999-12-31"),
           ::testing::Not(::testing::HasSubstr("qlever-upgrade-index"))));
 
@@ -1644,12 +1646,28 @@ TEST(IndexImpl, applyConfigurationIndexFormatVersion) {
   // exactly the format that the index upgrader upgrades from. Such an index
   // has to be rebuilt.
   applyVersionAndExpectThrow(
-      qlever::IndexFormatVersion{42, DateYearOrDuration{Date{1900, 1, 1}}},
+      qlever::IndexFormatVersion{42 | qlever::indexFormatFlags,
+                                 DateYearOrDuration{Date{1900, 1, 1}}},
       ::testing::AllOf(
           ::testing::HasSubstr("The index is too old for this version of "
                                "QLever"),
-          ::testing::HasSubstr("PR = 42"),
+          ::testing::HasSubstr(
+              absl::StrCat("PR = ", 42 | qlever::indexFormatFlags)),
           ::testing::Not(::testing::HasSubstr("qlever-upgrade-index"))));
+
+  // An index in the current format, but built with the other layout of `Id`.
+  // Then the message is the one of `checkIndexFormatFlags` (tested in
+  // `IndexFormatVersionTest.cpp`).
+  {
+    auto otherLayout = qlever::indexFormatVersion;
+    otherLayout.prNumber_ ^= qlever::splitLayoutIndexFormatFlag;
+    applyVersionAndExpectThrow(
+        otherLayout,
+        ::testing::AllOf(
+            ::testing::HasSubstr(
+                qlever::checkIndexFormatFlags(otherLayout).value()),
+            ::testing::Not(::testing::HasSubstr("too old"))));
+  }
 
   // An index in exactly the format that the `qlever-upgrade-index` binary
   // upgrades from. Then the message is one dedicated message that mentions that

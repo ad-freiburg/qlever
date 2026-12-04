@@ -29,6 +29,7 @@
 #include "./QleverTestHelpers.h"
 #include "backports/memory_resource.h"
 #include "backports/span.h"
+#include "index/IndexFormatVersion.h"
 #include "index/vocabulary/SecondaryVocabulary.h"
 #include "index/vocabulary/VocabularyTypes.h"
 #include "libqlever/CanonicalRowOrder.h"
@@ -157,7 +158,8 @@ std::vector<char> compressedBlobWithIncompatibleIndexFormat() {
   Manager::writeBlobHeader(writer, Manager::formatVersionWithSecondaryVocab);
   nlohmann::json metadata;
   metadata["index-format-version"] =
-      nlohmann::json{{"date", "1900-01-01"}, {"pull-request-number", 42}};
+      nlohmann::json{{"date", "1900-01-01"},
+                     {"pull-request-number", 42 | qlever::indexFormatFlags}};
   writer << metadata.dump();
   auto data = std::move(writer).data();
   return Manager::compressBlob(ql::span<const char>{data});
@@ -814,12 +816,13 @@ TEST(NamedCachedQueryBlobManager, tryToDeserializeReportsFailureDetails) {
             HasSubstr("format version 63999")));
 
   // The details of the incompatible index format.
-  EXPECT_THAT(loadAndGetMessage(compressedBlobWithIncompatibleIndexFormat(),
-                                ErrorType::incompatibleIndexFormat),
-              AllOf(HasSubstr("incompatible index format"),
-                    HasSubstr("The index is too old for this version of "
-                              "QLever"),
-                    HasSubstr("PR = 42")));
+  EXPECT_THAT(
+      loadAndGetMessage(compressedBlobWithIncompatibleIndexFormat(),
+                        ErrorType::incompatibleIndexFormat),
+      AllOf(HasSubstr("incompatible index format"),
+            HasSubstr("The index is too old for this version of "
+                      "QLever"),
+            HasSubstr(absl::StrCat("PR = ", 42 | qlever::indexFormatFlags))));
 }
 
 // _____________________________________________________________________________
