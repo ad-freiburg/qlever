@@ -76,6 +76,7 @@ RuntimeParameters::RuntimeParameters() {
   add(constructDeduplication_);
   add(binaryServiceEnabled_);
   add(serviceMaxBinaryBatchSize_);
+  add(unionGraphAsDefaultGraph_);
 
 #ifdef QLEVER_HAS_REFLECTION
   // Check that all the parameters above were added. Without reflection, this

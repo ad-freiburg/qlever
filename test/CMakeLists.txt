@@ -209,6 +209,8 @@ addLinkAndDiscoverTest(ValueIdComparatorsTest qlever_util)
 
 addLinkAndDiscoverTest(SparqlParserTest sparqlParser engine sparqlExpressions)
 
+addLinkAndDiscoverTest(DatasetClausesTest sparqlParser)
+
 addLinkAndDiscoverTest(VariableCounterTest sparqlParser engine)
 
 addLinkAndDiscoverTest(StringUtilsTest qlever_util)
