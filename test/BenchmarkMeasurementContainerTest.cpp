@@ -22,10 +22,16 @@ using namespace std::chrono_literals;
 using namespace std::string_literals;
 
 namespace ad_benchmark {
-// The tolerance (in seconds) for the measured time of the wait lambdas below.
-// It is generous, because on a loaded machine (e.g. a CI runner) the
-// busy-waiting thread can be descheduled for several milliseconds.
-static constexpr double timingTolerance = 0.05;
+// Check that `measured` is the time (in seconds) measured for a wait lambda
+// from below that waits for `expected` seconds. The lower bound is tight,
+// because the busy waiting never ends early (the 0.1ms are for the rounding
+// to `float`). The upper bound is generous, because on a loaded machine (e.g.
+// a CI runner) the busy-waiting thread can be descheduled for tens of
+// milliseconds.
+static void expectWaitTime(double expected, double measured) {
+  EXPECT_GE(measured, expected - 0.0001);
+  EXPECT_LE(measured, expected + 0.2);
+}
 
 /// Create a lambda that waits the given amount of time.
 static auto createWaitLambda(std::chrono::milliseconds waitDuration) {
@@ -50,16 +56,15 @@ TEST(BenchmarkMeasurementContainerTest, ResultEntry) {
   ASSERT_EQ(entryNormalConstructor.descriptor_, entryDescriptor);
 
   // The time measurements can't be 100% accurate, so we give it a 'window'.
-  ASSERT_NEAR(waitTime.count() / 1000.0, entryNormalConstructor.measuredTime_,
-              timingTolerance);
+  expectWaitTime(waitTime.count() / 1000.0,
+                 entryNormalConstructor.measuredTime_);
 
   // The constructor with custom log descriptor.
   ResultEntry entryLogConstructor(entryDescriptor, "t",
                                   createWaitLambda(waitTime));
 
   // The time measurements can't be 100% accurate, so we give it a 'window'.
-  ASSERT_NEAR(waitTime.count() / 1000.0, entryLogConstructor.measuredTime_,
-              timingTolerance);
+  expectWaitTime(waitTime.count() / 1000.0, entryLogConstructor.measuredTime_);
 }
 
 TEST(BenchmarkMeasurementContainerTest, ResultGroup) {
@@ -81,7 +86,7 @@ TEST(BenchmarkMeasurementContainerTest, ResultGroup) {
   ASSERT_EQ(entry.descriptor_, "new entry");
 
   // The time measurements can't be 100% accurate, so we give it a 'window'.
-  ASSERT_NEAR(waitTime.count() / 1000.0, entry.measuredTime_, timingTolerance);
+  expectWaitTime(waitTime.count() / 1000.0, entry.measuredTime_);
 
   // Adding a table and checking, if it was added correctly.
   const std::vector<std::string> rowNames = {"row1", "row2"};
@@ -109,7 +114,9 @@ static void checkResultTableRow(const ResultTable& table,
                   "Arguments shall be of the same type");
     using T = std::decay_t<decltype(a)>;
     if constexpr (std::is_floating_point_v<T>) {
-      ASSERT_NEAR(a, b, timingTolerance);
+      // A floating point entry is a measured time or a dummy value that is
+      // stored unchanged. The bounds for a measured time fit both.
+      expectWaitTime(a, b);
     } else {
       ASSERT_EQ(a, b);
     }
