@@ -20,37 +20,37 @@
 OptionalJoinConditionFilter::OptionalJoinConditionFilter(
     const QueryExecutionContext& qec,
     const sparqlExpression::SparqlExpressionPimpl& condition,
-    VariableToColumnMap columns, size_t firstRightColumn,
+    VariableToColumnMap columns, size_t firstRightColumnIdx,
     ad_utility::SharedCancellationHandle cancellationHandle,
     ad_utility::AllocatorWithLimit<Id> allocator)
     : qec_{qec},
       condition_{condition},
       columns_{std::move(columns)},
-      firstRightColumn_{firstRightColumn},
+      firstRightColumnIdx_{firstRightColumnIdx},
       cancellationHandle_{std::move(cancellationHandle)},
       allocator_{std::move(allocator)} {}
 
 // _____________________________________________________________________________
 std::vector<char> OptionalJoinConditionFilter::evaluateCondition(
-    const IdTable& result, size_t begin) const {
+    const IdTable& result, size_t beginIdx) const {
   // Strings that are created while the condition is evaluated are not part of
   // the result.
   LocalVocab localVocab{allocator_};
   sparqlExpression::EvaluationContext context{
       qec_,       columns_,   result.asStaticView<0>(),
       allocator_, localVocab, cancellationHandle_};
-  context._beginIndex = begin;
+  context._beginIndex = beginIdx;
   context._endIndex = result.size();
-  std::vector<char> conditionHolds(result.size() - begin);
+  std::vector<char> conditionHolds(result.size() - beginIdx);
   using ValueGetter = sparqlExpression::detail::EffectiveBooleanValueGetter;
   auto storeWhetherConditionHolds = [&](auto&& expressionResult) {
     auto values = sparqlExpression::detail::makeGenerator(
         AD_FWD(expressionResult), context.size(), &context);
-    size_t i = 0;
+    size_t rowIdx = 0;
     for (auto&& value : values) {
-      conditionHolds[i] =
+      conditionHolds[rowIdx] =
           ValueGetter{}(value, &context) == ValueGetter::Result::True;
-      ++i;
+      ++rowIdx;
     }
   };
   std::visit(storeWhetherConditionHolds,
@@ -61,14 +61,16 @@ std::vector<char> OptionalJoinConditionFilter::evaluateCondition(
 
 // _____________________________________________________________________________
 std::vector<char> OptionalJoinConditionFilter::rowsToKeep(
-    const IdTable& result, size_t begin, Matches matches) const {
-  std::vector<char> isKept(result.size() - begin, 1);
+    const IdTable& result, size_t beginIdx, Matches matches) const {
+  std::vector<char> isKept(result.size() - beginIdx, 1);
   if (matches.empty()) {
     return isKept;
   }
   // The condition is evaluated for all rows, also for those that are not in
-  // `matches`, because the evaluation needs a contiguous range of rows.
-  auto conditionHolds = evaluateCondition(result, begin);
+  // `matches`, because the evaluation needs a contiguous range of rows. So the
+  // result is only used for the rows in `matches`, all other rows (from
+  // `addOptionalRow`) stay.
+  auto conditionHolds = evaluateCondition(result, beginIdx);
   for (const auto& match : matches) {
     isKept[match.targetIndex_] = conditionHolds[match.targetIndex_];
   }
@@ -77,35 +79,31 @@ std::vector<char> OptionalJoinConditionFilter::rowsToKeep(
 
 // _____________________________________________________________________________
 void OptionalJoinConditionFilter::writeRowWithoutMatch(
-    IdTable& result, size_t row, const IdTableView<0>& leftColumns,
-    size_t leftRow) const {
-  auto resultColumns = result.getColumns();
-  // The columns from the left are copied (`zip` stops after the last of them).
-  for (auto&& [target, source] :
-       ::ranges::views::zip(resultColumns, leftColumns.getColumns())) {
-    target[row] = source[leftRow];
-  }
-  for (auto&& column : resultColumns | ql::views::drop(firstRightColumn_)) {
-    column[row] = Id::makeUndefined();
-  }
+    IdTable& result, size_t rowIdx, const IdTableView<0>& leftColumns,
+    size_t leftRowIdx) const {
+  // The values from the left row come first, the rest is UNDEF.
+  IdTable::row_reference targetRow = result[rowIdx];
+  auto rightColumnsBegin =
+      ql::ranges::copy(leftColumns[leftRowIdx], targetRow.begin()).out;
+  std::fill(rightColumnsBegin, targetRow.end(), Id::makeUndefined());
 }
 
 // _____________________________________________________________________________
 void OptionalJoinConditionFilter::appendRowsWithoutMatch(
     IdTable& result, const IdTable& candidates,
-    ql::span<const size_t> candidateRows) const {
+    ql::span<const size_t> candidateRowIndices) const {
   const size_t oldSize = result.size();
-  result.resize(oldSize + candidateRows.size());
+  result.resize(oldSize + candidateRowIndices.size());
   auto resultColumns = result.getColumns();
   auto candidateColumns = candidates.getColumns();
   // The columns from the left are copied from the candidates (`zip` stops
   // after the last of them).
   for (auto&& [target, source] :
        ::ranges::views::zip(resultColumns, candidateColumns)) {
-    ql::ranges::transform(candidateRows, target.begin() + oldSize,
-                          [&source](size_t row) { return source[row]; });
+    ql::ranges::transform(candidateRowIndices, target.begin() + oldSize,
+                          [&source](size_t rowIdx) { return source[rowIdx]; });
   }
-  for (auto&& column : resultColumns | ql::views::drop(firstRightColumn_)) {
+  for (auto&& column : resultColumns | ql::views::drop(firstRightColumnIdx_)) {
     ql::ranges::fill(column.subspan(oldSize), Id::makeUndefined());
   }
 }
@@ -114,16 +112,16 @@ void OptionalJoinConditionFilter::appendRowsWithoutMatch(
 OptionalJoinConditionFilterInOrder::OptionalJoinConditionFilterInOrder(
     const QueryExecutionContext& qec,
     const sparqlExpression::SparqlExpressionPimpl& condition,
-    VariableToColumnMap columns, size_t firstRightColumn,
+    VariableToColumnMap columns, size_t firstRightColumnIdx,
     ad_utility::SharedCancellationHandle cancellationHandle,
     ad_utility::AllocatorWithLimit<Id> allocator)
     : OptionalJoinConditionFilter{qec,
                                   condition,
                                   std::move(columns),
-                                  firstRightColumn,
+                                  firstRightColumnIdx,
                                   std::move(cancellationHandle),
                                   std::move(allocator)},
-      candidate_{firstRightColumn_, allocator_} {}
+      candidate_{firstRightColumnIdx_, allocator_} {}
 
 // _____________________________________________________________________________
 void OptionalJoinConditionFilterInOrder::beforeWritingRows(
@@ -139,42 +137,45 @@ void OptionalJoinConditionFilterInOrder::beforeWritingRows(
 
 // _____________________________________________________________________________
 void OptionalJoinConditionFilterInOrder::filterWrittenRows(
-    IdTable& result, size_t begin, Matches matches,
+    IdTable& result, size_t beginIdx, Matches matches,
     std::uintptr_t leftTableIdentifier, const IdTableView<0>& leftColumns,
     [[maybe_unused]] const LocalVocab& localVocab) {
-  AD_CORRECTNESS_CHECK(leftColumns.numColumns() == firstRightColumn_);
+  AD_CORRECTNESS_CHECK(leftColumns.numColumns() == firstRightColumnIdx_);
   checkLeftRowsInOrder(matches, leftTableIdentifier);
-  auto isKept = rowsToKeep(result, begin, matches);
-  // The first pair in this call of the `lastLeftRow_` (relative to `begin`) if
-  // that left row has no match so far, else `std::nullopt`. If the candidate
+  auto isKept = rowsToKeep(result, beginIdx, matches);
+  // The first pair in this call of the `lastLeftRow_` (relative to `beginIdx`)
+  // if that left row has no match so far, else `std::nullopt`. If the candidate
   // continues in this call, its first pair here is the first row of the call
   // (see `beforeWritingRows`). It stays the candidate until it ends or
   // matches, so its left row is copied only once.
-  std::optional<size_t> firstPairWithoutMatch;
+  std::optional<size_t> firstPairIdxWithoutMatch;
   if (!candidate_.empty()) {
     AD_CORRECTNESS_CHECK(!matches.empty() && matches.front().targetIndex_ == 0);
-    firstPairWithoutMatch = 0;
+    firstPairIdxWithoutMatch = 0;
   }
   // Called when the `lastLeftRow_` has ended: Without a match, its first pair
   // in this call becomes its row with UNDEF on the right, so it is no longer
   // the candidate.
   auto endLastLeftRow = [&]() {
-    if (firstPairWithoutMatch.has_value()) {
-      writeRowWithoutMatch(result, begin + firstPairWithoutMatch.value(),
+    if (firstPairIdxWithoutMatch.has_value()) {
+      writeRowWithoutMatch(result, beginIdx + firstPairIdxWithoutMatch.value(),
                            leftColumns, lastLeftRow_->rowIdx_);
-      isKept[firstPairWithoutMatch.value()] = 1;
+      isKept[firstPairIdxWithoutMatch.value()] = 1;
     }
     candidate_.clear();
   };
+  // TODO<ninofrey> Assess the performance for left rows with very few pairs
+  // (e.g. 1 to 3). It might be faster to first collect them and then write
+  // their rows with UNDEF and handle the candidate in a batch.
   for (const auto& [targetIdx, rowIndices] : matches) {
     const LeftRowId leftRow{leftTableIdentifier, rowIndices[0]};
     if (leftRow != lastLeftRow_) {
       endLastLeftRow();
       lastLeftRow_ = leftRow;
-      firstPairWithoutMatch = targetIdx;
+      firstPairIdxWithoutMatch = targetIdx;
     }
     if (isKept[targetIdx]) {
-      firstPairWithoutMatch.reset();
+      firstPairIdxWithoutMatch.reset();
     }
   }
   // The `lastLeftRow_` might get more pairs in the next call iff the last row
@@ -185,13 +186,13 @@ void OptionalJoinConditionFilterInOrder::filterWrittenRows(
   lastLeftRowHasEnded_ = !lastRowIsPair;
   if (!lastRowIsPair) {
     endLastLeftRow();
-  } else if (!firstPairWithoutMatch.has_value()) {
+  } else if (!firstPairIdxWithoutMatch.has_value()) {
     // The `lastLeftRow_` has a match, possibly the candidate in this call.
     candidate_.clear();
   } else if (candidate_.empty()) {
     candidate_.push_back(leftColumns[lastLeftRow_->rowIdx_]);
   }
-  result.keepOnlyRows(begin, isKept);
+  result.keepOnlyRows(beginIdx, isKept);
 }
 
 // _____________________________________________________________________________
@@ -207,16 +208,16 @@ void OptionalJoinConditionFilterInOrder::checkLeftRowsInOrder(
   // pair of that left row must have. Before the first pair, this is the
   // `lastLeftRow_`, which can only continue with the first row of this call.
   std::optional<LeftRowId> previousLeftRow = lastLeftRow_;
-  std::optional<size_t> nextPairOfPreviousLeftRow;
+  std::optional<size_t> nextPairIdxOfPreviousLeftRow;
   if (!lastLeftRowHasEnded_) {
-    nextPairOfPreviousLeftRow = 0;
+    nextPairIdxOfPreviousLeftRow = 0;
   }
   for (const auto& [targetIdx, rowIndices] : matches) {
     const LeftRowId leftRow{leftTableIdentifier, rowIndices[0]};
     if (leftRow == previousLeftRow) {
       // Otherwise a row of a later left row (from `addOptionalRow`, or at the
       // start of this call) came between this pair and the previous one.
-      AD_CORRECTNESS_CHECK(targetIdx == nextPairOfPreviousLeftRow,
+      AD_CORRECTNESS_CHECK(targetIdx == nextPairIdxOfPreviousLeftRow,
                            "The pairs of a left row are not consecutive");
     } else {
       AD_CORRECTNESS_CHECK(
@@ -226,7 +227,7 @@ void OptionalJoinConditionFilterInOrder::checkLeftRowsInOrder(
           "The left rows are not written in order");
     }
     previousLeftRow = leftRow;
-    nextPairOfPreviousLeftRow = targetIdx + 1;
+    nextPairIdxOfPreviousLeftRow = targetIdx + 1;
   }
 }
 
@@ -251,30 +252,30 @@ void OptionalJoinConditionFilterInOrder::appendCandidate(IdTable& result) {
 OptionalJoinConditionFilterOutOfOrder::OptionalJoinConditionFilterOutOfOrder(
     const QueryExecutionContext& qec,
     const sparqlExpression::SparqlExpressionPimpl& condition,
-    VariableToColumnMap columns, size_t firstRightColumn,
+    VariableToColumnMap columns, size_t firstRightColumnIdx,
     ad_utility::SharedCancellationHandle cancellationHandle,
     ad_utility::AllocatorWithLimit<Id> allocator)
     : OptionalJoinConditionFilter{qec,
                                   condition,
                                   std::move(columns),
-                                  firstRightColumn,
+                                  firstRightColumnIdx,
                                   std::move(cancellationHandle),
                                   std::move(allocator)},
       stateOfLeftRow_{allocator_},
-      candidates_{firstRightColumn_, allocator_},
+      candidates_{firstRightColumnIdx_, allocator_},
       candidatesVocab_{allocator_} {}
 
 // _____________________________________________________________________________
 void OptionalJoinConditionFilterOutOfOrder::filterWrittenRows(
-    IdTable& result, size_t begin, Matches matches,
+    IdTable& result, size_t beginIdx, Matches matches,
     std::uintptr_t leftTableIdentifier, const IdTableView<0>& leftColumns,
     const LocalVocab& localVocab) {
-  AD_CORRECTNESS_CHECK(leftColumns.numColumns() == firstRightColumn_);
-  auto isKept = rowsToKeep(result, begin, matches);
+  AD_CORRECTNESS_CHECK(leftColumns.numColumns() == firstRightColumnIdx_);
+  auto isKept = rowsToKeep(result, beginIdx, matches);
   const size_t numCandidatesBefore = candidates_.size();
-  for (const auto& [targetIndex, rowIndices] : matches) {
+  for (const auto& [targetIdx, rowIndices] : matches) {
     const LeftRowId leftRow{leftTableIdentifier, rowIndices[0]};
-    if (isKept[targetIndex]) {
+    if (isKept[targetIdx]) {
       // The pair matches. If an earlier pair of its left row has added a
       // candidate, that candidate is now invalid.
       auto& state = stateOfLeftRow_.try_emplace(leftRow, MATCHED).first->second;
@@ -293,19 +294,21 @@ void OptionalJoinConditionFilterOutOfOrder::filterWrittenRows(
   if (candidates_.size() > numCandidatesBefore) {
     candidatesVocab_.mergeWith(localVocab);
   }
-  result.keepOnlyRows(begin, isKept);
+  result.keepOnlyRows(beginIdx, isKept);
 }
 
 // _____________________________________________________________________________
 void OptionalJoinConditionFilterOutOfOrder::finishPreviousLeftRows(
     IdTable& result, LocalVocab& localVocab) {
-  auto validRows = ::ranges::to_vector(
-      ql::views::iota(size_t{0}, isCandidateValid_.size()) |
-      ql::views::filter([this](size_t row) { return isCandidateValid_[row]; }));
-  if (!validRows.empty()) {
-    appendRowsWithoutMatch(result, candidates_, validRows);
+  auto validRowIndices =
+      ::ranges::to_vector(ql::views::iota(size_t{0}, isCandidateValid_.size()) |
+                          ql::views::filter([this](size_t rowIdx) {
+                            return isCandidateValid_[rowIdx];
+                          }));
+  if (!validRowIndices.empty()) {
+    appendRowsWithoutMatch(result, candidates_, validRowIndices);
     localVocab.mergeWith(candidatesVocab_);
-    numRowsWithoutMatch_ += validRows.size();
+    numRowsWithoutMatch_ += validRowIndices.size();
   }
   // The finished left rows get no more pairs, so their state is no longer
   // needed.

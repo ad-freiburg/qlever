@@ -472,7 +472,7 @@ struct TestRowFilter
     }
   }
 
-  void filterWrittenRows(IdTable& result, size_t begin,
+  void filterWrittenRows(IdTable& result, size_t beginIdx,
                          ql::span<const TargetIndexAndRowIndices> matches,
                          std::uintptr_t leftTableIdentifier,
                          const IdTableView<0>& leftColumns,
@@ -480,13 +480,13 @@ struct TestRowFilter
     ql::ranges::copy(matches, std::back_inserter(matches_));
     leftTableIdentifiers_.push_back(leftTableIdentifier);
     leftColumns_ = leftColumns.clone();
-    std::vector<char> isKept(result.size() - begin, 1);
-    for (const auto& [targetIndex, rowIndices] : matches) {
+    std::vector<char> isKept(result.size() - beginIdx, 1);
+    for (const auto& [targetIdx, rowIndices] : matches) {
       if (ad_utility::contains(removedLeftRows_, rowIndices[0])) {
-        isKept[targetIndex] = 0;
+        isKept[targetIdx] = 0;
       }
     }
-    result.keepOnlyRows(begin, isKept);
+    result.keepOnlyRows(beginIdx, isKept);
   }
 
   void finishPreviousLeftRows(IdTable& result, LocalVocab&) override {

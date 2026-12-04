@@ -63,40 +63,42 @@ class OptionalJoinConditionFilter
   VariableToColumnMap columns_;
 
  protected:
-  // The columns from this one on come from the right input.
-  size_t firstRightColumn_;
+  // In the output, all columns with idx >= `firstRightColumnIdx_` come from
+  // the right input.
+  size_t firstRightColumnIdx_;
   ad_utility::SharedCancellationHandle cancellationHandle_;
   ad_utility::AllocatorWithLimit<Id> allocator_;
 
   OptionalJoinConditionFilter(
       const QueryExecutionContext& qec,
       const sparqlExpression::SparqlExpressionPimpl& condition,
-      VariableToColumnMap columns, size_t firstRightColumn,
+      VariableToColumnMap columns, size_t firstRightColumnIdx,
       ad_utility::SharedCancellationHandle cancellationHandle,
       ad_utility::AllocatorWithLimit<Id> allocator);
 
-  // Return for each row in `[begin, result.size())` of `result` whether the
+  // Return for each row in `[beginIdx, result.size())` of `result` whether the
   // condition holds for it, that is, whether its effective boolean value is
   // `true` (not `false` or an error).
   std::vector<char> evaluateCondition(const IdTable& result,
-                                      size_t begin) const;
+                                      size_t beginIdx) const;
 
-  // Return for each row in `[begin, result.size())` of `result` whether it
+  // Return for each row in `[beginIdx, result.size())` of `result` whether it
   // stays: The pairs in `matches` stay iff they match, all other rows (from
   // `addOptionalRow`) stay anyway.
-  std::vector<char> rowsToKeep(const IdTable& result, size_t begin,
+  std::vector<char> rowsToKeep(const IdTable& result, size_t beginIdx,
                                Matches matches) const;
 
-  // Overwrite row `row` of `result` with the row with UNDEF on the right for
-  // row `leftRow` of `leftColumns`.
-  void writeRowWithoutMatch(IdTable& result, size_t row,
+  // Overwrite row `rowIdx` of `result` with the row with UNDEF on the right
+  // for row `leftRowIdx` of `leftColumns`.
+  void writeRowWithoutMatch(IdTable& result, size_t rowIdx,
                             const IdTableView<0>& leftColumns,
-                            size_t leftRow) const;
+                            size_t leftRowIdx) const;
 
   // Append a row with UNDEF on the right to `result` for each of the
-  // `candidateRows` of `candidates`, which hold the columns from the left.
+  // `candidateRowIndices` of `candidates`, which hold the columns from the
+  // left.
   void appendRowsWithoutMatch(IdTable& result, const IdTable& candidates,
-                              ql::span<const size_t> candidateRows) const;
+                              ql::span<const size_t> candidateRowIndices) const;
 };
 
 // The implementation for the case that the left rows are written in order:
@@ -131,7 +133,7 @@ class OptionalJoinConditionFilterInOrder : public OptionalJoinConditionFilter {
   OptionalJoinConditionFilterInOrder(
       const QueryExecutionContext& qec,
       const sparqlExpression::SparqlExpressionPimpl& condition,
-      VariableToColumnMap columns, size_t firstRightColumn,
+      VariableToColumnMap columns, size_t firstRightColumnIdx,
       ad_utility::SharedCancellationHandle cancellationHandle,
       ad_utility::AllocatorWithLimit<Id> allocator);
 
@@ -139,7 +141,7 @@ class OptionalJoinConditionFilterInOrder : public OptionalJoinConditionFilter {
   void beforeWritingRows(IdTable& result, LeftRowId firstLeftRow) override;
 
   // ___________________________________________________________________________
-  void filterWrittenRows(IdTable& result, size_t begin, Matches matches,
+  void filterWrittenRows(IdTable& result, size_t beginIdx, Matches matches,
                          std::uintptr_t leftTableIdentifier,
                          const IdTableView<0>& leftColumns,
                          const LocalVocab& localVocab) override;
@@ -156,8 +158,9 @@ class OptionalJoinConditionFilterInOrder : public OptionalJoinConditionFilter {
   void checkLeftRowsInOrder(Matches matches,
                             std::uintptr_t leftTableIdentifier) const;
 
-  // Append the row with UNDEF of the candidate, if there is one, and remove
-  // the candidate.
+  // Append the single `candidate_` (if it exists) to the `result`, with the
+  // columns of the right input filled with UNDEF. Remove that candidate
+  // afterwards.
   void appendCandidate(IdTable& result);
 };
 
@@ -168,6 +171,12 @@ class OptionalJoinConditionFilterInOrder : public OptionalJoinConditionFilter {
 // `numRowsWithoutMatch()`.
 class OptionalJoinConditionFilterOutOfOrder
     : public OptionalJoinConditionFilter {
+  // TODO<ninofrey> Until `finishPreviousLeftRows`, `stateOfLeftRow_` has an
+  // entry for each left row with pairs, and `candidates_` keeps the invalid
+  // candidates. `zipperJoinWithUndef` could often say earlier that a single
+  // left row is finished (e.g. one without UNDEF), but this needs changes in
+  // the join algorithm, the `OptionalJoin` and this interface.
+
   // For each left row that has pairs and is not finished: `MATCHED` if it has
   // a match, else the row of its candidate in `candidates_`.
   static constexpr size_t MATCHED = std::numeric_limits<size_t>::max();
@@ -186,7 +195,7 @@ class OptionalJoinConditionFilterOutOfOrder
   OptionalJoinConditionFilterOutOfOrder(
       const QueryExecutionContext& qec,
       const sparqlExpression::SparqlExpressionPimpl& condition,
-      VariableToColumnMap columns, size_t firstRightColumn,
+      VariableToColumnMap columns, size_t firstRightColumnIdx,
       ad_utility::SharedCancellationHandle cancellationHandle,
       ad_utility::AllocatorWithLimit<Id> allocator);
 
@@ -196,7 +205,7 @@ class OptionalJoinConditionFilterOutOfOrder
                          [[maybe_unused]] LeftRowId firstLeftRow) override {}
 
   // ___________________________________________________________________________
-  void filterWrittenRows(IdTable& result, size_t begin, Matches matches,
+  void filterWrittenRows(IdTable& result, size_t beginIdx, Matches matches,
                          std::uintptr_t leftTableIdentifier,
                          const IdTableView<0>& leftColumns,
                          const LocalVocab& localVocab) override;

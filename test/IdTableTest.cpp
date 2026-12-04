@@ -616,7 +616,7 @@ TEST(IdTable, erase) {
 }
 
 // _____________________________________________________________________________
-// The rows before `begin` stay, of the others only the kept ones, in order.
+// The rows before `beginIdx` stay, of the others only the kept ones, in order.
 TEST(IdTable, keepOnlyRows) {
   auto table = makeIdTableFromVector(
       {{1, 10}, {2, 20}, {3, 30}, {4, 40}, {5, 50}, {6, 60}});
@@ -641,7 +641,7 @@ TEST(IdTable, keepOnlyRowsAllKept) {
 }
 
 // _____________________________________________________________________________
-// Only the rows before `begin` stay.
+// Only the rows before `beginIdx` stay.
 TEST(IdTable, keepOnlyRowsNoneKept) {
   auto table = makeIdTableFromVector({{1}, {2}, {3}});
   table.keepOnlyRows(1, std::vector<char>{0, 0});
@@ -649,7 +649,7 @@ TEST(IdTable, keepOnlyRowsNoneKept) {
 }
 
 // _____________________________________________________________________________
-// `isKept` has to cover all rows from `begin` on.
+// `isKept` has to cover all rows from `beginIdx` on.
 TEST(IdTable, keepOnlyRowsWrongSizeThrows) {
   auto table = makeIdTableFromVector({{1}, {2}, {3}});
   EXPECT_THROW(table.keepOnlyRows(0, std::vector<char>{1, 1}),

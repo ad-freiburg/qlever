@@ -126,18 +126,18 @@ class AddCombinedRowToIdTable {
     // input, so that no local vocab has to be added.
     virtual void beforeWritingRows(IdTable& result, LeftRowId firstLeftRow) = 0;
 
-    // The rows `[begin, result.size())` of `result` have just been written
+    // The rows `[beginIdx, result.size())` of `result` have just been written
     // from the current left input, which `leftTableIdentifier` identifies
     // (see `LeftRowId`). `matches` are those of these rows that come from a
     // left and a right row (the pairs), their `targetIndex_` is relative to
-    // `begin`. All other rows come from `addOptionalRow` and are left alone.
+    // `beginIdx`. All other rows come from `addOptionalRow` and are left alone.
     // `leftColumns` are the columns of the left input that are part of the
     // result, they are the first columns of `result`. They hold the values of
     // a left row as `addOptionalRow` would write them (unlike a pair, which
     // takes the value of a join column from the right if it is UNDEF on the
     // left). `localVocab` covers the written rows and the `leftColumns`.
     virtual void filterWrittenRows(
-        IdTable& result, size_t begin,
+        IdTable& result, size_t beginIdx,
         ql::span<const TargetIndexAndRowIndices> matches,
         std::uintptr_t leftTableIdentifier, const IdTableView<0>& leftColumns,
         const LocalVocab& localVocab) = 0;
@@ -225,7 +225,7 @@ class AddCombinedRowToIdTable {
   }
 
   // Return the number of UNDEF values per column. With a `rowFilter_`, the
-  // numbers are counted before it is applied, so they can be too high.
+  // rows that it removes, changes or appends are not taken into account.
   const std::vector<size_t>& numUndefinedPerColumn() {
     flush();
     return numUndefinedPerColumn_;
