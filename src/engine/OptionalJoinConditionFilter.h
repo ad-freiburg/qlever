@@ -10,6 +10,7 @@
 #ifndef QLEVER_SRC_ENGINE_OPTIONALJOINCONDITIONFILTER_H
 #define QLEVER_SRC_ENGINE_OPTIONALJOINCONDITIONFILTER_H
 
+#include <cstdint>
 #include <limits>
 #include <optional>
 #include <vector>
@@ -139,7 +140,7 @@ class OptionalJoinConditionFilterInOrder : public OptionalJoinConditionFilter {
 
   // ___________________________________________________________________________
   void filterWrittenRows(IdTable& result, size_t begin, Matches matches,
-                         const Id* leftTableIdentifier,
+                         std::uintptr_t leftTableIdentifier,
                          const IdTableView<0>& leftColumns,
                          const LocalVocab& localVocab) override;
 
@@ -153,7 +154,7 @@ class OptionalJoinConditionFilterInOrder : public OptionalJoinConditionFilter {
   // `finishPreviousLeftRows`, and the pairs of a left row are consecutive, also
   // across calls (no row of another left row between them).
   void checkLeftRowsInOrder(Matches matches,
-                            const Id* leftTableIdentifier) const;
+                            std::uintptr_t leftTableIdentifier) const;
 
   // Append the row with UNDEF of the candidate, if there is one, and remove
   // the candidate.
@@ -189,9 +190,14 @@ class OptionalJoinConditionFilterOutOfOrder
       ad_utility::SharedCancellationHandle cancellationHandle,
       ad_utility::AllocatorWithLimit<Id> allocator);
 
+  // The left rows are only finished in `finishPreviousLeftRows`, so nothing is
+  // done here.
+  void beforeWritingRows([[maybe_unused]] IdTable& result,
+                         [[maybe_unused]] LeftRowId firstLeftRow) override {}
+
   // ___________________________________________________________________________
   void filterWrittenRows(IdTable& result, size_t begin, Matches matches,
-                         const Id* leftTableIdentifier,
+                         std::uintptr_t leftTableIdentifier,
                          const IdTableView<0>& leftColumns,
                          const LocalVocab& localVocab) override;
 

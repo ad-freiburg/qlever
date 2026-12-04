@@ -140,7 +140,7 @@ void OptionalJoinConditionFilterInOrder::beforeWritingRows(
 // _____________________________________________________________________________
 void OptionalJoinConditionFilterInOrder::filterWrittenRows(
     IdTable& result, size_t begin, Matches matches,
-    const Id* leftTableIdentifier, const IdTableView<0>& leftColumns,
+    std::uintptr_t leftTableIdentifier, const IdTableView<0>& leftColumns,
     [[maybe_unused]] const LocalVocab& localVocab) {
   AD_CORRECTNESS_CHECK(leftColumns.numColumns() == firstRightColumn_);
   checkLeftRowsInOrder(matches, leftTableIdentifier);
@@ -196,7 +196,7 @@ void OptionalJoinConditionFilterInOrder::filterWrittenRows(
 
 // _____________________________________________________________________________
 void OptionalJoinConditionFilterInOrder::checkLeftRowsInOrder(
-    Matches matches, const Id* leftTableIdentifier) const {
+    Matches matches, std::uintptr_t leftTableIdentifier) const {
   // `AddCombinedRowToIdTable` writes the pairs in the order in which they were
   // added, so they are sorted by their row in `result`.
   AD_EXPENSIVE_CHECK(
@@ -267,7 +267,7 @@ OptionalJoinConditionFilterOutOfOrder::OptionalJoinConditionFilterOutOfOrder(
 // _____________________________________________________________________________
 void OptionalJoinConditionFilterOutOfOrder::filterWrittenRows(
     IdTable& result, size_t begin, Matches matches,
-    const Id* leftTableIdentifier, const IdTableView<0>& leftColumns,
+    std::uintptr_t leftTableIdentifier, const IdTableView<0>& leftColumns,
     const LocalVocab& localVocab) {
   AD_CORRECTNESS_CHECK(leftColumns.numColumns() == firstRightColumn_);
   auto isKept = rowsToKeep(result, begin, matches);

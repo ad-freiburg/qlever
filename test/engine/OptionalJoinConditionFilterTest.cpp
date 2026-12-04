@@ -74,7 +74,8 @@ struct FilterOnRowAdder {
   IdTable right_;
   sparqlExpression::SparqlExpressionPimpl condition_ =
       parseExpression("?y < ?z");
-  std::unique_ptr<OptionalJoinConditionFilter> filter_;
+  // Owned by the `rowAdder_`.
+  OptionalJoinConditionFilter* filter_;
   // The rows that the blockwise callback of the `rowAdder_` has seen last.
   IdTable seenByCallback_{3, makeAllocator()};
   // If true, the blockwise callback takes the rows out of the result, like a
@@ -91,8 +92,6 @@ struct FilterOnRowAdder {
           std::make_shared<ad_utility::CancellationHandle<>>())
       : left_{std::move(left)},
         right_{std::move(right)},
-        filter_{
-            makeFilter(leftRowsInOrder, condition_, std::move(handleOfFilter))},
         rowAdder_{1,
                   left_.asStaticView<0>(),
                   right_.asStaticView<0>(),
@@ -107,7 +106,10 @@ struct FilterOnRowAdder {
                       table.clear();
                     }
                   }} {
-    rowAdder_.setRowFilter(filter_.get());
+    auto filter =
+        makeFilter(leftRowsInOrder, condition_, std::move(handleOfFilter));
+    filter_ = filter.get();
+    rowAdder_.setRowFilter(std::move(filter));
   }
 
   // The filter if `leftRowsInOrder` was false.
@@ -392,10 +394,10 @@ TEST(OptionalJoinConditionFilter, finishPreviousLeftRows) {
   r.flush();
   EXPECT_EQ(f.seenByCallback_.size(), 0);
   r.finishPreviousLeftRows();
-  EXPECT_EQ(f.seenByCallback_, intTable({{2, 30, U}}));
-  // Rows without a partner are not affected by the condition.
+  // Rows without a partner are not affected by the condition. The row with
+  // UNDEF is passed on with them in the next `flush`.
   r.addOptionalRow(3);
-  EXPECT_EQ(std::move(r).resultTable(), intTable({{2, 30, U}, {3, 40, U}}));
+  EXPECT_EQ(f.seenByCallback_, intTable({{2, 30, U}, {3, 40, U}}));
   EXPECT_EQ(f.outOfOrderFilter().numRowsWithoutMatch(), 1u);
 }
 
@@ -440,42 +442,24 @@ TEST(OptionalJoinConditionFilter, candidatesKeepTheirLocalVocab) {
 
   auto condition = parseExpression("?y < ?z");
   auto handle = std::make_shared<ad_utility::CancellationHandle<>>();
-  OptionalJoinConditionFilterOutOfOrder filter{
-      *qec,
-      condition,
+  auto filter = std::make_unique<OptionalJoinConditionFilterOutOfOrder>(
+      *qec, condition,
       VariableToColumnMap{{{Variable{"?x"}, makeAlwaysDefinedColumn(0)},
                            {Variable{"?y"}, makeAlwaysDefinedColumn(1)},
                            {Variable{"?s"}, makeAlwaysDefinedColumn(2)},
                            {Variable{"?z"}, makePossiblyUndefinedColumn(3)}},
                           makeAllocator()},
-      3,
-      handle,
-      makeAllocator()};
-  // Like a lazy join, yield each non-empty result.
-  std::vector<Result::IdTableVocabPair> yielded;
-  ad_utility::AddCombinedRowToIdTable rowAdder{
-      1,
-      IdTable{4, makeAllocator()},
-      handle,
-      true,
-      1,
-      [&yielded](IdTable& table, LocalVocab& localVocab) {
-        if (!table.empty()) {
-          yielded.emplace_back(std::move(table), std::move(localVocab));
-        }
-      }};
-  rowAdder.setRowFilter(&filter);
+      3, handle, makeAllocator());
+  ad_utility::AddCombinedRowToIdTable rowAdder{1, IdTable{4, makeAllocator()},
+                                               handle, true, 1};
+  rowAdder.setRowFilter(std::move(filter));
   // The only pair of the left row in `a` fails, it becomes a candidate.
   rowAdder.setInput(a, right);
   rowAdder.addRow(0, 0);
   // The result is still empty, so the row adder drops the local vocab of `a`.
   rowAdder.setInput(b, right);
   rowAdder.addRow(0, 0);
-  rowAdder.finishPreviousLeftRows();
-  EXPECT_TRUE(std::move(rowAdder).toIdTableVocabPair().idTable_.empty());
-
-  ASSERT_EQ(yielded.size(), 1u);
-  const auto& [table, localVocab] = yielded.at(0);
+  const auto [table, localVocab] = std::move(rowAdder).toIdTableVocabPair();
   EXPECT_EQ(table, makeIdTableFromVector({{I(1), I(10), a.table_(0, 2), U},
                                           {I(1), I(20), I(0), U}}));
   EXPECT_THAT(localVocab.getAllWordsForTesting(), ::testing::Contains(word));

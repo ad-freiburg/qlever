@@ -12,6 +12,8 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
+#include <optional>
 #include <vector>
 
 #include "backports/concepts.h"
@@ -71,14 +73,14 @@ class AddCombinedRowToIdTable {
 
   // Identifies a row of a left input across calls to `setInput`.
   struct LeftRowId {
-    // The address of the data of the first column of the left input. It is
-    // only compared for equality and never dereferenced. It stays the same if
-    // the `IdTable` is moved, and it identifies the left input also when it is
-    // set again with another right input. It is only unique as long as the left
-    // input is alive, so a left input has to stay alive until
+    // The address of the data of the first column of the left input, as an
+    // integer, because it is only compared and never dereferenced. It stays
+    // the same if the `IdTable` is moved, and it identifies the left input also
+    // when it is set again with another right input. It is only unique as long
+    // as the left input is alive, so a left input has to stay alive until
     // `finishPreviousLeftRows` has been called for its rows. Otherwise, a later
     // input might get the same address.
-    const Id* leftTableIdentifier_;
+    std::uintptr_t leftTableIdentifier_;
     // The index of the row in that left input.
     size_t rowIdx_;
 
@@ -121,10 +123,8 @@ class AddCombinedRowToIdTable {
     // are written. `firstLeftRow` is the left row of the first of these rows.
     // The hook may append rows to `result` for left rows that are known to be
     // finished now. These rows may only contain values of the current left
-    // input, so that no local vocab has to be added. By default, nothing is
-    // done.
-    virtual void beforeWritingRows([[maybe_unused]] IdTable& result,
-                                   [[maybe_unused]] LeftRowId firstLeftRow) {}
+    // input, so that no local vocab has to be added.
+    virtual void beforeWritingRows(IdTable& result, LeftRowId firstLeftRow) = 0;
 
     // The rows `[begin, result.size())` of `result` have just been written
     // from the current left input, which `leftTableIdentifier` identifies
@@ -139,7 +139,7 @@ class AddCombinedRowToIdTable {
     virtual void filterWrittenRows(
         IdTable& result, size_t begin,
         ql::span<const TargetIndexAndRowIndices> matches,
-        const Id* leftTableIdentifier, const IdTableView<0>& leftColumns,
+        std::uintptr_t leftTableIdentifier, const IdTableView<0>& leftColumns,
         const LocalVocab& localVocab) = 0;
 
     // All left rows seen so far are finished. The hook may append rows to
@@ -169,7 +169,11 @@ class AddCombinedRowToIdTable {
 
   // Optional hook for an OPTIONAL join with a condition, see
   // `OptionalJoinRowFilter`.
-  OptionalJoinRowFilter* rowFilter_ = nullptr;
+  std::unique_ptr<OptionalJoinRowFilter> rowFilter_;
+  // The columns of the left input that are part of the result, which the
+  // `rowFilter_` gets. They are computed at the first call to it, because in a
+  // lazy join the inputs are not yet set when the filter is set.
+  std::optional<std::vector<ColumnIndex>> leftColumnsOfResult_;
 
  public:
   // Construct from the number of join columns, the two inputs, and the output.
@@ -213,12 +217,11 @@ class AddCombinedRowToIdTable {
     indexBuffer_.reserve(bufferSize);
   }
 
-  // Set the `rowFilter`, see `OptionalJoinRowFilter`. It must stay alive as
-  // long as rows are added.
-  void setRowFilter(OptionalJoinRowFilter* rowFilter) {
+  // Set the `rowFilter`, see `OptionalJoinRowFilter`.
+  void setRowFilter(std::unique_ptr<OptionalJoinRowFilter> rowFilter) {
     AD_CONTRACT_CHECK(rowFilter != nullptr && nextIndex_ == 0 &&
                       resultTable_.numColumns() > 0);
-    rowFilter_ = rowFilter;
+    rowFilter_ = std::move(rowFilter);
   }
 
   // Return the number of UNDEF values per column. With a `rowFilter_`, the
@@ -346,21 +349,17 @@ class AddCombinedRowToIdTable {
 
   // The caller calls this to promise that none of the left rows from the
   // previous calls to `addRow(s)` and `addOptionalRow` gets another partner.
-  // Then the buffered rows are written, the `rowFilter_` can append the rows it
-  // held back for these left rows, and these are passed to the blockwise
-  // callback. Without a `rowFilter_` this only writes the buffered rows. With a
-  // `rowFilter_`, this has to be called before a left input from which rows
-  // were added is destroyed, see `LeftRowId`.
+  // Then the buffered rows are written, and the `rowFilter_` can append the
+  // rows it held back for these left rows. These are passed on with the next
+  // `flush` or with the result. Without a `rowFilter_` this only writes the
+  // buffered rows. With a `rowFilter_`, this has to be called before a left
+  // input from which rows were added is destroyed, see `LeftRowId`.
   void finishPreviousLeftRows() {
     flush();
     if (rowFilter_ == nullptr) {
       return;
     }
-    size_t oldSize = resultTable_.size();
     rowFilter_->finishPreviousLeftRows(resultTable_, mergedVocab_);
-    if (resultTable_.size() != oldSize) {
-      invokeBlockwiseCallback();
-    }
   }
 
   // Move the result out after the last write. The function calls
@@ -395,7 +394,6 @@ class AddCombinedRowToIdTable {
   void flush() {
     cancellationHandle_->throwIfCancelled();
     auto& result = resultTable_;
-    size_t oldSize = result.size();
     AD_CORRECTNESS_CHECK(nextIndex_ == indexBuffer_.size() +
                                            optionalIndexBuffer_.size() ||
                          result.numColumns() == 0);
@@ -409,10 +407,9 @@ class AddCombinedRowToIdTable {
       return;
     }
     AD_CORRECTNESS_CHECK(inputLeftAndRight_.has_value());
-    if (rowFilter_ != nullptr) {
-      rowFilter_->beforeWritingRows(result, leftRowOfFirstBufferedRow());
-      oldSize = result.size();
-    }
+    applyRowFilterBeforeWriting();
+    // The rows that the `rowFilter_` has appended stay before the new rows.
+    const size_t oldSize = result.size();
     result.resize(oldSize + nextIndex_);
 
     // Precondition: `a` and `b` compare equal or at least one of them is UNDEF
@@ -519,20 +516,12 @@ class AddCombinedRowToIdTable {
       ++nextResultColIdx;
     }
 
-    if (rowFilter_ != nullptr) {
-      applyRowFilter(oldSize);
-    }
+    applyRowFilter(oldSize);
 
     indexBuffer_.clear();
     optionalIndexBuffer_.clear();
     nextIndex_ = 0;
-    invokeBlockwiseCallback();
-  }
-
- private:
-  // Pass the result to the `blockwiseCallback_`.
-  void invokeBlockwiseCallback() {
-    std::invoke(blockwiseCallback_, resultTable_, mergedVocab_);
+    std::invoke(blockwiseCallback_, result, mergedVocab_);
     // The current `IdTable`s might still be active, so we have to merge the
     // local vocabs again if all other sets were moved-out.
     if (resultTable_.empty()) {
@@ -560,6 +549,8 @@ class AddCombinedRowToIdTable {
       mergedVocab_.mergeWith(ql::ranges::ref_view{rangeOfNonNullVocabs});
     }
   }
+
+ private:
   const IdTableView<0>& inputLeft() const {
     return inputLeftAndRight_.value()[0];
   }
@@ -579,33 +570,48 @@ class AddCombinedRowToIdTable {
   }
 
   // The identifier of the current left input, see `LeftRowId`.
-  const Id* leftTableIdentifier() const {
+  std::uintptr_t leftTableIdentifier() const {
     AD_CORRECTNESS_CHECK(inputLeft().numColumns() > 0);
-    return inputLeft().getColumn(0).data();
+    return reinterpret_cast<std::uintptr_t>(inputLeft().getColumn(0).data());
   }
 
   // The left row of the first row in the buffers, which must not be empty.
   LeftRowId leftRowOfFirstBufferedRow() const {
-    const bool firstRowIsOptional =
-        !optionalIndexBuffer_.empty() &&
-        optionalIndexBuffer_.front().targetIndex_ == 0;
-    return {leftTableIdentifier(), firstRowIsOptional
-                                       ? optionalIndexBuffer_.front().rowIndex_
-                                       : indexBuffer_.at(0).rowIndices_[0]};
+    AD_CORRECTNESS_CHECK(nextIndex_ > 0);
+    if (!optionalIndexBuffer_.empty() &&
+        optionalIndexBuffer_.front().targetIndex_ == 0) {
+      return {leftTableIdentifier(), optionalIndexBuffer_.front().rowIndex_};
+    }
+    AD_CORRECTNESS_CHECK(indexBuffer_.front().targetIndex_ == 0);
+    return {leftTableIdentifier(), indexBuffer_.front().rowIndices_[0]};
+  }
+
+  // Call `beforeWritingRows` of the `rowFilter_`, if there is one.
+  void applyRowFilterBeforeWriting() {
+    if (rowFilter_ != nullptr) {
+      rowFilter_->beforeWritingRows(resultTable_, leftRowOfFirstBufferedRow());
+    }
   }
 
   // Pass the rows written by the current call to `flush` (which start at
-  // `oldSize`) to the `rowFilter_`.
+  // `oldSize`) to the `rowFilter_`, if there is one.
   void applyRowFilter(size_t oldSize) {
-    // The columns of the left input that are part of the result.
-    std::vector<ColumnIndex> leftColumns;
-    for (size_t col = keepJoinColumns_ ? 0 : numJoinColumns_;
-         col < inputLeft().numColumns(); ++col) {
-      leftColumns.push_back(col);
+    if (rowFilter_ == nullptr) {
+      return;
     }
+    const ColumnIndex firstLeftColumnIdx =
+        keepJoinColumns_ ? 0 : numJoinColumns_;
+    if (!leftColumnsOfResult_.has_value()) {
+      leftColumnsOfResult_ = ::ranges::to<std::vector<ColumnIndex>>(
+          ql::views::iota(firstLeftColumnIdx, inputLeft().numColumns()));
+    }
+    // All left inputs have the same columns.
+    AD_CORRECTNESS_CHECK(firstLeftColumnIdx + leftColumnsOfResult_->size() ==
+                         inputLeft().numColumns());
     rowFilter_->filterWrittenRows(
         resultTable_, oldSize, indexBuffer_, leftTableIdentifier(),
-        inputLeft().asColumnSubsetView(leftColumns), mergedVocab_);
+        inputLeft().asColumnSubsetView(leftColumnsOfResult_.value()),
+        mergedVocab_);
   }
 };
 }  // namespace ad_utility
