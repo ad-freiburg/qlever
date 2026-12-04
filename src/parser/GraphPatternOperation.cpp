@@ -22,25 +22,6 @@ std::string SparqlValues::variablesToString() const {
   return absl::StrJoin(_variables, "\t", Variable::AbslFormatter);
 }
 
-// _____________________________________________________________________________
-std::string SparqlValues::valuesToString() const {
-  auto tripleComponentVectorAsValueTuple =
-      [](const std::vector<TripleComponent>& v) -> std::string {
-    return absl::StrCat(
-        "(",
-        absl::StrJoin(v, " ",
-                      [](std::string* out, const TripleComponent& tc) {
-                        out->append(tc.toString());
-                      }),
-        ")");
-  };
-  return absl::StrJoin(
-      _values, " ",
-      [&](std::string* out, const std::vector<TripleComponent>& v) {
-        out->append(tripleComponentVectorAsValueTuple(v));
-      });
-}
-
 // Small anonymous helper function that is used in the definition of the member
 // functions of the `Subquery` class.
 namespace {

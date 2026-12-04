@@ -35,8 +35,17 @@ std::shared_ptr<QueryExecutionTree> makeValuesForSingleValue(
 
 // ____________________________________________________________________________
 qlm::string Values::getCacheKeyImpl() const {
-  return qlm::StrCat(allocator(), "VALUES (", parsedValues_.variablesToString(),
-                     ") { ", parsedValues_.valuesToString(), " }");
+  // Write each value with `toCacheKey`, so that different values always give
+  // different cache keys.
+  auto rowToString = [](const std::vector<TripleComponent>& row) {
+    return absl::StrCat(
+        "(", absl::StrJoin(row | ql::views::transform(&toCacheKey), " "), ")");
+  };
+  return qlm::StrCat(
+      allocator(), "VALUES (", parsedValues_.variablesToString(), ") { ",
+      absl::StrJoin(parsedValues_._values | ql::views::transform(rowToString),
+                    " "),
+      " }");
 }
 
 // ____________________________________________________________________________
