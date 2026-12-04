@@ -54,4 +54,16 @@ std::optional<DistanceBound> recognizeDistanceBound(const Conjunct& conjunct) {
   return DistanceBound{distance, maxMeters};
 }
 
+// _____________________________________________________________________________
+std::optional<VariableComparison> recognizeVariableBound(
+    const Conjunct& conjunct) {
+  const auto* comparison =
+      std::get_if<VariableComparison>(&conjunct.canonical_);
+  // `!=` is not a single range.
+  if (comparison == nullptr || comparison->op_ == Comparison::NE) {
+    return std::nullopt;
+  }
+  return *comparison;
+}
+
 }  // namespace filterFacts
