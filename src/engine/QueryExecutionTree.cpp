@@ -14,6 +14,7 @@
 #include "backports/StartsWithAndEndsWith.h"
 #include "backports/algorithm.h"
 #include "engine/MaterializedViews.h"
+#include "engine/filterFacts/Canonicalizer.h"
 #include "engine/operation/ColumnStrippingHelpers.h"
 #include "engine/operation/Distinct.h"
 #include "engine/operation/IndexScan.h"
@@ -147,6 +148,40 @@ QueryExecutionTree::getUpdatedQueryExecutionTreeWithPrefilterApplied(
     AD_CORRECTNESS_CHECK(result.value() != nullptr);
     // The prefiltered tree has a new root operation, on which the variables
     // that are hidden in this tree would be visible again.
+    rootOperation_->keepHiddenVariablesHidden(
+        *result.value()->getRootOperation());
+    AD_CORRECTNESS_CHECK(result.value()->getVariableColumns() ==
+                         getVariableColumns());
+  }
+  return result;
+}
+
+//_____________________________________________________________________________
+std::optional<std::shared_ptr<QueryExecutionTree>>
+QueryExecutionTree::getUpdatedQueryExecutionTreeWithFilterFactsApplied(
+    std::vector<filterFacts::Conjunct> conjuncts) const {
+  VariableToColumnMap varToColMap = getVariableColumns();
+  // A conjunct with a variable that is hidden in this tree talks about a
+  // different variable of the same name, so it is not passed. As for the
+  // prefilters, stripped variables are still part of the query.
+  ql::erase_if(conjuncts, [&varToColMap, this](const auto& conjunct) {
+    return ql::ranges::any_of(conjunct.expression_.containedVariables(),
+                              [&varToColMap, this](const Variable* variable) {
+                                return !varToColMap.contains(*variable) &&
+                                       !strippedVariables_.contains(*variable);
+                              });
+  });
+
+  if (conjuncts.empty()) {
+    return std::nullopt;
+  }
+  auto result =
+      rootOperation_->getUpdatedQueryExecutionTreeWithFilterFactsApplied(
+          conjuncts);
+  if (result.has_value()) {
+    AD_CORRECTNESS_CHECK(result.value() != nullptr);
+    // The new root operation would show the variables that this tree hides,
+    // so they are hidden again. The columns must stay the same.
     rootOperation_->keepHiddenVariablesHidden(
         *result.value()->getRootOperation());
     AD_CORRECTNESS_CHECK(result.value()->getVariableColumns() ==

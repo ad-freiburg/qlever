@@ -83,6 +83,11 @@ class Filter : public Operation {
   // be updated.
   void setPrefilterExpressionForChildren();
 
+  // Offer the facts of this FILTER (see `filterFacts::canonicalize`) to the
+  // `subtree_`, so that it can skip work. If the subtree uses them, it is
+  // replaced by its updated version. The FILTER itself stays unchanged.
+  void setFilterFactsForChildren();
+
   Result computeResult(bool requestLaziness) override;
 
   // Perform the actual filter operation of the data provided.

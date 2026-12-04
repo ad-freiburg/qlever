@@ -11,6 +11,7 @@
 #include "backports/algorithm.h"
 #include "engine/CallFixedSize.h"
 #include "engine/QueryExecutionTree.h"
+#include "engine/filterFacts/Canonicalizer.h"
 #include "engine/operation/ColumnStrippingHelpers.h"
 #include "engine/operation/ExistsJoin.h"
 #include "engine/sparqlExpressions/ExistsExpression.h"
@@ -37,6 +38,7 @@ Filter::Filter(QueryExecutionContext* qec,
   if (getRuntimeParameter<&RuntimeParameters::enablePrefilterOnIndexScans_>()) {
     setPrefilterExpressionForChildren();
   }
+  setFilterFactsForChildren();
 }
 
 // _____________________________________________________________________________
@@ -76,6 +78,16 @@ void Filter::setPrefilterExpressionForChildren() {
           std::move(prefilterPairs));
   if (optNewSubTree.has_value()) {
     _subtree = std::move(optNewSubTree.value());
+  }
+}
+
+//______________________________________________________________________________
+void Filter::setFilterFactsForChildren() {
+  auto newSubtree =
+      _subtree->getUpdatedQueryExecutionTreeWithFilterFactsApplied(
+          filterFacts::canonicalize(_expression));
+  if (newSubtree.has_value()) {
+    _subtree = std::move(newSubtree.value());
   }
 }
 

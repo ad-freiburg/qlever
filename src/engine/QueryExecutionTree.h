@@ -110,6 +110,14 @@ class QueryExecutionTree {
   getUpdatedQueryExecutionTreeWithPrefilterApplied(
       std::vector<Operation::PrefilterVariablePair> prefilterPairs) const;
 
+  // The implementation of this method calls
+  // `Operation::getUpdatedQueryExecutionTreeWithFilterFactsApplied()` for the
+  // root operation. Only the `conjuncts` whose variables are all visible in the
+  // `VariableToColumnMap` are passed.
+  std::optional<std::shared_ptr<QueryExecutionTree>>
+  getUpdatedQueryExecutionTreeWithFilterFactsApplied(
+      std::vector<filterFacts::Conjunct> conjuncts) const;
+
   // Call `Operation::makeTreeWithBindColumn` for the root operation, but only
   // if all the variables of the `BIND` expression are visible in this tree and
   // the target is not even a hidden variable of it. The variables that are
