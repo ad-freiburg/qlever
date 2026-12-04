@@ -20,6 +20,7 @@
 #include "engine/sparqlExpressions/NaryExpression.h"
 #include "engine/sparqlExpressions/PrefixMatchExpression.h"
 #include "engine/sparqlExpressions/SampleExpression.h"
+#include "util/VariableToColumnMapTestHelpers.h"
 
 using namespace sparqlExpression;
 using ad_utility::source_location;
@@ -320,9 +321,9 @@ TEST(PrefixMatchExpression, onGroupedVariableWithUnexpectedChildResult) {
 // Test the cache key.
 TEST(PrefixMatchExpression, getCacheKey) {
   using namespace ::testing;
-  VariableToColumnMap map;
-  map[Variable{"?first"}] = makeAlwaysDefinedColumn(0);
-  map[Variable{"?second"}] = makeAlwaysDefinedColumn(1);
+  auto map = makeVariableToColumnMap(
+      {{Variable{"?first"}, makeAlwaysDefinedColumn(0)},
+       {Variable{"?second"}, makeAlwaysDefinedColumn(1)}});
 
   auto expression = makePrefixMatch("?first", "alp");
   EXPECT_THAT(

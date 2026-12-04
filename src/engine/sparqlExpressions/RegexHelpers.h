@@ -23,14 +23,15 @@ inline constexpr std::string_view supportedRegexFlags = "imsU";
 // Merge the `flags` into the `regex`, such that RE2 applies them when
 // evaluating the result (RE2 has no separate notion of flags, they are part of
 // the regex). Return `std::nullopt` if `flags` contains a character that is not
-// one of the `supportedRegexFlags`. Note that `regex` is taken by value, so
-// that the case of empty `flags` (where it is returned unchanged) needs no
-// copy.
+// one of the `supportedRegexFlags`.
 //
-// This is the counterpart of `ensureIsValidRegexFlags` below for the case where
-// the flags are only known during the evaluation of a query, where an
-// unsupported flag has to yield `UNDEF` instead of an error. Both use the same
-// check.
+// NOTE 1: The `regex` is taken by value, so that the case of empty `flags`
+// (where it is returned unchanged) needs no copy.
+//
+// NOTE 2: This is the counterpart of `ensureIsValidRegexFlags` below for the
+// case where the flags are only known during the evaluation of a query, where
+// an unsupported flag has to yield `UNDEF` instead of an error. Both use the
+// same check.
 std::optional<std::string> mergeFlagsIntoRegex(std::string regex,
                                                std::string_view flags);
 
