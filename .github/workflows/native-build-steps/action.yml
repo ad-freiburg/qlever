@@ -44,7 +44,7 @@ runs:
           ${{fromJSON(inputs.matrix).additional-cmake-options}}
           -DBUILD_SHARED_LIBS=ON
           -DQLEVER_ONE_TEST_CASE_PER_FILE=ON
-          -DUSE_PRECOMPILED_HEADERS=${{fromJSON(inputs.matrix).compiler-version == 21 && 'ON' || 'OFF'}}
+          -DUSE_PRECOMPILED_HEADERS=${{fromJSON(inputs.matrix).precompiled-headers || (fromJSON(inputs.matrix).compiler-version == 21 && 'ON' || 'OFF')}}
           -DCHEAPER_COMPILATION=${{fromJSON(inputs.matrix).compiler-version == 11 && 'ON' || 'OFF'}}
           -DQLEVER_ALLOCATOR_BACKEND=${{fromJSON(inputs.matrix).allocator-backend || 'limit'}}
         # Run the E2E test only once with the index built in one go, but for
