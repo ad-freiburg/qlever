@@ -100,8 +100,8 @@ TEST(SplitLayoutId, makeFromDoubleIsLossless) {
 }
 
 // Test that the bytes of an `Id` are completely determined by its payload and
-// datatype (the padding is always zero), because the serialization copies the
-// raw bytes.
+// datatype (the padding is always zero), and that the serialization writes only
+// the payload and the datatype.
 TEST(SplitLayoutId, byteRepresentation) {
   // 8 bytes payload + 1 byte datatype + 7 bytes explicit padding.
   static_assert(sizeof(SplitLayoutId) == 16);
@@ -125,12 +125,13 @@ TEST(SplitLayoutId, byteRepresentation) {
   EXPECT_FALSE(
       bytesEqual(SplitLayoutId::makeFromInt(0), SplitLayoutId::makeFromInt(1)));
 
-  // The serialization copies these 16 bytes.
+  // The serialization writes only 9 of these 16 bytes.
   for (auto id : makeRandomIds<SplitLayoutId>()) {
     EXPECT_TRUE(bytesEqual(id, SplitLayoutId::fromBits(id.getBits())));
     ad_utility::serialization::ByteBufferWriteSerializer writer;
     writer << id;
-    EXPECT_EQ(std::move(writer).data().size(), sizeof(SplitLayoutId));
+    EXPECT_EQ(std::move(writer).data().size(),
+              SplitLayoutId::T::numSemanticallyUsedBytes);
   }
 }
 }  // namespace columnBasedIdTable::splitLayout

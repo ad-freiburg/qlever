@@ -134,7 +134,9 @@ static Result::Generator importBinaryGenerator(
 
   while (!serializer.isExhausted()) {
     cancellationHandle->throwIfCancelled();
-    auto firstId = serialization::read<Id::T>(serializer);
+    // Raw bytes like in `ExportBatch::addRow`, not `serialize` of `Id::T`.
+    Id::T firstId;
+    serialization::triviallySerialize(serializer, firstId);
     if (firstId != vocabMarker) {
       readRow(serializer, firstId, remoteColumns, rowBuffer, currentBatch);
       continue;
