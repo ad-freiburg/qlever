@@ -326,7 +326,9 @@ objectR : graphNode;
 
 
 triplesSameSubjectPath
-    : varOrTerm propertyListPathNotEmpty | triplesNodePath propertyListPath
+    : varOrTerm propertyListPathNotEmpty
+    | reifiedTriple propertyListPathNotEmpty
+    | triplesNodePath propertyListPath
     ;
 
 propertyListPath
@@ -477,6 +479,14 @@ tripleTermSubject
 
 tripleTermObject
     : var | iri | rdfLiteral | numericLiteral | booleanLiteral | blankNode | tripleTerm
+    ;
+
+// The reified-triple shorthand `<< s p o >>`, currently restricted to IRIs and
+// variables in the subject position of a triple pattern. The delimiters are
+// two separate `<` and `>` tokens instead of `<<` and `>>` tokens, so that
+// `?x<<iri>` remains a comparison with an IRI.
+reifiedTriple
+    : '<' '<' (sIri=iri | sVar=var) (pIri=iri | pVar=var | 'a') (oIri=iri | oVar=var) '>' '>'
     ;
 
 varOrIri

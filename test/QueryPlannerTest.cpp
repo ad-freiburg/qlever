@@ -13,7 +13,9 @@
 #include "./util/RuntimeParametersTestHelpers.h"
 #include "QueryPlannerTestHelpers.h"
 #include "engine/QueryPlanner.h"
+#include "engine/operation/CompactTripleTermScan.h"
 #include "engine/operation/RowNumber.h"
+#include "index/IndexImpl.h"
 #include "parser/GraphPatternOperation.h"
 #include "parser/MagicServiceQuery.h"
 #include "rdfTypes/Variable.h"
@@ -4823,4 +4825,260 @@ TEST(QueryPlanner, plannerAllocationsCountTowardsMemoryLimit) {
 
   // When the tree is destroyed, the memory is released again.
   EXPECT_EQ(allocator.amountMemoryLeft(), memoryLeftBefore);
+}
+
+namespace {
+constexpr std::string_view compactPrefixes = R"(
+  PREFIX : <https://example.org/>
+  PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
+)";
+
+// Build and reopen a compact index. The small batches force the same term
+// to be deduplicated across separate partial vocabularies.
+QueryExecutionContext* compactTermTestContext() {
+  ad_utility::testing::TestIndexConfig config{absl::StrCat(compactPrefixes, R"(
+    :r1 rdf:reifies <<( :alice :worksAt :acme )>> ; :source :news, :wire .
+    :r2 rdf:reifies <<( :alice :worksAt :acme )>> ; :source :news .
+    :r1 rdf:reifies <<( :alice :worksAt :acme )>>, <<( :alice :visits :acme )>> .
+    :r3 rdf:reifies <<( :bob :worksAt :beta )>> ; :source :blog .
+    :r4 rdf:reifies <<( :alice :knows :alice )>> ; :source :blog .
+    :r5 rdf:reifies <<( :alice :alice :alice )>> ; :source :wire .
+    :r6 rdf:reifies <<( :bob :bob :beta )>> ; :source :wire .
+    :r7 rdf:reifies <<( :bob :knows :knows )>> ; :source :news .
+    :r8 rdf:reifies :ordinary .
+    :alice :label :person .
+  )")};
+  config.additionalSettings = {{"experimental-compact-triple-terms", "true"},
+                               {"num-triples-per-batch", "2"}};
+  config.numThreads = 2;
+  config.parserBufferSize = 4_kB;
+  return ad_utility::testing::getQec(std::move(config));
+}
+
+// Compare projected rows as a multiset and check variable names so a leaked
+// internal binding fails the test even when the result is empty.
+void expectCompactTermRows(
+    QueryExecutionContext* qec, std::string_view query,
+    std::initializer_list<std::string_view> variables,
+    std::initializer_list<std::initializer_list<std::string_view>> rows) {
+  SCOPED_TRACE(query);
+  auto parsed = parseQuery(absl::StrCat(compactPrefixes, query));
+  std::vector<std::string> expectedVariables{variables.begin(),
+                                             variables.end()};
+  EXPECT_THAT(parsed.selectClause().getSelectedVariablesAsStrings(),
+              ::testing::UnorderedElementsAreArray(expectedVariables));
+  QueryPlanner planner{qec,
+                       std::make_shared<ad_utility::CancellationHandle<>>()};
+  auto tree = planner.createExecutionTree(parsed);
+  auto result = tree->getResult();
+  auto table = result->idTableView();
+  std::vector<std::vector<Id>> actual;
+  for (size_t row = 0; row < table.size(); ++row) {
+    auto& cells = actual.emplace_back();
+    for (auto variable : variables) {
+      auto column = tree->getVariableColumns()
+                        .at(Variable{std::string{variable}})
+                        .columnIndex_;
+      cells.push_back(table(row, column));
+    }
+  }
+  auto getId = ad_utility::testing::makeGetId(qec->getIndex());
+  std::vector<std::vector<Id>> expected;
+  for (const auto& row : rows) {
+    auto& cells = expected.emplace_back();
+    for (auto value : row) {
+      cells.push_back(getId(absl::StrCat("<https://example.org/", value, ">")));
+    }
+  }
+  EXPECT_THAT(actual, ::testing::UnorderedElementsAreArray(expected));
+}
+}  // namespace
+
+// Test all eight shorthand patterns against the same report and source data.
+TEST(QueryPlanner, compactTripleTermPatterns) {
+  auto* qec = compactTermTestContext();
+  auto expect = [&](std::string_view term, auto variables, auto rows) {
+    expectCompactTermRows(
+        qec, absl::StrCat("SELECT * WHERE { << ", term, " >> :source :news }"),
+        variables, rows);
+  };
+  using Vars = std::initializer_list<std::string_view>;
+  using Rows = std::initializer_list<std::initializer_list<std::string_view>>;
+
+  /* Check all eight patterns against the same source. The ground pattern
+     returns one row with no visible columns per matching report. */
+  expect(":alice :worksAt :acme", Vars{}, Rows{{}, {}});
+  expect("?s :worksAt :acme", Vars{"?s"}, Rows{{"alice"}, {"alice"}});
+  expect(":alice ?p :acme", Vars{"?p"},
+         Rows{{"worksAt"}, {"worksAt"}, {"visits"}});
+  expect(":alice :worksAt ?o", Vars{"?o"}, Rows{{"acme"}, {"acme"}});
+  expect("?s ?p :acme", Vars{"?s", "?p"},
+         Rows{{"alice", "worksAt"}, {"alice", "worksAt"}, {"alice", "visits"}});
+  expect("?s :worksAt ?o", Vars{"?s", "?o"},
+         Rows{{"alice", "acme"}, {"alice", "acme"}});
+  expect(":alice ?p ?o", Vars{"?p", "?o"},
+         Rows{{"worksAt", "acme"}, {"worksAt", "acme"}, {"visits", "acme"}});
+  expect("?s ?p ?o", Vars{"?s", "?p", "?o"},
+         Rows{{"alice", "worksAt", "acme"},
+              {"alice", "worksAt", "acme"},
+              {"alice", "visits", "acme"},
+              {"bob", "knows", "knows"}});
+  /* A fixed component absent from the index yields zero rows. */
+  expect(":alice :unknown ?o", Vars{"?o"}, Rows{});
+  expect("?s :unknown :acme", Vars{"?s"}, Rows{});
+  expect(":nobody ?p :acme", Vars{"?p"}, Rows{});
+}
+
+// Test repeated variables, joins, and the visibility and multiplicity of
+// reports.
+TEST(QueryPlanner, compactTripleTermReportJoins) {
+  auto* qec = compactTermTestContext();
+
+  /* Check each repeated position pair and all three together. The label
+     pattern also constrains the variable shared by subject and object. */
+  expectCompactTermRows(
+      qec,
+      "SELECT * { << ?x :knows ?x >> :source ?source . ?x :label :person }",
+      {"?x", "?source"}, {{"alice", "blog"}});
+  expectCompactTermRows(qec, "SELECT * { << ?x ?x ?o >> :source :wire }",
+                        {"?x", "?o"}, {{"alice", "alice"}, {"bob", "beta"}});
+  expectCompactTermRows(qec, "SELECT * { << ?s ?x ?x >> :source :news }",
+                        {"?s", "?x"}, {{"bob", "knows"}});
+  expectCompactTermRows(qec, "SELECT * { << ?x ?x ?x >> :source :wire }",
+                        {"?x"}, {{"alice"}});
+  // The all-equal term has a wire report and no news report.
+  expectCompactTermRows(qec, "SELECT * { << ?x ?x ?x >> :source :news }",
+                        {"?x"}, {});
+
+  /* Two reports yield news, a duplicate statement adds no row, and the first
+     report also yields wire. DISTINCT collapses the two news rows. */
+  expectCompactTermRows(
+      qec, "SELECT * { << :alice :worksAt :acme >> :source ?source }",
+      {"?source"}, {{"news"}, {"news"}, {"wire"}});
+  expectCompactTermRows(
+      qec,
+      "SELECT DISTINCT ?source { << :alice :worksAt :acme >> :source ?source }",
+      {"?source"}, {{"news"}, {"wire"}});
+
+  /* Check that ordinary reification remains queryable. No input statement
+     asserts that Alice works at Acme, so the ordinary pattern is empty. */
+  expectCompactTermRows(qec, "SELECT * { ?r rdf:reifies ?o }", {"?r", "?o"},
+                        {{"r8", "ordinary"}});
+  expectCompactTermRows(qec, "SELECT * { :alice :worksAt ?o }", {"?o"}, {});
+  expectCompactTermRows(qec, "SELECT * { ?s :label :person }", {"?s"},
+                        {{"alice"}});
+}
+
+// Test that compact terms retain RDF identity when their IRIs are encoded.
+TEST(QueryPlanner, compactTripleTermEncodedIris) {
+  for (bool encodeIris : {false, true}) {
+    SCOPED_TRACE(encodeIris);
+    ad_utility::testing::TestIndexConfig config{
+        absl::StrCat(compactPrefixes, R"(
+      PREFIX id: <https://example.org/id/>
+      :r1 rdf:reifies <<( id:1 id:2 id:3 )>> .
+      :r2 rdf:reifies <<( id:1 id:2 id:3 )>> .
+      :r1 rdf:reifies <<( id:1 id:2 id:3 )>> .
+      :r3 rdf:reifies <<( id:1 id:2 :plain )>> .
+      :r1 :source :news .
+      :r2 :source :news .
+      :r3 :source :news .
+    )")};
+    config.additionalSettings = {{"experimental-compact-triple-terms", "true"},
+                                 {"num-triples-per-batch", "1"}};
+    config.parseInParallel = false;
+    config.numThreads = 2;
+    if (encodeIris) {
+      config.encodedPrefixesWithoutAngleBrackets =
+          std::vector<std::string>{"https://example.org/id/"};
+    }
+
+    /* Build and reopen with one input triple per batch. The repeated claim
+       shares one dictionary entry, and the claim with a plain object has
+       its own entry. */
+    auto* qec = ad_utility::testing::getQec(std::move(config));
+    const auto& index = qec->getIndex();
+    const auto& metadata = index.getImpl().configurationJson();
+    EXPECT_EQ(
+        metadata.at("experimental-compact-triple-term-count").get<size_t>(),
+        2u);
+    auto getId = ad_utility::testing::makeGetId(index);
+    const auto expectedDatatype =
+        encodeIris ? Datatype::EncodedVal : Datatype::VocabIndex;
+    for (const auto* component : {"1", "2", "3"}) {
+      EXPECT_EQ(getId(absl::StrCat("<https://example.org/id/", component, ">"))
+                    .getDatatype(),
+                expectedDatatype);
+    }
+    EXPECT_EQ(getId("<https://example.org/plain>").getDatatype(),
+              Datatype::VocabIndex);
+
+    /* A fixed lookup must find the two distinct reports. A variable scan
+       must return the original components, including the plain object. */
+    expectCompactTermRows(qec, R"(PREFIX id: <https://example.org/id/>
+                SELECT * { << id:1 id:2 id:3 >> :source ?source })",
+                          {"?source"}, {{"news"}, {"news"}});
+    expectCompactTermRows(qec, "SELECT * { << ?s ?p ?o >> :source :news }",
+                          {"?s", "?p", "?o"},
+                          {{"id/1", "id/2", "id/3"},
+                           {"id/1", "id/2", "id/3"},
+                           {"id/1", "id/2", "plain"}});
+  }
+}
+
+// Test that compact indexing rejects a literal component even when the
+// other components are encoded IRIs.
+TEST(QueryPlanner, compactTripleTermRejectsLiteralComponent) {
+  ad_utility::testing::TestIndexConfig config{absl::StrCat(compactPrefixes, R"(
+    PREFIX id: <https://example.org/id/>
+    :r rdf:reifies <<( id:1 id:2 3 )>> .
+  )")};
+  config.additionalSettings = {{"experimental-compact-triple-terms", "true"}};
+  config.encodedPrefixesWithoutAngleBrackets =
+      std::vector<std::string>{"https://example.org/id/"};
+  config.numThreads = 2;
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      ad_utility::testing::makeTestIndex(std::move(config)),
+      HasSubstr("consist of three IRIs"));
+}
+
+// Test that a compact object lookup produces term IDs in advertised sort order.
+TEST(QueryPlanner, compactTripleTermScanSortOrder) {
+  auto* qec = compactTermTestContext();
+  auto scan = ad_utility::makeExecutionTree<CompactTripleTermScan>(
+      qec,
+      std::array{TripleComponent{Variable{"?s"}},
+                 TripleComponent{Variable{"?p"}},
+                 TripleComponent{iri("<https://example.org/acme>")}},
+      Variable{"?term"});
+  EXPECT_THAT(scan->resultSortedOn(), ::testing::ElementsAre(2));
+  auto result = scan->getResult();
+  EXPECT_THAT(result->sortedBy(), ::testing::ElementsAre(2));
+  auto table = result->idTableView();
+  ASSERT_EQ(table.numRows(), 2u);
+  EXPECT_EQ(table(0, 2).getDatatype(), Datatype::TripleTermIndex);
+  EXPECT_EQ(table(1, 2).getDatatype(), Datatype::TripleTermIndex);
+  EXPECT_LT(table(0, 2), table(1, 2));
+}
+
+// Test that the shorthand is rejected with a clear message where the compact
+// scan cannot answer it.
+TEST(QueryPlanner, compactTripleTermShorthandRequiresCompactDefaultGraph) {
+  using ::testing::HasSubstr;
+  const auto query = absl::StrCat(
+      compactPrefixes, "SELECT * { << ?s ?p ?o >> :source ?source }");
+
+  /* An index without compact triple terms has no dictionary to scan. */
+  AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
+      h::parseAndPlan(query, ad_utility::testing::getQec()),
+      HasSubstr("requires an index that was built with"),
+      NotSupportedException);
+
+  /* The compact dictionary only covers the default graph. */
+  AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
+      h::parseAndPlan(absl::StrCat(compactPrefixes,
+                                   "SELECT * { GRAPH ?g { << ?s ?p ?o >> "
+                                   ":source ?source } }"),
+                      compactTermTestContext()),
+      HasSubstr("only supported in the default graph"), NotSupportedException);
 }

@@ -28,6 +28,7 @@
 #include "engine/AddCombinedRowToTable.h"
 #include "global/FileSuffixConstants.h"
 #include "global/RuntimeParameters.h"
+#include "index/CompactTripleTerms.h"
 #include "index/Index.h"
 #include "index/IndexFormatConverter.h"
 #include "index/IndexFormatVersion.h"
@@ -37,6 +38,7 @@
 #include "index/chunkwisePermutationWriter/ChunkwisePermutationWriter.h"
 #include "parser/AsyncRdfParserBase.h"
 #include "parser/AsyncSerialParserAdapter.h"
+#include "rdfTypes/TripleTermShorthand.h"
 #ifndef QLEVER_REDUCED_FEATURE_SET_FOR_CPP17
 #include "parser/RdfAsyncMultifileParser.h"
 #endif
@@ -733,21 +735,31 @@ class ConversionOutput {
   // comparator depends on `loadAllPermutations()` and hence is only known at
   // runtime.
   static Sorters::SorterPtr makeFirstPermutationSorter(
-      IndexImpl& index, std::string_view permutationName) {
+      IndexImpl& index, std::string_view permutationName,
+      ad_utility::MemorySize sorterMemory) {
     if (index.loadAllPermutations()) {
-      return index.makeSorterPtr<FirstPermutation>(permutationName);
+      return index.makeSorterPtr<FirstPermutation>(permutationName,
+                                                   sorterMemory);
     }
-    return index.makeSorterPtr<SortByPSO>(permutationName);
+    return index.makeSorterPtr<SortByPSO>(permutationName, sorterMemory);
   }
 
  public:
   // Create the two sorters. The names have to be unique for one index build
   // (see `IndexImpl::makeSorter`).
   ConversionOutput(IndexImpl& index, std::string_view firstPermutationName,
-                   std::string_view internalTriplesName)
-      : sorters_{makeFirstPermutationSorter(index, firstPermutationName),
+                   std::string_view internalTriplesName,
+                   ad_utility::MemorySize sorterMemory)
+      : sorters_{makeFirstPermutationSorter(index, firstPermutationName,
+                                            sorterMemory),
                  index.makeSorterPtr<SortByPSO, NumColumnsIndexBuilding>(
-                     internalTriplesName)} {}
+                     internalTriplesName, sorterMemory)} {}
+
+  // Send a finalized report-to-term link to the internal PSO sorter.
+  void pushCompactLink(const IdRow& link) {
+    sorters_.internalTriplesPso_->push(link);
+    ++numTriplesConverted_;
+  }
 
   // Push a block of normal `triples` and a block of `internalTriples` to their
   // respective sorters and report the progress. Both blocks are views, because
@@ -779,16 +791,35 @@ auto IndexImpl::convertPartialToGlobalIds(
   AD_LOG_INFO << "Converting triples from local IDs to global IDs ..."
               << std::endl;
 
-  ad_utility::Synchronized<ConversionOutput> output{*this, "first",
-                                                    "internalTriples"};
+  using namespace qlever::compactTerms;
+  const bool compact = compactTripleTerms_;
+  // Compact builds additionally sort the term occurrences and the object order
+  // (see below), so they split the same memory limit between more sorters.
+  const auto sorterMemory =
+      memoryLimitIndexBuilding() /
+      (NUM_EXTERNAL_SORTERS_AT_SAME_TIME + (compact ? 2 : 0));
+  ad_utility::Synchronized<ConversionOutput> output{
+      *this, "first", "internalTriples", sorterMemory};
+
+  using CompactSorter = ExternalSorter<SortByColumns, 0>;
+  ad_utility::Synchronized<std::optional<CompactSorter>> occurrences;
+  if (compact) {
+    // Store components and link in the same row so the merge can assign the
+    // term ID and emit the corresponding report link without buffering it.
+    constexpr std::array<ColumnIndex, 3> termOrder{1, 2, 0};
+    occurrences.wlock()->emplace(
+        onDiskBase_ + ".compact-occurrences-sorter.dat", 6, sorterMemory,
+        allocator_, ad_utility::DEFAULT_BLOCKSIZE_EXTERNAL_ID_TABLE,
+        SortByColumns{termOrder});
+  }
 
   // Convert the triples that were mapped using the partial vocabulary with
   // index `partialVocabIdx` and push them to the sorters. The partial
   // vocabulary and its triples were written as a pair by a single worker in
   // `buildPartialVocabularies`, so this function needs nothing but the
   // `partialVocabIdx`.
-  auto convertTriplesOfPartialVocabulary = [this, &output,
-                                            &isQLeverInternalTriple](
+  auto convertTriplesOfPartialVocabulary = [this, &output, &occurrences,
+                                            compact, &isQLeverInternalTriple](
                                                size_t partialVocabIdx) {
     // The mapping from the partial IDs of this partial vocabulary to the global
     // IDs. Its file is not needed anymore once the mapping has been read.
@@ -810,10 +841,29 @@ auto IndexImpl::convertPartialToGlobalIds(
     // Partitioning makes each of the two kinds of triples contiguous, so that
     // each of them can be copied to its sorter in one go. The QLever-internal
     // triples come first.
+    auto end = triples.end();
+    if (compact) {
+      auto records = occurrences.wlock();
+      for (size_t i = 0; i < triples.numRows(); ++i) {
+        if (triples(i, 3) != scratchMarker) {
+          continue;
+        }
+        AD_CORRECTNESS_CHECK(i + 1 < triples.numRows());
+        (*records)->push(std::array<Id, 6>{
+            triples(i, 0), triples(i, 1), triples(i, 2), triples(i + 1, 0),
+            triples(i + 1, 1), triples(i + 1, 3)});
+        // Both scratch rows have now been consumed. Mark the adjacent link
+        // row too so neither row can reach a persisted permutation.
+        triples(++i, 3) = scratchMarker;
+      }
+      end = std::partition(triples.begin(), end, [](const auto& row) {
+        return row[3] != scratchMarker;
+      });
+    }
     auto normalTriples =
-        std::partition(triples.begin(), triples.end(), isQLeverInternalTriple);
+        std::partition(triples.begin(), end, isQLeverInternalTriple);
     size_t numInternalTriples = normalTriples - triples.begin();
-    size_t numNormalTriples = triples.size() - numInternalTriples;
+    size_t numNormalTriples = end - normalTriples;
     output.wlock()->push(triples.subView(numInternalTriples, numNormalTriples),
                          triples.subView(0, numInternalTriples));
   };
@@ -855,6 +905,52 @@ auto IndexImpl::convertPartialToGlobalIds(
   // them has thrown.
   ad_utility::runTasksInParallel(std::move(tasks));
 
+  if (compact) {
+    constexpr std::array<ColumnIndex, 2> objectOrder{0, 1};
+    CompactSorter objects{onDiskBase_ + ".compact-object-order-sorter.dat",
+                          2,
+                          sorterMemory,
+                          allocator_,
+                          ad_utility::DEFAULT_BLOCKSIZE_EXTERNAL_ID_TABLE,
+                          SortByColumns{objectOrder}};
+    DictionaryWriter dictionaryWriter{
+        ad_utility::serialization::FileWriteSerializer{onDiskBase_ + suffix}};
+    size_t numTerms = 0;
+    {
+      auto records = occurrences.wlock();
+      auto sorters = output.wlock();
+      std::optional<Components> previous;
+      // The merge groups equal global components from all parser batches.
+      // Assign the same ordinal to every report of a distinct term.
+      for (const auto& block : (*records)->getSortedBlocks()) {
+        for (const auto& row : block) {
+          const Components term{row[0], row[1], row[2]};
+          if (!previous || *previous != term) {
+            dictionaryWriter.push(term);
+            objects.push(std::array<Id, 2>{term[2], makeId(numTerms)});
+            previous = term;
+            ++numTerms;
+          }
+          sorters->pushCompactLink(
+              {row[3], row[4], makeId(numTerms - 1), row[5]});
+        }
+      }
+      records->reset();
+    }
+    std::move(dictionaryWriter).serializer().close();
+
+    ObjectOrderWriter objectWriter{
+        ad_utility::serialization::FileWriteSerializer{onDiskBase_ +
+                                                       objectOrderSuffix}};
+    for (const auto& block : objects.getSortedBlocks()) {
+      for (const auto& row : block) {
+        const Id termId = row[1];
+        objectWriter.push(termId.getTripleTermIndex().get());
+      }
+    }
+    std::move(objectWriter).serializer().close();
+    configurationJson_[countKey] = numTerms;
+  }
   return output.wlock()->finish();
 }
 
@@ -1137,6 +1233,15 @@ void IndexImpl::createFromOnDiskIndex(const std::string& onDiskBase,
                                       bool persistUpdatesOnDisk) {
   setOnDiskBase(onDiskBase);
   readConfiguration();
+  if (compactTripleTerms_) {
+    AD_CONTRACT_CHECK(
+        !persistUpdatesOnDisk,
+        "Updates are not supported on an index with compact triple terms");
+    // Fail at startup if the dictionary is missing or does not match the
+    // configuration, rather than on the first query.
+    const qlever::compactTerms::MappedDictionary dictionary{onDiskBase_,
+                                                            configurationJson_};
+  }
   vocab_.readFromFile(onDiskBase_ + VOCAB_SUFFIX);
 
   AD_LOG_DEBUG << "Number of words in internal and external vocabulary: "
@@ -1377,6 +1482,10 @@ std::vector<ql::filesystem::path> IndexImpl::allIndexFiles(
   addPermutationFiles(std::bool_constant<false>{}, onDiskBase);
   addPermutationFiles(std::bool_constant<true>{},
                       absl::StrCat(onDiskBase, QLEVER_INTERNAL_INDEX_INFIX));
+
+  addIfExists(absl::StrCat(onDiskBase, qlever::compactTerms::suffix));
+  addIfExists(
+      absl::StrCat(onDiskBase, qlever::compactTerms::objectOrderSuffix));
 
   // Files with a fixed name. The optional ones (settings, persisted updates,
   // text index) are simply skipped by `addIfExists` when they do not exist.
@@ -1638,6 +1747,8 @@ void IndexImpl::applyGeoPointEncoding() {
 // _____________________________________________________________________________
 void IndexImpl::applyConfiguration(const nlohmann::json& configuration) {
   configurationJson_ = configuration;
+  compactTripleTerms_ =
+      configurationJson_.value(qlever::compactTerms::setting, false);
   if (configurationJson_.find("git-hash") != configurationJson_.end()) {
     AD_LOG_INFO << "The git hash used to build this index was "
                 << configurationJson_["git-hash"] << std::endl;
@@ -1834,6 +1945,49 @@ ad_utility::HashMap<std::string, size_t> IndexImpl::computeHasWordFrequencies(
 // ___________________________________________________________________________
 ProcessedTriple IndexImpl::processTriple(TurtleTriple&& triple) const {
   ProcessedTriple result;
+  if (compactTripleTerms_) {
+    AD_CONTRACT_CHECK(
+        triple.graphIri_ ==
+            TripleComponent{qlever::specialIds().at(DEFAULT_GRAPH_IRI)},
+        "Compact triple terms are only supported in the default graph");
+    if (triple.object_.isTripleTerm()) {
+      // The Turtle parser may already have encoded any of these IRIs.
+      auto isIri = [](const TripleComponent& value) {
+        return value.isIri() || (value.isId() && value.getId().getDatatype() ==
+                                                     Datatype::EncodedVal);
+      };
+      const auto predicate =
+          triple.predicate_.isIri()
+              ? triple.predicate_.getIri().toStringRepresentation()
+              : encodedIriManager().toString(triple.predicate_.getId());
+      const auto& term = triple.object_.getTripleTerm();
+      AD_CONTRACT_CHECK(
+          predicate == ad_utility::triple_component::rdfReifies &&
+              isIri(term.subject()) && isIri(term.predicate()) &&
+              isIri(term.object()),
+          "Compact triple terms must be the object of rdf:reifies and consist "
+          "of three IRIs");
+      auto component = [this](const TripleComponent& value) {
+        if (auto id = toValueIdIfNotString(value, &encodedIriManager())) {
+          return PossiblyExternalizedTripleComponent{TripleComponent{*id}};
+        }
+        return PossiblyExternalizedTripleComponent{
+            value,
+            vocab_.shouldBeExternalized(toRdfLiteralView(value).value())};
+      };
+      // Emit two adjacent scratch rows that `convertPartialToGlobalIds`
+      // consumes as a pair: the term's components, marked by `scratchMarker`
+      // in the graph column, and the report link, whose object is a
+      // placeholder for the term ID that is only assigned after the merge.
+      result.triple_ = {component(term.subject()), component(term.predicate()),
+                        component(term.object()),
+                        TripleComponent{qlever::compactTerms::scratchMarker}};
+      result.tripleTermRows_.push_back(
+          {component(triple.subject_), component(triple.predicate_),
+           component(triple.graphIri_), component(triple.graphIri_)});
+      return result;
+    }
+  }
   auto& resultTriple = result.triple_;
   if (triple.object_.isLiteral()) {
     const auto& lit = triple.object_.getLiteral();
@@ -1916,6 +2070,11 @@ void IndexImpl::readIndexBuilderSettings() {
   // A copy, because `operator[]` below is not allowed on a `const` JSON for a
   // missing key. If there are no settings, then default values are used.
   nlohmann::json j = settingsJson_;
+
+  if (j.is_object() && j.value(qlever::compactTerms::setting, false)) {
+    compactTripleTerms_ = true;
+    configurationJson_[qlever::compactTerms::setting] = true;
+  }
 
   if (j.find("prefixes-external") != j.end()) {
     vocab_.initializeExternalizePrefixes(j["prefixes-external"]);
@@ -2363,7 +2522,9 @@ void IndexImpl::createOSPAndOPS(size_t numColumns, Input sortedTriples,
 
 // _____________________________________________________________________________
 template <typename Comparator, size_t I, bool returnPtr>
-auto IndexImpl::makeSorterImpl(std::string_view permutationName) const {
+auto IndexImpl::makeSorterImpl(
+    std::string_view permutationName,
+    std::optional<ad_utility::MemorySize> sorterMemory) const {
   using Sorter = ExternalSorter<Comparator, I>;
   auto apply = [](auto&&... args) {
     if constexpr (returnPtr) {
@@ -2373,7 +2534,8 @@ auto IndexImpl::makeSorterImpl(std::string_view permutationName) const {
     }
   };
   return apply(absl::StrCat(onDiskBase_, ".", permutationName, "-sorter.dat"),
-               memoryLimitIndexBuilding() / NUM_EXTERNAL_SORTERS_AT_SAME_TIME,
+               sorterMemory.value_or(memoryLimitIndexBuilding() /
+                                     NUM_EXTERNAL_SORTERS_AT_SAME_TIME),
                allocator_);
 }
 
@@ -2386,8 +2548,9 @@ ExternalSorter<Comparator, I> IndexImpl::makeSorter(
 // _____________________________________________________________________________
 template <typename Comparator, size_t I>
 std::unique_ptr<ExternalSorter<Comparator, I>> IndexImpl::makeSorterPtr(
-    std::string_view permutationName) const {
-  return makeSorterImpl<Comparator, I, true>(permutationName);
+    std::string_view permutationName,
+    std::optional<ad_utility::MemorySize> sorterMemory) const {
+  return makeSorterImpl<Comparator, I, true>(permutationName, sorterMemory);
 }
 
 // _____________________________________________________________________________
@@ -2463,6 +2626,9 @@ void IndexImpl::writePatternsToFile() const {
 void IndexImpl::loadConfigFromOldIndex(const std::string& newName,
                                        const IndexImpl& other,
                                        const nlohmann::json& newStats) {
+  AD_CONTRACT_CHECK(
+      !other.hasCompactTripleTerms(),
+      "Rebuilding a compact term index from updates is unsupported");
   // Copy the relevant information from an existing index to rebuild the new
   // index and write a fresh configuration file for a new index.
   setOnDiskBase(newName);

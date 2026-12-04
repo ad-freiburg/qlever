@@ -315,49 +315,50 @@ class SparqlAutomaticParser : public antlr4::Parser {
     RuleTripleTerm = 120,
     RuleTripleTermSubject = 121,
     RuleTripleTermObject = 122,
-    RuleVarOrIri = 123,
-    RuleVar = 124,
-    RuleGraphTerm = 125,
-    RuleExpression = 126,
-    RuleConditionalOrExpression = 127,
-    RuleConditionalAndExpression = 128,
-    RuleValueLogical = 129,
-    RuleRelationalExpression = 130,
-    RuleNumericExpression = 131,
-    RuleAdditiveExpression = 132,
-    RuleMultiplicativeExpressionWithSign = 133,
-    RulePlusSubexpression = 134,
-    RuleMinusSubexpression = 135,
-    RuleMultiplicativeExpressionWithLeadingSignButNoSpace = 136,
-    RuleMultiplicativeExpression = 137,
-    RuleMultiplyOrDivideExpression = 138,
-    RuleMultiplyExpression = 139,
-    RuleDivideExpression = 140,
-    RuleUnaryExpression = 141,
-    RulePrimaryExpression = 142,
-    RuleBrackettedExpression = 143,
-    RuleBuiltInCall = 144,
-    RuleRegexExpression = 145,
-    RuleLangExpression = 146,
-    RuleSubstringExpression = 147,
-    RuleStrReplaceExpression = 148,
-    RuleExistsFunc = 149,
-    RuleNotExistsFunc = 150,
-    RuleAggregate = 151,
-    RuleIriOrFunction = 152,
-    RuleRdfLiteral = 153,
-    RuleNumericLiteral = 154,
-    RuleNumericLiteralUnsigned = 155,
-    RuleNumericLiteralPositive = 156,
-    RuleNumericLiteralNegative = 157,
-    RuleBooleanLiteral = 158,
-    RuleString = 159,
-    RuleIri = 160,
-    RulePrefixedName = 161,
-    RuleBlankNode = 162,
-    RuleIriref = 163,
-    RulePnameLn = 164,
-    RulePnameNs = 165
+    RuleReifiedTriple = 123,
+    RuleVarOrIri = 124,
+    RuleVar = 125,
+    RuleGraphTerm = 126,
+    RuleExpression = 127,
+    RuleConditionalOrExpression = 128,
+    RuleConditionalAndExpression = 129,
+    RuleValueLogical = 130,
+    RuleRelationalExpression = 131,
+    RuleNumericExpression = 132,
+    RuleAdditiveExpression = 133,
+    RuleMultiplicativeExpressionWithSign = 134,
+    RulePlusSubexpression = 135,
+    RuleMinusSubexpression = 136,
+    RuleMultiplicativeExpressionWithLeadingSignButNoSpace = 137,
+    RuleMultiplicativeExpression = 138,
+    RuleMultiplyOrDivideExpression = 139,
+    RuleMultiplyExpression = 140,
+    RuleDivideExpression = 141,
+    RuleUnaryExpression = 142,
+    RulePrimaryExpression = 143,
+    RuleBrackettedExpression = 144,
+    RuleBuiltInCall = 145,
+    RuleRegexExpression = 146,
+    RuleLangExpression = 147,
+    RuleSubstringExpression = 148,
+    RuleStrReplaceExpression = 149,
+    RuleExistsFunc = 150,
+    RuleNotExistsFunc = 151,
+    RuleAggregate = 152,
+    RuleIriOrFunction = 153,
+    RuleRdfLiteral = 154,
+    RuleNumericLiteral = 155,
+    RuleNumericLiteralUnsigned = 156,
+    RuleNumericLiteralPositive = 157,
+    RuleNumericLiteralNegative = 158,
+    RuleBooleanLiteral = 159,
+    RuleString = 160,
+    RuleIri = 161,
+    RulePrefixedName = 162,
+    RuleBlankNode = 163,
+    RuleIriref = 164,
+    RulePnameLn = 165,
+    RulePnameNs = 166
   };
 
   explicit SparqlAutomaticParser(antlr4::TokenStream* input);
@@ -500,6 +501,7 @@ class SparqlAutomaticParser : public antlr4::Parser {
   class TripleTermContext;
   class TripleTermSubjectContext;
   class TripleTermObjectContext;
+  class ReifiedTripleContext;
   class VarOrIriContext;
   class VarContext;
   class GraphTermContext;
@@ -1834,6 +1836,7 @@ class SparqlAutomaticParser : public antlr4::Parser {
     virtual size_t getRuleIndex() const override;
     VarOrTermContext* varOrTerm();
     PropertyListPathNotEmptyContext* propertyListPathNotEmpty();
+    ReifiedTripleContext* reifiedTriple();
     TriplesNodePathContext* triplesNodePath();
     PropertyListPathContext* propertyListPath();
 
@@ -2332,6 +2335,28 @@ class SparqlAutomaticParser : public antlr4::Parser {
   };
 
   TripleTermObjectContext* tripleTermObject();
+
+  class ReifiedTripleContext : public antlr4::ParserRuleContext {
+   public:
+    SparqlAutomaticParser::IriContext* sIri = nullptr;
+    SparqlAutomaticParser::VarContext* sVar = nullptr;
+    SparqlAutomaticParser::IriContext* pIri = nullptr;
+    SparqlAutomaticParser::VarContext* pVar = nullptr;
+    SparqlAutomaticParser::IriContext* oIri = nullptr;
+    SparqlAutomaticParser::VarContext* oVar = nullptr;
+    ReifiedTripleContext(antlr4::ParserRuleContext* parent,
+                         size_t invokingState);
+    virtual size_t getRuleIndex() const override;
+    std::vector<IriContext*> iri();
+    IriContext* iri(size_t i);
+    std::vector<VarContext*> var();
+    VarContext* var(size_t i);
+
+    virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
+    virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+  };
+
+  ReifiedTripleContext* reifiedTriple();
 
   class VarOrIriContext : public antlr4::ParserRuleContext {
    public:

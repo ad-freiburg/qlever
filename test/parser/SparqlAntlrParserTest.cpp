@@ -24,6 +24,7 @@
 #include "parser/ConstructClause.h"
 #include "parser/SparqlParserHelpers.h"
 #include "parser/sparqlParser/SparqlQleverVisitor.h"
+#include "rdfTypes/TripleTermShorthand.h"
 #include "util/SourceLocation.h"
 
 namespace {
@@ -956,6 +957,40 @@ TEST(SparqlParser, propertyListPathNotEmpty) {
                ::testing::FieldsAre(internal1, V("?d"), V("?e")),
                ::testing::FieldsAre(internal0, bar, internal2),
                ::testing::FieldsAre(internal2, bar, V("?e")))));
+}
+
+// Test that the reified-triple shorthand is lowered to the marker patterns of
+// `rdfTypes/TripleTermShorthand.h`, with and without spaces around `<<` and
+// `>>`.
+TEST(SparqlParser, reifiedTripleShorthand) {
+  using namespace ad_utility::triple_component;
+  auto expectTriples = ExpectCompleteParse<&Parser::triplesSameSubjectPath>{};
+  auto role = [](std::string_view name) {
+    return PathIri(tripleTermComponentPredicate(name).toStringRepresentation());
+  };
+  const auto reifies =
+      PathIri(tripleTermReifierPredicate().toStringRepresentation());
+  // The visitor creates the term variable before the reifier variable.
+  const Var term{absl::StrCat(QLEVER_INTERNAL_VARIABLE_PREFIX, 0)};
+  const Var reifier{absl::StrCat(QLEVER_INTERNAL_VARIABLE_PREFIX, 1)};
+  auto lowered = [&](GraphTerm subject, GraphTerm predicate, GraphTerm object) {
+    return std::vector<ad_utility::sparql_types::TripleWithPropertyPath>{
+        {std::move(subject), role("subject"), term},
+        {term, role("predicate"), std::move(predicate)},
+        {term, role("object"), std::move(object)},
+        {reifier, reifies, term},
+        {reifier, PathIri("<q>"), Var{"?v"}}};
+  };
+
+  for (std::string input : {"<< ?s ?p <o> >> <q> ?v", "<<?s ?p <o>>> <q> ?v"}) {
+    expectTriples(input, lowered(Var{"?s"}, Var{"?p"}, iri("<o>")));
+  }
+  for (std::string input : {"<< <s> a ?o >> <q> ?v", "<<<s> a ?o>> <q> ?v"}) {
+    expectTriples(
+        input, lowered(iri("<s>"),
+                       iri("<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>"),
+                       Var{"?o"}));
+  }
 }
 
 TEST(SparqlParser, triplesSameSubjectPath) {

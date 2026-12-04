@@ -300,6 +300,9 @@ struct ProcessedTriple {
   Triple triple_;
   std::string langtag_;
   ad_utility::HashMap<std::string, size_t> wordFrequencies_;
+  // Rows that must directly follow `triple_`. Used for the report link of a
+  // compact triple term (see `IndexImpl::processTriple`).
+  std::vector<Triple> tripleTermRows_;
 };
 
 // The Ids of a triple, once its string components have been mapped via an
@@ -325,6 +328,11 @@ void mapTripleToIds(Triple&& triple, ItemMapManager& map, IndexPtr* index,
   // First, process the original triple.
   IdRow spoIds = map.getId(lt.triple_);
   result.push_back(spoIds);
+  // The compact builder consumes the marked component row and its report
+  // link as a pair, so the two rows must remain adjacent.
+  for (const auto& helper : lt.tripleTermRows_) {
+    result.push_back(map.getId(helper));
+  }
   static_assert(NumColumnsIndexBuilding == 4,
                 " The following lines probably have to be changed when "
                 "the number of payload columns changes");

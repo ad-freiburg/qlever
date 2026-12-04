@@ -53,6 +53,7 @@
 #include "parser/TextSearchQuery.h"
 #include "parser/TokenizerCtre.h"
 #include "rdfTypes/GeometryInfo.h"
+#include "rdfTypes/TripleTermShorthand.h"
 #include "rdfTypes/Variable.h"
 #include "util/Algorithm.h"
 #include "util/StringUtils.h"
@@ -2363,6 +2364,36 @@ std::vector<TripleWithPropertyPath> Visitor::visit(
     }
     return triples;
   };
+  if (auto* shorthand = ctx->reifiedTriple()) {
+    // Lower `<< s p o >> metadata` to marker patterns for the components and
+    // the report (see `rdfTypes/TripleTermShorthand.h`). The metadata belongs
+    // to the anonymous report, so each report of a term contributes its own
+    // matches.
+    using namespace ad_utility::triple_component;
+    auto component = [this](auto* iri, auto* var) {
+      return iri ? GraphTerm{visit(iri)} : GraphTerm{visit(var)};
+    };
+    GraphTerm predicate =
+        shorthand->pIri || shorthand->pVar
+            ? component(shorthand->pIri, shorthand->pVar)
+            : GraphTerm{Iri::fromIriref(
+                  "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>")};
+    auto role = [](std::string_view name) {
+      return PropertyPath::fromIri(tripleTermComponentPredicate(name));
+    };
+    auto term = getNewInternalVariable();
+    auto reifier = getNewInternalVariable();
+    auto [pairs, triples] = visit(ctx->propertyListPathNotEmpty());
+    triples.push_back(
+        {component(shorthand->sIri, shorthand->sVar), role("subject"), term});
+    triples.push_back({term, role("predicate"), std::move(predicate)});
+    triples.push_back(
+        {term, role("object"), component(shorthand->oIri, shorthand->oVar)});
+    triples.push_back(
+        {reifier, PropertyPath::fromIri(tripleTermReifierPredicate()), term});
+    return assembleResult(std::move(triples), std::move(reifier),
+                          std::move(pairs), {});
+  }
   if (ctx->varOrTerm()) {
     auto subject = visit(ctx->varOrTerm());
     auto [tuples, triples] = visit(ctx->propertyListPathNotEmpty());
