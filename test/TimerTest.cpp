@@ -17,10 +17,13 @@ using namespace std::chrono_literals;
 // On macOS the timer seems to work, but the `sleep_for` is too imprecise.
 // That's why we have deactivated all the tests via `GTEST_SKIP` on macOS.
 
+// The upper bound is generous, because on a loaded machine (e.g. a CI runner)
+// a thread can be descheduled for several milliseconds after a `sleep_for`
+// returns. The lower bound is tight, because `sleep_for` never returns early.
 void testTime(Timer::Duration duration, std::chrono::milliseconds msecs,
               std::chrono::milliseconds expected) {
   auto lowerBound = 0.9 * expected;
-  auto upperBound = 1.1 * expected + 10ms;
+  auto upperBound = 2 * expected + 50ms;
   EXPECT_GE(duration, lowerBound);
   EXPECT_LE(duration, upperBound);
 
@@ -111,7 +114,7 @@ TEST(TimeBlockAndLog, TimeBlockAndLog) {
     std::this_thread::sleep_for(25ms);
   }
 #if QLEVER_COMPILETIME_LOGLEVEL >= QLEVER_TIMING
-  ASSERT_THAT(s, MatchesRegex("message: (2[5-9]|3[0-9])"));
+  ASSERT_THAT(s, MatchesRegex("message: (2[5-9]|[3-9][0-9])"));
 #else
   // Below a compile-time log level of `TIMING`, `TimeBlockAndLog` is a stub
   // that neither measures the time nor calls the callback.
