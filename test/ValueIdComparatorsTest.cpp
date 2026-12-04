@@ -270,6 +270,44 @@ TEST_F(ValueIdComparators, IndexTypes) {
   testImpl(vi<Datatype::TripleTermIndex>, &getTripleTermIndex<>);
 }
 
+// Test that `getRangesForId` works correctly for booleans, in particular for
+// those that are written as "0" and "1" and are sorted after `false` and
+// `true` (see issue #4052).
+TEST_F(ValueIdComparators, Bool) {
+  auto ids = makeRandomIds();
+  std::array bools{ValueId::makeFromBool(false), ValueId::makeFromBool(true),
+                   ValueId::makeBoolFromZeroOrOne(false),
+                   ValueId::makeBoolFromZeroOrOne(true)};
+  for (size_t i = 0; i < 3; ++i) {
+    ql::ranges::copy(bools, std::back_inserter(ids));
+  }
+  ql::ranges::sort(ids, compareByBits);
+
+  auto isTypeMatching = [](ValueId id) {
+    return id.getDatatype() == Datatype::Bool;
+  };
+  auto applyComparator = [](auto comparator, ValueId a, ValueId b) {
+    return comparator(a.getBool(), b.getBool());
+  };
+  for (auto id : bools) {
+    testGetRangesForId(ids.begin(), ids.end(), id, isTypeMatching,
+                       applyComparator);
+  }
+
+  // The examples from issue #4052.
+  auto t = ValueId::makeFromBool(true);
+  auto f = ValueId::makeFromBool(false);
+  auto one = ValueId::makeBoolFromZeroOrOne(true);
+  std::vector sorted{f, t, ValueId::makeBoolFromZeroOrOne(false), one};
+  using Ranges = std::vector<std::pair<std::vector<ValueId>::iterator,
+                                       std::vector<ValueId>::iterator>>;
+  auto it = sorted.begin();
+  EXPECT_EQ(getRangesForId(sorted.begin(), sorted.end(), t, Comparison::EQ),
+            (Ranges{{it + 1, it + 2}, {it + 3, it + 4}}));
+  EXPECT_EQ(getRangesForId(sorted.begin(), sorted.end(), f, Comparison::GT),
+            (Ranges{{it + 1, it + 2}, {it + 3, it + 4}}));
+}
+
 // _______________________________________________________________________
 TEST_F(ValueIdComparators, undefinedWithItself) {
   auto u = ValueId::makeUndefined();

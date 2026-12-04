@@ -314,6 +314,33 @@ inline std::vector<std::pair<RandomIt, RandomIt>> getRangesForIndexTypes(
   return std::move(rangeFilter).getResult();
 }
 
+// This function is part of the implementation of `getRangesForId`. See the
+// documentation there.
+template <typename RandomIt>
+inline std::vector<std::pair<RandomIt, RandomIt>> getRangesForBool(
+    RandomIt begin, RandomIt end, bool value, Comparison comparison) {
+  std::tie(begin, end) = getRangeForDatatype(begin, end, Datatype::Bool);
+
+  // The booleans that are written as "0" or "1" have an additional bit (see
+  // `ValueId::makeBoolFromZeroOrOne`), so the order is [false, true, "0",
+  // "1"], where "0" equals false and "1" equals true. Each of the two parts is
+  // sorted by the boolean value.
+  auto beginOfZeroOrOne = std::lower_bound(
+      begin, end, ValueId::makeBoolFromZeroOrOne(false), &compareByBits);
+
+  RangeFilter<RandomIt> rangeFilter{comparison};
+  auto predicate = makeSymmetricComparator(&ValueId::getBool);
+  for (auto [partBegin, partEnd] :
+       {std::pair{begin, beginOfZeroOrOne}, std::pair{beginOfZeroOrOne, end}}) {
+    auto [eqBegin, eqEnd] =
+        std::equal_range(partBegin, partEnd, value, predicate);
+    rangeFilter.addSmaller(partBegin, eqBegin);
+    rangeFilter.addEqual(eqBegin, eqEnd);
+    rangeFilter.addGreater(eqEnd, partEnd);
+  }
+  return std::move(rangeFilter).getResult();
+}
+
 // Helper function: Sort the non-overlapping ranges in `input` by the first
 // element, remove the empty ranges, and merge  directly adjacent ranges
 template <typename RandomIt>
@@ -371,6 +398,10 @@ inline std::vector<std::pair<RandomIt, RandomIt>> getRangesForId(
       // For the evaluation of FILTERs, comparisons that involve undefined
       // values are always false.
       return {};
+    case Datatype::Bool:
+      return detail::simplifyRanges(
+          detail::getRangesForBool(begin, end, valueId.getBool(), comparison),
+          removeEmptyRanges);
     case Datatype::VocabIndex:
     case Datatype::LocalVocabIndex:
     case Datatype::WordVocabIndex:
@@ -380,7 +411,6 @@ inline std::vector<std::pair<RandomIt, RandomIt>> getRangesForId(
       // `[Local]VocabIndex` that are greater than or less than the encoded IRI.
       // (This also goes for the other way round).
     case Datatype::EncodedVal:
-    case Datatype::Bool:
     case Datatype::Date:
     case Datatype::GeoPoint:
     case Datatype::BlankNodeIndex:
