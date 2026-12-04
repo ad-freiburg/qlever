@@ -176,9 +176,13 @@ TYPED_TEST(CancellationHandleFixture,
     handle.cancel(TIMEOUT);
   }};
 
+  // The loop ends as soon as the cancellation is observed. The deadline only
+  // guards against a hang, so it is generous: starting a thread can take much
+  // longer than the 5ms sleep on a loaded machine, and in particular on
+  // Emscripten, where every thread is a web worker.
   EXPECT_THROW(
       {
-        auto end = std::chrono::steady_clock::now() + 100ms;
+        auto end = std::chrono::steady_clock::now() + 10s;
         while (std::chrono::steady_clock::now() < end) {
           handle.throwIfCancelled();
         }
