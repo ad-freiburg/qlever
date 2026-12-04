@@ -584,6 +584,16 @@ TEST(GeometryInfoTest, BoundingBoxGetBoundingCoordinate) {
   EXPECT_NEAR(bb1.getBoundingCoordinate<MAX_Y>(
                   SourceCrsType{util::geo::CRSType::WEB_MERCATOR}),
               445640.10966, 0.0001);
+
+  // Test bounding coordinates with unsupported CRS.
+  EXPECT_TRUE(std::isnan(bb1.getBoundingCoordinate<MIN_X>(
+      SourceCrsType{util::geo::CRSType::UNSUPPORTED})));
+  EXPECT_TRUE(std::isnan(bb1.getBoundingCoordinate<MIN_Y>(
+      SourceCrsType{util::geo::CRSType::UNSUPPORTED})));
+  EXPECT_TRUE(std::isnan(bb1.getBoundingCoordinate<MAX_X>(
+      SourceCrsType{util::geo::CRSType::UNSUPPORTED})));
+  EXPECT_TRUE(std::isnan(bb1.getBoundingCoordinate<MAX_Y>(
+      SourceCrsType{util::geo::CRSType::UNSUPPORTED})));
 }
 
 // Test the IRI of each `GeometryType`.

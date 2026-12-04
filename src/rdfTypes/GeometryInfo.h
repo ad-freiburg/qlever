@@ -120,7 +120,7 @@ struct BoundingBox {
 
   // Project the bounding coordinates to `projCrs` and extract the minimum or
   // maximum coordinates. As `GeometryInfoHelpersImpl.h` is not included here,
-  // we cannot use `defaultCrs` and need to use `1` instead.
+  // we cannot use `defaultCrs` and need to use `crsTypeCrs84` instead.
   template <BoundingCoordinate RequestedCoordinate>
   double getBoundingCoordinate(SourceCrsType projCrs = SourceCrsType{
                                    crsTypeCrs84}) const;

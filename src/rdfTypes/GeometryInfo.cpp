@@ -330,6 +330,10 @@ double BoundingBox::getBoundingCoordinate(SourceCrsType projCrs) const {
   using enum BoundingCoordinate;
   ::util::geo::CRSType projectionCrs =
       static_cast<::util::geo::CRSType>(projCrs.type());
+  // We cannot project to an unsupported CRS.
+  if (projectionCrs == ::util::geo::CRSType::UNSUPPORTED) {
+    return std::numeric_limits<double>::quiet_NaN();
+  }
   if constexpr (RequestedCoordinate == MIN_X) {
     return detail::geoPointToUtilPoint(lowerLeft_, projectionCrs).getX();
   } else if constexpr (RequestedCoordinate == MIN_Y) {

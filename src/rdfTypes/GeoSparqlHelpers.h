@@ -241,8 +241,7 @@ class WktBoundingCoordinate {
     if (!boxWithCrs.has_value()) {
       return ValueId::makeUndefined();
     }
-    BoundingBox boundingBox = boxWithCrs.value().info_;
-    SourceCrsType sourceCrs = boxWithCrs.value().crs_;
+    const auto& [boundingBox, sourceCrs] = boxWithCrs.value();
     return ValueId::makeFromDouble(
         boundingBox.getBoundingCoordinate<RequestedCoordinate>(sourceCrs));
   }

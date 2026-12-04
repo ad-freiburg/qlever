@@ -140,8 +140,8 @@ auto toExpressionResult(T vec) {
 
 // Return a matcher that matches a result of an expression that is not a vector.
 // If it is an ID (possibly contained in the `IdOrLocalVocabEntry` variant),
-// then the `ad_utility::testing::matchId` matcher from above is used, else we
-// test for equality.
+// then the `ad_utility::testing::matchId` matcher from `IdTestHelpers.h` is
+// used, else we test for equality.
 template <typename T>
 requires(!isVectorResult<T>)
 auto nonVectorResultMatcher(const T& expected) {
