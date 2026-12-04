@@ -10,6 +10,7 @@
 #include <cstring>
 
 #include "../../GeometryInfoTestHelpers.h"
+#include "../../util/GTestHelpers.h"
 #include "VocabularyTestHelpers.h"
 #include "gmock/gmock.h"
 #include "index/vocabulary/CompressedVocabulary.h"
@@ -76,6 +77,12 @@ class GeoVocabularyUnderlyingVocabTypedTest : public ::testing::Test {
         "^^<http://www.opengis.net/ont/geosparql#wktLiteral>",
         "\"POLYGON((1 1, 2 2, 3 3))\""
         "^^<http://www.opengis.net/ont/geosparql#wktLiteral>",
+        "\"<http://www.opengis.net/def/crs/OGC/1.3/CRS84> POLYGON((1 2, 2 3, 3 "
+        "4))\""
+        "^^<http://www.opengis.net/ont/geosparql#wktLiteral>",
+        "\"<http://www.opengis.net/def/crs/EPSG/0/2154> POLYGON((1 4, 2 4, 3 "
+        "4))\""
+        "^^<http://www.opengis.net/ont/geosparql#wktLiteral>",
     };
     ql::ranges::sort(testLiterals);
 
@@ -119,7 +126,7 @@ class GeoVocabularyUnderlyingVocabTypedTest : public ::testing::Test {
               testLiterals.size());
 
     auto wI = geoVocab.lower_bound("\"LINE"sv, ql::ranges::less{});
-    ASSERT_EQ(wI.index(), 3);
+    ASSERT_EQ(wI.index(), 5);
     ASSERT_EQ(wI.word(),
               "\"LINESTRING(1 1, 2 2, 3 3)\""
               "^^<http://www.opengis.net/ont/geosparql#wktLiteral>");
@@ -552,6 +559,53 @@ TYPED_TEST(GeoVocabularyUnderlyingVocabTypedTest, GeoCellGridIndices) {
                                  ::testing::HasSubstr("Too many WKT literals"));
     ww->finish();
   }
+}
+
+// Tests that the unsupported CRS warnings are logged correctly by the
+// `GeoVocabulary`.
+TYPED_TEST(GeoVocabularyUnderlyingVocabTypedTest, LogWarnings) {
+  ENFORCE_LOG_LEVEL_OR_SKIP(WARN);
+
+  using GV = GeoVocabulary<TypeParam>;
+  auto cleanup = this->getFileCleanup();
+
+  // Contains one invalid WKT literal and two unsupported and one supported CRS
+  // IRI.
+  std::vector<std::string> literals{
+      "\"LINESTRING(1 1, 2 2, 3 3)\""
+      "^^<http://www.opengis.net/ont/geosparql#wktLiteral>",
+      "\"Invalid\"^^<http://www.opengis.net/ont/geosparql#wktLiteral>",
+      "\"<http://www.opengis.net/def/crs/EPSG/0/4326> POINT(3 "
+      "4)\"^^<http://www.opengis.net/ont/geosparql#wktLiteral>",
+      "\"<http://www.opengis.net/def/crs/EPSG/0/2154> POINT(8 "
+      "3)\"^^<http://www.opengis.net/ont/geosparql#wktLiteral>",
+      "\"<http://BlaBlub.de> POINT(1 "
+      "7)\"^^<http://www.opengis.net/ont/geosparql#wktLiteral>",
+  };
+
+  ql::ranges::sort(literals);
+
+  auto [logCleanup, logStream] = setGlobalLoggingStreamToStringStream();
+
+  {
+    GV geoVocab;
+    const std::string fn = this->filename();
+    auto ww = geoVocab.makeDiskWriterPtr(fn);
+    ww->readableName() = "test";
+    for (size_t i = 0; i < literals.size(); i++) {
+      auto lit = literals[i];
+      auto idx = (*ww)(lit, true);
+      ASSERT_EQ(i, idx);
+    }
+    ww->finish();
+  }
+
+  EXPECT_THAT(logStream.str(),
+              ::testing::HasSubstr(
+                  "Geometry preprocessing skipped 1 invalid WKT literal"));
+  EXPECT_THAT(logStream.str(),
+              ::testing::HasSubstr("Geometry preprocessing skipped 2 WKT "
+                                   "literals due to unsupported CRS IRI"));
 }
 
 }  // namespace
