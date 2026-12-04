@@ -12,10 +12,10 @@
 #include <array>
 #include <cstdint>
 
-#include "engine/idTable/bitwiseKeySort/Buffers.h"
+#include "engine/idTable/rowMajorSampleSort/Buffers.h"
 
-using ad_utility::BitwiseKeySortBuffers;
-using ad_utility::bitwiseKeySort::ReusableBuffer;
+using ad_utility::rowMajorSampleSort::Buffers;
+using ad_utility::rowMajorSampleSort::ReusableBuffer;
 
 // _____________________________________________________________________________
 TEST(ReusableBuffer, getAsGrowsAndReuses) {
@@ -51,8 +51,8 @@ TEST(ReusableBuffer, getAsGrowsAndReuses) {
 }
 
 // _____________________________________________________________________________
-TEST(BitwiseKeySortBuffers, numBytesAndRelease) {
-  BitwiseKeySortBuffers buffers;
+TEST(Buffers, numBytesAndRelease) {
+  Buffers buffers;
   EXPECT_EQ(buffers.numBytes(), 0u);
   buffers.keys_.getAs<uint64_t>(10);
   buffers.scratch_.getAs<uint64_t>(20);

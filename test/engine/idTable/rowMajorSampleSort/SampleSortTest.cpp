@@ -7,6 +7,7 @@
 // You may not use this file except in compliance with the Apache 2.0 License,
 // which can be found in the `LICENSE` file at the root of the QLever project.
 
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -20,10 +21,13 @@
 #include <vector>
 
 #include "backports/algorithm.h"
-#include "engine/idTable/bitwiseKeySort/SampleSort.h"
+#include "engine/idTable/rowMajorSampleSort/SampleSort.h"
 #include "util/Exception.h"
 
-using ad_utility::bitwiseKeySort::sampleSortInParallel;
+using ad_utility::rowMajorSampleSort::sampleSortInParallel;
+using ad_utility::rowMajorSampleSort::detail::bucketOf;
+using ad_utility::rowMajorSampleSort::detail::chooseSplitters;
+using ad_utility::rowMajorSampleSort::detail::computeBucketOffsets;
 
 namespace {
 
@@ -123,4 +127,47 @@ TEST(SampleSort, contractChecks) {
   EXPECT_THROW(sort(scratch, buckets, 0), ad_utility::Exception);
   EXPECT_NO_THROW(sort(scratch, buckets, 2));
   pool.join();
+}
+
+// Test that the splitters are sorted, are elements of the rows, and that there
+// is one fewer splitter than buckets.
+TEST(SampleSort, chooseSplitters) {
+  auto numbers = randomNumbers(10'000, 4);
+  for (size_t numBuckets : {1u, 2u, 17u, 256u}) {
+    auto splitters = chooseSplitters(ql::span<const uint64_t>{numbers},
+                                     numBuckets, std::less<>{});
+    EXPECT_EQ(splitters.size(), numBuckets - 1);
+    EXPECT_TRUE(ql::ranges::is_sorted(splitters));
+    for (uint64_t splitter : splitters) {
+      EXPECT_NE(ql::ranges::find(numbers, splitter), numbers.end());
+    }
+  }
+}
+
+// Test that a row goes to the bucket after all splitters that are not greater
+// than it.
+TEST(SampleSort, bucketOf) {
+  std::vector<uint64_t> splitters{10, 20, 20, 30};
+  auto bucket = [&splitters](uint64_t row) {
+    return bucketOf(splitters, row, std::less<>{});
+  };
+  EXPECT_EQ(bucket(0), 0);
+  EXPECT_EQ(bucket(10), 1);
+  EXPECT_EQ(bucket(15), 1);
+  EXPECT_EQ(bucket(20), 3);
+  EXPECT_EQ(bucket(29), 3);
+  EXPECT_EQ(bucket(30), 4);
+  EXPECT_EQ(bucket(1000), 4);
+}
+
+// Test the layout of the buckets: bucket by bucket, and within a bucket chunk
+// by chunk.
+TEST(SampleSort, computeBucketOffsets) {
+  using ::testing::ElementsAre;
+  // Two chunks, three buckets.
+  std::vector<std::vector<size_t>> histograms{{1, 0, 2}, {3, 4, 5}};
+  auto offsets = computeBucketOffsets(histograms);
+  EXPECT_THAT(offsets.bucketBegin_, ElementsAre(0, 4, 8, 15));
+  EXPECT_THAT(offsets.chunkOffsets_[0], ElementsAre(0, 4, 8));
+  EXPECT_THAT(offsets.chunkOffsets_[1], ElementsAre(1, 4, 10));
 }

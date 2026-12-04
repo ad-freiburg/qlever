@@ -6,4 +6,4 @@ addLinkAndDiscoverTestNoLibs(BuffersTest qlever_util)
 
 addLinkAndDiscoverTest(KeyRowsTest engine testUtil)
 
-addLinkAndDiscoverTest(BitwiseKeySortTest engine testUtil)
+addLinkAndDiscoverTest(RowMajorSampleSortTest engine testUtil)

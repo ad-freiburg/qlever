@@ -7,8 +7,8 @@
 // You may not use this file except in compliance with the Apache 2.0 License,
 // which can be found in the `LICENSE` file at the root of the QLever project.
 
-#ifndef QLEVER_TEST_ENGINE_IDTABLE_BITWISEKEYSORT_BITWISEKEYSORTTESTHELPERS_H
-#define QLEVER_TEST_ENGINE_IDTABLE_BITWISEKEYSORT_BITWISEKEYSORTTESTHELPERS_H
+#ifndef QLEVER_TEST_ENGINE_IDTABLE_ROWMAJORSAMPLESORT_ROWMAJORSAMPLESORTTESTHELPERS_H
+#define QLEVER_TEST_ENGINE_IDTABLE_ROWMAJORSAMPLESORT_ROWMAJORSAMPLESORTTESTHELPERS_H
 
 #include <cstdint>
 #include <random>
@@ -17,7 +17,7 @@
 #include "global/Id.h"
 #include "util/AllocatorWithLimit.h"
 
-namespace bitwiseKeySortTestHelpers {
+namespace rowMajorSampleSortTestHelpers {
 
 // Return a random `Id` from a small domain (so that there are many
 // duplicates), of one of several datatypes that can be compared bitwise.
@@ -41,20 +41,22 @@ inline Id randomId(std::mt19937_64& engine) {
   }
 }
 
-// Return a table with `numRows` rows and `numColumns` columns of random `Id`s,
-// see `randomId` above.
-inline IdTable randomTable(size_t numRows, size_t numColumns, unsigned seed) {
+// Return a table with `numRows` rows and `numColumns` columns of `Id`s from
+// the `makeId(engine)` (by default `randomId` above).
+template <typename MakeId = decltype(&randomId)>
+IdTable randomTable(size_t numRows, size_t numColumns, unsigned seed,
+                    MakeId makeId = &randomId) {
   std::mt19937_64 engine{seed};
   IdTable table{numColumns, ad_utility::makeUnlimitedAllocator<Id>()};
   table.resize(numRows);
   for (size_t i = 0; i < numRows; ++i) {
     for (size_t c = 0; c < numColumns; ++c) {
-      table(i, c) = randomId(engine);
+      table(i, c) = makeId(engine);
     }
   }
   return table;
 }
 
-}  // namespace bitwiseKeySortTestHelpers
+}  // namespace rowMajorSampleSortTestHelpers
 
-#endif  // QLEVER_TEST_ENGINE_IDTABLE_BITWISEKEYSORT_BITWISEKEYSORTTESTHELPERS_H
+#endif  // QLEVER_TEST_ENGINE_IDTABLE_ROWMAJORSAMPLESORT_ROWMAJORSAMPLESORTTESTHELPERS_H

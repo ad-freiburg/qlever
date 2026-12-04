@@ -7,8 +7,8 @@
 // You may not use this file except in compliance with the Apache 2.0 License,
 // which can be found in the `LICENSE` file at the root of the QLever project.
 
-#ifndef QLEVER_SRC_ENGINE_IDTABLE_BITWISEKEYSORT_BUFFERS_H
-#define QLEVER_SRC_ENGINE_IDTABLE_BITWISEKEYSORT_BUFFERS_H
+#ifndef QLEVER_SRC_ENGINE_IDTABLE_ROWMAJORSAMPLESORT_BUFFERS_H
+#define QLEVER_SRC_ENGINE_IDTABLE_ROWMAJORSAMPLESORT_BUFFERS_H
 
 #include <cstddef>
 #include <memory>
@@ -16,8 +16,7 @@
 
 #include "backports/span.h"
 
-namespace ad_utility {
-namespace bitwiseKeySort {
+namespace ad_utility::rowMajorSampleSort {
 
 // A block of uninitialized memory that can be reused for arrays of different
 // trivial types (see `getAs`). It only grows, until it is `release`d.
@@ -58,22 +57,20 @@ class ReusableBuffer {
   size_t numBytes() const { return numBytes_; }
 };
 
-}  // namespace bitwiseKeySort
-
-// The memory that `sortByBitwiseKeys` (see `BitwiseKeySort.h`) works in: the
+// The memory that `sortIdTable` (see `RowMajorSampleSort.h`) works in: the
 // key rows, the second buffer that the parallel sample sort scatters the key
 // rows into, and the bucket indices of the sample sort. See
-// `bitwiseKeySortBytesPerRow` for the memory per row of a table.
+// `bytesPerRow` for the memory per row of a table.
 //
 // The owner of such buffers reuses them for several sorts, because a freshly
 // allocated buffer of the size of a large table has to be faulted in page by
 // page, which can cost more than the sort itself. When there will be no more
 // sorts, the owner calls `release`, so that the memory is not held for the
 // rest of its lifetime.
-struct BitwiseKeySortBuffers {
-  bitwiseKeySort::ReusableBuffer keys_;
-  bitwiseKeySort::ReusableBuffer scratch_;
-  bitwiseKeySort::ReusableBuffer buckets_;
+struct Buffers {
+  ReusableBuffer keys_;
+  ReusableBuffer scratch_;
+  ReusableBuffer buckets_;
 
   // Free the memory of all the buffers.
   void release() {
@@ -88,6 +85,6 @@ struct BitwiseKeySortBuffers {
   }
 };
 
-}  // namespace ad_utility
+}  // namespace ad_utility::rowMajorSampleSort
 
-#endif  // QLEVER_SRC_ENGINE_IDTABLE_BITWISEKEYSORT_BUFFERS_H
+#endif  // QLEVER_SRC_ENGINE_IDTABLE_ROWMAJORSAMPLESORT_BUFFERS_H
