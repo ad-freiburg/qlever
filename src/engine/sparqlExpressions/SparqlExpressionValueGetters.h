@@ -561,15 +561,21 @@ struct IntValueGetter : Mixin<IntValueGetter> {
   std::optional<int64_t> operator()(ValueId id, const EvaluationContext*) const;
 };
 
-// Value getter that returns an `Id` unchanged, used by `makeSameIdExpression`.
-// A `LocalVocabEntry` (the value of a constant IRI or literal that is not
-// stored as an `Id`) yields UNDEF.
-struct SameIdValueGetter : Mixin<SameIdValueGetter> {
-  using Value = Id;
-  using Mixin<SameIdValueGetter>::operator();
-  Id operator()(Id id, const EvaluationContext*) const { return id; }
-  Id operator()(const LocalVocabEntry&, const EvaluationContext*) const {
-    return Id::makeUndefined();
+// Value getter that returns the RDF term itself (and not its value, its string,
+// etc.), unchanged. Used for the `sameTerm` function, which compares RDF terms.
+//
+// NOTE: The overload for a `LocalVocabEntry` deliberately does not take a
+// `LiteralOrIri`, because the `LocalVocabEntry` caches the position of its word
+// in the vocabulary of the index, which is required to compare it with an `Id`.
+struct RdfTermValueGetter : Mixin<RdfTermValueGetter> {
+  using Value = IdOrLocalVocabEntry;
+  using Mixin<RdfTermValueGetter>::operator();
+  IdOrLocalVocabEntry operator()(ValueId id, const EvaluationContext*) const {
+    return id;
+  }
+  IdOrLocalVocabEntry operator()(LocalVocabEntry entry,
+                                 const EvaluationContext*) const {
+    return entry;
   }
 };
 

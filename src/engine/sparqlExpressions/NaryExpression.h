@@ -178,18 +178,8 @@ SparqlExpression::Ptr makeConvertToDateExpression(SparqlExpression::Ptr child);
 
 // Implemented in RdfTermExpressions.cpp
 SparqlExpression::Ptr makeDatatypeExpression(SparqlExpression::Ptr child);
-
-// Return an expression that is true iff `child1` and `child2` evaluate to the
-// same `Id`, false otherwise, and UNDEF if one of them is UNDEF. This is
-// exactly the equality that an index scan uses for a fixed column of a triple
-// pattern (in contrast to `=`, which compares values, so for example `1 = 1.0`
-// is true). The children must evaluate to `Id`s, a constant IRI or literal
-// that is not stored as an `Id` yields UNDEF.
-//
-// TODO<joka921> Replace by `sameTerm` once it is supported (see PR
-// ad-freiburg/qlever#3730).
-SparqlExpression::Ptr makeSameIdExpression(SparqlExpression::Ptr child1,
-                                           SparqlExpression::Ptr child2);
+SparqlExpression::Ptr makeSameTermExpression(SparqlExpression::Ptr child1,
+                                             SparqlExpression::Ptr child2);
 
 // Implemented in LangExpression.cpp
 SparqlExpression::Ptr makeLangExpression(SparqlExpression::Ptr child);
