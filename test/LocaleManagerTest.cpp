@@ -56,21 +56,6 @@ TEST(LocaleManagerTest, Punctuation) {
 }
 
 // _____________________________________________________________________________
-TEST(LocaleManagerTest, Normalization) {
-  // é as single codepoints
-  std::string as = "\xc3\xa9"s;
-  // é as e + accent aigu
-  std::string bs = "e\xcc\x81"s;
-  ASSERT_EQ(2u, as.size());
-  ASSERT_EQ(3u, bs.size());
-  LocaleManager loc;
-  auto resA = loc.normalizeUtf8(as);
-  auto resB = loc.normalizeUtf8(bs);
-  ASSERT_EQ(resA, resB);
-  ASSERT_EQ(resA, as);
-}
-
-// _____________________________________________________________________________
 TEST(LocaleManager, PrefixSortKey) {
   SimpleStringComparator comp("en", "US", true);
   LocaleManager locIgnorePunct = comp.getLocaleManager();
@@ -206,8 +191,7 @@ TEST(LocaleManagerTest, CodepointOrder) {
   EXPECT_LT(loc.compare("Z", "a", L::PRIMARY), 0);
   EXPECT_LT(loc.compare(".a", "a", L::PRIMARY), 0);
 
-  // Unlike in the `LocaleManagerNoICU`, the normalization to NFC still works.
-  EXPECT_EQ(loc.normalizeUtf8("e\xcc\x81"), "\xc3\xa9");
+  // The conversion to lowercase still uses ICU.
   EXPECT_EQ(loc.getLowercaseUtf8("JOS\xc3\x89"), "jos\xc3\xa9");
 
   // Copying keeps the codepoint order.
@@ -275,12 +259,6 @@ TEST(LocaleManager, NoICU) {
   // `ad_utility::utf8ToLower`.
   EXPECT_EQ("schindler's list", loc.getLowercaseUtf8("Schindler's List"));
   EXPECT_EQ("café", loc.getLowercaseUtf8("CAFé"));
-
-  // Normalization is a no-op.
-  std::string composed = "\xc3\xa9";     // é as a single codepoint
-  std::string decomposed = "e\xcc\x81";  // é as e + combining accent
-  EXPECT_EQ(loc.normalizeUtf8(composed), composed);
-  EXPECT_EQ(loc.normalizeUtf8(decomposed), decomposed);
 
   // The sort key is just the bytes of the input.
   auto sortKey = loc.getSortKey("abc", L::PRIMARY);

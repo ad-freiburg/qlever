@@ -14,9 +14,7 @@
 #ifndef QLEVER_NO_UNICODE
 #include <unicode/coll.h>
 #include <unicode/locid.h>
-#include <unicode/normalizer2.h>
 #include <unicode/unistr.h>
-#include <unicode/unorm2.h>
 #include <unicode/utypes.h>
 #endif  // QLEVER_NO_UNICODE
 
@@ -131,8 +129,8 @@ class LocaleManagerBase {
 //
 // If constructed with `codepointOrder == true`, the strings are not compared
 // according to the locale, but by their Unicode codepoints, exactly like in the
-// `LocaleManagerNoICU` (see there). The normalization and the conversion to
-// lowercase still use ICU.
+// `LocaleManagerNoICU` (see there). The conversion to lowercase still uses
+// ICU.
 class LocaleManagerICU : public LocaleManagerBase {
  private:
   icu::Locale icuLocale_;  // the held locale
@@ -145,10 +143,6 @@ class LocaleManagerICU : public LocaleManagerBase {
       collators_;
   UColAttributeValue ignorePunctuationStatus_ =
       UCOL_NON_IGNORABLE;  // how to sort punctuation etc.
-
-  // Actually locale-independent, but useful to place here since it wraps ICU.
-  // Initialized by the `setupCollators()` method.
-  const icu::Normalizer2* normalizer_ = nullptr;
 
  public:
   // Default constructor. Use the settings from "../global/Constants.h"
@@ -202,8 +196,8 @@ class LocaleManagerICU : public LocaleManagerBase {
   }
 
   // Move operations and destructor. Moving simply transfers the owned
-  // collators (unique pointers), the movable `icu::Locale`, and the non-owning
-  // `normalizer_`. All of these move without throwing, so a defaulted move is
+  // collators (unique pointers) and the movable `icu::Locale`. All of these
+  // move without throwing, so a defaulted move is
   // genuinely `noexcept`. The moved-from object is left with null collators,
   // which is a valid but unspecified state that must not be used afterwards.
   LocaleManagerICU(LocaleManagerICU&&) noexcept = default;
@@ -337,20 +331,6 @@ class LocaleManagerICU : public LocaleManagerBase {
     return ad_utility::utf8ToLower(s, icuLocale_.getName());
   }
 
-  // Normalize a Utf8 string to a canonical representation.
-  // Maps e.g. single codepoint é and e + accent aigu to single codepoint é by
-  // applying the UNICODE NFC (Normalization form C) This is independent from
-  // the locale. `input` must be UTF-8 encoded; return the NFC canonical form in
-  // UTF-8 encoding.
-  [[nodiscard]] std::string normalizeUtf8(std::string_view input) const {
-    std::string res;
-    icu::StringByteSink<std::string> sink(&res);
-    UErrorCode err = U_ZERO_ERROR;
-    normalizer_->normalizeUTF8(0, toStringPiece(input), sink, nullptr, err);
-    raise(err);
-    return res;
-  }
-
  private:
   // raise an exception if the error code holds an error.
   static void raise(const UErrorCode& err) {
@@ -381,12 +361,6 @@ class LocaleManagerICU : public LocaleManagerBase {
     // equivalent.
     collators_[static_cast<uint8_t>(Level::TOTAL)]->setStrength(
         icu::Collator::IDENTICAL);
-
-    // also setup the normalizer
-    UErrorCode err = U_ZERO_ERROR;
-    normalizer_ =
-        icu::Normalizer2::getInstance(nullptr, "nfc", UNORM2_COMPOSE, err);
-    raise(err);
   }
 
   // ______________________________________________________________________________
@@ -472,11 +446,6 @@ class LocaleManagerNoICU : public LocaleManagerBase {
   // when ICU is actually made optional.
   [[nodiscard]] std::string getLowercaseUtf8(std::string_view s) const {
     return ad_utility::utf8ToLower(s);
-  }
-
-  // As this class does no unicode handling, normalization is a no-op.
-  [[nodiscard]] std::string normalizeUtf8(std::string_view input) const {
-    return std::string(input);
   }
 };
 

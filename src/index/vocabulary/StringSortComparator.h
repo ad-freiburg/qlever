@@ -466,14 +466,6 @@ class TripleComponentComparatorImpl {
     return locManager_;
   }
 
-  /**
-   * @brief trivialy wraps `LocaleManagerT::normalizeUtf8`, see there for
-   * documentation
-   */
-  [[nodiscard]] std::string normalizeUtf8(std::string_view sv) const {
-    return locManager_.normalizeUtf8(sv);
-  }
-
   /// handle to the default collation level
   Level& defaultLevel() { return defaultLevel_; }
   [[nodiscard]] const Level& defaultLevel() const { return defaultLevel_; }
