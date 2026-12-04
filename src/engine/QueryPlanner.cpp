@@ -39,6 +39,7 @@
 #include "engine/operation/Describe.h"
 #include "engine/operation/Distinct.h"
 #include "engine/operation/DistinctGraphs.h"
+#include "engine/operation/EmptyPath.h"
 #include "engine/operation/ExternalValues.h"
 #include "engine/operation/Filter.h"
 #include "engine/operation/GroupBy.h"
@@ -55,6 +56,7 @@
 #include "engine/operation/PathSearch.h"
 #include "engine/operation/RowNumber.h"
 #include "engine/operation/Service.h"
+#include "engine/operation/Sort.h"
 #include "engine/operation/SpatialJoin.h"
 #include "engine/operation/TextIndexScanForEntity.h"
 #include "engine/operation/TextIndexScanForWord.h"
@@ -2504,10 +2506,93 @@ SubtreePlanVec QueryPlanner::createJoinCandidates(
   // The join class takes care of sorting the subtrees if necessary
   SubtreePlan plan =
       makeSubtreePlan<Join>(_qec, a._qet, b._qet, jcs[0][0], jcs[0][1]);
+  applyEmptyPathChildRemovalOptimization(plan);
   mergeSubtreePlanIds(plan, a, b);
   candidates.push_back(std::move(plan));
 
   return candidates;
+}
+
+// _____________________________________________________________________________
+void QueryPlanner::applyEmptyPathChildRemovalOptimization(SubtreePlan& plan) {
+  auto rootOp = plan._qet->getRootOperation();
+  auto children = rootOp->getChildren();
+
+  AD_CONTRACT_CHECK(std::dynamic_pointer_cast<Join>(rootOp));
+  AD_CONTRACT_CHECK(children.size() == 2);
+
+  // Returns the `TransitivePathBase` operation that is in either the root of
+  // the given `tree` or, if the root is a `Sort` operation, the root of its
+  // child. Returns `nullptr` otherwise.
+  auto getTransPathRoot = [](QueryExecutionTree* tree) {
+    auto op = tree->getRootOperation();
+    if (auto sort = std::dynamic_pointer_cast<Sort>(op)) {
+      op = sort->getChildren().at(0)->getRootOperation();
+    }
+    return std::dynamic_pointer_cast<TransitivePathBase>(op);
+  };
+
+  // Look for the transitive path on both sides. It may either be a direct child
+  // of `rootOp` or child of an intermittent `Sort` operation,
+  // `getTransPathRoot` handles the correct extraction in either case.
+  auto transPathInPlan = getTransPathRoot(children.at(0));
+  QueryExecutionTree* otherTree = children.at(1);
+  if (!transPathInPlan) {
+    otherTree = children.at(0);
+    transPathInPlan = getTransPathRoot(children.at(1));
+  }
+  if (!transPathInPlan) {
+    // No transitive path found, discard this optimization.
+    return;
+  }
+
+  // Find the `EmptyPath` on one side of the transitive path, check the
+  // conditions for the optimization and apply it if they hold.
+  auto& leftSide = transPathInPlan->getLeft();
+  auto& rightSide = transPathInPlan->getRight();
+  std::shared_ptr<EmptyPath> emptyPath;
+  for (const auto& side : {&leftSide, &rightSide}) {
+    if (!side->isBoundVariable()) {
+      continue;
+    }
+    auto& child = side->treeAndCol_->first;
+
+    auto childAsEmptyPath =
+        std::dynamic_pointer_cast<EmptyPath>(child->getRootOperation());
+    // Condition 1: The transitive path must have an empty path child.
+    if (!childAsEmptyPath || childAsEmptyPath->getChildren().size() != 1) {
+      continue;
+    }
+    emptyPath = childAsEmptyPath;
+    break;
+  }
+  if (!emptyPath) {
+    // No empty path found, discard this optimization.
+    return;
+  }
+  // As the `Variable` of the other join column  may be on either side of
+  // the transitive path, we have to check them independently from the
+  // `EmptyPath`.
+  for (const auto& side : {&leftSide, &rightSide}) {
+    if (!side->value_.isVariable()) {
+      continue;
+    }
+    const Variable& var = side->value_.getVariable();
+    const auto& otherRootOp = otherTree->getRootOperation();
+    // Condition 2: The other column of the `Join` operation  originates from a
+    // graph or undef.
+    const bool colOrigFromGraphOrUndef =
+        otherRootOp->getExternallyVisibleVariableColumns().contains(var) &&
+        otherRootOp->columnContainsOnlyKnowledgeGraphNodes(var);
+    // Condition 3: That other column must also have the `AlwaysDefined` info.
+    const bool colAlwaysDefined = otherRootOp->isVariableAlwaysDefined(var);
+    if (colOrigFromGraphOrUndef && colAlwaysDefined) {
+      // Actual child replacing.
+      transPathInPlan->setChild(emptyPath->variable(),
+                                std::move(*emptyPath).extractChild());
+      return;
+    }
+  }
 }
 
 // _____________________________________________________________________________
