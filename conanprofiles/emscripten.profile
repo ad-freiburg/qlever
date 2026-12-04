@@ -80,8 +80,11 @@ tools.info.package_id:confs=['tools.build:cxxflags', 'tools.build:cflags']
 # `-sMAXIMUM_MEMORY=16GB` is the most memory that V8 (Chrome, Node.js) allows a
 # `wasm64` module. The memory only grows as needed, but as it is shared between
 # threads, it needs a maximum, and without this setting Emscripten uses 2GB even
-# for `wasm64`. ``-sSTACK_SIZE=8MB` avoids startup stack overflows from QLever's
-# deep recursion (ANTLR parser, query planner); the default stack is far smaller.
+# for `wasm64`.
+#
+# `-sSTACK_SIZE=8MB` avoids startup stack overflows from QLever's deep recursion
+# (ANTLR parser, query planner); the default stack is far smaller.
+#
 # `-sUSE_ZLIB` / `-sUSE_BZIP2` supply the zlib/bzip2 headers the bundled spatialjoin
 # dep #includes; they are ports because zlib/bzip2 are not conan dependencies.
 tools.build:exelinkflags=['-sALLOW_MEMORY_GROWTH=1', '-sMAXIMUM_MEMORY=16GB', '-sINITIAL_MEMORY=64MB', '-sUSE_ZLIB=1', '-sUSE_BZIP2=1', '-sSTACK_SIZE=8MB', '-fwasm-exceptions', '-sWASM_LEGACY_EXCEPTIONS=0']
