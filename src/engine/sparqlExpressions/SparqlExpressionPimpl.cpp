@@ -97,8 +97,11 @@ std::vector<SparqlExpressionPimpl> SparqlExpressionPimpl::splitConjunction()
 }
 
 namespace {
-// An expression that shares `wrapped_` and forwards all functions to it,
-// including the children, so it behaves exactly like `wrapped_`.
+// A `SparqlExpression` that shares ownership of a `SparqlExpressionPimpl` and
+// forwards all functions to it, including the children, so it behaves exactly
+// like the wrapped expression.
+// The data members of `SparqlExpression` are not used, as all functions that
+// access them are forwarded.
 class SharedExpression : public SparqlExpression {
   SparqlExpressionPimpl wrapped_;
 
@@ -106,13 +109,20 @@ class SharedExpression : public SparqlExpression {
   const SparqlExpression& wrapped() const { return *wrapped_.getPimpl(); }
 
  public:
-  explicit SharedExpression(const SparqlExpressionPimpl& expression)
-      : wrapped_{expression} {
-    // These are not virtual, so they are set instead of forwarded.
-    descriptor() = wrapped_.getDescriptor();
-    if (wrapped().isInsideAggregate()) {
-      setIsInsideAggregate();
-    }
+  explicit SharedExpression(SparqlExpressionPimpl expression)
+      : wrapped_{std::move(expression)} {}
+
+  // ___________________________________________________________________________
+  const std::string& descriptor() const override {
+    return wrapped().descriptor();
+  }
+
+  // ___________________________________________________________________________
+  std::string& descriptor() override { return wrapped().descriptor(); }
+
+  // ___________________________________________________________________________
+  bool isInsideAggregate() const override {
+    return wrapped().isInsideAggregate();
   }
 
   // ___________________________________________________________________________
@@ -226,6 +236,14 @@ class SharedExpression : public SparqlExpression {
  private:
   // ___________________________________________________________________________
   ql::span<Ptr> childrenImpl() override { return wrapped().children(); }
+
+  // ___________________________________________________________________________
+  void setIsInsideAggregate() override {
+    // Unreachable: An aggregate calls this for its children, but the tree from
+    // `makeConjunction` is owned by a `SparqlExpressionPimpl` (via a
+    // `shared_ptr`), so it can never become the child of an aggregate.
+    AD_FAIL();
+  }
 };
 
 #ifdef QLEVER_HAS_REFLECTION
@@ -249,8 +267,20 @@ consteval bool overridesAllVirtualFunctions() {
                               isOverride);
 }
 static_assert(overridesAllVirtualFunctions(),
-              "`SharedExpression` has to forward all the virtual functions of "
-              "`SparqlExpression` that are not `final`");
+              "`SharedExpression` has to forward (via overriding) all the "
+              "virtual functions of `SparqlExpression` that are not `final` "
+              "to the expression it wraps");
+
+// The state of `SparqlExpression` (its descriptor and whether it is inside an
+// aggregate) is only accessed by virtual functions, which `SharedExpression`
+// forwards. A new data member would be state that `SharedExpression` doesn't
+// forward, so it has to be checked here.
+static_assert(
+    std::meta::nonstatic_data_members_of(^^SparqlExpression,
+                                         std::meta::access_context::unchecked())
+            .size() == 2,
+    "`SparqlExpression` has a new data member, check that `SharedExpression` "
+    "forwards the functions that access it");
 #endif
 }  // namespace
 

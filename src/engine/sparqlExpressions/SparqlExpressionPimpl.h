@@ -162,8 +162,8 @@ class SparqlExpressionPimpl {
   std::vector<SparqlExpressionPimpl> splitConjunction() const;
 
   // The inverse of `splitConjunction`: Return the logical and `&&` of all
-  // `expressions`, which must not be empty. The result shares the
-  // `expressions` instead of copying them.
+  // `expressions`, which must not be empty. The result shares ownership of the
+  // `expressions` instead of deep-copying them.
   static SparqlExpressionPimpl makeConjunction(
       ql::span<const SparqlExpressionPimpl> expressions);
 

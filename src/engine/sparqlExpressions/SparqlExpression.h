@@ -88,9 +88,10 @@ class SparqlExpression {
   // or `STRUUID()`). Every concrete subclass must implement this explicitly.
   [[nodiscard]] virtual bool isDeterministic() const = 0;
 
-  // Get a short, human-readable identifier for this expression.
-  virtual const std::string& descriptor() const final;
-  virtual std::string& descriptor() final;
+  // Get a short, human-readable identifier for this expression. The two
+  // overloads must only be overridden jointly.
+  virtual const std::string& descriptor() const;
+  virtual std::string& descriptor();
 
   // For the pattern trick we need to know, whether this expression
   // is a non-distinct count of a single variable. In this case we return
@@ -187,8 +188,8 @@ class SparqlExpression {
 
   // Return true if this expression or any of its ancestors in the expression
   // tree is an aggregate. For an example usage see the `LiteralExpression`
-  // class.
-  bool isInsideAggregate() const;
+  // class. Must only be overridden jointly with `setIsInsideAggregate`.
+  virtual bool isInsideAggregate() const;
 
   // Return true iff this expression is evaluated on aggregated data, i.e. it is
   // part of a GROUP BY but not inside an aggregate. In this case the expression
@@ -201,8 +202,9 @@ class SparqlExpression {
  protected:
   // After calling this function, `isInsideAlias()` (see below) returns true for
   // this expression as well as for all its descendants. This function must be
-  // called by all child classes that are aggregate expressions.
-  virtual void setIsInsideAggregate() final;
+  // called by all child classes that are aggregate expressions. Must only be
+  // overridden jointly with `isInsideAggregate`.
+  virtual void setIsInsideAggregate();
 
   // Helper for `isDeterministic()` in subclasses: return true iff every direct
   // child of this expression is deterministic.
