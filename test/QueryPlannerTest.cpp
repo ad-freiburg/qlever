@@ -2826,7 +2826,7 @@ TEST(QueryPlanner, TextLimit) {
 
 TEST(QueryPlanner, NonDistinctVariablesInTriple) {
   auto eq = [](std::string_view l, std::string_view r) {
-    return absl::StrCat(l, "=", r);
+    return absl::StrCat("sameTerm(", l, ", ", r, ")");
   };
 
   h::expect("SELECT * WHERE {?s ?p ?s}",
@@ -3046,27 +3046,27 @@ TEST(QueryPlanner, graphVariablesWithinPattern) {
   // Two variables
   h::expect(
       "SELECT * { GRAPH ?x { ?x ?x <c> } }",
-      h::Filter("?_QLever_internal_variable_qp_0=?x",
+      h::Filter("sameTerm(?_QLever_internal_variable_qp_0, ?x)",
                 h::Filter("?x = ?_QLever_internal_variable_qp_1",
                           scan(internalVar(0), "?x", "<c>", {}, NamedTag{},
                                {Variable{internalVar(1)}}, {3}))));
   h::expect(
       "SELECT * { GRAPH ?x { ?x <b> ?x } }",
-      h::Filter("?_QLever_internal_variable_qp_0=?x",
+      h::Filter("sameTerm(?_QLever_internal_variable_qp_0, ?x)",
                 h::Filter("?x = ?_QLever_internal_variable_qp_1",
                           scan("?x", "<b>", internalVar(0), {}, NamedTag{},
                                {Variable{internalVar(1)}}, {3}))));
   h::expect(
       "SELECT * { GRAPH ?x { <a> ?x ?x } }",
-      h::Filter("?_QLever_internal_variable_qp_0=?x",
+      h::Filter("sameTerm(?_QLever_internal_variable_qp_0, ?x)",
                 h::Filter("?x = ?_QLever_internal_variable_qp_1",
                           scan("<a>", "?x", internalVar(0), {}, NamedTag{},
                                {Variable{internalVar(1)}}, {3}))));
   // Three variables
   h::expect(
       "SELECT * { GRAPH ?x { ?x ?x ?x } }",
-      h::Filter("?_QLever_internal_variable_qp_1=?x",
-                h::Filter("?_QLever_internal_variable_qp_0=?x",
+      h::Filter("sameTerm(?_QLever_internal_variable_qp_1, ?x)",
+                h::Filter("sameTerm(?_QLever_internal_variable_qp_0, ?x)",
                           h::Filter("?x = ?_QLever_internal_variable_qp_2",
                                     scan(internalVar(1), "?x", internalVar(0),
                                          {}, NamedTag{},

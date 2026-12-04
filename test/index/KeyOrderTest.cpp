@@ -15,6 +15,14 @@ TEST(KeyOrder, Constructor) {
   AD_EXPECT_THROW_WITH_MESSAGE(KeyOrder(0, 1, 2, 2), HasSubstr("not unique"));
   auto keyOrder = KeyOrder{3, 0, 1, 2};
   EXPECT_THAT(keyOrder.keys(), ElementsAre(3, 0, 1, 2));
+
+  // The constructor from an array performs the same checks.
+  AD_EXPECT_THROW_WITH_MESSAGE(KeyOrder(KeyOrder::Array{0, 1, 2, 4}),
+                               HasSubstr("out of range"));
+  AD_EXPECT_THROW_WITH_MESSAGE(KeyOrder(KeyOrder::Array{0, 1, 1, 2}),
+                               HasSubstr("not unique"));
+  EXPECT_THAT(KeyOrder(KeyOrder::Array{2, 0, 3, 1}).keys(),
+              ElementsAre(2, 0, 3, 1));
 }
 
 // _____________________________________________________________________________

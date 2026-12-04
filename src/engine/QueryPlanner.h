@@ -384,8 +384,8 @@ class QueryPlanner {
       const AddFilterFunction& addFilter);
 
   // Create a `SparqlFilter` that corresponds to the expression
-  // `variable = constant`.
-  SparqlFilter createEqualFilterWithConstant(
+  // `sameTerm(variable, constant)`.
+  SparqlFilter createSameTermFilterWithConstant(
       const Variable& variable, const TripleComponent& constant) const;
 
   // Helper function used by the seedFromOrdinaryTriple function

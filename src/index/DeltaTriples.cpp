@@ -838,12 +838,13 @@ DeltaTriples::copyLocalVocab() const {
 #ifndef QLEVER_REDUCED_FEATURE_SET_FOR_CPP17
 // _____________________________________________________________________________
 void DeltaTriples::addFromSnapshotDiff(
-    const LocatedTriplesState& oldState, const LocatedTriplesState& newState,
+    const IndexImpl& oldIndex, const LocatedTriplesState& oldState,
+    const LocatedTriplesState& newState,
     const qlever::indexRebuilder::IndexRebuildMapping& idMapping,
     CancellationHandle cancellationHandle,
     ad_utility::timer::TimeTracer& tracer) {
   tracer.beginTrace("computeLocatedTriplesDiff");
-  auto difference = computeLocatedTriplesDiff(oldState, newState);
+  auto difference = computeLocatedTriplesDiff(oldIndex, oldState, newState);
   difference.remapIds([this, &idMapping](Id& id) {
     remapId(idMapping, id, localVocab_, index_);
   });
@@ -949,14 +950,15 @@ DeltaTriples::Triples& DeltaTriples::LocatedTriplesDiff::triples() {
 
 // _____________________________________________________________________________
 DeltaTriples::LocatedTriplesDiff DeltaTriples::computeLocatedTriplesDiff(
-    const LocatedTriplesState& oldState, const LocatedTriplesState& newState) {
-  // The located triples are only maintained for the permutations that are
-  // loaded (see `locateAndAddTriples`). Use the PSO permutation, which is
-  // loaded for every index that supports updates (also for an index with only
-  // the PSO and POS permutations), and which also exists for the internal
-  // triples.
+    const IndexImpl& oldIndex, const LocatedTriplesState& oldState,
+    const LocatedTriplesState& newState) {
+  // The located triples are only maintained for the loaded permutations (see
+  // `locateAndAddTriples`).
+  static constexpr auto permutation = Permutation::PSO;
+  AD_CORRECTNESS_CHECK(oldIndex.hasPermutation(permutation),
+                       "The located triples of an index rebuild are read from "
+                       "the PSO permutation, which is not loaded");
   auto computeDifference = [&oldState, &newState](auto isInternal) {
-    auto permutation = Permutation::PSO;
     return newState.getLocatedTriplesForPermutation<isInternal>(permutation)
         .computeDiff(
             oldState.getLocatedTriplesForPermutation<isInternal>(permutation),

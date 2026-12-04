@@ -1497,9 +1497,9 @@ TEST_F(DeltaTriplesTest, addFromSnapshotDiff) {
   qlever::indexRebuilder::IndexRebuildMapping idMapping = simulateRebuild(
       originalVocab, blankNodeBlocks, index.getBlankNodeManager()->minIndex_);
 
-  newDeltaTriples.addFromSnapshotDiff(*originalSnapshot, *newSnapshot,
-                                      idMapping, std::move(cancellationHandle),
-                                      tracer);
+  newDeltaTriples.addFromSnapshotDiff(index.getImpl(), *originalSnapshot,
+                                      *newSnapshot, idMapping,
+                                      std::move(cancellationHandle), tracer);
   ASSERT_NO_THROW(
       newDeltaTriples.getLocatedTriplesForPermutation(Permutation::SPO)
           .numTriplesForTesting());
@@ -1606,9 +1606,9 @@ TEST_F(DeltaTriplesTest, addFromSnapshotDiffReanchorsLocalVocabEntries) {
     EXPECT_THAT(entries, ::testing::Not(::testing::IsEmpty()));
 
     qlever::indexRebuilder::IndexRebuildMapping emptyMapping{};
-    newDeltaTriples.addFromSnapshotDiff(*originalSnapshot, *newSnapshot,
-                                        emptyMapping, cancellationHandle,
-                                        tracer);
+    newDeltaTriples.addFromSnapshotDiff(oldIndex.getImpl(), *originalSnapshot,
+                                        *newSnapshot, emptyMapping,
+                                        cancellationHandle, tracer);
   }  // The old index is destroyed here, just like after a real index swap.
 
   // Find the carried local vocab entry among the located triples.
@@ -1656,7 +1656,7 @@ TEST_F(DeltaTriplesTest, addFromSnapshotDiffKeepsColumnsOfInternalTriples) {
   // The `Id`s of the existing index are not changed by an empty mapping.
   DeltaTriples newDeltaTriples(index);
   newDeltaTriples.addFromSnapshotDiff(
-      *originalSnapshot, *newSnapshot,
+      index.getImpl(), *originalSnapshot, *newSnapshot,
       qlever::indexRebuilder::IndexRebuildMapping{}, cancellationHandle,
       tracer);
   EXPECT_THAT(newDeltaTriples, NumTriples(0, 0, 0, 1, 0));

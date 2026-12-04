@@ -698,16 +698,16 @@ CPP_concept TriplePosition =
     ad_utility::InvocableWithExactReturnType<Function, TripleComponent&,
                                              SparqlTripleSimple&>;
 
-// Create a `SparqlFilter` that corresponds to the expression `var1==var2`.
-// Used as a helper function below.
-// TODO<joka921> The `=` of SPARQL compares the values of terms (for example,
-// `true` is equal to `"1"^^xsd:boolean`), while a repeated variable in a
-// triple pattern only matches the exact same term. This is fixed by PR
-// ad-freiburg/qlever#4092.
-SparqlFilter createEqualFilter(const Variable& var1, const Variable& var2,
-                               qlever::Allocator<Id> allocator) {
+// Create a `SparqlFilter` that corresponds to the expression
+// `sameTerm(var1, var2)`. Used as a helper function below for a variable that
+// occurs more than once in a triple pattern, so the filter has to match exactly
+// the rows that a scan with the variable in both positions would match. The `=`
+// of SPARQL compares values (for example, `1 = 1.0` is true), which is why
+// `sameTerm` is used instead.
+SparqlFilter createSameTermFilter(const Variable& var1, const Variable& var2,
+                                  qlever::Allocator<Id> allocator) {
   std::string filterString =
-      absl::StrCat("FILTER ( ", var1.name(), "=", var2.name(), ")");
+      absl::StrCat("FILTER sameTerm(", var1.name(), ", ", var2.name(), ")");
 
   ad_utility::BlankNodeManager bn;
   static EncodedIriManager ev;
@@ -732,7 +732,7 @@ constexpr auto rewriteSingle = CPP_template_lambda()(typename T)(
     const qlever::Allocator<Id>& allocator)(requires TriplePosition<T>) {
   Variable filterVar = generateUniqueVarName();
   auto& target = std::invoke(rewritePosition, scanTriple).getVariable();
-  addFilter(createEqualFilter(filterVar, target, allocator));
+  addFilter(createSameTermFilter(filterVar, target, allocator));
   target = filterVar;
 };
 
@@ -960,9 +960,9 @@ void QueryPlanner::seedWithoutSuitablePermutation(
     }
     Variable newVariable = generateUniqueVarName();
     addFilter(component.isVariable()
-                  ? createEqualFilter(newVariable, component.getVariable(),
-                                      allocator())
-                  : createEqualFilterWithConstant(newVariable, component));
+                  ? createSameTermFilter(newVariable, component.getVariable(),
+                                         allocator())
+                  : createSameTermFilterWithConstant(newVariable, component));
     component = std::move(newVariable);
   }
   warnings_.push_back(absl::StrCat(
@@ -999,7 +999,7 @@ auto QueryPlanner::choosePermutationForFallback(
 }
 
 // _____________________________________________________________________________
-SparqlFilter QueryPlanner::createEqualFilterWithConstant(
+SparqlFilter QueryPlanner::createSameTermFilterWithConstant(
     const Variable& variable, const TripleComponent& constant) const {
   using namespace sparqlExpression;
   auto variableExpression = std::make_unique<VariableExpression>(variable);
