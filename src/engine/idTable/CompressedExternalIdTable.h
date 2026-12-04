@@ -16,6 +16,7 @@
 #include <boost/asio/use_future.hpp>
 #include <cstdint>
 #include <future>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <utility>
@@ -31,6 +32,7 @@
 #include "util/CancellationHandle.h"
 #include "util/CompilerWarnings.h"
 #include "util/ExceptionHandling.h"
+#include "util/Executor.h"
 #include "util/File.h"
 #include "util/GlobalExecutor.h"
 #include "util/InputRangeUtils.h"
@@ -121,6 +123,11 @@ class CompressedExternalIdTableWriter {
   ad_utility::MemorySize blockSizeUncompressed_ =
       DEFAULT_BLOCKSIZE_EXTERNAL_ID_TABLE;
 
+  // The executor on which the blocks are compressed and written, and the
+  // number of tasks that do so at the same time, see `setExecutor`.
+  qlever::Executor executor_ = ad_utility::globalExecutor();
+  size_t numTasksInFlight_ = ad_utility::globalExecutorNumThreads();
+
   // Keep track of the number of active output generators to detect whether we
   // are currently reading from the file and it is thus unsafe to add to the
   // contents.
@@ -167,23 +174,32 @@ class CompressedExternalIdTableWriter {
   // depend on the level.
   void setCompressionLevel(int level) { compressionLevel_ = level; }
 
+  // Set the executor on which the blocks that are written from now on are
+  // compressed and written, together with the number of tasks that do so at
+  // the same time. The default is the global thread pool with all its threads.
+  // Must not be called while a block is being written.
+  void setExecutor(qlever::Executor executor, size_t numTasksInFlight) {
+    AD_CONTRACT_CHECK(numTasksInFlight > 0);
+    executor_ = std::move(executor);
+    numTasksInFlight_ = numTasksInFlight;
+  }
+
   // Store an `idTable`. The blocks of all its columns are compressed and
   // written in parallel, see `compressAndWriteBlockOfColumn`.
   void writeIdTable(const IdTable& table) {
     const BlockLayout layout = prepareWrite(table);
     // Compress and write the (block, column) pairs of the `table` as tasks on
-    // the global thread pool, in the order of the blocks (and within a block,
-    // in the order of the columns).
+    // the `executor_` (by default the global thread pool), in the order of the
+    // blocks (and within a block, in the order of the columns).
     //
     // NOTE: The unit of parallelism is a single column of a single block. The
     // columns of a table are typically few, while its blocks are many, so the
-    // tasks are small enough to keep all the threads of the pool busy until the
+    // tasks are small enough to keep all the tasks in flight busy until the
     // very end of the table. Starting the tasks in the order of the blocks
     // makes the parts that are later read together (see `readBlockSequential`)
     // tend to end up close to each other in the file.
     ad_utility::runIndexedTasksOnExecutor(
-        ad_utility::globalExecutor(), ad_utility::globalExecutorNumThreads(),
-        layout.numBlocks_ * numColumns(),
+        executor_, numTasksInFlight_, layout.numBlocks_ * numColumns(),
         [this, &table, &layout](size_t taskIdx) {
           compressAndWriteBlockOfColumn(table, taskIdx / numColumns(),
                                         taskIdx % numColumns(), layout);
@@ -1150,15 +1166,15 @@ inline std::atomic<bool>
 
 // Sort the rows of a single block, given as the `range` of those rows.
 //
-// The sort runs on the global thread pool, such that it shares its threads with
-// the other phases of the index build, see `util/GlobalExecutor.h`. It is split
-// into as many tasks as that pool has threads. This is a choice made here, not
-// a property of the executor: a smaller number would also work, for example to
-// run several sorts concurrently without oversubscribing the pool.
+// The sort runs on the `executor` and is split into `numTasksInFlight` tasks.
+// The default of the sorter is the global thread pool (such that the sort
+// shares its threads with the other phases of the index build, see
+// `util/GlobalExecutor.h`) with as many tasks as that pool has threads, see
+// `BlockSorter` and `CompressedExternalIdTableSorter::setExecutor`.
 //
 // NOTE: The sort blocks the calling thread until it is complete, so it must
-// not be called from a thread of the global thread pool itself, or it could
-// deadlock against the pool. It isn't: the only caller that matters is
+// not be called from a thread of the `executor` itself, or it could deadlock
+// against it. It isn't: the only caller that matters is
 // `BlockSorter::operator()` below, which runs either on the dedicated
 // background thread of
 // `CompressedExternalIdTableBase::transformAndWriteBlock`, or in the thread
@@ -1183,20 +1199,18 @@ inline std::atomic<bool>
 // The sort can be cancelled via the `cancellationHandle`.
 //
 // If `inCallingThread` is `true`, then the sort runs completely in the calling
-// thread instead, without using the global thread pool. Then none of the above
+// thread instead, without using the `executor`. Then none of the above
 // restrictions applies, see
 // `CompressedExternalIdTableSorter::setDoAllWorkInCallingThread`.
 template <typename Range, typename Comparator>
 void sortBlockRange(
     Range& block, const Comparator& comparator,
     const ad_utility::SharedCancellationHandle& cancellationHandle,
+    const qlever::Executor& executor, uint32_t numTasksInFlight,
     bool inCallingThread = false) {
   ad_utility::blockSort::blockIndirectSort(
       ql::ranges::subrange{std::begin(block), std::end(block)}, comparator,
-      inCallingThread
-          ? 1u
-          : static_cast<uint32_t>(ad_utility::globalExecutorNumThreads()),
-      ad_utility::globalExecutor(), cancellationHandle);
+      inCallingThread ? 1u : numTasksInFlight, executor, cancellationHandle);
 }
 
 // The implementation of sorting a single block, see `sortBlockRange` above.
@@ -1206,9 +1220,14 @@ struct BlockSorter {
   ad_utility::SharedCancellationHandle cancellationHandle_;
   // See the `inCallingThread` argument of `sortBlockRange`.
   bool inCallingThread_ = false;
+  // See the `executor` and `numTasksInFlight` arguments of `sortBlockRange`.
+  qlever::Executor executor_ = ad_utility::globalExecutor();
+  uint32_t numTasksInFlight_ =
+      static_cast<uint32_t>(ad_utility::globalExecutorNumThreads());
   template <typename T>
   void operator()(T& block) {
-    sortBlockRange(block, comparator_, cancellationHandle_, inCallingThread_);
+    sortBlockRange(block, comparator_, cancellationHandle_, executor_,
+                   numTasksInFlight_, inCallingThread_);
   }
 };
 // Deduction guide for the implicit aggregate initialization (its "constructor")
@@ -1345,6 +1364,35 @@ class CompressedExternalIdTableSorter
     mergeExecutor_ = std::move(executor);
     mergeParallelism_ = parallelism;
     this->setAsyncPushExecutor(mergeExecutor_);
+  }
+
+  // Run all the parallel work of this sorter on the `executor`, with at most
+  // `numTasksInFlight` tasks at the same time for each of its phases: the
+  // sorting, compressing, and writing of the blocks, and the merge (see
+  // `setMergeExecutor`, the restrictions of which also apply here). The default
+  // is the global thread pool with all its threads, which is right for the
+  // index build. A query passes its own executor, such that the sorter obeys
+  // the limit on the threads of that query, see `Sort::computeResultExternal`.
+  //
+  // NOTE 1: With this, the blocks are sorted on the same executor that the sink
+  // of `asyncPushBlock` waits on, so `asyncPushBlock` must not be used on such
+  // a sorter (see the second NOTE at `sortBlockRange`).
+  //
+  // NOTE 2: Not covered is the computation of the chunk boundaries at the start
+  // of the merge, which sorts one element per block on the global thread pool
+  // (see `sortAndAccumulateWeights` in `MergeHelpersImpl.h`).
+  //
+  // PRECONDITION: No `asyncPushBlock` is in flight, and no block has been
+  // pushed yet.
+  void setExecutor(const qlever::Executor& executor, size_t numTasksInFlight) {
+    AD_CONTRACT_CHECK(numTasksInFlight > 0);
+    AD_CONTRACT_CHECK(this->numElementsPushed_ == 0);
+    this->blockTransformation_.executor_ = executor;
+    this->blockTransformation_.numTasksInFlight_ =
+        static_cast<uint32_t>(std::min<size_t>(
+            numTasksInFlight, std::numeric_limits<uint32_t>::max()));
+    this->writer_.setExecutor(executor, numTasksInFlight);
+    setMergeExecutor(executor, numTasksInFlight);
   }
 
   // Make this sorter do all its work in the thread that calls its member
