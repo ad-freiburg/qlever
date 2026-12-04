@@ -168,15 +168,6 @@ struct IndexBuilderConfig : CommonConfig {
   // no effect then.
   bool codepointOrder_ = false;
 
-  // If set to true, all IRIs and literals of the input are normalized to the
-  // Unicode Normalization Form C (NFC), so that, for example, "é" as a single
-  // codepoint and as "e" followed by a combining accent are the same. The index
-  // records this, and a server that loads the index then also normalizes the
-  // IRIs and literals of queries and updates. This is independent of
-  // `codepointOrder_`. Without ICU (`QLEVER_NO_UNICODE`), there is no
-  // normalization, so `true` has no effect then.
-  bool nfcNormalization_ = true;
-
   // If set to true, then certain temporary files which are created while
   // building the index are not deleted. This can be useful for debugging.
   bool keepTemporaryFiles_ = false;

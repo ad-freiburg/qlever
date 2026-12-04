@@ -218,14 +218,6 @@ TEST(LocaleManagerTest, CodepointOrder) {
   EXPECT_TRUE(assigned.usesCodepointOrder());
   EXPECT_LT(assigned.compare("Z", "a", L::PRIMARY), 0);
 }
-
-// _____________________________________________________________________________
-TEST(LocaleManagerTest, NormalizationOfAscii) {
-  // ASCII strings are returned unchanged (without calling ICU).
-  LocaleManagerICU loc;
-  EXPECT_EQ(loc.normalizeUtf8("plain ASCII"), "plain ASCII");
-  EXPECT_EQ(loc.normalizeUtf8(""), "");
-}
 #endif  // QLEVER_NO_UNICODE
 
 // The following tests exercise the ICU-free (bytewise) `LocaleManagerNoICU`.

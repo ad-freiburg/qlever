@@ -160,9 +160,6 @@ struct TestIndexConfig {
   // If true, the vocabulary is sorted by Unicode codepoints (see
   // `IndexImpl::setCodepointOrderForIndexBuilding`).
   bool codepointOrder = false;
-  // If true, the IRIs and literals of the input are normalized to NFC (see
-  // `IndexImpl::setNfcNormalizationForIndexBuilding`).
-  bool nfcNormalization = true;
 
   // A very typical use case is to only specify the turtle input, and leave all
   // the other members as the default. We therefore have a dedicated constructor
@@ -182,7 +179,7 @@ struct TestIndexConfig {
         c.encodedPrefixesWithoutAngleBrackets, c.encodedIriPatterns,
         c.addHasWordTriples, c.hasWordRestrictPredicates, c.secondaryVocabWords,
         c.numThreads, c.parseInParallel, c.additionalSettings,
-        c.geoPointEncoding.value(), c.codepointOrder, c.nfcNormalization);
+        c.geoPointEncoding.value(), c.codepointOrder);
   }
   QL_DEFINE_DEFAULTED_EQUALITY_OPERATOR_LOCAL(
       TestIndexConfig, turtleInput, loadAllPermutations, usePatterns,
@@ -192,7 +189,7 @@ struct TestIndexConfig {
       encodedPrefixesWithoutAngleBrackets, encodedIriPatterns,
       addHasWordTriples, hasWordNormalization, hasWordRestrictPredicates,
       secondaryVocabWords, numThreads, parseInParallel, additionalSettings,
-      geoPointEncoding, codepointOrder, nfcNormalization)
+      geoPointEncoding, codepointOrder)
 };
 
 // Create a test index at the given `indexBasename` and with the given `config`.

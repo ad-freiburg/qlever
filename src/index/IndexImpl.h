@@ -229,28 +229,15 @@ class IndexImpl {
   // codepoints of the words instead of by the ICU collation of the locale (see
   // `LocaleManagerICU`). During the index build, this is set from
   // `codepointOrderForIndexBuilding_`; when an index is loaded, it is taken
-  // from its configuration (see `unicodeSettingsForBuilding` and
-  // `unicodeSettingsForLoading`). A binary without ICU always uses the
+  // from its configuration (see `codepointOrderForBuilding` and
+  // `codepointOrderForLoading`). A binary without ICU always uses the
   // codepoint order.
   bool codepointOrder_ = !ad_utility::useICUDefault;
 
-  // The settings for `codepointOrder_` and `normalizeInputToNfc_` that were
-  // requested for the index build (only relevant during index building, see
-  // `setCodepointOrderForIndexBuilding` and
-  // `setNfcNormalizationForIndexBuilding`).
+  // The setting for `codepointOrder_` that was requested for the index build
+  // (only relevant during index building, see
+  // `setCodepointOrderForIndexBuilding`).
   bool codepointOrderForIndexBuilding_ = false;
-  bool nfcNormalizationForIndexBuilding_ = true;
-
-  // If true, all IRIs and literals of the input are normalized to the Unicode
-  // Normalization Form C (NFC), see `normalizeToNfc`. The input of the index
-  // build and the input of the server (SPARQL queries and updates, and the
-  // triples of the Graph Store Protocol) are normalized alike, so that they
-  // match each other. During the index build, this is set from
-  // `nfcNormalizationForIndexBuilding_`; when an index is loaded, it is taken
-  // from its configuration (indexes built before this was recorded were not
-  // normalized). Without ICU, there is no normalization. This is independent
-  // of the order of the vocabulary (see `codepointOrder_`).
-  bool normalizeInputToNfc_ = false;
 
   // Compiled regexes for IRIs that should be treated as blank nodes during
   // index building (only relevant during index building). Set (and compiled
@@ -490,59 +477,20 @@ class IndexImpl {
     codepointOrderForIndexBuilding_ = codepointOrder;
   }
 
-  // Normalize all IRIs and literals of the input to the Unicode Normalization
-  // Form C (see `normalizeInputToNfc_`). This is the default. Without ICU,
-  // there is no normalization, so `true` has no effect then.
-  void setNfcNormalizationForIndexBuilding(bool normalize) {
-    nfcNormalizationForIndexBuilding_ = normalize;
-  }
+  // Return whether an index that is built with the requested `codepointOrder`
+  // by a binary with ICU (`binaryHasIcu`) or without uses the codepoint order.
+  // Without ICU, the codepoint order is always used.
+  static bool codepointOrderForBuilding(bool codepointOrder, bool binaryHasIcu);
 
-  // The order of the vocabulary and the normalization of the input of an
-  // index, see `codepointOrder_` and `normalizeInputToNfc_`.
-  struct UnicodeSettings {
-    bool codepointOrder_;
-    bool normalizeInputToNfc_;
-  };
-
-  // Return the `UnicodeSettings` of an index that is built with the requested
-  // `codepointOrder` and `nfcNormalization` by a binary with ICU
-  // (`binaryHasIcu`) or without. Without ICU, the codepoint order is always
-  // used, and there is no normalization.
-  static UnicodeSettings unicodeSettingsForBuilding(bool codepointOrder,
-                                                    bool nfcNormalization,
-                                                    bool binaryHasIcu);
-
-  // Return the `UnicodeSettings` that a binary with ICU (`binaryHasIcu`) or
-  // without uses for an index with the given `configuration`. Throw if the
-  // index is sorted by the ICU collation, but the binary has no ICU. If the
-  // input of the index was normalized, but the binary has no ICU, log a warning
-  // and do not normalize.
-  static UnicodeSettings unicodeSettingsForLoading(
-      const nlohmann::json& configuration, bool binaryHasIcu);
+  // Return whether a binary with ICU (`binaryHasIcu`) or without uses the
+  // codepoint order for an index with the given `configuration`. Throw if the
+  // index is sorted by the ICU collation, but the binary has no ICU.
+  static bool codepointOrderForLoading(const nlohmann::json& configuration,
+                                       bool binaryHasIcu);
 
   // Return true iff the vocabulary is sorted by Unicode codepoints (see
   // `codepointOrder_`).
   bool usesCodepointOrder() const { return codepointOrder_; }
-
-  // Return true iff the IRIs and literals of the input of this index are
-  // normalized to NFC (see `normalizeInputToNfc_`).
-  bool normalizesInputToNfc() const { return normalizeInputToNfc_; }
-
-  // If `normalizesInputToNfc()`, return `text` (for example, a SPARQL query or
-  // update) normalized to the Unicode Normalization Form C (NFC), otherwise
-  // return `text` unchanged.
-  //
-  // NOTE: Normalizing the complete text is the same as normalizing each of its
-  // IRIs and literals separately, with one theoretical exception: the
-  // combining character U+0338 at the very beginning of an IRI composes with
-  // the preceding `<`. Escape sequences (like `\u0301`) are not normalized,
-  // because they are only resolved when the text is parsed.
-  std::string normalizeToNfc(std::string text) const;
-
-  // If `normalizesInputToNfc()`, normalize the IRI or literal `component` to
-  // NFC (the content of a literal, its datatype, and the content of an IRI).
-  // Other components (for example, `Id`s or blank nodes) are not changed.
-  void normalizeToNfc(TripleComponent& component) const;
 
   // Set the normalization of the words of the `ql:has-word` triples; see
   // `ad_utility::HasWordNormalization` for details.

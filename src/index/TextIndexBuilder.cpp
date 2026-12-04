@@ -64,7 +64,7 @@ void TextIndexBuilder::buildTextIndexFile(
   processWordsForVocabulary(wordsFile, addWordsFromLiterals);
   // Calculate the score data for the words
   scoreData_.calculateScoreData(docsFile, addWordsFromLiterals, textVocab_,
-                                vocab_, normalizeInputToNfc_);
+                                vocab_);
   // Build the half-inverted lists (second scan over the text records).
   AD_LOG_INFO << "Building the half-inverted index lists ..." << std::endl;
   calculateBlockBoundaries();
@@ -154,7 +154,7 @@ cppcoro::generator<WordsFileLine> TextIndexBuilder::wordsInTextRecords(
   // Remember the last context id for the (optional) second round.
   TextRecordIndex contextId = TextRecordIndex::make(0);
   if (!contextFile.empty()) {
-    WordsFileParser p(contextFile, localeManager, normalizeInputToNfc_);
+    WordsFileParser p(contextFile, localeManager);
     ad_utility::HashSet<std::string> items;
     for (auto& line : p) {
       contextId = line.contextId_;

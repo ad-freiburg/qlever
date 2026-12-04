@@ -122,11 +122,6 @@ void utf8EncodeCodepoint(uint32_t codepoint, std::string& output) {
 }
 
 // ___________________________________________________________________________
-bool isAscii(std::string_view s) {
-  return ql::ranges::all_of(s, [](unsigned char c) { return c < 0x80; });
-}
-
-// ___________________________________________________________________________
 std::pair<size_t, std::string_view> getUTF8Prefix(std::string_view sv,
                                                   size_t prefixLength) {
   // Counting codepoints only requires the byte structure of UTF-8 and no
@@ -245,7 +240,7 @@ std::string removeAccentsUtf8(std::string_view s) {
   if constexpr (useICU) {
     // Only use ICU if `s` contains non-ASCII characters (pure ASCII has no
     // accents and is returned unchanged below).
-    if (!isAscii(s)) {
+    if (!ql::ranges::all_of(s, [](unsigned char c) { return c < 0x80; })) {
       QLEVER_UNICODE_ONLY("removeAccentsUtf8", {
         // Get the NFD and NFC normalizers (singletons owned by ICU, so this is
         // cheap) and throw if an ICU call fails.

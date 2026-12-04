@@ -231,8 +231,6 @@ int main(int argc, char** argv) {
   // rejects a negative value right away.
   std::optional<ad_utility::NonNegative> indexRowsPerBlock;
   bool noResourceUsageLog = false;
-  // NOTE: The option is negated, because the normalization is the default.
-  bool noNfcNormalization = false;
   uint32_t resourceUsageIntervalS = 1;
 
   ad_utility::ParameterToProgramOptionFactory optionFactory{
@@ -342,13 +340,6 @@ int main(int argc, char** argv) {
       "filters are case- and accent-insensitive. The index records the order, "
       "and the server then uses the same order. A QLever binary built without "
       "ICU (`QLEVER_NO_UNICODE`) always uses the codepoint order.");
-  add("no-nfc-normalization", po::bool_switch(&noNfcNormalization),
-      "Do not normalize the IRIs and literals of the input to the Unicode "
-      "Normalization Form C (NFC). By default, they are normalized, so that, "
-      "for example, \"\u00e9\" as a single codepoint and as \"e\" followed "
-      "by a combining accent are the same. The index records this, and the "
-      "server then normalizes queries and updates alike. A QLever binary "
-      "built without ICU (`QLEVER_NO_UNICODE`) never normalizes.");
 
   add("geo-point-encoding", po::value(&config.geoPointEncoding_),
       "How geo points are encoded in the IDs of the index: `z-order` (the "
@@ -494,7 +485,6 @@ int main(int argc, char** argv) {
     if (indexRowsPerBlock.has_value()) {
       config.indexRowsPerBlock_ = indexRowsPerBlock.value();
     }
-    config.nfcNormalization_ = !noNfcNormalization;
     config.validate();
     // For index building, let each permutation writer keep two blocks in flight
     // per thread of the global thread pool (whose size is only set to

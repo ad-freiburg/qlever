@@ -343,11 +343,6 @@ class LocaleManagerICU : public LocaleManagerBase {
   // the locale. `input` must be UTF-8 encoded; return the NFC canonical form in
   // UTF-8 encoding.
   [[nodiscard]] std::string normalizeUtf8(std::string_view input) const {
-    // ASCII strings are always in NFC, and they are by far the most common
-    // case, so we skip the (expensive) call to ICU for them.
-    if (ad_utility::isAscii(input)) {
-      return std::string(input);
-    }
     std::string res;
     icu::StringByteSink<std::string> sink(&res);
     UErrorCode err = U_ZERO_ERROR;

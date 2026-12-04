@@ -11,11 +11,8 @@
 
 // _____________________________________________________________________________
 WordsAndDocsFileParser::WordsAndDocsFileParser(
-    const std::string& wordsOrDocsFile, const LocaleManager& localeManager,
-    bool normalizeToNfc)
-    : in_(wordsOrDocsFile),
-      localeManager_(localeManager),
-      normalizeToNfc_(normalizeToNfc) {}
+    const std::string& wordsOrDocsFile, const LocaleManager& localeManager)
+    : in_(wordsOrDocsFile), localeManager_(localeManager) {}
 
 // _____________________________________________________________________________
 ad_utility::InputRangeFromGet<WordsFileLine>::Storage WordsFileParser::get() {
@@ -32,12 +29,10 @@ ad_utility::InputRangeFromGet<WordsFileLine>::Storage WordsFileParser::get() {
   size_t k = lineView.find('\t', j + 2);
   assert(k != std::string::npos);
   line.isEntity_ = (lineView[i + 1] == '1');
-  // Normalize after the conversion to lowercase, so that the result is in NFC
-  // even if the conversion produces a string that is not.
-  line.word_ = normalizeIfRequested(
-      line.isEntity_
-          ? std::string{lineView.substr(0, i)}
-          : getLocaleManager().getLowercaseUtf8(lineView.substr(0, i)));
+  line.word_ =
+      (line.isEntity_
+           ? lineView.substr(0, i)
+           : getLocaleManager().getLowercaseUtf8(lineView.substr(0, i)));
   line.contextId_ =
       TextRecordIndex::make(atol(lineView.substr(j + 1, k - j - 1).data()));
   line.score_ = static_cast<Score>(atol(lineView.substr(k + 1).data()));
@@ -60,6 +55,6 @@ ad_utility::InputRangeFromGet<DocsFileLine>::Storage DocsFileParser::get() {
   size_t i = l.find('\t');
   assert(i != std::string::npos);
   line.docId_ = DocumentIndex::make(atol(l.substr(0, i).c_str()));
-  line.docContent_ = normalizeIfRequested(l.substr(i + 1));
+  line.docContent_ = l.substr(i + 1);
   return line;
 }

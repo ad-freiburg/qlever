@@ -91,23 +91,6 @@ class GraphStoreProtocol {
       const std::string& body, ad_utility::MediaType contentType);
   FRIEND_TEST(GraphStoreProtocolTest, parseTriples);
 
-  // Parse the triples from the body of `rawRequest` (see `parseTriples`) and
-  // normalize their IRIs and literals like those of the `index` (see
-  // `Index::normalizeToNfc`).
-  CPP_template_2(typename RequestT)(
-      requires ad_utility::httpUtils::HttpRequest<RequestT>)
-  static std::vector<TurtleTriple> parseAndNormalizeTriples(
-      const RequestT& rawRequest, const Index& index) {
-    auto triples =
-        parseTriples(rawRequest.body(), extractMediatype(rawRequest));
-    for (auto& triple : triples) {
-      index.normalizeToNfc(triple.subject_);
-      index.normalizeToNfc(triple.predicate_);
-      index.normalizeToNfc(triple.object_);
-    }
-    return triples;
-  }
-
   // Transforms the triples from `TurtleTriple` to `SparqlTripleSimpleWithGraph`
   // and sets the correct graph. The `allocator` is used for the result.
   static updateClause::GraphUpdate::Triples convertTriples(
@@ -156,7 +139,8 @@ class GraphStoreProtocol {
                     const Index& index,
                     const qlever::Allocator<Id>& allocator) {
     throwIfRequestBodyEmpty(rawRequest);
-    auto triples = parseAndNormalizeTriples(rawRequest, index);
+    auto triples =
+        parseTriples(rawRequest.body(), extractMediatype(rawRequest));
     BlankNodeAdder bn{index.getBlankNodeManager()};
     auto insertIntoNewGraph = mustInsertIntoNewGraph(rawRequest, graph);
     const GraphOrDefault effectiveGraph =
@@ -192,7 +176,8 @@ class GraphStoreProtocol {
                     const Index& index,
                     const qlever::Allocator<Id>& allocator) {
     throwIfRequestBodyEmpty(rawRequest);
-    auto triples = parseAndNormalizeTriples(rawRequest, index);
+    auto triples =
+        parseTriples(rawRequest.body(), extractMediatype(rawRequest));
     BlankNodeAdder bn{index.getBlankNodeManager()};
     auto convertedTriples =
         convertTriples(graph, std::move(triples), bn, allocator);
@@ -245,7 +230,8 @@ class GraphStoreProtocol {
         getDrop()));
     drop._originalString = stringRepresentation;
 
-    auto triples = parseAndNormalizeTriples(rawRequest, index);
+    auto triples =
+        parseTriples(rawRequest.body(), extractMediatype(rawRequest));
     BlankNodeAdder bn{index.getBlankNodeManager()};
     auto convertedTriples =
         convertTriples(graph, std::move(triples), bn, allocator);
@@ -298,13 +284,6 @@ class GraphStoreProtocol {
         ad_utility::url_parser::parseRequestTarget(rawRequest.target());
     using enum boost::beast::http::verb;
     std::string_view method = rawRequest.method_string();
-    // Normalize the graph IRI like the IRIs of the `index` (see
-    // `Index::normalizeToNfc`).
-    if (auto* graphIri = std::get_if<GraphRef>(&operation.graph_)) {
-      TripleComponent component{std::move(*graphIri)};
-      index.normalizeToNfc(component);
-      *graphIri = std::move(component.getIri());
-    }
     if (method == "GET") {
       return {transformGet(operation.graph_, &index.encodedIriManager(),
                            std::move(allocator))};

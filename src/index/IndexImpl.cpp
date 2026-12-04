@@ -1452,10 +1452,9 @@ void IndexImpl::writeConfiguration() const {
   configuration[std::string{ad_utility::GEO_POINT_ENCODING_KEY}] =
       ad_utility::GeoPointEncoding{GeoPoint::encoding()};
   // Record whether the vocabulary is sorted by ICU collation (`true`) or by
-  // codepoints (`false`), and whether the input was normalized to NFC (see
-  // `applyConfiguration` for how these are used when the index is loaded).
+  // codepoints (`false`), see `applyConfiguration` for how this is used when
+  // the index is loaded.
   configuration[HAS_ICU_SUPPORT_KEY] = !codepointOrder_;
-  configuration[NFC_NORMALIZED_INPUT_KEY] = normalizeInputToNfc_;
   // Write the file atomically, so that a failure while it is written (for
   // example when it is rewritten for an existing index that a text index is
   // added to) does not leave an index that cannot be loaded anymore.
@@ -1636,14 +1635,14 @@ void IndexImpl::applyGeoPointEncoding() {
 }
 
 // ___________________________________________________________________________
-IndexImpl::UnicodeSettings IndexImpl::unicodeSettingsForBuilding(
-    bool codepointOrder, bool nfcNormalization, bool binaryHasIcu) {
-  return {codepointOrder || !binaryHasIcu, nfcNormalization && binaryHasIcu};
+bool IndexImpl::codepointOrderForBuilding(bool codepointOrder,
+                                          bool binaryHasIcu) {
+  return codepointOrder || !binaryHasIcu;
 }
 
 // ___________________________________________________________________________
-IndexImpl::UnicodeSettings IndexImpl::unicodeSettingsForLoading(
-    const nlohmann::json& configuration, bool binaryHasIcu) {
+bool IndexImpl::codepointOrderForLoading(const nlohmann::json& configuration,
+                                         bool binaryHasIcu) {
   // An index is sorted either by ICU collation or by codepoints (the latter
   // if it was built without ICU, or with `setCodepointOrderForIndexBuilding`).
   // Indexes built before this was recorded were always sorted by ICU
@@ -1657,22 +1656,7 @@ IndexImpl::UnicodeSettings IndexImpl::unicodeSettingsForLoading(
         "the ICU collation, which a binary without ICU cannot reproduce. "
         "Please rebuild the index or use a QLever binary with ICU support."};
   }
-  // If the input of the index was normalized to NFC, the input of the server
-  // has to be normalized as well, which requires ICU. Indexes built before
-  // this was recorded were not normalized.
-  bool normalizeInputToNfc =
-      configuration.value(NFC_NORMALIZED_INPUT_KEY, false);
-  if (normalizeInputToNfc && !binaryHasIcu) {
-    AD_LOG_WARN << "The IRIs and literals of this index were normalized to "
-                   "the Unicode Normalization Form C (NFC), but the QLever "
-                   "binary you are using was built without ICU (Unicode) "
-                   "support and cannot normalize the IRIs and literals of "
-                   "queries and updates. IRIs and literals that are not in "
-                   "NFC will hence not match those of the index."
-                << std::endl;
-    normalizeInputToNfc = false;
-  }
-  return {!indexHasIcuSupport, normalizeInputToNfc};
+  return !indexHasIcuSupport;
 }
 
 // _____________________________________________________________________________
@@ -1695,19 +1679,11 @@ void IndexImpl::applyConfiguration(const nlohmann::json& configuration) {
 
   applyGeoPointEncoding();
 
-  auto unicodeSettings =
-      unicodeSettingsForLoading(configurationJson_, ad_utility::useICUDefault);
-  codepointOrder_ = unicodeSettings.codepointOrder_;
-  normalizeInputToNfc_ = unicodeSettings.normalizeInputToNfc_;
+  codepointOrder_ =
+      codepointOrderForLoading(configurationJson_, ad_utility::useICUDefault);
   if (codepointOrder_) {
     AD_LOG_INFO << "The vocabulary of this index is sorted by Unicode "
                    "codepoints"
-                << std::endl;
-  }
-  if (normalizeInputToNfc_) {
-    AD_LOG_INFO << "The IRIs and literals of this index and of queries and "
-                   "updates are normalized to the Unicode Normalization Form C "
-                   "(NFC)"
                 << std::endl;
   }
 
@@ -1872,58 +1848,7 @@ ad_utility::HashMap<std::string, size_t> IndexImpl::computeHasWordFrequencies(
 }
 
 // ___________________________________________________________________________
-std::string IndexImpl::normalizeToNfc(std::string text) const {
-  if (!normalizeInputToNfc_) {
-    return text;
-  }
-  return vocab_.getLocaleManager().normalizeUtf8(text);
-}
-
-// ___________________________________________________________________________
-void IndexImpl::normalizeToNfc(TripleComponent& component) const {
-  if (!normalizeInputToNfc_) {
-    return;
-  }
-  using ad_utility::triple_component::Iri;
-  using ad_utility::triple_component::Literal;
-  const auto& localeManager = vocab_.getLocaleManager();
-  // The content of an IRI (or of a datatype IRI) normalized to NFC, including
-  // the angle brackets.
-  auto normalizedIri = [&localeManager](std::string_view content) {
-    return Iri::fromStringRepresentation(
-        absl::StrCat("<", localeManager.normalizeUtf8(content), ">"));
-  };
-  if (component.isLiteral()) {
-    auto& literal = component.getLiteral();
-    if (ad_utility::isAscii(literal.toStringRepresentation())) {
-      return;
-    }
-    auto content = localeManager.normalizeUtf8(literal.getContent());
-    if (literal.hasDatatype()) {
-      literal = Literal::literalWithNormalizedContent(
-          content, normalizedIri(literal.getDatatype()));
-    } else if (content != literal.getContent()) {
-      // A plain literal or a literal with a language tag (which is ASCII).
-      literal.replaceContent(content);
-    }
-  } else if (component.isIri()) {
-    auto& iri = component.getIri();
-    if (!ad_utility::isAscii(iri.toStringRepresentation())) {
-      iri = normalizedIri(iri.getContent());
-    }
-  }
-}
-
-// ___________________________________________________________________________
 ProcessedTriple IndexImpl::processTriple(TurtleTriple&& triple) const {
-  // Normalize first, so that everything below (in particular the words of the
-  // `ql:has-word` triples) sees the normalized IRIs and literals.
-  if (normalizeInputToNfc_) {
-    normalizeToNfc(triple.subject_);
-    normalizeToNfc(triple.predicate_);
-    normalizeToNfc(triple.object_);
-    normalizeToNfc(triple.graphIri_);
-  }
   ProcessedTriple result;
   auto& resultTriple = result.triple_;
   if (triple.object_.isLiteral()) {
@@ -1989,6 +1914,9 @@ ProcessedTriple IndexImpl::processTriple(TurtleTriple&& triple) const {
       continue;
     }
     const auto& iriOrLiteral = component.tripleComponent_;
+    // TODO<joka921> Perform this normalization right at the beginning of the
+    // parsing. iriOrLiteral =
+    // vocab_.getLocaleManager().normalizeUtf8(iriOrLiteral);
     // The view always exists here: `handleStringOrId` above has turned all
     // values that can be directly encoded into an `Id` into one, so what is
     // left is a literal, an IRI, or a blank node string.
@@ -2049,30 +1977,22 @@ void IndexImpl::readIndexBuilderSettings() {
              "filing a bug report. Also note that changing the\n\t"
           << "locale requires to completely rebuild the index\n";
     }
-    auto unicodeSettings = unicodeSettingsForBuilding(
-        codepointOrderForIndexBuilding_, nfcNormalizationForIndexBuilding_,
-        ad_utility::useICUDefault);
-    codepointOrder_ = unicodeSettings.codepointOrder_;
-    normalizeInputToNfc_ = unicodeSettings.normalizeInputToNfc_;
+    codepointOrder_ = codepointOrderForBuilding(codepointOrderForIndexBuilding_,
+                                                ad_utility::useICUDefault);
     if (codepointOrder_) {
       AD_LOG_INFO << "The vocabulary will be sorted by Unicode codepoints, "
                      "the locale is only used for the conversion to lowercase"
                   << std::endl;
     }
-    AD_LOG_INFO << "IRIs and literals of the input "
-                << (normalizeInputToNfc_ ? "are" : "are not")
-                << " normalized to the Unicode Normalization Form C (NFC)"
-                << std::endl;
     vocab_.setLocale(lang, country, ignorePunctuation, codepointOrder_);
     textVocab_.setLocale(lang, country, ignorePunctuation, codepointOrder_);
     configurationJson_["locale"]["language"] = lang;
     configurationJson_["locale"]["country"] = country;
     configurationJson_["locale"]["ignore-punctuation"] = ignorePunctuation;
-    // Also store these in the configuration (and not only when it is written
+    // Also store this in the configuration (and not only when it is written
     // by `writeConfiguration`), because the configuration is also used
     // directly, for example, as the metadata of a blob.
     configurationJson_[HAS_ICU_SUPPORT_KEY] = !codepointOrder_;
-    configurationJson_[NFC_NORMALIZED_INPUT_KEY] = normalizeInputToNfc_;
   }
 
   if (j.find("languages-internal") != j.end()) {
@@ -2586,10 +2506,9 @@ void IndexImpl::loadConfigFromOldIndex(const std::string& newName,
   avgNumDistinctSubjectsPerPredicate_ =
       other.avgNumDistinctSubjectsPerPredicate_;
   numDistinctSubjectPredicatePairs_ = other.numDistinctSubjectPredicatePairs_;
-  // The rebuilt index keeps the order of the vocabulary and the normalization
-  // of the input of the existing index (`writeConfiguration` writes both).
+  // The rebuilt index keeps the order of the vocabulary of the existing index
+  // (`writeConfiguration` writes it).
   codepointOrder_ = other.codepointOrder_;
-  normalizeInputToNfc_ = other.normalizeInputToNfc_;
   writeConfiguration();
 }
 

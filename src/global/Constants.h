@@ -286,12 +286,6 @@ constexpr inline std::string_view DATE_OF_INDEX_BUILD_KEY =
 // ICU (Unicode) support.
 constexpr inline std::string_view HAS_ICU_SUPPORT_KEY = "has-icu-support";
 
-// The key under which the index configuration stores whether the IRIs and
-// literals of the input were normalized to the Unicode Normalization Form C
-// (NFC). If absent, they were not.
-constexpr inline std::string_view NFC_NORMALIZED_INPUT_KEY =
-    "nfc-normalized-input";
-
 // The datetime format used for the `date-of-index-build` entry in the index
 // configuration (the time when the build started), e.g.
 // `2026-07-12T14:03:52Z` (UTC).

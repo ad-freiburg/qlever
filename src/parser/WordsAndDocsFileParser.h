@@ -177,12 +177,8 @@ inline std::string_view stripQuotesAndDatatype(std::string_view literal) {
  */
 class WordsAndDocsFileParser {
  public:
-  // If `normalizeToNfc` is true, the words (of a words file) and the contents
-  // (of a docs file) are normalized to the Unicode Normalization Form C (NFC)
-  // via the `localeManager`, see `IndexImpl::normalizesInputToNfc`.
   explicit WordsAndDocsFileParser(const std::string& wordsOrDocsFile,
-                                  const LocaleManager& localeManager,
-                                  bool normalizeToNfc = false);
+                                  const LocaleManager& localeManager);
   explicit WordsAndDocsFileParser(const WordsAndDocsFileParser& other) = delete;
   WordsAndDocsFileParser& operator=(const WordsAndDocsFileParser& other) =
       delete;
@@ -191,16 +187,9 @@ class WordsAndDocsFileParser {
   std::ifstream& getInputStream() { return in_; }
   const LocaleManager& getLocaleManager() const { return localeManager_; }
 
-  // Return `s` normalized to NFC if `normalizeToNfc_` is true, otherwise
-  // return it unchanged.
-  std::string normalizeIfRequested(std::string s) const {
-    return normalizeToNfc_ ? localeManager_.normalizeUtf8(s) : s;
-  }
-
  private:
   std::ifstream in_;
   LocaleManager localeManager_;
-  bool normalizeToNfc_ = false;
 };
 
 /**

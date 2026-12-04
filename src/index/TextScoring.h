@@ -35,14 +35,11 @@ class ScoreData {
   float getScore(WordIndex wordIndex, TextRecordIndex contextId);
 
   // Parses docsFile and if true literals to fill the InvertedIndex and the
-  // extra values needed to calculate scores. If `normalizeToNfc` is true, the
-  // contents of the docsFile are normalized to NFC (see
-  // `WordsAndDocsFileParser`).
+  // extra values needed to calculate scores
   void calculateScoreData(const std::string& docsFileName,
                           bool addWordsFromLiterals,
                           const Index::TextVocab& textVocab,
-                          const Index::Vocab& vocab,
-                          bool normalizeToNfc = false);
+                          const Index::Vocab& vocab);
 
  private:
   TextScoringMetric scoringMetric_ = TextScoringMetric::EXPLICIT;

@@ -165,8 +165,6 @@ EMSCRIPTEN_BINDINGS(qlever) {
       .property("addWordsFromLiterals",
                 &qlever::IndexBuilderConfig::addWordsFromLiterals_)
       .property("codepointOrder", &qlever::IndexBuilderConfig::codepointOrder_)
-      .property("nfcNormalization",
-                &qlever::IndexBuilderConfig::nfcNormalization_)
       .property("vocabType",
                 optional_override([](const qlever::IndexBuilderConfig& self) {
                   return self.vocabType_.value();
