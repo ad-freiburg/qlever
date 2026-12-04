@@ -48,7 +48,7 @@ class RuntimeJoinFilter {
   // are no more matching blocks.
   std::vector<CompressedBlockMetadata> nextBlocksForScan();
 
-  // For the scan: The total number of blocks of the scan.
+  // For the scan: Return the total number of blocks of the scan.
   size_t numBlocksAll() const { return metaBlocks_.sizeBlockMetadata_; }
 
  private:
@@ -62,6 +62,8 @@ class RuntimeJoinFilter {
   Permutation::MetadataAndBlocks metaBlocks_;
   // See the constructor.
   bool filterJoinSide_ = true;
+  // True once `joinSide()` has been called.
+  bool joinSideWasCreated_ = false;
   // The iterator of the generator that is currently being consumed.
   std::optional<Result::LazyResult::iterator> iterator_ = std::nullopt;
   // Values returned by the generator that have not been re-yielded yet.

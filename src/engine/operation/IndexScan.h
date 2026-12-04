@@ -12,7 +12,6 @@
 #include <vector>
 
 #include "engine/operation/Operation.h"
-#include "engine/operation/RuntimeJoinFilter.h"
 #include "index/CompressedRelationReader.h"
 #include "index/DeltaTriples.h"
 #include "util/ContainersWithAllocator.h"
@@ -20,6 +19,7 @@
 
 class SparqlTriple;
 class SparqlTripleSimple;
+class RuntimeJoinFilter;
 
 class IndexScan final : public Operation {
  public:

@@ -157,6 +157,9 @@ std::vector<CompressedBlockMetadata> RuntimeJoinFilter::nextBlocksForScan() {
 // _____________________________________________________________________________
 Result::LazyResult RuntimeJoinFilter::joinSide(
     std::shared_ptr<RuntimeJoinFilter> self) {
+  AD_CONTRACT_CHECK(!self->joinSideWasCreated_,
+                    "`joinSide()` must be called at most once.");
+  self->joinSideWasCreated_ = true;
   using LoopControl = ad_utility::LoopControl<Result::IdTableVocabPair>;
 
   auto range = ad_utility::InputRangeFromLoopControlGet{[state = std::move(

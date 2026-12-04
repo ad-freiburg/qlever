@@ -4,7 +4,6 @@
 
 #include "engine/operation/IndexScan.h"
 
-#include <absl/container/inlined_vector.h>
 #include <absl/strings/str_join.h>
 
 #include <algorithm>
@@ -15,6 +14,7 @@
 #include "engine/MaterializedViews.h"
 #include "engine/QueryExecutionTree.h"
 #include "engine/VariableToColumnMap.h"
+#include "engine/operation/RuntimeJoinFilter.h"
 #include "index/IndexImpl.h"
 #include "index/TripleComponentConversions.h"
 #include "util/Exception.h"
