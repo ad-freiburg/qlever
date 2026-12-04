@@ -419,8 +419,10 @@ TEST_F(BinaryExportRoundTrip, geoPointsAreConvertedToTheLocalEncoding) {
           makeQet(qec, makeIdTableFromVector({{exported}}), {"?x"}), {"?x"});
     });
     auto [imported, expected] = withGeoPointEncoding(importEncoding, [&]() {
+      // Copy the `Id` out of the temporary result (with the split layout,
+      // `operator()` returns a reference type that would dangle).
       return std::pair{
-          importBytes(std::move(bytes), qec, {"?x"}).idTableView()(0, 0),
+          Id{importBytes(std::move(bytes), qec, {"?x"}).idTableView()(0, 0)},
           Id::makeFromGeoPoint(point)};
     });
     EXPECT_NE(expected, exported);

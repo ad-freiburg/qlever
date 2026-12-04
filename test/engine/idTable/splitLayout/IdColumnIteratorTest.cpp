@@ -116,7 +116,7 @@ TEST(IdColumnIteratorTest, comparisonOperators) {
   EXPECT_TRUE(second >= begin);
   EXPECT_TRUE(begin >= begin);
   EXPECT_FALSE(second < begin);
-  EXPECT_TRUE(begin.compareThreeWay(second) < 0);
+  EXPECT_TRUE(ConstIdColumnIterator::compareThreeWay(begin, second) < 0);
 
   // The third position reached via `+ 2` and via two increments.
   const auto viaArithmetic = begin + 2;
@@ -125,7 +125,8 @@ TEST(IdColumnIteratorTest, comparisonOperators) {
   ++viaIncrement;
   EXPECT_TRUE(viaArithmetic == viaIncrement);
   EXPECT_FALSE(viaArithmetic != viaIncrement);
-  EXPECT_TRUE(viaArithmetic.compareThreeWay(viaIncrement) == 0);
+  EXPECT_TRUE(
+      ConstIdColumnIterator::compareThreeWay(viaArithmetic, viaIncrement) == 0);
 }
 
 // Test that the mutable iterator converts to the const iterator, but not
@@ -144,6 +145,16 @@ TEST(IdColumnIteratorTest, mutableIteratorConvertsToConstIterator) {
   const ConstIdColumnIterator it = vec.asView().begin() + 2;
   EXPECT_EQ(*it, ids.at(2));
   EXPECT_TRUE(it == vec.asConstView().begin() + 2);
+
+  // A mutable and a const iterator can be compared in both orders, like in
+  // the bounds check of `BlockAndSubrange::setSubrange`.
+  const IdColumnIterator mutableBegin = vec.asView().begin();
+  EXPECT_TRUE(mutableBegin < it);
+  EXPECT_TRUE(mutableBegin <= it);
+  EXPECT_TRUE(it > mutableBegin);
+  EXPECT_TRUE(it >= mutableBegin);
+  EXPECT_TRUE(mutableBegin + 2 == it);
+  EXPECT_TRUE(it != mutableBegin);
 }
 
 // Test that `iter_swap` swaps the referenced values.
