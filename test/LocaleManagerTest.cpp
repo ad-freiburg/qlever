@@ -162,6 +162,83 @@ TEST(LocaleManagerTest, RaiseThrowsOnIcuError) {
       (void)loc.compare(nullView, "a", LocaleManager::Level::PRIMARY),
       ::testing::HasSubstr("U_ILLEGAL_ARGUMENT_ERROR"));
 }
+// _____________________________________________________________________________
+TEST(LocaleManagerTest, removeTrailingPartialContraction) {
+  using L = LocaleManager::Level;
+  for (bool ignorePunctuation : {false, true}) {
+    LocaleManagerICU loc("en", "US", ignorePunctuation);
+    auto trim = [&loc](std::string_view s) {
+      return std::string{loc.removeTrailingPartialContraction(s)};
+    };
+    // The Thai vowel "เ" sorts after the consonant that follows it, so the sort
+    // key of "เ" is not a prefix of the sort key of "เก".
+    EXPECT_FALSE(loc.getSortKey("เก", L::PRIMARY)
+                     .starts_with(loc.getSortKey("เ", L::PRIMARY)));
+    EXPECT_EQ(trim("เ"), "");
+    EXPECT_EQ(trim("กรุงเ"), "กรุง");
+    // The same holds for the Lao vowel "ເ".
+    EXPECT_EQ(trim("ເ"), "");
+    // "и" + U+0306 (combining breve) is a contraction, the decomposed "й".
+    EXPECT_EQ(trim("Би"), "Б");
+    // Trailing combining marks are removed, because a contraction may skip
+    // them: "и" + U+0323 (combining dot below) + U+0306 contains the
+    // contraction "и" + U+0306.
+    EXPECT_EQ(trim("Би"
+                   "\xcc\xa3"),
+              "Б");
+    EXPECT_EQ(trim("ab"
+                   "\xcc\x81"),
+              "ab");
+    // All other strings are unchanged. In particular "l·" is a contraction,
+    // but its sort key starts with the sort key of "l".
+    EXPECT_EQ(trim("เชียง"), "เชียง");
+    EXPECT_EQ(trim("abc"), "abc");
+    EXPECT_EQ(trim("al"), "al");
+    EXPECT_EQ(trim("ቻ"), "ቻ");
+    EXPECT_EQ(trim(""), "");
+  }
+}
+
+// Test the guarantee of `removeTrailingPartialContraction`: the sort key of
+// a string starts with the sort key of each of its shortened prefixes.
+TEST(LocaleManagerTest, removeTrailingPartialContractionYieldsSortKeyPrefix) {
+  using L = LocaleManager::Level;
+  std::vector<std::string> strings{"เชียงใหม่",
+                                   "กรุงเทพมหานคร",
+                                   "ເມືອງ",
+                                   "ᦵᦀ",
+                                   "ꪵꪀ",
+                                   "ཀཱི",
+                                   "ቻይና",
+                                   "Häll!!ö.ö",
+                                   "l·l",
+                                   "И"
+                                   "\xcc\x86"
+                                   "ошкар-Ола",
+                                   "и"
+                                   "\xcc\xa3\xcc\x86"
+                                   "x"};
+  for (bool ignorePunctuation : {false, true}) {
+    LocaleManagerICU loc("en", "US", ignorePunctuation);
+    // Copies share the (lazily computed) partial contractions.
+    LocaleManagerICU copy = loc;
+    for (const auto& s : strings) {
+      auto key = loc.getSortKey(s, L::PRIMARY);
+      for (size_t numCodepoints = 1;; ++numCodepoints) {
+        auto [actualNumCodepoints, prefix] =
+            ad_utility::getUTF8Prefix(s, numCodepoints);
+        if (actualNumCodepoints < numCodepoints) {
+          break;
+        }
+        auto shortened = loc.removeTrailingPartialContraction(prefix);
+        EXPECT_EQ(shortened, copy.removeTrailingPartialContraction(prefix));
+        EXPECT_TRUE(ql::starts_with(prefix, shortened));
+        EXPECT_TRUE(key.starts_with(loc.getSortKey(shortened, L::PRIMARY)))
+            << s << " " << prefix << " " << shortened;
+      }
+    }
+  }
+}
 #endif  // QLEVER_NO_UNICODE
 
 // The following tests exercise the ICU-free (bytewise) `LocaleManagerNoICU`.
@@ -215,10 +292,32 @@ TEST(LocaleManager, NoICU) {
   EXPECT_EQ(loc.normalizeUtf8(composed), composed);
   EXPECT_EQ(loc.normalizeUtf8(decomposed), decomposed);
 
+  // Sort keys are bytes, so no contraction has to be removed from a prefix.
+  EXPECT_EQ(loc.removeTrailingPartialContraction("เ"), "เ");
+
   // The sort key is just the bytes of the input.
   auto sortKey = loc.getSortKey("abc", L::PRIMARY);
   EXPECT_EQ(sortKey.get().size(), 3u);
   EXPECT_EQ(loc.compare(loc.getSortKey("abc", L::PRIMARY),
                         loc.getSortKey("abd", L::PRIMARY)),  // codespell-ignore
             -1);
+}
+
+// _____________________________________________________________________________
+TEST(LocaleManager, upperBoundOfExtensionsOrNullopt) {
+  using SortKey = LocaleManagerBase::SortKey;
+  auto key = [](std::vector<uint8_t> bytes) {
+    return SortKey{LocaleManagerBase::U8String(bytes.begin(), bytes.end())};
+  };
+  auto upperBound = [](const SortKey& sortKey) {
+    return sortKey.upperBoundOfExtensionsOrNullopt();
+  };
+  EXPECT_EQ(upperBound(key({1, 2})), key({1, 3}));
+  // Trailing `0xFF` bytes cannot be incremented, so they are removed.
+  EXPECT_EQ(upperBound(key({1, 0xFF})), key({2}));
+  EXPECT_EQ(upperBound(key({1, 0xFF, 0xFF})), key({2}));
+  EXPECT_LT(key({1, 0xFF, 0xFF, 7}), upperBound(key({1, 0xFF})).value());
+  // Every key is an extension of these.
+  EXPECT_FALSE(upperBound(key({0xFF, 0xFF})).has_value());
+  EXPECT_FALSE(upperBound(key({})).has_value());
 }
