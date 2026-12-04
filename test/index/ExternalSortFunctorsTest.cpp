@@ -7,6 +7,7 @@
 // You may not use this file except in compliance with the Apache 2.0 License,
 // which can be found in the `LICENSE` file at the root of the QLever project.
 
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 #include <array>
@@ -123,4 +124,15 @@ TEST(ExternalSortFunctors, sortTripleMatchesThreeWayComparison) {
   // Without the graph column, which is then an ordinary payload column.
   testSortTriple<1, 0, 2, false>(4);
   testSortTriple<2, 1, 0, false>(5);
+}
+
+// Test that `bitwiseKeyColumns` lists the columns that `SortTriple` compares,
+// in the order in which it compares them.
+TEST(ExternalSortFunctors, bitwiseKeyColumns) {
+  EXPECT_THAT(SortByPSO::bitwiseKeyColumns,
+              ::testing::ElementsAre(1, 0, 2, ADDITIONAL_COLUMN_GRAPH_ID));
+  EXPECT_THAT(SortByOSP::bitwiseKeyColumns,
+              ::testing::ElementsAre(2, 0, 1, ADDITIONAL_COLUMN_GRAPH_ID));
+  EXPECT_THAT(SortByPSONoGraphColumn::bitwiseKeyColumns,
+              ::testing::ElementsAre(1, 0, 2));
 }
