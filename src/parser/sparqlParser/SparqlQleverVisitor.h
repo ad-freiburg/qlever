@@ -147,6 +147,10 @@ class SparqlQleverVisitor {
   // the query itself, because `ParsedQuery::addSolutionModifiers` needs it.
   std::optional<parsedQuery::Values> postQueryValues_;
 
+  // Warnings about the whole input (e.g. from unescaping it), which are added
+  // to every parsed query or update. Not reset between updates.
+  std::vector<std::string> warningsForEveryOperation_;
+
   // In most contexts, blank node labels in a SPARQL query are actually
   // variables. But sometimes they are in fact blank node labels (e.g. in
   // CONSTRUCT or UPDATE templates) and sometimes they are simply forbidden by
@@ -244,6 +248,11 @@ class SparqlQleverVisitor {
 
   const PrefixMap& prefixMap() const { return prefixMap_; }
   void setPrefixMapManually(PrefixMap map) { prefixMap_ = std::move(map); }
+
+  // Add a warning to every query or update parsed by this visitor.
+  void addWarningForEveryOperation(std::string warning) {
+    warningsForEveryOperation_.push_back(std::move(warning));
+  }
 
   void setParseModeToInsideConstructTemplateForTesting() {
     treatBlankNodesAs_ = TreatBlankNodesAs::BlankNodes;

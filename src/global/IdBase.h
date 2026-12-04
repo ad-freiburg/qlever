@@ -15,6 +15,7 @@
 #include <absl/strings/str_format.h>
 
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <functional>
 #include <limits>
@@ -215,6 +216,21 @@ class IdBase {
   [[nodiscard]] QL_CONSTEXPR double getDouble() const noexcept {
     return absl::bit_cast<double>(
         static_cast<uint64_t>(derived().getPayloadBits()) << numStrippedBits());
+  }
+
+  // Return true iff this `Id` is a `Double` that is NaN. Note that there are
+  // many different NaN `Id`s (with a different sign or payload), which are all
+  // NaN, but not equal according to `operator==`.
+  //
+  // NOTE: The non-short-circuiting `&` avoids a branch on the datatype, which
+  // is hard to predict if `Double`s and other datatypes alternate (in a
+  // microbenchmark of `sameTerm`, this was up to 2.5x faster than `&&`). The
+  // operands are named variables, because Clang warns about a `&` of two
+  // `bool`s with function calls (`-Wbitwise-instead-of-logical`).
+  [[nodiscard]] bool isNaN() const noexcept {
+    const bool isDouble = getDatatype() == Datatype::Double;
+    const bool isNaNIfDouble = std::isnan(getDouble());
+    return isDouble & isNaNIfDouble;
   }
 
   // Create an `Id` for a signed integer value. The integers that the
