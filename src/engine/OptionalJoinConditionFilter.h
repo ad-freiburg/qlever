@@ -103,21 +103,27 @@ class OptionalJoinConditionFilter
 // left rows increase. The left input may only change after
 // `finishPreviousLeftRows`.
 //
-// Then the result stays in order: A left row that ends without a match in the
-// call in which its pairs are written gets its row with UNDEF at the place of
-// its first pair. Only the last left row of a call might get more pairs in the
-// next call. Without a match so far, it becomes the only candidate. The next
-// call then shows whether it has ended: `beforeWritingRows` appends its row
-// with UNDEF if the next call starts with another left row, otherwise
-// `filterWrittenRows` continues it. So no row is ever inserted.
+// Then the result stays in order: `filterWrittenRows` goes once through the
+// pairs. A left row ends when a row of another left row follows its last pair.
+// If this happens in the same call and the left row has no match, its first
+// pair in this call becomes its row with UNDEF. Only a left row whose pair is
+// the last row of a call might get more pairs in the next call. Without a match
+// so far, it becomes the only candidate. If the next call starts with another
+// left row, `beforeWritingRows` appends the row with UNDEF of the candidate,
+// otherwise `filterWrittenRows` continues it. So no row is ever inserted.
 class OptionalJoinConditionFilterInOrder : public OptionalJoinConditionFilter {
   // The left row of the last pair written so far.
   std::optional<LeftRowId> lastLeftRow_;
+  // False iff the last row written so far is a pair of the `lastLeftRow_`, so
+  // that it might continue in the next call. Only for `checkLeftRowsInOrder`.
+  bool lastLeftRowHasEnded_ = false;
   // The only candidate (zero or one row), which is the `lastLeftRow_`. It is a
   // copy of its left row, because the hooks that write it
   // (`beforeWritingRows`, `finishPreviousLeftRows`) don't get the left input.
   // Its local vocab is covered by that of the current left input, which
-  // doesn't change before the candidate is written.
+  // doesn't change before the candidate is written. If the `lastLeftRow_`
+  // continues in the next call, it has a match so far iff there is no
+  // candidate.
   IdTable candidate_;
 
  public:
@@ -141,12 +147,13 @@ class OptionalJoinConditionFilterInOrder : public OptionalJoinConditionFilter {
   void finishPreviousLeftRows(IdTable& result, LocalVocab& localVocab) override;
 
  private:
-  // Handle the `pairs` of the left row `leftRow` that this call has written,
-  // `isLastLeftRow` says whether they are the last pairs of the call.
-  void filterPairsOfLeftRow(IdTable& result, size_t begin, Matches pairs,
-                            LeftRowId leftRow, bool isLastLeftRow,
-                            const IdTableView<0>& leftColumns,
-                            std::vector<char>& isKept);
+  // Throw if the `matches` of a call to `filterWrittenRows` with the left input
+  // `leftTableIdentifier` break the order that this class needs: The left
+  // rows don't decrease, the left input only changes after
+  // `finishPreviousLeftRows`, and the pairs of a left row are consecutive, also
+  // across calls (no row of another left row between them).
+  void checkLeftRowsInOrder(Matches matches,
+                            const Id* leftTableIdentifier) const;
 
   // Append the row with UNDEF of the candidate, if there is one, and remove
   // the candidate.

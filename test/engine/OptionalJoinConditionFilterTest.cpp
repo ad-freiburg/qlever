@@ -227,6 +227,18 @@ TEST(OptionalJoinConditionFilter, leftRowsInOrderMatchAfterTwoCalls) {
 }
 
 // _____________________________________________________________________________
+// The pairs of the left row 1 (`?y = 20`) are split between two calls. The
+// first matches, the second doesn't, so the left row gets no row with UNDEF.
+TEST(OptionalJoinConditionFilter, leftRowsInOrderMatchInEarlierCall) {
+  FilterOnRowAdder f{1, true, intTable({{1, 20}}),
+                     intTable({{1, 25}, {1, 15}})};
+  auto& r = f.rowAdder_;
+  r.addRow(0, 0);
+  r.addRow(0, 1);
+  EXPECT_EQ(std::move(r).resultTable(), intTable({{1, 20, 25}}));
+}
+
+// _____________________________________________________________________________
 // The left rows 1 and 2 have no match, each is the last left row of its call.
 // Their held back rows with UNDEF are appended when the next call starts with
 // another left row, before its rows are written, so the order is kept.
@@ -270,6 +282,39 @@ TEST(OptionalJoinConditionFilter, leftRowsInOrderAppendHeldBackRow) {
 }
 
 // _____________________________________________________________________________
+// The left row 2 has no match, and the left row 3 has no partner. The row
+// without a partner shows that the left row 2 has ended, so its row with UNDEF
+// comes first. With buffer size 1, the row without a partner is the first row
+// of the second call, so `beforeWritingRows` appends the held back row before
+// it. With buffer size 100, both are written in the same call.
+TEST(OptionalJoinConditionFilter, leftRowsInOrderRowWithoutPartnerEndsLeftRow) {
+  for (size_t bufferSize : {1, 100}) {
+    FilterOnRowAdder f{bufferSize, true};
+    auto& r = f.rowAdder_;
+    r.addRow(2, 2);
+    r.addOptionalRow(3);
+    EXPECT_EQ(std::move(r).resultTable(), intTable({{2, 30, U}, {3, 40, U}}))
+        << "buffer size " << bufferSize;
+  }
+}
+
+// _____________________________________________________________________________
+// Like `leftRowsInOrderRowWithoutPartnerEndsLeftRow`, but the pairs of the left
+// row 1 (`?y = 20`) are split between two calls. In the second call, the row
+// without a partner of the left row 2 shows that the left row 1 has ended.
+TEST(OptionalJoinConditionFilter,
+     leftRowsInOrderRowWithoutPartnerEndsHeldBackRow) {
+  FilterOnRowAdder f{2, true, intTable({{1, 20}, {2, 30}}),
+                     intTable({{1, 15}, {1, 18}, {1, 19}})};
+  auto& r = f.rowAdder_;
+  r.addRow(0, 0);
+  r.addRow(0, 1);
+  r.addRow(0, 2);
+  r.addOptionalRow(1);
+  EXPECT_EQ(std::move(r).resultTable(), intTable({{1, 20, U}, {2, 30, U}}));
+}
+
+// _____________________________________________________________________________
 // With the left rows in order, a left row that comes after a later one is an
 // error, as its row with UNDEF might already be written.
 TEST(OptionalJoinConditionFilter, leftRowsInOrderThrowIfNotInOrder) {
@@ -278,6 +323,27 @@ TEST(OptionalJoinConditionFilter, leftRowsInOrderThrowIfNotInOrder) {
   r.addRow(1, 0);
   r.addRow(0, 0);
   EXPECT_THROW(r.flush(), ad_utility::Exception);
+}
+
+// _____________________________________________________________________________
+// With the left rows in order, the pairs of a left row are consecutive. Here
+// the row without a partner of the left row 2 comes between two pairs of the
+// left row 1, in the same call (buffer size 100) or between two calls (buffer
+// size 1).
+TEST(OptionalJoinConditionFilter, leftRowsInOrderThrowIfPairsNotConsecutive) {
+  for (size_t bufferSize : {1, 100}) {
+    FilterOnRowAdder f{bufferSize, true};
+    auto& r = f.rowAdder_;
+    EXPECT_THROW(
+        {
+          r.addRow(1, 0);
+          r.addOptionalRow(2);
+          r.addRow(1, 1);
+          r.flush();
+        },
+        ad_utility::Exception)
+        << "buffer size " << bufferSize;
+  }
 }
 
 // _____________________________________________________________________________

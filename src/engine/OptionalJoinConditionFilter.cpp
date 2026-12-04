@@ -143,56 +143,90 @@ void OptionalJoinConditionFilterInOrder::filterWrittenRows(
     const Id* leftTableIdentifier, const IdTableView<0>& leftColumns,
     [[maybe_unused]] const LocalVocab& localVocab) {
   AD_CORRECTNESS_CHECK(leftColumns.numColumns() == firstRightColumn_);
+  checkLeftRowsInOrder(matches, leftTableIdentifier);
   auto isKept = rowsToKeep(result, begin, matches);
-  // Handle the pairs of each left row at once.
-  size_t i = 0;
-  while (i < matches.size()) {
-    const size_t leftRow = matches[i].rowIndices_[0];
-    const size_t end = std::find_if(matches.begin() + i, matches.end(),
-                                    [leftRow](const auto& match) {
-                                      return match.rowIndices_[0] != leftRow;
-                                    }) -
-                       matches.begin();
-    filterPairsOfLeftRow(result, begin, matches.subspan(i, end - i),
-                         {leftTableIdentifier, leftRow}, end == matches.size(),
-                         leftColumns, isKept);
-    i = end;
+  // The first pair in this call of the `lastLeftRow_` (relative to `begin`) if
+  // that left row has no match so far, else `std::nullopt`. If the candidate
+  // continues in this call, its first pair here is the first row of the call
+  // (see `beforeWritingRows`). It stays the candidate until it ends or
+  // matches, so its left row is copied only once.
+  std::optional<size_t> firstPairWithoutMatch;
+  if (!candidate_.empty()) {
+    AD_CORRECTNESS_CHECK(!matches.empty() && matches.front().targetIndex_ == 0);
+    firstPairWithoutMatch = 0;
+  }
+  // Called when the `lastLeftRow_` has ended: Without a match, its first pair
+  // in this call becomes its row with UNDEF on the right, so it is no longer
+  // the candidate.
+  auto endLastLeftRow = [&]() {
+    if (firstPairWithoutMatch.has_value()) {
+      writeRowWithoutMatch(result, begin + firstPairWithoutMatch.value(),
+                           leftColumns, lastLeftRow_->rowIdx_);
+      isKept[firstPairWithoutMatch.value()] = 1;
+    }
+    candidate_.clear();
+  };
+  for (const auto& [targetIdx, rowIndices] : matches) {
+    const LeftRowId leftRow{leftTableIdentifier, rowIndices[0]};
+    if (leftRow != lastLeftRow_) {
+      endLastLeftRow();
+      lastLeftRow_ = leftRow;
+      firstPairWithoutMatch = targetIdx;
+    }
+    if (isKept[targetIdx]) {
+      firstPairWithoutMatch.reset();
+    }
+  }
+  // The `lastLeftRow_` might get more pairs in the next call iff the last row
+  // of this call is one of its pairs. Rows from `addOptionalRow` after it
+  // belong to later left rows.
+  const bool lastRowIsPair =
+      !matches.empty() && matches.back().targetIndex_ + 1 == isKept.size();
+  lastLeftRowHasEnded_ = !lastRowIsPair;
+  if (!lastRowIsPair) {
+    endLastLeftRow();
+  } else if (!firstPairWithoutMatch.has_value()) {
+    // The `lastLeftRow_` has a match, possibly the candidate in this call.
+    candidate_.clear();
+  } else if (candidate_.empty()) {
+    candidate_.push_back(leftColumns[lastLeftRow_->rowIdx_]);
   }
   result.keepOnlyRows(begin, isKept);
 }
 
 // _____________________________________________________________________________
-void OptionalJoinConditionFilterInOrder::filterPairsOfLeftRow(
-    IdTable& result, size_t begin, Matches pairs, LeftRowId leftRow,
-    bool isLastLeftRow, const IdTableView<0>& leftColumns,
-    std::vector<char>& isKept) {
-  AD_CORRECTNESS_CHECK(
-      !lastLeftRow_.has_value() ||
-          (lastLeftRow_->leftTableIdentifier_ == leftRow.leftTableIdentifier_ &&
-           lastLeftRow_->rowIdx_ <= leftRow.rowIdx_),
-      "The left rows are not written in order");
-  // If there is a candidate, `beforeWritingRows` has made sure that these are
-  // further pairs of its left row.
-  AD_CORRECTNESS_CHECK(candidate_.empty() || leftRow == lastLeftRow_.value());
-  lastLeftRow_ = leftRow;
-  const bool hasMatch = ql::ranges::any_of(
-      pairs, [&isKept](const auto& pair) { return isKept[pair.targetIndex_]; });
-  if (hasMatch) {
-    candidate_.clear();
-  } else if (isLastLeftRow) {
-    // The left row might get more pairs in the next call. It is already the
-    // candidate if its pairs continue.
-    if (candidate_.empty()) {
-      candidate_.push_back(leftColumns[leftRow.rowIdx_]);
+void OptionalJoinConditionFilterInOrder::checkLeftRowsInOrder(
+    Matches matches, const Id* leftTableIdentifier) const {
+  // `AddCombinedRowToIdTable` writes the pairs in the order in which they were
+  // added, so they are sorted by their row in `result`.
+  AD_EXPENSIVE_CHECK(
+      ql::ranges::is_sorted(matches, ql::ranges::less{},
+                            &ad_utility::AddCombinedRowToIdTable::
+                                TargetIndexAndRowIndices::targetIndex_));
+  // The left row of the previous pair, and the row in this call that the next
+  // pair of that left row must have. Before the first pair, this is the
+  // `lastLeftRow_`, which can only continue with the first row of this call.
+  std::optional<LeftRowId> previousLeftRow = lastLeftRow_;
+  std::optional<size_t> nextPairOfPreviousLeftRow;
+  if (!lastLeftRowHasEnded_) {
+    nextPairOfPreviousLeftRow = 0;
+  }
+  for (const auto& [targetIdx, rowIndices] : matches) {
+    const LeftRowId leftRow{leftTableIdentifier, rowIndices[0]};
+    if (leftRow == previousLeftRow) {
+      // Otherwise a row of a later left row (from `addOptionalRow`, or at the
+      // start of this call) came between this pair and the previous one.
+      AD_CORRECTNESS_CHECK(targetIdx == nextPairOfPreviousLeftRow,
+                           "The pairs of a left row are not consecutive");
+    } else {
+      AD_CORRECTNESS_CHECK(
+          !previousLeftRow.has_value() ||
+              (previousLeftRow->leftTableIdentifier_ == leftTableIdentifier &&
+               previousLeftRow->rowIdx_ < leftRow.rowIdx_),
+          "The left rows are not written in order");
     }
-  } else {
-    // The left row has ended without a match, so its first pair in this call
-    // becomes its row with UNDEF on the right.
-    const size_t firstPair = pairs.front().targetIndex_;
-    writeRowWithoutMatch(result, begin + firstPair, leftColumns,
-                         leftRow.rowIdx_);
-    isKept[firstPair] = 1;
-    candidate_.clear();
+    previousLeftRow = leftRow;
+    nextPairOfPreviousLeftRow = targetIdx + 1;
   }
 }
 
