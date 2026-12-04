@@ -487,7 +487,7 @@ bool TurtleParser<T>::blankNodePropertyList() {
   auto savedSubject = activeSubject_;
   auto savedPredicate = activePredicate_;
   // new triple with blank node as object
-  std::string blank = createAnonNode();
+  auto blank = createAnonNode();
   // the following triples have the blank node as subject
   activeSubject_ = blank;
   check(predicateObjectList());
@@ -496,7 +496,7 @@ bool TurtleParser<T>::blankNodePropertyList() {
   activeSubject_ = savedSubject;
   activePredicate_ = savedPredicate;
   // The parse result is the current
-  lastParseResult_ = blank;
+  lastParseResult_ = std::move(blank);
   return true;
 }
 
@@ -1047,9 +1047,8 @@ const TripleComponent::Iri& TurtleParser<Tokenizer_T>::expandPrefix(
 
 // _____________________________________________________________________________
 template <class Tokenizer_T>
-std::string TurtleParser<Tokenizer_T>::createAnonNode() {
-  return BlankNode{true, absl::StrCat(blankNodePrefix_, "_", numBlankNodes_++)}
-      .toSparql();
+BlankNode TurtleParser<Tokenizer_T>::createAnonNode() {
+  return {true, absl::StrCat(blankNodePrefix_, "_", numBlankNodes_++)};
 }
 
 // ________________________________________________________________________
@@ -1064,10 +1063,10 @@ bool TurtleParser<T>::blankNodeLabel() {
     // with the same label from different files are treated as different, but
     // blank nodes with the same label from the same file (even when parsed in
     // parallel) are treated as the same.
-    lastParseResult_ =
-        BlankNode{false, absl::StrCat(fileBlankNodePrefix_, "_",
-                                      lastParseResult_.getString().substr(2))}
-            .toSparql();
+    lastParseResult_ = BlankNode{
+        false,
+        absl::StrCat(fileBlankNodePrefix_, "_",
+                     std::string_view{lastParseResult_.getString()}.substr(2))};
   }
   return res;
 }
