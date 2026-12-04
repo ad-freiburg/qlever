@@ -24,6 +24,7 @@
 #include "./util/GTestHelpers.h"
 #include "./util/IndexTestHelpers.h"
 #include "./util/ParsedQueryTestHelpers.h"
+#include "./util/TestException.h"
 #include "./util/TripleComponentTestHelpers.h"
 #include "global/Constants.h"
 #include "global/Id.h"
@@ -771,6 +772,37 @@ TEST(RdfParserTest, numericLiteralErrorBehavior) {
   };
   runCommonTests(re2Parser());
   runCommonTests(ctreParser());
+}
+
+// Test that numeric escapes of UTF-16 surrogates and of values above U+10FFFF
+// are an error in literals and in IRIs.
+TEST(RdfParserTest, invalidNumericEscapes) {
+  auto runTests = [](auto parser, ad_utility::source_location loc =
+                                      AD_CURRENT_SOURCE_LOC()) {
+    auto trace = generateLocationTrace(loc);
+    // A surrogate pair, a lone surrogate, a surrogate with eight digits, a
+    // value above U+10FFFF and a surrogate pair in an IRI.
+    for (std::string_view input :
+         {R"(<a> <b> "\uD808\uDEC0"@akk .)", R"(<a> <b> "\uDEC0" .)",
+          R"(<a> <b> "\U0000D808" .)", R"(<a> <b> "\U00110000" .)",
+          R"(<a\uD808\uDEC0> <b> <c> .)"}) {
+      expectParseFailure(parser, input, "numeric escape sequence for U+");
+    }
+
+    // With `invalidLiteralsAreSkipped_`, a triple with such a literal is
+    // skipped, but such an IRI is still an error.
+    parser.settings().invalidLiteralsAreSkipped_ = true;
+    EXPECT_THAT(
+        parseAllTriples(
+            parser,
+            R"(<a> <b> "\uD808\uDEC0"@akk . <c> <d> "\U000122C0"@akk .)"),
+        ::testing::ElementsAre(TurtleTriple{iri("<c>"), iri("<d>"),
+                                            lit("\"\U000122C0\"", "@akk")}));
+    expectParseFailure(parser, R"(<a\uD808> <b> <c> .)",
+                       "numeric escape sequence for U+");
+  };
+  runTests(re2Parser());
+  runTests(ctreParser());
 }
 
 TEST(RdfParserTest, DateLiterals) {
@@ -1835,6 +1867,43 @@ TEST(RdfParserTest, parseErrorOfStringParserHasNoInputName) {
                        ::testing::Not(::testing::HasSubstr("Parse error in"))));
 }
 
+// Test the static `parseTriplesFromString`, with and without an input name for
+// the error messages.
+TEST(RdfParserTest, parseTriplesFromString) {
+  // All triples of the input are returned, in the order of the input.
+  auto triples = Re2Parser::parseTriplesFromString(
+      "<s> <p> <o> . <s> <p> \"lit\" .", encodedIriManager());
+  ASSERT_EQ(triples.size(), 2u);
+  EXPECT_EQ(triples[0].subject_, ad_utility::testing::iri("<s>"));
+  EXPECT_EQ(triples[0].object_, ad_utility::testing::iri("<o>"));
+  EXPECT_EQ(triples[1].object_,
+            ad_utility::testing::tripleComponentLiteral("\"lit\""));
+
+  // An empty input has no triples.
+  EXPECT_TRUE(
+      Re2Parser::parseTriplesFromString("", encodedIriManager()).empty());
+
+  // The message of a parse error names the input if and only if an input name
+  // is given.
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      Re2Parser::parseTriplesFromString("<s> <p> .", encodedIriManager(), {},
+                                        "someInput"),
+      ::testing::HasSubstr("Parse error in \"someInput\""));
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      Re2Parser::parseTriplesFromString("<s> <p> .", encodedIriManager()),
+      ::testing::AllOf(::testing::HasSubstr("Parse error at byte position"),
+                       ::testing::Not(::testing::HasSubstr("Parse error in"))));
+
+  // The `settings` are passed to the parser.
+  RdfParserSettings allToDouble;
+  allToDouble.integerOverflowBehavior_ =
+      TurtleParserIntegerOverflowBehavior::AllToDouble;
+  auto withSettings = Re2Parser::parseTriplesFromString(
+      "<s> <p> 42 .", encodedIriManager(), allToDouble);
+  ASSERT_EQ(withSettings.size(), 1u);
+  EXPECT_EQ(withSettings[0].object_, TripleComponent{42.0});
+}
+
 // Test that a parse error of a parallel parser reports a byte position that is
 // relative to the beginning of the input file, and not to the beginning of the
 // block in which the error occurred. The offset of a block is tracked by
@@ -2296,7 +2365,7 @@ class ParkingBlockSource : public qlever::parser::AsyncBlockSource {
     }
     for (auto& handler : handlers) {
       std::move(handler)(
-          std::make_exception_ptr(std::runtime_error{"parked block source"}),
+          std::make_exception_ptr(TestException{"parked block source"}),
           std::nullopt);
     }
   }
