@@ -9,13 +9,16 @@
 // You may not use this file except in compliance with the Apache 2.0 License,
 // which can be found in the `LICENSE` file at the root of the QLever project.
 
+#include <absl/cleanup/cleanup.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 #include "../util/GTestHelpers.h"
 #include "../util/IndexTestHelpers.h"
+#include "global/Constants.h"
 #include "index/IndexImpl.h"
 #include "rdfTypes/Iri.h"
+#include "rdfTypes/LanguageTag.h"
 #include "rdfTypes/Literal.h"
 #include "rdfTypes/LiteralOrIri.h"
 #include "util/HashSet.h"
@@ -716,3 +719,61 @@ using LitTypes =
     ::testing::Types<LiteralOrIri, LiteralOrIriView, Literal, LiteralView>;
 
 }  // namespace
+
+// _____________________________________________________________________________
+TEST(LanguageTag, lowercaseLanguageTags) {
+  using namespace ad_utility::triple_component;
+  absl::Cleanup restore{[previous = lowercaseLanguageTags()] {
+    setLowercaseLanguageTags(previous);
+  }};
+
+  auto literalWithTag = [](std::string_view tag) {
+    auto literal = Literal::literalWithoutQuotes("x");
+    literal.addLanguageTag(tag);
+    return literal.toStringRepresentation();
+  };
+
+  // Without the flag, the case of the language tags is kept.
+  setLowercaseLanguageTags(false);
+  EXPECT_FALSE(lowercaseLanguageTags());
+  EXPECT_EQ(literalWithTag("en-GB"), "\"x\"@en-GB");
+  EXPECT_EQ(literalWithTag("@en-GB"), "\"x\"@en-GB");
+  EXPECT_EQ(Literal::literalWithoutQuotes("x", std::string{"De-AT"})
+                .toStringRepresentation(),
+            "\"x\"@De-AT");
+  EXPECT_EQ(Iri::fromLangtag("en-GB").toStringRepresentation(),
+            makeQleverInternalIri("@en-GB"));
+  EXPECT_EQ(Iri::fromLangtagAndIriref("en-GB", "<P>").toStringRepresentation(),
+            "@en-GB@<P>");
+  EXPECT_EQ(
+      Iri::fromIriref("<P>").withLanguageTag("en-GB").toStringRepresentation(),
+      "@en-GB@<P>");
+  std::string unchanged = "ABC";
+  lowercaseLanguageTagInPlace(unchanged, 0, unchanged.size());
+  EXPECT_EQ(unchanged, "ABC");
+
+  // With the flag, only the language tag is lowercased (not the content of the
+  // literal or the IRI), and digits and hyphens are kept.
+  setLowercaseLanguageTags(true);
+  EXPECT_TRUE(lowercaseLanguageTags());
+  EXPECT_EQ(literalWithTag("en-GB"), "\"x\"@en-gb");
+  EXPECT_EQ(literalWithTag("@he-x-Q21283070"), "\"x\"@he-x-q21283070");
+  EXPECT_EQ(literalWithTag("de"), "\"x\"@de");
+  EXPECT_EQ(Literal::literalWithoutQuotes("X", std::string{"De-AT"})
+                .toStringRepresentation(),
+            "\"X\"@de-at");
+  EXPECT_EQ(Iri::fromLangtag("en-GB").toStringRepresentation(),
+            makeQleverInternalIri("@en-gb"));
+  EXPECT_EQ(Iri::fromLangtagAndIriref("en-GB", "<P>").toStringRepresentation(),
+            "@en-gb@<P>");
+  EXPECT_EQ(
+      Iri::fromIriref("<P>").withLanguageTag("en-GB").toStringRepresentation(),
+      "@en-gb@<P>");
+  std::string partial = "ABC-DEF";
+  lowercaseLanguageTagInPlace(partial, 1, 5);
+  EXPECT_EQ(partial, "Abc-dEF");
+  AD_EXPECT_THROW_WITH_MESSAGE(lowercaseLanguageTagInPlace(partial, 5, 1),
+                               ::testing::HasSubstr("begin <= end"));
+  AD_EXPECT_THROW_WITH_MESSAGE(lowercaseLanguageTagInPlace(partial, 0, 8),
+                               ::testing::HasSubstr("end <= storage.size()"));
+}

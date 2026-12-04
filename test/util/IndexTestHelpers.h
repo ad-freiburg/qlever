@@ -157,6 +157,10 @@ struct TestIndexConfig {
   // should therefore not use the cached `getQec`, and restore the encoding.
   ad_utility::GeoPointEncoding geoPointEncoding =
       ad_utility::GeoPointEncoding::ZOrder;
+  // Whether the language tags of the index are lowercased (see
+  // `rdfTypes/LanguageTag.h`). This is also a process-wide setting, which
+  // `getQec` sets according to the index that it returns.
+  bool lowercaseLanguageTags = false;
 
   // A very typical use case is to only specify the turtle input, and leave all
   // the other members as the default. We therefore have a dedicated constructor
@@ -176,7 +180,7 @@ struct TestIndexConfig {
         c.encodedPrefixesWithoutAngleBrackets, c.encodedIriPatterns,
         c.addHasWordTriples, c.hasWordRestrictPredicates, c.secondaryVocabWords,
         c.numThreads, c.parseInParallel, c.additionalSettings,
-        c.geoPointEncoding.value());
+        c.geoPointEncoding.value(), c.lowercaseLanguageTags);
   }
   QL_DEFINE_DEFAULTED_EQUALITY_OPERATOR_LOCAL(
       TestIndexConfig, turtleInput, loadAllPermutations, usePatterns,
@@ -186,7 +190,7 @@ struct TestIndexConfig {
       encodedPrefixesWithoutAngleBrackets, encodedIriPatterns,
       addHasWordTriples, hasWordNormalization, hasWordRestrictPredicates,
       secondaryVocabWords, numThreads, parseInParallel, additionalSettings,
-      geoPointEncoding)
+      geoPointEncoding, lowercaseLanguageTags)
 };
 
 // Create a test index at the given `indexBasename` and with the given `config`.

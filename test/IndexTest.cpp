@@ -37,6 +37,7 @@
 #include "index/SortConfig.h"
 #include "index/vocabulary/VocabularyType.h"
 #include "rdfTypes/GeoCellGrid.h"
+#include "rdfTypes/LanguageTag.h"
 #include "util/FilesystemHelpers.h"
 #include "util/HashSet.h"
 #include "util/IndexTestHelpers.h"
@@ -1723,6 +1724,71 @@ TEST(IndexImpl, applyConfigurationGeoPointEncoding) {
   configuration["geo-point-encoding"] = "lng-major";
   AD_EXPECT_THROW_WITH_MESSAGE(apply(configuration),
                                ::testing::HasSubstr("lng-major"));
+}
+
+// Test that lowercasing the language tags is taken from the configuration of
+// the index, and that an index without the entry does not lowercase them.
+TEST(IndexImpl, applyConfigurationLowercaseLanguageTags) {
+  using namespace ad_utility::triple_component;
+  absl::Cleanup restore{[previous = lowercaseLanguageTags()] {
+    setLowercaseLanguageTags(previous);
+  }};
+  auto apply = [](const nlohmann::json& configuration) {
+    IndexImpl indexImpl{ad_utility::makeUnlimitedAllocator<Id>()};
+    auto [cleanup, logStream] = setGlobalLoggingStreamToStringStream();
+    indexImpl.applyConfiguration(configuration);
+  };
+  auto configuration = minimalValidConfiguration();
+  for (bool lowercase : {true, false}) {
+    configuration[LOWERCASE_LANGUAGE_TAGS_KEY] = lowercase;
+    apply(configuration);
+    EXPECT_EQ(lowercaseLanguageTags(), lowercase);
+  }
+  setLowercaseLanguageTags(true);
+  configuration.erase(LOWERCASE_LANGUAGE_TAGS_KEY);
+  apply(configuration);
+  EXPECT_FALSE(lowercaseLanguageTags());
+}
+
+// Test that an index that is built with lowercased language tags contains only
+// lowercase language tags (for the literals and the internal entities of the
+// language filter), and records this in its configuration.
+TEST(IndexImpl, buildIndexWithLowercaseLanguageTags) {
+  using namespace ad_utility::triple_component;
+  absl::Cleanup restore{[previous = lowercaseLanguageTags()] {
+    setLowercaseLanguageTags(previous);
+  }};
+  const std::string kg = "<s> <p> \"x\"@en-GB . <s> <p> \"y\"@de .";
+  auto hasId = [](const Index& index, TripleComponent tc) {
+    return toValueId(tc, index).has_value();
+  };
+  auto literal = [](std::string_view s) {
+    return TripleComponent{
+        TripleComponent::Literal::fromStringRepresentation(std::string{s})};
+  };
+  auto iri = [](std::string s) {
+    // The language-tagged predicates (`@en@<p>`) are no valid IRIREFs.
+    return TripleComponent{
+        s.starts_with('@')
+            ? TripleComponent::Iri::fromStringRepresentation(std::move(s))
+            : TripleComponent::Iri::fromIriref(std::move(s))};
+  };
+  for (bool lowercase : {true, false}) {
+    ad_utility::testing::TestIndexConfig config{kg};
+    config.lowercaseLanguageTags = lowercase;
+    const Index& index = getQec(config)->getIndex();
+    EXPECT_EQ(lowercaseLanguageTags(), lowercase);
+    EXPECT_EQ(
+        index.getImpl().configurationJson().at(LOWERCASE_LANGUAGE_TAGS_KEY),
+        lowercase);
+    EXPECT_EQ(hasId(index, literal("\"x\"@en-gb")), lowercase);
+    EXPECT_EQ(hasId(index, literal("\"x\"@en-GB")), !lowercase);
+    EXPECT_TRUE(hasId(index, literal("\"y\"@de")));
+    EXPECT_EQ(hasId(index, iri(makeQleverInternalIri("@en-gb"))), lowercase);
+    EXPECT_EQ(hasId(index, iri(makeQleverInternalIri("@en-GB"))), !lowercase);
+    EXPECT_EQ(hasId(index, iri("@en-gb@<p>")), lowercase);
+    EXPECT_EQ(hasId(index, iri("@en-GB@<p>")), !lowercase);
+  }
 }
 
 // Test the encoding of the geo points of a built index and of a loaded index in

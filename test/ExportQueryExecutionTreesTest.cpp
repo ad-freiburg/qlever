@@ -4,6 +4,7 @@
 //          Robin Textor-Falconi <robintf@cs.uni-freiburg.de>
 //          Hannah Bast <bast@cs.uni-freiburg.de>
 
+#include <absl/cleanup/cleanup.h>
 #include <gmock/gmock.h>
 
 #include "./WordsAndDocsFileLineCreator.h"
@@ -12,6 +13,7 @@
 #include "engine/QueryPlanner.h"
 #include "index/ExportIds.h"
 #include "parser/SparqlParser.h"
+#include "rdfTypes/LanguageTag.h"
 #include "rdfTypes/RdfEscaping.h"
 #include "util/ContainersWithAllocator.h"
 #include "util/GTestHelpers.h"
@@ -2525,4 +2527,53 @@ TEST(ExportQueryExecutionTrees, SelectStarWithTrailingValues) {
   // A variable that also occurs in the query body is selected only once.
   EXPECT_EQ(run("SELECT * { ?s <p> ?o } VALUES (?s ?x) { (<a> 1) }"),
             "?s\t?o\t?x\n<a>\t<c>\t1\n");
+}
+
+// On an index with lowercased language tags, all the language tags of a query
+// are lowercased as well, so that they match regardless of their case. On an
+// index without, the case of the language tags is kept.
+TEST(ExportQueryExecutionTrees, LowercaseLanguageTags) {
+  absl::Cleanup restore{
+      [previous = ad_utility::triple_component::lowercaseLanguageTags()] {
+        ad_utility::triple_component::setLowercaseLanguageTags(previous);
+      }};
+  const std::string kg =
+      "<a> <p> \"x\"@en-GB . <b> <p> \"y\"@EN . <c> <p> \"z\"@de .";
+  auto run = [&kg](bool lowercase, std::string_view query) {
+    ad_utility::testing::TestIndexConfig config{kg};
+    config.lowercaseLanguageTags = lowercase;
+    return runQueryStreamableResult(std::move(config), std::string{query},
+                                    ad_utility::MediaType::tsv);
+  };
+
+  // The language tags of the index.
+  EXPECT_EQ(run(true, "SELECT ?o { ?s <p> ?o } ORDER BY ?s"),
+            "?o\n\"x\"@en-gb\n\"y\"@en\n\"z\"@de\n");
+  EXPECT_EQ(run(false, "SELECT ?o { ?s <p> ?o } ORDER BY ?s"),
+            "?o\n\"x\"@en-GB\n\"y\"@EN\n\"z\"@de\n");
+
+  // A literal in the query.
+  EXPECT_EQ(run(true, "SELECT ?s { ?s <p> \"x\"@En-Gb }"), "?s\n<a>\n");
+  EXPECT_EQ(run(false, "SELECT ?s { ?s <p> \"x\"@en-GB }"), "?s\n<a>\n");
+  EXPECT_EQ(run(false, "SELECT ?s { ?s <p> \"x\"@en-gb }"), "?s\n");
+
+  // The language filter (which is rewritten to a language-tagged predicate),
+  // and a language-tagged predicate.
+  EXPECT_EQ(run(true, "SELECT ?s { ?s <p> ?o FILTER(LANG(?o) = \"EN\") }"),
+            "?s\n<b>\n");
+  // Tags that only differ in their case are the same tag (so `<b>` is only
+  // returned once).
+  EXPECT_EQ(run(true,
+                "SELECT ?s { ?s <p> ?o FILTER(LANG(?o) = \"EN\" || "
+                "LANG(?o) = \"en\") }"),
+            "?s\n<b>\n");
+  EXPECT_EQ(run(true, "SELECT ?s { ?s @EN-gb@<p> ?o }"), "?s\n<a>\n");
+  EXPECT_EQ(run(false, "SELECT ?s { ?s @en-GB@<p> ?o }"), "?s\n<a>\n");
+  EXPECT_EQ(run(false, "SELECT ?s { ?s @en-gb@<p> ?o }"), "?s\n");
+
+  // A literal that is created by `STRLANG`.
+  EXPECT_EQ(run(true, "SELECT ?o { BIND(STRLANG(\"v\", \"De-AT\") AS ?o) }"),
+            "?o\n\"v\"@de-at\n");
+  EXPECT_EQ(run(false, "SELECT ?o { BIND(STRLANG(\"v\", \"De-AT\") AS ?o) }"),
+            "?o\n\"v\"@De-AT\n");
 }

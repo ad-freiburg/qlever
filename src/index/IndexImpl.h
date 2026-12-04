@@ -219,6 +219,11 @@ class IndexImpl {
   ad_utility::GeoPointEncoding geoPointEncodingForIndexBuilding_{
       ad_utility::GeoPointEncoding::ZOrder};
 
+  // Whether the language tags of the index are lowercased (only relevant
+  // during index building, see `rdfTypes/LanguageTag.h`). When an index is
+  // loaded, this is taken from its configuration.
+  bool lowercaseLanguageTagsForIndexBuilding_ = false;
+
   // The encoding of the geo points of the loaded index (see
   // `applyGeoPointEncoding`).
   ad_utility::GeoPointEncoding geoPointEncodingOfLoadedIndex_{
@@ -453,6 +458,12 @@ class IndexImpl {
   void setGeoPointEncodingForIndexBuilding(
       ad_utility::GeoPointEncoding encoding) {
     geoPointEncodingForIndexBuilding_ = encoding;
+  }
+
+  // Set whether the language tags of the index are lowercased; see
+  // `rdfTypes/LanguageTag.h` for details.
+  void setLowercaseLanguageTagsForIndexBuilding(bool lowercase) {
+    lowercaseLanguageTagsForIndexBuilding_ = lowercase;
   }
 
   // Set the normalization of the words of the `ql:has-word` triples; see

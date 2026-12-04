@@ -159,6 +159,12 @@ struct IndexBuilderConfig : CommonConfig {
   ad_utility::GeoPointEncoding geoPointEncoding_{
       ad_utility::GeoPointEncoding::ZOrder};
 
+  // If set to true, the language tags of all literals are lowercased (they
+  // are case-insensitive, so `"x"@en-GB` and `"x"@en-gb` become the same
+  // literal). The server then lowercases the language tags of queries and
+  // updates as well. See `rdfTypes/LanguageTag.h` for details.
+  bool lowercaseLanguageTags_ = true;
+
   // If set to true, then certain temporary files which are created while
   // building the index are not deleted. This can be useful for debugging.
   bool keepTemporaryFiles_ = false;

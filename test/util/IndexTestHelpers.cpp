@@ -26,6 +26,7 @@
 #include "index/TripleComponentConversions.h"
 #include "index/vocabulary/SecondaryVocabulary.h"
 #include "index/vocabulary/VocabularyType.h"
+#include "rdfTypes/LanguageTag.h"
 #include "util/Algorithm.h"
 #include "util/FilesystemHelpers.h"
 #include "util/ProgressBar.h"
@@ -281,6 +282,8 @@ Index makeTestIndex(const std::string& indexBasename, TestIndexConfig c) {
     }
     index.getImpl().setVocabularyTypeForIndexBuilding(vocabularyType);
     index.getImpl().setGeoPointEncodingForIndexBuilding(c.geoPointEncoding);
+    index.getImpl().setLowercaseLanguageTagsForIndexBuilding(
+        c.lowercaseLanguageTags);
     if (c.encodedPrefixesWithoutAngleBrackets.has_value() ||
         !c.encodedIriPatterns.empty()) {
       index.getImpl().setPrefixesForEncodedValues(
@@ -447,6 +450,11 @@ QueryExecutionContext* getQec(const std::string& indexBasenamePrefix,
                 std::make_unique<NamedResultCache>(),
                 std::make_shared<MaterializedViewsManager>()});
   }
+  // Lowercasing language tags is a process-wide setting that building or
+  // loading an index changes, so set it according to the returned index (which
+  // might have been built and loaded much earlier).
+  ad_utility::triple_component::setLowercaseLanguageTags(
+      c.lowercaseLanguageTags);
   return contextMap.at({c, indexBasenamePrefix}).qec_.get();
 }
 
