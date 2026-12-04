@@ -290,7 +290,7 @@ class QueryExecutionContext
   }
 
   // If set to true, entailed triples will be considered.
-  bool enableEntailment() { return enableEntailment_; }
+  bool enableEntailment() const { return enableEntailment_; }
 
  private:
   // Helper functions to avoid including `global/RuntimeParameters.h` in this

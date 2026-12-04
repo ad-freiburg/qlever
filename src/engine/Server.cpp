@@ -408,7 +408,8 @@ auto Server::prepareOperation(
   MakeQueryExecutionContext makeQec =
       [this, sharedMessageSender = std::move(sharedMessageSender),
        resultPinning = std::move(resultPinning), accessTokenOk,
-       cancellationHandle, enableEntailment](SharedIndexAndView indexAndViews) mutable {
+       cancellationHandle,
+       enableEntailment](SharedIndexAndView indexAndViews) mutable {
         auto qec = qlever().createQueryExecutionContext(
             std::move(indexAndViews), makeQueryExecutor(qlever().executor()),
             [sharedMessageSender](std::string json) {

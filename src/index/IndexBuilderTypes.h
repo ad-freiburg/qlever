@@ -394,7 +394,7 @@ void mapTripleToIds(Triple&& triple, ItemMapManager& map, IndexPtr* index,
       map.getId(TripleComponent{
           ad_utility::triple_component::Iri::fromIriref(ENTAILED_GRAPH_IRI)})});
 
-  // Entail the triple '?p rdfs:subPropertyOf ?p' (rdfs5)
+  // Entail the triple '?p rdfs:subPropertyOf ?p' (rdfs6)
   result.push_back(IdRow{
       spoIds[1],
       map.getId(TripleComponent{ad_utility::triple_component::Iri::fromIriref(
