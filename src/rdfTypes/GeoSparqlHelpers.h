@@ -68,7 +68,7 @@ static constexpr double invalidCoordinate =
 // std::function.
 
 // Extract coordinates from a well-known text literal.
-std::pair<double, double> parseWktPoint(const std::string_view point);
+std::pair<double, double> parseWktPoint(const std::string& point);
 
 // Calculate geographic distance between points in kilometers using s2geometry.
 double wktDistImpl(GeoPoint point1, GeoPoint point2);

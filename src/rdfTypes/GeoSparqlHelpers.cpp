@@ -5,7 +5,6 @@
 
 #include "rdfTypes/GeoSparqlHelpers.h"
 
-#include <absl/strings/charconv.h>
 #include <s2/s2earth.h>
 #include <s2/s2point.h>
 #include <s2/util/units/length-units.h>
@@ -57,26 +56,29 @@ static constexpr double webMercatorMaxLatitude = 85.05112878;
 // Parse a single WKT point and return a pair of longitude and latitude. This
 // function only accepts points in `defaultCrs` (CRS84). If the given string does
 // not parse as a WKT point, a pair of `invalidCoordinate` is returned.
-std::pair<double, double> parseWktPoint(const std::string_view point) {
-  double lng = invalidCoordinate, lat = invalidCoordinate;
+std::pair<double, double> parseWktPoint(const std::string& point) {
+  static constexpr std::pair<double, double> invalid{invalidCoordinate,
+                                                     invalidCoordinate};
 
-  const std::string strPoint{point};
-  auto c = strPoint.c_str();
+  auto c = point.c_str();
   ::util::geo::CRSType sourceCrs = ::util::geo::getCRSType(c, &c);
   if (sourceCrs == defaultCrs) {
     ::util::geo::WKTType wktType = ::util::geo::getWKTType(c, &c);
     if (wktType == ::util::geo::WKTType::POINT) {
       try {
         auto utilPoint = ::util::geo::pointFromWKT<double>(c, &c, true);
-        lng = utilPoint.getX();
-        lat = utilPoint.getY();
+        if (utilPoint.empty()) {
+          return invalid;
+        } else {
+          return std::pair(utilPoint.getX(), utilPoint.getY());
+        }
       } catch (const ::util::geo::WKTParseException&) {
-        // Strict `util` parsing in `pointFromWKTProj` will cause an exception
-        // for invalid WKTs. In that case return `invalidCoordinate`.
+        // Strict `util` parsing in `pointFromWKT` will cause an exception
+        // for invalid WKTs. In that case return `invalidCoordinate`s.
       }
     }
   }
-  return std::pair(lng, lat);
+  return invalid;
 }
 
 // Compute distance (in km) between two WKT points.
