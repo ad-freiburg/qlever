@@ -357,6 +357,96 @@ void ParsedQuery::registerVariableVisibleInQueryBody(const Variable& variable) {
 ParsedQuery::GraphPattern::GraphPattern(const qlever::Allocator<Id>& allocator)
     : _optional(false), _filters{allocator}, _graphPatterns{allocator} {}
 
+namespace {
+// Return a property path that is equivalent to `path`, but only matches if the
+// node at its object end (if `restrictObject` is true) or at its subject end
+// (if `restrictObject` is false) is a literal with one of the given `langTags`.
+// The restriction is done via the special language-tagged predicates
+// (`@en@<p>`) created during the index build. Return `std::nullopt` if the
+// path cannot be rewritten that way. For example, with `restrictObject ==
+// true`, `<a>/<b>` becomes `<a>/@en@<b>`, `^(^<b>/<a>)` becomes
+// `^(^@en@<b>/<a>)`, and `<a>|^<b>` cannot be rewritten (the language-tagged
+// literal would have to be the subject of `<b>`).
+std::optional<PropertyPath> restrictPathToLanguageTags(
+    const PropertyPath& path, const ad_utility::HashSet<std::string>& langTags,
+    bool restrictObject) {
+  using Iri = ad_utility::triple_component::Iri;
+  using Result = std::optional<PropertyPath>;
+  auto recurse = [&langTags](const PropertyPath& child, bool restrictObject) {
+    return restrictPathToLanguageTags(child, langTags, restrictObject);
+  };
+  return path.handlePath<Result>(
+      [&langTags, restrictObject](const Iri& iri) -> Result {
+        // The special predicates only exist for literals in object position,
+        // and never for QLever-internal predicates.
+        if (!restrictObject ||
+            ql::starts_with(
+                iri.toStringRepresentation(),
+                QLEVER_INTERNAL_PREFIX_IRI_WITHOUT_CLOSING_BRACKET)) {
+          return std::nullopt;
+        }
+        std::vector<PropertyPath> predicates;
+        for (const std::string& langTag : langTags) {
+          predicates.push_back(
+              PropertyPath::fromIri(iri.withLanguageTag(langTag)));
+        }
+        return predicates.size() == 1
+                   ? std::move(predicates[0])
+                   : PropertyPath::makeAlternative(std::move(predicates));
+      },
+      [&recurse, restrictObject](const std::vector<PropertyPath>& children,
+                                 PropertyPath::Modifier modifier) -> Result {
+        using enum PropertyPath::Modifier;
+        switch (modifier) {
+          case INVERSE: {
+            AD_CORRECTNESS_CHECK(children.size() == 1);
+            auto child = recurse(children.at(0), !restrictObject);
+            if (!child.has_value()) {
+              return std::nullopt;
+            }
+            return PropertyPath::makeInverse(std::move(child.value()));
+          }
+          case SEQUENCE: {
+            // Only the first (subject end) or last (object end) element of
+            // the sequence touches the restricted node.
+            AD_CORRECTNESS_CHECK(!children.empty());
+            size_t index = restrictObject ? children.size() - 1 : 0;
+            auto child = recurse(children.at(index), restrictObject);
+            if (!child.has_value()) {
+              return std::nullopt;
+            }
+            auto newChildren = children;
+            newChildren.at(index) = std::move(child.value());
+            return PropertyPath::makeSequence(std::move(newChildren));
+          }
+          case ALTERNATIVE: {
+            // Every alternative has to be restricted, otherwise the
+            // unrestricted ones would still yield non-matching literals.
+            std::vector<PropertyPath> newChildren;
+            for (const auto& child : children) {
+              auto newChild = recurse(child, restrictObject);
+              if (!newChild.has_value()) {
+                return std::nullopt;
+              }
+              newChildren.push_back(std::move(newChild.value()));
+            }
+            return PropertyPath::makeAlternative(std::move(newChildren));
+          }
+          default:
+            // Negated paths are not supported. This is a `default` label
+            // instead of `case NEGATED` because otherwise the implicit default
+            // of the switch would be reported as an uncovered branch.
+            AD_CORRECTNESS_CHECK(modifier == NEGATED);
+            return std::nullopt;
+        }
+      },
+      // Paths with a length range (`*`, `+`, `?`, `{m,n}`) are not supported.
+      [](const PropertyPath&, size_t, size_t) -> Result {
+        return std::nullopt;
+      });
+}
+}  // namespace
+
 // __________________________________________________________________________
 bool ParsedQuery::GraphPattern::addLanguageFilter(
     const Variable& variable,
@@ -367,15 +457,15 @@ bool ParsedQuery::GraphPattern::addLanguageFilter(
   if (langTags.contains("")) {
     return false;
   }
-  // Find all triples where the object is the `variable` and the predicate is
-  // a simple `IRIREF` (neither a variable nor a complex property path).
-  // Search in all the basic graph patterns, as filters have the complete
-  // graph patterns as their scope.
+  // Find all triples where the predicate is a property path that can be
+  // restricted to literals with the given language tags at the position of
+  // `variable` (see `restrictPathToLanguageTags` above), e.g. `?x <p> ?var`,
+  // `?x <a>/<p> ?var`, `?x <p>|<q> ?var`, or `?var ^<p> ?x`, and rewrite them
+  // accordingly. Search in all the basic graph patterns, as filters have the
+  // complete graph patterns as their scope.
   // TODO<joka921> In theory we could also recurse into GroupGraphPatterns,
   // Subqueries etc.
-  // TODO<joka921> Also support property paths (^rdfs:label,
-  // skos:altLabel|rdfs:label, ...)
-  std::vector<SparqlTriple*> matchingTriples;
+  bool tripleWasRewritten = false;
   using BasicPattern = parsedQuery::BasicGraphPattern;
   namespace ad = ad_utility;
   namespace stdv = ql::views;
@@ -384,44 +474,36 @@ bool ParsedQuery::GraphPattern::addLanguageFilter(
        _graphPatterns | stdv::transform(ad::getIf<BasicPattern>) |
            stdv::filter(ad::toBool)) {
     for (auto& triple : basicPattern->_triples) {
-      auto predicate = triple.getSimplePredicate();
-      if (triple.o_ == variable && predicate.has_value() &&
-          !ql::starts_with(
-              predicate.value(),
-              QLEVER_INTERNAL_PREFIX_IRI_WITHOUT_CLOSING_BRACKET)) {
-        matchingTriples.push_back(&triple);
+      if (auto* path = std::get_if<PropertyPath>(&triple.p_)) {
+        std::optional<PropertyPath> rewrittenPath;
+        if (triple.o_ == variable) {
+          rewrittenPath = restrictPathToLanguageTags(*path, langTags, true);
+        }
+        if (!rewrittenPath.has_value() && triple.s_ == variable) {
+          rewrittenPath = restrictPathToLanguageTags(*path, langTags, false);
+        }
+        if (rewrittenPath.has_value()) {
+          *path = std::move(rewrittenPath.value());
+          tripleWasRewritten = true;
+        }
       }
-      // TODO<RobinTF> There might be more cases where the variable is matched
-      // against a pattern.
+      // A triple (including one with a property path) always binds all of its
+      // variables, so if `variable` occurs in a triple of this group, it is
+      // safe to join it with the `ql:langtag` triple below. Variables that are
+      // only bound by other operations (VALUES, BIND, subqueries, ...) might
+      // be undefined, which the parser cannot know, so we keep the regular
+      // filter for them.
       if (triple.s_ == variable || triple.o_ == variable ||
           triple.predicateIs(variable)) {
-        // If at some point we find a triple using the variable, we know that it
-        // is safe to join it with an index scan to filter out non-matching
-        // language tags.
         variableFoundInTriple = true;
       }
     }
   }
 
-  // Replace all the matching triples.
-  for (auto* triplePtr : matchingTriples) {
-    AD_CORRECTNESS_CHECK(std::holds_alternative<PropertyPath>(triplePtr->p_));
-    auto& predicate = std::get<PropertyPath>(triplePtr->p_);
-    AD_CORRECTNESS_CHECK(predicate.isIri());
-    std::vector<PropertyPath> predicates;
-    for (const std::string& langTag : langTags) {
-      predicates.push_back(
-          PropertyPath::fromIri(predicate.getIri().withLanguageTag(langTag)));
-    }
-    predicate = predicates.size() == 1
-                    ? std::move(predicates[0])
-                    : PropertyPath::makeAlternative(std::move(predicates));
-  }
-
   // Handle the case, that no suitable triple (see above) was found. In this
   // case a triple `?variable ql:langtag "language"` is added at the end of
   // the graph pattern.
-  if (matchingTriples.empty()) {
+  if (!tripleWasRewritten) {
     if (!variableFoundInTriple) {
       return false;
     }
