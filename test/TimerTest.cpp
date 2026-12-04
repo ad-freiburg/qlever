@@ -17,9 +17,18 @@ using namespace std::chrono_literals;
 // On macOS the timer seems to work, but the `sleep_for` is too imprecise.
 // That's why we have deactivated all the tests via `GTEST_SKIP` on macOS.
 
+// The time for which the tests sleep while the timer is stopped. It exceeds
+// the slack of the upper bound in `testTime`, so that a timer that wrongly
+// counts the time while it is stopped fails the tests.
+static constexpr auto sleepWhileStopped = 100ms;
+
 // The upper bound is generous, because on a loaded machine (e.g. a CI runner)
 // a thread can be descheduled for several milliseconds after a `sleep_for`
 // returns. The lower bound is tight, because `sleep_for` never returns early.
+//
+// NOTE: The slack of the upper bound is at most 80ms for the expected times
+// used below. Time that is wrongly counted is therefore only detected if it
+// is larger, hence `sleepWhileStopped`.
 void testTime(Timer::Duration duration, std::chrono::milliseconds msecs,
               std::chrono::milliseconds expected) {
   auto lowerBound = 0.9 * expected;
@@ -48,7 +57,7 @@ TEST(Timer, BasicWorkflow) {
   ASSERT_FALSE(t.isRunning());
   auto v = t.value();
   auto m = t.msecs();
-  std::this_thread::sleep_for(10ms);
+  std::this_thread::sleep_for(sleepWhileStopped);
   ASSERT_EQ(v, t.value());
   ASSERT_EQ(m, t.msecs());
 
@@ -93,7 +102,7 @@ TEST(Timer, InitiallyStopped) {
   ASSERT_FALSE(t.isRunning());
   ASSERT_EQ(t.value(), Timer::Duration::zero());
   ASSERT_EQ(t.msecs(), 0ms);
-  std::this_thread::sleep_for(15ms);
+  std::this_thread::sleep_for(sleepWhileStopped);
   ASSERT_EQ(t.value(), Timer::Duration::zero());
   ASSERT_EQ(t.msecs(), 0ms);
 
