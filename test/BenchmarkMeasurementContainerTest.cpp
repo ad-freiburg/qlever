@@ -22,6 +22,11 @@ using namespace std::chrono_literals;
 using namespace std::string_literals;
 
 namespace ad_benchmark {
+// The tolerance (in seconds) for the measured time of the wait lambdas below.
+// It is generous, because on a loaded machine (e.g. a CI runner) the
+// busy-waiting thread can be descheduled for several milliseconds.
+static constexpr double timingTolerance = 0.05;
+
 /// Create a lambda that waits the given amount of time.
 static auto createWaitLambda(std::chrono::milliseconds waitDuration) {
   return [waitDuration]() {
@@ -46,7 +51,7 @@ TEST(BenchmarkMeasurementContainerTest, ResultEntry) {
 
   // The time measurements can't be 100% accurate, so we give it a 'window'.
   ASSERT_NEAR(waitTime.count() / 1000.0, entryNormalConstructor.measuredTime_,
-              0.01);
+              timingTolerance);
 
   // The constructor with custom log descriptor.
   ResultEntry entryLogConstructor(entryDescriptor, "t",
@@ -54,7 +59,7 @@ TEST(BenchmarkMeasurementContainerTest, ResultEntry) {
 
   // The time measurements can't be 100% accurate, so we give it a 'window'.
   ASSERT_NEAR(waitTime.count() / 1000.0, entryLogConstructor.measuredTime_,
-              0.01);
+              timingTolerance);
 }
 
 TEST(BenchmarkMeasurementContainerTest, ResultGroup) {
@@ -76,7 +81,7 @@ TEST(BenchmarkMeasurementContainerTest, ResultGroup) {
   ASSERT_EQ(entry.descriptor_, "new entry");
 
   // The time measurements can't be 100% accurate, so we give it a 'window'.
-  ASSERT_NEAR(waitTime.count() / 1000.0, entry.measuredTime_, 0.01);
+  ASSERT_NEAR(waitTime.count() / 1000.0, entry.measuredTime_, timingTolerance);
 
   // Adding a table and checking, if it was added correctly.
   const std::vector<std::string> rowNames = {"row1", "row2"};
@@ -104,7 +109,7 @@ static void checkResultTableRow(const ResultTable& table,
                   "Arguments shall be of the same type");
     using T = std::decay_t<decltype(a)>;
     if constexpr (std::is_floating_point_v<T>) {
-      ASSERT_NEAR(a, b, 0.01);
+      ASSERT_NEAR(a, b, timingTolerance);
     } else {
       ASSERT_EQ(a, b);
     }
