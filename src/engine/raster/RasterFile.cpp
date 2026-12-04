@@ -22,21 +22,19 @@
 #include <map>
 #include <stdexcept>
 #include <type_traits>
+#include <variant>
 #include <vector>
 
 #include "backports/algorithm.h"
 #include "backports/filesystem.h"
 #include "backports/span.h"
+#include "global/Id.h"
 #include "rdfTypes/GeometryInfoHelpersImpl.h"
 #include "util/Exception.h"
 
 namespace qlever::raster {
 
 namespace {
-
-// The value of one pixel: `int64_t` for integer bands, `double` for floating
-// point bands.
-using PixelValue = std::variant<int64_t, double>;
 
 // The longest polygon edge, in degrees, before a polygon is transformed to the
 // CRS of the file. This is about 1 km, which keeps the error of a transformed
@@ -235,23 +233,12 @@ void registerGdalDrivers() {
   }();
 }
 
-// The NoData value of `band` as an `int64_t` for integer bands and as a
-// `double` otherwise. Returns nothing if the band has no NoData value. A NoData
-// value that the band's type cannot hold (for example -3.4e38 on a Byte band)
-// can never occur, so it also counts as none.
-std::optional<PixelValue> readNoData(GDALRasterBand& band) {
+// The NoData value of `band`. Returns nothing if the band has no NoData value.
+// A NoData value that the band's type cannot hold (for example -3.4e38 on a
+// Byte band) can never occur, so it also counts as none.
+std::optional<double> readNoData(GDALRasterBand& band) {
   int hasNoData = 0;
   GDALDataType type = band.GetRasterDataType();
-
-  // A `double` cannot hold every `int64_t` exactly.
-  if (type == GDT_Int64) {
-    int64_t noData = band.GetNoDataValueAsInt64(&hasNoData);
-    if (!hasNoData) {
-      return std::nullopt;
-    }
-    return PixelValue{noData};
-  }
-
   double noData = band.GetNoDataValue(&hasNoData);
   if (!hasNoData) {
     return std::nullopt;
@@ -265,10 +252,7 @@ std::optional<PixelValue> readNoData(GDALRasterBand& band) {
   if (clamped || rounded) {
     return std::nullopt;
   }
-  if (GDALDataTypeIsInteger(type)) {
-    return PixelValue{static_cast<int64_t>(storedNoData)};
-  }
-  return PixelValue{storedNoData};
+  return storedNoData;
 }
 
 // Converts a geometry parsed by QLever to the same geometry in OGR. One call
@@ -350,6 +334,17 @@ struct ToOgrGeometry {
   }
 };
 
+// Return `value` as the result row stores it (see `Id`), because that is the
+// value a FILTER compares. A `double` loses its lowest bits there, and a value
+// of an integer band is stored as an integer.
+double valueAsStoredInId(double value, bool isInteger) {
+  if (isInteger) {
+    return static_cast<double>(
+        Id::makeFromInt(static_cast<int64_t>(value)).getInt());
+  }
+  return Id::makeFromDouble(value).getDouble();
+}
+
 // Return whether the value of a pixel in a band with a condition is allowed.
 // NoData is never allowed, just as a FILTER removes an UNDEF value.
 bool isAllowed(const AllowedValues& allowedValues, bool isNoData,
@@ -363,11 +358,10 @@ bool isAllowed(const AllowedValues& allowedValues, bool isNoData,
 }  // namespace
 
 // _____________________________________________________________________________
-// The columns are `int64_t`, because the type of a column without values does
-// not matter.
+// The bands count as not integer, because a band without values writes nothing.
 PixelTable::PixelTable(size_t numBands, const qlm::Allocator<char>& allocator)
     : centers_{allocator},
-      valuesPerBand_(numBands, BandValues{qlm::vector<int64_t>{allocator},
+      valuesPerBand_(numBands, BandValues{false, qlm::vector<double>{allocator},
                                           qlm::vector<uint8_t>{allocator}}) {}
 
 // _____________________________________________________________________________
@@ -379,9 +373,7 @@ PixelTable::PixelTable(size_t numPixels, qlm::vector<GeoPoint> centers,
   AD_CONTRACT_CHECK(centers_.empty() || centers_.size() == numPixels_);
   for (const BandValues& values : valuesPerBand_) {
     AD_CONTRACT_CHECK(values.isNoData_.size() == numPixels_);
-    AD_CONTRACT_CHECK(
-        std::visit([](const auto& column) { return column.size(); },
-                   values.values_) == numPixels_);
+    AD_CONTRACT_CHECK(values.values_.size() == numPixels_);
   }
 }
 
@@ -402,32 +394,29 @@ struct RasterFile::Impl {
   struct Band {
     // Owned by `dataset_`, valid as long as it is open.
     GDALRasterBand* handle_;
-    // Integer bands are read as `int64_t`, all others as `double`.
+    // All values are read as `double`. The values of an integer band are whole
+    // numbers, and the result rows store them as integers.
     bool isInteger_;
-    // Has the same type as the values that are read from this band.
-    std::optional<PixelValue> noData_;
+    // The NoData value, if the band has one (see `readNoData`).
+    std::optional<double> noData_;
 
     // Return the value of the pixel at `column`, `row`.
-    PixelValue readPixel(int column, int row) const;
+    double readPixel(int column, int row) const;
 
     // Return the values of all pixels in `window`, row by row.
-    std::variant<qlm::vector<int64_t>, qlm::vector<double>> readWindow(
-        const PixelWindow& window, const qlm::Allocator<char>& allocator) const;
+    qlm::vector<double> readWindow(const PixelWindow& window,
+                                   const qlm::Allocator<char>& allocator) const;
 
     // Return whether `value`, which was read from this band, is its NoData
-    // value. `ValueType` is the type of the values of this band, which is also
-    // the type of `noData_`.
-    template <typename ValueType>
-    bool isNoData(ValueType value) const {
+    // value.
+    bool isNoData(double value) const {
       if (!noData_.has_value()) {
         return false;
       }
-      ValueType noData = std::get<ValueType>(noData_.value());
+      double noData = noData_.value();
       // NaN is not equal to anything, not even to itself.
-      if constexpr (std::is_floating_point_v<ValueType>) {
-        if (std::isnan(noData)) {
-          return std::isnan(value);
-        }
+      if (std::isnan(noData)) {
+        return std::isnan(value);
       }
       return value == noData;
     }
@@ -575,9 +564,10 @@ RasterFile::Impl::Impl(const std::string& path) {
   for (int index = 1; index <= dataset_->GetRasterCount(); ++index) {
     GDALRasterBand* band = dataset_->GetRasterBand(index);
     GDALDataType type = band->GetRasterDataType();
-    // Not every `UInt64` value fits into an `int64_t`.
-    if (GDALDataTypeIsComplex(type) || type == GDT_UInt64 ||
-        type == GDT_Unknown) {
+    // The values are read as `double`, which holds every integer of the other
+    // integer types exactly, but not every `Int64` or `UInt64` value.
+    if (GDALDataTypeIsComplex(type) || type == GDT_Int64 ||
+        type == GDT_UInt64 || type == GDT_Unknown) {
       throw std::runtime_error(absl::StrCat(
           "Band ", index, " of raster file \"", path,
           "\" has the unsupported type ", GDALGetDataTypeName(type)));
@@ -588,7 +578,7 @@ RasterFile::Impl::Impl(const std::string& path) {
 }
 
 // _____________________________________________________________________________
-PixelValue RasterFile::Impl::Band::readPixel(int column, int row) const {
+double RasterFile::Impl::Band::readPixel(int column, int row) const {
   // GDAL converts the pixel to `type` while reading it into `value`.
   auto read = [this, column, row](void* value, GDALDataType type) {
     if (handle_->RasterIO(GF_Read, column, row, /*nXSize=*/1, /*nYSize=*/1,
@@ -600,19 +590,13 @@ PixelValue RasterFile::Impl::Band::readPixel(int column, int row) const {
           "\": ", CPLGetLastErrorMsg()));
     }
   };
-  if (isInteger_) {
-    int64_t value = 0;
-    read(&value, GDT_Int64);
-    return PixelValue{value};
-  }
   double value = 0.0;
   read(&value, GDT_Float64);
-  return PixelValue{value};
+  return value;
 }
 
 // _____________________________________________________________________________
-std::variant<qlm::vector<int64_t>, qlm::vector<double>>
-RasterFile::Impl::Band::readWindow(
+qlm::vector<double> RasterFile::Impl::Band::readWindow(
     const PixelWindow& window, const qlm::Allocator<char>& allocator) const {
   // GDAL converts the pixels to `type` while reading them into `values`.
   auto read = [this, &window](auto& values, GDALDataType type) {
@@ -628,11 +612,6 @@ RasterFile::Impl::Band::readWindow(
           "\": ", CPLGetLastErrorMsg()));
     }
   };
-  if (isInteger_) {
-    qlm::vector<int64_t> values{allocator};
-    read(values, GDT_Int64);
-    return values;
-  }
   qlm::vector<double> values{allocator};
   read(values, GDT_Float64);
   return values;
@@ -932,15 +911,8 @@ PixelTable RasterFile::Impl::lookupOgrGeometry(
   }
   statistics_.numWindowPixels_ +=
       static_cast<size_t>(window->width_) * window->height_;
-  qlm::vector<uint8_t> belongsToGeometry =
-      rasterizeMask(*geometry, window.value(), allocator);
-  // Record the time to mark which pixels of the rectangle lie inside the
-  // geometry.
-  addTimeTo(statistics_.timeDrawingMasks_);
-
   // The values of all pixels of the window, one entry per entry of `bands`.
-  std::vector<std::variant<qlm::vector<int64_t>, qlm::vector<double>>>
-      windowValuesPerBand;
+  std::vector<qlm::vector<double>> windowValuesPerBand;
   windowValuesPerBand.reserve(bands.size());
   for (int band : bands) {
     windowValuesPerBand.push_back(
@@ -949,57 +921,68 @@ PixelTable RasterFile::Impl::lookupOgrGeometry(
   // Record the time to read the values of all pixels of the rectangle.
   addTimeTo(statistics_.timeReadingPixels_);
 
-  size_t windowSize = belongsToGeometry.size();
-  // Pass 1: mark the pixels inside the geometry that have data in at least one
-  // band. Each band is visited once, so the type of its values is fixed inside
-  // the loop.
-  qlm::vector<uint8_t> hasData(windowSize, 0, allocator);
-  for (size_t bandIndex = 0; bandIndex < bands.size(); ++bandIndex) {
-    const Band& band = bands_[bands[bandIndex] - 1];
-    std::visit(
-        [&](const auto& windowValues) {
-          for (size_t index = 0; index < windowSize; ++index) {
-            // A pixel that an earlier band already marked is not checked
-            // again.
-            if (!hasData[index] && belongsToGeometry[index] &&
-                !band.isNoData(windowValues[index])) {
-              hasData[index] = 1;
-            }
-          }
-        },
-        windowValuesPerBand[bandIndex]);
-  }
-  // Pass 1b: unmark the pixels where a band with a condition is NoData or has
-  // a value that is not allowed (see `LookupOptions::allowedValuesPerBand_`).
-  const auto& allowedValuesPerBand = options.allowedValuesPerBand_;
-  for (size_t bandIndex = 0; bandIndex < allowedValuesPerBand.size();
+  // The geometry lies inside the rectangle. So if a band with a rule allows no
+  // value in the whole rectangle, the geometry has no pixels, and the mask is
+  // not needed.
+  for (size_t bandIndex = 0; bandIndex < options.allowedValuesPerBand_.size();
        ++bandIndex) {
-    if (!allowedValuesPerBand[bandIndex].has_value()) {
+    const auto& allowedValues = options.allowedValuesPerBand_[bandIndex];
+    if (!allowedValues.has_value()) {
       continue;
     }
-    const AllowedValues& allowedValues =
-        allowedValuesPerBand[bandIndex].value();
     const Band& band = bands_[bands[bandIndex] - 1];
-    std::visit(
-        [&](const auto& windowValues) {
-          for (size_t index = 0; index < windowSize; ++index) {
-            if (hasData[index] &&
-                !isAllowed(allowedValues, band.isNoData(windowValues[index]),
-                           static_cast<double>(windowValues[index]))) {
-              hasData[index] = 0;
-            }
-          }
-        },
-        windowValuesPerBand[bandIndex]);
+    bool anyAllowed =
+        ql::ranges::any_of(windowValuesPerBand[bandIndex], [&](double value) {
+          return isAllowed(allowedValues.value(), band.isNoData(value),
+                           valueAsStoredInId(value, band.isInteger_));
+        });
+    if (!anyAllowed) {
+      // Record the time of the check, as part of collecting.
+      addTimeTo(statistics_.timeCollectingPixels_);
+      return noPixels();
+    }
   }
+  // Record the time of the check, as part of collecting.
+  addTimeTo(statistics_.timeCollectingPixels_);
+
+  qlm::vector<uint8_t> belongsToGeometry =
+      rasterizeMask(*geometry, window.value(), allocator);
+  // Record the time to mark which pixels of the rectangle lie inside the
+  // geometry.
+  addTimeTo(statistics_.timeDrawingMasks_);
+
+  size_t windowSize = belongsToGeometry.size();
+  // Return whether the lookup keeps the pixel at `index` of the window, if it
+  // lies inside the geometry: it has data in at least one band, and each band
+  // with a rule allows its value.
+  const auto& allowedValuesPerBand = options.allowedValuesPerBand_;
+  auto keepsPixel = [this, &bands, &windowValuesPerBand,
+                     &allowedValuesPerBand](size_t index) {
+    bool hasData = false;
+    for (size_t bandIndex = 0; bandIndex < bands.size(); ++bandIndex) {
+      const Band& band = bands_[bands[bandIndex] - 1];
+      double value = windowValuesPerBand[bandIndex][index];
+      bool isNoData = band.isNoData(value);
+      hasData = hasData || !isNoData;
+      bool hasRule = bandIndex < allowedValuesPerBand.size() &&
+                     allowedValuesPerBand[bandIndex].has_value();
+      if (hasRule && !isAllowed(allowedValuesPerBand[bandIndex].value(),
+                                isNoData,
+                                valueAsStoredInId(value, band.isInteger_))) {
+        return false;
+      }
+    }
+    return hasData;
+  };
   // The positions in the window of the pixels of the result, row by row.
   qlm::vector<size_t> resultIndices{allocator};
   size_t numPixelsInsideGeometry = 0;
   for (size_t index = 0; index < windowSize; ++index) {
-    if (belongsToGeometry[index]) {
-      ++numPixelsInsideGeometry;
+    if (!belongsToGeometry[index]) {
+      continue;
     }
-    if (hasData[index]) {
+    ++numPixelsInsideGeometry;
+    if (keepsPixel(index)) {
       resultIndices.push_back(index);
     }
   }
@@ -1010,22 +993,17 @@ PixelTable RasterFile::Impl::lookupOgrGeometry(
   valuesPerBand.reserve(bands.size());
   for (size_t bandIndex = 0; bandIndex < bands.size(); ++bandIndex) {
     const Band& band = bands_[bands[bandIndex] - 1];
-    valuesPerBand.push_back(std::visit(
-        [&](const auto& windowValues) {
-          // `int64_t` or `double`, the same type as the values of the window.
-          using ValueType =
-              typename std::decay_t<decltype(windowValues)>::value_type;
-          qlm::vector<ValueType> values{allocator};
-          qlm::vector<uint8_t> isNoData{allocator};
-          values.reserve(resultIndices.size());
-          isNoData.reserve(resultIndices.size());
-          for (size_t index : resultIndices) {
-            values.push_back(windowValues[index]);
-            isNoData.push_back(band.isNoData(windowValues[index]));
-          }
-          return BandValues{std::move(values), std::move(isNoData)};
-        },
-        windowValuesPerBand[bandIndex]));
+    const qlm::vector<double>& windowValues = windowValuesPerBand[bandIndex];
+    qlm::vector<double> values{allocator};
+    qlm::vector<uint8_t> isNoData{allocator};
+    values.reserve(resultIndices.size());
+    isNoData.reserve(resultIndices.size());
+    for (size_t index : resultIndices) {
+      values.push_back(windowValues[index]);
+      isNoData.push_back(band.isNoData(windowValues[index]));
+    }
+    valuesPerBand.push_back(
+        BandValues{band.isInteger_, std::move(values), std::move(isNoData)});
   }
 
   statistics_.numPixelsInsideGeometry_ += numPixelsInsideGeometry;
@@ -1116,15 +1094,11 @@ PixelTable RasterFile::lookupPoint(const GeoPoint& point,
   valuesPerBand.reserve(bands.size());
   for (int band : bands) {
     const Impl::Band& bandInfo = impl.bands_[band - 1];
-    PixelValue value = bandInfo.readPixel(pixelColumn, pixelRow);
-    valuesPerBand.push_back(std::visit(
-        [&](auto pixelValue) {
-          using ValueType = decltype(pixelValue);
-          uint8_t noDataFlag = bandInfo.isNoData(pixelValue);
-          return BandValues{qlm::vector<ValueType>({pixelValue}, allocator),
-                            qlm::vector<uint8_t>({noDataFlag}, allocator)};
-        },
-        value));
+    double value = bandInfo.readPixel(pixelColumn, pixelRow);
+    uint8_t noDataFlag = bandInfo.isNoData(value);
+    valuesPerBand.push_back(
+        BandValues{bandInfo.isInteger_, qlm::vector<double>({value}, allocator),
+                   qlm::vector<uint8_t>({noDataFlag}, allocator)});
   }
   // A pixel that is NoData in all bands is left out.
   if (ql::ranges::all_of(valuesPerBand, [](const BandValues& values) {
@@ -1141,13 +1115,9 @@ PixelTable RasterFile::lookupPoint(const GeoPoint& point,
       continue;
     }
     const BandValues& values = valuesPerBand[bandIndex];
-    bool isAllowedValue = std::visit(
-        [&](const auto& bandValues) {
-          return isAllowed(allowedValuesPerBand[bandIndex].value(),
-                           values.isNoData_[0] == 1,
-                           static_cast<double>(bandValues[0]));
-        },
-        values.values_);
+    bool isAllowedValue = isAllowed(
+        allowedValuesPerBand[bandIndex].value(), values.isNoData_[0] == 1,
+        valueAsStoredInId(values.values_[0], values.isInteger_));
     if (!isAllowedValue) {
       return noPixels();
     }

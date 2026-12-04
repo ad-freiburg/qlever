@@ -15,6 +15,7 @@
 
 #include "backports/span.h"
 #include "engine/QueryExecutionTree.h"
+#include "engine/filterFacts/Recognizers.h"
 #include "engine/raster/RasterFile.h"
 #include "global/Constants.h"
 #include "global/Id.h"
@@ -83,8 +84,10 @@ qlever::raster::PixelTable lookupPixels(
 constexpr size_t CHUNK_SIZE = 10'000;
 
 // The `Id` of a pixel value: Int for integer bands and Double for all others.
-Id valueToId(int64_t value) { return Id::makeFromInt(value); }
-Id valueToId(double value) { return Id::makeFromDouble(value); }
+Id valueToId(double value, bool isInteger) {
+  return isInteger ? Id::makeFromInt(static_cast<int64_t>(value))
+                   : Id::makeFromDouble(value);
+}
 
 // The name of the raster in a row of a variable dataset: the content of a
 // literal, or the name in a dataset IRI. Nothing for other `Id`s (UNDEF,
@@ -142,6 +145,28 @@ std::string bandNumbers(
   });
 }
 
+// The rules of the bands that have one, for example " band 2 allows (35, 60]".
+// The numbers are written in full, because `StrCat` keeps only 6 digits.
+std::string bandRules(
+    const std::vector<RasterLookupConfiguration::Band>& bands) {
+  std::string result;
+  for (const RasterLookupConfiguration::Band& band : bands) {
+    if (!band.allowedValues_.has_value()) {
+      continue;
+    }
+    absl::StrAppend(&result, " band ", band.number_, " allows");
+    for (const qlever::raster::ValueRange& range :
+         band.allowedValues_.value()) {
+      absl::StrAppend(
+          &result,
+          absl::StrFormat(" %c%.17g, %.17g%c", range.includesLower_ ? '[' : '(',
+                          range.lower_, range.upper_,
+                          range.includesUpper_ ? ']' : ')'));
+    }
+  }
+  return result;
+}
+
 // Return `duration` in whole milliseconds, which `addDetail` accepts.
 std::chrono::milliseconds milliseconds(ad_utility::Timer::Duration duration) {
   return std::chrono::duration_cast<std::chrono::milliseconds>(duration);
@@ -192,6 +217,76 @@ void addStatisticsToDetails(RuntimeInformation& runtimeInfo,
     runtimeInfo.addDetail("num-cells-too-inaccurate",
                           statistics.numCellsTooInaccurate_);
   }
+}
+
+// The values that `comparison` allows, for example `(35, inf]` for `?x > 35`.
+// The infinite ends are included, because `inf > 35` is true in a FILTER.
+qlever::raster::ValueRange toValueRange(
+    const filterFacts::VariableComparison& comparison) {
+  using enum valueIdComparators::Comparison;
+  double number = comparison.number_;
+  qlever::raster::ValueRange range;
+  switch (comparison.op_) {
+    case LT:
+      range.upper_ = number;
+      range.includesUpper_ = false;
+      break;
+    case LE:
+      range.upper_ = number;
+      break;
+    case EQ:
+      range.lower_ = number;
+      range.upper_ = number;
+      break;
+    case GE:
+      range.lower_ = number;
+      break;
+    case GT:
+      range.lower_ = number;
+      range.includesLower_ = false;
+      break;
+    case NE:
+      // `recognizeVariableBound` never returns `!=`.
+      AD_FAIL();
+  }
+  return range;
+}
+
+// The values that lie in both `a` and `b`, or `std::nullopt` if there are none.
+// An end is included if every range that ends there includes it.
+std::optional<qlever::raster::ValueRange> intersectValueRanges(
+    const qlever::raster::ValueRange& a, const qlever::raster::ValueRange& b) {
+  qlever::raster::ValueRange result;
+  result.lower_ = std::max(a.lower_, b.lower_);
+  result.includesLower_ = (a.lower_ < result.lower_ || a.includesLower_) &&
+                          (b.lower_ < result.lower_ || b.includesLower_);
+  result.upper_ = std::min(a.upper_, b.upper_);
+  result.includesUpper_ = (a.upper_ > result.upper_ || a.includesUpper_) &&
+                          (b.upper_ > result.upper_ || b.includesUpper_);
+  bool isEmpty = result.lower_ > result.upper_ ||
+                 (result.lower_ == result.upper_ &&
+                  !(result.includesLower_ && result.includesUpper_));
+  if (isEmpty) {
+    return std::nullopt;
+  }
+  return result;
+}
+
+// The values that `allowedValues` allows and that lie in `range`. A band
+// without a rule (`std::nullopt`) allows every value.
+qlever::raster::AllowedValues intersectAllowedValues(
+    const std::optional<qlever::raster::AllowedValues>& allowedValues,
+    const qlever::raster::ValueRange& range) {
+  if (!allowedValues.has_value()) {
+    return {range};
+  }
+  qlever::raster::AllowedValues result;
+  for (const qlever::raster::ValueRange& allowed : allowedValues.value()) {
+    if (auto both = intersectValueRanges(allowed, range)) {
+      result.push_back(both.value());
+    }
+  }
+  return result;
 }
 
 }  // namespace
@@ -293,7 +388,7 @@ std::string RasterLookup::getDescriptor() const {
                      [](const Variable& variable) { return variable.name(); }},
                  config_.dataset_);
   return absl::StrCat("RasterLookup ", dataset, " bands ",
-                      bandNumbers(config_.bands_),
+                      bandNumbers(config_.bands_), bandRules(config_.bands_),
                       config_.radius_.has_value()
                           ? absl::StrCat(" radius ", config_.radius_.value())
                           : "");
@@ -317,7 +412,7 @@ qlm::string RasterLookup::getCacheKeyImpl() const {
       config_.dataset_);
   return qlm::StrCat(
       allocator(), "RASTER LOOKUP ", dataset, " bands ",
-      bandNumbers(config_.bands_),
+      bandNumbers(config_.bands_), bandRules(config_.bands_),
       // Full precision, because `StrCat` keeps only 6 digits
       // of a `double`.
       config_.radius_.has_value()
@@ -340,6 +435,39 @@ std::unique_ptr<Operation> RasterLookup::cloneImpl() const {
   auto copy = std::make_unique<RasterLookup>(*this);
   copy->subtree_ = subtree_->clone();
   return copy;
+}
+
+// _____________________________________________________________________________
+std::optional<std::shared_ptr<QueryExecutionTree>>
+RasterLookup::getUpdatedQueryExecutionTreeWithFilterFactsApplied(
+    const std::vector<filterFacts::Conjunct>& conjuncts) const {
+  // Each bound on a band variable narrows the rule of that band. The bands are
+  // copied, because this lookup itself does not change.
+  std::vector<RasterLookupConfiguration::Band> bands = config_.bands_;
+  for (const filterFacts::Conjunct& conjunct : conjuncts) {
+    auto bound = filterFacts::recognizeVariableBound(conjunct);
+    for (RasterLookupConfiguration::Band& band : bands) {
+      if (bound.has_value() && band.variable_ == bound->variable_) {
+        band.allowedValues_ = intersectAllowedValues(
+            band.allowedValues_, toValueRange(bound.value()));
+      }
+    }
+  }
+  // Nothing changes if no bound was on a band, or if this lookup already has
+  // these rules, for example when the same FILTER is built again.
+  bool rulesChanged = false;
+  for (size_t index = 0; index < bands.size(); ++index) {
+    if (bands[index].allowedValues_ != config_.bands_[index].allowedValues_) {
+      rulesChanged = true;
+    }
+  }
+  if (!rulesChanged) {
+    return std::nullopt;
+  }
+  RasterLookupConfiguration config = config_;
+  config.bands_ = std::move(bands);
+  return ad_utility::makeExecutionTree<RasterLookup>(
+      getExecutionContext(), subtree_, std::move(config));
 }
 
 // _____________________________________________________________________________
@@ -385,9 +513,11 @@ Result RasterLookup::computeResult([[maybe_unused]] bool requestLaziness) {
     ColumnIndex geometryColumn = subtree_->getVariableColumn(config_.geometry_);
     // Every row is looked up with these options.
     qlever::raster::LookupOptions options;
-    // The parser already checked that each number is at least 1.
+    // The parser already checked that each number is at least 1. A band
+    // without a rule from a FILTER adds `std::nullopt`.
     for (const RasterLookupConfiguration::Band& band : config_.bands_) {
       options.bands_.push_back(band.number_);
+      options.allowedValuesPerBand_.push_back(band.allowedValues_);
     }
     options.radius_ = config_.radius_;
     options.wantCenters_ = config_.center_.has_value();
@@ -489,20 +619,16 @@ Result RasterLookup::computeResult([[maybe_unused]] bool requestLaziness) {
             pixels.valuesPerBand_[bandIndex];
         auto column =
             output.getColumn(firstBandColumn + bandIndex).subspan(firstRow);
-        // The type of the band is fixed inside the loop. UNDEF is written where
-        // the band is NoData.
-        std::visit(
-            [&](const auto& values) {
-              ad_utility::chunkedForLoop<CHUNK_SIZE>(
-                  0, pixels.numPixels_,
-                  [&](size_t pixelIndex) {
-                    column[pixelIndex] = band.isNoData_[pixelIndex]
-                                             ? Id::makeUndefined()
-                                             : valueToId(values[pixelIndex]);
-                  },
-                  checkCancellationCallback);
+        // UNDEF is written where the band is NoData.
+        ad_utility::chunkedForLoop<CHUNK_SIZE>(
+            0, pixels.numPixels_,
+            [&](size_t pixelIndex) {
+              column[pixelIndex] =
+                  band.isNoData_[pixelIndex]
+                      ? Id::makeUndefined()
+                      : valueToId(band.values_[pixelIndex], band.isInteger_);
             },
-            band.values_);
+            checkCancellationCallback);
       }
       if (config_.center_.has_value()) {
         auto column = output.getColumn(firstBandColumn + options.bands_.size())

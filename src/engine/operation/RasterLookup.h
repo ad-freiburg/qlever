@@ -39,6 +39,13 @@ class RasterLookup : public Operation {
   float getMultiplicity(size_t col) override;
   bool knownEmptyResult() override;
 
+  // Turn the bounds of a FILTER on the band variables into rules of the bands
+  // (see `RasterLookupConfiguration::Band::allowedValues_`). Return a copy of
+  // this lookup with the new rules, or `std::nullopt` if no rule changes.
+  std::optional<std::shared_ptr<QueryExecutionTree>>
+  getUpdatedQueryExecutionTreeWithFilterFactsApplied(
+      const std::vector<filterFacts::Conjunct>& conjuncts) const override;
+
  protected:
   qlm::vector<ColumnIndex> resultSortedOn() const override;
 

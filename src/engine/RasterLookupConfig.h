@@ -27,6 +27,10 @@ struct RasterLookupConfiguration {
     // Numbered from 1, as in GDAL.
     int number_;
     Variable variable_;
+    // The values that this band may have, taken from a FILTER above the lookup
+    // (see `RasterLookup::getUpdatedQueryExecutionTreeWithFilterFactsApplied`).
+    // Pixels with other values are left out. Not set by the query itself.
+    std::optional<qlever::raster::AllowedValues> allowedValues_;
   };
 
   // The name of a raster (see `qlever::raster::rasterFilePath`), or the

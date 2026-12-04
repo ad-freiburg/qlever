@@ -16,20 +16,21 @@
 #include <optional>
 #include <string>
 #include <string_view>
-#include <variant>
 #include <vector>
 
+#include "backports/three_way_comparison.h"
 #include "rdfTypes/GeoPoint.h"
 #include "util/ContainersWithAllocator.h"
 #include "util/Timer.h"
 
 namespace qlever::raster {
 
-// The values of one band, one per pixel: `int64_t` for integer bands, `double`
-// for floating point bands. Where the band is NoData, `isNoData_` is 1 and the
-// value has no meaning.
+// The values of one band, one per pixel. Where the band is NoData, `isNoData_`
+// is 1 and the value has no meaning. The values of an integer band are whole
+// numbers, which the result rows store as integers.
 struct BandValues {
-  std::variant<qlm::vector<int64_t>, qlm::vector<double>> values_;
+  bool isInteger_;
+  qlm::vector<double> values_;
   qlm::vector<uint8_t> isNoData_;
 };
 
@@ -60,6 +61,9 @@ struct ValueRange {
     bool belowUpper = includesUpper_ ? value <= upper_ : value < upper_;
     return aboveLower && belowUpper;
   }
+
+  QL_DEFINE_DEFAULTED_EQUALITY_OPERATOR(ValueRange, lower_, includesLower_,
+                                        upper_, includesUpper_)
 };
 
 // The values that a band may have: a value is allowed if it lies in at least
