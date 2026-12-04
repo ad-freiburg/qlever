@@ -111,7 +111,8 @@ class GeoVocabulary {
   // the `BlockWriter` share.
   static GeometryInfoBuffer computeGeoInfoRecord(
       std::string_view word, std::atomic<size_t>& numInvalidGeometries,
-      std::atomic<size_t>& numInvalidPolygonArea);
+      std::atomic<size_t>& numInvalidPolygonArea,
+      std::atomic<size_t>& numUnsupportedCrs);
 
  public:
   // The constructor is defined in the `.cpp` file, where it checks the
@@ -253,6 +254,7 @@ class GeoVocabulary {
     // batches on the thread pool increment them.
     std::atomic<size_t> numInvalidGeometries_ = 0;
     std::atomic<size_t> numInvalidPolygonArea_ = 0;
+    std::atomic<size_t> numUnsupportedCrs_ = 0;
     // The words whose `GeometryInfo` has not been computed yet, and the
     // position (in the `geoInfoFile_`) of the first of them.
     std::vector<std::string> currentBatch_;
@@ -306,6 +308,7 @@ class GeoVocabulary {
     // `precomputePayload` runs on any thread.
     mutable std::atomic<size_t> numInvalidGeometries_ = 0;
     mutable std::atomic<size_t> numInvalidPolygonArea_ = 0;
+    mutable std::atomic<size_t> numUnsupportedCrs_ = 0;
     // The writes of the records that are running on the pool, oldest first;
     // bounded, see `appendRecords`.
     std::deque<std::future<void>> pendingWrites_;
