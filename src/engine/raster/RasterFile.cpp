@@ -966,9 +966,9 @@ PixelTable RasterFile::Impl::lookupOgrGeometry(
       hasData = hasData || !isNoData;
       bool hasRule = bandIndex < allowedValuesPerBand.size() &&
                      allowedValuesPerBand[bandIndex].has_value();
-      if (hasRule && !isAllowed(allowedValuesPerBand[bandIndex].value(),
-                                isNoData,
-                                valueAsStoredInId(value, band.isInteger_))) {
+      if (hasRule &&
+          !isAllowed(allowedValuesPerBand[bandIndex].value(), isNoData,
+                     valueAsStoredInId(value, band.isInteger_))) {
         return false;
       }
     }

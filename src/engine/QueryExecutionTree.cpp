@@ -160,6 +160,12 @@ QueryExecutionTree::getUpdatedQueryExecutionTreeWithPrefilterApplied(
 std::optional<std::shared_ptr<QueryExecutionTree>>
 QueryExecutionTree::getUpdatedQueryExecutionTreeWithFilterFactsApplied(
     std::vector<filterFacts::Conjunct> conjuncts) const {
+  // A LIMIT or OFFSET of a subquery is stored on its last operation. Leaving
+  // out rows below it would change which rows it keeps, and a new root would
+  // lose it. So the facts are not passed.
+  if (!rootOperation_->getLimitOffset().isUnconstrained()) {
+    return std::nullopt;
+  }
   VariableToColumnMap varToColMap = getVariableColumns();
   // A conjunct with a variable that is hidden in this tree talks about a
   // different variable of the same name, so it is not passed. As for the
