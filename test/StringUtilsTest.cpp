@@ -115,6 +115,20 @@ TEST(StringUtils, removeAccentsUtf8) {
 }
 
 // _____________________________________________________________________________
+TEST(StringUtils, isAscii) {
+  using ad_utility::isAscii;
+  EXPECT_TRUE(isAscii(""));
+  EXPECT_TRUE(isAscii("plain ASCII with \x7f and \t"));
+  // "é" (2 bytes), "€" (3 bytes), and a 4-byte emoji.
+  EXPECT_FALSE(isAscii("caf\xc3\xa9"));
+  EXPECT_FALSE(isAscii("\xe2\x82\xac"));
+  EXPECT_FALSE(isAscii("a\xf0\x9f\xa4\xa0"));
+  // A single byte >= 0x80 suffices, also an invalid one.
+  EXPECT_FALSE(isAscii("\x80"));
+  EXPECT_FALSE(isAscii("\xff"));
+}
+
+// _____________________________________________________________________________
 // `getUTF8Prefix` counts Unicode codepoints, never splits a multi-byte
 // character, and is ICU-free.
 TEST(StringUtils, getUTF8Prefix) {

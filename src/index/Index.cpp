@@ -48,6 +48,16 @@ auto Index::encodedIriManager() const -> const EncodedIriManager& {
 }
 
 // ____________________________________________________________________________
+std::string Index::normalizeToNfc(std::string text) const {
+  return pimpl_->normalizeToNfc(std::move(text));
+}
+
+// ____________________________________________________________________________
+void Index::normalizeToNfc(TripleComponent& component) const {
+  pimpl_->normalizeToNfc(component);
+}
+
+// ____________________________________________________________________________
 auto Index::getNonConstVocabForTesting() -> Vocab& {
   return pimpl_->getNonConstVocabForTesting();
 }

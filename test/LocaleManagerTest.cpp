@@ -162,6 +162,70 @@ TEST(LocaleManagerTest, RaiseThrowsOnIcuError) {
       (void)loc.compare(nullView, "a", LocaleManager::Level::PRIMARY),
       ::testing::HasSubstr("U_ILLEGAL_ARGUMENT_ERROR"));
 }
+
+// _____________________________________________________________________________
+TEST(LocaleManagerTest, CodepointOrder) {
+  using L = LocaleManager::Level;
+  LocaleManagerICU loc{"en", "US", false, true};
+  LocaleManagerNoICU noIcu;
+  EXPECT_TRUE(loc.usesCodepointOrder());
+  EXPECT_FALSE(LocaleManagerICU{}.usesCodepointOrder());
+
+  // The comparison and the sort keys are exactly those of the
+  // `LocaleManagerNoICU`, on all levels.
+  std::vector<std::string> words{"",
+                                 "a",
+                                 "A",
+                                 "b",
+                                 "B",
+                                 "ab",
+                                 "\xc3\xa9",
+                                 "e\xcc\x81",
+                                 "Z",
+                                 ".a",
+                                 "\xc3\xbc"
+                                 "ber"};
+  for (L level : {L::PRIMARY, L::SECONDARY, L::TERTIARY, L::QUARTERNARY,
+                  L::IDENTICAL, L::TOTAL}) {
+    for (const auto& a : words) {
+      for (const auto& b : words) {
+        EXPECT_EQ(loc.compare(a, b, level), noIcu.compare(a, b, level))
+            << a << ' ' << b;
+      }
+      EXPECT_EQ(loc.getSortKey(a, level).get(),
+                noIcu.getSortKey(a, level).get());
+    }
+  }
+  for (const auto& word : words) {
+    for (size_t prefixLength : {0, 1, 2, 4}) {
+      EXPECT_EQ(loc.getPrefixSortKey(word, prefixLength),
+                noIcu.getPrefixSortKey(word, prefixLength));
+    }
+  }
+  // In particular, the case and the punctuation matter.
+  EXPECT_LT(loc.compare("Z", "a", L::PRIMARY), 0);
+  EXPECT_LT(loc.compare(".a", "a", L::PRIMARY), 0);
+
+  // Unlike in the `LocaleManagerNoICU`, the normalization to NFC still works.
+  EXPECT_EQ(loc.normalizeUtf8("e\xcc\x81"), "\xc3\xa9");
+  EXPECT_EQ(loc.getLowercaseUtf8("CAF\xc3\x89"), "caf\xc3\xa9");
+
+  // Copying keeps the codepoint order.
+  LocaleManagerICU copy{loc};
+  EXPECT_TRUE(copy.usesCodepointOrder());
+  LocaleManagerICU assigned;
+  assigned = loc;
+  EXPECT_TRUE(assigned.usesCodepointOrder());
+  EXPECT_LT(assigned.compare("Z", "a", L::PRIMARY), 0);
+}
+
+// _____________________________________________________________________________
+TEST(LocaleManagerTest, NormalizationOfAscii) {
+  // ASCII strings are returned unchanged (without calling ICU).
+  LocaleManagerICU loc;
+  EXPECT_EQ(loc.normalizeUtf8("plain ASCII"), "plain ASCII");
+  EXPECT_EQ(loc.normalizeUtf8(""), "");
+}
 #endif  // QLEVER_NO_UNICODE
 
 // The following tests exercise the ICU-free (bytewise) `LocaleManagerNoICU`.
@@ -186,12 +250,23 @@ TEST(LocaleManager, NoICUPrefixSortKey) {
   expectPrefix("abc", 10, 3, "abc");
   // Empty string.
   expectPrefix("", 5, 0, "");
+  // The prefix length counts codepoints, not bytes ("ü" has two bytes).
+  expectPrefix(
+      "\xc3\xbc"
+      "ber",
+      2, 2,
+      "\xc3\xbc"
+      "b");
 }
 
 // _____________________________________________________________________________
 TEST(LocaleManager, NoICU) {
   using L = LocaleManagerNoICU::Level;
   LocaleManagerNoICU loc;
+
+  // This class always uses the codepoint order.
+  EXPECT_TRUE(loc.usesCodepointOrder());
+  static_assert(LocaleManagerNoICU::usesCodepointOrder());
 
   // Comparison is bytewise, so (unlike ICU) case and punctuation matter and the
   // collation level is irrelevant.

@@ -265,16 +265,19 @@ bool Vocabulary<S, C, I>::isGeoInfoAvailable() const {
 template <typename S, typename ComparatorType, typename I>
 void Vocabulary<S, ComparatorType, I>::setLocale(const std::string& language,
                                                  const std::string& country,
-                                                 bool ignorePunctuation) {
+                                                 bool ignorePunctuation,
+                                                 bool codepointOrder) {
   // A `TripleComponentComparator` keeps the geo cell grid of the comparator
   // it replaces (see `TripleComponentComparator::setGeoCellGrid`).
   auto& comparator = vocabulary_.getComparator();
   if constexpr (std::is_same_v<ComparatorType, TripleComponentComparator>) {
     auto geoCellGrid = comparator.getGeoCellGrid();
-    comparator = ComparatorType(language, country, ignorePunctuation);
+    comparator =
+        ComparatorType(language, country, ignorePunctuation, codepointOrder);
     comparator.setGeoCellGrid(std::move(geoCellGrid));
   } else {
-    comparator = ComparatorType(language, country, ignorePunctuation);
+    comparator =
+        ComparatorType(language, country, ignorePunctuation, codepointOrder);
   }
 }
 

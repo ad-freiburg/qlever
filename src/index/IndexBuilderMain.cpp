@@ -231,6 +231,8 @@ int main(int argc, char** argv) {
   // rejects a negative value right away.
   std::optional<ad_utility::NonNegative> indexRowsPerBlock;
   bool noResourceUsageLog = false;
+  // NOTE: The option is negated, because the normalization is the default.
+  bool noNfcNormalization = false;
   uint32_t resourceUsageIntervalS = 1;
 
   ad_utility::ParameterToProgramOptionFactory optionFactory{
@@ -329,6 +331,24 @@ int main(int argc, char** argv) {
       "The vocabulary implementation for strings in qlever, can be any of ",
       ad_utility::VocabularyType::getListOfValuesForIndexBuilding());
   add("vocabulary-type", po::value(&config.vocabType_), msg.c_str());
+
+  add("codepoint-order", po::bool_switch(&config.codepointOrder_),
+      "Sort the vocabulary by the Unicode codepoints of the IRIs and literals "
+      "instead of by the ICU collation of the locale (from the settings "
+      "file). With this order, prefix filters like `REGEX(?x, \"^abc\")` "
+      "match strictly (case- and accent-sensitive), and the order does not "
+      "depend on the version of ICU. With the collation, ORDER BY follows the "
+      "conventions of the locale (for example, `a` before `Z`), and prefix "
+      "filters are case- and accent-insensitive. The index records the order, "
+      "and the server then uses the same order. A QLever binary built without "
+      "ICU (`QLEVER_NO_UNICODE`) always uses the codepoint order.");
+  add("no-nfc-normalization", po::bool_switch(&noNfcNormalization),
+      "Do not normalize the IRIs and literals of the input to the Unicode "
+      "Normalization Form C (NFC). By default, they are normalized, so that, "
+      "for example, \"\u00e9\" as a single codepoint and as \"e\" followed "
+      "by a combining accent are the same. The index records this, and the "
+      "server then normalizes queries and updates alike. A QLever binary "
+      "built without ICU (`QLEVER_NO_UNICODE`) never normalizes.");
 
   add("geo-point-encoding", po::value(&config.geoPointEncoding_),
       "How geo points are encoded in the IDs of the index: `z-order` (the "
@@ -474,6 +494,7 @@ int main(int argc, char** argv) {
     if (indexRowsPerBlock.has_value()) {
       config.indexRowsPerBlock_ = indexRowsPerBlock.value();
     }
+    config.nfcNormalization_ = !noNfcNormalization;
     config.validate();
     // For index building, let each permutation writer keep two blocks in flight
     // per thread of the global thread pool (whose size is only set to

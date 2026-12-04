@@ -214,8 +214,11 @@ class Vocabulary {
   template <class StringRange>
   void initializeInternalizedLangs(const StringRange& prefixes);
 
+  // Set the locale according to which the words are compared. If
+  // `codepointOrder` is true, the words are compared by their Unicode
+  // codepoints instead (see `LocaleManagerICU`).
   void setLocale(const std::string& language, const std::string& country,
-                 bool ignorePunctuation);
+                 bool ignorePunctuation, bool codepointOrder = false);
 
   // _____________________________________________________________________
   const ComparatorType& getCaseComparator() const {

@@ -261,6 +261,8 @@ void Qlever::buildIndex(IndexBuilderConfig config) {
       config.hasWordRestrictPredicates_);
   index.getImpl().setVocabularyTypeForIndexBuilding(config.vocabType_);
   index.getImpl().setGeoPointEncodingForIndexBuilding(config.geoPointEncoding_);
+  index.getImpl().setCodepointOrderForIndexBuilding(config.codepointOrder_);
+  index.getImpl().setNfcNormalizationForIndexBuilding(config.nfcNormalization_);
   index.getImpl().setPrefixesForEncodedValues(config.prefixesForIdEncodedIris_,
                                               config.patternsForIdEncodedIris_);
   index.getImpl().setBlankNodeIriRegexes(
@@ -510,9 +512,10 @@ ParsedQueryAndContext Qlever::parseQuery(
       indexAndViewsSnapshot(), executor_, std::move(updateCallback),
       pinSubtrees, pinResult, disableCaching_, std::move(handle));
 
+  const auto& index = qecPtr->getIndex();
   auto parsedQuery = SparqlParser::parseQuery(
-      &qecPtr->getIndex().getImpl().encodedIriManager(), allocator(),
-      std::move(query), datasetClauses);
+      &index.getImpl().encodedIriManager(), allocator(),
+      index.normalizeToNfc(std::move(query)), datasetClauses);
 
   return ParsedQueryAndContext{std::move(parsedQuery), std::move(qecPtr)};
 }

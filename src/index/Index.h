@@ -119,6 +119,15 @@ class Index {
   const EncodedIriManager& encodedIriManager() const;
   Vocab& getNonConstVocabForTesting();
 
+  // If the IRIs and literals of this index were normalized to the Unicode
+  // Normalization Form C (NFC) when it was built (see
+  // `IndexImpl::setNfcNormalizationForIndexBuilding`), normalize `text` (for
+  // example, a SPARQL query or update) or the IRI or literal `component` alike,
+  // otherwise leave them unchanged. See `IndexImpl::normalizeToNfc` for
+  // details.
+  std::string normalizeToNfc(std::string text) const;
+  void normalizeToNfc(TripleComponent& component) const;
+
   using TextVocab = TextVocabulary;
 
   // Get a (non-owning) pointer to the BlankNodeManager of this Index.

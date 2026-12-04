@@ -84,6 +84,11 @@ std::string_view getUTF8Substring(const std::string_view str, size_t start,
 // `start`-th codepoint to the end of the string.
 std::string_view getUTF8Substring(const std::string_view str, size_t start);
 
+// Return true iff all bytes of `s` are ASCII characters (< 0x80). Such a
+// string is its own UTF-8 encoding, and it is always in every Unicode
+// normalization form.
+bool isAscii(std::string_view s);
+
 /**
  * @brief get a prefix of a utf-8 string of a specified length
  *

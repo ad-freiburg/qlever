@@ -14,6 +14,7 @@
 #include "./WordsAndDocsFileLineCreator.h"
 #include "./util/GTestHelpers.h"
 #include "parser/WordsAndDocsFileParser.h"
+#include "util/UnicodeSupport.h"
 
 // All lambdas and type aliases used in this file contained here
 namespace {
@@ -157,6 +158,45 @@ TEST(WordsAndDocsFileParser, docsFileParserTest) {
 
   testDocsFileParser("_testtmp.documents.tsv", expected);
   remove("_testtmp.documents.tsv");
+}
+
+// _____________________________________________________________________________
+TEST(WordsAndDocsFileParser, normalizeToNfc) {
+  auto localeCleanup = setLocaleFromEnvironment();
+  // "é" once as "e" + combining acute accent and once as a single codepoint.
+  const std::string decomposed = "e\xcc\x81";
+  const std::string composed = "\xc3\xa9";
+  const std::string wordsFile =
+      absl::StrCat(gtestCurrentTestName(), ".contexts.tsv");
+  const std::string docsFile =
+      absl::StrCat(gtestCurrentTestName(), ".documents.tsv");
+  {
+    std::fstream f(wordsFile, std::ios_base::out);
+    f << createWordsFileLineAsString("CAF" + decomposed, false, 0, 1)
+      << createWordsFileLineAsString("<x" + decomposed + ">", true, 0, 1);
+  }
+  {
+    std::fstream f(docsFile, std::ios_base::out);
+    f << createDocsFileLineAsString(3, "caf" + decomposed);
+  }
+  // Without ICU, there is no normalization.
+  const auto& expected = ad_utility::useICUDefault ? composed : decomposed;
+  LocaleManager localeManager = getLocaleManager();
+  for (bool normalize : {false, true}) {
+    const auto& e = normalize ? expected : decomposed;
+    std::vector<std::string> words;
+    for (auto line : WordsFileParser{wordsFile, localeManager, normalize}) {
+      words.push_back(line.word_);
+    }
+    EXPECT_THAT(words, ::testing::ElementsAre("caf" + e, "<x" + e + ">"));
+    std::vector<std::string> docs;
+    for (auto line : DocsFileParser{docsFile, localeManager, normalize}) {
+      docs.push_back(line.docContent_);
+    }
+    EXPECT_THAT(docs, ::testing::ElementsAre("caf" + e));
+  }
+  remove(wordsFile.c_str());
+  remove(docsFile.c_str());
 }
 
 TEST(TokenizeAndNormalizeText, tokenizeAndNormalizeTextTest) {

@@ -1453,6 +1453,10 @@ TEST(IndexImpl, loadConfigFromOldIndex) {
   other.avgNumDistinctPredicatesPerSubject_ = 3.14;
   other.avgNumDistinctSubjectsPerPredicate_ = 1337.5;
   other.numDistinctSubjectPredicatePairs_ = 42;
+  // The order of the vocabulary and the normalization of the input are taken
+  // from the existing index.
+  other.codepointOrder_ = true;
+  other.normalizeInputToNfc_ = true;
   nlohmann::json stats;
 
   Index::NumNormalAndInternal numTriples{42, 1337};
@@ -1485,7 +1489,8 @@ TEST(IndexImpl, loadConfigFromOldIndex) {
   stats["index-format-version"] = qlever::indexFormatVersion;
   stats["geo-point-encoding"] =
       ad_utility::GeoPointEncoding{GeoPoint::encoding()};
-  stats["has-icu-support"] = ad_utility::useICUDefault;
+  stats["has-icu-support"] = false;
+  stats["nfc-normalized-input"] = true;
 
   std::string jsonFile = onDiskBase + CONFIGURATION_FILE;
   std::ifstream in{jsonFile};
@@ -1495,37 +1500,267 @@ TEST(IndexImpl, loadConfigFromOldIndex) {
 }
 
 // _____________________________________________________________________________
-TEST(IndexImpl, icuSupportConfigurationMustMatch) {
-  auto index =
-      makeTestIndex("icuSupportConfigurationMustMatch", "<a> <b> <c> .");
+TEST(IndexImpl, icuSupportConfiguration) {
+  auto index = makeTestIndex("<a> <b> <c> .");
   auto& indexImpl = index.getImpl();
+  const auto& localeManager = indexImpl.getVocab().getLocaleManager();
 
-  // A freshly built index records whether the current binary has ICU support.
+  // By default, a freshly built index is sorted by ICU collation iff the
+  // current binary has ICU support, and its input is normalized to NFC (which
+  // also requires ICU support).
   ASSERT_TRUE(indexImpl.configurationJson().contains("has-icu-support"));
   EXPECT_EQ(indexImpl.configurationJson()["has-icu-support"],
             ad_utility::useICUDefault);
+  EXPECT_EQ(indexImpl.configurationJson()["nfc-normalized-input"],
+            ad_utility::useICUDefault);
+  EXPECT_EQ(indexImpl.usesCodepointOrder(), !ad_utility::useICUDefault);
+  EXPECT_EQ(localeManager.usesCodepointOrder(), !ad_utility::useICUDefault);
+  EXPECT_EQ(indexImpl.normalizesInputToNfc(), ad_utility::useICUDefault);
   const auto originalConfig = indexImpl.configurationJson();
 
-  // Applying a configuration whose ICU-support flag disagrees with the current
-  // binary must throw.
-  auto mismatchedConfig = originalConfig;
-  mismatchedConfig["has-icu-support"] = !ad_utility::useICUDefault;
-  AD_EXPECT_THROW_WITH_MESSAGE(
-      indexImpl.applyConfiguration(mismatchedConfig),
-      ::testing::HasSubstr(
-          "different string collations and are not interchangeable"));
+  // An index that is sorted by codepoints can be loaded by every binary, which
+  // then also uses the codepoint order. The input is only normalized if the
+  // binary has ICU support.
+  auto codepointConfig = originalConfig;
+  codepointConfig["has-icu-support"] = false;
+  codepointConfig["nfc-normalized-input"] = true;
+  {
+    auto [cleanup, logStream] = setGlobalLoggingStreamToStringStream();
+    EXPECT_NO_THROW(indexImpl.applyConfiguration(codepointConfig));
+    if constexpr (!ad_utility::useICUDefault) {
+      EXPECT_THAT(logStream.str(),
+                  ::testing::HasSubstr("cannot normalize the IRIs"));
+    }
+  }
+  EXPECT_TRUE(indexImpl.usesCodepointOrder());
+  EXPECT_TRUE(localeManager.usesCodepointOrder());
+  EXPECT_EQ(indexImpl.normalizesInputToNfc(), ad_utility::useICUDefault);
 
-  // An index built before this flag existed is assumed to have ICU support, so
-  // it loads iff the current binary also has ICU support.
+  // The normalization is independent of the order.
+  codepointConfig["nfc-normalized-input"] = false;
+  EXPECT_NO_THROW(indexImpl.applyConfiguration(codepointConfig));
+  EXPECT_TRUE(indexImpl.usesCodepointOrder());
+  EXPECT_FALSE(indexImpl.normalizesInputToNfc());
+
+  // An index that is sorted by ICU collation can only be loaded by a binary
+  // with ICU support. This includes the indexes that were built before the
+  // flags existed, the input of which was not normalized.
+  auto icuConfig = originalConfig;
+  icuConfig["has-icu-support"] = true;
+  icuConfig["nfc-normalized-input"] = true;
   auto legacyConfig = originalConfig;
   legacyConfig.erase("has-icu-support");
-  if constexpr (ad_utility::useICUDefault) {
-    EXPECT_NO_THROW(indexImpl.applyConfiguration(legacyConfig));
-  } else {
+  legacyConfig.erase("nfc-normalized-input");
+  for (const auto& [config, expectNormalization] :
+       {std::pair{icuConfig, true}, std::pair{legacyConfig, false}}) {
+    if constexpr (ad_utility::useICUDefault) {
+      EXPECT_NO_THROW(indexImpl.applyConfiguration(config));
+      EXPECT_FALSE(indexImpl.usesCodepointOrder());
+      EXPECT_FALSE(localeManager.usesCodepointOrder());
+      EXPECT_EQ(indexImpl.normalizesInputToNfc(), expectNormalization);
+    } else {
+      AD_EXPECT_THROW_WITH_MESSAGE(
+          indexImpl.applyConfiguration(config),
+          ::testing::HasSubstr("was built with ICU (Unicode) support, but"));
+    }
+  }
+}
+
+// _____________________________________________________________________________
+TEST(IndexImpl, unicodeSettings) {
+  // The settings of an index build: without ICU, the codepoint order is always
+  // used, and there is no normalization.
+  for (bool codepointOrder : {false, true}) {
+    for (bool nfcNormalization : {false, true}) {
+      for (bool binaryHasIcu : {false, true}) {
+        auto settings = IndexImpl::unicodeSettingsForBuilding(
+            codepointOrder, nfcNormalization, binaryHasIcu);
+        EXPECT_EQ(settings.codepointOrder_, codepointOrder || !binaryHasIcu);
+        EXPECT_EQ(settings.normalizeInputToNfc_,
+                  nfcNormalization && binaryHasIcu);
+      }
+    }
+  }
+
+  // The settings when an index is loaded.
+  auto config = [](std::optional<bool> hasIcuSupport,
+                   std::optional<bool> nfcNormalized) {
+    nlohmann::json configuration = nlohmann::json::object();
+    if (hasIcuSupport.has_value()) {
+      configuration["has-icu-support"] = hasIcuSupport.value();
+    }
+    if (nfcNormalized.has_value()) {
+      configuration["nfc-normalized-input"] = nfcNormalized.value();
+    }
+    return configuration;
+  };
+  auto expectSettings = [](const nlohmann::json& configuration,
+                           bool binaryHasIcu, bool expectedCodepointOrder,
+                           bool expectedNormalization,
+                           ad_utility::source_location l =
+                               AD_CURRENT_SOURCE_LOC()) {
+    auto trace = generateLocationTrace(l);
+    auto [cleanup, logStream] = setGlobalLoggingStreamToStringStream();
+    auto settings =
+        IndexImpl::unicodeSettingsForLoading(configuration, binaryHasIcu);
+    EXPECT_EQ(settings.codepointOrder_, expectedCodepointOrder);
+    EXPECT_EQ(settings.normalizeInputToNfc_, expectedNormalization);
+    // A warning is logged iff the index was normalized, but the binary cannot
+    // normalize.
+    bool expectWarning =
+        configuration.value("nfc-normalized-input", false) && !binaryHasIcu;
+    EXPECT_EQ(absl::StrContains(logStream.str(), "cannot normalize the IRIs"),
+              expectWarning);
+  };
+  // A binary with ICU uses the settings of the index. Indexes without the
+  // entries were sorted by ICU collation and not normalized.
+  expectSettings(config(std::nullopt, std::nullopt), true, false, false);
+  expectSettings(config(true, false), true, false, false);
+  expectSettings(config(true, true), true, false, true);
+  expectSettings(config(false, false), true, true, false);
+  expectSettings(config(false, true), true, true, true);
+  // A binary without ICU can only load indexes that are sorted by codepoints,
+  // and never normalizes.
+  expectSettings(config(false, false), false, true, false);
+  expectSettings(config(false, true), false, true, false);
+  expectSettings(config(false, std::nullopt), false, true, false);
+  for (auto configuration : {config(std::nullopt, std::nullopt),
+                             config(true, false), config(true, true)}) {
     AD_EXPECT_THROW_WITH_MESSAGE(
-        indexImpl.applyConfiguration(legacyConfig),
-        ::testing::HasSubstr(
-            "different string collations and are not interchangeable"));
+        IndexImpl::unicodeSettingsForLoading(configuration, false),
+        ::testing::HasSubstr("was built with ICU (Unicode) support, but"));
+  }
+}
+
+namespace {
+// "é" once as a single codepoint and once as "e" + combining acute accent.
+const std::string composedE = "\xc3\xa9";
+const std::string decomposedE = "e\xcc\x81";
+
+// Return a Turtle input with plain literals that are sorted differently by the
+// ICU collation and by codepoints, and with a literal with a language tag, a
+// literal with a datatype, and an IRI that each contain `decomposedE`.
+std::string unicodeTestInput() {
+  return absl::StrCat(
+      "<s> <p> \"a\" . <s> <p> \"B\" . <s> <p> \"Z\" . <s> <p> \"x",
+      decomposedE, "\"@en . <s> <p> \"y", decomposedE,
+      "\"^^<http://example.org/dt", decomposedE, "> . <i", decomposedE,
+      "> <p> <o> .");
+}
+
+// Return the words of `unicodeTestInput` that contain an "é", with the "é"
+// in the form `e`.
+std::vector<std::string> unicodeTestWords(const std::string& e) {
+  return {absl::StrCat("\"x", e, "\"@en"),
+          absl::StrCat("\"y", e, "\"^^<http://example.org/dt", e, ">"),
+          absl::StrCat("<i", e, ">")};
+}
+
+// Return true iff `word` is contained in the vocabulary of `index`.
+bool isInVocab(const IndexImpl& index, const std::string& word) {
+  VocabIndex idx;
+  return index.getVocab().getId(word, &idx);
+}
+}  // namespace
+
+// _____________________________________________________________________________
+TEST(IndexImpl, codepointOrder) {
+  // An index with the codepoint order, but without the normalization.
+  TestIndexConfig config{unicodeTestInput()};
+  config.codepointOrder = true;
+  config.nfcNormalization = false;
+  auto index = makeTestIndex(std::move(config));
+  // NOTE: `makeTestIndex` loads the index from disk, so this also checks that
+  // the settings are detected when the index is loaded.
+  const auto& impl = index.getImpl();
+  EXPECT_TRUE(impl.usesCodepointOrder());
+  EXPECT_TRUE(impl.getVocab().getLocaleManager().usesCodepointOrder());
+  EXPECT_FALSE(impl.normalizesInputToNfc());
+  EXPECT_EQ(impl.configurationJson()["has-icu-support"], false);
+  EXPECT_EQ(impl.configurationJson()["nfc-normalized-input"], false);
+
+  // The vocabulary is sorted by codepoints (with ICU collation, the order would
+  // be "a" < "B" < "Z").
+  auto getVocabIndex = [&impl](const std::string& word) {
+    VocabIndex idx;
+    EXPECT_TRUE(impl.getVocab().getId(word, &idx)) << word;
+    return idx;
+  };
+  EXPECT_LT(getVocabIndex("\"B\""), getVocabIndex("\"Z\""));
+  EXPECT_LT(getVocabIndex("\"Z\""), getVocabIndex("\"a\""));
+
+  // Nothing is normalized.
+  for (const auto& word : unicodeTestWords(decomposedE)) {
+    EXPECT_TRUE(isInVocab(impl, word)) << word;
+  }
+  for (const auto& word : unicodeTestWords(composedE)) {
+    EXPECT_FALSE(isInVocab(impl, word)) << word;
+  }
+  auto query = absl::StrCat("SELECT * { ?s ?p \"x", decomposedE, "\"@en }");
+  EXPECT_EQ(index.normalizeToNfc(query), query);
+  TripleComponent tc{
+      ad_utility::triple_component::Iri::fromStringRepresentation(
+          absl::StrCat("<", decomposedE, ">"))};
+  auto copy = tc;
+  index.normalizeToNfc(tc);
+  EXPECT_EQ(tc, copy);
+}
+
+// _____________________________________________________________________________
+TEST(IndexImpl, nfcNormalization) {
+  using ad_utility::triple_component::Iri;
+  using ad_utility::triple_component::Literal;
+  // The normalization is the default, and it is independent of the order.
+  for (bool codepointOrder : {false, true}) {
+    TestIndexConfig config{unicodeTestInput()};
+    config.codepointOrder = codepointOrder;
+    auto index =
+        makeTestIndex(absl::StrCat(gtestCurrentTestName(), "_", codepointOrder),
+                      std::move(config));
+    const auto& impl = index.getImpl();
+    EXPECT_EQ(impl.usesCodepointOrder(),
+              codepointOrder || !ad_utility::useICUDefault);
+    EXPECT_EQ(impl.normalizesInputToNfc(), ad_utility::useICUDefault);
+    EXPECT_EQ(impl.configurationJson()["nfc-normalized-input"],
+              ad_utility::useICUDefault);
+
+    // With ICU, the IRIs and literals (including the datatype) are normalized
+    // to NFC, without ICU, they are left as they are.
+    const auto& e = ad_utility::useICUDefault ? composedE : decomposedE;
+    const auto& other = ad_utility::useICUDefault ? decomposedE : composedE;
+    for (const auto& word : unicodeTestWords(e)) {
+      EXPECT_TRUE(isInVocab(impl, word)) << word;
+    }
+    for (const auto& word : unicodeTestWords(other)) {
+      EXPECT_FALSE(isInVocab(impl, word)) << word;
+    }
+
+    // Queries and updates (and the triples of the Graph Store Protocol) are
+    // normalized alike.
+    EXPECT_EQ(index.normalizeToNfc(
+                  absl::StrCat("SELECT * { ?s ?p \"x", decomposedE, "\"@en }")),
+              absl::StrCat("SELECT * { ?s ?p \"x", e, "\"@en }"));
+    auto normalized = [&index](TripleComponent tc) {
+      index.normalizeToNfc(tc);
+      return tc;
+    };
+    auto lit = [](std::string_view content, std::string_view suffix = "") {
+      return TripleComponent{Literal::fromStringRepresentation(
+          absl::StrCat("\"", content, "\"", suffix))};
+    };
+    auto iri = [](std::string_view content) {
+      return TripleComponent{
+          Iri::fromStringRepresentation(absl::StrCat("<", content, ">"))};
+    };
+    EXPECT_EQ(normalized(lit(decomposedE)), lit(e));
+    EXPECT_EQ(normalized(lit(decomposedE, "@de")), lit(e, "@de"));
+    EXPECT_EQ(
+        normalized(lit(decomposedE, absl::StrCat("^^<dt", decomposedE, ">"))),
+        lit(e, absl::StrCat("^^<dt", e, ">")));
+    EXPECT_EQ(normalized(iri(decomposedE)), iri(e));
+    // ASCII and non-string components are unchanged.
+    EXPECT_EQ(normalized(lit("abc", "@en")), lit("abc", "@en"));
+    EXPECT_EQ(normalized(TripleComponent{42}), TripleComponent{42});
   }
 }
 

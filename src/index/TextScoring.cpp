@@ -34,7 +34,8 @@ static void logWordNotFound(const std::string& word,
 void ScoreData::calculateScoreData(const std::string& docsFileName,
                                    bool addWordsFromLiterals,
                                    const Index::TextVocab& textVocab,
-                                   const Index::Vocab& vocab) {
+                                   const Index::Vocab& vocab,
+                                   bool normalizeToNfc) {
   // Skip calculation if scoring mode is set to count
   if (scoringMetric_ == TextScoringMetric::EXPLICIT) {
     return;
@@ -43,7 +44,8 @@ void ScoreData::calculateScoreData(const std::string& docsFileName,
   size_t wordsNotFoundFromDocuments = 0;
   invertedIndex_.reserve(textVocab.size());
   DocumentIndex docId = DocumentIndex::make(0);
-  DocsFileParser docsFileParser(docsFileName, textVocab.getLocaleManager());
+  DocsFileParser docsFileParser(docsFileName, textVocab.getLocaleManager(),
+                                normalizeToNfc);
 
   // Parse the docsfile first if it exists
   for (const DocsFileLine& line : docsFileParser) {
