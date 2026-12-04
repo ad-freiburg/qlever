@@ -2,6 +2,7 @@
 //
 // 2019 Johannes Kalmbach <kalmbach@cs.uni-freiburg.de>, UFR
 // 2025 Bayerische Motoren Werke Aktiengesellschaft (BMW AG)
+// 2026 Robin Textor-Falconi <textorr@cs.uni-freiburg.de>, UFR
 //
 // UFR = University of Freiburg, Chair of Algorithms and Data Structures
 //
@@ -15,16 +16,24 @@
 #include <unicode/coll.h>
 #include <unicode/locid.h>
 #include <unicode/normalizer2.h>
+#include <unicode/uchar.h>
+#include <unicode/ucol.h>
+#include <unicode/uniset.h>
 #include <unicode/unistr.h>
 #include <unicode/unorm2.h>
+#include <unicode/usetiter.h>
+#include <unicode/utf8.h>
 #include <unicode/utypes.h>
 #endif  // QLEVER_NO_UNICODE
 
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -95,6 +104,23 @@ class LocaleManagerBase {
 
     // Return the number of bytes in the `SortKey`.
     std::string::size_type size() const noexcept { return get().size(); }
+
+    // Return the smallest `SortKey` that is larger than every `SortKey` that
+    // starts with this one, or `std::nullopt` if there is no such key, because
+    // this one is empty or consists of `0xFF` bytes only.
+    [[nodiscard]] std::optional<SortKey> upperBoundOfExtensionsOrNullopt()
+        const {
+      U8String result = sortKey_;
+      while (!result.empty() &&
+             result.back() == std::numeric_limits<uint8_t>::max()) {
+        result.pop_back();
+      }
+      if (result.empty()) {
+        return std::nullopt;
+      }
+      ++result.back();
+      return SortKey{std::move(result)};
+    }
   };
 };
 
@@ -116,6 +142,22 @@ class LocaleManagerICU : public LocaleManagerBase {
   // Actually locale-independent, but useful to place here since it wraps ICU.
   // Initialized by the `setupCollators()` method.
   const icu::Normalizer2* normalizer_ = nullptr;
+
+  // The proper prefixes of the contractions of the collation whose `PRIMARY`
+  // sort key is not a prefix of the `PRIMARY` sort key of the contraction
+  // (e.g. the Thai vowel "เ" of the contraction "เก", which sorts like "กเ").
+  // See `removeTrailingPartialContraction`.
+  struct PartialContractions {
+    std::once_flag computed_;
+    // Sorted and without duplicates.
+    std::vector<std::string> prefixes_;
+    // The maximal size (in bytes) of the `prefixes_`.
+    size_t maxSize_ = 0;
+  };
+  // Computed on first use, as this takes several milliseconds. Copies share
+  // it, because they use the same collation.
+  std::shared_ptr<PartialContractions> partialContractions_ =
+      std::make_shared<PartialContractions>();
 
  public:
   // Default constructor. Use the settings from "../global/Constants.h"
@@ -147,7 +189,8 @@ class LocaleManagerICU : public LocaleManagerBase {
   LocaleManagerICU(const LocaleManagerICU& rhs)
       : LocaleManagerBase(),
         icuLocale_(rhs.icuLocale_),
-        ignorePunctuationStatus_(rhs.ignorePunctuationStatus_) {
+        ignorePunctuationStatus_(rhs.ignorePunctuationStatus_),
+        partialContractions_(rhs.partialContractions_) {
     setupCollators();
     setIgnorePunctuationOnFirstLevels(ignorePunctuationStatus_);
   }
@@ -157,6 +200,7 @@ class LocaleManagerICU : public LocaleManagerBase {
     if (this == &other) return *this;
     icuLocale_ = other.icuLocale_;
     ignorePunctuationStatus_ = other.ignorePunctuationStatus_;
+    partialContractions_ = other.partialContractions_;
     setupCollators();
     setIgnorePunctuationOnFirstLevels(ignorePunctuationStatus_);
     return *this;
@@ -285,6 +329,55 @@ class LocaleManagerICU : public LocaleManagerBase {
     return ad_utility::utf8ToLower(s, icuLocale_.getName());
   }
 
+  // Return the longest prefix `p` of the UTF-8 string `s` such that the
+  // `PRIMARY` sort key of every string that starts with `s` starts with the
+  // `PRIMARY` sort key of `p`. The prefix range of `p` in a vocabulary (see
+  // `UnicodeVocabulary::prefix_range`) therefore contains every word that
+  // starts with `s`, which the prefix range of `s` itself does not guarantee.
+  //
+  // The reason is that the collation has contractions, which sort a sequence
+  // of code points as a unit. For example the Thai vowel "เ" is written before,
+  // but sorted after the consonant that follows it, so the prefix range of
+  // "เ" does not contain "เก", and "กรุงเ" is shortened to "กรุง". Such
+  // contractions only exist in a few scripts, all other strings are returned
+  // unchanged.
+  //
+  // Trailing combining marks are always removed, because a contraction may
+  // skip them (e.g. "и" + U+0323 + U+0306 contains the contraction
+  // "и" + U+0306). Most of them have no `PRIMARY` weight anyway.
+  [[nodiscard]] std::string_view removeTrailingPartialContraction(
+      std::string_view s) const {
+    const auto& partialContractions = getPartialContractions();
+    const auto* bytes = reinterpret_cast<const uint8_t*>(s.data());
+    // Return true iff `s.substr(0, end)` ends with one of the
+    // `partialContractions`.
+    auto endsWithPartialContraction = [&s, &partialContractions,
+                                       bytes](int32_t end) {
+      int32_t begin = end;
+      while (begin > 0 &&
+             static_cast<size_t>(end - begin) < partialContractions.maxSize_) {
+        U8_BACK_1(bytes, 0, begin);
+        if (ql::ranges::binary_search(partialContractions.prefixes_,
+                                      s.substr(begin, end - begin))) {
+          return true;
+        }
+      }
+      return false;
+    };
+    auto end = static_cast<int32_t>(s.size());
+    while (end > 0) {
+      int32_t begin = end;
+      UChar32 codepoint;
+      U8_PREV(bytes, 0, begin, codepoint);
+      if (u_getCombiningClass(codepoint) == 0 &&
+          !endsWithPartialContraction(end)) {
+        break;
+      }
+      end = begin;
+    }
+    return s.substr(0, end);
+  }
+
   // Normalize a Utf8 string to a canonical representation.
   // Maps e.g. single codepoint é and e + accent aigu to single codepoint é by
   // applying the UNICODE NFC (Normalization form C) This is independent from
@@ -305,6 +398,46 @@ class LocaleManagerICU : public LocaleManagerBase {
     if (U_FAILURE(err)) {
       throw std::runtime_error(u_errorName(err));
     }
+  }
+
+  // Return the `partialContractions_`, computing them on the first call.
+  const PartialContractions& getPartialContractions() const {
+    auto& partialContractions = *partialContractions_;
+    std::call_once(partialContractions.computed_, [this,
+                                                   &partialContractions]() {
+      UErrorCode err = U_ZERO_ERROR;
+      icu::LocalUCollatorPointer collator{
+          ucol_open(icuLocale_.getName(), &err)};
+      raise(err);
+      icu::UnicodeSet contractions;
+      ucol_getContractionsAndExpansions(
+          collator.getAlias(), contractions.toUSet(), nullptr, true, &err);
+      raise(err);
+      auto& prefixes = partialContractions.prefixes_;
+      for (icu::UnicodeSetIterator it{contractions}; it.next();) {
+        const icu::UnicodeString& contraction = it.getString();
+        std::string contractionUtf8;
+        contraction.toUTF8String(contractionUtf8);
+        auto contractionKey = getSortKey(contractionUtf8, Level::PRIMARY);
+        for (int32_t end = contraction.moveIndex32(0, 1);
+             end < contraction.length();
+             end = contraction.moveIndex32(end, 1)) {
+          std::string prefix;
+          contraction.tempSubString(0, end).toUTF8String(prefix);
+          if (!contractionKey.starts_with(getSortKey(prefix, Level::PRIMARY))) {
+            prefixes.push_back(std::move(prefix));
+          }
+        }
+      }
+      ql::ranges::sort(prefixes);
+      prefixes.erase(std::unique(prefixes.begin(), prefixes.end()),
+                     prefixes.end());
+      for (const auto& prefix : prefixes) {
+        partialContractions.maxSize_ =
+            std::max(partialContractions.maxSize_, prefix.size());
+      }
+    });
+    return partialContractions;
   }
 
   /* create one collator for each of the possible collation levels.
@@ -421,6 +554,14 @@ class LocaleManagerNoICU : public LocaleManagerBase {
   // As this class does no unicode handling, normalization is a no-op.
   [[nodiscard]] std::string normalizeUtf8(std::string_view input) const {
     return std::string(input);
+  }
+
+  // Every byte is its own sort weight (see `getSortKey`), so the sort key of a
+  // prefix is always a prefix of the sort key, and nothing has to be removed
+  // (see `LocaleManagerICU::removeTrailingPartialContraction`).
+  [[nodiscard]] std::string_view removeTrailingPartialContraction(
+      std::string_view s) const {
+    return s;
   }
 };
 

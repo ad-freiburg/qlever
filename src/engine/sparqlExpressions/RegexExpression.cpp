@@ -135,8 +135,13 @@ class RegexExpression : public RegexExpressionBase {
     const bool childIsStrExpression = info.childIsStrExpression_;
 
     const auto& vocab = context->_qec.getIndex().getVocab();
-    auto literalRange = vocab.prefixRanges(absl::StrCat("\"", info.prefix_));
-    auto iriRange = vocab.prefixRanges(absl::StrCat("<", info.prefix_));
+    // The prefix ranges are computed via the collation, which only guarantees
+    // that they contain every entry that starts with the shortened prefix (see
+    // `removeTrailingPartialContraction`).
+    std::string_view prefix =
+        vocab.getLocaleManager().removeTrailingPartialContraction(info.prefix_);
+    auto literalRange = vocab.prefixRanges(absl::StrCat("\"", prefix));
+    auto iriRange = vocab.prefixRanges(absl::StrCat("<", prefix));
     // Without `STR()`, the regex yields UNDEF (not `false`) for an IRI.
     auto isOutsideOfPrefixRange = [&vocab, &literalRange, &iriRange,
                                    childIsStrExpression](Id id) {
