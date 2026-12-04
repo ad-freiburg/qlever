@@ -18,6 +18,10 @@ add_library(engine
 add_subdirectory(operation)
 add_subdirectory(spatialJoinAlgorithms)
 add_subdirectory(binaryExport)
+if (USE_GDAL)
+    add_subdirectory(raster)
+    target_link_libraries(engine PUBLIC raster)
+endif ()
 
 # `Boost::program_options` is not used inside `engine` itself, but the
 # `qlever-server` target reuses the engine PCH (`target_precompile_headers

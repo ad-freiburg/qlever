@@ -72,6 +72,17 @@ struct DistanceComparison {
   QL_DEFINE_DEFAULTED_EQUALITY_OPERATOR(DistanceComparison, lhs_, op_, rhs_)
 };
 
+// The comparison `variable_ op_ number_` of a variable with a number, where
+// `op_` is any of the six comparisons. A comparison with the number on the
+// left, like `35 < ?x`, is turned around (to `?x > 35`).
+struct VariableComparison {
+  Variable variable_;
+  valueIdComparators::Comparison op_;
+  double number_;
+  QL_DEFINE_DEFAULTED_EQUALITY_OPERATOR(VariableComparison, variable_, op_,
+                                        number_)
+};
+
 // Any other expression.
 struct Opaque {};
 
@@ -79,12 +90,13 @@ struct Opaque {};
 // expression and its canonical form.
 struct Conjunct {
   sparqlExpression::SparqlExpressionPimpl expression_;
-  std::variant<DistanceComparison, Opaque> canonical_;
+  std::variant<DistanceComparison, VariableComparison, Opaque> canonical_;
 };
 
 // Bring the expression of a FILTER into canonical form: split it at `&&` into
 // its conjuncts, and bring each comparison `distance < number` or
-// `distance <= number` into a `DistanceComparison` (with the number in meters).
+// `distance <= number` into a `DistanceComparison` (with the number in meters),
+// and each comparison of a variable with a number into a `VariableComparison`.
 // A variable with a definition in `defs` is replaced by its definition (for the
 // distance and the number).
 std::vector<Conjunct> canonicalize(

@@ -38,3 +38,6 @@ target_sources(engine PRIVATE
         TransitivePathHashMap.cpp
         Union.cpp
         Values.cpp)
+if (USE_GDAL)
+    target_sources(engine PRIVATE RasterLookup.cpp)
+endif ()

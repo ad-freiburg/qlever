@@ -10,6 +10,7 @@
 #include "engine/filterFacts/Canonicalizer.h"
 
 #include "engine/sparqlExpressions/QueryRewriteExpressionHelpers.h"
+#include "engine/sparqlExpressions/RelationalExpressionHelpers.h"
 #include "engine/sparqlExpressions/RelationalExpressions.h"
 #include "engine/sparqlExpressions/SparqlExpression.h"
 #include "parser/ParsedQuery.h"
@@ -201,23 +202,21 @@ std::optional<std::vector<double>> getNumbers(
   return numbers;
 }
 
-// Return the canonical form of a single conjunct: `distance < number` and
-// `distance <= number` become a `DistanceComparison`, everything else is
-// `Opaque`.
-std::variant<DistanceComparison, Opaque> toCanonicalForm(
+// Return `distance < number` and `distance <= number` as a
+// `DistanceComparison`, and `std::nullopt` for every other expression.
+std::optional<DistanceComparison> toDistanceComparison(
     const SparqlExpression& expression, const Definitions& defs) {
-  // Match `distance op number` for a distance in a unit of length, return
-  // `Opaque` for every other expression.
+  // Match `distance op number` for a distance in a unit of length.
   auto op = sparqlExpression::getComparison(expression);
   if (op != Comparison::LT && op != Comparison::LE) {
-    return Opaque{};
+    return std::nullopt;
   }
   auto call = sparqlExpression::getGeoDistanceExpressionParameters(
       resolve(*expression.children()[0], defs));
   auto numbers = getNumbers(*expression.children()[1], defs);
   if (!call.has_value() || !ad_utility::detail::isLengthUnit(call->unit_) ||
       !numbers.has_value() || numbers->size() != 1) {
-    return Opaque{};
+    return std::nullopt;
   }
 
   // Convert the number from the unit of the distance to meters.
@@ -233,6 +232,53 @@ std::variant<DistanceComparison, Opaque> toCanonicalForm(
                 1000;
   return DistanceComparison{Distance{call->left_, call->right_}, op.value(),
                             meters};
+}
+
+// Return `variable op number` as a `VariableComparison`, also when the number
+// is on the left (then the comparison is turned around), and `std::nullopt`
+// for every other expression. The variable is not replaced by its definition,
+// because the comparison holds for the variable however it is bound.
+std::optional<VariableComparison> toVariableComparison(
+    const SparqlExpression& expression, const Definitions& defs) {
+  auto op = sparqlExpression::getComparison(expression);
+  if (!op.has_value()) {
+    return std::nullopt;
+  }
+  // Return `variableSide comparison numberSide` if `variableSide` is a
+  // variable and `numberSide` is a single number.
+  auto match = [&defs](
+                   const SparqlExpression& variableSide,
+                   const SparqlExpression& numberSide,
+                   Comparison comparison) -> std::optional<VariableComparison> {
+    auto variable = variableSide.getVariableOrNullopt();
+    auto numbers = getNumbers(numberSide, defs);
+    if (!variable.has_value() || !numbers.has_value() || numbers->size() != 1) {
+      return std::nullopt;
+    }
+    return VariableComparison{std::move(variable).value(), comparison,
+                              numbers->front()};
+  };
+  const SparqlExpression& left = *expression.children()[0];
+  const SparqlExpression& right = *expression.children()[1];
+  if (auto result = match(left, right, op.value())) {
+    return result;
+  }
+  return match(right, left,
+               sparqlExpression::getComparisonForSwappedArguments(op.value()));
+}
+
+// Return the canonical form of a single conjunct: one of the comparisons
+// above, or `Opaque` for every other expression. A distance is tried first, so
+// that `?d < 500` for `BIND(geof:distance(?a, ?b) AS ?d)` stays a distance.
+std::variant<DistanceComparison, VariableComparison, Opaque> toCanonicalForm(
+    const SparqlExpression& expression, const Definitions& defs) {
+  if (auto comparison = toDistanceComparison(expression, defs)) {
+    return std::move(comparison).value();
+  }
+  if (auto comparison = toVariableComparison(expression, defs)) {
+    return std::move(comparison).value();
+  }
+  return Opaque{};
 }
 
 }  // namespace
