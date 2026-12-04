@@ -343,7 +343,4 @@ TEST(StringSortComparatorNoICU, TripleComponentComparator) {
       comp.isLessInTotalWithExternalFlag("\"beta\"", true, "\"beta\"", false));
   EXPECT_FALSE(
       comp.isLessInTotalWithExternalFlag("\"beta\"", false, "\"beta\"", true));
-
-  // `normalizeUtf8` is a no-op in the ICU-free variant.
-  EXPECT_EQ(comp.normalizeUtf8("\xc3\xa9"), "\xc3\xa9");
 }

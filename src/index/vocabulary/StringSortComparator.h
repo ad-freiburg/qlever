@@ -28,8 +28,8 @@
  * defined below.
  *
  * The actual comparison logic is handled via the `LocaleManagerT` (see
- * `index/vocabulary/LocaleManager.h`), which performs proper Unicode collation
- * when built with ICU, or a plain bytewise comparison otherwise.
+ * `index/vocabulary/LocaleManager.h`), which compares either according to the
+ * ICU collation of the locale or by Unicode codepoints.
  */
 template <typename LocaleManagerT>
 class SimpleStringComparatorImpl {
@@ -44,12 +44,17 @@ class SimpleStringComparatorImpl {
    * std::runtime_error if the locale cannot be constructed from lang and
    * country args
    *
+   * @param codepointOrder If true, the strings are compared by their Unicode
+   * codepoints instead of according to the locale (see `LocaleManagerICU`).
+   *
    * \todo(joka921): make the exact punctuation level configurable.
    */
   SimpleStringComparatorImpl(const std::string& lang,
                              const std::string& country,
-                             bool ignorePunctuationAtFirstLevel)
-      : locManager_(lang, country, ignorePunctuationAtFirstLevel) {}
+                             bool ignorePunctuationAtFirstLevel,
+                             bool codepointOrder = false)
+      : locManager_(lang, country, ignorePunctuationAtFirstLevel,
+                    codepointOrder) {}
 
   /// Construct according to the default locale specified in
   /// ../global/Constants.h
@@ -154,8 +159,8 @@ class SimpleStringComparatorImpl {
  * and then by the language tag.
  *
  * The actual comparison logic is handled via the `LocaleManagerT` (see
- * `index/vocabulary/LocaleManager.h`), which performs proper Unicode collation
- * when built with ICU, or a plain bytewise comparison otherwise.
+ * `index/vocabulary/LocaleManager.h`), which compares either according to the
+ * ICU collation of the locale or by Unicode codepoints.
  */
 template <typename LocaleManagerT>
 class TripleComponentComparatorImpl {
@@ -170,12 +175,17 @@ class TripleComponentComparatorImpl {
    * std::runtime_error if the locale cannot be constructed from lang and
    * country args
    *
+   * @param codepointOrder If true, the strings are compared by their Unicode
+   * codepoints instead of according to the locale (see `LocaleManagerICU`).
+   *
    * \todo(joka921): make the exact punctuation level configurable.
    */
   TripleComponentComparatorImpl(const std::string& lang,
                                 const std::string& country,
-                                bool ignorePunctuationAtFirstLevel)
-      : locManager_(lang, country, ignorePunctuationAtFirstLevel) {}
+                                bool ignorePunctuationAtFirstLevel,
+                                bool codepointOrder = false)
+      : locManager_(lang, country, ignorePunctuationAtFirstLevel,
+                    codepointOrder) {}
 
   /// Construct according to the default locale in "../global/Constants.h"
   TripleComponentComparatorImpl() = default;
@@ -454,14 +464,6 @@ class TripleComponentComparatorImpl {
   /// obtain const access to the held `LocaleManagerT`
   [[nodiscard]] const LocaleManagerT& getLocaleManager() const {
     return locManager_;
-  }
-
-  /**
-   * @brief trivialy wraps `LocaleManagerT::normalizeUtf8`, see there for
-   * documentation
-   */
-  [[nodiscard]] std::string normalizeUtf8(std::string_view sv) const {
-    return locManager_.normalizeUtf8(sv);
   }
 
   /// handle to the default collation level

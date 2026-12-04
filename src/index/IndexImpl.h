@@ -55,6 +55,7 @@
 #include "util/ProgressBar.h"
 #include "util/RegexSet.h"
 #include "util/TransparentFunctors.h"
+#include "util/UnicodeSupport.h"
 #include "util/json.h"
 #include "util/memorySize/MemorySize.h"
 
@@ -223,6 +224,20 @@ class IndexImpl {
   // `applyGeoPointEncoding`).
   ad_utility::GeoPointEncoding geoPointEncodingOfLoadedIndex_{
       ad_utility::GeoPointEncoding::ZOrder};
+
+  // If true, the vocabulary (and the text vocabulary) is sorted by the Unicode
+  // codepoints of the words instead of by the ICU collation of the locale (see
+  // `LocaleManagerICU`). During the index build, this is set from
+  // `codepointOrderForIndexBuilding_`; when an index is loaded, it is taken
+  // from its configuration (see `codepointOrderForBuilding` and
+  // `codepointOrderForLoading`). A binary without ICU always uses the
+  // codepoint order.
+  bool codepointOrder_ = !ad_utility::useICUDefault;
+
+  // The setting for `codepointOrder_` that was requested for the index build
+  // (only relevant during index building, see
+  // `setCodepointOrderForIndexBuilding`).
+  bool codepointOrderForIndexBuilding_ = false;
 
   // Compiled regexes for IRIs that should be treated as blank nodes during
   // index building (only relevant during index building). Set (and compiled
@@ -454,6 +469,28 @@ class IndexImpl {
       ad_utility::GeoPointEncoding encoding) {
     geoPointEncodingForIndexBuilding_ = encoding;
   }
+
+  // Sort the vocabulary by the Unicode codepoints of the words instead of by
+  // the ICU collation of the locale (see `codepointOrder_`). Without ICU, the
+  // codepoint order is always used, so `false` has no effect then.
+  void setCodepointOrderForIndexBuilding(bool codepointOrder) {
+    codepointOrderForIndexBuilding_ = codepointOrder;
+  }
+
+  // Return whether an index that is built with the requested `codepointOrder`
+  // by a binary with ICU (`binaryHasIcu`) or without uses the codepoint order.
+  // Without ICU, the codepoint order is always used.
+  static bool codepointOrderForBuilding(bool codepointOrder, bool binaryHasIcu);
+
+  // Return whether a binary with ICU (`binaryHasIcu`) or without uses the
+  // codepoint order for an index with the given `configuration`. Throw if the
+  // index is sorted by the ICU collation, but the binary has no ICU.
+  static bool codepointOrderForLoading(const nlohmann::json& configuration,
+                                       bool binaryHasIcu);
+
+  // Return true iff the vocabulary is sorted by Unicode codepoints (see
+  // `codepointOrder_`).
+  bool usesCodepointOrder() const { return codepointOrder_; }
 
   // Set the normalization of the words of the `ql:has-word` triples; see
   // `ad_utility::HasWordNormalization` for details.
