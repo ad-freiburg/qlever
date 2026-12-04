@@ -35,6 +35,7 @@
 #include "engine/QueryRewriteUtils.h"
 #include "engine/operation/Bind.h"
 #include "engine/operation/CartesianProductJoin.h"
+#include "engine/operation/CompactTripleTermScan.h"
 #include "engine/operation/CountAvailablePredicates.h"
 #include "engine/operation/Describe.h"
 #include "engine/operation/Distinct.h"
@@ -68,11 +69,14 @@
 #include "engine/sparqlExpressions/SparqlExpression.h"
 #include "global/Id.h"
 #include "global/RuntimeParameters.h"
+#include "index/IndexImpl.h"
+#include "index/TripleComponentConversions.h"
 #include "parser/Alias.h"
 #include "parser/GraphPatternOperation.h"
 #include "parser/MagicServiceIriConstants.h"
 #include "parser/MaterializedViewQuery.h"
 #include "parser/SparqlParserHelpers.h"
+#include "rdfTypes/TripleTermShorthand.h"
 #include "rdfTypes/Variable.h"
 #include "util/Algorithm.h"
 #include "util/CompilerWarnings.h"
@@ -278,6 +282,11 @@ SubtreePlanVec QueryPlanner::createExecutionTrees(ParsedQuery& pq,
 std::shared_ptr<QueryExecutionTree> QueryPlanner::createExecutionTree(
     ParsedQuery& pq, bool isSubquery) {
   try {
+    if (pq.hasUpdateClause() && _qec &&
+        _qec->getIndex().getImpl().hasCompactTripleTerms()) {
+      throw NotSupportedException{
+          "Updates are not supported on an index with compact triple terms"};
+    }
     auto lastRow = createExecutionTrees(pq, isSubquery);
     auto minInd = findCheapestExecutionTree(lastRow);
     AD_LOG_DEBUG << "Done creating execution plan" << std::endl;
@@ -3818,7 +3827,96 @@ void QueryPlanner::GraphPatternPlanner::visitSubquery(
 // _______________________________________________________________
 
 // _______________________________________________________________
+void QueryPlanner::GraphPatternPlanner::planTripleTermShorthand() {
+  using namespace ad_utility::triple_component;
+  auto& triples = candidateTriples_._triples;
+  const auto subjectRole =
+      tripleTermComponentPredicate("subject").toStringRepresentation();
+  const auto predicateRole =
+      tripleTermComponentPredicate("predicate").toStringRepresentation();
+  const auto objectRole =
+      tripleTermComponentPredicate("object").toStringRepresentation();
+  const auto reifierRole =
+      tripleTermReifierPredicate().toStringRepresentation();
+  // The visitor connects the patterns of one shorthand by an internal term
+  // variable.
+  auto isShorthand = [&subjectRole](const SparqlTriple& triple) {
+    return triple.getSimplePredicate() == subjectRole &&
+           triple.o_.isVariable() &&
+           ql::starts_with(triple.o_.getVariable().name(),
+                           QLEVER_INTERNAL_VARIABLE_PREFIX);
+  };
+  if (ql::ranges::none_of(triples, isShorthand)) {
+    return;
+  }
+  auto* qec = planner_._qec;
+  if (!qec || !qec->getIndex().getImpl().hasCompactTripleTerms()) {
+    throw NotSupportedException{
+        "The reified-triple shorthand `<< s p o >>` requires an index that "
+        "was built with \"experimental-compact-triple-terms\": true"};
+  }
+  if (planner_.activeGraphVariable_.has_value() ||
+      planner_.activeDatasetClauses_.activeDefaultGraphs().has_value()) {
+    throw NotSupportedException{
+        "The reified-triple shorthand `<< s p o >>` is only supported in the "
+        "default graph"};
+  }
+  // Updates are rejected for compact indexes (see `createExecutionTree`).
+  AD_CORRECTNESS_CHECK(qec->locatedTriplesState().index_ == 0);
+  const auto& index = qec->getIndex().getImpl();
+
+  std::vector<size_t> replaced;
+  for (size_t i = 0; i < triples.size(); ++i) {
+    if (!isShorthand(triples[i])) {
+      continue;
+    }
+    const auto& term = triples[i].o_;
+    auto find = [&triples](const std::string& role, auto matchesTerm) {
+      auto it = ql::ranges::find_if(triples, [&](const SparqlTriple& triple) {
+        return triple.getSimplePredicate() == role && matchesTerm(triple);
+      });
+      AD_CORRECTNESS_CHECK(it != triples.end());
+      return static_cast<size_t>(it - triples.begin());
+    };
+    auto isSubject = [&term](const SparqlTriple& t) { return t.s_ == term; };
+    auto isObject = [&term](const SparqlTriple& t) { return t.o_ == term; };
+    const size_t predicate = find(predicateRole, isSubject);
+    const size_t object = find(objectRole, isSubject);
+    const size_t reifier = find(reifierRole, isObject);
+
+    // The builder stores the `rdf:reifies` links of compact terms in the
+    // internal permutations (see `IndexImpl::convertPartialToGlobalIds`), which
+    // a regular scan of `rdf:reifies` does not read. POS returns the links
+    // sorted by the term ID, which is the join column with the dictionary scan.
+    // Without `rdf:reifies` in the vocabulary, there are no compact terms and
+    // the dictionary scan is empty.
+    TripleComponent reifies{Iri::fromIriref(rdfReifies)};
+    if (toValueId(reifies, index)) {
+      auto pos = index.getPermutationPtr(Permutation::Enum::POS);
+      const auto* internal = &pos->internalPermutation();
+      auto permutation =
+          std::shared_ptr<const Permutation>{std::move(pos), internal};
+      candidatePlans_.push_back(singlePlanVec(makeSubtreePlan<IndexScan>(
+          qec, std::move(permutation), qec->locatedTriplesSharedState(),
+          SparqlTripleSimple{triples[reifier].s_, std::move(reifies), term})));
+    }
+    candidatePlans_.push_back(
+        singlePlanVec(makeSubtreePlan<CompactTripleTermScan>(
+            qec,
+            std::array{triples[i].s_, triples[predicate].o_,
+                       triples[object].o_},
+            term.getVariable())));
+    replaced.insert(replaced.end(), {i, predicate, object, reifier});
+  }
+  ql::ranges::sort(replaced, std::greater{});
+  for (size_t position : replaced) {
+    triples.erase(triples.begin() + position);
+  }
+}
+
+// _______________________________________________________________
 void QueryPlanner::GraphPatternPlanner::optimizeCommutatively() {
+  planTripleTermShorthand();
   auto replacementPlans =
       planner_.createMaterializedViewJoinReplacements(candidateTriples_);
   auto tg = planner_.createTripleGraph(&candidateTriples_);

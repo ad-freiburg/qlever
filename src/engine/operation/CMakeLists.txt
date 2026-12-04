@@ -1,5 +1,6 @@
 target_sources(engine PRIVATE
         Bind.cpp
+        CompactTripleTermScan.cpp
         CartesianProductJoin.cpp
         CountAvailablePredicates.cpp
         Describe.cpp

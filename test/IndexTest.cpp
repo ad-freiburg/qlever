@@ -28,6 +28,7 @@
 #include "engine/MaterializedViews.h"
 #include "global/Constants.h"
 #include "global/FileSuffixConstants.h"
+#include "index/CompactTripleTerms.h"
 #include "index/ExportIds.h"
 #include "index/Index.h"
 #include "index/IndexFormatConverter.h"
@@ -2208,4 +2209,124 @@ TEST(IndexImpl, allIndexFilesAreListed) {
         << "File is neither an index file nor an allowed exclusion: "
         << entry.path().string();
   }
+}
+
+// Test that compact files round-trip IDs and preserve both lookup orders.
+TEST(IndexImpl, compactTripleTermDictionaryRoundTrip) {
+  using namespace qlever::compactTerms;
+  using ::testing::ElementsAre;
+  auto [directory, cleanup] = makeTemporaryDirectory("compactDictionary");
+  const auto base = directory + "/index";
+  const auto vocab = [](uint64_t id) {
+    return Id::makeFromVocabIndex(VocabIndex::make(id));
+  };
+  const auto s1 = vocab(1);
+  const auto s2 = vocab(2);
+  const auto p1 = vocab(3);
+  const auto p2 = vocab(4);
+  const auto o1 = vocab(5);
+  const auto o2 = vocab(6);
+  const std::array<Components, 4> expected{
+      {{s1, p1, o1}, {s2, p1, o1}, {s1, p1, o2}, {s1, p2, o1}}};
+
+  /* Write in predicate, object, subject order. Equal objects in the
+     secondary file remain in primary offset order. */
+  using ad_utility::serialization::FileWriteSerializer;
+  DictionaryWriter dictionary{FileWriteSerializer{base + suffix}};
+  for (const auto& term : expected) {
+    dictionary.push(term);
+  }
+  std::move(dictionary).serializer().close();
+  ObjectOrderWriter secondary{FileWriteSerializer{base + objectOrderSuffix}};
+  for (size_t offset : {0, 1, 3, 2}) {
+    secondary.push(offset);
+  }
+  std::move(secondary).serializer().close();
+
+  /* Reopen both files and check their lookup bounds and persisted offsets. */
+  const nlohmann::json config{{countKey, expected.size()}};
+  const MappedDictionary terms{base, config};
+  ASSERT_EQ(terms.size(), expected.size());
+  for (size_t offset = 0; offset < expected.size(); ++offset) {
+    EXPECT_EQ(terms[offset], expected[offset]);
+    EXPECT_EQ(makeId(offset).getTripleTermIndex().get(), offset);
+  }
+  EXPECT_THAT(terms.matchingOffsets(p1, {}, {}), ElementsAre(0, 1, 2));
+  EXPECT_THAT(terms.matchingOffsets(p1, o1, {}), ElementsAre(0, 1));
+  EXPECT_THAT(terms.matchingOffsets(p1, o1, s2), ElementsAre(1));
+  EXPECT_TRUE(terms.matchingOffsets(p2, o2, {}).empty());
+  const ObjectOrder order{base, terms};
+  std::vector<size_t> offsets;
+  for (const auto position : order.matchingPositions(o1)) {
+    offsets.push_back(order.offset(position));
+  }
+  EXPECT_THAT(offsets, ElementsAre(0, 1, 3));
+}
+
+// Test an empty dictionary and reject invalid persisted lengths, counts,
+// and object offsets.
+TEST(IndexImpl, compactTripleTermDictionaryFileValidation) {
+  using namespace qlever::compactTerms;
+  using ::testing::HasSubstr;
+  auto [directory, cleanup] =
+      makeTemporaryDirectory("compactDictionaryInvalid");
+  const auto base = directory + "/index";
+  const nlohmann::json emptyConfig{{countKey, 0}};
+
+  /* Empty files still contain their row-count headers. */
+  using ad_utility::serialization::FileWriteSerializer;
+  DictionaryWriter{FileWriteSerializer{base + suffix}}.serializer().close();
+  ObjectOrderWriter{FileWriteSerializer{base + objectOrderSuffix}}
+      .serializer()
+      .close();
+  {
+    const MappedDictionary terms{base, emptyConfig};
+    const ObjectOrder order{base, terms};
+    EXPECT_EQ(terms.size(), 0u);
+    EXPECT_TRUE(terms.matchingOffsets(Id::makeFromBool(true), {}, {}).empty());
+    EXPECT_TRUE(order.matchingPositions(Id::makeFromBool(true)).empty());
+  }
+
+  /* An inconsistent count or a partial row must fail when opening the file. */
+  const nlohmann::json wrongCount{{countKey, 1}};
+  AD_EXPECT_THROW_WITH_MESSAGE((MappedDictionary{base, wrongCount}),
+                               HasSubstr("dictionary size mismatch"));
+  FileWriteSerializer incomplete{base + suffix};
+  incomplete << size_t{1};
+  incomplete << char{0};
+  incomplete.close();
+  AD_EXPECT_THROW_WITH_MESSAGE((MappedDictionary{base, wrongCount}),
+                               HasSubstr("dictionary size mismatch"));
+
+  /* A secondary file can have the correct length and still reference an
+     offset outside the dictionary. */
+  DictionaryWriter valid{FileWriteSerializer{base + suffix}};
+  const Id id = Id::makeFromVocabIndex(VocabIndex::make(0));
+  valid.push({id, id, id});
+  std::move(valid).serializer().close();
+  const MappedDictionary terms{base, wrongCount};
+  AD_EXPECT_THROW_WITH_MESSAGE((ObjectOrder{base, terms}),
+                               HasSubstr("object order size mismatch"));
+  ObjectOrderWriter invalidOrder{FileWriteSerializer{base + objectOrderSuffix}};
+  invalidOrder.push(1);
+  std::move(invalidOrder).serializer().close();
+  const ObjectOrder order{base, terms};
+  EXPECT_ANY_THROW(order.offset(0));
+
+  /* A missing or empty file must be reported as such, before it is mapped. */
+  const auto other = directory + "/other";
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      (MappedDictionary{other, emptyConfig}),
+      HasSubstr("Compact triple-term dictionary file is missing"));
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      (ObjectOrder{other, terms}),
+      HasSubstr("Compact object order file is missing"));
+  std::ofstream{other + suffix};
+  std::ofstream{other + objectOrderSuffix};
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      (MappedDictionary{other, emptyConfig}),
+      HasSubstr("Compact triple-term dictionary header is truncated"));
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      (ObjectOrder{other, terms}),
+      HasSubstr("Compact object order header is truncated"));
 }

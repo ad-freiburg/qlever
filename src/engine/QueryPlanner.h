@@ -857,6 +857,12 @@ class QueryPlanner {
     // function, and then combine the result with the OPTIONAL etc. clause.
     void optimizeCommutatively();
 
+    // Replace the patterns of each reified-triple shorthand in the
+    // `candidateTriples_` (see `rdfTypes/TripleTermShorthand.h`) by two
+    // candidate plans: a `CompactTripleTermScan` and a scan of the stored
+    // `rdf:reifies` links. Throw if the index has no compact triple terms.
+    void planTripleTermShorthand();
+
     // Find a single best candidate for a given graph pattern.
     template <typename Pattern>
     SubtreePlan optimizeSingle(const Pattern& pattern) {

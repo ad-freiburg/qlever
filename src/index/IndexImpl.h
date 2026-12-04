@@ -160,6 +160,11 @@ class IndexImpl {
 
   size_t numTriplesPerBatch_ = NUM_TRIPLES_PER_PARTIAL_VOCAB;
 
+  // True iff triple terms are stored in the compact dictionary (see
+  // `index/CompactTripleTerms.h`). Set from the index builder settings or from
+  // the configuration of an existing index.
+  bool compactTripleTerms_ = false;
+
   NumNormalAndInternal numSubjects_;
   NumNormalAndInternal numPredicates_;
   NumNormalAndInternal numObjects_;
@@ -370,6 +375,9 @@ class IndexImpl {
 
   // Get the configuration JSON (index metadata) of this `IndexImpl`.
   const nlohmann::json& configurationJson() const { return configurationJson_; }
+
+  // Return true iff this index stores triple terms in the compact dictionary.
+  bool hasCompactTripleTerms() const { return compactTripleTerms_; }
 
   // Apply the given configuration JSON (index metadata) to this `IndexImpl`,
   // setting up the vocabulary type, case comparator, locale, encoded-IRI
@@ -1101,13 +1109,17 @@ class IndexImpl {
   template <typename Comparator, size_t N = NumColumnsIndexBuilding>
   ExternalSorter<Comparator, N> makeSorter(
       std::string_view permutationName) const;
-  // Same as the same function, but return a `unique_ptr`.
+  // Same as the same function, but return a `unique_ptr`. If `sorterMemory` is
+  // specified, it replaces the default share of the memory limit.
   template <typename Comparator, size_t N = NumColumnsIndexBuilding>
   std::unique_ptr<ExternalSorter<Comparator, N>> makeSorterPtr(
-      std::string_view permutationName) const;
+      std::string_view permutationName,
+      std::optional<ad_utility::MemorySize> sorterMemory = {}) const;
   // The common implementation of the above two functions.
   template <typename Comparator, size_t N, bool returnPtr>
-  auto makeSorterImpl(std::string_view permutationName) const;
+  auto makeSorterImpl(
+      std::string_view permutationName,
+      std::optional<ad_utility::MemorySize> sorterMemory = {}) const;
 
   // Aliases for the three functions above that should be consistently used.
   // They assert that the order of the permutations as communicated by the

@@ -630,6 +630,11 @@ class SparqlAutomaticBaseListener : public SparqlAutomaticListener {
   virtual void exitTripleTermObject(
       SparqlAutomaticParser::TripleTermObjectContext* /*ctx*/) override {}
 
+  virtual void enterReifiedTriple(
+      SparqlAutomaticParser::ReifiedTripleContext* /*ctx*/) override {}
+  virtual void exitReifiedTriple(
+      SparqlAutomaticParser::ReifiedTripleContext* /*ctx*/) override {}
+
   virtual void enterVarOrIri(
       SparqlAutomaticParser::VarOrIriContext* /*ctx*/) override {}
   virtual void exitVarOrIri(
