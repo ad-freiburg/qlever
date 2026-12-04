@@ -17,6 +17,7 @@
 #include "engine/sparqlExpressions/LiteralExpression.h"
 #include "engine/sparqlExpressions/SparqlExpressionPimpl.h"
 #include "global/RuntimeParameters.h"
+#include "rdfTypes/LanguageTag.h"
 #include "util/ParseException.h"
 #include "util/TransparentFunctors.h"
 
@@ -360,8 +361,17 @@ ParsedQuery::GraphPattern::GraphPattern(const qlever::Allocator<Id>& allocator)
 // __________________________________________________________________________
 bool ParsedQuery::GraphPattern::addLanguageFilter(
     const Variable& variable,
-    const ad_utility::HashSet<std::string>& langTags) {
-  AD_CORRECTNESS_CHECK(!langTags.empty());
+    const ad_utility::HashSet<std::string>& langTagsAsGiven) {
+  AD_CORRECTNESS_CHECK(!langTagsAsGiven.empty());
+  // If the language tags are lowercased (see `rdfTypes/LanguageTag.h`), tags
+  // that only differ in their case (e.g. `en` and `EN`) are the same tag, which
+  // must only be used once.
+  ad_utility::HashSet<std::string> langTags;
+  for (std::string langTag : langTagsAsGiven) {
+    ad_utility::triple_component::lowercaseLanguageTagInPlace(langTag, 0,
+                                                              langTag.size());
+    langTags.insert(std::move(langTag));
+  }
   // Since most literals have an empty language tag we don't create extra
   // triples for them, so we can't use this optimization.
   if (langTags.contains("")) {

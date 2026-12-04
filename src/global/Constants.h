@@ -280,6 +280,12 @@ constexpr std::string_view SF_PREFIX = "http://www.opengis.net/ont/sf#";
 constexpr inline std::string_view DATE_OF_INDEX_BUILD_KEY =
     "date-of-index-build";
 
+// The key in the configuration of the index (`.meta-data.json`) that records
+// whether its language tags were lowercased (see `rdfTypes/LanguageTag.h`).
+// Indexes without this key were not.
+constexpr inline std::string_view LOWERCASE_LANGUAGE_TAGS_KEY =
+    "lowercase-language-tags";
+
 // The datetime format used for the `date-of-index-build` entry in the index
 // configuration (the time when the build started), e.g.
 // `2026-07-12T14:03:52Z` (UTC).

@@ -18,6 +18,7 @@
 
 #include "backports/StartsWithAndEndsWith.h"
 #include "global/Constants.h"
+#include "rdfTypes/LanguageTag.h"
 #include "rdfTypes/RdfEscaping.h"
 
 using namespace std::string_view_literals;
@@ -84,14 +85,20 @@ Iri Iri::fromLangtagAndIriref(std::string_view langtag,
   // final string anyway, so it doesn't have to be materialized separately if
   // there is nothing to unescape.
   std::string buffer;
-  return Iri{
+  auto result =
       absl::StrCat("@", langtag, "@",
-                   RdfEscaping::unescapeIriref(stringWithBrackets, buffer))};
+                   RdfEscaping::unescapeIriref(stringWithBrackets, buffer));
+  lowercaseLanguageTagInPlace(result, 1, 1 + langtag.size());
+  return Iri{std::move(result)};
 }
 
 // ____________________________________________________________________________
 Iri Iri::fromLangtag(std::string_view langtag) {
-  return fromIriref(makeQleverInternalIri("@", langtag));
+  auto iriref = makeQleverInternalIri("@", langtag);
+  // The language tag directly precedes the closing `>`.
+  lowercaseLanguageTagInPlace(iriref, iriref.size() - 1 - langtag.size(),
+                              iriref.size() - 1);
+  return fromIriref(std::move(iriref));
 }
 
 // ____________________________________________________________________________
@@ -156,7 +163,9 @@ Iri Iri::resolveAgainstBase(const qlever::util::ParsedUri& baseUri) const {
 Iri Iri::withLanguageTag(std::string_view langtag) const {
   AD_CORRECTNESS_CHECK(!langtag.empty());
   AD_CORRECTNESS_CHECK(!ql::starts_with(langtag, '@'));
-  return Iri{absl::StrCat("@", langtag, "@", toStringRepresentation())};
+  auto result = absl::StrCat("@", langtag, "@", toStringRepresentation());
+  lowercaseLanguageTagInPlace(result, 1, 1 + langtag.size());
+  return Iri{std::move(result)};
 }
 
 // ____________________________________________________________________________

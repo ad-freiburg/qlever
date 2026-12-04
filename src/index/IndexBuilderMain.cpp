@@ -231,6 +231,7 @@ int main(int argc, char** argv) {
   // rejects a negative value right away.
   std::optional<ad_utility::NonNegative> indexRowsPerBlock;
   bool noResourceUsageLog = false;
+  bool keepLanguageTagCase = false;
   uint32_t resourceUsageIntervalS = 1;
 
   ad_utility::ParameterToProgramOptionFactory optionFactory{
@@ -337,6 +338,12 @@ int main(int argc, char** argv) {
       "you need to be compatible with software that decodes the IDs of an "
       "index. With it, a spatial prefilter on points can only restrict the "
       "latitude.");
+
+  add("keep-language-tag-case", po::bool_switch(&keepLanguageTagCase),
+      "Keep the case of the language tags of the input. By default, they are "
+      "lowercased (language tags are case-insensitive, so that `\"x\"@en-GB` "
+      "and `\"x\"@en-gb` become the same literal), and the server lowercases "
+      "the language tags of queries and updates as well.");
 
   add("encode-as-id",
       po::value(&config.prefixesForIdEncodedIris_)->composing()->multitoken(),
@@ -474,6 +481,7 @@ int main(int argc, char** argv) {
     if (indexRowsPerBlock.has_value()) {
       config.indexRowsPerBlock_ = indexRowsPerBlock.value();
     }
+    config.lowercaseLanguageTags_ = !keepLanguageTagCase;
     config.validate();
     // For index building, let each permutation writer keep two blocks in flight
     // per thread of the global thread pool (whose size is only set to
