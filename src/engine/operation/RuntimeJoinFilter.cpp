@@ -118,9 +118,11 @@ void RuntimeJoinFilter::fetch() {
     if (scanSideExhausted) {
       // The `!joinSideMatches` condition is important, because following
       // `joinColumns` from the join side might still match the last block
-      // that we previously have yielded. Note: If we don't filter the join
-      // side, then its remaining elements still have to be yielded, but this
-      // is done by the generator for the join side.
+      // that we previously have yielded.
+      //
+      // NOTE: If we don't filter the join side, then its remaining elements
+      // still have to be yielded, but this is done by the generator for the
+      // join side.
       if (!joinSideMatches) {
         status_ = Status::BothSidesExhausted;
         return;

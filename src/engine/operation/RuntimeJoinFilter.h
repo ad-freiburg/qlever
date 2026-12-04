@@ -77,21 +77,23 @@ class RuntimeJoinFilter {
   std::optional<Id> lastEntryInBlocks_ = std::nullopt;
   // Indicates if the generator has yielded any undefined values.
   bool hasUndef_ = false;
-  // Note: If the scan side is completely exhausted, we still might see
-  // matching blocks from the join side that match a previously yielded block
-  // from the scan side, hence the necessity of the `ScanSideExhausted` status.
+  // The state of the two sides.
+  //
+  // NOTE: `ScanSideExhausted` is needed because when all blocks of the scan
+  // have been handed out, the following tables of the join side might still
+  // match the last of these blocks.
   Status status_ = Status::Running;
 
-  // Advance the `iterator` to the next non-empty table. Set `hasUndef_` to true
-  // if the first table is undefined. Also set `status_` to
-  // `BothSidesExhausted` if the generator has been fully consumed.
+  // Advance `iterator_` to the next non-empty table. For the first such table,
+  // set `hasUndef_` to true if its first join column entry is undefined. Set
+  // `status_` to `BothSidesExhausted` if the generator has been fully consumed.
   void advanceInputToNextNonEmptyTable();
 
-  // If (in the case of the join side not being filtered), the buffer for tables
-  // from the join side grows too large, add a dummy block (a block from the
-  // index scan, that might match nothing on the join side) to the pending
-  // blocks. This is used in `fetch()` to enforce the invariant, that it always
-  // returns with nonempty next values for both the join and scan side.
+  // If the buffer for the tables from the join side has grown too large
+  // (typically when the join side is not filtered), add a dummy block to the
+  // pending blocks, that is, the next block of the scan, which might match
+  // nothing on the join side. This is used in `fetch()` to enforce the
+  // invariant that it returns with non-empty next values for both sides.
   void pushDummyBlockIfBufferTooLarge();
 
   // Consume the next non-empty table from the generator and calculate the next
