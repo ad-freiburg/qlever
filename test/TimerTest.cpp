@@ -152,9 +152,11 @@ TEST(Timer, ThreadSafeTimerMultiThreaded) {
   QLEVER_SKIP_TEST_IF_FLAKY_TIMING;
   ad_utility::timer::ThreadSafeTimer t;
 
+  // NOTE: Each measurement is much longer than it takes to start ten threads
+  // (also on a loaded machine), so that the measurements overlap in time.
   auto f = [&t]() {
     auto m = t.startMeasurement();
-    std::this_thread::sleep_for(1ms);
+    std::this_thread::sleep_for(10ms);
   };
 
   ad_utility::Timer singleThreadedTimer{ad_utility::Timer::Started};
@@ -169,5 +171,5 @@ TEST(Timer, ThreadSafeTimerMultiThreaded) {
   // The measurements in the threadsafe timer ran concurrently, so they have
   // aggregated more than the wall clock time.
   EXPECT_GT(t.value(), singleThreadedTimer.value());
-  testTime(t.value(), t.msecs(), 10ms);
+  testTime(t.value(), t.msecs(), 100ms);
 }
