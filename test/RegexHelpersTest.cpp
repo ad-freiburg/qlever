@@ -145,8 +145,8 @@ TEST(RegexHelpers, inlineFlags) {
   EXPECT_EQ("abc", getLiteralPrefixOfRegex("^abc(?i)d"));
   EXPECT_EQ("a", getLiteralPrefixOfRegex("^(?s)a.b"));
   // With the `m` flag, `^` also matches after a newline, so `(?m)^abc` also
-  // matches "X\nabc". Note that in `^(?m)abc` the anchor is parsed *before* the
-  // flag takes effect, so it still anchors at the beginning of the text.
+  // matches "X\nabc". In `^(?m)abc` the anchor is parsed *before* the flag
+  // takes effect, so it still anchors at the beginning of the text.
   EXPECT_THAT(getLiteralPrefixOfRegex("(?m)^abc"), IsEmpty());
   EXPECT_EQ("abc", getLiteralPrefixOfRegex("^(?m)abc"));
 }
@@ -202,12 +202,12 @@ TEST(RegexHelpers, regexesThatAreTooLargeHaveNoPrefix) {
   EXPECT_EQ(compiled.error_code(), RE2::ErrorPatternTooLarge);
 }
 
-// Test that very long prefixes are truncated (see `maxPrefixLength`), which is
-// sound because a shorter prefix is always a valid answer.
+// Test that very long prefixes are truncated to at most `maxPrefixLength` (128)
+// bytes, which is sound because a shorter prefix is always a valid answer.
 TEST(RegexHelpers, longPrefixesAreTruncated) {
   std::string longLiteral(500, 'a');
   std::string prefix = getLiteralPrefixOfRegex("^" + longLiteral);
-  EXPECT_THAT(prefix, SizeIs(AllOf(Ge(64u), Le(500u))));
+  EXPECT_THAT(prefix, SizeIs(AllOf(Ge(64u), Le(128u))));
   EXPECT_EQ(prefix, longLiteral.substr(0, prefix.size()));
 }
 
@@ -225,8 +225,8 @@ TEST(RegexHelpers, prefixIsAlwaysValidUtf8) {
   EXPECT_EQ("ÄÖ", getLiteralPrefixOfRegex("^ÄÖ(?:Ä|Ö)"));
   EXPECT_THAT(getLiteralPrefixOfRegex("^(?i)Ä"), IsEmpty());
   // The truncation at `maxPrefixLength` (which counts bytes) can also split a
-  // character. Note that the number of bytes per character (two, three and
-  // four) does not divide the limit evenly for all of these.
+  // character (the number of bytes per character, two, three and four, does
+  // not divide the limit evenly for all of these).
   for (std::string_view regex : {"^Ä{500}", "^日{500}", "^\U0001F600{500}"}) {
     std::string prefix = getLiteralPrefixOfRegex(regex);
     // `getUTF8Prefix` throws for malformed UTF-8, and returns the whole string
@@ -285,7 +285,6 @@ TEST(RegexHelpers, ensureIsValidRegex) {
             HasSubstr("the error from RE2 is: missing ): (open")));
 }
 
-// _____________________________________________________________________________
 // The randomized soundness test below is the most important test in this file:
 // a prefix that is too long silently produces wrong query results, so we check
 // the actual guarantee ("every matched string starts with the prefix") against
@@ -381,9 +380,9 @@ TEST(RegexHelpers, randomizedSoundness) {
 
   RegexGenerator generator{481516234u};
   size_t numRegexesWithPrefix = 0;
-  // Note: This number is a compromise between coverage and test runtime. The
+  // NOTE: This number is a compromise between coverage and test runtime. The
   // property was additionally verified for a much larger number of regexes
-  // offline; if this test ever fails, increase the number to reproduce.
+  // offline. If this test ever fails, increase the number to reproduce.
 #ifdef QLEVER_RUN_EXPENSIVE_TESTS
   constexpr size_t NUM_GENERATED_REGEXES = 1000;
 #else
