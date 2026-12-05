@@ -1445,9 +1445,14 @@ struct BlockZipperJoinImplCRTP {
 
   // Consume all remaining blocks from one side and add the Cartesian product of
   // those blocks with the undef blocks from the other side.
-  // `reverse` is used to determine if the left or right side is consumed.
+  // `reversed` is used to determine if the left or right side is consumed.
+  // Without `undefBlocks`, the `side` is not consumed: for an optional join,
+  // the remaining rows from the left are then added by `fillWithAllFromLeft`.
   template <bool reversed, Side S, Blocks B>
   void consumeRemainingBlocks(S& side, const B& undefBlocks) {
+    if (undefBlocks.empty()) {
+      return;
+    }
     while (side.it_ != side.end_) {
       const auto& lBlock = *side.it_;
       for (const auto& rBlock : undefBlocks) {

@@ -501,6 +501,27 @@ void testDynamicJoinWithUndef(const std::vector<std::vector<FakeId>>& a,
   joinAndCheck(trackedB, trackedA, BufferingRowAdder{});
 }
 
+// Join `a` and `b` with an optional join, using the `BufferingRowAdder`, and
+// assert that the result is equal to the `expected` result (in any order).
+void testOptionalJoinWithUndef(const std::vector<std::vector<FakeId>>& a,
+                               const std::vector<std::vector<FakeId>>& b,
+                               std::vector<std::array<FakeId, 2>> expected,
+                               source_location l = AD_CURRENT_SOURCE_LOC()) {
+  auto trace = generateLocationTrace(l);
+  auto compare = [](FakeId l, FakeId r) {
+    return static_cast<Id>(l) < static_cast<Id>(r);
+  };
+  BufferingRowAdder adder{};
+  auto trackedA = toTrackedBlocks(a);
+  auto trackedB = toTrackedBlocks(b);
+  zipperJoinForBlocksWithPotentialUndef(trackedA, trackedB, compare, adder,
+                                        ql::identity{}, ql::identity{},
+                                        ad_utility::OptionalJoinTag{});
+  adder.flush();
+  EXPECT_THAT(adder.getOutput(),
+              ::testing::UnorderedElementsAreArray(expected));
+}
+
 using F = FakeId;
 auto I = Id::makeFromInt;
 }  // namespace
@@ -701,6 +722,28 @@ TEST(JoinAlgorithms, RowsWithUndefAreFlushedBeforeTheirBlockIsDeleted) {
       {F{I(2), "a5"}, F{I(2), "b1"}},
   };
   testDynamicJoinWithUndef(a, b, expectedResult);
+}
+
+// _____________________________________________________________________________
+TEST(JoinAlgorithms, OptionalJoinKeepsRemainingRowsWithUndefOnlyOnTheLeft) {
+  // `b` is exhausted after the 1, but `a` still has blocks that have not been
+  // read. These are added as rows without a match, although only `a` contains
+  // UNDEF.
+  auto U = Id::makeUndefined();
+  std::vector<std::vector<FakeId>> a{{{U, "a0"}},
+                                     {{I(1), "a1"}},
+                                     {{I(2), "a2"}},
+                                     {{I(3), "a3"}},
+                                     {{I(4), "a4"}}};
+  std::vector<std::vector<FakeId>> b{{{I(1), "b0"}}};
+
+  auto noMatch = F{U, "OPTIONAL"};
+  std::vector<std::array<FakeId, 2>> expectedResult{
+      {F{U, "a0"}, F{I(1), "b0"}}, {F{I(1), "a1"}, F{I(1), "b0"}},
+      {F{I(2), "a2"}, noMatch},    {F{I(3), "a3"}, noMatch},
+      {F{I(4), "a4"}, noMatch},
+  };
+  testOptionalJoinWithUndef(a, b, expectedResult);
 }
 
 // _____________________________________________________________________________
