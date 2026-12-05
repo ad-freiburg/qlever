@@ -1403,6 +1403,9 @@ struct BlockZipperJoinImplCRTP {
     AD_CORRECTNESS_CHECK(blockStatus == BlockStatus::allFilled);
     joinWithUndefBlocks(blockStatus, equalToCurrentElLeft,
                         equalToCurrentElRight);
+    // The added rows refer to the current blocks, which might be deleted
+    // before the next call to `flush`.
+    compatibleRowAction_.flush();
     finishPreviousLeftRows();
     if (!currentBlocksLeft.empty()) {
       removeEqualToCurrentEl(currentBlocksLeft, currentEl);
