@@ -1053,11 +1053,10 @@ struct BlockZipperJoinImplCRTP {
 
   // Combine all elements from all blocks on the left with all elements from all
   // blocks on the right and add them to the result.
-  template <bool reversed = false>
   void addCartesianProduct(const LeftBlocks& blocksLeft,
                            const RightBlocks& blocksRight) {
-    static_cast<Derived*>(this)->template addCartesianProductImpl<reversed>(
-        blocksLeft, blocksRight);
+    static_cast<Derived*>(this)->addCartesianProductImpl(blocksLeft,
+                                                         blocksRight);
   }
 
   // Report that the left rows from all previous calls to `addCartesianProduct`
@@ -1440,31 +1439,82 @@ struct BlockZipperJoinImplCRTP {
     compatibleRowAction_.flush();
   }
 
-  // Consume all remaining blocks from one side and add the Cartesian product of
-  // those blocks with the undef blocks from the other side.
-  // `reverse` is used to determine if the left or right side is consumed.
-  template <bool reversed, Side S, Blocks B>
-  void consumeRemainingBlocks(S& side, const B& undefBlocks) {
-    while (side.it_ != side.end_) {
-      const auto& lBlock = *side.it_;
-      for (const auto& rBlock : undefBlocks) {
-        if constexpr (reversed) {
-          compatibleRowAction_.setInput(rBlock.fullBlock(), lBlock);
-        } else {
-          compatibleRowAction_.setInput(lBlock, rBlock.fullBlock());
-        }
-        for (size_t i : ad_utility::integerRange(lBlock.size())) {
-          for (size_t j : rBlock.getIndexRange()) {
-            if constexpr (reversed) {
-              compatibleRowAction_.addRow(j, i);
-            } else {
-              compatibleRowAction_.addRow(i, j);
-            }
-          }
+  // Add all pairs of the `rowsOfBlock` (indices into the `block`) with all
+  // rows of the `undefBlock` from the other side. If `blockIsLeft` is true, the
+  // `block` is from the left input, otherwise from the right input. The pairs
+  // are added in the order of the `rowsOfBlock`.
+  template <bool blockIsLeft, typename Block, typename UndefBlock,
+            typename RowIndices>
+  void addPairsWithUndefBlock(const Block& block, const RowIndices& rowsOfBlock,
+                              const UndefBlock& undefBlock) {
+    if constexpr (blockIsLeft) {
+      compatibleRowAction_.setInput(block, undefBlock.fullBlock());
+      compatibleRowAction_.addRows(rowsOfBlock, undefBlock.getIndexRange());
+    } else {
+      // `addRows` would iterate over the rows of the left input (the
+      // `undefBlock`) in the outer loop, so we add the pairs one by one.
+      compatibleRowAction_.setInput(undefBlock.fullBlock(), block);
+      for (size_t rowIdx : rowsOfBlock) {
+        for (size_t undefRowIdx : undefBlock.getIndexRange()) {
+          compatibleRowAction_.addRow(undefRowIdx, rowIdx);
         }
       }
-      compatibleRowAction_.flush();
-      ++side.it_;
+    }
+  }
+
+  // Add all pairs of the rows `[beginRowIdx, endRowIdx)` of the `block` with
+  // all rows of the `undefBlocks` from the other side, such that the result
+  // stays sorted.
+  // If `blockIsLeft` is true, the `block` is from the left input, otherwise
+  // from the right input. The `projection` is the one of the side of the
+  // `block`. With more than one undef block, the pairs are added separately
+  // for each join value of the `block`, which needs one `setInput` (and
+  // therefore one `flush`) per join value and undef block. This is the price
+  // for a sorted result, the main loop (see `findUndefValues`) already needs
+  // more.
+  template <bool blockIsLeft, typename Block, typename Projection, Blocks B>
+  void addPairsWithUndefBlocks(const Block& block, size_t beginRowIdx,
+                               size_t endRowIdx, const Projection& projection,
+                               const B& undefBlocks) {
+    auto blockBegin = ql::ranges::begin(block);
+    while (beginRowIdx < endRowIdx) {
+      // The rows `[beginRowIdx, groupEndRowIdx)` are paired with all undef
+      // blocks before the next rows. With a single undef block, this is the
+      // whole range, otherwise these are the rows with the same join value.
+      size_t groupEndRowIdx =
+          undefBlocks.size() == 1
+              ? endRowIdx
+              : ql::ranges::upper_bound(
+                    blockBegin + beginRowIdx, blockBegin + endRowIdx,
+                    projection(*(blockBegin + beginRowIdx)), lessThan_) -
+                    blockBegin;
+      for (const auto& undefBlock : undefBlocks) {
+        addPairsWithUndefBlock<blockIsLeft>(
+            block, ql::views::iota(beginRowIdx, groupEndRowIdx), undefBlock);
+      }
+      beginRowIdx = groupEndRowIdx;
+    }
+    // The added rows refer to the `block`, which might be deleted before the
+    // next call to `flush`.
+    compatibleRowAction_.flush();
+  }
+
+  // Add all pairs of the remaining rows from the `side` (its current blocks
+  // and all blocks that have not been read yet) with all rows of the
+  // `undefBlocks` from the other side, and consume the `side`. If `sideIsLeft`
+  // is true, the `side` is the left input, otherwise the right input.
+  template <bool sideIsLeft, Side S, Blocks B>
+  void consumeRemainingBlocks(S& side, const B& undefBlocks) {
+    for (const auto& block : side.currentBlocks_) {
+      auto [beginRowIdx, endRowIdx] = block.getIndices();
+      addPairsWithUndefBlocks<sideIsLeft>(block.fullBlock(), beginRowIdx,
+                                          endRowIdx, side.projection_,
+                                          undefBlocks);
+    }
+    for (; side.it_ != side.end_; ++side.it_) {
+      const auto& block = *side.it_;
+      addPairsWithUndefBlocks<sideIsLeft>(block, 0, block.size(),
+                                          side.projection_, undefBlocks);
     }
   }
 
@@ -1473,15 +1523,10 @@ struct BlockZipperJoinImplCRTP {
   // left.
   void addRemainingUndefPairs() {
     if constexpr (potentiallyHasUndef) {
-      addCartesianProduct<false>(leftSide_.currentBlocks_,
-                                 rightSide_.undefBlocks_);
-      consumeRemainingBlocks<false>(leftSide_, rightSide_.undefBlocks_);
-
-      addCartesianProduct<true>(leftSide_.undefBlocks_,
-                                rightSide_.currentBlocks_);
-      consumeRemainingBlocks<true>(rightSide_, leftSide_.undefBlocks_);
-
-      compatibleRowAction_.flush();
+      // One of the sides is exhausted, so at most one of the following two
+      // calls has remaining rows to pair.
+      consumeRemainingBlocks<true>(leftSide_, rightSide_.undefBlocks_);
+      consumeRemainingBlocks<false>(rightSide_, leftSide_.undefBlocks_);
     }
   }
 
@@ -1540,6 +1585,10 @@ struct BlockZipperJoinImplCRTP {
       findFirstBlockWithoutUndef(leftSide_);
       findFirstBlockWithoutUndef(rightSide_);
       addCartesianProduct(leftSide_.undefBlocks_, rightSide_.undefBlocks_);
+      // The added rows refer to the undef blocks. If both sides only contain
+      // UNDEF values, nothing else is added, and the undef blocks are deleted
+      // before the caller calls `flush`.
+      compatibleRowAction_.flush();
       // Handle case where the left has undef values in optional join, but the
       // right doesn't contain any values.
       if (doOptionalJoin && rightSide_.undefBlocks_.empty() &&
@@ -1643,33 +1692,15 @@ struct BlockZipperJoinImpl
   void finishPreviousLeftRowsImpl() {}
 
   // Implement the `addCartesianProduct` customization point with the default
-  // behavior. If `reversed` is false, we assume that the Cartesian product is
-  // added not by matching iterating over the right side for every row of the
-  // left side, but by matching iterating over the left side for every row of
-  // the right side.
-  template <bool reversed>
+  // behavior.
   void addCartesianProductImpl(const LeftBlocks& blocksLeft,
                                const RightBlocks& blocksRight) {
-    auto setInput = [this](const auto& lBlock, const auto& rBlock) {
+    for (const auto& [lBlock, rBlock] :
+         ::ranges::views::cartesian_product(blocksLeft, blocksRight)) {
       this->compatibleRowAction_.setInput(lBlock.fullBlock(),
                                           rBlock.fullBlock());
-    };
-    if constexpr (reversed) {
-      for (const auto& [rBlock, lBlock] :
-           ::ranges::views::cartesian_product(blocksRight, blocksLeft)) {
-        setInput(lBlock, rBlock);
-        for (const auto& [j, i] : ::ranges::views::cartesian_product(
-                 rBlock.getIndexRange(), lBlock.getIndexRange())) {
-          this->compatibleRowAction_.addRow(i, j);
-        }
-      }
-    } else {
-      for (const auto& [lBlock, rBlock] :
-           ::ranges::views::cartesian_product(blocksLeft, blocksRight)) {
-        setInput(lBlock, rBlock);
-        this->compatibleRowAction_.addRows(lBlock.getIndexRange(),
-                                           rBlock.getIndexRange());
-      }
+      this->compatibleRowAction_.addRows(lBlock.getIndexRange(),
+                                         rBlock.getIndexRange());
     }
   }
 
@@ -1761,10 +1792,8 @@ struct BlockZipperJoinImplForSpecialOptionalJoin
   // single IdTable-like thing.
   // TODO<joka921> mitigate this requirement, or at least assess how expensive
   // it is.
-  template <bool reversed>
   void addCartesianProductImpl(const LeftBlocks& blocksLeft,
                                const RightBlocks& blocksRight) {
-    static_assert(!reversed, "Not implemented.");
     auto isEmpty = [](const auto& side) {
       return side.empty() || side.front().fullBlock().empty();
     };

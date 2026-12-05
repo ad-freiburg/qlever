@@ -574,6 +574,24 @@ TEST(JoinAlgorithms, EmptyBlocksInTheMiddleAreHandledWell) {
 }
 
 // _____________________________________________________________________________
+TEST(JoinAlgorithms, SeveralUndefBlocksAndRemainingValuesStaySorted) {
+  // When `b` is exhausted, the remaining values 5 and 6 from `a` are joined
+  // with the two UNDEF blocks from `b`. Pairing the whole block with one UNDEF
+  // block after the other would give the order 5, 6, 5, 6.
+  auto U = Id::makeUndefined();
+  std::vector<std::vector<FakeId>> a{{{I(5), "a0"}, {I(6), "a1"}}};
+  std::vector<std::vector<FakeId>> b{{{U, "b0"}}, {{U, "b1"}}, {{I(1), "b2"}}};
+
+  std::vector<std::array<FakeId, 2>> expectedResult{
+      {F{I(5), "a0"}, F{U, "b0"}},
+      {F{I(5), "a0"}, F{U, "b1"}},
+      {F{I(6), "a1"}, F{U, "b0"}},
+      {F{I(6), "a1"}, F{U, "b1"}},
+  };
+  testDynamicJoinWithUndef(a, b, expectedResult);
+}
+
+// _____________________________________________________________________________
 TEST(JoinAlgorithm, DefaultIsUndefinedFunctionAlwaysReturnsFalse) {
   // This test is mostly for coverage purposes.
   RowAdderWithUndef adder{};
