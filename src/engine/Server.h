@@ -426,15 +426,16 @@ class Server {
   // (the access token is valid, or the parameter is 0).
   static std::optional<TimeLimit> queryQueueMaxWait(bool accessTokenOk);
 
-  // Throw a `ClientQueryTimeBudgetExceededError` if the queries of the client
-  // with the given `clientIp` have used up their budget of query time (see the
-  // runtime parameter `client-query-time-budget`). Otherwise, return an object
-  // that counts the time of the query toward that budget, from its `start()`
-  // until its destruction. If there is no limit (the budget is 0, the access
-  // token is valid, or `clientIp` is empty), never throw and return an object
-  // that does nothing.
+  // Throw a `ClientQueryTimeBudgetExceededError` if the queries of the given
+  // `client` (the value of the `X-Client-Entity` header of the request, or of
+  // its `X-Real-IP` header if there is none) have used up their budget of query
+  // time (see the runtime parameter `client-query-time-budget`). Otherwise,
+  // return an object that counts the time of the query toward that budget, from
+  // its `start()` until its destruction. If there is no limit (the budget is 0,
+  // the access token is valid, or `client` is empty), never throw and return an
+  // object that does nothing.
   ClientQueryTimeLimiter::RunningQuery checkClientQueryTimeBudget(
-      std::string_view clientIp, bool accessTokenOk);
+      std::string_view client, bool accessTokenOk);
   // For an executed update create a JSON with some stats on the update (timing,
   // number of changed triples, etc.).
   static nlohmann::ordered_json createResponseMetadataForUpdate(
@@ -478,7 +479,7 @@ class Server {
       const std::weak_ptr<ad_utility::websocket::QueryHub>& queryHub,
       const RequestT& request, std::string_view operationString,
       ad_utility::websocket::QueryOperation operationType,
-      std::string_view clientIp = {});
+      std::string_view clientIp = {}, std::string_view clientEntity = {});
   /// Invoke `function` on `threadPool_`, and return an awaitable to wait for
   /// its completion, wrapping the result. If `maxQueueWait` is given and no
   /// thread of the pool has picked the function up within that time, throw a
@@ -510,7 +511,8 @@ class Server {
   ad_utility::websocket::OwningQueryId
       getQueryId(const RequestT& request, std::string_view query,
                  ad_utility::websocket::QueryOperation operationType,
-                 std::string_view clientIp = {});
+                 std::string_view clientIp = {},
+                 std::string_view clientEntity = {});
 
   /// Schedule a task to trigger the timeout after the `timeLimit`.
   /// The returned callback can be used to prevent this task from executing
