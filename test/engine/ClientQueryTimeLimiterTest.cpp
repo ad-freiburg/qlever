@@ -12,6 +12,7 @@
 
 #include <vector>
 
+#include "../util/GTestHelpers.h"
 #include "engine/ClientQueryTimeLimiter.h"
 #include "util/jthread.h"
 
@@ -19,6 +20,7 @@ namespace {
 using namespace std::chrono_literals;
 using TimePoint = ClientQueryTimeLimiter::TimePoint;
 using Duration = ClientQueryTimeLimiter::Duration;
+using testing::AllOf;
 using testing::Eq;
 using testing::Optional;
 
@@ -62,6 +64,53 @@ TEST(ClientQueryTimeLimiter, budgetPerWindow) {
 
   // The budget is per client.
   EXPECT_EQ(timeUntilWithinBudget("b", t0 + 30s), std::nullopt);
+}
+
+// Test that with several budgets a client must be within each of them, and
+// that the result is the used-up budget for which it takes longest until the
+// client is within it again.
+TEST(ClientQueryTimeLimiter, severalBudgets) {
+  // A budget of 10 s per 60 s and one of 25 s per hour, and a client with a
+  // query of 10 s in each of the first three minutes.
+  using Budget = ClientQueryTimeLimiter::Budget;
+  ClientQueryTimeLimiter limiter;
+  TimePoint t0 = ClientQueryTimeLimiter::Clock::now();
+  std::vector<Budget> budgets{{10s, 60s}, {25s, 3600s}};
+  auto exceededBudget = [&](TimePoint now) {
+    return limiter.exceededBudget("a", budgets, now);
+  };
+  auto isExceeded = [](size_t index, Duration timeUntilWithinBudget) {
+    using ExceededBudget = ClientQueryTimeLimiter::ExceededBudget;
+    return Optional(AllOf(AD_FIELD(ExceededBudget, index_, Eq(index)),
+                          AD_FIELD(ExceededBudget, timeUntilWithinBudget_,
+                                   Eq(timeUntilWithinBudget))));
+  };
+
+  // After the first query, only the short budget is used up, and the client
+  // is within it again when the window begins after the start of the query.
+  runQuery(limiter, "a", t0, t0 + 10s);
+  EXPECT_THAT(exceededBudget(t0 + 10s), isExceeded(0, 50s + Duration{1}));
+  EXPECT_EQ(exceededBudget(t0 + 61s), std::nullopt);
+
+  // After the third query (30 s in total), the long budget is used up, too.
+  // The client is within it again when 5 s of the first query have left the
+  // window of one hour, which takes longer than for the short budget.
+  runQuery(limiter, "a", t0 + 61s, t0 + 71s);
+  EXPECT_EQ(exceededBudget(t0 + 122s), std::nullopt);
+  runQuery(limiter, "a", t0 + 122s, t0 + 132s);
+  EXPECT_THAT(exceededBudget(t0 + 132s),
+              isExceeded(1, 3600s - 132s + 5s + Duration{1}));
+
+  // That still holds when the client is within the short budget again (the
+  // queries are stored for the longest window), until 5 s of the first query
+  // have left the long window.
+  EXPECT_THAT(exceededBudget(t0 + 600s),
+              isExceeded(1, 3600s - 600s + 5s + Duration{1}));
+  EXPECT_THAT(exceededBudget(t0 + 3605s), isExceeded(1, Duration{1}));
+  EXPECT_EQ(exceededBudget(t0 + 3606s), std::nullopt);
+
+  // Without budgets, a client is never limited.
+  EXPECT_EQ(limiter.exceededBudget("a", {}, t0 + 132s), std::nullopt);
 }
 
 // Test that queries which ran in parallel leave the window in parallel, so

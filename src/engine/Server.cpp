@@ -1703,28 +1703,56 @@ std::optional<Server::TimeLimit> Server::queryQueueMaxWait(bool accessTokenOk) {
 // _____________________________________________________________________________
 ClientQueryTimeLimiter::RunningQuery Server::checkClientQueryTimeBudget(
     std::string_view client, bool accessTokenOk) {
-  std::chrono::seconds budget{
-      getRuntimeParameter<&RuntimeParameters::clientQueryTimeBudget_>()};
-  if (accessTokenOk || client.empty() || budget <= budget.zero()) {
+  if (accessTokenOk || client.empty()) {
     return {};
   }
-  std::chrono::seconds window{
-      getRuntimeParameter<&RuntimeParameters::clientQueryTimeWindow_>()};
-  auto timeUntilWithinBudget =
-      clientQueryTimeLimiter_.timeUntilWithinBudget(client, budget, window);
-  if (timeUntilWithinBudget.has_value()) {
+
+  // Collect the budgets that are set (a budget of 0 means "no limit"), each
+  // with the names of its two runtime parameters.
+  using Budget = ClientQueryTimeLimiter::Budget;
+  std::vector<Budget> budgets;
+  std::vector<std::array<std::string_view, 2>> parameterNames;
+  auto addBudget = [&budgets, &parameterNames](const auto& budgetParameter,
+                                               const auto& windowParameter) {
+    std::chrono::seconds budget{budgetParameter.get()};
+    if (budget > budget.zero()) {
+      budgets.push_back({budget, std::chrono::seconds{windowParameter.get()}});
+      parameterNames.push_back(
+          {budgetParameter.name(), windowParameter.name()});
+    }
+  };
+  {
+    auto parameters = globalRuntimeParameters.rlock();
+    addBudget(parameters->clientQueryTimeBudget_,
+              parameters->clientQueryTimeWindow_);
+    addBudget(parameters->clientQueryTimeLongBudget_,
+              parameters->clientQueryTimeLongWindow_);
+  }
+  if (budgets.empty()) {
+    return {};
+  }
+
+  // Reject the query if the client has used up one of the budgets.
+  auto exceeded = clientQueryTimeLimiter_.exceededBudget(client, budgets);
+  if (exceeded.has_value()) {
+    using std::chrono::seconds;
+    const Budget& budget = exceeded->budget_;
+    const auto& names = parameterNames.at(exceeded->index_);
     auto retryAfter =
-        std::chrono::ceil<std::chrono::seconds>(timeUntilWithinBudget.value());
+        std::chrono::ceil<seconds>(exceeded->timeUntilWithinBudget_);
     throw ClientQueryTimeBudgetExceededError{
-        absl::StrCat(
-            "The query was rejected because the queries from ", client,
-            " have used up their budget of ",
-            ad_utility::ParseableDuration{budget}.toString(),
-            " of query time per ",
-            ad_utility::ParseableDuration{window}.toString(),
-            " (see the runtime parameters `client-query-time-budget` and "
-            "`client-query-time-window`). Please retry in ",
-            ad_utility::ParseableDuration{retryAfter}.toString()),
+        absl::StrCat("The query was rejected because the queries from ", client,
+                     " have used up their budget of ",
+                     ad_utility::ParseableDuration{
+                         std::chrono::duration_cast<seconds>(budget.budget_)}
+                         .toString(),
+                     " of query time per ",
+                     ad_utility::ParseableDuration{
+                         std::chrono::duration_cast<seconds>(budget.window_)}
+                         .toString(),
+                     " (see the runtime parameters `", names[0], "` and `",
+                     names[1], "`). Please retry in ",
+                     ad_utility::ParseableDuration{retryAfter}.toString()),
         retryAfter};
   }
   return clientQueryTimeLimiter_.makeRunningQuery(client);
