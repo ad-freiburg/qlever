@@ -1409,8 +1409,10 @@ TEST(ServerTest, clientQueryTimeBudget) {
       setRuntimeParameterForTest<&RuntimeParameters::clientQueryTimeWindow_>(
           60s);
 
-  // A query from the given client (no `X-Real-IP` header if empty).
-  auto queryRequest = [](std::string_view clientIp, bool withAccessToken) {
+  // A query from the given client (no `X-Real-IP` header if empty), which the
+  // proxy assigned to the given entity (no `X-Client-Entity` header if empty).
+  auto queryRequest = [](std::string_view clientIp, bool withAccessToken,
+                         std::string_view clientEntity = {}) {
     ad_utility::HashMap<http::field, std::string> headers{
         {http::field::content_type, "application/sparql-query"}};
     if (withAccessToken) {
@@ -1420,6 +1422,9 @@ TEST(ServerTest, clientQueryTimeBudget) {
                                "SELECT * WHERE { ?s ?p ?o }");
     if (!clientIp.empty()) {
       request.set("X-Real-IP", clientIp);
+    }
+    if (!clientEntity.empty()) {
+      request.set("X-Client-Entity", clientEntity);
     }
     return request;
   };
@@ -1487,16 +1492,43 @@ TEST(ServerTest, clientQueryTimeBudget) {
     EXPECT_THAT(responseBodyToString(std::move(metrics.body())),
                 MetricIs("qlever_sparql_operation_errors_total", "1",
                          Label{"type", "client_budget"}));
+
+    // Clients with the same entity share one budget, which is separate from
+    // the budgets of their addresses: the query of `10.0.0.8` uses up the
+    // budget of the entity `crawler`, so the query of `10.0.0.9` is rejected,
+    // while `10.0.0.5` (over its own budget) is admitted as part of a new
+    // entity.
+    EXPECT_THAT(server.process(queryRequest("10.0.0.8", false, "crawler")),
+                StatusIs(http::status::ok));
+    EXPECT_TRUE(usedMoreThanOneTick("crawler"));
+    EXPECT_FALSE(usedMoreThanOneTick("10.0.0.8"));
+    {
+      auto now = ClientQueryTimeLimiter::Clock::now();
+      auto query = limiter.makeRunningQuery("crawler");
+      query.start(now - 2s);
+      query.stop(now);
+    }
+    response = server.process(queryRequest("10.0.0.9", false, "crawler"));
+    EXPECT_THAT(response, StatusIs(http::status::too_many_requests));
+    EXPECT_THAT(responseBodyToString(std::move(response.body())),
+                testing::HasSubstr("the queries from crawler have used up"));
+    EXPECT_THAT(server.process(queryRequest("10.0.0.5", false, "other")),
+                StatusIs(http::status::ok));
   }
 
   // The rejected query is logged with status "rejected", the next one with
   // status "ok".
   auto events = parseEventLog(ad_utility::testing::readLines(path));
-  ASSERT_EQ(events.size(), 10u);
+  ASSERT_EQ(events.size(), 16u);
   EXPECT_EQ(events[0].at("event").get<std::string>(), "start");
   EXPECT_EQ(events[1].at("event").get<std::string>(), "end");
   EXPECT_EQ(events[1].at("status").get<std::string>(), "rejected");
   EXPECT_EQ(events[3].at("status").get<std::string>(), "ok");
+
+  // The entity is logged if and only if the request has one.
+  EXPECT_FALSE(events[0].contains("client-entity"));
+  EXPECT_EQ(events[10].at("client-ip").get<std::string>(), "10.0.0.8");
+  EXPECT_EQ(events[10].at("client-entity").get<std::string>(), "crawler");
 }
 
 // Test that a `Server` can be loaded from a blob file, but rejects the

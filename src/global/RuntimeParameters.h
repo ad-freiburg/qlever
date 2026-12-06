@@ -128,13 +128,18 @@ struct RuntimeParameters {
   SizeT queryQueueFullStatusCode_{429, "query-queue-full-status-code"};
   Duration<std::chrono::seconds> queryQueueFullRetryAfter_{
       std::chrono::seconds(5), "query-queue-full-retry-after"};
-  // The queries of one client (identified by the `X-Real-IP` header of the
-  // request) may run for at most `client-query-time-budget` in total during
+  // The queries of one client (identified by the `X-Client-Entity` header of
+  // the request, or by its `X-Real-IP` header if there is none) may run for at
+  // most `client-query-time-budget` in total during
   // any time window of length `client-query-time-window`. A further query of
   // that client is rejected with the HTTP status code 429 and a `Retry-After`
   // header that says when the client is within its budget again. A budget of
   // 0 means "no limit". Queries with a valid access token and requests without
-  // the header are never limited.
+  // both headers are never limited.
+  //
+  // NOTE: Both headers must be set by a proxy in front of the server that
+  // overwrites what the client sends. With `X-Client-Entity`, the proxy can
+  // give several addresses (for example, those of one crawler) one budget.
   //
   // NOTE: The time that counts is the time from when the query starts to run
   // on a thread of the query thread pool until its result has been sent, in
