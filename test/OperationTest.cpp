@@ -604,6 +604,7 @@ TEST(Operation, lazilyEvaluatedOperationIsNotCached) {
 
 // _____________________________________________________________________________
 TEST(Operation, updateRuntimeStatsWorksCorrectly) {
+  using ExternalLimit = Operation::ExternalLimit;
   auto qec = getQec();
   auto idTable = makeIdTableFromVector({{3, 4}, {7, 8}, {9, 123}});
   ValuesForTesting valuesForTesting{
@@ -612,7 +613,7 @@ TEST(Operation, updateRuntimeStatsWorksCorrectly) {
   auto& rti = valuesForTesting.runtimeInfo();
 
   // Test operation with built-in filter
-  valuesForTesting.externalLimitApplied_ = false;
+  valuesForTesting.externalLimit_ = ExternalLimit::NOT_APPLIED;
   valuesForTesting.updateRuntimeStats(false, 11, 13, 17ms);
 
   EXPECT_EQ(rti.numCols_, 13);
@@ -621,15 +622,12 @@ TEST(Operation, updateRuntimeStatsWorksCorrectly) {
   EXPECT_EQ(rti.originalTotalTime_, 17ms);
   EXPECT_EQ(rti.originalOperationTime_, 17ms);
 
-  // Test built-in filter
-  valuesForTesting.externalLimitApplied_ = false;
-  valuesForTesting.updateRuntimeStats(true, 5, 3, 7ms);
-
-  EXPECT_EQ(rti.numCols_, 13);
+  // The stats of a limit can only be updated if a limit is applied externally.
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      valuesForTesting.updateRuntimeStats(true, 5, 3, 7ms),
+      ::testing::HasSubstr("externalLimit_ != ExternalLimit::NOT_APPLIED"));
   EXPECT_EQ(rti.numRows_, 11);
-  EXPECT_EQ(rti.totalTime_, 17ms + 7ms);
-  EXPECT_EQ(rti.originalTotalTime_, 17ms + 7ms);
-  EXPECT_EQ(rti.originalOperationTime_, 17ms + 7ms);
+  EXPECT_EQ(rti.totalTime_, 17ms);
 
   rti.children_ = {std::make_shared<RuntimeInformation>()};
   rti.numCols_ = 0;
@@ -639,7 +637,7 @@ TEST(Operation, updateRuntimeStatsWorksCorrectly) {
   auto& childRti = *rti.children_.at(0);
 
   // Test operation with external filter
-  valuesForTesting.externalLimitApplied_ = true;
+  valuesForTesting.externalLimit_ = ExternalLimit::APPLIED_WITH_LIMIT_ROW;
   valuesForTesting.updateRuntimeStats(false, 31, 37, 41ms);
 
   EXPECT_EQ(rti.numCols_, 0);
@@ -655,7 +653,7 @@ TEST(Operation, updateRuntimeStatsWorksCorrectly) {
   EXPECT_EQ(childRti.originalOperationTime_, 41ms);
 
   // Test external filter
-  valuesForTesting.externalLimitApplied_ = true;
+  valuesForTesting.externalLimit_ = ExternalLimit::APPLIED_WITH_LIMIT_ROW;
   valuesForTesting.updateRuntimeStats(true, 19, 23, 29ms);
 
   EXPECT_EQ(rti.numCols_, 23);
@@ -670,6 +668,29 @@ TEST(Operation, updateRuntimeStatsWorksCorrectly) {
   EXPECT_EQ(childRti.originalTotalTime_, 41ms);
   EXPECT_EQ(childRti.originalOperationTime_, 41ms);
 
+  rti.numCols_ = 0;
+  rti.numRows_ = 0;
+  rti.totalTime_ = 0ms;
+
+  // Test operation with external filter, but without a `LIMIT` row
+  // (`LimitOffsetHandling::PARTIAL`). The rows are not counted and the child
+  // is not touched.
+  valuesForTesting.externalLimit_ = ExternalLimit::APPLIED_WITHOUT_LIMIT_ROW;
+  valuesForTesting.updateRuntimeStats(false, 43, 47, 53ms);
+
+  EXPECT_EQ(rti.numCols_, 0);
+  EXPECT_EQ(rti.numRows_, 0);
+  EXPECT_EQ(rti.totalTime_, 53ms);
+  EXPECT_EQ(childRti.numRows_, 31);
+  EXPECT_EQ(childRti.totalTime_, 41ms);
+
+  // Test external filter without a `LIMIT` row.
+  valuesForTesting.updateRuntimeStats(true, 19, 23, 29ms);
+
+  EXPECT_EQ(rti.numCols_, 23);
+  EXPECT_EQ(rti.numRows_, 19);
+  EXPECT_EQ(rti.totalTime_, 53ms + 29ms);
+
   // The total time of an optimized out child is updated from its children,
   // which might have been computed after the child was optimized out.
   auto grandchild = std::make_shared<RuntimeInformation>();
@@ -679,7 +700,7 @@ TEST(Operation, updateRuntimeStatsWorksCorrectly) {
   optimizedOutChild->children_ = {grandchild};
   rti.children_ = {optimizedOutChild};
   rti.totalTime_ = 0ms;
-  valuesForTesting.externalLimitApplied_ = false;
+  valuesForTesting.externalLimit_ = ExternalLimit::NOT_APPLIED;
   valuesForTesting.updateRuntimeStats(false, 1, 1, 7ms);
 
   EXPECT_EQ(optimizedOutChild->totalTime_, 5ms);
