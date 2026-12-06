@@ -149,6 +149,15 @@ struct RuntimeParameters {
       std::chrono::seconds(0), "client-query-time-budget"};
   Duration<std::chrono::seconds> clientQueryTimeWindow_{
       std::chrono::seconds(180), "client-query-time-window"};
+  // A second budget of the same kind, which holds in addition to the first.
+  // It is meant for a longer window with a budget that is proportionally
+  // smaller (for example, 30 seconds per minute and 10 minutes per hour). This
+  // limits a client that uses up the first budget all the time (a crawler),
+  // but not a client that does so only now and then (a person).
+  Duration<std::chrono::seconds> clientQueryTimeLongBudget_{
+      std::chrono::seconds(0), "client-query-time-long-budget"};
+  Duration<std::chrono::seconds> clientQueryTimeLongWindow_{
+      std::chrono::seconds(3600), "client-query-time-long-window"};
   SizeT lazyIndexScanMaxSizeMaterialization_{
       1'000'000, "lazy-index-scan-max-size-materialization"};
   Bool useBinsearchTransitivePath_{true, "use-binsearch-transitive-path"};

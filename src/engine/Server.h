@@ -429,9 +429,10 @@ class Server {
   // Throw a `ClientQueryTimeBudgetExceededError` if the queries of the given
   // `client` (the value of the `X-Client-Entity` header of the request, or of
   // its `X-Real-IP` header if there is none) have used up their budget of query
-  // time (see the runtime parameter `client-query-time-budget`). Otherwise,
-  // return an object that counts the time of the query toward that budget, from
-  // its `start()` until its destruction. If there is no limit (the budget is 0,
+  // time (see the runtime parameters `client-query-time-budget` and
+  // `client-query-time-long-budget`). Otherwise, return an object that counts
+  // the time of the query toward those budgets, from its `start()` until its
+  // destruction. If there is no limit (both budgets are 0,
   // the access token is valid, or `client` is empty), never throw and return an
   // object that does nothing.
   ClientQueryTimeLimiter::RunningQuery checkClientQueryTimeBudget(

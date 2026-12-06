@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "backports/algorithm.h"
+#include "backports/span.h"
 #include "util/HashMap.h"
 #include "util/Synchronized.h"
 
@@ -73,7 +74,9 @@ struct State {
 
 // Keep track of the time that the queries of each client were running, in
 // order to limit each client to a budget of query time per time window (for
-// example, 60 seconds of query time per 3 minutes).
+// example, 60 seconds of query time per 3 minutes). There can be several such
+// budgets at the same time (for example, a second one of 10 minutes per hour,
+// which limits a client that uses up the first one all the time).
 //
 // NOTE: What counts is the time and not the number of queries, so that a
 // client with many cheap queries is not limited, but a client with few
@@ -159,36 +162,101 @@ class ClientQueryTimeLimiter {
   // The number of clients for which queries are currently stored.
   size_t numClients() const { return state_.rlock()->clients_.size(); }
 
-  // If the queries of `client` were running for less than `budget` during the
-  // `window` before `now`, return `std::nullopt`. Otherwise, return the time
-  // after which that will be the case, provided that the client starts no
-  // further queries.
+  // A budget of query time per time window.
+  struct Budget {
+    Duration budget_;
+    Duration window_;
+  };
+
+  // A budget that a client has used up (with its index in the budgets that
+  // were checked), and the time after which the client is within that budget
+  // again.
+  struct ExceededBudget {
+    size_t index_;
+    Budget budget_;
+    Duration timeUntilWithinBudget_;
+  };
+
+  // If the queries of `client` are within each of the `budgets` at the time
+  // `now` (that is, for each budget they were running for less than `budget_`
+  // during the `window_` before `now`), return `std::nullopt`. Otherwise,
+  // return that one of the used-up budgets for which it takes longest until
+  // the client is within it again, together with that time, provided that the
+  // client starts no further queries.
   //
   // NOTE: If the client has queries that are still running, the returned time
   // can be too small, because it is not known how long they will run.
-  std::optional<Duration> timeUntilWithinBudget(std::string_view client,
-                                                Duration budget,
-                                                Duration window,
-                                                TimePoint now = Clock::now()) {
+  std::optional<ExceededBudget> exceededBudget(std::string_view client,
+                                               ql::span<const Budget> budgets,
+                                               TimePoint now = Clock::now()) {
+    // The queries are stored for as long as the longest window.
+    Duration longestWindow = Duration::zero();
+    for (const Budget& budget : budgets) {
+      longestWindow = std::max(longestWindow, budget.window_);
+    }
     auto state = state_.wlock();
-    TimePoint windowBegin = now - window;
-    removeClientsWithoutRecentQueries(*state, now, window);
+    removeClientsWithoutRecentQueries(*state, now, longestWindow);
     auto it = state->clients_.find(client);
     if (it == state->clients_.end()) {
       return std::nullopt;
     }
     Client& queries = it->second;
-    removeFinishedBefore(queries, windowBegin);
+    removeFinishedBefore(queries, now - longestWindow);
+
+    std::optional<ExceededBudget> result;
+    for (size_t i = 0; i < budgets.size(); ++i) {
+      auto time = timeUntilWithinOneBudget(queries, budgets[i], now);
+      if (time.has_value() && (!result.has_value() ||
+                               time.value() > result->timeUntilWithinBudget_)) {
+        result = ExceededBudget{i, budgets[i], time.value()};
+      }
+    }
+    return result;
+  }
+
+  // Like `exceededBudget` for a single budget, but return only the time.
+  //
+  // NOTE: Do not mix this with calls of `exceededBudget` with a longer window
+  // on the same limiter, because the queries are then only stored for
+  // `window`.
+  std::optional<Duration> timeUntilWithinBudget(std::string_view client,
+                                                Duration budget,
+                                                Duration window,
+                                                TimePoint now = Clock::now()) {
+    Budget budgets[]{{budget, window}};
+    auto result = exceededBudget(client, budgets, now);
+    return result.has_value() ? std::optional{result->timeUntilWithinBudget_}
+                              : std::nullopt;
+  }
+
+ private:
+  // The implementation of `exceededBudget` for the `queries` of one client
+  // and a single `budget`.
+  static std::optional<Duration> timeUntilWithinOneBudget(const Client& queries,
+                                                          const Budget& budget,
+                                                          TimePoint now) {
+    TimePoint windowBegin = now - budget.window_;
+
+    // Find the first finished query that ended inside the window (the
+    // finished queries are sorted by their end, and they are stored for the
+    // longest window of all budgets).
+    auto firstInWindow = std::upper_bound(
+        queries.finished_.begin(), queries.finished_.end(), windowBegin,
+        [](TimePoint time, const Interval& interval) {
+          return time < interval.end_;
+        });
+    auto finished =
+        ql::ranges::subrange(firstInWindow, queries.finished_.end());
 
     // Compute the time that the queries were running inside the window.
     Duration used = Duration::zero();
-    for (const Interval& interval : queries.finished_) {
+    for (const Interval& interval : finished) {
       used += interval.end_ - std::max(interval.begin_, windowBegin);
     }
     for (TimePoint begin : queries.running_) {
       used += now - std::max(begin, windowBegin);
     }
-    if (used < budget) {
+    if (used < budget.budget_) {
       return std::nullopt;
     }
 
@@ -199,12 +267,12 @@ class ClientQueryTimeLimiter {
     // queries that were running at that time (queries that ran in parallel
     // leave the window in parallel).
     std::vector<std::pair<TimePoint, int>> events;
-    for (const Interval& interval : queries.finished_) {
+    for (const Interval& interval : finished) {
       events.emplace_back(std::max(interval.begin_, windowBegin), 1);
       events.emplace_back(interval.end_, -1);
     }
     ql::ranges::sort(events);
-    Duration excess = used - budget + Duration{1};
+    Duration excess = used - budget.budget_ + Duration{1};
     int numRunning = 0;
     for (size_t i = 0; i + 1 < events.size(); ++i) {
       numRunning += events[i].second;
@@ -221,10 +289,9 @@ class ClientQueryTimeLimiter {
     }
     // Only the running queries are left, they leave the window after their
     // unknown end.
-    return window;
+    return budget.window_;
   }
 
- private:
   // Remove the clients that had no query running during the `window` before
   // `now`. This is done at most once per `window`, so that the amortized cost
   // per query is constant and the memory is bounded by the number of clients

@@ -1514,12 +1514,41 @@ TEST(ServerTest, clientQueryTimeBudget) {
                 testing::HasSubstr("the queries from crawler have used up"));
     EXPECT_THAT(server.process(queryRequest("10.0.0.5", false, "other")),
                 StatusIs(http::status::ok));
+
+    // With a `client-query-time-long-budget` of 5 s per hour, a client that
+    // used 6 s of query time ten minutes ago is rejected because of that
+    // budget, although it is within the budget of 1 s per 60 s. A client that
+    // used 4 s is admitted.
+    {
+      auto cleanupLongBudget = setRuntimeParameterForTest<
+          &RuntimeParameters::clientQueryTimeLongBudget_>(5s);
+      auto now = ClientQueryTimeLimiter::Clock::now();
+      for (auto [client, seconds] :
+           {std::pair{"10.0.1.1", 6s}, std::pair{"10.0.1.2", 4s}}) {
+        auto query = limiter.makeRunningQuery(client);
+        query.start(now - 600s - seconds);
+        query.stop(now - 600s);
+      }
+      response = server.process(queryRequest("10.0.1.1", false));
+      EXPECT_THAT(response, StatusIs(http::status::too_many_requests));
+      EXPECT_THAT(response, HeaderFieldIs(http::field::retry_after,
+                                          testing::MatchesRegex("299[0-9]")));
+      EXPECT_THAT(
+          responseBodyToString(std::move(response.body())),
+          testing::HasSubstr(
+              "the queries from 10.0.1.1 have used up their budget of 5s of "
+              "query time per 3600s (see the runtime parameters "
+              "`client-query-time-long-budget` and "
+              "`client-query-time-long-window`)"));
+      EXPECT_THAT(server.process(queryRequest("10.0.1.2", false)),
+                  StatusIs(http::status::ok));
+    }
   }
 
   // The rejected query is logged with status "rejected", the next one with
   // status "ok".
   auto events = parseEventLog(ad_utility::testing::readLines(path));
-  ASSERT_EQ(events.size(), 16u);
+  ASSERT_EQ(events.size(), 20u);
   EXPECT_EQ(events[0].at("event").get<std::string>(), "start");
   EXPECT_EQ(events[1].at("event").get<std::string>(), "end");
   EXPECT_EQ(events[1].at("status").get<std::string>(), "rejected");
