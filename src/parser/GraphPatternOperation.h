@@ -52,9 +52,6 @@ struct SparqlValues {
   std::vector<std::vector<TripleComponent>> _values;
   // The `_variables` as a string, in the format like so: "?x ?y ?z".
   std::string variablesToString() const;
-  // The `_values` as a string, in the format like so: "(<v12> <v12> <v13>)
-  // (<v21> <v22> <v23>)".
-  std::string valuesToString() const;
 };
 
 /// A `SERVICE` clause.
