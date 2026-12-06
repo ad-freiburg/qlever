@@ -36,6 +36,10 @@ RuntimeParameters::RuntimeParameters() {
   add(queryQueueMaxWait_);
   add(queryQueueFullStatusCode_);
   add(queryQueueFullRetryAfter_);
+  add(clientQueryTimeBudget_);
+  add(clientQueryTimeWindow_);
+  add(clientQueryTimeLongBudget_);
+  add(clientQueryTimeLongWindow_);
   add(lazyIndexScanMaxSizeMaterialization_);
   add(useBinsearchTransitivePath_);
   add(groupByHashMapEnabled_);
@@ -102,6 +106,8 @@ RuntimeParameters::RuntimeParameters() {
     }
   };
   defaultQueryTimeout_.setParameterConstraint(mustBeStrictlyPositive);
+  clientQueryTimeWindow_.setParameterConstraint(mustBeStrictlyPositive);
+  clientQueryTimeLongWindow_.setParameterConstraint(mustBeStrictlyPositive);
   lazyIndexScanNumBlocksInFlight_.setParameterConstraint(
       mustBeStrictlyPositive);
   maxNumThreadsPerQuery_.setParameterConstraint(mustBeStrictlyPositive);

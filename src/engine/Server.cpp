@@ -842,10 +842,14 @@ Awaitable<void> Server::processSparqlOperation(
         ql::ranges::all_of(operations, &ParsedQuery::hasUpdateClause);
     // Empty when the header is absent.
     std::string_view clientIp = request.base()["X-Real-IP"];
+    // A proxy in front of the server can group several addresses into one
+    // client (for example, the addresses of one crawler) by sending the name
+    // of the group in this header. Empty when the header is absent.
+    std::string_view clientEntity = request.base()["X-Client-Entity"];
     ad_utility::websocket::MessageSender messageSender = createMessageSender(
         queryHub_, request, operationString,
         isUpdateOperation ? QueryOperation::UPDATE : QueryOperation::QUERY,
-        clientIp);
+        clientIp, clientEntity);
     // Grab the shared handle before `messageSender` is moved below.
     using enum ad_utility::websocket::QueryStatus;
     auto queryStatus = messageSender.sharedStatus();
@@ -875,11 +879,13 @@ Awaitable<void> Server::processSparqlOperation(
         metrics_->startedSparqlOperations_->Add(1, {OperationType::query});
         // Queries run against a consistent snapshot taken at the start of the
         // request, so build the execution context from that snapshot here.
+        auto runningQuery = checkClientQueryTimeBudget(
+            clientEntity.empty() ? clientIp : clientEntity, accessTokenOk);
         auto qecPtr = makeQec(indexAndViews);
         co_await processQuery(parameters, std::move(query), requestTimer,
                               cancellationHandle,
-                              queryQueueMaxWait(accessTokenOk), *qecPtr,
-                              std::move(request), send, plannedQuery);
+                              queryQueueMaxWait(accessTokenOk), runningQuery,
+                              *qecPtr, std::move(request), send, plannedQuery);
       }
       queryStatus->store(OK);
       co_return;
@@ -889,6 +895,9 @@ Awaitable<void> Server::processSparqlOperation(
                              : CANCELLED);
       throw;
     } catch (const QueryQueueFullError&) {
+      queryStatus->store(REJECTED);
+      throw;
+    } catch (const ClientQueryTimeBudgetExceededError&) {
       queryStatus->store(REJECTED);
       throw;
     }
@@ -1121,14 +1130,15 @@ CPP_template_def(typename RequestT)(
 ad_utility::websocket::OwningQueryId Server::getQueryId(
     const RequestT& request, std::string_view query,
     ad_utility::websocket::QueryOperation operationType,
-    std::string_view clientIp) {
+    std::string_view clientIp, std::string_view clientEntity) {
   using ad_utility::websocket::OwningQueryId;
   std::string_view queryIdHeader = request.base()["Query-Id"];
   if (queryIdHeader.empty()) {
-    return queryRegistry_.uniqueId(query, operationType, clientIp);
+    return queryRegistry_.uniqueId(query, operationType, clientIp,
+                                   clientEntity);
   }
   auto queryId = queryRegistry_.uniqueIdFromString(
-      std::string(queryIdHeader), query, operationType, clientIp);
+      std::string(queryIdHeader), query, operationType, clientIp, clientEntity);
   if (!queryId) {
     throw QueryAlreadyInUseError{queryIdHeader};
   }
@@ -1206,11 +1216,12 @@ ad_utility::websocket::MessageSender Server::createMessageSender(
     const std::weak_ptr<ad_utility::websocket::QueryHub>& queryHub,
     const RequestT& request, std::string_view operationString,
     ad_utility::websocket::QueryOperation operationType,
-    std::string_view clientIp) {
+    std::string_view clientIp, std::string_view clientEntity) {
   auto queryHubLock = queryHub.lock();
   AD_CORRECTNESS_CHECK(queryHubLock);
   ad_utility::websocket::MessageSender messageSender{
-      getQueryId(request, operationString, operationType, clientIp),
+      getQueryId(request, operationString, operationType, clientIp,
+                 clientEntity),
       *queryHubLock};
   return messageSender;
 }
@@ -1257,8 +1268,9 @@ Awaitable<void> Server::processQuery(
     const ParamValueMap& params, ParsedQuery&& query,
     const ad_utility::Timer& requestTimer,
     ad_utility::SharedCancellationHandle cancellationHandle,
-    std::optional<TimeLimit> maxQueueWait, QueryExecutionContext& qec,
-    const RequestT& request, SendT&& send,
+    std::optional<TimeLimit> maxQueueWait,
+    ClientQueryTimeLimiter::RunningQuery& runningQuery,
+    QueryExecutionContext& qec, const RequestT& request, SendT&& send,
     std::optional<PlannedQuery>& plannedQuery) {
   AD_CORRECTNESS_CHECK(!query.hasUpdateClause());
   ad_utility::metrics::ActiveCounterGuard queryGuard{
@@ -1284,7 +1296,11 @@ Awaitable<void> Server::processQuery(
   // an explicit variable instead of directly `co_await`-ing it.
   auto coroutine = computeInNewThread(
       queryThreadPool_,
-      [this, &query, &requestTimer, &qec]() -> std::optional<PlannedQuery> {
+      [this, &query, &requestTimer, &qec,
+       &runningQuery]() -> std::optional<PlannedQuery> {
+        // The query now has a thread, so its time counts from here on (and
+        // not the time that it waited for the thread).
+        runningQuery.start();
         return this->planQuery(std::move(query), qec, requestTimer);
       },
       cancellationHandle, maxQueueWait);
@@ -1563,6 +1579,11 @@ Awaitable<void> Server::processOperation(
         getRuntimeParameter<&RuntimeParameters::queryQueueFullRetryAfter_>()};
     exceptionErrorMsg = e.what();
     metrics_->sparqlErrors_->Add(1, {SparqlErrorType::queueFull});
+  } catch (const ClientQueryTimeBudgetExceededError& e) {
+    responseStatus = http::status::too_many_requests;
+    retryAfter = e.retryAfter();
+    exceptionErrorMsg = e.what();
+    metrics_->sparqlErrors_->Add(1, {SparqlErrorType::clientBudget});
   } catch (const HttpError& e) {
     responseStatus = e.status();
     exceptionErrorMsg = e.what();
@@ -1680,6 +1701,64 @@ std::optional<Server::TimeLimit> Server::queryQueueMaxWait(bool accessTokenOk) {
 }
 
 // _____________________________________________________________________________
+ClientQueryTimeLimiter::RunningQuery Server::checkClientQueryTimeBudget(
+    std::string_view client, bool accessTokenOk) {
+  if (accessTokenOk || client.empty()) {
+    return {};
+  }
+
+  // Collect the budgets that are set (a budget of 0 means "no limit"), each
+  // with the names of its two runtime parameters.
+  using Budget = ClientQueryTimeLimiter::Budget;
+  std::vector<Budget> budgets;
+  std::vector<std::array<std::string_view, 2>> parameterNames;
+  auto addBudget = [&budgets, &parameterNames](const auto& budgetParameter,
+                                               const auto& windowParameter) {
+    std::chrono::seconds budget{budgetParameter.get()};
+    if (budget > budget.zero()) {
+      budgets.push_back({budget, std::chrono::seconds{windowParameter.get()}});
+      parameterNames.push_back(
+          {budgetParameter.name(), windowParameter.name()});
+    }
+  };
+  {
+    auto parameters = globalRuntimeParameters.rlock();
+    addBudget(parameters->clientQueryTimeBudget_,
+              parameters->clientQueryTimeWindow_);
+    addBudget(parameters->clientQueryTimeLongBudget_,
+              parameters->clientQueryTimeLongWindow_);
+  }
+  if (budgets.empty()) {
+    return {};
+  }
+
+  // Reject the query if the client has used up one of the budgets.
+  auto exceeded = clientQueryTimeLimiter_.exceededBudget(client, budgets);
+  if (exceeded.has_value()) {
+    using std::chrono::seconds;
+    const Budget& budget = exceeded->budget_;
+    const auto& names = parameterNames.at(exceeded->index_);
+    auto retryAfter =
+        std::chrono::ceil<seconds>(exceeded->timeUntilWithinBudget_);
+    throw ClientQueryTimeBudgetExceededError{
+        absl::StrCat("The query was rejected because the queries from ", client,
+                     " have used up their budget of ",
+                     ad_utility::ParseableDuration{
+                         std::chrono::duration_cast<seconds>(budget.budget_)}
+                         .toString(),
+                     " of query time per ",
+                     ad_utility::ParseableDuration{
+                         std::chrono::duration_cast<seconds>(budget.window_)}
+                         .toString(),
+                     " (see the runtime parameters `", names[0], "` and `",
+                     names[1], "`). Please retry in ",
+                     ad_utility::ParseableDuration{retryAfter}.toString()),
+        retryAfter};
+  }
+  return clientQueryTimeLimiter_.makeRunningQuery(client);
+}
+
+// _____________________________________________________________________________
 bool Server::checkAccessToken(
     std::optional<std::string_view> accessToken) const {
   if (noAccessCheck_) {
@@ -1711,7 +1790,7 @@ template ad_utility::websocket::MessageSender
 Server::createMessageSender<Server::StringBodyRequest>(
     const std::weak_ptr<ad_utility::websocket::QueryHub>&,
     const StringBodyRequest&, std::string_view,
-    ad_utility::websocket::QueryOperation, std::string_view);
+    ad_utility::websocket::QueryOperation, std::string_view, std::string_view);
 
 // _____________________________________________________________________________
 Awaitable<qlever::IndexSwapConfig> Server::rebuildIndex(

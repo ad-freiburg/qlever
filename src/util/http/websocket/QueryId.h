@@ -58,8 +58,9 @@ class QueryId {
 };
 
 // Terminal status of a query, observed at `OwningQueryId` destruction.
-// `REJECTED` means that the query waited longer than `query-queue-max-wait`
-// for a free thread of the query thread pool and was never run.
+// `REJECTED` means that the query was never run, because it waited longer
+// than `query-queue-max-wait` for a free thread of the query thread pool, or
+// because its client had used up its `client-query-time-budget`.
 enum class QueryStatus { OK, FAILED, CANCELLED, TIMEOUT, REJECTED };
 
 inline std::string_view toString(QueryStatus s) noexcept {
@@ -173,6 +174,9 @@ class QueryRegistry {
     std::string_view clientIp_;
     std::chrono::system_clock::time_point startedAt_;
     QueryOperation operationType_;
+    // The group of clients to which the client belongs according to the proxy
+    // in front of the server, empty when unknown.
+    std::string_view clientEntity_ = {};
 
     // Field-by-field so `ordered_json` keeps insertion order (the on-disk
     // contract); a brace-init can't mix the foreign `qid` json with the rest.
@@ -182,6 +186,11 @@ class QueryRegistry {
       json["qid"] = nlohmann::json(info.queryId_);
       json["type"] = toString(info.operationType_);
       json["client-ip"] = info.clientIp_;
+      // Only written when known, so that the log is unchanged without a proxy
+      // that provides it.
+      if (!info.clientEntity_.empty()) {
+        json["client-entity"] = info.clientEntity_;
+      }
       json["query"] = info.query_;
     }
   };
@@ -221,13 +230,15 @@ class QueryRegistry {
   // `operationType`: Whether this is a query or an update. It is written to
   //     the `type` field of the `start` event.
   // `clientIp`: the client's IP, empty when unknown.
+  // `clientEntity`: the group of clients to which the client belongs (see
+  //     `StartInfo`), empty when unknown.
   //
   // Returns a `std::optional<OwningQueryId>` wrapping the passed string if it
   // was not present in the registry before, an empty `std::optional` if the id
   // already existed before.
   std::optional<OwningQueryId> uniqueIdFromString(
       std::string id, std::string_view query, QueryOperation operationType,
-      std::string_view clientIp = {}) {
+      std::string_view clientIp = {}, std::string_view clientEntity = {}) {
     auto queryId = QueryId::idFromString(std::move(id));
 
     // The `end` event reports a failure unless the query thread
@@ -267,8 +278,12 @@ class QueryRegistry {
     // removes the entry again.
     OwningQueryId owningQueryId{std::move(queryId), std::move(status),
                                 std::move(unregister)};
-    StartInfo info{owningQueryId.toQueryId(), query, clientIp, startedAt,
-                   operationType};
+    StartInfo info{owningQueryId.toQueryId(),
+                   query,
+                   clientIp,
+                   startedAt,
+                   operationType,
+                   clientEntity};
     for (const auto& cb : onStart_) {
       cb(info);
     }
@@ -278,13 +293,14 @@ class QueryRegistry {
   // Generates a unique pseudo-random OwningQueryId object for this registry
   // and associates it with the given query.
   OwningQueryId uniqueId(std::string_view query, QueryOperation operationType,
-                         std::string_view clientIp = {}) {
+                         std::string_view clientIp = {},
+                         std::string_view clientEntity = {}) {
     static thread_local std::mt19937 generator(std::random_device{}());
     std::uniform_int_distribution<uint64_t> distrib{};
     std::optional<OwningQueryId> result;
     do {
       result = uniqueIdFromString(std::to_string(distrib(generator)), query,
-                                  operationType, clientIp);
+                                  operationType, clientIp, clientEntity);
     } while (!result.has_value());
     return std::move(result.value());
   }

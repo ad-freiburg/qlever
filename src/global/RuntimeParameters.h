@@ -118,6 +118,36 @@ struct RuntimeParameters {
   SizeT queryQueueFullStatusCode_{429, "query-queue-full-status-code"};
   Duration<std::chrono::seconds> queryQueueFullRetryAfter_{
       std::chrono::seconds(5), "query-queue-full-retry-after"};
+  // The queries of one client (identified by the `X-Client-Entity` header of
+  // the request, or by its `X-Real-IP` header if there is none) may run for at
+  // most `client-query-time-budget` in total during
+  // any time window of length `client-query-time-window`. A further query of
+  // that client is rejected with the HTTP status code 429 and a `Retry-After`
+  // header that says when the client is within its budget again. A budget of
+  // 0 means "no limit". Queries with a valid access token and requests without
+  // both headers are never limited.
+  //
+  // NOTE: Both headers must be set by a proxy in front of the server that
+  // overwrites what the client sends. With `X-Client-Entity`, the proxy can
+  // give several addresses (for example, those of one crawler) one budget.
+  //
+  // NOTE: The time that counts is the time from when the query starts to run
+  // on a thread of the query thread pool until its result has been sent, in
+  // particular a query that runs into its timeout counts with the whole
+  // timeout.
+  Duration<std::chrono::seconds> clientQueryTimeBudget_{
+      std::chrono::seconds(0), "client-query-time-budget"};
+  Duration<std::chrono::seconds> clientQueryTimeWindow_{
+      std::chrono::seconds(180), "client-query-time-window"};
+  // A second budget of the same kind, which holds in addition to the first.
+  // It is meant for a longer window with a budget that is proportionally
+  // smaller (for example, 30 seconds per minute and 10 minutes per hour). This
+  // limits a client that uses up the first budget all the time (a crawler),
+  // but not a client that does so only now and then (a person).
+  Duration<std::chrono::seconds> clientQueryTimeLongBudget_{
+      std::chrono::seconds(0), "client-query-time-long-budget"};
+  Duration<std::chrono::seconds> clientQueryTimeLongWindow_{
+      std::chrono::seconds(3600), "client-query-time-long-window"};
   SizeT lazyIndexScanMaxSizeMaterialization_{
       1'000'000, "lazy-index-scan-max-size-materialization"};
   Bool useBinsearchTransitivePath_{true, "use-binsearch-transitive-path"};
