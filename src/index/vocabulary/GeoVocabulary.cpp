@@ -439,8 +439,8 @@ void GeoVocabulary<V>::BlockWriter::finishImpl() {
   }
   if (numUnsupportedCrs_ > 0) {
     AD_LOG_WARN << "Geometry preprocessing skipped " << numUnsupportedCrs_
-                << " unsupported or invalid CRS IRI"
-                << (numUnsupportedCrs_ == 1 ? "" : "s") << std::endl;
+                << " WKT literal" << (numUnsupportedCrs_ == 1 ? "" : "s")
+                << " due to unsupported CRS IRI" << std::endl;
   }
 }
 
