@@ -229,7 +229,12 @@ class ThreadPoolQueueDeadlineError : public std::runtime_error {
 // already given up). Once the function has been picked up, wait for it without
 // a deadline.
 //
-// NOTE: The coroutine has to run on a strand (or a single-threaded executor),
+// NOTE 1: A function that has been picked up is always waited for, also when
+// this coroutine is cancelled meanwhile (the function typically refers to
+// objects of the caller, which are destroyed as soon as this coroutine
+// returns).
+//
+// NOTE 2: The coroutine has to run on a strand (or a single-threaded executor),
 // like `ad_utility::interruptible`, because the pool thread cancels the
 // `timer` via `net::dispatch` on the executor of this coroutine.
 template <typename Function, typename T = std::invoke_result_t<Function>>
@@ -305,14 +310,22 @@ net::awaitable<T> runOnThreadPoolWithQueueDeadline(
   // whose own exception then supersedes the one thrown here). In the latter
   // case, abandon the task if it has not started yet, so that it does not
   // occupy a thread later on.
+  //
+  // NOTE: If the task is already running, ignore all further cancellations and
+  // keep waiting for it (see NOTE 1 above).
   while (shared->state_.load() != State::DONE) {
     auto cancellationState = co_await net::this_coro::cancellation_state;
     if (cancellationState.cancelled() != net::cancellation_type::none) {
       auto expected = State::PENDING;
-      shared->state_.compare_exchange_strong(expected, State::ABANDONED);
-      throw ad_utility::CancellationException{
-          ad_utility::CancellationState::MANUAL,
-          "Cancelled while waiting for a free thread of the query thread pool"};
+      if (shared->state_.compare_exchange_strong(expected, State::ABANDONED)) {
+        throw ad_utility::CancellationException{
+            ad_utility::CancellationState::MANUAL,
+            "Cancelled while waiting for a free thread of the query thread "
+            "pool"};
+      }
+      co_await net::this_coro::reset_cancellation_state(
+          net::disable_cancellation());
+      continue;
     }
     timer->timer_.expires_at(std::chrono::steady_clock::time_point::max());
     co_await timer->timer_.async_wait(net::as_tuple(net::use_awaitable));
