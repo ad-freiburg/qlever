@@ -14,7 +14,11 @@
 
 #include <absl/functional/function_ref.h>
 
+#include <array>
+#include <vector>
+
 #include "backports/concepts.h"
+#include "backports/span.h"
 #include "engine/AddCombinedRowToTable.h"
 #include "engine/QueryExecutionTree.h"
 #include "engine/operation/IndexScan.h"
@@ -24,28 +28,39 @@
 #include "util/joinAlgorithms/JoinColumnMapping.h"
 
 class JoinImpl : public Operation {
+ public:
+  using JoinColumns = qlm::vector<std::array<ColumnIndex, 2>>;
+
  private:
   std::shared_ptr<QueryExecutionTree> left_;
   std::shared_ptr<QueryExecutionTree> right_;
 
-  ColumnIndex leftJoinCol_;
-  ColumnIndex rightJoinCol_;
+  // The pairs `(leftColumn, rightColumn)` of join columns. Both children are
+  // sorted by their join columns in this order.
+  JoinColumns joinColumns_{allocator()};
 
-  Variable joinVar_{"?notSet"};
+  // The join variables, in the same order as `joinColumns_`.
+  std::vector<Variable> joinVars_;
 
   bool sizeEstimateComputed_;
   size_t sizeEstimate_;
 
   std::vector<float> multiplicities_;
 
-  // If set to false, the join column will not be part of the result.
+  // If set to false, the join column will not be part of the result. Can
+  // only be set to false if there is exactly one join column.
   bool keepJoinColumn_ = true;
 
  public:
+  // Join `t1` and `t2` on the given `joinColumns`, which are pairs of
+  // `(columnOfT1, columnOfT2)`. For more than one join column, these have to
+  // be all the columns of common variables of `t1` and `t2`.
+  // `keepJoinColumn == false` is only supported for a single join column.
   // `allowSwappingChildrenOnlyForTesting` should only ever be changed by tests.
   JoinImpl(QueryExecutionContext* qec, std::shared_ptr<QueryExecutionTree> t1,
-           std::shared_ptr<QueryExecutionTree> t2, ColumnIndex t1JoinCol,
-           ColumnIndex t2JoinCol, bool keepJoinColumn = true,
+           std::shared_ptr<QueryExecutionTree> t2,
+           ql::span<const std::array<ColumnIndex, 2>> joinColumns,
+           bool keepJoinColumn = true,
            bool allowSwappingChildrenOnlyForTesting = true);
 
   using OptionalPermutation = std::optional<std::vector<ColumnIndex>>;
@@ -62,6 +77,11 @@ class JoinImpl : public Operation {
       sizeEstimateComputed_ = true;
     }
     return sizeEstimate_;
+  }
+
+  // Return the join columns as pairs `(leftColumn, rightColumn)`.
+  ql::span<const std::array<ColumnIndex, 2>> getJoinColumns() const {
+    return joinColumns_;
   }
 
   size_t getCostEstimate() override;
@@ -103,6 +123,15 @@ class JoinImpl : public Operation {
   void join(const IdTableView<0>& a, const IdTableView<0>& b,
             IdTable* result) const;
 
+  // Join `left` and `right` on the given `joinColumns` (pairs of
+  // `(leftColumn, rightColumn)`) and store the result in `result`. Supports
+  // UNDEF values in all join columns. This is the implementation of `join` for
+  // more than one join column, and public for unit testing purposes.
+  void computeMultiColumnJoin(
+      const IdTableView<0>& left, const IdTableView<0>& right,
+      ql::span<const std::array<ColumnIndex, 2>> joinColumns,
+      IdTable* result) const;
+
  public:
   // Fallback implementation of a join that is used when at least one of the two
   // inputs is not fully materialized. This represents the general case where we
@@ -143,6 +172,26 @@ class JoinImpl : public Operation {
       qlm::vector<std::shared_ptr<QueryExecutionTree>> children) const override;
 
  private:
+  // Compute the result for more than one join column by fully materializing
+  // both children.
+  Result computeResultForMultipleJoinColumns();
+
+  // The implementations of `getCostEstimate` and
+  // `computeSizeEstimateAndMultiplicities` for more than one join column.
+  size_t getCostEstimateForMultipleJoinColumns();
+  void computeSizeEstimateAndMultiplicitiesForMultipleJoinColumns();
+
+  // The implementation of `makeTreeWithStrippedColumns` for more than one join
+  // column. The join columns are always kept, a `StripColumns` operation on
+  // top removes those that were not requested.
+  std::optional<std::shared_ptr<QueryExecutionTree>>
+  makeTreeWithStrippedColumnsForMultipleJoinColumns(
+      const std::set<Variable>& variables) const;
+
+  // Return the join columns of `left` and `right` for the `joinVars_`.
+  JoinColumns computeJoinColumns(const QueryExecutionTree& left,
+                                 const QueryExecutionTree& right) const;
+
   // A special implementation that is called when both children are
   // `IndexScan`s. Uses the lazy scans to only retrieve the subset of the
   // `IndexScan`s that is actually needed without fully materializing them.
@@ -205,10 +254,11 @@ class JoinImpl : public Operation {
   // Commonly used code for the various known-to-be-empty cases.
   Result createEmptyResult() const;
 
-  // The pair of join columns as a range of pairs, as expected by the functions
-  // that are written for joins on several columns.
-  std::array<std::array<ColumnIndex, 2>, 1> joinColumns() const {
-    return {{{leftJoinCol_, rightJoinCol_}}};
+  // Return the pair `(leftColumn, rightColumn)` of the only join column.
+  // Requires that there is exactly one join column.
+  const std::array<ColumnIndex, 2>& singleJoinColumn() const {
+    AD_CORRECTNESS_CHECK(joinColumns_.size() == 1);
+    return joinColumns_.front();
   }
 
   // Get permutation of input and output columns to apply before and after

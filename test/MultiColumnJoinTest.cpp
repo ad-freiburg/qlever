@@ -9,7 +9,8 @@
 #include <vector>
 
 #include "engine/operation/IndexScan.h"
-#include "engine/operation/MultiColumnJoin.h"
+#include "engine/operation/Join.h"
+#include "engine/operation/JoinImpl.h"
 #include "engine/operation/NeutralOptional.h"
 #include "engine/operation/StripColumns.h"
 #include "global/Constants.h"
@@ -24,16 +25,28 @@ using ad_utility::testing::makeAllocator;
 namespace {
 auto V = ad_utility::testing::VocabId;
 
+using Tree = std::shared_ptr<QueryExecutionTree>;
+
+// Create a `Join` of `left` and `right` on all their common variables.
+Join joinOnCommonVariables(QueryExecutionContext* qec, Tree left, Tree right,
+                           bool allowSwappingChildren = true) {
+  auto joinColumns = QueryExecutionTree::getJoinColumns(*left, *right);
+  return Join{qec,  std::move(left),      std::move(right), joinColumns,
+              true, allowSwappingChildren};
+}
+
 // Join `left` and `right` on the `joinColumns` via
-// `MultiColumnJoin::computeMultiColumnJoin` and return the result.
+// `JoinImpl::computeMultiColumnJoin` and return the result.
 IdTable computeJoin(
     const IdTable& left, const IdTable& right,
     const std::vector<std::array<ColumnIndex, 2>>& joinColumns) {
   auto* qec = ad_utility::testing::getQec();
   IdTable result(left.numColumns() + right.numColumns() - joinColumns.size(),
                  makeAllocator());
-  MultiColumnJoin{qec, idTableToExecutionTree(qec, left),
-                  idTableToExecutionTree(qec, right)}
+  // The `JoinImpl` is only needed for calling `computeMultiColumnJoin`, its
+  // children are irrelevant.
+  auto tree = idTableToExecutionTree(qec, left);
+  JoinImpl{qec, tree, tree, QueryExecutionTree::getJoinColumns(*tree, *tree)}
       .computeMultiColumnJoin(left.asStaticView<0>(), right.asStaticView<0>(),
                               joinColumns, &result);
   return result;
@@ -48,19 +61,13 @@ TEST(EngineTest, multiColumnJoinTest) {
       {{4, 1, 2}, {2, 1, 3}, {1, 1, 4}, {2, 2, 1}, {1, 3, 1}});
   IdTable b =
       makeIdTableFromVector({{3, 3, 1}, {1, 8, 1}, {4, 2, 2}, {1, 1, 3}});
-  IdTable res(4, makeAllocator());
   vector<array<ColumnIndex, 2>> jcls;
   jcls.push_back(array<ColumnIndex, 2>{{1, 2}});
   jcls.push_back(array<ColumnIndex, 2>{{2, 1}});
 
-  auto* qec = ad_utility::testing::getQec();
-
   // Join a and b on the column pairs 1,2 and 2,1 (entries from columns 1 of
   // a have to equal those of column 2 of b and vice versa).
-  MultiColumnJoin{qec, idTableToExecutionTree(qec, a),
-                  idTableToExecutionTree(qec, b)}
-      .computeMultiColumnJoin(a.asStaticView<0>(), b.asStaticView<0>(), jcls,
-                              &res);
+  IdTable res = computeJoin(a, b, jcls);
 
   auto expected = makeIdTableFromVector({{2, 1, 3, 3}, {1, 3, 1, 1}});
   ASSERT_EQ(expected, res);
@@ -76,15 +83,11 @@ TEST(EngineTest, multiColumnJoinTest) {
   vb.push_back({V(2), V(3), V(5)});
   vb.push_back({V(6), V(7), V(4)});
 
-  IdTable vres(7, makeAllocator());
   jcls.clear();
   jcls.push_back({1, 0});
   jcls.push_back({2, 1});
 
-  MultiColumnJoin{qec, idTableToExecutionTree(qec, a),
-                  idTableToExecutionTree(qec, b)}
-      .computeMultiColumnJoin(va.asStaticView<0>(), vb.asStaticView<0>(), jcls,
-                              &vres);
+  IdTable vres = computeJoin(va, vb, jcls);
 
   ASSERT_EQ(4u, vres.size());
   ASSERT_EQ(7u, vres.numColumns());
@@ -202,8 +205,8 @@ TEST(MultiColumnJoin, galloping) {
 TEST(MultiColumnJoin, clone) {
   auto* qec = ad_utility::testing::getQec();
   IdTable a = makeIdTableFromVector({{4, 1, 2}});
-  MultiColumnJoin join{qec, idTableToExecutionTree(qec, a),
-                       idTableToExecutionTree(qec, a)};
+  Join join = joinOnCommonVariables(qec, idTableToExecutionTree(qec, a),
+                                    idTableToExecutionTree(qec, a));
 
   auto clone = join.clone();
   ASSERT_TRUE(clone);
@@ -271,7 +274,8 @@ TEST(MultiColumnJoin, columnContainsOnlyKnowledgeGraphNodes) {
                                  AD_CURRENT_SOURCE_LOC()) {
     auto trace = generateLocationTrace(location);
 
-    MultiColumnJoin join{qec, std::move(left), std::move(right), false};
+    Join join =
+        joinOnCommonVariables(qec, std::move(left), std::move(right), false);
     EXPECT_EQ(join.columnContainsOnlyKnowledgeGraphNodes(Variable{"?a"}), a);
     EXPECT_EQ(join.columnContainsOnlyKnowledgeGraphNodes(Variable{"?b"}), b);
     EXPECT_EQ(join.columnContainsOnlyKnowledgeGraphNodes(Variable{"?c"}), c);
@@ -327,8 +331,10 @@ TEST(MultiColumnJoin, makeTreeWithStrippedColumns) {
                            {V{"?d"}, V{"?a"}, V{"?b"}});
   auto strip = [&](std::set<V> requestedVariables,
                    std::shared_ptr<QueryExecutionTree> rSubtree) {
-    MultiColumnJoin multiColumnJoin{qec, leftSubtree, rSubtree};
-    auto tree = multiColumnJoin.makeTreeWithStrippedColumns(requestedVariables);
+    Join join = joinOnCommonVariables(qec, leftSubtree, rSubtree);
+    // `makeTreeWithStrippedColumns` is only public in the base class.
+    const Operation& operation = join;
+    auto tree = operation.makeTreeWithStrippedColumns(requestedVariables);
     AD_CONTRACT_CHECK(tree.has_value() && tree.value() != nullptr);
     return std::move(tree).value();
   };
@@ -336,18 +342,18 @@ TEST(MultiColumnJoin, makeTreeWithStrippedColumns) {
   // `?a`, `?b` and `?c` requested: `?d` is stripped.
   {
     auto tree = strip({V{"?a"}, V{"?b"}, V{"?c"}}, rightSubtree);
-    EXPECT_THAT(tree.get(), isStrippedColumns<MultiColumnJoin>(
-                                {V{"?a"}, V{"?b"}, V{"?c"}},
-                                matchesIdTableFromVector(
-                                    {{1, 2, 3}, {1, 2, 5}, {10, 20, 3}},
-                                    &Id::makeFromInt)));
+    EXPECT_THAT(tree.get(),
+                isStrippedColumns<Join>({V{"?a"}, V{"?b"}, V{"?c"}},
+                                        matchesIdTableFromVector(
+                                            {{1, 2, 3}, {1, 2, 5}, {10, 20, 3}},
+                                            &Id::makeFromInt)));
   }
 
   // `?a`, `?b`, `?c` and `?d` requested: nothing is stripped.
   {
     auto tree = strip({V{"?a"}, V{"?b"}, V{"?c"}, V{"?d"}}, rightSubtree);
     EXPECT_THAT(tree.get(),
-                isStrippedColumns<MultiColumnJoin>(
+                isStrippedColumns<Join>(
                     {V{"?a"}, V{"?b"}, V{"?c"}, V{"?d"}},
                     matchesIdTableFromVector(
                         {{1, 2, 3, 4}, {1, 2, 5, 4}, {10, 20, 3, 5}},
@@ -362,7 +368,7 @@ TEST(MultiColumnJoin, makeTreeWithStrippedColumns) {
                 UnorderedElementsAre(Key(V{"?a"}), Key(V{"?b"}), Key(V{"?d"})));
   }
 
-  // `?a` and `?c` requested: the `MultiColumnJoin` keeps `?a`, `?b` and `?c`,
+  // `?a` and `?c` requested: the `Join` keeps `?a`, `?b` and `?c`,
   // a `StripColumns` on top removes `?b`.
   {
     auto tree = strip({V{"?a"}, V{"?c"}}, rightSubtree);
@@ -372,12 +378,11 @@ TEST(MultiColumnJoin, makeTreeWithStrippedColumns) {
                     matchesIdTableFromVector({{1, 3}, {1, 5}, {10, 3}},
                                              &Id::makeFromInt)));
 
-    EXPECT_THAT(
-        tree->getRootOperation()->getChildren().at(0),
-        isStrippedColumns<MultiColumnJoin>(
-            {V{"?a"}, V{"?b"}, V{"?c"}},
-            matchesIdTableFromVector({{1, 2, 3}, {1, 2, 5}, {10, 20, 3}},
-                                     &Id::makeFromInt)));
+    EXPECT_THAT(tree->getRootOperation()->getChildren().at(0),
+                isStrippedColumns<Join>({V{"?a"}, V{"?b"}, V{"?c"}},
+                                        matchesIdTableFromVector(
+                                            {{1, 2, 3}, {1, 2, 5}, {10, 20, 3}},
+                                            &Id::makeFromInt)));
   }
 
   // `?a`, `?b` and `?c` requested, but no rows match: empty result is
@@ -385,7 +390,7 @@ TEST(MultiColumnJoin, makeTreeWithStrippedColumns) {
   {
     auto tree = strip({V{"?a"}, V{"?b"}, V{"?c"}}, alternativeSubtree);
     EXPECT_THAT(tree.get(),
-                isStrippedColumns<MultiColumnJoin>(
-                    {V{"?a"}, V{"?b"}, V{"?c"}}, matchesIdTableFromVector({})));
+                isStrippedColumns<Join>({V{"?a"}, V{"?b"}, V{"?c"}},
+                                        matchesIdTableFromVector({})));
   }
 }

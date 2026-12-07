@@ -341,9 +341,8 @@ TEST(QueryPlanner, joinOfFullScans) {
             h::Join(scan("?s", "?p", "?x"), scan("?x", "?p2", "?o2")));
 
   // Join between two full index scans on two columns.
-  h::expect(
-      "SELECT * {?s ?p ?x. ?x ?p2 ?s .}",
-      h::MultiColumnJoin(scan("?s", "?p", "?x"), scan("?x", "?p2", "?s")));
+  h::expect("SELECT * {?s ?p ?x. ?x ?p2 ?s .}",
+            h::Join(scan("?s", "?p", "?x"), scan("?x", "?p2", "?s")));
 
   // Join between two full index scans, one of which has a FILTER which can be
   // applied before the JOIN.
@@ -523,12 +522,12 @@ TEST(QueryPlanner, threeVarTriplesTCJ) {
   h::expect(
       "SELECT ?x ?p ?o WHERE {"
       "<s> ?p ?x . ?x ?p ?o }",
-      h::MultiColumnJoin(scan("<s>", "?p", "?x"), scan("?x", "?p", "?o")), qec);
+      h::Join(scan("<s>", "?p", "?x"), scan("?x", "?p", "?o")), qec);
 
   h::expect(
       "SELECT ?s ?p ?o WHERE {"
       "?s ?p ?o . ?s ?p <x> }",
-      h::MultiColumnJoin(scan("?s", "?p", "?o"), scan("?s", "?p", "<x>")), qec);
+      h::Join(scan("?s", "?p", "?o"), scan("?s", "?p", "<x>")), qec);
 }
 
 TEST(QueryPlanner, threeVarXthreeVarException) {
@@ -536,7 +535,7 @@ TEST(QueryPlanner, threeVarXthreeVarException) {
   h::expect(
       "SELECT ?s ?s2 WHERE {"
       "?s ?p ?o . ?s2 ?p ?o }",
-      h::MultiColumnJoin(scan("?s", "?p", "?o"), scan("?s2", "?p", "?o")));
+      h::Join(scan("?s", "?p", "?o"), scan("?s2", "?p", "?o")));
 }
 
 TEST(QueryExecutionTreeTest, testBooksbyNewman) {
@@ -1012,7 +1011,7 @@ TEST(QueryPlanner, RowNumber) {
           rowNumberService("[] <bind> ?n ; <offset> 1 .", "?y2",
                            "INTERNAL SORT BY ?x ?y2"),
           " }"),
-      h::MultiColumnJoin(
+      h::Join(
           rowNumber(h::OrderBy({{Variable{"?x"}, Asc}, {Variable{"?y"}, Desc}},
                                h::IndexScanFromStrings("?x", "<p>", "?y"))),
           rowNumber(h::IndexScanFromStrings("?x", "<p>", "?y2"))),
@@ -3639,10 +3638,8 @@ TEST(QueryPlanner, testDistributiveJoinInUnionWithMultipleJoinColumns) {
   h::expectWithGivenBudgets(
       "SELECT * WHERE { ?s <P31> ?o . "
       "{ ?s <P279> ?o } UNION { ?s <P280> ?o } }",
-      h::Union(h::MultiColumnJoin(
-                   scan, h::IndexScanFromStrings("?s", "<P279>", "?o")),
-               h::MultiColumnJoin(
-                   scan, h::IndexScanFromStrings("?s", "<P280>", "?o"))),
+      h::Union(h::Join(scan, h::IndexScanFromStrings("?s", "<P279>", "?o")),
+               h::Join(scan, h::IndexScanFromStrings("?s", "<P280>", "?o"))),
       ad_utility::testing::getQec(), {4, 16, 64'000'000});
 }
 
@@ -3998,7 +3995,7 @@ TEST(QueryPlanner, PropertyPathWithGraphVariable) {
     h::expectWithGivenBudgets(query, completeHull(1, isAScan), std::nullopt,
                               dpBudgets);
     h::expectWithGivenBudgets(
-        query, h::MultiColumnJoin(h::Sort(isAScan), h::Sort(completeHull(1))),
+        query, h::Join(h::Sort(isAScan), h::Sort(completeHull(1))),
         std::nullopt, greedyBudgets);
     // Verify query planning also works when ?g is the first variable.
     query = "SELECT * { VALUES (?g ?a) { (1 1) } GRAPH ?g { ?a <label>+ ?b } }";
@@ -4006,8 +4003,8 @@ TEST(QueryPlanner, PropertyPathWithGraphVariable) {
     h::expectWithGivenBudgets(query, completeHull(1, values), std::nullopt,
                               dpBudgets);
     h::expectWithGivenBudgets(
-        query, h::MultiColumnJoin(h::Sort(values), h::Sort(completeHull(1))),
-        std::nullopt, greedyBudgets);
+        query, h::Join(h::Sort(values), h::Sort(completeHull(1))), std::nullopt,
+        greedyBudgets);
 
     // Ensure join with too many columns doesn't result in an exception and that
     // both sides are bound at once.

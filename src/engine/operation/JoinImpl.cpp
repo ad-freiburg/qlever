@@ -22,12 +22,14 @@
 #include "engine/CallFixedSize.h"
 #include "engine/JoinHelpers.h"
 #include "engine/JoinWithIndexScanHelpers.h"
+#include "engine/operation/ColumnStrippingHelpers.h"
 #include "engine/operation/IndexScan.h"
 #include "engine/operation/Join.h"
 #include "engine/operation/Service.h"
 #include "global/Constants.h"
 #include "global/Id.h"
 #include "global/RuntimeParameters.h"
+#include "index/IdTableUtils.h"
 #include "util/Algorithm.h"
 #include "util/Exception.h"
 #include "util/HashMap.h"
@@ -44,15 +46,17 @@ using std::string;
 JoinImpl::JoinImpl(QueryExecutionContext* qec,
                    std::shared_ptr<QueryExecutionTree> t1,
                    std::shared_ptr<QueryExecutionTree> t2,
-                   ColumnIndex t1JoinCol, ColumnIndex t2JoinCol,
+                   ql::span<const std::array<ColumnIndex, 2>> joinColumns,
                    bool keepJoinColumn,
                    bool allowSwappingChildrenOnlyForTesting)
-    : Operation(qec), keepJoinColumn_{keepJoinColumn} {
+    : Operation(qec),
+      joinColumns_{joinColumns.begin(), joinColumns.end(), allocator()},
+      keepJoinColumn_{keepJoinColumn} {
   AD_CONTRACT_CHECK(t1 && t2);
-  // Currently all join algorithms require both inputs to be sorted, so we
-  // enforce the sorting here.
-  t1 = QueryExecutionTree::createSortedTree(std::move(t1), {t1JoinCol});
-  t2 = QueryExecutionTree::createSortedTree(std::move(t2), {t2JoinCol});
+  AD_CONTRACT_CHECK(!joinColumns_.empty());
+  AD_CONTRACT_CHECK(keepJoinColumn_ || joinColumns_.size() == 1,
+                    "Removing the join columns from the result is only "
+                    "supported for a single join column.");
 
   // Make the order of the two subtrees deterministic. That way, queries that
   // are identical except for the order of the join operands, are easier to
@@ -61,51 +65,107 @@ JoinImpl::JoinImpl(QueryExecutionContext* qec,
     // This can be disabled by tests to fix the order of the subtrees.
     if (allowSwappingChildrenOnlyForTesting) {
       std::swap(t1, t2);
-      std::swap(t1JoinCol, t2JoinCol);
+      for (auto& [col1, col2] : joinColumns_) {
+        std::swap(col1, col2);
+      }
     }
   };
-  if (t1->getCacheKey() > t2->getCacheKey()) {
-    swapChildren();
-  }
-  // If one of the inputs is a SCAN (that supports prefiltered joins) and the
-  // other one is not, always make the SCAN the right child (which also gives a
-  // deterministic order of the subtrees). This simplifies several branches in
-  // the `computeResult` method.
-  if (IndexScan::getIfSupportsPrefilteredJoin(*t1) &&
-      !IndexScan::getIfSupportsPrefilteredJoin(*t2)) {
-    swapChildren();
+  if (joinColumns_.size() == 1) {
+    // Currently all join algorithms require both inputs to be sorted, so we
+    // enforce the sorting here.
+    auto [t1JoinCol, t2JoinCol] = joinColumns_.front();
+    t1 = QueryExecutionTree::createSortedTree(std::move(t1), {t1JoinCol});
+    t2 = QueryExecutionTree::createSortedTree(std::move(t2), {t2JoinCol});
+    if (t1->getCacheKey() > t2->getCacheKey()) {
+      swapChildren();
+    }
+    // If one of the inputs is a SCAN (that supports prefiltered joins) and the
+    // other one is not, always make the SCAN the right child (which also gives
+    // a deterministic order of the subtrees). This simplifies several branches
+    // in the `computeResult` method.
+    if (IndexScan::getIfSupportsPrefilteredJoin(*t1) &&
+        !IndexScan::getIfSupportsPrefilteredJoin(*t2)) {
+      swapChildren();
+    }
+  } else {
+    // For several join columns, order the children by the cache keys of the
+    // unsorted children, sort the join columns lexicographically, and sort
+    // both children by all join columns.
+    if (t1->getCacheKey() > t2->getCacheKey()) {
+      swapChildren();
+    }
+    ql::ranges::sort(joinColumns_, ql::ranges::lexicographical_compare);
+    std::tie(t1, t2) = QueryExecutionTree::createSortedTrees(
+        std::move(t1), std::move(t2), joinColumns_);
   }
   left_ = std::move(t1);
-  leftJoinCol_ = t1JoinCol;
   right_ = std::move(t2);
-  rightJoinCol_ = t2JoinCol;
   sizeEstimate_ = 0;
   sizeEstimateComputed_ = false;
   multiplicities_.clear();
-  auto findJoinVar = [](const QueryExecutionTree& tree,
-                        ColumnIndex joinCol) -> Variable {
-    return tree.getVariableAndInfoByColumnIndex(joinCol).first;
-  };
-  joinVar_ = findJoinVar(*left_, leftJoinCol_);
-  AD_CONTRACT_CHECK(joinVar_ == findJoinVar(*right_, rightJoinCol_));
+  for (auto [leftCol, rightCol] : joinColumns_) {
+    const auto& joinVar = left_->getVariableAndInfoByColumnIndex(leftCol).first;
+    AD_CONTRACT_CHECK(joinVar ==
+                      right_->getVariableAndInfoByColumnIndex(rightCol).first);
+    joinVars_.push_back(joinVar);
+  }
+}
+
+// _____________________________________________________________________________
+auto JoinImpl::computeJoinColumns(const QueryExecutionTree& left,
+                                  const QueryExecutionTree& right) const
+    -> JoinColumns {
+  JoinColumns joinColumns{allocator()};
+  for (const auto& var : joinVars_) {
+    joinColumns.push_back(
+        {left.getVariableColumn(var), right.getVariableColumn(var)});
+  }
+  return joinColumns;
 }
 
 // _____________________________________________________________________________
 qlm::string JoinImpl::getCacheKeyImpl() const {
   qlm::ostringstream os{allocator()};
-  os << "JOIN\n"
-     << left_->getCacheKey() << " join-column: [" << leftJoinCol_ << "]\n";
-  os << "|X|\n"
-     << right_->getCacheKey() << " join-column: [" << rightJoinCol_ << "]";
-  os << "keep join Col " << keepJoinColumn_;
+  if (joinColumns_.size() == 1) {
+    auto [leftJoinCol, rightJoinCol] = singleJoinColumn();
+    os << "JOIN\n"
+       << left_->getCacheKey() << " join-column: [" << leftJoinCol << "]\n";
+    os << "|X|\n"
+       << right_->getCacheKey() << " join-column: [" << rightJoinCol << "]";
+    os << "keep join Col " << keepJoinColumn_;
+    return std::move(os).str();
+  }
+  auto writeJoinColumns = [this, &os](size_t side) {
+    os << "join-columns: [";
+    for (size_t i = 0; i < joinColumns_.size(); i++) {
+      os << joinColumns_[i][side] << (i < joinColumns_.size() - 1 ? " & " : "");
+    }
+    os << "]";
+  };
+  os << "MULTI_COLUMN_JOIN\n" << left_->getCacheKey() << " ";
+  writeJoinColumns(0);
+  os << "\n|X|\n" << right_->getCacheKey() << " ";
+  writeJoinColumns(1);
   return std::move(os).str();
 }
 
 // _____________________________________________________________________________
-string JoinImpl::getDescriptor() const { return "Join on " + joinVar_.name(); }
+string JoinImpl::getDescriptor() const {
+  if (joinVars_.size() == 1) {
+    return "Join on " + joinVars_.front().name();
+  }
+  std::string descriptor = "MultiColumnJoin on ";
+  for (const auto& var : joinVars_) {
+    descriptor += var.name() + " ";
+  }
+  return descriptor;
+}
 
 // _____________________________________________________________________________
 Result JoinImpl::computeResult(bool requestLaziness) {
+  if (joinColumns_.size() > 1) {
+    return computeResultForMultipleJoinColumns();
+  }
   AD_LOG_DEBUG << "Getting sub-results for join result computation..." << endl;
   if (left_->knownEmptyResult() || right_->knownEmptyResult()) {
     left_->getRootOperation()->updateRuntimeInformationWhenOptimizedOut();
@@ -186,26 +246,40 @@ Result JoinImpl::computeResult(bool requestLaziness) {
 }
 
 // _____________________________________________________________________________
+Result JoinImpl::computeResultForMultipleJoinColumns() {
+  auto leftRes = left_->getResult();
+  auto rightRes = right_->getResult();
+  checkCancellation();
+  return computeResultForTwoMaterializedInputs(std::move(leftRes),
+                                               std::move(rightRes));
+}
+
+// _____________________________________________________________________________
 VariableToColumnMap JoinImpl::computeVariableToColumnMap() const {
   return makeVarToColMapForJoinOperation(
-      left_->getVariableColumns(), right_->getVariableColumns(), joinColumns(),
+      left_->getVariableColumns(), right_->getVariableColumns(), joinColumns_,
       BinOpType::Join, left_->getResultWidth(), keepJoinColumn_);
 }
 
 // _____________________________________________________________________________
 size_t JoinImpl::getResultWidth() const {
   auto sumOfChildWidths = left_->getResultWidth() + right_->getResultWidth();
-  AD_CORRECTNESS_CHECK(sumOfChildWidths >= 2);
-  return sumOfChildWidths - 1 - static_cast<size_t>(!keepJoinColumn_);
+  size_t numJoinColumns = joinColumns_.size();
+  AD_CORRECTNESS_CHECK(sumOfChildWidths >= 2 * numJoinColumns);
+  return sumOfChildWidths - numJoinColumns -
+         static_cast<size_t>(!keepJoinColumn_);
 }
 
 // _____________________________________________________________________________
 qlm::vector<ColumnIndex> JoinImpl::resultSortedOn() const {
+  qlm::vector<ColumnIndex> sortedOn{allocator()};
   if (keepJoinColumn_) {
-    return {{leftJoinCol_}, allocator()};
-  } else {
-    return qlm::vector<ColumnIndex>{allocator()};
+    // The result is sorted on all join columns from the left subtree.
+    for (const auto& [leftCol, rightCol] : joinColumns_) {
+      sortedOn.push_back(leftCol);
+    }
   }
+  return sortedOn;
 }
 
 // _____________________________________________________________________________
@@ -276,12 +350,16 @@ std::vector<size_t> JoinImpl::getNumRowsReadOfChildrenOr(
         getNumRowsReadOfPartialScanIfPresent(child, sibling, siblingJoinCol);
     return bound.has_value() ? std::min(result, bound.value()) : result;
   };
-  return {numRowsRead(*left_, *right_, rightJoinCol_),
-          numRowsRead(*right_, *left_, leftJoinCol_)};
+  auto [leftJoinCol, rightJoinCol] = singleJoinColumn();
+  return {numRowsRead(*left_, *right_, rightJoinCol),
+          numRowsRead(*right_, *left_, leftJoinCol)};
 }
 
 // _____________________________________________________________________________
 size_t JoinImpl::getCostEstimate() {
+  if (joinColumns_.size() > 1) {
+    return getCostEstimateForMultipleJoinColumns();
+  }
   // An index scan that the join reads only partially is charged only for the
   // rows that it reads, both here and as the cost of its subtree.
   auto numRowsRead =
@@ -295,11 +373,31 @@ size_t JoinImpl::getCostEstimate() {
 
 // _____________________________________________________________________________
 std::vector<size_t> JoinImpl::getCostEstimatesChargedForChildren() {
+  if (joinColumns_.size() > 1) {
+    return Operation::getCostEstimatesChargedForChildren();
+  }
   return getNumRowsReadOfChildrenOr(&QueryExecutionTree::getCostEstimate);
 }
 
 // _____________________________________________________________________________
+size_t JoinImpl::getCostEstimateForMultipleJoinColumns() {
+  size_t costEstimate = getSizeEstimateBeforeLimit() +
+                        left_->getSizeEstimate() + right_->getSizeEstimate();
+  // This join is slower than a join on a single column, due to its increased
+  // complexity.
+  costEstimate *= 2;
+  // Make the join 7% more expensive per join column.
+  costEstimate *= (1 + (joinColumns_.size() - 1) * 0.07);
+  return left_->getCostEstimate() + right_->getCostEstimate() + costEstimate;
+}
+
+// _____________________________________________________________________________
 void JoinImpl::computeSizeEstimateAndMultiplicities() {
+  if (joinColumns_.size() > 1) {
+    computeSizeEstimateAndMultiplicitiesForMultipleJoinColumns();
+    return;
+  }
+  auto [leftJoinCol, rightJoinCol] = singleJoinColumn();
   multiplicities_.clear();
   if (left_->getSizeEstimate() == 0 || right_->getSizeEstimate() == 0) {
     for (size_t i = 0; i < getResultWidth(); ++i) {
@@ -310,10 +408,10 @@ void JoinImpl::computeSizeEstimateAndMultiplicities() {
 
   size_t nofDistinctLeft = std::max(
       size_t(1), static_cast<size_t>(left_->getSizeEstimate() /
-                                     left_->getMultiplicity(leftJoinCol_)));
+                                     left_->getMultiplicity(leftJoinCol)));
   size_t nofDistinctRight = std::max(
       size_t(1), static_cast<size_t>(right_->getSizeEstimate() /
-                                     right_->getMultiplicity(rightJoinCol_)));
+                                     right_->getMultiplicity(rightJoinCol)));
 
   size_t nofDistinctInResult = std::min(nofDistinctLeft, nofDistinctRight);
 
@@ -326,8 +424,8 @@ void JoinImpl::computeSizeEstimateAndMultiplicities() {
 
   constexpr double corrFactor = JOIN_SIZE_ESTIMATE_CORRECTION_FACTOR;
 
-  double jcMultiplicityInResult = left_->getMultiplicity(leftJoinCol_) *
-                                  right_->getMultiplicity(rightJoinCol_);
+  double jcMultiplicityInResult = left_->getMultiplicity(leftJoinCol) *
+                                  right_->getMultiplicity(rightJoinCol);
   sizeEstimate_ = std::max(
       size_t(1), static_cast<size_t>(corrFactor * jcMultiplicityInResult *
                                      nofDistinctInResult));
@@ -339,24 +437,24 @@ void JoinImpl::computeSizeEstimateAndMultiplicities() {
   for (auto i = ColumnIndex{0}; i < left_->getResultWidth(); ++i) {
     double oldMult = left_->getMultiplicity(i);
     double m = std::max(
-        1.0, oldMult * right_->getMultiplicity(rightJoinCol_) * corrFactor);
-    if (i != leftJoinCol_ && nofDistinctLeft != nofDistinctInResult) {
+        1.0, oldMult * right_->getMultiplicity(rightJoinCol) * corrFactor);
+    if (i != leftJoinCol && nofDistinctLeft != nofDistinctInResult) {
       double oldDist = left_->getSizeEstimate() / oldMult;
       double newDist = std::min(oldDist, adaptSizeLeft);
       m = (sizeEstimate_ / corrFactor) / newDist;
     }
-    if (i != leftJoinCol_ || keepJoinColumn_) {
+    if (i != leftJoinCol || keepJoinColumn_) {
       multiplicities_.emplace_back(m);
     }
   }
   for (auto i = ColumnIndex{0}; i < right_->getResultWidth(); ++i) {
-    if (i == rightJoinCol_) {
+    if (i == rightJoinCol) {
       continue;
     }
     double oldMult = right_->getMultiplicity(i);
     double m = std::max(
-        1.0, oldMult * left_->getMultiplicity(leftJoinCol_) * corrFactor);
-    if (i != rightJoinCol_ && nofDistinctRight != nofDistinctInResult) {
+        1.0, oldMult * left_->getMultiplicity(leftJoinCol) * corrFactor);
+    if (i != rightJoinCol && nofDistinctRight != nofDistinctInResult) {
       double oldDist = right_->getSizeEstimate() / oldMult;
       double newDist = std::min(oldDist, adaptSizeRight);
       m = (sizeEstimate_ / corrFactor) / newDist;
@@ -364,6 +462,57 @@ void JoinImpl::computeSizeEstimateAndMultiplicities() {
     multiplicities_.emplace_back(m);
   }
   assert(multiplicities_.size() == getResultWidth());
+}
+
+// _____________________________________________________________________________
+void JoinImpl::computeSizeEstimateAndMultiplicitiesForMultipleJoinColumns() {
+  // The number of distinct entries in the result is at most the minimum of
+  // the numbers of distinct entries in all join columns.
+  // The multiplicity in the result is approximated by the product of the
+  // minimum of the multiplicities of the join columns of each side.
+
+  // Compute the minimum number of distinct elements in the join columns.
+  size_t numDistinctLeft = std::numeric_limits<size_t>::max();
+  size_t numDistinctRight = std::numeric_limits<size_t>::max();
+  for (auto [leftCol, rightCol] : joinColumns_) {
+    size_t dl = std::max(
+        1.0f, left_->getSizeEstimate() / left_->getMultiplicity(leftCol));
+    size_t dr = std::max(
+        1.0f, right_->getSizeEstimate() / right_->getMultiplicity(rightCol));
+    numDistinctLeft = std::min(numDistinctLeft, dl);
+    numDistinctRight = std::min(numDistinctRight, dr);
+  }
+  size_t numDistinctResult = std::min(numDistinctLeft, numDistinctRight);
+
+  // Compute an estimate for the multiplicity of the result.
+  float multLeft = std::numeric_limits<float>::max();
+  float multRight = std::numeric_limits<float>::max();
+  for (auto [leftCol, rightCol] : joinColumns_) {
+    multLeft = std::min(multLeft, left_->getMultiplicity(leftCol));
+    multRight = std::min(multRight, right_->getMultiplicity(rightCol));
+  }
+  float multResult = multLeft * multRight;
+
+  sizeEstimate_ = multResult * numDistinctResult;
+  // Don't estimate 0 since then some parent operations (in particular joins)
+  // using `knownEmptyResult()` will assume the size to be exactly zero.
+  sizeEstimate_ += 1;
+
+  // Compute estimates for the multiplicities of the result columns.
+  multiplicities_.clear();
+  for (size_t i = 0; i < left_->getResultWidth(); i++) {
+    multiplicities_.push_back(left_->getMultiplicity(i) *
+                              (multResult / multLeft));
+  }
+  for (size_t i = 0; i < right_->getResultWidth(); i++) {
+    bool isJoinColumn = ql::ranges::any_of(
+        joinColumns_, [i](const auto& jc) { return jc[1] == i; });
+    if (isJoinColumn) {
+      continue;
+    }
+    multiplicities_.push_back(right_->getMultiplicity(i) *
+                              (multResult / multRight));
+  }
 }
 
 // ______________________________________________________________________________
@@ -376,14 +525,20 @@ void JoinImpl::join(const IdTableView<0>& a, const IdTableView<0>& b,
   AD_LOG_DEBUG << "B: width = " << b.numColumns() << ", size = " << b.size()
                << "\n";
 
+  if (joinColumns_.size() > 1) {
+    computeMultiColumnJoin(a, b, joinColumns_, result);
+    return;
+  }
+
   // Check trivial case.
   if (a.empty() || b.empty()) {
     return;
   }
   checkCancellation();
   ad_utility::JoinColumnMapping joinColumnData = getJoinColumnMapping();
-  auto joinColumnL = a.getColumn(leftJoinCol_);
-  auto joinColumnR = b.getColumn(rightJoinCol_);
+  auto [leftJoinCol, rightJoinCol] = singleJoinColumn();
+  auto joinColumnL = a.getColumn(leftJoinCol);
+  auto joinColumnR = b.getColumn(rightJoinCol);
 
   auto aPermuted = a.asColumnSubsetView(joinColumnData.permutationLeft());
   auto bPermuted = b.asColumnSubsetView(joinColumnData.permutationRight());
@@ -457,6 +612,105 @@ void JoinImpl::join(const IdTableView<0>& a, const IdTableView<0>& b,
   AD_LOG_DEBUG << "Join done.\n";
   AD_LOG_DEBUG << "Result: width = " << result->numColumns()
                << ", size = " << result->size() << "\n";
+}
+
+// _____________________________________________________________________________
+void JoinImpl::computeMultiColumnJoin(
+    const IdTableView<0>& left, const IdTableView<0>& right,
+    ql::span<const std::array<ColumnIndex, 2>> joinColumns,
+    IdTable* result) const {
+  // check for trivial cases
+  if (left.empty() || right.empty()) {
+    return;
+  }
+
+  ad_utility::JoinColumnMapping joinColumnData{joinColumns, left.numColumns(),
+                                               right.numColumns()};
+
+  IdTableView<0> leftJoinColumns =
+      left.asColumnSubsetView(joinColumnData.jcsLeft());
+  IdTableView<0> rightJoinColumns =
+      right.asColumnSubsetView(joinColumnData.jcsRight());
+
+  auto leftPermuted = left.asColumnSubsetView(joinColumnData.permutationLeft());
+  auto rightPermuted =
+      right.asColumnSubsetView(joinColumnData.permutationRight());
+
+  auto rowAdder = ad_utility::AddCombinedRowToIdTable(
+      joinColumns.size(), leftPermuted, rightPermuted, std::move(*result),
+      cancellationHandle());
+  auto addRow = [&rowAdder, beginLeft = leftJoinColumns.begin(),
+                 beginRight = rightJoinColumns.begin()](const auto& itLeft,
+                                                        const auto& itRight) {
+    rowAdder.addRow(itLeft - beginLeft, itRight - beginRight);
+  };
+
+  // Compute `isCheap`, which is true iff there are no UNDEF values in the join
+  // columns (in which case we can use a simpler and cheaper join algorithm).
+  //
+  // TODO<joka921> This is the most common case. There are many other cases
+  // where the generic `zipperJoinWithUndef` can be optimized. We will those
+  // for a later PR.
+  bool isCheap = ql::ranges::none_of(joinColumns, [&](const auto& jcs) {
+    auto [leftCol, rightCol] = jcs;
+    return ql::ranges::any_of(right.getColumn(rightCol), Id::isUndefinedL) ||
+           ql::ranges::any_of(left.getColumn(leftCol), Id::isUndefinedL);
+  });
+
+  auto checkCancellationLambda = cancellationChecker();
+
+  const size_t numOutOfOrder = [&]() {
+    if (!isCheap) {
+      return ad_utility::zipperJoinWithUndef(
+          leftJoinColumns, rightJoinColumns,
+          ql::ranges::lexicographical_compare, addRow,
+          ad_utility::findSmallerUndefRanges,
+          ad_utility::findSmallerUndefRanges, ad_utility::noop,
+          checkCancellationLambda);
+    }
+    // Without UNDEF values, use the galloping join if one input is much
+    // smaller than the other (like `join` does for a single join column). The
+    // first argument to `gallopingJoin` is always the smaller input.
+    if (right.size() / left.size() > GALLOP_THRESHOLD) {
+      ad_utility::gallopingJoin(leftJoinColumns, rightJoinColumns,
+                                ql::ranges::lexicographical_compare, addRow,
+                                ad_utility::noop, checkCancellationLambda);
+    } else if (left.size() / right.size() > GALLOP_THRESHOLD) {
+      auto addRowSwapped = [&addRow](const auto& itRight, const auto& itLeft) {
+        addRow(itLeft, itRight);
+      };
+      ad_utility::gallopingJoin(rightJoinColumns, leftJoinColumns,
+                                ql::ranges::lexicographical_compare,
+                                addRowSwapped, ad_utility::noop,
+                                checkCancellationLambda);
+    } else {
+      return ad_utility::zipperJoinWithUndef(
+          leftJoinColumns, rightJoinColumns,
+          ql::ranges::lexicographical_compare, addRow, ad_utility::noop,
+          ad_utility::noop, ad_utility::noop, checkCancellationLambda);
+    }
+    return size_t{0};
+  }();
+  *result = std::move(rowAdder).resultTable();
+  // If there were UNDEF values in the input, the result might be out of
+  // order. Sort it, because this operation promises a sorted result in its
+  // `resultSortedOn()` member function.
+  // TODO<joka921> We only have to do this if the sorting is required (merge the
+  // other PR first).
+  if (numOutOfOrder > 0) {
+    std::vector<ColumnIndex> cols;
+    for (size_t i = 0; i < joinColumns.size(); ++i) {
+      cols.push_back(i);
+    }
+    checkCancellation();
+    IdTableUtils::sort(*result, cols, sortConfig());
+  }
+
+  // The result that `zipperJoinWithUndef` produces has a different order of
+  // columns than expected, permute them. See the documentation of
+  // `JoinColumnMapping` for details.
+  result->setColumnSubset(joinColumnData.permutationResult());
+  checkCancellation();
 }
 
 // ______________________________________________________________________________
@@ -634,7 +888,8 @@ Result JoinImpl::computeResultForTwoIndexScans(bool requestLaziness) const {
         // The join column already is the first column in both inputs, so we
         // don't have to permute the inputs and results for the
         // `AddCombinedRowToIdTable` class to work correctly.
-        AD_CORRECTNESS_CHECK(leftJoinCol_ == 0 && rightJoinCol_ == 0);
+        AD_CORRECTNESS_CHECK(singleJoinColumn() ==
+                             (std::array<ColumnIndex, 2>{0, 0}));
         auto rowAdder = makeRowAdder(std::move(yieldTable));
 
         ad_utility::Timer timer{
@@ -666,8 +921,7 @@ template <bool idTableIsRightInput>
 Result JoinImpl::computeResultForIndexScanAndIdTable(
     bool requestLaziness, std::shared_ptr<const Result> resultWithIdTable,
     std::shared_ptr<IndexScan> scan) const {
-  AD_CORRECTNESS_CHECK((idTableIsRightInput ? leftJoinCol_ : rightJoinCol_) ==
-                       0);
+  AD_CORRECTNESS_CHECK(singleJoinColumn()[idTableIsRightInput ? 0 : 1] == 0);
   ad_utility::JoinColumnMapping joinColMap = getJoinColumnMapping();
   auto resultPermutation = joinColMap.permutationResult();
   return createResultFromAction(
@@ -690,7 +944,7 @@ Result JoinImpl::computeResultForIndexScanAndIdTable(
             ad_utility::timer::Timer::InitialStatus::Started};
         bool idTableHasUndef =
             !idTable.empty() &&
-            idTable.at(0, idTableIsRightInput ? rightJoinCol_ : leftJoinCol_)
+            idTable.at(0, singleJoinColumn()[idTableIsRightInput ? 1 : 0])
                 .isUndefined();
         std::optional<std::shared_ptr<const Result>> indexScanResult =
             std::nullopt;
@@ -737,7 +991,7 @@ Result JoinImpl::computeResultForIndexScanAndIdTable(
 Result JoinImpl::computeResultForIndexScanAndLazyOperation(
     bool requestLaziness, std::shared_ptr<const Result> resultWithIdTable,
     std::shared_ptr<IndexScan> scan) const {
-  AD_CORRECTNESS_CHECK(rightJoinCol_ == 0);
+  AD_CORRECTNESS_CHECK(singleJoinColumn()[1] == 0);
 
   ad_utility::JoinColumnMapping joinColMap = getJoinColumnMapping();
   auto resultPermutation = joinColMap.permutationResult();
@@ -749,8 +1003,8 @@ Result JoinImpl::computeResultForIndexScanAndLazyOperation(
           std::function<void(IdTable&, LocalVocab&)> yieldTable) {
         auto rowAdder = makeRowAdder(std::move(yieldTable));
 
-        auto [joinSide, indexScanSide] =
-            scan->prefilterTables(resultWithIdTable->idTables(), leftJoinCol_);
+        auto [joinSide, indexScanSide] = scan->prefilterTables(
+            resultWithIdTable->idTables(), singleJoinColumn()[0]);
 
         // Note: The `zipperJoinForBlocksWithPotentialUndef` automatically
         // switches to a more efficient implementation if there are no UNDEF
@@ -788,7 +1042,7 @@ Result JoinImpl::createEmptyResult() const {
 
 // _____________________________________________________________________________
 ad_utility::JoinColumnMapping JoinImpl::getJoinColumnMapping() const {
-  return ad_utility::JoinColumnMapping{joinColumns(), left_->getResultWidth(),
+  return ad_utility::JoinColumnMapping{joinColumns_, left_->getResultWidth(),
                                        right_->getResultWidth(),
                                        keepJoinColumn_};
 }
@@ -819,7 +1073,7 @@ bool JoinImpl::columnContainsOnlyKnowledgeGraphNodes(
   AD_CONTRACT_CHECK(getExternallyVisibleVariableColumns().contains(variable));
   // The values of a join column are intersected, not united, so one side
   // suffices (see `joinColumnContainsOnlyKnowledgeGraphNodes`).
-  if (variable == joinVar_) {
+  if (ad_utility::contains(joinVars_, variable)) {
     return joinColumnContainsOnlyKnowledgeGraphNodes(left_, right_, variable);
   }
   return Operation::columnContainsOnlyKnowledgeGraphNodes(variable);
@@ -829,22 +1083,48 @@ bool JoinImpl::columnContainsOnlyKnowledgeGraphNodes(
 std::optional<std::shared_ptr<QueryExecutionTree>>
 JoinImpl::makeTreeWithStrippedColumns(
     const std::set<Variable>& variables) const {
+  if (joinVars_.size() > 1) {
+    return makeTreeWithStrippedColumnsForMultipleJoinColumns(variables);
+  }
+  const Variable& joinVar = joinVars_.front();
   std::set<Variable> newVariables;
   const auto* vars = &variables;
-  if (!ad_utility::contains(variables, joinVar_)) {
+  if (!ad_utility::contains(variables, joinVar)) {
     newVariables = variables;
-    newVariables.insert(joinVar_);
+    newVariables.insert(joinVar);
     vars = &newVariables;
   }
 
   // TODO<joka921> Code duplication including a former copy-paste bug.
   auto left = QueryExecutionTree::makeTreeWithStrippedColumns(left_, *vars);
   auto right = QueryExecutionTree::makeTreeWithStrippedColumns(right_, *vars);
-  auto leftCol = left->getVariableColumn(joinVar_);
-  auto rightCol = right->getVariableColumn(joinVar_);
+  auto leftCol = left->getVariableColumn(joinVar);
+  auto rightCol = right->getVariableColumn(joinVar);
   return ad_utility::makeExecutionTree<Join>(
       getExecutionContext(), std::move(left), std::move(right), leftCol,
-      rightCol, ad_utility::contains(variables, joinVar_));
+      rightCol, ad_utility::contains(variables, joinVar));
+}
+
+// _____________________________________________________________________________
+std::optional<std::shared_ptr<QueryExecutionTree>>
+JoinImpl::makeTreeWithStrippedColumnsForMultipleJoinColumns(
+    const std::set<Variable>& variables) const {
+  // The subtrees have to provide the requested variables plus the join
+  // variables.
+  columnStrippingHelpers::VarsRequiredFromSubtree varsRequiredFromSubtree(
+      &variables);
+  for (const auto& joinVar : joinVars_) {
+    varsRequiredFromSubtree.add(joinVar);
+  }
+  auto left = varsRequiredFromSubtree.stripSubtree(left_);
+  auto right = varsRequiredFromSubtree.stripSubtree(right_);
+  auto joinColumns = computeJoinColumns(*left, *right);
+
+  // The new `Join` also exports the join variables that the parent did not
+  // request, the helper adds a `StripColumns` operation for them.
+  return columnStrippingHelpers::makeTreeWithOptionalStripOperation<Join>(
+      getExecutionContext(), variables, std::move(left), std::move(right),
+      joinColumns);
 }
 
 // _____________________________________________________________________________
@@ -858,11 +1138,9 @@ std::unique_ptr<Operation> JoinImpl::cloneWithNewChildren(
     qlm::vector<std::shared_ptr<QueryExecutionTree>> children) const {
   auto& left = children.at(0);
   auto& right = children.at(1);
-  auto leftCol = left->getVariableColumn(joinVar_);
-  auto rightCol = right->getVariableColumn(joinVar_);
+  auto joinColumns = computeJoinColumns(*left, *right);
   // NOTE: This deliberately creates a `Join`, as `JoinImpl` is only used as
   // the implementation of `Join`.
   return std::make_unique<Join>(_executionContext, std::move(left),
-                                std::move(right), leftCol, rightCol,
-                                keepJoinColumn_);
+                                std::move(right), joinColumns, keepJoinColumn_);
 }
