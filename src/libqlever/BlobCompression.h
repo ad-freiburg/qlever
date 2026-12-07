@@ -51,17 +51,19 @@
 namespace qlever::blobCompression {
 
 // The default average size of the automatic sections (see
-// `SectionedBlobOptions`). On a real blob, 16 KiB sections are about 1 percent
-// larger than a single ZSTD frame at level 1 (32 KiB sections are as large),
-// and applying a diff with a few scattered changes takes well below a
-// millisecond (see the measurements in the `README.md` of `sectioned-zstd`).
-constexpr uint64_t defaultAverageSectionSize = 16 * 1024;
+// `SectionedBlobOptions`). Measured on a real blob over several weeks, 8 KiB
+// sections (with the merging below) were the fastest to apply, for a blob that
+// is about 1.4 percent larger than with 16 KiB sections. Smaller sections are
+// not faster to apply, and cost much more compression (see the measurements
+// in the `README.md` of `sectioned-zstd`).
+constexpr uint64_t defaultAverageSectionSize = 8 * 1024;
 
 // When a blob is compressed with a reusable base (see `SectionedBlobOptions`),
-// the neighboring sections that cannot be copied from the base are compressed
-// together, in units of at most this size, so that many neighboring changes do
-// not cost one compression call each.
-constexpr uint64_t maxMergedUnitSize = 64 * 1024;
+// neighboring NEW sections (whose content the base does not have) are
+// compressed together, in units of at most this size, which saves the
+// overhead of compressing many small units one by one. Larger units do not pay
+// off: every later change in such a unit compresses the whole unit again.
+constexpr uint64_t maxMergedUnitSize = 16 * 1024;
 
 // The smallest valid average size of the automatic sections (the minimum of
 // `sectioned-zstd`, which is checked by a `static_assert` in

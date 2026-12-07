@@ -331,7 +331,7 @@ FetchContent_Declare(
 FetchContent_Declare(
         sectioned_zstd
         GIT_REPOSITORY https://github.com/joka921/sectioned-zstd.git
-        GIT_TAG dcc33ad96e7d40ef956393c38b01c56898baa906
+        GIT_TAG 72ecd1d0a25ecb4f02d0a85eae881ef3c6723037
         SYSTEM
         EXCLUDE_FROM_ALL
 )
