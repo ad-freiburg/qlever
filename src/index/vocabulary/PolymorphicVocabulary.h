@@ -94,7 +94,6 @@ class PolymorphicVocabulary {
         });
   }
 
-
   // The geo cell grid of an underlying `GeoVocabulary`, or `std::nullopt` if
   // the active vocabulary is not a `SplitVocabulary` holding one with a grid.
   std::optional<ad_utility::GeoCellGrid> getGeoCellGrid() const {

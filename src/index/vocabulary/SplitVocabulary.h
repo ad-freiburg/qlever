@@ -363,7 +363,6 @@ class SplitVocabulary {
     }
   }
 
-
   // The geo cell grid of the underlying `GeoVocabulary` (there is at most
   // one, see the `static_assert` above), or `std::nullopt` if there is none
   // or it has no grid.

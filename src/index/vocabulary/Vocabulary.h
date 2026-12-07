@@ -284,7 +284,6 @@ class Vocabulary {
     }
   }
 
-
   // The geo cell grid of the geo vocabulary, or `std::nullopt` if there is
   // none.
   std::optional<ad_utility::GeoCellGrid> getGeoCellGrid() const {
