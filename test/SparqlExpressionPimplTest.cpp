@@ -16,7 +16,9 @@
 #include "./util/IndexTestHelpers.h"
 #include "./util/ParsedQueryTestHelpers.h"
 #include "./util/VariableToColumnMapTestHelpers.h"
+#include "engine/sparqlExpressions/AggregateExpression.h"
 #include "engine/sparqlExpressions/CountStarExpression.h"
+#include "engine/sparqlExpressions/LiteralExpression.h"
 #include "engine/sparqlExpressions/NaryExpression.h"
 #include "engine/sparqlExpressions/SparqlExpression.h"
 #include "engine/sparqlExpressions/SparqlExpressionPimpl.h"
@@ -226,7 +228,8 @@ SparqlExpressionPimpl makeConjunct(const SparqlExpressionPimpl& expression) {
 
 // _____________________________________________________________________________
 // The conjuncts also forward the functions that have a default implementation
-// in `SparqlExpression`.
+// in `SparqlExpression`. Each expression is chosen such that its result differs
+// from the default.
 TEST(MakeConjunction, conjunctsForwardFunctionsWithDefault) {
   auto language = makeConjunct(parseFilter("LANG(?c) = \"en\""))
                       .getLanguageFilterExpression();
@@ -244,6 +247,56 @@ TEST(MakeConjunction, conjunctsForwardFunctionsWithDefault) {
               ad_utility::testing::getQec()->getLocalVocabContext());
   ASSERT_EQ(prefilters.size(), 1);
   EXPECT_EQ(prefilters[0].second, Variable{"?c"});
+
+  EXPECT_TRUE(
+      makeConjunct(parseFilter("YEAR(?c)")).getPimpl()->isYearExpression());
+  EXPECT_TRUE(
+      makeConjunct(parseFilter("STR(?c)")).getPimpl()->isStrExpression());
+  EXPECT_TRUE(makeConjunct(parseFilter("RAND()"))
+                  .isResultAlwaysDefined(makeVariableToColumnMap()));
+
+  auto constant = parseFilter("42");
+  ASSERT_TRUE(constant.getPimpl()->getConstantValue().has_value());
+  EXPECT_EQ(makeConjunct(constant).getPimpl()->getConstantValue(),
+            constant.getPimpl()->getConstantValue());
+
+  auto count = makeConjunct(SparqlExpressionPimpl{
+      std::make_unique<CountExpression>(
+          false, std::make_unique<VariableExpression>(Variable{"?c"})),
+      "COUNT(?c)"});
+  auto variableForCount = count.getVariableForCount();
+  ASSERT_TRUE(variableForCount.has_value());
+  EXPECT_EQ(variableForCount->variable_, Variable{"?c"});
+
+  // The default estimates would be 1000 for the size.
+  auto equality = parseFilter("?c = 3");
+  auto estimates = makeConjunct(equality).getEstimatesForFilterExpression(
+      1000, std::nullopt);
+  EXPECT_LT(estimates.sizeEstimate, 1000);
+  EXPECT_EQ(estimates.sizeEstimate,
+            equality.getEstimatesForFilterExpression(1000, std::nullopt)
+                .sizeEstimate);
+}
+
+// _____________________________________________________________________________
+// A conjunct has the unaggregated variables of its expression.
+TEST(MakeConjunction, conjunctsForwardUnaggregatedVariables) {
+  EXPECT_THAT(makeConjunct(parseFilter("?c > ?d")).getUnaggregatedVariables(),
+              ::testing::ElementsAre(Variable{"?c"}, Variable{"?d"}));
+}
+
+// _____________________________________________________________________________
+// Replacing a child of a conjunct replaces it in the wrapped expression, which
+// is shared with the original.
+TEST(MakeConjunction, replaceChildOfConjunctChangesWrappedExpression) {
+  auto expression = parseFilter("?c > 3");
+  auto conjunct = makeConjunct(expression);
+  auto oldChild = conjunct.getPimpl()->replaceChild(
+      1, std::make_unique<VariableExpression>(Variable{"?d"}));
+  EXPECT_TRUE(oldChild->isConstantExpression());
+  EXPECT_EQ(
+      expression.getPimpl()->childrenForTesting()[1]->getVariableOrNullopt(),
+      Variable{"?d"});
 }
 
 // _____________________________________________________________________________
@@ -253,6 +306,8 @@ TEST(MakeConjunction, conjunctsForwardDescriptorAndAggregateFlag) {
   auto expression = parseFilter("?c > 3");
   auto conjunct = makeConjunct(expression);
   EXPECT_EQ(conjunct.getPimpl()->descriptor(), expression.getDescriptor());
+  EXPECT_EQ(std::as_const(*conjunct.getPimpl()).descriptor(),
+            expression.getDescriptor());
   EXPECT_FALSE(conjunct.getPimpl()->isInsideAggregate());
 
   auto aggregate = makeConjunct(SparqlExpressionPimpl{
