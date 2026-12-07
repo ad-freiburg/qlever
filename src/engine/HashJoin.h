@@ -89,8 +89,12 @@ class HashJoin {
   //
   // Requires: the join column is at index 0, `buildChunk` has the number of
   // columns given in the constructor, and the join column contains no UNDEF.
+  // buildChunk must not be empty.
   void addBuildChunk(const IdTableView<0>& buildChunk,
                      const LocalVocab& localVocab) {
+    AD_CONTRACT_CHECK(!buildChunk.empty(),
+                      "Empty buildChunk not supported, should be filtered out "
+                      "before calling addBuildChunk()");
     AD_CONTRACT_CHECK(
         buildChunk.numColumns() + 1 == partitions_[0].numColumns(),
         "buildChunk should have the same number of columns as the partitions, "
@@ -140,6 +144,11 @@ class HashJoin {
   FRIEND_TEST(HashJoin, radixBits);
   FRIEND_TEST(HashJoin, bucketBits);
   FRIEND_TEST(HashJoin, constructor);
+  FRIEND_TEST(HashJoin, addBuildChunkNumColumns);
+  FRIEND_TEST(HashJoin, addBuildChunkUndefValues);
+  FRIEND_TEST(HashJoin, addBuildChunkEmpty);
+  FRIEND_TEST(HashJoin, addBuildChunk);
+  FRIEND_TEST(HashJoin, addBuildChunkWithLocalVocab);
 };
 
 }  // namespace ad_utility
