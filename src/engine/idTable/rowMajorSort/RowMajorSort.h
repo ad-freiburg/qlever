@@ -1,0 +1,178 @@
+// Copyright 2026 The QLever Authors, in particular:
+//
+// 2026 Johannes Kalmbach <kalmbach@cs.uni-freiburg.de>, UFR
+//
+// UFR = University of Freiburg, Chair of Algorithms and Data Structures
+//
+// You may not use this file except in compliance with the Apache 2.0 License,
+// which can be found in the `LICENSE` file at the root of the QLever project.
+
+#ifndef QLEVER_SRC_ENGINE_IDTABLE_ROWMAJORSORT_ROWMAJORSORT_H
+#define QLEVER_SRC_ENGINE_IDTABLE_ROWMAJORSORT_ROWMAJORSORT_H
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <type_traits>
+
+#include "backports/algorithm.h"
+#include "backports/span.h"
+#include "engine/idTable/rowMajorSort/Buffers.h"
+#include "engine/idTable/rowMajorSort/CompareIds.h"
+#include "engine/idTable/rowMajorSort/KeyRows.h"
+#include "engine/idTable/rowMajorSort/Parallelism.h"
+#include "global/Id.h"
+#include "util/Algorithm.h"
+#include "util/Exception.h"
+#include "util/blockSort/BlockIndirectSort.h"
+#include "util/blockSort/BoostSortHeaders.h"
+
+// Sort the rows of an `IdTable` by some of its columns (see `sortIdTable`
+// below). This is much faster than comparing the rows of the column-based
+// table in place: the keys of each row are gathered into a contiguous
+// row-major array (see `KeyRows.h`), which is then sorted with a cheap
+// comparison and without any proxy references (in parallel via
+// `blockIndirectSort`, see `Parallelism.h`), and the columns are permuted
+// accordingly. The sort works in reusable memory, see
+// `Buffers.h`.
+namespace ad_utility::rowMajorSort {
+
+// A comparator for the rows of an `IdTable` can declare that it compares
+// certain columns lexicographically, each of them by a `CompareId` (see
+// `CompareIds.h`), by defining a static member `rowMajorKeyColumns` of type
+// `std::array<size_t, N>` and a member type `RowMajorCompareId`. A sort with
+// such a comparator can then be replaced by `sortIdTable`.
+template <typename Comparator, typename = void>
+constexpr bool hasRowMajorKeyColumns = false;
+template <typename Comparator>
+constexpr bool hasRowMajorKeyColumns<
+    Comparator, std::void_t<decltype(Comparator::rowMajorKeyColumns),
+                            typename Comparator::RowMajorCompareId>> = true;
+
+// Return `true` if the `keyColumns` are exactly all the `numColumns` columns of
+// a table (in any order).
+template <size_t NumKeys>
+bool keysAreAllColumns(size_t numColumns,
+                       const std::array<size_t, NumKeys>& keyColumns) {
+  auto sortedKeys = keyColumns;
+  ql::ranges::sort(sortedKeys);
+  return numColumns == NumKeys &&
+         ql::ranges::adjacent_find(sortedKeys) == sortedKeys.end();
+}
+
+// Return `true` if the table has a column that is not among the `keyColumns`.
+template <size_t NumKeys>
+bool hasNonKeyColumns(size_t numColumns,
+                      const std::array<size_t, NumKeys>& keyColumns) {
+  return !ql::ranges::all_of(
+      ql::views::iota(size_t{0}, numColumns),
+      [&keyColumns](size_t c) { return ad_utility::contains(keyColumns, c); });
+}
+
+// Return `true` if the key rows of `sortIdTable` have to carry the index of
+// their row (see `KeyRow`). This is not the case if the key rows are the
+// complete rows, and rows that are equal by the `CompareId` are identical (see
+// `equivalentIdsAreIdentical`). Then there are no other columns to permute,
+// and the sort is stable without the index.
+template <typename CompareId, size_t NumKeys>
+bool keyRowsNeedRowIndex(size_t numColumns,
+                         const std::array<size_t, NumKeys>& keyColumns) {
+  return !(equivalentIdsAreIdentical<CompareId> &&
+           keysAreAllColumns(numColumns, keyColumns));
+}
+
+// Return the memory in bytes per row that `sortIdTable` with the `CompareId`
+// needs in addition to the table, for a table with `numColumns` columns and
+// the given `keyColumns`: the key rows (see `KeyRow` and
+// `keyRowsNeedRowIndex`), and one `Id` per row as the buffer for permuting the
+// columns that are not keys (if there are any). On top of that, the parallel
+// sort (`blockIndirectSort`) needs one block of key rows per thread, which is
+// independent of the size of the table.
+template <typename CompareId = CompareIds, size_t NumKeys>
+size_t bytesPerRow(size_t numColumns,
+                   const std::array<size_t, NumKeys>& keyColumns) {
+  size_t keyRowBytes = keyRowsNeedRowIndex<CompareId>(numColumns, keyColumns)
+                           ? sizeof(KeyRow<NumKeys, true>)
+                           : sizeof(KeyRow<NumKeys, false>);
+  size_t columnBufferBytes =
+      hasNonKeyColumns(numColumns, keyColumns) ? sizeof(Id) : 0;
+  return keyRowBytes + columnBufferBytes;
+}
+
+// Sort the `keyRows` by the `less` comparator: serially with `pdqsort`, or in
+// parallel (if the `parallelism` allows it) with `blockIndirectSort`.
+template <typename Row, typename Less>
+void sortKeyRows(ql::span<Row> keyRows, const Less& less,
+                 const Parallelism& parallelism) {
+  if (!parallelism.isParallel()) {
+    boost::sort::pdqsort(keyRows.begin(), keyRows.end(), less);
+  } else {
+    blockSort::blockIndirectSort(keyRows, less,
+                                 static_cast<uint32_t>(parallelism.numThreads_),
+                                 parallelism.executor_);
+  }
+}
+
+// The implementation of `sortIdTable` below. If `WithIndex` is `true`, the key
+// rows carry the index of their row, via which the columns that are not keys
+// are permuted.
+template <bool WithIndex, size_t NumKeys, typename Table, typename CompareId>
+void sortIdTableImpl(Table& table,
+                     const std::array<size_t, NumKeys>& keyColumns,
+                     const CompareId& compareId, const Parallelism& parallelism,
+                     Buffers& buffers) {
+  using Row = KeyRow<NumKeys, WithIndex>;
+  const size_t numRows = table.numRows();
+  ql::span<Row> keyRows = buffers.keys_.getAs<Row>(numRows);
+  gatherKeyRows(table, keyColumns, keyRows, parallelism);
+  sortKeyRows(keyRows, LessKeyRow<CompareId>{compareId}, parallelism);
+  ql::span<const Row> sortedKeyRows{keyRows};
+  if constexpr (WithIndex) {
+    if (hasNonKeyColumns(table.numColumns(), keyColumns)) {
+      permuteNonKeyColumns(sortedKeyRows, table, keyColumns,
+                           buffers.columnBuffer_.getAs<Id>(numRows),
+                           parallelism);
+    }
+  }
+  scatterKeyRows(sortedKeyRows, table, keyColumns, parallelism);
+}
+
+// Sort the rows of the `table` (an `IdTable` or `IdTableStatic`, not a view)
+// by the `keyColumns`, compared lexicographically, each of them by the
+// `compareId` (see `CompareIds.h`). By default, this is the order of the
+// `operator<` of `Id`, which is also correct for `Id`s of a local vocabulary.
+// For a sort without such `Id`s, `CompareIdsByBits` gives the same order and
+// needs less memory if the keys are all the columns (see `bytesPerRow`). The
+// sort is stable. It runs serially in the calling thread, unless the
+// `parallelism` says otherwise.
+//
+// The sort works in the `buffers` (see `Buffers`), which keep their memory for
+// the next sort of the caller. Without `buffers`, the sort uses buffers of its
+// own that are freed when it returns. The memory that the sort needs per row
+// is `bytesPerRow`, see there.
+template <size_t NumKeys, typename Table, typename CompareId = CompareIds>
+void sortIdTable(Table& table, const std::array<size_t, NumKeys>& keyColumns,
+                 const CompareId& compareId = {},
+                 const Parallelism& parallelism = {},
+                 Buffers* buffers = nullptr) {
+  static_assert(NumKeys > 0);
+  for (size_t c : keyColumns) {
+    AD_CONTRACT_CHECK(c < table.numColumns());
+  }
+  if (table.numRows() < 2) {
+    return;
+  }
+  Buffers localBuffers;
+  auto& usedBuffers = buffers != nullptr ? *buffers : localBuffers;
+  if (keyRowsNeedRowIndex<CompareId>(table.numColumns(), keyColumns)) {
+    sortIdTableImpl<true>(table, keyColumns, compareId, parallelism,
+                          usedBuffers);
+  } else {
+    sortIdTableImpl<false>(table, keyColumns, compareId, parallelism,
+                           usedBuffers);
+  }
+}
+
+}  // namespace ad_utility::rowMajorSort
+
+#endif  // QLEVER_SRC_ENGINE_IDTABLE_ROWMAJORSORT_ROWMAJORSORT_H
