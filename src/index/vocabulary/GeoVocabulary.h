@@ -87,12 +87,13 @@ inline std::optional<uint64_t> positionOfGeometryStoreGid(
 // this class; the index configuration provides it before the vocabulary is
 // opened.
 //
-// Both writers also parse every valid WKT literal into a persistent
+// Both writers also parse the valid WKT literals into a persistent
 // `sj::GeometryStore` of `libspatialjoin` (files with the
 // `geometryStoreInfix`), under a geometry ID (`gid`) derived from its position
 // (see `geometryStoreGid`), and store the ID of the parsed geometry in its
 // `GeometryInfo` (see `GeometryInfo::getGeometryStoreId`). A spatial join can
-// then use the parsed geometries without parsing the literals again.
+// then use the parsed geometries without parsing the literals again. Points
+// and short lines with two points are not stored (see `parseGeometries`).
 template <typename UnderlyingVocabulary>
 class GeoVocabulary {
  private:
@@ -178,15 +179,19 @@ class GeoVocabulary {
 
   // Return the parsed geometries of the valid WKT literals among the `words`
   // (at the consecutive positions starting at `firstPosition`) for the
-  // `store`, each under its `geometryStoreGid`. A literal is invalid if its
-  // record in `records` is the `invalidGeoInfoBuffer`.
+  // `store`, each under its `geometryStoreGid`, except for the types that the
+  // spatial join parses at query time (see the implementation). A literal is
+  // invalid if its record in `records` is the `invalidGeoInfoBuffer`. Count
+  // the valid literals that `libspatialjoin` rejects in
+  // `numRejectedGeometries`.
   //
   // NOTE: This only reads the `store`, so it is thread-safe and this expensive
   // part of the work for the `store` can run on the thread pool.
   template <typename Words>
   static std::unique_ptr<sj::WriteBatch> parseGeometries(
       sj::GeometryStore& store, const Words& words, uint64_t firstPosition,
-      ql::span<const GeometryInfoBuffer> records);
+      ql::span<const GeometryInfoBuffer> records,
+      std::atomic<size_t>& numRejectedGeometries);
 
   // Add the parsed geometries of the `batch` to the `store` and write the ID
   // of each of them to its record.
@@ -364,6 +369,7 @@ class GeoVocabulary {
     // batches on the thread pool increment them.
     std::atomic<size_t> numInvalidGeometries_ = 0;
     std::atomic<size_t> numInvalidPolygonArea_ = 0;
+    std::atomic<size_t> numRejectedGeometries_ = 0;
     // The words whose `GeometryInfo` has not been computed yet, and the
     // position (in the `geoInfoFile_`) of the first of them.
     std::vector<std::string> currentBatch_;
@@ -419,9 +425,10 @@ class GeoVocabulary {
     std::optional<GeoCellGrid::CellIndex> lastCellIndex_;
     uint64_t numWords_ = 0;
     // Counters for the warnings that `finishImpl` prints. Atomic, because
-    // `precomputePayload` runs on any thread.
+    // `precomputePayload` and `prepare` run on any thread.
     mutable std::atomic<size_t> numInvalidGeometries_ = 0;
     mutable std::atomic<size_t> numInvalidPolygonArea_ = 0;
+    std::atomic<size_t> numRejectedGeometries_ = 0;
     // The writes of the records that are running on the pool, oldest first;
     // bounded, see `appendRecords`.
     std::deque<std::future<void>> pendingWrites_;

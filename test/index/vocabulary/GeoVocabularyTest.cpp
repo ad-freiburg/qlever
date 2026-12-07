@@ -561,25 +561,31 @@ TYPED_TEST(GeoVocabularyUnderlyingVocabTypedTest, GeoCellGridIndices) {
 }
 
 // Test that the `WordWriter` parses the valid geometries into the geometry
-// store under their position, such that a spatial join can use them via the
-// ID and the bounding box in their `GeometryInfo`, without parsing.
+// store under their position, except for points and short lines with two
+// points, such that a spatial join can use them via the ID and the bounding
+// box in their `GeometryInfo`, without parsing.
 TEST(GeoVocabularyTest, GeometryStore) {
   // Two overlapping squares, a line that crosses both, a multipolygon with one
-  // part inside the second square, a square far away and an invalid literal,
-  // and the `gid` of each of them in the geometry store (from its position).
+  // part inside the second square, a square far away, a point, a short line
+  // with two points, a line with trailing input (which only `libspatialjoin`
+  // rejects) and an invalid literal, and the `gid` of each of them in the
+  // geometry store (from its position).
   auto wkt = [](std::string_view content) {
     return absl::StrCat("\"", content, GEO_LITERAL_SUFFIX);
   };
-  std::string line = wkt("LINESTRING(1.5 0, 1.5 3)");
+  std::string line = wkt("LINESTRING(1.5 0, 1.6 1.5, 1.5 3)");
   std::string square1 = wkt("POLYGON((0 0, 2 0, 2 2, 0 2, 0 0))");
   std::string square2 = wkt("POLYGON((1 1, 3 1, 3 3, 1 3, 1 1))");
   std::string multi =
       wkt("MULTIPOLYGON(((10 10, 11 10, 11 11, 10 11, 10 10)), "
           "((2.5 2.5, 2.8 2.5, 2.8 2.8, 2.5 2.8, 2.5 2.5)))");
   std::string farSquare = wkt("POLYGON((50 50, 51 50, 51 51, 50 51, 50 50))");
+  std::string point = wkt("POINT(1.5 1.5)");
+  std::string segment = wkt("LINESTRING(20.3 20.3, 20.3001 20.3001)");
+  std::string trailing = wkt("LINESTRING(1.5 0, 1.6 1.5, 1.5 3) x");
   std::string invalid = wkt("NOTAGEOMETRY");
-  std::vector<std::string> literals{line,  square1,   square2,
-                                    multi, farSquare, invalid};
+  std::vector<std::string> literals{line,  square1, square2,  multi,  farSquare,
+                                    point, segment, trailing, invalid};
   ql::ranges::sort(literals);
   auto gidOf = [&literals](const std::string& literal) {
     return geometryStoreGid(ql::ranges::find(literals, literal) -
@@ -600,12 +606,16 @@ TEST(GeoVocabularyTest, GeometryStore) {
   AnyGeoVocab geoVocab;
   geoVocab.open(filename);
 
-  // Every valid geometry of this test is in the store.
+  // Every valid geometry except the point, the short line with two points and
+  // the line with trailing input is in the store.
   for (size_t i = 0; i < literals.size(); ++i) {
     auto info = geoVocab.getGeoInfo(i);
     EXPECT_EQ(info.has_value(), literals[i] != invalid);
     if (info.has_value()) {
-      EXPECT_TRUE(info.value().getGeometryStoreId().has_value());
+      EXPECT_EQ(info.value().getGeometryStoreId().has_value(),
+                literals[i] != point && literals[i] != segment &&
+                    literals[i] != trailing)
+          << literals[i];
     }
   }
 
@@ -638,7 +648,8 @@ TEST(GeoVocabularyTest, GeometryStore) {
   const uint8_t storeId = cache.addStore(&store);
   sj::SweepEventList events{cfg, ".", filename};
   for (size_t i = 0; i < literals.size(); ++i) {
-    if (auto info = geoVocab.getGeoInfo(i); info.has_value()) {
+    auto info = geoVocab.getGeoInfo(i);
+    if (info.has_value() && info.value().getGeometryStoreId().has_value()) {
       events.add(info.value().getGeometryStoreId().value().id_,
                  ad_utility::detail::boundingBoxToUtilBox(
                      info.value().getBoundingBox()),
