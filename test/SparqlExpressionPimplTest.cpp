@@ -96,7 +96,8 @@ TEST(MakeConjunction, outlivesTheExpressions) {
   EXPECT_EQ(cacheKey(conjunction), cacheKey(parseFilter("?a < ?b && ?b < ?c")));
 }
 
-// Test that splitting the conjunction gives back the expressions.
+// Test that splitting the conjunction gives back the expressions themselves
+// (not wrappers around them, which would hide their type from the caller).
 TEST(MakeConjunction, splitIsTheInverse) {
   std::vector expressions{parseFilter("?a < ?b"), parseFilter("?b < ?c"),
                           parseFilter("?c < ?d")};
@@ -104,9 +105,34 @@ TEST(MakeConjunction, splitIsTheInverse) {
       SparqlExpressionPimpl::makeConjunction(expressions).splitConjunction();
   ASSERT_EQ(split.size(), 3);
   for (size_t i = 0; i < split.size(); ++i) {
+    EXPECT_EQ(split[i].getPimpl(), expressions[i].getPimpl());
     EXPECT_EQ(split[i].getDescriptor(), expressions[i].getDescriptor());
-    EXPECT_EQ(cacheKey(split[i]), cacheKey(expressions[i]));
   }
+}
+
+// Test that an expression that is an `&&` itself is split into its conjuncts
+// when the conjunction is split.
+TEST(MakeConjunction, splitAlsoSplitsTheExpressions) {
+  std::vector expressions{parseFilter("?a < ?b && ?b < ?c"),
+                          parseFilter("?c < ?d")};
+  auto split =
+      SparqlExpressionPimpl::makeConjunction(expressions).splitConjunction();
+  ASSERT_EQ(split.size(), 3);
+  EXPECT_EQ(cacheKey(split[0]), cacheKey(parseFilter("?a < ?b")));
+  EXPECT_EQ(cacheKey(split[1]), cacheKey(parseFilter("?b < ?c")));
+  EXPECT_EQ(split[2].getPimpl(), expressions[1].getPimpl());
+}
+
+// Test that the conjuncts of a split conjunction can be used when the
+// conjunction and the expressions it was made of are gone.
+TEST(MakeConjunction, splitOutlivesTheConjunction) {
+  auto split = [] {
+    std::vector expressions{parseFilter("?a < ?b"), parseFilter("?b < ?c")};
+    return SparqlExpressionPimpl::makeConjunction(expressions)
+        .splitConjunction();
+  }();
+  ASSERT_EQ(split.size(), 2);
+  EXPECT_EQ(cacheKey(split[1]), cacheKey(parseFilter("?b < ?c")));
 }
 
 // Test that in the expression tree, the conjuncts have the children of their
@@ -209,13 +235,16 @@ TEST(MakeConjunction, aggregateAsConjunct) {
       SparqlExpressionPimpl::makeConjunction(expressions).containsAggregate());
 }
 
-// Return the conjunct for `expression` in a conjunction with `?a < ?b`. It
+// Return the conjunct for `expression` in a conjunction with `?a < ?b`, as it
+// is in the expression tree (the child of the `&&` that wraps `expression`). It
 // keeps the conjunction alive.
 SparqlExpressionPimpl makeConjunct(const SparqlExpressionPimpl& expression) {
   std::vector expressions{parseFilter("?a < ?b"), expression};
-  return SparqlExpressionPimpl::makeConjunction(expressions)
-      .splitConjunction()
-      .at(1);
+  auto conjunction = std::make_shared<SparqlExpressionPimpl>(
+      SparqlExpressionPimpl::makeConjunction(expressions));
+  SparqlExpression* conjunct = conjunction->getPimpl()->children()[1].get();
+  return {std::shared_ptr<SparqlExpression>{std::move(conjunction), conjunct},
+          conjunct->descriptor()};
 }
 
 // Test that the conjuncts also forward the functions that have a default

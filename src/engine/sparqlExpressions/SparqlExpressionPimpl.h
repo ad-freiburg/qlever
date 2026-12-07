@@ -163,7 +163,8 @@ class SparqlExpressionPimpl {
 
   // The inverse of `splitConjunction`: Return the logical and `&&` of all
   // `expressions`, which must not be empty. The result shares ownership of the
-  // `expressions` instead of deep-copying them.
+  // `expressions` instead of deep-copying them. Splitting the result gives back
+  // the `expressions` themselves (each split at its own top-level `&&`).
   static SparqlExpressionPimpl makeConjunction(
       ql::span<const SparqlExpressionPimpl> expressions);
 

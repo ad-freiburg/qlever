@@ -13,6 +13,7 @@
 #include "engine/sparqlExpressions/LiteralExpression.h"
 #include "engine/sparqlExpressions/NaryExpression.h"
 #include "engine/sparqlExpressions/SparqlExpression.h"
+#include "util/Algorithm.h"
 
 namespace sparqlExpression {
 
@@ -74,34 +75,17 @@ bool SparqlExpressionPimpl::isResultAlwaysDefined(
   return _pimpl->isResultAlwaysDefined(variableToColumnMap);
 }
 
-// ___________________________________________________________________________
-std::vector<SparqlExpressionPimpl> SparqlExpressionPimpl::splitConjunction()
-    const {
-  std::vector<SparqlExpressionPimpl> result;
-  auto split = [this, &result](SparqlExpression& expression,
-                               auto& self) -> void {
-    if (isAndExpression(expression)) {
-      for (auto& child : expression.children()) {
-        self(*child, self);
-      }
-      return;
-    }
-    // The aliasing constructor of `std::shared_ptr` keeps the complete tree
-    // alive as long as the conjunct is used.
-    result.push_back(SparqlExpressionPimpl{
-        std::shared_ptr<SparqlExpression>{_pimpl, &expression},
-        expression.descriptor()});
-  };
-  split(*_pimpl, split);
-  return result;
-}
-
 namespace {
 // A `SparqlExpression` that shares ownership of a `SparqlExpressionPimpl` and
 // forwards all functions to it, including the children, so it behaves exactly
 // like the wrapped expression.
 // The data members of `SparqlExpression` are not used, as all functions that
 // access them are forwarded.
+//
+// NOTE: Code that inspects the type of an expression with a `dynamic_cast`
+// (like `isAndExpression` or `getComparison`) does not see the type of the
+// wrapped expression. `splitConjunction` therefore returns the wrapped
+// expressions and not the wrappers.
 class SharedExpression : public SparqlExpression {
   SparqlExpressionPimpl wrapped_;
 
@@ -111,6 +95,9 @@ class SharedExpression : public SparqlExpression {
  public:
   explicit SharedExpression(SparqlExpressionPimpl expression)
       : wrapped_{std::move(expression)} {}
+
+  // Return the wrapped expression.
+  const SparqlExpressionPimpl& expression() const { return wrapped_; }
 
   // ___________________________________________________________________________
   const std::string& descriptor() const override {
@@ -278,6 +265,35 @@ static_assert(
     "forwards the functions that access it");
 #endif
 }  // namespace
+
+// ___________________________________________________________________________
+std::vector<SparqlExpressionPimpl> SparqlExpressionPimpl::splitConjunction()
+    const {
+  std::vector<SparqlExpressionPimpl> result;
+  auto split = [this, &result](SparqlExpression& expression,
+                               auto& self) -> void {
+    if (isAndExpression(expression)) {
+      for (auto& child : expression.children()) {
+        self(*child, self);
+      }
+      return;
+    }
+    // A conjunct made by `makeConjunction` is split like the expression it
+    // wraps (the wrapper itself has no type that the caller could inspect).
+    if (const auto* shared =
+            dynamic_cast<const SharedExpression*>(&expression)) {
+      ad_utility::appendVector(result, shared->expression().splitConjunction());
+      return;
+    }
+    // The aliasing constructor of `std::shared_ptr` keeps the complete tree
+    // alive as long as the conjunct is used.
+    result.push_back(SparqlExpressionPimpl{
+        std::shared_ptr<SparqlExpression>{_pimpl, &expression},
+        expression.descriptor()});
+  };
+  split(*_pimpl, split);
+  return result;
+}
 
 // _____________________________________________________________________________
 SparqlExpressionPimpl SparqlExpressionPimpl::makeConjunction(
