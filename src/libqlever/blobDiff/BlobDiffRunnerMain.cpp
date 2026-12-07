@@ -169,7 +169,8 @@ int runApply(int argc, char** argv) {
       "compression-level", po::value(&compressionLevel),
       "The ZSTD compression level of the new blob. It has to be the "
       "`blob.compressionLevel` of the config of the producer to reproduce its "
-      "blob byte for byte.");
+      "blob byte for byte. Ignored for a sectioned diff, whose new blob "
+      "always is the blob of the producer byte for byte.");
   parse(options, argc, argv);
   // The runner is used on trusted files, so the size of the target is not
   // limited.

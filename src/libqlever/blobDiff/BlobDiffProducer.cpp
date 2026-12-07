@@ -30,6 +30,7 @@
 #include "util/Exception.h"
 #include "util/File.h"
 #include "util/FilesystemHelpers.h"
+#include "util/compressionUsingZstd/ZstdWrapper.h"
 #include "util/json.h"
 
 namespace qlever {
@@ -157,6 +158,18 @@ bool sameBytes(const A& a, const B& b) {
   return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size()) == 0;
 }
 
+// Return the options for writing a sectioned blob according to the `config`
+// (`std::nullopt` if the blobs are not sectioned), which reuse the compressed
+// sections of the `previousBlob` (if it is a sectioned blob).
+std::optional<blobCompression::SectionedBlobOptions> sectionedBlobOptions(
+    const BlobDiffConfig& config, ql::span<const char> previousBlob) {
+  if (!config.sectionedBlobs_) {
+    return std::nullopt;
+  }
+  return blobCompression::SectionedBlobOptions{config.averageSectionSize_,
+                                               previousBlob};
+}
+
 // Serialize the pinned results of `qlever` without a base. The blob is written
 // in the new format, so that it keeps the simplification of the geo indices,
 // which the next week needs to extend them (see
@@ -167,6 +180,7 @@ std::vector<char> serializeWithoutBase(const Qlever& qlever,
   serializationConfig.excludedEntryRegexes_ = config.excludedEntryRegexes_;
   serializationConfig.alwaysUseNewFormat_ = true;
   serializationConfig.compressionLevel_ = config.blobCompressionLevel_;
+  serializationConfig.sectioned_ = sectionedBlobOptions(config, {});
   return qlever.serializeVocabAndNamedCacheToCompressedBlob(
       serializationConfig);
 }
@@ -180,24 +194,27 @@ std::vector<char> serializeWithoutBase(const Qlever& qlever,
 // `compressedBaseBlob` does not matter.
 //
 // NOTE: `applyBlobDiffToCompressedBase` verifies the checksum of the
-// decompressed result, so the comparison of the compressed bytes only checks
-// that the recompression is deterministic (it is, because the same ZSTD
-// version compresses the same bytes with the same parameters in this process).
+// decompressed result (or of the patched sections of a sectioned target), so
+// the comparison of the compressed bytes only checks that the recompression is
+// deterministic (it is, because the same ZSTD version compresses the same bytes
+// with the same parameters in this process). If the `compressedTargetBlob` is
+// a sectioned blob, then the diff is a sectioned diff (see
+// `blobDiff::computeBlobDiffOfCompressedBlobs`).
 std::vector<char> computeVerifiedDiff(
     const BlobDiffConfig& config, ql::span<const char> compressedBaseBlob,
     ql::span<const char> compressedTargetBlob) {
-  auto baseBytes = decompressOrThrow(compressedBaseBlob);
-  auto targetBytes = decompressOrThrow(compressedTargetBlob);
   blobDiff::BlobDiffOptions diffOptions;
   diffOptions.compressionLevel_ = config.diffCompressionLevel_;
   diffOptions.checksumType_ = config.diffChecksumType_;
-  auto diffFile = blobDiff::computeBlobDiff(
-      ql::span<const char>{baseBytes.data(), baseBytes.size()},
-      ql::span<const char>{targetBytes.data(), targetBytes.size()},
-      diffOptions);
+  auto diffFile = blobDiff::computeBlobDiffOfCompressedBlobs(
+      compressedBaseBlob, compressedTargetBlob, diffOptions);
+  // The size of the decompressed target is stored in its ZSTD frame header.
+  auto targetSize = ZstdWrapper::tryToGetUncompressedSize(
+      compressedTargetBlob.data(), compressedTargetBlob.size());
+  AD_CORRECTNESS_CHECK(std::holds_alternative<size_t>(targetSize));
   auto applied = blobDiff::applyBlobDiffToCompressedBase(
       compressedBaseBlob, diffFile,
-      ad_utility::MemorySize::bytes(targetBytes.size()),
+      ad_utility::MemorySize::bytes(std::get<size_t>(targetSize)),
       config.blobCompressionLevel_);
   // The diff was just computed from exactly these bytes, so applying it can
   // only fail if `computeBlobDiff` or `applyBlobDiffToCompressedBase` is
@@ -215,6 +232,17 @@ std::vector<char> computeVerifiedDiff(
         "blob does not yield the target compressed blob byte for byte."};
   }
   return diffFile;
+}
+
+// Set the `statistics_` and the `applicationCost_` of the `result`, whose
+// `diffFile_` applies to the `compressedBaseBlob`.
+void setStatistics(BlobDiffProducer::WeeklyResult& result,
+                   ql::span<const char> compressedBaseBlob) {
+  result.applicationCost_ =
+      blobDiff::costOfApplyingBlobDiff(compressedBaseBlob, result.diffFile_);
+  result.statistics_ =
+      absl::StrCat(blobDiff::describeBlobDiff(result.diffFile_), "\n",
+                   result.applicationCost_.toString());
 }
 
 // Implement `BlobDiffProducer::step`. In case of an error, do not roll back
@@ -254,11 +282,12 @@ BlobDiffProducer::WeeklyResult stepImpl(const BlobDiffConfig& config,
   serializationConfig.incremental_ = BlobSerializationConfig::IncrementalBase{
       &base, maxSegments, maxDeadRatio};
   serializationConfig.compressionLevel_ = config.blobCompressionLevel_;
+  serializationConfig.sectioned_ = sectionedBlobOptions(config, previousBlob);
   result.blob_ =
       qlever.serializeVocabAndNamedCacheToCompressedBlob(serializationConfig);
 
   result.diffFile_ = computeVerifiedDiff(config, previousBlob, result.blob_);
-  result.statistics_ = blobDiff::describeBlobDiff(result.diffFile_);
+  setStatistics(result, previousBlob);
 
   // Rotate the state. First write both new files completely next to the
   // current ones, then move them into place. A failure while writing (for
@@ -356,7 +385,7 @@ BlobDiffProducer::WeeklyResult BlobDiffProducer::diffBetween(
   result.blob_.assign(compressedTargetBlob.begin(), compressedTargetBlob.end());
   result.diffFile_ =
       computeVerifiedDiff(config, compressedBaseBlob, compressedTargetBlob);
-  result.statistics_ = blobDiff::describeBlobDiff(result.diffFile_);
+  setStatistics(result, compressedBaseBlob);
   return result;
 }
 
@@ -371,6 +400,31 @@ std::string BlobDiffProducer::inspect(
       absl::StrCat("Blob: ", blob.size(), " bytes compressed, ", bytes.size(),
                    " bytes decompressed, SHA-256 of the decompressed blob ",
                    absl::StrJoin(checksum, "", ad_utility::hexFormatter));
+  if (blobCompression::isSectionedBlob(blob)) {
+    absl::StrAppend(&result, ", ",
+                    blobCompression::describeSectionedBlob(blob));
+  }
+  if (diffFile.has_value() && blobDiff::isSectionedBlobDiff(diffFile.value())) {
+    std::string description;
+    try {
+      description = blobDiff::describeBlobDiff(diffFile.value());
+    } catch (const std::exception& e) {
+      absl::StrAppend(&result, "\nThe diff file is invalid: ", e.what());
+      return result;
+    }
+    // A sectioned diff identifies its base by the hashes of all its sections,
+    // which are only known after reading the base. Applying the diff is cheap
+    // (and validates it completely), so the diff is simply applied.
+    auto applied = blobDiff::applyBlobDiffToCompressedBase(
+        blob, diffFile.value(), ad_utility::MemorySize::max());
+    const auto* error = std::get_if<blobDiff::BlobDiffError>(&applied);
+    absl::StrAppend(
+        &result, "\n", description, "\nThe diff ",
+        error == nullptr
+            ? "applies to this blob."
+            : absl::StrCat("does not apply to this blob: ", error->message_));
+    return result;
+  }
   if (diffFile.has_value()) {
     // Only the header is inspected, nothing is allocated.
     auto header = blobDiff::readBlobDiffHeader(diffFile.value(),

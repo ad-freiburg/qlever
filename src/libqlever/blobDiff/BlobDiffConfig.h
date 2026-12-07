@@ -99,6 +99,16 @@ struct BlobDiffConfig {
   // `sha256`), see `blobDiff::BlobChecksumType`.
   blobDiff::BlobChecksumType diffChecksumType_ =
       blobDiff::BlobChecksumType::none;
+  // If true, the blobs are written as sectioned ZSTD frames with automatic
+  // sections of the given average size (in bytes), and the diffs are
+  // sectioned diffs, which are much cheaper to apply (see
+  // `BlobSerializationConfig::sectioned_` and "SECTIONED DIFFS" in
+  // `blobDiff/BlobDiff.h`). This can be switched on for an existing state
+  // directory (the first diff then applies to the previous ordinary blob).
+  // Applying a sectioned diff requires a version of QLever that supports them,
+  // reading a sectioned blob does not.
+  bool sectionedBlobs_ = false;
+  uint64_t averageSectionSize_ = blobCompression::defaultAverageSectionSize;
 
   // The compaction thresholds for the geo indices, see
   // `BlobSerializationConfig::IncrementalBase`.
@@ -132,8 +142,8 @@ struct BlobDiffConfig {
   // Return a hex string that identifies all settings that influence the
   // content of the index and of the decompressed blob (everything except the
   // geo compaction thresholds, the number of threads, the compression levels
-  // of the blobs and of the diffs, and the checksums of the diffs). Throw like
-  // `readSettingsJson`.
+  // of the blobs and of the diffs, the checksums of the diffs, and the sections
+  // of the blobs). Throw like `readSettingsJson`.
   //
   // NOTE 1: The fingerprint covers the content of the `settingsFile_` (see
   // `readSettingsJson`), not its path. The content is hashed in its parsed

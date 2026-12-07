@@ -573,6 +573,8 @@ std::vector<char> NamedCachedQueryBlobManager::serialize(
   writeBlobHeader(serializer, useNewFormat
                                   ? formatVersionWithSecondaryVocab
                                   : formatVersionWithoutSecondaryVocab);
+  // The ends of the parts of the blob, see `sectioned_` below.
+  const uint64_t headerEnd = serializer.getCurrentPosition();
   // Serialize the index metadata JSON together with the vocabulary, so that the
   // blob is self-contained and the loading side can set up the vocabulary
   // configuration without access to the on-disk index. Without excluded
@@ -588,9 +590,11 @@ std::vector<char> NamedCachedQueryBlobManager::serialize(
         serializer, indexImpl, indexImpl.getVocab().getUnderlyingVocabulary(),
         config.excludedEntryRegexes_);
   }
+  const uint64_t vocabularyEnd = serializer.getCurrentPosition();
   if (useNewFormat) {
     serializer << secondaryVocab;
   }
+  const uint64_t secondaryVocabEnd = serializer.getCurrentPosition();
   const uint16_t entriesVersion =
       useNewFormat ? namedResultCacheSerializer::formatVersion
                    : namedResultCacheSerializer::legacyFormatVersion;
@@ -618,7 +622,30 @@ std::vector<char> NamedCachedQueryBlobManager::serialize(
       entriesVersion);
   auto uncompressed = std::move(serializer).data();
 
-  return compressBlob(uncompressed, config.compressionLevel_);
+  if (!config.sectioned_.has_value()) {
+    return compressBlob(uncompressed, config.compressionLevel_);
+  }
+  // The parts of a sectioned blob (see `BlobCompression.h`):
+  // 1. The header, which is a single section of its own, so that the next
+  //    section does not depend on the format version.
+  // 2. The metadata JSON and the vocabulary, which only change if the index
+  //    changes, and then completely, so they are a single section.
+  // 3. The secondary vocabulary (empty in the old format), whose words are
+  //    only appended, and
+  // 4. the named results, of which typically only small pieces change between
+  //    the blobs of the same index (see `IncrementalBase`), so both are split
+  //    into automatic sections.
+  //
+  // NOTE: The alignment padding of the serializer is part of the following
+  // part, so the boundaries are exactly the positions of the serializer.
+  const std::array<blobCompression::BlobPart, 4> parts{{
+      {headerEnd, false},
+      {vocabularyEnd - headerEnd, false},
+      {secondaryVocabEnd - vocabularyEnd, true},
+      {uncompressed.size() - secondaryVocabEnd, true},
+  }};
+  return blobCompression::compressSectionedBlob(
+      uncompressed, config.compressionLevel_, parts, config.sectioned_.value());
 }
 
 // _____________________________________________________________________________

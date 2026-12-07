@@ -11,8 +11,10 @@
 
 #include <absl/strings/str_cat.h>
 #include <absl/strings/str_format.h>
+#include <sectioned_zstd/SectionedDiff.h>
 
 #include "backports/algorithm.h"
+#include "libqlever/BlobCompression.h"
 #include "libqlever/NamedCachedQueryBlobManager.h"
 #include "util/Exception.h"
 #include "util/TransparentFunctors.h"
@@ -55,6 +57,32 @@ BlobDiffError wrongBaseError() {
       "checksum of the base does not match). A diff can only be applied to "
       "exactly the blob from which it was computed.");
 }
+
+// Convert a span to the span type of `sectioned-zstd`.
+sectioned_zstd::ConstBytes toBytes(ql::span<const char> span) {
+  return sectioned_zstd::ConstBytes{span.data(), span.size()};
+}
+
+// Convert an error of `sectioned-zstd` from applying a sectioned diff to a
+// `BlobDiffError` (see `applyBlobDiffToCompressedBase` in the header).
+BlobDiffError toBlobDiffError(const sectioned_zstd::Error& error) {
+  using Code = sectioned_zstd::ErrorCode;
+  auto type = error.code_ == Code::WrongBase ? ErrorType::wrongBase
+              : error.code_ == Code::LimitExceeded
+                  ? ErrorType::invalidTargetSize
+                  : ErrorType::corruptedPayload;
+  return makeError(
+      type, "The sectioned blob diff cannot be applied: ", error.message_);
+}
+
+// Decompress `compressedBlob` or throw.
+DecompressedBase decompressOrThrow(ql::span<const char> compressedBlob) {
+  auto result = Manager::tryToDecompressBlob(compressedBlob, {});
+  if (auto* error = std::get_if<Manager::BlobError>(&result)) {
+    AD_THROW(absl::StrCat("Could not decompress a blob: ", error->message_));
+  }
+  return std::get<DecompressedBase>(std::move(result));
+}
 }  // namespace
 
 // _____________________________________________________________________________
@@ -76,6 +104,32 @@ std::vector<char> computeBlobDiff(ql::span<const char> base,
   AD_CORRECTNESS_CHECK(writer.getCurrentPosition() == headerSize);
   writer.serializeBytes(payload.data(), payload.size());
   return std::move(writer).data();
+}
+
+// _____________________________________________________________________________
+std::vector<char> computeBlobDiffOfCompressedBlobs(
+    ql::span<const char> compressedBase, ql::span<const char> compressedTarget,
+    const BlobDiffOptions& options) {
+  if (!blobCompression::isSectionedBlob(compressedTarget)) {
+    auto base = decompressOrThrow(compressedBase);
+    auto target = decompressOrThrow(compressedTarget);
+    return computeBlobDiff(ql::span<const char>{base},
+                           ql::span<const char>{target}, options);
+  }
+  sectioned_zstd::DiffOptions diffOptions;
+  diffOptions.patchCompressionLevel_ = options.compressionLevel_;
+  auto diff = sectioned_zstd::computeDiff(
+      toBytes(compressedBase), toBytes(compressedTarget), diffOptions);
+  if (!diff.hasValue()) {
+    AD_THROW(absl::StrCat("Could not compute the sectioned blob diff: ",
+                          diff.error().message_));
+  }
+  return std::move(diff).value();
+}
+
+// _____________________________________________________________________________
+bool isSectionedBlobDiff(ql::span<const char> diffFile) {
+  return sectioned_zstd::isSectionedDiff(toBytes(diffFile));
 }
 
 // _____________________________________________________________________________
@@ -163,6 +217,11 @@ BlobDiffHeaderOrError readBlobDiffHeader(ql::span<const char> diffFile,
 DecompressedBlobOrError applyBlobDiffToDecompressedBase(
     ql::span<const char> base, ql::span<const char> diffFile,
     ad_utility::MemorySize maxTargetSize) {
+  if (isSectionedBlobDiff(diffFile)) {
+    return makeError(ErrorType::needsCompressedBase,
+                     "A sectioned blob diff can only be applied to the "
+                     "compressed base blob");
+  }
   auto headerOrError = readBlobDiffHeader(diffFile, maxTargetSize);
   if (auto* error = std::get_if<BlobDiffError>(&headerOrError)) {
     return std::move(*error);
@@ -206,6 +265,14 @@ BlobOrError applyBlobDiffToCompressedBase(ql::span<const char> compressedBase,
                                           ql::span<const char> diffFile,
                                           ad_utility::MemorySize maxTargetSize,
                                           int compressionLevel) {
+  if (isSectionedBlobDiff(diffFile)) {
+    auto target = sectioned_zstd::applyDiff(
+        toBytes(compressedBase), toBytes(diffFile), maxTargetSize.getBytes());
+    if (!target.hasValue()) {
+      return toBlobDiffError(target.error());
+    }
+    return std::move(target).value();
+  }
   // Run the cheap checks before the (possibly large) base is decompressed:
   // First validate the header of the diff, then compare the size of the
   // decompressed base, which is stored in the header of its ZSTD frame, with
@@ -243,7 +310,73 @@ BlobOrError applyBlobDiffToCompressedBase(ql::span<const char> compressedBase,
 }
 
 // _____________________________________________________________________________
+double BlobDiffApplicationCost::fractionOfBaseDecompressed() const {
+  return baseSize_ == 0 ? 0.0
+                        : static_cast<double>(decompressedBaseBytes_) /
+                              static_cast<double>(baseSize_);
+}
+
+// _____________________________________________________________________________
+double BlobDiffApplicationCost::fractionOfTargetCompressed() const {
+  return targetSize_ == 0 ? 0.0
+                          : static_cast<double>(compressedTargetBytes_) /
+                                static_cast<double>(targetSize_);
+}
+
+// _____________________________________________________________________________
+std::string BlobDiffApplicationCost::toString() const {
+  return absl::StrFormat(
+      "Applying the %s diff decompresses %d of %d bytes of the base (%.1f%%), "
+      "compresses %d of %d bytes of the target (%.1f%%), and copies %d bytes "
+      "of the target in compressed form",
+      isSectioned_ ? "sectioned" : "ordinary", decompressedBaseBytes_,
+      baseSize_, 100.0 * fractionOfBaseDecompressed(), compressedTargetBytes_,
+      targetSize_, 100.0 * fractionOfTargetCompressed(), copiedTargetBytes_);
+}
+
+// _____________________________________________________________________________
+BlobDiffApplicationCost costOfApplyingBlobDiff(
+    ql::span<const char> compressedBase, ql::span<const char> diffFile) {
+  BlobDiffApplicationCost result;
+  if (isSectionedBlobDiff(diffFile)) {
+    auto cost = sectioned_zstd::costOfApplyingDiff(toBytes(compressedBase),
+                                                   toBytes(diffFile));
+    if (!cost.hasValue()) {
+      throw std::runtime_error{absl::StrCat(
+          "The cost of applying the sectioned blob diff cannot be determined: ",
+          cost.error().message_)};
+    }
+    result.isSectioned_ = true;
+    result.baseSize_ = cost->baseSize_;
+    result.targetSize_ = cost->targetSize_;
+    result.decompressedBaseBytes_ = cost->decompressedBaseBytes_;
+    result.copiedTargetBytes_ = cost->copiedTargetBytes_;
+    result.compressedTargetBytes_ = cost->compressedTargetBytes_;
+    return result;
+  }
+  // An ordinary diff decompresses the whole base and compresses the whole
+  // target.
+  auto header = readBlobDiffHeader(diffFile, ad_utility::MemorySize::max());
+  if (auto* error = std::get_if<BlobDiffError>(&header)) {
+    throw std::runtime_error{error->message_};
+  }
+  const auto& validHeader = std::get<BlobDiffHeader>(header);
+  result.baseSize_ = validHeader.baseSize_;
+  result.targetSize_ = validHeader.targetSize_;
+  result.decompressedBaseBytes_ = validHeader.baseSize_;
+  result.compressedTargetBytes_ = validHeader.targetSize_;
+  return result;
+}
+
+// _____________________________________________________________________________
 std::string describeBlobDiff(ql::span<const char> diffFile) {
+  if (isSectionedBlobDiff(diffFile)) {
+    auto summary = sectioned_zstd::describeDiff(toBytes(diffFile));
+    if (!summary.hasValue()) {
+      throw std::runtime_error{summary.error().message_};
+    }
+    return summary->toString();
+  }
   // Only the header is described, nothing is allocated, so any target size is
   // fine.
   auto headerOrError =

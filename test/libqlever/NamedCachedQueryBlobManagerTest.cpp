@@ -11,6 +11,7 @@
 #include <absl/strings/str_cat.h>
 #include <absl/strings/str_replace.h>
 #include <gmock/gmock.h>
+#include <sectioned_zstd/SectionedFrame.h>
 
 #include <array>
 #include <cstdint>
@@ -31,6 +32,7 @@
 #include "backports/span.h"
 #include "index/vocabulary/SecondaryVocabulary.h"
 #include "index/vocabulary/VocabularyTypes.h"
+#include "libqlever/BlobCompression.h"
 #include "libqlever/CanonicalRowOrder.h"
 #include "libqlever/NamedCacheSecondaryVocabRewriter.h"
 #include "libqlever/NamedCachedQueryBlobManager.h"
@@ -489,6 +491,61 @@ TEST(NamedCachedQueryBlobManager, compressionLevel) {
                            ad_utility::MediaType::tsv),
               "?o\n\"a literal\"\n\"another literal\"\n");
   }
+}
+
+// Test that `serialize` writes a sectioned blob if requested: it has the same
+// content as an ordinary blob and can be loaded like one, the header and the
+// vocabulary are single sections, and the vocabulary is a unit of its own.
+TEST(NamedCachedQueryBlobManager, sectionedBlob) {
+  std::string turtle;
+  for (size_t i = 0; i < 2000; ++i) {
+    absl::StrAppend(&turtle, "<s", i, "> <p> \"literal number ", i, "\" .\n");
+  }
+  IndexBuilderConfig config = buildTestIndex(turtle);
+  Qlever source{EngineConfig{config}};
+  source.queryAndPinResultWithName("pin", "SELECT ?s ?o WHERE { ?s <p> ?o }");
+  auto ordinary = source.serializeVocabAndNamedCacheToCompressedBlob();
+  BlobSerializationConfig sectionedConfig;
+  sectionedConfig.sectioned_ = blobCompression::SectionedBlobOptions{
+      blobCompression::minAverageSectionSize, {}};
+  auto sectioned =
+      source.serializeVocabAndNamedCacheToCompressedBlob(sectionedConfig);
+  EXPECT_FALSE(blobCompression::isSectionedBlob(ordinary));
+  ASSERT_TRUE(blobCompression::isSectionedBlob(sectioned));
+  auto content = decompressOrFail(sectioned);
+  EXPECT_EQ(content, decompressOrFail(ordinary));
+
+  auto frame =
+      sectioned_zstd::SectionedFrame::read(
+          sectioned_zstd::ConstBytes{sectioned.data(), sectioned.size()})
+          .value();
+  // The header (magic bytes and format version), then the metadata JSON and
+  // the vocabulary, then the (here empty) secondary vocabulary, then the
+  // automatic sections of the named results.
+  ASSERT_GT(frame.numSections(), 3u);
+  EXPECT_EQ(frame.section(0).size_, 10u);
+  EXPECT_EQ(frame.section(2).size_, 0u);
+  // The vocabulary contains all the literals.
+  auto vocabularyBegin = content.begin() + frame.sectionBegin(1);
+  std::string vocabulary(vocabularyBegin,
+                         vocabularyBegin + frame.section(1).size_);
+  EXPECT_THAT(vocabulary, HasSubstr("literal number 1999"));
+  auto vocabularyUnit = frame.unitOfSection(1).value();
+  EXPECT_EQ(frame.firstSectionOfUnit(vocabularyUnit), 1u);
+  EXPECT_EQ(frame.firstSectionOfUnit(vocabularyUnit + 1), 2u);
+
+  // Writing it again with the sectioned blob as the reusable base gives the
+  // same blob, and the blob can be loaded.
+  sectionedConfig.sectioned_->reusableBase_ = sectioned;
+  EXPECT_EQ(source.serializeVocabAndNamedCacheToCompressedBlob(sectionedConfig),
+            sectioned);
+  Qlever target{EngineConfig{}, /*skipLoading=*/true};
+  target.deserializeVocabAndNamedCacheFromCompressedBlob(sectioned);
+  EXPECT_THAT(
+      target.query("SELECT ?o WHERE { SERVICE "
+                   "ql:cached-result-with-name-pin {} FILTER(?s = <s7>)}",
+                   ad_utility::MediaType::tsv),
+      HasSubstr("literal number 7"));
 }
 
 // _____________________________________________________________________________

@@ -83,8 +83,13 @@ class BlobDiffProducer {
     std::vector<char> blob_;
     std::vector<char> diffFile_;
     // A human-readable description of the diff (see
-    // `blobDiff::describeBlobDiff`).
+    // `blobDiff::describeBlobDiff`), followed by its `applicationCost_`.
     std::string statistics_;
+    // The work that applying the diff to the previous blob takes, in
+    // particular the fraction of the previous (decompressed) blob that has to
+    // be decompressed because it is the reference of a patch (see
+    // `blobDiff::BlobDiffApplicationCost`).
+    blobDiff::BlobDiffApplicationCost applicationCost_;
     // The number of triples that were inserted/deleted in this step.
     size_t numInsertedTriples_ = 0;
     size_t numDeletedTriples_ = 0;
