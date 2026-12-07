@@ -20,6 +20,7 @@
 #include "backports/span.h"
 #include "backports/three_way_comparison.h"
 #include "engine/Result.h"
+#include "engine/idTable/IdColumnByteIO.h"
 #include "engine/idTable/IdTable.h"
 #include "engine/idTable/IdTableConcepts.h"
 #include "global/Id.h"
@@ -575,7 +576,11 @@ class AddCombinedRowToIdTable {
   // The identifier of the current left input, see `LeftRowId`.
   std::uintptr_t leftTableIdentifier() const {
     AD_CORRECTNESS_CHECK(inputLeft().numColumns() > 0);
-    return reinterpret_cast<std::uintptr_t>(inputLeft().getColumn(0).data());
+    // `chunksOf` gives the memory of a column for both layouts of `IdTable`, a
+    // column of the split layout has no `data()`.
+    return reinterpret_cast<std::uintptr_t>(
+        ad_utility::idColumnByteIO::chunksOf(inputLeft().getColumn(0))[0]
+            .data());
   }
 
   // The left row of the first row in the buffers, which must not be empty.

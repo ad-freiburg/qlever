@@ -544,9 +544,9 @@ TEST(AddCombinedRowToTable, rowFilterGetsThePairs) {
 
   EXPECT_THAT(filter.matches_, ElementsAre(FieldsAre(0u, ElementsAre(0u, 0u))));
   // The left input is identified by the address of its first column.
-  EXPECT_THAT(
-      filter.leftTableIdentifiers_,
-      ElementsAre(reinterpret_cast<std::uintptr_t>(left.getColumn(0).data())));
+  EXPECT_THAT(filter.leftTableIdentifiers_,
+              ElementsAre(reinterpret_cast<std::uintptr_t>(
+                  memoryOf(left.getColumn(0)))));
   EXPECT_EQ(filter.leftColumns_, makeIdTableFromVector({{10}, {20}}));
 }
 
@@ -561,7 +561,7 @@ TEST(AddCombinedRowToTable, beforeWritingRowsGetsTheFirstLeftRow) {
   adder.addOptionalRow(1);
   adder.addRow(0, 0);
   const auto leftInput =
-      reinterpret_cast<std::uintptr_t>(left.getColumn(0).data());
+      reinterpret_cast<std::uintptr_t>(memoryOf(left.getColumn(0)));
   EXPECT_THAT(filter.firstLeftRows_,
               ElementsAre(FieldsAre(leftInput, 1u), FieldsAre(leftInput, 0u)));
 }
