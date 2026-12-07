@@ -126,7 +126,8 @@ template <typename V>
 template <typename Words>
 std::unique_ptr<sj::WriteBatch> GeoVocabulary<V>::parseGeometries(
     sj::GeometryStore& store, const Words& words, uint64_t firstPosition,
-    ql::span<const GeometryInfoBuffer> records) {
+    ql::span<const GeometryInfoBuffer> records,
+    std::atomic<size_t>& numRejectedGeometries) {
   AD_CORRECTNESS_CHECK(words.size() == records.size());
   auto geometries = std::make_unique<sj::WriteBatch>();
   GeometryStoreParser parser{&store};
@@ -135,6 +136,20 @@ std::unique_ptr<sj::WriteBatch> GeoVocabulary<V>::parseGeometries(
       parser.parse(words[i], geometryStoreGid(firstPosition + i), *geometries);
     }
   }
+  numRejectedGeometries += parser.getNumInvalid();
+
+  // Leave out the points, the simple lines (two points within one box of the
+  // grid of `libspatialjoin`) and the folded box polygons.
+  //
+  // NOTE: For these, the spatial join takes the coordinates from the bounding
+  // box of the sweep event (see `sj::getSweepEvents`), which is exact only when
+  // the literal is parsed. The bounding box in the `GeometryInfo` is rounded.
+  // These geometries are also cheap to parse.
+  geometries->points.clear();
+  geometries->foldedPoints.clear();
+  geometries->simpleLines.clear();
+  geometries->foldedSimpleLines.clear();
+  geometries->foldedBoxAreas.clear();
   return geometries;
 }
 
@@ -330,8 +345,8 @@ void GeoVocabulary<V>::WordWriter::flushBatch() {
       records.push_back(computeGeoInfoRecord(word, numInvalidGeometries_,
                                              numInvalidPolygonArea_));
     }
-    auto geometries =
-        parseGeometries(*geometryStore_, words, firstPosition, records);
+    auto geometries = parseGeometries(*geometryStore_, words, firstPosition,
+                                      records, numRejectedGeometries_);
     return ComputedBatch{firstPosition, std::move(records),
                          std::move(geometries)};
   };
@@ -380,6 +395,12 @@ void GeoVocabulary<V>::WordWriter::finishImpl() {
     AD_LOG_WARN << "Geometry preprocessing could not compute the area for "
                 << numInvalidPolygonArea_ << " malformed polygon geometr"
                 << (numInvalidPolygonArea_ == 1 ? "y" : "ies") << std::endl;
+  }
+  if (numRejectedGeometries_ > 0) {
+    AD_LOG_WARN << "Geometry preprocessing could not add "
+                << numRejectedGeometries_ << " WKT literal"
+                << (numRejectedGeometries_ == 1 ? "" : "s")
+                << " to the geometry store of the spatial join" << std::endl;
   }
 }
 
@@ -473,7 +494,8 @@ AppendBlock GeoVocabulary<V>::BlockWriter::prepare(WordBlock block) {
   // Parse the valid geometries of the block, which are added to the
   // `geometryStore_` in the append step (see `addToGeometryStore`).
   auto geometries =
-      parseGeometries(*geometryStore_, block.words(), firstPosition, records);
+      parseGeometries(*geometryStore_, block.words(), firstPosition, records,
+                      numRejectedGeometries_);
   return [this,
           batch = ComputedBatch{firstPosition, std::move(records),
                                 std::move(geometries)},
@@ -545,6 +567,12 @@ void GeoVocabulary<V>::BlockWriter::finishImpl() {
     AD_LOG_WARN << "Geometry preprocessing could not compute the area for "
                 << numInvalidPolygonArea_ << " malformed polygon geometr"
                 << (numInvalidPolygonArea_ == 1 ? "y" : "ies") << std::endl;
+  }
+  if (numRejectedGeometries_ > 0) {
+    AD_LOG_WARN << "Geometry preprocessing could not add "
+                << numRejectedGeometries_ << " WKT literal"
+                << (numRejectedGeometries_ == 1 ? "" : "s")
+                << " to the geometry store of the spatial join" << std::endl;
   }
 }
 
