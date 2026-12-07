@@ -126,6 +126,9 @@ class SharedExpression : public SparqlExpression {
   }
 
   // ___________________________________________________________________________
+  void setIsInsideAggregate() override { wrapped().setIsInsideAggregate(); }
+
+  // ___________________________________________________________________________
   ExpressionResult evaluate(EvaluationContext* context) const override {
     return wrapped().evaluate(context);
   }
@@ -236,14 +239,6 @@ class SharedExpression : public SparqlExpression {
  private:
   // ___________________________________________________________________________
   ql::span<Ptr> childrenImpl() override { return wrapped().children(); }
-
-  // ___________________________________________________________________________
-  void setIsInsideAggregate() override {
-    // Unreachable: An aggregate calls this for its children, but the tree from
-    // `makeConjunction` is owned by a `SparqlExpressionPimpl` (via a
-    // `shared_ptr`), so it can never become the child of an aggregate.
-    AD_FAIL();
-  }
 };
 
 #ifdef QLEVER_HAS_REFLECTION

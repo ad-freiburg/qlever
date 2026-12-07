@@ -262,6 +262,20 @@ TEST(MakeConjunction, conjunctsForwardDescriptorAndAggregateFlag) {
 }
 
 // _____________________________________________________________________________
+// Marking a conjunct as inside an aggregate marks the wrapped expression and
+// its children.
+TEST(MakeConjunction, conjunctsForwardSetIsInsideAggregate) {
+  auto expression = parseFilter("?c > 3");
+  auto conjunct = makeConjunct(expression);
+  conjunct.getPimpl()->setIsInsideAggregate();
+  EXPECT_TRUE(conjunct.getPimpl()->isInsideAggregate());
+  EXPECT_TRUE(expression.getPimpl()->isInsideAggregate());
+  for (const auto& child : expression.getPimpl()->childrenForTesting()) {
+    EXPECT_TRUE(child->isInsideAggregate());
+  }
+}
+
+// _____________________________________________________________________________
 TEST(MakeConjunction, emptyListThrows) {
   AD_EXPECT_THROW_WITH_MESSAGE(SparqlExpressionPimpl::makeConjunction({}),
                                ::testing::HasSubstr("!expressions.empty()"));

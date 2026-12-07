@@ -191,6 +191,13 @@ class SparqlExpression {
   // class. Must only be overridden jointly with `setIsInsideAggregate`.
   virtual bool isInsideAggregate() const;
 
+  // After calling this function, `isInsideAggregate()` returns true for this
+  // expression as well as for all its descendants. This function must be
+  // called by all child classes that are aggregate expressions, and is
+  // forwarded by expressions that wrap another one. Must only be overridden
+  // jointly with `isInsideAggregate`.
+  virtual void setIsInsideAggregate();
+
   // Return true iff this expression is evaluated on aggregated data, i.e. it is
   // part of a GROUP BY but not inside an aggregate. In this case the expression
   // only has to produce a single (constant) value per group.
@@ -200,12 +207,6 @@ class SparqlExpression {
   virtual ql::span<SparqlExpression::Ptr> childrenImpl() = 0;
 
  protected:
-  // After calling this function, `isInsideAlias()` (see below) returns true for
-  // this expression as well as for all its descendants. This function must be
-  // called by all child classes that are aggregate expressions. Must only be
-  // overridden jointly with `isInsideAggregate`.
-  virtual void setIsInsideAggregate();
-
   // Helper for `isDeterministic()` in subclasses: return true iff every direct
   // child of this expression is deterministic.
   bool areChildrenDeterministic() const;
