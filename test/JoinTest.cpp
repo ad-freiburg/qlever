@@ -1457,6 +1457,23 @@ TEST(JoinTest, multiColumnJoinUndefInJoinColumns) {
   }
 }
 
+// Test the join on several columns when one of the inputs is empty.
+TEST(JoinTest, multiColumnJoinEmptyInput) {
+  std::vector<std::array<ColumnIndex, 2>> jcls{{0, 0}, {1, 1}};
+  IdTable empty(2, makeAllocator());
+  auto nonEmpty = makeIdTableFromVector({{1, 10, 100}, {2, 20, 200}});
+  EXPECT_EQ(computeJoin(empty, nonEmpty, jcls), IdTable(3, makeAllocator()));
+  EXPECT_EQ(computeJoin(nonEmpty, empty, jcls), IdTable(3, makeAllocator()));
+}
+
+// A `Join` needs at least one join column.
+TEST(JoinTest, joinWithoutJoinColumnsThrows) {
+  auto* qec = ad_utility::testing::getQec();
+  auto tree = idTableToExecutionTree(qec, makeIdTableFromVector({{1}}));
+  std::vector<std::array<ColumnIndex, 2>> noJoinColumns;
+  EXPECT_ANY_THROW(Join(qec, tree, tree, noJoinColumns));
+}
+
 // Test the join when one input is much smaller than the other, s.t. the
 // galloping join is used (see `GALLOP_THRESHOLD`), once with the smaller input
 // on the left and once with the smaller input on the right. Also test that an
