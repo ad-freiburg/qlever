@@ -162,10 +162,11 @@ struct IndexBuilderConfig : CommonConfig {
   // If set to true, the vocabulary is sorted by the Unicode codepoints of the
   // IRIs and literals instead of by the ICU collation of the locale. Then
   // prefix filters match strictly (case- and accent-sensitive), and the order
-  // does not depend on the version of ICU. The index records this, and a
-  // server that loads the index then uses the same order. Without ICU
-  // (`QLEVER_NO_UNICODE`), the codepoint order is always used, so `false` has
-  // no effect then.
+  // does not depend on the version of ICU.
+  //
+  // NOTE: The index records this, and a server that loads the index then uses
+  // the same order. Without ICU (`QLEVER_NO_UNICODE`), the codepoint order is
+  // always used, so `false` has no effect then.
   bool codepointOrder_ = false;
 
   // If set to true, then certain temporary files which are created while

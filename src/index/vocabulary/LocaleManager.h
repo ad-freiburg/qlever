@@ -96,12 +96,14 @@ class LocaleManagerBase {
   };
 
  protected:
-  // The implementation of the codepoint order, which is used by the
-  // `LocaleManagerNoICU` and by the `LocaleManagerICU` if it was constructed
-  // with `codepointOrder == true`. For valid UTF-8, the order of the bytes
-  // (compared as unsigned values, which `std::string_view::compare` does) is
-  // the order of the Unicode codepoints. There are no collation levels, all
-  // levels compare all codepoints.
+  // Compare `a` and `b` by their Unicode codepoints. This is the order of the
+  // `LocaleManagerNoICU` and of a `LocaleManagerICU` that was constructed with
+  // `codepointOrder == true`. It has no collation levels (all levels compare
+  // all codepoints).
+  //
+  // NOTE: For valid UTF-8, the order of the bytes (compared as unsigned
+  // values, which `std::string_view::compare` does) is the order of the
+  // Unicode codepoints.
   static int compareByCodepoints(std::string_view a, std::string_view b) {
     return std::clamp(a.compare(b), -1, 1);
   }
@@ -197,9 +199,9 @@ class LocaleManagerICU : public LocaleManagerBase {
 
   // Move operations and destructor. Moving simply transfers the owned
   // collators (unique pointers) and the movable `icu::Locale`. All of these
-  // move without throwing, so a defaulted move is
-  // genuinely `noexcept`. The moved-from object is left with null collators,
-  // which is a valid but unspecified state that must not be used afterwards.
+  // move without throwing, so a defaulted move is genuinely `noexcept`. The
+  // moved-from object is left with null collators, which is a valid but
+  // unspecified state that must not be used afterwards.
   LocaleManagerICU(LocaleManagerICU&&) noexcept = default;
   LocaleManagerICU& operator=(LocaleManagerICU&&) noexcept = default;
   ~LocaleManagerICU() = default;
@@ -451,12 +453,13 @@ class LocaleManagerNoICU : public LocaleManagerBase {
 
 // Select the ICU or the NoICU locale manager depending on whether the
 // `QLEVER_NO_UNICODE` macro is defined. The macro is defined by the CMake
-// option of the same name. An index records whether its vocabulary is sorted
-// by ICU collation or by codepoints (`has-icu-support` in the index metadata,
-// which is `false` for the codepoint order). A binary with ICU can load both
-// kinds of index (it then uses the `LocaleManagerICU` with the matching
-// `codepointOrder`), a binary without ICU only the latter (see
-// `IndexImpl::applyConfiguration`).
+// option of the same name.
+//
+// NOTE: An index records whether its vocabulary is sorted by ICU collation or
+// by codepoints (`has-icu-support` in the index metadata, which is `false` for
+// the codepoint order). A binary with ICU can load both kinds of index (it
+// then uses the `LocaleManagerICU` with the matching `codepointOrder`), a
+// binary without ICU only the latter (see `IndexImpl::applyConfiguration`).
 #ifdef QLEVER_NO_UNICODE
 using LocaleManager = LocaleManagerNoICU;
 #else

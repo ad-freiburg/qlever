@@ -227,8 +227,10 @@ class IndexImpl {
 
   // If true, the vocabulary (and the text vocabulary) is sorted by the Unicode
   // codepoints of the words instead of by the ICU collation of the locale (see
-  // `LocaleManagerICU`). During the index build, this is set from
-  // `codepointOrderForIndexBuilding_`; when an index is loaded, it is taken
+  // `LocaleManagerICU`).
+  //
+  // NOTE: During the index build, this is set from
+  // `codepointOrderForIndexBuilding_`. When an index is loaded, it is taken
   // from its configuration (see `codepointOrderForBuilding` and
   // `codepointOrderForLoading`). A binary without ICU always uses the
   // codepoint order.
