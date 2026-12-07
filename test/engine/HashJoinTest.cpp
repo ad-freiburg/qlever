@@ -219,8 +219,6 @@ TEST(HashJoin, addBuildChunkWithLocalVocab) {
   EXPECT_EQ(totalRows, 2);
   const auto& partition = join.partitions_[join.getRadixBits(hash)];
   EXPECT_EQ(partition.size(), 2);
-  // // The chunks and their `LocalVocab`s are destroyed now. The `Id`s in the
-  // partitions must still be valid, because `join` has merged the vocabs.
   EXPECT_EQ(partition.at(0)[0].getBits(), hash);
   EXPECT_EQ(partition.at(1)[0].getBits(), hash);
   // `operator==` reads the words, so this only works if `join.localVocab_`
