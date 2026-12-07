@@ -143,6 +143,38 @@ TEST(LibQlever, buildIndexAndRunQuery) {
 #endif
 }
 
+// Test that queries on an index built with `codepointOrder_` sort and filter
+// strings by their Unicode codepoints.
+TEST(LibQlever, codepointOrder) {
+  // Four literals with the codepoint order "B" < "Z" < "a" < "b" (with the ICU
+  // collation, the order would be "a" < "b" < "B" < "Z").
+  std::string filename = "libQleverCodepointOrder.ttl";
+  {
+    auto ofs = ad_utility::makeOfstream(filename);
+    ofs << R"(<s> <p> "a", "b", "B", "Z" .)";
+  }
+  IndexBuilderConfig c;
+  c.inputFiles_.push_back({filename, Filetype::Turtle, std::nullopt});
+  c.baseName_ = "LibQlever.codepointOrder";
+  c.codepointOrder_ = true;
+  Qlever::buildIndex(c);
+  EngineConfig ec{c};
+  Qlever engine{ec};
+  auto tsv = ad_utility::MediaType::tsv;
+
+  // `ORDER BY` and `<` follow the codepoint order.
+  EXPECT_EQ(engine.query("SELECT ?o { <s> <p> ?o } ORDER BY ?o", tsv),
+            "?o\n\"B\"\n\"Z\"\n\"a\"\n\"b\"\n");
+  EXPECT_EQ(engine.query(R"(SELECT ?o { <s> <p> ?o FILTER(?o < "a") })", tsv),
+            "?o\n\"B\"\n\"Z\"\n");
+
+  // A prefix filter matches exactly (with the ICU collation, it would also
+  // match "B").
+  EXPECT_EQ(
+      engine.query(R"(SELECT ?o { <s> <p> ?o FILTER REGEX(?o, "^b") })", tsv),
+      "?o\n\"b\"\n");
+}
+
 // _____________________________________________________________________________
 TEST(LibQlever, buildIndexWithAnExistingGlobalThreadPool) {
   // The global thread pool is created on its first use and cannot be resized

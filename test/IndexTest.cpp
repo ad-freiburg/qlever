@@ -1496,7 +1496,8 @@ TEST(IndexImpl, loadConfigFromOldIndex) {
   EXPECT_EQ(stats, jsonFromFile);
 }
 
-// _____________________________________________________________________________
+// Test that the `has-icu-support` entry of the index configuration determines
+// the order of the vocabulary when the index is loaded.
 TEST(IndexImpl, icuSupportConfiguration) {
   auto index = makeTestIndex("<a> <b> <c> .");
   auto& indexImpl = index.getImpl();
@@ -1539,17 +1540,15 @@ TEST(IndexImpl, icuSupportConfiguration) {
   }
 }
 
-// _____________________________________________________________________________
+// Test the order of the vocabulary for all combinations of the requested order
+// or the order of the index and a binary with or without ICU.
 TEST(IndexImpl, codepointOrderSettings) {
-  // The order of an index build: without ICU, the codepoint order is always
-  // used.
-  for (bool codepointOrder : {false, true}) {
-    for (bool binaryHasIcu : {false, true}) {
-      EXPECT_EQ(
-          IndexImpl::codepointOrderForBuilding(codepointOrder, binaryHasIcu),
-          codepointOrder || !binaryHasIcu);
-    }
-  }
+  // A binary with ICU builds an index with the requested order, a binary
+  // without ICU always uses the codepoint order.
+  EXPECT_FALSE(IndexImpl::codepointOrderForBuilding(false, true));
+  EXPECT_TRUE(IndexImpl::codepointOrderForBuilding(true, true));
+  EXPECT_TRUE(IndexImpl::codepointOrderForBuilding(false, false));
+  EXPECT_TRUE(IndexImpl::codepointOrderForBuilding(true, false));
 
   // The order when an index is loaded.
   auto config = [](std::optional<bool> hasIcuSupport) {
@@ -1573,7 +1572,8 @@ TEST(IndexImpl, codepointOrderSettings) {
   }
 }
 
-// _____________________________________________________________________________
+// Test that an index built with the codepoint order is sorted by codepoints
+// and records this in its configuration.
 TEST(IndexImpl, codepointOrder) {
   // Plain literals that are sorted differently by the ICU collation and by
   // codepoints.

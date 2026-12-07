@@ -148,7 +148,8 @@ TEST(LocaleManagerTest, RaiseThrowsOnIcuError) {
       ::testing::HasSubstr("U_ILLEGAL_ARGUMENT_ERROR"));
 }
 
-// _____________________________________________________________________________
+// Test that a `LocaleManagerICU` with the codepoint order compares exactly
+// like the `LocaleManagerNoICU`.
 TEST(LocaleManagerTest, CodepointOrder) {
   using L = LocaleManager::Level;
   LocaleManagerICU loc{"en", "US", false, true};
