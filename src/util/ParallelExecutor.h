@@ -19,12 +19,12 @@
 #include <memory>
 #include <mutex>
 #include <range/v3/algorithm/fold_left.hpp>
-#include <range/v3/range/primitives.hpp>
 #include <thread>
 #include <type_traits>
 #include <utility>
 #include <vector>
 
+#include "backports/algorithm.h"
 #include "backports/concepts.h"
 #include "util/Exception.h"
 #include "util/Executor.h"
@@ -347,7 +347,7 @@ inline auto splitIntoChunks(size_t numElements, size_t maxNumChunks) {
 template <typename Chunks, typename F>
 void forEachChunkOnExecutor(const qlever::Executor& executor, size_t numThreads,
                             const Chunks& chunks, const F& f) {
-  runIndexedTasksOnExecutor(executor, numThreads, ::ranges::size(chunks),
+  runIndexedTasksOnExecutor(executor, numThreads, ql::ranges::size(chunks),
                             [&chunks, &f](size_t chunkIdx) {
                               auto [begin, end] = chunks[chunkIdx];
                               f(chunkIdx, begin, end);

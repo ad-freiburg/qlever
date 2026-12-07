@@ -49,53 +49,52 @@ constexpr bool hasRowMajorKeyColumns<
     Comparator, std::void_t<decltype(Comparator::rowMajorKeyColumns),
                             typename Comparator::RowMajorCompareId>> = true;
 
-// Return `true` if the `keyColumns` are exactly all the `numColumns` columns of
-// a table (in any order).
+// Whether `sortIdTable` keeps the order of rows that are equal by the
+// comparison. A `Stable` sort needs the index of each row in its key row (see
+// `KeyRow`). An `Unstable` sort can drop that index if the keys are all the
+// columns, because then the key rows are the complete rows and are written back
+// directly, without a permutation of other columns. If there are columns that
+// are not keys, they are permuted via the row index, so that an `Unstable` sort
+// is then stable, too.
+enum class Stability { Stable, Unstable };
+
+// Return `true` if each of the `numColumns` columns of a table is among the
+// `keyColumns` (in any order, possibly more than once).
 template <size_t NumKeys>
 bool keysAreAllColumns(size_t numColumns,
                        const std::array<size_t, NumKeys>& keyColumns) {
-  auto sortedKeys = keyColumns;
-  ql::ranges::sort(sortedKeys);
-  return numColumns == NumKeys &&
-         ql::ranges::adjacent_find(sortedKeys) == sortedKeys.end();
-}
-
-// Return `true` if the table has a column that is not among the `keyColumns`.
-template <size_t NumKeys>
-bool hasNonKeyColumns(size_t numColumns,
-                      const std::array<size_t, NumKeys>& keyColumns) {
-  return !ql::ranges::all_of(
+  return ql::ranges::all_of(
       ql::views::iota(size_t{0}, numColumns),
       [&keyColumns](size_t c) { return ad_utility::contains(keyColumns, c); });
 }
 
 // Return `true` if the key rows of `sortIdTable` have to carry the index of
-// their row (see `KeyRow`). This is not the case if the key rows are the
-// complete rows, and rows that are equal by the `CompareId` are identical (see
-// `equivalentIdsAreIdentical`). Then there are no other columns to permute,
-// and the sort is stable without the index.
-template <typename CompareId, size_t NumKeys>
+// their row (see `KeyRow` and `Stability`): if there are columns that are not
+// keys, which are permuted via the index, or if the sort has to be `Stable`.
+template <size_t NumKeys>
 bool keyRowsNeedRowIndex(size_t numColumns,
-                         const std::array<size_t, NumKeys>& keyColumns) {
-  return !(equivalentIdsAreIdentical<CompareId> &&
-           keysAreAllColumns(numColumns, keyColumns));
+                         const std::array<size_t, NumKeys>& keyColumns,
+                         Stability stability) {
+  return stability == Stability::Stable ||
+         !keysAreAllColumns(numColumns, keyColumns);
 }
 
-// Return the memory in bytes per row that `sortIdTable` with the `CompareId`
+// Return the memory in bytes per row that `sortIdTable` with the `stability`
 // needs in addition to the table, for a table with `numColumns` columns and
 // the given `keyColumns`: the key rows (see `KeyRow` and
 // `keyRowsNeedRowIndex`), and one `Id` per row as the buffer for permuting the
 // columns that are not keys (if there are any). On top of that, the parallel
 // sort (`blockIndirectSort`) needs one block of key rows per thread, which is
 // independent of the size of the table.
-template <typename CompareId = CompareIds, size_t NumKeys>
+template <size_t NumKeys>
 size_t bytesPerRow(size_t numColumns,
-                   const std::array<size_t, NumKeys>& keyColumns) {
-  size_t keyRowBytes = keyRowsNeedRowIndex<CompareId>(numColumns, keyColumns)
+                   const std::array<size_t, NumKeys>& keyColumns,
+                   Stability stability = Stability::Stable) {
+  size_t keyRowBytes = keyRowsNeedRowIndex(numColumns, keyColumns, stability)
                            ? sizeof(KeyRow<NumKeys, true>)
                            : sizeof(KeyRow<NumKeys, false>);
   size_t columnBufferBytes =
-      hasNonKeyColumns(numColumns, keyColumns) ? sizeof(Id) : 0;
+      keysAreAllColumns(numColumns, keyColumns) ? 0 : sizeof(Id);
   return keyRowBytes + columnBufferBytes;
 }
 
@@ -128,7 +127,7 @@ void sortIdTableImpl(Table& table,
   sortKeyRows(keyRows, LessKeyRow<CompareId>{compareId}, parallelism);
   ql::span<const Row> sortedKeyRows{keyRows};
   if constexpr (WithIndex) {
-    if (hasNonKeyColumns(table.numColumns(), keyColumns)) {
+    if (!keysAreAllColumns(table.numColumns(), keyColumns)) {
       permuteNonKeyColumns(sortedKeyRows, table, keyColumns,
                            buffers.columnBuffer_.getAs<Id>(numRows),
                            parallelism);
@@ -141,10 +140,10 @@ void sortIdTableImpl(Table& table,
 // by the `keyColumns`, compared lexicographically, each of them by the
 // `compareId` (see `CompareIds.h`). By default, this is the order of the
 // `operator<` of `Id`, which is also correct for `Id`s of a local vocabulary.
-// For a sort without such `Id`s, `CompareIdsByBits` gives the same order and
-// needs less memory if the keys are all the columns (see `bytesPerRow`). The
-// sort is stable. It runs serially in the calling thread, unless the
-// `parallelism` says otherwise.
+// For a sort without such `Id`s, `CompareIdsByBits` gives the same order. By
+// default, the sort is stable. An `Unstable` sort needs less memory if the keys
+// are all the columns (see `Stability` and `bytesPerRow`). The sort runs
+// serially in the calling thread, unless the `parallelism` says otherwise.
 //
 // The sort works in the `buffers` (see `Buffers`), which keep their memory for
 // the next sort of the caller. Without `buffers`, the sort uses buffers of its
@@ -153,6 +152,7 @@ void sortIdTableImpl(Table& table,
 template <size_t NumKeys, typename Table, typename CompareId = CompareIds>
 void sortIdTable(Table& table, const std::array<size_t, NumKeys>& keyColumns,
                  const CompareId& compareId = {},
+                 Stability stability = Stability::Stable,
                  const Parallelism& parallelism = {},
                  Buffers* buffers = nullptr) {
   static_assert(NumKeys > 0);
@@ -164,7 +164,7 @@ void sortIdTable(Table& table, const std::array<size_t, NumKeys>& keyColumns,
   }
   Buffers localBuffers;
   auto& usedBuffers = buffers != nullptr ? *buffers : localBuffers;
-  if (keyRowsNeedRowIndex<CompareId>(table.numColumns(), keyColumns)) {
+  if (keyRowsNeedRowIndex(table.numColumns(), keyColumns, stability)) {
     sortIdTableImpl<true>(table, keyColumns, compareId, parallelism,
                           usedBuffers);
   } else {

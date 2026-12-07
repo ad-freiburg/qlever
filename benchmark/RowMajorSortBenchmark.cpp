@@ -73,25 +73,26 @@ class RowMajorSortBenchmark : public BenchmarkInterface {
     // The buffers are reused by all the measurements, so that the page faults
     // of their first use are not measured. `CompareIds` needs the most memory.
     Buffers buffers;
-    sortIdTable(table, keyColumns, CompareIds{},
+    sortIdTable(table, keyColumns, CompareIds{}, Stability::Stable,
                 Parallelism{pool.get_executor(), numThreads}, &buffers);
 
-    auto addSortMeasurements = [&](const auto& compareId,
+    auto addSortMeasurements = [&](const auto& compareId, Stability stability,
                                    const std::string& name) {
       for (size_t threads : {size_t{1}, numThreads}) {
         Parallelism parallelism{pool.get_executor(), threads};
         results.addMeasurement(absl::StrCat("sortIdTable, ", name, ", ",
                                             threads, " threads", suffix),
                                [&table, &pristine, &keyColumns, &compareId,
-                                parallelism, &buffers]() {
+                                stability, parallelism, &buffers]() {
                                  table = pristine.clone();
                                  sortIdTable(table, keyColumns, compareId,
-                                             parallelism, &buffers);
+                                             stability, parallelism, &buffers);
                                });
       }
     };
-    addSortMeasurements(CompareIds{}, "CompareIds");
-    addSortMeasurements(CompareIdsByBits{}, "CompareIdsByBits");
+    addSortMeasurements(CompareIds{}, Stability::Stable, "CompareIds");
+    addSortMeasurements(CompareIdsByBits{}, Stability::Unstable,
+                        "CompareIdsByBits, unstable");
 
     // For comparison, the sorts that work directly on the rows of the
     // column-based table: `std::sort`, and `blockIndirectSort` (which is how

@@ -89,10 +89,6 @@ TEST(KeyRows, compareIdsWithLocalVocab) {
   EXPECT_TRUE(CompareIds{}(b, otherA) > 0);
   EXPECT_TRUE(CompareIdsByBits{}(a, otherA) != 0);
   EXPECT_TRUE(CompareIdsByBits{}(a, a) == 0);
-
-  // Only `CompareIdsByBits` declares that equal `Id`s are identical.
-  static_assert(equivalentIdsAreIdentical<CompareIdsByBits>);
-  static_assert(!equivalentIdsAreIdentical<CompareIds>);
 }
 
 // Test that `gatherKeyRows` writes the `Id`s of the key columns (and the row
