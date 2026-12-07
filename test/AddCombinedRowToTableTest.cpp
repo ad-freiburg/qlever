@@ -522,8 +522,7 @@ ad_utility::AddCombinedRowToIdTable makeAdderWithThreeColumns(
       std::move(callback)};
 }
 
-// _____________________________________________________________________________
-// The `OptionalJoinRowFilter` gets the pairs (not the rows from
+// Test that the `OptionalJoinRowFilter` gets the pairs (not the rows from
 // `addOptionalRow`), the identifier of the left input, and the columns of the
 // left input that are part of the result (here without the join column).
 TEST(AddCombinedRowToTable, rowFilterGetsThePairs) {
@@ -550,9 +549,9 @@ TEST(AddCombinedRowToTable, rowFilterGetsThePairs) {
   EXPECT_EQ(filter.leftColumns_, makeIdTableFromVector({{10}, {20}}));
 }
 
-// _____________________________________________________________________________
-// Before the rows of a `flush` are written, the `OptionalJoinRowFilter` gets
-// the left row of the first of them, also if it comes from `addOptionalRow`.
+// Test that before the rows of a `flush` are written, the
+// `OptionalJoinRowFilter` gets the left row of the first of them, also if it
+// comes from `addOptionalRow`.
 TEST(AddCombinedRowToTable, beforeWritingRowsGetsTheFirstLeftRow) {
   auto left = makeIdTableFromVector({{1, 10}, {2, 20}});
   auto right = makeIdTableFromVector({{1, 100}});
@@ -566,9 +565,8 @@ TEST(AddCombinedRowToTable, beforeWritingRowsGetsTheFirstLeftRow) {
               ElementsAre(FieldsAre(leftInput, 1u), FieldsAre(leftInput, 0u)));
 }
 
-// _____________________________________________________________________________
-// The rows that the `OptionalJoinRowFilter` appends before the rows of a
-// `flush` are written come before them and are not filtered.
+// Test that the rows that the `OptionalJoinRowFilter` appends before the rows
+// of a `flush` are written come before them and are not filtered.
 TEST(AddCombinedRowToTable, rowsAppendedBeforeWritingComeFirst) {
   auto left = makeIdTableFromVector({{1, 10}, {1, 20}});
   auto right = makeIdTableFromVector({{1, 100}});
@@ -582,9 +580,8 @@ TEST(AddCombinedRowToTable, rowsAppendedBeforeWritingComeFirst) {
             makeIdTableFromVector({{0, 5, U}, {1, 20, 100}}));
 }
 
-// _____________________________________________________________________________
-// The rows that the `OptionalJoinRowFilter` removes are not part of the
-// result.
+// Test that the rows that the `OptionalJoinRowFilter` removes are not part of
+// the result.
 TEST(AddCombinedRowToTable, rowFilterRemovesRows) {
   auto left = makeIdTableFromVector({{1, 10}, {1, 20}, {1, 30}});
   auto right = makeIdTableFromVector({{1, 100}});
@@ -599,9 +596,8 @@ TEST(AddCombinedRowToTable, rowFilterRemovesRows) {
   }
 }
 
-// _____________________________________________________________________________
-// `finishPreviousLeftRows` writes the buffered rows and lets the filter
-// append rows, which are passed to the blockwise callback with the next
+// Test that `finishPreviousLeftRows` writes the buffered rows and lets the
+// filter append rows, which are passed to the blockwise callback with the next
 // `flush`.
 TEST(AddCombinedRowToTable, appendedRowsArePassedOnWithTheNextFlush) {
   auto left = makeIdTableFromVector({{1, 10}});
@@ -621,8 +617,7 @@ TEST(AddCombinedRowToTable, appendedRowsArePassedOnWithTheNextFlush) {
             makeIdTableFromVector({{1, 10, 100}, {1, 10, U}, {1, 10, 100}}));
 }
 
-// _____________________________________________________________________________
-// Moving the result out finishes the left rows, so the rows that the
+// Test that moving the result out finishes the left rows, so the rows that the
 // filter appends then are part of the result.
 TEST(AddCombinedRowToTable, resultTableFinishesTheLeftRows) {
   auto left = makeIdTableFromVector({{1, 10}});
@@ -634,9 +629,8 @@ TEST(AddCombinedRowToTable, resultTableFinishesTheLeftRows) {
             makeIdTableFromVector({{1, 10, 100}, {1, 10, U}}));
 }
 
-// _____________________________________________________________________________
-// A filter can only be set before the first row is added, and it must not
-// be `nullptr`.
+// Test that a filter can only be set before the first row is added, and it must
+// not be `nullptr`.
 TEST(AddCombinedRowToTable, setRowFilterBeforeTheFirstRow) {
   auto left = makeIdTableFromVector({{1, 10}});
   auto right = makeIdTableFromVector({{1, 100}});

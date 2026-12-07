@@ -36,7 +36,7 @@ sparqlExpression::SparqlExpressionPimpl parseExpression(
   return query._rootGraphPattern._filters.at(0).expression_;
 }
 
-// _____________________________________________________________________________
+// An `IdTable` with the `content` as `IntId`s.
 IdTable intTable(const VectorTable& content) {
   return makeIdTableFromVector(content, IntId);
 }
@@ -120,10 +120,9 @@ struct FilterOnRowAdder {
 
 }  // namespace
 
-// _____________________________________________________________________________
-// The pairs for which the condition doesn't hold are removed. The left row 1
-// (`?y = 20`) only has a match in its second pair, the left row 2 has no
-// match, so it gets a row with UNDEF on the right at the end.
+// Test that the pairs for which the condition doesn't hold are removed. The
+// left row 1 (`?y = 20`) only has a match in its second pair, the left row 2
+// has no match, so it gets a row with UNDEF on the right at the end.
 TEST(OptionalJoinConditionFilter, filterAndAddRowsWithoutMatch) {
   for (size_t bufferSize : {1, 2, 3, 100}) {
     FilterOnRowAdder f{bufferSize};
@@ -148,10 +147,9 @@ TEST(OptionalJoinConditionFilter, filterAndAddRowsWithoutMatch) {
   }
 }
 
-// _____________________________________________________________________________
-// A condition with `&&` (several FILTERs are combined like that) only holds if
-// both parts hold. The pair (40, 50) holds `?y < ?z`, but not `?z < 30`, so the
-// left row 3 has no match anymore.
+// Test that a condition with `&&` (several FILTERs are combined like that) only
+// holds if both parts hold. The pair (40, 50) holds `?y < ?z`, but not
+// `?z < 30`, so the left row 3 has no match anymore.
 TEST(OptionalJoinConditionFilter, conditionWithAndNeedsBothParts) {
   for (bool leftRowsInOrder : {false, true}) {
     FilterOnRowAdder f{100, leftRowsInOrder};
@@ -173,9 +171,8 @@ TEST(OptionalJoinConditionFilter, conditionWithAndNeedsBothParts) {
   }
 }
 
-// _____________________________________________________________________________
-// A left row with several pairs without a match gets only one row with UNDEF:
-// Neither (30, 15) nor (30, 25) holds `?y < ?z`.
+// Test that a left row with several pairs without a match gets only one row
+// with UNDEF: Neither (30, 15) nor (30, 25) holds `?y < ?z`.
 TEST(OptionalJoinConditionFilter, severalPairsWithoutMatchGiveOneRowWithUndef) {
   for (bool leftRowsInOrder : {false, true}) {
     FilterOnRowAdder f{100, leftRowsInOrder, intTable({{1, 30}}),
@@ -187,9 +184,8 @@ TEST(OptionalJoinConditionFilter, severalPairsWithoutMatchGiveOneRowWithUndef) {
   }
 }
 
-// _____________________________________________________________________________
-// A pair without a match after a match doesn't give a row with UNDEF: (10, 15)
-// holds `?y < ?z`, (10, 5) doesn't.
+// Test that a pair without a match after a match doesn't give a row with UNDEF:
+// (10, 15) holds `?y < ?z`, (10, 5) doesn't.
 TEST(OptionalJoinConditionFilter, pairWithoutMatchAfterMatchIsRemoved) {
   for (bool leftRowsInOrder : {false, true}) {
     FilterOnRowAdder f{100, leftRowsInOrder, intTable({{1, 10}}),
@@ -201,10 +197,9 @@ TEST(OptionalJoinConditionFilter, pairWithoutMatchAfterMatchIsRemoved) {
   }
 }
 
-// _____________________________________________________________________________
-// Like `filterAndAddRowsWithoutMatch`, but with the left rows in order. Then
-// the row with UNDEF for the left row 2 takes the place of its pair, so the
-// result stays sorted.
+// Test that with the left rows in order, the result stays sorted: The row with
+// UNDEF for the left row 2 takes the place of its pair. The input is that of
+// `filterAndAddRowsWithoutMatch`.
 TEST(OptionalJoinConditionFilter, leftRowsInOrderKeepTheOrder) {
   for (size_t bufferSize : {1, 2, 3, 100}) {
     FilterOnRowAdder f{bufferSize, true};
@@ -224,12 +219,11 @@ TEST(OptionalJoinConditionFilter, leftRowsInOrderKeepTheOrder) {
   }
 }
 
-// _____________________________________________________________________________
-// With the left rows in order, the pairs of a left row can be split between
-// two calls. The first pair of the left row 1 (`?y = 20`) fails, but the left
-// row might still find a match, so its row with UNDEF is held back. The second
-// pair matches. The callback takes the rows like a lazy join, so it never sees
-// a row with UNDEF that is not part of the result.
+// Test that with the left rows in order, the pairs of a left row can be split
+// between two calls. The first pair of the left row 1 (`?y = 20`) fails, but
+// the left row might still find a match, so its row with UNDEF is held back.
+// The second pair matches. The callback takes the rows like a lazy join, so it
+// never sees a row with UNDEF that is not part of the result.
 TEST(OptionalJoinConditionFilter, leftRowsInOrderHoldBackLastLeftRow) {
   FilterOnRowAdder f{1, true};
   f.takeRows_ = true;
@@ -241,9 +235,9 @@ TEST(OptionalJoinConditionFilter, leftRowsInOrderHoldBackLastLeftRow) {
   EXPECT_EQ(std::move(r).resultTable().size(), 0);
 }
 
-// _____________________________________________________________________________
-// The pairs of the left row 1 (`?y = 20`) are split between three calls. The
-// first two fail, the third matches.
+// Test that a left row whose pairs are split between three calls gets no row
+// with UNDEF if only the pair in the third call matches (left row 1 with
+// `?y = 20`).
 TEST(OptionalJoinConditionFilter, leftRowsInOrderMatchAfterTwoCalls) {
   FilterOnRowAdder f{1, true, intTable({{1, 10}, {1, 20}}),
                      intTable({{1, 15}, {1, 18}, {1, 25}})};
@@ -256,9 +250,8 @@ TEST(OptionalJoinConditionFilter, leftRowsInOrderMatchAfterTwoCalls) {
   EXPECT_EQ(std::move(r).resultTable().size(), 0);
 }
 
-// _____________________________________________________________________________
-// The pairs of the left row 1 (`?y = 20`) are split between two calls. The
-// first matches, the second doesn't, so the left row gets no row with UNDEF.
+// Test that a left row gets no row with UNDEF if its pair in an earlier call
+// matches and its pair in the next call doesn't (left row 1 with `?y = 20`).
 TEST(OptionalJoinConditionFilter, leftRowsInOrderMatchInEarlierCall) {
   FilterOnRowAdder f{1, true, intTable({{1, 20}}),
                      intTable({{1, 25}, {1, 15}})};
@@ -268,10 +261,10 @@ TEST(OptionalJoinConditionFilter, leftRowsInOrderMatchInEarlierCall) {
   EXPECT_EQ(std::move(r).resultTable(), intTable({{1, 20, 25}}));
 }
 
-// _____________________________________________________________________________
-// The left rows 1 and 2 have no match, each is the last left row of its call.
-// Their held back rows with UNDEF are appended when the next call starts with
-// another left row, before its rows are written, so the order is kept.
+// Test that a held back row with UNDEF is appended when the next call starts
+// with another left row, before the rows of that call are written, so the
+// order is kept. The left rows 1 and 2 have no match, each is the last left row
+// of its call.
 TEST(OptionalJoinConditionFilter,
      leftRowsInOrderAppendHeldBackRowBeforeNextCall) {
   FilterOnRowAdder f{1, true};
@@ -284,10 +277,9 @@ TEST(OptionalJoinConditionFilter,
   EXPECT_EQ(std::move(r).resultTable().size(), 0);
 }
 
-// _____________________________________________________________________________
-// The pairs of the left row 1 (`?y = 20`) are split between two calls, and
-// none of them matches. In the second call the left row ends, so its first pair
-// in that call becomes its row with UNDEF.
+// Test that a left row without a match that ends in a later call than it
+// started gets its row with UNDEF in place of its first pair in that later
+// call. The pairs of the left row 1 (`?y = 20`) are split between two calls.
 TEST(OptionalJoinConditionFilter, leftRowsInOrderHeldBackRowEndsInNextCall) {
   FilterOnRowAdder f{2, true, intTable({{1, 20}, {2, 30}}),
                      intTable({{1, 15}, {1, 18}, {1, 19}, {2, 40}})};
@@ -301,8 +293,8 @@ TEST(OptionalJoinConditionFilter, leftRowsInOrderHeldBackRowEndsInNextCall) {
   EXPECT_EQ(f.taken_, intTable({{1, 20, U}, {2, 30, 40}}));
 }
 
-// _____________________________________________________________________________
-// The held back row with UNDEF of the last left row is appended at the end.
+// Test that the held back row with UNDEF of the last left row is appended at
+// the end.
 TEST(OptionalJoinConditionFilter, leftRowsInOrderAppendHeldBackRow) {
   FilterOnRowAdder f{1, true};
   auto& r = f.rowAdder_;
@@ -311,12 +303,11 @@ TEST(OptionalJoinConditionFilter, leftRowsInOrderAppendHeldBackRow) {
   EXPECT_EQ(std::move(r).resultTable(), intTable({{1, 10, 15}, {1, 20, U}}));
 }
 
-// _____________________________________________________________________________
-// The left row 2 has no match, and the left row 3 has no partner. The row
-// without a partner shows that the left row 2 has ended, so its row with UNDEF
-// comes first. With buffer size 1, the row without a partner is the first row
-// of the second call, so `beforeWritingRows` appends the held back row before
-// it. With buffer size 100, both are written in the same call.
+// Test that a row without a partner ends the left row before it: The left row
+// 2 has no match and the left row 3 has no partner, so the row with UNDEF of
+// the left row 2 comes first. With buffer size 1, the row without a partner is
+// the first row of the second call, so `beforeWritingRows` appends the held
+// back row before it. With buffer size 100, both are written in the same call.
 TEST(OptionalJoinConditionFilter, leftRowsInOrderRowWithoutPartnerEndsLeftRow) {
   for (size_t bufferSize : {1, 100}) {
     FilterOnRowAdder f{bufferSize, true};
@@ -328,10 +319,9 @@ TEST(OptionalJoinConditionFilter, leftRowsInOrderRowWithoutPartnerEndsLeftRow) {
   }
 }
 
-// _____________________________________________________________________________
-// Like `leftRowsInOrderRowWithoutPartnerEndsLeftRow`, but the pairs of the left
-// row 1 (`?y = 20`) are split between two calls. In the second call, the row
-// without a partner of the left row 2 shows that the left row 1 has ended.
+// Test that a row without a partner also ends a left row whose pairs are split
+// between two calls: In the second call, the row without a partner of the left
+// row 2 ends the left row 1 (`?y = 20`), which has no match.
 TEST(OptionalJoinConditionFilter,
      leftRowsInOrderRowWithoutPartnerEndsHeldBackRow) {
   FilterOnRowAdder f{2, true, intTable({{1, 20}, {2, 30}}),
@@ -344,9 +334,8 @@ TEST(OptionalJoinConditionFilter,
   EXPECT_EQ(std::move(r).resultTable(), intTable({{1, 20, U}, {2, 30, U}}));
 }
 
-// _____________________________________________________________________________
-// With the left rows in order, a left row that comes after a later one is an
-// error, as its row with UNDEF might already be written.
+// Test that with the left rows in order, a left row that comes after a later
+// one is an error, as its row with UNDEF might already be written.
 TEST(OptionalJoinConditionFilter, leftRowsInOrderThrowIfNotInOrder) {
   FilterOnRowAdder f{100, true};
   auto& r = f.rowAdder_;
@@ -355,11 +344,10 @@ TEST(OptionalJoinConditionFilter, leftRowsInOrderThrowIfNotInOrder) {
   EXPECT_THROW(r.flush(), ad_utility::Exception);
 }
 
-// _____________________________________________________________________________
-// With the left rows in order, the pairs of a left row are consecutive. Here
-// the row without a partner of the left row 2 comes between two pairs of the
-// left row 1, in the same call (buffer size 100) or between two calls (buffer
-// size 1).
+// Test that with the left rows in order, pairs of a left row that are not
+// consecutive are an error. Here the row without a partner of the left row 2
+// comes between two pairs of the left row 1, in the same call (buffer size 100)
+// or between two calls (buffer size 1).
 TEST(OptionalJoinConditionFilter, leftRowsInOrderThrowIfPairsNotConsecutive) {
   for (size_t bufferSize : {1, 100}) {
     FilterOnRowAdder f{bufferSize, true};
@@ -376,8 +364,7 @@ TEST(OptionalJoinConditionFilter, leftRowsInOrderThrowIfPairsNotConsecutive) {
   }
 }
 
-// _____________________________________________________________________________
-// With the left rows in order, the left input may only change after
+// Test that with the left rows in order, the left input may only change after
 // `finishPreviousLeftRows`, otherwise a held back row might lose its local
 // vocab.
 TEST(OptionalJoinConditionFilter, leftRowsInOrderThrowIfLeftInputChanges) {
@@ -394,9 +381,9 @@ TEST(OptionalJoinConditionFilter, leftRowsInOrderThrowIfLeftInputChanges) {
       ad_utility::Exception);
 }
 
-// _____________________________________________________________________________
-// Like `leftRowsInOrderThrowIfLeftInputChanges`, but the left row of the first
-// input has no match yet, so its row with UNDEF is held back.
+// Test that a change of the left input without `finishPreviousLeftRows` also
+// throws if the left row of the first input has no match yet, so that its row
+// with UNDEF is held back.
 TEST(OptionalJoinConditionFilter,
      leftRowsInOrderThrowIfLeftInputChangesWithHeldBackRow) {
   FilterOnRowAdder f{100, true};
@@ -412,9 +399,9 @@ TEST(OptionalJoinConditionFilter,
       ad_utility::Exception);
 }
 
-// _____________________________________________________________________________
-// The row with UNDEF for a left row without a match is only written when the
-// left rows are finished, because the left row might get another partner.
+// Test that the row with UNDEF for a left row without a match is only written
+// when the left rows are finished, because the left row might get another
+// partner.
 TEST(OptionalJoinConditionFilter, finishPreviousLeftRows) {
   FilterOnRowAdder f{1};
   auto& r = f.rowAdder_;
@@ -429,10 +416,9 @@ TEST(OptionalJoinConditionFilter, finishPreviousLeftRows) {
   EXPECT_EQ(f.outOfOrderFilter().numRowsWithoutMatch(), 1u);
 }
 
-// _____________________________________________________________________________
-// The row with UNDEF for a left row without a match takes the values of the
-// left row, also in the join column, which is UNDEF there, but bound in the
-// joined row.
+// Test that the row with UNDEF for a left row without a match takes the values
+// of the left row, also in the join column, which is UNDEF there, but bound in
+// the joined row.
 TEST(OptionalJoinConditionFilter, rowWithoutMatchHasValuesOfLeftRow) {
   FilterOnRowAdder f{100, false, intTable({{U, 10}}), intTable({{1, 5}})};
   f.rowAdder_.addRow(0, 0);
@@ -453,10 +439,9 @@ struct BlockWithLocalVocab {
 };
 }  // namespace
 
-// _____________________________________________________________________________
-// A candidate keeps the local vocab of its left row, even if the row adder has
-// dropped that vocab in the meantime. This happens if the input changes to
-// another left block while the result is empty.
+// Test that a candidate keeps the local vocab of its left row, even if the row
+// adder has dropped that vocab in the meantime. This happens if the input
+// changes to another left block while the result is empty.
 TEST(OptionalJoinConditionFilter, candidatesKeepTheirLocalVocab) {
   auto* qec = getQec();
   auto word = localVocabEntryFromStringRepresentation(
@@ -493,8 +478,7 @@ TEST(OptionalJoinConditionFilter, candidatesKeepTheirLocalVocab) {
   EXPECT_THAT(localVocab.getAllWordsForTesting(), ::testing::Contains(word));
 }
 
-// _____________________________________________________________________________
-// The evaluation of the condition can be cancelled.
+// Test that the evaluation of the condition can be cancelled.
 TEST(OptionalJoinConditionFilter, cancellation) {
   auto handle = std::make_shared<ad_utility::CancellationHandle<>>();
   handle->cancel(ad_utility::CancellationState::MANUAL);
