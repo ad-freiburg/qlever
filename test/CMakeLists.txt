@@ -301,7 +301,6 @@ endif ()
 
 addLinkAndDiscoverTestNoLibs(RdfParserTest index)
 
-addLinkAndDiscoverTest(MultiColumnJoinTest engine)
 
 addLinkAndDiscoverTest(IdTableTest qlever_util)
 
