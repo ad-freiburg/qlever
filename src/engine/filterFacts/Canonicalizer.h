@@ -83,6 +83,19 @@ struct VariableComparison {
                                         number_)
 };
 
+// A disjunction (an `||`) of comparisons of the same variable, which holds if
+// at least one of them holds. For example, `?x IN (1, 2)` holds if `?x = 1` or
+// `?x = 2` holds, and `?x < 10 || ?x > 50` if `?x < 10` or `?x > 50` holds.
+// None of the comparisons is `!=`.
+struct VariableComparisonDisjunction {
+  std::vector<VariableComparison> comparisons_;
+  // Whether the disjunction is negated, so that it holds if none of the
+  // comparisons holds. For example `?x NOT IN (1, 2)` or `!(?x > 35)`.
+  bool isNegated_ = false;
+  QL_DEFINE_DEFAULTED_EQUALITY_OPERATOR(VariableComparisonDisjunction,
+                                        comparisons_, isNegated_)
+};
+
 // Any other expression.
 struct Opaque {};
 
@@ -90,13 +103,17 @@ struct Opaque {};
 // expression and its canonical form.
 struct Conjunct {
   sparqlExpression::SparqlExpressionPimpl expression_;
-  std::variant<DistanceComparison, VariableComparison, Opaque> canonical_;
+  std::variant<DistanceComparison, VariableComparison,
+               VariableComparisonDisjunction, Opaque>
+      canonical_;
 };
 
 // Bring the expression of a FILTER into canonical form: split it at `&&` into
 // its conjuncts, and bring each comparison `distance < number` or
 // `distance <= number` into a `DistanceComparison` (with the number in meters),
-// and each comparison of a variable with a number into a `VariableComparison`.
+// each comparison of a variable with a number into a `VariableComparison`, and
+// each `IN` or `||` of such comparisons on one variable, or its negation with
+// `!`, into a `VariableComparisonDisjunction`.
 // A variable with a definition in `defs` is replaced by its definition (for the
 // distance and the number).
 std::vector<Conjunct> canonicalize(

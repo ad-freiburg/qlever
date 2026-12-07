@@ -43,6 +43,13 @@ std::optional<DistanceBound> recognizeDistanceBound(const Conjunct& conjunct);
 std::optional<VariableComparison> recognizeVariableBound(
     const Conjunct& conjunct);
 
+// Recognize every condition on the numbers of one variable as a
+// `VariableComparisonDisjunction`: a single comparison `?x > c` as `{?x > c}`,
+// `?x != c` as the negation of `{?x = c}`, and a disjunction as it is. The NOTE
+// of `recognizeVariableBound` applies here as well.
+std::optional<VariableComparisonDisjunction>
+recognizeVariableComparisonDisjunction(const Conjunct& conjunct);
+
 }  // namespace filterFacts
 
 #endif  // QLEVER_SRC_ENGINE_FILTERFACTS_RECOGNIZERS_H
