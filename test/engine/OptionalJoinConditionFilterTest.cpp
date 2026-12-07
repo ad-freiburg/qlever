@@ -174,6 +174,34 @@ TEST(OptionalJoinConditionFilter, conditionWithAndNeedsBothParts) {
 }
 
 // _____________________________________________________________________________
+// A left row with several pairs without a match gets only one row with UNDEF:
+// Neither (30, 15) nor (30, 25) holds `?y < ?z`.
+TEST(OptionalJoinConditionFilter, severalPairsWithoutMatchGiveOneRowWithUndef) {
+  for (bool leftRowsInOrder : {false, true}) {
+    FilterOnRowAdder f{100, leftRowsInOrder, intTable({{1, 30}}),
+                       intTable({{1, 15}, {1, 25}})};
+    f.rowAdder_.addRow(0, 0);
+    f.rowAdder_.addRow(0, 1);
+    EXPECT_EQ(std::move(f.rowAdder_).resultTable(), intTable({{1, 30, U}}))
+        << "leftRowsInOrder " << leftRowsInOrder;
+  }
+}
+
+// _____________________________________________________________________________
+// A pair without a match after a match doesn't give a row with UNDEF: (10, 15)
+// holds `?y < ?z`, (10, 5) doesn't.
+TEST(OptionalJoinConditionFilter, pairWithoutMatchAfterMatchIsRemoved) {
+  for (bool leftRowsInOrder : {false, true}) {
+    FilterOnRowAdder f{100, leftRowsInOrder, intTable({{1, 10}}),
+                       intTable({{1, 15}, {1, 5}})};
+    f.rowAdder_.addRow(0, 0);
+    f.rowAdder_.addRow(0, 1);
+    EXPECT_EQ(std::move(f.rowAdder_).resultTable(), intTable({{1, 10, 15}}))
+        << "leftRowsInOrder " << leftRowsInOrder;
+  }
+}
+
+// _____________________________________________________________________________
 // Like `filterAndAddRowsWithoutMatch`, but with the left rows in order. Then
 // the row with UNDEF for the left row 2 takes the place of its pair, so the
 // result stays sorted.
