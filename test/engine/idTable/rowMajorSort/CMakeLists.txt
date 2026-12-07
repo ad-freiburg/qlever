@@ -1,4 +1,4 @@
-addLinkAndDiscoverTestNoLibs(ParallelismTest qlever_util)
+addLinkAndDiscoverTest(ParallelismTest qlever_util)
 
 addLinkAndDiscoverTestNoLibs(BuffersTest qlever_util)
 

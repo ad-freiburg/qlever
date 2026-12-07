@@ -10,7 +10,6 @@
 #include <gtest/gtest.h>
 
 #include <array>
-#include <boost/asio/thread_pool.hpp>
 #include <cstdint>
 #include <vector>
 
@@ -23,6 +22,7 @@
 #include "util/Exception.h"
 
 using namespace ad_utility::rowMajorSort;
+using ad_utility::testing::multiThreadExecutor;
 using rowMajorSortTestHelpers::randomTable;
 
 namespace {
@@ -40,9 +40,7 @@ KeyRow<NumKeys, true> keyRow(std::array<Id, NumKeys> keys, uint64_t index) {
 template <typename Test>
 void seriallyAndInParallel(const Test& test) {
   test(Parallelism{});
-  boost::asio::thread_pool pool{4};
-  test(Parallelism{pool.get_executor(), 4});
-  pool.join();
+  test(Parallelism{multiThreadExecutor(), 4});
 }
 }  // namespace
 

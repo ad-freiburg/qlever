@@ -46,6 +46,6 @@ if (NOT _NO_BENCHMARK)
 
     addAndLinkBenchmark(AllocatorWithLimitBenchmark memorySize)
 
-    addAndLinkBenchmark(RowMajorSortBenchmark engine)
+    addAndLinkBenchmark(RowMajorSortBenchmark engine testUtil)
 
 endif()

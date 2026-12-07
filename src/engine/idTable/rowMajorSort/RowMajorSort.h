@@ -24,6 +24,7 @@
 #include "global/Id.h"
 #include "util/Algorithm.h"
 #include "util/Exception.h"
+#include "util/Views.h"
 #include "util/blockSort/BlockIndirectSort.h"
 #include "util/blockSort/BoostSortHeaders.h"
 
@@ -64,35 +65,41 @@ template <size_t NumKeys>
 bool keysAreAllColumns(size_t numColumns,
                        const std::array<size_t, NumKeys>& keyColumns) {
   return ql::ranges::all_of(
-      ql::views::iota(size_t{0}, numColumns),
+      ad_utility::integerRange(numColumns),
       [&keyColumns](size_t c) { return ad_utility::contains(keyColumns, c); });
 }
 
-// Return `true` if the key rows of `sortIdTable` have to carry the index of
-// their row (see `KeyRow` and `Stability`): if there are columns that are not
-// keys, which are permuted via the index, or if the sort has to be `Stable`.
-template <size_t NumKeys>
-bool keyRowsNeedRowIndex(size_t numColumns,
-                         const std::array<size_t, NumKeys>& keyColumns,
-                         Stability stability) {
-  return stability == Stability::Stable ||
-         !keysAreAllColumns(numColumns, keyColumns);
+// Call `function(withIndex)`, where `withIndex` is `std::true_type` if the key
+// rows of `sortIdTable` have to carry the index of their row (see `KeyRow` and
+// `Stability`), else `std::false_type`, and return the result. The index is
+// needed if there are columns that are not keys, which are permuted via the
+// index, or if the sort has to be `Stable`.
+template <size_t NumKeys, typename Function>
+decltype(auto) callWithRowIndexOrNot(
+    size_t numColumns, const std::array<size_t, NumKeys>& keyColumns,
+    Stability stability, const Function& function) {
+  if (stability == Stability::Stable ||
+      !keysAreAllColumns(numColumns, keyColumns)) {
+    return function(std::true_type{});
+  }
+  return function(std::false_type{});
 }
 
 // Return the memory in bytes per row that `sortIdTable` with the `stability`
 // needs in addition to the table, for a table with `numColumns` columns and
 // the given `keyColumns`: the key rows (see `KeyRow` and
-// `keyRowsNeedRowIndex`), and one `Id` per row as the buffer for permuting the
-// columns that are not keys (if there are any). On top of that, the parallel
-// sort (`blockIndirectSort`) needs one block of key rows per thread, which is
-// independent of the size of the table.
+// `callWithRowIndexOrNot`), and one `Id` per row as the buffer for permuting
+// the columns that are not keys (if there are any). On top of that, the
+// parallel sort (`blockIndirectSort`) needs one block of key rows per thread,
+// which is independent of the size of the table.
 template <size_t NumKeys>
 size_t bytesPerRow(size_t numColumns,
                    const std::array<size_t, NumKeys>& keyColumns,
                    Stability stability = Stability::Stable) {
-  size_t keyRowBytes = keyRowsNeedRowIndex(numColumns, keyColumns, stability)
-                           ? sizeof(KeyRow<NumKeys, true>)
-                           : sizeof(KeyRow<NumKeys, false>);
+  size_t keyRowBytes = callWithRowIndexOrNot(
+      numColumns, keyColumns, stability, [](auto withIndex) {
+        return sizeof(KeyRow<NumKeys, decltype(withIndex)::value>);
+      });
   size_t columnBufferBytes =
       keysAreAllColumns(numColumns, keyColumns) ? 0 : sizeof(Id);
   return keyRowBytes + columnBufferBytes;
@@ -164,13 +171,17 @@ void sortIdTable(Table& table, const std::array<size_t, NumKeys>& keyColumns,
   }
   Buffers localBuffers;
   auto& usedBuffers = buffers != nullptr ? *buffers : localBuffers;
-  if (keyRowsNeedRowIndex(table.numColumns(), keyColumns, stability)) {
-    sortIdTableImpl<true>(table, keyColumns, compareId, parallelism,
-                          usedBuffers);
-  } else {
-    sortIdTableImpl<false>(table, keyColumns, compareId, parallelism,
-                           usedBuffers);
-  }
+  // TODO<joka921> A table with a single column could be sorted directly as a
+  // `ql::span<Id>`, without the key rows and the gathering and scattering
+  // (for an `Unstable` sort, and also for a `Stable` one if equal `Id`s are
+  // identical, as for `CompareIdsByBits`).
+  callWithRowIndexOrNot(table.numColumns(), keyColumns, stability,
+                        [&table, &keyColumns, &compareId, &parallelism,
+                         &usedBuffers](auto withIndex) {
+                          sortIdTableImpl<decltype(withIndex)::value>(
+                              table, keyColumns, compareId, parallelism,
+                              usedBuffers);
+                        });
 }
 
 }  // namespace ad_utility::rowMajorSort

@@ -340,17 +340,18 @@ inline auto splitIntoChunks(size_t numElements, size_t maxNumChunks) {
   return chunkedIotaView(size_t{0}, numElements, chunkSize);
 }
 
-// Call `f(chunkIdx, begin, end)` for each chunk `chunks[chunkIdx] == {begin,
-// end}` of the `chunks` (see `splitIntoChunks`), as one task per chunk on up to
-// `numThreads` threads of the `executor` and in the calling thread (see
-// `runIndexedTasksOnExecutor`). Return only when all the calls are done.
-template <typename Chunks, typename F>
+// Call `processChunk(chunkIdx, begin, end)` for each chunk `chunks[chunkIdx] ==
+// {begin, end}` of the `chunks` (see `splitIntoChunks`), as one task per chunk
+// on up to `numThreads` threads of the `executor` and in the calling thread
+// (see `runIndexedTasksOnExecutor`). Return only when all the calls are done.
+template <typename Chunks, typename ProcessChunk>
 void forEachChunkOnExecutor(const qlever::Executor& executor, size_t numThreads,
-                            const Chunks& chunks, const F& f) {
+                            const Chunks& chunks,
+                            const ProcessChunk& processChunk) {
   runIndexedTasksOnExecutor(executor, numThreads, ql::ranges::size(chunks),
-                            [&chunks, &f](size_t chunkIdx) {
+                            [&chunks, &processChunk](size_t chunkIdx) {
                               auto [begin, end] = chunks[chunkIdx];
-                              f(chunkIdx, begin, end);
+                              processChunk(chunkIdx, begin, end);
                             });
 }
 }  // namespace ad_utility

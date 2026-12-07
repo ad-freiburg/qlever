@@ -12,32 +12,32 @@
 
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/post.hpp>
-#include <boost/asio/thread_pool.hpp>
 #include <boost/asio/use_future.hpp>
-#include <mutex>
 #include <utility>
 #include <vector>
 
+#include "../../../util/IndexTestHelpers.h"
 #include "backports/algorithm.h"
 #include "engine/idTable/rowMajorSort/Parallelism.h"
+#include "util/Synchronized.h"
 
 using ad_utility::rowMajorSort::forRowRanges;
 using ad_utility::rowMajorSort::MIN_ROWS_PER_TASK;
 using ad_utility::rowMajorSort::Parallelism;
+using ad_utility::testing::multiThreadExecutor;
 
 namespace {
 // Return the ranges for which `forRowRanges` with the given arguments calls
 // its function, sorted by their beginning.
 std::vector<std::pair<size_t, size_t>> rangesOfForRowRanges(
     size_t numRows, const Parallelism& parallelism) {
-  std::mutex mutex;
-  std::vector<std::pair<size_t, size_t>> ranges;
+  ad_utility::Synchronized<std::vector<std::pair<size_t, size_t>>> ranges;
   forRowRanges(numRows, parallelism, [&](size_t begin, size_t end) {
-    std::lock_guard lock{mutex};
-    ranges.emplace_back(begin, end);
+    ranges.wlock()->emplace_back(begin, end);
   });
-  ql::ranges::sort(ranges);
-  return ranges;
+  auto result = std::move(*ranges.wlock());
+  ql::ranges::sort(result);
+  return result;
 }
 
 // Check that the `ranges` are non-empty and cover `[0, numRows)` without gaps
@@ -57,21 +57,20 @@ void expectCover(const std::vector<std::pair<size_t, size_t>>& ranges,
 // _____________________________________________________________________________
 TEST(Parallelism, isParallel) {
   EXPECT_FALSE(Parallelism{}.isParallel());
-  boost::asio::thread_pool pool{4};
-  EXPECT_TRUE((Parallelism{pool.get_executor(), 4}.isParallel()));
+  auto executor = multiThreadExecutor();
+  EXPECT_TRUE((Parallelism{executor, 4}.isParallel()));
   // A single thread is never parallel.
-  EXPECT_FALSE((Parallelism{pool.get_executor(), 1}.isParallel()));
+  EXPECT_FALSE((Parallelism{executor, 1}.isParallel()));
   // For an executor that is not the one of a `thread_pool`, it cannot be
   // determined whether the calling thread runs it, so the sort is serial.
   boost::asio::io_context ioContext;
   EXPECT_FALSE((Parallelism{ioContext.get_executor(), 4}.isParallel()));
   // On a thread of the pool itself, the sort is serial.
-  auto isParallelInPool = boost::asio::post(
-      pool.get_executor(), boost::asio::use_future([&pool]() {
-        return Parallelism{pool.get_executor(), 4}.isParallel();
-      }));
+  auto isParallelInPool =
+      boost::asio::post(executor, boost::asio::use_future([&executor]() {
+                          return Parallelism{executor, 4}.isParallel();
+                        }));
   EXPECT_FALSE(isParallelInPool.get());
-  pool.join();
 }
 
 // _____________________________________________________________________________
@@ -86,17 +85,14 @@ TEST(Parallelism, forRowRangesSerial) {
   EXPECT_THAT(rangesOfForRowRanges(large, serial), ElementsAre(Pair(0, large)));
 
   // A parallel `forRowRanges` with few rows is also serial.
-  boost::asio::thread_pool pool{4};
-  Parallelism parallel{pool.get_executor(), 4};
+  Parallelism parallel{multiThreadExecutor(), 4};
   EXPECT_THAT(rangesOfForRowRanges(2 * MIN_ROWS_PER_TASK - 1, parallel),
               ElementsAre(Pair(0, 2 * MIN_ROWS_PER_TASK - 1)));
-  pool.join();
 }
 
 // _____________________________________________________________________________
 TEST(Parallelism, forRowRangesParallel) {
-  boost::asio::thread_pool pool{4};
-  Parallelism parallel{pool.get_executor(), 4};
+  Parallelism parallel{multiThreadExecutor(), 4};
   for (size_t numRows : {2 * MIN_ROWS_PER_TASK, 10 * MIN_ROWS_PER_TASK + 7,
                          100 * MIN_ROWS_PER_TASK + 3}) {
     auto ranges = rangesOfForRowRanges(numRows, parallel);
@@ -105,5 +101,4 @@ TEST(Parallelism, forRowRangesParallel) {
     EXPECT_LE(ranges.size(), 16u);
     expectCover(ranges, numRows);
   }
-  pool.join();
 }

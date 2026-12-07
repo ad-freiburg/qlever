@@ -7,17 +7,20 @@
 // You may not use this file except in compliance with the Apache 2.0 License,
 // which can be found in the `LICENSE` file at the root of the QLever project.
 
+#include <absl/strings/str_cat.h>
+
 #include <algorithm>
 #include <array>
 #include <boost/asio/thread_pool.hpp>
 #include <cstddef>
 #include <cstdint>
-#include <random>
+#include <numeric>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "../benchmark/infrastructure/Benchmark.h"
-#include "absl/strings/str_cat.h"
+#include "../test/util/IdTableHelpers.h"
 #include "backports/algorithm.h"
 #include "engine/idTable/IdTable.h"
 #include "engine/idTable/rowMajorSort/RowMajorSort.h"
@@ -40,24 +43,22 @@ using namespace ad_utility::rowMajorSort;
 // ones in every run. Most `Id`s are vocabulary indices, some are integers, so
 // that the datatypes of the `Id`s differ (which matters for `CompareIds`).
 IdTable randomIdTable(size_t numRows, size_t numColumns) {
-  std::mt19937_64 generator{0xC0FFEE};
-  IdTable table{numColumns, ad_utility::makeUnlimitedAllocator<Id>()};
-  table.resize(numRows);
-  for (auto column : table.getColumns()) {
-    for (auto&& id : column) {
-      uint64_t value = generator() >> 40;
-      id = value % 8 == 0 ? Id::makeFromInt(static_cast<int64_t>(value))
+  ad_utility::SlowRandomIntGenerator<uint64_t> randomValue{
+      0, (uint64_t{1} << 24) - 1, ad_utility::RandomSeed::make(0xC0FFEE)};
+  auto randomId = [&randomValue]() {
+    uint64_t value = randomValue();
+    return value % 8 == 0 ? Id::makeFromInt(static_cast<int64_t>(value))
                           : Id::makeFromVocabIndex(VocabIndex::make(value));
-    }
-  }
-  return table;
+  };
+  std::vector<size_t> allColumns(numColumns);
+  std::iota(allColumns.begin(), allColumns.end(), size_t{0});
+  return createRandomlyFilledIdTable(numRows, numColumns, allColumns, randomId);
 }
 }  // namespace
 
 class RowMajorSortBenchmark : public BenchmarkInterface {
   // Measure the sorts of a random table with `numRows` rows and `numColumns`
-  // columns by the `keyColumns`. Each measurement includes the copy of the
-  // unsorted table, which is measured separately.
+  // columns by the `keyColumns`.
   template <size_t NumKeys>
   void addMeasurements(BenchmarkResults& results, size_t numRows,
                        size_t numColumns,
@@ -67,8 +68,15 @@ class RowMajorSortBenchmark : public BenchmarkInterface {
     IdTable table = pristine.clone();
     const auto suffix = absl::StrCat(" (", numRows, " rows, ", numColumns,
                                      " columns, ", NumKeys, " keys)");
-    results.addMeasurement(absl::StrCat("copy of the table", suffix),
-                           [&table, &pristine]() { table = pristine.clone(); });
+    // Measure the `sort` of the `table` (in place). Each sort needs the same
+    // unsorted table, which is restored before the measurement and thus not
+    // measured (`addMeasurement` runs the measured function immediately).
+    auto addSortMeasurement = [&results, &table, &pristine, &suffix](
+                                  const std::string& name, const auto& sort) {
+      table = pristine.clone();
+      results.addMeasurement(absl::StrCat(name, suffix),
+                             [&table, &sort]() { sort(table); });
+    };
 
     // The buffers are reused by all the measurements, so that the page faults
     // of their first use are not measured. `CompareIds` needs the most memory.
@@ -80,14 +88,12 @@ class RowMajorSortBenchmark : public BenchmarkInterface {
                                    const std::string& name) {
       for (size_t threads : {size_t{1}, numThreads}) {
         Parallelism parallelism{pool.get_executor(), threads};
-        results.addMeasurement(absl::StrCat("sortIdTable, ", name, ", ",
-                                            threads, " threads", suffix),
-                               [&table, &pristine, &keyColumns, &compareId,
-                                stability, parallelism, &buffers]() {
-                                 table = pristine.clone();
-                                 sortIdTable(table, keyColumns, compareId,
-                                             stability, parallelism, &buffers);
-                               });
+        addSortMeasurement(
+            absl::StrCat("sortIdTable, ", name, ", ", threads, " threads"),
+            [&](IdTable& toSort) {
+              sortIdTable(toSort, keyColumns, compareId, stability, parallelism,
+                          &buffers);
+            });
       }
     };
     addSortMeasurements(CompareIds{}, Stability::Stable, "CompareIds");
@@ -106,22 +112,17 @@ class RowMajorSortBenchmark : public BenchmarkInterface {
       }
       return false;
     };
-    results.addMeasurement(
-        absl::StrCat("in-place sort of the rows, 1 thread", suffix),
-        [&table, &pristine, &lessRow]() {
-          table = pristine.clone();
-          ql::ranges::sort(table, lessRow);
-        });
+    addSortMeasurement(
+        "in-place sort of the rows, 1 thread",
+        [&lessRow](IdTable& toSort) { ql::ranges::sort(toSort, lessRow); });
     for (size_t threads : {size_t{1}, numThreads}) {
-      results.addMeasurement(absl::StrCat("blockIndirectSort of the rows, ",
-                                          threads, " threads", suffix),
-                             [&table, &pristine, &lessRow, &pool, threads]() {
-                               table = pristine.clone();
-                               ad_utility::blockSort::blockIndirectSort(
-                                   table, lessRow,
-                                   static_cast<uint32_t>(threads),
-                                   pool.get_executor());
-                             });
+      addSortMeasurement(
+          absl::StrCat("blockIndirectSort of the rows, ", threads, " threads"),
+          [&lessRow, &pool, threads](IdTable& toSort) {
+            ad_utility::blockSort::blockIndirectSort(
+                toSort, lessRow, static_cast<uint32_t>(threads),
+                pool.get_executor());
+          });
     }
   }
 

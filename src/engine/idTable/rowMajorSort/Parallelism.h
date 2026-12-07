@@ -52,23 +52,26 @@ struct Parallelism {
 // number, `forRowRanges` runs serially.
 constexpr size_t MIN_ROWS_PER_TASK = 1 << 14;
 
-// Call `f(begin, end)` for disjoint non-empty ranges `[begin, end)` that cover
+// Call `processRange(begin, end)` for disjoint non-empty ranges `[begin, end)`
+// that cover
 // `[0, numRows)`, in parallel if the `parallelism` allows it. Return only when
 // all the calls are done.
-template <typename F>
-void forRowRanges(size_t numRows, const Parallelism& parallelism, const F& f) {
+template <typename ProcessRange>
+void forRowRanges(size_t numRows, const Parallelism& parallelism,
+                  const ProcessRange& processRange) {
   if (!parallelism.isParallel() || numRows < 2 * MIN_ROWS_PER_TASK) {
     if (numRows > 0) {
-      f(size_t{0}, numRows);
+      processRange(size_t{0}, numRows);
     }
     return;
   }
   const size_t maxNumChunks =
       std::min(numRows / MIN_ROWS_PER_TASK, parallelism.numThreads_ * 4);
-  forEachChunkOnExecutor(parallelism.executor_, parallelism.numThreads_,
-                         splitIntoChunks(numRows, maxNumChunks),
-                         [&f]([[maybe_unused]] size_t chunkIdx, size_t begin,
-                              size_t end) { f(begin, end); });
+  forEachChunkOnExecutor(
+      parallelism.executor_, parallelism.numThreads_,
+      splitIntoChunks(numRows, maxNumChunks),
+      [&processRange]([[maybe_unused]] size_t chunkIdx, size_t begin,
+                      size_t end) { processRange(begin, end); });
 }
 
 }  // namespace ad_utility::rowMajorSort

@@ -32,6 +32,7 @@
 #include "util/Exception.h"
 
 using namespace ad_utility::rowMajorSort;
+using ad_utility::testing::multiThreadExecutor;
 using rowMajorSortTestHelpers::randomId;
 using rowMajorSortTestHelpers::randomTable;
 
@@ -45,16 +46,14 @@ IdTable expectedResult(const IdTable& table,
                        const std::array<size_t, NumKeys>& keyColumns,
                        const CompareId& compareId) {
   auto less = [&table, &keyColumns, &compareId](size_t a, size_t b) {
-    for (size_t k : keyColumns) {
-      auto order = compareId(table(a, k), table(b, k));
-      if (order != 0) {
-        return order < 0;
-      }
-    }
-    return false;
+    auto lessId = [&compareId](Id x, Id y) { return compareId(x, y) < 0; };
+    return ql::ranges::lexicographical_compare(
+        keyColumns, keyColumns, lessId,
+        [&table, a](size_t k) { return table(a, k); },
+        [&table, b](size_t k) { return table(b, k); });
   };
-  auto indices = ::ranges::views::iota(size_t{0}, table.numRows()) |
-                 ::ranges::to<std::vector>();
+  auto indices =
+      ad_utility::integerRange(table.numRows()) | ::ranges::to<std::vector>();
   ql::ranges::stable_sort(indices, less);
   IdTable result{table.numColumns(), table.getAllocator()};
   result.resize(table.numRows());
@@ -68,17 +67,17 @@ IdTable expectedResult(const IdTable& table,
   return result;
 }
 
-// Return the bits of all the `Id`s of the `table`, column by column. Two tables
-// with equal bits are identical, also if they contain `Id`s of a local
-// vocabulary that are equal (by `operator==`), but not identical.
-std::vector<Id::T> bitsOf(const IdTable& table) {
-  std::vector<Id::T> result;
-  for (const auto& column : table.getColumns()) {
-    for (Id id : column) {
-      result.push_back(id.getBits());
-    }
-  }
-  return result;
+// Return `true` if the `Id`s of the two tables have the same bits. Then the
+// tables are identical, also if they contain `Id`s of a local vocabulary that
+// are equal (by `operator==`), but not identical.
+bool areIdentical(const IdTable& a, const IdTable& b) {
+  auto sameBits = [](Id x, Id y) { return x.getBits() == y.getBits(); };
+  return a.numColumns() == b.numColumns() &&
+         ql::ranges::all_of(ad_utility::integerRange(a.numColumns()),
+                            [&a, &b, &sameBits](size_t c) {
+                              return ql::ranges::equal(
+                                  a.getColumn(c), b.getColumn(c), sameBits);
+                            });
 }
 
 // Sort the `input` with the given `keyColumns`, `compareId`, and
@@ -92,11 +91,10 @@ void testSort(const IdTable& input,
               const std::array<size_t, NumKeys>& keyColumns,
               const CompareId& compareId, const Parallelism& parallelism) {
   auto expectedTable = expectedResult(input, keyColumns, compareId);
-  auto expected = bitsOf(expectedTable);
   {
     IdTable table = input.clone();
     sortIdTable(table, keyColumns, compareId, Stability::Stable, parallelism);
-    EXPECT_EQ(bitsOf(table), expected);
+    EXPECT_TRUE(areIdentical(table, expectedTable));
   }
   {
     IdTable table = input.clone();
@@ -104,13 +102,13 @@ void testSort(const IdTable& input,
     EXPECT_EQ(table, expectedTable);
     // With `CompareIdsByBits`, rows that are equal are identical.
     if constexpr (std::is_same_v<CompareId, CompareIdsByBits>) {
-      EXPECT_EQ(bitsOf(table), expected);
+      EXPECT_TRUE(areIdentical(table, expectedTable));
     }
   }
   if constexpr (NumStaticCols != 0) {
     auto table = input.clone().toStatic<NumStaticCols>();
     sortIdTable(table, keyColumns, compareId, Stability::Stable, parallelism);
-    EXPECT_EQ(bitsOf(std::move(table).toDynamic()), expected);
+    EXPECT_TRUE(areIdentical(std::move(table).toDynamic(), expectedTable));
   }
 }
 
@@ -130,19 +128,16 @@ void testSort(size_t numRows, size_t numColumns,
 template <typename Test>
 void forAllComparisonsAndParallelisms(const Test& test,
                                       bool onlyParallel = false) {
-  boost::asio::thread_pool pool{8};
-  auto forAllParallelisms = [&test, &pool,
-                             onlyParallel](const auto& compareId) {
-    test(compareId, Parallelism{pool.get_executor(), 8});
+  auto forAllParallelisms = [&test, onlyParallel](const auto& compareId) {
+    test(compareId, Parallelism{multiThreadExecutor(), 4});
     if (!onlyParallel) {
       test(compareId, Parallelism{});
       // A parallelism of one is serial, whatever the executor.
-      test(compareId, Parallelism{pool.get_executor(), 1});
+      test(compareId, Parallelism{multiThreadExecutor(), 1});
     }
   };
   forAllParallelisms(CompareIds{});
   forAllParallelisms(CompareIdsByBits{});
-  pool.join();
 }
 
 // Return a random `Id` that is either a `randomId` or an `Id` of a local
@@ -232,9 +227,8 @@ TEST(RowMajorSort, veryLargeTables) {
 // vocabularies, some of which are equal, but not identical. The sort must
 // still be stable, also if the keys are all the columns.
 TEST(RowMajorSort, localVocab) {
-  boost::asio::thread_pool pool{8};
   for (const Parallelism& parallelism :
-       {Parallelism{}, Parallelism{pool.get_executor(), 8}}) {
+       {Parallelism{}, Parallelism{multiThreadExecutor(), 4}}) {
     for (size_t numRows : {1000u, 200'000u}) {
       auto input = randomTable(numRows, 3, 20, &randomIdWithLocalVocab);
       testSort<3, 3>(input, {2, 0, 1}, CompareIds{}, parallelism);
@@ -243,12 +237,11 @@ TEST(RowMajorSort, localVocab) {
       IdTable table = input.clone();
       sortIdTable(table, std::array<size_t, 1>{1}, {}, Stability::Stable,
                   parallelism);
-      EXPECT_EQ(bitsOf(table),
-                bitsOf(expectedResult(input, std::array<size_t, 1>{1},
-                                      CompareIds{})));
+      EXPECT_TRUE(areIdentical(
+          table,
+          expectedResult(input, std::array<size_t, 1>{1}, CompareIds{})));
     }
   }
-  pool.join();
 }
 
 // Test that the sorts work in the given `Buffers`, reuse them for the next
@@ -256,8 +249,7 @@ TEST(RowMajorSort, localVocab) {
 TEST(RowMajorSort, explicitBuffers) {
   constexpr size_t numRows = 200'000;
   constexpr std::array<size_t, 4> keyColumns{3, 1, 2, 0};
-  boost::asio::thread_pool pool{8};
-  Parallelism parallelism{pool.get_executor(), 8};
+  Parallelism parallelism{multiThreadExecutor(), 4};
   Buffers buffers;
   EXPECT_EQ(buffers.numBytes(), 0u);
 
@@ -292,15 +284,14 @@ TEST(RowMajorSort, explicitBuffers) {
   EXPECT_EQ(input, expected);
   EXPECT_EQ(buffers.numBytes(), 1000 * bytesPerRow(3, twoKeys));
   EXPECT_EQ(buffers.columnBuffer_.numBytes(), 1000 * sizeof(Id));
-  pool.join();
 }
 
 // _____________________________________________________________________________
 TEST(RowMajorSort, bytesPerRow) {
   // All the columns are keys, and the sort is `Unstable`: only the key rows of
-  // the keys.
+  // the keys (see `KeyRow` for the C++17 build).
   EXPECT_EQ(bytesPerRow(3, std::array<size_t, 3>{2, 0, 1}, Stability::Unstable),
-            3 * sizeof(Id));
+            sizeof(KeyRow<3, false>));
   // A `Stable` sort (the default) also needs the index of the row.
   EXPECT_EQ(bytesPerRow(3, std::array<size_t, 3>{2, 0, 1}),
             sizeof(KeyRow<3, true>));
@@ -323,13 +314,17 @@ TEST(RowMajorSort, keysAreAllColumnsAndRowIndex) {
   EXPECT_FALSE(keysAreAllColumns(2, std::array<size_t, 2>{0, 0}));
   EXPECT_TRUE(keysAreAllColumns(2, std::array<size_t, 3>{0, 1, 1}));
 
-  constexpr auto Stable = Stability::Stable;
-  constexpr auto Unstable = Stability::Unstable;
-  EXPECT_FALSE(
-      keyRowsNeedRowIndex(3, std::array<size_t, 3>{2, 0, 1}, Unstable));
-  EXPECT_TRUE(keyRowsNeedRowIndex(4, std::array<size_t, 3>{2, 0, 1}, Unstable));
-  EXPECT_TRUE(keyRowsNeedRowIndex(3, std::array<size_t, 3>{2, 0, 1}, Stable));
-  EXPECT_TRUE(keyRowsNeedRowIndex(4, std::array<size_t, 3>{2, 0, 1}, Stable));
+  // Return whether `callWithRowIndexOrNot` calls its function with the row
+  // index.
+  auto withIndex = [](size_t numColumns, Stability stability) {
+    return callWithRowIndexOrNot(
+        numColumns, std::array<size_t, 3>{2, 0, 1}, stability,
+        [](auto withIndex) { return decltype(withIndex)::value; });
+  };
+  EXPECT_FALSE(withIndex(3, Stability::Unstable));
+  EXPECT_TRUE(withIndex(4, Stability::Unstable));
+  EXPECT_TRUE(withIndex(3, Stability::Stable));
+  EXPECT_TRUE(withIndex(4, Stability::Stable));
 }
 
 // _____________________________________________________________________________

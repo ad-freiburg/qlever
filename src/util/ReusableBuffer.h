@@ -14,6 +14,7 @@
 #include <memory>
 #include <type_traits>
 
+#include "backports/memory.h"
 #include "backports/span.h"
 
 namespace ad_utility {
@@ -37,11 +38,13 @@ class ReusableBuffer {
                   std::is_trivially_destructible_v<T>);
     const size_t numBytes = numElements * sizeof(T);
     if (numBytes_ < numBytes) {
+      // Free the old memory first, so that the old and the new memory are
+      // never held at the same time.
       release();
       // NOTE: The array is default-initialized, so the memory is not touched
       // here (which matters, because the sorts that use these buffers write
       // all of it anyway).
-      data_.reset(new std::byte[numBytes]);
+      data_ = ql::make_unique_for_overwrite<std::byte[]>(numBytes);
       numBytes_ = numBytes;
     }
     return {reinterpret_cast<T*>(data_.get()), numElements};
