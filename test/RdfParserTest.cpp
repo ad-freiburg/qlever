@@ -774,6 +774,37 @@ TEST(RdfParserTest, numericLiteralErrorBehavior) {
   runCommonTests(ctreParser());
 }
 
+// Test that numeric escapes of UTF-16 surrogates and of values above U+10FFFF
+// are an error in literals and in IRIs.
+TEST(RdfParserTest, invalidNumericEscapes) {
+  auto runTests = [](auto parser, ad_utility::source_location loc =
+                                      AD_CURRENT_SOURCE_LOC()) {
+    auto trace = generateLocationTrace(loc);
+    // A surrogate pair, a lone surrogate, a surrogate with eight digits, a
+    // value above U+10FFFF and a surrogate pair in an IRI.
+    for (std::string_view input :
+         {R"(<a> <b> "\uD808\uDEC0"@akk .)", R"(<a> <b> "\uDEC0" .)",
+          R"(<a> <b> "\U0000D808" .)", R"(<a> <b> "\U00110000" .)",
+          R"(<a\uD808\uDEC0> <b> <c> .)"}) {
+      expectParseFailure(parser, input, "numeric escape sequence for U+");
+    }
+
+    // With `invalidLiteralsAreSkipped_`, a triple with such a literal is
+    // skipped, but such an IRI is still an error.
+    parser.settings().invalidLiteralsAreSkipped_ = true;
+    EXPECT_THAT(
+        parseAllTriples(
+            parser,
+            R"(<a> <b> "\uD808\uDEC0"@akk . <c> <d> "\U000122C0"@akk .)"),
+        ::testing::ElementsAre(TurtleTriple{iri("<c>"), iri("<d>"),
+                                            lit("\"\U000122C0\"", "@akk")}));
+    expectParseFailure(parser, R"(<a\uD808> <b> <c> .)",
+                       "numeric escape sequence for U+");
+  };
+  runTests(re2Parser());
+  runTests(ctreParser());
+}
+
 TEST(RdfParserTest, DateLiterals) {
   std::vector<std::string> dateLiterals{
       R"("2000-10-15"^^<)"s + XSD_DATE_TYPE + ">",

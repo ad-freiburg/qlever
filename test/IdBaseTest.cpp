@@ -147,6 +147,33 @@ TYPED_TEST(IdBaseTest, makeFromDouble) {
   testSmallestNumber(-Id::minPositiveDouble);
 }
 
+// Test that `isNaN` is true exactly for the `Double`s that are NaN.
+TYPED_TEST(IdBaseTest, isNaN) {
+  using Id = TypeParam;
+  auto quietNan = std::numeric_limits<double>::quiet_NaN();
+  auto signalingNan = std::numeric_limits<double>::signaling_NaN();
+  EXPECT_TRUE(Id::makeFromDouble(quietNan).isNaN());
+  EXPECT_TRUE(Id::makeFromDouble(-quietNan).isNaN());
+  EXPECT_TRUE(Id::makeFromDouble(signalingNan).isNaN());
+  // NaNs with different sign or payload are all NaN, but not equal.
+  EXPECT_NE(Id::makeFromDouble(quietNan), Id::makeFromDouble(-quietNan));
+
+  EXPECT_FALSE(Id::makeFromDouble(0.0).isNaN());
+  EXPECT_FALSE(Id::makeFromDouble(-1.5).isNaN());
+  EXPECT_FALSE(
+      Id::makeFromDouble(std::numeric_limits<double>::infinity()).isNaN());
+  EXPECT_FALSE(
+      Id::makeFromDouble(-std::numeric_limits<double>::infinity()).isNaN());
+  EXPECT_FALSE(Id::makeUndefined().isNaN());
+  EXPECT_FALSE(Id::makeFromInt(0).isNaN());
+  EXPECT_FALSE(Id::makeFromBool(true).isNaN());
+  // The payload of a `VocabIndex` with all bits set would be a NaN if it was
+  // interpreted as a `Double`.
+  EXPECT_TRUE(std::isnan(
+      Id::makeFromVocabIndex(VocabIndex::make(Id::maxIndex)).getDouble()));
+  EXPECT_FALSE(Id::makeFromVocabIndex(VocabIndex::make(Id::maxIndex)).isNaN());
+}
+
 // Test that the integers of the `IntegerType` of the `Id` are stored exactly.
 TYPED_TEST(IdBaseTest, makeFromInt) {
   using Id = TypeParam;
@@ -818,6 +845,7 @@ TEST(IdBase, compareThreeWayWithLocalVocabIndex) {
   EXPECT_GT(localVocabId, intId);
   EXPECT_LT(localVocabId, dateId);
   EXPECT_LT(localVocabId, encodedId);
+
   // NOTE: For the second condition, the combination
   // `type != LocalVocabIndex` and `isDatatypeOfPositionInVocab(otherType) ==
   // true` is unreachable by the same argument as above: `type !=
@@ -825,6 +853,15 @@ TEST(IdBase, compareThreeWayWithLocalVocabIndex) {
   // the datatypes that a position can have. Its remaining combination
   // (`type != LocalVocabIndex` and `otherType == LocalVocabIndex`) is the case
   // of `intId` and `dateId` above.
+
+  // `operator==` compares the bits first. Two `Id`s with equal bits are equal,
+  // and two `Id`s with different bits can only be equal if one of them is a
+  // `LocalVocabIndex`, for example two different entries with the same word.
+  LocalVocabEntry otherEntryInVocab = iriLocalVocabEntry("<b>", ctx);
+  EXPECT_TRUE(Id{localVocabId} == localVocabId);
+  EXPECT_TRUE(getLocalVocabId(otherEntryInVocab) == localVocabId);
+  EXPECT_FALSE(localVocabId == intId);
+  EXPECT_FALSE(mkId("<a>") == localVocabId);
 }
 
 // Test that the `Id` of the other layout fails to compare a `LocalVocabIndex`
