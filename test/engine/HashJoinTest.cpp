@@ -11,6 +11,10 @@
 
 #include "../util/AllocatorTestHelpers.h"
 #include "../util/GTestHelpers.h"
+#include "../util/IdTableHelpers.h"
+#include "../util/IndexTestHelpers.h"
+#include "../util/LocalVocabEntryTestHelpers.h"
+#include "../util/LocalVocabTestHelpers.h"
 #include "engine/HashJoin.h"
 
 namespace ad_utility {
@@ -90,6 +94,140 @@ TEST(HashJoin, constructorRequiresColumns) {
   AD_EXPECT_THROW_WITH_MESSAGE(
       HashJoin(0, testing::makeAllocator()),
       ::testing::HasSubstr("HashJoin requires at least one column"));
+}
+
+// _____________________________________________________________________________
+TEST(HashJoin, addBuildChunkNumColumns) {
+  LocalVocab vocab = testing::makeLocalVocab();
+  VectorTable table{{{1, 1}}};
+  IdTable buildChunk = makeIdTableFromVector(table);
+  HashJoin join = HashJoin(1, testing::makeAllocator());
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      join.addBuildChunk(buildChunk.asStaticView<0>(), vocab),
+      ::testing::HasSubstr("same number of columns as the partitions, "));
+  for (const auto& partition : join.partitions_) {
+    EXPECT_EQ(partition.size(), 0);
+    EXPECT_EQ(partition.numColumns(), 2);
+  }
+  HashJoin join2 = HashJoin(3, testing::makeAllocator());
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      join2.addBuildChunk(buildChunk.asStaticView<0>(), vocab),
+      ::testing::HasSubstr("same number of columns as the partitions, "));
+  for (const auto& partition : join2.partitions_) {
+    EXPECT_EQ(partition.size(), 0);
+    EXPECT_EQ(partition.numColumns(), 4);
+  }
+  HashJoin join3 = HashJoin(2, testing::makeAllocator());
+  EXPECT_NO_THROW(join3.addBuildChunk(buildChunk.asStaticView<0>(), vocab));
+  size_t totalEntries = 0;
+  for (const auto& partition : join3.partitions_) {
+    totalEntries += partition.size();
+    EXPECT_EQ(partition.numColumns(), 3);
+  }
+  EXPECT_EQ(totalEntries, 1);
+}
+
+// _____________________________________________________________________________
+TEST(HashJoin, addBuildChunkUndefValues) {
+  LocalVocab vocab = testing::makeLocalVocab();
+  auto U = Id::makeUndefined();
+  VectorTable table1{{{U, 1}}};
+  IdTable buildChunk1 = makeIdTableFromVector(table1);
+  HashJoin join = HashJoin(2, testing::makeAllocator());
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      join.addBuildChunk(buildChunk1.asStaticView<0>(), vocab),
+      ::testing::HasSubstr("UNDEF values not supported in the join"));
+  for (const auto& partition : join.partitions_) {
+    EXPECT_EQ(partition.size(), 0);
+    EXPECT_EQ(partition.numColumns(), 3);
+  }
+  VectorTable table2{{{1, U}}};
+  IdTable buildChunk2 = makeIdTableFromVector(table2);
+  EXPECT_NO_THROW(join.addBuildChunk(buildChunk2.asStaticView<0>(), vocab));
+}
+
+// _____________________________________________________________________________
+TEST(HashJoin, addBuildChunkEmpty) {
+  LocalVocab vocab = testing::makeLocalVocab();
+  IdTable buildChunk{2, testing::makeAllocator()};
+  HashJoin join = HashJoin(buildChunk.numColumns(), testing::makeAllocator());
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      join.addBuildChunk(buildChunk.asStaticView<0>(), vocab),
+      ::testing::HasSubstr("Empty buildChunk not supported"));
+}
+
+// _____________________________________________________________________________
+TEST(HashJoin, addBuildChunk) {
+  LocalVocab vocab = testing::makeLocalVocab();
+  VectorTable table{{{1, 1}, {1, 2}, {1, 3}, {2, 1}, {2, 2}, {3, 1}}};
+  IdTable buildChunk = makeIdTableFromVector(table);
+  HashJoin join = HashJoin(buildChunk.numColumns(), testing::makeAllocator());
+  EXPECT_NO_THROW(join.addBuildChunk(buildChunk.asStaticView<0>(), vocab));
+  size_t totalEntries = 0;
+  for (const auto& partition : join.partitions_) {
+    totalEntries += partition.size();
+  }
+  EXPECT_EQ(totalEntries, 6);
+  // Next row to check in each partition; rows keep the order of the chunk.
+  std::vector<size_t> nextRowInPartition(join.partitions_.size(), 0);
+  for (const auto& row : buildChunk) {
+    uint64_t hash = join.hashKey(row[0]);
+    size_t partitionIdx = join.getRadixBits(hash);
+    auto rowIdx = nextRowInPartition[partitionIdx];
+    EXPECT_EQ(join.partitions_[partitionIdx].at(rowIdx)[0].getBits(), hash);
+    for (size_t i = 0; i < row.size(); ++i) {
+      EXPECT_EQ(join.partitions_[partitionIdx].at(rowIdx)[i + 1], row[i]);
+    }
+    ++nextRowInPartition[partitionIdx];
+  }
+}
+
+// _____________________________________________________________________________
+TEST(HashJoin, addBuildChunkWithLocalVocab) {
+  const auto& context = testing::getQec()->getLocalVocabContext();
+  auto iri = triple_component::Iri::fromIriref("<foo>");
+  LocalVocabEntry lve1 = testing::localVocabEntry(iri, context);
+  LocalVocabEntry lve2 = testing::localVocabEntry(iri, context);
+  auto LVID = [](const LocalVocabEntry& lve, LocalVocab& lv) {
+    return Id::makeFromLocalVocabIndex(lv.getIndexAndAddIfNotContained(lve));
+  };
+  HashJoin join = HashJoin(1, testing::makeAllocator());
+  uint64_t hash = 0;
+  {
+    LocalVocab localVocab1 = testing::makeLocalVocab();
+    LocalVocab localVocab2 = testing::makeLocalVocab();
+    Id id1 = LVID(lve1, localVocab1);
+    Id id2 = LVID(lve2, localVocab2);
+    // Premise of this test: the same word from two different `LocalVocab`s
+    // gives two `Id`s with different bits that are still equal via
+    // `operator==`. Only then does the test show that `HashJoin` hashes by word
+    // and not by bits.
+    EXPECT_EQ(id1, id2);
+    EXPECT_NE(id1.getBits(), id2.getBits());
+    IdTable buildChunk1 = makeIdTableFromVector(VectorTable{{{id1}}});
+    IdTable buildChunk2 = makeIdTableFromVector(VectorTable{{{id2}}});
+    join.addBuildChunk(buildChunk1.asStaticView<0>(), localVocab1);
+    join.addBuildChunk(buildChunk2.asStaticView<0>(), localVocab2);
+    hash = join.hashKey(id1);
+  }
+  // The chunks and their `LocalVocab`s are destroyed now. The `Id`s in the
+  // partitions must still be valid, because `join` has merged the vocabs.
+  size_t totalRows = 0;
+  for (const auto& partition : join.partitions_) {
+    totalRows += partition.size();
+  }
+  EXPECT_EQ(totalRows, 2);
+  const auto& partition = join.partitions_[join.getRadixBits(hash)];
+  EXPECT_EQ(partition.size(), 2);
+  // // The chunks and their `LocalVocab`s are destroyed now. The `Id`s in the
+  // partitions must still be valid, because `join` has merged the vocabs.
+  EXPECT_EQ(partition.at(0)[0].getBits(), hash);
+  EXPECT_EQ(partition.at(1)[0].getBits(), hash);
+  // `operator==` reads the words, so this only works if `join.localVocab_`
+  // keeps them alive.
+  EXPECT_EQ(partition.at(0)[1], partition.at(1)[1]);
+  EXPECT_THAT(join.localVocab_.getAllWordsForTesting(),
+              ::testing::Contains(lve1));
 }
 
 }  // namespace ad_utility
