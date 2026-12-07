@@ -109,8 +109,9 @@ TEST(BlobCompression, compressSectionedBlob) {
                                ::testing::HasSubstr("Not a valid sectioned"));
 }
 
-// Reusing the sections of a base gives the same blob as compressing everything
-// again, and an ordinary or garbage base is ignored.
+// Reusing the sections of a base gives a blob with the same content as
+// compressing everything again (only the changed sections are grouped into
+// fewer units), and an ordinary or garbage base is ignored.
 TEST(BlobCompression, reusableBase) {
   BlobLikeData data{200'000};
   BlobLikeData updated{200'000, 1000};
@@ -118,7 +119,9 @@ TEST(BlobCompression, reusableBase) {
   auto fresh = compressSectionedBlob(updated.all(), 1, updated.parts(), {});
   auto reused = compressSectionedBlob(updated.all(), 1, updated.parts(),
                                       {defaultAverageSectionSize, base});
-  EXPECT_EQ(reused, fresh);
+  EXPECT_TRUE(isSectionedBlob(reused));
+  EXPECT_THAT(decompressOrFail(reused),
+              ::testing::ElementsAreArray(updated.all()));
 
   auto ordinary = Manager::compressBlob(data.all());
   EXPECT_EQ(compressSectionedBlob(updated.all(), 1, updated.parts(),

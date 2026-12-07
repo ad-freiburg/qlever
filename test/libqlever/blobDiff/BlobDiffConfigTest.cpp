@@ -212,13 +212,13 @@ TEST(BlobDiffConfig, parsing) {
 
   // The sectioned blobs and the average size of their sections.
   auto sectioned = parse(
-      "blob:\n  sectioned: true\n  averageSectionSize: 16384\nnamedQueries: "
+      "blob:\n  sectioned: true\n  averageSectionSize: 32768\nnamedQueries: "
       "[]");
   EXPECT_TRUE(sectioned.sectionedBlobs_);
-  EXPECT_EQ(sectioned.averageSectionSize_, 16384u);
+  EXPECT_EQ(sectioned.averageSectionSize_, 32768u);
   auto sectionedRoundTrip = BlobDiffConfig::fromYaml(sectioned.toYaml());
   EXPECT_TRUE(sectionedRoundTrip.sectionedBlobs_);
-  EXPECT_EQ(sectionedRoundTrip.averageSectionSize_, 16384u);
+  EXPECT_EQ(sectionedRoundTrip.averageSectionSize_, 32768u);
   AD_EXPECT_THROW_WITH_MESSAGE(
       parse("blob:\n  averageSectionSize: 4095\nnamedQueries: []"),
       HasSubstr("`blob.averageSectionSize` has to be at least 4096"));

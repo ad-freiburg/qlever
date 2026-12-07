@@ -43,9 +43,13 @@ std::vector<char> compressSectionedBlob(ql::span<const char> uncompressedBlob,
       base = std::move(read).value();
     }
   }
+  sz::ChunkingOptions chunkingOptions;
+  chunkingOptions.averageSectionSize_ = options.averageSectionSize_;
+  chunkingOptions.entryIndependentUnits_ = true;
+  chunkingOptions.maxMergedUnitSize_ = maxMergedUnitSize;
   auto result = sz::compressWithAutomaticSections(
       sz::ConstBytes{uncompressedBlob.data(), uncompressedBlob.size()},
-      sz::ChunkingOptions{options.averageSectionSize_}, compressionLevel,
+      chunkingOptions, compressionLevel,
       base.has_value() ? &base.value() : nullptr,
       sz::Span<const sz::FixedSection>{fixedSections});
   if (!result.hasValue()) {

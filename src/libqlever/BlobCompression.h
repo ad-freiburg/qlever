@@ -41,13 +41,27 @@
 // or split into automatic (content-defined) sections of a given average size
 // (for the secondary vocabulary and the named results, of which typically only
 // small pieces change), see `BlobPart`.
+//
+// The compressed blocks of each section (or of a few neighboring sections that
+// were compressed together, see `maxMergedUnitSize`) are ENTRY INDEPENDENT:
+// they decode to the same content no matter what precedes them in the frame
+// (see `EntryIndependence.h` of `sectioned-zstd`). This is what allows small
+// sections, so that a change only costs the decompression and compression of
+// a few KiB.
 namespace qlever::blobCompression {
 
 // The default average size of the automatic sections (see
-// `SectionedBlobOptions`). With 64 KiB, the sections cost about 1 to 2 percent
-// of compression on typical data (see the measurements in the `README.md` of
-// `sectioned-zstd`).
-constexpr uint64_t defaultAverageSectionSize = 64 * 1024;
+// `SectionedBlobOptions`). On a real blob, 16 KiB sections are about 1 percent
+// larger than a single ZSTD frame at level 1 (32 KiB sections are as large),
+// and applying a diff with a few scattered changes takes well below a
+// millisecond (see the measurements in the `README.md` of `sectioned-zstd`).
+constexpr uint64_t defaultAverageSectionSize = 16 * 1024;
+
+// When a blob is compressed with a reusable base (see `SectionedBlobOptions`),
+// the neighboring sections that cannot be copied from the base are compressed
+// together, in units of at most this size, so that many neighboring changes do
+// not cost one compression call each.
+constexpr uint64_t maxMergedUnitSize = 64 * 1024;
 
 // The smallest valid average size of the automatic sections (the minimum of
 // `sectioned-zstd`, which is checked by a `static_assert` in
@@ -80,7 +94,8 @@ struct SectionedBlobOptions {
 // `compressionLevel` (see above). The sizes of the `parts` must add up to the
 // size of `uncompressedBlob`. Throw if the `parts` or the `options` are
 // invalid, or if ZSTD fails. The result is deterministic for the same version
-// of ZSTD (regardless of the `reusableBase_`).
+// of ZSTD and the same `reusableBase_`. The base only changes how the sections
+// are grouped into units (see `maxMergedUnitSize`), never the content.
 std::vector<char> compressSectionedBlob(ql::span<const char> uncompressedBlob,
                                         int compressionLevel,
                                         ql::span<const BlobPart> parts,
