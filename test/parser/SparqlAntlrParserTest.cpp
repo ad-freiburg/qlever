@@ -271,6 +271,94 @@ TEST(SparqlParser, TripleTermTranslationNotSupported) {
   }
 }
 
+// Test that the grammar accepts the reified-triple shorthand `<< s p o >>`
+// with IRIs, variables and `a` as components, with and without spaces, and
+// followed by a property list. The parser is invoked without the
+// `SparqlQleverVisitor`, which does not translate the shorthand yet.
+TEST(SparqlParser, ReifiedTripleGrammar) {
+  // Parse `input` as a `triplesSameSubjectPath` and return the kind of each
+  // component ("iri", "var" or "a") and the text of the property list.
+  auto components = [](const std::string& input) {
+    sparqlParserHelpers::ParserAndVisitorBase<int> p{input};
+    auto* triples = p.parser_.triplesSameSubjectPath();
+    EXPECT_EQ(p.parser_.getNumberOfSyntaxErrors(), 0);
+    // The whole input must be consumed. (`antlr4::Token::EOF` cannot be
+    // named here, `EOF` is a macro.)
+    EXPECT_EQ(p.parser_.getCurrentToken()->getType(),
+              std::numeric_limits<size_t>::max());
+    auto* reified = triples->reifiedTriple();
+    if (reified == nullptr) {
+      ADD_FAILURE() << "No reified triple in " << input;
+      return std::vector<std::string>{};
+    }
+    auto kind = [](const auto* iri, const auto* var) -> std::string {
+      return iri ? "iri" : var ? "var" : "a";
+    };
+    return std::vector<std::string>{
+        kind(reified->sIri, reified->sVar), kind(reified->pIri, reified->pVar),
+        kind(reified->oIri, reified->oVar),
+        triples->propertyListPathNotEmpty()->getText()};
+  };
+  using ::testing::ElementsAre;
+  EXPECT_THAT(components("<< ?s ?p ?o >> <q> ?v"),
+              ElementsAre("var", "var", "var", "<q>?v"));
+  EXPECT_THAT(components("<<?s ?p ?o>> <q> ?v"),
+              ElementsAre("var", "var", "var", "<q>?v"));
+  EXPECT_THAT(components("<< <s> <p> <o> >> <q> ?v"),
+              ElementsAre("iri", "iri", "iri", "<q>?v"));
+  // `<<<s>` and `<o>>>` are lexed as `<`, `<`, `<s>` and `<o>`, `>`, `>`.
+  EXPECT_THAT(components("<<<s> <p> <o>>> <q> ?v"),
+              ElementsAre("iri", "iri", "iri", "<q>?v"));
+  EXPECT_THAT(components("<< :s :p ?o >> :q ?v"),
+              ElementsAre("iri", "iri", "var", ":q?v"));
+  EXPECT_THAT(components("<< <s> a ?o >> <q> ?v"),
+              ElementsAre("iri", "a", "var", "<q>?v"));
+  EXPECT_THAT(components("<< ?s <p> <o> >> <q> ?v ; <r> ?w , ?x"),
+              ElementsAre("var", "iri", "iri", "<q>?v;<r>?w,?x"));
+  // The delimiters are two tokens each, so spaces between the angle brackets
+  // are accepted as well (see the comment in `SparqlAutomatic.g4`).
+  EXPECT_THAT(components("< < ?s <p> ?o > > <q> ?v"),
+              ElementsAre("var", "iri", "var", "<q>?v"));
+}
+
+// Test that malformed reified triples, and reified triples outside the
+// subject position of a triple pattern, are syntax errors.
+TEST(SparqlParser, InvalidReifiedTripleGrammar) {
+  for (const std::string body :
+       {"<< ?s <p> >> <q> ?v", "<< ?s >> <q> ?v", "<< >> <q> ?v",
+        "<< ?s <p> ?o ?x >> <q> ?v", "<< ?s <p> \"o\" >> <q> ?v",
+        "<< ?s <p> 42 >> <q> ?v", "<< _:b <p> ?o >> <q> ?v",
+        "<< ?s <p> [] >> <q> ?v", "<< ?s <p>/<r> ?o >> <q> ?v",
+        "<< ?s <p> << ?a <b> ?c >> >> <q> ?v", "<< ?s <p> ?o > <q> ?v",
+        "<< ?s <p> ?o >>", "<< ?s <p> ?o >> .", "?x <q> << ?s <p> ?o >>"}) {
+    SCOPED_TRACE(body);
+    sparqlParserHelpers::ParserAndVisitorBase<int> parser{"SELECT * WHERE { " +
+                                                          body + " }"};
+    AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
+        parser.parser_.query(), testing::HasSubstr("Invalid SPARQL query:"),
+        InvalidSparqlQueryException);
+  }
+}
+
+// Test that a syntactically valid reified triple is rejected with a
+// `NotSupportedException`, and not with an internal error.
+TEST(SparqlParser, ReifiedTripleTranslationNotSupported) {
+  auto fails = testing::HasSubstr(
+      "The reified-triple syntax << ... >> is currently not supported by "
+      "QLever.");
+  for (const std::string input :
+       {"<< ?s ?p ?o >> <q> ?v", "<<<s> <p> <o>>> <q> ?v",
+        "<< <s> a ?o >> <q> ?v ; <r> ?w"}) {
+    SCOPED_TRACE(input);
+    AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
+        parse<&Parser::triplesSameSubjectPath>(input), fails,
+        NotSupportedException);
+    AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
+        parse<&Parser::query>("SELECT * WHERE { " + input + " }"), fails,
+        NotSupportedException);
+  }
+}
+
 TEST(SparqlParser, RdfCollectionSingleVar) {
   expectCompleteParse(
       parseCollectionConstruct("( ?a )"),

@@ -2305,6 +2305,12 @@ void Visitor::setMatchingWordAndScoreVisibleIfPresent(
 // ___________________________________________________________________________
 std::vector<TripleWithPropertyPath> Visitor::visit(
     Parser::TriplesSameSubjectPathContext* ctx) {
+  // TODO<Prashanth0703> Translate the reified-triple shorthand once triple
+  // terms can be stored and queried.
+  if (ctx->reifiedTriple()) {
+    reportNotSupported(ctx->reifiedTriple(),
+                       "The reified-triple syntax << ... >> is");
+  }
   /*
   // If a triple `?var ql:contains-word "words"` or `?var ql:contains-entity
   // <entity>` is contained in the query, then the variable `?ql_textscore_var`

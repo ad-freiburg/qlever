@@ -560,6 +560,11 @@ class SparqlAutomaticListener : public antlr4::tree::ParseTreeListener {
   virtual void exitTripleTermObject(
       SparqlAutomaticParser::TripleTermObjectContext* ctx) = 0;
 
+  virtual void enterReifiedTriple(
+      SparqlAutomaticParser::ReifiedTripleContext* ctx) = 0;
+  virtual void exitReifiedTriple(
+      SparqlAutomaticParser::ReifiedTripleContext* ctx) = 0;
+
   virtual void enterVarOrIri(SparqlAutomaticParser::VarOrIriContext* ctx) = 0;
   virtual void exitVarOrIri(SparqlAutomaticParser::VarOrIriContext* ctx) = 0;
 
