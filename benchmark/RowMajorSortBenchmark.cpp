@@ -23,6 +23,7 @@
 #include "engine/idTable/rowMajorSort/RowMajorSort.h"
 #include "global/Id.h"
 #include "util/AllocatorWithLimit.h"
+#include "util/blockSort/BlockIndirectSort.h"
 
 // Compare `rowMajorSort::sortIdTable` with the default comparison of the
 // `Id`s (`CompareIds`, which is their `operator<`) and with the comparison of
@@ -92,19 +93,35 @@ class RowMajorSortBenchmark : public BenchmarkInterface {
     addSortMeasurements(CompareIds{}, "CompareIds");
     addSortMeasurements(CompareIdsByBits{}, "CompareIdsByBits");
 
+    // For comparison, the sorts that work directly on the rows of the
+    // column-based table: `std::sort`, and `blockIndirectSort` (which is how
+    // `SortConfig::sort` and the `CompressedExternalIdTableSorter` sort an
+    // `IdTable` in parallel).
+    auto lessRow = [&keyColumns](const auto& a, const auto& b) {
+      for (size_t k : keyColumns) {
+        if (a[k] != b[k]) {
+          return a[k] < b[k];
+        }
+      }
+      return false;
+    };
     results.addMeasurement(
         absl::StrCat("in-place sort of the rows, 1 thread", suffix),
-        [&table, &pristine, &keyColumns]() {
+        [&table, &pristine, &lessRow]() {
           table = pristine.clone();
-          ql::ranges::sort(table, [&keyColumns](const auto& a, const auto& b) {
-            for (size_t k : keyColumns) {
-              if (a[k] != b[k]) {
-                return a[k] < b[k];
-              }
-            }
-            return false;
-          });
+          ql::ranges::sort(table, lessRow);
         });
+    for (size_t threads : {size_t{1}, numThreads}) {
+      results.addMeasurement(absl::StrCat("blockIndirectSort of the rows, ",
+                                          threads, " threads", suffix),
+                             [&table, &pristine, &lessRow, &pool, threads]() {
+                               table = pristine.clone();
+                               ad_utility::blockSort::blockIndirectSort(
+                                   table, lessRow,
+                                   static_cast<uint32_t>(threads),
+                                   pool.get_executor());
+                             });
+    }
   }
 
   // The name of this group of benchmarks.
