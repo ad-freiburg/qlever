@@ -67,8 +67,15 @@ struct ValueRange {
 };
 
 // The values that a band may have: a value is allowed if it lies in at least
-// one of the ranges. An empty list allows no value at all.
-using AllowedValues = std::vector<ValueRange>;
+// one of the ranges. An empty list allows no value at all. NaN lies in no
+// range, so `allowsNaN_` says whether it is allowed. This is true for a negated
+// condition like `?x != 0`, because `NaN != 0` is true in SPARQL.
+struct AllowedValues {
+  std::vector<ValueRange> ranges_;
+  bool allowsNaN_ = false;
+
+  QL_DEFINE_DEFAULTED_EQUALITY_OPERATOR(AllowedValues, ranges_, allowsNaN_)
+};
 
 // The settings of a lookup, the same for every geometry of a query.
 struct LookupOptions {

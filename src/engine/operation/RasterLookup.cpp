@@ -156,12 +156,15 @@ std::string bandRules(
     }
     absl::StrAppend(&result, " band ", band.number_, " allows");
     for (const qlever::raster::ValueRange& range :
-         band.allowedValues_.value()) {
+         band.allowedValues_.value().ranges_) {
       absl::StrAppend(
           &result,
           absl::StrFormat(" %c%.17g, %.17g%c", range.includesLower_ ? '[' : '(',
                           range.lower_, range.upper_,
                           range.includesUpper_ ? ']' : ')'));
+    }
+    if (band.allowedValues_.value().allowsNaN_) {
+      absl::StrAppend(&result, " or NaN");
     }
   }
   return result;
@@ -277,13 +280,17 @@ std::optional<qlever::raster::ValueRange> intersectValueRanges(
 qlever::raster::AllowedValues intersectAllowedValues(
     const std::optional<qlever::raster::AllowedValues>& allowedValues,
     const qlever::raster::ValueRange& range) {
-  if (!allowedValues.has_value()) {
-    return {range};
-  }
+  // A single range comes from a comparison like `?x > 35`, which is false for
+  // NaN, so the result never allows NaN.
   qlever::raster::AllowedValues result;
-  for (const qlever::raster::ValueRange& allowed : allowedValues.value()) {
+  if (!allowedValues.has_value()) {
+    result.ranges_.push_back(range);
+    return result;
+  }
+  for (const qlever::raster::ValueRange& allowed :
+       allowedValues.value().ranges_) {
     if (auto both = intersectValueRanges(allowed, range)) {
-      result.push_back(both.value());
+      result.ranges_.push_back(both.value());
     }
   }
   return result;

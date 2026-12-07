@@ -349,10 +349,15 @@ double valueAsStoredInId(double value, bool isInteger) {
 // NoData is never allowed, just as a FILTER removes an UNDEF value.
 bool isAllowed(const AllowedValues& allowedValues, bool isNoData,
                double value) {
-  return !isNoData &&
-         ql::ranges::any_of(allowedValues, [value](const ValueRange& range) {
-           return range.contains(value);
-         });
+  if (isNoData) {
+    return false;
+  }
+  if (std::isnan(value)) {
+    return allowedValues.allowsNaN_;
+  }
+  return ql::ranges::any_of(
+      allowedValues.ranges_,
+      [value](const ValueRange& range) { return range.contains(value); });
 }
 
 }  // namespace
