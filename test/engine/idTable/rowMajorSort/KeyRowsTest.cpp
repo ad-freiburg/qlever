@@ -117,7 +117,8 @@ TEST(KeyRows, gatherAndScatter) {
   });
 }
 
-// _____________________________________________________________________________
+// Test that `gatherKeyRows` also works for key rows without a row index and
+// for a static table.
 TEST(KeyRows, gatherWithoutIndexFromStaticTable) {
   const auto input = randomTable(1000, 2, 3).toStatic<2>();
   constexpr std::array<size_t, 2> keyColumns{1, 0};
@@ -157,7 +158,8 @@ TEST(KeyRows, permuteNonKeyColumns) {
   });
 }
 
-// _____________________________________________________________________________
+// Test that key rows or a column buffer with fewer elements than the table
+// has rows are rejected.
 TEST(KeyRows, contractChecks) {
   IdTable table = randomTable(10, 3, 5);
   constexpr std::array<size_t, 1> keyColumns{0};

@@ -28,11 +28,11 @@
 #include "util/Views.h"
 
 // The conversion between the column-major layout of an `IdTable` and the
-// row-major key rows that `sortIdTable` (see `RowMajorSort.h`)
-// sorts: the `Id`s of the key columns of each row are gathered into a
-// contiguous `KeyRow`, and after the sort, the key rows are scattered back into
-// the key columns, while the other columns are permuted via the index of the
-// original row that each key row carries.
+// row-major key rows that `sortIdTable` (see `RowMajorSort.h`) sorts: the `Id`s
+// of the key columns of each row are gathered into a contiguous `KeyRow`, and
+// after the sort, the key rows are scattered back into the key columns, while
+// the other columns are permuted via the index of the original row that each
+// key row carries.
 namespace ad_utility::rowMajorSort {
 
 // The `Id`s of the `NumKeys` key columns of a row of a table and, if

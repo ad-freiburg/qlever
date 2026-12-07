@@ -54,7 +54,8 @@ void expectCover(const std::vector<std::pair<size_t, size_t>>& ranges,
 }
 }  // namespace
 
-// _____________________________________________________________________________
+// Test that `isParallel` requires more than one thread and the executor of a
+// thread pool, and that it is `false` on a thread of that pool.
 TEST(Parallelism, isParallel) {
   EXPECT_FALSE(Parallelism{}.isParallel());
   auto executor = multiThreadExecutor();
@@ -73,7 +74,8 @@ TEST(Parallelism, isParallel) {
   EXPECT_FALSE(isParallelInPool.get());
 }
 
-// _____________________________________________________________________________
+// Test that a serial `forRowRanges`, and a parallel one with few rows, calls
+// its function once for all the rows (and not at all for zero rows).
 TEST(Parallelism, forRowRangesSerial) {
   using ::testing::ElementsAre;
   using ::testing::IsEmpty;
@@ -90,7 +92,8 @@ TEST(Parallelism, forRowRangesSerial) {
               ElementsAre(Pair(0, 2 * MIN_ROWS_PER_TASK - 1)));
 }
 
-// _____________________________________________________________________________
+// Test that a parallel `forRowRanges` splits the rows into several ranges that
+// cover them exactly.
 TEST(Parallelism, forRowRangesParallel) {
   Parallelism parallel{multiThreadExecutor(), 4};
   for (size_t numRows : {2 * MIN_ROWS_PER_TASK, 10 * MIN_ROWS_PER_TASK + 7,

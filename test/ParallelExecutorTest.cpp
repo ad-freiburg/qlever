@@ -416,7 +416,8 @@ TEST(ParallelExecutor, runIndexedTasksOnExecutorFromAllThreadsOfThePool) {
   EXPECT_EQ(numTasksRun.load(), numPoolThreads * numTasksPerCaller);
 }
 
-// _____________________________________________________________________________
+// Test that `splitIntoChunks` yields at most the given number of non-empty
+// chunks of almost the same size that cover the range exactly.
 TEST(ParallelExecutor, splitIntoChunks) {
   using ::testing::ElementsAre;
   using ::testing::IsEmpty;
@@ -450,7 +451,8 @@ TEST(ParallelExecutor, splitIntoChunks) {
   EXPECT_THROW(ad_utility::splitIntoChunks(10, 0), ad_utility::Exception);
 }
 
-// _____________________________________________________________________________
+// Test that `forEachChunkOnExecutor` calls its function exactly once for each
+// chunk, with the index and the bounds of that chunk.
 TEST(ParallelExecutor, forEachChunkOnExecutor) {
   boost::asio::thread_pool pool{4};
   auto chunks = ad_utility::splitIntoChunks(1000, 16);

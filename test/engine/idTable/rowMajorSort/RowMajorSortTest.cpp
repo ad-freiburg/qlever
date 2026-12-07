@@ -165,7 +165,8 @@ Id randomIdWithLocalVocab(std::mt19937_64& engine) {
 }
 }  // namespace
 
-// _____________________________________________________________________________
+// Test the sort of tables where all the columns are keys, in different orders
+// of the keys.
 TEST(RowMajorSort, keysAreAllColumns) {
   forAllComparisonsAndParallelisms(
       [](const auto& compareId, const auto& parallelism) {
@@ -175,7 +176,8 @@ TEST(RowMajorSort, keysAreAllColumns) {
       });
 }
 
-// _____________________________________________________________________________
+// Test the sort of tables with columns that are not keys, and with a key
+// column that appears twice.
 TEST(RowMajorSort, keysAreSomeColumns) {
   forAllComparisonsAndParallelisms(
       [](const auto& compareId, const auto& parallelism) {
@@ -189,7 +191,7 @@ TEST(RowMajorSort, keysAreSomeColumns) {
       });
 }
 
-// _____________________________________________________________________________
+// Test the sort of tables with zero, one, and two rows.
 TEST(RowMajorSort, smallTables) {
   forAllComparisonsAndParallelisms(
       [](const auto& compareId, const auto& parallelism) {
@@ -199,7 +201,7 @@ TEST(RowMajorSort, smallTables) {
       });
 }
 
-// _____________________________________________________________________________
+// Test the sort of tables that are large enough for the parallel code paths.
 TEST(RowMajorSort, largeTables) {
   // Large enough for the parallel sort to use `blockIndirectSort` and for the
   // parallel gathering of the keys.
@@ -210,7 +212,7 @@ TEST(RowMajorSort, largeTables) {
       });
 }
 
-// _____________________________________________________________________________
+// Test the parallel sort of tables with more than a million rows.
 TEST(RowMajorSort, veryLargeTables) {
   // Large enough for many blocks of the parallel `blockIndirectSort`. The
   // serial sort does not depend on the size, see `largeTables` above.
@@ -286,7 +288,8 @@ TEST(RowMajorSort, explicitBuffers) {
   EXPECT_EQ(buffers.columnBuffer_.numBytes(), 1000 * sizeof(Id));
 }
 
-// _____________________________________________________________________________
+// Test that `bytesPerRow` counts the row index and the column buffer exactly
+// when the sort needs them.
 TEST(RowMajorSort, bytesPerRow) {
   // All the columns are keys, and the sort is `Unstable`: only the key rows of
   // the keys (see `KeyRow` for the C++17 build).
@@ -306,7 +309,8 @@ TEST(RowMajorSort, bytesPerRow) {
             sizeof(KeyRow<3, false>));
 }
 
-// _____________________________________________________________________________
+// Test `keysAreAllColumns`, and that `callWithRowIndexOrNot` drops the row
+// index only for an `Unstable` sort where all the columns are keys.
 TEST(RowMajorSort, keysAreAllColumnsAndRowIndex) {
   EXPECT_TRUE(keysAreAllColumns(3, std::array<size_t, 3>{2, 0, 1}));
   EXPECT_FALSE(keysAreAllColumns(4, std::array<size_t, 3>{2, 0, 1}));
@@ -327,7 +331,7 @@ TEST(RowMajorSort, keysAreAllColumnsAndRowIndex) {
   EXPECT_TRUE(withIndex(4, Stability::Stable));
 }
 
-// _____________________________________________________________________________
+// Test that a key column that the table does not have is rejected.
 TEST(RowMajorSort, invalidKeyColumn) {
   IdTable table = randomTable(10, 2, 13);
   EXPECT_THROW(sortIdTable(table, std::array<size_t, 1>{2}),
@@ -345,7 +349,8 @@ struct WithoutCompareId {
 struct WithoutKeys {};
 }  // namespace
 
-// _____________________________________________________________________________
+// Test that `hasRowMajorKeyColumns` requires both the key columns and the
+// comparison of the `Id`s.
 TEST(RowMajorSort, hasRowMajorKeyColumns) {
   static_assert(hasRowMajorKeyColumns<WithKeys>);
   static_assert(!hasRowMajorKeyColumns<WithoutCompareId>);

@@ -19,9 +19,8 @@
 
 namespace ad_utility::rowMajorSort {
 
-// Where, and with how many threads, a `sortIdTable` (see
-// `RowMajorSort.h`) runs. By default it runs serially in the calling
-// thread.
+// Where, and with how many threads, a `sortIdTable` (see `RowMajorSort.h`)
+// runs. By default it runs serially in the calling thread.
 struct Parallelism {
   ql::any_io_executor executor_{};
   size_t numThreads_ = 1;
@@ -53,9 +52,8 @@ struct Parallelism {
 constexpr size_t MIN_ROWS_PER_TASK = 1 << 14;
 
 // Call `processRange(begin, end)` for disjoint non-empty ranges `[begin, end)`
-// that cover
-// `[0, numRows)`, in parallel if the `parallelism` allows it. Return only when
-// all the calls are done.
+// that cover `[0, numRows)`, in parallel if the `parallelism` allows it. Return
+// only when all the calls are done.
 template <typename ProcessRange>
 void forRowRanges(size_t numRows, const Parallelism& parallelism,
                   const ProcessRange& processRange) {

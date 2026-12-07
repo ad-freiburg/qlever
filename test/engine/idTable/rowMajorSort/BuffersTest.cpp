@@ -15,7 +15,8 @@
 
 using ad_utility::rowMajorSort::Buffers;
 
-// _____________________________________________________________________________
+// Test that `numBytes` is the sum over both buffers and that `release` frees
+// both of them.
 TEST(Buffers, numBytesAndRelease) {
   Buffers buffers;
   EXPECT_EQ(buffers.numBytes(), 0u);

@@ -34,8 +34,7 @@
 // row-major array (see `KeyRows.h`), which is then sorted with a cheap
 // comparison and without any proxy references (in parallel via
 // `blockIndirectSort`, see `Parallelism.h`), and the columns are permuted
-// accordingly. The sort works in reusable memory, see
-// `Buffers.h`.
+// accordingly. The sort works in reusable memory, see `Buffers.h`.
 namespace ad_utility::rowMajorSort {
 
 // A comparator for the rows of an `IdTable` can declare that it compares
@@ -51,7 +50,9 @@ constexpr bool hasRowMajorKeyColumns<
                             typename Comparator::RowMajorCompareId>> = true;
 
 // Whether `sortIdTable` keeps the order of rows that are equal by the
-// comparison. A `Stable` sort needs the index of each row in its key row (see
+// comparison.
+//
+// NOTE: A `Stable` sort needs the index of each row in its key row (see
 // `KeyRow`). An `Unstable` sort can drop that index if the keys are all the
 // columns, because then the key rows are the complete rows and are written back
 // directly, without a permutation of other columns. If there are columns that
@@ -147,9 +148,10 @@ void sortIdTableImpl(Table& table,
 // by the `keyColumns`, compared lexicographically, each of them by the
 // `compareId` (see `CompareIds.h`). By default, this is the order of the
 // `operator<` of `Id`, which is also correct for `Id`s of a local vocabulary.
-// For a sort without such `Id`s, `CompareIdsByBits` gives the same order. By
-// default, the sort is stable. An `Unstable` sort needs less memory if the keys
-// are all the columns (see `Stability` and `bytesPerRow`). The sort runs
+// For a sort without such `Id`s, `CompareIdsByBits` gives the same order.
+//
+// By default, the sort is stable. An `Unstable` sort needs less memory if the
+// keys are all the columns (see `Stability` and `bytesPerRow`). The sort runs
 // serially in the calling thread, unless the `parallelism` says otherwise.
 //
 // The sort works in the `buffers` (see `Buffers`), which keep their memory for
