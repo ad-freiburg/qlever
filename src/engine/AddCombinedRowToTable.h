@@ -77,10 +77,11 @@ class AddCombinedRowToIdTable {
     // The address of the data of the first column of the left input, as an
     // integer, because it is only compared and never dereferenced. It stays
     // the same if the `IdTable` is moved, and it identifies the left input also
-    // when it is set again with another right input. It is only unique as long
-    // as the left input is alive, so a left input has to stay alive until
-    // `finishPreviousLeftRows` has been called for its rows. Otherwise, a later
-    // input might get the same address.
+    // when it is set again with another right input.
+    //
+    // NOTE: The address is only unique as long as the left input is alive
+    // (a later input might get the same address). So a left input has to stay
+    // alive until `finishPreviousLeftRows` has been called for its rows.
     std::uintptr_t leftTableIdentifier_;
     // The index of the row in that left input.
     size_t rowIdx_;
@@ -127,16 +128,21 @@ class AddCombinedRowToIdTable {
     // input, so that no local vocab has to be added.
     virtual void beforeWritingRows(IdTable& result, LeftRowId firstLeftRow) = 0;
 
-    // The rows `[beginIdx, result.size())` of `result` have just been written
-    // from the current left input, which `leftTableIdentifier` identifies
-    // (see `LeftRowId`). `matches` are those of these rows that come from a
-    // left and a right row (the pairs), their `targetIndex_` is relative to
-    // `beginIdx`. All other rows come from `addOptionalRow` and are left alone.
-    // `leftColumns` are the columns of the left input that are part of the
-    // result, they are the first columns of `result`. They hold the values of
-    // a left row as `addOptionalRow` would write them (unlike a pair, which
-    // takes the value of a join column from the right if it is UNDEF on the
-    // left). `localVocab` covers the written rows and the `leftColumns`.
+    // Called after each `flush` has written its rows `[beginIdx,
+    // result.size())` of `result` from the current left input, which
+    // `leftTableIdentifier` identifies (see `LeftRowId`). The hook may change
+    // or remove the pairs among these rows, all other rows come from
+    // `addOptionalRow` and are left alone. The other arguments are:
+    // - `matches`: the pairs, that is, the rows that come from a left and a
+    //   right row, their `targetIndex_` is relative to `beginIdx`,
+    // - `leftColumns`: the columns of the left input that are part of the
+    //   result, they are the first columns of `result`,
+    // - `localVocab`: covers the written rows and the `leftColumns`.
+    //
+    // NOTE: The `leftColumns` hold the values of a left row as
+    // `addOptionalRow` would write them. A pair can differ from that, because
+    // it takes the value of a join column from the right if it is UNDEF on the
+    // left.
     virtual void filterWrittenRows(
         IdTable& result, size_t beginIdx,
         ql::span<const TargetIndexAndRowIndices> matches,
@@ -172,11 +178,12 @@ class AddCombinedRowToIdTable {
   // `OptionalJoinRowFilter`.
   std::unique_ptr<OptionalJoinRowFilter> rowFilter_;
   // The columns of the left input that are part of the result, which the
-  // `rowFilter_` gets. If `keepJoinColumns_` is false, `flush` doesn't write
-  // the join columns, so they are missing here. Otherwise, these are all
-  // columns of the left input. They are computed at the first call to the
-  // `rowFilter_`, because in a lazy join the inputs are not yet set when the
-  // filter is set.
+  // `rowFilter_` gets. These are all columns of the left input if
+  // `keepJoinColumns_` is true, otherwise all but the join columns (which
+  // `flush` doesn't write then).
+  //
+  // NOTE: They are computed at the first call to the `rowFilter_`, because in
+  // a lazy join the inputs are not yet set when the filter is set.
   std::optional<std::vector<ColumnIndex>> leftColumnsOfResult_;
 
  public:
@@ -351,13 +358,14 @@ class AddCombinedRowToIdTable {
     }
   }
 
-  // The caller calls this to promise that none of the left rows from the
-  // previous calls to `addRow(s)` and `addOptionalRow` gets another partner.
-  // Then the buffered rows are written, and the `rowFilter_` can append the
-  // rows it held back for these left rows. These are passed on with the next
-  // `flush` or with the result. Without a `rowFilter_` this only writes the
-  // buffered rows. With a `rowFilter_`, this has to be called before a left
-  // input from which rows were added is destroyed, see `LeftRowId`.
+  // Write the buffered rows, and let the `rowFilter_` (if there is one) append
+  // the rows it held back. By calling this, the caller promises that none of
+  // the left rows from the previous calls to `addRow(s)` and `addOptionalRow`
+  // gets another partner. The appended rows are passed on with the next `flush`
+  // or with the result.
+  //
+  // NOTE: With a `rowFilter_`, this has to be called before a left input from
+  // which rows were added is destroyed, see `LeftRowId`.
   void finishPreviousLeftRows() {
     flush();
     if (rowFilter_ == nullptr) {

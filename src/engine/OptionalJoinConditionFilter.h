@@ -106,27 +106,30 @@ class OptionalJoinConditionFilter
 // left rows increase. The left input may only change after
 // `finishPreviousLeftRows`.
 //
-// Then the result stays in order: `filterWrittenRows` goes once through the
-// pairs. A left row ends when a row of another left row follows its last pair.
-// If this happens in the same call and the left row has no match, its first
-// pair in this call becomes its row with UNDEF. Only a left row whose pair is
-// the last row of a call might get more pairs in the next call. Without a match
-// so far, it becomes the only candidate. If the next call starts with another
-// left row, `beforeWritingRows` appends the row with UNDEF of the candidate,
-// otherwise `filterWrittenRows` continues it. So no row is ever inserted.
+// Then the result stays in order, and no row is ever inserted:
+// `filterWrittenRows` goes once through the pairs. A left row ends when a row
+// of another left row follows its last pair. If this happens in the same call
+// and the left row has no match, its first pair in this call becomes its row
+// with UNDEF.
+//
+// Only a left row whose pair is the last row of a call might get more pairs in
+// the next call. Without a match so far, it becomes the only candidate. If the
+// next call starts with another left row, `beforeWritingRows` appends the row
+// with UNDEF of the candidate, otherwise `filterWrittenRows` continues it.
 class OptionalJoinConditionFilterInOrder : public OptionalJoinConditionFilter {
   // The left row of the last pair written so far.
   std::optional<LeftRowId> lastLeftRow_;
   // False iff the last row written so far is a pair of the `lastLeftRow_`, so
   // that it might continue in the next call. Only for `checkLeftRowsInOrder`.
   bool lastLeftRowHasEnded_ = false;
-  // The only candidate (zero or one row), which is the `lastLeftRow_`. It is a
-  // copy of its left row, because the hooks that write it
-  // (`beforeWritingRows`, `finishPreviousLeftRows`) don't get the left input.
-  // Its local vocab is covered by that of the current left input, which
-  // doesn't change before the candidate is written. If the `lastLeftRow_`
-  // continues in the next call, it has a match so far iff there is no
-  // candidate.
+  // The only candidate (zero or one row), which is the `lastLeftRow_`. If the
+  // `lastLeftRow_` continues in the next call, it has a match so far iff there
+  // is no candidate.
+  //
+  // NOTE: The candidate is a copy of its left row, because the hooks that
+  // write it (`beforeWritingRows`, `finishPreviousLeftRows`) don't get the
+  // left input. Its local vocab is covered by that of the current left input,
+  // which doesn't change before the candidate is written.
   IdTable candidate_;
 
  public:
