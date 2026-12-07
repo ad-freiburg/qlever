@@ -48,14 +48,16 @@ class JoinImpl : public Operation {
   std::vector<float> multiplicities_;
 
   // If set to false, the join column will not be part of the result. Can
-  // only be set to false if there is exactly one join column.
+  // currently only be set to false if there is exactly one join column.
+  // TODO<joka921> Support this for several join columns if needed.
   bool keepJoinColumn_ = true;
 
  public:
   // Join `t1` and `t2` on the given `joinColumns`, which are pairs of
   // `(columnOfT1, columnOfT2)`. For more than one join column, these have to
   // be all the columns of common variables of `t1` and `t2`.
-  // `keepJoinColumn == false` is only supported for a single join column.
+  // `keepJoinColumn == false` is currently only supported for a single join
+  // column.
   // `allowSwappingChildrenOnlyForTesting` should only ever be changed by tests.
   JoinImpl(QueryExecutionContext* qec, std::shared_ptr<QueryExecutionTree> t1,
            std::shared_ptr<QueryExecutionTree> t2,
@@ -105,32 +107,17 @@ class JoinImpl : public Operation {
   bool columnContainsOnlyKnowledgeGraphNodes(
       const Variable& variable) const override;
 
-  /**
-   * @brief Joins IdTables a and b on join column jc2, returning
-   * the result in dynRes. Creates a cross product for matching rows.
-   *
-   * This should be a switch, which should decide which algorithm to use for
-   * joining two IdTables.
-   * The possible algorithms should be:
-   * - The normal merge join.
-   * - The doGallopInnerJoin.
-   * - The hashJoinImpl.
-   * Currently it only decides between doGallopInnerJoin and the standard merge
-   * join, with the merge join code directly written in the function.
-   * TODO Move the merge join into it's own function and make this function
-   * a proper switch.
-   **/
+  // Join `a` and `b` on the `joinColumns_` of this join and store the result
+  // in `result`. Both inputs have to be sorted by their join columns.
   void join(const IdTableView<0>& a, const IdTableView<0>& b,
             IdTable* result) const;
 
-  // Join `left` and `right` on the given `joinColumns` (pairs of
-  // `(leftColumn, rightColumn)`) and store the result in `result`. Supports
-  // UNDEF values in all join columns. This is the implementation of `join` for
-  // more than one join column, and public for unit testing purposes.
-  void computeMultiColumnJoin(
-      const IdTableView<0>& left, const IdTableView<0>& right,
-      ql::span<const std::array<ColumnIndex, 2>> joinColumns,
-      IdTable* result) const;
+  // Same as above, but join on the given `joinColumns` (pairs of
+  // `(columnOfA, columnOfB)`). Supports UNDEF values in all join columns.
+  // Public for unit testing purposes.
+  void join(const IdTableView<0>& a, const IdTableView<0>& b,
+            ql::span<const std::array<ColumnIndex, 2>> joinColumns,
+            IdTable* result) const;
 
  public:
   // Fallback implementation of a join that is used when at least one of the two
@@ -172,10 +159,6 @@ class JoinImpl : public Operation {
       qlm::vector<std::shared_ptr<QueryExecutionTree>> children) const override;
 
  private:
-  // Compute the result for more than one join column by fully materializing
-  // both children.
-  Result computeResultForMultipleJoinColumns();
-
   // The implementations of `getCostEstimate` and
   // `computeSizeEstimateAndMultiplicities` for more than one join column.
   size_t getCostEstimateForMultipleJoinColumns();

@@ -1351,20 +1351,20 @@ Join joinOnCommonVariables(QueryExecutionContext* qec, Tree left, Tree right,
               true, allowSwappingChildren};
 }
 
-// Join `left` and `right` on the `joinColumns` via
-// `JoinImpl::computeMultiColumnJoin` and return the result.
+// Join `left` and `right` on the `joinColumns` via `JoinImpl::join` and return
+// the result.
 IdTable computeJoin(
     const IdTable& left, const IdTable& right,
     const std::vector<std::array<ColumnIndex, 2>>& joinColumns) {
   auto* qec = ad_utility::testing::getQec();
   IdTable result(left.numColumns() + right.numColumns() - joinColumns.size(),
                  makeAllocator());
-  // The `JoinImpl` is only needed for calling `computeMultiColumnJoin`, its
-  // children are irrelevant.
+  // The `JoinImpl` is only needed for calling `join`, its children are
+  // irrelevant.
   auto tree = idTableToExecutionTree(qec, left);
   JoinImpl{qec, tree, tree, QueryExecutionTree::getJoinColumns(*tree, *tree)}
-      .computeMultiColumnJoin(left.asStaticView<0>(), right.asStaticView<0>(),
-                              joinColumns, &result);
+      .join(left.asStaticView<0>(), right.asStaticView<0>(), joinColumns,
+            &result);
   return result;
 }
 }  // namespace
@@ -1422,8 +1422,8 @@ TEST(JoinTest, multiColumnJoin) {
 
 // Test the join with UNDEF values in the join columns. An UNDEF value matches
 // every value, and the join value of a result row is the one of the side that
-// is not UNDEF. Such inputs take the generic path of `computeMultiColumnJoin`
-// (see `isCheap` there), which requires that no join column contains UNDEF.
+// is not UNDEF. Such inputs take the generic path of `JoinImpl::join`
+// (see `hasUndef` there), which requires that no join column contains UNDEF.
 TEST(JoinTest, multiColumnJoinUndefInJoinColumns) {
   constexpr auto U = Id::makeUndefined();
   std::vector<std::array<ColumnIndex, 2>> jcls;
@@ -1545,7 +1545,7 @@ TEST(JoinTest, multiColumnJoinClone) {
   ASSERT_TRUE(clone);
   EXPECT_THAT(join, IsDeepCopy(*clone));
 
-  std::string_view prefix = "MultiColumnJoin on ";
+  std::string_view prefix = "Join on ";
   EXPECT_THAT(join.getDescriptor(), ::testing::StartsWith(prefix));
   EXPECT_THAT(clone->getDescriptor(), ::testing::StartsWith(prefix));
   // Order of join columns is not deterministic.

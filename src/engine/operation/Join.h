@@ -31,7 +31,8 @@ class Join : public Operation {
   // Join `t1` and `t2` on the given `joinColumns`, which are pairs of
   // `(columnOfT1, columnOfT2)`. For more than one join column, these have to
   // be all the columns of common variables of `t1` and `t2`.
-  // `keepJoinColumn == false` is only supported for a single join column.
+  // `keepJoinColumn == false` is currently only supported for a single join
+  // column.
   // `allowSwappingChildrenOnlyForTesting` should only ever be changed by tests.
   Join(QueryExecutionContext* qec, std::shared_ptr<QueryExecutionTree> t1,
        std::shared_ptr<QueryExecutionTree> t2,

@@ -12,6 +12,9 @@
 
 #include "engine/operation/JoinImpl.h"
 
+#include <absl/strings/str_cat.h>
+#include <absl/strings/str_join.h>
+
 #include <algorithm>
 #include <sstream>
 #include <vector>
@@ -35,6 +38,7 @@
 #include "util/HashMap.h"
 #include "util/Iterators.h"
 #include "util/Math.h"
+#include "util/Views.h"
 #include "util/joinAlgorithms/JoinAlgorithms.h"
 
 using namespace qlever::joinHelpers;
@@ -61,7 +65,7 @@ JoinImpl::JoinImpl(QueryExecutionContext* qec,
   // Make the order of the two subtrees deterministic. That way, queries that
   // are identical except for the order of the join operands, are easier to
   // identify.
-  auto swapChildren = [&]() {
+  auto swapChildren = [&t1, &t2, this, allowSwappingChildrenOnlyForTesting]() {
     // This can be disabled by tests to fix the order of the subtrees.
     if (allowSwappingChildrenOnlyForTesting) {
       std::swap(t1, t2);
@@ -70,33 +74,27 @@ JoinImpl::JoinImpl(QueryExecutionContext* qec,
       }
     }
   };
-  if (joinColumns_.size() == 1) {
-    // Currently all join algorithms require both inputs to be sorted, so we
-    // enforce the sorting here.
-    auto [t1JoinCol, t2JoinCol] = joinColumns_.front();
-    t1 = QueryExecutionTree::createSortedTree(std::move(t1), {t1JoinCol});
-    t2 = QueryExecutionTree::createSortedTree(std::move(t2), {t2JoinCol});
-    if (t1->getCacheKey() > t2->getCacheKey()) {
-      swapChildren();
-    }
-    // If one of the inputs is a SCAN (that supports prefiltered joins) and the
-    // other one is not, always make the SCAN the right child (which also gives
-    // a deterministic order of the subtrees). This simplifies several branches
-    // in the `computeResult` method.
-    if (IndexScan::getIfSupportsPrefilteredJoin(*t1) &&
-        !IndexScan::getIfSupportsPrefilteredJoin(*t2)) {
-      swapChildren();
-    }
-  } else {
-    // For several join columns, order the children by the cache keys of the
-    // unsorted children, sort the join columns lexicographically, and sort
-    // both children by all join columns.
-    if (t1->getCacheKey() > t2->getCacheKey()) {
-      swapChildren();
-    }
-    ql::ranges::sort(joinColumns_, ql::ranges::lexicographical_compare);
-    std::tie(t1, t2) = QueryExecutionTree::createSortedTrees(
-        std::move(t1), std::move(t2), joinColumns_);
+  // Order the unsorted children by their cache keys. This makes the order of
+  // the join columns, and therefore the sort order of the children, independent
+  // of the order of the arguments.
+  if (t1->getCacheKey() > t2->getCacheKey()) {
+    swapChildren();
+  }
+  // Currently all join algorithms require both inputs to be sorted by all join
+  // columns, so we enforce the sorting here.
+  ql::ranges::sort(joinColumns_, ql::ranges::lexicographical_compare);
+  std::tie(t1, t2) = QueryExecutionTree::createSortedTrees(
+      std::move(t1), std::move(t2), joinColumns_);
+  if (t1->getCacheKey() > t2->getCacheKey()) {
+    swapChildren();
+  }
+  // If one of the inputs is a SCAN (that supports prefiltered joins) and the
+  // other one is not, always make the SCAN the right child (which also gives
+  // a deterministic order of the subtrees). This simplifies several branches
+  // in the `computeResult` method.
+  if (IndexScan::getIfSupportsPrefilteredJoin(*t1) &&
+      !IndexScan::getIfSupportsPrefilteredJoin(*t2)) {
+    swapChildren();
   }
   left_ = std::move(t1);
   right_ = std::move(t2);
@@ -126,45 +124,40 @@ auto JoinImpl::computeJoinColumns(const QueryExecutionTree& left,
 // _____________________________________________________________________________
 qlm::string JoinImpl::getCacheKeyImpl() const {
   qlm::ostringstream os{allocator()};
-  if (joinColumns_.size() == 1) {
-    auto [leftJoinCol, rightJoinCol] = singleJoinColumn();
-    os << "JOIN\n"
-       << left_->getCacheKey() << " join-column: [" << leftJoinCol << "]\n";
-    os << "|X|\n"
-       << right_->getCacheKey() << " join-column: [" << rightJoinCol << "]";
-    os << "keep join Col " << keepJoinColumn_;
-    return std::move(os).str();
-  }
   auto writeJoinColumns = [this, &os](size_t side) {
-    os << "join-columns: [";
+    os << " join-columns: [";
     for (size_t i = 0; i < joinColumns_.size(); i++) {
       os << joinColumns_[i][side] << (i < joinColumns_.size() - 1 ? " & " : "");
     }
     os << "]";
   };
-  os << "MULTI_COLUMN_JOIN\n" << left_->getCacheKey() << " ";
+  os << "JOIN\n" << left_->getCacheKey();
   writeJoinColumns(0);
-  os << "\n|X|\n" << right_->getCacheKey() << " ";
+  os << "\n|X|\n" << right_->getCacheKey();
   writeJoinColumns(1);
+  os << "keep join Col " << keepJoinColumn_;
   return std::move(os).str();
 }
 
 // _____________________________________________________________________________
 string JoinImpl::getDescriptor() const {
-  if (joinVars_.size() == 1) {
-    return "Join on " + joinVars_.front().name();
-  }
-  std::string descriptor = "MultiColumnJoin on ";
-  for (const auto& var : joinVars_) {
-    descriptor += var.name() + " ";
-  }
-  return descriptor;
+  return absl::StrCat(
+      "Join on ",
+      absl::StrJoin(joinVars_, " ", [](std::string* out, const Variable& var) {
+        out->append(var.name());
+      }));
 }
 
 // _____________________________________________________________________________
 Result JoinImpl::computeResult(bool requestLaziness) {
   if (joinColumns_.size() > 1) {
-    return computeResultForMultipleJoinColumns();
+    // TODO<joka921> Support lazy and prefiltered inputs for more than one join
+    // column.
+    auto leftRes = left_->getResult();
+    auto rightRes = right_->getResult();
+    checkCancellation();
+    return computeResultForTwoMaterializedInputs(std::move(leftRes),
+                                                 std::move(rightRes));
   }
   AD_LOG_DEBUG << "Getting sub-results for join result computation..." << endl;
   if (left_->knownEmptyResult() || right_->knownEmptyResult()) {
@@ -243,15 +236,6 @@ Result JoinImpl::computeResult(bool requestLaziness) {
                                                  std::move(rightRes));
   }
   return lazyJoin(std::move(leftRes), std::move(rightRes), requestLaziness);
-}
-
-// _____________________________________________________________________________
-Result JoinImpl::computeResultForMultipleJoinColumns() {
-  auto leftRes = left_->getResult();
-  auto rightRes = right_->getResult();
-  checkCancellation();
-  return computeResultForTwoMaterializedInputs(std::move(leftRes),
-                                               std::move(rightRes));
 }
 
 // _____________________________________________________________________________
@@ -515,202 +499,145 @@ void JoinImpl::computeSizeEstimateAndMultiplicitiesForMultipleJoinColumns() {
   }
 }
 
-// ______________________________________________________________________________
-
+// _____________________________________________________________________________
 void JoinImpl::join(const IdTableView<0>& a, const IdTableView<0>& b,
                     IdTable* result) const {
+  join(a, b, joinColumns_, result);
+}
+
+// _____________________________________________________________________________
+void JoinImpl::join(const IdTableView<0>& a, const IdTableView<0>& b,
+                    ql::span<const std::array<ColumnIndex, 2>> joinColumns,
+                    IdTable* result) const {
+  AD_CONTRACT_CHECK(keepJoinColumn_ || joinColumns.size() == 1);
   AD_LOG_DEBUG << "Performing join between two tables.\n";
   AD_LOG_DEBUG << "A: width = " << a.numColumns() << ", size = " << a.size()
                << "\n";
   AD_LOG_DEBUG << "B: width = " << b.numColumns() << ", size = " << b.size()
                << "\n";
 
-  if (joinColumns_.size() > 1) {
-    computeMultiColumnJoin(a, b, joinColumns_, result);
-    return;
-  }
-
   // Check trivial case.
   if (a.empty() || b.empty()) {
     return;
   }
   checkCancellation();
-  ad_utility::JoinColumnMapping joinColumnData = getJoinColumnMapping();
-  auto [leftJoinCol, rightJoinCol] = singleJoinColumn();
-  auto joinColumnL = a.getColumn(leftJoinCol);
-  auto joinColumnR = b.getColumn(rightJoinCol);
-
+  ad_utility::JoinColumnMapping joinColumnData{joinColumns, a.numColumns(),
+                                               b.numColumns(), keepJoinColumn_};
   auto aPermuted = a.asColumnSubsetView(joinColumnData.permutationLeft());
   auto bPermuted = b.asColumnSubsetView(joinColumnData.permutationRight());
 
   auto rowAdder = ad_utility::AddCombinedRowToIdTable(
-      1, aPermuted, bPermuted, std::move(*result), cancellationHandle(),
-      keepJoinColumn_);
-  auto addRow = [beginLeft = joinColumnL.begin(),
-                 beginRight = joinColumnR.begin(),
-                 &rowAdder](const auto& itLeft, const auto& itRight) {
-    rowAdder.addRow(itLeft - beginLeft, itRight - beginRight);
-  };
-
-  // The UNDEF values are right at the start, so this calculation works.
-  size_t numUndefA =
-      ql::ranges::upper_bound(joinColumnL, ValueId::makeUndefined()) -
-      joinColumnL.begin();
-  size_t numUndefB =
-      ql::ranges::upper_bound(joinColumnR, ValueId::makeUndefined()) -
-      joinColumnR.begin();
-  std::pair undefRangeA{joinColumnL.begin(), joinColumnL.begin() + numUndefA};
-  std::pair undefRangeB{joinColumnR.begin(), joinColumnR.begin() + numUndefB};
-
+      joinColumns.size(), aPermuted, bPermuted, std::move(*result),
+      cancellationHandle(), keepJoinColumn_);
   auto cancellationCallback = cancellationChecker();
 
-  // Determine whether we should use the galloping join optimization.
-  if (a.size() / b.size() > GALLOP_THRESHOLD && numUndefA == 0 &&
-      numUndefB == 0) {
-    // The first argument to the galloping join will always be the smaller
-    // input, so we need to switch the rows when adding them.
-    auto inverseAddRow = [&addRow](const auto& rowA, const auto& rowB) {
-      addRow(rowB, rowA);
+  // Join the ranges `joinColumnsA` and `joinColumnsB` (the join columns of `a`
+  // and `b`, compared via `comparator`), and return the number of result rows
+  // that are out of order. `hasUndef` says whether the join columns contain
+  // UNDEF values, `findUndefA` and `findUndefB` find the matching UNDEF ranges
+  // in this case.
+  auto joinColumnRanges =
+      [&a, &b, &rowAdder, &cancellationCallback](
+          const auto& joinColumnsA, const auto& joinColumnsB, auto comparator,
+          bool hasUndef, auto findUndefA, auto findUndefB) -> size_t {
+    auto addRow = [beginA = joinColumnsA.begin(), beginB = joinColumnsB.begin(),
+                   &rowAdder](const auto& itA, const auto& itB) {
+      rowAdder.addRow(itA - beginA, itB - beginB);
     };
-    ad_utility::gallopingJoin(joinColumnR, joinColumnL, ql::ranges::less{},
-                              inverseAddRow, {}, cancellationCallback);
-  } else if (b.size() / a.size() > GALLOP_THRESHOLD && numUndefA == 0 &&
-             numUndefB == 0) {
-    ad_utility::gallopingJoin(joinColumnL, joinColumnR, ql::ranges::less{},
-                              addRow, {}, cancellationCallback);
-  } else {
-    auto findSmallerUndefRangeLeft = [undefRangeA](auto&&...) {
+    if (hasUndef) {
+      return ad_utility::zipperJoinWithUndef(
+          joinColumnsA, joinColumnsB, comparator, addRow, findUndefA,
+          findUndefB, ad_utility::noop, cancellationCallback);
+    }
+    // Use the galloping join if one input is much smaller than the other. The
+    // first argument to `gallopingJoin` is always the smaller input.
+    if (a.size() / b.size() > GALLOP_THRESHOLD) {
+      auto inverseAddRow = [&addRow](const auto& itB, const auto& itA) {
+        addRow(itA, itB);
+      };
+      ad_utility::gallopingJoin(joinColumnsB, joinColumnsA, comparator,
+                                inverseAddRow, ad_utility::noop,
+                                cancellationCallback);
+      return 0;
+    }
+    if (b.size() / a.size() > GALLOP_THRESHOLD) {
+      ad_utility::gallopingJoin(joinColumnsA, joinColumnsB, comparator, addRow,
+                                ad_utility::noop, cancellationCallback);
+      return 0;
+    }
+    return ad_utility::zipperJoinWithUndef(
+        joinColumnsA, joinColumnsB, comparator, addRow, ad_utility::noop,
+        ad_utility::noop, ad_utility::noop, cancellationCallback);
+  };
+
+  size_t numOutOfOrder = 0;
+  if (joinColumns.size() == 1) {
+    // For a single join column, compare the `Id`s directly. The UNDEF values
+    // are right at the start of the sorted join columns, and each one matches
+    // all UNDEF values of the other side.
+    auto [colA, colB] = joinColumns.front();
+    auto joinColumnA = a.getColumn(colA);
+    auto joinColumnB = b.getColumn(colB);
+    auto getUndefRange = [](const auto& column) {
+      auto undefEnd = ql::ranges::upper_bound(column, ValueId::makeUndefined());
+      return std::pair{column.begin(), undefEnd};
+    };
+    auto undefRangeA = getUndefRange(joinColumnA);
+    auto undefRangeB = getUndefRange(joinColumnB);
+    bool hasUndef = undefRangeA.first != undefRangeA.second ||
+                    undefRangeB.first != undefRangeB.second;
+    auto findUndefA = [undefRangeA](auto&&...) {
       return ad_utility::IteratorRange{undefRangeA.first, undefRangeA.second};
     };
-    auto findSmallerUndefRangeRight = [undefRangeB](auto&&...) {
+    auto findUndefB = [undefRangeB](auto&&...) {
       return ad_utility::IteratorRange{undefRangeB.first, undefRangeB.second};
     };
-
-    auto numOutOfOrder = [&]() {
-      if (numUndefB == 0 && numUndefA == 0) {
-        return ad_utility::zipperJoinWithUndef(
-            joinColumnL, joinColumnR, ql::ranges::less{}, addRow,
-            ad_utility::noop, ad_utility::noop, {}, cancellationCallback);
-
-      } else {
-        return ad_utility::zipperJoinWithUndef(
-            joinColumnL, joinColumnR, ql::ranges::less{}, addRow,
-            findSmallerUndefRangeLeft, findSmallerUndefRangeRight, {},
-            cancellationCallback);
-      }
-    }();
+    numOutOfOrder =
+        joinColumnRanges(joinColumnA, joinColumnB, ql::ranges::less{}, hasUndef,
+                         findUndefA, findUndefB);
     AD_CORRECTNESS_CHECK(numOutOfOrder == 0);
+  } else {
+    // For several join columns, compare the rows of the join columns
+    // lexicographically.
+    // TODO<joka921> There are many cases where the generic
+    // `findSmallerUndefRanges` can be optimized.
+    IdTableView<0> joinColumnsA =
+        a.asColumnSubsetView(joinColumnData.jcsLeft());
+    IdTableView<0> joinColumnsB =
+        b.asColumnSubsetView(joinColumnData.jcsRight());
+    bool hasUndef = ql::ranges::any_of(joinColumns, [&a, &b](const auto& jc) {
+      auto [colA, colB] = jc;
+      return ql::ranges::any_of(a.getColumn(colA), Id::isUndefinedL) ||
+             ql::ranges::any_of(b.getColumn(colB), Id::isUndefinedL);
+    });
+    numOutOfOrder = joinColumnRanges(
+        joinColumnsA, joinColumnsB, ql::ranges::lexicographical_compare,
+        hasUndef, ad_utility::findSmallerUndefRanges,
+        ad_utility::findSmallerUndefRanges);
   }
   *result = std::move(rowAdder).resultTable();
+  // If there were UNDEF values in the input, the result might be out of
+  // order. Sort it, because this operation promises a sorted result in its
+  // `resultSortedOn()` member function. In the result, the join columns
+  // currently come first.
+  // TODO<joka921> We only have to do this if the sorting is required.
+  if (numOutOfOrder > 0) {
+    auto cols = ::ranges::to<std::vector<ColumnIndex>>(
+        ad_utility::integerRange(joinColumns.size()));
+    checkCancellation();
+    IdTableUtils::sort(*result, cols, sortConfig());
+  }
   // The column order in the result is now
   // [joinColumns, non-join-columns-a, non-join-columns-b] (which makes the
-  // algorithms above easier), be the order that is expected by the rest of
+  // algorithms above easier), but the order that is expected by the rest of
   // the code is [columns-a, non-join-columns-b]. Permute the columns to fix
-  // the order.
+  // the order. See the documentation of `JoinColumnMapping` for details.
   result->setColumnSubset(joinColumnData.permutationResult());
+  checkCancellation();
 
   AD_LOG_DEBUG << "Join done.\n";
   AD_LOG_DEBUG << "Result: width = " << result->numColumns()
                << ", size = " << result->size() << "\n";
-}
-
-// _____________________________________________________________________________
-void JoinImpl::computeMultiColumnJoin(
-    const IdTableView<0>& left, const IdTableView<0>& right,
-    ql::span<const std::array<ColumnIndex, 2>> joinColumns,
-    IdTable* result) const {
-  // check for trivial cases
-  if (left.empty() || right.empty()) {
-    return;
-  }
-
-  ad_utility::JoinColumnMapping joinColumnData{joinColumns, left.numColumns(),
-                                               right.numColumns()};
-
-  IdTableView<0> leftJoinColumns =
-      left.asColumnSubsetView(joinColumnData.jcsLeft());
-  IdTableView<0> rightJoinColumns =
-      right.asColumnSubsetView(joinColumnData.jcsRight());
-
-  auto leftPermuted = left.asColumnSubsetView(joinColumnData.permutationLeft());
-  auto rightPermuted =
-      right.asColumnSubsetView(joinColumnData.permutationRight());
-
-  auto rowAdder = ad_utility::AddCombinedRowToIdTable(
-      joinColumns.size(), leftPermuted, rightPermuted, std::move(*result),
-      cancellationHandle());
-  auto addRow = [&rowAdder, beginLeft = leftJoinColumns.begin(),
-                 beginRight = rightJoinColumns.begin()](const auto& itLeft,
-                                                        const auto& itRight) {
-    rowAdder.addRow(itLeft - beginLeft, itRight - beginRight);
-  };
-
-  // Compute `isCheap`, which is true iff there are no UNDEF values in the join
-  // columns (in which case we can use a simpler and cheaper join algorithm).
-  //
-  // TODO<joka921> This is the most common case. There are many other cases
-  // where the generic `zipperJoinWithUndef` can be optimized. We will those
-  // for a later PR.
-  bool isCheap = ql::ranges::none_of(joinColumns, [&](const auto& jcs) {
-    auto [leftCol, rightCol] = jcs;
-    return ql::ranges::any_of(right.getColumn(rightCol), Id::isUndefinedL) ||
-           ql::ranges::any_of(left.getColumn(leftCol), Id::isUndefinedL);
-  });
-
-  auto checkCancellationLambda = cancellationChecker();
-
-  const size_t numOutOfOrder = [&]() {
-    if (!isCheap) {
-      return ad_utility::zipperJoinWithUndef(
-          leftJoinColumns, rightJoinColumns,
-          ql::ranges::lexicographical_compare, addRow,
-          ad_utility::findSmallerUndefRanges,
-          ad_utility::findSmallerUndefRanges, ad_utility::noop,
-          checkCancellationLambda);
-    }
-    // Without UNDEF values, use the galloping join if one input is much
-    // smaller than the other (like `join` does for a single join column). The
-    // first argument to `gallopingJoin` is always the smaller input.
-    if (right.size() / left.size() > GALLOP_THRESHOLD) {
-      ad_utility::gallopingJoin(leftJoinColumns, rightJoinColumns,
-                                ql::ranges::lexicographical_compare, addRow,
-                                ad_utility::noop, checkCancellationLambda);
-    } else if (left.size() / right.size() > GALLOP_THRESHOLD) {
-      auto addRowSwapped = [&addRow](const auto& itRight, const auto& itLeft) {
-        addRow(itLeft, itRight);
-      };
-      ad_utility::gallopingJoin(rightJoinColumns, leftJoinColumns,
-                                ql::ranges::lexicographical_compare,
-                                addRowSwapped, ad_utility::noop,
-                                checkCancellationLambda);
-    } else {
-      return ad_utility::zipperJoinWithUndef(
-          leftJoinColumns, rightJoinColumns,
-          ql::ranges::lexicographical_compare, addRow, ad_utility::noop,
-          ad_utility::noop, ad_utility::noop, checkCancellationLambda);
-    }
-    return size_t{0};
-  }();
-  *result = std::move(rowAdder).resultTable();
-  // If there were UNDEF values in the input, the result might be out of
-  // order. Sort it, because this operation promises a sorted result in its
-  // `resultSortedOn()` member function.
-  // TODO<joka921> We only have to do this if the sorting is required (merge the
-  // other PR first).
-  if (numOutOfOrder > 0) {
-    std::vector<ColumnIndex> cols;
-    for (size_t i = 0; i < joinColumns.size(); ++i) {
-      cols.push_back(i);
-    }
-    checkCancellation();
-    IdTableUtils::sort(*result, cols, sortConfig());
-  }
-
-  // The result that `zipperJoinWithUndef` produces has a different order of
-  // columns than expected, permute them. See the documentation of
-  // `JoinColumnMapping` for details.
-  result->setColumnSubset(joinColumnData.permutationResult());
-  checkCancellation();
 }
 
 // ______________________________________________________________________________

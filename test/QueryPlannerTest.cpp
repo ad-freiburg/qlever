@@ -612,115 +612,23 @@ TEST(QueryExecutionTreeTest, testPoliticiansFriendWithScieManHatProj) {
                         wordScan(Var{"?c2"}, "project")));
 }
 
+// A cyclic query requires a join on two columns. Any of the three triples can
+// be the input of this join, the other two are joined first and then sorted.
+// These plans are equally cheap and which one is chosen differs between runs,
+// so all of them are accepted.
 TEST(QueryExecutionTreeTest, testCyclicQuery) {
-  ParsedQuery pq = parseQuery(
-      "SELECT ?x ?y ?m WHERE { ?x <Spouse_(or_domestic_partner)> ?y . "
-      "?x <Film_performance> ?m . ?y <Film_performance> ?m }");
-  QueryPlanner qp = makeQueryPlanner();
-  auto qet = qp.createExecutionTree(pq);
-
-  // There are four possible outcomes of this test with the same size
-  // estimate. It is currently very hard to make the query planning
-  // deterministic in a test scenario, so we allow all four candidates
-
-  // delete all whitespace from the strings to make the matching easier.
-  auto strip = [](std::string s) {
-    s.erase(std::remove_if(s.begin(), s.end(), ::isspace), s.end());
-    return s;
+  auto scan = h::IndexScanFromStrings;
+  auto spouse = scan("?x", "<Spouse_(or_domestic_partner)>", "?y");
+  auto filmX = scan("?x", "<Film_performance>", "?m");
+  auto filmY = scan("?y", "<Film_performance>", "?m");
+  auto plan = [](const auto& a, const auto& b, const auto& c) {
+    return h::Join(h::Sort(h::Join(a, b)), c);
   };
-  std::string possible1 = strip(
-      "{\n  MULTI_COLUMN_JOIN\n    {\n    SCAN PSO with P = "
-      "\"<Film_performance>\"\n    qet-width: 2 \n  }\n  join-columns: [0 & "
-      "1]\n  |X|\n    {\n    SORT(internal) on columns:asc(2) asc(1) \n    "
-      "{\n      JOIN\n      {\n        SCAN PSO with P = "
-      "\"<Film_performance>\"\n        qet-width: 2 \n      } join-column: "
-      "[0]\n      |X|\n      {\n        SCAN PSO with P = "
-      "\"<Spouse_(or_domestic_partner)>\"\n        qet-width: 2 \n      } "
-      "join-column: [0]\n      qet-width: 3 \n    }\n    qet-width: 3 \n  "
-      "}\n  join-columns: [2 & 1]\n  qet-width: 3 \n}");
-  std::string possible2 = strip(
-      "{\n  MULTI_COLUMN_JOIN\n    {\n    SCAN POS with P = "
-      "\"<Film_performance>\"\n    qet-width: 2 \n  }\n  join-columns: [0 & "
-      "1]\n  |X|\n    {\n    SORT(internal) on columns:asc(1) asc(2) \n    "
-      "{\n      JOIN\n      {\n        SCAN PSO with P = "
-      "\"<Film_performance>\"\n        qet-width: 2 \n      } join-column: "
-      "[0]\n      |X|\n      {\n        SCAN PSO with P = "
-      "\"<Spouse_(or_domestic_partner)>\"\n        qet-width: 2 \n      } "
-      "join-column: [0]\n      qet-width: 3 \n    }\n    qet-width: 3 \n  "
-      "}\n  join-columns: [1 & 2]\n  qet-width: 3 \n}");
-  std::string possible3 = strip(
-      "{\n  MULTI_COLUMN_JOIN\n    {\n    SCAN POS with P = "
-      "\"<Spouse_(or_domestic_partner)>\"\n    qet-width: 2 \n  }\n  "
-      "join-columns: [0 & 1]\n  |X|\n    {\n    SORT(internal) on "
-      "columns:asc(1) asc(2) \n    {\n      JOIN\n      {\n        SCAN POS "
-      "with P = \"<Film_performance>\"\n        qet-width: 2 \n      } "
-      "join-column: [0]\n      |X|\n      {\n        SCAN POS with P = "
-      "\"<Film_performance>\"\n        qet-width: 2 \n      } join-column: "
-      "[0]\n      qet-width: 3 \n    }\n    qet-width: 3 \n  }\n  "
-      "join-columns: [1 & 2]\n  qet-width: 3 \n}");
-  std::string possible4 = strip(R"xxx(MULTI_COLUMN_JOIN
-        {
-          SCAN PSO with P = "<Film_performance>"
-          qet-width: 2
-        } join-columns: [0 & 1]
-        |X|
-        {
-          SORT(internal) on columns:asc(1) asc(2)
-          {
-            JOIN
-            {
-              SCAN POS with P = "<Spouse_(or_domestic_partner)>"
-              qet-width: 2
-            } join-column: [0]
-            |X|
-            {
-              SCAN PSO with P = "<Film_performance>"
-              qet-width: 2
-            } join-column: [0]
-            qet-width: 3
-          }
-          qet-width: 3
-        } join-columns: [1 & 2]
-        qet-width: 3
-        })xxx");
-  std::string possible5 = strip(R"xxx(MULTI_COLUMN_JOIN
-{
-  SCAN POS with P = "<Film_performance>"
-  qet-width: 2
-} join-columns: [0 & 1]
-|X|
-{
-  SORT / ORDER BY on columns:asc(2) asc(1)
-  {
-    JOIN
-    {
-      SCAN POS with P = "<Spouse_(or_domestic_partner)>"
-      qet-width: 2
-    } join-column: [0]
-    |X|
-    {
-      SCAN PSO with P = "<Film_performance>"
-      qet-width: 2
-    } join-column: [0]
-    qet-width: 3
-  }
-  qet-width: 3
-} join-columns: [2 & 1]
-qet-width: 3
-}
-)xxx");
-
-  auto actual = strip(std::string{qet->getCacheKey()});
-
-  if (actual != possible1 && actual != possible2 && actual != possible3 &&
-      actual != possible4 && actual != possible5) {
-    // TODO<joka921> Make this work, there are just too many possibilities.
-    /*
-    FAIL() << "query execution tree is none of the possible trees, it is "
-              "actually "
-           << qet->getCacheKey() << '\n' << actual << '\n'
-           */
-  }
+  h::expect(
+      "SELECT ?x ?y ?m WHERE { ?x <Spouse_(or_domestic_partner)> ?y . "
+      "?x <Film_performance> ?m . ?y <Film_performance> ?m }",
+      ::testing::AnyOf(plan(spouse, filmX, filmY), plan(spouse, filmY, filmX),
+                       plan(filmX, filmY, spouse)));
 }
 
 TEST(QueryExecutionTreeTest, testFormerSegfaultTriFilter) {
