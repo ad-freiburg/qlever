@@ -108,6 +108,15 @@ class LocaleManagerBase {
     // Return the smallest `SortKey` that is larger than every `SortKey` that
     // starts with this one, or `std::nullopt` if there is no such key, because
     // this one is empty or consists of `0xFF` bytes only.
+    //
+    // Appending bytes cannot yield such a key: the result would itself start
+    // with this key, and appending further bytes makes it larger again (e.g.
+    // `[0x41, 0x01] < [0x41, 0x02]`). The result must thus be larger than this
+    // key within the first `size()` bytes. The smallest such key is obtained by
+    // incrementing the last byte and dropping everything after it. A trailing
+    // `0xFF` cannot be incremented, so it is dropped and the byte before it is
+    // incremented instead. For example, the extensions of `[0x41, 0xFF]` are
+    // `[0x41, 0xFF, ...]`, so the result is `[0x42]`.
     [[nodiscard]] std::optional<SortKey> upperBoundOfExtensionsOrNullopt()
         const {
       U8String result = sortKey_;
@@ -154,8 +163,10 @@ class LocaleManagerICU : public LocaleManagerBase {
     // The maximal size (in bytes) of the `prefixes_`.
     size_t maxSize_ = 0;
   };
-  // Computed on first use, as this takes several milliseconds. Copies share
-  // it, because they use the same collation.
+  // Computed on first use, as this takes several milliseconds, and many
+  // `LocaleManagerICU`s are created but never need it (e.g. one per
+  // `Vocabulary` and per `setLocale` call, also in tests). Copies share it,
+  // because they use the same collation.
   std::shared_ptr<PartialContractions> partialContractions_ =
       std::make_shared<PartialContractions>();
 
@@ -345,6 +356,13 @@ class LocaleManagerICU : public LocaleManagerBase {
   // Trailing combining marks are always removed, because a contraction may
   // skip them (e.g. "и" + U+0323 + U+0306 contains the contraction
   // "и" + U+0306). Most of them have no `PRIMARY` weight anyway.
+  //
+  // Each removed code point costs `O(maxSize_)` binary searches over the
+  // partial contractions, where `maxSize_` is small (8 bytes for "en_US", i.e.
+  // two code points). The cost is thus linear in the number of removed code
+  // points, which is tiny unless `s` ends with many combining marks. It is only
+  // called for the prefix filters of a query, so the one-time computation of
+  // the partial contractions (see `getPartialContractions`) dominates.
   [[nodiscard]] std::string_view removeTrailingPartialContraction(
       std::string_view s) const {
     const auto& partialContractions = getPartialContractions();
