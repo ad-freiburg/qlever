@@ -171,8 +171,11 @@ class AddCombinedRowToIdTable {
   // `OptionalJoinRowFilter`.
   std::unique_ptr<OptionalJoinRowFilter> rowFilter_;
   // The columns of the left input that are part of the result, which the
-  // `rowFilter_` gets. They are computed at the first call to it, because in a
-  // lazy join the inputs are not yet set when the filter is set.
+  // `rowFilter_` gets. If `keepJoinColumns_` is false, `flush` doesn't write
+  // the join columns, so they are missing here. Otherwise, these are all
+  // columns of the left input. They are computed at the first call to the
+  // `rowFilter_`, because in a lazy join the inputs are not yet set when the
+  // filter is set.
   std::optional<std::vector<ColumnIndex>> leftColumnsOfResult_;
 
  public:

@@ -15,6 +15,7 @@
 #include "engine/sparqlExpressions/SparqlExpression.h"
 #include "engine/sparqlExpressions/SparqlExpressionGenerators.h"
 #include "engine/sparqlExpressions/SparqlExpressionValueGetters.h"
+#include "util/Views.h"
 
 // _____________________________________________________________________________
 OptionalJoinConditionFilter::OptionalJoinConditionFilter(
@@ -178,13 +179,12 @@ void OptionalJoinConditionFilterInOrder::filterWrittenRows(
       firstPairIdxWithoutMatch.reset();
     }
   }
-  // The `lastLeftRow_` might get more pairs in the next call iff the last row
-  // of this call is one of its pairs. Rows from `addOptionalRow` after it
-  // belong to later left rows.
-  const bool lastRowIsPair =
-      !matches.empty() && matches.back().targetIndex_ + 1 == isKept.size();
-  lastLeftRowHasEnded_ = !lastRowIsPair;
-  if (!lastRowIsPair) {
+  // The `lastLeftRow_` has ended iff the last row of this call is not one of
+  // its pairs, because rows from `addOptionalRow` after it belong to later left
+  // rows. Otherwise, it might get more pairs in the next call.
+  lastLeftRowHasEnded_ =
+      matches.empty() || matches.back().targetIndex_ + 1 != isKept.size();
+  if (lastLeftRowHasEnded_) {
     endLastLeftRow();
   } else if (!firstPairIdxWithoutMatch.has_value()) {
     // The `lastLeftRow_` has a match, possibly the candidate in this call.
@@ -301,7 +301,7 @@ void OptionalJoinConditionFilterOutOfOrder::filterWrittenRows(
 void OptionalJoinConditionFilterOutOfOrder::finishPreviousLeftRows(
     IdTable& result, LocalVocab& localVocab) {
   auto validRowIndices =
-      ::ranges::to_vector(ql::views::iota(size_t{0}, isCandidateValid_.size()) |
+      ::ranges::to_vector(ad_utility::integerRange(isCandidateValid_.size()) |
                           ql::views::filter([this](size_t rowIdx) {
                             return isCandidateValid_[rowIdx];
                           }));
