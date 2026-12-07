@@ -331,15 +331,18 @@ int main(int argc, char** argv) {
   add("vocabulary-type", po::value(&config.vocabType_), msg.c_str());
 
   add("codepoint-order", po::bool_switch(&config.codepointOrder_),
-      "Sort the vocabulary by the Unicode codepoints of the IRIs and literals "
-      "instead of by the ICU collation of the locale (from the settings "
-      "file). With this order, prefix filters like `REGEX(?x, \"^abc\")` "
-      "match strictly (case- and accent-sensitive), and the order does not "
-      "depend on the version of ICU. With the collation, ORDER BY follows the "
-      "conventions of the locale (for example, `a` before `Z`), and prefix "
-      "filters are case- and accent-insensitive. The index records the order, "
-      "and the server then uses the same order. A QLever binary built without "
-      "ICU (`QLEVER_NO_UNICODE`) always uses the codepoint order.");
+      "Sort the IRIs and literals of the vocabulary by their Unicode "
+      "codepoints. Without this option, they are sorted by the ICU collation "
+      "of the locale from the settings file. The order affects ORDER BY, the "
+      "comparisons `<` and `>` on strings, and prefix filters like "
+      "`REGEX(?x, \"^abc\")`. With the collation order, these follow the "
+      "conventions of the locale: `a` < `A` < `b` < `B`, and prefix filters "
+      "ignore case and accents. With the codepoint order, these follow the "
+      "SPARQL standard: `A` < `B` < `a` < `b`, and prefix filters match "
+      "exactly. The codepoint order is also faster to compute and does not "
+      "depend on the version of ICU. The index records the order, and the "
+      "server uses the same order. A QLever binary built without ICU "
+      "(`QLEVER_NO_UNICODE`) supports only the codepoint order.");
 
   add("geo-point-encoding", po::value(&config.geoPointEncoding_),
       "How geo points are encoded in the IDs of the index: `z-order` (the "
