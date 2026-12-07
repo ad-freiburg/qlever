@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <memory>
 #include <type_traits>
+#include <utility>
 
 #include "backports/memory.h"
 #include "backports/span.h"
@@ -23,19 +24,37 @@ namespace ad_utility {
 // trivial types (see `getAs`). It only grows, until it is `release`d.
 class ReusableBuffer {
  private:
-  // NOTE: An array of `std::byte` is suitably aligned for every type that fits
-  // into it, and it may provide the storage for objects of other types.
+  // NOTE: An array of `std::byte` from `new` is suitably aligned for every
+  // type that fits into it and is not over-aligned (see the `static_assert` in
+  // `getAs`), and it may provide the storage for objects of other types.
   std::unique_ptr<std::byte[]> data_;
   size_t numBytes_ = 0;
 
  public:
+  ReusableBuffer() = default;
+
+  // A moved-from buffer is empty (the defaulted move operations would leave
+  // its `numBytes_` unchanged, although its memory is gone).
+  ReusableBuffer(ReusableBuffer&& other) noexcept
+      : data_{std::move(other.data_)},
+        numBytes_{std::exchange(other.numBytes_, 0)} {}
+  ReusableBuffer& operator=(ReusableBuffer&& other) noexcept {
+    data_ = std::move(other.data_);
+    numBytes_ = std::exchange(other.numBytes_, 0);
+    return *this;
+  }
+
   // Return an array of `numElements` (uninitialized) objects of type `T` in
   // the memory of this buffer. If the buffer is too small, its old memory is
   // freed before the new memory is allocated, and the old content is lost.
+  //
+  // NOTE: All the returned arrays share the same memory, so each call
+  // invalidates the arrays that were returned by the previous calls.
   template <typename T>
   ql::span<T> getAs(size_t numElements) {
     static_assert(std::is_trivially_copyable_v<T> &&
                   std::is_trivially_destructible_v<T>);
+    static_assert(alignof(T) <= __STDCPP_DEFAULT_NEW_ALIGNMENT__);
     const size_t numBytes = numElements * sizeof(T);
     if (numBytes_ < numBytes) {
       // Free the old memory first, so that the old and the new memory are
