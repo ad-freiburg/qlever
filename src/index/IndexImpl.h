@@ -7,6 +7,7 @@
 #ifndef QLEVER_SRC_INDEX_INDEXIMPL_H
 #define QLEVER_SRC_INDEX_INDEXIMPL_H
 
+#include <absl/container/inlined_vector.h>
 #include <absl/strings/str_cat.h>
 #include <absl/time/time.h>
 #include <gtest/gtest_prod.h>
@@ -20,6 +21,7 @@
 #include "backports/algorithm.h"
 #include "backports/asio.h"
 #include "backports/filesystem.h"
+#include "backports/span.h"
 #include "engine/Result.h"
 #include "engine/idTable/CompressedExternalIdTable.h"
 #include "global/SpecialIds.h"
@@ -107,6 +109,10 @@ class IndexImpl {
 
   using NumNormalAndInternal = Index::NumNormalAndInternal;
 
+  // A short list of permutations. Up to six of them (that is, all distinct
+  // permutations) are stored without a heap allocation.
+  using PermutationList = absl::InlinedVector<Permutation::Enum, 6>;
+
   // Private data members.
  protected:
   std::string onDiskBase_;
@@ -136,6 +142,12 @@ class IndexImpl {
 
   // If false, only PSO and POS permutations are loaded and expected.
   bool loadAllPermutations_ = true;
+
+  // The normal resp. internal permutations that are loaded, in the order of
+  // `Permutation::ALL`. Both are set in `createFromOnDiskIndex`, see
+  // `loadedPermutations()`.
+  std::vector<Permutation::Enum> loadedPermutations_;
+  std::vector<Permutation::Enum> loadedInternalPermutations_;
 
   // Pattern trick data
   bool usePatterns_ = false;
@@ -271,10 +283,11 @@ class IndexImpl {
   auto& SPOForTesting() { return const_cast<Permutation&>(SPO()); }
 
   // For a given `Permutation::Enum` (e.g. `PSO`) return the corresponding
-  // `Permutation` object by reference or shared pointer (`pso_`).
+  // `Permutation` object by reference or shared pointer (`pso_`). Throw if the
+  // permutation does not exist (for example, because the index was loaded with
+  // `doNotLoadPermutations`).
   Permutation& getPermutation(Permutation::Enum p);
   const Permutation& getPermutation(Permutation::Enum p) const;
-  PermutationPtr getPermutationPtr(Permutation::Enum p);
   std::shared_ptr<const Permutation> getPermutationPtr(
       Permutation::Enum p) const;
 
@@ -705,6 +718,31 @@ class IndexImpl {
 
   bool hasAllPermutations() const { return SPO().isLoaded(); }
 
+  // Return true iff the `permutation` is loaded.
+  bool hasPermutation(Permutation::Enum permutation) const;
+
+  // Return those of the `Permutation::all<isInternal>()` that are loaded, in
+  // the order of `Permutation::ALL`. The internal permutations are loaded
+  // together with their normal counterparts.
+  template <bool isInternal = false>
+  ql::span<const Permutation::Enum> loadedPermutations() const {
+    if constexpr (isInternal) {
+      return loadedInternalPermutations_;
+    } else {
+      return loadedPermutations_;
+    }
+  }
+
+  // Return the first of the `permutations` that is loaded, or `nullptr` if
+  // none of them is loaded.
+  const Permutation* firstLoadedPermutation(
+      const PermutationList& permutations) const;
+
+  // Return the first of the `permutations` that is loaded. Throw if none of
+  // them is loaded.
+  const Permutation& getFirstLoadedPermutation(
+      const PermutationList& permutations) const;
+
   // ___________________________________________________________________________
   std::vector<float> getMultiplicities(
       const TripleComponent& key, const Permutation& permutation,
@@ -1000,6 +1038,10 @@ class IndexImpl {
   // The `permutationName` is used to enrich the error message.
   static const Permutation& getPermutationImpl(
       const PermutationPtr& permutationPtr, std::string_view permutationName);
+
+  // Return the member (e.g. `pso_`) that stores the permutation `p`. The result
+  // is `nullptr` if the permutation does not exist.
+  const PermutationPtr& permutationMember(Permutation::Enum p) const;
 
   void writeConfiguration() const;
   void readConfiguration();
