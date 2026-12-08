@@ -314,11 +314,12 @@ class GeoVocabulary {
   // The `GeometryInfo` of a word (which for a large polygon costs a parse and
   // several s2 computations) is not computed on the calling thread, but in
   // batches on the global thread pool (see `util/GlobalExecutor.h`), which
-  // also parse the words for the `geometryStore_`. The calling thread adds the
-  // parsed geometries of the batches to the `geometryStore_` and writes their
-  // records, in the order of the positions (see `writeOldestBatch`). It also
-  // computes the cell of a word (with a grid), which needs no more than the
-  // bounding box.
+  // also parse the words for the `geometryStore_`.
+  //
+  // The calling thread adds the parsed geometries of the batches to the
+  // `geometryStore_` and writes their records, in the order of the positions
+  // (see `writeOldestBatch`). It also computes the cell of a word (with a
+  // grid), which needs no more than the bounding box.
   class WordWriter : public WordWriterBase {
    private:
     // The writer of the underlying vocabulary, which stores the strings.
@@ -377,10 +378,13 @@ class GeoVocabulary {
   };
 
   // The block-wise counterpart of the `WordWriter` (see `BlockWriterBase`),
-  // which writes the same files. The geometry info record of a word is
-  // computed by `precomputePayload` and arrives with the block as its payload.
-  // The append step writes the records of a block to their position in the
-  // `geoInfoFile_`, by a task on the global thread pool.
+  // which writes the same files, except for the IDs in the `geometryStore_`
+  // (see `addToGeometryStore`). The geometry info record of a word is computed
+  // by `precomputePayload` and arrives with the block as its payload, and
+  // `prepare` parses the words of a block for the `geometryStore_`. The append
+  // step adds the parsed geometries to the `geometryStore_` and hands the
+  // records of the block to a task on the global thread pool, which writes
+  // them to their position in the `geoInfoFile_`.
   //
   // NOTE: With a grid, `indexOf` computes the cell of a word from the literal
   // (exactly as `WordWriter::operator()`). The order of the cells is checked
