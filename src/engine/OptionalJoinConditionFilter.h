@@ -169,19 +169,11 @@ class OptionalJoinConditionFilterInOrder : public OptionalJoinConditionFilter {
   void appendCandidate(IdTable& result);
 };
 
-// The implementation for left rows in any order, for example if the left
-// input has UNDEF in a join column. Then a left row can get more pairs until
-// `finishPreviousLeftRows`, and only then the rows with UNDEF of the candidates
-// are appended. So the result is no longer sorted if there are such rows, see
-// `numRowsWithoutMatch()`.
-class OptionalJoinConditionFilterOutOfOrder
+// The common part of the implementations below, which store a state for each
+// left row that has pairs and is not finished. It doesn't implement the
+// hooks of `OptionalJoinRowFilter`, so it is abstract.
+class OptionalJoinConditionFilterWithStatePerLeftRow
     : public OptionalJoinConditionFilter {
-  // TODO<ninofrey> Until `finishPreviousLeftRows`, `stateOfLeftRow_` has an
-  // entry for each left row with pairs, and `candidates_` keeps the invalid
-  // candidates. `zipperJoinWithUndef` could often say earlier that a single
-  // left row is finished (e.g. one without UNDEF), but this needs changes in
-  // the join algorithm, the `OptionalJoin` and this interface.
-
   // For each left row that has pairs and is not finished: `MATCHED` if it has
   // a match, else the row of its candidate in `candidates_`.
   static constexpr size_t MATCHED = std::numeric_limits<size_t>::max();
@@ -194,6 +186,46 @@ class OptionalJoinConditionFilterOutOfOrder
   // they are written. It only contains the local vocabs of the left inputs of
   // the `candidates_`.
   LocalVocab candidatesVocab_;
+
+ protected:
+  OptionalJoinConditionFilterWithStatePerLeftRow(
+      const QueryExecutionContext& qec,
+      const sparqlExpression::SparqlExpressionPimpl& condition,
+      VariableToColumnMap columns, size_t firstRightColumnIdx,
+      ad_utility::SharedCancellationHandle cancellationHandle,
+      ad_utility::AllocatorWithLimit<Id> allocator);
+
+  // Update the state of the left rows of the `matches` from the left input
+  // `leftTableIdentifier`. `isKept` says for each of the written rows whether
+  // it matches (see `rowsToKeep`). A left row without a match so far becomes a
+  // candidate, its columns are taken from `leftColumns`. If there is a new
+  // candidate, the `localVocabOfLeftInput` (if not `nullptr`) is added to the
+  // `candidatesVocab_`.
+  void updateStateOfLeftRows(const std::vector<char>& isKept, Matches matches,
+                             std::uintptr_t leftTableIdentifier,
+                             const IdTableView<0>& leftColumns,
+                             const LocalVocab* localVocabOfLeftInput);
+
+  // All left rows with a state are finished: Append a row with UNDEF on the
+  // right to `result` for each valid candidate, add the local vocab of the
+  // candidates to `localVocab`, and forget the state of these left rows.
+  // Return the number of appended rows.
+  size_t finishLeftRowsWithState(IdTable& result, LocalVocab& localVocab);
+};
+
+// The implementation for left rows in any order, for example if the left
+// input has UNDEF in a join column. Then a left row can get more pairs until
+// `finishPreviousLeftRows`, and only then the rows with UNDEF of the candidates
+// are appended. So the result is no longer sorted if there are such rows, see
+// `numRowsWithoutMatch()`.
+//
+// TODO<ninofrey> Until `finishPreviousLeftRows`, the state has an entry for
+// each left row with pairs, and the invalid candidates are kept.
+// `zipperJoinWithUndef` could often say earlier that a single left row is
+// finished (e.g. one without UNDEF), but this needs changes in the join
+// algorithm, the `OptionalJoin` and this interface.
+class OptionalJoinConditionFilterOutOfOrder
+    : public OptionalJoinConditionFilterWithStatePerLeftRow {
   // See `numRowsWithoutMatch()`.
   size_t numRowsWithoutMatch_ = 0;
 

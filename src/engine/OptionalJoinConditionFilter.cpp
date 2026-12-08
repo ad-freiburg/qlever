@@ -251,12 +251,13 @@ void OptionalJoinConditionFilterInOrder::appendCandidate(IdTable& result) {
 }
 
 // _____________________________________________________________________________
-OptionalJoinConditionFilterOutOfOrder::OptionalJoinConditionFilterOutOfOrder(
-    const QueryExecutionContext& qec,
-    const sparqlExpression::SparqlExpressionPimpl& condition,
-    VariableToColumnMap columns, size_t firstRightColumnIdx,
-    ad_utility::SharedCancellationHandle cancellationHandle,
-    ad_utility::AllocatorWithLimit<Id> allocator)
+OptionalJoinConditionFilterWithStatePerLeftRow::
+    OptionalJoinConditionFilterWithStatePerLeftRow(
+        const QueryExecutionContext& qec,
+        const sparqlExpression::SparqlExpressionPimpl& condition,
+        VariableToColumnMap columns, size_t firstRightColumnIdx,
+        ad_utility::SharedCancellationHandle cancellationHandle,
+        ad_utility::AllocatorWithLimit<Id> allocator)
     : OptionalJoinConditionFilter{qec,
                                   condition,
                                   std::move(columns),
@@ -268,14 +269,10 @@ OptionalJoinConditionFilterOutOfOrder::OptionalJoinConditionFilterOutOfOrder(
       candidatesVocab_{allocator_} {}
 
 // _____________________________________________________________________________
-void OptionalJoinConditionFilterOutOfOrder::filterWrittenRows(
-    IdTable& result, size_t beginIdx, Matches matches,
+void OptionalJoinConditionFilterWithStatePerLeftRow::updateStateOfLeftRows(
+    const std::vector<char>& isKept, Matches matches,
     std::uintptr_t leftTableIdentifier, const IdTableView<0>& leftColumns,
-    [[maybe_unused]] const IdTableView<0>& leftInput,
-    const LocalVocab* localVocabOfLeftInput,
-    [[maybe_unused]] LocalVocab& localVocab) {
-  AD_CORRECTNESS_CHECK(leftColumns.numColumns() == firstRightColumnIdx_);
-  auto isKept = rowsToKeep(result, beginIdx, matches);
+    const LocalVocab* localVocabOfLeftInput) {
   const size_t numCandidatesBefore = candidates_.size();
   for (const auto& [targetIdx, rowIndices] : matches) {
     const LeftRowId leftRow{leftTableIdentifier, rowIndices[0]};
@@ -299,11 +296,10 @@ void OptionalJoinConditionFilterOutOfOrder::filterWrittenRows(
       localVocabOfLeftInput != nullptr) {
     candidatesVocab_.mergeWith(*localVocabOfLeftInput);
   }
-  result.keepOnlyRows(beginIdx, isKept);
 }
 
 // _____________________________________________________________________________
-void OptionalJoinConditionFilterOutOfOrder::finishPreviousLeftRows(
+size_t OptionalJoinConditionFilterWithStatePerLeftRow::finishLeftRowsWithState(
     IdTable& result, LocalVocab& localVocab) {
   auto validRowIndices =
       ::ranges::to_vector(ad_utility::integerRange(isCandidateValid_.size()) |
@@ -313,7 +309,6 @@ void OptionalJoinConditionFilterOutOfOrder::finishPreviousLeftRows(
   if (!validRowIndices.empty()) {
     appendRowsWithoutMatch(result, candidates_, validRowIndices);
     localVocab.mergeWith(candidatesVocab_);
-    numRowsWithoutMatch_ += validRowIndices.size();
   }
   // The finished left rows get no more pairs, so their state is no longer
   // needed.
@@ -321,4 +316,40 @@ void OptionalJoinConditionFilterOutOfOrder::finishPreviousLeftRows(
   candidates_.clear();
   isCandidateValid_.clear();
   candidatesVocab_ = LocalVocab{allocator_};
+  return validRowIndices.size();
+}
+
+// _____________________________________________________________________________
+OptionalJoinConditionFilterOutOfOrder::OptionalJoinConditionFilterOutOfOrder(
+    const QueryExecutionContext& qec,
+    const sparqlExpression::SparqlExpressionPimpl& condition,
+    VariableToColumnMap columns, size_t firstRightColumnIdx,
+    ad_utility::SharedCancellationHandle cancellationHandle,
+    ad_utility::AllocatorWithLimit<Id> allocator)
+    : OptionalJoinConditionFilterWithStatePerLeftRow{
+          qec,
+          condition,
+          std::move(columns),
+          firstRightColumnIdx,
+          std::move(cancellationHandle),
+          std::move(allocator)} {}
+
+// _____________________________________________________________________________
+void OptionalJoinConditionFilterOutOfOrder::filterWrittenRows(
+    IdTable& result, size_t beginIdx, Matches matches,
+    std::uintptr_t leftTableIdentifier, const IdTableView<0>& leftColumns,
+    [[maybe_unused]] const IdTableView<0>& leftInput,
+    const LocalVocab* localVocabOfLeftInput,
+    [[maybe_unused]] LocalVocab& localVocab) {
+  AD_CORRECTNESS_CHECK(leftColumns.numColumns() == firstRightColumnIdx_);
+  auto isKept = rowsToKeep(result, beginIdx, matches);
+  updateStateOfLeftRows(isKept, matches, leftTableIdentifier, leftColumns,
+                        localVocabOfLeftInput);
+  result.keepOnlyRows(beginIdx, isKept);
+}
+
+// _____________________________________________________________________________
+void OptionalJoinConditionFilterOutOfOrder::finishPreviousLeftRows(
+    IdTable& result, LocalVocab& localVocab) {
+  numRowsWithoutMatch_ += finishLeftRowsWithState(result, localVocab);
 }
