@@ -877,16 +877,22 @@ class QueryPlanner {
     // replaced by new plans, so a reference into one of the previous plans
     // (for example, to its `VariableToColumnMap`) must not be used after this
     // call.
+    //
+    // NOTE: If the runtime parameter `optional-join-condition-enabled` is set,
+    // an OPTIONAL with a condition that shares no variable with the patterns
+    // before it is left to `createJoinCandidates`, which joins it with an
+    // `OptionalJoinWithoutJoinColumns`.
     bool handleUnconnectedMinusOrOptional(
         SubtreePlanVec& candidates,
         bool isGraphVariableInScopeOnBothSidesOfMinus);
 
     // Helper function for `handleUnconnectedMinusOrOptional`, for the
     // `candidates` (the plans of the group of an OPTIONAL) if their
-    // `optionalJoinCondition_` is not evaluated by an `OptionalJoin`, for the
-    // given `reason`. Apply the condition as a FILTER to the group, like it was
-    // done before the condition was determined, and add a warning that names
-    // the `reason`. Afterwards, the `candidates` have no condition.
+    // `optionalJoinCondition_` is not evaluated by the join (an `OptionalJoin`
+    // or an `OptionalJoinWithoutJoinColumns`), for the given `reason`. Apply
+    // the condition as a FILTER to the group, like it was done before the
+    // condition was determined, and add a warning that names the `reason`.
+    // Afterwards, the `candidates` have no condition.
     void applyOptionalJoinConditionToGroup(
         SubtreePlanVec& candidates,
         const ad_utility::HashSet<Variable>& variablesOfLeftSideOfOptional,

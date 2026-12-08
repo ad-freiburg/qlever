@@ -45,18 +45,31 @@ bool isPartOfOptionalJoinCondition(
 
 // Throw a `NotSupportedException` if the `condition` of an OPTIONAL (the
 // conjunction of the FILTERs for which `isPartOfOptionalJoinCondition` returns
-// true), which is passed to the `OptionalJoin`, contains an `EXISTS`. Do
-// nothing if there is no `condition`.
+// true), which is passed to the `OptionalJoin` or the
+// `OptionalJoinWithoutJoinColumns`, contains an `EXISTS`. Do nothing if there
+// is no `condition`.
 //
 // NOTE: The SPARQL standard evaluates such an `EXISTS` on the joined rows, like
 // the rest of the condition. A FILTER with an `EXISTS` that uses no variable of
 // the left side is not part of the condition, so its `EXISTS` is computed on
 // the group as usual. The same holds for a condition that is applied to the
-// group instead of being passed to the `OptionalJoin`, for one of the
+// group instead of being passed to the join, for one of the
 // `ConditionInGroupReason`s.
 //
 // TODO<ninofrey> Evaluate an `EXISTS` of the condition on the joined rows.
 void throwIfConditionContainsExists(
+    const std::optional<sparqlExpression::SparqlExpressionPimpl>& condition);
+
+// Check the `condition` of an OPTIONAL that is passed to the `OptionalJoin` or
+// the `OptionalJoinWithoutJoinColumns`. Do nothing if there is no `condition`.
+// Otherwise, throw a `NotSupportedException` if it contains an `EXISTS` (see
+// `throwIfConditionContainsExists`).
+//
+// NOTE: Without the runtime parameter `optional-join-condition-enabled`,
+// `QueryPlanner::handleUnconnectedMinusOrOptional` has already applied the
+// condition to the group, so there must be none. This is checked by an
+// `AD_CORRECTNESS_CHECK`.
+void checkConditionPassedToJoin(
     const std::optional<sparqlExpression::SparqlExpressionPimpl>& condition);
 
 // The reason why the condition of an OPTIONAL, or a FILTER of it, is
@@ -66,10 +79,6 @@ enum class ConditionInGroupReason {
   // The runtime parameter `optional-join-condition-enabled` is not set, so the
   // planner applies the whole condition to the group.
   ParameterNotSet,
-  // The OPTIONAL shares no variable with the patterns before it, so there is
-  // no `OptionalJoin` that could evaluate the condition, see
-  // `QueryPlanner::handleUnconnectedMinusOrOptional`.
-  NoSharedVariable,
   // The FILTER is computed by a `SpatialJoin` in the group, see the NOTE in
   // `QueryPlanner::applyRemainingFilters`.
   SpatialJoin,

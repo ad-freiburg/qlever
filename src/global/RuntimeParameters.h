@@ -205,17 +205,18 @@ struct RuntimeParameters {
   // cost-estimate.
   Bool enableDistributiveUnion_{true, "enable-distributive-union"};
   // If set, the FILTERs of an OPTIONAL that are the condition of the left join
-  // (see `isPartOfOptionalJoinCondition`) are evaluated by the `OptionalJoin`
-  // on the joined rows, as the SPARQL standard requires. Otherwise, they are
-  // evaluated on the content of the OPTIONAL alone, with a warning.
+  // (see `isPartOfOptionalJoinCondition`) are evaluated on the joined rows, as
+  // the SPARQL standard requires: by the `OptionalJoin`, or by the
+  // `OptionalJoinWithoutJoinColumns` if the OPTIONAL shares no variable with
+  // the patterns before it. Otherwise, they are evaluated on the content of the
+  // OPTIONAL alone, with a warning.
   //
   // NOTE 1: This is experimental and therefore disabled by default. With a
   // condition, the `OptionalJoin` is always computed fully materialized.
   //
-  // NOTE 2: Also if this is set, the condition of an OPTIONAL that shares no
-  // variable with the patterns before it, and a FILTER of the condition that is
-  // computed by a `SpatialJoin`, are evaluated on the content of the OPTIONAL
-  // alone, with a warning (see `ConditionInGroupReason`).
+  // NOTE 2: Also if this is set, a FILTER of the condition that is computed by
+  // a `SpatialJoin` is evaluated on the content of the OPTIONAL alone, with a
+  // warning (see `ConditionInGroupReason`).
   Bool optionalJoinConditionEnabled_{false, "optional-join-condition-enabled"};
 
   // If set, the query `SELECT * { GRAPH ?g { ?s ?p ?o } }` will return

@@ -52,6 +52,7 @@
 #include "engine/operation/NeutralElementOperation.h"
 #include "engine/operation/NeutralOptional.h"
 #include "engine/operation/OptionalJoin.h"
+#include "engine/operation/OptionalJoinWithoutJoinColumns.h"
 #include "engine/operation/OrderBy.h"
 #include "engine/operation/PathSearch.h"
 #include "engine/operation/RowNumber.h"
@@ -2591,6 +2592,16 @@ SubtreePlanVec QueryPlanner::createJoinCandidates(
   SubtreePlanVec candidates{allocator()};
 
   if (jcs.empty()) {
+    // Join an OPTIONAL with a condition that shares no variable with the
+    // patterns before it with an `OptionalJoinWithoutJoinColumns`, see
+    // `handleUnconnectedMinusOrOptional`.
+    if (b.type == SubtreePlan::OPTIONAL &&
+        b.optionalJoinCondition_.has_value()) {
+      qlever::queryPlanner::checkConditionPassedToJoin(
+          b.optionalJoinCondition_);
+      return singlePlanVec(makeSubtreePlan<OptionalJoinWithoutJoinColumns>(
+          _qec, a._qet, b._qet, b.optionalJoinCondition_.value()));
+    }
     // The candidates are not connected
     return candidates;
   }
@@ -2626,18 +2637,8 @@ SubtreePlanVec QueryPlanner::createJoinCandidates(
   // OPTIONAL JOINS are not symmetric!
   if (b.type == SubtreePlan::OPTIONAL) {
     // Join the two optional columns using an optional join, which evaluates
-    // the condition of the OPTIONAL (see `applyRemainingFilters`). Without the
-    // runtime parameter, `handleUnconnectedMinusOrOptional` has already applied
-    // the condition to the group, so `b` must not have one anymore.
-    AD_CORRECTNESS_CHECK(
-        !b.optionalJoinCondition_.has_value() ||
-            getRuntimeParameter<
-                &RuntimeParameters::optionalJoinConditionEnabled_>(),
-        "The condition of an OPTIONAL is passed to the `OptionalJoin` "
-        "although the runtime parameter `optional-join-condition-enabled` is "
-        "not set.");
-    qlever::queryPlanner::throwIfConditionContainsExists(
-        b.optionalJoinCondition_);
+    // the condition of the OPTIONAL (see `applyRemainingFilters`).
+    qlever::queryPlanner::checkConditionPassedToJoin(b.optionalJoinCondition_);
     return singlePlanVec(makeSubtreePlan<OptionalJoin>(
         _qec, a._qet, b._qet, true, b.optionalJoinCondition_));
   }
@@ -3465,22 +3466,22 @@ bool QueryPlanner::GraphPatternPlanner::handleUnconnectedMinusOrOptional(
       !isGraphVariableInScopeOnBothSidesOfMinus) {
     previousVariables.erase(graphVariable.value());
   }
+  // The condition of an OPTIONAL is only evaluated on the joined rows if the
+  // runtime parameter is set. Otherwise, it is applied to the group with a
+  // warning.
+  if (type == OPTIONAL &&
+      !getRuntimeParameter<
+          &RuntimeParameters::optionalJoinConditionEnabled_>()) {
+    applyOptionalJoinConditionToGroup(
+        candidates, previousVariables,
+        qlever::queryPlanner::ConditionInGroupReason::ParameterNotSet);
+  }
   bool areVariablesUnconnected = ql::ranges::none_of(
       candidates[0]._qet->getVariableColumns() | ql::views::keys,
       [&previousVariables](const Variable& var) {
         return previousVariables.contains(var);
       });
   if (!areVariablesUnconnected) {
-    // A connected OPTIONAL is joined with an `OptionalJoin`, which only
-    // evaluates the condition if the runtime parameter is set. Otherwise, the
-    // condition is applied to the group with a warning.
-    if (type == OPTIONAL &&
-        !getRuntimeParameter<
-            &RuntimeParameters::optionalJoinConditionEnabled_>()) {
-      applyOptionalJoinConditionToGroup(
-          candidates, previousVariables,
-          qlever::queryPlanner::ConditionInGroupReason::ParameterNotSet);
-    }
     return false;
   }
   // A MINUS clause that doesn't share any variable with the preceding
@@ -3492,15 +3493,23 @@ bool QueryPlanner::GraphPatternPlanner::handleUnconnectedMinusOrOptional(
         "remove all results whenever the pattern of the MINUS clause matches.");
     return true;
   }
-  // There is no `OptionalJoin`, which could evaluate the condition of the
-  // OPTIONAL, so the condition is applied to the group with a warning.
+  // An OPTIONAL with a condition is joined with an
+  // `OptionalJoinWithoutJoinColumns` (see `createJoinCandidates`), which
+  // evaluates the condition on all pairs of a row of the preceding patterns
+  // and a row of the OPTIONAL.
   //
-  // TODO<ninofrey> Evaluate the condition on all pairs of a row of the
-  // preceding patterns and a row of the OPTIONAL, as the SPARQL standard
-  // requires.
-  applyOptionalJoinConditionToGroup(
-      candidates, previousVariables,
-      qlever::queryPlanner::ConditionInGroupReason::NoSharedVariable);
+  // NOTE: Either all plans have a condition or none, because no plan has one
+  // of its FILTERs already applied (see the NOTE in `applyRemainingFilters`).
+  // These FILTERs use a variable of the preceding patterns, which the group
+  // doesn't bind.
+  bool hasCondition = candidates[0].optionalJoinCondition_.has_value();
+  AD_CORRECTNESS_CHECK(
+      ql::ranges::all_of(candidates, [hasCondition](const SubtreePlan& plan) {
+        return plan.optionalJoinCondition_.has_value() == hasCondition;
+      }));
+  if (hasCondition) {
+    return false;
+  }
   // An OPTIONAL clause that doesn't share any variable with the preceding
   // patterns behaves as if it is joined with the neutral element.
   //

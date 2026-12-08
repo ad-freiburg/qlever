@@ -35,6 +35,7 @@
 #include "engine/operation/NeutralElementOperation.h"
 #include "engine/operation/NeutralOptional.h"
 #include "engine/operation/OptionalJoin.h"
+#include "engine/operation/OptionalJoinWithoutJoinColumns.h"
 #include "engine/operation/OrderBy.h"
 #include "engine/operation/PathSearch.h"
 #include "engine/operation/Sort.h"
@@ -317,6 +318,9 @@ inline auto IndexScanFromStrings =
 inline auto Join = MatchTypeAndUnorderedChildren<::Join>;
 
 constexpr auto OptionalJoin = MatchTypeAndOrderedChildren<::OptionalJoin>;
+
+constexpr auto OptionalJoinWithoutJoinColumns =
+    MatchTypeAndOrderedChildren<::OptionalJoinWithoutJoinColumns>;
 
 constexpr auto NeutralOptional = MatchTypeAndOrderedChildren<::NeutralOptional>;
 

@@ -24,8 +24,8 @@
 
 class QueryExecutionContext;
 
-// Applies the condition of an `OptionalJoin` (the FILTERs of the OPTIONAL group
-// that use variables from the left, see `isPartOfOptionalJoinCondition`) to the
+// Applies the condition of an OPTIONAL (the FILTERs of its group that use
+// variables from the left, see `isPartOfOptionalJoinCondition`) to the
 // rows that an `AddCombinedRowToIdTable` writes, see `OptionalJoinRowFilter`
 // for how the two work together. By the SPARQL standard, a pair of a left and
 // a right row is only part of the result if the condition holds for the joined
