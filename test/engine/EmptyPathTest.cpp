@@ -48,13 +48,25 @@ constexpr std::string_view nquads =
     "<a> <p> <b> <g1> . <b> <p> <a> <g1> . <c> <p> <z> <g2> . "
     "<a> <p> <z> <g2> .";
 
-// Create a `QueryExecutionContext` for one of the knowledge graphs above.
-QueryExecutionContext* makeQec(std::string_view turtleInput,
-                               bool isQuads = false) {
+// The `TestIndexConfig` for one of the knowledge graphs above.
+ad_utility::testing::TestIndexConfig makeConfig(std::string_view turtleInput,
+                                                bool isQuads = false) {
   ad_utility::testing::TestIndexConfig config;
   config.turtleInput = std::string{turtleInput};
   config.indexType =
       isQuads ? qlever::Filetype::NQuad : qlever::Filetype::Turtle;
+  return config;
+}
+
+// Create a `QueryExecutionContext` for one of the knowledge graphs above. If
+// `loadAllPermutations` is false, only PSO and POS are loaded.
+QueryExecutionContext* makeQec(std::string_view turtleInput,
+                               bool isQuads = false,
+                               bool loadAllPermutations = true) {
+  auto config = makeConfig(turtleInput, isQuads);
+  config.loadAllPermutations = loadAllPermutations;
+  // The patterns can only be built with all six permutations.
+  config.usePatterns = loadAllPermutations;
   auto* qec = getQec(std::move(config));
   qec->clearCacheUnpinnedOnly();
   return qec;
@@ -816,4 +828,100 @@ TEST(EmptyPath, allEntitiesAreYieldedInChunks) {
   // The four entities of `kg` are added to the inserted ones.
   EXPECT_EQ(numRows, numEntities + 4);
   EXPECT_GT(numTables, 1);
+}
+
+// Test that with only PSO and POS, the existence check yields the same result
+// as with all permutations if all the checked values (and pairs of value and
+// graph) occur in the knowledge graph (see the next test for the other case).
+TEST(EmptyPath, onlyPsoAndPosSameResultForValuesOfTheKnowledgeGraph) {
+  auto test = [](bool isQuads, IdTable input, Vars vars,
+                 std::optional<Variable> graphVariable) {
+    auto rows = ad_utility::testing::expectSameResultWithOnlyPsoAndPos(
+        makeConfig(isQuads ? nquads : kg, isQuads),
+        [&input, &vars, &graphVariable](QueryExecutionContext* qec) {
+          auto child = ad_utility::makeExecutionTree<ValuesForTesting>(
+              qec, input.clone(), vars);
+          return std::make_shared<EmptyPath>(
+              qec, Variable{"?x"}, Graphs::All(), graphVariable,
+              EmptyPath::CheckedChild{std::move(child), 0});
+        });
+    EXPECT_EQ(rows.size(), input.numRows());
+  };
+  {
+    auto getId = ad_utility::testing::makeGetId(makeQec(kg)->getIndex());
+    test(false,
+         makeIdTableFromVector(
+             {{getId("<a>"), getId("<p>")}, {getId("<z>"), getId("<b>")}}),
+         {Variable{"?x"}, Variable{"?y"}}, std::nullopt);
+  }
+  {
+    auto getId =
+        ad_utility::testing::makeGetId(makeQec(nquads, true)->getIndex());
+    test(true,
+         makeIdTableFromVector(
+             {{getId("<a>"), getId("<g2>")}, {getId("<b>"), getId("<g1>")}}),
+         {Variable{"?x"}, Variable{"?g"}}, Variable{"?g"});
+  }
+}
+
+// Test that with only PSO and POS, the existence check is skipped with a
+// warning, so values that don't occur in the knowledge graph are kept.
+TEST(EmptyPath, onlyPsoAndPosSkipsTheExistenceCheck) {
+  {
+    auto* qec = makeQec(kg, false, false);
+    auto getId = ad_utility::testing::makeGetId(qec->getIndex());
+    auto emptyPath = makeExistenceCheck(
+        qec, std::nullopt,
+        makeIdTableFromVector({{getId("<a>")}, {getId("<p>")}}),
+        {Variable{"?x"}});
+    // `<p>` only occurs as a predicate, but is not filtered out.
+    auto result = computeResult(emptyPath);
+    EXPECT_THAT(result.getColumn(0),
+                ElementsAreArray({getId("<a>"), getId("<p>")}));
+    EXPECT_THAT(emptyPath.collectWarnings(),
+                ::testing::ElementsAre(::testing::HasSubstr("not checked")));
+    EXPECT_FALSE(
+        emptyPath.columnContainsOnlyKnowledgeGraphNodes(Variable{"?x"}));
+  }
+  {
+    // The graph column is taken from the child.
+    auto* qec = makeQec(nquads, true, false);
+    auto getId = ad_utility::testing::makeGetId(qec->getIndex());
+    auto emptyPath = makeExistenceCheck(
+        qec, Variable{"?g"},
+        makeIdTableFromVector({{getId("<p>"), getId("<g1>"), getId("<a>")}}),
+        {Variable{"?x"}, Variable{"?g"}, Variable{"?y"}});
+    auto result = computeResult(emptyPath);
+    EXPECT_THAT(result, UnorderedElementsAreArray(makeIdTableFromVector(
+                            {{getId("<p>"), getId("<g1>"), getId("<a>")}})));
+  }
+}
+
+// Test that with only PSO and POS, the computations that have to read the
+// entities of the knowledge graph fail with a clear error message.
+TEST(EmptyPath, onlyPsoAndPosCannotReadTheEntities) {
+  auto expectError = [](EmptyPath emptyPath, ad_utility::source_location loc =
+                                                 AD_CURRENT_SOURCE_LOC()) {
+    auto trace = generateLocationTrace(loc);
+    AD_EXPECT_THROW_WITH_MESSAGE(
+        computeResult(emptyPath),
+        ::testing::HasSubstr("one that starts with the object (OPS or OSP)"));
+  };
+  auto* qec = makeQec(nquads, true, false);
+  auto getId = ad_utility::testing::makeGetId(qec->getIndex());
+  // Without a child, all the entities are required.
+  expectError(EmptyPath{qec, Variable{"?x"}, Graphs::All(), std::nullopt});
+  // An UNDEF value matches all the entities.
+  expectError(makeExistenceCheck(qec, std::nullopt,
+                                 makeIdTableFromVector({{Id::makeUndefined()}}),
+                                 {Variable{"?x"}}));
+  // The graphs of the values are added by the existence check.
+  expectError(makeExistenceCheck(qec, Variable{"?g"},
+                                 makeIdTableFromVector({{getId("<a>")}}),
+                                 {Variable{"?x"}}));
+  // An UNDEF graph of the child matches all the graphs of the value.
+  expectError(makeExistenceCheck(
+      qec, Variable{"?g"},
+      makeIdTableFromVector({{getId("<a>"), Id::makeUndefined()}}),
+      {Variable{"?x"}, Variable{"?g"}}));
 }

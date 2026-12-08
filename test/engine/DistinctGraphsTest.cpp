@@ -241,3 +241,20 @@ TEST(DistinctGraphs, makeAllGraphsUsesValuesForAWhitelist) {
   // unspecified, so the values are sorted to keep the cache key deterministic.
   EXPECT_EQ(tree->getCacheKey(), "VALUES (?g) { (<g1>) (<g2>) }");
 }
+
+// Test that with only PSO and POS, the distinct graphs are computed from the
+// blocks of PSO and are the same as with all permutations.
+TEST(DistinctGraphs, onlyPsoAndPos) {
+  TestIndexConfig config{
+      "<a> <p> <b> <g1> . <a> <p> <c> <g2> . <b> <q> <c> <g1> . "
+      "<c> <q> <c> ."};
+  config.indexType = qlever::Filetype::NQuad;
+  for (bool includeDefaultGraph : {false, true}) {
+    auto rows = ad_utility::testing::expectSameResultWithOnlyPsoAndPos(
+        config, [includeDefaultGraph](QueryExecutionContext* qec) {
+          return std::make_shared<DistinctGraphs>(qec, Variable{"?g"},
+                                                  includeDefaultGraph);
+        });
+    EXPECT_EQ(rows.size(), includeDefaultGraph ? 3u : 2u);
+  }
+}

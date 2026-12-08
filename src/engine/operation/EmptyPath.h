@@ -46,6 +46,14 @@
 // in the checked column and in the graph column) match everything and are
 // expanded accordingly.
 //
+// Reading the entities of the knowledge graph requires a permutation that
+// starts with the subject (SPO or SOP) and one that starts with the object (OPS
+// or OSP). If one of them is not loaded (e.g. for an index with only PSO and
+// POS), the existence check is skipped with a warning and the values of the
+// child are used as they are, unless graph IDs have to be added or an UNDEF
+// value has to be expanded. In that case, as well as without a child, the
+// computation fails with an error.
+//
 // NOTE: The implementation deliberately favors simplicity over speed in a few
 // places (see the `TODO`s in `EmptyPath.cpp`): the result is written row by row
 // although `IdTable`s are stored column-major, and UNDEF values are expanded
@@ -151,22 +159,21 @@ class EmptyPath : public Operation {
   // The index of the first column that is carried over from the child.
   size_t firstPayloadColumn() const { return numKgColumns(); }
 
-  // Return the distinct values of the second column of the `permutation`
-  // (together with their graph if `addGraphColumn` is true), restricted to the
-  // `idFilter` if specified, sorted and without duplicates. Only used if no
-  // permutation that starts with the respective column is loaded. Without a
-  // graph column and graph filter, they are computed per `col0Id` (see
-  // `Permutation::getDistinctCol1IdsAndCountsForAllCol0`), otherwise from a
-  // (slow) full scan.
-  IdTable distinctCol1Ids(const Permutation& permutation,
-                          const ScanSpecification& scanSpec,
-                          bool addGraphColumn,
-                          const std::optional<std::vector<Id>>& idFilter) const;
+  // Return true iff a permutation that starts with the subject and one that
+  // starts with the object are loaded, which are required to read the entities
+  // of the knowledge graph.
+  bool hasSubjectAndObjectPermutations() const;
+
+  // Return true iff the existence check is skipped, because a child is set,
+  // `hasSubjectAndObjectPermutations()` is false, and no graph IDs have to be
+  // added (see the comment for this class above).
+  bool skipsExistenceCheck() const;
 
   // Return all distinct entities of the knowledge graph (as tables with
   // `numKgColumns()` columns), sorted and without duplicates. If `idFilter` is
   // set, only the entities contained in it are returned. `idFilter` has to be
-  // sorted and must neither contain duplicates nor undefined IDs.
+  // sorted and must neither contain duplicates nor undefined IDs. Throw if
+  // `hasSubjectAndObjectPermutations()` is false.
   cppcoro::generator<IdTable> scanIndex(
       std::optional<std::vector<Id>> idFilter) const;
 
@@ -204,6 +211,12 @@ class EmptyPath : public Operation {
   // set), followed by the payload columns of row `inputRow` of `input`.
   void appendRow(IdTable& result, const IdTableView<0>& input, size_t inputRow,
                  Id id, Id graph) const;
+
+  // Append row `inputRow` of `input` to `result` without checking its `id`
+  // against the knowledge graph (see `skipsExistenceCheck`). The graph is taken
+  // from the child, so throw if it is UNDEF.
+  void appendRowWithoutCheck(IdTable& result, const IdTableView<0>& input,
+                             size_t inputRow, Id id) const;
 
   // Return true iff the given `graph` from the knowledge graph is compatible
   // with the graph of row `inputRow` of `input` (which is always the case if

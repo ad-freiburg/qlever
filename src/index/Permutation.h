@@ -140,14 +140,6 @@ class Permutation {
       const LocatedTriplesState& locatedTriplesState, qlever::Executor executor,
       const LimitOffsetClause& limitOffset) const;
 
-  // Return the distinct `col1Id`s of all the triples of this permutation and
-  // their counts, see
-  // `CompressedRelationReader::getDistinctCol1IdsAndCountsForAllCol0`.
-  IdTable getDistinctCol1IdsAndCountsForAllCol0(
-      const CancellationHandle& cancellationHandle,
-      const LocatedTriplesState& locatedTriplesState,
-      qlever::Executor executor) const;
-
 #ifndef QLEVER_REDUCED_FEATURE_SET_FOR_CPP17
   // Lazily compute the distinct `col0Id`s of a full scan of this permutation.
   // The `scanSpec` must not fix any of the columns, it is only used for its

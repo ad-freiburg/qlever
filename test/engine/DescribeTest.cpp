@@ -222,3 +222,26 @@ TEST(Describe, clone) {
   EXPECT_THAT(describe, IsDeepCopy(*clone));
   EXPECT_EQ(clone->getDescriptor(), describe.getDescriptor());
 }
+
+// Test that with only PSO and POS, the `DESCRIBE` (which then sorts a scan of
+// PSO by the subject) yields the same result as with all permutations.
+TEST(Describe, onlyPsoAndPos) {
+  TestIndexConfig config{
+      " <s> <p>   <o> ."
+      " <s> <p>  _:g1 ."
+      "_:g1 <p2> <o2> ."
+      "_:g1 <p2> _:g2 ."
+      "_:g2 <p>  <o4> ."
+      "<s2> <p>   <o> ."};
+  auto rows =
+      expectSameResultWithOnlyPsoAndPos(config, [](QueryExecutionContext* qec) {
+        parsedQuery::Describe parsedDescribe{
+            {}, {}, parsedQuery::Subquery{qec->getAllocator()}};
+        parsedDescribe.resources_.push_back(
+            TripleComponent::Iri::fromIriref("<s>"));
+        return std::make_shared<Describe>(
+            qec, ad_utility::makeExecutionTree<NeutralElementOperation>(qec),
+            parsedDescribe);
+      });
+  EXPECT_EQ(rows.size(), 5u);
+}

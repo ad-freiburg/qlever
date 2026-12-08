@@ -2410,6 +2410,59 @@ TEST_F(GroupByOptimizations, computeGroupByForFullIndexScanWithLimitAndOffset) {
   }
 }
 
+// Test that with only PSO and POS, the `GROUP BY` shortcut for a full index
+// scan is only applied if a permutation that starts with the grouped variable
+// is loaded, and that the result is the same as with all permutations.
+TEST_F(GroupByOptimizations, computeGroupByForFullIndexScanWithOnlyPsoAndPos) {
+  TestIndexConfig config{turtleInput};
+  config.loadAllPermutations = false;
+  config.usePatterns = false;
+  auto* qecPsoPos = getQec(config);
+  auto xyzScan = makeExecutionTree<IndexScan>(qecPsoPos, Permutation::Enum::PSO,
+                                              xyzTriple);
+  auto countX = [] {
+    return std::vector<Alias>{
+        Alias{makeCountPimpl(Variable{"?x"}), Variable{"?count"}}};
+  };
+  // Neither SPO nor SOP is loaded, so the shortcut is disabled.
+  EXPECT_EQ(GroupByImpl(qecPsoPos, variablesOnlyX, countX(), xyzScan)
+                .computeGroupByForFullIndexScan(),
+            std::nullopt);
+  // POS and PSO start with the predicate, so the shortcut is applied.
+  EXPECT_NE(GroupByImpl(qecPsoPos, variablesOnlyY, countX(), xyzScan)
+                .computeGroupByForFullIndexScan(),
+            std::nullopt);
+
+  // Like the query planner, use a scan that is sorted by the grouped variable
+  // if such a permutation is loaded (then the shortcut applies), and an
+  // explicitly sorted scan of PSO otherwise.
+  using P = Permutation;
+  std::array cases{std::pair{varX, P::SPO}, std::pair{varY, P::POS},
+                   std::pair{varZ, P::OSP}};
+  for (const auto& [groupByVariable, sortedPermutation] : cases) {
+    auto rows = expectSameResultWithOnlyPsoAndPos(
+        config,
+        [&groupByVariable, sortedPermutation, &countX,
+         this](QueryExecutionContext* qec) -> std::shared_ptr<Operation> {
+          std::shared_ptr<QueryExecutionTree> child;
+          if (qec->getIndex().getImpl().firstLoadedPermutation(
+                  {sortedPermutation}) != nullptr) {
+            child =
+                makeExecutionTree<IndexScan>(qec, sortedPermutation, xyzTriple);
+          } else {
+            auto scan = makeExecutionTree<IndexScan>(qec, P::PSO, xyzTriple);
+            auto column = scan->getVariableColumn(groupByVariable);
+            child = makeExecutionTree<Sort>(qec, std::move(scan),
+                                            colIndices({column}));
+          }
+          return std::make_shared<GroupByImpl>(
+              qec, std::vector<Variable>{groupByVariable}, countX(),
+              std::move(child));
+        });
+    EXPECT_FALSE(rows.empty());
+  }
+}
+
 namespace {
 // A helper function to set up expression trees in the following test.
 template <typename ExprT>
