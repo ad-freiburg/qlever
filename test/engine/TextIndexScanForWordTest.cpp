@@ -470,9 +470,9 @@ TEST(TextIndexScanForWord, KnownEmpty) {
   TextIndexScanForWord s2{qec, Variable{"?text1"}, "nonExistentWord"};
   ASSERT_TRUE(s2.knownEmptyResult());
 
-  // Computing the (empty) results must work as well, in particular for a word
-  // that is not a prefix (which used to fail, because the empty result of the
-  // index had no column for the score).
+  // The (empty) results can be computed and have the width announced by the
+  // operation (the index returns the score column also when there are no
+  // postings for a word that is not a prefix).
   for (auto* scan : {&s1, &s2}) {
     auto result = scan->computeResultOnlyForTesting();
     EXPECT_EQ(result.idTableView().size(), 0);
