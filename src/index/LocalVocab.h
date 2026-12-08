@@ -231,21 +231,25 @@ class LocalVocab {
   // Add all sets (primary and other) of the given local vocabs as other sets
   // to this local vocab. The purpose is to keep all the contained
   // `LocalVocabEntry`s alive as long as this `LocalVocab` is alive. The
-  // primary set of this `LocalVocab` remains unchanged.
+  // primary set of this `LocalVocab` remains unchanged. Empty sets are not
+  // added, because the merged vocabs are marked as copied, so no words can be
+  // added to them later.
   CPP_template(typename R)(requires ql::ranges::range<R>)
   void mergeWith(const R& vocabs) {
     using ql::views::filter;
     auto addWordSet = [this](const std::shared_ptr<const Set>& set) {
-      if (set == primaryWordSet_) {
+      if (set == primaryWordSet_ || set->empty()) {
         return;
       }
       bool added = otherWordSets_.insert(set).second;
       size_ += static_cast<size_t>(added) * set->size();
     };
     // Note: Even though the `otherWordsSet_`is a hash set that filters out
-    // duplicates, we still manually filter out empty sets, because these
-    // typically don't compare equal to each other because of the`shared_ptr`
-    // semantics.
+    // duplicates, we still manually filter out empty sets (and empty vocabs),
+    // because these typically don't compare equal to each other because of
+    // the`shared_ptr` semantics. Otherwise, merging many vocabs with an empty
+    // primary set (e.g. fresh vocabs into which other vocabs have been merged)
+    // would let `otherWordSets_` grow with each of them.
     for (const LocalVocab& vocab :
          vocabs | filter(std::not_fn(&LocalVocab::empty))) {
       // Mark vocab as copied
