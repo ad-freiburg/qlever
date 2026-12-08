@@ -1369,6 +1369,8 @@ IdTable computeJoin(
 }
 }  // namespace
 
+// Test the join on two columns, for inputs with a static and with a dynamic
+// number of columns.
 TEST(JoinTest, multiColumnJoin) {
   using std::array;
   using std::vector;
@@ -1422,8 +1424,8 @@ TEST(JoinTest, multiColumnJoin) {
 
 // Test the join with UNDEF values in the join columns. An UNDEF value matches
 // every value, and the join value of a result row is the one of the side that
-// is not UNDEF. Such inputs take the generic path of `JoinImpl::join`
-// (see `hasUndef` there), which requires that no join column contains UNDEF.
+// is not UNDEF. Such inputs take the generic path of `JoinImpl::join` (see
+// `hasUndef` there), because the galloping join cannot handle UNDEF values.
 TEST(JoinTest, multiColumnJoinUndefInJoinColumns) {
   constexpr auto U = Id::makeUndefined();
   std::vector<std::array<ColumnIndex, 2>> jcls;
@@ -1466,7 +1468,7 @@ TEST(JoinTest, multiColumnJoinEmptyInput) {
   EXPECT_EQ(computeJoin(nonEmpty, empty, jcls), IdTable(3, makeAllocator()));
 }
 
-// A `Join` needs at least one join column.
+// Test that a `Join` without join columns is rejected.
 TEST(JoinTest, joinWithoutJoinColumnsThrows) {
   auto* qec = ad_utility::testing::getQec();
   auto tree = idTableToExecutionTree(qec, makeIdTableFromVector({{1}}));
@@ -1534,7 +1536,8 @@ TEST(JoinTest, multiColumnJoinGalloping) {
             makeIdTableFromVector({{3, 4, 6, 50}, {500, 501, 1001, 52}}));
 }
 
-// _____________________________________________________________________________
+// Test that the clone of a join on several columns is a deep copy with the
+// same descriptor (up to the order of the join variables).
 TEST(JoinTest, multiColumnJoinClone) {
   auto* qec = ad_utility::testing::getQec();
   IdTable a = makeIdTableFromVector({{4, 1, 2}});

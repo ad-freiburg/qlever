@@ -89,9 +89,9 @@ JoinImpl::JoinImpl(QueryExecutionContext* qec,
     swapChildren();
   }
   // If one of the inputs is a SCAN (that supports prefiltered joins) and the
-  // other one is not, always make the SCAN the right child (which also gives
-  // a deterministic order of the subtrees). This simplifies several branches
-  // in the `computeResult` method.
+  // other one is not, always make the SCAN the right child (which also gives a
+  // deterministic order of the subtrees). This simplifies several branches in
+  // the `computeResult` method.
   if (IndexScan::getIfSupportsPrefilteredJoin(*t1) &&
       !IndexScan::getIfSupportsPrefilteredJoin(*t2)) {
     swapChildren();
