@@ -10,6 +10,8 @@
 // Tests for indexes that only have a subset of the permutations (see
 // `CommonConfig::onlyPsoAndPos_`).
 
+#include <absl/strings/str_join.h>
+#include <absl/strings/str_split.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
@@ -92,7 +94,14 @@ const std::vector<std::string> queries = [] {
       "SELECT * { ?x <p> ?x } ORDER BY ?x",
       "SELECT * { ?x ?x <d> } ORDER BY ?x",
       "SELECT * { ?s ?p ?o . ?o ?p2 ?o2 } ORDER BY ?s ?p ?o ?p2 ?o2",
+      "SELECT ?s (COUNT(?o) AS ?c) { ?s ?p ?o } GROUP BY ?s ORDER BY ?s",
       "SELECT ?p (COUNT(?s) AS ?c) { ?s ?p ?o } GROUP BY ?p ORDER BY ?p",
+      "SELECT ?o (COUNT(?s) AS ?c) { ?s ?p ?o } GROUP BY ?o ORDER BY ?o",
+      "SELECT * { ?s <p>* ?o } ORDER BY ?s ?o",
+      "SELECT * { ?s <p>* <a> } ORDER BY ?s",
+      "SELECT * { GRAPH ?g { ?s <p>* ?o } } ORDER BY ?g ?s ?o",
+      "SELECT DISTINCT ?g { GRAPH ?g { ?s ?p ?o } } ORDER BY ?g",
+      "DESCRIBE <a>",
       // This query uses the internal triples for the language tags.
       "SELECT * { ?s <w> ?o FILTER (LANG(?o) = \"en\") } ORDER BY ?s ?o",
       // Named graphs, see the updates in the tests below.
@@ -115,11 +124,16 @@ const std::vector<std::string> queries = [] {
   return result;
 }();
 
-// Return the results of all the `queries` on the `engine` in TSV format.
+// Return the results of all the `queries` on the `engine` in TSV format. The
+// lines of each result are sorted, because the order of the result of
+// `DESCRIBE` depends on the permutation that is used.
 std::vector<std::string> runQueries(Qlever& engine) {
   std::vector<std::string> results;
   for (const auto& query : queries) {
-    results.push_back(engine.query(query, ad_utility::MediaType::tsv));
+    std::vector<std::string> lines =
+        absl::StrSplit(engine.query(query, ad_utility::MediaType::tsv), '\n');
+    ql::ranges::sort(lines);
+    results.push_back(absl::StrJoin(lines, "\n"));
   }
   return results;
 }
@@ -221,6 +235,44 @@ TEST(PermutationSubset, sameResultsAsWithAllPermutations) {
     EXPECT_EQ(stats["external"]["insertionsRemoved"], 1) << stats.dump();
   }
   expectResults(engine, runQueries(reference));
+}
+
+// Test that with only PSO and POS, the `GROUP BY` of a full scan and the empty
+// path use the distinct values of the second column of the PSO and POS
+// permutations instead of a full scan.
+TEST(PermutationSubset, distinctValuesOfSecondColumn) {
+  Qlever engine{buildIndex(true, "")};
+  const auto& index = engine.indexAndViewsSnapshot()->index_.getImpl();
+  auto cancellationHandle =
+      std::make_shared<ad_utility::CancellationHandle<>>();
+  auto locatedTriplesState = engine.indexAndViewsSnapshot()
+                                 ->index_.deltaTriplesManager()
+                                 .getCurrentLocatedTriplesSharedState();
+  auto toInts = [&index](const IdTable& table) {
+    std::vector<std::pair<std::string, int64_t>> result;
+    for (const auto& row : table) {
+      result.emplace_back(index.indexToString(row[0].getVocabIndex()),
+                          row[1].getInt());
+    }
+    return result;
+  };
+  // Some of the subjects of the `knowledgeGraph` and the number of their
+  // triples.
+  using P = std::pair<std::string, int64_t>;
+  auto distinctSubjects =
+      toInts(index.getPermutation(Permutation::PSO)
+                 .getDistinctCol1IdsAndCountsForAllCol0(
+                     cancellationHandle, *locatedTriplesState,
+                     ad_utility::testing::multiThreadExecutor()));
+  EXPECT_THAT(distinctSubjects,
+              ::testing::IsSupersetOf(
+                  {P{"<a>", 4}, P{"<b>", 2}, P{"<c>", 2}, P{"<d>", 1}}));
+
+  // The `GROUP BY` is computed without reading the full scan.
+  auto result =
+      engine.query("SELECT ?s (COUNT(?o) AS ?c) { ?s ?p ?o } GROUP BY ?s",
+                   ad_utility::MediaType::qleverJson);
+  EXPECT_THAT(result, HasSubstr("optimized out"));
 }
 
 #ifndef QLEVER_REDUCED_FEATURE_SET_FOR_CPP17

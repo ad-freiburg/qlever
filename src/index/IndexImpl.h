@@ -478,11 +478,11 @@ class IndexImpl {
   // IRI in angle brackets.
   void setHasWordRestrictPredicates(const std::vector<std::string>& predicates);
 
-  // __________________________________________________________________________
-  NumNormalAndInternal numDistinctSubjects() const;
-
-  // __________________________________________________________________________
-  NumNormalAndInternal numDistinctObjects() const;
+  // The number of distinct subjects (objects) is only known if a permutation
+  // that starts with the subject (object) is loaded, otherwise return
+  // `std::nullopt`.
+  std::optional<NumNormalAndInternal> numDistinctSubjects() const;
+  std::optional<NumNormalAndInternal> numDistinctObjects() const;
 
   // __________________________________________________________________________
   NumNormalAndInternal numDistinctPredicates() const;

@@ -157,6 +157,18 @@ IdTable Permutation::getDistinctCol0IdsAndCounts(
       std::move(executor), limitOffset);
 }
 
+// ____________________________________________________________________________
+IdTable Permutation::getDistinctCol1IdsAndCountsForAllCol0(
+    const CancellationHandle& cancellationHandle,
+    const LocatedTriplesState& locatedTriplesState,
+    qlever::Executor executor) const {
+  ScanSpecification scanSpec{std::nullopt, std::nullopt, std::nullopt};
+  return reader().getDistinctCol1IdsAndCountsForAllCol0(
+      getScanSpecAndBlocks(scanSpec, locatedTriplesState), cancellationHandle,
+      getLocatedTriplesForPermutation(locatedTriplesState),
+      std::move(executor));
+}
+
 #ifndef QLEVER_REDUCED_FEATURE_SET_FOR_CPP17
 // ____________________________________________________________________________
 cppcoro::generator<IdTable, CompressedRelationReader::LazyScanMetadata>
