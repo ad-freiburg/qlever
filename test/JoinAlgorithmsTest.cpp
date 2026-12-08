@@ -702,12 +702,13 @@ TEST(JoinAlgorithms, EmptyBlocksInTheMiddleAreHandledWell) {
   testDynamicJoinWithUndef(a, b, expectedResult);
 }
 
-// _____________________________________________________________________________
+// Test that the pairs of a value with the UNDEF values of the other input are
+// flushed before the block of that value is deleted, when the value is in more
+// than `FETCH_BLOCKS` blocks of one input.
 TEST(JoinAlgorithms, RowsWithUndefAreFlushedBeforeTheirBlockIsDeleted) {
-  // The value 1 is in more than `FETCH_BLOCKS` blocks of `a`, so not all of
-  // them are in the buffer at the same time. The pairs of the UNDEF from `a`
-  // with the 1 from `b` are added after the last of these blocks has been
-  // read, and the block of `b` that only contains the 1 is deleted right after.
+  // The value 1 is in four blocks of `a`, so they are not all in the buffer at
+  // the same time. The block of `b` that only contains the 1 is deleted right
+  // after it was paired with the UNDEF from `a`.
   static_assert(ad_utility::detail::FETCH_BLOCKS == 3);
   auto U = Id::makeUndefined();
   std::vector<std::vector<FakeId>> a{{{U, "a0"}},    {{I(1), "a1"}},
@@ -715,6 +716,7 @@ TEST(JoinAlgorithms, RowsWithUndefAreFlushedBeforeTheirBlockIsDeleted) {
                                      {{I(1), "a4"}}, {{I(2), "a5"}}};
   std::vector<std::vector<FakeId>> b{{{I(1), "b0"}}, {{I(2), "b1"}}};
 
+  // The UNDEF from `a` matches both rows of `b`.
   std::vector<std::array<FakeId, 2>> expectedResult{
       {F{U, "a0"}, F{I(1), "b0"}},    {F{I(1), "a1"}, F{I(1), "b0"}},
       {F{I(1), "a2"}, F{I(1), "b0"}}, {F{I(1), "a3"}, F{I(1), "b0"}},
@@ -724,11 +726,12 @@ TEST(JoinAlgorithms, RowsWithUndefAreFlushedBeforeTheirBlockIsDeleted) {
   testDynamicJoinWithUndef(a, b, expectedResult);
 }
 
-// _____________________________________________________________________________
+// Test that an optional join where only the left input has UNDEF values keeps
+// the rows of the left input that have not been read yet when the right input
+// is exhausted.
 TEST(JoinAlgorithms, OptionalJoinKeepsRemainingRowsWithUndefOnlyOnTheLeft) {
-  // `b` is exhausted after the 1, but `a` still has blocks that have not been
-  // read. These are added as rows without a match, although only `a` contains
-  // UNDEF.
+  // `b` is exhausted after the 1, when the blocks of `a` with the 3 and the 4
+  // have not been read yet.
   auto U = Id::makeUndefined();
   std::vector<std::vector<FakeId>> a{{{U, "a0"}},
                                      {{I(1), "a1"}},
@@ -737,6 +740,7 @@ TEST(JoinAlgorithms, OptionalJoinKeepsRemainingRowsWithUndefOnlyOnTheLeft) {
                                      {{I(4), "a4"}}};
   std::vector<std::vector<FakeId>> b{{{I(1), "b0"}}};
 
+  // The rows of `a` with 2, 3, and 4 are added as rows without a match.
   auto noMatch = F{U, "OPTIONAL"};
   std::vector<std::array<FakeId, 2>> expectedResult{
       {F{U, "a0"}, F{I(1), "b0"}}, {F{I(1), "a1"}, F{I(1), "b0"}},
