@@ -320,15 +320,16 @@ SubtreePlanVec QueryPlanner::optimize(
       candidatePlans.size() == 1,
       "optimizeCommutatively always leaves exactly one row of candidates");
 
-  // it might be, that we have not yet applied all the filters
-  // (it might be, that the last join was optional and introduced new variables)
+  // If there are no candidates, use the neutral element (the graph pattern is
+  // an empty group or consists only of a MINUS clause, which has no effect).
+  // The neutral element can potentially still get filtered out.
   if (candidatePlans[0].empty()) {
-    // This happens if either graph pattern is an empty group,
-    // or it only consists of a MINUS clause (which then has no effect).
-    // The neutral element can potentially still get filtered out.
     candidatePlans[0] =
         singlePlanVec(makeSubtreePlan<NeutralElementOperation>(_qec));
   }
+
+  // Apply the filters and text limits that have not been applied yet (the last
+  // join might have been an OPTIONAL join that introduced new variables).
   applyRemainingFilters(candidatePlans[0], optimizer.filtersAndSubst_,
                         variablesOfLeftSideOfOptional);
   applyTextLimitsIfPossible(

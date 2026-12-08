@@ -48,7 +48,7 @@ TEST(CacheValue, moveAssignmentAndSizeGetter) {
             makeIdTableFromVector({{1, 2}, {3, 4}}));
   EXPECT_EQ(sizeGetter(other),
             ad_utility::MemorySize::bytes(4 * BYTES_PER_ID_COLUMN_ENTRY));
-  // NOTE: The moved-from `CacheValue` holds no result anymore.
+  // The moved-from `CacheValue` holds no result anymore.
   EXPECT_EQ(sizeGetter(value), ad_utility::MemorySize::bytes(0));
 }
 
