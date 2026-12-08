@@ -801,13 +801,26 @@ TEST(QueryPlanner, sortOrderOfOptionalJoinIsRelaxedIfNotNeeded) {
   ASSERT_NE(relaxed, nullptr);
   EXPECT_TRUE(relaxed->getResultSortedOn().empty());
 
-  // The input of an `OrderBy` is always relaxed.
+  // The input of an `OrderBy` is relaxed, unless it is sorted by the single
+  // column of the `ORDER BY` (which allows a faster algorithm).
   for (bool relaxSortOrderOfRoot : {false, true}) {
     auto relaxedBelowOrderBy =
         getOptionalJoin(*plan(query + " ORDER BY ?d", relaxSortOrderOfRoot));
     ASSERT_NE(relaxedBelowOrderBy, nullptr);
     EXPECT_TRUE(relaxedBelowOrderBy->getResultSortedOn().empty());
+
+    auto sortedBelowOrderBy =
+        getOptionalJoin(*plan(query + " ORDER BY ?b", relaxSortOrderOfRoot));
+    ASSERT_NE(sortedBelowOrderBy, nullptr);
+    EXPECT_FALSE(sortedBelowOrderBy->getResultSortedOn().empty());
   }
+
+  // With an `INTERNAL SORT BY` that the root already fulfills, the root is
+  // not relaxed.
+  auto internallySorted =
+      getOptionalJoin(*plan(query + " INTERNAL SORT BY ?b", true));
+  ASSERT_NE(internallySorted, nullptr);
+  EXPECT_FALSE(internallySorted->getResultSortedOn().empty());
 }
 
 TEST(QueryPlanner, SimpleTripleOneVariable) {

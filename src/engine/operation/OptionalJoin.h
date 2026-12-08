@@ -43,7 +43,8 @@ class OptionalJoin : public Operation {
   // If `false`, the consumer of the result does not need it to be sorted (see
   // `makeTreeWithRelaxedSortOrder`), so the algorithm can be chosen at runtime
   // without regard to the order of its output. If `true` (the default), the
-  // result is guaranteed to be sorted by the join columns of the left input.
+  // result is guaranteed to be sorted by the join columns of the left input
+  // (if they are part of the result, see `keepJoinColumns_`).
   bool sortedOutputRequired_ = true;
 
  public:
@@ -137,7 +138,7 @@ class OptionalJoin : public Operation {
   // `computeResultWithIndexNestedLoopJoinIfSuitable`.
   bool indexNestedLoopJoinIsPossible() const;
 
-  // The order of the result if it is computed by a merge join (or by the
+  // Return the order of the result if it is computed by a merge join (or by the
   // prefiltered join with an `IndexScan`). This is the sort order that is
   // guaranteed if `sortedOutputRequired_` is `true`.
   qlm::vector<ColumnIndex> sortOrderOfMergeJoin() const;
@@ -146,17 +147,16 @@ class OptionalJoin : public Operation {
   // sorted.
   std::vector<ColumnIndex> leftJoinColumns() const;
 
-  // Nested loop join optimization than can apply when a memory intensive sort
-  // of the right input can be avoided this way. It requires
-  // `indexNestedLoopJoinIsPossible()`. The left input is read until it is
-  // known whether it fits into memory (as specified by the runtime parameter
-  // `sort-in-memory-threshold`) and is not larger than the size estimate of
-  // the right input. If so, the index nested loop join is used, and its result
-  // is returned (sorted, if `sortedOutputRequired_` is `true`). Otherwise,
-  // return the (possibly partially consumed, and therefore lazy) result of the
-  // left input, s.t. the caller can use it for a merge join instead. The merge
-  // join can handle arbitrarily large inputs, because the `Sort` of the right
-  // input can sort externally.
+  // Use the index nested loop join if this avoids a memory intensive sort of
+  // the right input. Require `indexNestedLoopJoinIsPossible()`. Read the left
+  // input until it is known whether it fits into memory (as specified by the
+  // runtime parameter `sort-in-memory-threshold`) and is not larger than the
+  // size estimate of the right input. If so, use the index nested loop join
+  // and return its result (sorted, if `sortedOutputRequired_` is `true`).
+  // Otherwise, return the (possibly partially consumed, and therefore lazy)
+  // result of the left input, s.t. the caller can use it for a merge join
+  // instead. The merge join can handle arbitrarily large inputs, because the
+  // `Sort` of the right input can sort externally.
   std::variant<Result, std::shared_ptr<const Result>>
   computeResultWithIndexNestedLoopJoinIfSuitable(bool requestLaziness);
 

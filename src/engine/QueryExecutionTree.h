@@ -185,8 +185,9 @@ class QueryExecutionTree {
   // require any order (e.g. a `Sort` on top, or the root of a query without
   // `ORDER BY`), and gives the root operation the freedom to choose a cheaper
   // algorithm at runtime (see `Operation::makeTreeWithRelaxedSortOrder`). If
-  // the root operation does not support this, `qet` is simply returned. Note
-  // that the result might still be sorted.
+  // the root operation does not support this, or if it has a `LIMIT` or
+  // `OFFSET` (for which the order determines the rows of the result), `qet` is
+  // simply returned. Note that the result might still be sorted.
   static std::shared_ptr<QueryExecutionTree> createTreeWithRelaxedSortOrder(
       std::shared_ptr<QueryExecutionTree> qet);
 

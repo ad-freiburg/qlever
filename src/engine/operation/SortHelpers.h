@@ -23,6 +23,10 @@ namespace qlever::sortHelpers {
 bool isSortedBy(ql::span<const ColumnIndex> sortedBy,
                 ql::span<const ColumnIndex> sortColumns);
 
+// Return the maximal number of rows with `numColumns` columns that fit into
+// the runtime parameter `sort-in-memory-threshold`.
+size_t maxNumRowsToSortInMemory(size_t numColumns);
+
 // Sort the rows of `input` by the `sortColumns`, using the internal order of
 // the `Id`s (see `Sort`). If the `input` has at most as many bytes as the
 // runtime parameter `sort-in-memory-threshold`, sort it in memory, otherwise

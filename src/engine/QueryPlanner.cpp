@@ -282,7 +282,9 @@ std::shared_ptr<QueryExecutionTree> QueryPlanner::createExecutionTree(
     auto minInd = findCheapestExecutionTree(lastRow);
     AD_LOG_DEBUG << "Done creating execution plan" << std::endl;
     auto result = std::move(lastRow[minInd]._qet);
-    if (relaxSortOrderOfRoot_ && !isSubquery) {
+    // An `INTERNAL SORT BY` at the root is computed by the root itself if it is
+    // already sorted accordingly, so it must not be relaxed.
+    if (relaxSortOrderOfRoot_ && !isSubquery && pq._orderBy.empty()) {
       result =
           QueryExecutionTree::createTreeWithRelaxedSortOrder(std::move(result));
     }
@@ -593,10 +595,18 @@ SubtreePlanVec QueryPlanner::getOrderByRow(
       AD_CONTRACT_CHECK(pq._isInternalSort == IsInternalSort::False);
       // Note: As the internal ordering is different from the semantic ordering
       // needed by `OrderBy`, we always have to instantiate the `OrderBy`
-      // operation. For the same reason, the order of its input doesn't matter.
-      return makeSubtreePlan<OrderBy>(
-          _qec, QueryExecutionTree::createTreeWithRelaxedSortOrder(parent._qet),
-          sortIndices);
+      // operation. For the same reason, the order of its input doesn't matter,
+      // unless it is sorted by the single column of the `ORDER BY`, which
+      // allows a faster algorithm for numeric values (see
+      // `OrderBy::mayUseFastPathForSortedNumericInput`).
+      const auto& sortedOn = parent._qet->resultSortedOn();
+      bool inputOrderIsUseful = sortIndices.size() == 1 && !sortedOn.empty() &&
+                                sortedOn.front() == sortIndices.front().first;
+      auto input =
+          inputOrderIsUseful
+              ? parent._qet
+              : QueryExecutionTree::createTreeWithRelaxedSortOrder(parent._qet);
+      return makeSubtreePlan<OrderBy>(_qec, std::move(input), sortIndices);
     }();
     assignNodesFilterAndTextLimitIds(plan, parent);
     added.push_back(std::move(plan));

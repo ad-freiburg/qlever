@@ -843,11 +843,7 @@ Result makeLazyResult(const IdTable& block, size_t numBlocks,
 
 // Consume the lazy `result` and return the concatenation of its blocks.
 IdTable consume(const Result& result) {
-  IdTable table{2, ad_utility::makeUnlimitedAllocator<Id>()};
-  for (const auto& [block, localVocab] : result.idTables()) {
-    table.insertAtEnd(block);
-  }
-  return table;
+  return aggregateTables(result.idTables(), 2).first;
 }
 }  // namespace
 
@@ -977,5 +973,27 @@ TEST(ResultPrefix, readAndContinue) {
     size_t numChecks = 0;
     ResultPrefix prefix{input, 100, [&numChecks]() { ++numChecks; }};
     EXPECT_EQ(numChecks, 4);
+  }
+
+  // A materialized `Result` keeps the sort order and the local vocab.
+  auto expectMaterialized = [&expectedTable](const Result& result) {
+    ASSERT_TRUE(result.isFullyMaterialized());
+    EXPECT_EQ(result.idTableView(), expectedTable(3));
+    EXPECT_THAT(result.sortedBy(), ::testing::ElementsAre(0));
+    EXPECT_THAT(
+        result.localVocab().getAllWordsForTesting(),
+        ::testing::Contains(LocalVocabEntry::literalWithoutQuotes(
+            "abc", ad_utility::testing::getQec()->getLocalVocabContext())));
+  };
+  {
+    auto input = makeLazyResult(block, 3, {0}, "abc");
+    ResultPrefix prefix{input, 100, noop};
+    expectMaterialized(
+        std::move(prefix).toMaterializedResult(2, block.getAllocator(), noop));
+  }
+  {
+    auto input = makeLazyResult(block, 3, {0}, "abc");
+    expectMaterialized(
+        ResultPrefix::materialize(input, 2, block.getAllocator(), noop));
   }
 }

@@ -112,7 +112,8 @@ class Sort : public Operation {
   // Sort the result of the subtree using `sortHelpers::sortResult`. If the
   // actual result of the subtree is already sorted by the `sortColumnIndices_`
   // (which it might be even if its `resultSortedOn()` doesn't guarantee it),
-  // it is passed through without being copied.
+  // it is passed through without being copied (unless it is lazy, but a fully
+  // materialized result is requested).
   virtual Result computeResult(bool requestLaziness) override;
 
   [[nodiscard]] VariableToColumnMap computeVariableToColumnMap()

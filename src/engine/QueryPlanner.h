@@ -274,9 +274,9 @@ class QueryPlanner {
 
   // If set to `true`, the root of the tree that is returned by
   // `createExecutionTree` for a query that is not a subquery is replaced by
-  // `QueryExecutionTree::createTreeWithRelaxedSortOrder`, because the order of
-  // the rows of the final result doesn't matter (an `ORDER BY` is computed by
-  // an `OrderBy` operation, which then is the root). This is disabled by
+  // `QueryExecutionTree::createTreeWithRelaxedSortOrder` if the query has no
+  // `ORDER BY` or `INTERNAL SORT BY`, because then the order of the rows of the
+  // final result doesn't matter. This is disabled by
   // default, because the cache key of the root of a query is also used to
   // detect queries that match a materialized view.
   void setRelaxSortOrderOfRoot(bool relaxSortOrderOfRoot) {

@@ -924,16 +924,7 @@ void Operation::getExternalValues(
 
 // _____________________________________________________________________________
 bool Operation::isSortedBy(ql::span<const ColumnIndex> sortColumns) const {
-  auto inputSortedOn = resultSortedOn();
-  if (sortColumns.size() > inputSortedOn.size()) {
-    return false;
-  }
-  for (size_t i = 0; i < sortColumns.size(); ++i) {
-    if (sortColumns[i] != inputSortedOn[i]) {
-      return false;
-    }
-  }
-  return true;
+  return qlever::sortHelpers::isSortedBy(resultSortedOn(), sortColumns);
 }
 
 // _____________________________________________________________________________

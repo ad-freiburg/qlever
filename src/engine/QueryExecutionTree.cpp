@@ -346,6 +346,12 @@ std::shared_ptr<QueryExecutionTree> QueryExecutionTree::createSortedTree(
 std::shared_ptr<QueryExecutionTree>
 QueryExecutionTree::createTreeWithRelaxedSortOrder(
     std::shared_ptr<QueryExecutionTree> qet) {
+  // With a `LIMIT` or `OFFSET`, the order determines which rows are part of
+  // the result (e.g. for an `INTERNAL SORT BY` with a `LIMIT`), so it must not
+  // be changed.
+  if (!qet->getRootOperation()->getLimitOffset().isUnconstrained()) {
+    return qet;
+  }
   auto relaxedQet = qet->getRootOperation()->makeTreeWithRelaxedSortOrder();
   if (!relaxedQet.has_value()) {
     return qet;

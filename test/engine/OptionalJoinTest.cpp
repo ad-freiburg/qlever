@@ -1473,16 +1473,15 @@ TEST(OptionalJoin, rightIsScanWithoutVariables) {
 }
 
 namespace {
-// _____________________________________________________________________________
-// Build an `OptionalJoin` on `?a` that reports being sorted on `?a`, but
-// switches to the index nested loop join (which does not preserve the order of
-// its left input) as soon as its left input becomes smaller than its right
-// input. `leftSize` rows are used for the left input, `rightSize` for the
-// right one, and all values of `?a` are matched by both inputs. Note: The
-// guaranteed sort order of an `OptionalJoin` doesn't depend on the size
-// estimates anymore (if the sorted output is required, the output of the index
-// nested loop join is sorted afterwards), so the tests that use this function
-// are regression tests.
+// Build an `OptionalJoin` on `?a` that is sorted on `?a`, and that uses the
+// index nested loop join (which does not preserve the order of its left input)
+// if its left input is smaller than its right input. `leftSize` rows are used
+// for the left input, `rightSize` for the right one, and all values of `?a`
+// are matched by both inputs. Note: Formerly, the guaranteed sort order of an
+// `OptionalJoin` depended on the size estimates, so a `LIMIT` could remove
+// it. Now the output of the index nested loop join is sorted afterwards if a
+// sorted output is required, so the tests that use this function are
+// regression tests.
 std::shared_ptr<QueryExecutionTree> makeOptionalJoinThatIsResortedOnLimit(
     QueryExecutionContext* qec, size_t leftSize, size_t rightSize) {
   using Var = Variable;
@@ -1505,8 +1504,7 @@ std::shared_ptr<QueryExecutionTree> makeOptionalJoinThatIsResortedOnLimit(
       qec, makeTable(rightSize, 200, false), Vars{Var{"?a"}, Var{"?c"}});
   auto result = ad_utility::makeExecutionTree<OptionalJoin>(
       qec, std::move(left), std::move(right));
-  // Without a limit the left input is the larger one, so the sort order is
-  // preserved.
+  // The result is sorted, independent of the sizes of the inputs.
   EXPECT_TRUE(
       result->getRootOperation()->isSortedBy(std::vector<ColumnIndex>{0}));
   return result;
@@ -1536,11 +1534,10 @@ TEST(OptionalJoin, resultSortedOnDependsOnKeepJoinColumns) {
   EXPECT_THAT(dropJoinColumns.resultSortedOn(), ::testing::IsEmpty());
 }
 
-// _____________________________________________________________________________
-// Pushing a `LIMIT` into the left input can change the algorithm and with it
-// the sort order of an `OptionalJoin` inside that input, see the caution note
-// on `Operation::applyLimitOffset`. Check that the sort order this operation
-// requires of its left input is restored in that case.
+// Pushing a `LIMIT` into the left input could change the sort order of an
+// operation inside that input, see the caution note on
+// `Operation::applyLimitOffset`. Check that the sort order this operation
+// requires of its left input is kept in that case.
 TEST(OptionalJoin, limitPushdownRestoresSortOrderOfLeftInput) {
   using Var = Variable;
   using Vars = std::vector<std::optional<Variable>>;
@@ -1564,7 +1561,8 @@ TEST(OptionalJoin, limitPushdownRestoresSortOrderOfLeftInput) {
 
   OptionalJoin optionalJoin{qec, std::move(left), std::move(right)};
   // The limit is small enough to make the left input of the inner
-  // `OptionalJoin` smaller than its right input.
+  // `OptionalJoin` smaller than its right input, which formerly changed its
+  // sort order.
   optionalJoin.applyLimitOffset({3}, false);
 
   EXPECT_TRUE(optionalJoin.getChildren().at(0)->getRootOperation()->isSortedBy(
@@ -1583,7 +1581,6 @@ TEST(OptionalJoin, limitPushdownRestoresSortOrderOfLeftInput) {
   }
 }
 
-// _____________________________________________________________________________
 // Same as the test above, but with a `Bind` between this operation and the
 // inner `OptionalJoin`, as in the query of issue #3241. `Bind` forwards the
 // sort order claim of its child tree, which is cached, so this checks that
@@ -1619,7 +1616,8 @@ TEST(OptionalJoin, limitPushdownRestoresSortOrderOfLeftInputThroughBind) {
 
   OptionalJoin optionalJoin{qec, std::move(left), std::move(right)};
   // The limit is small enough to make the left input of the inner
-  // `OptionalJoin` smaller than its right input.
+  // `OptionalJoin` smaller than its right input, which formerly changed its
+  // sort order.
   optionalJoin.applyLimitOffset({3}, false);
 
   EXPECT_TRUE(optionalJoin.getChildren().at(0)->getRootOperation()->isSortedBy(
@@ -1776,13 +1774,16 @@ TEST(OptionalJoin, relaxedSortOrder) {
     EXPECT_THAT(sortOperation->getChildren().at(0)->resultSortedOn(),
                 ::testing::IsEmpty());
 
-    // A `LIMIT` is kept by the relaxation.
-    auto withLimit = sorted->clone();
-    withLimit->applyLimitOffset({2}, true);
-    auto relaxedWithLimit =
-        QueryExecutionTree::createTreeWithRelaxedSortOrder(withLimit);
-    EXPECT_EQ(relaxedWithLimit->getRootOperation()->getLimitOffset()._limit, 2);
-    EXPECT_THAT(withLimit->resultSortedOn(), ::testing::ElementsAre(0));
+    // With a `LIMIT` or `OFFSET`, the order determines the rows of the result,
+    // so the tree is not relaxed.
+    for (LimitOffsetClause limitOffset :
+         {LimitOffsetClause{2}, LimitOffsetClause{std::nullopt, 1}}) {
+      auto withLimit = sorted->clone();
+      withLimit->applyLimitOffset(limitOffset, true);
+      EXPECT_EQ(QueryExecutionTree::createTreeWithRelaxedSortOrder(withLimit),
+                withLimit);
+      EXPECT_THAT(withLimit->resultSortedOn(), ::testing::ElementsAre(0));
+    }
   }
 }
 
@@ -1894,14 +1895,9 @@ TEST(OptionalJoin, indexNestedLoopJoinFallsBackToMergeJoin) {
         EXPECT_EQ(optionalJoin.runtimeInfo().details_["algorithm"], algorithm);
         const auto& sortRuntimeInfo =
             optionalJoin.getChildren().at(1)->getRootOperation()->runtimeInfo();
-        IdTable actual{3, qec->getAllocator()};
-        if (result.isFullyMaterialized()) {
-          actual = result.idTableView().clone();
-        } else {
-          for (const auto& [block, localVocab] : result.idTables()) {
-            actual.insertAtEnd(block);
-          }
-        }
+        IdTable actual = result.isFullyMaterialized()
+                             ? result.idTableView().clone()
+                             : aggregateTables(result.idTables(), 3).first;
         if (algorithm == "merge-join") {
           // The merge join produces a sorted result, even if this is not
           // required.

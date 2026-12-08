@@ -157,6 +157,13 @@ bool isSortedBy(ql::span<const ColumnIndex> sortedBy,
 }
 
 // _____________________________________________________________________________
+size_t maxNumRowsToSortInMemory(size_t numColumns) {
+  return getRuntimeParameter<&RuntimeParameters::sortInMemoryThreshold_>()
+             .getBytes() /
+         (std::max(numColumns, size_t{1}) * BYTES_PER_ID_COLUMN_ENTRY);
+}
+
+// _____________________________________________________________________________
 Result sortResult(const Operation& operation,
                   std::shared_ptr<const Result> input,
                   ql::span<const ColumnIndex> sortColumns,
@@ -169,10 +176,7 @@ Result sortResult(const Operation& operation,
                                operation.allocator()},
       numColumns};
   // Maximum number of rows that can be sorted in memory.
-  size_t maxNumRowsToBeSortedInMemory =
-      getRuntimeParameter<&RuntimeParameters::sortInMemoryThreshold_>()
-          .getBytes() /
-      (std::max(numColumns, size_t{1}) * BYTES_PER_ID_COLUMN_ENTRY);
+  size_t maxNumRowsToBeSortedInMemory = maxNumRowsToSortInMemory(numColumns);
 
   // For fully materialized input, we know the size upfront.
   if (input->isFullyMaterialized()) {

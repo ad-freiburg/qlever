@@ -45,6 +45,26 @@ Result::IdTableVocabPair ResultPrefix::concatenateBlocks(
 }
 
 // _____________________________________________________________________________
+Result ResultPrefix::toMaterializedResult(
+    size_t numColumns, const ad_utility::AllocatorWithLimit<Id>& alloc,
+    absl::FunctionRef<void()> checkCancellation) && {
+  auto sortedBy = std::move(sortedBy_);
+  return {
+      std::move(*this).concatenateBlocks(numColumns, alloc, checkCancellation),
+      std::move(sortedBy)};
+}
+
+// _____________________________________________________________________________
+Result ResultPrefix::materialize(
+    const Result& input, size_t numColumns,
+    const ad_utility::AllocatorWithLimit<Id>& alloc,
+    absl::FunctionRef<void()> checkCancellation) {
+  return ResultPrefix{input, std::numeric_limits<size_t>::max(),
+                      checkCancellation}
+      .toMaterializedResult(numColumns, alloc, checkCancellation);
+}
+
+// _____________________________________________________________________________
 Result ResultPrefix::toLazyResult() && {
   // Yield the stored blocks first, then the blocks of the remainder.
   auto blocksAndRemainder = ad_utility::InputRangeFromGetCallable{

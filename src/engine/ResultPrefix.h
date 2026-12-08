@@ -12,7 +12,6 @@
 
 #include <absl/functional/function_ref.h>
 
-#include <memory>
 #include <vector>
 
 #include "engine/Result.h"
@@ -58,7 +57,7 @@ class ResultPrefix {
     return std::move(blocks_);
   }
 
-  // Access to the blocks that have not been read yet.
+  // Return the blocks that have not been read yet.
   Result::LazyResult& remainder() { return remainder_; }
 
   // Return the sort order of the `Result` from which this prefix was read.
@@ -69,6 +68,18 @@ class ResultPrefix {
   Result::IdTableVocabPair concatenateBlocks(
       size_t numColumns, const ad_utility::AllocatorWithLimit<Id>& alloc,
       absl::FunctionRef<void()> checkCancellation) &&;
+
+  // Like `concatenateBlocks`, but return a fully materialized `Result` with the
+  // sort order of the input.
+  Result toMaterializedResult(size_t numColumns,
+                              const ad_utility::AllocatorWithLimit<Id>& alloc,
+                              absl::FunctionRef<void()> checkCancellation) &&;
+
+  // Read all blocks of the lazy `input` and return them as a fully
+  // materialized `Result` with the sort order of the `input`.
+  static Result materialize(const Result& input, size_t numColumns,
+                            const ad_utility::AllocatorWithLimit<Id>& alloc,
+                            absl::FunctionRef<void()> checkCancellation);
 
   // Return a lazy `Result` with the sort order of the input that first yields
   // the blocks that were already read and then the blocks of the remainder.

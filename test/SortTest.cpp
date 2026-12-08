@@ -346,7 +346,7 @@ TEST(Sort, cloneKeepsHiddenVariablesHidden) {
 
 // Test external sorting with lazy input (multiple IdTable blocks). The test
 // uses 4 blocks where block 3 exceeds the threshold, so block 4 exercises the
-// "remaining blocks" loop in `computeResultExternal`.
+// "remaining blocks" loop in `SortContext::sortExternally`.
 TEST(Sort, externalSortLazyInput) {
   // The inputs of this test are so small that the memory limit of the external
   // sorter would report false positives.
@@ -562,12 +562,21 @@ TEST(Sort, alreadySortedInputIsPassedThrough) {
                 subtreeResult->idTableView().getColumn(0).data());
     } else {
       ASSERT_FALSE(result->isFullyMaterialized());
-      IdTable actual{2, qec->getAllocator()};
-      for (const auto& [block, localVocab] : result->idTables()) {
-        actual.insertAtEnd(block);
-      }
-      EXPECT_EQ(actual, expected);
+      EXPECT_EQ(aggregateTables(result->idTables(), 2).first, expected);
     }
+
+    // If a fully materialized result is requested, a lazy input is
+    // materialized.
+    qec->getQueryTreeCache().clearAll();
+    Sort materializingSort{qec, subtree, colIndices({0})};
+    auto materialized =
+        materializingSort.getResult(false, ComputationMode::FULLY_MATERIALIZED);
+    EXPECT_EQ(
+        materializingSort.runtimeInfo().details_["input-was-already-sorted"],
+        true);
+    ASSERT_TRUE(materialized->isFullyMaterialized());
+    EXPECT_THAT(materialized->sortedBy(), ::testing::ElementsAre(0, 1));
+    EXPECT_EQ(materialized->idTableView(), expected);
   }
 }
 

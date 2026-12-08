@@ -12,9 +12,9 @@
 #include "engine/operation/Sort.h"
 
 #include "engine/QueryExecutionTree.h"
+#include "engine/ResultPrefix.h"
 #include "engine/operation/ColumnStrippingHelpers.h"
 #include "engine/operation/SortHelpers.h"
-#include "util/Algorithm.h"
 
 using namespace qlever;
 
@@ -87,6 +87,10 @@ Result Sort::computeResult(bool requestLaziness) {
   // that case there is nothing to do.
   if (sortHelpers::isSortedBy(input->sortedBy(), sortColumnIndices_)) {
     runtimeInfo().addDetail("input-was-already-sorted", true);
+    if (!requestLaziness && !input->isFullyMaterialized()) {
+      return ResultPrefix::materialize(*input, getResultWidth(), allocator(),
+                                       cancellationChecker());
+    }
     return Result::shareContents(input);
   }
   return sortHelpers::sortResult(*this, std::move(input), sortColumnIndices_,

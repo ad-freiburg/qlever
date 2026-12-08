@@ -212,14 +212,9 @@ Result OptionalJoin::computeResult(bool requestLaziness) {
   if (leftResult == nullptr) {
     leftResult = _left->getResult(lazyJoinIsSupported);
   } else if (!lazyJoinIsSupported && !leftResult->isFullyMaterialized()) {
-    ResultPrefix completeResult{*leftResult, std::numeric_limits<size_t>::max(),
-                                cancellationChecker()};
-    auto sortedBy = completeResult.sortedBy();
     leftResult = std::make_shared<const Result>(
-        std::move(completeResult)
-            .concatenateBlocks(_left->getResultWidth(), allocator(),
-                               cancellationChecker()),
-        std::move(sortedBy));
+        ResultPrefix::materialize(*leftResult, _left->getResultWidth(),
+                                  allocator(), cancellationChecker()));
   }
   auto rightResult = _right->getResult(lazyJoinIsSupported);
 
@@ -691,13 +686,9 @@ OptionalJoin::computeResultWithIndexNestedLoopJoinIfSuitable(
   // The index nested loop join requires the left input to be fully
   // materialized. Additionally, it is only cheaper than sorting the right input
   // if the left input is not larger than the right one.
-  const size_t maxNumRowsInMemory =
-      getRuntimeParameter<&RuntimeParameters::sortInMemoryThreshold_>()
-          .getBytes() /
-      (std::max(_left->getResultWidth(), size_t{1}) *
-       BYTES_PER_ID_COLUMN_ENTRY);
-  const size_t maxNumRows =
-      std::min(maxNumRowsInMemory, size_t{_right->getSizeEstimate()});
+  const size_t maxNumRows = std::min(
+      qlever::sortHelpers::maxNumRowsToSortInMemory(_left->getResultWidth()),
+      size_t{_right->getSizeEstimate()});
 
   auto leftResult = _left->getResult(true);
   auto useMergeJoin = [this](std::shared_ptr<const Result> left) {
@@ -715,11 +706,9 @@ OptionalJoin::computeResultWithIndexNestedLoopJoinIfSuitable(
       return useMergeJoin(
           std::make_shared<const Result>(std::move(prefix).toLazyResult()));
     }
-    auto sortedBy = prefix.sortedBy();
-    leftResult = std::make_shared<const Result>(
-        std::move(prefix).concatenateBlocks(_left->getResultWidth(),
-                                            allocator(), cancellationChecker()),
-        std::move(sortedBy));
+    leftResult =
+        std::make_shared<const Result>(std::move(prefix).toMaterializedResult(
+            _left->getResultWidth(), allocator(), cancellationChecker()));
   }
 
   runtimeInfo().addDetail("algorithm", "index-nested-loop-join");
