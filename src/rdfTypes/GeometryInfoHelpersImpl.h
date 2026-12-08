@@ -597,7 +597,7 @@ struct CoordinateFromGeoPointOrWktVisitor {
     auto point = pointFromWKTProj<double>(c, &c, projFunc, crsType);
     // `POINT EMPTY` yields a point with sentinel coordinates.
     if (point.empty()) {
-      throw std::runtime_error("Cannot parse point from WKT");
+      return std::numeric_limits<double>::quiet_NaN();
     }
 
     if constexpr (C == Coordinate::Longitude) {
@@ -605,7 +605,8 @@ struct CoordinateFromGeoPointOrWktVisitor {
     } else if constexpr (C == Coordinate::Latitude) {
       return point.getY();
     } else {
-      return std::numeric_limits<double>::quiet_NaN();
+      // Should be unreachable.
+      static_assert(ad_utility::alwaysFalse<T>);
     }
   }
 

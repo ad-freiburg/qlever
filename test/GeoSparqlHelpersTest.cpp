@@ -33,12 +33,12 @@ TEST(GeoSparqlHelpers, ParseWktPoint) {
   // Test that the given WKT point parses correctly (with all three of
   // parseWktPoint, wktLatitude, and wktLongitude).
   auto testParseWktPointCorrect = [](const std::string& point,
-                                     double expected_lng, double expected_lat) {
+                                     double expectedLng, double expectedLat) {
     auto [lng, lat] = parseWktPoint(point);
-    ASSERT_DOUBLE_EQ(expected_lng, lng);
-    ASSERT_DOUBLE_EQ(expected_lat, lat);
-    ASSERT_DOUBLE_EQ(expected_lng, WktLongitude()(GeoPoint(lat, lng)));
-    ASSERT_DOUBLE_EQ(expected_lat, WktLatitude()(GeoPoint(lat, lng)));
+    ASSERT_DOUBLE_EQ(expectedLng, lng);
+    ASSERT_DOUBLE_EQ(expectedLat, lat);
+    ASSERT_DOUBLE_EQ(expectedLng, WktLongitude()(GeoPoint(lat, lng)));
+    ASSERT_DOUBLE_EQ(expectedLat, WktLatitude()(GeoPoint(lat, lng)));
   };
 
   // Test that the given WKT point is invalid (with all three of
@@ -87,11 +87,11 @@ TEST(GeoSparqlHelpers, WktLongitudeLatitude) {
   using ::testing::AllOf;
   using ::testing::DoubleEq;
   using ::testing::ResultOf;
-  auto testWktPointCorrect = [](const std::string& pointWkt,
-                                double expected_lng, double expected_lat) {
+  auto testWktPointCorrect = [](const std::string& pointWkt, double expectedLng,
+                                double expectedLat) {
     EXPECT_THAT(pointWkt,
-                AllOf(ResultOf(WktLongitude(), DoubleEq(expected_lng)),
-                      ResultOf(WktLatitude(), DoubleEq(expected_lat))));
+                AllOf(ResultOf(WktLongitude(), DoubleEq(expectedLng)),
+                      ResultOf(WktLatitude(), DoubleEq(expectedLat))));
   };
 
   // Test that the given WKT point is invalid (with all three of
@@ -132,14 +132,10 @@ TEST(GeoSparqlHelpers, WktLongitudeLatitude) {
       "\"POLYGON((1 2,3 4,1 4,1 2))\""
       "^^<http://www.opengis.net/ont/geosparql#wktLiteral>");
   // Test empty POINT.
-  AD_EXPECT_THROW_WITH_MESSAGE(
-      WktLongitude()(
-          "\"POINT EMPTY\"^^<http://www.opengis.net/ont/geosparql#wktLiteral>"),
-      ::testing::HasSubstr("Cannot parse point from WKT"));
-  AD_EXPECT_THROW_WITH_MESSAGE(
-      WktLatitude()(
-          "\"POINT EMPTY\"^^<http://www.opengis.net/ont/geosparql#wktLiteral>"),
-      ::testing::HasSubstr("Cannot parse point from WKT"));
+  testWktPointInvalid(
+      "\"POINT EMPTY\"^^<http://www.opengis.net/ont/geosparql#wktLiteral>");
+  testWktPointInvalid(
+      "\"POINT EMPTY\"^^<http://www.opengis.net/ont/geosparql#wktLiteral>");
 }
 
 // _____________________________________________________________________________
