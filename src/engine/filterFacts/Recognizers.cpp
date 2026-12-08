@@ -55,18 +55,6 @@ std::optional<DistanceBound> recognizeDistanceBound(const Conjunct& conjunct) {
 }
 
 // _____________________________________________________________________________
-std::optional<VariableComparison> recognizeVariableBound(
-    const Conjunct& conjunct) {
-  const auto* comparison =
-      std::get_if<VariableComparison>(&conjunct.canonical_);
-  // `!=` is not a single range.
-  if (comparison == nullptr || comparison->op_ == Comparison::NE) {
-    return std::nullopt;
-  }
-  return *comparison;
-}
-
-// _____________________________________________________________________________
 std::optional<VariableComparisonDisjunction>
 recognizeVariableComparisonDisjunction(const Conjunct& conjunct) {
   if (const auto* disjunction =

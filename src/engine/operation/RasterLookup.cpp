@@ -249,10 +249,17 @@ qlever::raster::ValueRange toValueRange(
       range.includesLower_ = false;
       break;
     case NE:
-      // `recognizeVariableBound` never returns `!=`.
+      // A `VariableComparisonDisjunction` never contains `!=`.
       AD_FAIL();
   }
   return range;
+}
+
+// Return whether `range` contains no value, like `(3, 3]` or `[5, 4]`.
+bool isEmpty(const qlever::raster::ValueRange& range) {
+  return range.lower_ > range.upper_ ||
+         (range.lower_ == range.upper_ &&
+          !(range.includesLower_ && range.includesUpper_));
 }
 
 // The values that lie in both `a` and `b`, or `std::nullopt` if there are none.
@@ -266,33 +273,88 @@ std::optional<qlever::raster::ValueRange> intersectValueRanges(
   result.upper_ = std::min(a.upper_, b.upper_);
   result.includesUpper_ = (a.upper_ > result.upper_ || a.includesUpper_) &&
                           (b.upper_ > result.upper_ || b.includesUpper_);
-  bool isEmpty = result.lower_ > result.upper_ ||
-                 (result.lower_ == result.upper_ &&
-                  !(result.includesLower_ && result.includesUpper_));
-  if (isEmpty) {
+  if (isEmpty(result)) {
     return std::nullopt;
   }
   return result;
 }
 
-// The values that `allowedValues` allows and that lie in `range`. A band
-// without a rule (`std::nullopt`) allows every value.
-qlever::raster::AllowedValues intersectAllowedValues(
-    const std::optional<qlever::raster::AllowedValues>& allowedValues,
-    const qlever::raster::ValueRange& range) {
-  // A single range comes from a comparison like `?x > 35`, which is false for
-  // NaN, so the result never allows NaN.
-  qlever::raster::AllowedValues result;
-  if (!allowedValues.has_value()) {
-    result.ranges_.push_back(range);
-    return result;
-  }
-  for (const qlever::raster::ValueRange& allowed :
-       allowedValues.value().ranges_) {
-    if (auto both = intersectValueRanges(allowed, range)) {
-      result.ranges_.push_back(both.value());
+// The values that lie in none of `ranges` (except NaN), as a list of ranges.
+// For example, `[-inf, 3) (3, 5) (5, inf]` for `[3, 3] [5, 5]`.
+std::vector<qlever::raster::ValueRange> complementOfRanges(
+    std::vector<qlever::raster::ValueRange> ranges) {
+  using qlever::raster::ValueRange;
+  // Sort by the lower end. At the same number, an included end comes first.
+  ql::ranges::sort(ranges, [](const ValueRange& a, const ValueRange& b) {
+    if (a.lower_ != b.lower_) {
+      return a.lower_ < b.lower_;
+    }
+    return a.includesLower_ && !b.includesLower_;
+  });
+  // The next gap starts at `-inf`, which is included.
+  ValueRange gap;
+  std::vector<ValueRange> result;
+  for (const ValueRange& range : ranges) {
+    // The gap ends where `range` starts.
+    gap.upper_ = range.lower_;
+    gap.includesUpper_ = !range.includesLower_;
+    if (!isEmpty(gap)) {
+      result.push_back(gap);
+    }
+    // The next gap starts where `range` ends, unless an earlier range ends
+    // later. For example, `[2, 3]` ends inside `[1, 5]`.
+    bool reachesFurther = range.upper_ > gap.lower_ ||
+                          (range.upper_ == gap.lower_ && range.includesUpper_ &&
+                           gap.includesLower_);
+    if (reachesFurther) {
+      gap.lower_ = range.upper_;
+      gap.includesLower_ = !range.includesUpper_;
     }
   }
+  // The last gap ends at `inf`, which is included.
+  gap.upper_ = std::numeric_limits<double>::infinity();
+  gap.includesUpper_ = true;
+  if (!isEmpty(gap)) {
+    result.push_back(gap);
+  }
+  return result;
+}
+
+// The values that `disjunction` allows: those in at least one range of its
+// comparisons. If it is negated, the values in none of these ranges and NaN,
+// because a negated comparison like `NaN != 3` is true for NaN.
+qlever::raster::AllowedValues toAllowedValues(
+    const filterFacts::VariableComparisonDisjunction& disjunction) {
+  qlever::raster::AllowedValues result;
+  for (const filterFacts::VariableComparison& comparison :
+       disjunction.comparisons_) {
+    result.ranges_.push_back(toValueRange(comparison));
+  }
+  if (disjunction.isNegated_) {
+    result.ranges_ = complementOfRanges(std::move(result.ranges_));
+    result.allowsNaN_ = true;
+  }
+  return result;
+}
+
+// The values that both `allowedValues` and `newValues` allow. A band without a
+// rule (`std::nullopt`) allows every value.
+qlever::raster::AllowedValues intersectAllowedValues(
+    const std::optional<qlever::raster::AllowedValues>& allowedValues,
+    const qlever::raster::AllowedValues& newValues) {
+  if (!allowedValues.has_value()) {
+    return newValues;
+  }
+  qlever::raster::AllowedValues result;
+  for (const qlever::raster::ValueRange& allowed :
+       allowedValues.value().ranges_) {
+    for (const qlever::raster::ValueRange& added : newValues.ranges_) {
+      if (auto both = intersectValueRanges(allowed, added)) {
+        result.ranges_.push_back(both.value());
+      }
+    }
+  }
+  result.allowsNaN_ = allowedValues.value().allowsNaN_ && newValues.allowsNaN_;
   return result;
 }
 
@@ -448,20 +510,26 @@ std::unique_ptr<Operation> RasterLookup::cloneImpl() const {
 std::optional<std::shared_ptr<QueryExecutionTree>>
 RasterLookup::getUpdatedQueryExecutionTreeWithFilterFactsApplied(
     const std::vector<filterFacts::Conjunct>& conjuncts) const {
-  // Each bound on a band variable narrows the rule of that band. The bands are
-  // copied, because this lookup itself does not change.
+  // Each condition on a band variable narrows the rule of that band. The bands
+  // are copied, because this lookup itself does not change.
   std::vector<RasterLookupConfiguration::Band> bands = config_.bands_;
   for (const filterFacts::Conjunct& conjunct : conjuncts) {
-    auto bound = filterFacts::recognizeVariableBound(conjunct);
+    auto disjunction =
+        filterFacts::recognizeVariableComparisonDisjunction(conjunct);
+    if (!disjunction.has_value()) {
+      continue;
+    }
+    // All comparisons of the disjunction have the same variable.
+    const Variable& variable = disjunction->comparisons_.front().variable_;
     for (RasterLookupConfiguration::Band& band : bands) {
-      if (bound.has_value() && band.variable_ == bound->variable_) {
+      if (band.variable_ == variable) {
         band.allowedValues_ = intersectAllowedValues(
-            band.allowedValues_, toValueRange(bound.value()));
+            band.allowedValues_, toAllowedValues(disjunction.value()));
       }
     }
   }
-  // Nothing changes if no bound was on a band, or if this lookup already has
-  // these rules, for example when the same FILTER is built again.
+  // Nothing changes if no condition was on a band, or if this lookup already
+  // has these rules, for example when the same FILTER is built again.
   bool rulesChanged = false;
   for (size_t index = 0; index < bands.size(); ++index) {
     if (bands[index].allowedValues_ != config_.bands_[index].allowedValues_) {
