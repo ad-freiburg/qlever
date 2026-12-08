@@ -7,6 +7,7 @@
 // You may not use this file except in compliance with the Apache 2.0 License,
 // which can be found in the `LICENSE` file at the root of the QLever project.
 
+#include <absl/base/casts.h>
 #include <absl/cleanup/cleanup.h>
 #include <absl/strings/str_cat.h>
 #include <gmock/gmock.h>
@@ -16,7 +17,6 @@
 #include <string>
 #include <vector>
 
-#include "../../printers/GeometryInfoPrinters.h"
 #include "../../util/FileTestHelpers.h"
 #include "../../util/GTestHelpers.h"
 #include "VocabularyTestHelpers.h"
@@ -374,17 +374,21 @@ TEST(GeoBlockWriter, sameFilesAndIndicesWithGrid) {
   GV vocabularyB;
   vocabularyB.setGeoCellGrid(grid);
   vocabularyB.open(filenameB);
+  using Bytes = std::array<uint8_t, sizeof(ad_utility::GeometryInfo)>;
+  auto withoutStoreId = [](ad_utility::GeometryInfo info) {
+    if (info.getGeometryStoreId().has_value()) {
+      info.setGeometryStoreId(0);
+    }
+    return absl::bit_cast<Bytes>(info);
+  };
   size_t numStored = 0;
   for (uint64_t index : indicesA) {
     auto infoA = vocabularyA.getGeoInfo(index);
     auto infoB = vocabularyB.getGeoInfo(index);
-    // The printed `GeometryInfo` (see `GeometryInfoPrinters.h`) leaves out the
-    // ID in the geometry store.
-    EXPECT_EQ(::testing::PrintToString(infoA), ::testing::PrintToString(infoB));
-    if (infoA.has_value() && infoB.has_value()) {
-      EXPECT_EQ(infoA->getGeometryStoreId().has_value(),
-                infoB->getGeometryStoreId().has_value());
-      numStored += infoA->getGeometryStoreId().has_value();
+    ASSERT_EQ(infoA.has_value(), infoB.has_value());
+    if (infoA.has_value()) {
+      EXPECT_EQ(withoutStoreId(infoA.value()), withoutStoreId(infoB.value()));
+      numStored += infoA.value().getGeometryStoreId().has_value();
     }
   }
   EXPECT_GT(numStored, 0u);
