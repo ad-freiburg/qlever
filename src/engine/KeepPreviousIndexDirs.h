@@ -90,7 +90,7 @@ inline bool keepPreviousIndexDir(KeepPreviousIndexDirs policy, size_t index,
   bool isOriginal = index == 0;
   bool isMostRecent = index + 1 == numDirs;
   using enum KeepPreviousIndexDirs::Enum;
-  switch (policy.value()) {
+  switch (policy.value()) {  // LCOV_EXCL_BR_LINE
     case All:
       return true;
     case None:
