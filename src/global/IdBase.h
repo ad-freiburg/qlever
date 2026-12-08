@@ -282,12 +282,12 @@ class IdBase : public IdReadMixin<Derived, Derived, PayloadTypeT> {
         other.getDatatype() != LocalVocabIndex) [[likely]] {
       return derived().compareBitwiseImpl(other);
     }
-    return compareThreeWayWithLocalVocab(other);
+    return compareThreeWayWithLocalVocab(derived(), other);
   }
 
- private:
   // The part of `compareThreeWay` above where at least one of the two `Id`s is
-  // of type `LocalVocabIndex`.
+  // of type `LocalVocabIndex`. Public, because `IdRef.h` does this check
+  // itself and then calls it directly.
   //
   // NOTE: An `Id` of type `LocalVocabIndex` does not carry its value in its
   // bits (they are a pointer), so it is ordered by the position that its word
@@ -300,13 +300,19 @@ class IdBase : public IdReadMixin<Derived, Derived, PayloadTypeT> {
   // `SecondaryVocabIndex` (see the `static_assert`s above), so an `Id` of any
   // other datatype compares to the datatype bits of a `LocalVocabIndex` exactly
   // like it compares to the datatype bits of the position.
-  [[nodiscard]] AD_NO_INLINE QL_CONSTEXPR ql::strong_ordering
-  compareThreeWayWithLocalVocab(const Derived& other) const {
+  //
+  // NOTE: Static and with both `Id`s by value, and not a member with a
+  // reference: then the caller does not need the address of its `Id`s, so they
+  // can stay in registers. Otherwise GCC keeps an `Id` that was just built from
+  // the two arrays of a split column (see `IdRef.h`) on the stack for every
+  // comparison, even when this function is never called.
+  [[nodiscard]] AD_NO_INLINE static QL_CONSTEXPR ql::strong_ordering
+  compareThreeWayWithLocalVocab(const Derived id, const Derived other) {
     using enum Datatype;
-    const auto type = getDatatype();
+    const auto type = id.getDatatype();
     const auto otherType = other.getDatatype();
     if (type == LocalVocabIndex && otherType == LocalVocabIndex) [[unlikely]] {
-      return ql::compareThreeWay(*getLocalVocabIndex(),
+      return ql::compareThreeWay(*id.getLocalVocabIndex(),
                                  *other.getLocalVocabIndex());
     }
 
@@ -323,13 +329,13 @@ class IdBase : public IdReadMixin<Derived, Derived, PayloadTypeT> {
       // it by being over-explicit about the branches here.
       if (isDatatypeOfPositionInVocab(type) && otherType == LocalVocabIndex) {
         return comparePositionInVocabToLocalVocab(
-            LocalVocabEntry::IdProxy::make(derived().getBits()),
+            LocalVocabEntry::IdProxy::make(id.getBits()),
             other.getLocalVocabIndex());
       }
       if (type == LocalVocabIndex && isDatatypeOfPositionInVocab(otherType)) {
         auto inverseOrder = comparePositionInVocabToLocalVocab(
             LocalVocabEntry::IdProxy::make(other.getBits()),
-            getLocalVocabIndex());
+            id.getLocalVocabIndex());
         return ql::compareThreeWay(0, inverseOrder);
       }
     } else {
@@ -341,10 +347,9 @@ class IdBase : public IdReadMixin<Derived, Derived, PayloadTypeT> {
     // One of the types is `LocalVocabIndex`, and the other one is a non-string
     // type like `Int` or `Undefined`. Then the comparison of the bits
     // automatically compares by the datatype.
-    return derived().compareBitwiseImpl(other);
+    return id.compareBitwiseImpl(other);
   }
 
- public:
   // The same as a static function with two arguments, for
   // `QL_DEFINE_CUSTOM_THREEWAY_OPERATOR` below.
   static QL_CONSTEXPR auto compareThreeWay(const Derived& left,

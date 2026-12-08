@@ -1,0 +1,252 @@
+// Copyright 2026 The QLever Authors, in particular:
+//
+// 2026 Pascal Keßler <kesslerp@cs.uni-freiburg.de>, UFR
+//
+// UFR = University of Freiburg, Chair of Algorithms and Data Structures
+//
+// You may not use this file except in compliance with the Apache 2.0 License,
+// which can be found in the `LICENSE` file at the root of the QLever project.
+
+// Measure the comparison operators of the elements of an `IdTable` column
+// (`operator<=>`, `operator==` and the operators derived from them). With the
+// split layout these elements are proxies (`IdRef.h`), without it plain `Id`s,
+// so the same code measures both layouts. Measured are the comparison of two
+// elements, of an element with an `Id`, binary search in a sorted column with
+// an element or an `Id` as search value, a zipper join of two columns, the
+// sort of a table, and comparisons where some elements are of type
+// `LocalVocabIndex` (the rare path).
+
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <random>
+#include <string>
+
+#include "../benchmark/infrastructure/Benchmark.h"
+#include "engine/idTable/IdTable.h"
+#include "global/Id.h"
+#include "index/IdTableUtils.h"
+#include "index/SortConfig.h"
+#include "util/AllocatorWithLimit.h"
+#include "util/CompilerExtensions.h"
+#include "util/GlobalExecutor.h"
+#include "util/Log.h"
+#include "util/TransparentFunctors.h"
+#include "util/joinAlgorithms/JoinAlgorithms.h"
+
+namespace ad_benchmark {
+namespace {
+// Large enough that the columns do not fit into the caches.
+constexpr size_t numRows = 20'000'000;
+constexpr size_t numSortRows = 5'000'000;
+constexpr size_t numSearches = 2'000'000;
+
+// A random `Id` of one of the most common datatypes of an index, drawn from
+// `maxValue + 1` distinct values.
+Id randomId(std::mt19937_64& gen, uint64_t maxValue) {
+  std::uniform_int_distribution<uint64_t> value(0, maxValue);
+  uint64_t v = value(gen);
+  return v % 4 == 0 ? Id::makeFromInt(static_cast<int64_t>(v))
+                    : Id::makeFromVocabIndex(VocabIndex::make(v));
+}
+
+// A table with one column of `n` random `Id`s from `maxValue + 1` values.
+IdTable makeColumn(size_t n, std::mt19937_64& gen, uint64_t maxValue) {
+  IdTable table{1, ad_utility::makeUnlimitedAllocator<Id>()};
+  table.resize(n);
+  auto column = table.getColumn(0);
+  for (size_t i = 0; i < n; ++i) {
+    column[i] = randomId(gen, maxValue);
+  }
+  return table;
+}
+
+// Like `makeColumn`, but every 100th `Id` is of type `LocalVocabIndex`. The
+// other `Id`s are integers, so the comparison takes the rare path but never
+// dereferences the pointer (only needed against a `VocabIndex`).
+IdTable makeColumnWithLocalVocab(size_t n, std::mt19937_64& gen) {
+  // A pointer that is aligned like a real `LocalVocabEntry`.
+  const auto dummy = reinterpret_cast<LocalVocabIndex>(uintptr_t{1} << 20);
+  std::uniform_int_distribution<int64_t> value(-1'000'000, 1'000'000);
+  IdTable table{1, ad_utility::makeUnlimitedAllocator<Id>()};
+  table.resize(n);
+  auto column = table.getColumn(0);
+  for (size_t i = 0; i < n; ++i) {
+    column[i] = i % 100 == 0 ? Id::makeFromLocalVocabIndex(dummy)
+                             : Id::makeFromInt(value(gen));
+  }
+  return table;
+}
+
+void sortTable(IdTable& table) {
+  std::array<ColumnIndex, 1> sortColumns{0};
+  IdTableUtils::sort(table, sortColumns,
+                     SortConfig{ad_utility::globalExecutor()});
+}
+
+// The loops are not inlined, so that they are compiled like the loops in the
+// engine and the compiler cannot evaluate them for constant data.
+
+// Two elements of the column, `<` (via `operator<=>`).
+AD_NO_INLINE size_t countLessNeighbours(const IdTable& table) {
+  auto column = table.getColumn(0);
+  size_t count = 0;
+  for (size_t i = 0; i + 1 < column.size(); ++i) {
+    count += column[i] < column[i + 1];
+  }
+  return count;
+}
+
+// Two elements of the column, `<=>` itself.
+AD_NO_INLINE size_t countThreeWayNeighbours(const IdTable& table) {
+  auto column = table.getColumn(0);
+  size_t count = 0;
+  for (size_t i = 0; i + 1 < column.size(); ++i) {
+    count += (column[i] <=> column[i + 1]) > 0;
+  }
+  return count;
+}
+
+// Two elements of the column, `==`.
+AD_NO_INLINE size_t countEqualNeighbours(const IdTable& table) {
+  auto column = table.getColumn(0);
+  size_t count = 0;
+  for (size_t i = 0; i + 1 < column.size(); ++i) {
+    count += column[i] == column[i + 1];
+  }
+  return count;
+}
+
+// An element of the column and an `Id`, `<` and `==`.
+AD_NO_INLINE size_t countLessThanId(const IdTable& table, Id id) {
+  size_t count = 0;
+  for (const auto& element : table.getColumn(0)) {
+    count += element < id;
+  }
+  return count;
+}
+
+AD_NO_INLINE size_t countEqualToId(const IdTable& table, Id id) {
+  size_t count = 0;
+  for (const auto& element : table.getColumn(0)) {
+    count += element == id;
+  }
+  return count;
+}
+
+// Binary search in a sorted column. The search values are the elements of a
+// second column (as when a join looks up the values of one column in the
+// other), or `Id`s.
+AD_NO_INLINE size_t equalRangeWithElements(const IdTable& sorted,
+                                           const IdTable& searchValues) {
+  auto column = sorted.getColumn(0);
+  size_t count = 0;
+  for (const auto& value : searchValues.getColumn(0)) {
+    auto [begin, end] = std::equal_range(column.begin(), column.end(), value);
+    count += end - begin;
+  }
+  return count;
+}
+
+AD_NO_INLINE size_t equalRangeWithIds(const IdTable& sorted,
+                                      const IdTable& searchValues) {
+  auto column = sorted.getColumn(0);
+  size_t count = 0;
+  for (const auto& value : searchValues.getColumn(0)) {
+    Id id = value;
+    auto [begin, end] = std::equal_range(column.begin(), column.end(), id);
+    count += end - begin;
+  }
+  return count;
+}
+
+AD_NO_INLINE size_t zipperJoin(const IdTable& left, const IdTable& right) {
+  size_t count = 0;
+  [[maybe_unused]] auto numOutOfOrder = ad_utility::zipperJoinWithUndef(
+      left.getColumn(0), right.getColumn(0), std::less<>{},
+      [&count](auto, auto) { ++count; }, ad_utility::noop, ad_utility::noop);
+  return count;
+}
+
+class IdRefCompareBenchmark : public BenchmarkInterface {
+ public:
+  [[nodiscard]] std::string name() const final {
+    return "Benchmarks for the comparison of the elements of an IdTable column";
+  }
+
+  BenchmarkResults runAllBenchmarks() final {
+    BenchmarkResults results{};
+    std::mt19937_64 gen{42};
+    const std::string rows = "20 million rows";
+    {
+      // Few distinct values, so that about every third pair is equal.
+      const auto column = makeColumn(numRows, gen, 3);
+      results.addMeasurement(rows + ", element < element", [&column] {
+        AD_LOG_INFO << "Less " << countLessNeighbours(column) << std::endl;
+      });
+      results.addMeasurement(rows + ", element <=> element", [&column] {
+        AD_LOG_INFO << "Greater " << countThreeWayNeighbours(column)
+                    << std::endl;
+      });
+      results.addMeasurement(rows + ", element == element", [&column] {
+        AD_LOG_INFO << "Equal " << countEqualNeighbours(column) << std::endl;
+      });
+      const Id id = Id::makeFromVocabIndex(VocabIndex::make(2));
+      results.addMeasurement(rows + ", element < Id", [&column, id] {
+        AD_LOG_INFO << "Less " << countLessThanId(column, id) << std::endl;
+      });
+      results.addMeasurement(rows + ", element == Id", [&column, id] {
+        AD_LOG_INFO << "Equal " << countEqualToId(column, id) << std::endl;
+      });
+    }
+    {
+      auto sorted = makeColumn(numRows, gen, 2 * numRows);
+      sortTable(sorted);
+      const auto searchValues = makeColumn(numSearches, gen, 2 * numRows);
+      results.addMeasurement(
+          "equal_range in 20 million sorted rows, 2 million elements",
+          [&sorted, &searchValues] {
+            AD_LOG_INFO << "Found "
+                        << equalRangeWithElements(sorted, searchValues)
+                        << std::endl;
+          });
+      results.addMeasurement(
+          "equal_range in 20 million sorted rows, 2 million Ids",
+          [&sorted, &searchValues] {
+            AD_LOG_INFO << "Found " << equalRangeWithIds(sorted, searchValues)
+                        << std::endl;
+          });
+      auto right = makeColumn(numRows, gen, 2 * numRows);
+      sortTable(right);
+      results.addMeasurement(
+          "zipperJoinWithUndef, 2 x 20 million sorted rows", [&sorted, &right] {
+            AD_LOG_INFO << "Matches " << zipperJoin(sorted, right) << std::endl;
+          });
+    }
+    {
+      const auto table = makeColumn(numSortRows, gen, 1'000'000'000);
+      results.addMeasurement("IdTableUtils::sort, 5 million rows", [&table] {
+        IdTable copy = table.clone();
+        sortTable(copy);
+        AD_LOG_INFO << "Sorted " << copy.numRows() << std::endl;
+      });
+    }
+    {
+      const auto column = makeColumnWithLocalVocab(numRows, gen);
+      results.addMeasurement(
+          rows + ", 1 % LocalVocabIndex, element < element", [&column] {
+            AD_LOG_INFO << "Less " << countLessNeighbours(column) << std::endl;
+          });
+      results.addMeasurement(
+          rows + ", 1 % LocalVocabIndex, element == element", [&column] {
+            AD_LOG_INFO << "Equal " << countEqualNeighbours(column)
+                        << std::endl;
+          });
+    }
+    return results;
+  }
+};
+}  // namespace
+
+AD_REGISTER_BENCHMARK(IdRefCompareBenchmark);
+}  // namespace ad_benchmark

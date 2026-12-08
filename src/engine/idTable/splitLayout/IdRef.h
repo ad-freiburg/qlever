@@ -16,6 +16,7 @@
 #include "engine/idTable/splitLayout/SplitLayoutId.h"
 #include "global/Id.h"
 #include "global/IdReadMixin.h"
+#include "util/CompilerExtensions.h"
 #include "util/IsProxy.h"
 
 namespace columnBasedIdTable::splitLayout {
@@ -90,7 +91,7 @@ class BasicIdRefImpl {
     // Implicit conversion to the legacy `Id`, e.g. to store the referenced
     // value in a variable, or to pass it to a function that expects a real
     // `Id`.
-    QL_EXPLICIT(false) operator Id() const {
+    AD_ALWAYS_INLINE QL_EXPLICIT(false) operator Id() const {
       return Id::fromBits(*datatype_, *payload_);
     }
 
@@ -135,10 +136,14 @@ class BasicIdRefImpl {
       std::swap(*lhs.datatype_, *rhs.datatype_);
     }
 
-    // The following functions all just forward to the corresponding function
-    // of the legacy `Id`, see `global/FoldedValueId.h` for their documentation.
-    [[nodiscard]] auto compareThreeWay(const Id& other) const {
-      return toId().compareThreeWay(other);
+    // The following functions do the same as the corresponding function of the
+    // legacy `Id`, see `global/FoldedValueId.h` for their documentation.
+    // `compareThreeWay` works on the bits from the arrays (see the static
+    // `compareThreeWay` below), the others forward to the `Id`.
+    [[nodiscard]] AD_ALWAYS_INLINE ql::strong_ordering compareThreeWay(
+        const Id& other) const {
+      return compareThreeWay(*datatype_, *payload_, other.getDatatypeBits(),
+                             other.getPayloadBits());
     }
 
     [[nodiscard]] auto compareWithoutLocalVocab(const Id& other) const {
@@ -158,19 +163,24 @@ class BasicIdRefImpl {
 
     // Comparisons. Only one side needs to be a `BasicIdRefWithRestrictedAccess`
     // for these to be found via ADL; the other side is implicitly converted to
-    // `Id`.
-    friend bool operator==(const BasicIdRefWithRestrictedAccess a, const Id b) {
-      return a.toId() == b;
+    // `Id`. They compare the datatype and the payload directly from the arrays,
+    // without building an `Id` (see the static `compareThreeWay` and `isEqual`
+    // below).
+    AD_ALWAYS_INLINE friend bool operator==(
+        const BasicIdRefWithRestrictedAccess a, const Id b) {
+      return isEqual(*a.datatype_, *a.payload_, b.getDatatypeBits(),
+                     b.getPayloadBits());
     }
 
     template <bool OtherConst>
-    friend bool operator==(const BasicIdRefWithRestrictedAccess a,
-                           const BasicIdRefWithRestrictedAccess<OtherConst> b) {
-      return a.toId() == b.operator Id();
+    AD_ALWAYS_INLINE friend bool operator==(
+        const BasicIdRefWithRestrictedAccess a,
+        const BasicIdRefWithRestrictedAccess<OtherConst> b) {
+      return isEqual(a, b);
     }
 #ifdef QLEVER_CPP_17
     friend bool operator==(const Id a, const BasicIdRefWithRestrictedAccess b) {
-      return a == b.toId();
+      return b == a;
     }
     friend bool operator!=(const BasicIdRefWithRestrictedAccess a, const Id b) {
       return !(a == b);
@@ -185,65 +195,113 @@ class BasicIdRefImpl {
     }
 
     friend bool operator<(const BasicIdRefWithRestrictedAccess a, const Id b) {
-      return a.toId() < b;
+      return a.compareThreeWay(b) < 0;
     }
     friend bool operator<(const Id a, const BasicIdRefWithRestrictedAccess b) {
-      return a < b.toId();
+      return b.compareThreeWay(a) > 0;
     }
     template <bool OtherConst>
     friend bool operator<(const BasicIdRefWithRestrictedAccess a,
                           const BasicIdRefWithRestrictedAccess<OtherConst> b) {
-      return a.toId() < b.operator Id();
+      return compareThreeWay(a, b) < 0;
     }
     friend bool operator<=(const BasicIdRefWithRestrictedAccess a, const Id b) {
-      return a.toId() <= b;
+      return a.compareThreeWay(b) <= 0;
     }
     friend bool operator<=(const Id a, const BasicIdRefWithRestrictedAccess b) {
-      return a <= b.toId();
+      return b.compareThreeWay(a) >= 0;
     }
     template <bool OtherConst>
     friend bool operator<=(const BasicIdRefWithRestrictedAccess a,
                            const BasicIdRefWithRestrictedAccess<OtherConst> b) {
-      return a.toId() <= b.operator Id();
+      return compareThreeWay(a, b) <= 0;
     }
     friend bool operator>(const BasicIdRefWithRestrictedAccess a, const Id b) {
-      return a.toId() > b;
+      return a.compareThreeWay(b) > 0;
     }
     friend bool operator>(const Id a, const BasicIdRefWithRestrictedAccess b) {
-      return a > b.toId();
+      return b.compareThreeWay(a) < 0;
     }
     template <bool OtherConst>
     friend bool operator>(const BasicIdRefWithRestrictedAccess a,
                           const BasicIdRefWithRestrictedAccess<OtherConst> b) {
-      return a.toId() > b.operator Id();
+      return compareThreeWay(a, b) > 0;
     }
     friend bool operator>=(const BasicIdRefWithRestrictedAccess a, const Id b) {
-      return a.toId() >= b;
+      return a.compareThreeWay(b) >= 0;
     }
     friend bool operator>=(const Id a, const BasicIdRefWithRestrictedAccess b) {
-      return a >= b.toId();
+      return b.compareThreeWay(a) <= 0;
     }
     template <bool OtherConst>
     friend bool operator>=(const BasicIdRefWithRestrictedAccess a,
                            const BasicIdRefWithRestrictedAccess<OtherConst> b) {
-      return a.toId() >= b.operator Id();
+      return compareThreeWay(a, b) >= 0;
     }
 #else
-    friend auto operator<=>(const BasicIdRefWithRestrictedAccess a,
-                            const Id b) {
+    AD_ALWAYS_INLINE friend auto operator<=>(
+        const BasicIdRefWithRestrictedAccess a, const Id b) {
       return a.compareThreeWay(b);
     }
 
     template <bool OtherConst>
-    friend auto operator<=>(
+    AD_ALWAYS_INLINE friend auto operator<=>(
         const BasicIdRefWithRestrictedAccess a,
         const BasicIdRefWithRestrictedAccess<OtherConst> b) {
-      return a.compareThreeWay(b.operator Id());
+      return compareThreeWay(a, b);
     }
 #endif
 
    private:
-    [[nodiscard]] Id toId() const { return *this; }
+    [[nodiscard]] AD_ALWAYS_INLINE Id toId() const { return *this; }
+
+    static constexpr Id::DatatypeType localVocabType =
+        static_cast<Id::DatatypeType>(Datatype::LocalVocabIndex);
+
+    template <bool OtherConst>
+    AD_ALWAYS_INLINE static bool isEqual(
+        const BasicIdRefWithRestrictedAccess a,
+        const BasicIdRefWithRestrictedAccess<OtherConst> b) {
+      return isEqual(*a.datatype_, *a.payload_, *b.datatype_, *b.payload_);
+    }
+
+    // Like `Id::operator==`, but on the bits from the arrays, without building
+    // the `Id`s first.
+    AD_ALWAYS_INLINE static bool isEqual(Id::DatatypeType typeA,
+                                         Id::PayloadType payloadA,
+                                         Id::DatatypeType typeB,
+                                         Id::PayloadType payloadB) {
+      if (typeA != localVocabType && typeB != localVocabType) [[likely]] {
+        return typeA == typeB && payloadA == payloadB;
+      }
+      return Id::compareThreeWayWithLocalVocab(Id::fromBits(typeA, payloadA),
+                                               Id::fromBits(typeB, payloadB)) ==
+             0;
+    }
+
+    // Static members and not inside the friend operators, because only the
+    // class can access the pointers of a reference of the other constness.
+    template <bool OtherConst>
+    AD_ALWAYS_INLINE static ql::strong_ordering compareThreeWay(
+        const BasicIdRefWithRestrictedAccess a,
+        const BasicIdRefWithRestrictedAccess<OtherConst> b) {
+      return compareThreeWay(*a.datatype_, *a.payload_, *b.datatype_,
+                             *b.payload_);
+    }
+
+    // Like `Id::compareThreeWay`, but on the bits from the arrays, without
+    // building the `Id`s first. The `LocalVocabIndex` check is done here, so it
+    // calls `compareThreeWayWithLocalVocab` directly.
+    AD_ALWAYS_INLINE static ql::strong_ordering compareThreeWay(
+        Id::DatatypeType typeA, Id::PayloadType payloadA,
+        Id::DatatypeType typeB, Id::PayloadType payloadB) {
+      if (typeA != localVocabType && typeB != localVocabType) [[likely]] {
+        return typeA != typeB ? ql::compareThreeWay(typeA, typeB)
+                              : ql::compareThreeWay(payloadA, payloadB);
+      }
+      return Id::compareThreeWayWithLocalVocab(Id::fromBits(typeA, payloadA),
+                                               Id::fromBits(typeB, payloadB));
+    }
   };
 };
 
