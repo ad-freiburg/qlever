@@ -659,13 +659,11 @@ class Operation : public std::enable_shared_from_this<Operation> {
    * @return The columns on which the result will be sorted.
    */
   // NOTE: This is the sort order that is *guaranteed* statically and on which
-  // parents may rely without checking. It should depend only on the structure
-  // of the tree, not on size estimates (a few operations, e.g. `Minus` and
-  // `ExistsJoin`, don't follow this rule yet). The actual `Result::sortedBy()`
-  // of the
-  // computed result must start with these columns, but may be longer (e.g.
-  // if the operation chooses an algorithm at runtime, see
-  // `makeTreeWithRelaxedSortOrder`).
+  // parents may rely without checking. The actual `Result::sortedBy()` of the
+  // computed result must start with these columns, but may be longer (e.g. if
+  // the operation chooses an algorithm at runtime). The guaranteed order should
+  // depend only on the structure of the tree, not on size estimates (a few
+  // operations, e.g. `Minus` and `ExistsJoin`, don't follow this rule yet).
   [[nodiscard]] virtual qlm::vector<ColumnIndex> resultSortedOn() const = 0;
 
   // get access to the generated warnings of this operation.
