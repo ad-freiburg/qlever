@@ -51,6 +51,14 @@ class ExistsJoin : public Operation {
       std::shared_ptr<QueryExecutionTree> subtree, QueryExecutionContext* qec,
       const ad_utility::SharedCancellationHandle& cancellationHandle);
 
+  // Remove the variable of each `ExistsExpression` in `expression` from
+  // `variableColumns`. The columns that `addExistsJoinsToSubtree` adds for them
+  // are only needed to evaluate `expression`, so the operation that evaluates
+  // it hides them, so that its parents neither join on them nor see them twice.
+  static void hideExistsVariables(
+      VariableToColumnMap& variableColumns,
+      const sparqlExpression::SparqlExpressionPimpl& expression);
+
   // All following functions are inherited from `Operation`, see there for
   // comments.
  protected:
