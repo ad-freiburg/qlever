@@ -437,6 +437,8 @@ addLinkAndDiscoverTest(TripleComponentTest)
 
 addLinkAndDiscoverTest(IdBaseTest qlever_util)
 
+addLinkAndDiscoverTest(IdReadMixinTest qlever_util)
+
 addLinkAndDiscoverTest(FoldedValueIdTest qlever_util)
 
 addLinkAndDiscoverTest(TieTest qlever_util)

@@ -12,16 +12,10 @@
 #define QLEVER_SRC_GLOBAL_IDBASE_H
 
 #include <absl/base/casts.h>
-#include <absl/strings/str_format.h>
 
 #include <array>
-#include <cmath>
 #include <cstdint>
-#include <functional>
 #include <limits>
-#include <ostream>
-#include <string>
-#include <string_view>
 #include <type_traits>
 #include <utility>
 
@@ -29,6 +23,7 @@
 #include "backports/keywords.h"
 #include "backports/three_way_comparison.h"
 #include "global/Datatype.h"
+#include "global/IdReadMixin.h"
 #include "global/IndexTypes.h"
 #include "index/IdBitRepresentation.h"
 #include "rdfTypes/GeoPoint.h"
@@ -36,7 +31,6 @@
 #include "util/CompilerExtensions.h"
 #include "util/DateYearDuration.h"
 #include "util/Exception.h"
-#include "util/TypeTraits.h"
 
 namespace qlever {
 
@@ -45,6 +39,9 @@ namespace qlever {
 // `columnBasedIdTable::splitLayout::SplitLayoutId`). Both encode a value of one
 // of the types from the `Datatype` enum as a datatype and a payload. Everything
 // that only depends on these two is implemented here, once for both (CRTP).
+// The read access to the value (`getDatatype`, `isUndefined`, the getters for
+// each datatype, `visit` and `operator<<`) is in the base class `IdReadMixin`,
+// which the proxy references to an `Id` also use.
 //
 // The template parameters are the `Derived` class itself, its bit
 // representation `T` and the unsigned types of the payload and the datatype.
@@ -56,7 +53,8 @@ namespace qlever {
 // - The layout: `numDatatypeBits`, `numDataBits`, `numVocabIndexBits`,
 //   `IntegerType`, `maxIndex` and `minPositiveDouble`. A payload with fewer
 //   than 64 bits stores a 64-bit value (a `double` or a pointer) with its
-//   lowest `64 - numDataBits` bits stripped (see `numStrippedBits`).
+//   lowest `64 - numDataBits` bits stripped (see
+//   `IdReadMixin::numStrippedBits`).
 // - The access to the bits: `getBits()`, `getDatatypeBits()`,
 //   `getPayloadBits()` and the static `fromBits(T)` and
 //   `fromBits(DatatypeType, PayloadType)`. This class adds
@@ -66,10 +64,19 @@ namespace qlever {
 //   `incremented()`.
 template <typename Derived, typename BitRepresentationT, typename PayloadTypeT,
           typename DatatypeTypeT>
-class IdBase {
+class IdBase : public IdReadMixin<Derived, Derived, PayloadTypeT> {
+  using ReadMixin = IdReadMixin<Derived, Derived, PayloadTypeT>;
+
  public:
   // ___________________________________________________________________________
   // Types and constants.
+
+  // The members of the read mixin that are used below. They have to be named
+  // here, because the mixin is a dependent base class.
+  using ReadMixin::canBeComparedBitwise;
+  using ReadMixin::getDatatype;
+  using ReadMixin::getLocalVocabIndex;
+  using ReadMixin::isOnlyLocalVocabNotBitwiseComparable;
 
   using T = BitRepresentationT;
   using PayloadType = PayloadTypeT;
@@ -81,10 +88,6 @@ class IdBase {
   // `Derived` class. NOTE: This member may use `Derived`, because its
   // initializer is only instantiated where it is used.
   static constexpr int64_t maxInt = Derived::IntegerType::max();
-
-  // A struct that represents the single undefined value. This is required for
-  // generic code like in the `visit` method.
-  struct UndefinedType {};
 
   // ___________________________________________________________________________
   // The datatypes.
@@ -132,44 +135,15 @@ class IdBase {
   static_assert(static_cast<size_t>(Datatype::SecondaryVocabIndex) ==
                 static_cast<size_t>(Datatype::LocalVocabIndex) + 1);
 
-  // A mapping that decides if a Datatype is bitwise comparable or not. See
-  // `canBeComparedBitwise()` below.
-  static constexpr std::array<bool, qlever::enumSize<Datatype>>
-      isTypeBitwiseComparable_{true, true, true, true, true, false, true,
-                               true, true, true, true, true, true,  true};
-
-  // Constant to be used in `static_assert` statements to indicate that
-  // behavior is relying on the local vocab entry to be the only datatype that
-  // is not bitwise comparable.
-  static constexpr bool isOnlyLocalVocabNotBitwiseComparable =
-      !isTypeBitwiseComparable_.at(
-          static_cast<size_t>(Datatype::LocalVocabIndex));
-
-  // The datatype, as the `Datatype` enum.
-  [[nodiscard]] constexpr Datatype getDatatype() const noexcept {
-    return static_cast<Datatype>(derived().getDatatypeBits());
-  }
-
-  // An ID is considered trivial, if its datatype is trivial (see
-  // `isDatatypeTrivial` in `Datatype.h`).
-  constexpr bool isTrivial() const { return isDatatypeTrivial(getDatatype()); }
-
   // Return true iff `datatype` is one of the datatypes that the position of a
   // word in the vocabularies can have, see `datatypesOfPositionInVocab_`.
   static constexpr bool isDatatypeOfPositionInVocab(Datatype datatype) {
     return ad_utility::contains(datatypesOfPositionInVocab_, datatype);
   }
 
-  // An `Id` is considered bitwise comparable if the mapping at
-  // `isTypeBitwiseComparable_` says so. This is currently the case for all
-  // datatypes except for the local vocab index.
-  constexpr bool canBeComparedBitwise() const {
-    static_assert(isOnlyLocalVocabNotBitwiseComparable);
-    return isTypeBitwiseComparable_.at(static_cast<size_t>(getDatatype()));
-  }
-
   // ___________________________________________________________________________
-  // The values: the factory functions and the getters for each datatype.
+  // The values: the factory functions for each datatype (the getters are in
+  // `IdReadMixin`).
 
   // Combine the datatype and the payload bits, see
   // `Derived::fromBits(DatatypeType, PayloadType)`.
@@ -185,23 +159,11 @@ class IdBase {
     return Derived::fromBits(Datatype::Undefined, 0);
   }
 
-  // Returns an object of `UndefinedType`. In many scenarios this function is
-  // unnecessary because `getDatatype() == Undefined` already identifies the
-  // single undefined value correctly, but it is very useful for generic code
-  // like the `visit` member function.
-  [[nodiscard]] constexpr UndefinedType getUndefined() const noexcept {
-    return {};
-  }
-
-  [[nodiscard]] QL_CONSTEXPR bool isUndefined() const noexcept {
-    return derived() == makeUndefined();
-  }
-
   // Create an `Id` for a double value. If the payload has fewer than 64 bits,
   // the lowest bits of the mantissa are stripped (see `numStrippedBits`), so
   // that the precision is reduced from 53 to `53 - numStrippedBits()`
   // significant bits.
-  // NOTE: This function and `getDouble` below are only `constexpr` in C++20
+  // NOTE: This function and `getDouble` are only `constexpr` in C++20
   // mode, where `absl::bit_cast` is `std::bit_cast`. In C++17 mode it falls
   // back to a `memcpy`.
   static QL_CONSTEXPR Derived makeFromDouble(double d) {
@@ -211,28 +173,6 @@ class IdBase {
                                  numStrippedBits()));
   }
 
-  // Obtain the `double` that this `Id` encodes. If `getDatatype() != Double`
-  // then the result is unspecified.
-  [[nodiscard]] QL_CONSTEXPR double getDouble() const noexcept {
-    return absl::bit_cast<double>(
-        static_cast<uint64_t>(derived().getPayloadBits()) << numStrippedBits());
-  }
-
-  // Return true iff this `Id` is a `Double` that is NaN. Note that there are
-  // many different NaN `Id`s (with a different sign or payload), which are all
-  // NaN, but not equal according to `operator==`.
-  //
-  // NOTE: The non-short-circuiting `&` avoids a branch on the datatype, which
-  // is hard to predict if `Double`s and other datatypes alternate (in a
-  // microbenchmark of `sameTerm`, this was up to 2.5x faster than `&&`). The
-  // operands are named variables, because Clang warns about a `&` of two
-  // `bool`s with function calls (`-Wbitwise-instead-of-logical`).
-  [[nodiscard]] bool isNaN() const noexcept {
-    const bool isDouble = getDatatype() == Datatype::Double;
-    const bool isNaNIfDouble = std::isnan(getDouble());
-    return isDouble & isNaNIfDouble;
-  }
-
   // Create an `Id` for a signed integer value. The integers that the
   // `IntegerType` of the `Derived` class can represent are stored exactly
   // (60 bits for the legacy `ValueId`, the full `int64_t` for the
@@ -240,12 +180,6 @@ class IdBase {
   // `NBitInteger`.
   static constexpr Derived makeFromInt(int64_t i) {
     return Derived::fromBits(Datatype::Int, Derived::IntegerType::toNBit(i));
-  }
-
-  // Obtain the signed integer that this `Id` encodes. If `getDatatype() != Int`
-  // then the result is unspecified.
-  [[nodiscard]] constexpr int64_t getInt() const noexcept {
-    return Derived::IntegerType::fromNBit(derived().getPayloadBits());
   }
 
   // Create an `Id` for a boolean value.
@@ -259,21 +193,6 @@ class IdBase {
     auto bits = static_cast<PayloadType>(b);
     bits |= static_cast<PayloadType>(true) << 1;
     return Derived::fromBits(Datatype::Bool, bits);
-  }
-
-  // Obtain the boolean value.
-  [[nodiscard]] constexpr bool getBool() const noexcept {
-    return static_cast<bool>(derived().getPayloadBits() & 1);
-  }
-
-  // Obtain the boolean value as a string view. In particular, return either
-  // `true`, `false`, `0` , or `1`, depending on whether the value was created
-  // via `makeFromBool` or `makeBoolFromZeroOrOne` (see above).
-  [[nodiscard]] constexpr std::string_view getBoolLiteral() const noexcept {
-    if (derived().getPayloadBits() & 0b10) {
-      return getBool() ? "1" : "0";
-    }
-    return getBool() ? "true" : "false";
   }
 
   // Create an `Id` for an unsigned index of one of the index types (see
@@ -322,46 +241,8 @@ class IdBase {
     return makeFromIndex(index.get(), Datatype::TripleTermIndex);
   }
 
-  // Obtain the unsigned index that this `Id` encodes. If `getDatatype()` is not
-  // the index type that the respective getter below is named after, then the
-  // result is unspecified.
-  [[nodiscard]] constexpr VocabIndex getVocabIndex() const noexcept {
-    return VocabIndex::make(derived().getPayloadBits());
-  }
-
-  [[nodiscard]] constexpr PayloadType getEncodedVal() const noexcept {
-    return derived().getPayloadBits();
-  }
-
-  [[nodiscard]] constexpr TextRecordIndex getTextRecordIndex() const noexcept {
-    return TextRecordIndex::make(derived().getPayloadBits());
-  }
-
-  [[nodiscard]] LocalVocabIndex getLocalVocabIndex() const noexcept {
-    return reinterpret_cast<LocalVocabIndex>(
-        static_cast<uintptr_t>(derived().getPayloadBits())
-        << numStrippedBits());
-  }
-
-  [[nodiscard]] constexpr WordVocabIndex getWordVocabIndex() const noexcept {
-    return WordVocabIndex::make(derived().getPayloadBits());
-  }
-
-  [[nodiscard]] constexpr BlankNodeIndex getBlankNodeIndex() const noexcept {
-    return BlankNodeIndex::make(derived().getPayloadBits());
-  }
-
-  [[nodiscard]] constexpr SecondaryVocabIndex getSecondaryVocabIndex()
-      const noexcept {
-    return SecondaryVocabIndex::make(derived().getPayloadBits());
-  }
-
-  [[nodiscard]] constexpr TripleTermIndex getTripleTermIndex() const noexcept {
-    return TripleTermIndex::make(derived().getPayloadBits());
-  }
-
-  // Store or load a `Date` object.
-  // NOTE: These functions cannot be `constexpr`, because
+  // Store a `Date` object.
+  // NOTE: This function cannot be `constexpr`, because
   // `DateYearOrDuration` is not a literal type.
   // TODO<pas-kes> The split layout has 4 more payload bits, which could give a
   // `Date` a higher precision (a finer time or a larger range of years).
@@ -369,65 +250,9 @@ class IdBase {
     return Derived::fromBits(Datatype::Date, absl::bit_cast<uint64_t>(d));
   }
 
-  DateYearOrDuration getDate() const noexcept {
-    return absl::bit_cast<DateYearOrDuration>(
-        static_cast<uint64_t>(derived().getPayloadBits()));
-  }
-
   // Create an `Id` for a GeoPoint object (representing a POINT from WKT).
   static Derived makeFromGeoPoint(GeoPoint p) {
     return Derived::fromBits(Datatype::GeoPoint, p.toBitRepresentation());
-  }
-
-  // Obtain a new `GeoPoint` object representing the pair of coordinates that
-  // this `Id` encodes. If `getDatatype() != GeoPoint` then the result is
-  // unspecified.
-  GeoPoint getGeoPoint() const {
-    return GeoPoint::fromBitRepresentation(derived().getPayloadBits());
-  }
-
-  // Similar to `std::visit` for `std::variant`. First gets the datatype and
-  // then calls `visitor(getTYPE)` where `getTYPE` is the correct getter method
-  // for the datatype (e.g. `getDouble` for `Datatype::Double`). Visitor must
-  // be callable with all of the possible return types of the `getTYPE`
-  // functions.
-  // TODO<joka921> This currently still has limited functionality because
-  // VocabIndex, LocalVocabIndex, TextRecordIndex,  and EncodedVal are all of
-  // the same type `uint64_t` and the visitor cannot distinguish between them.
-  // Create strong types for these indices and make the `Id` class use them.
-  template <typename Visitor>
-  decltype(auto) visit(Visitor&& visitor) const {
-    switch (getDatatype()) {
-      case Datatype::Undefined:
-        return std::invoke(visitor, getUndefined());
-      case Datatype::Bool:
-        return std::invoke(visitor, getBool());
-      case Datatype::Double:
-        return std::invoke(visitor, getDouble());
-      case Datatype::Int:
-        return std::invoke(visitor, getInt());
-      case Datatype::EncodedVal:
-        return std::invoke(visitor, getEncodedVal());
-      case Datatype::VocabIndex:
-        return std::invoke(visitor, getVocabIndex());
-      case Datatype::LocalVocabIndex:
-        return std::invoke(visitor, getLocalVocabIndex());
-      case Datatype::TextRecordIndex:
-        return std::invoke(visitor, getTextRecordIndex());
-      case Datatype::WordVocabIndex:
-        return std::invoke(visitor, getWordVocabIndex());
-      case Datatype::Date:
-        return std::invoke(visitor, getDate());
-      case Datatype::GeoPoint:
-        return std::invoke(visitor, getGeoPoint());
-      case Datatype::BlankNodeIndex:
-        return std::invoke(visitor, getBlankNodeIndex());
-      case Datatype::SecondaryVocabIndex:
-        return std::invoke(visitor, getSecondaryVocabIndex());
-      case Datatype::TripleTermIndex:
-        return std::invoke(visitor, getTripleTermIndex());
-    }
-    AD_FAIL();
   }
 
   // ___________________________________________________________________________
@@ -578,7 +403,7 @@ class IdBase {
   }
 
   // ___________________________________________________________________________
-  // Hashing and output.
+  // Hashing.
 
   // Enable hashing in abseil for `Id` (required by `ad_utility::HashSet` and
   // `ad_utility::HashMap`).
@@ -598,47 +423,6 @@ class IdBase {
       return H::combine(std::move(h), lower.get(), 0);
     }
     return H::combine(std::move(h), *id.getLocalVocabIndex(), 1);
-  }
-
-  // This operator is only for debugging and testing. It returns a
-  // human-readable representation.
-  friend std::ostream& operator<<(std::ostream& ostr, const Derived& id) {
-    ostr << toString(id.getDatatype())[0] << ':';
-    if (id.getDatatype() == Datatype::Undefined) {
-      return ostr << id.getPayloadBits();
-    }
-
-    auto visitor = [&ostr](auto&& value) {
-      using ValueType = decltype(value);
-      if constexpr (ad_utility::isSimilar<ValueType, UndefinedType>) {
-        // already handled above
-        AD_FAIL();
-      } else if constexpr (ad_utility::isSimilar<ValueType, double>) {
-        // NOTE: `%f` is what `std::to_string` did for floating-point values
-        // before C++26. Since C++26, it produces the shortest round-trip
-        // representation instead (`42` instead of `42.000000`).
-        ostr << absl::StrFormat("%f", value);
-      } else if constexpr (ad_utility::SimilarToAny<ValueType, int64_t,
-                                                    uint64_t>) {
-        ostr << std::to_string(value);
-      } else if constexpr (ad_utility::isSimilar<ValueType, bool>) {
-        ostr << (value ? "true" : "false");
-      } else if constexpr (ad_utility::isSimilar<ValueType,
-                                                 DateYearOrDuration>) {
-        ostr << value.toStringAndType().first;
-      } else if constexpr (ad_utility::isSimilar<ValueType, GeoPoint>) {
-        ostr << value.toStringRepresentation();
-      } else if constexpr (ad_utility::isSimilar<ValueType, LocalVocabIndex>) {
-        AD_CORRECTNESS_CHECK(value != nullptr);
-        ostr << value->toStringRepresentation();
-      } else {
-        // `ValueType` is one of the remaining index types, all of which wrap a
-        // `uint64_t` (see `global/IndexTypes.h`).
-        ostr << std::to_string(value.get());
-      }
-    };
-    id.visit(visitor);
-    return ostr;
   }
 
   // ___________________________________________________________________________
@@ -687,15 +471,7 @@ class IdBase {
     return static_cast<const Derived&>(*this);
   }
 
-  // The number of lowest bits of a 64-bit value (a `double` or a pointer) that
-  // are stripped to store it in the payload: 4 for the legacy `ValueId` with
-  // its 60 payload bits, 0 for the `SplitLayoutId`.
-  static constexpr int numStrippedBits() {
-    // A payload with more than 64 bits would need a different storage of these
-    // 64-bit values, so it is not supported.
-    static_assert(Derived::numDataBits <= 64);
-    return 64 - static_cast<int>(Derived::numDataBits);
-  }
+  using ReadMixin::numStrippedBits;
 
   // Helper function for the implementation of the unsigned index types. The
   // check is only needed if an index can be larger than `maxIndex`, and only
