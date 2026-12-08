@@ -382,3 +382,46 @@ TEST(GeoBlockWriter, cellOrderIsChecked) {
     writer->finish();
   }
 }
+
+TEST(GeoBlockWriter, logWarnings) {
+  ENFORCE_LOG_LEVEL_OR_SKIP(WARN);
+
+  using GV = GeoVocabulary<VocabularyInMemory>;
+  const std::string filename = gtestCurrentTestName();
+  auto cleanup = vocabulary_test::makeVocabFileCleanup<GV>(filename);
+
+  // Contains one invalid WKT literal and two unsupported and one supported CRS
+  // IRI.
+  std::vector<std::string> literals{
+      "\"LINESTRING(1 1, 2 2, 3 3)\""
+      "^^<http://www.opengis.net/ont/geosparql#wktLiteral>",
+      "\"Invalid\"^^<http://www.opengis.net/ont/geosparql#wktLiteral>",
+      "\"<http://www.opengis.net/def/crs/EPSG/0/4326> POINT(3 "
+      "4)\"^^<http://www.opengis.net/ont/geosparql#wktLiteral>",
+      "\"<http://www.opengis.net/def/crs/EPSG/0/2154> POINT(8 "
+      "3)\"^^<http://www.opengis.net/ont/geosparql#wktLiteral>",
+      "\"<http://BlaBlub.de> POINT(1 "
+      "7)\"^^<http://www.opengis.net/ont/geosparql#wktLiteral>",
+  };
+
+  ql::ranges::sort(literals);
+
+  auto [logCleanup, logStream] = setGlobalLoggingStreamToStringStream();
+
+  {
+    GV geoVocab;
+    const std::string fn = gtestCurrentTestName();
+    auto ww = geoVocab.makeBlockWriterPtr(fn);
+
+    auto block = makeGeoBlock(*ww, 0, literals);
+    ww->prepare(std::move(block))();
+    ww->finish();
+  }
+
+  EXPECT_THAT(logStream.str(),
+              ::testing::HasSubstr(
+                  "Geometry preprocessing skipped 1 invalid WKT literal"));
+  EXPECT_THAT(logStream.str(),
+              ::testing::HasSubstr("Geometry preprocessing skipped 2 WKT "
+                                   "literals due to unsupported CRS IRI"));
+}
