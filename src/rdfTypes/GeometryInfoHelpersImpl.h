@@ -575,7 +575,7 @@ struct CoordinateFromGeoPointOrWktVisitor {
     } else if constexpr (C == Coordinate::Latitude) {
       return point.getLat();
     } else {
-      return std::numeric_limits<double>::quiet_NaN();
+      static_assert(ad_utility::alwaysFalse<decltype(C)>);
     }
   }
 
@@ -605,8 +605,7 @@ struct CoordinateFromGeoPointOrWktVisitor {
     } else if constexpr (C == Coordinate::Latitude) {
       return point.getY();
     } else {
-      // Should be unreachable.
-      static_assert(ad_utility::alwaysFalse<C>);
+      static_assert(ad_utility::alwaysFalse<decltype(C)>);
     }
   }
 
