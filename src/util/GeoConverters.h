@@ -9,6 +9,7 @@
 #define QLEVER_SRC_UTIL_GEOCONVERTERS_H
 
 #include <s2/s2earth.h>
+#include <s2/s2error.h>
 #include <s2/s2latlng.h>
 #include <s2/s2loop.h>
 #include <s2/s2point.h>
@@ -17,6 +18,7 @@
 #include <util/geo/Geo.h>
 
 #include <memory>
+#include <variant>
 #include <vector>
 
 #include "backports/algorithm.h"
@@ -40,16 +42,20 @@ inline S2LatLng toS2LatLng(const util::geo::DPoint& point) {
 }
 
 // Helper function to convert `libspatialjoin` `DLine` objects to `S2Polyline`.
-// NOTE: The validity of the result (e.g. no two adjacent identical vertices)
-// is deliberately not checked (`S2Debug::DISABLE`), because `S2` otherwise
-// fails with an uncatchable fatal error for an invalid polyline. The caller
-// has to check the validity of the result, e.g. via
-// `S2Polyline::FindValidationError`, before using it.
-inline S2Polyline toS2Polyline(const util::geo::DLine& line) {
+// Return the `S2Error` that describes the problem if the result would not be a
+// valid `S2Polyline` (e.g. because it has two adjacent identical vertices).
+// NOTE: The validity is checked explicitly, because `S2` otherwise fails with
+// an uncatchable fatal error for an invalid polyline.
+inline std::variant<S2Polyline, S2Error> toS2Polyline(
+    const util::geo::DLine& line) {
   AD_CORRECTNESS_CHECK(!line.empty());
-  return S2Polyline{
+  S2Polyline polyline{
       ::ranges::to_vector(line | ql::views::transform(toS2LatLng)),
       S2Debug::DISABLE};
+  if (S2Error error; polyline.FindValidationError(&error)) {
+    return error;
+  }
+  return polyline;
 }
 
 // Helper function to convert `libspatialjoin` `DPoint` objects to `S2Point`.

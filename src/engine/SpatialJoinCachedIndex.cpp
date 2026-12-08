@@ -5,6 +5,7 @@
 #include "engine/SpatialJoinCachedIndex.h"
 
 #include <absl/strings/str_cat.h>
+#include <absl/strings/str_join.h>
 #include <s2/mutable_s2shape_index.h>
 #include <s2/s2error.h>
 #include <s2/s2polyline.h>
@@ -63,14 +64,16 @@ class SegmentBuilder {
 std::string rowToString(const IdTableView<0>& restable, size_t row,
                         const Index& index) {
   LocalVocab localVocab{index.getImpl().allocator()};
-  std::string result;
-  for (size_t col = 0; col < restable.numColumns(); ++col) {
-    auto str = ql::exportIds::idToStringAndType(index, restable.at(row, col),
-                                                localVocab);
-    absl::StrAppend(&result, col == 0 ? "" : " ",
-                    str.has_value() ? str.value().first : "UNDEF");
-  }
-  return result;
+  // NOTE: We join the column indices with a formatter (instead of a view of the
+  // resolved strings), because `absl::StrJoin` iterates twice over a range of
+  // strings, which would resolve each `Id` twice.
+  return absl::StrJoin(
+      ql::views::iota(size_t{0}, restable.numColumns()), " ",
+      [&restable, row, &index, &localVocab](std::string* out, size_t col) {
+        auto str = ql::exportIds::idToStringAndType(
+            index, restable.at(row, col), localVocab);
+        absl::StrAppend(out, str.has_value() ? str.value().first : "UNDEF");
+      });
 }
 }  // namespace
 
@@ -106,15 +109,14 @@ std::optional<S2Polyline> SpatialJoinCachedIndex::getPolyline(
   // `S2` doesn't accept invalid polylines (for example, polylines with two
   // adjacent identical vertices), so we skip them with a warning that contains
   // the complete row to make the offending entity easy to find.
-  S2Error error;
-  if (polyline.FindValidationError(&error)) {
+  if (const auto* error = std::get_if<S2Error>(&polyline)) {
     AD_LOG_WARN << "Skipping the invalid linestring " << str.value().first
                 << " when building the cached spatial join index ("
-                << error.message() << "); the complete row is: "
+                << error->message() << "); the complete row is: "
                 << rowToString(restable, row, index) << std::endl;
     return std::nullopt;
   }
-  return polyline;
+  return std::get<S2Polyline>(std::move(polyline));
 }
 
 // ____________________________________________________________________________
