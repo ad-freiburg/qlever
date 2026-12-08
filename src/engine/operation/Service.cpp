@@ -13,6 +13,7 @@
 
 #include "backports/StartsWithAndEndsWith.h"
 #include "engine/CallFixedSize.h"
+#include "engine/ResultPrefix.h"
 #include "engine/VariableToColumnMap.h"
 #include "engine/binaryExport/BinaryImport.h"
 #include "engine/operation/Sort.h"
@@ -769,55 +770,29 @@ void Service::precomputeSiblingResult(std::shared_ptr<Operation> left,
   }
 
   // Start materializing the lazy `siblingResult`.
-  size_t rows = 0;
-  std::vector<Result::IdTableVocabPair> resultPairs;
-  // We move the results into a `CachingTransformInputRange` because it will
-  // track the last accessed result and continue at the first unaccessed
-  // result with subsequent calls to get(). Therefore, we do not need to
-  // keep and pass an iterator to the sibling result if the max row threshold
-  // is exceeded
-  auto generator = moveToCachingInputRange(siblingResult->idTables());
   const size_t maxValueRows =
       getRuntimeParameter<&RuntimeParameters::serviceMaxValueRows_>();
-  while (auto pairOpt = generator.get()) {
-    auto& pair = pairOpt.value();
-    rows += pair.idTable_.size();
-    resultPairs.push_back(std::move(pair));
+  auto checkCancellation = [&sibling]() {
+    sibling->cancellationHandle()->throwIfCancelled();
+  };
+  ResultPrefix prefix{*siblingResult, sibling->getResultWidth(), maxValueRows,
+                      checkCancellation};
 
-    if (rows > maxValueRows) {
-      // Stop precomputation as the size of `siblingResult` exceeds the
-      // threshold it is not useful for the service operation. Pass the
-      // partially materialized result to the sibling.
-      std::vector<Result::LazyResult> viewCollection;
-      viewCollection.emplace_back(
-          moveToCachingInputRange(std::move(resultPairs)));
-      viewCollection.emplace_back(std::move(generator));
-      sibling->precomputedResultBecauseSiblingOfService() =
-          sibling->makeShared<const Result>(
-              Result::LazyResult{
-                  ad_utility::OwningViewNoConst{std::move(viewCollection)} |
-                  ql::views::join},
-              siblingResult->sortedBy());
-      addRuntimeInfo(false);
-      return;
-    }
+  if (!prefix.fitsIntoLimit(maxValueRows)) {
+    // Stop precomputation as the size of `siblingResult` exceeds the
+    // threshold it is not useful for the service operation. Pass the
+    // partially materialized result to the sibling.
+    sibling->precomputedResultBecauseSiblingOfService() =
+        sibling->makeShared<const Result>(std::move(prefix).toLazyResult());
+    addRuntimeInfo(false);
+    return;
   }
 
   // The `siblingResult` has been fully materialized, so it can now be
   // used in both sibling and service.
-  Result::IdTableVocabPair siblingPair(
-      IdTable{sibling->getResultWidth(), sibling->allocator()},
-      LocalVocab{sibling->allocator()});
-  siblingPair.idTable_.reserve(rows);
-
-  for (auto& pair : resultPairs) {
-    siblingPair.idTable_.insertAtEnd(pair.idTable_);
-    siblingPair.localVocab_.mergeWith(pair.localVocab_);
-  }
-
   service->siblingInfo_.emplace(
-      service->makeShared<Result>(std::move(siblingPair),
-                                  siblingResult->sortedBy()),
+      service->makeShared<Result>(std::move(prefix).toFullyMaterializedResult(
+          sibling->allocator(), checkCancellation)),
       std::move(siblingVariables), std::string{sibling->getCacheKey()});
 
   sibling->precomputedResultBecauseSiblingOfService() =
