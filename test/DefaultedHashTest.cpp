@@ -73,7 +73,8 @@ template <typename T>
 constexpr bool isHashable<
     T, std::void_t<decltype(absl::Hash<T>{}(std::declval<const T&>()))>> = true;
 
-// _____________________________________________________________________________
+// Test that the hash is consistent with the equality, and that it is exactly
+// the combination of the hashes of the members.
 TEST(DefaultedHash, HashIsConsistentWithEquality) {
   // The following call checks that equal objects have equal hashes, and that
   // the hashes of unequal objects differ (with very high probability). The
@@ -99,7 +100,8 @@ TEST(DefaultedHash, HashIsConsistentWithEquality) {
   EXPECT_EQ(absl::HashOf(Wrapper<int>{42}), absl::HashOf(42));
 }
 
-// _____________________________________________________________________________
+// Test that `QL_DEFINE_DEFAULTED_HASH_OF_SUBSET` hashes exactly the members of
+// the `QL_HASHED` list.
 TEST(DefaultedHash, HashOfSubset) {
   // The hash is exactly the combination of the hashes of the hashed members,
   // so objects that only differ in the other members have the same hash, but
@@ -116,7 +118,7 @@ TEST(DefaultedHash, HashOfSubset) {
   EXPECT_EQ(set.size(), 2u);
 }
 
-// _____________________________________________________________________________
+// Test that a class with a defaulted hash can be the key of a hash set.
 TEST(DefaultedHash, UsableInHashSet) {
   ad_utility::HashSet<Person> set;
   set.insert(Person{"alice", 30, {1, 2}});

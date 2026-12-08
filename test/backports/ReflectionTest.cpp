@@ -26,14 +26,15 @@ struct NoMembers {};
 
 using Names = std::vector<std::string>;
 
-// _____________________________________________________________________________
+// Test that `namesOfDataMembers` returns the non-static data members in
+// declaration order, including the private ones.
 TEST(Reflection, NamesOfDataMembers) {
   using ql::reflection::namesOfDataMembers;
   static_assert(namesOfDataMembers<Members>() == Names{"a_", "b_"});
   static_assert(namesOfDataMembers<NoMembers>().empty());
 }
 
-// _____________________________________________________________________________
+// Test that `joinNames` separates the names by `", "`.
 TEST(Reflection, JoinNames) {
   using ql::reflection::joinNames;
   static_assert(joinNames({}).empty());
@@ -41,14 +42,15 @@ TEST(Reflection, JoinNames) {
   static_assert(joinNames({"a_", "b_", "c_"}) == "a_, b_, c_");
 }
 
-// _____________________________________________________________________________
+// Test that `removeWhitespace` removes all kinds of whitespace.
 TEST(Reflection, RemoveWhitespace) {
   using ql::reflection::removeWhitespace;
   static_assert(removeWhitespace(" a_,\tb_ ,\n c_\r") == "a_,b_,c_");
   static_assert(removeWhitespace("").empty());
 }
 
-// _____________________________________________________________________________
+// Test that `splitListOfIdentifiers` splits at the commas and ignores the
+// whitespace.
 TEST(Reflection, SplitListOfIdentifiers) {
   using ql::reflection::splitListOfIdentifiers;
   static_assert(splitListOfIdentifiers("").empty());
@@ -58,7 +60,7 @@ TEST(Reflection, SplitListOfIdentifiers) {
   static_assert(splitListOfIdentifiers(" a_ ,\n\tb_ ") == Names{"a_", "b_"});
 }
 
-// _____________________________________________________________________________
+// Test the format of the message of `makeErrorMessage`.
 TEST(Reflection, MakeErrorMessage) {
   using ql::reflection::makeErrorMessage;
   using ::testing::AllOf;

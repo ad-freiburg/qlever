@@ -49,14 +49,16 @@
 // Each of the two lists has to be in declaration order, and together they have
 // to contain each data member of the class exactly once (which is also checked
 // with reflection). That way, it is an explicit decision for each member
-// (in particular for one that is added later) whether it is hashed. Note that
-// not hashing a member is always correct, but leads to hash collisions between
-// objects that only differ in that member. A class for which the hash is not
-// simply a combination of data members (for example because it hashes a
-// function of them or a base class) has to define the `AbslHashValue` function
-// manually.
+// (in particular for one that is added later) whether it is hashed.
 //
-// NOTE: The class is only hashable as itself, but not via an implicit
+// A class for which the hash is not simply a combination of data members (for
+// example because it hashes a function of them or a base class) has to define
+// the `AbslHashValue` function manually.
+//
+// NOTE 1: Not hashing a member is always correct, but leads to hash collisions
+// between objects that only differ in that member.
+//
+// NOTE 2: The class is only hashable as itself, but not via an implicit
 // conversion from another type (this includes classes that are derived from
 // it).
 
@@ -72,10 +74,8 @@ namespace ql::reflection {
 // together contain each data member of `T` exactly once, and `T` has no base
 // classes. Otherwise return an error message.
 //
-// NOTE: This is deliberately a template. GCC 16 (20260322) wrongly evaluates
-// an equivalent non-template `consteval` function that takes the class as a
-// `std::meta::info` argument when it is called from a member function of that
-// class (the loop then sees no members at all).
+// NOTE: This is deliberately a template, for the same reason as
+// `namesOfDataMembers` (see the NOTE there).
 template <typename T>
 consteval std::string_view checkHashedMembers(
     std::string_view hashedMembers, std::string_view notHashedMembers) {

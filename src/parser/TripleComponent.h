@@ -143,11 +143,12 @@ class TripleComponent {
     return std::visit(AD_FWD(visitor), _variant);
   }
 
-  /// Hash value for `TripleComponent` object.
-  /// Note: It is important to use `ql::concepts::same_as` because otherwise
-  /// this overload would also be eligible for the contained types that are
-  /// implicitly convertible to `TripleComponent` which would lead to strange
-  /// bugs.
+  // Hash value for a `TripleComponent` object.
+  //
+  // NOTE: It is important that the hash function of the macro only accepts a
+  // `TripleComponent` itself. Otherwise it would also be eligible for the
+  // contained types, which are implicitly convertible to `TripleComponent`,
+  // and that would lead to strange bugs.
   QL_DEFINE_DEFAULTED_HASH(TripleComponent, _variant)
 
   /// Check which type the underlying variants hold.
