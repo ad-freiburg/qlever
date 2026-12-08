@@ -12,6 +12,7 @@
 #include "engine/operation/Sort.h"
 
 #include "engine/QueryExecutionTree.h"
+#include "engine/ResultPrefix.h"
 #include "engine/operation/ColumnStrippingHelpers.h"
 #include "engine/operation/SortHelpers.h"
 
@@ -79,6 +80,19 @@ void Sort::onLimitOffsetChanged(const LimitOffsetClause& limitOffset,
 Result Sort::computeResult(bool requestLaziness) {
   // Always request lazy input to avoid premature materialization.
   std::shared_ptr<const Result> input = subtree_->getResult(true);
+
+  // The subtree only guarantees the sort order it reports statically, but its
+  // actual result might be sorted by more columns (e.g. if it was computed by
+  // an algorithm that was chosen at runtime and produces sorted output). In
+  // that case there is nothing to do.
+  if (sortHelpers::isSortedBy(input->sortedBy(), sortColumnIndices_)) {
+    runtimeInfo().addDetail("input-was-already-sorted", true);
+    if (!requestLaziness && !input->isFullyMaterialized()) {
+      return ResultPrefix::materialize(*input, getResultWidth(), allocator(),
+                                       cancellationChecker());
+    }
+    return Result::shareContents(input);
+  }
   return sortHelpers::sortResult(*this, std::move(input), sortColumnIndices_,
                                  requestLaziness);
 }

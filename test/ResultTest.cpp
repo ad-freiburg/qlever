@@ -847,6 +847,56 @@ IdTable consume(const Result& result) {
 }
 }  // namespace
 
+// Test that `Result::shareContents` shares the contents of a fully
+// materialized result (without copying, except for a non-owning view) and
+// consumes the blocks of a lazy result.
+TEST(Result, shareContents) {
+  auto table = makeIdTableFromVector({{1, 7}, {2, 6}, {3, 5}});
+  auto localVocab = makeLocalVocab();
+  localVocab.getIndexAndAddIfNotContained(LocalVocabEntry::literalWithoutQuotes(
+      "a", ad_utility::testing::getQec()->getLocalVocabContext()));
+
+  auto checkShared = [&table](std::shared_ptr<const Result> input,
+                              bool expectSameData) {
+    auto shared = Result::shareContents(input);
+    ASSERT_TRUE(shared.isFullyMaterialized());
+    EXPECT_EQ(shared.idTableView(), table);
+    EXPECT_EQ(shared.sortedBy(), input->sortedBy());
+    EXPECT_EQ(&shared.localVocab(), &input->localVocab());
+    EXPECT_EQ(shared.idTableView().getColumn(0).data() ==
+                  input->idTableView().getColumn(0).data(),
+              expectSameData);
+    // The shared contents stay valid after the input is destroyed.
+    input.reset();
+    EXPECT_EQ(shared.idTableView(), table);
+  };
+
+  checkShared(std::make_shared<const Result>(table.clone(), sortOrder({0}),
+                                             localVocab.clone()),
+              true);
+  checkShared(std::make_shared<const Result>(
+                  std::make_shared<const IdTable>(table.clone()),
+                  sortOrder({0}), localVocab.clone()),
+              true);
+  // A view is copied, because its lifetime is not tied to the `Result`.
+  checkShared(std::make_shared<const Result>(
+                  table.asStaticView<0>(), sortOrder({0}), localVocab.clone()),
+              false);
+
+  // A lazy result is consumed.
+  auto block = makeIdTableFromVector({{1, 7}, {1, 6}});
+  auto lazy = std::make_shared<const Result>(makeLazyResult(block, 2, {0}));
+  auto shared = Result::shareContents(lazy);
+  EXPECT_THAT(shared.sortedBy(), ::testing::ElementsAre(0));
+  ASSERT_FALSE(shared.isFullyMaterialized());
+  auto expected = block.clone();
+  expected.insertAtEnd(block);
+  EXPECT_EQ(consume(shared), expected);
+  EXPECT_ANY_THROW(lazy->idTables());
+
+  EXPECT_ANY_THROW(Result::shareContents(nullptr));
+}
+
 // Test the reading of a `ResultPrefix` and the two ways of continuing with its
 // blocks.
 TEST(ResultPrefix, readAndContinue) {
