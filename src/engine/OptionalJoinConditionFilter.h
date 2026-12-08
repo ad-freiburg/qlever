@@ -43,8 +43,8 @@ class QueryExecutionContext;
 //   from the left), because the rows it would be written next to might already
 //   be passed on.
 //
-// This is the common part of the two implementations below. Which one is used
-// depends on whether the left rows are written in order.
+// This is the common part of the three implementations below. Which one is
+// used depends on the order in which the left rows are written.
 class OptionalJoinConditionFilter
     : public ad_utility::AddCombinedRowToIdTable::OptionalJoinRowFilter {
  public:
@@ -169,8 +169,8 @@ class OptionalJoinConditionFilterInOrder : public OptionalJoinConditionFilter {
   void appendCandidate(IdTable& result);
 };
 
-// The common part of the implementations below, which store a state for each
-// left row that has pairs and is not finished. It doesn't implement the
+// The common part of the two implementations below, which store a state for
+// each left row that has pairs and is not finished. It doesn't implement the
 // hooks of `OptionalJoinRowFilter`, so it is abstract.
 class OptionalJoinConditionFilterWithStatePerLeftRow
     : public OptionalJoinConditionFilter {
@@ -257,6 +257,104 @@ class OptionalJoinConditionFilterOutOfOrder
   // is, of left rows that have pairs, but no match. These rows are out of
   // order.
   size_t numRowsWithoutMatch() const { return numRowsWithoutMatch_; }
+};
+
+// The implementation for the case that the rows are written sorted by the
+// value of the first join column, which is never UNDEF in the left row of a
+// pair. This holds for a join on a single column without UNDEF, also if it is
+// computed block by block. Then all pairs of a join value are written
+// consecutively, but the pairs of a left row are not: If the right rows of a
+// join value span several blocks, the join pairs the left rows with one right
+// block after the other.
+//
+// The left rows of a join value are finished as soon as a row after their last
+// pair is written (a row of a later join value), or with
+// `finishPreviousLeftRows`. Their rows with UNDEF are then inserted right after
+// their last pair, so the result stays sorted by the join column. Until then,
+// each of them has a state, like for `OptionalJoinConditionFilterOutOfOrder`.
+// This state has at most one entry and one candidate per left row of the
+// current join value, and it is freed when the join value is finished.
+//
+// NOTE: A left row is identified by the address of its left input, which is
+// only unique as long as the input is alive, see `LeftRowId`. The state is
+// forgotten before the rows of the next join value are handled, so only a left
+// input of the current join value must not be destroyed while its rows have a
+// state. If the left rows of a join value span several blocks, the join has to
+// call `finishPreviousLeftRows` before it destroys one of them, so also in the
+// middle of the join value. The later left rows of that join value then get a
+// new state.
+class OptionalJoinConditionFilterSortedByJoinValue
+    : public OptionalJoinConditionFilterWithStatePerLeftRow {
+  // The join value of the last pair written so far.
+  std::optional<Id> lastJoinValue_;
+  // True iff the left rows with the `lastJoinValue_` are not yet finished, so
+  // they have a state.
+  bool lastJoinValueHasState_ = false;
+  // True iff the last row written so far is a pair of the `lastJoinValue_`.
+  // Only then may the next call continue with pairs of that join value. This
+  // also holds after `finishPreviousLeftRows`, which only finishes the left
+  // rows so far: more left rows of the same join value may follow.
+  bool lastRowIsPairOfLastJoinValue_ = false;
+
+ public:
+  OptionalJoinConditionFilterSortedByJoinValue(
+      const QueryExecutionContext& qec,
+      const sparqlExpression::SparqlExpressionPimpl& condition,
+      VariableToColumnMap columns, size_t firstRightColumnIdx,
+      ad_utility::SharedCancellationHandle cancellationHandle,
+      ad_utility::AllocatorWithLimit<Id> allocator);
+
+  // The left rows of a join value are finished in `filterWrittenRows` as soon
+  // as a row of a later join value is written, so nothing is done here.
+  void beforeWritingRows([[maybe_unused]] IdTable& result,
+                         [[maybe_unused]] LeftRowId firstLeftRow) override {}
+
+  // ___________________________________________________________________________
+  void filterWrittenRows(IdTable& result, size_t beginIdx, Matches matches,
+                         std::uintptr_t leftTableIdentifier,
+                         const IdTableView<0>& leftColumns,
+                         const IdTableView<0>& leftInput,
+                         const LocalVocab* localVocabOfLeftInput,
+                         LocalVocab& localVocab) override;
+
+  // ___________________________________________________________________________
+  void finishPreviousLeftRows(IdTable& result, LocalVocab& localVocab) override;
+
+ private:
+  // The rows with UNDEF of the join values that one call to
+  // `filterWrittenRows` finishes, and where they are inserted.
+  struct RowsWithoutMatch {
+    // A place where some of the `rows_` are inserted: the rows `[beginIdx_,
+    // endIdx_)` of `rows_` come right before the written row `beforeRowIdx_`
+    // (relative to the first written row of the call).
+    struct Insertion {
+      size_t beforeRowIdx_;
+      size_t beginIdx_;
+      size_t endIdx_;
+    };
+    IdTable rows_;
+    // Sorted by `beforeRowIdx_`.
+    std::vector<Insertion> insertions_;
+  };
+
+  // Throw if the `pairs`, which are all pairs of the `joinValue` in the
+  // current call, break the order that this class needs: The join values
+  // increase and are not UNDEF, and the pairs of a join value are consecutive,
+  // also across calls.
+  void checkOrderOfPairs(Matches pairs, Id joinValue) const;
+
+  // Finish the left rows of the `lastJoinValue_`, if they have a state. Their
+  // rows with UNDEF are added to `rowsWithoutMatch`, to be inserted right
+  // before the written row `beforeRowIdx`, which follows the last pair of the
+  // `lastJoinValue_`.
+  void finishLastJoinValue(RowsWithoutMatch& rowsWithoutMatch,
+                           size_t beforeRowIdx, LocalVocab& localVocab);
+
+  // Replace the rows `[beginIdx, result.size())` of `result` by those for
+  // which `isKept` is true, with the `rowsWithoutMatch` inserted.
+  void keepRowsAndInsert(IdTable& result, size_t beginIdx,
+                         const std::vector<char>& isKept,
+                         const RowsWithoutMatch& rowsWithoutMatch) const;
 };
 
 #endif  // QLEVER_SRC_ENGINE_OPTIONALJOINCONDITIONFILTER_H

@@ -120,8 +120,8 @@ class AddCombinedRowToIdTable {
   //
   // This is an abstract base class, so that this header doesn't depend on the
   // expression module, and so that the hook can be tested with a simple
-  // implementation. There are two implementations, depending on whether the
-  // left rows are written in order or not, see `OptionalJoinConditionFilter`.
+  // implementation. There are three implementations, depending on the order in
+  // which the left rows are written, see `OptionalJoinConditionFilter`.
   class OptionalJoinRowFilter {
    public:
     virtual ~OptionalJoinRowFilter() = default;
