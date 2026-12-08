@@ -64,7 +64,7 @@ auto idToStringAndType(Id id, EvaluationContextPtr context) {
 // _____________________________________________________________________________
 NumericValue NumericValueGetter::operator()(
     ValueId id, const sparqlExpression::EvaluationContext*) const {
-  switch (id.getDatatype()) {
+  switch (id.getDatatype()) {  // LCOV_EXCL_BR_LINE
     case Datatype::Double:
       return id.getDouble();
     case Datatype::Int:
@@ -87,13 +87,13 @@ NumericValue NumericValueGetter::operator()(
     case Datatype::SecondaryVocabIndex:
       return NotNumeric{};
   }
-  AD_FAIL();
+  AD_FAIL();  // LCOV_EXCL_LINE
 }
 
 // _____________________________________________________________________________
 NumericOrDateValue NumericOrDateValueGetter::operator()(
     ValueId id, const sparqlExpression::EvaluationContext*) const {
-  switch (id.getDatatype()) {
+  switch (id.getDatatype()) {  // LCOV_EXCL_BR_LINE
     case Datatype::Double:
       return id.getDouble();
     case Datatype::Int:
@@ -115,14 +115,14 @@ NumericOrDateValue NumericOrDateValueGetter::operator()(
     case Datatype::SecondaryVocabIndex:
       return NotNumeric{};
   }
-  AD_FAIL();
+  AD_FAIL();  // LCOV_EXCL_LINE
 }
 
 // _____________________________________________________________________________
 auto EffectiveBooleanValueGetter::operator()(
     ValueId id, const EvaluationContext* context) const -> Result {
   using enum Result;
-  switch (id.getDatatype()) {
+  switch (id.getDatatype()) {  // LCOV_EXCL_BR_LINE
     case Datatype::Double: {
       auto d = id.getDouble();
       return (d != 0.0 && !std::isnan(d)) ? True : False;
@@ -157,7 +157,7 @@ auto EffectiveBooleanValueGetter::operator()(
     case Datatype::GeoPoint:
       return True;
   }
-  AD_FAIL();
+  AD_FAIL();  // LCOV_EXCL_LINE
 }
 
 // ____________________________________________________________________________
@@ -272,7 +272,7 @@ std::optional<std::string> ReplacementStringGetter::convertToReplacementString(
 template <auto isSomethingFunction, const auto& prefix>
 Id IsSomethingValueGetter<isSomethingFunction, prefix>::operator()(
     ValueId id, const EvaluationContext* context) const {
-  switch (id.getDatatype()) {
+  switch (id.getDatatype()) {  // LCOV_EXCL_BR_LINE
     case Datatype::Undefined:
       // An unbound argument is an error, see `IsValueIdValueGetter`.
       return Id::makeUndefined();
@@ -305,7 +305,7 @@ Id IsSomethingValueGetter<isSomethingFunction, prefix>::operator()(
     case Datatype::BlankNodeIndex:
       return Id::makeFromBool(false);
   }
-  AD_FAIL();
+  AD_FAIL();  // LCOV_EXCL_LINE
 }
 template struct sparqlExpression::detail::IsSomethingValueGetter<
     &Index::Vocab::isIri, isIriPrefix>;
@@ -335,7 +335,7 @@ bool IsValidValueGetter::operator()(
 // _____________________________________________________________________________
 IntDoubleStr ToNumericValueGetter::operator()(
     ValueId id, [[maybe_unused]] const EvaluationContext* context) const {
-  switch (id.getDatatype()) {
+  switch (id.getDatatype()) {  // LCOV_EXCL_BR_LINE
     // A triple term cannot be cast to a numeric or boolean literal, the
     // `monostate` becomes an undefined expression result.
     case Datatype::TripleTermIndex:
@@ -364,7 +364,7 @@ IntDoubleStr ToNumericValueGetter::operator()(
         return std::monostate{};
       }
   }
-  AD_FAIL();
+  AD_FAIL();  // LCOV_EXCL_LINE
 }
 
 // _____________________________________________________________________________
@@ -497,7 +497,7 @@ template struct EnumValueGetter<&ad_utility::SourceCrsType::iriToCrsType,
 std::optional<ad_utility::GeoPointOrWkt> GeoPointOrWktValueGetter::operator()(
     ValueId id, const EvaluationContext* context) const {
   using enum Datatype;
-  switch (id.getDatatype()) {
+  switch (id.getDatatype()) {  // LCOV_EXCL_BR_LINE
     case GeoPoint:
       return id.getGeoPoint();
     case VocabIndex:
@@ -519,7 +519,7 @@ std::optional<ad_utility::GeoPointOrWkt> GeoPointOrWktValueGetter::operator()(
       return std::nullopt;
   }
 
-  AD_FAIL();
+  AD_FAIL();  // LCOV_EXCL_LINE
 }
 
 //______________________________________________________________________________
@@ -539,7 +539,7 @@ CPP_template(typename T, typename ValueGetter)(
 T getValue(ValueId id, const sparqlExpression::EvaluationContext* context,
            ValueGetter& valueGetter) {
   using enum Datatype;
-  switch (id.getDatatype()) {
+  switch (id.getDatatype()) {  // LCOV_EXCL_BR_LINE
     case LocalVocabIndex:
     case EncodedVal:
     case VocabIndex:
@@ -561,7 +561,7 @@ T getValue(ValueId id, const sparqlExpression::EvaluationContext* context,
         return std::nullopt;
       }
   }
-  AD_FAIL();
+  AD_FAIL();  // LCOV_EXCL_LINE
 }
 
 //_____________________________________________________________________________
@@ -649,7 +649,7 @@ std::optional<RequestedInfo> GeometryInfoValueGetter<CPP_sfinae_args(
     RequestedInfo)>::operator()(ValueId id,
                                 const EvaluationContext * context) const {
   using enum Datatype;
-  switch (id.getDatatype()) {
+  switch (id.getDatatype()) {  // LCOV_EXCL_BR_LINE
     case EncodedVal:
     case LocalVocabIndex:
     case VocabIndex:
@@ -682,7 +682,7 @@ std::optional<RequestedInfo> GeometryInfoValueGetter<CPP_sfinae_args(
     case Undefined:
       return std::nullopt;
   }
-  AD_FAIL();
+  AD_FAIL();  // LCOV_EXCL_LINE
 }
 
 //______________________________________________________________________________

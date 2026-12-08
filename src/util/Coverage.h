@@ -25,8 +25,17 @@
 // NOTE: Clang's source-based coverage (which the coverage build uses)
 // attributes the lines of such a function to the enclosing code region and
 // creates no branch regions for them; GCC's `gcov` honors the attribute only
-// partially. The `LCOV_EXCL_...` comments do not work for this purpose, as
-// neither `llvm-cov` (before version 23) nor Codecov evaluate them.
+// partially.
+//
+// This only helps for code inside a region that is executed. A line that is
+// never executed itself (e.g. `default: AD_FAIL();` in a `switch` that handles
+// all values of an `enum`, or an `AD_FAIL();` after such a `switch`) is
+// excluded with a `// LCOV_EXCL_LINE` comment instead, and the never-taken
+// implicit `default` branch of a `switch` without `default` with a
+// `// LCOV_EXCL_BR_LINE` comment on the `switch` line. Neither `llvm-cov` nor
+// Codecov evaluate these comments; the coverage workflow applies them with
+// `lcov --filter region,branch_region` before the upload (see
+// `.github/workflows/code-coverage.yml`).
 #if defined(__GNUC__) || defined(__clang__)
 #define QL_EXCLUDE_FROM_COVERAGE __attribute__((no_profile_instrument_function))
 #else

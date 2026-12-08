@@ -177,7 +177,7 @@ Permutation::getDistinctCol0Ids(const ScanSpecification& scanSpec,
 // _____________________________________________________________________
 auto Permutation::toKeyOrder(Permutation::Enum permutation) -> KeyOrder {
   using enum Permutation::Enum;
-  switch (permutation) {
+  switch (permutation) {  // LCOV_EXCL_BR_LINE
     case POS:
       return {1, 2, 0, 3};
     case PSO:
@@ -191,7 +191,7 @@ auto Permutation::toKeyOrder(Permutation::Enum permutation) -> KeyOrder {
     case OSP:
       return {2, 0, 1, 3};
   }
-  AD_FAIL();
+  AD_FAIL();  // LCOV_EXCL_LINE
 }
 
 // _____________________________________________________________________
@@ -206,7 +206,7 @@ std::vector<ql::filesystem::path> Permutation::fileNames(
 // _____________________________________________________________________
 std::string_view Permutation::toString(Permutation::Enum permutation) {
   using enum Permutation::Enum;
-  switch (permutation) {
+  switch (permutation) {  // LCOV_EXCL_BR_LINE
     case POS:
       return "POS";
     case PSO:
@@ -220,7 +220,7 @@ std::string_view Permutation::toString(Permutation::Enum permutation) {
     case OSP:
       return "OSP";
   }
-  AD_FAIL();
+  AD_FAIL();  // LCOV_EXCL_LINE
 }
 
 // _____________________________________________________________________

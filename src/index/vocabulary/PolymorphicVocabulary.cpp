@@ -120,8 +120,8 @@ FileSuffixes PolymorphicVocabulary::fileSuffixes(VocabularyType type) {
     AD_CASE(OnDiskCompressedGeoSplit);
     AD_CASE(InMemoryUncompressedWithHoles);
     AD_CASE(InMemoryCompressedWithHoles);
-    default:
-      AD_FAIL();
+    default:      // LCOV_EXCL_LINE
+      AD_FAIL();  // LCOV_EXCL_LINE
   }
 }
 

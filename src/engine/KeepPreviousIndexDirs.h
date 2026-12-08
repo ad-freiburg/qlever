@@ -102,7 +102,7 @@ inline bool keepPreviousIndexDir(KeepPreviousIndexDirs policy, size_t index,
     case OriginalAndMostRecent:
       return isOriginal || isMostRecent;
   }
-  AD_FAIL();
+  AD_FAIL();  // LCOV_EXCL_LINE
 }
 
 }  // namespace qlever

@@ -2101,7 +2101,7 @@ IndexImpl::NumNormalAndInternal IndexImpl::numTriples() const {
 // ____________________________________________________________________________
 IndexImpl::PermutationPtr IndexImpl::getPermutationPtr(Permutation::Enum p) {
   using enum Permutation::Enum;
-  switch (p) {
+  switch (p) {  // LCOV_EXCL_BR_LINE
     case PSO:
       return pso_;
     case POS:
@@ -2115,7 +2115,7 @@ IndexImpl::PermutationPtr IndexImpl::getPermutationPtr(Permutation::Enum p) {
     case OPS:
       return ops_;
   }
-  AD_FAIL();
+  AD_FAIL();  // LCOV_EXCL_LINE
 }
 
 // ____________________________________________________________________________

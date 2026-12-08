@@ -66,7 +66,7 @@ std::pair<std::string, const char*> DateYearOrDuration::toStringAndType()
     return std::pair{absl::StrFormat(format, getYear()), actualType};
   };
 
-  switch (getType()) {
+  switch (getType()) {  // LCOV_EXCL_BR_LINE
     case Type::DateTime:
       return impl(F{"%d-01-01T00:00:00"}, XSD_DATETIME_TYPE);
     case Type::Date:
@@ -76,7 +76,7 @@ std::pair<std::string, const char*> DateYearOrDuration::toStringAndType()
     case Type::Year:
       return impl(F{"%d"}, XSD_GYEAR_TYPE);
   }
-  AD_FAIL();
+  AD_FAIL();  // LCOV_EXCL_LINE
 }
 
 // _____________________________________________________________________________
