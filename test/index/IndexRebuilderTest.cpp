@@ -21,6 +21,7 @@
 #include <memory>
 #include <numeric>
 #include <optional>
+#include <range/v3/range/conversion.hpp>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -771,7 +772,7 @@ TEST(IndexRebuilder, materializeToIndexWithSomePermutations) {
   // An index that is built from scratch from all the triples, for reference.
   auto reference = makeIndex(absl::StrCat(gtestCurrentTestName(), "-ref"),
                              originalTriples + insertedTriples);
-  ASSERT_THAT(index.loadedPermutations(),
+  ASSERT_THAT(::ranges::to_vector(index.loadedPermutations()),
               ::testing::ElementsAreArray(expectedPermutations));
 
   index.deltaTriplesManager().modify<void>(
@@ -802,7 +803,7 @@ TEST(IndexRebuilder, materializeToIndexWithSomePermutations) {
 
   IndexImpl newIndex{ad_utility::makeUnlimitedAllocator<Id>()};
   newIndex.createFromOnDiskIndex(newIndexName, false);
-  EXPECT_THAT(newIndex.loadedPermutations(),
+  EXPECT_THAT(::ranges::to_vector(newIndex.loadedPermutations()),
               ::testing::ElementsAreArray(expectedPermutations));
   // Neither the permutations that were not loaded nor the temporary twins
   // exist.

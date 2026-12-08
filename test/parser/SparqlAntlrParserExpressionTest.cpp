@@ -14,6 +14,7 @@
 #include "engine/sparqlExpressions/GroupConcatExpression.h"
 #include "engine/sparqlExpressions/NaryExpression.h"
 #include "engine/sparqlExpressions/NowDatetimeExpression.h"
+#include "engine/sparqlExpressions/PrefixMatchExpression.h"
 #include "engine/sparqlExpressions/RandomExpression.h"
 #include "engine/sparqlExpressions/RegexExpression.h"
 #include "engine/sparqlExpressions/RelationalExpressions.h"
@@ -197,8 +198,19 @@ TEST(SparqlParser, builtInCall) {
                      },
                      Eq(std::reference_wrapper(typeid(reference))))));
   expectBuiltInCall("bnode(?x)", matchUnary(&makeBlankNodeExpression));
-  // Not implemented yet
-  expectFails("sameTerm(?a, ?b)");
+
+  expectFails("sameTerm()");
+  expectFails("sameTerm(?a)");
+  expectFails("sameTerm(?a, ?b, ?c)");
+  expectBuiltInCall("sameTerm(?a, ?b)",
+                    matchNary(&makeSameTermExpression, Var{"?a"}, Var{"?b"}));
+  expectBuiltInCall("SAMETERM(?a, ?b)",
+                    matchNary(&makeSameTermExpression, Var{"?a"}, Var{"?b"}));
+  expectBuiltInCall(
+      "sameTerm(?x, <http://example.org/a>)",
+      matchNaryWithChildrenMatchers(
+          &makeSameTermExpression, variableExpressionMatcher(Var{"?x"}),
+          matchLiteralExpression(iri("<http://example.org/a>"))));
 }
 
 TEST(SparqlParser, unaryExpression) {
@@ -345,6 +357,8 @@ TEST(SparqlParser, FunctionCall) {
                      matchUnary(&makeEnvelopeLowerLeftExpression));
   expectFunctionCall(absl::StrCat(ql, "envelopeUpperRight>(?x)"),
                      matchUnary(&makeEnvelopeUpperRightExpression));
+  expectFunctionCall(absl::StrCat(ql, "geometryStoreId>(?x)"),
+                     matchUnary(&makeGeometryStoreIdExpression));
   expectFunctionCall(
       absl::StrCat(ql,
                    "prefix-match>(?x, \"Prefix\""

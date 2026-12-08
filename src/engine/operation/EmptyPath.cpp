@@ -305,7 +305,7 @@ IdTable EmptyPath::distinctCol1Ids(
   // and free of duplicates.
   if (!addGraphColumn && scanSpec.graphFilter().areAllGraphsAllowed()) {
     IdTable distinct = permutation.getDistinctCol1IdsAndCountsForAllCol0(
-        cancellationHandle(), locatedTriplesState());
+        cancellationHandle(), locatedTriplesState(), executor());
     for (Id id : distinct.getColumn(0)) {
       if (isAllowed(id)) {
         result.push_back(std::array{id});

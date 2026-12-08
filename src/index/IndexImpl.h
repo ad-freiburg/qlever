@@ -7,6 +7,7 @@
 #ifndef QLEVER_SRC_INDEX_INDEXIMPL_H
 #define QLEVER_SRC_INDEX_INDEXIMPL_H
 
+#include <absl/container/inlined_vector.h>
 #include <absl/strings/str_cat.h>
 #include <absl/time/time.h>
 #include <gtest/gtest_prod.h>
@@ -20,6 +21,7 @@
 #include "backports/algorithm.h"
 #include "backports/asio.h"
 #include "backports/filesystem.h"
+#include "backports/span.h"
 #include "engine/Result.h"
 #include "engine/idTable/CompressedExternalIdTable.h"
 #include "global/SpecialIds.h"
@@ -103,10 +105,15 @@ class IndexImpl {
 
   using NumNormalAndInternal = Index::NumNormalAndInternal;
 
+  // A short list of permutations. Up to six of them (that is, all distinct
+  // permutations) are stored without a heap allocation.
+  using PermutationList = absl::InlinedVector<Permutation::Enum, 6>;
+
   // Private data members.
  protected:
   std::string onDiskBase_;
-  std::string settingsFileName_;
+  // The additional settings of the index build, see `setSettingsJson`.
+  nlohmann::json settingsJson_ = nlohmann::json::object();
   bool onlyAsciiTurtlePrefixes_ = false;
   // Note: `std::nullopt` means `not specified by the user`.
   std::optional<bool> useParallelParser_ = std::nullopt;
@@ -138,6 +145,12 @@ class IndexImpl {
   std::optional<std::vector<Permutation::Enum>> permutationsToBuildOrLoad_;
   // The permutations that the loaded index has (read from its configuration).
   std::vector<Permutation::Enum> permutationsOfLoadedIndex_;
+
+  // The normal resp. internal permutations that are loaded, in the order of
+  // `Permutation::ALL`. Both are set in `createFromOnDiskIndex`, see
+  // `loadedPermutations()`.
+  std::vector<Permutation::Enum> loadedPermutations_;
+  std::vector<Permutation::Enum> loadedInternalPermutations_;
 
   // Pattern trick data
   bool usePatterns_ = false;
@@ -266,6 +279,8 @@ class IndexImpl {
   // For a given `Permutation::Enum` (e.g. `PSO`) return the corresponding
   // `Permutation` object by reference or shared pointer. Note that the
   // returned permutation is not necessarily loaded (see `hasPermutation`).
+  // Throw if the permutation does not exist (for example, because the index
+  // was loaded with `doNotLoadPermutations`).
   Permutation& getPermutation(Permutation::Enum p);
   const Permutation& getPermutation(Permutation::Enum p) const;
   PermutationPtr getPermutationPtr(Permutation::Enum p);
@@ -285,7 +300,7 @@ class IndexImpl {
       size_t numThreads);
 
  private:
-  // Check the configuration and read the settings file, before the input files
+  // Check the configuration and read the settings JSON, before the input files
   // of `createFromFiles` are processed.
   void prepareIndexBuild();
 
@@ -677,7 +692,7 @@ class IndexImpl {
   static std::vector<ql::filesystem::path> allIndexFiles(
       std::string_view onDiskBase);
 
-  void setSettingsFile(const std::string& filename);
+  void setSettingsJson(nlohmann::json settingsJson);
 
   void setNumTriplesPerBatch(uint64_t numTriplesPerBatch) {
     numTriplesPerBatch_ = numTriplesPerBatch;
@@ -728,31 +743,27 @@ class IndexImpl {
   // Return true iff the `permutation` is loaded.
   bool hasPermutation(Permutation::Enum permutation) const;
 
-  // Return the loaded permutations, in the order of `Permutation::ALL`.
-  std::vector<Permutation::Enum> loadedPermutations() const {
-    return loadedPermutations<false>();
-  }
-
-  // Return those of the `Permutation::all<isInternal>()` that are loaded. The
-  // internal permutations are loaded together with their normal counterparts.
-  template <bool isInternal>
-  std::vector<Permutation::Enum> loadedPermutations() const {
-    std::vector<Permutation::Enum> result;
-    ql::ranges::copy_if(
-        Permutation::all<isInternal>(), std::back_inserter(result),
-        [this](auto permutation) { return hasPermutation(permutation); });
-    return result;
+  // Return those of the `Permutation::all<isInternal>()` that are loaded, in
+  // the order of `Permutation::ALL`. The internal permutations are loaded
+  // together with their normal counterparts.
+  template <bool isInternal = false>
+  ql::span<const Permutation::Enum> loadedPermutations() const {
+    if constexpr (isInternal) {
+      return loadedInternalPermutations_;
+    } else {
+      return loadedPermutations_;
+    }
   }
 
   // Return the first of the `permutations` that is loaded, or `nullptr` if
   // none of them is loaded.
   const Permutation* firstLoadedPermutation(
-      std::initializer_list<Permutation::Enum> permutations) const;
+      const PermutationList& permutations) const;
 
   // Return the first of the `permutations` that is loaded. Throw if none of
   // them is loaded.
   const Permutation& getFirstLoadedPermutation(
-      std::initializer_list<Permutation::Enum> permutations) const;
+      const PermutationList& permutations) const;
 
   // ___________________________________________________________________________
   std::vector<float> getMultiplicities(
@@ -1070,7 +1081,7 @@ class IndexImpl {
   void readConfiguration();
 
   // initialize the index-build-time settings for the vocabulary
-  void readIndexBuilderSettingsFromFile();
+  void readIndexBuilderSettings();
 
   /**
    * Delete a temporary file unless the keepTempFiles_ flag is set

@@ -1503,9 +1503,9 @@ TEST_F(DeltaTriplesTest, addFromSnapshotDiff) {
   qlever::indexRebuilder::IndexRebuildMapping idMapping = simulateRebuild(
       originalVocab, blankNodeBlocks, index.getBlankNodeManager()->minIndex_);
 
-  newDeltaTriples.addFromSnapshotDiff(*originalSnapshot, *newSnapshot,
-                                      idMapping, std::move(cancellationHandle),
-                                      tracer);
+  newDeltaTriples.addFromSnapshotDiff(index.getImpl(), *originalSnapshot,
+                                      *newSnapshot, idMapping,
+                                      std::move(cancellationHandle), tracer);
   ASSERT_NO_THROW(
       newDeltaTriples.getLocatedTriplesForPermutation(Permutation::SPO)
           .numTriplesForTesting());
@@ -1612,9 +1612,9 @@ TEST_F(DeltaTriplesTest, addFromSnapshotDiffReanchorsLocalVocabEntries) {
     EXPECT_THAT(entries, ::testing::Not(::testing::IsEmpty()));
 
     qlever::indexRebuilder::IndexRebuildMapping emptyMapping{};
-    newDeltaTriples.addFromSnapshotDiff(*originalSnapshot, *newSnapshot,
-                                        emptyMapping, cancellationHandle,
-                                        tracer);
+    newDeltaTriples.addFromSnapshotDiff(oldIndex.getImpl(), *originalSnapshot,
+                                        *newSnapshot, emptyMapping,
+                                        cancellationHandle, tracer);
   }  // The old index is destroyed here, just like after a real index swap.
 
   // Find the carried local vocab entry among the located triples.
@@ -1635,5 +1635,44 @@ TEST_F(DeltaTriplesTest, addFromSnapshotDiffReanchorsLocalVocabEntries) {
                       newIndex.getImpl().getLocalVocabContext());
   EXPECT_EQ(carried->positionInVocab(), fresh.positionInVocab());
   EXPECT_EQ(*carried, fresh);
+}
+
+// Test that `addFromSnapshotDiff` carries over the internal triples with the
+// correct order of their columns. This is a regression test: the internal
+// triples are only located in the PSO and POS permutations, and the triples of
+// the diff used to be returned in PSO order instead of SPO order, which
+// swapped their subject and predicate.
+TEST_F(DeltaTriplesTest, addFromSnapshotDiffKeepsColumnsOfInternalTriples) {
+  auto cancellationHandle =
+      std::make_shared<ad_utility::CancellationHandle<>>();
+  ad_utility::timer::TimeTracer tracer{"testInternalTriples"};
+  auto& index = testQec->getIndex();
+  auto getId = ad_utility::testing::makeGetId(index);
+  DeltaTriples deltaTriples(index);
+  IdTriple<0> internalTriple{std::array{getId("<x>"), getId("<next>"),
+                                        getId("<anon>"),
+                                        getId(std::string{DEFAULT_GRAPH_IRI})}};
+
+  // Insert an internal triple after the snapshot that the rebuild starts from.
+  auto originalSnapshot = deltaTriples.getLocatedTriplesSharedStateCopy();
+  deltaTriples.insertInternalTriplesForTesting(cancellationHandle,
+                                               {internalTriple});
+  auto newSnapshot = deltaTriples.getLocatedTriplesSharedStateCopy();
+
+  // The `Id`s of the existing index are not changed by an empty mapping.
+  DeltaTriples newDeltaTriples(index);
+  newDeltaTriples.addFromSnapshotDiff(
+      index.getImpl(), *originalSnapshot, *newSnapshot,
+      qlever::indexRebuilder::IndexRebuildMapping{}, cancellationHandle,
+      tracer);
+  EXPECT_THAT(newDeltaTriples, NumTriples(0, 0, 0, 1, 0));
+  auto state = newDeltaTriples.getLocatedTriplesSharedStateCopy();
+  for (auto permutation : Permutation::INTERNAL) {
+    EXPECT_TRUE(state->getLocatedTriplesForPermutation<true>(permutation)
+                    .isLocatedTriple(internalTriple.permute(
+                                         Permutation::toKeyOrder(permutation)),
+                                     true))
+        << Permutation::toString(permutation);
+  }
 }
 #endif

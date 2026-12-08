@@ -446,7 +446,7 @@ std::vector<ColumnIndex> GroupByImpl::computeSortColumns(
 
 // ____________________________________________________________________
 VariableToColumnMap GroupByImpl::computeVariableToColumnMap() const {
-  VariableToColumnMap result;
+  VariableToColumnMap result{allocator()};
   // The returned columns are all groupByVariables followed by aggregates.
   const auto& subtreeVars = _subtree->getVariableColumns();
   size_t colIndex = 0;
@@ -1025,7 +1025,7 @@ std::optional<IdTable> GroupByImpl::computeGroupByObjectWithCount() const {
   const auto& permutation = indexScan->permutation();
   auto result = permutation.getDistinctCol1IdsAndCounts(
       col0Id.value(), cancellationHandle(), indexScan->locatedTriplesState(),
-      indexScan->getLimitOffset());
+      executor(), indexScan->getLimitOffset());
 
   indexScan->updateRuntimeInformationWhenOptimizedOut({});
 
@@ -1092,9 +1092,10 @@ std::optional<IdTable> GroupByImpl::computeGroupByForFullIndexScan() const {
       permutation.has_value()
           ? permutation.value().getDistinctCol0IdsAndCounts(
                 cancellationHandle(), operation->locatedTriplesState(),
-                operation->getLimitOffset())
+                executor(), operation->getLimitOffset())
           : col1Permutation.value().getDistinctCol1IdsAndCountsForAllCol0(
-                cancellationHandle(), operation->locatedTriplesState());
+                cancellationHandle(), operation->locatedTriplesState(),
+                executor());
   if (numCounts == 0) {
     table.setColumnSubset(std::array{ColumnIndex{0}});
   } else if (!variableIsBoundInSubtree) {

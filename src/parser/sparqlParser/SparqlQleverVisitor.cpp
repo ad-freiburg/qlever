@@ -29,6 +29,7 @@
 #include "engine/sparqlExpressions/LiteralExpression.h"
 #include "engine/sparqlExpressions/NaryExpression.h"
 #include "engine/sparqlExpressions/NowDatetimeExpression.h"
+#include "engine/sparqlExpressions/PrefixMatchExpression.h"
 #include "engine/sparqlExpressions/RandomExpression.h"
 #include "engine/sparqlExpressions/RegexExpression.h"
 #include "engine/sparqlExpressions/RelationalExpressions.h"
@@ -407,12 +408,14 @@ ExpressionPtr Visitor::processIriFunctionCall(
   static const UnaryFuncTable unaryInternalFuncs{
       {"envelopeLowerLeft", &makeEnvelopeLowerLeftExpression},
       {"envelopeUpperRight", &makeEnvelopeUpperRightExpression},
+      {"geometryStoreId", &makeGeometryStoreIdExpression},
       {"isGeoPoint", &makeIsGeoPointExpression},
       {"isEncodedIri", &makeIsEncodedIriExpression},
       {"toEpoch", &makeToEpochExpression},
   };
   if (checkPrefix(QL_PREFIX)) {
     if (ql::starts_with(functionName, "envelope") ||
+        functionName == "geometryStoreId" ||
         functionName == "simplifyGeometry") {
       checkGeoFunctionArgs(argList, ctx);
     }
@@ -483,6 +486,9 @@ ParsedQuery Visitor::visit(Parser::QueryContext* ctx) {
                        "visitor of the respective query type.");
 
   query._originalString = ctx->getStart()->getInputStream()->toString();
+  for (const auto& warning : warningsForEveryOperation_) {
+    query.addWarning(warning);
+  }
 
   return query;
 }
@@ -494,6 +500,7 @@ void SparqlQleverVisitor::resetStateForMultipleUpdates() {
   // - datasetsAreFixed_: set for the whole request which can contain multiple
   // operations
   // - activeDatasetClauses_: if `datasetsAreFixed_` is true
+  // - warningsForEveryOperation_: they apply to the whole request
   _blankNodeCounter = 0;
   numGraphPatterns_ = 0;
   visibleVariables_ = {};
@@ -822,9 +829,13 @@ std::vector<ParsedQuery> Visitor::visit(Parser::UpdateContext* ctx) {
     // Many graph management operations are desugared into multiple updates. We
     // set the string representation of the graph management operation for all
     // the simple update operations.
-    ql::ranges::for_each(thisUpdates, [updateStringRepr](ParsedQuery& update) {
-      update._originalString = updateStringRepr;
-    });
+    ql::ranges::for_each(
+        thisUpdates, [this, &updateStringRepr](ParsedQuery& update) {
+          update._originalString = updateStringRepr;
+          for (const auto& warning : warningsForEveryOperation_) {
+            update.addWarning(warning);
+          }
+        });
     ad_utility::appendVector(updates, thisUpdates);
     resetStateForMultipleUpdates();
   }
@@ -3163,6 +3174,8 @@ ExpressionPtr Visitor::visit(Parser::BuiltInCallContext* ctx) {
     return createUnary(&makeDatatypeExpression);
   } else if (functionName == "langmatches") {
     return createBinary(&makeLangMatchesExpression);
+  } else if (functionName == "sameterm") {
+    return createBinary(&makeSameTermExpression);
   } else if (functionName == "bound") {
     return makeBoundExpression(
         std::make_unique<VariableExpression>(visit(ctx->var())));

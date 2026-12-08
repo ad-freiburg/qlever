@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "backports/span.h"
 #include "backports/three_way_comparison.h"
 #include "global/Id.h"
 #include "index/GraphNameManager.h"
@@ -214,7 +215,9 @@ class Index {
 
   void setOnDiskBase(const std::string& onDiskBase);
 
-  void setSettingsFile(const std::string& filename);
+  // Set the additional settings of the index build, see
+  // `IndexBuilderConfig::settingsJson_` in `Qlever.h`.
+  void setSettingsJson(nlohmann::json settingsJson);
 
   void setNumTriplesPerBatch(uint64_t numTriplesPerBatch);
 
@@ -245,7 +248,7 @@ class Index {
   bool hasPermutation(Permutation::Enum permutation) const;
 
   // Return the loaded permutations, in the order of `Permutation::ALL`.
-  std::vector<Permutation::Enum> loadedPermutations() const;
+  ql::span<const Permutation::Enum> loadedPermutations() const;
 
   // ___________________________________________________________________________
   std::vector<float> getMultiplicities(

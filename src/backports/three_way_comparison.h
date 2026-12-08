@@ -116,8 +116,8 @@
 #include "backports/reflection.h"
 
 #ifdef QLEVER_HAS_REFLECTION
-#include <algorithm>
 #include <array>
+#include <cstddef>
 #include <string>
 #include <string_view>
 #endif
@@ -423,25 +423,58 @@ constexpr inline auto compareThreeWay(const T& /*lhs*/,
 //    none of them is a C array (which `std::tie` would compare by address).
 //    With reflection (see `backports/reflection.h`), implementation 2. is also
 //    used instead of 1. (with `operator<=>` instead of the four relational
-//    operators), and these conditions are checked at compile time in the body
-//    of `membersAsTie()`. That body is part of every operator, so for a class
+//    operators), and these conditions are checked at compile time, see
+//    `QL_IMPL_CHECK_COMPARED_MEMBERS` below. The check is triggered by the body
+//    of `membersAsTie()`, which is part of every operator, so for a class
 //    template the check happens when one of the operators is used.
 #if defined(QLEVER_CPP_17) || defined(QLEVER_HAS_REFLECTION)
 
 #ifdef QLEVER_HAS_REFLECTION
+// NOTE: The functions that do the actual work of the check deliberately are
+// non-template `consteval` functions that take the class as a
+// `std::meta::info`. The check runs for every class that uses one of the
+// macros in every TU that includes its header, and instantiating a function
+// template (with its `std::string` handling) for each of these classes was the
+// dominant cost of the check (about 8x slower than the current
+// implementation).
 namespace ql::reflection {
-// Return the names of the non-static data members of the class `T` (including
-// the private ones) in declaration order, separated by `", "`.
-//
-// NOTE: This is deliberately a template. GCC 16 (20260322) wrongly evaluates
-// an equivalent non-template `consteval` function that takes the class as a
-// `std::meta::info` argument when it is called from a member function of that
-// class (the loop then sees no members at all).
-template <typename T>
-consteval std::string namesOfDataMembers() {
+namespace detail {
+// Return true iff `c` is a whitespace character.
+consteval bool isWhitespace(char c) {
+  return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+}
+
+// Advance `pos` past all the whitespace in `text`.
+consteval void skipWhitespace(std::string_view text, std::size_t& pos) {
+  while (pos < text.size() && isWhitespace(text[pos])) {
+    ++pos;
+  }
+}
+
+// Return true iff the direct base classes of `type` are exactly the class
+// `base` (or no base classes at all if `base` is the null reflection). The
+// `base` that is passed to the macro may be a type alias (which is required if
+// its name contains a comma, see above). `std::meta::dealias` strips such
+// aliases, such that the base is compared as the actual type.
+consteval bool basesMatch(std::meta::info type, std::meta::info base) {
+  auto bases =
+      std::meta::bases_of(type, std::meta::access_context::unchecked());
+  if (base == std::meta::info{}) {
+    return bases.empty();
+  }
+  return bases.size() == 1 &&
+         std::meta::is_same_type(std::meta::type_of(bases[0]),
+                                 std::meta::dealias(base));
+}
+}  // namespace detail
+
+// Return the names of the non-static data members of the class `type`
+// (including the private ones) in declaration order, separated by `", "`.
+consteval std::string namesOfDataMembers(std::meta::info type) {
   std::string result;
-  for (auto member : std::meta::nonstatic_data_members_of(
-           ^^T, std::meta::access_context::unchecked())) {
+  auto members = std::meta::nonstatic_data_members_of(
+      type, std::meta::access_context::unchecked());
+  for (auto member : members) {
     if (!result.empty()) {
       result += ", ";
     }
@@ -450,55 +483,74 @@ consteval std::string namesOfDataMembers() {
   return result;
 }
 
-// Return `text` with all whitespace removed. Used to compare the result of the
-// stringification (`#__VA_ARGS__`) of a list of identifiers in a macro with the
-// result of `namesOfDataMembers` independent of the formatting.
-consteval std::string removeWhitespace(std::string_view text) {
-  std::string result;
-  for (char c : text) {
-    if (c != ' ' && c != '\t' && c != '\n' && c != '\r') {
-      result += c;
-    }
+// Return true iff the stringified list of members of one of the defaulted
+// comparison macros (`listedMembers`, the identifiers separated by commas and
+// arbitrary whitespace) contains exactly the data members of the class `type`
+// in declaration order, none of them is a C array, and the direct base classes
+// of `type` are exactly `base` (the null reflection for no base class).
+//
+// NOTE: This is the cheap condition of the check, it doesn't allocate. The
+// error message is only computed if it fails, see
+// `comparedMembersErrorMessage`.
+consteval bool comparedMembersAreValid(std::meta::info type,
+                                       std::meta::info base,
+                                       std::string_view listedMembers) {
+  if (!detail::basesMatch(type, base)) {
+    return false;
   }
-  return result;
+  auto members = std::meta::nonstatic_data_members_of(
+      type, std::meta::access_context::unchecked());
+  std::size_t pos = 0;
+  bool isFirst = true;
+  for (auto member : members) {
+    if (std::meta::is_array_type(std::meta::type_of(member))) {
+      return false;
+    }
+    detail::skipWhitespace(listedMembers, pos);
+    if (!isFirst) {
+      if (pos == listedMembers.size() || listedMembers[pos] != ',') {
+        return false;
+      }
+      ++pos;
+      detail::skipWhitespace(listedMembers, pos);
+    }
+    isFirst = false;
+    std::size_t end = pos;
+    while (end < listedMembers.size() && listedMembers[end] != ',' &&
+           !detail::isWhitespace(listedMembers[end])) {
+      ++end;
+    }
+    if (listedMembers.substr(pos, end - pos) !=
+        std::meta::identifier_of(member)) {
+      return false;
+    }
+    pos = end;
+  }
+  detail::skipWhitespace(listedMembers, pos);
+  return pos == listedMembers.size();
 }
 
-// Return the empty string iff the stringified list of members of one of the
-// defaulted comparison macros (`listedMembers`) contains exactly the data
-// members of `T` in declaration order, none of them is a C array, and the
-// direct base classes of `T` are exactly the `Bases`. Otherwise return an error
-// message.
-template <typename T, typename... Bases>
-consteval std::string_view checkComparedMembers(
+// Return the empty string iff `comparedMembersAreValid(type, base,
+// listedMembers)` is true, otherwise an error message that explains what is
+// wrong.
+consteval std::string_view comparedMembersErrorMessage(
+    std::meta::info type, std::meta::info base,
     std::string_view listedMembers) {
-  constexpr auto ctx = std::meta::access_context::unchecked();
-  const std::string className{std::meta::display_string_of(^^T)};
+  const std::string className{std::meta::display_string_of(type)};
   auto error = [&className](std::string_view message) {
     return std::string_view{std::define_static_string(
         "The comparison macro (see `backports/three_way_comparison.h`) of `" +
         className + "` is invalid: " + message)};
   };
-  auto bases = std::meta::bases_of(^^T, ctx);
-  std::array<std::meta::info, sizeof...(Bases)> expectedBases{^^Bases...};
-  // The `BASE` that is passed to the macro may be a type alias (which is
-  // required if its name contains a comma, see above). `std::meta::dealias`
-  // strips such aliases, such that the base is compared as the actual type.
-  //
-  // NOTE: This uses `std::ranges` instead of `ql::ranges`, because this code
-  // only exists in C++26 mode, and `backports/algorithm.h` is too heavy for
-  // this widely included header.
-  bool basesMatch = std::ranges::equal(
-      bases, expectedBases, [](std::meta::info base, std::meta::info expected) {
-        return std::meta::is_same_type(std::meta::type_of(base),
-                                       std::meta::dealias(expected));
-      });
-  if (!basesMatch) {
+  if (!detail::basesMatch(type, base)) {
     return error(
         "The base classes of the class have to be exactly the base class that "
         "is passed to the macro (use the `..._DERIVED` variants for a class "
         "with a single base class, and no macro for multiple base classes)");
   }
-  for (auto member : std::meta::nonstatic_data_members_of(^^T, ctx)) {
+  auto members = std::meta::nonstatic_data_members_of(
+      type, std::meta::access_context::unchecked());
+  for (auto member : members) {
     if (std::meta::is_array_type(std::meta::type_of(member))) {
       return error("The data member `" +
                    std::string{std::meta::identifier_of(member)} +
@@ -506,26 +558,62 @@ consteval std::string_view checkComparedMembers(
                    "mode, use a `std::array` instead");
     }
   }
-  auto actualMembers = namesOfDataMembers<T>();
-  if (removeWhitespace(listedMembers) != removeWhitespace(actualMembers)) {
+  if (!comparedMembersAreValid(type, base, listedMembers)) {
     return error("The listed members `" + std::string{listedMembers} +
                  "` are not exactly the data members of the class in "
                  "declaration order, which are `" +
-                 actualMembers + "`");
+                 namesOfDataMembers(type) + "`");
   }
   return {};
+}
+
+// Return the reflection of the single `Base`, or the null reflection if `Base`
+// is empty.
+template <typename... Base>
+consteval std::meta::info reflectionOfOptionalBase() {
+  static_assert(sizeof...(Base) <= 1);
+  if constexpr (sizeof...(Base) == 0) {
+    return {};
+  } else {
+    return std::array<std::meta::info, 1>{^^Base...}[0];
+  }
+}
+
+// Fail to compile with a useful error message if the list of members that
+// `listedMembers()` returns is invalid for the class `T` (with the optional
+// base class `Base`), see `comparedMembersAreValid`. `ListedMembers` is a
+// captureless lambda (which can be called at compile time), because a string
+// can't be passed as a template argument.
+//
+// NOTE 1: This is deliberately a non-`constexpr` function template, which is
+// called (outside of constant evaluation) from `membersAsTie()`. GCC only
+// instantiates the body of such a function at the end of the TU, when the
+// class is complete and all its member functions have been parsed.
+//
+// NOTE 2: Calling `std::meta::nonstatic_data_members_of` directly in a member
+// function of the class itself fails with GCC 16.2, if the class has member
+// functions with a deduced (`auto`) return type that haven't been parsed yet
+// (or are currently being parsed, like `membersAsTie()` itself). The error
+// then is "failed to deduce ... in SFINAE context
+// [-Werror=sfinae-incomplete=]".
+template <typename T, typename... Base, typename ListedMembers>
+void assertValidComparedMembers(ListedMembers listedMembers) {
+  static_assert(comparedMembersAreValid(
+                    ^^T, reflectionOfOptionalBase<Base...>(), listedMembers()),
+                comparedMembersErrorMessage(
+                    ^^T, reflectionOfOptionalBase<Base...>(), listedMembers()));
 }
 }  // namespace ql::reflection
 
 // Expand to `, BASE` if `BASE` is not empty, else to nothing.
 #define QL_IMPL_COMMA_AND_BASE(...) __VA_OPT__(, __VA_ARGS__)
-#define QL_IMPL_CHECK_COMPARED_MEMBERS(T, BASE, ...)                          \
-  static_assert(                                                              \
-      ::ql::reflection::checkComparedMembers<T QL_IMPL_COMMA_AND_BASE(BASE)>( \
-          #__VA_ARGS__)                                                       \
-          .empty(),                                                           \
-      ::ql::reflection::checkComparedMembers<T QL_IMPL_COMMA_AND_BASE(BASE)>( \
-          #__VA_ARGS__));
+// The check of the listed members (see `assertValidComparedMembers` above). It
+// is a statement in the body of `membersAsTie()`.
+#define QL_IMPL_CHECK_COMPARED_MEMBERS(T, BASE, ...)                       \
+  if !consteval {                                                          \
+    ::ql::reflection::assertValidComparedMembers<T QL_IMPL_COMMA_AND_BASE( \
+        BASE)>([] { return std::string_view{#__VA_ARGS__}; });             \
+  }
 // In C++26 mode, the operators are always `constexpr`, like the defaulted
 // operators of C++20 mode, which are implicitly `constexpr` whenever the
 // members allow it (and since C++23 a `constexpr` function may be one that can
