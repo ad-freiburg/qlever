@@ -351,7 +351,8 @@ TEST(SpatialJoinCachedIndex, GetPolylineGeometryTypeCheck) {
                                                qec->getIndex());
   };
 
-  EXPECT_TRUE(check(0).has_value());
+  EXPECT_THAT(check(0), ::testing::Optional(::testing::VariantWith<S2Polyline>(
+                            ::testing::A<const S2Polyline&>())));
   EXPECT_FALSE(check(1).has_value());
   EXPECT_FALSE(check(2).has_value());
 }
@@ -392,7 +393,7 @@ TEST(SpatialJoinCachedIndex, InvalidLinestringIsSkipped) {
 
   using ::testing::HasSubstr;
   auto log = logStream.str();
-  EXPECT_THAT(log, HasSubstr("Skipping the invalid linestring"));
+  EXPECT_THAT(log, HasSubstr("Skipping an invalid linestring"));
   EXPECT_THAT(log, HasSubstr("LINESTRING(3.0 4.0, 3.0 4.0, 3.5 4.5)"));
   EXPECT_THAT(log, HasSubstr("Vertices 0 and 1 are identical"));
   EXPECT_THAT(log, HasSubstr("<s2>"));
@@ -415,6 +416,71 @@ TEST(SpatialJoinCachedIndex, InvalidLinestringIsSkipped) {
                        HasSubstr("Vertices 1 and 2 are identical"),
                        HasSubstr("UNDEF")));
   EXPECT_THAT(lineWith("<s2>"), ::testing::Not(HasSubstr("UNDEF")));
+}
+
+// Test that for each build of the index (the constructor and each call to
+// `forUpdatedTable`), at most `MAX_NUM_LOGGED_INVALID_LINESTRINGS` invalid
+// linestrings are logged individually, followed by a summary with their total
+// number.
+TEST(SpatialJoinCachedIndex, NumberOfLoggedInvalidLinestringsIsLimited) {
+  using Index = SpatialJoinCachedIndex;
+  constexpr size_t maxLogged = Index::MAX_NUM_LOGGED_INVALID_LINESTRINGS;
+  constexpr size_t numInvalid = maxLogged + 5;
+  std::string kb;
+  for (size_t i = 0; i < numInvalid; ++i) {
+    absl::StrAppend(&kb, "<s", i, "> <p> \"LINESTRING(", i, " 1, ", i, " 1, ",
+                    i,
+                    " 2)\"^^<http://www.opengis.net/ont/geosparql#wktLiteral>"
+                    " .\n");
+  }
+  auto qec = ad_utility::testing::getQec(kb);
+  qec->pinResultWithName() = {"manyInvalid", Variable{"?o"}};
+  auto plan =
+      queryPlannerTestHelpers::parseAndPlan("SELECT * { ?s <p> ?o }", qec);
+
+  // Return the number of lines in `log` that contain `needle`.
+  auto countLines = [](const std::string& log, std::string_view needle) {
+    std::vector<std::string_view> lines = absl::StrSplit(log, '\n');
+    return static_cast<size_t>(
+        ql::ranges::count_if(lines, [needle](std::string_view line) {
+          return absl::StrContains(line, needle);
+        }));
+  };
+  auto expectLimitedLog = [&](const std::string& log,
+                              ad_utility::source_location loc =
+                                  AD_CURRENT_SOURCE_LOC()) {
+    auto trace = generateLocationTrace(loc);
+    EXPECT_EQ(countLines(log, "Skipping an invalid linestring"), maxLogged);
+    EXPECT_EQ(countLines(log, absl::StrCat(numInvalid,
+                                           " invalid linestrings were skipped "
+                                           "in total")),
+              1);
+  };
+
+  // The constructor (via pinning the result).
+  {
+    auto [cleanup, logStream] = setGlobalLoggingStreamToStringStream();
+    [[maybe_unused]] auto pinResult = plan->getResult();
+    expectLimitedLog(logStream.str());
+  }
+  auto cacheEntry = qec->namedResultCache().get("manyInvalid");
+  ASSERT_TRUE(cacheEntry->cachedGeoIndex_.has_value());
+  const auto& base = cacheEntry->cachedGeoIndex_.value();
+  EXPECT_THAT(base,
+              spatialJoinCachedIndexTestHelpers::hasStats(1, 0, 0, numInvalid));
+
+  // `forUpdatedTable` with only new rows, which have to be parsed again.
+  {
+    auto [cleanup, logStream] = setGlobalLoggingStreamToStringStream();
+    auto view = ExplicitIdTableOperation::viewOf(cacheEntry->result_);
+    std::vector<size_t> baseRowOfNewRow(view.numRows(), Index::NO_ROW);
+    auto updated = Index::forUpdatedTable(
+        base, baseRowOfNewRow, view, plan->getVariableColumn(Variable{"?o"}),
+        qec->getIndex());
+    expectLimitedLog(logStream.str());
+    EXPECT_THAT(updated, spatialJoinCachedIndexTestHelpers::hasStats(
+                             1, 0, 0, numInvalid));
+  }
 }
 
 // _____________________________________________________________________________
@@ -494,7 +560,9 @@ struct TestTables {
     auto view = result_->idTableView();
     for (size_t row = 0; row < view.size(); ++row) {
       auto polyline = Index::getPolyline(view, row, col_, qec_->getIndex());
-      (polyline.has_value() ? lines_ : others_).push_back(row);
+      bool isValidLine = polyline.has_value() &&
+                         std::holds_alternative<S2Polyline>(polyline.value());
+      (isValidLine ? lines_ : others_).push_back(row);
     }
     // The rows are sorted by `?s`, which is also the order of the longitudes.
     AD_CORRECTNESS_CHECK(lines_.size() == 6 && others_.size() == 2);

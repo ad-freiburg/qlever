@@ -12,6 +12,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "backports/span.h"
@@ -36,6 +37,7 @@
 // Forward declarations
 class MutableS2ShapeIndex;
 class S2Polyline;
+class S2Error;
 
 // This class holds a set of `MutableS2ShapeIndex`es (called "segments") that
 // are created once by the named cached result mechanism and are then kept
@@ -63,6 +65,12 @@ class SpatialJoinCachedIndex {
   // `forUpdatedTable`) for a shape that is not referenced by any row (and for a
   // row that has no counterpart in the base index, respectively).
   static constexpr size_t NO_ROW = std::numeric_limits<size_t>::max();
+
+  // Invalid linestrings are skipped when building the index. For each build
+  // (the constructor or one call to `forUpdatedTable`), a warning with the
+  // complete row is logged for at most this many of them, followed by a
+  // summary if there were more.
+  static constexpr size_t MAX_NUM_LOGGED_INVALID_LINESTRINGS = 20;
 
   // A shape in `rowToShape_` is encoded as `(segment << SHAPE_ID_BITS) |
   // shapeId` (see `encodeShape` and `decodeShape`).
@@ -211,14 +219,14 @@ class SpatialJoinCachedIndex {
   // Retrieves and parses a line string from the given cell of an `IdTable`
   // and converts it to an `S2Polyline`. Used when building a segment, in
   // particular by the constructor and by `forUpdatedTable`. Return
-  // `std::nullopt` if the cell contains no linestring or a linestring that is
-  // not a valid `S2Polyline` (e.g. because it has two adjacent identical
-  // points). In the latter case, log a warning that contains the complete row.
+  // `std::nullopt` if the cell contains no linestring, and the `S2Error` if it
+  // contains a linestring that is not a valid `S2Polyline` (e.g. because it has
+  // two adjacent identical points).
   // This function is only `public` for testing purposes and should otherwise
   // not be used outside of this class.
-  static std::optional<S2Polyline> getPolyline(const IdTableView<0>& restable,
-                                               size_t row, ColumnIndex col,
-                                               const Index& index);
+  static std::optional<std::variant<S2Polyline, S2Error>> getPolyline(
+      const IdTableView<0>& restable, size_t row, ColumnIndex col,
+      const Index& index);
 
   // Encode the given `segment` and `shapeId` in the format of `rowToShape_`.
   // Throw an exception if `segment >= MAX_NUM_SEGMENTS` or if
