@@ -12,6 +12,7 @@
 
 #include <gmock/gmock.h>
 
+#include "./util/LocalVocabEntryTestHelpers.h"
 #include "./util/LocalVocabTestHelpers.h"
 #include "engine/operation/IndexScan.h"
 #include "index/ExportIds.h"
@@ -646,6 +647,77 @@ TEST(ExportIds, tripleTerm) {
       ql::exportIds::idToStringAndTypeForEncodedValue(term),
       ::testing::StrEq("Export of triple-term references is not supported yet"),
       std::runtime_error);
+}
+
+// Test that `isIri` and `isLiteral` correctly classify the `Id`s of all
+// datatypes.
+TEST(ExportIds, isIriAndIsLiteral) {
+  ad_utility::testing::TestIndexConfig config{
+      "<x> <y> \"vocabLiteral\" , \"vocabLang\"@en , <vocabIri> ."};
+  config.encodedPrefixesWithoutAngleBrackets =
+      std::vector<std::string>{"http://encoded.example.com/"};
+  // The words of a secondary vocabulary have to be sorted.
+  config.secondaryVocabWords = std::vector<std::string>{
+      "\"secondaryLiteral\"", "<http://example.com/secondary>",
+      absl::StrCat(QLEVER_INTERNAL_BLANK_NODE_IRI_PREFIX, "_:secondary>")};
+  const auto* qec = ad_utility::testing::getQec(std::move(config));
+  const auto& index = qec->getIndex().getImpl();
+  auto getId = ad_utility::testing::makeGetId(qec->getIndex());
+  LocalVocab localVocab = makeLocalVocab();
+  auto localVocabId = [&localVocab, qec](const std::string& word) {
+    return Id::makeFromLocalVocabIndex(localVocab.getIndexAndAddIfNotContained(
+        ad_utility::testing::localVocabEntryFromStringRepresentation(
+            word, qec->getLocalVocabContext())));
+  };
+  auto secondaryVocabId = [&index](std::string_view word) {
+    return Id::makeFromSecondaryVocabIndex(
+        index.secondaryVocab()->getId(word).value());
+  };
+  enum Kind { IRI, LITERAL, NEITHER };
+  auto expectKind = [&index](Id id, Kind kind,
+                             ad_utility::source_location l =
+                                 AD_CURRENT_SOURCE_LOC()) {
+    auto trace = generateLocationTrace(l);
+    EXPECT_THAT(ql::exportIds::isIri(index, id),
+                ::testing::Optional(kind == IRI));
+    EXPECT_THAT(ql::exportIds::isLiteral(index, id),
+                ::testing::Optional(kind == LITERAL));
+  };
+  // An undefined `Id` is neither, but yields `std::nullopt`.
+  EXPECT_EQ(ql::exportIds::isIri(index, Id::makeUndefined()), std::nullopt);
+  EXPECT_EQ(ql::exportIds::isLiteral(index, Id::makeUndefined()), std::nullopt);
+  // Literals that are encoded in the `Id`.
+  expectKind(Id::makeFromBool(true), LITERAL);
+  expectKind(Id::makeFromInt(42), LITERAL);
+  expectKind(Id::makeFromDouble(4.2), LITERAL);
+  expectKind(Id::makeFromDate(DateYearOrDuration{Date{2026, 12, 8}}), LITERAL);
+  expectKind(Id::makeFromGeoPoint(GeoPoint{1.0, 2.0}), LITERAL);
+  // IRIs that are encoded in the `Id`.
+  expectKind(index.encodedIriManager()
+                 .encode("<http://encoded.example.com/1>")
+                 .value(),
+             IRI);
+  // Literals and IRIs from the vocabulary.
+  expectKind(getId("\"vocabLiteral\""), LITERAL);
+  expectKind(getId("\"vocabLang\"@en"), LITERAL);
+  expectKind(getId("<vocabIri>"), IRI);
+  // Literals, IRIs, and blank nodes from the local vocabulary.
+  expectKind(localVocabId("\"local\"@en"), LITERAL);
+  expectKind(localVocabId("<http://example.com/local>"), IRI);
+  expectKind(localVocabId(absl::StrCat(QLEVER_INTERNAL_BLANK_NODE_IRI_PREFIX,
+                                       "_:local>")),
+             NEITHER);
+  // Literals, IRIs, and blank nodes from the secondary vocabulary.
+  expectKind(secondaryVocabId("\"secondaryLiteral\""), LITERAL);
+  expectKind(secondaryVocabId("<http://example.com/secondary>"), IRI);
+  expectKind(secondaryVocabId(absl::StrCat(
+                 QLEVER_INTERNAL_BLANK_NODE_IRI_PREFIX, "_:secondary>")),
+             NEITHER);
+  // Everything else is neither.
+  expectKind(Id::makeFromBlankNodeIndex(BlankNodeIndex::make(0)), NEITHER);
+  expectKind(Id::makeFromWordVocabIndex(WordVocabIndex::make(0)), NEITHER);
+  expectKind(Id::makeFromTextRecordIndex(TextRecordIndex::make(0)), NEITHER);
+  expectKind(Id::makeFromTripleTermIndex(TripleTermIndex::make(0)), NEITHER);
 }
 
 }  // namespace

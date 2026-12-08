@@ -43,9 +43,10 @@ struct DeduplicationParams {
 
 // Instantiates all template triples for all rows in a batch. For each row,
 // every triple in `tmpl.preprocessedTriples_` is instantiated; triples with
-// any unbound term are silently dropped. `batchOffset` is the absolute
-// row ID of the first row in the batch (used to generate unique blank node
-// IDs). Triples are dropped if they are considered duplicates according to
+// any unbound term or with a literal as their subject or predicate are silently
+// dropped (SPARQL 1.1 Query §16.2). `batchOffset` is the absolute row ID of the
+// first row in the batch (used to generate unique blank node IDs). Triples are
+// dropped if they are considered duplicates according to
 // `deduplicationParams->deduplicator_`, see `ConstructDeduplicator.h` for
 // details.
 std::vector<EvaluatedTriple> instantiateBatch(

@@ -131,6 +131,22 @@ TEST(ExecuteUpdate, executeUpdate) {
         };
     // Now the actual tests.
     expectExecuteUpdate("INSERT DATA { <s> <p> <o> . }", NumTriples(1, 0, 1));
+    // Triples with a literal as subject or predicate are not valid RDF and are
+    // silently dropped, the rest of the update is unaffected (see
+    // https://github.com/ad-freiburg/qlever/issues/4136). The two internal
+    // triples in the last case are for the language tag of `"zz"@en`.
+    expectExecuteUpdate("INSERT DATA { \"b\"@en <q> <o> }",
+                        NumTriples(0, 0, 0));
+    expectExecuteUpdate("INSERT DATA { 42 <q> <o> . <s> <p> <o> }",
+                        NumTriples(1, 0, 1));
+    expectExecuteUpdate("INSERT { ?l <q> <o> } WHERE { <z> <label> ?l }",
+                        NumTriples(0, 0, 0));
+    expectExecuteUpdate("INSERT { <z> ?l <o> } WHERE { <z> <label> ?l }",
+                        NumTriples(0, 0, 0));
+    expectExecuteUpdate(
+        "DELETE { ?l <label> <o> } INSERT { ?l <q> <o> . <z> <q> ?l } "
+        "WHERE { <z> <label> ?l }",
+        NumTriples(1, 0, 1, 2, 0));
     expectExecuteUpdate("DELETE DATA { <z> <label> \"zz\"@en }",
                         NumTriples(0, 1, 1, 0, 1));
     expectExecuteUpdate(
@@ -577,17 +593,26 @@ TEST(ExecuteUpdate, resolveVariable) {
 // _____________________________________________________________________________
 TEST(ExecuteUpdate, computeAndAddQuadsForResultRow) {
   using namespace ::testing;
-  const auto idTable =
-      makeIdTableFromVector({{V(0), V(1), V(2)},
-                             {V(3), V(4), V(5)},
-                             {V(6), Id::makeUndefined(), V(8)}});
+  const auto* qec = ad_utility::testing::getQec(
+      "<v0> <v1> <v2> . <v3> <v4> <v5> . <v6> <v7> <v8> . <x> <y> \"lit\" .");
+  const auto& index = qec->getIndex().getImpl();
+  auto getId = ad_utility::testing::makeGetId(qec->getIndex());
+  // The `Id` of the IRI `<v{i}>`.
+  auto V = [&getId](size_t i) { return getId(absl::StrCat("<v", i, ">")); };
+  const auto lit = getId("\"lit\"");
+  const auto idTable = makeIdTableFromVector({{V(0), V(1), V(2)},
+                                              {V(3), V(4), V(5)},
+                                              {V(6), Id::makeUndefined(), V(8)},
+                                              {lit, lit, Id::makeFromInt(42)}});
   auto expectComputeQuads =
-      [](const std::vector<ExecuteUpdate::TransformedTriple>& templates,
-         const IdTable& idTable, uint64_t rowIdx,
-         const Matcher<const std::vector<IdTriple<>>&>& expectedQuads) {
+      [&index](const std::vector<ExecuteUpdate::TransformedTriple>& templates,
+               const IdTable& idTable, uint64_t rowIdx,
+               const Matcher<const std::vector<IdTriple<>>&>& expectedQuads,
+               ad_utility::source_location l = AD_CURRENT_SOURCE_LOC()) {
+        auto trace = generateLocationTrace(l);
         std::vector<IdTriple<>> result;
         ExecuteUpdate::computeAndAddQuadsForResultRow(
-            templates, result, idTable.asStaticView<0>(), rowIdx);
+            index, templates, result, idTable.asStaticView<0>(), rowIdx);
         EXPECT_THAT(result, expectedQuads);
       };
   // Compute the quads for an empty template set yields no quads.
@@ -622,6 +647,24 @@ TEST(ExecuteUpdate, computeAndAddQuadsForResultRow) {
                      idTable, 0,
                      ElementsAreArray({IdTriple{{V(0), V(1), V(1), V(3)}},
                                        IdTriple{{V(0), V(1), V(2), V(3)}}}));
+  // Quads with a literal as subject or predicate are not valid RDF and are not
+  // returned, no matter whether the literal comes from the template or from the
+  // result. A literal in object position is fine.
+  const auto fortyTwo = Id::makeFromInt(42);
+  expectComputeQuads({{lit, V(1), V(2), V(3)}}, idTable, 0, IsEmpty());
+  expectComputeQuads({{fortyTwo, V(1), V(2), V(3)}}, idTable, 0, IsEmpty());
+  expectComputeQuads({{V(0), lit, V(2), V(3)}}, idTable, 0, IsEmpty());
+  expectComputeQuads({{V(0), fortyTwo, V(2), V(3)}}, idTable, 0, IsEmpty());
+  expectComputeQuads({{uint64_t{0}, V(1), V(2), V(3)}}, idTable, 3, IsEmpty());
+  expectComputeQuads({{V(0), uint64_t{1}, V(2), V(3)}}, idTable, 3, IsEmpty());
+  expectComputeQuads({{V(0), uint64_t{2}, V(2), V(3)}}, idTable, 3, IsEmpty());
+  expectComputeQuads(
+      {{uint64_t{0}, V(1), V(2), V(3)},
+       {V(0), V(1), uint64_t{0}, V(3)},
+       {V(0), V(1), uint64_t{2}, V(3)}},
+      idTable, 3,
+      ElementsAreArray({IdTriple{{V(0), V(1), lit, V(3)}},
+                        IdTriple{{V(0), V(1), fortyTwo, V(3)}}}));
 }
 
 TEST(ExecuteUpdate, sortAndRemoveDuplicates) {

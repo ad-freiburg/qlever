@@ -43,9 +43,20 @@ std::optional<EvaluatedTerm> instantiateTerm(
 }
 
 namespace {
+// Return true iff `term` is a literal. Literals that are encoded in the `Id`
+// have a non-null `rdfTermDataType_`, all other literals are already
+// serialized and start with a quote (IRIs start with `<`, blank nodes with
+// `_:`, see `EvaluatedTermData`).
+bool isLiteral(const EvaluatedTermData& term) {
+  return term.rdfTermDataType_ != nullptr ||
+         ql::starts_with(term.rdfTermString_, '"');
+}
+
 // Instantiates one template triple for one result row, or returns
-// `nullopt` if a term is undefined or the triple is a duplicate under
-// `deduplication`.
+// `nullopt` if a term is undefined, the triple is not a valid RDF triple
+// because it has a literal as its subject or predicate, or the triple is a
+// duplicate under `deduplication`. Per SPARQL 1.1 Query §16.2, such invalid
+// triples are silently dropped from the CONSTRUCT result.
 std::optional<EvaluatedTriple> tryInstantiateTriple(
     const PreprocessedTriple& triple, const BatchEvaluationResult& batchResult,
     size_t rowInBatch, size_t blankNodeRowId, size_t tripleIdx,
@@ -60,6 +71,9 @@ std::optional<EvaluatedTriple> tryInstantiateTriple(
   auto predicate = instantiate(1);
   auto object = instantiate(2);
   if (!subject || !predicate || !object) {
+    return std::nullopt;
+  }
+  if (isLiteral(**subject) || isLiteral(**predicate)) {
     return std::nullopt;
   }
   if (deduplication) {
