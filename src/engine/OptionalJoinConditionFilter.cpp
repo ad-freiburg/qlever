@@ -140,7 +140,9 @@ void OptionalJoinConditionFilterInOrder::beforeWritingRows(
 void OptionalJoinConditionFilterInOrder::filterWrittenRows(
     IdTable& result, size_t beginIdx, Matches matches,
     std::uintptr_t leftTableIdentifier, const IdTableView<0>& leftColumns,
-    [[maybe_unused]] const LocalVocab& localVocab) {
+    [[maybe_unused]] const IdTableView<0>& leftInput,
+    [[maybe_unused]] const LocalVocab* localVocabOfLeftInput,
+    [[maybe_unused]] LocalVocab& localVocab) {
   AD_CORRECTNESS_CHECK(leftColumns.numColumns() == firstRightColumnIdx_);
   checkLeftRowsInOrder(matches, leftTableIdentifier);
   auto isKept = rowsToKeep(result, beginIdx, matches);
@@ -269,7 +271,9 @@ OptionalJoinConditionFilterOutOfOrder::OptionalJoinConditionFilterOutOfOrder(
 void OptionalJoinConditionFilterOutOfOrder::filterWrittenRows(
     IdTable& result, size_t beginIdx, Matches matches,
     std::uintptr_t leftTableIdentifier, const IdTableView<0>& leftColumns,
-    const LocalVocab& localVocab) {
+    [[maybe_unused]] const IdTableView<0>& leftInput,
+    const LocalVocab* localVocabOfLeftInput,
+    [[maybe_unused]] LocalVocab& localVocab) {
   AD_CORRECTNESS_CHECK(leftColumns.numColumns() == firstRightColumnIdx_);
   auto isKept = rowsToKeep(result, beginIdx, matches);
   const size_t numCandidatesBefore = candidates_.size();
@@ -291,8 +295,9 @@ void OptionalJoinConditionFilterOutOfOrder::filterWrittenRows(
       isCandidateValid_.push_back(1);
     }
   }
-  if (candidates_.size() > numCandidatesBefore) {
-    candidatesVocab_.mergeWith(localVocab);
+  if (candidates_.size() > numCandidatesBefore &&
+      localVocabOfLeftInput != nullptr) {
+    candidatesVocab_.mergeWith(*localVocabOfLeftInput);
   }
   result.keepOnlyRows(beginIdx, isKept);
 }

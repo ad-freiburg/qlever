@@ -48,6 +48,10 @@ class AddCombinedRowToIdTable {
   IdTable resultTable_;
   LocalVocab mergedVocab_{resultTable_.getAllocator()};
   std::array<const LocalVocab*, 2> currentVocabs_{nullptr, nullptr};
+  // The local vocab of `inputLeft()`, or `nullptr` if it has none. Unlike
+  // `currentVocabs_`, it is not reset by `flushBeforeInputChange`, so that the
+  // last `flush` with the old left input still passes it to the `rowFilter_`.
+  const LocalVocab* localVocabOfInputLeft_ = nullptr;
 
  public:
   // This struct stores the information, which row indices from the input are
@@ -111,7 +115,8 @@ class AddCombinedRowToIdTable {
   //   so far are finished.
   // The hook never changes rows that an earlier `flush` has written, because
   // the blockwise callback might already have passed them on. It may only
-  // change or remove the rows of the current `flush` and append rows.
+  // change, remove or insert rows among the rows of the current `flush` and
+  // append rows.
   //
   // This is an abstract base class, so that this header doesn't depend on the
   // expression module, and so that the hook can be tested with a simple
@@ -132,12 +137,30 @@ class AddCombinedRowToIdTable {
     // result.size())` of `result` from the current left input, which
     // `leftTableIdentifier` identifies (see `LeftRowId`). The hook may change
     // or remove the pairs among these rows, all other rows come from
-    // `addOptionalRow` and are left alone. The other arguments are:
+    // `addOptionalRow` and keep their order. Between these rows, the hook may
+    // insert rows with UNDEF on the right for left rows of this or earlier
+    // calls. The other arguments are:
     // - `matches`: the pairs, that is, the rows that come from a left and a
     //   right row, their `targetIndex_` is relative to `beginIdx`,
     // - `leftColumns`: the columns of the left input that are part of the
     //   result, they are the first columns of `result`,
-    // - `localVocab`: covers the written rows and the `leftColumns`.
+    // - `leftInput`: the whole current left input, also with the join columns
+    //   if they are not part of the result. Its first columns are the join
+    //   columns, so `leftInput(rowIndices_[0], 0)` is the value of the first
+    //   join column of the left row of a pair.
+    // - `localVocabOfLeftInput`: the local vocab of the `leftInput`, or
+    //   `nullptr` if the left input has none (then the caller keeps the values
+    //   of the left input alive by other means). It lives as long as the
+    //   `leftInput`, so a hook that keeps values of left rows beyond the left
+    //   input has to keep it alive, for example by merging it into its own
+    //   `LocalVocab`.
+    // - `localVocab`: covers the written rows and the `leftColumns`. If the
+    //   hook inserts rows, it has to add their local vocab to it.
+    //
+    // NOTE: The hook should not merge the `localVocab` into a vocab of its
+    // own: it contains the sets of all inputs since the last blockwise
+    // callback, so merging it for each call would cost time that grows with
+    // the number of inputs.
     //
     // NOTE: The `leftColumns` hold the values of a left row as
     // `addOptionalRow` would write them. A pair can differ from that, because
@@ -147,7 +170,8 @@ class AddCombinedRowToIdTable {
         IdTable& result, size_t beginIdx,
         ql::span<const TargetIndexAndRowIndices> matches,
         std::uintptr_t leftTableIdentifier, const IdTableView<0>& leftColumns,
-        const LocalVocab& localVocab) = 0;
+        const IdTableView<0>& leftInput,
+        const LocalVocab* localVocabOfLeftInput, LocalVocab& localVocab) = 0;
 
     // All left rows seen so far are finished. The hook may append rows to
     // `result`, then it has to add their local vocab to `localVocab`.
@@ -322,6 +346,7 @@ class AddCombinedRowToIdTable {
   void setInput(const L& inputLeft, const R& inputRight) {
     flushBeforeInputChange();
     mergeVocab(inputLeft, currentVocabs_.at(0));
+    localVocabOfInputLeft_ = currentVocabs_.at(0);
     mergeVocab(inputRight, currentVocabs_.at(1));
     inputLeftAndRight_ =
         std::array{detail::toView(inputLeft), detail::toView(inputRight)};
@@ -334,6 +359,7 @@ class AddCombinedRowToIdTable {
   void setOnlyLeftInputForOptionalJoin(const L& inputLeft) {
     flushBeforeInputChange();
     mergeVocab(inputLeft, currentVocabs_.at(0));
+    localVocabOfInputLeft_ = currentVocabs_.at(0);
     // The right input will be empty, but with the correct number of columns.
     using namespace ad_utility::memory_literals;
     inputLeftAndRight_ = std::array{
@@ -627,7 +653,7 @@ class AddCombinedRowToIdTable {
     rowFilter_->filterWrittenRows(
         resultTable_, oldSize, indexBuffer_, leftTableIdentifier(),
         inputLeft().asColumnSubsetView(leftColumnsOfResult_.value()),
-        mergedVocab_);
+        inputLeft(), localVocabOfInputLeft_, mergedVocab_);
   }
 };
 }  // namespace ad_utility

@@ -147,7 +147,9 @@ class OptionalJoinConditionFilterInOrder : public OptionalJoinConditionFilter {
   void filterWrittenRows(IdTable& result, size_t beginIdx, Matches matches,
                          std::uintptr_t leftTableIdentifier,
                          const IdTableView<0>& leftColumns,
-                         const LocalVocab& localVocab) override;
+                         const IdTableView<0>& leftInput,
+                         const LocalVocab* localVocabOfLeftInput,
+                         LocalVocab& localVocab) override;
 
   // ___________________________________________________________________________
   void finishPreviousLeftRows(IdTable& result, LocalVocab& localVocab) override;
@@ -189,7 +191,8 @@ class OptionalJoinConditionFilterOutOfOrder
   IdTable candidates_;
   std::vector<char> isCandidateValid_;
   // Covers the Ids of the `candidates_`, whose left inputs might be gone when
-  // they are written.
+  // they are written. It only contains the local vocabs of the left inputs of
+  // the `candidates_`.
   LocalVocab candidatesVocab_;
   // See `numRowsWithoutMatch()`.
   size_t numRowsWithoutMatch_ = 0;
@@ -211,7 +214,9 @@ class OptionalJoinConditionFilterOutOfOrder
   void filterWrittenRows(IdTable& result, size_t beginIdx, Matches matches,
                          std::uintptr_t leftTableIdentifier,
                          const IdTableView<0>& leftColumns,
-                         const LocalVocab& localVocab) override;
+                         const IdTableView<0>& leftInput,
+                         const LocalVocab* localVocabOfLeftInput,
+                         LocalVocab& localVocab) override;
 
   // ___________________________________________________________________________
   void finishPreviousLeftRows(IdTable& result, LocalVocab& localVocab) override;
