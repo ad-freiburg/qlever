@@ -119,11 +119,6 @@ class QueryExecutionTree {
   std::optional<std::shared_ptr<QueryExecutionTree>> makeTreeWithBindColumn(
       const parsedQuery::Bind& bind) const;
 
-  size_t getDistinctEstimate(size_t col) const {
-    return static_cast<size_t>(rootOperation_->getSizeEstimate() /
-                               rootOperation_->getMultiplicity(col));
-  }
-
   // Check whether the result of this tree has a column for the given variable.
   // Note that this says nothing about whether that column might be UNDEF; use
   // `Operation::isVariableAlwaysDefined` if that distinction matters.
@@ -320,10 +315,6 @@ class QueryExecutionTree {
           predicate_{std::move(predicate)},
           object_{std::move(object)} {}
     StringTriple() = default;
-
-    bool isEmpty() const {
-      return subject_.empty() && predicate_.empty() && object_.empty();
-    }
   };
 
   // define a `makeShared` member function that has the same interface as
