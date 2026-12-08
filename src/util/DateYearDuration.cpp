@@ -77,7 +77,7 @@ std::pair<std::string, const char*> DateYearOrDuration::toStringAndType()
       return impl(F{"%d"}, XSD_GYEAR_TYPE);
   }
   AD_FAIL();  // LCOV_EXCL_LINE
-}
+}  // LCOV_EXCL_LINE
 
 // _____________________________________________________________________________
 template <typename T>

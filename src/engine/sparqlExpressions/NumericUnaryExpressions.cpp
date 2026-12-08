@@ -23,7 +23,7 @@ struct UnaryNegate {
         return Id::makeUndefined();
     }
     AD_FAIL();  // LCOV_EXCL_LINE
-  }
+  }  // LCOV_EXCL_LINE
 };
 
 CPP_template(typename NaryOperation)(requires isOperation<NaryOperation>)

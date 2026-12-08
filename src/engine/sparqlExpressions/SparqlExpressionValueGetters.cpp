@@ -88,7 +88,7 @@ NumericValue NumericValueGetter::operator()(
       return NotNumeric{};
   }
   AD_FAIL();  // LCOV_EXCL_LINE
-}
+}  // LCOV_EXCL_LINE
 
 // _____________________________________________________________________________
 NumericOrDateValue NumericOrDateValueGetter::operator()(
@@ -116,7 +116,7 @@ NumericOrDateValue NumericOrDateValueGetter::operator()(
       return NotNumeric{};
   }
   AD_FAIL();  // LCOV_EXCL_LINE
-}
+}  // LCOV_EXCL_LINE
 
 // _____________________________________________________________________________
 auto EffectiveBooleanValueGetter::operator()(
@@ -158,7 +158,7 @@ auto EffectiveBooleanValueGetter::operator()(
       return True;
   }
   AD_FAIL();  // LCOV_EXCL_LINE
-}
+}  // LCOV_EXCL_LINE
 
 // ____________________________________________________________________________
 std::optional<std::string> StringValueGetter::operator()(
@@ -306,7 +306,7 @@ Id IsSomethingValueGetter<isSomethingFunction, prefix>::operator()(
       return Id::makeFromBool(false);
   }
   AD_FAIL();  // LCOV_EXCL_LINE
-}
+}  // LCOV_EXCL_LINE
 template struct sparqlExpression::detail::IsSomethingValueGetter<
     &Index::Vocab::isIri, isIriPrefix>;
 template struct sparqlExpression::detail::IsSomethingValueGetter<
@@ -365,7 +365,7 @@ IntDoubleStr ToNumericValueGetter::operator()(
       }
   }
   AD_FAIL();  // LCOV_EXCL_LINE
-}
+}  // LCOV_EXCL_LINE
 
 // _____________________________________________________________________________
 IntDoubleStr ToNumericValueGetter::operator()(
@@ -520,7 +520,7 @@ std::optional<ad_utility::GeoPointOrWkt> GeoPointOrWktValueGetter::operator()(
   }
 
   AD_FAIL();  // LCOV_EXCL_LINE
-}
+}  // LCOV_EXCL_LINE
 
 //______________________________________________________________________________
 std::optional<ad_utility::GeoPointOrWkt> GeoPointOrWktValueGetter::operator()(
@@ -562,7 +562,7 @@ T getValue(ValueId id, const sparqlExpression::EvaluationContext* context,
       }
   }
   AD_FAIL();  // LCOV_EXCL_LINE
-}
+}  // LCOV_EXCL_LINE
 
 //_____________________________________________________________________________
 sparqlExpression::IdOrLiteralOrIri IriOrUriValueGetter::operator()(
@@ -683,7 +683,7 @@ std::optional<RequestedInfo> GeometryInfoValueGetter<CPP_sfinae_args(
       return std::nullopt;
   }
   AD_FAIL();  // LCOV_EXCL_LINE
-}
+}  // LCOV_EXCL_LINE
 
 //______________________________________________________________________________
 CPP_template_out_def(typename RequestedInfo)(

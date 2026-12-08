@@ -175,7 +175,7 @@ VariableToColumnMap HasPredicateScan::computeVariableToColumnMap() const {
       return subtree().getVariableColumns();
   }
   AD_FAIL();  // LCOV_EXCL_LINE
-}
+}  // LCOV_EXCL_LINE
 
 // ___________________________________________________________________________
 bool HasPredicateScan::knownEmptyResult() {
@@ -315,7 +315,7 @@ Result HasPredicateScan::computeResult([[maybe_unused]] bool requestLaziness) {
       return ad_utility::callFixedSizeVi(width, doCompute);
   }
   AD_FAIL();  // LCOV_EXCL_LINE
-}
+}  // LCOV_EXCL_LINE
 
 // ___________________________________________________________________________
 template <typename HasPattern>

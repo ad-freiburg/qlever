@@ -2130,7 +2130,7 @@ const IndexImpl::PermutationPtr& IndexImpl::permutationMember(
       return ops_;
   }
   AD_FAIL();  // LCOV_EXCL_LINE
-}
+}  // LCOV_EXCL_LINE
 
 // ____________________________________________________________________________
 Permutation& IndexImpl::getPermutation(Permutation::Enum p) {

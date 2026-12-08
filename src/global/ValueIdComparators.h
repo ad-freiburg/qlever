@@ -46,7 +46,7 @@ inline ValueId toValueId(ComparisonResult comparisonResult) {
       return ValueId::makeUndefined();
   }
   AD_FAIL();  // LCOV_EXCL_LINE
-}
+}  // LCOV_EXCL_LINE
 
 // Compares two `ValueId`s directly on the underlying representation. Note
 // that because the type bits are the most significant bits, all values of
@@ -404,7 +404,7 @@ inline std::vector<std::pair<RandomIt, RandomIt>> getRangesForId(
           removeEmptyRanges);
   }
   AD_FAIL();  // LCOV_EXCL_LINE
-}
+}  // LCOV_EXCL_LINE
 
 namespace detail {
 

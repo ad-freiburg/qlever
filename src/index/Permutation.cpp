@@ -192,7 +192,7 @@ auto Permutation::toKeyOrder(Permutation::Enum permutation) -> KeyOrder {
       return {2, 0, 1, 3};
   }
   AD_FAIL();  // LCOV_EXCL_LINE
-}
+}  // LCOV_EXCL_LINE
 
 // _____________________________________________________________________
 std::vector<ql::filesystem::path> Permutation::fileNames(
@@ -221,7 +221,7 @@ std::string_view Permutation::toString(Permutation::Enum permutation) {
       return "OSP";
   }
   AD_FAIL();  // LCOV_EXCL_LINE
-}
+}  // LCOV_EXCL_LINE
 
 // _____________________________________________________________________
 std::optional<CompressedRelationMetadata> Permutation::getMetadata(
