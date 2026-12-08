@@ -13,8 +13,9 @@
 // so the same code measures both layouts. Measured are the comparison of two
 // elements, of an element with an `Id`, binary search in a sorted column with
 // an element or an `Id` as search value, a zipper join of two columns, the
-// sort of a table, and comparisons where some elements are of type
-// `LocalVocabIndex` (the rare path).
+// sort of a table, comparisons where some elements are of type
+// `LocalVocabIndex` (the rare path), and comparisons that are called as a
+// function that is not inlined.
 
 #include <algorithm>
 #include <array>
@@ -117,6 +118,40 @@ AD_NO_INLINE size_t countEqualNeighbours(const IdTable& table) {
   return count;
 }
 
+// The same comparisons, but called as a function that is not inlined, like
+// `std::less<void>::_S_cmp`, which GCC does not inline in
+// `BlockZipperJoinImpl`. Then every comparison pays for its own stack frame,
+// and with GCC on Ubuntu
+// (`-fstack-protector-strong`) also for a stack protector if the comparison
+// keeps an `Id` on the stack, even if only in the rare `LocalVocabIndex` path.
+template <typename A, typename B>
+AD_NO_INLINE bool lessNotInlined(const A& a, const B& b) {
+  return std::less<>{}(a, b);
+}
+
+template <typename A, typename B>
+AD_NO_INLINE bool equalNotInlined(const A& a, const B& b) {
+  return a == b;
+}
+
+AD_NO_INLINE size_t countLessNeighboursNotInlined(const IdTable& table) {
+  auto column = table.getColumn(0);
+  size_t count = 0;
+  for (size_t i = 0; i + 1 < column.size(); ++i) {
+    count += lessNotInlined(column[i], column[i + 1]);
+  }
+  return count;
+}
+
+AD_NO_INLINE size_t countEqualNeighboursNotInlined(const IdTable& table) {
+  auto column = table.getColumn(0);
+  size_t count = 0;
+  for (size_t i = 0; i + 1 < column.size(); ++i) {
+    count += equalNotInlined(column[i], column[i + 1]);
+  }
+  return count;
+}
+
 // An element of the column and an `Id`, `<` and `==`.
 AD_NO_INLINE size_t countLessThanId(const IdTable& table, Id id) {
   size_t count = 0;
@@ -191,6 +226,16 @@ class IdRefCompareBenchmark : public BenchmarkInterface {
       results.addMeasurement(rows + ", element == element", [&column] {
         AD_LOG_INFO << "Equal " << countEqualNeighbours(column) << std::endl;
       });
+      results.addMeasurement(
+          rows + ", element < element, not inlined", [&column] {
+            AD_LOG_INFO << "Less " << countLessNeighboursNotInlined(column)
+                        << std::endl;
+          });
+      results.addMeasurement(
+          rows + ", element == element, not inlined", [&column] {
+            AD_LOG_INFO << "Equal " << countEqualNeighboursNotInlined(column)
+                        << std::endl;
+          });
       const Id id = Id::makeFromVocabIndex(VocabIndex::make(2));
       results.addMeasurement(rows + ", element < Id", [&column, id] {
         AD_LOG_INFO << "Less " << countLessThanId(column, id) << std::endl;

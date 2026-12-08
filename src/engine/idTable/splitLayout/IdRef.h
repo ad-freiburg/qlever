@@ -274,8 +274,7 @@ class BasicIdRefImpl {
       if (typeA != localVocabType && typeB != localVocabType) [[likely]] {
         return typeA == typeB && payloadA == payloadB;
       }
-      return Id::compareThreeWayWithLocalVocab(Id::fromBits(typeA, payloadA),
-                                               Id::fromBits(typeB, payloadB)) ==
+      return compareThreeWayWithLocalVocab(typeA, payloadA, typeB, payloadB) ==
              0;
     }
 
@@ -290,8 +289,7 @@ class BasicIdRefImpl {
     }
 
     // Like `Id::compareThreeWay`, but on the bits from the arrays, without
-    // building the `Id`s first. The `LocalVocabIndex` check is done here, so it
-    // calls `compareThreeWayWithLocalVocab` directly.
+    // building the `Id`s first.
     AD_ALWAYS_INLINE static ql::strong_ordering compareThreeWay(
         Id::DatatypeType typeA, Id::PayloadType payloadA,
         Id::DatatypeType typeB, Id::PayloadType payloadB) {
@@ -299,6 +297,17 @@ class BasicIdRefImpl {
         return typeA != typeB ? ql::compareThreeWay(typeA, typeB)
                               : ql::compareThreeWay(payloadA, payloadB);
       }
+      return compareThreeWayWithLocalVocab(typeA, payloadA, typeB, payloadB);
+    }
+
+    // The rare `LocalVocabIndex` case of the two functions above. It takes the
+    // bits and builds the `Id`s only here, so that the inlined callers need no
+    // stack (with an `Id` on the stack, GCC adds a stack protector to every
+    // comparison). The check is already done, so it calls
+    // `Id::compareThreeWayWithLocalVocab` and not `Id::compareThreeWay`.
+    AD_NO_INLINE static ql::strong_ordering compareThreeWayWithLocalVocab(
+        Id::DatatypeType typeA, Id::PayloadType payloadA,
+        Id::DatatypeType typeB, Id::PayloadType payloadB) {
       return Id::compareThreeWayWithLocalVocab(Id::fromBits(typeA, payloadA),
                                                Id::fromBits(typeB, payloadB));
     }
