@@ -1685,6 +1685,26 @@ TEST(ParserTest, HandlesSurrogatesCorrectly) {
       R"(SELECT * WHERE { "\uD83E\udD37\uD83C\uDFFD\u200D\u2642\uFE0F" ?p 1. })");
   EXPECT_EQ(getFirstTriple(q), "{s: \"🤷🏽‍♂️\", p: ?p, o: 1}");
 
+  // A query with a surrogate pair has a warning (SPARQL 1.2 forbids the pair),
+  // a query with a single escape for such a character has none.
+  EXPECT_THAT(q.warnings(),
+              ::testing::ElementsAre(HasSubstr("UTF-16 surrogate pair")));
+  EXPECT_THAT(parseQuery(R"(SELECT * WHERE { ?s ?p "\U0001F937" })").warnings(),
+              ::testing::IsEmpty());
+
+  // Every update of a request with a surrogate pair has the warning.
+  ad_utility::BlankNodeManager bnm;
+  EncodedIriManager ev;
+  auto updates = SparqlParser::parseUpdate(
+      &bnm, &ev, ad_utility::testing::makeAllocator(),
+      R"(INSERT DATA { <a> <b> "\uD808\uDEC0" }; DELETE WHERE { ?s ?p ?o })",
+      {});
+  ASSERT_EQ(updates.size(), 2u);
+  for (const auto& update : updates) {
+    EXPECT_THAT(update.warnings(),
+                ::testing::Contains(HasSubstr("UTF-16 surrogate pair")));
+  }
+
   AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
       parseQuery(R"(SELECT * WHERE { ?s ?p '\uD83C \uDFFD' })"),
       HasSubstr(
