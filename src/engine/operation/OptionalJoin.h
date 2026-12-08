@@ -40,26 +40,27 @@ class OptionalJoin : public Operation {
   // Specify whether the join columns should be part of the result.
   bool keepJoinColumns_ = true;
 
-  // If `false`, the consumer of the result does not need it to be sorted (see
-  // `makeTreeWithRelaxedSortOrder`), so the algorithm can be chosen at runtime
-  // without regard to the order of its output. If `true` (the default), the
-  // result is guaranteed to be sorted by the join columns of the left input
-  // (if they are part of the result, see `keepJoinColumns_`).
-  bool sortedOutputRequired_ = true;
+  // If `false` (the default), the algorithm is chosen at runtime without regard
+  // to the order of its output, so no sort order is guaranteed (unless only the
+  // merge join can be used). If `true`, the result is guaranteed to be sorted
+  // by the join columns of the left input (if they are part of the result, see
+  // `keepJoinColumns_`). Such an `OptionalJoin` is created by `makeSortedTree`,
+  // when a consumer requires this order via
+  // `QueryExecutionTree::createSortedTree`.
+  bool sortedOutputRequired_ = false;
 
  public:
   OptionalJoin(QueryExecutionContext* qec,
                std::shared_ptr<QueryExecutionTree> t1,
                std::shared_ptr<QueryExecutionTree> t2,
-               bool keepJoinColumns = true, bool sortedOutputRequired = true);
+               bool keepJoinColumns = true, bool sortedOutputRequired = false);
 
  private:
   // If the result is sorted only because this is required (and not because
   // the only possible algorithm produces a sorted result), the cache key is
-  // the cache key of a `Sort` of the result with relaxed sort order. That way,
-  // an explicit `Sort` on top of an `OptionalJoin` with relaxed sort order and
-  // an `OptionalJoin` that has to produce a sorted result share their cache
-  // entries.
+  // the cache key of a `Sort` of the unsorted variant. That way, an explicit
+  // `Sort` on top of an unsorted `OptionalJoin` and an `OptionalJoin` that has
+  // to produce a sorted result share their cache entries.
   qlm::string getCacheKeyImpl() const override;
 
   void onLimitOffsetChanged(const LimitOffsetClause&,
@@ -163,9 +164,6 @@ class OptionalJoin : public Operation {
  public:
   std::optional<std::shared_ptr<QueryExecutionTree>> makeSortedTree(
       ql::span<const ColumnIndex> sortColumns) const override;
-
-  std::optional<std::shared_ptr<QueryExecutionTree>>
-  makeTreeWithRelaxedSortOrder() const override;
 
  private:
   std::optional<std::shared_ptr<QueryExecutionTree>>

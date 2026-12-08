@@ -164,9 +164,7 @@ class QueryExecutionTree {
 
   // Create a `QueryExecutionTree` that produces exactly the same result as
   // `qet`, but sorted according to the `sortColumns`. If `qet` is already
-  // sorted accordingly, it is simply returned. If a `Sort` operation has to be
-  // added, the order of its input doesn't matter, so its subtree is the result
-  // of `createTreeWithRelaxedSortOrder(qet)`. If `explicitSort` is `true` and
+  // sorted accordingly, it is simply returned. If `explicitSort` is `true` and
   // a `Sort` operation has to be created, that `Sort` will not propagate a
   // `LIMIT`/`OFFSET` to its subtree. This is used for explicit `INTERNAL SORT
   // BY` clauses, where the complete sorted result is requested and the
@@ -179,17 +177,6 @@ class QueryExecutionTree {
       std::shared_ptr<QueryExecutionTree> qet,
       std::initializer_list<ColumnIndex> sortColumns,
       bool explicitSort = false);
-
-  // Create a `QueryExecutionTree` that produces the same rows as `qet`, but in
-  // an arbitrary order. This is used when the consumer of the result does not
-  // require any order (e.g. a `Sort` on top, or the root of a query without
-  // `ORDER BY`), and gives the root operation the freedom to choose a cheaper
-  // algorithm at runtime (see `Operation::makeTreeWithRelaxedSortOrder`). If
-  // the root operation does not support this, or if it has a `LIMIT` or
-  // `OFFSET` (for which the order determines the rows of the result), `qet` is
-  // simply returned. Note that the result might still be sorted.
-  static std::shared_ptr<QueryExecutionTree> createTreeWithRelaxedSortOrder(
-      std::shared_ptr<QueryExecutionTree> qet);
 
   // Create a `QueryExecutionTree` that produces the same set of results as
   // applying a `DISTINCT` on the columns `distinctIndices` to `qet`. In order
@@ -296,14 +283,6 @@ class QueryExecutionTree {
         limitOffsetClause);
     updateCacheKeyAndSizeEstimate();
   }
-
-  // Prepare `replacement`, a new tree with a different root operation that is
-  // built from the children of the root of `original` (e.g. a version with a
-  // different sort order), to replace `original`: hide the same variables and
-  // restore the `LIMIT`/`OFFSET`. Return `replacement`.
-  static std::shared_ptr<QueryExecutionTree> adoptReplacementRoot(
-      const QueryExecutionTree& original,
-      std::shared_ptr<QueryExecutionTree> replacement);
 
   // After any change to the limit/offset of the root operation, the cached
   // `cacheKey_` and `sizeEstimate_` must be refreshed.

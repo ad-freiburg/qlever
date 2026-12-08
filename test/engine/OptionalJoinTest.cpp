@@ -27,10 +27,13 @@
 #include "engine/QueryExecutionTree.h"
 #include "engine/idTable/IdTable.h"
 #include "engine/operation/Bind.h"
+#include "engine/operation/Filter.h"
 #include "engine/operation/IndexScan.h"
 #include "engine/operation/NeutralOptional.h"
 #include "engine/operation/OptionalJoin.h"
 #include "engine/operation/Sort.h"
+#include "engine/sparqlExpressions/LiteralExpression.h"
+#include "engine/sparqlExpressions/NaryExpression.h"
 #include "index/TripleComponentConversions.h"
 #include "util/joinAlgorithms/IndexNestedLoopJoin.h"
 
@@ -1473,15 +1476,15 @@ TEST(OptionalJoin, rightIsScanWithoutVariables) {
 }
 
 namespace {
-// Build an `OptionalJoin` on `?a` that is sorted on `?a`, and that uses the
-// index nested loop join (which does not preserve the order of its left input)
-// if its left input is smaller than its right input. `leftSize` rows are used
-// for the left input, `rightSize` for the right one, and all values of `?a`
-// are matched by both inputs. Note: Formerly, the guaranteed sort order of an
-// `OptionalJoin` depended on the size estimates, so a `LIMIT` could remove
-// it. Now the output of the index nested loop join is sorted afterwards if a
-// sorted output is required, so the tests that use this function are
-// regression tests.
+// Build an `OptionalJoin` on `?a` that is required to be sorted on `?a`, and
+// that uses the index nested loop join (which does not preserve the order of
+// its left input) if its left input is smaller than its right input.
+// `leftSize` rows are used for the left input, `rightSize` for the right one,
+// and all values of `?a` are matched by both inputs. Note: Formerly, the
+// guaranteed sort order of an `OptionalJoin` depended on the size estimates,
+// so a `LIMIT` could remove it. Now the output of the index nested loop join is
+// sorted afterwards if a sorted output is required, so the tests that use this
+// function are regression tests.
 std::shared_ptr<QueryExecutionTree> makeOptionalJoinThatIsResortedOnLimit(
     QueryExecutionContext* qec, size_t leftSize, size_t rightSize) {
   using Var = Variable;
@@ -1503,7 +1506,7 @@ std::shared_ptr<QueryExecutionTree> makeOptionalJoinThatIsResortedOnLimit(
   auto right = ad_utility::makeExecutionTree<ValuesForTesting>(
       qec, makeTable(rightSize, 200, false), Vars{Var{"?a"}, Var{"?c"}});
   auto result = ad_utility::makeExecutionTree<OptionalJoin>(
-      qec, std::move(left), std::move(right));
+      qec, std::move(left), std::move(right), true, true);
   // The result is sorted, independent of the sizes of the inputs.
   EXPECT_TRUE(
       result->getRootOperation()->isSortedBy(std::vector<ColumnIndex>{0}));
@@ -1733,63 +1736,56 @@ IndexNestedLoopJoinInputs makeIndexNestedLoopJoinInputs(
 }
 }  // namespace
 
-// Test that the guaranteed sort order of an `OptionalJoin` depends on whether
-// the sorted output is required, but not on the size estimates, and that the
-// requirement can be relaxed and restored via the `QueryExecutionTree`
-// functions.
-TEST(OptionalJoin, relaxedSortOrder) {
+// Test that an `OptionalJoin` for which the index nested loop join is possible
+// guarantees no sort order by default, independent of the size estimates, and
+// that `QueryExecutionTree::createSortedTree` yields an `OptionalJoin` that
+// guarantees to be sorted by the join columns.
+TEST(OptionalJoin, sortOrderIsOnlyGuaranteedIfRequired) {
   auto* qec = ad_utility::testing::getQec();
   // The left input is smaller than the right one, which in the past changed
   // the sort order.
   for (size_t leftSize : {3, 10}) {
     auto [left, right, expected] =
         makeIndexNestedLoopJoinInputs(qec, leftSize, 5);
-    auto sorted = ad_utility::makeExecutionTree<OptionalJoin>(qec, left, right);
+    auto unsorted =
+        ad_utility::makeExecutionTree<OptionalJoin>(qec, left, right);
+    EXPECT_THAT(unsorted->resultSortedOn(), ::testing::IsEmpty());
+
+    // Requiring the order of the join column yields an `OptionalJoin` that is
+    // sorted, and not a `Sort`.
+    auto sorted = QueryExecutionTree::createSortedTree(unsorted, {0});
+    EXPECT_TRUE(
+        std::dynamic_pointer_cast<OptionalJoin>(sorted->getRootOperation()));
     EXPECT_THAT(sorted->resultSortedOn(), ::testing::ElementsAre(0));
+    EXPECT_EQ(sorted->getVariableColumns(), unsorted->getVariableColumns());
+    auto explicitlySorted = ad_utility::makeExecutionTree<OptionalJoin>(
+        qec, left, right, true, true);
+    EXPECT_EQ(sorted->getCacheKey(), explicitlySorted->getCacheKey());
 
-    auto relaxed = QueryExecutionTree::createTreeWithRelaxedSortOrder(sorted);
-    ASSERT_NE(relaxed, sorted);
-    EXPECT_TRUE(
-        std::dynamic_pointer_cast<OptionalJoin>(relaxed->getRootOperation()));
-    EXPECT_THAT(relaxed->resultSortedOn(), ::testing::IsEmpty());
-    EXPECT_EQ(relaxed->getVariableColumns(), sorted->getVariableColumns());
-    // Relaxing again has no effect.
-    EXPECT_EQ(QueryExecutionTree::createTreeWithRelaxedSortOrder(relaxed),
-              relaxed);
-
-    // Requiring the order of the join column again yields an `OptionalJoin`
-    // that is sorted, and not a `Sort`.
-    auto resorted = QueryExecutionTree::createSortedTree(relaxed, {0});
-    EXPECT_TRUE(
-        std::dynamic_pointer_cast<OptionalJoin>(resorted->getRootOperation()));
-    EXPECT_THAT(resorted->resultSortedOn(), ::testing::ElementsAre(0));
-    EXPECT_EQ(resorted->getCacheKey(), sorted->getCacheKey());
-
-    // For any other order, a `Sort` is added on top of the relaxed version.
+    // For any other order, a `Sort` is added on top.
     auto sortedOnOtherColumn =
-        QueryExecutionTree::createSortedTree(sorted, {1});
+        QueryExecutionTree::createSortedTree(unsorted, {1});
     auto sortOperation = std::dynamic_pointer_cast<Sort>(
         sortedOnOtherColumn->getRootOperation());
     ASSERT_TRUE(sortOperation);
-    EXPECT_THAT(sortOperation->getChildren().at(0)->resultSortedOn(),
-                ::testing::IsEmpty());
+    EXPECT_EQ(sortOperation->getChildren().at(0), unsorted.get());
 
-    // With a `LIMIT` or `OFFSET`, the order determines the rows of the result,
-    // so the tree is not relaxed.
-    for (LimitOffsetClause limitOffset :
-         {LimitOffsetClause{2}, LimitOffsetClause{std::nullopt, 1}}) {
-      auto withLimit = sorted->clone();
-      withLimit->applyLimitOffset(limitOffset, true);
-      EXPECT_EQ(QueryExecutionTree::createTreeWithRelaxedSortOrder(withLimit),
-                withLimit);
-      EXPECT_THAT(withLimit->resultSortedOn(), ::testing::ElementsAre(0));
-    }
+    // A `LIMIT` doesn't change the guaranteed sort order, and it is kept when
+    // the sorted variant is created.
+    auto withLimit = unsorted->clone();
+    withLimit->applyLimitOffset({2}, true);
+    EXPECT_THAT(withLimit->resultSortedOn(), ::testing::IsEmpty());
+    auto sortedWithLimit = QueryExecutionTree::createSortedTree(withLimit, {0});
+    EXPECT_THAT(sortedWithLimit->resultSortedOn(), ::testing::ElementsAre(0));
+    EXPECT_EQ(sortedWithLimit->getRootOperation()->getLimitOffset()._limit, 2);
+    explicitlySorted->applyLimitOffset({2}, true);
+    EXPECT_THAT(explicitlySorted->resultSortedOn(), ::testing::ElementsAre(0));
   }
 }
 
-// Test that the sort order can't be relaxed if only the merge join can be used
-// or if the join columns are dropped.
-TEST(OptionalJoin, relaxedSortOrderRequiresIndexNestedLoopJoin) {
+// Test that the sort order is always guaranteed if only the merge join can be
+// used, and never if the join columns are dropped.
+TEST(OptionalJoin, sortOrderWithoutIndexNestedLoopJoin) {
   using Vars = std::vector<std::optional<Variable>>;
   auto* qec = ad_utility::testing::getQec();
   auto [left, right, expected] = makeIndexNestedLoopJoinInputs(qec, 3, 5);
@@ -1798,36 +1794,35 @@ TEST(OptionalJoin, relaxedSortOrderRequiresIndexNestedLoopJoin) {
       qec, makeIdTableFromVector({{0, 1}, {1, 2}}),
       Vars{Variable{"?a"}, Variable{"?c"}}, false, std::vector<ColumnIndex>{0});
   OptionalJoin mergeJoinOnly{qec, left, sortedRight};
-  EXPECT_EQ(mergeJoinOnly.makeTreeWithRelaxedSortOrder(), std::nullopt);
-  // The cache key is not affected by the sort order.
-  OptionalJoin mergeJoinOnlyRelaxed{qec, left, sortedRight, true, false};
-  EXPECT_EQ(mergeJoinOnly.getCacheKey(), mergeJoinOnlyRelaxed.getCacheKey());
-  EXPECT_THAT(mergeJoinOnlyRelaxed.resultSortedOn(), ::testing::ElementsAre(0));
+  EXPECT_THAT(mergeJoinOnly.resultSortedOn(), ::testing::ElementsAre(0));
+  // The cache key is not affected by the requirement.
+  OptionalJoin mergeJoinOnlySorted{qec, left, sortedRight, true, true};
+  EXPECT_EQ(mergeJoinOnly.getCacheKey(), mergeJoinOnlySorted.getCacheKey());
+  EXPECT_THAT(mergeJoinOnlySorted.resultSortedOn(), ::testing::ElementsAre(0));
 
   // Without join columns the result is never sorted.
-  OptionalJoin dropJoinColumns{qec, left, right, false};
+  OptionalJoin dropJoinColumns{qec, left, right, false, true};
   EXPECT_THAT(dropJoinColumns.resultSortedOn(), ::testing::IsEmpty());
-  EXPECT_EQ(dropJoinColumns.makeTreeWithRelaxedSortOrder(), std::nullopt);
 
-  // An `OptionalJoin` that is relaxed can only be sorted by its join columns.
-  OptionalJoin relaxed{qec, left, right, true, false};
-  EXPECT_EQ(relaxed.makeTreeWithRelaxedSortOrder(), std::nullopt);
-  EXPECT_EQ(relaxed.makeSortedTree(std::vector<ColumnIndex>{1}), std::nullopt);
-  EXPECT_NE(relaxed.makeSortedTree(std::vector<ColumnIndex>{0}), std::nullopt);
+  // An `OptionalJoin` can only be sorted by its join columns.
+  OptionalJoin unsorted{qec, left, right};
+  EXPECT_EQ(unsorted.makeSortedTree(std::vector<ColumnIndex>{1}), std::nullopt);
+  EXPECT_NE(unsorted.makeSortedTree(std::vector<ColumnIndex>{0}), std::nullopt);
 }
 
 // Test that the cache key of an `OptionalJoin` with a required sort order is
-// the cache key of an explicit `Sort` of the `OptionalJoin` with a relaxed
-// sort order, and that these two thus share their cache entries.
+// the cache key of an explicit `Sort` of the `OptionalJoin` without that
+// requirement, and that these two thus share their cache entries.
 TEST(OptionalJoin, sortedResultSharesCacheEntryWithExplicitSort) {
   auto* qec = ad_utility::testing::getQec();
   auto [left, right, expected] = makeIndexNestedLoopJoinInputs(qec, 3, 5);
-  auto sorted = ad_utility::makeExecutionTree<OptionalJoin>(qec, left, right);
-  auto relaxed = QueryExecutionTree::createTreeWithRelaxedSortOrder(sorted);
+  auto sorted =
+      ad_utility::makeExecutionTree<OptionalJoin>(qec, left, right, true, true);
+  auto unsorted = ad_utility::makeExecutionTree<OptionalJoin>(qec, left, right);
   auto explicitSort = ad_utility::makeExecutionTree<Sort>(
-      qec, relaxed, qlm::vector<ColumnIndex>{{0}, qec->getAllocator()});
+      qec, unsorted, qlm::vector<ColumnIndex>{{0}, qec->getAllocator()});
   EXPECT_EQ(sorted->getCacheKey(), explicitSort->getCacheKey());
-  EXPECT_NE(sorted->getCacheKey(), relaxed->getCacheKey());
+  EXPECT_NE(sorted->getCacheKey(), unsorted->getCacheKey());
 
   // A `LIMIT` is applied to the sorted result.
   auto sortedWithLimit = sorted->clone();
@@ -1888,7 +1883,7 @@ TEST(OptionalJoin, indexNestedLoopJoinFallsBackToMergeJoin) {
         auto [left, right, expected] = makeIndexNestedLoopJoinInputs(
             qec, leftSize, rightSize, numLeftBlocks);
         qec->getQueryTreeCache().clearAll();
-        OptionalJoin optionalJoin{qec, left, right, true, false};
+        OptionalJoin optionalJoin{qec, left, right};
         optionalJoin.createRuntimeInfoFromEstimates(
             optionalJoin.getRuntimeInfoPointer());
         auto result = optionalJoin.computeResultOnlyForTesting(requestLaziness);
@@ -1918,23 +1913,38 @@ TEST(OptionalJoin, indexNestedLoopJoinFallsBackToMergeJoin) {
 
 // Test that a `Sort` passes the result of its input through if that result is
 // already sorted, even if the input doesn't guarantee this (here: an
-// `OptionalJoin` with relaxed sort order that uses the merge join, because the
-// left input is larger than the right one).
+// `OptionalJoin` without a required sort order that uses the merge join,
+// because the left input is larger than the right one). This also works through
+// a `BIND` or a `FILTER`, which preserve the order of their input.
 TEST(OptionalJoin, sortPassesThroughResultThatIsSortedAtRuntime) {
   auto* qec = ad_utility::testing::getQec();
   auto [left, right, expected] = makeIndexNestedLoopJoinInputs(qec, 10, 5);
-  OptionalJoin optionalJoin{qec, left, right};
-  auto relaxed = QueryExecutionTree::createTreeWithRelaxedSortOrder(
-      ad_utility::makeExecutionTree<OptionalJoin>(qec, left, right));
-  for (bool requestLaziness : {false, true}) {
-    qec->getQueryTreeCache().clearAll();
-    Sort sort{qec, relaxed, qlm::vector<ColumnIndex>{{0}, qec->getAllocator()}};
-    sort.createRuntimeInfoFromEstimates(sort.getRuntimeInfoPointer());
-    auto result = sort.computeResultOnlyForTesting(requestLaziness);
-    EXPECT_EQ(sort.runtimeInfo().details_["input-was-already-sorted"], true);
-    EXPECT_THAT(result.sortedBy(), ::testing::ElementsAre(0));
-    if (result.isFullyMaterialized()) {
-      EXPECT_EQ(result.idTableView(), expected);
+  auto unsorted = ad_utility::makeExecutionTree<OptionalJoin>(qec, left, right);
+  auto withBind = ad_utility::makeExecutionTree<Bind>(
+      qec, unsorted,
+      parsedQuery::Bind{
+          sparqlExpression::SparqlExpressionPimpl::makeVariableExpression(
+              Variable{"?b"}),
+          Variable{"?e"}});
+  // All values of `?b` are bound, so the `FILTER` keeps all rows.
+  auto withFilter = ad_utility::makeExecutionTree<Filter>(
+      qec, unsorted,
+      sparqlExpression::SparqlExpressionPimpl{
+          sparqlExpression::makeBoundExpression(
+              std::make_unique<sparqlExpression::VariableExpression>(
+                  Variable{"?b"})),
+          "BOUND(?b)"});
+  for (const auto& input : {unsorted, withBind, withFilter}) {
+    for (bool requestLaziness : {false, true}) {
+      qec->getQueryTreeCache().clearAll();
+      Sort sort{qec, input, qlm::vector<ColumnIndex>{{0}, qec->getAllocator()}};
+      sort.createRuntimeInfoFromEstimates(sort.getRuntimeInfoPointer());
+      auto result = sort.computeResultOnlyForTesting(requestLaziness);
+      EXPECT_EQ(sort.runtimeInfo().details_["input-was-already-sorted"], true);
+      EXPECT_THAT(result.sortedBy(), ::testing::ElementsAre(0));
+      if (input == unsorted && result.isFullyMaterialized()) {
+        EXPECT_EQ(result.idTableView(), expected);
+      }
     }
   }
 }

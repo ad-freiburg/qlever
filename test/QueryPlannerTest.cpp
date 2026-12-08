@@ -766,61 +766,57 @@ TEST(QueryPlanner, testSimpleOptional) {
                       scan("?a", "<rel3>", "?d")));
 }
 
-// Test that the sort order of an `OptionalJoin` (for which the index nested
-// loop join is possible, because its right input has to be sorted explicitly)
-// is relaxed if it is the input of an `OrderBy`, or the root of the query and
-// `setRelaxSortOrderOfRoot` was called, but not otherwise.
-TEST(QueryPlanner, sortOrderOfOptionalJoinIsRelaxedIfNotNeeded) {
+// Test that an `OptionalJoin` (for which the index nested loop join is
+// possible, because its right input has to be sorted explicitly) guarantees a
+// sort order only if a parent requires it.
+TEST(QueryPlanner, optionalJoinIsOnlySortedIfRequired) {
   auto* qec = ad_utility::testing::getQec(
-      "<a1> <p> <b1> . <c1> <q> <d1> . <c1> <r> <b1> . <c2> <r> <b2> .");
-  auto plan = [qec](std::string query, bool relaxSortOrderOfRoot) {
+      "<a1> <p> <b1> . <c1> <q> <d1> . <c1> <r> <b1> . <c2> <r> <b2> . "
+      "<b1> <s> <e1> .");
+  auto plan = [qec](std::string query) {
     ParsedQuery pq = parseQuery(std::move(query));
     QueryPlanner qp{qec, std::make_shared<ad_utility::CancellationHandle<>>()};
-    qp.setRelaxSortOrderOfRoot(relaxSortOrderOfRoot);
     return qp.createExecutionTree(pq);
   };
-  // Return the `OptionalJoin` at the root of `qet` (or below the `OrderBy` at
-  // the root of `qet`).
-  auto getOptionalJoin = [](const QueryExecutionTree& qet) {
-    auto root = qet.getRootOperation();
-    if (std::dynamic_pointer_cast<::OrderBy>(root)) {
-      root = root->getChildren().at(0)->getRootOperation();
-    }
-    auto optionalJoin = std::dynamic_pointer_cast<::OptionalJoin>(root);
-    EXPECT_NE(optionalJoin, nullptr);
-    return optionalJoin;
+  // Return the `OptionalJoin`s in the tree with the given `root`.
+  auto getOptionalJoins = [](const QueryExecutionTree& root) {
+    std::vector<std::shared_ptr<::OptionalJoin>> result;
+    auto visit = [&result](const auto& self,
+                           const QueryExecutionTree& qet) -> void {
+      auto operation = qet.getRootOperation();
+      if (auto optionalJoin =
+              std::dynamic_pointer_cast<::OptionalJoin>(operation)) {
+        result.push_back(optionalJoin);
+      }
+      for (const auto* child : operation->getChildren()) {
+        self(self, *child);
+      }
+    };
+    visit(visit, root);
+    return result;
   };
-  std::string query =
-      "SELECT * { ?a <p> ?b OPTIONAL { ?c <q> ?d . ?c <r> ?b } }";
+  auto isSorted = [](const auto& optionalJoin) {
+    return !optionalJoin->getResultSortedOn().empty();
+  };
+  std::string optional = "?a <p> ?b OPTIONAL { ?c <q> ?d . ?c <r> ?b }";
 
-  auto sorted = getOptionalJoin(*plan(query, false));
-  ASSERT_NE(sorted, nullptr);
-  EXPECT_FALSE(sorted->getResultSortedOn().empty());
-
-  auto relaxed = getOptionalJoin(*plan(query, true));
-  ASSERT_NE(relaxed, nullptr);
-  EXPECT_TRUE(relaxed->getResultSortedOn().empty());
-
-  // The input of an `OrderBy` is relaxed, unless it is sorted by the single
-  // column of the `ORDER BY` (which allows a faster algorithm).
-  for (bool relaxSortOrderOfRoot : {false, true}) {
-    auto relaxedBelowOrderBy =
-        getOptionalJoin(*plan(query + " ORDER BY ?d", relaxSortOrderOfRoot));
-    ASSERT_NE(relaxedBelowOrderBy, nullptr);
-    EXPECT_TRUE(relaxedBelowOrderBy->getResultSortedOn().empty());
-
-    auto sortedBelowOrderBy =
-        getOptionalJoin(*plan(query + " ORDER BY ?b", relaxSortOrderOfRoot));
-    ASSERT_NE(sortedBelowOrderBy, nullptr);
-    EXPECT_FALSE(sortedBelowOrderBy->getResultSortedOn().empty());
+  // Without a parent that requires an order, the `OptionalJoin` is unsorted,
+  // also below an `OrderBy` (which doesn't use the internal sort order).
+  for (std::string suffix : {"", " ORDER BY ?b", " ORDER BY ?d"}) {
+    auto optionalJoins =
+        getOptionalJoins(*plan("SELECT * { " + optional + " }" + suffix));
+    ASSERT_EQ(optionalJoins.size(), 1);
+    EXPECT_FALSE(isSorted(optionalJoins.at(0)));
   }
 
-  // With an `INTERNAL SORT BY` that the root already fulfills, the root is
-  // not relaxed.
-  auto internallySorted =
-      getOptionalJoin(*plan(query + " INTERNAL SORT BY ?b", true));
-  ASSERT_NE(internallySorted, nullptr);
-  EXPECT_FALSE(internallySorted->getResultSortedOn().empty());
+  // An `INTERNAL SORT BY` on the join column and a join on the join column
+  // require the sorted variant.
+  for (std::string query : {"SELECT * { " + optional + " } INTERNAL SORT BY ?b",
+                            "SELECT * { " + optional + " ?b <s> ?e }"}) {
+    auto optionalJoins = getOptionalJoins(*plan(query));
+    ASSERT_EQ(optionalJoins.size(), 1);
+    EXPECT_TRUE(isSorted(optionalJoins.at(0)));
+  }
 }
 
 TEST(QueryPlanner, SimpleTripleOneVariable) {

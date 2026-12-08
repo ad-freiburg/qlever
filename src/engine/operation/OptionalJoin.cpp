@@ -745,27 +745,14 @@ OptionalJoin::computeResultWithIndexNestedLoopJoinIfSuitable(
 std::optional<std::shared_ptr<QueryExecutionTree>> OptionalJoin::makeSortedTree(
     ql::span<const ColumnIndex> sortColumns) const {
   AD_CONTRACT_CHECK(!isSortedBy(sortColumns));
-  // Only an `OptionalJoin` with relaxed sort order can be sorted by enforcing
-  // the order of the merge join.
+  // Only an `OptionalJoin` without a required sort order can be sorted by
+  // enforcing the order of the merge join.
   if (sortedOutputRequired_ ||
       !qlever::sortHelpers::isSortedBy(sortOrderOfMergeJoin(), sortColumns)) {
     return std::nullopt;
   }
   return ad_utility::makeExecutionTree<OptionalJoin>(
       getExecutionContext(), _left, _right, keepJoinColumns_, true);
-}
-
-// _____________________________________________________________________________
-std::optional<std::shared_ptr<QueryExecutionTree>>
-OptionalJoin::makeTreeWithRelaxedSortOrder() const {
-  // If the result is unsorted anyway, or if only the merge join can be used,
-  // relaxing the sort order has no effect.
-  if (!sortedOutputRequired_ || resultSortedOn().empty() ||
-      !indexNestedLoopJoinIsPossible()) {
-    return std::nullopt;
-  }
-  return ad_utility::makeExecutionTree<OptionalJoin>(
-      getExecutionContext(), _left, _right, keepJoinColumns_, false);
 }
 
 // _____________________________________________________________________________

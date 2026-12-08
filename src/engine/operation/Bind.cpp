@@ -124,6 +124,10 @@ Result Bind::computeResult(bool requestLaziness) {
   AD_LOG_DEBUG << "Get input to BIND operation..." << std::endl;
   std::shared_ptr<const Result> subRes = _subtree->getResult(requestLaziness);
   AD_LOG_DEBUG << "Got input to Bind operation." << std::endl;
+  // A `BIND` preserves the order of its input (and adds a column at the end),
+  // which might be more specific than the `resultSortedOn()` of the input (see
+  // `Result::sortedBy()`).
+  auto sortedBy = subRes->sortedBy();
 
   auto applyBind = [this](IdTable idTable, LocalVocab* localVocab) {
     return computeExpressionBind(localVocab, std::move(idTable),
@@ -148,7 +152,7 @@ Result Bind::computeResult(bool requestLaziness) {
       };
       return {Result::LazyResult(ad_utility::CachingTransformInputRange(
                   std::move(chunks), std::move(f))),
-              resultSortedOn()};
+              std::move(sortedBy)};
     }
     // Make a copy of the local vocab from`subRes`and then add to it (in case
     // BIND adds new words). Note: The copy of the local vocab is shallow
@@ -158,7 +162,7 @@ Result Bind::computeResult(bool requestLaziness) {
     IdTable result =
         applyBind(subRes->cloneIdTable(cancellationChecker()), &localVocab);
     AD_LOG_DEBUG << "BIND result computation done." << std::endl;
-    return {std::move(result), resultSortedOn(), std::move(localVocab)};
+    return {std::move(result), std::move(sortedBy), std::move(localVocab)};
   }
 
   return {
@@ -174,7 +178,7 @@ Result Bind::computeResult(bool requestLaziness) {
             return Result::IdTableVocabPair(std::move(resultTable),
                                             std::move(localVocab));
           })),
-      resultSortedOn()};
+      std::move(sortedBy)};
 }
 
 // _____________________________________________________________________________

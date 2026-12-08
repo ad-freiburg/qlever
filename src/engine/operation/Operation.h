@@ -568,20 +568,6 @@ class Operation : public std::enable_shared_from_this<Operation> {
   virtual std::optional<std::shared_ptr<QueryExecutionTree>> makeSortedTree(
       ql::span<const ColumnIndex> sortColumns) const;
 
-  // Try to create a version of this operation that does not guarantee the sort
-  // order reported by `resultSortedOn()`, because the consumer of its result
-  // does not need it (see `QueryExecutionTree::createTreeWithRelaxedSortOrder`
-  // for the details). Such an operation may then choose at runtime between
-  // algorithms with different output orders; the actual order of the result
-  // is reported by `Result::sortedBy()`. The default implementation returns
-  // `std::nullopt`, which means that relaxing the sort order has no benefit.
-  // An operation that overrides this should also override `makeSortedTree` to
-  // get back the sorted version.
-  virtual std::optional<std::shared_ptr<QueryExecutionTree>>
-  makeTreeWithRelaxedSortOrder() const {
-    return std::nullopt;
-  }
-
   // Return true iff the result of this operation is guaranteed to contain no
   // two rows that agree on all columns in `distinctIndices`. In other words,
   // applying a `DISTINCT` on `distinctIndices` to this operation would be a

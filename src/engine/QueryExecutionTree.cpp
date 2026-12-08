@@ -283,33 +283,6 @@ QueryExecutionTree::createSortedTreeAnyPermutation(
       ql::span<const ColumnIndex>(sortColumns.begin(), sortColumns.size()));
 }
 
-// _____________________________________________________________________________
-std::shared_ptr<QueryExecutionTree> QueryExecutionTree::adoptReplacementRoot(
-    const QueryExecutionTree& original,
-    std::shared_ptr<QueryExecutionTree> replacement) {
-  AD_CORRECTNESS_CHECK(replacement != nullptr);
-  const auto& rootOperation = original.getRootOperation();
-  // The new root operation is built from the children of `rootOperation`, so
-  // the variables hidden in the latter would become visible again.
-  rootOperation->keepHiddenVariablesHidden(*replacement->getRootOperation());
-  AD_CORRECTNESS_CHECK(original.getVariableColumns() ==
-                       replacement->getVariableColumns());
-  const auto& newRootOperation = replacement->getRootOperation();
-  AD_CORRECTNESS_CHECK(
-      newRootOperation->getLimitOffset().isUnconstrained(),
-      "`LIMIT` and `OFFSET` are applied by "
-      "`QueryExecutionTree::createSortedTree` and "
-      "`QueryExecutionTree::createTreeWithRelaxedSortOrder`, not by the "
-      "individual implementations.");
-  // We cannot use `applyLimitOffset` here, because this might get propagated
-  // to children of this operation, where the limit/offset has already been
-  // set correctly. We just reapply a previously set limit to the newly
-  // created operation, which was removed by the replacement.
-  replacement->setLimitOffsetDirectlyWithoutTriggeringHooks(
-      rootOperation->getLimitOffset());
-  return replacement;
-}
-
 // ________________________________________________________________________________________________________________
 std::shared_ptr<QueryExecutionTree> QueryExecutionTree::createSortedTree(
     std::shared_ptr<QueryExecutionTree> qet,
@@ -321,42 +294,39 @@ std::shared_ptr<QueryExecutionTree> QueryExecutionTree::createSortedTree(
   auto sortedQet = rootOperation->makeSortedTree(sortColumns);
 
   if (sortedQet.has_value()) {
+    AD_CORRECTNESS_CHECK(sortedQet.value() != nullptr);
+    // The new root operation is built from the children of `rootOperation`, so
+    // the variables hidden in the latter would become visible again.
+    rootOperation->keepHiddenVariablesHidden(
+        *sortedQet.value()->getRootOperation());
+    AD_CORRECTNESS_CHECK(qet->getVariableColumns() ==
+                         sortedQet.value()->getVariableColumns());
+    const auto& sortedRootOperation = sortedQet.value()->getRootOperation();
+    AD_CORRECTNESS_CHECK(sortedRootOperation->isSortedBy(sortColumns));
     AD_CORRECTNESS_CHECK(
-        sortedQet.value()->getRootOperation()->isSortedBy(sortColumns));
-    auto result = adoptReplacementRoot(*qet, std::move(sortedQet).value());
+        sortedRootOperation->getLimitOffset().isUnconstrained(),
+        "`LIMIT` and `OFFSET` are applied by "
+        "`QueryExecutionTree::createSortedTree` not by the individual "
+        "implementations.");
+    // We cannot use `applyLimitOffset` here, because this might get propagated
+    // to children of this operation, where the limit/offset has already been
+    // set correctly. We just reapply a previously set limit to the newly
+    // created re-sorted operation, which was removed by the re-sorting.
+    sortedRootOperation->setLimitOffsetDirectlyWithoutTriggeringHooks(
+        rootOperation->getLimitOffset());
     // Restoring the limit/offset must not have changed the sort order again.
     // This holds because it is not propagated to the children, so no size
     // estimate that an algorithm choice depends on changes (see the caution
     // note on `Operation::applyLimitOffset`).
-    AD_CORRECTNESS_CHECK(result->getRootOperation()->isSortedBy(sortColumns));
-    return result;
+    AD_CORRECTNESS_CHECK(sortedRootOperation->isSortedBy(sortColumns));
+    return std::move(sortedQet).value();
   }
 
-  // The `Sort` re-sorts its input anyway, so the order of the input does not
-  // matter.
-  qet = createTreeWithRelaxedSortOrder(std::move(qet));
   return ad_utility::makeExecutionTree<Sort>(
       rootOperation->getExecutionContext(), std::move(qet),
       qlm::vector<ColumnIndex>{sortColumns.begin(), sortColumns.end(),
                                rootOperation->allocator()},
       explicitSort);
-}
-
-// _____________________________________________________________________________
-std::shared_ptr<QueryExecutionTree>
-QueryExecutionTree::createTreeWithRelaxedSortOrder(
-    std::shared_ptr<QueryExecutionTree> qet) {
-  // With a `LIMIT` or `OFFSET`, the order determines which rows are part of
-  // the result (e.g. for an `INTERNAL SORT BY` with a `LIMIT`), so it must not
-  // be changed.
-  if (!qet->getRootOperation()->getLimitOffset().isUnconstrained()) {
-    return qet;
-  }
-  auto relaxedQet = qet->getRootOperation()->makeTreeWithRelaxedSortOrder();
-  if (!relaxedQet.has_value()) {
-    return qet;
-  }
-  return adoptReplacementRoot(*qet, std::move(relaxedQet).value());
 }
 
 // _____________________________________________________________________________
