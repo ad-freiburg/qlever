@@ -193,8 +193,8 @@ void Index::setOnDiskBase(const std::string& onDiskBase) {
 }
 
 // ____________________________________________________________________________
-void Index::setSettingsFile(const std::string& filename) {
-  return pimpl_->setSettingsFile(filename);
+void Index::setSettingsJson(nlohmann::json settingsJson) {
+  return pimpl_->setSettingsJson(std::move(settingsJson));
 }
 
 // ____________________________________________________________________________
@@ -261,6 +261,16 @@ Index::NumNormalAndInternal Index::numDistinctPredicates() const {
 
 // ____________________________________________________________________________
 bool Index::hasAllPermutations() const { return pimpl_->hasAllPermutations(); }
+
+// ____________________________________________________________________________
+bool Index::hasPermutation(Permutation::Enum permutation) const {
+  return pimpl_->hasPermutation(permutation);
+}
+
+// ____________________________________________________________________________
+ql::span<const Permutation::Enum> Index::loadedPermutations() const {
+  return pimpl_->loadedPermutations();
+}
 
 // ____________________________________________________________________________
 std::vector<float> Index::getMultiplicities(

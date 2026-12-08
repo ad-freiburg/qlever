@@ -22,11 +22,13 @@
 #include <limits>
 #include <sstream>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include "./ValueIdTestHelpers.h"
 #include "./util/GTestHelpers.h"
 #include "./util/IndexTestHelpers.h"
+#include "./util/LocalVocabTestHelpers.h"
 #include "backports/algorithm.h"
 #include "engine/idTable/splitLayout/SplitLayoutId.h"
 #include "global/FoldedValueId.h"
@@ -38,6 +40,8 @@
 #include "util/Random.h"
 #include "util/serializer/ByteBufferSerializer.h"
 #include "util/serializer/Serializer.h"
+
+using ad_utility::testing::makeLocalVocab;
 
 using ad_utility::testing::iriLocalVocabEntry;
 using ad_utility::testing::localVocabEntry;
@@ -143,6 +147,33 @@ TYPED_TEST(IdBaseTest, makeFromDouble) {
   testSmallestNumber(-Id::minPositiveDouble);
 }
 
+// Test that `isNaN` is true exactly for the `Double`s that are NaN.
+TYPED_TEST(IdBaseTest, isNaN) {
+  using Id = TypeParam;
+  auto quietNan = std::numeric_limits<double>::quiet_NaN();
+  auto signalingNan = std::numeric_limits<double>::signaling_NaN();
+  EXPECT_TRUE(Id::makeFromDouble(quietNan).isNaN());
+  EXPECT_TRUE(Id::makeFromDouble(-quietNan).isNaN());
+  EXPECT_TRUE(Id::makeFromDouble(signalingNan).isNaN());
+  // NaNs with different sign or payload are all NaN, but not equal.
+  EXPECT_NE(Id::makeFromDouble(quietNan), Id::makeFromDouble(-quietNan));
+
+  EXPECT_FALSE(Id::makeFromDouble(0.0).isNaN());
+  EXPECT_FALSE(Id::makeFromDouble(-1.5).isNaN());
+  EXPECT_FALSE(
+      Id::makeFromDouble(std::numeric_limits<double>::infinity()).isNaN());
+  EXPECT_FALSE(
+      Id::makeFromDouble(-std::numeric_limits<double>::infinity()).isNaN());
+  EXPECT_FALSE(Id::makeUndefined().isNaN());
+  EXPECT_FALSE(Id::makeFromInt(0).isNaN());
+  EXPECT_FALSE(Id::makeFromBool(true).isNaN());
+  // The payload of a `VocabIndex` with all bits set would be a NaN if it was
+  // interpreted as a `Double`.
+  EXPECT_TRUE(std::isnan(
+      Id::makeFromVocabIndex(VocabIndex::make(Id::maxIndex)).getDouble()));
+  EXPECT_FALSE(Id::makeFromVocabIndex(VocabIndex::make(Id::maxIndex)).isNaN());
+}
+
 // Test that the integers of the `IntegerType` of the `Id` are stored exactly.
 TYPED_TEST(IdBaseTest, makeFromInt) {
   using Id = TypeParam;
@@ -176,25 +207,40 @@ TYPED_TEST(IdBaseTest, makeFromBool) {
 }
 
 // Test that the index types store every value up to `maxIndex` and return it
-// unchanged, and that a larger value is rejected (there is none for the
+// unchanged (also via `visit` and via the bits), that they are not trivial
+// and, except for the `LocalVocabIndex`, compare bitwise and in the order of
+// their values, and that a larger value is rejected (there is none for the
 // `SplitLayoutId`, whose `maxIndex` is the largest `uint64_t`). The
 // `LocalVocabIndex` is a pointer and has no `maxIndex`.
 TYPED_TEST(IdBaseTest, Indices) {
   using Id = TypeParam;
-  auto testRandomIds = [&](auto makeId, auto getFromId, Datatype type) {
+  auto testRandomIds = [&](auto makeId, auto getFromId, Datatype type,
+                           auto indexType) {
+    using IndexType = typename decltype(indexType)::type;
     auto testSingle = [&](auto value) {
       auto id = makeId(value);
       ASSERT_EQ(id.getDatatype(), type);
       ASSERT_EQ(std::invoke(getFromId, id), value);
+      EXPECT_EQ(id, Id::fromBits(id.getBits()));
+      EXPECT_FALSE(id.isTrivial());
+      EXPECT_EQ(id.canBeComparedBitwise(), type != Datatype::LocalVocabIndex);
+      EXPECT_TRUE(id.visit([](const auto& payload) {
+        return std::is_same_v<std::decay_t<decltype(payload)>, IndexType>;
+      }));
     };
     for (size_t idx = 0; idx < numElements; ++idx) {
       testSingle(indexGenerator<Id>());
     }
     testSingle(0);
     testSingle(Id::maxIndex);
+    if (type != Datatype::LocalVocabIndex) {
+      EXPECT_LT(makeId(0), makeId(Id::maxIndex));
+    }
 
     if (type != Datatype::LocalVocabIndex &&
         Id::maxIndex < std::numeric_limits<uint64_t>::max()) {
+      AD_EXPECT_THROW_WITH_MESSAGE(makeId(Id::maxIndex + 1),
+                                   ::testing::HasSubstr("is bigger than"));
       for (size_t idx = 0; idx < numElements; ++idx) {
         auto value = invalidIndexGenerator<Id>();
         if (value == Id::maxIndex) {
@@ -207,20 +253,28 @@ TYPED_TEST(IdBaseTest, Indices) {
   };
 
   testRandomIds(&makeTextRecordId<Id>, &getTextRecordIndex<Id>,
-                Datatype::TextRecordIndex);
-  testRandomIds(&makeVocabId<Id>, &getVocabIndex<Id>, Datatype::VocabIndex);
+                Datatype::TextRecordIndex,
+                std::type_identity<TextRecordIndex>{});
+  testRandomIds(&makeVocabId<Id>, &getVocabIndex<Id>, Datatype::VocabIndex,
+                std::type_identity<VocabIndex>{});
   auto localVocabWordToInt = [](const auto& input) {
     return std::strtoull(getLocalVocabIndex(input).c_str(), nullptr, 10);
   };
   testRandomIds(&makeLocalVocabId<Id>, localVocabWordToInt,
-                Datatype::LocalVocabIndex);
+                Datatype::LocalVocabIndex,
+                std::type_identity<LocalVocabIndex>{});
   testRandomIds(&makeWordVocabId<Id>, &getWordVocabIndex<Id>,
-                Datatype::WordVocabIndex);
+                Datatype::WordVocabIndex, std::type_identity<WordVocabIndex>{});
   testRandomIds(&makeSecondaryVocabId<Id>, &getSecondaryVocabIndex<Id>,
-                Datatype::SecondaryVocabIndex);
+                Datatype::SecondaryVocabIndex,
+                std::type_identity<SecondaryVocabIndex>{});
   testRandomIds(&makeBlankNodeId<Id>, &getBlankNodeIndex<Id>,
-                Datatype::BlankNodeIndex);
-  testRandomIds(&makeEncodedId<Id>, &getEncodedVal<Id>, Datatype::EncodedVal);
+                Datatype::BlankNodeIndex, std::type_identity<BlankNodeIndex>{});
+  testRandomIds(&makeEncodedId<Id>, &getEncodedVal<Id>, Datatype::EncodedVal,
+                std::type_identity<uint64_t>{});
+  testRandomIds(&makeTripleTermId<Id>, &getTripleTermIndex<Id>,
+                Datatype::TripleTermIndex,
+                std::type_identity<TripleTermIndex>{});
 }
 
 // Test `makeUndefined` and `getUndefined`.
@@ -465,8 +519,8 @@ TYPED_TEST(IdBaseTest, Hashing) {
     using namespace ad_utility::testing;
     const Index& index = this->qec_->getIndex();
     auto mkId = makeGetId(index);
-    LocalVocab lv1;
-    LocalVocab lv2;
+    LocalVocab lv1 = makeLocalVocab();
+    LocalVocab lv2 = makeLocalVocab();
     Iri iri = Iri::fromIriref("<foo>");
     LocalVocabEntry lve1 = localVocabEntry(iri, index.getLocalVocabContext());
     LocalVocabEntry lve2 = localVocabEntry(iri, index.getLocalVocabContext());
@@ -662,6 +716,8 @@ TYPED_TEST(IdBaseTest, isTrivial) {
   EXPECT_FALSE(
       Id::makeFromBlankNodeIndex(BlankNodeIndex::make(17)).isTrivial());
   EXPECT_FALSE(Id::makeFromEncodedVal(738).isTrivial());
+  EXPECT_FALSE(
+      Id::makeFromTripleTermIndex(TripleTermIndex::make(17)).isTrivial());
 }
 
 // Test that the `Id`s of all datatypes except `LocalVocabIndex` can be compared
@@ -789,6 +845,7 @@ TEST(IdBase, compareThreeWayWithLocalVocabIndex) {
   EXPECT_GT(localVocabId, intId);
   EXPECT_LT(localVocabId, dateId);
   EXPECT_LT(localVocabId, encodedId);
+
   // NOTE: For the second condition, the combination
   // `type != LocalVocabIndex` and `isDatatypeOfPositionInVocab(otherType) ==
   // true` is unreachable by the same argument as above: `type !=
@@ -796,6 +853,15 @@ TEST(IdBase, compareThreeWayWithLocalVocabIndex) {
   // the datatypes that a position can have. Its remaining combination
   // (`type != LocalVocabIndex` and `otherType == LocalVocabIndex`) is the case
   // of `intId` and `dateId` above.
+
+  // `operator==` compares the bits first. Two `Id`s with equal bits are equal,
+  // and two `Id`s with different bits can only be equal if one of them is a
+  // `LocalVocabIndex`, for example two different entries with the same word.
+  LocalVocabEntry otherEntryInVocab = iriLocalVocabEntry("<b>", ctx);
+  EXPECT_TRUE(Id{localVocabId} == localVocabId);
+  EXPECT_TRUE(getLocalVocabId(otherEntryInVocab) == localVocabId);
+  EXPECT_FALSE(localVocabId == intId);
+  EXPECT_FALSE(mkId("<a>") == localVocabId);
 }
 
 // Test that the `Id` of the other layout fails to compare a `LocalVocabIndex`

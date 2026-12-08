@@ -6,11 +6,14 @@
 #define QLEVER_SPARQLPARSERHELPERS_H
 
 #include <memory>
+#include <optional>
 #include <string>
 
+#include "global/Id.h"
 #include "parser/ParsedQuery.h"
 #include "parser/ParserAndVisitorBase.h"
 #include "sparqlParser/SparqlQleverVisitor.h"
+#include "util/Allocator.h"
 #include "util/BlankNodeManager.h"
 
 namespace sparqlParserHelpers {
@@ -19,23 +22,43 @@ namespace sparqlParserHelpers {
 // `SparqlQLeverVisitor`.
 struct ParserAndVisitor : public ParserAndVisitorBase<SparqlQleverVisitor> {
  private:
-  // Unescapes unicode sequences like \U01234567 and \u0123 in the input string
-  // before beginning with actual parsing as the SPARQL standard mandates. This
-  // works identically with and without ICU support.
-  static std::string unescapeUnicodeSequences(std::string input);
-
   using Base = ParserAndVisitorBase<SparqlQleverVisitor>;
 
+  struct UnescapedInput {
+    std::string input_;
+    std::optional<std::string> warning_;
+  };
+
+  // Unescapes unicode sequences like \U01234567 and \u0123 in the input string
+  // before beginning with actual parsing as the SPARQL standard mandates. This
+  // works identically with and without ICU support. Surrogate pairs (two \u
+  // escapes) are combined, but with a warning because SPARQL 1.2 forbids them.
+  static UnescapedInput unescapeUnicodeSequences(std::string input);
+
+  // Called by the public constructors with the already unescaped input. A
+  // warning from the unescaping is added to every parsed operation.
+  ParserAndVisitor(
+      UnescapedInput input, ad_utility::BlankNodeManager* blankNodeManager,
+      const EncodedIriManager* encodedIriManager,
+      qlever::Allocator<Id> allocator,
+      std::optional<ParsedQuery::DatasetClauses> datasetClauses,
+      SparqlQleverVisitor::DisableSomeChecksOnlyForTesting disableSomeChecks);
+
  public:
+  // The `input` is unescaped via `unescapeUnicodeSequences` before parsing.
+  // The `allocator` is used for the containers of the parsed query and for
+  // the ones that are only needed during parsing, see `SparqlQleverVisitor`.
   ParserAndVisitor(
       ad_utility::BlankNodeManager* blankNodeManager,
-      const EncodedIriManager* encodedIriManager, std::string input,
+      const EncodedIriManager* encodedIriManager,
+      qlever::Allocator<Id> allocator, std::string input,
       std::optional<ParsedQuery::DatasetClauses> datasetClauses = std::nullopt,
       SparqlQleverVisitor::DisableSomeChecksOnlyForTesting disableSomeChecks =
           SparqlQleverVisitor::DisableSomeChecksOnlyForTesting::False);
   ParserAndVisitor(
       ad_utility::BlankNodeManager* blankNodeManager,
-      const EncodedIriManager* encodedIriManager, std::string input,
+      const EncodedIriManager* encodedIriManager,
+      qlever::Allocator<Id> allocator, std::string input,
       SparqlQleverVisitor::PrefixMap prefixes,
       std::optional<ParsedQuery::DatasetClauses> datasetClauses = std::nullopt,
       SparqlQleverVisitor::DisableSomeChecksOnlyForTesting disableSomeChecks =

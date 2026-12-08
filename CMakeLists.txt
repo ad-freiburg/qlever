@@ -17,7 +17,23 @@ if (APPLE)
         message(STATUS "Found Homebrew at: ${HOMEBREW_PREFIX}")
         list(APPEND CMAKE_PREFIX_PATH "${HOMEBREW_PREFIX}")
         link_directories(${HOMEBREW_PREFIX}/lib)
-        include_directories(${HOMEBREW_PREFIX}/include)
+        # Search Homebrew's include directory after all other include
+        # directories (`-idirafter`), like `/usr/include` on Linux. Otherwise
+        # the headers of the dependencies that QLever fetches itself (e.g.
+        # abseil) are shadowed by different versions of the same libraries
+        # installed via Homebrew.
+        #
+        # NOTE 1: The directory is also marked as an implicit include
+        # directory, so that CMake never passes it explicitly, also not when
+        # an imported target like `Boost::headers` requests it.
+        #
+        # NOTE 2: `-idirafter` directories are searched after the SDK's
+        # `/usr/include`, so for headers that ship both in the SDK and in
+        # Homebrew, the SDK headers win.
+        foreach (lang C CXX)
+            list(APPEND CMAKE_${lang}_IMPLICIT_INCLUDE_DIRECTORIES "${HOMEBREW_PREFIX}/include")
+        endforeach ()
+        add_compile_options(-idirafter "${HOMEBREW_PREFIX}/include")
     else()
         message(WARNING "Homebrew not found. You may need to manually set CMAKE_PREFIX_PATH to locate dependencies (Boost, ICU, OpenSSL, etc.)")
     endif()
@@ -288,6 +304,24 @@ FetchContent_Declare(
         EXCLUDE_FROM_ALL
 )
 
+################################
+# YAML-CPP
+################################
+# Used for the config of the blob diff workflow (see `BlobDiffConfig`). Only the
+# library is needed, not the tools, the tests, or the install targets.
+set(YAML_CPP_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
+set(YAML_CPP_BUILD_CONTRIB OFF CACHE BOOL "" FORCE)
+set(YAML_CPP_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(YAML_CPP_INSTALL OFF CACHE BOOL "" FORCE)
+set(YAML_CPP_FORMAT_SOURCE OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(
+        yaml-cpp
+        URL https://github.com/jbeder/yaml-cpp/archive/refs/tags/yaml-cpp-0.9.0.tar.gz
+        URL_HASH SHA256=25cb043240f828a8c51beb830569634bc7ac603978e0f69d6b63558dadefd49a
+        SYSTEM
+        EXCLUDE_FROM_ALL
+)
+
 ###############################
 # ANTLR CPP RUNTIME FOR THE SPARQL PARSER
 ###############################
@@ -328,7 +362,7 @@ FetchContent_Declare(
 FetchContent_Declare(
         spatialjoin
         GIT_REPOSITORY https://github.com/ad-freiburg/spatialjoin
-        GIT_TAG 74f526a2f06a107d5c151bcf076802505c1a28ce
+        GIT_TAG 17a7cfd817e1189a8a27562a03e176cda98ae872
         SYSTEM
         EXCLUDE_FROM_ALL
 )
@@ -797,7 +831,7 @@ if (EMSCRIPTEN)
     # and profiled with source information in the browser dev tools.
     add_link_options("$<$<CONFIG:Debug,RelWithDebInfo>:-g>")
 endif ()
-FetchContent_MakeAvailable(googletest ctre abseil fsst nlohmann-json antlr range-v3 spatialjoin uriparser opentelemetry-cpp s2 re2)
+FetchContent_MakeAvailable(googletest ctre abseil fsst nlohmann-json yaml-cpp antlr range-v3 spatialjoin uriparser opentelemetry-cpp s2 re2)
 
 # The library `pb_util_geo` of `spatialjoin` uses the JSON writer of
 # `pb_util_json`, but does not link against it. With `BUILD_SHARED_LIBS`, the
@@ -996,7 +1030,7 @@ set(PRECOMPILED_HEADER_FILES_WITH_BEAST
 
 set(PRECOMPILED_HEADER_FILES_ENGINE
     src/util/HashMap.h
-    src/engine/Operation.h
+    src/engine/operation/Operation.h
     src/engine/QueryExecutionTree.h
     ${PRECOMPILED_HEADER_FILES_WITH_BEAST})
 
@@ -1053,6 +1087,9 @@ if (NOT EMSCRIPTEN)
         # shared libraries.
         set_target_properties(engine PROPERTIES DEFINE_SYMBOL "")
     endif()
+
+    add_executable(qlever-blob-diff src/libqlever/blobDiff/BlobDiffRunnerMain.cpp)
+    qlever_target_link_libraries(qlever-blob-diff qlever index ${CMAKE_THREAD_LIBS_INIT} Boost::program_options compilationInfo global)
 
     add_executable(qlever-upgrade-index src/IndexUpgraderMain.cpp)
     qlever_target_link_libraries(qlever-upgrade-index index ${CMAKE_THREAD_LIBS_INIT} Boost::program_options compilationInfo global)

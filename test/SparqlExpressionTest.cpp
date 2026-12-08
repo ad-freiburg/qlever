@@ -29,14 +29,16 @@
 #include "engine/sparqlExpressions/SparqlExpressionTypes.h"
 #include "engine/sparqlExpressions/SparqlExpressionValueGetters.h"
 #include "engine/sparqlExpressions/StdevExpression.h"
+#include "engine/sparqlExpressions/TripleComponentExpression.h"
 #include "index/Index.h"
-#include "parser/LiteralOrIri.h"
 #include "rdfTypes/GeoPoint.h"
 #include "rdfTypes/GeoSparqlHelpers.h"
 #include "rdfTypes/GeometryInfo.h"
+#include "rdfTypes/LiteralOrIri.h"
 #include "util/AllocatorTestHelpers.h"
 #include "util/IdTestHelpers.h"
 #include "util/LocalVocabEntryTestHelpers.h"
+#include "util/VariableToColumnMapTestHelpers.h"
 
 using ad_utility::testing::localVocabEntry;
 
@@ -215,8 +217,8 @@ auto testNaryExpressionImpl = [](auto&& makeExpression, auto const& expected,
              (SingleExpressionResult<decltype(operands)> && ...));
   ad_utility::AllocatorWithLimit<Id> alloc{
       ad_utility::testing::makeAllocator()};
-  VariableToColumnMap map;
-  LocalVocab localVocab;
+  auto map = makeVariableToColumnMap();
+  LocalVocab localVocab{ad_utility::testing::makeAllocator()};
   IdTable table{alloc};
 
   // Get the size of `operand`: size for a vector or a `SetOfIntervals`, 1
@@ -851,7 +853,8 @@ TEST(SparqlExpression, sharedDateDispatchBypassesVariants) {
   context._endIndex = 2;
   const Id date = Dat(DateYearOrDuration::parseXsdDate, "2020-01-01");
   V<Id> dates{{date, date}, alloc};
-  ConstIdColumnRef column{dates.data(), dates.size()};
+  IdColumn dateColumn{date, date};
+  ConstIdColumnRef column{dateColumn};
   auto result =
       hn::evaluateHomogeneousNumericOperation<TypedOnly, DateYearOrDuration,
                                               DateYearOrDuration>(
@@ -1351,23 +1354,24 @@ TEST(SparqlExpression, stringOperators) {
                                    ValueId::makeUndefined(), nullptr),
                                ::testing::HasSubstr("unreachable"));
 
+  const auto emptyMap = makeVariableToColumnMap();
   // A simple test for uniqueness of the cache key.
   auto c1a = makeStrlenExpression(std::make_unique<IriExpression>(iri("<bim>")))
-                 ->getCacheKey({});
+                 ->getCacheKey(emptyMap);
   auto c1b = makeStrlenExpression(std::make_unique<IriExpression>(iri("<bim>")))
-                 ->getCacheKey({});
+                 ->getCacheKey(emptyMap);
   auto c2a = makeStrExpression(std::make_unique<IriExpression>(iri("<bim>")))
-                 ->getCacheKey({});
+                 ->getCacheKey(emptyMap);
   auto c2b = makeStrExpression(std::make_unique<IriExpression>(iri("<bim>")))
-                 ->getCacheKey({});
+                 ->getCacheKey(emptyMap);
   auto c3a =
       makeStrlenExpression(
           makeStrExpression(std::make_unique<IriExpression>(iri("<bim>"))))
-          ->getCacheKey({});
+          ->getCacheKey(emptyMap);
   auto c3b =
       makeStrlenExpression(
           makeStrExpression(std::make_unique<IriExpression>(iri("<bim>"))))
-          ->getCacheKey({});
+          ->getCacheKey(emptyMap);
 
   EXPECT_EQ(c1a, c1b);
   EXPECT_EQ(c2a, c2b);
@@ -1951,6 +1955,208 @@ TEST(SparqlExpression, DatatypeExpression) {
       ::testing::ContainsRegex("should be unreachable"));
 }
 
+// Test that `sameTerm` is true exactly for two equal RDF terms, no matter how
+// they are stored, and UNDEF if one of the arguments is UNDEF.
+TEST(SparqlExpression, sameTermExpression) {
+  const auto& ctx = testContext();
+  auto date = [](std::string_view s) {
+    return Id::makeFromDate(DateYearOrDuration::parseXsdDate(s));
+  };
+  auto dateTime = [](std::string_view s) {
+    return Id::makeFromDate(DateYearOrDuration::parseXsdDatetime(s));
+  };
+  auto blankNode = [](uint64_t i) {
+    return Id::makeFromBlankNodeIndex(BlankNodeIndex::make(i));
+  };
+  auto xsd = [](std::string_view type) {
+    return absl::StrCat("^^<http://www.w3.org/2001/XMLSchema#", type, ">");
+  };
+  // A NaN that is the result of a computation (on x86, `0.0 / 0.0` has the sign
+  // bit set) and a NaN with a payload. Both have a different bit pattern than
+  // the `quiet_NaN()`, but they are all the same RDF term `"NaN"^^xsd:double`.
+  volatile double zero = 0.0;
+  double computedNaN = zero / zero;
+  double payloadNaN = std::nan("42");
+
+  // A matrix of RDF terms, each with the number of its equivalence class. Two
+  // terms are the same RDF term iff they have the same class. The terms within
+  // a class differ in the way they are stored (as an `Id` from the vocabulary
+  // of the index, an `Id` from the local vocab, or a `LocalVocabEntry`, which
+  // is what constants and the results of string expressions are).
+  struct Term {
+    std::string description_;
+    IdOrLocalVocabEntry term_;
+    size_t class_;
+  };
+  std::vector<Term> terms{
+      // IRIs.
+      {"<x> from the vocab", ctx.x, 0},
+      {"<x> as a LocalVocabEntry", iriref("<x>"), 0},
+      {"<notInVocabC> from the local vocab", ctx.notInVocabC, 1},
+      {"<notInVocabC> as a LocalVocabEntry", iriref("<notInVocabC>"), 1},
+      {"<notInVocabD> from the local vocab", ctx.notInVocabD, 2},
+      // An IRI and a literal with the same content are different terms.
+      {"<...#langString> from the local vocab", ctx.notInVocabIri, 3},
+      {"\"...#langString\" from the local vocab", ctx.notInVocabIriLit, 4},
+      // Plain literals. The words "alpha", "Alpha", "älpha" and "A" compare
+      // equal on some collation levels (which is what `=` uses), but they are
+      // different terms.
+      {"\"alpha\" from the vocab", ctx.alpha, 5},
+      {"\"alpha\" as a LocalVocabEntry", lit("alpha"), 5},
+      {"\"alpha\"^^xsd:string as a LocalVocabEntry",
+       lit("alpha", xsd("string")), 5},
+      {"\"Alpha\" from the vocab", ctx.getId("\"Alpha\""), 6},
+      {"\"älpha\" from the vocab", ctx.aelpha, 7},
+      {"\"A\" from the vocab", ctx.A, 8},
+      {"\"notInVocabA\" from the local vocab", ctx.notInVocabA, 9},
+      {"\"notInVocabA\" as a LocalVocabEntry", lit("notInVocabA"), 9},
+      {"\"notInVocabB\" from the local vocab", ctx.notInVocabB, 10},
+      {"\"\" as a LocalVocabEntry", lit(""), 11},
+      // Literals with a language tag or a custom datatype.
+      {"\"zz\"@en from the vocab", ctx.zz, 12},
+      {"\"zz\"@en as a LocalVocabEntry", lit("zz", "@en"), 12},
+      {"\"zz\"@de as a LocalVocabEntry", lit("zz", "@de"), 13},
+      {"\"zz\" as a LocalVocabEntry", lit("zz"), 14},
+      {"\"1\"^^<dt> as a LocalVocabEntry",
+       lit("1", "^^<http://example.org/dt>"), 15},
+      {"\"1\"^^<dt2> as a LocalVocabEntry",
+       lit("1", "^^<http://example.org/dt2>"), 16},
+      // Blank nodes.
+      {"_:blank from the vocab", ctx.blank, 17},
+      {"another blank node", blankNode(12), 18},
+      // Integers, which are different terms from equal doubles and booleans.
+      {"1", I(1), 19},
+      {"1 (a second time)", I(1), 19},
+      {"0", I(0), 20},
+      {"-1", I(-1), 21},
+      {"\"1\" as a plain literal", lit("1"), 22},
+      // Doubles. `0.0` and `-0.0` are different terms (`"0.0"^^xsd:double` and
+      // `"-0.0"^^xsd:double`), but all NaNs are the same term.
+      {"1.0", D(1.0), 23},
+      {"0.0", D(0.0), 24},
+      {"-0.0", D(-0.0), 25},
+      {"NaN", D(naN), 26},
+      {"-NaN", D(-naN), 26},
+      {"NaN from 0.0 / 0.0", D(computedNaN), 26},
+      {"NaN with a payload", D(payloadNaN), 26},
+      {"INF", D(inf), 27},
+      {"-INF", D(negInf), 28},
+      // Booleans. `"1"^^xsd:boolean` and `"true"^^xsd:boolean` are different
+      // terms, and QLever stores them differently.
+      {"true", B(true), 29},
+      {"\"1\"^^xsd:boolean", Id::makeBoolFromZeroOrOne(true), 30},
+      {"false", B(false), 31},
+      {"\"0\"^^xsd:boolean", Id::makeBoolFromZeroOrOne(false), 32},
+      // Dates. A date and a dateTime are different terms.
+      {"2025-06-13", date("2025-06-13"), 33},
+      {"2025-06-13 (a second time)", date("2025-06-13"), 33},
+      {"2025-06-14", date("2025-06-14"), 34},
+      {"2025-06-13T00:00:00", dateTime("2025-06-13T00:00:00"), 35},
+      // Geo points.
+      {"POINT(1 2)", GP(GeoPoint{2, 1}), 36},
+      {"POINT(1 2) (a second time)", GP(GeoPoint{2, 1}), 36},
+      {"POINT(2 1)", GP(GeoPoint{1, 2}), 37},
+      // Encoded IRIs.
+      {"encoded IRI 0", Id::makeFromEncodedVal(0), 38},
+      {"encoded IRI 0 (a second time)", Id::makeFromEncodedVal(0), 38},
+      {"encoded IRI 1", Id::makeFromEncodedVal(1), 39},
+  };
+  // UNDEF is not an RDF term, so `sameTerm` with UNDEF is an error (UNDEF).
+  terms.push_back({"UNDEF", U, std::numeric_limits<size_t>::max()});
+  auto isUndef = [](const Term& t) {
+    return t.class_ == std::numeric_limits<size_t>::max();
+  };
+
+  // Test all pairs of terms (in both orders), first one by one, then all at
+  // once.
+  IdOrLocalVocabEntryVec allLeft;
+  IdOrLocalVocabEntryVec allRight;
+  Ids allExpected;
+  for (const auto& left : terms) {
+    for (const auto& right : terms) {
+      Id expected =
+          isUndef(left) || isUndef(right) ? U : B(left.class_ == right.class_);
+      SCOPED_TRACE(absl::StrCat("sameTerm(", left.description_, ", ",
+                                right.description_, ")"));
+      testNaryExpression(&makeSameTermExpression, Ids{expected},
+                         IdOrLocalVocabEntryVec{left.term_},
+                         IdOrLocalVocabEntryVec{right.term_});
+      allLeft.push_back(left.term_);
+      allRight.push_back(right.term_);
+      allExpected.push_back(expected);
+    }
+  }
+  testNaryExpression(&makeSameTermExpression, allExpected, allLeft, allRight);
+
+  // Constant and vector arguments, which are mixed.
+  testNaryExpression(&makeSameTermExpression, Ids{B(true), B(false), U},
+                     IdOrLocalVocabEntryVec{ctx.alpha, ctx.A, U}, ctx.alpha);
+  testNaryExpression(&makeSameTermExpression, Ids{B(false), B(true), U}, I(1),
+                     Ids{D(1.0), I(1), U});
+  // A constant string is a `LocalVocabEntry` that is compared to `Id`s from
+  // the vocab and the local vocab.
+  testNaryExpression(&makeSameTermExpression, Ids{B(true), B(false), B(true)},
+                     IdOrLocalVocabEntryVec{ctx.alpha, ctx.A, lit("alpha")},
+                     "alpha");
+  // Two constants.
+  testNaryExpression(&makeSameTermExpression, B(true), I(42), I(42));
+  testNaryExpression(&makeSameTermExpression, B(false), I(42), D(42.0));
+  testNaryExpression(&makeSameTermExpression, U, I(42), U);
+
+  // The boolean results of other expressions (`SetOfIntervals`) are compared
+  // as `true` and `false`.
+  testNaryExpression(
+      &makeSameTermExpression, Ids{B(true), B(false), B(false), B(true)},
+      ad_utility::SetOfIntervals{{{0, 1}}, 4},
+      Ids{B(true), B(true), Id::makeBoolFromZeroOrOne(false), B(false)});
+
+  // Variables (the columns of the `TestContext`).
+  {
+    TestContext testCtx;
+    auto evaluate = [&testCtx](std::string_view var1, std::string_view var2) {
+      return makeSameTermExpression(std::make_unique<VariableExpression>(
+                                        Variable{std::string{var1}}),
+                                    std::make_unique<VariableExpression>(
+                                        Variable{std::string{var2}}))
+          ->evaluate(&testCtx.context);
+    };
+    auto matches = [&testCtx](const Ids& expected) {
+      return ::testing::VariantWith<V<Id>>(sparqlExpressionResultMatcher(V<Id>{
+          expected.begin(), expected.end(), testCtx.qec->getAllocator()}));
+    };
+    // ?ints: 1, 0, -1; ?numeric: 1, -0.1, 3.4; ?doubles: 0.1, -0.1, 2.8;
+    // ?mixed: 1, -0.1, <x>; ?everything: <notInVocabC>, "alpha", UNDEF.
+    EXPECT_THAT(evaluate("?ints", "?numeric"),
+                matches({B(true), B(false), B(false)}));
+    EXPECT_THAT(evaluate("?doubles", "?mixed"),
+                matches({B(false), B(true), B(false)}));
+    EXPECT_THAT(evaluate("?everything", "?everything"),
+                matches({B(true), B(true), U}));
+    EXPECT_THAT(evaluate("?localVocab", "?everything"),
+                matches({B(false), B(false), U}));
+  }
+}
+
+// Test that a `FILTER` with `sameTerm` gets the size estimate of one with `=`,
+// and the cost of reading all rows and writing the kept ones.
+TEST(SparqlExpression, sameTermEstimatesForFilterExpression) {
+  using Estimates = SparqlExpression::Estimates;
+  auto hasEstimate = [](size_t sizeEstimate, size_t costEstimate) {
+    using namespace ::testing;
+    return AllOf(AD_FIELD(Estimates, sizeEstimate, Eq(sizeEstimate)),
+                 AD_FIELD(Estimates, costEstimate, Eq(costEstimate)));
+  };
+  auto sameTerm = makeSameTermExpression(
+      std::make_unique<VariableExpression>(Variable{"?x"}),
+      std::make_unique<IdExpression>(I(1)));
+
+  // The estimates do not depend on whether the input is sorted by `?x`.
+  EXPECT_THAT(sameTerm->getEstimatesForFilterExpression(10000, std::nullopt),
+              hasEstimate(10, 10010));
+  EXPECT_THAT(sameTerm->getEstimatesForFilterExpression(10000, Variable{"?x"}),
+              hasEstimate(10, 10010));
+}
+
 // ____________________________________________________________________________
 TEST(SparqlExpression, testStrToHashExpressions) {
   auto checkGetMD5Expression = testUnaryExpression<&makeMD5Expression>;
@@ -2008,6 +2214,13 @@ TEST(SparqlExpression, testToNumericExpression) {
   auto checkGetInt = testUnaryExpression<&makeConvertToIntExpression>;
   auto checkGetDouble = testUnaryExpression<&makeConvertToDoubleExpression>;
   auto chekGetDecimal = testUnaryExpression<&makeConvertToDecimalExpression>;
+
+  // Triple terms cannot be cast to numeric literals; conversion is an
+  // expression error rather than a C++ exception from string export.
+  Id term = Id::makeFromTripleTermIndex(TripleTermIndex::make(17));
+  checkGetInt(idOrLitOrStringVec({term}), Ids{U});
+  checkGetDouble(idOrLitOrStringVec({term}), Ids{U});
+  chekGetDecimal(idOrLitOrStringVec({term}), Ids{U});
 
   checkGetInt(
       idOrLitOrStringVec({U, "  -1275", "5.97", "-78.97", "-5BoB6", "FreBurg1",
@@ -2112,7 +2325,11 @@ TEST(SparqlExpression, testToBooleanExpression) {
       Ids{U, U, U, U, U, F, U, U, T, U, U, U, F, T,
           T, F, F, F, T, T, F, T, T, U, U, U, U});
 
-  checkGetBoolean(IdOrLocalVocabEntryVec({Id::makeUndefined()}), Ids{U});
+  // Triple terms also cannot be cast to boolean literals.
+  checkGetBoolean(IdOrLocalVocabEntryVec(
+                      {Id::makeUndefined(),
+                       Id::makeFromTripleTermIndex(TripleTermIndex::make(17))}),
+                  Ids{U, U});
 }
 
 // ____________________________________________________________________________
@@ -2145,30 +2362,67 @@ TEST(SparqlExpression, geoSparqlExpressions) {
 
   checkLat(v, vLat);
   checkLong(v, vLng);
-  checkCentroid(v, v);
+  checkCentroid(v, IdOrLocalVocabEntry{ValueId::makeFromGeoPoint(p)});
   checkIsGeoPoint(v, B(true));
   checkDist(D(0.0), v, v);
   checkLat(idOrLitOrStringVec({"NotAPoint", I(12)}), Ids{U, U});
   checkLong(idOrLitOrStringVec({D(4.2), "NotAPoint"}), Ids{U, U});
   checkIsGeoPoint(IdOrLocalVocabEntry{lit("NotAPoint")}, B(false));
   checkIsGeoPoint(U, U);
-  checkCentroid(IdOrLocalVocabEntry{lit("NotAPoint")}, U);
+  checkCentroid(IdOrLocalVocabEntry{lit("NotAPoint")}, IdOrLocalVocabEntry{U});
   checkDist(U, v, IdOrLocalVocabEntry{I(12)});
   checkDist(U, IdOrLocalVocabEntry{I(12)}, v);
   checkDist(U, v, IdOrLocalVocabEntry{lit("NotAPoint")});
   checkDist(U, IdOrLocalVocabEntry{lit("NotAPoint")}, v);
 
-  auto polygonCentroid = GP({3, 3});
+  // The centroid of a literal in CRS84 (with or without the IRI) is a
+  // `GeoPoint`, the centroid of a literal in another CRS is a WKT literal in
+  // that CRS.
+  checkCentroid(
+      IdOrLocalVocabEntry{lit(
+          "\"<http://www.opengis.net/def/crs/EPSG/0/4326> POINT(26.8 24.3)\"",
+          "^^<http://www.opengis.net/ont/geosparql#wktLiteral>")},
+      geoLit("<http://www.opengis.net/def/crs/EPSG/0/4326> POINT(26.8 24.3)"));
+
+  auto crs84CentroidId = ValueId::makeFromGeoPoint(GeoPoint{20, 50});
   checkCentroid(IdOrLocalVocabEntry{lit(
-                    "\"POLYGON((2 4, 4 4, 4 2, 2 2))\"",
+                    "\"POLYGON((40 10, 40 30, 60 30, 60 10))\"",
                     "^^<http://www.opengis.net/ont/geosparql#wktLiteral>")},
-                polygonCentroid);
+                IdOrLocalVocabEntry{crs84CentroidId});
+
+  checkCentroid(IdOrLocalVocabEntry{lit(
+                    "\"<http://www.opengis.net/def/crs/OGC/1.3/CRS84> "
+                    "POLYGON((40 10, 40 30, 60 30, 60 10))\"",
+                    "^^<http://www.opengis.net/ont/geosparql#wktLiteral>")},
+                IdOrLocalVocabEntry{crs84CentroidId});
+
+  checkCentroid(
+      IdOrLocalVocabEntry{
+          lit("\"<http://www.opengis.net/def/crs/EPSG/0/4326> "
+              "POLYGON((10 40, 30 40, 30 60, 10 60))\"",
+              "^^<http://www.opengis.net/ont/geosparql#wktLiteral>")},
+      geoLit("<http://www.opengis.net/def/crs/EPSG/0/4326> POINT(20 50)"));
+
+  // The centroid of a Web Mercator polygon is computed in Web Mercator (the
+  // center of this square), the projection of its CRS84 centroid would be
+  // `POINT(5000000 3924942.872771)`.
+  checkCentroid(
+      IdOrLocalVocabEntry{lit(
+          "\"<http://www.opengis.net/def/crs/EPSG/0/3857> "
+          "POLYGON((0 0, 10000000 0, 10000000 10000000, 0 10000000, 0 0))\"",
+          "^^<http://www.opengis.net/ont/geosparql#wktLiteral>")},
+      geoLit("<http://www.opengis.net/def/crs/EPSG/0/3857> POINT(5000000 "
+             "5000000)"));
 
   checkEnvelope(
       IdOrLocalVocabEntryVec{U, D(1.0), GP({4, 2}),
-                             geoLit("LINESTRING(2 4, 8 8)")},
+                             geoLit("LINESTRING(2 4, 8 8)"),
+                             geoLit("<http://www.opengis.net/def/crs/EPSG/0/"
+                                    "4326> LINESTRING(4 2, 8 8)")},
       IdOrLocalVocabEntryVec{U, U, geoLit("POLYGON((2 4,2 4,2 4,2 4,2 4))"),
-                             geoLit("POLYGON((2 4,8 4,8 8,2 8,2 4))")});
+                             geoLit("POLYGON((2 4,8 4,8 8,2 8,2 4))"),
+                             geoLit("<http://www.opengis.net/def/crs/EPSG/0/"
+                                    "4326> POLYGON((4 2,4 8,8 8,8 2,4 2))")});
   checkEnvelopeLL(IdOrLocalVocabEntryVec{U, D(1.0), GP({4, 2}),
                                          geoLit("LINESTRING(2 4, 8 8)")},
                   Ids{U, U, GP({4, 2}), GP({4, 2})});
@@ -2352,6 +2606,24 @@ TEST(SparqlExpression, geoSparqlExpressions) {
       },
       exampleMultiGeoms, Ids{I(2), I(2), I(2), I(2), I(2)});
 
+  // The function `geof:transform`: an unknown CRS IRI yields `UNDEF`.
+  auto checkTransform =
+      std::bind_front(testNaryExpression, &makeTransformExpression);
+  auto examplePoint = geoLit("POINT(1 2)");
+  checkTransform(
+      IdOrLocalVocabEntryVec{
+          geoLit("POINT(1 2)"), U,
+          geoLit("<http://www.opengis.net/def/crs/EPSG/0/4326> POINT(2 1)"),
+          geoLit("<http://www.opengis.net/def/crs/EPSG/0/3857> "
+                 "POINT(111319.490793 222684.208506)")},
+      IdOrLocalVocabEntryVec{examplePoint, examplePoint, examplePoint,
+                             examplePoint},
+      IdOrLocalVocabEntryVec{
+          iriref("<http://www.opengis.net/def/crs/OGC/1.3/CRS84>"),
+          iriref("<http://www.opengis.net/bla/bli/>"),
+          iriref("<http://www.opengis.net/def/crs/EPSG/0/4326>"),
+          iriref("<http://www.opengis.net/def/crs/EPSG/0/3857>")});
+
   // The internal function `ql:simplifyGeometry`.
   auto checkSimplify =
       std::bind_front(testNaryExpression, &makeSimplifyGeometryExpression);
@@ -2514,7 +2786,7 @@ TEST(SparqlExpression, ifAndCoalesce) {
   auto coalesceExpr = makeCoalesceExpressionVariadic(
       std::make_unique<IriExpression>(iri("<bim>")),
       std::make_unique<IriExpression>(iri("<bam>")));
-  ASSERT_THAT(coalesceExpr->getCacheKey({}),
+  ASSERT_THAT(coalesceExpr->getCacheKey(makeVariableToColumnMap()),
               testing::AllOf(::testing::ContainsRegex("CoalesceExpression"),
                              ::testing::HasSubstr("<bim>"),
                              ::testing::HasSubstr("<bam>")));
@@ -2559,7 +2831,7 @@ TEST(SparqlExpression, concatExpression) {
   auto coalesceExpr = makeConcatExpressionVariadic(
       std::make_unique<IriExpression>(iri("<bim>")),
       std::make_unique<IriExpression>(iri("<bam>")));
-  ASSERT_THAT(coalesceExpr->getCacheKey({}),
+  ASSERT_THAT(coalesceExpr->getCacheKey(makeVariableToColumnMap()),
               testing::AllOf(::testing::ContainsRegex("ConcatExpression"),
                              ::testing::HasSubstr("<bim>"),
                              ::testing::HasSubstr("<bam>")));
@@ -2652,7 +2924,51 @@ TEST(SparqlExpression, ReplaceExpression) {
   checkReplace(idOrLitOrStringVec({R"("$1 \\2 A \\bc")", R"("$1 \\2 DE \\f")"}),
                std::tuple{idOrLitOrStringVec({"Abc", "DEf"}),
                           IdOrLocalVocabEntry{lit("([A-Z]+)")},
-                          IdOrLocalVocabEntry{lit(R"("\\$1 \\2 $1 \\")")}});
+                          IdOrLocalVocabEntry{lit(R"("\\$1 \\\\2 $1 \\\\")")}});
+
+  // The rules for the replacement string from the XPath standard. The literals
+  // are escaped, so `R"("\\\\")"` is a string that consists of two backslashes.
+  auto checkReplaceAbc = [&checkReplace](
+                             std::string_view pattern,
+                             std::string_view replacement,
+                             IdOrLocalVocabEntry expected,
+                             source_location l = AD_CURRENT_SOURCE_LOC()) {
+    auto trace = generateLocationTrace(l);
+    checkReplace(expected, std::tuple{IdOrLocalVocabEntry{lit("abc")},
+                                      IdOrLocalVocabEntry{lit(pattern)},
+                                      IdOrLocalVocabEntry{lit(replacement)}});
+  };
+  // `\$` is a literal dollar and `\\` a literal backslash.
+  checkReplaceAbc("b", R"("\\$")", lit("a$c"));
+  checkReplaceAbc("b", R"("\\\\")", lit(R"("a\\c")"));
+  checkReplaceAbc("(b)", R"("\\$$1")", lit("a$bc"));
+  checkReplaceAbc("(b)", R"("\\\\$1")", lit(R"("a\\bc")"));
+  checkReplaceAbc("(b)", R"("\\\\\\$$1")", lit(R"("a\\$bc")"));
+  // `$0` is the whole match, and a group that does not exist is empty.
+  checkReplaceAbc("b", "[$0]", lit("a[b]c"));
+  checkReplaceAbc("b", "[$2]", lit("a[]c"));
+  checkReplaceAbc("(a)(b)", "$3$2$1$9", lit("bac"));
+  // A reference takes as many digits as possible, as long as the number still
+  // names an existing group or is at most 9. The rest are literal digits.
+  checkReplaceAbc("(b)", "$10", lit("ab0c"));
+  checkReplaceAbc("(b)", "[$20]", lit("a[0]c"));
+  checkReplaceAbc("(b)", "[$01]", lit("a[b]c"));
+  checkReplaceAbc("b", "[$01]", lit("a[]c"));
+  checkReplaceAbc("b", "[$00]", lit("a[b]c"));
+  checkReplaceAbc("(a)(b)(c)()()()()()()()", "$11", lit("a1"));
+  // RE2 does not support references to group 10 or higher.
+  checkReplaceAbc("(a)(b)(c)()()()()()()()", "$10", U);
+  checkReplaceAbc("(a)(b)(c)()()()()()()()", "$010", U);
+  // A group that exists but did not participate in the match is empty.
+  checkReplaceAbc("(x)?b", "[$1]", lit("a[]c"));
+  checkReplaceAbc("(a)|(b)", "[$1|$2]", lit("[a|][|b]c"));
+  // An unescaped `$` that is not followed by a digit, or a `\` that is not
+  // followed by `\` or `$`, is an error.
+  checkReplaceAbc("b", "$", U);
+  checkReplaceAbc("b", "x$y", U);
+  checkReplaceAbc("b", R"("\\x")", U);
+  checkReplaceAbc("b", R"("x\\")", U);
+  checkReplaceAbc("b", R"("\\\\\\")", U);
 
   // Only simple literals should be replaced.
   checkReplace(idOrLitOrStringVec({U, U}),
@@ -2766,7 +3082,8 @@ TEST(SparqlExpression, literalExpression) {
 TEST(SparqlExpression, unboundVariableExpression) {
   TestContext ctx;
   VariableExpression var{Variable{"?notFoundAnywhere"}};
-  EXPECT_THAT(var.getCacheKey({}), ::testing::HasSubstr("Unbound Variable"));
+  EXPECT_THAT(var.getCacheKey(makeVariableToColumnMap()),
+              ::testing::HasSubstr("Unbound Variable"));
   EXPECT_THAT(var.evaluate(&ctx.context),
               ::testing::VariantWith<Id>(Id::makeUndefined()));
 }
@@ -2908,7 +3225,7 @@ TEST(SingleUseExpression, simpleMembersForTestCoverage) {
   EXPECT_ANY_THROW(expression.evaluate(nullptr));
   EXPECT_THAT(expression.childrenForTesting(), IsEmpty());
   EXPECT_ANY_THROW(expression.getUnaggregatedVariables());
-  EXPECT_ANY_THROW(expression.getCacheKey({}));
+  EXPECT_ANY_THROW(expression.getCacheKey(makeVariableToColumnMap()));
 }
 
 // This just tests basic functionality of the `ExistsExpression` class. Since
@@ -2917,7 +3234,7 @@ TEST(SingleUseExpression, simpleMembersForTestCoverage) {
 // `test/engine/ExistsJoinTest.cpp`.
 TEST(ExistsExpression, basicFunctionality) {
   using namespace ::testing;
-  ParsedQuery pq;
+  ParsedQuery pq{alloc};
   pq.selectClause().addVisibleVariable(Variable{"?testVar42"});
   pq.selectClause().setAsterisk();
   ExistsExpression exists{std::move(pq)};
@@ -3098,8 +3415,8 @@ TEST(NaryExpressionTypeErased, basicTests) {
               ElementsAre(typeMatcher(ti<IdExpression>),
                           typeMatcher(ti<VariableExpression>)));
 
-  VariableToColumnMap varColMap;
-  varColMap[Variable{"?x"}] = makeAlwaysDefinedColumn(42);
+  auto varColMap =
+      makeVariableToColumnMap({{Variable{"?x"}, makeAlwaysDefinedColumn(42)}});
 
   auto getKey = [&varColMap](const SparqlExpression::Ptr& ptr) {
     return ptr->getCacheKey(varColMap);
@@ -3175,3 +3492,55 @@ TEST(SparqlExpression, structureInspection) {
 }
 
 }  // anonymous namespace
+
+// Test that `makeExpressionFromTripleComponent` creates the right kind of
+// expression for each kind of `TripleComponent`.
+TEST(TripleComponentExpression, makeExpressionFromTripleComponent) {
+  using namespace sparqlExpression;
+  using ad_utility::testing::iri;
+  using ad_utility::testing::tripleComponentLiteral;
+  EncodedIriManager encodedIriManager;
+  auto make = [&encodedIriManager](const TripleComponent& component) {
+    return makeExpressionFromTripleComponent(component, &encodedIriManager);
+  };
+
+  // Return the value of the `expression` if it is a `LiteralExpression<T>`,
+  // and `std::nullopt` otherwise.
+  auto valueAs = [](const auto& expression, auto tag) {
+    using T = typename decltype(tag)::type;
+    const auto* literal =
+        dynamic_cast<const sparqlExpression::detail::LiteralExpression<T>*>(
+            expression.get());
+    return literal != nullptr ? std::optional<T>{literal->value()}
+                              : std::nullopt;
+  };
+  using ad_utility::use_type_identity::ti;
+
+  // Variables, IRIs, and literals have an expression type of their own.
+  EXPECT_THAT(valueAs(make(Variable{"?x"}), ti<Variable>),
+              ::testing::Optional(Variable{"?x"}));
+  EXPECT_THAT(valueAs(make(iri("<a>")), ti<TripleComponent::Iri>),
+              ::testing::Optional(iri("<a>")));
+  auto literal = tripleComponentLiteral("\"x\"", "@en");
+  EXPECT_THAT(valueAs(make(literal), ti<TripleComponent::Literal>),
+              ::testing::Optional(literal));
+
+  // All other values are directly encoded in an `Id`.
+  EXPECT_THAT(valueAs(make(42), ti<Id>),
+              ::testing::Optional(Id::makeFromInt(42)));
+  EXPECT_THAT(valueAs(make(1.5), ti<Id>),
+              ::testing::Optional(Id::makeFromDouble(1.5)));
+  EXPECT_THAT(valueAs(make(true), ti<Id>),
+              ::testing::Optional(Id::makeFromBool(true)));
+  auto date = DateYearOrDuration::parseXsdDate("2000-01-01");
+  EXPECT_THAT(valueAs(make(date), ti<Id>),
+              ::testing::Optional(Id::makeFromDate(date)));
+
+  // A plain string and a triple term cannot be converted.
+  AD_EXPECT_THROW_WITH_MESSAGE(make(TripleComponent{std::string{"abc"}}),
+                               ::testing::HasSubstr("plain string"));
+  TripleComponent tripleTerm{
+      TripleComponent::TripleTerm{iri("<s>"), iri("<p>"), iri("<o>")}};
+  AD_EXPECT_THROW_WITH_MESSAGE(make(tripleTerm),
+                               ::testing::HasSubstr("triple terms"));
+}

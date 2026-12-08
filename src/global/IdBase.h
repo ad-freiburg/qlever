@@ -15,6 +15,7 @@
 #include <absl/strings/str_format.h>
 
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <functional>
 #include <limits>
@@ -32,6 +33,7 @@
 #include "index/IdBitRepresentation.h"
 #include "rdfTypes/GeoPoint.h"
 #include "util/Algorithm.h"
+#include "util/CompilerExtensions.h"
 #include "util/DateYearDuration.h"
 #include "util/Exception.h"
 #include "util/TypeTraits.h"
@@ -132,16 +134,14 @@ class IdBase {
 
   // A mapping that decides if a Datatype is bitwise comparable or not. See
   // `canBeComparedBitwise()` below.
-  static constexpr std::array<bool, 13> isTypeBitwiseComparable_{
-      true, true, true, true, true, false, true,
-      true, true, true, true, true, true};
+  static constexpr std::array<bool, qlever::enumSize<Datatype>>
+      isTypeBitwiseComparable_{true, true, true, true, true, false, true,
+                               true, true, true, true, true, true,  true};
 
   // Constant to be used in `static_assert` statements to indicate that
   // behavior is relying on the local vocab entry to be the only datatype that
   // is not bitwise comparable.
   static constexpr bool isOnlyLocalVocabNotBitwiseComparable =
-      isTypeBitwiseComparable_.size() ==
-          static_cast<size_t>(Datatype::MaxValue) + 1 &&
       !isTypeBitwiseComparable_.at(
           static_cast<size_t>(Datatype::LocalVocabIndex));
 
@@ -216,6 +216,21 @@ class IdBase {
   [[nodiscard]] QL_CONSTEXPR double getDouble() const noexcept {
     return absl::bit_cast<double>(
         static_cast<uint64_t>(derived().getPayloadBits()) << numStrippedBits());
+  }
+
+  // Return true iff this `Id` is a `Double` that is NaN. Note that there are
+  // many different NaN `Id`s (with a different sign or payload), which are all
+  // NaN, but not equal according to `operator==`.
+  //
+  // NOTE: The non-short-circuiting `&` avoids a branch on the datatype, which
+  // is hard to predict if `Double`s and other datatypes alternate (in a
+  // microbenchmark of `sameTerm`, this was up to 2.5x faster than `&&`). The
+  // operands are named variables, because Clang warns about a `&` of two
+  // `bool`s with function calls (`-Wbitwise-instead-of-logical`).
+  [[nodiscard]] bool isNaN() const noexcept {
+    const bool isDouble = getDatatype() == Datatype::Double;
+    const bool isNaNIfDouble = std::isnan(getDouble());
+    return isDouble & isNaNIfDouble;
   }
 
   // Create an `Id` for a signed integer value. The integers that the
@@ -303,6 +318,10 @@ class IdBase {
     return makeFromIndex(index.get(), Datatype::SecondaryVocabIndex);
   }
 
+  static constexpr Derived makeFromTripleTermIndex(TripleTermIndex index) {
+    return makeFromIndex(index.get(), Datatype::TripleTermIndex);
+  }
+
   // Obtain the unsigned index that this `Id` encodes. If `getDatatype()` is not
   // the index type that the respective getter below is named after, then the
   // result is unspecified.
@@ -335,6 +354,10 @@ class IdBase {
   [[nodiscard]] constexpr SecondaryVocabIndex getSecondaryVocabIndex()
       const noexcept {
     return SecondaryVocabIndex::make(derived().getPayloadBits());
+  }
+
+  [[nodiscard]] constexpr TripleTermIndex getTripleTermIndex() const noexcept {
+    return TripleTermIndex::make(derived().getPayloadBits());
   }
 
   // Store or load a `Date` object.
@@ -401,6 +424,8 @@ class IdBase {
         return std::invoke(visitor, getBlankNodeIndex());
       case Datatype::SecondaryVocabIndex:
         return std::invoke(visitor, getSecondaryVocabIndex());
+      case Datatype::TripleTermIndex:
+        return std::invoke(visitor, getTripleTermIndex());
     }
     AD_FAIL();
   }
@@ -417,6 +442,29 @@ class IdBase {
   // order, then the negative doubles in reversed order. This is a direct
   // consequence of comparing the bit representation of these values as
   // unsigned integers.
+  //
+  // Only the common case without a `LocalVocabIndex` is always inlined, the
+  // rest is in `compareThreeWayWithLocalVocab` below, which is never inlined,
+  // so that the inlined comparison stays small.
+  //
+  // NOTE: This is only `constexpr` in C++20 mode. GCC 8, which the C++17 CI job
+  // uses, rejects the branches below in a relaxed-constexpr function
+  // ("expression `<statement>` is not a constant expression"), and nothing
+  // compares `Id`s at compile time anyway.
+  [[nodiscard]] AD_ALWAYS_INLINE QL_CONSTEXPR ql::strong_ordering
+  compareThreeWay(const Derived& other) const {
+    using enum Datatype;
+    if (getDatatype() != LocalVocabIndex &&
+        other.getDatatype() != LocalVocabIndex) [[likely]] {
+      return derived().compareBitwiseImpl(other);
+    }
+    return compareThreeWayWithLocalVocab(other);
+  }
+
+ private:
+  // The part of `compareThreeWay` above where at least one of the two `Id`s is
+  // of type `LocalVocabIndex`.
+  //
   // NOTE: An `Id` of type `LocalVocabIndex` does not carry its value in its
   // bits (they are a pointer), so it is ordered by the position that its word
   // has in the vocabularies of the index (see
@@ -428,17 +476,11 @@ class IdBase {
   // `SecondaryVocabIndex` (see the `static_assert`s above), so an `Id` of any
   // other datatype compares to the datatype bits of a `LocalVocabIndex` exactly
   // like it compares to the datatype bits of the position.
-  // NOTE: This is only `constexpr` in C++20 mode. GCC 8, which the C++17 CI job
-  // uses, rejects the branches below in a relaxed-constexpr function
-  // ("expression `<statement>` is not a constant expression"), and nothing
-  // compares `Id`s at compile time anyway.
-  [[nodiscard]] QL_CONSTEXPR auto compareThreeWay(const Derived& other) const {
+  [[nodiscard]] AD_NO_INLINE QL_CONSTEXPR ql::strong_ordering
+  compareThreeWayWithLocalVocab(const Derived& other) const {
     using enum Datatype;
     const auto type = getDatatype();
     const auto otherType = other.getDatatype();
-    if (type != LocalVocabIndex && otherType != LocalVocabIndex) {
-      return derived().compareBitwiseImpl(other);
-    }
     if (type == LocalVocabIndex && otherType == LocalVocabIndex) [[unlikely]] {
       return ql::compareThreeWay(*getLocalVocabIndex(),
                                  *other.getLocalVocabIndex());
@@ -478,6 +520,7 @@ class IdBase {
     return derived().compareBitwiseImpl(other);
   }
 
+ public:
   // The same as a static function with two arguments, for
   // `QL_DEFINE_CUSTOM_THREEWAY_OPERATOR` below.
   static QL_CONSTEXPR auto compareThreeWay(const Derived& left,
@@ -492,8 +535,25 @@ class IdBase {
   // `std::three_way_comparable` and thus the comparison of tuples of `Id`s.
   QL_DEFINE_CUSTOM_THREEWAY_OPERATOR(Derived)
 
+  // Return true iff the two `Id`s are equal. Compare the bits first, and only
+  // call `compareThreeWay` if the bits differ and one of the `Id`s is a
+  // `LocalVocabIndex`.
+  //
+  // NOTE 1: Equal bits imply equal `Id`s (also for a `LocalVocabIndex`, where
+  // the bits are a pointer to the entry). If neither `Id` is a
+  // `LocalVocabIndex`, different bits imply different `Id`s.
+  //
+  // NOTE 2: The non-short-circuiting `|` allows the compiler to not branch on
+  // `sameBits` (GCC does so), which is hard to predict when equal and
+  // different `Id`s alternate (for example, small groups in a `GROUP BY`).
   friend QL_CONSTEXPR bool operator==(const Derived& left,
                                       const Derived& right) {
+    using enum Datatype;
+    const bool sameBits = left.getBits() == right.getBits();
+    if (sameBits | (left.getDatatype() != LocalVocabIndex &&
+                    right.getDatatype() != LocalVocabIndex)) [[likely]] {
+      return sameBits;
+    }
     return compareThreeWay(left, right) == 0;
   }
 

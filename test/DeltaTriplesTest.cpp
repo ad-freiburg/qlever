@@ -16,6 +16,7 @@
 #include "./ValueIdTestHelpers.h"
 #include "./util/GTestHelpers.h"
 #include "./util/IndexTestHelpers.h"
+#include "./util/LocalVocabTestHelpers.h"
 #include "./util/ParsedQueryTestHelpers.h"
 #include "./util/RuntimeParametersTestHelpers.h"
 #include "./util/TripleComponentTestHelpers.h"
@@ -31,7 +32,10 @@
 #include "index/TripleComponentConversions.h"
 #include "parser/RdfParser.h"
 #include "parser/Tokenizer.h"
+#include "util/FilesystemHelpers.h"
 #include "util/LocalVocabEntryTestHelpers.h"
+
+using ad_utility::testing::makeLocalVocab;
 
 using ad_utility::testing::iriLocalVocabEntry;
 using ad_utility::testing::localVocabEntry;
@@ -709,8 +713,9 @@ TEST_F(DeltaTriplesTest, hasWordTriplesForUpdatedLiterals) {
   // Run the `update` via the `DeltaTriplesManager` of the index.
   auto runUpdate = [&](const std::string& update) {
     ad_utility::BlankNodeManager blankNodeManager;
-    auto parsedUpdates = SparqlParser::parseUpdate(&blankNodeManager,
-                                                   encodedIriManager(), update);
+    auto parsedUpdates =
+        SparqlParser::parseUpdate(&blankNodeManager, encodedIriManager(),
+                                  ad_utility::testing::makeAllocator(), update);
     index->deltaTriplesManager().modify<void>([&](DeltaTriples& deltaTriples) {
       qec.setLocatedTriplesForEvaluation(
           deltaTriples.getLocatedTriplesSharedStateReference());
@@ -761,7 +766,7 @@ TEST_F(DeltaTriplesTest, rewriteLocalVocabEntriesAndBlankNodes) {
   // node.
   DeltaTriples deltaTriples(testQec->getIndex());
   auto& index = testQec->getIndex();
-  LocalVocab localVocabOutside;
+  LocalVocab localVocabOutside = makeLocalVocab();
   auto triples =
       makeIdTriples(index, localVocabOutside, {"<A> <notInVocab> <B>"});
   AD_CORRECTNESS_CHECK(triples.size() == 1);
@@ -836,7 +841,7 @@ TEST_F(DeltaTriplesTest, rewriteLocalVocabEntriesAndBlankNodes) {
 TEST_F(DeltaTriplesTest, rewriteRemovesLocalVocabEntriesInVocab) {
   DeltaTriples deltaTriples(testQec->getIndex());
   const IndexImpl& index = testQec->getIndex().getImpl();
-  LocalVocab localVocabOutside;
+  LocalVocab localVocabOutside = makeLocalVocab();
   auto triples = makeIdTriples(index, localVocabOutside, {"<a> <upp> <A>"});
   ASSERT_EQ(triples.size(), 1);
   auto expectedSubject = triples[0].ids()[0];
@@ -859,7 +864,7 @@ TEST_F(DeltaTriplesTest, rewriteRemovesLocalVocabEntriesInVocab) {
   // The same through the public update path, with a batch that mixes an
   // ordinary triple with the local-vocab spelling of an indexed word.
   DeltaTriples deltaTriples2(testQec->getIndex());
-  LocalVocab localVocabOutside2;
+  LocalVocab localVocabOutside2 = makeLocalVocab();
   auto triples2 = makeIdTriples(index, localVocabOutside2,
                                 {"<b> <upp> <B>", "<a> <upp> <A>"});
   triples2[1].ids()[0] = Id::makeFromLocalVocabIndex(
@@ -893,7 +898,7 @@ TEST_F(DeltaTriplesTest, DeltaTriplesManager) {
   // dependent on the thread index. Check that the snapshot before in the
   // middle of these updates is as expected.
   auto insertAndDelete = [&](size_t threadIdx) {
-    LocalVocab localVocab;
+    LocalVocab localVocab = makeLocalVocab();
     LocatedTriplesSharedState beforeUpdate =
         deltaTriplesManager.getCurrentLocatedTriplesSharedState();
     for (size_t i = 0; i < numIterations; ++i) {
@@ -1013,7 +1018,7 @@ TEST_F(DeltaTriplesTest, LocatedTriplesSharedState) {
   EXPECT_THAT(copiedSnapshotBeforeUpdate2, Snapshot(0, 0));
 
   // Modifying the delta triples increases the index_.
-  LocalVocab localVocab;
+  LocalVocab localVocab = makeLocalVocab();
   auto triplesToInsert = makeIdTriples(index, localVocab, {"<A> <B> <C>"});
   deltaTriples.insertTriples(cancellationHandle, std::move(triplesToInsert));
 
@@ -1123,15 +1128,9 @@ TEST_F(DeltaTriplesTest, storeAndRestoreFromEmptySet) {
       0,
   };
 
-  std::array<char, expectedContent.size()> actualContent{};
-
-  std::ifstream tmpFileStream{tmpFile.string(), std::ios::binary};
-  tmpFileStream.read(actualContent.data(), actualContent.size());
-  EXPECT_TRUE(tmpFileStream.good());
-  EXPECT_EQ(tmpFileStream.peek(), std::char_traits<char>::eof());
-  tmpFileStream.close();
-
-  ASSERT_EQ(expectedContent, actualContent);
+  // Compare the content and the exact size of the file.
+  ASSERT_THAT(qlever::util::readBinaryFile(tmpFile),
+              ::testing::ElementsAreArray(expectedContent));
 
   // Check if restoring from empty file works
   EXPECT_NO_THROW(deltaTriples.readFromDisk());
@@ -1330,7 +1329,7 @@ TEST_F(DeltaTriplesTest, vacuum) {
       std::make_shared<ad_utility::CancellationHandle<>>();
   DeltaTriples deltaTriples(testQec->getIndex());
   auto& index = testQec->getIndex().getImpl();
-  LocalVocab localVocab;
+  LocalVocab localVocab = makeLocalVocab();
 
   // Insertions of triples in the index.
   deltaTriples.insertTriples(
@@ -1372,7 +1371,7 @@ TEST_F(DeltaTriplesTest, remapId) {
   auto B = &makeBlankNodeId<>;
   const IndexImpl& index = testQec->getIndex().getImpl();
   qlever::indexRebuilder::IndexRebuildMapping idMapping;
-  LocalVocab localVocab;
+  LocalVocab localVocab = makeLocalVocab();
 
   auto getLocalVocabId = ad_utility::testing::makeGetLocalVocabId();
   LocalVocabEntry sourceEntry = localVocabEntryFromStringRepresentation(
@@ -1458,7 +1457,7 @@ TEST_F(DeltaTriplesTest, addFromSnapshotDiff) {
   DeltaTriples deltaTriples(testQec->getIndex());
   auto& index = testQec->getIndex();
   auto getId = ad_utility::testing::makeGetId(index);
-  LocalVocab localVocab;
+  LocalVocab localVocab = makeLocalVocab();
 
   Id x = getId("<x>");
   Id anon = getId("<anon>");
@@ -1498,9 +1497,9 @@ TEST_F(DeltaTriplesTest, addFromSnapshotDiff) {
   qlever::indexRebuilder::IndexRebuildMapping idMapping = simulateRebuild(
       originalVocab, blankNodeBlocks, index.getBlankNodeManager()->minIndex_);
 
-  newDeltaTriples.addFromSnapshotDiff(*originalSnapshot, *newSnapshot,
-                                      idMapping, std::move(cancellationHandle),
-                                      tracer);
+  newDeltaTriples.addFromSnapshotDiff(index.getImpl(), *originalSnapshot,
+                                      *newSnapshot, idMapping,
+                                      std::move(cancellationHandle), tracer);
   ASSERT_NO_THROW(
       newDeltaTriples.getLocatedTriplesForPermutation(Permutation::SPO)
           .numTriplesForTesting());
@@ -1587,7 +1586,7 @@ TEST_F(DeltaTriplesTest, addFromSnapshotDiffReanchorsLocalVocabEntries) {
   {
     Index oldIndex = makeTestIndex(prefix + "-old", "<x> <y> <z> .");
     DeltaTriples oldDeltaTriples(oldIndex);
-    LocalVocab localVocab;
+    LocalVocab localVocab = makeLocalVocab();
 
     // The snapshot is taken BEFORE the update, so the rebuild mapping is
     // empty and the word below is carried over as a local vocab entry.
@@ -1607,9 +1606,9 @@ TEST_F(DeltaTriplesTest, addFromSnapshotDiffReanchorsLocalVocabEntries) {
     EXPECT_THAT(entries, ::testing::Not(::testing::IsEmpty()));
 
     qlever::indexRebuilder::IndexRebuildMapping emptyMapping{};
-    newDeltaTriples.addFromSnapshotDiff(*originalSnapshot, *newSnapshot,
-                                        emptyMapping, cancellationHandle,
-                                        tracer);
+    newDeltaTriples.addFromSnapshotDiff(oldIndex.getImpl(), *originalSnapshot,
+                                        *newSnapshot, emptyMapping,
+                                        cancellationHandle, tracer);
   }  // The old index is destroyed here, just like after a real index swap.
 
   // Find the carried local vocab entry among the located triples.
@@ -1630,5 +1629,44 @@ TEST_F(DeltaTriplesTest, addFromSnapshotDiffReanchorsLocalVocabEntries) {
                       newIndex.getImpl().getLocalVocabContext());
   EXPECT_EQ(carried->positionInVocab(), fresh.positionInVocab());
   EXPECT_EQ(*carried, fresh);
+}
+
+// Test that `addFromSnapshotDiff` carries over the internal triples with the
+// correct order of their columns. This is a regression test: the internal
+// triples are only located in the PSO and POS permutations, and the triples of
+// the diff used to be returned in PSO order instead of SPO order, which
+// swapped their subject and predicate.
+TEST_F(DeltaTriplesTest, addFromSnapshotDiffKeepsColumnsOfInternalTriples) {
+  auto cancellationHandle =
+      std::make_shared<ad_utility::CancellationHandle<>>();
+  ad_utility::timer::TimeTracer tracer{"testInternalTriples"};
+  auto& index = testQec->getIndex();
+  auto getId = ad_utility::testing::makeGetId(index);
+  DeltaTriples deltaTriples(index);
+  IdTriple<0> internalTriple{std::array{getId("<x>"), getId("<next>"),
+                                        getId("<anon>"),
+                                        getId(std::string{DEFAULT_GRAPH_IRI})}};
+
+  // Insert an internal triple after the snapshot that the rebuild starts from.
+  auto originalSnapshot = deltaTriples.getLocatedTriplesSharedStateCopy();
+  deltaTriples.insertInternalTriplesForTesting(cancellationHandle,
+                                               {internalTriple});
+  auto newSnapshot = deltaTriples.getLocatedTriplesSharedStateCopy();
+
+  // The `Id`s of the existing index are not changed by an empty mapping.
+  DeltaTriples newDeltaTriples(index);
+  newDeltaTriples.addFromSnapshotDiff(
+      index.getImpl(), *originalSnapshot, *newSnapshot,
+      qlever::indexRebuilder::IndexRebuildMapping{}, cancellationHandle,
+      tracer);
+  EXPECT_THAT(newDeltaTriples, NumTriples(0, 0, 0, 1, 0));
+  auto state = newDeltaTriples.getLocatedTriplesSharedStateCopy();
+  for (auto permutation : Permutation::INTERNAL) {
+    EXPECT_TRUE(state->getLocatedTriplesForPermutation<true>(permutation)
+                    .isLocatedTriple(internalTriple.permute(
+                                         Permutation::toKeyOrder(permutation)),
+                                     true))
+        << Permutation::toString(permutation);
+  }
 }
 #endif
