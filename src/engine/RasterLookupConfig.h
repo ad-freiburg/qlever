@@ -15,6 +15,7 @@
 #include <variant>
 #include <vector>
 
+#include "backports/three_way_comparison.h"
 #include "engine/raster/RasterFile.h"
 #include "rdfTypes/Variable.h"
 
@@ -31,6 +32,9 @@ struct RasterLookupConfiguration {
     // (see `RasterLookup::getUpdatedQueryExecutionTreeWithFilterFactsApplied`).
     // Pixels with other values are left out. Not set by the query itself.
     std::optional<qlever::raster::AllowedValues> allowedValues_;
+
+    QL_DEFINE_DEFAULTED_EQUALITY_OPERATOR(Band, number_, variable_,
+                                          allowedValues_)
   };
 
   // The name of a raster (see `qlever::raster::rasterFilePath`), or the

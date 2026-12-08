@@ -9,6 +9,8 @@
 
 #include "engine/filterFacts/Canonicalizer.h"
 
+#include <cmath>
+
 #include "engine/sparqlExpressions/NaryExpression.h"
 #include "engine/sparqlExpressions/QueryRewriteExpressionHelpers.h"
 #include "engine/sparqlExpressions/RelationalExpressionHelpers.h"
@@ -253,7 +255,10 @@ std::optional<VariableComparison> toVariableComparison(
                    Comparison comparison) -> std::optional<VariableComparison> {
     auto variable = variableSide.getVariableOrNullopt();
     auto numbers = getNumbers(numberSide, defs);
-    if (!variable.has_value() || !numbers.has_value() || numbers->size() != 1) {
+    // A comparison with NaN stays `Opaque`, because NaN cannot be sorted with
+    // other numbers.
+    if (!variable.has_value() || !numbers.has_value() || numbers->size() != 1 ||
+        std::isnan(numbers->front())) {
       return std::nullopt;
     }
     return VariableComparison{std::move(variable).value(), comparison,
@@ -296,7 +301,8 @@ bool collectComparisons(const SparqlExpression& expression,
     }
     for (const auto& child : expression.children().subspan(1)) {
       auto numbers = getNumbers(*child, defs);
-      if (!numbers.has_value() || numbers->size() != 1) {
+      if (!numbers.has_value() || numbers->size() != 1 ||
+          std::isnan(numbers->front())) {
         return false;
       }
       comparisons.push_back(VariableComparison{variable.value(), Comparison::EQ,

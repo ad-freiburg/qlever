@@ -338,11 +338,8 @@ struct ToOgrGeometry {
 // value a FILTER compares. A `double` loses its lowest bits there, and a value
 // of an integer band is stored as an integer.
 double valueAsStoredInId(double value, bool isInteger) {
-  if (isInteger) {
-    return static_cast<double>(
-        Id::makeFromInt(static_cast<int64_t>(value)).getInt());
-  }
-  return Id::makeFromDouble(value).getDouble();
+  Id id = valueToId(value, isInteger);
+  return isInteger ? static_cast<double>(id.getInt()) : id.getDouble();
 }
 
 // Return whether the value of a pixel in a band with a condition is allowed.

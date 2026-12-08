@@ -83,11 +83,7 @@ qlever::raster::PixelTable lookupPixels(
 // The number of cells that are written between two cancellation checks.
 constexpr size_t CHUNK_SIZE = 10'000;
 
-// The `Id` of a pixel value: Int for integer bands and Double for all others.
-Id valueToId(double value, bool isInteger) {
-  return isInteger ? Id::makeFromInt(static_cast<int64_t>(value))
-                   : Id::makeFromDouble(value);
-}
+using qlever::raster::valueToId;
 
 // The name of the raster in a row of a variable dataset: the content of a
 // literal, or the name in a dataset IRI. Nothing for other `Id`s (UNDEF,
@@ -145,8 +141,9 @@ std::string bandNumbers(
   });
 }
 
-// The rules of the bands that have one, for example " band 2 allows (35, 60]".
-// The numbers are written in full, because `StrCat` keeps only 6 digits.
+// Return the rules of the bands that have one, for example
+// " band 2 allows (35, 60]". The numbers are written in full, because `StrCat`
+// keeps only 6 digits.
 std::string bandRules(
     const std::vector<RasterLookupConfiguration::Band>& bands) {
   std::string result;
@@ -222,8 +219,9 @@ void addStatisticsToDetails(RuntimeInformation& runtimeInfo,
   }
 }
 
-// The values that `comparison` allows, for example `(35, inf]` for `?x > 35`.
-// The infinite ends are included, because `inf > 35` is true in a FILTER.
+// Return the values that `comparison` allows, for example `(35, inf]` for
+// `?x > 35`. The infinite ends are included, because `inf > 35` is true in a
+// FILTER.
 qlever::raster::ValueRange toValueRange(
     const filterFacts::VariableComparison& comparison) {
   using enum valueIdComparators::Comparison;
@@ -262,8 +260,8 @@ bool isEmpty(const qlever::raster::ValueRange& range) {
           !(range.includesLower_ && range.includesUpper_));
 }
 
-// The values that lie in both `a` and `b`, or `std::nullopt` if there are none.
-// An end is included if every range that ends there includes it.
+// Return the values that lie in both `a` and `b`, or `std::nullopt` if there
+// are none. An end is included if every range that ends there includes it.
 std::optional<qlever::raster::ValueRange> intersectValueRanges(
     const qlever::raster::ValueRange& a, const qlever::raster::ValueRange& b) {
   qlever::raster::ValueRange result;
@@ -279,8 +277,9 @@ std::optional<qlever::raster::ValueRange> intersectValueRanges(
   return result;
 }
 
-// The values that lie in none of `ranges` (except NaN), as a list of ranges.
-// For example, `[-inf, 3) (3, 5) (5, inf]` for `[3, 3] [5, 5]`.
+// Return the values that lie in none of `ranges` (except NaN), as a list of
+// ranges. For example, it returns `[-inf, 3) (3, 5) (5, inf]` for
+// `[3, 3] [5, 5]`.
 std::vector<qlever::raster::ValueRange> complementOfRanges(
     std::vector<qlever::raster::ValueRange> ranges) {
   using qlever::raster::ValueRange;
@@ -320,9 +319,21 @@ std::vector<qlever::raster::ValueRange> complementOfRanges(
   return result;
 }
 
-// The values that `disjunction` allows: those in at least one range of its
-// comparisons. If it is negated, the values in none of these ranges and NaN,
-// because a negated comparison like `NaN != 3` is true for NaN.
+// Return the values in at least one of `ranges` as a sorted list of ranges
+// that do not overlap. For example, `[-inf, 10) (5, inf]` becomes
+// `[-inf, inf]`. Then the same values always give the same list, and
+// intersecting a list with itself gives it back unchanged.
+std::vector<qlever::raster::ValueRange> mergeRanges(
+    std::vector<qlever::raster::ValueRange> ranges) {
+  // The gaps between the gaps are the merged ranges, because the complement is
+  // always sorted and without overlaps.
+  return complementOfRanges(complementOfRanges(std::move(ranges)));
+}
+
+// Return the values that `disjunction` allows, which are those in at least one
+// range of its comparisons. If it is negated, return the values in none of
+// these ranges and NaN, because a negated comparison like `NaN != 3` is true
+// for NaN.
 qlever::raster::AllowedValues toAllowedValues(
     const filterFacts::VariableComparisonDisjunction& disjunction) {
   qlever::raster::AllowedValues result;
@@ -330,15 +341,18 @@ qlever::raster::AllowedValues toAllowedValues(
        disjunction.comparisons_) {
     result.ranges_.push_back(toValueRange(comparison));
   }
+  // A complement is already sorted and without overlaps.
   if (disjunction.isNegated_) {
     result.ranges_ = complementOfRanges(std::move(result.ranges_));
     result.allowsNaN_ = true;
+  } else {
+    result.ranges_ = mergeRanges(std::move(result.ranges_));
   }
   return result;
 }
 
-// The values that both `allowedValues` and `newValues` allow. A band without a
-// rule (`std::nullopt`) allows every value.
+// Return the values that both `allowedValues` and `newValues` allow. A band
+// without a rule (`std::nullopt`) allows every value.
 qlever::raster::AllowedValues intersectAllowedValues(
     const std::optional<qlever::raster::AllowedValues>& allowedValues,
     const qlever::raster::AllowedValues& newValues) {
@@ -356,6 +370,73 @@ qlever::raster::AllowedValues intersectAllowedValues(
   }
   result.allowsNaN_ = allowedValues.value().allowsNaN_ && newValues.allowsNaN_;
   return result;
+}
+
+// Return `range` as a readable condition on `name`, for example `?x = 3`,
+// `?x > 35` or `30 < ?x <= 50`. An infinite end is left out, because it is no
+// bound.
+std::string describeRange(std::string_view name,
+                          const qlever::raster::ValueRange& range) {
+  constexpr double inf = std::numeric_limits<double>::infinity();
+  if (range.lower_ == range.upper_) {
+    return absl::StrFormat("%s = %g", name, range.lower_);
+  }
+  if (range.lower_ == -inf && range.upper_ == inf) {
+    return absl::StrCat(name, " is a number");
+  }
+  if (range.upper_ == inf) {
+    return absl::StrFormat("%s %s %g", name, range.includesLower_ ? ">=" : ">",
+                           range.lower_);
+  }
+  std::string upper = absl::StrFormat(
+      "%s %s %g", name, range.includesUpper_ ? "<=" : "<", range.upper_);
+  if (range.lower_ == -inf) {
+    return upper;
+  }
+  return absl::StrFormat("%g %s %s", range.lower_,
+                         range.includesLower_ ? "<=" : "<", upper);
+}
+
+// Return `ranges` as a readable condition on `name`, for example
+// `?x in {1, 4}` or `(?x < 5 or ?x > 40)`. With `isNegated`, return the
+// opposite condition, for example `?x not in {1, 4}`.
+std::string describeValues(
+    std::string_view name,
+    const std::vector<qlever::raster::ValueRange>& ranges, bool isNegated) {
+  using qlever::raster::ValueRange;
+  if (ql::ranges::all_of(ranges, [](const ValueRange& range) {
+        return range.lower_ == range.upper_;
+      })) {
+    if (ranges.size() == 1) {
+      return absl::StrFormat("%s %s %g", name, isNegated ? "!=" : "=",
+                             ranges.front().lower_);
+    }
+    auto formatValue = [](std::string* out, const ValueRange& range) {
+      absl::StrAppendFormat(out, "%g", range.lower_);
+    };
+    return absl::StrCat(name, isNegated ? " not in {" : " in {",
+                        absl::StrJoin(ranges, ", ", formatValue), "}");
+  }
+  auto formatRange = [name](std::string* out, const ValueRange& range) {
+    out->append(describeRange(name, range));
+  };
+  std::string text = absl::StrJoin(ranges, " or ", formatRange);
+  if (isNegated) {
+    return absl::StrCat("not (", text, ")");
+  }
+  return ranges.size() > 1 ? absl::StrCat("(", text, ")") : text;
+}
+
+// Return `allowedValues` as a readable condition on `name`. A rule that allows
+// NaN comes from a negation like `?x NOT IN (1, 4)`, so it is described by the
+// values it leaves out, which are fewer.
+std::string describeRule(std::string_view name,
+                         const qlever::raster::AllowedValues& allowedValues) {
+  if (allowedValues.allowsNaN_) {
+    return describeValues(name, complementOfRanges(allowedValues.ranges_),
+                          true);
+  }
+  return describeValues(name, allowedValues.ranges_, false);
 }
 
 }  // namespace
@@ -456,8 +537,20 @@ std::string RasterLookup::getDescriptor() const {
                      [](const std::string& name) { return name; },
                      [](const Variable& variable) { return variable.name(); }},
                  config_.dataset_);
+  // The rules from a FILTER, for example ` where ?x > 35 and ?y in {1, 4}`.
+  std::vector<std::string> conditions;
+  for (const RasterLookupConfiguration::Band& band : config_.bands_) {
+    if (band.allowedValues_.has_value()) {
+      conditions.push_back(
+          describeRule(band.variable_.name(), band.allowedValues_.value()));
+    }
+  }
+  std::string where =
+      conditions.empty()
+          ? ""
+          : absl::StrCat(" where ", absl::StrJoin(conditions, " and "));
   return absl::StrCat("RasterLookup ", dataset, " bands ",
-                      bandNumbers(config_.bands_), bandRules(config_.bands_),
+                      bandNumbers(config_.bands_), where,
                       config_.radius_.has_value()
                           ? absl::StrCat(" radius ", config_.radius_.value())
                           : "");
@@ -530,13 +623,7 @@ RasterLookup::getUpdatedQueryExecutionTreeWithFilterFactsApplied(
   }
   // Nothing changes if no condition was on a band, or if this lookup already
   // has these rules, for example when the same FILTER is built again.
-  bool rulesChanged = false;
-  for (size_t index = 0; index < bands.size(); ++index) {
-    if (bands[index].allowedValues_ != config_.bands_[index].allowedValues_) {
-      rulesChanged = true;
-    }
-  }
-  if (!rulesChanged) {
+  if (bands == config_.bands_) {
     return std::nullopt;
   }
   RasterLookupConfiguration config = config_;

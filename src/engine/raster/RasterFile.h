@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "backports/three_way_comparison.h"
+#include "global/Id.h"
 #include "rdfTypes/GeoPoint.h"
 #include "util/ContainersWithAllocator.h"
 #include "util/Timer.h"
@@ -33,6 +34,14 @@ struct BandValues {
   qlm::vector<double> values_;
   qlm::vector<uint8_t> isNoData_;
 };
+
+// Return the `Id` of a band value: an integer for an integer band and a
+// double for all others. The result rows store this `Id`, and the rules of a
+// lookup check the number in it, so both always agree.
+inline Id valueToId(double value, bool isInteger) {
+  return isInteger ? Id::makeFromInt(static_cast<int64_t>(value))
+                   : Id::makeFromDouble(value);
+}
 
 // How exactly the centers of the pixels are computed. With `APPROXIMATE`, only
 // some centers are converted exactly and the others are computed from them,
