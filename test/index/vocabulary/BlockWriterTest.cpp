@@ -7,7 +7,6 @@
 // You may not use this file except in compliance with the Apache 2.0 License,
 // which can be found in the `LICENSE` file at the root of the QLever project.
 
-#include <absl/base/casts.h>
 #include <absl/cleanup/cleanup.h>
 #include <absl/strings/str_cat.h>
 #include <gmock/gmock.h>
@@ -17,6 +16,7 @@
 #include <string>
 #include <vector>
 
+#include "../../printers/GeometryInfoPrinters.h"
 #include "../../util/FileTestHelpers.h"
 #include "../../util/GTestHelpers.h"
 #include "VocabularyTestHelpers.h"
@@ -264,10 +264,10 @@ TEST(GeoBlockWriter, sameFilesAndIndicesWithGrid) {
   auto cleanupB = vocabulary_test::makeVocabFileCleanup<GV>(filenameB);
 
   // Points, lines, small polygons, polygons that span several cells (a few of
-  // them large), multi geometries and invalid literals, ordered by their cell,
-  // more than two blocks of them. Many corners lie on the boundaries of the
-  // cells (multiples of 90 degrees of longitude and of 45 degrees of
-  // latitude).
+  // them large), multi geometries, literals that only `libspatialjoin` rejects
+  // (trailing input) and invalid literals, ordered by their cell, more than
+  // two blocks of them. Many corners lie on the boundaries of the cells
+  // (multiples of 90 degrees of longitude and of 45 degrees of latitude).
   //
   // NOTE: Most polygons are tiny, also those that span several cells (around a
   // corner of the cells), because the geometry store is expensive for polygons
@@ -309,7 +309,11 @@ TEST(GeoBlockWriter, sameFilesAndIndicesWithGrid) {
                                 lng + 0.01, " ", lat + 0.01, "))"));
         break;
       default:
-        word = wkt("NOTAGEOMETRY");
+        word = i % 12 == 5
+                   ? wkt("NOTAGEOMETRY")
+                   : wkt(absl::StrCat("LINESTRING(", lng, " ", lat, ", ",
+                                      lng + 0.01, " ", lat, ", ", lng + 0.01,
+                                      " ", lat + 0.01, ") x"));
     }
     auto cell = grid.cellIndexFromWktLiteral(word);
     cellsAndWords.emplace_back(cell, std::move(word));
@@ -370,22 +374,18 @@ TEST(GeoBlockWriter, sameFilesAndIndicesWithGrid) {
   GV vocabularyB;
   vocabularyB.setGeoCellGrid(grid);
   vocabularyB.open(filenameB);
-  using Bytes = std::array<uint8_t, sizeof(ad_utility::GeometryInfo)>;
-  auto withoutStoreId = [](ad_utility::GeometryInfo info) {
-    if (info.getGeometryStoreId().has_value()) {
-      info.setGeometryStoreId(0);
-    }
-    return absl::bit_cast<Bytes>(info);
-  };
   size_t numStored = 0;
   for (uint64_t index : indicesA) {
     auto infoA = vocabularyA.getGeoInfo(index);
     auto infoB = vocabularyB.getGeoInfo(index);
-    ASSERT_EQ(infoA.has_value(), infoB.has_value());
-    if (infoA.has_value()) {
-      EXPECT_EQ(withoutStoreId(infoA.value()), withoutStoreId(infoB.value()));
-      numStored += infoA.value().getGeometryStoreId().has_value();
+    // Give `infoB` the ID of `infoA` if both are stored, then compare all
+    // fields.
+    if (infoA.has_value() && infoA->getGeometryStoreId().has_value() &&
+        infoB.has_value() && infoB->getGeometryStoreId().has_value()) {
+      infoB->setGeometryStoreId(infoA->getGeometryStoreId()->id_);
+      ++numStored;
     }
+    EXPECT_EQ(::testing::PrintToString(infoA), ::testing::PrintToString(infoB));
   }
   EXPECT_GT(numStored, 0u);
 

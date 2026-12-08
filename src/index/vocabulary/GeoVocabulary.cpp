@@ -58,6 +58,29 @@ class GeometryStoreParser : public sj::WKTParserBase<sj::ParseJob> {
   // No worker threads, so there is no queue to process.
   QL_EXCLUDE_FROM_COVERAGE void processQueue(size_t) override {}
 };
+
+// Log a warning for each kind of WKT literal that the geometry preprocessing
+// of a writer of the `GeoVocabulary` could not fully process.
+void logSkippedGeometries(size_t numInvalidGeometries,
+                          size_t numInvalidPolygonArea,
+                          size_t numRejectedGeometries) {
+  if (numInvalidGeometries > 0) {
+    AD_LOG_WARN << "Geometry preprocessing skipped " << numInvalidGeometries
+                << " invalid WKT literal"
+                << (numInvalidGeometries == 1 ? "" : "s") << std::endl;
+  }
+  if (numInvalidPolygonArea > 0) {
+    AD_LOG_WARN << "Geometry preprocessing could not compute the area for "
+                << numInvalidPolygonArea << " malformed polygon geometr"
+                << (numInvalidPolygonArea == 1 ? "y" : "ies") << std::endl;
+  }
+  if (numRejectedGeometries > 0) {
+    AD_LOG_WARN << "Geometry preprocessing could not add "
+                << numRejectedGeometries << " WKT literal"
+                << (numRejectedGeometries == 1 ? "" : "s")
+                << " to the geometry store of the spatial join" << std::endl;
+  }
+}
 }  // namespace
 
 // ____________________________________________________________________________
@@ -385,22 +408,8 @@ void GeoVocabulary<V>::WordWriter::finishImpl() {
   geoInfoFile_.close();
   geometryStore_->flush();
 
-  if (numInvalidGeometries_ > 0) {
-    AD_LOG_WARN << "Geometry preprocessing skipped " << numInvalidGeometries_
-                << " invalid WKT literal"
-                << (numInvalidGeometries_ == 1 ? "" : "s") << std::endl;
-  }
-  if (numInvalidPolygonArea_ > 0) {
-    AD_LOG_WARN << "Geometry preprocessing could not compute the area for "
-                << numInvalidPolygonArea_ << " malformed polygon geometr"
-                << (numInvalidPolygonArea_ == 1 ? "y" : "ies") << std::endl;
-  }
-  if (numRejectedGeometries_ > 0) {
-    AD_LOG_WARN << "Geometry preprocessing could not add "
-                << numRejectedGeometries_ << " WKT literal"
-                << (numRejectedGeometries_ == 1 ? "" : "s")
-                << " to the geometry store of the spatial join" << std::endl;
-  }
+  logSkippedGeometries(numInvalidGeometries_, numInvalidPolygonArea_,
+                       numRejectedGeometries_);
 }
 
 // ____________________________________________________________________________
@@ -557,22 +566,8 @@ void GeoVocabulary<V>::BlockWriter::finishImpl() {
   pendingWrites_.clear();
   geoInfoFile_.close();
   geometryStore_->flush();
-  if (numInvalidGeometries_ > 0) {
-    AD_LOG_WARN << "Geometry preprocessing skipped " << numInvalidGeometries_
-                << " invalid WKT literal"
-                << (numInvalidGeometries_ == 1 ? "" : "s") << std::endl;
-  }
-  if (numInvalidPolygonArea_ > 0) {
-    AD_LOG_WARN << "Geometry preprocessing could not compute the area for "
-                << numInvalidPolygonArea_ << " malformed polygon geometr"
-                << (numInvalidPolygonArea_ == 1 ? "y" : "ies") << std::endl;
-  }
-  if (numRejectedGeometries_ > 0) {
-    AD_LOG_WARN << "Geometry preprocessing could not add "
-                << numRejectedGeometries_ << " WKT literal"
-                << (numRejectedGeometries_ == 1 ? "" : "s")
-                << " to the geometry store of the spatial join" << std::endl;
-  }
+  logSkippedGeometries(numInvalidGeometries_, numInvalidPolygonArea_,
+                       numRejectedGeometries_);
 }
 
 // ____________________________________________________________________________
