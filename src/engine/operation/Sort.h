@@ -104,34 +104,22 @@ class Sort : public Operation {
   makeTreeWithStrippedColumns(
       const std::set<Variable>& requestedVariables) const override;
 
+  // Return the cache key of a `Sort` with the given `sortColumns` and a subtree
+  // with the given `subtreeCacheKey` (the full cache key, including a
+  // `LIMIT`). Operations that can produce a sorted result directly can use
+  // this, s.t. their sorted results share the cache entries with an explicit
+  // `Sort` of their unsorted result.
+  static qlm::string makeCacheKey(
+      ql::span<const ColumnIndex> sortColumns, std::string_view subtreeCacheKey,
+      const ad_utility::AllocatorWithLimit<Id>& alloc);
+
  private:
   [[nodiscard]] bool isDeterministicImpl() const override { return true; }
 
   std::unique_ptr<Operation> cloneImpl() const override;
 
+  // Sort the result of the subtree using `sortHelpers::sortResult`.
   virtual Result computeResult(bool requestLaziness) override;
-
-  // Sort in memory, using `IdTableUtils::sort`.
-  Result computeResultInMemory(IdTable idTable, LocalVocab localVocab) const;
-
-  // Sort externally, using `CompressedExternalIdTableSorter`, using the value
-  // of `sort-in-memory-threshold` as memory limit.
-  //
-  // The `collectedBlocks` are the blocks that have already been read from
-  // `input` (until the `sort-in-memory-threshold` was exceeded),
-  // `mergedLocalVocab` is the merged local vocabs for these blocks, and the
-  // remaining blocks to be read are provided via `it` and `end`. The shared
-  // pointer `input` is provided so that its resources can be freed once all
-  // blocks have been pushed to the external sorter.
-  //
-  // NOTE: `Iterator` and `Sentinel` are separate template types because C++20
-  // ranges (like `InputRangeFromGet`) use different types for begin and end.
-  template <typename Iterator, typename Sentinel>
-  Result computeResultExternal(std::vector<IdTable> collectedBlocks,
-                               LocalVocab mergedLocalVocab, Iterator it,
-                               Sentinel end,
-                               std::shared_ptr<const Result> input,
-                               bool requestLaziness) const;
 
   [[nodiscard]] VariableToColumnMap computeVariableToColumnMap()
       const override {

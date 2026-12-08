@@ -239,6 +239,19 @@ TEST(Sort, SimpleMemberFunctions) {
   }
 }
 
+// Test that `Sort::makeCacheKey` yields the cache key of a `Sort`.
+TEST(Sort, makeCacheKey) {
+  auto alloc = ad_utility::testing::makeAllocator();
+  EXPECT_EQ(
+      Sort::makeCacheKey(std::vector<ColumnIndex>{2, 0}, "subtree", alloc),
+      "SORT(internal) on columns:asc(2) asc(0) \nsubtree");
+
+  Sort s = makeSort(makeIdTableFromVector({{0, 1}, {0, 2}}), {1, 0});
+  EXPECT_EQ(s.getCacheKey(),
+            Sort::makeCacheKey(std::vector<ColumnIndex>{1, 0},
+                               s.getChildren().at(0)->getCacheKey(), alloc));
+}
+
 // _____________________________________________________________________________
 TEST(Sort, checkSortedCloneIsProperlyHandled) {
   {
@@ -346,7 +359,7 @@ TEST(Sort, cloneKeepsHiddenVariablesHidden) {
 
 // Test external sorting with lazy input (multiple IdTable blocks). The test
 // uses 4 blocks where block 3 exceeds the threshold, so block 4 exercises the
-// "remaining blocks" loop in `computeResultExternal`.
+// "remaining blocks" loop in `SortContext::sortExternally`.
 TEST(Sort, externalSortLazyInput) {
   // The inputs of this test are so small that the memory limit of the external
   // sorter would report false positives.

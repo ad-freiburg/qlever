@@ -13,6 +13,7 @@
 #include "engine/QueryExecutionTree.h"
 #include "engine/SpatialJoinCachedIndex.h"
 #include "engine/VariableToColumnMap.h"
+#include "engine/operation/SortHelpers.h"
 #include "global/RuntimeParameters.h"
 #include "parser/GraphPatternOperation.h"
 #include "util/Algorithm.h"
@@ -914,16 +915,7 @@ void Operation::getExternalValues(
 
 // _____________________________________________________________________________
 bool Operation::isSortedBy(ql::span<const ColumnIndex> sortColumns) const {
-  auto inputSortedOn = resultSortedOn();
-  if (sortColumns.size() > inputSortedOn.size()) {
-    return false;
-  }
-  for (size_t i = 0; i < sortColumns.size(); ++i) {
-    if (sortColumns[i] != inputSortedOn[i]) {
-      return false;
-    }
-  }
-  return true;
+  return qlever::sortHelpers::isSortedBy(resultSortedOn(), sortColumns);
 }
 
 // _____________________________________________________________________________
