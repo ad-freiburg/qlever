@@ -357,13 +357,17 @@ size_t SpatialJoin::getCostEstimate() {
 }
 
 namespace {
-// Return `a * b`, or the largest `uint64_t` if the product does not fit.
+// Return `a * b`, or a quarter of the largest `uint64_t` if the product is
+// larger than that.
 //
-// NOTE: A product that wraps around can become arbitrarily small. The query
+// NOTE 1: A product that wraps around can become arbitrarily small. The query
 // planner then prefers a `SpatialJoin` of two huge inputs (for example, all
 // geometries of OSM with all geometries of OSM) to every reasonable plan.
+//
+// NOTE 2: The limit leaves room for adding up the estimates of several
+// operations (like `toSaturatedInt` in `TransitivePathBase.cpp`).
 uint64_t multiplyWithSaturation(uint64_t a, uint64_t b) {
-  constexpr auto max = std::numeric_limits<uint64_t>::max();
+  constexpr auto max = std::numeric_limits<uint64_t>::max() / 4;
   return b != 0 && a > max / b ? max : a * b;
 }
 }  // namespace

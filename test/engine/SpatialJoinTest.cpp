@@ -1443,11 +1443,13 @@ TEST(SpatialJoin, InvalidGeometriesAreExcludedFromNonEmptyCheck) {
                   "invalid or unsupported geometry literals (?b: 2)")));
 }
 
-// Test that the size estimate of a `SpatialJoin` saturates if the product of
-// the size estimates of its children does not fit into 64 bits.
+// Test that the size estimate of a `SpatialJoin` saturates at a quarter of the
+// largest `uint64_t` if the product of the size estimates of its children is
+// larger than that.
 TEST(SpatialJoin, SizeEstimateSaturates) {
   auto* qec = ad_utility::testing::getQec();
   constexpr auto max = std::numeric_limits<uint64_t>::max();
+  constexpr auto saturated = max / 4;
 
   // Two children with one point each. Return a `SpatialJoin` of them (with at
   // most `maxResults` results per row of the left child if specified) after
@@ -1481,15 +1483,15 @@ TEST(SpatialJoin, SizeEstimateSaturates) {
   EXPECT_EQ(makeSpatialJoin(1'000'000, 1'000'000)->getSizeEstimate(),
             1'000'000'000'000 / SPATIAL_JOIN_MAX_DIST_SIZE_ESTIMATE);
 
-  // The product of the numbers of geometries of OSM does not fit (it is
+  // The product of the numbers of geometries of OSM saturates (it is
   // `1.5 * 10^20`, which wrapped around to a much smaller number before).
   constexpr uint64_t numGeometries = 12'263'925'132;
   EXPECT_EQ(makeSpatialJoin(numGeometries, numGeometries)->getSizeEstimate(),
-            max / SPATIAL_JOIN_MAX_DIST_SIZE_ESTIMATE);
+            saturated / SPATIAL_JOIN_MAX_DIST_SIZE_ESTIMATE);
 
   // The same for the estimate with a maximum number of results per row.
   EXPECT_EQ(makeSpatialJoin(1'000, 1'000, 5)->getSizeEstimate(), 5'000);
-  EXPECT_EQ(makeSpatialJoin(max / 2, 1'000, 5)->getSizeEstimate(), max);
+  EXPECT_EQ(makeSpatialJoin(max / 2, 1'000, 5)->getSizeEstimate(), saturated);
 }
 
 // Test that no geometry of the larger side is added if the smaller side has no
