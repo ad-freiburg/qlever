@@ -76,9 +76,9 @@ QueryExecutionTree::selectedVariablesToColumnIndices(
     std::string varString = var.name();
     if (getVariableColumns().contains(var)) {
       auto columnIndex = getVariableColumns().at(var).columnIndex_;
-      // Remove the question mark from the variable name if requested. Note
-      // that the name of a `Variable` always starts with a question mark.
+      // Remove the question mark from the variable name if requested.
       if (!includeQuestionMark) {
+        AD_CORRECTNESS_CHECK(ql::starts_with(varString, '?'));
         varString = varString.substr(1);
       }
       exportColumns.push_back(

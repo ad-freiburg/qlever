@@ -260,6 +260,9 @@ SubtreePlanVec QueryPlanner::createExecutionTrees(ParsedQuery& pq,
   }
 
   AD_CONTRACT_CHECK(!lastRow.empty());
+  AD_CORRECTNESS_CHECK(!pq._rootGraphPattern._optional,
+                       "The root graph pattern of a query is never OPTIONAL, "
+                       "only the children of an OPTIONAL clause are");
 
   checkCancellation();
 
@@ -312,8 +315,9 @@ SubtreePlanVec QueryPlanner::optimize(
   // candidates. Do one last pass over them.
   optimizer.optimizeCommutatively();
   auto& candidatePlans = optimizer.candidatePlans_;
-  // `optimizeCommutatively` always leaves exactly one row of candidates.
-  AD_CORRECTNESS_CHECK(candidatePlans.size() == 1);
+  AD_CORRECTNESS_CHECK(
+      candidatePlans.size() == 1,
+      "optimizeCommutatively always leaves exactly one row of candidates");
 
   // it might be, that we have not yet applied all the filters
   // (it might be, that the last join was optional and introduced new variables)
@@ -1080,18 +1084,19 @@ ParsedQuery::GraphPattern QueryPlanner::seedFromPropertyPath(
       [this, &left, &right](const std::vector<PropertyPath>& children,
                             PropertyPath::Modifier modifier) {
         using enum PropertyPath::Modifier;
-        if (modifier == ALTERNATIVE) {
-          return seedFromAlternative(left, children, right);
+        switch (modifier) {
+          case ALTERNATIVE:
+            return seedFromAlternative(left, children, right);
+          case INVERSE:
+            AD_CORRECTNESS_CHECK(children.size() == 1);
+            return seedFromPropertyPath(right, children.at(0), left);
+          case NEGATED:
+            return seedFromNegated(left, children, right);
+          case SEQUENCE:
+            return seedFromSequence(left, children, right);
+          default:
+            AD_FAIL();
         }
-        if (modifier == INVERSE) {
-          AD_CORRECTNESS_CHECK(children.size() == 1);
-          return seedFromPropertyPath(right, children.at(0), left);
-        }
-        if (modifier == NEGATED) {
-          return seedFromNegated(left, children, right);
-        }
-        AD_CORRECTNESS_CHECK(modifier == SEQUENCE);
-        return seedFromSequence(left, children, right);
       },
       [this, &left, &right](const PropertyPath& basePath, size_t min,
                             size_t max) {
@@ -2521,6 +2526,10 @@ auto QueryPlanner::createSpatialJoin(const SubtreePlan& a, const SubtreePlan& b,
 
   std::shared_ptr<Operation> op = spatialSubtreePlan._qet->getRootOperation();
   auto spatialJoin = static_cast<SpatialJoin*>(op.get());
+  AD_CORRECTNESS_CHECK(
+      !spatialJoin->isConstructed(),
+      "checkSpatialJoin only selects a SpatialJoin whose children are not yet "
+      "set");
 
   if (jcs.size() > 1) {
     // If a spatial join operation substitutes a geometric relation filter,
