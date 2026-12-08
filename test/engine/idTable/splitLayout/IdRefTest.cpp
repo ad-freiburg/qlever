@@ -9,7 +9,6 @@
 
 #include <gtest/gtest.h>
 
-#include <sstream>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -25,28 +24,16 @@ using namespace columnBasedIdTable::splitLayout;
 using testHelpers::getBitsCompat;
 using testHelpers::sampleIds;
 
-// Test that putting the datatype and the payload of an `Id` together again
-// yields the same `Id`.
-TEST(IdRefTest, datatypeAndPayloadRoundtrip) {
-  for (const Id id : sampleIds()) {
-    auto [datatype, payload] = getBitsCompat(id);
-    EXPECT_EQ(Id::fromBits(datatype, payload), id);
-  }
-}
-
-// Test that a `ConstIdRef` converts to the referenced `Id` and mirrors its
-// read API, and that an `IdRef` additionally writes through.
-TEST(IdRefTest, conversionAndReadApi) {
+// Test that a `ConstIdRef` converts to the referenced `Id`, and that an `IdRef`
+// additionally writes through. That both read every value like the `Id` is
+// tested in `IdReadMixinTest.cpp`.
+TEST(IdRefTest, conversion) {
   for (const Id id : sampleIds()) {
     auto [datatype, payload] = getBitsCompat(id);
 
     // The const proxy reads the referenced id.
     const ConstIdRef constRef{&payload, &datatype};
     EXPECT_EQ(static_cast<Id>(constRef), id);
-    EXPECT_EQ(constRef.getDatatype(), id.getDatatype());
-    EXPECT_EQ(constRef.getBits(), id.getBits());
-    EXPECT_EQ(constRef.getPayloadBits(), payload);
-    EXPECT_EQ(constRef.isUndefined(), id.isUndefined());
     EXPECT_TRUE(constRef == id);
     EXPECT_TRUE(id == constRef);
 
@@ -132,19 +119,6 @@ TEST(IdRefTest, comparisonOperators) {
   EXPECT_TRUE(boolRef < intRef);
 }
 
-// Test that streaming a proxy prints the same as streaming the `Id`.
-TEST(IdRefTest, streamingMatchesId) {
-  for (const Id id : sampleIds()) {
-    auto [datatype, payload] = getBitsCompat(id);
-    const ConstIdRef ref{&payload, &datatype};
-    std::ostringstream refStream;
-    refStream << ref;
-    std::ostringstream idStream;
-    idStream << id;
-    EXPECT_EQ(refStream.str(), idStream.str());
-  }
-}
-
 // Test the restricted reference (what `auto x = column[i];` deduces): It has
 // the read API, can be assigned to only if it is an rvalue, and converts to the
 // full `IdRef`, which writes through for lvalues, too.
@@ -172,13 +146,10 @@ TEST(IdRefTest, restrictedReference) {
     auto [datatype, payload] = getBitsCompat(id);
     const Restricted restricted{&payload, &datatype};
 
-    // The read API is the same as for the full reference, and the restricted
-    // and the full reference can be compared with each other.
+    // The restricted reference converts to the `Id` (its read API is tested in
+    // `IdReadMixinTest.cpp`), and the restricted and the full reference can be
+    // compared with each other.
     EXPECT_EQ(static_cast<Id>(restricted), id);
-    EXPECT_EQ(restricted.getDatatype(), id.getDatatype());
-    EXPECT_EQ(restricted.getBits(), id.getBits());
-    EXPECT_EQ(restricted.getPayloadBits(), payload);
-    EXPECT_EQ(restricted.isUndefined(), id.isUndefined());
     EXPECT_TRUE(restricted == id);
     EXPECT_TRUE(id == restricted);
     const IdRef full{&payload, &datatype};

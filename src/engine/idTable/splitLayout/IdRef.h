@@ -10,12 +10,12 @@
 #ifndef QLEVER_SRC_ENGINE_IDTABLE_SPLITLAYOUT_IDREF_H
 #define QLEVER_SRC_ENGINE_IDTABLE_SPLITLAYOUT_IDREF_H
 
-#include <ostream>
 #include <utility>
 
 #include "backports/concepts.h"
 #include "engine/idTable/splitLayout/SplitLayoutId.h"
 #include "global/Id.h"
+#include "global/IdReadMixin.h"
 #include "util/IsProxy.h"
 
 namespace columnBasedIdTable::splitLayout {
@@ -33,13 +33,18 @@ class BasicIdRef;
 // variable, request the full `BasicIdRef` (`IdRef`) explicitly. A thin,
 // cheap-to-copy pair of pointers, not polymorphic, like `Id` itself.
 //
-// TODO<pas-kes>: Most of the read API below first converts to an `Id` via
-// `toId()`. Assess in the future whether this is necessary, or whether the
-// generated code should be avoided.
+// The getters for the value come from `qlever::IdReadMixin`, which reads the
+// bits directly from the two arrays.
+//
+// TODO<pas-kes>: The comparisons below first convert to an `Id` via `toId()`.
+// Assess in the future whether this is necessary, or whether the generated
+// code should be avoided.
 class BasicIdRefImpl {
  public:
   template <bool IsConst>
-  class BasicIdRefWithRestrictedAccess {
+  class BasicIdRefWithRestrictedAccess
+      : public qlever::IdReadMixin<BasicIdRefWithRestrictedAccess<IsConst>, Id,
+                                   Id::PayloadType> {
    public:
     using PayloadPointer =
         std::conditional_t<IsConst, const Id::PayloadType*, Id::PayloadType*>;
@@ -140,75 +145,15 @@ class BasicIdRefImpl {
       return toId().compareWithoutLocalVocab(other);
     }
 
+    // The three functions that `qlever::IdReadMixin` needs.
     [[nodiscard]] Id::T getBits() const noexcept { return toId().getBits(); }
 
     [[nodiscard]] Id::PayloadType getPayloadBits() const noexcept {
       return *payload_;
     }
 
-    [[nodiscard]] Datatype getDatatype() const noexcept {
-      return static_cast<Datatype>(*datatype_);
-    }
-
-    [[nodiscard]] Id::UndefinedType getUndefined() const noexcept { return {}; }
-
-    [[nodiscard]] bool isUndefined() const noexcept {
-      return toId().isUndefined();
-    }
-
-    [[nodiscard]] double getDouble() const noexcept {
-      return toId().getDouble();
-    }
-
-    [[nodiscard]] int64_t getInt() const noexcept { return toId().getInt(); }
-    [[nodiscard]] bool getBool() const noexcept { return toId().getBool(); }
-
-    [[nodiscard]] std::string_view getBoolLiteral() const noexcept {
-      return toId().getBoolLiteral();
-    }
-
-    [[nodiscard]] VocabIndex getVocabIndex() const noexcept {
-      return toId().getVocabIndex();
-    }
-
-    [[nodiscard]] Id::PayloadType getEncodedVal() const noexcept {
-      return toId().getEncodedVal();
-    }
-
-    [[nodiscard]] TextRecordIndex getTextRecordIndex() const noexcept {
-      return toId().getTextRecordIndex();
-    }
-
-    [[nodiscard]] LocalVocabIndex getLocalVocabIndex() const noexcept {
-      return toId().getLocalVocabIndex();
-    }
-
-    [[nodiscard]] WordVocabIndex getWordVocabIndex() const noexcept {
-      return toId().getWordVocabIndex();
-    }
-
-    [[nodiscard]] BlankNodeIndex getBlankNodeIndex() const noexcept {
-      return toId().getBlankNodeIndex();
-    }
-
-    [[nodiscard]] SecondaryVocabIndex getSecondaryVocabIndex() const noexcept {
-      return toId().getSecondaryVocabIndex();
-    }
-
-    [[nodiscard]] DateYearOrDuration getDate() const noexcept {
-      return toId().getDate();
-    }
-
-    [[nodiscard]] GeoPoint getGeoPoint() const { return toId().getGeoPoint(); }
-    [[nodiscard]] bool isTrivial() const { return toId().isTrivial(); }
-
-    [[nodiscard]] bool canBeComparedBitwise() const {
-      return toId().canBeComparedBitwise();
-    }
-
-    template <typename Visitor>
-    decltype(auto) visit(Visitor&& visitor) const {
-      return toId().visit(AD_FWD(visitor));
+    [[nodiscard]] Id::DatatypeType getDatatypeBits() const noexcept {
+      return *datatype_;
     }
 
     // Comparisons. Only one side needs to be a `BasicIdRefWithRestrictedAccess`
@@ -296,11 +241,6 @@ class BasicIdRefImpl {
       return a.compareThreeWay(b.operator Id());
     }
 #endif
-
-    friend std::ostream& operator<<(std::ostream& ostr,
-                                    const BasicIdRefWithRestrictedAccess ref) {
-      return ostr << ref.toId();
-    }
 
    private:
     [[nodiscard]] Id toId() const { return *this; }

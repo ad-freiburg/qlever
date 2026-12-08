@@ -9,11 +9,14 @@
 // which can be found in the `LICENSE` file at the root of the QLever project.
 
 // Tests for the read access that `IdReadMixin` implements, for both layouts of
-// an `Id`. The getters for the single datatypes are tested together
+// an `Id` and for the `IdRef`, which has to read every value exactly like the
+// `Id` it refers to. The getters for the single datatypes are tested together
 // with the factory functions in `IdBaseTest.cpp`.
 
+#include <absl/base/casts.h>
 #include <gtest/gtest.h>
 
+#include <limits>
 #include <sstream>
 #include <string>
 #include <type_traits>
@@ -21,6 +24,7 @@
 
 #include "./ValueIdTestHelpers.h"
 #include "./util/IndexTestHelpers.h"
+#include "engine/idTable/splitLayout/IdRef.h"
 #include "engine/idTable/splitLayout/SplitLayoutId.h"
 #include "global/FoldedValueId.h"
 #include "global/Id.h"
@@ -163,5 +167,66 @@ TYPED_TEST(IdReadMixinTest, canBeComparedBitwise) {
     EXPECT_EQ(id.canBeComparedBitwise(),
               id.getDatatype() != Datatype::LocalVocabIndex)
         << id;
+  }
+}
+
+// Test that an `IdRef` reads every value exactly like the `Id` it refers to:
+// the const and the mutable reference, and the restricted reference that
+// `column[i]` returns, for `Id`s of all datatypes and random `Id`s.
+TEST(IdReadMixin, idRefReadsLikeTheId) {
+  // Qualified, because the legacy build has a global `IdRef` (`Id&`).
+  using RestrictedIdRef = columnBasedIdTable::splitLayout::IdRef;
+  using RestrictedConstIdRef = columnBasedIdTable::splitLayout::ConstIdRef;
+  // `IdRef` and `Id` return the same type for the undefined value, so that
+  // generic code (like a visitor) handles both.
+  static_assert(
+      std::is_same_v<RestrictedIdRef::UndefinedType, Id::UndefinedType>);
+
+  auto check = [](const auto& ref, const Id id) {
+    EXPECT_EQ(ref.getDatatype(), id.getDatatype());
+    EXPECT_EQ(ref.getBits(), id.getBits());
+    EXPECT_EQ(ref.getDatatypeBits(), id.getDatatypeBits());
+    EXPECT_EQ(ref.getPayloadBits(), id.getPayloadBits());
+    EXPECT_EQ(ref.isUndefined(), id.isUndefined());
+    EXPECT_EQ(ref.isNaN(), id.isNaN());
+    EXPECT_EQ(ref.isTrivial(), id.isTrivial());
+    EXPECT_EQ(ref.canBeComparedBitwise(), id.canBeComparedBitwise());
+    // The getters of all datatypes, also for an `Id` of another datatype (then
+    // the result is unspecified, but the same). The `double` is compared by its
+    // bits, because a NaN is not equal to itself.
+    EXPECT_EQ(absl::bit_cast<uint64_t>(ref.getDouble()),
+              absl::bit_cast<uint64_t>(id.getDouble()));
+    EXPECT_EQ(ref.getInt(), id.getInt());
+    EXPECT_EQ(ref.getBool(), id.getBool());
+    EXPECT_EQ(ref.getBoolLiteral(), id.getBoolLiteral());
+    EXPECT_EQ(ref.getVocabIndex(), id.getVocabIndex());
+    EXPECT_EQ(ref.getEncodedVal(), id.getEncodedVal());
+    EXPECT_EQ(ref.getTextRecordIndex(), id.getTextRecordIndex());
+    EXPECT_EQ(ref.getLocalVocabIndex(), id.getLocalVocabIndex());
+    EXPECT_EQ(ref.getWordVocabIndex(), id.getWordVocabIndex());
+    EXPECT_EQ(ref.getBlankNodeIndex(), id.getBlankNodeIndex());
+    EXPECT_EQ(ref.getSecondaryVocabIndex(), id.getSecondaryVocabIndex());
+    EXPECT_EQ(ref.getTripleTermIndex(), id.getTripleTermIndex());
+    EXPECT_EQ(ref.getDate().toBits(), id.getDate().toBits());
+    EXPECT_EQ(ref.getGeoPoint().toBitRepresentation(),
+              id.getGeoPoint().toBitRepresentation());
+    // `visit` calls the getter of the datatype. The representation calls
+    // `visit`, so it is the same if `visit` is.
+    std::stringstream refStream;
+    std::stringstream idStream;
+    refStream << ref;
+    idStream << id;
+    EXPECT_EQ(refStream.str(), idStream.str());
+  };
+
+  auto ids = makeRandomIds<Id>();
+  ql::ranges::copy(idsOfAllDatatypes<Id>(), std::back_inserter(ids));
+  ids.push_back(Id::makeFromDouble(std::numeric_limits<double>::quiet_NaN()));
+  for (const Id id : ids) {
+    auto payload = id.getPayloadBits();
+    auto datatype = id.getDatatypeBits();
+    check(RestrictedConstIdRef{&payload, &datatype}, id);
+    check(RestrictedIdRef{&payload, &datatype}, id);
+    check(RestrictedIdRef::Base{&payload, &datatype}, id);
   }
 }
