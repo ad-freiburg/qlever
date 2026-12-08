@@ -12,45 +12,49 @@
 #include "util/Iterators.h"
 
 // _____________________________________________________________________________
-ResultPrefix::ResultPrefix(const Result& input, size_t maxNumRows,
+ResultPrefix::ResultPrefix(const Result& input, size_t numColumns,
+                           size_t maxNumMaterializedRows,
                            absl::FunctionRef<void()> checkCancellation)
-    : remainder_{input.idTables()}, sortedBy_{input.sortedBy()} {
-  while (numRows_ <= maxNumRows) {
+    : numColumns_{numColumns},
+      remainder_{input.idTables()},
+      sortedBy_{input.sortedBy()} {
+  while (numMaterializedRows_ <= maxNumMaterializedRows) {
     auto block = remainder_.get();
     checkCancellation();
     if (!block.has_value()) {
       isExhausted_ = true;
       return;
     }
-    numRows_ += block->idTable_.numRows();
-    blocks_.push_back(std::move(block).value());
+    AD_CORRECTNESS_CHECK(block->idTable_.numColumns() == numColumns_);
+    numMaterializedRows_ += block->idTable_.numRows();
+    materializedPrefixBlocks_.push_back(std::move(block).value());
   }
 }
 
 // _____________________________________________________________________________
-Result::IdTableVocabPair ResultPrefix::concatenateBlocks(
-    size_t numColumns, const ad_utility::AllocatorWithLimit<Id>& alloc,
+Result::IdTableVocabPair ResultPrefix::concatenateMaterializedBlocks(
+    const ad_utility::AllocatorWithLimit<Id>& alloc,
     absl::FunctionRef<void()> checkCancellation) && {
   AD_CONTRACT_CHECK(isExhausted_);
-  IdTable result{numColumns, alloc};
-  result.reserve(numRows_);
+  IdTable result{numColumns_, alloc};
+  result.reserve(numMaterializedRows_);
   LocalVocab localVocab{alloc};
-  for (auto& [idTable, blockVocab] : blocks_) {
+  for (auto& [idTable, blockVocab] : materializedPrefixBlocks_) {
     checkCancellation();
     result.insertAtEnd(idTable);
     localVocab.mergeWith(blockVocab);
   }
-  blocks_.clear();
+  materializedPrefixBlocks_.clear();
   return {std::move(result), std::move(localVocab)};
 }
 
 // _____________________________________________________________________________
-Result ResultPrefix::toMaterializedResult(
-    size_t numColumns, const ad_utility::AllocatorWithLimit<Id>& alloc,
+Result ResultPrefix::toFullyMaterializedResult(
+    const ad_utility::AllocatorWithLimit<Id>& alloc,
     absl::FunctionRef<void()> checkCancellation) && {
   auto sortedBy = std::move(sortedBy_);
   return {
-      std::move(*this).concatenateBlocks(numColumns, alloc, checkCancellation),
+      std::move(*this).concatenateMaterializedBlocks(alloc, checkCancellation),
       std::move(sortedBy)};
 }
 
@@ -59,16 +63,16 @@ Result ResultPrefix::materialize(
     const Result& input, size_t numColumns,
     const ad_utility::AllocatorWithLimit<Id>& alloc,
     absl::FunctionRef<void()> checkCancellation) {
-  return ResultPrefix{input, std::numeric_limits<size_t>::max(),
+  return ResultPrefix{input, numColumns, std::numeric_limits<size_t>::max(),
                       checkCancellation}
-      .toMaterializedResult(numColumns, alloc, checkCancellation);
+      .toFullyMaterializedResult(alloc, checkCancellation);
 }
 
 // _____________________________________________________________________________
 Result ResultPrefix::toLazyResult() && {
   // Yield the stored blocks first, then the blocks of the remainder.
   auto blocksAndRemainder = ad_utility::InputRangeFromGetCallable{
-      [blocks = std::move(blocks_), nextBlock = size_t{0},
+      [blocks = std::move(materializedPrefixBlocks_), nextBlock = size_t{0},
        remainder = std::move(remainder_),
        isExhausted =
            isExhausted_]() mutable -> std::optional<Result::IdTableVocabPair> {

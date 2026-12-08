@@ -1,0 +1,169 @@
+// Copyright 2026 The QLever Authors, in particular:
+//
+// 2026 Johannes Kalmbach <kalmbach@cs.uni-freiburg.de>, UFR
+//
+// UFR = University of Freiburg, Chair of Algorithms and Data Structures
+//
+// You may not use this file except in compliance with the Apache 2.0 License,
+// which can be found in the `LICENSE` file at the root of the QLever project.
+
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+
+#include "./util/LocalVocabTestHelpers.h"
+#include "engine/ResultPrefix.h"
+#include "util/IdTableHelpers.h"
+#include "util/IndexTestHelpers.h"
+
+using ad_utility::testing::makeLocalVocab;
+
+namespace {
+using IdTableVocabPair = Result::IdTableVocabPair;
+
+// Return a lazy `Result` that is sorted by `sortedBy` and yields `numBlocks`
+// copies of `block`, each with a local vocab that contains `word`.
+Result makeLazyResult(const IdTable& block, size_t numBlocks,
+                      const std::vector<ColumnIndex>& sortedBy,
+                      const std::string& word = "word") {
+  std::vector<IdTableVocabPair> pairs;
+  for (size_t i = 0; i < numBlocks; ++i) {
+    auto localVocab = makeLocalVocab();
+    localVocab.getIndexAndAddIfNotContained(
+        LocalVocabEntry::literalWithoutQuotes(
+            word, ad_utility::testing::getQec()->getLocalVocabContext()));
+    pairs.emplace_back(block.clone(), std::move(localVocab));
+  }
+  return Result{Result::LazyResult{std::move(pairs)},
+                qlm::vector<ColumnIndex>{
+                    sortedBy.begin(), sortedBy.end(),
+                    ad_utility::makeUnlimitedAllocator<ColumnIndex>()}};
+}
+
+// Consume the lazy `result` and return the concatenation of its blocks.
+IdTable consume(const Result& result) {
+  return aggregateTables(result.idTables(), 2).first;
+}
+
+// Return `numBlocks` copies of `block`, concatenated into a single `IdTable`.
+IdTable repeatBlock(const IdTable& block, size_t numBlocks) {
+  IdTable expected{block.numColumns(),
+                   ad_utility::makeUnlimitedAllocator<Id>()};
+  for (size_t i = 0; i < numBlocks; ++i) {
+    expected.insertAtEnd(block);
+  }
+  return expected;
+}
+
+// A matcher for a local vocab that contains the literal `word`.
+auto containsWord(const std::string& word) {
+  return ::testing::Contains(LocalVocabEntry::literalWithoutQuotes(
+      word, ad_utility::testing::getQec()->getLocalVocabContext()));
+}
+
+// All blocks are equal, so they are sorted by the first column.
+IdTable makeBlock() { return makeIdTableFromVector({{1, 7}, {1, 6}}); }
+
+auto noop = []() {};
+}  // namespace
+
+// Test the reading of a `ResultPrefix` and its lazy continuation. Note that the
+// limit can be exceeded by the size of one block.
+TEST(ResultPrefix, readAndContinueLazily) {
+  auto block = makeBlock();
+  for (size_t numBlocks : {0, 1, 2, 3, 5}) {
+    for (size_t maxNumMaterializedRows : {0, 1, 2, 3, 4, 100}) {
+      auto input = makeLazyResult(block, numBlocks, {0});
+      ResultPrefix prefix{input, 2, maxNumMaterializedRows, noop};
+      size_t expectedNumBlocksRead =
+          std::min(numBlocks, maxNumMaterializedRows / 2 + 1);
+      EXPECT_EQ(prefix.numMaterializedRows(), 2 * expectedNumBlocksRead);
+      bool fits = 2 * numBlocks <= maxNumMaterializedRows;
+      EXPECT_EQ(prefix.fitsIntoLimit(maxNumMaterializedRows), fits);
+      EXPECT_THAT(prefix.sortedBy(), ::testing::ElementsAre(0));
+
+      // The lazy continuation yields all the blocks of the input.
+      auto lazy = std::move(prefix).toLazyResult();
+      EXPECT_THAT(lazy.sortedBy(), ::testing::ElementsAre(0));
+      EXPECT_EQ(consume(lazy), repeatBlock(block, numBlocks));
+    }
+  }
+}
+
+// Test that concatenating the blocks requires that the input is exhausted, and
+// merges the local vocabs.
+TEST(ResultPrefix, concatenateMaterializedBlocks) {
+  auto block = makeBlock();
+  {
+    auto input = makeLazyResult(block, 2, {0}, "abc");
+    ResultPrefix prefix{input, 2, 100, noop};
+    ASSERT_TRUE(prefix.fitsIntoLimit(100));
+    auto [table, localVocab] = std::move(prefix).concatenateMaterializedBlocks(
+        block.getAllocator(), noop);
+    EXPECT_EQ(table, repeatBlock(block, 2));
+    EXPECT_THAT(localVocab.getAllWordsForTesting(), containsWord("abc"));
+  }
+  {
+    auto input = makeLazyResult(block, 3, {0});
+    ResultPrefix prefix{input, 2, 1, noop};
+    ASSERT_FALSE(prefix.fitsIntoLimit(1));
+    EXPECT_ANY_THROW(std::move(prefix).concatenateMaterializedBlocks(
+        block.getAllocator(), noop));
+  }
+  {
+    auto input = makeLazyResult(block, 3, {0});
+    ResultPrefix prefix{input, 2, 1, noop};
+    EXPECT_ANY_THROW(std::move(prefix).toFullyMaterializedResult(
+        block.getAllocator(), noop));
+  }
+}
+
+// Test that `remainder` and `moveMaterializedBlocks` give access to the unread
+// and the read blocks.
+TEST(ResultPrefix, remainderAndMaterializedBlocks) {
+  auto input = makeLazyResult(makeBlock(), 3, {0});
+  ResultPrefix prefix{input, 2, 1, noop};
+  size_t numRemainingBlocks = 0;
+  for ([[maybe_unused]] auto& pair : prefix.remainder()) {
+    ++numRemainingBlocks;
+  }
+  EXPECT_EQ(numRemainingBlocks, 2);
+  EXPECT_EQ(std::move(prefix).moveMaterializedBlocks().size(), 1);
+}
+
+// Test that the cancellation is checked after each block.
+TEST(ResultPrefix, cancellationIsChecked) {
+  auto input = makeLazyResult(makeBlock(), 3, {0});
+  size_t numChecks = 0;
+  ResultPrefix prefix{input, 2, 100, [&numChecks]() { ++numChecks; }};
+  EXPECT_EQ(numChecks, 4);
+}
+
+// Test that each block that is read must have the number of columns that was
+// passed to the constructor.
+TEST(ResultPrefix, numColumnsIsChecked) {
+  auto input = makeLazyResult(makeBlock(), 3, {0});
+  EXPECT_ANY_THROW((ResultPrefix{input, 3, 100, noop}));
+}
+
+// Test that a materialized `Result` keeps the sort order and the local vocab.
+TEST(ResultPrefix, materialize) {
+  auto block = makeBlock();
+  auto expectMaterialized = [&block](const Result& result) {
+    ASSERT_TRUE(result.isFullyMaterialized());
+    EXPECT_EQ(result.idTableView(), repeatBlock(block, 3));
+    EXPECT_THAT(result.sortedBy(), ::testing::ElementsAre(0));
+    EXPECT_THAT(result.localVocab().getAllWordsForTesting(),
+                containsWord("abc"));
+  };
+  {
+    auto input = makeLazyResult(block, 3, {0}, "abc");
+    ResultPrefix prefix{input, 2, 100, noop};
+    expectMaterialized(std::move(prefix).toFullyMaterializedResult(
+        block.getAllocator(), noop));
+  }
+  {
+    auto input = makeLazyResult(block, 3, {0}, "abc");
+    expectMaterialized(
+        ResultPrefix::materialize(input, 2, block.getAllocator(), noop));
+  }
+}

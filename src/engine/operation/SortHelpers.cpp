@@ -16,6 +16,7 @@
 #include "global/RuntimeParameters.h"
 #include "index/ExternalSortFunctors.h"
 #include "index/IdTableUtils.h"
+#include "util/StringWithAllocator.h"
 #include "util/UuidGenerator.h"
 
 namespace qlever::sortHelpers {
@@ -157,6 +158,20 @@ bool isSortedBy(ql::span<const ColumnIndex> sortedBy,
 }
 
 // _____________________________________________________________________________
+qlm::string makeSortCacheKey(ql::span<const ColumnIndex> sortColumns,
+                             std::string_view subtreeCacheKey,
+                             const ad_utility::AllocatorWithLimit<Id>& alloc) {
+  qlm::ostringstream os{alloc};
+  os << "SORT(internal) on columns:";
+
+  for (const auto& sortCol : sortColumns) {
+    os << "asc(" << sortCol << ") ";
+  }
+  os << "\n" << subtreeCacheKey;
+  return std::move(os).str();
+}
+
+// _____________________________________________________________________________
 size_t maxNumRowsToSortInMemory(size_t numColumns) {
   return getRuntimeParameter<&RuntimeParameters::sortInMemoryThreshold_>()
              .getBytes() /
@@ -195,22 +210,23 @@ Result sortResult(const Operation& operation,
   // For lazy input, collect blocks until we exceed the threshold. Note that we
   // may exceed the threshold by the size of one block.
   auto checkCancellation = [&context]() { context.checkCancellation(); };
-  ResultPrefix prefix{*input, maxNumRowsToBeSortedInMemory, checkCancellation};
+  ResultPrefix prefix{*input, numColumns, maxNumRowsToBeSortedInMemory,
+                      checkCancellation};
 
   // If we exceeded the threshold (by one block), use external sort.
   if (!prefix.fitsIntoLimit(maxNumRowsToBeSortedInMemory)) {
     auto& remainder = prefix.remainder();
     // The `ResultPrefix` stays alive (and with it the `remainder`) until the
     // external sorter has consumed all blocks.
-    auto collectedBlocks = std::move(prefix).moveBlocks();
+    auto collectedBlocks = std::move(prefix).moveMaterializedBlocks();
     return context.sortExternally(
         std::move(collectedBlocks), LocalVocab{operation.allocator()},
         remainder.begin(), remainder.end(), std::move(input), requestLaziness);
   }
 
   // Stayed under threshold: concatenate and sort in-memory.
-  auto [combined, localVocab] = std::move(prefix).concatenateBlocks(
-      numColumns, operation.allocator(), checkCancellation);
+  auto [combined, localVocab] = std::move(prefix).concatenateMaterializedBlocks(
+      operation.allocator(), checkCancellation);
   return context.sortInMemory(std::move(combined), std::move(localVocab));
 }
 

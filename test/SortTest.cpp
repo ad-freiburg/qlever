@@ -17,6 +17,7 @@
 #include "./util/RuntimeParametersTestHelpers.h"
 #include "engine/ValuesForTesting.h"
 #include "engine/operation/Sort.h"
+#include "engine/operation/SortHelpers.h"
 #include "engine/operation/StripColumns.h"
 #include "global/RuntimeParameters.h"
 #include "global/ValueIdComparators.h"
@@ -239,17 +240,17 @@ TEST(Sort, SimpleMemberFunctions) {
   }
 }
 
-// Test that `Sort::makeCacheKey` yields the cache key of a `Sort`.
-TEST(Sort, makeCacheKey) {
+// Test that `sortHelpers::makeSortCacheKey` yields the cache key of a `Sort`.
+TEST(Sort, makeSortCacheKey) {
+  using qlever::sortHelpers::makeSortCacheKey;
   auto alloc = ad_utility::testing::makeAllocator();
-  EXPECT_EQ(
-      Sort::makeCacheKey(std::vector<ColumnIndex>{2, 0}, "subtree", alloc),
-      "SORT(internal) on columns:asc(2) asc(0) \nsubtree");
+  EXPECT_EQ(makeSortCacheKey(std::vector<ColumnIndex>{2, 0}, "subtree", alloc),
+            "SORT(internal) on columns:asc(2) asc(0) \nsubtree");
 
   Sort s = makeSort(makeIdTableFromVector({{0, 1}, {0, 2}}), {1, 0});
   EXPECT_EQ(s.getCacheKey(),
-            Sort::makeCacheKey(std::vector<ColumnIndex>{1, 0},
-                               s.getChildren().at(0)->getCacheKey(), alloc));
+            makeSortCacheKey(std::vector<ColumnIndex>{1, 0},
+                             s.getChildren().at(0)->getCacheKey(), alloc));
 }
 
 // _____________________________________________________________________________

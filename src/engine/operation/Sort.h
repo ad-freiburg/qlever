@@ -104,15 +104,6 @@ class Sort : public Operation {
   makeTreeWithStrippedColumns(
       const std::set<Variable>& requestedVariables) const override;
 
-  // Return the cache key of a `Sort` with the given `sortColumns` and a subtree
-  // with the given `subtreeCacheKey` (the full cache key, including a
-  // `LIMIT`). Operations that can produce a sorted result directly can use
-  // this, s.t. their sorted results share the cache entries with an explicit
-  // `Sort` of their unsorted result.
-  static qlm::string makeCacheKey(
-      ql::span<const ColumnIndex> sortColumns, std::string_view subtreeCacheKey,
-      const ad_utility::AllocatorWithLimit<Id>& alloc);
-
  private:
   [[nodiscard]] bool isDeterministicImpl() const override { return true; }
 

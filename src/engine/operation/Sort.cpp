@@ -30,22 +30,9 @@ Sort::Sort(QueryExecutionContext* qec,
       explicitSort_{explicitSort} {}
 
 // _____________________________________________________________________________
-qlm::string Sort::makeCacheKey(
-    ql::span<const ColumnIndex> sortColumns, std::string_view subtreeCacheKey,
-    const ad_utility::AllocatorWithLimit<Id>& alloc) {
-  qlm::ostringstream os{alloc};
-  os << "SORT(internal) on columns:";
-
-  for (const auto& sortCol : sortColumns) {
-    os << "asc(" << sortCol << ") ";
-  }
-  os << "\n" << subtreeCacheKey;
-  return std::move(os).str();
-}
-
-// _____________________________________________________________________________
 qlm::string Sort::getCacheKeyImpl() const {
-  return makeCacheKey(sortColumnIndices_, subtree_->getCacheKey(), allocator());
+  return sortHelpers::makeSortCacheKey(sortColumnIndices_,
+                                       subtree_->getCacheKey(), allocator());
 }
 
 // _____________________________________________________________________________
