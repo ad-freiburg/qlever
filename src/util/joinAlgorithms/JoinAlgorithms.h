@@ -1439,60 +1439,45 @@ struct BlockZipperJoinImplCRTP {
     compatibleRowAction_.flush();
   }
 
-  // Add all pairs of the `rowsOfBlock` (indices into the `block`) with all
-  // rows of the `undefBlock` from the other side. If `blockIsLeft` is true, the
-  // `block` is from the left input, otherwise from the right input. The pairs
-  // are added in the order of the `rowsOfBlock`.
-  template <bool blockIsLeft, typename Block, typename UndefBlock,
-            typename RowIndices>
-  void addPairsWithUndefBlock(const Block& block, const RowIndices& rowsOfBlock,
-                              const UndefBlock& undefBlock) {
-    if constexpr (blockIsLeft) {
-      compatibleRowAction_.setInput(block, undefBlock.fullBlock());
-      compatibleRowAction_.addRows(rowsOfBlock, undefBlock.getIndexRange());
-    } else {
-      // `addRows` would iterate over the rows of the left input (the
-      // `undefBlock`) in the outer loop, so we add the pairs one by one.
-      compatibleRowAction_.setInput(undefBlock.fullBlock(), block);
-      for (size_t rowIdx : rowsOfBlock) {
-        for (size_t undefRowIdx : undefBlock.getIndexRange()) {
-          compatibleRowAction_.addRow(undefRowIdx, rowIdx);
-        }
-      }
-    }
-  }
-
   // Add all pairs of the rows `[beginRowIdx, endRowIdx)` of the `block` with
   // all rows of the `undefBlocks` from the other side, such that the result
-  // stays sorted.
-  // If `blockIsLeft` is true, the `block` is from the left input, otherwise
-  // from the right input. The `projection` is the one of the side of the
-  // `block`. With more than one undef block, the pairs are added separately
-  // for each join value of the `block`, which needs one `setInput` (and
-  // therefore one `flush`) per join value and undef block. This is the price
-  // for a sorted result, the main loop (see `findUndefValues`) already needs
-  // more.
-  template <bool blockIsLeft, typename Block, typename Projection, Blocks B>
+  // stays sorted. If `blockIsLeft` is true, the `block` is from the left input,
+  // otherwise from the right input.
+  //
+  // NOTE: Each row is paired with all undef blocks before the next row. With a
+  // single undef block (the common case), the input is set only once, so all
+  // pairs of the `block` are flushed together. With more than one undef block,
+  // this needs one `setInput` (and therefore one `flush`) per row and undef
+  // block, which the main loop needs for every row anyway (see
+  // `findUndefValues`).
+  template <bool blockIsLeft, typename Block, Blocks B>
   void addPairsWithUndefBlocks(const Block& block, size_t beginRowIdx,
-                               size_t endRowIdx, const Projection& projection,
-                               const B& undefBlocks) {
-    auto blockBegin = ql::ranges::begin(block);
-    while (beginRowIdx < endRowIdx) {
-      // The rows `[beginRowIdx, groupEndRowIdx)` are paired with all undef
-      // blocks before the next rows. With a single undef block, this is the
-      // whole range, otherwise these are the rows with the same join value.
-      size_t groupEndRowIdx =
-          undefBlocks.size() == 1
-              ? endRowIdx
-              : ql::ranges::upper_bound(
-                    blockBegin + beginRowIdx, blockBegin + endRowIdx,
-                    projection(*(blockBegin + beginRowIdx)), lessThan_) -
-                    blockBegin;
-      for (const auto& undefBlock : undefBlocks) {
-        addPairsWithUndefBlock<blockIsLeft>(
-            block, ql::views::iota(beginRowIdx, groupEndRowIdx), undefBlock);
+                               size_t endRowIdx, const B& undefBlocks) {
+    // Set the `block` and the `undefBlock` as the inputs of the row adder, each
+    // on its side.
+    auto setInput = [&](const auto& undefBlock) {
+      if constexpr (blockIsLeft) {
+        compatibleRowAction_.setInput(block, undefBlock.fullBlock());
+      } else {
+        compatibleRowAction_.setInput(undefBlock.fullBlock(), block);
       }
-      beginRowIdx = groupEndRowIdx;
+    };
+    const bool hasSingleUndefBlock = undefBlocks.size() == 1;
+    if (hasSingleUndefBlock) {
+      setInput(undefBlocks.front());
+    }
+    for (size_t rowIdx : ql::views::iota(beginRowIdx, endRowIdx)) {
+      auto row = ql::views::iota(rowIdx, rowIdx + 1);
+      for (const auto& undefBlock : undefBlocks) {
+        if (!hasSingleUndefBlock) {
+          setInput(undefBlock);
+        }
+        if constexpr (blockIsLeft) {
+          compatibleRowAction_.addRows(row, undefBlock.getIndexRange());
+        } else {
+          compatibleRowAction_.addRows(undefBlock.getIndexRange(), row);
+        }
+      }
     }
     // The added rows refer to the `block`, which might be deleted before the
     // next call to `flush`.
@@ -1508,13 +1493,11 @@ struct BlockZipperJoinImplCRTP {
     for (const auto& block : side.currentBlocks_) {
       auto [beginRowIdx, endRowIdx] = block.getIndices();
       addPairsWithUndefBlocks<sideIsLeft>(block.fullBlock(), beginRowIdx,
-                                          endRowIdx, side.projection_,
-                                          undefBlocks);
+                                          endRowIdx, undefBlocks);
     }
     for (; side.it_ != side.end_; ++side.it_) {
       const auto& block = *side.it_;
-      addPairsWithUndefBlocks<sideIsLeft>(block, 0, block.size(),
-                                          side.projection_, undefBlocks);
+      addPairsWithUndefBlocks<sideIsLeft>(block, 0, block.size(), undefBlocks);
     }
   }
 
