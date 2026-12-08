@@ -358,32 +358,47 @@ ParsedQuery::GraphPattern::GraphPattern(const qlever::Allocator<Id>& allocator)
     : _optional(false), _filters{allocator}, _graphPatterns{allocator} {}
 
 namespace {
+// The result of `restrictPathToLanguageTags` below for a path that can never
+// bind a literal at the restricted end, because that end is the subject of a
+// regular (not QLever-internal) predicate. The QLever-internal `ql:langtag`
+// triples only exist for literals in object position, so the `ql:langtag`
+// fallback already doesn't match such literals; the rewrite treats them the
+// same way.
+struct NeverLiteral {};
+// The result of `restrictPathToLanguageTags` for a path that cannot be
+// rewritten.
+struct NotRewritable {};
+using LanguageRestriction =
+    std::variant<PropertyPath, NeverLiteral, NotRewritable>;
+
 // Return a property path that is equivalent to `path`, but only matches if the
 // node at its object end (if `restrictObject` is true) or at its subject end
 // (if `restrictObject` is false) is a literal with one of the given `langTags`.
 // The restriction is done via the special language-tagged predicates
-// (`@en@<p>`) created during the index build. Return `std::nullopt` if the
-// path cannot be rewritten that way. For example, with `restrictObject ==
-// true`, `<a>/<b>` becomes `<a>/@en@<b>`, `^(^<b>/<a>)` becomes
-// `^(^@en@<b>/<a>)`, and `<a>|^<b>` cannot be rewritten (the language-tagged
-// literal would have to be the subject of `<b>`).
-std::optional<PropertyPath> restrictPathToLanguageTags(
+// (`@en@<p>`) created during the index build. For example, with
+// `restrictObject == true`, `<a>/<b>` becomes `<a>/@en@<b>`, `^(^<b>/<a>)`
+// becomes `^(^@en@<b>/<a>)`, `<a>|^<b>` becomes `@en@<a>` (the restricted end
+// of `^<b>` is the subject of `<b>`, which is never a literal), and `<a>/^<b>`
+// yields `NeverLiteral`.
+LanguageRestriction restrictPathToLanguageTags(
     const PropertyPath& path, const ad_utility::HashSet<std::string>& langTags,
     bool restrictObject) {
   using Iri = ad_utility::triple_component::Iri;
-  using Result = std::optional<PropertyPath>;
+  using Result = LanguageRestriction;
   auto recurse = [&langTags](const PropertyPath& child, bool restrictObject) {
     return restrictPathToLanguageTags(child, langTags, restrictObject);
   };
   return path.handlePath<Result>(
       [&langTags, restrictObject](const Iri& iri) -> Result {
-        // The special predicates only exist for literals in object position,
-        // and never for QLever-internal predicates.
-        if (!restrictObject ||
-            ql::starts_with(
+        // QLever-internal predicates have no language-tagged variants, and
+        // some of them (like `ql:langtag`) have literals as subjects.
+        if (ql::starts_with(
                 iri.toStringRepresentation(),
                 QLEVER_INTERNAL_PREFIX_IRI_WITHOUT_CLOSING_BRACKET)) {
-          return std::nullopt;
+          return NotRewritable{};
+        }
+        if (!restrictObject) {
+          return NeverLiteral{};
         }
         std::vector<PropertyPath> predicates;
         for (const std::string& langTag : langTags) {
@@ -401,10 +416,10 @@ std::optional<PropertyPath> restrictPathToLanguageTags(
           case INVERSE: {
             AD_CORRECTNESS_CHECK(children.size() == 1);
             auto child = recurse(children.at(0), !restrictObject);
-            if (!child.has_value()) {
-              return std::nullopt;
+            if (auto* childPath = std::get_if<PropertyPath>(&child)) {
+              return PropertyPath::makeInverse(std::move(*childPath));
             }
-            return PropertyPath::makeInverse(std::move(child.value()));
+            return child;
           }
           case SEQUENCE: {
             // Only the first (subject end) or last (object end) element of
@@ -412,37 +427,55 @@ std::optional<PropertyPath> restrictPathToLanguageTags(
             AD_CORRECTNESS_CHECK(!children.empty());
             size_t index = restrictObject ? children.size() - 1 : 0;
             auto child = recurse(children.at(index), restrictObject);
-            if (!child.has_value()) {
-              return std::nullopt;
+            if (auto* childPath = std::get_if<PropertyPath>(&child)) {
+              auto newChildren = children;
+              newChildren.at(index) = std::move(*childPath);
+              return PropertyPath::makeSequence(std::move(newChildren));
             }
-            auto newChildren = children;
-            newChildren.at(index) = std::move(child.value());
-            return PropertyPath::makeSequence(std::move(newChildren));
+            return child;
           }
           case ALTERNATIVE: {
             // Every alternative has to be restricted, otherwise the
             // unrestricted ones would still yield non-matching literals.
+            // Alternatives that never yield a literal can be dropped.
             std::vector<PropertyPath> newChildren;
             for (const auto& child : children) {
               auto newChild = recurse(child, restrictObject);
-              if (!newChild.has_value()) {
-                return std::nullopt;
+              if (std::holds_alternative<NotRewritable>(newChild)) {
+                return NotRewritable{};
               }
-              newChildren.push_back(std::move(newChild.value()));
+              if (auto* childPath = std::get_if<PropertyPath>(&newChild)) {
+                newChildren.push_back(std::move(*childPath));
+              }
             }
-            return PropertyPath::makeAlternative(std::move(newChildren));
+            if (newChildren.empty()) {
+              return NeverLiteral{};
+            }
+            return newChildren.size() == 1
+                       ? std::move(newChildren[0])
+                       : PropertyPath::makeAlternative(std::move(newChildren));
           }
           default:
             // Negated paths are not supported. This is a `default` label
             // instead of `case NEGATED` because otherwise the implicit default
             // of the switch would be reported as an uncovered branch.
             AD_CORRECTNESS_CHECK(modifier == NEGATED);
-            return std::nullopt;
+            return NotRewritable{};
         }
       },
-      // Paths with a length range (`*`, `+`, `?`, `{m,n}`) are not supported.
-      [](const PropertyPath&, size_t, size_t) -> Result {
-        return std::nullopt;
+      // Paths with a length range (`*`, `+`, `?`, `{m,n}`) are not rewritten:
+      // With a minimum length of 0, the start node itself (which might be a
+      // literal) is a match. Otherwise, a rewrite like `<p>+` to `<p>*/@en@<p>`
+      // would yield one row per intermediate node instead of one per pair of
+      // start and end node. A path that never yields a literal still never
+      // yields a literal when repeated at least once.
+      [&recurse, restrictObject](const PropertyPath& child, size_t min,
+                                 size_t) -> Result {
+        if (min > 0 && std::holds_alternative<NeverLiteral>(
+                           recurse(child, restrictObject))) {
+          return NeverLiteral{};
+        }
+        return NotRewritable{};
       });
 }
 }  // namespace
@@ -475,15 +508,18 @@ bool ParsedQuery::GraphPattern::addLanguageFilter(
            stdv::filter(ad::toBool)) {
     for (auto& triple : basicPattern->_triples) {
       if (auto* path = std::get_if<PropertyPath>(&triple.p_)) {
-        std::optional<PropertyPath> rewrittenPath;
+        // A triple that never yields a literal at `variable` is left as is,
+        // the `ql:langtag` fallback below then yields the (empty) result.
+        LanguageRestriction rewrittenPath = NotRewritable{};
         if (triple.o_ == variable) {
           rewrittenPath = restrictPathToLanguageTags(*path, langTags, true);
         }
-        if (!rewrittenPath.has_value() && triple.s_ == variable) {
+        if (!std::holds_alternative<PropertyPath>(rewrittenPath) &&
+            triple.s_ == variable) {
           rewrittenPath = restrictPathToLanguageTags(*path, langTags, false);
         }
-        if (rewrittenPath.has_value()) {
-          *path = std::move(rewrittenPath.value());
+        if (auto* newPath = std::get_if<PropertyPath>(&rewrittenPath)) {
+          *path = std::move(*newPath);
           tripleWasRewritten = true;
         }
       }

@@ -1427,6 +1427,18 @@ TEST(ParserTest, LanguageFilterPostProcessing) {
                 {a, PP::makeAlternative(
                         {labelEn, PP::makeSequence({b, altLabelEn})})}),
             Var{"?y"}});
+    // Alternatives that can never yield a literal at the variable are dropped.
+    expectRewrittenTo("?x <label>|^<b> ?y .",
+                      SparqlTriple{Var{"?x"}, labelEn, Var{"?y"}});
+    expectRewrittenTo("?x <label>|<a>/^<b>|(^<b>)+ ?y .",
+                      SparqlTriple{Var{"?x"}, labelEn, Var{"?y"}});
+    expectRewrittenTo(
+        "?x <label>|^<b>|<altLabel> ?y .",
+        SparqlTriple{Var{"?x"}, PP::makeAlternative({labelEn, altLabelEn}),
+                     Var{"?y"}});
+    expectRewrittenTo(
+        "?y <a>|^<label> ?x .",
+        SparqlTriple{Var{"?y"}, PP::makeInverse(labelEn), Var{"?x"}});
   }
   // Property paths that cannot be rewritten fall back to the
   // `ql:langtag` triple.
@@ -1447,8 +1459,13 @@ TEST(ParserTest, LanguageFilterPostProcessing) {
                     Var{"?y"}, PropertyPath::fromIri(iri(LANGUAGE_PREDICATE)),
                     ad_utility::triple_component::Iri::fromLangtag("en")}));
     };
-    // Only one alternative can be rewritten.
-    expectFallback("?x <label>|^<b> ?y .");
+    // No alternative can yield a literal at the variable.
+    expectFallback("?x ^<label>|<a>/^<b> ?y .");
+    // An alternative cannot be rewritten.
+    expectFallback("?x <label>|<b>* ?y .");
+    expectFallback("?x <label>|(^<b>)* ?y .");
+    expectFallback("?x <label>|ql:someInternalPredicate ?y .");
+    expectFallback("?x <label>|!<b> ?y .");
     // The variable is the subject of a non-inverted predicate.
     expectFallback("?y <a>/<label> ?x .");
     // The variable is at the object end of an inverted predicate.
