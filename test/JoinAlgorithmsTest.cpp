@@ -287,6 +287,44 @@ TEST(JoinAlgorithms, JoinWithEquivalentValuesOverMultipleEnclosedBlocks) {
 
 namespace {
 
+// A `RowAdder` that also has the member function `finishPreviousLeftRows`. For
+// each call, it stores the number of rows that have been added before.
+struct RowAdderWithFinish : RowAdder {
+  std::vector<size_t> numRowsAtFinish_;
+  void finishPreviousLeftRows() { numRowsAtFinish_.push_back(target_->size()); }
+};
+
+}  // namespace
+
+// Test that the optional zipper join calls `finishPreviousLeftRows` of its row
+// action before it discards a left block to read the next left block with the
+// same join value.
+//
+// NOTE: A row action may keep a state that refers to the left blocks until
+// this call, see `OptionalJoinConditionFilterSortedByJoinValue`.
+TEST(JoinAlgorithms, FinishPreviousLeftRowsBeforeNextLeftBlockOfJoinValue) {
+  // The left rows with the join value 1 are in five blocks. The join reads the
+  // first block and then at most `FETCH_BLOCKS` (3) further blocks at once, so
+  // it has to discard the first four left blocks to read the fifth one.
+  static_assert(ad_utility::detail::FETCH_BLOCKS == 3);
+  NestedBlock a{{{1, 10}}, {{1, 11}}, {{1, 12}},
+                {{1, 13}}, {{1, 14}}, {{2, 20}}};
+  NestedBlock b{{{1, 5}, {2, 6}}};
+  JoinResult result;
+  RowAdderWithFinish adder{makeRowAdder(result)};
+  zipperJoinForBlocksWithoutUndef(
+      a, b, [](auto l, auto r) { return l[0] < r[0]; }, adder, ql::identity{},
+      ql::identity{}, ad_utility::OptionalJoinTag{});
+  JoinResult expected{{1, 10, 5}, {1, 11, 5}, {1, 12, 5},
+                      {1, 13, 5}, {1, 14, 5}, {2, 20, 6}};
+  EXPECT_THAT(result, ::testing::ElementsAreArray(expected));
+  // The join calls `finishPreviousLeftRows` after the rows of the first four
+  // left blocks and before the row of the fifth one.
+  EXPECT_THAT(adder.numRowsAtFinish_, ::testing::Contains(4));
+}
+
+namespace {
+
 // Replacement for `Id`, but with an additional tag to distinguish between ids
 // with the same value for testing.
 struct FakeId {

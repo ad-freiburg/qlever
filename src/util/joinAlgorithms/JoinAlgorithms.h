@@ -30,7 +30,14 @@ namespace ad_utility {
 namespace joinAlgorithms::detail {
 template <typename T, typename U>
 CPP_requires(HasMinus, requires(T&& a, U&& b)(a - b));
-}
+
+// A `CompatibleRowAction` of the block-wise joins below may have a member
+// function `finishPreviousLeftRows()`, see
+// `BlockZipperJoinImpl::finishPreviousLeftRowsImpl`.
+template <typename T>
+CPP_requires(HasFinishPreviousLeftRows,
+             requires(T& t)(t.finishPreviousLeftRows()));
+}  // namespace joinAlgorithms::detail
 
 // A  function `F` fulfills `UnaryIteratorFunction` if it can be called with a
 // single argument of the `Range`'s iterator type (NOT value type).
@@ -1678,8 +1685,21 @@ struct BlockZipperJoinImpl
   using Base::Base;
 
   // Implement the `finishPreviousLeftRows` customization point. All rows are
-  // already added in `addCartesianProductImpl`, so there is nothing to do.
-  void finishPreviousLeftRowsImpl() {}
+  // already added in `addCartesianProductImpl`, so the only thing to do is to
+  // pass the call on to the `compatibleRowAction_`, if it has a member function
+  // `finishPreviousLeftRows` (like `AddCombinedRowToIdTable`). Other row
+  // actions are not affected.
+  //
+  // NOTE: `joinBuffers` calls this before it discards the left blocks of the
+  // current element to read the next left block, so a row action may keep a
+  // state that refers to the left blocks until this call.
+  void finishPreviousLeftRowsImpl() {
+    if constexpr (CPP_requires_ref(
+                      joinAlgorithms::detail::HasFinishPreviousLeftRows,
+                      CompatibleRowAction)) {
+      this->compatibleRowAction_.finishPreviousLeftRows();
+    }
+  }
 
   // Implement the `addCartesianProduct` customization point with the default
   // behavior.
