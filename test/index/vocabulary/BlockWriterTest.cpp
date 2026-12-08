@@ -264,10 +264,10 @@ TEST(GeoBlockWriter, sameFilesAndIndicesWithGrid) {
   auto cleanupB = vocabulary_test::makeVocabFileCleanup<GV>(filenameB);
 
   // Points, lines, small polygons, polygons that span several cells (a few of
-  // them large), multi geometries and invalid literals, ordered by their cell,
-  // more than two blocks of them. Many corners lie on the boundaries of the
-  // cells (multiples of 90 degrees of longitude and of 45 degrees of
-  // latitude).
+  // them large), multi geometries, literals that only `libspatialjoin` rejects
+  // (trailing input) and invalid literals, ordered by their cell, more than
+  // two blocks of them. Many corners lie on the boundaries of the cells
+  // (multiples of 90 degrees of longitude and of 45 degrees of latitude).
   //
   // NOTE: Most polygons are tiny, also those that span several cells (around a
   // corner of the cells), because the geometry store is expensive for polygons
@@ -309,7 +309,11 @@ TEST(GeoBlockWriter, sameFilesAndIndicesWithGrid) {
                                 lng + 0.01, " ", lat + 0.01, "))"));
         break;
       default:
-        word = wkt("NOTAGEOMETRY");
+        word = i % 12 == 5
+                   ? wkt("NOTAGEOMETRY")
+                   : wkt(absl::StrCat("LINESTRING(", lng, " ", lat, ", ",
+                                      lng + 0.01, " ", lat, ", ", lng + 0.01,
+                                      " ", lat + 0.01, ") x"));
     }
     auto cell = grid.cellIndexFromWktLiteral(word);
     cellsAndWords.emplace_back(cell, std::move(word));
