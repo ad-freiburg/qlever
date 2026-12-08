@@ -87,8 +87,11 @@ struct SplitLayoutIdBitRepresentation {
   // `padding_` in C++20, but only the listed members with the C++17 macro
   // (`QL_DEFINE_DEFAULTED_EQUALITY_OPERATOR_LOCAL`), and both modes must
   // behave the same.
+  //
+  // NOTE: XOR and OR instead of `&&`, so that there is no branch. With `&&`,
+  // GCC branches when the bits come from memory, e.g. in `isUndefined`.
   constexpr bool operator==(const SplitLayoutIdBitRepresentation& other) const {
-    return datatype_ == other.datatype_ && payload_ == other.payload_;
+    return ((datatype_ ^ other.datatype_) | (payload_ ^ other.payload_)) == 0;
   }
 #ifdef QLEVER_CPP_17
   constexpr bool operator!=(const SplitLayoutIdBitRepresentation& other) const {
