@@ -29,6 +29,7 @@
 #include "engine/sparqlExpressions/SparqlExpressionTypes.h"
 #include "engine/sparqlExpressions/SparqlExpressionValueGetters.h"
 #include "engine/sparqlExpressions/StdevExpression.h"
+#include "engine/sparqlExpressions/TripleComponentExpression.h"
 #include "index/Index.h"
 #include "rdfTypes/GeoPoint.h"
 #include "rdfTypes/GeoSparqlHelpers.h"
@@ -3491,3 +3492,55 @@ TEST(SparqlExpression, structureInspection) {
 }
 
 }  // anonymous namespace
+
+// Test that `makeExpressionFromTripleComponent` creates the right kind of
+// expression for each kind of `TripleComponent`.
+TEST(TripleComponentExpression, makeExpressionFromTripleComponent) {
+  using namespace sparqlExpression;
+  using ad_utility::testing::iri;
+  using ad_utility::testing::tripleComponentLiteral;
+  EncodedIriManager encodedIriManager;
+  auto make = [&encodedIriManager](const TripleComponent& component) {
+    return makeExpressionFromTripleComponent(component, &encodedIriManager);
+  };
+
+  // Return the value of the `expression` if it is a `LiteralExpression<T>`,
+  // and `std::nullopt` otherwise.
+  auto valueAs = [](const auto& expression, auto tag) {
+    using T = typename decltype(tag)::type;
+    const auto* literal =
+        dynamic_cast<const sparqlExpression::detail::LiteralExpression<T>*>(
+            expression.get());
+    return literal != nullptr ? std::optional<T>{literal->value()}
+                              : std::nullopt;
+  };
+  using ad_utility::use_type_identity::ti;
+
+  // Variables, IRIs, and literals have an expression type of their own.
+  EXPECT_THAT(valueAs(make(Variable{"?x"}), ti<Variable>),
+              ::testing::Optional(Variable{"?x"}));
+  EXPECT_THAT(valueAs(make(iri("<a>")), ti<TripleComponent::Iri>),
+              ::testing::Optional(iri("<a>")));
+  auto literal = tripleComponentLiteral("\"x\"", "@en");
+  EXPECT_THAT(valueAs(make(literal), ti<TripleComponent::Literal>),
+              ::testing::Optional(literal));
+
+  // All other values are directly encoded in an `Id`.
+  EXPECT_THAT(valueAs(make(42), ti<Id>),
+              ::testing::Optional(Id::makeFromInt(42)));
+  EXPECT_THAT(valueAs(make(1.5), ti<Id>),
+              ::testing::Optional(Id::makeFromDouble(1.5)));
+  EXPECT_THAT(valueAs(make(true), ti<Id>),
+              ::testing::Optional(Id::makeFromBool(true)));
+  auto date = DateYearOrDuration::parseXsdDate("2000-01-01");
+  EXPECT_THAT(valueAs(make(date), ti<Id>),
+              ::testing::Optional(Id::makeFromDate(date)));
+
+  // A plain string and a triple term cannot be converted.
+  AD_EXPECT_THROW_WITH_MESSAGE(make(TripleComponent{std::string{"abc"}}),
+                               ::testing::HasSubstr("plain string"));
+  TripleComponent tripleTerm{
+      TripleComponent::TripleTerm{iri("<s>"), iri("<p>"), iri("<o>")}};
+  AD_EXPECT_THROW_WITH_MESSAGE(make(tripleTerm),
+                               ::testing::HasSubstr("triple terms"));
+}
