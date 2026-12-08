@@ -210,7 +210,10 @@ class SpatialJoinCachedIndex {
 
   // Retrieves and parses a line string from the given cell of an `IdTable`
   // and converts it to an `S2Polyline`. Used when building a segment, in
-  // particular by the constructor and by `forUpdatedTable`.
+  // particular by the constructor and by `forUpdatedTable`. Return
+  // `std::nullopt` if the cell contains no linestring or a linestring that is
+  // not a valid `S2Polyline` (e.g. because it has two adjacent identical
+  // points). In the latter case, log a warning that contains the complete row.
   // This function is only `public` for testing purposes and should otherwise
   // not be used outside of this class.
   static std::optional<S2Polyline> getPolyline(const IdTableView<0>& restable,

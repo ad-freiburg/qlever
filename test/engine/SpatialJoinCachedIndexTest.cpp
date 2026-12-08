@@ -354,6 +354,48 @@ TEST(SpatialJoinCachedIndex, GetPolylineGeometryTypeCheck) {
   EXPECT_FALSE(check(2).has_value());
 }
 
+// Test that linestrings that are not valid `S2Polyline`s (here: two adjacent
+// identical points) are skipped when building the index, and that a warning
+// with the complete row (all `Id`s resolved) is logged.
+TEST(SpatialJoinCachedIndex, InvalidLinestringIsSkipped) {
+  std::string kb =
+      "<s1> <p> \"LINESTRING(1.5 2.5, 1.55 2.5)\""
+      "^^<http://www.opengis.net/ont/geosparql#wktLiteral> . "
+      "<s1> <name> \"first\" . "
+      "<s2> <p> \"LINESTRING(3.0 4.0, 3.0 4.0, 3.5 4.5)\""
+      "^^<http://www.opengis.net/ont/geosparql#wktLiteral> . "
+      "<s2> <name> \"second\" . "
+      "<s3> <p> \"LINESTRING(5.0 6.0, 5.5 6.5)\""
+      "^^<http://www.opengis.net/ont/geosparql#wktLiteral> . "
+      "<s3> <name> \"third\" . ";
+  auto qec = ad_utility::testing::getQec(kb);
+  qec->pinResultWithName() = {"invalid", Variable{"?o"}};
+  auto plan = queryPlannerTestHelpers::parseAndPlan(
+      "SELECT * { ?s <p> ?o . ?s <name> ?n }", qec);
+  auto [cleanup, logStream] = setGlobalLoggingStreamToStringStream();
+  [[maybe_unused]] auto pinResult = plan->getResult();
+
+  auto cacheEntry = qec->namedResultCache().get("invalid");
+  ASSERT_TRUE(cacheEntry->cachedGeoIndex_.has_value());
+  const auto& cachedIndex = cacheEntry->cachedGeoIndex_.value();
+  EXPECT_THAT(cachedIndex,
+              spatialJoinCachedIndexTestHelpers::hasStats(1, 2, 2, 3));
+  // The row of `<s2>` (the second row, as the result is sorted by `?s`) has no
+  // shape.
+  EXPECT_EQ(cachedIndex.getRow(0, 0), 0);
+  EXPECT_EQ(cachedIndex.getRow(0, 1), 2);
+
+  using ::testing::HasSubstr;
+  auto log = logStream.str();
+  EXPECT_THAT(log, HasSubstr("Skipping the invalid linestring"));
+  EXPECT_THAT(log, HasSubstr("LINESTRING(3.0 4.0, 3.0 4.0, 3.5 4.5)"));
+  EXPECT_THAT(log, HasSubstr("Vertices 0 and 1 are identical"));
+  EXPECT_THAT(log, HasSubstr("<s2>"));
+  EXPECT_THAT(log, HasSubstr("\"second\""));
+  EXPECT_THAT(log, ::testing::Not(HasSubstr("<s1>")));
+  EXPECT_THAT(log, ::testing::Not(HasSubstr("<s3>")));
+}
+
 // _____________________________________________________________________________
 TEST(SpatialJoinCachedIndex, withPermutedRows) {
   auto qec = ad_utility::testing::getQec(linestringsKb);

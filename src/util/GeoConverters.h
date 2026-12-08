@@ -40,10 +40,16 @@ inline S2LatLng toS2LatLng(const util::geo::DPoint& point) {
 }
 
 // Helper function to convert `libspatialjoin` `DLine` objects to `S2Polyline`.
+// NOTE: The validity of the result (e.g. no two adjacent identical vertices)
+// is deliberately not checked (`S2Debug::DISABLE`), because `S2` otherwise
+// fails with an uncatchable fatal error for an invalid polyline. The caller
+// has to check the validity of the result, e.g. via
+// `S2Polyline::FindValidationError`, before using it.
 inline S2Polyline toS2Polyline(const util::geo::DLine& line) {
   AD_CORRECTNESS_CHECK(!line.empty());
   return S2Polyline{
-      ::ranges::to_vector(line | ql::views::transform(toS2LatLng))};
+      ::ranges::to_vector(line | ql::views::transform(toS2LatLng)),
+      S2Debug::DISABLE};
 }
 
 // Helper function to convert `libspatialjoin` `DPoint` objects to `S2Point`.

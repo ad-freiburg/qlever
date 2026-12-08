@@ -4,6 +4,7 @@
 
 #include "engine/SpatialJoinCachedIndex.h"
 
+#include <absl/strings/str_cat.h>
 #include <s2/mutable_s2shape_index.h>
 #include <s2/s2error.h>
 #include <s2/s2polyline.h>
@@ -16,6 +17,7 @@
 #include "index/ExportIds.h"
 #include "rdfTypes/GeometryInfoHelpersImpl.h"
 #include "util/GeoConverters.h"
+#include "util/Log.h"
 
 namespace {
 // Helper that collects the linestrings of some rows of an `IdTable` in a new
@@ -54,6 +56,22 @@ class SegmentBuilder {
     return std::shared_ptr<const MutableS2ShapeIndex>{std::move(index_)};
   }
 };
+
+// Return a human-readable representation of the given `row` of the `restable`,
+// with all `Id`s resolved to their actual values (IRIs, literals, numbers,
+// etc.). Used for warnings about invalid geometries.
+std::string rowToString(const IdTableView<0>& restable, size_t row,
+                        const Index& index) {
+  LocalVocab localVocab{index.getImpl().allocator()};
+  std::string result;
+  for (size_t col = 0; col < restable.numColumns(); ++col) {
+    auto str = ql::exportIds::idToStringAndType(index, restable.at(row, col),
+                                                localVocab);
+    absl::StrAppend(&result, col == 0 ? "" : " ",
+                    str.has_value() ? str.value().first : "UNDEF");
+  }
+  return result;
+}
 }  // namespace
 
 // ____________________________________________________________________________
@@ -81,8 +99,22 @@ std::optional<S2Polyline> SpatialJoinCachedIndex::getPolyline(
     return std::nullopt;
   }
   auto line = ad_utility::detail::lineFromWKT<double>(str.value().first);
-  return line.empty() ? std::nullopt
-                      : std::optional{geometryConverters::toS2Polyline(line)};
+  if (line.empty()) {
+    return std::nullopt;
+  }
+  auto polyline = geometryConverters::toS2Polyline(line);
+  // `S2` doesn't accept invalid polylines (for example, polylines with two
+  // adjacent identical vertices), so we skip them with a warning that contains
+  // the complete row to make the offending entity easy to find.
+  S2Error error;
+  if (polyline.FindValidationError(&error)) {
+    AD_LOG_WARN << "Skipping the invalid linestring " << str.value().first
+                << " when building the cached spatial join index ("
+                << error.message() << "); the complete row is: "
+                << rowToString(restable, row, index) << std::endl;
+    return std::nullopt;
+  }
+  return polyline;
 }
 
 // ____________________________________________________________________________
