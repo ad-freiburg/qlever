@@ -149,13 +149,30 @@ class OptionalJoin : public Operation {
   // joining, as in `JoinImpl::getJoinColumnMapping`.
   ad_utility::JoinColumnMapping getJoinColumnMapping() const;
 
+  // Return true iff the block-wise zipper joins (`lazyOptionalJoin` and
+  // `optionalJoinWithIndexScan`) write the pairs sorted by the join value, as
+  // `OptionalJoinConditionFilterSortedByJoinValue` requires for the
+  // `condition_`: There has to be exactly one join column, and it must not
+  // contain UNDEF on either side. Otherwise, the inputs are materialized and
+  // joined by `optionalJoin`.
+  bool canEvaluateConditionSortedByJoinValue() const;
+
+  // If there is a `condition_`, give the `rowAdder` a filter that evaluates it
+  // and requires the pairs to be sorted by the join value, as the block-wise
+  // zipper join in `lazyOptionalJoin` and `optionalJoinWithIndexScan` writes
+  // them, see `canEvaluateConditionSortedByJoinValue`. Otherwise, do nothing.
+  void setConditionFilterSortedByJoinValue(
+      ad_utility::AddCombinedRowToIdTable& rowAdder) const;
+
   // Return a filter that applies the `condition_` to the rows that an
   // `AddCombinedRowToIdTable` writes for this join. `Filter` is one of the
   // subclasses of `OptionalJoinConditionFilter`, depending on whether the join
   // writes the left rows in order. Requires a `condition_`, which has to stay
-  // alive longer than the filter.
-  template <typename Filter>
-  std::unique_ptr<Filter> makeConditionFilter() const;
+  // alive longer than the filter. The `extraArgs` are passed to the
+  // constructor of the `Filter` after the columns (the number of join columns
+  // for `OptionalJoinConditionFilterSortedByJoinValue`).
+  template <typename Filter, typename... ExtraArgs>
+  std::unique_ptr<Filter> makeConditionFilter(ExtraArgs... extraArgs) const;
 
   std::unique_ptr<Operation> cloneImpl() const override;
 
