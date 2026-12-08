@@ -76,8 +76,10 @@ size_t Describe::getResultWidth() const { return 3; }
 
 // As DESCRIBE is never part of the query planning (it is always the root
 // operation), we can return dummy values for the following functions.
-size_t Describe::getCostEstimate() { return 2 * subtree_->getCostEstimate(); }
-uint64_t Describe::getSizeEstimateBeforeLimit() {
+ad_utility::Estimate Describe::getCostEstimate() {
+  return 2 * subtree_->getCostEstimate();
+}
+ad_utility::Estimate Describe::getSizeEstimateBeforeLimit() {
   return subtree_->getSizeEstimate() * 2;
 }
 float Describe::getMultiplicity([[maybe_unused]] size_t col) { return 1.0f; }

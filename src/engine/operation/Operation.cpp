@@ -652,7 +652,8 @@ void Operation::applyLimitOffsetToChild(
 }
 
 // _____________________________________________________________________________
-std::vector<size_t> Operation::getCostEstimatesChargedForChildren() {
+std::vector<ad_utility::Estimate>
+Operation::getCostEstimatesChargedForChildren() {
   // Not piped as a temporary: libc++ would then wrap it in an `owning_view`,
   // which requires the (deleted) default constructor of the allocator.
   auto children = getChildren();
@@ -688,15 +689,15 @@ void Operation::createRuntimeInfoFromEstimates(
     if (chargedCost != childInfo->costEstimate_) {
       childInfo->addDetail("standalone-cost-estimate",
                            childInfo->costEstimate_);
-      childInfo->costEstimate_ = chargedCost;
+      childInfo->costEstimate_ = chargedCost.get();
     } else {
       childInfo->eraseDetail("standalone-cost-estimate");
     }
     _runtimeInfo->children_.push_back(std::move(childInfo));
   }
 
-  _runtimeInfo->costEstimate_ = getCostEstimate();
-  _runtimeInfo->sizeEstimate_ = getSizeEstimateBeforeLimit();
+  _runtimeInfo->costEstimate_ = getCostEstimate().get();
+  _runtimeInfo->sizeEstimate_ = getSizeEstimateBeforeLimit().get();
   // We are interested only in the first two elements of the limit tuple.
   const auto& [limit, offset, _1, _2] = getLimitOffset();
   if (limit.has_value()) {
@@ -828,9 +829,10 @@ qlm::string Operation::getCacheKey() const {
 }
 
 // _____________________________________________________________________________
-uint64_t Operation::getSizeEstimate() {
+ad_utility::Estimate Operation::getSizeEstimate() {
   if (limitOffset_._limit.has_value()) {
-    return std::min(limitOffset_._limit.value(), getSizeEstimateBeforeLimit());
+    return std::min(ad_utility::Estimate{limitOffset_._limit.value()},
+                    getSizeEstimateBeforeLimit());
   } else {
     return getSizeEstimateBeforeLimit();
   }

@@ -40,14 +40,14 @@ std::string Load::getDescriptor() const {
 size_t Load::getResultWidth() const { return 3; }
 
 // _____________________________________________________________________________
-size_t Load::getCostEstimate() {
+ad_utility::Estimate Load::getCostEstimate() {
   // This Operation will always be the only operation in a query tree, so we
   // don't really need estimates.
   return 10 * getSizeEstimateBeforeLimit();
 }
 
 // _____________________________________________________________________________
-uint64_t Load::getSizeEstimateBeforeLimit() {
+ad_utility::Estimate Load::getSizeEstimateBeforeLimit() {
   // This Operation will always be the only operation in a query tree, so we
   // don't really need estimates.
   return 100'000;

@@ -47,10 +47,12 @@ qlm::vector<ColumnIndex> Join::resultSortedOn() const {
 }
 
 // _____________________________________________________________________________
-size_t Join::getCostEstimate() { return impl_->getCostEstimate(); }
+ad_utility::Estimate Join::getCostEstimate() {
+  return impl_->getCostEstimate();
+}
 
 // _____________________________________________________________________________
-std::vector<size_t> Join::getCostEstimatesChargedForChildren() {
+std::vector<ad_utility::Estimate> Join::getCostEstimatesChargedForChildren() {
   return impl_->getCostEstimatesChargedForChildren();
 }
 
@@ -95,7 +97,7 @@ VariableToColumnMap Join::computeVariableToColumnMap() const {
 }
 
 // _____________________________________________________________________________
-uint64_t Join::getSizeEstimateBeforeLimit() {
+ad_utility::Estimate Join::getSizeEstimateBeforeLimit() {
   return impl_->getSizeEstimateBeforeLimit();
 }
 

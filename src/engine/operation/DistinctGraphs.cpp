@@ -51,7 +51,7 @@ VariableToColumnMap DistinctGraphs::computeVariableToColumnMap() const {
 }
 
 // ____________________________________________________________________________
-size_t DistinctGraphs::getCostEstimate() {
+ad_utility::Estimate DistinctGraphs::getCostEstimate() {
   return getIndex()
       .getImpl()
       .getPermutation(Permutation::Enum::SPO)

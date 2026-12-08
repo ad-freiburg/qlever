@@ -221,10 +221,12 @@ class ValuesForTesting : public Operation {
     return resultSortedColumns_;
   }
 
-  size_t getCostEstimate() override { return costEstimate_; }
+  ad_utility::Estimate getCostEstimate() override { return costEstimate_; }
 
  private:
-  uint64_t getSizeEstimateBeforeLimit() override { return sizeEstimate_; }
+  ad_utility::Estimate getSizeEstimateBeforeLimit() override {
+    return sizeEstimate_;
+  }
 
  public:
   // For unit testing purposes it is useful that the columns have different
@@ -301,7 +303,7 @@ class ValuesForTestingNoKnownEmptyResult : public ValuesForTesting {
  public:
   using ValuesForTesting::ValuesForTesting;
   bool knownEmptyResult() override { return false; }
-  uint64_t getSizeEstimateBeforeLimit() override { return 1; }
+  ad_utility::Estimate getSizeEstimateBeforeLimit() override { return 1; }
 };
 
 // Similar to `ValuesForTesting` above, but counts the calls to

@@ -69,9 +69,9 @@ std::string OrderBy::getDescriptor() const {
 }
 
 // _____________________________________________________________________________
-size_t OrderBy::getCostEstimate() {
-  size_t size = getSizeEstimateBeforeLimit();
-  size_t subcost = subtree_->getCostEstimate();
+ad_utility::Estimate OrderBy::getCostEstimate() {
+  auto size = getSizeEstimateBeforeLimit();
+  auto subcost = subtree_->getCostEstimate();
 
   // If there is a single sort column and the input is already sorted by it,
   // return the number of rows instead of `n log n` (plus the cost of the
@@ -92,8 +92,7 @@ size_t OrderBy::getCostEstimate() {
   //
   // NOTE: `logb(0)` is `-inf`, which must not be cast to an integer.
   size_t logSize = std::max(
-      size_t(1), static_cast<size_t>(
-                     logb(static_cast<double>(std::max(size, size_t(1))))));
+      size_t(1), static_cast<size_t>(logb(std::max(size.toDouble(), 1.0))));
   return size * logSize + subcost;
 }
 

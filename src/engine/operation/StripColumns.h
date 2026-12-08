@@ -46,13 +46,13 @@ class StripColumns : public Operation {
   std::string getDescriptor() const override;
   size_t getResultWidth() const override;
 
-  size_t getCostEstimate() override;
+  ad_utility::Estimate getCostEstimate() override;
 
   std::optional<std::shared_ptr<QueryExecutionTree>> makeTreeWithBindColumn(
       const parsedQuery::Bind& bind) const override;
 
  private:
-  uint64_t getSizeEstimateBeforeLimit() override;
+  ad_utility::Estimate getSizeEstimateBeforeLimit() override;
 
  public:
   float getMultiplicity(size_t col) override;

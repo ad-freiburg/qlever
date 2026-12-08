@@ -94,9 +94,9 @@ class QueryExecutionTree {
     return rootOperation_->getResultSortedOn();
   }
 
-  size_t getCostEstimate();
+  ad_utility::Estimate getCostEstimate();
 
-  size_t getSizeEstimate();
+  ad_utility::Estimate getSizeEstimate();
 
   float getMultiplicity(size_t col) const {
     return rootOperation_->getMultiplicity(col);
@@ -120,8 +120,10 @@ class QueryExecutionTree {
       const parsedQuery::Bind& bind) const;
 
   size_t getDistinctEstimate(size_t col) const {
-    return static_cast<size_t>(rootOperation_->getSizeEstimate() /
-                               rootOperation_->getMultiplicity(col));
+    return ad_utility::Estimate::fromDouble(
+               rootOperation_->getSizeEstimate().toDouble() /
+               rootOperation_->getMultiplicity(col))
+        .get();
   }
 
   // Check whether the result of this tree has a column for the given variable.
@@ -294,7 +296,7 @@ class QueryExecutionTree {
   QueryExecutionContext* qec_;  // No ownership
   std::shared_ptr<Operation> rootOperation_ =
       nullptr;  // Owned child. Will be deleted at deconstruction.
-  std::optional<size_t> sizeEstimate_ = std::nullopt;
+  std::optional<ad_utility::Estimate> sizeEstimate_ = std::nullopt;
   std::optional<qlm::string> cacheKey_ = std::nullopt;
   std::optional<size_t> resultWidth_ = std::nullopt;
   bool isRoot_ = false;  // used to distinguish the root from child

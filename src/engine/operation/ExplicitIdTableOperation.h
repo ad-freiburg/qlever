@@ -66,8 +66,8 @@ class ExplicitIdTableOperation : public Operation {
   qlm::string getCacheKeyImpl() const override;
   std::string getDescriptor() const override;
   size_t getResultWidth() const override;
-  size_t getCostEstimate() override;
-  uint64_t getSizeEstimateBeforeLimit() override;
+  ad_utility::Estimate getCostEstimate() override;
+  ad_utility::Estimate getSizeEstimateBeforeLimit() override;
   float getMultiplicity(size_t col) override;
   bool knownEmptyResult() override;
   std::unique_ptr<Operation> cloneImpl() const override;

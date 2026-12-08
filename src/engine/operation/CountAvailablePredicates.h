@@ -70,14 +70,14 @@ class CountAvailablePredicates : public Operation {
   float getMultiplicity(size_t col) override;
 
  private:
-  uint64_t getSizeEstimateBeforeLimit() override;
+  ad_utility::Estimate getSizeEstimateBeforeLimit() override;
 
   [[nodiscard]] bool isDeterministicImpl() const override { return true; }
 
   std::unique_ptr<Operation> cloneImpl() const override;
 
  public:
-  size_t getCostEstimate() override;
+  ad_utility::Estimate getCostEstimate() override;
 
   // Getters for testing.
   size_t subjectColumnIndex() const { return subjectColumnIndex_; }

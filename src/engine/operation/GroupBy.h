@@ -39,8 +39,8 @@ class GroupBy : public Operation {
   qlm::vector<ColumnIndex> resultSortedOn() const override;
   bool knownEmptyResult() override;
   float getMultiplicity(size_t col) override;
-  uint64_t getSizeEstimateBeforeLimit() override;
-  size_t getCostEstimate() override;
+  ad_utility::Estimate getSizeEstimateBeforeLimit() override;
+  ad_utility::Estimate getCostEstimate() override;
 
  private:
   qlm::vector<QueryExecutionTree*> getChildrenImpl() const override;

@@ -122,7 +122,7 @@ class EmptyPath : public Operation {
 
   std::string getDescriptor() const override;
   size_t getResultWidth() const override;
-  size_t getCostEstimate() override;
+  ad_utility::Estimate getCostEstimate() override;
   float getMultiplicity(size_t col) override;
   bool knownEmptyResult() override;
   bool columnContainsOnlyKnowledgeGraphNodes(
@@ -134,7 +134,7 @@ class EmptyPath : public Operation {
  private:
   qlm::vector<QueryExecutionTree*> getChildrenImpl() const override;
   qlm::string getCacheKeyImpl() const override;
-  uint64_t getSizeEstimateBeforeLimit() override;
+  ad_utility::Estimate getSizeEstimateBeforeLimit() override;
   [[nodiscard]] bool isDeterministicImpl() const override { return true; }
   std::unique_ptr<Operation> cloneImpl() const override;
   Result computeResult(bool requestLaziness) override;

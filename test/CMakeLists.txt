@@ -689,6 +689,8 @@ addLinkAndDiscoverTest(ParallelExecutorTest)
 
 addLinkAndDiscoverTest(MathTest)
 
+addLinkAndDiscoverTest(EstimateTest)
+
 addLinkAndDiscoverTestNoLibs(IoUringManagerTest qlever_util)
 
 addLinkAndDiscoverTestNoLibs(VariantRangeFilterTest)

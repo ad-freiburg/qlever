@@ -273,7 +273,7 @@ class TransitivePathBase : public Operation {
   float getMultiplicity(size_t col) override;
 
  private:
-  uint64_t getSizeEstimateBeforeLimit() override;
+  ad_utility::Estimate getSizeEstimateBeforeLimit() override;
 
   // Estimates from which the size, cost and multiplicity estimates are
   // derived, see `computeEstimates` for details.
@@ -322,7 +322,7 @@ class TransitivePathBase : public Operation {
       const std::shared_ptr<TransitivePathBase>& plan);
 
  public:
-  size_t getCostEstimate() override;
+  ad_utility::Estimate getCostEstimate() override;
 
   /**
    * @brief Make a concrete TransitivePath object using the given parameters.

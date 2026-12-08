@@ -243,20 +243,20 @@ void Filter::computeFilterImpl(IdTable& dynamicResultTable, Table&& inputTable,
 }
 
 // _____________________________________________________________________________
-uint64_t Filter::getSizeEstimateBeforeLimit() {
+ad_utility::Estimate Filter::getSizeEstimateBeforeLimit() {
   return _expression
       .getEstimatesForFilterExpression(
-          _subtree->getSizeEstimate(),
+          _subtree->getSizeEstimate().get(),
           _subtree->getRootOperation()->getPrimarySortKeyVariable())
       .sizeEstimate;
 }
 
 // _____________________________________________________________________________
-size_t Filter::getCostEstimate() {
+ad_utility::Estimate Filter::getCostEstimate() {
   return _subtree->getCostEstimate() +
          _expression
              .getEstimatesForFilterExpression(
-                 _subtree->getSizeEstimate(),
+                 _subtree->getSizeEstimate().get(),
                  _subtree->getRootOperation()->getPrimarySortKeyVariable())
              .costEstimate;
 }

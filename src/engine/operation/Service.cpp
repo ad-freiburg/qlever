@@ -103,14 +103,14 @@ float Service::getMultiplicity([[maybe_unused]] size_t col) {
 }
 
 // ____________________________________________________________________________
-uint64_t Service::getSizeEstimateBeforeLimit() {
+ad_utility::Estimate Service::getSizeEstimateBeforeLimit() {
   // TODO: For now, we don't have any information about the result size at
   // query planning time, so we just return `100'000`.
   return 100'000;
 }
 
 // ____________________________________________________________________________
-size_t Service::getCostEstimate() {
+ad_utility::Estimate Service::getCostEstimate() {
   // TODO: For now, we don't have any information about the cost at query
   // planning time, so we just return ten times the estimated size.
   return 10 * getSizeEstimateBeforeLimit();

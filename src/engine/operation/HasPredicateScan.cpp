@@ -221,7 +221,7 @@ float HasPredicateScan::getMultiplicity(size_t col) {
 }
 
 // ___________________________________________________________________________
-uint64_t HasPredicateScan::getSizeEstimateBeforeLimit() {
+ad_utility::Estimate HasPredicateScan::getSizeEstimateBeforeLimit() {
   switch (type_) {
     case ScanType::FREE_S:
       return static_cast<uint64_t>(
@@ -232,15 +232,15 @@ uint64_t HasPredicateScan::getSizeEstimateBeforeLimit() {
     case ScanType::FULL_SCAN:
       return getIndex().getNumDistinctSubjectPredicatePairs();
     case ScanType::SUBQUERY_S:
-      return static_cast<uint64_t>(
-          static_cast<double>(subtree().getSizeEstimate()) *
+      return ad_utility::Estimate::fromDouble(
+          subtree().getSizeEstimate().toDouble() *
           getIndex().getAvgNumDistinctPredicatesPerSubject());
   }
   return 0;
 }
 
 // ___________________________________________________________________________
-size_t HasPredicateScan::getCostEstimate() {
+ad_utility::Estimate HasPredicateScan::getCostEstimate() {
   // TODO: these size estimates only work if all predicates are functional
   switch (type_) {
     case ScanType::FREE_S:

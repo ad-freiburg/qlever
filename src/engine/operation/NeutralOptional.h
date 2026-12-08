@@ -25,7 +25,7 @@ class NeutralOptional : public Operation {
 
  private:
   qlm::string getCacheKeyImpl() const override;
-  uint64_t getSizeEstimateBeforeLimit() override;
+  ad_utility::Estimate getSizeEstimateBeforeLimit() override;
   [[nodiscard]] bool isDeterministicImpl() const override { return true; }
   std::unique_ptr<Operation> cloneImpl() const override;
   Result computeResult(bool requestLaziness) override;
@@ -41,7 +41,7 @@ class NeutralOptional : public Operation {
  public:
   std::string getDescriptor() const override;
   size_t getResultWidth() const override;
-  size_t getCostEstimate() override;
+  ad_utility::Estimate getCostEstimate() override;
   float getMultiplicity(size_t col) override;
   bool knownEmptyResult() override;
   LimitOffsetHandling handlesLimitOffset() const override;

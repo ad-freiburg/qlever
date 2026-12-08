@@ -3105,33 +3105,34 @@ std::shared_ptr<TransitivePathBase> bindToThousandRows(
 // for one step, two steps, the complete hull and the empty path.
 TEST(TransitivePathEstimates, unbound) {
   auto oneStep = makePathForEstimates(leftVar(), rightVar(), 1, 1);
-  EXPECT_NEAR(oneStep->getSizeEstimate(), numEdges, 1);
+  EXPECT_NEAR(oneStep->getSizeEstimate().toDouble(), numEdges, 1);
   EXPECT_NEAR(oneStep->getMultiplicity(0), leftMultiplicity, 0.01);
   EXPECT_NEAR(oneStep->getMultiplicity(1), rightMultiplicity, 0.01);
 
   // Each node has `leftMultiplicity` successors in the first step and
   // `leftMultiplicity^2` in the second.
   auto twoSteps = makePathForEstimates(leftVar(), rightVar(), 1, 2);
-  EXPECT_NEAR(twoSteps->getSizeEstimate(), numEdges * (1 + leftMultiplicity),
-              1);
+  EXPECT_NEAR(twoSteps->getSizeEstimate().toDouble(),
+              numEdges * (1 + leftMultiplicity), 1);
 
   // The complete hull is much larger than the graph, but each start node can
   // reach at most all the target nodes.
   auto hull = makePathForEstimates(leftVar(), rightVar(), 1, maxDistInfinity);
-  EXPECT_GT(hull->getSizeEstimate(), 10 * numEdges);
-  EXPECT_LE(hull->getSizeEstimate(),
+  EXPECT_GT(hull->getSizeEstimate().toDouble(), 10 * numEdges);
+  EXPECT_LE(hull->getSizeEstimate().toDouble(),
             (numEdges / leftMultiplicity) * (numEdges / rightMultiplicity));
   EXPECT_GT(hull->getCostEstimate(), hull->getSizeEstimate());
 
   // With the empty path, every entity of the knowledge graph is also matched
   // with itself.
   auto emptyPath = makePathForEstimates(leftVar(), rightVar(), 0, 1);
-  auto numEntities =
-      emptyPath->getLeft().treeAndCol_.value().first->getSizeEstimate();
+  auto numEntities = emptyPath->getLeft()
+                         .treeAndCol_.value()
+                         .first->getSizeEstimate()
+                         .toDouble();
   EXPECT_NEAR(
-      emptyPath->getSizeEstimate(),
-      std::min(static_cast<double>(numEntities), numEdges / leftMultiplicity) *
-              leftMultiplicity +
+      emptyPath->getSizeEstimate().toDouble(),
+      std::min(numEntities, numEdges / leftMultiplicity) * leftMultiplicity +
           numEntities,
       1);
 }
@@ -3141,12 +3142,13 @@ TEST(TransitivePathEstimates, fixedSides) {
   TransitivePathSide leftFixed{std::nullopt, 0, V(0), 0};
   TransitivePathSide rightFixed{std::nullopt, 1, V(3), 1};
   EXPECT_EQ(makePathForEstimates(leftFixed, rightFixed, 1, maxDistInfinity)
-                ->getSizeEstimate(),
+                ->getSizeEstimate()
+                .toDouble(),
             1);
 
   auto fromLeft = makePathForEstimates(leftFixed, rightVar(), 1, 2);
   double expectedSize = leftMultiplicity + leftMultiplicity * leftMultiplicity;
-  EXPECT_NEAR(fromLeft->getSizeEstimate(), expectedSize, 1);
+  EXPECT_NEAR(fromLeft->getSizeEstimate().toDouble(), expectedSize, 1);
   // The fixed column is constant, and the reached nodes are distinct.
   EXPECT_NEAR(fromLeft->getMultiplicity(0), expectedSize, 1);
   EXPECT_NEAR(fromLeft->getMultiplicity(1), 1, 0.2);
@@ -3154,7 +3156,7 @@ TEST(TransitivePathEstimates, fixedSides) {
   // The traversal starts at the fixed right side, so it follows the edges
   // backwards.
   auto fromRight = makePathForEstimates(leftVar(), rightFixed, 1, 1);
-  EXPECT_NEAR(fromRight->getSizeEstimate(), rightMultiplicity, 1);
+  EXPECT_NEAR(fromRight->getSizeEstimate().toDouble(), rightMultiplicity, 1);
 }
 
 // Test that the estimates of a bound path depend on the traversal direction
@@ -3169,10 +3171,10 @@ TEST(TransitivePathEstimates, boundSideIsDirectionAware) {
   EXPECT_LT(boundLeft->getCostEstimate(), boundRight->getCostEstimate());
 
   auto oneStep = makePathForEstimates(leftVar(), rightVar(), 1, 1);
-  EXPECT_NEAR(bindToThousandRows(*oneStep, true)->getSizeEstimate(),
+  EXPECT_NEAR(bindToThousandRows(*oneStep, true)->getSizeEstimate().toDouble(),
               JOIN_SIZE_ESTIMATE_CORRECTION_FACTOR * 1000 * leftMultiplicity,
               1);
-  EXPECT_NEAR(bindToThousandRows(*oneStep, false)->getSizeEstimate(),
+  EXPECT_NEAR(bindToThousandRows(*oneStep, false)->getSizeEstimate().toDouble(),
               JOIN_SIZE_ESTIMATE_CORRECTION_FACTOR * 1000 * rightMultiplicity,
               1);
 }
@@ -3185,7 +3187,7 @@ TEST(TransitivePathEstimates, multiplicitiesOfBoundPath) {
   // Each of the 1000 rows is repeated for each of its `leftMultiplicity`
   // successors.
   double size = JOIN_SIZE_ESTIMATE_CORRECTION_FACTOR * 1000 * leftMultiplicity;
-  ASSERT_NEAR(bound->getSizeEstimate(), size, 1);
+  ASSERT_NEAR(bound->getSizeEstimate().toDouble(), size, 1);
   // The start values are the values of the first column of the bound table,
   // the multiplicity of which is `leftMultiplicity`.
   double rowsPerStartRow =
@@ -3207,6 +3209,6 @@ TEST(TransitivePathEstimates, multiplicitiesOfBoundPath) {
   // With the empty path, each row is additionally matched with itself.
   auto withEmptyPath = bindToThousandRows(
       *makePathForEstimates(leftVar(), rightVar(), 0, 1), true);
-  EXPECT_NEAR(withEmptyPath->getSizeEstimate(),
+  EXPECT_NEAR(withEmptyPath->getSizeEstimate().toDouble(),
               size + JOIN_SIZE_ESTIMATE_CORRECTION_FACTOR * 1000, 1);
 }

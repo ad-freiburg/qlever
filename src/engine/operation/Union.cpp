@@ -223,35 +223,35 @@ float Union::getMultiplicity(size_t col) {
     // for the unbound variables, then divide it by the number of elements in
     // the result. This is slightly off if the subresult already contained
     // an unbound result, but the error is small in most common cases.
-    double numDistinct = _subtrees[0]->getSizeEstimate() /
+    double numDistinct = _subtrees[0]->getSizeEstimate().toDouble() /
                          static_cast<double>(_subtrees[0]->getMultiplicity(
                              _columnOrigins[col][0]));
     numDistinct += 1;
-    return getSizeEstimateBeforeLimit() / numDistinct;
+    return getSizeEstimateBeforeLimit().toDouble() / numDistinct;
   } else if (_columnOrigins[col][1] != NO_COLUMN) {
     // Compute the number of distinct elements in the input, add one new element
     // for the unbound variables, then divide it by the number of elements in
     // the result. This is slightly off if the subresult already contained
     // an unbound result, but the error is small in most common cases.
-    double numDistinct = _subtrees[1]->getSizeEstimate() /
+    double numDistinct = _subtrees[1]->getSizeEstimate().toDouble() /
                          static_cast<double>(_subtrees[1]->getMultiplicity(
                              _columnOrigins[col][1]));
     numDistinct += 1;
-    return getSizeEstimateBeforeLimit() / numDistinct;
+    return getSizeEstimateBeforeLimit().toDouble() / numDistinct;
   }
   return 1;
 }
 
-uint64_t Union::getSizeEstimateBeforeLimit() {
+ad_utility::Estimate Union::getSizeEstimateBeforeLimit() {
   return _subtrees[0]->getSizeEstimate() + _subtrees[1]->getSizeEstimate();
 }
 
 // _____________________________________________________________________________
-size_t Union::getCostEstimate() {
-  uint64_t elementsToCopy = getSizeEstimateBeforeLimit() * getResultWidth();
+ad_utility::Estimate Union::getCostEstimate() {
+  auto elementsToCopy = getSizeEstimateBeforeLimit() * getResultWidth();
   // Magic value that is empirically determined (using commit 59391af) such that
   // costs of distributively applied joins roughly match the actual time.
-  uint64_t timeEstimate = std::max(uint64_t{1}, elementsToCopy / 10);
+  auto timeEstimate = std::max(ad_utility::Estimate{1}, elementsToCopy / 10);
   if (!isSortedByConcatenation()) {
     // A sorted UNION is rather expensive the factor 63 is an empirically
     // determined average factor (using commit 59391af) under the assumption

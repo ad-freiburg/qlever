@@ -43,8 +43,9 @@ class Join : public Operation {
   std::string getDescriptor() const override;
   size_t getResultWidth() const override;
   qlm::vector<ColumnIndex> resultSortedOn() const override;
-  size_t getCostEstimate() override;
-  std::vector<size_t> getCostEstimatesChargedForChildren() override;
+  ad_utility::Estimate getCostEstimate() override;
+  std::vector<ad_utility::Estimate> getCostEstimatesChargedForChildren()
+      override;
   bool knownEmptyResult() override;
   float getMultiplicity(size_t col) override;
 
@@ -66,7 +67,7 @@ class Join : public Operation {
   // children, see the comment in `GroupBy.h`.
   [[nodiscard]] bool isDeterministicImpl() const override;
   VariableToColumnMap computeVariableToColumnMap() const override;
-  uint64_t getSizeEstimateBeforeLimit() override;
+  ad_utility::Estimate getSizeEstimateBeforeLimit() override;
 
   std::optional<std::shared_ptr<QueryExecutionTree>>
   makeTreeWithStrippedColumns(

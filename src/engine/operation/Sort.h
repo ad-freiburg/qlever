@@ -48,7 +48,7 @@ class Sort : public Operation {
   }
 
  private:
-  uint64_t getSizeEstimateBeforeLimit() override {
+  ad_utility::Estimate getSizeEstimateBeforeLimit() override {
     return subtree_->getSizeEstimate();
   }
 
@@ -60,16 +60,15 @@ class Sort : public Operation {
     return subtree_->getMultiplicity(col);
   }
 
-  virtual size_t getCostEstimate() override {
-    size_t size = getSizeEstimateBeforeLimit();
-    size_t logSize =
-        size < 4 ? 2 : static_cast<size_t>(logb(static_cast<double>(size)));
-    size_t nlogn = size * logSize;
-    size_t subcost = subtree_->getCostEstimate();
+  virtual ad_utility::Estimate getCostEstimate() override {
+    auto size = getSizeEstimateBeforeLimit();
+    size_t logSize = size < 4 ? 2 : static_cast<size_t>(logb(size.toDouble()));
+    auto nlogn = size * logSize;
+    auto subcost = subtree_->getCostEstimate();
     // Return  at least 1, s.t. the query planner will never emit an unnecessary
     // sort of an empty `IndexScan`. This makes the testing of the query
     // planner much easier.
-    return std::max<size_t>(1, nlogn + subcost);
+    return std::max(ad_utility::Estimate{1}, nlogn + subcost);
   }
 
   virtual bool knownEmptyResult() override {

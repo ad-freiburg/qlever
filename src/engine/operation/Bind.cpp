@@ -30,7 +30,7 @@ Bind::Bind(QueryExecutionContext* qec,
 size_t Bind::getResultWidth() const { return _subtree->getResultWidth() + 1; }
 
 // BIND doesn't change the number of result rows
-uint64_t Bind::getSizeEstimateBeforeLimit() {
+ad_utility::Estimate Bind::getSizeEstimateBeforeLimit() {
   return _subtree->getSizeEstimate();
 }
 
@@ -38,7 +38,7 @@ uint64_t Bind::getSizeEstimateBeforeLimit() {
 // currently always executed at their position in the SPARQL query, so that this
 // cost estimate has no effect on query optimization (there is only one
 // alternative).
-size_t Bind::getCostEstimate() {
+ad_utility::Estimate Bind::getCostEstimate() {
   return _subtree->getCostEstimate() + _subtree->getSizeEstimate();
 }
 

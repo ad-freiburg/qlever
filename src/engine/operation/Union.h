@@ -56,10 +56,10 @@ class Union : public Operation {
   virtual float getMultiplicity(size_t col) override;
 
  private:
-  uint64_t getSizeEstimateBeforeLimit() override;
+  ad_utility::Estimate getSizeEstimateBeforeLimit() override;
 
  public:
-  virtual size_t getCostEstimate() override;
+  virtual ad_utility::Estimate getCostEstimate() override;
 
   const static size_t NO_COLUMN;
 

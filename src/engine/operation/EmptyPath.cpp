@@ -177,7 +177,7 @@ qlm::string EmptyPath::getCacheKeyImpl() const {
 }
 
 // _____________________________________________________________________________
-uint64_t EmptyPath::getSizeEstimateBeforeLimit() {
+ad_utility::Estimate EmptyPath::getSizeEstimateBeforeLimit() {
   if (checkedChild_.has_value()) {
     // The existence check can only remove rows, but adding the graph column can
     // multiply them. We have no information about the number of graphs per
@@ -191,7 +191,7 @@ uint64_t EmptyPath::getSizeEstimateBeforeLimit() {
 }
 
 // _____________________________________________________________________________
-size_t EmptyPath::getCostEstimate() {
+ad_utility::Estimate EmptyPath::getCostEstimate() {
   if (!checkedChild_.has_value()) {
     // In the worst case both the subject and the object permutation have to be
     // read completely, so the cost is proportional to the number of triples and

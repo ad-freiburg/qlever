@@ -34,7 +34,7 @@ class JoinImpl : public Operation {
   Variable joinVar_{"?notSet"};
 
   bool sizeEstimateComputed_;
-  size_t sizeEstimate_;
+  ad_utility::Estimate sizeEstimate_;
 
   std::vector<float> multiplicities_;
 
@@ -56,7 +56,7 @@ class JoinImpl : public Operation {
 
   qlm::vector<ColumnIndex> resultSortedOn() const override;
 
-  uint64_t getSizeEstimateBeforeLimit() override {
+  ad_utility::Estimate getSizeEstimateBeforeLimit() override {
     if (!sizeEstimateComputed_) {
       computeSizeEstimateAndMultiplicities();
       sizeEstimateComputed_ = true;
@@ -64,9 +64,10 @@ class JoinImpl : public Operation {
     return sizeEstimate_;
   }
 
-  size_t getCostEstimate() override;
+  ad_utility::Estimate getCostEstimate() override;
 
-  std::vector<size_t> getCostEstimatesChargedForChildren() override;
+  std::vector<ad_utility::Estimate> getCostEstimatesChargedForChildren()
+      override;
 
   bool knownEmptyResult() override {
     return left_->knownEmptyResult() || right_->knownEmptyResult();
@@ -199,8 +200,9 @@ class JoinImpl : public Operation {
   // For each child (in the order of `getChildren()`), the result of `fallback`
   // for the child, bounded by the number of rows that the join reads of it if
   // it is an index scan that the join reads only partially.
-  std::vector<size_t> getNumRowsReadOfChildrenOr(
-      absl::FunctionRef<size_t(QueryExecutionTree&)> fallback) const;
+  std::vector<ad_utility::Estimate> getNumRowsReadOfChildrenOr(
+      absl::FunctionRef<ad_utility::Estimate(QueryExecutionTree&)> fallback)
+      const;
 
   // Commonly used code for the various known-to-be-empty cases.
   Result createEmptyResult() const;

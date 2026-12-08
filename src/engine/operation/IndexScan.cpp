@@ -563,10 +563,10 @@ size_t IndexScan::getExactSize() const {
 }
 
 // _____________________________________________________________________________
-size_t IndexScan::getCostEstimate() {
+ad_utility::Estimate IndexScan::getCostEstimate() {
   // If we have a limit present, we only have to read the first
   // `limit + offset` elements.
-  return getLimitOffset().upperBound(getSizeEstimateBeforeLimit());
+  return getLimitOffset().upperBound(getSizeEstimateBeforeLimit().get());
 }
 
 // _____________________________________________________________________________

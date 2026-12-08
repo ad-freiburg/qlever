@@ -94,8 +94,8 @@ class GroupByImpl : public Operation {
       const std::set<Variable>& requestedVariables) const override;
 
  public:
-  uint64_t getSizeEstimateBeforeLimit() override;
-  size_t getCostEstimate() override;
+  ad_utility::Estimate getSizeEstimateBeforeLimit() override;
+  ad_utility::Estimate getCostEstimate() override;
 
   /**
    * @return The columns on which the input data should be sorted or an empty

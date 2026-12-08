@@ -112,12 +112,12 @@ float ExistsJoin::getMultiplicity(size_t col) {
 }
 
 // ____________________________________________________________________________
-uint64_t ExistsJoin::getSizeEstimateBeforeLimit() {
+ad_utility::Estimate ExistsJoin::getSizeEstimateBeforeLimit() {
   return left_->getSizeEstimate();
 }
 
 // ____________________________________________________________________________
-size_t ExistsJoin::getCostEstimate() {
+ad_utility::Estimate ExistsJoin::getCostEstimate() {
   // The implementation is a linear zipper join.
   return left_->getCostEstimate() + right_->getCostEstimate() +
          left_->getSizeEstimate() + right_->getSizeEstimate();

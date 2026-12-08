@@ -1236,7 +1236,7 @@ TEST(JoinTest, costEstimateOfJoinWithIndexScan) {
     // reused, so a stale detail of a previous call must be gone).
     if (isOverwritten) {
       EXPECT_EQ(scanInfo.details_.at("standalone-cost-estimate"),
-                scanTree->getCostEstimate());
+                scanTree->getCostEstimate().get());
     } else {
       EXPECT_FALSE(scanInfo.details_.contains("standalone-cost-estimate"));
     }

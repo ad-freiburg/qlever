@@ -32,10 +32,10 @@ class NeutralElementOperation : public Operation {
     return "NeutralElement";
   }
   [[nodiscard]] size_t getResultWidth() const override { return 0; }
-  size_t getCostEstimate() override { return 0; }
+  ad_utility::Estimate getCostEstimate() override { return 0; }
 
  private:
-  uint64_t getSizeEstimateBeforeLimit() override { return 1; }
+  ad_utility::Estimate getSizeEstimateBeforeLimit() override { return 1; }
 
  public:
   float getMultiplicity(size_t) override { return 0; }

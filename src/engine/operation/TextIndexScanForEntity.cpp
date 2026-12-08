@@ -93,7 +93,7 @@ size_t TextIndexScanForEntity::getResultWidth() const {
 }
 
 // _____________________________________________________________________________
-size_t TextIndexScanForEntity::getCostEstimate() {
+ad_utility::Estimate TextIndexScanForEntity::getCostEstimate() {
   if (hasFixedEntity()) {
     // We currently have to first materialize and then filter the complete list
     // for the fixed entity
@@ -106,7 +106,7 @@ size_t TextIndexScanForEntity::getCostEstimate() {
 }
 
 // _____________________________________________________________________________
-uint64_t TextIndexScanForEntity::getSizeEstimateBeforeLimit() {
+ad_utility::Estimate TextIndexScanForEntity::getSizeEstimateBeforeLimit() {
   if (hasFixedEntity()) {
     return static_cast<uint64_t>(
         getExecutionContext()->getIndex().getAverageNofEntityContexts());

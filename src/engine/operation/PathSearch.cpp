@@ -180,13 +180,13 @@ std::string PathSearch::getDescriptor() const {
 size_t PathSearch::getResultWidth() const { return resultWidth_; }
 
 // _____________________________________________________________________________
-size_t PathSearch::getCostEstimate() {
+ad_utility::Estimate PathSearch::getCostEstimate() {
   // TODO: Figure out a smart way to estimate cost
   return 1000;
 }
 
 // _____________________________________________________________________________
-uint64_t PathSearch::getSizeEstimateBeforeLimit() {
+ad_utility::Estimate PathSearch::getSizeEstimateBeforeLimit() {
   // TODO: Figure out a smart way to estimate size
   return 1000;
 }
