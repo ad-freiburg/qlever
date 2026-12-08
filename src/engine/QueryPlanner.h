@@ -20,6 +20,7 @@
 
 #include "backports/span.h"
 #include "engine/CheckUsePatternTrick.h"
+#include "engine/OptionalJoinConditionPlanning.h"
 #include "engine/QueryExecutionTree.h"
 #include "engine/operation/RuntimeInformation.h"
 #include "parser/GraphPattern.h"
@@ -847,20 +848,24 @@ class QueryPlanner {
     // `SELECT * { OPTIONAL { ?a ?b ?c }}`, `SELECT * { MINUS { ?a ?b ?c }}` or
     // `SELECT * { ?x ?y ?z . OPTIONAL { ?a ?b ?c }}` need special handling.
     // For the meaning of `isGraphVariableInScopeOnBothSidesOfMinus` see
-    // `visitGroupOptionalOrMinus`.
+    // `visitGroupOptionalOrMinus`. For an OPTIONAL, also decide whether its
+    // `optionalJoinCondition_` is applied to the group, see
+    // `applyOptionalJoinConditionToGroup`.
     template <typename Variables>
     bool handleUnconnectedMinusOrOptional(
         SubtreePlanVec& candidates, const Variables& variables,
         bool isGraphVariableInScopeOnBothSidesOfMinus);
 
     // Helper function for `handleUnconnectedMinusOrOptional`, for the
-    // `candidates` (the plans of the group of an OPTIONAL) if there is no
-    // `OptionalJoin` that could evaluate their `optionalJoinCondition_`. Apply
-    // its FILTERs to the group, like it was done before the condition was
-    // determined, and add a warning for each of them.
+    // `candidates` (the plans of the group of an OPTIONAL) if their
+    // `optionalJoinCondition_` is not evaluated by an `OptionalJoin`, for the
+    // given `reason`. Apply the condition as a FILTER to the group, like it was
+    // done before the condition was determined, and add a warning that names
+    // the `reason`. Afterwards, the `candidates` have no condition.
     void applyOptionalJoinConditionToGroup(
         SubtreePlanVec& candidates,
-        const ad_utility::HashSet<Variable>& variablesOfLeftSideOfOptional);
+        const ad_utility::HashSet<Variable>& variablesOfLeftSideOfOptional,
+        qlever::queryPlanner::ConditionInGroupReason reason);
 
     // This function is called for groups, optional, or minus clauses.
     // The `candidates` are the result of planning the pattern inside the

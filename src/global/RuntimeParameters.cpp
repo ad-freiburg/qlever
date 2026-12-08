@@ -59,6 +59,7 @@ RuntimeParameters::RuntimeParameters() {
   add(spatialJoinPrefilterMaxSize_);
   add(spatialJoinTmpDir_);
   add(enableDistributiveUnion_);
+  add(optionalJoinConditionEnabled_);
   add(treatDefaultGraphAsNamedGraph_);
   add(sparqlResultsJsonWithMeta_);
   add(materializedViewWriterMemory_);

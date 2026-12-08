@@ -42,15 +42,33 @@ bool isPartOfOptionalJoinCondition(
     const ad_utility::HashSet<Variable>& variablesOfLeftSide,
     absl::FunctionRef<bool(const Variable&)> isAlwaysDefinedInGroup);
 
-// Return the warning for a `filter` for which `isPartOfOptionalJoinCondition`
-// returns true, but which is evaluated on the content of the OPTIONAL alone,
-// as long as the `OptionalJoin` can't evaluate it. The warning names the
-// `filter` and the variables that make it part of the condition. The arguments
-// are the same as for `isPartOfOptionalJoinCondition`.
+// The reason why the condition of an OPTIONAL, or a FILTER of it, is
+// evaluated on the content of the OPTIONAL alone, see
+// `getOptionalJoinConditionWarning`.
+enum class ConditionInGroupReason {
+  // The runtime parameter `optional-join-condition-enabled` is not set, so the
+  // planner applies the whole condition to the group.
+  ParameterNotSet,
+  // The OPTIONAL shares no variable with the patterns before it, so there is
+  // no `OptionalJoin` that could evaluate the condition, see
+  // `QueryPlanner::handleUnconnectedMinusOrOptional`.
+  NoSharedVariable,
+  // The FILTER is computed by a `SpatialJoin` in the group, see the NOTE in
+  // `QueryPlanner::applyRemainingFilters`.
+  SpatialJoin,
+};
+
+// Return the warning for the `condition` of an OPTIONAL (the conjunction of
+// the FILTERs for which `isPartOfOptionalJoinCondition` returns true, or one of
+// these FILTERs) if it is evaluated on the content of the OPTIONAL alone for
+// the given `reason`. The warning names the `condition` and the variables that
+// make it part of the condition. The other arguments are the same as for
+// `isPartOfOptionalJoinCondition`.
 std::string getOptionalJoinConditionWarning(
-    const sparqlExpression::SparqlExpressionPimpl& filter,
+    const sparqlExpression::SparqlExpressionPimpl& condition,
     const ad_utility::HashSet<Variable>& variablesOfLeftSide,
-    absl::FunctionRef<bool(const Variable&)> isAlwaysDefinedInGroup);
+    absl::FunctionRef<bool(const Variable&)> isAlwaysDefinedInGroup,
+    ConditionInGroupReason reason);
 
 }  // namespace qlever::queryPlanner
 

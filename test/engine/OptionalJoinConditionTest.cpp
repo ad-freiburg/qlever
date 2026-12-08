@@ -31,6 +31,7 @@
 #include "../util/IndexTestHelpers.h"
 #include "../util/LocalVocabEntryTestHelpers.h"
 #include "../util/ParsedQueryTestHelpers.h"
+#include "../util/RuntimeParametersTestHelpers.h"
 #include "./ValuesForTesting.h"
 #include "engine/ExportQueryExecutionTrees.h"
 #include "engine/QueryPlanner.h"
@@ -55,10 +56,13 @@ const std::string athletes =
     "<a5> <weight> 75 . "
     "<a1> <age> 30 . <a2> <age> 25 . <a4> <age> 10 .";
 
-// Run `query` on `kg` and return the TSV result without the header, one string
-// per row.
+// Run `query` on `kg` with the runtime parameter
+// `optional-join-condition-enabled` and return the TSV result without the
+// header, one string per row.
 std::vector<std::string> runQuery(const std::string& query,
                                   const std::string& kg = athletes) {
+  auto enabled = setRuntimeParameterForTest<
+      &RuntimeParameters::optionalJoinConditionEnabled_>(true);
   auto qec = getQec(kg);
   qec->clearCacheUnpinnedOnly();
   auto cancellationHandle =
@@ -212,15 +216,18 @@ TEST(OptionalJoinWithConditionQuery, sharedVariableMaybeUndefOnRight) {
 }
 
 // Test that the FILTER of an OPTIONAL that shares no variable with the left
-// side is applied to the group of the OPTIONAL alone, like before the condition
-// was determined.
+// side is still applied to the group of the OPTIONAL alone, like before the
+// condition was determined.
 //
-// NOTE: The planner warns about this, see `OptionalJoinConditionPlanningTest`.
-TEST(OptionalJoinWithConditionQuery, conditionIsAppliedToGroup) {
+// NOTE: This is not the result of the SPARQL standard, and the planner warns
+// about it, see `OptionalJoinConditionPlanningTest`. By the standard, each
+// athlete would be paired with each weight that fulfills the FILTER.
+TEST(OptionalJoinWithConditionQuery, conditionWithoutSharedVariable) {
   // `?h` is unbound in the group, so the FILTER removes all rows of the group.
-  EXPECT_THAT(runQuery("SELECT ?a ?w { ?a <height> ?h OPTIONAL { ?b <weight> "
-                       "?w FILTER(?w > ?h - 100) } } ORDER BY ?a"),
-              ElementsAre("<a1>	", "<a2>	", "<a3>	", "<a4>	"));
+  EXPECT_THAT(
+      runQuery("SELECT ?a ?w { ?a <height> ?h OPTIONAL { ?b <weight> "
+               "?w FILTER(?w > ?h - 100) } } ORDER BY ?a"),
+      ElementsAre("<a1>	", "<a2>	", "<a3>	", "<a4>	"));
 }
 
 namespace {

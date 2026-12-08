@@ -378,7 +378,14 @@ void QueryPlanner::applyRemainingFilters(
     // doesn't get the FILTER as part of its condition, and it evaluates the
     // FILTER on the content of the group, like before the condition was
     // determined. The other plans evaluate it on the joined rows, so the result
-    // may depend on the chosen plan.
+    // may depend on the chosen plan. Therefore, such a plan gets a warning,
+    // which only reaches the user if this plan is chosen.
+    //
+    // If the runtime parameter `optional-join-condition-enabled` is not set and
+    // such a plan is chosen, the user also gets the warning from
+    // `applyOptionalJoinConditionToGroup` for the condition of the other plans.
+    // It names the parameter, although the parameter doesn't change how this
+    // plan evaluates the FILTER.
     //
     // This only happens if the variable of the left side occurs in the group,
     // but might be UNDEF there (for example, from `VALUES ?y { <a> UNDEF }`).
@@ -394,9 +401,17 @@ void QueryPlanner::applyRemainingFilters(
       std::vector<sparqlExpression::SparqlExpressionPimpl> conditionFilters;
       for (const auto& [i, filterAndSubst] :
            ::ranges::views::enumerate(filters)) {
-        if (((idsOfConditionFilters >> i) & 1) != 0 &&
-            ((plan._idsOfIncludedFilters >> i) & 1) == 0) {
-          conditionFilters.push_back(filterAndSubst.filter_.expression_);
+        if (((idsOfConditionFilters >> i) & 1) == 0) {
+          continue;
+        }
+        const auto& expression = filterAndSubst.filter_.expression_;
+        if (((plan._idsOfIncludedFilters >> i) & 1) == 0) {
+          conditionFilters.push_back(expression);
+        } else {
+          plan._qet->getRootOperation()->addWarning(
+              qlever::queryPlanner::getOptionalJoinConditionWarning(
+                  expression, variablesOfLeftSide, makeIsAlwaysDefined(plan),
+                  qlever::queryPlanner::ConditionInGroupReason::SpatialJoin));
         }
       }
       if (!conditionFilters.empty()) {
@@ -3286,17 +3301,21 @@ QueryPlanner::GraphPatternPlanner::getVariablesOfPreviousPatterns() const {
 // _____________________________________________________________________________
 void QueryPlanner::GraphPatternPlanner::applyOptionalJoinConditionToGroup(
     SubtreePlanVec& candidates,
-    const ad_utility::HashSet<Variable>& variablesOfLeftSideOfOptional) {
-  // All plans have the same condition (up to the case in the NOTE in
-  // `applyRemainingFilters`), so the warning is created for the first one
-  // only.
-  AD_CORRECTNESS_CHECK(!candidates.empty());
-  const auto& firstPlan = candidates.front();
-  if (firstPlan.optionalJoinCondition_.has_value()) {
+    const ad_utility::HashSet<Variable>& variablesOfLeftSideOfOptional,
+    qlever::queryPlanner::ConditionInGroupReason reason) {
+  // All plans that have a condition have the same one (a plan without one is
+  // the case in the NOTE in `applyRemainingFilters`), so the warning is created
+  // for the first of them only.
+  auto firstPlanWithCondition =
+      ql::ranges::find_if(candidates, [](const SubtreePlan& plan) {
+        return plan.optionalJoinCondition_.has_value();
+      });
+  if (firstPlanWithCondition != candidates.end()) {
     planner_.warnings_.push_back(
         qlever::queryPlanner::getOptionalJoinConditionWarning(
-            firstPlan.optionalJoinCondition_.value(),
-            variablesOfLeftSideOfOptional, makeIsAlwaysDefined(firstPlan)));
+            firstPlanWithCondition->optionalJoinCondition_.value(),
+            variablesOfLeftSideOfOptional,
+            makeIsAlwaysDefined(*firstPlanWithCondition), reason));
   }
   for (auto& plan : candidates) {
     if (auto condition = std::exchange(plan.optionalJoinCondition_, {})) {
@@ -3339,6 +3358,16 @@ bool QueryPlanner::GraphPatternPlanner::handleUnconnectedMinusOrOptional(
         return previousVariables.contains(var);
       });
   if (!areVariablesUnconnected) {
+    // A connected OPTIONAL is joined with an `OptionalJoin`, which only
+    // evaluates the condition if the runtime parameter is set. Otherwise, the
+    // condition is applied to the group with a warning.
+    if (type == OPTIONAL &&
+        !getRuntimeParameter<
+            &RuntimeParameters::optionalJoinConditionEnabled_>()) {
+      applyOptionalJoinConditionToGroup(
+          candidates, previousVariables,
+          qlever::queryPlanner::ConditionInGroupReason::ParameterNotSet);
+    }
     return false;
   }
   // A MINUS clause that doesn't share any variable with the preceding
@@ -3351,8 +3380,13 @@ bool QueryPlanner::GraphPatternPlanner::handleUnconnectedMinusOrOptional(
     return true;
   }
   // There is no `OptionalJoin`, which could evaluate the condition of the
-  // OPTIONAL, so its FILTERs are applied to the group with a warning.
-  applyOptionalJoinConditionToGroup(candidates, previousVariables);
+  // OPTIONAL, so the condition is applied to the group with a warning.
+  // TODO<ninofrey> Evaluate the condition on all pairs of a row of the
+  // preceding patterns and a row of the OPTIONAL, as the SPARQL standard
+  // requires.
+  applyOptionalJoinConditionToGroup(
+      candidates, previousVariables,
+      qlever::queryPlanner::ConditionInGroupReason::NoSharedVariable);
   // An OPTIONAL clause that doesn't share any variable with the preceding
   // patterns behaves as if it is joined with the neutral element.
   //
