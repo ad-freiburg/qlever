@@ -1564,78 +1564,48 @@ TEST(JoinTest, multiColumnJoinClone) {
   EXPECT_EQ(getVars(clone->getDescriptor()), getVars(join.getDescriptor()));
 }
 
-// _____________________________________________________________________________
+// Test `columnContainsOnlyKnowledgeGraphNodes` for a join on the two columns
+// `?a` and `?c`. A join column contains only nodes of the knowledge graph if
+// that holds for the respective column of at least one of the children.
 TEST(JoinTest, multiColumnJoinColumnContainsOnlyKnowledgeGraphNodes) {
   using ad_utility::triple_component::Iri;
   auto* qec = ad_utility::testing::getQec();
-  // Not in graph no undef
-  auto values1 = ad_utility::makeExecutionTree<ValuesForTesting>(
-      qec, makeIdTableFromVector({{0, 1}}),
-      std::vector<std::optional<Variable>>{Variable{"?a"}, Variable{"?c"}});
-  auto values2 = ad_utility::makeExecutionTree<ValuesForTesting>(
-      qec, makeIdTableFromVector({{0, 1}}),
-      std::vector<std::optional<Variable>>{Variable{"?a"}, Variable{"?b"}});
-  // Not in graph, potentially undef
-  auto values3 = ad_utility::makeExecutionTree<ValuesForTesting>(
+  std::vector<std::optional<Variable>> variables{Variable{"?a"},
+                                                 Variable{"?c"}};
+
+  // Two inputs that are not from the knowledge graph, one without and one
+  // with UNDEF values.
+  auto values = ad_utility::makeExecutionTree<ValuesForTesting>(
+      qec, makeIdTableFromVector({{0, 1}}), variables);
+  auto valuesWithUndef = ad_utility::makeExecutionTree<ValuesForTesting>(
       qec, makeIdTableFromVector({{Id::makeUndefined(), Id::makeUndefined()}}),
-      std::vector<std::optional<Variable>>{Variable{"?a"}, Variable{"?c"}});
-  auto values4 = ad_utility::makeExecutionTree<ValuesForTesting>(
-      qec, makeIdTableFromVector({{Id::makeUndefined(), Id::makeUndefined()}}),
-      std::vector<std::optional<Variable>>{Variable{"?a"}, Variable{"?b"}});
-  // In graph, no undef
-  auto index1 = ad_utility::makeExecutionTree<IndexScan>(
+      variables);
+
+  // An index scan, and the same index scan with possible UNDEF values.
+  auto scan = ad_utility::makeExecutionTree<IndexScan>(
       qec, Permutation::PSO,
       SparqlTripleSimple{Variable{"?a"}, Iri::fromIriref("<b>"),
                          Variable{"?c"}});
-  auto index2 = ad_utility::makeExecutionTree<IndexScan>(
-      qec, Permutation::PSO,
-      SparqlTripleSimple{Variable{"?a"}, Iri::fromIriref("<b>"),
-                         Variable{"?b"}});
-  // In graph, potential undef
-  auto index3 = ad_utility::makeExecutionTree<NeutralOptional>(
-      qec, ad_utility::makeExecutionTree<IndexScan>(
-               qec, Permutation::PSO,
-               SparqlTripleSimple{Variable{"?a"}, Iri::fromIriref("<b>"),
-                                  Variable{"?c"}}));
-  auto index4 = ad_utility::makeExecutionTree<NeutralOptional>(
-      qec, ad_utility::makeExecutionTree<IndexScan>(
-               qec, Permutation::PSO,
-               SparqlTripleSimple{Variable{"?a"}, Iri::fromIriref("<b>"),
-                                  Variable{"?b"}}));
+  auto optionalScan =
+      ad_utility::makeExecutionTree<NeutralOptional>(qec, scan->clone());
 
-  auto testWithTrees = [qec](std::shared_ptr<QueryExecutionTree> left,
-                             std::shared_ptr<QueryExecutionTree> right, bool a,
-                             bool b, bool c,
-                             ad_utility::source_location location =
-                                 AD_CURRENT_SOURCE_LOC()) {
-    auto trace = generateLocationTrace(location);
-
-    Join join =
-        joinOnCommonVariables(qec, std::move(left), std::move(right), false);
-    EXPECT_EQ(join.columnContainsOnlyKnowledgeGraphNodes(Variable{"?a"}), a);
-    EXPECT_EQ(join.columnContainsOnlyKnowledgeGraphNodes(Variable{"?b"}), b);
-    EXPECT_EQ(join.columnContainsOnlyKnowledgeGraphNodes(Variable{"?c"}), c);
-    EXPECT_THROW(
-        join.columnContainsOnlyKnowledgeGraphNodes(Variable{"?notExisting"}),
-        ad_utility::Exception);
-  };
-
-  testWithTrees(index3, index4, false, false, false);
-  testWithTrees(index3, index2, true, true, false);
-  testWithTrees(index3, values4, false, false, false);
-  testWithTrees(index3, values2, false, false, false);
-  testWithTrees(index1, index4, true, false, true);
-  testWithTrees(index1, index2, true, true, true);
-  testWithTrees(index1, values4, true, false, true);
-  testWithTrees(index1, values2, true, false, true);
-  testWithTrees(values4, index3, false, false, false);
-  testWithTrees(values4, index1, true, false, true);
-  testWithTrees(values4, values3, false, false, false);
-  testWithTrees(values4, values1, false, false, false);
-  testWithTrees(values2, index3, false, false, false);
-  testWithTrees(values2, index1, true, false, true);
-  testWithTrees(values2, values3, false, false, false);
-  testWithTrees(values2, values1, false, false, false);
+  // Both join columns contain only nodes of the knowledge graph if and only
+  // if one of the children is the index scan without UNDEF values.
+  std::vector<Tree> trees{values, valuesWithUndef, scan, optionalScan};
+  for (const Tree& left : trees) {
+    for (const Tree& right : trees) {
+      Join join = joinOnCommonVariables(qec, left, right, false);
+      ASSERT_EQ(join.getJoinColumns().size(), 2);
+      bool expected = left == scan || right == scan;
+      EXPECT_EQ(join.columnContainsOnlyKnowledgeGraphNodes(Variable{"?a"}),
+                expected);
+      EXPECT_EQ(join.columnContainsOnlyKnowledgeGraphNodes(Variable{"?c"}),
+                expected);
+      EXPECT_THROW(
+          join.columnContainsOnlyKnowledgeGraphNodes(Variable{"?notExisting"}),
+          ad_utility::Exception);
+    }
+  }
 }
 
 // Test that `makeTreeWithStrippedColumns` strips the subtrees to the requested
