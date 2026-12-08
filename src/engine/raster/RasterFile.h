@@ -136,6 +136,12 @@ struct LookupStatistics {
   // `numPixelsInsideGeometry_` those of them that lie inside the geometry.
   size_t numWindowPixels_ = 0;
   size_t numPixelsInsideGeometry_ = 0;
+  // The work that a FILTER on the band values saved (see
+  // `LookupOptions::allowedValuesPerBand_`). A shape is skipped if a band
+  // allows no value in its whole window. A pixel is skipped if a band does not
+  // allow its value. The pixels of skipped shapes are not counted again.
+  size_t numShapesSkippedByFilter_ = 0;
+  size_t numPixelsSkippedByFilter_ = 0;
   // The time of all point lookups, each measured as a whole.
   ad_utility::Timer::Duration timePointLookups_{};
   // Each time is the sum of one step of the shape lookups over all lookups.
@@ -163,6 +169,8 @@ struct LookupStatistics {
     numShapeLookups_ += other.numShapeLookups_;
     numWindowPixels_ += other.numWindowPixels_;
     numPixelsInsideGeometry_ += other.numPixelsInsideGeometry_;
+    numShapesSkippedByFilter_ += other.numShapesSkippedByFilter_;
+    numPixelsSkippedByFilter_ += other.numPixelsSkippedByFilter_;
     timePointLookups_ += other.timePointLookups_;
     timeParsingGeometries_ += other.timeParsingGeometries_;
     timeProjectingGeometries_ += other.timeProjectingGeometries_;

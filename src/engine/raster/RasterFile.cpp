@@ -939,6 +939,7 @@ PixelTable RasterFile::Impl::lookupOgrGeometry(
                            valueAsStoredInId(value, band.isInteger_));
         });
     if (!anyAllowed) {
+      ++statistics_.numShapesSkippedByFilter_;
       // Record the time of the check, as part of collecting.
       addTimeTo(statistics_.timeCollectingPixels_);
       return noPixels();
@@ -971,6 +972,7 @@ PixelTable RasterFile::Impl::lookupOgrGeometry(
       if (hasRule &&
           !isAllowed(allowedValuesPerBand[bandIndex].value(), isNoData,
                      valueAsStoredInId(value, band.isInteger_))) {
+        ++statistics_.numPixelsSkippedByFilter_;
         return false;
       }
     }
@@ -1121,6 +1123,7 @@ PixelTable RasterFile::lookupPoint(const GeoPoint& point,
         allowedValuesPerBand[bandIndex].value(), values.isNoData_[0] == 1,
         valueAsStoredInId(values.values_[0], values.isInteger_));
     if (!isAllowedValue) {
+      ++impl.statistics_.numPixelsSkippedByFilter_;
       return noPixels();
     }
   }

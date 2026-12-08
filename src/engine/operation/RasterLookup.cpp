@@ -175,10 +175,11 @@ std::chrono::milliseconds milliseconds(ad_utility::Timer::Duration duration) {
 // Add `statistics` to the details of `runtimeInfo`, with times in
 // milliseconds. The two counts of lookups are always added. The details of the
 // point or shape lookups are only added if there was at least one such lookup,
-// and the time to grow the geometries only if the lookup has a radius.
+// the time to grow the geometries only if the lookup has a radius, and the
+// work that a FILTER saved only if a band has allowed values from a FILTER.
 void addStatisticsToDetails(RuntimeInformation& runtimeInfo,
                             const qlever::raster::LookupStatistics& statistics,
-                            bool hasRadius) {
+                            bool hasRadius, bool hasFilter) {
   runtimeInfo.addDetail("num-point-lookups", statistics.numPointLookups_);
   runtimeInfo.addDetail("num-shape-lookups", statistics.numShapeLookups_);
   if (statistics.numPointLookups_ > 0) {
@@ -216,6 +217,14 @@ void addStatisticsToDetails(RuntimeInformation& runtimeInfo,
                           statistics.numCentersInterpolated_);
     runtimeInfo.addDetail("num-cells-too-inaccurate",
                           statistics.numCellsTooInaccurate_);
+  }
+  if (hasFilter) {
+    runtimeInfo.addDetail("num-pixels-skipped-by-filter",
+                          statistics.numPixelsSkippedByFilter_);
+    if (statistics.numShapeLookups_ > 0) {
+      runtimeInfo.addDetail("num-shapes-skipped-by-filter",
+                            statistics.numShapesSkippedByFilter_);
+    }
   }
 }
 
@@ -827,8 +836,13 @@ Result RasterLookup::computeResult([[maybe_unused]] bool requestLaziness) {
         statistics += rasterFile->statistics();
       }
     }
+    // Only a FILTER above this lookup sets the allowed values of a band.
+    bool hasFilter = ql::ranges::any_of(
+        config_.bands_, [](const RasterLookupConfiguration::Band& band) {
+          return band.allowedValues_.has_value();
+        });
     addStatisticsToDetails(runtimeInfo(), statistics,
-                           config_.radius_.has_value());
+                           config_.radius_.has_value(), hasFilter);
   }
 
   // The pixel values and centers are stored in the `Id`s themselves, so no
