@@ -306,6 +306,124 @@ TEST(QueryExecutionTree, createSortedTreeKeepsHiddenVariablesHidden) {
   EXPECT_EQ(sortedSort->getVariableColumns(), expectedVariables);
 }
 
+namespace {
+// A `ValuesForTesting` that supports relaxing its sort order: the relaxed
+// version reports no sort order, and `makeSortedTree` restores the original
+// sort order (if it fulfills the requested one).
+class ValuesForTestingWithRelaxableSortOrder : public ValuesForTesting {
+ public:
+  qlm::vector<ColumnIndex> originalSortOrder_;
+
+  ValuesForTestingWithRelaxableSortOrder(
+      QueryExecutionContext* qec, IdTable table,
+      std::vector<std::optional<Variable>> variables,
+      std::vector<ColumnIndex> sortedColumns)
+      : ValuesForTesting{qec, std::move(table), std::move(variables), false,
+                         sortedColumns},
+        originalSortOrder_{resultSortedColumns_} {}
+
+  // Return a copy of this operation with the given sort order.
+  std::shared_ptr<QueryExecutionTree> withSortOrder(
+      qlm::vector<ColumnIndex> sortOrder) const {
+    auto copy = std::make_shared<ValuesForTestingWithRelaxableSortOrder>(*this);
+    copy->resultSortedColumns_ = std::move(sortOrder);
+    return std::make_shared<QueryExecutionTree>(getExecutionContext(),
+                                                std::move(copy));
+  }
+
+  std::optional<std::shared_ptr<QueryExecutionTree>>
+  makeTreeWithRelaxedSortOrder() const override {
+    if (resultSortedColumns_.empty()) {
+      return std::nullopt;
+    }
+    return withSortOrder(qlm::vector<ColumnIndex>{allocator()});
+  }
+
+  std::optional<std::shared_ptr<QueryExecutionTree>> makeSortedTree(
+      ql::span<const ColumnIndex> sortColumns) const override {
+    ql::span<const ColumnIndex> original{originalSortOrder_};
+    if (sortColumns.size() > original.size() ||
+        !ql::ranges::equal(sortColumns, original.first(sortColumns.size()))) {
+      return std::nullopt;
+    }
+    return withSortOrder(originalSortOrder_);
+  }
+
+  std::unique_ptr<Operation> cloneImpl() const override {
+    return std::make_unique<ValuesForTestingWithRelaxableSortOrder>(*this);
+  }
+};
+}  // namespace
+
+// Test `QueryExecutionTree::createTreeWithRelaxedSortOrder` and its use in
+// `QueryExecutionTree::createSortedTree`.
+TEST(QueryExecutionTree, createTreeWithRelaxedSortOrder) {
+  using Var = Variable;
+  using Vars = std::vector<std::optional<Variable>>;
+  auto* qec = getQec();
+  auto makeTree = [qec]() {
+    return ad_utility::makeExecutionTree<
+        ValuesForTestingWithRelaxableSortOrder>(
+        qec, makeIdTableFromVector({{0, 3}, {1, 2}}),
+        Vars{Var{"?a"}, Var{"?b"}}, std::vector<ColumnIndex>{0});
+  };
+  auto isRelaxable = [](const QueryExecutionTree& qet) {
+    return std::dynamic_pointer_cast<ValuesForTestingWithRelaxableSortOrder>(
+               qet.getRootOperation()) != nullptr;
+  };
+
+  // The sort order is relaxed, and hidden variables stay hidden.
+  auto sorted = makeTree();
+  sorted->getRootOperation()->setSelectedVariablesForSubquery({Var{"?a"}});
+  auto relaxed = QueryExecutionTree::createTreeWithRelaxedSortOrder(sorted);
+  ASSERT_NE(relaxed, sorted);
+  EXPECT_TRUE(isRelaxable(*relaxed));
+  EXPECT_THAT(relaxed->resultSortedOn(), ::testing::IsEmpty());
+  EXPECT_THAT(sorted->resultSortedOn(), ::testing::ElementsAre(0));
+  EXPECT_EQ(relaxed->getVariableColumns(), sorted->getVariableColumns());
+  // Relaxing again has no effect.
+  EXPECT_EQ(QueryExecutionTree::createTreeWithRelaxedSortOrder(relaxed),
+            relaxed);
+
+  // An operation that doesn't support relaxing its sort order is returned
+  // unchanged.
+  auto values = ad_utility::makeExecutionTree<ValuesForTesting>(
+      qec, makeIdTableFromVector({{0}}), Vars{Var{"?a"}}, false,
+      std::vector<ColumnIndex>{0});
+  EXPECT_EQ(QueryExecutionTree::createTreeWithRelaxedSortOrder(values), values);
+
+  // With a `LIMIT` or an `OFFSET`, the order determines the rows of the
+  // result, so the tree is returned unchanged.
+  for (LimitOffsetClause limitOffset :
+       {LimitOffsetClause{1}, LimitOffsetClause{std::nullopt, 1}}) {
+    auto withLimit = makeTree();
+    withLimit->applyLimitOffset(limitOffset, false);
+    EXPECT_EQ(QueryExecutionTree::createTreeWithRelaxedSortOrder(withLimit),
+              withLimit);
+  }
+
+  // If `createSortedTree` has to add a `Sort`, the input of that `Sort` is
+  // relaxed.
+  auto sortedOnOtherColumn =
+      QueryExecutionTree::createSortedTree(makeTree(), {1});
+  auto sort =
+      std::dynamic_pointer_cast<Sort>(sortedOnOtherColumn->getRootOperation());
+  ASSERT_NE(sort, nullptr);
+  const auto& sortInput = *sort->getChildren().at(0);
+  EXPECT_TRUE(isRelaxable(sortInput));
+  EXPECT_THAT(sortInput.resultSortedOn(), ::testing::IsEmpty());
+
+  // A relaxed tree can be sorted again without a `Sort`, and a `LIMIT` is
+  // restored.
+  auto relaxedWithLimit =
+      QueryExecutionTree::createTreeWithRelaxedSortOrder(makeTree());
+  relaxedWithLimit->applyLimitOffset({1}, false);
+  auto resorted = QueryExecutionTree::createSortedTree(relaxedWithLimit, {0});
+  EXPECT_TRUE(isRelaxable(*resorted));
+  EXPECT_THAT(resorted->resultSortedOn(), ::testing::ElementsAre(0));
+  EXPECT_EQ(resorted->getRootOperation()->getLimitOffset()._limit, 1);
+}
+
 // _____________________________________________________________________________
 TEST(QueryExecutionTree, strippingColumnsIsNoOpWhenAllVariablesAreKept) {
   using Vars = std::vector<std::optional<Variable>>;
