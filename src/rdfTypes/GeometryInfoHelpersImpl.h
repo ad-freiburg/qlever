@@ -606,7 +606,7 @@ struct CoordinateFromGeoPointOrWktVisitor {
       return point.getY();
     } else {
       // Should be unreachable.
-      static_assert(ad_utility::alwaysFalse<T>);
+      static_assert(ad_utility::alwaysFalse<C>);
     }
   }
 
