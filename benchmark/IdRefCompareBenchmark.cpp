@@ -7,15 +7,17 @@
 // You may not use this file except in compliance with the Apache 2.0 License,
 // which can be found in the `LICENSE` file at the root of the QLever project.
 
-// Measure the comparison operators of the elements of an `IdTable` column
-// (`operator<=>`, `operator==` and the operators derived from them). With the
-// split layout these elements are proxies (`IdRef.h`), without it plain `Id`s,
-// so the same code measures both layouts. Measured are the comparison of two
-// elements, of an element with an `Id`, binary search in a sorted column with
-// an element or an `Id` as search value, a zipper join of two columns, the
-// sort of a table, comparisons where some elements are of type
-// `LocalVocabIndex` (the rare path), and comparisons that are called as a
-// function that is not inlined.
+// Measure the comparisons (`operator<=>`, `operator==` and the operators
+// derived from them) and `isUndefined` of the elements of an `IdTable` column.
+// With the split layout these elements are proxies (`IdRef.h`), without it
+// plain `Id`s, so the same code measures both layouts.
+//
+// The groups follow what is expensive with GCC if a proxy builds an `Id` from
+// its two arrays: the comparison of two elements and of an element with an
+// `Id`, the comparison as a function that is not inlined (then a stack
+// protector is added to every call that keeps an `Id` on the stack), the rare
+// path for `LocalVocabIndex`, `isUndefined`, and the functions of the engine
+// that compare the elements (binary search, zipper join, sort).
 
 #include <algorithm>
 #include <array>
@@ -88,6 +90,16 @@ void sortTable(IdTable& table) {
 // The loops are not inlined, so that they are compiled like the loops in the
 // engine and the compiler cannot evaluate them for constant data.
 
+// Like `makeColumn`, but every 100th `Id` is undefined.
+IdTable makeColumnWithUndefined(size_t n, std::mt19937_64& gen) {
+  IdTable table = makeColumn(n, gen, 1'000'000);
+  auto column = table.getColumn(0);
+  for (size_t i = 0; i < n; i += 100) {
+    column[i] = Id::makeUndefined();
+  }
+  return table;
+}
+
 // Two elements of the column, `<` (via `operator<=>`).
 AD_NO_INLINE size_t countLessNeighbours(const IdTable& table) {
   auto column = table.getColumn(0);
@@ -121,9 +133,9 @@ AD_NO_INLINE size_t countEqualNeighbours(const IdTable& table) {
 // The same comparisons, but called as a function that is not inlined, like
 // `std::less<void>::_S_cmp`, which GCC does not inline in
 // `BlockZipperJoinImpl`. Then every comparison pays for its own stack frame,
-// and with GCC on Ubuntu
-// (`-fstack-protector-strong`) also for a stack protector if the comparison
-// keeps an `Id` on the stack, even if only in the rare `LocalVocabIndex` path.
+// and with GCC on Ubuntu (`-fstack-protector-strong`) also for a stack
+// protector if the comparison keeps an `Id` on the stack, even if only in the
+// rare `LocalVocabIndex` path.
 template <typename A, typename B>
 AD_NO_INLINE bool lessNotInlined(const A& a, const B& b) {
   return std::less<>{}(a, b);
@@ -169,6 +181,15 @@ AD_NO_INLINE size_t countEqualToId(const IdTable& table, Id id) {
   return count;
 }
 
+// `isUndefined` of every element.
+AD_NO_INLINE size_t countUndefined(const IdTable& table) {
+  size_t count = 0;
+  for (const auto& element : table.getColumn(0)) {
+    count += element.isUndefined();
+  }
+  return count;
+}
+
 // Binary search in a sorted column. The search values are the elements of a
 // second column (as when a join looks up the values of one column in the
 // other), or `Id`s.
@@ -206,56 +227,78 @@ AD_NO_INLINE size_t zipperJoin(const IdTable& left, const IdTable& right) {
 class IdRefCompareBenchmark : public BenchmarkInterface {
  public:
   [[nodiscard]] std::string name() const final {
-    return "Benchmarks for the comparison of the elements of an IdTable column";
+    return "Comparisons and isUndefined of the elements of an IdTable column";
   }
 
   BenchmarkResults runAllBenchmarks() final {
     BenchmarkResults results{};
     std::mt19937_64 gen{42};
-    const std::string rows = "20 million rows";
     {
-      // Few distinct values, so that about every third pair is equal.
+      // 4 distinct values, so that about every fourth pair is equal.
       const auto column = makeColumn(numRows, gen, 3);
-      results.addMeasurement(rows + ", element < element", [&column] {
+      auto& elements = results.addGroup("20 million rows, element and element");
+      elements.addMeasurement("<", [&column] {
         AD_LOG_INFO << "Less " << countLessNeighbours(column) << std::endl;
       });
-      results.addMeasurement(rows + ", element <=> element", [&column] {
+      elements.addMeasurement("<=>", [&column] {
         AD_LOG_INFO << "Greater " << countThreeWayNeighbours(column)
                     << std::endl;
       });
-      results.addMeasurement(rows + ", element == element", [&column] {
+      elements.addMeasurement("==", [&column] {
         AD_LOG_INFO << "Equal " << countEqualNeighbours(column) << std::endl;
       });
-      results.addMeasurement(
-          rows + ", element < element, not inlined", [&column] {
-            AD_LOG_INFO << "Less " << countLessNeighboursNotInlined(column)
-                        << std::endl;
-          });
-      results.addMeasurement(
-          rows + ", element == element, not inlined", [&column] {
-            AD_LOG_INFO << "Equal " << countEqualNeighboursNotInlined(column)
-                        << std::endl;
-          });
+
+      auto& withId = results.addGroup("20 million rows, element and Id");
       const Id id = Id::makeFromVocabIndex(VocabIndex::make(2));
-      results.addMeasurement(rows + ", element < Id", [&column, id] {
+      withId.addMeasurement("<", [&column, id] {
         AD_LOG_INFO << "Less " << countLessThanId(column, id) << std::endl;
       });
-      results.addMeasurement(rows + ", element == Id", [&column, id] {
+      withId.addMeasurement("==", [&column, id] {
         AD_LOG_INFO << "Equal " << countEqualToId(column, id) << std::endl;
       });
+
+      auto& notInlined = results.addGroup(
+          "20 million rows, element and element, comparison not inlined");
+      notInlined.addMeasurement("<", [&column] {
+        AD_LOG_INFO << "Less " << countLessNeighboursNotInlined(column)
+                    << std::endl;
+      });
+      notInlined.addMeasurement("==", [&column] {
+        AD_LOG_INFO << "Equal " << countEqualNeighboursNotInlined(column)
+                    << std::endl;
+      });
     }
+    {
+      const auto column = makeColumnWithLocalVocab(numRows, gen);
+      auto& localVocab = results.addGroup(
+          "20 million rows, 1 % LocalVocabIndex, element and element");
+      localVocab.addMeasurement("<", [&column] {
+        AD_LOG_INFO << "Less " << countLessNeighbours(column) << std::endl;
+      });
+      localVocab.addMeasurement("==", [&column] {
+        AD_LOG_INFO << "Equal " << countEqualNeighbours(column) << std::endl;
+      });
+    }
+    {
+      const auto column = makeColumnWithUndefined(numRows, gen);
+      auto& undefined = results.addGroup("20 million rows, 1 % undefined");
+      undefined.addMeasurement("isUndefined", [&column] {
+        AD_LOG_INFO << "Undefined " << countUndefined(column) << std::endl;
+      });
+    }
+    auto& engine = results.addGroup("Functions of the engine");
     {
       auto sorted = makeColumn(numRows, gen, 2 * numRows);
       sortTable(sorted);
       const auto searchValues = makeColumn(numSearches, gen, 2 * numRows);
-      results.addMeasurement(
+      engine.addMeasurement(
           "equal_range in 20 million sorted rows, 2 million elements",
           [&sorted, &searchValues] {
             AD_LOG_INFO << "Found "
                         << equalRangeWithElements(sorted, searchValues)
                         << std::endl;
           });
-      results.addMeasurement(
+      engine.addMeasurement(
           "equal_range in 20 million sorted rows, 2 million Ids",
           [&sorted, &searchValues] {
             AD_LOG_INFO << "Found " << equalRangeWithIds(sorted, searchValues)
@@ -263,30 +306,18 @@ class IdRefCompareBenchmark : public BenchmarkInterface {
           });
       auto right = makeColumn(numRows, gen, 2 * numRows);
       sortTable(right);
-      results.addMeasurement(
+      engine.addMeasurement(
           "zipperJoinWithUndef, 2 x 20 million sorted rows", [&sorted, &right] {
             AD_LOG_INFO << "Matches " << zipperJoin(sorted, right) << std::endl;
           });
     }
     {
       const auto table = makeColumn(numSortRows, gen, 1'000'000'000);
-      results.addMeasurement("IdTableUtils::sort, 5 million rows", [&table] {
+      engine.addMeasurement("IdTableUtils::sort, 5 million rows", [&table] {
         IdTable copy = table.clone();
         sortTable(copy);
         AD_LOG_INFO << "Sorted " << copy.numRows() << std::endl;
       });
-    }
-    {
-      const auto column = makeColumnWithLocalVocab(numRows, gen);
-      results.addMeasurement(
-          rows + ", 1 % LocalVocabIndex, element < element", [&column] {
-            AD_LOG_INFO << "Less " << countLessNeighbours(column) << std::endl;
-          });
-      results.addMeasurement(
-          rows + ", 1 % LocalVocabIndex, element == element", [&column] {
-            AD_LOG_INFO << "Equal " << countEqualNeighbours(column)
-                        << std::endl;
-          });
     }
     return results;
   }
