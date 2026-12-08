@@ -6,6 +6,8 @@
 #ifndef QLEVER_SRC_ENGINE_OPERATION_OPTIONALJOIN_H
 #define QLEVER_SRC_ENGINE_OPERATION_OPTIONALJOIN_H
 
+#include <variant>
+
 #include "backports/span.h"
 #include "engine/QueryExecutionTree.h"
 #include "engine/operation/Operation.h"
@@ -38,13 +40,25 @@ class OptionalJoin : public Operation {
   // Specify whether the join columns should be part of the result.
   bool keepJoinColumns_ = true;
 
+  // If `false`, the consumer of the result does not need it to be sorted (see
+  // `makeTreeWithRelaxedSortOrder`), so the algorithm can be chosen at runtime
+  // without regard to the order of its output. If `true` (the default), the
+  // result is guaranteed to be sorted by the join columns of the left input.
+  bool sortedOutputRequired_ = true;
+
  public:
   OptionalJoin(QueryExecutionContext* qec,
                std::shared_ptr<QueryExecutionTree> t1,
                std::shared_ptr<QueryExecutionTree> t2,
-               bool keepJoinColumns = true);
+               bool keepJoinColumns = true, bool sortedOutputRequired = true);
 
  private:
+  // If the result is sorted only because this is required (and not because
+  // the only possible algorithm produces a sorted result), the cache key is
+  // the cache key of a `Sort` of the result with relaxed sort order. That way,
+  // an explicit `Sort` on top of an `OptionalJoin` with relaxed sort order and
+  // an `OptionalJoin` that has to produce a sorted result share their cache
+  // entries.
   qlm::string getCacheKeyImpl() const override;
 
   void onLimitOffsetChanged(const LimitOffsetClause&,
@@ -115,19 +129,45 @@ class OptionalJoin : public Operation {
 
   std::unique_ptr<Operation> cloneImpl() const override;
 
-  // Helper function for `tryIndexNestedLoopJoinIfSuitable` which makes the
-  // logic reusable. Note that this depends on the size estimates and hence may
-  // change when a `LIMIT` is pushed into `_left`, see `onLimitOffsetChanged`.
-  bool isIndexNestedLoopJoinSuitable() const;
+  // Return `true` iff the index nested loop join (which does not require the
+  // right input to be sorted, but the left input to be fully materialized, and
+  // which produces an unsorted result) can be used. This depends only on the
+  // structure of the tree, not on size estimates: whether it is actually used
+  // is decided at runtime based on the actual size of the left input, see
+  // `computeResultWithIndexNestedLoopJoinIfSuitable`.
+  bool indexNestedLoopJoinIsPossible() const;
+
+  // The order of the result if it is computed by a merge join (or by the
+  // prefiltered join with an `IndexScan`). This is the sort order that is
+  // guaranteed if `sortedOutputRequired_` is `true`.
+  qlm::vector<ColumnIndex> sortOrderOfMergeJoin() const;
 
   // The join columns of the left input, in the order in which `_left` is
   // sorted.
   std::vector<ColumnIndex> leftJoinColumns() const;
 
   // Nested loop join optimization than can apply when a memory intensive sort
-  // can be avoided this way.
-  std::optional<Result> tryIndexNestedLoopJoinIfSuitable(bool requestLaziness);
+  // of the right input can be avoided this way. It requires
+  // `indexNestedLoopJoinIsPossible()`. The left input is read until it is
+  // known whether it fits into memory (as specified by the runtime parameter
+  // `sort-in-memory-threshold`) and is not larger than the size estimate of
+  // the right input. If so, the index nested loop join is used, and its result
+  // is returned (sorted, if `sortedOutputRequired_` is `true`). Otherwise,
+  // return the (possibly partially consumed, and therefore lazy) result of the
+  // left input, s.t. the caller can use it for a merge join instead. The merge
+  // join can handle arbitrarily large inputs, because the `Sort` of the right
+  // input can sort externally.
+  std::variant<Result, std::shared_ptr<const Result>>
+  computeResultWithIndexNestedLoopJoinIfSuitable(bool requestLaziness);
 
+ public:
+  std::optional<std::shared_ptr<QueryExecutionTree>> makeSortedTree(
+      ql::span<const ColumnIndex> sortColumns) const override;
+
+  std::optional<std::shared_ptr<QueryExecutionTree>>
+  makeTreeWithRelaxedSortOrder() const override;
+
+ private:
   std::optional<std::shared_ptr<QueryExecutionTree>>
   makeTreeWithStrippedColumns(
       const std::set<Variable>& variables) const override;

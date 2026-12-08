@@ -1,0 +1,65 @@
+// Copyright 2026 The QLever Authors, in particular:
+//
+// 2026 Johannes Kalmbach <kalmbach@cs.uni-freiburg.de>, UFR
+//
+// UFR = University of Freiburg, Chair of Algorithms and Data Structures
+//
+// You may not use this file except in compliance with the Apache 2.0 License,
+// which can be found in the `LICENSE` file at the root of the QLever project.
+
+#include "engine/ResultPrefix.h"
+
+#include "util/Iterators.h"
+
+// _____________________________________________________________________________
+ResultPrefix::ResultPrefix(const Result& input, size_t maxNumRows,
+                           absl::FunctionRef<void()> checkCancellation)
+    : remainder_{input.idTables()}, sortedBy_{input.sortedBy()} {
+  while (numRows_ <= maxNumRows) {
+    auto block = remainder_.get();
+    checkCancellation();
+    if (!block.has_value()) {
+      isExhausted_ = true;
+      return;
+    }
+    numRows_ += block->idTable_.numRows();
+    blocks_.push_back(std::move(block).value());
+  }
+}
+
+// _____________________________________________________________________________
+Result::IdTableVocabPair ResultPrefix::concatenateBlocks(
+    size_t numColumns, const ad_utility::AllocatorWithLimit<Id>& alloc,
+    absl::FunctionRef<void()> checkCancellation) && {
+  AD_CONTRACT_CHECK(isExhausted_);
+  IdTable result{numColumns, alloc};
+  result.reserve(numRows_);
+  LocalVocab localVocab{alloc};
+  for (auto& [idTable, blockVocab] : blocks_) {
+    checkCancellation();
+    result.insertAtEnd(idTable);
+    localVocab.mergeWith(blockVocab);
+  }
+  blocks_.clear();
+  return {std::move(result), std::move(localVocab)};
+}
+
+// _____________________________________________________________________________
+Result ResultPrefix::toLazyResult() && {
+  // Yield the stored blocks first, then the blocks of the remainder.
+  auto blocksAndRemainder = ad_utility::InputRangeFromGetCallable{
+      [blocks = std::move(blocks_), nextBlock = size_t{0},
+       remainder = std::move(remainder_),
+       isExhausted =
+           isExhausted_]() mutable -> std::optional<Result::IdTableVocabPair> {
+        if (nextBlock < blocks.size()) {
+          return std::move(blocks.at(nextBlock++));
+        }
+        if (isExhausted) {
+          return std::nullopt;
+        }
+        return remainder.get();
+      }};
+  return {Result::LazyResult{std::move(blocksAndRemainder)},
+          std::move(sortedBy_)};
+}

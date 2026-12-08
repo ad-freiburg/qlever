@@ -8,9 +8,11 @@
 #include "engine/AddCombinedRowToTable.h"
 #include "engine/JoinHelpers.h"
 #include "engine/JoinWithIndexScanHelpers.h"
+#include "engine/ResultPrefix.h"
 #include "engine/operation/IndexScan.h"
 #include "engine/operation/Service.h"
 #include "engine/operation/Sort.h"
+#include "engine/operation/SortHelpers.h"
 #include "global/RuntimeParameters.h"
 #include "index/IdTableUtils.h"
 #include "util/Algorithm.h"
@@ -27,12 +29,13 @@ using std::string;
 OptionalJoin::OptionalJoin(QueryExecutionContext* qec,
                            std::shared_ptr<QueryExecutionTree> t1,
                            std::shared_ptr<QueryExecutionTree> t2,
-                           bool keepJoinColumns)
+                           bool keepJoinColumns, bool sortedOutputRequired)
     : Operation(qec),
       _left{std::move(t1)},
       _right{std::move(t2)},
       _joinColumns(QueryExecutionTree::getJoinColumns(*_left, *_right)),
-      keepJoinColumns_{keepJoinColumns} {
+      keepJoinColumns_{keepJoinColumns},
+      sortedOutputRequired_{sortedOutputRequired} {
   AD_CORRECTNESS_CHECK(!_joinColumns.empty());
 
   // If `_right` contains no UNDEF in the join columns and at most one column in
@@ -88,7 +91,15 @@ qlm::string OptionalJoin::getCacheKeyImpl() const {
     os << _joinColumns[i][1] << (i < _joinColumns.size() - 1 ? " & " : "");
   };
   os << "]";
-  return std::move(os).str();
+  auto cacheKey = std::move(os).str();
+  // See the documentation in the header. Note that `cacheKey` does not contain
+  // the `LIMIT` of this operation, which is applied to the sorted result (just
+  // like the `LIMIT` of an explicit `Sort` that does not push it down).
+  if (sortedOutputRequired_ && keepJoinColumns_ &&
+      indexNestedLoopJoinIsPossible()) {
+    return Sort::makeCacheKey(sortOrderOfMergeJoin(), cacheKey, allocator());
+  }
+  return cacheKey;
 }
 
 // _____________________________________________________________________________
@@ -156,8 +167,17 @@ Result OptionalJoin::computeResult(bool requestLaziness) {
                                    _right->getRootOperation(), true,
                                    requestLaziness);
 
-  if (auto res = tryIndexNestedLoopJoinIfSuitable(requestLaziness)) {
-    return std::move(res).value();
+  // The result of the left input, if it already had to be computed to decide
+  // whether the index nested loop join is suitable.
+  std::shared_ptr<const Result> leftResult;
+  if (indexNestedLoopJoinIsPossible()) {
+    auto resultOrLeft =
+        computeResultWithIndexNestedLoopJoinIfSuitable(requestLaziness);
+    if (std::holds_alternative<Result>(resultOrLeft)) {
+      return std::get<Result>(std::move(resultOrLeft));
+    }
+    leftResult =
+        std::get<std::shared_ptr<const Result>>(std::move(resultOrLeft));
   }
 
   // We can currently use a prefiltered version if all of the following are
@@ -173,6 +193,9 @@ Result OptionalJoin::computeResult(bool requestLaziness) {
   if (getRuntimeParameter<&RuntimeParameters::prefilteredOptionalJoin_>() &&
       (_joinColumns.size() == 1 || isTwoColumnSpecialOptionalJoin)) {
     if (auto indexScan = IndexScan::getIfSupportsPrefilteredJoin(*_right)) {
+      // The index nested loop join requires a `Sort` as the right child, so the
+      // left input has not been computed yet.
+      AD_CORRECTNESS_CHECK(leftResult == nullptr);
       return optionalJoinWithIndexScan(_left->getResult(true),
                                        std::move(indexScan), requestLaziness);
     }
@@ -186,7 +209,18 @@ Result OptionalJoin::computeResult(bool requestLaziness) {
   // join column. This might be extended in the future.
   bool lazyJoinIsSupported = _joinColumns.size() == 1;
 
-  auto leftResult = _left->getResult(lazyJoinIsSupported);
+  if (leftResult == nullptr) {
+    leftResult = _left->getResult(lazyJoinIsSupported);
+  } else if (!lazyJoinIsSupported && !leftResult->isFullyMaterialized()) {
+    ResultPrefix completeResult{*leftResult, std::numeric_limits<size_t>::max(),
+                                cancellationChecker()};
+    auto sortedBy = completeResult.sortedBy();
+    leftResult = std::make_shared<const Result>(
+        std::move(completeResult)
+            .concatenateBlocks(_left->getResultWidth(), allocator(),
+                               cancellationChecker()),
+        std::move(sortedBy));
+  }
   auto rightResult = _right->getResult(lazyJoinIsSupported);
 
   checkCancellation();
@@ -211,7 +245,7 @@ Result OptionalJoin::computeResult(bool requestLaziness) {
   AD_LOG_DEBUG << "OptionalJoin result computation done." << endl;
   // If only one of the two operands has a non-empty local vocabulary, share
   // with that one (otherwise, throws an exception).
-  return {std::move(idTable), resultSortedOn(),
+  return {std::move(idTable), sortOrderOfMergeJoin(),
           Result::getMergedLocalVocab(*leftResult, *rightResult)};
 }
 
@@ -235,12 +269,18 @@ size_t OptionalJoin::getResultWidth() const {
 
 // _____________________________________________________________________________
 qlm::vector<ColumnIndex> OptionalJoin::resultSortedOn() const {
-  if (!keepJoinColumns_) {
+  // Without a requirement, the order depends on the algorithm that is chosen
+  // at runtime.
+  if (!sortedOutputRequired_ && indexNestedLoopJoinIsPossible()) {
     return qlm::vector<ColumnIndex>{allocator()};
   }
+  return sortOrderOfMergeJoin();
+}
+
+// _____________________________________________________________________________
+qlm::vector<ColumnIndex> OptionalJoin::sortOrderOfMergeJoin() const {
   qlm::vector<ColumnIndex> sortedOn{allocator()};
-  // This optimization doesn't allow preserving sort order.
-  if (isIndexNestedLoopJoinSuitable()) {
+  if (!keepJoinColumns_) {
     return sortedOn;
   }
   // The result is sorted on all join columns from the left subtree.
@@ -540,7 +580,8 @@ Result OptionalJoin::lazyOptionalJoin(std::shared_ptr<const Result> left,
                                     std::move(localVocab)};
   };
   return createResultFromAction(requestLaziness, std::move(action),
-                                resultSortedOn(), std::move(resultPermutation));
+                                sortOrderOfMergeJoin(),
+                                std::move(resultPermutation));
 }
 // _____________________________________________________________________________
 Result OptionalJoin::optionalJoinWithIndexScan(
@@ -618,7 +659,7 @@ Result OptionalJoin::optionalJoinWithIndexScan(
 
   auto createResult = [&](auto isMaterialized) {
     return createResultFromAction(requestLaziness, getAction(isMaterialized),
-                                  resultSortedOn(),
+                                  sortOrderOfMergeJoin(),
                                   std::move(resultPermutation));
   };
   return left->isFullyMaterialized() ? createResult(vi<true>)
@@ -634,43 +675,108 @@ std::unique_ptr<Operation> OptionalJoin::cloneImpl() const {
 }
 
 // _____________________________________________________________________________
-bool OptionalJoin::isIndexNestedLoopJoinSuitable() const {
-  auto alwaysDefined = [this]() {
-    return qlever::joinHelpers::joinColumnsAreAlwaysDefined(_joinColumns, _left,
-                                                            _right);
-  };
-  // This algorithm only works well if the left side is smaller and we can avoid
-  // sorting the right side. It currently doesn't support undef.
+bool OptionalJoin::indexNestedLoopJoinIsPossible() const {
+  // The algorithm avoids sorting the right side, which is only beneficial if
+  // that side has to be sorted explicitly. It currently doesn't support UNDEF.
   return std::dynamic_pointer_cast<Sort>(_right->getRootOperation()) &&
-         _left->getSizeEstimate() <= _right->getSizeEstimate() &&
-         alwaysDefined();
+         qlever::joinHelpers::joinColumnsAreAlwaysDefined(_joinColumns, _left,
+                                                          _right);
 }
 
 // _____________________________________________________________________________
-std::optional<Result> OptionalJoin::tryIndexNestedLoopJoinIfSuitable(
+std::variant<Result, std::shared_ptr<const Result>>
+OptionalJoin::computeResultWithIndexNestedLoopJoinIfSuitable(
     bool requestLaziness) {
-  if (!isIndexNestedLoopJoinSuitable()) {
-    return std::nullopt;
+  AD_CORRECTNESS_CHECK(indexNestedLoopJoinIsPossible());
+  // The index nested loop join requires the left input to be fully
+  // materialized. Additionally, it is only cheaper than sorting the right input
+  // if the left input is not larger than the right one.
+  const size_t maxNumRowsInMemory =
+      getRuntimeParameter<&RuntimeParameters::sortInMemoryThreshold_>()
+          .getBytes() /
+      (std::max(_left->getResultWidth(), size_t{1}) *
+       BYTES_PER_ID_COLUMN_ENTRY);
+  const size_t maxNumRows =
+      std::min(maxNumRowsInMemory, size_t{_right->getSizeEstimate()});
+
+  auto leftResult = _left->getResult(true);
+  auto useMergeJoin = [this](std::shared_ptr<const Result> left) {
+    runtimeInfo().addDetail("algorithm", "merge-join");
+    return std::variant<Result, std::shared_ptr<const Result>>{std::move(left)};
+  };
+  if (leftResult->isFullyMaterialized()) {
+    if (leftResult->idTableView().numRows() > maxNumRows) {
+      return useMergeJoin(std::move(leftResult));
+    }
+  } else {
+    ResultPrefix prefix{*leftResult, maxNumRows, cancellationChecker()};
+    if (!prefix.fitsIntoLimit(maxNumRows)) {
+      // Don't recompute the blocks of the left input that were already read.
+      return useMergeJoin(
+          std::make_shared<const Result>(std::move(prefix).toLazyResult()));
+    }
+    auto sortedBy = prefix.sortedBy();
+    leftResult = std::make_shared<const Result>(
+        std::move(prefix).concatenateBlocks(_left->getResultWidth(),
+                                            allocator(), cancellationChecker()),
+        std::move(sortedBy));
   }
-  auto leftRes = _left->getResult(false);
+
+  runtimeInfo().addDetail("algorithm", "index-nested-loop-join");
   auto rightRes = computeResultSkipChild(_right->getRootOperation(), true);
 
-  LocalVocab localVocab = leftRes->getCopyOfLocalVocab();
   ::joinAlgorithms::indexNestedLoop::IndexNestedLoopJoin nestedLoopJoin{
-      _joinColumns, std::move(leftRes), std::move(rightRes),
+      _joinColumns, std::move(leftResult), std::move(rightRes),
       cancellationHandle()};
 
-  // This algorithm doesn't produce sorted output
-  AD_CORRECTNESS_CHECK(resultSortedOn().empty());
-
+  // This algorithm doesn't produce sorted output, so if a sorted output is
+  // required, we have to sort it afterwards. The sorting can consume the
+  // output lazily.
+  const auto requiredSortOrder = resultSortedOn();
+  const bool yieldOnce = !requestLaziness && requiredSortOrder.empty();
   auto lazyResult =
       std::move(nestedLoopJoin)
-          .computeOptionalJoin(!requestLaziness, getResultWidth(),
+          .computeOptionalJoin(yieldOnce, getResultWidth(),
                                _right->getResultWidth(), keepJoinColumns_);
-  return requestLaziness
-             ? Result{std::move(lazyResult), resultSortedOn()}
-             : Result{ad_utility::getSingleElement(std::move(lazyResult)),
-                      resultSortedOn()};
+  auto unsortedResult =
+      yieldOnce ? Result{ad_utility::getSingleElement(std::move(lazyResult)),
+                         qlm::vector<ColumnIndex>{allocator()}}
+                : Result{std::move(lazyResult),
+                         qlm::vector<ColumnIndex>{allocator()}};
+  if (requiredSortOrder.empty()) {
+    return unsortedResult;
+  }
+  runtimeInfo().addDetail("sorted-result-of-index-nested-loop-join", true);
+  return qlever::sortHelpers::sortResult(
+      *this, std::make_shared<const Result>(std::move(unsortedResult)),
+      requiredSortOrder, requestLaziness);
+}
+
+// _____________________________________________________________________________
+std::optional<std::shared_ptr<QueryExecutionTree>> OptionalJoin::makeSortedTree(
+    ql::span<const ColumnIndex> sortColumns) const {
+  AD_CONTRACT_CHECK(!isSortedBy(sortColumns));
+  // Only an `OptionalJoin` with relaxed sort order can be sorted by enforcing
+  // the order of the merge join.
+  if (sortedOutputRequired_ ||
+      !qlever::sortHelpers::isSortedBy(sortOrderOfMergeJoin(), sortColumns)) {
+    return std::nullopt;
+  }
+  return ad_utility::makeExecutionTree<OptionalJoin>(
+      getExecutionContext(), _left, _right, keepJoinColumns_, true);
+}
+
+// _____________________________________________________________________________
+std::optional<std::shared_ptr<QueryExecutionTree>>
+OptionalJoin::makeTreeWithRelaxedSortOrder() const {
+  // If the result is unsorted anyway, or if only the merge join can be used,
+  // relaxing the sort order has no effect.
+  if (!sortedOutputRequired_ || resultSortedOn().empty() ||
+      !indexNestedLoopJoinIsPossible()) {
+    return std::nullopt;
+  }
+  return ad_utility::makeExecutionTree<OptionalJoin>(
+      getExecutionContext(), _left, _right, keepJoinColumns_, false);
 }
 
 // _____________________________________________________________________________
@@ -701,8 +807,8 @@ OptionalJoin::makeTreeWithStrippedColumns(
     return ad_utility::contains(variables, var);
   });
   return ad_utility::makeExecutionTree<OptionalJoin>(
-      getExecutionContext(), std::move(left), std::move(right),
-      keepJoinColumns);
+      getExecutionContext(), std::move(left), std::move(right), keepJoinColumns,
+      sortedOutputRequired_);
 }
 
 // _____________________________________________________________________________
@@ -723,5 +829,5 @@ std::unique_ptr<Operation> OptionalJoin::cloneWithNewChildren(
     qlm::vector<std::shared_ptr<QueryExecutionTree>> children) const {
   return std::make_unique<OptionalJoin>(
       _executionContext, std::move(children.at(0)), std::move(children.at(1)),
-      keepJoinColumns_);
+      keepJoinColumns_, sortedOutputRequired_);
 }

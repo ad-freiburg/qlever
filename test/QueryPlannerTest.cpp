@@ -766,6 +766,50 @@ TEST(QueryPlanner, testSimpleOptional) {
                       scan("?a", "<rel3>", "?d")));
 }
 
+// Test that the sort order of an `OptionalJoin` (for which the index nested
+// loop join is possible, because its right input has to be sorted explicitly)
+// is relaxed if it is the input of an `OrderBy`, or the root of the query and
+// `setRelaxSortOrderOfRoot` was called, but not otherwise.
+TEST(QueryPlanner, sortOrderOfOptionalJoinIsRelaxedIfNotNeeded) {
+  auto* qec = ad_utility::testing::getQec(
+      "<a1> <p> <b1> . <c1> <q> <d1> . <c1> <r> <b1> . <c2> <r> <b2> .");
+  auto plan = [qec](std::string query, bool relaxSortOrderOfRoot) {
+    ParsedQuery pq = parseQuery(std::move(query));
+    QueryPlanner qp{qec, std::make_shared<ad_utility::CancellationHandle<>>()};
+    qp.setRelaxSortOrderOfRoot(relaxSortOrderOfRoot);
+    return qp.createExecutionTree(pq);
+  };
+  // Return the `OptionalJoin` at the root of `qet` (or below the `OrderBy` at
+  // the root of `qet`).
+  auto getOptionalJoin = [](const QueryExecutionTree& qet) {
+    auto root = qet.getRootOperation();
+    if (std::dynamic_pointer_cast<::OrderBy>(root)) {
+      root = root->getChildren().at(0)->getRootOperation();
+    }
+    auto optionalJoin = std::dynamic_pointer_cast<::OptionalJoin>(root);
+    EXPECT_NE(optionalJoin, nullptr);
+    return optionalJoin;
+  };
+  std::string query =
+      "SELECT * { ?a <p> ?b OPTIONAL { ?c <q> ?d . ?c <r> ?b } }";
+
+  auto sorted = getOptionalJoin(*plan(query, false));
+  ASSERT_NE(sorted, nullptr);
+  EXPECT_FALSE(sorted->getResultSortedOn().empty());
+
+  auto relaxed = getOptionalJoin(*plan(query, true));
+  ASSERT_NE(relaxed, nullptr);
+  EXPECT_TRUE(relaxed->getResultSortedOn().empty());
+
+  // The input of an `OrderBy` is always relaxed.
+  for (bool relaxSortOrderOfRoot : {false, true}) {
+    auto relaxedBelowOrderBy =
+        getOptionalJoin(*plan(query + " ORDER BY ?d", relaxSortOrderOfRoot));
+    ASSERT_NE(relaxedBelowOrderBy, nullptr);
+    EXPECT_TRUE(relaxedBelowOrderBy->getResultSortedOn().empty());
+  }
+}
+
 TEST(QueryPlanner, SimpleTripleOneVariable) {
   using enum Permutation::Enum;
 

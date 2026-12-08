@@ -1,7 +1,7 @@
 add_subdirectory(sparqlExpressions)
 add_subdirectory(filterFacts)
 add_library(engine
-        QueryExecutionTree.cpp Result.cpp
+        QueryExecutionTree.cpp Result.cpp ResultPrefix.cpp
         OrderByOnSortedNumericInput.cpp NumericRun.cpp
         QueryPlanner.cpp QueryRewriteUtils.cpp OptionalJoinConditionPlanning.cpp
         CheckUsePatternTrick.cpp

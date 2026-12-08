@@ -458,8 +458,7 @@ class Operation : public std::enable_shared_from_this<Operation> {
   // 1. `getSizeEstimate()` becomes smaller. Operations that pick their
   //    algorithm based on the size estimates of their children may thus pick a
   //    different one than they would have during query planning, and with it a
-  //    different sort order (see
-  //    `OptionalJoin::isIndexNestedLoopJoinSuitable`). Every operation that
+  //    different sort order (see `Minus::resultSortedOn`). Every operation that
   //    relies on a property of a subtree it applied a limit to therefore has to
   //    restore that property afterwards. For a required sort order that means
   //    calling `QueryExecutionTree::createSortedTree` again; it is a no-op if
@@ -569,6 +568,20 @@ class Operation : public std::enable_shared_from_this<Operation> {
   virtual std::optional<std::shared_ptr<QueryExecutionTree>> makeSortedTree(
       ql::span<const ColumnIndex> sortColumns) const;
 
+  // Try to create a version of this operation that does not guarantee the sort
+  // order reported by `resultSortedOn()`, because the consumer of its result
+  // does not need it (see `QueryExecutionTree::createTreeWithRelaxedSortOrder`
+  // for the details). Such an operation may then choose at runtime between
+  // algorithms with different output orders; the actual order of the result
+  // is reported by `Result::sortedBy()`. The default implementation returns
+  // `std::nullopt`, which means that relaxing the sort order has no benefit.
+  // An operation that overrides this should also override `makeSortedTree` to
+  // get back the sorted version.
+  virtual std::optional<std::shared_ptr<QueryExecutionTree>>
+  makeTreeWithRelaxedSortOrder() const {
+    return std::nullopt;
+  }
+
   // Return true iff the result of this operation is guaranteed to contain no
   // two rows that agree on all columns in `distinctIndices`. In other words,
   // applying a `DISTINCT` on `distinctIndices` to this operation would be a
@@ -645,6 +658,12 @@ class Operation : public std::enable_shared_from_this<Operation> {
    * @brief Compute and return the columns on which the result will be sorted
    * @return The columns on which the result will be sorted.
    */
+  // NOTE: This is the sort order that is *guaranteed* statically and on which
+  // parents may rely without checking. It must depend only on the structure of
+  // the tree, not on size estimates. The actual `Result::sortedBy()` of the
+  // computed result must start with these columns, but may be longer (e.g.
+  // if the operation chooses an algorithm at runtime, see
+  // `makeTreeWithRelaxedSortOrder`).
   [[nodiscard]] virtual qlm::vector<ColumnIndex> resultSortedOn() const = 0;
 
   // get access to the generated warnings of this operation.

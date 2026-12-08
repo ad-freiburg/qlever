@@ -473,6 +473,7 @@ PlannedQuery Qlever::planQuery(
   QueryPlanner qp{&qec, handle};
 
   qp.setEnablePatternTrick(enablePatternTrick_);
+  qp.setRelaxSortOrderOfRoot(true);
   auto qet = qp.createExecutionTree(parsedQuery);
   qet->isRoot() = true;
   PlannedQuery plannedQuery = {std::move(parsedQuery), std::move(qet), qec};

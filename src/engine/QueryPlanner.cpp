@@ -282,6 +282,10 @@ std::shared_ptr<QueryExecutionTree> QueryPlanner::createExecutionTree(
     auto minInd = findCheapestExecutionTree(lastRow);
     AD_LOG_DEBUG << "Done creating execution plan" << std::endl;
     auto result = std::move(lastRow[minInd]._qet);
+    if (relaxSortOrderOfRoot_ && !isSubquery) {
+      result =
+          QueryExecutionTree::createTreeWithRelaxedSortOrder(std::move(result));
+    }
     auto& rootOperation = *result->getRootOperation();
     // Collect all the warnings and pass them to the created tree such that
     // they become visible to the user once the query is executed.
@@ -589,8 +593,10 @@ SubtreePlanVec QueryPlanner::getOrderByRow(
       AD_CONTRACT_CHECK(pq._isInternalSort == IsInternalSort::False);
       // Note: As the internal ordering is different from the semantic ordering
       // needed by `OrderBy`, we always have to instantiate the `OrderBy`
-      // operation.
-      return makeSubtreePlan<OrderBy>(_qec, parent._qet, sortIndices);
+      // operation. For the same reason, the order of its input doesn't matter.
+      return makeSubtreePlan<OrderBy>(
+          _qec, QueryExecutionTree::createTreeWithRelaxedSortOrder(parent._qet),
+          sortIndices);
     }();
     assignNodesFilterAndTextLimitIds(plan, parent);
     added.push_back(std::move(plan));

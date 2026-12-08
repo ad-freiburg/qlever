@@ -537,6 +537,40 @@ TEST(Sort, inMemorySortMaterializedInput) {
   }
 }
 
+// Test that a `Sort` passes the result of its subtree through without copying
+// it if that result is already sorted by the sort columns.
+TEST(Sort, alreadySortedInputIsPassedThrough) {
+  auto qec = ad_utility::testing::getQec();
+  std::vector<std::optional<Variable>> vars = {Variable{"?0"}, Variable{"?1"}};
+  for (bool forceFullyMaterialized : {true, false}) {
+    qec->getQueryTreeCache().clearAll();
+    auto subtree = ad_utility::makeExecutionTree<ValuesForTesting>(
+        qec, makeIdTableFromVector({{1, 5}, {2, 4}, {3, 3}}), vars, false,
+        std::vector<ColumnIndex>{0, 1}, makeLocalVocab(), std::nullopt,
+        forceFullyMaterialized);
+    Sort sort{qec, subtree, colIndices({0})};
+    auto result = sort.getResult(false, ComputationMode::LAZY_IF_SUPPORTED);
+    EXPECT_EQ(sort.runtimeInfo().details_["input-was-already-sorted"], true);
+    // The actual sort order of the input is kept.
+    EXPECT_THAT(result->sortedBy(), ::testing::ElementsAre(0, 1));
+    auto expected = makeIdTableFromVector({{1, 5}, {2, 4}, {3, 3}});
+    if (forceFullyMaterialized) {
+      EXPECT_EQ(result->idTableView(), expected);
+      // The table is shared with the (cached) result of the subtree.
+      auto subtreeResult = subtree->getResult();
+      EXPECT_EQ(result->idTableView().getColumn(0).data(),
+                subtreeResult->idTableView().getColumn(0).data());
+    } else {
+      ASSERT_FALSE(result->isFullyMaterialized());
+      IdTable actual{2, qec->getAllocator()};
+      for (const auto& [block, localVocab] : result->idTables()) {
+        actual.insertAtEnd(block);
+      }
+      EXPECT_EQ(actual, expected);
+    }
+  }
+}
+
 // _____________________________________________________________________________
 TEST(Sort, limitOffsetIsPropagated) {
   auto qec = ad_utility::testing::getQec();
