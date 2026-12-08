@@ -2,7 +2,9 @@
 // Chair of Algorithms and Data Structures
 // Author: Christoph Ullinger <ullingec@cs.uni-freiburg.de>
 
+#include <absl/strings/match.h>
 #include <absl/strings/str_cat.h>
+#include <absl/strings/str_split.h>
 #include <gmock/gmock.h>
 #include <s2/mutable_s2shape_index.h>
 #include <s2/s2closest_edge_query.h>
@@ -356,7 +358,8 @@ TEST(SpatialJoinCachedIndex, GetPolylineGeometryTypeCheck) {
 
 // Test that linestrings that are not valid `S2Polyline`s (here: two adjacent
 // identical points) are skipped when building the index, and that a warning
-// with the complete row (all `Id`s resolved) is logged.
+// with the complete row (all `Id`s resolved, `UNDEF` for unbound variables) is
+// logged.
 TEST(SpatialJoinCachedIndex, InvalidLinestringIsSkipped) {
   std::string kb =
       "<s1> <p> \"LINESTRING(1.5 2.5, 1.55 2.5)\""
@@ -367,11 +370,13 @@ TEST(SpatialJoinCachedIndex, InvalidLinestringIsSkipped) {
       "<s2> <name> \"second\" . "
       "<s3> <p> \"LINESTRING(5.0 6.0, 5.5 6.5)\""
       "^^<http://www.opengis.net/ont/geosparql#wktLiteral> . "
-      "<s3> <name> \"third\" . ";
+      "<s3> <name> \"third\" . "
+      "<s4> <p> \"LINESTRING(7.0 8.0, 7.5 8.5, 7.5 8.5)\""
+      "^^<http://www.opengis.net/ont/geosparql#wktLiteral> . ";
   auto qec = ad_utility::testing::getQec(kb);
   qec->pinResultWithName() = {"invalid", Variable{"?o"}};
   auto plan = queryPlannerTestHelpers::parseAndPlan(
-      "SELECT * { ?s <p> ?o . ?s <name> ?n }", qec);
+      "SELECT * { ?s <p> ?o OPTIONAL { ?s <name> ?n } }", qec);
   auto [cleanup, logStream] = setGlobalLoggingStreamToStringStream();
   [[maybe_unused]] auto pinResult = plan->getResult();
 
@@ -379,9 +384,9 @@ TEST(SpatialJoinCachedIndex, InvalidLinestringIsSkipped) {
   ASSERT_TRUE(cacheEntry->cachedGeoIndex_.has_value());
   const auto& cachedIndex = cacheEntry->cachedGeoIndex_.value();
   EXPECT_THAT(cachedIndex,
-              spatialJoinCachedIndexTestHelpers::hasStats(1, 2, 2, 3));
-  // The row of `<s2>` (the second row, as the result is sorted by `?s`) has no
-  // shape.
+              spatialJoinCachedIndexTestHelpers::hasStats(1, 2, 2, 4));
+  // The rows of `<s2>` and `<s4>` (the second and fourth row, as the result is
+  // sorted by `?s`) have no shape.
   EXPECT_EQ(cachedIndex.getRow(0, 0), 0);
   EXPECT_EQ(cachedIndex.getRow(0, 1), 2);
 
@@ -394,6 +399,22 @@ TEST(SpatialJoinCachedIndex, InvalidLinestringIsSkipped) {
   EXPECT_THAT(log, HasSubstr("\"second\""));
   EXPECT_THAT(log, ::testing::Not(HasSubstr("<s1>")));
   EXPECT_THAT(log, ::testing::Not(HasSubstr("<s3>")));
+
+  // The warning for `<s4>` (which has no `<name>`) contains `UNDEF` for the
+  // unbound `?n`, the one for `<s2>` doesn't.
+  std::vector<std::string> lines = absl::StrSplit(log, '\n');
+  auto lineWith = [&lines](std::string_view needle) {
+    auto it = ql::ranges::find_if(lines, [needle](const std::string& line) {
+      return absl::StrContains(line, needle);
+    });
+    return it == lines.end() ? std::string{} : *it;
+  };
+  EXPECT_THAT(
+      lineWith("<s4>"),
+      ::testing::AllOf(HasSubstr("LINESTRING(7.0 8.0, 7.5 8.5, 7.5 8.5)"),
+                       HasSubstr("Vertices 1 and 2 are identical"),
+                       HasSubstr("UNDEF")));
+  EXPECT_THAT(lineWith("<s2>"), ::testing::Not(HasSubstr("UNDEF")));
 }
 
 // _____________________________________________________________________________
