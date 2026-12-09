@@ -222,10 +222,12 @@ class IndexScan final : public Operation {
 
   // TODO<joka921> Make the `getSizeEstimateBeforeLimit()` function `const` for
   // ALL the `Operations`.
-  uint64_t getSizeEstimateBeforeLimit() override { return sizeEstimate_; }
+  ad_utility::Estimate getSizeEstimateBeforeLimit() override {
+    return sizeEstimate_;
+  }
 
  public:
-  size_t getCostEstimate() override;
+  ad_utility::Estimate getCostEstimate() override;
 
   void determineMultiplicities();
 

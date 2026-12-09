@@ -1538,7 +1538,7 @@ TEST_F(MaterializedViewsTestLarge, Multiplicities) {
     EXPECT_LT(prefilteredScan.getSizeEstimate(), scan->getSizeEstimate());
     EXPECT_GT(prefilteredScan.getSizeEstimate(), 10'000);
     EXPECT_FLOAT_EQ(multiplicity(prefilteredScan, V{"?G"}),
-                    prefilteredScan.getSizeEstimate() / 10.0f);
+                    prefilteredScan.getSizeEstimate().toDouble() / 10.0);
 
     // Fixed first column with a small relation (10 rows: one subject, 10
     // values of `?g`), which shares its block with other relations: The size
@@ -1575,8 +1575,9 @@ TEST_F(MaterializedViewsTestLarge, Multiplicities) {
     auto& prefilteredRelationScan = dynamic_cast<IndexScan&>(
         *prefilteredRelation.value()->getRootOperation());
     EXPECT_LT(prefilteredRelationScan.getSizeEstimate(), 100'000);
-    EXPECT_FLOAT_EQ(multiplicity(prefilteredRelationScan, V{"?G"}),
-                    prefilteredRelationScan.getSizeEstimate() / 10.0f);
+    EXPECT_FLOAT_EQ(
+        multiplicity(prefilteredRelationScan, V{"?G"}),
+        prefilteredRelationScan.getSizeEstimate().toDouble() / 10.0);
   }
 
   // Fixed first column with a small relation: the multiplicity of the third
@@ -1645,7 +1646,7 @@ TEST_F(MaterializedViewsTestLarge, Multiplicities) {
                                                     {V{"?s"}, iri("<s1>")},
                                                     {V{"?g"}, V{"?G"}}}});
     EXPECT_FLOAT_EQ(multiplicity(*scan, V{"?G"}),
-                    std::max(1.0f, scan->getSizeEstimate() / 10.0f));
+                    std::max(1.0, scan->getSizeEstimate().toDouble() / 10.0));
   }
 
   // Views written without distinct counts (by older versions of QLever) have

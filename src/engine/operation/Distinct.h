@@ -49,12 +49,12 @@ class Distinct : public Operation {
   IdTable outOfPlaceDistinctForTesting(const IdTable& input) const;
 
  private:
-  uint64_t getSizeEstimateBeforeLimit() override {
+  ad_utility::Estimate getSizeEstimateBeforeLimit() override {
     return subtree_->getSizeEstimate();
   }
 
  public:
-  size_t getCostEstimate() override {
+  ad_utility::Estimate getCostEstimate() override {
     return getSizeEstimateBeforeLimit() + subtree_->getCostEstimate();
   }
 

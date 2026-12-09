@@ -21,7 +21,7 @@ class MultiColumnJoin : public Operation {
   qlm::vector<std::array<ColumnIndex, 2>> _joinColumns{allocator()};
 
   std::vector<float> _multiplicities;
-  size_t _sizeEstimate;
+  ad_utility::Estimate _sizeEstimate;
   bool _multiplicitiesComputed = false;
 
  public:
@@ -52,10 +52,10 @@ class MultiColumnJoin : public Operation {
       const std::set<Variable>& requestedVariables) const override;
 
  private:
-  uint64_t getSizeEstimateBeforeLimit() override;
+  ad_utility::Estimate getSizeEstimateBeforeLimit() override;
 
  public:
-  size_t getCostEstimate() override;
+  ad_utility::Estimate getCostEstimate() override;
 
  private:
   qlm::vector<QueryExecutionTree*> getChildrenImpl() const override {

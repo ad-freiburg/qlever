@@ -43,7 +43,7 @@ class Minus : public Operation {
   float getMultiplicity(size_t col) override;
 
  private:
-  uint64_t getSizeEstimateBeforeLimit() override;
+  ad_utility::Estimate getSizeEstimateBeforeLimit() override;
 
   // Create a variant of functions that find undefined values in a range. In
   // case the selected operation (via `left`) might conceptually contain
@@ -65,7 +65,7 @@ class Minus : public Operation {
       const ad_utility::VectorWithMemoryLimit<T>& keepEntry) const;
 
  public:
-  size_t getCostEstimate() override;
+  ad_utility::Estimate getCostEstimate() override;
 
  private:
   qlm::vector<QueryExecutionTree*> getChildrenImpl() const override {

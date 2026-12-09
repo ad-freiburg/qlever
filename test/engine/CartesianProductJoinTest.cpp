@@ -753,7 +753,7 @@ TEST(CartesianProductJoin, childrenAreOrdered) {
     CartesianProductJoin join{qec, std::move(children)};
     std::vector<size_t> actualSizeEstimates;
     for (QueryExecutionTree* child : join.getChildren()) {
-      actualSizeEstimates.push_back(child->getSizeEstimate());
+      actualSizeEstimates.push_back(child->getSizeEstimate().get());
     }
     EXPECT_THAT(actualSizeEstimates,
                 ::testing::ElementsAre(0, 1, 2, 3, 4, 5, 6, 7, 8, 9));

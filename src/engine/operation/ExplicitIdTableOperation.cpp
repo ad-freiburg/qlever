@@ -78,10 +78,10 @@ size_t ExplicitIdTableOperation::getResultWidth() const {
 }
 
 // The result is ready immediately.
-size_t ExplicitIdTableOperation::getCostEstimate() { return 0; }
+ad_utility::Estimate ExplicitIdTableOperation::getCostEstimate() { return 0; }
 
 // _____________________________________________________________________________
-uint64_t ExplicitIdTableOperation::getSizeEstimateBeforeLimit() {
+ad_utility::Estimate ExplicitIdTableOperation::getSizeEstimateBeforeLimit() {
   return sizeEstimate();
 }
 

@@ -141,9 +141,10 @@ VariableToColumnMap TextLimit::computeVariableToColumnMap() const {
 size_t TextLimit::getResultWidth() const { return child_->getResultWidth(); }
 
 // _____________________________________________________________________________
-size_t TextLimit::getCostEstimate() {
-  size_t sizeChild = child_->getSizeEstimate();
-  return sizeChild + log2(sizeChild) * sizeChild;
+ad_utility::Estimate TextLimit::getCostEstimate() {
+  double sizeChild = child_->getSizeEstimate().toDouble();
+  return ad_utility::Estimate::fromDouble(sizeChild +
+                                          log2(sizeChild) * sizeChild);
 }
 
 // _____________________________________________________________________________
@@ -170,7 +171,7 @@ std::vector<Variable> TextLimit::getScoreVariables() const {
 }
 
 // _____________________________________________________________________________
-uint64_t TextLimit::getSizeEstimateBeforeLimit() {
+ad_utility::Estimate TextLimit::getSizeEstimateBeforeLimit() {
   return child_->getSizeEstimate();
 }
 

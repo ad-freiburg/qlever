@@ -176,9 +176,9 @@ class QueryPlanner {
     // to the plan, see `isPartOfOptionalJoinCondition`.
     std::vector<sparqlExpression::SparqlExpressionPimpl> optionalJoinCondition_;
 
-    size_t getCostEstimate() const;
+    ad_utility::Estimate getCostEstimate() const;
 
-    size_t getSizeEstimate() const;
+    ad_utility::Estimate getSizeEstimate() const;
   };
 
   using SubtreePlanVec = qlm::vector<SubtreePlan>;

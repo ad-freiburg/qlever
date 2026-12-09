@@ -78,10 +78,10 @@ class Service : public Operation {
   float getMultiplicity(size_t col) override;
 
  private:
-  uint64_t getSizeEstimateBeforeLimit() override;
+  ad_utility::Estimate getSizeEstimateBeforeLimit() override;
 
  public:
-  size_t getCostEstimate() override;
+  ad_utility::Estimate getCostEstimate() override;
   VariableToColumnMap computeVariableToColumnMap() const override;
 
   // We know nothing about the result at query planning time.

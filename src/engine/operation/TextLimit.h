@@ -39,7 +39,7 @@ class TextLimit : public Operation {
 
   size_t getResultWidth() const override;
 
-  size_t getCostEstimate() override;
+  ad_utility::Estimate getCostEstimate() override;
 
   size_t getTextLimit() const { return limit_; }
 
@@ -49,7 +49,7 @@ class TextLimit : public Operation {
 
   std::vector<Variable> getScoreVariables() const;
 
-  uint64_t getSizeEstimateBeforeLimit() override;
+  ad_utility::Estimate getSizeEstimateBeforeLimit() override;
 
   float getMultiplicity(size_t col) override {
     return child_->getMultiplicity(col);

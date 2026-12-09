@@ -68,10 +68,10 @@ class ExistsJoin : public Operation {
   float getMultiplicity(size_t col) override;
 
  private:
-  uint64_t getSizeEstimateBeforeLimit() override;
+  ad_utility::Estimate getSizeEstimateBeforeLimit() override;
 
  public:
-  size_t getCostEstimate() override;
+  ad_utility::Estimate getCostEstimate() override;
 
  private:
   qlm::vector<QueryExecutionTree*> getChildrenImpl() const override {

@@ -302,13 +302,13 @@ size_t SpatialJoin::getResultWidth() const {
 }
 
 // ____________________________________________________________________________
-size_t SpatialJoin::getCostEstimate() {
+ad_utility::Estimate SpatialJoin::getCostEstimate() {
   using enum SpatialJoinAlgorithm::Enum;
   if (!childLeft_ || !childRight_) {
     return 1;  // dummy return, as the class does not have its children yet
   }
 
-  size_t spatialJoinCostEst = [this]() {
+  auto spatialJoinCostEst = [this]() -> ad_utility::Estimate {
     auto n = childLeft_->getSizeEstimate();
     auto m = childRight_->getSizeEstimate();
 
@@ -345,8 +345,8 @@ size_t SpatialJoin::getCostEstimate() {
       // for each item do a lookup on the index for the right table in O(log m).
       // Together we have O(n log(m) + m log(m)), because in general we can't
       // draw conclusions about the relation between the sizes of n and m.
-      auto logm = m > 0 ? static_cast<size_t>(std::log(static_cast<double>(m)))
-                        : size_t{1};
+      auto logm =
+          m > 0 ? static_cast<size_t>(std::log(m.toDouble())) : size_t{1};
       return (n * logm) + (m * logm);
     }
   }();
@@ -357,7 +357,7 @@ size_t SpatialJoin::getCostEstimate() {
 }
 
 // ____________________________________________________________________________
-uint64_t SpatialJoin::getSizeEstimateBeforeLimit() {
+ad_utility::Estimate SpatialJoin::getSizeEstimateBeforeLimit() {
   if (childLeft_ && childRight_) {
     // If we limit the number of results to k, even in the largest scenario, the
     // result can be at most `|childLeft| * k`
@@ -380,9 +380,9 @@ uint64_t SpatialJoin::getSizeEstimateBeforeLimit() {
 float SpatialJoin::getMultiplicity(size_t col) {
   auto getDistinctness = [](std::shared_ptr<QueryExecutionTree> child,
                             ColumnIndex ind) {
-    auto size = (u_int)child->getSizeEstimate();
+    auto size = child->getSizeEstimate().toDouble();
     auto multiplicity = child->getMultiplicity(ind);
-    return static_cast<float>(size) / multiplicity;
+    return static_cast<float>(size / multiplicity);
   };
 
   if (col >= getResultWidth()) {
@@ -413,8 +413,8 @@ float SpatialJoin::getMultiplicity(size_t col) {
       column = filteredColumns.at(column - widthLeft).second.columnIndex_;
     }
     auto distinctnessChild = getDistinctness(child, column);
-    return static_cast<float>(childLeft_->getSizeEstimate() *
-                              childRight_->getSizeEstimate()) /
+    return static_cast<float>(childLeft_->getSizeEstimate().toDouble() *
+                              childRight_->getSizeEstimate().toDouble()) /
            distinctnessChild;
   } else {
     return 1;

@@ -237,8 +237,8 @@ std::optional<size_t> getNumRowsReadOfPartialScanIfPresent(
   }
   size_t threshold = getRuntimeParameter<
       &RuntimeParameters::lazyIndexScanMaxSizeMaterialization_>();
-  size_t siblingSize = sibling.getSizeEstimate();
-  size_t size = child.getSizeEstimate();
+  size_t siblingSize = sibling.getSizeEstimate().get();
+  size_t size = child.getSizeEstimate().get();
   if (siblingSize >= threshold || size < threshold) {
     return std::nullopt;
   }
@@ -264,29 +264,32 @@ std::optional<size_t> getNumRowsReadOfPartialScanIfPresent(
 }  // namespace
 
 // _____________________________________________________________________________
-std::vector<size_t> JoinImpl::getNumRowsReadOfChildrenOr(
-    absl::FunctionRef<size_t(QueryExecutionTree&)> fallback) const {
+std::vector<ad_utility::Estimate> JoinImpl::getNumRowsReadOfChildrenOr(
+    absl::FunctionRef<ad_utility::Estimate(QueryExecutionTree&)> fallback)
+    const {
   // The bound never raises the `fallback` (which is zero for a cached scan
   // with `zero-cost-estimate-for-cached-subtree`).
   auto numRowsRead = [fallback](QueryExecutionTree& child,
                                 QueryExecutionTree& sibling,
                                 ColumnIndex siblingJoinCol) {
-    size_t result = fallback(child);
+    auto result = fallback(child);
     auto bound =
         getNumRowsReadOfPartialScanIfPresent(child, sibling, siblingJoinCol);
-    return bound.has_value() ? std::min(result, bound.value()) : result;
+    return bound.has_value()
+               ? std::min(result, ad_utility::Estimate{bound.value()})
+               : result;
   };
   return {numRowsRead(*left_, *right_, rightJoinCol_),
           numRowsRead(*right_, *left_, leftJoinCol_)};
 }
 
 // _____________________________________________________________________________
-size_t JoinImpl::getCostEstimate() {
+ad_utility::Estimate JoinImpl::getCostEstimate() {
   // An index scan that the join reads only partially is charged only for the
   // rows that it reads, both here and as the cost of its subtree.
   auto numRowsRead =
       getNumRowsReadOfChildrenOr(&QueryExecutionTree::getSizeEstimate);
-  size_t costJoin = numRowsRead.at(0) + numRowsRead.at(1);
+  auto costJoin = numRowsRead.at(0) + numRowsRead.at(1);
 
   auto costOfSubtrees = getCostEstimatesChargedForChildren();
   return getSizeEstimateBeforeLimit() + costJoin + costOfSubtrees.at(0) +
@@ -294,7 +297,8 @@ size_t JoinImpl::getCostEstimate() {
 }
 
 // _____________________________________________________________________________
-std::vector<size_t> JoinImpl::getCostEstimatesChargedForChildren() {
+std::vector<ad_utility::Estimate>
+JoinImpl::getCostEstimatesChargedForChildren() {
   return getNumRowsReadOfChildrenOr(&QueryExecutionTree::getCostEstimate);
 }
 
@@ -309,28 +313,33 @@ void JoinImpl::computeSizeEstimateAndMultiplicities() {
   }
 
   size_t nofDistinctLeft = std::max(
-      size_t(1), static_cast<size_t>(left_->getSizeEstimate() /
-                                     left_->getMultiplicity(leftJoinCol_)));
+      size_t(1),
+      ad_utility::Estimate::fromDouble(left_->getSizeEstimate().toDouble() /
+                                       left_->getMultiplicity(leftJoinCol_))
+          .get());
   size_t nofDistinctRight = std::max(
-      size_t(1), static_cast<size_t>(right_->getSizeEstimate() /
-                                     right_->getMultiplicity(rightJoinCol_)));
+      size_t(1),
+      ad_utility::Estimate::fromDouble(right_->getSizeEstimate().toDouble() /
+                                       right_->getMultiplicity(rightJoinCol_))
+          .get());
 
   size_t nofDistinctInResult = std::min(nofDistinctLeft, nofDistinctRight);
 
   double adaptSizeLeft =
-      left_->getSizeEstimate() *
+      left_->getSizeEstimate().toDouble() *
       (static_cast<double>(nofDistinctInResult) / nofDistinctLeft);
   double adaptSizeRight =
-      right_->getSizeEstimate() *
+      right_->getSizeEstimate().toDouble() *
       (static_cast<double>(nofDistinctInResult) / nofDistinctRight);
 
   constexpr double corrFactor = JOIN_SIZE_ESTIMATE_CORRECTION_FACTOR;
 
   double jcMultiplicityInResult = left_->getMultiplicity(leftJoinCol_) *
                                   right_->getMultiplicity(rightJoinCol_);
-  sizeEstimate_ = std::max(
-      size_t(1), static_cast<size_t>(corrFactor * jcMultiplicityInResult *
-                                     nofDistinctInResult));
+  sizeEstimate_ =
+      std::max(ad_utility::Estimate{1},
+               ad_utility::Estimate::fromDouble(
+                   corrFactor * jcMultiplicityInResult * nofDistinctInResult));
 
   AD_LOG_TRACE << "Estimated size as: " << sizeEstimate_ << " := " << corrFactor
                << " * " << jcMultiplicityInResult << " * "
@@ -341,9 +350,9 @@ void JoinImpl::computeSizeEstimateAndMultiplicities() {
     double m = std::max(
         1.0, oldMult * right_->getMultiplicity(rightJoinCol_) * corrFactor);
     if (i != leftJoinCol_ && nofDistinctLeft != nofDistinctInResult) {
-      double oldDist = left_->getSizeEstimate() / oldMult;
+      double oldDist = left_->getSizeEstimate().toDouble() / oldMult;
       double newDist = std::min(oldDist, adaptSizeLeft);
-      m = (sizeEstimate_ / corrFactor) / newDist;
+      m = (sizeEstimate_.toDouble() / corrFactor) / newDist;
     }
     if (i != leftJoinCol_ || keepJoinColumn_) {
       multiplicities_.emplace_back(m);
@@ -357,9 +366,9 @@ void JoinImpl::computeSizeEstimateAndMultiplicities() {
     double m = std::max(
         1.0, oldMult * left_->getMultiplicity(leftJoinCol_) * corrFactor);
     if (i != rightJoinCol_ && nofDistinctRight != nofDistinctInResult) {
-      double oldDist = right_->getSizeEstimate() / oldMult;
+      double oldDist = right_->getSizeEstimate().toDouble() / oldMult;
       double newDist = std::min(oldDist, adaptSizeRight);
-      m = (sizeEstimate_ / corrFactor) / newDist;
+      m = (sizeEstimate_.toDouble() / corrFactor) / newDist;
     }
     multiplicities_.emplace_back(m);
   }

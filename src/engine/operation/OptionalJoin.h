@@ -31,8 +31,8 @@ class OptionalJoin : public Operation {
   qlm::vector<std::array<ColumnIndex, 2>> _joinColumns;
 
   std::vector<float> _multiplicities;
-  size_t _sizeEstimate = 0;
-  std::optional<size_t> _costEstimate;
+  ad_utility::Estimate _sizeEstimate = 0;
+  std::optional<ad_utility::Estimate> _costEstimate;
   bool _multiplicitiesComputed = false;
 
   // Specify whether the join columns should be part of the result.
@@ -70,10 +70,10 @@ class OptionalJoin : public Operation {
   float getMultiplicity(size_t col) override;
 
  private:
-  uint64_t getSizeEstimateBeforeLimit() override;
+  ad_utility::Estimate getSizeEstimateBeforeLimit() override;
 
  public:
-  size_t getCostEstimate() override;
+  ad_utility::Estimate getCostEstimate() override;
 
  private:
   qlm::vector<QueryExecutionTree*> getChildrenImpl() const override {

@@ -24,6 +24,7 @@
 #include "util/CompilerExtensions.h"
 #include "util/ContainersWithAllocator.h"
 #include "util/CopyableSynchronization.h"
+#include "util/Estimate.h"
 #include "util/Exception.h"
 #include "util/StringWithAllocator.h"
 #include "util/Synchronized.h"
@@ -287,16 +288,17 @@ class Operation : public std::enable_shared_from_this<Operation> {
   virtual std::string getDescriptor() const = 0;
   virtual size_t getResultWidth() const = 0;
 
-  virtual size_t getCostEstimate() = 0;
+  virtual ad_utility::Estimate getCostEstimate() = 0;
 
   // The costs that `getCostEstimate` charges for the children (in the order of
   // `getChildren()`). By default, these are the cost estimates of the children,
   // but they can be lower, e.g. because a join reads only some blocks of an
   // index scan. `createRuntimeInfoFromEstimates` shows these costs in the
   // runtime information of the children.
-  virtual std::vector<size_t> getCostEstimatesChargedForChildren();
+  virtual std::vector<ad_utility::Estimate>
+  getCostEstimatesChargedForChildren();
 
-  virtual uint64_t getSizeEstimate() final;
+  virtual ad_utility::Estimate getSizeEstimate() final;
 
   // The cancellation handle of the query, which is stored in the
   // `QueryExecutionContext`.
@@ -305,7 +307,7 @@ class Operation : public std::enable_shared_from_this<Operation> {
   }
 
  private:
-  virtual uint64_t getSizeEstimateBeforeLimit() = 0;
+  virtual ad_utility::Estimate getSizeEstimateBeforeLimit() = 0;
 
  public:
   virtual float getMultiplicity(size_t col) = 0;

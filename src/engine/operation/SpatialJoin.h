@@ -62,8 +62,8 @@ class SpatialJoin : public Operation {
   qlm::string getCacheKeyImpl() const override;
   std::string getDescriptor() const override;
   size_t getResultWidth() const override;
-  size_t getCostEstimate() override;
-  uint64_t getSizeEstimateBeforeLimit() override;
+  ad_utility::Estimate getCostEstimate() override;
+  ad_utility::Estimate getSizeEstimateBeforeLimit() override;
 
   // this function assumes, that the complete cross product is build and
   // returned. If the SpatialJoin does not have both children yet, it just

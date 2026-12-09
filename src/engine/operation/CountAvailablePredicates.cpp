@@ -73,26 +73,28 @@ float CountAvailablePredicates::getMultiplicity([[maybe_unused]] size_t col) {
 }
 
 // _____________________________________________________________________________
-uint64_t CountAvailablePredicates::getSizeEstimateBeforeLimit() {
+ad_utility::Estimate CountAvailablePredicates::getSizeEstimateBeforeLimit() {
   if (subtree_.get() != nullptr) {
     // Predicates are only computed for entities in the subtrees result.
 
     // This estimate is probably wildly innacurrate, but as it does not
     // depend on the order of operations of the subtree should be sufficient
     // for the type of optimizations the optimizer can currently do.
-    size_t num_distinct = subtree_->getSizeEstimate() /
-                          subtree_->getMultiplicity(subjectColumnIndex_);
-    return num_distinct / getIndex().getAvgNumDistinctSubjectsPerPredicate();
+    double numDistinct = subtree_->getSizeEstimate().toDouble() /
+                         subtree_->getMultiplicity(subjectColumnIndex_);
+    return ad_utility::Estimate::fromDouble(
+        numDistinct / getIndex().getAvgNumDistinctSubjectsPerPredicate());
   } else {
     // Predicates are counted for all entities. In this case the size estimate
     // should be accurate.
-    return getIndex().getNumDistinctSubjectPredicatePairs() /
-           getIndex().getAvgNumDistinctSubjectsPerPredicate();
+    return ad_utility::Estimate::fromDouble(
+        getIndex().getNumDistinctSubjectPredicatePairs() /
+        getIndex().getAvgNumDistinctSubjectsPerPredicate());
   }
 }
 
 // _____________________________________________________________________________
-size_t CountAvailablePredicates::getCostEstimate() {
+ad_utility::Estimate CountAvailablePredicates::getCostEstimate() {
   if (subtree_.get() != nullptr) {
     // Without knowing the ratio of elements that will have a pattern assuming
     // constant cost per entry should be reasonable (although non distinct

@@ -1527,10 +1527,14 @@ std::string QueryPlanner::TripleGraph::asString() const {
 }
 
 // _____________________________________________________________________________
-size_t SubtreePlan::getCostEstimate() const { return _qet->getCostEstimate(); }
+ad_utility::Estimate SubtreePlan::getCostEstimate() const {
+  return _qet->getCostEstimate();
+}
 
 // _____________________________________________________________________________
-size_t SubtreePlan::getSizeEstimate() const { return _qet->getSizeEstimate(); }
+ad_utility::Estimate SubtreePlan::getSizeEstimate() const {
+  return _qet->getSizeEstimate();
+}
 
 // _____________________________________________________________________________
 QueryPlanner::JoinColumns QueryPlanner::connected(

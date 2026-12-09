@@ -125,7 +125,7 @@ float MultiColumnJoin::getMultiplicity(size_t col) {
 }
 
 // _____________________________________________________________________________
-uint64_t MultiColumnJoin::getSizeEstimateBeforeLimit() {
+ad_utility::Estimate MultiColumnJoin::getSizeEstimateBeforeLimit() {
   if (!_multiplicitiesComputed) {
     computeSizeEstimateAndMultiplicities();
   }
@@ -133,14 +133,15 @@ uint64_t MultiColumnJoin::getSizeEstimateBeforeLimit() {
 }
 
 // _____________________________________________________________________________
-size_t MultiColumnJoin::getCostEstimate() {
-  size_t costEstimate = getSizeEstimateBeforeLimit() +
-                        _left->getSizeEstimate() + _right->getSizeEstimate();
+ad_utility::Estimate MultiColumnJoin::getCostEstimate() {
+  auto costEstimate = getSizeEstimateBeforeLimit() + _left->getSizeEstimate() +
+                      _right->getSizeEstimate();
   // This join is slower than a normal join, due to
   // its increased complexity
   costEstimate *= 2;
   // Make the join 7% more expensive per join column
-  costEstimate *= (1 + (_joinColumns.size() - 1) * 0.07);
+  costEstimate = ad_utility::Estimate::fromDouble(
+      costEstimate.toDouble() * (1 + (_joinColumns.size() - 1) * 0.07));
   return _left->getCostEstimate() + _right->getCostEstimate() + costEstimate;
 }
 
@@ -155,10 +156,16 @@ void MultiColumnJoin::computeSizeEstimateAndMultiplicities() {
   size_t numDistinctLeft = std::numeric_limits<size_t>::max();
   size_t numDistinctRight = std::numeric_limits<size_t>::max();
   for (size_t i = 0; i < _joinColumns.size(); i++) {
-    size_t dl = std::max(1.0f, _left->getSizeEstimate() /
-                                   _left->getMultiplicity(_joinColumns[i][0]));
-    size_t dr = std::max(1.0f, _right->getSizeEstimate() /
-                                   _right->getMultiplicity(_joinColumns[i][1]));
+    size_t dl =
+        std::max(size_t{1}, ad_utility::Estimate::fromDouble(
+                                _left->getSizeEstimate().toDouble() /
+                                _left->getMultiplicity(_joinColumns[i][0]))
+                                .get());
+    size_t dr =
+        std::max(size_t{1}, ad_utility::Estimate::fromDouble(
+                                _right->getSizeEstimate().toDouble() /
+                                _right->getMultiplicity(_joinColumns[i][1]))
+                                .get());
     numDistinctLeft = std::min(numDistinctLeft, dl);
     numDistinctRight = std::min(numDistinctRight, dr);
   }
@@ -174,7 +181,8 @@ void MultiColumnJoin::computeSizeEstimateAndMultiplicities() {
   }
   float multResult = multLeft * multRight;
 
-  _sizeEstimate = multResult * numDistinctResult;
+  _sizeEstimate = ad_utility::Estimate::fromDouble(
+      static_cast<double>(multResult) * static_cast<double>(numDistinctResult));
   // Don't estimate 0 since then some parent operations
   // (in particular joins) using isKnownEmpty() will
   // will assume the size to be exactly zero

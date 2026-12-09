@@ -39,8 +39,8 @@ class StallForeverOperation : public Operation {
     return "StallForeverOperationDescriptor";
   }
   size_t getResultWidth() const override { return 0; }
-  size_t getCostEstimate() override { return 0; }
-  uint64_t getSizeEstimateBeforeLimit() override { return 0; }
+  ad_utility::Estimate getCostEstimate() override { return 0; }
+  ad_utility::Estimate getSizeEstimateBeforeLimit() override { return 0; }
   float getMultiplicity([[maybe_unused]] size_t) override { return 0; }
   bool knownEmptyResult() override { return false; }
   qlm::vector<ColumnIndex> resultSortedOn() const override {
@@ -85,8 +85,8 @@ class ShallowParentOperation : public Operation {
     return "ParentOperationDescriptor";
   }
   size_t getResultWidth() const override { return 0; }
-  size_t getCostEstimate() override { return 0; }
-  uint64_t getSizeEstimateBeforeLimit() override { return 0; }
+  ad_utility::Estimate getCostEstimate() override { return 0; }
+  ad_utility::Estimate getSizeEstimateBeforeLimit() override { return 0; }
   float getMultiplicity([[maybe_unused]] size_t) override { return 0; }
   bool knownEmptyResult() override { return false; }
   qlm::vector<ColumnIndex> resultSortedOn() const override {
@@ -135,8 +135,8 @@ class AlwaysFailOperation : public Operation {
     return "AlwaysFailOperationDescriptor";
   }
   size_t getResultWidth() const override { return 1; }
-  size_t getCostEstimate() override { return 0; }
-  uint64_t getSizeEstimateBeforeLimit() override { return 0; }
+  ad_utility::Estimate getCostEstimate() override { return 0; }
+  ad_utility::Estimate getSizeEstimateBeforeLimit() override { return 0; }
   float getMultiplicity([[maybe_unused]] size_t) override { return 0; }
   bool knownEmptyResult() override { return false; }
   qlm::vector<ColumnIndex> resultSortedOn() const override {
@@ -187,8 +187,8 @@ class CustomGeneratorOperation : public Operation {
     return "CustomGeneratorOperationDescriptor";
   }
   size_t getResultWidth() const override { return 0; }
-  size_t getCostEstimate() override { return 0; }
-  uint64_t getSizeEstimateBeforeLimit() override { return 0; }
+  ad_utility::Estimate getCostEstimate() override { return 0; }
+  ad_utility::Estimate getSizeEstimateBeforeLimit() override { return 0; }
   float getMultiplicity([[maybe_unused]] size_t) override { return 0; }
   bool knownEmptyResult() override { return false; }
   qlm::vector<ColumnIndex> resultSortedOn() const override {

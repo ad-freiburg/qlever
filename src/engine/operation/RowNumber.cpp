@@ -85,12 +85,12 @@ size_t RowNumber::getResultWidth() const {
 }
 
 // _____________________________________________________________________________
-size_t RowNumber::getCostEstimate() {
+ad_utility::Estimate RowNumber::getCostEstimate() {
   return child_->getCostEstimate() + child_->getSizeEstimate();
 }
 
 // _____________________________________________________________________________
-uint64_t RowNumber::getSizeEstimateBeforeLimit() {
+ad_utility::Estimate RowNumber::getSizeEstimateBeforeLimit() {
   return child_->getSizeEstimate();
 }
 

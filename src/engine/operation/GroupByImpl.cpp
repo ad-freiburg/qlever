@@ -526,7 +526,7 @@ GroupByImpl::makeTreeWithStrippedColumns(
 }
 
 // _____________________________________________________________________________
-uint64_t GroupByImpl::getSizeEstimateBeforeLimit() {
+ad_utility::Estimate GroupByImpl::getSizeEstimateBeforeLimit() {
   if (_groupByVariables.empty()) {
     return 1;
   }
@@ -538,10 +538,11 @@ uint64_t GroupByImpl::getSizeEstimateBeforeLimit() {
 
   float minMultiplicity = ql::ranges::min(
       _groupByVariables | ql::views::transform(varToMultiplicity));
-  return _subtree->getSizeEstimate() / minMultiplicity;
+  return ad_utility::Estimate::fromDouble(
+      _subtree->getSizeEstimate().toDouble() / minMultiplicity);
 }
 
-size_t GroupByImpl::getCostEstimate() {
+ad_utility::Estimate GroupByImpl::getCostEstimate() {
   // TODO: add the cost of the actual group by operation to the cost.
   // Currently group by is only added to the optimizer as a terminal operation
   // and its cost should not affect the optimizers results.

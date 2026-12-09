@@ -30,15 +30,15 @@ size_t NeutralOptional::getResultWidth() const {
 }
 
 // _____________________________________________________________________________
-size_t NeutralOptional::getCostEstimate() {
+ad_utility::Estimate NeutralOptional::getCostEstimate() {
   // Cloning is expensive, so we estimate the cost as the cost of the child.
   // Does not apply to the lazy case.
-  return std::max<size_t>(tree_->getCostEstimate() * 2, 1);
+  return std::max(tree_->getCostEstimate() * 2, ad_utility::Estimate{1});
 }
 
 // _____________________________________________________________________________
-uint64_t NeutralOptional::getSizeEstimateBeforeLimit() {
-  return std::max<size_t>(tree_->getSizeEstimate(), 1);
+ad_utility::Estimate NeutralOptional::getSizeEstimateBeforeLimit() {
+  return std::max(tree_->getSizeEstimate(), ad_utility::Estimate{1});
 }
 
 // _____________________________________________________________________________

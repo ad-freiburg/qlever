@@ -1219,7 +1219,7 @@ class SpatialJoinMultiplicityAndSizeEstimateTest
             colIndex = varChildRight->second.columnIndex_;
           }
           auto multiplicityChild = inputChild->getMultiplicity(colIndex);
-          auto sizeEstimateChild = inputChild->getSizeEstimate();
+          auto sizeEstimateChild = inputChild->getSizeEstimate().toDouble();
           double distinctnessChild = sizeEstimateChild / multiplicityChild;
           auto mult = spatialJoin->getMultiplicity(i);
           auto sizeEst = std::pow(sizeEstimateChild, 2);

@@ -68,10 +68,10 @@ class CartesianProductJoin : public Operation {
   }
   size_t getResultWidth() const override;
 
-  size_t getCostEstimate() override;
+  ad_utility::Estimate getCostEstimate() override;
 
  private:
-  uint64_t getSizeEstimateBeforeLimit() override;
+  ad_utility::Estimate getSizeEstimateBeforeLimit() override;
 
   VariableToColumnMap computeVariableToColumnMap() const override;
 

@@ -79,16 +79,17 @@ size_t CartesianProductJoin::getResultWidth() const {
 }
 
 // ____________________________________________________________________________
-size_t CartesianProductJoin::getCostEstimate() {
+ad_utility::Estimate CartesianProductJoin::getCostEstimate() {
   auto childSizes =
       childView() | ql::views::transform(&Operation::getCostEstimate);
-  return getSizeEstimate() + ::ranges::accumulate(childSizes, size_t{0});
+  return getSizeEstimate() +
+         ::ranges::accumulate(childSizes, ad_utility::Estimate{});
 }
 
 // ____________________________________________________________________________
-uint64_t CartesianProductJoin::getSizeEstimateBeforeLimit() {
+ad_utility::Estimate CartesianProductJoin::getSizeEstimateBeforeLimit() {
   auto view = childView() | ql::views::transform(&Operation::getSizeEstimate);
-  return ::ranges::accumulate(view, uint64_t{1}, std::multiplies{});
+  return ::ranges::accumulate(view, ad_utility::Estimate{1}, std::multiplies{});
 }
 
 // ____________________________________________________________________________

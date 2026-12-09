@@ -56,7 +56,7 @@ class OrderBy : public Operation {
   SortedVariables getSortedVariables() const;
 
  private:
-  uint64_t getSizeEstimateBeforeLimit() override {
+  ad_utility::Estimate getSizeEstimateBeforeLimit() override {
     return subtree_->getSizeEstimate();
   }
 
@@ -68,7 +68,7 @@ class OrderBy : public Operation {
   // The cost is `n log n` for the sort, or linear if there is a single sort
   // column and the input is already sorted by it (see
   // `computeResultForSortedInput`).
-  size_t getCostEstimate() override;
+  ad_utility::Estimate getCostEstimate() override;
 
   // `ORDER BY` handles `LIMIT` and `OFFSET` itself if the input is sorted by
   // the single sort column: `computeResultForSortedInput` then copies only the

@@ -94,7 +94,7 @@ QueryExecutionTree::selectedVariablesToColumnIndices(
 }
 
 // _____________________________________________________________________________
-size_t QueryExecutionTree::getCostEstimate() {
+ad_utility::Estimate QueryExecutionTree::getCostEstimate() {
   // If the result is cached and `zero-cost-estimate-for-cached-subtrees` is set
   // to `true`, we set the cost estimate to zero.
   if (cachedResult_ &&
@@ -113,7 +113,7 @@ size_t QueryExecutionTree::getCostEstimate() {
 }
 
 // _____________________________________________________________________________
-size_t QueryExecutionTree::getSizeEstimate() {
+ad_utility::Estimate QueryExecutionTree::getSizeEstimate() {
   if (!sizeEstimate_.has_value()) {
     // Note: Previously we used the exact size instead of the estimate for
     // results that were already in the cache. This however often lead to poor

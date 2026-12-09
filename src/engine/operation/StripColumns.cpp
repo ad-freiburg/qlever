@@ -65,10 +65,12 @@ std::string StripColumns::getDescriptor() const { return "Strip Columns"; }
 size_t StripColumns::getResultWidth() const { return subset_.size(); }
 
 // _____________________________________________________________________________
-size_t StripColumns::getCostEstimate() { return child_->getCostEstimate(); }
+ad_utility::Estimate StripColumns::getCostEstimate() {
+  return child_->getCostEstimate();
+}
 
 // _____________________________________________________________________________
-uint64_t StripColumns::getSizeEstimateBeforeLimit() {
+ad_utility::Estimate StripColumns::getSizeEstimateBeforeLimit() {
   return child_->getSizeEstimate();
 }
 

@@ -46,7 +46,7 @@ constexpr double atLeastOne(double estimate) { return std::max(estimate, 1.0); }
 
 // The estimated number of distinct values in the given column of the tree.
 double numDistinctValues(QueryExecutionTree& tree, size_t col) {
-  return atLeastOne(tree.getSizeEstimate()) /
+  return atLeastOne(tree.getSizeEstimate().toDouble()) /
          atLeastOne(tree.getMultiplicity(col));
 }
 
@@ -55,13 +55,6 @@ double numDistinctValues(QueryExecutionTree& tree, size_t col) {
 double geometricSum(double base, double exponent) {
   return base == 1 ? exponent
                    : base * (std::pow(base, exponent) - 1) / (base - 1);
-}
-
-// Convert a (possibly huge) estimate to an integer without overflowing. The
-// limit leaves room for adding up the costs of several operations.
-constexpr uint64_t toSaturatedInt(double value) {
-  constexpr auto max = std::numeric_limits<uint64_t>::max() / 4;
-  return static_cast<uint64_t>(std::min(value, static_cast<double>(max)));
 }
 }  // namespace
 
@@ -344,7 +337,7 @@ TransitivePathBase::Estimates TransitivePathBase::computeEstimates() {
   // greatly between the two directions for hierarchy-like predicates like
   // `wdt:P279` (subclass of): a class has few superclasses, but some classes
   // have very many subclasses.
-  double numEdges = subtree_->getSizeEstimate();
+  double numEdges = subtree_->getSizeEstimate().toDouble();
   double numStartNodes = numDistinctValues(*subtree_, startSide.subCol_);
   double numTargetNodes = numDistinctValues(*subtree_, targetSide.subCol_);
   double outDegree = numEdges / numStartNodes;
@@ -365,7 +358,7 @@ TransitivePathBase::Estimates TransitivePathBase::computeEstimates() {
   double numDistinctStartValues = 1;
   if (startSide.treeAndCol_.has_value()) {
     const auto& [tree, col] = startSide.treeAndCol_.value();
-    numStartRows = atLeastOne(tree->getSizeEstimate());
+    numStartRows = atLeastOne(tree->getSizeEstimate().toDouble());
     numDistinctStartValues = numDistinctValues(*tree, col);
   } else if (startSide.isVariable()) {
     numStartRows = numStartNodes;
@@ -451,17 +444,17 @@ float TransitivePathBase::getMultiplicity(size_t col) {
 }
 
 // _____________________________________________________________________________
-uint64_t TransitivePathBase::getSizeEstimateBeforeLimit() {
-  return toSaturatedInt(computeEstimates().size_);
+ad_utility::Estimate TransitivePathBase::getSizeEstimateBeforeLimit() {
+  return ad_utility::Estimate::fromDouble(computeEstimates().size_);
 }
 
 // _____________________________________________________________________________
-size_t TransitivePathBase::getCostEstimate() {
+ad_utility::Estimate TransitivePathBase::getCostEstimate() {
   // The cost consists of visiting the nodes of the hull and writing the result.
   // The two differ if the target is fixed.
   auto estimates = computeEstimates();
-  auto costEstimate =
-      toSaturatedInt(estimates.size_ + estimates.numVisitedNodes_);
+  auto costEstimate = ad_utility::Estimate::fromDouble(
+      estimates.size_ + estimates.numVisitedNodes_);
   for (auto* ptr : getChildren()) {
     if (ptr) {
       costEstimate += ptr->getCostEstimate();

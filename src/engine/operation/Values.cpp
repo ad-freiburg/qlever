@@ -90,12 +90,14 @@ float Values::getMultiplicity(size_t col) {
 }
 
 // ____________________________________________________________________________
-uint64_t Values::getSizeEstimateBeforeLimit() {
+ad_utility::Estimate Values::getSizeEstimateBeforeLimit() {
   return parsedValues_._values.size();
 }
 
 // ____________________________________________________________________________
-size_t Values::getCostEstimate() { return parsedValues_._values.size(); }
+ad_utility::Estimate Values::getCostEstimate() {
+  return parsedValues_._values.size();
+}
 
 // ____________________________________________________________________________
 void Values::computeMultiplicities() {

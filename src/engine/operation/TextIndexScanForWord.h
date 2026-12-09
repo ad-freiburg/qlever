@@ -36,9 +36,9 @@ class TextIndexScanForWord : public Operation {
 
   size_t getResultWidth() const override;
 
-  size_t getCostEstimate() override;
+  ad_utility::Estimate getCostEstimate() override;
 
-  uint64_t getSizeEstimateBeforeLimit() override;
+  ad_utility::Estimate getSizeEstimateBeforeLimit() override;
 
   float getMultiplicity(size_t) override { return 1; }
 

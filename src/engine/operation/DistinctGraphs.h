@@ -70,7 +70,7 @@ class DistinctGraphs : public Operation {
 
   // The metadata of every block is inspected, but typically only very few
   // blocks are decompressed, so the number of blocks is a reasonable estimate.
-  size_t getCostEstimate() override;
+  ad_utility::Estimate getCostEstimate() override;
 
   // All values are distinct by design. There are no duplicates.
   float getMultiplicity(size_t) override { return 1.0f; }
@@ -104,8 +104,8 @@ class DistinctGraphs : public Operation {
   [[nodiscard]] qlm::string getCacheKeyImpl() const override;
 
   // Return the last saved number of distinct graphs.
-  uint64_t getSizeEstimateBeforeLimit() override {
-    return numOfDistinctGraphs_;
+  ad_utility::Estimate getSizeEstimateBeforeLimit() override {
+    return numOfDistinctGraphs_.load();
   }
 
   [[nodiscard]] bool isDeterministicImpl() const override { return true; }

@@ -35,7 +35,7 @@ class Bind : public Operation {
   qlm::vector<QueryExecutionTree*> getChildrenImpl() const override;
 
  public:
-  size_t getCostEstimate() override;
+  ad_utility::Estimate getCostEstimate() override;
   LimitOffsetHandling handlesLimitOffset() const override;
   void onLimitOffsetChanged(const LimitOffsetClause& limitOffset,
                             bool childrenAreExclusivelyOwned) override;
@@ -50,7 +50,7 @@ class Bind : public Operation {
  private:
   [[nodiscard]] bool isDeterministicImpl() const override;
   std::unique_ptr<Operation> cloneImpl() const override;
-  uint64_t getSizeEstimateBeforeLimit() override;
+  ad_utility::Estimate getSizeEstimateBeforeLimit() override;
 
  public:
   float getMultiplicity(size_t col) override;

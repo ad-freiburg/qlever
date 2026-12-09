@@ -51,12 +51,14 @@ float GroupBy::getMultiplicity(size_t col) {
 }
 
 // _____________________________________________________________________________
-uint64_t GroupBy::getSizeEstimateBeforeLimit() {
+ad_utility::Estimate GroupBy::getSizeEstimateBeforeLimit() {
   return _impl->getSizeEstimateBeforeLimit();
 }
 
 // _____________________________________________________________________________
-size_t GroupBy::getCostEstimate() { return _impl->getCostEstimate(); }
+ad_utility::Estimate GroupBy::getCostEstimate() {
+  return _impl->getCostEstimate();
+}
 
 // _____________________________________________________________________________
 qlm::vector<QueryExecutionTree*> GroupBy::getChildrenImpl() const {

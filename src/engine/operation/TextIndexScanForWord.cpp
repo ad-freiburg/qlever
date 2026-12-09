@@ -90,13 +90,13 @@ size_t TextIndexScanForWord::getResultWidth() const {
 }
 
 // _____________________________________________________________________________
-size_t TextIndexScanForWord::getCostEstimate() {
+ad_utility::Estimate TextIndexScanForWord::getCostEstimate() {
   return getExecutionContext()->getIndex().getSizeOfTextBlocksSum(
       config_.word_, TextScanMode::WordScan);
 }
 
 // _____________________________________________________________________________
-uint64_t TextIndexScanForWord::getSizeEstimateBeforeLimit() {
+ad_utility::Estimate TextIndexScanForWord::getSizeEstimateBeforeLimit() {
   return getExecutionContext()->getIndex().getSizeOfTextBlocksSum(
       config_.word_, TextScanMode::WordScan);
 }

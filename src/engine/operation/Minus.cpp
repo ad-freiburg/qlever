@@ -118,15 +118,15 @@ float Minus::getMultiplicity(size_t col) {
 }
 
 // _____________________________________________________________________________
-uint64_t Minus::getSizeEstimateBeforeLimit() {
+ad_utility::Estimate Minus::getSizeEstimateBeforeLimit() {
   // This is an upper bound on the size as an arbitrary number
   // of rows might be deleted in this operation.
   return _left->getSizeEstimate();
 }
 
 // _____________________________________________________________________________
-size_t Minus::getCostEstimate() {
-  size_t costEstimate = _left->getSizeEstimate() + _right->getSizeEstimate();
+ad_utility::Estimate Minus::getCostEstimate() {
+  auto costEstimate = _left->getSizeEstimate() + _right->getSizeEstimate();
   return _left->getCostEstimate() + _right->getCostEstimate() + costEstimate;
 }
 
