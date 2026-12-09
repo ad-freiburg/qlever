@@ -14,8 +14,11 @@
 // _____________________________________________________________________________
 ResultPrefix::ResultPrefix(const Result& input, size_t numColumns,
                            size_t maxNumMaterializedRows,
+                           const ad_utility::AllocatorWithLimit<Id>& allocator,
                            absl::FunctionRef<void()> checkCancellation)
-    : numColumns_{numColumns},
+    : materializedPrefixBlocks_{allocator},
+      numColumns_{numColumns},
+      allocator_{allocator},
       remainder_{input.idTables()},
       sortedBy_{input.sortedBy()} {
   while (numMaterializedRows_ <= maxNumMaterializedRows) {
@@ -33,12 +36,11 @@ ResultPrefix::ResultPrefix(const Result& input, size_t numColumns,
 
 // _____________________________________________________________________________
 Result::IdTableVocabPair ResultPrefix::concatenateMaterializedBlocks(
-    const ad_utility::AllocatorWithLimit<Id>& alloc,
     absl::FunctionRef<void()> checkCancellation) && {
   AD_CONTRACT_CHECK(isExhausted_);
-  IdTable result{numColumns_, alloc};
+  IdTable result{numColumns_, allocator_};
   result.reserve(numMaterializedRows_);
-  LocalVocab localVocab{alloc};
+  LocalVocab localVocab{allocator_};
   for (auto& [idTable, blockVocab] : materializedPrefixBlocks_) {
     checkCancellation();
     result.insertAtEnd(idTable);
@@ -50,12 +52,10 @@ Result::IdTableVocabPair ResultPrefix::concatenateMaterializedBlocks(
 
 // _____________________________________________________________________________
 Result ResultPrefix::toFullyMaterializedResult(
-    const ad_utility::AllocatorWithLimit<Id>& alloc,
     absl::FunctionRef<void()> checkCancellation) && {
   auto sortedBy = std::move(sortedBy_);
-  return {
-      std::move(*this).concatenateMaterializedBlocks(alloc, checkCancellation),
-      std::move(sortedBy)};
+  return {std::move(*this).concatenateMaterializedBlocks(checkCancellation),
+          std::move(sortedBy)};
 }
 
 // _____________________________________________________________________________
@@ -64,8 +64,8 @@ Result ResultPrefix::materialize(
     const ad_utility::AllocatorWithLimit<Id>& alloc,
     absl::FunctionRef<void()> checkCancellation) {
   return ResultPrefix{input, numColumns, std::numeric_limits<size_t>::max(),
-                      checkCancellation}
-      .toFullyMaterializedResult(alloc, checkCancellation);
+                      alloc, checkCancellation}
+      .toFullyMaterializedResult(checkCancellation);
 }
 
 // _____________________________________________________________________________

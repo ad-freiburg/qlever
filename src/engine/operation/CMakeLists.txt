@@ -28,7 +28,6 @@ target_sources(engine PRIVATE
         RuntimeInformation.cpp
         Service.cpp
         Sort.cpp
-        SortHelpers.cpp
         SpatialJoin.cpp
         StripColumns.cpp
         TextIndexScanForEntity.cpp

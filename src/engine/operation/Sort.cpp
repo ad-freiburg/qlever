@@ -12,8 +12,8 @@
 #include "engine/operation/Sort.h"
 
 #include "engine/QueryExecutionTree.h"
+#include "engine/SortHelpers.h"
 #include "engine/operation/ColumnStrippingHelpers.h"
-#include "engine/operation/SortHelpers.h"
 
 using namespace qlever;
 

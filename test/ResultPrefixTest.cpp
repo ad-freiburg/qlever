@@ -14,6 +14,7 @@
 #include "engine/ResultPrefix.h"
 #include "util/IdTableHelpers.h"
 #include "util/IndexTestHelpers.h"
+#include "util/TransparentFunctors.h"
 
 using ad_utility::testing::makeLocalVocab;
 
@@ -63,7 +64,11 @@ auto containsWord(const std::string& word) {
 // All blocks are equal, so they are sorted by the first column.
 IdTable makeBlock() { return makeIdTableFromVector({{1, 7}, {1, 6}}); }
 
-auto noop = []() {};
+// The allocator that is passed to the `ResultPrefix`.
+ad_utility::AllocatorWithLimit<Id> alloc() {
+  return ad_utility::testing::makeAllocator();
+}
+
 }  // namespace
 
 // Test the reading of a `ResultPrefix` and its lazy continuation. Note that the
@@ -73,7 +78,8 @@ TEST(ResultPrefix, readAndContinueLazily) {
   for (size_t numBlocks : {0, 1, 2, 3, 5}) {
     for (size_t maxNumMaterializedRows : {0, 1, 2, 3, 4, 100}) {
       auto input = makeLazyResult(block, numBlocks, {0});
-      ResultPrefix prefix{input, 2, maxNumMaterializedRows, noop};
+      ResultPrefix prefix{input, 2, maxNumMaterializedRows, alloc(),
+                          ad_utility::noop};
       size_t expectedNumBlocksRead =
           std::min(numBlocks, maxNumMaterializedRows / 2 + 1);
       EXPECT_EQ(prefix.numMaterializedRows(), 2 * expectedNumBlocksRead);
@@ -95,25 +101,25 @@ TEST(ResultPrefix, concatenateMaterializedBlocks) {
   auto block = makeBlock();
   {
     auto input = makeLazyResult(block, 2, {0}, "abc");
-    ResultPrefix prefix{input, 2, 100, noop};
+    ResultPrefix prefix{input, 2, 100, alloc(), ad_utility::noop};
     ASSERT_TRUE(prefix.fitsIntoLimit(100));
-    auto [table, localVocab] = std::move(prefix).concatenateMaterializedBlocks(
-        block.getAllocator(), noop);
+    auto [table, localVocab] =
+        std::move(prefix).concatenateMaterializedBlocks(ad_utility::noop);
     EXPECT_EQ(table, repeatBlock(block, 2));
     EXPECT_THAT(localVocab.getAllWordsForTesting(), containsWord("abc"));
   }
   {
     auto input = makeLazyResult(block, 3, {0});
-    ResultPrefix prefix{input, 2, 1, noop};
+    ResultPrefix prefix{input, 2, 1, alloc(), ad_utility::noop};
     ASSERT_FALSE(prefix.fitsIntoLimit(1));
-    EXPECT_ANY_THROW(std::move(prefix).concatenateMaterializedBlocks(
-        block.getAllocator(), noop));
+    EXPECT_ANY_THROW(
+        std::move(prefix).concatenateMaterializedBlocks(ad_utility::noop));
   }
   {
     auto input = makeLazyResult(block, 3, {0});
-    ResultPrefix prefix{input, 2, 1, noop};
-    EXPECT_ANY_THROW(std::move(prefix).toFullyMaterializedResult(
-        block.getAllocator(), noop));
+    ResultPrefix prefix{input, 2, 1, alloc(), ad_utility::noop};
+    EXPECT_ANY_THROW(
+        std::move(prefix).toFullyMaterializedResult(ad_utility::noop));
   }
 }
 
@@ -121,7 +127,7 @@ TEST(ResultPrefix, concatenateMaterializedBlocks) {
 // and the read blocks.
 TEST(ResultPrefix, remainderAndMaterializedBlocks) {
   auto input = makeLazyResult(makeBlock(), 3, {0});
-  ResultPrefix prefix{input, 2, 1, noop};
+  ResultPrefix prefix{input, 2, 1, alloc(), ad_utility::noop};
   size_t numRemainingBlocks = 0;
   for ([[maybe_unused]] auto& pair : prefix.remainder()) {
     ++numRemainingBlocks;
@@ -134,7 +140,7 @@ TEST(ResultPrefix, remainderAndMaterializedBlocks) {
 TEST(ResultPrefix, cancellationIsChecked) {
   auto input = makeLazyResult(makeBlock(), 3, {0});
   size_t numChecks = 0;
-  ResultPrefix prefix{input, 2, 100, [&numChecks]() { ++numChecks; }};
+  ResultPrefix prefix{input, 2, 100, alloc(), [&numChecks]() { ++numChecks; }};
   EXPECT_EQ(numChecks, 4);
 }
 
@@ -142,7 +148,7 @@ TEST(ResultPrefix, cancellationIsChecked) {
 // passed to the constructor.
 TEST(ResultPrefix, numColumnsIsChecked) {
   auto input = makeLazyResult(makeBlock(), 3, {0});
-  EXPECT_ANY_THROW((ResultPrefix{input, 3, 100, noop}));
+  EXPECT_ANY_THROW((ResultPrefix{input, 3, 100, alloc(), ad_utility::noop}));
 }
 
 // Test that a materialized `Result` keeps the sort order and the local vocab.
@@ -157,13 +163,13 @@ TEST(ResultPrefix, materialize) {
   };
   {
     auto input = makeLazyResult(block, 3, {0}, "abc");
-    ResultPrefix prefix{input, 2, 100, noop};
-    expectMaterialized(std::move(prefix).toFullyMaterializedResult(
-        block.getAllocator(), noop));
+    ResultPrefix prefix{input, 2, 100, alloc(), ad_utility::noop};
+    expectMaterialized(
+        std::move(prefix).toFullyMaterializedResult(ad_utility::noop));
   }
   {
     auto input = makeLazyResult(block, 3, {0}, "abc");
     expectMaterialized(
-        ResultPrefix::materialize(input, 2, block.getAllocator(), noop));
+        ResultPrefix::materialize(input, 2, alloc(), ad_utility::noop));
   }
 }

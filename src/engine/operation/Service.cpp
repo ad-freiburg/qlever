@@ -772,11 +772,9 @@ void Service::precomputeSiblingResult(std::shared_ptr<Operation> left,
   // Start materializing the lazy `siblingResult`.
   const size_t maxValueRows =
       getRuntimeParameter<&RuntimeParameters::serviceMaxValueRows_>();
-  auto checkCancellation = [&sibling]() {
-    sibling->cancellationHandle()->throwIfCancelled();
-  };
+  auto checkCancellation = sibling->cancellationChecker();
   ResultPrefix prefix{*siblingResult, sibling->getResultWidth(), maxValueRows,
-                      checkCancellation};
+                      sibling->allocator(), checkCancellation};
 
   if (!prefix.fitsIntoLimit(maxValueRows)) {
     // Stop precomputation as the size of `siblingResult` exceeds the
@@ -791,8 +789,8 @@ void Service::precomputeSiblingResult(std::shared_ptr<Operation> left,
   // The `siblingResult` has been fully materialized, so it can now be
   // used in both sibling and service.
   service->siblingInfo_.emplace(
-      service->makeShared<Result>(std::move(prefix).toFullyMaterializedResult(
-          sibling->allocator(), checkCancellation)),
+      service->makeShared<Result>(
+          std::move(prefix).toFullyMaterializedResult(checkCancellation)),
       std::move(siblingVariables), std::string{sibling->getCacheKey()});
 
   sibling->precomputedResultBecauseSiblingOfService() =

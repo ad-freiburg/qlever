@@ -9,7 +9,7 @@
 // You may not use this file except in compliance with the Apache 2.0 License,
 // which can be found in the `LICENSE` file at the root of the QLever project.
 
-#include "engine/operation/SortHelpers.h"
+#include "engine/SortHelpers.h"
 
 #include "engine/ResultPrefix.h"
 #include "engine/idTable/CompressedExternalIdTable.h"
@@ -36,8 +36,11 @@ struct SortContext {
   qlm::vector<ColumnIndex> sortColumns_;
   size_t numColumns_;
 
-  void checkCancellation() const {
-    operation_.cancellationHandle()->throwIfCancelled();
+  // Check the cancellation via the `operation_`, s.t. a cancellation message
+  // contains its descriptor and the `location` of the check.
+  void checkCancellation(
+      ad_utility::source_location location = AD_CURRENT_SOURCE_LOC()) const {
+    operation_.checkCancellation(location);
   }
 
   // Sort in memory, using `IdTableUtils::sort`.
@@ -59,7 +62,7 @@ struct SortContext {
   // NOTE: `Iterator` and `Sentinel` are separate template types because C++20
   // ranges (like `InputRangeFromGet`) use different types for begin and end.
   template <typename Iterator, typename Sentinel>
-  Result sortExternally(std::vector<Result::IdTableVocabPair> collectedBlocks,
+  Result sortExternally(qlm::vector<Result::IdTableVocabPair> collectedBlocks,
                         LocalVocab mergedLocalVocab, Iterator it, Sentinel end,
                         std::shared_ptr<const Result> input,
                         bool requestLaziness) const {
@@ -119,8 +122,10 @@ struct SortContext {
     // the size of the result, so we can reserve exactly the right amount of
     // space.
     //
-    // TODO: We could tell `getSortedBlocks` to give us a single block and thus
-    // avoid the loop (the merge checks the cancellation handle itself).
+    // NOTE: The sorter cannot cheaply yield the result as a single block: if
+    // there are several sorted runs, the parallel merge yields separate blocks
+    // for each of its chunks. (If there is only a single run, it is yielded as
+    // a single block anyway.)
     if (!requestLaziness) {
       IdTable result{numColumns_, allocator};
       result.reserve(sorter->size());
@@ -161,14 +166,12 @@ bool isSortedBy(ql::span<const ColumnIndex> sortedBy,
 qlm::string makeSortCacheKey(ql::span<const ColumnIndex> sortColumns,
                              std::string_view subtreeCacheKey,
                              const ad_utility::AllocatorWithLimit<Id>& alloc) {
-  qlm::ostringstream os{alloc};
-  os << "SORT(internal) on columns:";
-
+  auto key = qlm::StrCat(alloc, "SORT(internal) on columns:");
   for (const auto& sortCol : sortColumns) {
-    os << "asc(" << sortCol << ") ";
+    qlm::StrAppend(&key, "asc(", sortCol, ") ");
   }
-  os << "\n" << subtreeCacheKey;
-  return std::move(os).str();
+  qlm::StrAppend(&key, "\n", subtreeCacheKey);
+  return key;
 }
 
 // _____________________________________________________________________________
@@ -197,21 +200,22 @@ Result sortResult(const Operation& operation,
   if (input->isFullyMaterialized()) {
     if (input->idTableView().numRows() <= maxNumRowsToBeSortedInMemory) {
       return context.sortInMemory(
-          input->cloneIdTable([&context]() { context.checkCancellation(); }),
+          input->cloneIdTable(operation.cancellationChecker()),
           input->getCopyOfLocalVocab());
     }
     LocalVocab localVocab = input->getCopyOfLocalVocab();
     ql::span<const IdTableView<0>> inputViewSpan{&input->idTableView(), 1};
-    return context.sortExternally({}, std::move(localVocab),
-                                  inputViewSpan.begin(), inputViewSpan.end(),
-                                  std::move(input), requestLaziness);
+    return context.sortExternally(
+        qlm::vector<Result::IdTableVocabPair>{operation.allocator()},
+        std::move(localVocab), inputViewSpan.begin(), inputViewSpan.end(),
+        std::move(input), requestLaziness);
   }
 
   // For lazy input, collect blocks until we exceed the threshold. Note that we
   // may exceed the threshold by the size of one block.
-  auto checkCancellation = [&context]() { context.checkCancellation(); };
+  auto checkCancellation = operation.cancellationChecker();
   ResultPrefix prefix{*input, numColumns, maxNumRowsToBeSortedInMemory,
-                      checkCancellation};
+                      operation.allocator(), checkCancellation};
 
   // If we exceeded the threshold (by one block), use external sort.
   if (!prefix.fitsIntoLimit(maxNumRowsToBeSortedInMemory)) {
@@ -225,8 +229,8 @@ Result sortResult(const Operation& operation,
   }
 
   // Stayed under threshold: concatenate and sort in-memory.
-  auto [combined, localVocab] = std::move(prefix).concatenateMaterializedBlocks(
-      operation.allocator(), checkCancellation);
+  auto [combined, localVocab] =
+      std::move(prefix).concatenateMaterializedBlocks(checkCancellation);
   return context.sortInMemory(std::move(combined), std::move(localVocab));
 }
 
