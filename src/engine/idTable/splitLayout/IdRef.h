@@ -163,9 +163,7 @@ class BasicIdRefImpl {
 
     // Comparisons. Only one side needs to be a `BasicIdRefWithRestrictedAccess`
     // for these to be found via ADL; the other side is implicitly converted to
-    // `Id`. They compare the datatype and the payload directly from the arrays,
-    // without building an `Id` (see the static `compareThreeWay` and `isEqual`
-    // below).
+    // `Id`.
     AD_ALWAYS_INLINE friend bool operator==(
         const BasicIdRefWithRestrictedAccess a, const Id b) {
       return isEqual(*a.datatype_, *a.payload_, b.getDatatypeBits(),
@@ -265,8 +263,8 @@ class BasicIdRefImpl {
       return isEqual(*a.datatype_, *a.payload_, *b.datatype_, *b.payload_);
     }
 
-    // Like `Id::operator==`, but on the bits from the arrays, without building
-    // the `Id`s first.
+    // Like `Id::operator==`, but works directly on the bits from the arrays,
+    // without building the `Id`s first.
     AD_ALWAYS_INLINE static bool isEqual(Id::DatatypeType typeA,
                                          Id::PayloadType payloadA,
                                          Id::DatatypeType typeB,
@@ -278,8 +276,6 @@ class BasicIdRefImpl {
              0;
     }
 
-    // Static members and not inside the friend operators, because only the
-    // class can access the pointers of a reference of the other constness.
     template <bool OtherConst>
     AD_ALWAYS_INLINE static ql::strong_ordering compareThreeWay(
         const BasicIdRefWithRestrictedAccess a,
@@ -288,8 +284,8 @@ class BasicIdRefImpl {
                              *b.payload_);
     }
 
-    // Like `Id::compareThreeWay`, but on the bits from the arrays, without
-    // building the `Id`s first.
+    // Like `Id::compareThreeWay`, but directly on the bits from the arrays,
+    // without building the `Id`s first.
     AD_ALWAYS_INLINE static ql::strong_ordering compareThreeWay(
         Id::DatatypeType typeA, Id::PayloadType payloadA,
         Id::DatatypeType typeB, Id::PayloadType payloadB) {
@@ -303,8 +299,7 @@ class BasicIdRefImpl {
     // The rare `LocalVocabIndex` case of the two functions above. It takes the
     // bits and builds the `Id`s only here, so that the inlined callers need no
     // stack (with an `Id` on the stack, GCC adds a stack protector to every
-    // comparison). The check is already done, so it calls
-    // `Id::compareThreeWayWithLocalVocab` and not `Id::compareThreeWay`.
+    // comparison).
     AD_NO_INLINE static ql::strong_ordering compareThreeWayWithLocalVocab(
         Id::DatatypeType typeA, Id::PayloadType payloadA,
         Id::DatatypeType typeB, Id::PayloadType payloadB) {

@@ -286,8 +286,7 @@ class IdBase : public IdReadMixin<Derived, Derived, PayloadTypeT> {
   }
 
   // The part of `compareThreeWay` above where at least one of the two `Id`s is
-  // of type `LocalVocabIndex`. Public, because `IdRef.h` does this check
-  // itself and then calls it directly.
+  // of type `LocalVocabIndex`.
   //
   // NOTE: An `Id` of type `LocalVocabIndex` does not carry its value in its
   // bits (they are a pointer), so it is ordered by the position that its word
@@ -301,9 +300,9 @@ class IdBase : public IdReadMixin<Derived, Derived, PayloadTypeT> {
   // other datatype compares to the datatype bits of a `LocalVocabIndex` exactly
   // like it compares to the datatype bits of the position.
   //
-  // NOTE: Static and with both `Id`s by value, and not a member with a
-  // reference: then the caller does not need the address of its `Id`s, so they
-  // can stay in registers. Otherwise GCC keeps an `Id` that was just built from
+  // NOTE: Static and with both Ids by value, and not a member with a
+  // reference: then the caller does not need the address of its Ids, so they
+  // can stay in registers. Otherwise GCC keeps an Id that was just built from
   // the two arrays of a split column (see `IdRef.h`) on the stack for every
   // comparison, even when this function is never called.
   [[nodiscard]] AD_NO_INLINE static QL_CONSTEXPR ql::strong_ordering
