@@ -8,7 +8,9 @@
 // You may not use this file except in compliance with the Apache 2.0 License,
 // which can be found in the `LICENSE` file at the root of the QLever project.
 
-// Tests for the `Join` operation with more than one join column.
+// Tests for the `Join` operation with more than one join column, in particular
+// for the lazy and prefiltered join algorithms. The basic tests are in
+// `JoinTest.cpp`.
 
 #include <absl/strings/str_cat.h>
 #include <gmock/gmock.h>
@@ -17,11 +19,10 @@
 #include <random>
 #include <vector>
 
-#include "engine/IndexScan.h"
-#include "engine/Join.h"
-#include "engine/NeutralOptional.h"
-#include "engine/Sort.h"
 #include "engine/ValuesForTesting.h"
+#include "engine/operation/IndexScan.h"
+#include "engine/operation/Join.h"
+#include "engine/operation/Sort.h"
 #include "util/AllocatorTestHelpers.h"
 #include "util/GTestHelpers.h"
 #include "util/IdTableHelpers.h"
@@ -35,7 +36,7 @@ namespace {
 auto V = ad_utility::testing::VocabId;
 constexpr auto U = Id::makeUndefined();
 using Vars = std::vector<std::optional<Variable>>;
-using JoinColumns = Join::JoinColumns;
+using JoinColumns = std::vector<std::array<ColumnIndex, 2>>;
 using Tree = std::shared_ptr<QueryExecutionTree>;
 using Rows = std::vector<std::vector<Id>>;
 using OptSize = std::optional<size_t>;
@@ -216,7 +217,8 @@ Tree makeValues(QueryExecutionContext* qec, const Rows& rows,
   if (!blockSize.has_value()) {
     return ad_utility::makeExecutionTree<ValuesForTesting>(
         qec, std::move(tables.at(0)), std::move(vars), false,
-        std::move(sortedOn), LocalVocab{}, std::nullopt, true);
+        std::move(sortedOn), LocalVocab{qec->getAllocator()}, std::nullopt,
+        true);
   }
   return ad_utility::makeExecutionTree<ValuesForTesting>(
       qec, std::move(tables), std::move(vars), false, std::move(sortedOn));
@@ -234,89 +236,6 @@ std::vector<Variable> sortedOnVariables(const QueryExecutionTree& join) {
 }  // namespace
 
 // _____________________________________________________________________________
-TEST(MultiColumnJoin, basic) {
-  auto* qec = ad_utility::testing::getQec();
-  // Join a and b on the column pairs 1,2 and 2,1 (entries from columns 1 of
-  // a have to equal those of column 2 of b and vice versa).
-  auto a = makeValues(qec,
-                      {{V(4), V(1), V(2)},
-                       {V(2), V(1), V(3)},
-                       {V(1), V(1), V(4)},
-                       {V(2), V(2), V(1)},
-                       {V(1), V(3), V(1)}},
-                      vars("?a", "?x", "?y"));
-  auto b = makeValues(qec,
-                      {{V(3), V(3), V(1)},
-                       {V(1), V(8), V(1)},
-                       {V(4), V(2), V(2)},
-                       {V(1), V(1), V(3)}},
-                      vars("?b", "?y", "?x"));
-  auto join = ad_utility::makeExecutionTree<Join>(qec, a, b,
-                                                  JoinColumns{{1, 2}, {2, 1}});
-  EXPECT_EQ(join->getResultWidth(), 4u);
-  // The variables sorted by name are `?a ?b ?x ?y`.
-  Rows expected{{V(1), V(1), V(3), V(1)}, {V(2), V(3), V(1), V(3)}};
-  EXPECT_EQ(sortedResultRows(*join, false), expected);
-  expectJoinMatchesBruteForce(qec, join);
-
-  // Test the multi column join with wider inputs.
-  auto va = makeValues(qec,
-                       {{V(1), V(2), V(3), V(4), V(5), V(6)},
-                        {V(1), V(2), V(3), V(7), V(5), V(6)},
-                        {V(7), V(6), V(5), V(4), V(3), V(2)}},
-                       vars("?a", "?x", "?y", "?b", "?c", "?d"));
-  auto vb = makeValues(
-      qec, {{V(2), V(3), V(4)}, {V(2), V(3), V(5)}, {V(6), V(7), V(4)}},
-      vars("?x", "?y", "?e"));
-  auto join2 = ad_utility::makeExecutionTree<Join>(qec, va, vb,
-                                                   JoinColumns{{1, 0}, {2, 1}});
-  EXPECT_EQ(join2->getResultWidth(), 7u);
-  EXPECT_EQ(computeResult(*join2, false).numRows(), 4u);
-  expectJoinMatchesBruteForce(qec, join2);
-}
-
-// Test the join with UNDEF values in the join columns. An UNDEF value matches
-// every value, and the join value of a result row is the one of the side that
-// is not UNDEF. Such inputs always take the fully materialized path.
-TEST(MultiColumnJoin, undefInJoinColumns) {
-  auto* qec = ad_utility::testing::getQec();
-  auto leftVars = vars("?x", "?y");
-  auto rightVars = vars("?x", "?y", "?z");
-
-  auto test = [&](Rows left, Rows right, const Rows& expected,
-                  ad_utility::source_location loc = AD_CURRENT_SOURCE_LOC()) {
-    auto trace = generateLocationTrace(loc);
-    ql::ranges::sort(left);
-    ql::ranges::sort(right);
-    for (OptSize blockSize : {OptSize{}, OptSize{1}}) {
-      auto join = joinOnCommonVars(
-          qec, makeValues(qec, left, leftVars, blockSize, {0, 1}),
-          makeValues(qec, right, rightVars, blockSize, {0, 1}));
-      // The variables sorted by name are `?x ?y ?z`.
-      EXPECT_EQ(sortedResultRows(*join, false), expected);
-      expectJoinMatchesBruteForce(qec, join);
-    }
-  };
-
-  // UNDEF only in a join column of the right input.
-  test({{V(1), V(10)}, {V(2), V(20)}},
-       {{U, V(10), V(100)}, {V(2), V(20), V(200)}},
-       {{V(1), V(10), V(100)}, {V(2), V(20), V(200)}});
-  // UNDEF only in a join column of the left input.
-  test({{U, V(10)}, {V(2), V(20)}},
-       {{V(1), V(10), V(100)}, {V(2), V(20), V(200)}},
-       {{V(1), V(10), V(100)}, {V(2), V(20), V(200)}});
-  // UNDEF in a join column of both inputs. The result is out of order and has
-  // to be sorted.
-  test({{U, V(10)}, {V(2), V(20)}}, {{V(1), V(10), V(100)}, {V(2), U, V(200)}},
-       {{V(1), V(10), V(100)}, {V(2), V(10), V(200)}, {V(2), V(20), V(200)}});
-  // UNDEF only in the second join column.
-  test({{V(1), U}, {V(2), V(20)}},
-       {{V(1), V(10), V(100)}, {V(1), V(11), V(101)}, {V(2), V(21), V(200)}},
-       {{V(1), V(10), V(100)}, {V(1), V(11), V(101)}});
-}
-
-// _____________________________________________________________________________
 TEST(MultiColumnJoin, descriptorCacheKeyAndEstimates) {
   auto* qec = ad_utility::testing::getQec();
   auto a = makeValues(qec, {{V(1), V(2), V(3)}}, vars("?x", "?y", "?a"));
@@ -328,7 +247,7 @@ TEST(MultiColumnJoin, descriptorCacheKeyAndEstimates) {
   // `?y ?x`.
   EXPECT_THAT(op.getDescriptor(),
               ::testing::AnyOf("Join on ?x ?y", "Join on ?y ?x"));
-  EXPECT_THAT(op.getCacheKey(), ::testing::HasSubstr("join-column: [0 & 1]"));
+  EXPECT_THAT(op.getCacheKey(), ::testing::HasSubstr("join-columns: [0 & 1]"));
   EXPECT_EQ(op.getResultWidth(), 3u);
   EXPECT_EQ(sortedOnVariables(*join).size(), 2u);
 
@@ -351,8 +270,6 @@ TEST(MultiColumnJoin, descriptorCacheKeyAndEstimates) {
   AD_EXPECT_THROW_WITH_MESSAGE(
       Join(qec, a, b, JoinColumns{{0, 1}, {1, 0}}, false),
       ::testing::HasSubstr("only supported for a single join column"));
-  // There must be at least one join column.
-  EXPECT_ANY_THROW(Join(qec, a, b, JoinColumns{}));
 }
 
 // Test that the order of the join columns is chosen s.t. one of the children
@@ -561,112 +478,4 @@ TEST(MultiColumnJoin, randomizedComparisonWithBruteForce) {
     expectJoinMatchesBruteForce(qec, ad_utility::makeExecutionTree<Join>(
                                          qec, right, left, joinColumns));
   }
-}
-
-// _____________________________________________________________________________
-TEST(MultiColumnJoin, clone) {
-  auto* qec = ad_utility::testing::getQec();
-  auto a = makeValues(qec, {{V(4), V(1), V(2)}}, vars("?a", "?b", "?c"));
-  Join join{qec, a, a, JoinColumns{{0, 0}, {1, 1}, {2, 2}}};
-
-  auto clone = join.clone();
-  ASSERT_TRUE(clone);
-  EXPECT_THAT(join, IsDeepCopy(*clone));
-  EXPECT_EQ(clone->getDescriptor(), join.getDescriptor());
-  EXPECT_EQ(clone->getDescriptor(), "Join on ?a ?b ?c");
-}
-
-// Test `makeTreeWithStrippedColumns`, which for multiple join columns must
-// never remove the join columns.
-TEST(MultiColumnJoin, makeTreeWithStrippedColumns) {
-  auto* qec = ad_utility::testing::getQec();
-  auto a = makeValues(qec, {{V(1), V(2), V(3)}}, vars("?x", "?y", "?a"));
-  auto b = makeValues(qec, {{V(1), V(2), V(4)}}, vars("?x", "?y", "?b"));
-  auto join = joinOnCommonVars(qec, a, b);
-  auto stripped =
-      QueryExecutionTree::makeTreeWithStrippedColumns(join, {Variable{"?a"}});
-  ASSERT_TRUE(
-      std::dynamic_pointer_cast<const Join>(stripped->getRootOperation()));
-  const auto& varCols = stripped->getVariableColumns();
-  EXPECT_TRUE(varCols.contains(Variable{"?x"}));
-  EXPECT_TRUE(varCols.contains(Variable{"?y"}));
-  EXPECT_TRUE(varCols.contains(Variable{"?a"}));
-  EXPECT_EQ(stripped->getRootOperation()->getDescriptor(), "Join on ?x ?y");
-  expectJoinMatchesBruteForce(qec, stripped);
-}
-
-// _____________________________________________________________________________
-TEST(MultiColumnJoin, columnOriginatesFromGraphOrUndef) {
-  using ad_utility::triple_component::Iri;
-  auto* qec = ad_utility::testing::getQec();
-  // Not in graph no undef
-  auto values1 = ad_utility::makeExecutionTree<ValuesForTesting>(
-      qec, makeIdTableFromVector({{0, 1}}),
-      std::vector<std::optional<Variable>>{Variable{"?a"}, Variable{"?c"}});
-  auto values2 = ad_utility::makeExecutionTree<ValuesForTesting>(
-      qec, makeIdTableFromVector({{0, 1}}),
-      std::vector<std::optional<Variable>>{Variable{"?a"}, Variable{"?b"}});
-  // Not in graph, potentially undef
-  auto values3 = ad_utility::makeExecutionTree<ValuesForTesting>(
-      qec, makeIdTableFromVector({{Id::makeUndefined(), Id::makeUndefined()}}),
-      std::vector<std::optional<Variable>>{Variable{"?a"}, Variable{"?c"}});
-  auto values4 = ad_utility::makeExecutionTree<ValuesForTesting>(
-      qec, makeIdTableFromVector({{Id::makeUndefined(), Id::makeUndefined()}}),
-      std::vector<std::optional<Variable>>{Variable{"?a"}, Variable{"?b"}});
-  // In graph, no undef
-  auto index1 = ad_utility::makeExecutionTree<IndexScan>(
-      qec, Permutation::PSO,
-      SparqlTripleSimple{Variable{"?a"}, Iri::fromIriref("<b>"),
-                         Variable{"?c"}});
-  auto index2 = ad_utility::makeExecutionTree<IndexScan>(
-      qec, Permutation::PSO,
-      SparqlTripleSimple{Variable{"?a"}, Iri::fromIriref("<b>"),
-                         Variable{"?b"}});
-  // In graph, potential undef
-  auto index3 = ad_utility::makeExecutionTree<NeutralOptional>(
-      qec, ad_utility::makeExecutionTree<IndexScan>(
-               qec, Permutation::PSO,
-               SparqlTripleSimple{Variable{"?a"}, Iri::fromIriref("<b>"),
-                                  Variable{"?c"}}));
-  auto index4 = ad_utility::makeExecutionTree<NeutralOptional>(
-      qec, ad_utility::makeExecutionTree<IndexScan>(
-               qec, Permutation::PSO,
-               SparqlTripleSimple{Variable{"?a"}, Iri::fromIriref("<b>"),
-                                  Variable{"?b"}}));
-
-  auto testWithTrees = [qec](std::shared_ptr<QueryExecutionTree> left,
-                             std::shared_ptr<QueryExecutionTree> right, bool a,
-                             bool b, bool c,
-                             ad_utility::source_location location =
-                                 AD_CURRENT_SOURCE_LOC()) {
-    auto trace = generateLocationTrace(location);
-
-    auto joinColumns = QueryExecutionTree::getJoinColumns(*left, *right);
-    Join join{
-        qec,  std::move(left), std::move(right), std::move(joinColumns), true,
-        false};
-    EXPECT_EQ(join.columnOriginatesFromGraphOrUndef(Variable{"?a"}), a);
-    EXPECT_EQ(join.columnOriginatesFromGraphOrUndef(Variable{"?b"}), b);
-    EXPECT_EQ(join.columnOriginatesFromGraphOrUndef(Variable{"?c"}), c);
-    EXPECT_THROW(
-        join.columnOriginatesFromGraphOrUndef(Variable{"?notExisting"}),
-        ad_utility::Exception);
-  };
-
-  testWithTrees(index3, index4, true, true, true);
-  testWithTrees(index3, index2, true, true, true);
-  testWithTrees(index3, values4, false, false, true);
-  testWithTrees(index3, values2, false, false, true);
-  testWithTrees(index1, index4, true, true, true);
-  testWithTrees(index1, index2, true, true, true);
-  testWithTrees(index1, values4, true, false, true);
-  testWithTrees(index1, values2, true, false, true);
-  testWithTrees(values4, index3, false, false, true);
-  testWithTrees(values4, index1, true, false, true);
-  testWithTrees(values4, values3, false, false, false);
-  testWithTrees(values4, values1, false, false, false);
-  testWithTrees(values2, index3, false, false, true);
-  testWithTrees(values2, index1, true, false, true);
-  testWithTrees(values2, values3, false, false, false);
-  testWithTrees(values2, values1, false, false, false);
 }

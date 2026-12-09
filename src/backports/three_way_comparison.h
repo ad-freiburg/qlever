@@ -75,6 +75,16 @@
  * trailing comma supplies a single empty argument and thus makes the invocation
  * valid C++17. It has no effect on the generated code in either standard mode.
  *
+ * Note: The DEFAULTED macros (including the `..._DERIVED` variants) have to
+ * list ALL the data members of the class in declaration order, and none of them
+ * may be a C array, because in C++20 mode the operators are simply defaulted,
+ * which compares all the members, while in C++17 mode only the listed members
+ * are compared (via `std::tie`). The same holds for the base class: the
+ * non-derived macros may only be used for classes without base classes, the
+ * `..._DERIVED` variants only for classes with exactly the one given base
+ * class. With C++26 reflection (see `backports/reflection.h`), these conditions
+ * are checked at compile time (see `QL_IMPL_DEFAULTED_COMPARISON` below).
+ *
  * Note: Custom three-way comparison macros assume the presence of a
  * compareThreeWay function (either as a member or free function) that returns
  * a comparison ordering (e.g., ql::strong_ordering, ql::weak_ordering, or
@@ -102,6 +112,15 @@
 #include <cmath>
 #include <tuple>
 #include <type_traits>
+
+#include "backports/reflection.h"
+
+#ifdef QLEVER_HAS_REFLECTION
+#include <array>
+#include <cstddef>
+#include <string>
+#include <string_view>
+#endif
 
 namespace ql {
 using absl::partial_ordering;
@@ -262,89 +281,6 @@ constexpr auto compareThreeWay(const T& /*lhs*/,
 
 }  // namespace ql
 
-#define QL_DEFINE_CLASS_MEMBERS_AS_TIE(CONSTEXPR_SPEC, ...) \
-  CONSTEXPR_SPEC auto membersAsTie() const { return std::tie(__VA_ARGS__); }
-
-#define QL_IMPL_DEFAULTED_EQUALITY_OPERATOR(CONSTEXPR_SPEC, T)    \
-  friend CONSTEXPR_SPEC bool operator==(const T& a, const T& b) { \
-    return a.membersAsTie() == b.membersAsTie();                  \
-  }                                                               \
-  friend CONSTEXPR_SPEC bool operator!=(const T& a, const T& b) { \
-    return a.membersAsTie() != b.membersAsTie();                  \
-  }
-
-#define QL_IMPL_DEFAULTED_THREEWAY_OPERATOR(CONSTEXPR_SPEC, T)    \
-  friend CONSTEXPR_SPEC bool operator<(const T& a, const T& b) {  \
-    return a.membersAsTie() < b.membersAsTie();                   \
-  }                                                               \
-  friend CONSTEXPR_SPEC bool operator<=(const T& a, const T& b) { \
-    return a.membersAsTie() <= b.membersAsTie();                  \
-  }                                                               \
-  friend CONSTEXPR_SPEC bool operator>(const T& a, const T& b) {  \
-    return a.membersAsTie() > b.membersAsTie();                   \
-  }                                                               \
-  friend CONSTEXPR_SPEC bool operator>=(const T& a, const T& b) { \
-    return a.membersAsTie() >= b.membersAsTie();                  \
-  }
-
-#define QL_IMPL_DEFAULTED_EQUALITY_OPERATOR_LOCAL(CONSTEXPR_SPEC, T) \
-  CONSTEXPR_SPEC bool operator==(const T& other) const {             \
-    return this->membersAsTie() == other.membersAsTie();             \
-  }                                                                  \
-  CONSTEXPR_SPEC bool operator!=(const T& other) const {             \
-    return this->membersAsTie() != other.membersAsTie();             \
-  }
-
-#define QL_IMPL_DEFAULTED_THREEWAY_OPERATOR_LOCAL(CONSTEXPR_SPEC, T) \
-  CONSTEXPR_SPEC bool operator<(const T& other) const {              \
-    return this->membersAsTie() < other.membersAsTie();              \
-  }                                                                  \
-  CONSTEXPR_SPEC bool operator<=(const T& other) const {             \
-    return this->membersAsTie() <= other.membersAsTie();             \
-  }                                                                  \
-  CONSTEXPR_SPEC bool operator>(const T& other) const {              \
-    return this->membersAsTie() > other.membersAsTie();              \
-  }                                                                  \
-  CONSTEXPR_SPEC bool operator>=(const T& other) const {             \
-    return this->membersAsTie() >= other.membersAsTie();             \
-  }
-
-#define QL_DEFINE_DEFAULTED_THREEWAY_OPERATOR_CONSTEXPR(T, ...) \
-  QL_DEFINE_CLASS_MEMBERS_AS_TIE(constexpr, __VA_ARGS__)        \
-  QL_IMPL_DEFAULTED_THREEWAY_OPERATOR(constexpr, T)             \
-  QL_IMPL_DEFAULTED_EQUALITY_OPERATOR(constexpr, T)
-
-#define QL_DEFINE_DEFAULTED_THREEWAY_OPERATOR(T, ...) \
-  QL_DEFINE_CLASS_MEMBERS_AS_TIE(, __VA_ARGS__)       \
-  QL_IMPL_DEFAULTED_THREEWAY_OPERATOR(, T)            \
-  QL_IMPL_DEFAULTED_EQUALITY_OPERATOR(, T)
-
-#define QL_DEFINE_DEFAULTED_EQUALITY_OPERATOR_CONSTEXPR(T, ...) \
-  QL_DEFINE_CLASS_MEMBERS_AS_TIE(constexpr, __VA_ARGS__)        \
-  QL_IMPL_DEFAULTED_EQUALITY_OPERATOR(constexpr, T)
-
-#define QL_DEFINE_DEFAULTED_EQUALITY_OPERATOR(T, ...) \
-  QL_DEFINE_CLASS_MEMBERS_AS_TIE(, __VA_ARGS__)       \
-  QL_IMPL_DEFAULTED_EQUALITY_OPERATOR(, T)
-
-#define QL_DEFINE_DEFAULTED_THREEWAY_OPERATOR_LOCAL_CONSTEXPR(T, ...) \
-  QL_DEFINE_CLASS_MEMBERS_AS_TIE(constexpr, __VA_ARGS__)              \
-  QL_IMPL_DEFAULTED_THREEWAY_OPERATOR_LOCAL(constexpr, T)             \
-  QL_IMPL_DEFAULTED_EQUALITY_OPERATOR_LOCAL(constexpr, T)
-
-#define QL_DEFINE_DEFAULTED_THREEWAY_OPERATOR_LOCAL(T, ...) \
-  QL_DEFINE_CLASS_MEMBERS_AS_TIE(, __VA_ARGS__)             \
-  QL_IMPL_DEFAULTED_THREEWAY_OPERATOR_LOCAL(, T)            \
-  QL_IMPL_DEFAULTED_EQUALITY_OPERATOR_LOCAL(, T)
-
-#define QL_DEFINE_DEFAULTED_EQUALITY_OPERATOR_LOCAL_CONSTEXPR(T, ...) \
-  QL_DEFINE_CLASS_MEMBERS_AS_TIE(constexpr, __VA_ARGS__)              \
-  QL_IMPL_DEFAULTED_EQUALITY_OPERATOR_LOCAL(constexpr, T)
-
-#define QL_DEFINE_DEFAULTED_EQUALITY_OPERATOR_LOCAL(T, ...) \
-  QL_DEFINE_CLASS_MEMBERS_AS_TIE(, __VA_ARGS__)             \
-  QL_IMPL_DEFAULTED_EQUALITY_OPERATOR_LOCAL(, T)
-
 #define QL_IMPL_CUSTOM_THREEWAY_OPERATOR(TEMPLATE_SPEC, CONSTEXPR_SPEC, T)     \
   TEMPLATE_SPEC friend CONSTEXPR_SPEC bool operator<(const T& a, const T& b) { \
     return compareThreeWay(a, b) < 0;                                          \
@@ -430,30 +366,6 @@ constexpr inline auto compareThreeWay(const T& /*lhs*/,
 
 }  // namespace ql
 
-#define QL_DEFINE_DEFAULTED_THREEWAY_OPERATOR_CONSTEXPR(T, ...) \
-  friend constexpr auto operator<=>(const T&, const T&) = default;
-
-#define QL_DEFINE_DEFAULTED_THREEWAY_OPERATOR(T, ...) \
-  friend auto operator<=>(const T&, const T&) = default;
-
-#define QL_DEFINE_DEFAULTED_EQUALITY_OPERATOR_CONSTEXPR(T, ...) \
-  friend constexpr bool operator==(const T&, const T&) = default;
-
-#define QL_DEFINE_DEFAULTED_EQUALITY_OPERATOR(T, ...) \
-  friend bool operator==(const T&, const T&) = default;
-
-#define QL_DEFINE_DEFAULTED_THREEWAY_OPERATOR_LOCAL_CONSTEXPR(T, ...) \
-  constexpr auto operator<=>(const T&) const = default;
-
-#define QL_DEFINE_DEFAULTED_THREEWAY_OPERATOR_LOCAL(T, ...) \
-  auto operator<=>(const T&) const = default;
-
-#define QL_DEFINE_DEFAULTED_EQUALITY_OPERATOR_LOCAL_CONSTEXPR(T, ...) \
-  constexpr bool operator==(const T&) const = default;
-
-#define QL_DEFINE_DEFAULTED_EQUALITY_OPERATOR_LOCAL(T, ...) \
-  bool operator==(const T&) const = default;
-
 #define QL_DEFINE_CUSTOM_THREEWAY_OPERATOR(T)           \
   friend auto operator<=>(const T& lhs, const T& rhs) { \
     return compareThreeWay(lhs, rhs);                   \
@@ -493,33 +405,322 @@ constexpr inline auto compareThreeWay(const T& /*lhs*/,
 
 #endif
 
-// The variants of the macros above for derived classes. They are defined in
-// terms of the corresponding non-derived macros by simply prepending the base
-// class subobject to the list of compared members. In C++17 the base class
-// subobject then is the first element of the tie, such that its comparison
-// operators decide before those of the members. In C++20 the additional
-// argument is ignored, because the defaulted operators compare the base class
-// subobjects first anyway. Note that the cast is required to actually call the
-// operators of the base class, because the members and operators of the derived
-// class hide those of the base class.
-#define QL_IMPL_BASE_SUBOBJECT(BASE) static_cast<const BASE&>(*this)
+// The implementation of the DEFAULTED comparison macros (including the variants
+// for derived classes). All of them are one-line wrappers around
+// `QL_IMPL_DEFAULTED_COMPARISON(KIND, SCOPE, CONSTEXPR_SPEC, T, BASE, ...)`,
+// where `KIND` is `EQUALITY` or `THREEWAY`, `SCOPE` is `FRIEND` or `LOCAL`,
+// `CONSTEXPR_SPEC` is `constexpr` or empty, `BASE` is the base class (empty for
+// a class without base classes), and `...` are the compared members.
+//
+// There are two implementations:
+// 1. In C++20 mode, the operators are simply defaulted, which compares the base
+//    class subobject and then all the data members in declaration order. The
+//    `BASE` and the list of members are ignored.
+// 2. In C++17 mode, the operators compare the `std::tie` of the base class
+//    subobject and the listed members. This is only equivalent to the
+//    defaulted operators of 1. if the `BASE` is the only base class and the
+//    listed members are exactly the data members in declaration order, and
+//    none of them is a C array (which `std::tie` would compare by address).
+//    With reflection (see `backports/reflection.h`), implementation 2. is also
+//    used instead of 1. (with `operator<=>` instead of the four relational
+//    operators), and these conditions are checked at compile time, see
+//    `QL_IMPL_CHECK_COMPARED_MEMBERS` below. The check is triggered by the body
+//    of `membersAsTie()`, which is part of every operator, so for a class
+//    template the check happens when one of the operators is used.
+#if defined(QLEVER_CPP_17) || defined(QLEVER_HAS_REFLECTION)
 
+#ifdef QLEVER_HAS_REFLECTION
+// NOTE: The functions that do the actual work of the check deliberately are
+// non-template `consteval` functions that take the class as a
+// `std::meta::info`. The check runs for every class that uses one of the
+// macros in every TU that includes its header, and instantiating a function
+// template (with its `std::string` handling) for each of these classes was the
+// dominant cost of the check (about 8x slower than the current
+// implementation).
+namespace ql::reflection {
+namespace detail {
+// Return true iff `c` is a whitespace character.
+consteval bool isWhitespace(char c) {
+  return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+}
+
+// Advance `pos` past all the whitespace in `text`.
+consteval void skipWhitespace(std::string_view text, std::size_t& pos) {
+  while (pos < text.size() && isWhitespace(text[pos])) {
+    ++pos;
+  }
+}
+
+// Return true iff the direct base classes of `type` are exactly the class
+// `base` (or no base classes at all if `base` is the null reflection). The
+// `base` that is passed to the macro may be a type alias (which is required if
+// its name contains a comma, see above). `std::meta::dealias` strips such
+// aliases, such that the base is compared as the actual type.
+consteval bool basesMatch(std::meta::info type, std::meta::info base) {
+  auto bases =
+      std::meta::bases_of(type, std::meta::access_context::unchecked());
+  if (base == std::meta::info{}) {
+    return bases.empty();
+  }
+  return bases.size() == 1 &&
+         std::meta::is_same_type(std::meta::type_of(bases[0]),
+                                 std::meta::dealias(base));
+}
+}  // namespace detail
+
+// Return the names of the non-static data members of the class `type`
+// (including the private ones) in declaration order, separated by `", "`.
+consteval std::string namesOfDataMembers(std::meta::info type) {
+  std::string result;
+  auto members = std::meta::nonstatic_data_members_of(
+      type, std::meta::access_context::unchecked());
+  for (auto member : members) {
+    if (!result.empty()) {
+      result += ", ";
+    }
+    result += std::meta::identifier_of(member);
+  }
+  return result;
+}
+
+// Return true iff the stringified list of members of one of the defaulted
+// comparison macros (`listedMembers`, the identifiers separated by commas and
+// arbitrary whitespace) contains exactly the data members of the class `type`
+// in declaration order, none of them is a C array, and the direct base classes
+// of `type` are exactly `base` (the null reflection for no base class).
+//
+// NOTE: This is the cheap condition of the check, it doesn't allocate. The
+// error message is only computed if it fails, see
+// `comparedMembersErrorMessage`.
+consteval bool comparedMembersAreValid(std::meta::info type,
+                                       std::meta::info base,
+                                       std::string_view listedMembers) {
+  if (!detail::basesMatch(type, base)) {
+    return false;
+  }
+  auto members = std::meta::nonstatic_data_members_of(
+      type, std::meta::access_context::unchecked());
+  std::size_t pos = 0;
+  bool isFirst = true;
+  for (auto member : members) {
+    if (std::meta::is_array_type(std::meta::type_of(member))) {
+      return false;
+    }
+    detail::skipWhitespace(listedMembers, pos);
+    if (!isFirst) {
+      if (pos == listedMembers.size() || listedMembers[pos] != ',') {
+        return false;
+      }
+      ++pos;
+      detail::skipWhitespace(listedMembers, pos);
+    }
+    isFirst = false;
+    std::size_t end = pos;
+    while (end < listedMembers.size() && listedMembers[end] != ',' &&
+           !detail::isWhitespace(listedMembers[end])) {
+      ++end;
+    }
+    if (listedMembers.substr(pos, end - pos) !=
+        std::meta::identifier_of(member)) {
+      return false;
+    }
+    pos = end;
+  }
+  detail::skipWhitespace(listedMembers, pos);
+  return pos == listedMembers.size();
+}
+
+// Return the empty string iff `comparedMembersAreValid(type, base,
+// listedMembers)` is true, otherwise an error message that explains what is
+// wrong.
+consteval std::string_view comparedMembersErrorMessage(
+    std::meta::info type, std::meta::info base,
+    std::string_view listedMembers) {
+  const std::string className{std::meta::display_string_of(type)};
+  auto error = [&className](std::string_view message) {
+    return std::string_view{std::define_static_string(
+        "The comparison macro (see `backports/three_way_comparison.h`) of `" +
+        className + "` is invalid: " + message)};
+  };
+  if (!detail::basesMatch(type, base)) {
+    return error(
+        "The base classes of the class have to be exactly the base class that "
+        "is passed to the macro (use the `..._DERIVED` variants for a class "
+        "with a single base class, and no macro for multiple base classes)");
+  }
+  auto members = std::meta::nonstatic_data_members_of(
+      type, std::meta::access_context::unchecked());
+  for (auto member : members) {
+    if (std::meta::is_array_type(std::meta::type_of(member))) {
+      return error("The data member `" +
+                   std::string{std::meta::identifier_of(member)} +
+                   "` is a C array, which is compared by address in C++17 "
+                   "mode, use a `std::array` instead");
+    }
+  }
+  if (!comparedMembersAreValid(type, base, listedMembers)) {
+    return error("The listed members `" + std::string{listedMembers} +
+                 "` are not exactly the data members of the class in "
+                 "declaration order, which are `" +
+                 namesOfDataMembers(type) + "`");
+  }
+  return {};
+}
+
+// Return the reflection of the single `Base`, or the null reflection if `Base`
+// is empty.
+template <typename... Base>
+consteval std::meta::info reflectionOfOptionalBase() {
+  static_assert(sizeof...(Base) <= 1);
+  if constexpr (sizeof...(Base) == 0) {
+    return {};
+  } else {
+    return std::array<std::meta::info, 1>{^^Base...}[0];
+  }
+}
+
+// Fail to compile with a useful error message if the list of members that
+// `listedMembers()` returns is invalid for the class `T` (with the optional
+// base class `Base`), see `comparedMembersAreValid`. `ListedMembers` is a
+// captureless lambda (which can be called at compile time), because a string
+// can't be passed as a template argument.
+//
+// NOTE 1: This is deliberately a non-`constexpr` function template, which is
+// called (outside of constant evaluation) from `membersAsTie()`. GCC only
+// instantiates the body of such a function at the end of the TU, when the
+// class is complete and all its member functions have been parsed.
+//
+// NOTE 2: Calling `std::meta::nonstatic_data_members_of` directly in a member
+// function of the class itself fails with GCC 16.2, if the class has member
+// functions with a deduced (`auto`) return type that haven't been parsed yet
+// (or are currently being parsed, like `membersAsTie()` itself). The error
+// then is "failed to deduce ... in SFINAE context
+// [-Werror=sfinae-incomplete=]".
+template <typename T, typename... Base, typename ListedMembers>
+void assertValidComparedMembers(ListedMembers listedMembers) {
+  static_assert(comparedMembersAreValid(
+                    ^^T, reflectionOfOptionalBase<Base...>(), listedMembers()),
+                comparedMembersErrorMessage(
+                    ^^T, reflectionOfOptionalBase<Base...>(), listedMembers()));
+}
+}  // namespace ql::reflection
+
+// Expand to `, BASE` if `BASE` is not empty, else to nothing.
+#define QL_IMPL_COMMA_AND_BASE(...) __VA_OPT__(, __VA_ARGS__)
+// The check of the listed members (see `assertValidComparedMembers` above). It
+// is a statement in the body of `membersAsTie()`.
+#define QL_IMPL_CHECK_COMPARED_MEMBERS(T, BASE, ...)                       \
+  if !consteval {                                                          \
+    ::ql::reflection::assertValidComparedMembers<T QL_IMPL_COMMA_AND_BASE( \
+        BASE)>([] { return std::string_view{#__VA_ARGS__}; });             \
+  }
+// In C++26 mode, the operators are always `constexpr`, like the defaulted
+// operators of C++20 mode, which are implicitly `constexpr` whenever the
+// members allow it (and since C++23 a `constexpr` function may be one that can
+// never be constant-evaluated).
+#define QL_IMPL_TIE_CONSTEXPR(CONSTEXPR_SPEC) constexpr
+#else
+#define QL_IMPL_CHECK_COMPARED_MEMBERS(T, BASE, ...)
+#define QL_IMPL_TIE_CONSTEXPR(CONSTEXPR_SPEC) CONSTEXPR_SPEC
+#endif
+
+// The base class subobject (if `BASE` is not empty) as a (possibly empty)
+// argument list for `std::tie`. Note that the cast is required to actually call
+// the operators of the base class, because the members and operators of the
+// derived class hide those of the base class.
+#define QL_IMPL_BASE_SUBOBJECT(...) \
+  __VA_OPT__(static_cast<const __VA_ARGS__&>(*this))
+
+// A single operator `OP` with return type `RET` that compares the results of
+// `membersAsTie()`, either as a `FRIEND` or as a `LOCAL` (member) function.
+#define QL_IMPL_TIE_OPERATOR_FRIEND(CONSTEXPR_SPEC, T, RET, OP)   \
+  friend CONSTEXPR_SPEC RET operator OP(const T& a, const T& b) { \
+    return a.membersAsTie() OP b.membersAsTie();                  \
+  }
+#define QL_IMPL_TIE_OPERATOR_LOCAL(CONSTEXPR_SPEC, T, RET, OP) \
+  CONSTEXPR_SPEC RET operator OP(const T& other) const {       \
+    return this->membersAsTie() OP other.membersAsTie();       \
+  }
+
+// The set of operators for each `KIND`. With reflection (C++26), `operator==`
+// and `operator<=>` suffice, because the others are rewritten in terms of them.
+// clang-format off
+#ifdef QLEVER_HAS_REFLECTION
+#define QL_IMPL_TIE_OPERATORS_EQUALITY(SCOPE, CONSTEXPR_SPEC, T) \
+  QL_IMPL_TIE_OPERATOR_##SCOPE(CONSTEXPR_SPEC, T, bool, ==)
+#define QL_IMPL_TIE_OPERATORS_THREEWAY(SCOPE, CONSTEXPR_SPEC, T) \
+  QL_IMPL_TIE_OPERATORS_EQUALITY(SCOPE, CONSTEXPR_SPEC, T)      \
+  QL_IMPL_TIE_OPERATOR_##SCOPE(CONSTEXPR_SPEC, T, auto, <=>)
+#else
+#define QL_IMPL_TIE_OPERATORS_EQUALITY(SCOPE, CONSTEXPR_SPEC, T) \
+  QL_IMPL_TIE_OPERATOR_##SCOPE(CONSTEXPR_SPEC, T, bool, ==)     \
+  QL_IMPL_TIE_OPERATOR_##SCOPE(CONSTEXPR_SPEC, T, bool, !=)
+#define QL_IMPL_TIE_OPERATORS_THREEWAY(SCOPE, CONSTEXPR_SPEC, T) \
+  QL_IMPL_TIE_OPERATORS_EQUALITY(SCOPE, CONSTEXPR_SPEC, T)      \
+  QL_IMPL_TIE_OPERATOR_##SCOPE(CONSTEXPR_SPEC, T, bool, <)      \
+  QL_IMPL_TIE_OPERATOR_##SCOPE(CONSTEXPR_SPEC, T, bool, <=)     \
+  QL_IMPL_TIE_OPERATOR_##SCOPE(CONSTEXPR_SPEC, T, bool, >)      \
+  QL_IMPL_TIE_OPERATOR_##SCOPE(CONSTEXPR_SPEC, T, bool, >=)
+#endif
+// clang-format on
+
+#define QL_IMPL_DEFAULTED_COMPARISON(KIND, SCOPE, CONSTEXPR_SPEC, T, BASE, \
+                                     ...)                                  \
+  QL_IMPL_TIE_CONSTEXPR(CONSTEXPR_SPEC) auto membersAsTie() const {        \
+    QL_IMPL_CHECK_COMPARED_MEMBERS(T, BASE, __VA_ARGS__)                   \
+    return std::tuple_cat(std::tie(QL_IMPL_BASE_SUBOBJECT(BASE)),          \
+                          std::tie(__VA_ARGS__));                          \
+  }                                                                        \
+  QL_IMPL_TIE_OPERATORS_##KIND(SCOPE, QL_IMPL_TIE_CONSTEXPR(CONSTEXPR_SPEC), T)
+
+#else
+
+#define QL_IMPL_DEFAULTED_OPERATOR_FRIEND(CONSTEXPR_SPEC, T, RET, OP) \
+  friend CONSTEXPR_SPEC RET operator OP(const T&, const T&) = default;
+#define QL_IMPL_DEFAULTED_OPERATOR_LOCAL(CONSTEXPR_SPEC, T, RET, OP) \
+  CONSTEXPR_SPEC RET operator OP(const T&) const = default;
+#define QL_IMPL_DEFAULTED_OPERATORS_EQUALITY(SCOPE, CONSTEXPR_SPEC, T) \
+  QL_IMPL_DEFAULTED_OPERATOR_##SCOPE(CONSTEXPR_SPEC, T, bool, ==)
+// Note: A defaulted `operator<=>` also implicitly declares a defaulted
+// `operator==`.
+#define QL_IMPL_DEFAULTED_OPERATORS_THREEWAY(SCOPE, CONSTEXPR_SPEC, T) \
+  QL_IMPL_DEFAULTED_OPERATOR_##SCOPE(CONSTEXPR_SPEC, T, auto, <=>)
+
+#define QL_IMPL_DEFAULTED_COMPARISON(KIND, SCOPE, CONSTEXPR_SPEC, T, BASE, \
+                                     ...)                                  \
+  QL_IMPL_DEFAULTED_OPERATORS_##KIND(SCOPE, CONSTEXPR_SPEC, T)
+
+#endif
+
+// The public DEFAULTED macros, see the documentation at the beginning of this
+// file.
+#define QL_DEFINE_DEFAULTED_THREEWAY_OPERATOR(T, ...) \
+  QL_IMPL_DEFAULTED_COMPARISON(THREEWAY, FRIEND, , T, , __VA_ARGS__)
+#define QL_DEFINE_DEFAULTED_THREEWAY_OPERATOR_CONSTEXPR(T, ...) \
+  QL_IMPL_DEFAULTED_COMPARISON(THREEWAY, FRIEND, constexpr, T, , __VA_ARGS__)
+#define QL_DEFINE_DEFAULTED_THREEWAY_OPERATOR_LOCAL(T, ...) \
+  QL_IMPL_DEFAULTED_COMPARISON(THREEWAY, LOCAL, , T, , __VA_ARGS__)
+#define QL_DEFINE_DEFAULTED_THREEWAY_OPERATOR_LOCAL_CONSTEXPR(T, ...) \
+  QL_IMPL_DEFAULTED_COMPARISON(THREEWAY, LOCAL, constexpr, T, , __VA_ARGS__)
+#define QL_DEFINE_DEFAULTED_EQUALITY_OPERATOR(T, ...) \
+  QL_IMPL_DEFAULTED_COMPARISON(EQUALITY, FRIEND, , T, , __VA_ARGS__)
+#define QL_DEFINE_DEFAULTED_EQUALITY_OPERATOR_CONSTEXPR(T, ...) \
+  QL_IMPL_DEFAULTED_COMPARISON(EQUALITY, FRIEND, constexpr, T, , __VA_ARGS__)
+#define QL_DEFINE_DEFAULTED_EQUALITY_OPERATOR_LOCAL(T, ...) \
+  QL_IMPL_DEFAULTED_COMPARISON(EQUALITY, LOCAL, , T, , __VA_ARGS__)
+#define QL_DEFINE_DEFAULTED_EQUALITY_OPERATOR_LOCAL_CONSTEXPR(T, ...) \
+  QL_IMPL_DEFAULTED_COMPARISON(EQUALITY, LOCAL, constexpr, T, , __VA_ARGS__)
+
+// The variants of the macros above for derived classes.
+#define QL_DEFINE_DEFAULTED_THREEWAY_OPERATOR_LOCAL_DERIVED(T, BASE, ...) \
+  QL_IMPL_DEFAULTED_COMPARISON(THREEWAY, LOCAL, , T, BASE, __VA_ARGS__)
 #define QL_DEFINE_DEFAULTED_THREEWAY_OPERATOR_LOCAL_CONSTEXPR_DERIVED(T, BASE, \
                                                                       ...)     \
-  QL_DEFINE_DEFAULTED_THREEWAY_OPERATOR_LOCAL_CONSTEXPR(                       \
-      T, QL_IMPL_BASE_SUBOBJECT(BASE) __VA_OPT__(, ) __VA_ARGS__)
-
-#define QL_DEFINE_DEFAULTED_THREEWAY_OPERATOR_LOCAL_DERIVED(T, BASE, ...) \
-  QL_DEFINE_DEFAULTED_THREEWAY_OPERATOR_LOCAL(                            \
-      T, QL_IMPL_BASE_SUBOBJECT(BASE) __VA_OPT__(, ) __VA_ARGS__)
-
+  QL_IMPL_DEFAULTED_COMPARISON(THREEWAY, LOCAL, constexpr, T, BASE, __VA_ARGS__)
+#define QL_DEFINE_DEFAULTED_EQUALITY_OPERATOR_LOCAL_DERIVED(T, BASE, ...) \
+  QL_IMPL_DEFAULTED_COMPARISON(EQUALITY, LOCAL, , T, BASE, __VA_ARGS__)
 #define QL_DEFINE_DEFAULTED_EQUALITY_OPERATOR_LOCAL_CONSTEXPR_DERIVED(T, BASE, \
                                                                       ...)     \
-  QL_DEFINE_DEFAULTED_EQUALITY_OPERATOR_LOCAL_CONSTEXPR(                       \
-      T, QL_IMPL_BASE_SUBOBJECT(BASE) __VA_OPT__(, ) __VA_ARGS__)
-
-#define QL_DEFINE_DEFAULTED_EQUALITY_OPERATOR_LOCAL_DERIVED(T, BASE, ...) \
-  QL_DEFINE_DEFAULTED_EQUALITY_OPERATOR_LOCAL(                            \
-      T, QL_IMPL_BASE_SUBOBJECT(BASE) __VA_OPT__(, ) __VA_ARGS__)
+  QL_IMPL_DEFAULTED_COMPARISON(EQUALITY, LOCAL, constexpr, T, BASE, __VA_ARGS__)
 
 #endif  // QLEVER_SRC_BACKPORTS_THREE_WAY_COMPARISON_H

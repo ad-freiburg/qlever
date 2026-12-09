@@ -7,6 +7,7 @@
 #ifndef QLEVER_SRC_LIBQLEVER_QLEVER_H
 #define QLEVER_SRC_LIBQLEVER_QLEVER_H
 
+#include <absl/functional/function_ref.h>
 #include <gtest/gtest_prod.h>
 
 #include <algorithm>
@@ -44,14 +45,20 @@
 #include "util/Allocator.h"
 #include "util/Executor.h"
 #include "util/GlobalExecutor.h"
-#include "util/MemorySize/MemorySize.h"
+#include "util/NoCopyNoMove.h"
 #include "util/Synchronized.h"
 #include "util/TimeTracer.h"
 #include "util/TransparentFunctors.h"
 #include "util/http/MediaTypes.h"
 #include "util/json.h"
+#include "util/memorySize/MemorySize.h"
 
 namespace qlever {
+
+namespace blobDiff {
+// Forward declaration, see `libqlever/blobDiff/TurtleDelta.h`.
+struct TripleDelta;
+}  // namespace blobDiff
 
 // The common configuration shared by the index building and query execution.
 struct CommonConfig {
@@ -81,11 +88,10 @@ struct CommonConfig {
   bool noPatterns_ = false;
 
   // Option to build only the PSO and POS permutations of the triples. These
-  // two permutations are sufficient to answer queries, where the predicate is
-  // fixed in all triple patterns.
-  //
-  // TODO: We have not tested this mode in a while. In particular, it is
-  // unlikely to work when updates are involved.
+  // two permutations are sufficient to efficiently answer queries, where the
+  // predicate is fixed in all triple patterns. Other triple patterns are
+  // answered with a scan and a filter (see
+  // `QueryPlanner::seedWithoutSuitablePermutation`).
   bool onlyPsoAndPos_ = false;
 
   // Option to add `ql:has-word` triples for each word in each literal. For
@@ -106,7 +112,7 @@ struct CommonConfig {
 // Additional configuration used for building an index for a given dataset.
 struct IndexBuilderConfig : CommonConfig {
   // The specification of the input files, for which the index is built. See
-  // `src/engine/LibQleverExample.cpp` for an example use.
+  // `src/libqlever/LibQLeverExample.cpp` for an example use.
   std::vector<InputFileSpecification> inputFiles_;
 
   // QLever's parses the input in chunks of this size. The chunk size must be
@@ -123,12 +129,16 @@ struct IndexBuilderConfig : CommonConfig {
   // compromise that favors large scans; see `DEFAULT_INDEX_ROWS_PER_BLOCK`.
   std::optional<size_t> indexRowsPerBlock_;
 
-  // Filename of a JSON file with additional settings. Examples can be seen in
+  // Additional settings as a JSON object, typically the content of the file
+  // `--settings-file` of `qlever-index`. With the default `{}`, the default
+  // settings are used, and `null` is treated like `{}`. Examples can be seen in
   // https://github.com/ad-freiburg/qlever-control/tree/main/src/qlever/Qleverfiles
-  // If empty, default settings are used.
   //
-  // NOTE: The practically most relevant key, for which a non-default value is
-  // often needed, is `num-triples-per-batch`. In determines the number of
+  // NOTE 1: In the WASM bindings, this is the property `settingsJson`. It
+  // takes the JSON as a string, where the empty string means `{}`.
+  //
+  // NOTE 2: The practically most relevant key, for which a non-default value is
+  // often needed, is `num-triples-per-batch`. It determines the number of
   // triples processed at once during index building by a single thread. If this
   // batch size is too small, there is an overhead of merging the related
   // intermediate files. If this batch size is too large, then the memory
@@ -136,7 +146,7 @@ struct IndexBuilderConfig : CommonConfig {
   //
   // TODO: The reason for this JSON is historical. We should have an own
   // parameter for each of the possible settings in the JSON file.
-  std::string settingsFile_;
+  nlohmann::json settingsJson_ = nlohmann::json::object();
 
   // Specify how Qlever stores its mapping from IRIs and literals to internal
   // IDs. See `src/index/vocabulary/VocabularyType.h` for the possible options.
@@ -319,17 +329,23 @@ struct EngineConfig : CommonConfig {
 };
 
 // Class to use QLever as an embedded database, without the HTTP server. See
-// `src/engine/LibQleverExample.cpp` for an example use. If you extend the
+// `src/libqlever/LibQLeverExample.cpp` for an example use. If you extend the
 // interface of this class, consider also adding bindings to
 // `QleverEmscriptenBindings.cpp` so it can be used by JS code.
-class Qlever {
+//
+// NOTE: Neither copyable nor movable, because the constructors register
+// callbacks (on the allocator and the global runtime parameters) that refer to
+// this instance.
+class Qlever : public ad_utility::NoCopyNoMove {
  public:
   using PlannedQuery = qlever::PlannedQuery;
 
   // Bundle the `Index` and the `MaterializedViewsManager` under a single mutex
   // so that an index rebuild can atomically swap both in, while other threads
   // continue to read the previous instances via the `shared_ptr`s they hold.
-  struct IndexAndViews {
+  // Not copyable or movable, so it is only passed around as a `shared_ptr` or
+  // reference.
+  struct IndexAndViews : public ad_utility::NoCopyNoMove {
     Index index_;
     MaterializedViewsManager materializedViewsManager_;
 
@@ -338,12 +354,6 @@ class Qlever {
                   MaterializedViewsManager materializedViewsManager)
         : index_{std::move(index)},
           materializedViewsManager_{std::move(materializedViewsManager)} {}
-
-    // Make sue this is only passed around as a shared pointer or reference.
-    IndexAndViews(IndexAndViews&&) noexcept = delete;
-    IndexAndViews& operator=(IndexAndViews&&) noexcept = delete;
-    IndexAndViews(const IndexAndViews&) noexcept = delete;
-    IndexAndViews& operator=(const IndexAndViews&) noexcept = delete;
 
     // Helper function to decompose `self` into a pair of two shared pointers
     // pointing to the individual members via aliasing semantics.
@@ -370,7 +380,8 @@ class Qlever {
   // allocators are copied very often (e.g. with every string).
   qlever::Allocator<Id> allocator_;
   // The executor on which the queries and index rebuilds of this instance run
-  // their parallel work, see `executor()`.
+  // their parallel work, see `executor()`. It is the default client of this
+  // instance's own `FairScheduler`.
   qlever::Executor executor_;
   mutable NamedResultCache namedResultCache_;
   ad_utility::Synchronized<std::shared_ptr<IndexAndViews>> indexAndViews_;
@@ -396,6 +407,17 @@ class Qlever {
   // `operation` is not supported for such an instance.
   void throwIfLoadedFromBlob(std::string_view operation) const;
 
+  // The common part of `applyUpdate` and `applyTripleDelta`: throw if
+  // `isLoadedFromBlob()` (with the `operation` in the message), apply the
+  // `modification` to the `deltaTriples`, add the counts before and after to
+  // the `UpdateMetadata` it returns, and clear the query and named-result
+  // caches, because all their entries have been invalidated by the
+  // modification.
+  UpdateMetadata applyToDeltaTriplesImpl(
+      std::string_view operation, DeltaTriples& deltaTriples,
+      absl::FunctionRef<UpdateMetadata(DeltaTriples&)> modification,
+      ad_utility::timer::TimeTracer& tracer);
+
  public:
   // Build an index, using an `IndexBuilderConfig` as explained above.
   static void buildIndex(IndexBuilderConfig config);
@@ -403,7 +425,10 @@ class Qlever {
   // Create a QLever instance for querying using an `EngineConfig` as
   // explained above. The memory limit from `config` is enforced and cache
   // eviction is wired into the allocator. The queries and index rebuilds of
-  // this instance run their parallel work on the `executor`.
+  // this instance run their parallel work on the global thread pool (see
+  // `util/GlobalExecutor.h`), fairly scheduled between the foreground work
+  // (e.g. the queries) and the background work (e.g. an index rebuild), see
+  // `util/FairShareExecutor.h`.
   //
   // If `skipLoading` is true, no index is loaded from disk (in particular,
   // none of the on-disk index files, not even the vocabulary or the
@@ -414,16 +439,35 @@ class Qlever {
   // index, independent of `skipLoading`.
   //
   // NOTE: Neither this constructor nor the computation of a query must be
-  // called from a thread of the `executor`, because they block while waiting
-  // for work on the `executor` (e.g. the sorts of `IdTableUtils::sort`).
-  explicit Qlever(const EngineConfig& config, bool skipLoading = false,
-                  qlever::Executor executor = ad_utility::globalExecutor());
+  // called from a thread of the executor on which the parallel work runs,
+  // because they block while waiting for work on that executor (e.g. the sorts
+  // of `IdTableUtils::sort`).
+  explicit Qlever(const EngineConfig& config, bool skipLoading = false);
 
-  // Same as above, but with a caller-provided allocator (e.g. a
-  // platform-injected memory pool). The allocator is used as-is; the memory
-  // limit from `config` is *not* applied on top of it.
+  // Same as above, but the parallel work runs on the `executor`, which must
+  // have `executorNumThreads` threads (an executor can't be asked for its
+  // number of threads). At most that many tasks of this instance are handed
+  // to the `executor` at the same time. With a smaller number, threads of the
+  // `executor` stay idle while tasks are queued. With a larger one, tasks wait
+  // in the FIFO queue of the `executor`, so they no longer run in the fair
+  // order (see `ad_utility::makeFairShareExecutor`).
+  Qlever(const EngineConfig& config, bool skipLoading,
+         qlever::Executor executor, size_t executorNumThreads);
+
+  // Same as the two constructors above, but with a caller-provided allocator
+  // (e.g. a platform-injected memory pool). The allocator is used as-is; the
+  // memory limit from `config` is *not* applied on top of it.
+  Qlever(const EngineConfig& config, bool skipLoading, Allocator<Id> allocator);
   Qlever(const EngineConfig& config, bool skipLoading, Allocator<Id> allocator,
-         qlever::Executor executor = ad_utility::globalExecutor());
+         qlever::Executor executor, size_t executorNumThreads);
+
+  // Remove the actions that the constructors registered on the global runtime
+  // parameters, as they refer to this instance.
+  //
+  // NOTE: The parameters are global, so only the most recently constructed
+  // instance is bound to them, and destroying any instance unbinds all of
+  // them.
+  ~Qlever();
 
   // The executor on which the queries and index rebuilds of this instance run
   // their parallel work (unless a different one is passed to
@@ -578,6 +622,14 @@ class Qlever {
       ad_utility::timer::TimeTracer& tracer =
           ad_utility::timer::DEFAULT_TIME_TRACER);
 
+  // Apply the `delta` (see `blobDiff::computeTripleDelta`) to the delta triples
+  // of the current index in a single modification, and return metadata about
+  // the update (the counts before and after). Like `applyUpdate`, also clear
+  // the query and named-result caches, and throw if the index was loaded from a
+  // blob. The `delta` must have been computed for the current index, that is
+  // `indexSnapshot()`, which is checked.
+  UpdateMetadata applyTripleDelta(blobDiff::TripleDelta delta);
+
   // Plan, parse, and execute the given `query` and pin the result to the cache
   // with the given options (name and possibly request for building a geometry
   // index). This result can then be reused in a query as follows: `SERVICE
@@ -709,6 +761,12 @@ class Qlever {
   // between two reads.
   std::shared_ptr<IndexAndViews> indexAndViewsSnapshot() const {
     return *indexAndViews_.rlock();
+  }
+
+  // Return the `Index` of `indexAndViewsSnapshot()`. The returned pointer keeps
+  // the complete snapshot alive (via the aliasing constructor of `shared_ptr`).
+  std::shared_ptr<const Index> indexSnapshot() const {
+    return getPointerPair(indexAndViewsSnapshot()).first;
   }
 
   // Atomically swap in a freshly built `IndexAndViews`. The old instance stays

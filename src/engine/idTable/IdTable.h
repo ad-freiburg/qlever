@@ -16,6 +16,7 @@
 #include "backports/algorithm.h"
 #include "backports/functional.h"
 #include "backports/span.h"
+#include "engine/idTable/ColumnStorageTraits.h"
 #include "engine/idTable/IdTableRow.h"
 #include "engine/idTable/VectorWithElementwiseMove.h"
 #include "global/Id.h"
@@ -129,9 +130,16 @@ class IdTable {
   // column). Also the moving of `IdTable`s becomes cheaper, as the moved-from
   // object still needs the storage for the (moved-from) columns.
   static constexpr size_t numInlinedColumns = 10;
+
+  using Traits = ColumnStorageTraits<ColumnStorage, T>;
+  using reference = typename Traits::Ref;
+  using const_reference = typename Traits::ConstRef;
+  using ColumnRef = typename Traits::ColumnRef;
+  using ConstColumnRef = typename Traits::ConstColumnRef;
+
   using Storage = detail::VectorWithElementwiseMove<
       ColumnStorage, absl::InlinedVector<ColumnStorage, numInlinedColumns>>;
-  using ViewSpans = absl::InlinedVector<ql::span<const T>, numInlinedColumns>;
+  using ViewSpans = absl::InlinedVector<ConstColumnRef, numInlinedColumns>;
   using Data = std::conditional_t<isView, ViewSpans, Storage>;
   using Allocator = decltype(std::declval<ColumnStorage&>().get_allocator());
 
@@ -347,7 +355,7 @@ class IdTable {
   // TODO<joka921, C++23> Use the multidimensional subscript operator.
   // TODO<joka921, C++23> Use explicit object parameters ("deducing this").
   CPP_template(typename = void)(requires(!isView))
-  T& operator()(size_t row, size_t column) {
+  reference operator()(size_t row, size_t column) {
     AD_EXPENSIVE_CHECK(column < data().size(), [&]() {
       return absl::StrCat(row, " , ", column, ", ", data().size(), " ",
                           numColumns(), ", ", numStaticColumns);
@@ -355,7 +363,7 @@ class IdTable {
     AD_EXPENSIVE_CHECK(row < data().at(column).size());
     return data()[column][row];
   }
-  const T& operator()(size_t row, size_t column) const {
+  const_reference operator()(size_t row, size_t column) const {
     return data()[column][row];
   }
 
@@ -363,17 +371,17 @@ class IdTable {
   // Throw if the row or the column is out of bounds. See the note for
   // `operator()` above.
   CPP_template(typename = void)(requires(!isView))
-  T& at(size_t row, size_t column) {
+  reference at(size_t row, size_t column) {
     return data().at(column).at(row);
   }
   // TODO<C++26> Remove overload for `isView` and drop requires clause.
   CPP_template(typename = void)(requires(!isView))
-  const T& at(size_t row, size_t column) const {
+  const_reference at(size_t row, size_t column) const {
     return data().at(column).at(row);
   }
   // `std::span::at` is a C++26 feature, so we have to implement it ourselves.
   CPP_template(typename = void)(requires(isView))
-  const T& at(size_t row, size_t column) const {
+  const_reference at(size_t row, size_t column) const {
     const auto& col = data().at(column);
     AD_CONTRACT_CHECK(row < col.size());
     return col[row];
@@ -644,7 +652,7 @@ class IdTable {
   // requiring an already-existing owning `IdTable`. This is used e.g. to
   // build a view directly from spans that were obtained via zero-copy
   // deserialization from a buffer (see `zeroCopyDeserializeToSpan` in
-  // `util/Serializer/SerializeVector.h`). The caller is responsible for
+  // `util/serializer/SerializeVector.h`). The caller is responsible for
   // ensuring that the memory backing `columns` outlives the returned view.
   CPP_template(typename = void)(requires(isView))
   static IdTable fromColumns(ViewSpans columns, size_t numColumns,
@@ -666,10 +674,9 @@ class IdTable {
     AD_CONTRACT_CHECK(offset + size <= numRows_);
     auto viewSpans = ::ranges::to<ViewSpans>(
         ad_utility::allView(getColumns()) |
-        ql::views::transform(
-            [offset, size](const auto& col) -> ql::span<const T> {
-              return col.subspan(offset, size);
-            }));
+        ql::views::transform([offset, size](const auto& col) -> ConstColumnRef {
+          return col.subspan(offset, size);
+        }));
     return IdTable<T, NumColumns, ColumnStorage, IsView::True>{
         std::move(viewSpans), numColumns_, size, allocator_};
   }
@@ -818,6 +825,38 @@ class IdTable {
     erase(it, it + 1);
   }
 
+  // Keep only those of the rows `beginIdx + i` for which `isKept[i]` is true,
+  // and erase the others. The kept rows stay in the same order, the rows before
+  // `beginIdx` are not changed. Requires `beginIdx + isKept.size() == size()`.
+  CPP_member auto keepOnlyRows(size_t beginIdx, ql::span<const char> isKept)
+      -> CPP_ret(void)(requires(!isView)) {
+    AD_CONTRACT_CHECK(beginIdx + isKept.size() == size());
+    // The rows before the first erased row stay where they are, the following
+    // runs of kept rows are moved forward (as intervals of indices in
+    // `isKept`).
+    const auto end = isKept.end();
+    const auto firstErased = ql::ranges::find(isKept.begin(), end, 0);
+    struct Run {
+      size_t beginIdx_;
+      size_t endIdx_;
+    };
+    std::vector<Run> runs;
+    for (auto it = ql::ranges::find(firstErased, end, 1); it != end;) {
+      const auto runEnd = ql::ranges::find(it, end, 0);
+      runs.push_back(Run{static_cast<size_t>(it - isKept.begin()),
+                         static_cast<size_t>(runEnd - isKept.begin())});
+      it = ql::ranges::find(runEnd, end, 1);
+    }
+    for (auto& column : data()) {
+      auto target = column.begin() + beginIdx + (firstErased - isKept.begin());
+      for (const Run& run : runs) {
+        target = std::copy(column.begin() + beginIdx + run.beginIdx_,
+                           column.begin() + beginIdx + run.endIdx_, target);
+      }
+    }
+    resize(beginIdx + ql::ranges::count(isKept, 1));
+  }
+
   // Add all entries from the `table` at the end of this IdTable.
   // If `beginIdx` and/or `endIdx` are specified, then only the subrange
   // `[beginIdx, endIdx)` from the input is taken.
@@ -917,16 +956,21 @@ class IdTable {
     return true;
   }
 
-  // Get the `i`-th column. It is stored contiguously in memory.
+  // Get the `i`-th column as a `ColumnRef` (see `ColumnStorageTraits`). For a
+  // `std::vector` this is a `ql::span` of its contiguous `Id`s, for the split
+  // columns a view of their two arrays (payloads and datatypes).
   CPP_template(typename = void)(requires(!isView))
-  ql::span<T> getColumn(size_t i) {
-    return {data().at(i)};
+  ColumnRef getColumn(size_t i) {
+    return static_cast<ColumnRef>(data().at(i));
   }
-  ql::span<const T> getColumn(size_t i) const { return {data().at(i)}; }
+
+  ConstColumnRef getColumn(size_t i) const {
+    return static_cast<ConstColumnRef>(data().at(i));
+  }
 
   // Return all the columns as a `std::vector` (if `isDynamic`) or as a
-  // `std::array` (else). The elements of the vector/array are `ql::span<T>`
-  // or `ql::span<const T>`, depending on whether `this` is const.
+  // `std::array` (else). The elements of the vector/array are `ColumnRef`
+  // or `ConstColumnRef`, depending on whether `this` is const.
   auto getColumns() { return getColumnsImpl(*this); }
   auto getColumns() const { return getColumnsImpl(*this); }
 
@@ -943,12 +987,10 @@ class IdTable {
     if constexpr (isDynamic) {
       // TODO<joka921, for the dynamic case we could maybe use a vector with
       // a small buffer optimization or a fixed maximal size from folly etc.
-      std::vector<Column> columns;
-      columns.reserve(self.numColumns());
-      for (size_t i = 0; i < self.numColumns(); ++i) {
-        columns.push_back(self.getColumn(i));
-      }
-      return columns;
+      return ad_utility::integerRange(self.numColumns()) |
+             ql::views::transform(
+                 [&self](size_t i) { return self.getColumn(i); }) |
+             ::ranges::to_vector;
     } else {
       std::array<Column, NumColumns> columns;
       for (size_t i = 0; i < self.numColumns(); ++i) {
@@ -964,7 +1006,20 @@ class IdTable {
 namespace detail {
 using DefaultAllocator =
     ad_utility::default_init_allocator<Id, ad_utility::AllocatorWithLimit<Id>>;
-using IdVector = std::vector<Id, DefaultAllocator>;
+// An owning column of `Id`s with the given `Allocator`: a `std::vector<Id>`, or
+// with `USE_SPLIT_LAYOUT` an `IdColumnVector`, which stores the payloads and
+// the datatypes in two separate arrays.
+#ifndef QLEVER_USE_SPLIT_LAYOUT
+template <typename Allocator>
+using IdColumnStorage = std::vector<Id, Allocator>;
+#else
+template <typename Allocator>
+using IdColumnStorage =
+    columnBasedIdTable::splitLayout::IdColumnVector<Allocator>;
+#endif
+// The storage of a column of an `IdTable`. The types of its columns and
+// elements (`IdColumnRef`, `IdRef` etc. below) follow from it.
+using IdVector = IdColumnStorage<DefaultAllocator>;
 }  // namespace detail
 
 /// The general IdTable class. Can be modified and owns its data. If COLS > 0,
@@ -1076,15 +1131,26 @@ static_assert(!qlever::isProxy<IdTableView<3>>);
 
 // Type aliases for the columns of an `IdTable` (a mutable view, a read-only
 // view, and an owning column) and for the references to a single element (a
-// mutable and a const one). Currently just aliases for `ql::span<Id>`,
-// `ql::span<const Id>`, `std::vector<Id>`, `Id&` and `const Id&`; a later
-// commit switches them to storage-efficient split-column types and proxies,
-// once `IdTable` stores the payload and datatype of each `Id` in separate
-// arrays.
-using IdColumnRef = ql::span<Id>;
-using ConstIdColumnRef = ql::span<const Id>;
-using IdColumn = std::vector<Id>;
-using IdRef = Id&;
-using ConstIdRef = const Id&;
+// mutable and a const one). They follow from the column storage
+// `detail::IdVector`: without `USE_SPLIT_LAYOUT` they are `ql::span<Id>`,
+// `ql::span<const Id>`, `Id&` and `const Id&`. With it, an `IdTable` stores the
+// payload and the datatype of each `Id` in two separate arrays, and they are
+// views of these two arrays and proxies. `IdColumn` is an owning column with
+// the default allocator that is not part of an `IdTable`.
+using IdColumn = detail::IdColumnStorage<std::allocator<Id>>;
+
+namespace detail {
+using IdVectorTraits = columnBasedIdTable::ColumnStorageTraits<IdVector, Id>;
+}  // namespace detail
+
+using IdColumnRef = detail::IdVectorTraits::ColumnRef;
+using ConstIdColumnRef = detail::IdVectorTraits::ConstColumnRef;
+
+// `IdRef` and `ConstIdRef` are the `reference` of the column views and not the
+// `Ref` of the traits. With split columns the former is the full proxy, which
+// can be written through a variable, while `IdTable` hands out the restricted
+// one (see `IdRef.h`).
+using IdRef = IdColumnRef::reference;
+using ConstIdRef = ConstIdColumnRef::reference;
 
 #endif  // QLEVER_SRC_ENGINE_IDTABLE_IDTABLE_H

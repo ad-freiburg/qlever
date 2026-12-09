@@ -39,6 +39,10 @@ class SparqlExpression {
   virtual std::vector<const Variable*> containedVariables(
       bool excludeExists = false) const final;
 
+  // Return the variables that occur in this expression directly, without the
+  // ones of its children. Used by `containedVariables`.
+  virtual ql::span<const Variable> getContainedVariablesNonRecursive() const;
+
   // Return all the variables that occur in the expression, but are not
   // aggregated. These variables must be grouped in a GROUP BY. The default
   // implementation works for aggregate expressions (which never have
@@ -84,9 +88,10 @@ class SparqlExpression {
   // or `STRUUID()`). Every concrete subclass must implement this explicitly.
   [[nodiscard]] virtual bool isDeterministic() const = 0;
 
-  // Get a short, human-readable identifier for this expression.
-  virtual const std::string& descriptor() const final;
-  virtual std::string& descriptor() final;
+  // Get a short, human-readable identifier for this expression. The two
+  // overloads must only be overridden jointly.
+  virtual const std::string& descriptor() const;
+  virtual std::string& descriptor();
 
   // For the pattern trick we need to know, whether this expression
   // is a non-distinct count of a single variable. In this case we return
@@ -137,6 +142,10 @@ class SparqlExpression {
   // implementation returns `false`.
   virtual bool isConstantExpression() const;
 
+  // Return the value of this expression if it is a simple constant, else
+  // `std::nullopt`. Default implementation returns `std::nullopt`.
+  virtual std::optional<TripleComponent> getConstantValue() const;
+
   // Returns true iff this expression is a STR(...) expression.  Default
   // implementation returns `false`.
   virtual bool isStrExpression() const;
@@ -160,9 +169,8 @@ class SparqlExpression {
   // The result is passed in as a reference to simplify the recursive
   // implementation.
   virtual void getExistsExpressions(
-      std::vector<const SparqlExpression*>& result) const final;
-  virtual void getExistsExpressions(
-      std::vector<SparqlExpression*>& result) final;
+      std::vector<const SparqlExpression*>& result) const;
+  virtual void getExistsExpressions(std::vector<SparqlExpression*>& result);
 
   // __________________________________________________________________________
   virtual ~SparqlExpression() = default;
@@ -180,8 +188,15 @@ class SparqlExpression {
 
   // Return true if this expression or any of its ancestors in the expression
   // tree is an aggregate. For an example usage see the `LiteralExpression`
-  // class.
-  bool isInsideAggregate() const;
+  // class. Must only be overridden jointly with `setIsInsideAggregate`.
+  virtual bool isInsideAggregate() const;
+
+  // After calling this function, `isInsideAggregate()` returns true for this
+  // expression as well as for all its descendants. This function must be
+  // called by all child classes that are aggregate expressions, and is
+  // forwarded by expressions that wrap another one. Must only be overridden
+  // jointly with `isInsideAggregate`.
+  virtual void setIsInsideAggregate();
 
   // Return true iff this expression is evaluated on aggregated data, i.e. it is
   // part of a GROUP BY but not inside an aggregate. In this case the expression
@@ -191,17 +206,7 @@ class SparqlExpression {
  private:
   virtual ql::span<SparqlExpression::Ptr> childrenImpl() = 0;
 
-  // Helper function for strings(). Get all variables, iris, and string literals
-  // that are included in this expression directly, ignoring possible child
-  // expressions.
-  virtual ql::span<const Variable> getContainedVariablesNonRecursive() const;
-
  protected:
-  // After calling this function, `isInsideAlias()` (see below) returns true for
-  // this expression as well as for all its descendants. This function must be
-  // called by all child classes that are aggregate expressions.
-  virtual void setIsInsideAggregate() final;
-
   // Helper for `isDeterministic()` in subclasses: return true iff every direct
   // child of this expression is deterministic.
   bool areChildrenDeterministic() const;

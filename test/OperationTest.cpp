@@ -8,26 +8,30 @@
 
 #include <optional>
 
-#include "engine/Bind.h"
-#include "engine/IndexScan.h"
-#include "engine/Join.h"
+#include "./util/LocalVocabTestHelpers.h"
 #include "engine/MaterializedViews.h"
 #include "engine/NamedResultCache.h"
-#include "engine/NeutralElementOperation.h"
-#include "engine/NeutralOptional.h"
-#include "engine/OptionalJoin.h"
-#include "engine/Sort.h"
-#include "engine/Union.h"
 #include "engine/ValuesForTesting.h"
+#include "engine/operation/Bind.h"
+#include "engine/operation/IndexScan.h"
+#include "engine/operation/Join.h"
+#include "engine/operation/NeutralElementOperation.h"
+#include "engine/operation/NeutralOptional.h"
+#include "engine/operation/OptionalJoin.h"
+#include "engine/operation/Sort.h"
+#include "engine/operation/Union.h"
 #include "engine/sparqlExpressions/LiteralExpression.h"
 #include "engine/sparqlExpressions/RandomExpression.h"
 #include "engine/sparqlExpressions/SparqlExpressionPimpl.h"
 #include "global/RuntimeParameters.h"
+#include "util/ContainersWithAllocator.h"
 #include "util/GTestHelpers.h"
 #include "util/IdTableHelpers.h"
 #include "util/IndexTestHelpers.h"
 #include "util/OperationTestHelpers.h"
 #include "util/RuntimeParametersTestHelpers.h"
+
+using ad_utility::testing::makeLocalVocab;
 
 static constexpr auto executor = &ad_utility::testing::singleThreadExecutor;
 
@@ -178,7 +182,7 @@ TEST(OperationTest, limitPushdownClonesOnlySharedChildren) {
 
   testPushdown([qec](auto children) {
     return std::make_unique<Sort>(qec, std::move(children.at(0)),
-                                  std::vector<ColumnIndex>{0});
+                                  colIndices({0}));
   });
   testPushdown([qec](auto children) {
     using namespace sparqlExpression;
@@ -382,8 +386,8 @@ TEST_F(OperationTestFixture, verifyCachePreventsInProgressState) {
 TEST_F(OperationTestFixture, getPrecomputedResultBecauseSiblingOfService) {
   // If a precomputedResult is set, it will be returned by `getResult`
   auto idTable = makeIdTableFromVector({{1, 6, 0}, {2, 5, 0}, {3, 4, 0}});
-  auto result = std::make_shared<const Result>(
-      idTable.clone(), std::vector<ColumnIndex>{0}, LocalVocab{});
+  auto result = std::make_shared<const Result>(idTable.clone(), colIndices({0}),
+                                               makeLocalVocab());
   operation.precomputedResultBecauseSiblingOfService() =
       std::make_optional(result);
   EXPECT_EQ(operation.getResult(), result);
@@ -539,6 +543,49 @@ TEST(Operation, createRuntimInfoFromEstimates) {
   EXPECT_EQ(operation.runtimeInfo().details_["offset"], 3);
 }
 
+// Test that the clone of an operation has its own `RuntimeInformation`, and
+// that the `RuntimeInformation` of an operation contains each child exactly
+// once, also when the operation is cloned or occurs twice in a tree.
+TEST(Operation, runtimeInformationOfClonedAndSharedOperations) {
+  auto* qec = getQec();
+  // A `UNION` of two small tables and a clone of it.
+  auto makeChild = [qec]() {
+    return ad_utility::makeExecutionTree<ValuesForTesting>(
+        qec, makeIdTableFromVector({{1}, {2}}),
+        std::vector<std::optional<Variable>>{Variable{"?a"}});
+  };
+  auto unionTree =
+      ad_utility::makeExecutionTree<Union>(qec, makeChild(), makeChild());
+  auto cloneTree = unionTree->clone();
+  auto getInfo = [](const std::shared_ptr<QueryExecutionTree>& tree) {
+    return tree->getRootOperation()->getRuntimeInfoPointer();
+  };
+  auto getChildInfo = [](const std::shared_ptr<QueryExecutionTree>& tree) {
+    auto* child = tree->getRootOperation()->getChildren().at(0);
+    return child->getRootOperation()->getRuntimeInfoPointer();
+  };
+
+  // The clone and its children have their own `RuntimeInformation`.
+  EXPECT_NE(getInfo(unionTree), getInfo(cloneTree));
+  EXPECT_NE(getChildInfo(unionTree), getChildInfo(cloneTree));
+
+  // In a tree with the original and the clone, each of the two has its two
+  // children.
+  Union root{qec, unionTree, cloneTree};
+  root.createRuntimeInfoFromEstimates(root.getRuntimeInfoPointer());
+  EXPECT_EQ(root.runtimeInfo().children_.size(), 2u);
+  EXPECT_EQ(getInfo(unionTree)->children_.size(), 2u);
+  EXPECT_EQ(getInfo(cloneTree)->children_.size(), 2u);
+
+  // In a tree where the same subtree occurs twice, the subtree still has its
+  // two children.
+  Union rootWithSharedChild{qec, unionTree, unionTree};
+  rootWithSharedChild.createRuntimeInfoFromEstimates(
+      rootWithSharedChild.getRuntimeInfoPointer());
+  EXPECT_EQ(rootWithSharedChild.runtimeInfo().children_.size(), 2u);
+  EXPECT_EQ(getInfo(unionTree)->children_.size(), 2u);
+}
+
 // _____________________________________________________________________________
 TEST(Operation, lazilyEvaluatedOperationIsNotCached) {
   using V = Variable;
@@ -557,6 +604,7 @@ TEST(Operation, lazilyEvaluatedOperationIsNotCached) {
 
 // _____________________________________________________________________________
 TEST(Operation, updateRuntimeStatsWorksCorrectly) {
+  using ExternalLimit = Operation::ExternalLimit;
   auto qec = getQec();
   auto idTable = makeIdTableFromVector({{3, 4}, {7, 8}, {9, 123}});
   ValuesForTesting valuesForTesting{
@@ -565,7 +613,7 @@ TEST(Operation, updateRuntimeStatsWorksCorrectly) {
   auto& rti = valuesForTesting.runtimeInfo();
 
   // Test operation with built-in filter
-  valuesForTesting.externalLimitApplied_ = false;
+  valuesForTesting.externalLimit_ = ExternalLimit::NOT_APPLIED;
   valuesForTesting.updateRuntimeStats(false, 11, 13, 17ms);
 
   EXPECT_EQ(rti.numCols_, 13);
@@ -574,15 +622,12 @@ TEST(Operation, updateRuntimeStatsWorksCorrectly) {
   EXPECT_EQ(rti.originalTotalTime_, 17ms);
   EXPECT_EQ(rti.originalOperationTime_, 17ms);
 
-  // Test built-in filter
-  valuesForTesting.externalLimitApplied_ = false;
-  valuesForTesting.updateRuntimeStats(true, 5, 3, 7ms);
-
-  EXPECT_EQ(rti.numCols_, 13);
+  // The stats of a limit can only be updated if a limit is applied externally.
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      valuesForTesting.updateRuntimeStats(true, 5, 3, 7ms),
+      ::testing::HasSubstr("externalLimit_ != ExternalLimit::NOT_APPLIED"));
   EXPECT_EQ(rti.numRows_, 11);
-  EXPECT_EQ(rti.totalTime_, 17ms + 7ms);
-  EXPECT_EQ(rti.originalTotalTime_, 17ms + 7ms);
-  EXPECT_EQ(rti.originalOperationTime_, 17ms + 7ms);
+  EXPECT_EQ(rti.totalTime_, 17ms);
 
   rti.children_ = {std::make_shared<RuntimeInformation>()};
   rti.numCols_ = 0;
@@ -592,7 +637,7 @@ TEST(Operation, updateRuntimeStatsWorksCorrectly) {
   auto& childRti = *rti.children_.at(0);
 
   // Test operation with external filter
-  valuesForTesting.externalLimitApplied_ = true;
+  valuesForTesting.externalLimit_ = ExternalLimit::APPLIED_WITH_LIMIT_ROW;
   valuesForTesting.updateRuntimeStats(false, 31, 37, 41ms);
 
   EXPECT_EQ(rti.numCols_, 0);
@@ -608,7 +653,7 @@ TEST(Operation, updateRuntimeStatsWorksCorrectly) {
   EXPECT_EQ(childRti.originalOperationTime_, 41ms);
 
   // Test external filter
-  valuesForTesting.externalLimitApplied_ = true;
+  valuesForTesting.externalLimit_ = ExternalLimit::APPLIED_WITH_LIMIT_ROW;
   valuesForTesting.updateRuntimeStats(true, 19, 23, 29ms);
 
   EXPECT_EQ(rti.numCols_, 23);
@@ -623,6 +668,29 @@ TEST(Operation, updateRuntimeStatsWorksCorrectly) {
   EXPECT_EQ(childRti.originalTotalTime_, 41ms);
   EXPECT_EQ(childRti.originalOperationTime_, 41ms);
 
+  rti.numCols_ = 0;
+  rti.numRows_ = 0;
+  rti.totalTime_ = 0ms;
+
+  // Test operation with external filter, but without a `LIMIT` row
+  // (`LimitOffsetHandling::PARTIAL`). The rows are not counted and the child
+  // is not touched.
+  valuesForTesting.externalLimit_ = ExternalLimit::APPLIED_WITHOUT_LIMIT_ROW;
+  valuesForTesting.updateRuntimeStats(false, 43, 47, 53ms);
+
+  EXPECT_EQ(rti.numCols_, 0);
+  EXPECT_EQ(rti.numRows_, 0);
+  EXPECT_EQ(rti.totalTime_, 53ms);
+  EXPECT_EQ(childRti.numRows_, 31);
+  EXPECT_EQ(childRti.totalTime_, 41ms);
+
+  // Test external filter without a `LIMIT` row.
+  valuesForTesting.updateRuntimeStats(true, 19, 23, 29ms);
+
+  EXPECT_EQ(rti.numCols_, 23);
+  EXPECT_EQ(rti.numRows_, 19);
+  EXPECT_EQ(rti.totalTime_, 53ms + 29ms);
+
   // The total time of an optimized out child is updated from its children,
   // which might have been computed after the child was optimized out.
   auto grandchild = std::make_shared<RuntimeInformation>();
@@ -632,7 +700,7 @@ TEST(Operation, updateRuntimeStatsWorksCorrectly) {
   optimizedOutChild->children_ = {grandchild};
   rti.children_ = {optimizedOutChild};
   rti.totalTime_ = 0ms;
-  valuesForTesting.externalLimitApplied_ = false;
+  valuesForTesting.externalLimit_ = ExternalLimit::NOT_APPLIED;
   valuesForTesting.updateRuntimeStats(false, 1, 1, 7ms);
 
   EXPECT_EQ(optimizedOutChild->totalTime_, 5ms);
@@ -648,7 +716,7 @@ TEST(Operation, updateRuntimeInformationUpdatesOptimizedOutChildren) {
             ad_utility::makeExecutionTree<ValuesForTesting>(
                 qec, makeIdTableFromVector({{1}}),
                 std::vector<std::optional<Variable>>{Variable{"?x"}}),
-            {0}};
+            colIndices({0})};
   // The child of the `Sort` was optimized out, but its own child is only
   // computed afterwards.
   auto& childRti = sort.getChildren().at(0)->getRootOperation()->runtimeInfo();
@@ -684,7 +752,7 @@ TEST(Operation, verifyRuntimeInformationIsUpdatedForLazyOperations) {
   std::vector<IdTable> idTablesVector{};
   idTablesVector.push_back(makeIdTableFromVector({{3, 4}}));
   idTablesVector.push_back(makeIdTableFromVector({{7, 8}}));
-  LocalVocab localVocab{};
+  LocalVocab localVocab = makeLocalVocab();
   localVocab.getIndexAndAddIfNotContained(LocalVocabEntry{
       ad_utility::triple_component::Literal::literalWithoutQuotes("Test"),
       qec->getLocalVocabContext()});
@@ -823,16 +891,16 @@ TEST(Operation, ensureSignalUpdateIsOnlyCalledEvery50msAndAtTheEnd) {
   auto operationPtr = std::make_shared<CustomGeneratorOperation>(
       &context, [](const IdTable& idTable) -> Result::Generator {
         std::this_thread::sleep_for(50ms);
-        co_yield {idTable.clone(), LocalVocab{}};
+        co_yield {idTable.clone(), makeLocalVocab()};
         // This one should not trigger because it's below the 50ms threshold
         std::this_thread::sleep_for(30ms);
-        co_yield {idTable.clone(), LocalVocab{}};
+        co_yield {idTable.clone(), makeLocalVocab()};
         std::this_thread::sleep_for(30ms);
-        co_yield {idTable.clone(), LocalVocab{}};
+        co_yield {idTable.clone(), makeLocalVocab()};
         // This one should not trigger directly, but trigger because it's the
         // last one
         std::this_thread::sleep_for(30ms);
-        co_yield {idTable.clone(), LocalVocab{}};
+        co_yield {idTable.clone(), makeLocalVocab()};
       }(idTable));
   auto& operation = *operationPtr;
 
@@ -858,7 +926,7 @@ TEST(Operation, verifyTimeAfterLastChunkIsAddedToRuntimeInformation) {
   auto idTable = makeIdTableFromVector({{}});
   auto operationPtr = std::make_shared<CustomGeneratorOperation>(
       getQec(), [](const IdTable& idTable) -> Result::Generator {
-        co_yield {idTable.clone(), LocalVocab{}};
+        co_yield {idTable.clone(), makeLocalVocab()};
         // Work that is done after the last chunk, e.g. a filter that discards
         // the remaining input, has to be accounted for, too.
         std::this_thread::sleep_for(5ms);
@@ -900,8 +968,8 @@ TEST(Operation, ensureSignalUpdateIsCalledAtTheEndOfPartialConsumption) {
       [&](std::string) { ++updateCallCounter; }};
   auto operationPtr = std::make_shared<CustomGeneratorOperation>(
       &context, [](const IdTable& idTable) -> Result::Generator {
-        co_yield {idTable.clone(), LocalVocab{}};
-        co_yield {idTable.clone(), LocalVocab{}};
+        co_yield {idTable.clone(), makeLocalVocab()};
+        co_yield {idTable.clone(), makeLocalVocab()};
       }(idTable));
   auto& operation = *operationPtr;
 
@@ -1133,7 +1201,7 @@ TEST(OperationTest, disableCachingForOperation) {
   ValuesForTesting valuesForTesting{
       qec, std::move(idTablesVector), {Variable{"?x"}, Variable{"?y"}}, true};
 
-  QueryCacheKey cacheKey{valuesForTesting.getCacheKey(),
+  QueryCacheKey cacheKey{std::string{valuesForTesting.getCacheKey()},
                          qec->locatedTriplesState().index_};
 
   // By default, the result of `valuesForTesting` is cached because it is
@@ -1176,7 +1244,7 @@ TEST(OperationTest, disableCachingGlobally) {
 
   EXPECT_THAT(valuesForTesting.getCacheKey(), ::testing::IsEmpty());
 
-  QueryCacheKey cacheKey{valuesForTesting.getCacheKey(),
+  QueryCacheKey cacheKey{std::string{valuesForTesting.getCacheKey()},
                          qec->locatedTriplesState().index_};
 
   // Initially not contained in the cache (because we cleared the cache).
@@ -1226,8 +1294,8 @@ TEST(OperationTest, isDeterministicPropagatesFromChildren) {
   EXPECT_FALSE(randBindTree->getRootOperation()->isDeterministic());
 
   // Wrapping it in a Sort still yields non-deterministic.
-  auto sortedTree = ad_utility::makeExecutionTree<Sort>(
-      qec, randBindTree, std::vector<ColumnIndex>{});
+  auto sortedTree =
+      ad_utility::makeExecutionTree<Sort>(qec, randBindTree, colIndices({}));
   EXPECT_FALSE(sortedTree->getRootOperation()->isDeterministic());
 }
 
@@ -1315,4 +1383,27 @@ TEST(Operation, makeDistinctTreeDefaultRequiresNotAlreadyDistinct) {
 
   ASSERT_FALSE(scanOp.isDistinctBy(SC{0}));
   EXPECT_EQ(scanOp.makeDistinctTree(SC{0}), std::nullopt);
+}
+
+// Test that the cache keys of operations and the cache key stored in a
+// `QueryExecutionTree` are allocated with the allocator of the query and thus
+// count toward its memory limit.
+TEST(Operation, cacheKeysRespectMemoryLimit) {
+  auto qec = getQec();
+  auto op = std::make_shared<ValuesForTesting>(
+      qec, makeIdTableFromVector({{1}}),
+      std::vector<std::optional<Variable>>{Variable{"?x"}});
+
+  QueryExecutionTree tree{qec, op};
+  const auto& allocator = qec->getAllocator();
+  EXPECT_EQ(tree.getCacheKey().get_allocator(), allocator);
+  EXPECT_EQ(op->getCacheKey().get_allocator(), allocator);
+
+  // Use up all the memory that is left.
+  std::vector<Id, ad_utility::AllocatorWithLimit<Id>> blocker(
+      allocator.amountMemoryLeft().getBytes() / sizeof(Id), allocator);
+  EXPECT_THROW(op->getCacheKey(),
+               ad_utility::detail::AllocationExceedsLimitException);
+  EXPECT_THROW((QueryExecutionTree{qec, op}),
+               ad_utility::detail::AllocationExceedsLimitException);
 }

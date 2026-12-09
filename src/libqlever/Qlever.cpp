@@ -30,8 +30,10 @@
 #include "index/IndexRebuilder.h"
 #include "index/TextIndexBuilder.h"
 #include "libqlever/QleverTypes.h"
+#include "libqlever/blobDiff/TurtleDelta.h"
 #include "parser/SparqlParser.h"
 #include "util/Exception.h"
+#include "util/FairShareExecutor.h"
 #include "util/File.h"
 #include "util/FilesystemHelpers.h"
 #include "util/GlobalExecutor.h"
@@ -41,38 +43,21 @@
 
 namespace qlever {
 
-namespace {
-// Read the complete contents of the blob file with the given `filename`. The
-// buffer is not zero-initialized, because it is completely overwritten by the
-// read.
-std::vector<char, ad_utility::default_init_allocator<char>>
-readCompressedBlobFile(const std::string& filename) {
-  // A directory can be opened like a file, but its size is reported as the
-  // maximal file size, which we must not try to allocate.
-  if (!ql::filesystem::is_regular_file(filename)) {
-    throw std::runtime_error{
-        absl::StrCat("The blob file \"", filename,
-                     "\" does not exist or is not a regular file")};
-  }
-  ad_utility::File file{filename, "r"};
-  std::vector<char, ad_utility::default_init_allocator<char>> compressedBlob(
-      file.sizeOfFile());
-  auto numBytesRead =
-      file.read(compressedBlob.data(), compressedBlob.size(), 0);
-  AD_CORRECTNESS_CHECK(
-      static_cast<size_t>(numBytesRead) == compressedBlob.size(), [&]() {
-        return absl::StrCat("Could not read the complete blob file \"",
-                            filename, "\" (expected ", compressedBlob.size(),
-                            " bytes, but read ", numBytesRead,
-                            "), was it modified while it was being read?");
-      });
-  return compressedBlob;
-}
-}  // namespace
+// _____________________________________________________________________________
+Qlever::Qlever(const EngineConfig& config, bool skipLoading)
+    : Qlever(config, skipLoading, ad_utility::globalExecutor(),
+             ad_utility::globalExecutorNumThreads()) {}
 
 // _____________________________________________________________________________
 Qlever::Qlever(const EngineConfig& config, bool skipLoading,
-               qlever::Executor executor)
+               Allocator<Id> allocator)
+    : Qlever(config, skipLoading, std::move(allocator),
+             ad_utility::globalExecutor(),
+             ad_utility::globalExecutorNumThreads()) {}
+
+// _____________________________________________________________________________
+Qlever::Qlever(const EngineConfig& config, bool skipLoading,
+               qlever::Executor executor, size_t executorNumThreads)
     : Qlever(config, skipLoading,
              qlever::makeAllocatorWithLimit<Id>(
                  config.memoryLimit_.value_or(DEFAULT_MEM_FOR_QUERIES),
@@ -80,15 +65,15 @@ Qlever::Qlever(const EngineConfig& config, bool skipLoading,
                    cache_.makeRoomAsMuchAsPossible(MAKE_ROOM_SLACK_FACTOR *
                                                    numMemoryToAllocate);
                  }),
-             std::move(executor)) {
+             std::move(executor), executorNumThreads) {
   // Mirror the configured memory limit in the runtime parameter
   // `memory-for-queries`, and apply later changes of the parameter to the
   // allocator as the difference to the current limit. Registering triggers
   // the action once, which is a no-op because the difference is zero.
   //
   // NOTE: The action holds an owning copy of the allocator, which shares the
-  // limit with `allocator_` and keeps it alive, so the action never dangles,
-  // also not after this instance is destroyed.
+  // limit with `allocator_` and keeps it alive, so the action never dangles.
+  // The destructor removes the action again.
   auto memoryLimit = config.memoryLimit_.value_or(DEFAULT_MEM_FOR_QUERIES);
   auto runtimeParameters = globalRuntimeParameters.wlock();
   runtimeParameters->memoryForQueries_.set(memoryLimit);
@@ -106,10 +91,12 @@ Qlever::Qlever(const EngineConfig& config, bool skipLoading,
 
 // _____________________________________________________________________________
 Qlever::Qlever(const EngineConfig& config, bool skipLoading,
-               Allocator<Id> allocator, qlever::Executor executor)
+               Allocator<Id> allocator, qlever::Executor executor,
+               size_t executorNumThreads)
     : owningAllocator_{std::move(allocator)},
       allocator_{owningAllocator_.nonOwningCopy()},
-      executor_{std::move(executor)},
+      executor_{ad_utility::makeFairShareExecutor(std::move(executor),
+                                                  executorNumThreads)},
       indexAndViews_{std::allocate_shared<IndexAndViews>(
           allocator_, Index{allocator_}, MaterializedViewsManager{allocator_})},
       enablePatternTrick_{!config.noPatterns_},
@@ -126,6 +113,21 @@ Qlever::Qlever(const EngineConfig& config, bool skipLoading,
       [this](ad_utility::MemorySize newValue) {
         cache_.setMaxSizeSingleEntry(newValue);
       });
+
+  // Split the threads of the `executor_` between the background work (e.g. an
+  // index rebuild) and the foreground work according to the runtime parameter
+  // `background-thread-share-percent`. The action holds a copy of the
+  // executor, which keeps the scheduler alive, so it never dangles. The
+  // destructor removes it again.
+  globalRuntimeParameters.wlock()
+      ->backgroundThreadSharePercent_.setOnUpdateAction(
+          [executor = executor_](double percent) {
+            double share = percent / 100.0;
+            ad_utility::setFairShare(
+                executor, ad_utility::FairShareClass::Background, share);
+            ad_utility::setFairShare(
+                executor, ad_utility::FairShareClass::Foreground, 1.0 - share);
+          });
 
   // The memory limit of a caller-provided allocator is unknown, so only the
   // other constructor binds the runtime parameter `memory-for-queries` to the
@@ -154,8 +156,12 @@ Qlever::Qlever(const EngineConfig& config, bool skipLoading,
     const auto& filename = config.compressedBlobFilename_.value();
     AD_LOG_INFO << "Loading the index from the blob file \"" << filename
                 << "\" ..." << std::endl;
+    // The buffer is not zero-initialized, because it is completely
+    // overwritten by the read.
     deserializeVocabAndNamedCacheFromCompressedBlob(
-        readCompressedBlobFile(filename));
+        qlever::util::readBinaryFile<
+            std::vector<char, ad_utility::default_init_allocator<char>>>(
+            filename));
     loadedFromBlob_ = true;
   } else {
     index.usePatterns() = enablePatternTrick_;
@@ -192,6 +198,16 @@ Qlever::Qlever(const EngineConfig& config, bool skipLoading,
                    << "' failed: " << ex.what() << "." << std::endl;
     }
   }
+}
+
+// _____________________________________________________________________________
+Qlever::~Qlever() {
+  auto runtimeParameters = globalRuntimeParameters.wlock();
+  runtimeParameters->cacheMaxNumEntries_.clearOnUpdateAction();
+  runtimeParameters->cacheMaxSize_.clearOnUpdateAction();
+  runtimeParameters->cacheMaxSizeSingleEntry_.clearOnUpdateAction();
+  runtimeParameters->memoryForQueries_.clearOnUpdateAction();
+  runtimeParameters->backgroundThreadSharePercent_.clearOnUpdateAction();
 }
 
 // _____________________________________________________________________________
@@ -237,7 +253,7 @@ void Qlever::buildIndex(IndexBuilderConfig config) {
   index.usePatterns() = !config.noPatterns_;
   index.setOnDiskBase(config.baseName_);
   index.setKeepTempFiles(config.keepTemporaryFiles_);
-  index.setSettingsFile(config.settingsFile_);
+  index.setSettingsJson(std::move(config.settingsJson_));
   index.loadAllPermutations() = !config.onlyPsoAndPos_;
   index.addHasWordTriples() = config.addHasWordTriples_;
   index.getImpl().setHasWordNormalization(config.hasWordNormalization_);
@@ -323,20 +339,13 @@ std::string Qlever::query(const PlannedQuery& plannedQuery,
 }
 
 // _____________________________________________________________________________
-UpdateMetadata Qlever::applyUpdate(
-    const PlannedQuery& plannedUpdate,
-    ad_utility::SharedCancellationHandle cancellationHandle,
-    DeltaTriples& deltaTriples, ad_utility::timer::TimeTracer& tracer) {
-  throwIfLoadedFromBlob("An update");
-  const auto& qet = plannedUpdate.queryExecutionTree();
-  AD_CORRECTNESS_CHECK(plannedUpdate.parsedQuery().hasUpdateClause());
-  AD_CORRECTNESS_CHECK(&plannedUpdate.getIndex().getImpl() ==
-                       &deltaTriples.getIndex());
-
+UpdateMetadata Qlever::applyToDeltaTriplesImpl(
+    std::string_view operation, DeltaTriples& deltaTriples,
+    absl::FunctionRef<UpdateMetadata(DeltaTriples&)> modification,
+    ad_utility::timer::TimeTracer& tracer) {
+  throwIfLoadedFromBlob(operation);
   DeltaTriplesCount countBefore = deltaTriples.getCounts();
-  UpdateMetadata updateMetadata = ExecuteUpdate::executeUpdate(
-      plannedUpdate.getIndex(), plannedUpdate.parsedQuery(), qet, deltaTriples,
-      cancellationHandle, tracer);
+  UpdateMetadata updateMetadata = modification(deltaTriples);
   updateMetadata.countBefore_ = countBefore;
   updateMetadata.countAfter_ = deltaTriples.getCounts();
 
@@ -349,6 +358,59 @@ UpdateMetadata Qlever::applyUpdate(
   tracer.endTrace("clearCache");
 
   return updateMetadata;
+}
+
+// _____________________________________________________________________________
+UpdateMetadata Qlever::applyUpdate(
+    const PlannedQuery& plannedUpdate,
+    ad_utility::SharedCancellationHandle cancellationHandle,
+    DeltaTriples& deltaTriples, ad_utility::timer::TimeTracer& tracer) {
+  AD_CORRECTNESS_CHECK(plannedUpdate.parsedQuery().hasUpdateClause());
+  AD_CORRECTNESS_CHECK(&plannedUpdate.getIndex().getImpl() ==
+                       &deltaTriples.getIndex());
+  return applyToDeltaTriplesImpl(
+      "An update", deltaTriples,
+      [&plannedUpdate, &cancellationHandle, &tracer](DeltaTriples& triples) {
+        return ExecuteUpdate::executeUpdate(
+            plannedUpdate.getIndex(), plannedUpdate.parsedQuery(),
+            plannedUpdate.queryExecutionTree(), triples, cancellationHandle,
+            tracer);
+      },
+      tracer);
+}
+
+// _____________________________________________________________________________
+UpdateMetadata Qlever::applyTripleDelta(blobDiff::TripleDelta delta) {
+  auto snapshot = indexAndViewsSnapshot();
+  // Both the index of the `snapshot` and the locked index of the `delta` are
+  // alive, so equal addresses mean the same index.
+  auto deltaIndex = delta.index_.lock();
+  if (deltaIndex.get() != &snapshot->index_) {
+    throw std::runtime_error(
+        "The triple delta was not computed for the current index of this "
+        "`Qlever` instance (or that index no longer exists)");
+  }
+  auto handle = std::make_shared<ad_utility::CancellationHandle<>>();
+  // The deletions come first, as in `ExecuteUpdate::executeUpdate`. The sets
+  // are disjoint by construction.
+  auto deleteAndInsert = [&handle, &delta](DeltaTriples& deltaTriples) {
+    if (!delta.toDelete_.empty()) {
+      deltaTriples.deleteTriples<DeltaTriples::Consolidate::No>(
+          handle, std::move(delta.toDelete_));
+    }
+    if (!delta.toInsert_.empty()) {
+      deltaTriples.insertTriples<DeltaTriples::Consolidate::No>(
+          handle, std::move(delta.toInsert_));
+    }
+    deltaTriples.consolidateAll();
+    return UpdateMetadata{};
+  };
+  return snapshot->index_.deltaTriplesManager().modify<UpdateMetadata>(
+      [this, &deleteAndInsert](DeltaTriples& deltaTriples) {
+        return applyToDeltaTriplesImpl("Applying a triple delta", deltaTriples,
+                                       deleteAndInsert,
+                                       ad_utility::timer::DEFAULT_TIME_TRACER);
+      });
 }
 
 // _____________________________________________________________________________
@@ -449,8 +511,8 @@ ParsedQueryAndContext Qlever::parseQuery(
       pinSubtrees, pinResult, disableCaching_, std::move(handle));
 
   auto parsedQuery = SparqlParser::parseQuery(
-      &qecPtr->getIndex().getImpl().encodedIriManager(), std::move(query),
-      datasetClauses);
+      &qecPtr->getIndex().getImpl().encodedIriManager(), allocator(),
+      std::move(query), datasetClauses);
 
   return ParsedQueryAndContext{std::move(parsedQuery), std::move(qecPtr)};
 }
@@ -806,11 +868,11 @@ void Qlever::swapInRebuiltIndex(
   // are not compatible with the freshly built index (their `Id`s refer to
   // the old vocabulary), so they have to be regenerated.
   newIndexAndViews->index_.deltaTriplesManager().modify<void>(
-      [&oldSnapshot, &newSnapshot, &mapping,
+      [&index, &oldSnapshot, &newSnapshot, &mapping,
        &handle](DeltaTriples& deltaTriples) {
         ad_utility::timer::TimeTracer tracer{"swapIndex"};
-        deltaTriples.addFromSnapshotDiff(*oldSnapshot, *newSnapshot, mapping,
-                                         handle, tracer);
+        deltaTriples.addFromSnapshotDiff(index.getImpl(), *oldSnapshot,
+                                         *newSnapshot, mapping, handle, tracer);
       },
       true);
   // Move the old index out of the way and the new index into its final
