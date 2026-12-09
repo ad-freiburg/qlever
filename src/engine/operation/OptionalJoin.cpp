@@ -216,6 +216,7 @@ Result OptionalJoin::computeResult(bool requestLaziness) {
                     !keepJoinColumns_);
   // The optional join implementation does only work if there's just a single
   // join column. This might be extended in the future.
+  //
   // TODO<ninofrey> Support a condition in the lazy join, too, so that the
   // inputs of an `OPTIONAL` with a condition don't have to be materialized.
   bool lazyJoinIsSupported =
@@ -463,14 +464,14 @@ void OptionalJoin::optionalJoin(const IdTableView<0>& left,
   // the pairs that the joins below write. A left row that has partners but no
   // partner that fulfills the condition gets a row with UNDEF on the right.
   //
-  // NOTE: Without UNDEF in the join columns, the joins below write the pairs
+  // NOTE 1: Without UNDEF in the join columns, the joins below write the pairs
   // of a left row consecutively and the left rows in order, so
   // `OptionalJoinConditionFilterInOrder` writes this row in place of its pairs
   // and the result stays sorted. Otherwise,
   // `OptionalJoinConditionFilterOutOfOrder` appends it when the result is moved
   // out of the `rowAdder`.
   //
-  // NOTE: The `rowAdder` owns the filter, `outOfOrderFilter` only observes it
+  // NOTE 2: The `rowAdder` owns the filter, `outOfOrderFilter` only observes it
   // to find out below whether the result has to be sorted.
   const OptionalJoinConditionFilterOutOfOrder* outOfOrderFilter = nullptr;
   if (condition_.has_value()) {
@@ -555,8 +556,9 @@ void OptionalJoin::optionalJoin(const IdTableView<0>& left,
   // Note: the merging only works if we don't have the arbitrary out of order
   // case.
   // TODO<joka921> We only have to do this if the sorting is required.
-  // The rows that the `outOfOrderFilter` writes at the end are out of order as
-  // well.
+  //
+  // NOTE: The rows that the `outOfOrderFilter` writes at the end are out of
+  // order as well.
   const bool isOutOfOrder =
       numOutOfOrder > 0 || (outOfOrderFilter != nullptr &&
                             outOfOrderFilter->numRowsWithoutMatch() > 0);

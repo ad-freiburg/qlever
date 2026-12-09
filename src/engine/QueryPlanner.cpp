@@ -3392,6 +3392,7 @@ bool QueryPlanner::GraphPatternPlanner::handleUnconnectedMinusOrOptional(
   }
   // There is no `OptionalJoin`, which could evaluate the condition of the
   // OPTIONAL, so the condition is applied to the group with a warning.
+  //
   // TODO<ninofrey> Evaluate the condition on all pairs of a row of the
   // preceding patterns and a row of the OPTIONAL, as the SPARQL standard
   // requires.

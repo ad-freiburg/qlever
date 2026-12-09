@@ -209,10 +209,10 @@ struct RuntimeParameters {
   // on the joined rows, as the SPARQL standard requires. Otherwise, they are
   // evaluated on the content of the OPTIONAL alone, with a warning.
   //
-  // NOTE: This is experimental and therefore disabled by default. With a
+  // NOTE 1: This is experimental and therefore disabled by default. With a
   // condition, the `OptionalJoin` is always computed fully materialized.
   //
-  // NOTE: Also if this is set, the condition of an OPTIONAL that shares no
+  // NOTE 2: Also if this is set, the condition of an OPTIONAL that shares no
   // variable with the patterns before it, and a FILTER of the condition that is
   // computed by a `SpatialJoin`, are evaluated on the content of the OPTIONAL
   // alone, with a warning (see `ConditionInGroupReason`).
