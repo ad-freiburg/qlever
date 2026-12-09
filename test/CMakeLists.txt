@@ -375,6 +375,8 @@ addLinkAndDiscoverTestNoLibs(TypeTraitsTest)
 
 addLinkAndDiscoverTest(SparqlExpressionTest sparqlExpressions index engine)
 
+addLinkAndDiscoverTest(SparqlExpressionPimplTest sparqlExpressions index engine)
+
 addLinkAndDiscoverTest(SparqlExpressionMemberFunctionsTest sparqlExpressions index engine)
 
 addLinkAndDiscoverTest(StreamableBodyTest http)
@@ -456,6 +458,10 @@ addLinkAndDiscoverTest(RelationalExpressionTest sparqlParser sparqlExpressions i
 addLinkAndDiscoverTest(CheckUsePatternTrickTest sparqlParser engine)
 
 addLinkAndDiscoverTest(RegexExpressionTest sparqlParser sparqlExpressions index engine sparqlParser)
+
+addLinkAndDiscoverTest(RegexHelpersTest sparqlExpressions)
+
+addLinkAndDiscoverTest(PrefixMatchExpressionTest sparqlExpressions index engine)
 
 addLinkAndDiscoverTest(LocalVocabTest engine)
 

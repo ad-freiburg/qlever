@@ -26,6 +26,7 @@ target_sources(engine PRIVATE
         PathSearch.cpp
         RowNumber.cpp
         RuntimeInformation.cpp
+        RuntimeJoinFilter.cpp
         Service.cpp
         Sort.cpp
         SpatialJoin.cpp
