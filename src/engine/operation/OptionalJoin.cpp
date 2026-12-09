@@ -238,8 +238,8 @@ Result OptionalJoin::computeResult(bool requestLaziness) {
                << leftResult->idTableView().size() << " and "
                << rightResult->idTableView().size() << endl;
 
-  optionalJoin(leftResult->idTableView(), rightResult->idTableView(),
-               _joinColumns, &idTable, implementation_);
+  optionalJoin(leftResult->idTableView(), rightResult->idTableView(), &idTable,
+               implementation_);
 
   checkCancellation();
 
@@ -421,10 +421,9 @@ bool OptionalJoin::columnContainsOnlyKnowledgeGraphNodes(
 }
 
 // ______________________________________________________________
-void OptionalJoin::optionalJoin(
-    const IdTableView<0>& left, const IdTableView<0>& right,
-    ql::span<const std::array<ColumnIndex, 2>> joinColumns, IdTable* result,
-    Implementation implementation) {
+void OptionalJoin::optionalJoin(const IdTableView<0>& left,
+                                const IdTableView<0>& right, IdTable* result,
+                                Implementation implementation) {
   // check for trivial cases
   if (left.empty()) {
     return;
@@ -435,11 +434,14 @@ void OptionalJoin::optionalJoin(
   // columns for UNDEF values.
   if (implementation == Implementation::GeneralCase) {
     implementation =
-        computeImplementationFromIdTables(left, right, joinColumns);
+        computeImplementationFromIdTables(left, right, _joinColumns);
   }
 
-  ad_utility::JoinColumnMapping joinColumnData{
-      joinColumns, left.numColumns(), right.numColumns(), keepJoinColumns_};
+  // The mapping of the columns is that of the children, so `left` and `right`
+  // have to be their results.
+  AD_CORRECTNESS_CHECK(left.numColumns() == _left->getResultWidth() &&
+                       right.numColumns() == _right->getResultWidth());
+  ad_utility::JoinColumnMapping joinColumnData = getJoinColumnMapping();
 
   IdTableView<0> joinColumnsLeft =
       left.asColumnSubsetView(joinColumnData.jcsLeft());
@@ -455,7 +457,7 @@ void OptionalJoin::optionalJoin(
   auto lessThanBoth = ql::ranges::lexicographical_compare;
 
   auto rowAdder = ad_utility::AddCombinedRowToIdTable(
-      joinColumns.size(), leftPermuted, rightPermuted, std::move(*result),
+      _joinColumns.size(), leftPermuted, rightPermuted, std::move(*result),
       cancellationHandle(), keepJoinColumns_, rowAdderBufferSize_);
   // If there is a condition, give the `rowAdder` a filter that evaluates it on
   // the pairs that the joins below write. A left row that has partners but no
@@ -516,7 +518,7 @@ void OptionalJoin::optionalJoin(
   const size_t numOutOfOrder = [&]() {
     auto checkCancellationLambda = cancellationChecker();
     if (implementation == Implementation::OnlyUndefInLastJoinColumnOfLeft) {
-      ad_utility::specialOptionalJoin(joinColumns.size(), joinColumnsLeft,
+      ad_utility::specialOptionalJoin(_joinColumns.size(), joinColumnsLeft,
                                       joinColumnsRight, rowAdderOnIterators,
                                       addOptionalRow, checkCancellationLambda);
       return size_t{0};
@@ -560,7 +562,7 @@ void OptionalJoin::optionalJoin(
                             outOfOrderFilter->numRowsWithoutMatch() > 0);
   if (isOutOfOrder && keepJoinColumns_) {
     std::vector<ColumnIndex> cols;
-    for (size_t i = 0; i < joinColumns.size(); ++i) {
+    for (size_t i = 0; i < _joinColumns.size(); ++i) {
       cols.push_back(i);
     }
     checkCancellation();
@@ -580,9 +582,7 @@ Result OptionalJoin::lazyOptionalJoin(std::shared_ptr<const Result> left,
                     !right->isFullyMaterialized());
   // Currently only supports a single join column.
   AD_CORRECTNESS_CHECK(_joinColumns.size() == 1);
-  ad_utility::JoinColumnMapping joinColMap{
-      _joinColumns, _left->getResultWidth(), _right->getResultWidth(),
-      keepJoinColumns_};
+  ad_utility::JoinColumnMapping joinColMap = getJoinColumnMapping();
 
   auto resultPermutation = joinColMap.permutationResult();
 
@@ -615,9 +615,7 @@ Result OptionalJoin::optionalJoinWithIndexScan(
   AD_CORRECTNESS_CHECK(_joinColumns.size() == 1 ||
                        implementation_ ==
                            Implementation::OnlyUndefInLastJoinColumnOfLeft);
-  ad_utility::JoinColumnMapping joinColMap{
-      _joinColumns, _left->getResultWidth(), _right->getResultWidth(),
-      keepJoinColumns_};
+  ad_utility::JoinColumnMapping joinColMap = getJoinColumnMapping();
 
   auto resultPermutation = joinColMap.permutationResult();
 
@@ -804,21 +802,22 @@ std::unique_ptr<Operation> OptionalJoin::cloneWithNewChildren(
 template <typename Filter>
 std::unique_ptr<Filter> OptionalJoin::makeConditionFilter() const {
   AD_CORRECTNESS_CHECK(condition_.has_value());
-  // The `AddCombinedRowToIdTable` writes the columns in the order [join
-  // columns (if kept), non-join columns of the left, non-join columns of the
-  // right], the condition is evaluated on these rows.
-  ad_utility::JoinColumnMapping mapping{_joinColumns, _left->getResultWidth(),
-                                        _right->getResultWidth(),
-                                        keepJoinColumns_};
-  const auto& permutation = mapping.permutationResult();
+  // The condition is evaluated on the rows that the join algorithms write,
+  // before `permutationResult()` is applied, so the columns of the variables
+  // are mapped to this order.
+  const auto mapping = getJoinColumnMapping();
   VariableToColumnMap columns = computeVariableToColumnMap();
   for (auto& info : columns | ql::views::values) {
-    info.columnIndex_ = permutation.at(info.columnIndex_);
+    info.columnIndex_ = mapping.permutationResult().at(info.columnIndex_);
   }
-  const size_t numKeptJoinColumns = keepJoinColumns_ ? _joinColumns.size() : 0;
-  const size_t firstRightColumnIdx =
-      numKeptJoinColumns + _left->getResultWidth() - _joinColumns.size();
   return std::make_unique<Filter>(*getExecutionContext(), condition_.value(),
-                                  std::move(columns), firstRightColumnIdx,
-                                  cancellationHandle(), allocator());
+                                  std::move(columns), cancellationHandle(),
+                                  allocator());
+}
+
+// _____________________________________________________________________________
+ad_utility::JoinColumnMapping OptionalJoin::getJoinColumnMapping() const {
+  return ad_utility::JoinColumnMapping{_joinColumns, _left->getResultWidth(),
+                                       _right->getResultWidth(),
+                                       keepJoinColumns_};
 }

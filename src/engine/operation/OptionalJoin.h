@@ -12,6 +12,7 @@
 #include "engine/operation/Operation.h"
 #include "engine/sparqlExpressions/SparqlExpressionPimpl.h"
 #include "util/ContainersWithAllocator.h"
+#include "util/joinAlgorithms/JoinColumnMapping.h"
 
 // Forward declaration
 class IndexScan;
@@ -113,11 +114,11 @@ class OptionalJoin : public Operation {
   bool columnContainsOnlyKnowledgeGraphNodes(
       const Variable& variable) const override;
 
-  // Joins two result tables on any number of columns, inserting the special
-  // value `Id::makeUndefined()` for any entries marked as optional.
+  // Joins the results `left` and `right` of the two children on the
+  // `_joinColumns`, inserting the special value `Id::makeUndefined()` for any
+  // entries marked as optional.
   void optionalJoin(
       const IdTableView<0>& left, const IdTableView<0>& right,
-      ql::span<const std::array<ColumnIndex, 2>> joinColumns,
       IdTable* dynResult,
       Implementation implementation = Implementation::GeneralCase);
 
@@ -143,6 +144,10 @@ class OptionalJoin : public Operation {
   [[nodiscard]] bool isDeterministicImpl() const override {
     return !condition_.has_value() || condition_->isDeterministic();
   }
+
+  // Get permutation of input and output columns to apply before and after
+  // joining, as in `JoinImpl::getJoinColumnMapping`.
+  ad_utility::JoinColumnMapping getJoinColumnMapping() const;
 
   // Return a filter that applies the `condition_` to the rows that an
   // `AddCombinedRowToIdTable` writes for this join. `Filter` is one of the

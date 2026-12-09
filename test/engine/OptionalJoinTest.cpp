@@ -41,48 +41,43 @@ auto V = VocabId;
 constexpr auto U = Id::makeUndefined();
 using JoinColumns = std::vector<std::array<ColumnIndex, 2>>;
 
+// Join `inputA` and `inputB` on the `jcls` and check that the result is the
+// `expectedResult`, once with lazy and once with fully materialized inputs.
+// With a single join column, only the latter reach `optionalJoin` (and with it
+// the galloping join).
 void testOptionalJoin(const IdTable& inputA, const IdTable& inputB,
                       JoinColumns jcls, const IdTable& expectedResult) {
   auto* qec = ad_utility::testing::getQec();
-  {
-    IdTable result{inputA.numColumns() + inputB.numColumns() - jcls.size(),
-                   makeAllocator()};
-    // Join a and b on the column pairs 1,2 and 2,1 (entries from columns 1 of
-    // a have to equal those of column 2 of b and vice versa).
-    OptionalJoin{qec, idTableToExecutionTree(qec, inputA),
-                 idTableToExecutionTree(qec, inputB)}
-        .optionalJoin(inputA.asStaticView<0>(), inputB.asStaticView<0>(), jcls,
-                      &result);
-    ASSERT_EQ(expectedResult, result);
+  std::vector<std::optional<Variable>> varsLeft;
+  for (size_t i = 0; i < inputA.numColumns(); ++i) {
+    varsLeft.emplace_back(absl::StrCat("?left_", i));
   }
-
-  {
-    std::vector<std::optional<Variable>> varsLeft;
-    for (size_t i = 0; i < inputA.numColumns(); ++i) {
-      varsLeft.emplace_back(absl::StrCat("?left_", i));
-    }
-    std::vector<std::optional<Variable>> varsRight;
-    for (size_t i = 0; i < inputB.numColumns(); ++i) {
-      varsRight.emplace_back(absl::StrCat("?right_", i));
-    }
-    std::vector<ColumnIndex> leftSorted;
-    std::vector<ColumnIndex> rightSorted;
-    size_t idx = 0;
-    for (auto [left, right] : jcls) {
-      varsLeft.at(left) = Variable(absl::StrCat("?joinColumn_", idx));
-      varsRight.at(right) = Variable(absl::StrCat("?joinColumn_", idx));
-      leftSorted.push_back(left);
-      rightSorted.push_back(right);
-      ++idx;
-    }
+  std::vector<std::optional<Variable>> varsRight;
+  for (size_t i = 0; i < inputB.numColumns(); ++i) {
+    varsRight.emplace_back(absl::StrCat("?right_", i));
+  }
+  std::vector<ColumnIndex> leftSorted;
+  std::vector<ColumnIndex> rightSorted;
+  size_t idx = 0;
+  for (auto [left, right] : jcls) {
+    varsLeft.at(left) = Variable(absl::StrCat("?joinColumn_", idx));
+    varsRight.at(right) = Variable(absl::StrCat("?joinColumn_", idx));
+    leftSorted.push_back(left);
+    rightSorted.push_back(right);
+    ++idx;
+  }
+  for (bool forceFullyMaterialized : {false, true}) {
     auto left = ad_utility::makeExecutionTree<ValuesForTesting>(
-        qec, inputA.clone(), varsLeft, false, std::move(leftSorted));
+        qec, inputA.clone(), varsLeft, false, leftSorted, makeLocalVocab(),
+        std::nullopt, forceFullyMaterialized);
     auto right = ad_utility::makeExecutionTree<ValuesForTesting>(
-        qec, inputB.clone(), varsRight, false, std::move(rightSorted));
+        qec, inputB.clone(), varsRight, false, rightSorted, makeLocalVocab(),
+        std::nullopt, forceFullyMaterialized);
     OptionalJoin opt{qec, left, right};
 
     auto result = opt.computeResultOnlyForTesting();
-    ASSERT_EQ(result.idTableView(), expectedResult);
+    ASSERT_EQ(result.idTableView(), expectedResult)
+        << "forceFullyMaterialized: " << forceFullyMaterialized;
   }
 }
 
@@ -412,6 +407,43 @@ TEST(OptionalJoin, gallopingJoin) {
 
     testOptionalJoin(a, b, jcls, expectedResult);
   }
+}
+
+// Test that a join column which might contain UNDEF, but doesn't, is joined
+// correctly when there is UNDEF in the join column of the other input.
+//
+// NOTE: The `OptionalJoin` then can't choose the implementation from the
+// variables of its inputs, but only from the data, see
+// `computeImplementationFromIdTables`, which here chooses the
+// `specialOptionalJoin` for UNDEF only in the last join column of the left.
+TEST(OptionalJoin, joinColumnThatMightContainUndefButDoesNot) {
+  using Vars = std::vector<std::optional<Variable>>;
+  auto* qec = ad_utility::testing::getQec();
+  // UNDEF in the only join column `?x`. The input is fully materialized,
+  // because otherwise the lazy join is used.
+  auto left = ad_utility::makeExecutionTree<ValuesForTesting>(
+      qec, makeIdTableFromVector({{U}, {20}}), Vars{Variable{"?x"}}, false,
+      std::vector<ColumnIndex>{0}, makeLocalVocab(), std::nullopt, true);
+  // `?x` comes from the right of an inner `OptionalJoin`, so it might contain
+  // UNDEF, but each left row of that join has a match.
+  auto right = ad_utility::makeExecutionTree<OptionalJoin>(
+      qec,
+      ad_utility::makeExecutionTree<ValuesForTesting>(
+          qec, makeIdTableFromVector({{1}, {2}}), Vars{Variable{"?a"}}, false,
+          std::vector<ColumnIndex>{0}),
+      ad_utility::makeExecutionTree<ValuesForTesting>(
+          qec, makeIdTableFromVector({{1, 10}, {2, 20}}),
+          Vars{Variable{"?a"}, Variable{"?x"}}, false,
+          std::vector<ColumnIndex>{0}));
+  OptionalJoin optionalJoin{qec, left, right};
+  ASSERT_EQ(right->getVariableColumns().at(Variable{"?x"}).mightContainUndef_,
+            ColumnIndexAndTypeInfo::PossiblyUndefined);
+
+  // The UNDEF matches both rows of the right, the `20` only the second one.
+  // The columns are `?x ?a`.
+  auto expected = makeIdTableFromVector({{10, 1}, {20, 2}, {20, 2}});
+  auto result = optionalJoin.computeResultOnlyForTesting();
+  EXPECT_EQ(result.idTableView(), expected);
 }
 
 // _____________________________________________________________________________
