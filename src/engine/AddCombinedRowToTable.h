@@ -152,9 +152,8 @@ class AddCombinedRowToIdTable {
     // - `leftColumns`: the columns of the left input that are part of the
     //   result, they are the first columns of `result`,
     // - `leftInput`: the whole current left input, also with the join columns
-    //   if they are not part of the result. Its first columns are the join
-    //   columns, so `leftInput(rowIndices_[0], 0)` is the value of the first
-    //   join column of the left row of a pair.
+    //   if they are not part of the result. Its first `numJoinColumns_`
+    //   columns are the join columns.
     // - `localVocabOfLeftInput`: the local vocab of the `leftInput`, or
     //   `nullptr` if the left input has none (then the caller keeps the values
     //   of the left input alive by other means). It lives as long as the

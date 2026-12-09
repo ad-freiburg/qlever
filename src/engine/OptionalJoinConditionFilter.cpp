@@ -355,21 +355,37 @@ void OptionalJoinConditionFilterOutOfOrder::finishPreviousLeftRows(
   numRowsWithoutMatch_ += finishLeftRowsWithState(result, localVocab);
 }
 
+namespace {
+// The join value of the left row `leftRowIdx` of the `leftInput`, that is, its
+// values in the first `numJoinColumns` columns, as a view.
+auto joinValueOf(const IdTableView<0>& leftInput, size_t leftRowIdx,
+                 size_t numJoinColumns) {
+  return ad_utility::integerRange(numJoinColumns) |
+         ql::views::transform([&leftInput, leftRowIdx](size_t columnIdx) -> Id {
+           return leftInput(leftRowIdx, columnIdx);
+         });
+}
+}  // namespace
+
 // _____________________________________________________________________________
 OptionalJoinConditionFilterSortedByJoinValue::
     OptionalJoinConditionFilterSortedByJoinValue(
         const QueryExecutionContext& qec,
         const sparqlExpression::SparqlExpressionPimpl& condition,
         VariableToColumnMap columns, size_t firstRightColumnIdx,
+        size_t numJoinColumns,
         ad_utility::SharedCancellationHandle cancellationHandle,
         ad_utility::AllocatorWithLimit<Id> allocator)
-    : OptionalJoinConditionFilterWithStatePerLeftRow{
-          qec,
-          condition,
-          std::move(columns),
-          firstRightColumnIdx,
-          std::move(cancellationHandle),
-          std::move(allocator)} {}
+    : OptionalJoinConditionFilterWithStatePerLeftRow{qec,
+                                                     condition,
+                                                     std::move(columns),
+                                                     firstRightColumnIdx,
+                                                     std::move(
+                                                         cancellationHandle),
+                                                     std::move(allocator)},
+      numJoinColumns_{numJoinColumns} {
+  AD_CONTRACT_CHECK(numJoinColumns_ > 0);
+}
 
 // _____________________________________________________________________________
 void OptionalJoinConditionFilterSortedByJoinValue::filterWrittenRows(
@@ -378,13 +394,13 @@ void OptionalJoinConditionFilterSortedByJoinValue::filterWrittenRows(
     const IdTableView<0>& leftInput, const LocalVocab* localVocabOfLeftInput,
     LocalVocab& localVocab) {
   AD_CORRECTNESS_CHECK(leftColumns.numColumns() == firstRightColumnIdx_ &&
-                       leftInput.numColumns() > 0);
+                       leftInput.numColumns() >= numJoinColumns_);
   auto isKept = rowsToKeep(result, beginIdx, matches);
-  auto joinValue = [&leftInput](const auto& pair) {
-    return leftInput(pair.rowIndices_[0], 0);
+  auto joinValue = [this, &leftInput](const auto& pair) {
+    return joinValueOf(leftInput, pair.rowIndices_[0], numJoinColumns_);
   };
   auto haveSameJoinValue = [&joinValue](const auto& a, const auto& b) {
-    return joinValue(a) == joinValue(b);
+    return ql::ranges::equal(joinValue(a), joinValue(b));
   };
   RowsWithoutMatch rowsWithoutMatch{IdTable{result.numColumns(), allocator_},
                                     {}};
@@ -394,11 +410,13 @@ void OptionalJoinConditionFilterSortedByJoinValue::filterWrittenRows(
   for (auto pairsOfJoinValue :
        ::ranges::views::chunk_by(matches, haveSameJoinValue)) {
     Matches pairs{pairsOfJoinValue.begin(), pairsOfJoinValue.end()};
-    const Id value = joinValue(pairs.front());
-    checkOrderOfPairs(pairs, value);
-    if (value != lastJoinValue_) {
+    auto value = joinValue(pairs.front());
+    const bool continuesLastJoinValue =
+        ql::ranges::equal(value, lastJoinValue_);
+    checkOrderOfPairs(pairs, leftInput, continuesLastJoinValue);
+    if (!continuesLastJoinValue) {
       finishLastJoinValue(rowsWithoutMatch, endOfLastJoinValue, localVocab);
-      lastJoinValue_ = value;
+      lastJoinValue_.assign(value.begin(), value.end());
     }
     lastJoinValueHasState_ = true;
     updateStateOfLeftRows(isKept, pairs, leftTableIdentifier, leftColumns,
@@ -422,8 +440,9 @@ void OptionalJoinConditionFilterSortedByJoinValue::filterWrittenRows(
 
 // _____________________________________________________________________________
 void OptionalJoinConditionFilterSortedByJoinValue::checkOrderOfPairs(
-    Matches pairs, Id joinValue) const {
-  if (joinValue == lastJoinValue_) {
+    Matches pairs, const IdTableView<0>& leftInput,
+    bool continuesLastJoinValue) const {
+  if (continuesLastJoinValue) {
     // The pairs of the `lastJoinValue_` continue those of the previous call
     // (maybe after `finishPreviousLeftRows`), so no other row may come before
     // them.
@@ -431,10 +450,14 @@ void OptionalJoinConditionFilterSortedByJoinValue::checkOrderOfPairs(
         lastRowIsPairOfLastJoinValue_ && pairs.front().targetIndex_ == 0,
         "The pairs of a join value are not consecutive");
   } else {
-    AD_CORRECTNESS_CHECK(!joinValue.isUndefined(),
-                         "The join value of a left row is UNDEF");
+    auto joinValue =
+        joinValueOf(leftInput, pairs.front().rowIndices_[0], numJoinColumns_);
+    AD_CORRECTNESS_CHECK(ql::ranges::none_of(joinValue, Id::isUndefinedL),
+                         "A join column of a left row is UNDEF");
+    // An empty `lastJoinValue_` (before the first pair) is smaller than any
+    // join value.
     AD_CORRECTNESS_CHECK(
-        !lastJoinValue_.has_value() || lastJoinValue_.value() < joinValue,
+        ql::ranges::lexicographical_compare(lastJoinValue_, joinValue),
         "The pairs are not written sorted by the join value");
   }
   // The rows from `addOptionalRow` have other join values, so they never come

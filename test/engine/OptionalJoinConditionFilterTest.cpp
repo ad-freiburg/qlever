@@ -76,7 +76,7 @@ std::unique_ptr<OptionalJoinConditionFilter> makeFilter(
           makeAllocator());
     case Order::SortedByJoinValue:
       return std::make_unique<OptionalJoinConditionFilterSortedByJoinValue>(
-          *getQec(), condition, xyzColumns(), 2, std::move(handle),
+          *getQec(), condition, xyzColumns(), 2, 1, std::move(handle),
           makeAllocator());
     default:
       return std::make_unique<OptionalJoinConditionFilterOutOfOrder>(
@@ -612,6 +612,94 @@ TEST(OptionalJoinConditionFilter, sortedByJoinValueThrowIfJoinValueIsUndef) {
                                ::testing::HasSubstr("is UNDEF"));
 }
 
+namespace {
+
+// Like `FilterOnRowAdder` with `Order::SortedByJoinValue`, but with the two
+// join columns `?x ?w`: The left input has the columns `?x ?w ?y`, the right
+// input `?x ?w ?z`, and the condition is `?y < ?z`.
+struct FilterOnRowAdderWithTwoJoinColumns {
+  IdTable left_;
+  IdTable right_;
+  sparqlExpression::SparqlExpressionPimpl condition_ =
+      parseExpression("?y < ?z");
+  ad_utility::AddCombinedRowToIdTable rowAdder_;
+
+  FilterOnRowAdderWithTwoJoinColumns(size_t bufferSize, IdTable left,
+                                     IdTable right)
+      : left_{std::move(left)},
+        right_{std::move(right)},
+        rowAdder_{2,
+                  left_.asStaticView<0>(),
+                  right_.asStaticView<0>(),
+                  IdTable{4, makeAllocator()},
+                  std::make_shared<ad_utility::CancellationHandle<>>(),
+                  true,
+                  bufferSize} {
+    VariableToColumnMap columns{
+        {{Variable{"?x"}, makeAlwaysDefinedColumn(0)},
+         {Variable{"?w"}, makeAlwaysDefinedColumn(1)},
+         {Variable{"?y"}, makeAlwaysDefinedColumn(2)},
+         {Variable{"?z"}, makePossiblyUndefinedColumn(3)}},
+        makeAllocator()};
+    rowAdder_.setRowFilter(
+        std::make_unique<OptionalJoinConditionFilterSortedByJoinValue>(
+            *getQec(), condition_, std::move(columns), 3, 2,
+            std::make_shared<ad_utility::CancellationHandle<>>(),
+            makeAllocator()));
+  }
+};
+
+}  // namespace
+
+// Test that with two join columns, the join value consists of both: The left
+// rows 0 and 1 have the join values (1, 1) and (1, 2), which differ only in
+// the second column. The left row 0 has no match, so its row with UNDEF comes
+// before the pair of (1, 2), in the same call (buffer size 100) or at the
+// start of the next call (buffer size 1).
+TEST(OptionalJoinConditionFilter, sortedByJoinValueTwoJoinColumns) {
+  for (size_t bufferSize : {1, 100}) {
+    FilterOnRowAdderWithTwoJoinColumns f{bufferSize,
+                                         intTable({{1, 1, 20}, {1, 2, 10}}),
+                                         intTable({{1, 1, 15}, {1, 2, 15}})};
+    auto& r = f.rowAdder_;
+    r.addRow(0, 0);
+    r.addRow(1, 1);
+    EXPECT_EQ(std::move(r).resultTable(),
+              intTable({{1, 1, 20, U}, {1, 2, 10, 15}}))
+        << "buffer size " << bufferSize;
+  }
+}
+
+// Test that with two join columns, the join values have to increase also in
+// the second column: (1, 2) before (1, 1) is an error.
+TEST(OptionalJoinConditionFilter,
+     sortedByJoinValueTwoJoinColumnsThrowIfNotSorted) {
+  for (size_t bufferSize : {1, 100}) {
+    SCOPED_TRACE(absl::StrCat("buffer size ", bufferSize));
+    FilterOnRowAdderWithTwoJoinColumns f{bufferSize,
+                                         intTable({{1, 1, 20}, {1, 2, 10}}),
+                                         intTable({{1, 1, 15}, {1, 2, 15}})};
+    auto& r = f.rowAdder_;
+    AD_EXPECT_THROW_WITH_MESSAGE(
+        {
+          r.addRow(1, 1);
+          r.addRow(0, 0);
+          r.flush();
+        },
+        ::testing::HasSubstr("not written sorted by the join value"));
+  }
+}
+
+// Test that with two join columns, UNDEF in the second join column of a left
+// row is an error, like in the first one.
+TEST(OptionalJoinConditionFilter, sortedByJoinValueTwoJoinColumnsThrowIfUndef) {
+  FilterOnRowAdderWithTwoJoinColumns f{100, intTable({{1, U, 10}}),
+                                       intTable({{1, 1, 15}})};
+  f.rowAdder_.addRow(0, 0);
+  AD_EXPECT_THROW_WITH_MESSAGE(f.rowAdder_.flush(),
+                               ::testing::HasSubstr("is UNDEF"));
+}
+
 // Test that the row with UNDEF for a left row without a match is only written
 // when the left rows are finished, because the left row might get another
 // partner.
@@ -718,7 +806,7 @@ TEST(OptionalJoinConditionFilter, sortedByJoinValueInsertedRowsKeepLocalVocab) {
                            {Variable{"?s"}, makeAlwaysDefinedColumn(2)},
                            {Variable{"?z"}, makePossiblyUndefinedColumn(3)}},
                           makeAllocator()},
-      3, handle, makeAllocator());
+      3, 1, handle, makeAllocator());
   ad_utility::AddCombinedRowToIdTable rowAdder{1, IdTable{4, makeAllocator()},
                                                handle, true, 1};
   rowAdder.setRowFilter(std::move(filter));
@@ -765,7 +853,7 @@ TEST(OptionalJoinConditionFilter, sortedByJoinValueLocalVocabDoesNotGrow) {
                            {Variable{"?s"}, makeAlwaysDefinedColumn(2)},
                            {Variable{"?z"}, makePossiblyUndefinedColumn(3)}},
                           makeAllocator()},
-      3, handle, makeAllocator());
+      3, 1, handle, makeAllocator());
   ad_utility::AddCombinedRowToIdTable rowAdder{1, IdTable{4, makeAllocator()},
                                                handle, true, 1};
   rowAdder.setRowFilter(std::move(filter));
@@ -814,7 +902,7 @@ TEST(OptionalJoinConditionFilter, candidatesKeepOnlyTheLocalVocabOfTheirLeft) {
                            {Variable{"?s"}, makeAlwaysDefinedColumn(2)},
                            {Variable{"?z"}, makePossiblyUndefinedColumn(3)}},
                           makeAllocator()},
-      3, handle, makeAllocator());
+      3, 1, handle, makeAllocator());
   // The nonempty blocks that the callback has taken, with their local vocabs.
   std::vector<IdTable> blocks;
   std::vector<LocalVocab> vocabsOfBlocks;

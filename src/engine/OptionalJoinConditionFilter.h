@@ -260,17 +260,18 @@ class OptionalJoinConditionFilterOutOfOrder
 };
 
 // The implementation for the case that the rows are written sorted by the
-// value of the first join column, which is never UNDEF in the left row of a
-// pair. This holds for a join on a single column without UNDEF, also if it is
-// computed block by block. Then all pairs of a join value are written
-// consecutively, but the pairs of a left row are not: If the right rows of a
-// join value span several blocks, the join pairs the left rows with one right
-// block after the other.
+// join value, that is, by the values of the join columns of the left row (the
+// first `numJoinColumns` columns of each left input), none of which is UNDEF
+// in the left row of a pair. This holds for a join on one or several columns
+// without UNDEF, also if it is computed block by block. Then all pairs of a
+// join value are written consecutively, but the pairs of a left row are not:
+// If the right rows of a join value span several blocks, the join pairs the
+// left rows with one right block after the other.
 //
 // The left rows of a join value are finished as soon as a row after their last
 // pair is written (a row of a later join value), or with
 // `finishPreviousLeftRows`. Their rows with UNDEF are then inserted right after
-// their last pair, so the result stays sorted by the join column. Until then,
+// their last pair, so the result stays sorted by the join columns. Until then,
 // each of them has a state, like for `OptionalJoinConditionFilterOutOfOrder`.
 // This state has at most one entry and one candidate per left row of the
 // current join value, and it is freed when the join value is finished.
@@ -285,8 +286,11 @@ class OptionalJoinConditionFilterOutOfOrder
 // new state.
 class OptionalJoinConditionFilterSortedByJoinValue
     : public OptionalJoinConditionFilterWithStatePerLeftRow {
-  // The join value of the last pair written so far.
-  std::optional<Id> lastJoinValue_;
+  // The number of join columns, see above.
+  size_t numJoinColumns_;
+  // The join value of the last pair written so far, with one entry per join
+  // column. Empty before the first pair.
+  std::vector<Id> lastJoinValue_;
   // True iff the left rows with the `lastJoinValue_` are not yet finished, so
   // they have a state.
   bool lastJoinValueHasState_ = false;
@@ -297,10 +301,13 @@ class OptionalJoinConditionFilterSortedByJoinValue
   bool lastRowIsPairOfLastJoinValue_ = false;
 
  public:
+  // The `numJoinColumns` (at least one) are the first columns of each left
+  // input. The other arguments are those of `OptionalJoinConditionFilter`.
   OptionalJoinConditionFilterSortedByJoinValue(
       const QueryExecutionContext& qec,
       const sparqlExpression::SparqlExpressionPimpl& condition,
       VariableToColumnMap columns, size_t firstRightColumnIdx,
+      size_t numJoinColumns,
       ad_utility::SharedCancellationHandle cancellationHandle,
       ad_utility::AllocatorWithLimit<Id> allocator);
 
@@ -331,11 +338,14 @@ class OptionalJoinConditionFilterSortedByJoinValue
     std::vector<size_t> beforeRowIdx_;
   };
 
-  // Throw if the `pairs`, which are all pairs of the `joinValue` in the
-  // current call, break the order that this class needs: The join values
-  // increase and are not UNDEF, and the pairs of a join value are consecutive,
-  // also across calls.
-  void checkOrderOfPairs(Matches pairs, Id joinValue) const;
+  // Throw if the `pairs`, which are all pairs of one join value in the current
+  // call (with their left rows in the `leftInput`), break the order that this
+  // class needs: The join values increase (lexicographically) and have no
+  // UNDEF, and the pairs of a join value are consecutive, also across calls.
+  // `continuesLastJoinValue` says whether their join value is the
+  // `lastJoinValue_`.
+  void checkOrderOfPairs(Matches pairs, const IdTableView<0>& leftInput,
+                         bool continuesLastJoinValue) const;
 
   // Finish the left rows of the `lastJoinValue_`, if they have a state. Their
   // rows with UNDEF are added to `rowsWithoutMatch`, to be inserted right
