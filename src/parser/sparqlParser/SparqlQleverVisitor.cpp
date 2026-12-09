@@ -2022,7 +2022,7 @@ std::vector<TripleComponent> Visitor::visit(
 // ____________________________________________________________________________________
 TripleComponent Visitor::visit(Parser::DataBlockValueContext* ctx) {
   // TODO<Prashanth0703> Translate triple terms in `VALUES`.
-  if (auto* term = ctx->tripleTermData()) {
+  if (const auto* term = ctx->tripleTermData()) {
     reportNotSupported(term, "Triple terms in VALUES are");
   }
   // Return a string
@@ -2267,7 +2267,8 @@ ObjectsAndTriples Visitor::visit(Parser::ObjectListContext* ctx) {
 SubjectOrObjectAndTriples Visitor::visit(Parser::ObjectRContext* ctx) {
   // The `annotation` rule also matches the empty input, so the context always
   // exists and has children only if there is an annotation.
-  if (auto* annotation = ctx->annotation(); !annotation->children.empty()) {
+  if (const auto* annotation = ctx->annotation();
+      !annotation->children.empty()) {
     reportNotSupported(annotation, "Triple annotations are");
   }
   return visit(ctx->graphNode());
@@ -2464,7 +2465,8 @@ ObjectsAndPathTriples Visitor::visit(Parser::ObjectListPathContext* ctx) {
 // ____________________________________________________________________________________
 SubjectOrObjectAndPathTriples Visitor::visit(Parser::ObjectPathContext* ctx) {
   // See the comment in the visitor for `ObjectRContext`.
-  if (auto* annotation = ctx->annotationPath(); !annotation->children.empty()) {
+  if (const auto* annotation = ctx->annotationPath();
+      !annotation->children.empty()) {
     reportNotSupported(annotation, "Triple annotations are");
   }
   return visit(ctx->graphNodePath());
@@ -2698,7 +2700,7 @@ SubjectOrObjectAndPathTriples Visitor::visit(
 
 // ____________________________________________________________________________________
 SubjectOrObjectAndTriples Visitor::visit(Parser::GraphNodeContext* ctx) {
-  if (auto* triple = ctx->reifiedTriple()) {
+  if (const auto* triple = ctx->reifiedTriple()) {
     reportNotSupported(triple, "Reified triples are");
   }
   if (ctx->varOrTerm()) {
@@ -2712,7 +2714,7 @@ SubjectOrObjectAndTriples Visitor::visit(Parser::GraphNodeContext* ctx) {
 // ____________________________________________________________________________________
 SubjectOrObjectAndPathTriples Visitor::visit(
     Parser::GraphNodePathContext* ctx) {
-  if (auto* triple = ctx->reifiedTriple()) {
+  if (const auto* triple = ctx->reifiedTriple()) {
     reportNotSupported(triple, "Reified triples are");
   }
   if (ctx->varOrTerm()) {
@@ -2997,7 +2999,7 @@ ExpressionPtr Visitor::visit(Parser::UnaryExpressionContext* ctx) {
 // ____________________________________________________________________________________
 ExpressionPtr Visitor::visit(Parser::PrimaryExpressionContext* ctx) {
   // TODO<Prashanth0703> Translate triple terms in expressions.
-  if (auto* term = ctx->exprTripleTerm()) {
+  if (const auto* term = ctx->exprTripleTerm()) {
     reportNotSupported(term, "Triple terms in expressions are");
   }
   using std::make_unique;
