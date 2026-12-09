@@ -9,7 +9,7 @@ compiler.libcxx=libc++
 # `.github/workflows/native-build-with-conan-and-emscripten.yml`. The Conan
 # Center emsdk recipe is completely outdated, unlikely to be updated, so
 # emsdk is installed directly (CI uses `emscripten-core/setup-emsdk`).
-compiler.version=7.0.1
+compiler.version=7.0.4
 os=Emscripten
 compiler.threads=posix
 
