@@ -2856,8 +2856,8 @@ TEST_P(TransitivePathTest, makeTreeWithStrippedColumns) {
                          leftOpVars, left, right, minDist, inf);
   };
 
-  // `?start`, `?target` and `?x` requested: the payload column `?y` is
-  // stripped from the side tree, no `StripColumns` is needed on top.
+  // Left side bound, `?start`, `?target` and `?x` requested: the payload column
+  // `?y` is stripped from the side tree, no `StripColumns` is needed on top.
   {
     auto T = makeLeftBound(1);
     auto tree = strip(*T, {V{"?start"}, V{"?target"}, V{"?x"}});
@@ -2889,8 +2889,9 @@ TEST_P(TransitivePathTest, makeTreeWithStrippedColumns) {
                 hasVariables({V{"?i1"}, V{"?i2"}}));
   }
 
-  // Only `?target` and `?x` requested: the join variable `?start` is still
-  // needed by the transitive path and removed by a `StripColumns` on top.
+  // Left side bound, Only `?target` and `?x` requested: the join variable
+  // `?start` is still needed by the transitive path and removed by a
+  // `StripColumns` on top.
   {
     auto T = makeLeftBound(1);
     auto tree = strip(*T, {V{"?target"}, V{"?x"}});
@@ -2903,8 +2904,9 @@ TEST_P(TransitivePathTest, makeTreeWithStrippedColumns) {
                     rows({{1, 2, 10}, {1, 3, 10}, {1, 4, 10}, {3, 4, 11}})));
   }
 
-  // `minDist == 0`: the side tree is already wrapped into an `EmptyPath` by
-  // `bindSides`. The original side tree below this `EmptyPath` is stripped
+  // Left side bound, `minDist == 0`: the side tree is already wrapped into an
+  // `EmptyPath` by `bindSides`. The original side tree below this `EmptyPath`
+  // is stripped
   // (`?y` is removed), and binding it again adds exactly one new `EmptyPath`.
   {
     auto T = makeLeftBound(0);
@@ -2924,11 +2926,11 @@ TEST_P(TransitivePathTest, makeTreeWithStrippedColumns) {
                 hasVariables({V{"?x"}, V{"?start"}}));
   }
 
-  // `minDist == 0` without a graph variable, but only the default graph is
-  // active (as with a `FROM` clause): in this case `bindSides` always wraps the
-  // side tree into an `EmptyPath`, also when the side tree already is one. The
-  // original side tree below this `EmptyPath` is stripped (`?y` is removed),
-  // and binding it again adds exactly one new `EmptyPath`.
+  // Left side bound, `minDist == 0` without a graph variable, but only the
+  // default graph is active (as with a `FROM` clause): in this case `bindSides`
+  // always wraps the side tree into an `EmptyPath`, also when the side tree
+  // already is one. The original side tree below this `EmptyPath` is stripped
+  // (`?y` is removed), and binding it again adds exactly one new `EmptyPath`.
   {
     auto [unboundPath, qec] = makePath(
         sub.clone(), subVars, left, right, 0, inf, std::nullopt, std::nullopt,
@@ -2992,7 +2994,7 @@ TEST_P(TransitivePathTest, makeTreeWithStrippedColumns) {
                 hasVariables({V{"?side1"}, V{"?start"}, V{"?target"}}));
   }
 
-  // Graph variable `?g` available, both sides unbound, only `?start` requested:
+  // Both sides unbound, graph variable `?g` available, only `?start` requested:
   // the `subtree_` keeps the graph column `?g` in addition to the edge columns,
   // a `StripColumns` on top removes `?target` and `?g`.
   {
@@ -3046,12 +3048,12 @@ TEST_P(TransitivePathTest, makeTreeWithStrippedColumns) {
     EXPECT_THAT(children.at(1), hasVariables({V{"?i1"}, V{"?i2"}, V{"?g"}}));
   }
 
-  // Graph variable `?g` that is also the join variable of the left side and
-  // `minDist == 0`: the `EmptyPath` that `bindSides` adds writes the graph to
-  // an internal helper variable. The original side tree below this `EmptyPath`
-  // is stripped to the join variable `?g` (`?other` is removed), and binding it
-  // again adds exactly one new `EmptyPath`, which creates the helper variable
-  // again.
+  // Left side bound, graph variable `?g` that is also the join variable of the
+  // left side and `minDist == 0`: the `EmptyPath` that `bindSides` adds writes
+  // the graph to an internal helper variable. The original side tree below this
+  // `EmptyPath` is stripped to the join variable `?g` (`?other` is removed),
+  // and binding it again adds exactly one new `EmptyPath`, which creates the
+  // helper variable again.
   {
     TransitivePathSide graphLeft(std::nullopt, 0, V{"?g"}, 0);
     auto T =
@@ -3086,8 +3088,8 @@ TEST_P(TransitivePathTest, makeTreeWithStrippedColumns) {
     EXPECT_TRUE(sideVars.contains(V{"?g"}));
   }
 
-  // All variables requested: nothing is stripped from the side tree and the
-  // result is the same as for the original path.
+  // Left side bound, all variables requested: nothing is stripped from the side
+  // tree and the result is the same as for the original path.
   {
     auto T = makeLeftBound(1);
     auto tree = strip(*T, {V{"?start"}, V{"?target"}, V{"?x"}, V{"?y"}});

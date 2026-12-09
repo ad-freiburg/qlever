@@ -90,6 +90,19 @@ struct TransitivePathSide {
     copy.treeAndCol_->first = std::move(foreignTree);
     return copy;
   }
+
+  // Return the variable of the column of `treeAndCol_` that the side is joined
+  // on. Requires that the side is bound.
+  Variable joinVariable() const {
+    AD_CORRECTNESS_CHECK(treeAndCol_.has_value());
+    const auto& [tree, col] = treeAndCol_.value();
+    return tree->getVariableAndInfoByColumnIndex(col).first;
+  }
+
+  // Return the variable of `subCol_` in the given `subtree`.
+  Variable subtreeVariable(const QueryExecutionTree& subtree) const {
+    return subtree.getVariableAndInfoByColumnIndex(subCol_).first;
+  }
 };
 
 // We deliberately use the `std::` variants of a hash set because `absl`s types
@@ -272,12 +285,47 @@ class TransitivePathBase : public Operation {
 
   float getMultiplicity(size_t col) override;
 
+  // Strip the `subtree_` to the columns of the path relation, rebuild the path
+  // unbound, strip and re-bind the side tree (if any), and remove the remaining
+  // unrequested variables with a `StripColumns`.
   std::optional<std::shared_ptr<QueryExecutionTree>>
   makeTreeWithStrippedColumns(
       const std::set<Variable>& requestedVariables) const override;
 
  private:
   uint64_t getSizeEstimateBeforeLimit() override;
+
+  // True iff `side` is bound by an actual join with another operation, and not
+  // just by the internal `EmptyPath` placeholder that the constructor creates
+  // when both sides are unbound variables.
+  bool isBoundByJoin(const TransitivePathSide& side) const;
+
+  // Return the tree that the sides are bound to, as it was before `bindSides`
+  // wrapped it into an `EmptyPath` with a `CheckedChild`. Such an `EmptyPath`
+  // is only created by `matchWithKnowledgeGraph`, so if it is the root of the
+  // `sideTree`, it is always that wrapper. Requires that at least one side is
+  // bound by a join.
+  std::shared_ptr<QueryExecutionTree> originalSideTree() const;
+
+  // Return the original side tree (see `originalSideTree`), stripped to the
+  // `requestedVariables`, the join variables and the graph variable.
+  std::shared_ptr<QueryExecutionTree> stripSideTree(
+      const std::set<Variable>& requestedVariables) const;
+
+  bool useBinSearch() const;
+
+  // Return a new path of the same implementation (`TransitivePathHashMap` or
+  // `TransitivePathBinSearch`) whose `subtree_` only has the start, target and
+  // graph column, and whose sides are unbound.
+  //
+  // NOTE: This also drops side trees that were not created by `bindSides`: the
+  // starting point of a fixed side (e.g. `<x> <p>* ?y`) and the `EmptyPath`
+  // placeholder if both sides are unbound. The constructor recreates both. For
+  // `TransitivePathBinSearch`, the subtree is first sorted for a left-to-right
+  // path; for a right-bound path, the subsequent `bindSides` picks the right
+  // orientation again from the alternative subtrees.
+  std::shared_ptr<TransitivePathBase> makeUnboundPathWithStrippedSubtree()
+      const;
 
   // Estimates from which the size, cost and multiplicity estimates are
   // derived, see `computeEstimates` for details.
