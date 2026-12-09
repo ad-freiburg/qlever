@@ -57,6 +57,20 @@ struct PartiallyHashed {
                                      QL_NOT_HASHED(notHashed1_, notHashed2_))
 };
 
+// A class with member functions that have a deduced (`auto`) return type and
+// are defined after the macros. The reflection check must not inspect the class
+// before these are deduced, which fails with GCC 16.2 (with
+// `-Werror=sfinae-incomplete=`).
+class WithDeducedReturnTypes {
+  int value_;
+
+ public:
+  explicit WithDeducedReturnTypes(int value) : value_{value} {}
+  QL_DEFINE_DEFAULTED_EQUALITY_OPERATOR_LOCAL(WithDeducedReturnTypes, value_)
+  QL_DEFINE_DEFAULTED_HASH(WithDeducedReturnTypes, value_)
+  const auto& value() const { return value_; }
+};
+
 // A class that is implicitly convertible to a `Wrapper<int>`, and a class that
 // is derived from it. Both must not be hashable via the `Wrapper<int>`.
 struct ConvertibleToWrapper {
@@ -98,6 +112,9 @@ TEST(DefaultedHash, HashIsConsistentWithEquality) {
   EXPECT_EQ(absl::HashOf(Person{"alice", 30, {1, 2}}),
             absl::HashOf(std::string{"alice"}, 30, std::vector<int>{1, 2}));
   EXPECT_EQ(absl::HashOf(Wrapper<int>{42}), absl::HashOf(42));
+  WithDeducedReturnTypes withDeducedReturnTypes{3};
+  EXPECT_EQ(absl::HashOf(withDeducedReturnTypes),
+            absl::HashOf(withDeducedReturnTypes.value()));
 }
 
 // Test that `QL_DEFINE_DEFAULTED_HASH_OF_SUBSET` hashes exactly the members of
@@ -149,10 +166,26 @@ struct Derived : ThreeMembers {
   int d_;
 };
 
+// Return the error message of the check that the hash macros perform for the
+// class `T` and the lists of `hashedMembers` and `notHashedMembers` (empty iff
+// the check passes). Also check that the cheap condition of the check
+// (`hashedMembersAreValid`) agrees with the error message.
+template <typename T>
+consteval std::string_view checkHashedMembers(
+    std::string_view hashedMembers, std::string_view notHashedMembers) {
+  using namespace ql::reflection;
+  auto message =
+      hashedMembersErrorMessage(^^T, hashedMembers, notHashedMembers);
+  if (hashedMembersAreValid(^^T, hashedMembers, notHashedMembers) !=
+      message.empty()) {
+    throw "`hashedMembersAreValid` and `hashedMembersErrorMessage` disagree";
+  }
+  return message;
+}
+
 // Test the compile-time check of the listed members, which only exists with
 // C++26 reflection.
 TEST(DefaultedHash, CheckHashedMembers) {
-  using ql::reflection::checkHashedMembers;
   using ::testing::AllOf;
   using ::testing::HasSubstr;
   static_assert(checkHashedMembers<ThreeMembers>("a_, b_, c_", "").empty());
