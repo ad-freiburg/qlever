@@ -14,6 +14,8 @@
 #include <utility>
 #include <vector>
 
+#include "../../../util/IndexTestHelpers.h"
+#include "../../../util/LocalVocabEntryTestHelpers.h"
 #include "IdColumnTestHelpers.h"
 #include "backports/algorithm.h"
 #include "backports/concepts.h"
@@ -21,7 +23,15 @@
 #include "engine/idTable/splitLayout/IdColumn.h"
 #include "engine/idTable/splitLayout/IdRef.h"
 
+namespace {
 using namespace columnBasedIdTable::splitLayout;
+// `IndexTestHelpers.h` includes `IdTable.h`, which declares other `IdRef`,
+// `IdColumnRef` and their const versions in the global namespace. These
+// declarations hide them.
+using columnBasedIdTable::splitLayout::ConstIdColumnRef;
+using columnBasedIdTable::splitLayout::ConstIdRef;
+using columnBasedIdTable::splitLayout::IdColumnRef;
+using columnBasedIdTable::splitLayout::IdRef;
 using testHelpers::getBitsCompat;
 using testHelpers::sampleIds;
 
@@ -130,6 +140,47 @@ TEST(IdRefTest, comparisonOperators) {
   const ConstIdRef intRef{&payloadInt, &datatypeInt};
   EXPECT_TRUE(Id::makeFromBool(true) < Id::makeFromInt(-1000));
   EXPECT_TRUE(boolRef < intRef);
+}
+
+// Test the comparisons of proxies of an `Id` of type `LocalVocabIndex`. They
+// take the rare path of `Id` (`compareThreeWayWithLocalVocab`), which compares
+// the words and not the bits.
+TEST(IdRefTest, comparisonWithLocalVocabIndex) {
+  using namespace ad_utility::testing;
+  const auto* qec = getQec();
+  const auto& ctx = qec->getLocalVocabContext();
+  auto mkId = makeGetId(qec->getIndex());
+  // The same word `<x>` in two different local vocabularies, so the two `Id`s
+  // have different bits, but are equal. `<x>` and `<y>` are also in the
+  // vocabulary of the index.
+  auto getLocalVocabId = makeGetLocalVocabId();
+  auto getOtherLocalVocabId = makeGetLocalVocabId();
+  const Id localVocabId = getLocalVocabId(iriLocalVocabEntry("<x>", ctx));
+  const Id otherLocalVocabId =
+      getOtherLocalVocabId(iriLocalVocabEntry("<x>", ctx));
+  ASSERT_NE(getBitsCompat(localVocabId), getBitsCompat(otherLocalVocabId));
+
+  auto [datatypeX, payloadX] = getBitsCompat(localVocabId);
+  auto [datatypeOtherX, payloadOtherX] = getBitsCompat(otherLocalVocabId);
+  auto [datatypeY, payloadY] = getBitsCompat(mkId("<y>"));
+  const ConstIdRef x{&payloadX, &datatypeX};
+  const IdRef otherX{&payloadOtherX, &datatypeOtherX};
+  const ConstIdRef vocabY{&payloadY, &datatypeY};
+
+  // Proxy versus `Id`.
+  EXPECT_TRUE(x == otherLocalVocabId);
+  EXPECT_TRUE(x == mkId("<x>"));
+  EXPECT_TRUE(x < mkId("<y>"));
+  EXPECT_TRUE(x > Id::makeFromInt(42));
+  EXPECT_FALSE(x == Id::makeFromInt(42));
+
+  // Proxy versus proxy, both of type `LocalVocabIndex` or only one of them.
+  EXPECT_TRUE(x == otherX);
+  EXPECT_FALSE(x != otherX);
+  EXPECT_TRUE(x <= otherX);
+  EXPECT_TRUE(x < vocabY);
+  EXPECT_TRUE(vocabY > otherX);
+  EXPECT_FALSE(vocabY == x);
 }
 
 // Test that streaming a proxy prints the same as streaming the `Id`.
@@ -317,3 +368,5 @@ TEST(IdRefTest, rangeAlgorithmOnAVectorWithIdRef) {
   ql::ranges::for_each(vector, [](RefToId id) { id = Id::makeFromBool(true); });
   EXPECT_EQ(vector, std::vector<Id>(vector.size(), Id::makeFromBool(true)));
 }
+
+}  // namespace
