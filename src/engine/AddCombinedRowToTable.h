@@ -48,9 +48,16 @@ class AddCombinedRowToIdTable {
   IdTable resultTable_;
   LocalVocab mergedVocab_{resultTable_.getAllocator()};
   std::array<const LocalVocab*, 2> currentVocabs_{nullptr, nullptr};
-  // The local vocab of `inputLeft()`, or `nullptr` if it has none. Unlike
-  // `currentVocabs_`, it is not reset by `flushBeforeInputChange`, so that the
-  // last `flush` with the old left input still passes it to the `rowFilter_`.
+  // The local vocab of `inputLeft()`, or `nullptr` if it has none. It is set
+  // together with `inputLeftAndRight_` and only read together with
+  // `inputLeft()`, so it is valid as long as `inputLeft()` is. The constructor
+  // that takes the inputs leaves it `nullptr`, because its views have no local
+  // vocab.
+  //
+  // NOTE: `currentVocabs_[0]` is the same pointer, but `flushBeforeInputChange`
+  // resets it before its last `flush`, so that this `flush` does not merge the
+  // local vocabs of the old inputs again. That `flush` still has to pass the
+  // local vocab of the old left input to the `rowFilter_`.
   const LocalVocab* localVocabOfInputLeft_ = nullptr;
 
  public:
@@ -346,10 +353,10 @@ class AddCombinedRowToIdTable {
   void setInput(const L& inputLeft, const R& inputRight) {
     flushBeforeInputChange();
     mergeVocab(inputLeft, currentVocabs_.at(0));
-    localVocabOfInputLeft_ = currentVocabs_.at(0);
     mergeVocab(inputRight, currentVocabs_.at(1));
     inputLeftAndRight_ =
         std::array{detail::toView(inputLeft), detail::toView(inputRight)};
+    localVocabOfInputLeft_ = currentVocabs_.at(0);
     checkNumColumns();
   }
 
@@ -359,7 +366,6 @@ class AddCombinedRowToIdTable {
   void setOnlyLeftInputForOptionalJoin(const L& inputLeft) {
     flushBeforeInputChange();
     mergeVocab(inputLeft, currentVocabs_.at(0));
-    localVocabOfInputLeft_ = currentVocabs_.at(0);
     // The right input will be empty, but with the correct number of columns.
     using namespace ad_utility::memory_literals;
     inputLeftAndRight_ = std::array{
@@ -369,6 +375,7 @@ class AddCombinedRowToIdTable {
                 (static_cast<size_t>(!keepJoinColumns_) * numJoinColumns_) -
                 detail::toView(inputLeft).numColumns() + numJoinColumns_,
             ad_utility::makeAllocatorWithLimit<Id>(0_B)}};
+    localVocabOfInputLeft_ = currentVocabs_.at(0);
   }
 
   // The next free row in the output will be created from
