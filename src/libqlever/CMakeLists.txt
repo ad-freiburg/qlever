@@ -1,10 +1,10 @@
-add_library(qlever Qlever.cpp NamedCachedQueryBlobManager.cpp
+add_library(qlever Qlever.cpp NamedCachedQueryBlobManager.cpp BlobCompression.cpp
         CanonicalRowOrder.cpp NamedCacheSecondaryVocabRewriter.cpp
         blobDiff/BlobChecksum.cpp blobDiff/BlobDiff.cpp blobDiff/BlobDiffConfig.cpp
         blobDiff/BlobDiffQueries.cpp blobDiff/TurtleDelta.cpp
         blobDiff/BlobDiffProducer.cpp)
 qlever_target_link_libraries(qlever sparqlParser engine qlever_util index yaml-cpp::yaml-cpp
-        absl::crc32c)
+        absl::crc32c sectioned_zstd::sectioned_zstd)
 
 if (EMSCRIPTEN)
     # Build the WASM module (`qlever.mjs` + `qlever.wasm` + `qlever.d.ts"`)

@@ -155,9 +155,10 @@ BlobDiffConfig parseConfig(const YAML::Node& yaml) {
   // Parse the `blob` section.
   if (hasKey(yaml, "blob")) {
     const YAML::Node blob = yaml["blob"];
-    checkKeys(blob, "blob",
-              {"excludedEntryRegexes", "compressionLevel",
-               "diffCompressionLevel", "diffChecksum"});
+    checkKeys(
+        blob, "blob",
+        {"excludedEntryRegexes", "compressionLevel", "diffCompressionLevel",
+         "diffChecksum", "sectioned", "averageSectionSize"});
     config.excludedEntryRegexes_ =
         getStringsOr(blob, "excludedEntryRegexes", "blob");
     config.blobCompressionLevel_ = getOr<int>(blob, "compressionLevel", "blob",
@@ -179,6 +180,14 @@ BlobDiffConfig parseConfig(const YAML::Node& yaml) {
           blobDiff::BlobChecksumType::fromString(checksum);
     } catch (const std::exception& e) {
       configError(absl::StrCat("`blob.diffChecksum`: ", e.what()));
+    }
+    config.sectionedBlobs_ =
+        getOr<bool>(blob, "sectioned", "blob", config.sectionedBlobs_);
+    config.averageSectionSize_ = getOr<uint64_t>(
+        blob, "averageSectionSize", "blob", config.averageSectionSize_);
+    if (config.averageSectionSize_ < blobCompression::minAverageSectionSize) {
+      configError(absl::StrCat("`blob.averageSectionSize` has to be at least ",
+                               blobCompression::minAverageSectionSize, "."));
     }
   }
 
@@ -277,6 +286,8 @@ YAML::Node toNode(const BlobDiffConfig& config) {
   blob["compressionLevel"] = config.blobCompressionLevel_;
   blob["diffCompressionLevel"] = config.diffCompressionLevel_;
   blob["diffChecksum"] = std::string{config.diffChecksumType_.toString()};
+  blob["sectioned"] = config.sectionedBlobs_;
+  blob["averageSectionSize"] = config.averageSectionSize_;
   YAML::Node geo = yaml["geoCompaction"];
   geo["maxSegments"] = config.maxGeoSegments_;
   geo["maxDeadShapeRatio"] = config.maxDeadShapeRatio_;
@@ -374,13 +385,15 @@ std::string BlobDiffConfig::fingerprint() const {
   auto yaml = toNode(*this);
   // Remove the settings that influence neither the content of the index nor
   // the decompressed blob: the geo compaction thresholds, the number of
-  // threads, the compression levels of the blobs and of the diffs, and the
-  // checksums of the diffs.
+  // threads, the compression levels of the blobs and of the diffs, the
+  // checksums of the diffs, and the sections of the blobs.
   yaml.remove("geoCompaction");
   yaml["index"].remove("numThreads");
   yaml["blob"].remove("compressionLevel");
   yaml["blob"].remove("diffCompressionLevel");
   yaml["blob"].remove("diffChecksum");
+  yaml["blob"].remove("sectioned");
+  yaml["blob"].remove("averageSectionSize");
   // Replace the path of the settings file by its content.
   yaml["index"].remove("settingsFile");
   yaml["index"]["settingsJson"] = readSettingsJson().dump();

@@ -11,6 +11,7 @@
 #include <absl/strings/str_split.h>
 #include <gmock/gmock.h>
 
+#include <array>
 #include <cstring>
 #include <random>
 #include <string>
@@ -20,6 +21,7 @@
 #include "../../util/GTestHelpers.h"
 #include "../QleverTestHelpers.h"
 #include "backports/algorithm.h"
+#include "libqlever/BlobCompression.h"
 #include "libqlever/Qlever.h"
 #include "libqlever/blobDiff/BlobDiff.h"
 
@@ -475,4 +477,168 @@ TEST(BlobDiff, compressedBaseIsCheckedAfterTheDiff) {
                                       maxTargetSize),
         isError(ErrorType::wrongBase, "does not belong to the given base"));
   }
+}
+
+namespace {
+using Manager = qlever::NamedCachedQueryBlobManager;
+
+// Two versions of blob-like data (a constant "vocabulary" and a "payload" with
+// a few changed rows), and the parts of their sectioned blobs (see
+// `BlobCompression.h`).
+struct SectionedVersions {
+  Bytes vocabulary_ = randomBytes(300'000, 1);
+  Bytes payload_;
+  Bytes changedPayload_;
+
+  SectionedVersions() {
+    // Zero bytes at the end of the vocabulary, so that it ends in the start
+    // state (random bytes are stored uncompressed anyway).
+    vocabulary_.insert(vocabulary_.end(), 24, '\0');
+    for (uint64_t i = 0; i < 100'000; ++i) {
+      uint64_t row[2] = {i * 31 % 1009, i};
+      payload_.insert(payload_.end(), reinterpret_cast<const char*>(row),
+                      reinterpret_cast<const char*>(row) + sizeof(row));
+    }
+    changedPayload_ = payload_;
+    changedPayload_[500'000] ^= 1;
+    changedPayload_.insert(changedPayload_.begin() + 1'200'000, 100, 'x');
+  }
+
+  Bytes content(const Bytes& payload) const {
+    Bytes result = vocabulary_;
+    result.insert(result.end(), payload.begin(), payload.end());
+    return result;
+  }
+
+  Bytes compress(const Bytes& payload) const {
+    std::array<blobCompression::BlobPart, 2> parts{
+        {{vocabulary_.size(), false}, {payload.size(), true}}};
+    return blobCompression::compressSectionedBlob(content(payload), 1, parts,
+                                                  {});
+  }
+};
+}  // namespace
+
+// A diff to a sectioned blob is a sectioned diff, which copies the unchanged
+// sections, and whose application yields the target byte for byte (regardless
+// of the `compressionLevel`).
+TEST(BlobDiff, sectionedDiff) {
+  SectionedVersions versions;
+  auto base = versions.compress(versions.payload_);
+  auto target = versions.compress(versions.changedPayload_);
+  auto diff = computeBlobDiffOfCompressedBlobs(base, target);
+  EXPECT_TRUE(isSectionedBlobDiff(diff));
+  EXPECT_LT(diff.size(), 5000u);
+  auto description = describeBlobDiff(diff);
+  EXPECT_THAT(description, StartsWith("Sectioned diff of"));
+  for (int level : {1, 19}) {
+    EXPECT_THAT(applyBlobDiffToCompressedBase(base, diff, maxTargetSize, level),
+                isBlob(target));
+  }
+
+  // An ordinary blob with the content of the base is also a valid base.
+  auto ordinaryBase =
+      Manager::compressBlob(versions.content(versions.payload_));
+  auto diffFromOrdinary =
+      computeBlobDiffOfCompressedBlobs(ordinaryBase, target);
+  EXPECT_TRUE(isSectionedBlobDiff(diffFromOrdinary));
+  EXPECT_THAT(applyBlobDiffToCompressedBase(ordinaryBase, diffFromOrdinary,
+                                            maxTargetSize),
+              isBlob(target));
+
+  // A diff to an ordinary blob is an ordinary diff, also from a sectioned base.
+  auto ordinaryTarget =
+      Manager::compressBlob(versions.content(versions.changedPayload_));
+  auto ordinaryDiff = computeBlobDiffOfCompressedBlobs(base, ordinaryTarget);
+  EXPECT_FALSE(isSectionedBlobDiff(ordinaryDiff));
+  EXPECT_THAT(applyBlobDiffToCompressedBase(base, ordinaryDiff, maxTargetSize),
+              isBlob(ordinaryTarget));
+  EXPECT_THAT(describeBlobDiff(ordinaryDiff), StartsWith("Blob diff of"));
+
+  // The base and the target are not decompressible.
+  Bytes garbage(100, 'x');
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      computeBlobDiffOfCompressedBlobs(garbage, target),
+      HasSubstr("Could not compute the sectioned blob diff"));
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      computeBlobDiffOfCompressedBlobs(garbage, ordinaryTarget),
+      HasSubstr("Could not decompress a blob"));
+}
+
+// The errors of applying a sectioned diff.
+TEST(BlobDiff, sectionedDiffErrors) {
+  SectionedVersions versions;
+  auto base = versions.compress(versions.payload_);
+  auto target = versions.compress(versions.changedPayload_);
+  auto diff = computeBlobDiffOfCompressedBlobs(base, target);
+
+  // A sectioned diff needs the compressed base.
+  EXPECT_THAT(applyBlobDiffToDecompressedBase(decompressToBytes(base), diff,
+                                              maxTargetSize),
+              isError(ErrorType::needsCompressedBase, "compressed base"));
+  // A sectioned diff has no header of an ordinary diff.
+  EXPECT_THAT(readBlobDiffHeader(diff, maxTargetSize),
+              VariantWith<BlobDiffError>(AD_FIELD(
+                  BlobDiffError, type_, Eq(ErrorType::invalidMagicBytes))));
+
+  // A wrong base, or no blob at all.
+  EXPECT_THAT(applyBlobDiffToCompressedBase(target, diff, maxTargetSize),
+              isError(ErrorType::wrongBase, "fingerprint"));
+  EXPECT_THAT(
+      applyBlobDiffToCompressedBase(Bytes(100, 'x'), diff, maxTargetSize),
+      isError(ErrorType::wrongBase, "neither"));
+  // A target that is too large.
+  EXPECT_THAT(applyBlobDiffToCompressedBase(
+                  base, diff, ad_utility::MemorySize::bytes(1000)),
+              isError(ErrorType::invalidTargetSize, "cannot be applied"));
+  // A corrupted or truncated diff.
+  auto corrupted = diff;
+  corrupted.back() ^= 1;
+  EXPECT_THAT(applyBlobDiffToCompressedBase(base, corrupted, maxTargetSize),
+              isError(ErrorType::corruptedPayload, "cannot be applied"));
+  auto truncated = Bytes(diff.begin(), diff.end() - 10);
+  EXPECT_THAT(applyBlobDiffToCompressedBase(base, truncated, maxTargetSize),
+              isError(ErrorType::corruptedPayload, "cannot be applied"));
+  AD_EXPECT_THROW_WITH_MESSAGE(describeBlobDiff(truncated), HasSubstr("diff"));
+}
+
+// The cost of applying a sectioned and an ordinary diff.
+TEST(BlobDiff, costOfApplyingBlobDiff) {
+  SectionedVersions versions;
+  auto base = versions.compress(versions.payload_);
+  auto target = versions.compress(versions.changedPayload_);
+  auto diff = computeBlobDiffOfCompressedBlobs(base, target);
+  auto cost = costOfApplyingBlobDiff(base, diff);
+  EXPECT_TRUE(cost.isSectioned_);
+  EXPECT_EQ(cost.baseSize_, versions.content(versions.payload_).size());
+  EXPECT_EQ(cost.targetSize_,
+            versions.content(versions.changedPayload_).size());
+  // The vocabulary and most of the payload are copied, only the few sections
+  // around the two changes are decompressed and compressed.
+  EXPECT_GT(cost.copiedTargetBytes_, versions.vocabulary_.size());
+  EXPECT_EQ(cost.copiedTargetBytes_ + cost.compressedTargetBytes_,
+            cost.targetSize_);
+  EXPECT_GT(cost.decompressedBaseBytes_, 0u);
+  EXPECT_LT(cost.fractionOfBaseDecompressed(), 0.2);
+  EXPECT_LT(cost.fractionOfTargetCompressed(), 0.2);
+  EXPECT_THAT(cost.toString(), HasSubstr("Applying the sectioned diff"));
+  AD_EXPECT_THROW_WITH_MESSAGE(costOfApplyingBlobDiff(target, diff),
+                               HasSubstr("fingerprint"));
+
+  // An ordinary diff decompresses and compresses everything.
+  auto ordinaryTarget =
+      Manager::compressBlob(versions.content(versions.changedPayload_));
+  auto ordinaryDiff = computeBlobDiffOfCompressedBlobs(base, ordinaryTarget);
+  auto ordinaryCost = costOfApplyingBlobDiff(base, ordinaryDiff);
+  EXPECT_FALSE(ordinaryCost.isSectioned_);
+  EXPECT_EQ(ordinaryCost.decompressedBaseBytes_, cost.baseSize_);
+  EXPECT_EQ(ordinaryCost.compressedTargetBytes_, cost.targetSize_);
+  EXPECT_EQ(ordinaryCost.copiedTargetBytes_, 0u);
+  EXPECT_DOUBLE_EQ(ordinaryCost.fractionOfBaseDecompressed(), 1.0);
+  EXPECT_THAT(ordinaryCost.toString(), HasSubstr("ordinary diff"));
+  AD_EXPECT_THROW_WITH_MESSAGE(costOfApplyingBlobDiff(base, Bytes(10, 'x')),
+                               HasSubstr("blob diff file"));
+  // An empty blob has no fraction.
+  EXPECT_EQ(BlobDiffApplicationCost{}.fractionOfBaseDecompressed(), 0.0);
+  EXPECT_EQ(BlobDiffApplicationCost{}.fractionOfTargetCompressed(), 0.0);
 }

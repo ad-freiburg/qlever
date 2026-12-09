@@ -11,6 +11,7 @@
 #include <absl/strings/str_cat.h>
 #include <absl/strings/str_split.h>
 #include <gmock/gmock.h>
+#include <sectioned_zstd/SectionedDiff.h>
 
 #include <fstream>
 #include <iostream>
@@ -24,6 +25,7 @@
 #include "../../util/GTestHelpers.h"
 #include "backports/algorithm.h"
 #include "backports/filesystem.h"
+#include "libqlever/BlobCompression.h"
 #include "libqlever/NamedCachedQueryBlobManager.h"
 #include "libqlever/Qlever.h"
 #include "libqlever/blobDiff/BlobDiff.h"
@@ -224,6 +226,7 @@ struct Weeks {
   std::vector<std::vector<char>> blobs_;
   std::vector<std::vector<char>> diffs_;
   std::vector<std::string> statistics_;
+  std::vector<blobDiff::BlobDiffApplicationCost> costs_;
   std::vector<size_t> numInserted_;
   std::vector<size_t> numDeleted_;
 };
@@ -255,6 +258,7 @@ Weeks runWeeks(const BlobDiffConfig& config, const std::string& stateDir,
       BlobDiffProducer::init(config, snapshotFile(0), stateDir));
   weeks.diffs_.emplace_back();
   weeks.statistics_.emplace_back();
+  weeks.costs_.emplace_back();
   weeks.numInserted_.push_back(0);
   weeks.numDeleted_.push_back(0);
   EXPECT_EQ(readBinaryFile(absl::StrCat(stateDir, "/current.blob")),
@@ -274,6 +278,7 @@ Weeks runWeeks(const BlobDiffConfig& config, const std::string& stateDir,
     weeks.blobs_.push_back(std::move(result.blob_));
     weeks.diffs_.push_back(std::move(result.diffFile_));
     weeks.statistics_.push_back(std::move(result.statistics_));
+    weeks.costs_.push_back(result.applicationCost_);
     weeks.numInserted_.push_back(result.numInsertedTriples_);
     weeks.numDeleted_.push_back(result.numDeletedTriples_);
   }
@@ -367,6 +372,96 @@ TEST(BlobDiffProducer, weeklyStepsAreSelfConsistentAndEquivalentToFreshBuilds) {
   }
 }
 
+// Test the producer with sectioned blobs: every blob is a sectioned blob that
+// answers like the ordinary blob of the same week, every diff is a
+// sectioned diff that copies the header and the vocabulary, and the sectioned
+// blobs can be switched on for an existing state directory.
+TEST(BlobDiffProducer, sectionedBlobsAndDiffs) {
+  auto ordinaryConfig = snapshotConfig();
+  auto config = ordinaryConfig;
+  config.sectionedBlobs_ = true;
+  // The blobs of the test data are small.
+  config.averageSectionSize_ = blobCompression::minAverageSectionSize;
+  std::string stateDir = freshDirectory();
+  std::string ordinaryDir = freshDirectory("_ordinary");
+  std::string switchedDir = freshDirectory("_switched");
+  absl::Cleanup cleanup = [&] {
+    fs::remove_all(stateDir);
+    fs::remove_all(ordinaryDir);
+    fs::remove_all(switchedDir);
+  };
+  auto weeks = runWeeks(config, stateDir, 2);
+  auto ordinaryWeeks = runWeeks(ordinaryConfig, ordinaryDir, 2);
+  for (size_t week = 0; week <= 2; ++week) {
+    EXPECT_TRUE(blobCompression::isSectionedBlob(weeks.blobs_[week]));
+    EXPECT_FALSE(blobCompression::isSectionedBlob(ordinaryWeeks.blobs_[week]));
+    // The blobs of two state directories are not byte for byte the same (the
+    // index metadata differs), but they answer the same.
+    expectSameAnswers(config, weeks.blobs_[week], ordinaryWeeks.blobs_[week],
+                      absl::StrCat("week ", week));
+  }
+  for (size_t week = 1; week <= 2; ++week) {
+    const auto& diff = weeks.diffs_[week];
+    EXPECT_TRUE(blobDiff::isSectionedBlobDiff(diff));
+    auto summary = sectioned_zstd::describeDiff(
+                       sectioned_zstd::ConstBytes{diff.data(), diff.size()})
+                       .value();
+    std::cout << "Week " << week << ": " << summary.toString() << std::endl;
+    // At least the header and the vocabulary are copied.
+    EXPECT_GE(summary.numCopiedSections_, 2u);
+    EXPECT_GT(summary.copiedBytes_, 0u);
+    EXPECT_THAT(weeks.statistics_[week], StartsWith("Sectioned diff of"));
+    EXPECT_THAT(weeks.statistics_[week],
+                HasSubstr("Applying the sectioned diff decompresses"));
+    const auto& cost = weeks.costs_[week];
+    EXPECT_TRUE(cost.isSectioned_);
+    EXPECT_GT(cost.copiedTargetBytes_, 0u);
+    EXPECT_LT(cost.fractionOfTargetCompressed(), 1.0);
+  }
+  // The ordinary diffs decompress and compress everything.
+  for (size_t week = 1; week <= 2; ++week) {
+    EXPECT_FALSE(ordinaryWeeks.costs_[week].isSectioned_);
+    EXPECT_DOUBLE_EQ(ordinaryWeeks.costs_[week].fractionOfBaseDecompressed(),
+                     1.0);
+  }
+
+  // `inspect` describes the sectioned blob, and whether the diff applies.
+  auto description = BlobDiffProducer::inspect(
+      weeks.blobs_[1], ql::span<const char>{weeks.diffs_[2]});
+  EXPECT_THAT(description, HasSubstr("sectioned blob with"));
+  EXPECT_THAT(description, HasSubstr("Sectioned diff of"));
+  EXPECT_THAT(description, HasSubstr("The diff applies to this blob."));
+  EXPECT_THAT(BlobDiffProducer::inspect(weeks.blobs_[2],
+                                        ql::span<const char>{weeks.diffs_[2]}),
+              HasSubstr("The diff does not apply to this blob"));
+  // A truncated sectioned diff is reported, but does not throw.
+  std::vector<char> truncated(weeks.diffs_[2].begin(),
+                              weeks.diffs_[2].begin() + 20);
+  EXPECT_THAT(BlobDiffProducer::inspect(weeks.blobs_[1],
+                                        ql::span<const char>{truncated}),
+              HasSubstr("The diff file is invalid"));
+
+  // Switch on the sectioned blobs after the first week of an ordinary state
+  // directory: the first sectioned diff applies to the ordinary blob.
+  auto initial =
+      BlobDiffProducer::init(ordinaryConfig, snapshotFile(0), switchedDir);
+  auto switched =
+      BlobDiffProducer::step(config, snapshotFile(1), switchedDir, false);
+  EXPECT_TRUE(blobCompression::isSectionedBlob(switched.blob_));
+  EXPECT_TRUE(blobDiff::isSectionedBlobDiff(switched.diffFile_));
+  EXPECT_EQ(applyOrFail(initial, switched.diffFile_), switched.blob_);
+  expectSameAnswers(config, switched.blob_, weeks.blobs_[1], "switched on");
+  // And off again: the diff is an ordinary diff from the sectioned blob.
+  auto switchedBack = BlobDiffProducer::step(ordinaryConfig, snapshotFile(2),
+                                             switchedDir, false);
+  EXPECT_FALSE(blobCompression::isSectionedBlob(switchedBack.blob_));
+  EXPECT_FALSE(blobDiff::isSectionedBlobDiff(switchedBack.diffFile_));
+  EXPECT_EQ(applyOrFail(switched.blob_, switchedBack.diffFile_),
+            switchedBack.blob_);
+  expectSameAnswers(config, switchedBack.blob_, ordinaryWeeks.blobs_[2],
+                    "switched off");
+}
+
 // Test that the diff of a week is small compared to the blob, and much smaller
 // than the diff to a blob that was built from scratch.
 TEST(BlobDiffProducer, diffsAreSmallAndIdsAreStable) {
@@ -444,7 +539,12 @@ TEST(BlobDiffProducer, diffBetweenSkipsWeeks) {
     EXPECT_EQ(applyOrFail(weeks.blobs_[0], result.diffFile_),
               weeks.blobs_[target])
         << target;
-    EXPECT_EQ(result.statistics_, blobDiff::describeBlobDiff(result.diffFile_));
+    EXPECT_EQ(result.statistics_,
+              absl::StrCat(blobDiff::describeBlobDiff(result.diffFile_), "\n",
+                           result.applicationCost_.toString()));
+    // An ordinary diff decompresses the whole base.
+    EXPECT_FALSE(result.applicationCost_.isSectioned_);
+    EXPECT_EQ(result.applicationCost_.fractionOfBaseDecompressed(), 1.0);
     EXPECT_EQ(result.numInsertedTriples_, 0u);
     EXPECT_EQ(result.numDeletedTriples_, 0u);
     // The diff only applies to the blob of week 0.

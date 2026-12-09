@@ -40,6 +40,9 @@ TEST(BlobDiffConfig, parsing) {
             blobDiff::defaultBlobDiffCompressionLevel);
   EXPECT_EQ(config.blobCompressionLevel_, defaultBlobCompressionLevel);
   EXPECT_EQ(config.diffChecksumType_, blobDiff::BlobChecksumType::none);
+  EXPECT_FALSE(config.sectionedBlobs_);
+  EXPECT_EQ(config.averageSectionSize_,
+            blobCompression::defaultAverageSectionSize);
   ASSERT_EQ(config.namedQueries_.size(), 5u);
   EXPECT_EQ(config.namedQueries_[2].name_, "streetGeometries");
   EXPECT_EQ(config.namedQueries_[2].geoIndexVar_, "?wkt");
@@ -207,6 +210,19 @@ TEST(BlobDiffConfig, parsing) {
                 "checksum type. The currently supported values are none, "
                 "crc32c, sha256"));
 
+  // The sectioned blobs and the average size of their sections.
+  auto sectioned = parse(
+      "blob:\n  sectioned: true\n  averageSectionSize: 32768\nnamedQueries: "
+      "[]");
+  EXPECT_TRUE(sectioned.sectionedBlobs_);
+  EXPECT_EQ(sectioned.averageSectionSize_, 32768u);
+  auto sectionedRoundTrip = BlobDiffConfig::fromYaml(sectioned.toYaml());
+  EXPECT_TRUE(sectionedRoundTrip.sectionedBlobs_);
+  EXPECT_EQ(sectionedRoundTrip.averageSectionSize_, 32768u);
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      parse("blob:\n  averageSectionSize: 4095\nnamedQueries: []"),
+      HasSubstr("`blob.averageSectionSize` has to be at least 4096"));
+
   // A file that is not YAML, a file that does not exist, and a directory are
   // rejected.
   std::string filename = absl::StrCat(gtestCurrentTestName(), ".yaml");
@@ -263,6 +279,8 @@ TEST(BlobDiffConfig, fingerprint) {
   changed.diffChecksumType_ = blobDiff::BlobChecksumType::sha256;
   changed.maxGeoSegments_ = 2;
   changed.maxDeadShapeRatio_ = 0.9;
+  changed.sectionedBlobs_ = true;
+  changed.averageSectionSize_ = 8192;
   EXPECT_EQ(changed.fingerprint(), original);
   changed.namedQueries_[0].query_ = "SELECT * { ?s ?p ?o }";
   EXPECT_NE(changed.fingerprint(), original);

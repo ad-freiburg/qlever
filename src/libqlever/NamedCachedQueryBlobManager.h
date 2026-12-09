@@ -18,6 +18,7 @@
 
 #include "backports/memory_resource.h"
 #include "backports/span.h"
+#include "libqlever/BlobCompression.h"
 #include "util/AlignedAllocator.h"
 #include "util/UninitializedAllocator.h"
 #include "util/serializer/ByteBufferSerializer.h"
@@ -93,6 +94,14 @@ struct BlobSerializationConfig {
   // The ZSTD compression level of the blob (see
   // `NamedCachedQueryBlobManager::compressBlob`).
   int compressionLevel_ = defaultBlobCompressionLevel;
+
+  // If set, then the blob is written as a sectioned ZSTD frame with these
+  // options, see `BlobCompression.h` (and `NamedCachedQueryBlobManager::
+  // serialize` for its parts). Such a blob can be read like any other blob,
+  // but a blob diff between two sectioned blobs copies the compressed form of
+  // their unchanged sections (see
+  // `blobDiff::computeBlobDiffOfCompressedBlobs`).
+  std::optional<blobCompression::SectionedBlobOptions> sectioned_;
 };
 
 // Serialize and deserialize the vocabulary and the `NamedResultCache` of a

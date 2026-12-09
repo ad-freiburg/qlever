@@ -322,6 +322,20 @@ FetchContent_Declare(
         EXCLUDE_FROM_ALL
 )
 
+################################
+# SECTIONED-ZSTD
+################################
+# Used for the sectioned ZSTD frames of the blobs and the sectioned blob diffs
+# (see `libqlever/BlobCompression.h`). The library links against the ZSTD of
+# QLever (see `SECTIONED_ZSTD_ZSTD_TARGET` in the `ZSTD` section below).
+FetchContent_Declare(
+        sectioned_zstd
+        GIT_REPOSITORY https://github.com/joka921/sectioned-zstd.git
+        GIT_TAG 72ecd1d0a25ecb4f02d0a85eae881ef3c6723037
+        SYSTEM
+        EXCLUDE_FROM_ALL
+)
+
 ###############################
 # ANTLR CPP RUNTIME FOR THE SPARQL PARSER
 ###############################
@@ -437,8 +451,10 @@ find_package(ZSTD QUIET)
 if (TARGET zstd::libzstd_static)
     MESSAGE(STATUS "Use zstd that was installed via conan")
     link_libraries(zstd::libzstd_static)
+    set(SECTIONED_ZSTD_ZSTD_TARGET zstd::libzstd_static CACHE STRING "" FORCE)
 else ()
     link_libraries(zstd)
+    set(SECTIONED_ZSTD_ZSTD_TARGET zstd CACHE STRING "" FORCE)
 endif ()
 
 
@@ -831,7 +847,7 @@ if (EMSCRIPTEN)
     # and profiled with source information in the browser dev tools.
     add_link_options("$<$<CONFIG:Debug,RelWithDebInfo>:-g>")
 endif ()
-FetchContent_MakeAvailable(googletest ctre abseil fsst nlohmann-json yaml-cpp antlr range-v3 spatialjoin uriparser opentelemetry-cpp s2 re2)
+FetchContent_MakeAvailable(googletest ctre abseil fsst nlohmann-json yaml-cpp sectioned_zstd antlr range-v3 spatialjoin uriparser opentelemetry-cpp s2 re2)
 
 # The library `pb_util_geo` of `spatialjoin` uses the JSON writer of
 # `pb_util_json`, but does not link against it. With `BUILD_SHARED_LIBS`, the

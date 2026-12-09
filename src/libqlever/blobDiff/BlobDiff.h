@@ -63,6 +63,23 @@ namespace qlever::blobDiff {
 // `ZstdWrapper::compressWithReference`). It detects a corrupted payload or a
 // wrong base with high probability, also if the diff has no checksums
 // (`BlobChecksumType::none`).
+//
+// SECTIONED DIFFS: If the target is a sectioned blob (see `BlobCompression.h`),
+// then the diff is instead a sectioned diff of the `sectioned-zstd` library
+// (see `computeBlobDiffOfCompressedBlobs`), which is computed and applied on
+// the compressed blobs: the unchanged sections of the target are copies of the
+// compressed sections of the base, and only the changed sections are patches
+// (compressed with the corresponding sections of the base as reference, like
+// above). Applying such a diff (see `applyBlobDiffToCompressedBase`) neither
+// decompresses nor compresses the unchanged sections (for example the
+// vocabulary), and yields the target byte for byte (with the same version of
+// ZSTD). The base may also be an ordinary blob (for example the last blob that
+// was written before sectioned blobs were enabled), which is then a single
+// section that every section of the target is patched against. A sectioned
+// diff identifies its base by the sizes and SHA-256 hashes of all its sections
+// and verifies every patched section by its SHA-256 hash, so the
+// `BlobChecksumType` is not used. Its format is described in the documentation
+// of `sectioned-zstd` (`docs/format.md`).
 
 // The fields of the header of a diff file (see the file format above).
 struct BlobDiffHeader {
@@ -95,6 +112,20 @@ std::vector<char> computeBlobDiff(ql::span<const char> base,
                                   ql::span<const char> target,
                                   const BlobDiffOptions& options = {});
 
+// Compute the diff file that turns the compressed blob `compressedBase` into
+// the compressed blob `compressedTarget`: a sectioned diff if the target is a
+// sectioned blob (the `checksumType_` of the `options` is then ignored, see
+// "SECTIONED DIFFS" above), else the diff of `computeBlobDiff` for the
+// decompressed blobs. Throw if one of the blobs cannot be decompressed or is
+// corrupted.
+std::vector<char> computeBlobDiffOfCompressedBlobs(
+    ql::span<const char> compressedBase, ql::span<const char> compressedTarget,
+    const BlobDiffOptions& options = {});
+
+// Return true iff `diffFile` starts like a sectioned diff (see above, the rest
+// is not validated).
+bool isSectionedBlobDiff(ql::span<const char> diffFile);
+
 // The reasons why reading or applying a diff file fails (see
 // `BlobDiffError`).
 enum class BlobDiffErrorType {
@@ -126,7 +157,11 @@ enum class BlobDiffErrorType {
   wrongBase,
   // The payload cannot be decompressed, or the result does not have the
   // checksum of the target that is stored in the header.
-  corruptedPayload
+  corruptedPayload,
+  // A sectioned diff (see above) was given to a function that only has the
+  // decompressed base (`applyBlobDiffToDecompressedBase`). A sectioned diff
+  // can only be applied to the compressed base.
+  needsCompressedBase
 };
 
 // The error that is reported by the functions below: the reason for the
@@ -154,9 +189,10 @@ using DecompressedBlobOrError = std::variant<DecompressedBlob, BlobDiffError>;
 using BlobOrError = std::variant<std::vector<char>, BlobDiffError>;
 
 // Parse and validate the header of `diffFile` (see `BlobDiffErrorType` for the
-// checks). A diff whose decompressed target is larger than `maxTargetSize` is
-// rejected. On success, the `targetSize_` of the header can be allocated
-// without exceeding that bound. Do not throw for any input.
+// checks). A sectioned diff (see above) has no such header and is reported as
+// `invalidMagicBytes`. A diff whose decompressed target is larger than
+// `maxTargetSize` is rejected. On success, the `targetSize_` of the header can
+// be allocated without exceeding that bound. Do not throw for any input.
 BlobDiffHeaderOrError readBlobDiffHeader(ql::span<const char> diffFile,
                                          ad_utility::MemorySize maxTargetSize);
 
@@ -166,7 +202,8 @@ BlobDiffHeaderOrError readBlobDiffHeader(ql::span<const char> diffFile,
 // checksum differ, see `BlobChecksumType`), or if the payload is corrupted (it
 // cannot be decompressed, or the result does not have the checksum that is
 // stored in the diff or in the payload). For the meaning of `maxTargetSize`
-// see `readBlobDiffHeader`. Do not throw for any input, except if the target
+// see `readBlobDiffHeader`. A sectioned diff (see above) is reported as
+// `needsCompressedBase`. Do not throw for any input, except if the target
 // cannot be allocated.
 DecompressedBlobOrError applyBlobDiffToDecompressedBase(
     ql::span<const char> base, ql::span<const char> diffFile,
@@ -183,21 +220,65 @@ DecompressedBlobOrError applyBlobDiffToDecompressedBase(
 // `applyBlobDiffToDecompressedBase`. Do not throw for any input, except if the
 // decompressed base or the target cannot be allocated.
 //
-// NOTE: The compression level is not stored in a blob or in a diff. The result
-// is thus identical byte for byte to the compressed target on the side that
-// computed the diff only if both sides use the same `compressionLevel` (and
-// the same version of ZSTD). A different level is not a correctness issue (the
-// decompressed target is validated before it is compressed, see
-// `applyBlobDiffToDecompressedBase`, and a blob can be decompressed regardless
-// of its level). It only rules out sanity checks that compare the compressed
-// blobs directly.
+// A sectioned diff (see above) is applied on the compressed base, and its
+// result is a sectioned blob that is the target byte for byte (with the same
+// version of ZSTD). The `compressionLevel` is then ignored: the target stores
+// its own level, which is used for the patched sections. Its errors are
+// reported as `wrongBase` (a wrong or invalid base), `invalidTargetSize`
+// (above `maxTargetSize`), or `corruptedPayload` (everything else).
+//
+// NOTE: The compression level is not stored in an ordinary blob or in an
+// ordinary diff. The result of an ordinary diff is thus identical byte for
+// byte to the compressed target on the side that computed the diff only if
+// both sides use the same `compressionLevel` (and the same version of ZSTD). A
+// different level is not a correctness issue (the decompressed target is
+// validated before it is compressed, see `applyBlobDiffToDecompressedBase`,
+// and a blob can be decompressed regardless of its level). It only rules out
+// sanity checks that compare the compressed blobs directly.
 BlobOrError applyBlobDiffToCompressedBase(
     ql::span<const char> compressedBase, ql::span<const char> diffFile,
     ad_utility::MemorySize maxTargetSize,
     int compressionLevel = defaultBlobCompressionLevel);
 
+// The work that applying a diff file to its compressed base takes (see
+// `applyBlobDiffToCompressedBase`). All sizes are decompressed sizes in bytes.
+struct BlobDiffApplicationCost {
+  // True iff the diff is a sectioned diff (see above).
+  bool isSectioned_ = false;
+  // The size of the decompressed base and target.
+  uint64_t baseSize_ = 0;
+  uint64_t targetSize_ = 0;
+  // The bytes of the base that have to be decompressed: for a sectioned diff,
+  // the sections of the base that are references of patches (and those of
+  // copies that cannot be copied in compressed form), for an ordinary diff the
+  // whole base.
+  uint64_t decompressedBaseBytes_ = 0;
+  // The bytes of the target that are copied in compressed form from the base
+  // (always zero for an ordinary diff).
+  uint64_t copiedTargetBytes_ = 0;
+  // The bytes of the target that have to be compressed: for a sectioned diff,
+  // the patched sections, for an ordinary diff the whole target.
+  uint64_t compressedTargetBytes_ = 0;
+
+  // The fraction (between 0 and 1) of the base that has to be decompressed,
+  // and of the target that has to be compressed (0 for an empty blob).
+  double fractionOfBaseDecompressed() const;
+  double fractionOfTargetCompressed() const;
+
+  // Return a one-line human-readable description.
+  std::string toString() const;
+};
+
+// Return the cost of applying `diffFile` to `compressedBase` (see
+// `BlobDiffApplicationCost`) without applying it. Throw if the diff is invalid
+// or does not belong to the `compressedBase` (for an ordinary diff, only its
+// header is checked).
+BlobDiffApplicationCost costOfApplyingBlobDiff(
+    ql::span<const char> compressedBase, ql::span<const char> diffFile);
+
 // Return a human-readable description of `diffFile` (the sizes of base, target
-// and payload). Throw if the header cannot be parsed.
+// and payload, or for a sectioned diff, the numbers and sizes of its copies
+// and patches). Throw if the header cannot be parsed.
 std::string describeBlobDiff(ql::span<const char> diffFile);
 
 }  // namespace qlever::blobDiff
