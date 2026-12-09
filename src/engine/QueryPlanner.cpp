@@ -3488,7 +3488,38 @@ void QueryPlanner::GraphPatternPlanner::visitBasicGraphPattern(
 
   // Then collect the triples. Transform each triple with a property path to
   // an equivalent form without property path (using `seedFromPropertyPath`).
-  for (const auto& triple : v._triples) {
+  for (const auto& t : v._triples) {
+    auto triple = t;
+
+    // If entailment is enabled, alter the query.
+    if (qec_->enableEntailment() &&
+        !(triple.o_.isVariable() &&
+          ql::starts_with(triple.o_.getVariable().name(),
+                          QLEVER_INTERNAL_VARIABLE_QUERY_PLANNER_PREFIX)) &&
+        !(triple.s_.isVariable() &&
+          ql::starts_with(triple.s_.getVariable().name(),
+                          QLEVER_INTERNAL_VARIABLE_QUERY_PLANNER_PREFIX))) {
+      if (triple.getSimplePredicate() ==
+          "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>") {
+        // If the predicate is 'rdf:type', replace the predicate with
+        // 'rdf:type/rdfs:subClassOf*'.
+        triple.p_ = PropertyPath::makeSequence(
+            {PropertyPath::fromIri(TripleComponent::Iri::fromIriref(
+                 "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>")),
+             PropertyPath::makeWithLength(
+                 PropertyPath::fromIri(TripleComponent::Iri::fromIriref(
+                     "<http://www.w3.org/2000/01/rdf-schema#subClassOf>")),
+                 0, std::numeric_limits<size_t>::max())});
+      } else if (triple.getSimplePredicate() ==
+                 "<http://www.w3.org/2000/01/rdf-schema#subClassOf>") {
+        // If the predicate is 'rdfs:subClassOf', replace the predicate with
+        // 'rdfs:subClassOf+'.
+        triple.p_ = PropertyPath::makeWithLength(
+            PropertyPath::fromIri(TripleComponent::Iri::fromIriref(
+                "<http://www.w3.org/2000/01/rdf-schema#subClassOf>")),
+            1, std::numeric_limits<size_t>::max());
+      }
+    }
     if (std::holds_alternative<Variable>(triple.p_) ||
         triple.getSimplePredicate().has_value()) {
       candidateTriples_._triples.push_back(triple);
@@ -3633,7 +3664,8 @@ void QueryPlanner::GraphPatternPlanner::visitSpatialSearch(
         "see the QLever Docs (https://docs.qlever.dev/geosparql/).");
   }
 
-  // If there is no child graph pattern, we need to construct a neutral element
+  // If there is no child graph pattern, we need to construct a neutral
+  // element
   SubtreePlanVec candidatesIn{allocator()};
   if (spatialQuery.childGraphPattern_.has_value()) {
     candidatesIn = planner_.optimize(&spatialQuery.childGraphPattern_.value());
@@ -3644,11 +3676,11 @@ void QueryPlanner::GraphPatternPlanner::visitSpatialSearch(
   SubtreePlanVec candidatesOut{allocator()};
 
   for (auto& sub : candidatesIn) {
-    // This helper function adds a subtree plan to the output candidates, which
-    // either has the child graph pattern as a right child or no child at all.
-    // If it has no child at all, the query planner may look for the right child
-    // of the SpatialJoin outside of the SERVICE. This is allowed for all joins
-    // except for nearest neighbors joins.
+    // This helper function adds a subtree plan to the output candidates,
+    // which either has the child graph pattern as a right child or no child
+    // at all. If it has no child at all, the query planner may look for the
+    // right child of the SpatialJoin outside of the SERVICE. This is allowed
+    // for all joins except for nearest neighbors joins.
     auto addCandidateSpatialJoin = [this, &sub, &config,
                                     &candidatesOut](bool rightVarOutside) {
       std::optional<std::shared_ptr<QueryExecutionTree>> right = std::nullopt;
@@ -3665,8 +3697,8 @@ void QueryPlanner::GraphPatternPlanner::visitSpatialSearch(
       // The version using the child graph pattern
       addCandidateSpatialJoin(false);
     } else {
-      // The version without using the child graph pattern (a nearest neighbors
-      // search without child graph pattern is already rejected by
+      // The version without using the child graph pattern (a nearest
+      // neighbors search without child graph pattern is already rejected by
       // `SpatialQuery::toSpatialJoinConfiguration`).
       AD_CORRECTNESS_CHECK(
           !std::holds_alternative<NearestNeighborsConfig>(config.task_));
@@ -3858,11 +3890,11 @@ QueryPlanner::findApplicableReplacementPlans(
   // TODO<ullingerc> This could be hash-map based if we would return the
   // indices in the create helper and pass them as part of `replacementPlans`.
 
-  // Extract the subset of replacement plans that is applicable to the connected
-  // component given by `coveredNodeIds`. If a basic graph pattern contains
-  // multiple disjunctive connected components, each of them may contain sets of
-  // triples that can be rewritten. This extracts the replacement plans for the
-  // component that is currently being planned.
+  // Extract the subset of replacement plans that is applicable to the
+  // connected component given by `coveredNodeIds`. If a basic graph pattern
+  // contains multiple disjunctive connected components, each of them may
+  // contain sets of triples that can be rewritten. This extracts the
+  // replacement plans for the component that is currently being planned.
   bool hasApplicableReplacementPlans = false;
   ReplacementPlans applicableReplacementPlans{
       allReplacementPlans.get_allocator()};
@@ -3903,8 +3935,8 @@ QueryPlanner::findApplicableReplacementPlans(
 void QueryPlanner::prepareReplacementPlansForGreedyPlanner(
     ReplacementPlans& applicableReplacementPlans,
     SubtreePlanVec& connectedComponent) {
-  // Remove nodes from the `connectedComponent` that are covered by replacement
-  // plans.
+  // Remove nodes from the `connectedComponent` that are covered by
+  // replacement plans.
   for (const auto& plans : applicableReplacementPlans) {
     for (const auto& plan : plans) {
       ql::erase_if(connectedComponent, [&plan](const auto& c) {
