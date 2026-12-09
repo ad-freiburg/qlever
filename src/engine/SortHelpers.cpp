@@ -55,9 +55,11 @@ struct SortContext {
   //
   // The `collectedBlocks` are the blocks that have already been read from
   // `input` (until the `sort-in-memory-threshold` was exceeded), and the
-  // remaining blocks to be read are provided via `it` and `end`. The shared
-  // pointer `input` is provided so that its resources can be freed once all
-  // blocks have been pushed to the external sorter.
+  // remaining blocks to be read are provided via `it` and `end`. The local
+  // vocabs of all these blocks are merged into `mergedLocalVocab` (which
+  // already contains the local vocab of a fully materialized `input`). The
+  // shared pointer `input` is provided so that its resources can be freed once
+  // all blocks have been pushed to the external sorter.
   //
   // NOTE: `Iterator` and `Sentinel` are separate template types because C++20
   // ranges (like `InputRangeFromGet`) use different types for begin and end.
