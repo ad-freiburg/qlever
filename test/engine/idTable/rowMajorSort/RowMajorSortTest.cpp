@@ -214,11 +214,14 @@ TEST(RowMajorSort, largeTables) {
 
 // Test the parallel sort of tables with more than a million rows.
 TEST(RowMajorSort, veryLargeTables) {
-  // Large enough for many blocks of the parallel `blockIndirectSort`. The
-  // serial sort does not depend on the size, see `largeTables` above.
-  constexpr size_t numRows = (1 << 20) + 12345;
   forAllComparisonsAndParallelisms(
       [](const auto& compareId, const auto& parallelism) {
+        // Large enough for many blocks of the parallel `blockIndirectSort`.
+        // The serial sort does not depend on the size, see `largeTables`
+        // above. NOTE: The constant is defined inside the lambda, because
+        // GCC warns that it is unused if it is defined outside of the
+        // (capture-less) lambda.
+        constexpr size_t numRows = (1 << 20) + 12345;
         testSort<4, 4>(numRows, 4, {3, 1, 2, 0}, compareId, parallelism, 14);
         testSort<2, 5>(numRows, 5, {4, 0}, compareId, parallelism, 15);
       },
