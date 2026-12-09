@@ -243,6 +243,15 @@ class Operation : public std::enable_shared_from_this<Operation> {
   // Call this via `tryMakeTreeWithRuntimeJoinFilter`, which checks the
   // preconditions that hold for all operations. The default implementation
   // doesn't forward.
+  //
+  // NOTE: Only one scan is chosen, the first one that is found. The joins
+  // (`JoinImpl`, `OptionalJoin`, `Minus`, `ExistsJoin`) forward to their left
+  // child first, because their `computeResult` computes it first and then
+  // restricts the right child by its result (via `tryApplyRuntimeJoinFilter`
+  // or the prefiltering of an `IndexScan` child). This way, the scans in the
+  // right child are restricted as well. Changing the order in which a join
+  // computes or restricts its children requires changing its override of this
+  // function, too.
   virtual std::optional<TreeAndScanForRuntimeJoinFilter>
   makeTreeWithRuntimeJoinFilter(
       [[maybe_unused]] const Variable& variable) const {

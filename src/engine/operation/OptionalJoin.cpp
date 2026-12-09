@@ -189,7 +189,8 @@ Result OptionalJoin::computeResult(bool requestLaziness) {
   auto leftResult = _left->getResult(lazyJoinIsSupported);
   // Restrict an `IndexScan` in the right child to the blocks that can match the
   // left child. This has to happen between computing the left child and
-  // computing the right child.
+  // computing the right child. `makeTreeWithRuntimeJoinFilter` relies on this
+  // restriction of the right child.
   if (lazyJoinIsSupported) {
     auto leftJoinCol = _joinColumns.at(0).at(0);
     tryApplyRuntimeJoinFilter(
@@ -739,7 +740,9 @@ std::unique_ptr<Operation> OptionalJoin::cloneWithNewChildren(
 std::optional<Operation::TreeAndScanForRuntimeJoinFilter>
 OptionalJoin::makeTreeWithRuntimeJoinFilter(const Variable& variable) const {
   // Only the rows of the left child determine which rows are in the result.
-  // With several join columns, the left child is fully materialized.
+  // `computeResult` restricts the right child by the left one (see the NOTE at
+  // `Operation::makeTreeWithRuntimeJoinFilter`). With several join columns,
+  // the left child is fully materialized.
   if (_joinColumns.size() != 1) {
     return std::nullopt;
   }

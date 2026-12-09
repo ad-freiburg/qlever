@@ -230,7 +230,8 @@ Result JoinImpl::computeResult(bool requestLaziness) {
 
   // Restrict an `IndexScan` in the right child to the blocks that can match the
   // left child. This has to happen between computing the left child and
-  // computing the right child.
+  // computing the right child. `makeTreeWithRuntimeJoinFilter` relies on this
+  // restriction of the right child.
   if (!rightResIfCached) {
     tryApplyRuntimeJoinFilter(leftRes, singleJoinColumn()[0], right_,
                               joinVars_.front(), true);
@@ -1088,9 +1089,10 @@ JoinImpl::makeTreeWithRuntimeJoinFilter(const Variable& variable) const {
     return std::nullopt;
   }
   // Restricting the left child suffices: `computeResult` computes it first and
-  // restricts the right child by it. The right child is only tried if the left
-  // child can't be restricted. A small child is fully materialized by
-  // `computeResult`.
+  // restricts the right child by it (see the NOTE at
+  // `Operation::makeTreeWithRuntimeJoinFilter`). The right child is only tried
+  // if the left child can't be restricted. A small child is fully materialized
+  // by `computeResult`.
   size_t minSize = getRuntimeParameter<
       &RuntimeParameters::lazyIndexScanMaxSizeMaterialization_>();
   qlm::vector<std::shared_ptr<QueryExecutionTree>> children{{left_, right_},

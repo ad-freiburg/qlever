@@ -1006,9 +1006,8 @@ IndexScan::makeTreeWithRuntimeJoinFilter(const Variable& variable) const {
   // The blocks can only be restricted by the first variable of the scan.
   // Small scans are fully materialized by most joins, which ignores the
   // filter, so don't bother. A scan restricted by another filter keeps that
-  // one.
-  if (numVariables_ == 0 || !getLimitOffset().isUnconstrained() ||
-      runtimeJoinFilter_) {
+  // one. A `LIMIT` is already handled by `tryMakeTreeWithRuntimeJoinFilter`.
+  if (numVariables_ == 0 || runtimeJoinFilter_) {
     return std::nullopt;
   }
   const auto& firstVariable = *getPermutedTriple()[3 - numVariables_];

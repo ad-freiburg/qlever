@@ -9,6 +9,7 @@
 
 #include <gmock/gmock.h>
 
+#include "../util/GTestHelpers.h"
 #include "../util/IdTableHelpers.h"
 #include "../util/IndexTestHelpers.h"
 #include "../util/RuntimeParametersTestHelpers.h"
@@ -16,12 +17,14 @@
 #include "./LazyJoinTestHelpers.h"
 #include "./ValuesForTesting.h"
 #include "engine/QueryExecutionTree.h"
+#include "engine/operation/Bind.h"
 #include "engine/operation/ExistsJoin.h"
 #include "engine/operation/Filter.h"
 #include "engine/operation/IndexScan.h"
 #include "engine/operation/Join.h"
 #include "engine/operation/Minus.h"
 #include "engine/operation/OptionalJoin.h"
+#include "engine/operation/RuntimeJoinFilter.h"
 #include "engine/sparqlExpressions/LiteralExpression.h"
 #include "engine/sparqlExpressions/RelationalExpressions.h"
 
@@ -121,21 +124,38 @@ class RuntimeJoinFilterTest
     return table;
   }
 
+  // Return the `IndexScan`s in `tree`.
+  static std::vector<const IndexScan*> allScans(
+      const QueryExecutionTree& tree) {
+    std::vector<const IndexScan*> result;
+    auto op = tree.getRootOperation();
+    if (auto* scan = dynamic_cast<const IndexScan*>(op.get())) {
+      result.push_back(scan);
+    }
+    for (const auto* child : op->getChildren()) {
+      ql::ranges::copy(allScans(*child), std::back_inserter(result));
+    }
+    return result;
+  }
+
   // Return the `IndexScan`s in `tree` that were restricted by a
   // `RuntimeJoinFilter`.
   static std::vector<const IndexScan*> filteredScans(
       const QueryExecutionTree& tree) {
     std::vector<const IndexScan*> result;
-    auto op = tree.getRootOperation();
-    if (auto* scan = dynamic_cast<const IndexScan*>(op.get())) {
-      if (scan->runtimeInfo().details_.contains("runtime-join-filter")) {
-        result.push_back(scan);
-      }
-    }
-    for (const auto* child : op->getChildren()) {
-      ql::ranges::copy(filteredScans(*child), std::back_inserter(result));
-    }
+    ql::ranges::copy_if(
+        allScans(tree), std::back_inserter(result), [](const IndexScan* scan) {
+          return scan->runtimeInfo().details_.contains("runtime-join-filter");
+        });
     return result;
+  }
+
+  // Return true if `scan` has read fewer blocks than it has.
+  static bool readFewerBlocks(const IndexScan& scan) {
+    const auto& details = scan.runtimeInfo().details_;
+    return details.contains("num-blocks-read") &&
+           details["num-blocks-read"].get<size_t>() <
+               details["num-blocks-all"].get<size_t>();
   }
 
   // What `checkSameResult` expects of the scans of the tree.
@@ -145,7 +165,10 @@ class RuntimeJoinFilterTest
     // One scan is restricted and reads fewer blocks than it has.
     FewerBlocks,
     // One scan is restricted, but still reads all its blocks.
-    AllBlocks
+    AllBlocks,
+    // At least one scan is restricted, and every scan reads fewer blocks than
+    // it has.
+    EveryScanFewerBlocks
   };
 
   // Compute `makeTree()` with and without the runtime join filter, check that
@@ -170,15 +193,17 @@ class RuntimeJoinFilterTest
       EXPECT_THAT(scans, ::testing::IsEmpty());
       return;
     }
-    ASSERT_EQ(scans.size(), 1);
-    const auto& details = scans.at(0)->runtimeInfo().details_;
-    auto numBlocksRead = details["num-blocks-read"].get<size_t>();
-    auto numBlocksAll = details["num-blocks-all"].get<size_t>();
-    if (expect == Expect::FewerBlocks) {
-      EXPECT_LT(numBlocksRead, numBlocksAll);
-    } else {
-      EXPECT_EQ(numBlocksRead, numBlocksAll);
+    if (expect == Expect::EveryScanFewerBlocks) {
+      // The joins in the tree may restrict further scans by runtime join
+      // filters.
+      EXPECT_THAT(scans, ::testing::Not(::testing::IsEmpty()));
+      for (const auto* scan : allScans(*tree)) {
+        EXPECT_TRUE(readFewerBlocks(*scan)) << scan->getDescriptor();
+      }
+      return;
     }
+    ASSERT_EQ(scans.size(), 1);
+    EXPECT_EQ(readFewerBlocks(*scans.at(0)), expect == Expect::FewerBlocks);
   }
 };
 
@@ -361,6 +386,214 @@ TEST_P(RuntimeJoinFilterTest, notForwardedToSmallChildOfJoin) {
                                                            std::move(inner));
       },
       Expect::NotFiltered);
+}
+
+// _____________________________________________________________________________
+TEST_P(RuntimeJoinFilterTest, bothChildrenOfInnerJoinAreRestricted) {
+  // The filter restricts the left child of each inner join, and the inner join
+  // restricts its right child by the left one (see the NOTE at
+  // `Operation::makeTreeWithRuntimeJoinFilter`). The right child is either a
+  // scan or a scan below a FILTER.
+  using MakeInner = std::function<Tree(Tree, Tree)>;
+  std::vector<std::pair<std::string, MakeInner>> innerJoins{
+      {"Join",
+       [this](Tree l, Tree r) {
+         return ad_utility::makeExecutionTree<Join>(qec_, std::move(l),
+                                                    std::move(r), 0, 0);
+       }},
+      {"OptionalJoin",
+       [this](Tree l, Tree r) {
+         return ad_utility::makeExecutionTree<OptionalJoin>(qec_, std::move(l),
+                                                            std::move(r));
+       }},
+      {"Minus",
+       [this](Tree l, Tree r) {
+         return ad_utility::makeExecutionTree<Minus>(qec_, std::move(l),
+                                                     std::move(r));
+       }},
+      {"ExistsJoin", [this](Tree l, Tree r) {
+         return ad_utility::makeExecutionTree<ExistsJoin>(
+             qec_, std::move(l), std::move(r), V{"?exists"});
+       }}};
+  for (const auto& [name, makeInner] : innerJoins) {
+    for (bool rightIsFiltered : std::array{false, true}) {
+      SCOPED_TRACE(
+          absl::StrCat(name, ", right child is filtered: ", rightIsFiltered));
+      checkSameResult(
+          [&]() {
+            auto right = scan("<r>", "?z");
+            if (rightIsFiltered) {
+              right = trueFilter(std::move(right));
+            }
+            return ad_utility::makeExecutionTree<OptionalJoin>(
+                qec_, left(),
+                makeInner(trueFilter(scan("<p>", "?y")), std::move(right)));
+          },
+          Expect::EveryScanFewerBlocks);
+    }
+  }
+}
+
+// _____________________________________________________________________________
+TEST_P(RuntimeJoinFilterTest, bind) {
+  checkSameResult(
+      [this]() {
+        parsedQuery::Bind bind{
+            sparqlExpression::SparqlExpressionPimpl{
+                std::make_shared<sparqlExpression::IdExpression>(
+                    Id::makeFromInt(1)),
+                "1"},
+            V{"?b"}};
+        return ad_utility::makeExecutionTree<OptionalJoin>(
+            qec_, left(),
+            ad_utility::makeExecutionTree<Bind>(qec_, scan("<p>", "?y"),
+                                                std::move(bind)));
+      },
+      Expect::FewerBlocks);
+}
+
+// A `Bind` that is rebuilt differently from what `cloneWithNewChildren` is
+// asked for: either with its old child or with another target variable.
+class BindWithBrokenRebuild : public Bind {
+ public:
+  enum struct Mode { KeepOldChild, OtherTarget };
+
+  BindWithBrokenRebuild(QueryExecutionContext* qec,
+                        std::shared_ptr<QueryExecutionTree> subtree,
+                        parsedQuery::Bind bind, Mode mode)
+      : Bind{qec, subtree, bind},
+        subtree_{std::move(subtree)},
+        bind_{std::move(bind)},
+        mode_{mode} {}
+
+  std::unique_ptr<Operation> cloneWithNewChildren(
+      qlm::vector<std::shared_ptr<QueryExecutionTree>> children)
+      const override {
+    if (mode_ == Mode::KeepOldChild) {
+      return std::make_unique<Bind>(getExecutionContext(), subtree_, bind_);
+    }
+    auto bind = bind_;
+    bind._target = V{"?otherTarget"};
+    return std::make_unique<Bind>(getExecutionContext(),
+                                  std::move(children.at(0)), std::move(bind));
+  }
+
+ private:
+  std::shared_ptr<QueryExecutionTree> subtree_;
+  parsedQuery::Bind bind_;
+  Mode mode_;
+};
+
+// _____________________________________________________________________________
+TEST_P(RuntimeJoinFilterTest, notForwardedIfRebuildDiffers) {
+  using Mode = BindWithBrokenRebuild::Mode;
+  for (auto mode : {Mode::KeepOldChild, Mode::OtherTarget}) {
+    checkSameResult(
+        [this, mode]() {
+          parsedQuery::Bind bind{
+              sparqlExpression::SparqlExpressionPimpl{
+                  std::make_shared<sparqlExpression::IdExpression>(
+                      Id::makeFromInt(1)),
+                  "1"},
+              V{"?b"}};
+          return ad_utility::makeExecutionTree<OptionalJoin>(
+              qec_, left(),
+              ad_utility::makeExecutionTree<BindWithBrokenRebuild>(
+                  qec_, scan("<p>", "?y"), std::move(bind), mode));
+        },
+        Expect::NotFiltered);
+  }
+}
+
+// _____________________________________________________________________________
+TEST_P(RuntimeJoinFilterTest, notForwardedIntoOperationWithoutScan) {
+  checkSameResult(
+      [this]() {
+        auto values = ad_utility::makeExecutionTree<ValuesForTesting>(
+            qec_, makeIdTable({iri("<a>"), iri("<b>")}),
+            std::vector<std::optional<V>>{V{"?x"}}, false,
+            std::vector<ColumnIndex>{0});
+        parsedQuery::Bind bind{
+            sparqlExpression::SparqlExpressionPimpl{
+                std::make_shared<sparqlExpression::IdExpression>(
+                    Id::makeFromInt(1)),
+                "1"},
+            V{"?b"}};
+        return ad_utility::makeExecutionTree<OptionalJoin>(
+            qec_, left(),
+            ad_utility::makeExecutionTree<Bind>(qec_, std::move(values),
+                                                std::move(bind)));
+      },
+      Expect::NotFiltered);
+}
+
+// _____________________________________________________________________________
+TEST_P(RuntimeJoinFilterTest, notForwardedToScanWithoutBlocks) {
+  checkSameResult(
+      [this]() {
+        return ad_utility::makeExecutionTree<OptionalJoin>(
+            qec_, left(), trueFilter(scan("<notInTheIndex>", "?y")));
+      },
+      Expect::NotFiltered);
+}
+
+// _____________________________________________________________________________
+TEST_P(RuntimeJoinFilterTest, notForwardedIntoSubqueryWithHiddenVariables) {
+  checkSameResult(
+      [this]() {
+        auto right = trueFilter(scan("<p>", "?y"));
+        right->getRootOperation()->setSelectedVariablesForSubquery({V{"?x"}});
+        return ad_utility::makeExecutionTree<OptionalJoin>(qec_, left(),
+                                                           std::move(right));
+      },
+      Expect::NotFiltered);
+}
+
+// _____________________________________________________________________________
+TEST_P(RuntimeJoinFilterTest, notForwardedIntoPrecomputedSiblingOfService) {
+  checkSameResult(
+      [this]() {
+        auto right = trueFilter(scan("<p>", "?y"));
+        right->getRootOperation()->precomputedResultBecauseSiblingOfService() =
+            trueFilter(scan("<p>", "?y"))->getResult();
+        return ad_utility::makeExecutionTree<OptionalJoin>(qec_, left(),
+                                                           std::move(right));
+      },
+      Expect::NotFiltered);
+}
+
+// _____________________________________________________________________________
+TEST_P(RuntimeJoinFilterTest, scanWithFilter) {
+  auto makeScan = [this]() {
+    auto tree = scan("<p>", "?y");
+    auto newTree =
+        tree->getRootOperation()->makeTreeWithRuntimeJoinFilter(V{"?x"});
+    EXPECT_TRUE(newTree.has_value());
+    return std::move(newTree.value());
+  };
+  auto leftResult = left()->getResult(true);
+
+  // A scan that already has a filter doesn't accept another one.
+  auto [tree, scan] = makeScan();
+  auto filter = scan->createRuntimeJoinFilterIfPresent(leftResult, 0, false);
+  ASSERT_NE(filter, nullptr);
+  EXPECT_FALSE(scan->makeTreeWithRuntimeJoinFilter(V{"?x"}).has_value());
+  EXPECT_ANY_THROW(
+      scan->createRuntimeJoinFilterIfPresent(leftResult, 0, false));
+  if (materializeLeft()) {
+    // A fully materialized input has no join side.
+    AD_EXPECT_THROW_WITH_MESSAGE(
+        RuntimeJoinFilter::joinSide(filter),
+        ::testing::HasSubstr("A fully materialized input has no join side"));
+  }
+
+  // A scan whose result is requested fully materialized ignores the filter.
+  auto full = scan->computeResultOnlyForTesting(false);
+  EXPECT_FALSE(scan->runtimeInfo().details_.contains("runtime-join-filter"));
+  auto [unfilteredTree, unfilteredScan] = makeScan();
+  EXPECT_EQ(
+      full.idTableView().clone(),
+      unfilteredScan->computeResultOnlyForTesting(false).idTableView().clone());
 }
 
 INSTANTIATE_TEST_SUITE_P(RuntimeJoinFilter, RuntimeJoinFilterTest,

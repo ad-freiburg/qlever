@@ -140,7 +140,8 @@ Result ExistsJoin::computeResult(bool requestLaziness) {
                                   (noJoinNecessary || lazyJoinIsSupported));
   // Restrict an `IndexScan` in the right child to the blocks that can match the
   // left child. This has to happen between computing the left child and
-  // computing the right child.
+  // computing the right child. `makeTreeWithRuntimeJoinFilter` relies on this
+  // restriction of the right child.
   if (!noJoinNecessary && lazyJoinIsSupported) {
     auto leftJoinCol = joinColumns_.at(0).at(0);
     tryApplyRuntimeJoinFilter(
@@ -628,7 +629,9 @@ void ExistsJoin::addExistsColumn(IdTable& idTable, Range&& range) const {
 std::optional<Operation::TreeAndScanForRuntimeJoinFilter>
 ExistsJoin::makeTreeWithRuntimeJoinFilter(const Variable& variable) const {
   // Only the rows of the left child determine which rows are in the result.
-  // With several join columns, the left child is fully materialized.
+  // `computeResult` restricts the right child by the left one (see the NOTE at
+  // `Operation::makeTreeWithRuntimeJoinFilter`). With several join columns,
+  // the left child is fully materialized.
   if (joinColumns_.size() != 1) {
     return std::nullopt;
   }

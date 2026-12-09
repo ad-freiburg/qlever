@@ -59,7 +59,8 @@ Result Minus::computeResult(bool requestLaziness) {
   auto leftResult = _left->getResult(lazyJoinIsSupported);
   // Restrict an `IndexScan` in the right child to the blocks that can match the
   // left child. This has to happen between computing the left child and
-  // computing the right child.
+  // computing the right child. `makeTreeWithRuntimeJoinFilter` relies on this
+  // restriction of the right child.
   if (lazyJoinIsSupported) {
     auto leftJoinCol = _matchedColumns.at(0).at(0);
     tryApplyRuntimeJoinFilter(
@@ -429,7 +430,9 @@ Minus::makeTreeWithStrippedColumns(const std::set<Variable>& variables) const {
 std::optional<Operation::TreeAndScanForRuntimeJoinFilter>
 Minus::makeTreeWithRuntimeJoinFilter(const Variable& variable) const {
   // Only the rows of the left child determine which rows are in the result.
-  // With several join columns, the left child is fully materialized.
+  // `computeResult` restricts the right child by the left one (see the NOTE at
+  // `Operation::makeTreeWithRuntimeJoinFilter`). With several join columns,
+  // the left child is fully materialized.
   if (_matchedColumns.size() != 1) {
     return std::nullopt;
   }
