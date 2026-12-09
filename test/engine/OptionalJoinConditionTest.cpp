@@ -198,10 +198,9 @@ TEST(OptionalJoinWithConditionQuery, sharedVariableMaybeUndefOnRight) {
 // athlete would be paired with each weight that fulfills the FILTER.
 TEST(OptionalJoinWithConditionQuery, conditionWithoutSharedVariable) {
   // `?h` is unbound in the group, so the FILTER removes all rows of the group.
-  EXPECT_THAT(
-      runQuery("SELECT ?a ?w { ?a <height> ?h OPTIONAL { ?b <weight> "
-               "?w FILTER(?w > ?h - 100) } } ORDER BY ?a"),
-      ElementsAre("<a1>	", "<a2>	", "<a3>	", "<a4>	"));
+  EXPECT_THAT(runQuery("SELECT ?a ?w { ?a <height> ?h OPTIONAL { ?b <weight> "
+                       "?w FILTER(?w > ?h - 100) } } ORDER BY ?a"),
+              ElementsAre("<a1>\t", "<a2>\t", "<a3>\t", "<a4>\t"));
 }
 
 namespace {
