@@ -342,7 +342,24 @@ TEST(LibQlever, loadIndexWithoutPermutations) {
   std::string queryNeedingPermutations = "SELECT ?s WHERE { ?s <p> <o> }";
   AD_EXPECT_THROW_WITH_MESSAGE(
       engine.query(queryNeedingPermutations, ad_utility::MediaType::tsv),
+      HasSubstr("requires the POS permutation to be loaded"));
+
+  // The query planner adds the scans of all permutations if none of them is
+  // loaded, so the error message names the missing permutation also for
+  // triple patterns for which the PSO and POS permutations are not suitable,
+  // and for which the fallback would otherwise be used.
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      engine.query("SELECT * { <s> ?p ?o }", ad_utility::MediaType::tsv),
+      HasSubstr("requires the SPO permutation to be loaded"));
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      engine.query("SELECT * { ?x ?p ?x }", ad_utility::MediaType::tsv),
       HasSubstr("permutation to be loaded"));
+
+  // The same for `getPermutationPtr`.
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      engine.indexAndViewsSnapshot()->index_.getImpl().getPermutationPtr(
+          Permutation::PSO),
+      HasSubstr("requires the PSO permutation to be loaded"));
 }
 
 // _____________________________________________________________________________
@@ -401,6 +418,22 @@ TEST(LibQlever, numericLiteralsInQueriesMatchTheIndex) {
   EXPECT_EQ(subjects("1.0"), "?s\n<decimal>\n<double>\n<newDecimal>\n");
   EXPECT_EQ(subjects("1"), "?s\n<int>\n");
   EXPECT_EQ(subjects("3.14159265358979"), "?s\n<newPi>\n<pi>\n");
+}
+
+// Test that a variable that occurs more than once in a triple pattern only
+// matches the same term, and not a different term with the same value (like
+// `true` and `"1"^^xsd:boolean`). This is a regression test: the
+// equality was once checked with the `=` of SPARQL, which compares values.
+TEST(LibQlever, repeatedVariableMatchesOnlyTheSameTerm) {
+  Qlever qlever{buildTestEngineConfig("<s> <p> <o> .")};
+  // Literals can only become subjects via an update.
+  ad_utility::testing::applyUpdateToEngine(
+      qlever,
+      "INSERT DATA { 2 <r> 2 . "
+      "true <r> \"1\"^^<http://www.w3.org/2001/XMLSchema#boolean> }");
+  auto tsv = ad_utility::MediaType::tsv;
+  EXPECT_EQ(qlever.query("SELECT ?x { ?x <r> ?x }", tsv), "?x\n2\n");
+  EXPECT_EQ(qlever.query("SELECT ?x ?p { ?x ?p ?x }", tsv), "?x\t?p\n2\t<r>\n");
 }
 
 // _____________________________________________________________________________
