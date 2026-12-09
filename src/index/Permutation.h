@@ -81,6 +81,11 @@ class Permutation {
   // to "PSO".
   static std::string_view toString(Enum permutation);
 
+  // Inverse of `toString`. Additionally accept the explicit four-letter names
+  // with the graph as the last column (e.g. "PSOG" for `PSO`). The parsing is
+  // case-insensitive. Throw if the `name` does not denote a permutation.
+  static Enum fromString(std::string_view name);
+
   // Return the paths of the files that store `permutation` for the index with
   // the given `onDiskBase` (the permutation file and its `.meta` file). For the
   // files of an internal permutation, pass the base name with the

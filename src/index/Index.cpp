@@ -148,7 +148,10 @@ void Index::setTextName(const std::string& name) {
 bool& Index::usePatterns() { return pimpl_->usePatterns(); }
 
 // ____________________________________________________________________________
-bool& Index::loadAllPermutations() { return pimpl_->loadAllPermutations(); }
+std::optional<std::vector<Permutation::Enum>>&
+Index::permutationsToBuildOrLoad() {
+  return pimpl_->permutationsToBuildOrLoad();
+}
 
 // ____________________________________________________________________________
 bool& Index::addHasWordTriples() { return pimpl_->addHasWordTriples(); }

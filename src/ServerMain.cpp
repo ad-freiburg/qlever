@@ -150,6 +150,12 @@ int main(int argc, char** argv) {
       po::bool_switch(&config.onlyPsoAndPos_),
       "Only load the PSO and POS permutations. This makes queries with "
       "predicate variables very slow.");
+  add("permutations", po::value(&config.permutations_)->multitoken(),
+      "Only load those of the given permutations that the index has, e.g. "
+      "`SPO OSP` (case-insensitive). The PSO and POS permutations are always "
+      "loaded. By default, all permutations of the index are loaded. Queries "
+      "for which none of the loaded permutations is a good fit are evaluated "
+      "with a full scan and a filter and can be very slow.");
   add("default-query-timeout,s",
       optionFactory
           .getProgramOption<&RuntimeParameters::defaultQueryTimeout_>(),
