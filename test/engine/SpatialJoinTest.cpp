@@ -1434,13 +1434,57 @@ TEST(SpatialJoin, InvalidGeometriesAreExcludedFromNonEmptyCheck) {
   // event lists; none of the values of `?b` (two invalid literals and one point
   // that is not contained in `?a`) contribute a valid geometry.
   auto details = spatialJoin->runtimeInfo().details_;
-  EXPECT_THAT(details, AllOf(HasKeyMatching("num-valid-geoms-parsed", Eq(1)),
-                             HasKeyMatching("num-geoms-parsed", Eq(3)),
-                             HasKeyMatching("num-geoms-invalid", Eq(2))));
+  // Of the three values of `?b` (the larger side), the point outside `?a`'s
+  // box is dropped by the prefilter; the two invalid literals survive it (they
+  // are never prefiltered) but fail to parse.
+  EXPECT_THAT(details,
+              AllOf(HasKeyMatching("num-valid-geoms-parsed", Eq(1)),
+                    HasKeyMatching("num-geoms-after-bbox-prefilter", Eq(2)),
+                    HasKeyMatching("num-geoms-invalid", Eq(2))));
   EXPECT_THAT(spatialJoin->collectWarnings(),
               Contains(HasSubstr(
                   "Spatial Join of ?a and ?b using contains: skipped rows with "
                   "invalid or unsupported geometry literals (?b: 2)")));
+}
+
+// Test that the size estimate of a `SpatialJoin` with a selectivity for its
+// prefiltered geometry side saturates if it does not fit into 64 bits.
+TEST(SpatialJoin, SizeEstimateWithGeometrySideSelectivitySaturates) {
+  auto* qec = ad_utility::testing::getQec();
+
+  // Two children with one point each. Return the size estimate of a
+  // `SpatialJoin` of them with the given `selectivity` after setting the size
+  // estimates of both children to `sizeOfChildren`.
+  auto getSizeEstimate = [&](uint64_t sizeOfChildren, double selectivity) {
+    auto makeChild = [&](std::string variable) {
+      auto child = ad_utility::makeExecutionTree<ValuesForTesting>(
+          qec, makeIdTableFromVector({{ValueId::makeFromGeoPoint({0, 0})}}),
+          std::vector<std::optional<Variable>>{Variable{std::move(variable)}});
+      std::dynamic_pointer_cast<ValuesForTesting>(child->getRootOperation())
+          ->sizeEstimate() = sizeOfChildren;
+      return child;
+    };
+    auto spatialJoin = ad_utility::makeExecutionTree<SpatialJoin>(
+        qec,
+        SpatialJoinConfiguration{
+            LibSpatialJoinConfig{SpatialJoinType::CONTAINS}, Variable{"?a"},
+            Variable{"?b"}, std::nullopt, PayloadVariables::all(),
+            SpatialJoinAlgorithm::LIBSPATIALJOIN},
+        makeChild("?a"), makeChild("?b"));
+    std::dynamic_pointer_cast<SpatialJoin>(spatialJoin->getRootOperation())
+        ->setGeometrySideSelectivity(selectivity);
+    return spatialJoin->getSizeEstimate();
+  };
+
+  // An estimate that fits is the product of the sizes and the selectivity,
+  // and at least one.
+  EXPECT_EQ(getSizeEstimate(1'000'000, 0.5), 500'000'000'000);
+  EXPECT_EQ(getSizeEstimate(10, 0.001), 1);
+
+  // For all geometries of OSM on both sides, the estimate is `2.7 * 10^19`,
+  // which is more than the largest `uint64_t` (and was cast to zero before).
+  EXPECT_EQ(getSizeEstimate(12'263'925'132, 0.18),
+            std::numeric_limits<uint64_t>::max());
 }
 
 // Test that no geometry of the larger side is added if the smaller side has no
@@ -1474,13 +1518,13 @@ TEST(SpatialJoin, NoValidGeometryOnSmallerSideSkipsLargerSide) {
   auto spatialJoin = std::dynamic_pointer_cast<SpatialJoin>(
       spatialJoinOperation->getRootOperation());
 
-  // The result is empty, and all three literals are parsed, but none of them
-  // is added to the event lists.
+  // The result is empty, and none of the three literals is added to the event
+  // lists (the larger side `?b` has two of them).
   auto result = spatialJoin->computeResult(false);
   EXPECT_EQ(result.idTableView().numRows(), 0);
   EXPECT_THAT(spatialJoin->runtimeInfo().details_,
               AllOf(HasKeyMatching("num-valid-geoms-parsed", Eq(0)),
-                    HasKeyMatching("num-geoms-parsed", Eq(3))));
+                    HasKeyMatching("num-geoms-after-block-prefilter", Eq(2))));
 }
 
 // Test that the warning for skipped rows lists the left side before the
