@@ -2733,7 +2733,7 @@ TEST(QueryPlanner, TextLimit) {
 
 TEST(QueryPlanner, NonDistinctVariablesInTriple) {
   auto eq = [](std::string_view l, std::string_view r) {
-    return absl::StrCat(l, "=", r);
+    return absl::StrCat("sameTerm(", l, ", ", r, ")");
   };
 
   h::expect("SELECT * WHERE {?s ?p ?s}",
@@ -2953,28 +2953,28 @@ TEST(QueryPlanner, graphVariablesWithinPattern) {
   // Two variables
   h::expect(
       "SELECT * { GRAPH ?x { ?x ?x <c> } }",
-      h::Filter("?x = ?_QLever_internal_variable_qp_1",
-                h::Filter("?_QLever_internal_variable_qp_0=?x",
+      h::Filter("sameTerm(?_QLever_internal_variable_qp_0, ?x)",
+                h::Filter("?x = ?_QLever_internal_variable_qp_1",
                           scan(internalVar(0), "?x", "<c>", {}, NamedTag{},
                                {Variable{internalVar(1)}}, {3}))));
   h::expect(
       "SELECT * { GRAPH ?x { ?x <b> ?x } }",
-      h::Filter("?x = ?_QLever_internal_variable_qp_1",
-                h::Filter("?_QLever_internal_variable_qp_0=?x",
+      h::Filter("sameTerm(?_QLever_internal_variable_qp_0, ?x)",
+                h::Filter("?x = ?_QLever_internal_variable_qp_1",
                           scan("?x", "<b>", internalVar(0), {}, NamedTag{},
                                {Variable{internalVar(1)}}, {3}))));
   h::expect(
       "SELECT * { GRAPH ?x { <a> ?x ?x } }",
-      h::Filter("?x = ?_QLever_internal_variable_qp_1",
-                h::Filter("?_QLever_internal_variable_qp_0=?x",
+      h::Filter("sameTerm(?_QLever_internal_variable_qp_0, ?x)",
+                h::Filter("?x = ?_QLever_internal_variable_qp_1",
                           scan("<a>", "?x", internalVar(0), {}, NamedTag{},
                                {Variable{internalVar(1)}}, {3}))));
   // Three variables
   h::expect(
       "SELECT * { GRAPH ?x { ?x ?x ?x } }",
-      h::Filter("?x = ?_QLever_internal_variable_qp_2",
-                h::Filter("?_QLever_internal_variable_qp_1=?x",
-                          h::Filter("?_QLever_internal_variable_qp_0=?x",
+      h::Filter("sameTerm(?_QLever_internal_variable_qp_1, ?x)",
+                h::Filter("sameTerm(?_QLever_internal_variable_qp_0, ?x)",
+                          h::Filter("?x = ?_QLever_internal_variable_qp_2",
                                     scan(internalVar(1), "?x", internalVar(0),
                                          {}, NamedTag{},
                                          {Variable{internalVar(2)}}, {3})))));
@@ -4728,4 +4728,79 @@ TEST(QueryPlanner, plannerAllocationsCountTowardsMemoryLimit) {
 
   // When the tree is destroyed, the memory is released again.
   EXPECT_EQ(allocator.amountMemoryLeft(), memoryLeftBefore);
+}
+
+// Test that `choosePermutationForFallback` chooses the permutation with the
+// longest fixed prefix, and the first one in case of a tie.
+TEST(QueryPlanner, choosePermutationForFallback) {
+  using enum Permutation::Enum;
+  auto expectChoice =
+      [](const SparqlTripleSimple& triple,
+         std::vector<Permutation::Enum> permutations,
+         Permutation::Enum expectedPermutation, size_t expectedPrefixLength,
+         ad_utility::source_location l = AD_CURRENT_SOURCE_LOC()) {
+        auto trace = generateLocationTrace(l);
+        auto [permutation, prefixLength] =
+            QueryPlanner::choosePermutationForFallback(triple, permutations);
+        EXPECT_EQ(permutation, expectedPermutation);
+        EXPECT_EQ(prefixLength, expectedPrefixLength);
+      };
+  TripleComponent a = iri("<a>");
+  TripleComponent b = iri("<b>");
+  TripleComponent p = iri("<p>");
+  TripleComponent x = Variable{"?x"};
+  TripleComponent y = Variable{"?y"};
+  TripleComponent z = Variable{"?z"};
+
+  // Only the predicate is fixed, so the permutations that start with the
+  // subject or object have no fixed prefix.
+  expectChoice({x, p, y}, {SPO, OSP}, SPO, 0);
+  expectChoice({x, p, y}, {OSP, SPO}, OSP, 0);
+  // The subject is fixed.
+  expectChoice({a, x, y}, {PSO, SPO}, SPO, 1);
+  // Subject and object are fixed, `SOP` has a longer prefix than `SPO`.
+  expectChoice({a, x, b}, {SPO, OPS, SOP}, SOP, 2);
+  // Everything is fixed.
+  expectChoice({a, p, b}, {OPS, PSO}, OPS, 3);
+  // Nothing is fixed.
+  expectChoice({x, y, z}, {POS, PSO}, POS, 0);
+}
+
+// Test the plans for an index with only the PSO and POS permutations, in
+// particular the plans for triple patterns for which none of the loaded
+// permutations is suitable (see `seedWithoutSuitablePermutation`).
+TEST(QueryPlanner, fallbackForIndexWithOnlyPsoAndPos) {
+  using enum Permutation::Enum;
+  auto scan = h::IndexScanFromStrings;
+  ad_utility::testing::TestIndexConfig config{
+      "<a> <p> <b> . <b> <p> <a> . <a> <a> <a> ."};
+  config.loadAllPermutations = false;
+  config.usePatterns = false;
+  auto* qec = ad_utility::testing::getQec(std::move(config));
+
+  // For a triple pattern with a suitable permutation, there is no fallback.
+  h::expect("SELECT * { ?s <p> ?o }", scan("?s", "<p>", "?o", {PSO, POS}), qec);
+
+  // The subject is fixed, so neither PSO nor POS is suitable. The subject is
+  // replaced by a variable, which is then filtered with `sameTerm`.
+  h::expect("SELECT * { <a> ?p ?o }",
+            h::Filter("sameTerm(" + internalVar(0) + ", <a>)",
+                      scan(internalVar(0), "?p", "?o", {PSO})),
+            qec);
+
+  // The object is fixed, so neither PSO nor POS is suitable either. Both have
+  // no fixed prefix, so the first one (PSO) is chosen.
+  h::expect("SELECT * { ?s ?p <b> }",
+            h::Filter("sameTerm(" + internalVar(0) + ", <b>)",
+                      scan("?s", "?p", internalVar(0), {PSO})),
+            qec);
+
+  // A pattern with a repeated variable and a fixed subject. Both get a new
+  // variable and a `sameTerm` filter.
+  h::expect(
+      "SELECT * { <a> ?x ?x }",
+      h::Filter("sameTerm(" + internalVar(2) + ", ?x)",
+                h::Filter("sameTerm(" + internalVar(1) + ", <a>)",
+                          scan(internalVar(1), "?x", internalVar(2), {PSO}))),
+      qec);
 }
