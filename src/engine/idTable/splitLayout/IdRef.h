@@ -91,7 +91,7 @@ class BasicIdRefImpl {
     // Implicit conversion to the legacy `Id`, e.g. to store the referenced
     // value in a variable, or to pass it to a function that expects a real
     // `Id`.
-    AD_ALWAYS_INLINE QL_EXPLICIT(false) operator Id() const {
+    QL_EXPLICIT(false) operator Id() const {
       return Id::fromBits(*datatype_, *payload_);
     }
 
@@ -253,7 +253,7 @@ class BasicIdRefImpl {
 #endif
 
    private:
-    [[nodiscard]] AD_ALWAYS_INLINE Id toId() const { return *this; }
+    [[nodiscard]] Id toId() const { return *this; }
 
     static constexpr Id::DatatypeType localVocabType =
         static_cast<Id::DatatypeType>(Datatype::LocalVocabIndex);
