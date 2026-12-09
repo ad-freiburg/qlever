@@ -129,6 +129,11 @@ struct IndexBuilderConfig : CommonConfig {
   // compromise that favors large scans; see `DEFAULT_INDEX_ROWS_PER_BLOCK`.
   std::optional<size_t> indexRowsPerBlock_;
 
+  // The WKT literals of at least this length (in bytes) are parsed at index
+  // build time and stored in their parsed form, so that spatial joins do not
+  // have to parse them at query time (see `ParsedGeometry`). 0 means none.
+  size_t parsedGeometriesMinLength_ = 0;
+
   // Additional settings as a JSON object, typically the content of the file
   // `--settings-file` of `qlever-index`. With the default `{}`, the default
   // settings are used, and `null` is treated like `{}`. Examples can be seen in

@@ -30,9 +30,18 @@
 #include "rdfTypes/GeometryInfo.h"
 #include "util/ExceptionHandling.h"
 #include "util/File.h"
+#include "util/Synchronized.h"
+#include "util/ThreadLocalMember.h"
 #include "util/TypeTraits.h"
 #include "util/Views.h"
 #include "util/serializer/Serializer.h"
+
+namespace ad_utility {
+class ParsedGeometry;
+}
+namespace sj {
+class GeometryStore;
+}
 
 // A `GeoVocabulary` holds Well-Known Text (WKT) literals. In contrast to the
 // regular vocabulary classes it does not only store the strings. Instead it
@@ -53,11 +62,17 @@
 // the geo cell prefilter of spatial joins. The grid itself is not stored by
 // this class; the index configuration provides it before the vocabulary is
 // opened.
+//
+// For the WKT literals of at least a configurable length (see
+// `setParsedGeometriesMinLength`), the vocabulary also stores the geometry as
+// parsed and preprocessed by `libspatialjoin`, so that a spatial join does not
+// have to parse such a literal at query time (see `ParsedGeometry`).
 template <typename UnderlyingVocabulary>
 class GeoVocabulary {
  private:
   using GeometryInfo = ad_utility::GeometryInfo;
   using GeoCellGrid = ad_utility::GeoCellGrid;
+  using ParsedGeometry = ad_utility::ParsedGeometry;
 
   // The index of a word is computed from its position in the underlying
   // vocabulary (see `indexFromPosition`), so the positions must be contiguous.
@@ -76,6 +91,16 @@ class GeoVocabulary {
 
   // The grid, or `std::nullopt` if the index of a word is its position.
   std::optional<GeoCellGrid> grid_;
+
+  // The file with the parsed geometries (see `ParsedGeometry`), each stored
+  // at the offset given by the `GeometryInfo` of its word. Only open if the
+  // `geoInfoFile_` has a version with parsed geometries, see
+  // `firstVersionWithParsedGeometries`.
+  ad_utility::File parsedGeometriesFile_;
+
+  // The words of at least this length (in bytes) get a parsed geometry when
+  // the vocabulary is built (0 = none), see `ParsedGeometriesWriter`.
+  size_t parsedGeometriesMinLength_ = 0;
 
   // See `endIndex`, computed once when the vocabulary is opened.
   uint64_t endIndex_ = 0;
@@ -104,14 +129,28 @@ class GeoVocabulary {
   static constexpr size_t geoInfoHeader =
       sizeof(ad_utility::GEOMETRY_INFO_VERSION);
 
+  // Filename suffix for the parsed geometries file, which starts with the
+  // `ad_utility::PARSED_GEOMETRY_VERSION` as header.
+  static constexpr std::string_view parsedGeometriesSuffix = ".parsedgeoms";
+
+  // The first `GEOMETRY_INFO_VERSION` whose `GeometryInfo` has the offset of
+  // the parsed geometry, and whose vocabulary has the parsed geometries file.
+  static constexpr uint64_t firstVersionWithParsedGeometries = 7;
+
+ public:
+  class ParsedGeometriesWriter;
+
+ private:
   // Compute the serialized `GeometryInfo` of the WKT literal `word`, or the
   // `invalidGeoInfoBuffer` if the `word` cannot be parsed. Increment the
   // respective counter for an invalid geometry and for a polygon whose area
-  // could not be computed. This is the per-word work that the `WordWriter` and
-  // the `BlockWriter` share.
+  // could not be computed. For a long enough literal, also store its parsed
+  // geometry via `parsedGeometries` and put its offset into the record. This
+  // is the per-word work that the `WordWriter` and the `BlockWriter` share.
   static GeometryInfoBuffer computeGeoInfoRecord(
       std::string_view word, std::atomic<size_t>& numInvalidGeometries,
-      std::atomic<size_t>& numInvalidPolygonArea);
+      std::atomic<size_t>& numInvalidPolygonArea,
+      ParsedGeometriesWriter& parsedGeometries);
 
  public:
   // The constructor is defined in the `.cpp` file, where it checks the
@@ -126,10 +165,27 @@ class GeoVocabulary {
     return geoInfoAtPosition(positionFromIndex(index));
   }
 
+  // The parsed geometry of the literal with the given index (see
+  // `ParsedGeometry`), or `std::nullopt` if none was stored for it.
+  std::optional<ParsedGeometry> getParsedGeometry(uint64_t index) const;
+
   // Construct a filename for the geo info file by appending a suffix to the
   // given filename.
   static std::string getGeoInfoFilename(std::string_view filename) {
     return absl::StrCat(filename, geoInfoSuffix);
+  }
+
+  // Construct a filename for the parsed geometries file by appending a suffix
+  // to the given filename.
+  static std::string getParsedGeometriesFilename(std::string_view filename) {
+    return absl::StrCat(filename, parsedGeometriesSuffix);
+  }
+
+  // Set the minimum length of the words that get a parsed geometry when the
+  // vocabulary is built (see `ParsedGeometry`, 0 = none). Must be called
+  // before `makeDiskWriterPtr` or `makeBlockWriterPtr`.
+  void setParsedGeometriesMinLength(size_t minLength) {
+    parsedGeometriesMinLength_ = minLength;
   }
 
   // Set the grid. Must be called before `open` (when loading a vocabulary
@@ -225,6 +281,75 @@ class GeoVocabulary {
   // ___________________________________________________________________________
   void open(const std::string& filename);
 
+  // The writer of the file of the parsed geometries (see `ParsedGeometry`),
+  // shared by the `WordWriter` and the `BlockWriter`: for a valid WKT literal
+  // of at least `minLength` bytes (0 = none), `store` parses it with a geometry
+  // store of `libspatialjoin`, appends the parsed geometry to the file (its
+  // number of bytes, then the bytes) and sets its offset in the `GeometryInfo`
+  // of the literal. Both writers compute the `GeometryInfo`s on the global
+  // thread pool, so `store` is thread-safe, and it takes no lock (with many
+  // threads, a mutex around the parsing or even only around the append makes
+  // the threads queue up): each thread parses with a geometry store of its
+  // own, reserves the range of the file for its parsed geometry by advancing
+  // the atomic `fileSize_`, and writes to that range with a positional write.
+  // The order of the parsed geometries in the file is therefore not
+  // deterministic, which does not matter, because each `GeometryInfo` stores
+  // its own offset.
+  //
+  // NOTE: The parsed geometries are not written one by one (the file system
+  // serializes concurrent writes to one file, so many small writes make the
+  // threads queue up again). Each thread collects them in a `WriteBuffer` of
+  // its own, for which it reserves a range of `writeBufferSize_` bytes of the
+  // file, and writes the buffer when the next parsed geometry does not fit.
+  // The rest of the range then remains a hole in the file.
+  class ParsedGeometriesWriter {
+   private:
+    ad_utility::File file_;
+    size_t minLength_;
+    std::atomic<uint64_t> fileSize_ = 0;
+    // The directory and the name prefix of the geometry stores.
+    std::string storeDir_;
+    std::string storeName_;
+    // The literals of at least the minimum length that got a parsed geometry,
+    // and those that did not (because they are invalid, or because
+    // `libspatialjoin` yields no geometry for them), which `finish` logs.
+    std::atomic<size_t> numStored_ = 0;
+    std::atomic<size_t> numSkipped_ = 0;
+
+    // The parsed geometries of one thread that are not written yet, and the
+    // offset of the first of them in the file, see the class comment.
+    struct WriteBuffer {
+      uint64_t fileOffset_ = 0;
+      std::string bytes_;
+    };
+    static constexpr size_t writeBufferSize_ = 8'000'000;
+    // The buffers of all threads (for `finish`), and for each thread a pointer
+    // to its buffer.
+    ad_utility::Synchronized<std::vector<std::unique_ptr<WriteBuffer>>>
+        writeBuffers_;
+    ad_utility::ThreadLocalMember<WriteBuffer*> writeBufferOfThread_;
+
+    // Return the buffer of the calling thread, create it if necessary.
+    WriteBuffer& writeBufferOfThisThread();
+    // Write the contents of the buffer to the file and clear it.
+    void flush(WriteBuffer& buffer);
+
+   public:
+    // Create the file (`filename` plus `parsedGeometriesSuffix`) and write its
+    // header.
+    ParsedGeometriesWriter(const std::string& filename, size_t minLength);
+
+    // Defined in the `.cpp` file, where `sj::GeometryStore` is complete.
+    ~ParsedGeometriesWriter();
+
+    // See above. `info` is the `GeometryInfo` of the `word`, `std::nullopt` if
+    // the geometry is invalid.
+    void store(std::string_view word, std::optional<GeometryInfo>& info);
+
+    // Close the file and log the counters.
+    void finish();
+  };
+
   // Custom word writer, which precomputes and writes geometry info along with
   // the words. With a grid, it also checks that the words arrive ordered by
   // cell and puts the cell index into the upper bits of the returned indices.
@@ -236,6 +361,9 @@ class GeoVocabulary {
   // arrives, so its record can be written whenever its batch is done. The
   // calling thread only computes the cell of a word (with a grid), which
   // needs no more than the bounding box.
+  //
+  // For the words of at least `parsedGeometriesMinLength` bytes, it also
+  // stores the parsed geometry (see `ParsedGeometriesWriter`).
   class WordWriter : public WordWriterBase {
    private:
     // The writer of the underlying vocabulary, which stores the strings.
@@ -245,6 +373,8 @@ class GeoVocabulary {
     ad_utility::File geoInfoFile_;
     // The grid, or `std::nullopt` if the index of a word is its position.
     std::optional<GeoCellGrid> grid_;
+    // The writer of the parsed geometries (see `ParsedGeometriesWriter`).
+    ParsedGeometriesWriter parsedGeometries_;
     // The cell of the previous word (only with a grid), to check the order.
     std::optional<GeoCellGrid::CellIndex> lastCellIndex_;
     // The number of words written so far (the position of the next word).
@@ -262,17 +392,19 @@ class GeoVocabulary {
     std::deque<std::future<void>> pendingBatches_;
 
    public:
-    // Initialize the `geoInfoFile_` by writing its header and open a word
-    // writer on the underlying vocabulary.
+    // Initialize the `geoInfoFile_` and the file of the parsed geometries by
+    // writing their headers and open a word writer on the underlying
+    // vocabulary.
     WordWriter(const UnderlyingVocabulary& vocabulary,
-               const std::string& filename, std::optional<GeoCellGrid> grid);
+               const std::string& filename, std::optional<GeoCellGrid> grid,
+               size_t parsedGeometriesMinLength);
 
     // Add the next literal to the vocabulary, precompute additional information
     // using `GeometryInfo` and return the literal's new index.
     uint64_t operator()(std::string_view word, bool isExternal) override;
 
-    // Finish the writing on the underlying writer and close the `geoInfoFile_`
-    // file handle. After this no more calls to `operator()` are allowed.
+    // Finish the writing on the underlying writer and close the file handles.
+    // After this no more calls to `operator()` are allowed.
     void finishImpl() override;
 
     ~WordWriter() override;
@@ -306,6 +438,9 @@ class GeoVocabulary {
     // `precomputePayload` runs on any thread.
     mutable std::atomic<size_t> numInvalidGeometries_ = 0;
     mutable std::atomic<size_t> numInvalidPolygonArea_ = 0;
+    // The writer of the parsed geometries, see `precomputePayload`. `mutable`,
+    // because `precomputePayload` is `const` (it is thread-safe, see there).
+    mutable ParsedGeometriesWriter parsedGeometries_;
     // The writes of the records that are running on the pool, oldest first;
     // bounded, see `appendRecords`.
     std::deque<std::future<void>> pendingWrites_;
@@ -313,7 +448,8 @@ class GeoVocabulary {
    public:
     // Constructor, see `WordWriter`.
     BlockWriter(const UnderlyingVocabulary& vocabulary,
-                const std::string& filename, std::optional<GeoCellGrid> grid);
+                const std::string& filename, std::optional<GeoCellGrid> grid,
+                size_t parsedGeometriesMinLength);
 
     size_t blockSize() const override { return underlyingWriter_->blockSize(); }
     uint64_t indexOf(uint64_t position, std::string_view word) const override;
@@ -346,25 +482,29 @@ class GeoVocabulary {
   };
 
   // The files of the underlying vocabulary, which is stored under the base
-  // filename itself, plus the file with the geometry information.
+  // filename itself, plus the files with the geometry information and the
+  // parsed geometries.
   static FileSuffixes fileSuffixes() {
     FileSuffixes suffixes = UnderlyingVocabulary::fileSuffixes();
     // NOTE: The explicit `std::string` avoids a false positive
     // `-Warray-bounds` of GCC 13 for `emplace_back(geoInfoSuffix)`.
     suffixes.push_back(std::string{geoInfoSuffix});
+    suffixes.push_back(std::string{parsedGeometriesSuffix});
     return suffixes;
   }
 
   // ___________________________________________________________________________
   std::unique_ptr<WordWriter> makeDiskWriterPtr(
       const std::string& filename) const {
-    return std::make_unique<WordWriter>(literals_, filename, grid_);
+    return std::make_unique<WordWriter>(literals_, filename, grid_,
+                                        parsedGeometriesMinLength_);
   }
 
   // ___________________________________________________________________________
   std::unique_ptr<BlockWriterBase> makeBlockWriterPtr(
       const std::string& filename) const {
-    return std::make_unique<BlockWriter>(literals_, filename, grid_);
+    return std::make_unique<BlockWriter>(literals_, filename, grid_,
+                                         parsedGeometriesMinLength_);
   }
 
   // ___________________________________________________________________________
