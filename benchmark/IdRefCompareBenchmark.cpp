@@ -19,6 +19,8 @@
 // path for `LocalVocabIndex`, `isUndefined`, and the functions of the engine
 // that compare the elements (binary search, zipper join, sort).
 
+#include <absl/strings/str_cat.h>
+
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -32,6 +34,7 @@
 #include "index/SortConfig.h"
 #include "util/AllocatorWithLimit.h"
 #include "util/CompilerExtensions.h"
+#include "util/Exception.h"
 #include "util/GlobalExecutor.h"
 #include "util/Log.h"
 #include "util/TransparentFunctors.h"
@@ -64,19 +67,23 @@ IdTable makeColumn(size_t n, std::mt19937_64& gen, uint64_t maxValue) {
   return table;
 }
 
-// Like `makeColumn`, but every 100th `Id` is of type `LocalVocabIndex`. The
-// other `Id`s are integers, so the comparison takes the rare path but never
+// Like `makeColumn`, but each `Id` is of type `LocalVocabIndex` with the
+// probability `localVocabPercentage` (in percent, from 0 to 100). The other
+// `Id`s are integers, so the comparison takes the rare path but never
 // dereferences the pointer (only needed against a `VocabIndex`).
-IdTable makeColumnWithLocalVocab(size_t n, std::mt19937_64& gen) {
+IdTable makeColumnWithLocalVocab(size_t n, std::mt19937_64& gen,
+                                 double localVocabPercentage) {
+  AD_CONTRACT_CHECK(localVocabPercentage >= 0 && localVocabPercentage <= 100);
   // A pointer that is aligned like a real `LocalVocabEntry`.
   const auto dummy = reinterpret_cast<LocalVocabIndex>(uintptr_t{1} << 20);
   std::uniform_int_distribution<int64_t> value(-1'000'000, 1'000'000);
+  std::bernoulli_distribution isLocalVocab(localVocabPercentage / 100);
   IdTable table{1, ad_utility::makeUnlimitedAllocator<Id>()};
   table.resize(n);
   auto column = table.getColumn(0);
   for (size_t i = 0; i < n; ++i) {
-    column[i] = i % 100 == 0 ? Id::makeFromLocalVocabIndex(dummy)
-                             : Id::makeFromInt(value(gen));
+    column[i] = isLocalVocab(gen) ? Id::makeFromLocalVocabIndex(dummy)
+                                  : Id::makeFromInt(value(gen));
   }
   return table;
 }
@@ -269,7 +276,7 @@ class IdRefCompareBenchmark : public BenchmarkInterface {
       });
     }
     {
-      const auto column = makeColumnWithLocalVocab(numRows, gen);
+      const auto column = makeColumnWithLocalVocab(numRows, gen, 1);
       auto& localVocab = results.addGroup(
           "20 million rows, 1 % LocalVocabIndex, element and element");
       localVocab.addMeasurement("<", [&column] {
