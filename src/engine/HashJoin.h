@@ -11,8 +11,10 @@
 #define QLEVER_SRC_ENGINE_HASHJOIN_H
 
 #include <absl/hash/hash.h>
+#include <absl/numeric/bits.h>
 #include <gtest/gtest_prod.h>
 
+#include <cmath>
 #include <utility>
 #include <vector>
 
@@ -44,16 +46,27 @@ class HashJoin {
   // log2 of the hash table capacity, determined at runtime from the total
   // number of build-side rows.
   uint64_t numBucketBits_ = 0;
-
   AllocatorWithLimit<Id> allocator_;
-  std::vector<IdTable> partitions_;
   LocalVocab localVocab_{allocator_};
 
-  // TODO: Partition / Repartitioning:
-  // Repartition with more radix bits if the largest partition (estimated hash
-  // table size + probe-side requirement) exceeds the memory budget. Skipped if
-  // one partition holds >= 80% of the rows: such skew stems from duplicate join
-  // keys, which share a hash and cannot be split by more radix bits.
+  // Stores each row from the build side according to the radix bits of the hash
+  // of the join column
+  std::vector<IdTable> partitions_;
+  // store information regarding the global row number, defined as which number
+  // a partition starts with
+  std::vector<size_t> partitionOffsets_;
+  // stores an entry containing: salt (upper 16 bits) | globalRowNumber (lower
+  // numRowNumberBits_ bits)
+  VectorWithMemoryLimit<uint64_t> hashTable_{allocator_.as<uint64_t>()};
+  // used for linear probing. stores at each index the information which global
+  // row number is next in line. 0 meaning there is none.
+  VectorWithMemoryLimit<uint64_t> next_{allocator_.as<uint64_t>()};
+  // Number of hash table slots per build-side row, i.e. the inverse of the
+  // maximal load factor (here 1/2). Keeps linear probing chains short and
+  // guarantees an empty slot.
+  double slotsPerRow_ = 2.0;
+  // limit for size of global row number
+  static constexpr uint64_t numRowNumberBits_ = 64 - numSaltBits_;
 
  public:
   HashJoin(size_t numColumns, AllocatorWithLimit<Id> allocator)
@@ -62,23 +75,6 @@ class HashJoin {
     for (size_t i = 0; i < (size_t{1} << numRadixBits_); ++i) {
       partitions_.emplace_back(numColumns + 1, allocator_);
     }
-  }
-
-  // Return the salt bits of `hash` at their original position (not shifted),
-  // so they can be compared directly with the salt of a hash table entry.
-  static constexpr uint64_t getSaltBits(uint64_t hash) {
-    return bitMaskForHigherBits(numSaltBits_) & hash;
-  }
-
-  // Return the partition index of `hash`, in [0, 2^numRadixBits_).
-  size_t getRadixBits(uint64_t hash) const {
-    return (hash >> (64 - numSaltBits_ - numRadixBits_)) &
-           bitMaskForLowerBits(numRadixBits_);
-  }
-
-  // Return start slot of `hash` in the hash table, in [0, 2^numBucketBits_).
-  size_t getBucketBits(uint64_t hash) const {
-    return bitMaskForLowerBits(numBucketBits_) & hash;
   }
 
   // Add all rows of `buildChunk` to the partition given by the radix bits of
@@ -114,7 +110,65 @@ class HashJoin {
     localVocab_.mergeWith(localVocab);
   }
 
+  // Fills the hash table from the partition.
+  // TODO: Partition / Repartitioning:
+  // Repartition with more radix bits if the largest partition (estimated hash
+  // table size + probe-side requirement) exceeds the memory budget. Skipped
+  // if one partition holds >= 80% of the rows: such skew stems from duplicate
+  // join keys, which share a hash and cannot be split by more radix bits.
+  void buildHashTable() {
+    prepareHashTable();
+    size_t globalRowNumber = 1;
+    for (const auto& partition : partitions_) {
+      for (const auto& row : partition) {
+        uint64_t hash = row[0].getBits();
+        size_t slot = getBucketBits(hash);
+        uint64_t entry = buildEntry(hash, globalRowNumber);
+        while (true) {
+          const uint64_t entryInSlot = hashTable_[slot];
+          if (entryInSlot == 0) {
+            hashTable_[slot] = entry;
+            break;
+          } else if (getSaltBits(entryInSlot) == getSaltBits(hash) &&
+                     getJoinKey(getGlobalRowNumber(entryInSlot)) == row[1]) {
+            next_[globalRowNumber] = getGlobalRowNumber(entryInSlot);
+            hashTable_[slot] = entry;
+            break;
+          } else {
+            slot = (slot >= (hashTable_.size() - 1)) ? 0 : slot + 1;
+          }
+        }
+        ++globalRowNumber;
+      }
+    }
+  }
+
  private:
+  // `absl::Hash` returns a `size_t`. The hash layout requires all 64 bits:
+  // Salt in bits 48-63, radix bits directly below. With a smaller `size_t`,
+  // the conversion to `uint64_t` would leave these bits zero.
+  // Therefore the efficiency of the hash join would be reduced, since all rows
+  // would end up in the same partition and salt would not be used at all.
+  static_assert(sizeof(size_t) == 8, "`size_t` must have 8 bytes");
+  static uint64_t hashKey(const Id val) { return absl::HashOf(val); }
+
+  // Return the salt bits of `hash` at their original position (not shifted),
+  // so they can be compared directly with the salt of a hash table entry.
+  static constexpr uint64_t getSaltBits(uint64_t hash) {
+    return bitMaskForHigherBits(numSaltBits_) & hash;
+  }
+
+  // Return the partition index of `hash`, in [0, 2^numRadixBits_).
+  size_t getRadixBits(uint64_t hash) const {
+    return (hash >> (64 - numSaltBits_ - numRadixBits_)) &
+           bitMaskForLowerBits(numRadixBits_);
+  }
+
+  // Return start slot of `hash` in the hash table, in [0, 2^numBucketBits_).
+  size_t getBucketBits(uint64_t hash) const {
+    return bitMaskForLowerBits(numBucketBits_) & hash;
+  }
+
   // Only called by the repartitioning step, which rebuilds `partitions_`.
   // Not built yet.
   void setNumRadixBits(uint64_t numRadixBits) {
@@ -133,14 +187,59 @@ class HashJoin {
     numBucketBits_ = numBucketBits;
   }
 
-  // `absl::Hash` returns a `size_t`. The hash layout requires all 64 bits:
-  // Salt in bits 48-63, radix bits directly below. With a smaller `size_t`,
-  // the conversion to `uint64_t` would leave these bits zero.
-  // Therefore the efficiency of the hash join would be reduced, since all rows
-  // would end up in the same partition and salt would not be used at all.
-  static_assert(sizeof(size_t) == 8, "`size_t` must have 8 bytes");
-  static uint64_t hashKey(const Id val) { return absl::HashOf(val); }
+  // void setSlotsPerRow(double slotsPerRow) {
+  //   AD_CONTRACT_CHECK(slotsPerRow > 1.0,
+  //                     "slotsPerRow must be greater than 1.0.");
+  //   slotsPerRow_ = slotsPerRow;
+  // }
 
+  // initializes all membervariables
+  void prepareHashTable() {
+    size_t globalRowNumber = 1;
+    partitionOffsets_.assign(partitions_.size(), 0);
+    for (const auto& [i, partition] : ::ranges::views::enumerate(partitions_)) {
+      partitionOffsets_[i] = globalRowNumber;
+      globalRowNumber += partition.size();
+    }
+    size_t numRows = globalRowNumber - 1;
+    AD_CORRECTNESS_CHECK(numRows < (size_t{1} << numRowNumberBits_));
+    size_t numSlots = static_cast<size_t>(std::ceil(numRows * slotsPerRow_));
+    setNumBucketBits(computeNumBucketBits(numSlots));
+    hashTable_.assign(size_t{1} << numBucketBits_, 0);
+    next_.assign(numRows + 1, 0);
+  }
+
+  // Return the smallest `k` such that 2^`k` >= `numSlots`.
+  static constexpr uint64_t computeNumBucketBits(size_t numSlots) {
+    return absl::countr_zero<uint64_t>(absl::bit_ceil(numSlots));
+  }
+
+  // An entry contains the salt bits in the upper 16 bits and the global row
+  // number in the lower 48 bits.
+  static constexpr uint64_t buildEntry(uint64_t hash, size_t globalRowNumber) {
+    return getSaltBits(hash) |
+           (globalRowNumber & bitMaskForLowerBits(numRowNumberBits_));
+  }
+
+  // Return the global row number stored in the lower bits of entry.
+  static constexpr size_t getGlobalRowNumber(uint64_t entry) {
+    return entry & bitMaskForLowerBits(numRowNumberBits_);
+  }
+
+  // Return the join key from column 1 in the partitions_.
+  Id getJoinKey(size_t globalRowNumber) const {
+    AD_CORRECTNESS_CHECK(globalRowNumber >= 1);
+    for (size_t i = partitionOffsets_.size(); i > 0; --i) {
+      size_t partitionIndex = i - 1;
+      if (partitionOffsets_[partitionIndex] <= globalRowNumber) {
+        size_t rowIndex = globalRowNumber - partitionOffsets_[partitionIndex];
+        return partitions_[partitionIndex](rowIndex, 1);
+      }
+    }
+    AD_FAIL();
+  }
+
+  FRIEND_TEST(HashJoin, saltBits);
   FRIEND_TEST(HashJoin, radixBits);
   FRIEND_TEST(HashJoin, bucketBits);
   FRIEND_TEST(HashJoin, constructor);
@@ -149,6 +248,7 @@ class HashJoin {
   FRIEND_TEST(HashJoin, addBuildChunkEmpty);
   FRIEND_TEST(HashJoin, addBuildChunk);
   FRIEND_TEST(HashJoin, addBuildChunkWithLocalVocab);
+  FRIEND_TEST(HashJoin, computeNumBucketBits);
 };
 
 }  // namespace ad_utility
