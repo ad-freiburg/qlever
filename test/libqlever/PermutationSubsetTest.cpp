@@ -8,8 +8,10 @@
 // which can be found in the `LICENSE` file at the root of the QLever project.
 
 // Tests for indexes that only have a subset of the permutations (see
-// `CommonConfig::onlyPsoAndPos_`).
+// `IndexImpl::permutationsToBuildOrLoad`).
 
+#include <absl/strings/str_join.h>
+#include <absl/strings/str_split.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
@@ -23,6 +25,7 @@
 
 using namespace qlever;
 using ::testing::ElementsAre;
+using ::testing::ElementsAreArray;
 using ::testing::HasSubstr;
 using ::testing::Not;
 
@@ -92,7 +95,14 @@ const std::vector<std::string> queries = [] {
       "SELECT * { ?x <p> ?x } ORDER BY ?x",
       "SELECT * { ?x ?x <d> } ORDER BY ?x",
       "SELECT * { ?s ?p ?o . ?o ?p2 ?o2 } ORDER BY ?s ?p ?o ?p2 ?o2",
+      "SELECT ?s (COUNT(?o) AS ?c) { ?s ?p ?o } GROUP BY ?s ORDER BY ?s",
       "SELECT ?p (COUNT(?s) AS ?c) { ?s ?p ?o } GROUP BY ?p ORDER BY ?p",
+      "SELECT ?o (COUNT(?s) AS ?c) { ?s ?p ?o } GROUP BY ?o ORDER BY ?o",
+      "SELECT * { ?s <p>* ?o } ORDER BY ?s ?o",
+      "SELECT * { ?s <p>* <a> } ORDER BY ?s",
+      "SELECT * { GRAPH ?g { ?s <p>* ?o } } ORDER BY ?g ?s ?o",
+      "SELECT DISTINCT ?g { GRAPH ?g { ?s ?p ?o } } ORDER BY ?g",
+      "DESCRIBE <a>",
       // This query uses the internal triples for the language tags.
       "SELECT * { ?s <w> ?o FILTER (LANG(?o) = \"en\") } ORDER BY ?s ?o",
       // Named graphs, see the updates in the tests below.
@@ -115,11 +125,16 @@ const std::vector<std::string> queries = [] {
   return result;
 }();
 
-// Return the results of all the `queries` on the `engine` in TSV format.
+// Return the results of all the `queries` on the `engine` in TSV format. The
+// lines of each result are sorted, because the order of the result of
+// `DESCRIBE` depends on the permutation that is used.
 std::vector<std::string> runQueries(Qlever& engine) {
   std::vector<std::string> results;
   for (const auto& query : queries) {
-    results.push_back(engine.query(query, ad_utility::MediaType::tsv));
+    std::vector<std::string> lines =
+        absl::StrSplit(engine.query(query, ad_utility::MediaType::tsv), '\n');
+    ql::ranges::sort(lines);
+    results.push_back(absl::StrJoin(lines, "\n"));
   }
   return results;
 }
@@ -135,11 +150,12 @@ void expectResults(Qlever& engine, const std::vector<std::string>& expected,
   }
 }
 
-// Build an index from the `knowledgeGraph`, either with all six permutations
-// or only with the PSO and POS permutations, and return the configuration of
-// an engine for it. The `suffix` makes the base name of the index unique
-// within a test.
-EngineConfig buildIndex(bool onlyPsoAndPos, std::string_view suffix) {
+// Build an index from the `knowledgeGraph` with the given `permutations` (by
+// name, see `CommonConfig::permutations_`, empty means all six) and return the
+// configuration of an engine for it. The `suffix` makes the base name of the
+// index unique within a test.
+EngineConfig buildIndexWithPermutations(std::vector<std::string> permutations,
+                                        std::string_view suffix) {
   std::string basename = absl::StrCat(gtestCurrentTestName(), suffix);
   ql::ranges::for_each(IndexImpl::allIndexFiles(basename),
                        [](const auto& f) { ad_utility::deleteFile(f); });
@@ -152,42 +168,84 @@ EngineConfig buildIndex(bool onlyPsoAndPos, std::string_view suffix) {
   config.inputFiles_.push_back(
       {sourceFilename, qlever::Filetype::Turtle, std::nullopt});
   config.baseName_ = std::move(basename);
-  config.onlyPsoAndPos_ = onlyPsoAndPos;
+  config.permutations_ = std::move(permutations);
   // The patterns can only be built with all six permutations.
-  config.noPatterns_ = onlyPsoAndPos;
+  config.noPatterns_ = !config.permutations_.empty();
   Qlever::buildIndex(config);
   EngineConfig engineConfig{config};
   engineConfig.persistUpdates_ = false;
   return engineConfig;
 }
 
+// Build an index from the `knowledgeGraph`, either with all six permutations
+// or only with the PSO and POS permutations, see `buildIndexWithPermutations`.
+EngineConfig buildIndex(bool onlyPsoAndPos, std::string_view suffix) {
+  return buildIndexWithPermutations(onlyPsoAndPos
+                                        ? std::vector<std::string>{"PSO", "POS"}
+                                        : std::vector<std::string>{},
+                                    suffix);
+}
+
 }  // namespace
 
-// Test that all queries (also after updates) have the same results with only
-// the PSO and POS permutations as with all six permutations.
+// Build indexes with different subsets of the permutations and check that all
+// queries have the same results as with all six permutations, and that exactly
+// the requested permutations exist. Then check the same for updates, for an
+// index with only PSO and POS and an index with only SOP.
 TEST(PermutationSubset, sameResultsAsWithAllPermutations) {
-  // The same knowledge graph with all six permutations (`reference`) and with
-  // only PSO and POS (`engine`).
   Qlever reference{buildIndex(false, "all")};
-  Qlever engine{buildIndex(true, "psoPos")};
+  EXPECT_EQ(
+      reference.indexAndViewsSnapshot()->index_.loadedPermutations().size(), 6);
+  auto expected = runQueries(reference);
 
-  // The loaded permutations are as expected.
-  {
+  const std::vector<std::vector<std::string>> subsets{
+      {"PSO", "POS"}, {"SPO"},        {"SOP"},        {"OSP"},
+      {"OPS"},        {"SPO", "OPS"}, {"SOP", "OSP"}, {"spog", "OPSG"}};
+  for (const auto& subset : subsets) {
+    auto name = absl::StrJoin(subset, "_");
+    SCOPED_TRACE(name);
+    auto config = buildIndexWithPermutations(subset, name);
+    Qlever engine{config};
+
+    // The PSO and POS permutations are always built, in addition to the
+    // requested ones.
+    std::vector<Permutation::Enum> expectedPermutations;
+    for (auto permutation : Permutation::ALL) {
+      bool requested = ql::ranges::any_of(subset, [permutation](const auto& n) {
+        return Permutation::fromString(n) == permutation;
+      });
+      if (requested ||
+          ad_utility::contains(Permutation::INTERNAL, permutation)) {
+        expectedPermutations.push_back(permutation);
+      }
+    }
     const auto& index = engine.indexAndViewsSnapshot()->index_;
     EXPECT_THAT(::ranges::to_vector(index.loadedPermutations()),
-                ElementsAre(Permutation::PSO, Permutation::POS));
-    EXPECT_TRUE(index.hasPermutation(Permutation::PSO));
-    EXPECT_FALSE(index.hasPermutation(Permutation::SPO));
-    EXPECT_EQ(
-        reference.indexAndViewsSnapshot()->index_.loadedPermutations().size(),
-        6);
+                ElementsAreArray(expectedPermutations));
+    for (auto permutation : Permutation::ALL) {
+      bool exists = ad_utility::contains(expectedPermutations, permutation);
+      EXPECT_EQ(index.hasPermutation(permutation), exists);
+      for (const auto& file :
+           Permutation::fileNames(permutation, config.baseName_)) {
+        EXPECT_EQ(ql::filesystem::exists(file), exists) << file;
+      }
+    }
+
+    expectResults(engine, expected);
   }
 
-  // Without updates.
-  expectResults(engine, runQueries(reference));
-
-  // Apply the same updates to both indexes and compare the results again.
-  for (auto* e : {&reference, &engine}) {
+  // Apply the same updates to the `reference` and to indexes with only some
+  // permutations, and compare the results again.
+  Qlever engine{buildIndex(true, "psoPos")};
+  Qlever engineSop{buildIndexWithPermutations({"SOP"}, "sop")};
+  auto expectAllResults = [&](ad_utility::source_location l =
+                                  AD_CURRENT_SOURCE_LOC()) {
+    auto trace = generateLocationTrace(l);
+    auto expected = runQueries(reference);
+    expectResults(engine, expected);
+    expectResults(engineSop, expected);
+  };
+  for (auto* e : {&reference, &engine, &engineSop}) {
     ad_utility::testing::applyUpdateToEngine(
         *e,
         "INSERT DATA { <e> <p> <a> . <e> <e> <e> . <a> <p> <new> . "
@@ -196,17 +254,17 @@ TEST(PermutationSubset, sameResultsAsWithAllPermutations) {
     ad_utility::testing::applyUpdateToEngine(
         *e, "DELETE DATA { <a> <p> <b> . <c> <q> <c> }");
   }
-  expectResults(engine, runQueries(reference));
+  expectAllResults();
 
   // The same for updates with a WHERE clause for which neither PSO nor POS is
   // suitable, where the constants have to be matched exactly.
-  for (auto* e : {&reference, &engine}) {
+  for (auto* e : {&reference, &engine, &engineSop}) {
     ad_utility::testing::applyUpdateToEngine(
         *e, "DELETE { ?s ?p 42 } INSERT { ?s <was42> ?p } WHERE { ?s ?p 42 }");
     ad_utility::testing::applyUpdateToEngine(
         *e, "INSERT { ?s <wasTrue> ?p } WHERE { ?s ?p true }");
   }
-  expectResults(engine, runQueries(reference));
+  expectAllResults();
 
   // Vacuuming removes the redundant updates (here, the insertion of `<b> <p>
   // <a>`, which is already contained in the index), which is checked for the
@@ -215,12 +273,74 @@ TEST(PermutationSubset, sameResultsAsWithAllPermutations) {
   auto cleanup =
       setRuntimeParameterForTest<&RuntimeParameters::vacuumMinimumBlockSize_>(
           size_t{0});
-  for (auto* e : {&reference, &engine}) {
+  for (auto* e : {&reference, &engine, &engineSop}) {
     ad_utility::testing::applyUpdateToEngine(*e, "INSERT DATA { <b> <p> <a> }");
     auto stats = e->vacuumDeltaTriples(handle);
     EXPECT_EQ(stats["external"]["insertionsRemoved"], 1) << stats.dump();
   }
-  expectResults(engine, runQueries(reference));
+  expectAllResults();
+}
+
+// Without the permutations that start with the subject or the object, the
+// `GROUP BY` of a full scan and the empty path use the distinct values of the
+// second column of the PSO and POS permutations instead of a full scan.
+TEST(PermutationSubset, distinctValuesOfSecondColumn) {
+  Qlever engine{buildIndex(true, "")};
+  const auto& index = engine.indexAndViewsSnapshot()->index_.getImpl();
+  auto cancellationHandle =
+      std::make_shared<ad_utility::CancellationHandle<>>();
+  auto locatedTriplesState = engine.indexAndViewsSnapshot()
+                                 ->index_.deltaTriplesManager()
+                                 .getCurrentLocatedTriplesSharedState();
+  auto toInts = [&index](const IdTable& table) {
+    std::vector<std::pair<std::string, int64_t>> result;
+    for (const auto& row : table) {
+      result.emplace_back(index.indexToString(row[0].getVocabIndex()),
+                          row[1].getInt());
+    }
+    return result;
+  };
+  // The subjects of the predicates `<p>`, `<q>`, `<a>`, and `<b>` of the
+  // `knowledgeGraph` and the number of their triples.
+  using P = std::pair<std::string, int64_t>;
+  auto distinctSubjects =
+      toInts(index.getPermutation(Permutation::PSO)
+                 .getDistinctCol1IdsAndCountsForAllCol0(
+                     cancellationHandle, *locatedTriplesState,
+                     ad_utility::testing::multiThreadExecutor()));
+  EXPECT_THAT(distinctSubjects,
+              ::testing::IsSupersetOf(
+                  {P{"<a>", 4}, P{"<b>", 2}, P{"<c>", 2}, P{"<d>", 1}}));
+
+  // The `GROUP BY` is computed without reading the full scan.
+  auto result =
+      engine.query("SELECT ?s (COUNT(?o) AS ?c) { ?s ?p ?o } GROUP BY ?s",
+                   ad_utility::MediaType::qleverJson);
+  EXPECT_THAT(result, HasSubstr("optimized out"));
+}
+
+// Load an index that has all permutations, but only load some of them.
+TEST(PermutationSubset, loadOnlySomePermutations) {
+  auto config = buildIndex(false, "");
+  std::vector<std::string> expected;
+  {
+    Qlever engine{config};
+    EXPECT_TRUE(engine.indexAndViewsSnapshot()->index_.hasAllPermutations());
+    expected = runQueries(engine);
+  }
+  config.permutations_ = {"OSP", "ospg"};
+  Qlever engine{config};
+  const auto& index = engine.indexAndViewsSnapshot()->index_;
+  EXPECT_THAT(
+      ::ranges::to_vector(index.loadedPermutations()),
+      ElementsAreArray({Permutation::PSO, Permutation::POS, Permutation::OSP}));
+  EXPECT_FALSE(index.hasAllPermutations());
+  expectResults(engine, expected);
+
+  // The two ways of restricting the permutations must not be combined.
+  config.onlyPsoAndPos_ = true;
+  AD_EXPECT_THROW_WITH_MESSAGE(Qlever{config},
+                               HasSubstr("must not be combined"));
 }
 
 #ifndef QLEVER_REDUCED_FEATURE_SET_FOR_CPP17
@@ -300,6 +420,33 @@ TEST(PermutationSubset, warningForDegenerateScan) {
   result = engine.query("SELECT * { <a> <p> ?o }",
                         ad_utility::MediaType::qleverJson);
   EXPECT_THAT(result, Not(HasSubstr("None of the loaded permutations")));
+
+  // The same with an index with only OPS (and PSO and POS), for which the OPS
+  // permutation is suitable for `?s ?p <a>`.
+  Qlever engineOps{buildIndexWithPermutations({"OPS"}, "ops")};
+  result = engineOps.query("SELECT * { <a> ?p ?o }",
+                           ad_utility::MediaType::qleverJson);
+  EXPECT_THAT(result, HasSubstr("None of the loaded permutations is suitable "
+                                "for the triple pattern <a> ?p ?o"));
+  result = engineOps.query("SELECT * { ?s ?p <a> }",
+                           ad_utility::MediaType::qleverJson);
+  EXPECT_THAT(result, Not(HasSubstr("None of the loaded permutations")));
+}
+
+// _____________________________________________________________________________
+TEST(PermutationSubset, invalidPermutations) {
+  AD_EXPECT_THROW_WITH_MESSAGE(buildIndexWithPermutations({"SPX"}, ""),
+                               HasSubstr("is not the name of a permutation"));
+  // The patterns require all six permutations.
+  auto basename = gtestCurrentTestName();
+  IndexBuilderConfig config;
+  config.baseName_ = basename;
+  config.permutations_ = {"SPO"};
+  config.noPatterns_ = false;
+  config.inputFiles_.push_back(
+      {absl::StrCat(basename, ".ttl"), qlever::Filetype::Turtle, std::nullopt});
+  AD_EXPECT_THROW_WITH_MESSAGE(Qlever::buildIndex(config),
+                               HasSubstr("all 6 permutations"));
 }
 
 // Test `firstLoadedPermutation`, `getFirstLoadedPermutation`, and the list of
