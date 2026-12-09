@@ -76,7 +76,6 @@ class IdBase : public IdReadMixin<Derived, Derived, PayloadTypeT> {
   using ReadMixin::canBeComparedBitwise;
   using ReadMixin::getDatatype;
   using ReadMixin::getLocalVocabIndex;
-  using ReadMixin::isOnlyLocalVocabNotBitwiseComparable;
 
   using T = BitRepresentationT;
   using PayloadType = PayloadTypeT;

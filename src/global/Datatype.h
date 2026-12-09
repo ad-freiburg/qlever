@@ -21,7 +21,8 @@
 // The different datatypes that an `Id` (see `Id.h`) can encode.
 //
 // NOTE: If you add a datatype, update the `QLEVER_ENUM_SIZE` below and check
-// whether the new datatype belongs into `isDatatypeTrivial` below.
+// whether the new datatype belongs into `isDatatypeTrivial` and
+// `isDatatypeBitwiseComparable` below.
 enum struct Datatype {
   Undefined = 0,
   Bool,
@@ -69,6 +70,38 @@ constexpr bool isDatatypeTrivial(Datatype datatype) {
                                         Double,    Date, GeoPoint};
   return ad_utility::contains(trivialDatatypes, datatype);
 }
+
+// For each datatype (at the position of its numeric value), whether IDs with
+// this datatype can be compared via their bits (see `Id::compareThreeWay`).
+// This holds for all datatypes except `LocalVocabIndex`, whose bits are a
+// pointer to its word.
+inline constexpr std::array<bool, qlever::enumSize<Datatype>>
+    isBitwiseComparableByDatatype = []() {
+      std::array<bool, qlever::enumSize<Datatype>> result{};
+      for (auto& isComparable : result) {
+        isComparable = true;
+      }
+      result[static_cast<size_t>(Datatype::LocalVocabIndex)] = false;
+      return result;
+    }();
+
+// Return true iff IDs with this datatype can be compared via their bits, see
+// `isBitwiseComparableByDatatype` above.
+constexpr bool isDatatypeBitwiseComparable(Datatype datatype) {
+  return isBitwiseComparableByDatatype.at(static_cast<size_t>(datatype));
+}
+
+// True iff `LocalVocabIndex` is the only datatype that is not bitwise
+// comparable. Code that relies on this checks it with a `static_assert`.
+inline constexpr bool isOnlyLocalVocabNotBitwiseComparable = []() {
+  bool result = true;
+  for (size_t i = 0; i < qlever::enumSize<Datatype>; ++i) {
+    const auto datatype = static_cast<Datatype>(i);
+    result = result && isDatatypeBitwiseComparable(datatype) !=
+                           (datatype == Datatype::LocalVocabIndex);
+  }
+  return result;
+}();
 
 // Return true iff `datatypes` contains all datatypes, each exactly once, in the
 // order of their numeric values. This can be used to detect changes of the

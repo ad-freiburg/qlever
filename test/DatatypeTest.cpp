@@ -41,6 +41,18 @@ TEST(DatatypeTest, isDatatypeTrivial) {
   }
 }
 
+// Test that all datatypes except `LocalVocabIndex`, whose bits are a pointer,
+// can be compared bitwise.
+TEST(DatatypeTest, isDatatypeBitwiseComparable) {
+  static_assert(isOnlyLocalVocabNotBitwiseComparable);
+  EXPECT_FALSE(isDatatypeBitwiseComparable(LocalVocabIndex));
+  for (const Datatype type :
+       {Undefined, Int, Double, VocabIndex, SecondaryVocabIndex, GeoPoint,
+        BlankNodeIndex, EncodedVal, TripleTermIndex}) {
+    EXPECT_TRUE(isDatatypeBitwiseComparable(type));
+  }
+}
+
 // Test that `isListOfAllDatatypesInOrder` accepts exactly the complete list of
 // datatypes in the order of their numeric values.
 TEST(DatatypeTest, isListOfAllDatatypesInOrder) {

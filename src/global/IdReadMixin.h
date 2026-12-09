@@ -61,19 +61,6 @@ class IdReadMixin {
   // generic code like in the `visit` method.
   using UndefinedType = IdUndefinedType;
 
-  // A mapping that decides if a Datatype is bitwise comparable or not. See
-  // `canBeComparedBitwise()` below.
-  static constexpr std::array<bool, qlever::enumSize<Datatype>>
-      isTypeBitwiseComparable_{true, true, true, true, true, false, true,
-                               true, true, true, true, true, true,  true};
-
-  // Constant to be used in `static_assert` statements to indicate that
-  // behavior is relying on the local vocab entry to be the only datatype that
-  // is not bitwise comparable.
-  static constexpr bool isOnlyLocalVocabNotBitwiseComparable =
-      !isTypeBitwiseComparable_.at(
-          static_cast<size_t>(Datatype::LocalVocabIndex));
-
   // The datatype, as the `Datatype` enum.
   [[nodiscard]] constexpr Datatype getDatatype() const noexcept {
     return static_cast<Datatype>(derived().getDatatypeBits());
@@ -83,12 +70,10 @@ class IdReadMixin {
   // `isDatatypeTrivial` in `Datatype.h`).
   constexpr bool isTrivial() const { return isDatatypeTrivial(getDatatype()); }
 
-  // An `Id` is considered bitwise comparable if the mapping at
-  // `isTypeBitwiseComparable_` says so. This is currently the case for all
-  // datatypes except for the local vocab index.
+  // An `Id` can be compared bitwise if its datatype can (see
+  // `isDatatypeBitwiseComparable` in `Datatype.h`).
   constexpr bool canBeComparedBitwise() const {
-    static_assert(isOnlyLocalVocabNotBitwiseComparable);
-    return isTypeBitwiseComparable_.at(static_cast<size_t>(getDatatype()));
+    return isDatatypeBitwiseComparable(getDatatype());
   }
 
   // Returns an object of `UndefinedType`. In many scenarios this function is
