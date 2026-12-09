@@ -10,8 +10,8 @@
 #include "engine/OptionalJoinConditionFilter.h"
 
 #include <array>
-#include <range/v3/view/chunk_by.hpp>
 
+#include "backports/algorithm.h"
 #include "engine/QueryExecutionContext.h"
 #include "engine/sparqlExpressions/SparqlExpression.h"
 #include "engine/sparqlExpressions/SparqlExpressionGenerators.h"
