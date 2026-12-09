@@ -95,6 +95,9 @@ const std::vector<std::string> queries = [] {
       "SELECT ?s (COUNT(?o) AS ?c) { ?s ?p ?o } GROUP BY ?s ORDER BY ?s",
       "SELECT ?p (COUNT(?s) AS ?c) { ?s ?p ?o } GROUP BY ?p ORDER BY ?p",
       "SELECT ?o (COUNT(?s) AS ?c) { ?s ?p ?o } GROUP BY ?o ORDER BY ?o",
+      "SELECT (COUNT(DISTINCT ?s) AS ?c) { ?s ?p ?o }",
+      "SELECT (COUNT(DISTINCT ?p) AS ?c) { ?s ?p ?o }",
+      "SELECT (COUNT(DISTINCT ?o) AS ?c) { ?s ?p ?o }",
       "SELECT * { ?s <p>* <a> } ORDER BY ?s",
       "SELECT DISTINCT ?g { GRAPH ?g { ?s ?p ?o } } ORDER BY ?g",
       // This query uses the internal triples for the language tags.

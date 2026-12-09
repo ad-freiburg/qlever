@@ -2417,6 +2417,37 @@ TEST_F(GroupByOptimizations, computeGroupByForFullIndexScanWithLimitAndOffset) {
   }
 }
 
+// Test that with only PSO and POS, the shortcut for a `COUNT(DISTINCT ...)`
+// over a full index scan is only applied if a permutation that starts with the
+// counted variable is loaded.
+TEST_F(GroupByOptimizations,
+       computeGroupByForSingleIndexScanWithOnlyPsoAndPos) {
+  TestIndexConfig config{turtleInput};
+  config.loadAllPermutations = false;
+  config.usePatterns = false;
+  auto* qecPsoPos = getQec(config);
+  auto xyzScan = makeExecutionTree<IndexScan>(qecPsoPos, Permutation::Enum::PSO,
+                                              xyzTriple);
+  auto countDistinct = [](const Variable& variable) {
+    return std::vector<Alias>{
+        Alias{makeCountPimpl(variable, true), Variable{"?count"}}};
+  };
+  auto shortcut = [&](const Variable& variable) {
+    return GroupByImpl(qecPsoPos, emptyVariables, countDistinct(variable),
+                       xyzScan)
+        .computeGroupByForSingleIndexScan();
+  };
+
+  // Neither SPO nor SOP (resp. neither OSP nor OPS) is loaded, so the shortcut
+  // is disabled for the subject and the object.
+  EXPECT_EQ(shortcut(varX), std::nullopt);
+  EXPECT_EQ(shortcut(varZ), std::nullopt);
+
+  // POS and PSO start with the predicate, so the shortcut is applied. The
+  // test index has the three predicates `<label>`, `<is-a>`, and `<is>`.
+  EXPECT_THAT(shortcut(varY), optionalHasTable({{I(3)}}));
+}
+
 // Test that with only PSO and POS, the `GROUP BY` shortcut for a full index
 // scan is only applied if a permutation that starts with the grouped variable
 // is loaded, and that the result is the same as with all permutations.

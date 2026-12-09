@@ -951,7 +951,12 @@ std::optional<IdTable> GroupByImpl::computeGroupByForSingleIndexScan() const {
     }
     auto permutation =
         getPermutationForThreeVariableTriple(*_subtree, var, var);
-    AD_CONTRACT_CHECK(permutation.has_value());
+    // If no permutation that starts with the counted variable is loaded (e.g.
+    // `COUNT(DISTINCT ?s)` with only PSO and POS), compute the result
+    // regularly.
+    if (!permutation.has_value()) {
+      return std::nullopt;
+    }
     return idTableFromInt(
         getIndex()
             .getImpl()
