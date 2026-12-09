@@ -269,6 +269,8 @@ TEST(SparqlParser, relationalExpression) {
   auto expectConstraint = ExpectCompleteParse<&Parser::constraint>{};
   expectConstraint("(?x<<http://example.org/a>)", matchLessThanIri);
   expectConstraint("(?x < <http://example.org/a>)", matchLessThanIri);
+  EXPECT_NO_THROW(parse<&Parser::query>(
+      "SELECT * WHERE { ?s <p> ?x FILTER(?x<<http://example.org/a>) }"));
 }
 
 // Return a matcher for an `OperatorAndExpression`.

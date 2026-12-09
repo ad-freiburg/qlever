@@ -469,11 +469,6 @@ class SparqlAutomaticBaseListener : public SparqlAutomaticListener {
   virtual void exitVerbSimple(
       SparqlAutomaticParser::VerbSimpleContext* /*ctx*/) override {}
 
-  virtual void enterTupleWithoutPath(
-      SparqlAutomaticParser::TupleWithoutPathContext* /*ctx*/) override {}
-  virtual void exitTupleWithoutPath(
-      SparqlAutomaticParser::TupleWithoutPathContext* /*ctx*/) override {}
-
   virtual void enterTupleWithPath(
       SparqlAutomaticParser::TupleWithPathContext* /*ctx*/) override {}
   virtual void exitTupleWithPath(
@@ -600,6 +595,26 @@ class SparqlAutomaticBaseListener : public SparqlAutomaticListener {
   virtual void exitCollectionPath(
       SparqlAutomaticParser::CollectionPathContext* /*ctx*/) override {}
 
+  virtual void enterAnnotationPath(
+      SparqlAutomaticParser::AnnotationPathContext* /*ctx*/) override {}
+  virtual void exitAnnotationPath(
+      SparqlAutomaticParser::AnnotationPathContext* /*ctx*/) override {}
+
+  virtual void enterAnnotationBlockPath(
+      SparqlAutomaticParser::AnnotationBlockPathContext* /*ctx*/) override {}
+  virtual void exitAnnotationBlockPath(
+      SparqlAutomaticParser::AnnotationBlockPathContext* /*ctx*/) override {}
+
+  virtual void enterAnnotation(
+      SparqlAutomaticParser::AnnotationContext* /*ctx*/) override {}
+  virtual void exitAnnotation(
+      SparqlAutomaticParser::AnnotationContext* /*ctx*/) override {}
+
+  virtual void enterAnnotationBlock(
+      SparqlAutomaticParser::AnnotationBlockContext* /*ctx*/) override {}
+  virtual void exitAnnotationBlock(
+      SparqlAutomaticParser::AnnotationBlockContext* /*ctx*/) override {}
+
   virtual void enterGraphNode(
       SparqlAutomaticParser::GraphNodeContext* /*ctx*/) override {}
   virtual void exitGraphNode(
@@ -630,10 +645,70 @@ class SparqlAutomaticBaseListener : public SparqlAutomaticListener {
   virtual void exitTripleTermObject(
       SparqlAutomaticParser::TripleTermObjectContext* /*ctx*/) override {}
 
+  virtual void enterReifiedTripleBlock(
+      SparqlAutomaticParser::ReifiedTripleBlockContext* /*ctx*/) override {}
+  virtual void exitReifiedTripleBlock(
+      SparqlAutomaticParser::ReifiedTripleBlockContext* /*ctx*/) override {}
+
+  virtual void enterReifiedTripleBlockPath(
+      SparqlAutomaticParser::ReifiedTripleBlockPathContext* /*ctx*/) override {}
+  virtual void exitReifiedTripleBlockPath(
+      SparqlAutomaticParser::ReifiedTripleBlockPathContext* /*ctx*/) override {}
+
+  virtual void enterReifier(
+      SparqlAutomaticParser::ReifierContext* /*ctx*/) override {}
+  virtual void exitReifier(
+      SparqlAutomaticParser::ReifierContext* /*ctx*/) override {}
+
+  virtual void enterVarOrReifierId(
+      SparqlAutomaticParser::VarOrReifierIdContext* /*ctx*/) override {}
+  virtual void exitVarOrReifierId(
+      SparqlAutomaticParser::VarOrReifierIdContext* /*ctx*/) override {}
+
   virtual void enterReifiedTriple(
       SparqlAutomaticParser::ReifiedTripleContext* /*ctx*/) override {}
   virtual void exitReifiedTriple(
       SparqlAutomaticParser::ReifiedTripleContext* /*ctx*/) override {}
+
+  virtual void enterReifiedTripleSubject(
+      SparqlAutomaticParser::ReifiedTripleSubjectContext* /*ctx*/) override {}
+  virtual void exitReifiedTripleSubject(
+      SparqlAutomaticParser::ReifiedTripleSubjectContext* /*ctx*/) override {}
+
+  virtual void enterReifiedTripleObject(
+      SparqlAutomaticParser::ReifiedTripleObjectContext* /*ctx*/) override {}
+  virtual void exitReifiedTripleObject(
+      SparqlAutomaticParser::ReifiedTripleObjectContext* /*ctx*/) override {}
+
+  virtual void enterTripleTermData(
+      SparqlAutomaticParser::TripleTermDataContext* /*ctx*/) override {}
+  virtual void exitTripleTermData(
+      SparqlAutomaticParser::TripleTermDataContext* /*ctx*/) override {}
+
+  virtual void enterTripleTermDataSubject(
+      SparqlAutomaticParser::TripleTermDataSubjectContext* /*ctx*/) override {}
+  virtual void exitTripleTermDataSubject(
+      SparqlAutomaticParser::TripleTermDataSubjectContext* /*ctx*/) override {}
+
+  virtual void enterTripleTermDataObject(
+      SparqlAutomaticParser::TripleTermDataObjectContext* /*ctx*/) override {}
+  virtual void exitTripleTermDataObject(
+      SparqlAutomaticParser::TripleTermDataObjectContext* /*ctx*/) override {}
+
+  virtual void enterExprTripleTerm(
+      SparqlAutomaticParser::ExprTripleTermContext* /*ctx*/) override {}
+  virtual void exitExprTripleTerm(
+      SparqlAutomaticParser::ExprTripleTermContext* /*ctx*/) override {}
+
+  virtual void enterExprTripleTermSubject(
+      SparqlAutomaticParser::ExprTripleTermSubjectContext* /*ctx*/) override {}
+  virtual void exitExprTripleTermSubject(
+      SparqlAutomaticParser::ExprTripleTermSubjectContext* /*ctx*/) override {}
+
+  virtual void enterExprTripleTermObject(
+      SparqlAutomaticParser::ExprTripleTermObjectContext* /*ctx*/) override {}
+  virtual void exitExprTripleTermObject(
+      SparqlAutomaticParser::ExprTripleTermObjectContext* /*ctx*/) override {}
 
   virtual void enterVarOrIri(
       SparqlAutomaticParser::VarOrIriContext* /*ctx*/) override {}

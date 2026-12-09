@@ -269,7 +269,7 @@ inlineDataFull : ( NIL | '(' var* ')' ) '{' dataBlockSingle* '}';  // factored o
 
 dataBlockSingle:( '(' dataBlockValue* ')' | NIL );  // helper rule for antlr
 
-dataBlockValue : iri | rdfLiteral | numericLiteral | booleanLiteral | UNDEF ;
+dataBlockValue : iri | rdfLiteral | numericLiteral | booleanLiteral | UNDEF | tripleTermData ;
 
 minusGraphPattern : MINUS groupGraphPattern;
 
@@ -305,6 +305,7 @@ constructTriples
 
 triplesSameSubject
     : varOrTerm propertyListNotEmpty | triplesNode propertyList
+    | reifiedTripleBlock
     ;
 
 propertyList
@@ -322,13 +323,13 @@ objectList
     : objectR ( ',' objectR )*
     ;
 
-objectR : graphNode;
+objectR : graphNode annotation;
 
 
 triplesSameSubjectPath
     : varOrTerm propertyListPathNotEmpty
-    | reifiedTriple propertyListPathNotEmpty
     | triplesNodePath propertyListPath
+    | reifiedTripleBlockPath
     ;
 
 propertyListPath
@@ -336,7 +337,7 @@ propertyListPath
     ;
 
 propertyListPathNotEmpty
-    : tupleWithPath ( ';' ( tupleWithoutPath )? )*
+    : tupleWithPath ( ';' tupleWithPath? )*
     ;
 
 verbPath
@@ -348,10 +349,6 @@ verbSimple
     ;
 
 /* Helper rules to make parsing of propertyListPathNotEmpty easier. */
-tupleWithoutPath
-    : verbPathOrSimple objectList
-    ;
-
 tupleWithPath
     : verbPathOrSimple objectListPath
     ;
@@ -370,7 +367,7 @@ objectListPath
     ;
 
 objectPath
-    : graphNodePath
+    : graphNodePath annotationPath
     ;
 
 path
@@ -455,12 +452,28 @@ collectionPath
     : '(' graphNodePath+ ')'
     ;
 
+annotationPath
+    : (reifier | annotationBlockPath)*
+    ;
+
+annotationBlockPath
+    : '{|' propertyListPathNotEmpty '|}'
+    ;
+
+annotation
+    : (reifier | annotationBlock)*
+    ;
+
+annotationBlock
+    : '{|' propertyListNotEmpty '|}'
+    ;
+
 graphNode
-    : varOrTerm | triplesNode
+    : varOrTerm | triplesNode | reifiedTriple
     ;
 
 graphNodePath
-    : varOrTerm | triplesNodePath
+    : varOrTerm | triplesNodePath | reifiedTriple
     ;
 
 varOrTerm
@@ -481,13 +494,58 @@ tripleTermObject
     : var | iri | rdfLiteral | numericLiteral | booleanLiteral | blankNode | tripleTerm
     ;
 
-// The reified-triple shorthand `<< s p o >>`, currently restricted to IRIs and
-// variables in the subject position of a triple pattern. The delimiters are
-// two separate `<` and `>` tokens instead of `<<` and `>>` tokens, so that
-// `?x<<iri>` remains a comparison with an IRI. As a consequence, whitespace
-// between the two angle brackets (`< <` and `> >`) is also accepted.
+reifiedTripleBlock
+    : reifiedTriple propertyList
+    ;
+
+reifiedTripleBlockPath
+    : reifiedTriple propertyListPath
+    ;
+
+reifier
+    : '~' varOrReifierId?
+    ;
+
+varOrReifierId
+    : var | iri | blankNode
+    ;
+
+// Keep separate angle tokens so ?x<<iri> still lexes as a comparison.
+// This also permits whitespace inside the shorthand delimiters.
 reifiedTriple
-    : '<' '<' (sIri=iri | sVar=var) (pIri=iri | pVar=var | 'a') (oIri=iri | oVar=var) '>' '>'
+    : '<' '<' reifiedTripleSubject verb reifiedTripleObject reifier? '>' '>'
+    ;
+
+reifiedTripleSubject
+    : var | iri | rdfLiteral | numericLiteral | booleanLiteral | blankNode | reifiedTriple | tripleTerm
+    ;
+
+reifiedTripleObject
+    : var | iri | rdfLiteral | numericLiteral | booleanLiteral | blankNode | reifiedTriple | tripleTerm
+    ;
+
+tripleTermData
+    : '<<(' tripleTermDataSubject (iri | 'a') tripleTermDataObject ')>>'
+    ;
+
+tripleTermDataSubject
+    : iri
+    ;
+
+tripleTermDataObject
+    : iri | rdfLiteral | numericLiteral | booleanLiteral | tripleTermData
+    ;
+
+exprTripleTerm
+    : '<<(' exprTripleTermSubject verb exprTripleTermObject ')>>'
+    ;
+
+exprTripleTermSubject
+    : iri | var
+    ;
+
+exprTripleTermObject
+    : iri | rdfLiteral | numericLiteral | booleanLiteral | var | exprTripleTerm
     ;
 
 varOrIri
@@ -571,7 +629,9 @@ unaryExpression
     ;
 
 primaryExpression
-    : brackettedExpression | builtInCall | iriOrFunction | rdfLiteral | numericLiteral | booleanLiteral | var;
+    : brackettedExpression | builtInCall | iriOrFunction | rdfLiteral | numericLiteral | booleanLiteral | var
+    | exprTripleTerm
+    ;
 
 brackettedExpression
     : '(' expression ')'

@@ -501,8 +501,6 @@ class SparqlQleverVisitor {
 
   static Variable visit(Parser::VerbSimpleContext* ctx);
 
-  PathObjectPairsAndTriples visit(Parser::TupleWithoutPathContext* term);
-
   PathObjectPairsAndTriples visit(Parser::TupleWithPathContext* ctx);
 
   ad_utility::sparql_types::VarOrPath visit(
