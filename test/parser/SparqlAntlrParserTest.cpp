@@ -277,6 +277,7 @@ TEST(SparqlParser, ReificationGrammar) {
        {"SELECT * WHERE { <<?s ?p ?o>> . }",
         "SELECT * WHERE { << <s> a true ~ ?r >> <q>/<r> ?v }",
         "SELECT * WHERE { ?s <q> << _:b <p> \"literal\" ~ <r> >> }",
+        "SELECT * WHERE { ?s <p> ( << ?a <b> ?c >> ) }",
         "SELECT * WHERE { << <<?s <p> 42>> <q> <<(?a <b> ?c)>> ~ >> }",
         "SELECT * WHERE { <<(?s <p> ?o)>> <q> << ?a <b> <<?c <d> ?e>> >> }",
         "SELECT * WHERE { < < ?s <p> ?o > > }",
@@ -284,6 +285,7 @@ TEST(SparqlParser, ReificationGrammar) {
         "SELECT * WHERE { ?s <p> ?o ; <q> ?v {| <r>/<t> ?a |} }",
         "CONSTRUCT { <<?s <p> ?o>> } WHERE { ?s <p> ?o }",
         "CONSTRUCT { ?s <p> <<?s <q> ?o>> } WHERE { ?s <p> ?o }",
+        "CONSTRUCT { ?s <p> ( << ?a <b> ?c >> ) } WHERE { ?s <p> ?o }",
         "CONSTRUCT { ?s <p> ?o {| <q> ?v |} } WHERE { ?s <p> ?o }",
         "SELECT * WHERE {} VALUES ?t { <<(<s> a <<(<a> <b> true)>>)>> }",
         "SELECT * WHERE { BIND(<<(?s <p> <<(<a> <b> 1)>>)>> AS ?t) }"}) {
