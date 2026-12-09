@@ -1004,6 +1004,18 @@ TEST(SparqlParser, propertyListPathNotEmpty) {
                ::testing::FieldsAre(internal1, V("?d"), V("?e")),
                ::testing::FieldsAre(internal0, bar, internal2),
                ::testing::FieldsAre(internal2, bar, V("?e")))));
+
+  // A blank node after a `;` can contain a property path (as in SPARQL 1.2,
+  // in SPARQL 1.1 only the blank nodes before the first `;` can).
+  expectPropertyListPath(
+      "<bar> ?foo ; <mehr> [ <bar>/<mehr> ?f ]",
+      Pair(ElementsAre(Pair(bar, V("?foo")),
+                       Pair(m::Predicate(iri("<mehr>")), internal0)),
+           ElementsAre(::testing::FieldsAre(
+               internal0,
+               m::PropertyPath(
+                   PropertyPath::makeSequence({Iri("<bar>"), Iri("<mehr>")})),
+               V("?f")))));
 }
 
 TEST(SparqlParser, triplesSameSubjectPath) {
