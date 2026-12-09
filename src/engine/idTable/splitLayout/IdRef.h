@@ -303,8 +303,8 @@ class BasicIdRefImpl {
     AD_NO_INLINE static ql::strong_ordering compareThreeWayWithLocalVocab(
         Id::DatatypeType typeA, Id::PayloadType payloadA,
         Id::DatatypeType typeB, Id::PayloadType payloadB) {
-      return Id::compareThreeWayWithLocalVocab(Id::fromBits(typeA, payloadA),
-                                               Id::fromBits(typeB, payloadB));
+      return Id::fromBits(typeA, payloadA)
+          .compareThreeWayWithLocalVocab(Id::fromBits(typeB, payloadB));
     }
   };
 };
