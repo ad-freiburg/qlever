@@ -16,6 +16,7 @@
 #include "backports/span.h"
 #include "engine/sparqlExpressions/ExistsExpression.h"
 #include "util/Algorithm.h"
+#include "util/Coverage.h"
 #include "util/Exception.h"
 #include "util/ParseException.h"
 
@@ -45,7 +46,9 @@ std::string makeExistsMessage(
 std::string makeWarning(const sparqlExpression::SparqlExpressionPimpl& filter,
                         ql::span<const std::string> variables,
                         ConditionInGroupReason reason) {
-  auto reasonText = [reason]() -> std::string_view {
+  // The `AD_FAIL()` after the `switch` is unreachable, so the lambda is
+  // excluded from the coverage instrumentation.
+  auto reasonText = [reason]() QL_EXCLUDE_FROM_COVERAGE -> std::string_view {
     switch (reason) {
       case ConditionInGroupReason::ParameterNotSet:
         return "which QLever only does if the runtime parameter "
