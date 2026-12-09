@@ -10,8 +10,6 @@
 // Tests for indexes that only have a subset of the permutations (see
 // `CommonConfig::onlyPsoAndPos_`).
 
-#include <absl/strings/str_join.h>
-#include <absl/strings/str_split.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
@@ -99,7 +97,6 @@ const std::vector<std::string> queries = [] {
       "SELECT ?o (COUNT(?s) AS ?c) { ?s ?p ?o } GROUP BY ?o ORDER BY ?o",
       "SELECT * { ?s <p>* <a> } ORDER BY ?s",
       "SELECT DISTINCT ?g { GRAPH ?g { ?s ?p ?o } } ORDER BY ?g",
-      "DESCRIBE <a>",
       // This query uses the internal triples for the language tags.
       "SELECT * { ?s <w> ?o FILTER (LANG(?o) = \"en\") } ORDER BY ?s ?o",
       // Named graphs, see the updates in the tests below.
@@ -122,16 +119,11 @@ const std::vector<std::string> queries = [] {
   return result;
 }();
 
-// Return the results of all the `queries` on the `engine` in TSV format. The
-// lines of each result are sorted, because the order of the result of
-// `DESCRIBE` depends on the permutation that is used.
+// Return the results of all the `queries` on the `engine` in TSV format.
 std::vector<std::string> runQueries(Qlever& engine) {
   std::vector<std::string> results;
   for (const auto& query : queries) {
-    std::vector<std::string> lines =
-        absl::StrSplit(engine.query(query, ad_utility::MediaType::tsv), '\n');
-    ql::ranges::sort(lines);
-    results.push_back(absl::StrJoin(lines, "\n"));
+    results.push_back(engine.query(query, ad_utility::MediaType::tsv));
   }
   return results;
 }
@@ -236,9 +228,10 @@ TEST(PermutationSubset, sameResultsAsWithAllPermutations) {
 }
 
 // Test that with only PSO and POS, the `GROUP BY` shortcut for a full scan is
-// only applied if a permutation starts with the grouped variable, and that an
-// empty path between two variables (which has to read all the subjects and
-// objects) fails with a clear error message.
+// only applied if a permutation starts with the grouped variable, that the
+// values of the bound side of an empty path are used unchecked (with a
+// warning), and that an empty path that has to read all the subjects and
+// objects as well as `DESCRIBE` fail with a clear error message.
 TEST(PermutationSubset, shortcutsAndEmptyPathWithOnlyPsoAndPos) {
   Qlever engine{buildIndex(true, "")};
   auto query = [&engine](const std::string& sparql) {
@@ -248,11 +241,22 @@ TEST(PermutationSubset, shortcutsAndEmptyPathWithOnlyPsoAndPos) {
               HasSubstr("optimized out"));
   EXPECT_THAT(query("SELECT ?s (COUNT(?o) AS ?c) { ?s ?p ?o } GROUP BY ?s"),
               Not(HasSubstr("optimized out")));
+
+  // `<x>` is not part of the knowledge graph, but is not filtered out.
+  auto boundResult = engine.query("SELECT ?o { VALUES ?s { <x> } ?s <p>* ?o }",
+                                  ad_utility::MediaType::tsv);
+  EXPECT_EQ(boundResult, "?o\n<x>\n");
+  EXPECT_THAT(query("SELECT ?o { VALUES ?s { <x> } ?s <p>* ?o }"),
+              HasSubstr("so this is not checked"));
+
   for (std::string emptyPathQuery :
-       {"SELECT * { ?s <p>* ?o }", "SELECT * { GRAPH ?g { ?s <p>* ?o } }"}) {
+       {"SELECT * { ?s <p>* ?o }", "SELECT * { GRAPH ?g { ?s <p>* ?o } }",
+        "SELECT * { VALUES ?s { <a> } GRAPH ?g { ?s <p>* ?o } }"}) {
     AD_EXPECT_THROW_WITH_MESSAGE(query(emptyPathQuery),
                                  HasSubstr("(OPS or OSP)"));
   }
+  AD_EXPECT_THROW_WITH_MESSAGE(query("DESCRIBE <a>"),
+                               HasSubstr("DESCRIBE is not supported"));
 }
 
 #ifndef QLEVER_REDUCED_FEATURE_SET_FOR_CPP17

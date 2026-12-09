@@ -161,6 +161,14 @@ void Describe::recursivelyAddBlankNodes(
                            std::move(newBlankNodes));
 }
 
+namespace {
+// The permutations from which `DESCRIBE` reads the triples of the described
+// resources, in the order of preference.
+IndexImpl::PermutationList subjectPermutations() {
+  return {Permutation::SPO, Permutation::SOP};
+}
+}  // namespace
+
 // _____________________________________________________________________________
 IdTable Describe::makeAndExecuteJoinWithFullIndex(
     IdTable input, LocalVocab& localVocab) const {
@@ -183,15 +191,11 @@ IdTable Describe::makeAndExecuteJoinWithFullIndex(
       absl::StrCat("INTERNAL DESCRIBE ", uniqueCounter++));
   SparqlTripleSimple triple{subjectVar, V{"?predicate"}, V{"?object"}};
   auto activeGraphs = describe_.datasetClauses_.activeDefaultGraphs();
-  // Prefer a permutation that is sorted by the subject. Otherwise, the `Join`
-  // below sorts the (complete) scan of the PSO permutation, which is always
-  // loaded.
-  auto scanPermutation =
-      getIndex()
-          .getImpl()
-          .getFirstLoadedPermutation(
-              {Permutation::SPO, Permutation::SOP, Permutation::PSO})
-          .permutation();
+  // The scan has to be sorted by the subject (see `computeResult`).
+  auto scanPermutation = getIndex()
+                             .getImpl()
+                             .getFirstLoadedPermutation(subjectPermutations())
+                             .permutation();
   auto indexScan = ad_utility::makeExecutionTree<IndexScan>(
       getExecutionContext(), scanPermutation, triple,
       activeGraphs.has_value()
@@ -263,6 +267,15 @@ IdTable Describe::getIdsToDescribe(const Result& result,
 
 // _____________________________________________________________________________
 Result Describe::computeResult([[maybe_unused]] bool requestLaziness) {
+  // The triples of the described resources are read from a permutation that
+  // starts with the subject. With any other permutation, the complete index
+  // would have to be sorted by the subject, which is prohibitively expensive.
+  if (getIndex().getImpl().firstLoadedPermutation(subjectPermutations()) ==
+      nullptr) {
+    throw std::runtime_error{
+        "DESCRIBE is not supported for an index without a permutation that "
+        "starts with the subject (SPO or SOP)."};
+  }
   LocalVocab localVocab{allocator()};
   // Compute the results of the WHERE clause and extract the `Id`s to describe.
   //

@@ -2459,7 +2459,7 @@ TEST_F(GroupByOptimizations, computeGroupByForFullIndexScanWithOnlyPsoAndPos) {
               qec, std::vector<Variable>{groupByVariable}, countX(),
               std::move(child));
         });
-    EXPECT_FALSE(rows.empty());
+    EXPECT_THAT(rows, ::testing::Not(::testing::IsEmpty()));
   }
 }
 

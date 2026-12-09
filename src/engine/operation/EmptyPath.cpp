@@ -72,16 +72,13 @@ auto entitiesAndGraphs(const IdTable& table) {
       });
 }
 
-// Throw the error for the case that the entities of the knowledge graph have
-// to be read, but no suitable permutations are loaded (see
-// `EmptyPath::hasSubjectAndObjectPermutations`).
-[[noreturn]] void throwMissingPermutations() {
-  throw std::runtime_error{
-      "A property path that matches paths of length zero (e.g. `?x <p>* ?y`) "
-      "has to read all the subjects and objects of the knowledge graph, which "
-      "requires a permutation that starts with the subject (SPO or SOP) and "
-      "one that starts with the object (OPS or OSP). This index does not "
-      "have them loaded."};
+// The permutations from which `EmptyPath::scanIndex` reads the subjects (resp.
+// the objects) of the knowledge graph, in the order of preference.
+IndexImpl::PermutationList subjectPermutations() {
+  return {Permutation::SPO, Permutation::SOP};
+}
+IndexImpl::PermutationList objectPermutations() {
+  return {Permutation::OPS, Permutation::OSP};
 }
 }  // namespace
 
@@ -281,9 +278,8 @@ bool EmptyPath::columnContainsOnlyKnowledgeGraphNodes(
   // nodes, so a graph name that occurs neither as a subject nor as an object
   // still has to be matched against the knowledge graph (see
   // `IndexScan::columnContainsOnlyKnowledgeGraphNodes`).
-  // If the existence check is skipped, the values are those of the child.
   if (variable == variable_) {
-    return !skipsExistenceCheck();
+    return true;
   }
   return Operation::columnContainsOnlyKnowledgeGraphNodes(variable);
 }
@@ -300,28 +296,16 @@ std::unique_ptr<Operation> EmptyPath::cloneImpl() const {
 }
 
 // _____________________________________________________________________________
-bool EmptyPath::hasSubjectAndObjectPermutations() const {
-  const IndexImpl& index = getIndex().getImpl();
-  return index.firstLoadedPermutation({Permutation::SPO, Permutation::SOP}) !=
-             nullptr &&
-         index.firstLoadedPermutation({Permutation::OPS, Permutation::OSP}) !=
-             nullptr;
-}
-
-// _____________________________________________________________________________
-bool EmptyPath::skipsExistenceCheck() const {
-  return checkedChild_.has_value() && !hasSubjectAndObjectPermutations() &&
-         (!graphVariable_.has_value() ||
-          checkedChild_.value().graphColumn_.has_value());
+bool EmptyPath::hasSubjectAndObjectPermutations(const IndexImpl& index) {
+  return index.firstLoadedPermutation(subjectPermutations()) != nullptr &&
+         index.firstLoadedPermutation(objectPermutations()) != nullptr;
 }
 
 // _____________________________________________________________________________
 cppcoro::generator<IdTable> EmptyPath::scanIndex(
     std::optional<std::vector<Id>> idFilter) const {
-  if (!hasSubjectAndObjectPermutations()) {
-    throwMissingPermutations();
-  }
   const IndexImpl& index = getIndex().getImpl();
+  AD_CONTRACT_CHECK(hasSubjectAndObjectPermutations(index));
   // A scan specification that doesn't fix any of the three columns, such that
   // we get all the subjects (resp. objects) of the knowledge graph.
   auto scanSpec =
@@ -350,9 +334,8 @@ cppcoro::generator<IdTable> EmptyPath::scanIndex(
   };
   // Separate statements, because the second scan moves out of `idFilter` and
   // argument evaluation order is unspecified.
-  auto subjectRows = rows(scan({Permutation::SPO, Permutation::SOP}, idFilter));
-  auto objectRows =
-      rows(scan({Permutation::OPS, Permutation::OSP}, std::move(idFilter)));
+  auto subjectRows = rows(scan(subjectPermutations(), idFilter));
+  auto objectRows = rows(scan(objectPermutations(), std::move(idFilter)));
   // Merge the distinct subjects and the distinct objects. Both ranges are
   // sorted and free of duplicates, so `set_union` yields each row exactly once.
   auto merged =
@@ -402,22 +385,6 @@ void EmptyPath::appendRow(IdTable& result, const IdTableView<0>& input,
        ::ranges::views::enumerate(checkedChild_.value().payloadColumns_)) {
     result(row, firstPayloadColumn() + column) = input(inputRow, inputColumn);
   }
-}
-
-// _____________________________________________________________________________
-void EmptyPath::appendRowWithoutCheck(IdTable& result,
-                                      const IdTableView<0>& input,
-                                      size_t inputRow, Id id) const {
-  Id graph = Id::makeUndefined();
-  if (graphVariable_.has_value()) {
-    // An UNDEF graph would have to be replaced by all the graphs that the `id`
-    // occurs in, which requires the permutations.
-    graph = input(inputRow, checkedChild_.value().graphColumn_.value());
-    if (graph.isUndefined()) {
-      throwMissingPermutations();
-    }
-  }
-  appendRow(result, input, inputRow, id, graph);
 }
 
 // _____________________________________________________________________________
@@ -503,13 +470,9 @@ Result::Generator EmptyPath::processTable(IdTableView<0> table,
   // The entities (and graphs) of the knowledge graph that match one of the
   // values of the join column. This is typically tiny compared to the whole
   // knowledge graph, which is the whole point of this operation.
-  // If the existence check is skipped, no values have to be looked up.
-  bool skipCheck = skipsExistenceCheck();
   IdTable matches{numKgColumns(), allocator()};
-  if (!skipCheck) {
-    for (const IdTable& part : scanIndex(std::move(ids))) {
-      matches.insertAtEnd(part);
-    }
+  for (const IdTable& part : scanIndex(std::move(ids))) {
+    matches.insertAtEnd(part);
   }
 
   IdTable result{getResultWidth(), allocator()};
@@ -539,13 +502,9 @@ Result::Generator EmptyPath::processTable(IdTableView<0> table,
       // matches every entity.
       continue;
     }
-    if (skipCheck) {
-      appendRowWithoutCheck(result, table, row, id);
-    } else {
-      for (Id graph : graphsOf(matches, id)) {
-        if (graphMatches(table, row, graph)) {
-          appendRow(result, table, row, id, graph);
-        }
+    for (Id graph : graphsOf(matches, id)) {
+      if (graphMatches(table, row, graph)) {
+        appendRow(result, table, row, id, graph);
       }
     }
     if (auto pair = yieldIfFull()) {
@@ -571,14 +530,6 @@ Result::Generator EmptyPath::computeExistenceCheck(
   // Shared by all the tables below, such that the warning about UNDEF values is
   // added at most once (see `processUndefRows`).
   bool hasWarnedAboutUndef = false;
-  if (skipsExistenceCheck()) {
-    addWarning(
-        "A property path that matches paths of length zero (e.g. `<a> <p>* "
-        "?y`) requires that its start (or end) is a subject or an object of "
-        "the knowledge graph. This index has no permutation that starts with "
-        "the subject (SPO or SOP) or none that starts with the object (OPS or "
-        "OSP) loaded, so this is not checked and the value is used as is.");
-  }
   if (childResult->isFullyMaterialized()) {
     for (auto& pair :
          processTable(childResult->idTableView(), childResult->localVocab(),

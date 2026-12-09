@@ -526,21 +526,19 @@ std::shared_ptr<QueryExecutionTree> TransitivePathBase::matchWithKnowledgeGraph(
     return leftOrRightOp;
   }
 
-  // Skip the matching if all graphs are active, there is no graph variable, and
-  // the values of the join column are already guaranteed to be nodes of the
-  // knowledge graph.
-  //
-  // NOTE: This guarantee does not say in which graphs the values occur. So in
-  // a `GRAPH <g> { ... }` or `GRAPH ?g { ... }` clause or with a `FROM` clause,
-  // a value may be a node of the knowledge graph, but not of the active graphs
-  // (or not of the graph in the same row), and still has to be matched.
-  auto originalVar =
-      leftOrRightOp->getVariableAndInfoByColumnIndex(inputCol).first;
-  if (activeGraphs_.areAllGraphsAllowed() && !graphVariable_.has_value() &&
-      leftOrRightOp->getRootOperation()->columnContainsOnlyKnowledgeGraphNodes(
-          originalVar)) {
+  if (!needsKnowledgeGraphCheck(*leftOrRightOp, inputCol)) {
     return leftOrRightOp;
   }
+  // Without the permutations of an `EmptyPath`, the values are used unchecked
+  // (with a warning, see `checkPermutationsForEmptyPath`). This is not possible
+  // if graph IDs have to be added, in which case the `EmptyPath` is still
+  // created, but `checkPermutationsForEmptyPath` throws before it is computed.
+  if (!graphVariable_.has_value() && !canComputeEmptyPath()) {
+    return leftOrRightOp;
+  }
+
+  auto originalVar =
+      leftOrRightOp->getVariableAndInfoByColumnIndex(inputCol).first;
 
   // If we join on the graph variable itself, we cannot reuse it for the graph
   // column, so we use an internal helper variable instead (which takes
@@ -555,6 +553,56 @@ std::shared_ptr<QueryExecutionTree> TransitivePathBase::matchWithKnowledgeGraph(
       EmptyPath::CheckedChild{std::move(leftOrRightOp), inputCol});
   inputCol = leftOrRightOp->getVariableColumn(originalVar);
   return leftOrRightOp;
+}
+
+// _____________________________________________________________________________
+bool TransitivePathBase::needsKnowledgeGraphCheck(
+    const QueryExecutionTree& tree, ColumnIndex col) const {
+  // Skip the matching if all graphs are active, there is no graph variable, and
+  // the values of the join column are already guaranteed to be nodes of the
+  // knowledge graph.
+  //
+  // NOTE: This guarantee does not say in which graphs the values occur. So in
+  // a `GRAPH <g> { ... }` or `GRAPH ?g { ... }` clause or with a `FROM` clause,
+  // a value may be a node of the knowledge graph, but not of the active graphs
+  // (or not of the graph in the same row), and still has to be matched.
+  const auto& variable = tree.getVariableAndInfoByColumnIndex(col).first;
+  return !activeGraphs_.areAllGraphsAllowed() || graphVariable_.has_value() ||
+         !tree.getRootOperation()->columnContainsOnlyKnowledgeGraphNodes(
+             variable);
+}
+
+// _____________________________________________________________________________
+bool TransitivePathBase::canComputeEmptyPath() const {
+  return EmptyPath::hasSubjectAndObjectPermutations(getIndex().getImpl());
+}
+
+// _____________________________________________________________________________
+void TransitivePathBase::checkPermutationsForEmptyPath(
+    const TransitivePathSide& startSide) const {
+  // A hardcoded start value is used as is anyway (see `makeStartingPoint`).
+  if (minDist_ != 0 || canComputeEmptyPath() || !startSide.isBoundVariable()) {
+    return;
+  }
+  const auto& [tree, col] = startSide.treeAndCol_.value();
+  if (dynamic_cast<const EmptyPath*>(tree->getRootOperation().get())) {
+    throw std::runtime_error{
+        "A property path that matches paths of length zero (e.g. `?x <p>* ?y`) "
+        "has to read the subjects and objects of the knowledge graph (and the "
+        "graphs they occur in) if both of its ends are unbound or if it is "
+        "inside a `GRAPH ?g` clause. This requires a permutation that starts "
+        "with the subject (SPO or SOP) and one that starts with the object "
+        "(OPS or OSP), but this index does not have them loaded."};
+  }
+  if (needsKnowledgeGraphCheck(*tree, col)) {
+    addWarning(
+        "A property path that matches paths of length zero (e.g. `<p>*`) "
+        "requires that its start is a subject or an object of the knowledge "
+        "graph. This index has no permutation that starts with the subject "
+        "(SPO or SOP) or none that starts with the object (OPS or OSP) "
+        "loaded, so this is not checked and the start values are used as "
+        "they are.");
+  }
 }
 
 // _____________________________________________________________________________
@@ -733,7 +781,10 @@ bool TransitivePathBase::columnContainsOnlyKnowledgeGraphNodes(
   // checking it against the knowledge graph (see the constructor), so in that
   // case the remaining variable may be bound to a value that is not part of the
   // knowledge graph.
-  return minDist_ != 0 || (lhs_.isVariable() && rhs_.isVariable());
+  // Without the permutations of an `EmptyPath`, the values of a bound side are
+  // not checked either (see `matchWithKnowledgeGraph`).
+  return minDist_ != 0 ||
+         (lhs_.isVariable() && rhs_.isVariable() && canComputeEmptyPath());
 }
 
 // _____________________________________________________________________________

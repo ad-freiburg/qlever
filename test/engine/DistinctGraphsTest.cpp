@@ -90,7 +90,7 @@ TEST(DistinctGraphs, isDeterministic) {
 
 // _____________________________________________________________________________
 TEST(DistinctGraphs, getCostEstimate) {
-  // The cost estimate is the number of blocks of the SPO permutation (two
+  // The cost estimate is the number of blocks of the PSO permutation (two
   // for this input with the block size of the test index).
   {
     auto dg = makeDistinctGraphs(
@@ -242,8 +242,8 @@ TEST(DistinctGraphs, makeAllGraphsUsesValuesForAWhitelist) {
   EXPECT_EQ(tree->getCacheKey(), "VALUES (?g) { (<g1>) (<g2>) }");
 }
 
-// Test that with only PSO and POS, the distinct graphs are computed from the
-// blocks of PSO and are the same as with all permutations.
+// Test that with only PSO and POS, the distinct graphs are the same as with
+// all permutations.
 TEST(DistinctGraphs, onlyPsoAndPos) {
   TestIndexConfig config{
       "<a> <p> <b> <g1> . <a> <p> <c> <g2> . <b> <q> <c> <g1> . "

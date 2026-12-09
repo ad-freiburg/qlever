@@ -207,6 +207,14 @@ class TransitivePathBase : public Operation {
  protected:
   qlm::string getCacheKeyImpl() const override;
 
+  // Called at the beginning of `computeResult` with the side where the hull
+  // computation starts. If paths of length zero are matched, but the index
+  // lacks the permutations of an `EmptyPath` (e.g. an index with only PSO and
+  // POS), throw if an `EmptyPath` would have to be computed (both sides are
+  // unbound, or graph IDs have to be added), and add a warning if the values of
+  // the `startSide` are used without checking them against the knowledge graph.
+  void checkPermutationsForEmptyPath(const TransitivePathSide& startSide) const;
+
   /**
    * @brief Decide on which transitive path side the hull computation should
    * start and where it should end. The start and target side are chosen by
@@ -308,10 +316,22 @@ class TransitivePathBase : public Operation {
   // found in the knowledge graph. In many cases we can statically guarantee
   // this and just return the `leftOrRightOp` unchanged, in all other cases the
   // result will be an `EmptyPath` operation that performs the existence check
-  // (and adds the graph column if required).
+  // (and adds the graph column if required). If the index lacks the
+  // permutations that the `EmptyPath` requires and no graph variable is set,
+  // the values are used unchecked (see `checkPermutationsForEmptyPath`).
   std::shared_ptr<QueryExecutionTree> matchWithKnowledgeGraph(
       size_t& inputCol,
       std::shared_ptr<QueryExecutionTree> leftOrRightOp) const;
+
+  // Return true iff the values in column `col` of `tree` have to be matched
+  // against the knowledge graph for the empty path, because it is not
+  // statically guaranteed that they occur in the active graphs.
+  bool needsKnowledgeGraphCheck(const QueryExecutionTree& tree,
+                                ColumnIndex col) const;
+
+  // Return true iff the index has the permutations that an `EmptyPath`
+  // requires (see `EmptyPath::hasSubjectAndObjectPermutations`).
+  bool canComputeEmptyPath() const;
 
   // Add the variables of the `payloadCols` of `op` (see
   // `computePayloadColumns`) to the variable columns of `plan`, after the two
