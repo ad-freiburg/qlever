@@ -21,6 +21,7 @@
 #include <ostream>
 #include <string>
 #include <string_view>
+#include <type_traits>
 
 #include "backports/keywords.h"
 #include "global/Datatype.h"
@@ -287,8 +288,10 @@ class IdReadMixin {
   }
 
  private:
-  // Access the `Derived` class (CRTP).
+  // Access the `Derived` class (CRTP). The `static_assert` can't be at the
+  // class scope, because the `Derived` class is incomplete there.
   constexpr const Derived& derived() const {
+    static_assert(std::is_base_of_v<IdReadMixin, Derived>);
     return static_cast<const Derived&>(*this);
   }
 };
