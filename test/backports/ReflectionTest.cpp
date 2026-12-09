@@ -9,6 +9,9 @@
 
 #include <gmock/gmock.h>
 
+#include <string>
+#include <string_view>
+
 #include "backports/reflection.h"
 
 #ifdef QLEVER_HAS_REFLECTION
@@ -24,38 +27,36 @@ class Members {
 };
 struct NoMembers {};
 
-using Names = std::vector<std::string>;
-
 // _____________________________________________________________________________
 TEST(Reflection, NamesOfDataMembers) {
   using ql::reflection::namesOfDataMembers;
-  static_assert(namesOfDataMembers<Members>() == Names{"a_", "b_"});
-  static_assert(namesOfDataMembers<NoMembers>().empty());
+  static_assert(namesOfDataMembers(^^Members) == "a_, b_");
+  static_assert(namesOfDataMembers(^^NoMembers).empty());
+}
+
+// Return the identifiers that `nextListedIdentifier` yields for the `list`,
+// separated by `"|"`.
+consteval std::string allListedIdentifiers(std::string_view list) {
+  std::string result;
+  std::size_t pos = 0;
+  for (auto identifier = ql::reflection::nextListedIdentifier(list, pos);
+       !identifier.empty();
+       identifier = ql::reflection::nextListedIdentifier(list, pos)) {
+    if (!result.empty()) {
+      result += "|";
+    }
+    result += identifier;
+  }
+  return result;
 }
 
 // _____________________________________________________________________________
-TEST(Reflection, JoinNames) {
-  using ql::reflection::joinNames;
-  static_assert(joinNames({}).empty());
-  static_assert(joinNames({"a_"}) == "a_");
-  static_assert(joinNames({"a_", "b_", "c_"}) == "a_, b_, c_");
-}
-
-// _____________________________________________________________________________
-TEST(Reflection, RemoveWhitespace) {
-  using ql::reflection::removeWhitespace;
-  static_assert(removeWhitespace(" a_,\tb_ ,\n c_\r") == "a_,b_,c_");
-  static_assert(removeWhitespace("").empty());
-}
-
-// _____________________________________________________________________________
-TEST(Reflection, SplitListOfIdentifiers) {
-  using ql::reflection::splitListOfIdentifiers;
-  static_assert(splitListOfIdentifiers("").empty());
-  static_assert(splitListOfIdentifiers(" \n ").empty());
-  static_assert(splitListOfIdentifiers("a_") == Names{"a_"});
-  static_assert(splitListOfIdentifiers("a_, b_,c_") == Names{"a_", "b_", "c_"});
-  static_assert(splitListOfIdentifiers(" a_ ,\n\tb_ ") == Names{"a_", "b_"});
+TEST(Reflection, NextListedIdentifier) {
+  static_assert(allListedIdentifiers("").empty());
+  static_assert(allListedIdentifiers(" \n ").empty());
+  static_assert(allListedIdentifiers("a_") == "a_");
+  static_assert(allListedIdentifiers("a_, b_,c_") == "a_|b_|c_");
+  static_assert(allListedIdentifiers(" a_ ,\n\tb_ \r") == "a_|b_");
 }
 
 // _____________________________________________________________________________
@@ -66,7 +67,7 @@ TEST(Reflection, MakeErrorMessage) {
   using ::testing::StartsWith;
   // The name of the anonymous namespace in the class name depends on the
   // compiler.
-  EXPECT_THAT(makeErrorMessage<Members>("macro", "Something is wrong"),
+  EXPECT_THAT(makeErrorMessage(^^Members, "macro", "Something is wrong"),
               AllOf(StartsWith("The macro of `"),
                     HasSubstr("::Members` is invalid: Something is wrong")));
 }

@@ -31,99 +31,79 @@
 #endif
 
 #ifdef QLEVER_HAS_REFLECTION
+#include <cstddef>
 #include <meta>
 #include <string>
 #include <string_view>
-#include <vector>
 
 // Helpers for the compile-time checks that compare a list of data members that
 // is passed to a macro with the actual data members of a class.
-namespace ql::reflection {
-// Return the names of the non-static data members of the class `T` (including
-// the private ones) in declaration order.
 //
-// NOTE: This is deliberately a template. GCC 16 (20260322) wrongly evaluates
-// an equivalent non-template `consteval` function that takes the class as a
-// `std::meta::info` argument when it is called from a member function of that
-// class (the loop then sees no members at all).
-template <typename T>
-consteval std::vector<std::string> namesOfDataMembers() {
-  std::vector<std::string> result;
-  auto members = std::meta::nonstatic_data_members_of(
-      ^^T, std::meta::access_context::unchecked());
-  for (auto member : members) {
-    result.emplace_back(std::meta::identifier_of(member));
+// NOTE: These are deliberately non-template `consteval` functions that take
+// the class as a `std::meta::info`, see the note in
+// `backports/three_way_comparison.h`.
+namespace ql::reflection {
+namespace detail {
+// Return true iff `c` is a whitespace character.
+consteval bool isWhitespace(char c) {
+  return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+}
+
+// Advance `pos` past all the whitespace in `text`.
+consteval void skipWhitespace(std::string_view text, std::size_t& pos) {
+  while (pos < text.size() && isWhitespace(text[pos])) {
+    ++pos;
+  }
+}
+}  // namespace detail
+
+// Return the next identifier in the stringification (`#__VA_ARGS__`) of a list
+// of identifiers in a macro (`list`, the identifiers separated by commas and
+// arbitrary whitespace), starting at `pos`, and advance `pos` past it and the
+// comma that follows it. Return the empty string at the end of the list.
+consteval std::string_view nextListedIdentifier(std::string_view list,
+                                                std::size_t& pos) {
+  detail::skipWhitespace(list, pos);
+  std::size_t begin = pos;
+  while (pos < list.size() && list[pos] != ',' &&
+         !detail::isWhitespace(list[pos])) {
+    ++pos;
+  }
+  std::string_view result = list.substr(begin, pos - begin);
+  detail::skipWhitespace(list, pos);
+  if (pos < list.size() && list[pos] == ',') {
+    ++pos;
   }
   return result;
 }
 
-// Return the `names`, separated by `", "`, for example for an error message.
-consteval std::string joinNames(const std::vector<std::string>& names) {
+// Return the names of the non-static data members of the class `type`
+// (including the private ones) in declaration order, separated by `", "`.
+consteval std::string namesOfDataMembers(std::meta::info type) {
   std::string result;
-  for (const auto& name : names) {
+  auto members = std::meta::nonstatic_data_members_of(
+      type, std::meta::access_context::unchecked());
+  for (auto member : members) {
     if (!result.empty()) {
       result += ", ";
     }
-    result += name;
+    result += std::meta::identifier_of(member);
   }
   return result;
 }
 
-// Return `text` with all whitespace removed.
-consteval std::string removeWhitespace(std::string_view text) {
-  std::string result;
-  for (char c : text) {
-    if (c != ' ' && c != '\t' && c != '\n' && c != '\r') {
-      result += c;
-    }
-  }
-  return result;
-}
-
-// Split the stringification (`#__VA_ARGS__`) of a list of identifiers in a
-// macro into the single identifiers, such that it can be compared with the
-// result of `namesOfDataMembers` independent of the formatting. Whitespace is
-// ignored, and an empty `list` yields an empty result.
-consteval std::vector<std::string> splitListOfIdentifiers(
-    std::string_view list) {
-  std::vector<std::string> result;
-  std::string current;
-  for (char c : removeWhitespace(list)) {
-    if (c == ',') {
-      result.push_back(std::move(current));
-      current.clear();
-    } else {
-      current += c;
-    }
-  }
-  if (!current.empty()) {
-    result.push_back(std::move(current));
-  }
-  return result;
-}
-
-// Return the error message "The `checkedEntity` of `T` is invalid: `message`"
-// as a string with static storage duration, such that it can be the result of
-// a `consteval` function and the message of a `static_assert`.
-template <typename T>
-consteval std::string_view makeErrorMessage(std::string_view checkedEntity,
+// Return the error message "The `checkedEntity` of `type` is invalid:
+// `message`" as a string with static storage duration, such that it can be the
+// result of a `consteval` function and the message of a `static_assert`.
+consteval std::string_view makeErrorMessage(std::meta::info type,
+                                            std::string_view checkedEntity,
                                             std::string_view message) {
   return std::define_static_string(
       "The " + std::string{checkedEntity} + " of `" +
-      std::string{std::meta::display_string_of(^^T)} +
+      std::string{std::meta::display_string_of(type)} +
       "` is invalid: " + std::string{message});
 }
 }  // namespace ql::reflection
-
-// Statically assert that the `consteval` expression (the variadic arguments, as
-// it may contain commas), which returns a `std::string_view`, returns the empty
-// string, and use its result as the error message otherwise. The expression is
-// evaluated only once. This has to be used inside a function body.
-#define QL_STATIC_ASSERT_NO_ERROR_MESSAGE(...)                     \
-  {                                                                \
-    constexpr std::string_view qlImplErrorMessage = __VA_ARGS__;   \
-    static_assert(qlImplErrorMessage.empty(), qlImplErrorMessage); \
-  }
 #endif
 
 #endif  // QLEVER_SRC_BACKPORTS_REFLECTION_H

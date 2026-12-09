@@ -62,54 +62,66 @@
 
 #ifdef QLEVER_HAS_REFLECTION
 
+#include <cstddef>
 #include <string>
 #include <string_view>
 
 namespace ql::reflection {
-// Return the empty string iff the stringified lists of the members that are
-// hashed (`hashedMembers`) and of the members that are deliberately not hashed
-// (`notHashedMembers`) are each in the declaration order of the class `T`, and
-// together contain each data member of `T` exactly once, and `T` has no base
-// classes. Otherwise return an error message.
+// Return true iff the stringified lists of the members that are hashed
+// (`hashedMembers`) and of the members that are deliberately not hashed
+// (`notHashedMembers`) are each in the declaration order of the class `type`,
+// and together contain each data member of `type` exactly once, and `type` has
+// no base classes.
 //
-// NOTE: This is deliberately a template. GCC 16 (20260322) wrongly evaluates
-// an equivalent non-template `consteval` function that takes the class as a
-// `std::meta::info` argument when it is called from a member function of that
-// class (the loop then sees no members at all).
-template <typename T>
-consteval std::string_view checkHashedMembers(
-    std::string_view hashedMembers, std::string_view notHashedMembers) {
-  auto error = [](std::string_view message) {
-    return makeErrorMessage<T>(
-        "`QL_DEFINE_DEFAULTED_HASH...` (see `util/DefaultedHash.h`)", message);
+// NOTE: This is the cheap condition of the check, it doesn't allocate. The
+// error message is only computed if it fails, see `hashedMembersErrorMessage`.
+consteval bool hashedMembersAreValid(std::meta::info type,
+                                     std::string_view hashedMembers,
+                                     std::string_view notHashedMembers) {
+  if (!std::meta::bases_of(type, std::meta::access_context::unchecked())
+           .empty()) {
+    return false;
+  }
+  // As the names of the members are unique, the two lists are valid iff each
+  // member of the class is the next element of exactly one of them.
+  std::size_t hashedPos = 0;
+  std::size_t notHashedPos = 0;
+  auto nextHashed = nextListedIdentifier(hashedMembers, hashedPos);
+  auto nextNotHashed = nextListedIdentifier(notHashedMembers, notHashedPos);
+  auto members = std::meta::nonstatic_data_members_of(
+      type, std::meta::access_context::unchecked());
+  for (auto member : members) {
+    auto name = std::meta::identifier_of(member);
+    if (!nextHashed.empty() && nextHashed == name) {
+      nextHashed = nextListedIdentifier(hashedMembers, hashedPos);
+    } else if (!nextNotHashed.empty() && nextNotHashed == name) {
+      nextNotHashed = nextListedIdentifier(notHashedMembers, notHashedPos);
+    } else {
+      return false;
+    }
+  }
+  return nextHashed.empty() && nextNotHashed.empty();
+}
+
+// Return the empty string iff `hashedMembersAreValid(type, hashedMembers,
+// notHashedMembers)` is true, otherwise an error message that explains what is
+// wrong.
+consteval std::string_view hashedMembersErrorMessage(
+    std::meta::info type, std::string_view hashedMembers,
+    std::string_view notHashedMembers) {
+  if (hashedMembersAreValid(type, hashedMembers, notHashedMembers)) {
+    return {};
+  }
+  auto error = [type](std::string_view message) {
+    return makeErrorMessage(
+        type, "`QL_DEFINE_DEFAULTED_HASH...` (see `util/DefaultedHash.h`)",
+        message);
   };
-  if (!std::meta::bases_of(^^T, std::meta::access_context::unchecked())
+  if (!std::meta::bases_of(type, std::meta::access_context::unchecked())
            .empty()) {
     return error(
         "The class has base classes, which is not supported. Define the "
         "`AbslHashValue` function manually");
-  }
-  auto hashed = splitListOfIdentifiers(hashedMembers);
-  auto notHashed = splitListOfIdentifiers(notHashedMembers);
-  // As the names of the members are unique, the two lists are valid iff each
-  // member of the class is the next element of exactly one of them.
-  size_t numHashed = 0;
-  size_t numNotHashed = 0;
-  bool isValid = true;
-  auto actualMembers = namesOfDataMembers<T>();
-  for (const auto& name : actualMembers) {
-    if (numHashed < hashed.size() && hashed[numHashed] == name) {
-      ++numHashed;
-    } else if (numNotHashed < notHashed.size() &&
-               notHashed[numNotHashed] == name) {
-      ++numNotHashed;
-    } else {
-      isValid = false;
-    }
-  }
-  if (isValid && numHashed == hashed.size() &&
-      numNotHashed == notHashed.size()) {
-    return {};
   }
   // The message for `QL_DEFINE_DEFAULTED_HASH_OF_SUBSET`.
   if (!notHashedMembers.empty()) {
@@ -118,24 +130,47 @@ consteval std::string_view checkHashedMembers(
                  std::string{notHashedMembers} +
                  "` have to be in declaration order each, and together have "
                  "to be exactly the data members of the class, which are `" +
-                 joinNames(actualMembers) + "`");
+                 namesOfDataMembers(type) + "`");
   }
   return error("The listed members `" + std::string{hashedMembers} +
                "` are not exactly the data members of the class in "
                "declaration order, which are `" +
-               joinNames(actualMembers) + "`");
+               namesOfDataMembers(type) + "`");
+}
+
+// Fail to compile with a useful error message if the lists of members that
+// `hashedMembers()` and `notHashedMembers()` return are invalid for the class
+// `T`, see `hashedMembersAreValid`. The arguments are captureless lambdas
+// (which can be called at compile time), because a string can't be passed as a
+// template argument.
+//
+// NOTE: This is deliberately a non-`constexpr` function template, which is
+// called (outside of constant evaluation) from a member function of `T`. GCC
+// only instantiates the body of such a function at the end of the TU, when the
+// class is complete and all its member functions have been parsed. Calling
+// `std::meta::nonstatic_data_members_of` directly in a member function of the
+// class itself fails with GCC 16.2 if the class has member functions with a
+// deduced (`auto`) return type, see `assertValidComparedMembers` in
+// `backports/three_way_comparison.h`.
+template <typename T, typename HashedMembers, typename NotHashedMembers>
+void assertValidHashedMembers(HashedMembers hashedMembers,
+                              NotHashedMembers notHashedMembers) {
+  static_assert(
+      hashedMembersAreValid(^^T, hashedMembers(), notHashedMembers()),
+      hashedMembersErrorMessage(^^T, hashedMembers(), notHashedMembers()));
 }
 }  // namespace ql::reflection
 
-// The check is implemented in a static member function that is not a template,
-// such that for a class that is not a template it is evaluated when the class
-// is defined, even if the hash is never used. For a class template, the
-// function is instantiated (and thus the check is evaluated) by the call in the
-// hash function. `HASHED` and `NOT_HASHED` are string literals.
+// The check is triggered in a static member function that is not a template,
+// such that for a class that is not a template it is performed even if the
+// hash is never used. For a class template, the function is instantiated (and
+// thus the check is performed) by the call in the hash function. `HASHED` and
+// `NOT_HASHED` are string literals.
 #define QL_IMPL_DEFINE_CHECK_OF_HASHED_MEMBERS(T, HASHED, NOT_HASHED) \
-  static constexpr void qlImplCheckHashedMembers() {                  \
-    QL_STATIC_ASSERT_NO_ERROR_MESSAGE(                                \
-        ::ql::reflection::checkHashedMembers<T>(HASHED, NOT_HASHED))  \
+  static void qlImplCheckHashedMembers() {                            \
+    ::ql::reflection::assertValidHashedMembers<T>(                    \
+        [] { return std::string_view{HASHED}; },                      \
+        [] { return std::string_view{NOT_HASHED}; });                 \
   }
 #define QL_IMPL_CALL_CHECK_OF_HASHED_MEMBERS qlImplCheckHashedMembers();
 #else
