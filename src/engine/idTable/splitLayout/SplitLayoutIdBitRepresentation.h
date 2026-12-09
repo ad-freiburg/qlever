@@ -75,9 +75,18 @@ struct SplitLayoutIdBitRepresentation {
   // their declaration, so first the `payload_`.
   [[nodiscard]] constexpr ql::strong_ordering compareThreeWay(
       const SplitLayoutIdBitRepresentation& other) const {
-    const auto typeComparison = ql::compareThreeWay(datatype_, other.datatype_);
-    return typeComparison != 0 ? typeComparison
-                               : ql::compareThreeWay(payload_, other.payload_);
+    return compareThreeWay(datatype_, payload_, other.datatype_,
+                           other.payload_);
+  }
+
+  // The same on the datatype and the payload directly. Also used by `IdRef`,
+  // which reads them from two arrays and must not build a bit representation
+  // first (zeroing the `padding_` costs stores on the stack).
+  [[nodiscard]] static constexpr ql::strong_ordering compareThreeWay(
+      DatatypeType typeA, PayloadType payloadA, DatatypeType typeB,
+      PayloadType payloadB) {
+    return typeA != typeB ? ql::compareThreeWay(typeA, typeB)
+                          : ql::compareThreeWay(payloadA, payloadB);
   }
 
   // Equal iff the datatype and the payload are equal, like `compareThreeWay`
@@ -87,11 +96,20 @@ struct SplitLayoutIdBitRepresentation {
   // `padding_` in C++20, but only the listed members with the C++17 macro
   // (`QL_DEFINE_DEFAULTED_EQUALITY_OPERATOR_LOCAL`), and both modes must
   // behave the same.
-  //
-  // NOTE: XOR and OR instead of `&&`, so that there is no branch. With `&&`,
-  // GCC branches when the bits come from memory, e.g. in `isUndefined`.
   constexpr bool operator==(const SplitLayoutIdBitRepresentation& other) const {
-    return ((datatype_ ^ other.datatype_) | (payload_ ^ other.payload_)) == 0;
+    return isEqual(datatype_, payload_, other.datatype_, other.payload_);
+  }
+
+  // The same on the datatype and the payload directly, like the static
+  // `compareThreeWay` above.
+  //
+  // NOTE: `&` instead of `&&`, so that there is no branch. GCC compiles it to
+  // `cmp` and `ccmp`, XOR and OR of the two fields need more instructions.
+  [[nodiscard]] static constexpr bool isEqual(DatatypeType typeA,
+                                              PayloadType payloadA,
+                                              DatatypeType typeB,
+                                              PayloadType payloadB) {
+    return (typeA == typeB) & (payloadA == payloadB);
   }
 #ifdef QLEVER_CPP_17
   constexpr bool operator!=(const SplitLayoutIdBitRepresentation& other) const {

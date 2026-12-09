@@ -270,7 +270,8 @@ class BasicIdRefImpl {
                                          Id::DatatypeType typeB,
                                          Id::PayloadType payloadB) {
       if (typeA != localVocabType && typeB != localVocabType) [[likely]] {
-        return typeA == typeB && payloadA == payloadB;
+        return SplitLayoutIdBitRepresentation::isEqual(typeA, payloadA, typeB,
+                                                       payloadB);
       }
       return compareThreeWayWithLocalVocab(typeA, payloadA, typeB, payloadB) ==
              0;
@@ -290,8 +291,8 @@ class BasicIdRefImpl {
         Id::DatatypeType typeA, Id::PayloadType payloadA,
         Id::DatatypeType typeB, Id::PayloadType payloadB) {
       if (typeA != localVocabType && typeB != localVocabType) [[likely]] {
-        return typeA != typeB ? ql::compareThreeWay(typeA, typeB)
-                              : ql::compareThreeWay(payloadA, payloadB);
+        return SplitLayoutIdBitRepresentation::compareThreeWay(typeA, payloadA,
+                                                               typeB, payloadB);
       }
       return compareThreeWayWithLocalVocab(typeA, payloadA, typeB, payloadB);
     }
