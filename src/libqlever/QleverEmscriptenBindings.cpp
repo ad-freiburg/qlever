@@ -164,6 +164,8 @@ EMSCRIPTEN_BINDINGS(qlever) {
                 &qlever::IndexBuilderConfig::prefixesForIdEncodedIris_)
       .property("addWordsFromLiterals",
                 &qlever::IndexBuilderConfig::addWordsFromLiterals_)
+      .property("lowercaseLanguageTags",
+                &qlever::IndexBuilderConfig::lowercaseLanguageTags_)
       .property("vocabType",
                 optional_override([](const qlever::IndexBuilderConfig& self) {
                   return self.vocabType_.value();

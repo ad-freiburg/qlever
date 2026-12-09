@@ -41,6 +41,7 @@
 #include "parser/RdfAsyncMultifileParser.h"
 #endif
 #include "parser/WordsAndDocsFileParser.h"
+#include "rdfTypes/LanguageTag.h"
 #include "util/CancellationHandle.h"
 #include "util/FilesystemHelpers.h"
 #include "util/GlobalExecutor.h"
@@ -473,6 +474,13 @@ void IndexImpl::prepareIndexBuild() {
   configurationJson_[std::string{
       ad_utility::HAS_WORD_RESTRICT_PREDICATES_KEY}] =
       hasWordRestrictPredicates_;
+  // Lowercase the language tags of all literals that the index build creates
+  // (if enabled), and record this, so that the server later lowercases the
+  // language tags of queries and updates in the same way.
+  ad_utility::triple_component::setLowercaseLanguageTags(
+      lowercaseLanguageTagsForIndexBuilding_);
+  configurationJson_[LOWERCASE_LANGUAGE_TAGS_KEY] =
+      lowercaseLanguageTagsForIndexBuilding_;
 
   // Use the encoding of the index for all points that the index build creates
   // (`writeConfiguration` records it), and warn if it is the deprecated
@@ -1667,6 +1675,12 @@ void IndexImpl::applyConfiguration(const nlohmann::json& configuration) {
   }
 
   applyGeoPointEncoding();
+
+  // Lowercase language tags of queries and updates only if the language tags
+  // of the index were lowercased (indexes built before this key existed were
+  // not).
+  ad_utility::triple_component::setLowercaseLanguageTags(
+      configurationJson_.value(LOWERCASE_LANGUAGE_TAGS_KEY, false));
 
   // The index and the current binary must agree on whether ICU (Unicode)
   // support is available: the two use different string collations, so mixing
