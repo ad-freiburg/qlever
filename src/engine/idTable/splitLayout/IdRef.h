@@ -138,8 +138,9 @@ class BasicIdRefImpl {
 
     // The following functions do the same as the corresponding function of the
     // legacy `Id`, see `global/FoldedValueId.h` for their documentation.
-    // `compareThreeWay` works on the bits from the arrays (see the static
-    // `compareThreeWay` below), the others forward to the `Id`.
+    // `compareThreeWay` works directly on the bits from the arrays for
+    // performance reasons (see the static `compareThreeWay` below), the others
+    // forward to the `Id`.
     [[nodiscard]] AD_ALWAYS_INLINE ql::strong_ordering compareThreeWay(
         const Id& other) const {
       return compareThreeWay(*datatype_, *payload_, other.getDatatypeBits(),
