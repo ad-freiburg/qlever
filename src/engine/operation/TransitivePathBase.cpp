@@ -14,9 +14,9 @@
 #include <optional>
 #include <utility>
 
-#include "ColumnStrippingHelpers.h"
 #include "engine/CallFixedSize.h"
 #include "engine/operation/CartesianProductJoin.h"
+#include "engine/operation/ColumnStrippingHelpers.h"
 #include "engine/operation/DistinctGraphs.h"
 #include "engine/operation/EmptyPath.h"
 #include "engine/operation/IndexScan.h"
@@ -391,8 +391,7 @@ TransitivePathBase::Estimates TransitivePathBase::computeEstimates() {
   // Binding a variable is equivalent to joining it with the complete hull, so
   // we apply the same correction as the size estimate of a join. This keeps
   // the estimates of the two query plans comparable.
-  if (startSide.isBoundVariable() && startSide.isVariable() &&
-      !boundVariableIsForEmptyPath_) {
+  if (isBoundByJoin(startSide)) {
     size *= JOIN_SIZE_ESTIMATE_CORRECTION_FACTOR;
   }
   size = atLeastOne(size);
@@ -612,15 +611,14 @@ std::shared_ptr<TransitivePathBase> TransitivePathBase::bindSides(
   // subtrees. This has the effect that the `TransitivePathBinSearch` will
   // never re-sort an index scan (which should not happen because we can just
   // take the appropriate index scan in the first place).
-  bool useBinSearch = dynamic_cast<const TransitivePathBinSearch*>(this);
   std::vector<std::shared_ptr<TransitivePathBase>> candidates;
-  candidates.push_back(makeTransitivePath(getExecutionContext(), subtree_, lhs,
-                                          rhs, minDist_, maxDist_, useBinSearch,
-                                          activeGraphs_, graphVariable_));
+  candidates.push_back(makeTransitivePath(
+      getExecutionContext(), subtree_, lhs, rhs, minDist_, maxDist_,
+      useBinSearch(), activeGraphs_, graphVariable_));
   for (const auto& alternativeSubtree : alternativeSubtrees()) {
     candidates.push_back(makeTransitivePath(
         getExecutionContext(), alternativeSubtree, lhs, rhs, minDist_, maxDist_,
-        useBinSearch, activeGraphs_, graphVariable_));
+        useBinSearch(), activeGraphs_, graphVariable_));
   }
 
   auto& plan = *ql::ranges::min_element(
@@ -760,87 +758,116 @@ void TransitivePathBase::setTreeAndChildrenToClone(
 const Variable TransitivePathBase::internalGraphHelper_{
     "?_Qlever_internal_transitive_path_graph", false};
 
-#endif
+// _____________________________________________________________________________
+bool TransitivePathBase::isBoundByJoin(const TransitivePathSide& side) const {
+  return side.isVariable() && side.isBoundVariable() &&
+         !boundVariableIsForEmptyPath_;
+}
+
+// _____________________________________________________________________________
+std::shared_ptr<QueryExecutionTree> TransitivePathBase::originalSideTree()
+    const {
+  // For `minDist_ == 0`, strip the original `sideTree` (instead of the
+  // `EmptyPath` wrapper). We assume that the tree is always the same for both
+  // children.
+  bool leftIsBound = isBoundByJoin(lhs_);
+  bool rightIsBound = isBoundByJoin(rhs_);
+  AD_CORRECTNESS_CHECK(leftIsBound || rightIsBound);
+  if (leftIsBound && rightIsBound) {
+    AD_CORRECTNESS_CHECK(lhs_.treeAndCol_->first == rhs_.treeAndCol_->first);
+  }
+  const auto& startSide = leftIsBound ? lhs_ : rhs_;
+  std::shared_ptr<QueryExecutionTree> sideTree = startSide.treeAndCol_->first;
+
+  // For `minDist_ == 0`, `bindSides` wrapped the original `sideTree` into
+  // an `EmptyPath` with a `CheckedChild` (see `matchWithKnowledgeGraph`. Unwrap
+  // it, because binding the stripped tree again below would otherwise add a
+  // second wrapper.
+  if (minDist_ == 0) {
+    auto emptyPath =
+        std::dynamic_pointer_cast<EmptyPath>(sideTree->getRootOperation());
+    if (emptyPath && emptyPath->checkedChild().has_value()) {
+      AD_CORRECTNESS_CHECK(emptyPath->variable() == startSide.joinVariable());
+      sideTree = emptyPath->checkedChild()->child_;
+    }
+  }
+  return sideTree;
+}
+
+// _____________________________________________________________________________
+std::shared_ptr<QueryExecutionTree> TransitivePathBase::stripSideTree(
+    const std::set<Variable>& requestedVariables) const {
+  columnStrippingHelpers::VarsRequiredFromSubtree varsRequiredFromSubtree{
+      &requestedVariables};
+  if (isBoundByJoin(lhs_)) {
+    varsRequiredFromSubtree.add(lhs_.joinVariable());
+  }
+  if (isBoundByJoin(rhs_)) {
+    varsRequiredFromSubtree.add(rhs_.joinVariable());
+  }
+  if (graphVariable_) {
+    varsRequiredFromSubtree.add(*graphVariable_);
+  }
+  return varsRequiredFromSubtree.stripSubtree(originalSideTree());
+}
+
+// _____________________________________________________________________________
+bool TransitivePathBase::useBinSearch() const {
+  return dynamic_cast<const TransitivePathBinSearch*>(this);
+}
+
+// _____________________________________________________________________________
+std::shared_ptr<TransitivePathBase>
+TransitivePathBase::makeUnboundPathWithStrippedSubtree() const {
+  std::set<Variable> subtreeVars{lhs_.subtreeVariable(*subtree_),
+                                 rhs_.subtreeVariable(*subtree_)};
+  if (graphVariable_) {
+    subtreeVars.insert(*graphVariable_);
+  }
+  auto subtree =
+      QueryExecutionTree::makeTreeWithStrippedColumns(subtree_, subtreeVars);
+
+  // Remove the side tree and update the subtree column.
+  auto unbind = [&](const TransitivePathSide& side) {
+    auto copy = side;
+    copy.treeAndCol_.reset();
+    copy.subCol_ = subtree->getVariableColumn(side.subtreeVariable(*subtree_));
+    return copy;
+  };
+  return makeTransitivePath(
+      getExecutionContext(), subtree, unbind(lhs_), unbind(rhs_), minDist_,
+      maxDist_, useBinSearch(), activeGraphs_, graphVariable_);
+}
 
 // _____________________________________________________________________________
 std::optional<std::shared_ptr<QueryExecutionTree>>
 TransitivePathBase::makeTreeWithStrippedColumns(
     const std::set<Variable>& requestedVariables) const {
-  // Strip the `subtree_`. The stripped subtree has to provide the start and
-  // target column of each edge of the path relation, plus the graph column (if
-  // available).
-  auto subVar = [this](ColumnIndex c) {
-    return subtree_->getVariableAndInfoByColumnIndex(c).first;
-  };
-  std::set<Variable> subtreeVars{subVar(lhs_.subCol_), subVar(rhs_.subCol_)};
-  if (graphVariable_) subtreeVars.insert(*graphVariable_);
-  auto subtree =
-      QueryExecutionTree::makeTreeWithStrippedColumns(subtree_, subtreeVars);
+  auto path = makeUnboundPathWithStrippedSubtree();
 
-  // Create a new `TransitivePath` operation with the stripped subtree and
-  // unbound sideTrees. The `subCol_` gets updated after stripping the
-  // `subtree_`.
-  auto unbind = [&](const TransitivePathSide& side) {
-    auto copy = side;
-    copy.treeAndCol_.reset();
-    copy.subCol_ = subtree->getVariableColumn(subVar(side.subCol_));
-    return copy;
-  };
-  bool useBinSearch = dynamic_cast<const TransitivePathBinSearch*>(this);
-  auto* qec = getExecutionContext();
-  std::shared_ptr<TransitivePathBase> path =
-      makeTransitivePath(qec, subtree, unbind(lhs_), unbind(rhs_), minDist_,
-                         maxDist_, useBinSearch, activeGraphs_, graphVariable_);
-
-  // The stripped sideTree has to provide the `requestedVariables`, the join
-  // variables and the graph variable.
-  auto isRealBinding = [this](const TransitivePathSide& s) {
-    return s.isVariable() && s.isBoundVariable() &&
-           !boundVariableIsForEmptyPath_;
-  };
-  bool lb = isRealBinding(lhs_), rb = isRealBinding(rhs_);
-  if (lb || rb) {
-    columnStrippingHelpers::VarsRequiredFromSubtree varsRequiredFromSubtree{
-        &requestedVariables};
-    auto joinVar = [](const TransitivePathSide& s) {
-      return s.treeAndCol_->first
-          ->getVariableAndInfoByColumnIndex(s.treeAndCol_->second)
-          .first;
+  // If a side is bound by a join, strip the side tree and bind it again.
+  if (isBoundByJoin(lhs_) || isBoundByJoin(rhs_)) {
+    auto strippedSideTree = stripSideTree(requestedVariables);
+    auto newJoinCol = [&](const TransitivePathSide& side) {
+      return isBoundByJoin(side)
+                 ? std::optional{strippedSideTree->getVariableColumn(
+                       side.joinVariable())}
+                 : std::nullopt;
     };
-    if (lb) varsRequiredFromSubtree.add(joinVar(lhs_));
-    if (rb) varsRequiredFromSubtree.add(joinVar(rhs_));
-    if (graphVariable_) varsRequiredFromSubtree.add(*graphVariable_);
-    // Strip the sideTree. For `minDist_ == 0`, strip the original sideTree
-    // (instead of the `EmptyPath` wrapper).
-    const auto& startSide = lb ? lhs_ : rhs_;
-    std::shared_ptr<QueryExecutionTree> sideTree = startSide.treeAndCol_->first;
-    if (minDist_ == 0) {
-      auto emptyPath =
-          std::dynamic_pointer_cast<EmptyPath>(sideTree->getRootOperation());
-      if (emptyPath && emptyPath->checkedChild().has_value() &&
-          emptyPath->variable() == joinVar(startSide)) {
-        sideTree = emptyPath->checkedChild()->child_;
-      }
-    }
-    auto strippedSideTree = varsRequiredFromSubtree.stripSubtree(sideTree);
-
-    // Update the column of the join variable after stripping the sideTree
-    // and bind the `strippedSideTree` to the new `TransitivePath` operation.
-    auto updateJoinVarCol = [&](bool bound, const TransitivePathSide& s) {
-      return bound ? std::optional{strippedSideTree->getVariableColumn(
-                         joinVar(s))}
-                   : std::nullopt;
-    };
-    path = path->bindSides(strippedSideTree, updateJoinVarCol(lb, lhs_),
-                           updateJoinVarCol(rb, rhs_));
+    path =
+        path->bindSides(strippedSideTree, newJoinCol(lhs_), newJoinCol(rhs_));
   }
 
   // The new `TransitivePath` also exports variables that the parent did
   // not request, therefore a `StripColumns` operation is added for them.
-  auto tree = std::make_shared<QueryExecutionTree>(qec, std::move(path));
+  auto tree = std::make_shared<QueryExecutionTree>(getExecutionContext(),
+                                                   std::move(path));
   if (columnStrippingHelpers::allVariablesAreRequired(*tree,
-                                                      requestedVariables))
+                                                      requestedVariables)) {
     return tree;
-  return ad_utility::makeExecutionTree<StripColumns>(qec, std::move(tree),
-                                                     requestedVariables);
+  }
+  return ad_utility::makeExecutionTree<StripColumns>(
+      getExecutionContext(), std::move(tree), requestedVariables);
 }
+
+#endif
