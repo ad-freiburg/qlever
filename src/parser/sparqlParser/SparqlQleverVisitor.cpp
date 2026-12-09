@@ -2021,7 +2021,7 @@ std::vector<TripleComponent> Visitor::visit(
 
 // ____________________________________________________________________________________
 TripleComponent Visitor::visit(Parser::DataBlockValueContext* ctx) {
-  // TODO: Translate triple terms in VALUES.
+  // TODO<Prashanth0703> Translate triple terms in `VALUES`.
   if (auto* term = ctx->tripleTermData()) {
     reportNotSupported(term, "Triple terms in VALUES are");
   }
@@ -2181,7 +2181,9 @@ Triples Visitor::visit(Parser::TriplesTemplateContext* ctx) {
 
 // ____________________________________________________________________________________
 Triples Visitor::visit(Parser::TriplesSameSubjectContext* ctx) {
-  // TODO: Translate reified triples and annotations in templates and patterns.
+  // TODO<Prashanth0703> Translate reified triples and annotations (SPARQL 1.2)
+  // in templates and patterns. Until then, each of the visitors for a rule
+  // that can contain one of them rejects it with a `NotSupportedException`.
   if (auto* block = ctx->reifiedTripleBlock()) {
     reportNotSupported(block->reifiedTriple(), "Reified triples are");
   }
@@ -2263,6 +2265,8 @@ ObjectsAndTriples Visitor::visit(Parser::ObjectListContext* ctx) {
 
 // ____________________________________________________________________________________
 SubjectOrObjectAndTriples Visitor::visit(Parser::ObjectRContext* ctx) {
+  // The `annotation` rule also matches the empty input, so the context always
+  // exists and has children only if there is an annotation.
   if (auto* annotation = ctx->annotation(); !annotation->children.empty()) {
     reportNotSupported(annotation, "Triple annotations are");
   }
@@ -2459,6 +2463,7 @@ ObjectsAndPathTriples Visitor::visit(Parser::ObjectListPathContext* ctx) {
 
 // ____________________________________________________________________________________
 SubjectOrObjectAndPathTriples Visitor::visit(Parser::ObjectPathContext* ctx) {
+  // See the comment in the visitor for `ObjectRContext`.
   if (auto* annotation = ctx->annotationPath(); !annotation->children.empty()) {
     reportNotSupported(annotation, "Triple annotations are");
   }
@@ -2991,7 +2996,7 @@ ExpressionPtr Visitor::visit(Parser::UnaryExpressionContext* ctx) {
 
 // ____________________________________________________________________________________
 ExpressionPtr Visitor::visit(Parser::PrimaryExpressionContext* ctx) {
-  // TODO: Translate triple terms in expressions.
+  // TODO<Prashanth0703> Translate triple terms in expressions.
   if (auto* term = ctx->exprTripleTerm()) {
     reportNotSupported(term, "Triple terms in expressions are");
   }

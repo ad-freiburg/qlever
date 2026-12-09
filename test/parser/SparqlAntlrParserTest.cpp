@@ -271,7 +271,11 @@ TEST(SparqlParser, TripleTermTranslationNotSupported) {
   }
 }
 
-// Test that valid SPARQL 1.2 forms parse before the visitor rejects them.
+// Test that the SPARQL 1.2 forms for reified triples, annotations and triple
+// terms are parsed without a syntax error and then rejected by the visitor
+// with a `NotSupportedException`. The form `< < ... > >` is not valid SPARQL
+// 1.2, but accepted by our grammar (see the comment for `reifiedTriple` in
+// `SparqlAutomatic.g4`).
 TEST(SparqlParser, ReificationGrammar) {
   for (const std::string input :
        {"SELECT * WHERE { <<?s ?p ?o>> . }",

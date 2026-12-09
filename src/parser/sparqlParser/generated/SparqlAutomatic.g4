@@ -510,8 +510,10 @@ varOrReifierId
     : var | iri | blankNode
     ;
 
-// Keep separate angle tokens so ?x<<iri> still lexes as a comparison.
-// This also permits whitespace inside the shorthand delimiters.
+// The delimiters are two separate tokens `<` each (and not one token `<<` as in
+// the SPARQL 1.2 grammar), so that `?x<<iri>` is still a comparison.
+//
+// NOTE: As a side effect, whitespace inside a delimiter (`< <`) is accepted.
 reifiedTriple
     : '<' '<' reifiedTripleSubject verb reifiedTripleObject reifier? '>' '>'
     ;
