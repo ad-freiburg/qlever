@@ -13,10 +13,10 @@
 #include <cstddef>
 #include <memory>
 #include <type_traits>
-#include <utility>
 
 #include "backports/memory.h"
 #include "backports/span.h"
+#include "util/ResetWhenMoved.h"
 
 namespace ad_utility {
 
@@ -28,22 +28,11 @@ class ReusableBuffer {
   // type that fits into it and is not over-aligned (see the `static_assert` in
   // `getAs`), and it may provide the storage for objects of other types.
   std::unique_ptr<std::byte[]> data_;
-  size_t numBytes_ = 0;
+  // NOTE: `ResetWhenMoved`, so that a moved-from buffer is empty with the
+  // defaulted move operations.
+  ResetWhenMoved<size_t, 0> numBytes_ = 0;
 
  public:
-  ReusableBuffer() = default;
-
-  // A moved-from buffer is empty (the defaulted move operations would leave
-  // its `numBytes_` unchanged, although its memory is gone).
-  ReusableBuffer(ReusableBuffer&& other) noexcept
-      : data_{std::move(other.data_)},
-        numBytes_{std::exchange(other.numBytes_, 0)} {}
-  ReusableBuffer& operator=(ReusableBuffer&& other) noexcept {
-    data_ = std::move(other.data_);
-    numBytes_ = std::exchange(other.numBytes_, 0);
-    return *this;
-  }
-
   // Return an array of `numElements` (uninitialized) objects of type `T` in
   // the memory of this buffer. If the buffer is too small, its old memory is
   // freed before the new memory is allocated, and the old content is lost.
