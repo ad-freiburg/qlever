@@ -196,6 +196,8 @@ Result OptionalJoin::computeResult(bool requestLaziness) {
   // only the second join column in the left input can have
   //    UNDEF values.
   // 4. There is no condition, see `optionalJoin`.
+  //
+  // TODO<ninofrey> Support a condition in `optionalJoinWithIndexScan`.
   const bool isTwoColumnSpecialOptionalJoin =
       implementation_ == Implementation::OnlyUndefInLastJoinColumnOfLeft &&
       _joinColumns.size() == 2;
@@ -705,6 +707,8 @@ bool OptionalJoin::isIndexNestedLoopJoinSuitable() const {
   // This algorithm only works well if the left side is smaller and we can avoid
   // sorting the right side. It currently doesn't support undef. A condition is
   // only supported by `optionalJoin`.
+  //
+  // TODO<ninofrey> Support a condition in the index nested loop join.
   return !condition_.has_value() &&
          std::dynamic_pointer_cast<Sort>(_right->getRootOperation()) &&
          _left->getSizeEstimate() <= _right->getSizeEstimate() &&

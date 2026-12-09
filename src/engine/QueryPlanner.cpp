@@ -2601,7 +2601,16 @@ SubtreePlanVec QueryPlanner::createJoinCandidates(
   // OPTIONAL JOINS are not symmetric!
   if (b.type == SubtreePlan::OPTIONAL) {
     // Join the two optional columns using an optional join, which evaluates
-    // the condition of the OPTIONAL (see `applyRemainingFilters`).
+    // the condition of the OPTIONAL (see `applyRemainingFilters`). Without the
+    // runtime parameter, `handleUnconnectedMinusOrOptional` has already applied
+    // the condition to the group, so `b` must not have one anymore.
+    AD_CORRECTNESS_CHECK(
+        !b.optionalJoinCondition_.has_value() ||
+            getRuntimeParameter<
+                &RuntimeParameters::optionalJoinConditionEnabled_>(),
+        "The condition of an OPTIONAL is passed to the `OptionalJoin` "
+        "although the runtime parameter `optional-join-condition-enabled` is "
+        "not set.");
     qlever::queryPlanner::throwIfConditionContainsExists(
         b.optionalJoinCondition_);
     return singlePlanVec(makeSubtreePlan<OptionalJoin>(

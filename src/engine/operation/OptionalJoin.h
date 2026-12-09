@@ -48,7 +48,7 @@ class OptionalJoin : public Operation {
   bool keepJoinColumns_ = true;
 
   // A pair of a left and a right row is only part of the result if the
-  // condition is true for the joined row. A left row without a partner for
+  // `condition_` is true for the joined row. A left row without a partner for
   // which this holds is part of the result once, with UNDEF on the right. The
   // filters of the joins refer to this expression, see `makeConditionFilter`.
   // It contains no `EXISTS`, see `throwIfConditionContainsExists`.
