@@ -417,7 +417,7 @@ void OptionalJoinConditionFilterSortedByJoinValue::filterWrittenRows(
   if (!lastRowIsPairOfLastJoinValue_) {
     finishLastJoinValue(rowsWithoutMatch, endOfLastJoinValue, localVocab);
   }
-  keepRowsAndInsert(result, beginIdx, isKept, rowsWithoutMatch);
+  keepRowsAndInsert(result, beginIdx, isKept, std::move(rowsWithoutMatch));
 }
 
 // _____________________________________________________________________________
@@ -451,42 +451,31 @@ void OptionalJoinConditionFilterSortedByJoinValue::finishLastJoinValue(
   if (!lastJoinValueHasState_) {
     return;
   }
-  auto& [rows, insertions] = rowsWithoutMatch;
-  const size_t numRowsBefore = rows.size();
-  if (finishLeftRowsWithState(rows, localVocab) > 0) {
-    insertions.push_back({beforeRowIdx, numRowsBefore, rows.size()});
-  }
+  auto& [rows, beforeRowIdxOfRows] = rowsWithoutMatch;
+  finishLeftRowsWithState(rows, localVocab);
+  // All rows that were just appended are inserted before `beforeRowIdx`.
+  beforeRowIdxOfRows.resize(rows.size(), beforeRowIdx);
   lastJoinValueHasState_ = false;
 }
 
 // _____________________________________________________________________________
 void OptionalJoinConditionFilterSortedByJoinValue::keepRowsAndInsert(
     IdTable& result, size_t beginIdx, const std::vector<char>& isKept,
-    const RowsWithoutMatch& rowsWithoutMatch) const {
+    RowsWithoutMatch rowsWithoutMatch) {
   result.keepOnlyRows(beginIdx, isKept);
-  if (rowsWithoutMatch.insertions_.empty()) {
-    return;
-  }
-  IdTable keptRows{result.numColumns(), allocator_};
-  keptRows.insertAtEnd(result, beginIdx);
-  result.resize(beginIdx);
-  // `rowIdx` goes through the written rows, `numKeptRows` counts the kept
-  // ones among the rows before `rowIdx`, and `numCopiedRows` of them are
-  // already back in `result`.
+  // Turn each `beforeRowIdx` (a written row) into the index in `result` before
+  // which `insertRows` inserts the row: After `keepOnlyRows`, a row of
+  // `rowsWithoutMatch` comes right after the kept rows before its written row.
+  // `numKeptRows` counts the kept rows before the written row `rowIdx`.
   size_t rowIdx = 0;
   size_t numKeptRows = 0;
-  size_t numCopiedRows = 0;
-  for (const auto& [beforeRowIdx, insertedBeginIdx, insertedEndIdx] :
-       rowsWithoutMatch.insertions_) {
+  for (size_t& beforeRowIdx : rowsWithoutMatch.beforeRowIdx_) {
     numKeptRows += std::count(isKept.begin() + rowIdx,
                               isKept.begin() + beforeRowIdx, char{1});
     rowIdx = beforeRowIdx;
-    result.insertAtEnd(keptRows, numCopiedRows, numKeptRows);
-    numCopiedRows = numKeptRows;
-    result.insertAtEnd(rowsWithoutMatch.rows_, insertedBeginIdx,
-                       insertedEndIdx);
+    beforeRowIdx = beginIdx + numKeptRows;
   }
-  result.insertAtEnd(keptRows, numCopiedRows);
+  result.insertRows(rowsWithoutMatch.rows_, rowsWithoutMatch.beforeRowIdx_);
 }
 
 // _____________________________________________________________________________

@@ -324,17 +324,11 @@ class OptionalJoinConditionFilterSortedByJoinValue
   // The rows with UNDEF of the join values that one call to
   // `filterWrittenRows` finishes, and where they are inserted.
   struct RowsWithoutMatch {
-    // A place where some of the `rows_` are inserted: the rows `[beginIdx_,
-    // endIdx_)` of `rows_` come right before the written row `beforeRowIdx_`
-    // (relative to the first written row of the call).
-    struct Insertion {
-      size_t beforeRowIdx_;
-      size_t beginIdx_;
-      size_t endIdx_;
-    };
     IdTable rows_;
-    // Sorted by `beforeRowIdx_`.
-    std::vector<Insertion> insertions_;
+    // For each of the `rows_`, the written row (relative to the first written
+    // row of the call) right before which it is inserted. Sorted, because the
+    // join values are finished in order.
+    std::vector<size_t> beforeRowIdx_;
   };
 
   // Throw if the `pairs`, which are all pairs of the `joinValue` in the
@@ -351,10 +345,11 @@ class OptionalJoinConditionFilterSortedByJoinValue
                            size_t beforeRowIdx, LocalVocab& localVocab);
 
   // Replace the rows `[beginIdx, result.size())` of `result` by those for
-  // which `isKept` is true, with the `rowsWithoutMatch` inserted.
-  void keepRowsAndInsert(IdTable& result, size_t beginIdx,
-                         const std::vector<char>& isKept,
-                         const RowsWithoutMatch& rowsWithoutMatch) const;
+  // which `isKept` is true, with the `rowsWithoutMatch` inserted. This happens
+  // in place, without a second table.
+  static void keepRowsAndInsert(IdTable& result, size_t beginIdx,
+                                const std::vector<char>& isKept,
+                                RowsWithoutMatch rowsWithoutMatch);
 };
 
 #endif  // QLEVER_SRC_ENGINE_OPTIONALJOINCONDITIONFILTER_H
