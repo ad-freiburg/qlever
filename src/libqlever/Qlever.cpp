@@ -13,7 +13,6 @@
 #include <boost/optional.hpp>
 #include <functional>
 #include <memory>
-#include <range/v3/range/conversion.hpp>
 #include <stdexcept>
 #include <string_view>
 
@@ -56,18 +55,19 @@ std::optional<std::vector<Permutation::Enum>> getPermutationsFromConfig(
           "The option to only use the PSO and POS permutations must not be "
           "combined with an explicit list of permutations"};
     }
-    return std::vector<Permutation::Enum>{Permutation::PSO, Permutation::POS};
+    return std::vector<Permutation::Enum>(Permutation::PSO_AND_POS);
   }
   if (config.permutations_.empty()) {
     return std::nullopt;
   }
-  std::vector<Permutation::Enum> result;
-  for (const auto& name : config.permutations_) {
-    auto permutation = Permutation::fromString(name);
-    if (!ad_utility::contains(result, permutation)) {
-      result.push_back(permutation);
-    }
-  }
+  auto result = ::ranges::to_vector(
+      config.permutations_ | ql::views::transform([](const std::string& name) {
+        return Permutation::fromString(name);
+      }));
+  // The order and duplicates are irrelevant, so normalize them.
+  ql::ranges::sort(result);
+  result.erase(std::unique(result.begin(), result.end()), result.end());
+  Permutation::checkContainsPsoAndPos(result);
   return result;
 }
 }  // namespace

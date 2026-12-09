@@ -66,6 +66,40 @@ TEST(Permutation, namesAndKeyOrders) {
   }
 }
 
+// Test the helpers for sets of permutations.
+TEST(Permutation, setsOfPermutations) {
+  using P = Permutation;
+  using V = std::vector<P::Enum>;
+  EXPECT_THAT(P::toStrings(V{P::SPO, P::PSO}),
+              ::testing::ElementsAre("SPO", "PSO"));
+  EXPECT_TRUE(P::toStrings(V{}).empty());
+
+  EXPECT_TRUE(P::containsPsoAndPos(V{P::OSP, P::POS, P::PSO}));
+  EXPECT_FALSE(P::containsPsoAndPos(V{P::OSP, P::POS}));
+  EXPECT_FALSE(P::containsPsoAndPos(V{}));
+  EXPECT_NO_THROW(P::checkContainsPsoAndPos(V{P::POS, P::PSO}));
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      P::checkContainsPsoAndPos(V{P::PSO, P::SPO}),
+      ::testing::HasSubstr("are always required, but the given permutations "
+                           "are: PSO, SPO"));
+
+  EXPECT_TRUE(P::isSameSet(V{P::POS, P::PSO, P::POS}, P::PSO_AND_POS));
+  EXPECT_FALSE(P::isSameSet(V{P::POS}, P::PSO_AND_POS));
+  EXPECT_FALSE(P::isSameSet(V{P::POS, P::PSO, P::SPO}, P::PSO_AND_POS));
+  EXPECT_TRUE(P::isSameSet(V(P::ALL), P::PERMUTATIONS_WITHOUT_GRAPH));
+
+  // The twin pairs cover each permutation exactly once, and twins have the
+  // same first column.
+  V fromPairs;
+  for (auto [a, b] : P::TWIN_PAIRS) {
+    fromPairs.push_back(a);
+    fromPairs.push_back(b);
+    EXPECT_EQ(P::toKeyOrder(a).keys().at(0), P::toKeyOrder(b).keys().at(0));
+  }
+  EXPECT_EQ(fromPairs.size(), 6);
+  EXPECT_TRUE(P::isSameSet(fromPairs, P::PERMUTATIONS_WITHOUT_GRAPH));
+}
+
 // _____________________________________________________________________________
 TEST(Permutation, logRegistrationCanBeDisabled) {
   ENFORCE_LOG_LEVEL_OR_SKIP(INFO);

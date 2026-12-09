@@ -602,10 +602,11 @@ void IndexImpl::addInternalStatisticsToConfiguration(
 // _____________________________________________________________________________
 bool IndexImpl::buildsAllPermutations() const {
   auto permutations = permutationsToBuild();
-  if (permutations.size() == Permutation::ALL.size()) {
+  if (Permutation::isSameSet(permutations,
+                             Permutation::PERMUTATIONS_WITHOUT_GRAPH)) {
     return true;
   }
-  if (permutations.size() == Permutation::INTERNAL.size()) {
+  if (Permutation::isSameSet(permutations, Permutation::PSO_AND_POS)) {
     return false;
   }
   throw std::runtime_error{
@@ -614,18 +615,18 @@ bool IndexImpl::buildsAllPermutations() const {
 }
 
 // _____________________________________________________________________________
+void IndexImpl::writePermutationsToJson(
+    nlohmann::json& json, const std::vector<Permutation::Enum>& permutations) {
+  json["permutations"] = Permutation::toStrings(permutations);
+  // Also write the key that older versions of QLever use.
+  json["has-all-permutations"] = Permutation::isSameSet(
+      permutations, Permutation::PERMUTATIONS_WITHOUT_GRAPH);
+}
+
+// _____________________________________________________________________________
 void IndexImpl::setPermutationsInConfiguration(
     const std::vector<Permutation::Enum>& permutations) {
-  std::vector<std::string> names;
-  for (auto permutation : permutations) {
-    names.emplace_back(Permutation::toString(permutation));
-  }
-  configurationJson_["permutations"] = names;
-  // Also write the key that older versions of QLever use.
-  configurationJson_["has-all-permutations"] =
-      ql::ranges::all_of(Permutation::ALL, [&permutations](auto p) {
-        return ad_utility::contains(permutations, p);
-      });
+  writePermutationsToJson(configurationJson_, permutations);
   writeConfiguration();
 }
 
@@ -758,8 +759,8 @@ class ConversionOutput {
                                        "Triples converted: "};
 
   // The sorter for the first permutation. Its type is erased, because its
-  // comparator depends on `buildsAllPermutations()` and hence is only known
-  // at runtime.
+  // comparator depends on the subset of permutations that is built and hence
+  // is only known at runtime.
   static Sorters::SorterPtr makeFirstPermutationSorter(
       IndexImpl& index, std::string_view permutationName) {
     if (index.buildsAllPermutations()) {
@@ -1222,25 +1223,11 @@ void IndexImpl::createFromOnDiskIndex(const std::string& onDiskBase,
            "can be executed."
         << std::endl;
   } else {
-    // The PSO and POS permutations are always loaded, together with their
-    // internal permutations. Of the others, those are loaded that the index
-    // has and that were requested (see `permutationsToBuildOrLoad_`).
-    std::vector<Permutation::Enum> toLoad = permutationsOfLoadedIndex_;
-    if (permutationsToBuildOrLoad_.has_value()) {
-      toLoad.erase(std::remove_if(toLoad.begin(), toLoad.end(),
-                                  [this](Permutation::Enum p) {
-                                    return !ad_utility::contains(
-                                        permutationsToBuildOrLoad_.value(), p);
-                                  }),
-                   toLoad.end());
-    }
-    for (auto permutation : Permutation::INTERNAL) {
-      load(permutationMember(permutation), true);
-    }
-    for (auto permutation : toLoad) {
-      if (!ad_utility::contains(Permutation::INTERNAL, permutation)) {
-        load(permutationMember(permutation));
-      }
+    // The permutations in `Permutation::INTERNAL` are loaded together with
+    // their internal permutations.
+    for (auto permutation : permutationsToLoad()) {
+      load(permutationMember(permutation),
+           ad_utility::contains(Permutation::INTERNAL, permutation));
     }
   }
 
@@ -1803,20 +1790,22 @@ void IndexImpl::applyConfiguration(const nlohmann::json& configuration) {
   // PSO and POS.
   if (auto it = configurationJson_.find("permutations");
       it != configurationJson_.end()) {
-    permutationsOfLoadedIndex_.clear();
-    for (const auto& name : it->get<std::vector<std::string>>()) {
-      permutationsOfLoadedIndex_.push_back(Permutation::fromString(name));
-    }
+    permutationsOfLoadedIndex_ =
+        ::ranges::to_vector(it->get<std::vector<std::string>>() |
+                            ql::views::transform([](const std::string& name) {
+                              return Permutation::fromString(name);
+                            }));
   } else {
     bool hasAllPermutations = true;
     loadDataMember("has-all-permutations", hasAllPermutations, true);
     permutationsOfLoadedIndex_ =
         hasAllPermutations
-            ? std::vector<Permutation::Enum>(Permutation::ALL.begin(),
-                                             Permutation::ALL.end())
-            : std::vector<Permutation::Enum>(Permutation::INTERNAL.begin(),
-                                             Permutation::INTERNAL.end());
+            ? std::vector<Permutation::Enum>(
+                  Permutation::PERMUTATIONS_WITHOUT_GRAPH)
+            : std::vector<Permutation::Enum>(Permutation::PSO_AND_POS);
   }
+  AD_CORRECTNESS_CHECK(
+      Permutation::containsPsoAndPos(permutationsOfLoadedIndex_));
   loadDataMember("num-predicates", numPredicates_);
   // These might be missing if there are only two permutations.
   loadDataMember("num-subjects", numSubjects_, NumNormalAndInternal{});
@@ -2275,19 +2264,29 @@ const Permutation& IndexImpl::getFirstLoadedPermutation(
 
 // ____________________________________________________________________________
 std::vector<Permutation::Enum> IndexImpl::permutationsToBuild() const {
-  std::vector<Permutation::Enum> result;
+  return filterRequestedPermutations(
+      std::vector<Permutation::Enum>(Permutation::PERMUTATIONS_WITHOUT_GRAPH));
+}
+
+// ____________________________________________________________________________
+std::vector<Permutation::Enum> IndexImpl::permutationsToLoad() const {
+  return filterRequestedPermutations(permutationsOfLoadedIndex_);
+}
+
+// ____________________________________________________________________________
+std::vector<Permutation::Enum> IndexImpl::filterRequestedPermutations(
+    const std::vector<Permutation::Enum>& candidates) const {
   const auto& requested = permutationsToBuildOrLoad_;
-  // The PSO and POS permutations are always built, see
-  // `permutationsToBuildOrLoad_`.
+  if (requested.has_value()) {
+    AD_CORRECTNESS_CHECK(Permutation::containsPsoAndPos(requested.value()));
+  }
+  std::vector<Permutation::Enum> result;
   ql::ranges::copy_if(
-      Permutation::ALL, std::back_inserter(result),
-      [&requested](auto permutation) {
-        if (ad_utility::contains(Permutation::INTERNAL, permutation)) {
-          return true;
-        }
+      candidates, std::back_inserter(result), [&requested](auto permutation) {
         return !requested.has_value() ||
                ad_utility::contains(requested.value(), permutation);
       });
+  AD_CORRECTNESS_CHECK(Permutation::containsPsoAndPos(result));
   return result;
 }
 

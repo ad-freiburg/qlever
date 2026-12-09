@@ -349,7 +349,8 @@ TEST(PermutationSubset, multiplicities) {
 }
 
 // Load only some of the permutations of an index that has all six, and check
-// that exactly the requested permutations (plus PSO and POS) are loaded and
+// that exactly the requested permutations (which always include PSO and POS)
+// are loaded and
 // that all queries have the same results as with all six permutations, also
 // after updates.
 TEST(PermutationSubset, loadOnlySomePermutations) {
@@ -359,8 +360,14 @@ TEST(PermutationSubset, loadOnlySomePermutations) {
   auto expected = runQueries(reference);
 
   const std::vector<std::vector<std::string>> subsets{
-      {"PSO", "POS"}, {"SPO"},        {"SOP"},        {"OSP"},
-      {"OPS"},        {"SPO", "OPS"}, {"SOP", "OSP"}, {"spog", "OPSG", "SPO"}};
+      {"PSO", "POS"},
+      {"PSO", "POS", "SPO"},
+      {"POS", "SOP", "PSO"},
+      {"PSO", "POS", "OSP"},
+      {"PSO", "POS", "OPS"},
+      {"PSO", "POS", "SPO", "OPS"},
+      {"PSO", "POS", "SOP", "OSP"},
+      {"psog", "POS", "spog", "OPSG", "SPO", "POS"}};
   for (const auto& subset : subsets) {
     SCOPED_TRACE(::testing::PrintToString(subset));
     config.permutations_ = subset;
@@ -370,8 +377,7 @@ TEST(PermutationSubset, loadOnlySomePermutations) {
       bool requested = ql::ranges::any_of(subset, [permutation](const auto& n) {
         return Permutation::fromString(n) == permutation;
       });
-      if (requested ||
-          ad_utility::contains(Permutation::INTERNAL, permutation)) {
+      if (requested) {
         expectedPermutations.push_back(permutation);
       }
     }
@@ -388,7 +394,7 @@ TEST(PermutationSubset, loadOnlySomePermutations) {
 
   // Apply the same updates to the `reference` and to an engine for which only
   // the SOP permutation (and PSO and POS) is loaded.
-  config.permutations_ = {"SOP"};
+  config.permutations_ = {"PSO", "POS", "SOP"};
   Qlever engine{config};
   for (auto* e : {&reference, &engine}) {
     ad_utility::testing::applyUpdateToEngine(
@@ -410,7 +416,15 @@ TEST(PermutationSubset, invalidPermutations) {
   config.permutations_ = {"SPX"};
   AD_EXPECT_THROW_WITH_MESSAGE(Qlever{config},
                                HasSubstr("is not the name of a permutation"));
-  config.permutations_ = {"OSP"};
+  // The PSO and POS permutations have to be explicitly contained.
+  for (auto permutations : std::vector<std::vector<std::string>>{
+           {"OSP"}, {"PSO", "OSP"}, {"POS", "SPO", "OPS"}}) {
+    config.permutations_ = permutations;
+    AD_EXPECT_THROW_WITH_MESSAGE(
+        Qlever{config},
+        HasSubstr("The PSO and POS permutations are always required"));
+  }
+  config.permutations_ = {"PSO", "POS", "OSP"};
   config.onlyPsoAndPos_ = true;
   AD_EXPECT_THROW_WITH_MESSAGE(Qlever{config},
                                HasSubstr("must not be combined"));
@@ -436,7 +450,7 @@ TEST(PermutationSubset, invalidPermutations) {
     return engineConfig;
   };
   AD_EXPECT_THROW_WITH_MESSAGE(
-      build({"SPO"}, true),
+      build({"PSO", "POS", "SPO"}, true),
       HasSubstr("only supported for the PSO and POS permutations"));
   // The patterns require all six permutations.
   AD_EXPECT_THROW_WITH_MESSAGE(build({"PSO", "POS"}, false),

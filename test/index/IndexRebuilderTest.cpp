@@ -816,10 +816,11 @@ TEST(IndexRebuilder, materializeToIndexWithSomePermutations) {
       EXPECT_FALSE(ql::filesystem::exists(file)) << file;
     }
   }
-  for (auto permutation : expectedPermutations) {
-    auto file = Permutation::fileNames(permutation, newIndexName).at(0);
-    EXPECT_FALSE(
-        ql::filesystem::exists(absl::StrCat(file.string(), ".twin-tmp")));
+  // No temporary file of the twins (whose names all start with the name of the
+  // file of the permutation, followed by `.twin`) is left over.
+  for (const auto& entry : ql::filesystem::directory_iterator(baseFolder)) {
+    EXPECT_THAT(entry.path().filename().string(),
+                ::testing::Not(::testing::HasSubstr(".twin")));
   }
   EXPECT_EQ(newIndex.numTriples().normal, 6);
   EXPECT_EQ(newIndex.numDistinctSubjects().normal, 3);

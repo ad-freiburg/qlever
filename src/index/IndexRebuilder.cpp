@@ -382,6 +382,38 @@ boost::asio::awaitable<std::invoke_result_t<Func>> asCoroutine(Func func) {
   co_await net::post(co_await net::this_coro::executor, net::use_awaitable);
   co_return std::invoke(func);
 }
+
+// Read the blocks of the `permutation` of the old index with the delta triples
+// applied and remapped to the new index (see `readIndexAndRemap`), and report
+// the number of processed triples to `progress` per block. Return the number
+// of columns and the blocks.
+std::pair<size_t, ad_utility::InputRangeTypeErased<IdTableStatic<0>>>
+readRemappedPermutationWithProgress(
+    const Permutation& permutation,
+    const LocatedTriplesSharedState& locatedTriplesSharedState,
+    const LocalVocabMapping& localVocabMapping,
+    const InsertionPositions& insertionPositions,
+    const BlankNodeBlocks& blankNodeBlocks, uint64_t minBlankNodeIndex,
+    const ad_utility::SharedCancellationHandle& cancellationHandle,
+    const qlever::Executor& executor,
+    const std::function<void(size_t)>& progress) {
+  auto blockMetadataRanges = permutation.getAugmentedMetadataForPermutation(
+      *locatedTriplesSharedState);
+  auto [numColumns, additionalColumns] =
+      getNumberOfColumnsAndAdditionalColumns(blockMetadataRanges);
+  return {numColumns,
+          ad_utility::InputRangeTypeErased<IdTableStatic<0>>{
+              ad_utility::CachingTransformInputRange{
+                  readIndexAndRemap(
+                      permutation, blockMetadataRanges,
+                      locatedTriplesSharedState, localVocabMapping,
+                      insertionPositions, blankNodeBlocks, minBlankNodeIndex,
+                      cancellationHandle, additionalColumns, executor),
+                  [progress](IdTableStatic<0>& table) {
+                    progress(table.numRows());
+                    return std::move(table);
+                  }}}};
+}
 }  // namespace
 
 // _____________________________________________________________________________
@@ -400,23 +432,10 @@ boost::asio::awaitable<void> createPermutationWriterTask(
     return [&newIndex, &permutation, isInternal, &locatedTriplesSharedState,
             &localVocabMapping, &insertionPositions, &blankNodeBlocks,
             minBlankNodeIndex, &cancellationHandle, executor, progress]() {
-      auto blockMetadataRanges = permutation.getAugmentedMetadataForPermutation(
-          *locatedTriplesSharedState);
-      auto [numColumns, additionalColumns] =
-          getNumberOfColumnsAndAdditionalColumns(blockMetadataRanges);
-      // Wrap the input range so that the number of processed triples is
-      // reported to `progress` per block.
-      auto countingStream = ad_utility::InputRangeTypeErased<IdTableStatic<0>>{
-          ad_utility::CachingTransformInputRange{
-              readIndexAndRemap(permutation, blockMetadataRanges,
-                                locatedTriplesSharedState, localVocabMapping,
-                                insertionPositions, blankNodeBlocks,
-                                minBlankNodeIndex, cancellationHandle,
-                                additionalColumns, executor),
-              [progress](IdTableStatic<0>& table) {
-                progress(table.numRows());
-                return std::move(table);
-              }}};
+      auto [numColumns, countingStream] = readRemappedPermutationWithProgress(
+          permutation, locatedTriplesSharedState, localVocabMapping,
+          insertionPositions, blankNodeBlocks, minBlankNodeIndex,
+          cancellationHandle, executor, progress);
       return newIndex.createPermutationWithoutMetadata(
           numColumns, std::move(countingStream), permutation, isInternal,
           executor);
@@ -456,23 +475,10 @@ boost::asio::awaitable<void> createSinglePermutationWriterTask(
   auto task = [&newIndex, &permutation, &locatedTriplesSharedState,
                &localVocabMapping, &insertionPositions, &blankNodeBlocks,
                minBlankNodeIndex, &cancellationHandle, executor, progress]() {
-    auto blockMetadataRanges = permutation.getAugmentedMetadataForPermutation(
-        *locatedTriplesSharedState);
-    auto [numColumns, additionalColumns] =
-        getNumberOfColumnsAndAdditionalColumns(blockMetadataRanges);
-    // Wrap the input range so that the number of processed triples is
-    // reported to `progress` per block.
-    auto countingStream = ad_utility::InputRangeTypeErased<IdTableStatic<0>>{
-        ad_utility::CachingTransformInputRange{
-            readIndexAndRemap(permutation, blockMetadataRanges,
-                              locatedTriplesSharedState, localVocabMapping,
-                              insertionPositions, blankNodeBlocks,
-                              minBlankNodeIndex, cancellationHandle,
-                              additionalColumns, executor),
-            [progress](IdTableStatic<0>& table) {
-              progress(table.numRows());
-              return std::move(table);
-            }}};
+    auto [numColumns, countingStream] = readRemappedPermutationWithProgress(
+        permutation, locatedTriplesSharedState, localVocabMapping,
+        insertionPositions, blankNodeBlocks, minBlankNodeIndex,
+        cancellationHandle, executor, progress);
     newIndex.createPermutationWithoutTwin(numColumns, std::move(countingStream),
                                           permutation);
   };
@@ -585,14 +591,8 @@ indexRebuilder::IndexRebuildMapping materializeToIndex(
   newStats[DATE_OF_INDEX_BUILD_KEY] = dateOfIndexBuild;
   // The new index has exactly the permutations that are loaded (which may be
   // fewer than the old index has, see `IndexImpl::permutationsToBuildOrLoad`).
-  {
-    std::vector<std::string> names;
-    for (auto permutation : loadedPermutations) {
-      names.emplace_back(Permutation::toString(permutation));
-    }
-    newStats["permutations"] = names;
-    newStats["has-all-permutations"] = index.hasAllPermutations();
-  }
+  IndexImpl::writePermutationsToJson(newStats,
+                                     ::ranges::to_vector(loadedPermutations));
 
   // Set newer lower bound for dynamic blank node indices.
   auto minBlankNodeIndex = index.getBlankNodeManager()->minIndex_;
@@ -659,19 +659,23 @@ indexRebuilder::IndexRebuildMapping materializeToIndex(
     }));
   }
 
-  using enum Permutation::Enum;
-
   // List of permutation pairs, with the information whether the attached
-  // internal permutation should be used.
+  // internal permutation should be used. The pairs of which both permutations
+  // are loaded are written together, the others one by one (see
+  // `createSinglePermutationWriterTask`).
   std::vector<std::pair<std::pair<Permutation::Enum, Permutation::Enum>, bool>>
-      permutationSettings{{{PSO, POS}, false}, {{PSO, POS}, true}};
-
-  // The pairs of which both permutations are loaded are written together, the
-  // others one by one (see `createSinglePermutationWriterTask`).
+      permutationSettings;
   std::vector<Permutation::Enum> singlePermutations;
-  for (auto [a, b] : {std::pair{SPO, SOP}, std::pair{OPS, OSP}}) {
+  AD_CORRECTNESS_CHECK(Permutation::containsPsoAndPos(loadedPermutations));
+  for (auto [a, b] : Permutation::TWIN_PAIRS) {
     if (isLoaded(a) && isLoaded(b)) {
       permutationSettings.push_back({{a, b}, false});
+      // The PSO and POS permutations (which are always loaded) additionally
+      // have internal permutations.
+      if (ad_utility::contains(Permutation::INTERNAL, a)) {
+        AD_CORRECTNESS_CHECK(ad_utility::contains(Permutation::INTERNAL, b));
+        permutationSettings.push_back({{a, b}, true});
+      }
     } else if (isLoaded(a)) {
       singlePermutations.push_back(a);
     } else if (isLoaded(b)) {

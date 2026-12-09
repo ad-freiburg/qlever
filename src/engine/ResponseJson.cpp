@@ -10,8 +10,6 @@
 
 #include "engine/ResponseJson.h"
 
-#include <range/v3/range/conversion.hpp>
-
 #include "CompilationInfo.h"
 #include "backports/algorithm.h"
 #include "backports/filesystem.h"
@@ -31,8 +29,7 @@ json composeIndexStats(const Index& index) {
       *qlever::version::projectVersionWithoutLinking.wlock();
   auto permutations = index.loadedPermutations();
   result["num-permutations"] = permutations.size();
-  result["permutations"] = ::ranges::to<std::vector<std::string>>(
-      permutations | ql::views::transform(&Permutation::toString));
+  result["permutations"] = Permutation::toStrings(permutations);
   result["num-predicates-normal"] = index.numDistinctPredicates().normal;
   result["num-predicates-internal"] = index.numDistinctPredicates().internal;
   if (index.hasAllPermutations()) {
