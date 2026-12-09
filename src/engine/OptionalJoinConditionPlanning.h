@@ -12,6 +12,7 @@
 
 #include <absl/functional/function_ref.h>
 
+#include <optional>
 #include <string>
 
 #include "engine/sparqlExpressions/SparqlExpressionPimpl.h"
@@ -41,6 +42,22 @@ bool isPartOfOptionalJoinCondition(
     const sparqlExpression::SparqlExpressionPimpl& filter,
     const ad_utility::HashSet<Variable>& variablesOfLeftSide,
     absl::FunctionRef<bool(const Variable&)> isAlwaysDefinedInGroup);
+
+// Throw a `NotSupportedException` if the `condition` of an OPTIONAL (the
+// conjunction of the FILTERs for which `isPartOfOptionalJoinCondition` returns
+// true), which is passed to the `OptionalJoin`, contains an `EXISTS`. Do
+// nothing if there is no `condition`.
+//
+// NOTE: The SPARQL standard evaluates such an `EXISTS` on the joined rows, like
+// the rest of the condition. A FILTER with an `EXISTS` that uses no variable of
+// the left side is not part of the condition, so its `EXISTS` is computed on
+// the group as usual. The same holds for a condition that is applied to the
+// group instead of being passed to the `OptionalJoin`, for one of the
+// `ConditionInGroupReason`s.
+//
+// TODO<ninofrey> Evaluate an `EXISTS` of the condition on the joined rows.
+void throwIfConditionContainsExists(
+    const std::optional<sparqlExpression::SparqlExpressionPimpl>& condition);
 
 // The reason why the condition of an OPTIONAL, or a FILTER of it, is
 // evaluated on the content of the OPTIONAL alone, see

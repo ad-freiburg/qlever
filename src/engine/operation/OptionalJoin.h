@@ -51,6 +51,7 @@ class OptionalJoin : public Operation {
   // condition is true for the joined row. A left row without a partner for
   // which this holds is part of the result once, with UNDEF on the right. The
   // filters of the joins refer to this expression, see `makeConditionFilter`.
+  // It contains no `EXISTS`, see `throwIfConditionContainsExists`.
   JoinCondition condition_;
 
   // The buffer size of the `AddCombinedRowToIdTable`, can be changed for
@@ -180,10 +181,6 @@ class OptionalJoin : public Operation {
   Result computeResult(bool requestLaziness) override;
 
   VariableToColumnMap computeVariableToColumnMap() const override;
-
-  // Like `computeVariableToColumnMap`, but including the columns of the
-  // `ExistsJoin`s for the `condition_`, which the condition needs.
-  VariableToColumnMap computeVariableToColumnMapWithExists() const;
 
   // Check which of the join columns in `left` and `right` contain UNDEF values
   // and return the appropriate `Implementation`.

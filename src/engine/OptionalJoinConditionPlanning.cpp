@@ -121,6 +121,20 @@ bool isPartOfOptionalJoinCondition(
 }
 
 // _____________________________________________________________________________
+void throwIfConditionContainsExists(
+    const std::optional<sparqlExpression::SparqlExpressionPimpl>& condition) {
+  if (!condition.has_value() || condition->getExistsExpressions().empty()) {
+    return;
+  }
+  throw NotSupportedException{absl::StrCat(
+      "The FILTER ", condition->getDescriptor(),
+      " inside of an OPTIONAL uses a variable that is bound outside of the "
+      "OPTIONAL but not always inside of it, and it contains an EXISTS. The "
+      "SPARQL standard evaluates such a FILTER, including the EXISTS, on the "
+      "joined rows, which is not supported yet for a FILTER with an EXISTS.")};
+}
+
+// _____________________________________________________________________________
 std::string getOptionalJoinConditionWarning(
     const sparqlExpression::SparqlExpressionPimpl& condition,
     const ad_utility::HashSet<Variable>& variablesOfLeftSide,

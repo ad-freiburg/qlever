@@ -10,11 +10,9 @@
 #include "engine/JoinWithIndexScanHelpers.h"
 #include "engine/OptionalJoinConditionFilter.h"
 #include "engine/operation/ColumnStrippingHelpers.h"
-#include "engine/operation/ExistsJoin.h"
 #include "engine/operation/IndexScan.h"
 #include "engine/operation/Service.h"
 #include "engine/operation/Sort.h"
-#include "engine/sparqlExpressions/ExistsExpression.h"
 #include "global/RuntimeParameters.h"
 #include "index/IdTableUtils.h"
 #include "util/Algorithm.h"
@@ -40,16 +38,11 @@ OptionalJoin::OptionalJoin(QueryExecutionContext* qec,
       condition_{std::move(condition)} {
   AD_CORRECTNESS_CHECK(!_joinColumns.empty());
 
-  // Each `EXISTS` in the condition is evaluated on a column that an
-  // `ExistsJoin` adds. The planner only lets an `EXISTS` into the condition if
-  // its argument uses no variable that can have another value on the left side
-  // (see `isPartOfOptionalJoinCondition`), so the `ExistsJoin` can be computed
-  // on the right side. Its column has a new internal variable, so it doesn't
-  // change the `_joinColumns`.
-  if (condition_.has_value()) {
-    _right = ExistsJoin::addExistsJoinsToSubtree(
-        condition_.value(), std::move(_right), qec, cancellationHandle());
-  }
+  // An `EXISTS` of the condition would have to be evaluated on the joined
+  // rows, which is not supported yet. The planner never passes such a
+  // condition, see `throwIfConditionContainsExists`.
+  AD_CONTRACT_CHECK(!condition_.has_value() ||
+                    condition_->getExistsExpressions().empty());
 
   // The condition is evaluated on the joined rows, so the join columns have to
   // be kept if the condition uses a join variable (a variable of both inputs).
@@ -117,8 +110,7 @@ qlm::string OptionalJoin::getCacheKeyImpl() const {
   os << "]";
   if (condition_.has_value()) {
     os << "\ncondition: ["
-       << condition_->getCacheKey(computeVariableToColumnMapWithExists())
-       << "]";
+       << condition_->getCacheKey(computeVariableToColumnMap()) << "]";
   }
   return std::move(os).str();
 }
@@ -257,26 +249,10 @@ Result OptionalJoin::computeResult(bool requestLaziness) {
 }
 
 // _____________________________________________________________________________
-VariableToColumnMap OptionalJoin::computeVariableToColumnMapWithExists() const {
+VariableToColumnMap OptionalJoin::computeVariableToColumnMap() const {
   return makeVarToColMapForJoinOperation(
       _left->getVariableColumns(), _right->getVariableColumns(), _joinColumns,
       BinOpType::OptionalJoin, _left->getResultWidth(), keepJoinColumns_);
-}
-
-// _____________________________________________________________________________
-VariableToColumnMap OptionalJoin::computeVariableToColumnMap() const {
-  // The columns of the `ExistsJoin`s are only needed to evaluate the
-  // condition. Hide them, as `Filter` does, so that parents neither join on
-  // them nor see them twice.
-  auto variableColumns = computeVariableToColumnMapWithExists();
-  if (condition_.has_value()) {
-    for (const auto* expression : condition_->getExistsExpressions()) {
-      variableColumns.erase(
-          dynamic_cast<const sparqlExpression::ExistsExpression&>(*expression)
-              .variable());
-    }
-  }
-  return variableColumns;
 }
 
 // _____________________________________________________________________________
@@ -831,7 +807,7 @@ std::unique_ptr<Filter> OptionalJoin::makeConditionFilter() const {
                                         _right->getResultWidth(),
                                         keepJoinColumns_};
   const auto& permutation = mapping.permutationResult();
-  VariableToColumnMap columns = computeVariableToColumnMapWithExists();
+  VariableToColumnMap columns = computeVariableToColumnMap();
   for (auto& info : columns | ql::views::values) {
     info.columnIndex_ = permutation.at(info.columnIndex_);
   }

@@ -137,19 +137,6 @@ TEST(OptionalJoinWithConditionQuery, rightSideIsJoin) {
       ElementsAre("<a1>\t90\t30", "<a2>\t60\t25", "<a3>\t\t", "<a4>\t\t"));
 }
 
-// Test that an `EXISTS` in the condition that only uses variables of the
-// OPTIONAL is computed on the group of the OPTIONAL and evaluated as part of
-// the condition.
-TEST(OptionalJoinWithConditionQuery, existsInCondition) {
-  // <a1> (age 30) keeps both weights because of the `EXISTS`, <a4> (age 10)
-  // has no weight that fulfills either part of the condition.
-  EXPECT_THAT(
-      runQuery("SELECT ?a ?w { ?a <height> ?h OPTIONAL { ?a <weight> ?w "
-               "FILTER(?w > ?h - 100 || EXISTS { ?a <age> ?g "
-               "FILTER(?g >= 25) }) } } ORDER BY ?a ?w"),
-      ElementsAre("<a1>\t70", "<a1>\t90", "<a2>\t60", "<a3>\t", "<a4>\t"));
-}
-
 // Test that a LIMIT without ORDER BY gives the first rows of the result of an
 // OPTIONAL with a condition.
 //
@@ -189,20 +176,6 @@ TEST(OptionalJoinWithConditionQuery, sharedVariableUndefOnLeft) {
                        "OPTIONAL { ?a <weight> ?w . ?a <age> ?g "
                        "FILTER(?w > ?h - 100) } } ORDER BY ?a"),
               ElementsAre("<a1>\t90", "<a2>\t60", "<a3>\t", "<a4>\t"));
-}
-
-// Test that an `EXISTS` in the condition is evaluated correctly if a shared
-// variable is UNDEF on the left side, so that the rows for left rows without a
-// match are written at the end.
-TEST(OptionalJoinWithConditionQuery, existsInConditionWithUndefOnLeft) {
-  // The condition of `existsInCondition`. The shared variable `?g` is UNDEF on
-  // the left for <a3>.
-  EXPECT_THAT(
-      runQuery("SELECT ?a ?w { ?a <height> ?h OPTIONAL { ?a <age> ?g } "
-               "OPTIONAL { ?a <weight> ?w . ?a <age> ?g "
-               "FILTER(?w > ?h - 100 || EXISTS { ?a <age> ?x "
-               "FILTER(?x >= 25) }) } } ORDER BY ?a ?w"),
-      ElementsAre("<a1>\t70", "<a1>\t90", "<a2>\t60", "<a3>\t", "<a4>\t"));
 }
 
 // Test that the condition is evaluated correctly if a shared variable might be
@@ -534,6 +507,19 @@ TEST(OptionalJoinWithCondition, cacheKey) {
   EXPECT_THAT(lessThan, ::testing::HasSubstr("condition: ["));
   EXPECT_NE(noCondition, lessThan);
   EXPECT_NE(lessThan, greaterThan);
+}
+
+// Test that the constructor throws if the condition contains an `EXISTS`.
+//
+// NOTE: Such an `EXISTS` would have to be evaluated on the joined rows, which
+// is not supported yet. The planner never creates such an `OptionalJoin`, see
+// `throwIfConditionContainsExists`.
+TEST(OptionalJoinWithCondition, existsInConditionThrows) {
+  Relation left{{"?x", "?y"}, rows({{1, 10}})};
+  Relation right{{"?x", "?z"}, rows({{1, 15}})};
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      makeJoin(left, right, {"?y < ?z || EXISTS { ?x <r> ?o }"}),
+      ::testing::HasSubstr("getExistsExpressions"));
 }
 
 // Test that a condition with `RAND()` makes the `OptionalJoin`

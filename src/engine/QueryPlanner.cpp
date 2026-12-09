@@ -2602,6 +2602,8 @@ SubtreePlanVec QueryPlanner::createJoinCandidates(
   if (b.type == SubtreePlan::OPTIONAL) {
     // Join the two optional columns using an optional join, which evaluates
     // the condition of the OPTIONAL (see `applyRemainingFilters`).
+    qlever::queryPlanner::throwIfConditionContainsExists(
+        b.optionalJoinCondition_);
     return singlePlanVec(makeSubtreePlan<OptionalJoin>(
         _qec, a._qet, b._qet, true, b.optionalJoinCondition_));
   }

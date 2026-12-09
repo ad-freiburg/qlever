@@ -82,6 +82,9 @@ constexpr std::string_view spatialJoinMessage =
     "which QLever doesn't do if it computes the FILTER with a spatial join";
 constexpr std::string_view existsMessage =
     "inside of an OPTIONAL contains an EXISTS that uses";
+// The part of the message of `throwIfConditionContainsExists`.
+constexpr std::string_view existsInConditionMessage =
+    "which is not supported yet for a FILTER with an EXISTS";
 
 }  // namespace
 
@@ -355,6 +358,43 @@ TEST(OptionalJoinConditionPlanning, existsThatDependsOnLeftSide) {
       existsMessage);
 }
 
+// Test that a query is rejected if the condition of an OPTIONAL, which the
+// `OptionalJoin` evaluates, contains an `EXISTS`, although the argument of the
+// `EXISTS` only uses variables of the OPTIONAL.
+TEST(OptionalJoinConditionPlanning, existsInConditionIsNotSupported) {
+  // `?y` makes the FILTER part of the condition, the `EXISTS` doesn't depend
+  // on the left side.
+  std::string query =
+      "SELECT * { ?x <p> ?y OPTIONAL { ?x <q> ?z "
+      "FILTER(?y < ?z || EXISTS { ?z <r> ?w }) } }";
+  // Without the runtime parameter, the condition is applied to the group, so
+  // the `EXISTS` is computed there as usual.
+  expectWarning(query, parameterNotSetMessage);
+  auto enabled = enableOptionalJoinCondition();
+  expectNotSupported(query, existsInConditionMessage);
+  // The same if the `EXISTS` is in the second of two FILTERs of the condition.
+  expectNotSupported(
+      "SELECT * { ?x <p> ?y OPTIONAL { ?x <q> ?z FILTER(?y < ?z) "
+      "FILTER(?y != ?z || EXISTS { ?z <r> ?w }) } }",
+      existsInConditionMessage);
+  // An OPTIONAL without a shared variable applies its condition to the group,
+  // so the `EXISTS` is computed there, too.
+  expectWarning(
+      "SELECT * { ?x <p> ?y OPTIONAL { ?a <q> ?z "
+      "FILTER(?y < ?z || EXISTS { ?z <r> ?w }) } }",
+      noSharedVariableMessage);
+  // In a FILTER of its own, the `EXISTS` is not part of the condition and is
+  // applied to the group.
+  auto qet = h::parseAndPlan(
+      "SELECT * { ?x <p> ?y OPTIONAL { ?x <q> ?z FILTER(?y < ?z) "
+      "FILTER EXISTS { ?z <r> ?w } } }",
+      ad_utility::testing::getQec());
+  auto join = std::dynamic_pointer_cast<OptionalJoin>(qet->getRootOperation());
+  ASSERT_NE(join, nullptr);
+  ASSERT_TRUE(join->condition().has_value());
+  EXPECT_EQ(join->condition()->getDescriptor(), "(?y < ?z)");
+}
+
 // Test the exact messages of the warnings and of the exception.
 TEST(OptionalJoinConditionPlanning, messages) {
   // The warnings name the condition and the variables that make it part of
@@ -409,5 +449,18 @@ TEST(OptionalJoinConditionPlanning, messages) {
           "EXISTS that uses ?y, which is bound outside of the OPTIONAL but not "
           "always inside of it. The SPARQL standard evaluates such an EXISTS "
           "on the joined rows, which is not supported yet."),
+      NotSupportedException);
+  // The message for an `EXISTS` in the condition names the FILTER.
+  AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
+      h::parseAndPlan("SELECT * { ?x <p> ?y OPTIONAL { ?x <q> ?z "
+                      "FILTER(?y < ?z || EXISTS { ?z <r> ?w }) } }",
+                      ad_utility::testing::getQec()),
+      ::testing::EndsWith(
+          "The FILTER (?y < ?z || EXISTS { ?z <r> ?w }) inside of an OPTIONAL "
+          "uses a variable that is bound outside of the OPTIONAL but not "
+          "always inside of it, and it contains an EXISTS. The SPARQL "
+          "standard evaluates such a FILTER, including the EXISTS, on the "
+          "joined rows, which is not supported yet for a FILTER with an "
+          "EXISTS."),
       NotSupportedException);
 }
