@@ -44,6 +44,11 @@ class IndexScan final : public Operation {
   bool sizeEstimateIsExact_;
   std::vector<float> multiplicity_;
 
+  // If set, the next lazy computation of this scan only reads the blocks that
+  // match the join side of this filter (see
+  // `createRuntimeJoinFilterIfPresent`).
+  std::shared_ptr<RuntimeJoinFilter> runtimeJoinFilter_;
+
   // Additional columns (e.g. patterns) that are being retrieved in addition to
   // the "ordinary" subjects, predicates, or objects, as well as the variables
   // that they are bound to.
@@ -208,17 +213,45 @@ class IndexScan final : public Operation {
   static std::shared_ptr<IndexScan> getIfSupportsPrefilteredJoin(
       const QueryExecutionTree& tree);
 
+  // Return a copy of this scan if `variable` is the variable the scan is
+  // sorted on (see `Operation::makeTreeWithRuntimeJoinFilter`).
+  std::optional<TreeAndScanForRuntimeJoinFilter> makeTreeWithRuntimeJoinFilter(
+      const Variable& variable) const override;
+
+  // Create a `RuntimeJoinFilter` that restricts the next lazy computation of
+  // this scan to the blocks that match `input` in column `joinColumn`, and
+  // return it. Return `nullptr` if this scan has no blocks. Only for a scan
+  // from `makeTreeWithRuntimeJoinFilter` that has not been computed yet.
+  std::shared_ptr<RuntimeJoinFilter> createRuntimeJoinFilterIfPresent(
+      std::shared_ptr<const Result> input, ColumnIndex joinColumn,
+      bool filterJoinSide);
+
  private:
+  // Which parts of the runtime info a lazy scan keeps up to date. A scan that
+  // is consumed via `Operation::getResult` only updates its block statistics
+  // (`DetailsOnly`), because `getResult` already tracks the number of rows, the
+  // time, and the status.
+  enum class LazyScanRuntimeInfo { Full, DetailsOnly };
+
   // Helper function that creates a lazy range yielding prefiltered rows of
   // this index scan according to the block metadata, that match the tables
   // yielded by the join side of `filter`.
   Result::LazyResult createPrefilteredIndexScanSide(
-      std::shared_ptr<RuntimeJoinFilter> filter);
+      std::shared_ptr<RuntimeJoinFilter> filter,
+      LazyScanRuntimeInfo runtimeInfoMode = LazyScanRuntimeInfo::Full);
 
   // Like `chunkedIndexScan`, but keep the runtime info up to date while the
   // result is consumed. `numBlocksAll` is the total number of blocks of the
   // scan.
-  Result::LazyResult chunkedIndexScanWithRuntimeInfo(size_t numBlocksAll);
+  Result::LazyResult chunkedIndexScanWithRuntimeInfo(
+      size_t numBlocksAll,
+      LazyScanRuntimeInfo runtimeInfoMode = LazyScanRuntimeInfo::Full);
+
+  // Turn `lazyScan` into a `LazyResult` that keeps the runtime info up to date
+  // while it is consumed.
+  Result::LazyResult lazyScanWithRuntimeInfo(
+      CompressedRelationReader::IdTableGeneratorInputRange lazyScan,
+      LazyScanRuntimeInfo runtimeInfoMode);
 
   // TODO<joka921> Make the `getSizeEstimateBeforeLimit()` function `const` for
   // ALL the `Operations`.
@@ -289,7 +322,8 @@ class IndexScan final : public Operation {
   // join.
   void updateRuntimeInfoForLazyScan(
       const CompressedRelationReader::LazyScanMetadata& metadata,
-      RuntimeInformation::SendPriority sendPriority);
+      RuntimeInformation::SendPriority sendPriority,
+      LazyScanRuntimeInfo runtimeInfoMode = LazyScanRuntimeInfo::Full);
 
   bool columnContainsOnlyKnowledgeGraphNodes(
       const Variable& variable) const override;

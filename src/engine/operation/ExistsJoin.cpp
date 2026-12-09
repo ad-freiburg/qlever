@@ -138,6 +138,15 @@ Result ExistsJoin::computeResult(bool requestLaziness) {
   bool lazyJoinIsSupported = joinColumns_.size() == 1;
   auto leftRes = left_->getResult(requestLaziness &&
                                   (noJoinNecessary || lazyJoinIsSupported));
+  // Restrict an `IndexScan` in the right child to the blocks that can match the
+  // left child. This has to happen between computing the left child and
+  // computing the right child.
+  if (!noJoinNecessary && lazyJoinIsSupported) {
+    auto leftJoinCol = joinColumns_.at(0).at(0);
+    tryApplyRuntimeJoinFilter(
+        leftRes, leftJoinCol, right_,
+        left_->getVariableAndInfoByColumnIndex(leftJoinCol).first, false);
+  }
   auto rightRes = right_->getResult(!noJoinNecessary && lazyJoinIsSupported);
 
   if (noJoinNecessary && !leftRes->isFullyMaterialized()) {
@@ -613,4 +622,16 @@ void ExistsJoin::addExistsColumn(IdTable& idTable, Range&& range) const {
                            }),
       idTable.getColumn(idTable.numColumns() - 1).begin(),
       qlever::joinHelpers::CHUNK_SIZE, cancellationChecker());
+}
+
+// _____________________________________________________________________________
+std::optional<Operation::TreeAndScanForRuntimeJoinFilter>
+ExistsJoin::makeTreeWithRuntimeJoinFilter(const Variable& variable) const {
+  // Only the rows of the left child determine which rows are in the result.
+  // With several join columns, the left child is fully materialized.
+  if (joinColumns_.size() != 1) {
+    return std::nullopt;
+  }
+  return pushDownRuntimeJoinFilterToChild(variable,
+                                          {{left_, right_}, allocator()}, 0);
 }

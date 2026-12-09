@@ -302,3 +302,10 @@ Bind::makeTreeWithStrippedColumns(
   return columnStrippingHelpers::makeTreeWithOptionalStripOperation<Bind>(
       getExecutionContext(), requestedVariables, std::move(subtree), _bind);
 }
+
+// _____________________________________________________________________________
+std::optional<Operation::TreeAndScanForRuntimeJoinFilter>
+Bind::makeTreeWithRuntimeJoinFilter(const Variable& variable) const {
+  return pushDownRuntimeJoinFilterToChild(variable, {{_subtree}, allocator()},
+                                          0);
+}

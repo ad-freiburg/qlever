@@ -23,6 +23,28 @@ RuntimeJoinFilter::RuntimeJoinFilter(Result::LazyResult input,
       filterJoinSide_{filterJoinSide} {}
 
 // _____________________________________________________________________________
+RuntimeJoinFilter::RuntimeJoinFilter(std::shared_ptr<const Result> input,
+                                     ColumnIndex joinColumn,
+                                     Permutation::MetadataAndBlocks metaBlocks,
+                                     bool filterJoinSide)
+    : RuntimeJoinFilter{input->isFullyMaterialized() ? Result::LazyResult{}
+                                                     : input->idTables(),
+                        joinColumn, std::move(metaBlocks), filterJoinSide} {
+  if (input->isFullyMaterialized()) {
+    materializedInput_ = std::move(input);
+  }
+}
+
+// _____________________________________________________________________________
+std::optional<ConstIdColumnRef> RuntimeJoinFilter::materializedJoinColumn()
+    const {
+  if (!materializedInput_) {
+    return std::nullopt;
+  }
+  return materializedInput_->idTableView().getColumn(joinColumn_);
+}
+
+// _____________________________________________________________________________
 void RuntimeJoinFilter::advanceInputToNextNonEmptyTable() {
   bool firstStep = !iterator_.has_value();
   if (iterator_.has_value()) {
@@ -161,6 +183,8 @@ Result::LazyResult RuntimeJoinFilter::joinSide(
     std::shared_ptr<RuntimeJoinFilter> self) {
   AD_CONTRACT_CHECK(!self->joinSideWasCreated_,
                     "`joinSide()` must be called at most once.");
+  AD_CONTRACT_CHECK(!self->materializedInput_,
+                    "A fully materialized input has no join side.");
   self->joinSideWasCreated_ = true;
   using LoopControl = ad_utility::LoopControl<Result::IdTableVocabPair>;
 

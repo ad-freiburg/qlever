@@ -21,7 +21,11 @@
 
 // The lazy input of a join (the "join side") that restricts an `IndexScan`
 // (the "scan side") to the blocks that can match one of its values in the join
-// column, and vice versa.
+// column, and vice versa. The scan can be anywhere in the other input of the
+// join, see `Operation::tryApplyRuntimeJoinFilter`.
+//
+// The join side doesn't need the scan to be consumed: it finds the matching
+// blocks itself, and the scan only reads them.
 //
 // NOTE: Both sides must be consumed from the same thread or with proper
 // synchronization between the threads (as given by the lazy joins, which never
@@ -36,6 +40,17 @@ class RuntimeJoinFilter {
   RuntimeJoinFilter(Result::LazyResult input, ColumnIndex joinColumn,
                     Permutation::MetadataAndBlocks metaBlocks,
                     bool filterJoinSide);
+
+  // Like the above, but for a `Result`. If `input` is fully materialized, then
+  // there is no join side (the join uses `input` as it is), and the scan only
+  // reads the blocks that match `materializedJoinColumn()`.
+  RuntimeJoinFilter(std::shared_ptr<const Result> input, ColumnIndex joinColumn,
+                    Permutation::MetadataAndBlocks metaBlocks,
+                    bool filterJoinSide);
+
+  // For the scan: The join column of the input if it is fully materialized,
+  // else `std::nullopt`.
+  std::optional<ConstIdColumnRef> materializedJoinColumn() const;
 
   // Return the join side. Must be called at most once.
   static Result::LazyResult joinSide(std::shared_ptr<RuntimeJoinFilter> self);
@@ -56,6 +71,8 @@ class RuntimeJoinFilter {
 
   // The input that yields the tables to be joined with the index scan.
   Result::LazyResult generator_;
+  // The input if it is fully materialized (then `generator_` is empty).
+  std::shared_ptr<const Result> materializedInput_;
   // The column index of the join column in the tables of the input.
   ColumnIndex joinColumn_;
   // Metadata and blocks of the scan.

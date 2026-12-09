@@ -226,6 +226,10 @@ struct RuntimeParameters {
 
   Bool prefilteredOptionalJoin_{true, "prefiltered-optional-join"};
 
+  // If set, a lazy join restricts an `IndexScan` in the subtree of its other
+  // input to the blocks that can match (see `RuntimeJoinFilter`).
+  Bool runtimeJoinFilter_{true, "runtime-join-filter"};
+
   // If set, the query planner checks if suitable materialized views are loaded
   // to substitute more expensive query plans.
   Bool enableMaterializedViewQueryRewrite_{

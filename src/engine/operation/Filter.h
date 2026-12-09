@@ -24,10 +24,21 @@ class Filter : public Operation {
  public:
   size_t getResultWidth() const override;
 
+ private:
+  // Tag for the second constructor below, which only `Filter` itself uses.
+  struct SubtreeIsPrepared {};
+
  public:
   Filter(QueryExecutionContext* qec,
          std::shared_ptr<QueryExecutionTree> subtree,
          sparqlExpression::SparqlExpressionPimpl expression);
+
+  // Like the above, but for a `subtree` that already contains the `EXISTS`
+  // joins and the prefilters of `expression` (a modified subtree of an
+  // existing `Filter`).
+  Filter(QueryExecutionContext* qec,
+         std::shared_ptr<QueryExecutionTree> subtree,
+         sparqlExpression::SparqlExpressionPimpl expression, SubtreeIsPrepared);
 
  private:
   qlm::string getCacheKeyImpl() const override;
@@ -67,6 +78,9 @@ class Filter : public Operation {
       const parsedQuery::Bind& bind) const override;
   std::unique_ptr<Operation> cloneWithNewChildren(
       qlm::vector<std::shared_ptr<QueryExecutionTree>> children) const override;
+
+  std::optional<TreeAndScanForRuntimeJoinFilter> makeTreeWithRuntimeJoinFilter(
+      const Variable& variable) const override;
 
  private:
   [[nodiscard]] bool isDeterministicImpl() const override;

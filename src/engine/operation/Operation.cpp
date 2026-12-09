@@ -13,6 +13,8 @@
 #include "engine/QueryExecutionTree.h"
 #include "engine/SpatialJoinCachedIndex.h"
 #include "engine/VariableToColumnMap.h"
+#include "engine/operation/IndexScan.h"
+#include "engine/operation/RuntimeJoinFilter.h"
 #include "global/RuntimeParameters.h"
 #include "parser/GraphPatternOperation.h"
 #include "util/Algorithm.h"
@@ -662,7 +664,7 @@ std::vector<size_t> Operation::getCostEstimatesChargedForChildren() {
 
 // __________________________________________________________________
 void Operation::createRuntimeInfoFromEstimates(
-    std::shared_ptr<const RuntimeInformation> root) {
+    std::shared_ptr<const RuntimeInformation> root, bool onlyNewOperations) {
   _rootRuntimeInfo = root;
   _runtimeInfo->setColumnNames(getInternallyVisibleVariableColumns());
   const auto numCols = getResultWidth();
@@ -679,8 +681,11 @@ void Operation::createRuntimeInfoFromEstimates(
   for (const auto& [child, chargedCost] :
        ::ranges::views::zip(children, chargedCosts)) {
     AD_CONTRACT_CHECK(child);
-    child->getRootOperation()->createRuntimeInfoFromEstimates(root);
-    auto childInfo = child->getRootOperation()->getRuntimeInfoPointer();
+    auto& childOperation = *child->getRootOperation();
+    if (!onlyNewOperations || childOperation._rootRuntimeInfo != root) {
+      childOperation.createRuntimeInfoFromEstimates(root, onlyNewOperations);
+    }
+    auto childInfo = childOperation.getRuntimeInfoPointer();
     // Show the cost that this operation charges for the child, so that the
     // operation costs in the runtime information add up to the total cost.
     // NOTE: The runtime information of a child is updated in place, so the
@@ -1064,6 +1069,103 @@ Operation::pushDownBindToChild(
   child = std::move(newChild.value());
   return _executionContext->makeShared<QueryExecutionTree>(
       _executionContext, cloneWithNewChildren(std::move(children)));
+}
+
+// _____________________________________________________________________________
+std::optional<Operation::TreeAndScanForRuntimeJoinFilter>
+Operation::tryMakeTreeWithRuntimeJoinFilter(const QueryExecutionTree& tree,
+                                            const Variable& variable) {
+  const auto& root = *tree.getRootOperation();
+  // The scan reads its blocks in the order of `variable`, so the subtree has
+  // to be sorted on it as well. Otherwise the join side would have to be
+  // buffered until the subtree is consumed.
+  auto column = tree.getVariableColumnOrNullopt(variable);
+  const auto& sortedOn = tree.resultSortedOn();
+  bool isSortedOnVariable = column.has_value() && !sortedOn.empty() &&
+                            sortedOn.front() == column.value();
+  // A `LIMIT` would select other rows from a restricted input. Hidden
+  // variables would become visible in the rebuilt operation.
+  bool hasHiddenVariables = root.getExternallyVisibleVariableColumns().size() !=
+                            root.getInternallyVisibleVariableColumns().size();
+  if (!isSortedOnVariable || !root.getLimitOffset().isUnconstrained() ||
+      hasHiddenVariables ||
+      root.precomputedResultBecauseSiblingOfService_.has_value()) {
+    return std::nullopt;
+  }
+  auto result = root.makeTreeWithRuntimeJoinFilter(variable);
+  if (!result.has_value()) {
+    return std::nullopt;
+  }
+  AD_CORRECTNESS_CHECK(result->tree_->getVariableColumns() ==
+                       tree.getVariableColumns());
+  result->tree_->getRootOperation()->disableStoringInCache();
+  return result;
+}
+
+// _____________________________________________________________________________
+std::optional<Operation::TreeAndScanForRuntimeJoinFilter>
+Operation::pushDownRuntimeJoinFilterToChild(
+    const Variable& variable,
+    qlm::vector<std::shared_ptr<QueryExecutionTree>> children,
+    size_t childIndex) const {
+  auto& child = children.at(childIndex);
+  AD_CORRECTNESS_CHECK(child != nullptr);
+  auto newChild = tryMakeTreeWithRuntimeJoinFilter(*child, variable);
+  if (!newChild.has_value()) {
+    return std::nullopt;
+  }
+  child = newChild->tree_;
+  auto result = _executionContext->makeShared<QueryExecutionTree>(
+      _executionContext, cloneWithNewChildren(std::move(children)));
+  // The rebuilt operation might order its columns differently (e.g. `Join`
+  // swaps its children depending on whether they are an `IndexScan`), or
+  // replace the new child (then the new scan wouldn't be computed).
+  if (result->getVariableColumns() != getExternallyVisibleVariableColumns() ||
+      result->resultSortedOn() != getResultSortedOn() ||
+      !ad_utility::contains(result->getRootOperation()->getChildren(),
+                            newChild->tree_.get())) {
+    return std::nullopt;
+  }
+  return TreeAndScanForRuntimeJoinFilter{std::move(result),
+                                         std::move(newChild->scan_)};
+}
+
+// _____________________________________________________________________________
+bool Operation::tryApplyRuntimeJoinFilter(
+    std::shared_ptr<const Result>& left, ColumnIndex leftJoinColumn,
+    std::shared_ptr<QueryExecutionTree>& right, const Variable& joinVariable,
+    bool filterJoinSide) {
+  auto& oldRoot = *right->getRootOperation();
+  if (!getRuntimeParameter<&RuntimeParameters::runtimeJoinFilter_>() ||
+      oldRoot.runtimeInfo().status_ != RuntimeInformation::Status::notStarted) {
+    return false;
+  }
+  auto newRight = tryMakeTreeWithRuntimeJoinFilter(*right, joinVariable);
+  if (!newRight.has_value()) {
+    return false;
+  }
+  // The filter is only created for the final tree, so it always restricts the
+  // scan that is computed (if any).
+  auto filter = newRight->scan_->createRuntimeJoinFilterIfPresent(
+      left, leftJoinColumn, filterJoinSide);
+  if (!filter) {
+    return false;
+  }
+  // A fully materialized `left` is used by the join as it is.
+  if (!left->isFullyMaterialized()) {
+    left = std::make_shared<const Result>(
+        RuntimeJoinFilter::joinSide(std::move(filter)), left->sortedBy());
+  }
+
+  // The new subtree replaces the old one also in the runtime information: its
+  // root takes over the runtime information of the old root, which the runtime
+  // information of this operation points to. Only the operations on the path
+  // to the new scan are new, the others keep their runtime information.
+  auto& newRoot = *newRight->tree_->getRootOperation();
+  newRoot._runtimeInfo = oldRoot._runtimeInfo;
+  newRoot.createRuntimeInfoFromEstimates(oldRoot._rootRuntimeInfo, true);
+  right = std::move(newRight->tree_);
+  return true;
 }
 
 // _____________________________________________________________________________
