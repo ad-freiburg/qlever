@@ -28,9 +28,12 @@
 #include <string>
 
 #include "../benchmark/infrastructure/Benchmark.h"
+#include "../test/util/IndexTestHelpers.h"
 #include "engine/idTable/IdTable.h"
 #include "global/Id.h"
 #include "index/IdTableUtils.h"
+#include "index/LocalVocab.h"
+#include "index/LocalVocabEntry.h"
 #include "index/SortConfig.h"
 #include "util/AllocatorWithLimit.h"
 #include "util/CompilerExtensions.h"
@@ -69,20 +72,24 @@ IdTable makeColumn(size_t n, std::mt19937_64& gen, uint64_t maxValue) {
 
 // Like `makeColumn`, but each `Id` is of type `LocalVocabIndex` with the
 // probability `localVocabPercentage` (in percent, from 0 to 100). The other
-// `Id`s are integers, so the comparison takes the rare path but never
-// dereferences the pointer (only needed against a `VocabIndex`).
+// `Id`s are integers. All `LocalVocabIndex` point to the same real word, so
+// two neighbouring ones are compared by their word.
 IdTable makeColumnWithLocalVocab(size_t n, std::mt19937_64& gen,
                                  double localVocabPercentage) {
   AD_CONTRACT_CHECK(localVocabPercentage >= 0 && localVocabPercentage <= 100);
-  // A pointer that is aligned like a real `LocalVocabEntry`.
-  const auto dummy = reinterpret_cast<LocalVocabIndex>(uintptr_t{1} << 20);
+  // Static, so that the word lives longer than the column.
+  auto* qec = ad_utility::testing::getQec();
+  static LocalVocab localVocab{qec->getAllocator()};
+  static const LocalVocabIndex word = localVocab.getIndexAndAddIfNotContained(
+      LocalVocabEntry::literalWithoutQuotes("word",
+                                            qec->getLocalVocabContext()));
   std::uniform_int_distribution<int64_t> value(-1'000'000, 1'000'000);
   std::bernoulli_distribution isLocalVocab(localVocabPercentage / 100);
   IdTable table{1, ad_utility::makeUnlimitedAllocator<Id>()};
   table.resize(n);
   auto column = table.getColumn(0);
   for (size_t i = 0; i < n; ++i) {
-    column[i] = isLocalVocab(gen) ? Id::makeFromLocalVocabIndex(dummy)
+    column[i] = isLocalVocab(gen) ? Id::makeFromLocalVocabIndex(word)
                                   : Id::makeFromInt(value(gen));
   }
   return table;
