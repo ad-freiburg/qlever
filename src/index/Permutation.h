@@ -14,7 +14,10 @@
 #include <array>
 #include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 
+#include "backports/span.h"
 #include "engine/VariableToColumnMap.h"
 #include "global/Constants.h"
 #include "index/CompressedRelationReader.h"
@@ -55,7 +58,23 @@ class Permutation {
   static constexpr auto OSP = Enum::OSP;
   static constexpr auto ALL = {Enum::PSO, Enum::POS, Enum::SPO,
                                Enum::SOP, Enum::OPS, Enum::OSP};
+  // The permutations that have an attached internal permutation.
   static constexpr auto INTERNAL = {Enum::PSO, Enum::POS};
+  // The permutations that do not contain the graph as an explicit column (the
+  // graph is always their last column). Currently these are all permutations,
+  // but permutations with an explicit graph column might be added later.
+  static constexpr auto PERMUTATIONS_WITHOUT_GRAPH = {
+      Enum::PSO, Enum::POS, Enum::SPO, Enum::SOP, Enum::OPS, Enum::OSP};
+  // The PSO and POS permutations. Every index has them, and they are always
+  // loaded (see `checkContainsPsoAndPos`). An index that has only these is
+  // the "legacy" index without the other permutations.
+  static constexpr auto PSO_AND_POS = {Enum::PSO, Enum::POS};
+  // The pairs of twin permutations, which have the same first column and the
+  // other two columns swapped. Twins are written together, because the
+  // multiplicities of the last column of one can only be computed from the
+  // other.
+  static constexpr std::array<std::pair<Enum, Enum>, 3> TWIN_PAIRS{
+      {{Enum::PSO, Enum::POS}, {Enum::SPO, Enum::SOP}, {Enum::OPS, Enum::OSP}}};
 
   template <bool isInternal>
   static constexpr const auto& all() {
@@ -80,6 +99,26 @@ class Permutation {
   // Convert a permutation to the corresponding string, etc. `PSO` is converted
   // to "PSO".
   static std::string_view toString(Enum permutation);
+
+  // Inverse of `toString`. Additionally accept the explicit four-letter names
+  // with the graph as the last column (e.g. "PSOG" for `PSO`). The parsing is
+  // case-insensitive. Throw if the `name` does not denote a permutation.
+  static Enum fromString(std::string_view name);
+
+  // Convert each of the `permutations` via `toString`.
+  static std::vector<std::string> toStrings(ql::span<const Enum> permutations);
+
+  // Return true iff the `permutations` contain all of `PSO_AND_POS`.
+  static bool containsPsoAndPos(ql::span<const Enum> permutations);
+
+  // Throw an exception with a readable message if the `permutations` do not
+  // contain all of `PSO_AND_POS`.
+  static void checkContainsPsoAndPos(ql::span<const Enum> permutations);
+
+  // Return true iff the `permutations` contain exactly the elements of
+  // `expected` (in any order, duplicates are ignored).
+  static bool isSameSet(ql::span<const Enum> permutations,
+                        std::initializer_list<Enum> expected);
 
   // Return the paths of the files that store `permutation` for the index with
   // the given `onDiskBase` (the permutation file and its `.meta` file). For the

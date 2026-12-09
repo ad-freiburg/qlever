@@ -140,8 +140,17 @@ class IndexImpl {
   std::vector<WordIndex> blockBoundaries_;
   mutable ad_utility::File textIndexFile_;
 
-  // If false, only PSO and POS permutations are loaded and expected.
-  bool loadAllPermutations_ = true;
+  // The permutations that are built (at index build time) or loaded (when an
+  // index is loaded from disk). If set, it must explicitly contain the PSO and
+  // POS permutations (see `Permutation::checkContainsPsoAndPos`). When an index
+  // is built, `nullopt` means all six permutations; the only other currently
+  // supported choice is `Permutation::PSO_AND_POS` (see
+  // `buildsAllPermutations`). When an index is loaded, `nullopt` means all the
+  // permutations that the index has, and otherwise only those of the given
+  // permutations that the index has are loaded.
+  std::optional<std::vector<Permutation::Enum>> permutationsToBuildOrLoad_;
+  // The permutations that the loaded index has (read from its configuration).
+  std::vector<Permutation::Enum> permutationsOfLoadedIndex_;
 
   // The normal resp. internal permutations that are loaded, in the order of
   // `Permutation::ALL`. Both are set in `createFromOnDiskIndex`, see
@@ -625,7 +634,33 @@ class IndexImpl {
 
   bool usePatterns() const;
 
-  bool& loadAllPermutations();
+  // See `permutationsToBuildOrLoad_`.
+  std::optional<std::vector<Permutation::Enum>>& permutationsToBuildOrLoad() {
+    return permutationsToBuildOrLoad_;
+  }
+  const std::optional<std::vector<Permutation::Enum>>&
+  permutationsToBuildOrLoad() const {
+    return permutationsToBuildOrLoad_;
+  }
+
+  // Return the permutations that are built when an index is built with the
+  // current settings (see `permutationsToBuildOrLoad_`).
+  std::vector<Permutation::Enum> permutationsToBuild() const;
+
+  // Return true iff all six permutations are built, and false iff only the
+  // PSO and POS permutations are built (see `permutationsToBuild`). Throw for
+  // any other subset of the permutations, which can not yet be built.
+  bool buildsAllPermutations() const;
+
+  // Store the `permutations` that were built in the configuration and write
+  // it.
+  void setPermutationsInConfiguration(
+      const std::vector<Permutation::Enum>& permutations);
+
+  // Store the `permutations` that an index has in its configuration `json`,
+  // also in the format of older versions of QLever.
+  static void writePermutationsToJson(
+      nlohmann::json& json, const std::vector<Permutation::Enum>& permutations);
 
   bool& addHasWordTriples();
 
@@ -716,7 +751,8 @@ class IndexImpl {
     return nofNonLiteralsInTextIndex_;
   }
 
-  bool hasAllPermutations() const { return SPO().isLoaded(); }
+  // Return true iff all six permutations are loaded.
+  bool hasAllPermutations() const;
 
   // Return true iff the `permutation` is loaded.
   bool hasPermutation(Permutation::Enum permutation) const;
@@ -753,6 +789,18 @@ class IndexImpl {
 
  protected:
   // Private member functions
+
+  // Return the permutations that `createFromOnDiskIndex` loads: those that the
+  // index has (see `permutationsOfLoadedIndex_`) and that were requested (see
+  // `permutationsToBuildOrLoad_`).
+  std::vector<Permutation::Enum> permutationsToLoad() const;
+
+  // Return those of the `candidates` that were requested (all of them if
+  // `permutationsToBuildOrLoad_` is not set), in the order of the
+  // `candidates`. Both the requested permutations and the result must contain
+  // the PSO and POS permutations.
+  std::vector<Permutation::Enum> filterRequestedPermutations(
+      const std::vector<Permutation::Enum>& candidates) const;
 
   // Create the vocabulary and directly write it to disk. Write all the triples
   // converted to id space to disk, sorted into the first permutation, so that
@@ -916,6 +964,21 @@ class IndexImpl {
       size_t numColumns,
       ad_utility::InputRangeTypeErased<IdTableStatic<0>> sortedTriples,
       const Permutation& permutation, bool internal, qlever::Executor executor);
+
+  // Write the (non-internal) `permutation` completely (including its
+  // metadata) from the `sortedTriples`, which have to be sorted by it and
+  // already be in its column order (like the result of a full scan). The
+  // multiplicities of its last column can only be computed from its twin (the
+  // permutation with the same first column and the other two columns
+  // swapped), so the twin is written to a temporary file as well, which is
+  // deleted afterwards.
+  //
+  // TODO<joka921> Allow to not write the twin at all, at the cost of
+  // inaccurate multiplicities of the last column.
+  void createPermutationWithoutTwin(
+      size_t numColumns,
+      ad_utility::InputRangeTypeErased<IdTableStatic<0>> sortedTriples,
+      const Permutation& permutation);
 
   // Finalize the writing of a permutation by appending the metadata to
   // the corresponding file on disk.
@@ -1165,7 +1228,7 @@ class IndexImpl {
       Args&&... args) {
     static_assert(std::is_same_v<FirstPermutation, SortBySPO>);
     static_assert(std::is_same_v<SecondPermutation, SortByOSP>);
-    if (loadAllPermutations()) {
+    if (buildsAllPermutations()) {
       return createSPOAndSOP(AD_FWD(args)...);
     } else {
       createPSOAndPOS(AD_FWD(args)...);
