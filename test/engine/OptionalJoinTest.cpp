@@ -1656,3 +1656,50 @@ TEST(OptionalJoin, indexNestedLoopJoinProbeLoopChecksCancellation) {
       {{{0, 0}}, makeAllocator()}, makeResult(), makeResult(), handle);
   EXPECT_THROW(join.computeLeftExistance(), ad_utility::CancellationException);
 }
+
+// Test that `makeTreeWithStrippedColumns` keeps only the requested variables
+// and the join variable in the children, and that the new `OptionalJoin` keeps
+// the join column only if the parent requests it.
+TEST(OptionalJoin, makeTreeWithStrippedColumns) {
+  using ::testing::Key;
+  using ::testing::UnorderedElementsAre;
+  auto* qec = getQec();
+  auto makeValues = [qec](std::vector<std::optional<Variable>> variables) {
+    return ad_utility::makeExecutionTree<ValuesForTesting>(
+        qec, makeIdTableFromVector({{1, 10, 100}, {2, 20, 200}}),
+        std::move(variables));
+  };
+  OptionalJoin join{
+      qec, makeValues({Variable{"?x"}, Variable{"?y"}, Variable{"?c"}}),
+      makeValues({Variable{"?x"}, Variable{"?z"}, Variable{"?d"}})};
+  // Return the new `OptionalJoin` for the `requestedVariables`, which has to be
+  // the root of the new tree. The override in `OptionalJoin` is private, so
+  // it is called via `Operation`.
+  auto strip = [&join](std::set<Variable> requestedVariables) {
+    const Operation& operation = join;
+    auto tree =
+        operation.makeTreeWithStrippedColumns(requestedVariables).value();
+    auto newJoin =
+        std::dynamic_pointer_cast<OptionalJoin>(tree->getRootOperation());
+    AD_CONTRACT_CHECK(newJoin != nullptr);
+    return newJoin;
+  };
+
+  // `?x` is not requested, so the join column is not part of the result.
+  {
+    auto newJoin = strip({Variable{"?y"}, Variable{"?z"}});
+    EXPECT_THAT(newJoin->getExternallyVisibleVariableColumns(),
+                UnorderedElementsAre(Key(Variable{"?y"}), Key(Variable{"?z"})));
+    auto newChildren = newJoin->getChildren();
+    EXPECT_THAT(newChildren.at(0)->getVariableColumns(),
+                UnorderedElementsAre(Key(Variable{"?x"}), Key(Variable{"?y"})));
+    EXPECT_THAT(newChildren.at(1)->getVariableColumns(),
+                UnorderedElementsAre(Key(Variable{"?x"}), Key(Variable{"?z"})));
+  }
+  // `?x` is requested, so the join column is part of the result.
+  {
+    auto newJoin = strip({Variable{"?x"}, Variable{"?y"}});
+    EXPECT_THAT(newJoin->getExternallyVisibleVariableColumns(),
+                UnorderedElementsAre(Key(Variable{"?x"}), Key(Variable{"?y"})));
+  }
+}

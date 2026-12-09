@@ -36,6 +36,7 @@
 #include "engine/ExportQueryExecutionTrees.h"
 #include "engine/QueryPlanner.h"
 #include "engine/operation/OptionalJoin.h"
+#include "engine/operation/StripColumns.h"
 
 using namespace ad_utility::testing;
 using ::testing::ElementsAre;
@@ -487,6 +488,43 @@ TEST(OptionalJoinWithCondition, joinColumnIsKeptIfConditionUsesIt) {
                                      rows({{1, 10, U}, {2, 20, 5}})));
 }
 
+// Test that `makeTreeWithStrippedColumns` keeps the variables of the condition
+// in the children, even if the parent doesn't request them, and removes them
+// from the result with a `StripColumns` on top of the new `OptionalJoin`.
+TEST(OptionalJoinWithCondition, makeTreeWithStrippedColumns) {
+  using ::testing::Key;
+  using ::testing::UnorderedElementsAre;
+  // `?y` and `?z` are only used by the condition.
+  Relation left{{"?x", "?y", "?a"}, rows({{1, 10, 100}})};
+  Relation right{{"?x", "?z", "?b"}, rows({{1, 15, 1000}})};
+  auto join = makeJoin(left, right, {"?y < ?z"});
+  // The override in `OptionalJoin` is private, so call it via `Operation`.
+  const Operation& operation = join;
+  auto tree =
+      operation.makeTreeWithStrippedColumns({Variable{"?a"}, Variable{"?b"}})
+          .value();
+
+  // The root only exports the requested variables.
+  ASSERT_TRUE(
+      std::dynamic_pointer_cast<StripColumns>(tree->getRootOperation()));
+  EXPECT_THAT(tree->getVariableColumns(),
+              UnorderedElementsAre(Key(Variable{"?a"}), Key(Variable{"?b"})));
+  // Below it, the new `OptionalJoin` has the same condition, and its children
+  // keep the join variable and the variables of the condition.
+  auto newJoin = std::dynamic_pointer_cast<OptionalJoin>(
+      tree->getRootOperation()->getChildren().at(0)->getRootOperation());
+  ASSERT_TRUE(newJoin);
+  ASSERT_TRUE(newJoin->condition().has_value());
+  EXPECT_EQ(newJoin->condition()->getDescriptor(), "(?y < ?z)");
+  auto newChildren = newJoin->getChildren();
+  EXPECT_THAT(newChildren.at(0)->getVariableColumns(),
+              UnorderedElementsAre(Key(Variable{"?x"}), Key(Variable{"?y"}),
+                                   Key(Variable{"?a"})));
+  EXPECT_THAT(newChildren.at(1)->getVariableColumns(),
+              UnorderedElementsAre(Key(Variable{"?x"}), Key(Variable{"?z"}),
+                                   Key(Variable{"?b"})));
+}
+
 // Test that the descriptor contains the condition.
 TEST(OptionalJoinWithCondition, descriptor) {
   Relation left{{"?x", "?y"}, rows({{1, 1}})};
@@ -507,6 +545,15 @@ TEST(OptionalJoinWithCondition, cacheKey) {
   EXPECT_THAT(lessThan, ::testing::HasSubstr("condition: ["));
   EXPECT_NE(noCondition, lessThan);
   EXPECT_NE(lessThan, greaterThan);
+}
+
+// Test that the buffer size of the row adder has to be positive.
+TEST(OptionalJoinWithCondition, rowAdderBufferSizeMustBePositive) {
+  Relation left{{"?x", "?y"}, rows({{1, 10}})};
+  Relation right{{"?x", "?z"}, rows({{1, 15}})};
+  auto join = makeJoin(left, right, {"?y < ?z"});
+  AD_EXPECT_THROW_WITH_MESSAGE(join.setRowAdderBufferSizeForTesting(0),
+                               ::testing::HasSubstr("bufferSize > 0"));
 }
 
 // Test that the constructor throws if the condition contains an `EXISTS`.

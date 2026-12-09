@@ -450,6 +450,14 @@ TEST(OptionalJoinConditionPlanning, messages) {
           "always inside of it. The SPARQL standard evaluates such an EXISTS "
           "on the joined rows, which is not supported yet."),
       NotSupportedException);
+  // With two such variables, the message for an EXISTS names both.
+  AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
+      h::parseAndPlan("SELECT * { ?x <p> ?y . ?x <s> ?w OPTIONAL { ?x <q> ?z "
+                      "FILTER EXISTS { ?y <r> ?w } } }",
+                      ad_utility::testing::getQec()),
+      ::testing::HasSubstr("contains an EXISTS that uses ?y, ?w, which are "
+                           "bound outside of the OPTIONAL"),
+      NotSupportedException);
   // The message for an `EXISTS` in the condition names the FILTER.
   AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
       h::parseAndPlan("SELECT * { ?x <p> ?y OPTIONAL { ?x <q> ?z "
