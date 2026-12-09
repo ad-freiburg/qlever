@@ -405,8 +405,14 @@ void OptionalJoinConditionFilterSortedByJoinValue::filterWrittenRows(
                           localVocabOfLeftInput);
     endOfLastJoinValue = pairs.back().targetIndex_ + 1;
   }
-  // The pairs of the `lastJoinValue_` can only continue in the next call if
-  // the last row of this call is one of them.
+  // If the last row of this call is not a pair of the `lastJoinValue_`, finish
+  // that join value now. This happens iff the call ends with rows from
+  // `addOptionalRow` (left rows without a partner, which have larger join
+  // values), in particular if it has no pairs at all (then `endOfLastJoinValue`
+  // is 0, and the rows with UNDEF come before all rows of this call). Since the
+  // rows are sorted by the join value, no more pairs of the `lastJoinValue_`
+  // can follow. Otherwise, they may continue in the next call, and the join
+  // value is finished there or by `finishPreviousLeftRows`.
   lastRowIsPairOfLastJoinValue_ = endOfLastJoinValue == isKept.size();
   if (!lastRowIsPairOfLastJoinValue_) {
     finishLastJoinValue(rowsWithoutMatch, endOfLastJoinValue, localVocab);
