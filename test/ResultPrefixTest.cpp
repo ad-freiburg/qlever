@@ -99,6 +99,8 @@ TEST(ResultPrefix, readAndContinueLazily) {
 // merges the local vocabs.
 TEST(ResultPrefix, concatenateMaterializedBlocks) {
   auto block = makeBlock();
+
+  // An input that fits into the limit is concatenated into a single table.
   {
     auto input = makeLazyResult(block, 2, {0}, "abc");
     ResultPrefix prefix{input, 2, 100, alloc(), ad_utility::noop};
@@ -108,6 +110,8 @@ TEST(ResultPrefix, concatenateMaterializedBlocks) {
     EXPECT_EQ(table, repeatBlock(block, 2));
     EXPECT_THAT(localVocab.getAllWordsForTesting(), containsWord("abc"));
   }
+
+  // An input that was not exhausted cannot be concatenated.
   {
     auto input = makeLazyResult(block, 3, {0});
     ResultPrefix prefix{input, 2, 1, alloc(), ad_utility::noop};
@@ -115,6 +119,8 @@ TEST(ResultPrefix, concatenateMaterializedBlocks) {
     EXPECT_ANY_THROW(
         std::move(prefix).concatenateMaterializedBlocks(ad_utility::noop));
   }
+
+  // The same holds for `toFullyMaterializedResult`.
   {
     auto input = makeLazyResult(block, 3, {0});
     ResultPrefix prefix{input, 2, 1, alloc(), ad_utility::noop};
@@ -126,8 +132,12 @@ TEST(ResultPrefix, concatenateMaterializedBlocks) {
 // Test that `remainder` and `moveMaterializedBlocks` give access to the unread
 // and the read blocks.
 TEST(ResultPrefix, remainderAndMaterializedBlocks) {
+  // Three blocks of two rows each and a limit of one row, so that only the
+  // first block is read.
   auto input = makeLazyResult(makeBlock(), 3, {0});
   ResultPrefix prefix{input, 2, 1, alloc(), ad_utility::noop};
+
+  // The remainder yields the other two blocks.
   size_t numRemainingBlocks = 0;
   for ([[maybe_unused]] auto& pair : prefix.remainder()) {
     ++numRemainingBlocks;
@@ -138,6 +148,8 @@ TEST(ResultPrefix, remainderAndMaterializedBlocks) {
 
 // Test that the cancellation is checked after each block.
 TEST(ResultPrefix, cancellationIsChecked) {
+  // Three blocks that all fit into the limit, so there is one check per block
+  // and one when the end of the input is reached.
   auto input = makeLazyResult(makeBlock(), 3, {0});
   size_t numChecks = 0;
   ResultPrefix prefix{input, 2, 100, alloc(), [&numChecks]() { ++numChecks; }};
@@ -161,12 +173,16 @@ TEST(ResultPrefix, materialize) {
     EXPECT_THAT(result.localVocab().getAllWordsForTesting(),
                 containsWord("abc"));
   };
+
+  // Materialize a prefix that contains the complete input.
   {
     auto input = makeLazyResult(block, 3, {0}, "abc");
     ResultPrefix prefix{input, 2, 100, alloc(), ad_utility::noop};
     expectMaterialized(
         std::move(prefix).toFullyMaterializedResult(ad_utility::noop));
   }
+
+  // Materialize the lazy input directly.
   {
     auto input = makeLazyResult(block, 3, {0}, "abc");
     expectMaterialized(
