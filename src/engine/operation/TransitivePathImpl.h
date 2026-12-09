@@ -183,7 +183,7 @@ class TransitivePathImpl : public TransitivePathBase {
    */
   Result computeResult(bool requestLaziness) override {
     auto [startSide, targetSide] = decideDirection();
-    checkPermutationsForEmptyPath(startSide);
+    throwIfEmptyPathCannotBeComputed(startSide);
     // In order to traverse the graph represented by this result, we need random
     // access across the whole table, so it doesn't make sense to lazily compute
     // the result.

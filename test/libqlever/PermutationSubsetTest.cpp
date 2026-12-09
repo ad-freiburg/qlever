@@ -228,29 +228,33 @@ TEST(PermutationSubset, sameResultsAsWithAllPermutations) {
 }
 
 // Test that with only PSO and POS, the `GROUP BY` shortcut for a full scan is
-// only applied if a permutation starts with the grouped variable, that the
-// values of the bound side of an empty path are used unchecked (with a
-// warning), and that an empty path that has to read all the subjects and
-// objects as well as `DESCRIBE` fail with a clear error message.
+// only applied if a permutation starts with the grouped variable, and that
+// `DESCRIBE` and the empty paths that would have to match their start against
+// the subjects and objects of the knowledge graph fail with a clear error
+// message.
 TEST(PermutationSubset, shortcutsAndEmptyPathWithOnlyPsoAndPos) {
   Qlever engine{buildIndex(true, "")};
   auto query = [&engine](const std::string& sparql) {
-    return engine.query(sparql, ad_utility::MediaType::qleverJson);
+    return engine.query(sparql, ad_utility::MediaType::tsv);
   };
-  EXPECT_THAT(query("SELECT ?p (COUNT(?o) AS ?c) { ?s ?p ?o } GROUP BY ?p"),
-              HasSubstr("optimized out"));
-  EXPECT_THAT(query("SELECT ?s (COUNT(?o) AS ?c) { ?s ?p ?o } GROUP BY ?s"),
-              Not(HasSubstr("optimized out")));
+  EXPECT_THAT(
+      engine.query("SELECT ?p (COUNT(?o) AS ?c) { ?s ?p ?o } GROUP BY ?p",
+                   ad_utility::MediaType::qleverJson),
+      HasSubstr("optimized out"));
+  EXPECT_THAT(
+      engine.query("SELECT ?s (COUNT(?o) AS ?c) { ?s ?p ?o } GROUP BY ?s",
+                   ad_utility::MediaType::qleverJson),
+      Not(HasSubstr("optimized out")));
 
-  // `<x>` is not part of the knowledge graph, but is not filtered out.
-  auto boundResult = engine.query("SELECT ?o { VALUES ?s { <x> } ?s <p>* ?o }",
-                                  ad_utility::MediaType::tsv);
-  EXPECT_EQ(boundResult, "?o\n<x>\n");
-  EXPECT_THAT(query("SELECT ?o { VALUES ?s { <x> } ?s <p>* ?o }"),
-              HasSubstr("so this is not checked"));
+  // The start of the empty path is a fixed value, or is known to be a subject
+  // or an object of the knowledge graph, so it doesn't have to be matched.
+  EXPECT_EQ(query("SELECT ?o { <c> <p>* ?o } ORDER BY ?o"), "?o\n<c>\n");
+  EXPECT_EQ(query("SELECT ?s ?o { ?s <q> <c> . ?s <p>* ?o } ORDER BY ?s ?o"),
+            "?s\t?o\n<c>\t<c>\n");
 
   for (std::string emptyPathQuery :
        {"SELECT * { ?s <p>* ?o }", "SELECT * { GRAPH ?g { ?s <p>* ?o } }",
+        "SELECT * { VALUES ?s { <a> } ?s <p>* ?o }",
         "SELECT * { VALUES ?s { <a> } GRAPH ?g { ?s <p>* ?o } }"}) {
     AD_EXPECT_THROW_WITH_MESSAGE(query(emptyPathQuery),
                                  HasSubstr("(OPS or OSP)"));
