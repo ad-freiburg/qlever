@@ -371,6 +371,8 @@ addLinkAndDiscoverTest(SetOfIntervalsTest sparqlExpressions)
 
 addLinkAndDiscoverTestNoLibs(TypeTraitsTest)
 
+addLinkAndDiscoverTestNoLibs(DefaultedHashTest)
+
 addLinkAndDiscoverTest(SparqlExpressionTest sparqlExpressions index engine)
 
 addLinkAndDiscoverTest(SparqlExpressionPimplTest sparqlExpressions index engine)
