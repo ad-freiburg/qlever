@@ -68,8 +68,13 @@ TEST(SparqlParser, NumericLiterals) {
                                AD_FIELD(NumericLiteral, text_, "-1.0")));
   expectNumericLiteralFails("1000000000000000000000000000000000000");
   expectNumericLiteralFails("-99999999999999999999");
-  expectNumericLiteralFails("12E400");
   expectNumericLiteralFails("-4.2E550");
+  // The error message names the literal and the reason from the Turtle parser.
+  expectNumericLiteralFails(
+      "12E400", ::testing::HasSubstr(
+                    "Could not parse numeric literal \"12E400\": Parse error "
+                    "at byte position 6: Value 12E400 could not be parsed as a "
+                    "floating point value"));
 }
 
 // _____________________________________________________________________________

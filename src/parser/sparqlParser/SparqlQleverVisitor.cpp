@@ -3395,17 +3395,18 @@ namespace {
 // input of the index. That way, a literal has the same value in a query as in
 // the index (for example, `1.0` is an `xsd:decimal` and hence a `double`, and
 // not the integer `1`).
-template <typename Ctx>
-std::variant<int64_t, double> parseNumericLiteral(Ctx* ctx) {
+std::variant<int64_t, double> parseNumericLiteral(
+    antlr4::ParserRuleContext* ctx) {
   auto text = ctx->getText();
   auto result = [ctx, &text]() -> TripleComponent {
     try {
       return RdfStringParser<TurtleParser<TokenizerCtre>>::parseTripleObject(
           text);
     } catch (const std::exception& e) {
+      // The message of the Turtle parser has leading and trailing whitespace.
       SparqlQleverVisitor::reportError(
           ctx, absl::StrCat("Could not parse numeric literal \"", text,
-                            "\": ", e.what()));
+                            "\": ", absl::StripAsciiWhitespace(e.what())));
     }
   }();
   if (result.isInt()) {
