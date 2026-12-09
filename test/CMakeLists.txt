@@ -301,8 +301,6 @@ endif ()
 
 addLinkAndDiscoverTestNoLibs(RdfParserTest index)
 
-addLinkAndDiscoverTest(MultiColumnJoinTest engine)
-
 addLinkAndDiscoverTest(IdTableTest qlever_util)
 
 addLinkAndDiscoverTest(TransitivePathTest engine)
@@ -374,6 +372,8 @@ addLinkAndDiscoverTest(SetOfIntervalsTest sparqlExpressions)
 addLinkAndDiscoverTestNoLibs(TypeTraitsTest)
 
 addLinkAndDiscoverTest(SparqlExpressionTest sparqlExpressions index engine)
+
+addLinkAndDiscoverTest(SparqlExpressionPimplTest sparqlExpressions index engine)
 
 addLinkAndDiscoverTest(SparqlExpressionMemberFunctionsTest sparqlExpressions index engine)
 
