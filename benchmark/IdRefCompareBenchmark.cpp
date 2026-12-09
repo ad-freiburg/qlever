@@ -29,6 +29,7 @@
 
 #include "../benchmark/infrastructure/Benchmark.h"
 #include "../test/util/IndexTestHelpers.h"
+#include "backports/three_way_comparison.h"
 #include "engine/idTable/IdTable.h"
 #include "global/Id.h"
 #include "index/IdTableUtils.h"
@@ -124,12 +125,13 @@ AD_NO_INLINE size_t countLessNeighbours(const IdTable& table) {
   return count;
 }
 
-// Two elements of the column, `<=>` itself.
+// Two elements of the column, `<=>` itself (`ql::compareThreeWay` is `<=>` in
+// C++20 and also compiles with the C++17 backports).
 AD_NO_INLINE size_t countThreeWayNeighbours(const IdTable& table) {
   auto column = table.getColumn(0);
   size_t count = 0;
   for (size_t i = 0; i + 1 < column.size(); ++i) {
-    count += (column[i] <=> column[i + 1]) > 0;
+    count += ql::compareThreeWay(column[i], column[i + 1]) > 0;
   }
   return count;
 }
