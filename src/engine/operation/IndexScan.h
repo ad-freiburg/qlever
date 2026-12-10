@@ -352,6 +352,12 @@ class IndexScan final : public Operation {
   std::optional<std::pair<bool, size_t>> sizeEstimateFromDroppedBlocks(
       const CompressedRelationMetadata& metadata) const;
 
+  // For a scan with two fixed columns, none of whose blocks lies completely in
+  // the scan, return the multiplicity of the second column in the relation of
+  // the first column, if that relation has an entry in the per-relation
+  // metadata. Otherwise return `std::nullopt`.
+  std::optional<float> col1MultiplicityIfNoBlockIsCompletelyInScan() const;
+
   qlm::string getCacheKeyImpl() const override;
 
   // If `ScanSpecAndBlocks` contains prefiltered `BlockMetadataRanges`, the
