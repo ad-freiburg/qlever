@@ -28,8 +28,8 @@ class ReusableBuffer {
   // type that fits into it and is not over-aligned (see the `static_assert` in
   // `getAs`), and it may provide the storage for objects of other types.
   std::unique_ptr<std::byte[]> data_;
-  // NOTE: `ResetWhenMoved`, so that a moved-from buffer is empty with the
-  // defaulted move operations.
+  // The size of `data_` in bytes. It is a `ResetWhenMoved`, so that a
+  // moved-from buffer is empty with the defaulted move operations.
   ResetWhenMoved<size_t, 0> numBytes_ = 0;
 
  public:
