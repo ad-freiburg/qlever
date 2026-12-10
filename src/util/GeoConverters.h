@@ -44,12 +44,12 @@ inline S2LatLng toS2LatLng(const util::geo::DPoint& point) {
 // Helper function to convert `libspatialjoin` `DLine` objects to `S2Polyline`.
 // Return the `S2Error` that describes the problem if the result would not be a
 // valid `S2Polyline` (e.g. because it has two adjacent identical vertices).
-// NOTE: `S2` itself checks the validity of a polyline only in debug builds
-// (where an invalid polyline leads to an uncatchable fatal error), and silently
-// accepts invalid polylines in release builds, similar to an `assert`. This
-// function deliberately checks the validity in all builds, such that invalid
-// input is consistently reported to the caller. In particular, adjacent
-// identical vertices are deliberately not removed.
+//
+// NOTE: The validity is checked explicitly and in all builds, and adjacent
+// identical vertices are deliberately not removed, so that invalid input is
+// always reported to the caller. `S2` itself checks the validity only in debug
+// builds (with an uncatchable fatal error) and silently accepts an invalid
+// polyline in release builds.
 inline std::variant<S2Polyline, S2Error> toS2Polyline(
     const util::geo::DLine& line) {
   AD_CORRECTNESS_CHECK(!line.empty());

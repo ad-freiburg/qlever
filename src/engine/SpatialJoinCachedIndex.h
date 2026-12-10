@@ -185,8 +185,9 @@ class SpatialJoinCachedIndex {
   // reuses all segments of `base`. The vector `baseRowOfNewRow` contains for
   // each row of `newTable` the row of the table of `base` that it corresponds
   // to (it inherits the shape of that row), or `NO_ROW` if the row is new.
-  // The new rows that contain a linestring are indexed in one new segment, in
-  // their order in `newTable` (see the overload below for a different order).
+  // The new rows that contain a valid linestring are indexed in one new
+  // segment, in their order in `newTable` (see the overload below for a
+  // different order).
   //
   // NOTE: The new segment uses the simplification of `base`. A row of `base`
   // that no row of `newTable` refers to becomes a dead shape. Each row of

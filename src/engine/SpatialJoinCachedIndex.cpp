@@ -24,12 +24,13 @@ namespace {
 // Return a human-readable representation of the given `row` of the `restable`,
 // with all `Id`s resolved to their actual values (IRIs, literals, numbers,
 // etc.). Used for warnings about invalid geometries.
+//
+// NOTE: The column indices are joined with a formatter (instead of a view of
+// the resolved strings), because `absl::StrJoin` iterates twice over a range
+// of strings, which would resolve each `Id` twice.
 std::string rowToString(const IdTableView<0>& restable, size_t row,
                         const Index& index) {
   LocalVocab localVocab{index.getImpl().allocator()};
-  // NOTE: We join the column indices with a formatter (instead of a view of the
-  // resolved strings), because `absl::StrJoin` iterates twice over a range of
-  // strings, which would resolve each `Id` twice.
   return absl::StrJoin(
       ql::views::iota(size_t{0}, restable.numColumns()), " ",
       [&restable, row, &index, &localVocab](std::string* out, size_t col) {
@@ -51,9 +52,9 @@ class SegmentBuilder {
   // Add the geometry of the given `row` to the segment (simplified if
   // `simplificationErrorInMeters` has a value) and return its shape id, or
   // return `std::nullopt` (and add nothing) if the row contains no linestring
-  // or an invalid one. For the first
-  // `MAX_NUM_LOGGED_INVALID_LINESTRINGS` invalid linestrings, log a warning
-  // that contains the complete row to make the offending entity easy to find.
+  // or an invalid one. For the first `MAX_NUM_LOGGED_INVALID_LINESTRINGS`
+  // invalid linestrings, log a warning that contains the complete row to make
+  // the offending entity easy to find.
   std::optional<int> addRow(const IdTableView<0>& restable, size_t row,
                             ColumnIndex col, const Index& index,
                             std::optional<double> simplificationErrorInMeters) {
@@ -106,7 +107,6 @@ class SegmentBuilder {
     return std::shared_ptr<const MutableS2ShapeIndex>{std::move(index_)};
   }
 };
-
 }  // namespace
 
 // ____________________________________________________________________________

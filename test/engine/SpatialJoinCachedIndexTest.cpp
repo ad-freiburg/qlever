@@ -362,6 +362,8 @@ TEST(SpatialJoinCachedIndex, GetPolylineGeometryTypeCheck) {
 // with the complete row (all `Id`s resolved, `UNDEF` for unbound variables) is
 // logged.
 TEST(SpatialJoinCachedIndex, InvalidLinestringIsSkipped) {
+  // Four linestrings, of which those of `<s2>` and `<s4>` have two adjacent
+  // identical points. All subjects except `<s4>` have a `<name>`.
   std::string kb =
       "<s1> <p> \"LINESTRING(1.5 2.5, 1.55 2.5)\""
       "^^<http://www.opengis.net/ont/geosparql#wktLiteral> . "
