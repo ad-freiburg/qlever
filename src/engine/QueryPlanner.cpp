@@ -2102,9 +2102,11 @@ void QueryPlanner::applyPrefiltersToIndexScans(
   }
 
   // Prefilter each seed scan of the group's own triples. These have a single
-  // node id below `numTripleNodes`; the plans of nested groups have higher ids.
+  // node id below `numTripleNodes`; the plans of nested groups have higher ids
+  // (with 64 triples there are none, and the shift would be undefined).
   for (auto& seed : seeds) {
-    if (seed._idsOfIncludedNodes >= (uint64_t{1} << numTripleNodes) ||
+    if ((numTripleNodes < 64 &&
+         seed._idsOfIncludedNodes >= (uint64_t{1} << numTripleNodes)) ||
         dynamic_cast<const IndexScan*>(seed._qet->getRootOperation().get()) ==
             nullptr) {
       continue;
