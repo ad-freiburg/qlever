@@ -1748,7 +1748,7 @@ void Visitor::visit(Parser::BaseDeclContext* ctx) {
   }
   auto iri =
       TripleComponent::Iri::fromStringRepresentation(visit(ctx->iriref()));
-  baseIri_ = qlever::util::ParsedUri{iri.getContent()};
+  baseIri_ = qlever::util::ParsedIri{iri.getContent()};
 }
 
 // ____________________________________________________________________________________

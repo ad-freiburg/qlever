@@ -1340,17 +1340,39 @@ TEST(SparqlExpression, stringOperators) {
   // `IRI()` does not unescape its argument, so the content of the resulting IRI
   // may contain a backslash. Resolving it against a base IRI must not read that
   // backslash as an escape sequence: `a\\u0062c` must not silently become
-  // `abc`. A backslash is not a valid URI character, so this is reported as an
-  // error instead.
-  EXPECT_ANY_THROW(checkIriOrUri(
-      IdOrLocalVocabEntryVec{U},
-      std::tuple{IdOrLocalVocabEntryVec{lit(R"(a\\u0062c)")},
-                 IdOrLocalVocabEntry{iriref("<http://example.com/hi/>")}}));
+  // `abc`. Arguments that are not valid IRI references are resolved leniently
+  // instead of crashing (regression test for #3560), and non-ASCII characters
+  // are valid in IRIs (regression test for #3885). Angle brackets can never be
+  // part of an IRI, so they make the result `UNDEF`.
+  auto unescapedIri = [](std::string_view s) {
+    return localVocabEntry(
+        ad_utility::triple_component::Iri::fromIrirefWithoutBrackets(s),
+        testContext().qec->getLocalVocabContext());
+  };
+  checkIriOrUri(
+      IdOrLocalVocabEntryVec{unescapedIri(R"(http://example.com/hi/a\u0062c)"),
+                             iriref("<http://example.com/hi/a b>"),
+                             iriref("<http://example.com/a%zz>"), U, U,
+                             iriref("<http://example.com/hi/escé>"),
+                             iriref("<http://example.com/escé>")},
+      std::tuple{IdOrLocalVocabEntryVec{lit(R"(a\\u0062c)"), lit("a b"),
+                                        lit("../a%zz"), lit("<"), lit("a>b"),
+                                        lit("escé"), lit("/escé")},
+                 IdOrLocalVocabEntry{iriref("<http://example.com/hi/>")}});
 
-  // The ParsedUriGetter::operator()(ValueId, ...) overload is required by the
+  // Without a base IRI, the argument is not resolved, but angle brackets can
+  // still never be part of an IRI.
+  checkIriOrUri(IdOrLocalVocabEntryVec{U, U, U, iriref("<a b>")},
+                std::tuple{IdOrLocalVocabEntryVec{lit("<"), lit(">"),
+                                                  lit("a<b"), lit("a b")},
+                           IdOrLocalVocabEntry{localVocabEntry(
+                               ad_utility::triple_component::Iri{},
+                               testContext().qec->getLocalVocabContext())}});
+
+  // The ParsedIriGetter::operator()(ValueId, ...) overload is required by the
   // Mixin interface but logically unreachable (the base IRI is always a
   // LocalVocabEntry). Verify it throws.
-  AD_EXPECT_THROW_WITH_MESSAGE(sparqlExpression::detail::ParsedUriGetter{}(
+  AD_EXPECT_THROW_WITH_MESSAGE(sparqlExpression::detail::ParsedIriGetter{}(
                                    ValueId::makeUndefined(), nullptr),
                                ::testing::HasSubstr("unreachable"));
 
