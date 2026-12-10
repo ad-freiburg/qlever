@@ -13,6 +13,7 @@
 #include "engine/QueryExecutionTree.h"
 #include "engine/SpatialJoinCachedIndex.h"
 #include "engine/VariableToColumnMap.h"
+#include "engine/operation/SortHelpers.h"
 #include "global/RuntimeParameters.h"
 #include "parser/GraphPatternOperation.h"
 #include "util/Algorithm.h"
@@ -125,6 +126,15 @@ Result Operation::runComputation(const ad_utility::Timer& timer,
       computeResult(computationMode == ComputationMode::LAZY_IF_SUPPORTED);
   AD_CONTRACT_CHECK(computationMode == ComputationMode::LAZY_IF_SUPPORTED ||
                     result.isFullyMaterialized());
+  // The actual sort order of the result may be more specific than the one that
+  // is guaranteed statically, but never less specific.
+  AD_CORRECTNESS_CHECK(
+      qlever::sortHelpers::isSortedBy(result.sortedBy(), getResultSortedOn()),
+      [this]() {
+        return absl::StrCat("The result of ", getDescriptor(),
+                            " is not sorted as guaranteed by "
+                            "`resultSortedOn()`.");
+      });
 
   checkCancellation();
   if constexpr (ad_utility::areExpensiveChecksEnabled) {
@@ -914,16 +924,7 @@ void Operation::getExternalValues(
 
 // _____________________________________________________________________________
 bool Operation::isSortedBy(ql::span<const ColumnIndex> sortColumns) const {
-  auto inputSortedOn = resultSortedOn();
-  if (sortColumns.size() > inputSortedOn.size()) {
-    return false;
-  }
-  for (size_t i = 0; i < sortColumns.size(); ++i) {
-    if (sortColumns[i] != inputSortedOn[i]) {
-      return false;
-    }
-  }
-  return true;
+  return qlever::sortHelpers::isSortedBy(resultSortedOn(), sortColumns);
 }
 
 // _____________________________________________________________________________

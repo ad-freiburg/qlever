@@ -458,8 +458,7 @@ class Operation : public std::enable_shared_from_this<Operation> {
   // 1. `getSizeEstimate()` becomes smaller. Operations that pick their
   //    algorithm based on the size estimates of their children may thus pick a
   //    different one than they would have during query planning, and with it a
-  //    different sort order (see
-  //    `OptionalJoin::isIndexNestedLoopJoinSuitable`). Every operation that
+  //    different sort order (see `Minus::resultSortedOn`). Every operation that
   //    relies on a property of a subtree it applied a limit to therefore has to
   //    restore that property afterwards. For a required sort order that means
   //    calling `QueryExecutionTree::createSortedTree` again; it is a no-op if
@@ -645,6 +644,12 @@ class Operation : public std::enable_shared_from_this<Operation> {
    * @brief Compute and return the columns on which the result will be sorted
    * @return The columns on which the result will be sorted.
    */
+  // NOTE: This is the sort order that is *guaranteed* statically and on which
+  // parents may rely without checking. The actual `Result::sortedBy()` of the
+  // computed result must start with these columns, but may be longer (e.g. if
+  // the operation chooses an algorithm at runtime). The guaranteed order should
+  // depend only on the structure of the tree, not on size estimates (a few
+  // operations, e.g. `Minus` and `ExistsJoin`, don't follow this rule yet).
   [[nodiscard]] virtual qlm::vector<ColumnIndex> resultSortedOn() const = 0;
 
   // get access to the generated warnings of this operation.

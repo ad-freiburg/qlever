@@ -90,7 +90,10 @@ Result Filter::computeResult(bool requestLaziness) {
     IdTable result = filterIdTable(subRes->sortedBy(), subRes->idTableView());
     AD_LOG_DEBUG << "Filter result computation done." << endl;
 
-    return {std::move(result), resultSortedOn(), subRes->getSharedLocalVocab()};
+    // A `FILTER` preserves the order of its input, which might be more specific
+    // than the `resultSortedOn()` of the input (see `Result::sortedBy()`).
+    return {std::move(result), subRes->sortedBy(),
+            subRes->getSharedLocalVocab()};
   }
 
   if (requestLaziness) {
@@ -127,7 +130,7 @@ Result Filter::computeResult(bool requestLaziness) {
 
   AD_LOG_DEBUG << "Filter result computation done." << endl;
 
-  return {std::move(result), resultSortedOn(), std::move(resultLocalVocab)};
+  return {std::move(result), subRes->sortedBy(), std::move(resultLocalVocab)};
 }
 
 // _____________________________________________________________________________
