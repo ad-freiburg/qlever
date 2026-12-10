@@ -2426,10 +2426,11 @@ TEST(RdfParserTest, strictIriValidationOfDeclarationsInFiles) {
     // Only the async parser parses a single file in parallel (the synchronous
     // `RdfMultifileParser` ignores `parseInParallel_`).
     boost::asio::thread_pool pool{defaultConcurrency};
-    absl::Cleanup joinPool = [&pool] { pool.join(); };
     RdfAsyncMultifileParser parser{
         pool.get_executor(), ad_utility::InputRangeTypeErased{std::move(specs)},
         encodedIriManager(), DEFAULT_PARSER_BUFFER_SIZE, settings};
+    // See the comment in `parseFromFileAsync` above.
+    absl::Cleanup joinPool = [&pool] { pool.join(); };
     return drainAsyncParser(parser, defaultConcurrency);
   };
   for (bool parseInParallel : {true, false}) {
