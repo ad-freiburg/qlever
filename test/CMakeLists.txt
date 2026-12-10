@@ -443,6 +443,8 @@ addLinkAndDiscoverTest(FoldedValueIdTest qlever_util)
 
 addLinkAndDiscoverTest(TieTest qlever_util)
 
+addLinkAndDiscoverTest(LexicographicLessTest qlever_util)
+
 addLinkAndDiscoverTest(DatatypeTest qlever_util)
 
 addLinkAndDiscoverTestNoLibs(LambdaHelpersTest)

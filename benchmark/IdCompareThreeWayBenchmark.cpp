@@ -7,17 +7,21 @@
 // You may not use this file except in compliance with the Apache 2.0 License,
 // which can be found in the `LICENSE` file at the root of the QLever project.
 
-// Measure the comparison of `Id`s (`IdBase::compareThreeWay`) in the loops
-// where it matters: the sort of an `IdTable` by several columns and a zipper
-// join (both with the real functions of the engine), sorting a vector of `Id`s,
-// the plain comparison of two `Id`s, the lexicographic comparison of triples
-// via `std::tie` and via `ad_utility::tie`, comparisons where one `Id` is of
-// type `LocalVocabIndex` (the rare case), and the functions of
-// `LocatedTriples.cpp` that compare `Id`s.
+// Measure the comparison of `Id`s (`IdBase::compareThreeWay` and the operators
+// `<`, `<=`, `>`, `>=` and `==`) in the loops where it matters: the sort of an
+// `IdTable` by one or several columns, the zipper join and the galloping join
+// (all with the real functions of the engine), sorting a vector of `Id`s, the
+// plain comparison of two `Id`s, the comparison of neighbouring `Id`s from few
+// distinct values (where a branch on their equality is hard to predict), the
+// lexicographic comparison of triples via `std::tie` and via
+// `ad_utility::tie`, comparisons where one `Id` is of type `LocalVocabIndex`
+// (the rare case), and the functions of `LocatedTriples.cpp` that compare
+// `Id`s.
 
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <random>
 #include <string>
 #include <tuple>
@@ -36,6 +40,7 @@
 #include "util/CancellationHandle.h"
 #include "util/CompilerExtensions.h"
 #include "util/GlobalExecutor.h"
+#include "util/LexicographicLess.h"
 #include "util/Log.h"
 #include "util/Tie.h"
 #include "util/TransparentFunctors.h"
@@ -233,6 +238,93 @@ AD_NO_INLINE size_t zipperJoin(const std::vector<Id>& left,
   return count;
 }
 
+// `numIds` `Id`s (`Int` and `VocabIndex`) from only four distinct values, so
+// that about every fourth pair of neighbours is equal. Then a branch on the
+// equality of two neighbours is mispredicted often.
+std::vector<Id> makeIdsWithFewValues(std::mt19937_64& gen) {
+  std::uniform_int_distribution<uint64_t> value(0, 3);
+  std::vector<Id> ids;
+  ids.reserve(numIds);
+  for (size_t i = 0; i < numIds; ++i) {
+    uint64_t v = value(gen);
+    ids.push_back(v % 2 == 0 ? Id::makeFromInt(static_cast<int64_t>(v))
+                             : Id::makeFromVocabIndex(VocabIndex::make(v)));
+  }
+  return ids;
+}
+
+// Apply `comparison` to all pairs of neighbours in `ids` and return how often
+// it returned `true`.
+template <typename Comparison>
+AD_NO_INLINE size_t countNeighbours(const std::vector<Id>& ids,
+                                    Comparison comparison) {
+  size_t count = 0;
+  for (size_t i = 0; i + 1 < ids.size(); ++i) {
+    count += comparison(ids[i], ids[i + 1]);
+  }
+  return count;
+}
+
+// A sorted column of `n` `Id`s from `numValues` distinct values.
+std::vector<Id> makeSortedColumn(size_t n, uint64_t numValues,
+                                 std::mt19937_64& gen) {
+  std::uniform_int_distribution<uint64_t> value(0, numValues - 1);
+  std::vector<Id> column;
+  column.reserve(n);
+  for (size_t i = 0; i < n; ++i) {
+    column.push_back(Id::makeFromVocabIndex(VocabIndex::make(value(gen))));
+  }
+  std::sort(column.begin(), column.end());
+  return column;
+}
+
+// The zipper join and the galloping join of two sorted ranges with the given
+// `lessThan`, return the number of matches.
+template <typename Range, typename LessThan>
+AD_NO_INLINE size_t zipperJoinWith(const Range& left, const Range& right,
+                                   LessThan lessThan) {
+  size_t count = 0;
+  [[maybe_unused]] auto numOutOfOrder = ad_utility::zipperJoinWithUndef(
+      left, right, lessThan, [&count](auto, auto) { ++count; },
+      ad_utility::noop, ad_utility::noop);
+  return count;
+}
+
+template <typename Range, typename LessThan>
+AD_NO_INLINE size_t gallopingJoinWith(const Range& smaller, const Range& larger,
+                                      LessThan lessThan) {
+  size_t count = 0;
+  ad_utility::gallopingJoin(smaller, larger, lessThan,
+                            [&count](auto, auto) { ++count; });
+  return count;
+}
+
+// A table with two columns and `numRows` rows, sorted lexicographically. The
+// first column has `1000` distinct values, the second one `numValues2`.
+IdTable makeSortedTwoColumnTable(std::mt19937_64& gen, uint64_t numValues2) {
+  std::uniform_int_distribution<uint64_t> first(0, 999);
+  std::uniform_int_distribution<uint64_t> second(0, numValues2 - 1);
+  IdTable table{2, ad_utility::makeUnlimitedAllocator<Id>()};
+  table.resize(numRows);
+  for (size_t i = 0; i < numRows; ++i) {
+    table(i, 0) = Id::makeFromVocabIndex(VocabIndex::make(first(gen)));
+    table(i, 1) = Id::makeFromInt(static_cast<int64_t>(second(gen)));
+  }
+  std::array<ColumnIndex, 2> sortColumns{0, 1};
+  IdTableUtils::sort(table, sortColumns,
+                     SortConfig{ad_utility::globalExecutor()});
+  return table;
+}
+
+// Sort a copy of `table` by the `sortColumns`, return the number of rows.
+AD_NO_INLINE size_t sortCopyBy(const IdTable& table,
+                               ql::span<const ColumnIndex> sortColumns) {
+  IdTable copy = table.clone();
+  IdTableUtils::sort(copy, sortColumns,
+                     SortConfig{ad_utility::globalExecutor()});
+  return copy.numRows();
+}
+
 // Random `IdTriple`s with the rows of `randomRow` and a fixed graph.
 std::vector<IdTriple<0>> makeIdTriples(size_t n, std::mt19937_64& gen) {
   std::vector<IdTriple<0>> triples;
@@ -291,6 +383,88 @@ class IdCompareThreeWayBenchmark : public BenchmarkInterface {
   BenchmarkResults runAllBenchmarks() final {
     BenchmarkResults results{};
     std::mt19937_64 gen{42};
+    {
+      const auto ids = makeIdsWithFewValues(gen);
+      auto& group = results.addGroup(
+          "10 million Ids from 4 distinct values, compare neighbours");
+      auto add = [&group, &ids](std::string name, auto comparison) {
+        group.addMeasurement(name, [&ids, comparison] {
+          AD_LOG_INFO << "Count " << countNeighbours(ids, comparison)
+                      << std::endl;
+        });
+      };
+      add("a < b", std::less<>{});
+      add("a > b", std::greater<>{});
+      add("a <= b", std::less_equal<>{});
+      add("a >= b", std::greater_equal<>{});
+      add("a == b", std::equal_to<>{});
+      add("compareThreeWay(a, b) < 0", [](const Id& a, const Id& b) {
+        return ql::compareThreeWay(a, b) < 0;
+      });
+    }
+    {
+      auto& group = results.addGroup("Joins of sorted columns");
+      auto addZipperJoin = [&group, &gen](std::string description,
+                                          uint64_t numValues) {
+        auto left = makeSortedColumn(numIds, numValues, gen);
+        auto right = makeSortedColumn(numIds, numValues, gen);
+        group.addMeasurement(
+            "zipperJoinWithUndef, 2 x 10 million Ids, " + description,
+            [left = std::move(left), right = std::move(right)] {
+              AD_LOG_INFO << "Matches "
+                          << zipperJoinWith(left, right, ql::ranges::less{})
+                          << std::endl;
+            });
+      };
+      addZipperJoin("20 million values", 2 * numIds);
+      addZipperJoin("2.5 million values", numIds / 4);
+
+      auto smaller = makeSortedColumn(numIds / 100, 2 * numIds, gen);
+      auto larger = makeSortedColumn(numIds, 2 * numIds, gen);
+      group.addMeasurement(
+          "gallopingJoin, 100 thousand and 10 million Ids",
+          [smaller = std::move(smaller), larger = std::move(larger)] {
+            AD_LOG_INFO << "Matches "
+                        << gallopingJoinWith(smaller, larger,
+                                             ql::ranges::less{})
+                        << std::endl;
+          });
+    }
+    {
+      // The engine joins on several columns with
+      // `ad_utility::lexicographicLess`, `ql::ranges::lexicographical_compare`
+      // is measured for comparison.
+      auto& group = results.addGroup("Joins of tables with two join columns");
+      const auto left = makeSortedTwoColumnTable(gen, 10'000);
+      const auto right = makeSortedTwoColumnTable(gen, 10'000);
+      auto add = [&group, &left, &right](std::string name, auto lessThan) {
+        group.addMeasurement("zipperJoinWithUndef, 2 x 5 million rows, " + name,
+                             [&left, &right, lessThan] {
+                               auto l = left.asStaticView<2>();
+                               auto r = right.asStaticView<2>();
+                               AD_LOG_INFO << "Matches "
+                                           << zipperJoinWith(l, r, lessThan)
+                                           << std::endl;
+                             });
+      };
+      add("ad_utility::lexicographicLess", ad_utility::lexicographicLess);
+      add("ql::ranges::lexicographical_compare",
+          ql::ranges::lexicographical_compare);
+    }
+    {
+      auto& group = results.addGroup("IdTableUtils::sort, 5 million rows");
+      IdTable table = makeSortedTwoColumnTable(gen, 1'000'000);
+      std::shuffle(table.begin(), table.end(), gen);
+      auto add = [&group, &table](std::string name,
+                                  std::vector<ColumnIndex> sortColumns) {
+        group.addMeasurement(name, [&table, sortColumns] {
+          AD_LOG_INFO << "Sorted " << sortCopyBy(table, sortColumns)
+                      << std::endl;
+        });
+      };
+      add("by column 0", {0});
+      add("by columns 0, 1", {0, 1});
+    }
     // Every data set only lives in its own scope, so that the largest one (the
     // pairs of triples, about 3 GB with the split layout) is never in memory
     // together with the others. `addMeasurement` measures right away.

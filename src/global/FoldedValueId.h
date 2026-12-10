@@ -156,6 +156,14 @@ class ValueId : public qlever::IdBase<ValueId, uint64_t, uint64_t, uint8_t> {
     return ql::compareThreeWay(_bits, other._bits);
   }
 
+  // Return true iff this `Id` is smaller than the `other` one, consistently
+  // with `compareBitwiseImpl` above. This is a single comparison without a
+  // branch, while `compareBitwiseImpl(other) < 0` is compiled by GCC into a
+  // branch on the equality of the bits.
+  [[nodiscard]] constexpr bool lessBitwiseImpl(const ValueId& other) const {
+    return _bits < other._bits;
+  }
+
   // Private constructor that implicitly converts from the underlying
   // representation. Used in the implementation of the static factory methods
   // `fromBits()` etc.

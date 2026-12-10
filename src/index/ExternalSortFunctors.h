@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "backports/span.h"
+#include "backports/three_way_comparison.h"
 #include "engine/idTable/CompressedExternalIdTable.h"
 #include "global/Id.h"
 #include "index/ConstantsIndexBuilding.h"
@@ -90,14 +91,22 @@ struct SortByColumns {
   // Default constructor for template requirements.
   SortByColumns() = default;
 
+  // Compare all but the last column via `compareThreeWay`, which is a single
+  // comparison per column, while `!=` followed by `<` is two of them.
   template <typename T1, typename T2>
   bool operator()(const T1& a, const T2& b) const {
-    for (auto col : sortColumns_) {
-      if (a[col] != b[col]) {
-        return a[col] < b[col];
+    if (sortColumns_.empty()) {
+      return false;
+    }
+    for (size_t i = 0; i + 1 < sortColumns_.size(); ++i) {
+      const auto col = sortColumns_[i];
+      auto order = ql::compareThreeWay(a[col], b[col]);
+      if (order != 0) {
+        return order < 0;
       }
     }
-    return false;
+    const auto lastCol = sortColumns_.back();
+    return a[lastCol] < b[lastCol];
   }
 };
 
