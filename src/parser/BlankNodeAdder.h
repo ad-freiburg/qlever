@@ -69,12 +69,11 @@ struct BlankNodeAdder {
   Id getBlankNodeIndexForLabelWithoutPrefix(std::string_view label);
 
   // Resolve a `TripleComponent` that was produced by one of the RDF parsers
-  // (see `RdfParser.h`). Those represent blank nodes as plain strings (all
-  // other components are strongly typed), so a `TripleComponent` that holds a
-  // string is converted via `getBlankNodeIndex`, and all others are passed
-  // through unchanged. Every consumer of parsed triples has to call this (or
-  // handle blank nodes itself), because the conversions in
-  // `TripleComponentConversions.h` reject strings.
+  // (see `RdfParser.h`). A `BlankNode` is converted via
+  // `getBlankNodeIndex`, and all other components are passed through
+  // unchanged. Every consumer of parsed triples has to call this (or handle
+  // blank nodes itself), because the conversions in
+  // `TripleComponentConversions.h` reject blank nodes.
   TripleComponent resolveParsedComponent(TripleComponent&& tripleComponent);
 };
 
