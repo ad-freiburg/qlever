@@ -1126,9 +1126,8 @@ Operation::pushDownRuntimeJoinFilterToChild(
   // (see `Service::precomputeSiblingResult`), which would consume the scan
   // ahead of the join.
   for (size_t i = 0; i < children.size(); ++i) {
-    const auto& sibling = children.at(i);
-    if (i != childIndex && sibling != nullptr &&
-        Service::mayPrecomputeSibling(sibling->getRootOperation())) {
+    if (i != childIndex &&
+        Service::mayPrecomputeSibling(children.at(i)->getRootOperation())) {
       return std::nullopt;
     }
   }

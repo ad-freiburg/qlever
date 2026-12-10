@@ -1003,20 +1003,20 @@ std::shared_ptr<IndexScan> IndexScan::getIfSupportsPrefilteredJoin(
 // _____________________________________________________________________________
 std::optional<Operation::TreeAndScanForRuntimeJoinFilter>
 IndexScan::makeTreeWithRuntimeJoinFilter(const Variable& variable) const {
-  // The blocks can only be restricted by the first variable of the scan.
-  // Small scans are fully materialized by most joins, which ignores the
-  // filter, so don't bother. A scan restricted by another filter keeps that
-  // one. A `LIMIT` is already handled by `tryMakeTreeWithRuntimeJoinFilter`.
-  if (numVariables_ == 0 || runtimeJoinFilter_) {
-    return std::nullopt;
-  }
-  const auto& firstVariable = *getPermutedTriple()[3 - numVariables_];
+  // A scan without variables reads at most one block (but may be sorted on its
+  // graph column). Small scans are fully materialized by most joins, which
+  // ignores the filter, so don't bother. A scan restricted by another filter
+  // keeps that one.
   size_t minSize = getRuntimeParameter<
       &RuntimeParameters::lazyIndexScanMaxSizeMaterialization_>();
-  if (!firstVariable.isVariable() || firstVariable.getVariable() != variable ||
-      sizeEstimate_ < minSize) {
+  if (numVariables_ == 0 || runtimeJoinFilter_ || sizeEstimate_ < minSize) {
     return std::nullopt;
   }
+  // `tryMakeTreeWithRuntimeJoinFilter` has checked that this scan is sorted on
+  // `variable`, so it is the first variable of the scan, by which the blocks
+  // can be restricted.
+  AD_CORRECTNESS_CHECK(getPermutedTriple()[3 - numVariables_]->getVariable() ==
+                       variable);
   auto tree = _executionContext->makeShared<QueryExecutionTree>(
       _executionContext, cloneImpl());
   auto scan = std::dynamic_pointer_cast<IndexScan>(tree->getRootOperation());

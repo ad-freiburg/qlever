@@ -26,6 +26,7 @@
 #include "engine/operation/OptionalJoin.h"
 #include "engine/operation/RuntimeJoinFilter.h"
 #include "engine/operation/Service.h"
+#include "engine/operation/Sort.h"
 #include "engine/sparqlExpressions/LiteralExpression.h"
 #include "engine/sparqlExpressions/RelationalExpressions.h"
 
@@ -454,10 +455,11 @@ TEST_P(RuntimeJoinFilterTest, bind) {
 }
 
 // A `Bind` that is rebuilt differently from what `cloneWithNewChildren` is
-// asked for: either with its old child or with another target variable.
+// asked for: with its old child, with another target variable, or with another
+// sort order.
 class BindWithBrokenRebuild : public Bind {
  public:
-  enum struct Mode { KeepOldChild, OtherTarget };
+  enum struct Mode { KeepOldChild, OtherTarget, OtherSorting };
 
   BindWithBrokenRebuild(QueryExecutionContext* qec,
                         std::shared_ptr<QueryExecutionTree> subtree,
@@ -472,6 +474,13 @@ class BindWithBrokenRebuild : public Bind {
       const override {
     if (mode_ == Mode::KeepOldChild) {
       return std::make_unique<Bind>(getExecutionContext(), subtree_, bind_);
+    }
+    if (mode_ == Mode::OtherSorting) {
+      auto sorted = ad_utility::makeExecutionTree<Sort>(
+          getExecutionContext(), std::move(children.at(0)),
+          qlm::vector<ColumnIndex>{{1}, allocator()});
+      return std::make_unique<Bind>(getExecutionContext(), std::move(sorted),
+                                    bind_);
     }
     auto bind = bind_;
     bind._target = V{"?otherTarget"};
@@ -488,7 +497,8 @@ class BindWithBrokenRebuild : public Bind {
 // _____________________________________________________________________________
 TEST_P(RuntimeJoinFilterTest, notForwardedIfRebuildDiffers) {
   using Mode = BindWithBrokenRebuild::Mode;
-  for (auto mode : {Mode::KeepOldChild, Mode::OtherTarget}) {
+  for (auto mode :
+       {Mode::KeepOldChild, Mode::OtherTarget, Mode::OtherSorting}) {
     checkSameResult(
         [this, mode]() {
           parsedQuery::Bind bind{
@@ -593,6 +603,47 @@ TEST_P(RuntimeJoinFilterTest, newOperationsAreNotStoredInCache) {
   EXPECT_FALSE(newTree->scan_->canResultBeCached());
 }
 
+// _____________________________________________________________________________
+TEST_P(RuntimeJoinFilterTest, notForwardedToUnsortedSubtree) {
+  // The scan is sorted on `?x`, not on `?y`.
+  auto scanTree = scan("<p>", "?y");
+  EXPECT_FALSE(Operation::tryMakeTreeWithRuntimeJoinFilter(*scanTree, V{"?y"})
+                   .has_value());
+  // The subtree doesn't contain the variable.
+  EXPECT_FALSE(
+      Operation::tryMakeTreeWithRuntimeJoinFilter(*scanTree, V{"?notThere"})
+          .has_value());
+  // The subtree isn't sorted at all.
+  auto unsorted = ad_utility::makeExecutionTree<ValuesForTesting>(
+      qec_, makeIdTable({iri("<a>"), iri("<b>")}),
+      std::vector<std::optional<V>>{V{"?x"}}, false,
+      std::vector<ColumnIndex>{});
+  EXPECT_FALSE(Operation::tryMakeTreeWithRuntimeJoinFilter(*unsorted, V{"?x"})
+                   .has_value());
+}
+
+// _____________________________________________________________________________
+TEST_P(RuntimeJoinFilterTest, innerJoinForwardsToRightChildIfLeftFails) {
+  checkSameResult(
+      [this]() {
+        // A subtree with a `LIMIT` can't be restricted.
+        auto limited = trueFilter(scan("<p>", "?y"));
+        limited->applyLimitOffset(LimitOffsetClause{100}, false);
+        auto inner = ad_utility::makeExecutionTree<Join>(
+            qec_, limited, trueFilter(scan("<r>", "?z")), 0, 0);
+        // The child with the `LIMIT` has to be the left one.
+        EXPECT_FALSE(inner->getRootOperation()
+                         ->getChildren()
+                         .at(0)
+                         ->getRootOperation()
+                         ->getLimitOffset()
+                         .isUnconstrained());
+        return ad_utility::makeExecutionTree<OptionalJoin>(qec_, left(),
+                                                           std::move(inner));
+      },
+      Expect::FewerBlocks);
+}
+
 #ifndef QLEVER_REDUCED_FEATURE_SET_FOR_CPP17
 // _____________________________________________________________________________
 TEST_P(RuntimeJoinFilterTest, notForwardedToSiblingOfService) {
@@ -614,6 +665,14 @@ TEST_P(RuntimeJoinFilterTest, notForwardedToSiblingOfService) {
   EXPECT_FALSE(
       Operation::tryMakeTreeWithRuntimeJoinFilter(*optionalJoin, V{"?x"})
           .has_value());
+  // A `SERVICE` below a `Sort` with a `LIMIT` doesn't precompute its sibling.
+  auto sortedService = ad_utility::makeExecutionTree<Sort>(
+      qec_, service, qlm::vector<ColumnIndex>{{0}, qec_->getAllocator()});
+  sortedService->applyLimitOffset(LimitOffsetClause{1}, false);
+  auto limitedJoin = ad_utility::makeExecutionTree<OptionalJoin>(
+      qec_, filteredScan, sortedService);
+  EXPECT_TRUE(Operation::tryMakeTreeWithRuntimeJoinFilter(*limitedJoin, V{"?x"})
+                  .has_value());
   // Without the `SERVICE`, the filter is forwarded.
   auto otherJoin = ad_utility::makeExecutionTree<OptionalJoin>(
       qec_, filteredScan, scan("<r>", "?z"));
