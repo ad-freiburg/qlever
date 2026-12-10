@@ -442,8 +442,10 @@ class GeoVocabulary {
   // files of the `sj::GeometryStore`.
   static FileSuffixes fileSuffixes() {
     FileSuffixes suffixes = UnderlyingVocabulary::fileSuffixes();
-    // NOTE: The explicit `std::string` avoids a false positive
-    // `-Warray-bounds` of GCC 13 for `emplace_back(geoInfoSuffix)`.
+    // NOTE: Reserving the final size and the explicit `std::string` avoid
+    // false positive `-Warray-bounds` of GCC 16 and GCC 13 for appending to
+    // the vector of the underlying vocabulary.
+    suffixes.reserve(suffixes.size() + 1 + geometryStoreTypes.size());
     suffixes.push_back(std::string{geoInfoSuffix});
     for (std::string_view type : geometryStoreTypes) {
       suffixes.push_back(absl::StrCat(geometryStoreInfix, type));
