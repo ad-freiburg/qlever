@@ -199,7 +199,18 @@ TEST(UrlParserTest, uriToIri) {
   EXPECT_EQ(uriToIri("/%C3%A9%A9"), "/é%A9");
   EXPECT_EQ(uriToIri("/%EF%BF%BE%F0%9F%BF%BF%EE%80%80"),
             "/%EF%BF%BE%F0%9F%BF%BF%EE%80%80");
+  // The boundaries of the allowed ranges: a C1 control character (U+0085), a
+  // non-character between two ranges (U+FDD0), and a private use character
+  // after the last range (U+F0000) stay encoded, characters of the two middle
+  // ranges (U+FA00, U+FF01) are decoded.
+  EXPECT_EQ(uriToIri("/%C2%85%EF%B7%90%F3%B0%80%80"),
+            "/%C2%85%EF%B7%90%F3%B0%80%80");
+  EXPECT_EQ(uriToIri("/%EF%A8%80%EF%BC%81"), "/\xEF\xA8\x80\xEF\xBC\x81");
+  // The other bidirectional formatting characters (U+200E, U+200F) also stay
+  // encoded.
+  EXPECT_EQ(uriToIri("/%E2%80%8E%E2%80%8F"), "/%E2%80%8E%E2%80%8F");
   // A `%` that does not start a percent-encoding is kept.
   EXPECT_EQ(uriToIri("/%4"), "/%4");
   EXPECT_EQ(uriToIri("/%zz%C3%A9"), "/%zzé");
+  EXPECT_EQ(uriToIri("/%Az%C3%A9"), "/%Azé");
 }
