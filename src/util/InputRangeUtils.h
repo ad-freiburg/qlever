@@ -58,7 +58,8 @@ struct CachingTransformInputRange
   // NOTE: We deliberately declare `view_` before `transformation_` so that
   // `transformation_` is destroyed after `view_`. That way, a `transformation_`
   // may own resources that `view_` depends on. For example, the transformation
-  // in `Sort::computeResultExternal` owns a `sorter`, to which the view also
+  // in `SortContext::sortExternally` (see `SortHelpers.cpp`) owns a `sorter`,
+  // to which the view also
   // has a reference. Destroying the transformation (and hence the `sorter`)
   // first might then lead to a segmentation fault when the view is still busy
   // and tries to access the `sorter`.

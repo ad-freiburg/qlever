@@ -645,6 +645,10 @@ class Operation : public std::enable_shared_from_this<Operation> {
    * @brief Compute and return the columns on which the result will be sorted
    * @return The columns on which the result will be sorted.
    */
+  // NOTE: This is the sort order that is *guaranteed* statically and on which
+  // parents may rely without checking. The actual `Result::sortedBy()` of the
+  // computed result must start with these columns, but may be longer (e.g. if
+  // the operation chooses an algorithm at runtime).
   [[nodiscard]] virtual qlm::vector<ColumnIndex> resultSortedOn() const = 0;
 
   // get access to the generated warnings of this operation.

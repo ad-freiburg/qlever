@@ -239,6 +239,19 @@ TEST(Sort, SimpleMemberFunctions) {
   }
 }
 
+// Test that `Sort::makeCacheKey` yields the cache key of a `Sort`.
+TEST(Sort, makeCacheKey) {
+  auto alloc = ad_utility::testing::makeAllocator();
+  EXPECT_EQ(
+      Sort::makeCacheKey(std::vector<ColumnIndex>{2, 0}, "subtree", alloc),
+      "SORT(internal) on columns:asc(2) asc(0) \nsubtree");
+
+  Sort s = makeSort(makeIdTableFromVector({{0, 1}, {0, 2}}), {1, 0});
+  EXPECT_EQ(s.getCacheKey(),
+            Sort::makeCacheKey(std::vector<ColumnIndex>{1, 0},
+                               s.getChildren().at(0)->getCacheKey(), alloc));
+}
+
 // _____________________________________________________________________________
 TEST(Sort, checkSortedCloneIsProperlyHandled) {
   {
@@ -346,7 +359,7 @@ TEST(Sort, cloneKeepsHiddenVariablesHidden) {
 
 // Test external sorting with lazy input (multiple IdTable blocks). The test
 // uses 4 blocks where block 3 exceeds the threshold, so block 4 exercises the
-// "remaining blocks" loop in `computeResultExternal`.
+// "remaining blocks" loop in `SortContext::sortExternally`.
 TEST(Sort, externalSortLazyInput) {
   // The inputs of this test are so small that the memory limit of the external
   // sorter would report false positives.
@@ -534,6 +547,49 @@ TEST(Sort, inMemorySortMaterializedInput) {
         ad_utility::tie(table(i - 1, 0), table(i - 1, 1), table(i - 1, 2)) <=
         ad_utility::tie(table(i, 0), table(i, 1), table(i, 2));
     EXPECT_TRUE(isLessOrEqual) << "Row " << i << " is not in order";
+  }
+}
+
+// Test that a `Sort` passes the result of its subtree through without copying
+// it if that result is already sorted by the sort columns.
+TEST(Sort, alreadySortedInputIsPassedThrough) {
+  auto qec = ad_utility::testing::getQec();
+  std::vector<std::optional<Variable>> vars = {Variable{"?0"}, Variable{"?1"}};
+  for (bool forceFullyMaterialized : {true, false}) {
+    qec->getQueryTreeCache().clearAll();
+    auto subtree = ad_utility::makeExecutionTree<ValuesForTesting>(
+        qec, makeIdTableFromVector({{1, 5}, {2, 4}, {3, 3}}), vars, false,
+        std::vector<ColumnIndex>{0, 1}, makeLocalVocab(), std::nullopt,
+        forceFullyMaterialized);
+    Sort sort{qec, subtree, colIndices({0})};
+    auto result = sort.getResult(false, ComputationMode::LAZY_IF_SUPPORTED);
+    EXPECT_EQ(sort.runtimeInfo().details_["input-was-already-sorted"], true);
+    // The actual sort order of the input is kept.
+    EXPECT_THAT(result->sortedBy(), ::testing::ElementsAre(0, 1));
+    auto expected = makeIdTableFromVector({{1, 5}, {2, 4}, {3, 3}});
+    if (forceFullyMaterialized) {
+      EXPECT_EQ(result->idTableView(), expected);
+      // The table is shared with the (cached) result of the subtree.
+      auto subtreeResult = subtree->getResult();
+      EXPECT_EQ(result->idTableView().getColumn(0).data(),
+                subtreeResult->idTableView().getColumn(0).data());
+    } else {
+      ASSERT_FALSE(result->isFullyMaterialized());
+      EXPECT_EQ(aggregateTables(result->idTables(), 2).first, expected);
+    }
+
+    // If a fully materialized result is requested, a lazy input is
+    // materialized.
+    qec->getQueryTreeCache().clearAll();
+    Sort materializingSort{qec, subtree, colIndices({0})};
+    auto materialized =
+        materializingSort.getResult(false, ComputationMode::FULLY_MATERIALIZED);
+    EXPECT_EQ(
+        materializingSort.runtimeInfo().details_["input-was-already-sorted"],
+        true);
+    ASSERT_TRUE(materialized->isFullyMaterialized());
+    EXPECT_THAT(materialized->sortedBy(), ::testing::ElementsAre(0, 1));
+    EXPECT_EQ(materialized->idTableView(), expected);
   }
 }
 
