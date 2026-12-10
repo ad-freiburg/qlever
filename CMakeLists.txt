@@ -689,6 +689,22 @@ FetchContent_Declare(
 )
 
 ################################
+# IPS⁴o, in-place parallel super scalar samplesort
+################################
+# NOTE: Only the headers of IPS⁴o are used, via the target `qlever_ips4o`
+# below. Its own `CMakeLists.txt` is not used (`SOURCE_SUBDIR` points to a
+# directory without one), because it would add `-march=native` to all of
+# QLever and require TBB.
+FetchContent_Declare(
+        ips4o
+        GIT_REPOSITORY https://github.com/ips4o/ips4o.git
+        GIT_TAG 1ceaeda624fb098b0be499a26412af1654cdc8e6 # master branch from 2026/11/30
+        SOURCE_SUBDIR include
+        SYSTEM
+        EXCLUDE_FROM_ALL
+)
+
+################################
 # ABSEIL
 ################################
 set(ABSL_ENABLE_INSTALL ON)
@@ -831,7 +847,26 @@ if (EMSCRIPTEN)
     # and profiled with source information in the browser dev tools.
     add_link_options("$<$<CONFIG:Debug,RelWithDebInfo>:-g>")
 endif ()
-FetchContent_MakeAvailable(googletest ctre abseil fsst nlohmann-json yaml-cpp antlr range-v3 spatialjoin uriparser opentelemetry-cpp s2 re2)
+FetchContent_MakeAvailable(googletest ctre abseil fsst nlohmann-json yaml-cpp antlr range-v3 spatialjoin uriparser opentelemetry-cpp s2 re2 ips4o)
+
+# The headers of IPS⁴o (see above), see `src/util/ips4oOnExecutor/`. IPS⁴o
+# includes `<tbb/concurrent_queue.h>`, which is replaced by a small header of
+# QLever in `tbbShim/` (see there), so that QLever does not depend on TBB.
+# IPS⁴o also uses 128-bit atomics. On x86-64, they need the 128-bit
+# compare-and-swap (`-mcx16`, which all but the very first x86-64 CPUs have).
+# GCC implements them by calls to `libatomic` (also with `-mcx16`), which is
+# not needed (and does not exist) on macOS and with Emscripten.
+add_library(qlever_ips4o INTERFACE)
+target_include_directories(qlever_ips4o SYSTEM INTERFACE
+        ${ips4o_SOURCE_DIR}/include
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/util/ips4oOnExecutor/tbbShim)
+if (CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+    target_compile_options(qlever_ips4o INTERFACE -mcx16)
+endif ()
+target_link_libraries(qlever_ips4o INTERFACE Threads::Threads)
+if (NOT APPLE AND NOT EMSCRIPTEN)
+    target_link_libraries(qlever_ips4o INTERFACE atomic)
+endif ()
 
 # The library `pb_util_geo` of `spatialjoin` uses the JSON writer of
 # `pb_util_json`, but does not link against it. With `BUILD_SHARED_LIBS`, the

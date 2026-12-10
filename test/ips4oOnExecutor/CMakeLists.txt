@@ -1,0 +1,3 @@
+addLinkAndDiscoverTestNoLibs(ExecutorThreadPoolTest qlever_util)
+
+addLinkAndDiscoverTestNoLibs(Ips4oSortTest qlever_util)
