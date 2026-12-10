@@ -656,7 +656,17 @@ std::pair<bool, size_t> IndexScan::computeSizeEstimate() const {
 std::optional<std::pair<bool, size_t>> IndexScan::sizeEstimateFromDroppedBlocks(
     const CompressedRelationMetadata& metadata) const {
   // All blocks of the relation, and the ranges of them that were kept.
-  auto allBlocks = getScanSpecAndBlocks().getBlockMetadataSpan();
+  //
+  // NOTE: After an update, the block metadata consists of several contiguous
+  // chunks (see `LocatedTriplesPerBlock::getAugmentedMetadata`). The pointer
+  // arithmetic below needs the blocks of the relation in one chunk, otherwise
+  // the caller sums the kept blocks.
+  auto allBlockRanges = getScanSpecAndBlocks().blockMetadata_;
+  if (allBlockRanges.size() != 1) {
+    return std::nullopt;
+  }
+  BlockMetadataSpan allBlocks{allBlockRanges.front().begin(),
+                              allBlockRanges.front().end()};
   const auto& keptRanges = scanSpecAndBlocks_.blockMetadata_;
   size_t numKept = scanSpecAndBlocks_.sizeBlockMetadata_;
   AD_CORRECTNESS_CHECK(!allBlocks.empty());
