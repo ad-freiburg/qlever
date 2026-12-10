@@ -18,6 +18,7 @@
 #include "engine/sparqlExpressions/StdevExpression.h"
 #include "global/Id.h"
 #include "parser/data/GraphRef.h"
+#include "parser/data/Literal.h"
 #include "parser/sparqlParser/DatasetClause.h"
 #include "util/Allocator.h"
 #include "util/ContainersWithAllocator.h"
@@ -67,6 +68,18 @@ class SparqlQleverVisitor {
   using Parser = SparqlAutomaticParser;
   using ExpressionPtr = sparqlExpression::SparqlExpression::Ptr;
   using IntOrDouble = std::variant<int64_t, double>;
+
+  // A numeric literal of SPARQL, with its value and its text as it was written
+  // in the query. The text is needed, because printing the value might yield a
+  // literal with a different datatype or value when it is parsed again (for
+  // example, `1.0` is printed as the integer `1`).
+  struct NumericLiteral {
+    IntOrDouble value_;
+    std::string text_;
+
+    // Return the literal as it was written in the query.
+    explicit operator Literal() const { return Literal{text_}; }
+  };
 
   enum struct DisableSomeChecksOnlyForTesting { False, True };
 
@@ -639,7 +652,7 @@ class SparqlQleverVisitor {
 
   std::string visit(Parser::RdfLiteralContext* ctx);
 
-  IntOrDouble visit(Parser::NumericLiteralContext* ctx);
+  NumericLiteral visit(Parser::NumericLiteralContext* ctx);
 
   static IntOrDouble visit(Parser::NumericLiteralUnsignedContext* ctx);
 
