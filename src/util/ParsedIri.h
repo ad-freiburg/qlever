@@ -50,6 +50,12 @@ struct IriReferenceComponents {
 // `iriReference`.
 IriReferenceComponents splitIriReference(std::string_view iriReference);
 
+// Return true iff the UTF-8 string `iriReference` matches the rule
+// `IRI-reference` of RFC 3987, section 2.2. This is the grammar of RFC 3986,
+// with the non-ASCII characters `ucschar` (and `iprivate` in the query)
+// additionally allowed wherever unreserved characters are allowed.
+bool isValidIriReference(std::string_view iriReference);
+
 // Interpret the segments `.` (current directory) and `..` (parent directory)
 // of `path`, like a file system does, and return the path without them. For
 // example, `/a/b/./c/../d` becomes `/a/b/d`. A `..` at the root is dropped, so

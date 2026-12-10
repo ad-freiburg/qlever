@@ -12,6 +12,7 @@
 
 #include "util/GTestHelpers.h"
 #include "util/ParsedIri.h"
+#include "util/UnicodeSupport.h"
 
 using qlever::util::ParsedIri;
 using namespace qlever::util::detail;
@@ -139,6 +140,166 @@ TEST(ParsedIri, SplitIriReference) {
   EXPECT_EQ(
       componentsAsStrings(longIri),
       (T{"s", longPart, absl::StrCat("/", longPart), longPart, longPart}));
+}
+
+// Test that `isValidIriReference` accepts IRI references that match the
+// grammar of RFC 3987, including IPv6/IPvFuture hosts and non-ASCII characters.
+TEST(ParsedIri, ValidIriReferences) {
+  for (std::string_view iri : {
+           "",
+           "http://example.com",
+           "http://example.com/",
+           "http://example.com/a/b;c=d?e=f&g=h#i",
+           "https://user:pass@example.com:8080/path",
+           "http://example.com:/",
+           "http://@example.com",
+           "http:",
+           "http:a:b",
+           "http:/a",
+           "urn:isbn:0451450523",
+           "mailto:John.Doe@example.com",
+           "a+b-c.d:e",
+           "relative/path",
+           "/absolute/path",
+           "//authority/path",
+           "?query",
+           "#fragment",
+           "a/b:c",
+           ".",
+           "..",
+           "./a:b",
+           "a/%20/%aF",
+           "!$&'()*+,;=-._~@/:@",
+           "a?/?:@#/?:@",
+           // IPv4, IPv6 and IPvFuture.
+           "http://127.0.0.1/",
+           "http://256.0.0.1/",  // Not an IPv4address, but a valid ireg-name.
+           "http://[::]/",
+           "http://[::1]:80/",
+           "http://[1:2:3:4:5:6:7:8]/",
+           "http://[1:2:3:4:5:6:1.2.3.4]/",
+           "http://[1::]/",
+           "http://[1::8]/",
+           "http://[1:2:3:4:5:6:7::]/",
+           "http://[::2:3:4:5:6:7:8]/",
+           "http://[1::1.2.3.4]/",
+           "http://[::ffff:192.168.0.1]/",
+           "http://[aBcD::eF01]/",
+           "http://[v1.a]/",
+           "http://[V1F.a:b!]/",
+       }) {
+    EXPECT_TRUE(isValidIriReference(iri)) << iri;
+  }
+}
+
+// Test that `isValidIriReference` accepts the non-ASCII characters that
+// RFC 3987 allows. Without ICU (`QLEVER_NO_UNICODE`), only ASCII is supported,
+// so they are rejected.
+TEST(ParsedIri, ValidNonAsciiIriReferences) {
+  for (std::string_view iri : {
+           "http://ex/escé",
+           "escé",
+           "http://exämple.com/",
+           "http://üser@example.com/",
+           "http://example.com/?\xEE\x80\x80",  // U+E000 (iprivate) in query.
+           "http://example.com/\xF0\x90\x80\x80",  // U+10000.
+           "http://example.com/\xF3\xA1\x80\x80",  // U+E1000.
+           "http://example.com/\xEF\xBF\xAF",      // U+FFEF.
+           "http://example.com/\xC2\xA0",          // U+00A0.
+           "http://example.com/日本語#日本語",
+       }) {
+    EXPECT_EQ(isValidIriReference(iri), ad_utility::useICUDefault) << iri;
+  }
+}
+
+// Test that `isValidIriReference` rejects IRI references that violate the
+// grammar of RFC 3987.
+TEST(ParsedIri, InvalidIriReferences) {
+  for (std::string_view iri : {
+           "a b",
+           " ",
+           "<",
+           ">",
+           "a\"b",
+           "a{b",
+           "a}b",
+           "a|b",
+           "a\\b",
+           "a^b",
+           "a`b",
+           "a\tb",
+           "a%",
+           "a%2",
+           "a%zz",
+           "a%g0",
+           "#a#b",
+           "a[b",
+           "a]b",
+           "?a[",
+           // Invalid scheme, which then makes the first segment invalid.
+           "1a:b",
+           "+a:b",
+           "a_b:c",
+           ":a",
+           "://a",
+           "!$&'()*+,;=-._~:@/",  // The first segment contains a colon.
+           // Invalid authorities.
+           "http://a b/",
+           "http://a@b@c/",
+           "http://a:b:c/",
+           "http://a:8a/",
+           "http://a/[",
+           "http://[",
+           "http://[]/",
+           "http://[::1/",
+           "http://[::1]a/",
+           "http://[1]/",
+           "http://[:1]/",
+           "http://[1:]/",
+           "http://[1:::2]/",
+           "http://[1::2::3]/",
+           "http://[1:2:3:4:5:6:7]/",
+           "http://[1:2:3:4:5:6:7:8:9]/",
+           "http://[1:2:3:4:5:6:7::8]/",
+           "http://[1::2:3:4:5:6:7:8]/",
+           "http://[12345::]/",
+           "http://[g::]/",
+           "http://[1.2.3.4::]/",
+           "http://[::1.2.3.4:1]/",
+           "http://[::1.2.3]/",
+           "http://[::1.2.3.4.5]/",
+           "http://[::256.1.1.1]/",
+           "http://[::01.1.1.1]/",
+           "http://[v.a]/",
+           "http://[v1.]/",
+           "http://[v1a]/",
+           "http://[vg.a]/",
+           "http://[v1.%20]/",
+           "http://[v1.ä]/",
+           // Invalid non-ASCII characters.
+           "http://example.com/\xC2\x80",          // U+0080 (control).
+           "http://example.com/\xEE\x80\x80",      // U+E000 (iprivate).
+           "http://example.com/#\xEE\x80\x80",     // U+E000 (iprivate).
+           "http://\xEE\x80\x80/",                 // U+E000 (iprivate).
+           "http://example.com/\xEF\xBF\xBE",      // U+FFFE.
+           "http://example.com/\xEF\xB7\x90",      // U+FDD0.
+           "http://example.com/\xF0\x9F\xBF\xBE",  // U+1FFFE.
+           "http://example.com/\xF3\xA0\x80\x80",  // U+E0000.
+           "http://example.com/\xF3\xB0\x80\x80",  // U+F0000 (iprivate).
+           // Ill-formed UTF-8.
+           "http://example.com/\xC3",
+           "http://example.com/\xC3\x28",
+           "http://example.com/\xC0\xA9",          // Overlong.
+           "http://example.com/\xE0\x82\xA9",      // Overlong.
+           "http://example.com/\xED\xA0\x80",      // Surrogate.
+           "http://example.com/\xF4\x90\x80\x80",  // Larger than U+10FFFF.
+           "http://example.com/\xFF",
+           "http://example.com/\x80",
+           "\xC3",
+       }) {
+    EXPECT_FALSE(isValidIriReference(iri)) << iri;
+  }
+  EXPECT_FALSE(isValidIriReference(std::string_view{"a\0b", 3}));
 }
 
 // Test that `removeDotSegments` interprets the segments `.` and `..` of a path

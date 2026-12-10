@@ -9,11 +9,18 @@
 
 #include "util/ParsedIri.h"
 
+#include <absl/strings/ascii.h>
 #include <absl/strings/str_cat.h>
+
+#ifndef QLEVER_NO_UNICODE
+#include <unicode/uniset.h>
+#endif
 
 #include <ctre-unicode.hpp>
 
 #include "backports/StartsWithAndEndsWith.h"
+#include "backports/algorithm.h"
+#include "util/CtreHelpers.h"
 #include "util/Exception.h"
 
 namespace qlever::util {
@@ -46,6 +53,230 @@ constexpr ctll::fixed_string authorityGroup = "authority";
 constexpr ctll::fixed_string pathGroup = "path";
 constexpr ctll::fixed_string queryGroup = "query";
 constexpr ctll::fixed_string fragmentGroup = "fragment";
+
+bool isDigit(char c) { return absl::ascii_isdigit(c); }
+bool isHexdig(char c) { return absl::ascii_isxdigit(c); }
+
+// The ASCII characters `unreserved` and `sub-delims` from RFC 3986, section 2.
+constexpr std::string_view unreservedAndSubDelims =
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+    "-._~!$&'()*+,;=";
+
+// The set of characters that a rule of the grammar of RFC 3987 consists of. A
+// `%` in the set stands for `pct-encoded`; whether it is followed by two
+// `HEXDIG`s is checked separately by `hasValidPercentEncodings`.
+//
+// NOTE: Without ICU (`QLEVER_NO_UNICODE`), only ASCII is supported, so every
+// non-ASCII character is rejected.
+#ifndef QLEVER_NO_UNICODE
+using CharSet = icu::UnicodeSet;
+
+// Return the set of `unreserved`, `sub-delims`, `%`, the given ASCII
+// `additionalChars`, `ucschar`, and, if `allowIprivate` is true, `iprivate`.
+CharSet makeCharSet(std::string_view additionalChars,
+                    bool allowIprivate = false) {
+  CharSet set;
+  set.addAll(icu::UnicodeString::fromUTF8(
+      absl::StrCat(unreservedAndSubDelims, "%", additionalChars)));
+  // ucschar = %xA0-D7FF / %xF900-FDCF / %xFDF0-FFEF
+  //         / %x10000-1FFFD / %x20000-2FFFD / %x30000-3FFFD
+  //         / %x40000-4FFFD / %x50000-5FFFD / %x60000-6FFFD
+  //         / %x70000-7FFFD / %x80000-8FFFD / %x90000-9FFFD
+  //         / %xA0000-AFFFD / %xB0000-BFFFD / %xC0000-CFFFD
+  //         / %xD0000-DFFFD / %xE1000-EFFFD
+  set.add(0xA0, 0xD7FF).add(0xF900, 0xFDCF).add(0xFDF0, 0xFFEF);
+  for (UChar32 plane = 1; plane <= 0xD; ++plane) {
+    set.add(plane << 16, (plane << 16) + 0xFFFD);
+  }
+  set.add(0xE1000, 0xEFFFD);
+  if (allowIprivate) {
+    // iprivate = %xE000-F8FF / %xF0000-FFFFD / %x100000-10FFFD
+    set.add(0xE000, 0xF8FF).add(0xF0000, 0xFFFFD).add(0x100000, 0x10FFFD);
+  }
+  // A frozen set is faster, and safe to use from multiple threads.
+  set.freeze();
+  return set;
+}
+
+// Return true iff the UTF-8 string `s` consists only of characters from `set`.
+// ICU treats ill-formed UTF-8 as U+FFFD, which is never in the set.
+bool consistsOf(std::string_view s, const CharSet& set) {
+  return static_cast<size_t>(set.spanUTF8(
+             s.data(), static_cast<int32_t>(s.size()), USET_SPAN_CONTAINED)) ==
+         s.size();
+}
+#else
+using CharSet = std::string;
+
+CharSet makeCharSet(std::string_view additionalChars,
+                    [[maybe_unused]] bool allowIprivate = false) {
+  return absl::StrCat(unreservedAndSubDelims, "%", additionalChars);
+}
+
+bool consistsOf(std::string_view s, const CharSet& set) {
+  return s.find_first_not_of(set) == std::string_view::npos;
+}
+#endif
+
+// pct-encoded = "%" HEXDIG HEXDIG
+// Return true iff every `%` in `s` is followed by two `HEXDIG`s. Checking
+// this once for the whole IRI reference is enough: The components that don't
+// allow `pct-encoded` (`scheme`, `IP-literal`, and `port`) reject any `%`.
+bool hasValidPercentEncodings(std::string_view s) {
+  for (auto pos = s.find('%'); pos != std::string_view::npos;
+       pos = s.find('%', pos + 1)) {
+    if (s.size() - pos < 3 || !isHexdig(s[pos + 1]) || !isHexdig(s[pos + 2])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// The character sets of RFC 3987, section 2.2, where `iunreserved` is
+// `unreserved` plus `ucschar`.
+// iuserinfo = *( iunreserved / pct-encoded / sub-delims / ":" )
+const CharSet userinfoChars = makeCharSet(":");
+// ireg-name = *( iunreserved / pct-encoded / sub-delims )
+const CharSet regNameChars = makeCharSet("");
+// isegment-nz-nc = 1*( iunreserved / pct-encoded / sub-delims / "@" )
+const CharSet segmentNzNcChars = makeCharSet("@");
+// All the path rules consist of `ipchar` and "/", where
+// ipchar = iunreserved / pct-encoded / sub-delims / ":" / "@"
+const CharSet pathChars = makeCharSet(":@/");
+// iquery = *( ipchar / iprivate / "/" / "?" )
+const CharSet queryChars = makeCharSet(":@/?", true);
+// ifragment = *( ipchar / "/" / "?" )
+const CharSet fragmentChars = makeCharSet(":@/?");
+
+// _____________________________________________________________________________
+// scheme = ALPHA *( ALPHA / DIGIT / "+" / "-" / "." )
+bool isValidScheme(std::string_view scheme) {
+  return !scheme.empty() && absl::ascii_isalpha(scheme.front()) &&
+         ql::ranges::all_of(scheme, [](char c) {
+           return absl::ascii_isalnum(c) || c == '+' || c == '-' || c == '.';
+         });
+}
+
+// IPv4address = dec-octet "." dec-octet "." dec-octet "." dec-octet
+// dec-octet   = DIGIT / %x31-39 DIGIT / "1" 2DIGIT / "2" %x30-34 DIGIT
+//             / "25" %x30-35
+//
+// NOTE: The rules for `IPv6address` below are not expressed as a single regex,
+// because the resulting pattern is too long for CTRE to compile.
+constexpr ctll::fixed_string decOctet =
+    "(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])";
+static constexpr auto ipv4Address =
+    decOctet + "\\." + decOctet + "\\." + decOctet + "\\." + decOctet;
+
+// IPvFuture = "v" 1*HEXDIG "." 1*( unreserved / sub-delims / ":" )
+// Note that the "v" is case-insensitive, like all quoted strings in ABNF
+// (RFC 2234, section 2.3).
+static constexpr ctll::fixed_string ipvFuture =
+    "[vV][0-9A-Fa-f]+\\.[A-Za-z0-9\\-._~!$&'()*+,;=:]+";
+
+// h16 = 1*4HEXDIG
+bool isValidH16(std::string_view s) {
+  return !s.empty() && s.size() <= 4 && ql::ranges::all_of(s, isHexdig);
+}
+
+// Return the number of 16-bit pieces in `part`, which must be a (possibly
+// empty) ":"-separated list of `h16`. If `ipv4AllowedAtEnd` is true, the last
+// element may also be an `IPv4address`, which counts as two pieces. Return
+// `std::nullopt` if `part` is not of this form.
+std::optional<size_t> countIpv6Pieces(std::string_view part,
+                                      bool ipv4AllowedAtEnd) {
+  if (part.empty()) {
+    return 0;
+  }
+  size_t count = 0;
+  while (true) {
+    auto colon = part.find(':');
+    auto piece = part.substr(0, colon);
+    if (colon == std::string_view::npos) {
+      if (ipv4AllowedAtEnd && ctre::match<ipv4Address>(piece)) {
+        return count + 2;
+      }
+      return isValidH16(piece) ? std::optional{count + 1} : std::nullopt;
+    }
+    if (!isValidH16(piece)) {
+      return std::nullopt;
+    }
+    ++count;
+    part.remove_prefix(colon + 1);
+  }
+}
+
+// IPv6address =                            6( h16 ":" ) ls32
+//             /                       "::" 5( h16 ":" ) ls32
+//             / [               h16 ] "::" 4( h16 ":" ) ls32
+//             / [ *1( h16 ":" ) h16 ] "::" 3( h16 ":" ) ls32
+//             / [ *2( h16 ":" ) h16 ] "::" 2( h16 ":" ) ls32
+//             / [ *3( h16 ":" ) h16 ] "::"    h16 ":"   ls32
+//             / [ *4( h16 ":" ) h16 ] "::"              ls32
+//             / [ *5( h16 ":" ) h16 ] "::"              h16
+//             / [ *6( h16 ":" ) h16 ] "::"
+// ls32        = ( h16 ":" h16 ) / IPv4address
+//
+// Equivalently: Without "::", exactly eight 16-bit pieces (where a trailing
+// IPv4address counts as two). With exactly one "::", at most seven pieces in
+// total, and an IPv4address may only occur at the very end (after the "::").
+bool isValidIpv6Address(std::string_view s) {
+  auto doubleColon = s.find("::");
+  if (doubleColon == std::string_view::npos) {
+    return countIpv6Pieces(s, true) == std::optional<size_t>{8};
+  }
+  if (s.find("::", doubleColon + 1) != std::string_view::npos) {
+    return false;
+  }
+  auto before = countIpv6Pieces(s.substr(0, doubleColon), false);
+  auto after = countIpv6Pieces(s.substr(doubleColon + 2), true);
+  return before.has_value() && after.has_value() &&
+         before.value() + after.value() <= 7;
+}
+
+// IP-literal = "[" ( IPv6address / IPvFuture  ) "]"
+// The argument is the content between the brackets.
+bool isValidIpLiteralContent(std::string_view s) {
+  return isValidIpv6Address(s) || ctre::match<ipvFuture>(s);
+}
+
+// iauthority = [ iuserinfo "@" ] ihost [ ":" port ]
+// iuserinfo  = *( iunreserved / pct-encoded / sub-delims / ":" )
+// ihost      = IP-literal / IPv4address / ireg-name
+// ireg-name  = *( iunreserved / pct-encoded / sub-delims )
+// port       = *DIGIT
+// Note: Every `IPv4address` also matches `ireg-name`, so it does not have to be
+// checked separately.
+bool isValidAuthority(std::string_view authority) {
+  // `iuserinfo` cannot contain an "@", so the first "@" ends it.
+  auto at = authority.find('@');
+  if (at != std::string_view::npos) {
+    if (!consistsOf(authority.substr(0, at), userinfoChars)) {
+      return false;
+    }
+    authority.remove_prefix(at + 1);
+  }
+  std::string_view port;
+  if (ql::starts_with(authority, '[')) {
+    auto closingBracket = authority.find(']');
+    if (closingBracket == std::string_view::npos ||
+        !isValidIpLiteralContent(authority.substr(1, closingBracket - 1))) {
+      return false;
+    }
+    port = authority.substr(closingBracket + 1);
+  } else {
+    // `ireg-name` cannot contain a ":", so the first ":" ends it.
+    auto colon = authority.find(':');
+    if (!consistsOf(authority.substr(0, colon), regNameChars)) {
+      return false;
+    }
+    port = authority.substr(std::min(colon, authority.size()));
+  }
+  if (port.empty()) {
+    return true;
+  }
+  return port.front() == ':' && ql::ranges::all_of(port.substr(1), isDigit);
+}
 }  // namespace
 
 namespace detail {
@@ -63,6 +294,54 @@ IriReferenceComponents splitIriReference(std::string_view iriReference) {
           match.template get<pathGroup>().to_view(),
           get(match.template get<queryGroup>()),
           get(match.template get<fragmentGroup>())};
+}
+
+// _____________________________________________________________________________
+bool isValidIriReference(std::string_view iriReference) {
+  // IRI-reference  = IRI / irelative-ref
+  // IRI            = scheme ":" ihier-part [ "?" iquery ] [ "#" ifragment ]
+  // irelative-ref  = irelative-part [ "?" iquery ] [ "#" ifragment ]
+  // ihier-part     = "//" iauthority ipath-abempty / ipath-absolute
+  //                / ipath-rootless / ipath-empty
+  // irelative-part = "//" iauthority ipath-abempty / ipath-absolute
+  //                / ipath-noscheme / ipath-empty
+  //
+  if (!hasValidPercentEncodings(iriReference)) {
+    return false;
+  }
+  // The split from appendix B already ensures that the components are
+  // correctly delimited, in particular that the path is empty or starts with
+  // "/" if there is an authority, and that the path does not start with "//"
+  // if there is none. The remaining constraints are checked below.
+  auto components = splitIriReference(iriReference);
+  if (components.scheme_.has_value() &&
+      !isValidScheme(components.scheme_.value())) {
+    return false;
+  }
+  if (components.authority_.has_value() &&
+      !isValidAuthority(components.authority_.value())) {
+    return false;
+  }
+  // ipath-noscheme = isegment-nz-nc *( "/" isegment )
+  // The first segment of a relative path in a relative reference must not
+  // contain a ":", because it would otherwise be mistaken for a scheme.
+  const auto& path = components.path_;
+  if (!components.scheme_.has_value() && !components.authority_.has_value() &&
+      !consistsOf(path.substr(0, path.find('/')), segmentNzNcChars)) {
+    return false;
+  }
+  // All the path rules consist of `ipchar` and "/".
+  if (!consistsOf(path, pathChars)) {
+    return false;
+  }
+  // iquery = *( ipchar / iprivate / "/" / "?" )
+  if (components.query_.has_value() &&
+      !consistsOf(components.query_.value(), queryChars)) {
+    return false;
+  }
+  // ifragment = *( ipchar / "/" / "?" )
+  return !components.fragment_.has_value() ||
+         consistsOf(components.fragment_.value(), fragmentChars);
 }
 
 // _____________________________________________________________________________
