@@ -78,9 +78,7 @@ constexpr bool isDatatypeTrivial(Datatype datatype) {
 inline constexpr std::array<bool, qlever::enumSize<Datatype>>
     isBitwiseComparableByDatatype = []() {
       std::array<bool, qlever::enumSize<Datatype>> result{};
-      for (auto& isComparable : result) {
-        isComparable = true;
-      }
+      ql::ranges::fill(result, true);
       result[static_cast<size_t>(Datatype::LocalVocabIndex)] = false;
       return result;
     }();
