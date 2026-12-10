@@ -28,6 +28,10 @@ struct ParsedRequestBuilder {
   // to determine the graph IRI.
   std::optional<std::string> host_ = std::nullopt;
 
+  // The path of the request target as it appears in the request (that is,
+  // still percent-encoded). `parsedRequest_.path_` is the decoded path.
+  std::string encodedPath_;
+
   // Initialize a `ParsedRequestBuilder`, parsing the request target into the
   // `ParsedRequest`.
   explicit ParsedRequestBuilder(const RequestType& request);

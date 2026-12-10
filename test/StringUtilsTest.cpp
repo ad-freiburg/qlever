@@ -147,6 +147,25 @@ TEST(StringUtils, getUTF8Prefix) {
   }
 }
 
+// Test that `decodeUtf8Codepoint` decodes the first codepoint of one, two,
+// three and four bytes, and rejects malformed UTF-8 and empty input.
+TEST(StringUtils, decodeUtf8Codepoint) {
+  using ad_utility::decodeUtf8Codepoint;
+  using P = std::pair<uint32_t, size_t>;
+  EXPECT_THAT(decodeUtf8Codepoint("ab"), ::testing::Optional(P{'a', 1}));
+  EXPECT_THAT(decodeUtf8Codepoint("öx"), ::testing::Optional(P{0xF6, 2}));
+  EXPECT_THAT(decodeUtf8Codepoint("€"), ::testing::Optional(P{0x20AC, 3}));
+  EXPECT_THAT(decodeUtf8Codepoint("\xF0\x9F\x98\x80"),
+              ::testing::Optional(P{0x1F600, 4}));
+  // A stray continuation byte, a truncated sequence, an overlong encoding, a
+  // surrogate, a codepoint beyond U+10FFFF, and an invalid lead byte.
+  for (std::string_view malformed :
+       {"", "\x80", "\xC3", "\xC0\xAF", "\xED\xA0\x80", "\xF4\x90\x80\x80",
+        "\xFF"}) {
+    EXPECT_EQ(decodeUtf8Codepoint(malformed), std::nullopt) << malformed;
+  }
+}
+
 // _____________________________________________________________________________
 // Test the ICU-free `utf8EncodeCodepoint` for one-, two-, three- and four-byte
 // codepoints as well as the replacement of out-of-range codepoints.
