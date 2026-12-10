@@ -162,6 +162,7 @@ class IdBase : public IdReadMixin<Derived, Derived, PayloadTypeT> {
   // the lowest bits of the mantissa are stripped (see `numStrippedBits`), so
   // that the precision is reduced from 53 to `53 - numStrippedBits()`
   // significant bits.
+  //
   // NOTE: This function is only `constexpr` in C++20 mode, where
   // `absl::bit_cast` is `std::bit_cast`. In C++17 mode it falls back to a
   // `memcpy`.
@@ -241,8 +242,10 @@ class IdBase : public IdReadMixin<Derived, Derived, PayloadTypeT> {
   }
 
   // Store a `Date` object.
-  // NOTE: This function cannot be `constexpr`, because
-  // `DateYearOrDuration` is not a literal type.
+  //
+  // NOTE: This function cannot be `constexpr`, because `DateYearOrDuration` is
+  // not a literal type.
+  //
   // TODO<pas-kes> The split layout has 4 more payload bits, which could give a
   // `Date` a higher precision (a finer time or a larger range of years).
   static Derived makeFromDate(DateYearOrDuration d) noexcept {
