@@ -479,7 +479,18 @@ BlockMetadataRanges PrefixRegexExpression::evaluateImpl(
   // The local vocab holds at most the one prefix word, so it needs no memory
   // limit.
   LocalVocab localVocab{ad_utility::makeUnlimitedAllocator<Id>()};
-  auto prefixQuoted = absl::StrCat("\"", prefixLiteral_.getContent());
+  // The prefix range is computed via the collation, which only guarantees that
+  // it contains every entry that starts with the shortened prefix (see
+  // `removeTrailingPartialContraction`). A larger range keeps more blocks, so
+  // this is only done for the non-negated case, for which keeping more blocks
+  // is always correct.
+  std::string_view prefix = prefixLiteral_.getContent();
+  if (!isNegated_) {
+    prefix =
+        index.getVocab().getLocaleManager().removeTrailingPartialContraction(
+            prefix);
+  }
+  auto prefixQuoted = absl::StrCat("\"", prefix);
   auto [lowerVocabIndex, upperVocabIndex] =
       index.getVocab().prefixRanges(prefixQuoted).ranges().front();
 

@@ -292,6 +292,46 @@ TEST(StringSortComparatorTest, SimpleStringComparator) {
   ASSERT_FALSE(comp("@u2", "\"@u2"));
 }
 
+// Test that the upper bound of a prefix range is larger than every string that
+// starts with the prefix, also if the sort key of the prefix ends with the byte
+// `0xFF`, as for the Ethiopic syllable "ቻ".
+TEST(StringSortComparatorTest, transformToFirstPossibleBiggerValueOrNullopt) {
+  using L = TripleComponentComparator::Level;
+  for (bool ignorePunctuation : {false, true}) {
+    TripleComponentComparator comp("en", "US", ignorePunctuation);
+    ASSERT_EQ(comp.getLocaleManager().getSortKey("ቻ", L::PRIMARY).get().back(),
+              0xFF);
+    auto upperBound =
+        comp.transformToFirstPossibleBiggerValueOrNullopt("\"ቻ", L::PRIMARY);
+    ASSERT_TRUE(upperBound.has_value());
+    EXPECT_TRUE(comp("\"ቻ\"", upperBound.value(), L::PRIMARY));
+    EXPECT_TRUE(comp("\"ቻይና\"", upperBound.value(), L::PRIMARY));
+    EXPECT_TRUE(comp("\"ቻድ\"@am", upperBound.value(), L::PRIMARY));
+    EXPECT_FALSE(comp("\"ቼ\"", upperBound.value(), L::PRIMARY));
+
+    SimpleStringComparator simpleComp("en", "US", ignorePunctuation);
+    auto simpleUpperBound =
+        simpleComp.transformToFirstPossibleBiggerValueOrNullopt("ቻ",
+                                                                L::PRIMARY);
+    ASSERT_TRUE(simpleUpperBound.has_value());
+    EXPECT_TRUE(simpleComp("ቻይና", simpleUpperBound.value(), L::PRIMARY));
+    EXPECT_FALSE(simpleComp("ቼ", simpleUpperBound.value(), L::PRIMARY));
+  }
+
+  // If punctuation is ignored, the sort key of "-" is empty. Then the upper
+  // bound is the first string of the next datatype, or there is none.
+  TripleComponentComparator comp("en", "US", true);
+  auto upperBound =
+      comp.transformToFirstPossibleBiggerValueOrNullopt("\"-", L::PRIMARY);
+  ASSERT_TRUE(upperBound.has_value());
+  EXPECT_TRUE(comp("\"zzz\"", upperBound.value(), L::PRIMARY));
+  EXPECT_FALSE(comp("<a>", upperBound.value(), L::PRIMARY));
+  SimpleStringComparator simpleComp("en", "US", true);
+  EXPECT_FALSE(
+      simpleComp.transformToFirstPossibleBiggerValueOrNullopt("-", L::PRIMARY)
+          .has_value());
+}
+
 // The following tests exercise the ICU-free (bytewise) comparators. They are
 // always compiled and run, regardless of whether QLever is built with ICU, so
 // that the ICU-free code paths are covered.
