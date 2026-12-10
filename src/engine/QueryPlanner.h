@@ -850,10 +850,12 @@ class QueryPlanner {
     // For the meaning of `isGraphVariableInScopeOnBothSidesOfMinus` see
     // `visitGroupOptionalOrMinus`. For an OPTIONAL, also decide whether its
     // `optionalJoinCondition_` is applied to the group, see
-    // `applyOptionalJoinConditionToGroup`.
-    template <typename Variables>
+    // `applyOptionalJoinConditionToGroup`. In that case, the `candidates` are
+    // replaced by new plans, so a reference into one of the previous plans
+    // (for example, to its `VariableToColumnMap`) must not be used after this
+    // call.
     bool handleUnconnectedMinusOrOptional(
-        SubtreePlanVec& candidates, const Variables& variables,
+        SubtreePlanVec& candidates,
         bool isGraphVariableInScopeOnBothSidesOfMinus);
 
     // Helper function for `handleUnconnectedMinusOrOptional`, for the

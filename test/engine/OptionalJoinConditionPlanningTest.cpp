@@ -14,6 +14,7 @@
 #include "../util/GTestHelpers.h"
 #include "../util/RuntimeParametersTestHelpers.h"
 #include "engine/OptionalJoinConditionPlanning.h"
+#include "engine/operation/IndexScan.h"
 #include "engine/operation/OptionalJoin.h"
 #include "util/ParseException.h"
 
@@ -337,6 +338,85 @@ TEST(OptionalJoinConditionPlanning, conditionIsAppliedToGroupIfDisabled) {
       getWarnings(
           "SELECT * { ?x <p> ?y OPTIONAL { ?a <q> ?z FILTER(?y < ?z) } }"),
       ::testing::ElementsAre(HasSubstr(noSharedVariableMessage)));
+}
+
+namespace {
+// Return a `QueryExecutionContext` with an index that contains `<s5>`, so that
+// a FILTER with `?x != <s5>` yields a prefilter for an index scan that is
+// sorted by `?x`.
+QueryExecutionContext* getQecWithS5() {
+  return ad_utility::testing::getQec(
+      "<s1> <p> 1 . <s1> <q> 2 . <s5> <p> 3 . <s5> <q> 1 .");
+}
+
+// Return true iff the `qet` contains an `IndexScan` that has been prefiltered
+// by a `Filter` above it. Such a scan is the only operation in these plans that
+// can't store its result in the cache, see `Operation::canResultBeCached`.
+bool containsPrefilteredIndexScan(const QueryExecutionTree& qet) {
+  const auto& operation = *qet.getRootOperation();
+  if (dynamic_cast<const IndexScan*>(&operation) != nullptr &&
+      !operation.canResultBeCached()) {
+    return true;
+  }
+  return ql::ranges::any_of(operation.getChildren(),
+                            [](const QueryExecutionTree* child) {
+                              return containsPrefilteredIndexScan(*child);
+                            });
+}
+}  // namespace
+
+// Test that the condition of an OPTIONAL is applied to its group if the
+// runtime parameter `optional-join-condition-enabled` is not set, also when the
+// FILTER of the condition replaces the index scan of the group by a prefiltered
+// one.
+//
+// NOTE: Then nothing holds the plan of the group without the FILTER anymore.
+// So far, the planner read the variables of the group from this plan after it
+// had been destroyed.
+TEST(OptionalJoinConditionPlanning, conditionWithPrefilterIsAppliedToGroup) {
+  // `?x != <s5>` yields a prefilter for the scan of `?x <q> ?z`, which is
+  // sorted by `?x`.
+  auto query =
+      "SELECT * { ?x <p> ?y OPTIONAL { ?x <q> ?z "
+      "FILTER(?x != <s5> && ?y < ?z) } }";
+  auto scan = h::IndexScanFromStrings;
+  h::expect(
+      query,
+      h::QetWithWarnings({std::string{parameterNotSetMessage}},
+                         h::OptionalJoin(scan("?x", "<p>", "?y"),
+                                         h::Filter("?x != <s5> && ?y < ?z",
+                                                   scan("?x", "<q>", "?z")))),
+      getQecWithS5());
+  EXPECT_TRUE(
+      containsPrefilteredIndexScan(*h::parseAndPlan(query, getQecWithS5())));
+}
+
+// Test that the condition of an OPTIONAL that shares no variable with the
+// preceding patterns is applied to its group, also when the FILTER of the
+// condition replaces the index scan of the group by a prefiltered one.
+//
+// NOTE: This is the same case as in `conditionWithPrefilterIsAppliedToGroup`.
+// The runtime parameter `optional-join-condition-enabled` is set to show that
+// it doesn't change anything for an OPTIONAL without a shared variable.
+TEST(OptionalJoinConditionPlanning,
+     conditionWithPrefilterWithoutSharedVariable) {
+  auto enabled = enableOptionalJoinCondition();
+  // `?a != <s5>` yields a prefilter for the scan of `?a <q> ?z`, which is
+  // sorted by `?a`.
+  auto query =
+      "SELECT * { ?x <p> ?y OPTIONAL { ?a <q> ?z "
+      "FILTER(?a != <s5> && ?y < ?z) } }";
+  auto scan = h::IndexScanFromStrings;
+  h::expect(query,
+            h::QetWithWarnings(
+                {std::string{noSharedVariableMessage}},
+                h::CartesianProductJoin(
+                    scan("?x", "<p>", "?y"),
+                    h::NeutralOptional(h::Filter("?a != <s5> && ?y < ?z",
+                                                 scan("?a", "<q>", "?z"))))),
+            getQecWithS5());
+  EXPECT_TRUE(
+      containsPrefilteredIndexScan(*h::parseAndPlan(query, getQecWithS5())));
 }
 
 // Test that a query is rejected if the argument of an `EXISTS` in a FILTER of

@@ -3340,10 +3340,8 @@ void QueryPlanner::GraphPatternPlanner::applyOptionalJoinConditionToGroup(
 }
 
 // _____________________________________________________________________________
-template <typename Variables>
 bool QueryPlanner::GraphPatternPlanner::handleUnconnectedMinusOrOptional(
-    SubtreePlanVec& candidates, const Variables& variables,
-    bool isGraphVariableInScopeOnBothSidesOfMinus) {
+    SubtreePlanVec& candidates, bool isGraphVariableInScopeOnBothSidesOfMinus) {
   using enum SubtreePlan::Type;
   auto type = candidates[0].type;
   if (type != MINUS && type != OPTIONAL) {
@@ -3364,8 +3362,9 @@ bool QueryPlanner::GraphPatternPlanner::handleUnconnectedMinusOrOptional(
       !isGraphVariableInScopeOnBothSidesOfMinus) {
     previousVariables.erase(graphVariable.value());
   }
-  bool areVariablesUnconnected =
-      ql::ranges::none_of(variables, [&previousVariables](const Variable& var) {
+  bool areVariablesUnconnected = ql::ranges::none_of(
+      candidates[0]._qet->getVariableColumns() | ql::views::keys,
+      [&previousVariables](const Variable& var) {
         return previousVariables.contains(var);
       });
   if (!areVariablesUnconnected) {
@@ -3422,20 +3421,27 @@ void QueryPlanner::GraphPatternPlanner::visitGroupOptionalOrMinus(
 
   // Optionals that occur before any of their variables have been bound,
   // actually behave like ordinary (Group)GraphPatterns.
-  // TODO<RobinTF> The candidates can differ in their internal variables (e.g.
-  // the bounding box columns of a `SpatialJoin`), so taking the variables of
-  // the first candidate (here and in `getVariablesOfPreviousPatterns`) is not
-  // clean. This should be fixed.
-  auto variables = candidates[0]._qet->getVariableColumns() | ql::views::keys;
-
   bool specialCaseHandled = handleUnconnectedMinusOrOptional(
-      candidates, variables, isGraphVariableInScopeOnBothSidesOfMinus);
+      candidates, isGraphVariableInScopeOnBothSidesOfMinus);
 
   // All variables seen so far are considered bound and cannot appear as the
   // RHS of a BIND operation. This is also true for variables from OPTIONALs
   // and MINUS clauses (this used to be a bug in an old version of the code).
+  //
+  // NOTE: The variables are only taken from the `candidates` now, because
+  // `handleUnconnectedMinusOrOptional` may have replaced the candidates of an
+  // OPTIONAL by plans that apply its condition to the group. These plans have
+  // the same variables, but a replaced plan may already be destroyed, together
+  // with its `VariableToColumnMap` (for example, if the new `Filter` replaced
+  // its child by a prefiltered index scan).
+  //
+  // TODO<RobinTF> The candidates can differ in their internal variables (e.g.
+  // the bounding box columns of a `SpatialJoin`), so taking the variables of
+  // the first candidate (here, in `handleUnconnectedMinusOrOptional`, and in
+  // `getVariablesOfPreviousPatterns`) is not clean. This should be fixed.
   ql::ranges::for_each(
-      variables, [this](const Variable& var) { boundVariables_.insert(var); });
+      candidates[0]._qet->getVariableColumns() | ql::views::keys,
+      [this](const Variable& var) { boundVariables_.insert(var); });
 
   if (specialCaseHandled) {
     return;
