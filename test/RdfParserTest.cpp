@@ -2409,6 +2409,47 @@ TEST(RdfParserTest, multifileParsersHonorParserSettings) {
   }
 }
 
+// Test that the strict IRI validation also applies to the `@base` and
+// `@prefix` declarations of a file when it is parsed in parallel, where the
+// declarations are parsed separately from the triples.
+TEST(RdfParserTest, strictIriValidationOfDeclarationsInFiles) {
+  std::string filename = absl::StrCat(gtestCurrentTestName(), ".ttl");
+  absl::Cleanup cleanup = [&filename] { ad_utility::deleteFile(filename); };
+  RdfParserSettings settings;
+  settings.strictIriValidation_ = true;
+  auto parse = [&filename, &settings](std::string_view input,
+                                      bool parseInParallel) {
+    ad_utility::makeOfstream(filename) << input;
+    std::vector<qlever::InputFileSpecification> specs;
+    specs.emplace_back(filename, qlever::Filetype::Turtle, std::nullopt,
+                       parseInParallel);
+    // Only the async parser parses a single file in parallel (the synchronous
+    // `RdfMultifileParser` ignores `parseInParallel_`).
+    boost::asio::thread_pool pool{defaultConcurrency};
+    absl::Cleanup joinPool = [&pool] { pool.join(); };
+    RdfAsyncMultifileParser parser{
+        pool.get_executor(), ad_utility::InputRangeTypeErased{std::move(specs)},
+        encodedIriManager(), DEFAULT_PARSER_BUFFER_SIZE, settings};
+    return drainAsyncParser(parser, defaultConcurrency);
+  };
+  for (bool parseInParallel : {true, false}) {
+    EXPECT_THAT(
+        parse("@base <http://ex/> .\n@prefix p: <p/> .\n<a> p:b <c> .\n",
+              parseInParallel),
+        ::testing::ElementsAre(IsRdfTriple(iri("<http://ex/a>"),
+                                           iri("<http://ex/p/b>"),
+                                           iri("<http://ex/c>"))));
+    for (std::string_view input :
+         {"@base <http://ex/%zz/> .\n<http://ex/a> <http://ex/b> <http://ex/c> "
+          ".\n",
+          "@prefix p: <p/> .\n<http://ex/a> <http://ex/b> <http://ex/c> .\n"}) {
+      AD_EXPECT_THROW_WITH_MESSAGE(
+          parse(input, parseInParallel),
+          ::testing::HasSubstr("is not a valid IRI reference"));
+    }
+  }
+}
+
 // _____________________________________________________________________________
 TEST(RdfParserTest, asyncMultifileParserEmptyInput) {
   boost::asio::thread_pool pool{2};

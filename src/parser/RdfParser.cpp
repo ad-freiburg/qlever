@@ -1405,7 +1405,9 @@ template <typename Parser>
 bool RdfParallelParsingState<Parser>::parseHeaderStep(
     std::optional<qlever::parser::ByteBlock> block) {
   if (!declarationParser_.has_value()) {
-    declarationParser_.emplace(encodedIriManager_);
+    // The settings are needed, because the strict IRI validation also applies
+    // to the IRIs of the `@base` and `@prefix` declarations.
+    declarationParser_.emplace(encodedIriManager_, settings_);
     declarationParser_.value().setInputName(inputName_);
   }
   auto& declarationParser = declarationParser_.value();
