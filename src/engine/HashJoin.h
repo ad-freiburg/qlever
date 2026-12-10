@@ -32,41 +32,68 @@ namespace ad_utility {
 // ranges (salt, radix, bucket). Continue later...
 class HashJoin {
  private:
-  // Stored in the upper bits of each hash table entry and compared before the
-  // actual join keys, which avoids most random memory accesses on collisions.
+  // Number of upper hash bits used as salt. The salt is stored in the upper
+  // bits of each `hashTable_` entry and compared before the join keys, which
+  // avoids most random memory accesses into `partitions_` on collisions.
   static constexpr uint64_t numSaltBits_ = 16;
 
-  // There are 2^numRadixBits_ partitions.
+  // Number of lower bits of a `hashTable_` entry that hold the global row
+  // number; the upper `numSaltBits_` bits hold the salt. Hence at most
+  // 2^`numRowNumberBits_` - 1 build rows can be addressed.
+  static constexpr uint64_t numRowNumberBits_ = 64 - numSaltBits_;
+
+  // There are 2^`numRadixBits_` partitions.
   uint64_t numRadixBits_ = 4;
 
-  // copied DuckDB's limit:
+  // Copied DuckDB's limit:
   // https://github.com/duckdb/duckdb/blob/main/src/include/duckdb/common/radix_partitioning.hpp
   static constexpr uint64_t maxNumRadixBits_ = 12;
 
-  // log2 of the hash table capacity, determined at runtime from the total
-  // number of build-side rows.
+  // Log2 of the hash table capacity, determined at runtime from the total
+  // number of build rows.
   uint64_t numBucketBits_ = 0;
+
+  // Minimal number of hash table slots per build row, i.e. the inverse of the
+  // maximal load factor (here 1/2). Keeps probe sequences short and
+  // guarantees an empty slot, so that probing for a missing key terminates.
+  // Must be > 1.
+  // TODO: add setter
+  double slotsPerRow_ = 2.0;
+
   AllocatorWithLimit<Id> allocator_;
+
+  // The merged local vocabs of all build chunks (see `addBuildChunk`). The
+  // LocalVocab ids in `partitions_` point into it, so it must live at least as
+  // long as `partitions_`: hashing and comparing join keys dereference them.
   LocalVocab localVocab_{allocator_};
 
-  // Stores each row from the build side according to the radix bits of the hash
-  // of the join column
+  // The rows of the build side, split into 2^`numRadixBits_` partitions by
+  // the radix bits of the hash of their join key. Column 0 holds this hash,
+  // followed by the columns of the build side, so the join column is at
+  // index 1. The hash is not a valid `Id`: read it only via `getBits()`.
   std::vector<IdTable> partitions_;
-  // store information regarding the global row number, defined as which number
-  // a partition starts with
+
+  // Build rows are addressed by a global row number: the rows of all
+  // partitions are numbered consecutively, starting at 1, so 0 can mean
+  // "no row". `partitionOffsets_[p]` is the global row number of the first
+  // row of partition `p`. Row `n` belongs to the last partition `p` with
+  // `partitionOffsets_[p] <= n`, at position `n - partitionOffsets_[p]`. An
+  // empty partition has the same offset as the partition following it.
   std::vector<size_t> partitionOffsets_;
-  // stores an entry containing: salt (upper 16 bits) | globalRowNumber (lower
-  // numRowNumberBits_ bits)
+
+  // Open-addressing hash table with linear probing and 2^`numBucketBits_`
+  // slots. Each occupied slot belongs to exactly one join key and stores the
+  // salt of its hash (upper `numSaltBits_` bits) and the global row number of
+  // the head of its chain in `next_` (lower `numRowNumberBits_` bits). A key
+  // is stored in the first free slot at or after the bucket bits of its hash
+  // (wrapping around). 0 marks an empty slot.
   VectorWithMemoryLimit<uint64_t> hashTable_{allocator_.as<uint64_t>()};
-  // used for linear probing. stores at each index the information which global
-  // row number is next in line. 0 meaning there is none.
+
+  // Chains of build rows with the same join key. The head of each chain is
+  // stored in `hashTable_`. `next_[n]` is the global row number of the next
+  // row with the same join key as row `n`, or 0 at the end of the chain.
+  // Indexed directly by the global row number, so index 0 is unused.
   VectorWithMemoryLimit<uint64_t> next_{allocator_.as<uint64_t>()};
-  // Number of hash table slots per build-side row, i.e. the inverse of the
-  // maximal load factor (here 1/2). Keeps linear probing chains short and
-  // guarantees an empty slot.
-  double slotsPerRow_ = 2.0;
-  // limit for size of global row number
-  static constexpr uint64_t numRowNumberBits_ = 64 - numSaltBits_;
 
  public:
   HashJoin(size_t numColumns, AllocatorWithLimit<Id> allocator)
@@ -80,12 +107,12 @@ class HashJoin {
   // Add all rows of `buildChunk` to the partition given by the radix bits of
   // the hash of their join column. The hash is stored as an additional column
   // at index 0, followed by the columns of `buildChunk`. `localVocab` is merged
-  // into the vocab of this `HashJoin`, so `buildChunk` may be destroyed
+  // into `localVocab_`, so `buildChunk` and `localVocab` may be destroyed
   // afterwards. Can be called once per chunk of the build side.
   //
   // Requires: the join column is at index 0, `buildChunk` has the number of
   // columns given in the constructor, and the join column contains no UNDEF.
-  // buildChunk must not be empty.
+  // `buildChunk` must not be empty.
   void addBuildChunk(const IdTableView<0>& buildChunk,
                      const LocalVocab& localVocab) {
     AD_CONTRACT_CHECK(!buildChunk.empty(),
@@ -110,14 +137,19 @@ class HashJoin {
     localVocab_.mergeWith(localVocab);
   }
 
-  // Fills the hash table from the partition.
-  // TODO: Partition / Repartitioning:
-  // Repartition with more radix bits if the largest partition (estimated hash
-  // table size + probe-side requirement) exceeds the memory budget. Skipped
-  // if one partition holds >= 80% of the rows: such skew stems from duplicate
-  // join keys, which share a hash and cannot be split by more radix bits.
+  // Insert all rows of `partitions_` into `hashTable_`. Must be called after
+  // all build chunks have been added; `partitions_` must not change
+  // afterwards. For each row, slots are probed linearly from its start slot:
+  // at an empty slot, the row becomes the head of a new chain; at a slot with
+  // the same salt and the same join key, the row is prepended to that chain
+  // via `next_`. All other slots are skipped.
   void buildHashTable() {
     prepareHashTable();
+    // TODO: Partition / Repartitioning:
+    // Repartition with more radix bits if the largest partition (estimated hash
+    // table size + probe-side requirement) exceeds the memory budget. Skipped
+    // if one partition holds >= 80% of the rows: such skew stems from duplicate
+    // join keys, which share a hash and cannot be split by more radix bits.
     size_t globalRowNumber = 1;
     for (const auto& partition : partitions_) {
       for (const auto& row : partition) {
@@ -144,11 +176,11 @@ class HashJoin {
   }
 
  private:
-  // `absl::Hash` returns a `size_t`. The hash layout requires all 64 bits:
-  // Salt in bits 48-63, radix bits directly below. With a smaller `size_t`,
-  // the conversion to `uint64_t` would leave these bits zero.
-  // Therefore the efficiency of the hash join would be reduced, since all rows
-  // would end up in the same partition and salt would not be used at all.
+  // `absl::Hash` returns a `size_t`. The hash layout requires all 64 bits: the
+  // salt in the upper `numSaltBits_` bits, the radix bits directly below.
+  // With a smaller `size_t`, the conversion to `uint64_t` would leave these
+  // bits zero: all rows would end up in the same partition, and all salts
+  // would be equal, so the salt would filter nothing.
   static_assert(sizeof(size_t) == 8, "`size_t` must have 8 bytes");
   static uint64_t hashKey(const Id val) { return absl::HashOf(val); }
 
@@ -164,13 +196,14 @@ class HashJoin {
            bitMaskForLowerBits(numRadixBits_);
   }
 
-  // Return start slot of `hash` in the hash table, in [0, 2^numBucketBits_).
+  // Return the start slot of `hash` in the hash table, in [0,
+  // 2^numBucketBits_).
   size_t getBucketBits(uint64_t hash) const {
     return bitMaskForLowerBits(numBucketBits_) & hash;
   }
 
   // Only called by the repartitioning step, which rebuilds `partitions_`.
-  // Not built yet.
+  // Not yet implemented.
   void setNumRadixBits(uint64_t numRadixBits) {
     bool isValid =
         numRadixBits <= maxNumRadixBits_ && numRadixBits > numRadixBits_;
@@ -187,13 +220,11 @@ class HashJoin {
     numBucketBits_ = numBucketBits;
   }
 
-  // void setSlotsPerRow(double slotsPerRow) {
-  //   AD_CONTRACT_CHECK(slotsPerRow > 1.0,
-  //                     "slotsPerRow must be greater than 1.0.");
-  //   slotsPerRow_ = slotsPerRow;
-  // }
-
-  // initializes all membervariables
+  // Prepare the hash table for the rows currently in `partitions_`: compute
+  // `partitionOffsets_`, choose `numBucketBits_` such that there are at least
+  // `slotsPerRow_` slots per row (rounded up to a power of two), and allocate
+  // `hashTable_` and `next_` with all entries 0 (empty). Only called by
+  // `buildHashTable`, after all build chunks have been added.
   void prepareHashTable() {
     size_t globalRowNumber = 1;
     partitionOffsets_.assign(partitions_.size(), 0);
@@ -202,6 +233,7 @@ class HashJoin {
       globalRowNumber += partition.size();
     }
     size_t numRows = globalRowNumber - 1;
+    // The global row number must fit into the lower bits of an entry.
     AD_CORRECTNESS_CHECK(numRows < (size_t{1} << numRowNumberBits_));
     size_t numSlots = static_cast<size_t>(std::ceil(numRows * slotsPerRow_));
     setNumBucketBits(computeNumBucketBits(numSlots));
@@ -214,19 +246,21 @@ class HashJoin {
     return absl::countr_zero<uint64_t>(absl::bit_ceil(numSlots));
   }
 
-  // An entry contains the salt bits in the upper 16 bits and the global row
-  // number in the lower 48 bits.
+  // Return the `hashTable_` entry for the build row with the given global row
+  // number, using the salt of `hash`. Requires that `globalRowNumber` fits
+  // into `numRowNumberBits_` bits (checked in `prepareHashTable`).
   static constexpr uint64_t buildEntry(uint64_t hash, size_t globalRowNumber) {
     return getSaltBits(hash) |
            (globalRowNumber & bitMaskForLowerBits(numRowNumberBits_));
   }
 
-  // Return the global row number stored in the lower bits of entry.
+  // Return the global row number stored in the lower bits of `entry`.
   static constexpr size_t getGlobalRowNumber(uint64_t entry) {
     return entry & bitMaskForLowerBits(numRowNumberBits_);
   }
 
-  // Return the join key from column 1 in the partitions_.
+  // Return the join key of the build row with the given global row number
+  // (> 0). The row is located via `partitionOffsets_`.
   Id getJoinKey(size_t globalRowNumber) const {
     AD_CORRECTNESS_CHECK(globalRowNumber >= 1);
     for (size_t i = partitionOffsets_.size(); i > 0; --i) {
