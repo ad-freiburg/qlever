@@ -4767,12 +4767,16 @@ TEST(QueryPlanner, prefilterIndexScans) {
 // `Filter` does not end up in the cache under the key of the unfiltered `Join`,
 // also when the `Filter` itself is not cached.
 TEST(QueryPlanner, prefilteredSeedScansDoNotPoisonTheCache) {
+  // Two relations `<p>` and `<q>` with the same ten subjects `<s0>`, ...,
+  // `<s9>`, so that their join has ten rows.
   std::string kg;
   for (size_t i = 0; i < 10; ++i) {
     absl::StrAppend(&kg, "<s", i, "> <p> ", i, " . <s", i, "> <q> ", i + 1,
                     " . ");
   }
   auto qec = ad_utility::testing::getQec(kg);
+
+  // Plan and execute `query` and return the number of result rows.
   auto numRows = [qec](const std::string& query) {
     QueryPlanner planner{qec,
                          std::make_shared<ad_utility::CancellationHandle<>>()};
@@ -4780,6 +4784,10 @@ TEST(QueryPlanner, prefilteredSeedScansDoNotPoisonTheCache) {
     auto tree = planner.createExecutionTree(parsedQuery);
     return tree->getResult()->idTableView().size();
   };
+
+  // The second conjunct keeps the `Filter` above the `Join` (`?o != ?z` needs
+  // both scans) or out of the cache (`RAND()`). The same join without the
+  // `FILTER` afterwards must still have all ten rows.
   std::string unfiltered = "SELECT * { ?x <p> ?o . ?x <q> ?z }";
   for (std::string_view secondConjunct : {"?o != ?z", "RAND() < 2"}) {
     qec->clearCacheUnpinnedOnly();
