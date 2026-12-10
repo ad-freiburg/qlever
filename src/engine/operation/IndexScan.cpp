@@ -8,6 +8,7 @@
 #include <absl/strings/str_join.h>
 
 #include <algorithm>
+#include <array>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -20,6 +21,7 @@
 #include "engine/operation/RuntimeJoinFilter.h"
 #include "index/IndexImpl.h"
 #include "index/TripleComponentConversions.h"
+#include "util/CryptographicHashUtils.h"
 #include "util/Exception.h"
 #include "util/InputRangeUtils.h"
 #include "util/Iterators.h"
@@ -179,12 +181,53 @@ qlm::string IndexScan::getCacheKeyImpl() const {
     os << " column subset ";
     ad_utility::lazyStrJoin(&os, getSubsetForStrippedColumns(), ",");
   }
+  appendKeptBlocksToCacheKey(os);
   return std::move(os).str();
 }
 
 // _____________________________________________________________________________
-bool IndexScan::resultDoesMatchCacheKey() const {
-  return !scanSpecAndBlocksIsPrefiltered_;
+void IndexScan::appendKeptBlocksToCacheKey(qlm::ostringstream& os) const {
+  if (!scanSpecAndBlocksIsPrefiltered_ ||
+      scanSpecAndBlocks_.sizeBlockMetadata_ ==
+          getScanSpecAndBlocks().sizeBlockMetadata_) {
+    // The kept blocks are a subset of the blocks of the unfiltered scan, so
+    // the same number means the same blocks.
+    return;
+  }
+  // The kept blocks as half-open ranges `[begin, end)` of block indices, with
+  // adjacent ranges merged, so that each set of blocks has exactly one form.
+  // This walks the ranges, not the (possibly millions of) blocks.
+  using Bounds = std::array<uint64_t, 2>;
+  auto toBounds = [](const auto& range) {
+    AD_CORRECTNESS_CHECK(!range.empty());
+    return Bounds{range.begin()->blockIndex_,
+                  std::prev(range.end())->blockIndex_ + 1};
+  };
+  auto areAdjacent = [](const Bounds& a, const Bounds& b) {
+    return a[1] == b[0];
+  };
+  auto merge = [](const auto& adjacentBounds) {
+    return Bounds{::ranges::front(adjacentBounds)[0],
+                  ::ranges::back(adjacentBounds)[1]};
+  };
+  auto bounds = scanSpecAndBlocks_.blockMetadata_ |
+                ::ranges::views::transform(toBounds) |
+                ::ranges::views::chunk_by(areAdjacent) |
+                ::ranges::views::transform(merge) | ::ranges::to<std::vector>();
+
+  os << " kept blocks";
+  if (bounds.size() <= maxVerbatimRangesInCacheKey) {
+    for (const auto& [begin, end] : bounds) {
+      os << " [" << begin << "," << end << ")";
+    }
+    return;
+  }
+  static_assert(sizeof(Bounds) == 2 * sizeof(uint64_t));
+  auto digest = ad_utility::HashSha256{}(
+      std::string_view{reinterpret_cast<const char*>(bounds.data()),
+                       bounds.size() * sizeof(Bounds)});
+  os << " " << bounds.size() << " ranges with SHA-256 "
+     << absl::StrJoin(digest, "", ad_utility::hexFormatter);
 }
 
 // _____________________________________________________________________________

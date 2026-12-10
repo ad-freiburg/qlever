@@ -4739,13 +4739,15 @@ TEST(QueryPlanner, prefilterIndexScans) {
       "<a> <p> 1 . <b> <p> 2 . <c> <p> 3 . <d> <p> 4 . <e> <p> 5 .");
   std::string query = "SELECT * { ?x <p> ?o FILTER(?o > 3) }";
 
-  // A prefiltered scan is not cached (this is also how `FilterTest` checks
-  // for prefiltering).
+  // The cache key of a scan that dropped blocks names the kept ones.
   auto scan = [](bool isPrefiltered) {
+    auto keptBlocks = HasSubstr("kept blocks");
     return ::testing::AllOf(
         h::IndexScanFromStrings("?x", "<p>", "?o"),
-        h::RootOperation<IndexScan>(AD_PROPERTY(
-            IndexScan, canResultBeCached, ::testing::Eq(!isPrefiltered))));
+        h::RootOperation<IndexScan>(
+            AD_PROPERTY(IndexScan, getCacheKey,
+                        ::testing::Conditional(isPrefiltered, keptBlocks,
+                                               ::testing::Not(keptBlocks)))));
   };
 
   h::expect(query, h::Filter("?o > 3", scan(true)), qec);
@@ -4759,6 +4761,34 @@ TEST(QueryPlanner, prefilterIndexScans) {
   [[maybe_unused]] const auto& rtp = setRuntimeParameterForTest<
       &RuntimeParameters::enablePrefilterOnIndexScans_>(false);
   h::expect(query, h::Filter("?o > 3", scan(false)), qec);
+}
+
+// Test that the result of a `Join` of two prefiltered seed scans below the
+// `Filter` does not end up in the cache under the key of the unfiltered `Join`,
+// also when the `Filter` itself is not cached.
+TEST(QueryPlanner, prefilteredSeedScansDoNotPoisonTheCache) {
+  std::string kg;
+  for (size_t i = 0; i < 10; ++i) {
+    absl::StrAppend(&kg, "<s", i, "> <p> ", i, " . <s", i, "> <q> ", i + 1,
+                    " . ");
+  }
+  auto qec = ad_utility::testing::getQec(kg);
+  auto numRows = [qec](const std::string& query) {
+    QueryPlanner planner{qec,
+                         std::make_shared<ad_utility::CancellationHandle<>>()};
+    auto parsedQuery = parseQuery(query);
+    auto tree = planner.createExecutionTree(parsedQuery);
+    return tree->getResult()->idTableView().size();
+  };
+  std::string unfiltered = "SELECT * { ?x <p> ?o . ?x <q> ?z }";
+  for (std::string_view secondConjunct : {"?o != ?z", "RAND() < 2"}) {
+    qec->clearCacheUnpinnedOnly();
+    EXPECT_EQ(numRows(absl::StrCat("SELECT * { ?x <p> ?o . ?x <q> ?z "
+                                   "FILTER(?x >= <s7> && ",
+                                   secondConjunct, ") }")),
+              3);
+    EXPECT_EQ(numRows(unfiltered), 10);
+  }
 }
 
 // Test that `choosePermutationForFallback` chooses the permutation with the

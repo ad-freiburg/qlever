@@ -1016,13 +1016,12 @@ TEST(IndexScan, getSizeEstimateAndExactSizeWithAppliedPrefilter) {
 }
 
 // _____________________________________________________________________________
-TEST(IndexScan, verifyThatPrefilteredIndexScanResultIsNotCacheable) {
+TEST(IndexScan, prefilteredIndexScanIsCacheable) {
   using namespace makeFilterExpression;
   using namespace filterHelper;
   using V = Variable;
   auto qec = getQec("<x> <y> <z>.");
   SparqlTripleSimple triple{V{"?x"}, iri("<y>"), V{"?z"}};
-  auto scan = IndexScan{qec, Permutation::PSO, triple};
   auto prefilterPairs =
       makePrefilterVec(pr(lt(IntId(10)), V{"?a"}), pr(gt(IntId(5)), V{"?b"}),
                        pr(lt(IntId(5)), V{"?x"}));
@@ -1033,11 +1032,11 @@ TEST(IndexScan, verifyThatPrefilteredIndexScanResultIsNotCacheable) {
       std::move(prefilterPairs));
   // We have a corresponding column for ?x (at ColumnIndex 1), which is also the
   // first sorted variable column. Thus, we expect that the PrefilterExpression
-  // (< 5, ?x) is applied for this `IndexScan`, resulting in prefiltered
-  // `BlockMetadataRanges`. For `IndexScan`s containing prefiltered
-  // `BlockMetadataRanges`, we expect that its result is not cacheable.
-  EXPECT_TRUE(updatedQet.has_value());
-  EXPECT_FALSE(updatedQet.value()->getRootOperation()->canResultBeCached());
+  // (< 5, ?x) is applied for this `IndexScan`. It keeps the only block, so the
+  // result is that of the unfiltered scan, and so is the cache key.
+  ASSERT_TRUE(updatedQet.has_value());
+  EXPECT_TRUE(updatedQet.value()->getRootOperation()->canResultBeCached());
+  EXPECT_EQ(updatedQet.value()->getCacheKey(), qet->getCacheKey());
 
   // Assert that we don't set a <PrefilterExpression, ColumnIndex> pair for the
   // second Variable.
@@ -1049,10 +1048,75 @@ TEST(IndexScan, verifyThatPrefilteredIndexScanResultIsNotCacheable) {
       std::move(prefilterPairs));
   // No `PrefilterExpression` should be applied for this `IndexScan`, we don't
   // expect an updated QueryExecutionTree. The `IndexScan` should remain
-  // unchanged, containing no prefiltered `BlockMetadataRanges`. Thus, it should
-  // be still cacheable.
+  // unchanged, containing no prefiltered `BlockMetadataRanges`.
   EXPECT_TRUE(!updatedQet.has_value());
   EXPECT_TRUE(qet->getRootOperation()->canResultBeCached());
+}
+
+// Test the kept blocks in the cache key of a prefiltered `IndexScan`: written
+// as ranges of block indices, adjacent ranges merged, as a SHA-256 beyond
+// `maxVerbatimRangesInCacheKey` ranges, and nothing if all blocks are kept.
+TEST(IndexScan, cacheKeyOfPrefilteredScanNamesKeptBlocks) {
+  using namespace makeFilterExpression;
+  using namespace filterHelper;
+  using V = Variable;
+  using ::testing::HasSubstr;
+  using ::testing::Not;
+  // With two rows per block, the values `2k` and `2k + 1` share a block.
+  std::string kg;
+  for (size_t i = 0; i < 300; ++i) {
+    absl::StrAppend(&kg, "<s> <p> ", i, " .\n");
+  }
+  auto qec = getQec(kg);
+  auto qet = ad_utility::makeExecutionTree<IndexScan>(
+      qec, Permutation::POS, SparqlTripleSimple{V{"?s"}, iri("<p>"), V{"?o"}});
+  std::string unfilteredKey{qet->getCacheKey()};
+  auto keyFor = [&qet](
+                    std::unique_ptr<prefilterExpressions::PrefilterExpression>
+                        prefilter) {
+    auto prefiltered = qet->getUpdatedQueryExecutionTreeWithPrefilterApplied(
+        makePrefilterVec(pr(std::move(prefilter), V{"?o"})));
+    AD_CORRECTNESS_CHECK(prefiltered.has_value());
+    return std::string{prefiltered.value()->getCacheKey()};
+  };
+  // `IN` of every `step`-th value starting at `first`, `count` values.
+  auto in = [](size_t first, size_t step, size_t count) {
+    std::vector<IdOrLocalVocabEntry> values;
+    for (size_t i = 0; i < count; ++i) {
+      values.emplace_back(IntId(static_cast<int64_t>(first + i * step)));
+    }
+    return inExpr(std::move(values));
+  };
+  auto suffix = [&unfilteredKey](const std::string& key) {
+    EXPECT_TRUE(key.starts_with(unfilteredKey));
+    return key.substr(unfilteredKey.size());
+  };
+
+  // Keeping all blocks gives the key of the unfiltered scan.
+  EXPECT_EQ(keyFor(gt(IntId(-1))), unfilteredKey);
+
+  // The blocks of 5 and 6 are adjacent, so they form a single range. Other
+  // expressions that keep the same blocks share the key.
+  auto adjacent = keyFor(in(5, 1, 2));
+  EXPECT_THAT(suffix(adjacent),
+              ::testing::MatchesRegex(" kept blocks \\[[0-9]+,[0-9]+\\)"));
+  EXPECT_EQ(keyFor(in(4, 3, 2)), adjacent);
+  EXPECT_NE(keyFor(in(5, 4, 2)), adjacent);
+
+  // Every fourth value lies in every other block, so no two kept blocks are
+  // adjacent: 16 ranges are written as they are, 17 are hashed.
+  auto maxVerbatim = IndexScan::maxVerbatimRangesInCacheKey;
+  auto verbatim = suffix(keyFor(in(0, 4, maxVerbatim)));
+  EXPECT_EQ(ql::ranges::count(verbatim, '['), maxVerbatim);
+  EXPECT_THAT(verbatim, Not(HasSubstr("SHA-256")));
+  auto hashed = suffix(keyFor(in(0, 4, maxVerbatim + 1)));
+  EXPECT_THAT(hashed, ::testing::MatchesRegex(
+                          absl::StrCat(" kept blocks ", maxVerbatim + 1,
+                                       " ranges with SHA-256 [0-9a-f]{64}")));
+  // A different set of the same number of ranges has a different hash.
+  auto shifted = suffix(keyFor(in(2, 4, maxVerbatim + 1)));
+  EXPECT_THAT(shifted, HasSubstr("SHA-256"));
+  EXPECT_NE(shifted, hashed);
 }
 
 // Test that the prefiltered `IndexScan` keeps the variables hidden by a
@@ -1073,7 +1137,7 @@ TEST(IndexScan, prefilteringKeepsHiddenVariablesHidden) {
   auto updatedQet = qet->getUpdatedQueryExecutionTreeWithPrefilterApplied(
       makePrefilterVec(pr(lt(IntId(5)), V{"?x"})));
   ASSERT_TRUE(updatedQet.has_value());
-  EXPECT_FALSE(updatedQet.value()->getRootOperation()->canResultBeCached());
+  EXPECT_TRUE(updatedQet.value()->getRootOperation()->canResultBeCached());
   EXPECT_THAT(updatedQet.value()->getVariableColumns(),
               ::testing::UnorderedElementsAre(::testing::Key(V{"?x"})));
 }
@@ -1772,7 +1836,12 @@ TEST(IndexScan, prefilterTablesWithEmptyIndexScanReturnsEmptyGenerators) {
 }
 // _____________________________________________________________________________
 TEST(IndexScan, clone) {
-  auto qec = getQec("<x> <price_tag> 10.");
+  // Several blocks, so that a prefilter on `?price` drops some of them.
+  std::string kg;
+  for (size_t price = 10; price <= 100; price += 10) {
+    absl::StrAppend(&kg, "<x> <price_tag> ", price, " .\n");
+  }
+  auto qec = getQec(kg);
   {
     SparqlTripleSimple xpy{Tc{Var{"?x"}}, iri("<not_p>"), Tc{Var{"?y"}}};
     IndexScan scan{qec, Permutation::PSO, xpy};
@@ -1801,16 +1870,16 @@ TEST(IndexScan, clone) {
         std::move(prefilterPairs));
     ASSERT_TRUE(optUpdatedQet.has_value());
     const auto& updatedQet = optUpdatedQet.value();
-    ASSERT_FALSE(updatedQet->getRootOperation()->canResultBeCached());
+    ASSERT_NE(updatedQet->getCacheKey(), qet->getCacheKey());
     auto clonedQet = updatedQet->clone();
     ASSERT_TRUE(clonedQet);
     const auto& clonedQetReference = *clonedQet;
     ASSERT_EQ(typeid(clonedQetReference), typeid(*updatedQet));
     // If the `ScanSpecAndBlocks` of the prefiltered `IndexScan` operation is
-    // not copied properly while cloning, the following test fails. This is
-    // because the `ScanSpecAndBlocks` added by default via its constructor is
-    // not prefiltered, and subsequently would allow us to cache the result.
-    ASSERT_FALSE(clonedQetReference.getRootOperation()->canResultBeCached());
+    // not copied properly while cloning, the clone has the key of the
+    // unfiltered scan.
+    ASSERT_EQ(clonedQetReference.getRootOperation()->getCacheKey(),
+              updatedQet->getCacheKey());
   }
 }
 

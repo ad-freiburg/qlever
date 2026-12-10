@@ -88,11 +88,11 @@ void checkSetPrefilterExpressionVariablePair(
   const auto& optUpdatedSubtree = filter.getSubtree();
   if (prefilterIsApplicable && enablePrefilterForFilter && prefilterSubtree) {
     EXPECT_NE(subtree, optUpdatedSubtree);
-    EXPECT_FALSE(optUpdatedSubtree->getRootOperation()->canResultBeCached());
   } else {
     EXPECT_EQ(subtree, optUpdatedSubtree);
-    EXPECT_TRUE(optUpdatedSubtree->getRootOperation()->canResultBeCached());
   }
+  // A prefiltered scan has a cache key of its own, so it can be cached.
+  EXPECT_TRUE(optUpdatedSubtree->getRootOperation()->canResultBeCached());
 }
 
 }  // namespace

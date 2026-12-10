@@ -27,6 +27,10 @@ class IndexScan final : public Operation {
   using PermutationPtr = std::shared_ptr<const Permutation>;
   using ConstantColumns = std::vector<std::pair<Id, Variable>>;
 
+  // A prefiltered scan with more ranges of kept blocks has their hash in its
+  // cache key (see `appendKeptBlocksToCacheKey`).
+  static constexpr size_t maxVerbatimRangesInCacheKey = 16;
+
  private:
   using ScanSpecAndBlocks = Permutation::ScanSpecAndBlocks;
 
@@ -335,11 +339,13 @@ class IndexScan final : public Operation {
 
   qlm::string getCacheKeyImpl() const override;
 
-  // If `ScanSpecAndBlocks` contains prefiltered `BlockMetadataRanges`, the
-  // result of this `IndexScan` is only a subset of the result associated with
-  // its cache key (which is that of the unfiltered scan). Thus, this method
-  // returns `false` if prefiltered `BlockMetadataRanges` are contained.
-  bool resultDoesMatchCacheKey() const override;
+  // Append the blocks kept by a prefilter to the cache key `os`, so that a
+  // prefiltered scan, and every operation above it, has a key of its own.
+  // Nothing is appended if all blocks of the unfiltered scan are kept. Up to
+  // `maxVerbatimRangesInCacheKey` ranges of block indices are written as they
+  // are, more as their number and the SHA-256 of their bounds, which keeps the
+  // key short for scans of millions of blocks.
+  void appendKeptBlocksToCacheKey(qlm::ostringstream& os) const;
 
   VariableToColumnMap computeVariableToColumnMap() const override;
 
