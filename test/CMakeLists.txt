@@ -181,6 +181,7 @@ add_subdirectory(joinAlgorithms)
 add_subdirectory(libqlever)
 add_subdirectory(parallelBlockMerge)
 add_subdirectory(blockSort)
+add_subdirectory(ips4oOnExecutor)
 
 # Only register tests whose libraries are built (not the case for Emscripten).
 if (TARGET benchmark)

@@ -17,6 +17,6 @@ qlever_target_link_libraries(antlrErrorHandling stringUtils antlr4_umbrella)
 # The general-purpose utilities. Everything in here may depend on `rdfTypes`,
 # so nothing that `rdfTypes` itself needs must be added to this library.
 add_library(qlever_util GlobalExecutor.cpp FairShareExecutor.cpp BinaryDiffApplier.cpp RegexSet.cpp ParseableDuration.cpp UnitOfMeasurement.cpp Date.cpp DateYearDuration.cpp Duration.cpp CancellationHandle.cpp LazyJsonParser.cpp BlankNodeManager.cpp IoUringManager.cpp FilesystemHelpers.cpp QueryEventLog.cpp ResourceMonitor.cpp KernelBugWorkaround.cpp)
-qlever_target_link_libraries(qlever_util antlrErrorHandling s2 pb_util pb_util_geo pb_util_json rdfTypes antlr4_umbrella)
+qlever_target_link_libraries(qlever_util antlrErrorHandling s2 pb_util pb_util_geo pb_util_json rdfTypes antlr4_umbrella qlever_ips4o)
 
 add_subdirectory(metrics)

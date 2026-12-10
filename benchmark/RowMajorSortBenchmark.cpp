@@ -14,6 +14,7 @@
 #include <boost/asio/thread_pool.hpp>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <numeric>
 #include <string>
 #include <thread>
@@ -26,7 +27,10 @@
 #include "engine/idTable/rowMajorSort/RowMajorSort.h"
 #include "global/Id.h"
 #include "util/AllocatorWithLimit.h"
+#include "util/CancellationHandle.h"
 #include "util/blockSort/BlockIndirectSort.h"
+#include "util/blockSort/BoostSortHeaders.h"
+#include "util/ips4oOnExecutor/Ips4oSort.h"
 
 // Compare `rowMajorSort::sortIdTable` with the default comparison of the
 // `Id`s (`CompareIds`, which is their `operator<`) and with the comparison of
@@ -100,6 +104,9 @@ class RowMajorSortBenchmark : public BenchmarkInterface {
     addSortMeasurements(CompareIdsByBits{}, Stability::Unstable,
                         "CompareIdsByBits, unstable");
 
+    addKeyRowSortMeasurements(results, pristine, keyColumns, numThreads, pool,
+                              suffix);
+
     // For comparison, the sorts that work directly on the rows of the
     // column-based table: `std::sort`, and `blockIndirectSort` (which is how
     // `SortConfig::sort` and the `CompressedExternalIdTableSorter` sort an
@@ -124,6 +131,58 @@ class RowMajorSortBenchmark : public BenchmarkInterface {
                 pool.get_executor());
           });
     }
+  }
+
+  // Measure only the sort of the key rows (as `sortIdTable` with `CompareIds`
+  // sorts them) of the `pristine` table, with IPS⁴o (as `sortIdTable` does),
+  // and for comparison with `pdqsort` and `blockIndirectSort`. Each
+  // measurement includes the copy of the unsorted key rows, which is measured
+  // separately.
+  template <size_t NumKeys>
+  void addKeyRowSortMeasurements(BenchmarkResults& results,
+                                 const IdTable& pristine,
+                                 const std::array<size_t, NumKeys>& keyColumns,
+                                 size_t numThreads,
+                                 boost::asio::thread_pool& pool,
+                                 const std::string& suffix) {
+    using Row = KeyRow<NumKeys, true>;
+    const size_t numRows = pristine.numRows();
+    std::vector<Row> pristineRows(numRows);
+    gatherKeyRows(pristine, keyColumns, ql::span<Row>{pristineRows}, {});
+    std::vector<Row> rows = pristineRows;
+    const LessKeyRow<CompareIds> less{};
+    auto measure = [&results, &rows, &pristineRows, &suffix](
+                       const std::string& name, const auto& sort) {
+      results.addMeasurement(absl::StrCat("key rows only, ", name, suffix),
+                             [&rows, &pristineRows, &sort]() {
+                               ql::ranges::copy(pristineRows, rows.begin());
+                               sort(ql::span<Row>{rows});
+                             });
+    };
+    measure("copy", [](ql::span<Row>) {});
+    measure("pdqsort, 1 thread", [&less](ql::span<Row> r) {
+      boost::sort::pdqsort(r.begin(), r.end(), less);
+    });
+    auto handle = std::make_shared<ad_utility::CancellationHandle<>>();
+    for (size_t threads : {size_t{1}, numThreads}) {
+      measure(absl::StrCat("IPS4o, ", threads, " threads"),
+              [&less, &pool, threads](ql::span<Row> r) {
+                ad_utility::ips4oOnExecutor::sort(r, less, pool.get_executor(),
+                                                  threads);
+              });
+      measure(
+          absl::StrCat("IPS4o with cancellation handle, ", threads, " threads"),
+          [&less, &pool, threads, &handle](ql::span<Row> r) {
+            ad_utility::ips4oOnExecutor::sort(r, less, pool.get_executor(),
+                                              threads, handle);
+          });
+    }
+    measure(absl::StrCat("blockIndirectSort, ", numThreads, " threads"),
+            [&less, &pool, numThreads](ql::span<Row> r) {
+              ad_utility::blockSort::blockIndirectSort(
+                  r, less, static_cast<uint32_t>(numThreads),
+                  pool.get_executor());
+            });
   }
 
   // The name of this group of benchmarks.

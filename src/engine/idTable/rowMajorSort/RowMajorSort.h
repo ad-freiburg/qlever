@@ -23,17 +23,17 @@
 #include "engine/idTable/rowMajorSort/Parallelism.h"
 #include "global/Id.h"
 #include "util/Algorithm.h"
+#include "util/CancellationHandle.h"
 #include "util/Exception.h"
 #include "util/Views.h"
-#include "util/blockSort/BlockIndirectSort.h"
-#include "util/blockSort/BoostSortHeaders.h"
+#include "util/ips4oOnExecutor/Ips4oSort.h"
 
 // Sort the rows of an `IdTable` by some of its columns (see `sortIdTable`
 // below). This is much faster than comparing the rows of the column-based
 // table in place: the keys of each row are gathered into a contiguous
 // row-major array (see `KeyRows.h`), which is then sorted with a cheap
-// comparison and without any proxy references (in parallel via
-// `blockIndirectSort`, see `Parallelism.h`), and the columns are permuted
+// comparison and without any proxy references (in place with IPS⁴o, in parallel
+// on an executor, see `util/ips4oOnExecutor/`), and the columns are permuted
 // accordingly. The sort works in reusable memory, see `Buffers.h`.
 namespace ad_utility::rowMajorSort {
 
@@ -90,9 +90,9 @@ decltype(auto) callWithRowIndexOrNot(
 // needs in addition to the table, for a table with `numColumns` columns and
 // the given `keyColumns`: the key rows (see `KeyRow` and
 // `callWithRowIndexOrNot`), and one `Id` per row as the buffer for permuting
-// the columns that are not keys (if there are any). On top of that, the
-// parallel sort (`blockIndirectSort`) needs one block of key rows per thread,
-// which is independent of the size of the table.
+// the columns that are not keys (if there are any). On top of that, IPS⁴o
+// needs a few buffers of key rows per thread, which are independent of the
+// size of the table.
 template <size_t NumKeys>
 size_t bytesPerRow(size_t numColumns,
                    const std::array<size_t, NumKeys>& keyColumns,
@@ -106,18 +106,17 @@ size_t bytesPerRow(size_t numColumns,
   return keyRowBytes + columnBufferBytes;
 }
 
-// Sort the `keyRows` by the `less` comparator: serially with `pdqsort`, or in
-// parallel (if the `parallelism` allows it) with `blockIndirectSort`.
+// Sort the `keyRows` by the `less` comparator in place with IPS⁴o, in
+// parallel on the executor if the `parallelism` allows it (see
+// `ips4oOnExecutor::sort`, which also checks the `cancellationHandle`).
 template <typename Row, typename Less>
 void sortKeyRows(ql::span<Row> keyRows, const Less& less,
-                 const Parallelism& parallelism) {
-  if (!parallelism.isParallel()) {
-    boost::sort::pdqsort(keyRows.begin(), keyRows.end(), less);
-  } else {
-    blockSort::blockIndirectSort(keyRows, less,
-                                 static_cast<uint32_t>(parallelism.numThreads_),
-                                 parallelism.executor_);
-  }
+                 const Parallelism& parallelism,
+                 const SharedCancellationHandle& cancellationHandle) {
+  const size_t numThreads =
+      parallelism.isParallel() ? parallelism.numThreads_ : 1;
+  ips4oOnExecutor::sort(keyRows, less, parallelism.executor_, numThreads,
+                        cancellationHandle);
 }
 
 // The implementation of `sortIdTable` below. If `WithIndex` is `true`, the key
@@ -127,12 +126,14 @@ template <bool WithIndex, size_t NumKeys, typename Table, typename CompareId>
 void sortIdTableImpl(Table& table,
                      const std::array<size_t, NumKeys>& keyColumns,
                      const CompareId& compareId, const Parallelism& parallelism,
-                     Buffers& buffers) {
+                     Buffers& buffers,
+                     const SharedCancellationHandle& cancellationHandle) {
   using Row = KeyRow<NumKeys, WithIndex>;
   const size_t numRows = table.numRows();
   ql::span<Row> keyRows = buffers.keys_.getAs<Row>(numRows);
   gatherKeyRows(table, keyColumns, keyRows, parallelism);
-  sortKeyRows(keyRows, LessKeyRow<CompareId>{compareId}, parallelism);
+  sortKeyRows(keyRows, LessKeyRow<CompareId>{compareId}, parallelism,
+              cancellationHandle);
   ql::span<const Row> sortedKeyRows{keyRows};
   if constexpr (WithIndex) {
     if (!keysAreAllColumns(table.numColumns(), keyColumns)) {
@@ -158,12 +159,17 @@ void sortIdTableImpl(Table& table,
 // the next sort of the caller. Without `buffers`, the sort uses buffers of its
 // own that are freed when it returns. The memory that the sort needs per row
 // is `bytesPerRow`, see there.
+//
+// If the `cancellationHandle` (which may be `nullptr`) is cancelled during the
+// sort, a `CancellationException` is thrown, and the rows of the `table` are
+// then in an unspecified order (but they are still the same rows).
 template <size_t NumKeys, typename Table, typename CompareId = CompareIds>
 void sortIdTable(Table& table, const std::array<size_t, NumKeys>& keyColumns,
                  const CompareId& compareId = {},
                  Stability stability = Stability::Stable,
                  const Parallelism& parallelism = {},
-                 Buffers* buffers = nullptr) {
+                 Buffers* buffers = nullptr,
+                 const SharedCancellationHandle& cancellationHandle = nullptr) {
   static_assert(NumKeys > 0);
   for (size_t c : keyColumns) {
     AD_CONTRACT_CHECK(c < table.numColumns());
@@ -179,10 +185,10 @@ void sortIdTable(Table& table, const std::array<size_t, NumKeys>& keyColumns,
   // identical, as for `CompareIdsByBits`).
   callWithRowIndexOrNot(table.numColumns(), keyColumns, stability,
                         [&table, &keyColumns, &compareId, &parallelism,
-                         &usedBuffers](auto withIndex) {
+                         &usedBuffers, &cancellationHandle](auto withIndex) {
                           sortIdTableImpl<decltype(withIndex)::value>(
                               table, keyColumns, compareId, parallelism,
-                              usedBuffers);
+                              usedBuffers, cancellationHandle);
                         });
 }
 

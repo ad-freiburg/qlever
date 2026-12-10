@@ -14,6 +14,7 @@
 #include <boost/asio/thread_pool.hpp>
 #include <boost/asio/use_future.hpp>
 #include <future>
+#include <memory>
 #include <random>
 #include <range/v3/range/conversion.hpp>
 #include <range/v3/view/iota.hpp>
@@ -29,6 +30,7 @@
 #include "engine/idTable/IdTable.h"
 #include "engine/idTable/rowMajorSort/RowMajorSort.h"
 #include "global/Id.h"
+#include "util/CancellationHandle.h"
 #include "util/Exception.h"
 
 using namespace ad_utility::rowMajorSort;
@@ -203,8 +205,8 @@ TEST(RowMajorSort, smallTables) {
 
 // Test the sort of tables that are large enough for the parallel code paths.
 TEST(RowMajorSort, largeTables) {
-  // Large enough for the parallel sort to use `blockIndirectSort` and for the
-  // parallel gathering of the keys.
+  // Large enough for a parallel sort with IPS⁴o and for the parallel gathering
+  // of the keys.
   forAllComparisonsAndParallelisms(
       [](const auto& compareId, const auto& parallelism) {
         testSort<4, 4>(300'000, 4, {0, 1, 2, 3}, compareId, parallelism, 11);
@@ -216,11 +218,11 @@ TEST(RowMajorSort, largeTables) {
 TEST(RowMajorSort, veryLargeTables) {
   forAllComparisonsAndParallelisms(
       [](const auto& compareId, const auto& parallelism) {
-        // Large enough for many blocks of the parallel `blockIndirectSort`.
-        // The serial sort does not depend on the size, see `largeTables`
-        // above. NOTE: The constant is defined inside the lambda, because
-        // GCC warns that it is unused if it is defined outside of the
-        // (capture-less) lambda.
+        // Large enough for several levels of the parallel IPS⁴o. The serial
+        // sort does not depend on the size, see `largeTables` above.
+        // NOTE: The constant is defined inside the lambda, because GCC warns
+        // that it is unused if it is defined outside of the (capture-less)
+        // lambda.
         constexpr size_t numRows = (1 << 20) + 12345;
         testSort<4, 4>(numRows, 4, {3, 1, 2, 0}, compareId, parallelism, 14);
         testSort<2, 5>(numRows, 5, {4, 0}, compareId, parallelism, 15);
@@ -289,6 +291,36 @@ TEST(RowMajorSort, explicitBuffers) {
   EXPECT_EQ(input, expected);
   EXPECT_EQ(buffers.numBytes(), 1000 * bytesPerRow(3, twoKeys));
   EXPECT_EQ(buffers.columnBuffer_.numBytes(), 1000 * sizeof(Id));
+}
+
+// Test that a sort with a cancellation handle sorts as usual unless the handle
+// is cancelled. Then it throws, and the table still contains the same rows.
+TEST(RowMajorSort, cancellation) {
+  using ad_utility::CancellationException;
+  using ad_utility::CancellationHandle;
+  constexpr std::array<size_t, 2> keyColumns{1, 0};
+  constexpr std::array<size_t, 3> allColumns{0, 1, 2};
+  boost::asio::thread_pool pool{8};
+  for (const Parallelism& parallelism :
+       {Parallelism{}, Parallelism{pool.get_executor(), 8}}) {
+    auto input = randomTable(300'000, 3, 19);
+    auto handle = std::make_shared<CancellationHandle<>>();
+    IdTable table = input.clone();
+    sortIdTable(table, keyColumns, CompareIds{}, Stability::Stable, parallelism,
+                nullptr, handle);
+    EXPECT_EQ(table, expectedResult(input, keyColumns, CompareIds{}));
+
+    handle->cancel(ad_utility::CancellationState::MANUAL);
+    table = input.clone();
+    EXPECT_THROW(sortIdTable(table, keyColumns, CompareIds{}, Stability::Stable,
+                             parallelism, nullptr, handle),
+                 CancellationException);
+    // The rows are the same, which is checked by sorting both tables by all
+    // the columns.
+    EXPECT_EQ(expectedResult(table, allColumns, CompareIdsByBits{}),
+              expectedResult(input, allColumns, CompareIdsByBits{}));
+  }
+  pool.join();
 }
 
 // Test that `bytesPerRow` counts the row index and the column buffer exactly
