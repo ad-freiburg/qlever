@@ -16,6 +16,8 @@
 
 using qlever::util::ParsedIri;
 using namespace qlever::util::detail;
+using qlever::util::isValidIri;
+using qlever::util::isValidIriReference;
 
 namespace {
 // Resolve `reference` against `base` and return the result without angle
@@ -300,6 +302,23 @@ TEST(ParsedIri, InvalidIriReferences) {
     EXPECT_FALSE(isValidIriReference(iri)) << iri;
   }
   EXPECT_FALSE(isValidIriReference(std::string_view{"a\0b", 3}));
+}
+
+// Test that `isValidIri` accepts exactly the valid IRI references that have a
+// scheme.
+TEST(ParsedIri, ValidIris) {
+  EXPECT_TRUE(isValidIri("http://example.com/a#b"));
+  EXPECT_TRUE(isValidIri("urn:isbn:0451450523"));
+  EXPECT_TRUE(isValidIri("http:"));
+  // Valid IRI references, but relative.
+  EXPECT_FALSE(isValidIri(""));
+  EXPECT_FALSE(isValidIri("a/b"));
+  EXPECT_FALSE(isValidIri("//example.com/a"));
+  EXPECT_FALSE(isValidIri("#frag"));
+  // Not even valid IRI references.
+  EXPECT_FALSE(isValidIri("http://example.com/a b"));
+  EXPECT_FALSE(isValidIri("1http://example.com/"));
+  EXPECT_FALSE(isValidIri("http://example.com/%zz"));
 }
 
 // Test that `removeDotSegments` interprets the segments `.` and `..` of a path

@@ -16,6 +16,7 @@
 // operations used while parsing.
 struct ParsedRequestBuilder {
   FRIEND_TEST(ParsedRequestBuilderTest, extractTargetGraph);
+  FRIEND_TEST(ParsedRequestBuilderTest, strictIriValidation);
   FRIEND_TEST(ParsedRequestBuilderTest, determineAccessToken);
   FRIEND_TEST(ParsedRequestBuilderTest, parameterIsContainedExactlyOnce);
 

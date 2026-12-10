@@ -297,54 +297,6 @@ IriReferenceComponents splitIriReference(std::string_view iriReference) {
 }
 
 // _____________________________________________________________________________
-bool isValidIriReference(std::string_view iriReference) {
-  // IRI-reference  = IRI / irelative-ref
-  // IRI            = scheme ":" ihier-part [ "?" iquery ] [ "#" ifragment ]
-  // irelative-ref  = irelative-part [ "?" iquery ] [ "#" ifragment ]
-  // ihier-part     = "//" iauthority ipath-abempty / ipath-absolute
-  //                / ipath-rootless / ipath-empty
-  // irelative-part = "//" iauthority ipath-abempty / ipath-absolute
-  //                / ipath-noscheme / ipath-empty
-  //
-  if (!hasValidPercentEncodings(iriReference)) {
-    return false;
-  }
-  // The split from appendix B already ensures that the components are
-  // correctly delimited, in particular that the path is empty or starts with
-  // "/" if there is an authority, and that the path does not start with "//"
-  // if there is none. The remaining constraints are checked below.
-  auto components = splitIriReference(iriReference);
-  if (components.scheme_.has_value() &&
-      !isValidScheme(components.scheme_.value())) {
-    return false;
-  }
-  if (components.authority_.has_value() &&
-      !isValidAuthority(components.authority_.value())) {
-    return false;
-  }
-  // ipath-noscheme = isegment-nz-nc *( "/" isegment )
-  // The first segment of a relative path in a relative reference must not
-  // contain a ":", because it would otherwise be mistaken for a scheme.
-  const auto& path = components.path_;
-  if (!components.scheme_.has_value() && !components.authority_.has_value() &&
-      !consistsOf(path.substr(0, path.find('/')), segmentNzNcChars)) {
-    return false;
-  }
-  // All the path rules consist of `ipchar` and "/".
-  if (!consistsOf(path, pathChars)) {
-    return false;
-  }
-  // iquery = *( ipchar / iprivate / "/" / "?" )
-  if (components.query_.has_value() &&
-      !consistsOf(components.query_.value(), queryChars)) {
-    return false;
-  }
-  // ifragment = *( ipchar / "/" / "?" )
-  return !components.fragment_.has_value() ||
-         consistsOf(components.fragment_.value(), fragmentChars);
-}
-
-// _____________________________________________________________________________
 std::string removeDotSegments(std::string_view path) {
   // Remove the last segment and its preceding "/" (if any) from `output`.
   auto removeLastSegment = [](std::string& output) {
@@ -474,6 +426,60 @@ std::string recompose(const IriReferenceComponents& components) {
   return result;
 }
 }  // namespace detail
+
+// _____________________________________________________________________________
+bool isValidIriReference(std::string_view iriReference) {
+  // IRI-reference  = IRI / irelative-ref
+  // IRI            = scheme ":" ihier-part [ "?" iquery ] [ "#" ifragment ]
+  // irelative-ref  = irelative-part [ "?" iquery ] [ "#" ifragment ]
+  // ihier-part     = "//" iauthority ipath-abempty / ipath-absolute
+  //                / ipath-rootless / ipath-empty
+  // irelative-part = "//" iauthority ipath-abempty / ipath-absolute
+  //                / ipath-noscheme / ipath-empty
+  //
+  if (!hasValidPercentEncodings(iriReference)) {
+    return false;
+  }
+  // The split from appendix B already ensures that the components are
+  // correctly delimited, in particular that the path is empty or starts with
+  // "/" if there is an authority, and that the path does not start with "//"
+  // if there is none. The remaining constraints are checked below.
+  auto components = detail::splitIriReference(iriReference);
+  if (components.scheme_.has_value() &&
+      !isValidScheme(components.scheme_.value())) {
+    return false;
+  }
+  if (components.authority_.has_value() &&
+      !isValidAuthority(components.authority_.value())) {
+    return false;
+  }
+  // ipath-noscheme = isegment-nz-nc *( "/" isegment )
+  // The first segment of a relative path in a relative reference must not
+  // contain a ":", because it would otherwise be mistaken for a scheme.
+  const auto& path = components.path_;
+  if (!components.scheme_.has_value() && !components.authority_.has_value() &&
+      !consistsOf(path.substr(0, path.find('/')), segmentNzNcChars)) {
+    return false;
+  }
+  // All the path rules consist of `ipchar` and "/".
+  if (!consistsOf(path, pathChars)) {
+    return false;
+  }
+  // iquery = *( ipchar / iprivate / "/" / "?" )
+  if (components.query_.has_value() &&
+      !consistsOf(components.query_.value(), queryChars)) {
+    return false;
+  }
+  // ifragment = *( ipchar / "/" / "?" )
+  return !components.fragment_.has_value() ||
+         consistsOf(components.fragment_.value(), fragmentChars);
+}
+
+// _____________________________________________________________________________
+bool isValidIri(std::string_view iri) {
+  return isValidIriReference(iri) &&
+         detail::splitIriReference(iri).scheme_.has_value();
+}
 
 // _____________________________________________________________________________
 ParsedIri::ParsedIri(std::string_view iriReference)

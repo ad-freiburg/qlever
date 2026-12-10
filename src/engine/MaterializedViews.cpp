@@ -551,8 +551,12 @@ MaterializedView::MaterializedView(std::string onDiskBase, std::string name,
     // interested in analyzing the query structure, not in converting its
     // components to `ValueId`s.
     EncodedIriManager e;
+    // The query was already parsed when the view was written, so it must not
+    // fail now, also if `strict-iri-validation` has been set since. Hence it
+    // is parsed leniently.
     parsedQuery_ =
-        SparqlParser::parseQuery(&e, allocator, originalQuery_.value(), {});
+        SparqlParser::parseQuery(&e, allocator, originalQuery_.value(), {},
+                                 SparqlParser::IriValidation::Lenient);
 
     // Compute the `BIND`-to-column map.
     coveredBinds_ = materializedViewsQueryAnalysis::extractBindExpressions(
@@ -1002,9 +1006,10 @@ MaterializedView::computeCacheKey(
   qec.setIsAnalyzingMaterializedViewQuery(true);
   auto encodedIriManager = qec.getIndex().encodedIriManager();
   // The query needs to be parsed again to take the `EncodedIriManager` into
-  // account.
+  // account. It is parsed leniently, see the constructor.
   auto parsedQuery = SparqlParser::parseQuery(
-      &encodedIriManager, qec.getAllocator(), originalQuery_.value());
+      &encodedIriManager, qec.getAllocator(), originalQuery_.value(), {},
+      SparqlParser::IriValidation::Lenient);
   const auto& viewCols = variableToColumnMap();
 
   auto planAndComputeMapping =

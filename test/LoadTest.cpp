@@ -206,6 +206,18 @@ TEST_F(LoadTest, computeResult) {
       getResultFunctionFactory("this is not turtle",
                                boost::beast::http::status::ok, "text/turtle"),
       testing::HasSubstr("Parse error at byte position 0"));
+  // With the runtime parameter `strict-iri-validation`, relative IRIs are
+  // rejected (there is no base IRI).
+  {
+    auto cleanup =
+        setRuntimeParameterForTest<&RuntimeParameters::strictIriValidation_>(
+            true);
+    expectThrowOnlyIfNotSilent(
+        pqLoad("https://mundhahs.dev"),
+        getResultFunctionFactory("<x> <http://ex/b> <http://ex/c> .",
+                                 boost::beast::http::status::ok, "text/turtle"),
+        testing::HasSubstr("is not a valid IRI reference"));
+  }
   expectThrowAlways(
       pqLoad("https://mundhahs.dev"),
       getResultFunctionFactory(
@@ -308,6 +320,13 @@ TEST_F(LoadTest, getCacheKey) {
                 testing::Eq("LOAD <https://mundhahs.dev>"));
     EXPECT_THAT(load3.getCacheKey(),
                 testing::Eq("LOAD <https://mundhahs.dev> SILENT"));
+
+    // The strict IRI validation changes the result, so it is part of the key.
+    auto strictCleanup =
+        setRuntimeParameterForTest<&RuntimeParameters::strictIriValidation_>(
+            true);
+    EXPECT_THAT(load3.getCacheKey(),
+                testing::Eq("LOAD <https://mundhahs.dev> SILENT STRICT-IRIS"));
   }
   {
     auto cleanup =

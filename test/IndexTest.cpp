@@ -1191,6 +1191,31 @@ TEST(IndexTest, parallelParsingFromSettingsJson) {
                                ::testing::HasSubstr("multiline string"));
 }
 
+// Test that `strict-iri-validation` in the settings JSON is passed to the RDF
+// parsers of the index builder.
+TEST(IndexTest, strictIriValidationFromSettingsJson) {
+  std::string basename = gtestCurrentTestName();
+  absl::Cleanup cleanup = [&basename] { deleteTestIndexFiles(basename); };
+  // A relative IRI without a base IRI, which only the strict mode rejects.
+  ad_utility::makeOfstream(basename + ".ttl")
+      << "<s> <http://ex/p> <http://ex/o> .\n";
+
+  auto buildIndex = [&basename](bool strictIriValidation) {
+    Index index = makeIndexWithTestSettings();
+    index.setOnDiskBase(basename);
+    index.setSettingsJson(
+        nlohmann::json{{"strict-iri-validation", strictIriValidation}});
+    index.createFromFiles(
+        {qlever::InputFileSpecification{
+            basename + ".ttl", qlever::Filetype::Turtle, std::nullopt}},
+        1);
+  };
+
+  EXPECT_NO_THROW(buildIndex(false));
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      buildIndex(true), ::testing::HasSubstr("is not a valid IRI reference"));
+}
+
 // Test that settings that are neither a JSON object nor `null` are rejected,
 // and that an empty object and `null` are accepted.
 TEST(IndexTest, settingsJsonMustBeAnObjectOrNull) {

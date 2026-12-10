@@ -1241,6 +1241,8 @@ namespace {
 auto checkStrlen = testUnaryExpression<&makeStrlenExpression>;
 auto checkStr = testUnaryExpression<&makeStrExpression>;
 auto checkIriOrUri = TestNaryExpressionVec<&makeIriOrUriExpression>{};
+auto checkStrictIriOrUri =
+    TestNaryExpressionVec<&makeStrictIriOrUriExpression>{};
 auto makeStrlenWithStr = [](auto arg) {
   return makeStrlenExpression(makeStrExpression(std::move(arg)));
 };
@@ -1368,6 +1370,40 @@ TEST(SparqlExpression, stringOperators) {
                            IdOrLocalVocabEntry{localVocabEntry(
                                ad_utility::triple_component::Iri{},
                                testContext().qec->getLocalVocabContext())}});
+
+  // In the strict variant (used if the runtime parameter
+  // `strict-iri-validation` is set), a result that is not a valid absolute IRI
+  // according to RFC 3987 is `UNDEF`, as the SPARQL standard demands
+  // (regression test for #3560). In particular, without a base IRI, the
+  // argument must already be absolute.
+  checkStrictIriOrUri(
+      IdOrLocalVocabEntryVec{iriref("<http://example.com/hi/a>"),
+                             iriref("<http://example.com/a>"),
+                             iriref("<http://other/x>"), U, U, U, U},
+      std::tuple{
+          IdOrLocalVocabEntryVec{lit("a"), lit("../a"), lit("http://other/x"),
+                                 lit("a b"), lit("../a%zz"), lit("<"), U},
+          IdOrLocalVocabEntry{iriref("<http://example.com/hi/>")}});
+  checkStrictIriOrUri(
+      IdOrLocalVocabEntryVec{iriref("<http://example.com/a>"), U, U, U},
+      std::tuple{IdOrLocalVocabEntryVec{lit("http://example.com/a"), lit("a"),
+                                        lit("http://example.com/a b"),
+                                        lit("1http://example.com/")},
+                 IdOrLocalVocabEntry{localVocabEntry(
+                     ad_utility::triple_component::Iri{},
+                     testContext().qec->getLocalVocabContext())}});
+
+  // The strict and the lenient `IRI()` must have different cache keys, because
+  // their results differ.
+  auto iriOrUriCacheKey = [](auto makeExpression) {
+    return makeExpression(std::make_unique<IriExpression>(iri("<http://ex/a>")),
+                          std::make_unique<IriExpression>(iri("<http://ex/>")))
+        ->getCacheKey(makeVariableToColumnMap());
+  };
+  EXPECT_NE(iriOrUriCacheKey(&makeStrictIriOrUriExpression),
+            iriOrUriCacheKey(&makeIriOrUriExpression));
+  EXPECT_EQ(iriOrUriCacheKey(&makeStrictIriOrUriExpression),
+            iriOrUriCacheKey(&makeStrictIriOrUriExpression));
 
   // The ParsedIriGetter::operator()(ValueId, ...) overload is required by the
   // Mixin interface but logically unreachable (the base IRI is always a

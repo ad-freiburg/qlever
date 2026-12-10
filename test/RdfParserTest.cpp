@@ -1071,6 +1071,92 @@ TEST(RdfParserTest, irirefWithBase) {
   runTestsForParser(ctreParser());
 }
 
+// Test the strict IRI validation of the RDF parsers (see
+// `RdfParserSettings::strictIriValidation_`): Every IRI must be a valid IRI
+// reference according to RFC 3987 and absolute after resolving it.
+TEST(RdfParserTest, strictIriValidation) {
+  using ::testing::ElementsAre;
+  auto runTestsForParser = [](auto makeParser) {
+    auto makeStrictParser = [&makeParser]() {
+      auto parser = makeParser();
+      parser.settings().strictIriValidation_ = true;
+      return parser;
+    };
+    auto parse = [&makeStrictParser](std::string_view input) {
+      auto parser = makeStrictParser();
+      return parseAllTriples(parser, input);
+    };
+    auto expectFailure = [&makeStrictParser](std::string_view input,
+                                             std::string_view message,
+                                             ad_utility::source_location loc =
+                                                 AD_CURRENT_SOURCE_LOC()) {
+      auto parser = makeStrictParser();
+      expectParseFailure(parser, input, message, loc);
+    };
+    constexpr std::string_view invalidIriref = "is not a valid IRI reference";
+    constexpr std::string_view invalidPrefixedName = "expands to the IRI";
+
+    // Valid absolute IRIs, also as the result of resolving a relative IRI
+    // reference against the base IRI, of expanding a prefixed name, and of
+    // resolving an escape sequence.
+    EXPECT_THAT(
+        parse("<http://ex/a> <http://ex/b> <http://ex/c> ."),
+        ElementsAre(IsRdfTriple(iri("<http://ex/a>"), iri("<http://ex/b>"),
+                                iri("<http://ex/c>"))));
+    EXPECT_THAT(
+        parse(
+            R"(@base <http://ex/> . @prefix p: <p/> . <a> p:b <../c#\u0041> .)"),
+        ElementsAre(IsRdfTriple(iri("<http://ex/a>"), iri("<http://ex/p/b>"),
+                                iri("<http://ex/c#A>"))));
+
+    // Relative IRI references without a base IRI, also in a prefix
+    // declaration and as a datatype.
+    expectFailure("<a> <http://ex/b> <http://ex/c> .", invalidIriref);
+    expectFailure("@prefix p: <p/> . p:a p:b p:c .", invalidIriref);
+    expectFailure(R"(<http://ex/a> <http://ex/b> "1"^^<int> .)", invalidIriref);
+
+    // IRI references that are not valid according to RFC 3987, also as the
+    // base IRI and after resolving escape sequences.
+    expectFailure("<http://ex/a%zz> <http://ex/b> <http://ex/c> .",
+                  invalidIriref);
+    expectFailure(R"(<http://ex/a\u0020b> <http://ex/b> <http://ex/c> .)",
+                  invalidIriref);
+    expectFailure("@base <http://ex/%zz/> . <a> <b> <c> .", invalidIriref);
+
+    // A prefixed name whose local name makes the IRI invalid.
+    expectFailure(R"(@prefix p: <http://ex/a#> . p:b\#c p:d p:e .)",
+                  invalidPrefixedName);
+
+    // Without strict validation, all of the above is accepted.
+    auto lenientParser = makeParser();
+    EXPECT_THAT(
+        parseAllTriples(lenientParser, "<a%zz> <http://ex/b> <http://ex/c> ."),
+        ElementsAre(IsRdfTriple(iri("<a%zz>"), iri("<http://ex/b>"),
+                                iri("<http://ex/c>"))));
+  };
+  runTestsForParser(re2Parser);
+  runTestsForParser(ctreParser);
+
+  // N-Quads have no base IRI, so every IRI must be absolute, also the graph.
+  auto parseNQuad = [](std::string_view input) {
+    NQuadRe2Parser parser{encodedIriManager()};
+    parser.settings().strictIriValidation_ = true;
+    return parseAllTriples(parser, input);
+  };
+  EXPECT_THAT(
+      parseNQuad("<http://ex/a> <http://ex/b> <http://ex/c> "
+                 "<http://ex/g> ."),
+      ElementsAre(IsRdfTriple(iri("<http://ex/a>"), iri("<http://ex/b>"),
+                              iri("<http://ex/c>"), iri("<http://ex/g>"))));
+  for (std::string_view input :
+       {"<a> <http://ex/b> <http://ex/c> <http://ex/g> .",
+        "<http://ex/a> <http://ex/b> <http://ex/c> <g> ."}) {
+    NQuadRe2Parser parser{encodedIriManager()};
+    parser.settings().strictIriValidation_ = true;
+    expectParseFailure(parser, input, "is not a valid IRI reference");
+  }
+}
+
 // True iff `Parser` is one of the parsers that read several input files at
 // once, which `forAllMultifileParsers` below iterates over. These are
 // constructed from an `InputRangeTypeErased` of file specifications, unlike all

@@ -1729,6 +1729,25 @@ TEST_F(MaterializedViewsTest, BindToColumnMap) {
   }
 }
 
+// Test that the stored query of a materialized view is parsed leniently when
+// the view is loaded and analyzed, so that a view that was written without the
+// runtime parameter `strict-iri-validation` can still be used after the
+// parameter has been set.
+TEST_F(MaterializedViewsTest, StoredQueryIsParsedLeniently) {
+  // `<a>` is a relative IRI, which the strict mode rejects.
+  qlv().writeMaterializedView(
+      "relativeIri", "SELECT * { ?s ?p ?o . FILTER(?s != <a>) BIND(1 AS ?g) }");
+  auto cleanup =
+      setRuntimeParameterForTest<&RuntimeParameters::strictIriValidation_>(
+          true);
+  MaterializedViewsManager manager{testIndexBase_};
+  auto view = manager.getView("relativeIri", nullptr);
+  EXPECT_TRUE(view->parsedQuery().has_value());
+  auto qec = getQec();
+  auto cacheKeys = view->computeCacheKey(qec.get());
+  EXPECT_TRUE(cacheKeys.full_.has_value());
+}
+
 // _____________________________________________________________________________
 TEST_F(MaterializedViewsTest, NoDuplicateRemovalOnScan) {
   // Test that rows from materialized views are not implicitly deduplicated when

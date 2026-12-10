@@ -170,6 +170,16 @@ struct RuntimeParameters {
   // expression error (the result is undefined), as specified by GeoSPARQL 1.1.
   Bool throwOnInvalidWkt_{false, "throw-on-invalid-wkt"};
 
+  // If set to `true`, every IRI in a query or update (including the IRIs
+  // created by the `IRI()` and `URI()` functions, and those parsed by `LOAD`
+  // and the Graph Store Protocol) must be a valid IRI reference according to
+  // RFC 3987, and must be absolute after resolving it against the base IRI.
+  // An invalid IRI in the query text or in parsed RDF data is an error, an
+  // invalid result of `IRI()` or `URI()` is undefined. If set to `false`, IRIs
+  // are accepted leniently (see `ParsedIri`). The counterpart for building an
+  // index is the `strict-iri-validation` setting of the index builder.
+  Bool strictIriValidation_{false, "strict-iri-validation"};
+
   // If set to `true`, the contained `FILTER` expressions in the query
   // try to set and apply a corresponding `PrefilterExpression` (see
   // `PrefilterExpressionIndex.h`) on its variable-related `IndexScan`

@@ -992,6 +992,16 @@ bool TurtleParser<T>::prefixedName() {
   }
   lastParseResult_ = TripleComponent::Iri::fromPrefixAndSuffix(
       expandPrefix(activePrefix_), lastParseResult_.getString());
+  // The prefix IRI has already been validated by `iriref()`, but the local
+  // name can still make the IRI invalid (for example `ex:a#b#c`).
+  if (settings().strictIriValidation_ &&
+      !qlever::util::isValidIri(lastParseResult_.getIri().getContent())) {
+    raise(absl::StrCat(
+        "The prefixed name expands to the IRI ",
+        lastParseResult_.getIri().toStringRepresentation(),
+        ", which is not a valid IRI according to RFC 3987 (strict IRI "
+        "validation is activated)"));
+  }
   return true;
 }
 
@@ -1185,7 +1195,18 @@ bool TurtleParser<T>::iriref() {
 
   auto resolveIri = [this](std::string_view iri) {
     try {
-      if (baseIri().has_value()) {
+      if (settings().strictIriValidation_) {
+        auto resolved =
+            TripleComponent::Iri::fromIriref(iri).resolveStrictly(baseIri());
+        if (!resolved.has_value()) {
+          raise(absl::StrCat(
+              "The IRI reference ", iri,
+              " is not a valid IRI reference according to RFC 3987, or it is "
+              "relative and there is no base IRI (strict IRI validation is "
+              "activated)"));
+        }
+        lastParseResult_ = std::move(resolved).value();
+      } else if (baseIri().has_value()) {
         lastParseResult_ = TripleComponent::Iri::fromIrirefConsiderBase(
             iri, baseIri().value());
       } else {

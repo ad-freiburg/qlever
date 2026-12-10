@@ -56,6 +56,11 @@ const Iri& extractIri(const IdOrLiteralOrIri& litOrIri) {
   return baseIriOrUri.getIri();
 }
 
+// Resolve the IRI against the base IRI (if any). If `Strict` is true (see
+// `makeStrictIriOrUriExpression`), the result is an error (and hence `UNDEF`)
+// if it is not a valid absolute IRI according to RFC 3987, as the SPARQL
+// standard demands (see `Iri::resolveStrictly`).
+template <bool Strict>
 struct ApplyBaseIfPresent {
   IdOrLiteralOrIri operator()(
       IdOrLiteralOrIri iri,
@@ -64,14 +69,27 @@ struct ApplyBaseIfPresent {
       AD_CORRECTNESS_CHECK(std::get<Id>(iri).isUndefined());
       return std::get<Id>(iri);
     }
-    if (!base.has_value()) {
-      return std::get<LiteralOrIri>(std::move(iri));
+    if constexpr (Strict) {
+      auto resolved = extractIri(iri).resolveStrictly(base);
+      if (!resolved.has_value()) {
+        return Id::makeUndefined();
+      }
+      return LiteralOrIri{std::move(resolved).value()};
+    } else {
+      if (!base.has_value()) {
+        return std::get<LiteralOrIri>(std::move(iri));
+      }
+      return LiteralOrIri{extractIri(iri).resolveAgainstBase(base.value())};
     }
-    return LiteralOrIri{extractIri(iri).resolveAgainstBase(base.value())};
   }
 };
-using IriOrUriExpression =
-    NARY<2, FV<ApplyBaseIfPresent, IriOrUriValueGetter, ParsedIriGetter>>;
+// The two variants are different types, so their cache keys differ.
+template <bool Strict>
+using IriOrUriExpressionImpl =
+    NARY<2,
+         FV<ApplyBaseIfPresent<Strict>, IriOrUriValueGetter, ParsedIriGetter>>;
+using IriOrUriExpression = IriOrUriExpressionImpl<false>;
+using StrictIriOrUriExpression = IriOrUriExpressionImpl<true>;
 
 // STRLEN
 struct Strlen {
@@ -147,6 +165,10 @@ Expr makeStrExpression(Expr child) { return make<StrExpression>(child); }
 
 Expr makeIriOrUriExpression(Expr child, SparqlExpression::Ptr baseIri) {
   return make<IriOrUriExpression>(child, baseIri);
+}
+
+Expr makeStrictIriOrUriExpression(Expr child, SparqlExpression::Ptr baseIri) {
+  return make<StrictIriOrUriExpression>(child, baseIri);
 }
 
 Expr makeStrlenExpression(Expr child) { return make<StrlenExpression>(child); }

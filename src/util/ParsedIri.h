@@ -50,12 +50,6 @@ struct IriReferenceComponents {
 // `iriReference`.
 IriReferenceComponents splitIriReference(std::string_view iriReference);
 
-// Return true iff the UTF-8 string `iriReference` matches the rule
-// `IRI-reference` of RFC 3987, section 2.2. This is the grammar of RFC 3986,
-// with the non-ASCII characters `ucschar` (and `iprivate` in the query)
-// additionally allowed wherever unreserved characters are allowed.
-bool isValidIriReference(std::string_view iriReference);
-
 // Interpret the segments `.` (current directory) and `..` (parent directory)
 // of `path`, like a file system does, and return the path without them. For
 // example, `/a/b/./c/../d` becomes `/a/b/d`. A `..` at the root is dropped, so
@@ -79,6 +73,20 @@ std::string mergePaths(const IriReferenceComponents& base,
 std::string recompose(const IriReferenceComponents& components);
 }  // namespace detail
 
+// Return true iff the UTF-8 string `iriReference` matches the rule
+// `IRI-reference` of RFC 3987, section 2.2. This is the grammar of RFC 3986,
+// with the non-ASCII characters `ucschar` (and `iprivate` in the query)
+// additionally allowed wherever unreserved characters are allowed.
+//
+// NOTE: Without ICU (`QLEVER_NO_UNICODE`), all non-ASCII characters are
+// rejected.
+bool isValidIriReference(std::string_view iriReference);
+
+// Return true iff the UTF-8 string `iri` matches the rule `IRI` of RFC 3987,
+// section 2.2, that is, iff it is a valid IRI reference (see
+// `isValidIriReference`) that is absolute (has a scheme).
+bool isValidIri(std::string_view iri);
+
 // An IRI reference (RFC 3987) that can serve as the base IRI to resolve other
 // IRI references against.
 //
@@ -96,6 +104,9 @@ std::string recompose(const IriReferenceComponents& components);
 // fails. Characters that are not allowed in an IRI (like spaces or invalid
 // percent-encodings) are simply kept as they are. This is the same lenient
 // behavior that QLever has for IRIs when no base IRI is given.
+// The optional strict mode (the `strict-iri-validation` setting and runtime
+// parameter) validates the IRI references separately, before they are
+// resolved (see `isValidIriReference` and `Iri::resolveStrictly`).
 class ParsedIri {
  public:
   // Construct from the given IRI reference (without the angle brackets).

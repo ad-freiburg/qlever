@@ -132,6 +132,16 @@ class SparqlQleverVisitor {
   // The `BASE` IRI of the query if any.
   std::optional<qlever::util::ParsedIri> baseIri_{};
 
+  // Return the current value of the runtime parameter `strict-iri-validation`.
+  static bool strictIriValidationFromRuntimeParameter();
+
+  // If true, every IRI must be a valid absolute IRI according to RFC 3987, and
+  // `IRI()` and `URI()` return `UNDEF` for any other result. Initialized from
+  // the runtime parameter `strict-iri-validation` when the visitor is
+  // constructed, so that the whole operation is parsed in the same mode, see
+  // also `disableStrictIriValidation`.
+  bool strictIriValidation_ = strictIriValidationFromRuntimeParameter();
+
   // We need to remember the prologue (prefix declarations) when we encounter it
   // because we need it when we encounter a SERVICE query. When there is no
   // prologue, this string simply remains empty.
@@ -248,6 +258,12 @@ class SparqlQleverVisitor {
 
   const PrefixMap& prefixMap() const { return prefixMap_; }
   void setPrefixMapManually(PrefixMap map) { prefixMap_ = std::move(map); }
+
+  // Parse IRIs leniently, regardless of the runtime parameter
+  // `strict-iri-validation`. This is used for operations that QLever has
+  // stored itself and parses again (like the query of a materialized view),
+  // which must not fail when the parameter has been changed since.
+  void disableStrictIriValidation() { strictIriValidation_ = false; }
 
   // Add a warning to every query or update parsed by this visitor.
   void addWarningForEveryOperation(std::string warning) {

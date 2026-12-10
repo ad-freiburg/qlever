@@ -203,6 +203,14 @@ class Iri : public BasicIri<true> {
   // start of an escape sequence.
   Iri resolveAgainstBase(const qlever::util::ParsedIri& baseUri) const;
 
+  // The strict version of `resolveAgainstBase` (with a `baseIri`) and of
+  // using this `Iri` as it is (without a `baseIri`): Return `std::nullopt` if
+  // this `Iri` is not a valid IRI reference according to RFC 3987, or if the
+  // result is not absolute, which happens for a relative IRI reference without
+  // a `baseIri`. The `baseIri` must have a scheme.
+  std::optional<Iri> resolveStrictly(
+      const std::optional<qlever::util::ParsedIri>& baseIri) const;
+
   // Like `fromLangtagAndIriref`, but for an `Iri` that is already in QLever's
   // internal representation (see the class comment), so that its escape
   // sequences are not resolved a second time. The `langtag` must be non-empty
