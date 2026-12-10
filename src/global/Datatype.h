@@ -75,13 +75,17 @@ constexpr bool isDatatypeTrivial(Datatype datatype) {
 // this datatype can be compared via their bits (see `Id::compareThreeWay`).
 // This holds for all datatypes except `LocalVocabIndex`, whose bits are a
 // pointer to its word.
-inline constexpr std::array<bool, qlever::enumSize<Datatype>>
-    isBitwiseComparableByDatatype = []() {
-      std::array<bool, qlever::enumSize<Datatype>> result{};
-      ql::ranges::fill(result, true);
-      result[static_cast<size_t>(Datatype::LocalVocabIndex)] = false;
-      return result;
-    }();
+//
+// NOTE: The entries are deliberately written out by hand. If a datatype is
+// added, the `static_assert` below fails, and if the order of the datatypes
+// changes, `isOnlyLocalVocabNotBitwiseComparable` becomes false and the
+// `static_assert`s that use it fail. Then we have to think about what is right
+// here.
+inline constexpr std::array<bool, 14> isBitwiseComparableByDatatype{
+    true, true, true, true, true, false, true,
+    true, true, true, true, true, true,  true};
+static_assert(isBitwiseComparableByDatatype.size() ==
+              qlever::enumSize<Datatype>);
 
 // Return true iff IDs with this datatype can be compared via their bits, see
 // `isBitwiseComparableByDatatype` above.
