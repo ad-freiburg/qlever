@@ -60,8 +60,8 @@ namespace qlever {
 //   `fromBits(DatatypeType, PayloadType)`. This class adds
 //   `fromBits(Datatype, PayloadType)`, so the `Derived` class needs
 //   `using IdBase::fromBits;`, otherwise its own `fromBits` overloads hide it.
-// - The order of the bits: `compareBitwiseImpl`, `min()`, `max()` and
-//   `incremented()`.
+// - The order of the bits: `compareBitwiseImpl`, `lessBitwiseImpl`, `min()`,
+//   `max()` and `incremented()`.
 template <typename Derived, typename BitRepresentationT, typename PayloadTypeT,
           typename DatatypeTypeT>
 class IdBase : public IdReadMixin<Derived, Derived, PayloadTypeT> {
@@ -275,6 +275,11 @@ class IdBase : public IdReadMixin<Derived, Derived, PayloadTypeT> {
   // uses, rejects the branches below in a relaxed-constexpr function
   // ("expression `<statement>` is not a constant expression"), and nothing
   // compares `Id`s at compile time anyway.
+  //
+  // NOTE: Unlike in `isLess` below, the check for `LocalVocabIndex` is
+  // short-circuiting here. With the non-short-circuiting `|`, GCC compiles
+  // `ql::compareThreeWay(a, b) < 0` into code with a branch on the equality of
+  // the bits, which is several times slower if that branch is hard to predict.
   [[nodiscard]] AD_ALWAYS_INLINE QL_CONSTEXPR ql::strong_ordering
   compareThreeWay(const Derived& other) const {
     using enum Datatype;
@@ -343,8 +348,27 @@ class IdBase : public IdReadMixin<Derived, Derived, PayloadTypeT> {
     return derived().compareBitwiseImpl(other);
   }
 
-  // The same as a static function with two arguments, for
-  // `QL_DEFINE_CUSTOM_THREEWAY_OPERATOR` below.
+  // Return `compareThreeWay(left, right) < 0`, but for the common case without
+  // a `LocalVocabIndex` via `lessBitwiseImpl` of the `Derived` class, which
+  // needs no branch (see the comparison operators below).
+  //
+  // NOTE: The non-short-circuiting `|` makes GCC check both `Id`s for
+  // `LocalVocabIndex` with a single branch instead of one branch per `Id`,
+  // which makes for example `std::sort` on `Id`s measurably faster.
+  AD_ALWAYS_INLINE static QL_CONSTEXPR bool isLess(const Derived& left,
+                                                   const Derived& right) {
+    using enum Datatype;
+    // Two variables, because Clang warns about `|` on calls of functions.
+    const bool leftIsLocal = left.getDatatype() == LocalVocabIndex;
+    const bool rightIsLocal = right.getDatatype() == LocalVocabIndex;
+    if (!(leftIsLocal | rightIsLocal)) [[likely]] {
+      return left.lessBitwiseImpl(right);
+    }
+    return left.compareThreeWayWithLocalVocab(right) < 0;
+  }
+
+  // The same as a static function with two arguments, for the `operator<=>`
+  // below.
   static QL_CONSTEXPR auto compareThreeWay(const Derived& left,
                                            const Derived& right) {
     return left.compareThreeWay(right);
@@ -355,7 +379,36 @@ class IdBase : public IdReadMixin<Derived, Derived, PayloadTypeT> {
   // with a `Derived` argument is ambiguous with its reversed candidate (both
   // need the conversion of one `Derived` to this base class), which breaks
   // `std::three_way_comparable` and thus the comparison of tuples of `Id`s.
-  QL_DEFINE_CUSTOM_THREEWAY_OPERATOR(Derived)
+  //
+  // NOTE: `<`, `<=`, `>` and `>=` are not derived from `compareThreeWay` (as
+  // the C++20 rewrite `(a <=> b) < 0` or `QL_DEFINE_CUSTOM_THREEWAY_OPERATOR`
+  // would do), but call `isLess` above. GCC compiles `(a <=> b) < 0` into a
+  // branch on `a == b` (to compute the `ql::strong_ordering`) and a second
+  // comparison, and that branch is mispredicted often when equal and
+  // different `Id`s alternate, for example in a sorted column with few
+  // distinct values. `isLess` compares the bits only once and without a
+  // branch.
+#ifndef QLEVER_CPP_17
+  friend auto operator<=>(const Derived& left, const Derived& right) {
+    return compareThreeWay(left, right);
+  }
+#endif
+  AD_ALWAYS_INLINE friend QL_CONSTEXPR bool operator<(const Derived& left,
+                                                      const Derived& right) {
+    return isLess(left, right);
+  }
+  AD_ALWAYS_INLINE friend QL_CONSTEXPR bool operator>(const Derived& left,
+                                                      const Derived& right) {
+    return isLess(right, left);
+  }
+  AD_ALWAYS_INLINE friend QL_CONSTEXPR bool operator<=(const Derived& left,
+                                                       const Derived& right) {
+    return !isLess(right, left);
+  }
+  AD_ALWAYS_INLINE friend QL_CONSTEXPR bool operator>=(const Derived& left,
+                                                       const Derived& right) {
+    return !isLess(left, right);
+  }
 
   // Return true iff the two `Id`s are equal. Compare the bits first, and only
   // call `compareThreeWay` if the bits differ and one of the `Id`s is a

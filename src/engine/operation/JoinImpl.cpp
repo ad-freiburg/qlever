@@ -37,6 +37,7 @@
 #include "util/Exception.h"
 #include "util/HashMap.h"
 #include "util/Iterators.h"
+#include "util/LexicographicLess.h"
 #include "util/Math.h"
 #include "util/Views.h"
 #include "util/joinAlgorithms/JoinAlgorithms.h"
@@ -611,9 +612,8 @@ void JoinImpl::join(const IdTableView<0>& a, const IdTableView<0>& b,
              ql::ranges::any_of(b.getColumn(colB), Id::isUndefinedL);
     });
     numOutOfOrder = joinColumnRanges(
-        joinColumnsA, joinColumnsB, ql::ranges::lexicographical_compare,
-        hasUndef, ad_utility::findSmallerUndefRanges,
-        ad_utility::findSmallerUndefRanges);
+        joinColumnsA, joinColumnsB, ad_utility::lexicographicLess, hasUndef,
+        ad_utility::findSmallerUndefRanges, ad_utility::findSmallerUndefRanges);
   }
   *result = std::move(rowAdder).resultTable();
   // If there were UNDEF values in the input, the result might be out of
