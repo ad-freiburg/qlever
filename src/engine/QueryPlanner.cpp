@@ -55,7 +55,6 @@
 #include "engine/operation/PathSearch.h"
 #include "engine/operation/RowNumber.h"
 #include "engine/operation/Service.h"
-#include "engine/operation/Sort.h"
 #include "engine/operation/SpatialJoin.h"
 #include "engine/operation/TextIndexScanForEntity.h"
 #include "engine/operation/TextIndexScanForWord.h"
