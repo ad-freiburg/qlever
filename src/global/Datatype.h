@@ -91,15 +91,11 @@ constexpr bool isDatatypeBitwiseComparable(Datatype datatype) {
 
 // True iff `LocalVocabIndex` is the only datatype that is not bitwise
 // comparable. Code that relies on this checks it with a `static_assert`.
-inline constexpr bool isOnlyLocalVocabNotBitwiseComparable = []() {
-  bool result = true;
-  for (size_t i = 0; i < qlever::enumSize<Datatype>; ++i) {
-    const auto datatype = static_cast<Datatype>(i);
-    result = result && isDatatypeBitwiseComparable(datatype) !=
-                           (datatype == Datatype::LocalVocabIndex);
-  }
-  return result;
-}();
+inline constexpr bool isOnlyLocalVocabNotBitwiseComparable =
+    ql::ranges::all_of(qlever::allEnumValues<Datatype>, [](Datatype datatype) {
+      return isDatatypeBitwiseComparable(datatype) !=
+             (datatype == Datatype::LocalVocabIndex);
+    });
 
 // Return true iff `datatypes` contains all datatypes, each exactly once, in the
 // order of their numeric values. This can be used to detect changes of the
