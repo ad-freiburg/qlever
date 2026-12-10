@@ -1857,8 +1857,8 @@ TEST(QueryPlanner, SpatialJoinCycleAsSemiJoin) {
                   {{id("<f1>"), id("<f1>"), id("<r1>"), id("<t1>")}}));
 
   // A plan that is not deterministic (here because of `RAND()`): no
-  // semi-join, because its clones could have other rows, so the regular
-  // filter fails.
+  // semi-join, because its clones could have other rows. The regular filter
+  // evaluates the relation on the two geometries of each row (see #4061).
   auto random = h::parseAndPlan(
       "PREFIX geof: <http://www.opengis.net/def/function/geosparql/> "
       "SELECT * WHERE { { SELECT ?fg ?rg (RAND() AS ?x) WHERE { "
@@ -1866,8 +1866,7 @@ TEST(QueryPlanner, SpatialJoinCycleAsSemiJoin) {
       "FILTER geof:sfContains(?fg, ?rg) }",
       qec);
   EXPECT_EQ(countOperations<ExistsJoin>(*random), 0);
-  AD_EXPECT_THROW_WITH_MESSAGE(random->getResult(),
-                               ::testing::HasSubstr("only implemented"));
+  EXPECT_NO_THROW(random->getResult());
 
   // Two relations with the same region but without a cycle: no semi-join.
   auto chain = plan(

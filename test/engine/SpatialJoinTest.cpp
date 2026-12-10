@@ -1247,7 +1247,10 @@ class SpatialJoinMultiplicityAndSizeEstimateTest
           }
           auto multiplicityChild = inputChild->getMultiplicity(colIndex);
           auto sizeEstimateChild = inputChild->getSizeEstimate();
-          double distinctnessChild = sizeEstimateChild / multiplicityChild;
+          // At least one, like in `SpatialJoin::getMultiplicity` (the size
+          // estimate of a child can be smaller than its multiplicity).
+          double distinctnessChild = std::max(
+              1.0, static_cast<double>(sizeEstimateChild / multiplicityChild));
           // The number of distinct values does not change, so the
           // multiplicity is the size estimate divided by it (at least one).
           double size = spatialJoin->getSizeEstimate();
