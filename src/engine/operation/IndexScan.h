@@ -45,8 +45,7 @@ class IndexScan final : public Operation {
   std::vector<float> multiplicity_;
 
   // If set, the next lazy computation of this scan only reads the blocks that
-  // match the join side of this filter (see
-  // `createRuntimeJoinFilterIfPresent`).
+  // match the input of this filter (see `addRuntimeJoinFilterIfPresent`).
   std::shared_ptr<RuntimeJoinFilter> runtimeJoinFilter_;
 
   // Additional columns (e.g. patterns) that are being retrieved in addition to
@@ -213,20 +212,22 @@ class IndexScan final : public Operation {
   static std::shared_ptr<IndexScan> getIfSupportsPrefilteredJoin(
       const QueryExecutionTree& tree);
 
+  // Restrict the next lazy computation of this scan to the blocks that can
+  // match `input` in column `joinColumn` (see `RuntimeJoinFilter`). Return what
+  // the join has to read instead of `input`, or `nullptr` if this scan has no
+  // blocks (then nothing changes). Only for a scan from
+  // `Operation::tryMakeTreeWithRuntimeJoinFilter` that has not been computed
+  // yet. For `filterJoinSide`, see `RuntimeJoinFilter`.
+  std::shared_ptr<const Result> addRuntimeJoinFilterIfPresent(
+      std::shared_ptr<const Result> input, ColumnIndex joinColumn,
+      bool filterJoinSide);
+
+ private:
   // Return a copy of this scan if `variable` is the variable the scan is
   // sorted on (see `Operation::makeTreeWithRuntimeJoinFilter`).
   std::optional<TreeAndScanForRuntimeJoinFilter> makeTreeWithRuntimeJoinFilter(
       const Variable& variable) const override;
 
-  // Create a `RuntimeJoinFilter` that restricts the next lazy computation of
-  // this scan to the blocks that match `input` in column `joinColumn`, and
-  // return it. Return `nullptr` if this scan has no blocks. Only for a scan
-  // from `makeTreeWithRuntimeJoinFilter` that has not been computed yet.
-  std::shared_ptr<RuntimeJoinFilter> createRuntimeJoinFilterIfPresent(
-      std::shared_ptr<const Result> input, ColumnIndex joinColumn,
-      bool filterJoinSide);
-
- private:
   // Which parts of the runtime info a lazy scan keeps up to date. A scan that
   // is consumed via `Operation::getResult` only updates its block statistics
   // (`DetailsOnly`), because `getResult` already tracks the number of rows, the

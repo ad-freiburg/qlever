@@ -14,7 +14,7 @@
 #include "engine/SpatialJoinCachedIndex.h"
 #include "engine/VariableToColumnMap.h"
 #include "engine/operation/IndexScan.h"
-#include "engine/operation/RuntimeJoinFilter.h"
+#include "engine/operation/Service.h"
 #include "global/RuntimeParameters.h"
 #include "parser/GraphPatternOperation.h"
 #include "util/Algorithm.h"
@@ -664,7 +664,7 @@ std::vector<size_t> Operation::getCostEstimatesChargedForChildren() {
 
 // __________________________________________________________________
 void Operation::createRuntimeInfoFromEstimates(
-    std::shared_ptr<const RuntimeInformation> root, bool onlyNewOperations) {
+    std::shared_ptr<const RuntimeInformation> root, bool skipExistingChildren) {
   _rootRuntimeInfo = root;
   _runtimeInfo->setColumnNames(getInternallyVisibleVariableColumns());
   const auto numCols = getResultWidth();
@@ -681,9 +681,12 @@ void Operation::createRuntimeInfoFromEstimates(
   for (const auto& [child, chargedCost] :
        ::ranges::views::zip(children, chargedCosts)) {
     AD_CONTRACT_CHECK(child);
+    // A child that is already set up for `root` is an unchanged subtree of a
+    // rebuilt tree (see the header). Its runtime information stays as it is
+    // and is only linked to this operation below.
     auto& childOperation = *child->getRootOperation();
-    if (!onlyNewOperations || childOperation._rootRuntimeInfo != root) {
-      childOperation.createRuntimeInfoFromEstimates(root, onlyNewOperations);
+    if (!skipExistingChildren || childOperation._rootRuntimeInfo != root) {
+      childOperation.createRuntimeInfoFromEstimates(root, skipExistingChildren);
     }
     auto childInfo = childOperation.getRuntimeInfoPointer();
     // Show the cost that this operation charges for the child, so that the
@@ -1083,12 +1086,9 @@ Operation::tryMakeTreeWithRuntimeJoinFilter(const QueryExecutionTree& tree,
   const auto& sortedOn = tree.resultSortedOn();
   bool isSortedOnVariable = column.has_value() && !sortedOn.empty() &&
                             sortedOn.front() == column.value();
-  // A `LIMIT` would select other rows from a restricted input. Hidden
-  // variables would become visible in the rebuilt operation.
-  bool hasHiddenVariables = root.getExternallyVisibleVariableColumns().size() !=
-                            root.getInternallyVisibleVariableColumns().size();
+  // With a `LIMIT`, the restricted subtree would yield other rows. A subtree
+  // that was precomputed for a `SERVICE` is not computed again.
   if (!isSortedOnVariable || !root.getLimitOffset().isUnconstrained() ||
-      hasHiddenVariables ||
       root.precomputedResultBecauseSiblingOfService_.has_value()) {
     return std::nullopt;
   }
@@ -1096,9 +1096,23 @@ Operation::tryMakeTreeWithRuntimeJoinFilter(const QueryExecutionTree& tree,
   if (!result.has_value()) {
     return std::nullopt;
   }
+  auto& newRoot = *result->tree_->getRootOperation();
+  // The new root is built from scratch, so it has to hide the variables that
+  // `root` hides (if `root` is the root of a subquery).
+  root.keepHiddenVariablesHidden(newRoot);
   AD_CORRECTNESS_CHECK(result->tree_->getVariableColumns() ==
                        tree.getVariableColumns());
-  result->tree_->getRootOperation()->disableStoringInCache();
+  // Each new operation below `newRoot` is the root of a result of this
+  // function, because the overrides of `makeTreeWithRuntimeJoinFilter` rebuild
+  // their child via this function. So none of the new operations stores its
+  // result in the cache.
+  newRoot.disableStoringInCache();
+  auto oldChildren = root.getChildren();
+  AD_CORRECTNESS_CHECK(ql::ranges::all_of(
+      newRoot.getChildren(), [&oldChildren](const QueryExecutionTree* child) {
+        return ad_utility::contains(oldChildren, child) ||
+               !child->getRootOperation()->canResultBeCached_;
+      }));
   return result;
 }
 
@@ -1108,6 +1122,16 @@ Operation::pushDownRuntimeJoinFilterToChild(
     const Variable& variable,
     qlm::vector<std::shared_ptr<QueryExecutionTree>> children,
     size_t childIndex) const {
+  // A `SERVICE` sibling may compute the chosen child before the join reads it
+  // (see `Service::precomputeSiblingResult`), which would consume the scan
+  // ahead of the join.
+  for (size_t i = 0; i < children.size(); ++i) {
+    const auto& sibling = children.at(i);
+    if (i != childIndex && sibling != nullptr &&
+        Service::mayPrecomputeSibling(sibling->getRootOperation())) {
+      return std::nullopt;
+    }
+  }
   auto& child = children.at(childIndex);
   AD_CORRECTNESS_CHECK(child != nullptr);
   auto newChild = tryMakeTreeWithRuntimeJoinFilter(*child, variable);
@@ -1117,13 +1141,18 @@ Operation::pushDownRuntimeJoinFilterToChild(
   child = newChild->tree_;
   auto result = _executionContext->makeShared<QueryExecutionTree>(
       _executionContext, cloneWithNewChildren(std::move(children)));
-  // The rebuilt operation might order its columns differently (e.g. `Join`
-  // swaps its children depending on whether they are an `IndexScan`), or
-  // replace the new child (then the new scan wouldn't be computed).
-  if (result->getVariableColumns() != getExternallyVisibleVariableColumns() ||
-      result->resultSortedOn() != getResultSortedOn() ||
-      !ad_utility::contains(result->getRootOperation()->getChildren(),
-                            newChild->tree_.get())) {
+  // The parent of this operation has already computed its columns, so they
+  // must not change. Neither must the rebuilt operation replace the new child
+  // (then the new scan wouldn't be computed). For the overrides so far, this
+  // never happens: the new child has the same cache key and columns as the old
+  // one, so e.g. `Join` makes the same choices when ordering its children.
+  // This check is a safeguard for future overrides. The hidden variables are
+  // hidden by `tryMakeTreeWithRuntimeJoinFilter`.
+  const auto& newRoot = *result->getRootOperation();
+  if (newRoot.getInternallyVisibleVariableColumns() !=
+          getInternallyVisibleVariableColumns() ||
+      newRoot.getResultSortedOn() != getResultSortedOn() ||
+      !ad_utility::contains(newRoot.getChildren(), newChild->tree_.get())) {
     return std::nullopt;
   }
   return TreeAndScanForRuntimeJoinFilter{std::move(result),
@@ -1144,18 +1173,14 @@ bool Operation::tryApplyRuntimeJoinFilter(
   if (!newRight.has_value()) {
     return false;
   }
-  // The filter is only created for the final tree, so it always restricts the
-  // scan that is computed (if any).
-  auto filter = newRight->scan_->createRuntimeJoinFilterIfPresent(
+  // The filter is only added once the tree is final, so it always restricts
+  // the scan that is computed.
+  auto newLeft = newRight->scan_->addRuntimeJoinFilterIfPresent(
       left, leftJoinColumn, filterJoinSide);
-  if (!filter) {
+  if (!newLeft) {
     return false;
   }
-  // A fully materialized `left` is used by the join as it is.
-  if (!left->isFullyMaterialized()) {
-    left = std::make_shared<const Result>(
-        RuntimeJoinFilter::joinSide(std::move(filter)), left->sortedBy());
-  }
+  left = std::move(newLeft);
 
   // The new subtree replaces the old one also in the runtime information: its
   // root takes over the runtime information of the old root, which the runtime

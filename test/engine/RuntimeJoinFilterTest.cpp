@@ -25,6 +25,7 @@
 #include "engine/operation/Minus.h"
 #include "engine/operation/OptionalJoin.h"
 #include "engine/operation/RuntimeJoinFilter.h"
+#include "engine/operation/Service.h"
 #include "engine/sparqlExpressions/LiteralExpression.h"
 #include "engine/sparqlExpressions/RelationalExpressions.h"
 
@@ -538,16 +539,88 @@ TEST_P(RuntimeJoinFilterTest, notForwardedToScanWithoutBlocks) {
 }
 
 // _____________________________________________________________________________
-TEST_P(RuntimeJoinFilterTest, notForwardedIntoSubqueryWithHiddenVariables) {
+TEST_P(RuntimeJoinFilterTest, subqueryWithHiddenVariables) {
+  auto makeSubquery = [this]() {
+    auto subquery = trueFilter(scan("<p>", "?y"));
+    subquery->getRootOperation()->setSelectedVariablesForSubquery({V{"?x"}});
+    return subquery;
+  };
+  // The rebuilt subquery still hides `?y`.
+  auto subquery = makeSubquery();
+  auto newTree =
+      Operation::tryMakeTreeWithRuntimeJoinFilter(*subquery, V{"?x"});
+  ASSERT_TRUE(newTree.has_value());
+  EXPECT_EQ(newTree->tree_->getVariableColumns(),
+            subquery->getVariableColumns());
+  EXPECT_FALSE(newTree->tree_->containsVariable(V{"?y"}));
+
   checkSameResult(
-      [this]() {
-        auto right = trueFilter(scan("<p>", "?y"));
-        right->getRootOperation()->setSelectedVariablesForSubquery({V{"?x"}});
+      [this, &makeSubquery]() {
         return ad_utility::makeExecutionTree<OptionalJoin>(qec_, left(),
-                                                           std::move(right));
+                                                           makeSubquery());
       },
-      Expect::NotFiltered);
+      Expect::FewerBlocks);
 }
+
+// _____________________________________________________________________________
+TEST_P(RuntimeJoinFilterTest, newOperationsAreNotStoredInCache) {
+  auto tree = trueFilter(ad_utility::makeExecutionTree<Join>(
+      qec_, trueFilter(scan("<p>", "?y")), scan("<r>", "?z"), 0, 0));
+  auto newTree = Operation::tryMakeTreeWithRuntimeJoinFilter(*tree, V{"?x"});
+  ASSERT_TRUE(newTree.has_value());
+
+  // Return all operations in `tree`.
+  auto allOperations = [](const QueryExecutionTree& root) {
+    std::vector<const Operation*> result;
+    auto collect = [&result](const QueryExecutionTree& t, auto& self) -> void {
+      result.push_back(t.getRootOperation().get());
+      for (const auto* child : t.getRootOperation()->getChildren()) {
+        self(*child, self);
+      }
+    };
+    collect(root, collect);
+    return result;
+  };
+  auto oldOperations = allOperations(*tree);
+  // Filter, Join, Filter, IndexScan.
+  size_t numNewOperations = 0;
+  for (const auto* op : allOperations(*newTree->tree_)) {
+    bool isNew = !ad_utility::contains(oldOperations, op);
+    numNewOperations += isNew;
+    EXPECT_EQ(op->canResultBeCached(), !isNew) << op->getDescriptor();
+  }
+  EXPECT_EQ(numNewOperations, 4);
+  EXPECT_FALSE(newTree->scan_->canResultBeCached());
+}
+
+#ifndef QLEVER_REDUCED_FEATURE_SET_FOR_CPP17
+// _____________________________________________________________________________
+TEST_P(RuntimeJoinFilterTest, notForwardedToSiblingOfService) {
+  auto service = ad_utility::makeExecutionTree<Service>(
+      qec_, parsedQuery::Service{
+                {V{"?x"}, V{"?s"}},
+                TripleComponent::Iri::fromIriref("<http://localhorst/api>"),
+                "",
+                "{ }",
+                false});
+  auto filteredScan = trueFilter(scan("<p>", "?y"));
+  // `Join` sorts the `SERVICE`, which is looked through.
+  auto join =
+      ad_utility::makeExecutionTree<Join>(qec_, service, filteredScan, 0, 0);
+  EXPECT_FALSE(
+      Operation::tryMakeTreeWithRuntimeJoinFilter(*join, V{"?x"}).has_value());
+  auto optionalJoin =
+      ad_utility::makeExecutionTree<OptionalJoin>(qec_, filteredScan, service);
+  EXPECT_FALSE(
+      Operation::tryMakeTreeWithRuntimeJoinFilter(*optionalJoin, V{"?x"})
+          .has_value());
+  // Without the `SERVICE`, the filter is forwarded.
+  auto otherJoin = ad_utility::makeExecutionTree<OptionalJoin>(
+      qec_, filteredScan, scan("<r>", "?z"));
+  EXPECT_TRUE(Operation::tryMakeTreeWithRuntimeJoinFilter(*otherJoin, V{"?x"})
+                  .has_value());
+}
+#endif
 
 // _____________________________________________________________________________
 TEST_P(RuntimeJoinFilterTest, notForwardedIntoPrecomputedSiblingOfService) {
@@ -566,26 +639,25 @@ TEST_P(RuntimeJoinFilterTest, notForwardedIntoPrecomputedSiblingOfService) {
 TEST_P(RuntimeJoinFilterTest, scanWithFilter) {
   auto makeScan = [this]() {
     auto tree = scan("<p>", "?y");
-    auto newTree =
-        tree->getRootOperation()->makeTreeWithRuntimeJoinFilter(V{"?x"});
+    auto newTree = Operation::tryMakeTreeWithRuntimeJoinFilter(*tree, V{"?x"});
     EXPECT_TRUE(newTree.has_value());
     return std::move(newTree.value());
   };
+  // A cached left input would be fully materialized.
+  qec_->getQueryTreeCache().clearAll();
   auto leftResult = left()->getResult(true);
 
   // A scan that already has a filter doesn't accept another one.
   auto [tree, scan] = makeScan();
-  auto filter = scan->createRuntimeJoinFilterIfPresent(leftResult, 0, false);
-  ASSERT_NE(filter, nullptr);
-  EXPECT_FALSE(scan->makeTreeWithRuntimeJoinFilter(V{"?x"}).has_value());
-  EXPECT_ANY_THROW(
-      scan->createRuntimeJoinFilterIfPresent(leftResult, 0, false));
-  if (materializeLeft()) {
-    // A fully materialized input has no join side.
-    AD_EXPECT_THROW_WITH_MESSAGE(
-        RuntimeJoinFilter::joinSide(filter),
-        ::testing::HasSubstr("A fully materialized input has no join side"));
-  }
+  auto newLeft = scan->addRuntimeJoinFilterIfPresent(leftResult, 0, false);
+  ASSERT_NE(newLeft, nullptr);
+  // A fully materialized input is read by the join as it is, a lazy one via
+  // the join side of the filter.
+  EXPECT_EQ(newLeft == leftResult, materializeLeft());
+  EXPECT_EQ(newLeft->isFullyMaterialized(), materializeLeft());
+  EXPECT_FALSE(
+      Operation::tryMakeTreeWithRuntimeJoinFilter(*tree, V{"?x"}).has_value());
+  EXPECT_ANY_THROW(scan->addRuntimeJoinFilterIfPresent(leftResult, 0, false));
 
   // A scan whose result is requested fully materialized ignores the filter.
   auto full = scan->computeResultOnlyForTesting(false);

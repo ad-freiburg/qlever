@@ -24,8 +24,14 @@
 // column, and vice versa. The scan can be anywhere in the other input of the
 // join, see `Operation::tryApplyRuntimeJoinFilter`.
 //
-// The join side doesn't need the scan to be consumed: it finds the matching
-// blocks itself, and the scan only reads them.
+// Both sides read the input via this class: whichever side needs the next
+// table pulls it from the input, and the table stays buffered until the join
+// side yields it. The join side works without the scan side being consumed (it
+// finds the matching blocks itself, and the scan only reads them). The other
+// way around, a scan side that is consumed far ahead of the join side buffers
+// the input. Therefore, only scans that are consumed in step with the join get
+// a filter (see `Operation::makeTreeWithRuntimeJoinFilter`), and a scan that is
+// computed fully materialized ignores its filter.
 //
 // NOTE: Both sides must be consumed from the same thread or with proper
 // synchronization between the threads (as given by the lazy joins, which never
@@ -49,7 +55,8 @@ class RuntimeJoinFilter {
                     bool filterJoinSide);
 
   // For the scan: The join column of the input if it is fully materialized,
-  // else `std::nullopt`.
+  // else `std::nullopt`. The scan then reads the blocks that match this column
+  // directly, without `nextBlocksForScan` (see `IndexScan::computeResult`).
   std::optional<ConstIdColumnRef> materializedJoinColumn() const;
 
   // Return the join side. Must be called at most once.

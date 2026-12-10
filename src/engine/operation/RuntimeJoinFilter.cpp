@@ -183,8 +183,8 @@ Result::LazyResult RuntimeJoinFilter::joinSide(
     std::shared_ptr<RuntimeJoinFilter> self) {
   AD_CONTRACT_CHECK(!self->joinSideWasCreated_,
                     "`joinSide()` must be called at most once.");
-  AD_CONTRACT_CHECK(!self->materializedInput_,
-                    "A fully materialized input has no join side.");
+  AD_CORRECTNESS_CHECK(!self->materializedInput_,
+                       "A fully materialized input has no join side.");
   self->joinSideWasCreated_ = true;
   using LoopControl = ad_utility::LoopControl<Result::IdTableVocabPair>;
 

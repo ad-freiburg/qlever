@@ -1025,7 +1025,7 @@ IndexScan::makeTreeWithRuntimeJoinFilter(const Variable& variable) const {
 }
 
 // _____________________________________________________________________________
-std::shared_ptr<RuntimeJoinFilter> IndexScan::createRuntimeJoinFilterIfPresent(
+std::shared_ptr<const Result> IndexScan::addRuntimeJoinFilterIfPresent(
     std::shared_ptr<const Result> input, ColumnIndex joinColumn,
     bool filterJoinSide) {
   AD_CONTRACT_CHECK(runtimeJoinFilter_ == nullptr);
@@ -1034,9 +1034,16 @@ std::shared_ptr<RuntimeJoinFilter> IndexScan::createRuntimeJoinFilterIfPresent(
     return nullptr;
   }
   runtimeJoinFilter_ = makeShared<RuntimeJoinFilter>(
-      std::move(input), joinColumn, std::move(metaBlocks.value()),
-      filterJoinSide);
-  return runtimeJoinFilter_;
+      input, joinColumn, std::move(metaBlocks.value()), filterJoinSide);
+  // A fully materialized `input` is read by the join as it is, and the scan
+  // reads the blocks that match its join column. A lazy `input` can only be
+  // consumed once, and the filter consumes it to find the matching blocks, so
+  // the join has to read it via the join side of the filter.
+  if (input->isFullyMaterialized()) {
+    return input;
+  }
+  return std::make_shared<const Result>(
+      RuntimeJoinFilter::joinSide(runtimeJoinFilter_), input->sortedBy());
 }
 
 // _____________________________________________________________________________
