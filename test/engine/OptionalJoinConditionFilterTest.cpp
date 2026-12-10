@@ -700,6 +700,17 @@ TEST(OptionalJoinConditionFilter, sortedByJoinValueTwoJoinColumnsThrowIfUndef) {
                                ::testing::HasSubstr("is UNDEF"));
 }
 
+// Test that the filter for rows sorted by the join value needs at least one
+// join column.
+TEST(OptionalJoinConditionFilter, sortedByJoinValueThrowIfNoJoinColumn) {
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      OptionalJoinConditionFilterSortedByJoinValue(
+          *getQec(), parseExpression("?y < ?z"), xyzColumns(), 2, 0,
+          std::make_shared<ad_utility::CancellationHandle<>>(),
+          makeAllocator()),
+      ::testing::HasSubstr("numJoinColumns_ > 0"));
+}
+
 // Test that the row with UNDEF for a left row without a match is only written
 // when the left rows are finished, because the left row might get another
 // partner.
