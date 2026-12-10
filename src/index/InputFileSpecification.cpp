@@ -41,8 +41,14 @@ std::string fileIriFromPath(std::string_view path) {
                std::string_view::npos;
   };
   static constexpr std::string_view hexDigits = "0123456789ABCDEF";
+  // NOTE: The absolute path is stored in a named variable on purpose. With
+  // Boost.Filesystem (used for C++17), `path::string()` returns a reference
+  // into the `path` object, which would be destroyed before the loop body is
+  // executed if the call were part of the range expression.
+  const std::string absolutePath =
+      ql::filesystem::absolute(std::string{path}).string();
   std::string result = "file://";
-  for (char c : ql::filesystem::absolute(std::string{path}).string()) {
+  for (char c : absolutePath) {
     if (isAllowed(c)) {
       result.push_back(c);
     } else {
