@@ -290,7 +290,9 @@ inline auto IndexScanFromStrings =
     } else if (ql::starts_with(s, '<')) {
       return TripleComponent::Iri::fromIriref(s);
     }
-    return s;
+    AD_THROW(
+        "Only variables and IRIs are supported by this test helper, got: " +
+        std::string{s});
   };
 
   IndexScan::Graphs graphsOut = IndexScan::Graphs::All();

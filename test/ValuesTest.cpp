@@ -116,7 +116,7 @@ TEST(Values, computeResult) {
 // are not all equal, an exception is thrown.
 TEST(Values, illegalInput) {
   auto qec = ad_utility::testing::getQec();
-  ValuesComponents values{{TC{12}, TC{"<x>"}}, {TC::UNDEF{}}};
+  ValuesComponents values{{TC{12}, TC{iri("<x>")}}, {TC::UNDEF{}}};
   ASSERT_ANY_THROW(Values(qec, {{Variable{"?x"}, Variable{"?y"}}, values}));
 }
 

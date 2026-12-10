@@ -10,7 +10,6 @@
 #include <string>
 #include <variant>
 
-#include "backports/StartsWithAndEndsWith.h"
 #include "backports/three_way_comparison.h"
 #include "backports/type_traits.h"
 #include "global/Constants.h"
@@ -25,17 +24,6 @@
 #include "util/DefaultedHash.h"
 #include "util/Exception.h"
 #include "util/Forward.h"
-
-namespace ad_utility::detail {
-
-template <typename T, typename U>
-CPP_requires(MoveAssignableWithRequires, requires(T t, U&& u)(t = u));
-
-template <typename T, typename U>
-CPP_concept MoveAssignableWith =
-    CPP_requires_ref(MoveAssignableWithRequires, T, U);
-
-}  // namespace ad_utility::detail
 
 // A wrapper around a `std::variant` that can hold the different types that the
 // subject, predicate, or object of a triple can have in the Turtle Parser.
@@ -64,9 +52,9 @@ class TripleComponent {
 
  private:
   // The underlying variant type.
-  using Variant = std::variant<Id, std::string, double, int64_t, bool, UNDEF,
-                               Variable, Literal, Iri, BlankNode,
-                               DateYearOrDuration, GeoPoint, TripleTerm>;
+  using Variant =
+      std::variant<Id, double, int64_t, bool, UNDEF, Variable, Literal, Iri,
+                   BlankNode, DateYearOrDuration, GeoPoint, TripleTerm>;
   Variant _variant;
 
  public:
@@ -80,22 +68,7 @@ class TripleComponent {
                                              TripleComponent>) &&
       std::is_constructible_v<Variant, FirstArg &&, Args && ...>)
   TripleComponent(FirstArg&& firstArg, Args&&... args)
-      : _variant(AD_FWD(firstArg), AD_FWD(args)...) {
-    if (isString()) {
-      // Storing variables and literals as strings is deprecated. The following
-      // checks help find places, where this is accidentally still done.
-      AD_CONTRACT_CHECK(!ql::starts_with(getString(), "?"));
-      AD_CONTRACT_CHECK(!ql::starts_with(getString(), '"'));
-      AD_CONTRACT_CHECK(!ql::starts_with(getString(), "'"));
-    }
-  }
-
-  /// Construct from `string_view`s. We need to explicitly implement this
-  /// constructor because  `string_views` are not implicitly convertible to
-  /// `std::string`. Note that this constructor is deliberately NOT explicit.
-  TripleComponent(std::string_view sv) : _variant{std::string{sv}} {
-    checkThatStringIsValid();
-  }
+      : _variant(AD_FWD(firstArg), AD_FWD(args)...) {}
 
   // Construct from a `LiteralOrIri`, which becomes a `Literal` or an `Iri`.
   explicit TripleComponent(
@@ -113,14 +86,6 @@ class TripleComponent {
   CPP_template(typename T)(requires std::is_assignable_v<Variant, T &&>)
   TripleComponent& operator=(T&& value) {
     _variant = AD_FWD(value);
-    checkThatStringIsValid();
-    return *this;
-  }
-
-  /// Assign a `std::string` to the variant that is constructed from `value`.
-  TripleComponent& operator=(std::string_view value) {
-    _variant = std::string{value};
-    checkThatStringIsValid();
     return *this;
   }
 
@@ -157,9 +122,6 @@ class TripleComponent {
   QL_DEFINE_DEFAULTED_HASH(TripleComponent, _variant)
 
   /// Check which type the underlying variants hold.
-  [[nodiscard]] bool isString() const {
-    return std::holds_alternative<std::string>(_variant);
-  }
   [[nodiscard]] bool isDouble() const {
     return std::holds_alternative<double>(_variant);
   }
@@ -204,13 +166,6 @@ class TripleComponent {
 
   /// Access the value. If one of those methods is called but the variant
   /// doesn't hold the correct type, an exception is thrown.
-  [[nodiscard]] const std::string& getString() const {
-    return std::get<std::string>(_variant);
-  }
-
-  // Non-const overload. TODO<C++23> Deducing this.
-  std::string& getString() { return std::get<std::string>(_variant); }
-
   [[nodiscard]] const double& getDouble() const {
     return std::get<double>(_variant);
   }
@@ -259,25 +214,6 @@ class TripleComponent {
 
   // Return as string.
   [[nodiscard]] std::string toString() const;
-
- private:
-  // The `std::string` alternative of the  underlying variant previously
-  // was also used for variables and literals, which now have their
-  // own alternative. This function checks that a stored `std::string` does not
-  // store a literal or a variable.
-  // TODO<joka921, RobinTF> The `std::string` case is now only used by the
-  // `TurtleParser`, which stores the raw text of a token (for example `12.3`,
-  // `@en`, or `ex:`) in a `TripleComponent` as an intermediate step. Change the
-  // turtle parser to make this unnecessary and then remove the `std::string`
-  // alternative.
-  void checkThatStringIsValid() {
-    if (isString()) {
-      const auto& s = getString();
-      AD_CONTRACT_CHECK(!ql::starts_with(s, '?'));
-      AD_CONTRACT_CHECK(!ql::starts_with(s, '"'));
-      AD_CONTRACT_CHECK(!ql::starts_with(s, '\''));
-    }
-  }
 };
 
 #endif  // QLEVER_SRC_PARSER_TRIPLECOMPONENT_H

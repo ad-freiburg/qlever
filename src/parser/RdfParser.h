@@ -277,6 +277,11 @@ class TurtleParser : public RdfParserBase {
   // `TripleComponent` since it can hold any parsing result, not only objects.
   TripleComponent lastParseResult_;
 
+  // The raw text of the terminal that was parsed most recently by
+  // `parseTerminal` (for example `12.3`, `@en`, or `ex:`). Callers that need it
+  // read it immediately after parsing the terminal.
+  std::string lastToken_;
+
   // The prefixes and the base IRI that were declared in the input (see
   // `RdfParserHeader`).
   RdfParserHeader header_;
@@ -425,7 +430,7 @@ class TurtleParser : public RdfParserBase {
   }
 
   // if the prefix of the current input position matches the regex argument,
-  // put the matching prefix into lastParseResult_, move the input position
+  // put the matching prefix into lastToken_, move the input position
   // forward by the length of the match and return true else return false and do
   // not change the parser's state
   template <TurtleTokenId terminal, bool SkipWhitespaceBefore = true>

@@ -50,8 +50,7 @@ std::optional<Id> toValueIdIfNotString(
     if constexpr (std::is_same_v<T, Iri>) {
       return encodedIriManager->encode(value.toStringRepresentation());
 
-    } else if constexpr (ad_utility::SameAsAny<T, std::string, Literal,
-                                               BlankNode>) {
+    } else if constexpr (ad_utility::SameAsAny<T, Literal, BlankNode>) {
       // Literals and blank nodes (and IRIs that cannot be encoded, see above)
       // can only be converted to an `Id` via a vocabulary.
       return std::nullopt;
@@ -109,8 +108,7 @@ std::string toRdfLiteral(const TripleComponent& tripleComponent) {
 // _____________________________________________________________________________
 LocalVocabContext::IdOrVocabBounds toValueIdOrBounds(
     const TripleComponent& tripleComponent, const IndexImpl& index) {
-  AD_CONTRACT_CHECK(!tripleComponent.isString() &&
-                    !tripleComponent.isBlankNode());
+  AD_CONTRACT_CHECK(!tripleComponent.isBlankNode());
   std::optional<Id> vid =
       toValueIdIfNotString(tripleComponent, &index.encodedIriManager());
   if (vid != std::nullopt) {
