@@ -117,6 +117,7 @@ EMSCRIPTEN_BINDINGS(qlever) {
               }))
       .property("filetype", &qlever::InputFileSpecification::filetype_)
       .property("defaultGraph", &qlever::InputFileSpecification::defaultGraph_)
+      .property("baseIri", &qlever::InputFileSpecification::baseIri_)
       .property("parseInParallel",
                 &qlever::InputFileSpecification::parseInParallel_);
 

@@ -1272,6 +1272,7 @@ void RdfStreamParser<T>::initialize(const qlever::InputFileSpecification& spec,
                                     ad_utility::MemorySize blocksize) {
   this->clear();
   this->setInputName(spec.filename());
+  this->baseIri() = initialBaseIriFromSpec(spec);
   // Make sure that a block of data ends with a newline. This is important for
   // two reasons:
   //
@@ -1386,6 +1387,8 @@ bool RdfParallelParsingState<Parser>::parseHeaderStep(
   if (!declarationParser_.has_value()) {
     declarationParser_.emplace(encodedIriManager_);
     declarationParser_.value().setInputName(inputName_);
+    // Start with the initial base IRI (see the constructor).
+    declarationParser_.value().header() = header_;
   }
   auto& declarationParser = declarationParser_.value();
   std::string_view remainder;
@@ -1445,6 +1448,23 @@ TripleComponent defaultGraphFromSpec(
         spec.defaultGraph_.value());
   }
   return qlever::specialIds().at(DEFAULT_GRAPH_IRI);
+}
+
+// _____________________________________________________________________________
+std::optional<qlever::util::ParsedIri> initialBaseIriFromSpec(
+    const qlever::InputFileSpecification& spec) {
+  if (!spec.baseIri_.has_value()) {
+    return std::nullopt;
+  }
+  qlever::util::ParsedIri baseIri{spec.baseIri_.value()};
+  // Like a base IRI that is declared in the input (see `setBaseIriOrThrow`),
+  // the initial base IRI must be absolute.
+  if (!baseIri.hasScheme()) {
+    throw std::runtime_error(absl::StrCat(
+        "The base IRI ", baseIri.toIriString(), " of the input \"",
+        spec.filename(), "\" is not an absolute IRI (it has no scheme)"));
+  }
+  return baseIri;
 }
 
 // Create an `RdfStreamParser` for a single file of an

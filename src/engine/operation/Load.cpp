@@ -148,8 +148,11 @@ Result Load::computeResultImpl([[maybe_unused]] bool requestLaziness) {
   for (const auto& bytes : response.body_) {
     body.append(reinterpret_cast<const char*>(bytes.data()), bytes.size());
   }
-  auto triples =
-      Re2Parser::parseTriplesFromString(body, &getIndex().encodedIriManager());
+  // The URL from which the data was retrieved is the initial base IRI, as
+  // specified by RDF 1.1 Turtle (section 6.3) and RFC 3986 (section 5.1.3).
+  auto triples = Re2Parser::parseTriplesFromString(
+      body, &getIndex().encodedIriManager(), {}, std::nullopt,
+      qlever::util::ParsedIri{loadClause_.iri_.getContent()});
   // The RDF parsers represent blank nodes as `BlankNode`, which the
   // conversions in `TripleComponentConversions.h` cannot handle. The
   // `BlankNodeAdder` maps them to blank node `Id`s, consistently within this

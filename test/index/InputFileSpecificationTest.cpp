@@ -109,3 +109,20 @@ TEST(InputFileSpecification, MakeAsyncBlockSourceFactoryBased) {
   EXPECT_EQ(receivedDescription, "my-desc");
   EXPECT_NE(src, nullptr);
 }
+
+// Test that `fileIriFromPath` creates the `file:` IRI of an absolute or
+// relative path, and percent-encodes all characters that are not allowed in
+// the path of an IRI, as well as all non-ASCII characters.
+TEST(InputFileSpecification, FileIriFromPath) {
+  EXPECT_EQ(fileIriFromPath("/data/a.ttl"), "file:///data/a.ttl");
+  EXPECT_EQ(fileIriFromPath("/a/b:c@d!$&'()*+,;=~-._/e"),
+            "file:///a/b:c@d!$&'()*+,;=~-._/e");
+  EXPECT_EQ(fileIriFromPath("/data/my file%.ttl"),
+            "file:///data/my%20file%25.ttl");
+  EXPECT_EQ(fileIriFromPath("/data/é#?<>.ttl"),
+            "file:///data/%C3%A9%23%3F%3C%3E.ttl");
+  // A relative path is made absolute.
+  EXPECT_EQ(
+      fileIriFromPath("a.ttl"),
+      fileIriFromPath((ql::filesystem::current_path() / "a.ttl").string()));
+}

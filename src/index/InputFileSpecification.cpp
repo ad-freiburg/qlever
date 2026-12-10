@@ -9,6 +9,10 @@
 
 #include "index/InputFileSpecification.h"
 
+#include <absl/strings/ascii.h>
+
+#include "backports/filesystem.h"
+
 namespace qlever {
 
 // _____________________________________________________________________________
@@ -23,6 +27,32 @@ std::optional<Filetype> filetypeFromMediaType(ad_utility::MediaType mediaType) {
     default:
       return std::nullopt;
   }
+}
+
+// _____________________________________________________________________________
+std::string fileIriFromPath(std::string_view path) {
+  // The characters that may appear unencoded in a path segment (`pchar` of
+  // RFC 3986, without `pct-encoded`), plus the `/` that separates segments.
+  // NOTE: `boost::urls::encode` would do the same, but `Boost::url` is not
+  // available in the reduced feature set for C++17.
+  auto isAllowed = [](char c) {
+    return absl::ascii_isalnum(static_cast<unsigned char>(c)) ||
+           std::string_view{"-._~!$&'()*+,;=:@/"}.find(c) !=
+               std::string_view::npos;
+  };
+  static constexpr std::string_view hexDigits = "0123456789ABCDEF";
+  std::string result = "file://";
+  for (char c : ql::filesystem::absolute(std::string{path}).string()) {
+    if (isAllowed(c)) {
+      result.push_back(c);
+    } else {
+      auto byte = static_cast<unsigned char>(c);
+      result.push_back('%');
+      result.push_back(hexDigits[byte >> 4]);
+      result.push_back(hexDigits[byte & 0xF]);
+    }
+  }
+  return result;
 }
 
 }  // namespace qlever

@@ -143,11 +143,13 @@ T getParameterValue(size_t idx, const TsList& values, const T& defaultValue) {
 // into a `vector<InputFileSpecification>`.
 auto getFileSpecifications = [](const auto& filetype, auto& inputFile,
                                 const auto& defaultGraphs,
-                                const auto& parseParallel) {
+                                const auto& parseParallel,
+                                const auto& baseIris) {
   auto check = absl::bind_front(checkNumParameterValues, inputFile.size());
   check(filetype, "--file-format, -F");
   check(defaultGraphs, "--default-graph, -g");
   check(parseParallel, "--parallel-parsing, p");
+  check(baseIris, "--base-iri, -b");
 
   std::vector<qlever::InputFileSpecification> fileSpecs;
   for (size_t i = 0; i < inputFile.size(); ++i) {
@@ -163,12 +165,25 @@ auto getFileSpecifications = [](const auto& filetype, auto& inputFile,
     bool parseInParallel = getParameterValue(i, parseParallel, false);
     bool parseInParallelSetExplicitly = i < parseParallel.size();
     auto& filename = inputFile.at(i);
+    auto baseIri =
+        getParameterValue<std::optional<string>>(i, baseIris, std::nullopt);
+    if (baseIri == "-") {
+      baseIri = std::nullopt;
+    } else if (baseIri == "file-location") {
+      if (filename == "-") {
+        throw std::runtime_error{
+            "The base IRI `file-location` cannot be used for the input that "
+            "is read from stdin"};
+      }
+      baseIri = qlever::fileIriFromPath(filename);
+    }
     if (filename == "-") {
       filename = "/dev/stdin";
     }
-    fileSpecs.emplace_back(filename, getFiletype(type, filename),
-                           std::move(defaultGraph), parseInParallel,
-                           parseInParallelSetExplicitly);
+    auto& spec = fileSpecs.emplace_back(
+        filename, getFiletype(type, filename), std::move(defaultGraph),
+        parseInParallel, parseInParallelSetExplicitly);
+    spec.baseIri_ = std::move(baseIri);
   }
   return fileSpecs;
 };
@@ -221,6 +236,7 @@ int main(int argc, char** argv) {
   std::vector<string> filetype;
   std::vector<string> inputFile;
   std::vector<string> defaultGraphs;
+  std::vector<string> baseIris;
   std::vector<bool> parseParallel;
   std::string materializedViewsJson;
   // The file with the content of `config.settingsJson_`.
@@ -257,6 +273,13 @@ int main(int argc, char** argv) {
       "The graph IRI without angle brackets. Write `-` for the default graph. "
       "Can be omitted (then all files use the default graph), specified once "
       "(then all files use that graph), or once per file.");
+  add("base-iri,b", po::value(&baseIris),
+      "The initial base IRI without angle brackets, against which the "
+      "relative IRIs of the input file are resolved until the file declares "
+      "its own base IRI. Write `-` for no base IRI (then relative IRIs are "
+      "kept as they are), and `file-location` for the `file:` IRI of the "
+      "input file. Can be omitted (then no file has a base IRI), specified "
+      "once (then all files use that base IRI), or once per file.");
   add("parallel-parsing,p", po::value(&parseParallel),
       "Enable or disable the parallel parser for all files (if specified once) "
       "or once per input file. Parallel parsing works for all input files "
@@ -455,8 +478,8 @@ int main(int argc, char** argv) {
     if (inputFile.empty() && !config.onlyAddTextIndex_) {
       inputFile.emplace_back("-");
     }
-    config.inputFiles_ = getFileSpecifications(filetype, inputFile,
-                                               defaultGraphs, parseParallel);
+    config.inputFiles_ = getFileSpecifications(
+        filetype, inputFile, defaultGraphs, parseParallel, baseIris);
     config.writeMaterializedViews_ =
         parseMaterializedViewsJson(materializedViewsJson);
     // Read the settings file, whatever its name (`ad_utility::fileToJson`
