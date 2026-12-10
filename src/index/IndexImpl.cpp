@@ -95,7 +95,8 @@ IndexBuilderDataAsFirstPermutationSorter IndexImpl::createIdTriplesAndVocab(
   };
 
   auto firstSorter = convertPartialToGlobalIds(
-      indexBuilderData.parsedTriples_, isQleverInternalTriple, numThreads);
+      indexBuilderData.parsedTriples_, indexBuilderData.vocabularyMetaData_,
+      isQleverInternalTriple, numThreads);
 
   return {std::move(indexBuilderData.vocabularyMetaData_),
           std::move(firstSorter)};
@@ -636,7 +637,8 @@ BuildPartialVocabulariesResult IndexImpl::buildPartialVocabularies(
   // The task chains have claimed all the indices below the counter, and each
   // of them exactly once (see `BuildPartialVocabulariesResult`).
   BuildPartialVocabulariesResult result{shared.nextPartialVocabIdx_.load(),
-                                        shared.numTriples_.load()};
+                                        shared.numTriples_.load(),
+                                        shared.numReificationTriples_.load()};
 
   shared.progressBar_.logFinalProgressString();
   AD_LOG_INFO << "Number of triples created (including QLever-internal ones): "
@@ -644,6 +646,12 @@ BuildPartialVocabulariesResult IndexImpl::buildPartialVocabularies(
   if (addHasWordTriples_) {
     AD_LOG_INFO << "Number of `ql:has-word` triples created: "
                 << shared.numHasWordTriples_.load() << std::endl;
+  }
+  if (result.numReificationTriples_ > 0) {
+    AD_LOG_INFO << "Number of RDF 1.2 reification triples: "
+                << result.numReificationTriples_
+                << " [their triples are created after the vocabulary merge]"
+                << std::endl;
   }
   AD_LOG_INFO << "Number of partial vocabularies created: "
               << result.numPartialVocabularies_ << std::endl;
@@ -716,6 +724,59 @@ void transformTriples(Buffer& triples,
   }
 }
 
+// The RDF 1.2 reification occurrences of one partial vocabulary as records
+// {s, p, o, graph, reifier} with global IDs, and the global IDs of
+// `rdf:reifies` and of the three `ql:tt-*` predicates (see
+// `appendReificationRows` in `IndexBuilderTypes.h`).
+constexpr size_t NumColumnsTripleTermOccurrence = NumColumnsIndexBuilding + 1;
+struct TripleTermOccurrences {
+  std::vector<std::array<Id, NumColumnsTripleTermOccurrence>> records_;
+  std::optional<std::array<Id, 4>> predicates_;
+};
+
+// Take the RDF 1.2 reification occurrences out of the `triples` of one
+// partial vocabulary (with global IDs), where each occurrence consists of
+// three adjacent scratch rows (see `appendReificationRows`), and return them.
+// The remaining rows are moved to the beginning of `triples`, their number is
+// returned as well.
+std::pair<TripleTermOccurrences, size_t> extractTripleTermOccurrences(
+    Buffer& triples) {
+  static constexpr auto marker = TRIPLE_TERM_SCRATCH_MARKER;
+  static constexpr size_t g = ADDITIONAL_COLUMN_GRAPH_ID;
+  static_assert(g == 3, "The occurrence records are sorted by `SortBySPO`");
+  TripleTermOccurrences result;
+  size_t numRows = triples.numRows();
+  for (size_t i = 0; i < numRows; ++i) {
+    if (triples(i, g) != marker) {
+      continue;
+    }
+    // Rows `i`, `i + 1`, and `i + 2` are the components, their predicates,
+    // and the link.
+    AD_CORRECTNESS_CHECK(i + 2 < numRows && triples(i + 1, g) == marker &&
+                         triples(i + 2, 2) == marker &&
+                         triples(i + 2, g) != marker);
+    std::array<Id, 4> predicates{triples(i + 2, 1), triples(i + 1, 0),
+                                 triples(i + 1, 1), triples(i + 1, 2)};
+    if (!result.predicates_.has_value()) {
+      result.predicates_ = predicates;
+    }
+    AD_CORRECTNESS_CHECK(result.predicates_.value() == predicates);
+    result.records_.push_back({triples(i, 0), triples(i, 1), triples(i, 2),
+                               triples(i + 2, g), triples(i + 2, 0)});
+    // Mark the link row too, so that all three rows are removed below.
+    triples(i + 2, g) = marker;
+    i += 2;
+  }
+  if (result.records_.empty()) {
+    return {std::move(result), numRows};
+  }
+  size_t numRemaining =
+      std::partition(triples.begin(), triples.end(),
+                     [](const auto& row) { return row[g] != marker; }) -
+      triples.begin();
+  return {std::move(result), numRemaining};
+}
+
 // The output of `IndexImpl::convertPartialToGlobalIds`: the sorter for the
 // normal triples, the sorter for the QLever-internal triples, and the progress
 // bar. None of them is thread-safe, and they always have to be updated
@@ -725,6 +786,15 @@ class ConversionOutput {
  private:
   using Sorters = FirstPermutationSorterAndInternalTriplesAsPso;
   Sorters sorters_;
+  // The records of the RDF 1.2 reification occurrences, sorted by the triple
+  // term and then by the graph (see `extractTripleTermOccurrences`). Created
+  // when the first occurrence is found.
+  using TripleTermOccurrenceSorter =
+      ExternalSorter<SortBySPO, NumColumnsTripleTermOccurrence>;
+  std::unique_ptr<TripleTermOccurrenceSorter> tripleTermOccurrences_;
+  // The global IDs of `rdf:reifies` and of the three `ql:tt-*` predicates.
+  std::optional<std::array<Id, 4>> tripleTermPredicates_;
+  ad_utility::MemorySize sorterMemory_;
   size_t numTriplesConverted_ = 0;
   ad_utility::ProgressBar progressBar_{numTriplesConverted_,
                                        "Triples converted: "};
@@ -733,21 +803,26 @@ class ConversionOutput {
   // comparator depends on `loadAllPermutations()` and hence is only known at
   // runtime.
   static Sorters::SorterPtr makeFirstPermutationSorter(
-      IndexImpl& index, std::string_view permutationName) {
+      IndexImpl& index, std::string_view permutationName,
+      ad_utility::MemorySize memory) {
     if (index.loadAllPermutations()) {
-      return index.makeSorterPtr<FirstPermutation>(permutationName);
+      return index.makeSorterPtr<FirstPermutation>(permutationName, memory);
     }
-    return index.makeSorterPtr<SortByPSO>(permutationName);
+    return index.makeSorterPtr<SortByPSO>(permutationName, memory);
   }
 
  public:
   // Create the two sorters. The names have to be unique for one index build
-  // (see `IndexImpl::makeSorter`).
+  // (see `IndexImpl::makeSorter`). Each sorter, including the one for the
+  // RDF 1.2 reification occurrences, gets `sorterMemory`.
   ConversionOutput(IndexImpl& index, std::string_view firstPermutationName,
-                   std::string_view internalTriplesName)
-      : sorters_{makeFirstPermutationSorter(index, firstPermutationName),
+                   std::string_view internalTriplesName,
+                   ad_utility::MemorySize sorterMemory)
+      : sorters_{makeFirstPermutationSorter(index, firstPermutationName,
+                                            sorterMemory),
                  index.makeSorterPtr<SortByPSO, NumColumnsIndexBuilding>(
-                     internalTriplesName)} {}
+                     internalTriplesName, sorterMemory)},
+        sorterMemory_{sorterMemory} {}
 
   // Push a block of normal `triples` and a block of `internalTriples` to their
   // respective sorters and report the progress. Both blocks are views, because
@@ -762,6 +837,91 @@ class ConversionOutput {
     }
   }
 
+  // Push the RDF 1.2 reification `occurrences` of one partial vocabulary (see
+  // `extractTripleTermOccurrences`) to the occurrence sorter.
+  void pushTripleTermOccurrences(IndexImpl& index,
+                                 const TripleTermOccurrences& occurrences) {
+    if (occurrences.records_.empty()) {
+      return;
+    }
+    if (!tripleTermPredicates_.has_value()) {
+      tripleTermPredicates_ = occurrences.predicates_;
+    }
+    AD_CORRECTNESS_CHECK(tripleTermPredicates_ == occurrences.predicates_);
+    if (!tripleTermOccurrences_) {
+      tripleTermOccurrences_ = std::make_unique<TripleTermOccurrenceSorter>(
+          absl::StrCat(index.getOnDiskBase(),
+                       ".triple-term-occurrences-sorter.dat"),
+          sorterMemory_, index.allocator());
+    }
+    for (const auto& record : occurrences.records_) {
+      tripleTermOccurrences_->push(record);
+    }
+  }
+
+  // Step 3 at `appendReificationRows` in `IndexBuilderTypes.h`: assign a
+  // blank-node index from `vocabularyMetaData` to each distinct triple term
+  // and push the `rdf:reifies` triples and the component triples to the
+  // sorters, the latter via `isQLeverInternalTriple` like all other triples.
+  // Must be called after all occurrences have been extracted, of which there
+  // must be `numReificationTriples` (counted while parsing).
+  template <typename Func>
+  void numberTripleTerms(
+      IndexImpl& index,
+      ad_utility::vocabulary_merger::VocabularyMetaData& vocabularyMetaData,
+      const Func& isQLeverInternalTriple, size_t numReificationTriples) {
+    if (!tripleTermOccurrences_) {
+      AD_CORRECTNESS_CHECK(numReificationTriples == 0);
+      return;
+    }
+    const auto [reifies, subjectPredicate, predicatePredicate,
+                objectPredicate] = tripleTermPredicates_.value();
+    Buffer rows{index.allocator()};
+    auto pushRows = [this, &rows, &isQLeverInternalTriple]() {
+      auto normalTriples =
+          std::partition(rows.begin(), rows.end(), isQLeverInternalTriple);
+      size_t numInternalTriples = normalTriples - rows.begin();
+      push(
+          rows.subView(numInternalTriples, rows.numRows() - numInternalTriples),
+          rows.subView(0, numInternalTriples));
+      rows.clear();
+    };
+    size_t numOccurrences = 0;
+    size_t numTerms = 0;
+    size_t numComponentTriples = 0;
+    std::optional<std::array<Id, 3>> previousTerm;
+    std::optional<Id> previousGraph;
+    Id term = Id::makeUndefined();
+    for (const auto& block : tripleTermOccurrences_->getSortedBlocks()) {
+      for (const auto& record : block) {
+        std::array<Id, 3> components{record[0], record[1], record[2]};
+        Id graph = record[ADDITIONAL_COLUMN_GRAPH_ID];
+        if (components != previousTerm) {
+          term = Id::makeFromBlankNodeIndex(
+              BlankNodeIndex::make(vocabularyMetaData.getNextBlankNodeIndex()));
+          previousTerm = components;
+          previousGraph.reset();
+          ++numTerms;
+        }
+        if (graph != previousGraph) {
+          rows.push_back({term, subjectPredicate, components[0], graph});
+          rows.push_back({term, predicatePredicate, components[1], graph});
+          rows.push_back({term, objectPredicate, components[2], graph});
+          numComponentTriples += 3;
+          previousGraph = graph;
+        }
+        rows.push_back({record[4], reifies, term, graph});
+        ++numOccurrences;
+      }
+      pushRows();
+    }
+    tripleTermOccurrences_.reset();
+    AD_CORRECTNESS_CHECK(numOccurrences == numReificationTriples);
+    AD_LOG_INFO << "Number of RDF 1.2 triple terms: " << numTerms
+                << " [created " << numOccurrences << " `rdf:reifies` and "
+                << numComponentTriples << " `ql:tt-*` triples]" << std::endl;
+  }
+
   // Log the final progress and hand out the sorters with all the blocks that
   // were pushed. After this, no more blocks may be pushed.
   Sorters finish() {
@@ -774,13 +934,21 @@ class ConversionOutput {
 // _____________________________________________________________________________
 template <typename Func>
 auto IndexImpl::convertPartialToGlobalIds(
-    const BuildPartialVocabulariesResult& data, Func isQLeverInternalTriple,
+    const BuildPartialVocabulariesResult& data,
+    ad_utility::vocabulary_merger::VocabularyMetaData& vocabularyMetaData,
+    Func isQLeverInternalTriple,
     size_t numThreads) -> FirstPermutationSorterAndInternalTriplesAsPso {
   AD_LOG_INFO << "Converting triples from local IDs to global IDs ..."
               << std::endl;
 
-  ad_utility::Synchronized<ConversionOutput> output{*this, "first",
-                                                    "internalTriples"};
+  // The two sorters of the output share the memory limit like every pair of
+  // sorters that are alive at the same time. If there are RDF 1.2
+  // reifications, the sorter for their occurrences gets an equal share.
+  size_t numSorters = NUM_EXTERNAL_SORTERS_AT_SAME_TIME +
+                      (data.numReificationTriples_ > 0 ? 1 : 0);
+  ad_utility::Synchronized<ConversionOutput> output{
+      *this, "first", "internalTriples",
+      memoryLimitIndexBuilding() / numSorters};
 
   // Convert the triples that were mapped using the partial vocabulary with
   // index `partialVocabIdx` and push them to the sorters. The partial
@@ -807,15 +975,21 @@ auto IndexImpl::convertPartialToGlobalIds(
 
     transformTriples(triples, idMap);
 
+    // The RDF 1.2 reification occurrences are removed here and only become
+    // triples once all of them are known (see `numberTripleTerms` below).
+    auto [occurrences, numRemaining] = extractTripleTermOccurrences(triples);
     // Partitioning makes each of the two kinds of triples contiguous, so that
     // each of them can be copied to its sorter in one go. The QLever-internal
     // triples come first.
     auto normalTriples =
-        std::partition(triples.begin(), triples.end(), isQLeverInternalTriple);
+        std::partition(triples.begin(), triples.begin() + numRemaining,
+                       isQLeverInternalTriple);
     size_t numInternalTriples = normalTriples - triples.begin();
-    size_t numNormalTriples = triples.size() - numInternalTriples;
-    output.wlock()->push(triples.subView(numInternalTriples, numNormalTriples),
-                         triples.subView(0, numInternalTriples));
+    size_t numNormalTriples = numRemaining - numInternalTriples;
+    auto lock = output.wlock();
+    lock->pushTripleTermOccurrences(*this, occurrences);
+    lock->push(triples.subView(numInternalTriples, numNormalTriples),
+               triples.subView(0, numInternalTriples));
   };
 
   // Each worker repeatedly claims the next partial vocabulary from a shared
@@ -855,7 +1029,10 @@ auto IndexImpl::convertPartialToGlobalIds(
   // them has thrown.
   ad_utility::runTasksInParallel(std::move(tasks));
 
-  return output.wlock()->finish();
+  auto lock = output.wlock();
+  lock->numberTripleTerms(*this, vocabularyMetaData, isQLeverInternalTriple,
+                          data.numReificationTriples_);
+  return lock->finish();
 }
 
 // _____________________________________________________________________________
@@ -1845,8 +2022,81 @@ ad_utility::HashMap<std::string, size_t> IndexImpl::computeHasWordFrequencies(
 }
 
 // ___________________________________________________________________________
+std::array<PossiblyExternalizedTripleComponent, 3>
+IndexImpl::extractReifiedTripleTerm(TurtleTriple& triple) const {
+  AD_CONTRACT_CHECK(triple.object_.isTripleTerm());
+  // Return the IRI `component` as a string, or `std::nullopt` if it is not an
+  // IRI. The parser may already have encoded an IRI as an `Id`.
+  auto iriString =
+      [this](const TripleComponent& component) -> std::optional<std::string> {
+    if (component.isIri()) {
+      return component.getIri().toStringRepresentation();
+    }
+    if (component.isId() &&
+        component.getId().getDatatype() == Datatype::EncodedVal) {
+      return encodedIriManager().toString(component.getId());
+    }
+    return std::nullopt;
+  };
+  auto describe = [](const TripleComponent& component) -> std::string_view {
+    if (component.isTripleTerm()) {
+      return "a nested triple term";
+    }
+    if (component.isString() && ql::starts_with(component.getString(), "_:")) {
+      return "a blank node";
+    }
+    return "a literal";
+  };
+
+  auto predicate = iriString(triple.predicate_);
+  if (predicate != RDF_REIFIES_IRI) {
+    throw std::runtime_error{absl::StrCat(
+        "RDF 1.2 triple terms are currently only supported as the object of "
+        "rdf:reifies, but the predicate is ",
+        predicate.value_or("not an IRI"))};
+  }
+
+  const auto& term = triple.object_.getTripleTerm();
+  static constexpr std::array<std::string_view, 3> positions{
+      "subject", "predicate", "object"};
+  std::array<const TripleComponent*, 3> components{
+      &term.subject(), &term.predicate(), &term.object()};
+  std::array<PossiblyExternalizedTripleComponent, 3> result;
+  for (size_t i = 0; i < 3; ++i) {
+    const TripleComponent& component = *components[i];
+    if (!iriString(component).has_value()) {
+      throw std::runtime_error{absl::StrCat(
+          "The components of an RDF 1.2 triple term currently have to be "
+          "IRIs, but the ",
+          positions[i], " of a triple term reified by ",
+          iriString(triple.subject_).value_or("a blank node"), " is ",
+          describe(component))};
+    }
+    // Prepare the component like `processTriple` prepares the components of
+    // an ordinary triple.
+    std::optional<Id> id =
+        toValueIdIfNotString(component, &encodedIriManager());
+    TripleComponent prepared =
+        id.has_value() ? TripleComponent{id.value()} : component;
+    bool isExternal =
+        !id.has_value() &&
+        vocab_.shouldBeExternalized(toRdfLiteralView(prepared).value());
+    result[i] =
+        PossiblyExternalizedTripleComponent{std::move(prepared), isExternal};
+  }
+
+  // The triple-term node is only assigned after the vocabulary merge (see
+  // `appendReificationRows` in `IndexBuilderTypes.h`).
+  triple.object_ = TripleComponent{TRIPLE_TERM_SCRATCH_MARKER};
+  return result;
+}
+
+// ___________________________________________________________________________
 ProcessedTriple IndexImpl::processTriple(TurtleTriple&& triple) const {
   ProcessedTriple result;
+  if (triple.object_.isTripleTerm()) {
+    result.tripleTermComponents_ = extractReifiedTripleTerm(triple);
+  }
   auto& resultTriple = result.triple_;
   if (triple.object_.isLiteral()) {
     const auto& lit = triple.object_.getLiteral();
@@ -2425,7 +2675,9 @@ void IndexImpl::createOSPAndOPS(size_t numColumns, Input sortedTriples,
 
 // _____________________________________________________________________________
 template <typename Comparator, size_t I, bool returnPtr>
-auto IndexImpl::makeSorterImpl(std::string_view permutationName) const {
+auto IndexImpl::makeSorterImpl(
+    std::string_view permutationName,
+    std::optional<ad_utility::MemorySize> memory) const {
   using Sorter = ExternalSorter<Comparator, I>;
   auto apply = [](auto&&... args) {
     if constexpr (returnPtr) {
@@ -2435,7 +2687,8 @@ auto IndexImpl::makeSorterImpl(std::string_view permutationName) const {
     }
   };
   return apply(absl::StrCat(onDiskBase_, ".", permutationName, "-sorter.dat"),
-               memoryLimitIndexBuilding() / NUM_EXTERNAL_SORTERS_AT_SAME_TIME,
+               memory.value_or(memoryLimitIndexBuilding() /
+                               NUM_EXTERNAL_SORTERS_AT_SAME_TIME),
                allocator_);
 }
 
@@ -2448,8 +2701,9 @@ ExternalSorter<Comparator, I> IndexImpl::makeSorter(
 // _____________________________________________________________________________
 template <typename Comparator, size_t I>
 std::unique_ptr<ExternalSorter<Comparator, I>> IndexImpl::makeSorterPtr(
-    std::string_view permutationName) const {
-  return makeSorterImpl<Comparator, I, true>(permutationName);
+    std::string_view permutationName,
+    std::optional<ad_utility::MemorySize> memory) const {
+  return makeSorterImpl<Comparator, I, true>(permutationName, memory);
 }
 
 // _____________________________________________________________________________

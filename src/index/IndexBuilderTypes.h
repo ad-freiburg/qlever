@@ -300,12 +300,91 @@ struct ProcessedTriple {
   Triple triple_;
   std::string langtag_;
   ad_utility::HashMap<std::string, size_t> wordFrequencies_;
+  // The subject, predicate, and object of the triple term if the input triple
+  // was `<reifier> rdf:reifies <<( s p o )>>`. In that case, the object of
+  // `triple_` is the `TRIPLE_TERM_SCRATCH_MARKER` (see `appendReificationRows`
+  // below).
+  std::optional<std::array<PossiblyExternalizedTripleComponent, 3>>
+      tripleTermComponents_;
 };
 
 // The Ids of a triple, once its string components have been mapped via an
 // `ItemMapManager`. NOTE: Deliberately not named `IdTriple`, which is a class
 // with a similar purpose defined in `global/IdTriple.h`.
 using IdRow = std::array<Id, NumColumnsIndexBuilding>;
+
+// RDF 1.2 reification, experimental storage (queries have to spell out the
+// extra hop via the `ql:tt-*` predicates).
+//
+// An input triple `<r> rdf:reifies <<( <s> <p> <o> )>>` in graph `g` is
+// stored as four ordinary triples, all in graph `g`:
+//
+//   <r> rdf:reifies   T     (normal triple, in all permutations)
+//   T   ql:tt-subject   <s> (internal triple, only in internal PSO and POS)
+//   T   ql:tt-predicate <p> (internal triple)
+//   T   ql:tt-object    <o> (internal triple)
+//
+// The triple-term node `T` is a blank node (`BlankNodeIndex`) that identifies
+// the triple term `<s> <p> <o>`: all reifiers of the same triple term share
+// `T`, also across batches and graphs, and a reifier of several triple terms
+// has one `rdf:reifies` triple per term, so both directions of the
+// many-to-many relation survive. The contained triple `<s> <p> <o>` is not
+// asserted. `T` is assigned in three steps, because a numeric ID for the
+// triple term requires the global IDs of its components, which only exist
+// after the merge of the partial vocabularies:
+//
+// 1. Parsing (`IndexImpl::processTriple` and `appendReificationRows` below):
+//    each occurrence becomes three adjacent rows with local IDs, marked by
+//    `TRIPLE_TERM_SCRATCH_MARKER`:
+//      {<s>, <p>, <o>, M}                                  (the components)
+//      {ql:tt-subject, ql:tt-predicate, ql:tt-object, M}   (their predicates)
+//      {<r>, rdf:reifies, M, g}                            (the link)
+//    The rows of a batch are written and read back in order, so the three
+//    rows stay adjacent until step 2. The second row is needed because the
+//    global IDs of the `ql:tt-*` predicates are otherwise unknown after the
+//    merge (they are not special IDs, which every vocabulary contains). These
+//    scratch rows are not counted as created triples (see
+//    `BuildPartialVocabulariesResult::numReificationTriples_`).
+// 2. Conversion to global IDs (`IndexImpl::convertPartialToGlobalIds`): the
+//    three rows are replaced by one occurrence record {<s>, <p>, <o>, g, <r>}
+//    that goes to an external sorter. They never reach a permutation.
+// 3. Numbering (`ConversionOutput::numberTripleTerms` in `IndexImpl.cpp`):
+//    the sorted records are grouped by `(<s>, <p>, <o>)`, each group gets the
+//    next blank-node index of the `VocabularyMetaData` (after those of the
+//    input's blank nodes, and before the allocation start for updates), and
+//    the four triples above are produced with that ID: one `rdf:reifies`
+//    triple per record, and three component triples per distinct triple term
+//    and graph. Identical rows (duplicate input statements) are removed when
+//    the permutations are written.
+//
+// Marks the scratch rows of step 1 in the graph column (and the object column
+// of the link). A graph is an IRI or a blank node and hence never a `Bool`.
+inline constexpr Id TRIPLE_TERM_SCRATCH_MARKER = Id::makeFromBool(true);
+inline constexpr size_t NUM_SCRATCH_ROWS_PER_REIFICATION = 3;
+
+// Append the three scratch rows of step 1 above for the triple `processed`,
+// which must have `tripleTermComponents_`, to `result`.
+inline void appendReificationRows(const ProcessedTriple& processed,
+                                  ItemMapManager& map,
+                                  std::vector<IdRow>& result) {
+  AD_CORRECTNESS_CHECK(processed.tripleTermComponents_.has_value());
+  const auto& components = processed.tripleTermComponents_.value();
+  auto predicateId = [&map](std::string_view iri) {
+    return map.getId(
+        TripleComponent{ad_utility::triple_component::Iri::fromIriref(iri)});
+  };
+  IdRow link = map.getId(processed.triple_);
+  AD_CORRECTNESS_CHECK(link[2] == TRIPLE_TERM_SCRATCH_MARKER);
+  AD_CORRECTNESS_CHECK(link[ADDITIONAL_COLUMN_GRAPH_ID].getDatatype() !=
+                       Datatype::Bool);
+  result.push_back(IdRow{map.getId(components[0]), map.getId(components[1]),
+                         map.getId(components[2]), TRIPLE_TERM_SCRATCH_MARKER});
+  result.push_back(IdRow{predicateId(TRIPLE_TERM_SUBJECT_PREDICATE),
+                         predicateId(TRIPLE_TERM_PREDICATE_PREDICATE),
+                         predicateId(TRIPLE_TERM_OBJECT_PREDICATE),
+                         TRIPLE_TERM_SCRATCH_MARKER});
+  result.push_back(link);
+}
 
 // Perform the String -> Id step of the Index building pipeline for a single
 // triple.
@@ -321,6 +400,13 @@ void mapTripleToIds(Triple&& triple, ItemMapManager& map, IndexPtr* index,
                     std::vector<IdRow>& result, size_t& numHasWordTriples) {
   // Process the given triple.
   ProcessedTriple lt = index->processTriple(AD_FWD(triple));
+
+  // An RDF 1.2 reification has neither a language tag nor words (its object
+  // is a triple term), so its scratch rows are all there is to add.
+  if (lt.tripleTermComponents_.has_value()) {
+    appendReificationRows(lt, map, result);
+    return;
+  }
 
   // First, process the original triple.
   IdRow spoIds = map.getId(lt.triple_);
@@ -390,8 +476,14 @@ struct BuildPartialVocabulariesResult {
   // workers that write those pairs work completely independently of each
   // other; they only share the counter for the indices.
   size_t numPartialVocabularies_ = 0;
-  // The total number of triples that were written. Only used for logging.
+  // The total number of triples that were written, without the scratch rows
+  // of the RDF 1.2 reifications. Only used for logging.
   size_t numTriples_ = 0;
+  // The number of input triples `<r> rdf:reifies <<( <s> <p> <o> )>>`, each of
+  // which was written as `NUM_SCRATCH_ROWS_PER_REIFICATION` scratch rows (see
+  // `appendReificationRows`). Their triples are only created after the
+  // vocabulary merge, and they need an additional external sorter then.
+  size_t numReificationTriples_ = 0;
 };
 
 #endif  // QLEVER_SRC_INDEX_INDEXBUILDERTYPES_H

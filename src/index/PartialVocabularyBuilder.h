@@ -83,9 +83,15 @@ struct FirstPassSharedState {
   // `BuildPartialVocabulariesResult`).
   std::atomic<size_t> nextPartialVocabIdx_ = 0;
 
-  // The total number of triples (including the internal ones added by QLever)
-  // that were written by all task chains. Only used for logging.
+  // The total number of triples (including the internal ones added by QLever,
+  // but without the scratch rows of the RDF 1.2 reifications) that were
+  // written by all task chains. Only used for logging.
   std::atomic<size_t> numTriples_ = 0;
+
+  // The number of RDF 1.2 reification triples (see
+  // `BuildPartialVocabulariesResult::numReificationTriples_`) that were
+  // written by all task chains.
+  std::atomic<size_t> numReificationTriples_ = 0;
 
   // Set to `true` as soon as any task chain has failed. Every chain checks
   // this flag at the start of handling its next batch and, if it is set, ends
@@ -155,6 +161,8 @@ class PartialVocabularyTaskChain {
   // call in flight, one buffer per chain suffices.
   std::vector<TurtleTriple> batchBuffer_;
   size_t numInputTriples_ = 0;
+  // The number of RDF 1.2 reification triples in `localTriples_`.
+  size_t numReificationTriples_ = 0;
   // The number of `ql:has-word` triples that this chain has created (see
   // `mapTripleToIds`). Counted locally and added to the shared counter in
   // `finish`, so that the chains do not contend for a single atomic.
@@ -187,6 +195,7 @@ class PartialVocabularyTaskChain {
     itemMap_.clear();
     localTriples_.clear();
     numInputTriples_ = 0;
+    numReificationTriples_ = 0;
   }
 
   // Claim the next free partial vocabulary index from the shared counter and
@@ -198,7 +207,11 @@ class PartialVocabularyTaskChain {
   // to the item map's strings once it returns.
   void writeCurrentPartialVocabulary() {
     size_t partialVocabIdx = shared_.nextPartialVocabIdx_.fetch_add(1);
-    shared_.numTriples_.fetch_add(localTriples_.size());
+    size_t numScratchRows =
+        numReificationTriples_ * NUM_SCRATCH_ROWS_PER_REIFICATION;
+    AD_CORRECTNESS_CHECK(localTriples_.size() >= numScratchRows);
+    shared_.numTriples_.fetch_add(localTriples_.size() - numScratchRows);
+    shared_.numReificationTriples_.fetch_add(numReificationTriples_);
     shared_.index_->writePartialVocabulary(partialVocabIdx, itemMap_.map_,
                                            localTriples_);
   }
@@ -248,6 +261,9 @@ class PartialVocabularyTaskChain {
   // storage of `batch` for the next call, see `batchBuffer_`.
   void handleBatch(std::vector<TurtleTriple> batch) {
     for (auto& triple : batch) {
+      // Only `rdf:reifies` may have a triple term as its object, otherwise
+      // `mapTripleToIds` throws.
+      numReificationTriples_ += triple.object_.isTripleTerm();
       mapTripleToIds(std::move(triple), itemMap_, shared_.index_, localTriples_,
                      numHasWordTriples_);
     }
