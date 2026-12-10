@@ -554,6 +554,15 @@ MaterializedView::MaterializedView(std::string onDiskBase, std::string name,
     // The query was already parsed when the view was written, so it must not
     // fail now, also if `strict-iri-validation` has been set since. Hence it
     // is parsed leniently.
+    //
+    // NOTE: This also selects the lenient variant of `IRI()` and `URI()`,
+    // whose cache key differs from the strict one. Queries with the strict
+    // variant are therefore never rewritten to use this view, which is
+    // correct for a view that was written in the lenient mode. But the mode
+    // in which the view was written is not stored, so a view that was written
+    // in the strict mode can be used for a query with the lenient variant,
+    // although its results of `IRI()` and `URI()` can differ (`UNDEF` instead
+    // of an invalid IRI).
     parsedQuery_ =
         SparqlParser::parseQuery(&e, allocator, originalQuery_.value(), {},
                                  SparqlParser::IriValidation::Lenient);
