@@ -165,6 +165,10 @@ TEST(ParsedRequestBuilderTest, isGraphStoreOperationDirect) {
       absl::StrCat("/", GSP_DIRECT_GRAPH_IDENTIFICATION_PREFIX, "/foo?bar")));
   EXPECT_FALSE(isGraphOpDirect(
       absl::StrCat("/foo/", GSP_DIRECT_GRAPH_IDENTIFICATION_PREFIX)));
+  // Percent-encodings that make the decoded path invalid (here a space).
+  EXPECT_TRUE(isGraphOpDirect(
+      absl::StrCat("/", GSP_DIRECT_GRAPH_IDENTIFICATION_PREFIX, "/a%20b")));
+  EXPECT_FALSE(isGraphOpDirect("/a%20b"));
   AD_EXPECT_THROW_WITH_MESSAGE(isGraphOpDirect(":"),
                                testing::StrEq("Failed to parse URL: \":\"."));
 }
@@ -233,6 +237,13 @@ TEST(ParsedRequestBuilderTest, extractGraphStoreOperationDirect) {
           "qlever.dev"),
       Iri(absl::StrCat("<http://qlever.dev/",
                        GSP_DIRECT_GRAPH_IDENTIFICATION_PREFIX, "/baz.ttl>")));
+  // The graph IRI is the IRI of the request URI (see `uriToIri`): only the
+  // percent-encodings of unreserved and non-ASCII characters are decoded.
+  expect(makeGet(absl::StrCat("/", GSP_DIRECT_GRAPH_IDENTIFICATION_PREFIX,
+                              "/a%20b/%C3%A9%7E%2F")),
+         Iri(absl::StrCat("<http://example.com/",
+                          GSP_DIRECT_GRAPH_IDENTIFICATION_PREFIX,
+                          "/a%20b/é~%2F>")));
   {
     auto builder = ParsedRequestBuilder(makeGetRequest(
         absl::StrCat("/foo/", GSP_DIRECT_GRAPH_IDENTIFICATION_PREFIX)));

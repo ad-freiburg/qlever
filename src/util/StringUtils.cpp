@@ -122,40 +122,53 @@ void utf8EncodeCodepoint(uint32_t codepoint, std::string& output) {
 }
 
 // ___________________________________________________________________________
+std::optional<std::pair<uint32_t, size_t>> decodeUtf8Codepoint(
+    std::string_view s) {
+  if (s.empty()) {
+    return std::nullopt;
+  }
+  auto lead = static_cast<unsigned char>(s.front());
+  // The length of the sequence and the payload bits of the lead byte.
+  size_t sequenceLength = lead < 0x80             ? 1
+                          : (lead & 0xE0) == 0xC0 ? 2
+                          : (lead & 0xF0) == 0xE0 ? 3
+                          : (lead & 0xF8) == 0xF0 ? 4
+                                                  : 0;
+  if (sequenceLength == 0 || sequenceLength > s.size()) {
+    return std::nullopt;
+  }
+  static constexpr uint32_t leadMask[] = {0, 0x7F, 0x1F, 0x0F, 0x07};
+  uint32_t codepoint = lead & leadMask[sequenceLength];
+  for (size_t j = 1; j < sequenceLength; ++j) {
+    auto continuation = static_cast<unsigned char>(s[j]);
+    if ((continuation & 0xC0) != 0x80) {
+      return std::nullopt;
+    }
+    codepoint = (codepoint << 6) | (continuation & 0x3F);
+  }
+  static constexpr uint32_t minimumBySequenceLength[] = {0, 0, 0x80, 0x800,
+                                                         0x10000};
+  if (codepoint < minimumBySequenceLength[sequenceLength] ||
+      !isUnicodeScalarValue(codepoint)) {
+    return std::nullopt;
+  }
+  return std::pair{codepoint, sequenceLength};
+}
+
+// ___________________________________________________________________________
 std::pair<size_t, std::string_view> getUTF8Prefix(std::string_view sv,
                                                   size_t prefixLength) {
   // Counting codepoints only requires the byte structure of UTF-8 and no
-  // Unicode tables, so this implementation is ICU-free. Malformed UTF-8
-  // (invalid lead or continuation bytes, overlong encodings, surrogates,
-  // values beyond U+10FFFF) is rejected exactly like by ICU's `U8_NEXT`.
+  // Unicode tables, so this implementation is ICU-free.
   size_t numCodepoints = 0;
   size_t i = 0;
   while (i < sv.size() && numCodepoints < prefixLength) {
-    auto lead = static_cast<unsigned char>(sv[i]);
-    // The length of the sequence and the payload bits of the lead byte.
-    size_t sequenceLength = lead < 0x80             ? 1
-                            : (lead & 0xE0) == 0xC0 ? 2
-                            : (lead & 0xF0) == 0xE0 ? 3
-                            : (lead & 0xF8) == 0xF0 ? 4
-                                                    : 0;
-    static constexpr uint32_t leadMask[] = {0, 0x7F, 0x1F, 0x0F, 0x07};
-    bool valid = sequenceLength > 0 && i + sequenceLength <= sv.size();
-    uint32_t codepoint = valid ? lead & leadMask[sequenceLength] : 0;
-    for (size_t j = 1; valid && j < sequenceLength; ++j) {
-      auto continuation = static_cast<unsigned char>(sv[i + j]);
-      valid = (continuation & 0xC0) == 0x80;
-      codepoint = (codepoint << 6) | (continuation & 0x3F);
-    }
-    static constexpr uint32_t minimumBySequenceLength[] = {0, 0, 0x80, 0x800,
-                                                           0x10000};
-    valid = valid && codepoint >= minimumBySequenceLength[sequenceLength] &&
-            codepoint <= 0x10FFFF &&
-            !(codepoint >= 0xD800 && codepoint <= 0xDFFF);
-    if (!valid) {
+    auto decoded = decodeUtf8Codepoint(sv.substr(i));
+    if (!decoded.has_value()) {
       throw std::runtime_error(
           "Illegal UTF sequence in ad_utility::getUTF8Prefix");
     }
-    i += sequenceLength;
+    i += decoded.value().second;
     ++numCodepoints;
   }
   return {numCodepoints, sv.substr(0, i)};

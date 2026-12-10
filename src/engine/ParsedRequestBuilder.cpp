@@ -20,15 +20,18 @@ ParsedRequestBuilder::ParsedRequestBuilder(const RequestType& request) {
   if (request.find(boost::beast::http::field::host) != request.end()) {
     host_ = request[boost::beast::http::field::host];
   }
+  encodedPath_ = std::move(parsedUrl.encodedPath_);
   parsedRequest_ = {std::move(parsedUrl.path_), std::nullopt,
                     std::move(parsedUrl.parameters_), None{}};
 }
 
 // ____________________________________________________________________________
 bool ParsedRequestBuilder::isGraphStoreOperationDirect() const {
-  auto result = boost::urls::parse_path(parsedRequest_.path_);
+  // NOTE: The decoded `parsedRequest_.path_` is not necessarily a valid path
+  // anymore, for example, if it contains a space (encoded as `%20`).
+  auto result = boost::urls::parse_path(encodedPath_);
   // The path being parsed is the path we got from parsing the request target,
-  // so it should be valid.
+  // so it is valid.
   AD_CORRECTNESS_CHECK(!result.has_error());
   auto segments = result.value();
   return !segments.empty() &&
@@ -87,7 +90,8 @@ void ParsedRequestBuilder::extractGraphStoreOperationDirect() {
   AD_CORRECTNESS_CHECK(isGraphStoreOperationDirect());
   // SPARQL Graph Store HTTP Protocol with direct graph identification. We
   // cannot deduce the used protocol (http/https) from the raw HTTP request. We
-  // default to `http` for the constructed IRIs.
+  // default to `http` for the constructed IRIs. The request URI is the URI of
+  // the graph, which is converted to the graph IRI (see `uriToIri`).
   AD_CORRECTNESS_CHECK(std::holds_alternative<None>(parsedRequest_.operation_));
   if (!host_.has_value()) {
     throw HttpError(
@@ -97,7 +101,8 @@ void ParsedRequestBuilder::extractGraphStoreOperationDirect() {
   }
   parsedRequest_.operation_ =
       GraphStoreOperation{GraphRef::fromIrirefWithoutBrackets(
-          absl::StrCat("http://", host_.value(), parsedRequest_.path_))};
+          absl::StrCat("http://", host_.value(),
+                       ad_utility::url_parser::uriToIri(encodedPath_)))};
 }
 
 // ____________________________________________________________________________

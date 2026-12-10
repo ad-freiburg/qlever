@@ -39,10 +39,12 @@ std::optional<std::string> checkParameter(const ParamValueMap& parameters,
                                           std::optional<std::string> value);
 
 // A parsed URL.
-// - `path_` is the URL path
+// - `path_` is the URL path, percent-decoded
+// - `encodedPath_` is the URL path as it appears in the URL (percent-encoded)
 // - `parameters_` is a map of the HTTP Query parameters
 struct ParsedUrl {
   std::string path_;
+  std::string encodedPath_;
   ParamValueMap parameters_;
 };
 
@@ -97,6 +99,16 @@ struct ParsedRequest {
 
 // Parse the URL path and the URL query parameters of an HTTP Request target.
 ParsedUrl parseRequestTarget(std::string_view target);
+
+// Convert the (valid) URI or part of a URI `uri` to the IRI it represents, as
+// specified in RFC 3987, section 3.2: decode the percent-encodings of the
+// unreserved characters and of the UTF-8 sequences of the non-ASCII characters
+// that are allowed in IRIs (`ucschar`, without the bidirectional formatting
+// characters, see section 4.1). All the other percent-encodings (for example,
+// of `%`, of the reserved characters, or of a space) are kept, so that the
+// result is a valid IRI again. For example, `/a%20b/%C3%A9%7E` becomes
+// `/a%20b/é~`.
+std::string uriToIri(std::string_view uri);
 
 // Convert the HTTP Query parameters `params` to a ParamValueMap (a map from
 // string to vectors of strings).
