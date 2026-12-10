@@ -2502,11 +2502,21 @@ SubtreePlanVec QueryPlanner::createJoinCandidates(
     candidates.push_back(std::move(opt.value()));
   }
 
+  // Apply the empty path child removal optimization: If a bound
+  // `TransitivePathBase` is joined with another tree, that tree can guarantee
+  // the presence of all nodes in the knowledge graph. This makes an `EmptyPath`
+  // child of the transitive path redundant and we can remove it for performance
+  // sake.
+  if (auto opt = createJoinWithTransitivePathEmptyPathChildRemovalOptimization(
+          _qec, a, b, jcs)) {
+    candidates.push_back(std::move(opt.value()));
+    return candidates;
+  }
+
   // "NORMAL" CASE:
   // The join class takes care of sorting the subtrees if necessary
   SubtreePlan plan =
       makeSubtreePlan<Join>(_qec, a._qet, b._qet, jcs[0][0], jcs[0][1]);
-  applyEmptyPathChildRemovalOptimization(plan);
   mergeSubtreePlanIds(plan, a, b);
   candidates.push_back(std::move(plan));
 
@@ -2514,85 +2524,88 @@ SubtreePlanVec QueryPlanner::createJoinCandidates(
 }
 
 // _____________________________________________________________________________
-void QueryPlanner::applyEmptyPathChildRemovalOptimization(SubtreePlan& plan) {
-  auto rootOp = plan._qet->getRootOperation();
-  auto children = rootOp->getChildren();
+std::optional<SubtreePlan>
+QueryPlanner::createJoinWithTransitivePathEmptyPathChildRemovalOptimization(
+    QueryExecutionContext* qec, SubtreePlan a, SubtreePlan b,
+    const JoinColumns& jcs) {
+  // Check the given `SubtreePlan`s root operation is a `TransitivePathBase`
+  // which has a child-bearing `EmptyPath` as child.
+  auto getTransPathAndEmptyPathChild = [](const SubtreePlan& plan)
+      -> std::pair<std::shared_ptr<TransitivePathBase>,
+                   std::shared_ptr<EmptyPath>> {
+    auto tp = std::dynamic_pointer_cast<TransitivePathBase>(
+        plan._qet->getRootOperation());
 
-  AD_CONTRACT_CHECK(std::dynamic_pointer_cast<Join>(rootOp));
-  AD_CONTRACT_CHECK(children.size() == 2);
-
-  // Returns the `TransitivePathBase` operation that is in either the root of
-  // the given `tree` or, if the root is a `Sort` operation, the root of its
-  // child. Returns `nullptr` otherwise.
-  auto getTransPathRoot = [](QueryExecutionTree* tree) {
-    auto op = tree->getRootOperation();
-    if (auto sort = std::dynamic_pointer_cast<Sort>(op)) {
-      op = sort->getChildren().at(0)->getRootOperation();
+    // Two children: The empty path first and then the subtree of the TP
+    // (see `TransitivePathBase.getChildrenImpl`).
+    if (tp && tp->getChildren().size() == 2) {
+      auto ep = std::dynamic_pointer_cast<EmptyPath>(
+          tp->getChildren().at(0)->getRootOperation());
+      if (ep && ep->getChildren().size() == 1) {
+        return {tp, ep};
+      }
     }
-    return std::dynamic_pointer_cast<TransitivePathBase>(op);
+    return {};
   };
 
-  // Look for the transitive path on both sides. It may either be a direct child
-  // of `rootOp` or child of an intermittent `Sort` operation,
-  // `getTransPathRoot` handles the correct extraction in either case.
-  auto transPathInPlan = getTransPathRoot(children.at(0));
-  QueryExecutionTree* otherTree = children.at(1);
-  if (!transPathInPlan) {
-    otherTree = children.at(0);
-    transPathInPlan = getTransPathRoot(children.at(1));
-  }
-  if (!transPathInPlan) {
-    // No transitive path found, discard this optimization.
-    return;
-  }
+  // Get the column of a `TransitivePathSide` in another child (not its own),
+  // `std::nullopt` if the side is not bound to a `Variable` or that
+  // `Variable` is not present in the child.
+  auto colInChild =
+      [](const std::shared_ptr<QueryExecutionTree>& child,
+         const TransitivePathSide& side) -> std::optional<size_t> {
+    return side.isBoundVariable()
+               ? child->getVariableColumnOrNullopt(side.value_.getVariable())
+               : std::nullopt;
+  };
 
-  // Find the `EmptyPath` on one side of the transitive path, check the
-  // conditions for the optimization and apply it if they hold.
-  auto& leftSide = transPathInPlan->getLeft();
-  auto& rightSide = transPathInPlan->getRight();
-  std::shared_ptr<EmptyPath> emptyPath;
-  for (const auto& side : {&leftSide, &rightSide}) {
-    if (!side->isBoundVariable()) {
+  for (auto& [tpPlan, otherPlan] : {std::tie(a, b), std::tie(b, a)}) {
+    auto [transPathOp, emptyPath] = getTransPathAndEmptyPathChild(tpPlan);
+    // Condition 1: The transitive path must have an empty path child with no
+    // active graphs.
+    if (!(transPathOp && emptyPath && transPathOp->noGraphsAreActive())) {
       continue;
     }
-    auto& child = side->treeAndCol_->first;
 
-    auto childAsEmptyPath =
-        std::dynamic_pointer_cast<EmptyPath>(child->getRootOperation());
-    // Condition 1: The transitive path must have an empty path child.
-    if (!childAsEmptyPath || childAsEmptyPath->getChildren().size() != 1) {
-      continue;
-    }
-    emptyPath = childAsEmptyPath;
-    break;
+    auto child = qec->makeShared<QueryExecutionTree>(
+        qec, emptyPath->getChildren().at(0)->getRootOperation());
+
+    // The `Variable` of the join column may be on either side of the transitive
+    // path.
+    auto& leftSide = transPathOp->getLeft();
+    auto& rightSide = transPathOp->getRight();
+    for (const auto& side : {&leftSide, &rightSide}) {
+      if (!side->value_.isVariable()) {
+        continue;
+      }
+      const Variable& var = side->value_.getVariable();
+      const auto& otherRootOp = otherPlan._qet->getRootOperation();
+      // Condition 2: The other column of the `Join` operation consists only of
+      // nodes that are in the knowledge graph.
+      const bool colOrigFromGraphOrUndef =
+          otherRootOp->getExternallyVisibleVariableColumns().contains(var) &&
+          otherRootOp->columnContainsOnlyKnowledgeGraphNodes(var);
+      // Condition 3: That other column must also have the `AlwaysDefined` info.
+      const bool colAlwaysDefined = otherRootOp->isVariableAlwaysDefined(var);
+      if (!(colOrigFromGraphOrUndef && colAlwaysDefined)) {
+        continue;
+      }
+
+      // Create a new `TransitivePathBase` with the child directly bound and
+      // insert it to the plan.
+      auto newTransPath =
+          transPathOp->bindSides(child, colInChild(child, leftSide),
+                                 colInChild(child, rightSide), true);
+      tpPlan._qet = qec->makeShared<QueryExecutionTree>(qec, newTransPath);
+
+      // Create the regular `Join` above the `TransitivePathBase`.
+      SubtreePlan joinPlan =
+          makeSubtreePlan<Join>(qec, a._qet, b._qet, jcs[0][0], jcs[0][1]);
+      mergeSubtreePlanIds(joinPlan, a, b);
+      return joinPlan;
+    };
   }
-  if (!emptyPath) {
-    // No empty path found, discard this optimization.
-    return;
-  }
-  // As the `Variable` of the other join column  may be on either side of
-  // the transitive path, we have to check them independently from the
-  // `EmptyPath`.
-  for (const auto& side : {&leftSide, &rightSide}) {
-    if (!side->value_.isVariable()) {
-      continue;
-    }
-    const Variable& var = side->value_.getVariable();
-    const auto& otherRootOp = otherTree->getRootOperation();
-    // Condition 2: The other column of the `Join` operation  originates from a
-    // graph or undef.
-    const bool colOrigFromGraphOrUndef =
-        otherRootOp->getExternallyVisibleVariableColumns().contains(var) &&
-        otherRootOp->columnContainsOnlyKnowledgeGraphNodes(var);
-    // Condition 3: That other column must also have the `AlwaysDefined` info.
-    const bool colAlwaysDefined = otherRootOp->isVariableAlwaysDefined(var);
-    if (colOrigFromGraphOrUndef && colAlwaysDefined) {
-      // Actual child replacing.
-      transPathInPlan->setChild(emptyPath->variable(),
-                                std::move(*emptyPath).extractChild());
-      return;
-    }
-  }
+  return std::nullopt;
 }
 
 // _____________________________________________________________________________

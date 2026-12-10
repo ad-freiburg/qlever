@@ -536,7 +536,7 @@ std::shared_ptr<QueryExecutionTree> TransitivePathBase::matchWithKnowledgeGraph(
   // (or not of the graph in the same row), and still has to be matched.
   auto originalVar =
       leftOrRightOp->getVariableAndInfoByColumnIndex(inputCol).first;
-  if (activeGraphs_.areAllGraphsAllowed() && !graphVariable_.has_value() &&
+  if (noGraphsAreActive() &&
       leftOrRightOp->getRootOperation()->columnContainsOnlyKnowledgeGraphNodes(
           originalVar)) {
     return leftOrRightOp;
@@ -560,7 +560,7 @@ std::shared_ptr<QueryExecutionTree> TransitivePathBase::matchWithKnowledgeGraph(
 // _____________________________________________________________________________
 std::shared_ptr<TransitivePathBase> TransitivePathBase::bindSides(
     std::shared_ptr<QueryExecutionTree> op, std::optional<size_t> leftCol,
-    std::optional<size_t> rightCol) const {
+    std::optional<size_t> rightCol, bool skipMatchWithKnowledgeGraph) const {
   // Ensure at least one side is given.
   AD_CORRECTNESS_CHECK(leftCol.has_value() || rightCol.has_value());
 
@@ -590,8 +590,9 @@ std::shared_ptr<TransitivePathBase> TransitivePathBase::bindSides(
   // can change the column indices, so the bound columns are looked up again
   // by their variable below.
   size_t matchCol = leftCol.has_value() ? leftCol.value() : rightCol.value();
-  op = matchWithKnowledgeGraph(matchCol, std::move(op));
-
+  if (!skipMatchWithKnowledgeGraph) {
+    op = matchWithKnowledgeGraph(matchCol, std::move(op));
+  }
   // Set `op` and the corresponding binding column to each side's
   // `treeAndCol_` member.
   auto bindOneSide = [&op](auto& col, auto& var, auto& side,
@@ -754,28 +755,13 @@ void TransitivePathBase::setTreeAndChildrenToClone(
 }
 
 // _____________________________________________________________________________
-void TransitivePathBase::setChild(
-    Variable var, std::shared_ptr<QueryExecutionTree> newChild) {
-  // Get the column index of `var` in `newChild`.
-  const auto& cols = newChild->getVariableColumns();
-  auto varColIt = cols.find(var);
-  AD_CONTRACT_CHECK(varColIt != cols.end());
-
-  // Get the side where `var` is the join variable.
-  for (auto* side : {&lhs_, &rhs_}) {
-    if (side->isBoundVariable() && side->value_.getVariable() == var) {
-      // Set the new child on that side.
-      side->treeAndCol_->first = std::move(newChild);
-      side->treeAndCol_->second = varColIt->second.columnIndex_;
-      return;
-    }
-  }
-}
-
-// _____________________________________________________________________________
 // Don't check the name because this leads to segfaults during static
 // initialization.
 const Variable TransitivePathBase::internalGraphHelper_{
     "?_Qlever_internal_transitive_path_graph", false};
 
+// _____________________________________________________________________________
+bool TransitivePathBase::noGraphsAreActive() const {
+  return activeGraphs_.areAllGraphsAllowed() && !graphVariable_.has_value();
+};
 #endif
