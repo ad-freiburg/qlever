@@ -45,11 +45,8 @@ TEST(DatatypeTest, isDatatypeTrivial) {
 // can be compared bitwise.
 TEST(DatatypeTest, isDatatypeBitwiseComparable) {
   static_assert(isOnlyLocalVocabNotBitwiseComparable);
-  EXPECT_FALSE(isDatatypeBitwiseComparable(LocalVocabIndex));
-  for (const Datatype type :
-       {Undefined, Int, Double, VocabIndex, SecondaryVocabIndex, GeoPoint,
-        BlankNodeIndex, EncodedVal, TripleTermIndex}) {
-    EXPECT_TRUE(isDatatypeBitwiseComparable(type));
+  for (const Datatype type : qlever::allEnumValues<Datatype>) {
+    EXPECT_EQ(isDatatypeBitwiseComparable(type), type != LocalVocabIndex);
   }
 }
 

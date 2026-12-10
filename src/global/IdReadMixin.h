@@ -14,7 +14,6 @@
 #include <absl/base/casts.h>
 #include <absl/strings/str_format.h>
 
-#include <array>
 #include <cmath>
 #include <cstdint>
 #include <functional>
