@@ -361,7 +361,7 @@ namespace {
 auto joinValueOf(const IdTableView<0>& leftInput, size_t leftRowIdx,
                  size_t numJoinColumns) {
   return ad_utility::integerRange(numJoinColumns) |
-         ql::views::transform([&leftInput, leftRowIdx](size_t columnIdx) -> Id {
+         ql::views::transform([&leftInput, leftRowIdx](size_t columnIdx) {
            return leftInput(leftRowIdx, columnIdx);
          });
 }

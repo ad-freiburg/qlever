@@ -259,14 +259,30 @@ class OptionalJoinConditionFilterOutOfOrder
   size_t numRowsWithoutMatch() const { return numRowsWithoutMatch_; }
 };
 
-// The implementation for the case that the rows are written sorted by the
-// join value, that is, by the values of the join columns of the left row (the
-// first `numJoinColumns` columns of each left input), none of which is UNDEF
-// in the left row of a pair. This holds for a join on one or several columns
-// without UNDEF, also if it is computed block by block. Then all pairs of a
-// join value are written consecutively, but the pairs of a left row are not:
-// If the right rows of a join value span several blocks, the join pairs the
-// left rows with one right block after the other.
+// The implementation for the case that the join writes the pairs sorted by
+// their join value. The join value of a pair consists of the values of its
+// left row in the join columns, which are the first `numJoinColumns` columns of
+// the left input. It must not contain UNDEF. The join has to write the pairs in
+// ascending order of their join value, and all pairs of a join value one after
+// the other, without a row from `addOptionalRow` between them. The pairs of a
+// left row, however, may be interleaved with those of other left rows: If the
+// right rows of a join value span several blocks, the join pairs the left rows
+// with one right block after the other.
+//
+// The result is then also sorted by its join columns, if it keeps them: In
+// each join column, the row adder writes the value of the left row unless it
+// is UNDEF. So the result row of a pair contains its join value there.
+//
+// In principle, every join whose left input has no UNDEF in the join columns
+// writes the pairs in this order, even if the right input has UNDEF there: It
+// pairs a left row with the right rows that have UNDEF while it handles this
+// left row. This is not the case if the left input has UNDEF: The join pairs
+// a left row that has UNDEF while it handles the matching right rows.
+//
+// TODO<ninofrey> So far, `OptionalJoin` uses this class only for one join
+// column and if neither input has UNDEF. For UNDEF in the right input, the
+// block-wise join first has to keep the order of the remaining left rows (see
+// #4126). For several join columns, the join with UNDEF is not yet efficient.
 //
 // The left rows of a join value are finished as soon as a row after their last
 // pair is written (a row of a later join value), or with
@@ -287,6 +303,14 @@ class OptionalJoinConditionFilterOutOfOrder
 class OptionalJoinConditionFilterSortedByJoinValue
     : public OptionalJoinConditionFilterWithStatePerLeftRow {
   // The number of join columns, see above.
+  //
+  // TODO<ninofrey> The number of join columns is only known at runtime, so each
+  // comparison of two join values loops over the join columns, and
+  // `filterWrittenRows` compares the join values of all neighboring pairs.
+  // With many join values (few rows per join value), this might be slow.
+  // Assess the performance, and consider making the number of join columns a
+  // template parameter (via `ad_utility::callFixedSize`), also for the
+  // `lastJoinValue_`.
   size_t numJoinColumns_;
   // The join value of the last pair written so far, with one entry per join
   // column. Empty before the first pair.
@@ -311,10 +335,12 @@ class OptionalJoinConditionFilterSortedByJoinValue
       ad_utility::SharedCancellationHandle cancellationHandle,
       ad_utility::AllocatorWithLimit<Id> allocator);
 
-  // The left rows of a join value are finished in `filterWrittenRows` as soon
-  // as a row of a later join value is written, so nothing is done here.
+  // ___________________________________________________________________________
   void beforeWritingRows([[maybe_unused]] IdTable& result,
-                         [[maybe_unused]] LeftRowId firstLeftRow) override {}
+                         [[maybe_unused]] LeftRowId firstLeftRow) override {
+    // Nothing to do: The left rows of a join value are finished in
+    // `filterWrittenRows` as soon as a row of a later join value is written.
+  }
 
   // ___________________________________________________________________________
   void filterWrittenRows(IdTable& result, size_t beginIdx, Matches matches,
