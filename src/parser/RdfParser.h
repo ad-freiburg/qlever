@@ -452,8 +452,8 @@ class TurtleParser : public RdfParserBase {
   // a reference into the prefix map, which stays valid until the map changes.
   const TripleComponent::Iri& expandPrefix(const std::string& prefix);
 
-  // create a new, unused, unique blank node string
-  std::string createAnonNode();
+  // Create a new, unused, unique blank node.
+  BlankNode createAnonNode();
 
  public:
   // To get consistent blank node labels when testing, we need to manually set
