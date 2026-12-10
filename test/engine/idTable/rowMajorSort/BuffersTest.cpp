@@ -21,10 +21,12 @@ TEST(Buffers, numBytesAndRelease) {
   Buffers buffers;
   EXPECT_EQ(buffers.numBytes(), 0u);
   buffers.keys_.getAs<uint64_t>(10);
-  buffers.columnBuffer_.getAs<uint64_t>(20);
-  EXPECT_EQ(buffers.numBytes(), 30 * sizeof(uint64_t));
+  buffers.scratch_.getAs<uint64_t>(20);
+  buffers.buckets_.getAs<uint8_t>(30);
+  EXPECT_EQ(buffers.numBytes(), 30 * sizeof(uint64_t) + 30);
   buffers.release();
   EXPECT_EQ(buffers.numBytes(), 0u);
   EXPECT_EQ(buffers.keys_.numBytes(), 0u);
-  EXPECT_EQ(buffers.columnBuffer_.numBytes(), 0u);
+  EXPECT_EQ(buffers.scratch_.numBytes(), 0u);
+  EXPECT_EQ(buffers.buckets_.numBytes(), 0u);
 }

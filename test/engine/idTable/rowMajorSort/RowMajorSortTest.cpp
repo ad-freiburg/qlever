@@ -216,12 +216,12 @@ TEST(RowMajorSort, largeTables) {
 TEST(RowMajorSort, veryLargeTables) {
   forAllComparisonsAndParallelisms(
       [](const auto& compareId, const auto& parallelism) {
-        // Large enough for many blocks of the parallel `blockIndirectSort`.
-        // The serial sort does not depend on the size, see `largeTables`
-        // above. NOTE: The constant is defined inside the lambda, because
-        // GCC warns that it is unused if it is defined outside of the
-        // (capture-less) lambda.
-        constexpr size_t numRows = (1 << 20) + 12345;
+        // Large enough for the parallel sample sort, see
+        // `MIN_ROWS_FOR_SAMPLE_SORT`. The serial sort does not depend on the
+        // size, see `largeTables` above. NOTE: The constant is defined inside
+        // the lambda, because GCC warns that it is unused if it is defined
+        // outside of the (capture-less) lambda.
+        constexpr size_t numRows = MIN_ROWS_FOR_SAMPLE_SORT + 12345;
         testSort<4, 4>(numRows, 4, {3, 1, 2, 0}, compareId, parallelism, 14);
         testSort<2, 5>(numRows, 5, {4, 0}, compareId, parallelism, 15);
       },
@@ -250,17 +250,17 @@ TEST(RowMajorSort, localVocab) {
 }
 
 // Test that the sorts work in the given `Buffers`, reuse them for the next
-// sort, need exactly `bytesPerRow`, and that `release` frees them.
+// sort, need exactly or at most `bytesPerRow`, and that `release` frees them.
 TEST(RowMajorSort, explicitBuffers) {
-  constexpr size_t numRows = 200'000;
+  // Large enough for the parallel sample sort, which uses all three buffers.
+  constexpr size_t numRows = MIN_ROWS_FOR_SAMPLE_SORT + 12345;
   constexpr std::array<size_t, 4> keyColumns{3, 1, 2, 0};
   Parallelism parallelism{multiThreadExecutor(), 4};
   Buffers buffers;
   EXPECT_EQ(buffers.numBytes(), 0u);
 
-  // The keys are all the columns, so there is no column to permute. For an
-  // `Unstable` sort, the key rows are the complete rows, for a `Stable` sort
-  // they also need the row index.
+  // The sample sort uses all the buffers. For an `Unstable` sort, the key rows
+  // are the complete rows, for a `Stable` sort they also need the row index.
   auto testBytes = [&](const auto& compareId, Stability stability) {
     const size_t expectedBytesPerRow = bytesPerRow(4, keyColumns, stability);
     for (unsigned seed : {16u, 17u}) {
@@ -280,36 +280,37 @@ TEST(RowMajorSort, explicitBuffers) {
   EXPECT_LT(bytesPerRow(4, keyColumns, Stability::Unstable),
             bytesPerRow(4, keyColumns, Stability::Stable));
 
-  // A serial sort with a payload column also uses the column buffer to permute
-  // the payload.
+  // A serial sort with a payload column uses the second buffer to permute the
+  // payload, and needs less memory.
   constexpr std::array<size_t, 2> twoKeys{1, 0};
   auto input = randomTable(1000, 3, 18);
   auto expected = expectedResult(input, twoKeys, CompareIds{});
   sortIdTable(input, twoKeys, CompareIds{}, Stability::Stable, {}, &buffers);
   EXPECT_EQ(input, expected);
-  EXPECT_EQ(buffers.numBytes(), 1000 * bytesPerRow(3, twoKeys));
-  EXPECT_EQ(buffers.columnBuffer_.numBytes(), 1000 * sizeof(Id));
+  EXPECT_GT(buffers.numBytes(), 0u);
+  EXPECT_LE(buffers.numBytes(), 1000 * bytesPerRow(3, twoKeys));
+  EXPECT_EQ(buffers.scratch_.numBytes(), 1000 * sizeof(Id));
+  EXPECT_EQ(buffers.buckets_.numBytes(), 0u);
 }
 
-// Test that `bytesPerRow` counts the row index and the column buffer exactly
-// when the sort needs them.
+// Test that `bytesPerRow` counts the row index exactly when the sort needs it.
 TEST(RowMajorSort, bytesPerRow) {
-  // All the columns are keys, and the sort is `Unstable`: only the key rows of
-  // the keys (see `KeyRow` for the C++17 build).
+  // All the columns are keys, and the sort is `Unstable`: two key rows of only
+  // the keys (see `KeyRow` for the C++17 build), and a bucket index.
   EXPECT_EQ(bytesPerRow(3, std::array<size_t, 3>{2, 0, 1}, Stability::Unstable),
-            sizeof(KeyRow<3, false>));
+            2 * sizeof(KeyRow<3, false>) + 1);
   // A `Stable` sort (the default) also needs the index of the row.
   EXPECT_EQ(bytesPerRow(3, std::array<size_t, 3>{2, 0, 1}),
-            sizeof(KeyRow<3, true>));
-  // A column that is not a key needs the row index and the column buffer to be
-  // permuted, also for an `Unstable` sort.
+            2 * sizeof(KeyRow<3, true>) + 1);
+  // A column that is not a key needs the row index to be permuted, also for an
+  // `Unstable` sort.
   EXPECT_EQ(bytesPerRow(4, std::array<size_t, 3>{2, 0, 1}, Stability::Unstable),
-            sizeof(KeyRow<3, true>) + sizeof(Id));
+            2 * sizeof(KeyRow<3, true>) + 1);
   EXPECT_EQ(bytesPerRow(2, std::array<size_t, 2>{0, 0}, Stability::Unstable),
-            sizeof(KeyRow<2, true>) + sizeof(Id));
+            2 * sizeof(KeyRow<2, true>) + 1);
   // A key column that appears twice does not add a column to permute.
   EXPECT_EQ(bytesPerRow(2, std::array<size_t, 3>{0, 1, 1}, Stability::Unstable),
-            sizeof(KeyRow<3, false>));
+            2 * sizeof(KeyRow<3, false>) + 1);
 }
 
 // Test `keysAreAllColumns`, and that `callWithRowIndexOrNot` drops the row

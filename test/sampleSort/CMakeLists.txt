@@ -1,0 +1,1 @@
+addLinkAndDiscoverTestNoLibs(SampleSortTest qlever_util)

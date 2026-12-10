@@ -27,14 +27,16 @@
 #include "util/Views.h"
 #include "util/blockSort/BlockIndirectSort.h"
 #include "util/blockSort/BoostSortHeaders.h"
+#include "util/sampleSort/SampleSort.h"
 
 // Sort the rows of an `IdTable` by some of its columns (see `sortIdTable`
 // below). This is much faster than comparing the rows of the column-based
 // table in place: the keys of each row are gathered into a contiguous
 // row-major array (see `KeyRows.h`), which is then sorted with a cheap
 // comparison and without any proxy references (in parallel via
-// `blockIndirectSort`, see `Parallelism.h`), and the columns are permuted
-// accordingly. The sort works in reusable memory, see `Buffers.h`.
+// `blockIndirectSort` or, for large tables, via the generic sample sort in
+// `util/sampleSort/SampleSort.h`, see `Parallelism.h`), and the columns are
+// permuted accordingly. The sort works in reusable memory, see `Buffers.h`.
 namespace ad_utility::rowMajorSort {
 
 // A comparator for the rows of an `IdTable` can declare that it compares
@@ -89,34 +91,45 @@ decltype(auto) callWithRowIndexOrNot(
 // Return the memory in bytes per row that `sortIdTable` with the `stability`
 // needs in addition to the table, for a table with `numColumns` columns and
 // the given `keyColumns`: the key rows (see `KeyRow` and
-// `callWithRowIndexOrNot`), and one `Id` per row as the buffer for permuting
-// the columns that are not keys (if there are any). On top of that, the
-// parallel sort (`blockIndirectSort`) needs one block of key rows per thread,
-// which is independent of the size of the table.
+// `callWithRowIndexOrNot`), and a second buffer of the same size plus one byte
+// per row for the parallel sample sort (its scatter buffer and the bucket
+// indices). After the sort, the second buffer is also used for permuting the
+// columns that are not keys, which needs less.
 template <size_t NumKeys>
 size_t bytesPerRow(size_t numColumns,
                    const std::array<size_t, NumKeys>& keyColumns,
                    Stability stability = Stability::Stable) {
+  static_assert(sizeof(Id) <= sizeof(KeyRow<NumKeys, false>));
   size_t keyRowBytes = callWithRowIndexOrNot(
       numColumns, keyColumns, stability, [](auto withIndex) {
         return sizeof(KeyRow<NumKeys, decltype(withIndex)::value>);
       });
-  size_t columnBufferBytes =
-      keysAreAllColumns(numColumns, keyColumns) ? 0 : sizeof(Id);
-  return keyRowBytes + columnBufferBytes;
+  return 2 * keyRowBytes + 1;
 }
 
+// Below this many rows, a parallel `sortKeyRows` uses `blockIndirectSort`,
+// above it the sample sort.
+constexpr size_t MIN_ROWS_FOR_SAMPLE_SORT = 1 << 20;
+
 // Sort the `keyRows` by the `less` comparator: serially with `pdqsort`, or in
-// parallel (if the `parallelism` allows it) with `blockIndirectSort`.
+// parallel (if the `parallelism` allows it) with `blockIndirectSort` for small
+// inputs and with the sample sort for large ones, which works in the
+// `scratch_` and the `buckets_` of the `buffers`.
 template <typename Row, typename Less>
 void sortKeyRows(ql::span<Row> keyRows, const Less& less,
-                 const Parallelism& parallelism) {
+                 const Parallelism& parallelism, Buffers& buffers) {
+  const size_t numRows = keyRows.size();
   if (!parallelism.isParallel()) {
     boost::sort::pdqsort(keyRows.begin(), keyRows.end(), less);
-  } else {
+  } else if (numRows < MIN_ROWS_FOR_SAMPLE_SORT) {
     blockSort::blockIndirectSort(keyRows, less,
                                  static_cast<uint32_t>(parallelism.numThreads_),
                                  parallelism.executor_);
+  } else {
+    sampleSort::sampleSortInParallel(
+        keyRows, buffers.scratch_.getAs<Row>(numRows),
+        buffers.buckets_.getAs<uint8_t>(numRows), less, parallelism.executor_,
+        parallelism.numThreads_);
   }
 }
 
@@ -132,13 +145,13 @@ void sortIdTableImpl(Table& table,
   const size_t numRows = table.numRows();
   ql::span<Row> keyRows = buffers.keys_.getAs<Row>(numRows);
   gatherKeyRows(table, keyColumns, keyRows, parallelism);
-  sortKeyRows(keyRows, LessKeyRow<CompareId>{compareId}, parallelism);
+  sortKeyRows(keyRows, LessKeyRow<CompareId>{compareId}, parallelism, buffers);
   ql::span<const Row> sortedKeyRows{keyRows};
   if constexpr (WithIndex) {
+    // NOTE: The `scratch_` is not needed by the sort anymore.
     if (!keysAreAllColumns(table.numColumns(), keyColumns)) {
       permuteNonKeyColumns(sortedKeyRows, table, keyColumns,
-                           buffers.columnBuffer_.getAs<Id>(numRows),
-                           parallelism);
+                           buffers.scratch_.getAs<Id>(numRows), parallelism);
     }
   }
   scatterKeyRows(sortedKeyRows, table, keyColumns, parallelism);
