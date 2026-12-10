@@ -15,11 +15,14 @@
 #include <cstdint>
 #include <functional>
 #include <iterator>
+#include <limits>
 #include <range/v3/range/conversion.hpp>
 #include <range/v3/range/primitives.hpp>
 #include <range/v3/view/drop.hpp>
 #include <range/v3/view/iota.hpp>
 #include <range/v3/view/stride.hpp>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "backports/algorithm.h"
@@ -31,202 +34,273 @@
 #include "util/blockSort/BoostSortHeaders.h"
 
 // A parallel sample sort of a span of trivially copyable elements, whose tasks
-// run on an executor (see `sampleSortInParallel` at the end of this file).
+// run on an executor. See `sampleSortInParallel` at the end of this file for
+// the algorithm and its terminology (sample, splitter, bucket, chunk,
+// histogram).
 namespace ad_utility::sampleSort {
 
+// The type of the index of a bucket of `sampleSortInParallel`.
+using BucketIndex = uint16_t;
 // The maximal number of buckets of `sampleSortInParallel`, such that the index
-// of a bucket fits into a byte.
-constexpr size_t MAX_NUM_BUCKETS = 256;
+// of each bucket fits into a `BucketIndex`.
+constexpr size_t MAX_NUM_BUCKETS =
+    size_t{std::numeric_limits<BucketIndex>::max()} + 1;
 // The number of buckets per thread of `sampleSortInParallel`. Several buckets
 // per thread balance well, also if the buckets have different sizes.
-constexpr size_t BUCKETS_PER_THREAD = 8;
+constexpr size_t NUM_BUCKETS_PER_THREAD = 8;
 // The number of chunks per thread into which the rows are split for the
 // partitioning passes of `sampleSortInParallel`.
-constexpr size_t CHUNKS_PER_THREAD = 4;
-// The size of the random sample per bucket, from which the splitters are
-// chosen.
-constexpr size_t OVERSAMPLING = 32;
+constexpr size_t NUM_CHUNKS_PER_THREAD = 4;
+// The size of the random sample per splitter (more precisely, per bucket),
+// from which the splitters are chosen.
+constexpr size_t NUM_SAMPLES_PER_SPLITTER = 32;
 
 namespace detail {
 
 // Return the `numBuckets - 1` splitters for the `rows`, sorted by `less`: every
-// `OVERSAMPLING`-th element of a sorted random sample of `numBuckets *
-// OVERSAMPLING` rows. The sample is drawn with a fixed seed: the sort is
-// correct for any splitters, they only affect the balance of the buckets.
+// `NUM_SAMPLES_PER_SPLITTER`-th element of a sorted random sample of
+// `numBuckets * NUM_SAMPLES_PER_SPLITTER` rows. The sample is drawn with a
+// fixed seed: the sort is correct for any splitters, they only affect the
+// balance of the buckets.
 template <typename T, typename Less>
 std::vector<T> chooseSplitters(ql::span<const T> rows, size_t numBuckets,
-                               const Less& less) {
+                               Less less) {
   AD_CORRECTNESS_CHECK(!rows.empty() && numBuckets > 0);
   FastRandomIntGenerator<uint64_t> random{RandomSeed::make(42)};
+  const size_t numSamples = numBuckets * NUM_SAMPLES_PER_SPLITTER;
   std::vector<T> sample;
-  sample.reserve(numBuckets * OVERSAMPLING);
-  std::generate_n(std::back_inserter(sample), numBuckets * OVERSAMPLING,
+  sample.reserve(numSamples);
+  std::generate_n(std::back_inserter(sample), numSamples,
                   [&rows, &random]() { return rows[random() % rows.size()]; });
   ql::ranges::sort(sample, less);
-  return sample | ::ranges::views::drop(OVERSAMPLING) |
-         ::ranges::views::stride(OVERSAMPLING) | ::ranges::to<std::vector>();
+  return sample | ::ranges::views::drop(NUM_SAMPLES_PER_SPLITTER) |
+         ::ranges::views::stride(NUM_SAMPLES_PER_SPLITTER) |
+         ::ranges::to<std::vector>();
 }
 
 // Return the bucket of the `row` for the sorted `splitters`: the number of
 // splitters that are not greater than the `row` (so a row that is equal to a
 // splitter goes to the bucket after it).
 template <typename T, typename Less>
-uint8_t bucketOf(const std::vector<T>& splitters, const T& row,
-                 const Less& less) {
-  static_assert(MAX_NUM_BUCKETS - 1 <= UINT8_MAX);
-  return static_cast<uint8_t>(ql::ranges::upper_bound(splitters, row, less) -
-                              splitters.begin());
+BucketIndex bucketOf(const std::vector<T>& splitters, const T& row, Less less) {
+  AD_CORRECTNESS_CHECK(splitters.size() < MAX_NUM_BUCKETS);
+  return static_cast<BucketIndex>(
+      ql::ranges::upper_bound(splitters, row, less) - splitters.begin());
 }
 
-// Pass 1 of the sample sort: write the bucket of each of the `rows` to the
-// `buckets`, and return a histogram of the buckets per chunk (see
-// `splitIntoChunks`), with one task per chunk.
-template <typename T, typename Less, typename Chunks>
-std::vector<std::vector<size_t>> computeBucketsAndHistograms(
-    ql::span<const T> rows, ql::span<uint8_t> buckets,
-    const std::vector<T>& splitters, const Less& less, const Chunks& chunks,
-    const ql::any_io_executor& executor, size_t numThreads) {
-  std::vector<std::vector<size_t>> histograms(
-      ::ranges::size(chunks), std::vector<size_t>(splitters.size() + 1, 0));
-  forEachChunkOnExecutor(executor, numThreads, chunks,
-                         [&histograms, &splitters, &rows, &buckets, &less](
-                             size_t chunkIdx, size_t begin, size_t end) {
-                           auto& histogram = histograms[chunkIdx];
-                           for (size_t i = begin; i < end; ++i) {
-                             uint8_t bucket =
-                                 bucketOf(splitters, rows[i], less);
-                             buckets[i] = bucket;
-                             ++histogram[bucket];
-                           }
-                         });
-  return histograms;
-}
+// A number for each pair of a chunk and a bucket, for example the histograms
+// of the chunks (see `sampleSortInParallel`).
+class PerChunkAndBucket {
+ private:
+  size_t numBuckets_;
+  // The numbers of chunk `c` are `values_[c * numBuckets_ + b]`.
+  std::vector<size_t> values_;
 
-// Where the buckets of the sample sort begin in the `scratch`, see
-// `computeBucketOffsets`.
-struct BucketOffsets {
-  // The offset in the `scratch` from which each chunk writes the rows of each
-  // bucket: `chunkOffsets_[chunkIdx][bucket]`.
-  std::vector<std::vector<size_t>> chunkOffsets_;
+ public:
+  PerChunkAndBucket(size_t numChunks, size_t numBuckets)
+      : numBuckets_{numBuckets}, values_(numChunks * numBuckets, 0) {}
+
+  size_t numChunks() const {
+    return numBuckets_ == 0 ? 0 : values_.size() / numBuckets_;
+  }
+  size_t numBuckets() const { return numBuckets_; }
+
+  // Return the number of the `chunk` and the `bucket`.
+  size_t& at(size_t chunk, size_t bucket) {
+    return values_[chunk * numBuckets_ + bucket];
+  }
+  size_t at(size_t chunk, size_t bucket) const {
+    return values_[chunk * numBuckets_ + bucket];
+  }
+};
+
+// Where the buckets of the sample sort are in the `scratch`, see
+// `computeBucketLayout`.
+struct BucketLayout {
   // The beginning of each bucket in the `scratch`, plus the end of the last
   // bucket, so bucket `b` is `[bucketBegin_[b], bucketBegin_[b + 1])`.
   std::vector<size_t> bucketBegin_;
+  // The offset in the `scratch` from which each chunk writes its rows of each
+  // bucket.
+  PerChunkAndBucket chunkWriteOffsets_;
+
+  size_t numBuckets() const { return bucketBegin_.size() - 1; }
+  size_t numRows() const { return bucketBegin_.back(); }
+  size_t bucketSize(size_t bucket) const {
+    return bucketBegin_[bucket + 1] - bucketBegin_[bucket];
+  }
+  // Return the `bucket` of the `scratch`.
+  template <typename T>
+  ql::span<T> getBucket(ql::span<T> scratch, size_t bucket) const {
+    return scratch.subspan(bucketBegin_[bucket], bucketSize(bucket));
+  }
 };
 
-// Compute the `BucketOffsets` from the `histograms` of the chunks: the buckets
+// Compute the `BucketLayout` from the `histograms` of the chunks: the buckets
 // are laid out one after the other, and within a bucket, the rows of the chunks
 // are laid out in the order of the chunks (which makes the scatter of each
 // chunk sequential per bucket).
-inline BucketOffsets computeBucketOffsets(
-    const std::vector<std::vector<size_t>>& histograms) {
-  AD_CORRECTNESS_CHECK(!histograms.empty());
-  const size_t numChunks = histograms.size();
-  const size_t numBuckets = histograms.front().size();
-  BucketOffsets result{std::vector<std::vector<size_t>>(
-                           numChunks, std::vector<size_t>(numBuckets)),
-                       std::vector<size_t>(numBuckets + 1)};
+inline BucketLayout computeBucketLayout(const PerChunkAndBucket& histograms) {
+  const size_t numChunks = histograms.numChunks();
+  const size_t numBuckets = histograms.numBuckets();
+  AD_CORRECTNESS_CHECK(numChunks > 0 && numBuckets > 0);
+  BucketLayout result{std::vector<size_t>(numBuckets + 1),
+                      PerChunkAndBucket{numChunks, numBuckets}};
   size_t offset = 0;
   for (size_t b = 0; b < numBuckets; ++b) {
     result.bucketBegin_[b] = offset;
     for (size_t c = 0; c < numChunks; ++c) {
-      result.chunkOffsets_[c][b] = offset;
-      offset += histograms[c][b];
+      result.chunkWriteOffsets_.at(c, b) = offset;
+      offset += histograms.at(c, b);
     }
   }
   result.bucketBegin_[numBuckets] = offset;
   return result;
 }
 
-// Pass 2 of the sample sort: copy each of the `rows` to the next free position
-// of its bucket in the `scratch`, as given by the `chunkOffsets` (which are
-// advanced), with one task per chunk.
-template <typename T, typename Chunks>
-void scatterIntoBuckets(ql::span<const T> rows, ql::span<const uint8_t> buckets,
-                        ql::span<T> scratch,
-                        std::vector<std::vector<size_t>>& chunkOffsets,
-                        const Chunks& chunks,
-                        const ql::any_io_executor& executor,
-                        size_t numThreads) {
-  forEachChunkOnExecutor(executor, numThreads, chunks,
-                         [&chunkOffsets, &scratch, &buckets, &rows](
-                             size_t chunkIdx, size_t begin, size_t end) {
-                           auto& offsets = chunkOffsets[chunkIdx];
-                           for (size_t i = begin; i < end; ++i) {
-                             scratch[offsets[buckets[i]]++] = rows[i];
-                           }
-                         });
-}
-
-// Pass 3 of the sample sort: sort each bucket of the `scratch` (see
-// `BucketOffsets::bucketBegin_`) by `less` and copy it back to the same
-// position of the `rows`, with one task per bucket. The largest buckets are
-// sorted first, so that the work is balanced well between the threads.
+// The state of one call of `sampleSortInParallel` (see there), whose passes
+// are the member functions.
 template <typename T, typename Less>
-void sortBucketsAndCopyBack(ql::span<T> scratch, ql::span<T> rows,
-                            const std::vector<size_t>& bucketBegin,
-                            const Less& less,
-                            const ql::any_io_executor& executor,
-                            size_t numThreads) {
-  const size_t numBuckets = bucketBegin.size() - 1;
-  auto bucketSize = [&bucketBegin](size_t b) {
-    return bucketBegin[b + 1] - bucketBegin[b];
-  };
-  auto largestFirst = ::ranges::views::iota(size_t{0}, numBuckets) |
-                      ::ranges::to<std::vector>();
-  ql::ranges::sort(largestFirst, std::greater<>{}, bucketSize);
-  runIndexedTasksOnExecutor(
-      executor, numThreads, numBuckets,
-      [&largestFirst, &bucketBegin, &bucketSize, &scratch, &rows,
-       &less](size_t taskIdx) {
-        const size_t b = largestFirst[taskIdx];
-        auto bucket = scratch.subspan(bucketBegin[b], bucketSize(b));
-        boost::sort::pdqsort(bucket.begin(), bucket.end(), less);
-        ql::ranges::copy(bucket, rows.begin() + bucketBegin[b]);
-      });
-}
+class SampleSorter {
+ private:
+  ql::span<T> rows_;
+  ql::span<T> scratch_;
+  ql::span<BucketIndex> buckets_;
+  Less less_;
+  ql::any_io_executor executor_;
+  size_t numThreads_;
+  std::vector<T> splitters_;
+  decltype(splitIntoChunks(size_t{}, size_t{})) chunks_;
+
+ public:
+  // The `rows` must not be empty, see `sampleSortInParallel` for the other
+  // arguments.
+  SampleSorter(ql::span<T> rows, ql::span<T> scratch,
+               ql::span<BucketIndex> buckets, Less less,
+               ql::any_io_executor executor, size_t numThreads)
+      : rows_{rows},
+        scratch_{scratch},
+        buckets_{buckets},
+        less_{std::move(less)},
+        executor_{std::move(executor)},
+        numThreads_{numThreads},
+        splitters_{chooseSplitters(
+            ql::span<const T>{rows_},
+            std::min(MAX_NUM_BUCKETS, numThreads_ * NUM_BUCKETS_PER_THREAD),
+            less_)},
+        chunks_{splitIntoChunks(rows_.size(),
+                                numThreads_ * NUM_CHUNKS_PER_THREAD)} {}
+
+  // Run all the passes of the sort.
+  void sort() {
+    auto layout = computeBucketLayout(computeBucketsAndHistograms());
+    AD_CORRECTNESS_CHECK(layout.numRows() == rows_.size());
+    // NOTE: This advances the `chunkWriteOffsets_`, which are not needed
+    // afterwards.
+    scatterIntoBuckets(layout.chunkWriteOffsets_);
+    sortBucketsAndCopyBack(layout);
+  }
+
+  // Pass 1: for each of the `rows_`, determine its bucket (using the
+  // `splitters_`), and write the index of that bucket to the corresponding
+  // position of the `buckets_`. Return the histogram of each chunk: the number
+  // of its rows in each bucket. Runs one task per chunk.
+  PerChunkAndBucket computeBucketsAndHistograms() {
+    PerChunkAndBucket histograms{::ranges::size(chunks_),
+                                 splitters_.size() + 1};
+    forEachChunkOnExecutor(
+        executor_, numThreads_, chunks_,
+        [this, &histograms](size_t chunkIdx, size_t begin, size_t end) {
+          for (size_t i = begin; i < end; ++i) {
+            BucketIndex bucket = bucketOf(splitters_, rows_[i], less_);
+            buckets_[i] = bucket;
+            ++histograms.at(chunkIdx, bucket);
+          }
+        });
+    return histograms;
+  }
+
+  // Pass 2: copy each of the `rows_` to the next free position of its bucket in
+  // the `scratch_`, as given by the `chunkWriteOffsets` (which are advanced).
+  // Runs one task per chunk.
+  void scatterIntoBuckets(PerChunkAndBucket& chunkWriteOffsets) {
+    forEachChunkOnExecutor(
+        executor_, numThreads_, chunks_,
+        [this, &chunkWriteOffsets](size_t chunkIdx, size_t begin, size_t end) {
+          for (size_t i = begin; i < end; ++i) {
+            scratch_[chunkWriteOffsets.at(chunkIdx, buckets_[i])++] = rows_[i];
+          }
+        });
+  }
+
+  // Pass 3: sort each bucket of the `scratch_` (see the `layout`) and copy it
+  // back to the same position of the `rows_`. Runs one task per bucket. The
+  // largest buckets are sorted first, so that the work is balanced well
+  // between the threads.
+  void sortBucketsAndCopyBack(const BucketLayout& layout) {
+    auto largestFirst = ::ranges::views::iota(size_t{0}, layout.numBuckets()) |
+                        ::ranges::to<std::vector>();
+    ql::ranges::sort(largestFirst, std::greater<>{},
+                     [&layout](size_t b) { return layout.bucketSize(b); });
+    runIndexedTasksOnExecutor(
+        executor_, numThreads_, layout.numBuckets(),
+        [this, &largestFirst, &layout](size_t taskIdx) {
+          const size_t b = largestFirst[taskIdx];
+          auto bucket = layout.getBucket(scratch_, b);
+          boost::sort::pdqsort(bucket.begin(), bucket.end(), less_);
+          ql::ranges::copy(bucket, rows_.begin() + layout.bucketBegin_[b]);
+        });
+  }
+};
 
 }  // namespace detail
 
-// Sort the `rows` by the `less` comparator, in parallel with a sample sort:
-// pick splitters from a random sample, partition the rows into buckets by the
-// splitters (a histogram pass and a scatter pass, both parallel over chunks of
-// rows), and sort each bucket with `pdqsort`, in parallel over the buckets.
+// Sort the `rows` by the `less` comparator, in parallel with a sample sort. The
+// algorithm and its terminology:
+//
+// - A random *sample* of the rows is drawn and sorted. Every
+//   `NUM_SAMPLES_PER_SPLITTER`-th element of the sample is a *splitter*.
+// - The splitters divide the possible values into *buckets*: bucket `b` holds
+//   the rows between splitter `b - 1` and splitter `b`. There are
+//   `NUM_BUCKETS_PER_THREAD` buckets per thread, at most `MAX_NUM_BUCKETS`.
+// - For the partitioning, the rows are split into *chunks*, contiguous ranges
+//   of the input that are processed by one task each, independently of the
+//   buckets. Pass 1 writes the index of the bucket of each row to the `buckets`
+//   and counts the rows of each bucket per chunk (the *histogram* of the
+//   chunk). Pass 2 copies each row into its bucket in the `scratch`, where the
+//   buckets are contiguous, one after the other.
+// - Pass 3 sorts each bucket with `pdqsort` and copies it back to the `rows`,
+//   in parallel over the buckets.
+//
 // The partitioning is only two passes of sequential memory access, and the
 // buckets are sorted completely independently of each other, which is what
 // makes this faster than a parallel quicksort (whose top-level partitions are
 // sequential) or a merge of sorted parts.
 //
-// The rows are scattered into the `scratch`, sorted there, and copied back.
-// The `buckets` hold the bucket index of each row. Both have to be at least as
-// large as the `rows`. The sort runs on up to `numThreads` threads of the
-// `executor`, and in the calling thread (see `runIndexedTasksOnExecutor`, so
-// it is correct, but serial, if the calling thread is a thread of the
-// `executor`). The sort is not stable. `T` has to be trivially copyable.
+// The `scratch` and the `buckets` have to be at least as large as the `rows`.
+// The sort runs on up to `numThreads` threads of the `executor`, and in the
+// calling thread (see `runIndexedTasksOnExecutor`, so it is correct, but
+// serial, if the calling thread is a thread of the `executor`). The sort is not
+// stable.
 template <typename T, typename Less>
 void sampleSortInParallel(ql::span<T> rows, ql::span<T> scratch,
-                          ql::span<uint8_t> buckets, Less less,
+                          ql::span<BucketIndex> buckets, Less less,
                           const ql::any_io_executor& executor,
                           size_t numThreads) {
-  const size_t numRows = rows.size();
-  AD_CONTRACT_CHECK(scratch.size() >= numRows && buckets.size() >= numRows);
+  // The `scratch` may be uninitialized memory (as in
+  // `rowMajorSort::sortIdTable`), into which the rows are copied by
+  // assignment. Non-trivial types would need a different kind of scratch
+  // buffer, into which the rows are constructed and later destroyed.
+  static_assert(std::is_trivially_copyable_v<T>);
+  AD_CONTRACT_CHECK(scratch.size() >= rows.size() &&
+                    buckets.size() >= rows.size());
   AD_CONTRACT_CHECK(numThreads > 0);
-  if (numRows < 2) {
+  if (rows.size() < 2) {
     return;
   }
-  ql::span<const T> constRows{rows};
-  const size_t numBuckets =
-      std::min(MAX_NUM_BUCKETS, numThreads * BUCKETS_PER_THREAD);
-  const auto splitters = detail::chooseSplitters(constRows, numBuckets, less);
-  const auto chunks = splitIntoChunks(numRows, numThreads * CHUNKS_PER_THREAD);
-  const auto histograms = detail::computeBucketsAndHistograms(
-      constRows, buckets, splitters, less, chunks, executor, numThreads);
-  auto offsets = detail::computeBucketOffsets(histograms);
-  AD_CORRECTNESS_CHECK(offsets.bucketBegin_.back() == numRows);
-  detail::scatterIntoBuckets(constRows, ql::span<const uint8_t>{buckets},
-                             scratch, offsets.chunkOffsets_, chunks, executor,
-                             numThreads);
-  detail::sortBucketsAndCopyBack(scratch, rows, offsets.bucketBegin_, less,
-                                 executor, numThreads);
+  detail::SampleSorter<T, Less>{rows,     scratch,   buckets, std::move(less),
+                                executor, numThreads}
+      .sort();
 }
 
 }  // namespace ad_utility::sampleSort

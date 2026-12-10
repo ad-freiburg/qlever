@@ -32,6 +32,7 @@
 #include "util/Exception.h"
 
 using namespace ad_utility::rowMajorSort;
+using ad_utility::sampleSort::BucketIndex;
 using ad_utility::testing::multiThreadExecutor;
 using rowMajorSortTestHelpers::randomId;
 using rowMajorSortTestHelpers::randomTable;
@@ -298,19 +299,19 @@ TEST(RowMajorSort, bytesPerRow) {
   // All the columns are keys, and the sort is `Unstable`: two key rows of only
   // the keys (see `KeyRow` for the C++17 build), and a bucket index.
   EXPECT_EQ(bytesPerRow(3, std::array<size_t, 3>{2, 0, 1}, Stability::Unstable),
-            2 * sizeof(KeyRow<3, false>) + 1);
+            2 * sizeof(KeyRow<3, false>) + sizeof(BucketIndex));
   // A `Stable` sort (the default) also needs the index of the row.
   EXPECT_EQ(bytesPerRow(3, std::array<size_t, 3>{2, 0, 1}),
-            2 * sizeof(KeyRow<3, true>) + 1);
+            2 * sizeof(KeyRow<3, true>) + sizeof(BucketIndex));
   // A column that is not a key needs the row index to be permuted, also for an
   // `Unstable` sort.
   EXPECT_EQ(bytesPerRow(4, std::array<size_t, 3>{2, 0, 1}, Stability::Unstable),
-            2 * sizeof(KeyRow<3, true>) + 1);
+            2 * sizeof(KeyRow<3, true>) + sizeof(BucketIndex));
   EXPECT_EQ(bytesPerRow(2, std::array<size_t, 2>{0, 0}, Stability::Unstable),
-            2 * sizeof(KeyRow<2, true>) + 1);
+            2 * sizeof(KeyRow<2, true>) + sizeof(BucketIndex));
   // A key column that appears twice does not add a column to permute.
   EXPECT_EQ(bytesPerRow(2, std::array<size_t, 3>{0, 1, 1}, Stability::Unstable),
-            2 * sizeof(KeyRow<3, false>) + 1);
+            2 * sizeof(KeyRow<3, false>) + sizeof(BucketIndex));
 }
 
 // Test `keysAreAllColumns`, and that `callWithRowIndexOrNot` drops the row

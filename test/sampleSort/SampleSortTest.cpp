@@ -16,7 +16,10 @@
 #include <boost/asio/use_future.hpp>
 #include <cstdint>
 #include <functional>
+#include <numeric>
 #include <random>
+#include <tuple>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -24,10 +27,13 @@
 #include "util/Exception.h"
 #include "util/sampleSort/SampleSort.h"
 
+using ad_utility::sampleSort::BucketIndex;
+using ad_utility::sampleSort::MAX_NUM_BUCKETS;
 using ad_utility::sampleSort::sampleSortInParallel;
 using ad_utility::sampleSort::detail::bucketOf;
 using ad_utility::sampleSort::detail::chooseSplitters;
-using ad_utility::sampleSort::detail::computeBucketOffsets;
+using ad_utility::sampleSort::detail::computeBucketLayout;
+using ad_utility::sampleSort::detail::PerChunkAndBucket;
 
 namespace {
 
@@ -51,16 +57,36 @@ void testSort(std::vector<T> input, const ql::any_io_executor& executor,
   auto expected = input;
   std::sort(expected.begin(), expected.end(), less);
   std::vector<T> scratch(input.size());
-  std::vector<uint8_t> buckets(input.size());
+  std::vector<BucketIndex> buckets(input.size());
   sampleSortInParallel(ql::span<T>{input}, ql::span<T>{scratch},
-                       ql::span<uint8_t>{buckets}, less, executor, numThreads);
+                       ql::span<BucketIndex>{buckets}, less, executor,
+                       numThreads);
   EXPECT_EQ(input, expected);
 }
+
+// A trivially copyable type other than an integer (unlike `std::pair`, which
+// is not trivially copyable).
+struct KeyAndPayload {
+  uint64_t key_;
+  uint64_t payload_;
+  bool operator==(const KeyAndPayload& other) const {
+    return key_ == other.key_ && payload_ == other.payload_;
+  }
+};
+static_assert(std::is_trivially_copyable_v<KeyAndPayload>);
+
+// Compare `KeyAndPayload`s descending by their key, then by their payload.
+struct GreaterKeyAndPayload {
+  bool operator()(const KeyAndPayload& a, const KeyAndPayload& b) const {
+    return std::tie(a.key_, a.payload_) > std::tie(b.key_, b.payload_);
+  }
+};
 }  // namespace
 
 // _____________________________________________________________________________
 TEST(SampleSort, sortsCorrectly) {
   boost::asio::thread_pool pool{8};
+  // With 100 threads, there are more buckets than fit into a byte.
   for (size_t numThreads : {1u, 2u, 8u, 100u}) {
     for (size_t n : {0u, 1u, 2u, 17u, 1000u, 100'000u}) {
       testSort(randomNumbers(n, static_cast<unsigned>(n + numThreads)),
@@ -88,11 +114,11 @@ TEST(SampleSort, specialInputs) {
 TEST(SampleSort, customTypeAndComparator) {
   boost::asio::thread_pool pool{4};
   auto numbers = randomNumbers(30'000, 2);
-  std::vector<std::pair<uint64_t, uint64_t>> pairs;
+  std::vector<KeyAndPayload> rows;
   for (size_t i = 0; i < numbers.size(); ++i) {
-    pairs.emplace_back(numbers[i], i % 7);
+    rows.push_back({numbers[i], i % 7});
   }
-  testSort(pairs, pool.get_executor(), 4, std::greater<>{});
+  testSort(rows, pool.get_executor(), 4, GreaterKeyAndPayload{});
   pool.join();
 }
 
@@ -113,13 +139,13 @@ TEST(SampleSort, contractChecks) {
   boost::asio::thread_pool pool{2};
   std::vector<uint64_t> rows(10);
   std::vector<uint64_t> scratch(10);
-  std::vector<uint8_t> buckets(10);
+  std::vector<BucketIndex> buckets(10);
   std::vector<uint64_t> tooSmall(9);
-  std::vector<uint8_t> tooFewBuckets(9);
+  std::vector<BucketIndex> tooFewBuckets(9);
   auto sort = [&](auto& scratchVec, auto& bucketVec, size_t numThreads) {
     sampleSortInParallel(ql::span<uint64_t>{rows},
                          ql::span<uint64_t>{scratchVec},
-                         ql::span<uint8_t>{bucketVec}, std::less<>{},
+                         ql::span<BucketIndex>{bucketVec}, std::less<>{},
                          pool.get_executor(), numThreads);
   };
   EXPECT_THROW(sort(tooSmall, buckets, 2), ad_utility::Exception);
@@ -133,7 +159,7 @@ TEST(SampleSort, contractChecks) {
 // is one fewer splitter than buckets.
 TEST(SampleSort, chooseSplitters) {
   auto numbers = randomNumbers(10'000, 4);
-  for (size_t numBuckets : {1u, 2u, 17u, 256u}) {
+  for (size_t numBuckets : {1u, 2u, 17u, 256u, 1000u}) {
     auto splitters = chooseSplitters(ql::span<const uint64_t>{numbers},
                                      numBuckets, std::less<>{});
     EXPECT_EQ(splitters.size(), numBuckets - 1);
@@ -158,16 +184,44 @@ TEST(SampleSort, bucketOf) {
   EXPECT_EQ(bucket(29), 3);
   EXPECT_EQ(bucket(30), 4);
   EXPECT_EQ(bucket(1000), 4);
+
+  // The largest bucket index that fits into a `BucketIndex`.
+  std::vector<uint64_t> manySplitters(MAX_NUM_BUCKETS - 1);
+  std::iota(manySplitters.begin(), manySplitters.end(), uint64_t{0});
+  EXPECT_EQ(bucketOf(manySplitters, uint64_t{1'000'000}, std::less<>{}),
+            MAX_NUM_BUCKETS - 1);
 }
 
 // Test the layout of the buckets: bucket by bucket, and within a bucket chunk
 // by chunk.
-TEST(SampleSort, computeBucketOffsets) {
+TEST(SampleSort, computeBucketLayout) {
   using ::testing::ElementsAre;
   // Two chunks, three buckets.
-  std::vector<std::vector<size_t>> histograms{{1, 0, 2}, {3, 4, 5}};
-  auto offsets = computeBucketOffsets(histograms);
-  EXPECT_THAT(offsets.bucketBegin_, ElementsAre(0, 4, 8, 15));
-  EXPECT_THAT(offsets.chunkOffsets_[0], ElementsAre(0, 4, 8));
-  EXPECT_THAT(offsets.chunkOffsets_[1], ElementsAre(1, 4, 10));
+  PerChunkAndBucket histograms{2, 3};
+  EXPECT_EQ(histograms.numChunks(), 2u);
+  EXPECT_EQ(histograms.numBuckets(), 3u);
+  std::vector<std::vector<size_t>> counts{{1, 0, 2}, {3, 4, 5}};
+  for (size_t c = 0; c < 2; ++c) {
+    for (size_t b = 0; b < 3; ++b) {
+      histograms.at(c, b) = counts[c][b];
+    }
+  }
+  auto layout = computeBucketLayout(histograms);
+  EXPECT_THAT(layout.bucketBegin_, ElementsAre(0, 4, 8, 15));
+  EXPECT_EQ(layout.numBuckets(), 3u);
+  EXPECT_EQ(layout.numRows(), 15u);
+  EXPECT_EQ(layout.bucketSize(2), 7u);
+  const auto& offsets = layout.chunkWriteOffsets_;
+  EXPECT_THAT(
+      (std::vector{offsets.at(0, 0), offsets.at(0, 1), offsets.at(0, 2)}),
+      ElementsAre(0, 4, 8));
+  EXPECT_THAT(
+      (std::vector{offsets.at(1, 0), offsets.at(1, 1), offsets.at(1, 2)}),
+      ElementsAre(1, 4, 10));
+
+  // `getBucket` returns the part of the scratch that belongs to a bucket.
+  std::vector<int> scratch(15);
+  std::iota(scratch.begin(), scratch.end(), 0);
+  auto bucket = layout.getBucket(ql::span<int>{scratch}, 1);
+  EXPECT_THAT(bucket, ElementsAre(4, 5, 6, 7));
 }

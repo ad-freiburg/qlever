@@ -91,10 +91,10 @@ decltype(auto) callWithRowIndexOrNot(
 // Return the memory in bytes per row that `sortIdTable` with the `stability`
 // needs in addition to the table, for a table with `numColumns` columns and
 // the given `keyColumns`: the key rows (see `KeyRow` and
-// `callWithRowIndexOrNot`), and a second buffer of the same size plus one byte
-// per row for the parallel sample sort (its scatter buffer and the bucket
-// indices). After the sort, the second buffer is also used for permuting the
-// columns that are not keys, which needs less.
+// `callWithRowIndexOrNot`), and a second buffer of the same size plus one
+// `sampleSort::BucketIndex` per row for the parallel sample sort (its scatter
+// buffer and the bucket indices). After the sort, the second buffer is also
+// used for permuting the columns that are not keys, which needs less.
 template <size_t NumKeys>
 size_t bytesPerRow(size_t numColumns,
                    const std::array<size_t, NumKeys>& keyColumns,
@@ -104,7 +104,7 @@ size_t bytesPerRow(size_t numColumns,
       numColumns, keyColumns, stability, [](auto withIndex) {
         return sizeof(KeyRow<NumKeys, decltype(withIndex)::value>);
       });
-  return 2 * keyRowBytes + 1;
+  return 2 * keyRowBytes + sizeof(sampleSort::BucketIndex);
 }
 
 // Below this many rows, a parallel `sortKeyRows` uses `blockIndirectSort`,
@@ -128,8 +128,8 @@ void sortKeyRows(ql::span<Row> keyRows, const Less& less,
   } else {
     sampleSort::sampleSortInParallel(
         keyRows, buffers.scratch_.getAs<Row>(numRows),
-        buffers.buckets_.getAs<uint8_t>(numRows), less, parallelism.executor_,
-        parallelism.numThreads_);
+        buffers.buckets_.getAs<sampleSort::BucketIndex>(numRows), less,
+        parallelism.executor_, parallelism.numThreads_);
   }
 }
 
@@ -148,7 +148,8 @@ void sortIdTableImpl(Table& table,
   sortKeyRows(keyRows, LessKeyRow<CompareId>{compareId}, parallelism, buffers);
   ql::span<const Row> sortedKeyRows{keyRows};
   if constexpr (WithIndex) {
-    // NOTE: The `scratch_` is not needed by the sort anymore.
+    // NOTE: The `scratch_` is not needed by the sort anymore, so we can use it
+    // for applying the permutation.
     if (!keysAreAllColumns(table.numColumns(), keyColumns)) {
       permuteNonKeyColumns(sortedKeyRows, table, keyColumns,
                            buffers.scratch_.getAs<Id>(numRows), parallelism);
