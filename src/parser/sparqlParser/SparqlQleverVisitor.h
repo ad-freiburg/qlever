@@ -22,7 +22,7 @@
 #include "util/Allocator.h"
 #include "util/ContainersWithAllocator.h"
 #include "util/HashSet.h"
-#include "util/ParsedUri.h"
+#include "util/ParsedIri.h"
 #undef EOF
 #include "parser/Quads.h"
 #include "parser/sparqlParser/generated/SparqlAutomaticVisitor.h"
@@ -130,7 +130,7 @@ class SparqlQleverVisitor {
   bool isInsideRemoteService_ = false;
 
   // The `BASE` IRI of the query if any.
-  std::optional<qlever::util::ParsedUri> baseIri_{};
+  std::optional<qlever::util::ParsedIri> baseIri_{};
 
   // We need to remember the prologue (prefix declarations) when we encounter it
   // because we need it when we encounter a SERVICE query. When there is no
@@ -259,7 +259,7 @@ class SparqlQleverVisitor {
   }
 
   void setBaseIriForTesting(std::string_view uri) {
-    baseIri_ = qlever::util::ParsedUri{uri};
+    baseIri_ = qlever::util::ParsedIri{uri};
   }
 
   // ___________________________________________________________________________

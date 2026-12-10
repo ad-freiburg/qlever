@@ -311,9 +311,7 @@ addLinkAndDiscoverTest(PathSearchTest engine)
 
 addLinkAndDiscoverTest(TupleHelpersTest)
 
-addLinkAndDiscoverTest(UriParserUriTest)
-
-addLinkAndDiscoverTest(ParsedUriTest)
+addLinkAndDiscoverTest(ParsedIriTest)
 
 addLinkAndDiscoverTestNoLibs(StringSortComparatorTest qlever_util)
 
