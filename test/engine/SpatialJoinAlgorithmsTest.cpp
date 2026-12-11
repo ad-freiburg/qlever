@@ -2221,9 +2221,9 @@ TEST(SpatialJoin, LibspatialJoinWithAbsoluteOnDiskBase) {
 
 // Test that a `libspatialjoin` spatial join on an index with a geometry store
 // (built with the geo split vocabulary and `buildGeometryStore`, see
-// `GeoVocabulary`) takes the
-// geometries of the geo vocabulary from the store, and has the same result as
-// on an index without a geometry store for each join type.
+// `GeoVocabulary`) takes the geometries of the geo vocabulary from the store,
+// and has the same result as on an index without a geometry store for each join
+// type.
 TEST(SpatialJoin, LibspatialJoinWithGeometryStore) {
   // Areas, of which one is the object of two subjects, a line, an invalid
   // literal and points, which are `GeoPoint`s and thus not in the store.
