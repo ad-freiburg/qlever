@@ -17,20 +17,19 @@
 #include <iterator>
 #include <limits>
 #include <range/v3/range/conversion.hpp>
-#include <range/v3/range/primitives.hpp>
 #include <range/v3/view/drop.hpp>
-#include <range/v3/view/iota.hpp>
 #include <range/v3/view/stride.hpp>
 #include <type_traits>
 #include <utility>
-#include <vector>
 
 #include "backports/algorithm.h"
 #include "backports/asio.h"
 #include "backports/span.h"
+#include "util/ContainersWithAllocator.h"
 #include "util/Exception.h"
 #include "util/ParallelExecutor.h"
 #include "util/Random.h"
+#include "util/Views.h"
 #include "util/blockSort/BoostSortHeaders.h"
 
 // A parallel sample sort of a span of trivially copyable elements, whose tasks
@@ -59,33 +58,36 @@ namespace detail {
 
 // Return the `numBuckets - 1` splitters for the `rows`, sorted by `less`: every
 // `NUM_SAMPLES_PER_SPLITTER`-th element of a sorted random sample of
-// `numBuckets * NUM_SAMPLES_PER_SPLITTER` rows. The sample is drawn with a
-// fixed seed: the sort is correct for any splitters, they only affect the
-// balance of the buckets.
+// `numBuckets * NUM_SAMPLES_PER_SPLITTER` rows, drawn uniformly. The sample is
+// drawn with a fixed seed: the sort is correct for any splitters, they only
+// affect the balance of the buckets. The sample and the splitters are
+// allocated with the `allocator`.
 template <typename T, typename Less>
-std::vector<T> chooseSplitters(ql::span<const T> rows, size_t numBuckets,
-                               Less less) {
+qlm::vector<T> chooseSplitters(ql::span<const T> rows, size_t numBuckets,
+                               Less less, const qlm::Allocator<T>& allocator) {
   AD_CORRECTNESS_CHECK(!rows.empty() && numBuckets > 0);
-  FastRandomIntGenerator<uint64_t> random{RandomSeed::make(42)};
+  SlowRandomIntGenerator<size_t> randomIndex{0, rows.size() - 1,
+                                             RandomSeed::make(42)};
   const size_t numSamples = numBuckets * NUM_SAMPLES_PER_SPLITTER;
-  std::vector<T> sample;
+  qlm::vector<T> sample{allocator};
   sample.reserve(numSamples);
   std::generate_n(std::back_inserter(sample), numSamples,
-                  [&rows, &random]() { return rows[random() % rows.size()]; });
+                  [&rows, &randomIndex]() { return rows[randomIndex()]; });
   ql::ranges::sort(sample, less);
   return sample | ::ranges::views::drop(NUM_SAMPLES_PER_SPLITTER) |
          ::ranges::views::stride(NUM_SAMPLES_PER_SPLITTER) |
-         ::ranges::to<std::vector>();
+         ::ranges::to<qlm::vector>(allocator);
 }
 
 // Return the bucket of the `row` for the sorted `splitters`: the number of
 // splitters that are not greater than the `row` (so a row that is equal to a
 // splitter goes to the bucket after it).
-template <typename T, typename Less>
-BucketIndex bucketOf(const std::vector<T>& splitters, const T& row, Less less) {
-  AD_CORRECTNESS_CHECK(splitters.size() < MAX_NUM_BUCKETS);
+template <typename Splitters, typename T, typename Less>
+BucketIndex bucketOf(const Splitters& splitters, const T& row, Less less) {
+  AD_CORRECTNESS_CHECK(ql::ranges::size(splitters) < MAX_NUM_BUCKETS);
   return static_cast<BucketIndex>(
-      ql::ranges::upper_bound(splitters, row, less) - splitters.begin());
+      ql::ranges::upper_bound(splitters, row, less) -
+      ql::ranges::begin(splitters));
 }
 
 // A number for each pair of a chunk and a bucket, for example the histograms
@@ -94,16 +96,22 @@ class PerChunkAndBucket {
  private:
   size_t numBuckets_;
   // The numbers of chunk `c` are `values_[c * numBuckets_ + b]`.
-  std::vector<size_t> values_;
+  qlm::vector<size_t> values_;
 
  public:
-  PerChunkAndBucket(size_t numChunks, size_t numBuckets)
-      : numBuckets_{numBuckets}, values_(numChunks * numBuckets, 0) {}
+  // All numbers are initially zero, and are allocated with the `allocator`.
+  PerChunkAndBucket(size_t numChunks, size_t numBuckets,
+                    const qlm::Allocator<size_t>& allocator)
+      : numBuckets_{numBuckets},
+        values_(numChunks * numBuckets, size_t{0}, allocator) {}
 
   size_t numChunks() const {
     return numBuckets_ == 0 ? 0 : values_.size() / numBuckets_;
   }
   size_t numBuckets() const { return numBuckets_; }
+  qlm::Allocator<size_t> getAllocator() const {
+    return values_.get_allocator();
+  }
 
   // Return the number of the `chunk` and the `bucket`.
   size_t& at(size_t chunk, size_t bucket) {
@@ -119,7 +127,7 @@ class PerChunkAndBucket {
 struct BucketLayout {
   // The beginning of each bucket in the `scratch`, plus the end of the last
   // bucket, so bucket `b` is `[bucketBegin_[b], bucketBegin_[b + 1])`.
-  std::vector<size_t> bucketBegin_;
+  qlm::vector<size_t> bucketBegin_;
   // The offset in the `scratch` from which each chunk writes its rows of each
   // bucket.
   PerChunkAndBucket chunkWriteOffsets_;
@@ -139,13 +147,15 @@ struct BucketLayout {
 // Compute the `BucketLayout` from the `histograms` of the chunks: the buckets
 // are laid out one after the other, and within a bucket, the rows of the chunks
 // are laid out in the order of the chunks (which makes the scatter of each
-// chunk sequential per bucket).
+// chunk sequential per bucket). The layout is allocated with the allocator of
+// the `histograms`.
 inline BucketLayout computeBucketLayout(const PerChunkAndBucket& histograms) {
   const size_t numChunks = histograms.numChunks();
   const size_t numBuckets = histograms.numBuckets();
   AD_CORRECTNESS_CHECK(numChunks > 0 && numBuckets > 0);
-  BucketLayout result{std::vector<size_t>(numBuckets + 1),
-                      PerChunkAndBucket{numChunks, numBuckets}};
+  const auto allocator = histograms.getAllocator();
+  BucketLayout result{qlm::vector<size_t>(numBuckets + 1, size_t{0}, allocator),
+                      PerChunkAndBucket{numChunks, numBuckets, allocator}};
   size_t offset = 0;
   for (size_t b = 0; b < numBuckets; ++b) {
     result.bucketBegin_[b] = offset;
@@ -169,7 +179,8 @@ class SampleSorter {
   Less less_;
   ql::any_io_executor executor_;
   size_t numThreads_;
-  std::vector<T> splitters_;
+  qlm::Allocator<size_t> allocator_;
+  qlm::vector<T> splitters_;
   decltype(splitIntoChunks(size_t{}, size_t{})) chunks_;
 
  public:
@@ -177,17 +188,19 @@ class SampleSorter {
   // arguments.
   SampleSorter(ql::span<T> rows, ql::span<T> scratch,
                ql::span<BucketIndex> buckets, Less less,
-               ql::any_io_executor executor, size_t numThreads)
+               ql::any_io_executor executor, size_t numThreads,
+               const qlm::Allocator<T>& allocator)
       : rows_{rows},
         scratch_{scratch},
         buckets_{buckets},
         less_{std::move(less)},
         executor_{std::move(executor)},
         numThreads_{numThreads},
+        allocator_{allocator},
         splitters_{chooseSplitters(
             ql::span<const T>{rows_},
             std::min(MAX_NUM_BUCKETS, numThreads_ * NUM_BUCKETS_PER_THREAD),
-            less_)},
+            less_, allocator)},
         chunks_{splitIntoChunks(rows_.size(),
                                 numThreads_ * NUM_CHUNKS_PER_THREAD)} {}
 
@@ -206,8 +219,8 @@ class SampleSorter {
   // position of the `buckets_`. Return the histogram of each chunk: the number
   // of its rows in each bucket. Runs one task per chunk.
   PerChunkAndBucket computeBucketsAndHistograms() {
-    PerChunkAndBucket histograms{::ranges::size(chunks_),
-                                 splitters_.size() + 1};
+    PerChunkAndBucket histograms{ql::ranges::size(chunks_),
+                                 splitters_.size() + 1, allocator_};
     forEachChunkOnExecutor(
         executor_, numThreads_, chunks_,
         [this, &histograms](size_t chunkIdx, size_t begin, size_t end) {
@@ -238,8 +251,8 @@ class SampleSorter {
   // largest buckets are sorted first, so that the work is balanced well
   // between the threads.
   void sortBucketsAndCopyBack(const BucketLayout& layout) {
-    auto largestFirst = ::ranges::views::iota(size_t{0}, layout.numBuckets()) |
-                        ::ranges::to<std::vector>();
+    auto largestFirst = integerRange(layout.numBuckets()) |
+                        ::ranges::to<qlm::vector>(allocator_);
     ql::ranges::sort(largestFirst, std::greater<>{},
                      [&layout](size_t b) { return layout.bucketSize(b); });
     runIndexedTasksOnExecutor(
@@ -278,15 +291,18 @@ class SampleSorter {
 // sequential) or a merge of sorted parts.
 //
 // The `scratch` and the `buckets` have to be at least as large as the `rows`.
-// The sort runs on up to `numThreads` threads of the `executor`, and in the
-// calling thread (see `runIndexedTasksOnExecutor`, so it is correct, but
-// serial, if the calling thread is a thread of the `executor`). The sort is not
-// stable.
+// All other memory of the sort (the sample, the splitters, the histograms and
+// the layout of the buckets) is allocated with the `allocator`. Its size only
+// depends on `numThreads`, not on the number of `rows`. The sort runs on up to
+// `numThreads` threads of the `executor`, and in the calling thread (see
+// `runIndexedTasksOnExecutor`, so it is correct, but serial, if the calling
+// thread is a thread of the `executor`). The sort is not stable.
 template <typename T, typename Less>
 void sampleSortInParallel(ql::span<T> rows, ql::span<T> scratch,
                           ql::span<BucketIndex> buckets, Less less,
                           const ql::any_io_executor& executor,
-                          size_t numThreads) {
+                          size_t numThreads,
+                          const qlm::Allocator<T>& allocator) {
   // The `scratch` may be uninitialized memory (as in
   // `rowMajorSort::sortIdTable`), into which the rows are copied by
   // assignment. Non-trivial types would need a different kind of scratch
@@ -298,8 +314,8 @@ void sampleSortInParallel(ql::span<T> rows, ql::span<T> scratch,
   if (rows.size() < 2) {
     return;
   }
-  detail::SampleSorter<T, Less>{rows,     scratch,   buckets, std::move(less),
-                                executor, numThreads}
+  detail::SampleSorter<T, Less>{rows,     scratch,    buckets,  std::move(less),
+                                executor, numThreads, allocator}
       .sort();
 }
 

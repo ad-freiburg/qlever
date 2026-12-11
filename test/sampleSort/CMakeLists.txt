@@ -1,1 +1,1 @@
-addLinkAndDiscoverTestNoLibs(SampleSortTest qlever_util)
+addLinkAndDiscoverTest(SampleSortTest engine testUtil)

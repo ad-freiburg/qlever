@@ -114,10 +114,12 @@ constexpr size_t MIN_ROWS_FOR_SAMPLE_SORT = 1 << 20;
 // Sort the `keyRows` by the `less` comparator: serially with `pdqsort`, or in
 // parallel (if the `parallelism` allows it) with `blockIndirectSort` for small
 // inputs and with the sample sort for large ones, which works in the
-// `scratch_` and the `buckets_` of the `buffers`.
+// `scratch_` and the `buckets_` of the `buffers` and allocates its other
+// (small) memory with the `allocator`.
 template <typename Row, typename Less>
 void sortKeyRows(ql::span<Row> keyRows, const Less& less,
-                 const Parallelism& parallelism, Buffers& buffers) {
+                 const Parallelism& parallelism, Buffers& buffers,
+                 const qlm::Allocator<Row>& allocator) {
   const size_t numRows = keyRows.size();
   if (!parallelism.isParallel()) {
     boost::sort::pdqsort(keyRows.begin(), keyRows.end(), less);
@@ -129,7 +131,7 @@ void sortKeyRows(ql::span<Row> keyRows, const Less& less,
     sampleSort::sampleSortInParallel(
         keyRows, buffers.scratch_.getAs<Row>(numRows),
         buffers.buckets_.getAs<sampleSort::BucketIndex>(numRows), less,
-        parallelism.executor_, parallelism.numThreads_);
+        parallelism.executor_, parallelism.numThreads_, allocator);
   }
 }
 
@@ -145,7 +147,8 @@ void sortIdTableImpl(Table& table,
   const size_t numRows = table.numRows();
   ql::span<Row> keyRows = buffers.keys_.getAs<Row>(numRows);
   gatherKeyRows(table, keyColumns, keyRows, parallelism);
-  sortKeyRows(keyRows, LessKeyRow<CompareId>{compareId}, parallelism, buffers);
+  sortKeyRows(keyRows, LessKeyRow<CompareId>{compareId}, parallelism, buffers,
+              qlm::Allocator<Row>{table.getAllocator()});
   ql::span<const Row> sortedKeyRows{keyRows};
   if constexpr (WithIndex) {
     // NOTE: The `scratch_` is not needed by the sort anymore, so we can use it
@@ -171,7 +174,9 @@ void sortIdTableImpl(Table& table,
 // The sort works in the `buffers` (see `Buffers`), which keep their memory for
 // the next sort of the caller. Without `buffers`, the sort uses buffers of its
 // own that are freed when it returns. The memory that the sort needs per row
-// is `bytesPerRow`, see there.
+// is `bytesPerRow`, see there. The parallel sample sort also needs a little
+// memory that only depends on the number of threads, which it allocates with
+// the allocator of the `table`.
 template <size_t NumKeys, typename Table, typename CompareId = CompareIds>
 void sortIdTable(Table& table, const std::array<size_t, NumKeys>& keyColumns,
                  const CompareId& compareId = {},

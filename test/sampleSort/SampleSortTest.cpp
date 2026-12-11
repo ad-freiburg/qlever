@@ -23,8 +23,11 @@
 #include <utility>
 #include <vector>
 
+#include "../util/IndexTestHelpers.h"
 #include "backports/algorithm.h"
+#include "util/Allocator.h"
 #include "util/Exception.h"
+#include "util/MemoryLimitTracker.h"
 #include "util/sampleSort/SampleSort.h"
 
 using ad_utility::sampleSort::BucketIndex;
@@ -34,6 +37,7 @@ using ad_utility::sampleSort::detail::bucketOf;
 using ad_utility::sampleSort::detail::chooseSplitters;
 using ad_utility::sampleSort::detail::computeBucketLayout;
 using ad_utility::sampleSort::detail::PerChunkAndBucket;
+using ad_utility::testing::multiThreadExecutor;
 
 namespace {
 
@@ -49,18 +53,24 @@ std::vector<uint64_t> randomNumbers(size_t n, unsigned seed) {
   return result;
 }
 
+// An allocator without a memory limit.
+template <typename T>
+qlm::Allocator<T> unlimited() {
+  return qlever::makeUnlimitedAllocator<T>();
+}
+
 // Sort the `input` with `sampleSortInParallel` on the `executor` with
-// `numThreads`, and check that the result is the one of `std::sort`.
+// `numThreads`, and check that the result is the one of `ql::ranges::sort`.
 template <typename T, typename Less = std::less<>>
 void testSort(std::vector<T> input, const ql::any_io_executor& executor,
               size_t numThreads, Less less = {}) {
   auto expected = input;
-  std::sort(expected.begin(), expected.end(), less);
+  ql::ranges::sort(expected, less);
   std::vector<T> scratch(input.size());
   std::vector<BucketIndex> buckets(input.size());
   sampleSortInParallel(ql::span<T>{input}, ql::span<T>{scratch},
                        ql::span<BucketIndex>{buckets}, less, executor,
-                       numThreads);
+                       numThreads, unlimited<T>());
   EXPECT_EQ(input, expected);
 }
 
@@ -85,45 +95,40 @@ struct GreaterKeyAndPayload {
 
 // _____________________________________________________________________________
 TEST(SampleSort, sortsCorrectly) {
-  boost::asio::thread_pool pool{8};
   // With 100 threads, there are more buckets than fit into a byte.
   for (size_t numThreads : {1u, 2u, 8u, 100u}) {
     for (size_t n : {0u, 1u, 2u, 17u, 1000u, 100'000u}) {
       testSort(randomNumbers(n, static_cast<unsigned>(n + numThreads)),
-               pool.get_executor(), numThreads);
+               multiThreadExecutor(), numThreads);
     }
   }
-  pool.join();
 }
 
 // _____________________________________________________________________________
 TEST(SampleSort, specialInputs) {
-  boost::asio::thread_pool pool{4};
   // All equal, so all rows end up in a single bucket.
-  testSort(std::vector<uint64_t>(50'000, 42), pool.get_executor(), 4);
+  testSort(std::vector<uint64_t>(50'000, 42), multiThreadExecutor(), 4);
   // Already sorted and reversed.
   auto numbers = randomNumbers(50'000, 1);
   ql::ranges::sort(numbers);
-  testSort(numbers, pool.get_executor(), 4);
+  testSort(numbers, multiThreadExecutor(), 4);
   ql::ranges::reverse(numbers);
-  testSort(numbers, pool.get_executor(), 4);
-  pool.join();
+  testSort(numbers, multiThreadExecutor(), 4);
 }
 
 // Test that the sort works for other types and comparators.
 TEST(SampleSort, customTypeAndComparator) {
-  boost::asio::thread_pool pool{4};
   auto numbers = randomNumbers(30'000, 2);
   std::vector<KeyAndPayload> rows;
   for (size_t i = 0; i < numbers.size(); ++i) {
     rows.push_back({numbers[i], i % 7});
   }
-  testSort(rows, pool.get_executor(), 4, GreaterKeyAndPayload{});
-  pool.join();
+  testSort(rows, multiThreadExecutor(), 4, GreaterKeyAndPayload{});
 }
 
 // Test that the sort is correct (and terminates) when it is called from a
-// thread of its own executor.
+// thread of its own executor. This uses its own small pool, so that all its
+// threads are busy with the outer task.
 TEST(SampleSort, onAThreadOfTheExecutor) {
   boost::asio::thread_pool pool{2};
   auto future = boost::asio::post(
@@ -136,23 +141,40 @@ TEST(SampleSort, onAThreadOfTheExecutor) {
 
 // _____________________________________________________________________________
 TEST(SampleSort, contractChecks) {
-  boost::asio::thread_pool pool{2};
   std::vector<uint64_t> rows(10);
   std::vector<uint64_t> scratch(10);
   std::vector<BucketIndex> buckets(10);
   std::vector<uint64_t> tooSmall(9);
   std::vector<BucketIndex> tooFewBuckets(9);
   auto sort = [&](auto& scratchVec, auto& bucketVec, size_t numThreads) {
-    sampleSortInParallel(ql::span<uint64_t>{rows},
-                         ql::span<uint64_t>{scratchVec},
-                         ql::span<BucketIndex>{bucketVec}, std::less<>{},
-                         pool.get_executor(), numThreads);
+    sampleSortInParallel(
+        ql::span<uint64_t>{rows}, ql::span<uint64_t>{scratchVec},
+        ql::span<BucketIndex>{bucketVec}, std::less<>{}, multiThreadExecutor(),
+        numThreads, unlimited<uint64_t>());
   };
   EXPECT_THROW(sort(tooSmall, buckets, 2), ad_utility::Exception);
   EXPECT_THROW(sort(scratch, tooFewBuckets, 2), ad_utility::Exception);
   EXPECT_THROW(sort(scratch, buckets, 0), ad_utility::Exception);
   EXPECT_NO_THROW(sort(scratch, buckets, 2));
-  pool.join();
+}
+
+// Test that the sort allocates its memory (other than the `scratch` and the
+// `buckets`) with the given allocator, so that it respects its memory limit.
+TEST(SampleSort, allocatorWithLimit) {
+  using namespace ad_utility::memory_literals;
+  auto numbers = randomNumbers(10'000, 5);
+  std::vector<uint64_t> scratch(numbers.size());
+  std::vector<BucketIndex> buckets(numbers.size());
+  auto sort = [&](const qlm::Allocator<uint64_t>& allocator) {
+    sampleSortInParallel(ql::span<uint64_t>{numbers},
+                         ql::span<uint64_t>{scratch},
+                         ql::span<BucketIndex>{buckets}, std::less<>{},
+                         multiThreadExecutor(), 4, allocator);
+  };
+  EXPECT_THROW(sort(qlever::makeAllocatorWithLimit<uint64_t>(100_B)),
+               ad_utility::detail::AllocationExceedsLimitException);
+  sort(qlever::makeAllocatorWithLimit<uint64_t>(1_MB));
+  EXPECT_TRUE(ql::ranges::is_sorted(numbers));
 }
 
 // Test that the splitters are sorted, are elements of the rows, and that there
@@ -160,8 +182,9 @@ TEST(SampleSort, contractChecks) {
 TEST(SampleSort, chooseSplitters) {
   auto numbers = randomNumbers(10'000, 4);
   for (size_t numBuckets : {1u, 2u, 17u, 256u, 1000u}) {
-    auto splitters = chooseSplitters(ql::span<const uint64_t>{numbers},
-                                     numBuckets, std::less<>{});
+    auto splitters =
+        chooseSplitters(ql::span<const uint64_t>{numbers}, numBuckets,
+                        std::less<>{}, unlimited<uint64_t>());
     EXPECT_EQ(splitters.size(), numBuckets - 1);
     EXPECT_TRUE(ql::ranges::is_sorted(splitters));
     for (uint64_t splitter : splitters) {
@@ -197,7 +220,7 @@ TEST(SampleSort, bucketOf) {
 TEST(SampleSort, computeBucketLayout) {
   using ::testing::ElementsAre;
   // Two chunks, three buckets.
-  PerChunkAndBucket histograms{2, 3};
+  PerChunkAndBucket histograms{2, 3, unlimited<size_t>()};
   EXPECT_EQ(histograms.numChunks(), 2u);
   EXPECT_EQ(histograms.numBuckets(), 3u);
   std::vector<std::vector<size_t>> counts{{1, 0, 2}, {3, 4, 5}};
