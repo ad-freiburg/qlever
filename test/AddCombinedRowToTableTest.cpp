@@ -463,7 +463,9 @@ struct TestRowFilter
   std::vector<LeftRowId> firstLeftRows_;
   std::vector<TargetIndexAndRowIndices> matches_;
   std::vector<std::uintptr_t> leftTableIdentifiers_;
+  std::vector<const LocalVocab*> localVocabsOfLeftInput_;
   std::optional<IdTable> leftColumns_;
+  std::optional<IdTable> leftInput_;
 
   void beforeWritingRows(IdTable& result, LeftRowId firstLeftRow) override {
     firstLeftRows_.push_back(firstLeftRow);
@@ -476,10 +478,14 @@ struct TestRowFilter
                          ql::span<const TargetIndexAndRowIndices> matches,
                          std::uintptr_t leftTableIdentifier,
                          const IdTableView<0>& leftColumns,
-                         const LocalVocab&) override {
+                         const IdTableView<0>& leftInput,
+                         const LocalVocab* localVocabOfLeftInput,
+                         LocalVocab&) override {
     ql::ranges::copy(matches, std::back_inserter(matches_));
+    localVocabsOfLeftInput_.push_back(localVocabOfLeftInput);
     leftTableIdentifiers_.push_back(leftTableIdentifier);
     leftColumns_ = leftColumns.clone();
+    leftInput_ = leftInput.clone();
     std::vector<char> isKept(result.size() - beginIdx, 1);
     for (const auto& [targetIdx, rowIndices] : matches) {
       if (ad_utility::contains(removedLeftRows_, rowIndices[0])) {
@@ -523,8 +529,9 @@ ad_utility::AddCombinedRowToIdTable makeAdderWithThreeColumns(
 }
 
 // Test that the `OptionalJoinRowFilter` gets the pairs (not the rows from
-// `addOptionalRow`), the identifier of the left input, and the columns of the
-// left input that are part of the result (here without the join column).
+// `addOptionalRow`), the identifier of the left input, the columns of the left
+// input that are part of the result (here without the join column), and the
+// whole left input (with the join column).
 TEST(AddCombinedRowToTable, rowFilterGetsThePairs) {
   auto left = makeIdTableFromVector({{1, 10}, {2, 20}});
   auto right = makeIdTableFromVector({{1, 100}});
@@ -547,6 +554,31 @@ TEST(AddCombinedRowToTable, rowFilterGetsThePairs) {
               ElementsAre(reinterpret_cast<std::uintptr_t>(
                   memoryOf(left.getColumn(0)))));
   EXPECT_EQ(filter.leftColumns_, makeIdTableFromVector({{10}, {20}}));
+  EXPECT_EQ(filter.leftInput_, left);
+  // The left input is an `IdTable` without a local vocab.
+  EXPECT_THAT(filter.localVocabsOfLeftInput_, ElementsAre(nullptr));
+}
+
+// Test that the `OptionalJoinRowFilter` gets the local vocab of the current
+// left input, also with the last `flush` for a left input, which happens when
+// the next input is set.
+TEST(AddCombinedRowToTable, rowFilterGetsTheLocalVocabOfTheLeftInput) {
+  IdTableWithVocab left1{makeIdTableFromVector({{1, 10}})};
+  IdTableWithVocab left2{makeIdTableFromVector({{2, 20}})};
+  IdTableWithVocab right{makeIdTableFromVector({{1, 100}, {2, 200}})};
+  ad_utility::AddCombinedRowToIdTable adder{
+      1, IdTable{3, ad_utility::testing::makeAllocator()},
+      std::make_shared<ad_utility::CancellationHandle<>>(), true, 100};
+  auto& filter = setTestRowFilter(adder);
+  adder.setInput(left1, right);
+  adder.addRow(0, 0);
+  // The row with `left1` is written when the input changes.
+  adder.setInput(left2, right);
+  adder.addRow(0, 1);
+  EXPECT_EQ(std::move(adder).resultTable(),
+            makeIdTableFromVector({{1, 10, 100}, {2, 20, 200}}));
+  EXPECT_THAT(filter.localVocabsOfLeftInput_,
+              ElementsAre(&left1.localVocab_, &left2.localVocab_));
 }
 
 // Test that before the rows of a `flush` are written, the

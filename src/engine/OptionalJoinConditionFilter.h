@@ -43,8 +43,8 @@ class QueryExecutionContext;
 //   from the left), because the rows it would be written next to might already
 //   be passed on.
 //
-// This is the common part of the two implementations below. Which one is used
-// depends on whether the left rows are written in order.
+// This is the common part of the three implementations below. Which one is
+// used depends on the order in which the left rows are written.
 class OptionalJoinConditionFilter
     : public ad_utility::AddCombinedRowToIdTable::OptionalJoinRowFilter {
  public:
@@ -147,7 +147,9 @@ class OptionalJoinConditionFilterInOrder : public OptionalJoinConditionFilter {
   void filterWrittenRows(IdTable& result, size_t beginIdx, Matches matches,
                          std::uintptr_t leftTableIdentifier,
                          const IdTableView<0>& leftColumns,
-                         const LocalVocab& localVocab) override;
+                         const IdTableView<0>& leftInput,
+                         const LocalVocab* localVocabOfLeftInput,
+                         LocalVocab& localVocab) override;
 
   // ___________________________________________________________________________
   void finishPreviousLeftRows(IdTable& result, LocalVocab& localVocab) override;
@@ -167,19 +169,11 @@ class OptionalJoinConditionFilterInOrder : public OptionalJoinConditionFilter {
   void appendCandidate(IdTable& result);
 };
 
-// The implementation for left rows in any order, for example if the left
-// input has UNDEF in a join column. Then a left row can get more pairs until
-// `finishPreviousLeftRows`, and only then the rows with UNDEF of the candidates
-// are appended. So the result is no longer sorted if there are such rows, see
-// `numRowsWithoutMatch()`.
-class OptionalJoinConditionFilterOutOfOrder
+// The common part of the two implementations below, which store a state for
+// each left row that has pairs and is not finished. It doesn't implement the
+// hooks of `OptionalJoinRowFilter`, so it is abstract.
+class OptionalJoinConditionFilterWithStatePerLeftRow
     : public OptionalJoinConditionFilter {
-  // TODO<ninofrey> Until `finishPreviousLeftRows`, `stateOfLeftRow_` has an
-  // entry for each left row with pairs, and `candidates_` keeps the invalid
-  // candidates. `zipperJoinWithUndef` could often say earlier that a single
-  // left row is finished (e.g. one without UNDEF), but this needs changes in
-  // the join algorithm, the `OptionalJoin` and this interface.
-
   // For each left row that has pairs and is not finished: `MATCHED` if it has
   // a match, else the row of its candidate in `candidates_`.
   static constexpr size_t MATCHED = std::numeric_limits<size_t>::max();
@@ -189,8 +183,49 @@ class OptionalJoinConditionFilterOutOfOrder
   IdTable candidates_;
   std::vector<char> isCandidateValid_;
   // Covers the Ids of the `candidates_`, whose left inputs might be gone when
-  // they are written.
+  // they are written. It only contains the local vocabs of the left inputs of
+  // the `candidates_`.
   LocalVocab candidatesVocab_;
+
+ protected:
+  OptionalJoinConditionFilterWithStatePerLeftRow(
+      const QueryExecutionContext& qec,
+      const sparqlExpression::SparqlExpressionPimpl& condition,
+      VariableToColumnMap columns, size_t firstRightColumnIdx,
+      ad_utility::SharedCancellationHandle cancellationHandle,
+      ad_utility::AllocatorWithLimit<Id> allocator);
+
+  // Update the state of the left rows of the `matches` from the left input
+  // `leftTableIdentifier`. `isKept` says for each of the written rows whether
+  // it matches (see `rowsToKeep`). A left row without a match so far becomes a
+  // candidate, its columns are taken from `leftColumns`. If there is a new
+  // candidate, the `localVocabOfLeftInput` (if not `nullptr`) is added to the
+  // `candidatesVocab_`.
+  void updateStateOfLeftRows(const std::vector<char>& isKept, Matches matches,
+                             std::uintptr_t leftTableIdentifier,
+                             const IdTableView<0>& leftColumns,
+                             const LocalVocab* localVocabOfLeftInput);
+
+  // All left rows with a state are finished: Append a row with UNDEF on the
+  // right to `result` for each valid candidate, add the local vocab of the
+  // candidates to `localVocab`, and forget the state of these left rows.
+  // Return the number of appended rows.
+  size_t finishLeftRowsWithState(IdTable& result, LocalVocab& localVocab);
+};
+
+// The implementation for left rows in any order, for example if the left
+// input has UNDEF in a join column. Then a left row can get more pairs until
+// `finishPreviousLeftRows`, and only then the rows with UNDEF of the candidates
+// are appended. So the result is no longer sorted if there are such rows, see
+// `numRowsWithoutMatch()`.
+//
+// TODO<ninofrey> Until `finishPreviousLeftRows`, the state has an entry for
+// each left row with pairs, and the invalid candidates are kept.
+// `zipperJoinWithUndef` could often say earlier that a single left row is
+// finished (e.g. one without UNDEF), but this needs changes in the join
+// algorithm, the `OptionalJoin` and this interface.
+class OptionalJoinConditionFilterOutOfOrder
+    : public OptionalJoinConditionFilterWithStatePerLeftRow {
   // See `numRowsWithoutMatch()`.
   size_t numRowsWithoutMatch_ = 0;
 
@@ -211,7 +246,9 @@ class OptionalJoinConditionFilterOutOfOrder
   void filterWrittenRows(IdTable& result, size_t beginIdx, Matches matches,
                          std::uintptr_t leftTableIdentifier,
                          const IdTableView<0>& leftColumns,
-                         const LocalVocab& localVocab) override;
+                         const IdTableView<0>& leftInput,
+                         const LocalVocab* localVocabOfLeftInput,
+                         LocalVocab& localVocab) override;
 
   // ___________________________________________________________________________
   void finishPreviousLeftRows(IdTable& result, LocalVocab& localVocab) override;
@@ -220,6 +257,135 @@ class OptionalJoinConditionFilterOutOfOrder
   // is, of left rows that have pairs, but no match. These rows are out of
   // order.
   size_t numRowsWithoutMatch() const { return numRowsWithoutMatch_; }
+};
+
+// The implementation for the case that the join writes the pairs sorted by
+// their join value. The join value of a pair consists of the values of its
+// left row in the join columns, which are the first `numJoinColumns` columns of
+// the left input. It must not contain UNDEF. The join has to write the pairs in
+// ascending order of their join value, and all pairs of a join value one after
+// the other, without a row from `addOptionalRow` between them. The pairs of a
+// left row, however, may be interleaved with those of other left rows: If the
+// right rows of a join value span several blocks, the join pairs the left rows
+// with one right block after the other.
+//
+// The result is then also sorted by its join columns, if it keeps them: In
+// each join column, the row adder writes the value of the left row unless it
+// is UNDEF. So the result row of a pair contains its join value there.
+//
+// In principle, every join whose left input has no UNDEF in the join columns
+// writes the pairs in this order, even if the right input has UNDEF there: It
+// pairs a left row with the right rows that have UNDEF while it handles this
+// left row. This is not the case if the left input has UNDEF: The join pairs
+// a left row that has UNDEF while it handles the matching right rows.
+//
+// TODO<ninofrey> So far, `OptionalJoin` uses this class only for one join
+// column and if neither input has UNDEF. For UNDEF in the right input, the
+// block-wise join first has to keep the order of the remaining left rows (see
+// #4126). For several join columns, the join with UNDEF is not yet efficient.
+//
+// The left rows of a join value are finished as soon as a row after their last
+// pair is written (a row of a later join value), or with
+// `finishPreviousLeftRows`. Their rows with UNDEF are then inserted right after
+// their last pair, so the result stays sorted by the join columns. Until then,
+// each of them has a state, like for `OptionalJoinConditionFilterOutOfOrder`.
+// This state has at most one entry and one candidate per left row of the
+// current join value, and it is freed when the join value is finished.
+//
+// NOTE: A left row is identified by the address of its left input, which is
+// only unique as long as the input is alive, see `LeftRowId`. The state is
+// forgotten before the rows of the next join value are handled, so only a left
+// input of the current join value must not be destroyed while its rows have a
+// state. If the left rows of a join value span several blocks, the join has to
+// call `finishPreviousLeftRows` before it destroys one of them, so also in the
+// middle of the join value. The later left rows of that join value then get a
+// new state.
+class OptionalJoinConditionFilterSortedByJoinValue
+    : public OptionalJoinConditionFilterWithStatePerLeftRow {
+  // The number of join columns, see above.
+  //
+  // TODO<ninofrey> The number of join columns is only known at runtime, so each
+  // comparison of two join values loops over the join columns, and
+  // `filterWrittenRows` compares the join values of all neighboring pairs.
+  // With many join values (few rows per join value), this might be slow.
+  // Assess the performance, and consider making the number of join columns a
+  // template parameter (via `ad_utility::callFixedSize`), also for the
+  // `lastJoinValue_`.
+  size_t numJoinColumns_;
+  // The join value of the last pair written so far, with one entry per join
+  // column. Empty before the first pair.
+  std::vector<Id> lastJoinValue_;
+  // True iff the left rows with the `lastJoinValue_` are not yet finished, so
+  // they have a state.
+  bool lastJoinValueHasState_ = false;
+  // True iff the last row written so far is a pair of the `lastJoinValue_`.
+  // Only then may the next call continue with pairs of that join value. This
+  // also holds after `finishPreviousLeftRows`, which only finishes the left
+  // rows so far: more left rows of the same join value may follow.
+  bool lastRowIsPairOfLastJoinValue_ = false;
+
+ public:
+  // The `numJoinColumns` (at least one) are the first columns of each left
+  // input. The other arguments are those of `OptionalJoinConditionFilter`.
+  OptionalJoinConditionFilterSortedByJoinValue(
+      const QueryExecutionContext& qec,
+      const sparqlExpression::SparqlExpressionPimpl& condition,
+      VariableToColumnMap columns, size_t firstRightColumnIdx,
+      size_t numJoinColumns,
+      ad_utility::SharedCancellationHandle cancellationHandle,
+      ad_utility::AllocatorWithLimit<Id> allocator);
+
+  // ___________________________________________________________________________
+  void beforeWritingRows([[maybe_unused]] IdTable& result,
+                         [[maybe_unused]] LeftRowId firstLeftRow) override {
+    // Nothing to do: The left rows of a join value are finished in
+    // `filterWrittenRows` as soon as a row of a later join value is written.
+  }
+
+  // ___________________________________________________________________________
+  void filterWrittenRows(IdTable& result, size_t beginIdx, Matches matches,
+                         std::uintptr_t leftTableIdentifier,
+                         const IdTableView<0>& leftColumns,
+                         const IdTableView<0>& leftInput,
+                         const LocalVocab* localVocabOfLeftInput,
+                         LocalVocab& localVocab) override;
+
+  // ___________________________________________________________________________
+  void finishPreviousLeftRows(IdTable& result, LocalVocab& localVocab) override;
+
+ private:
+  // The rows with UNDEF of the join values that one call to
+  // `filterWrittenRows` finishes, and where they are inserted.
+  struct RowsWithoutMatch {
+    IdTable rows_;
+    // For each of the `rows_`, the written row (relative to the first written
+    // row of the call) right before which it is inserted. Sorted, because the
+    // join values are finished in order.
+    std::vector<size_t> beforeRowIdx_;
+  };
+
+  // Throw if the `pairs`, which are all pairs of one join value in the current
+  // call (with their left rows in the `leftInput`), break the order that this
+  // class needs: The join values increase (lexicographically) and have no
+  // UNDEF, and the pairs of a join value are consecutive, also across calls.
+  // `continuesLastJoinValue` says whether their join value is the
+  // `lastJoinValue_`.
+  void checkOrderOfPairs(Matches pairs, const IdTableView<0>& leftInput,
+                         bool continuesLastJoinValue) const;
+
+  // Finish the left rows of the `lastJoinValue_`, if they have a state. Their
+  // rows with UNDEF are added to `rowsWithoutMatch`, to be inserted right
+  // before the written row `beforeRowIdx`, which follows the last pair of the
+  // `lastJoinValue_`.
+  void finishLastJoinValue(RowsWithoutMatch& rowsWithoutMatch,
+                           size_t beforeRowIdx, LocalVocab& localVocab);
+
+  // Replace the rows `[beginIdx, result.size())` of `result` by those for
+  // which `isKept` is true, with the `rowsWithoutMatch` inserted. This happens
+  // in place, without a second table.
+  static void keepRowsAndInsert(IdTable& result, size_t beginIdx,
+                                const std::vector<char>& isKept,
+                                RowsWithoutMatch rowsWithoutMatch);
 };
 
 #endif  // QLEVER_SRC_ENGINE_OPTIONALJOINCONDITIONFILTER_H
