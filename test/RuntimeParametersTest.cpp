@@ -199,6 +199,7 @@ TEST(RuntimeParameters, allParametersAreRegistered) {
   check(params.syntaxTestMode_);
   check(params.divisionByZeroIsUndef_);
   check(params.throwOnInvalidWkt_);
+  check(params.strictIriValidation_);
   check(params.enablePrefilterOnIndexScans_);
   check(params.spatialJoinMaxNumThreads_);
   check(params.patternTrickNumTasksInFlight_);

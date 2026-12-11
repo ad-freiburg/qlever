@@ -7,9 +7,32 @@
 
 #include "backports/StartsWithAndEndsWith.h"
 #include "engine/HttpError.h"
+#include "global/RuntimeParameters.h"
 #include "util/Algorithm.h"
+#include "util/ParsedIri.h"
 
 using namespace ad_utility::url_parser::sparqlOperation;
+
+namespace {
+// If the runtime parameter `strict-iri-validation` is set, throw an `HttpError`
+// (bad request) if the `graph` is not a valid absolute IRI according to
+// RFC 3987. The `source` says where the IRI comes from, for the error message.
+// Checking the IRIs of a request here gives a clear error message, and makes
+// sure that the SPARQL operations that QLever creates from the request (for
+// example for the Graph Store Protocol) can be parsed in the strict mode.
+GraphRef validateGraphIri(GraphRef graph, std::string_view source) {
+  if (getRuntimeParameter<&RuntimeParameters::strictIriValidation_>() &&
+      !qlever::util::isValidIri(graph.getContent())) {
+    throw HttpError(
+        boost::beast::http::status::bad_request,
+        absl::StrCat("The graph IRI ", graph.toStringRepresentation(), " from ",
+                     source,
+                     " is not a valid absolute IRI according to RFC 3987 (the "
+                     "runtime parameter `strict-iri-validation` is set)"));
+  }
+  return graph;
+}
+}  // namespace
 
 // ____________________________________________________________________________
 ParsedRequestBuilder::ParsedRequestBuilder(const RequestType& request) {
@@ -95,9 +118,10 @@ void ParsedRequestBuilder::extractGraphStoreOperationDirect() {
         "Request for Graph Store Protocol with direct graph identification "
         "requires the `host` header to be set.");
   }
-  parsedRequest_.operation_ =
-      GraphStoreOperation{GraphRef::fromIrirefWithoutBrackets(
-          absl::StrCat("http://", host_.value(), parsedRequest_.path_))};
+  parsedRequest_.operation_ = GraphStoreOperation{
+      validateGraphIri(GraphRef::fromIrirefWithoutBrackets(absl::StrCat(
+                           "http://", host_.value(), parsedRequest_.path_)),
+                       "the URL of the request")};
 }
 
 // ____________________________________________________________________________
@@ -125,9 +149,14 @@ template <typename Operation>
 void ParsedRequestBuilder::extractDatasetClauseIfOperationIs(
     const std::string& key, bool isNamed) {
   if (Operation* op = std::get_if<Operation>(&parsedRequest_.operation_)) {
-    ad_utility::appendVector(op->datasetClauses_,
-                             ad_utility::url_parser::parseDatasetClausesFrom(
-                                 parsedRequest_.parameters_, key, isNamed));
+    auto clauses = ad_utility::url_parser::parseDatasetClausesFrom(
+        parsedRequest_.parameters_, key, isNamed);
+    for (auto& clause : clauses) {
+      clause.dataset_ =
+          validateGraphIri(std::move(clause.dataset_),
+                           absl::StrCat("the `", key, "` parameter"));
+    }
+    ad_utility::appendVector(op->datasetClauses_, std::move(clauses));
   }
 }
 
@@ -162,7 +191,9 @@ GraphOrDefault ParsedRequestBuilder::extractTargetGraph(
         R"(Exactly one of the query parameters "default" or "graph" must be set to identify the graph for the graph store protocol request.)");
   }
   if (graphIri.has_value()) {
-    return GraphRef::fromIrirefWithoutBrackets(graphIri.value());
+    return validateGraphIri(
+        GraphRef::fromIrirefWithoutBrackets(graphIri.value()),
+        "the `graph` parameter");
   } else {
     AD_CORRECTNESS_CHECK(isDefault);
     return DEFAULT{};

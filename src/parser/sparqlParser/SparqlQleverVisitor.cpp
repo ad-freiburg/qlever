@@ -1659,7 +1659,22 @@ TripleComponent::Iri Visitor::visit(Parser::IriContext* ctx) {
 }
 
 // ____________________________________________________________________________________
+bool Visitor::strictIriValidationFromRuntimeParameter() {
+  return getRuntimeParameter<&RuntimeParameters::strictIriValidation_>();
+}
+
+// ____________________________________________________________________________________
 std::string Visitor::visit(Parser::IrirefContext* ctx) const {
+  if (strictIriValidation_ && !TripleComponent::Iri::fromIriref(ctx->getText())
+                                   .resolveStrictly(baseIri_)
+                                   .has_value()) {
+    reportError(ctx,
+                absl::StrCat("The IRI reference ", ctx->getText(),
+                             " is not a valid IRI reference according to RFC "
+                             "3987, or it is relative and there is no BASE "
+                             "(the runtime parameter `strict-iri-validation` "
+                             "is set)"));
+  }
   if (!baseIri_.has_value()) {
     return ctx->getText();
   }
@@ -1687,7 +1702,19 @@ std::string Visitor::visit(Parser::PnameLnContext* ctx) {
   auto inner = prefixMap_[pnameNS];
   // strip the trailing ">"
   inner = inner.substr(0, inner.size() - 1);
-  return inner + RdfEscaping::unescapePrefixedIri(pnLocal) + ">";
+  auto result = inner + RdfEscaping::unescapePrefixedIri(pnLocal) + ">";
+  // The prefix IRI has already been validated by `visit(IrirefContext*)`, but
+  // the local name can still make the IRI invalid (for example `ex:a#b#c`).
+  if (strictIriValidation_ &&
+      !qlever::util::isValidIri(
+          TripleComponent::Iri::fromIriref(result).getContent())) {
+    reportError(ctx, absl::StrCat("The prefixed name ", text,
+                                  " expands to the IRI ", result,
+                                  ", which is not a valid IRI according to "
+                                  "RFC 3987 (the runtime parameter "
+                                  "`strict-iri-validation` is set)"));
+  }
+  return result;
 }
 
 // ____________________________________________________________________________________
@@ -3081,7 +3108,9 @@ ExpressionPtr Visitor::visit(Parser::BuiltInCallContext* ctx) {
     return createUnary(&makeStrExpression);
   } else if (functionName == "iri" || functionName == "uri") {
     AD_CORRECTNESS_CHECK(argList.size() == 1, argList.size());
-    return makeIriOrUriExpression(
+    auto makeExpression = strictIriValidation_ ? &makeStrictIriOrUriExpression
+                                               : &makeIriOrUriExpression;
+    return makeExpression(
         std::move(argList[0]),
         std::make_unique<IriExpression>(
             baseIri_.has_value()

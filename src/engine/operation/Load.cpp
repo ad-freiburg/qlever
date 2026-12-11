@@ -24,9 +24,13 @@ Load::Load(QueryExecutionContext* qec, parsedQuery::Load loadClause,
 // _____________________________________________________________________________
 qlm::string Load::getCacheKeyImpl() const {
   if (getRuntimeParameter<&RuntimeParameters::cacheLoadResults_>()) {
-    return qlm::StrCat(allocator(), "LOAD ",
-                       loadClause_.iri_.toStringRepresentation(),
-                       loadClause_.silent_ ? " SILENT" : "");
+    // The strict IRI validation changes the result (see `computeResultImpl`).
+    return qlm::StrCat(
+        allocator(), "LOAD ", loadClause_.iri_.toStringRepresentation(),
+        loadClause_.silent_ ? " SILENT" : "",
+        getRuntimeParameter<&RuntimeParameters::strictIriValidation_>()
+            ? " STRICT-IRIS"
+            : "");
   }
   return qlm::StrCat(allocator(), "LOAD ", cacheBreaker_);
 }
@@ -148,8 +152,11 @@ Result Load::computeResultImpl([[maybe_unused]] bool requestLaziness) {
   for (const auto& bytes : response.body_) {
     body.append(reinterpret_cast<const char*>(bytes.data()), bytes.size());
   }
-  auto triples =
-      Re2Parser::parseTriplesFromString(body, &getIndex().encodedIriManager());
+  RdfParserSettings parserSettings;
+  parserSettings.strictIriValidation_ =
+      getRuntimeParameter<&RuntimeParameters::strictIriValidation_>();
+  auto triples = Re2Parser::parseTriplesFromString(
+      body, &getIndex().encodedIriManager(), parserSettings);
   // The RDF parsers represent blank nodes as `BlankNode`, which the
   // conversions in `TripleComponentConversions.h` cannot handle. The
   // `BlankNodeAdder` maps them to blank node `Id`s, consistently within this

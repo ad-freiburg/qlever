@@ -124,6 +124,9 @@ class IndexImpl {
   TurtleParserIntegerOverflowBehavior turtleParserIntegerOverflowBehavior_ =
       TurtleParserIntegerOverflowBehavior::Error;
   bool turtleParserSkipIllegalLiterals_ = false;
+  // The `strict-iri-validation` setting, see
+  // `RdfParserSettings::strictIriValidation_`.
+  bool strictIriValidation_ = false;
   bool keepTempFiles_ = false;
   ad_utility::MemorySize memoryLimitIndexBuilding_ =
       DEFAULT_MEMORY_LIMIT_INDEX_BUILDING;

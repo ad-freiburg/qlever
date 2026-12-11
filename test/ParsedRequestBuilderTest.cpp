@@ -9,6 +9,7 @@
 #include "engine/ParsedRequestBuilder.h"
 #include "util/GTestHelpers.h"
 #include "util/HttpRequestHelpers.h"
+#include "util/RuntimeParametersTestHelpers.h"
 #include "util/TripleComponentTestHelpers.h"
 #include "util/TypeIdentity.h"
 #include "util/http/HttpUtils.h"
@@ -318,6 +319,68 @@ TEST(ParsedRequestBuilderTest, extractTargetGraph) {
   AD_EXPECT_THROW_WITH_MESSAGE(
       extractTargetGraph({{"default", {""}}, {"graph", {"foo"}}}),
       testing::HasSubstr(eitherDefaultOrGraphErrorMsg));
+}
+
+// Test that with the runtime parameter `strict-iri-validation`, the graph IRIs
+// of a request (from the `graph` parameter, the dataset parameters, and the URL
+// for direct graph identification) must be valid absolute IRIs.
+TEST(ParsedRequestBuilderTest, strictIriValidation) {
+  auto cleanup =
+      setRuntimeParameterForTest<&RuntimeParameters::strictIriValidation_>(
+          true);
+  auto Iri = ad_utility::testing::iri;
+  using ::testing::AllOf;
+  using ::testing::HasSubstr;
+  auto invalid = [](std::string_view source) {
+    return AllOf(HasSubstr("is not a valid absolute IRI"), HasSubstr(source));
+  };
+
+  // The `graph` parameter of the Graph Store Protocol.
+  EXPECT_THAT(
+      ParsedRequestBuilder::extractTargetGraph({{"graph", {"http://ex/g"}}}),
+      Iri("<http://ex/g>"));
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      ParsedRequestBuilder::extractTargetGraph({{"graph", {"foo"}}}),
+      invalid("the `graph` parameter"));
+
+  // The dataset parameters of queries and updates.
+  {
+    auto builder = ParsedRequestBuilder(
+        makeGetRequest("/?default-graph-uri=http://ex/g&named-graph-uri="
+                       "http://ex/h"));
+    builder.parsedRequest_.operation_ = Query{"", {}};
+    builder.extractDatasetClauses();
+    EXPECT_THAT(
+        builder.parsedRequest_.operation_,
+        testing::VariantWith<Query>(AD_FIELD(
+            Query, datasetClauses_,
+            testing::ElementsAre(DatasetClause{Iri("<http://ex/g>"), false},
+                                 DatasetClause{Iri("<http://ex/h>"), true}))));
+  }
+  for (std::string key : {"default-graph-uri", "named-graph-uri"}) {
+    auto builder =
+        ParsedRequestBuilder(makeGetRequest(absl::StrCat("/?", key, "=foo")));
+    builder.parsedRequest_.operation_ = Query{"", {}};
+    AD_EXPECT_THROW_WITH_MESSAGE(builder.extractDatasetClauses(),
+                                 invalid(absl::StrCat("`", key, "`")));
+  }
+  for (std::string key : {"using-graph-uri", "using-named-graph-uri"}) {
+    auto builder = ParsedRequestBuilder(
+        makePostRequest(absl::StrCat("/?", key, "=foo"), "", ""));
+    builder.parsedRequest_.operation_ = Update{"", {}};
+    AD_EXPECT_THROW_WITH_MESSAGE(builder.extractDatasetClauses(),
+                                 invalid(absl::StrCat("`", key, "`")));
+  }
+
+  // The URL for direct graph identification. The path has already been
+  // validated as part of the URL, but the `host` header can still make the IRI
+  // invalid (a space is not allowed in an IRI).
+  auto builder = ParsedRequestBuilder(makeRequest(
+      http::verb::get,
+      absl::StrCat("/", GSP_DIRECT_GRAPH_IDENTIFICATION_PREFIX, "/a"),
+      {{http::field::host, "ex ample.com"}}));
+  AD_EXPECT_THROW_WITH_MESSAGE(builder.extractGraphStoreOperationDirect(),
+                               invalid("the URL of the request"));
 }
 
 // _____________________________________________________________________________________________

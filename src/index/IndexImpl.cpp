@@ -117,6 +117,7 @@ std::unique_ptr<AsyncRdfParserBase> IndexImpl::makeRdfParser(
   RdfParserSettings parserSettings{turtleParserIntegerOverflowBehavior_,
                                    turtleParserSkipIllegalLiterals_,
                                    onlyAsciiTurtlePrefixes_};
+  parserSettings.strictIriValidation_ = strictIriValidation_;
 #ifdef QLEVER_REDUCED_FEATURE_SET_FOR_CPP17
   // The reduced feature set has no coroutines (and only Boost 1.71), so the
   // asynchronous multifile parser is not available. Fall back to the
@@ -1990,6 +1991,16 @@ void IndexImpl::readIndexBuilderSettings() {
   }
   if (onlyAsciiTurtlePrefixes_) {
     AD_LOG_INFO << WARNING_ASCII_ONLY_PREFIXES << std::endl;
+  }
+
+  if (j.count("strict-iri-validation")) {
+    strictIriValidation_ = static_cast<bool>(j["strict-iri-validation"]);
+  }
+  if (strictIriValidation_) {
+    AD_LOG_INFO << "You specified \"strict-iri-validation = true\", so every "
+                   "IRI must be a valid absolute IRI according to RFC 3987 "
+                   "(after resolving it against the base IRI)"
+                << std::endl;
   }
 
   if (j.count("parallel-parsing")) {

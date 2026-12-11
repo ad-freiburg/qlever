@@ -18,6 +18,13 @@
 // message is given.
 class SparqlParser {
  public:
+  // How the IRIs of a query are validated: `FromRuntimeParameter` follows the
+  // runtime parameter `strict-iri-validation`, `Lenient` never validates them
+  // strictly. The latter is for queries that QLever has stored itself and
+  // parses again (like the query of a materialized view), which must not fail
+  // when the runtime parameter has been changed since they were stored.
+  enum class IriValidation { FromRuntimeParameter, Lenient };
+
   // `datasets` are fixed datasets as per the SPARQL protocol. These cannot be
   // overwritten from inside the query (using `FROM`) or update (using `USING`).
   // Passing no datasets means that the datasets are set normally from the
@@ -26,7 +33,8 @@ class SparqlParser {
   static ParsedQuery parseQuery(
       const EncodedIriManager* encodedIriManager,
       qlever::Allocator<Id> allocator, std::string query,
-      const std::vector<DatasetClause>& datasets = {});
+      const std::vector<DatasetClause>& datasets = {},
+      IriValidation iriValidation = IriValidation::FromRuntimeParameter);
   static std::vector<ParsedQuery> parseUpdate(
       ad_utility::BlankNodeManager* bnodeManager,
       const EncodedIriManager* encodedIriManager,

@@ -52,6 +52,7 @@ RuntimeParameters::RuntimeParameters() {
   add(syntaxTestMode_);
   add(divisionByZeroIsUndef_);
   add(throwOnInvalidWkt_);
+  add(strictIriValidation_);
   add(enablePrefilterOnIndexScans_);
   add(spatialJoinMaxNumThreads_);
   add(patternTrickNumTasksInFlight_);

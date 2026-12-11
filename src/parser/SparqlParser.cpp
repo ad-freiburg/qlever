@@ -20,7 +20,9 @@ auto parseOperation(BnodeMgr bnodeMgr,
                     qlever::Allocator<Id> allocator,
                     ContextType* (SparqlAutomaticParser::*f)(void),
                     std::string operation,
-                    const std::vector<DatasetClause>& datasets) {
+                    const std::vector<DatasetClause>& datasets,
+                    SparqlParser::IriValidation iriValidation =
+                        SparqlParser::IriValidation::FromRuntimeParameter) {
   using S = std::string;
   // The second argument is the `PrefixMap` for QLever's internal IRIs.
   // The third argument are the datasets from outside the query, which override
@@ -34,6 +36,9 @@ auto parseOperation(BnodeMgr bnodeMgr,
       datasets.empty()
           ? std::nullopt
           : std::optional(parsedQuery::DatasetClauses::fromClauses(datasets))};
+  if (iriValidation == SparqlParser::IriValidation::Lenient) {
+    p.visitor_.disableStrictIriValidation();
+  }
   auto resultOfParseAndRemainingText = p.parseTypesafe(f);
   // The query rule ends with <EOF> so the parse always has to consume the whole
   // input. If this is not the case a ParseException should have been thrown at
@@ -44,12 +49,15 @@ auto parseOperation(BnodeMgr bnodeMgr,
 }  // namespace
 
 // _____________________________________________________________________________
-ParsedQuery SparqlParser::parseQuery(
-    const EncodedIriManager* encodedIriManager, qlever::Allocator<Id> allocator,
-    std::string query, const std::vector<DatasetClause>& datasets) {
+ParsedQuery SparqlParser::parseQuery(const EncodedIriManager* encodedIriManager,
+                                     qlever::Allocator<Id> allocator,
+                                     std::string query,
+                                     const std::vector<DatasetClause>& datasets,
+                                     IriValidation iriValidation) {
   ad_utility::BlankNodeManager bnodeMgr;
   auto res = parseOperation(&bnodeMgr, encodedIriManager, std::move(allocator),
-                            &AntlrParser::query, std::move(query), datasets);
+                            &AntlrParser::query, std::move(query), datasets,
+                            iriValidation);
   // Queries never contain blank nodes in the body since they are always turned
   // into internal variables.
   AD_CORRECTNESS_CHECK(bnodeMgr.numBlocksUsed() == 0);

@@ -153,6 +153,22 @@ Iri Iri::resolveAgainstBase(const qlever::util::ParsedIri& baseUri) const {
 }
 
 // ____________________________________________________________________________
+std::optional<Iri> Iri::resolveStrictly(
+    const std::optional<qlever::util::ParsedIri>& baseIri) const {
+  auto content = getContent();
+  if (!qlever::util::isValidIriReference(content)) {
+    return std::nullopt;
+  }
+  if (!baseIri.has_value()) {
+    return qlever::util::isValidIri(content) ? std::optional{*this}
+                                             : std::nullopt;
+  }
+  // Resolving a valid IRI reference against a base IRI with a scheme always
+  // yields a valid absolute IRI.
+  return resolveAgainstBase(baseIri.value());
+}
+
+// ____________________________________________________________________________
 Iri Iri::withLanguageTag(std::string_view langtag) const {
   AD_CORRECTNESS_CHECK(!langtag.empty());
   AD_CORRECTNESS_CHECK(!ql::starts_with(langtag, '@'));

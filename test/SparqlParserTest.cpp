@@ -16,6 +16,7 @@
 #include "util/ParsedQueryTestHelpers.h"
 #include "util/RuntimeParametersTestHelpers.h"
 #include "util/TripleComponentTestHelpers.h"
+#include "util/VariableToColumnMapTestHelpers.h"
 
 namespace m = matchers;
 namespace p = parsedQuery;
@@ -1707,6 +1708,81 @@ TEST(ParserTest, BaseDeclaration) {
       "BASE <http://ex/> SELECT * WHERE { <a%zz> <http://[x/../p> <../%> }");
   EXPECT_EQ(getFirstTriple(query5),
             "{s: <http://ex/a%zz>, p: <http://[x/p>, o: <http://ex/%>}");
+}
+
+// Test that with the runtime parameter `strict-iri-validation`, every IRI in a
+// query must be a valid IRI reference according to RFC 3987, and absolute
+// after resolving it against the base IRI.
+TEST(ParserTest, StrictIriValidation) {
+  auto cleanup =
+      setRuntimeParameterForTest<&RuntimeParameters::strictIriValidation_>(
+          true);
+  // Valid absolute IRIs, also as the result of resolving a relative IRI
+  // reference against the base IRI, of expanding a prefixed name, and of
+  // resolving an escape sequence.
+  auto query = parseQuery(
+      R"(BASE <http://ex/> PREFIX p: <p/> SELECT * WHERE { <a> p:b <../c#\u0041> })");
+  EXPECT_EQ(getFirstTriple(query),
+            "{s: <http://ex/a>, p: <http://ex/p/b>, o: <http://ex/c#A>}");
+  query = parseQuery("SELECT * WHERE { <http://ex/a> ?p ?o }");
+  EXPECT_EQ(getFirstTriple(query), "{s: <http://ex/a>, p: ?p, o: ?o}");
+
+  auto expectFailure =
+      [](const std::string& queryString, std::string_view message,
+         ad_utility::source_location loc = AD_CURRENT_SOURCE_LOC()) {
+        auto trace = generateLocationTrace(loc);
+        AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(parseQuery(queryString),
+                                              ::testing::HasSubstr(message),
+                                              InvalidSparqlQueryException);
+      };
+  constexpr std::string_view invalidIriref = "is not a valid IRI reference";
+  // Relative IRI references without a base IRI, also in a prefix declaration.
+  expectFailure("SELECT * WHERE { <a> ?p ?o }", invalidIriref);
+  expectFailure("PREFIX p: <p/> SELECT * WHERE { p:a ?p ?o }", invalidIriref);
+  // IRI references that are not valid according to RFC 3987 (but accepted by
+  // the `IRI_REF` token of the SPARQL grammar), also as the base IRI.
+  expectFailure("BASE <http://ex/> SELECT * WHERE { <a%zz> ?p ?o }",
+                invalidIriref);
+  expectFailure("SELECT * WHERE { <http://ex/a[b> ?p ?o }", invalidIriref);
+  // An escape sequence inside an IRI that resolves to a character that is not
+  // allowed in an IRI (U+E000 is `iprivate`, which is only allowed in the
+  // query). SPARQL resolves all escapes before parsing (exactly once, so an
+  // escaped backslash stays a backslash, which the `IRI_REF` token rejects).
+  expectFailure(R"(SELECT * WHERE { <http://ex/a\uE000b> ?p ?o })",
+                invalidIriref);
+  expectFailure("BASE <http://ex/%zz/> SELECT * WHERE { <a> ?p ?o }",
+                invalidIriref);
+  // A prefixed name whose local name makes the IRI invalid.
+  expectFailure(R"(PREFIX p: <http://ex/a#> SELECT * WHERE { p:b\#c ?p ?o })",
+                "expands to the IRI");
+}
+
+// Test that the strict IRI validation can be disabled for a single query (which
+// QLever does for the stored query of a materialized view), and that it also
+// selects the strict variant of `IRI()`.
+TEST(ParserTest, StrictIriValidationModes) {
+  auto bindCacheKey = [](const ParsedQuery& pq) {
+    return std::get<p::Bind>(pq.children().at(0))
+        ._expression.getCacheKey(makeVariableToColumnMap());
+  };
+  std::string query = R"(SELECT * WHERE { BIND(IRI("a") AS ?x) <a> ?p ?o })";
+  auto lenientKey = bindCacheKey(parseQuery(query));
+
+  auto cleanup =
+      setRuntimeParameterForTest<&RuntimeParameters::strictIriValidation_>(
+          true);
+  AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
+      parseQuery(query), ::testing::HasSubstr("is not a valid IRI reference"),
+      InvalidSparqlQueryException);
+  auto lenientQuery =
+      SparqlParser::parseQuery(ad_utility::testing::encodedIriManager(),
+                               ad_utility::testing::makeAllocator(), query, {},
+                               SparqlParser::IriValidation::Lenient);
+  EXPECT_EQ(bindCacheKey(lenientQuery), lenientKey);
+
+  auto strictQuery = parseQuery(
+      R"(SELECT * WHERE { BIND(IRI("a") AS ?x) <http://ex/a> ?p ?o })");
+  EXPECT_NE(bindCacheKey(strictQuery), lenientKey);
 }
 
 TEST(ParserTest, parseWithDatasets) {
