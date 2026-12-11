@@ -592,13 +592,16 @@ class RdfStringParser : public Parser {
   // fresh parser that uses the `encodedIriManager` and the `settings`, and
   // return them. If an `inputName` is given, it appears in the messages of
   // parse errors (see `RdfParserBase::setInputName`).
+  // The `initialBaseIri` is the base IRI until the `content` declares its own.
   static std::vector<TurtleTriple> parseTriplesFromString(
       std::string_view content, const EncodedIriManager* encodedIriManager,
       RdfParserSettings settings = {},
-      std::optional<std::string> inputName = std::nullopt) {
+      std::optional<std::string> inputName = std::nullopt,
+      std::optional<qlever::util::ParsedIri> initialBaseIri = std::nullopt) {
     return parseTriplesFromString(
         qlever::parser::ByteBlock(content.begin(), content.end()),
-        encodedIriManager, settings, std::move(inputName));
+        encodedIriManager, settings, std::move(inputName),
+        std::move(initialBaseIri));
   }
 
   // Same as above, but take ownership of the `content` instead of copying it.
@@ -606,11 +609,13 @@ class RdfStringParser : public Parser {
       qlever::parser::ByteBlock&& content,
       const EncodedIriManager* encodedIriManager,
       RdfParserSettings settings = {},
-      std::optional<std::string> inputName = std::nullopt) {
+      std::optional<std::string> inputName = std::nullopt,
+      std::optional<qlever::util::ParsedIri> initialBaseIri = std::nullopt) {
     RdfStringParser parser{encodedIriManager, settings};
     if (inputName.has_value()) {
       parser.setInputName(std::move(inputName.value()));
     }
+    parser.header().baseIri_ = std::move(initialBaseIri);
     parser.setInputStream(std::move(content));
     return parser.parseAndReturnAllTriples();
   }
@@ -803,14 +808,19 @@ class RdfParallelParsingState {
   std::string inputName_;
 
  public:
-  RdfParallelParsingState(const EncodedIriManager* encodedIriManager,
-                          TripleComponent defaultGraphIri,
-                          std::string inputName,
-                          RdfParserSettings settings = {})
+  // The `initialBaseIri` is the base IRI until the input declares its own
+  // (see `initialBaseIriFromSpec`).
+  RdfParallelParsingState(
+      const EncodedIriManager* encodedIriManager,
+      TripleComponent defaultGraphIri, std::string inputName,
+      RdfParserSettings settings = {},
+      std::optional<qlever::util::ParsedIri> initialBaseIri = std::nullopt)
       : encodedIriManager_{encodedIriManager},
         defaultGraphIri_{std::move(defaultGraphIri)},
         settings_{settings},
-        inputName_{std::move(inputName)} {}
+        inputName_{std::move(inputName)} {
+    header_.baseIri_ = std::move(initialBaseIri);
+  }
 
   // Parse the leading `@base`/`@prefix` declarations of the input. Feed the
   // blocks of the input one by one (`nullopt` meaning the end of the input);
@@ -864,6 +874,13 @@ class RdfParallelParsingState {
 // `makeStreamParserForSingleFile` (used by `RdfMultifileParser`) and
 // `RdfAsyncMultifileParser`.
 TripleComponent defaultGraphFromSpec(
+    const qlever::InputFileSpecification& spec);
+
+// Return the initial base IRI of `spec` (see
+// `InputFileSpecification::baseIri_`), or `std::nullopt` if it has none. Throw
+// if it is not absolute. Used by all the parsers that parse an
+// `InputFileSpecification`.
+std::optional<qlever::util::ParsedIri> initialBaseIriFromSpec(
     const qlever::InputFileSpecification& spec);
 
 // This class is an RDF parser that parses multiple files in parallel. Each

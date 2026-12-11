@@ -225,21 +225,27 @@ TEST_F(LoadTest, computeResult) {
   auto Iri = ad_utility::testing::iri;
   auto Literal =
       ad_utility::triple_component::Literal::fromStringRepresentation;
-  expectLoad("<x> <b> <c>", "text/turtle",
-             {{Iri("<x>"), Iri("<b>"), Iri("<c>")}});
+  // Relative IRIs are resolved against the URL from which the data was loaded
+  // (`https://mundhahs.dev`), which is the initial base IRI.
+  auto Rel = [&Iri](std::string_view relativeIri) {
+    return Iri(absl::StrCat("<https://mundhahs.dev/", relativeIri, ">"));
+  };
+  expectLoad("<x> <b> <c>", "text/turtle", {{Rel("x"), Rel("b"), Rel("c")}});
   expectLoad("<x> <b> <c> ; <d> <y>", "text/turtle",
-             {{Iri("<x>"), Iri("<b>"), Iri("<c>")},
-              {Iri("<x>"), Iri("<d>"), Iri("<y>")}});
+             {{Rel("x"), Rel("b"), Rel("c")}, {Rel("x"), Rel("d"), Rel("y")}});
   expectLoad("<x> <b> <c> , <y>", "text/turtle",
-             {{Iri("<x>"), Iri("<b>"), Iri("<c>")},
-              {Iri("<x>"), Iri("<b>"), Iri("<y>")}});
+             {{Rel("x"), Rel("b"), Rel("c")}, {Rel("x"), Rel("b"), Rel("y")}});
   expectLoad("<x> <b> <c> , \"foo\"@en", "text/turtle",
-             {{Iri("<x>"), Iri("<b>"), Iri("<c>")},
-              {Iri("<x>"), Iri("<b>"), Literal("\"foo\"@en")}});
-  expectLoad(
-      "@prefix foo: <http://mundhahs.dev/rdf/> . foo:bar <is-a> <x>",
-      "text/turtle",
-      {{Iri("<http://mundhahs.dev/rdf/bar>"), Iri("<is-a>"), Iri("<x>")}});
+             {{Rel("x"), Rel("b"), Rel("c")},
+              {Rel("x"), Rel("b"), Literal("\"foo\"@en")}});
+  expectLoad("@prefix foo: <http://mundhahs.dev/rdf/> . foo:bar <is-a> <x>",
+             "text/turtle",
+             {{Iri("<http://mundhahs.dev/rdf/bar>"), Rel("is-a"), Rel("x")}});
+  // A base IRI that is declared in the data replaces the initial one.
+  expectLoad("@base <http://other/a/> . <x> <../b> <http://ex/c>",
+             "text/turtle",
+             {{Iri("<http://other/a/x>"), Iri("<http://other/b>"),
+               Iri("<http://ex/c>")}});
 }
 
 // Regression test for https://github.com/ad-freiburg/qlever/issues/3350: Blank
