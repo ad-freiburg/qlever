@@ -127,6 +127,7 @@ class IndexImpl {
   bool keepTempFiles_ = false;
   ad_utility::MemorySize memoryLimitIndexBuilding_ =
       DEFAULT_MEMORY_LIMIT_INDEX_BUILDING;
+  std::optional<ad_utility::MemorySize> memoryLimitVocabularyMerge_;
   ad_utility::MemorySize parserBufferSize_ = DEFAULT_PARSER_BUFFER_SIZE;
   size_t rowsPerBlock_ = DEFAULT_INDEX_ROWS_PER_BLOCK;
   nlohmann::json configurationJson_;
@@ -640,6 +641,12 @@ class IndexImpl {
   }
   const ad_utility::MemorySize& memoryLimitIndexBuilding() const {
     return memoryLimitIndexBuilding_;
+  }
+
+  // The memory limit of the merge of the partial vocabularies, `std::nullopt`
+  // means the `memoryLimitIndexBuilding`.
+  std::optional<ad_utility::MemorySize>& memoryLimitVocabularyMerge() {
+    return memoryLimitVocabularyMerge_;
   }
 
   ad_utility::MemorySize& parserBufferSize() { return parserBufferSize_; }
