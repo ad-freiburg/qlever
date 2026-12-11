@@ -1121,13 +1121,12 @@ TEST(Qlever, makeIndexRebuildConfig) {
                                      HasSubstr("rebuild-previous-index-dir")));
 }
 
-// _____________________________________________________________________________
-// Rebuild an index with WKT literals in a geo vocabulary of their own, without
-// and with a geo cell grid, after updates that add new words to both
-// underlying vocabularies. The rebuilt index must be exactly the index that is
-// built from scratch from the same triples: the same words with the same
-// vocabulary indices, and the same results for queries that read the triples,
-// the precomputed geometry info, and the grid cells.
+// Test that the rebuild of an index with WKT literals in a geo vocabulary of
+// their own, without and with a geo cell grid, after updates that add new words
+// to both underlying vocabularies, gives exactly the index that is built from
+// scratch from the same triples: the same words with the same vocabulary
+// indices, and the same results for queries that read the triples, the
+// precomputed geometry info, and the grid cells.
 #ifndef QLEVER_REDUCED_FEATURE_SET_FOR_CPP17
 TEST(LibQlever, rebuildIndexWithGeoVocabulary) {
   auto cleanup = ad_utility::testing::useFreshWorkingDirectory();
@@ -1275,8 +1274,8 @@ TEST(LibQlever, rebuildIndexWithGeoVocabulary) {
     for (size_t i = 0; i < n; i += 2) {
       triples.merge(first(i));
     }
-    // NOTE: With a literal with a language tag, the vocabulary of the initial
-    // index has the internal words that an update adds otherwise.
+    // Add a literal with a language tag (the vocabulary of the initial index
+    // then has the internal words that an update adds otherwise).
     triples.insert("<s00> <name> \"null\"@de .");
     auto engineConfig = build(triples, c, absl::StrCat("rebuild-", name));
     Qlever engine{engineConfig};

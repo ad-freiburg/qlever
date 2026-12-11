@@ -893,11 +893,12 @@ TEST(IndexRebuilder, materializeToIndexNoLogFileName) {
                ad_utility::Exception);
 }
 
-// With several underlying vocabularies (see `SplitVocabulary`), the index of
-// a word only grows by the number of words that are inserted before it into
-// its own underlying vocabulary. With a geo cell grid, the grid cell in the
-// bits above the position stays as it is. The end-to-end test for the rebuild
-// of such an index is `LibQlever.rebuildIndexWithGeoVocabulary`.
+// Test that with several underlying vocabularies (see `SplitVocabulary`), the
+// index of a word only grows by the number of words that are inserted before
+// it into its own underlying vocabulary, and that with a geo cell grid, the
+// grid cell in the bits above the position stays as it is. The end-to-end test
+// for the rebuild of such an index is
+// `LibQlever.rebuildIndexWithGeoVocabulary`.
 TEST(IndexRebuilder, remapVocabIdWithSubVocabularies) {
   // The topmost bit of an index says to which of two underlying vocabularies
   // the word belongs.
