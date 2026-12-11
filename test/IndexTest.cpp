@@ -1455,6 +1455,7 @@ TEST(IndexImpl, loadConfigFromOldIndex) {
   other.numDistinctSubjectPredicatePairs_ = 42;
   // The order of the vocabulary is taken from the existing index.
   other.codepointOrder_ = true;
+  other.legacyIriOrder_ = true;
   nlohmann::json stats;
 
   Index::NumNormalAndInternal numTriples{42, 1337};
@@ -1488,6 +1489,7 @@ TEST(IndexImpl, loadConfigFromOldIndex) {
   stats["geo-point-encoding"] =
       ad_utility::GeoPointEncoding{GeoPoint::encoding()};
   stats["has-icu-support"] = false;
+  stats["iris-sorted-without-closing-bracket"] = false;
 
   std::string jsonFile = onDiskBase + CONFIGURATION_FILE;
   std::ifstream in{jsonFile};
@@ -1598,6 +1600,41 @@ TEST(IndexImpl, codepointOrder) {
   EXPECT_LT(getVocabIndex("\"Z\""), getVocabIndex("\"a\""));
 }
 
+// Test that a new index compares IRIs without their closing `>`, records this
+// in its configuration, and that an index without this entry is loaded with the
+// legacy order that compares the full IRIs.
+TEST(IndexImpl, iriOrderWithoutClosingBracket) {
+  for (bool codepointOrder : {false, true}) {
+    TestIndexConfig config{
+        "<s> <p> <x/1> . <s> <p> <x/10> . <s> <p> <x/a> . <s> <p> <x/a/b> ."};
+    config.codepointOrder = codepointOrder;
+    auto index = makeTestIndex(std::move(config));
+    auto& impl = index.getImpl();
+    // NOTE: `makeTestIndex` loads the index from disk, so this also checks that
+    // the order is detected when the index is loaded.
+    EXPECT_FALSE(impl.usesLegacyIriOrder());
+    EXPECT_FALSE(impl.getVocab().getCaseComparator().usesLegacyIriOrder());
+    EXPECT_EQ(impl.configurationJson()["iris-sorted-without-closing-bracket"],
+              true);
+
+    // An IRI comes before the IRIs that it is a prefix of.
+    auto getVocabIndex = [&impl](const std::string& word) {
+      VocabIndex idx;
+      EXPECT_TRUE(impl.getVocab().getId(word, &idx)) << word;
+      return idx;
+    };
+    EXPECT_LT(getVocabIndex("<x/1>"), getVocabIndex("<x/10>"));
+    EXPECT_LT(getVocabIndex("<x/a>"), getVocabIndex("<x/a/b>"));
+
+    // An index without the entry uses the legacy order.
+    auto legacyConfig = impl.configurationJson();
+    legacyConfig.erase("iris-sorted-without-closing-bracket");
+    impl.applyConfiguration(legacyConfig);
+    EXPECT_TRUE(impl.usesLegacyIriOrder());
+    EXPECT_TRUE(impl.getVocab().getCaseComparator().usesLegacyIriOrder());
+  }
+}
+
 namespace {
 // Return a minimal configuration (index metadata) that
 // `IndexImpl::applyConfiguration` accepts. The tests below tamper with single
@@ -1609,6 +1646,7 @@ nlohmann::json minimalValidConfiguration() {
   configuration["index-format-version"] = qlever::indexFormatVersion;
   configuration["geo-point-encoding"] = "z-order";
   configuration["has-icu-support"] = ad_utility::useICUDefault;
+  configuration["iris-sorted-without-closing-bracket"] = true;
   configuration["locale"]["language"] = "en";
   configuration["locale"]["country"] = "US";
   configuration["locale"]["ignore-punctuation"] = false;

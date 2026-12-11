@@ -216,9 +216,15 @@ class Vocabulary {
 
   // Set the locale according to which the words are compared. If
   // `codepointOrder` is true, the words are compared by their Unicode
-  // codepoints instead (see `LocaleManagerICU`).
+  // codepoints instead (see `LocaleManagerICU`). If `legacyIriOrder` is true,
+  // IRIs are compared including their closing `>` (see
+  // `TripleComponentComparatorImpl`, the text vocabulary ignores it).
+  //
+  // TODO<RobinTF> Drop `legacyIriOrder` as soon as we make the next breaking
+  // change to the index format.
   void setLocale(const std::string& language, const std::string& country,
-                 bool ignorePunctuation, bool codepointOrder = false);
+                 bool ignorePunctuation, bool codepointOrder = false,
+                 bool legacyIriOrder = false);
 
   // _____________________________________________________________________
   const ComparatorType& getCaseComparator() const {

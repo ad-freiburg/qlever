@@ -253,6 +253,15 @@ class IndexImpl {
   // `setCodepointOrderForIndexBuilding`).
   bool codepointOrderForIndexBuilding_ = false;
 
+  // If true, IRIs in the vocabulary are compared including their closing `>`
+  // (see `TripleComponentComparatorImpl`). A new index never uses this order,
+  // an index is loaded with it iff its configuration has no
+  // `IRIS_SORTED_WITHOUT_CLOSING_BRACKET_KEY`.
+  //
+  // TODO<RobinTF> Drop this flag as soon as we make the next breaking change
+  // to the index format.
+  bool legacyIriOrder_ = false;
+
   // Compiled regexes for IRIs that should be treated as blank nodes during
   // index building (only relevant during index building). Set (and compiled
   // from their string representation) via `setBlankNodeIriRegexes`.
@@ -506,6 +515,10 @@ class IndexImpl {
   // Return true iff the vocabulary is sorted by Unicode codepoints (see
   // `codepointOrder_`).
   bool usesCodepointOrder() const { return codepointOrder_; }
+
+  // Return true iff IRIs in the vocabulary are compared including their
+  // closing `>` (see `legacyIriOrder_`).
+  bool usesLegacyIriOrder() const { return legacyIriOrder_; }
 
   // Set the normalization of the words of the `ql:has-word` triples; see
   // `ad_utility::HasWordNormalization` for details.

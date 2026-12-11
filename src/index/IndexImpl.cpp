@@ -1468,6 +1468,9 @@ void IndexImpl::writeConfiguration() const {
   // codepoints (`false`), see `applyConfiguration` for how this is used when
   // the index is loaded.
   configuration[HAS_ICU_SUPPORT_KEY] = !codepointOrder_;
+  // Record whether IRIs are compared without their closing `>` (see
+  // `legacyIriOrder_`).
+  configuration[IRIS_SORTED_WITHOUT_CLOSING_BRACKET_KEY] = !legacyIriOrder_;
   // Write the file atomically, so that a failure while it is written (for
   // example when it is rewritten for an existing index that a text index is
   // added to) does not leave an index that cannot be loaded anymore.
@@ -1700,6 +1703,16 @@ void IndexImpl::applyConfiguration(const nlohmann::json& configuration) {
                 << std::endl;
   }
 
+  // Indexes built before the key existed compare IRIs including their closing
+  // `>` (see `legacyIriOrder_`).
+  legacyIriOrder_ =
+      !configurationJson_.value(IRIS_SORTED_WITHOUT_CLOSING_BRACKET_KEY, false);
+  if (legacyIriOrder_) {
+    AD_LOG_INFO << "The IRIs in the vocabulary of this index are sorted "
+                   "including their closing `>` (legacy order)"
+                << std::endl;
+  }
+
   if (configurationJson_.find("prefixes-external") !=
       configurationJson_.end()) {
     vocab_.initializeExternalizePrefixes(
@@ -1715,7 +1728,8 @@ void IndexImpl::applyConfiguration(const nlohmann::json& configuration) {
     std::string lang{configurationJson_["locale"]["language"]};
     std::string country{configurationJson_["locale"]["country"]};
     bool ignorePunctuation{configurationJson_["locale"]["ignore-punctuation"]};
-    vocab_.setLocale(lang, country, ignorePunctuation, codepointOrder_);
+    vocab_.setLocale(lang, country, ignorePunctuation, codepointOrder_,
+                     legacyIriOrder_);
     textVocab_.setLocale(lang, country, ignorePunctuation, codepointOrder_);
   } else {
     AD_LOG_ERROR
@@ -1994,7 +2008,10 @@ void IndexImpl::readIndexBuilderSettings() {
                      "the locale is only used for the conversion to lowercase"
                   << std::endl;
     }
-    vocab_.setLocale(lang, country, ignorePunctuation, codepointOrder_);
+    // A new index always compares IRIs without their closing `>`.
+    legacyIriOrder_ = false;
+    vocab_.setLocale(lang, country, ignorePunctuation, codepointOrder_,
+                     legacyIriOrder_);
     textVocab_.setLocale(lang, country, ignorePunctuation, codepointOrder_);
     configurationJson_["locale"]["language"] = lang;
     configurationJson_["locale"]["country"] = country;
@@ -2003,6 +2020,8 @@ void IndexImpl::readIndexBuilderSettings() {
     // by `writeConfiguration`), because the configuration is also used
     // directly, for example, as the metadata of a blob.
     configurationJson_[HAS_ICU_SUPPORT_KEY] = !codepointOrder_;
+    configurationJson_[IRIS_SORTED_WITHOUT_CLOSING_BRACKET_KEY] =
+        !legacyIriOrder_;
   }
 
   if (j.find("languages-internal") != j.end()) {
@@ -2568,6 +2587,7 @@ void IndexImpl::loadConfigFromOldIndex(const std::string& newName,
   // The rebuilt index keeps the order of the vocabulary of the existing index
   // (`writeConfiguration` writes it).
   codepointOrder_ = other.codepointOrder_;
+  legacyIriOrder_ = other.legacyIriOrder_;
   writeConfiguration();
 }
 

@@ -286,6 +286,16 @@ constexpr inline std::string_view DATE_OF_INDEX_BUILD_KEY =
 // ICU (Unicode) support.
 constexpr inline std::string_view HAS_ICU_SUPPORT_KEY = "has-icu-support";
 
+// The key in the index configuration that records whether IRIs in the
+// vocabulary are compared without their closing `>` (so that an IRI comes
+// before all IRIs that it is a prefix of, as SPARQL requires). Indexes without
+// this key compare the full IRI (see `TripleComponentComparatorImpl`).
+//
+// TODO<RobinTF> Drop this key and always compare IRIs without the closing `>`
+// as soon as we make the next breaking change to the index format.
+constexpr inline std::string_view IRIS_SORTED_WITHOUT_CLOSING_BRACKET_KEY =
+    "iris-sorted-without-closing-bracket";
+
 // The datetime format used for the `date-of-index-build` entry in the index
 // configuration (the time when the build started), e.g.
 // `2026-07-12T14:03:52Z` (UTC).

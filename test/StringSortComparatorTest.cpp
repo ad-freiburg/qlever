@@ -344,3 +344,92 @@ TEST(StringSortComparatorNoICU, TripleComponentComparator) {
   EXPECT_FALSE(
       comp.isLessInTotalWithExternalFlag("\"beta\"", false, "\"beta\"", true));
 }
+
+// By default, IRIs are compared without their closing `>`, so that an IRI comes
+// before the IRIs that it is a prefix of (as SPARQL requires). With
+// `legacyIriOrder`, the full IRI is compared, which is the order of indexes
+// built before.
+TEST(StringSortComparatorTest, IriOrderWithoutClosingBracket) {
+  // Expect that `comp` sorts the words strictly in the order of `expected`.
+  auto expectOrder = [](const auto& comp, std::vector<std::string> expected,
+                        source_location l = AD_CURRENT_SOURCE_LOC()) {
+    auto trace = generateLocationTrace(l);
+    using L = LocaleManagerBase::Level;
+    for (auto level : {L::PRIMARY, L::IDENTICAL, L::TOTAL}) {
+      for (size_t i = 0; i + 1 < expected.size(); ++i) {
+        EXPECT_TRUE(comp(expected[i], expected[i + 1], level))
+            << expected[i] << " " << expected[i + 1];
+        EXPECT_FALSE(comp(expected[i + 1], expected[i], level))
+            << expected[i + 1] << " " << expected[i];
+      }
+    }
+  };
+  std::vector<std::string> numbers{"<x/1>", "<x/10>", "<x/100>"};
+  // NOTE: `-` comes before `/` in both the codepoint order and the ICU
+  // collation.
+  std::vector<std::string> punctuation{"<x/a>", "<x/a-b>", "<x/a/b>", "<x/ab>"};
+
+  auto test = [&](const auto& comp, const auto& legacyComp,
+                  std::vector<std::string> legacyNumbers,
+                  std::vector<std::string> legacyPunctuation) {
+    EXPECT_FALSE(comp.usesLegacyIriOrder());
+    EXPECT_TRUE(legacyComp.usesLegacyIriOrder());
+    expectOrder(comp, numbers);
+    expectOrder(comp, punctuation);
+    expectOrder(legacyComp, legacyNumbers);
+    expectOrder(legacyComp, legacyPunctuation);
+    // Only the closing `>` of IRIs is ignored, IRIs still come after literals.
+    expectOrder(comp, {"\"x/1\"", "<x/1>"});
+  };
+
+  // Codepoint order: `>` (0x3E) comes after the digits, `-`, and `/`.
+  using NoIcu = TripleComponentComparatorNoICU;
+  test(NoIcu("en", "US", false), NoIcu("en", "US", false, true, true),
+       {"<x/100>", "<x/10>", "<x/1>"},
+       {"<x/a-b>", "<x/a/b>", "<x/a>", "<x/ab>"});
+
+#ifndef QLEVER_NO_UNICODE
+  // ICU collation (the default): `>` is a symbol, which comes after
+  // punctuation, but before digits and letters.
+  using Icu = TripleComponentComparatorImpl<LocaleManagerICU>;
+  test(Icu("en", "US", false), Icu("en", "US", false, false, true), numbers,
+       {"<x/a-b>", "<x/a/b>", "<x/a>", "<x/ab>"});
+  // The codepoint order of a binary with ICU is the same as without ICU.
+  test(Icu("en", "US", false, true), Icu("en", "US", false, true, true),
+       {"<x/100>", "<x/10>", "<x/1>"},
+       {"<x/a-b>", "<x/a/b>", "<x/a>", "<x/ab>"});
+#endif  // QLEVER_NO_UNICODE
+}
+
+// A prefix keeps a trailing `>`, and the IRIs of the vocabulary are compared
+// without their closing `>`. The range of an IRI prefix therefore contains the
+// IRIs whose string (as returned by `STR`) starts with the prefix, so a prefix
+// that ends with `>` matches no IRI. With the legacy order, it matches the IRI
+// that it equals.
+TEST(StringSortComparatorTest, IriPrefixKeepsTrailingBracket) {
+  using L = LocaleManagerBase::Level;
+  auto test = [](const auto& comp, const auto& legacyComp) {
+    // Return true iff `word` is in the range of `prefix` according to `c`.
+    auto inRange = [](const auto& c, std::string_view word,
+                      std::string_view prefix) {
+      auto lower = c.transformPrefix(prefix, L::PRIMARY);
+      auto upper = c.transformToFirstPossibleBiggerValue(prefix, L::PRIMARY);
+      return !c(word, lower, L::PRIMARY) && c(word, upper, L::PRIMARY);
+    };
+    for (std::string_view word : {"<x/a>", "<x/a/b>", "<x/ab>"}) {
+      EXPECT_FALSE(inRange(comp, word, "<x/a>")) << word;
+      EXPECT_TRUE(inRange(comp, word, "<x/a")) << word;
+    }
+    EXPECT_FALSE(inRange(comp, "<x/b>", "<x/a"));
+
+    EXPECT_TRUE(inRange(legacyComp, "<x/a>", "<x/a>"));
+    EXPECT_FALSE(inRange(legacyComp, "<x/a/b>", "<x/a>"));
+    EXPECT_FALSE(inRange(legacyComp, "<x/ab>", "<x/a>"));
+  };
+  using NoIcu = TripleComponentComparatorNoICU;
+  test(NoIcu("en", "US", false), NoIcu("en", "US", false, true, true));
+#ifndef QLEVER_NO_UNICODE
+  using Icu = TripleComponentComparatorImpl<LocaleManagerICU>;
+  test(Icu("en", "US", false), Icu("en", "US", false, false, true));
+#endif  // QLEVER_NO_UNICODE
+}
