@@ -46,9 +46,11 @@ BlankNodeBlocks flattenBlankNodeBlocks(const OwnedBlocks& ownedBlocks);
 
 // Everything that is needed to read the permutations of the old index (with
 // the delta triples applied) and to remap their `Id`s to those of the new
-// index. All the referenced objects have to outlive the `RemappingContext` and
-// everything that is read with it. The `RemappingContext` itself also has to
-// outlive all the ranges that are read with it.
+// index.
+//
+// NOTE:
+// The ranges returned by the member functions refer to the `RemappingContext`
+// and to the objects it refers to. All of them have to outlive these ranges.
 struct RemappingContext {
   // The delta triples of the old index.
   const LocatedTriplesSharedState& locatedTriplesSharedState_;
@@ -60,18 +62,21 @@ struct RemappingContext {
   // The blocks of blank node indices that are in use, see
   // `flattenBlankNodeBlocks`.
   const BlankNodeBlocks& blankNodeBlocks_;
-  // The lower bound for the blank node indices of the new index.
+  // The smallest blank node index that was allocated at runtime. The blank
+  // node indices below it are part of the old index itself (without the delta
+  // triples) and stay as they are.
   uint64_t minBlankNodeIndex_;
+  // The handle for cancelling the reading of the old index.
   const ad_utility::SharedCancellationHandle& cancellationHandle_;
   // The executor on which the blocks are read.
   qlever::Executor executor_;
 
-  // Create a copy of the given `permutation` scanned according to
-  // `blockMetadataRanges`, where all local vocab `Id`s are remapped according
-  // to `localVocabMapping_` and all vocab `Id`s are remapped according to
-  // `insertionPositions_` to create a new index where all of these values are
-  // all vocab `Id`s in the new vocabulary. The blocks are read on the
-  // `executor_`.
+  // Read the blocks of the given `permutation` according to
+  // `blockMetadataRanges` and remap their `Id`s to those of the new index. The
+  // local vocab `Id`s are remapped according to `localVocabMapping_` and the
+  // vocab `Id`s according to `insertionPositions_` (both become vocab `Id`s of
+  // the new vocabulary). The blank node `Id`s are remapped according to
+  // `blankNodeBlocks_`. The blocks are read on the `executor_`.
   ad_utility::InputRangeTypeErased<IdTableStatic<0>> readIndexAndRemap(
       const Permutation& permutation,
       const BlockMetadataRanges& blockMetadataRanges,

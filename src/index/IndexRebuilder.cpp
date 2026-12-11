@@ -574,7 +574,10 @@ indexRebuilder::IndexRebuildMapping materializeToIndex(
   }
   namespace net = boost::asio;
 
-  // NOTE: Like the `exceptionCollector` below, the `remappingContext` must be
+  // Bundle the state that the writer tasks of all permutations share.
+  //
+  // NOTE:
+  // Like the `exceptionCollector` below, the `remappingContext` must be
   // declared before `threadPool`, because the workers refer to it.
   RemappingContext remappingContext{locatedTriplesSharedState,
                                     localVocabMapping,
