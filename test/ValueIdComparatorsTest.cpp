@@ -274,15 +274,21 @@ TEST_F(ValueIdComparators, IndexTypes) {
 // those that are written as "0" and "1" and are sorted after `false` and
 // `true` (see issue #4052).
 TEST_F(ValueIdComparators, Bool) {
+  // Random IDs of all datatypes, plus three copies of each of the four
+  // booleans `false`, `true`, "0", and "1".
+  auto f = ValueId::makeFromBool(false);
+  auto t = ValueId::makeFromBool(true);
+  auto zero = ValueId::makeBoolFromZeroOrOne(false);
+  auto one = ValueId::makeBoolFromZeroOrOne(true);
+  std::array bools{f, t, zero, one};
   auto ids = makeRandomIds();
-  std::array bools{ValueId::makeFromBool(false), ValueId::makeFromBool(true),
-                   ValueId::makeBoolFromZeroOrOne(false),
-                   ValueId::makeBoolFromZeroOrOne(true)};
   for (size_t i = 0; i < 3; ++i) {
     ql::ranges::copy(bools, std::back_inserter(ids));
   }
   ql::ranges::sort(ids, compareByBits);
 
+  // For each of the four booleans and each comparison, the ranges contain
+  // exactly the booleans for which the comparison of the values is true.
   auto isTypeMatching = [](ValueId id) {
     return id.getDatatype() == Datatype::Bool;
   };
@@ -294,11 +300,9 @@ TEST_F(ValueIdComparators, Bool) {
                        applyComparator);
   }
 
-  // The examples from issue #4052.
-  auto t = ValueId::makeFromBool(true);
-  auto f = ValueId::makeFromBool(false);
-  auto one = ValueId::makeBoolFromZeroOrOne(true);
-  std::vector sorted{f, t, ValueId::makeBoolFromZeroOrOne(false), one};
+  // The examples from issue #4052: `= true` and `> false` both yield `true`
+  // and "1", but not "0".
+  std::vector sorted{f, t, zero, one};
   using Ranges = std::vector<std::pair<std::vector<ValueId>::iterator,
                                        std::vector<ValueId>::iterator>>;
   auto it = sorted.begin();

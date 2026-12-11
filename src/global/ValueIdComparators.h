@@ -343,9 +343,12 @@ inline std::vector<std::pair<RandomIt, RandomIt>> getRangesForBool(
 
 // Helper function: Sort the non-overlapping ranges in `input` by the first
 // element. If `removeEmptyRanges` is true, also remove the empty ranges and
-// merge directly adjacent ranges. Otherwise, adjacent ranges are kept apart:
-// the prefilter on block boundaries needs them, e.g. for a block from `true` to
-// "1", the ranges for `= true` are adjacent but the block may contain "0".
+// merge directly adjacent ranges.
+//
+// NOTE: With `removeEmptyRanges == false`, adjacent ranges are kept apart,
+// because the prefilter on the block boundaries needs the position where one
+// range ends and the next one begins. For example, for a block from `true` to
+// "1", the two ranges for `= true` are adjacent, but the block may contain "0".
 template <typename RandomIt>
 auto simplifyRanges(std::vector<std::pair<RandomIt, RandomIt>> input,
                     bool removeEmptyRanges = true) {
@@ -381,7 +384,8 @@ auto simplifyRanges(std::vector<std::pair<RandomIt, RandomIt>> input,
 // 3. The datatype of x and `valueId` are compatible.
 //
 // When setting the flag argument `removeEmptyRanges` to false, empty ranges
-// [`begin`, `end`] where `begin` is equal to `end` will not be discarded.
+// [`begin`, `end`] where `begin` is equal to `end` will not be discarded, and
+// directly adjacent ranges will not be merged (see `detail::simplifyRanges`).
 template <typename RandomIt>
 inline std::vector<std::pair<RandomIt, RandomIt>> getRangesForId(
     RandomIt begin, RandomIt end, ValueId valueId, Comparison comparison,

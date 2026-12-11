@@ -603,7 +603,8 @@ class PrefilterExpressionOnMetadataTest : public ::testing::Test {
     ASSERT_EQ(toVec(expr->evaluate(indexImpl, dateBlocks, 2)), expected);
   }
 
-  // Simple `ASSERT_EQ` on `negIntBlocks` / `negDoubleBlocks`.
+  // Simple `ASSERT_EQ` on the given `testBlocks` (for example `negIntBlocks`,
+  // `negDoubleBlocks`, or `boolBlocks`).
   auto makeTestNegativeBoundary(
       std::unique_ptr<PrefilterExpression> expr,
       const std::vector<CompressedBlockMetadata>& testBlocks,
@@ -853,7 +854,6 @@ TEST_F(PrefilterExpressionOnMetadataTest, testNegativeNumberBoundaryBlocks) {
   makeTestNegativeBoundary(eq(DoubleId(70.0)), negDoubleBlocks, {bNegDouble3});
 }
 
-//______________________________________________________________________________
 // Test the prefiltering of blocks of booleans, some of which are written as "0"
 // and "1" and are therefore sorted after `false` and `true` (see issue #4052).
 TEST_F(PrefilterExpressionOnMetadataTest, testZeroOrOneBooleans) {
