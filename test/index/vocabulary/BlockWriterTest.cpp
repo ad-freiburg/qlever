@@ -338,6 +338,7 @@ TEST(GeoBlockWriter, sameFilesAndIndicesWithGrid) {
   {
     GV vocabulary;
     vocabulary.setGeoCellGrid(grid);
+    vocabulary.setBuildGeometryStore(true);
     auto writer = vocabulary.makeDiskWriterPtr(filenameA);
     for (const auto& [word, isExternal] : words) {
       indicesA.push_back((*writer)(word, isExternal));
@@ -350,6 +351,7 @@ TEST(GeoBlockWriter, sameFilesAndIndicesWithGrid) {
   {
     GV vocabulary;
     vocabulary.setGeoCellGrid(grid);
+    vocabulary.setBuildGeometryStore(true);
     SingleVocabularyParallelWriter writer{
         vocabulary.makeBlockWriterPtr(filenameB)};
     indicesB = writeInBlocks(writer, words);
