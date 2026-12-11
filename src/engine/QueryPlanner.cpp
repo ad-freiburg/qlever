@@ -1219,8 +1219,8 @@ ParsedQuery::GraphPattern QueryPlanner::seedFromPropertyPath(
             return seedFromNegated(left, children, right);
           case SEQUENCE:
             return seedFromSequence(left, children, right);
-          default:
-            AD_FAIL();
+          default:      // LCOV_EXCL_LINE
+            AD_FAIL();  // LCOV_EXCL_LINE
         }
       },
       [this, &left, &right](const PropertyPath& basePath, size_t min,

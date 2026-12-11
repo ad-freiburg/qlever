@@ -37,7 +37,7 @@ inline ComparisonResult fromBool(bool b) {
 // Convert a `ComparisonResult` to a `ValueId`.
 inline ValueId toValueId(ComparisonResult comparisonResult) {
   using enum ComparisonResult;
-  switch (comparisonResult) {
+  switch (comparisonResult) {  // LCOV_EXCL_BR_LINE
     case False:
       return ValueId::makeFromBool(false);
     case True:
@@ -45,7 +45,7 @@ inline ValueId toValueId(ComparisonResult comparisonResult) {
     case Undef:
       return ValueId::makeUndefined();
   }
-  AD_FAIL();
+  AD_FAIL();  // LCOV_EXCL_LINE
 }
 
 // Compares two `ValueId`s directly on the underlying representation. Note
@@ -356,7 +356,7 @@ template <typename RandomIt>
 inline std::vector<std::pair<RandomIt, RandomIt>> getRangesForId(
     RandomIt begin, RandomIt end, ValueId valueId, Comparison comparison,
     bool removeEmptyRanges = true) {
-  switch (valueId.getDatatype()) {
+  switch (valueId.getDatatype()) {  // LCOV_EXCL_BR_LINE
     case Datatype::Double:
       return detail::simplifyRanges(
           detail::getRangesForIntsAndDoubles(begin, end, valueId.getDouble(),
@@ -403,7 +403,7 @@ inline std::vector<std::pair<RandomIt, RandomIt>> getRangesForId(
           detail::getRangesForIndexTypes(begin, end, valueId, comparison),
           removeEmptyRanges);
   }
-  AD_FAIL();
+  AD_FAIL();  // LCOV_EXCL_LINE
 }
 
 namespace detail {

@@ -66,6 +66,7 @@ jobs:
       run: |
         sudo apt install -y llvm-${{env.compiler-version}}
         sudo apt install mold
+        sudo apt install -y lcov
     - name: Show path
       run: |
         which llvm-profdata-${{env.compiler-version}}
@@ -98,7 +99,11 @@ jobs:
         # `llvm-cov` only warns about a nonexistent source filter, and then reports everything.
         test -d "${{github.workspace}}/src"
         llvm-profdata-${{env.compiler-version}} merge -sparse *.profraw -o default.profdata
-        llvm-cov-${{env.compiler-version}} export ./QLeverAllUnitTestsMain --format=lcov --instr-profile ./default.profdata --ignore-filename-regex="/generated/" "${{github.workspace}}/src" > ./coverage.lcov
+        llvm-cov-${{env.compiler-version}} export ./QLeverAllUnitTestsMain --format=lcov --instr-profile ./default.profdata --ignore-filename-regex="/generated/" "${{github.workspace}}/src" > ./coverage-unfiltered.lcov
+        # Apply the exclusion markers in the sources (`LCOV_EXCL_LINE`,
+        # `LCOV_EXCL_BR_LINE`, `LCOV_EXCL_START`/`LCOV_EXCL_STOP`), which
+        # neither `llvm-cov` nor Codecov evaluate, see `src/util/Coverage.h`.
+        lcov --add-tracefile ./coverage-unfiltered.lcov --branch-coverage --filter region,branch_region --output-file ./coverage.lcov
 
 # Only upload the coverage directly if this is not a pull request. In this
 # case we are on the master branch and have access to the Codecov token.

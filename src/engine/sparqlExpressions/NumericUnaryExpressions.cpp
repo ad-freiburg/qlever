@@ -14,7 +14,7 @@ namespace detail {
 struct UnaryNegate {
   Id operator()(TernaryBool a) const {
     using enum TernaryBool;
-    switch (a) {
+    switch (a) {  // LCOV_EXCL_BR_LINE
       case True:
         return Id::makeFromBool(false);
       case False:
@@ -22,7 +22,7 @@ struct UnaryNegate {
       case Undef:
         return Id::makeUndefined();
     }
-    AD_FAIL();
+    AD_FAIL();  // LCOV_EXCL_LINE
   }
 };
 
