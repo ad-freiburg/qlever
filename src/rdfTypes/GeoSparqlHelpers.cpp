@@ -1,11 +1,16 @@
-// Copyright 2025, University of Freiburg,
-// Chair of Algorithms and Data Structures
-// Authors: Hannah Bast <bast@cs.uni-freiburg.de>,
-//          Christoph Ullinger <ullingec@cs.uni-freiburg.de>
+// Copyright 2025 - 2026 The QLever Authors, in particular:
+//
+// 2025 - 2026 Hannah Bast <bast@cs.uni-freiburg.de>, UFR
+// 2025 - 2026 Christoph Ullinger <ullingec@cs.uni-freiburg.de>, UFR
+// 2026 Yannik Schnell github@yarox-1, UFR
+//
+// UFR = University of Freiburg, Chair of Algorithms and Data Structures
+//
+// You may not use this file except in compliance with the Apache 2.0 License,
+// which can be found in the `LICENSE` file at the root of the QLever project.
 
 #include "rdfTypes/GeoSparqlHelpers.h"
 
-#include <absl/strings/charconv.h>
 #include <s2/s2earth.h>
 #include <s2/s2point.h>
 
@@ -50,29 +55,32 @@ namespace detail {
 // projecting it to Web Mercator.
 static constexpr double webMercatorMaxLatitude = 85.05112878;
 
-static constexpr auto wktPointRegex = ctll::fixed_string(
-    "^\\s*[Pp][Oo][Ii][Nn][Tt]\\s*\\(\\s*"
-    "(-?[0-9]+|-?[0-9]+\\.[0-9]+)"
-    "\\s+"
-    "(-?[0-9]+|-?[0-9]+\\.[0-9]+)"
-    "\\s*\\)\\s*$");
+// Parse a single WKT point and return a pair of longitude and latitude. This
+// function only accepts points in `defaultCrs` (CRS84). If the given string
+// does not parse as a WKT point, a pair of `invalidCoordinate` is returned.
+std::pair<double, double> parseWktPoint(const std::string& point) {
+  static constexpr std::pair<double, double> invalid{invalidCoordinate,
+                                                     invalidCoordinate};
 
-// Parse a single WKT point and returns a pair of longitude and latitude. If
-// the given string does not parse as a WKT point, a pair of `invalidCoordinate`
-// is returned.
-std::pair<double, double> parseWktPoint(const std::string_view point) {
-  double lng = invalidCoordinate, lat = invalidCoordinate;
-  if (auto match = ctre::search<wktPointRegex>(point)) {
-    std::string_view lng_sv = match.get<1>();
-    std::string_view lat_sv = match.get<2>();
-    absl::from_chars(lng_sv.data(), lng_sv.data() + lng_sv.size(), lng);
-    absl::from_chars(lat_sv.data(), lat_sv.data() + lat_sv.size(), lat);
-    // This should never happen: if the regex matches, then each of the two
-    // coordinate strings should also parse to a double.
-    AD_CORRECTNESS_CHECK(!std::isnan(lng));
-    AD_CORRECTNESS_CHECK(!std::isnan(lat));
+  auto c = point.c_str();
+  ::util::geo::CRSType sourceCrs = ::util::geo::getCRSType(c, &c);
+  if (sourceCrs == defaultCrs) {
+    ::util::geo::WKTType wktType = ::util::geo::getWKTType(c, &c);
+    if (wktType == ::util::geo::WKTType::POINT) {
+      try {
+        auto utilPoint = ::util::geo::pointFromWKT<double>(c, &c, true);
+        if (utilPoint.empty()) {
+          return invalid;
+        } else {
+          return std::pair(utilPoint.getX(), utilPoint.getY());
+        }
+      } catch (const ::util::geo::WKTParseException&) {
+        // Strict `util` parsing in `pointFromWKT` will cause an exception
+        // for invalid WKTs. In that case return `invalidCoordinate`s.
+      }
+    }
   }
-  return std::pair(lng, lat);
+  return invalid;
 }
 
 // Compute distance (in km) between two WKT points.
