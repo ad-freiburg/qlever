@@ -186,7 +186,7 @@ inline std::vector<std::pair<RandomIt, RandomIt>> getRangesForDouble(
 
   auto beginOfNans = std::lower_bound(
       begin, end, true, [&doubleIdIsNegative](ValueId id, bool) {
-        return !doubleIdIsNegative(id) && !std::isnan(id.getDouble());
+        return !doubleIdIsNegative(id) && !id.isNaN();
       });
   auto beginOfNegatives = std::lower_bound(
       begin, end, true, [&doubleIdIsNegative](ValueId id, bool) {

@@ -247,8 +247,8 @@ set(CMAKE_CXX_FLAGS_ASAN
         FORCE)
 
 # Add colored output for Ninja. Use per-language compiler-ID generator expressions so that
-# flags are only passed to the compiler that actually supports them (e.g. uriparser can be
-# compiled by /usr/bin/cc even when the main build uses Clang).
+# flags are only passed to the compiler that actually supports them (e.g. a C dependency can
+# be compiled by /usr/bin/cc even when the main build uses Clang).
 if ("${CMAKE_GENERATOR}" STREQUAL "Ninja")
     add_compile_options(
         $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:GNU>>:-fdiagnostics-color=always>
@@ -304,6 +304,24 @@ FetchContent_Declare(
         EXCLUDE_FROM_ALL
 )
 
+################################
+# YAML-CPP
+################################
+# Used for the config of the blob diff workflow (see `BlobDiffConfig`). Only the
+# library is needed, not the tools, the tests, or the install targets.
+set(YAML_CPP_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
+set(YAML_CPP_BUILD_CONTRIB OFF CACHE BOOL "" FORCE)
+set(YAML_CPP_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(YAML_CPP_INSTALL OFF CACHE BOOL "" FORCE)
+set(YAML_CPP_FORMAT_SOURCE OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(
+        yaml-cpp
+        URL https://github.com/jbeder/yaml-cpp/archive/refs/tags/yaml-cpp-0.9.0.tar.gz
+        URL_HASH SHA256=25cb043240f828a8c51beb830569634bc7ac603978e0f69d6b63558dadefd49a
+        SYSTEM
+        EXCLUDE_FROM_ALL
+)
+
 ###############################
 # ANTLR CPP RUNTIME FOR THE SPARQL PARSER
 ###############################
@@ -344,7 +362,7 @@ FetchContent_Declare(
 FetchContent_Declare(
         spatialjoin
         GIT_REPOSITORY https://github.com/ad-freiburg/spatialjoin
-        GIT_TAG 17a7cfd817e1189a8a27562a03e176cda98ae872
+        GIT_TAG 9d8ff6f0925d52ca77c32160d3f4ac70dff8a1d1
         SYSTEM
         EXCLUDE_FROM_ALL
 )
@@ -473,7 +491,7 @@ function(qlever_target_link_libraries target)
             absl::hash absl::synchronization
             re2 OpenSSL::SSL OpenSSL::Crypto GTest::gtest GTest::gmock
             fsst nlohmann_json::nlohmann_json Boost::container
-            ${QLEVER_BOOST_FILESYSTEM_LIB} uriparser)
+            ${QLEVER_BOOST_FILESYSTEM_LIB})
     if (NOT QLEVER_NO_UNICODE)
         target_link_libraries(${target} PUBLIC ICU::uc ICU::i18n)
     endif()
@@ -754,24 +772,6 @@ FetchContent_Declare(
 
 
 ################################
-# uriparser
-################################
-FetchContent_Declare(
-        uriparser
-        GIT_REPOSITORY https://github.com/uriparser/uriparser.git
-        GIT_TAG 04d8b8df5e0c6bf6c06e472540c015943a613bd2 # 1.0.0
-        GIT_SHALLOW TRUE
-        OVERRIDE_FIND_PACKAGE
-        SYSTEM
-        EXCLUDE_FROM_ALL
-)
-
-set(URIPARSER_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-set(URIPARSER_BUILD_DOCS OFF CACHE BOOL "" FORCE)
-set(URIPARSER_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
-set(URIPARSER_BUILD_WCHAR_T OFF CACHE BOOL "" FORCE)
-
-################################
 # OpenTelemetry C++ SDK
 ################################
 set(WITH_OTLP_HTTP OFF CACHE BOOL "" FORCE)
@@ -813,7 +813,7 @@ if (EMSCRIPTEN)
     # and profiled with source information in the browser dev tools.
     add_link_options("$<$<CONFIG:Debug,RelWithDebInfo>:-g>")
 endif ()
-FetchContent_MakeAvailable(googletest ctre abseil fsst nlohmann-json antlr range-v3 spatialjoin uriparser opentelemetry-cpp s2 re2)
+FetchContent_MakeAvailable(googletest ctre abseil fsst nlohmann-json yaml-cpp antlr range-v3 spatialjoin opentelemetry-cpp s2 re2)
 
 # The library `pb_util_geo` of `spatialjoin` uses the JSON writer of
 # `pb_util_json`, but does not link against it. With `BUILD_SHARED_LIBS`, the
@@ -1069,6 +1069,9 @@ if (NOT EMSCRIPTEN)
         # shared libraries.
         set_target_properties(engine PROPERTIES DEFINE_SYMBOL "")
     endif()
+
+    add_executable(qlever-blob-diff src/libqlever/blobDiff/BlobDiffRunnerMain.cpp)
+    qlever_target_link_libraries(qlever-blob-diff qlever index ${CMAKE_THREAD_LIBS_INIT} Boost::program_options compilationInfo global)
 
     add_executable(qlever-upgrade-index src/IndexUpgraderMain.cpp)
     qlever_target_link_libraries(qlever-upgrade-index index ${CMAKE_THREAD_LIBS_INIT} Boost::program_options compilationInfo global)

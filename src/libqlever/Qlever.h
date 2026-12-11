@@ -88,11 +88,10 @@ struct CommonConfig {
   bool noPatterns_ = false;
 
   // Option to build only the PSO and POS permutations of the triples. These
-  // two permutations are sufficient to answer queries, where the predicate is
-  // fixed in all triple patterns.
-  //
-  // TODO: We have not tested this mode in a while. In particular, it is
-  // unlikely to work when updates are involved.
+  // two permutations are sufficient to efficiently answer queries, where the
+  // predicate is fixed in all triple patterns. Other triple patterns are
+  // answered with a scan and a filter (see
+  // `QueryPlanner::seedWithoutSuitablePermutation`).
   bool onlyPsoAndPos_ = false;
 
   // Option to add `ql:has-word` triples for each word in each literal. For
@@ -130,12 +129,16 @@ struct IndexBuilderConfig : CommonConfig {
   // compromise that favors large scans; see `DEFAULT_INDEX_ROWS_PER_BLOCK`.
   std::optional<size_t> indexRowsPerBlock_;
 
-  // Filename of a JSON file with additional settings. Examples can be seen in
+  // Additional settings as a JSON object, typically the content of the file
+  // `--settings-file` of `qlever-index`. With the default `{}`, the default
+  // settings are used, and `null` is treated like `{}`. Examples can be seen in
   // https://github.com/ad-freiburg/qlever-control/tree/main/src/qlever/Qleverfiles
-  // If empty, default settings are used.
   //
-  // NOTE: The practically most relevant key, for which a non-default value is
-  // often needed, is `num-triples-per-batch`. In determines the number of
+  // NOTE 1: In the WASM bindings, this is the property `settingsJson`. It
+  // takes the JSON as a string, where the empty string means `{}`.
+  //
+  // NOTE 2: The practically most relevant key, for which a non-default value is
+  // often needed, is `num-triples-per-batch`. It determines the number of
   // triples processed at once during index building by a single thread. If this
   // batch size is too small, there is an overhead of merging the related
   // intermediate files. If this batch size is too large, then the memory
@@ -143,7 +146,7 @@ struct IndexBuilderConfig : CommonConfig {
   //
   // TODO: The reason for this JSON is historical. We should have an own
   // parameter for each of the possible settings in the JSON file.
-  std::string settingsFile_;
+  nlohmann::json settingsJson_ = nlohmann::json::object();
 
   // Specify how Qlever stores its mapping from IRIs and literals to internal
   // IDs. See `src/index/vocabulary/VocabularyType.h` for the possible options.

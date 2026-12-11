@@ -29,6 +29,7 @@
 #include "parser/Tokenizer.h"
 #include "parser/TokenizerCtre.h"
 #include "rdfTypes/GeoPoint.h"
+#include "rdfTypes/RdfEscaping.h"
 #include "util/DateYearDuration.h"
 #include "util/ExceptionHandling.h"
 #include "util/StringUtils.h"
@@ -486,7 +487,7 @@ bool TurtleParser<T>::blankNodePropertyList() {
   auto savedSubject = activeSubject_;
   auto savedPredicate = activePredicate_;
   // new triple with blank node as object
-  std::string blank = createAnonNode();
+  auto blank = createAnonNode();
   // the following triples have the blank node as subject
   activeSubject_ = blank;
   check(predicateObjectList());
@@ -495,7 +496,7 @@ bool TurtleParser<T>::blankNodePropertyList() {
   activeSubject_ = savedSubject;
   activePredicate_ = savedPredicate;
   // The parse result is the current
-  lastParseResult_ = blank;
+  lastParseResult_ = std::move(blank);
   return true;
 }
 
@@ -850,7 +851,13 @@ void TurtleParser<Tokenizer_T>::setPrefixOrThrow(
 template <class Tokenizer_T>
 void TurtleParser<Tokenizer_T>::setBaseIriOrThrow(
     const ad_utility::triple_component::Iri& iri) {
-  qlever::util::ParsedUri uri{iri.getContent()};
+  qlever::util::ParsedIri uri{iri.getContent()};
+  // A relative base IRI is resolved against the previous base IRI (if any) by
+  // `iriref()`, so a base IRI without a scheme cannot be used for anything.
+  if (!uri.hasScheme()) {
+    raise(absl::StrCat("The base IRI ", iri.toStringRepresentation(),
+                       " is not an absolute IRI (it has no scheme)"));
+  }
   if (useSimplifiedGrammar_ &&
       (!baseIri().has_value() || baseIri().value() != uri)) {
     raiseDisallowedPrefixOrBaseError();
@@ -941,8 +948,14 @@ bool TurtleParser<T>::stringParseImpl(bool allowMultilineLiterals) {
     raise("Unterminated string literal");
   }
   // also include the quotation marks in the word
-  lastParseResult_ = TripleComponent::Literal::fromEscapedRdfLiteral(
-      view.substr(0, endPos + startPos));
+  try {
+    lastParseResult_ = TripleComponent::Literal::fromEscapedRdfLiteral(
+        view.substr(0, endPos + startPos));
+  } catch (const RdfEscaping::InvalidNumericEscapeException& e) {
+    raiseOrIgnoreTriple(e.what());
+    // The triple is ignored, so any literal will do.
+    lastParseResult_ = TripleComponent::Literal::fromEscapedRdfLiteral("\"\"");
+  }
   tok_.remove_prefix(endPos + startPos);
   return true;
 }
@@ -1040,9 +1053,8 @@ const TripleComponent::Iri& TurtleParser<Tokenizer_T>::expandPrefix(
 
 // _____________________________________________________________________________
 template <class Tokenizer_T>
-std::string TurtleParser<Tokenizer_T>::createAnonNode() {
-  return BlankNode{true, absl::StrCat(blankNodePrefix_, "_", numBlankNodes_++)}
-      .toSparql();
+BlankNode TurtleParser<Tokenizer_T>::createAnonNode() {
+  return {true, absl::StrCat(blankNodePrefix_, "_", numBlankNodes_++)};
 }
 
 // ________________________________________________________________________
@@ -1057,10 +1069,10 @@ bool TurtleParser<T>::blankNodeLabel() {
     // with the same label from different files are treated as different, but
     // blank nodes with the same label from the same file (even when parsed in
     // parallel) are treated as the same.
-    lastParseResult_ =
-        BlankNode{false, absl::StrCat(fileBlankNodePrefix_, "_",
-                                      lastParseResult_.getString().substr(2))}
-            .toSparql();
+    lastParseResult_ = BlankNode{
+        false,
+        absl::StrCat(fileBlankNodePrefix_, "_",
+                     std::string_view{lastParseResult_.getString()}.substr(2))};
   }
   return res;
 }
@@ -1172,11 +1184,15 @@ bool TurtleParser<T>::iriref() {
   }
 
   auto resolveIri = [this](std::string_view iri) {
-    if (baseIri().has_value()) {
-      lastParseResult_ =
-          TripleComponent::Iri::fromIrirefConsiderBase(iri, baseIri().value());
-    } else {
-      lastParseResult_ = TripleComponent::Iri::fromIriref(iri);
+    try {
+      if (baseIri().has_value()) {
+        lastParseResult_ = TripleComponent::Iri::fromIrirefConsiderBase(
+            iri, baseIri().value());
+      } else {
+        lastParseResult_ = TripleComponent::Iri::fromIriref(iri);
+      }
+    } catch (const RdfEscaping::InvalidNumericEscapeException& e) {
+      raise(e.what());
     }
   };
   // In relaxed mode, that is all we check. Otherwise, we check if the IRI is

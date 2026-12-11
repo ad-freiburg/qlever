@@ -12,6 +12,7 @@
 #include "../test/util/GTestHelpers.h"
 #include "util/CompilerWarnings.h"
 #include "util/Random.h"
+#include "util/ReusableBuffer.h"
 #include "util/compressionUsingZstd/ZstdContext.h"
 #include "util/compressionUsingZstd/ZstdWrapper.h"
 #include "util/jthread.h"
@@ -23,7 +24,7 @@ namespace {
 // the compressed bytes.
 std::vector<char> compressChunks(
     ql::span<const ql::span<const std::byte>> chunks) {
-  std::vector<char> buffer;
+  ad_utility::ReusableBuffer buffer;
   auto compressed = ad_utility::ZstdContext{}.compressChunks(chunks, buffer);
   return {compressed.begin(), compressed.end()};
 }
@@ -369,7 +370,7 @@ TEST(CompressionTest, CheckError) {
 // is slow for them.
 TEST(ZstdContext, ReuseForManyInputs) {
   ad_utility::ZstdContext context;
-  std::vector<char> buffer;
+  ad_utility::ReusableBuffer buffer;
   ad_utility::FastRandomIntGenerator<uint64_t> randomGenerator{
       ad_utility::RandomSeed::make(42)};
   std::vector<size_t> sizes{0, 1, 50'000, 3, 1'000'000, 7, 0, 1'000'000, 1};
@@ -383,13 +384,13 @@ TEST(ZstdContext, ReuseForManyInputs) {
     size_t numBytes = input.size() * sizeof(uint64_t);
     int level = levels[i % levels.size()];
     auto compressed = context.compress(input.data(), numBytes, buffer, level);
-    EXPECT_EQ(compressed.data(), buffer.data());
+    EXPECT_EQ(compressed.data(), buffer.getAs<char>(0).data());
     EXPECT_THAT(compressed, ::testing::ElementsAreArray(ZstdWrapper::compress(
                                 input.data(), numBytes, level)));
 
     // The buffer is never shrunk.
-    EXPECT_GE(buffer.size(), maxBufferSize);
-    maxBufferSize = buffer.size();
+    EXPECT_GE(buffer.numBytes(), maxBufferSize);
+    maxBufferSize = buffer.numBytes();
 
     std::vector<uint64_t> result(input.size());
     EXPECT_EQ(
@@ -404,7 +405,7 @@ TEST(ZstdContext, ReuseForManyInputs) {
 // data as errors, and still decompresses correctly afterwards.
 TEST(ZstdContext, DecompressionErrors) {
   ad_utility::ZstdContext context;
-  std::vector<char> buffer;
+  ad_utility::ReusableBuffer buffer;
   std::vector<uint64_t> input(100, 7);
   auto compressed =
       context.compress(input.data(), input.size() * sizeof(uint64_t), buffer);
