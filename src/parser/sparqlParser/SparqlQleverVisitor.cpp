@@ -2021,6 +2021,10 @@ std::vector<TripleComponent> Visitor::visit(
 
 // ____________________________________________________________________________________
 TripleComponent Visitor::visit(Parser::DataBlockValueContext* ctx) {
+  // TODO<Prashanth0703> Translate triple terms in `VALUES`.
+  if (const auto* term = ctx->tripleTermData()) {
+    reportNotSupported(term, "Triple terms in VALUES are");
+  }
   // Return a string
   if (ctx->iri()) {
     return visit(ctx->iri());
@@ -2177,6 +2181,12 @@ Triples Visitor::visit(Parser::TriplesTemplateContext* ctx) {
 
 // ____________________________________________________________________________________
 Triples Visitor::visit(Parser::TriplesSameSubjectContext* ctx) {
+  // TODO<Prashanth0703> Translate reified triples and annotations (SPARQL 1.2)
+  // in templates and patterns. Until then, each of the visitors for a rule
+  // that can contain one of them rejects it with a `NotSupportedException`.
+  if (auto* block = ctx->reifiedTripleBlock()) {
+    reportNotSupported(block->reifiedTriple(), "Reified triples are");
+  }
   Triples triples;
   if (ctx->varOrTerm()) {
     GraphTerm subject = visit(ctx->varOrTerm());
@@ -2255,6 +2265,12 @@ ObjectsAndTriples Visitor::visit(Parser::ObjectListContext* ctx) {
 
 // ____________________________________________________________________________________
 SubjectOrObjectAndTriples Visitor::visit(Parser::ObjectRContext* ctx) {
+  // The `annotation` rule also matches the empty input, so the context always
+  // exists and has children only if there is an annotation.
+  if (const auto* annotation = ctx->annotation();
+      !annotation->children.empty()) {
+    reportNotSupported(annotation, "Triple annotations are");
+  }
   return visit(ctx->graphNode());
 }
 
@@ -2305,6 +2321,9 @@ void Visitor::setMatchingWordAndScoreVisibleIfPresent(
 // ___________________________________________________________________________
 std::vector<TripleWithPropertyPath> Visitor::visit(
     Parser::TriplesSameSubjectPathContext* ctx) {
+  if (auto* block = ctx->reifiedTripleBlockPath()) {
+    reportNotSupported(block->reifiedTriple(), "Reified triples are");
+  }
   /*
   // If a triple `?var ql:contains-word "words"` or `?var ql:contains-entity
   // <entity>` is contained in the query, then the variable `?ql_textscore_var`
@@ -2391,11 +2410,10 @@ std::optional<PathObjectPairsAndTriples> Visitor::visit(
 // ___________________________________________________________________________
 PathObjectPairsAndTriples Visitor::visit(
     Parser::PropertyListPathNotEmptyContext* ctx) {
-  PathObjectPairsAndTriples result = visit(ctx->tupleWithPath());
+  PathObjectPairsAndTriples result;
   auto& [pairs, triples] = result;
-  std::vector<PathObjectPairsAndTriples> pairsAndTriples =
-      visitVector(ctx->tupleWithoutPath());
-  for (auto& [newPairs, newTriples] : pairsAndTriples) {
+  for (auto* tuple : ctx->tupleWithPath()) {
+    auto [newPairs, newTriples] = visit(tuple);
     ql::ranges::move(newPairs, std::back_inserter(pairs));
     ql::ranges::move(newTriples, std::back_inserter(triples));
   }
@@ -2410,25 +2428,6 @@ PropertyPath Visitor::visit(Parser::VerbPathContext* ctx) {
 // ____________________________________________________________________________________
 Variable Visitor::visit(Parser::VerbSimpleContext* ctx) {
   return visit(ctx->var());
-}
-
-// ____________________________________________________________________________________
-PathObjectPairsAndTriples Visitor::visit(Parser::TupleWithoutPathContext* ctx) {
-  VarOrPath predicate = visit(ctx->verbPathOrSimple());
-  ObjectsAndTriples objectList = visit(ctx->objectList());
-  auto predicateObjectPairs = joinPredicateAndObject(predicate, objectList);
-  std::vector<TripleWithPropertyPath> triples;
-  auto toVarOrPath = [](GraphTerm term) -> VarOrPath {
-    if (std::holds_alternative<Variable>(term)) {
-      return std::get<Variable>(term);
-    } else {
-      return PropertyPath::fromIri(std::get<Iri>(term));
-    }
-  };
-  for (auto& triple : objectList.second) {
-    triples.push_back({triple[0], toVarOrPath(triple[1]), triple[2]});
-  }
-  return {std::move(predicateObjectPairs), std::move(triples)};
 }
 
 // ____________________________________________________________________________________
@@ -2465,6 +2464,11 @@ ObjectsAndPathTriples Visitor::visit(Parser::ObjectListPathContext* ctx) {
 
 // ____________________________________________________________________________________
 SubjectOrObjectAndPathTriples Visitor::visit(Parser::ObjectPathContext* ctx) {
+  // See the comment in the visitor for `ObjectRContext`.
+  if (const auto* annotation = ctx->annotationPath();
+      !annotation->children.empty()) {
+    reportNotSupported(annotation, "Triple annotations are");
+  }
   return visit(ctx->graphNodePath());
 }
 
@@ -2696,6 +2700,9 @@ SubjectOrObjectAndPathTriples Visitor::visit(
 
 // ____________________________________________________________________________________
 SubjectOrObjectAndTriples Visitor::visit(Parser::GraphNodeContext* ctx) {
+  if (const auto* triple = ctx->reifiedTriple()) {
+    reportNotSupported(triple, "Reified triples are");
+  }
   if (ctx->varOrTerm()) {
     return {visit(ctx->varOrTerm()), Triples{}};
   } else {
@@ -2707,6 +2714,9 @@ SubjectOrObjectAndTriples Visitor::visit(Parser::GraphNodeContext* ctx) {
 // ____________________________________________________________________________________
 SubjectOrObjectAndPathTriples Visitor::visit(
     Parser::GraphNodePathContext* ctx) {
+  if (const auto* triple = ctx->reifiedTriple()) {
+    reportNotSupported(triple, "Reified triples are");
+  }
   if (ctx->varOrTerm()) {
     return {visit(ctx->varOrTerm()), {}};
   } else {
@@ -2988,6 +2998,10 @@ ExpressionPtr Visitor::visit(Parser::UnaryExpressionContext* ctx) {
 
 // ____________________________________________________________________________________
 ExpressionPtr Visitor::visit(Parser::PrimaryExpressionContext* ctx) {
+  // TODO<Prashanth0703> Translate triple terms in expressions.
+  if (const auto* term = ctx->exprTripleTerm()) {
+    reportNotSupported(term, "Triple terms in expressions are");
+  }
   using std::make_unique;
   using namespace sparqlExpression;
 
