@@ -21,7 +21,8 @@
 // The different datatypes that an `Id` (see `Id.h`) can encode.
 //
 // NOTE: If you add a datatype, update the `QLEVER_ENUM_SIZE` below and check
-// whether the new datatype belongs into `isDatatypeTrivial` below.
+// whether the new datatype belongs into `isDatatypeTrivial` and
+// `isDatatypeBitwiseComparable` below.
 enum struct Datatype {
   Undefined = 0,
   Bool,
@@ -69,6 +70,36 @@ constexpr bool isDatatypeTrivial(Datatype datatype) {
                                         Double,    Date, GeoPoint};
   return ad_utility::contains(trivialDatatypes, datatype);
 }
+
+// For each datatype (at the position of its numeric value), whether IDs with
+// this datatype can be compared via their bits (see `Id::compareThreeWay`).
+// This holds for all datatypes except `LocalVocabIndex`, whose bits are a
+// pointer to its word.
+//
+// NOTE: The entries are deliberately written out by hand. If a datatype is
+// added, the `static_assert` below fails, and if the order of the datatypes
+// changes, `isOnlyLocalVocabNotBitwiseComparable` becomes false and the
+// `static_assert`s that use it fail. Then we have to think about what is right
+// here.
+inline constexpr std::array<bool, 14> isBitwiseComparableByDatatype{
+    true, true, true, true, true, false, true,
+    true, true, true, true, true, true,  true};
+static_assert(isBitwiseComparableByDatatype.size() ==
+              qlever::enumSize<Datatype>);
+
+// Return true iff IDs with this datatype can be compared via their bits, see
+// `isBitwiseComparableByDatatype` above.
+constexpr bool isDatatypeBitwiseComparable(Datatype datatype) {
+  return isBitwiseComparableByDatatype.at(static_cast<size_t>(datatype));
+}
+
+// True iff `LocalVocabIndex` is the only datatype that is not bitwise
+// comparable. Code that relies on this checks it with a `static_assert`.
+inline constexpr bool isOnlyLocalVocabNotBitwiseComparable =
+    ql::ranges::all_of(qlever::allEnumValues<Datatype>, [](Datatype datatype) {
+      return isDatatypeBitwiseComparable(datatype) !=
+             (datatype == Datatype::LocalVocabIndex);
+    });
 
 // Return true iff `datatypes` contains all datatypes, each exactly once, in the
 // order of their numeric values. This can be used to detect changes of the
