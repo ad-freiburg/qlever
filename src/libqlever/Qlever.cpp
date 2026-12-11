@@ -253,7 +253,7 @@ void Qlever::buildIndex(IndexBuilderConfig config) {
   index.usePatterns() = !config.noPatterns_;
   index.setOnDiskBase(config.baseName_);
   index.setKeepTempFiles(config.keepTemporaryFiles_);
-  index.setSettingsFile(config.settingsFile_);
+  index.setSettingsJson(std::move(config.settingsJson_));
   index.loadAllPermutations() = !config.onlyPsoAndPos_;
   index.addHasWordTriples() = config.addHasWordTriples_;
   index.getImpl().setHasWordNormalization(config.hasWordNormalization_);
@@ -868,11 +868,11 @@ void Qlever::swapInRebuiltIndex(
   // are not compatible with the freshly built index (their `Id`s refer to
   // the old vocabulary), so they have to be regenerated.
   newIndexAndViews->index_.deltaTriplesManager().modify<void>(
-      [&oldSnapshot, &newSnapshot, &mapping,
+      [&index, &oldSnapshot, &newSnapshot, &mapping,
        &handle](DeltaTriples& deltaTriples) {
         ad_utility::timer::TimeTracer tracer{"swapIndex"};
-        deltaTriples.addFromSnapshotDiff(*oldSnapshot, *newSnapshot, mapping,
-                                         handle, tracer);
+        deltaTriples.addFromSnapshotDiff(index.getImpl(), *oldSnapshot,
+                                         *newSnapshot, mapping, handle, tracer);
       },
       true);
   // Move the old index out of the way and the new index into its final

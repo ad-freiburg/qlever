@@ -132,9 +132,16 @@ class Operation : public std::enable_shared_from_this<Operation> {
   mutable std::optional<qlm::vector<ColumnIndex>> _resultSortedColumns =
       std::nullopt;
 
-  // True if this operation does not handle limits/offsets itself and the
-  // limit/offset is therefore applied post computation.
-  bool externalLimitApplied_ = false;
+  // Whether a limit/offset that this operation does not fully handle itself is
+  // applied post computation, and if so, whether the runtime information is
+  // wrapped in a `LIMIT` row (only for `LimitOffsetHandling::NONE`). Set by
+  // `runComputation` and used by `updateRuntimeStats`.
+  enum class ExternalLimit {
+    NOT_APPLIED,
+    APPLIED_WITH_LIMIT_ROW,
+    APPLIED_WITHOUT_LIMIT_ROW
+  };
+  ExternalLimit externalLimit_ = ExternalLimit::NOT_APPLIED;
 
   // See the documentation of the getter function below.
   bool canResultBeCached_ = true;
@@ -633,16 +640,6 @@ class Operation : public std::enable_shared_from_this<Operation> {
   virtual std::unique_ptr<Operation> cloneWithNewChildren(
       qlm::vector<std::shared_ptr<QueryExecutionTree>> children) const;
 
- protected:
-  /**
-   * @brief Compute and return the columns on which the result will be sorted
-   * @return The columns on which the result will be sorted.
-   */
-  [[nodiscard]] virtual qlm::vector<ColumnIndex> resultSortedOn() const = 0;
-
-  // get access to the generated warnings of this operation.
-  const ThreadsafeWarnings& getWarnings() const { return warnings_; }
-
   // Check if the cancellation flag has been set and throw an exception if
   // that's the case. This will be called at strategic places on code that
   // potentially can take a (too) long time. This function is designed to be
@@ -660,6 +657,16 @@ class Operation : public std::enable_shared_from_this<Operation> {
       ad_utility::source_location location = AD_CURRENT_SOURCE_LOC()) const {
     return [this, location]() { checkCancellation(location); };
   }
+
+ protected:
+  /**
+   * @brief Compute and return the columns on which the result will be sorted
+   * @return The columns on which the result will be sorted.
+   */
+  [[nodiscard]] virtual qlm::vector<ColumnIndex> resultSortedOn() const = 0;
+
+  // get access to the generated warnings of this operation.
+  const ThreadsafeWarnings& getWarnings() const { return warnings_; }
 
   // Get the mapping from variables to column indices. This mapping may only be
   // used internally, because the actually visible variables might be different
@@ -713,8 +720,8 @@ class Operation : public std::enable_shared_from_this<Operation> {
   // information of the limit, or the runtime information of the actual
   // operation. If `handlesLimitOffset() == LimitOffsetHandling::FULL`, then
   // the operation already tracks the limit stats correctly and there's no
-  // need to keep track of both. Otherwise `externalLimitApplied_` decides how
-  // stat tracking should be handled.
+  // need to keep track of both. Otherwise `externalLimit_` decides how stat
+  // tracking should be handled.
   void updateRuntimeStats(bool applyToLimit, uint64_t numRows, uint64_t numCols,
                           std::chrono::microseconds duration) const;
 
