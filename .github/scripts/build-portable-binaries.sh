@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Build portable Linux binaries of `qlever-index` and `qlever-server`, whose
-# only dynamic dependency is glibc (libc, libm, ld-linux, vdso). All other
+# Build portable Linux binaries of `qlever-index`, `qlever-server`, and
+# `qlever-upgrade-index`, whose only dynamic dependency is glibc (libc, libm, ld-linux, vdso). All other
 # libraries — Boost, ICU (including its Unicode data), OpenSSL, zstd, zlib,
 # bzip2, jemalloc, libstdc++, libgcc — are linked statically. Such
 # binaries run on any Linux distribution and architecture-matching machine
@@ -24,6 +24,9 @@ esac
 STATIC_LIBS="$BUILD_DIR/static-libs"
 DIST_DIR="$BUILD_DIR/dist"
 NUM_THREADS=$(nproc)
+
+# The binaries that are built, checked, and shipped.
+BINARIES=(qlever-index qlever-server qlever-upgrade-index)
 
 # The compiler can be overridden via the usual `CC`/`CXX` environment
 # variables (the CI sets them, because the default gcc 11 of Ubuntu 22.04
@@ -82,12 +85,12 @@ cmake -B "$BUILD_DIR" -S "$REPO_DIR" \
     -DQLEVER_ENABLE_LTO="$QLEVER_ENABLE_LTO" \
     -DCMAKE_EXE_LINKER_FLAGS="-static-libstdc++ -static-libgcc -L$STATIC_LIBS"
 
-cmake --build "$BUILD_DIR" --target qlever-index qlever-server -- -j "$NUM_THREADS"
+cmake --build "$BUILD_DIR" --target "${BINARIES[@]}" -- -j "$NUM_THREADS"
 
 # Check that nothing but glibc is linked dynamically (libpthread, libdl,
 # librt, and libresolv are part of glibc and may appear as separate
 # libraries, depending on the glibc version).
-for binary in qlever-index qlever-server; do
+for binary in "${BINARIES[@]}"; do
     # Capture first: a failing `ldd` inside the `if` condition would otherwise
     # silently pass the check.
     dependencies=$(ldd "$BUILD_DIR/$binary")
@@ -101,36 +104,12 @@ done
 # The stripped binaries are the artifacts; keep the unstripped ones around
 # for debugging.
 mkdir -p "$DIST_DIR"
-for binary in qlever-index qlever-server; do
+for binary in "${BINARIES[@]}"; do
     cp "$BUILD_DIR/$binary" "$DIST_DIR/$binary"
     strip "$DIST_DIR/$binary"
 done
 
-# Smoke test: build a tiny index and answer a query whose result order
-# checks that the statically linked ICU collation data works (`Apfel` must
-# sort before `äpfel` before `zebra`; byte-wise ordering would sort `äpfel`
-# last).
-SMOKE_DIR="$BUILD_DIR/smoke-test"
-SMOKE_PORT="${SMOKE_PORT:-7777}"
-rm -rf "$SMOKE_DIR" && mkdir -p "$SMOKE_DIR" && cd "$SMOKE_DIR"
-printf '<a> <p> "\xc3\xa4pfel" .\n<b> <p> "zebra" .\n<c> <p> "Apfel" .\n' > smoke.nt
-"$DIST_DIR/qlever-index" -i smoke -f smoke.nt -F nt
-"$DIST_DIR/qlever-server" -i smoke -p "$SMOKE_PORT" &
-SERVER_PID=$!
-trap 'kill $SERVER_PID 2> /dev/null || true' EXIT
-RESULT=$(curl -sf --retry 30 --retry-connrefused --retry-delay 1 \
-    "http://localhost:$SMOKE_PORT/" \
-    --data-urlencode 'query=SELECT ?s ?o WHERE { ?s <p> ?o } ORDER BY ?o' \
-    -H 'Accept: text/csv' | tr -d '\r')
-EXPECTED='s,o
-c,Apfel
-a,äpfel
-b,zebra'
-if [ "$RESULT" != "$EXPECTED" ]; then
-    echo "ERROR: smoke test failed, got result:"
-    echo "$RESULT"
-    exit 1
-fi
+"$REPO_DIR/.github/scripts/smoke-test-portable-binaries.sh" "$DIST_DIR" "$BUILD_DIR/smoke-test"
 
 echo "Portable binaries built, checked, and smoke-tested successfully:"
 ls -la "$DIST_DIR"
