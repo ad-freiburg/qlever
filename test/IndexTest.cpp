@@ -1302,9 +1302,13 @@ TEST(IndexImpl, recomputeStatistics) {
 
     // Simulate scenario where not all permutations are loaded.
     if (!loadAllPermutations) {
-      // Overwrite with unloaded permutation.
-      indexImpl.SPOForTesting() = Permutation{
-          Permutation::SPO, ad_utility::makeUnlimitedAllocator<Id>()};
+      // Overwrite the permutations that start with the subject or the object
+      // with unloaded permutations.
+      for (auto permutation : {Permutation::SPO, Permutation::SOP,
+                               Permutation::OSP, Permutation::OPS}) {
+        indexImpl.getPermutation(permutation) =
+            Permutation{permutation, ad_utility::makeUnlimitedAllocator<Id>()};
+      }
       // Zero out original values.
       indexImpl.configurationJson_["num-subjects"] = NNAI(0, 0);
       indexImpl.configurationJson_["num-objects"] = NNAI(0, 0);
@@ -1583,6 +1587,71 @@ TEST(IndexImpl, applyConfigurationGitHash) {
             ::testing::HasSubstr("The index was built before git commit "
                                  "hashes were stored in the index meta "
                                  "data")));
+  }
+}
+
+// Test the keys of the configuration that store the permutations of an index.
+TEST(IndexImpl, applyConfigurationPermutations) {
+  // A freshly built index stores its permutations in the key `permutations`,
+  // and also in the key `has-all-permutations` of older versions of QLever.
+  for (bool loadAllPermutations : {true, false}) {
+    ad_utility::testing::TestIndexConfig config{"<a> <b> <c> ."};
+    config.loadAllPermutations = loadAllPermutations;
+    config.usePatterns = loadAllPermutations;
+    const auto& configuration = ad_utility::testing::getQec(std::move(config))
+                                    ->getIndex()
+                                    .getImpl()
+                                    .configurationJson();
+    auto expected =
+        loadAllPermutations
+            ? std::vector<std::string>{"PSO", "POS", "SPO", "SOP", "OPS", "OSP"}
+            : std::vector<std::string>{"PSO", "POS"};
+    EXPECT_EQ(configuration.at("permutations").get<std::vector<std::string>>(),
+              expected);
+    EXPECT_EQ(configuration.at("has-all-permutations").get<bool>(),
+              loadAllPermutations);
+  }
+
+  // Apply a configuration and return whether all permutations are loaded.
+  auto loadsAllPermutations = [](const nlohmann::json& configuration) {
+    IndexImpl indexImpl{ad_utility::makeUnlimitedAllocator<Id>()};
+    indexImpl.loadAllPermutations() = false;
+    indexImpl.applyConfiguration(configuration);
+    return indexImpl.loadAllPermutations();
+  };
+  // Without any of the keys, the index has all permutations.
+  EXPECT_TRUE(loadsAllPermutations(minimalValidConfiguration()));
+
+  // An index of an older version of QLever only has the key
+  // `has-all-permutations`.
+  for (bool hasAllPermutations : {true, false}) {
+    auto configuration = minimalValidConfiguration();
+    configuration["has-all-permutations"] = hasAllPermutations;
+    EXPECT_EQ(loadsAllPermutations(configuration), hasAllPermutations);
+  }
+
+  // The key `permutations` takes precedence, and its names are parsed with
+  // `Permutation::fromString`.
+  {
+    auto configuration = minimalValidConfiguration();
+    configuration["has-all-permutations"] = false;
+    configuration["permutations"] = {"pso", "POSG", "SPO", "SOP", "OPS", "OSP"};
+    EXPECT_TRUE(loadsAllPermutations(configuration));
+    configuration["permutations"] = {"PSO", "POS", "SOP", "OSP"};
+    EXPECT_FALSE(loadsAllPermutations(configuration));
+  }
+
+  // Every index has the PSO and POS permutations.
+  {
+    auto configuration = minimalValidConfiguration();
+    configuration["permutations"] = {"PSO", "SPO"};
+    AD_EXPECT_THROW_WITH_MESSAGE(
+        loadsAllPermutations(configuration),
+        ::testing::HasSubstr("The configuration of the index is corrupt"));
+    configuration["permutations"] = {"PSO", "POS", "XYZ"};
+    AD_EXPECT_THROW_WITH_MESSAGE(
+        loadsAllPermutations(configuration),
+        ::testing::HasSubstr("is not the name of a permutation"));
   }
 }
 

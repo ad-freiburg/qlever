@@ -132,7 +132,6 @@ class IndexFormatConverterTest : public ::testing::Test {
   std::pair<Index, LocatedTriplesSharedState> loadConvertedIndex() {
     Index index{ad_utility::makeUnlimitedAllocator<Id>()};
     index.usePatterns() = true;
-    index.loadAllPermutations() = true;
     index.createFromOnDiskIndex(newBasename_, false);
     index.addTextFromOnDiskIndex();
     auto locatedTriples =
@@ -651,8 +650,8 @@ class MultiBlockIndexFormatConverterTest : public ::testing::Test {
   Index loadConvertedIndex(bool allPermutations = true) const {
     Index index{ad_utility::makeUnlimitedAllocator<Id>()};
     index.usePatterns() = allPermutations;
-    index.loadAllPermutations() = allPermutations;
     index.createFromOnDiskIndex(newBasename_, false);
+    EXPECT_EQ(index.hasAllPermutations(), allPermutations);
     return index;
   }
 
