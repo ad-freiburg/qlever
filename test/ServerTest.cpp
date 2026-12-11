@@ -270,6 +270,38 @@ TEST(ServerTest, createResponseMetadata) {
                   "SPARQL 1.1 Update for QLever is experimental."}));
   EXPECT_THAT(metadata["delta-triples"], testing::Eq(deltaTriplesJson));
   EXPECT_THAT(metadata["located-triples"], testing::Eq(locatedTriplesJson));
+
+  // For an index with only the PSO and POS permutations, the located triples
+  // are only reported for these two permutations.
+  {
+    ad_utility::testing::TestIndexConfig config{"<a> <b> <c>"};
+    config.loadAllPermutations = false;
+    config.usePatterns = false;
+    QueryExecutionContext* qec = ad_utility::testing::getQec(config);
+    const Index& index = qec->getIndex();
+    DeltaTriples deltaTriples{index};
+    auto pqs = SparqlParser::parseUpdate(&bnm, encodedIriManager(),
+                                         makeAllocator(), update);
+    ASSERT_THAT(pqs, testing::SizeIs(1));
+    ParsedQuery pq = std::move(pqs[0]);
+    QueryPlanner qp(qec, handle);
+    auto qet = qp.createExecutionTree(pq);
+    const qlever::PlannedQuery plannedQuery{std::move(pq), std::move(qet),
+                                            *qec};
+    DeltaTriplesCount countBefore = deltaTriples.getCounts();
+    UpdateMetadata updateMetadata = ExecuteUpdate::executeUpdate(
+        index, plannedQuery.parsedQuery(), plannedQuery.queryExecutionTree(),
+        deltaTriples, handle);
+    updateMetadata.countBefore_ = countBefore;
+    updateMetadata.countAfter_ = deltaTriples.getCounts();
+    json metadata = Server::createResponseMetadataForUpdate(
+        *deltaTriples.getLocatedTriplesSharedStateReference(), plannedQuery,
+        updateMetadata, tracer2);
+    json locatedTriplesJson{
+        {"PSO", {{"blocks-affected", 1}, {"blocks-total", 1}}},
+        {"POS", {{"blocks-affected", 1}, {"blocks-total", 1}}}};
+    EXPECT_THAT(metadata["located-triples"], testing::Eq(locatedTriplesJson));
+  }
 }
 
 // _____________________________________________________________________________

@@ -18,13 +18,22 @@ using std::string;
 
 // _____________________________________________________________________________
 Join::Join(QueryExecutionContext* qec, std::shared_ptr<QueryExecutionTree> t1,
+           std::shared_ptr<QueryExecutionTree> t2,
+           ql::span<const std::array<ColumnIndex, 2>> joinColumns,
+           bool keepJoinColumn, bool allowSwappingChildrenOnlyForTesting)
+    : Operation(qec),
+      impl_(std::make_unique<JoinImpl>(qec, std::move(t1), std::move(t2),
+                                       joinColumns, keepJoinColumn,
+                                       allowSwappingChildrenOnlyForTesting)) {}
+
+// _____________________________________________________________________________
+Join::Join(QueryExecutionContext* qec, std::shared_ptr<QueryExecutionTree> t1,
            std::shared_ptr<QueryExecutionTree> t2, ColumnIndex t1JoinCol,
            ColumnIndex t2JoinCol, bool keepJoinColumn,
            bool allowSwappingChildrenOnlyForTesting)
-    : Operation(qec),
-      impl_(std::make_unique<JoinImpl>(qec, std::move(t1), std::move(t2),
-                                       t1JoinCol, t2JoinCol, keepJoinColumn,
-                                       allowSwappingChildrenOnlyForTesting)) {}
+    : Join(qec, std::move(t1), std::move(t2),
+           std::array<std::array<ColumnIndex, 2>, 1>{{{t1JoinCol, t2JoinCol}}},
+           keepJoinColumn, allowSwappingChildrenOnlyForTesting) {}
 
 // _____________________________________________________________________________
 Join::Join(QueryExecutionContext* qec, std::unique_ptr<JoinImpl>&& impl)
@@ -59,6 +68,11 @@ bool Join::knownEmptyResult() { return impl_->knownEmptyResult(); }
 
 // _____________________________________________________________________________
 float Join::getMultiplicity(size_t col) { return impl_->getMultiplicity(col); }
+
+// _____________________________________________________________________________
+ql::span<const std::array<ColumnIndex, 2>> Join::getJoinColumns() const {
+  return impl_->getJoinColumns();
+}
 
 // _____________________________________________________________________________
 qlm::vector<QueryExecutionTree*> Join::getChildrenImpl() const {

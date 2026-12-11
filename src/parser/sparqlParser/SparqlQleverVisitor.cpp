@@ -29,6 +29,7 @@
 #include "engine/sparqlExpressions/LiteralExpression.h"
 #include "engine/sparqlExpressions/NaryExpression.h"
 #include "engine/sparqlExpressions/NowDatetimeExpression.h"
+#include "engine/sparqlExpressions/PrefixMatchExpression.h"
 #include "engine/sparqlExpressions/RandomExpression.h"
 #include "engine/sparqlExpressions/RegexExpression.h"
 #include "engine/sparqlExpressions/RelationalExpressions.h"
@@ -1747,7 +1748,7 @@ void Visitor::visit(Parser::BaseDeclContext* ctx) {
   }
   auto iri =
       TripleComponent::Iri::fromStringRepresentation(visit(ctx->iriref()));
-  baseIri_ = qlever::util::ParsedUri{iri.getContent()};
+  baseIri_ = qlever::util::ParsedIri{iri.getContent()};
 }
 
 // ____________________________________________________________________________________
@@ -2029,7 +2030,7 @@ TripleComponent Visitor::visit(Parser::DataBlockValueContext* ctx) {
   } else if (ctx->numericLiteral()) {
     return std::visit(
         [](auto intOrDouble) { return TripleComponent{intOrDouble}; },
-        visit(ctx->numericLiteral()));
+        visit(ctx->numericLiteral()).value_);
   } else if (ctx->UNDEF()) {
     return TripleComponent::UNDEF{};
   } else {
@@ -2995,7 +2996,8 @@ ExpressionPtr Visitor::visit(Parser::PrimaryExpressionContext* ctx) {
         RdfStringParser<TurtleParser<TokenizerCtre>>::parseTripleObject(
             visit(ctx->rdfLiteral()));
     AD_CORRECTNESS_CHECK(!tripleComponent.isIri() &&
-                         !tripleComponent.isString());
+                         !tripleComponent.isString() &&
+                         !tripleComponent.isBlankNode());
     if (tripleComponent.isLiteral()) {
       return make_unique<StringLiteralExpression>(tripleComponent.getLiteral());
     } else {
@@ -3011,7 +3013,7 @@ ExpressionPtr Visitor::visit(Parser::PrimaryExpressionContext* ctx) {
     };
     return std::visit(
         ad_utility::OverloadCallOperator{integralWrapper, doubleWrapper},
-        visit(ctx->numericLiteral()));
+        visit(ctx->numericLiteral()).value_);
   } else if (ctx->booleanLiteral()) {
     return make_unique<IdExpression>(
         Id::makeFromBool(visit(ctx->booleanLiteral())));
@@ -3173,6 +3175,8 @@ ExpressionPtr Visitor::visit(Parser::BuiltInCallContext* ctx) {
     return createUnary(&makeDatatypeExpression);
   } else if (functionName == "langmatches") {
     return createBinary(&makeLangMatchesExpression);
+  } else if (functionName == "sameterm") {
+    return createBinary(&makeSameTermExpression);
   } else if (functionName == "bound") {
     return makeBoundExpression(
         std::make_unique<VariableExpression>(visit(ctx->var())));
@@ -3379,47 +3383,57 @@ std::string Visitor::visit(Parser::RdfLiteralContext* ctx) {
 }
 
 // ____________________________________________________________________________________
-std::variant<int64_t, double> Visitor::visit(
-    Parser::NumericLiteralContext* ctx) {
-  return visitAlternative<std::variant<int64_t, double>>(
-      ctx->numericLiteralUnsigned(), ctx->numericLiteralPositive(),
-      ctx->numericLiteralNegative());
+Visitor::NumericLiteral Visitor::visit(Parser::NumericLiteralContext* ctx) {
+  return {visitAlternative<IntOrDouble>(ctx->numericLiteralUnsigned(),
+                                        ctx->numericLiteralPositive(),
+                                        ctx->numericLiteralNegative()),
+          ctx->getText()};
 }
 
 // ____________________________________________________________________________________
 namespace {
-template <typename Ctx>
-std::variant<int64_t, double> parseNumericLiteral(Ctx* ctx, bool parseAsInt) {
-  try {
-    if (parseAsInt) {
-      return static_cast<int64_t>(std::stoll(ctx->getText()));
-    } else {
-      return std::stod(ctx->getText());
+// Parse the numeric literal `ctx` with the Turtle parser, which also parses the
+// input of the index. That way, a literal has the same value in a query as in
+// the index (for example, `1.0` is an `xsd:decimal` and hence a `double`, and
+// not the integer `1`).
+std::variant<int64_t, double> parseNumericLiteral(
+    antlr4::ParserRuleContext* ctx) {
+  auto text = ctx->getText();
+  auto result = [ctx, &text]() -> TripleComponent {
+    try {
+      return RdfStringParser<TurtleParser<TokenizerCtre>>::parseTripleObject(
+          text);
+    } catch (const std::exception& e) {
+      // The message of the Turtle parser has leading and trailing whitespace.
+      SparqlQleverVisitor::reportError(
+          ctx, absl::StrCat("Could not parse numeric literal \"", text,
+                            "\": ", absl::StripAsciiWhitespace(e.what())));
     }
-  } catch (const std::out_of_range& range) {
-    SparqlQleverVisitor::reportError(ctx, "Could not parse numeric literal \"" +
-                                              ctx->getText() +
-                                              "\" because it is out of range.");
+  }();
+  if (result.isInt()) {
+    return result.getInt();
   }
+  AD_CORRECTNESS_CHECK(result.isDouble());
+  return result.getDouble();
 }
 }  // namespace
 
 // ____________________________________________________________________________________
 std::variant<int64_t, double> Visitor::visit(
     Parser::NumericLiteralUnsignedContext* ctx) {
-  return parseNumericLiteral(ctx, ctx->INTEGER());
+  return parseNumericLiteral(ctx);
 }
 
 // ____________________________________________________________________________________
 std::variant<int64_t, double> Visitor::visit(
     Parser::NumericLiteralPositiveContext* ctx) {
-  return parseNumericLiteral(ctx, ctx->INTEGER_POSITIVE());
+  return parseNumericLiteral(ctx);
 }
 
 // ____________________________________________________________________________________
 std::variant<int64_t, double> Visitor::visit(
     Parser::NumericLiteralNegativeContext* ctx) {
-  return parseNumericLiteral(ctx, ctx->INTEGER_NEGATIVE());
+  return parseNumericLiteral(ctx);
 }
 
 // ____________________________________________________________________________________

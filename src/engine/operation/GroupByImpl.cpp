@@ -1150,6 +1150,10 @@ GroupByImpl::checkIfJoinWithFullScan(const Join& join) const {
   if (_groupByVariables.size() != 1) {
     return std::nullopt;
   }
+  // The optimization is only valid for a join on a single column.
+  if (join.getJoinColumns().size() != 1) {
+    return std::nullopt;
+  }
   const Variable& groupByVariable = _groupByVariables.front();
 
   auto countedVariable = getVariableForNonDistinctCountOfSingleAlias();
@@ -1836,6 +1840,14 @@ void GroupByImpl::evaluateAlias(
         allocator, info, substitutions);
   }
 }
+
+// Explicit instantiation for `LazyGroupBy`, which doesn't see the definition.
+template void GroupByImpl::evaluateAlias<0>(
+    HashMapAliasInformation& alias, IdTable* result,
+    sparqlExpression::EvaluationContext& evaluationContext,
+    const HashMapAggregationData<0>& aggregationData,
+    const LocalVocabContext& context, LocalVocab* localVocab,
+    const Allocator& allocator);
 
 // _____________________________________________________________________________
 sparqlExpression::ExpressionResult
