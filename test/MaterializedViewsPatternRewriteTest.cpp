@@ -17,6 +17,7 @@
 #include "./util/RuntimeParametersTestHelpers.h"
 #include "engine/MaterializedViews.h"
 #include "engine/MaterializedViewsQueryAnalysis.h"
+#include "engine/operation/RuntimeInformation.h"
 #include "libqlever/Qlever.h"
 #include "util/AllocatorTestHelpers.h"
 #include "util/File.h"
@@ -598,6 +599,35 @@ TEST_F(MaterializedViewsPatternMatchingTest, ReplacementCountIsCapped) {
     auto replacements = match(qpc, hostQuery);
     EXPECT_EQ(replacements.size(), 20u);
   }
+}
+
+// Test that a candidate view that is skipped because an earlier view used up
+// the limits counts as truncation in the `MaterializedViewMatchingInfo`.
+TEST_F(MaterializedViewsPatternMatchingTest, SkippedViewCountsAsTruncated) {
+  // Two views that both match the query once.
+  materializedViewsQueryAnalysis::QueryPatternCache qpc;
+  registerView(qpc, "skipView1", "SELECT * { ?s <sk1> ?m . ?m <sk2> ?o }");
+  registerView(qpc, "skipView2", "SELECT * { ?s <sk1> ?m . ?m <sk2> ?o }");
+  auto triples = parseTriples("SELECT * { ?s <sk1> ?m . ?m <sk2> ?o }");
+
+  // Without a tight limit, both views are matched.
+  MaterializedViewMatchingInfo info;
+  EXPECT_EQ(qpc.makeJoinReplacementIndexScans(qec(), triples, &info).size(),
+            2u);
+  EXPECT_EQ(info.numCandidateViews_, 2u);
+  EXPECT_EQ(info.numAssignments_, 4u);
+  EXPECT_FALSE(info.truncated_);
+
+  // With a limit of one replacement plan, the first view uses it up and the
+  // second view is skipped.
+  auto cleanupNumReplacementPlans = setRuntimeParameterForTest<
+      &RuntimeParameters::materializedViewPatternMatchNumReplacementPlans_>(1);
+  info = {};
+  EXPECT_EQ(qpc.makeJoinReplacementIndexScans(qec(), triples, &info).size(),
+            1u);
+  EXPECT_EQ(info.numCandidateViews_, 2u);
+  EXPECT_EQ(info.numAssignments_, 2u);
+  EXPECT_TRUE(info.truncated_);
 }
 
 // _____________________________________________________________________________

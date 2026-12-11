@@ -242,8 +242,10 @@ QueryPatternCache::makeJoinReplacementIndexScans(
   if (info != nullptr) {
     info->numCandidateViews_ = candidateViews.size();
     info->numAssignments_ = totalNumAssignments - remaining.numAssignments_;
-    info->truncated_ =
-        truncatedByNumAssignments || truncatedByNumReplacementPlans;
+    // Views that were skipped because an earlier view exhausted the limits
+    // also count as truncation.
+    info->truncated_ = truncatedByNumAssignments ||
+                       truncatedByNumReplacementPlans || numViewsLeft > 0;
   }
   if (truncatedByNumAssignments || truncatedByNumReplacementPlans) {
     AD_LOG_WARN

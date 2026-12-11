@@ -198,7 +198,8 @@ struct MaterializedViewMatchingInfo {
   // The number of triples of the basic graph pattern.
   size_t numTriples_ = 0;
   // The number of loaded views that share a predicate with the triples, and
-  // were therefore matched against them.
+  // are therefore matched against them (unless the limits are exhausted
+  // before, see `truncated_`).
   size_t numCandidateViews_ = 0;
   // The number of variable assignments that the matching tried, summed over
   // all candidate views.
@@ -206,7 +207,8 @@ struct MaterializedViewMatchingInfo {
   // The number of replacement plans (scans of views) that were found.
   size_t numReplacementPlans_ = 0;
   // Whether the matching stopped early because it reached the limit of the
-  // number of assignments or of replacement plans.
+  // number of assignments or of replacement plans, possibly before trying all
+  // candidate views.
   bool truncated_ = false;
   // The time for the matching, including the creation of the scans.
   std::chrono::microseconds time_{0};
