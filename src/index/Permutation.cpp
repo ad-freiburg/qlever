@@ -11,6 +11,7 @@
 #include "index/Permutation.h"
 
 #include <absl/strings/str_cat.h>
+#include <absl/strings/str_join.h>
 
 #include "engine/VariableToColumnMap.h"
 #include "global/FileSuffixConstants.h"
@@ -235,6 +236,68 @@ std::optional<CompressedRelationMetadata> Permutation::getMetadata(
           ScanSpecification{col0Id, std::nullopt, std::nullopt},
           locatedTriplesState),
       col0Id, getLocatedTriplesForPermutation(locatedTriplesState));
+}
+
+// _____________________________________________________________________
+Permutation::Enum Permutation::fromString(std::string_view name) {
+  std::string upper = ad_utility::utf8ToUpper(name);
+  // Strip a trailing graph column, which is implicit in the names of the
+  // permutations (the graph is always their last column).
+  std::string_view withoutTrailingGraph = upper;
+  if (withoutTrailingGraph.size() == 4 && withoutTrailingGraph.back() == 'G') {
+    withoutTrailingGraph.remove_suffix(1);
+  }
+  for (auto permutation : ALL) {
+    if (toString(permutation) == upper ||
+        toString(permutation) == withoutTrailingGraph) {
+      return permutation;
+    }
+  }
+  throw std::runtime_error{absl::StrCat(
+      "\"", name,
+      "\" is not the name of a permutation. Valid names consist of the "
+      "letters S, P, O, and optionally G (e.g. \"SPO\", \"PSOG\", or "
+      "\"GSPO\"), each of which must occur exactly once; a missing G means "
+      "that the graph is the last column")};
+}
+
+// _____________________________________________________________________
+std::vector<std::string> Permutation::toStrings(
+    ql::span<const Enum> permutations) {
+  return ::ranges::to_vector(permutations |
+                             ql::views::transform([](Enum permutation) {
+                               return std::string{toString(permutation)};
+                             }));
+}
+
+// _____________________________________________________________________
+bool Permutation::containsPsoAndPos(ql::span<const Enum> permutations) {
+  return ql::ranges::all_of(PSO_AND_POS, [&permutations](Enum permutation) {
+    return ad_utility::contains(permutations, permutation);
+  });
+}
+
+// _____________________________________________________________________
+void Permutation::checkContainsPsoAndPos(ql::span<const Enum> permutations) {
+  if (!containsPsoAndPos(permutations)) {
+    throw std::runtime_error{absl::StrCat(
+        "The PSO and POS permutations are always required, but the given "
+        "permutations are: ",
+        absl::StrJoin(toStrings(permutations), ", "))};
+  }
+}
+
+// _____________________________________________________________________
+bool Permutation::isSameSet(ql::span<const Enum> permutations,
+                            std::initializer_list<Enum> expected) {
+  auto isExpected = [&expected](Enum permutation) {
+    return ad_utility::contains(expected, permutation);
+  };
+  auto isContained = [&permutations](Enum permutation) {
+    return ad_utility::contains(permutations, permutation);
+  };
+  return ql::ranges::all_of(permutations, isExpected) &&
+         ql::ranges::all_of(expected, isContained);
 }
 
 // _____________________________________________________________________
