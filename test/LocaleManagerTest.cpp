@@ -162,6 +162,91 @@ TEST(LocaleManagerTest, RaiseThrowsOnIcuError) {
       (void)loc.compare(nullView, "a", LocaleManager::Level::PRIMARY),
       ::testing::HasSubstr("U_ILLEGAL_ARGUMENT_ERROR"));
 }
+// _____________________________________________________________________________
+TEST(LocaleManagerTest, getPrefixesCoveringExtensions) {
+  using L = LocaleManager::Level;
+  using ::testing::Contains;
+  using ::testing::ElementsAre;
+  for (bool ignorePunctuation : {false, true}) {
+    LocaleManagerICU loc("en", "US", ignorePunctuation);
+    auto prefixes = [&loc](std::string_view s) {
+      return loc.getPrefixesCoveringExtensions(s);
+    };
+    // The Thai vowel "เ" sorts after the consonant that follows it, so the sort
+    // key of "เ" is not a prefix of the sort key of "เก".
+    EXPECT_FALSE(loc.getSortKey("เก", L::PRIMARY)
+                     .starts_with(loc.getSortKey("เ", L::PRIMARY)));
+    auto thai = prefixes("เ");
+    EXPECT_EQ(thai.front(), "เ");
+    EXPECT_THAT(thai, Contains("เก"));
+    EXPECT_THAT(prefixes("กรุงเ"), Contains("กรุงเท"));
+    // The same holds for the Lao vowel "ເ".
+    EXPECT_THAT(prefixes("ເ"), Contains("ເກ"));
+    // "и" + U+0306 is a contraction, the decomposed "й".
+    EXPECT_THAT(prefixes("Би"), ElementsAre("Би", "Би\xcc\x86"));
+    // Trailing combining marks are removed, because a contraction may skip
+    // them: "и" + U+0323 (combining dot below) + U+0306 contains the
+    // contraction "и" + U+0306.
+    EXPECT_THAT(prefixes("Би\xcc\xa3"), ElementsAre("Би", "Би\xcc\x86"));
+    EXPECT_THAT(prefixes("ab\xcc\x81"), ElementsAre("ab"));
+    // All other strings are unchanged. In particular "l·" is a contraction,
+    // but its sort key starts with the sort key of "l".
+    EXPECT_THAT(prefixes("เชียง"), ElementsAre("เชียง"));
+    EXPECT_THAT(prefixes("abc"), ElementsAre("abc"));
+    EXPECT_THAT(prefixes("al"), ElementsAre("al"));
+    EXPECT_THAT(prefixes("ቻ"), ElementsAre("ቻ"));
+    EXPECT_THAT(prefixes(""), ElementsAre(""));
+  }
+}
+
+// Test the guarantee of `getPrefixesCoveringExtensions`: for each prefix of a
+// string, the sort key of one of the returned strings is a prefix of the sort
+// key of the string. That string need not be a prefix of the string itself, as
+// a contraction may skip combining marks (see the "и" below).
+TEST(LocaleManagerTest, getPrefixesCoveringExtensionsYieldsSortKeyPrefix) {
+  using L = LocaleManager::Level;
+  std::vector<std::string> strings{"เชียงใหม่",
+                                   "กรุงเทพมหานคร",
+                                   "ເມືອງ",
+                                   "ᦵᦀ",
+                                   "ꪵꪀ",
+                                   "ཀཱི",
+                                   "ቻይና",
+                                   "Häll!!ö.ö",
+                                   "l·l",
+                                   "И"
+                                   "\xcc\x86"
+                                   "ошкар-Ола",
+                                   "и"
+                                   "\xcc\xa3\xcc\x86"
+                                   "x",
+                                   "ا"
+                                   "\xd9\x93"
+                                   "ب"};
+  for (bool ignorePunctuation : {false, true}) {
+    LocaleManagerICU loc("en", "US", ignorePunctuation);
+    // Copies share the (lazily computed) partial contractions.
+    LocaleManagerICU copy = loc;
+    for (const auto& s : strings) {
+      auto key = loc.getSortKey(s, L::PRIMARY);
+      for (size_t numCodepoints = 1;; ++numCodepoints) {
+        auto [actualNumCodepoints, prefix] =
+            ad_utility::getUTF8Prefix(s, numCodepoints);
+        if (actualNumCodepoints < numCodepoints) {
+          break;
+        }
+        auto covering = loc.getPrefixesCoveringExtensions(prefix);
+        EXPECT_EQ(covering, copy.getPrefixesCoveringExtensions(prefix));
+        EXPECT_TRUE(ql::ranges::any_of(covering,
+                                       [&](const std::string& p) {
+                                         return key.starts_with(
+                                             loc.getSortKey(p, L::PRIMARY));
+                                       }))
+            << s << " " << prefix;
+      }
+    }
+  }
+}
 #endif  // QLEVER_NO_UNICODE
 
 // The following tests exercise the ICU-free (bytewise) `LocaleManagerNoICU`.
@@ -215,10 +300,34 @@ TEST(LocaleManager, NoICU) {
   EXPECT_EQ(loc.normalizeUtf8(composed), composed);
   EXPECT_EQ(loc.normalizeUtf8(decomposed), decomposed);
 
+  // Sort keys are bytes, so the prefix range of a string contains all its
+  // extensions.
+  EXPECT_EQ(loc.getPrefixesCoveringExtensions("เ"),
+            std::vector<std::string>{"เ"});
+
   // The sort key is just the bytes of the input.
   auto sortKey = loc.getSortKey("abc", L::PRIMARY);
   EXPECT_EQ(sortKey.get().size(), 3u);
   EXPECT_EQ(loc.compare(loc.getSortKey("abc", L::PRIMARY),
                         loc.getSortKey("abd", L::PRIMARY)),  // codespell-ignore
             -1);
+}
+
+// _____________________________________________________________________________
+TEST(LocaleManager, upperBoundOfExtensionsOrNullopt) {
+  using SortKey = LocaleManagerBase::SortKey;
+  auto key = [](std::vector<uint8_t> bytes) {
+    return SortKey{LocaleManagerBase::U8String(bytes.begin(), bytes.end())};
+  };
+  auto upperBound = [](const SortKey& sortKey) {
+    return sortKey.upperBoundOfExtensionsOrNullopt();
+  };
+  EXPECT_EQ(upperBound(key({1, 2})), key({1, 3}));
+  // Trailing `0xFF` bytes cannot be incremented, so they are removed.
+  EXPECT_EQ(upperBound(key({1, 0xFF})), key({2}));
+  EXPECT_EQ(upperBound(key({1, 0xFF, 0xFF})), key({2}));
+  EXPECT_LT(key({1, 0xFF, 0xFF, 7}), upperBound(key({1, 0xFF})).value());
+  // Every key is an extension of these.
+  EXPECT_FALSE(upperBound(key({0xFF, 0xFF})).has_value());
+  EXPECT_FALSE(upperBound(key({})).has_value());
 }

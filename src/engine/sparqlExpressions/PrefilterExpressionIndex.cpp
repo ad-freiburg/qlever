@@ -470,41 +470,13 @@ std::string PrefixRegexExpression::asString(
       ".\nExpression is negated: ", isNegated_ ? "true.\n" : "false.\n");
 }
 
-//______________________________________________________________________________
-BlockMetadataRanges PrefixRegexExpression::evaluateImpl(
-    const IndexImpl& index, const ValueIdSubrange& idRange,
-    BlockMetadataSpan blockRange, bool getTotalComplement) const {
-  static_assert(Datatype::LocalVocabIndex > Datatype::VocabIndex);
-  static_assert(Vocab::PrefixRanges::Ranges{}.size() == 1);
-  // The local vocab holds at most the one prefix word, so it needs no memory
-  // limit.
-  LocalVocab localVocab{ad_utility::makeUnlimitedAllocator<Id>()};
-  auto prefixQuoted = absl::StrCat("\"", prefixLiteral_.getContent());
-  auto [lowerVocabIndex, upperVocabIndex] =
-      index.getVocab().prefixRanges(prefixQuoted).ranges().front();
-
-  // Set lower reference.
+// Return the prefilter `?var > Id(prev("prefix)) && ?var < Id(next("prefix))`
+// for the vocab entries in `[lowerVocabIndex, upperVocabIndex)`, the prefix
+// range of a "prefix".
+static std::unique_ptr<PrefilterExpression> makePrefixRangeExpression(
+    const IndexImpl& index, VocabIndex lowerVocabIndex,
+    VocabIndex upperVocabIndex, const Id& beginIdIri) {
   const auto& lowerIdVocab = Id::makeFromVocabIndex(lowerVocabIndex);
-  const auto& beginIdIri =
-      getValueIdFromIdOrLocalVocabEntry(smallestIri(index), localVocab);
-
-  // The `vocab.prefixRanges` returns the correct bounds only for preindexed
-  // vocab entries, there might be local vocab entries in `(lowerVocabIndex-1,
-  // lowerVocabIndex]` which still match the prefix.
-  if (isNegated_) {
-    const auto& upperIdAdjusted =
-        upperVocabIndex.get() == 0
-            ? Id::makeFromVocabIndex(upperVocabIndex)
-            : Id::makeFromVocabIndex(upperVocabIndex.decremented());
-    // Case `!STRSTARTS(?var, "prefix")` or `!REGEX(?var, "^prefix")`.
-    // Prefilter ?var >= Id(prev("prefix)) || ?var < Id("prefix).
-    return OrExpression(
-               make<LessThanExpression>(lowerIdVocab),
-               make<AndExpression>(make<GreaterThanExpression>(upperIdAdjusted),
-                                   make<LessThanExpression>(beginIdIri)))
-        .evaluateImpl(index, idRange, blockRange, getTotalComplement);
-  }
-
   // Set expression associated with the lower reference.
   auto lowerRefExpr = lowerVocabIndex.get() == 0
                           ? make<GreaterEqualExpression>(lowerIdVocab)
@@ -515,10 +487,65 @@ BlockMetadataRanges PrefixRegexExpression::evaluateImpl(
       upperVocabIndex.get() == index.getVocab().size()
           ? make<LessThanExpression>(beginIdIri)
           : make<LessThanExpression>(Id::makeFromVocabIndex(upperVocabIndex));
+  return make<AndExpression>(std::move(lowerRefExpr), std::move(upperRefExpr));
+}
+
+//______________________________________________________________________________
+BlockMetadataRanges PrefixRegexExpression::evaluateImpl(
+    const IndexImpl& index, const ValueIdSubrange& idRange,
+    BlockMetadataSpan blockRange, bool getTotalComplement) const {
+  static_assert(Datatype::LocalVocabIndex > Datatype::VocabIndex);
+  static_assert(Vocab::PrefixRanges::Ranges{}.size() == 1);
+  // The local vocab holds at most the one prefix word, so it needs no memory
+  // limit.
+  LocalVocab localVocab{ad_utility::makeUnlimitedAllocator<Id>()};
+  const auto& vocab = index.getVocab();
+  auto getVocabRange = [&vocab](std::string_view prefix) {
+    return vocab.prefixRanges(absl::StrCat("\"", prefix)).ranges().front();
+  };
+  const auto& beginIdIri =
+      getValueIdFromIdOrLocalVocabEntry(smallestIri(index), localVocab);
+
+  // The `vocab.prefixRanges` returns the correct bounds only for preindexed
+  // vocab entries, there might be local vocab entries in `(lowerVocabIndex-1,
+  // lowerVocabIndex]` which still match the prefix.
+  if (isNegated_) {
+    auto [lowerVocabIndex, upperVocabIndex] =
+        getVocabRange(prefixLiteral_.getContent());
+    // An empty range at the begin of the vocabulary excludes nothing.
+    auto upperRefExpr =
+        upperVocabIndex.get() == 0
+            ? make<GreaterEqualExpression>(
+                  Id::makeFromVocabIndex(upperVocabIndex))
+            : make<GreaterThanExpression>(
+                  Id::makeFromVocabIndex(upperVocabIndex.decremented()));
+    // Case `!STRSTARTS(?var, "prefix")` or `!REGEX(?var, "^prefix")`.
+    // Prefilter ?var >= Id(next("prefix)) || ?var < Id("prefix).
+    return OrExpression(
+               make<LessThanExpression>(
+                   Id::makeFromVocabIndex(lowerVocabIndex)),
+               make<AndExpression>(std::move(upperRefExpr),
+                                   make<LessThanExpression>(beginIdIri)))
+        .evaluateImpl(index, idRange, blockRange, getTotalComplement);
+  }
+
   // Case `STRSTARTS(?var, "prefix")` or `REGEX(?var, "^prefix")`.
-  // Prefilter ?var > Id(prev("prefix)) && ?var < Id(next("prefix)).
-  return AndExpression(std::move(lowerRefExpr), std::move(upperRefExpr))
-      .evaluateImpl(index, idRange, blockRange, getTotalComplement);
+  // Prefilter ?var > Id(prev("prefix)) && ?var < Id(next("prefix)) for each of
+  // the prefixes whose ranges together contain all matching vocab entries
+  // (more than one only because of contractions, see
+  // `getPrefixesCoveringExtensions`).
+  BlockMetadataRanges result;
+  for (const auto& prefix :
+       vocab.getLocaleManager().getPrefixesCoveringExtensions(
+           prefixLiteral_.getContent())) {
+    auto [lowerVocabIndex, upperVocabIndex] = getVocabRange(prefix);
+    result = detail::logicalOps::getUnionOfBlockRanges(
+        result,
+        makePrefixRangeExpression(index, lowerVocabIndex, upperVocabIndex,
+                                  beginIdIri)
+            ->evaluateImpl(index, idRange, blockRange, getTotalComplement));
+  }
+  return result;
 }
 
 // SECTION RELATIONAL OPERATIONS
