@@ -55,7 +55,7 @@ runs:
     # explicit condition on the outcome of the previous ones.
     - name: Configure CMake
       shell: bash
-      run: cmake -B ${{inputs.build-dir}} -DCMAKE_BUILD_TYPE=${{inputs.build-type}} ${{inputs.cmake-args}}
+      run: cmake -B ${{inputs.build-dir}} -DCMAKE_BUILD_TYPE=${{inputs.build-type}} -DUSE_SPLIT_LAYOUT=ON ${{inputs.cmake-args}}
 
     - name: Build
       shell: bash
