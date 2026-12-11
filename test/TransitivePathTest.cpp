@@ -2044,6 +2044,63 @@ TEST_P(TransitivePathTest, undefFromKnowledgeGraphColumnMatchesEveryNode) {
 }
 
 // _____________________________________________________________________________
+TEST_P(TransitivePathTest, columnContainsOnlyActiveGraphs) {
+  bool useBinSearch = std::get<0>(GetParam());
+  auto* qec = getQec();
+  // `GRAPH ?g { ... <b>+ ... }`: the subtree is a scan of `<b>` whose graph
+  // column only contains active graphs.
+  auto scan = ad_utility::makeExecutionTree<IndexScan>(
+      qec, Permutation::Enum::PSO,
+      SparqlTripleSimple{
+          Variable{"?internal1"},
+          iri("<b>"),
+          Variable{"?internal2"},
+          {std::pair{ADDITIONAL_COLUMN_GRAPH_ID, Variable{"?g"}}}});
+  auto makePathOnScan = [&](const Variable& start, const Variable& target) {
+    return TransitivePathBase::makeTransitivePath(
+        qec, scan, TransitivePathSide{std::nullopt, 0, start, 0},
+        TransitivePathSide{std::nullopt, 1, target, 1}, 1,
+        std::numeric_limits<size_t>::max(), useBinSearch, Graphs::All(),
+        Variable{"?g"});
+  };
+
+  {
+    // `GRAPH ?g { ?start <b>+ ?target }`: the graph IDs of the result are
+    // copied from the graph column of the scan. The two sides are nodes, which
+    // are not necessarily graphs.
+    auto T = makePathOnScan(Variable{"?start"}, Variable{"?target"});
+    EXPECT_TRUE(T->columnContainsOnlyActiveGraphs(Variable{"?g"}));
+    EXPECT_FALSE(T->columnContainsOnlyActiveGraphs(Variable{"?start"}));
+    EXPECT_FALSE(T->columnContainsOnlyActiveGraphs(Variable{"?target"}));
+    EXPECT_THROW(T->columnContainsOnlyActiveGraphs(Variable{"?internal1"}),
+                 ad_utility::Exception);
+    EXPECT_THROW(T->columnContainsOnlyActiveGraphs(Variable{"?notExisting"}),
+                 ad_utility::Exception);
+  }
+
+  {
+    // `GRAPH ?g { ?g <b>+ ?x }`: `?g` is also the start node, but the
+    // implementation only keeps the start nodes that are equal to the graph, so
+    // it still only contains active graphs.
+    auto T = makePathOnScan(Variable{"?g"}, Variable{"?x"});
+    EXPECT_TRUE(T->columnContainsOnlyActiveGraphs(Variable{"?g"}));
+    EXPECT_FALSE(T->columnContainsOnlyActiveGraphs(Variable{"?x"}));
+  }
+
+  {
+    // If the graph column of the subtree comes from arbitrary values, the
+    // guarantee is lost.
+    auto T = makePathUnbound(
+        makeIdTableFromVector({{0, 2, 0}}),
+        {Variable{"?internal1"}, Variable{"?internal2"}, Variable{"?g"}},
+        TransitivePathSide{std::nullopt, 0, Variable{"?start"}, 0},
+        TransitivePathSide{std::nullopt, 1, Variable{"?target"}, 1}, 1,
+        std::numeric_limits<size_t>::max(), std::nullopt, Variable{"?g"});
+    EXPECT_FALSE(T->columnContainsOnlyActiveGraphs(Variable{"?g"}));
+  }
+}
+
+// _____________________________________________________________________________
 TEST_P(TransitivePathTest, unboundGraphVariable) {
   auto sub = makeIdTableFromVector({
       {1, 2, 1},

@@ -106,6 +106,8 @@ class JoinImpl : public Operation {
  public:
   bool columnContainsOnlyKnowledgeGraphNodes(
       const Variable& variable) const override;
+  bool columnContainsOnlyActiveGraphs(
+      const Variable& variable) const override;
 
   // Join `a` and `b` on the `joinColumns_` of this join and store the result
   // in `result`. Both inputs have to be sorted by their join columns.
