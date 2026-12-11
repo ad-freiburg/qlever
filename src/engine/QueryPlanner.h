@@ -171,6 +171,10 @@ class QueryPlanner {
     bool containsFilterSubstitute_ = false;
     bool containsBindSubstitute_ = false;
     Type type = Type::BASIC;
+    // Only for the plans of the group of an OPTIONAL: The FILTERs of the group
+    // that are the condition of the left join and thus have not been applied
+    // to the plan, see `isPartOfOptionalJoinCondition`.
+    std::vector<sparqlExpression::SparqlExpressionPimpl> optionalJoinCondition_;
 
     size_t getCostEstimate() const;
 
@@ -283,6 +287,22 @@ class QueryPlanner {
   // of the query, which ordering of the result is best.
   SubtreePlanVec createExecutionTrees(ParsedQuery& pq, bool isSubquery = false);
 
+  // The permutation (and the length of its fixed prefix) that is chosen by
+  // `choosePermutationForFallback`.
+  struct PermutationAndPrefixLength {
+    Permutation::Enum permutation_;
+    size_t prefixLength_;
+  };
+
+  // Of the `permutations` (which must not be empty), return the one for which
+  // the longest prefix of its columns is fixed (that is, not a variable) in the
+  // `triple`, together with the length of that prefix. In case of a tie,
+  // return the first of the tied `permutations`. This is used by
+  // `seedWithoutSuitablePermutation`.
+  static PermutationAndPrefixLength choosePermutationForFallback(
+      const SparqlTripleSimple& triple,
+      ql::span<const Permutation::Enum> permutations);
+
  protected:
   QueryExecutionContext* getQec() const { return _qec; }
 
@@ -318,7 +338,30 @@ class QueryPlanner {
   // and the functions that call it are `const`.
   mutable size_t numCandidatePlans_ = 0;
 
-  SubtreePlanVec optimize(ParsedQuery::GraphPattern* rootPattern);
+  // Plan the `rootPattern`. If it is the group of an OPTIONAL, then
+  // `variablesOfLeftSideOfOptional` has to contain the variables of the
+  // patterns that precede the OPTIONAL. The FILTERs of the group that are the
+  // condition of the left join are then not applied, but stored in the
+  // `optionalJoinCondition_` of the returned plans.
+  SubtreePlanVec optimize(ParsedQuery::GraphPattern* rootPattern,
+                          const std::optional<ad_utility::HashSet<Variable>>&
+                              variablesOfLeftSideOfOptional = std::nullopt);
+
+  // Apply all FILTERs to the final `plans` of a group that have not been
+  // applied yet, except for the FILTERs that are the condition of an OPTIONAL
+  // (see `optimize`).
+  void applyRemainingFilters(SubtreePlanVec& plans,
+                             const FiltersAndOptionalSubstitutes& filters,
+                             const std::optional<ad_utility::HashSet<Variable>>&
+                                 variablesOfLeftSideOfOptional) const;
+
+  // Return the bit map of the `filters` (same format as
+  // `SubtreePlan::_idsOfIncludedFilters`) that are the condition of the left
+  // join, if `plan` is a final plan of the group of an OPTIONAL, see
+  // `isPartOfOptionalJoinCondition`.
+  uint64_t getIdsOfOptionalJoinConditionFilters(
+      const SubtreePlan& plan, const FiltersAndOptionalSubstitutes& filters,
+      const ad_utility::HashSet<Variable>& variablesOfLeftSideOfOptional) const;
 
   // Add all the possible index scans for the triple represented by the node.
   // The triple is "ordinary" in the sense that it is neither a text triple with
@@ -327,6 +370,23 @@ class QueryPlanner {
   void seedFromOrdinaryTriple(const TripleGraph::Node& node,
                               const AddedIndexScanFunction& addIndexScan,
                               const AddFilterFunction& addFilter);
+
+  // Add an index scan for the `triple` (plus filters) for the case that none
+  // of the permutations that `seedFromOrdinaryTriple` would use is loaded.
+  // The scan is on the loaded permutation for which the longest prefix of its
+  // columns is fixed in the `triple`, the remaining fixed columns and repeated
+  // variables are checked by filters. This can be very slow, so a warning is
+  // added.
+  template <typename AddedIndexScanFunction, typename AddFilterFunction>
+  void seedWithoutSuitablePermutation(
+      const SparqlTripleSimple& triple,
+      const AddedIndexScanFunction& addIndexScan,
+      const AddFilterFunction& addFilter);
+
+  // Create a `SparqlFilter` that corresponds to the expression
+  // `sameTerm(variable, constant)`.
+  SparqlFilter createSameTermFilterWithConstant(
+      const Variable& variable, const TripleComponent& constant) const;
 
   // Helper function used by the seedFromOrdinaryTriple function
   template <typename AddedIndexScanFunction>
@@ -420,10 +480,12 @@ class QueryPlanner {
    * @brief Merges two rows of the dp optimization table using various types of
    * joins.
    * @return A new row for the dp table that contains plans created by joining
-   * the result of a plan in a and a plan in b.
+   * the result of a plan in a and a plan in b, also via the substitutes of
+   * the `filters` (see `createJoinsWithSubstitutes`).
    */
   SubtreePlanVec merge(const SubtreePlanVec& a, const SubtreePlanVec& b,
-                       const TripleGraph& tg) const;
+                       const TripleGraph& tg,
+                       const FiltersAndOptionalSubstitutes& filters) const;
 
   // Create `SubtreePlan`s that join `a` and `b` together. The columns are
   // computed automatically.
@@ -498,6 +560,20 @@ class QueryPlanner {
                                                       const SubtreePlan& b,
                                                       const JoinColumns& jcs);
 
+  // Join `a` and `b` via each filter substitute among the `filters` that is
+  // connected to both of them, for example, a `SpatialJoin` with the left
+  // variable in `a` and the right variable in `b`. This is done only if `a` and
+  // `b` share no variable, otherwise no candidate is returned.
+  //
+  // NOTE: This is the only way in which a non-enforced substitute is applied.
+  // Applied to a single plan, it would give a partial `SpatialJoin` with one
+  // child and a dummy size estimate of 1. The greedy planner would choose such
+  // a partial `SpatialJoin` right away, and two of them for the same filter,
+  // one on each side, could never be merged (see #4015).
+  SubtreePlanVec createJoinsWithSubstitutes(
+      const SubtreePlan& a, const SubtreePlan& b,
+      const FiltersAndOptionalSubstitutes& filters) const;
+
   // Helper that generates `IndexScan` query plans on materialized views if they
   // can be used to avoid joins between some of the `triples`. The resulting
   // plans for part of the `triples` are given in a vector of query planning
@@ -546,28 +622,30 @@ class QueryPlanner {
     // already bind all the variables that are used in the filter. The plans
     // with the added filters are added to the candidate set. This mode is used
     // in the dynamic programming approach, where we don't apply the filters
-    // greedily. Applying filter substitutes is permitted in this mode.
+    // greedily. The enforced filter substitutes are applied in this mode, too.
     KeepUnfiltered,
     // Only apply matching filters (see above), but the plans with added filters
-    // replace the plans without filters. This is used in the greedy approach,
-    // where filters are always applied as early as possible. Applying filter
-    // substitutes is permitted in this mode.
-    ReplaceUnfiltered,
-    // Same as ReplaceUnfiltered, but do not apply filter substitutes.
+    // replace the plans without filters. Filter substitutes are not applied.
+    // This is used in the greedy approach, where filters are always applied as
+    // early as possible, and for the final plans of the dynamic programming.
     ReplaceUnfilteredNoSubstitutes,
-    // Only apply filter substitutes, but do not apply regular filters.
-    // Required by the dynamic programming approach for a connected component
-    // with fewer than 2 seeds, where a substitute is applicable. Currently
-    // needed for a `SpatialJoin` substitute with a fixed-value side.
+    // Only apply the enforced filter substitutes (currently a `SpatialJoin`
+    // with a fixed-value side), but do not apply regular filters. Used by the
+    // greedy approach and for the final plans of the dynamic programming.
     SeedSubstitutesOnly,
     // Apply all filters (also the nonmatching ones) and replace the unfiltered
     // plans. This has to be called at the end of parsing a group graph pattern
     // where we have to make sure that all filters are applied.
     ApplyAllFiltersAndReplaceUnfiltered,
   };
+  // The filters in `idsOfFiltersToSkip` (same format as
+  // `SubtreePlan::_idsOfIncludedFilters`) are not applied, although they have
+  // not been applied yet. This is used for the FILTERs that are the condition
+  // of an OPTIONAL, see `applyRemainingFilters`.
   template <FilterMode mode = FilterMode::KeepUnfiltered>
-  void applyFiltersIfPossible(
-      SubtreePlanVec& row, const FiltersAndOptionalSubstitutes& filters) const;
+  void applyFiltersIfPossible(SubtreePlanVec& row,
+                              const FiltersAndOptionalSubstitutes& filters,
+                              uint64_t idsOfFiltersToSkip = 0) const;
 
   // Apply text limits if possible.
   // A text limit can be applied to a plan if:
@@ -758,7 +836,9 @@ class QueryPlanner {
     // Return the variables of the results of the children of the
     // `rootPattern_` which we have dealt with so far. Such a variable might be
     // undefined in all rows of the result, which is fine, as only the absence
-    // of shared variables leads to a special case.
+    // of shared variables leads to a special case. Inside of `GRAPH ?g {...}`,
+    // this includes `?g` if one of these children is a triple, because its
+    // index scan has a column for `?g`.
     ad_utility::HashSet<Variable> getVariablesOfPreviousPatterns() const;
 
     // Helper function for `visitGroupOptionalOrMinus`. SPARQL queries like
@@ -770,6 +850,15 @@ class QueryPlanner {
     bool handleUnconnectedMinusOrOptional(
         SubtreePlanVec& candidates, const Variables& variables,
         bool isGraphVariableInScopeOnBothSidesOfMinus);
+
+    // Helper function for `graphPatternOperationVisitor`. The `OptionalJoin`
+    // can't evaluate the `optionalJoinCondition_` of the `candidates` (the
+    // plans of the group of an OPTIONAL) yet. Therefore apply its FILTERs to
+    // the group, like it was done before the condition was determined, and add
+    // a warning for each of them.
+    void applyOptionalJoinConditionToGroup(
+        SubtreePlanVec& candidates,
+        const ad_utility::HashSet<Variable>& variablesOfLeftSideOfOptional);
 
     // This function is called for groups, optional, or minus clauses.
     // The `candidates` are the result of planning the pattern inside the

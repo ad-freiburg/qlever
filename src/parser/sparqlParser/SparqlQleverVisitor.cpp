@@ -29,6 +29,7 @@
 #include "engine/sparqlExpressions/LiteralExpression.h"
 #include "engine/sparqlExpressions/NaryExpression.h"
 #include "engine/sparqlExpressions/NowDatetimeExpression.h"
+#include "engine/sparqlExpressions/PrefixMatchExpression.h"
 #include "engine/sparqlExpressions/RandomExpression.h"
 #include "engine/sparqlExpressions/RegexExpression.h"
 #include "engine/sparqlExpressions/RelationalExpressions.h"
@@ -407,12 +408,14 @@ ExpressionPtr Visitor::processIriFunctionCall(
   static const UnaryFuncTable unaryInternalFuncs{
       {"envelopeLowerLeft", &makeEnvelopeLowerLeftExpression},
       {"envelopeUpperRight", &makeEnvelopeUpperRightExpression},
+      {"geometryStoreId", &makeGeometryStoreIdExpression},
       {"isGeoPoint", &makeIsGeoPointExpression},
       {"isEncodedIri", &makeIsEncodedIriExpression},
       {"toEpoch", &makeToEpochExpression},
   };
   if (checkPrefix(QL_PREFIX)) {
     if (ql::starts_with(functionName, "envelope") ||
+        functionName == "geometryStoreId" ||
         functionName == "simplifyGeometry") {
       checkGeoFunctionArgs(argList, ctx);
     }
@@ -483,6 +486,9 @@ ParsedQuery Visitor::visit(Parser::QueryContext* ctx) {
                        "visitor of the respective query type.");
 
   query._originalString = ctx->getStart()->getInputStream()->toString();
+  for (const auto& warning : warningsForEveryOperation_) {
+    query.addWarning(warning);
+  }
 
   return query;
 }
@@ -494,6 +500,7 @@ void SparqlQleverVisitor::resetStateForMultipleUpdates() {
   // - datasetsAreFixed_: set for the whole request which can contain multiple
   // operations
   // - activeDatasetClauses_: if `datasetsAreFixed_` is true
+  // - warningsForEveryOperation_: they apply to the whole request
   _blankNodeCounter = 0;
   numGraphPatterns_ = 0;
   visibleVariables_ = {};
@@ -822,9 +829,13 @@ std::vector<ParsedQuery> Visitor::visit(Parser::UpdateContext* ctx) {
     // Many graph management operations are desugared into multiple updates. We
     // set the string representation of the graph management operation for all
     // the simple update operations.
-    ql::ranges::for_each(thisUpdates, [updateStringRepr](ParsedQuery& update) {
-      update._originalString = updateStringRepr;
-    });
+    ql::ranges::for_each(
+        thisUpdates, [this, &updateStringRepr](ParsedQuery& update) {
+          update._originalString = updateStringRepr;
+          for (const auto& warning : warningsForEveryOperation_) {
+            update.addWarning(warning);
+          }
+        });
     ad_utility::appendVector(updates, thisUpdates);
     resetStateForMultipleUpdates();
   }
@@ -1730,7 +1741,7 @@ void Visitor::visit(Parser::BaseDeclContext* ctx) {
   }
   auto iri =
       TripleComponent::Iri::fromStringRepresentation(visit(ctx->iriref()));
-  baseIri_ = qlever::util::ParsedUri{iri.getContent()};
+  baseIri_ = qlever::util::ParsedIri{iri.getContent()};
 }
 
 // ____________________________________________________________________________________
@@ -2003,6 +2014,10 @@ std::vector<TripleComponent> Visitor::visit(
 
 // ____________________________________________________________________________________
 TripleComponent Visitor::visit(Parser::DataBlockValueContext* ctx) {
+  // TODO<Prashanth0703> Translate triple terms in `VALUES`.
+  if (const auto* term = ctx->tripleTermData()) {
+    reportNotSupported(term, "Triple terms in VALUES are");
+  }
   // Return a string
   if (ctx->iri()) {
     return visit(ctx->iri());
@@ -2012,7 +2027,7 @@ TripleComponent Visitor::visit(Parser::DataBlockValueContext* ctx) {
   } else if (ctx->numericLiteral()) {
     return std::visit(
         [](auto intOrDouble) { return TripleComponent{intOrDouble}; },
-        visit(ctx->numericLiteral()));
+        visit(ctx->numericLiteral()).value_);
   } else if (ctx->UNDEF()) {
     return TripleComponent::UNDEF{};
   } else {
@@ -2159,6 +2174,12 @@ Triples Visitor::visit(Parser::TriplesTemplateContext* ctx) {
 
 // ____________________________________________________________________________________
 Triples Visitor::visit(Parser::TriplesSameSubjectContext* ctx) {
+  // TODO<Prashanth0703> Translate reified triples and annotations (SPARQL 1.2)
+  // in templates and patterns. Until then, each of the visitors for a rule
+  // that can contain one of them rejects it with a `NotSupportedException`.
+  if (auto* block = ctx->reifiedTripleBlock()) {
+    reportNotSupported(block->reifiedTriple(), "Reified triples are");
+  }
   Triples triples;
   if (ctx->varOrTerm()) {
     GraphTerm subject = visit(ctx->varOrTerm());
@@ -2237,6 +2258,12 @@ ObjectsAndTriples Visitor::visit(Parser::ObjectListContext* ctx) {
 
 // ____________________________________________________________________________________
 SubjectOrObjectAndTriples Visitor::visit(Parser::ObjectRContext* ctx) {
+  // The `annotation` rule also matches the empty input, so the context always
+  // exists and has children only if there is an annotation.
+  if (const auto* annotation = ctx->annotation();
+      !annotation->children.empty()) {
+    reportNotSupported(annotation, "Triple annotations are");
+  }
   return visit(ctx->graphNode());
 }
 
@@ -2287,6 +2314,9 @@ void Visitor::setMatchingWordAndScoreVisibleIfPresent(
 // ___________________________________________________________________________
 std::vector<TripleWithPropertyPath> Visitor::visit(
     Parser::TriplesSameSubjectPathContext* ctx) {
+  if (auto* block = ctx->reifiedTripleBlockPath()) {
+    reportNotSupported(block->reifiedTriple(), "Reified triples are");
+  }
   /*
   // If a triple `?var ql:contains-word "words"` or `?var ql:contains-entity
   // <entity>` is contained in the query, then the variable `?ql_textscore_var`
@@ -2373,11 +2403,10 @@ std::optional<PathObjectPairsAndTriples> Visitor::visit(
 // ___________________________________________________________________________
 PathObjectPairsAndTriples Visitor::visit(
     Parser::PropertyListPathNotEmptyContext* ctx) {
-  PathObjectPairsAndTriples result = visit(ctx->tupleWithPath());
+  PathObjectPairsAndTriples result;
   auto& [pairs, triples] = result;
-  std::vector<PathObjectPairsAndTriples> pairsAndTriples =
-      visitVector(ctx->tupleWithoutPath());
-  for (auto& [newPairs, newTriples] : pairsAndTriples) {
+  for (auto* tuple : ctx->tupleWithPath()) {
+    auto [newPairs, newTriples] = visit(tuple);
     ql::ranges::move(newPairs, std::back_inserter(pairs));
     ql::ranges::move(newTriples, std::back_inserter(triples));
   }
@@ -2392,25 +2421,6 @@ PropertyPath Visitor::visit(Parser::VerbPathContext* ctx) {
 // ____________________________________________________________________________________
 Variable Visitor::visit(Parser::VerbSimpleContext* ctx) {
   return visit(ctx->var());
-}
-
-// ____________________________________________________________________________________
-PathObjectPairsAndTriples Visitor::visit(Parser::TupleWithoutPathContext* ctx) {
-  VarOrPath predicate = visit(ctx->verbPathOrSimple());
-  ObjectsAndTriples objectList = visit(ctx->objectList());
-  auto predicateObjectPairs = joinPredicateAndObject(predicate, objectList);
-  std::vector<TripleWithPropertyPath> triples;
-  auto toVarOrPath = [](GraphTerm term) -> VarOrPath {
-    if (std::holds_alternative<Variable>(term)) {
-      return std::get<Variable>(term);
-    } else {
-      return PropertyPath::fromIri(std::get<Iri>(term));
-    }
-  };
-  for (auto& triple : objectList.second) {
-    triples.push_back({triple[0], toVarOrPath(triple[1]), triple[2]});
-  }
-  return {std::move(predicateObjectPairs), std::move(triples)};
 }
 
 // ____________________________________________________________________________________
@@ -2447,6 +2457,11 @@ ObjectsAndPathTriples Visitor::visit(Parser::ObjectListPathContext* ctx) {
 
 // ____________________________________________________________________________________
 SubjectOrObjectAndPathTriples Visitor::visit(Parser::ObjectPathContext* ctx) {
+  // See the comment in the visitor for `ObjectRContext`.
+  if (const auto* annotation = ctx->annotationPath();
+      !annotation->children.empty()) {
+    reportNotSupported(annotation, "Triple annotations are");
+  }
   return visit(ctx->graphNodePath());
 }
 
@@ -2678,6 +2693,9 @@ SubjectOrObjectAndPathTriples Visitor::visit(
 
 // ____________________________________________________________________________________
 SubjectOrObjectAndTriples Visitor::visit(Parser::GraphNodeContext* ctx) {
+  if (const auto* triple = ctx->reifiedTriple()) {
+    reportNotSupported(triple, "Reified triples are");
+  }
   if (ctx->varOrTerm()) {
     return {visit(ctx->varOrTerm()), Triples{}};
   } else {
@@ -2689,6 +2707,9 @@ SubjectOrObjectAndTriples Visitor::visit(Parser::GraphNodeContext* ctx) {
 // ____________________________________________________________________________________
 SubjectOrObjectAndPathTriples Visitor::visit(
     Parser::GraphNodePathContext* ctx) {
+  if (const auto* triple = ctx->reifiedTriple()) {
+    reportNotSupported(triple, "Reified triples are");
+  }
   if (ctx->varOrTerm()) {
     return {visit(ctx->varOrTerm()), {}};
   } else {
@@ -2970,6 +2991,10 @@ ExpressionPtr Visitor::visit(Parser::UnaryExpressionContext* ctx) {
 
 // ____________________________________________________________________________________
 ExpressionPtr Visitor::visit(Parser::PrimaryExpressionContext* ctx) {
+  // TODO<Prashanth0703> Translate triple terms in expressions.
+  if (const auto* term = ctx->exprTripleTerm()) {
+    reportNotSupported(term, "Triple terms in expressions are");
+  }
   using std::make_unique;
   using namespace sparqlExpression;
 
@@ -2978,7 +3003,8 @@ ExpressionPtr Visitor::visit(Parser::PrimaryExpressionContext* ctx) {
         RdfStringParser<TurtleParser<TokenizerCtre>>::parseTripleObject(
             visit(ctx->rdfLiteral()));
     AD_CORRECTNESS_CHECK(!tripleComponent.isIri() &&
-                         !tripleComponent.isString());
+                         !tripleComponent.isString() &&
+                         !tripleComponent.isBlankNode());
     if (tripleComponent.isLiteral()) {
       return make_unique<StringLiteralExpression>(tripleComponent.getLiteral());
     } else {
@@ -2994,7 +3020,7 @@ ExpressionPtr Visitor::visit(Parser::PrimaryExpressionContext* ctx) {
     };
     return std::visit(
         ad_utility::OverloadCallOperator{integralWrapper, doubleWrapper},
-        visit(ctx->numericLiteral()));
+        visit(ctx->numericLiteral()).value_);
   } else if (ctx->booleanLiteral()) {
     return make_unique<IdExpression>(
         Id::makeFromBool(visit(ctx->booleanLiteral())));
@@ -3156,6 +3182,8 @@ ExpressionPtr Visitor::visit(Parser::BuiltInCallContext* ctx) {
     return createUnary(&makeDatatypeExpression);
   } else if (functionName == "langmatches") {
     return createBinary(&makeLangMatchesExpression);
+  } else if (functionName == "sameterm") {
+    return createBinary(&makeSameTermExpression);
   } else if (functionName == "bound") {
     return makeBoundExpression(
         std::make_unique<VariableExpression>(visit(ctx->var())));
@@ -3362,47 +3390,57 @@ std::string Visitor::visit(Parser::RdfLiteralContext* ctx) {
 }
 
 // ____________________________________________________________________________________
-std::variant<int64_t, double> Visitor::visit(
-    Parser::NumericLiteralContext* ctx) {
-  return visitAlternative<std::variant<int64_t, double>>(
-      ctx->numericLiteralUnsigned(), ctx->numericLiteralPositive(),
-      ctx->numericLiteralNegative());
+Visitor::NumericLiteral Visitor::visit(Parser::NumericLiteralContext* ctx) {
+  return {visitAlternative<IntOrDouble>(ctx->numericLiteralUnsigned(),
+                                        ctx->numericLiteralPositive(),
+                                        ctx->numericLiteralNegative()),
+          ctx->getText()};
 }
 
 // ____________________________________________________________________________________
 namespace {
-template <typename Ctx>
-std::variant<int64_t, double> parseNumericLiteral(Ctx* ctx, bool parseAsInt) {
-  try {
-    if (parseAsInt) {
-      return static_cast<int64_t>(std::stoll(ctx->getText()));
-    } else {
-      return std::stod(ctx->getText());
+// Parse the numeric literal `ctx` with the Turtle parser, which also parses the
+// input of the index. That way, a literal has the same value in a query as in
+// the index (for example, `1.0` is an `xsd:decimal` and hence a `double`, and
+// not the integer `1`).
+std::variant<int64_t, double> parseNumericLiteral(
+    antlr4::ParserRuleContext* ctx) {
+  auto text = ctx->getText();
+  auto result = [ctx, &text]() -> TripleComponent {
+    try {
+      return RdfStringParser<TurtleParser<TokenizerCtre>>::parseTripleObject(
+          text);
+    } catch (const std::exception& e) {
+      // The message of the Turtle parser has leading and trailing whitespace.
+      SparqlQleverVisitor::reportError(
+          ctx, absl::StrCat("Could not parse numeric literal \"", text,
+                            "\": ", absl::StripAsciiWhitespace(e.what())));
     }
-  } catch (const std::out_of_range& range) {
-    SparqlQleverVisitor::reportError(ctx, "Could not parse numeric literal \"" +
-                                              ctx->getText() +
-                                              "\" because it is out of range.");
+  }();
+  if (result.isInt()) {
+    return result.getInt();
   }
+  AD_CORRECTNESS_CHECK(result.isDouble());
+  return result.getDouble();
 }
 }  // namespace
 
 // ____________________________________________________________________________________
 std::variant<int64_t, double> Visitor::visit(
     Parser::NumericLiteralUnsignedContext* ctx) {
-  return parseNumericLiteral(ctx, ctx->INTEGER());
+  return parseNumericLiteral(ctx);
 }
 
 // ____________________________________________________________________________________
 std::variant<int64_t, double> Visitor::visit(
     Parser::NumericLiteralPositiveContext* ctx) {
-  return parseNumericLiteral(ctx, ctx->INTEGER_POSITIVE());
+  return parseNumericLiteral(ctx);
 }
 
 // ____________________________________________________________________________________
 std::variant<int64_t, double> Visitor::visit(
     Parser::NumericLiteralNegativeContext* ctx) {
-  return parseNumericLiteral(ctx, ctx->INTEGER_NEGATIVE());
+  return parseNumericLiteral(ctx);
 }
 
 // ____________________________________________________________________________________

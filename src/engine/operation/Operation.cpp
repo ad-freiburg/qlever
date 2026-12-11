@@ -11,6 +11,8 @@
 
 #include "engine/NamedResultCache.h"
 #include "engine/QueryExecutionTree.h"
+#include "engine/ResultPrefix.h"
+#include "engine/SortHelpers.h"
 #include "engine/SpatialJoinCachedIndex.h"
 #include "engine/VariableToColumnMap.h"
 #include "global/RuntimeParameters.h"
@@ -89,16 +91,20 @@ void Operation::addUnboundVariableWarningOrThrow(std::string warning) const {
 void Operation::updateRuntimeStats(bool applyToLimit, uint64_t numRows,
                                    uint64_t numCols,
                                    std::chrono::microseconds duration) const {
-  bool isRtiWrappedInLimit = !applyToLimit && externalLimitApplied_;
+  // `applyLimitOffset` only calls back if a limit is applied.
+  AD_CORRECTNESS_CHECK(!applyToLimit ||
+                       externalLimit_ != ExternalLimit::NOT_APPLIED);
+  bool isRtiWrappedInLimit =
+      !applyToLimit && externalLimit_ == ExternalLimit::APPLIED_WITH_LIMIT_ROW;
   auto& rti =
       isRtiWrappedInLimit ? *runtimeInfo().children_.at(0) : runtimeInfo();
   rti.updateTotalTimeOfOptimizedOutChildren();
   rti.totalTime_ += duration;
   rti.originalTotalTime_ = rti.totalTime_;
   rti.originalOperationTime_ = rti.getOperationTime();
-  // Don't update the number of rows/cols twice if the rti for the limit and the
-  // rti for the actual operation are the same.
-  if (!applyToLimit || externalLimitApplied_) {
+  // Without a `LIMIT` row, only the rows after the `LIMIT` are counted.
+  if (applyToLimit ||
+      externalLimit_ != ExternalLimit::APPLIED_WITHOUT_LIMIT_ROW) {
     rti.numRows_ += numRows;
     rti.numCols_ = numCols;
   }
@@ -223,12 +229,16 @@ Result Operation::runComputation(const ad_utility::Timer& timer,
   // means that a lot of the time the limit is only artificially applied
   // during export, allowing the cache to reuse the same operation for
   // different limits and offsets.
-  if (handlesLimitOffset() == LimitOffsetHandling::NONE) {
-    runtimeInfo().addLimitOffsetRow(limitOffset_, true);
-  }
   if (handlesLimitOffset() != LimitOffsetHandling::FULL) {
-    AD_CONTRACT_CHECK(!externalLimitApplied_);
-    externalLimitApplied_ = !limitOffset_.isUnconstrained();
+    AD_CONTRACT_CHECK(externalLimit_ == ExternalLimit::NOT_APPLIED);
+    if (!limitOffset_.isUnconstrained()) {
+      if (handlesLimitOffset() == LimitOffsetHandling::NONE) {
+        externalLimit_ = ExternalLimit::APPLIED_WITH_LIMIT_ROW;
+        runtimeInfo().addLimitOffsetRow(limitOffset_, true);
+      } else {
+        externalLimit_ = ExternalLimit::APPLIED_WITHOUT_LIMIT_ROW;
+      }
+    }
     // See the NOTE above `runOnNewChunkComputed` for the `weak_ptr`.
     result.applyLimitOffset(
         limitOffset_,
@@ -291,12 +301,30 @@ CacheValue Operation::runComputationAndPrepareForCache(
 }
 
 // ________________________________________________________________________
+std::shared_ptr<const Result> Operation::materializeLazyResult(
+    const Result& lazyResult) {
+  // Set before the conversion, so it is also visible if the conversion fails.
+  runtimeInfo().addDetail("lazy-result-materialized-for-parent", true);
+  return makeShared<const Result>(ResultPrefix::materialize(
+      lazyResult, getResultWidth(), allocator(), cancellationChecker()));
+}
+
+// ________________________________________________________________________
 std::shared_ptr<const Result> Operation::getResult(
     bool isRoot, ComputationMode computationMode) {
   // Use the precomputed Result if it exists.
   if (precomputedResultBecauseSiblingOfService_.has_value()) {
     auto result = std::move(precomputedResultBecauseSiblingOfService_).value();
     precomputedResultBecauseSiblingOfService_.reset();
+    // The precomputed result may be lazy (see
+    // `Service::precomputeSiblingResult`) even if the caller requested a fully
+    // materialized result. Converting it here is not ideal and only required
+    // for correctness: it copies the whole result once more, which is slower
+    // than computing it fully materialized in the first place.
+    if (computationMode == ComputationMode::FULLY_MATERIALIZED &&
+        !result->isFullyMaterialized()) {
+      return materializeLazyResult(*result);
+    }
     return result;
   }
 
@@ -636,6 +664,10 @@ void Operation::createRuntimeInfoFromEstimates(
   _runtimeInfo->numCols_ = numCols;
   _runtimeInfo->descriptor_ = getDescriptor();
 
+  // Start with an empty list of children (this function is called once for
+  // each place where this operation occurs in the tree, and the same subtree
+  // can occur in several places).
+  _runtimeInfo->children_.clear();
   auto chargedCosts = getCostEstimatesChargedForChildren();
   auto children = getChildren();
   AD_CORRECTNESS_CHECK(chargedCosts.size() == children.size());
@@ -726,7 +758,7 @@ const VariableToColumnMap& Operation::getExternallyVisibleVariableColumns()
 void Operation::setSelectedVariablesForSubquery(
     const std::vector<Variable>& selectedVariables) {
   const auto& internalVariables = getInternallyVisibleVariableColumns();
-  externallyVisibleVariableToColumnMap_.emplace();
+  externallyVisibleVariableToColumnMap_.emplace(allocator());
   auto& externalVariables = externallyVisibleVariableToColumnMap_.value();
   for (const Variable& variable : selectedVariables) {
     if (internalVariables.contains(variable)) {
@@ -821,6 +853,11 @@ std::unique_ptr<Operation> Operation::clone() const {
   auto result = cloneImpl();
   keepHiddenVariablesHidden(*result);
   result->limitOffset_ = limitOffset_;
+  // Give the clone its own `RuntimeInformation` (a `cloneImpl` that uses the
+  // copy constructor shares it with the original, and both operations would
+  // then write their children and statistics to the same object).
+  result->_runtimeInfo = makeShared<RuntimeInformation>();
+  result->_rootRuntimeInfo = result->_runtimeInfo;
 
   auto compareTypes = [this, &result]() {
     const auto& reference = *result;
@@ -872,16 +909,7 @@ void Operation::getExternalValues(
 
 // _____________________________________________________________________________
 bool Operation::isSortedBy(ql::span<const ColumnIndex> sortColumns) const {
-  auto inputSortedOn = resultSortedOn();
-  if (sortColumns.size() > inputSortedOn.size()) {
-    return false;
-  }
-  for (size_t i = 0; i < sortColumns.size(); ++i) {
-    if (sortColumns[i] != inputSortedOn[i]) {
-      return false;
-    }
-  }
-  return true;
+  return qlever::sortHelpers::isSortedBy(resultSortedOn(), sortColumns);
 }
 
 // _____________________________________________________________________________
