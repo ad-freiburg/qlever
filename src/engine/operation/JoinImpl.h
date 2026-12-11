@@ -253,6 +253,9 @@ class JoinImpl : public Operation {
   // Helper function to create the commonly used instance of this class.
   ad_utility::AddCombinedRowToIdTable makeRowAdder(
       std::function<void(IdTable&, LocalVocab&)> callback) const;
+
+  // implementation using HashJoin Class.
+  void hashJoinNew() const;
 };
 
 #endif  // QLEVER_SRC_ENGINE_OPERATION_JOINIMPL_H
