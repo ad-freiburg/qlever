@@ -149,14 +149,11 @@ class SplitLayoutId
   }
 
   // Return true iff this `Id` is smaller than the `other` one, consistently
-  // with `compareBitwiseImpl` above. The non-short-circuiting `|` and `&`
-  // allow the compiler to not branch on the equality of the datatypes.
+  // with `compareBitwiseImpl` above, without a branch (see `T::isLess`).
   [[nodiscard]] constexpr bool lessBitwiseImpl(
       const SplitLayoutId& other) const {
-    const auto type = bits_.datatype_;
-    const auto otherType = other.bits_.datatype_;
-    return (type < otherType) |
-           ((type == otherType) & (bits_.payload_ < other.bits_.payload_));
+    return T::isLess(bits_.datatype_, bits_.payload_, other.bits_.datatype_,
+                     other.bits_.payload_);
   }
 
   // Private constructor from the bit representation, which is used in the

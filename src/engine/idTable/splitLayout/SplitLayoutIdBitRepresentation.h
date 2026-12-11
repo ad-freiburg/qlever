@@ -111,6 +111,17 @@ struct SplitLayoutIdBitRepresentation {
                                               PayloadType payloadB) {
     return (typeA == typeB) & (payloadA == payloadB);
   }
+
+  // `compareThreeWay(...) < 0` on the datatype and the payload directly.
+  //
+  // NOTE: `|` and `&` instead of `||` and `&&`, so that the compiler does not
+  // branch on the equality of the datatypes.
+  [[nodiscard]] static constexpr bool isLess(DatatypeType typeA,
+                                             PayloadType payloadA,
+                                             DatatypeType typeB,
+                                             PayloadType payloadB) {
+    return (typeA < typeB) | ((typeA == typeB) & (payloadA < payloadB));
+  }
 #ifdef QLEVER_CPP_17
   constexpr bool operator!=(const SplitLayoutIdBitRepresentation& other) const {
     return !(*this == other);

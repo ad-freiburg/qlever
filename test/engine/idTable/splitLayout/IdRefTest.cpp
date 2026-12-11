@@ -142,6 +142,30 @@ TEST(IdRefTest, comparisonOperators) {
   EXPECT_TRUE(boolRef < intRef);
 }
 
+// Test that `<`, `<=`, `>` and `>=` of the proxies, which do not call
+// `compareThreeWay` (see `isLess`), give the same results as those of `Id`, for
+// a proxy and an `Id` in both orders and for two proxies.
+TEST(IdRefTest, orderingOperatorsAgreeWithId) {
+  const auto ids = sampleIds();
+  for (const Id a : ids) {
+    for (const Id b : ids) {
+      auto [datatypeA, payloadA] = getBitsCompat(a);
+      auto [datatypeB, payloadB] = getBitsCompat(b);
+      const ConstIdRef refA{&payloadA, &datatypeA};
+      const IdRef refB{&payloadB, &datatypeB};
+      auto expectSameAsId = [&a, &b](const auto& left, const auto& right) {
+        EXPECT_EQ(left < right, a < b) << a << ' ' << b;
+        EXPECT_EQ(left <= right, a <= b) << a << ' ' << b;
+        EXPECT_EQ(left > right, a > b) << a << ' ' << b;
+        EXPECT_EQ(left >= right, a >= b) << a << ' ' << b;
+      };
+      expectSameAsId(refA, b);
+      expectSameAsId(a, refB);
+      expectSameAsId(refA, refB);
+    }
+  }
+}
+
 // Test the comparisons of proxies of an `Id` of type `LocalVocabIndex`. They
 // take the rare path of `Id` (`compareThreeWayWithLocalVocab`), which compares
 // the words and not the bits.

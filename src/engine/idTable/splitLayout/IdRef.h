@@ -193,50 +193,6 @@ class BasicIdRefImpl {
       return !(a == b);
     }
 
-    friend bool operator<(const BasicIdRefWithRestrictedAccess a, const Id b) {
-      return a.compareThreeWay(b) < 0;
-    }
-    friend bool operator<(const Id a, const BasicIdRefWithRestrictedAccess b) {
-      return b.compareThreeWay(a) > 0;
-    }
-    template <bool OtherConst>
-    friend bool operator<(const BasicIdRefWithRestrictedAccess a,
-                          const BasicIdRefWithRestrictedAccess<OtherConst> b) {
-      return compareThreeWay(a, b) < 0;
-    }
-    friend bool operator<=(const BasicIdRefWithRestrictedAccess a, const Id b) {
-      return a.compareThreeWay(b) <= 0;
-    }
-    friend bool operator<=(const Id a, const BasicIdRefWithRestrictedAccess b) {
-      return b.compareThreeWay(a) >= 0;
-    }
-    template <bool OtherConst>
-    friend bool operator<=(const BasicIdRefWithRestrictedAccess a,
-                           const BasicIdRefWithRestrictedAccess<OtherConst> b) {
-      return compareThreeWay(a, b) <= 0;
-    }
-    friend bool operator>(const BasicIdRefWithRestrictedAccess a, const Id b) {
-      return a.compareThreeWay(b) > 0;
-    }
-    friend bool operator>(const Id a, const BasicIdRefWithRestrictedAccess b) {
-      return b.compareThreeWay(a) < 0;
-    }
-    template <bool OtherConst>
-    friend bool operator>(const BasicIdRefWithRestrictedAccess a,
-                          const BasicIdRefWithRestrictedAccess<OtherConst> b) {
-      return compareThreeWay(a, b) > 0;
-    }
-    friend bool operator>=(const BasicIdRefWithRestrictedAccess a, const Id b) {
-      return a.compareThreeWay(b) >= 0;
-    }
-    friend bool operator>=(const Id a, const BasicIdRefWithRestrictedAccess b) {
-      return b.compareThreeWay(a) <= 0;
-    }
-    template <bool OtherConst>
-    friend bool operator>=(const BasicIdRefWithRestrictedAccess a,
-                           const BasicIdRefWithRestrictedAccess<OtherConst> b) {
-      return compareThreeWay(a, b) >= 0;
-    }
 #else
     AD_ALWAYS_INLINE friend auto operator<=>(
         const BasicIdRefWithRestrictedAccess a, const Id b) {
@@ -250,6 +206,67 @@ class BasicIdRefImpl {
       return compareThreeWay(a, b);
     }
 #endif
+
+    // `<`, `<=`, `>` and `>=` are not derived from `compareThreeWay`, but call
+    // `isLess` below, like the operators of `Id` (see there).
+    AD_ALWAYS_INLINE friend bool operator<(
+        const BasicIdRefWithRestrictedAccess a, const Id b) {
+      return isLess(*a.datatype_, *a.payload_, b.getDatatypeBits(),
+                    b.getPayloadBits());
+    }
+    AD_ALWAYS_INLINE friend bool operator<(
+        const Id a, const BasicIdRefWithRestrictedAccess b) {
+      return isLess(a.getDatatypeBits(), a.getPayloadBits(), *b.datatype_,
+                    *b.payload_);
+    }
+    template <bool OtherConst>
+    AD_ALWAYS_INLINE friend bool operator<(
+        const BasicIdRefWithRestrictedAccess a,
+        const BasicIdRefWithRestrictedAccess<OtherConst> b) {
+      return isLess(*a.datatype_, *a.payload_, *b.datatype_, *b.payload_);
+    }
+    AD_ALWAYS_INLINE friend bool operator>(
+        const BasicIdRefWithRestrictedAccess a, const Id b) {
+      return b < a;
+    }
+    AD_ALWAYS_INLINE friend bool operator>(
+        const Id a, const BasicIdRefWithRestrictedAccess b) {
+      return b < a;
+    }
+    template <bool OtherConst>
+    AD_ALWAYS_INLINE friend bool operator>(
+        const BasicIdRefWithRestrictedAccess a,
+        const BasicIdRefWithRestrictedAccess<OtherConst> b) {
+      return b < a;
+    }
+    AD_ALWAYS_INLINE friend bool operator<=(
+        const BasicIdRefWithRestrictedAccess a, const Id b) {
+      return !(b < a);
+    }
+    AD_ALWAYS_INLINE friend bool operator<=(
+        const Id a, const BasicIdRefWithRestrictedAccess b) {
+      return !(b < a);
+    }
+    template <bool OtherConst>
+    AD_ALWAYS_INLINE friend bool operator<=(
+        const BasicIdRefWithRestrictedAccess a,
+        const BasicIdRefWithRestrictedAccess<OtherConst> b) {
+      return !(b < a);
+    }
+    AD_ALWAYS_INLINE friend bool operator>=(
+        const BasicIdRefWithRestrictedAccess a, const Id b) {
+      return !(a < b);
+    }
+    AD_ALWAYS_INLINE friend bool operator>=(
+        const Id a, const BasicIdRefWithRestrictedAccess b) {
+      return !(a < b);
+    }
+    template <bool OtherConst>
+    AD_ALWAYS_INLINE friend bool operator>=(
+        const BasicIdRefWithRestrictedAccess a,
+        const BasicIdRefWithRestrictedAccess<OtherConst> b) {
+      return !(a < b);
+    }
 
    private:
     [[nodiscard]] Id toId() const { return *this; }
@@ -298,9 +315,23 @@ class BasicIdRefImpl {
       return compareThreeWayWithLocalVocab(typeA, payloadA, typeB, payloadB);
     }
 
-    // The rare `LocalVocabIndex` case of the two functions above. It takes the
-    // bits and builds the `Id`s only here, so that the inlined callers need no
-    // stack (with an `Id` on the stack, GCC adds a stack protector to every
+    // Like `Id::isLess`, but directly on the bits from the arrays, without
+    // building the `Id`s first. The non-short-circuiting `|` as there.
+    AD_ALWAYS_INLINE static bool isLess(Id::DatatypeType typeA,
+                                        Id::PayloadType payloadA,
+                                        Id::DatatypeType typeB,
+                                        Id::PayloadType payloadB) {
+      if (!((typeA == localVocabType) | (typeB == localVocabType))) [[likely]] {
+        return SplitLayoutIdBitRepresentation::isLess(typeA, payloadA, typeB,
+                                                      payloadB);
+      }
+      return compareThreeWayWithLocalVocab(typeA, payloadA, typeB, payloadB) <
+             0;
+    }
+
+    // The rare `LocalVocabIndex` case of the three functions above. It takes
+    // the bits and builds the `Id`s only here, so that the inlined callers need
+    // no stack (with an `Id` on the stack, GCC adds a stack protector to every
     // comparison).
     AD_NO_INLINE static ql::strong_ordering compareThreeWayWithLocalVocab(
         Id::DatatypeType typeA, Id::PayloadType payloadA,
