@@ -117,13 +117,13 @@ class BlobDiffProducer {
   // 81). Applying the diff to the `compressedBaseBlob` (see
   // `blobDiff::applyBlobDiffToCompressedBase`) yields the
   // `compressedTargetBlob` byte for byte; this is verified (otherwise throw).
-  // Only the compression levels and the checksum type of `config` are used
-  // (the `compressedTargetBlob` has to be compressed with its
-  // `blobCompressionLevel_`), no state directory is needed or changed. The
-  // diff is a plain ZSTD "patch from" of the decompressed blobs, so it is small
-  // if the blobs stem from the same state directory (in which case the target
-  // is usually the later blob, but any order works). The `blob_` of the result
-  // is a copy of the `compressedTargetBlob`, and the numbers of inserted and
+  // Only the diff options of `config` are used (its compression level and
+  // checksum type; the encoding of the `compressedTargetBlob` is read from its
+  // blob index), no state directory is needed or changed. The diff is a plain
+  // ZSTD "patch from" of the decompressed blobs, so it is small if the blobs
+  // stem from the same state directory (in which case the target is usually
+  // the later blob, but any order works). The `blob_` of the result is a copy
+  // of the `compressedTargetBlob`, and the numbers of inserted and
   // deleted triples are zero (they are not known).
   static WeeklyResult diffBetween(const BlobDiffConfig& config,
                                   ql::span<const char> compressedBaseBlob,

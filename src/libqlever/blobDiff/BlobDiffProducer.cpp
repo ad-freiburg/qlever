@@ -20,6 +20,7 @@
 #include <variant>
 
 #include "backports/filesystem.h"
+#include "libqlever/BlobCompression.h"
 #include "libqlever/NamedCachedQueryBlobManager.h"
 #include "libqlever/Qlever.h"
 #include "libqlever/blobDiff/BlobDiff.h"
@@ -167,6 +168,7 @@ std::vector<char> serializeWithoutBase(const Qlever& qlever,
   serializationConfig.excludedEntryRegexes_ = config.excludedEntryRegexes_;
   serializationConfig.alwaysUseNewFormat_ = true;
   serializationConfig.compressionLevel_ = config.blobCompressionLevel_;
+  serializationConfig.writeStablePrefix_ = true;
   return qlever.serializeVocabAndNamedCacheToCompressedBlob(
       serializationConfig);
 }
@@ -174,15 +176,17 @@ std::vector<char> serializeWithoutBase(const Qlever& qlever,
 // Compute the diff file that turns the `compressedBaseBlob` into the
 // `compressedTargetBlob` with the diff options of `config`, and verify it:
 // applying it to the `compressedBaseBlob` has to yield the
-// `compressedTargetBlob` byte for byte (otherwise throw). The
-// `compressedTargetBlob` has to be compressed with the `blobCompressionLevel_`
-// of the `config` (the level is not stored in a blob). The level of the
-// `compressedBaseBlob` does not matter.
+// `compressedTargetBlob` byte for byte (otherwise throw). The encoding of the
+// `compressedTargetBlob` (its compression level and the size of its stable
+// prefix) is read from its blob index. The level of the `compressedBaseBlob`
+// does not matter.
 //
 // NOTE: `applyBlobDiffToCompressedBase` verifies the checksum of the
 // decompressed result, so the comparison of the compressed bytes only checks
 // that the recompression is deterministic (it is, because the same ZSTD
-// version compresses the same bytes with the same parameters in this process).
+// version compresses the same bytes with the same parameters in this process,
+// and copying the stable prefix of the base yields the same bytes as
+// compressing it again).
 std::vector<char> computeVerifiedDiff(
     const BlobDiffConfig& config, ql::span<const char> compressedBaseBlob,
     ql::span<const char> compressedTargetBlob) {
@@ -191,6 +195,19 @@ std::vector<char> computeVerifiedDiff(
   blobDiff::BlobDiffOptions diffOptions;
   diffOptions.compressionLevel_ = config.diffCompressionLevel_;
   diffOptions.checksumType_ = config.diffChecksumType_;
+  // The blobs of the producer are written with an index (see
+  // `blobCompression`), which stores their encoding. The size of the stable
+  // prefix is stored in the diff, the compression level has to be passed when
+  // the diff is applied (see `applyBlobDiffToCompressedBase`).
+  auto targetIndex = blobCompression::readBlobIndex(compressedTargetBlob);
+  if (!targetIndex.has_value()) {
+    throw std::runtime_error{
+        "The target blob has no blob index (it was not written by "
+        "`BlobDiffProducer`), so applying a diff cannot reproduce it byte for "
+        "byte."};
+  }
+  diffOptions.targetStablePrefixSize_ =
+      targetIndex->encoding_.stablePrefixSize_;
   auto diffFile = blobDiff::computeBlobDiff(
       ql::span<const char>{baseBytes.data(), baseBytes.size()},
       ql::span<const char>{targetBytes.data(), targetBytes.size()},
@@ -198,7 +215,7 @@ std::vector<char> computeVerifiedDiff(
   auto applied = blobDiff::applyBlobDiffToCompressedBase(
       compressedBaseBlob, diffFile,
       ad_utility::MemorySize::bytes(targetBytes.size()),
-      config.blobCompressionLevel_);
+      targetIndex->encoding_.compressionLevel_);
   // The diff was just computed from exactly these bytes, so applying it can
   // only fail if `computeBlobDiff` or `applyBlobDiffToCompressedBase` is
   // broken.
@@ -254,6 +271,7 @@ BlobDiffProducer::WeeklyResult stepImpl(const BlobDiffConfig& config,
   serializationConfig.incremental_ = BlobSerializationConfig::IncrementalBase{
       &base, maxSegments, maxDeadRatio};
   serializationConfig.compressionLevel_ = config.blobCompressionLevel_;
+  serializationConfig.writeStablePrefix_ = true;
   result.blob_ =
       qlever.serializeVocabAndNamedCacheToCompressedBlob(serializationConfig);
 
@@ -371,6 +389,12 @@ std::string BlobDiffProducer::inspect(
       absl::StrCat("Blob: ", blob.size(), " bytes compressed, ", bytes.size(),
                    " bytes decompressed, SHA-256 of the decompressed blob ",
                    absl::StrJoin(checksum, "", ad_utility::hexFormatter));
+  if (auto index = blobCompression::readBlobIndex(blob)) {
+    absl::StrAppend(&result, ", compressed with level ",
+                    index->encoding_.compressionLevel_,
+                    " and a stable prefix of ",
+                    index->encoding_.stablePrefixSize_, " bytes");
+  }
   if (diffFile.has_value()) {
     // Only the header is inspected, nothing is allocated.
     auto header = blobDiff::readBlobDiffHeader(diffFile.value(),
