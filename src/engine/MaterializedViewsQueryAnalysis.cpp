@@ -18,6 +18,7 @@
 #include "engine/MaterializedViewsPatternMatcher.h"
 #include "engine/VariableToColumnMap.h"
 #include "engine/operation/IndexScan.h"
+#include "engine/operation/RuntimeInformation.h"
 #include "global/Constants.h"
 #include "global/RuntimeParameters.h"
 #include "parser/GraphPatternOperation.h"
@@ -163,8 +164,8 @@ std::optional<std::vector<PatternEdge>> QueryPatternCache::buildPatternEdges(
 // _____________________________________________________________________________
 std::vector<MaterializedViewJoinReplacement>
 QueryPatternCache::makeJoinReplacementIndexScans(
-    QueryExecutionContext* qec,
-    const parsedQuery::BasicGraphPattern& triples) const {
+    QueryExecutionContext* qec, const parsedQuery::BasicGraphPattern& triples,
+    MaterializedViewMatchingInfo* info) const {
   std::vector<MaterializedViewJoinReplacement> result;
   if (patterns_.empty()) {
     return result;
@@ -237,6 +238,12 @@ QueryPatternCache::makeJoinReplacementIndexScans(
         report.status_ ==
         PatternMatcher::MatchStatus::TruncatedByNumReplacementPlans;
     --numViewsLeft;
+  }
+  if (info != nullptr) {
+    info->numCandidateViews_ = candidateViews.size();
+    info->numAssignments_ = totalNumAssignments - remaining.numAssignments_;
+    info->truncated_ =
+        truncatedByNumAssignments || truncatedByNumReplacementPlans;
   }
   if (truncatedByNumAssignments || truncatedByNumReplacementPlans) {
     AD_LOG_WARN

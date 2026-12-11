@@ -932,10 +932,10 @@ std::shared_ptr<IndexScan> MaterializedView::makeIndexScan(
 // _____________________________________________________________________________
 std::vector<MaterializedViewJoinReplacement>
 MaterializedViewsManager::makeJoinReplacementIndexScans(
-    QueryExecutionContext* qec,
-    const parsedQuery::BasicGraphPattern& triples) const {
+    QueryExecutionContext* qec, const parsedQuery::BasicGraphPattern& triples,
+    MaterializedViewMatchingInfo* info) const {
   return loadedViews_.rlock()->queryPatternCache_.makeJoinReplacementIndexScans(
-      qec, triples);
+      qec, triples, info);
 }
 
 // _____________________________________________________________________________

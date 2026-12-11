@@ -501,6 +501,38 @@ TEST_F(MaterializedViewsPatternRewriteContextTest,
                                   ad_utility::HashSet<std::string>{"<g1>"})));
 }
 
+// Test that the planning information records how the materialized views were
+// matched against each basic graph pattern of the query.
+TEST_F(MaterializedViewsPatternRewriteContextTest, MatchingInfoIsRecorded) {
+  auto matchingInfo = [this] {
+    return qlv()
+        .parseAndPlanQuery(std::string{simpleChain})
+        .queryExecutionTree()
+        .getRootOperation()
+        ->getQueryPlanningInfo()
+        .materializedViewMatching;
+  };
+
+  // Without a loaded view, there is no candidate view and no replacement.
+  auto info = matchingInfo();
+  ASSERT_EQ(info.size(), 1u);
+  EXPECT_EQ(info[0].numTriples_, 2u);
+  EXPECT_EQ(info[0].numCandidateViews_, 0u);
+  EXPECT_EQ(info[0].numAssignments_, 0u);
+  EXPECT_EQ(info[0].numReplacementPlans_, 0u);
+
+  // With a view of the same chain, each of its two triples is assigned once,
+  // which gives one replacement plan.
+  qlv().writeMaterializedView("testViewChain", std::string{simpleChain});
+  info = matchingInfo();
+  ASSERT_EQ(info.size(), 1u);
+  EXPECT_EQ(info[0].numTriples_, 2u);
+  EXPECT_EQ(info[0].numCandidateViews_, 1u);
+  EXPECT_EQ(info[0].numAssignments_, 2u);
+  EXPECT_EQ(info[0].numReplacementPlans_, 1u);
+  EXPECT_FALSE(info[0].truncated_);
+}
+
 // An assignment limit too small for one full match (a 2-edge chain needs >= 2
 // attempts) finds nothing and warns; the default limit finds the match.
 TEST_F(MaterializedViewsPatternMatchingTest,
