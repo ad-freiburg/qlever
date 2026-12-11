@@ -10,6 +10,7 @@
 #include "global/Constants.h"
 #include "index/vocabulary/StringSortComparator.h"
 #include "rdfTypes/GeoCellGrid.h"
+#include "util/Exception.h"
 using namespace std::literals;
 using ad_utility::source_location;
 
@@ -432,4 +433,37 @@ TEST(StringSortComparatorTest, IriPrefixKeepsTrailingBracket) {
   using Icu = TripleComponentComparatorImpl<LocaleManagerICU>;
   test(Icu("en", "US", false), Icu("en", "US", false, false, true));
 #endif  // QLEVER_NO_UNICODE
+}
+
+// A word that starts with `<` but has no closing `>` is compared as is. On the
+// TOTAL level it comes before the IRI with the closing `>`.
+TEST(StringSortComparatorTest, IriWithoutClosingBracket) {
+  using L = LocaleManagerBase::Level;
+  auto test = [](const auto& comp) {
+    EXPECT_FALSE(comp("<x/a", "<x/a>", L::PRIMARY));
+    EXPECT_FALSE(comp("<x/a>", "<x/a", L::PRIMARY));
+    EXPECT_TRUE(comp("<x/a", "<x/a>", L::TOTAL));
+    EXPECT_FALSE(comp("<x/a>", "<x/a", L::TOTAL));
+    EXPECT_TRUE(comp("<x/a", "<x/ab>", L::PRIMARY));
+  };
+  test(TripleComponentComparatorNoICU("en", "US", false));
+#ifndef QLEVER_NO_UNICODE
+  test(TripleComponentComparatorImpl<LocaleManagerICU>("en", "US", false));
+#endif  // QLEVER_NO_UNICODE
+}
+
+// `transformPrefix` only supports the PRIMARY level.
+TEST(StringSortComparatorTest, TransformPrefixRequiresPrimaryLevel) {
+  using L = LocaleManagerBase::Level;
+  auto test = [](const auto& comp) {
+    EXPECT_NO_THROW(comp.transformPrefix("<x/a", L::PRIMARY));
+    for (auto level : {L::IDENTICAL, L::TOTAL}) {
+      AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
+          comp.transformPrefix("<x/a", level),
+          ::testing::HasSubstr("level == Level::PRIMARY"),
+          ad_utility::Exception);
+    }
+  };
+  test(SimpleStringComparatorNoICU("en", "US", false));
+  test(TripleComponentComparatorNoICU("en", "US", false));
 }
