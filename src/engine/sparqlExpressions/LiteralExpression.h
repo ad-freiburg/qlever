@@ -25,7 +25,20 @@ class LiteralExpression : public SparqlExpression {
   // make the `const` evaluate function threadsafe and lock-free.
   // TODO<joka921> Make this unnecessary by completing multiple small groups at
   // once during the GROUP BY.
-  mutable std::atomic<IdOrLocalVocabEntry*> cachedResult_ = nullptr;
+  //
+  // NOTE: The result depends on the index (on its vocabulary), but the same
+  // expression may be evaluated on different indexes, because copies of a
+  // `ParsedQuery` share their expressions (e.g. when a query is parsed once and
+  // then planned on several `Qlever` instances). The cached result therefore
+  // stores the `LocalVocabContext::uniqueId()` of the index that it was
+  // computed for, and is only used for that index. It is set at most once and
+  // never replaced, so that a cached result that is still being read is never
+  // deleted.
+  struct CachedResult {
+    uint64_t localVocabContextId_;
+    IdOrLocalVocabEntry result_;
+  };
+  mutable std::atomic<CachedResult*> cachedResult_ = nullptr;
 
  public:
   // ___________________________________________________________________________
@@ -49,8 +62,10 @@ class LiteralExpression : public SparqlExpression {
             requires ad_utility::SameAsAny<std::decay_t<decltype(s)>,
                                            TripleComponent::Literal,
                                            TripleComponent::Iri>) {
-      if (auto ptr = cachedResult_.load(std::memory_order_relaxed)) {
-        return *ptr;
+      uint64_t contextId = context->getLocalVocabContext().uniqueId();
+      CachedResult* cached = cachedResult_.load(std::memory_order_acquire);
+      if (cached != nullptr && cached->localVocabContextId_ == contextId) {
+        return cached->result_;
       }
       TripleComponent tc{s};
       std::optional<Id> id = toValueId(tc, context->_qec.getIndex());
@@ -59,9 +74,14 @@ class LiteralExpression : public SparqlExpression {
                          : toIdOrLocalVocabEntry(
                                ad_utility::triple_component::LiteralOrIri{s},
                                context->getLocalVocabContext());
-      auto ptrForCache = std::make_unique<IdOrLocalVocabEntry>(result);
-      ptrForCache.reset(std::atomic_exchange_explicit(
-          &cachedResult_, ptrForCache.release(), std::memory_order_relaxed));
+      if (cached == nullptr) {
+        auto ptrForCache =
+            std::make_unique<CachedResult>(CachedResult{contextId, result});
+        if (cachedResult_.compare_exchange_strong(cached, ptrForCache.get(),
+                                                  std::memory_order_acq_rel)) {
+          ptrForCache.release();
+        }
+      }
       context->cancellationHandle_->throwIfCancelled();
       return result;
     };

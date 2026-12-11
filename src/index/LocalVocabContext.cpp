@@ -9,11 +9,19 @@
 
 #include "index/LocalVocabContext.h"
 
+#include <atomic>
+
 #include "util/Exception.h"
 
 // The destructor is defined out of line, such that the vtable is emitted in
 // exactly one translation unit.
 LocalVocabContext::~LocalVocabContext() = default;
+
+// _____________________________________________________________________________
+uint64_t LocalVocabContext::makeUniqueId() {
+  static std::atomic<uint64_t> nextId{0};
+  return nextId.fetch_add(1, std::memory_order_relaxed);
+}
 
 // _____________________________________________________________________________
 auto LocalVocabContext::lookupWordInVocabularies(std::string_view word) const
