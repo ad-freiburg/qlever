@@ -350,9 +350,116 @@ struct RowAdderWithUndef {
   const auto& getOutput() const { return output_; }
 };
 
+// A block of `FakeId`s that knows whether it is still alive. The join
+// algorithms store a copy of each block they read and delete that copy when
+// they no longer need it. Each copy gets its own `isAlive_` flag, which is set
+// to false when the copy is destroyed.
+class TrackedBlock : public std::vector<FakeId> {
+ private:
+  std::shared_ptr<bool> isAlive_ = std::make_shared<bool>(true);
+
+ public:
+  explicit TrackedBlock(std::vector<FakeId> ids)
+      : std::vector<FakeId>(std::move(ids)) {}
+  // A copy or a moved-to block is a new block with its own flag, the flag of
+  // `other` is not changed.
+  TrackedBlock(const TrackedBlock& other) : std::vector<FakeId>(other) {}
+  TrackedBlock(TrackedBlock&& other) noexcept
+      : std::vector<FakeId>(std::move(other)) {}
+  TrackedBlock& operator=(const TrackedBlock&) = delete;
+  TrackedBlock& operator=(TrackedBlock&&) = delete;
+  ~TrackedBlock() { *isAlive_ = false; }
+
+  // Return the flag of this block, which stays valid after the block has been
+  // destroyed.
+  std::shared_ptr<const bool> isAlive() const { return isAlive_; }
+};
+
+// Row adder for `TrackedBlock`s that, like `AddCombinedRowToIdTable`, only
+// stores the indices of the added rows and reads the rows from the blocks on
+// the next call to `flush`, `setInput`, or `setOnlyLeftInputForOptionalJoin`.
+// It checks that the blocks are still alive at that point, so a join algorithm
+// that deletes a block before the rows that refer to it are flushed fails.
+struct BufferingRowAdder {
+  // One of the two inputs and the flag that says whether it is still alive.
+  struct Input {
+    const TrackedBlock* block_ = nullptr;
+    std::shared_ptr<const bool> isAlive_;
+  };
+  // An added row. `rightRowIdx_` is `std::nullopt` for an optional row.
+  struct BufferedRow {
+    size_t leftRowIdx_;
+    std::optional<size_t> rightRowIdx_;
+  };
+  Input left_;
+  Input right_;
+  std::vector<BufferedRow> bufferedRows_;
+  std::vector<std::array<FakeId, 2>> output_;
+
+  void setInput(const TrackedBlock& left, const TrackedBlock& right) {
+    flush();
+    left_ = {&left, left.isAlive()};
+    right_ = {&right, right.isAlive()};
+  }
+
+  void setOnlyLeftInputForOptionalJoin(const TrackedBlock& left) {
+    flush();
+    left_ = {&left, left.isAlive()};
+    right_ = {};
+  }
+
+  void addRow(size_t leftRowIdx, size_t rightRowIdx) {
+    bufferedRows_.push_back({leftRowIdx, rightRowIdx});
+  }
+
+  template <typename R1, typename R2>
+  void addRows(const R1& left, const R2& right) {
+    for (auto leftRowIdx : left) {
+      for (auto rightRowIdx : right) {
+        addRow(leftRowIdx, rightRowIdx);
+      }
+    }
+  }
+
+  void addOptionalRow(size_t leftRowIdx) {
+    bufferedRows_.push_back({leftRowIdx, std::nullopt});
+  }
+
+  void flush() {
+    // The buffer is cleared first, so that a failed assertion below does not
+    // report the same rows again on the next call.
+    auto bufferedRows = std::exchange(bufferedRows_, {});
+    for (const auto& [leftRowIdx, rightRowIdx] : bufferedRows) {
+      ASSERT_TRUE(*left_.isAlive_)
+          << "A row refers to a block from the left that was already deleted";
+      auto leftId = (*left_.block_)[leftRowIdx];
+      if (!rightRowIdx.has_value()) {
+        output_.push_back({leftId, FakeId{Id::makeUndefined(), "OPTIONAL"}});
+        continue;
+      }
+      ASSERT_TRUE(*right_.isAlive_)
+          << "A row refers to a block from the right that was already deleted";
+      output_.push_back({leftId, (*right_.block_)[rightRowIdx.value()]});
+    }
+  }
+
+  const auto& getOutput() const { return output_; }
+};
+
+// Return the `blocks` as `TrackedBlock`s.
+std::vector<TrackedBlock> toTrackedBlocks(
+    const std::vector<std::vector<FakeId>>& blocks) {
+  return ::ranges::to<std::vector<TrackedBlock>>(
+      blocks | ql::views::transform([](const std::vector<FakeId>& block) {
+        return TrackedBlock{block};
+      }));
+}
+
 // Join both vectors `a` and `b` and assert that the result is equal to the
 // given `expected` result. Joins are performed 2 times, the second time with
-// `a` and `b` swapped.
+// `a` and `b` swapped. Each join is performed once with the `RowAdderWithUndef`
+// and once with the `BufferingRowAdder`, which also checks that no row refers
+// to a block that was already deleted.
 void testDynamicJoinWithUndef(const std::vector<std::vector<FakeId>>& a,
                               const std::vector<std::vector<FakeId>>& b,
                               std::vector<std::array<FakeId, 2>> expected,
@@ -369,9 +476,10 @@ void testDynamicJoinWithUndef(const std::vector<std::vector<FakeId>>& a,
     const auto& [x, y] = fakeIds;
     return x == Id::makeUndefined() ? y : x;
   };
-  {
-    RowAdderWithUndef adder{};
-    zipperJoinForBlocksWithPotentialUndef(a, b, compare, adder);
+  // Join `left` and `right` with the `adder` and check the result.
+  auto joinAndCheck = [&](const auto& left, const auto& right, auto adder) {
+    zipperJoinForBlocksWithPotentialUndef(left, right, compare, adder);
+    adder.flush();
     const auto& result = adder.getOutput();
     // The result must be sorted on the first column
     EXPECT_TRUE(is_sorted(result, std::less<>{}, validationProjection));
@@ -379,20 +487,41 @@ void testDynamicJoinWithUndef(const std::vector<std::vector<FakeId>>& a,
     // important and depends on implementation details. We therefore do not
     // enforce it here.
     EXPECT_THAT(result, ::testing::UnorderedElementsAreArray(expected));
-  }
+  };
+  auto trackedA = toTrackedBlocks(a);
+  auto trackedB = toTrackedBlocks(b);
+  joinAndCheck(a, b, RowAdderWithUndef{});
+  joinAndCheck(trackedA, trackedB, BufferingRowAdder{});
 
   for (auto& [x, y] : expected) {
     std::swap(x, y);
   }
 
-  {
-    RowAdderWithUndef adder{};
-    zipperJoinForBlocksWithPotentialUndef(b, a, compare, adder);
-    const auto& result = adder.getOutput();
-    EXPECT_TRUE(is_sorted(result, std::less<>{}, validationProjection));
-    EXPECT_THAT(result, ::testing::UnorderedElementsAreArray(expected));
-  }
+  joinAndCheck(b, a, RowAdderWithUndef{});
+  joinAndCheck(trackedB, trackedA, BufferingRowAdder{});
 }
+
+// Join `a` and `b` with an optional join, using the `BufferingRowAdder`, and
+// assert that the result is equal to the `expected` result (in any order).
+void testOptionalJoinWithUndef(const std::vector<std::vector<FakeId>>& a,
+                               const std::vector<std::vector<FakeId>>& b,
+                               std::vector<std::array<FakeId, 2>> expected,
+                               source_location l = AD_CURRENT_SOURCE_LOC()) {
+  auto trace = generateLocationTrace(l);
+  auto compare = [](FakeId l, FakeId r) {
+    return static_cast<Id>(l) < static_cast<Id>(r);
+  };
+  BufferingRowAdder adder{};
+  auto trackedA = toTrackedBlocks(a);
+  auto trackedB = toTrackedBlocks(b);
+  zipperJoinForBlocksWithPotentialUndef(trackedA, trackedB, compare, adder,
+                                        ql::identity{}, ql::identity{},
+                                        ad_utility::OptionalJoinTag{});
+  adder.flush();
+  EXPECT_THAT(adder.getOutput(),
+              ::testing::UnorderedElementsAreArray(expected));
+}
+
 using F = FakeId;
 auto I = Id::makeFromInt;
 }  // namespace
@@ -571,6 +700,54 @@ TEST(JoinAlgorithms, EmptyBlocksInTheMiddleAreHandledWell) {
       {F{I(1), "a1"}, F{I(1), "b0"}}, {F{I(1), "a1"}, F{I(1), "b1"}},
       {F{U, "a0"}, F{I(3), "b2"}},    {F{I(3), "a3"}, F{I(3), "b2"}}};
   testDynamicJoinWithUndef(a, b, expectedResult);
+}
+
+// Test that the pairs of a value with the UNDEF values of the other input are
+// flushed before the block of that value is deleted, when the value is in more
+// than `FETCH_BLOCKS` blocks of one input.
+TEST(JoinAlgorithms, RowsWithUndefAreFlushedBeforeTheirBlockIsDeleted) {
+  // The value 1 is in four blocks of `a`, so they are not all in the buffer at
+  // the same time. The block of `b` that only contains the 1 is deleted right
+  // after it was paired with the UNDEF from `a`.
+  static_assert(ad_utility::detail::FETCH_BLOCKS == 3);
+  auto U = Id::makeUndefined();
+  std::vector<std::vector<FakeId>> a{{{U, "a0"}},    {{I(1), "a1"}},
+                                     {{I(1), "a2"}}, {{I(1), "a3"}},
+                                     {{I(1), "a4"}}, {{I(2), "a5"}}};
+  std::vector<std::vector<FakeId>> b{{{I(1), "b0"}}, {{I(2), "b1"}}};
+
+  // The UNDEF from `a` matches both rows of `b`.
+  std::vector<std::array<FakeId, 2>> expectedResult{
+      {F{U, "a0"}, F{I(1), "b0"}},    {F{I(1), "a1"}, F{I(1), "b0"}},
+      {F{I(1), "a2"}, F{I(1), "b0"}}, {F{I(1), "a3"}, F{I(1), "b0"}},
+      {F{I(1), "a4"}, F{I(1), "b0"}}, {F{U, "a0"}, F{I(2), "b1"}},
+      {F{I(2), "a5"}, F{I(2), "b1"}},
+  };
+  testDynamicJoinWithUndef(a, b, expectedResult);
+}
+
+// Test that an optional join where only the left input has UNDEF values keeps
+// the rows of the left input that have not been read yet when the right input
+// is exhausted.
+TEST(JoinAlgorithms, OptionalJoinKeepsRemainingRowsWithUndefOnlyOnTheLeft) {
+  // `b` is exhausted after the 1, when the blocks of `a` with the 3 and the 4
+  // have not been read yet.
+  auto U = Id::makeUndefined();
+  std::vector<std::vector<FakeId>> a{{{U, "a0"}},
+                                     {{I(1), "a1"}},
+                                     {{I(2), "a2"}},
+                                     {{I(3), "a3"}},
+                                     {{I(4), "a4"}}};
+  std::vector<std::vector<FakeId>> b{{{I(1), "b0"}}};
+
+  // The rows of `a` with 2, 3, and 4 are added as rows without a match.
+  auto noMatch = F{U, "OPTIONAL"};
+  std::vector<std::array<FakeId, 2>> expectedResult{
+      {F{U, "a0"}, F{I(1), "b0"}}, {F{I(1), "a1"}, F{I(1), "b0"}},
+      {F{I(2), "a2"}, noMatch},    {F{I(3), "a3"}, noMatch},
+      {F{I(4), "a4"}, noMatch},
+  };
+  testOptionalJoinWithUndef(a, b, expectedResult);
 }
 
 // _____________________________________________________________________________
