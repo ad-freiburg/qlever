@@ -861,6 +861,15 @@ class SparqlQleverVisitor {
   const parsedQuery::DatasetClauses& setAndGetDatasetClauses(
       const std::vector<DatasetClause>& clauses);
 
+  // Like `setAndGetDatasetClauses` above, but to be used for the dataset
+  // clause of a top-level SPARQL query (`SELECT`, `CONSTRUCT`, `ASK`, or
+  // `DESCRIBE`). If `clauses` is empty and the `union-graph-as-default-graph`
+  // `RuntimeParameter` is disabled, then `ql:default-graph` becomes the
+  // implicit default graph, while all named graphs stay available inside
+  // `GRAPH` clauses (see `DatasetClauses::fromImplicitDefaultGraph`).
+  const parsedQuery::DatasetClauses& setAndGetDatasetClausesForQuery(
+      const std::vector<DatasetClause>& clauses);
+
   // Make a `GraphPatternOperation` that matches all triples in the given graph.
   GraphPatternOperation makeAllTripleGraphPattern(
       TripleComponent::Iri graphIri) const;

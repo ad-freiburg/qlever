@@ -223,6 +223,7 @@ TEST(RuntimeParameters, allParametersAreRegistered) {
   check(params.constructDeduplication_);
   check(params.binaryServiceEnabled_);
   check(params.serviceMaxBinaryBatchSize_);
+  check(params.unionGraphAsDefaultGraph_);
   EXPECT_EQ(totalSize,
             static_cast<size_t>(reinterpret_cast<char*>(&params.runtimeMap_) -
                                 reinterpret_cast<char*>(&params)));
