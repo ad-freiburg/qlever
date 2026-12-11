@@ -44,20 +44,46 @@ std::tuple<InsertionPositions, LocalVocabMapping> materializeLocalVocab(
 // representing the block ids of the generated blocks.
 BlankNodeBlocks flattenBlankNodeBlocks(const OwnedBlocks& ownedBlocks);
 
-// Create a copy of the given `permutation` scanned according to `scanSpec`,
-// where all local vocab `Id`s are remapped according to `localVocabMapping`
-// and all vocab `Id`s are remapped according to `insertInfo` to create a new
-// index where all of these values are all vocab `Id`s in the new vocabulary.
-// The blocks are read on the `executor`.
-ad_utility::InputRangeTypeErased<IdTableStatic<0>> readIndexAndRemap(
-    const Permutation& permutation,
-    const BlockMetadataRanges& blockMetadataRanges,
-    const LocatedTriplesSharedState& locatedTriplesSharedState,
-    const LocalVocabMapping& localVocabMapping,
-    const InsertionPositions& insertionPositions,
-    const BlankNodeBlocks& blankNodeBlocks, uint64_t minBlankNodeIndex,
-    const ad_utility::SharedCancellationHandle& cancellationHandle,
-    ql::span<const ColumnIndex> additionalColumns, qlever::Executor executor);
+// Everything that is needed to read the permutations of the old index (with
+// the delta triples applied) and to remap their `Id`s to those of the new
+// index. All the referenced objects have to outlive the `RemappingContext` and
+// everything that is read with it.
+struct RemappingContext {
+  // The delta triples of the old index.
+  const LocatedTriplesSharedState& locatedTriplesSharedState_;
+  // The mapping from the local vocab `Id`s to vocab `Id`s of the new index.
+  const LocalVocabMapping& localVocabMapping_;
+  // The positions at which the local vocab entries are inserted into the
+  // vocabulary, for remapping the vocab `Id`s of the old index.
+  const InsertionPositions& insertionPositions_;
+  // The blocks of blank node indices that are in use, see
+  // `flattenBlankNodeBlocks`.
+  const BlankNodeBlocks& blankNodeBlocks_;
+  // The lower bound for the blank node indices of the new index.
+  uint64_t minBlankNodeIndex_;
+  const ad_utility::SharedCancellationHandle& cancellationHandle_;
+  // The executor on which the blocks are read.
+  qlever::Executor executor_;
+
+  // Create a copy of the given `permutation` scanned according to
+  // `blockMetadataRanges`, where all local vocab `Id`s are remapped according
+  // to `localVocabMapping_` and all vocab `Id`s are remapped according to
+  // `insertionPositions_` to create a new index where all of these values are
+  // all vocab `Id`s in the new vocabulary. The blocks are read on the
+  // `executor_`.
+  ad_utility::InputRangeTypeErased<IdTableStatic<0>> readIndexAndRemap(
+      const Permutation& permutation,
+      const BlockMetadataRanges& blockMetadataRanges,
+      ql::span<const ColumnIndex> additionalColumns) const;
+
+  // Read all the blocks of the `permutation` with `readIndexAndRemap`, and
+  // report the number of processed triples to `progress` per block. Return
+  // the number of columns and the blocks.
+  std::pair<size_t, ad_utility::InputRangeTypeErased<IdTableStatic<0>>>
+  readPermutationWithProgress(
+      const Permutation& permutation,
+      const std::function<void(size_t)>& progress) const;
+};
 
 // Get the number of columns in the given `blockMetadataRanges`. If this cannot
 // be determined, return 4 as a "safe" default, representing subject + predicate
@@ -70,19 +96,15 @@ size_t getNumColumns(const BlockMetadataRanges& blockMetadataRanges);
 // Create a `boost::asio::awaitable<void>` that writes a pair of new
 // permutations according to the settings of `newIndex`, based on the data of
 // the current index. The old permutations are read and the new ones are
-// written on the `executor` (see `readIndexAndRemap` and
+// written on the executor of the `context` (see
+// `RemappingContext::readIndexAndRemap` and
 // `IndexImpl::createPermutationWithoutMetadata`). `progress` is called
 // (possibly from several threads) with the number of newly processed triples,
 // for progress reporting; it defaults to a no-op.
 boost::asio::awaitable<void> createPermutationWriterTask(
     IndexImpl& newIndex, const Permutation& permutationA,
     const Permutation& permutationB, bool isInternal,
-    const LocatedTriplesSharedState& locatedTriplesSharedState,
-    const LocalVocabMapping& localVocabMapping,
-    const InsertionPositions& insertionPositions,
-    const BlankNodeBlocks& blankNodeBlocks, uint64_t minBlankNodeIndex,
-    const ad_utility::SharedCancellationHandle& cancellationHandle,
-    qlever::Executor executor,
+    const RemappingContext& context,
     std::function<void(size_t)> progress = ad_utility::noop);
 
 // Analyze how many columns the new permutation will have and which additional
