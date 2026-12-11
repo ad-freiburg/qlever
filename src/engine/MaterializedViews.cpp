@@ -387,8 +387,9 @@ void MaterializedViewWriter::writeViewMetadata(
                              {"columns", std::move(columns)},
                              {"sorted_on_all_columns", true},
                              {"query", parsedQuery_._originalString}};
-  ad_utility::makeOfstream(absl::StrCat(getFilenameBase(), VIEW_INFO_SUFFIX))
-      << viewInfo.dump() << std::endl;
+  std::string serializedViewInfo = absl::StrCat(viewInfo.dump(), "\n");
+  qlever::util::writeFileAtomically(
+      absl::StrCat(getFilenameBase(), VIEW_INFO_SUFFIX), serializedViewInfo);
 }
 
 // _____________________________________________________________________________
@@ -473,6 +474,7 @@ MaterializedView::MaterializedView(std::string onDiskBase, std::string name,
       name_{std::move(name)},
       permutation_{std::allocate_shared<Permutation>(
           allocator, Permutation::Enum::SPO, allocator, name_)},
+      varToColMap_{allocator},
       locatedTriplesState_{makeEmptyLocatedTriplesState(allocator)} {
   AD_CORRECTNESS_CHECK(onDiskBase_ != "",
                        "The index base filename was not set.");

@@ -42,6 +42,10 @@ if (NOT _NO_BENCHMARK)
 
     addAndLinkBenchmark(TieVsArrayBenchmark engine testUtil)
 
+    addAndLinkBenchmark(IdCompareThreeWayBenchmark engine testUtil)
+
     addAndLinkBenchmark(AllocatorWithLimitBenchmark memorySize)
+
+    addAndLinkBenchmark(RowMajorSortBenchmark engine testUtil)
 
 endif()

@@ -166,7 +166,7 @@ struct PathSearchConfiguration {
 class PathSearch : public Operation {
   std::shared_ptr<QueryExecutionTree> subtree_;
   size_t resultWidth_;
-  VariableToColumnMap variableColumns_;
+  VariableToColumnMap variableColumns_{allocator()};
 
   PathSearchConfiguration config_;
 
@@ -229,14 +229,13 @@ class PathSearch : public Operation {
 
   qlm::vector<ColumnIndex> resultSortedOn() const override;
 
-  void bindSourceSide(std::shared_ptr<QueryExecutionTree> sourcesOp,
-                      size_t inputCol);
-  void bindTargetSide(std::shared_ptr<QueryExecutionTree> targetsOp,
-                      size_t inputCol);
-
-  void bindSourceAndTargetSide(
-      std::shared_ptr<QueryExecutionTree> sourceAndTargetOp, size_t sourceCol,
-      size_t targetCol);
+  // Return a copy of this path search with the sources and/or targets bound to
+  // the given columns of `op`. If both are given, each row of `op` is one
+  // (source, target) pair. At least one column must be given, and each given
+  // side must not be bound yet.
+  std::shared_ptr<PathSearch> bindSides(
+      std::shared_ptr<QueryExecutionTree> op, std::optional<size_t> sourceCol,
+      std::optional<size_t> targetCol = std::nullopt) const;
 
   bool isSourceBound() const {
     return sourceTree_.has_value() || sourceAndTargetTree_.has_value() ||
@@ -274,7 +273,15 @@ class PathSearch : public Operation {
 
   std::unique_ptr<Operation> cloneImpl() const override;
 
-  std::pair<ConstIdColumnRef, ConstIdColumnRef> handleSearchSides() const;
+  // The sources and targets of a search, an empty column is an unbound side.
+  // The columns of the sides that are bound to a tree point into `results_`,
+  // which keeps them alive (a result that is not cached has no other owner).
+  struct SearchSides {
+    ConstIdColumnRef sources_;
+    ConstIdColumnRef targets_;
+    std::vector<std::shared_ptr<const Result>> results_;
+  };
+  SearchSides handleSearchSides() const;
 
   /**
    * @brief Finds paths based on the configured algorithm.

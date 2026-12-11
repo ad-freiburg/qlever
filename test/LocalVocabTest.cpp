@@ -22,7 +22,6 @@
 #include "engine/operation/HasPredicateScan.h"
 #include "engine/operation/Join.h"
 #include "engine/operation/Minus.h"
-#include "engine/operation/MultiColumnJoin.h"
 #include "engine/operation/OptionalJoin.h"
 #include "engine/operation/OrderBy.h"
 #include "engine/operation/Sort.h"
@@ -413,9 +412,18 @@ TEST(LocalVocab, propagation) {
 
   // MULTI-COLUMN JOIN operation with exactly one non-empty local vocab and with
   // two non-empty local vocabs.
-  MultiColumnJoin multiJoin1(testQec, qet(values1), qet(values2));
+  auto multiColumnJoin = [&](const auto& left, const auto& right) {
+    auto leftTree = qet(left);
+    auto rightTree = qet(right);
+    auto joinColumns =
+        QueryExecutionTree::getJoinColumns(*leftTree, *rightTree);
+    AD_CORRECTNESS_CHECK(joinColumns.size() == 2);
+    return Join{testQec, std::move(leftTree), std::move(rightTree),
+                joinColumns};
+  };
+  Join multiJoin1 = multiColumnJoin(values1, values2);
   checkLocalVocab(multiJoin1, localVocab1);
-  MultiColumnJoin multiJoin2(testQec, qet(values1), qet(values3));
+  Join multiJoin2 = multiColumnJoin(values1, values3);
   checkLocalVocab(multiJoin2, localVocab13);
 
   // ORDER BY operation (the third argument are the indices of the columns to be

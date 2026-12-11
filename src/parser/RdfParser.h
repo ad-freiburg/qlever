@@ -35,7 +35,7 @@
 #include "util/Iterators.h"
 #include "util/Log.h"
 #include "util/ParseException.h"
-#include "util/ParsedUri.h"
+#include "util/ParsedIri.h"
 #include "util/TaskQueue.h"
 #include "util/ThreadSafeQueue.h"
 
@@ -182,7 +182,7 @@ class RdfParserBase {
 // transfers it to each of the workers that parse the actual triples.
 struct RdfParserHeader {
   ad_utility::HashMap<std::string, TripleComponent::Iri> prefixMap_;
-  std::optional<qlever::util::ParsedUri> baseIri_;
+  std::optional<qlever::util::ParsedIri> baseIri_;
 };
 
 /**
@@ -286,7 +286,7 @@ class TurtleParser : public RdfParserBase {
     return header_.prefixMap_;
   }
 
-  std::optional<qlever::util::ParsedUri>& baseIri() { return header_.baseIri_; }
+  std::optional<qlever::util::ParsedIri>& baseIri() { return header_.baseIri_; }
 
   // There are turtle constructs that reuse prefixes, subjects and predicates
   // so we have to save the last seen ones.
@@ -452,8 +452,8 @@ class TurtleParser : public RdfParserBase {
   // a reference into the prefix map, which stays valid until the map changes.
   const TripleComponent::Iri& expandPrefix(const std::string& prefix);
 
-  // create a new, unused, unique blank node string
-  std::string createAnonNode();
+  // Create a new, unused, unique blank node.
+  BlankNode createAnonNode();
 
  public:
   // To get consistent blank node labels when testing, we need to manually set
@@ -507,6 +507,7 @@ class TurtleParser : public RdfParserBase {
   FRIEND_TEST(RdfParserTest, booleanLiteralLongForm);
   FRIEND_TEST(RdfParserTest, collection);
   FRIEND_TEST(RdfParserTest, iriref);
+  FRIEND_TEST(RdfParserTest, irirefWithBase);
   FRIEND_TEST(RdfParserTest, specialPredicateA);
   FRIEND_TEST(RdfParserTest, EncodedIriManagerUsage);
   FRIEND_TEST(RdfParserTest, EncodedIriManagerPrefixedNames);
@@ -585,6 +586,33 @@ class RdfStringParser : public Parser {
           "Parsing failed before end of input, remaining bytes: ", d.size()));
     }
     return std::move(this->triples_);
+  }
+
+  // Parse all triples of `content` (see `parseAndReturnAllTriples`) with a
+  // fresh parser that uses the `encodedIriManager` and the `settings`, and
+  // return them. If an `inputName` is given, it appears in the messages of
+  // parse errors (see `RdfParserBase::setInputName`).
+  static std::vector<TurtleTriple> parseTriplesFromString(
+      std::string_view content, const EncodedIriManager* encodedIriManager,
+      RdfParserSettings settings = {},
+      std::optional<std::string> inputName = std::nullopt) {
+    return parseTriplesFromString(
+        qlever::parser::ByteBlock(content.begin(), content.end()),
+        encodedIriManager, settings, std::move(inputName));
+  }
+
+  // Same as above, but take ownership of the `content` instead of copying it.
+  static std::vector<TurtleTriple> parseTriplesFromString(
+      qlever::parser::ByteBlock&& content,
+      const EncodedIriManager* encodedIriManager,
+      RdfParserSettings settings = {},
+      std::optional<std::string> inputName = std::nullopt) {
+    RdfStringParser parser{encodedIriManager, settings};
+    if (inputName.has_value()) {
+      parser.setInputName(std::move(inputName.value()));
+    }
+    parser.setInputStream(std::move(content));
+    return parser.parseAndReturnAllTriples();
   }
 
   // Parse only a single object.
