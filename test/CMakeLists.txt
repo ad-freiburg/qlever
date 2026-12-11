@@ -262,6 +262,8 @@ addLinkAndDiscoverTest(IdTableUtilsTest engine)
 
 addLinkAndDiscoverTest(JoinTest engine)
 
+addLinkAndDiscoverTest(MultiColumnJoinTest engine)
+
 addLinkAndDiscoverTest(TextLimitOperationTest engine)
 
 addLinkAndDiscoverTest(QueryPlannerTest engine)

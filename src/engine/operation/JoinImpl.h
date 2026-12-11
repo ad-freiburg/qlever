@@ -31,6 +31,11 @@ class JoinImpl : public Operation {
  public:
   using JoinColumns = qlm::vector<std::array<ColumnIndex, 2>>;
 
+  // The maximal number of join columns for which the specialized (lazy and
+  // prefiltered) join algorithms are instantiated. Joins with more join
+  // columns always fully materialize their inputs.
+  static constexpr size_t MAX_NUM_JOIN_COLS_FOR_LAZY_JOIN = 3;
+
  private:
   std::shared_ptr<QueryExecutionTree> left_;
   std::shared_ptr<QueryExecutionTree> right_;
@@ -55,7 +60,9 @@ class JoinImpl : public Operation {
  public:
   // Join `t1` and `t2` on the given `joinColumns`, which are pairs of
   // `(columnOfT1, columnOfT2)`. For more than one join column, these have to
-  // be all the columns of common variables of `t1` and `t2`.
+  // be all the columns of common variables of `t1` and `t2`, and their order
+  // might be changed s.t. one of the children doesn't have to be sorted, see
+  // `chooseJoinColumnOrder` below.
   // `keepJoinColumn == false` is currently only supported for a single join
   // column.
   // `allowSwappingChildrenOnlyForTesting` should only ever be changed by tests.
@@ -85,6 +92,16 @@ class JoinImpl : public Operation {
   ql::span<const std::array<ColumnIndex, 2>> getJoinColumns() const {
     return joinColumns_;
   }
+
+  // Reorder the `joinColumns` (pairs of `(colOfT1, colOfT2)`) s.t. one of the
+  // children is already sorted by its join columns, if possible. Children that
+  // are `IndexScan`s that support the prefiltered join are preferred.
+  // Otherwise, the join columns are sorted by the column index of the child
+  // with the smaller cache key. The result doesn't depend on the order of `t1`
+  // and `t2` (apart from the order within the pairs).
+  static JoinColumns chooseJoinColumnOrder(const QueryExecutionTree& t1,
+                                           const QueryExecutionTree& t2,
+                                           JoinColumns joinColumns);
 
   size_t getCostEstimate() override;
 
@@ -175,9 +192,27 @@ class JoinImpl : public Operation {
   JoinColumns computeJoinColumns(const QueryExecutionTree& left,
                                  const QueryExecutionTree& right) const;
 
+  // Return true iff the lazy and prefiltered join algorithms can be used. This
+  // is always the case for a single join column. For more join columns, it
+  // requires that there are at most `MAX_NUM_JOIN_COLS_FOR_LAZY_JOIN` join
+  // columns, none of which can contain UNDEF values, as those algorithms can
+  // only handle UNDEF values in the first join column, and only if it is the
+  // only join column.
+  bool lazyJoinAlgorithmsAreApplicable() const;
+
+  // Call `f` with a `std::integral_constant<size_t, numJoinColumns>`. Requires
+  // that `lazyJoinAlgorithmsAreApplicable()` is true.
+  template <typename F>
+  decltype(auto) callWithNumJoinColumns(F&& f) const;
+
+  // Compute the result by fully materializing both inputs. This is used when
+  // `lazyJoinAlgorithmsAreApplicable()` is false.
+  Result computeResultFullyMaterialized();
+
   // A special implementation that is called when both children are
   // `IndexScan`s. Uses the lazy scans to only retrieve the subset of the
   // `IndexScan`s that is actually needed without fully materializing them.
+  template <size_t NumJoinCols>
   Result computeResultForTwoIndexScans(bool requestLaziness) const;
 
   // A special implementation that is called when exactly one of the children is
@@ -185,7 +220,7 @@ class JoinImpl : public Operation {
   // argument `idTableIsRightInput` determines whether the `IndexScan` is the
   // left or the right child of this `Join`. This needs to be known to determine
   // the correct order of the columns in the result.
-  template <bool idTableIsRightInput>
+  template <size_t NumJoinCols, bool idTableIsRightInput>
   Result computeResultForIndexScanAndIdTable(
       bool requestLaziness, std::shared_ptr<const Result> resultWithIdTable,
       std::shared_ptr<IndexScan> scan) const;
@@ -194,6 +229,7 @@ class JoinImpl : public Operation {
   // `IndexScan` and the left child is a lazy result. (The constructor will
   // ensure the correct order if they are initially swapped). This allows the
   // `IndexScan` to skip rows that won't match in the join operation.
+  template <size_t NumJoinCols>
   Result computeResultForIndexScanAndLazyOperation(
       bool requestLaziness, std::shared_ptr<const Result> resultWithIdTable,
       std::shared_ptr<IndexScan> scan) const;
@@ -242,6 +278,18 @@ class JoinImpl : public Operation {
   const std::array<ColumnIndex, 2>& singleJoinColumn() const {
     AD_CORRECTNESS_CHECK(joinColumns_.size() == 1);
     return joinColumns_.front();
+  }
+
+  // Return true iff the join columns of the `side`-th child (0 for left, 1 for
+  // right) are exactly the columns `0, ..., numJoinColumns - 1` in this order,
+  // which is the case for all `IndexScan`s that are not sorted.
+  bool joinColumnsArePrefix(size_t side) const;
+
+  // Return a view of the join columns of the `side`-th child (0 for left, 1
+  // for right).
+  auto joinColumnsOfSide(size_t side) const {
+    return joinColumns_ |
+           ql::views::transform([side](const auto& jc) { return jc.at(side); });
   }
 
   // Get permutation of input and output columns to apply before and after

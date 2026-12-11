@@ -81,8 +81,9 @@ JoinImpl::JoinImpl(QueryExecutionContext* qec,
     swapChildren();
   }
   // Currently all join algorithms require both inputs to be sorted by all join
-  // columns, so we enforce the sorting here.
-  ql::ranges::sort(joinColumns_, ql::ranges::lexicographical_compare);
+  // columns, so we enforce the sorting here. The order of the join columns is
+  // chosen s.t. one of the children is already sorted, if possible.
+  joinColumns_ = chooseJoinColumnOrder(*t1, *t2, std::move(joinColumns_));
   std::tie(t1, t2) = QueryExecutionTree::createSortedTrees(
       std::move(t1), std::move(t2), joinColumns_);
   if (t1->getCacheKey() > t2->getCacheKey()) {
@@ -107,6 +108,59 @@ JoinImpl::JoinImpl(QueryExecutionContext* qec,
                       right_->getVariableAndInfoByColumnIndex(rightCol).first);
     joinVars_.push_back(joinVar);
   }
+}
+
+// _____________________________________________________________________________
+auto JoinImpl::chooseJoinColumnOrder(const QueryExecutionTree& t1,
+                                     const QueryExecutionTree& t2,
+                                     JoinColumns joinColumns) -> JoinColumns {
+  if (joinColumns.size() <= 1) {
+    return joinColumns;
+  }
+  // The candidates are the indices (0 for `t1`, 1 for `t2`) of the children
+  // whose sort order we try to use. `IndexScan`s that support the prefiltered
+  // joins are preferred, ties are broken by the cache key, which makes the
+  // result independent of the order of `t1` and `t2`.
+  std::array<const QueryExecutionTree*, 2> trees{&t1, &t2};
+  std::array<size_t, 2> candidates{0, 1};
+  auto isScan = [&trees](size_t i) {
+    return IndexScan::getIfSupportsPrefilteredJoin(*trees[i]) != nullptr;
+  };
+  ql::ranges::sort(candidates, [&](size_t a, size_t b) {
+    if (isScan(a) != isScan(b)) {
+      return isScan(a);
+    }
+    return trees[a]->getCacheKey() < trees[b]->getCacheKey();
+  });
+
+  for (size_t side : candidates) {
+    auto sortedOn = trees[side]->resultSortedOn();
+    if (sortedOn.size() < joinColumns.size()) {
+      continue;
+    }
+    // Reorder the join columns according to the first columns by which the
+    // child is sorted, if those are exactly the join columns.
+    JoinColumns reordered{joinColumns.get_allocator()};
+    for (ColumnIndex col : ql::span{sortedOn}.first(joinColumns.size())) {
+      auto it = ql::ranges::find_if(
+          joinColumns, [&](const auto& jc) { return jc[side] == col; });
+      if (it == joinColumns.end()) {
+        break;
+      }
+      reordered.push_back(*it);
+    }
+    if (reordered.size() == joinColumns.size()) {
+      return reordered;
+    }
+  }
+
+  // No child is already sorted by the join columns, sort them by the column
+  // indices of the child with the smaller cache key.
+  size_t side = t1.getCacheKey() <= t2.getCacheKey() ? 0 : 1;
+  ql::ranges::sort(joinColumns, [side](const auto& a, const auto& b) {
+    return std::tuple{a[side], a[1 - side]} < std::tuple{b[side], b[1 - side]};
+  });
+  return joinColumns;
 }
 
 // _____________________________________________________________________________
@@ -149,16 +203,23 @@ string JoinImpl::getDescriptor() const {
 }
 
 // _____________________________________________________________________________
-Result JoinImpl::computeResult(bool requestLaziness) {
-  if (joinColumns_.size() > 1) {
-    // TODO<joka921> Support lazy and prefiltered inputs for more than one join
-    // column.
-    auto leftRes = left_->getResult();
-    auto rightRes = right_->getResult();
-    checkCancellation();
-    return computeResultForTwoMaterializedInputs(std::move(leftRes),
-                                                 std::move(rightRes));
+template <typename F>
+decltype(auto) JoinImpl::callWithNumJoinColumns(F&& f) const {
+  static_assert(MAX_NUM_JOIN_COLS_FOR_LAZY_JOIN == 3);
+  switch (joinColumns_.size()) {
+    case 1:
+      return f(std::integral_constant<size_t, 1>{});
+    case 2:
+      return f(std::integral_constant<size_t, 2>{});
+    case 3:
+      return f(std::integral_constant<size_t, 3>{});
+    default:
+      AD_FAIL();
   }
+}
+
+// _____________________________________________________________________________
+Result JoinImpl::computeResult(bool requestLaziness) {
   AD_LOG_DEBUG << "Getting sub-results for join result computation..." << endl;
   if (left_->knownEmptyResult() || right_->knownEmptyResult()) {
     left_->getRootOperation()->updateRuntimeInformationWhenOptimizedOut();
@@ -171,6 +232,10 @@ Result JoinImpl::computeResult(bool requestLaziness) {
   Service::precomputeSiblingResult(left_->getRootOperation(),
                                    right_->getRootOperation(), false,
                                    requestLaziness);
+
+  if (!lazyJoinAlgorithmsAreApplicable()) {
+    return computeResultFullyMaterialized();
+  }
 
   // Always materialize results that meet one of the following criteria:
   // * They are already present in the cache
@@ -201,11 +266,14 @@ Result JoinImpl::computeResult(bool requestLaziness) {
   if (leftIndexScan && rightIndexScan) {
     if (rightResIfCached && !leftResIfCached) {
       AD_CORRECTNESS_CHECK(rightResIfCached->isFullyMaterialized());
-      return computeResultForIndexScanAndIdTable<true>(
-          requestLaziness, std::move(rightResIfCached), leftIndexScan);
-
+      return callWithNumJoinColumns([&](auto numJoinCols) {
+        return computeResultForIndexScanAndIdTable<numJoinCols, true>(
+            requestLaziness, std::move(rightResIfCached), leftIndexScan);
+      });
     } else if (!leftResIfCached) {
-      return computeResultForTwoIndexScans(requestLaziness);
+      return callWithNumJoinColumns([&](auto numJoinCols) {
+        return computeResultForTwoIndexScans<numJoinCols>(requestLaziness);
+      });
     }
   }
 
@@ -220,12 +288,14 @@ Result JoinImpl::computeResult(bool requestLaziness) {
   // Note: If only one of the children is a scan, then we have made sure in the
   // constructor that it is the right child.
   if (rightIndexScan && !rightResIfCached) {
-    if (leftRes->isFullyMaterialized()) {
-      return computeResultForIndexScanAndIdTable<false>(
+    return callWithNumJoinColumns([&](auto numJoinCols) {
+      if (leftRes->isFullyMaterialized()) {
+        return computeResultForIndexScanAndIdTable<numJoinCols, false>(
+            requestLaziness, std::move(leftRes), rightIndexScan);
+      }
+      return computeResultForIndexScanAndLazyOperation<numJoinCols>(
           requestLaziness, std::move(leftRes), rightIndexScan);
-    }
-    return computeResultForIndexScanAndLazyOperation(
-        requestLaziness, std::move(leftRes), rightIndexScan);
+    });
   }
 
   std::shared_ptr<const Result> rightRes =
@@ -236,6 +306,29 @@ Result JoinImpl::computeResult(bool requestLaziness) {
                                                  std::move(rightRes));
   }
   return lazyJoin(std::move(leftRes), std::move(rightRes), requestLaziness);
+}
+
+// _____________________________________________________________________________
+bool JoinImpl::lazyJoinAlgorithmsAreApplicable() const {
+  if (joinColumns_.size() == 1) {
+    return true;
+  }
+  return joinColumns_.size() <= MAX_NUM_JOIN_COLS_FOR_LAZY_JOIN &&
+         joinColumnsAreAlwaysDefined(joinColumns_, left_, right_);
+}
+
+// _____________________________________________________________________________
+Result JoinImpl::computeResultFullyMaterialized() {
+  auto leftRes = left_->getResult();
+  checkCancellation();
+  if (leftRes->idTableView().empty()) {
+    right_->getRootOperation()->updateRuntimeInformationWhenOptimizedOut();
+    return createEmptyResult();
+  }
+  auto rightRes = right_->getResult();
+  checkCancellation();
+  return computeResultForTwoMaterializedInputs(std::move(leftRes),
+                                               std::move(rightRes));
 }
 
 // _____________________________________________________________________________
@@ -640,6 +733,42 @@ void JoinImpl::join(const IdTableView<0>& a, const IdTableView<0>& b,
                << ", size = " << result->size() << "\n";
 }
 
+namespace {
+// Run the zipper join on blocks for `NumJoinCols` join columns. For a single
+// join column, UNDEF values are supported. For more join columns, the caller
+// has to make sure that the join columns contain no UNDEF values (see
+// `JoinImpl::lazyJoinAlgorithmsAreApplicable`).
+template <size_t NumJoinCols, typename LeftBlocks, typename RightBlocks>
+void zipperJoinForBlocks(LeftBlocks&& leftBlocks, RightBlocks&& rightBlocks,
+                         ad_utility::AddCombinedRowToIdTable& rowAdder) {
+  if constexpr (NumJoinCols == 1) {
+    // Note: The `zipperJoinForBlocksWithPotentialUndef` automatically
+    // switches to a more efficient implementation if there are no UNDEF
+    // values in any of the inputs.
+    ad_utility::zipperJoinForBlocksWithPotentialUndef(
+        AD_FWD(leftBlocks), AD_FWD(rightBlocks), std::less{}, rowAdder);
+  } else {
+    ad_utility::zipperJoinForBlocksWithoutUndef(
+        AD_FWD(leftBlocks), AD_FWD(rightBlocks), std::less{}, rowAdder);
+  }
+}
+
+// Join the (lazy or fully materialized) results `a` and `b` on the first
+// `NumJoinCols` columns after applying the permutations from `joinColMap`.
+template <size_t NumJoinCols>
+void zipperJoinResults(const Result& a, const Result& b,
+                       const ad_utility::JoinColumnMapping& joinColMap,
+                       ad_utility::AddCombinedRowToIdTable& rowAdder) {
+  auto leftRange = resultToView<NumJoinCols>(a, joinColMap.permutationLeft());
+  auto rightRange = resultToView<NumJoinCols>(b, joinColMap.permutationRight());
+  std::visit(
+      [&rowAdder](auto& leftBlocks, auto& rightBlocks) {
+        zipperJoinForBlocks<NumJoinCols>(leftBlocks, rightBlocks, rowAdder);
+      },
+      leftRange, rightRange);
+}
+}  // namespace
+
 // ______________________________________________________________________________
 Result JoinImpl::lazyJoin(std::shared_ptr<const Result> a,
                           std::shared_ptr<const Result> b,
@@ -655,14 +784,9 @@ Result JoinImpl::lazyJoin(std::shared_ptr<const Result> a,
        joinColMap = std::move(joinColMap)](
           std::function<void(IdTable&, LocalVocab&)> yieldTable) {
         auto rowAdder = makeRowAdder(std::move(yieldTable));
-        auto leftRange = resultToView(*a, joinColMap.permutationLeft());
-        auto rightRange = resultToView(*b, joinColMap.permutationRight());
-        std::visit(
-            [&rowAdder](auto& leftBlocks, auto& rightBlocks) {
-              ad_utility::zipperJoinForBlocksWithPotentialUndef(
-                  leftBlocks, rightBlocks, std::less{}, rowAdder);
-            },
-            leftRange, rightRange);
+        callWithNumJoinColumns([&](auto numJoinCols) {
+          zipperJoinResults<numJoinCols>(*a, *b, joinColMap, rowAdder);
+        });
         auto localVocab = std::move(rowAdder.localVocab());
         return Result::IdTableVocabPair{std::move(rowAdder).resultTable(),
                                         std::move(localVocab)};
@@ -803,6 +927,7 @@ void JoinImpl::addCombinedRowToIdTable(const ROW_A& rowA, const ROW_B& rowB,
 }
 
 // ______________________________________________________________________________________________________
+template <size_t NumJoinCols>
 Result JoinImpl::computeResultForTwoIndexScans(bool requestLaziness) const {
   return createResultFromAction(
       requestLaziness,
@@ -812,25 +937,26 @@ Result JoinImpl::computeResultForTwoIndexScans(bool requestLaziness) const {
         auto rightScan =
             std::dynamic_pointer_cast<IndexScan>(right_->getRootOperation());
         AD_CORRECTNESS_CHECK(leftScan && rightScan);
-        // The join column already is the first column in both inputs, so we
-        // don't have to permute the inputs and results for the
+        // The join columns already are the first columns in both inputs, so
+        // we don't have to permute the inputs and results for the
         // `AddCombinedRowToIdTable` class to work correctly.
-        AD_CORRECTNESS_CHECK(singleJoinColumn() ==
-                             (std::array<ColumnIndex, 2>{0, 0}));
+        AD_CORRECTNESS_CHECK(joinColumnsArePrefix(0) &&
+                             joinColumnsArePrefix(1));
         auto rowAdder = makeRowAdder(std::move(yieldTable));
 
         ad_utility::Timer timer{
             ad_utility::timer::Timer::InitialStatus::Started};
         auto [leftBlocksInternal, rightBlocksInternal] =
-            IndexScan::lazyScanForJoinOfTwoScans(*leftScan, *rightScan);
+            IndexScan::lazyScanForJoinOfTwoScans(*leftScan, *rightScan,
+                                                 NumJoinCols);
         runtimeInfo().addDetail("time-for-filtering-blocks", timer.msecs());
 
         // If requestLaziness, we don't need to serialize json for every update
         // of the child. If we serialize it whenever the join operation yields a
         // table that's frequent enough and reduces the overhead.
-        auto leftBlocks =
-            convertGeneratorFromScan(std::move(leftBlocksInternal), *leftScan);
-        auto rightBlocks = convertGeneratorFromScan(
+        auto leftBlocks = convertGeneratorFromScan<NumJoinCols>(
+            std::move(leftBlocksInternal), *leftScan);
+        auto rightBlocks = convertGeneratorFromScan<NumJoinCols>(
             std::move(rightBlocksInternal), *rightScan);
 
         ad_utility::zipperJoinForBlocksWithoutUndef(leftBlocks, rightBlocks,
@@ -844,11 +970,12 @@ Result JoinImpl::computeResultForTwoIndexScans(bool requestLaziness) const {
 }
 
 // ______________________________________________________________________________________________________
-template <bool idTableIsRightInput>
+template <size_t NumJoinCols, bool idTableIsRightInput>
 Result JoinImpl::computeResultForIndexScanAndIdTable(
     bool requestLaziness, std::shared_ptr<const Result> resultWithIdTable,
     std::shared_ptr<IndexScan> scan) const {
-  AD_CORRECTNESS_CHECK(singleJoinColumn()[idTableIsRightInput ? 0 : 1] == 0);
+  constexpr size_t scanSide = idTableIsRightInput ? 0 : 1;
+  AD_CORRECTNESS_CHECK(joinColumnsArePrefix(scanSide));
   ad_utility::JoinColumnMapping joinColMap = getJoinColumnMapping();
   auto resultPermutation = joinColMap.permutationResult();
   return createResultFromAction(
@@ -861,7 +988,7 @@ Result JoinImpl::computeResultForIndexScanAndIdTable(
         auto rowAdder = makeRowAdder(std::move(yieldTable));
 
         auto permutationIdTable =
-            ad_utility::IdTableAndFirstCols<1, IdTableView<0>>{
+            ad_utility::IdTableAndFirstCols<NumJoinCols, IdTableView<0>>{
                 idTable.asColumnSubsetView(idTableIsRightInput
                                                ? joinColMap.permutationRight()
                                                : joinColMap.permutationLeft()),
@@ -869,35 +996,37 @@ Result JoinImpl::computeResultForIndexScanAndIdTable(
 
         ad_utility::Timer timer{
             ad_utility::timer::Timer::InitialStatus::Started};
+        // The first join column of the `idTable`, by which it is sorted.
+        auto firstJoinColumn =
+            idTable.getColumn(joinColumns_.at(0).at(1 - scanSide));
         bool idTableHasUndef =
-            !idTable.empty() &&
-            idTable.at(0, singleJoinColumn()[idTableIsRightInput ? 1 : 0])
-                .isUndefined();
+            !idTable.empty() && firstJoinColumn.front().isUndefined();
         std::optional<std::shared_ptr<const Result>> indexScanResult =
             std::nullopt;
-        auto rightBlocks = [&scan, idTableHasUndef, &permutationIdTable,
+        auto rightBlocks = [&scan, idTableHasUndef, &firstJoinColumn,
                             &indexScanResult]() {
           if (idTableHasUndef) {
             indexScanResult =
                 scan->getResult(false, ComputationMode::LAZY_IF_SUPPORTED);
             AD_CORRECTNESS_CHECK(
                 !indexScanResult.value()->isFullyMaterialized());
-            return convertGenerator(indexScanResult.value()->idTables());
+            return convertGenerator<Result::LazyResult, NumJoinCols>(
+                indexScanResult.value()->idTables());
           } else {
+            // Note: For multiple join columns, the blocks are only filtered
+            // by the first join column. This is correct, as the `idTable` is
+            // sorted by its first join column, but might yield some blocks
+            // that don't contain matches.
             auto rightBlocksInternal =
-                scan->lazyScanForJoinOfColumnWithScan(permutationIdTable.col());
-            return convertGeneratorFromScan(std::move(rightBlocksInternal),
-                                            *scan);
+                scan->lazyScanForJoinOfColumnWithScan(firstJoinColumn);
+            return convertGeneratorFromScan<NumJoinCols>(
+                std::move(rightBlocksInternal), *scan);
           }
         }();
 
         runtimeInfo().addDetail("time-for-filtering-blocks", timer.msecs());
         auto doJoin = [&rowAdder](auto& left, auto& right) mutable {
-          // Note: The `zipperJoinForBlocksWithPotentialUndef` automatically
-          // switches to a more efficient implementation if there are no UNDEF
-          // values in any of the inputs.
-          ad_utility::zipperJoinForBlocksWithPotentialUndef(
-              left, right, std::less{}, rowAdder);
+          zipperJoinForBlocks<NumJoinCols>(left, right, rowAdder);
         };
         auto blockForIdTable = std::array{std::move(permutationIdTable)};
         if constexpr (idTableIsRightInput) {
@@ -915,10 +1044,11 @@ Result JoinImpl::computeResultForIndexScanAndIdTable(
 }
 
 // ______________________________________________________________________________________________________
+template <size_t NumJoinCols>
 Result JoinImpl::computeResultForIndexScanAndLazyOperation(
     bool requestLaziness, std::shared_ptr<const Result> resultWithIdTable,
     std::shared_ptr<IndexScan> scan) const {
-  AD_CORRECTNESS_CHECK(singleJoinColumn()[1] == 0);
+  AD_CORRECTNESS_CHECK(joinColumnsArePrefix(1));
 
   ad_utility::JoinColumnMapping joinColMap = getJoinColumnMapping();
   auto resultPermutation = joinColMap.permutationResult();
@@ -930,17 +1060,18 @@ Result JoinImpl::computeResultForIndexScanAndLazyOperation(
           std::function<void(IdTable&, LocalVocab&)> yieldTable) {
         auto rowAdder = makeRowAdder(std::move(yieldTable));
 
+        // Note: For multiple join columns, the blocks are only prefiltered by
+        // the first join column, which is correct, but might yield some blocks
+        // that don't contain matches.
         auto [joinSide, indexScanSide] = scan->prefilterTables(
-            resultWithIdTable->idTables(), singleJoinColumn()[0]);
+            resultWithIdTable->idTables(), joinColumns_.at(0).at(0));
 
-        // Note: The `zipperJoinForBlocksWithPotentialUndef` automatically
-        // switches to a more efficient implementation if there are no UNDEF
-        // values in any of the inputs.
-        zipperJoinForBlocksWithPotentialUndef(
-            convertGenerator(std::move(joinSide), joinColMap.permutationLeft()),
-            convertGenerator(std::move(indexScanSide),
-                             joinColMap.permutationRight()),
-            std::less{}, rowAdder);
+        zipperJoinForBlocks<NumJoinCols>(
+            convertGenerator<Result::LazyResult, NumJoinCols>(
+                std::move(joinSide), joinColMap.permutationLeft()),
+            convertGenerator<Result::LazyResult, NumJoinCols>(
+                std::move(indexScanSide), joinColMap.permutationRight()),
+            rowAdder);
         setScanStatusToLazilyCompleted(*scan);
 
         auto localVocab = std::move(rowAdder.localVocab());
@@ -978,12 +1109,9 @@ ad_utility::JoinColumnMapping JoinImpl::getJoinColumnMapping() const {
 ad_utility::AddCombinedRowToIdTable JoinImpl::makeRowAdder(
     std::function<void(IdTable&, LocalVocab&)> callback) const {
   return ad_utility::AddCombinedRowToIdTable{
-      1,
-      IdTable{getResultWidth(), allocator()},
-      cancellationHandle(),
-      keepJoinColumn_,
-      CHUNK_SIZE,
-      std::move(callback)};
+      joinColumns_.size(),  IdTable{getResultWidth(), allocator()},
+      cancellationHandle(), keepJoinColumn_,
+      CHUNK_SIZE,           std::move(callback)};
 }
 
 // _____________________________________________________________________________
@@ -992,6 +1120,12 @@ std::unique_ptr<Operation> JoinImpl::cloneImpl() const {
   copy->left_ = left_->clone();
   copy->right_ = right_->clone();
   return copy;
+}
+
+// _____________________________________________________________________________
+bool JoinImpl::joinColumnsArePrefix(size_t side) const {
+  return ql::ranges::equal(joinColumnsOfSide(side),
+                           ad_utility::integerRange(joinColumns_.size()));
 }
 
 // _____________________________________________________________________________

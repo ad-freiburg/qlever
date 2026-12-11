@@ -3143,9 +3143,9 @@ TEST_F(MaterializedViewsTest, JoinBetweenLazyScansWithPlaceholderVars) {
         *plannedQueryRight.queryExecutionTree().getRootOperation());
     AD_EXPECT_THROW_WITH_MESSAGE(
         IndexScan::lazyScanForJoinOfTwoScans(indexScanLeft, indexScanRight),
-        ::testing::HasSubstr(
-            "The two IndexScans for a lazy single-column join have "
-            "more than one column in common."));
+        ::testing::HasSubstr("The number of common columns of the two "
+                             "IndexScans for a lazy join doesn't match the "
+                             "number of join columns."));
   }
 }
 
