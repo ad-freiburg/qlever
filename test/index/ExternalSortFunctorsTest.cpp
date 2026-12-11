@@ -7,10 +7,12 @@
 // You may not use this file except in compliance with the Apache 2.0 License,
 // which can be found in the `LICENSE` file at the root of the QLever project.
 
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 #include <array>
 #include <random>
+#include <type_traits>
 #include <vector>
 
 #include "../util/AllocatorTestHelpers.h"
@@ -123,4 +125,17 @@ TEST(ExternalSortFunctors, sortTripleMatchesThreeWayComparison) {
   // Without the graph column, which is then an ordinary payload column.
   testSortTriple<1, 0, 2, false>(4);
   testSortTriple<2, 1, 0, false>(5);
+}
+
+// Test that `rowMajorKeyColumns` lists the columns that `SortTriple` compares,
+// in the order in which it compares them, by their bits.
+TEST(ExternalSortFunctors, rowMajorKeyColumns) {
+  static_assert(std::is_same_v<SortByPSO::RowMajorCompareId,
+                               ad_utility::rowMajorSort::CompareIdsByBits>);
+  EXPECT_THAT(SortByPSO::rowMajorKeyColumns,
+              ::testing::ElementsAre(1, 0, 2, ADDITIONAL_COLUMN_GRAPH_ID));
+  EXPECT_THAT(SortByOSP::rowMajorKeyColumns,
+              ::testing::ElementsAre(2, 0, 1, ADDITIONAL_COLUMN_GRAPH_ID));
+  EXPECT_THAT(SortByPSONoGraphColumn::rowMajorKeyColumns,
+              ::testing::ElementsAre(1, 0, 2));
 }
