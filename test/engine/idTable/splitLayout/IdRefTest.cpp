@@ -225,14 +225,18 @@ TEST(IdRefTest, mutableRestrictedReferenceConvertsToConst) {
   static_assert(
       ql::concepts::totally_ordered_with<Restricted, ConstRestricted>);
 #ifdef QLEVER_CPP_17
-  // Also for the full references and `Id`, which for example
+  // Also for the full references and `SplitLayoutId`, which for example
   // `ql::ranges::lower_bound` of an `Id` in a column needs (see the
-  // `basic_common_reference` in `IdRef.h`).
-  static_assert(std::is_same_v<ql::common_reference_t<const Id&, ConstIdRef>,
-                               ConstIdRef>);
-  static_assert(std::is_same_v<ql::common_reference_t<Id&, IdRef>, IdRef>);
+  // `basic_common_reference` in `IdRef.h`). Not `Id`, which is the `ValueId`
+  // in the legacy layout.
   static_assert(
-      std::is_same_v<ql::common_reference_t<Id&, ConstIdRef>, ConstIdRef>);
+      std::is_same_v<ql::common_reference_t<const SplitLayoutId&, ConstIdRef>,
+                     ConstIdRef>);
+  static_assert(
+      std::is_same_v<ql::common_reference_t<SplitLayoutId&, IdRef>, IdRef>);
+  static_assert(
+      std::is_same_v<ql::common_reference_t<SplitLayoutId&, ConstIdRef>,
+                     ConstIdRef>);
 #endif
 
   for (const Id id : sampleIds()) {
