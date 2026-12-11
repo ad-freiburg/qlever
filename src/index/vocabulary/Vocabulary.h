@@ -287,7 +287,7 @@ class Vocabulary {
   // Let the writers of the geo vocabulary (if there is one) build its
   // `sj::GeometryStore`, see `GeoVocabulary::setBuildGeometryStore`.
   void setBuildGeometryStore(bool buildGeometryStore) {
-    if constexpr (MaybeProvidesGeoCellGrid<UnderlyingVocabulary>) {
+    if constexpr (MaybeProvidesGeometryInfo<UnderlyingVocabulary>) {
       vocabulary_.getUnderlyingVocabulary().setBuildGeometryStore(
           buildGeometryStore);
     }

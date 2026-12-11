@@ -341,9 +341,11 @@ int main(int argc, char** argv) {
   add("build-geometry-store",
       po::value(&config.buildGeometryStore_)
           ->default_value(config.buildGeometryStore_,
-                          config.buildGeometryStore_ ? "true" : "false"),
+                          config.buildGeometryStore_ ? "true" : "false")
+          ->implicit_value(true, "true"),
       "Whether to parse the WKT literals into a persistent geometry store "
-      "during the index build (`true` or `false`), such that spatial joins "
+      "during the index build (`true` or `false`, `true` if no value is "
+      "given), such that spatial joins "
       "with `libspatialjoin` do not have to parse them again. Only has an "
       "effect with a vocabulary type that splits off the geometries "
       "(`on-disk-compressed-geo-split`).");
