@@ -3,6 +3,7 @@
 QLever Query Tool for End2End Testing
 """
 
+import functools
 import sys
 import urllib.parse
 import urllib.request
@@ -181,17 +182,33 @@ def quotes_inner(quoted: str) -> str:
     return quoted[left_quote + 1:right_quote]
 
 
-def string_sort_key(collator: icu.Collator, value: str) -> bytes:
+def string_sort_key(collator: icu.Collator, value: str,
+                    strip_iri_closing_bracket: bool) -> bytes:
     """
-    The ICU sort key of `value`. IRIs are compared without their closing `>`
-    (as QLever does), so that an IRI comes before all IRIs it is a prefix of.
+    The ICU sort key of `value`. If `strip_iri_closing_bracket` is true, IRIs
+    are compared without their closing `>` (as QLever does for indexes that
+    have `iris-sorted-without-closing-bracket` set), so that an IRI comes
+    before all IRIs it is a prefix of.
     """
-    if value.startswith('<') and value.endswith('>'):
+    if (strip_iri_closing_bracket and value.startswith('<')
+            and value.endswith('>')):
         value = value[:-1]
     return collator.getSortKey(value)
 
 
-def test_check(check_dict: Dict[str, Any], result: Dict[str, Any]) -> bool:
+def iris_sorted_without_closing_bracket(index_config_path: str) -> bool:
+    """
+    Return true iff the index with the given configuration file
+    (`<index>.meta-data.json`) compares IRIs without their closing `>`.
+    Indexes built before this setting existed do not have the key.
+    """
+    with open(index_config_path) as config_file:
+        return bool(json.load(config_file).get(
+            'iris-sorted-without-closing-bracket', False))
+
+
+def test_check(check_dict: Dict[str, Any], result: Dict[str, Any],
+               strip_iri_closing_bracket: bool = True) -> bool:
     """
     Test if the named result check holds. Returns True if it does
     """
@@ -271,8 +288,10 @@ def test_check(check_dict: Dict[str, Any], result: Dict[str, Any]) -> bool:
                         previous_value = float(quotes_inner(previous))
                         current_value = float(quotes_inner(current))
                     elif col_type == 'string':
-                        previous_value = string_sort_key(collator, previous)
-                        current_value = string_sort_key(collator, current)
+                        previous_value = string_sort_key(
+                            collator, previous, strip_iri_closing_bracket)
+                        current_value = string_sort_key(
+                            collator, current, strip_iri_closing_bracket)
                     if direction.lower() == 'asc' and previous_value > current_value:
                         eprint('{} check failed:\n\tnot ascending for {} and {}'.format(check, previous, current))
                         return False
@@ -379,12 +398,19 @@ def main() -> None:
     """
     Run QLever queries stored in a YAML file against a QLever instance
     """
-    if len(sys.argv) != 3:
-        eprint("Usage: ", sys.argv[0], "<yaml_in> <qlever_endpoint_url>")
+    if len(sys.argv) not in (3, 4):
+        eprint("Usage: ", sys.argv[0],
+               "<yaml_in> <qlever_endpoint_url> [<index_meta_data_json>]")
         sys.exit(1)
 
     inpath = sys.argv[1]
     endpoint_url = sys.argv[2]
+    # Without the configuration of the index, assume the current IRI order.
+    strip_iri_closing_bracket = (len(sys.argv) < 4 or
+                                 iris_sorted_without_closing_bracket(
+                                     sys.argv[3]))
+    qlever_json_check = functools.partial(
+        test_check, strip_iri_closing_bracket=strip_iri_closing_bracket)
     error_detected = False
     # Setup urllib to handle non 2xx status codes gracefully.
     opener = urllib.request.build_opener(ErrorReportingHandler())
@@ -425,7 +451,7 @@ def main() -> None:
                 print_qlever_result(result)
                 continue
 
-            if not query_checks(query, result, test_check):
+            if not query_checks(query, result, qlever_json_check):
                 set_error()
                 continue
 
