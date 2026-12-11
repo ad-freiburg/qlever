@@ -192,7 +192,8 @@ class TransitivePathBase : public Operation {
   // elements).
   std::shared_ptr<TransitivePathBase> bindSides(
       std::shared_ptr<QueryExecutionTree> op, std::optional<size_t> leftCol,
-      std::optional<size_t> rightCol = std::nullopt) const;
+      std::optional<size_t> rightCol = std::nullopt,
+      bool skipMatchWithKnowledgeGraph = false) const;
 
   bool isBoundOrId() const;
 
@@ -203,6 +204,9 @@ class TransitivePathBase : public Operation {
   size_t getMaxDist() const { return maxDist_; }
   const TransitivePathSide& getLeft() const { return lhs_; }
   const TransitivePathSide& getRight() const { return rhs_; }
+
+  // Check if the `graphVariable_` is set or not all graphs are allowed.
+  bool noGraphsAreActive() const;
 
  protected:
   qlm::string getCacheKeyImpl() const override;
