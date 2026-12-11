@@ -19,6 +19,7 @@
 
 class SparqlTriple;
 class SparqlTripleSimple;
+class RuntimeJoinFilter;
 
 class IndexScan final : public Operation {
  public:
@@ -208,21 +209,11 @@ class IndexScan final : public Operation {
       const QueryExecutionTree& tree);
 
  private:
-  // Implementation detail that allows to consume a lazy range from two other
-  // cooperating ranges. Needs to be forward declared as it is used by
-  // several member functions below.
-  struct SharedGeneratorState;
-
-  // Helper function that creates a lazy range that re-yields the input
-  // wrapped by `innerState`.
-  static Result::LazyResult createPrefilteredJoinSide(
-      std::shared_ptr<SharedGeneratorState> innerState);
-
   // Helper function that creates a lazy range yielding prefiltered rows of
   // this index scan according to the block metadata, that match the tables
-  // yielded by the input wrapped by `innerState`.
+  // yielded by the join side of `filter`.
   Result::LazyResult createPrefilteredIndexScanSide(
-      std::shared_ptr<SharedGeneratorState> innerState);
+      std::shared_ptr<RuntimeJoinFilter> filter);
 
   // Like `chunkedIndexScan`, but keep the runtime info up to date while the
   // result is consumed. `numBlocksAll` is the total number of blocks of the
@@ -414,15 +405,14 @@ class IndexScan final : public Operation {
 
   // Return a lambda that takes an `idTable` as read from the permutation (with
   // `getSubsetOfPermutationColumns()` already applied) and appends the
-  // `constantColumns_` (which are never stripped, see there).
+  // `constantColumns_` (which are never stripped, see there) in place.
   auto makeAppendConstantColumns() const {
     auto ids = ::ranges::to<std::vector>(constantColumns_ | ql::views::keys);
-    return [ids = std::move(ids)](auto&& table) {
+    return [ids = std::move(ids)](IdTable& table) {
       for (Id id : ids) {
         table.addEmptyColumn();
         ql::ranges::fill(table.getColumn(table.numColumns() - 1), id);
       }
-      return std::move(table);
     };
   }
 
