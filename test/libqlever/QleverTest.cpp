@@ -885,25 +885,28 @@ TEST(LibQlever, bindParsedQueryReusesAParsedQuery) {
   EXPECT_EQ(second.query(planOnSecond, ad_utility::MediaType::tsv), expected);
 }
 
-// A `ParsedQuery` that was parsed on one `Qlever` instance may outlive that
-// instance and still be copied, planned on another instance, and destroyed.
-// This is the pattern of a store of parsed queries that is shared by several
-// instances, which are destroyed and recreated over time. It used to be a
-// use-after-free, because the containers of the `ParsedQuery` held a
-// non-owning copy of the allocator of the instance that parsed it.
+// Test that a `ParsedQuery` can still be copied, planned on another instance,
+// and destroyed after the `Qlever` instance that parsed it was destroyed. This
+// is the pattern of a store of parsed queries that is shared by several
+// instances, which are destroyed and recreated over time.
 TEST(LibQlever, parsedQueryOutlivesTheInstanceThatParsedIt) {
+  // The same data for all instances, so that their `EncodedIriManager`s are
+  // equivalent, and a query with several non-empty containers (a `VALUES`
+  // clause, a `FILTER`, and an `ORDER BY`).
   std::string_view turtle = "<s> <p> <o> . <s2> <p> <o2> .";
   std::string query =
       "SELECT ?s WHERE { ?s <p> ?o . VALUES ?o { <o> <o2> } "
       "FILTER(?s != <x>) } ORDER BY ?s";
   std::string expected = "?s\n<s>\n<s2>\n";
 
+  // Parse the query on `first`, store it, and destroy `first`.
   auto first = std::make_unique<Qlever>(
       buildTestEngineConfig(turtle, std::nullopt, ".first"));
   std::optional<ParsedQuery> stored = first->parseQuery(query).parsedQuery();
   first.reset();
 
-  // Create several instances, so that the memory of `first` is reused.
+  // A copy of the stored query can be planned and executed on a new instance
+  // (several instances, so that the memory of `first` is reused).
   for (size_t i = 0; i < 3; ++i) {
     Qlever second{buildTestEngineConfig(turtle, std::nullopt,
                                         absl::StrCat(".second", i))};
@@ -913,6 +916,8 @@ TEST(LibQlever, parsedQueryOutlivesTheInstanceThatParsedIt) {
                      ad_utility::MediaType::tsv),
         expected);
   }
+
+  // The stored query can be destroyed when no instance exists anymore.
   stored.reset();
 }
 
