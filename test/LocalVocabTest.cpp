@@ -12,23 +12,22 @@
 #include "./util/LocalVocabTestHelpers.h"
 #include "./util/TripleComponentTestHelpers.h"
 #include "backports/StartsWithAndEndsWith.h"
-#include "engine/Bind.h"
-#include "engine/CountAvailablePredicates.h"
-#include "engine/Distinct.h"
-#include "engine/Filter.h"
-#include "engine/GroupBy.h"
-#include "engine/HasPredicateScan.h"
-#include "engine/Join.h"
-#include "engine/Minus.h"
-#include "engine/MultiColumnJoin.h"
-#include "engine/OptionalJoin.h"
-#include "engine/OrderBy.h"
 #include "engine/QueryExecutionTree.h"
 #include "engine/Result.h"
-#include "engine/Sort.h"
-#include "engine/TransitivePathBase.h"
-#include "engine/Union.h"
-#include "engine/Values.h"
+#include "engine/operation/Bind.h"
+#include "engine/operation/CountAvailablePredicates.h"
+#include "engine/operation/Distinct.h"
+#include "engine/operation/Filter.h"
+#include "engine/operation/GroupBy.h"
+#include "engine/operation/HasPredicateScan.h"
+#include "engine/operation/Join.h"
+#include "engine/operation/Minus.h"
+#include "engine/operation/OptionalJoin.h"
+#include "engine/operation/OrderBy.h"
+#include "engine/operation/Sort.h"
+#include "engine/operation/TransitivePathBase.h"
+#include "engine/operation/Union.h"
+#include "engine/operation/Values.h"
 #include "engine/sparqlExpressions/GroupConcatExpression.h"
 #include "engine/sparqlExpressions/LiteralExpression.h"
 #include "global/Id.h"
@@ -413,9 +412,18 @@ TEST(LocalVocab, propagation) {
 
   // MULTI-COLUMN JOIN operation with exactly one non-empty local vocab and with
   // two non-empty local vocabs.
-  MultiColumnJoin multiJoin1(testQec, qet(values1), qet(values2));
+  auto multiColumnJoin = [&](const auto& left, const auto& right) {
+    auto leftTree = qet(left);
+    auto rightTree = qet(right);
+    auto joinColumns =
+        QueryExecutionTree::getJoinColumns(*leftTree, *rightTree);
+    AD_CORRECTNESS_CHECK(joinColumns.size() == 2);
+    return Join{testQec, std::move(leftTree), std::move(rightTree),
+                joinColumns};
+  };
+  Join multiJoin1 = multiColumnJoin(values1, values2);
   checkLocalVocab(multiJoin1, localVocab1);
-  MultiColumnJoin multiJoin2(testQec, qet(values1), qet(values3));
+  Join multiJoin2 = multiColumnJoin(values1, values3);
   checkLocalVocab(multiJoin2, localVocab13);
 
   // ORDER BY operation (the third argument are the indices of the columns to be

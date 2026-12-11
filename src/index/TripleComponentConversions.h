@@ -30,9 +30,10 @@ class IndexImpl;
 // must not depend on the `index` library. They are in the global namespace,
 // just like `TripleComponent` itself, so that they can be called unqualified.
 
-// Convert `tripleComponent` to an `Id` if it is not a string. In case of a
-// string return `std::nullopt`. This is used by `toValueId` below and during
-// the index building, when the vocabulary hasn't been built yet.
+// Convert `tripleComponent` to an `Id` if it can be converted without a
+// vocabulary. For a literal, a blank node, or an IRI that cannot be encoded
+// directly in an `Id`, return `std::nullopt`. This is used by `toValueId` below
+// and during the index building, when the vocabulary hasn't been built yet.
 [[nodiscard]] std::optional<Id> toValueIdIfNotString(
     const TripleComponent& tripleComponent,
     const EncodedIriManager* encodedIriManager);
@@ -90,8 +91,8 @@ using IdOrLocalVocabEntry = std::variant<Id, LocalVocabEntry>;
 
 // Like `toRdfLiteral`, but return a view of the string that `tripleComponent`
 // already stores, instead of a copy of it. This works for variables, strings,
-// literals and IRIs; for the values that are directly encoded in a
-// `TripleComponent` (numbers, dates, geo points, ...) there is no such string
+// literals, IRIs, and blank nodes; for the values that are directly encoded in
+// a `TripleComponent` (numbers, dates, geo points, ...) there is no such string
 // to point to, and `std::nullopt` is returned. In particular, this also
 // applies to IRIs that are stored as an encoded `Id` because they are covered
 // by the `EncodedIriManager` (see `TurtleParser::iri()`), so they don't have a
@@ -106,10 +107,17 @@ using IdOrLocalVocabEntry = std::variant<Id, LocalVocabEntry>;
 // than the dispatch itself (measured: 0.8 ns vs 6.2 ns per call).
 [[nodiscard]] inline std::optional<std::string_view> toRdfLiteralView(
     const TripleComponent& tripleComponent) {
+  if (tripleComponent.isTripleTerm()) {
+    // TODO<Prashanth0703> Implement structural RDF export for triple terms.
+    AD_THROW(
+        "Converting parsed triple terms to RDF output is not yet supported");
+  }
   if (tripleComponent.isVariable()) {
     return tripleComponent.getVariable().name();
   } else if (tripleComponent.isString()) {
     return tripleComponent.getString();
+  } else if (tripleComponent.isBlankNode()) {
+    return tripleComponent.getBlankNode().toSparql();
   } else if (tripleComponent.isLiteral()) {
     return tripleComponent.getLiteral().toStringRepresentation();
   } else if (tripleComponent.isIri()) {

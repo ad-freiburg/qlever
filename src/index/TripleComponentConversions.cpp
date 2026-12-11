@@ -50,7 +50,10 @@ std::optional<Id> toValueIdIfNotString(
     if constexpr (std::is_same_v<T, Iri>) {
       return encodedIriManager->encode(value.toStringRepresentation());
 
-    } else if constexpr (ad_utility::SameAsAny<T, std::string, Literal>) {
+    } else if constexpr (ad_utility::SameAsAny<T, std::string, Literal,
+                                               BlankNode>) {
+      // Literals and blank nodes (and IRIs that cannot be encoded, see above)
+      // can only be converted to an `Id` via a vocabulary.
       return std::nullopt;
     } else if constexpr (std::is_same_v<T, int64_t>) {
       return Id::makeFromInt(value);
@@ -66,6 +69,9 @@ std::optional<Id> toValueIdIfNotString(
       return Id::makeFromDate(value);
     } else if constexpr (std::is_same_v<T, GeoPoint>) {
       return Id::makeFromGeoPoint(value);
+    } else if constexpr (std::is_same_v<T, TripleComponent::TripleTerm>) {
+      // TODO<Prashanth0703> Implement triple-term indexing and ID conversion.
+      AD_THROW("Converting parsed triple terms to IDs is not supported");
     } else if constexpr (std::is_same_v<T, Variable>) {
       // Cannot turn a variable into a ValueId.
       AD_FAIL();
@@ -103,7 +109,8 @@ std::string toRdfLiteral(const TripleComponent& tripleComponent) {
 // _____________________________________________________________________________
 LocalVocabContext::IdOrVocabBounds toValueIdOrBounds(
     const TripleComponent& tripleComponent, const IndexImpl& index) {
-  AD_CONTRACT_CHECK(!tripleComponent.isString());
+  AD_CONTRACT_CHECK(!tripleComponent.isString() &&
+                    !tripleComponent.isBlankNode());
   std::optional<Id> vid =
       toValueIdIfNotString(tripleComponent, &index.encodedIriManager());
   if (vid != std::nullopt) {

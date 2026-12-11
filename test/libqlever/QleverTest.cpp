@@ -16,14 +16,15 @@
 #include "../util/RuntimeParametersTestHelpers.h"
 #include "./QleverTestHelpers.h"
 #include "backports/filesystem.h"
-#include "engine/ExternalValues.h"
 #include "engine/MaterializedViews.h"
 #include "engine/UpdateMetadata.h"
+#include "engine/operation/ExternalValues.h"
 #include "global/FileSuffixConstants.h"
 #include "global/RuntimeParameters.h"
 #include "index/DeltaTriples.h"
 #include "index/IndexImpl.h"
 #include "libqlever/Qlever.h"
+#include "libqlever/blobDiff/TurtleDelta.h"
 #include "parser/SparqlParser.h"
 #include "util/BlankNodeManager.h"
 #include "util/FilesystemHelpers.h"
@@ -341,7 +342,24 @@ TEST(LibQlever, loadIndexWithoutPermutations) {
   std::string queryNeedingPermutations = "SELECT ?s WHERE { ?s <p> <o> }";
   AD_EXPECT_THROW_WITH_MESSAGE(
       engine.query(queryNeedingPermutations, ad_utility::MediaType::tsv),
+      HasSubstr("requires the POS permutation to be loaded"));
+
+  // The query planner adds the scans of all permutations if none of them is
+  // loaded, so the error message names the missing permutation also for
+  // triple patterns for which the PSO and POS permutations are not suitable,
+  // and for which the fallback would otherwise be used.
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      engine.query("SELECT * { <s> ?p ?o }", ad_utility::MediaType::tsv),
+      HasSubstr("requires the SPO permutation to be loaded"));
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      engine.query("SELECT * { ?x ?p ?x }", ad_utility::MediaType::tsv),
       HasSubstr("permutation to be loaded"));
+
+  // The same for `getPermutationPtr`.
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      engine.indexAndViewsSnapshot()->index_.getImpl().getPermutationPtr(
+          Permutation::PSO),
+      HasSubstr("requires the PSO permutation to be loaded"));
 }
 
 // _____________________________________________________________________________
@@ -363,6 +381,61 @@ TEST(LibQlever, swapIndexAndViewsThrowsWithNonEmptyNamedCache) {
   AD_EXPECT_THROW_WITH_MESSAGE(
       qlever.swapIndexAndViews(qlever.indexAndViewsSnapshot()),
       HasSubstr("named result cache is not empty"));
+}
+
+// Test that a numeric literal in a query or update has the same value as the
+// same literal in the input of the index, which is parsed by the Turtle
+// parser. This is a regression test: numeric literals in triple patterns and
+// updates were once printed and parsed again, so `1.0` became the integer `1`
+// and `3.14159265358979` became `3.14159`.
+TEST(LibQlever, numericLiteralsInQueriesMatchTheIndex) {
+  // An index with the integers `1` and `42`, the same values as a decimal and
+  // as a double, and a decimal with 15 significant digits.
+  Qlever qlever{buildTestEngineConfig(
+      "<int> <p> 1 . <decimal> <p> 1.0 . <double> <p> 1.0E0 . "
+      "<pi> <p> 3.14159265358979 . <fortyTwo> <p> 42 . "
+      "<fortyTwoDouble> <p> 4.2E1 .")};
+  auto tsv = ad_utility::MediaType::tsv;
+  auto subjects = [&qlever, tsv](std::string_view object) {
+    return qlever.query(
+        absl::StrCat("SELECT ?s { ?s <p> ", object, " } ORDER BY ?s"), tsv);
+  };
+  // `1.0` and `1.0E0` are both stored as the `double` 1.0.
+  EXPECT_EQ(subjects("1"), "?s\n<int>\n");
+  EXPECT_EQ(subjects("1.0"), "?s\n<decimal>\n<double>\n");
+  EXPECT_EQ(subjects("1.0E0"), "?s\n<decimal>\n<double>\n");
+  EXPECT_EQ(subjects("42"), "?s\n<fortyTwo>\n");
+  EXPECT_EQ(subjects("4.2E1"), "?s\n<fortyTwoDouble>\n");
+  EXPECT_EQ(subjects("3.14159265358979"), "?s\n<pi>\n");
+  EXPECT_EQ(subjects("3.14159"), "?s\n");
+
+  // The same for `VALUES`, for an update, and for the value that is inserted.
+  EXPECT_EQ(qlever.query(
+                "SELECT ?s { VALUES ?o { 1.0 } ?s <p> ?o } ORDER BY ?s", tsv),
+            "?s\n<decimal>\n<double>\n");
+  ad_utility::testing::applyUpdateToEngine(
+      qlever,
+      "INSERT DATA { <newDecimal> <p> 1.0 . <newPi> <p> "
+      "3.14159265358979 }");
+  EXPECT_EQ(subjects("1.0"), "?s\n<decimal>\n<double>\n<newDecimal>\n");
+  EXPECT_EQ(subjects("1"), "?s\n<int>\n");
+  EXPECT_EQ(subjects("3.14159265358979"), "?s\n<newPi>\n<pi>\n");
+}
+
+// Test that a variable that occurs more than once in a triple pattern only
+// matches the same term, and not a different term with the same value (like
+// `true` and `"1"^^xsd:boolean`). This is a regression test: the
+// equality was once checked with the `=` of SPARQL, which compares values.
+TEST(LibQlever, repeatedVariableMatchesOnlyTheSameTerm) {
+  Qlever qlever{buildTestEngineConfig("<s> <p> <o> .")};
+  // Literals can only become subjects via an update.
+  ad_utility::testing::applyUpdateToEngine(
+      qlever,
+      "INSERT DATA { 2 <r> 2 . "
+      "true <r> \"1\"^^<http://www.w3.org/2001/XMLSchema#boolean> }");
+  auto tsv = ad_utility::MediaType::tsv;
+  EXPECT_EQ(qlever.query("SELECT ?x { ?x <r> ?x }", tsv), "?x\n2\n");
+  EXPECT_EQ(qlever.query("SELECT ?x ?p { ?x ?p ?x }", tsv), "?x\t?p\n2\t<r>\n");
 }
 
 // _____________________________________________________________________________
@@ -581,15 +654,13 @@ RebuildSetup setUpRebuild(const std::string& baseFolder) {
   ad_utility::testing::makeTestIndex(oldBase, "<a> <b> <c> .");
   Index rebuilt = ad_utility::testing::makeTestIndex(
       rebuiltBase, "<a> <b> <c> . <d> <e> <f> .");
-  // Remove the input files of the index build (which are not part of the index
+  // Remove the input file of the index build (which is not part of the index
   // itself), so that the temporary directory holds nothing but the rebuilt
   // index and can hence be removed once that index has been moved out of it
   // (see `moveRebuiltIndexIntoPlace`, and
   // `moveRebuiltIndexIntoPlaceWithNonRemovableBuildDirectory` for the opposite
   // case).
-  for (auto suffix : {".ttl", ".ttl.settings.json"}) {
-    ql::filesystem::remove(rebuiltBase + suffix);
-  }
+  ql::filesystem::remove(rebuiltBase + ".ttl");
   auto indexAndViews = std::make_shared<qlever::Qlever::IndexAndViews>(
       std::move(rebuilt), MaterializedViewsManager{rebuiltBase});
   return {std::move(oldBase), std::move(rebuiltBase), std::move(indexAndViews)};
@@ -1198,6 +1269,13 @@ TEST(LibQlever, loadFromCompressedBlobFile) {
       qlever.vacuumDeltaTriples(
           std::make_shared<ad_utility::CancellationHandle<>>()),
       HasSubstr("Vacuuming the delta triples is not supported"));
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      qlever.applyTripleDelta(blobDiff::TripleDelta{
+          qlever.indexSnapshot(),
+          LocalVocab{qlever.indexSnapshot()->getImpl().allocator()},
+          {},
+          {}}),
+      HasSubstr("Applying a triple delta is not supported"));
   AD_EXPECT_THROW_WITH_MESSAGE(
       qlever.writeMaterializedView("someView", "SELECT * { ?s ?p ?o }"),
       HasSubstr("Writing a materialized view is not supported"));

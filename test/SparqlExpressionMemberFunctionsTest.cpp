@@ -18,6 +18,7 @@
 #include "engine/sparqlExpressions/LiteralExpression.h"
 #include "engine/sparqlExpressions/NaryExpression.h"
 #include "engine/sparqlExpressions/NowDatetimeExpression.h"
+#include "engine/sparqlExpressions/PrefixMatchExpression.h"
 #include "engine/sparqlExpressions/RandomExpression.h"
 #include "engine/sparqlExpressions/RegexExpression.h"
 #include "engine/sparqlExpressions/RelationalExpressions.h"
@@ -26,6 +27,7 @@
 #include "engine/sparqlExpressions/SparqlExpressionPimpl.h"
 #include "engine/sparqlExpressions/StdevExpression.h"
 #include "engine/sparqlExpressions/UuidExpressions.h"
+#include "util/VariableToColumnMapTestHelpers.h"
 
 namespace {
 
@@ -39,7 +41,7 @@ TEST(SparqlExpressionMemberFunctions, isResultAlwaysDefined) {
   using namespace ::testing;
 
   // Setup VariableToColumnMap with different variable statuses
-  VariableToColumnMap varColMap;
+  auto varColMap = makeVariableToColumnMap();
   Variable alwaysDefinedVar{"?alwaysDefined"};
   Variable possiblyUndefVar{"?possiblyUndef"};
   Variable unboundVar{"?unbound"};
@@ -262,7 +264,7 @@ TEST(SparqlExpressionMemberFunctions, isDeterministic) {
                                     "RAND()"};
   EXPECT_FALSE(nonDetPimpl.isDeterministic());
 
-  EXPECT_TRUE((PrefixRegexExpression{makeVar(), "prefix", Variable{"?x"}}
+  EXPECT_TRUE((PrefixMatchExpression{makeVar(), "prefix", Variable{"?x"}}
                    .isDeterministic()));
 
   EXPECT_TRUE((SingleUseExpression{Id::makeFromInt(1)}.isDeterministic()));

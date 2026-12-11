@@ -12,12 +12,12 @@
 #include "./util/IdTableHelpers.h"
 #include "./util/IdTestHelpers.h"
 #include "./util/LocalVocabTestHelpers.h"
-#include "engine/IndexScan.h"
-#include "engine/NeutralElementOperation.h"
-#include "engine/OptionalJoin.h"
-#include "engine/Sort.h"
 #include "engine/SortedUnionImpl.h"
-#include "engine/Union.h"
+#include "engine/operation/IndexScan.h"
+#include "engine/operation/NeutralElementOperation.h"
+#include "engine/operation/OptionalJoin.h"
+#include "engine/operation/Sort.h"
+#include "engine/operation/Union.h"
 #include "engine/sparqlExpressions/LiteralExpression.h"
 #include "global/Id.h"
 #include "util/IndexTestHelpers.h"
@@ -869,12 +869,6 @@ TEST(Union, createSortedVariantWorksProperly) {
 
 // _____________________________________________________________________________
 TEST(Union, checkChunkSizeSplitsProperly) {
-#ifdef QLEVER_USE_SPLIT_LAYOUT
-  // TODO<pas-kes> Enable this test again when the columns of an `IdTable` store
-  // the payloads and datatypes separately. With 16 bytes per `Id`, the input
-  // tables exceed the memory limit of `getQec()`.
-  GTEST_SKIP();
-#endif
   using Var = Variable;
   using ::testing::Each;
   auto* qec = ad_utility::testing::getQec();
@@ -924,7 +918,7 @@ TEST(Union, checkChunkSizeSplitsProperly) {
 }
 
 // _____________________________________________________________________________
-TEST(Union, columnOriginatesFromGraphOrUndef) {
+TEST(Union, columnContainsOnlyKnowledgeGraphNodes) {
   using Var = Variable;
   auto* qec = ad_utility::testing::getQec();
 
@@ -939,33 +933,39 @@ TEST(Union, columnOriginatesFromGraphOrUndef) {
       SparqlTripleSimple{Variable{"?a"}, Variable{"?b"}, Variable{"?c"}});
 
   Union union1{qec, values, values};
-  EXPECT_FALSE(union1.columnOriginatesFromGraphOrUndef(Var{"?a"}));
-  EXPECT_FALSE(union1.columnOriginatesFromGraphOrUndef(Var{"?d"}));
-  EXPECT_THROW(union1.columnOriginatesFromGraphOrUndef(Var{"?notExisting"}),
-               ad_utility::Exception);
+  EXPECT_FALSE(union1.columnContainsOnlyKnowledgeGraphNodes(Var{"?a"}));
+  EXPECT_FALSE(union1.columnContainsOnlyKnowledgeGraphNodes(Var{"?d"}));
+  EXPECT_THROW(
+      union1.columnContainsOnlyKnowledgeGraphNodes(Var{"?notExisting"}),
+      ad_utility::Exception);
 
   Union union2{qec, values, index};
-  EXPECT_FALSE(union2.columnOriginatesFromGraphOrUndef(Var{"?a"}));
-  EXPECT_FALSE(union2.columnOriginatesFromGraphOrUndef(Var{"?b"}));
-  EXPECT_TRUE(union2.columnOriginatesFromGraphOrUndef(Var{"?c"}));
-  EXPECT_FALSE(union2.columnOriginatesFromGraphOrUndef(Var{"?d"}));
-  EXPECT_THROW(union2.columnOriginatesFromGraphOrUndef(Var{"?notExisting"}),
-               ad_utility::Exception);
+  EXPECT_FALSE(union2.columnContainsOnlyKnowledgeGraphNodes(Var{"?a"}));
+  EXPECT_FALSE(union2.columnContainsOnlyKnowledgeGraphNodes(Var{"?b"}));
+  // `?c` is UNDEF for the rows of `values`.
+  EXPECT_FALSE(union2.columnContainsOnlyKnowledgeGraphNodes(Var{"?c"}));
+  EXPECT_FALSE(union2.columnContainsOnlyKnowledgeGraphNodes(Var{"?d"}));
+  EXPECT_THROW(
+      union2.columnContainsOnlyKnowledgeGraphNodes(Var{"?notExisting"}),
+      ad_utility::Exception);
 
   Union union3{qec, index, values};
-  EXPECT_FALSE(union3.columnOriginatesFromGraphOrUndef(Var{"?a"}));
-  EXPECT_FALSE(union3.columnOriginatesFromGraphOrUndef(Var{"?b"}));
-  EXPECT_TRUE(union3.columnOriginatesFromGraphOrUndef(Var{"?c"}));
-  EXPECT_FALSE(union3.columnOriginatesFromGraphOrUndef(Var{"?d"}));
-  EXPECT_THROW(union3.columnOriginatesFromGraphOrUndef(Var{"?notExisting"}),
-               ad_utility::Exception);
+  EXPECT_FALSE(union3.columnContainsOnlyKnowledgeGraphNodes(Var{"?a"}));
+  EXPECT_FALSE(union3.columnContainsOnlyKnowledgeGraphNodes(Var{"?b"}));
+  // `?c` is UNDEF for the rows of `values`.
+  EXPECT_FALSE(union3.columnContainsOnlyKnowledgeGraphNodes(Var{"?c"}));
+  EXPECT_FALSE(union3.columnContainsOnlyKnowledgeGraphNodes(Var{"?d"}));
+  EXPECT_THROW(
+      union3.columnContainsOnlyKnowledgeGraphNodes(Var{"?notExisting"}),
+      ad_utility::Exception);
 
   Union union4{qec, index, index};
-  EXPECT_TRUE(union4.columnOriginatesFromGraphOrUndef(Var{"?a"}));
-  EXPECT_FALSE(union4.columnOriginatesFromGraphOrUndef(Var{"?b"}));
-  EXPECT_TRUE(union4.columnOriginatesFromGraphOrUndef(Var{"?c"}));
-  EXPECT_THROW(union4.columnOriginatesFromGraphOrUndef(Var{"?notExisting"}),
-               ad_utility::Exception);
+  EXPECT_TRUE(union4.columnContainsOnlyKnowledgeGraphNodes(Var{"?a"}));
+  EXPECT_FALSE(union4.columnContainsOnlyKnowledgeGraphNodes(Var{"?b"}));
+  EXPECT_TRUE(union4.columnContainsOnlyKnowledgeGraphNodes(Var{"?c"}));
+  EXPECT_THROW(
+      union4.columnContainsOnlyKnowledgeGraphNodes(Var{"?notExisting"}),
+      ad_utility::Exception);
 }
 
 // _____________________________________________________________________________
@@ -1143,6 +1143,42 @@ TEST(Union, limitAndOffsetArePushedDownToChildren) {
     expectChildLimits(unionOperation, std::nullopt);
     expectResult(unionOperation, makeIdTableFromVector({{9}, {10}}));
   }
+}
+
+// Test that the runtime information of a lazy `Union` with a `LIMIT` counts
+// only the rows after the `LIMIT`, has no `LIMIT` row as its parent, and does
+// not count its rows for its first child.
+//
+// NOTE: `Union` pushes a `LIMIT` down to its children, but still applies it to
+// its own result (`LimitOffsetHandling::PARTIAL`).
+TEST(Union, lazyResultWithLimitCountsRowsAfterLimit) {
+  auto* qec = ad_utility::testing::getQec();
+  auto makeLazyChild = [qec](IdTable table) {
+    std::vector<IdTable> tables;
+    tables.push_back(std::move(table));
+    return ad_utility::makeExecutionTree<ValuesForTesting>(
+        qec, std::move(tables), Vars{Variable{"?a"}});
+  };
+  // The runtime information of a lazy result is only updated if the operation
+  // is owned by a `shared_ptr`.
+  auto unionOperation = std::make_shared<Union>(
+      qec, makeLazyChild(makeIdTableFromVector({{1}, {2}})),
+      makeLazyChild(makeIdTableFromVector({{3}, {4}})));
+  unionOperation->applyLimitOffset({1}, false);
+
+  auto result =
+      unionOperation->getResult(true, ComputationMode::LAZY_IF_SUPPORTED);
+  ASSERT_FALSE(result->isFullyMaterialized());
+  // Each child yields one row because of the pushed-down `LIMIT`, so the
+  // `Union` has two rows before its own `LIMIT` and one after it.
+  EXPECT_EQ(aggregateTables(result->idTables(), 1).first,
+            makeIdTableFromVector({{1}}));
+
+  const auto& rti = unionOperation->runtimeInfo();
+  EXPECT_EQ(rti.descriptor_, unionOperation->getDescriptor());
+  EXPECT_EQ(rti.numRows_, 1);
+  ASSERT_EQ(rti.children_.size(), 2);
+  EXPECT_EQ(rti.children_.at(0)->numRows_, 1);
 }
 
 // Test that `SortedUnionImpl` requires a cancellation handle.

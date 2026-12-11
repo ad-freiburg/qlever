@@ -13,7 +13,6 @@
 #include <sys/stat.h>
 
 #include <atomic>
-#include <boost/sort/pdqsort/pdqsort.hpp>
 #include <cstdio>
 #include <functional>
 #include <future>
@@ -56,6 +55,7 @@
 #include "util/TypeTraits.h"
 #include "util/UnicodeSupport.h"
 #include "util/Views.h"
+#include "util/blockSort/BoostSortHeaders.h"
 #include "util/joinAlgorithms/JoinAlgorithms.h"
 #include "util/json.h"
 #include "util/views/UniqueBlockView.h"
@@ -220,7 +220,9 @@ static auto fixBlockAfterPatternJoin(T block) {
   ql::ranges::for_each(
       block.value().getColumn(ADDITIONAL_COLUMN_INDEX_OBJECT_PATTERN),
       [](IdRef id) {
-        id = id.isUndefined() ? Id::makeFromInt(Pattern::NoPattern) : id;
+        if (id.isUndefined()) {
+          id = Id::makeFromInt(Pattern::NoPattern);
+        }
       });
   return std::move(block.value()).template toStatic<0>();
 }
@@ -383,20 +385,20 @@ void IndexImpl::updateInputFileSpecificationsAndLog(
     std::optional<bool> parallelParsingSpecifiedViaJson) {
   std::string pleaseUseParallelParsingOption =
       "please use the command-line option --parallel-parsing or -p";
-  // Parallel parsing specified in the `settings.json` file. This is deprecated
-  // for a single input stream and forbidden for multiple input streams.
+  // Parallel parsing specified in the settings JSON. This is deprecated for a
+  // single input stream and forbidden for multiple input streams.
   if (parallelParsingSpecifiedViaJson.has_value()) {
     if (spec.size() == 1) {
-      AD_LOG_WARN
-          << "Parallel parsing set in the `.settings.json` file; this is "
-             "deprecated, "
-          << pleaseUseParallelParsingOption << std::endl;
+      AD_LOG_WARN << "Parallel parsing set in the settings JSON "
+                     "(`--settings-file`); this is deprecated, "
+                  << pleaseUseParallelParsingOption << std::endl;
       spec.at(0).parseInParallel_ = parallelParsingSpecifiedViaJson.value();
     } else {
-      throw std::runtime_error{absl::StrCat(
-          "Parallel parsing set in the `.settings.json` file; this is "
-          "forbidden for multiple input streams, ",
-          pleaseUseParallelParsingOption)};
+      throw std::runtime_error{
+          absl::StrCat("Parallel parsing set in the settings JSON "
+                       "(`--settings-file`); this is forbidden for multiple "
+                       "input streams, ",
+                       pleaseUseParallelParsingOption)};
     }
   }
   // For a single input stream, if parallel parsing is not specified explicitly
@@ -425,7 +427,7 @@ void IndexImpl::updateInputFileSpecificationsAndLog(
 // _____________________________________________________________________________
 void IndexImpl::createFromFiles(
     std::vector<Index::InputFileSpecification> files, size_t numThreads) {
-  // The settings file (read by `prepareIndexBuild`) may set
+  // The settings JSON (read by `prepareIndexBuild`) may set
   // `useParallelParser_`, so it must be read before the file specifications
   // are updated.
   prepareIndexBuild();
@@ -484,7 +486,7 @@ void IndexImpl::prepareIndexBuild() {
 
   vocab_.resetToType(vocabularyTypeForIndexBuilding_);
 
-  readIndexBuilderSettingsFromFile();
+  readIndexBuilderSettings();
 }
 
 // _____________________________________________________________________________
@@ -1183,10 +1185,23 @@ void IndexImpl::createFromOnDiskIndex(const std::string& onDiskBase,
     } else {
       AD_LOG_INFO
           << "Only the PSO and POS permutation were loaded, SPARQL queries "
-             "with predicate variables will therefore not work"
+             "with predicate variables will therefore be very slow"
           << std::endl;
     }
   }
+
+  // Record which permutations are loaded, see `loadedPermutations()`. With
+  // `doNotLoadPermutations_`, none of them are.
+  auto recordLoadedPermutations = [this](auto allPermutations,
+                                         auto& loadedPermutations) {
+    loadedPermutations.clear();
+    ql::ranges::copy_if(
+        allPermutations, std::back_inserter(loadedPermutations),
+        [this](auto permutation) { return hasPermutation(permutation); });
+  };
+  recordLoadedPermutations(Permutation::all<false>(), loadedPermutations_);
+  recordLoadedPermutations(Permutation::all<true>(),
+                           loadedInternalPermutations_);
 
   // We have to load the patterns first to figure out if the patterns were built
   // at all.
@@ -1421,8 +1436,18 @@ bool IndexImpl::addHasWordTriples() const { return addHasWordTriples_; }
 bool& IndexImpl::doNotLoadPermutations() { return doNotLoadPermutations_; }
 
 // ____________________________________________________________________________
-void IndexImpl::setSettingsFile(const std::string& filename) {
-  settingsFileName_ = filename;
+void IndexImpl::setSettingsJson(nlohmann::json settingsJson) {
+  // Treat `null` like an empty object, because `nlohmann::json{}` is `null`.
+  if (settingsJson.is_null()) {
+    settingsJson = nlohmann::json::object();
+  }
+  if (!settingsJson.is_object()) {
+    throw std::runtime_error{
+        absl::StrCat("The settings of the index build must be a JSON object, "
+                     "but they have the type `",
+                     jsonToTypeString(settingsJson), "`")};
+  }
+  settingsJson_ = std::move(settingsJson);
 }
 
 // ____________________________________________________________________________
@@ -1444,8 +1469,12 @@ void IndexImpl::writeConfiguration() const {
   // interchangeable; `readConfiguration` throws if the configuration of the
   // loaded index does not match the current binary.
   configuration["has-icu-support"] = ad_utility::useICUDefault;
-  auto f = ad_utility::makeOfstream(onDiskBase_ + CONFIGURATION_FILE);
-  f << configuration;
+  // Write the file atomically, so that a failure while it is written (for
+  // example when it is rewritten for an existing index that a text index is
+  // added to) does not leave an index that cannot be loaded anymore.
+  std::string serialized = configuration.dump();
+  qlever::util::writeFileAtomically(onDiskBase_ + CONFIGURATION_FILE,
+                                    serialized);
 }
 
 // ____________________________________________________________________________
@@ -1887,7 +1916,7 @@ ProcessedTriple IndexImpl::processTriple(TurtleTriple&& triple) const {
     // vocab_.getLocaleManager().normalizeUtf8(iriOrLiteral);
     // The view always exists here: `handleStringOrId` above has turned all
     // values that can be directly encoded into an `Id` into one, so what is
-    // left is a literal, an IRI, or a blank node string.
+    // left is a literal, an IRI, or a blank node.
     if (vocab_.shouldBeExternalized(toRdfLiteralView(iriOrLiteral).value())) {
       component.isExternal_ = true;
     }
@@ -1896,13 +1925,10 @@ ProcessedTriple IndexImpl::processTriple(TurtleTriple&& triple) const {
 }
 
 // ___________________________________________________________________________
-void IndexImpl::readIndexBuilderSettingsFromFile() {
-  nlohmann::json j;  // if we have no settings, we still have to initialize some
-                     // default values
-  if (!settingsFileName_.empty()) {
-    auto f = ad_utility::makeIfstream(settingsFileName_);
-    f >> j;
-  }
+void IndexImpl::readIndexBuilderSettings() {
+  // A copy, because `operator[]` below is not allowed on a `const` JSON for a
+  // missing key. If there are no settings, then default values are used.
+  nlohmann::json j = settingsJson_;
 
   if (j.find("prefixes-external") != j.end()) {
     vocab_.initializeExternalizePrefixes(j["prefixes-external"]);
@@ -1930,7 +1956,7 @@ void IndexImpl::readIndexBuilderSettingsFromFile() {
       country = std::string{j["locale"]["country"]};
       ignorePunctuation = bool{j["locale"]["ignore-punctuation"]};
     } else {
-      AD_LOG_INFO << "Locale was not specified in settings file, default is "
+      AD_LOG_INFO << "Locale was not specified in the settings, default is "
                      "en_US"
                   << std::endl;
     }
@@ -2086,7 +2112,8 @@ IndexImpl::NumNormalAndInternal IndexImpl::numTriples() const {
 }
 
 // ____________________________________________________________________________
-IndexImpl::PermutationPtr IndexImpl::getPermutationPtr(Permutation::Enum p) {
+const IndexImpl::PermutationPtr& IndexImpl::permutationMember(
+    Permutation::Enum p) const {
   using enum Permutation::Enum;
   switch (p) {
     case PSO:
@@ -2110,7 +2137,7 @@ Permutation& IndexImpl::getPermutation(Permutation::Enum p) {
   // Note: the `const_cast` is fine here, we only access objects, that are
   // actually mutable.
   return const_cast<Permutation&>(
-      getPermutationImpl(getPermutationPtr(p), Permutation::toString(p)));
+      getPermutationImpl(permutationMember(p), Permutation::toString(p)));
 }
 
 // ____________________________________________________________________________
@@ -2121,7 +2148,43 @@ const Permutation& IndexImpl::getPermutation(Permutation::Enum p) const {
 // ____________________________________________________________________________
 std::shared_ptr<const Permutation> IndexImpl::getPermutationPtr(
     Permutation::Enum p) const {
-  return const_cast<IndexImpl&>(*this).getPermutationPtr(p);
+  const auto& permutationPtr = permutationMember(p);
+  // Throw the descriptive exception if the permutation is not loaded.
+  getPermutationImpl(permutationPtr, Permutation::toString(p));
+  return permutationPtr;
+}
+
+// ____________________________________________________________________________
+bool IndexImpl::hasPermutation(Permutation::Enum permutation) const {
+  const auto& permutationPtr = permutationMember(permutation);
+  return permutationPtr != nullptr && permutationPtr->isLoaded();
+}
+
+// ____________________________________________________________________________
+const Permutation* IndexImpl::firstLoadedPermutation(
+    const PermutationList& permutations) const {
+  for (auto permutation : permutations) {
+    if (hasPermutation(permutation)) {
+      return &getPermutation(permutation);
+    }
+  }
+  return nullptr;
+}
+
+// ____________________________________________________________________________
+const Permutation& IndexImpl::getFirstLoadedPermutation(
+    const PermutationList& permutations) const {
+  const auto* result = firstLoadedPermutation(permutations);
+  if (result == nullptr) {
+    throw std::runtime_error{absl::StrCat(
+        "None of the permutations ",
+        absl::StrJoin(permutations, ", ",
+                      [](std::string* out, Permutation::Enum p) {
+                        out->append(Permutation::toString(p));
+                      }),
+        " is loaded, but one of them is required for this operation")};
+  }
+  return *result;
 }
 
 // __________________________________________________________________________
@@ -2203,9 +2266,21 @@ std::vector<float> IndexImpl::getMultiplicities(
 std::vector<float> IndexImpl::getMultiplicities(
     const Permutation& permutation) const {
   auto numTriples = static_cast<float>(this->numTriples().normal);
-  std::array multiplicities{numTriples / numDistinctSubjects().normal,
+  // The number of distinct subjects (objects) is only known if a permutation
+  // that starts with the subject (object) is loaded. Otherwise, we
+  // (optimistically) assume that they are all distinct.
+  auto multiplicity = [this, numTriples](const PermutationList& perms,
+                                         auto getNumDistinct) {
+    if (firstLoadedPermutation(perms) == nullptr) {
+      return 1.0f;
+    }
+    return numTriples / std::invoke(getNumDistinct, this).normal;
+  };
+  std::array multiplicities{multiplicity({Permutation::SPO, Permutation::SOP},
+                                         &IndexImpl::numDistinctSubjects),
                             numTriples / numDistinctPredicates().normal,
-                            numTriples / numDistinctObjects().normal};
+                            multiplicity({Permutation::OSP, Permutation::OPS},
+                                         &IndexImpl::numDistinctObjects)};
   auto permuted = permutation.keyOrder().permuteTriple(multiplicities);
   return {permuted.begin(), permuted.end()};
 }
@@ -2461,6 +2536,11 @@ void IndexImpl::loadConfigFromOldIndex(const std::string& newName,
       static_cast<NumNormalAndInternal>(newStats.at("num-predicates"));
   numSubjects_ = newStats.value("num-subjects", NumNormalAndInternal{});
   numObjects_ = newStats.value("num-objects", NumNormalAndInternal{});
+  avgNumDistinctPredicatesPerSubject_ =
+      other.avgNumDistinctPredicatesPerSubject_;
+  avgNumDistinctSubjectsPerPredicate_ =
+      other.avgNumDistinctSubjectsPerPredicate_;
+  numDistinctSubjectPredicatePairs_ = other.numDistinctSubjectPredicatePairs_;
   writeConfiguration();
 }
 

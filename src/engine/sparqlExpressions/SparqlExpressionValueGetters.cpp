@@ -14,11 +14,10 @@
 #include "global/Constants.h"
 #include "global/Id.h"
 #include "index/ExportIds.h"
-#include "rdfTypes/GeoSparqlHelpers.h"
 #include "rdfTypes/GeometryInfo.h"
 #include "rdfTypes/Literal.h"
 #include "rdfTypes/LiteralOrIri.h"
-#include "util/ParsedUri.h"
+#include "util/ParsedIri.h"
 
 using namespace sparqlExpression::detail;
 
@@ -601,14 +600,29 @@ std::optional<std::string> LanguageTagValueGetter::operator()(
 //______________________________________________________________________________
 sparqlExpression::IdOrLiteralOrIri IriOrUriValueGetter::operator()(
     const LiteralOrIri& litOrIri, const EvaluationContext*) const {
-  return LiteralOrIri{
-      litOrIri.isIri()
-          ? litOrIri.getIri()
-          : Iri::fromIrirefWithoutBrackets(litOrIri.getLiteral().getContent())};
+  if (litOrIri.isIri()) {
+    return LiteralOrIri{litOrIri.getIri()};
+  }
+  auto content = litOrIri.getLiteral().getContent();
+  // An argument that contains an angle bracket is an error, which yields
+  // `UNDEF`. For example, `IRI("a")` becomes `<a>`, but `IRI("<a>")` would
+  // become `<<a>>`.
+  //
+  // NOTE: Angle brackets can never be part of an IRI. They are excluded by the
+  // IRI grammar of RFC 3987 (section 2.2) and by the `IRIREF` production of
+  // SPARQL and Turtle, because they delimit an IRI. QLever also cannot
+  // represent such an IRI (its internal representation of an IRI is the string
+  // with the enclosing angle brackets). Other characters that are not allowed
+  // in an IRI (like spaces) are kept as they are, see
+  // `qlever::util::ParsedIri`.
+  if (content.find_first_of("<>") != std::string_view::npos) {
+    return Id::makeUndefined();
+  }
+  return LiteralOrIri{Iri::fromIrirefWithoutBrackets(content)};
 }
 
 //______________________________________________________________________________
-[[noreturn]] std::optional<qlever::util::ParsedUri> ParsedUriGetter::operator()(
+[[noreturn]] std::optional<qlever::util::ParsedIri> ParsedIriGetter::operator()(
     ValueId, const EvaluationContext*) const {
   // The base IRI argument of `IriOrUriExpression` is always an `IriExpression`
   // which evaluates to a `LocalVocabEntry`, never a `ValueId`. This overload
@@ -617,14 +631,14 @@ sparqlExpression::IdOrLiteralOrIri IriOrUriValueGetter::operator()(
 }
 
 //______________________________________________________________________________
-std::optional<qlever::util::ParsedUri> ParsedUriGetter::operator()(
+std::optional<qlever::util::ParsedIri> ParsedIriGetter::operator()(
     const LiteralOrIri& litOrIri, const EvaluationContext*) const {
   AD_CORRECTNESS_CHECK(litOrIri.isIri());
   const auto& iri = litOrIri.getIri();
   if (iri.empty()) {
     return std::nullopt;
   }
-  return qlever::util::ParsedUri{iri.getContent()};
+  return qlever::util::ParsedIri{iri.getContent()};
 }
 
 //______________________________________________________________________________
@@ -715,6 +729,7 @@ template struct GeometryInfoValueGetter<ad_utility::NumGeometries>;
 template struct GeometryInfoValueGetter<ad_utility::MetricLength>;
 template struct GeometryInfoValueGetter<ad_utility::MetricArea>;
 template struct GeometryInfoValueGetter<ad_utility::SerializationType>;
+template struct GeometryInfoValueGetter<ad_utility::GeometryStoreId>;
 template struct GeometryInfoValueGetter<
     ad_utility::WithSourceCrs<ad_utility::Centroid>>;
 template struct GeometryInfoValueGetter<
@@ -782,7 +797,7 @@ template struct TypeErasedValueGetter<CRSTypeValueGetter>;
 template struct TypeErasedValueGetter<GeoPointOrWktValueGetter>;
 template struct TypeErasedValueGetter<LanguageTagValueGetter>;
 template struct TypeErasedValueGetter<IriOrUriValueGetter>;
-template struct TypeErasedValueGetter<ParsedUriGetter>;
+template struct TypeErasedValueGetter<ParsedIriGetter>;
 template struct TypeErasedValueGetter<
     GeometryInfoValueGetter<ad_utility::GeometryInfo>>;
 template struct TypeErasedValueGetter<
@@ -802,12 +817,15 @@ template struct TypeErasedValueGetter<
 template struct TypeErasedValueGetter<
     GeometryInfoValueGetter<ad_utility::SerializationType>>;
 template struct TypeErasedValueGetter<
+    GeometryInfoValueGetter<ad_utility::GeometryStoreId>>;
+template struct TypeErasedValueGetter<
     GeometryInfoValueGetter<ad_utility::WithSourceCrs<ad_utility::Centroid>>>;
 template struct TypeErasedValueGetter<GeometryInfoValueGetter<
     ad_utility::WithSourceCrs<ad_utility::BoundingBox>>>;
 template struct TypeErasedValueGetter<StringOrDateGetter>;
 template struct TypeErasedValueGetter<IntValueGetter>;
 template struct TypeErasedValueGetter<RegexValueGetter>;
+template struct TypeErasedValueGetter<RdfTermValueGetter>;
 template struct TypeErasedValueGetter<AlwaysTrueValueGetter>;
 template struct TypeErasedValueGetter<NumericOrDateValueGetter>;
 

@@ -9,11 +9,12 @@
 #include "../util/IdTestHelpers.h"
 #include "../util/IndexTestHelpers.h"
 #include "../util/OperationTestHelpers.h"
+#include "../util/VariableToColumnMapTestHelpers.h"
 #include "./ValuesForTesting.h"
-#include "engine/Describe.h"
-#include "engine/IndexScan.h"
-#include "engine/NeutralElementOperation.h"
 #include "engine/QueryExecutionTree.h"
+#include "engine/operation/Describe.h"
+#include "engine/operation/IndexScan.h"
+#include "engine/operation/NeutralElementOperation.h"
 
 using namespace ad_utility::testing;
 
@@ -196,9 +197,9 @@ TEST(Describe, simpleMembers) {
                     HasSubstr("Filtered by Graphs:<default-graph-1>")));
 
   auto col = makeAlwaysDefinedColumn;
-  VariableToColumnMap expected{{Variable{"?subject"}, col(0)},
-                               {Variable{"?predicate"}, col(1)},
-                               {Variable{"?object"}, col(2)}};
+  auto expected = makeVariableToColumnMap({{Variable{"?subject"}, col(0)},
+                                           {Variable{"?predicate"}, col(1)},
+                                           {Variable{"?object"}, col(2)}});
 
   auto children = describe.getChildren();
   ASSERT_EQ(children.size(), 1);

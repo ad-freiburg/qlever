@@ -21,14 +21,14 @@
 #include "../util/TripleComponentTestHelpers.h"
 #include "./LazyJoinTestHelpers.h"
 #include "./ValuesForTesting.h"
-#include "engine/Bind.h"
 #include "engine/CallFixedSize.h"
-#include "engine/IndexScan.h"
 #include "engine/JoinHelpers.h"
-#include "engine/NeutralOptional.h"
-#include "engine/OptionalJoin.h"
 #include "engine/QueryExecutionTree.h"
 #include "engine/idTable/IdTable.h"
+#include "engine/operation/Bind.h"
+#include "engine/operation/IndexScan.h"
+#include "engine/operation/NeutralOptional.h"
+#include "engine/operation/OptionalJoin.h"
 #include "index/TripleComponentConversions.h"
 #include "util/joinAlgorithms/IndexNestedLoopJoin.h"
 
@@ -615,6 +615,46 @@ TEST(OptionalJoin, limitAndOffsetArePushedDownToLeftChild) {
   }
 }
 
+// Test that the runtime information of a lazy `OptionalJoin` with a `LIMIT`
+// counts only the rows after the `LIMIT`, has no `LIMIT` row as its parent, and
+// does not count its rows for its left child.
+//
+// NOTE: `OptionalJoin` pushes a `LIMIT` down to its left child, but still
+// applies it to its own result (`LimitOffsetHandling::PARTIAL`).
+TEST(OptionalJoin, lazyResultWithLimitCountsRowsAfterLimit) {
+  using Vars = std::vector<std::optional<Variable>>;
+  auto qec = ad_utility::testing::getQec();
+  auto makeLazyChild = [qec](IdTable table, Vars variables) {
+    std::vector<IdTable> tables;
+    tables.push_back(std::move(table));
+    return ad_utility::makeExecutionTree<ValuesForTesting>(
+        qec, std::move(tables), std::move(variables), false,
+        std::vector<ColumnIndex>{0});
+  };
+  // The runtime information of a lazy result is only updated if the operation
+  // is owned by a `shared_ptr`.
+  auto optionalJoin = std::make_shared<OptionalJoin>(
+      qec, makeLazyChild(makeIdTableFromVector({{1}, {2}}), {Variable{"?x"}}),
+      makeLazyChild(makeIdTableFromVector({{1, 10}, {1, 20}}),
+                    {Variable{"?x"}, Variable{"?y"}}));
+  optionalJoin->applyLimitOffset({1}, false);
+
+  auto result =
+      optionalJoin->getResult(true, ComputationMode::LAZY_IF_SUPPORTED);
+  ASSERT_FALSE(result->isFullyMaterialized());
+  // The left child yields one row because of the pushed-down `LIMIT`, which
+  // has two partners, so the `OptionalJoin` has two rows before its own
+  // `LIMIT` and one after it.
+  EXPECT_EQ(aggregateTables(result->idTables(), 2).first,
+            makeIdTableFromVector({{1, 10}}));
+
+  const auto& rti = optionalJoin->runtimeInfo();
+  EXPECT_EQ(rti.descriptor_, optionalJoin->getDescriptor());
+  EXPECT_EQ(rti.numRows_, 1);
+  ASSERT_EQ(rti.children_.size(), 2);
+  EXPECT_EQ(rti.children_.at(0)->numRows_, 1);
+}
+
 // _____________________________________________________________________________
 TEST(OptionalJoin, lazyOptionalJoin) {
   std::vector<IdTable> expected;
@@ -642,6 +682,8 @@ TEST(OptionalJoin, lazyOptionalJoin) {
 // end inside the last of the `FETCH_BLOCKS` (3) right blocks fetched at once
 // and the right input continues beyond that block.
 TEST(OptionalJoin, lazyOptionalJoinMatchesEndInThirdFetchedBlock) {
+  // The number of fetched blocks is based on this constant in the code.
+  static_assert(ad_utility::detail::FETCH_BLOCKS == 3);
   // One left row and the right blocks [1] [1] [1] [1, 2] [3]. The join reads
   // the first right block and then fetches three more, so the rows with 1 end
   // in the last fetched block without the join knowing it, and the next fetch
@@ -818,7 +860,7 @@ TEST(OptionalJoin, lazyOptionalJoinExceedingChunkSize) {
 }
 
 // _____________________________________________________________________________
-TEST(OptionalJoin, columnOriginatesFromGraphOrUndef) {
+TEST(OptionalJoin, columnContainsOnlyKnowledgeGraphNodes) {
   using ad_utility::triple_component::Iri;
   auto* qec = getQec();
   auto values1 = ad_utility::makeExecutionTree<ValuesForTesting>(
@@ -848,27 +890,31 @@ TEST(OptionalJoin, columnOriginatesFromGraphOrUndef) {
         auto trace = generateLocationTrace(location);
 
         OptionalJoin optional{qec, std::move(left), std::move(right)};
-        EXPECT_EQ(optional.columnOriginatesFromGraphOrUndef(Variable{"?a"}), a);
-        EXPECT_EQ(optional.columnOriginatesFromGraphOrUndef(Variable{"?b"}), b);
-        EXPECT_EQ(optional.columnOriginatesFromGraphOrUndef(Variable{"?c"}), c);
-        EXPECT_THROW(
-            optional.columnOriginatesFromGraphOrUndef(Variable{"?notExisting"}),
-            ad_utility::Exception);
+        EXPECT_EQ(
+            optional.columnContainsOnlyKnowledgeGraphNodes(Variable{"?a"}), a);
+        EXPECT_EQ(
+            optional.columnContainsOnlyKnowledgeGraphNodes(Variable{"?b"}), b);
+        EXPECT_EQ(
+            optional.columnContainsOnlyKnowledgeGraphNodes(Variable{"?c"}), c);
+        EXPECT_THROW(optional.columnContainsOnlyKnowledgeGraphNodes(
+                         Variable{"?notExisting"}),
+                     ad_utility::Exception);
       };
 
   OptionalJoin optional{qec, values1, values1};
-  EXPECT_FALSE(optional.columnOriginatesFromGraphOrUndef(Variable{"?a"}));
-  EXPECT_FALSE(optional.columnOriginatesFromGraphOrUndef(Variable{"?b"}));
+  EXPECT_FALSE(optional.columnContainsOnlyKnowledgeGraphNodes(Variable{"?a"}));
+  EXPECT_FALSE(optional.columnContainsOnlyKnowledgeGraphNodes(Variable{"?b"}));
   EXPECT_THROW(
-      optional.columnOriginatesFromGraphOrUndef(Variable{"?notExisting"}),
+      optional.columnContainsOnlyKnowledgeGraphNodes(Variable{"?notExisting"}),
       ad_utility::Exception);
 
   testWithTrees(values1, values2, false, false, false);
   testWithTrees(index1, values1, true, false, true);
-  testWithTrees(values1, index1, false, false, true);
-  testWithTrees(index1, index2, true, true, true);
-  testWithTrees(index3, index2, true, true, true);
-  testWithTrees(index3, values1, false, false, true);
+  // Variables that only occur on the right side might be UNDEF.
+  testWithTrees(values1, index1, false, false, false);
+  testWithTrees(index1, index2, true, false, true);
+  testWithTrees(index3, index2, false, false, false);
+  testWithTrees(index3, values1, false, false, false);
 }
 
 // _____________________________________________________________________________

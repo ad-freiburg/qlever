@@ -17,7 +17,23 @@ if (APPLE)
         message(STATUS "Found Homebrew at: ${HOMEBREW_PREFIX}")
         list(APPEND CMAKE_PREFIX_PATH "${HOMEBREW_PREFIX}")
         link_directories(${HOMEBREW_PREFIX}/lib)
-        include_directories(${HOMEBREW_PREFIX}/include)
+        # Search Homebrew's include directory after all other include
+        # directories (`-idirafter`), like `/usr/include` on Linux. Otherwise
+        # the headers of the dependencies that QLever fetches itself (e.g.
+        # abseil) are shadowed by different versions of the same libraries
+        # installed via Homebrew.
+        #
+        # NOTE 1: The directory is also marked as an implicit include
+        # directory, so that CMake never passes it explicitly, also not when
+        # an imported target like `Boost::headers` requests it.
+        #
+        # NOTE 2: `-idirafter` directories are searched after the SDK's
+        # `/usr/include`, so for headers that ship both in the SDK and in
+        # Homebrew, the SDK headers win.
+        foreach (lang C CXX)
+            list(APPEND CMAKE_${lang}_IMPLICIT_INCLUDE_DIRECTORIES "${HOMEBREW_PREFIX}/include")
+        endforeach ()
+        add_compile_options(-idirafter "${HOMEBREW_PREFIX}/include")
     else()
         message(WARNING "Homebrew not found. You may need to manually set CMAKE_PREFIX_PATH to locate dependencies (Boost, ICU, OpenSSL, etc.)")
     endif()
@@ -231,8 +247,8 @@ set(CMAKE_CXX_FLAGS_ASAN
         FORCE)
 
 # Add colored output for Ninja. Use per-language compiler-ID generator expressions so that
-# flags are only passed to the compiler that actually supports them (e.g. uriparser can be
-# compiled by /usr/bin/cc even when the main build uses Clang).
+# flags are only passed to the compiler that actually supports them (e.g. a C dependency can
+# be compiled by /usr/bin/cc even when the main build uses Clang).
 if ("${CMAKE_GENERATOR}" STREQUAL "Ninja")
     add_compile_options(
         $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:GNU>>:-fdiagnostics-color=always>
@@ -284,6 +300,24 @@ FetchContent_Declare(
         nlohmann-json
         URL https://github.com/nlohmann/json/releases/download/v3.12.0/json.tar.xz
         URL_HASH SHA3_224=0ad805c53f1769489a9c6bdeefd0a36c19f74239785cdb9c4344e8c1
+        SYSTEM
+        EXCLUDE_FROM_ALL
+)
+
+################################
+# YAML-CPP
+################################
+# Used for the config of the blob diff workflow (see `BlobDiffConfig`). Only the
+# library is needed, not the tools, the tests, or the install targets.
+set(YAML_CPP_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
+set(YAML_CPP_BUILD_CONTRIB OFF CACHE BOOL "" FORCE)
+set(YAML_CPP_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(YAML_CPP_INSTALL OFF CACHE BOOL "" FORCE)
+set(YAML_CPP_FORMAT_SOURCE OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(
+        yaml-cpp
+        URL https://github.com/jbeder/yaml-cpp/archive/refs/tags/yaml-cpp-0.9.0.tar.gz
+        URL_HASH SHA256=25cb043240f828a8c51beb830569634bc7ac603978e0f69d6b63558dadefd49a
         SYSTEM
         EXCLUDE_FROM_ALL
 )
@@ -457,7 +491,7 @@ function(qlever_target_link_libraries target)
             absl::hash absl::synchronization
             re2 OpenSSL::SSL OpenSSL::Crypto GTest::gtest GTest::gmock
             fsst nlohmann_json::nlohmann_json Boost::container
-            ${QLEVER_BOOST_FILESYSTEM_LIB} uriparser)
+            ${QLEVER_BOOST_FILESYSTEM_LIB})
     if (NOT QLEVER_NO_UNICODE)
         target_link_libraries(${target} PUBLIC ICU::uc ICU::i18n)
     endif()
@@ -738,24 +772,6 @@ FetchContent_Declare(
 
 
 ################################
-# uriparser
-################################
-FetchContent_Declare(
-        uriparser
-        GIT_REPOSITORY https://github.com/uriparser/uriparser.git
-        GIT_TAG 04d8b8df5e0c6bf6c06e472540c015943a613bd2 # 1.0.0
-        GIT_SHALLOW TRUE
-        OVERRIDE_FIND_PACKAGE
-        SYSTEM
-        EXCLUDE_FROM_ALL
-)
-
-set(URIPARSER_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-set(URIPARSER_BUILD_DOCS OFF CACHE BOOL "" FORCE)
-set(URIPARSER_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
-set(URIPARSER_BUILD_WCHAR_T OFF CACHE BOOL "" FORCE)
-
-################################
 # OpenTelemetry C++ SDK
 ################################
 set(WITH_OTLP_HTTP OFF CACHE BOOL "" FORCE)
@@ -797,7 +813,7 @@ if (EMSCRIPTEN)
     # and profiled with source information in the browser dev tools.
     add_link_options("$<$<CONFIG:Debug,RelWithDebInfo>:-g>")
 endif ()
-FetchContent_MakeAvailable(googletest ctre abseil fsst nlohmann-json antlr range-v3 spatialjoin uriparser opentelemetry-cpp s2 re2)
+FetchContent_MakeAvailable(googletest ctre abseil fsst nlohmann-json yaml-cpp antlr range-v3 spatialjoin opentelemetry-cpp s2 re2)
 
 # The library `pb_util_geo` of `spatialjoin` uses the JSON writer of
 # `pb_util_json`, but does not link against it. With `BUILD_SHARED_LIBS`, the
@@ -996,7 +1012,7 @@ set(PRECOMPILED_HEADER_FILES_WITH_BEAST
 
 set(PRECOMPILED_HEADER_FILES_ENGINE
     src/util/HashMap.h
-    src/engine/Operation.h
+    src/engine/operation/Operation.h
     src/engine/QueryExecutionTree.h
     ${PRECOMPILED_HEADER_FILES_WITH_BEAST})
 
@@ -1053,6 +1069,9 @@ if (NOT EMSCRIPTEN)
         # shared libraries.
         set_target_properties(engine PROPERTIES DEFINE_SYMBOL "")
     endif()
+
+    add_executable(qlever-blob-diff src/libqlever/blobDiff/BlobDiffRunnerMain.cpp)
+    qlever_target_link_libraries(qlever-blob-diff qlever index ${CMAKE_THREAD_LIBS_INIT} Boost::program_options compilationInfo global)
 
     add_executable(qlever-upgrade-index src/IndexUpgraderMain.cpp)
     qlever_target_link_libraries(qlever-upgrade-index index ${CMAKE_THREAD_LIBS_INIT} Boost::program_options compilationInfo global)
