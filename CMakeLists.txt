@@ -981,7 +981,7 @@ if (USE_SPLIT_LAYOUT)
     # `libatomic`. Apple Clang inlines them, so no library is needed there.
     # This is only needed until these atomics are replaced (see the TODO at
     # `LocalVocabEntry::lowerBoundInVocab_`).
-    if (NOT APPLE)
+    if (NOT APPLE AND NOT EMSCRIPTEN)
         link_libraries(atomic)
     endif ()
 endif ()
