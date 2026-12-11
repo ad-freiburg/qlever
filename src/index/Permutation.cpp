@@ -10,6 +10,7 @@
 
 #include "index/Permutation.h"
 
+#include <absl/strings/ascii.h>
 #include <absl/strings/str_cat.h>
 #include <absl/strings/str_join.h>
 
@@ -240,25 +241,26 @@ std::optional<CompressedRelationMetadata> Permutation::getMetadata(
 
 // _____________________________________________________________________
 Permutation::Enum Permutation::fromString(std::string_view name) {
-  std::string upper = ad_utility::utf8ToUpper(name);
   // Strip a trailing graph column, which is implicit in the names of the
   // permutations (the graph is always their last column).
+  std::string upper = absl::AsciiStrToUpper(name);
   std::string_view withoutTrailingGraph = upper;
   if (withoutTrailingGraph.size() == 4 && withoutTrailingGraph.back() == 'G') {
     withoutTrailingGraph.remove_suffix(1);
   }
   for (auto permutation : ALL) {
-    if (toString(permutation) == upper ||
-        toString(permutation) == withoutTrailingGraph) {
+    if (toString(permutation) == withoutTrailingGraph) {
       return permutation;
     }
   }
+  auto validNames = ALL | ql::views::transform([](Enum permutation) {
+                      return toString(permutation);
+                    });
   throw std::runtime_error{absl::StrCat(
-      "\"", name,
-      "\" is not the name of a permutation. Valid names consist of the "
-      "letters S, P, O, and optionally G (e.g. \"SPO\", \"PSOG\", or "
-      "\"GSPO\"), each of which must occur exactly once; a missing G means "
-      "that the graph is the last column")};
+      "\"", name, "\" is not the name of a permutation. Valid names are ",
+      absl::StrJoin(validNames, ", "),
+      " (case-insensitive), optionally followed by G for the graph, which is "
+      "always the last column")};
 }
 
 // _____________________________________________________________________
