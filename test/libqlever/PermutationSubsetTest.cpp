@@ -92,7 +92,11 @@ const std::vector<std::string> queries = [] {
       "SELECT * { ?x <p> ?x } ORDER BY ?x",
       "SELECT * { ?x ?x <d> } ORDER BY ?x",
       "SELECT * { ?s ?p ?o . ?o ?p2 ?o2 } ORDER BY ?s ?p ?o ?p2 ?o2",
+      "SELECT ?s (COUNT(?o) AS ?c) { ?s ?p ?o } GROUP BY ?s ORDER BY ?s",
       "SELECT ?p (COUNT(?s) AS ?c) { ?s ?p ?o } GROUP BY ?p ORDER BY ?p",
+      "SELECT ?o (COUNT(?s) AS ?c) { ?s ?p ?o } GROUP BY ?o ORDER BY ?o",
+      "SELECT * { ?s <p>* <a> } ORDER BY ?s",
+      "SELECT DISTINCT ?g { GRAPH ?g { ?s ?p ?o } } ORDER BY ?g",
       // This query uses the internal triples for the language tags.
       "SELECT * { ?s <w> ?o FILTER (LANG(?o) = \"en\") } ORDER BY ?s ?o",
       // Named graphs, see the updates in the tests below.
@@ -221,6 +225,42 @@ TEST(PermutationSubset, sameResultsAsWithAllPermutations) {
     EXPECT_EQ(stats["external"]["insertionsRemoved"], 1) << stats.dump();
   }
   expectResults(engine, runQueries(reference));
+}
+
+// Test that with only PSO and POS, the `GROUP BY` shortcut for a full scan is
+// only applied if a permutation starts with the grouped variable, and that
+// `DESCRIBE` and the empty paths that would have to match their start against
+// the subjects and objects of the knowledge graph fail with a clear error
+// message.
+TEST(PermutationSubset, shortcutsAndEmptyPathWithOnlyPsoAndPos) {
+  Qlever engine{buildIndex(true, "")};
+  auto query = [&engine](const std::string& sparql) {
+    return engine.query(sparql, ad_utility::MediaType::tsv);
+  };
+  EXPECT_THAT(
+      engine.query("SELECT ?p (COUNT(?o) AS ?c) { ?s ?p ?o } GROUP BY ?p",
+                   ad_utility::MediaType::qleverJson),
+      HasSubstr("optimized out"));
+  EXPECT_THAT(
+      engine.query("SELECT ?s (COUNT(?o) AS ?c) { ?s ?p ?o } GROUP BY ?s",
+                   ad_utility::MediaType::qleverJson),
+      Not(HasSubstr("optimized out")));
+
+  // The start of the empty path is a fixed value, or is known to be a subject
+  // or an object of the knowledge graph, so it doesn't have to be matched.
+  EXPECT_EQ(query("SELECT ?o { <c> <p>* ?o } ORDER BY ?o"), "?o\n<c>\n");
+  EXPECT_EQ(query("SELECT ?s ?o { ?s <q> <c> . ?s <p>* ?o } ORDER BY ?s ?o"),
+            "?s\t?o\n<c>\t<c>\n");
+
+  for (std::string emptyPathQuery :
+       {"SELECT * { ?s <p>* ?o }", "SELECT * { GRAPH ?g { ?s <p>* ?o } }",
+        "SELECT * { VALUES ?s { <a> } ?s <p>* ?o }",
+        "SELECT * { VALUES ?s { <a> } GRAPH ?g { ?s <p>* ?o } }"}) {
+    AD_EXPECT_THROW_WITH_MESSAGE(query(emptyPathQuery),
+                                 HasSubstr("(OPS or OSP)"));
+  }
+  AD_EXPECT_THROW_WITH_MESSAGE(query("DESCRIBE <a>"),
+                               HasSubstr("DESCRIBE is not supported"));
 }
 
 #ifndef QLEVER_REDUCED_FEATURE_SET_FOR_CPP17

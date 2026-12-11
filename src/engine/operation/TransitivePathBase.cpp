@@ -558,6 +558,26 @@ std::shared_ptr<QueryExecutionTree> TransitivePathBase::matchWithKnowledgeGraph(
 }
 
 // _____________________________________________________________________________
+void TransitivePathBase::throwIfEmptyPathCannotBeComputed(
+    const TransitivePathSide& startSide) const {
+  // The `EmptyPath` is always the operation of the start side (see the
+  // constructor and `matchWithKnowledgeGraph`).
+  if (!startSide.treeAndCol_.has_value() ||
+      !dynamic_cast<const EmptyPath*>(
+          startSide.treeAndCol_->first->getRootOperation().get()) ||
+      EmptyPath::hasSubjectAndObjectPermutations(getIndex().getImpl())) {
+    return;
+  }
+  throw std::runtime_error{
+      "A property path that matches paths of length zero (e.g. `?x <p>* ?y`) "
+      "has to match its start against the subjects and objects of the "
+      "knowledge graph, unless the start is a fixed value or is known to be "
+      "such a subject or object. This requires a permutation that starts with "
+      "the subject (SPO or SOP) and one that starts with the object (OPS or "
+      "OSP), but this index does not have them loaded."};
+}
+
+// _____________________________________________________________________________
 std::shared_ptr<TransitivePathBase> TransitivePathBase::bindSides(
     std::shared_ptr<QueryExecutionTree> op, std::optional<size_t> leftCol,
     std::optional<size_t> rightCol) const {

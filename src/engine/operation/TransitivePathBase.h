@@ -207,6 +207,14 @@ class TransitivePathBase : public Operation {
  protected:
   qlm::string getCacheKeyImpl() const override;
 
+  // Throw if the hull computation that starts at the `startSide` requires an
+  // `EmptyPath` (to match paths of length zero), but the index lacks the
+  // permutations that it requires (e.g. an index with only PSO and POS, see
+  // `EmptyPath::hasSubjectAndObjectPermutations`). Called at the beginning of
+  // `computeResult`, so that a query plan that is never executed doesn't fail.
+  void throwIfEmptyPathCannotBeComputed(
+      const TransitivePathSide& startSide) const;
+
   /**
    * @brief Decide on which transitive path side the hull computation should
    * start and where it should end. The start and target side are chosen by

@@ -24,6 +24,8 @@
 #include "util/ContainersWithAllocator.h"
 #include "util/Generator.h"
 
+class IndexImpl;
+
 // Operation that yields all the entities that occur as a subject or an object
 // in the knowledge graph, optionally together with the graphs they occur in.
 // Those are exactly the values that a property path of length zero (the "empty
@@ -45,6 +47,11 @@
 // value and graph actually occurs in the knowledge graph). UNDEF values (both
 // in the checked column and in the graph column) match everything and are
 // expanded accordingly.
+//
+// Reading the entities of the knowledge graph requires a permutation that
+// starts with the subject (SPO or SOP) and one that starts with the object (OPS
+// or OSP), see `hasSubjectAndObjectPermutations`. Callers must not use this
+// operation without them.
 //
 // NOTE: The implementation deliberately favors simplicity over speed in a few
 // places (see the `TODO`s in `EmptyPath.cpp`): the result is written row by row
@@ -128,6 +135,10 @@ class EmptyPath : public Operation {
   bool columnContainsOnlyKnowledgeGraphNodes(
       const Variable& variable) const override;
 
+  // Return true iff the `index` has a permutation that starts with the subject
+  // and one that starts with the object loaded, which this operation requires.
+  static bool hasSubjectAndObjectPermutations(const IndexImpl& index);
+
  protected:
   qlm::vector<ColumnIndex> resultSortedOn() const override;
 
@@ -154,7 +165,8 @@ class EmptyPath : public Operation {
   // Return all distinct entities of the knowledge graph (as tables with
   // `numKgColumns()` columns), sorted and without duplicates. If `idFilter` is
   // set, only the entities contained in it are returned. `idFilter` has to be
-  // sorted and must neither contain duplicates nor undefined IDs.
+  // sorted and must neither contain duplicates nor undefined IDs. Requires
+  // `hasSubjectAndObjectPermutations()`.
   cppcoro::generator<IdTable> scanIndex(
       std::optional<std::vector<Id>> idFilter) const;
 
