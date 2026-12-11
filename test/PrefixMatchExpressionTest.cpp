@@ -430,8 +430,8 @@ std::vector<std::string> filterObjects(const std::string& kg,
 //
 // 1. The Thai vowel "เ" sorts after the consonant that follows it, so the range
 // of a prefix that ends with it does not contain the values that start with it.
-// The prefilter of `STRSTARTS` therefore uses a shortened prefix (see
-// `removeTrailingPartialContraction`).
+// The prefilter of `STRSTARTS` therefore also uses the ranges of the
+// contractions that start with it (see `getPrefixesCoveringExtensions`).
 //
 // 2. The sort key of the Ethiopic syllable "ቻ" ends with the byte `0xFF` (see
 // `upperBoundOfExtensionsOrNullopt`).

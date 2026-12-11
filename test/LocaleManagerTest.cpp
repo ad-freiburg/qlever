@@ -163,45 +163,47 @@ TEST(LocaleManagerTest, RaiseThrowsOnIcuError) {
       ::testing::HasSubstr("U_ILLEGAL_ARGUMENT_ERROR"));
 }
 // _____________________________________________________________________________
-TEST(LocaleManagerTest, removeTrailingPartialContraction) {
+TEST(LocaleManagerTest, getPrefixesCoveringExtensions) {
   using L = LocaleManager::Level;
+  using ::testing::Contains;
+  using ::testing::ElementsAre;
   for (bool ignorePunctuation : {false, true}) {
     LocaleManagerICU loc("en", "US", ignorePunctuation);
-    auto trim = [&loc](std::string_view s) {
-      return std::string{loc.removeTrailingPartialContraction(s)};
+    auto prefixes = [&loc](std::string_view s) {
+      return loc.getPrefixesCoveringExtensions(s);
     };
     // The Thai vowel "เ" sorts after the consonant that follows it, so the sort
     // key of "เ" is not a prefix of the sort key of "เก".
     EXPECT_FALSE(loc.getSortKey("เก", L::PRIMARY)
                      .starts_with(loc.getSortKey("เ", L::PRIMARY)));
-    EXPECT_EQ(trim("เ"), "");
-    EXPECT_EQ(trim("กรุงเ"), "กรุง");
+    auto thai = prefixes("เ");
+    EXPECT_EQ(thai.front(), "เ");
+    EXPECT_THAT(thai, Contains("เก"));
+    EXPECT_THAT(prefixes("กรุงเ"), Contains("กรุงเท"));
     // The same holds for the Lao vowel "ເ".
-    EXPECT_EQ(trim("ເ"), "");
-    // "и" + U+0306 (combining breve) is a contraction, the decomposed "й".
-    EXPECT_EQ(trim("Би"), "Б");
+    EXPECT_THAT(prefixes("ເ"), Contains("ເກ"));
+    // "и" + U+0306 is a contraction, the decomposed "й".
+    EXPECT_THAT(prefixes("Би"), ElementsAre("Би", "Би\xcc\x86"));
     // Trailing combining marks are removed, because a contraction may skip
     // them: "и" + U+0323 (combining dot below) + U+0306 contains the
     // contraction "и" + U+0306.
-    EXPECT_EQ(trim("Би"
-                   "\xcc\xa3"),
-              "Б");
-    EXPECT_EQ(trim("ab"
-                   "\xcc\x81"),
-              "ab");
+    EXPECT_THAT(prefixes("Би\xcc\xa3"), ElementsAre("Би", "Би\xcc\x86"));
+    EXPECT_THAT(prefixes("ab\xcc\x81"), ElementsAre("ab"));
     // All other strings are unchanged. In particular "l·" is a contraction,
     // but its sort key starts with the sort key of "l".
-    EXPECT_EQ(trim("เชียง"), "เชียง");
-    EXPECT_EQ(trim("abc"), "abc");
-    EXPECT_EQ(trim("al"), "al");
-    EXPECT_EQ(trim("ቻ"), "ቻ");
-    EXPECT_EQ(trim(""), "");
+    EXPECT_THAT(prefixes("เชียง"), ElementsAre("เชียง"));
+    EXPECT_THAT(prefixes("abc"), ElementsAre("abc"));
+    EXPECT_THAT(prefixes("al"), ElementsAre("al"));
+    EXPECT_THAT(prefixes("ቻ"), ElementsAre("ቻ"));
+    EXPECT_THAT(prefixes(""), ElementsAre(""));
   }
 }
 
-// Test the guarantee of `removeTrailingPartialContraction`: the sort key of
-// a string starts with the sort key of each of its shortened prefixes.
-TEST(LocaleManagerTest, removeTrailingPartialContractionYieldsSortKeyPrefix) {
+// Test the guarantee of `getPrefixesCoveringExtensions`: for each prefix of a
+// string, the sort key of one of the returned strings is a prefix of the sort
+// key of the string. That string need not be a prefix of the string itself, as
+// a contraction may skip combining marks (see the "и" below).
+TEST(LocaleManagerTest, getPrefixesCoveringExtensionsYieldsSortKeyPrefix) {
   using L = LocaleManager::Level;
   std::vector<std::string> strings{"เชียงใหม่",
                                    "กรุงเทพมหานคร",
@@ -217,7 +219,10 @@ TEST(LocaleManagerTest, removeTrailingPartialContractionYieldsSortKeyPrefix) {
                                    "ошкар-Ола",
                                    "и"
                                    "\xcc\xa3\xcc\x86"
-                                   "x"};
+                                   "x",
+                                   "ا"
+                                   "\xd9\x93"
+                                   "ب"};
   for (bool ignorePunctuation : {false, true}) {
     LocaleManagerICU loc("en", "US", ignorePunctuation);
     // Copies share the (lazily computed) partial contractions.
@@ -230,11 +235,14 @@ TEST(LocaleManagerTest, removeTrailingPartialContractionYieldsSortKeyPrefix) {
         if (actualNumCodepoints < numCodepoints) {
           break;
         }
-        auto shortened = loc.removeTrailingPartialContraction(prefix);
-        EXPECT_EQ(shortened, copy.removeTrailingPartialContraction(prefix));
-        EXPECT_TRUE(ql::starts_with(prefix, shortened));
-        EXPECT_TRUE(key.starts_with(loc.getSortKey(shortened, L::PRIMARY)))
-            << s << " " << prefix << " " << shortened;
+        auto covering = loc.getPrefixesCoveringExtensions(prefix);
+        EXPECT_EQ(covering, copy.getPrefixesCoveringExtensions(prefix));
+        EXPECT_TRUE(ql::ranges::any_of(covering,
+                                       [&](const std::string& p) {
+                                         return key.starts_with(
+                                             loc.getSortKey(p, L::PRIMARY));
+                                       }))
+            << s << " " << prefix;
       }
     }
   }
@@ -292,8 +300,10 @@ TEST(LocaleManager, NoICU) {
   EXPECT_EQ(loc.normalizeUtf8(composed), composed);
   EXPECT_EQ(loc.normalizeUtf8(decomposed), decomposed);
 
-  // Sort keys are bytes, so no contraction has to be removed from a prefix.
-  EXPECT_EQ(loc.removeTrailingPartialContraction("เ"), "เ");
+  // Sort keys are bytes, so the prefix range of a string contains all its
+  // extensions.
+  EXPECT_EQ(loc.getPrefixesCoveringExtensions("เ"),
+            std::vector<std::string>{"เ"});
 
   // The sort key is just the bytes of the input.
   auto sortKey = loc.getSortKey("abc", L::PRIMARY);
