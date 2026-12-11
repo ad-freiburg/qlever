@@ -28,11 +28,10 @@ std::shared_ptr<SpatialJoin> rewriteFilterToSpatialJoin(
     const SparqlFilter& filter, QueryExecutionContext* qec,
     absl::FunctionRef<Variable()> generateUniqueVarName);
 
-// Split each FILTER in `filters` with a conjunct (of `&&`) that can be
-// rewritten to a `SpatialJoin` into its conjuncts. Such a conjunct is a fact
-// (see `engine/filterFacts`) or a GeoSPARQL relation like `geof:sfIntersects`
-// (see `rewriteFilterToSpatialJoin`). Then this conjunct is rewritten on its
-// own, and the other conjuncts are applied as regular FILTERs.
+// Split each FILTER in `filters` with a conjunct (of `&&`) that is a fact (see
+// `engine/filterFacts`) into its conjuncts. Then this conjunct can be rewritten
+// on its own (e.g. to a `SpatialJoin`), and the other conjuncts are applied as
+// regular FILTERs.
 void splitFiltersWithFacts(qlm::vector<SparqlFilter>& filters);
 
 #endif  // QLEVER_SRC_ENGINE_QUERYREWRITEUTILS_H

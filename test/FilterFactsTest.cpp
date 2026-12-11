@@ -54,6 +54,12 @@ Canonical canonical(std::string_view filter,
   return result;
 }
 
+// A constant `point` as a WKT literal.
+std::string wkt(std::string_view point) {
+  return absl::StrCat("\"", point,
+                      "\"^^<http://www.opengis.net/ont/geosparql#wktLiteral>");
+}
+
 // Matcher for a `Conjunct` whose canonical form is `distance op meters`
 // (compared with a tolerance, because the factors of the conversion of units
 // are rounded).
@@ -65,6 +71,12 @@ auto distanceComparison(Comparison op, double meters, double tolerance = 1e-3) {
           Field(&DistanceComparison::lhs_, Eq(Distance{V{"?ga"}, V{"?gb"}})),
           Field(&DistanceComparison::op_, op),
           Field(&DistanceComparison::rhs_, DoubleNear(meters, tolerance)))));
+}
+
+// Matcher for a `Conjunct` whose canonical form is the `relation`.
+auto geoRelation(const GeoRelation& relation) {
+  return ::testing::Field(&Conjunct::canonical_,
+                          ::testing::VariantWith<GeoRelation>(relation));
 }
 
 // Matcher for a `Conjunct` that is `Opaque` with the given `expression`.
@@ -214,6 +226,34 @@ TEST(FilterFactsCanonicalizer, CollectDefinitions) {
       ::testing::IsEmpty());
 }
 
+// Test that a relation `geof:sf...(a, b)` or `geof:relate(a, b, pattern)` with
+// a constant DE-9IM pattern becomes a `GeoRelation`, also in a `&&`.
+TEST(FilterFactsCanonicalizer, GeoRelation) {
+  using enum SpatialJoinType::Enum;
+  GeoRelation intersects{INTERSECTS, V{"?ga"}, V{"?gb"}, std::nullopt};
+
+  // A `geof:sf...` function.
+  EXPECT_THAT(canonical("geof:sfIntersects(?ga, ?gb)").conjuncts_,
+              ElementsAre(geoRelation(intersects)));
+  EXPECT_THAT(canonical("geof:sfWithin(?gb, ?ga)").conjuncts_,
+              ElementsAre(geoRelation(
+                  GeoRelation{WITHIN, V{"?gb"}, V{"?ga"}, std::nullopt})));
+
+  // `geof:relate` with a constant DE-9IM pattern.
+  EXPECT_THAT(
+      canonical("geof:relate(?ga, ?gb, \"T*T***T**\")").conjuncts_,
+      ElementsAre(geoRelation(GeoRelation{
+          DE9IM, V{"?ga"}, V{"?gb"},
+          De9imFilterString{'T', '*', 'T', '*', '*', '*', 'T', '*', '*'}})));
+
+  // A relation as a conjunct of `&&`.
+  auto result = canonical("?a != ?b && geof:sfIntersects(?ga, ?gb)");
+  const auto& root =
+      *result.query_._rootGraphPattern._filters[0].expression_.getPimpl();
+  EXPECT_THAT(result.conjuncts_, ElementsAre(opaque(root.children()[0].get()),
+                                             geoRelation(intersects)));
+}
+
 // Test that every other expression stays `Opaque`.
 TEST(FilterFactsCanonicalizer, Opaque) {
   // Expect that `filter` is a single `Opaque` conjunct with the whole
@@ -242,6 +282,11 @@ TEST(FilterFactsCanonicalizer, Opaque) {
   expectOpaque("?a <= 500");
   expectOpaque("geof:distance(?ga, ?gb, unit:M2) <= 500");
 
+  // A `geof:relate` whose DE-9IM pattern is not a constant, or can match
+  // disjoint geometries.
+  expectOpaque("geof:relate(?ga, ?gb, ?a)");
+  expectOpaque("geof:relate(?ga, ?gb, \"FF*FF****\")");
+
   // No comparison, or a comparison inside `||`.
   expectOpaque("BOUND(?a)");
   expectOpaque("geof:metricDistance(?ga, ?gb) <= 500 || ?a = 1");
@@ -257,10 +302,6 @@ TEST(FilterFactsRecognizers, DistanceBound) {
     auto result = canonical(filter);
     EXPECT_EQ(result.conjuncts_.size(), 1u) << filter;
     return recognizeDistanceBound(result.conjuncts_.at(0));
-  };
-  auto wkt = [](std::string_view point) {
-    return absl::StrCat(
-        "\"", point, "\"^^<http://www.opengis.net/ont/geosparql#wktLiteral>");
   };
   auto point = wkt("POINT(7.8 48.0)");
   Distance distance{V{"?ga"}, V{"?gb"}};
@@ -302,6 +343,41 @@ TEST(FilterFactsRecognizers, DistanceBound) {
         absl::StrCat("geof:metricDistance(", point, ", ",
                      wkt("POINT(7.9 48.1)"), ") <= 500"),
         std::string{"BOUND(?a)"}}) {
+    EXPECT_EQ(recognize(filter), std::nullopt) << filter;
+  }
+}
+
+// Test that a `GeoRelation` with a variable on at least one side is
+// recognized, also with the same variable on both sides.
+TEST(FilterFactsRecognizers, GeoRelation) {
+  using enum SpatialJoinType::Enum;
+  // Recognize the `GeoRelation` of the single conjunct of `filter`.
+  auto recognize = [](std::string_view filter) {
+    auto result = canonical(filter);
+    EXPECT_EQ(result.conjuncts_.size(), 1u) << filter;
+    return recognizeGeoRelation(result.conjuncts_.at(0));
+  };
+  auto point = wkt("POINT(7.8 48.0)");
+
+  // A variable on both sides, or on one side.
+  EXPECT_THAT(recognize("geof:sfIntersects(?ga, ?gb)"),
+              ::testing::Optional(
+                  GeoRelation{INTERSECTS, V{"?ga"}, V{"?gb"}, std::nullopt}));
+  EXPECT_THAT(recognize(absl::StrCat("geof:sfContains(", point, ", ?gb)")),
+              ::testing::Optional(::testing::Field(&GeoRelation::b_,
+                                                   TripleComponent{V{"?gb"}})));
+
+  // The same variable on both sides (which the rewrite to a `SpatialJoin`
+  // reports as an error).
+  EXPECT_THAT(recognize("geof:sfIntersects(?ga, ?ga)"),
+              ::testing::Optional(::testing::Field(&GeoRelation::a_,
+                                                   TripleComponent{V{"?ga"}})));
+
+  // Two constants, or no `GeoRelation` at all.
+  for (std::string filter :
+       {absl::StrCat("geof:sfIntersects(", point, ", ", wkt("POINT(7.9 48.1)"),
+                     ")"),
+        std::string{"geof:metricDistance(?ga, ?gb) <= 500"}}) {
     EXPECT_EQ(recognize(filter), std::nullopt) << filter;
   }
 }

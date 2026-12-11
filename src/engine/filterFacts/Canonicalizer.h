@@ -15,6 +15,7 @@
 
 #include "backports/span.h"
 #include "backports/three_way_comparison.h"
+#include "engine/SpatialJoinConfig.h"
 #include "engine/sparqlExpressions/SparqlExpressionPimpl.h"
 #include "global/ValueIdComparators.h"
 #include "parser/GraphPatternOperation.h"
@@ -72,6 +73,19 @@ struct DistanceComparison {
   QL_DEFINE_DEFAULTED_EQUALITY_OPERATOR(DistanceComparison, lhs_, op_, rhs_)
 };
 
+// A relation between the geometries `a_` and `b_` (variables or constants):
+// `geof:sfIntersects(a_, b_)` or another `geof:sf...` function (see
+// `SpatialJoinType`), or `geof:relate(a_, b_, pattern)` with a constant DE-9IM
+// `pattern_` that cannot match disjoint geometries.
+struct GeoRelation {
+  SpatialJoinType function_;
+  TripleComponent a_;
+  TripleComponent b_;
+  std::optional<De9imFilterString> pattern_;
+  QL_DEFINE_DEFAULTED_EQUALITY_OPERATOR(GeoRelation, function_, a_, b_,
+                                        pattern_)
+};
+
 // Any other expression.
 struct Opaque {};
 
@@ -79,12 +93,13 @@ struct Opaque {};
 // expression and its canonical form.
 struct Conjunct {
   sparqlExpression::SparqlExpressionPimpl expression_;
-  std::variant<DistanceComparison, Opaque> canonical_;
+  std::variant<DistanceComparison, GeoRelation, Opaque> canonical_;
 };
 
 // Bring the expression of a FILTER into canonical form: split it at `&&` into
-// its conjuncts, and bring each comparison `distance < number` or
-// `distance <= number` into a `DistanceComparison` (with the number in meters).
+// its conjuncts, bring each comparison `distance < number` or
+// `distance <= number` into a `DistanceComparison` (with the number in meters),
+// and each relation between two geometries into a `GeoRelation`.
 // A variable with a definition in `defs` is replaced by its definition (for the
 // distance and the number).
 std::vector<Conjunct> canonicalize(
