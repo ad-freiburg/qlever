@@ -284,6 +284,15 @@ class Vocabulary {
     }
   }
 
+  // Let the writers of the geo vocabulary (if there is one) build its
+  // `sj::GeometryStore`, see `GeoVocabulary::setBuildGeometryStore`.
+  void setBuildGeometryStore(bool buildGeometryStore) {
+    if constexpr (MaybeProvidesGeoCellGrid<UnderlyingVocabulary>) {
+      vocabulary_.getUnderlyingVocabulary().setBuildGeometryStore(
+          buildGeometryStore);
+    }
+  }
+
   // The geo cell grid of the geo vocabulary, or `std::nullopt` if there is
   // none.
   std::optional<ad_utility::GeoCellGrid> getGeoCellGrid() const {

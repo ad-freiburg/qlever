@@ -597,6 +597,7 @@ TEST(GeoVocabularyTest, GeometryStore) {
   auto cleanup = vocabulary_test::makeVocabFileCleanup<AnyGeoVocab>(filename);
   {
     AnyGeoVocab writerVocab;
+    writerVocab.setBuildGeometryStore(true);
     auto ww = writerVocab.makeDiskWriterPtr(filename);
     for (const auto& lit : literals) {
       (*ww)(lit, true);

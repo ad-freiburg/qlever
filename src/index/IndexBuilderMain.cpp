@@ -303,7 +303,7 @@ int main(int argc, char** argv) {
   add("only-pso-and-pos-permutations,o",
       po::bool_switch(&config.onlyPsoAndPos_),
       "Only build the PSO and POS permutations. This is faster, but then "
-      "queries with predicate variables are not supported");
+      "queries with predicate variables are very slow");
   add("add-has-word-triples", po::bool_switch(&config.addHasWordTriples_),
       "Add `ql:has-word` triples for each word in each literal. This enables "
       "keyword search in literals via `?literal ql:has-word \"word\"`.");
@@ -337,6 +337,16 @@ int main(int argc, char** argv) {
       "you need to be compatible with software that decodes the IDs of an "
       "index. With it, a spatial prefilter on points can only restrict the "
       "latitude.");
+
+  add("build-geometry-store",
+      po::value(&config.buildGeometryStore_)
+          ->default_value(config.buildGeometryStore_,
+                          config.buildGeometryStore_ ? "true" : "false"),
+      "Whether to parse the WKT literals into a persistent geometry store "
+      "during the index build (`true` or `false`), such that spatial joins "
+      "with `libspatialjoin` do not have to parse them again. Only has an "
+      "effect with a vocabulary type that splits off the geometries "
+      "(`on-disk-compressed-geo-split`).");
 
   add("encode-as-id",
       po::value(&config.prefixesForIdEncodedIris_)->composing()->multitoken(),

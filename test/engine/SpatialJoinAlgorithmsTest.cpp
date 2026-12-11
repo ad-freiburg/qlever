@@ -2220,7 +2220,8 @@ TEST(SpatialJoin, LibspatialJoinWithAbsoluteOnDiskBase) {
 }  // namespace runtimeParameters
 
 // Test that a `libspatialjoin` spatial join on an index with a geometry store
-// (built with the geo split vocabulary, see `GeoVocabulary`) takes the
+// (built with the geo split vocabulary and `buildGeometryStore`, see
+// `GeoVocabulary`) takes the
 // geometries of the geo vocabulary from the store, and has the same result as
 // on an index without a geometry store for each join type.
 TEST(SpatialJoin, LibspatialJoinWithGeometryStore) {
@@ -2234,6 +2235,7 @@ TEST(SpatialJoin, LibspatialJoinWithGeometryStore) {
   auto makeQec = [&kg](VocabEnum vocabularyType) {
     ad_utility::testing::TestIndexConfig config{kg};
     config.vocabularyType = ad_utility::VocabularyType{vocabularyType};
+    config.buildGeometryStore = true;
     config.parserBufferSize = 10_kB;
     return ad_utility::testing::getQec(std::move(config));
   };
@@ -2291,6 +2293,7 @@ TEST(SpatialJoin, LibspatialJoinWithGeometryStoreIdColumns) {
   ad_utility::testing::TestIndexConfig indexConfig{createTrueDistanceDataset()};
   indexConfig.vocabularyType = ad_utility::VocabularyType{
       ad_utility::VocabularyType::Enum::OnDiskCompressedGeoSplit};
+  indexConfig.buildGeometryStore = true;
   indexConfig.parserBufferSize = 10_kB;
   auto qec = ad_utility::testing::getQec(std::move(indexConfig));
 

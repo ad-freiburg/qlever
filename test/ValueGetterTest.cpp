@@ -362,12 +362,17 @@ TEST(GeometryInfoValueGetterTest, OperatorWithVocabIdOrLiteral) {
 }
 
 // Build an index that contains the WKT literal `lit`, with the given vocabulary
-// type, and apply the `GeometryInfoValueGetter` for `RequestedInfo` to its id.
+// type and with or without the geometry store, and apply the
+// `GeometryInfoValueGetter` for `RequestedInfo` to its id.
 template <typename RequestedInfo>
 std::optional<RequestedInfo> getGeoInfoFromIndex(
-    std::string_view lit, ad_utility::VocabularyType::Enum type) {
-  TestContextWithGivenTTl testContext{absl::StrCat("<s> <p> ", lit, " ."),
-                                      ad_utility::VocabularyType{type}};
+    std::string_view lit, ad_utility::VocabularyType::Enum type,
+    bool buildGeometryStore = false) {
+  ad_utility::testing::TestIndexConfig config{
+      absl::StrCat("<s> <p> ", lit, " .")};
+  config.vocabularyType = ad_utility::VocabularyType{type};
+  config.buildGeometryStore = buildGeometryStore;
+  TestContextWithGivenTTl testContext{std::move(config)};
   VocabIndex idx;
   AD_CORRECTNESS_CHECK(testContext.qec->getIndex().getVocab().getId(lit, &idx));
   return sparqlExpression::detail::GeometryInfoValueGetter<RequestedInfo>{}(
@@ -471,8 +476,8 @@ TEST(GeometryInfoValueGetterTest, ValidWktWithGeometryInfo) {
 }
 
 // Test that a WKT literal has a geometry store ID only in a `GeoVocabulary`
-// (whose writers build the geometry store), not in another vocabulary and not
-// as a plain literal.
+// whose writers build the geometry store, not without the store, not in
+// another vocabulary and not as a plain literal.
 TEST(GeometryInfoValueGetterTest, GeometryStoreId) {
   static constexpr std::string_view lit =
       "\"LINESTRING(2 3, 4 5)\""
@@ -480,8 +485,12 @@ TEST(GeometryInfoValueGetterTest, GeometryStoreId) {
   using ad_utility::GeometryStoreId;
   EXPECT_TRUE(
       getGeoInfoFromIndex<GeometryStoreId>(
-          lit, ad_utility::VocabularyType::Enum::OnDiskCompressedGeoSplit)
+          lit, ad_utility::VocabularyType::Enum::OnDiskCompressedGeoSplit, true)
           .has_value());
+  EXPECT_EQ(
+      getGeoInfoFromIndex<GeometryStoreId>(
+          lit, ad_utility::VocabularyType::Enum::OnDiskCompressedGeoSplit),
+      std::nullopt);
   EXPECT_EQ(getGeoInfoFromIndex<GeometryStoreId>(
                 lit, ad_utility::VocabularyType::Enum::OnDiskCompressed),
             std::nullopt);
