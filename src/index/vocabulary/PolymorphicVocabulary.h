@@ -123,6 +123,19 @@ class PolymorphicVocabulary {
         });
   }
 
+  // The bits of an index that say to which underlying vocabulary a word
+  // belongs (see `SplitVocabulary`), or zero if the active vocabulary has only
+  // one. Two indices that agree in these bits are indices of the same
+  // underlying vocabulary.
+  uint64_t subVocabularyBitMask() const {
+    return ad_utility::visitIf(
+        vocab_,
+        [](const OnDiskCompressedGeoSplit&) -> uint64_t {
+          return OnDiskCompressedGeoSplit::markerBitMask;
+        },
+        [](const auto&) -> uint64_t { return 0; });
+  }
+
   // Close the vocabulary s.t. it consumes no more RAM.
   void close();
 

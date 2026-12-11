@@ -158,7 +158,9 @@ std::tuple<InsertionPositions, LocalVocabMapping> materializeLocalVocab(
   auto denseInfo = insertInfo |
                    ql::views::transform(&InsertionInfo::insertionPosition_) |
                    ::ranges::to<std::vector>;
-  return std::make_tuple(std::move(denseInfo), std::move(localVocabMapping));
+  return std::make_tuple(
+      InsertionPositions{std::move(denseInfo), vocab.subVocabularyBitMask()},
+      std::move(localVocabMapping));
 }
 
 // _____________________________________________________________________________
@@ -172,16 +174,24 @@ BlankNodeBlocks flattenBlankNodeBlocks(const OwnedBlocks& ownedBlocks) {
 
 // _____________________________________________________________________________
 namespace {
-// Compute by what offset `value` needs to be increased to fit in the new index.
-size_t computeIndexOffset(VocabIndex value,
-                          const InsertionPositions& insertionPositions) {
+// Compute how many of the `insertionPositions` are not larger than `value`.
+size_t computeNumPositionsUpTo(VocabIndex value,
+                               const InsertionPositions& insertionPositions) {
+  const auto& positions = insertionPositions.positions();
   return ql::ranges::distance(
-      insertionPositions.begin(),
-      ql::ranges::upper_bound(insertionPositions, value, std::less{}));
+      positions.begin(),
+      ql::ranges::upper_bound(positions, value, std::less{}));
 }
 
-// Apply `offset` to `value` and return the new `Id` resulting from this.
-Id applyOffset(VocabIndex value, size_t offset) {
+// Return the new `Id` of `value`, given that `numPositionsUpTo` of the
+// `insertionPositions` are not larger than `value`. The offset that is added
+// to `value` only counts the positions in the underlying vocabulary of `value`
+// (see `InsertionPositions`).
+Id applyOffset(VocabIndex value, size_t numPositionsUpTo,
+               const InsertionPositions& insertionPositions) {
+  size_t offset =
+      numPositionsUpTo -
+      insertionPositions.numPositionsInPreviousSubVocabularies(value);
   return Id::makeFromVocabIndex(VocabIndex::make(value.get() + offset));
 }
 }  // namespace
@@ -192,7 +202,8 @@ Id remapVocabId(Id original, const InsertionPositions& insertionPositions) {
       original.getDatatype() == Datatype::VocabIndex,
       "Only ids resembling a vocab index can be remapped with this function.");
   auto value = original.getVocabIndex();
-  return applyOffset(value, computeIndexOffset(value, insertionPositions));
+  return applyOffset(value, computeNumPositionsUpTo(value, insertionPositions),
+                     insertionPositions);
 }
 
 // _____________________________________________________________________________
@@ -201,13 +212,13 @@ Id remapVocabId(Id original, const InsertionPositions& insertionPositions,
   AD_EXPENSIVE_CHECK(
       original.getDatatype() == Datatype::VocabIndex,
       "Only ids resembling a vocab index can be remapped with this function.");
-  AD_EXPENSIVE_CHECK(hint <= insertionPositions.size(),
+  const auto& positions = insertionPositions.positions();
+  AD_EXPENSIVE_CHECK(hint <= positions.size(),
                      "Hint must be a valid index into the insertion positions "
                      "or equal to its size.");
   auto value = original.getVocabIndex();
-  auto isUpperBound = [value, &insertionPositions](size_t candidate) {
-    return candidate == insertionPositions.size() ||
-           insertionPositions[candidate] > value;
+  auto isUpperBound = [value, &positions](size_t candidate) {
+    return candidate == positions.size() || positions[candidate] > value;
   };
 
   // Update `hint` to the correct upper bound for `value`. Avoid writing `hint`
@@ -231,10 +242,10 @@ Id remapVocabId(Id original, const InsertionPositions& insertionPositions,
     }
 
     // Fallback and write the hint for the next iteration.
-    hint = computeIndexOffset(value, insertionPositions);
+    hint = computeNumPositionsUpTo(value, insertionPositions);
   }();
 
-  return applyOffset(value, hint);
+  return applyOffset(value, hint, insertionPositions);
 }
 
 // _____________________________________________________________________________
@@ -282,7 +293,7 @@ ad_utility::InputRangeTypeErased<IdTableStatic<0>> readIndexAndRemap(
     const BlankNodeBlocks& blankNodeBlocks, uint64_t minBlankNodeIndex,
     const ad_utility::SharedCancellationHandle& cancellationHandle,
     ql::span<const ColumnIndex> additionalColumns, qlever::Executor executor) {
-  AD_CORRECTNESS_CHECK(ql::ranges::is_sorted(insertionPositions));
+  AD_CORRECTNESS_CHECK(ql::ranges::is_sorted(insertionPositions.positions()));
   AD_CORRECTNESS_CHECK(ql::ranges::is_sorted(blankNodeBlocks));
   Permutation::ScanSpecAndBlocks scanSpecAndBlocks{
       ScanSpecification{std::nullopt, std::nullopt, std::nullopt},
@@ -456,14 +467,6 @@ indexRebuilder::IndexRebuildMapping materializeToIndex(
     qlever::Executor executor, const std::string& logFileName) {
   using namespace indexRebuilder;
   AD_CONTRACT_CHECK(!logFileName.empty(), "Log file name must not be empty");
-  // TODO<hannahbast> Support this. The remap of the old IDs below adds an
-  // offset to a vocabulary index, which is wrong for a WKT literal whose index
-  // carries its grid cell in the upper bits (only the position part must be
-  // shifted).
-  AD_CONTRACT_CHECK(!index.getVocab().getGeoCellGrid().has_value(),
-                    "Rebuilding an index whose vocabulary has a geo cell grid "
-                    "is not supported yet");
-
   // All the work of the rebuild on the `executor` (the scans of the old
   // permutations and the writers of the new ones) shares a single limit, see
   // the runtime parameter `rebuild-index-max-num-threads`.

@@ -1407,7 +1407,8 @@ TEST_F(DeltaTriplesTest, remapId) {
   EXPECT_EQ(remap(B(37)), B(37));
 
   EXPECT_EQ(remap(V(10)), V(10));
-  idMapping.insertionPositions_.push_back(VocabIndex::make(5));
+  idMapping.insertionPositions_ = qlever::indexRebuilder::InsertionPositions{
+      std::vector{VocabIndex::make(5)}};
   EXPECT_EQ(remap(V(10)), V(11));
   EXPECT_EQ(remap(V(5)), V(6));
   EXPECT_EQ(remap(V(4)), V(4));
@@ -1430,10 +1431,13 @@ qlever::indexRebuilder::IndexRebuildMapping simulateRebuild(
   Id thirdNewEntry =
       Id::fromBits(originalVocab.at(2)->positionInVocab().upperBound_.get());
 
-  idMapping.insertionPositions_.push_back(firstNewEntry.getVocabIndex());
-  idMapping.insertionPositions_.push_back(secondNewEntry.getVocabIndex());
-  idMapping.insertionPositions_.push_back(thirdNewEntry.getVocabIndex());
-  ql::ranges::sort(idMapping.insertionPositions_);
+  std::vector positions = idMapping.insertionPositions_.positions();
+  positions.push_back(firstNewEntry.getVocabIndex());
+  positions.push_back(secondNewEntry.getVocabIndex());
+  positions.push_back(thirdNewEntry.getVocabIndex());
+  ql::ranges::sort(positions);
+  idMapping.insertionPositions_ =
+      qlever::indexRebuilder::InsertionPositions{std::move(positions)};
   idMapping.localVocabMapping_.emplace(
       Id::makeFromLocalVocabIndex(originalVocab.at(0)).getBits(),
       firstNewEntry);

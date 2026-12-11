@@ -314,6 +314,19 @@ class Vocabulary {
     }
   }
 
+  // The bits of a `VocabIndex` that say to which underlying vocabulary a word
+  // belongs, or zero if there is only one underlying vocabulary (see
+  // `SplitVocabulary`, where these bits are called the marker).
+  uint64_t subVocabularyBitMask() const {
+    if constexpr (std::is_same_v<UnderlyingVocabulary, PolymorphicVocabulary>) {
+      return vocabulary_.getUnderlyingVocabulary().subVocabularyBitMask();
+    } else if constexpr (isSplitVocabulary<UnderlyingVocabulary>) {
+      return UnderlyingVocabulary::markerBitMask;
+    } else {
+      return 0;
+    }
+  }
+
   // Replace the words of the currently held vocabulary with a non-owning,
   // zero-copy view directly into `serializer`'s buffer (see e.g.
   // `VocabularyInMemory::fromZeroCopyDeserializer`). This only works for
