@@ -44,6 +44,8 @@ if (NOT _NO_BENCHMARK)
 
     addAndLinkBenchmark(IdCompareThreeWayBenchmark engine testUtil)
 
+    addAndLinkBenchmark(IdRefCompareBenchmark engine testUtil)
+
     addAndLinkBenchmark(AllocatorWithLimitBenchmark memorySize)
 
     addAndLinkBenchmark(RowMajorSortBenchmark engine testUtil)

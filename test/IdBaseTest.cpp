@@ -10,9 +10,11 @@
 
 // Tests for everything that `IdBase` implements, for both layouts of an `Id`
 // (the legacy `ValueId` and the `SplitLayoutId`), independent of the layout of
-// the current build. Where the two layouts differ (the number of payload bits),
-// the expectations are derived from the constants of the `Id`. The tests that
-// only make sense for one of the layouts are in `FoldedValueIdTest.cpp` and
+// the current build. The read access from the base class `IdReadMixin` is
+// tested in `IdReadMixinTest.cpp`. Where the two layouts differ (the number of
+// payload bits), the expectations are derived from the constants of the `Id`.
+// The tests that only make sense for one of the layouts are in
+// `FoldedValueIdTest.cpp` and
 // `engine/idTable/splitLayout/SplitLayoutIdTest.cpp`.
 
 #include <absl/hash/hash_testing.h>
@@ -20,7 +22,7 @@
 
 #include <cmath>
 #include <limits>
-#include <sstream>
+#include <random>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -207,11 +209,11 @@ TYPED_TEST(IdBaseTest, makeFromBool) {
 }
 
 // Test that the index types store every value up to `maxIndex` and return it
-// unchanged (also via `visit` and via the bits), that they are not trivial
-// and, except for the `LocalVocabIndex`, compare bitwise and in the order of
-// their values, and that a larger value is rejected (there is none for the
-// `SplitLayoutId`, whose `maxIndex` is the largest `uint64_t`). The
-// `LocalVocabIndex` is a pointer and has no `maxIndex`.
+// unchanged (also via `visit` and via the bits), that they are, except for the
+// `LocalVocabIndex`, ordered like their values, and that a larger value is
+// rejected (there is none for the `SplitLayoutId`, whose `maxIndex` is the
+// largest `uint64_t`). The `LocalVocabIndex` is a pointer and has no
+// `maxIndex`.
 TYPED_TEST(IdBaseTest, Indices) {
   using Id = TypeParam;
   auto testRandomIds = [&](auto makeId, auto getFromId, Datatype type,
@@ -222,8 +224,6 @@ TYPED_TEST(IdBaseTest, Indices) {
       ASSERT_EQ(id.getDatatype(), type);
       ASSERT_EQ(std::invoke(getFromId, id), value);
       EXPECT_EQ(id, Id::fromBits(id.getBits()));
-      EXPECT_FALSE(id.isTrivial());
-      EXPECT_EQ(id.canBeComparedBitwise(), type != Datatype::LocalVocabIndex);
       EXPECT_TRUE(id.visit([](const auto& payload) {
         return std::is_same_v<std::decay_t<decltype(payload)>, IndexType>;
       }));
@@ -277,24 +277,20 @@ TYPED_TEST(IdBaseTest, Indices) {
                 std::type_identity<TripleTermIndex>{});
 }
 
-// Test `makeUndefined` and `getUndefined`.
-TYPED_TEST(IdBaseTest, Undefined) {
+// Test that `makeUndefined` creates the single undefined value, which is the
+// smallest `Id` of all. The join algorithms rely on this for the correct
+// handling of undefined values.
+TYPED_TEST(IdBaseTest, makeUndefined) {
   using Id = TypeParam;
-  auto id = Id::makeUndefined();
-  ASSERT_EQ(id.getDatatype(), Datatype::Undefined);
-
-  // `getUndefined()` returns the single value of `UndefinedType`. Its main
-  // purpose is the generic code in `visit`, which has to dispatch on the
-  // datatype, so we also test it via that path.
-  static_assert(
-      std::is_same_v<decltype(id.getUndefined()), typename Id::UndefinedType>);
-  auto isUndefinedType = [](const auto& value) {
-    return std::is_same_v<std::decay_t<decltype(value)>,
-                          typename Id::UndefinedType>;
-  };
-  EXPECT_TRUE(isUndefinedType(id.getUndefined()));
-  EXPECT_TRUE(id.visit(isUndefinedType));
-  EXPECT_FALSE(Id::makeFromInt(42).visit(isUndefinedType));
+  const auto undefined = Id::makeUndefined();
+  EXPECT_EQ(undefined.getDatatype(), Datatype::Undefined);
+  EXPECT_EQ(undefined, Id::min());
+  // The datatype `Undefined` with another payload, which the join algorithms
+  // use as the end of the range of the undefined values.
+  EXPECT_LT(undefined, Id::fromBits(Datatype::Undefined, 1));
+  for (auto id : makeRandomIds<Id>()) {
+    EXPECT_LE(undefined, id) << id;
+  }
 }
 
 // Test `getDatatypeBits` and `getPayloadBits`, the two parts of the bits of an
@@ -372,6 +368,25 @@ TYPED_TEST(IdBaseTest, OrderingDifferentDatatypes) {
   };
   ASSERT_TRUE(
       std::is_sorted(ids.begin(), ids.end(), compareByDatatypeAndIndexTypes));
+}
+
+// Test that `<`, `<=`, `>` and `>=`, which in the common case do not call
+// `compareThreeWay` (see `IdBase::isLess`), agree with `compareThreeWay` for
+// `Id`s of all datatypes, including `LocalVocabIndex` (see `makeRandomIds`).
+TYPED_TEST(IdBaseTest, ComparisonOperatorsAgreeWithCompareThreeWay) {
+  using Id = TypeParam;
+  auto ids = makeRandomIds<Id>();
+  std::shuffle(ids.begin(), ids.end(), std::mt19937{42});
+  ids.resize(std::min(ids.size(), size_t{300}));
+  for (const auto& a : ids) {
+    for (const auto& b : ids) {
+      auto order = ql::compareThreeWay(a, b);
+      ASSERT_EQ(a < b, order < 0) << a << ' ' << b;
+      ASSERT_EQ(a <= b, order <= 0) << a << ' ' << b;
+      ASSERT_EQ(a > b, order > 0) << a << ' ' << b;
+      ASSERT_EQ(a >= b, order >= 0) << a << ' ' << b;
+    }
+  }
 }
 
 // Test that the `Id`s of an index type are ordered like their indices.
@@ -548,49 +563,6 @@ TYPED_TEST(IdBaseTest, Hashing) {
   }
 }
 
-// Test the human-readable representation of an `Id` (see `operator<<`), for
-// all datatypes.
-TYPED_TEST(IdBaseTest, toDebugString) {
-  using Id = TypeParam;
-  auto test = [](Id id, std::string_view expected) {
-    std::stringstream stream;
-    stream << id;
-    ASSERT_EQ(stream.str(), expected);
-  };
-  test(Id::makeUndefined(), "U:0");
-  // Values with type undefined can usually only have one value (all data bits
-  // zero). Sometimes `Id`s with type undefined but non-zero data bits are used.
-  // The following test tests one of these internal `Id`s.
-  test(Id::fromBits(Datatype::Undefined, 100), "U:100");
-  test(Id::makeFromDouble(42.0), "D:42.000000");
-  test(Id::makeFromInt(-42), "I:-42");
-  test(Id::makeFromBool(false), "B:false");
-  test(Id::makeFromBool(true), "B:true");
-  test(Id::makeBoolFromZeroOrOne(false), "B:false");
-  test(Id::makeBoolFromZeroOrOne(true), "B:true");
-  test(makeVocabId<Id>(15), "V:15");
-  auto getLocalVocabId = ad_utility::testing::makeGetLocalVocabId<Id>();
-  auto str = LocalVocabEntry::literalWithoutQuotes(
-      "SomeValue", this->qec_->getLocalVocabContext());
-  test(getLocalVocabId(str), "L:\"SomeValue\"");
-  test(makeTextRecordId<Id>(37), "T:37");
-  test(makeWordVocabId<Id>(42), "W:42");
-  test(makeBlankNodeId<Id>(27), "B:27");
-  test(Id::makeFromEncodedVal(12), "E:12");
-  test(makeSecondaryVocabId<Id>(13), "S:13");
-  test(Id::makeFromDate(
-           DateYearOrDuration{123456, DateYearOrDuration::Type::Year}),
-       "D:123456");
-  test(Id::makeFromGeoPoint(GeoPoint{50.0, 50.0}),
-       "G:POINT(50.000000 50.000000)");
-  // The payload is printed as an unsigned number, also if it uses all bits.
-  test(makeVocabId<Id>(Id::maxIndex), "V:" + std::to_string(Id::maxIndex));
-  // The largest `Id` has a datatype that does not exist, which neither the
-  // representation nor `visit` accept.
-  ASSERT_ANY_THROW(test(Id::max(), "blim"));
-  ASSERT_ANY_THROW(Id::max().visit([](const auto&) {}));
-}
-
 // Test that an `Id` is trivially copyable.
 TYPED_TEST(IdBaseTest, TriviallyCopyable) {
   using Id = TypeParam;
@@ -697,51 +669,6 @@ struct ConstexprChecks {
 };
 template struct ConstexprChecks<foldedValueId::ValueId>;
 template struct ConstexprChecks<columnBasedIdTable::splitLayout::SplitLayoutId>;
-
-// Note: the `isTrivial` functionality is also tested using `static_assert`s
-// across the codebase, hence we don't test it exhaustively here, but only
-// please the coverage tool.
-TYPED_TEST(IdBaseTest, isTrivial) {
-  using Id = TypeParam;
-  EXPECT_TRUE(Id::makeUndefined().isTrivial());
-  EXPECT_TRUE(Id::makeFromBool(true).isTrivial());
-  EXPECT_TRUE(Id::makeFromInt(42).isTrivial());
-  EXPECT_TRUE(Id::makeFromDouble(3.14).isTrivial());
-  EXPECT_TRUE(Id::makeFromDate(DateYearOrDuration::parseXsdDate("2000-01-01"))
-                  .isTrivial());
-  EXPECT_FALSE(Id::makeFromVocabIndex(VocabIndex::make(0)).isTrivial());
-  EXPECT_FALSE(
-      Id::makeFromLocalVocabIndex(reinterpret_cast<LocalVocabIndex>(0x100))
-          .isTrivial());
-  EXPECT_FALSE(
-      Id::makeFromBlankNodeIndex(BlankNodeIndex::make(17)).isTrivial());
-  EXPECT_FALSE(Id::makeFromEncodedVal(738).isTrivial());
-  EXPECT_FALSE(
-      Id::makeFromTripleTermIndex(TripleTermIndex::make(17)).isTrivial());
-}
-
-// Test that the `Id`s of all datatypes except `LocalVocabIndex` can be compared
-// bitwise.
-TYPED_TEST(IdBaseTest, canBeComparedBitwise) {
-  using Id = TypeParam;
-  EXPECT_TRUE(Id::makeUndefined().canBeComparedBitwise());
-  EXPECT_TRUE(Id::makeFromBool(true).canBeComparedBitwise());
-  EXPECT_TRUE(Id::makeFromInt(1337).canBeComparedBitwise());
-  EXPECT_TRUE(Id::makeFromDouble(3.14).canBeComparedBitwise());
-  EXPECT_TRUE(
-      Id::makeFromVocabIndex(VocabIndex::make(0)).canBeComparedBitwise());
-  EXPECT_FALSE(Id::makeFromLocalVocabIndex(nullptr).canBeComparedBitwise());
-  EXPECT_TRUE(Id::makeFromTextRecordIndex(TextRecordIndex::make(0))
-                  .canBeComparedBitwise());
-  EXPECT_TRUE(Id::makeFromDate(DateYearOrDuration{Date{0, 0, 0}})
-                  .canBeComparedBitwise());
-  EXPECT_TRUE(Id::makeFromGeoPoint(GeoPoint{0, 0}).canBeComparedBitwise());
-  EXPECT_TRUE(Id::makeFromWordVocabIndex(WordVocabIndex::make(0))
-                  .canBeComparedBitwise());
-  EXPECT_TRUE(Id::makeFromBlankNodeIndex(BlankNodeIndex::make(17))
-                  .canBeComparedBitwise());
-  EXPECT_TRUE(Id::makeFromEncodedVal(738).canBeComparedBitwise());
-}
 
 // Test that `compareWithoutLocalVocab` yields the same order as
 // `compareThreeWay` for `Id`s of all datatypes except `LocalVocabIndex`, and

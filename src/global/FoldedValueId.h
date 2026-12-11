@@ -21,6 +21,7 @@
 #include "global/IdBase.h"
 #include "rdfTypes/GeoPoint.h"
 #include "util/BitUtils.h"
+#include "util/CompilerExtensions.h"
 #include "util/Exception.h"
 #include "util/NBitInteger.h"
 #include "util/SourceLocation.h"
@@ -33,6 +34,8 @@ namespace foldedValueId {
 // implemented in the base class `qlever::IdBase`.
 class ValueId : public qlever::IdBase<ValueId, uint64_t, uint64_t, uint8_t> {
   friend IdBase;
+  template <typename, typename, typename>
+  friend class qlever::IdReadMixin;
 
  public:
   using IdBase::fromBits;
@@ -147,13 +150,35 @@ class ValueId : public qlever::IdBase<ValueId, uint64_t, uint64_t, uint8_t> {
   friend void allowTrivialSerialization(ValueId, T);
 
  private:
-  // The comparison of two `Id`s that are bitwise comparable (see
-  // `compareThreeWay` in `IdBase`). Because the type bits are the most
-  // significant bits, the comparison of the bits as one unsigned integer
-  // compares by the datatype first.
-  [[nodiscard]] constexpr ql::strong_ordering compareBitwiseImpl(
-      const ValueId& other) const {
-    return ql::compareThreeWay(_bits, other._bits);
+  // The comparison of two `Id`s (or references to `Id`s) that are bitwise
+  // comparable (see `IdReadMixin::compareThreeWay`). Because the type bits are
+  // the most significant bits, the comparison of the bits as one unsigned
+  // integer compares by the datatype first.
+  //
+  // NOTE: These three functions are always inlined. Otherwise GCC compiles
+  // `compareThreeWay(a, b) < 0` in a loop (e.g. in the comparison of tuples of
+  // `Id`s) with a branch on the result instead of without one.
+  template <typename A, typename B>
+  [[nodiscard]] AD_ALWAYS_INLINE static constexpr ql::strong_ordering
+  compareBitwiseImpl(const A& a, const B& b) {
+    return ql::compareThreeWay(a.getBits(), b.getBits());
+  }
+
+  // Return true iff `a` is smaller than `b`, consistently with
+  // `compareBitwiseImpl` above. This is a single comparison without a branch,
+  // while `compareBitwiseImpl(a, b) < 0` is compiled by GCC into a branch on
+  // the equality of the bits.
+  template <typename A, typename B>
+  [[nodiscard]] AD_ALWAYS_INLINE static constexpr bool lessBitwiseImpl(
+      const A& a, const B& b) {
+    return a.getBits() < b.getBits();
+  }
+
+  // Return true iff the bits of `a` and `b` are equal.
+  template <typename A, typename B>
+  [[nodiscard]] AD_ALWAYS_INLINE static constexpr bool equalBitwiseImpl(
+      const A& a, const B& b) {
+    return a.getBits() == b.getBits();
   }
 
   // Private constructor that implicitly converts from the underlying
