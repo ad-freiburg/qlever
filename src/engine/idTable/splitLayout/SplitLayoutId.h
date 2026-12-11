@@ -148,6 +148,17 @@ class SplitLayoutId
     return bits_.compareThreeWay(other.bits_);
   }
 
+  // Return true iff this `Id` is smaller than the `other` one, consistently
+  // with `compareBitwiseImpl` above. The non-short-circuiting `|` and `&`
+  // allow the compiler to not branch on the equality of the datatypes.
+  [[nodiscard]] constexpr bool lessBitwiseImpl(
+      const SplitLayoutId& other) const {
+    const auto type = bits_.datatype_;
+    const auto otherType = other.bits_.datatype_;
+    return (type < otherType) |
+           ((type == otherType) & (bits_.payload_ < other.bits_.payload_));
+  }
+
   // Private constructor from the bit representation, which is used in the
   // implementation of the static factory methods `fromBits()` etc. The bit
   // representation always has zeroed padding bytes, so that all valid

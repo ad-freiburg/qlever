@@ -20,6 +20,7 @@
 
 #include <cmath>
 #include <limits>
+#include <random>
 #include <sstream>
 #include <string>
 #include <type_traits>
@@ -372,6 +373,25 @@ TYPED_TEST(IdBaseTest, OrderingDifferentDatatypes) {
   };
   ASSERT_TRUE(
       std::is_sorted(ids.begin(), ids.end(), compareByDatatypeAndIndexTypes));
+}
+
+// Test that `<`, `<=`, `>` and `>=`, which in the common case do not call
+// `compareThreeWay` (see `IdBase::isLess`), agree with `compareThreeWay` for
+// `Id`s of all datatypes, including `LocalVocabIndex` (see `makeRandomIds`).
+TYPED_TEST(IdBaseTest, ComparisonOperatorsAgreeWithCompareThreeWay) {
+  using Id = TypeParam;
+  auto ids = makeRandomIds<Id>();
+  std::shuffle(ids.begin(), ids.end(), std::mt19937{42});
+  ids.resize(std::min(ids.size(), size_t{300}));
+  for (const auto& a : ids) {
+    for (const auto& b : ids) {
+      auto order = ql::compareThreeWay(a, b);
+      ASSERT_EQ(a < b, order < 0) << a << ' ' << b;
+      ASSERT_EQ(a <= b, order <= 0) << a << ' ' << b;
+      ASSERT_EQ(a > b, order > 0) << a << ' ' << b;
+      ASSERT_EQ(a >= b, order >= 0) << a << ' ' << b;
+    }
+  }
 }
 
 // Test that the `Id`s of an index type are ordered like their indices.
