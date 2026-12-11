@@ -273,26 +273,21 @@ Id remapBlankNodeId(Id original, const BlankNodeBlocks& blankNodeBlocks,
 }
 
 // _____________________________________________________________________________
-ad_utility::InputRangeTypeErased<IdTableStatic<0>> readIndexAndRemap(
+ad_utility::InputRangeTypeErased<IdTableStatic<0>>
+RemappingContext::readIndexAndRemap(
     const Permutation& permutation,
     const BlockMetadataRanges& blockMetadataRanges,
-    const LocatedTriplesSharedState& locatedTriplesSharedState,
-    const LocalVocabMapping& localVocabMapping,
-    const InsertionPositions& insertionPositions,
-    const BlankNodeBlocks& blankNodeBlocks, uint64_t minBlankNodeIndex,
-    const ad_utility::SharedCancellationHandle& cancellationHandle,
-    ql::span<const ColumnIndex> additionalColumns, qlever::Executor executor) {
-  AD_CORRECTNESS_CHECK(ql::ranges::is_sorted(insertionPositions));
-  AD_CORRECTNESS_CHECK(ql::ranges::is_sorted(blankNodeBlocks));
+    ql::span<const ColumnIndex> additionalColumns) const {
+  AD_CORRECTNESS_CHECK(ql::ranges::is_sorted(insertionPositions_));
+  AD_CORRECTNESS_CHECK(ql::ranges::is_sorted(blankNodeBlocks_));
   Permutation::ScanSpecAndBlocks scanSpecAndBlocks{
       ScanSpecification{std::nullopt, std::nullopt, std::nullopt},
       blockMetadataRanges};
   auto [reader, fullScan] = permutation.lazyScanWithUnlimitedReader(
-      scanSpecAndBlocks, additionalColumns, cancellationHandle,
-      *locatedTriplesSharedState, std::move(executor));
+      scanSpecAndBlocks, additionalColumns, cancellationHandle_,
+      *locatedTriplesSharedState_, executor_);
 
-  auto remapId = [&insertionPositions, &localVocabMapping, &blankNodeBlocks,
-                  minBlankNodeIndex, lastId = Id::makeUndefined(),
+  auto remapId = [this, lastId = Id::makeUndefined(),
                   mappedId = Id::makeUndefined(),
                   vocabHint = size_t{0}](IdRef id) mutable {
     if (lastId.getBits() == id.getBits()) {
@@ -303,11 +298,11 @@ ad_utility::InputRangeTypeErased<IdTableStatic<0>> readIndexAndRemap(
     using enum Datatype;
     auto datatype = id.getDatatype();
     if (datatype == VocabIndex) [[likely]] {
-      id = remapVocabId(id, insertionPositions, vocabHint);
+      id = remapVocabId(id, insertionPositions_, vocabHint);
     } else if (datatype == LocalVocabIndex) {
-      id = localVocabMapping.at(id.getBits());
+      id = localVocabMapping_.at(id.getBits());
     } else if (datatype == BlankNodeIndex) {
-      id = remapBlankNodeId(id, blankNodeBlocks, minBlankNodeIndex);
+      id = remapBlankNodeId(id, blankNodeBlocks_, minBlankNodeIndex_);
     }
     mappedId = id;
   };
@@ -385,41 +380,39 @@ boost::asio::awaitable<std::invoke_result_t<Func>> asCoroutine(Func func) {
 }  // namespace
 
 // _____________________________________________________________________________
+std::pair<size_t, ad_utility::InputRangeTypeErased<IdTableStatic<0>>>
+RemappingContext::readPermutationWithProgress(
+    const Permutation& permutation,
+    const std::function<void(size_t)>& progress) const {
+  auto blockMetadataRanges = permutation.getAugmentedMetadataForPermutation(
+      *locatedTriplesSharedState_);
+  auto [numColumns, additionalColumns] =
+      getNumberOfColumnsAndAdditionalColumns(blockMetadataRanges);
+  return {numColumns,
+          ad_utility::InputRangeTypeErased<IdTableStatic<0>>{
+              ad_utility::CachingTransformInputRange{
+                  readIndexAndRemap(permutation, blockMetadataRanges,
+                                    additionalColumns),
+                  [progress](IdTableStatic<0>& table) {
+                    progress(table.numRows());
+                    return std::move(table);
+                  }}}};
+}
+
+// _____________________________________________________________________________
 boost::asio::awaitable<void> createPermutationWriterTask(
     IndexImpl& newIndex, const Permutation& permutationA,
     const Permutation& permutationB, bool isInternal,
-    const LocatedTriplesSharedState& locatedTriplesSharedState,
-    const LocalVocabMapping& localVocabMapping,
-    const InsertionPositions& insertionPositions,
-    const BlankNodeBlocks& blankNodeBlocks, uint64_t minBlankNodeIndex,
-    const ad_utility::SharedCancellationHandle& cancellationHandle,
-    qlever::Executor executor, std::function<void(size_t)> progress) {
+    const RemappingContext& context, std::function<void(size_t)> progress) {
   namespace net = boost::asio;
   using namespace net::experimental::awaitable_operators;
   auto makeTaskForPermutation = [&](const Permutation& permutation) {
-    return [&newIndex, &permutation, isInternal, &locatedTriplesSharedState,
-            &localVocabMapping, &insertionPositions, &blankNodeBlocks,
-            minBlankNodeIndex, &cancellationHandle, executor, progress]() {
-      auto blockMetadataRanges = permutation.getAugmentedMetadataForPermutation(
-          *locatedTriplesSharedState);
-      auto [numColumns, additionalColumns] =
-          getNumberOfColumnsAndAdditionalColumns(blockMetadataRanges);
-      // Wrap the input range so that the number of processed triples is
-      // reported to `progress` per block.
-      auto countingStream = ad_utility::InputRangeTypeErased<IdTableStatic<0>>{
-          ad_utility::CachingTransformInputRange{
-              readIndexAndRemap(permutation, blockMetadataRanges,
-                                locatedTriplesSharedState, localVocabMapping,
-                                insertionPositions, blankNodeBlocks,
-                                minBlankNodeIndex, cancellationHandle,
-                                additionalColumns, executor),
-              [progress](IdTableStatic<0>& table) {
-                progress(table.numRows());
-                return std::move(table);
-              }}};
+    return [&newIndex, &permutation, isInternal, &context, progress]() {
+      auto [numColumns, countingStream] =
+          context.readPermutationWithProgress(permutation, progress);
       return newIndex.createPermutationWithoutMetadata(
           numColumns, std::move(countingStream), permutation, isInternal,
-          executor);
+          context.executor_);
     };
   };
   // Workaround for a GCC 15/16 bug: the hidden object of a by-value
@@ -581,6 +574,16 @@ indexRebuilder::IndexRebuildMapping materializeToIndex(
   }
   namespace net = boost::asio;
 
+  // NOTE: Like the `exceptionCollector` below, the `remappingContext` must be
+  // declared before `threadPool`, because the workers refer to it.
+  RemappingContext remappingContext{locatedTriplesSharedState,
+                                    localVocabMapping,
+                                    insertionPositions,
+                                    blankNodeBlocks,
+                                    minBlankNodeIndex,
+                                    cancellationHandle,
+                                    executor};
+
   // Collect the first exception thrown by any worker so it can be rethrown to
   // the caller after `threadPool.join()`. Without this, exceptions escaping a
   // `net::post` handler call `std::terminate` and exceptions from a detached
@@ -625,14 +628,12 @@ indexRebuilder::IndexRebuildMapping materializeToIndex(
       return isInternal ? perm.internalPermutation() : perm;
     };
 
-    net::co_spawn(
-        threadPool,
-        createPermutationWriterTask(
-            newIndex, getPermutation(a), getPermutation(b), isInternal,
-            locatedTriplesSharedState, localVocabMapping, insertionPositions,
-            blankNodeBlocks, minBlankNodeIndex, cancellationHandle, executor,
-            permutationsProgressCallback),
-        std::ref(exceptionCollector));
+    net::co_spawn(threadPool,
+                  createPermutationWriterTask(newIndex, getPermutation(a),
+                                              getPermutation(b), isInternal,
+                                              remappingContext,
+                                              permutationsProgressCallback),
+                  std::ref(exceptionCollector));
   }
 
   threadPool.join();
