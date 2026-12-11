@@ -4,6 +4,7 @@
 
 #include "engine/QueryRewriteUtils.h"
 
+#include <functional>
 #include <stdexcept>
 
 #include "engine/QueryExecutionTree.h"
@@ -13,6 +14,7 @@
 #include "engine/sparqlExpressions/LiteralExpression.h"
 #include "engine/sparqlExpressions/QueryRewriteExpressionHelpers.h"
 #include "engine/sparqlExpressions/RelationalExpressions.h"
+#include "engine/sparqlExpressions/TripleComponentExpression.h"
 
 namespace {
 
@@ -125,22 +127,13 @@ namespace {
 // `geof:metricDistance(a, b) <= maxMeters`.
 SparqlFilter distanceBoundToFilter(const filterFacts::DistanceBound& bound) {
   using namespace sparqlExpression;
-  // The operands of a `DistanceBound` are variables or constants (see
-  // `getGeoDistanceExpressionParameters`).
-  auto toExpression =
-      [](const TripleComponent& operand) -> SparqlExpression::Ptr {
-    if (operand.isVariable()) {
-      return std::make_unique<VariableExpression>(operand.getVariable());
-    } else if (operand.isLiteral()) {
-      return std::make_unique<StringLiteralExpression>(operand.getLiteral());
-    }
-    AD_CORRECTNESS_CHECK(operand.isId());
-    return std::make_unique<IdExpression>(operand.getId());
-  };
+  // The operands of a `DistanceBound` are variables, literals or `Id`s (see
+  // `getGeoDistanceExpressionParameters`), so no `EncodedIriManager` is needed.
   auto expression =
       std::make_unique<LessEqualExpression>(LessEqualExpression::Children{
-          makeMetricDistExpression(toExpression(bound.distance_.a_),
-                                   toExpression(bound.distance_.b_)),
+          makeMetricDistExpression(
+              makeExpressionFromTripleComponent(bound.distance_.a_, nullptr),
+              makeExpressionFromTripleComponent(bound.distance_.b_, nullptr)),
           std::make_unique<IdExpression>(
               Id::makeFromDouble(bound.maxMeters_))});
   auto descriptor =
@@ -168,8 +161,7 @@ void rewriteFiltersWithFacts(qlm::vector<SparqlFilter>& filters,
     auto conjuncts = filterFacts::canonicalize(filter.expression_, defs);
     auto bounds = ::ranges::to<std::vector>(
         conjuncts | ql::views::transform(&filterFacts::recognizeDistanceBound));
-    if (ql::ranges::none_of(bounds,
-                            [](const auto& b) { return b.has_value(); })) {
+    if (ql::ranges::all_of(bounds, std::logical_not{})) {
       result.push_back(std::move(filter));
       continue;
     }
@@ -178,6 +170,8 @@ void rewriteFiltersWithFacts(qlm::vector<SparqlFilter>& filters,
     // the definitions by an equivalent FILTER without them, which can be
     // rewritten on its own.
     for (auto&& [conjunct, bound] : ::ranges::views::zip(conjuncts, bounds)) {
+      // The `conjunct` is not an `&&`, so its canonical form without the
+      // definitions has exactly one conjunct.
       bool needsDefinitions =
           bound.has_value() &&
           !filterFacts::recognizeDistanceBound(
