@@ -13,7 +13,6 @@
 #include "engine/QueryExecutionTree.h"
 #include "engine/operation/ColumnStrippingHelpers.h"
 #include "engine/operation/ExistsJoin.h"
-#include "engine/sparqlExpressions/ExistsExpression.h"
 #include "engine/sparqlExpressions/SparqlExpression.h"
 #include "engine/sparqlExpressions/SparqlExpressionGenerators.h"
 #include "engine/sparqlExpressions/SparqlExpressionValueGetters.h"
@@ -46,11 +45,7 @@ VariableToColumnMap Filter::computeVariableToColumnMap() const {
   // TODO<StripColumns> Don't write these columns once `Filter` can strip
   // columns.
   auto variableColumns = _subtree->getVariableColumns();
-  for (const auto* expression : _expression.getExistsExpressions()) {
-    variableColumns.erase(
-        dynamic_cast<const sparqlExpression::ExistsExpression&>(*expression)
-            .variable());
-  }
+  ExistsJoin::hideExistsVariables(variableColumns, _expression);
   return variableColumns;
 }
 

@@ -252,6 +252,17 @@ Result ExistsJoin::computeResult(bool requestLaziness) {
 }
 
 // _____________________________________________________________________________
+void ExistsJoin::hideExistsVariables(
+    VariableToColumnMap& variableColumns,
+    const sparqlExpression::SparqlExpressionPimpl& expression) {
+  for (const auto* expr : expression.getExistsExpressions()) {
+    variableColumns.erase(
+        dynamic_cast<const sparqlExpression::ExistsExpression&>(*expr)
+            .variable());
+  }
+}
+
+// _____________________________________________________________________________
 std::shared_ptr<QueryExecutionTree> ExistsJoin::addExistsJoinsToSubtree(
     const sparqlExpression::SparqlExpressionPimpl& expression,
     std::shared_ptr<QueryExecutionTree> subtree, QueryExecutionContext* qec,
