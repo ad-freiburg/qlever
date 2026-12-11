@@ -4241,9 +4241,12 @@ TEST(QueryPlanner, correctFiltersHandling) {
   // This is related to the issue
   // https://github.com/ad-freiburg/qlever/issues/2194. Note: We need to run
   // this test on an index where the used predicates actually exist, otherwise
-  // we will get a garbage plan.
+  // we will get a garbage plan. The predicate `<b>` has several triples so
+  // that the plan with the filter directly on its scan is strictly cheaper
+  // than a plan with the filter after a join.
   auto qec = ad_utility::testing::getQec(
-      "<a> <b> <c>. <a2> <b> 4. <x> <p> <y>. <x> <c> 43");
+      "<a> <b> <c>. <a2> <b> 4. <a3> <b> 7. <a4> <b> 8. <a5> <b> 9. "
+      "<x> <p> <y>. <x> <c> 43");
   h::expect(
       "SELECT * { ?x <b> ?c . FILTER(?c < 5) OPTIONAL { ?a <c> ?d } ?x <p> ?a "
       "}",
