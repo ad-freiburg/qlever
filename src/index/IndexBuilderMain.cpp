@@ -330,6 +330,20 @@ int main(int argc, char** argv) {
       ad_utility::VocabularyType::getListOfValuesForIndexBuilding());
   add("vocabulary-type", po::value(&config.vocabType_), msg.c_str());
 
+  add("codepoint-order", po::bool_switch(&config.codepointOrder_),
+      "Sort the IRIs and literals of the vocabulary by their Unicode "
+      "codepoints. Without this option, they are sorted by the ICU collation "
+      "of the locale from the settings file. The order affects ORDER BY, the "
+      "comparisons `<` and `>` on strings, and prefix filters like "
+      "`REGEX(?x, \"^abc\")`. With the collation order, these follow the "
+      "conventions of the locale: `a` < `A` < `b` < `B`, and prefix filters "
+      "ignore case and accents. With the codepoint order, these follow the "
+      "SPARQL standard: `A` < `B` < `a` < `b`, and prefix filters match "
+      "exactly. The codepoint order is also faster to compute and does not "
+      "depend on the version of ICU. The index records the order, and the "
+      "server uses the same order. A QLever binary built without ICU "
+      "(`QLEVER_NO_UNICODE`) supports only the codepoint order.");
+
   add("geo-point-encoding", po::value(&config.geoPointEncoding_),
       "How geo points are encoded in the IDs of the index: `z-order` (the "
       "default), or `lat-major`, which is how they were encoded before "

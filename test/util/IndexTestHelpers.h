@@ -158,6 +158,9 @@ struct TestIndexConfig {
   // should therefore not use the cached `getQec`, and restore the encoding.
   ad_utility::GeoPointEncoding geoPointEncoding =
       ad_utility::GeoPointEncoding::ZOrder;
+  // If true, the vocabulary is sorted by Unicode codepoints (see
+  // `IndexImpl::setCodepointOrderForIndexBuilding`).
+  bool codepointOrder = false;
 
   // A very typical use case is to only specify the turtle input, and leave all
   // the other members as the default. We therefore have a dedicated constructor
@@ -176,7 +179,7 @@ struct TestIndexConfig {
                            encodedIriPatterns, addHasWordTriples,
                            hasWordNormalization, hasWordRestrictPredicates,
                            secondaryVocabWords, numThreads, parseInParallel,
-                           additionalSettings, geoPointEncoding)
+                           additionalSettings, geoPointEncoding, codepointOrder)
   QL_DEFINE_DEFAULTED_EQUALITY_OPERATOR_LOCAL(
       TestIndexConfig, turtleInput, loadAllPermutations, usePatterns,
       usePrefixCompression, rowsPerBlock, createTextIndex, addWordsFromLiterals,
@@ -185,7 +188,7 @@ struct TestIndexConfig {
       encodedPrefixesWithoutAngleBrackets, encodedIriPatterns,
       addHasWordTriples, hasWordNormalization, hasWordRestrictPredicates,
       secondaryVocabWords, numThreads, parseInParallel, additionalSettings,
-      geoPointEncoding)
+      geoPointEncoding, codepointOrder)
 };
 
 // Create a test index at the given `indexBasename` and with the given `config`.

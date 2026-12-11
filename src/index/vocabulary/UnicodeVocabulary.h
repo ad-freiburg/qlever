@@ -106,7 +106,13 @@ class UnicodeVocabulary {
       return {std::nullopt, std::nullopt};
     }
 
-    auto lb = lower_bound(prefix, SortLevel::PRIMARY);
+    // TODO<#3101> When rebasing, keep `transformPrefix` for the lower bound
+    // (a plain `lower_bound(prefix, ...)` would drop a trailing `>` of an IRI
+    // prefix). IRI prefix ranges then already have the semantics of `STR`, so
+    // `REGEX` needs no special handling of prefixes that contain `>`.
+    auto lb =
+        lower_bound(_comparator.transformPrefix(prefix, SortLevel::PRIMARY),
+                    SortLevel::PRIMARY);
     auto transformed = _comparator.transformToFirstPossibleBiggerValue(
         prefix, SortLevel::PRIMARY);
 

@@ -1464,11 +1464,13 @@ void IndexImpl::writeConfiguration() const {
   // rebuilt or a text index is added to it).
   configuration[std::string{ad_utility::GEO_POINT_ENCODING_KEY}] =
       ad_utility::GeoPointEncoding{GeoPoint::encoding()};
-  // Record whether the index was built with ICU (Unicode) support. Indexes
-  // built with and without ICU use different collations and are hence not
-  // interchangeable; `readConfiguration` throws if the configuration of the
-  // loaded index does not match the current binary.
-  configuration["has-icu-support"] = ad_utility::useICUDefault;
+  // Record whether the vocabulary is sorted by ICU collation (`true`) or by
+  // codepoints (`false`), see `applyConfiguration` for how this is used when
+  // the index is loaded.
+  configuration[HAS_ICU_SUPPORT_KEY] = !codepointOrder_;
+  // Record whether IRIs are compared without their closing `>` (see
+  // `legacyIriOrder_`).
+  configuration[IRIS_SORTED_WITHOUT_CLOSING_BRACKET_KEY] = !legacyIriOrder_;
   // Write the file atomically, so that a failure while it is written (for
   // example when it is rewritten for an existing index that a text index is
   // added to) does not leave an index that cannot be loaded anymore.
@@ -1648,6 +1650,31 @@ void IndexImpl::applyGeoPointEncoding() {
   geoPointEncodingOfLoadedIndex_ = encoding;
 }
 
+// ___________________________________________________________________________
+bool IndexImpl::codepointOrderForBuilding(bool codepointOrder,
+                                          bool binaryHasIcu) {
+  return codepointOrder || !binaryHasIcu;
+}
+
+// ___________________________________________________________________________
+bool IndexImpl::codepointOrderForLoading(const nlohmann::json& configuration,
+                                         bool binaryHasIcu) {
+  // An index is sorted either by ICU collation or by codepoints (the latter
+  // if it was built without ICU, or with `setCodepointOrderForIndexBuilding`).
+  // Indexes built before this was recorded were always sorted by ICU
+  // collation, hence the default of `true`. A binary with ICU can use both
+  // orders, a binary without ICU only the codepoint order.
+  bool indexHasIcuSupport = configuration.value(HAS_ICU_SUPPORT_KEY, true);
+  if (indexHasIcuSupport && !binaryHasIcu) {
+    throw std::runtime_error{
+        "This index was built with ICU (Unicode) support, but the QLever "
+        "binary you are using was built without it. The index is sorted by "
+        "the ICU collation, which a binary without ICU cannot reproduce. "
+        "Please rebuild the index or use a QLever binary with ICU support."};
+  }
+  return !indexHasIcuSupport;
+}
+
 // _____________________________________________________________________________
 void IndexImpl::applyConfiguration(const nlohmann::json& configuration) {
   configurationJson_ = configuration;
@@ -1668,20 +1695,22 @@ void IndexImpl::applyConfiguration(const nlohmann::json& configuration) {
 
   applyGeoPointEncoding();
 
-  // The index and the current binary must agree on whether ICU (Unicode)
-  // support is available: the two use different string collations, so mixing
-  // them would silently produce a wrong sort order. Indexes built before this
-  // flag was recorded were always built with ICU, hence the default of `true`.
-  bool indexHasIcuSupport = configurationJson_.value("has-icu-support", true);
-  if (indexHasIcuSupport != ad_utility::useICUDefault) {
-    throw std::runtime_error{absl::StrCat(
-        "This index was built ", indexHasIcuSupport ? "with" : "without",
-        " ICU (Unicode) support, but the QLever binary you are using was "
-        "built ",
-        ad_utility::useICUDefault ? "with" : "without",
-        " it. The two use different string collations and are not "
-        "interchangeable. Please rebuild the index or use a matching QLever "
-        "binary.")};
+  codepointOrder_ =
+      codepointOrderForLoading(configurationJson_, ad_utility::useICUDefault);
+  if (codepointOrder_) {
+    AD_LOG_INFO << "The vocabulary of this index is sorted by Unicode "
+                   "codepoints"
+                << std::endl;
+  }
+
+  // Indexes built before the key existed compare IRIs including their closing
+  // `>` (see `legacyIriOrder_`).
+  legacyIriOrder_ =
+      !configurationJson_.value(IRIS_SORTED_WITHOUT_CLOSING_BRACKET_KEY, false);
+  if (legacyIriOrder_) {
+    AD_LOG_INFO << "The IRIs in the vocabulary of this index are sorted "
+                   "including their closing `>` (legacy order)"
+                << std::endl;
   }
 
   if (configurationJson_.find("prefixes-external") !=
@@ -1699,8 +1728,9 @@ void IndexImpl::applyConfiguration(const nlohmann::json& configuration) {
     std::string lang{configurationJson_["locale"]["language"]};
     std::string country{configurationJson_["locale"]["country"]};
     bool ignorePunctuation{configurationJson_["locale"]["ignore-punctuation"]};
-    vocab_.setLocale(lang, country, ignorePunctuation);
-    textVocab_.setLocale(lang, country, ignorePunctuation);
+    vocab_.setLocale(lang, country, ignorePunctuation, codepointOrder_,
+                     legacyIriOrder_);
+    textVocab_.setLocale(lang, country, ignorePunctuation, codepointOrder_);
   } else {
     AD_LOG_ERROR
         << "Key \"locale\" is missing in the metadata. This is probably "
@@ -1911,9 +1941,6 @@ ProcessedTriple IndexImpl::processTriple(TurtleTriple&& triple) const {
       continue;
     }
     const auto& iriOrLiteral = component.tripleComponent_;
-    // TODO<joka921> Perform this normalization right at the beginning of the
-    // parsing. iriOrLiteral =
-    // vocab_.getLocaleManager().normalizeUtf8(iriOrLiteral);
     // The view always exists here: `handleStringOrId` above has turned all
     // values that can be directly encoded into an `Id` into one, so what is
     // left is a literal, an IRI, or a blank node.
@@ -1974,11 +2001,27 @@ void IndexImpl::readIndexBuilderSettings() {
              "filing a bug report. Also note that changing the\n\t"
           << "locale requires to completely rebuild the index\n";
     }
-    vocab_.setLocale(lang, country, ignorePunctuation);
-    textVocab_.setLocale(lang, country, ignorePunctuation);
+    codepointOrder_ = codepointOrderForBuilding(codepointOrderForIndexBuilding_,
+                                                ad_utility::useICUDefault);
+    if (codepointOrder_) {
+      AD_LOG_INFO << "The vocabulary will be sorted by Unicode codepoints, "
+                     "the locale is only used for the conversion to lowercase"
+                  << std::endl;
+    }
+    // A new index always compares IRIs without their closing `>`.
+    legacyIriOrder_ = false;
+    vocab_.setLocale(lang, country, ignorePunctuation, codepointOrder_,
+                     legacyIriOrder_);
+    textVocab_.setLocale(lang, country, ignorePunctuation, codepointOrder_);
     configurationJson_["locale"]["language"] = lang;
     configurationJson_["locale"]["country"] = country;
     configurationJson_["locale"]["ignore-punctuation"] = ignorePunctuation;
+    // Also store this in the configuration (and not only when it is written
+    // by `writeConfiguration`), because the configuration is also used
+    // directly, for example, as the metadata of a blob.
+    configurationJson_[HAS_ICU_SUPPORT_KEY] = !codepointOrder_;
+    configurationJson_[IRIS_SORTED_WITHOUT_CLOSING_BRACKET_KEY] =
+        !legacyIriOrder_;
   }
 
   if (j.find("languages-internal") != j.end()) {
@@ -2541,6 +2584,10 @@ void IndexImpl::loadConfigFromOldIndex(const std::string& newName,
   avgNumDistinctSubjectsPerPredicate_ =
       other.avgNumDistinctSubjectsPerPredicate_;
   numDistinctSubjectPredicatePairs_ = other.numDistinctSubjectPredicatePairs_;
+  // The rebuilt index keeps the order of the vocabulary of the existing index
+  // (`writeConfiguration` writes it).
+  codepointOrder_ = other.codepointOrder_;
+  legacyIriOrder_ = other.legacyIriOrder_;
   writeConfiguration();
 }
 

@@ -56,21 +56,6 @@ TEST(LocaleManagerTest, Punctuation) {
 }
 
 // _____________________________________________________________________________
-TEST(LocaleManagerTest, Normalization) {
-  // é as single codepoints
-  std::string as = "\xc3\xa9"s;
-  // é as e + accent aigu
-  std::string bs = "e\xcc\x81"s;
-  ASSERT_EQ(2u, as.size());
-  ASSERT_EQ(3u, bs.size());
-  LocaleManager loc;
-  auto resA = loc.normalizeUtf8(as);
-  auto resB = loc.normalizeUtf8(bs);
-  ASSERT_EQ(resA, resB);
-  ASSERT_EQ(resA, as);
-}
-
-// _____________________________________________________________________________
 TEST(LocaleManager, PrefixSortKey) {
   SimpleStringComparator comp("en", "US", true);
   LocaleManager locIgnorePunct = comp.getLocaleManager();
@@ -162,6 +147,62 @@ TEST(LocaleManagerTest, RaiseThrowsOnIcuError) {
       (void)loc.compare(nullView, "a", LocaleManager::Level::PRIMARY),
       ::testing::HasSubstr("U_ILLEGAL_ARGUMENT_ERROR"));
 }
+
+// Test that a `LocaleManagerICU` with the codepoint order compares exactly
+// like the `LocaleManagerNoICU`.
+TEST(LocaleManagerTest, CodepointOrder) {
+  using L = LocaleManager::Level;
+  LocaleManagerICU loc{"en", "US", false, true};
+  LocaleManagerNoICU noIcu;
+  EXPECT_TRUE(loc.usesCodepointOrder());
+  EXPECT_FALSE(LocaleManagerICU{}.usesCodepointOrder());
+
+  // The comparison and the sort keys are exactly those of the
+  // `LocaleManagerNoICU`, on all levels.
+  std::vector<std::string> words{"",
+                                 "a",
+                                 "A",
+                                 "b",
+                                 "B",
+                                 "ab",
+                                 "\xc3\xa9",
+                                 "e\xcc\x81",
+                                 "Z",
+                                 ".a",
+                                 "\xc3\xbc"
+                                 "ber"};
+  for (L level : {L::PRIMARY, L::SECONDARY, L::TERTIARY, L::QUARTERNARY,
+                  L::IDENTICAL, L::TOTAL}) {
+    for (const auto& a : words) {
+      for (const auto& b : words) {
+        EXPECT_EQ(loc.compare(a, b, level), noIcu.compare(a, b, level))
+            << a << ' ' << b;
+      }
+      EXPECT_EQ(loc.getSortKey(a, level).get(),
+                noIcu.getSortKey(a, level).get());
+    }
+  }
+  for (const auto& word : words) {
+    for (size_t prefixLength : {0, 1, 2, 4}) {
+      EXPECT_EQ(loc.getPrefixSortKey(word, prefixLength),
+                noIcu.getPrefixSortKey(word, prefixLength));
+    }
+  }
+  // In particular, the case and the punctuation matter.
+  EXPECT_LT(loc.compare("Z", "a", L::PRIMARY), 0);
+  EXPECT_LT(loc.compare(".a", "a", L::PRIMARY), 0);
+
+  // The conversion to lowercase still uses ICU.
+  EXPECT_EQ(loc.getLowercaseUtf8("JOS\xc3\x89"), "jos\xc3\xa9");
+
+  // Copying keeps the codepoint order.
+  LocaleManagerICU copy{loc};
+  EXPECT_TRUE(copy.usesCodepointOrder());
+  LocaleManagerICU assigned;
+  assigned = loc;
+  EXPECT_TRUE(assigned.usesCodepointOrder());
+  EXPECT_LT(assigned.compare("Z", "a", L::PRIMARY), 0);
+}
 #endif  // QLEVER_NO_UNICODE
 
 // The following tests exercise the ICU-free (bytewise) `LocaleManagerNoICU`.
@@ -186,12 +227,23 @@ TEST(LocaleManager, NoICUPrefixSortKey) {
   expectPrefix("abc", 10, 3, "abc");
   // Empty string.
   expectPrefix("", 5, 0, "");
+  // The prefix length counts codepoints, not bytes ("ü" has two bytes).
+  expectPrefix(
+      "\xc3\xbc"
+      "ber",
+      2, 2,
+      "\xc3\xbc"
+      "b");
 }
 
 // _____________________________________________________________________________
 TEST(LocaleManager, NoICU) {
   using L = LocaleManagerNoICU::Level;
   LocaleManagerNoICU loc;
+
+  // This class always uses the codepoint order.
+  EXPECT_TRUE(loc.usesCodepointOrder());
+  static_assert(LocaleManagerNoICU::usesCodepointOrder());
 
   // Comparison is bytewise, so (unlike ICU) case and punctuation matter and the
   // collation level is irrelevant.
@@ -208,12 +260,6 @@ TEST(LocaleManager, NoICU) {
   // `ad_utility::utf8ToLower`.
   EXPECT_EQ("schindler's list", loc.getLowercaseUtf8("Schindler's List"));
   EXPECT_EQ("café", loc.getLowercaseUtf8("CAFé"));
-
-  // Normalization is a no-op.
-  std::string composed = "\xc3\xa9";     // é as a single codepoint
-  std::string decomposed = "e\xcc\x81";  // é as e + combining accent
-  EXPECT_EQ(loc.normalizeUtf8(composed), composed);
-  EXPECT_EQ(loc.normalizeUtf8(decomposed), decomposed);
 
   // The sort key is just the bytes of the input.
   auto sortKey = loc.getSortKey("abc", L::PRIMARY);

@@ -14,6 +14,7 @@
 #include <string_view>
 #include <utility>
 
+#include "backports/StartsWithAndEndsWith.h"
 #include "index/vocabulary/LocaleManager.h"
 #include "rdfTypes/GeoCellGrid.h"
 #include "rdfTypes/GeometryInfo.h"
@@ -28,8 +29,8 @@
  * defined below.
  *
  * The actual comparison logic is handled via the `LocaleManagerT` (see
- * `index/vocabulary/LocaleManager.h`), which performs proper Unicode collation
- * when built with ICU, or a plain bytewise comparison otherwise.
+ * `index/vocabulary/LocaleManager.h`), which compares either according to the
+ * ICU collation of the locale or by Unicode codepoints.
  */
 template <typename LocaleManagerT>
 class SimpleStringComparatorImpl {
@@ -44,12 +45,17 @@ class SimpleStringComparatorImpl {
    * std::runtime_error if the locale cannot be constructed from lang and
    * country args
    *
+   * @param codepointOrder If true, the strings are compared by their Unicode
+   * codepoints instead of according to the locale (see `LocaleManagerICU`).
+   *
    * \todo(joka921): make the exact punctuation level configurable.
    */
   SimpleStringComparatorImpl(const std::string& lang,
                              const std::string& country,
-                             bool ignorePunctuationAtFirstLevel)
-      : locManager_(lang, country, ignorePunctuationAtFirstLevel) {}
+                             bool ignorePunctuationAtFirstLevel,
+                             bool codepointOrder = false)
+      : locManager_(lang, country, ignorePunctuationAtFirstLevel,
+                    codepointOrder) {}
 
   /// Construct according to the default locale specified in
   /// ../global/Constants.h
@@ -137,6 +143,14 @@ class SimpleStringComparatorImpl {
     return transformed;
   }
 
+  // The PRIMARY level `SortKey` of the prefix `s`, the lower bound of a prefix
+  // search (`transformToFirstPossibleBiggerValue` is the upper bound).
+  [[nodiscard]] LocaleManagerBase::SortKey transformPrefix(
+      std::string_view s, const Level level) const {
+    AD_CONTRACT_CHECK(level == Level::PRIMARY);
+    return locManager_.getSortKey(s, Level::PRIMARY);
+  }
+
   /// Obtain access to the held `LocaleManagerT`
   [[nodiscard]] const LocaleManagerT& getLocaleManager() const {
     return locManager_;
@@ -154,8 +168,8 @@ class SimpleStringComparatorImpl {
  * and then by the language tag.
  *
  * The actual comparison logic is handled via the `LocaleManagerT` (see
- * `index/vocabulary/LocaleManager.h`), which performs proper Unicode collation
- * when built with ICU, or a plain bytewise comparison otherwise.
+ * `index/vocabulary/LocaleManager.h`), which compares either according to the
+ * ICU collation of the locale or by Unicode codepoints.
  */
 template <typename LocaleManagerT>
 class TripleComponentComparatorImpl {
@@ -170,12 +184,22 @@ class TripleComponentComparatorImpl {
    * std::runtime_error if the locale cannot be constructed from lang and
    * country args
    *
+   * @param codepointOrder If true, the strings are compared by their Unicode
+   * codepoints instead of according to the locale (see `LocaleManagerICU`).
+   *
+   * @param legacyIriOrder If true, IRIs are compared including their closing
+   * `>` (see `legacyIriOrder_`).
+   *
    * \todo(joka921): make the exact punctuation level configurable.
    */
   TripleComponentComparatorImpl(const std::string& lang,
                                 const std::string& country,
-                                bool ignorePunctuationAtFirstLevel)
-      : locManager_(lang, country, ignorePunctuationAtFirstLevel) {}
+                                bool ignorePunctuationAtFirstLevel,
+                                bool codepointOrder = false,
+                                bool legacyIriOrder = false)
+      : locManager_(lang, country, ignorePunctuationAtFirstLevel,
+                    codepointOrder),
+        legacyIriOrder_(legacyIriOrder) {}
 
   /// Construct according to the default locale in "../global/Constants.h"
   TripleComponentComparatorImpl() = default;
@@ -432,8 +456,11 @@ class TripleComponentComparatorImpl {
    */
   [[nodiscard]] SplitVal transformToFirstPossibleBiggerValue(
       std::string_view s, const Level level) const {
-    AD_CONTRACT_CHECK(level == Level::PRIMARY);
-    auto transformed = extractAndTransformComparable(s, Level::PRIMARY);
+    // TODO<#3101> When rebasing, keep `transformPrefix` here in
+    // `transformToFirstPossibleBiggerValueOrNullopt` (not
+    // `extractAndTransformComparable`, which drops a trailing `>` of an IRI
+    // prefix).
+    auto transformed = transformPrefix(s, level);
     // The `firstOriginalChar_` is either " or < or @
     AD_CONTRACT_CHECK(
         static_cast<unsigned char>(transformed.firstOriginalChar_) <
@@ -451,17 +478,23 @@ class TripleComponentComparatorImpl {
     return transformed;
   }
 
+  // The `SplitVal` of the prefix `s` on the PRIMARY level, the lower bound of a
+  // prefix search (`transformToFirstPossibleBiggerValue` is the upper bound).
+  // Unlike for a full word, a trailing `>` of an IRI prefix is kept: it is part
+  // of the prefix, not the closing bracket of an IRI.
+  [[nodiscard]] SplitVal transformPrefix(std::string_view s,
+                                         const Level level) const {
+    AD_CONTRACT_CHECK(level == Level::PRIMARY);
+    return extractComparable<SplitVal, true>(s, Level::PRIMARY);
+  }
+
+  // Return true iff IRIs are compared including their closing `>` (see
+  // `legacyIriOrder_`).
+  [[nodiscard]] bool usesLegacyIriOrder() const { return legacyIriOrder_; }
+
   /// obtain const access to the held `LocaleManagerT`
   [[nodiscard]] const LocaleManagerT& getLocaleManager() const {
     return locManager_;
-  }
-
-  /**
-   * @brief trivialy wraps `LocaleManagerT::normalizeUtf8`, see there for
-   * documentation
-   */
-  [[nodiscard]] std::string normalizeUtf8(std::string_view sv) const {
-    return locManager_.normalizeUtf8(sv);
   }
 
   /// handle to the default collation level
@@ -478,11 +511,23 @@ class TripleComponentComparatorImpl {
   // They serve prefix searches, which never concern WKT literals.
   std::optional<ad_utility::GeoCellGrid> geoCellGrid_ = std::nullopt;
 
+  // By default, IRIs are compared without their closing `>`, so that an IRI
+  // comes before all IRIs that it is a prefix of (SPARQL orders IRIs by their
+  // string, see section 15.1 of the SPARQL 1.1 standard). If true, the full IRI
+  // is compared, which is the order of indexes that were built before (see
+  // `IRIS_SORTED_WITHOUT_CLOSING_BRACKET_KEY`).
+  //
+  // TODO<RobinTF> Drop this flag as soon as we make the next breaking change
+  // to the index format.
+  bool legacyIriOrder_ = false;
+
   /* Split a string into its components to prepare collation.
    * SplitValType = SplitVal will transform the inner string according to the
    * locale SplitValTye = SplitValNonOwning will leave the inner string as is.
+   * If `isPrefix` is true, `a` is the prefix of a word (see
+   * `transformPrefix`).
    */
-  template <class SplitValType>
+  template <class SplitValType, bool isPrefix = false>
   [[nodiscard]] SplitValType extractComparable(
       std::string_view a, [[maybe_unused]] const Level level) const {
     std::string_view res = a;
@@ -504,6 +549,9 @@ class TripleComponentComparatorImpl {
       } else {
         langtag = "";
       }
+    } else if (first == '<' && !isPrefix && !legacyIriOrder_ &&
+               ql::ends_with(res, '>')) {
+      res.remove_suffix(1);
     }
     if constexpr (std::is_same_v<SplitValType, SplitVal>) {
       return {first, locManager_.getSortKey(res, level), std::string{langtag},
