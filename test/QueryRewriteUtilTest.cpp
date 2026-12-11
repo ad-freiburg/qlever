@@ -327,9 +327,17 @@ TEST(QueryRewriteUtilTest, SplitFiltersWithFacts) {
       split("?x != ?a && (geof:distance(?y, ?b) < 0.5 && ?x != <c>)"),
       ElementsAre("?x != ?a", "geof:distance(?y, ?b) < 0.5", "?x != <c>"));
 
-  // No conjunct is a fact, or the FILTER is no `&&`.
+  // A conjunct that is a GeoSPARQL relation.
+  EXPECT_THAT(split("?x != ?a && geof:sfIntersects(?y, ?b)"),
+              ElementsAre("?x != ?a", "geof:sfIntersects(?y, ?b)"));
+  EXPECT_THAT(split("geof:relate(?y, ?b, \"T*T***T**\") && ?x != ?a"),
+              ElementsAre("geof:relate(?y, ?b, \"T*T***T**\")", "?x != ?a"));
+
+  // No conjunct is a fact or a GeoSPARQL relation, or the FILTER is no `&&`.
   for (std::string_view filter : {"geof:distance(?y, ?b) > 0.5 && ?x != ?a",
-                                  "geof:distance(?y, ?b) <= 0.5 || ?x != ?a"}) {
+                                  "geof:relate(?y, ?b, ?a) && ?x != ?a",
+                                  "geof:distance(?y, ?b) <= 0.5 || ?x != ?a",
+                                  "geof:sfIntersects(?y, ?b) || ?x != ?a"}) {
     EXPECT_THAT(split(filter), ElementsAre(absl::StrCat("(", filter, ")")));
   }
 }

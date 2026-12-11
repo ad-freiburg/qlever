@@ -34,6 +34,13 @@ struct DistanceBound {
 // the pairs at exactly its maximum distance).
 std::optional<DistanceBound> recognizeDistanceBound(const Conjunct& conjunct);
 
+// Recognize a `GeoRelation` with a variable on at least one side.
+//
+// NOTE: Unlike for a `DistanceBound`, the same variable on both sides is
+// recognized, so that the rewrite to a `SpatialJoin` can report it as an error
+// (see `rewriteFilterToSpatialJoin`).
+std::optional<GeoRelation> recognizeGeoRelation(const Conjunct& conjunct);
+
 }  // namespace filterFacts
 
 #endif  // QLEVER_SRC_ENGINE_FILTERFACTS_RECOGNIZERS_H

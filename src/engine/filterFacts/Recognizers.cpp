@@ -54,4 +54,14 @@ std::optional<DistanceBound> recognizeDistanceBound(const Conjunct& conjunct) {
   return DistanceBound{distance, maxMeters};
 }
 
+// _____________________________________________________________________________
+std::optional<GeoRelation> recognizeGeoRelation(const Conjunct& conjunct) {
+  const auto* relation = std::get_if<GeoRelation>(&conjunct.canonical_);
+  if (relation == nullptr ||
+      (!relation->a_.isVariable() && !relation->b_.isVariable())) {
+    return std::nullopt;
+  }
+  return *relation;
+}
+
 }  // namespace filterFacts
