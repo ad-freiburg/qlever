@@ -194,12 +194,19 @@ uint64_t GeoVocabulary<V>::WordWriter::operator()(std::string_view word,
 template <typename V>
 auto GeoVocabulary<V>::computeGeoInfoRecord(
     std::string_view word, std::atomic<size_t>& numInvalidGeometries,
-    std::atomic<size_t>& numInvalidPolygonArea) -> GeometryInfoBuffer {
+    std::atomic<size_t>& numInvalidPolygonArea,
+    std::atomic<size_t>& numUnsupportedCrs) -> GeometryInfoBuffer {
   // Invalid WKT (according to the strict parsing mode) is treated as an
-  // invalid geometry.
-  auto info = GeometryInfo::fromWktLiteral(word);
+  // invalid geometry. If the parsing fails because of an unsupported CRS
+  // increase `numUnsupportedCrs` instead.
+  bool failsUnsupportedCrs = false;
+  auto info = GeometryInfo::fromWktLiteral(word, failsUnsupportedCrs);
   if (!info.has_value()) {
-    ++numInvalidGeometries;
+    if (failsUnsupportedCrs) {
+      ++numUnsupportedCrs;
+    } else {
+      ++numInvalidGeometries;
+    }
     return invalidGeoInfoBuffer;
   }
   if (!info.value().getMetricArea().isValid()) {
@@ -237,7 +244,8 @@ void GeoVocabulary<V>::WordWriter::flushBatch() {
     records.reserve(words.size());
     for (const auto& word : words) {
       records.push_back(computeGeoInfoRecord(word, numInvalidGeometries_,
-                                             numInvalidPolygonArea_));
+                                             numInvalidPolygonArea_,
+                                             numUnsupportedCrs_));
     }
     auto offset =
         static_cast<off_t>(geoInfoHeader + firstPosition * geoInfoOffset);
@@ -274,6 +282,11 @@ void GeoVocabulary<V>::WordWriter::finishImpl() {
     AD_LOG_WARN << "Geometry preprocessing could not compute the area for "
                 << numInvalidPolygonArea_ << " malformed polygon geometr"
                 << (numInvalidPolygonArea_ == 1 ? "y" : "ies") << std::endl;
+  }
+  if (numUnsupportedCrs_ > 0) {
+    AD_LOG_WARN << "Geometry preprocessing skipped " << numUnsupportedCrs_
+                << " WKT literal" << (numUnsupportedCrs_ == 1 ? "" : "s")
+                << " due to unsupported CRS IRI" << std::endl;
   }
 }
 
@@ -317,7 +330,8 @@ void GeoVocabulary<V>::BlockWriter::precomputePayload(
     std::string_view word, ql::span<char> payload) const {
   AD_CONTRACT_CHECK(payload.size() == geoInfoOffset);
   ql::ranges::copy(
-      computeGeoInfoRecord(word, numInvalidGeometries_, numInvalidPolygonArea_),
+      computeGeoInfoRecord(word, numInvalidGeometries_, numInvalidPolygonArea_,
+                           numUnsupportedCrs_),
       payload.begin());
 }
 
@@ -422,6 +436,11 @@ void GeoVocabulary<V>::BlockWriter::finishImpl() {
     AD_LOG_WARN << "Geometry preprocessing could not compute the area for "
                 << numInvalidPolygonArea_ << " malformed polygon geometr"
                 << (numInvalidPolygonArea_ == 1 ? "y" : "ies") << std::endl;
+  }
+  if (numUnsupportedCrs_ > 0) {
+    AD_LOG_WARN << "Geometry preprocessing skipped " << numUnsupportedCrs_
+                << " WKT literal" << (numUnsupportedCrs_ == 1 ? "" : "s")
+                << " due to unsupported CRS IRI" << std::endl;
   }
 }
 
