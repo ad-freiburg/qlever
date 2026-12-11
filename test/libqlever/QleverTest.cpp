@@ -1305,3 +1305,28 @@ TEST(LibQlever, loadFromCompressedBlobFile) {
       Qlever{config},
       HasSubstr("\".\" does not exist or is not a regular file"));
 }
+
+// A query that is parsed once and then evaluated on two instances whose
+// vocabularies differ yields the correct result on both. This used to fail,
+// because the expressions of all copies of a `ParsedQuery` are shared, and the
+// constant `<y>` cached its `Id` in the vocabulary of the first instance.
+TEST(LibQlever, parsedQueryOnInstancesWithDifferentVocabularies) {
+  Qlever first{buildTestEngineConfig("<a> <p> <x> . <b> <p> <y> .",
+                                     std::nullopt, ".first")};
+  Qlever second{buildTestEngineConfig(
+      "<c> <p> <aa> . <d> <p> <y> . <e> <p> <zz> .", std::nullopt, ".second")};
+  std::string query =
+      "SELECT ?s ?c WHERE { ?s <p> ?o BIND(<y> AS ?c) FILTER(?o = ?c) }";
+  ParsedQuery parsed = first.parseQuery(query).parsedQuery();
+  auto run = [&parsed](Qlever& engine) {
+    return engine.query(engine.planQuery(engine.bindParsedQuery(parsed)),
+                        ad_utility::MediaType::tsv);
+  };
+  // Evaluate on `first` (which fills the cache of the shared `<y>`), then on
+  // `second`, and then on `first` again. The result cache of `first` is
+  // cleared before, s.t. the expressions are actually evaluated again.
+  EXPECT_EQ(run(first), "?s\t?c\n<b>\t<y>\n");
+  EXPECT_EQ(run(second), "?s\t?c\n<d>\t<y>\n");
+  first.cache().clearAll();
+  EXPECT_EQ(run(first), "?s\t?c\n<b>\t<y>\n");
+}

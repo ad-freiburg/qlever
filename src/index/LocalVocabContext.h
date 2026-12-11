@@ -10,6 +10,7 @@
 #ifndef QLEVER_SRC_INDEX_LOCALVOCABCONTEXT_H
 #define QLEVER_SRC_INDEX_LOCALVOCABCONTEXT_H
 
+#include <cstdint>
 #include <optional>
 #include <string_view>
 #include <utility>
@@ -53,6 +54,13 @@ class LocalVocabContext {
   using IdOrVocabBounds = std::variant<Id, VocabBounds>;
 
   virtual ~LocalVocabContext();
+
+  // Return an id of this context that is unique among all the contexts that
+  // this process ever creates. Unlike the address of the context, it is never
+  // reused after the context was destroyed. It identifies the index of this
+  // context, e.g. for caching values that depend on the vocabulary of the
+  // index (see `LiteralExpression`).
+  uint64_t uniqueId() const { return uniqueId_; }
 
   // Compare the two given words using the collation of the vocabulary at the
   // `TOTAL` level. Return a value less than, equal to, or greater than zero if
@@ -122,6 +130,13 @@ class LocalVocabContext {
   // have this interface at hand.
   virtual std::pair<VocabIndex, VocabIndex> getRangeOfIrisInVocabulary()
       const = 0;
+
+ private:
+  // See `uniqueId()` above.
+  uint64_t uniqueId_ = makeUniqueId();
+
+  // Return a new id for `uniqueId_`.
+  static uint64_t makeUniqueId();
 };
 
 #endif  // QLEVER_SRC_INDEX_LOCALVOCABCONTEXT_H
