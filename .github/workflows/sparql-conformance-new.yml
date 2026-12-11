@@ -29,7 +29,7 @@ jobs:
       compiler: clang
       compiler-version: 16
       build-type: Release
-      cmake-flags: "-DCMAKE_C_COMPILER=clang-16 -DCMAKE_CXX_COMPILER=clang++-16"
+      cmake-flags: "-DCMAKE_C_COMPILER=clang-16 -DCMAKE_CXX_COMPILER=clang++-16 -DUSE_SPLIT_LAYOUT=ON"
       REPORT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
     runs-on: ubuntu-22.04
     timeout-minutes: 120

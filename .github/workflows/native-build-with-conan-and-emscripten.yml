@@ -141,6 +141,7 @@ jobs:
           cmake -S . -B build -GNinja
           -DCMAKE_TOOLCHAIN_FILE=build/conan_toolchain.cmake
           -DCMAKE_BUILD_TYPE=Release
+          -DUSE_SPLIT_LAYOUT=ON
           -DLOGLEVEL=INFO
           -D_NO_TIMING_TESTS=ON
           -DRUN_EXPENSIVE_TESTS=false
