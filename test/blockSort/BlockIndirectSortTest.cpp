@@ -502,6 +502,18 @@ TEST(BlockIndirectSort, cancellation) {
                      values, std::less<>{}, numThreads, executor, handle)),
                  CancellationException);
 
+    // The same with the overload that takes the handle by reference.
+    CancellationHandle<> handleByReference;
+    values = shuffled;
+    blockIndirectSort(values, std::less<>{}, numThreads, executor,
+                      handleByReference);
+    EXPECT_EQ(Uint32Values::toKeys(values), expected);
+    handleByReference.cancel(CancellationState::MANUAL);
+    values = shuffled;
+    EXPECT_THROW(blockIndirectSort(values, std::less<>{}, numThreads, executor,
+                                   handleByReference),
+                 CancellationException);
+
     // Cancelled during the sort, by the comparator after some comparisons.
     handle = std::make_shared<CancellationHandle<>>();
     auto numComparisons = std::make_shared<std::atomic<size_t>>(0);

@@ -25,6 +25,7 @@
 #include "util/Algorithm.h"
 #include "util/CancellationHandle.h"
 #include "util/Exception.h"
+#include "util/TransparentFunctors.h"
 #include "util/Views.h"
 #include "util/blockSort/BlockIndirectSort.h"
 #include "util/blockSort/BoostSortHeaders.h"
@@ -112,26 +113,34 @@ size_t bytesPerRow(size_t numColumns,
 // above it the sample sort.
 constexpr size_t MIN_ROWS_FOR_SAMPLE_SORT = 1 << 20;
 
+// Return a callable that throws if the `cancellationHandle` is cancelled.
+inline auto makeCancellationCheck(CancellationHandle<>& cancellationHandle) {
+  return [&cancellationHandle]() { cancellationHandle.throwIfCancelled(); };
+}
+// Return a callable that does nothing, for a sort that can't be cancelled.
+inline Noop makeCancellationCheck(const Noop&) { return {}; }
+
 // Sort the `keyRows` by the `less` comparator: serially with `pdqsort`, or in
 // parallel (if the `parallelism` allows it) with `blockIndirectSort` for small
 // inputs and with the sample sort for large ones, which works in the
 // `scratch_` and the `buckets_` of the `buffers` and allocates its other
-// (small) memory with the `allocator`. The parallel sorts check the
-// `cancellationHandle` (if it is not `nullptr`) while they run, and throw if
-// it is cancelled.
-template <typename Row, typename Less>
+// (small) memory with the `allocator`. The `cancellation` is either a
+// `CancellationHandle<>`, which the parallel sorts check while they run (and
+// throw if it is cancelled), or `Noop` for a sort that can't be cancelled.
+template <typename Row, typename Less, typename Cancellation>
 void sortKeyRows(ql::span<Row> keyRows, const Less& less,
                  const Parallelism& parallelism, Buffers& buffers,
                  const qlm::Allocator<Row>& allocator,
-                 const SharedCancellationHandle& cancellationHandle) {
+                 Cancellation& cancellation) {
+  constexpr bool canBeCancelled = !std::is_same_v<Cancellation, const Noop>;
   const size_t numRows = keyRows.size();
   const auto numThreads = static_cast<uint32_t>(parallelism.numThreads_);
   if (!parallelism.isParallel()) {
     boost::sort::pdqsort(keyRows.begin(), keyRows.end(), less);
   } else if (numRows < MIN_ROWS_FOR_SAMPLE_SORT) {
-    if (cancellationHandle != nullptr) {
+    if constexpr (canBeCancelled) {
       blockSort::blockIndirectSort(keyRows, less, numThreads,
-                                   parallelism.executor_, cancellationHandle);
+                                   parallelism.executor_, cancellation);
     } else {
       blockSort::blockIndirectSort(keyRows, less, numThreads,
                                    parallelism.executor_);
@@ -141,34 +150,28 @@ void sortKeyRows(ql::span<Row> keyRows, const Less& less,
         keyRows, buffers.scratch_.getAs<Row>(numRows),
         buffers.buckets_.getAs<sampleSort::BucketIndex>(numRows), less,
         parallelism.executor_, parallelism.numThreads_, allocator,
-        [&cancellationHandle]() {
-          if (cancellationHandle != nullptr) {
-            cancellationHandle->throwIfCancelled();
-          }
-        });
+        makeCancellationCheck(cancellation));
   }
 }
 
 // The implementation of `sortIdTable` below. If `WithIndex` is `true`, the key
 // rows carry the index of their row, via which the columns that are not keys
-// are permuted.
-template <bool WithIndex, size_t NumKeys, typename Table, typename CompareId>
+// are permuted. For the `cancellation`, see `sortKeyRows`.
+template <bool WithIndex, size_t NumKeys, typename Table, typename CompareId,
+          typename Cancellation>
 void sortIdTableImpl(Table& table,
                      const std::array<size_t, NumKeys>& keyColumns,
                      const CompareId& compareId, const Parallelism& parallelism,
-                     Buffers& buffers,
-                     const SharedCancellationHandle& cancellationHandle) {
+                     Buffers& buffers, Cancellation& cancellation) {
   using Row = KeyRow<NumKeys, WithIndex>;
   const size_t numRows = table.numRows();
   ql::span<Row> keyRows = buffers.keys_.getAs<Row>(numRows);
   gatherKeyRows(table, keyColumns, keyRows, parallelism);
   sortKeyRows(keyRows, LessKeyRow<CompareId>{compareId}, parallelism, buffers,
-              qlm::Allocator<Row>{table.getAllocator()}, cancellationHandle);
+              qlm::Allocator<Row>{table.getAllocator()}, cancellation);
   // NOTE: The `table` is only changed below, so a cancelled sort leaves it
   // unchanged.
-  if (cancellationHandle != nullptr) {
-    cancellationHandle->throwIfCancelled();
-  }
+  makeCancellationCheck(cancellation)();
   ql::span<const Row> sortedKeyRows{keyRows};
   if constexpr (WithIndex) {
     // NOTE: The `scratch_` is not needed by the sort anymore, so we can use it
@@ -180,6 +183,38 @@ void sortIdTableImpl(Table& table,
   }
   scatterKeyRows(sortedKeyRows, table, keyColumns, parallelism);
 }
+
+namespace detail {
+// The implementation of both overloads of `sortIdTable` below, for the
+// `cancellation`, see `sortKeyRows`.
+template <size_t NumKeys, typename Table, typename CompareId,
+          typename Cancellation>
+void sortIdTable(Table& table, const std::array<size_t, NumKeys>& keyColumns,
+                 const CompareId& compareId, Stability stability,
+                 const Parallelism& parallelism, Buffers* buffers,
+                 Cancellation& cancellation) {
+  static_assert(NumKeys > 0);
+  for (size_t c : keyColumns) {
+    AD_CONTRACT_CHECK(c < table.numColumns());
+  }
+  if (table.numRows() < 2) {
+    return;
+  }
+  Buffers localBuffers;
+  auto& usedBuffers = buffers != nullptr ? *buffers : localBuffers;
+  // TODO<joka921> A table with a single column could be sorted directly as a
+  // `ql::span<Id>`, without the key rows and the gathering and scattering
+  // (for an `Unstable` sort, and also for a `Stable` one if equal `Id`s are
+  // identical, as for `CompareIdsByBits`).
+  callWithRowIndexOrNot(table.numColumns(), keyColumns, stability,
+                        [&table, &keyColumns, &compareId, &parallelism,
+                         &usedBuffers, &cancellation](auto withIndex) {
+                          sortIdTableImpl<decltype(withIndex)::value>(
+                              table, keyColumns, compareId, parallelism,
+                              usedBuffers, cancellation);
+                        });
+}
+}  // namespace detail
 
 // Sort the rows of the `table` (an `IdTable` or `IdTableStatic`, not a view)
 // by the `keyColumns`, compared lexicographically, each of them by the
@@ -198,37 +233,29 @@ void sortIdTableImpl(Table& table,
 // memory that only depends on the number of threads, which it allocates with
 // the allocator of the `table`.
 //
-// If the `cancellationHandle` (which may be `nullptr`) is cancelled while the
-// key rows are sorted, the sort throws the `CancellationException`, and the
-// `table` is unchanged. The parallel sorts check the handle while they run,
-// the serial sort only when it is done.
+// This overload can't be cancelled, see the overload below for one that can.
 template <size_t NumKeys, typename Table, typename CompareId = CompareIds>
 void sortIdTable(Table& table, const std::array<size_t, NumKeys>& keyColumns,
                  const CompareId& compareId = {},
                  Stability stability = Stability::Stable,
                  const Parallelism& parallelism = {},
-                 Buffers* buffers = nullptr,
-                 const SharedCancellationHandle& cancellationHandle = nullptr) {
-  static_assert(NumKeys > 0);
-  for (size_t c : keyColumns) {
-    AD_CONTRACT_CHECK(c < table.numColumns());
-  }
-  if (table.numRows() < 2) {
-    return;
-  }
-  Buffers localBuffers;
-  auto& usedBuffers = buffers != nullptr ? *buffers : localBuffers;
-  // TODO<joka921> A table with a single column could be sorted directly as a
-  // `ql::span<Id>`, without the key rows and the gathering and scattering
-  // (for an `Unstable` sort, and also for a `Stable` one if equal `Id`s are
-  // identical, as for `CompareIdsByBits`).
-  callWithRowIndexOrNot(table.numColumns(), keyColumns, stability,
-                        [&table, &keyColumns, &compareId, &parallelism,
-                         &usedBuffers, &cancellationHandle](auto withIndex) {
-                          sortIdTableImpl<decltype(withIndex)::value>(
-                              table, keyColumns, compareId, parallelism,
-                              usedBuffers, cancellationHandle);
-                        });
+                 Buffers* buffers = nullptr) {
+  detail::sortIdTable(table, keyColumns, compareId, stability, parallelism,
+                      buffers, noop);
+}
+
+// Like above, but if the `cancellationHandle` is cancelled while the key rows
+// are sorted, the sort throws the `CancellationException`, and the `table` is
+// unchanged. The parallel sorts check the handle while they run, the serial
+// sort only when it is done. The handle is passed by reference, because the
+// sort is synchronous.
+template <size_t NumKeys, typename Table, typename CompareId>
+void sortIdTable(Table& table, const std::array<size_t, NumKeys>& keyColumns,
+                 const CompareId& compareId, Stability stability,
+                 const Parallelism& parallelism, Buffers* buffers,
+                 CancellationHandle<>& cancellationHandle) {
+  detail::sortIdTable(table, keyColumns, compareId, stability, parallelism,
+                      buffers, cancellationHandle);
 }
 
 }  // namespace ad_utility::rowMajorSort

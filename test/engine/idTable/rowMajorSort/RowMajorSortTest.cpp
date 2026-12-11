@@ -308,13 +308,13 @@ TEST(RowMajorSort, cancellation) {
        {Parallelism{}, Parallelism{multiThreadExecutor(), 4}}) {
     for (size_t numRows : {size_t{1000}, MIN_ROWS_FOR_SAMPLE_SORT + 12345}) {
       auto input = randomTable(numRows, 3, 19);
-      auto handle = std::make_shared<CancellationHandle<>>();
+      CancellationHandle<> handle;
       IdTable table = input.clone();
       sortIdTable(table, keyColumns, CompareIds{}, Stability::Stable,
                   parallelism, nullptr, handle);
       EXPECT_EQ(table, expectedResult(input, keyColumns, CompareIds{}));
 
-      handle->cancel(ad_utility::CancellationState::MANUAL);
+      handle.cancel(ad_utility::CancellationState::MANUAL);
       table = input.clone();
       EXPECT_THROW(sortIdTable(table, keyColumns, CompareIds{},
                                Stability::Stable, parallelism, nullptr, handle),
