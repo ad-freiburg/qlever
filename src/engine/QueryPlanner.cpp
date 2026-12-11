@@ -48,7 +48,6 @@
 #include "engine/operation/Join.h"
 #include "engine/operation/Load.h"
 #include "engine/operation/Minus.h"
-#include "engine/operation/MultiColumnJoin.h"
 #include "engine/operation/NeutralElementOperation.h"
 #include "engine/operation/NeutralOptional.h"
 #include "engine/operation/OptionalJoin.h"
@@ -67,6 +66,7 @@
 #include "engine/sparqlExpressions/NaryExpression.h"
 #include "engine/sparqlExpressions/RelationalExpressions.h"
 #include "engine/sparqlExpressions/SparqlExpression.h"
+#include "engine/sparqlExpressions/TripleComponentExpression.h"
 #include "global/Id.h"
 #include "global/RuntimeParameters.h"
 #include "index/TripleComponentConversions.h"
@@ -894,12 +894,16 @@ CPP_concept TriplePosition =
     ad_utility::InvocableWithExactReturnType<Function, TripleComponent&,
                                              SparqlTripleSimple&>;
 
-// Create a `SparqlFilter` that corresponds to the expression `var1==var2`.
-// Used as a helper function below.
-SparqlFilter createEqualFilter(const Variable& var1, const Variable& var2,
-                               qlever::Allocator<Id> allocator) {
+// Create a `SparqlFilter` that corresponds to the expression
+// `sameTerm(var1, var2)`. Used as a helper function below for a variable that
+// occurs more than once in a triple pattern, so the filter has to match exactly
+// the rows that a scan with the variable in both positions would match. The `=`
+// of SPARQL compares values (for example, `1 = 1.0` is true), which is why
+// `sameTerm` is used instead.
+SparqlFilter createSameTermFilter(const Variable& var1, const Variable& var2,
+                                  qlever::Allocator<Id> allocator) {
   std::string filterString =
-      absl::StrCat("FILTER ( ", var1.name(), "=", var2.name(), ")");
+      absl::StrCat("FILTER sameTerm(", var1.name(), ", ", var2.name(), ")");
 
   ad_utility::BlankNodeManager bn;
   static EncodedIriManager ev;
@@ -924,7 +928,7 @@ constexpr auto rewriteSingle = CPP_template_lambda()(typename T)(
     const qlever::Allocator<Id>& allocator)(requires TriplePosition<T>) {
   Variable filterVar = generateUniqueVarName();
   auto& target = std::invoke(rewritePosition, scanTriple).getVariable();
-  addFilter(createEqualFilter(filterVar, target, allocator));
+  addFilter(createSameTermFilter(filterVar, target, allocator));
   target = filterVar;
 };
 
@@ -1023,9 +1027,6 @@ void QueryPlanner::indexScanThreeVarsCase(
     const SparqlTripleSimple& triple,
     const AddedIndexScanFunction& addIndexScan, const AddedFilter& addFilter) {
   using enum Permutation::Enum;
-  AD_CONTRACT_CHECK(!_qec || _qec->getIndex().hasAllPermutations(),
-                    "With only 2 permutations registered (no -a option), "
-                    "triples should have at most two variables.");
   auto generate = [this]() { return generateUniqueVarName(); };
 
   // Replace the position of the `triple` that is specified by the
@@ -1077,17 +1078,138 @@ void QueryPlanner::seedFromOrdinaryTriple(
   const size_t numVars = static_cast<size_t>(triple.s_.isVariable()) +
                          static_cast<size_t>(triple.p_.isVariable()) +
                          static_cast<size_t>(triple.o_.isVariable());
+  // Of the scans that would be used if all permutations were loaded, add those
+  // whose permutation is loaded. If there is none, fall back to
+  // `seedWithoutSuitablePermutation`.
+  //
+  // NOTE 1: If no permutation is loaded at all (for example, for an index that
+  // was loaded from a blob), all the scans are added. The creation of the
+  // first one then throws an exception that names the missing permutation.
+  //
+  // NOTE 2: The filters that these scans require only depend on the triple,
+  // not on the permutation. They are only recorded here and added below,
+  // because they are not needed for the fallback.
+  const auto& index = _qec->getIndex();
+  bool noPermutationIsLoaded = index.loadedPermutations().empty();
+  bool anyScanWasAdded = false;
+  std::vector<SparqlFilter> filters;
+  auto recordScan =
+      [&index, noPermutationIsLoaded, &anyScanWasAdded, &addIndexScan](
+          Permutation::Enum permutation,
+          std::optional<SparqlTripleSimple> scanTriple = std::nullopt) {
+        if (noPermutationIsLoaded || index.hasPermutation(permutation)) {
+          addIndexScan(permutation, std::move(scanTriple));
+          anyScanWasAdded = true;
+        }
+      };
+  auto recordFilter = [&filters](SparqlFilter filter) {
+    filters.push_back(std::move(filter));
+  };
   if (numVars == 0) {
     // We could read this from any of the permutations.
-    addIndexScan(Permutation::Enum::PSO);
+    recordScan(Permutation::Enum::PSO);
   } else if (numVars == 1) {
-    indexScanSingleVarCase(triple, addIndexScan);
+    indexScanSingleVarCase(triple, recordScan);
   } else if (numVars == 2) {
-    indexScanTwoVarsCase(triple, addIndexScan, addFilter);
+    indexScanTwoVarsCase(triple, recordScan, recordFilter);
   } else {
     AD_CORRECTNESS_CHECK(numVars == 3);
-    indexScanThreeVarsCase(triple, addIndexScan, addFilter);
+    indexScanThreeVarsCase(triple, recordScan, recordFilter);
   }
+
+  if (!anyScanWasAdded) {
+    // The recorded `filters` are deliberately dropped: they check the equality
+    // of repeated variables, and `seedWithoutSuitablePermutation` adds its own
+    // filter for each repeated variable.
+    seedWithoutSuitablePermutation(triple, addIndexScan, addFilter);
+    return;
+  }
+  for (auto& filter : filters) {
+    addFilter(std::move(filter));
+  }
+}
+
+// _____________________________________________________________________________
+template <typename AddedIndexScanFunction, typename AddFilter>
+void QueryPlanner::seedWithoutSuitablePermutation(
+    const SparqlTripleSimple& triple,
+    const AddedIndexScanFunction& addIndexScan, const AddFilter& addFilter) {
+  auto scanTriple = triple;
+  std::array<TripleComponent*, 3> components{&scanTriple.s_, &scanTriple.p_,
+                                             &scanTriple.o_};
+
+  auto [best, prefixLength] = choosePermutationForFallback(
+      triple, _qec->getIndex().loadedPermutations());
+  auto keyOrder = Permutation::toKeyOrder(best);
+  const auto& keys = keyOrder.keys();
+
+  // Replace each fixed column after the prefix and each repeated occurrence of
+  // a variable by a new variable, and add a filter that checks for the
+  // equality with the original value.
+  ad_utility::HashSet<Variable> seenVariables;
+  for (size_t i = prefixLength; i < 3; ++i) {
+    TripleComponent& component = *components.at(keys.at(i));
+    bool isNewVariable = component.isVariable() &&
+                         seenVariables.insert(component.getVariable()).second;
+    if (isNewVariable) {
+      continue;
+    }
+    Variable newVariable = generateUniqueVarName();
+    addFilter(component.isVariable()
+                  ? createSameTermFilter(newVariable, component.getVariable(),
+                                         allocator())
+                  : createSameTermFilterWithConstant(newVariable, component));
+    component = std::move(newVariable);
+  }
+  warnings_.push_back(absl::StrCat(
+      "None of the loaded permutations is suitable for the triple pattern ",
+      triple.s_.toString(), " ", triple.p_.toString(), " ",
+      triple.o_.toString(), ", it is therefore evaluated by a scan of the ",
+      Permutation::toString(best),
+      " permutation followed by a FILTER, which can be very slow. To make "
+      "this efficient, build and load an index with a permutation that starts "
+      "with the fixed positions of this triple pattern"));
+  addIndexScan(best, std::move(scanTriple));
+}
+
+// _____________________________________________________________________________
+auto QueryPlanner::choosePermutationForFallback(
+    const SparqlTripleSimple& triple,
+    ql::span<const Permutation::Enum> permutations)
+    -> PermutationAndPrefixLength {
+  std::array<const TripleComponent*, 3> components{&triple.s_, &triple.p_,
+                                                   &triple.o_};
+  auto numFixedPrefixColumns = [&components](Permutation::Enum permutation) {
+    auto keyOrder = Permutation::toKeyOrder(permutation);
+    const auto& keys = keyOrder.keys();
+    size_t result = 0;
+    while (result < 3 && !components.at(keys.at(result))->isVariable()) {
+      ++result;
+    }
+    return result;
+  };
+  AD_CORRECTNESS_CHECK(!permutations.empty());
+  auto best = *ql::ranges::max_element(permutations, std::less{},
+                                       numFixedPrefixColumns);
+  return {best, numFixedPrefixColumns(best)};
+}
+
+// _____________________________________________________________________________
+SparqlFilter QueryPlanner::createSameTermFilterWithConstant(
+    const Variable& variable, const TripleComponent& constant) const {
+  using namespace sparqlExpression;
+  auto variableExpression = std::make_unique<VariableExpression>(variable);
+  auto constantExpression = makeExpressionFromTripleComponent(
+      constant, &_qec->getIndex().encodedIriManager());
+  // The filter has to match exactly the rows that the index scan would match
+  // if the `constant` was a fixed column, so `sameTerm` is used and not `=`,
+  // which compares the values of terms (for example, the integer `1` is equal
+  // to the decimal `1.0`, and `true` is equal to `"1"^^xsd:boolean`).
+  return SparqlFilter{SparqlExpressionPimpl{
+      std::shared_ptr<SparqlExpression>{makeSameTermExpression(
+          std::move(variableExpression), std::move(constantExpression))},
+      absl::StrCat("sameTerm(", variable.name(), ", ", constant.toString(),
+                   ")")}};
 }
 
 // _____________________________________________________________________________
@@ -1148,15 +1270,6 @@ auto QueryPlanner::seedWithScansAndText(
     if (node.isTextNode()) {
       seeds.push_back(getTextLeafPlan(node, textLimits));
       continue;
-    }
-
-    if (_qec && !_qec->getIndex().hasAllPermutations() &&
-        node.triple_.getPredicateVariable().has_value()) {
-      AD_THROW(
-          "The query contains a predicate variable, but only the PSO "
-          "and POS permutations were loaded. Rerun the server without "
-          "the option --only-pso-and-pos-permutations and if "
-          "necessary also rebuild the index");
     }
 
     // Seed the special predicates with their operations, see `TripleKind`.
@@ -1225,6 +1338,10 @@ auto QueryPlanner::seedWithScansAndText(
                                     : graphVariable;
         // If the pattern contains the graph variable, make sure to apply a
         // proper filter.
+        // TODO<joka921> This filter has to check that the graph and the
+        // triple component are the same term, which is `sameTerm`, not `=`.
+        // Use `sameTerm` once it is supported (see PR
+        // ad-freiburg/qlever#3730).
         if (tripleContainsGraphVariable) {
           using namespace sparqlExpression;
           auto makeVarExpr = [](Variable variable) {
@@ -2676,28 +2793,19 @@ SubtreePlanVec QueryPlanner::createJoinCandidates(
     candidates.push_back(std::move(plan));
   }
 
-  if (jcs.size() >= 2) {
-    // If there are two or more join columns use a multiColumnJoin.
-    SubtreePlan plan = makeSubtreePlan<MultiColumnJoin>(_qec, a._qet, b._qet);
-    mergeSubtreePlanIds(plan, a, b);
-    candidates.push_back(plan);
-    return candidates;
-  }
-
-  // CASE: JOIN ON ONE COLUMN ONLY.
-
   // Check if one of the two operations is a HAS_PREDICATE_SCAN.
   // If the join column corresponds to the has-predicate scan's
   // subject column we can use a specialized join that avoids
   // loading the full has-predicate predicate.
-  if (auto opt = createJoinWithHasPredicateScan(a, b, jcs)) {
-    candidates.push_back(std::move(opt.value()));
+  if (jcs.size() == 1) {
+    if (auto opt = createJoinWithHasPredicateScan(a, b, jcs)) {
+      candidates.push_back(std::move(opt.value()));
+    }
   }
 
   // "NORMAL" CASE:
-  // The join class takes care of sorting the subtrees if necessary
-  SubtreePlan plan =
-      makeSubtreePlan<Join>(_qec, a._qet, b._qet, jcs[0][0], jcs[0][1]);
+  // The join class takes care of sorting the subtrees if necessary.
+  SubtreePlan plan = makeSubtreePlan<Join>(_qec, a._qet, b._qet, jcs);
   mergeSubtreePlanIds(plan, a, b);
   candidates.push_back(std::move(plan));
 
@@ -3123,80 +3231,44 @@ auto QueryPlanner::createJoinWithPathSearch(
   if (static_cast<bool>(aRootOp) == static_cast<bool>(bRootOp)) {
     return std::nullopt;
   }
+  const PathSearch& pathSearch = aRootOp ? *aRootOp : *bRootOp;
+  const SubtreePlan& sibling = aRootOp ? b : a;
 
-  auto pathSearch = aRootOp ? aRootOp : bRootOp;
-  auto sibling = bRootOp ? a : b;
-
-  auto decideColumns = [aRootOp](std::array<ColumnIndex, 2> joinColumns)
-      -> std::pair<ColumnIndex, ColumnIndex> {
-    auto thisCol = aRootOp ? joinColumns[0] : joinColumns[1];
-    auto otherCol = aRootOp ? joinColumns[1] : joinColumns[0];
-    return {thisCol, otherCol};
-  };
-
-  // Only source and target may be bound directly
-  if (jcs.size() > 2) {
+  // The path search replaces the join with the sibling, so the sibling must
+  // not have any columns other than the join columns.
+  if (sibling._qet->getVariableColumns().size() != jcs.size()) {
     return std::nullopt;
   }
 
-  auto sourceColumn = pathSearch->getSourceColumn();
-  auto targetColumn = pathSearch->getTargetColumn();
-
-  // Either source or target column have to be a variable to create a join
-  if (!sourceColumn && !targetColumn) {
-    return std::nullopt;
-  }
-
-  // A join on an edge property column should not create any candidates
-  auto isJoinOnSourceOrTarget = [sourceColumn,
-                                 targetColumn](size_t joinColumn) {
-    return ((sourceColumn && sourceColumn.value() == joinColumn) ||
-            (targetColumn && targetColumn.value() == joinColumn));
-  };
-
-  if (jcs.size() == 2) {
-    // To join source and target, both must be variables
-    if (!sourceColumn || !targetColumn) {
+  // Only unbound source and target columns can be bound to the sibling, and
+  // only to columns that are always defined, because an undefined value would
+  // match paths from or to any node.
+  std::optional<ColumnIndex> siblingSourceCol;
+  std::optional<ColumnIndex> siblingTargetCol;
+  for (const auto& [aCol, bCol] : jcs) {
+    auto [pathSearchCol, siblingCol] =
+        aRootOp ? std::pair{aCol, bCol} : std::pair{bCol, aCol};
+    const auto& info =
+        sibling._qet->getVariableAndInfoByColumnIndex(siblingCol).second;
+    if (info.mightContainUndef_ != ColumnIndexAndTypeInfo::AlwaysDefined) {
       return std::nullopt;
     }
-
-    auto [firstCol, firstOtherCol] = decideColumns(jcs[0]);
-
-    auto [secondCol, secondOtherCol] = decideColumns(jcs[1]);
-
-    if (!isJoinOnSourceOrTarget(firstCol) &&
-        !isJoinOnSourceOrTarget(secondCol)) {
-      return std::nullopt;
-    }
-
-    if (sourceColumn == firstCol && targetColumn == secondCol) {
-      pathSearch->bindSourceAndTargetSide(sibling._qet, firstOtherCol,
-                                          secondOtherCol);
-    } else if (sourceColumn == secondCol && targetColumn == firstCol) {
-      pathSearch->bindSourceAndTargetSide(sibling._qet, secondOtherCol,
-                                          firstOtherCol);
+    if (pathSearchCol == pathSearch.getSourceColumn() &&
+        !pathSearch.isSourceBound()) {
+      siblingSourceCol = siblingCol;
+    } else if (pathSearchCol == pathSearch.getTargetColumn() &&
+               !pathSearch.isTargetBound()) {
+      siblingTargetCol = siblingCol;
     } else {
       return std::nullopt;
     }
-  } else if (jcs.size() == 1) {
-    auto [thisCol, otherCol] = decideColumns(jcs[0]);
-
-    if (!isJoinOnSourceOrTarget(thisCol)) {
-      return std::nullopt;
-    }
-
-    if (sourceColumn && sourceColumn == thisCol &&
-        !pathSearch->isSourceBound()) {
-      pathSearch->bindSourceSide(sibling._qet, otherCol);
-    } else if (targetColumn && targetColumn == thisCol &&
-               !pathSearch->isTargetBound()) {
-      pathSearch->bindTargetSide(sibling._qet, otherCol);
-    }
-  } else {
-    return std::nullopt;
   }
 
-  SubtreePlan plan = makeSubtreePlan(pathSearch);
+  // `jcs` is never empty, so at least one side is bound.
+  auto boundPathSearch =
+      pathSearch.bindSides(sibling._qet, siblingSourceCol, siblingTargetCol);
+
+  SubtreePlan plan = makeSubtreePlan(boundPathSearch);
   mergeSubtreePlanIds(plan, a, b);
   return plan;
 }

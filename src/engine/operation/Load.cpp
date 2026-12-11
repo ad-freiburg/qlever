@@ -150,7 +150,7 @@ Result Load::computeResultImpl([[maybe_unused]] bool requestLaziness) {
   }
   auto triples =
       Re2Parser::parseTriplesFromString(body, &getIndex().encodedIriManager());
-  // The RDF parsers represent blank nodes as plain strings, which the
+  // The RDF parsers represent blank nodes as `BlankNode`, which the
   // conversions in `TripleComponentConversions.h` cannot handle. The
   // `BlankNodeAdder` maps them to blank node `Id`s, consistently within this
   // `LOAD` and distinct from the blank nodes of any other operation. Its
