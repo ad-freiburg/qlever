@@ -254,7 +254,57 @@ TEST(RdfParserTest, prefixedName) {
     ASSERT_THROW(p.prefixedName(), ad_utility::Exception);
     p.setInputStream(R"(wd:esc\)");
     ASSERT_THROW(p.prefixedName(), CtreParser::ParseException);
+
+    // A local name must not end with an unescaped `.`, a trailing `.` ends the
+    // statement instead. A `.` inside the local name is kept.
+    p.setInputStream("wd:Q42. <y>");
+    ASSERT_TRUE(p.prefixedName());
+    ASSERT_EQ(p.lastParseResult_, iri("<www.wikidata.org/Q42>"));
+    ASSERT_EQ(p.getPosition(), 6u);
+    p.setInputStream("wd:a.b.c..");
+    ASSERT_TRUE(p.prefixedName());
+    ASSERT_EQ(p.lastParseResult_, iri("<www.wikidata.org/a.b.c>"));
+    ASSERT_EQ(p.getPosition(), 8u);
+    p.setInputStream(R"(wd:a\.)");
+    ASSERT_TRUE(p.prefixedName());
+    ASSERT_EQ(p.lastParseResult_, iri("<www.wikidata.org/a.>"));
+    ASSERT_EQ(p.getPosition(), 6u);
+    p.setInputStream(R"(wd:a\..)");
+    ASSERT_TRUE(p.prefixedName());
+    ASSERT_EQ(p.lastParseResult_, iri("<www.wikidata.org/a.>"));
+    ASSERT_EQ(p.getPosition(), 6u);
+
+    // Unescaped dots alone never form a local name, but an escaped one does.
+    for (std::string_view input : {"wd:.", "wd:...", "wd:. <y>", "wd:.;"}) {
+      p.setInputStream(input);
+      ASSERT_TRUE(p.prefixedName());
+      ASSERT_EQ(p.lastParseResult_, iri("<www.wikidata.org/>"));
+      ASSERT_EQ(p.getPosition(), 3u);
+    }
+    p.setInputStream(R"(wd:\..)");
+    ASSERT_TRUE(p.prefixedName());
+    ASSERT_EQ(p.lastParseResult_, iri("<www.wikidata.org/.>"));
+    ASSERT_EQ(p.getPosition(), 5u);
   }
+}
+
+// A `.` directly after a prefixed name in object position ends the statement,
+// for both the standard-compliant and the relaxed parser.
+TEST(RdfParserTest, dotDirectlyAfterPrefixedName) {
+  std::string input =
+      "@prefix ex: <http://x/> .\n"
+      "ex:a ex:b ex:c.\n"
+      "ex:d ex:e ex:f.g.";
+  auto defaultGraph = qlever::specialIds().at(DEFAULT_GRAPH_IRI);
+  auto expected = ::testing::ElementsAre(
+      TurtleTriple{iri("<http://x/a>"), iri("<http://x/b>"),
+                   iri("<http://x/c>"), defaultGraph},
+      TurtleTriple{iri("<http://x/d>"), iri("<http://x/e>"),
+                   iri("<http://x/f.g>"), defaultGraph});
+  Re2Parser re2Parser{encodedIriManager()};
+  EXPECT_THAT(parseAllTriples(re2Parser, input), expected);
+  CtreParser ctreParser{encodedIriManager()};
+  EXPECT_THAT(parseAllTriples(ctreParser, input), expected);
 }
 
 TEST(RdfParserTest, prefixID) {
