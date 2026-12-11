@@ -5,6 +5,8 @@
 #include <absl/strings/str_cat.h>
 #include <gtest/gtest.h>
 
+#include <tuple>
+
 #include "./util/GTestHelpers.h"
 #include "backports/StartsWithAndEndsWith.h"
 #include "global/Constants.h"
@@ -456,10 +458,10 @@ TEST(StringSortComparatorTest, IriWithoutClosingBracket) {
 TEST(StringSortComparatorTest, TransformPrefixRequiresPrimaryLevel) {
   using L = LocaleManagerBase::Level;
   auto test = [](const auto& comp) {
-    EXPECT_NO_THROW(comp.transformPrefix("<x/a", L::PRIMARY));
+    EXPECT_NO_THROW(std::ignore = comp.transformPrefix("<x/a", L::PRIMARY));
     for (auto level : {L::IDENTICAL, L::TOTAL}) {
       AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
-          comp.transformPrefix("<x/a", level),
+          std::ignore = comp.transformPrefix("<x/a", level),
           ::testing::HasSubstr("level == Level::PRIMARY"),
           ad_utility::Exception);
     }
