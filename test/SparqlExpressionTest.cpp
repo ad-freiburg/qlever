@@ -3558,9 +3558,7 @@ TEST(TripleComponentExpression, makeExpressionFromTripleComponent) {
   EXPECT_THAT(valueAs(make(date), ti<Id>),
               ::testing::Optional(Id::makeFromDate(date)));
 
-  // A plain string and a triple term cannot be converted.
-  AD_EXPECT_THROW_WITH_MESSAGE(make(TripleComponent{std::string{"abc"}}),
-                               ::testing::HasSubstr("plain string"));
+  // A triple term cannot be converted.
   TripleComponent tripleTerm{
       TripleComponent::TripleTerm{iri("<s>"), iri("<p>"), iri("<o>")}};
   AD_EXPECT_THROW_WITH_MESSAGE(make(tripleTerm),

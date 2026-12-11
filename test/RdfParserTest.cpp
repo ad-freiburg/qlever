@@ -194,9 +194,9 @@ TEST(RdfParserTest, prefixedName) {
     ASSERT_EQ(parser.getPosition(), size_t(3));
 
     parser.setInputStream("<wd.de> rest");
-    parser.lastParseResult_ = "comp1";
+    parser.lastParseResult_ = iri("<comp1>");
     ASSERT_FALSE(parser.prefixedName());
-    ASSERT_EQ(parser.lastParseResult_, "comp1");
+    ASSERT_EQ(parser.lastParseResult_, iri("<comp1>"));
     ASSERT_EQ(parser.getPosition(), 0u);
 
     parser.setInputStream("unregistered:bla");
@@ -273,9 +273,9 @@ TEST(RdfParserTest, prefixID) {
 
     s = "@prefxxix bla<www.bla.org/>.";
     p.setInputStream(s);
-    p.lastParseResult_ = "comp1";
+    p.lastParseResult_ = iri("<comp1>");
     ASSERT_FALSE(p.prefixID());
-    ASSERT_EQ(p.lastParseResult_, "comp1");
+    ASSERT_EQ(p.lastParseResult_, iri("<comp1>"));
     ASSERT_EQ(p.getPosition(), 0u);
   };
 

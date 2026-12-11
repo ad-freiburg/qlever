@@ -160,7 +160,8 @@ std::optional<size_t> findEndOfLastStatement(std::string_view input) {
 // _____________________________________________________________________________
 template <class Tokenizer_T>
 void TurtleParser<Tokenizer_T>::clear() {
-  lastParseResult_ = "";
+  lastParseResult_ = TripleComponent{};
+  lastToken_.clear();
 
   activeSubject_ = TripleComponent::Iri::fromIriref("<>");
   activePredicate_ = TripleComponent::Iri::fromIriref("<>");
@@ -612,7 +613,7 @@ bool TurtleParser<T>::numericLiteral() {
 template <class T>
 bool TurtleParser<T>::integer() {
   if (parseTerminal<TurtleTokenId::Integer>()) {
-    parseIntegerConstant(lastParseResult_.getString());
+    parseIntegerConstant(lastToken_);
     return true;
   } else {
     return false;
@@ -623,7 +624,7 @@ bool TurtleParser<T>::integer() {
 template <class T>
 bool TurtleParser<T>::decimal() {
   if (parseTerminal<TurtleTokenId::Decimal>()) {
-    parseDoubleConstant(lastParseResult_.getString());
+    parseDoubleConstant(lastToken_);
     return true;
   } else {
     return false;
@@ -634,7 +635,7 @@ bool TurtleParser<T>::decimal() {
 template <class T>
 bool TurtleParser<T>::doubleParse() {
   if (parseTerminal<TurtleTokenId::Double>()) {
-    parseDoubleConstant(lastParseResult_.getString());
+    parseDoubleConstant(lastToken_);
     return true;
   } else {
     return false;
@@ -725,7 +726,7 @@ bool TurtleParser<T>::rdfLiteralImpl(bool allowMultilineLiterals) {
   // additional allocation for every single literal in the input.
   auto literal = std::move(lastParseResult_.getLiteral());
   if (langtag()) {
-    literal.addLanguageTag(lastParseResult_.getString());
+    literal.addLanguageTag(lastToken_);
     lastParseResult_ = std::move(literal);
   } else if (skip<TurtleTokenId::DoubleCircumflex>() && check(iri())) {
     literalAndDatatypeToTripleComponentImpl(std::move(literal),
@@ -991,7 +992,7 @@ bool TurtleParser<T>::prefixedName() {
     parseTerminal<TurtleTokenId::PnLocal, false>();
   }
   lastParseResult_ = TripleComponent::Iri::fromPrefixAndSuffix(
-      expandPrefix(activePrefix_), lastParseResult_.getString());
+      expandPrefix(activePrefix_), lastToken_);
   return true;
 }
 
@@ -1010,7 +1011,7 @@ bool TurtleParser<T>::parseTerminal() {
   }
   auto [success, word] = tok_.template getNextToken<terminal>();
   if (success) {
-    lastParseResult_ = word;
+    lastToken_ = word;
     return true;
   } else {
     return false;
@@ -1069,10 +1070,9 @@ bool TurtleParser<T>::blankNodeLabel() {
     // with the same label from different files are treated as different, but
     // blank nodes with the same label from the same file (even when parsed in
     // parallel) are treated as the same.
-    lastParseResult_ = BlankNode{
-        false,
-        absl::StrCat(fileBlankNodePrefix_, "_",
-                     std::string_view{lastParseResult_.getString()}.substr(2))};
+    lastParseResult_ =
+        BlankNode{false, absl::StrCat(fileBlankNodePrefix_, "_",
+                                      std::string_view{lastToken_}.substr(2))};
   }
   return res;
 }
@@ -1092,9 +1092,8 @@ template <class T>
 bool TurtleParser<T>::pnameNS() {
   if (parseTerminal<TurtleTokenId::PnameNS>()) {
     // this also includes a ":" which we do not need, hence the "-1"
-    activePrefix_ = lastParseResult_.getString().substr(
-        0, lastParseResult_.getString().size() - 1);
-    lastParseResult_ = "";
+    activePrefix_ = lastToken_.substr(0, lastToken_.size() - 1);
+    lastToken_.clear();
     return true;
   } else {
     return false;
@@ -1156,7 +1155,7 @@ bool TurtleParser<T>::pnameLnRelaxed() {
   // TODO<joka921>: Is it allowed to have no space between triples and the
   // dots? In this case we have to check something here.
   activePrefix_ = view.substr(0, pos);
-  lastParseResult_ = view.substr(pos + 1, posEnd - (pos + 1));
+  lastToken_ = view.substr(pos + 1, posEnd - (pos + 1));
   // we do not remove the whitespace or the ,; since they are needed
   tok_.remove_prefix(posEnd);
   return true;
@@ -1210,7 +1209,7 @@ bool TurtleParser<T>::iriref() {
         return false;
       }
     }
-    resolveIri(lastParseResult_.getString());
+    resolveIri(lastToken_);
     return true;
   }
 }

@@ -2996,7 +2996,6 @@ ExpressionPtr Visitor::visit(Parser::PrimaryExpressionContext* ctx) {
         RdfStringParser<TurtleParser<TokenizerCtre>>::parseTripleObject(
             visit(ctx->rdfLiteral()));
     AD_CORRECTNESS_CHECK(!tripleComponent.isIri() &&
-                         !tripleComponent.isString() &&
                          !tripleComponent.isBlankNode());
     if (tripleComponent.isLiteral()) {
       return make_unique<StringLiteralExpression>(tripleComponent.getLiteral());

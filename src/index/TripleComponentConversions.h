@@ -114,8 +114,6 @@ using IdOrLocalVocabEntry = std::variant<Id, LocalVocabEntry>;
   }
   if (tripleComponent.isVariable()) {
     return tripleComponent.getVariable().name();
-  } else if (tripleComponent.isString()) {
-    return tripleComponent.getString();
   } else if (tripleComponent.isBlankNode()) {
     return tripleComponent.getBlankNode().toSparql();
   } else if (tripleComponent.isLiteral()) {
