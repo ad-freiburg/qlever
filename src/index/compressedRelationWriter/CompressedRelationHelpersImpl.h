@@ -19,6 +19,7 @@
 
 #include "backports/algorithm.h"
 #include "backports/numeric.h"
+#include "engine/idTable/rowMajorSort/CompareIds.h"
 #include "index/KeyOrder.h"
 #include "index/compressedRelationWriter/CompressedRelationWriter.h"
 #include "util/Algorithm.h"
@@ -75,6 +76,19 @@ inline constexpr auto pickBitsOfColumns =
 // any payload columns). The comparison is performed on the bits of the `Id`s,
 // see `pickBitsOfColumns` above.
 struct ComparatorForConstCol0 {
+  // The columns whose bits are compared. As for `SortTriple`, declaring them
+  // has the effect that the twin sorters of the permutation writer (a
+  // `CompressedExternalIdTableSorter` with this comparator) sort their blocks
+  // with the much faster `rowMajorSort::sortIdTable` (see `BlockSorterFor` and
+  // `RowMajorBlockSorter`), so they must describe exactly the order of the
+  // comparison below. For the details, see
+  // `ad_utility::rowMajorSort::hasRowMajorKeyColumns`. The constant column
+  // `c0Idx` is added as the last key, so that the keys of a table without
+  // payload columns are complete rows (which an `Unstable` `sortIdTable` sorts
+  // without the index of the row, and therefore more efficiently).
+  using RowMajorCompareId = ad_utility::rowMajorSort::CompareIdsByBits;
+  static constexpr std::array<size_t, 4> rowMajorKeyColumns{
+      c1Idx, c2Idx, ADDITIONAL_COLUMN_GRAPH_ID, c0Idx};
   template <typename A, typename B>
   constexpr bool operator()(const A& a, const B& b) const {
     auto pickBits = pickBitsOfColumns<c1Idx, c2Idx, ADDITIONAL_COLUMN_GRAPH_ID>;
