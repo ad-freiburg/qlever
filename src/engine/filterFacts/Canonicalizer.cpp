@@ -9,7 +9,11 @@
 
 #include "engine/filterFacts/Canonicalizer.h"
 
+#include <cmath>
+
+#include "engine/sparqlExpressions/NaryExpression.h"
 #include "engine/sparqlExpressions/QueryRewriteExpressionHelpers.h"
+#include "engine/sparqlExpressions/RelationalExpressionHelpers.h"
 #include "engine/sparqlExpressions/RelationalExpressions.h"
 #include "engine/sparqlExpressions/SparqlExpression.h"
 #include "parser/ParsedQuery.h"
@@ -201,23 +205,21 @@ std::optional<std::vector<double>> getNumbers(
   return numbers;
 }
 
-// Return the canonical form of a single conjunct: `distance < number` and
-// `distance <= number` become a `DistanceComparison`, everything else is
-// `Opaque`.
-std::variant<DistanceComparison, Opaque> toCanonicalForm(
+// Return `distance < number` and `distance <= number` as a
+// `DistanceComparison`, and `std::nullopt` for every other expression.
+std::optional<DistanceComparison> toDistanceComparison(
     const SparqlExpression& expression, const Definitions& defs) {
-  // Match `distance op number` for a distance in a unit of length, return
-  // `Opaque` for every other expression.
+  // Match `distance op number` for a distance in a unit of length.
   auto op = sparqlExpression::getComparison(expression);
   if (op != Comparison::LT && op != Comparison::LE) {
-    return Opaque{};
+    return std::nullopt;
   }
   auto call = sparqlExpression::getGeoDistanceExpressionParameters(
       resolve(*expression.children()[0], defs));
   auto numbers = getNumbers(*expression.children()[1], defs);
   if (!call.has_value() || !ad_utility::detail::isLengthUnit(call->unit_) ||
       !numbers.has_value() || numbers->size() != 1) {
-    return Opaque{};
+    return std::nullopt;
   }
 
   // Convert the number from the unit of the distance to meters.
@@ -233,6 +235,128 @@ std::variant<DistanceComparison, Opaque> toCanonicalForm(
                 1000;
   return DistanceComparison{Distance{call->left_, call->right_}, op.value(),
                             meters};
+}
+
+// Return `variable op number` as a `VariableComparison`, also when the number
+// is on the left (then the comparison is turned around), and `std::nullopt`
+// for every other expression. The variable is not replaced by its definition,
+// because the comparison holds for the variable however it is bound.
+std::optional<VariableComparison> toVariableComparison(
+    const SparqlExpression& expression, const Definitions& defs) {
+  auto op = sparqlExpression::getComparison(expression);
+  if (!op.has_value()) {
+    return std::nullopt;
+  }
+  // Return `variableSide comparison numberSide` if `variableSide` is a
+  // variable and `numberSide` is a single number.
+  auto match = [&defs](
+                   const SparqlExpression& variableSide,
+                   const SparqlExpression& numberSide,
+                   Comparison comparison) -> std::optional<VariableComparison> {
+    auto variable = variableSide.getVariableOrNullopt();
+    auto numbers = getNumbers(numberSide, defs);
+    // A comparison with NaN stays `Opaque`, because NaN cannot be sorted with
+    // other numbers.
+    if (!variable.has_value() || !numbers.has_value() || numbers->size() != 1 ||
+        std::isnan(numbers->front())) {
+      return std::nullopt;
+    }
+    return VariableComparison{std::move(variable).value(), comparison,
+                              numbers->front()};
+  };
+  const SparqlExpression& left = *expression.children()[0];
+  const SparqlExpression& right = *expression.children()[1];
+  if (auto result = match(left, right, op.value())) {
+    return result;
+  }
+  return match(right, left,
+               sparqlExpression::getComparisonForSwappedArguments(op.value()));
+}
+
+// Append the comparisons of `expression` to `comparisons` and return true if it
+// is a comparison of a variable with a number (but not `!=`), an `IN` of a
+// variable with numbers, or an `||` of such expressions. Return false for every
+// other expression.
+bool collectComparisons(const SparqlExpression& expression,
+                        const Definitions& defs,
+                        std::vector<VariableComparison>& comparisons) {
+  if (sparqlExpression::isOrExpression(expression)) {
+    return ql::ranges::all_of(
+        expression.children(), [&defs, &comparisons](const auto& child) {
+          return collectComparisons(*child, defs, comparisons);
+        });
+  }
+  if (auto comparison = toVariableComparison(expression, defs)) {
+    if (comparison->op_ == Comparison::NE) {
+      return false;
+    }
+    comparisons.push_back(std::move(comparison).value());
+    return true;
+  }
+  // `?x IN (1, 2)` has the children `?x`, `1`, and `2`.
+  if (dynamic_cast<const sparqlExpression::InExpression*>(&expression)) {
+    auto variable = expression.children()[0]->getVariableOrNullopt();
+    if (!variable.has_value()) {
+      return false;
+    }
+    for (const auto& child : expression.children().subspan(1)) {
+      auto numbers = getNumbers(*child, defs);
+      if (!numbers.has_value() || numbers->size() != 1 ||
+          std::isnan(numbers->front())) {
+        return false;
+      }
+      comparisons.push_back(VariableComparison{variable.value(), Comparison::EQ,
+                                               numbers->front()});
+    }
+    return true;
+  }
+  return false;
+}
+
+// Return `expression` as a `VariableComparisonDisjunction` if it is one of the
+// expressions of `collectComparisons` on a single variable, or the negation
+// (`!`) of one. Return `std::nullopt` for every other expression.
+std::optional<VariableComparisonDisjunction> toVariableComparisonDisjunction(
+    const SparqlExpression& expression, const Definitions& defs) {
+  VariableComparisonDisjunction result;
+  const SparqlExpression* inner = &expression;
+  if (sparqlExpression::isUnaryNegateExpression(expression)) {
+    result.isNegated_ = true;
+    inner = expression.children()[0].get();
+  }
+  // `?x IN ()` has no comparisons. It is always false and stays `Opaque`.
+  if (!collectComparisons(*inner, defs, result.comparisons_) ||
+      result.comparisons_.empty()) {
+    return std::nullopt;
+  }
+  // All comparisons must have the same variable, unlike `?x > 5 || ?y < 3`.
+  const Variable& variable = result.comparisons_.front().variable_;
+  if (!ql::ranges::all_of(result.comparisons_,
+                          [&variable](const VariableComparison& comparison) {
+                            return comparison.variable_ == variable;
+                          })) {
+    return std::nullopt;
+  }
+  return result;
+}
+
+// Return the canonical form of a single conjunct: one of the comparisons
+// above, or `Opaque` for every other expression. A distance is tried first, so
+// that `?d < 500` for `BIND(geof:distance(?a, ?b) AS ?d)` stays a distance. A
+// single comparison is tried before a disjunction, so that it stays one.
+std::variant<DistanceComparison, VariableComparison,
+             VariableComparisonDisjunction, Opaque>
+toCanonicalForm(const SparqlExpression& expression, const Definitions& defs) {
+  if (auto comparison = toDistanceComparison(expression, defs)) {
+    return std::move(comparison).value();
+  }
+  if (auto comparison = toVariableComparison(expression, defs)) {
+    return std::move(comparison).value();
+  }
+  if (auto disjunction = toVariableComparisonDisjunction(expression, defs)) {
+    return std::move(disjunction).value();
+  }
+  return Opaque{};
 }
 
 }  // namespace

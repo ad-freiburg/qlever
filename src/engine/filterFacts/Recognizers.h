@@ -34,6 +34,16 @@ struct DistanceBound {
 // the pairs at exactly its maximum distance).
 std::optional<DistanceBound> recognizeDistanceBound(const Conjunct& conjunct);
 
+// Recognize every condition on the numbers of one variable as a
+// `VariableComparisonDisjunction`: a single comparison `?x > c` as `{?x > c}`,
+// `?x != c` as the negation of `{?x = c}`, and a disjunction as it is.
+//
+// NOTE: In SPARQL, a comparison with a number is a type error if `?x` is not a
+// number, and `!=` may even be true then. So the result only describes a
+// variable whose values are numbers, like the values of a raster band.
+std::optional<VariableComparisonDisjunction>
+recognizeVariableComparisonDisjunction(const Conjunct& conjunct);
+
 }  // namespace filterFacts
 
 #endif  // QLEVER_SRC_ENGINE_FILTERFACTS_RECOGNIZERS_H

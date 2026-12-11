@@ -239,7 +239,7 @@ TEST(FilterFactsCanonicalizer, Opaque) {
 
   // A left side that is not a distance in a unit of length.
   expectOpaque("geof:metricDistance(?ga, ?gb) + 1 <= 500");
-  expectOpaque("?a <= 500");
+  expectOpaque("STRLEN(?a) <= 500");
   expectOpaque("geof:distance(?ga, ?gb, unit:M2) <= 500");
 
   // No comparison, or a comparison inside `||`.
