@@ -33,6 +33,7 @@
 #include "engine/QueryExecutionContext.h"
 #include "engine/QueryExecutionTree.h"
 #include "engine/QueryRewriteUtils.h"
+#include "engine/filterFacts/Canonicalizer.h"
 #include "engine/operation/Bind.h"
 #include "engine/operation/CartesianProductJoin.h"
 #include "engine/operation/CountAvailablePredicates.h"
@@ -302,9 +303,12 @@ SubtreePlanVec QueryPlanner::optimize(
     const std::optional<ad_utility::HashSet<Variable>>&
         variablesOfLeftSideOfOptional) {
   // Split each FILTER with a conjunct that is a fact (e.g. a maximum
-  // distance) into its conjuncts, so that the fact can be rewritten on its
-  // own (e.g. to a `SpatialJoin`).
-  splitFiltersWithFacts(rootPattern->_filters);
+  // distance, also one given by a `VALUES` or `BIND` clause of the group) into
+  // its conjuncts, so that the fact can be rewritten on its own (e.g. to a
+  // `SpatialJoin`).
+  rewriteFiltersWithFacts(
+      rootPattern->_filters,
+      filterFacts::collectDefinitions(rootPattern->_graphPatterns));
   QueryPlanner::GraphPatternPlanner optimizer{*this, rootPattern};
   for (auto& child : rootPattern->_graphPatterns) {
     child.visit([&optimizer](auto& arg) {
