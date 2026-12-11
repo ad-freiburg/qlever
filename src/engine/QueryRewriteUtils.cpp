@@ -4,14 +4,17 @@
 
 #include "engine/QueryRewriteUtils.h"
 
+#include <functional>
 #include <stdexcept>
 
 #include "engine/QueryExecutionTree.h"
 #include "engine/filterFacts/Recognizers.h"
 #include "engine/operation/SpatialJoin.h"
 #include "engine/operation/Values.h"
+#include "engine/sparqlExpressions/LiteralExpression.h"
 #include "engine/sparqlExpressions/QueryRewriteExpressionHelpers.h"
 #include "engine/sparqlExpressions/RelationalExpressions.h"
+#include "engine/sparqlExpressions/TripleComponentExpression.h"
 
 namespace {
 
@@ -118,27 +121,66 @@ std::shared_ptr<SpatialJoin> rewriteFilterToSpatialJoin(
       std::move(left.child_), std::move(right.child_), true);
 }
 
+namespace {
+
+// Return a FILTER that is equivalent to `bound`, namely
+// `geof:metricDistance(a, b) <= maxMeters`.
+SparqlFilter distanceBoundToFilter(const filterFacts::DistanceBound& bound) {
+  using namespace sparqlExpression;
+  // The operands of a `DistanceBound` are variables, literals or `Id`s (see
+  // `getGeoDistanceExpressionParameters`), so no `EncodedIriManager` is needed.
+  auto expression =
+      std::make_unique<LessEqualExpression>(LessEqualExpression::Children{
+          makeMetricDistExpression(
+              makeExpressionFromTripleComponent(bound.distance_.a_, nullptr),
+              makeExpressionFromTripleComponent(bound.distance_.b_, nullptr)),
+          std::make_unique<IdExpression>(
+              Id::makeFromDouble(bound.maxMeters_))});
+  auto descriptor =
+      absl::StrCat("geof:metricDistance(", bound.distance_.a_.toString(), ", ",
+                   bound.distance_.b_.toString(), ") <= ", bound.maxMeters_);
+  return SparqlFilter{
+      SparqlExpressionPimpl{std::move(expression), std::move(descriptor)}};
+}
+
+}  // namespace
+
 // _____________________________________________________________________________
-void splitFiltersWithFacts(qlm::vector<SparqlFilter>& filters) {
+void rewriteFiltersWithFacts(qlm::vector<SparqlFilter>& filters,
+                             const filterFacts::Definitions& defs) {
   qlm::vector<SparqlFilter> result{filters.get_allocator()};
   for (auto& filter : filters) {
-    auto conjuncts = filterFacts::canonicalize(filter.expression_);
-    bool hasFact = ql::ranges::any_of(conjuncts, [](const auto& conjunct) {
-      return filterFacts::recognizeDistanceBound(conjunct).has_value();
-    });
-
-    // Split the FILTER only if one of its conjuncts is a fact.
+    // Recognize the `DistanceBound` of each conjunct of `filter`. Keep a
+    // FILTER without any as it is.
     //
-    // NOTE: This is for efficiency, not for correctness. Splitting every
-    // FILTER would also be correct (a FILTER holds iff all its conjuncts
-    // hold), but each conjunct would then become its own `Filter` operation
-    // and its own filter in the query planning, without any rewrite.
-    if (conjuncts.size() > 1 && hasFact) {
-      for (auto& conjunct : conjuncts) {
+    // NOTE: Keeping such a FILTER unsplit is for efficiency, not for
+    // correctness. Splitting every FILTER would also be correct (a FILTER
+    // holds iff all its conjuncts hold), but each conjunct would then become
+    // its own `Filter` operation and its own filter in the query planning,
+    // without any rewrite.
+    auto conjuncts = filterFacts::canonicalize(filter.expression_, defs);
+    auto bounds = ::ranges::to<std::vector>(
+        conjuncts | ql::views::transform(&filterFacts::recognizeDistanceBound));
+    if (ql::ranges::all_of(bounds, std::logical_not{})) {
+      result.push_back(std::move(filter));
+      continue;
+    }
+
+    // Split `filter` into its conjuncts. Replace a conjunct whose fact needs
+    // the definitions by an equivalent FILTER without them, which can be
+    // rewritten on its own.
+    for (auto&& [conjunct, bound] : ::ranges::views::zip(conjuncts, bounds)) {
+      // The `conjunct` is not an `&&`, so its canonical form without the
+      // definitions has exactly one conjunct.
+      bool needsDefinitions =
+          bound.has_value() &&
+          !filterFacts::recognizeDistanceBound(
+              filterFacts::canonicalize(conjunct.expression_)[0]);
+      if (needsDefinitions) {
+        result.push_back(distanceBoundToFilter(bound.value()));
+      } else {
         result.push_back(SparqlFilter{std::move(conjunct.expression_)});
       }
-    } else {
-      result.push_back(std::move(filter));
     }
   }
   filters = std::move(result);
