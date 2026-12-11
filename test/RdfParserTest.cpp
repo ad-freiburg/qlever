@@ -265,14 +265,26 @@ TEST(RdfParserTest, prefixedName) {
     ASSERT_TRUE(p.prefixedName());
     ASSERT_EQ(p.lastParseResult_, iri("<www.wikidata.org/a.b.c>"));
     ASSERT_EQ(p.getPosition(), 8u);
-    p.setInputStream("wd:.");
-    ASSERT_TRUE(p.prefixedName());
-    ASSERT_EQ(p.lastParseResult_, iri("<www.wikidata.org/>"));
-    ASSERT_EQ(p.getPosition(), 3u);
     p.setInputStream(R"(wd:a\.)");
     ASSERT_TRUE(p.prefixedName());
     ASSERT_EQ(p.lastParseResult_, iri("<www.wikidata.org/a.>"));
     ASSERT_EQ(p.getPosition(), 6u);
+    p.setInputStream(R"(wd:a\..)");
+    ASSERT_TRUE(p.prefixedName());
+    ASSERT_EQ(p.lastParseResult_, iri("<www.wikidata.org/a.>"));
+    ASSERT_EQ(p.getPosition(), 6u);
+
+    // Unescaped dots alone never form a local name, but an escaped one does.
+    for (std::string_view input : {"wd:.", "wd:...", "wd:. <y>", "wd:.;"}) {
+      p.setInputStream(input);
+      ASSERT_TRUE(p.prefixedName());
+      ASSERT_EQ(p.lastParseResult_, iri("<www.wikidata.org/>"));
+      ASSERT_EQ(p.getPosition(), 3u);
+    }
+    p.setInputStream(R"(wd:\..)");
+    ASSERT_TRUE(p.prefixedName());
+    ASSERT_EQ(p.lastParseResult_, iri("<www.wikidata.org/.>"));
+    ASSERT_EQ(p.getPosition(), 5u);
   }
 }
 

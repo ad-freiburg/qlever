@@ -1153,19 +1153,24 @@ bool TurtleParser<T>::pnameLnRelaxed() {
     // make tests work
     posEnd = view.size();
   }
+  auto localName = view.substr(pos + 1, posEnd - (pos + 1));
   // A local name may contain a `.`, but it must not end with one (see
   // `PN_LOCAL` in the Turtle grammar), unless that `.` is escaped. A trailing
-  // `.` is the end of the statement instead, as in `ex:s ex:p ex:o.`.
+  // `.` is the end of the statement instead, as in `ex:s ex:p ex:o.`. In
+  // particular, a local name never consists of a single unescaped `.`.
   // NOTE: An escaped backslash is illegal in a prefixed name, so a `\` in
   // front of a `.` always escapes it.
-  while (posEnd > pos + 1 && view[posEnd - 1] == '.' &&
-         view[posEnd - 2] != '\\') {
-    --posEnd;
+  auto endsWithUnescapedDot = [](std::string_view s) {
+    return ql::ends_with(s, '.') &&
+           !ql::ends_with(s.substr(0, s.size() - 1), '\\');
+  };
+  while (endsWithUnescapedDot(localName)) {
+    localName.remove_suffix(1);
   }
   activePrefix_ = view.substr(0, pos);
-  lastParseResult_ = view.substr(pos + 1, posEnd - (pos + 1));
+  lastParseResult_ = localName;
   // we do not remove the whitespace or the ,; since they are needed
-  tok_.remove_prefix(posEnd);
+  tok_.remove_prefix(pos + 1 + localName.size());
   return true;
 }
 
