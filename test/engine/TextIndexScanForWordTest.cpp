@@ -470,6 +470,15 @@ TEST(TextIndexScanForWord, KnownEmpty) {
   TextIndexScanForWord s2{qec, Variable{"?text1"}, "nonExistentWord"};
   ASSERT_TRUE(s2.knownEmptyResult());
 
+  // Computing the (empty) results must work as well, in particular for a word
+  // that is not a prefix (which used to fail, because the empty result of the
+  // index had no column for the score).
+  for (auto* scan : {&s1, &s2}) {
+    auto result = scan->computeResultOnlyForTesting();
+    EXPECT_EQ(result.idTableView().size(), 0);
+    EXPECT_EQ(result.idTableView().numColumns(), scan->getResultWidth());
+  }
+
   TextIndexScanForWord s3{qec, Variable{"?text1"}, "test"};
   ASSERT_TRUE(!s3.knownEmptyResult());
 

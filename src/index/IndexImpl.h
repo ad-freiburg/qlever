@@ -582,9 +582,10 @@ class IndexImpl {
   // Returns a set of [textRecord, term] pairs where the term is contained in
   // the textRecord. The term can be either the wordOrPrefix itself or a word
   // that has wordOrPrefix as a prefix. Returned IdTable has columns:
-  // textRecord, word. Sorted by textRecord. If several blocks have to be
-  // merged, they are sorted using the `sortConfig`, the cancellation handle of
-  // which is also checked once per block.
+  // textRecord, word, score (also if there are no postings). Sorted by
+  // textRecord. If several blocks have to be merged, they are sorted using the
+  // `sortConfig`, the cancellation handle of which is also checked once per
+  // block.
   IdTable getWordPostingsForTerm(
       const std::string& wordOrPrefix,
       const ad_utility::AllocatorWithLimit<Id>& allocator,
