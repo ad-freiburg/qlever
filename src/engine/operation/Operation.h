@@ -640,16 +640,6 @@ class Operation : public std::enable_shared_from_this<Operation> {
   virtual std::unique_ptr<Operation> cloneWithNewChildren(
       qlm::vector<std::shared_ptr<QueryExecutionTree>> children) const;
 
- protected:
-  /**
-   * @brief Compute and return the columns on which the result will be sorted
-   * @return The columns on which the result will be sorted.
-   */
-  [[nodiscard]] virtual qlm::vector<ColumnIndex> resultSortedOn() const = 0;
-
-  // get access to the generated warnings of this operation.
-  const ThreadsafeWarnings& getWarnings() const { return warnings_; }
-
   // Check if the cancellation flag has been set and throw an exception if
   // that's the case. This will be called at strategic places on code that
   // potentially can take a (too) long time. This function is designed to be
@@ -667,6 +657,16 @@ class Operation : public std::enable_shared_from_this<Operation> {
       ad_utility::source_location location = AD_CURRENT_SOURCE_LOC()) const {
     return [this, location]() { checkCancellation(location); };
   }
+
+ protected:
+  /**
+   * @brief Compute and return the columns on which the result will be sorted
+   * @return The columns on which the result will be sorted.
+   */
+  [[nodiscard]] virtual qlm::vector<ColumnIndex> resultSortedOn() const = 0;
+
+  // get access to the generated warnings of this operation.
+  const ThreadsafeWarnings& getWarnings() const { return warnings_; }
 
   // Get the mapping from variables to column indices. This mapping may only be
   // used internally, because the actually visible variables might be different

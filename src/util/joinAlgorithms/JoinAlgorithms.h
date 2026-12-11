@@ -1402,6 +1402,9 @@ struct BlockZipperJoinImplCRTP {
     AD_CORRECTNESS_CHECK(blockStatus == BlockStatus::allFilled);
     joinWithUndefBlocks(blockStatus, equalToCurrentElLeft,
                         equalToCurrentElRight);
+    // Flush the rows that were just added (they refer to the current blocks,
+    // which are deleted before the next automatic `flush`).
+    compatibleRowAction_.flush();
     finishPreviousLeftRows();
     if (!currentBlocksLeft.empty()) {
       removeEqualToCurrentEl(currentBlocksLeft, currentEl);
@@ -1488,8 +1491,13 @@ struct BlockZipperJoinImplCRTP {
   // and all blocks that have not been read yet) with all rows of the
   // `undefBlocks` from the other side, and consume the `side`. If `sideIsLeft`
   // is true, the `side` is the left input, otherwise the right input.
+  // Without `undefBlocks`, the `side` is not consumed: for an optional join,
+  // the remaining rows from the left are then added by `fillWithAllFromLeft`.
   template <bool sideIsLeft, Side S, Blocks B>
   void consumeRemainingBlocks(S& side, const B& undefBlocks) {
+    if (undefBlocks.empty()) {
+      return;
+    }
     for (const auto& block : side.currentBlocks_) {
       auto [beginRowIdx, endRowIdx] = block.getIndices();
       addPairsWithUndefBlocks<sideIsLeft>(block.fullBlock(), beginRowIdx,
