@@ -342,15 +342,18 @@ inline std::vector<std::pair<RandomIt, RandomIt>> getRangesForBool(
 }
 
 // Helper function: Sort the non-overlapping ranges in `input` by the first
-// element, remove the empty ranges, and merge  directly adjacent ranges
+// element. If `removeEmptyRanges` is true, also remove the empty ranges and
+// merge directly adjacent ranges. Otherwise, adjacent ranges are kept apart:
+// the prefilter on block boundaries needs them, e.g. for a block from `true` to
+// "1", the ranges for `= true` are adjacent but the block may contain "0".
 template <typename RandomIt>
 auto simplifyRanges(std::vector<std::pair<RandomIt, RandomIt>> input,
                     bool removeEmptyRanges = true) {
-  if (removeEmptyRanges) {
-    // Eliminate empty ranges
-    ql::erase_if(input, [](const auto& p) { return p.first == p.second; });
+  ql::ranges::sort(input);
+  if (!removeEmptyRanges) {
+    return input;
   }
-  std::sort(input.begin(), input.end());
+  ql::erase_if(input, [](const auto& p) { return p.first == p.second; });
   if (input.empty()) {
     return input;
   }

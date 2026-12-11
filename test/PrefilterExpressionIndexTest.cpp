@@ -407,6 +407,11 @@ class PrefilterExpressionOnMetadataTest : public ::testing::Test {
   const CompressedBlockMetadata bBool4 = makeBlock(oneId, oneId);
   const std::vector<CompressedBlockMetadata> boolBlocks = {bBool1, bBool2,
                                                            bBool3, bBool4};
+  // Blocks whose first and last ID are equal booleans of different spellings,
+  // with a value of the other boolean in between.
+  const CompressedBlockMetadata bBoolFalseToZero = makeBlock(falseId, zeroId);
+  const CompressedBlockMetadata bBoolTrueToOne = makeBlock(trueId, oneId);
+  const CompressedBlockMetadata bBoolOnes = makeBlock(oneId, oneId);
   const CompressedBlockMetadata bNegDouble1 =
       makeBlock(DoubleId(0.5), DoubleId(2.5));
   const CompressedBlockMetadata bNegDouble2 =
@@ -872,6 +877,16 @@ TEST_F(PrefilterExpressionOnMetadataTest, testZeroOrOneBooleans) {
   makeTestNegativeBoundary(eq(oneId), boolBlocks, trueBlocks());
   makeTestNegativeBoundary(gt(falseId), boolBlocks, trueBlocks());
   makeTestNegativeBoundary(neq(falseId), boolBlocks, trueBlocks());
+
+  // `NOT IN` prefilters the complement of `=`. The adjacent ranges for `=` in
+  // the two parts of a block must not be merged, the block may contain the
+  // other boolean. With fewer than three blocks, all blocks are returned.
+  makeTestNegativeBoundary(inExpr({trueId}, true),
+                           {bBool1, bBool2, bBoolTrueToOne},
+                           {bBool1, bBoolTrueToOne});
+  makeTestNegativeBoundary(inExpr({falseId}, true),
+                           {bBool1, bBoolFalseToZero, bBoolOnes},
+                           {bBoolFalseToZero, bBoolOnes});
 }
 
 //______________________________________________________________________________
