@@ -16,6 +16,7 @@
 #include <functional>
 #include <iterator>
 #include <limits>
+#include <random>
 #include <range/v3/range/conversion.hpp>
 #include <range/v3/view/drop.hpp>
 #include <range/v3/view/stride.hpp>
@@ -29,6 +30,7 @@
 #include "util/Exception.h"
 #include "util/ParallelExecutor.h"
 #include "util/Random.h"
+#include "util/TransparentFunctors.h"
 #include "util/Views.h"
 #include "util/blockSort/BoostSortHeaders.h"
 
@@ -66,14 +68,15 @@ template <typename T, typename Less>
 qlm::vector<T> chooseSplitters(ql::span<const T> rows, size_t numBuckets,
                                Less less, const qlm::Allocator<T>& allocator) {
   AD_CORRECTNESS_CHECK(!rows.empty() && numBuckets > 0);
-  SlowRandomIntGenerator<size_t> randomIndex{0, rows.size() - 1,
-                                             RandomSeed::make(42)};
+  FastRandomIntGenerator<uint64_t> random{RandomSeed::make(42)};
+  std::uniform_int_distribution<size_t> randomIndex{0, rows.size() - 1};
   const size_t numSamples = numBuckets * NUM_SAMPLES_PER_SPLITTER;
   qlm::vector<T> sample{allocator};
   sample.reserve(numSamples);
-  std::generate_n(std::back_inserter(sample), numSamples,
-                  [&rows, &randomIndex]() { return rows[randomIndex()]; });
-  ql::ranges::sort(sample, less);
+  std::generate_n(
+      std::back_inserter(sample), numSamples,
+      [&rows, &randomIndex, &random]() { return rows[randomIndex(random)]; });
+  boost::sort::pdqsort(sample.begin(), sample.end(), less);
   return sample | ::ranges::views::drop(NUM_SAMPLES_PER_SPLITTER) |
          ::ranges::views::stride(NUM_SAMPLES_PER_SPLITTER) |
          ::ranges::to<qlm::vector>(allocator);
@@ -170,13 +173,14 @@ inline BucketLayout computeBucketLayout(const PerChunkAndBucket& histograms) {
 
 // The state of one call of `sampleSortInParallel` (see there), whose passes
 // are the member functions.
-template <typename T, typename Less>
+template <typename T, typename Less, typename CheckCancellation>
 class SampleSorter {
  private:
   ql::span<T> rows_;
   ql::span<T> scratch_;
   ql::span<BucketIndex> buckets_;
   Less less_;
+  CheckCancellation checkCancellation_;
   ql::any_io_executor executor_;
   size_t numThreads_;
   qlm::Allocator<size_t> allocator_;
@@ -189,11 +193,13 @@ class SampleSorter {
   SampleSorter(ql::span<T> rows, ql::span<T> scratch,
                ql::span<BucketIndex> buckets, Less less,
                ql::any_io_executor executor, size_t numThreads,
-               const qlm::Allocator<T>& allocator)
+               const qlm::Allocator<T>& allocator,
+               CheckCancellation checkCancellation)
       : rows_{rows},
         scratch_{scratch},
         buckets_{buckets},
         less_{std::move(less)},
+        checkCancellation_{std::move(checkCancellation)},
         executor_{std::move(executor)},
         numThreads_{numThreads},
         allocator_{allocator},
@@ -249,15 +255,20 @@ class SampleSorter {
   // Pass 3: sort each bucket of the `scratch_` (see the `layout`) and copy it
   // back to the same position of the `rows_`. Runs one task per bucket. The
   // largest buckets are sorted first, so that the work is balanced well
-  // between the threads.
+  // between the threads. Each task first calls `checkCancellation_`. If that
+  // throws, the buckets that have not been started yet are skipped (see
+  // `runIndexedTasksOnExecutor`), and the exception is rethrown.
   void sortBucketsAndCopyBack(const BucketLayout& layout) {
     auto largestFirst = integerRange(layout.numBuckets()) |
                         ::ranges::to<qlm::vector>(allocator_);
-    ql::ranges::sort(largestFirst, std::greater<>{},
-                     [&layout](size_t b) { return layout.bucketSize(b); });
+    boost::sort::pdqsort(largestFirst.begin(), largestFirst.end(),
+                         [&layout](size_t a, size_t b) {
+                           return layout.bucketSize(a) > layout.bucketSize(b);
+                         });
     runIndexedTasksOnExecutor(
         executor_, numThreads_, layout.numBuckets(),
         [this, &largestFirst, &layout](size_t taskIdx) {
+          checkCancellation_();
           const size_t b = largestFirst[taskIdx];
           auto bucket = layout.getBucket(scratch_, b);
           boost::sort::pdqsort(bucket.begin(), bucket.end(), less_);
@@ -297,12 +308,19 @@ class SampleSorter {
 // `numThreads` threads of the `executor`, and in the calling thread (see
 // `runIndexedTasksOnExecutor`, so it is correct, but serial, if the calling
 // thread is a thread of the `executor`). The sort is not stable.
-template <typename T, typename Less>
+//
+// Before the sort of each bucket, the sort calls `checkCancellation()`, which
+// may throw to cancel the sort (for example, by calling `throwIfCancelled` on
+// a `CancellationHandle`). The exception is rethrown once all running tasks
+// are done, and the content of the `rows` is then unspecified (in particular,
+// it is not necessarily a permutation of the input). The default `Noop` check
+// is optimized away.
+template <typename T, typename Less, typename CheckCancellation = Noop>
 void sampleSortInParallel(ql::span<T> rows, ql::span<T> scratch,
                           ql::span<BucketIndex> buckets, Less less,
                           const ql::any_io_executor& executor,
-                          size_t numThreads,
-                          const qlm::Allocator<T>& allocator) {
+                          size_t numThreads, const qlm::Allocator<T>& allocator,
+                          CheckCancellation checkCancellation = {}) {
   // The `scratch` may be uninitialized memory (as in
   // `rowMajorSort::sortIdTable`), into which the rows are copied by
   // assignment. Non-trivial types would need a different kind of scratch
@@ -314,8 +332,9 @@ void sampleSortInParallel(ql::span<T> rows, ql::span<T> scratch,
   if (rows.size() < 2) {
     return;
   }
-  detail::SampleSorter<T, Less>{rows,     scratch,    buckets,  std::move(less),
-                                executor, numThreads, allocator}
+  detail::SampleSorter<T, Less, CheckCancellation>{
+      rows,     scratch,    buckets,   std::move(less),
+      executor, numThreads, allocator, std::move(checkCancellation)}
       .sort();
 }
 

@@ -11,6 +11,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <atomic>
 #include <boost/asio/post.hpp>
 #include <boost/asio/thread_pool.hpp>
 #include <boost/asio/use_future.hpp>
@@ -26,6 +27,7 @@
 #include "../util/IndexTestHelpers.h"
 #include "backports/algorithm.h"
 #include "util/Allocator.h"
+#include "util/CancellationHandle.h"
 #include "util/Exception.h"
 #include "util/MemoryLimitTracker.h"
 #include "util/sampleSort/SampleSort.h"
@@ -175,6 +177,44 @@ TEST(SampleSort, allocatorWithLimit) {
                ad_utility::detail::AllocationExceedsLimitException);
   sort(qlever::makeAllocatorWithLimit<uint64_t>(1_MB));
   EXPECT_TRUE(ql::ranges::is_sorted(numbers));
+}
+
+// Test that the sort calls the cancellation check once before the sort of each
+// bucket, and that an exception from the check cancels the sort and is
+// rethrown.
+TEST(SampleSort, cancellation) {
+  auto numbers = randomNumbers(100'000, 6);
+  std::vector<uint64_t> scratch(numbers.size());
+  std::vector<BucketIndex> buckets(numbers.size());
+  // There are `NUM_BUCKETS_PER_THREAD` buckets per thread.
+  constexpr size_t numThreads = 4;
+  constexpr size_t numBuckets =
+      numThreads * ad_utility::sampleSort::NUM_BUCKETS_PER_THREAD;
+  std::atomic<size_t> numChecks = 0;
+  auto sort = [&](auto checkCancellation) {
+    auto input = numbers;
+    numChecks = 0;
+    sampleSortInParallel(ql::span<uint64_t>{input}, ql::span<uint64_t>{scratch},
+                         ql::span<BucketIndex>{buckets}, std::less<>{},
+                         multiThreadExecutor(), numThreads,
+                         unlimited<uint64_t>(), checkCancellation);
+    return input;
+  };
+
+  // A check that never throws is called once per bucket.
+  auto sorted = sort([&numChecks]() { ++numChecks; });
+  EXPECT_TRUE(ql::ranges::is_sorted(sorted));
+  EXPECT_EQ(numChecks, numBuckets);
+
+  // A check that throws at its third call: the remaining buckets are skipped.
+  auto throwAtThirdCall = [&numChecks]() {
+    if (++numChecks == 3) {
+      throw ad_utility::CancellationException{
+          ad_utility::CancellationState::MANUAL};
+    }
+  };
+  EXPECT_THROW(sort(throwAtThirdCall), ad_utility::CancellationException);
+  EXPECT_LT(numChecks, numBuckets);
 }
 
 // Test that the splitters are sorted, are elements of the rows, and that there

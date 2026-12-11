@@ -29,6 +29,7 @@
 #include "engine/idTable/IdTable.h"
 #include "engine/idTable/rowMajorSort/RowMajorSort.h"
 #include "global/Id.h"
+#include "util/CancellationHandle.h"
 #include "util/Exception.h"
 
 using namespace ad_utility::rowMajorSort;
@@ -294,6 +295,33 @@ TEST(RowMajorSort, explicitBuffers) {
   EXPECT_LE(buffers.numBytes(), 1000 * bytesPerRow(3, twoKeys));
   EXPECT_EQ(buffers.scratch_.numBytes(), 1000 * sizeof(Id));
   EXPECT_EQ(buffers.buckets_.numBytes(), 0u);
+}
+
+// Test that a sort with a cancellation handle sorts as usual unless the handle
+// is cancelled. Then it throws, and the table is unchanged. This covers the
+// serial sort, the parallel `blockIndirectSort`, and the parallel sample sort.
+TEST(RowMajorSort, cancellation) {
+  using ad_utility::CancellationException;
+  using ad_utility::CancellationHandle;
+  constexpr std::array<size_t, 2> keyColumns{1, 0};
+  for (const Parallelism& parallelism :
+       {Parallelism{}, Parallelism{multiThreadExecutor(), 4}}) {
+    for (size_t numRows : {size_t{1000}, MIN_ROWS_FOR_SAMPLE_SORT + 12345}) {
+      auto input = randomTable(numRows, 3, 19);
+      auto handle = std::make_shared<CancellationHandle<>>();
+      IdTable table = input.clone();
+      sortIdTable(table, keyColumns, CompareIds{}, Stability::Stable,
+                  parallelism, nullptr, handle);
+      EXPECT_EQ(table, expectedResult(input, keyColumns, CompareIds{}));
+
+      handle->cancel(ad_utility::CancellationState::MANUAL);
+      table = input.clone();
+      EXPECT_THROW(sortIdTable(table, keyColumns, CompareIds{},
+                               Stability::Stable, parallelism, nullptr, handle),
+                   CancellationException);
+      EXPECT_EQ(table, input);
+    }
+  }
 }
 
 // Test that `bytesPerRow` counts the row index exactly when the sort needs it.
