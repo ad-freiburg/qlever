@@ -29,6 +29,7 @@
 #include "engine/sparqlExpressions/SparqlExpressionTypes.h"
 #include "engine/sparqlExpressions/SparqlExpressionValueGetters.h"
 #include "engine/sparqlExpressions/StdevExpression.h"
+#include "engine/sparqlExpressions/TripleComponentExpression.h"
 #include "index/Index.h"
 #include "rdfTypes/GeoPoint.h"
 #include "rdfTypes/GeoSparqlHelpers.h"
@@ -1339,17 +1340,39 @@ TEST(SparqlExpression, stringOperators) {
   // `IRI()` does not unescape its argument, so the content of the resulting IRI
   // may contain a backslash. Resolving it against a base IRI must not read that
   // backslash as an escape sequence: `a\\u0062c` must not silently become
-  // `abc`. A backslash is not a valid URI character, so this is reported as an
-  // error instead.
-  EXPECT_ANY_THROW(checkIriOrUri(
-      IdOrLocalVocabEntryVec{U},
-      std::tuple{IdOrLocalVocabEntryVec{lit(R"(a\\u0062c)")},
-                 IdOrLocalVocabEntry{iriref("<http://example.com/hi/>")}}));
+  // `abc`. Arguments that are not valid IRI references are resolved leniently
+  // instead of crashing (regression test for #3560), and non-ASCII characters
+  // are valid in IRIs (regression test for #3885). Angle brackets can never be
+  // part of an IRI, so they make the result `UNDEF`.
+  auto unescapedIri = [](std::string_view s) {
+    return localVocabEntry(
+        ad_utility::triple_component::Iri::fromIrirefWithoutBrackets(s),
+        testContext().qec->getLocalVocabContext());
+  };
+  checkIriOrUri(
+      IdOrLocalVocabEntryVec{unescapedIri(R"(http://example.com/hi/a\u0062c)"),
+                             iriref("<http://example.com/hi/a b>"),
+                             iriref("<http://example.com/a%zz>"), U, U,
+                             iriref("<http://example.com/hi/escé>"),
+                             iriref("<http://example.com/escé>")},
+      std::tuple{IdOrLocalVocabEntryVec{lit(R"(a\\u0062c)"), lit("a b"),
+                                        lit("../a%zz"), lit("<"), lit("a>b"),
+                                        lit("escé"), lit("/escé")},
+                 IdOrLocalVocabEntry{iriref("<http://example.com/hi/>")}});
 
-  // The ParsedUriGetter::operator()(ValueId, ...) overload is required by the
+  // Without a base IRI, the argument is not resolved, but angle brackets can
+  // still never be part of an IRI.
+  checkIriOrUri(IdOrLocalVocabEntryVec{U, U, U, iriref("<a b>")},
+                std::tuple{IdOrLocalVocabEntryVec{lit("<"), lit(">"),
+                                                  lit("a<b"), lit("a b")},
+                           IdOrLocalVocabEntry{localVocabEntry(
+                               ad_utility::triple_component::Iri{},
+                               testContext().qec->getLocalVocabContext())}});
+
+  // The ParsedIriGetter::operator()(ValueId, ...) overload is required by the
   // Mixin interface but logically unreachable (the base IRI is always a
   // LocalVocabEntry). Verify it throws.
-  AD_EXPECT_THROW_WITH_MESSAGE(sparqlExpression::detail::ParsedUriGetter{}(
+  AD_EXPECT_THROW_WITH_MESSAGE(sparqlExpression::detail::ParsedIriGetter{}(
                                    ValueId::makeUndefined(), nullptr),
                                ::testing::HasSubstr("unreachable"));
 
@@ -3491,3 +3514,55 @@ TEST(SparqlExpression, structureInspection) {
 }
 
 }  // anonymous namespace
+
+// Test that `makeExpressionFromTripleComponent` creates the right kind of
+// expression for each kind of `TripleComponent`.
+TEST(TripleComponentExpression, makeExpressionFromTripleComponent) {
+  using namespace sparqlExpression;
+  using ad_utility::testing::iri;
+  using ad_utility::testing::tripleComponentLiteral;
+  EncodedIriManager encodedIriManager;
+  auto make = [&encodedIriManager](const TripleComponent& component) {
+    return makeExpressionFromTripleComponent(component, &encodedIriManager);
+  };
+
+  // Return the value of the `expression` if it is a `LiteralExpression<T>`,
+  // and `std::nullopt` otherwise.
+  auto valueAs = [](const auto& expression, auto tag) {
+    using T = typename decltype(tag)::type;
+    const auto* literal =
+        dynamic_cast<const sparqlExpression::detail::LiteralExpression<T>*>(
+            expression.get());
+    return literal != nullptr ? std::optional<T>{literal->value()}
+                              : std::nullopt;
+  };
+  using ad_utility::use_type_identity::ti;
+
+  // Variables, IRIs, and literals have an expression type of their own.
+  EXPECT_THAT(valueAs(make(Variable{"?x"}), ti<Variable>),
+              ::testing::Optional(Variable{"?x"}));
+  EXPECT_THAT(valueAs(make(iri("<a>")), ti<TripleComponent::Iri>),
+              ::testing::Optional(iri("<a>")));
+  auto literal = tripleComponentLiteral("\"x\"", "@en");
+  EXPECT_THAT(valueAs(make(literal), ti<TripleComponent::Literal>),
+              ::testing::Optional(literal));
+
+  // All other values are directly encoded in an `Id`.
+  EXPECT_THAT(valueAs(make(42), ti<Id>),
+              ::testing::Optional(Id::makeFromInt(42)));
+  EXPECT_THAT(valueAs(make(1.5), ti<Id>),
+              ::testing::Optional(Id::makeFromDouble(1.5)));
+  EXPECT_THAT(valueAs(make(true), ti<Id>),
+              ::testing::Optional(Id::makeFromBool(true)));
+  auto date = DateYearOrDuration::parseXsdDate("2000-01-01");
+  EXPECT_THAT(valueAs(make(date), ti<Id>),
+              ::testing::Optional(Id::makeFromDate(date)));
+
+  // A plain string and a triple term cannot be converted.
+  AD_EXPECT_THROW_WITH_MESSAGE(make(TripleComponent{std::string{"abc"}}),
+                               ::testing::HasSubstr("plain string"));
+  TripleComponent tripleTerm{
+      TripleComponent::TripleTerm{iri("<s>"), iri("<p>"), iri("<o>")}};
+  AD_EXPECT_THROW_WITH_MESSAGE(make(tripleTerm),
+                               ::testing::HasSubstr("triple terms"));
+}
