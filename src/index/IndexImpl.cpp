@@ -1790,7 +1790,7 @@ void IndexImpl::applyConfiguration(const nlohmann::json& configuration) {
   // PSO and POS.
   if (auto it = configurationJson_.find("permutations");
       it != configurationJson_.end()) {
-    permutationsOfLoadedIndex_ =
+    permutationsAvailableOnDisk_ =
         ::ranges::to_vector(it->get<std::vector<std::string>>() |
                             ql::views::transform([](const std::string& name) {
                               return Permutation::fromString(name);
@@ -1798,14 +1798,21 @@ void IndexImpl::applyConfiguration(const nlohmann::json& configuration) {
   } else {
     bool hasAllPermutations = true;
     loadDataMember("has-all-permutations", hasAllPermutations, true);
-    permutationsOfLoadedIndex_ =
+    permutationsAvailableOnDisk_ =
         hasAllPermutations
             ? std::vector<Permutation::Enum>(
                   Permutation::PERMUTATIONS_WITHOUT_GRAPH)
             : std::vector<Permutation::Enum>(Permutation::PSO_AND_POS);
   }
   AD_CORRECTNESS_CHECK(
-      Permutation::containsPsoAndPos(permutationsOfLoadedIndex_));
+      Permutation::containsPsoAndPos(permutationsAvailableOnDisk_), [this]() {
+        return absl::StrCat(
+            "The configuration of the index is corrupt: every index has the "
+            "PSO and POS permutations, but its key `permutations` only "
+            "contains ",
+            absl::StrJoin(Permutation::toStrings(permutationsAvailableOnDisk_),
+                          ", "));
+      });
   loadDataMember("num-predicates", numPredicates_);
   // These might be missing if there are only two permutations.
   loadDataMember("num-subjects", numSubjects_, NumNormalAndInternal{});
@@ -2264,29 +2271,36 @@ const Permutation& IndexImpl::getFirstLoadedPermutation(
 
 // ____________________________________________________________________________
 std::vector<Permutation::Enum> IndexImpl::permutationsToBuild() const {
-  return filterRequestedPermutations(
+  auto result = permutationsToBuildOrLoad_.value_or(
       std::vector<Permutation::Enum>(Permutation::PERMUTATIONS_WITHOUT_GRAPH));
+  // Never user-facing, see `permutationsToBuildOrLoad_`.
+  AD_CORRECTNESS_CHECK(Permutation::containsPsoAndPos(result));
+  return result;
 }
 
 // ____________________________________________________________________________
 std::vector<Permutation::Enum> IndexImpl::permutationsToLoad() const {
-  return filterRequestedPermutations(permutationsOfLoadedIndex_);
-}
-
-// ____________________________________________________________________________
-std::vector<Permutation::Enum> IndexImpl::filterRequestedPermutations(
-    const std::vector<Permutation::Enum>& candidates) const {
-  const auto& requested = permutationsToBuildOrLoad_;
-  if (requested.has_value()) {
-    AD_CORRECTNESS_CHECK(Permutation::containsPsoAndPos(requested.value()));
+  if (!permutationsToBuildOrLoad_.has_value()) {
+    return permutationsAvailableOnDisk_;
+  }
+  const auto& toLoad = permutationsToBuildOrLoad_.value();
+  // Never user-facing, see `permutationsToBuildOrLoad_`.
+  AD_CORRECTNESS_CHECK(Permutation::containsPsoAndPos(toLoad));
+  for (auto permutation : toLoad) {
+    if (!ad_utility::contains(permutationsAvailableOnDisk_, permutation)) {
+      throw std::runtime_error{absl::StrCat(
+          "The permutation ", Permutation::toString(permutation),
+          " was requested to be loaded, but the index only has the "
+          "permutations ",
+          absl::StrJoin(Permutation::toStrings(permutationsAvailableOnDisk_),
+                        ", "))};
+    }
   }
   std::vector<Permutation::Enum> result;
-  ql::ranges::copy_if(
-      candidates, std::back_inserter(result), [&requested](auto permutation) {
-        return !requested.has_value() ||
-               ad_utility::contains(requested.value(), permutation);
-      });
-  AD_CORRECTNESS_CHECK(Permutation::containsPsoAndPos(result));
+  ql::ranges::copy_if(Permutation::ALL, std::back_inserter(result),
+                      [&toLoad](auto permutation) {
+                        return ad_utility::contains(toLoad, permutation);
+                      });
   return result;
 }
 

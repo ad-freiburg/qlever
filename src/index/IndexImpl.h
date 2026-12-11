@@ -146,11 +146,25 @@ class IndexImpl {
   // is built, `nullopt` means all six permutations; the only other currently
   // supported choice is `Permutation::PSO_AND_POS` (see
   // `buildsAllPermutations`). When an index is loaded, `nullopt` means all the
-  // permutations that the index has, and otherwise only those of the given
-  // permutations that the index has are loaded.
+  // permutations that are available on disk, and otherwise exactly the given
+  // permutations are loaded, all of which have to be available on disk (see
+  // `permutationsToLoad`).
+  //
+  // NOTE: The user-facing entry points (`qlever::Qlever` and thus
+  // `qlever-server`, and `qlever-index`) already reject a list without PSO and
+  // POS with a readable error message, so the checks for this in `IndexImpl`
+  // only guard against programming errors.
   std::optional<std::vector<Permutation::Enum>> permutationsToBuildOrLoad_;
-  // The permutations that the loaded index has (read from its configuration).
-  std::vector<Permutation::Enum> permutationsOfLoadedIndex_;
+  // The permutations that are available on disk for the loaded index (read
+  // from the `permutations` key of its configuration).
+  //
+  // NOTE: Loading only some of the permutations never makes the others stale:
+  // persisted updates are stored as triples (see `DeltaTriples::writeToDisk`)
+  // and are located again in each loaded permutation, and a rebuild (see
+  // `materializeToIndex`) writes only the loaded permutations, sets the
+  // `permutations` key accordingly, and the swap of the rebuilt index retires
+  // all files of the old one (see `IndexSwap.h`).
+  std::vector<Permutation::Enum> permutationsAvailableOnDisk_;
 
   // The normal resp. internal permutations that are loaded, in the order of
   // `Permutation::ALL`. Both are set in `createFromOnDiskIndex`, see
@@ -790,17 +804,11 @@ class IndexImpl {
  protected:
   // Private member functions
 
-  // Return the permutations that `createFromOnDiskIndex` loads: those that the
-  // index has (see `permutationsOfLoadedIndex_`) and that were requested (see
-  // `permutationsToBuildOrLoad_`).
+  // Return the permutations that `createFromOnDiskIndex` loads, in the order
+  // of `Permutation::ALL`: all of `permutationsAvailableOnDisk_` if
+  // `permutationsToBuildOrLoad_` is not set, and otherwise exactly the latter.
+  // Throw a user-facing error if one of these is not available on disk.
   std::vector<Permutation::Enum> permutationsToLoad() const;
-
-  // Return those of the `candidates` that were requested (all of them if
-  // `permutationsToBuildOrLoad_` is not set), in the order of the
-  // `candidates`. Both the requested permutations and the result must contain
-  // the PSO and POS permutations.
-  std::vector<Permutation::Enum> filterRequestedPermutations(
-      const std::vector<Permutation::Enum>& candidates) const;
 
   // Create the vocabulary and directly write it to disk. Write all the triples
   // converted to id space to disk, sorted into the first permutation, so that

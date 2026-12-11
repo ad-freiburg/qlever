@@ -283,6 +283,101 @@ TEST(PermutationSubset, updatesDuringIndexRebuild) {
     expectResults(engine, expected);
   }
 }
+
+// Test that loading only some of the permutations never makes the others
+// stale: an update with persisted updates is visible in all permutations when
+// the index is later loaded with all of them, and a rebuild writes (and the
+// rebuilt index then has) only the loaded permutations. Requesting a
+// permutation that the rebuilt index does not have is a user-facing error.
+TEST(PermutationSubset, noStalePermutationsAfterUpdates) {
+  auto handle = std::make_shared<ad_utility::CancellationHandle<>>();
+  std::vector<std::string> updates{
+      "INSERT DATA { <e> <p> <a> . <e> <e> <e> . <a> <w> \"new\"@en }",
+      "DELETE DATA { <a> <p> <b> . <c> <q> <c> }"};
+  auto applyUpdates = [&updates](Qlever& engine) {
+    for (const auto& update : updates) {
+      ad_utility::testing::applyUpdateToEngine(engine, update);
+    }
+  };
+  Qlever reference{buildIndex(false, "reference")};
+  applyUpdates(reference);
+  auto expected = runQueries(reference);
+  const std::vector<std::string> subset{"PSO", "POS", "SOP", "OSP"};
+  const std::vector expectedSubset{Permutation::PSO, Permutation::POS,
+                                   Permutation::SOP, Permutation::OSP};
+  auto loaded = [](Qlever& engine) {
+    return ::ranges::to_vector(
+        engine.indexAndViewsSnapshot()->index_.loadedPermutations());
+  };
+
+  // Persist the updates while only a subset is loaded, then load all six
+  // permutations.
+  {
+    auto config = buildIndex(false, "persisted");
+    absl::Cleanup cleanup = [&config] {
+      ql::ranges::for_each(IndexImpl::allIndexFiles(config.baseName_),
+                           [](const auto& f) { ad_utility::deleteFile(f); });
+    };
+    config.persistUpdates_ = true;
+    config.permutations_ = subset;
+    {
+      Qlever engine{config};
+      EXPECT_THAT(loaded(engine), ::testing::ElementsAreArray(expectedSubset));
+      applyUpdates(engine);
+    }
+    config.permutations_.clear();
+    Qlever engine{config};
+    EXPECT_TRUE(engine.indexAndViewsSnapshot()->index_.hasAllPermutations());
+    expectResults(engine, expected);
+  }
+
+  // Rebuild while only a subset is loaded, then load the rebuilt index with
+  // its default (all of its permutations).
+  {
+    auto config = buildIndex(false, "rebuilt");
+    std::string basename = config.baseName_;
+    std::string stagingDir = absl::StrCat("staging-", basename);
+    std::string previousDir = absl::StrCat("previous-", basename);
+    absl::Cleanup cleanup = [&basename, &stagingDir, &previousDir] {
+      ql::ranges::for_each(IndexImpl::allIndexFiles(basename),
+                           [](const auto& f) { ad_utility::deleteFile(f); });
+      ql::filesystem::remove_all(stagingDir);
+      ql::filesystem::remove_all(previousDir);
+    };
+    IndexSwapConfig swapConfig{basename, absl::StrCat(stagingDir, "/index"),
+                               absl::StrCat(previousDir, "/index"), basename};
+    config.permutations_ = subset;
+    {
+      Qlever engine{config};
+      applyUpdates(engine);
+      auto oldIndexAndViews = engine.indexAndViewsSnapshot();
+      auto rebuildResult = engine.rebuildIndexToDisk(oldIndexAndViews->index_,
+                                                     swapConfig, handle);
+      engine.swapInRebuiltIndex(oldIndexAndViews->index_,
+                                std::move(rebuildResult), handle, swapConfig,
+                                KeepPreviousIndexDirs::All);
+      expectResults(engine, expected);
+    }
+    // The files of the permutations that were not loaded were retired
+    // together with the old index.
+    for (auto permutation : {Permutation::SPO, Permutation::OPS}) {
+      for (const auto& file : Permutation::fileNames(permutation, basename)) {
+        EXPECT_FALSE(ql::filesystem::exists(file)) << file;
+      }
+    }
+    config.permutations_.clear();
+    {
+      Qlever engine{config};
+      EXPECT_THAT(loaded(engine), ::testing::ElementsAreArray(expectedSubset));
+      expectResults(engine, expected);
+    }
+    config.permutations_ = {"PSO", "POS", "SOP", "SPO"};
+    AD_EXPECT_THROW_WITH_MESSAGE(
+        Qlever{config},
+        HasSubstr("The permutation SPO was requested to be loaded, but the "
+                  "index only has the permutations PSO, POS, SOP, OSP"));
+  }
+}
 #endif
 
 // Test that a query for which none of the loaded permutations is suitable is
@@ -462,4 +557,12 @@ TEST(PermutationSubset, invalidPermutations) {
   EXPECT_THAT(::ranges::to_vector(
                   engine.indexAndViewsSnapshot()->index_.loadedPermutations()),
               ElementsAre(Permutation::PSO, Permutation::POS));
+
+  // A permutation that the index does not have can not be loaded.
+  auto engineConfig = build({"pso", "POSG"}, true);
+  engineConfig.permutations_ = {"PSO", "POS", "OPS"};
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      Qlever{engineConfig},
+      HasSubstr("The permutation OPS was requested to be loaded, but the "
+                "index only has the permutations PSO, POS"));
 }
