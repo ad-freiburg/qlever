@@ -172,6 +172,11 @@ const ad_utility::MemorySize& Index::memoryLimitIndexBuilding() const {
 }
 
 // ____________________________________________________________________________
+std::optional<ad_utility::MemorySize>& Index::memoryLimitVocabularyMerge() {
+  return pimpl_->memoryLimitVocabularyMerge();
+}
+
+// ____________________________________________________________________________
 ad_utility::MemorySize& Index::parserBufferSize() {
   return pimpl_->parserBufferSize();
 }
@@ -186,6 +191,16 @@ size_t& Index::rowsPerBlock() { return pimpl_->rowsPerBlock(); }
 
 // ____________________________________________________________________________
 const size_t& Index::rowsPerBlock() const { return pimpl_->rowsPerBlock(); }
+
+// ____________________________________________________________________________
+size_t& Index::parsedGeometriesMinLength() {
+  return pimpl_->parsedGeometriesMinLength();
+}
+
+// ____________________________________________________________________________
+const size_t& Index::parsedGeometriesMinLength() const {
+  return pimpl_->parsedGeometriesMinLength();
+}
 
 // ____________________________________________________________________________
 void Index::setOnDiskBase(const std::string& onDiskBase) {

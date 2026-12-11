@@ -5,9 +5,16 @@
 // UFR = University of Freiburg, Chair of Algorithms and Data Structures
 
 #include <absl/cleanup/cleanup.h>
+#include <absl/strings/str_cat.h>
+#include <absl/strings/str_join.h>
 #include <gmock/gmock.h>
 
+#include <functional>
 #include <memory>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
 
 #include "../util/FileTestHelpers.h"
 #include "../util/GTestHelpers.h"
@@ -1185,6 +1192,237 @@ TEST(Qlever, makeIndexRebuildConfig) {
                                AllOf(HasSubstr("all already exist"),
                                      HasSubstr("rebuild-previous-index-dir")));
 }
+
+// Test that the rebuild of an index with WKT literals in a geo vocabulary of
+// their own, without and with a geo cell grid, after updates that add new words
+// to both underlying vocabularies, gives exactly the index that is built from
+// scratch from the same triples: the same words with the same vocabulary
+// indices, and the same results for queries that read the triples, the
+// precomputed geometry info, and the grid cells.
+#ifndef QLEVER_REDUCED_FEATURE_SET_FOR_CPP17
+TEST(LibQlever, rebuildIndexWithGeoVocabulary) {
+  auto cleanup = ad_utility::testing::useFreshWorkingDirectory();
+  using Triples = std::set<std::string>;
+
+  // The triples for the number `i`: a subject with a WKT literal and a name,
+  // and a second subject with the same WKT literal. The literals are spread
+  // over the whole world (so that they fall into many different grid cells),
+  // neither the order of their longitudes nor that of their latitudes is the
+  // order of the numbers, and every fifth of them is much larger than the
+  // others (which matters for the hierarchical grids).
+  auto wkt = [](size_t i) {
+    double lng = -170.0 + static_cast<double>((i * 23) % 62) * 5.0;
+    double lat = -80.0 + static_cast<double>((i * 37) % 130);
+    double size = i % 5 == 0 ? 25.0 : 0.3;
+    return absl::StrCat("\"LINESTRING(", lng, " ", lat, ",", lng + size, " ",
+                        lat + size,
+                        ")\"^^<http://www.opengis.net/ont/geosparql#"
+                        "wktLiteral>");
+  };
+  auto first = [&wkt](size_t i) -> Triples {
+    auto s = absl::StrCat("<s", i < 10 ? "0" : "", i, ">");
+    return {absl::StrCat(s, " <geo> ", wkt(i), " ."),
+            absl::StrCat(s, " <name> \"name ", i, "\" .")};
+  };
+  auto second = [&wkt](size_t i) -> Triples {
+    return {absl::StrCat("<t", i < 10 ? "0" : "", i, "> <geo> ", wkt(i), " .")};
+  };
+  auto join = [](const Triples& triples) {
+    return absl::StrJoin(triples, "\n");
+  };
+  constexpr size_t n = 62;
+
+  // Build an index from the given `triples` and return the config for an
+  // engine on it.
+  using VocabType = ad_utility::VocabularyType::Enum;
+  using Scheme = ad_utility::GeoCellGridScheme;
+  struct Configuration {
+    VocabType vocabType_;
+    size_t gridLevel_;
+    Scheme gridScheme_;
+  };
+  auto build = [&join](const Triples& triples, const Configuration& c,
+                       std::string basename) {
+    std::string sourceFilename = basename + ".ttl";
+    ad_utility::makeOfstream(sourceFilename) << join(triples);
+    IndexBuilderConfig config;
+    config.inputFiles_.push_back({sourceFilename, Filetype::Turtle, {}});
+    config.baseName_ = std::move(basename);
+    config.vocabType_ = ad_utility::VocabularyType{c.vocabType_};
+    config.geoCellGridLevel_ = c.gridLevel_;
+    config.geoCellGridScheme_ = c.gridScheme_;
+    Qlever::buildIndex(config);
+    return EngineConfig{config};
+  };
+
+  // All the words of the vocabulary of `engine` with their indices, one per
+  // line.
+  auto words = [](const Qlever& engine) {
+    std::string result;
+    auto index = engine.indexSnapshot();
+    for (const auto& [idx, word] : index->getVocab().scanAll()) {
+      absl::StrAppend(&result, idx, " ", word, "\n");
+    }
+    return result;
+  };
+
+  // The results of three queries: all triples, values that are computed from
+  // the precomputed geometry info of each WKT literal, and a spatial join
+  // (which uses the grid cells, if there is a grid).
+  auto results = [](Qlever& engine) {
+    std::string prefixes =
+        "PREFIX geof: <http://www.opengis.net/def/function/geosparql/>\n";
+    std::vector<std::string> result;
+    for (std::string_view query :
+         {"SELECT ?s ?p ?o { ?s ?p ?o } ORDER BY ?s ?p ?o",
+          "SELECT ?s (geof:centroid(?g) AS ?c) (geof:envelope(?g) AS ?e) "
+          "{ ?s <geo> ?g } ORDER BY ?s",
+          "SELECT ?a ?b { ?a <geo> ?g1 . ?b <geo> ?g2 . "
+          "FILTER(geof:sfIntersects(?g1, ?g2)) } ORDER BY ?a ?b"}) {
+      engine.clearCache();
+      result.push_back(engine.query(absl::StrCat(prefixes, query),
+                                    ad_utility::MediaType::tsv));
+    }
+    return result;
+  };
+
+  // Rebuild the index of `engine` and swap it in. The function `beforeSwap`
+  // is called when the new index is written but not yet swapped in.
+  auto rebuild = [](Qlever& engine, const std::function<void()>& beforeSwap) {
+    auto snapshot = engine.indexAndViewsSnapshot();
+    auto& index = snapshot->index_;
+    auto config = Qlever::makeIndexRebuildConfig(index, {}, {});
+    auto handle = std::make_shared<ad_utility::CancellationHandle<>>();
+    auto rebuildResult = engine.rebuildIndexToDisk(index, config, handle);
+    beforeSwap();
+    engine.swapInRebuiltIndex(index, std::move(rebuildResult), handle, config,
+                              KeepPreviousIndexDirs::None);
+  };
+
+  // A vocabulary without a geo vocabulary, and one with a geo vocabulary
+  // without a grid and with grids of different levels and schemes.
+  size_t numConfigurations = 0;
+  for (const Configuration& c :
+       {Configuration{VocabType::OnDiskCompressed, 0, Scheme::Flat},
+        Configuration{VocabType::OnDiskCompressedGeoSplit, 0, Scheme::Flat},
+        Configuration{VocabType::OnDiskCompressedGeoSplit, 1, Scheme::Flat},
+        Configuration{VocabType::OnDiskCompressedGeoSplit, 3, Scheme::Flat},
+        Configuration{VocabType::OnDiskCompressedGeoSplit, 6,
+                      Scheme::Flat4Shifts},
+        Configuration{VocabType::OnDiskCompressedGeoSplit, 6,
+                      Scheme::Hierarchical},
+        Configuration{VocabType::OnDiskCompressedGeoSplit, 10,
+                      Scheme::Hierarchical3Shifts}}) {
+    bool hasGeoVocabulary = c.vocabType_ == VocabType::OnDiskCompressedGeoSplit;
+    std::string name = absl::StrCat(numConfigurations++);
+    SCOPED_TRACE(absl::StrCat("configuration ", name, ", geo vocabulary ",
+                              hasGeoVocabulary, ", grid level ", c.gridLevel_));
+    // The triples of the index, and the same index built from scratch.
+    Triples triples;
+    size_t numReferences = 0;
+    auto expectSameAsFromScratch = [&](Qlever& engine, bool compareWords) {
+      SCOPED_TRACE(absl::StrCat("comparison ", numReferences));
+      Qlever reference{build(
+          triples, c, absl::StrCat("reference-", name, "-", numReferences++))};
+      EXPECT_EQ(results(engine), results(reference));
+      if (compareWords) {
+        EXPECT_EQ(words(engine), words(reference));
+      }
+    };
+    auto insert = [&](Qlever& engine, const Triples& newTriples) {
+      applyUpdateToEngine(
+          engine, absl::StrCat("INSERT DATA { ", join(newTriples), " }"));
+      triples.insert(newTriples.begin(), newTriples.end());
+    };
+    auto remove = [&](Qlever& engine, const Triples& oldTriples) {
+      applyUpdateToEngine(
+          engine, absl::StrCat("DELETE DATA { ", join(oldTriples), " }"));
+      for (const auto& triple : oldTriples) {
+        triples.erase(triple);
+      }
+    };
+
+    // The initial index has the triples of the even numbers.
+    for (size_t i = 0; i < n; i += 2) {
+      triples.merge(first(i));
+    }
+    // Add a literal with a language tag (the vocabulary of the initial index
+    // then has the internal words that an update adds otherwise).
+    triples.insert("<s00> <name> \"null\"@de .");
+    auto engineConfig = build(triples, c, absl::StrCat("rebuild-", name));
+    Qlever engine{engineConfig};
+    expectSameAsFromScratch(engine, true);
+
+    // The first update adds new words to both underlying vocabularies (the
+    // triples of every other odd number), uses existing WKT literals for new
+    // subjects, and deletes triples.
+    for (size_t i = 1; i < n; i += 4) {
+      insert(engine, first(i));
+    }
+    for (size_t i = 0; i < n; i += 6) {
+      insert(engine, second(i));
+      remove(engine, first(i + 2));
+    }
+    expectSameAsFromScratch(engine, false);
+
+    // Rebuild the index. The words of the deleted triples remain in the
+    // vocabulary, so the vocabulary is only compared with the one of an index
+    // from scratch after adding these triples again.
+    rebuild(engine, [] {});
+    expectSameAsFromScratch(engine, false);
+    for (size_t i = 0; i < n; i += 6) {
+      insert(engine, first(i + 2));
+    }
+    expectSameAsFromScratch(engine, true);
+
+    // The second rebuild has no new words, but an update with new words
+    // arrives while the new index is written. Its delta triples are carried
+    // over to the new index, where the IDs of the existing words have changed.
+    //
+    // TODO: With a geo vocabulary without a grid, new WKT literals are left
+    // out of this update, because of a problem that is independent of the
+    // rebuild: `LocalVocabEntry::compareThreeWay` compares two new words by
+    // their strings, but in the index all the WKT literals come after all the
+    // other words (with a grid, the comparison of the strings takes that into
+    // account). With a new WKT literal and a new other literal in this update,
+    // the deletes of this update are lost in the OPS and OSP permutations.
+    for (size_t i = 0; i < n; i += 6) {
+      remove(engine, second(i));
+    }
+    bool newWktLiterals = !hasGeoVocabulary || c.gridLevel_ > 0;
+    rebuild(engine, [&] {
+      for (size_t i = 3; i < n; i += 4) {
+        if (newWktLiterals) {
+          insert(engine, first(i));
+        }
+        insert(engine, second(i - 1));
+      }
+      for (size_t i = 0; i < n; i += 10) {
+        remove(engine, first(i));
+      }
+    });
+    expectSameAsFromScratch(engine, false);
+
+    // The third rebuild writes these words to the vocabulary, which then has
+    // all the words.
+    rebuild(engine, [] {});
+    expectSameAsFromScratch(engine, false);
+    for (size_t i = 0; i < n; i += 6) {
+      insert(engine, second(i));
+    }
+    for (size_t i = 0; i < n; i += 10) {
+      insert(engine, first(i));
+    }
+    expectSameAsFromScratch(engine, true);
+
+    // An engine that is started on the rebuilt index (with the delta triples
+    // of the last updates) gives the same results.
+    Qlever restarted{engineConfig};
+    EXPECT_EQ(results(restarted), results(engine));
+    EXPECT_EQ(words(restarted), words(engine));
+  }
+}
+#endif
 
 // _____________________________________________________________________________
 // A `PlannedQuery` always needs an actual `QueryExecutionTree`, as all of its

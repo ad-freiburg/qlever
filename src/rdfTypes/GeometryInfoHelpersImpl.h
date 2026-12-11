@@ -30,6 +30,7 @@
 #include <utility>
 #include <vector>
 
+#include "engine/SpatialJoinConfig.h"
 #include "global/Constants.h"
 #include "rdfTypes/GeoPoint.h"
 #include "rdfTypes/GeometryInfo.h"
@@ -40,6 +41,7 @@
 #include "util/OverloadCallOperator.h"
 #include "util/TypeTraits.h"
 #include "util/Views.h"
+#include "util/geo/DE9IMatrix.h"
 #include "util/json.h"
 
 // This file contains functions used for parsing and processing WKT geometries
@@ -785,6 +787,226 @@ struct GeometryNVisitor {
 };
 
 static constexpr GeometryNVisitor getGeometryN;
+
+// Project a point with longitude and latitude in degrees to the integer web
+// mercator coordinates of `libspatialjoin`.
+//
+// NOTE: The relations of `libspatialjoin` are only exact on these integer
+// coordinates. On coordinates in degrees they hold for geometries that are
+// several meters apart. Using the same coordinates as a `SpatialJoin` also
+// gives the same result for a pair of geometries in both.
+inline I32Point projectToInt32WebMerc(const DPoint& point) {
+  auto mercPoint = latLngToWebMerc(point);
+  return {static_cast<int32_t>(mercPoint.getX() * PREC),
+          static_cast<int32_t>(mercPoint.getY() * PREC)};
+}
+
+// The parts of a geometry (points, lines and polygons) in the form that
+// `libspatialjoin` needs to compute a DE-9IM matrix.
+using GeomsForDE9IM =
+    std::vector<std::variant<I32Point, I32XSortedLine, I32XSortedPolygon>>;
+struct UtilGeomForDE9IMVisitor {
+  GeomsForDE9IM operator()(const DPoint& point) const {
+    return {projectToInt32WebMerc(point)};
+  }
+
+  GeomsForDE9IM operator()(const DLine& line) const {
+    return {I32XSortedLine{projectPoints<I32Line>(line)}};
+  }
+
+  GeomsForDE9IM operator()(const DPolygon& polygon) const {
+    I32Polygon projected;
+    projected.getOuter() = projectPoints<Ring<int32_t>>(polygon.getOuter());
+    for (const auto& inner : polygon.getInners()) {
+      projected.getInners().push_back(projectPoints<Ring<int32_t>>(inner));
+    }
+    return {I32XSortedPolygon{projected}};
+  }
+
+  GeomsForDE9IM operator()(const DAnyGeometry& geom) const {
+    return visitAnyGeometry(UtilGeomForDE9IMVisitor{}, geom);
+  }
+
+  CPP_template(typename T)(requires WktCollectionType<T>)
+  GeomsForDE9IM operator()(const T& geoms) const {
+    GeomsForDE9IM result;
+    for (const auto& geom : geoms) {
+      for (auto& converted : UtilGeomForDE9IMVisitor{}(geom)) {
+        result.push_back(std::move(converted));
+      }
+    }
+    return result;
+  }
+
+ private:
+  // Project all points of a line or ring.
+  template <typename Result, typename Points>
+  static Result projectPoints(const Points& points) {
+    Result result;
+    result.reserve(points.size());
+    for (const auto& point : points) {
+      result.push_back(projectToInt32WebMerc(point));
+    }
+    return result;
+  }
+};
+
+static constexpr UtilGeomForDE9IMVisitor utilGeomForDE9IM;
+
+// Compute the DE-9IM matrix of two geometries, each given by its parts in the
+// form that `libspatialjoin` needs (see `utilGeomForDE9IM` above).
+//
+// NOTE: The matrices of the pairs of parts are combined as follows. Interior
+// and boundary of a geometry are the union of those of its parts, so these
+// entries are the maximum over all pairs. The exterior of a geometry is the
+// intersection of the exteriors of its parts. So a part of one geometry only
+// meets the exterior of the other geometry where it meets the exterior of
+// each of its parts (the minimum over these parts). This treats a boundary
+// that two parts of one geometry share like any other boundary.
+inline DE9IMatrix getDE9IM(const GeomsForDE9IM& left,
+                           const GeomsForDE9IM& right) {
+  if (left.empty() || right.empty()) {
+    return DE9IMatrix{};
+  }
+
+  // The matrix of each pair of parts.
+  std::vector<DE9IMatrix> parts;
+  parts.reserve(left.size() * right.size());
+  for (const auto& entryLeft : left) {
+    for (const auto& entryRight : right) {
+      parts.push_back(std::visit(
+          [](const auto& a, const auto& b) {
+            // `libspatialjoin` only provides `DE9IM(Point, XSortedLine)` and
+            // `DE9IM(Point, XSortedPolygon)` overloads (not the reverse
+            // argument order), so swap and transpose the resulting matrix
+            // whenever the point is the second argument.
+            if constexpr (SimilarTo<decltype(b), I32Point>) {
+              return DE9IM(b, a).transpose();
+            } else {
+              return DE9IM(a, b);
+            }
+          },
+          entryLeft, entryRight));
+    }
+  }
+  auto part = [&parts, numRight = right.size()](size_t i,
+                                                size_t j) -> const DE9IMatrix& {
+    return parts[i * numRight + j];
+  };
+
+  // The indices of the entries of a `DE9IMatrix` (the ninth entry, exterior
+  // with exterior, is not stored).
+  static constexpr size_t II = 0, IB = 1, IE = 2, BI = 3, BB = 4, BE = 5,
+                          EI = 6, EB = 7;
+  DE9IMatrix m;
+  auto raise = [&m](size_t entry, uint16_t value) {
+    if (value >= m.get(entry)) {
+      m.setTo(entry, value);
+    }
+  };
+
+  // Interior and boundary of the left geometry with interior and boundary of
+  // the right geometry.
+  for (size_t i = 0; i < left.size(); ++i) {
+    for (size_t j = 0; j < right.size(); ++j) {
+      for (size_t entry : {II, IB, BI, BB}) {
+        raise(entry, part(i, j).get(entry));
+      }
+    }
+  }
+
+  // Interior and boundary of the left geometry with the exterior of the right
+  // geometry.
+  for (size_t entry : {IE, BE}) {
+    for (size_t i = 0; i < left.size(); ++i) {
+      uint16_t value = part(i, 0).get(entry);
+      for (size_t j = 1; j < right.size(); ++j) {
+        value = std::min(value, part(i, j).get(entry));
+      }
+      raise(entry, value);
+    }
+  }
+
+  // The exterior of the left geometry with interior and boundary of the right
+  // geometry.
+  for (size_t entry : {EI, EB}) {
+    for (size_t j = 0; j < right.size(); ++j) {
+      uint16_t value = part(0, j).get(entry);
+      for (size_t i = 1; i < left.size(); ++i) {
+        value = std::min(value, part(i, j).get(entry));
+      }
+      raise(entry, value);
+    }
+  }
+  return m;
+};
+
+// The OGC/DE-9IM dimension of a geometry: 0 for (multi)points, 1 for
+// (multi)linestrings, 2 for (multi)polygons. `std::nullopt` for a geometry
+// collection, whose members may have mixed dimensions, and for `NONE`.
+inline std::optional<uint8_t> wktTypeDimension(WKTType type) {
+  using enum WKTType;
+  switch (type) {
+    case POINT:
+    case MULTIPOINT:
+      return 0;
+    case LINESTRING:
+    case MULTILINESTRING:
+      return 1;
+    case POLYGON:
+    case MULTIPOLYGON:
+      return 2;
+    case COLLECTION:
+    case NONE:
+    default:
+      return std::nullopt;
+  }
+}
+
+// Checks whether the given `DE9IMatrix` (describing the relation of two
+// geometries of dimension `dimLeft`/`dimRight`, see `wktTypeDimension` above)
+// satisfies the given `Relation`.
+template <SpatialJoinType::Enum Relation>
+inline bool DE9IMatrixSatisfies(DE9IMatrix m, std::optional<uint8_t> dimLeft,
+                                std::optional<uint8_t> dimRight) {
+  using enum SpatialJoinType::Enum;
+  if constexpr (Relation == INTERSECTS) {
+    return m.intersects();
+  } else if constexpr (Relation == CONTAINS) {
+    return m.contains();
+  } else if constexpr (Relation == COVERS) {
+    return m.covers();
+  } else if constexpr (Relation == CROSSES) {
+    // `crosses` is only defined for two geometries of equal dimension if
+    // both are lines (a point can never cross another point, nor can a
+    // polygon cross another polygon). For differing dimensions, the
+    // lower-dimensional geometry's interior has to meet the higher one's
+    // interior, and lie outside its interior otherwise. If the dimension of
+    // either geometry is unknown (a mixed geometry collection), we cannot
+    // apply this dimension-dependent check and conservatively treat only the
+    // line-line case as a potential match.
+    if (!dimLeft.has_value() || !dimRight.has_value() || dimLeft == dimRight) {
+      return dimLeft == 1 && dimRight == 1 && m.II() == D0;
+    }
+    return dimLeft < dimRight ? (m.II() && m.IE()) : (m.II() && m.EI());
+  } else if constexpr (Relation == TOUCHES) {
+    return m.touches();
+  } else if constexpr (Relation == EQUALS) {
+    return m.equals();
+  } else if constexpr (Relation == OVERLAPS) {
+    // `overlaps` is only defined for two geometries of the same dimension;
+    // the exact DE-9IM check differs for lines and polygons/points.
+    return dimLeft == 1 && dimRight == 1
+               ? m.overlaps1()
+               : (dimLeft.has_value() && dimLeft == dimRight && m.overlaps02());
+  } else if constexpr (Relation == WITHIN) {
+    return m.within();
+  } else {
+    // `WITHIN_DIST` and `DE9IM` take an additional parameter (the distance
+    // resp. the filter pattern) and are therefore never checked here.
+    AD_FAIL();
+  }
+}
 
 // Simplify a parsed geometry using the Douglas-Peucker algorithm provided by
 // `pb_util`. The `tolerance` is interpreted in the coordinate units of the

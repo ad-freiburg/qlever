@@ -329,6 +329,16 @@ int main(int argc, char** argv) {
       "The vocabulary implementation for strings in qlever, can be any of ",
       ad_utility::VocabularyType::getListOfValuesForIndexBuilding());
   add("vocabulary-type", po::value(&config.vocabType_), msg.c_str());
+  add("geo-cell-grid-level", po::value(&config.geoCellGridLevel_),
+      "The level L of the geo cell grid for WKT literals. The earth's surface "
+      "is divided into 2^L x 2^L cells, and the ID of each WKT literal encodes "
+      "its cell, which is the basis for the geo cell prefilter of spatial "
+      "joins. 0 (the default) means no grid. A grid requires "
+      "`--vocabulary-type on-disk-compressed-geo-split`.");
+  add("geo-cell-grid-scheme", po::value(&config.geoCellGridScheme_),
+      "The scheme by which the geo cell grid assigns cells: `flat` (the "
+      "default), `flat-4-shifts`, `hierarchical`, or `hierarchical-3-shifts` "
+      "(see `GeoCellGrid`). Only relevant with a grid level > 0.");
 
   add("geo-point-encoding", po::value(&config.geoPointEncoding_),
       "How geo points are encoded in the IDs of the index: `z-order` (the "
@@ -367,6 +377,10 @@ int main(int argc, char** argv) {
   add("stxxl-memory,m", po::value(&config.memoryLimit_),
       "The amount of memory in to use for sorting during the index build. "
       "Decrease if the index builder runs out of memory.");
+  add("vocabulary-merge-memory", po::value(&config.vocabularyMergeMemoryLimit_),
+      "The amount of memory to use for merging the partial vocabularies. With "
+      "thousands of partial vocabularies (a very large input), the merge is "
+      "faster with more memory. Default: the value of `--stxxl-memory`.");
   add("parser-buffer-size,b", po::value(&config.parserBufferSize_),
       "The size of the buffer used for parsing the input files. This must be "
       "large enough to hold a single input triple. Default: 10 MB.");
@@ -381,6 +395,16 @@ int main(int argc, char** argv) {
       DEFAULT_INDEX_ROWS_PER_BLOCK, ".");
   add("index-rows-per-block", po::value(&indexRowsPerBlock),
       rowsPerBlockDescription.c_str());
+  add("parsed-geometries-min-length",
+      po::value(&config.parsedGeometriesMinLength_),
+      "Parse the WKT literals with at least this many bytes at index build "
+      "time and store them in their parsed form (with the geo vocabulary), so "
+      "that spatial joins do not have to parse them at query time. Parsing a "
+      "huge geometry (a country boundary with millions of points) takes "
+      "seconds per spatial join, parsing an ordinary geometry takes "
+      "microseconds, so a value like 100000 covers the geometries that "
+      "matter at a negligible cost in index size and build time. Default: 0 "
+      "(store none).");
   add("keep-temporary-files,k", po::bool_switch(&config.keepTemporaryFiles_),
       "Do not delete temporary files from index creation for debugging.");
   add("materialized-views", po::value(&materializedViewsJson),

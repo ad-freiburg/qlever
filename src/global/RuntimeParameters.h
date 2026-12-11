@@ -112,6 +112,22 @@ struct RuntimeParameters {
       0, "rebuild-max-concurrent-permutation-pairs"};
   Duration<std::chrono::seconds> defaultQueryTimeout_{std::chrono::seconds(30),
                                                       "default-query-timeout"};
+  // When all threads of the query thread pool (`-j`, `NUM_THREADS` in the
+  // Qleverfile) are busy, a query waits at most this long for one of them to
+  // become free. After that, it is rejected with the HTTP status code
+  // `query-queue-full-status-code` and a `Retry-After` header of
+  // `query-queue-full-retry-after`. A value of 0 means "wait indefinitely".
+  // Queries with a valid access token always wait indefinitely.
+  //
+  // NOTE: Without the limit, the queries of an overloaded server pile up in
+  // the queue of the pool, where each of them uses up its timeout without
+  // doing any work, and the clients see slow answers instead of a fast
+  // rejection that they can react to.
+  Duration<std::chrono::milliseconds> queryQueueMaxWait_{
+      std::chrono::milliseconds(1000), "query-queue-max-wait"};
+  SizeT queryQueueFullStatusCode_{429, "query-queue-full-status-code"};
+  Duration<std::chrono::seconds> queryQueueFullRetryAfter_{
+      std::chrono::seconds(5), "query-queue-full-retry-after"};
   SizeT lazyIndexScanMaxSizeMaterialization_{
       1'000'000, "lazy-index-scan-max-size-materialization"};
   Bool useBinsearchTransitivePath_{true, "use-binsearch-transitive-path"};
@@ -180,8 +196,23 @@ struct RuntimeParameters {
   // prefilter-free baseline, or for debugging, as wrong results may be
   // related to the `PrefilterExpression`s.
   Bool enablePrefilterOnIndexScans_{true, "enable-prefilter-on-index-scans"};
+  // The query planner evaluates a small part of a query at planning time if
+  // that gives it the rectangle of a geometry variable of a spatial join
+  // (see `QueryPlanner::applyGeoRectanglePrefilters`), but only if the size
+  // and the cost estimates of the cheapest plan of that part are at most
+  // these values.
+  SizeT geoPrefilterPlanningMaxRows_{1'000, "geo-prefilter-planning-max-rows"};
+  SizeT geoPrefilterPlanningMaxCost_{10'000'000,
+                                     "geo-prefilter-planning-max-cost"};
   // The maximum number of threads to be used by the spatial join algorithms.
   SizeT spatialJoinMaxNumThreads_{8, "spatial-join-max-num-threads"};
+  // If `true`, a spatial join with the `libspatialjoin` algorithm whose one
+  // side is a single point or polygon and whose other side consists of
+  // points checks the points directly, without `libspatialjoin` (see
+  // `FixedGeometryAlgorithm`). The results are the same; `false` is useful
+  // for comparing the two.
+  Bool spatialJoinFixedGeometryAlgorithm_{
+      true, "spatial-join-fixed-geometry-algorithm"};
   // The maximum number of tasks of the parallel counting loops of the pattern
   // trick (see `CountAvailablePredicates`) that run at the same time. They run
   // on the query's executor, so `max-num-threads-per-query` still bounds the

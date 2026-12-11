@@ -130,7 +130,6 @@ function(addLinkAndDiscoverTestNoLibs basename)
     addLinkAndDiscoverTestImpl(linkAndDiscoverTest ${basename} ${ARGN})
 endfunction()
 
-
 # Add a GTest/GMock test case that is called `basename` and compiled from a file called
 # `basename.cpp`. All tests are linked against a `main` function (see `linkTest`) and the threading library.
 # In contrast to `addLinkAndDiscoverTest` this doesn't let ctest run all subtests individually,
@@ -230,6 +229,8 @@ addLinkAndDiscoverTestSerialNoLibs(ConcurrentCacheTest)
 # This test also seems to use the same filenames and should be fixed.
 addLinkAndDiscoverTest(FileTest)
 
+addLinkAndDiscoverTest(ConcurrentFileWriterTest)
+
 addLinkAndDiscoverTest(Simple8bTest)
 
 addLinkAndDiscoverTest(WordsAndDocsFileParserTest sparqlParser)
@@ -250,6 +251,10 @@ addLinkAndDiscoverTestNoLibs(ZipMergeUniqueViewTest)
 
 addLinkAndDiscoverTestNoLibs(SortedSequenceTest)
 
+addLinkAndDiscoverTestNoLibs(SortedSequenceTwoSortedRangesTest)
+
+addLinkAndDiscoverTestNoLibs(SortedSequenceManySortedBlocksTest)
+
 addLinkAndDiscoverTest(RebuildIndexStrategyTest qlever_util)
 
 addLinkAndDiscoverTest(KeepPreviousIndexDirsTest qlever)
@@ -267,6 +272,8 @@ addLinkAndDiscoverTest(TextLimitOperationTest engine)
 addLinkAndDiscoverTest(QueryPlannerTest engine)
 
 addLinkAndDiscoverTest(QueryPlannerSpatialJoinTest engine)
+
+addLinkAndDiscoverTest(GeoRectanglePrefilterTest engine)
 
 addLinkAndDiscoverTestNoLibs(HashMapTest)
 
@@ -659,6 +666,8 @@ addLinkAndDiscoverTestNoLibs(RangeThatReleasesOnEndTest)
 addLinkAndDiscoverTest(TripleSerializerTest)
 
 addLinkAndDiscoverTest(GeometryInfoTest qlever_util)
+
+addLinkAndDiscoverTest(ParsedGeometryTest rdfTypes)
 
 addLinkAndDiscoverTest(GeoCellGridTest vocabulary)
 

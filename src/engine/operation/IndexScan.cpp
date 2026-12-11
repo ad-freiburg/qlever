@@ -1,16 +1,27 @@
-// Copyright 2015, University of Freiburg,
-// Chair of Algorithms and Data Structures.
-// Author: Björn Buchhold (buchhold@informatik.uni-freiburg.de)
+// Copyright 2015 The QLever Authors, in particular:
+//
+// 2015 Björn Buchhold <buchhold@informatik.uni-freiburg.de>, UFR
+//
+// UFR = University of Freiburg, Chair of Algorithms and Data Structures
+//
+// You may not use this file except in compliance with the Apache 2.0 License,
+// which can be found in the `LICENSE` file at the root of the QLever project.
 
 #include "engine/operation/IndexScan.h"
 
+#include <absl/strings/str_cat.h>
 #include <absl/strings/str_join.h>
 
 #include <algorithm>
+#include <functional>
+#include <iterator>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <utility>
 
+#include "backports/memory.h"
+#include "engine/GeoRectangleRowFilter.h"
 #include "engine/MaterializedViews.h"
 #include "engine/QueryExecutionTree.h"
 #include "engine/VariableToColumnMap.h"
@@ -323,24 +334,73 @@ IndexScan::getUpdatedQueryExecutionTreeWithPrefilterApplied(
 
   // Return a new `IndexScan` with updated `scanSpecAndBlocks_`, by
   // intersecting its block ranges with the block ranges from the applicable
-  // prefilters.
+  // prefilter.
   const auto& [sortedVar, colIndex] = sortedVarAndColIndex.value();
   auto it =
       ql::ranges::find(prefilterVariablePairs, sortedVar, ad_utility::second);
-  if (it != prefilterVariablePairs.end()) {
-    const auto& blockMetadataRanges =
-        prefilterExpressions::detail::logicalOps::getIntersectionOfBlockRanges(
-            it->first->evaluate(getIndex(),
-                                getScanSpecAndBlocks().getBlockMetadataSpan(),
-                                colIndex),
-            scanSpecAndBlocks_.blockMetadata_);
-
-    return makeCopyWithPrefilteredScanSpecAndBlocks(
-        {scanSpecAndBlocks_.scanSpec_, blockMetadataRanges});
+  if (it == prefilterVariablePairs.end()) {
+    // No prefilter applies.
+    return std::nullopt;
   }
 
-  // If no prefilter applies, return `std::nullopt`.
-  return std::nullopt;
+  // The freshly computed (not yet prefiltered) block metadata of this scan
+  // consists of one contiguous range per chunk of the augmented metadata
+  // (see `LocatedTriplesPerBlock::getAugmentedMetadata`). The current block
+  // metadata (possibly prefiltered before) consists of sub-ranges of these
+  // fresh ranges, in the same order.
+  const auto& currentRanges = scanSpecAndBlocks_.blockMetadata_;
+  auto currentIt = currentRanges.begin();
+  auto isSubrangeOf = [](const BlockMetadataRange& sub,
+                         const BlockMetadataRange& range) {
+    // `std::less` gives a total order also for iterators into different
+    // chunks, where the built-in `<` is unspecified.
+    return !std::less<>{}(sub.begin(), range.begin()) &&
+           !std::less<>{}(range.end(), sub.end());
+  };
+
+  // Evaluate the prefilter on each fresh range and intersect the result with
+  // the current ranges inside it. Evaluating per range is conservative (it
+  // yields a superset of the relevant blocks). Intersecting only ranges from
+  // the same chunk matters, because `getIntersectionOfBlockRanges` compares
+  // iterators, which is only meaningful within one contiguous chunk.
+  BlockMetadataRanges blockMetadataRanges;
+  for (const BlockMetadataRange& freshRange :
+       getScanSpecAndBlocks().blockMetadata_) {
+    BlockMetadataRanges currentRangesInFreshRange;
+    while (currentIt != currentRanges.end() &&
+           isSubrangeOf(*currentIt, freshRange)) {
+      currentRangesInFreshRange.push_back(*currentIt);
+      ++currentIt;
+    }
+    if (currentRangesInFreshRange.empty()) {
+      continue;
+    }
+    ql::ranges::move(
+        prefilterExpressions::detail::logicalOps::getIntersectionOfBlockRanges(
+            it->first->evaluate(
+                getIndex(),
+                BlockMetadataSpan{freshRange.begin(), freshRange.end()},
+                colIndex),
+            currentRangesInFreshRange),
+        std::back_inserter(blockMetadataRanges));
+  }
+  AD_CORRECTNESS_CHECK(currentIt == currentRanges.end());
+
+  auto copy = makeCopyWithPrefilteredScanSpecAndBlocks(
+      {scanSpecAndBlocks_.scanSpec_, blockMetadataRanges});
+
+  // A geo rectangle can only prune whole blocks here (and for `GeoPoint`s
+  // only by latitude), so also drop the remaining rows outside the
+  // rectangle one by one, before any operation above the scan sees them.
+  if (const auto* geoRectangle =
+          dynamic_cast<const prefilterExpressions::GeoRectangleExpression*>(
+              it->first.get())) {
+    auto geometryColumn = copy->getVariableColumn(sortedVar);
+    return ad_utility::makeExecutionTree<GeoRectangleRowFilter>(
+        getExecutionContext(), std::move(copy), geometryColumn,
+        geoRectangle->rectangle());
+  }
+  return copy;
 }
 
 // _____________________________________________________________________________
@@ -456,6 +516,16 @@ IndexScan::makeCopyWithPrefilteredScanSpecAndBlocks(
   AD_CORRECTNESS_CHECK(indexScan != nullptr);
   std::tie(indexScan->sizeEstimateIsExact_, indexScan->sizeEstimate_) =
       indexScan->computeSizeEstimate();
+  // Remember the row total of the unprefiltered blocks for runtime
+  // statistics (e.g. the geo prefilter funnel of the spatial join). If this
+  // scan is itself already a prefiltered copy (e.g. a plan-time prefiltered
+  // scan that is prefiltered again at runtime), keep the row total of the
+  // original, completely unprefiltered scan. The size estimate of the
+  // unprefiltered scan is that total (up to the rows of neighboring relations
+  // in its first and last block), and unlike a loop over all blocks it is
+  // O(1) for a relation with its own metadata entry.
+  indexScan->numBlockRowsBeforePrefilter_ =
+      numBlockRowsBeforePrefilter_.value_or(sizeEstimate_);
   return copy;
 }
 
@@ -507,6 +577,36 @@ const LocatedTriplesState& IndexScan::locatedTriplesState() const {
 std::pair<bool, size_t> IndexScan::computeSizeEstimate() const {
   AD_CORRECTNESS_CHECK(_executionContext);
 
+  // The general case: sum up the size estimates for each block.
+  //
+  // NOTE: Starting from C++20, we could use `std::midpoint` to compute the
+  // mean of `lower` and `upper` in a safe way.
+  auto sumOfBlockEstimates = [this]() -> std::pair<bool, size_t> {
+    auto [lower, upper] = permutation().getSizeEstimateForScan(
+        scanSpecAndBlocks_, locatedTriplesState());
+    size_t sizeEstimate = lower + (upper - lower) / 2;
+
+    // For a scan with two fixed columns (think `<s> <p> ?o` in the PSO
+    // permutation), the estimate is at most the average number of rows per
+    // value of the second column in the relation of the first column (in the
+    // example: the average number of objects per subject of `<p>`).
+    //
+    // NOTE: This only applies if no block lies completely in the scan. Then
+    // the blocks only say that the result is a part of them, and the estimate
+    // from above is a fixed fraction of their size, whatever the relation (see
+    // `small-index-scan-size-estimate-divisor`). The multiplicity is only used
+    // if it is stored in the per-relation metadata, because computing it for a
+    // small relation reads its block.
+    if (auto multiplicity = col1MultiplicityIfNoBlockIsCompletelyInScan()) {
+      auto rowsPerValue =
+          static_cast<size_t>(std::ceil(std::max(1.0f, multiplicity.value())));
+      if (rowsPerValue < sizeEstimate) {
+        return {false, rowsPerValue};
+      }
+    }
+    return {lower == upper, sizeEstimate};
+  };
+
   // For a full index scan (think `?s ?p ?o`), simply use the total number
   // of triples in the selected permutation (from the permutation's metadata) as
   // estimate. Note that this is not always the same as the index' number of
@@ -519,40 +619,126 @@ std::pair<bool, size_t> IndexScan::computeSizeEstimate() const {
   // For a scan with a fixed first column and two variables (think `?s <p> ?o`
   // in the PSO permutation), the number of rows is stored in the per-relation
   // metadata, if the relation is large enough to have such an entry. Use it,
-  // as summing up the block sizes below is linear in the number of blocks of
-  // the relation, which can be large. If a block of the relation has located
+  // as summing up the block sizes is linear in the number of blocks of the
+  // relation, which can be large. If a block of the relation has located
   // triples, the estimate is the same, but marked as inexact. This is also
-  // what the general case below computes, because it counts the located
-  // triples of a block as inserted and as deleted at the same time (see
-  // `LocatedTriplesPerBlock::numTriples`). Prefiltered scans and small
+  // what the general case computes, because it counts the located triples of a
+  // block as inserted and as deleted at the same time (see
+  // `LocatedTriplesPerBlock::numTriples`). A prefiltered scan subtracts the
+  // rows of the dropped blocks, see `sizeEstimateFromDroppedBlocks`. Small
   // relations that share a block with other relations (and hence have no
   // metadata entry) use the general case.
-  if (numVariables() == 2 && !scanSpecAndBlocksIsPrefiltered_) {
-    const auto& col0Id = scanSpecAndBlocks_.scanSpec_.col0Id();
-    AD_CORRECTNESS_CHECK(col0Id.has_value());
-    auto metadata = permutation().metaData().getMetaDataIfPresent(*col0Id);
-    if (metadata.has_value()) {
-      const auto& blocks = scanSpecAndBlocks_.getBlockMetadataView();
-      AD_CORRECTNESS_CHECK(ql::ranges::begin(blocks) !=
-                           ql::ranges::end(blocks));
-      size_t firstBlockIndex = ql::ranges::begin(blocks)->blockIndex_;
-      size_t lastBlockIndex = std::prev(ql::ranges::end(blocks))->blockIndex_;
-      bool hasLocatedTriples =
-          permutation()
-              .getLocatedTriplesForPermutation(locatedTriplesState())
-              .containsLocatedTriplesInBlockRange(firstBlockIndex,
-                                                  lastBlockIndex);
-      return {!hasLocatedTriples, metadata->numRows_};
+  if (numVariables() != 2) {
+    return sumOfBlockEstimates();
+  }
+  const auto& col0Id = scanSpecAndBlocks_.scanSpec_.col0Id();
+  AD_CORRECTNESS_CHECK(col0Id.has_value());
+  auto metadata = permutation().metaData().getMetaDataIfPresent(*col0Id);
+  if (!metadata.has_value()) {
+    return sumOfBlockEstimates();
+  }
+  if (scanSpecAndBlocksIsPrefiltered_) {
+    auto estimate = sizeEstimateFromDroppedBlocks(*metadata);
+    return estimate.has_value() ? estimate.value() : sumOfBlockEstimates();
+  }
+  const auto& blocks = scanSpecAndBlocks_.getBlockMetadataView();
+  AD_CORRECTNESS_CHECK(ql::ranges::begin(blocks) != ql::ranges::end(blocks));
+  size_t firstBlockIndex = ql::ranges::begin(blocks)->blockIndex_;
+  size_t lastBlockIndex = std::prev(ql::ranges::end(blocks))->blockIndex_;
+  bool hasLocatedTriples =
+      permutation()
+          .getLocatedTriplesForPermutation(locatedTriplesState())
+          .containsLocatedTriplesInBlockRange(firstBlockIndex, lastBlockIndex);
+  return {!hasLocatedTriples, metadata->numRows_};
+}
+
+// _____________________________________________________________________________
+std::optional<std::pair<bool, size_t>> IndexScan::sizeEstimateFromDroppedBlocks(
+    const CompressedRelationMetadata& metadata) const {
+  // All blocks of the relation, and the ranges of them that were kept.
+  //
+  // NOTE: After an update, the block metadata consists of several contiguous
+  // chunks (see `LocatedTriplesPerBlock::getAugmentedMetadata`). The pointer
+  // arithmetic below needs the blocks of the relation in one chunk, otherwise
+  // the caller sums the kept blocks.
+  auto allBlockRanges = getScanSpecAndBlocks().blockMetadata_;
+  if (allBlockRanges.size() != 1) {
+    return std::nullopt;
+  }
+  BlockMetadataSpan allBlocks{allBlockRanges.front().begin(),
+                              allBlockRanges.front().end()};
+  const auto& keptRanges = scanSpecAndBlocks_.blockMetadata_;
+  size_t numKept = scanSpecAndBlocks_.sizeBlockMetadata_;
+  AD_CORRECTNESS_CHECK(!allBlocks.empty());
+  if (numKept == 0 || allBlocks.size() - numKept >= numKept) {
+    return std::nullopt;
+  }
+  bool hasLocatedTriples =
+      permutation()
+          .getLocatedTriplesForPermutation(locatedTriplesState())
+          .containsLocatedTriplesInBlockRange(allBlocks.front().blockIndex_,
+                                              allBlocks.back().blockIndex_);
+  // Subtract the rows of the dropped blocks (the gaps before, between, and
+  // after the kept ranges). A relation with a metadata entry is stored in
+  // blocks of its own (see `CompressedRelationMetadata`), so without updates
+  // the result is the exact size. Updates are ignored, like for the scan of a
+  // relation that is not prefiltered.
+  size_t rows = metadata.numRows_;
+  auto dropBlocksBefore = [&rows, &metadata, hasLocatedTriples](
+                              const CompressedBlockMetadata* it,
+                              const CompressedBlockMetadata* until) {
+    for (; it != until; ++it) {
+      // Updates can extend the first and last triple of a block to triples of
+      // neighboring relations, see `updateAugmentedMetadata`.
+      AD_EXPENSIVE_CHECK(hasLocatedTriples ||
+                         (it->firstTriple_.col0Id_ == metadata.col0Id_ &&
+                          it->lastTriple_.col0Id_ == metadata.col0Id_));
+      rows -= std::min(rows, it->numRows_);
     }
+  };
+  // Walk with pointers, because `allBlocks` and the kept ranges are different
+  // spans, and comparing iterators of different spans is undefined (and fails
+  // with checked iterators), while the pointers all point into the same array.
+  const CompressedBlockMetadata* next = allBlocks.data();
+  for (const auto& range : keptRanges) {
+    // `ql::to_address` may dereference its argument, so it must not be applied
+    // to an end iterator. `getRelevantBlocks` stores no empty ranges.
+    AD_CORRECTNESS_CHECK(!range.empty());
+    const CompressedBlockMetadata* rangeBegin = ql::to_address(range.begin());
+    dropBlocksBefore(next, rangeBegin);
+    next = rangeBegin + range.size();
+  }
+  dropBlocksBefore(next, allBlocks.data() + allBlocks.size());
+  return std::pair{!hasLocatedTriples, rows};
+}
+
+// _____________________________________________________________________________
+std::optional<float> IndexScan::col1MultiplicityIfNoBlockIsCompletelyInScan()
+    const {
+  if (numVariables() != 1) {
+    return std::nullopt;
   }
 
-  // For other scans, sum up the size estimates for each block.
-  //
-  // NOTE: Starting from C++20, we could use `std::midpoint` to compute the
-  // mean of `lower` and `upper` in a safe way.
-  auto [lower, upper] = permutation().getSizeEstimateForScan(
-      scanSpecAndBlocks_, locatedTriplesState());
-  return {lower == upper, lower + (upper - lower) / 2};
+  // With three or more blocks, all but the first and the last one lie
+  // completely in the scan.
+  const auto& scanSpec = scanSpecAndBlocks_.scanSpec_;
+  if (scanSpecAndBlocks_.sizeBlockMetadata_ > 2 ||
+      ql::ranges::any_of(
+          scanSpecAndBlocks_.getBlockMetadataView(),
+          [&scanSpec](const auto& block) {
+            return CompressedRelationReader::isBlockCompletelyInScan(scanSpec,
+                                                                     block);
+          })) {
+    return std::nullopt;
+  }
+
+  const auto& col0Id = scanSpec.col0Id();
+  AD_CORRECTNESS_CHECK(col0Id.has_value());
+  auto metadata = permutation().metaData().getMetaDataIfPresent(*col0Id);
+  if (!metadata.has_value()) {
+    return std::nullopt;
+  }
+  return metadata->getCol1Multiplicity();
 }
 
 // _____________________________________________________________________________

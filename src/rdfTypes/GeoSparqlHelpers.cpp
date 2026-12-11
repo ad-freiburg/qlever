@@ -158,3 +158,88 @@ std::optional<double> wktDistLibSpatialJoinImpl(const GeoPointOrWkt& a,
 }  // namespace detail
 
 }  // namespace ad_utility
+
+// The prepared parts of a geometry and its dimension (0 for points, 1 for
+// lines, 2 for polygons, `std::nullopt` for a collection).
+struct ad_utility::detail::GeometryForRelation::Impl {
+  ad_utility::detail::GeomsForDE9IM parts_;
+  std::optional<uint8_t> dimension_;
+};
+
+// _____________________________________________________________________________
+std::optional<ad_utility::detail::GeometryForRelation>
+ad_utility::detail::GeometryForRelation::fromGeoPointOrWkt(
+    const GeoPointOrWkt& geometry) {
+  auto parsed = parseGeoPointOrWkt(geometry);
+  if (!parsed.parsedWkt_.has_value()) {
+    return std::nullopt;
+  }
+  return GeometryForRelation{std::make_shared<const Impl>(
+      Impl{std::visit(utilGeomForDE9IM, parsed.parsedWkt_.value()),
+           wktTypeDimension(parsed.wktType_)})};
+}
+
+// _____________________________________________________________________________
+template <SpatialJoinType::Enum Relation>
+bool ad_utility::detail::georel(const GeometryForRelation& left,
+                                const GeometryForRelation& right) {
+  const auto& l = left.impl();
+  const auto& r = right.impl();
+  return DE9IMatrixSatisfies<Relation>(getDE9IM(l.parts_, r.parts_),
+                                       l.dimension_, r.dimension_);
+}
+
+// _____________________________________________________________________________
+bool ad_utility::detail::boundingBoxesAllowRelation(
+    SpatialJoinType::Enum relation, const BoundingBox& left,
+    const BoundingBox& right) {
+  // The relations are computed on integer coordinates with a resolution of 10
+  // cm (see `projectToInt32WebMerc`), so the left box is padded by more than
+  // that. Otherwise two geometries that meet after rounding could be rejected
+  // here.
+  static constexpr double padding = 2e-6;
+  auto [lMinX, lMinY, lMaxX, lMaxY] = std::tuple{
+      left.lowerLeft().getLng() - padding, left.lowerLeft().getLat() - padding,
+      left.upperRight().getLng() + padding,
+      left.upperRight().getLat() + padding};
+  auto [rMinX, rMinY, rMaxX, rMaxY] =
+      std::tuple{right.lowerLeft().getLng(), right.lowerLeft().getLat(),
+                 right.upperRight().getLng(), right.upperRight().getLat()};
+  // One box lies inside the other (borders included, with the padding in favor
+  // of the relation in both cases).
+  bool leftInRight =
+      lMinX + 2 * padding >= rMinX && lMaxX - 2 * padding <= rMaxX &&
+      lMinY + 2 * padding >= rMinY && lMaxY - 2 * padding <= rMaxY;
+  bool rightInLeft =
+      rMinX >= lMinX && rMaxX <= lMaxX && rMinY >= lMinY && rMaxY <= lMaxY;
+  using enum SpatialJoinType::Enum;
+  switch (relation) {
+    case CONTAINS:
+    case COVERS:
+      return rightInLeft;
+    case WITHIN:
+      return leftInRight;
+    case EQUALS:
+      return leftInRight && rightInLeft;
+    default:
+      return lMinX <= rMaxX && rMinX <= lMaxX && lMinY <= rMaxY &&
+             rMinY <= lMaxY;
+  }
+}
+
+// Explicit instantiations of `georel` for the eight `geof:sf...` relations to
+// avoid linker problems (and to avoid including `GeometryInfoHelpersImpl.h`
+// from the header).
+#define QL_INSTANTIATE_GEOREL(joinType)                                      \
+  template bool ad_utility::detail::georel<SpatialJoinType::Enum::joinType>( \
+      const ad_utility::detail::GeometryForRelation&,                        \
+      const ad_utility::detail::GeometryForRelation&);
+
+QL_INSTANTIATE_GEOREL(INTERSECTS);
+QL_INSTANTIATE_GEOREL(CONTAINS);
+QL_INSTANTIATE_GEOREL(COVERS);
+QL_INSTANTIATE_GEOREL(CROSSES);
+QL_INSTANTIATE_GEOREL(TOUCHES);
+QL_INSTANTIATE_GEOREL(EQUALS);
+QL_INSTANTIATE_GEOREL(OVERLAPS);
+QL_INSTANTIATE_GEOREL(WITHIN);

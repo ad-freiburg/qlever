@@ -98,6 +98,32 @@ TEST(RuntimeParameters, permutationWriterNumBlocksInFlightIsStrictlyPositive) {
   EXPECT_EQ(params.permutationWriterNumBlocksInFlight_.get(), 1u);
 }
 
+// Test the defaults of the parameters for rejecting queries that wait too long
+// for a free thread of the query thread pool, and that the status code must be
+// a known HTTP error code (an unknown code would be sent as status 0).
+TEST(RuntimeParameters, queryQueueFullStatusCodeIsKnownErrorCode) {
+  RuntimeParameters params;
+  EXPECT_EQ(params.queryQueueMaxWait_.get(), std::chrono::milliseconds{1000});
+  EXPECT_EQ(params.queryQueueFullStatusCode_.get(), 429u);
+  EXPECT_EQ(params.queryQueueFullRetryAfter_.get(), std::chrono::seconds{5});
+
+  // Known error codes of class 4xx and 5xx are accepted.
+  EXPECT_NO_THROW(params.setFromAssignment("query-queue-full-status-code=503"));
+  EXPECT_EQ(params.queryQueueFullStatusCode_.get(), 503u);
+  EXPECT_NO_THROW(params.setFromAssignment("query-queue-full-status-code=429"));
+
+  // A success code, a code of another class and an unknown code are rejected.
+  for (std::string_view code : {"200", "302", "498", "600", "0"}) {
+    AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
+        params.setFromAssignment(
+            absl::StrCat("query-queue-full-status-code=", code)),
+        AllOf(HasSubstr("query-queue-full-status-code"),
+              HasSubstr("known HTTP status code of class 4xx or 5xx")),
+        std::runtime_error);
+  }
+  EXPECT_EQ(params.queryQueueFullStatusCode_.get(), 429u);
+}
+
 // Test the default of `sort-num-tasks-in-flight` and that the value `0` is
 // rejected (unlike for other parameters, `0` does not mean "no limit").
 TEST(RuntimeParameters, sortNumTasksInFlightIsStrictlyPositive) {
@@ -144,6 +170,21 @@ TEST(RuntimeParameters, getKeysAndToMapAreConsistent) {
   for (const auto& key : keys) {
     EXPECT_TRUE(map.contains(key)) << key;
   }
+}
+
+// Test that the budgets of the planning-time evaluation of geo prefilters
+// are registered, so that they can be set at runtime.
+TEST(RuntimeParameters, geoPrefilterPlanningBudgets) {
+  RuntimeParameters params;
+  EXPECT_EQ(params.geoPrefilterPlanningMaxRows_.get(), 1'000u);
+  EXPECT_EQ(params.geoPrefilterPlanningMaxCost_.get(), 10'000'000u);
+  params.setFromAssignment("geo-prefilter-planning-max-rows=7");
+  params.setFromAssignment("geo-prefilter-planning-max-cost=42");
+  EXPECT_EQ(params.geoPrefilterPlanningMaxRows_.get(), 7u);
+  EXPECT_EQ(params.geoPrefilterPlanningMaxCost_.get(), 42u);
+  auto map = params.toMap();
+  EXPECT_EQ(map.at("geo-prefilter-planning-max-rows"), "7");
+  EXPECT_EQ(map.at("geo-prefilter-planning-max-cost"), "42");
 }
 
 // Test that every parameter declared in `RuntimeParameters` is registered in
@@ -201,6 +242,7 @@ TEST(RuntimeParameters, allParametersAreRegistered) {
   check(params.throwOnInvalidWkt_);
   check(params.enablePrefilterOnIndexScans_);
   check(params.spatialJoinMaxNumThreads_);
+  check(params.spatialJoinFixedGeometryAlgorithm_);
   check(params.patternTrickNumTasksInFlight_);
   check(params.sortNumTasksInFlight_);
   check(params.spatialJoinPrefilterMaxSize_);
@@ -210,6 +252,9 @@ TEST(RuntimeParameters, allParametersAreRegistered) {
   check(params.sparqlResultsJsonWithMeta_);
   check(params.materializedViewWriterMemory_);
   check(params.defaultQueryTimeout_);
+  check(params.queryQueueMaxWait_);
+  check(params.queryQueueFullStatusCode_);
+  check(params.queryQueueFullRetryAfter_);
   check(params.sortInMemoryThreshold_);
   check(params.prefilteredOptionalJoin_);
   check(params.enableMaterializedViewQueryRewrite_);
@@ -221,6 +266,8 @@ TEST(RuntimeParameters, allParametersAreRegistered) {
   check(params.disableCaching_);
   check(params.logLevel_);
   check(params.constructDeduplication_);
+  check(params.geoPrefilterPlanningMaxRows_);
+  check(params.geoPrefilterPlanningMaxCost_);
   check(params.binaryServiceEnabled_);
   check(params.serviceMaxBinaryBatchSize_);
   EXPECT_EQ(totalSize,
