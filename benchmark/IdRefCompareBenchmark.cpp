@@ -162,6 +162,13 @@ AD_NO_INLINE bool equalNotInlined(const A& a, const B& b) {
   return a == b;
 }
 
+// The same call without a comparison, it only reads the datatypes. The
+// difference to the two functions above is what the comparison costs.
+template <typename A, typename B>
+AD_NO_INLINE bool callOnlyNotInlined(const A& a, const B& b) {
+  return a.getDatatype() == b.getDatatype();
+}
+
 AD_NO_INLINE size_t countLessNeighboursNotInlined(const IdTable& table) {
   auto column = table.getColumn(0);
   size_t count = 0;
@@ -176,6 +183,15 @@ AD_NO_INLINE size_t countEqualNeighboursNotInlined(const IdTable& table) {
   size_t count = 0;
   for (size_t i = 0; i + 1 < column.size(); ++i) {
     count += equalNotInlined(column[i], column[i + 1]);
+  }
+  return count;
+}
+
+AD_NO_INLINE size_t countCallOnlyNotInlined(const IdTable& table) {
+  auto column = table.getColumn(0);
+  size_t count = 0;
+  for (size_t i = 0; i + 1 < column.size(); ++i) {
+    count += callOnlyNotInlined(column[i], column[i + 1]);
   }
   return count;
 }
@@ -283,17 +299,28 @@ class IdRefCompareBenchmark : public BenchmarkInterface {
         AD_LOG_INFO << "Equal " << countEqualNeighboursNotInlined(column)
                     << std::endl;
       });
+      notInlined.addMeasurement("only the call", [&column] {
+        AD_LOG_INFO << "Same datatype " << countCallOnlyNotInlined(column)
+                    << std::endl;
+      });
     }
     {
-      const auto column = makeColumnWithLocalVocab(numRows, gen, 1);
+      // Integers from a large range (other data than in the groups above,
+      // neighbours are almost never equal), without and with `LocalVocabIndex`,
+      // so that the difference is the cost of the `LocalVocabIndex` path.
       auto& localVocab = results.addGroup(
-          "20 million rows, 1 % LocalVocabIndex, element and element");
-      localVocab.addMeasurement("<", [&column] {
-        AD_LOG_INFO << "Less " << countLessNeighbours(column) << std::endl;
-      });
-      localVocab.addMeasurement("==", [&column] {
-        AD_LOG_INFO << "Equal " << countEqualNeighbours(column) << std::endl;
-      });
+          "20 million rows of integers, LocalVocabIndex, element and element");
+      for (double percentage : {0.0, 1.0}) {
+        const auto column = makeColumnWithLocalVocab(numRows, gen, percentage);
+        const auto suffix =
+            absl::StrCat(", ", percentage, " % LocalVocabIndex");
+        localVocab.addMeasurement(absl::StrCat("<", suffix), [&column] {
+          AD_LOG_INFO << "Less " << countLessNeighbours(column) << std::endl;
+        });
+        localVocab.addMeasurement(absl::StrCat("==", suffix), [&column] {
+          AD_LOG_INFO << "Equal " << countEqualNeighbours(column) << std::endl;
+        });
+      }
     }
     {
       const auto column = makeColumnWithUndefined(numRows, gen);
@@ -328,11 +355,13 @@ class IdRefCompareBenchmark : public BenchmarkInterface {
           });
     }
     {
-      const auto table = makeColumn(numSortRows, gen, 1'000'000'000);
+      // Each measurement runs once, so the table is sorted in place and the
+      // time does not include a copy. The sort runs on one thread, which
+      // measures the comparisons and not the parallelization.
+      auto table = makeColumn(numSortRows, gen, 1'000'000'000);
       engine.addMeasurement("IdTableUtils::sort, 5 million rows", [&table] {
-        IdTable copy = table.clone();
-        sortTable(copy);
-        AD_LOG_INFO << "Sorted " << copy.numRows() << std::endl;
+        sortTable(table);
+        AD_LOG_INFO << "Sorted " << table.numRows() << std::endl;
       });
     }
     return results;
