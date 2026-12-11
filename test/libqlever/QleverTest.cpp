@@ -885,6 +885,37 @@ TEST(LibQlever, bindParsedQueryReusesAParsedQuery) {
   EXPECT_EQ(second.query(planOnSecond, ad_utility::MediaType::tsv), expected);
 }
 
+// A `ParsedQuery` that was parsed on one `Qlever` instance may outlive that
+// instance and still be copied, planned on another instance, and destroyed.
+// This is the pattern of a store of parsed queries that is shared by several
+// instances, which are destroyed and recreated over time. It used to be a
+// use-after-free, because the containers of the `ParsedQuery` held a
+// non-owning copy of the allocator of the instance that parsed it.
+TEST(LibQlever, parsedQueryOutlivesTheInstanceThatParsedIt) {
+  std::string_view turtle = "<s> <p> <o> . <s2> <p> <o2> .";
+  std::string query =
+      "SELECT ?s WHERE { ?s <p> ?o . VALUES ?o { <o> <o2> } "
+      "FILTER(?s != <x>) } ORDER BY ?s";
+  std::string expected = "?s\n<s>\n<s2>\n";
+
+  auto first = std::make_unique<Qlever>(
+      buildTestEngineConfig(turtle, std::nullopt, ".first"));
+  std::optional<ParsedQuery> stored = first->parseQuery(query).parsedQuery();
+  first.reset();
+
+  // Create several instances, so that the memory of `first` is reused.
+  for (size_t i = 0; i < 3; ++i) {
+    Qlever second{buildTestEngineConfig(turtle, std::nullopt,
+                                        absl::StrCat(".second", i))};
+    ParsedQuery copy = stored.value();
+    EXPECT_EQ(
+        second.query(second.planQuery(second.bindParsedQuery(std::move(copy))),
+                     ad_utility::MediaType::tsv),
+        expected);
+  }
+  stored.reset();
+}
+
 // _____________________________________________________________________________
 // Test the trivial getters of `ParsedQueryAndContext`, both the `const` and the
 // non-`const` overloads. All of them refer to the same objects.
