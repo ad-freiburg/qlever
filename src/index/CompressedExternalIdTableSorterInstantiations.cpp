@@ -30,6 +30,8 @@ template class CompressedExternalIdTableSorter<SortByOSP,
                                                NumColumnsIndexBuilding + 1>;
 template class CompressedExternalIdTableSorter<SortBySPO,
                                                NumColumnsIndexBuilding>;
+template class CompressedExternalIdTableSorter<SortBySPO,
+                                               NumColumnsIndexBuilding + 1>;
 template class CompressedExternalIdTableSorter<SortByOSP,
                                                NumColumnsIndexBuilding>;
 template class CompressedExternalIdTableSorter<SortByPSO,

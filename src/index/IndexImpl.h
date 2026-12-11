@@ -810,11 +810,14 @@ class IndexImpl {
   // file per partial vocabulary) back from disk, convert their partial to
   // global IDs using the corresponding partial-vocabulary mappings, and feed
   // them into the sorter for the first permutation. Use at most `numThreads`
-  // workers for the conversion.
+  // workers for the conversion. The RDF 1.2 triple terms get their blank-node
+  // indices from `vocabularyMetaData` (see `appendReificationRows` in
+  // `IndexBuilderTypes.h`).
   template <typename Func>
   FirstPermutationSorterAndInternalTriplesAsPso convertPartialToGlobalIds(
-      const BuildPartialVocabulariesResult& data, Func isQLeverInternalTriple,
-      size_t numThreads);
+      const BuildPartialVocabulariesResult& data,
+      ad_utility::vocabulary_merger::VocabularyMetaData& vocabularyMetaData,
+      Func isQLeverInternalTriple, size_t numThreads);
 
   // Helper function to get the filename for a given permutation.
   std::string getFilenameForPermutation(const Permutation& permutation,
@@ -1003,7 +1006,18 @@ class IndexImpl {
   // 2. If the object is a literal, store the distinct words contained in it
   //    together with their term frequencies
   // 3. If the IRI or literal can be encoded directly into an `Id`, do so
+  // 4. If the object is an RDF 1.2 triple term, store its components and
+  //    replace it by a scratch marker (see `extractReifiedTripleTerm`)
   ProcessedTriple processTriple(TurtleTriple&& triple) const;
+
+  // For a `triple` of the form `<r> rdf:reifies <<( <s> <p> <o> )>>`, replace
+  // the object by the `TRIPLE_TERM_SCRATCH_MARKER` and return the three
+  // components, prepared like the components of an ordinary triple. Throw if
+  // the predicate is not `rdf:reifies` or a component is not an IRI (these are
+  // not supported yet). See `appendReificationRows` in `IndexBuilderTypes.h`
+  // for the overall approach.
+  std::array<PossiblyExternalizedTripleComponent, 3> extractReifiedTripleTerm(
+      TurtleTriple& triple) const;
 
   // Return the distinct words of the `content` of a literal together with their
   // term frequencies. These are the words of the `ql:has-word` triples of the
@@ -1143,13 +1157,17 @@ class IndexImpl {
   template <typename Comparator, size_t N = NumColumnsIndexBuilding>
   ExternalSorter<Comparator, N> makeSorter(
       std::string_view permutationName) const;
-  // Same as the same function, but return a `unique_ptr`.
+  // Same as the same function, but return a `unique_ptr`. If `memory` is
+  // given, it replaces the default share of the memory limit.
   template <typename Comparator, size_t N = NumColumnsIndexBuilding>
   std::unique_ptr<ExternalSorter<Comparator, N>> makeSorterPtr(
-      std::string_view permutationName) const;
+      std::string_view permutationName,
+      std::optional<ad_utility::MemorySize> memory = std::nullopt) const;
   // The common implementation of the above two functions.
   template <typename Comparator, size_t N, bool returnPtr>
-  auto makeSorterImpl(std::string_view permutationName) const;
+  auto makeSorterImpl(
+      std::string_view permutationName,
+      std::optional<ad_utility::MemorySize> memory = std::nullopt) const;
 
   // Aliases for the three functions above that should be consistently used.
   // They assert that the order of the permutations as communicated by the
