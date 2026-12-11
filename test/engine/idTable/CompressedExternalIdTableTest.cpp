@@ -17,6 +17,7 @@
 #include <chrono>
 #include <future>
 #include <tuple>
+#include <type_traits>
 
 #include "../../util/AllocatorTestHelpers.h"
 #include "../../util/GTestHelpers.h"
@@ -618,10 +619,10 @@ TEST(CompressedExternalIdTable, asyncPushBlockBuffersAreRecycled) {
   EXPECT_NE(buffers->at(0), buffers->at(1));
 }
 
-// Test that the `BlockSorter` keeps the buffers of its sorts for the next block
-// and frees them in `releaseBuffers`, and that a sorter releases them when its
-// input phase ends (with several blocks, and with a single block that is
-// sorted in the calling thread) and when it is cleared.
+// Test that the `RowMajorBlockSorter` keeps the buffers of its sorts for the
+// next block and frees them in `releaseBuffers`, and that a sorter releases
+// them when its input phase ends (with several blocks, and with a single block
+// that is sorted in the calling thread) and when it is cleared.
 TEST(CompressedExternalIdTable, sortBuffersAreReleasedAfterTheInputPhase) {
   std::string filename = gtestCurrentTestName();
   auto alloc = ad_utility::testing::makeAllocator();
@@ -629,11 +630,12 @@ TEST(CompressedExternalIdTable, sortBuffersAreReleasedAfterTheInputPhase) {
   constexpr size_t blockSize = 1000;
   using Sorter =
       ad_utility::CompressedExternalIdTableSorter<SortByOSP, NUM_COLS>;
-  // The memory for a sorter with blocks of `n` rows, see `BlockSorter`.
+  // The memory for a sorter with blocks of `n` rows, see
+  // `RowMajorBlockSorter`.
   auto memoryForRows = [](size_t n) {
     return memoryForBlocksize(
         n, NUM_COLS,
-        ad_utility::BlockSorter<SortByOSP>::sortBytesPerRow(NUM_COLS));
+        ad_utility::RowMajorBlockSorter<SortByOSP>::sortBytesPerRow(NUM_COLS));
   };
   auto block = createRandomlyFilledIdTable(blockSize, NUM_COLS);
   auto sortedSize = [](Sorter& sorter) {
@@ -644,9 +646,10 @@ TEST(CompressedExternalIdTable, sortBuffersAreReleasedAfterTheInputPhase) {
     return numRows;
   };
 
-  // The `BlockSorter` keeps at least the key rows of a block after a sort.
+  // The `RowMajorBlockSorter` keeps at least the key rows of a block after a
+  // sort.
   {
-    ad_utility::BlockSorter<SortByOSP> blockSorter{
+    ad_utility::RowMajorBlockSorter<SortByOSP> blockSorter{
         {}, std::make_shared<ad_utility::CancellationHandle<>>()};
     IdTableStatic<NUM_COLS> copy = block.clone().toStatic<NUM_COLS>();
     blockSorter(copy);
@@ -709,14 +712,23 @@ TEST(CompressedExternalIdTable, blocksizeAndMemoryAreInverses) {
 // for the other sorts.
 TEST(CompressedExternalIdTable, sortBytesPerRow) {
   static_assert(NUM_COLS == 4);
-  EXPECT_EQ(ad_utility::BlockSorter<SortByOSP>::sortBytesPerRow(NUM_COLS), 66u);
+  EXPECT_EQ(
+      ad_utility::RowMajorBlockSorter<SortByOSP>::sortBytesPerRow(NUM_COLS),
+      66u);
 
   // With a payload column, the key rows also carry the index of the row (two
   // key rows of 40 bytes), and the payload is permuted through the second one.
-  EXPECT_EQ(ad_utility::BlockSorter<SortByOSP>::sortBytesPerRow(5), 82u);
+  EXPECT_EQ(ad_utility::RowMajorBlockSorter<SortByOSP>::sortBytesPerRow(5),
+            82u);
 
-  // A comparator without row-major key columns.
-  EXPECT_EQ(ad_utility::BlockSorter<std::less<>>::sortBytesPerRow(NUM_COLS),
+  // A comparator without row-major key columns uses the generic `BlockSorter`,
+  // which needs no memory in addition to the block.
+  static_assert(std::is_same_v<ad_utility::BlockSorterFor<SortByOSP>,
+                               ad_utility::RowMajorBlockSorter<SortByOSP>>);
+  static_assert(std::is_same_v<ad_utility::BlockSorterFor<std::less<>>,
+                               ad_utility::BlockSorter<std::less<>>>);
+  EXPECT_EQ(ad_utility::compressedExternalIdTable::transformationBytesPerRow<
+                ad_utility::BlockSorter<std::less<>>>(NUM_COLS),
             0u);
 }
 
@@ -2014,10 +2026,10 @@ TEST(CompressedExternalIdTable, pushBlockCreatesSameBlocksAsRowWisePush) {
     SCOPED_TRACE(
         absl::StrCat("blocksize = ", blocksize, ", numRows = ", numRows));
     // The memory of the sorter includes the memory of the sort of a block,
-    // see `BlockSorter::sortBytesPerRow`.
+    // see `RowMajorBlockSorter::sortBytesPerRow`.
     auto memory = memoryForBlocksize(
         blocksize, NUM_COLS,
-        ad_utility::BlockSorter<SortByOSP>::sortBytesPerRow(NUM_COLS));
+        ad_utility::RowMajorBlockSorter<SortByOSP>::sortBytesPerRow(NUM_COLS));
     // Each time `blocksize` rows have accumulated, a block is written to disk.
     // A possible remainder becomes one additional block.
     size_t expectedNumBlocks = (numRows + blocksize - 1) / blocksize;
@@ -2244,7 +2256,8 @@ TEST(CompressedExternalIdTable, finishAndGetRunsInput) {
         filename, NUM_COLS,
         memoryForBlocksize(
             numRows == 5'000 ? 100 : 10'000, NUM_COLS,
-            ad_utility::BlockSorter<SortByOSP>::sortBytesPerRow(NUM_COLS)),
+            ad_utility::RowMajorBlockSorter<SortByOSP>::sortBytesPerRow(
+                NUM_COLS)),
         ad_utility::testing::makeAllocator(), 5_kB};
   };
   for (size_t numRows : {5'000u, 100u, 0u}) {

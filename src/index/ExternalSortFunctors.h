@@ -26,7 +26,14 @@ template <int i0, int i1, int i2, bool hasGraphColumn = true>
 struct SortTriple {
   using T = std::array<Id, 3>;
   // The comparison below is a lexicographic comparison of the bits of these
-  // columns, see `ad_utility::rowMajorSort::hasRowMajorKeyColumns`.
+  // columns. Declaring them (and that they are compared by their bits) has the
+  // effect that a `CompressedExternalIdTableSorter` with this comparator sorts
+  // its blocks with the much faster `rowMajorSort::sortIdTable` instead of
+  // calling the comparison below (see `BlockSorterFor` and
+  // `RowMajorBlockSorter`). These members must therefore describe exactly the
+  // order of the comparison below, which the test
+  // `ExternalSortFunctors.rowMajorKeyColumns` checks. For the details, see
+  // `ad_utility::rowMajorSort::hasRowMajorKeyColumns`.
   using RowMajorCompareId = ad_utility::rowMajorSort::CompareIdsByBits;
   static constexpr auto rowMajorKeyColumns = []() {
     if constexpr (hasGraphColumn) {
