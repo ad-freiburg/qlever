@@ -1838,6 +1838,14 @@ void GroupByImpl::evaluateAlias(
   }
 }
 
+// Explicit instantiation for `LazyGroupBy`, which doesn't see the definition.
+template void GroupByImpl::evaluateAlias<0>(
+    HashMapAliasInformation& alias, IdTable* result,
+    sparqlExpression::EvaluationContext& evaluationContext,
+    const HashMapAggregationData<0>& aggregationData,
+    const LocalVocabContext& context, LocalVocab* localVocab,
+    const Allocator& allocator);
+
 // _____________________________________________________________________________
 sparqlExpression::ExpressionResult
 GroupByImpl::evaluateChildExpressionOfAggregateFunction(

@@ -1,5 +1,6 @@
 add_subdirectory(idTable)
 add_subdirectory(idTable/splitLayout)
+add_subdirectory(idTable/rowMajorSort)
 add_subdirectory(binaryExport)
 addLinkAndDiscoverTest(IndexScanTest engine)
 addLinkAndDiscoverTest(NumericRunTest engine)

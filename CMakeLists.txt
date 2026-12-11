@@ -247,8 +247,8 @@ set(CMAKE_CXX_FLAGS_ASAN
         FORCE)
 
 # Add colored output for Ninja. Use per-language compiler-ID generator expressions so that
-# flags are only passed to the compiler that actually supports them (e.g. uriparser can be
-# compiled by /usr/bin/cc even when the main build uses Clang).
+# flags are only passed to the compiler that actually supports them (e.g. a C dependency can
+# be compiled by /usr/bin/cc even when the main build uses Clang).
 if ("${CMAKE_GENERATOR}" STREQUAL "Ninja")
     add_compile_options(
         $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:GNU>>:-fdiagnostics-color=always>
@@ -362,7 +362,7 @@ FetchContent_Declare(
 FetchContent_Declare(
         spatialjoin
         GIT_REPOSITORY https://github.com/ad-freiburg/spatialjoin
-        GIT_TAG 17a7cfd817e1189a8a27562a03e176cda98ae872
+        GIT_TAG 9d8ff6f0925d52ca77c32160d3f4ac70dff8a1d1
         SYSTEM
         EXCLUDE_FROM_ALL
 )
@@ -491,7 +491,7 @@ function(qlever_target_link_libraries target)
             absl::hash absl::synchronization
             re2 OpenSSL::SSL OpenSSL::Crypto GTest::gtest GTest::gmock
             fsst nlohmann_json::nlohmann_json Boost::container
-            ${QLEVER_BOOST_FILESYSTEM_LIB} uriparser)
+            ${QLEVER_BOOST_FILESYSTEM_LIB})
     if (NOT QLEVER_NO_UNICODE)
         target_link_libraries(${target} PUBLIC ICU::uc ICU::i18n)
     endif()
@@ -772,24 +772,6 @@ FetchContent_Declare(
 
 
 ################################
-# uriparser
-################################
-FetchContent_Declare(
-        uriparser
-        GIT_REPOSITORY https://github.com/uriparser/uriparser.git
-        GIT_TAG 04d8b8df5e0c6bf6c06e472540c015943a613bd2 # 1.0.0
-        GIT_SHALLOW TRUE
-        OVERRIDE_FIND_PACKAGE
-        SYSTEM
-        EXCLUDE_FROM_ALL
-)
-
-set(URIPARSER_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-set(URIPARSER_BUILD_DOCS OFF CACHE BOOL "" FORCE)
-set(URIPARSER_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
-set(URIPARSER_BUILD_WCHAR_T OFF CACHE BOOL "" FORCE)
-
-################################
 # OpenTelemetry C++ SDK
 ################################
 set(WITH_OTLP_HTTP OFF CACHE BOOL "" FORCE)
@@ -831,7 +813,7 @@ if (EMSCRIPTEN)
     # and profiled with source information in the browser dev tools.
     add_link_options("$<$<CONFIG:Debug,RelWithDebInfo>:-g>")
 endif ()
-FetchContent_MakeAvailable(googletest ctre abseil fsst nlohmann-json yaml-cpp antlr range-v3 spatialjoin uriparser opentelemetry-cpp s2 re2)
+FetchContent_MakeAvailable(googletest ctre abseil fsst nlohmann-json yaml-cpp antlr range-v3 spatialjoin opentelemetry-cpp s2 re2)
 
 # The library `pb_util_geo` of `spatialjoin` uses the JSON writer of
 # `pb_util_json`, but does not link against it. With `BUILD_SHARED_LIBS`, the

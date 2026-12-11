@@ -210,13 +210,15 @@ constexpr const ad_utility::Last<Current, Others...>* unwrapVariant(
 }
 // _____________________________________________________________________________
 inline auto NumericLiteralDouble =
-    [](double value) -> Matcher<const std::variant<int64_t, double>&> {
-  return testing::VariantWith<double>(testing::DoubleEq(value));
+    [](double value) -> Matcher<const SparqlQleverVisitor::NumericLiteral&> {
+  return AD_FIELD(SparqlQleverVisitor::NumericLiteral, value_,
+                  testing::VariantWith<double>(testing::DoubleEq(value)));
 };
 
 inline auto NumericLiteralInt =
-    [](int64_t value) -> Matcher<const std::variant<int64_t, double>&> {
-  return testing::VariantWith<int64_t>(testing::Eq(value));
+    [](int64_t value) -> Matcher<const SparqlQleverVisitor::NumericLiteral&> {
+  return AD_FIELD(SparqlQleverVisitor::NumericLiteral, value_,
+                  testing::VariantWith<int64_t>(testing::Eq(value)));
 };
 // _____________________________________________________________________________
 namespace variant_matcher {
