@@ -181,6 +181,16 @@ def quotes_inner(quoted: str) -> str:
     return quoted[left_quote + 1:right_quote]
 
 
+def string_sort_key(collator: icu.Collator, value: str) -> bytes:
+    """
+    The ICU sort key of `value`. IRIs are compared without their closing `>`
+    (as QLever does), so that an IRI comes before all IRIs it is a prefix of.
+    """
+    if value.startswith('<') and value.endswith('>'):
+        value = value[:-1]
+    return collator.getSortKey(value)
+
+
 def test_check(check_dict: Dict[str, Any], result: Dict[str, Any]) -> bool:
     """
     Test if the named result check holds. Returns True if it does
@@ -261,18 +271,16 @@ def test_check(check_dict: Dict[str, Any], result: Dict[str, Any]) -> bool:
                         previous_value = float(quotes_inner(previous))
                         current_value = float(quotes_inner(current))
                     elif col_type == 'string':
-                        previous_value = collator.getSortKey(previous)
-                        current_value = collator.getSortKey(current)
+                        previous_value = string_sort_key(collator, previous)
+                        current_value = string_sort_key(collator, current)
                     if direction.lower() == 'asc' and previous_value > current_value:
-                        eprint('order_numeric check failed:\n\tnot ascending for {} and {}'.format(previous_value,
-                                                                                                   current_value))
+                        eprint('{} check failed:\n\tnot ascending for {} and {}'.format(check, previous, current))
                         return False
                     if direction.lower() == 'desc' and previous_value < current_value:
-                        eprint('order_numeric check failed:\n\tnot ascending for {} and {}'.format(previous_value,
-                                                                                                   current_value))
+                        eprint('{} check failed:\n\tnot descending for {} and {}'.format(check, previous, current))
                         return False
             except ValueError as ex:
-                eprint('order_numeric check failed:\n\t' + str(ex))
+                eprint('{} check failed:\n\t'.format(check) + str(ex))
                 return False
 
     return True
