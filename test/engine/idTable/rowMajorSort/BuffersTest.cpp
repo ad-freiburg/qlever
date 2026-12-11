@@ -12,19 +12,24 @@
 #include <cstdint>
 
 #include "engine/idTable/rowMajorSort/Buffers.h"
+#include "util/sampleSort/SampleSort.h"
 
 using ad_utility::rowMajorSort::Buffers;
 
-// Test that `numBytes` is the sum over both buffers and that `release` frees
-// both of them.
+// Test that `numBytes` is the sum over all three buffers and that `release`
+// frees all of them.
 TEST(Buffers, numBytesAndRelease) {
+  using ad_utility::sampleSort::BucketIndex;
   Buffers buffers;
   EXPECT_EQ(buffers.numBytes(), 0u);
   buffers.keys_.getAs<uint64_t>(10);
-  buffers.columnBuffer_.getAs<uint64_t>(20);
-  EXPECT_EQ(buffers.numBytes(), 30 * sizeof(uint64_t));
+  buffers.scratch_.getAs<uint64_t>(20);
+  buffers.buckets_.getAs<BucketIndex>(30);
+  EXPECT_EQ(buffers.numBytes(),
+            (10 + 20) * sizeof(uint64_t) + 30 * sizeof(BucketIndex));
   buffers.release();
   EXPECT_EQ(buffers.numBytes(), 0u);
   EXPECT_EQ(buffers.keys_.numBytes(), 0u);
-  EXPECT_EQ(buffers.columnBuffer_.numBytes(), 0u);
+  EXPECT_EQ(buffers.scratch_.numBytes(), 0u);
+  EXPECT_EQ(buffers.buckets_.numBytes(), 0u);
 }
