@@ -304,8 +304,6 @@ endif ()
 
 addLinkAndDiscoverTestNoLibs(RdfParserTest index)
 
-addLinkAndDiscoverTest(MultiColumnJoinTest engine)
-
 addLinkAndDiscoverTest(IdTableTest qlever_util)
 
 addLinkAndDiscoverTest(TransitivePathTest engine)
@@ -316,9 +314,7 @@ addLinkAndDiscoverTest(PathSearchTest engine)
 
 addLinkAndDiscoverTest(TupleHelpersTest)
 
-addLinkAndDiscoverTest(UriParserUriTest)
-
-addLinkAndDiscoverTest(ParsedUriTest)
+addLinkAndDiscoverTest(ParsedIriTest)
 
 addLinkAndDiscoverTestNoLibs(StringSortComparatorTest qlever_util)
 
@@ -376,7 +372,11 @@ addLinkAndDiscoverTest(SetOfIntervalsTest sparqlExpressions)
 
 addLinkAndDiscoverTestNoLibs(TypeTraitsTest)
 
+addLinkAndDiscoverTestNoLibs(DefaultedHashTest)
+
 addLinkAndDiscoverTest(SparqlExpressionTest sparqlExpressions index engine)
+
+addLinkAndDiscoverTest(SparqlExpressionPimplTest sparqlExpressions index engine)
 
 addLinkAndDiscoverTest(SparqlExpressionMemberFunctionsTest sparqlExpressions index engine)
 
@@ -638,6 +638,8 @@ addLinkAndDiscoverTest(GeneratorsTest)
 addLinkAndDiscoverTest(FilterTest engine)
 
 addLinkAndDiscoverTest(ResultTest engine)
+
+addLinkAndDiscoverTest(ResultPrefixTest engine)
 
 addLinkAndDiscoverTest(BlankNodeManagerTest)
 
