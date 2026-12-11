@@ -2616,10 +2616,10 @@ TEST_F(MaterializedViewsTest, BindRewrite) {
   }
 
   // `BIND` push down through the remaining operations: `ExistsJoin`, `Minus`,
-  // `MultiColumnJoin`, `OptionalJoin`, `Union`, `NeutralOptional`, `Bind`,
-  // `CartesianProductJoin`, and `Filter`. Each tree is built manually (instead
-  // of going through the query planner) so that the test is independent of
-  // query planning heuristics.
+  // `Join` on several columns, `OptionalJoin`, `Union`, `NeutralOptional`,
+  // `Bind`, `CartesianProductJoin`, and `Filter`. Each tree is built manually
+  // (instead of going through the query planner) so that the test is
+  // independent of query planning heuristics.
   {
     namespace tc = ad_utility::triple_component;
     using ad_utility::makeExecutionTree;
@@ -2661,7 +2661,8 @@ TEST_F(MaterializedViewsTest, BindRewrite) {
       return makeExecutionTree<Minus>(qec, left, right);
     };
     auto mcj = [qec](auto left, auto right) {
-      return makeExecutionTree<MultiColumnJoin>(qec, left, right);
+      return makeExecutionTree<Join>(
+          qec, left, right, QueryExecutionTree::getJoinColumns(*left, *right));
     };
     auto optional = [qec](auto left, auto right) {
       return makeExecutionTree<OptionalJoin>(qec, left, right);
@@ -2700,10 +2701,10 @@ TEST_F(MaterializedViewsTest, BindRewrite) {
     expectPush(minus(sharesS(), view()), std::nullopt);
     expectPush(minus(view(), scan("?s", "<p1>", "?bind")), std::nullopt);
 
-    // `MultiColumnJoin`: succeeds iff a child covering `?o` accepts.
-    expectPush(mcj(view(), sharesSAndO()),
-               h::MultiColumnJoin(pushedView,
-                                  h::IndexScanFromStrings("?s", "<p3>", "?o")));
+    // `Join` on several columns: succeeds iff a child covering `?o` accepts.
+    expectPush(
+        mcj(view(), sharesSAndO()),
+        h::Join(pushedView, h::IndexScanFromStrings("?s", "<p3>", "?o")));
     expectPush(mcj(scan("?s", "<p4>", "?w"), scan("?s", "<p5>", "?w")),
                std::nullopt);
 
