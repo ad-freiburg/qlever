@@ -24,9 +24,11 @@
 #include <type_traits>
 
 #include "backports/keywords.h"
+#include "backports/three_way_comparison.h"
 #include "global/Datatype.h"
 #include "global/IndexTypes.h"
 #include "rdfTypes/GeoPoint.h"
+#include "util/CompilerExtensions.h"
 #include "util/DateYearDuration.h"
 #include "util/Exception.h"
 #include "util/TypeTraits.h"
@@ -38,19 +40,20 @@ namespace qlever {
 // same type.
 struct IdUndefinedType {};
 
-// A CRTP mixin with the read access to the value of an `Id`: the datatype and
-// the getters for each datatype. It is used by `IdBase` for the `Id` itself,
-// and by the proxy references to an `Id` that is not stored as one object (see
-// `engine/idTable/splitLayout/IdRef.h`), so that both decode the bits in the
-// same way.
+// A CRTP mixin with the read access to the value of an `Id`: the datatype, the
+// getters for each datatype and the comparisons. It is used by `IdBase` for the
+// `Id` itself, and by the proxy references to an `Id` that is not stored as one
+// object (see `engine/idTable/splitLayout/IdRef.h`), so that both decode and
+// compare the bits in the same way.
 //
 // The template parameters are the `Derived` class itself, the `Id` type whose
-// layout the bits have (`numDataBits`, `IntegerType` and `makeUndefined()`; for
-// `IdBase` this is `Derived` itself) and the unsigned type of the payload. The
-// `Derived` class only has to define `getDatatypeBits()`, `getPayloadBits()`
-// and `getBits()`. `Derived` and `IdType` may still be incomplete where they
-// derive from this class, because they are only used inside the function
-// bodies.
+// layout the bits have (`numDataBits`, `IntegerType`, `makeUndefined()`,
+// `fromBits(DatatypeType, PayloadType)`, `compareThreeWayWithLocalVocab` and
+// the comparisons of the bits, see `compareThreeWay` below; for `IdBase` this
+// is `Derived` itself) and the unsigned type of the payload. The `Derived`
+// class only has to define `getDatatypeBits()`, `getPayloadBits()` and
+// `getBits()`. `Derived` and `IdType` may still be incomplete where they derive
+// from this class, because they are only used inside the function bodies.
 template <typename Derived, typename IdTypeT, typename PayloadTypeT>
 class IdReadMixin {
   using IdType = IdTypeT;
@@ -235,6 +238,107 @@ class IdReadMixin {
     AD_FAIL();
   }
 
+  // ___________________________________________________________________________
+  // Comparisons. The static functions take two `Id`s or references to `Id`s in
+  // any combination (everything with the read access of this mixin and the
+  // layout of `IdType`), so that an `Id` and a reference are compared by the
+  // same code.
+  //
+  // The order is the order of the bits of `IdType`, first by the datatype and
+  // then by the payload as an unsigned integer. All values of the same
+  // `Datatype` are therefore adjacent to each other. Unsigned index types are
+  // also ordered correctly. Signed integers are ordered as follows: first the
+  // positive integers in order and then the negative integers in order. For
+  // doubles it is first the positive doubles in order, then the negative
+  // doubles in reversed order. This is a direct consequence of comparing the
+  // bits of these values as unsigned integers.
+  //
+  // The exception is the `LocalVocabIndex`, whose bits are a pointer (see
+  // `compareThreeWayWithLocalVocab` of `IdBase`). Only the common case without
+  // a `LocalVocabIndex` is always inlined, it compares the bits via the static
+  // `compareBitwiseImpl`, `lessBitwiseImpl` and `equalBitwiseImpl` of
+  // `IdType`. The rest is in `compareWithLocalVocab` below, so that the inlined
+  // comparison stays small.
+  //
+  // NOTE: Unlike in `isLess` below, the check for `LocalVocabIndex` is
+  // short-circuiting here. With the non-short-circuiting `|`, GCC compiles
+  // `ql::compareThreeWay(a, b) < 0` into code with a branch on the equality of
+  // the bits, which is several times slower if that branch is hard to predict.
+  //
+  // NOTE: This is only `constexpr` in C++20 mode. GCC 8, which the C++17 CI job
+  // uses, rejects the branches below in a relaxed-constexpr function
+  // ("expression `<statement>` is not a constant expression"), and nothing
+  // compares `Id`s at compile time anyway.
+  template <typename A, typename B>
+  [[nodiscard]] AD_ALWAYS_INLINE static QL_CONSTEXPR ql::strong_ordering
+  compareThreeWay(const A& a, const B& b) {
+    if (a.getDatatype() != Datatype::LocalVocabIndex &&
+        b.getDatatype() != Datatype::LocalVocabIndex) [[likely]] {
+      return IdType::compareBitwiseImpl(a, b);
+    }
+    return compareWithLocalVocab(a, b);
+  }
+
+  // The same as a member function.
+  template <typename Other>
+  [[nodiscard]] AD_ALWAYS_INLINE QL_CONSTEXPR ql::strong_ordering
+  compareThreeWay(const Other& other) const {
+    return compareThreeWay(derived(), other);
+  }
+
+  // Return `compareThreeWay(a, b) < 0`, but for the common case without a
+  // `LocalVocabIndex` via `lessBitwiseImpl` of `IdType`, which needs no branch.
+  //
+  // NOTE: The non-short-circuiting `|` makes GCC check both for
+  // `LocalVocabIndex` with a single branch instead of one branch each, which
+  // makes for example `std::sort` on `Id`s measurably faster. The operands are
+  // named variables, because Clang warns about `|` on calls of functions.
+  template <typename A, typename B>
+  [[nodiscard]] AD_ALWAYS_INLINE static QL_CONSTEXPR bool isLess(const A& a,
+                                                                 const B& b) {
+    const bool aIsLocal = a.getDatatype() == Datatype::LocalVocabIndex;
+    const bool bIsLocal = b.getDatatype() == Datatype::LocalVocabIndex;
+    if (!(aIsLocal | bIsLocal)) [[likely]] {
+      return IdType::lessBitwiseImpl(a, b);
+    }
+    return compareWithLocalVocab(a, b) < 0;
+  }
+
+  // Return true iff `a` and `b` are equal. If neither is a `LocalVocabIndex`,
+  // this is the equality of the bits.
+  //
+  // NOTE: The branch is only on the datatypes, which is easy to predict, and
+  // not on the equality of the bits, which is hard to predict when equal and
+  // different `Id`s alternate (for example, small groups in a `GROUP BY`). GCC
+  // compiles this to fewer instructions than a check of the equal bits first,
+  // and in loops without a branch on the result.
+  template <typename A, typename B>
+  [[nodiscard]] AD_ALWAYS_INLINE static QL_CONSTEXPR bool isEqual(const A& a,
+                                                                  const B& b) {
+    if (a.getDatatype() != Datatype::LocalVocabIndex &&
+        b.getDatatype() != Datatype::LocalVocabIndex) [[likely]] {
+      return IdType::equalBitwiseImpl(a, b);
+    }
+    return compareWithLocalVocab(a, b) == 0;
+  }
+
+  // When there are no local vocab entries, then comparison can only be done
+  // on the underlying bits, which allows much better code generation (e.g.
+  // vectorization). In particular, this method should for example be used
+  // during index building.
+  // NOTE: This is only `constexpr` in C++20 mode, for the same reason as
+  // `compareThreeWay` above.
+  template <typename Other>
+  QL_CONSTEXPR ql::strong_ordering compareWithoutLocalVocab(
+      const Other& other) const {
+    // NOTE: If this static assertion is violated at some point, make sure to
+    // check all callers of this function if they are still correct.
+    static_assert(isOnlyLocalVocabNotBitwiseComparable);
+    AD_EXPENSIVE_CHECK(canBeComparedBitwise());
+    AD_EXPENSIVE_CHECK(other.canBeComparedBitwise());
+    return IdType::compareBitwiseImpl(derived(), other);
+  }
+
   // This operator is only for debugging and testing. It returns a
   // human-readable representation.
   friend std::ostream& operator<<(std::ostream& ostr, const Derived& id) {
@@ -288,6 +392,33 @@ class IdReadMixin {
   }
 
  private:
+  // The comparison where at least one of `a` and `b` is a `LocalVocabIndex`.
+  // Two `IdType`s go directly to `compareThreeWayWithLocalVocab` of `IdBase`.
+  // For a reference only the bits are passed, and the `IdType`s are built in
+  // `compareBitsWithLocalVocab` below, so that the inlined callers need no
+  // stack (with an `Id` on the stack, GCC adds a stack protector to every
+  // comparison).
+  template <typename A, typename B>
+  AD_ALWAYS_INLINE static QL_CONSTEXPR ql::strong_ordering
+  compareWithLocalVocab(const A& a, const B& b) {
+    if constexpr (std::is_same_v<A, IdType> && std::is_same_v<B, IdType>) {
+      return a.compareThreeWayWithLocalVocab(b);
+    } else {
+      return compareBitsWithLocalVocab(a.getDatatypeBits(), a.getPayloadBits(),
+                                       b.getDatatypeBits(), b.getPayloadBits());
+    }
+  }
+
+  // A template only because `IdType` (and with it its `DatatypeType`) is still
+  // incomplete where this class is instantiated.
+  template <typename DatatypeType>
+  AD_NO_INLINE static QL_CONSTEXPR ql::strong_ordering
+  compareBitsWithLocalVocab(DatatypeType typeA, PayloadType payloadA,
+                            DatatypeType typeB, PayloadType payloadB) {
+    return IdType::fromBits(typeA, payloadA)
+        .compareThreeWayWithLocalVocab(IdType::fromBits(typeB, payloadB));
+  }
+
   // Access the `Derived` class (CRTP). The `static_assert` can't be at the
   // class scope, because the `Derived` class is incomplete there.
   constexpr const Derived& derived() const {

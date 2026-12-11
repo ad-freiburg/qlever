@@ -15,6 +15,7 @@
 #include "backports/three_way_comparison.h"
 #include "engine/idTable/splitLayout/SplitLayoutIdBitRepresentation.h"
 #include "global/IdBase.h"
+#include "util/CompilerExtensions.h"
 #include "util/NBitInteger.h"
 
 namespace columnBasedIdTable::splitLayout {
@@ -29,6 +30,8 @@ class SplitLayoutId
                             SplitLayoutIdBitRepresentation::PayloadType,
                             SplitLayoutIdBitRepresentation::DatatypeType> {
   friend IdBase;
+  template <typename, typename, typename>
+  friend class qlever::IdReadMixin;
 
  public:
   using IdBase::fromBits;
@@ -140,20 +143,37 @@ class SplitLayoutId
   friend void allowTrivialSerialization(SplitLayoutId, U);
 
  private:
-  // The datatype-major bitwise comparison of the bits. This is only correct if
-  // neither of the involved IDs has the `LocalVocabIndex` datatype (see
-  // `compareThreeWay` in `IdBase`).
-  [[nodiscard]] constexpr ql::strong_ordering compareBitwiseImpl(
-      const SplitLayoutId& other) const {
-    return bits_.compareThreeWay(other.bits_);
+  // The datatype-major bitwise comparison of two `Id`s or references to `Id`s.
+  // This is only correct if neither of them has the `LocalVocabIndex` datatype
+  // (see `IdReadMixin::compareThreeWay`). It reads only the datatype and the
+  // payload, so a reference does not have to build a bit representation (see
+  // `T::compareThreeWay`).
+  //
+  // NOTE: These three functions are always inlined. Otherwise GCC compiles
+  // `compareThreeWay(a, b) < 0` in a loop (e.g. in the comparison of tuples of
+  // `Id`s) with a branch on the result instead of without one.
+  template <typename A, typename B>
+  [[nodiscard]] AD_ALWAYS_INLINE static constexpr ql::strong_ordering
+  compareBitwiseImpl(const A& a, const B& b) {
+    return T::compareThreeWay(a.getDatatypeBits(), a.getPayloadBits(),
+                              b.getDatatypeBits(), b.getPayloadBits());
   }
 
-  // Return true iff this `Id` is smaller than the `other` one, consistently
-  // with `compareBitwiseImpl` above, without a branch (see `T::isLess`).
-  [[nodiscard]] constexpr bool lessBitwiseImpl(
-      const SplitLayoutId& other) const {
-    return T::isLess(bits_.datatype_, bits_.payload_, other.bits_.datatype_,
-                     other.bits_.payload_);
+  // Return true iff `a` is smaller than `b`, consistently with
+  // `compareBitwiseImpl` above, without a branch (see `T::isLess`).
+  template <typename A, typename B>
+  [[nodiscard]] AD_ALWAYS_INLINE static constexpr bool lessBitwiseImpl(
+      const A& a, const B& b) {
+    return T::isLess(a.getDatatypeBits(), a.getPayloadBits(),
+                     b.getDatatypeBits(), b.getPayloadBits());
+  }
+
+  // Return true iff the datatype and the payload of `a` and `b` are equal.
+  template <typename A, typename B>
+  [[nodiscard]] AD_ALWAYS_INLINE static constexpr bool equalBitwiseImpl(
+      const A& a, const B& b) {
+    return T::isEqual(a.getDatatypeBits(), a.getPayloadBits(),
+                      b.getDatatypeBits(), b.getPayloadBits());
   }
 
   // Private constructor from the bit representation, which is used in the

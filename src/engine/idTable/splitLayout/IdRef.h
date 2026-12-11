@@ -34,19 +34,25 @@ class BasicIdRef;
 // variable, request the full `BasicIdRef` (`IdRef`) explicitly. A thin,
 // cheap-to-copy pair of pointers, not polymorphic, like `Id` itself.
 //
-// The getters for the value come from `qlever::IdReadMixin`, which reads the
-// bits directly from the two arrays.
-//
-// TODO<pas-kes>: The comparisons below first convert to an `Id` via `toId()`.
-// Assess in the future whether this is necessary, or whether the generated
-// code should be avoided.
+// The getters for the value and the comparisons come from
+// `qlever::IdReadMixin`, which reads the bits directly from the two arrays.
 class BasicIdRefImpl {
  public:
   template <bool IsConst>
   class BasicIdRefWithRestrictedAccess
       : public qlever::IdReadMixin<BasicIdRefWithRestrictedAccess<IsConst>, Id,
                                    Id::PayloadType> {
+    using ReadMixin = qlever::IdReadMixin<BasicIdRefWithRestrictedAccess, Id,
+                                          Id::PayloadType>;
+
    public:
+    // The comparisons of the base class, which are not found by the unqualified
+    // lookup in the operators below without these declarations, because the
+    // base class depends on `IsConst`.
+    using ReadMixin::compareThreeWay;
+    using ReadMixin::isEqual;
+    using ReadMixin::isLess;
+
     using PayloadPointer =
         std::conditional_t<IsConst, const Id::PayloadType*, Id::PayloadType*>;
     using DatatypePointer =
@@ -136,23 +142,10 @@ class BasicIdRefImpl {
       std::swap(*lhs.datatype_, *rhs.datatype_);
     }
 
-    // The following functions do the same as the corresponding function of the
-    // legacy `Id`, see `global/FoldedValueId.h` for their documentation.
-    // `compareThreeWay` works directly on the bits from the arrays for
-    // performance reasons (see the static `compareThreeWay` below), the others
-    // forward to the `Id`.
-    [[nodiscard]] AD_ALWAYS_INLINE ql::strong_ordering compareThreeWay(
-        const Id& other) const {
-      return compareThreeWay(*datatype_, *payload_, other.getDatatypeBits(),
-                             other.getPayloadBits());
-    }
-
-    [[nodiscard]] auto compareWithoutLocalVocab(const Id& other) const {
-      return toId().compareWithoutLocalVocab(other);
-    }
-
     // The three functions that `qlever::IdReadMixin` needs.
-    [[nodiscard]] Id::T getBits() const noexcept { return toId().getBits(); }
+    [[nodiscard]] Id::T getBits() const noexcept {
+      return static_cast<Id>(*this).getBits();
+    }
 
     [[nodiscard]] Id::PayloadType getPayloadBits() const noexcept {
       return *payload_;
@@ -162,13 +155,14 @@ class BasicIdRefImpl {
       return *datatype_;
     }
 
-    // Comparisons. Only one side needs to be a `BasicIdRefWithRestrictedAccess`
-    // for these to be found via ADL; the other side is implicitly converted to
-    // `Id`.
+    // Comparisons, via `compareThreeWay`, `isLess` and `isEqual` of
+    // `qlever::IdReadMixin`, which compare a reference and an `Id` without
+    // building an `Id` from the arrays. Only one side needs to be a
+    // `BasicIdRefWithRestrictedAccess` for these to be found via ADL; the other
+    // side is implicitly converted to `Id`.
     AD_ALWAYS_INLINE friend bool operator==(
         const BasicIdRefWithRestrictedAccess a, const Id b) {
-      return isEqual(*a.datatype_, *a.payload_, b.getDatatypeBits(),
-                     b.getPayloadBits());
+      return isEqual(a, b);
     }
 
     template <bool OtherConst>
@@ -196,7 +190,7 @@ class BasicIdRefImpl {
 #else
     AD_ALWAYS_INLINE friend auto operator<=>(
         const BasicIdRefWithRestrictedAccess a, const Id b) {
-      return a.compareThreeWay(b);
+      return compareThreeWay(a, b);
     }
 
     template <bool OtherConst>
@@ -208,22 +202,20 @@ class BasicIdRefImpl {
 #endif
 
     // `<`, `<=`, `>` and `>=` are not derived from `compareThreeWay`, but call
-    // `isLess` below, like the operators of `Id` (see there).
+    // `isLess`, like the operators of `Id` (see `IdBase`).
     AD_ALWAYS_INLINE friend bool operator<(
         const BasicIdRefWithRestrictedAccess a, const Id b) {
-      return isLess(*a.datatype_, *a.payload_, b.getDatatypeBits(),
-                    b.getPayloadBits());
+      return isLess(a, b);
     }
     AD_ALWAYS_INLINE friend bool operator<(
         const Id a, const BasicIdRefWithRestrictedAccess b) {
-      return isLess(a.getDatatypeBits(), a.getPayloadBits(), *b.datatype_,
-                    *b.payload_);
+      return isLess(a, b);
     }
     template <bool OtherConst>
     AD_ALWAYS_INLINE friend bool operator<(
         const BasicIdRefWithRestrictedAccess a,
         const BasicIdRefWithRestrictedAccess<OtherConst> b) {
-      return isLess(*a.datatype_, *a.payload_, *b.datatype_, *b.payload_);
+      return isLess(a, b);
     }
     AD_ALWAYS_INLINE friend bool operator>(
         const BasicIdRefWithRestrictedAccess a, const Id b) {
@@ -266,78 +258,6 @@ class BasicIdRefImpl {
         const BasicIdRefWithRestrictedAccess a,
         const BasicIdRefWithRestrictedAccess<OtherConst> b) {
       return !(a < b);
-    }
-
-   private:
-    [[nodiscard]] Id toId() const { return *this; }
-
-    static constexpr Id::DatatypeType localVocabType =
-        static_cast<Id::DatatypeType>(Datatype::LocalVocabIndex);
-
-    template <bool OtherConst>
-    AD_ALWAYS_INLINE static bool isEqual(
-        const BasicIdRefWithRestrictedAccess a,
-        const BasicIdRefWithRestrictedAccess<OtherConst> b) {
-      return isEqual(*a.datatype_, *a.payload_, *b.datatype_, *b.payload_);
-    }
-
-    // Like `Id::operator==`, but works directly on the bits from the arrays,
-    // without building the `Id`s first.
-    AD_ALWAYS_INLINE static bool isEqual(Id::DatatypeType typeA,
-                                         Id::PayloadType payloadA,
-                                         Id::DatatypeType typeB,
-                                         Id::PayloadType payloadB) {
-      if (typeA != localVocabType && typeB != localVocabType) [[likely]] {
-        return SplitLayoutIdBitRepresentation::isEqual(typeA, payloadA, typeB,
-                                                       payloadB);
-      }
-      return compareThreeWayWithLocalVocab(typeA, payloadA, typeB, payloadB) ==
-             0;
-    }
-
-    template <bool OtherConst>
-    AD_ALWAYS_INLINE static ql::strong_ordering compareThreeWay(
-        const BasicIdRefWithRestrictedAccess a,
-        const BasicIdRefWithRestrictedAccess<OtherConst> b) {
-      return compareThreeWay(*a.datatype_, *a.payload_, *b.datatype_,
-                             *b.payload_);
-    }
-
-    // Like `Id::compareThreeWay`, but directly on the bits from the arrays,
-    // without building the `Id`s first.
-    AD_ALWAYS_INLINE static ql::strong_ordering compareThreeWay(
-        Id::DatatypeType typeA, Id::PayloadType payloadA,
-        Id::DatatypeType typeB, Id::PayloadType payloadB) {
-      if (typeA != localVocabType && typeB != localVocabType) [[likely]] {
-        return SplitLayoutIdBitRepresentation::compareThreeWay(typeA, payloadA,
-                                                               typeB, payloadB);
-      }
-      return compareThreeWayWithLocalVocab(typeA, payloadA, typeB, payloadB);
-    }
-
-    // Like `Id::isLess`, but directly on the bits from the arrays, without
-    // building the `Id`s first. The non-short-circuiting `|` as there.
-    AD_ALWAYS_INLINE static bool isLess(Id::DatatypeType typeA,
-                                        Id::PayloadType payloadA,
-                                        Id::DatatypeType typeB,
-                                        Id::PayloadType payloadB) {
-      if (!((typeA == localVocabType) | (typeB == localVocabType))) [[likely]] {
-        return SplitLayoutIdBitRepresentation::isLess(typeA, payloadA, typeB,
-                                                      payloadB);
-      }
-      return compareThreeWayWithLocalVocab(typeA, payloadA, typeB, payloadB) <
-             0;
-    }
-
-    // The rare `LocalVocabIndex` case of the three functions above. It takes
-    // the bits and builds the `Id`s only here, so that the inlined callers need
-    // no stack (with an `Id` on the stack, GCC adds a stack protector to every
-    // comparison).
-    AD_NO_INLINE static ql::strong_ordering compareThreeWayWithLocalVocab(
-        Id::DatatypeType typeA, Id::PayloadType payloadA,
-        Id::DatatypeType typeB, Id::PayloadType payloadB) {
-      return Id::fromBits(typeA, payloadA)
-          .compareThreeWayWithLocalVocab(Id::fromBits(typeB, payloadB));
     }
   };
 };

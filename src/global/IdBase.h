@@ -60,8 +60,10 @@ namespace qlever {
 //   `fromBits(DatatypeType, PayloadType)`. This class adds
 //   `fromBits(Datatype, PayloadType)`, so the `Derived` class needs
 //   `using IdBase::fromBits;`, otherwise its own `fromBits` overloads hide it.
-// - The order of the bits: `compareBitwiseImpl`, `lessBitwiseImpl`, `min()`,
-//   `max()` and `incremented()`.
+// - The order of the bits: `min()`, `max()`, `incremented()` and the static
+//   `compareBitwiseImpl`, `lessBitwiseImpl` and `equalBitwiseImpl`, which take
+//   two `Id`s or references to `Id`s (see `IdReadMixin::compareThreeWay`, the
+//   `Derived` class needs `IdReadMixin` as a friend for them).
 template <typename Derived, typename BitRepresentationT, typename PayloadTypeT,
           typename DatatypeTypeT>
 class IdBase : public IdReadMixin<Derived, Derived, PayloadTypeT> {
@@ -117,7 +119,7 @@ class IdBase : public IdReadMixin<Derived, Derived, PayloadTypeT> {
   // `Id` of type `LocalVocabIndex` with an `Id` of one of these types requires
   // that position (which may be expensive to compute); for all other datatypes
   // the comparison of the bits already yields the correct result, see
-  // `compareThreeWay` below.
+  // `compareThreeWayWithLocalVocab` below.
   //
   // NOTE: `EncodedVal` is not among them, because an IRI that is encoded
   // directly in an `Id` is never stored in a `LocalVocabEntry` (see
@@ -128,7 +130,7 @@ class IdBase : public IdReadMixin<Derived, Derived, PayloadTypeT> {
   // Assert that `VocabIndex`, `LocalVocabIndex`, and `SecondaryVocabIndex` are
   // directly adjacent, in this order. The comparison of an `Id` of type
   // `LocalVocabIndex` with an `Id` of an unrelated datatype relies on this, see
-  // `compareThreeWay` below.
+  // `compareThreeWayWithLocalVocab` below.
   static_assert(static_cast<size_t>(Datatype::LocalVocabIndex) ==
                 static_cast<size_t>(Datatype::VocabIndex) + 1);
   static_assert(static_cast<size_t>(Datatype::SecondaryVocabIndex) ==
@@ -255,43 +257,12 @@ class IdBase : public IdReadMixin<Derived, Derived, PayloadTypeT> {
   }
 
   // ___________________________________________________________________________
-  // Comparison.
+  // Comparison. `compareThreeWay`, `isLess`, `isEqual` and
+  // `compareWithoutLocalVocab` are in `IdReadMixin`, so that the references to
+  // an `Id` share them.
 
-  // Comparison is performed on the datatype first and then on the payload bits
-  // (as unsigned integers), see `compareBitwiseImpl` of the `Derived` class.
-  // All values of the same `Datatype` are therefore adjacent to each other.
-  // Unsigned index types are also ordered correctly. Signed integers are
-  // ordered as follows: first the positive integers in order and then the
-  // negative integers in order. For doubles it is first the positive doubles in
-  // order, then the negative doubles in reversed order. This is a direct
-  // consequence of comparing the bit representation of these values as
-  // unsigned integers.
-  //
-  // Only the common case without a `LocalVocabIndex` is always inlined, the
-  // rest is in `compareThreeWayWithLocalVocab` below, which is never inlined,
-  // so that the inlined comparison stays small.
-  //
-  // NOTE: This is only `constexpr` in C++20 mode. GCC 8, which the C++17 CI job
-  // uses, rejects the branches below in a relaxed-constexpr function
-  // ("expression `<statement>` is not a constant expression"), and nothing
-  // compares `Id`s at compile time anyway.
-  //
-  // NOTE: Unlike in `isLess` below, the check for `LocalVocabIndex` is
-  // short-circuiting here. With the non-short-circuiting `|`, GCC compiles
-  // `ql::compareThreeWay(a, b) < 0` into code with a branch on the equality of
-  // the bits, which is several times slower if that branch is hard to predict.
-  [[nodiscard]] AD_ALWAYS_INLINE QL_CONSTEXPR ql::strong_ordering
-  compareThreeWay(const Derived& other) const {
-    using enum Datatype;
-    if (getDatatype() != LocalVocabIndex &&
-        other.getDatatype() != LocalVocabIndex) [[likely]] {
-      return derived().compareBitwiseImpl(other);
-    }
-    return compareThreeWayWithLocalVocab(other);
-  }
-
-  // The part of `compareThreeWay` above where at least one of the two `Id`s is
-  // of type `LocalVocabIndex`.
+  // The part of `IdReadMixin::compareThreeWay` where at least one of the two
+  // `Id`s is of type `LocalVocabIndex`.
   //
   // NOTE: An `Id` of type `LocalVocabIndex` does not carry its value in its
   // bits (they are a pointer), so it is ordered by the position that its word
@@ -345,33 +316,7 @@ class IdBase : public IdReadMixin<Derived, Derived, PayloadTypeT> {
     // One of the types is `LocalVocabIndex`, and the other one is a non-string
     // type like `Int` or `Undefined`. Then the comparison of the bits
     // automatically compares by the datatype.
-    return derived().compareBitwiseImpl(other);
-  }
-
-  // Return `compareThreeWay(left, right) < 0`, but for the common case without
-  // a `LocalVocabIndex` via `lessBitwiseImpl` of the `Derived` class, which
-  // needs no branch (see the comparison operators below).
-  //
-  // NOTE: The non-short-circuiting `|` makes GCC check both `Id`s for
-  // `LocalVocabIndex` with a single branch instead of one branch per `Id`,
-  // which makes for example `std::sort` on `Id`s measurably faster.
-  AD_ALWAYS_INLINE static QL_CONSTEXPR bool isLess(const Derived& left,
-                                                   const Derived& right) {
-    using enum Datatype;
-    // Two variables, because Clang warns about `|` on calls of functions.
-    const bool leftIsLocal = left.getDatatype() == LocalVocabIndex;
-    const bool rightIsLocal = right.getDatatype() == LocalVocabIndex;
-    if (!(leftIsLocal | rightIsLocal)) [[likely]] {
-      return left.lessBitwiseImpl(right);
-    }
-    return left.compareThreeWayWithLocalVocab(right) < 0;
-  }
-
-  // The same as a static function with two arguments, for the `operator<=>`
-  // below.
-  static QL_CONSTEXPR auto compareThreeWay(const Derived& left,
-                                           const Derived& right) {
-    return left.compareThreeWay(right);
+    return Derived::compareBitwiseImpl(derived(), other);
   }
 
   // The comparison operators. They are hidden friends with two `Derived`
@@ -382,74 +327,41 @@ class IdBase : public IdReadMixin<Derived, Derived, PayloadTypeT> {
   //
   // NOTE: `<`, `<=`, `>` and `>=` are not derived from `compareThreeWay` (as
   // the C++20 rewrite `(a <=> b) < 0` or `QL_DEFINE_CUSTOM_THREEWAY_OPERATOR`
-  // would do), but call `isLess` above. GCC compiles `(a <=> b) < 0` into a
-  // branch on `a == b` (to compute the `ql::strong_ordering`) and a second
-  // comparison, and that branch is mispredicted often when equal and
+  // would do), but call `isLess` of `IdReadMixin`. GCC compiles `(a <=> b) < 0`
+  // into a branch on `a == b` (to compute the `ql::strong_ordering`) and a
+  // second comparison, and that branch is mispredicted often when equal and
   // different `Id`s alternate, for example in a sorted column with few
   // distinct values. `isLess` compares the bits only once and without a
   // branch.
 #ifndef QLEVER_CPP_17
   friend auto operator<=>(const Derived& left, const Derived& right) {
-    return compareThreeWay(left, right);
+    return ReadMixin::compareThreeWay(left, right);
   }
 #endif
   AD_ALWAYS_INLINE friend QL_CONSTEXPR bool operator<(const Derived& left,
                                                       const Derived& right) {
-    return isLess(left, right);
+    return ReadMixin::isLess(left, right);
   }
   AD_ALWAYS_INLINE friend QL_CONSTEXPR bool operator>(const Derived& left,
                                                       const Derived& right) {
-    return isLess(right, left);
+    return ReadMixin::isLess(right, left);
   }
   AD_ALWAYS_INLINE friend QL_CONSTEXPR bool operator<=(const Derived& left,
                                                        const Derived& right) {
-    return !isLess(right, left);
+    return !ReadMixin::isLess(right, left);
   }
   AD_ALWAYS_INLINE friend QL_CONSTEXPR bool operator>=(const Derived& left,
                                                        const Derived& right) {
-    return !isLess(left, right);
+    return !ReadMixin::isLess(left, right);
   }
-
-  // Return true iff the two `Id`s are equal. Compare the bits first, and only
-  // call `compareThreeWay` if the bits differ and one of the `Id`s is a
-  // `LocalVocabIndex`.
-  //
-  // NOTE 1: Equal bits imply equal `Id`s (also for a `LocalVocabIndex`, where
-  // the bits are a pointer to the entry). If neither `Id` is a
-  // `LocalVocabIndex`, different bits imply different `Id`s.
-  //
-  // NOTE 2: The non-short-circuiting `|` allows the compiler to not branch on
-  // `sameBits` (GCC does so), which is hard to predict when equal and
-  // different `Id`s alternate (for example, small groups in a `GROUP BY`).
   friend QL_CONSTEXPR bool operator==(const Derived& left,
                                       const Derived& right) {
-    using enum Datatype;
-    const bool sameBits = left.getBits() == right.getBits();
-    if (sameBits | (left.getDatatype() != LocalVocabIndex &&
-                    right.getDatatype() != LocalVocabIndex)) [[likely]] {
-      return sameBits;
-    }
-    return compareThreeWay(left, right) == 0;
+    return ReadMixin::isEqual(left, right);
   }
 
   friend QL_CONSTEXPR bool operator!=(const Derived& left,
                                       const Derived& right) {
     return !(left == right);
-  }
-
-  // When there are no local vocab entries, then comparison can only be done
-  // on the underlying bits, which allows much better code generation (e.g.
-  // vectorization). In particular, this method should for example be used
-  // during index building.
-  // NOTE: This is only `constexpr` in C++20 mode, for the same reason as
-  // `compareThreeWay` above.
-  QL_CONSTEXPR auto compareWithoutLocalVocab(const Derived& other) const {
-    // NOTE: If this static assertion is violated at some point, make sure to
-    // check all callers of this function if they are still correct.
-    static_assert(isOnlyLocalVocabNotBitwiseComparable);
-    AD_EXPENSIVE_CHECK(canBeComparedBitwise());
-    AD_EXPENSIVE_CHECK(other.canBeComparedBitwise());
-    return derived().compareBitwiseImpl(other);
   }
 
   // ___________________________________________________________________________

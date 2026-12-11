@@ -125,13 +125,35 @@ AD_NO_INLINE size_t countLessNeighbours(const IdTable& table) {
   return count;
 }
 
-// Two elements of the column, `<=>` itself (`ql::compareThreeWay` is `<=>` in
-// C++20 and also compiles with the C++17 backports).
-AD_NO_INLINE size_t countThreeWayNeighbours(const IdTable& table) {
+// Two elements of the column with > 0, `<=>` itself (`ql::compareThreeWay` is
+// `<=>` in C++20 and also compiles with the C++17 backports).
+AD_NO_INLINE size_t countGreaterInThreeWayNeighbours(const IdTable& table) {
   auto column = table.getColumn(0);
   size_t count = 0;
   for (size_t i = 0; i + 1 < column.size(); ++i) {
     count += ql::compareThreeWay(column[i], column[i + 1]) > 0;
+  }
+  return count;
+}
+
+// Two elements of the column with < 0, `<=>` itself (`ql::compareThreeWay` is
+// `<=>` in C++20 and also compiles with the C++17 backports).
+AD_NO_INLINE size_t countLessInThreeWayNeighbours(const IdTable& table) {
+  auto column = table.getColumn(0);
+  size_t count = 0;
+  for (size_t i = 0; i + 1 < column.size(); ++i) {
+    count += ql::compareThreeWay(column[i], column[i + 1]) < 0;
+  }
+  return count;
+}
+
+// Two elements of the column with == 0, `<=>` itself (`ql::compareThreeWay` is
+// `<=>` in C++20 and also compiles with the C++17 backports).
+AD_NO_INLINE size_t countEqualInThreeWayNeighbours(const IdTable& table) {
+  auto column = table.getColumn(0);
+  size_t count = 0;
+  for (size_t i = 0; i + 1 < column.size(); ++i) {
+    count += ql::compareThreeWay(column[i], column[i + 1]) == 0;
   }
   return count;
 }
@@ -272,8 +294,16 @@ class IdRefCompareBenchmark : public BenchmarkInterface {
       elements.addMeasurement("<", [&column] {
         AD_LOG_INFO << "Less " << countLessNeighbours(column) << std::endl;
       });
-      elements.addMeasurement("<=>", [&column] {
-        AD_LOG_INFO << "Greater " << countThreeWayNeighbours(column)
+      elements.addMeasurement("<=> Less", [&column] {
+        AD_LOG_INFO << "Less <=> " << countLessInThreeWayNeighbours(column)
+                    << std::endl;
+      });
+      elements.addMeasurement("<=> Greater", [&column] {
+        AD_LOG_INFO << "Greater <=> "
+                    << countGreaterInThreeWayNeighbours(column) << std::endl;
+      });
+      elements.addMeasurement("<=> Equal", [&column] {
+        AD_LOG_INFO << "Equal <=> " << countEqualInThreeWayNeighbours(column)
                     << std::endl;
       });
       elements.addMeasurement("==", [&column] {
