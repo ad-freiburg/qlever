@@ -262,6 +262,49 @@ TEST(InstantiateBatch, UnboundVariableDropsTriple) {
   EXPECT_EQ(result[0].object_.get(), result[1].object_.get());
 }
 
+// A variable that is bound to a literal (stored in the vocabulary or encoded in
+// the `Id`) in subject or predicate position yields an illegal RDF triple,
+// which is dropped (SPARQL 1.1 Query §16.2). A literal in object position as
+// well as IRIs in all positions are kept.
+TEST(InstantiateBatch, LiteralInSubjectOrPredicateDropsTriple) {
+  const ColumnIndex col = 0;
+  // column 0: [vocab literal, encoded literal, IRI]
+  EvaluatedVariableValues vals = {makeTerm("\"a\"@en"),
+                                  makeTerm("42", XSD_INT_TYPE),
+                                  makeTerm("<http://a>")};
+  auto batchResult = BatchEvaluationResult{{{col, vals}}, 3};
+  auto iri = makeTerm("<http://p>");
+  PreprocessedConstructTemplate tmpl{.localVocabForConstants_ =
+                                         makeLocalVocab()};
+  // Variable as subject, predicate, and object (in this order).
+  tmpl.preprocessedTriples_ = {
+      {PrecomputedVariable{col}, PrecomputedConstant{iri},
+       PrecomputedConstant{iri}},
+      {PrecomputedConstant{iri}, PrecomputedVariable{col},
+       PrecomputedConstant{iri}},
+      {PrecomputedConstant{iri}, PrecomputedConstant{iri},
+       PrecomputedVariable{col}}};
+
+  auto result = instantiateBatch(tmpl, batchResult, 0);
+
+  auto matchesWithObject = [](const std::string& o, const char* type) {
+    return ::testing::AllOf(
+        AD_FIELD(EvaluatedTriple, subject_,
+                 matchesEvaluatedTerm("<http://p>", nullptr)),
+        AD_FIELD(EvaluatedTriple, predicate_,
+                 matchesEvaluatedTerm("<http://p>", nullptr)),
+        AD_FIELD(EvaluatedTriple, object_, matchesEvaluatedTerm(o, type)));
+  };
+  EXPECT_THAT(
+      result,
+      ElementsAre(
+          matchesWithObject("\"a\"@en", nullptr),
+          matchesWithObject("42", XSD_INT_TYPE),
+          matchesEvaluatedTriple("<http://a>", "<http://p>", "<http://p>"),
+          matchesEvaluatedTriple("<http://p>", "<http://a>", "<http://p>"),
+          matchesEvaluatedTriple("<http://p>", "<http://p>", "<http://a>")));
+}
+
 // _____________________________________________________________________________
 TEST(InstantiateBatch, BlankNodeIdIncludesBatchOffset) {
   auto p = makeTerm("<http://p>");

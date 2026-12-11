@@ -424,15 +424,27 @@ TEST(LibQlever, numericLiteralsInQueriesMatchTheIndex) {
 
 // Test that a variable that occurs more than once in a triple pattern only
 // matches the same term, and not a different term with the same value (like
-// `true` and `"1"^^xsd:boolean`). This is a regression test: the
-// equality was once checked with the `=` of SPARQL, which compares values.
+// `true` and `"1"^^xsd:boolean`). With valid RDF, this can't be tested end to
+// end: only the object can be a literal, and for IRIs and blank nodes, `=` and
+// `sameTerm` agree. The triples with a literal subject are therefore inserted
+// directly as a triple delta.
 TEST(LibQlever, repeatedVariableMatchesOnlyTheSameTerm) {
-  Qlever qlever{buildTestEngineConfig("<s> <p> <o> .")};
-  // Literals can only become subjects via an update.
-  ad_utility::testing::applyUpdateToEngine(
-      qlever,
-      "INSERT DATA { 2 <r> 2 . "
-      "true <r> \"1\"^^<http://www.w3.org/2001/XMLSchema#boolean> }");
+  Qlever qlever{buildTestEngineConfig("<s> <p> <o> . <x> <r> <y> .")};
+  auto index = qlever.indexSnapshot();
+  auto getId = ad_utility::testing::makeGetId(*index);
+  const Id r = getId("<r>");
+  const Id defaultGraph = getId(std::string{DEFAULT_GRAPH_IRI});
+  std::vector<IdTriple<0>> toInsert{
+      IdTriple<0>{{Id::makeFromInt(2), r, Id::makeFromInt(2), defaultGraph}},
+      IdTriple<0>{{Id::makeFromBool(true), r, Id::makeBoolFromZeroOrOne(true),
+                   defaultGraph}}};
+  // `DeltaTriples::insertTriples` requires the triples to be sorted.
+  ql::ranges::sort(toInsert);
+  qlever.applyTripleDelta(
+      blobDiff::TripleDelta{index,
+                            LocalVocab{index->getImpl().allocator()},
+                            std::move(toInsert),
+                            {}});
   auto tsv = ad_utility::MediaType::tsv;
   EXPECT_EQ(qlever.query("SELECT ?x { ?x <r> ?x }", tsv), "?x\n2\n");
   EXPECT_EQ(qlever.query("SELECT ?x ?p { ?x ?p ?x }", tsv), "?x\t?p\n2\t<r>\n");

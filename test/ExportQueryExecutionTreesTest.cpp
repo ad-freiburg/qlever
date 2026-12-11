@@ -953,6 +953,33 @@ TEST(ExportQueryExecutionTrees, LiteralWithLanguageTag) {
   runConstructQueryTestCase(testCaseConstruct);
 }
 
+// Instantiating a CONSTRUCT template must not produce triples with a literal in
+// subject or predicate position, as these are not valid RDF (SPARQL 1.1 Query
+// §16.2, see https://github.com/ad-freiburg/qlever/issues/4136).
+TEST(ExportQueryExecutionTrees, ConstructDropsLiteralSubjectsAndPredicates) {
+  TestCaseConstructQuery testCase{
+      "<x> <p> \"a\"@en .",
+      "CONSTRUCT { ?l <q> <o> . <x> ?l <o> . <x> <q> ?l } "
+      "WHERE { <x> <p> ?l }",
+      // One result row times three template triples.
+      3, 1,
+      // TSV
+      "<x>\t<q>\t\"a\"@en\n",
+      // CSV
+      "<x>,<q>,\"\"\"a\"\"@en\"\n",
+      // Turtle
+      "<x> <q> \"a\"@en .\n",
+      // N-Triples
+      "<x> <q> \"a\"@en .\n",
+      []() {
+        nlohmann::json j;
+        j.push_back(std::vector{"<x>"s, "<q>"s, "\"a\"@en"s});
+        return j;
+      }(),
+      3};
+  runConstructQueryTestCase(testCase);
+}
+
 // ____________________________________________________________________________
 TEST(ExportQueryExecutionTrees, LiteralWithDatatype) {
   std::string kg = "<s> <p> \"something\"^^<www.example.org/bim>";

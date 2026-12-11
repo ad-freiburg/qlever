@@ -6,6 +6,7 @@
 
 #include "engine/ExportQueryExecutionTrees.h"
 #include "engine/UpdateMetadata.h"
+#include "index/ExportIds.h"
 #include "index/IndexImpl.h"
 #include "index/TripleComponentConversions.h"
 
@@ -201,7 +202,7 @@ std::optional<Id> ExecuteUpdate::resolveVariable(const IdTableView<0>& idTable,
 
 // _____________________________________________________________________________
 void ExecuteUpdate::computeAndAddQuadsForResultRow(
-    const std::vector<TransformedTriple>& templates,
+    const IndexImpl& index, const std::vector<TransformedTriple>& templates,
     std::vector<IdTriple<>>& result, const IdTableView<0>& idTable,
     const uint64_t rowIdx) {
   for (const auto& [s, p, o, g] : templates) {
@@ -212,6 +213,14 @@ void ExecuteUpdate::computeAndAddQuadsForResultRow(
 
     if (!subject.has_value() || !predicate.has_value() || !object.has_value() ||
         !graph.has_value()) {
+      continue;
+    }
+    // A literal in subject or predicate position is not valid RDF, so such a
+    // triple is neither inserted nor deleted (SPARQL 1.1 Update §3.1.3). This
+    // also applies to `INSERT DATA`, which only adds valid RDF triples (SPARQL
+    // 1.1 Update §4.2.3).
+    if (ql::exportIds::isLiteral(index, subject.value()).value() ||
+        ql::exportIds::isLiteral(index, predicate.value()).value()) {
       continue;
     }
     result.emplace_back(std::array{*subject, *predicate, *object, *graph});
@@ -262,11 +271,11 @@ ExecuteUpdate::computeGraphUpdateQuads(
            query._limitOffset, result, resultSize)) {
     auto& idTable = pair.idTable_;
     for (const uint64_t i : range) {
-      computeAndAddQuadsForResultRow(toInsertTemplates, toInsert,
+      computeAndAddQuadsForResultRow(index, toInsertTemplates, toInsert,
                                      idTable.asStaticView<0>(), i);
       cancellationHandle->throwIfCancelled();
 
-      computeAndAddQuadsForResultRow(toDeleteTemplates, toDelete,
+      computeAndAddQuadsForResultRow(index, toDeleteTemplates, toDelete,
                                      idTable.asStaticView<0>(), i);
       cancellationHandle->throwIfCancelled();
     }
