@@ -4730,6 +4730,75 @@ TEST(QueryPlanner, plannerAllocationsCountTowardsMemoryLimit) {
   EXPECT_EQ(allocator.amountMemoryLeft(), memoryLeftBefore);
 }
 
+// Test that the scans of a group graph pattern are prefiltered at the seed
+// level (`QueryPlanner::applyPrefiltersToIndexScans`), so that the `Filter` on
+// top of the final plan sits on a prefiltered scan. With prefiltering disabled,
+// the scan stays as it is.
+TEST(QueryPlanner, prefilterIndexScans) {
+  auto qec = ad_utility::testing::getQec(
+      "<a> <p> 1 . <b> <p> 2 . <c> <p> 3 . <d> <p> 4 . <e> <p> 5 .");
+  std::string query = "SELECT * { ?x <p> ?o FILTER(?o > 3) }";
+
+  // The cache key of a scan that dropped blocks names the kept ones.
+  auto scan = [](bool isPrefiltered) {
+    auto keptBlocks = HasSubstr("kept blocks");
+    return ::testing::AllOf(
+        h::IndexScanFromStrings("?x", "<p>", "?o"),
+        h::RootOperation<IndexScan>(
+            AD_PROPERTY(IndexScan, getCacheKey,
+                        ::testing::Conditional(isPrefiltered, keptBlocks,
+                                               ::testing::Not(keptBlocks)))));
+  };
+
+  h::expect(query, h::Filter("?o > 3", scan(true)), qec);
+
+  // A seed that is not an `IndexScan` is left as it is.
+  h::expect(
+      "SELECT * { ?text ql:contains-word \"test\" FILTER(?text > 3) }",
+      h::Filter("?text > 3", h::TextIndexScanForWord(Var{"?text"}, "test")),
+      getQecWithTextIndex());
+
+  [[maybe_unused]] const auto& rtp = setRuntimeParameterForTest<
+      &RuntimeParameters::enablePrefilterOnIndexScans_>(false);
+  h::expect(query, h::Filter("?o > 3", scan(false)), qec);
+}
+
+// Test that the result of a `Join` of two prefiltered seed scans below the
+// `Filter` does not end up in the cache under the key of the unfiltered `Join`,
+// also when the `Filter` itself is not cached.
+TEST(QueryPlanner, prefilteredSeedScansDoNotPoisonTheCache) {
+  // Two relations `<p>` and `<q>` with the same ten subjects `<s0>`, ...,
+  // `<s9>`, so that their join has ten rows.
+  std::string kg;
+  for (size_t i = 0; i < 10; ++i) {
+    absl::StrAppend(&kg, "<s", i, "> <p> ", i, " . <s", i, "> <q> ", i + 1,
+                    " . ");
+  }
+  auto qec = ad_utility::testing::getQec(kg);
+
+  // Plan and execute `query` and return the number of result rows.
+  auto numRows = [qec](const std::string& query) {
+    QueryPlanner planner{qec,
+                         std::make_shared<ad_utility::CancellationHandle<>>()};
+    auto parsedQuery = parseQuery(query);
+    auto tree = planner.createExecutionTree(parsedQuery);
+    return tree->getResult()->idTableView().size();
+  };
+
+  // The second conjunct keeps the `Filter` above the `Join` (`?o != ?z` needs
+  // both scans) or out of the cache (`RAND()`). The same join without the
+  // `FILTER` afterwards must still have all ten rows.
+  std::string unfiltered = "SELECT * { ?x <p> ?o . ?x <q> ?z }";
+  for (std::string_view secondConjunct : {"?o != ?z", "RAND() < 2"}) {
+    qec->clearCacheUnpinnedOnly();
+    EXPECT_EQ(numRows(absl::StrCat("SELECT * { ?x <p> ?o . ?x <q> ?z "
+                                   "FILTER(?x >= <s7> && ",
+                                   secondConjunct, ") }")),
+              3);
+    EXPECT_EQ(numRows(unfiltered), 10);
+  }
+}
+
 // Test that `choosePermutationForFallback` chooses the permutation with the
 // longest fixed prefix, and the first one in case of a tie.
 TEST(QueryPlanner, choosePermutationForFallback) {
