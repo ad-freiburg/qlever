@@ -572,7 +572,9 @@ TEST(AddCombinedRowToTable, rowsAppendedBeforeWritingComeFirst) {
   auto right = makeIdTableFromVector({{1, 100}});
   auto adder = makeAdderWithThreeColumns(left, right);
   auto& filter = setTestRowFilter(adder);
-  filter.removedLeftRows_ = {0};
+  // The explicit `std::vector<size_t>` avoids a false positive of GCC 12's
+  // `-Warray-bounds`.
+  filter.removedLeftRows_ = std::vector<size_t>{0};
   filter.rowsToAppendBeforeWriting_ = makeIdTableFromVector({{0, 5, U}});
   adder.addRow(0, 0);
   adder.addRow(1, 0);
@@ -588,7 +590,9 @@ TEST(AddCombinedRowToTable, rowFilterRemovesRows) {
   // With a small buffer, the filter gets the rows in several calls.
   for (size_t bufferSize : {1, 2, 100}) {
     auto adder = makeAdderWithThreeColumns(left, right, bufferSize);
-    setTestRowFilter(adder).removedLeftRows_ = {1};
+    // The explicit `std::vector<size_t>` avoids a false positive of GCC 12's
+    // `-Warray-bounds`.
+    setTestRowFilter(adder).removedLeftRows_ = std::vector<size_t>{1};
     adder.addRows(std::vector<size_t>{0, 1, 2}, std::vector<size_t>{0});
     EXPECT_EQ(std::move(adder).resultTable(),
               makeIdTableFromVector({{1, 10, 100}, {1, 30, 100}}))
