@@ -56,16 +56,18 @@ std::string query(std::string_view body) {
   return absl::StrCat(prefixes, "SELECT * { ", body, " }");
 }
 
-// Collect all operations of type `T` in `qet`.
+// Return all operations of type `T` in `qet`.
 template <typename T>
-void collect(const QueryExecutionTree& qet, std::vector<const T*>& result) {
+std::vector<const T*> collect(const QueryExecutionTree& qet) {
+  std::vector<const T*> result;
   const auto& op = *qet.getRootOperation();
   if (const auto* t = dynamic_cast<const T*>(&op)) {
     result.push_back(t);
   }
   for (const auto* child : op.getChildren()) {
-    collect(*child, result);
+    ql::ranges::copy(collect<T>(*child), std::back_inserter(result));
   }
+  return result;
 }
 
 // The maximum distances of all `SpatialJoin`s and the descriptors of all
@@ -77,16 +79,12 @@ struct PlanSummary {
 PlanSummary plan(const std::string& q) {
   auto qet =
       h::parseAndPlan(q, ad_utility::testing::getQec(std::string{turtle}));
-  std::vector<const SpatialJoin*> spatialJoins;
-  collect(*qet, spatialJoins);
-  std::vector<const Filter*> filters;
-  collect(*qet, filters);
   PlanSummary result;
-  for (const auto* sj : spatialJoins) {
+  for (const auto* sj : collect<SpatialJoin>(*qet)) {
     EXPECT_TRUE(sj->isConstructed());
     result.spatialJoinMaxDists_.push_back(sj->getMaxDist().value_or(-1));
   }
-  for (const auto* filter : filters) {
+  for (const auto* filter : collect<Filter>(*qet)) {
     result.filters_.push_back(filter->getDescriptor());
   }
   return result;
