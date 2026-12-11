@@ -228,6 +228,15 @@ Result JoinImpl::computeResult(bool requestLaziness) {
         requestLaziness, std::move(leftRes), rightIndexScan);
   }
 
+  // Restrict an `IndexScan` in the right child to the blocks that can match the
+  // left child. This has to happen between computing the left child and
+  // computing the right child. `makeTreeWithRuntimeJoinFilter` relies on this
+  // restriction of the right child.
+  if (!rightResIfCached) {
+    tryApplyRuntimeJoinFilter(leftRes, singleJoinColumn()[0], right_,
+                              joinVars_.front(), true);
+  }
+
   std::shared_ptr<const Result> rightRes =
       rightResIfCached ? rightResIfCached : right_->getResult(true);
   checkCancellation();
@@ -1070,4 +1079,31 @@ std::unique_ptr<Operation> JoinImpl::cloneWithNewChildren(
   // the implementation of `Join`.
   return std::make_unique<Join>(_executionContext, std::move(left),
                                 std::move(right), joinColumns, keepJoinColumn_);
+}
+
+// _____________________________________________________________________________
+std::optional<Operation::TreeAndScanForRuntimeJoinFilter>
+JoinImpl::makeTreeWithRuntimeJoinFilter(const Variable& variable) const {
+  // A join on several columns fully materializes its children.
+  if (joinColumns_.size() > 1) {
+    return std::nullopt;
+  }
+  // Restricting the left child suffices: `computeResult` computes it first and
+  // restricts the right child by it (see the NOTE at
+  // `Operation::makeTreeWithRuntimeJoinFilter`). The right child is only tried
+  // if the left child can't be restricted. A small child is fully materialized
+  // by `computeResult`.
+  size_t minSize = getRuntimeParameter<
+      &RuntimeParameters::lazyIndexScanMaxSizeMaterialization_>();
+  qlm::vector<std::shared_ptr<QueryExecutionTree>> children{{left_, right_},
+                                                            allocator()};
+  for (size_t i = 0; i < children.size(); ++i) {
+    if (children.at(i)->getSizeEstimate() < minSize) {
+      continue;
+    }
+    if (auto result = pushDownRuntimeJoinFilterToChild(variable, children, i)) {
+      return result;
+    }
+  }
+  return std::nullopt;
 }

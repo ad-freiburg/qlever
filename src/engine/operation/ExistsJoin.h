@@ -128,6 +128,9 @@ class ExistsJoin : public Operation {
   std::unique_ptr<Operation> cloneWithNewChildren(
       qlm::vector<std::shared_ptr<QueryExecutionTree>> children) const override;
 
+  std::optional<TreeAndScanForRuntimeJoinFilter> makeTreeWithRuntimeJoinFilter(
+      const Variable& variable) const override;
+
   // Helper function to modify the `IdTable` such that it gains a column
   // signaling if the values exist on the right or not.
   CPP_template(typename Range)(

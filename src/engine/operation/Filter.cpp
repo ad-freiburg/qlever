@@ -40,6 +40,15 @@ Filter::Filter(QueryExecutionContext* qec,
 }
 
 // _____________________________________________________________________________
+Filter::Filter(QueryExecutionContext* qec,
+               std::shared_ptr<QueryExecutionTree> subtree,
+               sparqlExpression::SparqlExpressionPimpl expression,
+               SubtreeIsPrepared)
+    : Operation(qec),
+      _subtree(std::move(subtree)),
+      _expression{std::move(expression)} {}
+
+// _____________________________________________________________________________
 VariableToColumnMap Filter::computeVariableToColumnMap() const {
   // The columns of the `ExistsJoin`s are only needed to evaluate this filter.
   // Hide them, so that parents neither join on them nor see them twice.
@@ -313,4 +322,21 @@ Filter::makeTreeWithStrippedColumns(
   return columnStrippingHelpers::makeTreeWithOptionalStripOperation<Filter>(
       getExecutionContext(), requestedVariables, std::move(subtree),
       _expression);
+}
+
+// _____________________________________________________________________________
+std::optional<Operation::TreeAndScanForRuntimeJoinFilter>
+Filter::makeTreeWithRuntimeJoinFilter(const Variable& variable) const {
+  // Not via `cloneWithNewChildren`: its constructor would apply the prefilters
+  // again, which replaces the new `IndexScan` by a prefiltered copy.
+  auto newChild = tryMakeTreeWithRuntimeJoinFilter(*_subtree, variable);
+  if (!newChild.has_value()) {
+    return std::nullopt;
+  }
+  auto tree = _executionContext->makeShared<QueryExecutionTree>(
+      _executionContext,
+      std::make_unique<Filter>(_executionContext, std::move(newChild->tree_),
+                               _expression, SubtreeIsPrepared{}));
+  return TreeAndScanForRuntimeJoinFilter{std::move(tree),
+                                         std::move(newChild->scan_)};
 }

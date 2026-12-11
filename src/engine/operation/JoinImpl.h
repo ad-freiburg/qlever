@@ -158,6 +158,9 @@ class JoinImpl : public Operation {
   std::unique_ptr<Operation> cloneWithNewChildren(
       qlm::vector<std::shared_ptr<QueryExecutionTree>> children) const override;
 
+  std::optional<TreeAndScanForRuntimeJoinFilter> makeTreeWithRuntimeJoinFilter(
+      const Variable& variable) const override;
+
  private:
   // The implementations of `getCostEstimate` and
   // `computeSizeEstimateAndMultiplicities` for more than one join column.
