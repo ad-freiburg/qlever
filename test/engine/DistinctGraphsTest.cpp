@@ -15,6 +15,7 @@
 #include "../util/OperationTestHelpers.h"
 #include "../util/VariableToColumnMapTestHelpers.h"
 #include "engine/VariableToColumnMap.h"
+#include "engine/operation/ActiveGraphsValues.h"
 #include "engine/operation/DistinctGraphs.h"
 #include "global/Constants.h"
 #include "index/TripleComponentConversions.h"
@@ -245,11 +246,20 @@ TEST(DistinctGraphs, makeAllGraphsExcludesTheBlacklistedDefaultGraph) {
 // _____________________________________________________________________________
 TEST(DistinctGraphs, makeAllGraphsUsesValuesForAWhitelist) {
   auto* qec = ad_utility::testing::getQec();
+  auto var = Variable{"?g"};
   auto tree = DistinctGraphs::makeAllGraphs(
-      qec, Variable{"?g"},
+      qec, var,
       Graphs::Whitelist(
           {TripleComponent{TripleComponent::Iri::fromIriref("<g2>")},
            TripleComponent{TripleComponent::Iri::fromIriref("<g1>")}}));
+
+  // The values are exactly the whitelisted graphs, so the result is an
+  // `ActiveGraphsValues`, which guarantees that `?g` only contains active
+  // graphs.
+  auto* activeGraphsValues =
+      dynamic_cast<ActiveGraphsValues*>(tree->getRootOperation().get());
+  ASSERT_TRUE(activeGraphsValues != nullptr);
+  EXPECT_TRUE(activeGraphsValues->columnContainsOnlyActiveGraphs(var));
 
   // A whitelisted graph is part of the dataset even if it contains no triple,
   // so the graphs are not looked up in the index. The order of the hash set is

@@ -3210,6 +3210,12 @@ bool QueryPlanner::GraphPatternPlanner::handleUnconnectedMinusOrOptional(
     bool hasPreviousPatterns =
         !candidateTriples_._triples.empty() || !candidatePlans_.empty();
     if (type == OPTIONAL && hasPreviousPatterns) {
+      // TODO<metetolga> This treats `?g` as shared even if the OPTIONAL binds
+      // it explicitly (e.g. `OPTIONAL { VALUES ?g { <a> } }` or
+      // `OPTIONAL { ?x <p> ?g }`) rather than via the graph column of an index
+      // scan. Then the graph restriction becomes part of the optional join
+      // condition, so non-matching graphs are kept instead of dropped. See
+      // issue #4151.
       previousVariables.insert(graphVariable.value());
     } else if (type == MINUS && !isGraphVariableInScopeOnBothSidesOfMinus) {
       previousVariables.erase(graphVariable.value());
@@ -3354,8 +3360,8 @@ void QueryPlanner::GraphPatternPlanner::visitGroupOptionalOrMinus(
 // ____________________________________________________________
 void QueryPlanner::GraphPatternPlanner::bindGraphVariableIfUnbound(
     const Variable& graphVar, SubtreePlanVec& candidates) {
-  // Inside a `GRAPH ?var {...}` clause the active graphs are exactly the graphs
-  // that `?var` ranges over.
+  // Inside a `GRAPH ?g {...}` clause the active graphs are exactly the graphs
+  // that `?g` ranges over.
   auto graphsCand = SubtreePlan{DistinctGraphs::makeAllGraphs(
       qec_, graphVar, planner_.getActiveGraphs())};
   for (auto& innerCand : candidates) {
@@ -3372,11 +3378,11 @@ void QueryPlanner::GraphPatternPlanner::bindGraphVariableIfUnbound(
       innerCand = std::move(newCand);
     } else if (!innerCand._qet->getRootOperation()
                     ->columnContainsOnlyActiveGraphs(graphVar)) {
-      // The inner pattern binds `?var`, but possibly to values that are not
-      // graphs or to UNDEF, e.g. `GRAPH ?g { VALUES ?g { <x> UNDEF } }`, so we
-      // have to restrict `?var` to the graphs by joining. Otherwise, e.g. for
-      // `GRAPH ?g { ?s ?p ?o }`, the index scans already bind `?var` to exactly
-      // the graphs in which the pattern matches.
+      // The inner pattern binds `?g`(`graphVar`), but possibly to values that
+      // are not graphs or to UNDEF, e.g. `GRAPH ?g { VALUES ?g { <x> UNDEF }
+      // }`, so we have to restrict `?g` to the graphs by joining. Otherwise,
+      // e.g. for `GRAPH ?g { ?s ?p ?o }`, the index scans already bind `?g` to
+      // exactly the graphs in which the pattern matches.
       auto joinCandidates =
           planner_.createJoinCandidates(graphsCand, innerCand, boost::none);
       AD_CORRECTNESS_CHECK(!joinCandidates.empty());

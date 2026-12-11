@@ -3633,6 +3633,49 @@ TEST(QueryPlanner, graphVariableBoundBeforeOptionalMinusAndUnion) {
 }
 
 // _____________________________________________________________________________
+// Same as the previous test, but with `FROM NAMED`, where the graphs are a
+// `VALUES` clause (see `DistinctGraphs::makeAllGraphs`). This clause only
+// contains active graphs, so `?g` is not joined with all graphs a second time
+// at the end of the `GRAPH` clause.
+TEST(QueryPlanner,
+     graphVariableBoundBeforeOptionalMinusAndUnionWithNamedGraphs) {
+  using HS = ad_utility::HashSet<std::string>;
+  auto scan = [](std::string s, std::string p, std::string o) {
+    return h::IndexScanFromStrings(std::move(s), std::move(p), std::move(o), {},
+                                   HS{"<g1>", "<g2>"}, {Variable{"?g"}}, {3});
+  };
+  auto namedGraphs = h::ValuesClause("VALUES (?g) { (<g1>) (<g2>) }");
+
+  // An OPTIONAL with nothing before it.
+  h::expect(
+      "SELECT * FROM NAMED <g1> FROM NAMED <g2> "
+      "{ GRAPH ?g { OPTIONAL { ?x <q> ?y } } }",
+      h::OptionalJoin(h::Sort(namedGraphs), h::Sort(scan("?x", "<q>", "?y"))));
+
+  // A left side that doesn't bind `?g`, for an OPTIONAL and for a MINUS.
+  auto valuesWithNamedGraphs = h::CartesianProductJoin(
+      h::ValuesClause("VALUES (?x) { (<a>) }"), namedGraphs);
+  h::expect(
+      "SELECT * FROM NAMED <g1> FROM NAMED <g2> "
+      "{ GRAPH ?g { VALUES ?x { <a> } OPTIONAL { ?x <q> ?y } } }",
+      h::OptionalJoin(h::Sort(valuesWithNamedGraphs),
+                      h::Sort(scan("?x", "<q>", "?y"))));
+  h::expect(
+      "SELECT * FROM NAMED <g1> FROM NAMED <g2> "
+      "{ GRAPH ?g { VALUES ?x { <a> } MINUS { ?x <q> ?y } } }",
+      h::Minus(h::Sort(valuesWithNamedGraphs),
+               h::Sort(scan("?x", "<q>", "?y"))));
+
+  // Only one side of a UNION binds `?g`.
+  h::expect(
+      "SELECT * FROM NAMED <g1> FROM NAMED <g2> "
+      "{ GRAPH ?g { { ?s <p> ?o } UNION { VALUES ?v { 1 } } } }",
+      h::Union(scan("?s", "<p>", "?o"),
+               h::CartesianProductJoin(h::ValuesClause("VALUES (?v) { (1) }"),
+                                       namedGraphs)));
+}
+
+// _____________________________________________________________________________
 TEST(QueryPlanner, testDistributiveJoinInUnion) {
   auto* qec = ad_utility::testing::getQec();
   TransitivePathSide left1{std::nullopt, 0,
@@ -4363,23 +4406,18 @@ TEST(QueryPlanner, emptyPathWithLiteralsAndGraphVariable) {
                         // Sort by ?g
                         h::Sort(scan)));
   // If the graphs are restricted by the query, only those have to be matched.
-  // The graphs are then a `VALUES` clause, which is not guaranteed to contain
-  // only active graphs (see `Operation::columnContainsOnlyActiveGraphs`), so
-  // the result is joined with all graphs once more at the end of the `GRAPH`
-  // clause. This join is redundant, but cheap and correct.
-  auto namedGraphs = h::ValuesClause("VALUES (?g) { (<b>) (<c>) }");
   h::expect(
       "SELECT * FROM NAMED <b> FROM NAMED <c> { GRAPH ?g { 1 <a>* ?var } "
       "}",
-      h::Join(h::Sort(namedGraphs),
-              h::Sort(h::transitivePath(
-                  left, right, 0, std::numeric_limits<size_t>::max(),
-                  h::CartesianProductJoin(values, namedGraphs),
-                  // Sort by ?g
-                  h::Sort(h::IndexScanFromStrings(
-                      "?_QLever_internal_variable_qp_0", "<a>",
-                      "?_QLever_internal_variable_qp_1", {}, HS{"<b>", "<c>"},
-                      {Variable{"?g"}}, {3}))))));
+      h::transitivePath(
+          left, right, 0, std::numeric_limits<size_t>::max(),
+          h::CartesianProductJoin(
+              values, h::ValuesClause("VALUES (?g) { (<b>) (<c>) }")),
+          // Sort by ?g
+          h::Sort(h::IndexScanFromStrings(
+              "?_QLever_internal_variable_qp_0", "<a>",
+              "?_QLever_internal_variable_qp_1", {}, HS{"<b>", "<c>"},
+              {Variable{"?g"}}, {3}))));
 }
 
 // _____________________________________________________________________________
