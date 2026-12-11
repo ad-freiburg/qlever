@@ -889,6 +889,30 @@ TEST_F(PrefilterExpressionOnMetadataTest, testZeroOrOneBooleans) {
                            {bBoolFalseToZero, bBoolOnes});
 }
 
+// Test that `NOT IN (0)` keeps a block from `0.0` to `-0.0`. Its first and its
+// last ID are both equal to zero, but the positive numbers are sorted between
+// them.
+TEST_F(PrefilterExpressionOnMetadataTest,
+       testNotInForBlockFromZeroToMinusZero) {
+  // Three blocks of doubles, only the middle one can contain a value that is
+  // not equal to zero.
+  const CompressedBlockMetadata bZeros =
+      makeBlock(DoubleId(0.0), DoubleId(0.0));
+  const CompressedBlockMetadata bZeroToMinusZero =
+      makeBlock(DoubleId(0.0), DoubleId(-0.0));
+  const CompressedBlockMetadata bMinusZeros =
+      makeBlock(DoubleId(-0.0), DoubleId(-0.0));
+  const std::vector<CompressedBlockMetadata> zeroBlocks = {
+      bZeros, bZeroToMinusZero, bMinusZeros};
+
+  // The two ranges for `= 0` (one for `0.0`, one for `-0.0`) are adjacent in
+  // the middle block and must not be merged.
+  makeTestNegativeBoundary(inExpr({DoubleId(0.0)}, true), zeroBlocks,
+                           {bZeroToMinusZero});
+  makeTestNegativeBoundary(inExpr({IntId(0)}, true), zeroBlocks,
+                           {bZeroToMinusZero});
+}
+
 //______________________________________________________________________________
 // Test GreaterEqualExpression
 // Note: the `makeTest` function automatically adds the blocks with mixed
