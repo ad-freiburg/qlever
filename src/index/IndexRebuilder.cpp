@@ -287,11 +287,8 @@ RemappingContext::readIndexAndRemap(
       scanSpecAndBlocks, additionalColumns, cancellationHandle_,
       *locatedTriplesSharedState_, executor_);
 
-  auto remapId = [&insertionPositions = insertionPositions_,
-                  &localVocabMapping = localVocabMapping_,
-                  &blankNodeBlocks = blankNodeBlocks_,
-                  minBlankNodeIndex = minBlankNodeIndex_,
-                  lastId = Id::makeUndefined(), mappedId = Id::makeUndefined(),
+  auto remapId = [this, lastId = Id::makeUndefined(),
+                  mappedId = Id::makeUndefined(),
                   vocabHint = size_t{0}](IdRef id) mutable {
     if (lastId.getBits() == id.getBits()) {
       id = mappedId;
@@ -301,11 +298,11 @@ RemappingContext::readIndexAndRemap(
     using enum Datatype;
     auto datatype = id.getDatatype();
     if (datatype == VocabIndex) [[likely]] {
-      id = remapVocabId(id, insertionPositions, vocabHint);
+      id = remapVocabId(id, insertionPositions_, vocabHint);
     } else if (datatype == LocalVocabIndex) {
-      id = localVocabMapping.at(id.getBits());
+      id = localVocabMapping_.at(id.getBits());
     } else if (datatype == BlankNodeIndex) {
-      id = remapBlankNodeId(id, blankNodeBlocks, minBlankNodeIndex);
+      id = remapBlankNodeId(id, blankNodeBlocks_, minBlankNodeIndex_);
     }
     mappedId = id;
   };

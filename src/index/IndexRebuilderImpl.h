@@ -47,7 +47,8 @@ BlankNodeBlocks flattenBlankNodeBlocks(const OwnedBlocks& ownedBlocks);
 // Everything that is needed to read the permutations of the old index (with
 // the delta triples applied) and to remap their `Id`s to those of the new
 // index. All the referenced objects have to outlive the `RemappingContext` and
-// everything that is read with it.
+// everything that is read with it. The `RemappingContext` itself also has to
+// outlive all the ranges that are read with it.
 struct RemappingContext {
   // The delta triples of the old index.
   const LocatedTriplesSharedState& locatedTriplesSharedState_;
