@@ -97,6 +97,9 @@ TEST(GeoSparqlHelpers, ParseWktPoint) {
   testWktPointInvalid("POINT42.0 7.8)");
   testWktPointInvalid("POINT(42.0 7.8");
   testWktPointInvalid("POINT(42.0)");
+
+  // Empty Point.
+  testWktPointInvalid("POINT EMPTY");
 }
 
 // _____________________________________________________________________________

@@ -67,8 +67,8 @@ std::optional<GeoPoint> GeoPoint::parseFromLiteral(
     const ad_utility::triple_component::Literal& value, bool checkDatatype) {
   if (!checkDatatype ||
       (value.hasDatatype() && value.getDatatype() == GEO_WKT_LITERAL)) {
-    auto [lng, lat] =
-        ad_utility::detail::parseWktPoint(std::string{value.getContent()});
+    auto [lng, lat] = ad_utility::detail::parseWktPoint(
+        value.toStringRepresentation().c_str());
     if (!std::isnan(lng) && !std::isnan(lat)) {
       return GeoPoint{lat, lng};
     }
