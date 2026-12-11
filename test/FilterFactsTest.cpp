@@ -183,12 +183,22 @@ TEST(FilterFactsCanonicalizer, Lang) {
   expect("", "LANG(?y) IN (\"en\", \"de\")", {"en", "de"});
   expect("BIND(LANG(?y) AS ?l)", "?l IN (\"en\", \"de\")", {"en", "de"});
   expect("", "LANG(?y) = \"en\" || LANG(?y) = \"de\"", {"en", "de"});
-  expect("VALUES ?l { \"en\" \"de\" }", "LANG(?y) = ?l", {"en", "de"}, false);
 
-  // Different variables or other comparisons.
-  for (std::string_view filter :
-       {"LANG(?y) = \"en\" || LANG(?ga) = \"de\"",
-        "LANG(?y) = \"en\" || LANG(?y) != \"de\"", "LANG(?y) != \"en\""}) {
+  // A constant with different values in different rows makes the comparison
+  // not exact, also in `IN` and on either side of `||`.
+  std::string_view values = "VALUES ?l { \"en\" \"de\" }";
+  expect(values, "LANG(?y) = ?l", {"en", "de"}, false);
+  expect(values, "LANG(?y) IN (?l, \"fr\")", {"en", "de", "fr"}, false);
+  expect(values, "LANG(?y) = ?l || LANG(?y) = \"fr\"", {"en", "de", "fr"},
+         false);
+  expect(values, "LANG(?y) = \"fr\" || LANG(?y) = ?l", {"fr", "en", "de"},
+         false);
+
+  // Different variables, other comparisons, or an operand that is not a
+  // constant.
+  for (std::string_view filter : {"LANG(?y) = \"en\" || LANG(?ga) = \"de\"",
+                                  "LANG(?y) = \"en\" || LANG(?y) != \"de\"",
+                                  "LANG(?y) != \"en\"", "LANG(?y) = ?ga"}) {
     EXPECT_THAT(canonical(filter, "VALUES ?y { \"a\"@en }").conjuncts_,
                 ElementsAre(::testing::Field(
                     &Conjunct::canonical_,
