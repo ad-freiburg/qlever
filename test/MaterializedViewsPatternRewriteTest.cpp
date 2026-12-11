@@ -722,4 +722,20 @@ TEST(MaterializedViewsGreedyPlanningTest,
   ASSERT_EQ(nonGreedy.size(), 2);
   EXPECT_THAT(nodeIds(nonGreedy[0]), ::testing::ElementsAre(b, c));
   EXPECT_THAT(nodeIds(nonGreedy[1]), ::testing::ElementsAre(a));
+
+  // Only the plans that are completely contained in the covered nodes (here:
+  // A) are applicable.
+  all = makeAll();
+  auto [restricted, hasRestricted] =
+      QueryPlanner::findApplicableReplacementPlans(all, a, false);
+  EXPECT_TRUE(hasRestricted);
+  ASSERT_EQ(restricted.size(), 2);
+  EXPECT_THAT(nodeIds(restricted[0]), ::testing::IsEmpty());
+  EXPECT_THAT(nodeIds(restricted[1]), ::testing::ElementsAre(a));
+
+  // No plan is applicable.
+  all = makeAll();
+  auto [none, hasNone] =
+      QueryPlanner::findApplicableReplacementPlans(all, 0b1, false);
+  EXPECT_FALSE(hasNone);
 }
