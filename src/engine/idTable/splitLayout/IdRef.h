@@ -436,6 +436,26 @@ struct basic_common_reference<columnBasedIdTable::splitLayout::SplitLayoutId,
                                  BasicIdRefWithRestrictedAccess<IsConst>,
                              columnBasedIdTable::splitLayout::SplitLayoutId,
                              UQual, TQual> {};
+// The same for the full reference. Otherwise range-v3 derives the common
+// reference of `const Id&` and `ConstIdRef` (which `ranges::lower_bound` with
+// an `Id` needs) from `false ? id : ref`, which GCC 8 rejects as ambiguous.
+template <bool IsConst, template <typename> class TQual,
+          template <typename> class UQual>
+struct basic_common_reference<
+    columnBasedIdTable::splitLayout::BasicIdRef<IsConst>,
+    columnBasedIdTable::splitLayout::SplitLayoutId, TQual, UQual>
+    : basic_common_reference<columnBasedIdTable::splitLayout::BasicIdRefImpl::
+                                 BasicIdRefWithRestrictedAccess<IsConst>,
+                             columnBasedIdTable::splitLayout::SplitLayoutId,
+                             TQual, UQual> {};
+template <bool IsConst, template <typename> class TQual,
+          template <typename> class UQual>
+struct basic_common_reference<
+    columnBasedIdTable::splitLayout::SplitLayoutId,
+    columnBasedIdTable::splitLayout::BasicIdRef<IsConst>, TQual, UQual>
+    : basic_common_reference<
+          columnBasedIdTable::splitLayout::BasicIdRef<IsConst>,
+          columnBasedIdTable::splitLayout::SplitLayoutId, UQual, TQual> {};
 }  // namespace concepts
 #endif
 
