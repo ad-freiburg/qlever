@@ -109,29 +109,8 @@ class Sort : public Operation {
 
   std::unique_ptr<Operation> cloneImpl() const override;
 
+  // Sort the result of the subtree using `sortHelpers::sortResult`.
   virtual Result computeResult(bool requestLaziness) override;
-
-  // Sort in memory, using `IdTableUtils::sort`.
-  Result computeResultInMemory(IdTable idTable, LocalVocab localVocab) const;
-
-  // Sort externally, using `CompressedExternalIdTableSorter`, using the value
-  // of `sort-in-memory-threshold` as memory limit.
-  //
-  // The `collectedBlocks` are the blocks that have already been read from
-  // `input` (until the `sort-in-memory-threshold` was exceeded),
-  // `mergedLocalVocab` is the merged local vocabs for these blocks, and the
-  // remaining blocks to be read are provided via `it` and `end`. The shared
-  // pointer `input` is provided so that its resources can be freed once all
-  // blocks have been pushed to the external sorter.
-  //
-  // NOTE: `Iterator` and `Sentinel` are separate template types because C++20
-  // ranges (like `InputRangeFromGet`) use different types for begin and end.
-  template <typename Iterator, typename Sentinel>
-  Result computeResultExternal(std::vector<IdTable> collectedBlocks,
-                               LocalVocab mergedLocalVocab, Iterator it,
-                               Sentinel end,
-                               std::shared_ptr<const Result> input,
-                               bool requestLaziness) const;
 
   [[nodiscard]] VariableToColumnMap computeVariableToColumnMap()
       const override {
