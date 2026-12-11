@@ -484,10 +484,11 @@ void IndexImpl::prepareIndexBuild() {
                 << std::endl;
   }
 
+  vocab_.resetToType(vocabularyTypeForIndexBuilding_);
+
   // Build the geometry store of the geo vocabulary if requested, and record
   // this in the configuration, so that a rebuild of the index (see
   // `IndexRebuilder`) builds it as well.
-  vocab_.resetToType(vocabularyTypeForIndexBuilding_);
   vocab_.setBuildGeometryStore(buildGeometryStoreForIndexBuilding_);
   configurationJson_["build-geometry-store"] =
       buildGeometryStoreForIndexBuilding_;
