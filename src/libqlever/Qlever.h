@@ -528,7 +528,10 @@ class Qlever : public ad_utility::NoCopyNoMove {
   // for several `Qlever` instances whose indexes were built with the same
   // `IndexBuilderConfig::prefixesForIdEncodedIris_`. If the
   // `EncodedIriManager`s differ, the affected IRIs are silently misinterpreted,
-  // so this has to be ensured by the caller.
+  // so this has to be ensured by the caller. The `ParsedQuery` may outlive the
+  // instance that parsed it (its containers keep the memory limit of that
+  // instance alive), so it can e.g. be stored and reused after that instance
+  // was destroyed.
   //
   // The planning and the execution of the query can be cancelled via `handle`,
   // which is stored in the `QueryExecutionContext`.

@@ -510,8 +510,12 @@ ParsedQueryAndContext Qlever::parseQuery(
       indexAndViewsSnapshot(), executor_, std::move(updateCallback),
       pinSubtrees, pinResult, disableCaching_, std::move(handle));
 
+  // Parse with the owning allocator, so that the `ParsedQuery` keeps the memory
+  // limit of this instance alive. This is required because the `ParsedQuery`
+  // may outlive this instance, see the note on reusing a parsed query in
+  // `Qlever.h`.
   auto parsedQuery = SparqlParser::parseQuery(
-      &qecPtr->getIndex().getImpl().encodedIriManager(), allocator(),
+      &qecPtr->getIndex().getImpl().encodedIriManager(), owningAllocator_,
       std::move(query), datasetClauses);
 
   return ParsedQueryAndContext{std::move(parsedQuery), std::move(qecPtr)};
