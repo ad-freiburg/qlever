@@ -177,6 +177,39 @@ bool LocalVocab::isBlankNodeIndexContained(
 }
 
 // _____________________________________________________________________________
+Id LocalVocab::getOrCreateLabeledBlankNode(
+    ad_utility::BlankNodeManager* blankNodeManager, Id solutionToken,
+    std::string_view label) {
+  auto key = std::pair{solutionToken, label};
+  auto find = [&key](const LabeledBlankNodes<Id>* blankNodes) -> const Id* {
+    if (blankNodes == nullptr) {
+      return nullptr;
+    }
+    auto it = blankNodes->find(key);
+    return it == blankNodes->end() ? nullptr : &it->second;
+  };
+  if (const Id* blankNode = find(primaryLabeledBlankNodes_.get())) {
+    return *blankNode;
+  }
+  for (const auto& blankNodes : otherLabeledBlankNodes_) {
+    if (const Id* blankNode = find(blankNodes.get())) {
+      return *blankNode;
+    }
+  }
+  // Same as for the words, the primary map must not be modified once it is
+  // shared with other `LocalVocab`s.
+  AD_CORRECTNESS_CHECK(!copied_->load());
+  if (primaryLabeledBlankNodes_ == nullptr) {
+    primaryLabeledBlankNodes_ =
+        std::allocate_shared<LabeledBlankNodes<Id>>(allocator_, allocator_);
+  }
+  auto blankNode =
+      Id::makeFromBlankNodeIndex(getBlankNodeIndex(blankNodeManager));
+  primaryLabeledBlankNodes_->try_emplace(key, blankNode);
+  return blankNode;
+}
+
+// _____________________________________________________________________________
 LocalVocab::LifetimeExtender LocalVocab::getLifetimeExtender() const {
   std::vector<std::shared_ptr<const Set>> wordSets;
   wordSets.reserve(otherWordSets_.size() + 1);
