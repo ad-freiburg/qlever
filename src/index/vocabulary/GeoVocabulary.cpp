@@ -163,9 +163,13 @@ std::unique_ptr<sj::WriteBatch> GeoVocabulary<V>::parseGeometries(
     std::atomic<size_t>& numRejectedGeometries) {
   AD_CORRECTNESS_CHECK(words.size() == records.size());
   auto geometries = std::make_unique<sj::WriteBatch>();
+
+  // Without the geometry store, there is nothing to parse.
   if (!buildGeometryStore) {
     return geometries;
   }
+
+  // Parse the valid geometries, each under the `gid` of its position.
   GeometryStoreParser parser{&store};
   for (size_t i = 0; i < words.size(); ++i) {
     if (records[i] != invalidGeoInfoBuffer) {

@@ -186,7 +186,8 @@ class GeoVocabulary {
   // spatial join parses at query time (see the implementation). A literal is
   // invalid if its record in `records` is the `invalidGeoInfoBuffer`. Count
   // the valid literals that `libspatialjoin` rejects in
-  // `numRejectedGeometries`. Return no geometries if not `buildGeometryStore`.
+  // `numRejectedGeometries`. Return an empty batch if `buildGeometryStore` is
+  // `false`.
   //
   // NOTE: This only reads the `store`, so it is thread-safe and this expensive
   // part of the work for the `store` can run on the thread pool.
@@ -262,9 +263,9 @@ class GeoVocabulary {
   // The grid, or `std::nullopt` if the index of a word is its position.
   const std::optional<GeoCellGrid>& getGeoCellGrid() const { return grid_; }
 
-  // Let the writers created after this call parse the geometries into the
-  // `sj::GeometryStore` (see the class comment). Without this, the files of
-  // the store are empty.
+  // Set whether the writers created after this call parse the geometries into
+  // the `sj::GeometryStore` (see the class comment). If not, the files of the
+  // store are empty.
   //
   // NOTE: This is off by default, because the store makes the index build
   // slower and the index considerably larger.
@@ -373,6 +374,7 @@ class GeoVocabulary {
     ad_utility::File geoInfoFile_;
     // The parsed geometries, see the class comment.
     std::unique_ptr<sj::GeometryStore> geometryStore_;
+    // Whether the words are parsed into the `geometryStore_`.
     bool buildGeometryStore_;
     // The grid, or `std::nullopt` if the index of a word is its position.
     std::optional<GeoCellGrid> grid_;
@@ -440,6 +442,7 @@ class GeoVocabulary {
     std::unique_ptr<BlockWriterBase> underlyingWriter_;
     ad_utility::File geoInfoFile_;
     std::unique_ptr<sj::GeometryStore> geometryStore_;
+    // Whether the words are parsed into the `geometryStore_`.
     bool buildGeometryStore_;
     std::optional<GeoCellGrid> grid_;
     std::optional<GeoCellGrid::CellIndex> lastCellIndex_;

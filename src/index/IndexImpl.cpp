@@ -484,8 +484,13 @@ void IndexImpl::prepareIndexBuild() {
                 << std::endl;
   }
 
+  // Build the geometry store of the geo vocabulary if requested, and record
+  // this in the configuration, so that a rebuild of the index (see
+  // `IndexRebuilder`) builds it as well.
   vocab_.resetToType(vocabularyTypeForIndexBuilding_);
   vocab_.setBuildGeometryStore(buildGeometryStoreForIndexBuilding_);
+  configurationJson_["build-geometry-store"] =
+      buildGeometryStoreForIndexBuilding_;
 
   readIndexBuilderSettings();
 }
@@ -1755,6 +1760,13 @@ void IndexImpl::applyConfiguration(const nlohmann::json& configuration) {
   loadDataMember("vocabulary-type", vocabType, vocabType);
   vocab_.resetToType(vocabType);
 
+  // Whether the geo vocabulary of this index has a geometry store, so that the
+  // writers of a rebuild (see `IndexRebuilder`) build one as well (an index
+  // built before this key existed has none).
+  bool buildGeometryStore = false;
+  loadDataMember("build-geometry-store", buildGeometryStore, false);
+  vocab_.setBuildGeometryStore(buildGeometryStore);
+
   // The normalization of the words of the `ql:has-word` triples of this index
   // (an index built before this key existed uses `Lowercase`).
   loadDataMember(ad_utility::HAS_WORD_NORMALIZATION_KEY, hasWordNormalization_,
@@ -1917,7 +1929,7 @@ ProcessedTriple IndexImpl::processTriple(TurtleTriple&& triple) const {
     // vocab_.getLocaleManager().normalizeUtf8(iriOrLiteral);
     // The view always exists here: `handleStringOrId` above has turned all
     // values that can be directly encoded into an `Id` into one, so what is
-    // left is a literal, an IRI, or a blank node string.
+    // left is a literal, an IRI, or a blank node.
     if (vocab_.shouldBeExternalized(toRdfLiteralView(iriOrLiteral).value())) {
       component.isExternal_ = true;
     }

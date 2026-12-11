@@ -873,6 +873,49 @@ TEST(IndexRebuilder, materializeToIndexKeepsGeoPointEncoding) {
   EXPECT_NEAR(north.getLng(), 7.8, 1e-6);
 }
 
+// Test that rebuilding an index with a geometry store gives an index with a
+// geometry store.
+TEST(IndexRebuilder, materializeToIndexKeepsGeometryStore) {
+  // The names of the index and of the rebuilt index.
+  std::string sourceIndexName = gtestCurrentTestName();
+  std::string baseFolder = absl::StrCat(sourceIndexName, "-new");
+  std::string newIndexName = baseFolder + "/index";
+
+  // An index with a polygon in its geo vocabulary and its geometry store.
+  std::string polygon =
+      "\"POLYGON((0 0, 2 0, 2 2, 0 2, 0 0))\"^^"
+      "<http://www.opengis.net/ont/geosparql#wktLiteral>";
+  ad_utility::testing::TestIndexConfig config{
+      absl::StrCat("<a> <b> ", polygon, " .")};
+  config.vocabularyType = ad_utility::VocabularyType::OnDiskCompressedGeoSplit;
+  config.buildGeometryStore = true;
+  ad_utility::testing::makeTestIndex(sourceIndexName, std::move(config));
+
+  // Load it and rebuild it.
+  auto cancellationHandle =
+      std::make_shared<ad_utility::SharedCancellationHandle::element_type>();
+  Index index{ad_utility::makeUnlimitedAllocator<Id>()};
+  index.createFromOnDiskIndex(sourceIndexName, false);
+  auto [state, vocab, blankNodes] =
+      index.deltaTriplesManager()
+          .getCurrentLocatedTriplesSharedStateWithVocab();
+  ql::filesystem::create_directory(baseFolder);
+  absl::Cleanup removeIndexFiles{
+      [&baseFolder] { ql::filesystem::remove_all(baseFolder); }};
+  qlever::materializeToIndex(index.getImpl(), newIndexName, state, vocab,
+                             blankNodes, cancellationHandle, executor(),
+                             newIndexName + ".log");
+
+  // The polygon has an ID in the geometry store of the rebuilt index.
+  Index newIndex{ad_utility::makeUnlimitedAllocator<Id>()};
+  newIndex.createFromOnDiskIndex(newIndexName, false);
+  VocabIndex polygonIndex;
+  ASSERT_TRUE(newIndex.getVocab().getId(polygon, &polygonIndex));
+  auto info = newIndex.getVocab().getGeoInfo(polygonIndex);
+  ASSERT_TRUE(info.has_value());
+  EXPECT_TRUE(info->getGeometryStoreId().has_value());
+}
+
 // _____________________________________________________________________________
 TEST(IndexRebuilder, materializeToIndexNoLogFileName) {
   auto cancellationHandle =
