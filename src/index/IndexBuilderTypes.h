@@ -380,9 +380,8 @@ void mapTripleToIds(Triple&& triple, ItemMapManager& map, IndexPtr* index,
     numHasWordTriples += lt.wordFrequencies_.size();
   }
 
-  // In the following, triples will be entailed that follow from entailment
-  // rules which have a single triple as their premise. If entailment is not
-  // enabled, skip the materialization.
+  // Fourth, if entailment materialization is enabled, entail triples that
+  // follow from entailment rules which have a single triple as their premise.
   if (!index->materializeEntailment()) return;
   // Entail the triple '?p rdf:type rdf:Property' (rdf-predicates)
   result.push_back(IdRow{

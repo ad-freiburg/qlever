@@ -3609,37 +3609,30 @@ void QueryPlanner::GraphPatternPlanner::visitBasicGraphPattern(
   for (const auto& t : v._triples) {
     auto triple = t;
 
-    // If entailment is enabled, alter the query.
+    // If entailment is enabled, alter the query: If the predicate is
+    // "rdf:type" or "rdf:type/rdfs:subClassOf*", get
+    // the result from the entailment view instead.
+    static const PropertyPath typeSubClassOfStar = PropertyPath::makeSequence(
+        {PropertyPath::fromIri(TripleComponent::Iri::fromIriref(
+             "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>")),
+         PropertyPath::makeWithLength(
+             PropertyPath::fromIri(
+                 TripleComponent::Iri::fromIriref("<http://www.w3.org/2000/01/"
+                                                  "rdf-schema#subClassOf>")),
+             0, std::numeric_limits<size_t>::max())});
+
     if (qec_->enableEntailment() &&
-        !(triple.o_.isVariable() &&
-          ql::starts_with(triple.o_.getVariable().name(),
-                          QLEVER_INTERNAL_VARIABLE_QUERY_PLANNER_PREFIX)) &&
-        !(triple.s_.isVariable() &&
-          ql::starts_with(triple.s_.getVariable().name(),
-                          QLEVER_INTERNAL_VARIABLE_QUERY_PLANNER_PREFIX))) {
-      if (triple.getSimplePredicate() ==
-          "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>") {
-        // If the predicate is 'rdf:type', replace the predicate with
-        // 'rdf:type/rdfs:subClassOf*'.
-        triple.p_ = PropertyPath::makeSequence(
-            {PropertyPath::fromIri(TripleComponent::Iri::fromIriref(
-                 "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>")),
-             PropertyPath::makeWithLength(
-                 PropertyPath::fromIri(TripleComponent::Iri::fromIriref(
-                     "<http://www.w3.org/2000/01/rdf-schema#subClassOf>")),
-                 0, std::numeric_limits<size_t>::max())});
-      } else if (triple.getSimplePredicate() ==
-                 "<http://www.w3.org/2000/01/rdf-schema#subClassOf>") {
-        // If the predicate is 'rdfs:subClassOf', replace the predicate with
-        // 'rdfs:subClassOf+'.
-        triple.p_ = PropertyPath::makeWithLength(
-            PropertyPath::fromIri(TripleComponent::Iri::fromIriref(
-                "<http://www.w3.org/2000/01/rdf-schema#subClassOf>")),
-            1, std::numeric_limits<size_t>::max());
-      }
-    }
-    if (std::holds_alternative<Variable>(triple.p_) ||
-        triple.getSimplePredicate().has_value()) {
+        (triple.getSimplePredicate() == "<http://www.w3.org/1999/02/"
+                                        "22-rdf-syntax-ns#type>" ||
+         (std::get_if<PropertyPath>(&triple.p_) &&
+          std::get<PropertyPath>(triple.p_) == typeSubClassOfStar))) {
+      ad_utility::HashMap<Variable, TripleComponent> requestedColumns = {
+          {Variable("?s"), triple.s_}, {Variable("?o"), triple.o_}};
+      parsedQuery::MaterializedViewQuery entailment_view =
+          parsedQuery::MaterializedViewQuery("entailment", requestedColumns);
+      visitMaterializedViewQuery(entailment_view);
+    } else if (std::holds_alternative<Variable>(triple.p_) ||
+               triple.getSimplePredicate().has_value()) {
       candidateTriples_._triples.push_back(triple);
     } else {
       auto children = planner_.seedFromPropertyPath(
