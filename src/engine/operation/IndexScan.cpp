@@ -995,10 +995,12 @@ bool IndexScan::columnContainsOnlyActiveGraphs(const Variable& variable) const {
   if (permutation().permutationType() != Permutation::Type::NORMAL) {
     return false;
   }
-  return ql::ranges::any_of(::ranges::views::zip(additionalColumns_, additionalVariables_), [&variable](const auto& columnAndVariable){
-    const auto& [col, var] = columnAndVariable;
-    return col == ADDITIONAL_COLUMN_GRAPH_ID && var == variable; 
-  });
+  return ql::ranges::any_of(
+      ::ranges::views::zip(additionalColumns_, additionalVariables_),
+      [&variable](const auto& columnAndVariable) {
+        const auto& [col, var] = columnAndVariable;
+        return col == ADDITIONAL_COLUMN_GRAPH_ID && var == variable;
+      });
 }
 
 // _____________________________________________________________________________

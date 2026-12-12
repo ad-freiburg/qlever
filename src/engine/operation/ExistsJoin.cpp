@@ -406,7 +406,8 @@ bool ExistsJoin::columnContainsOnlyKnowledgeGraphNodes(
 bool ExistsJoin::columnContainsOnlyActiveGraphs(
     const Variable& variable) const {
   AD_CONTRACT_CHECK(getExternallyVisibleVariableColumns().contains(variable));
-  // The `existsVariable_` is bound to a boolean, which is never a graph.
+  // The `existsVariable_` is bound to a boolean computed by this operation, so
+  // there is no guarantee that it is an active graph.
   if (variable == existsVariable_) {
     return false;
   }
