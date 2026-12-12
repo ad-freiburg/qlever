@@ -16,6 +16,7 @@
 #include <string>
 #include <vector>
 
+#include "../../printers/GeometryInfoPrinters.h"
 #include "../../util/FileTestHelpers.h"
 #include "../../util/GTestHelpers.h"
 #include "VocabularyTestHelpers.h"
@@ -262,33 +263,57 @@ TEST(GeoBlockWriter, sameFilesAndIndicesWithGrid) {
   auto cleanupA = vocabulary_test::makeVocabFileCleanup<GV>(filenameA);
   auto cleanupB = vocabulary_test::makeVocabFileCleanup<GV>(filenameB);
 
-  // Points, small polygons, polygons that span several cells, and invalid
-  // literals, ordered by their cell, more than two blocks of them. Many
-  // corners lie on the boundaries of the cells (multiples of 90 degrees of
-  // longitude and of 45 degrees of latitude).
+  // Points, lines, small polygons, polygons that span several cells (a few of
+  // them large), multi geometries, literals that only `libspatialjoin` rejects
+  // (trailing input) and invalid literals, ordered by their cell, more than
+  // two blocks of them. Many corners lie on the boundaries of the cells
+  // (multiples of 90 degrees of longitude and of 45 degrees of latitude).
+  //
+  // NOTE: Most polygons are tiny, also those that span several cells (around a
+  // corner of the cells), because the geometry store is expensive for polygons
+  // with a large extent (its box IDs).
   std::vector<std::pair<uint64_t, std::string>> cellsAndWords;
   for (size_t i = 0; i < 2 * DEFAULT_WORDS_PER_VOCABULARY_BLOCK + 1; ++i) {
     long lng = static_cast<long>((i * 7) % 300) - 180;
     long lat = static_cast<long>((i * 11) % 130) - 90;
-    auto polygon = [lng, lat](long size) {
-      return wkt(absl::StrCat("POLYGON((", lng, " ", lat, ", ", lng + size, " ",
-                              lat, ", ", lng + size, " ", lat + size, ", ", lng,
-                              " ", lat, "))"));
+    // A triangle from `offset` degrees below and left of (`lng`, `lat`) (but
+    // within the world) to 0.01 degrees above and right of it.
+    auto polygon = [lng, lat](double offset) {
+      double minLng = std::max(lng - offset, -180.0);
+      double minLat = std::max(lat - offset, -90.0);
+      double maxLng = lng + 0.01;
+      double maxLat = lat + 0.01;
+      return wkt(absl::StrCat("POLYGON((", minLng, " ", minLat, ", ", maxLng,
+                              " ", minLat, ", ", maxLng, " ", maxLat, ", ",
+                              minLng, " ", minLat, "))"));
     };
     std::string word;
-    switch (i % 5) {
+    switch (i % 6) {
       case 0:
-      case 1:
         word = wkt(absl::StrCat("POINT(", lng, " ", lat, ")"));
         break;
+      case 1:
+        word = wkt(absl::StrCat("LINESTRING(", lng, " ", lat, ", ", lng + 0.01,
+                                " ", lat + 0.01, ")"));
+        break;
       case 2:
-        word = polygon(1);
+        word = polygon(0);
         break;
       case 3:
-        word = polygon(50);
+        word = polygon(i % 30000 == 3 ? 50 : 0.01);
+        break;
+      case 4:
+        word = wkt(absl::StrCat("MULTILINESTRING((", lng, " ", lat, ", ",
+                                lng + 0.01, " ", lat, ", ", lng + 0.01, " ",
+                                lat + 0.01, "), (", lng, " ", lat + 0.01, ", ",
+                                lng + 0.01, " ", lat + 0.01, "))"));
         break;
       default:
-        word = wkt("NOTAGEOMETRY");
+        word = i % 12 == 5
+                   ? wkt("NOTAGEOMETRY")
+                   : wkt(absl::StrCat("LINESTRING(", lng, " ", lat, ", ",
+                                      lng + 0.01, " ", lat, ", ", lng + 0.01,
+                                      " ", lat + 0.01, ") x"));
     }
     auto cell = grid.cellIndexFromWktLiteral(word);
     cellsAndWords.emplace_back(cell, std::move(word));
@@ -313,6 +338,7 @@ TEST(GeoBlockWriter, sameFilesAndIndicesWithGrid) {
   {
     GV vocabulary;
     vocabulary.setGeoCellGrid(grid);
+    vocabulary.setBuildGeometryStore(true);
     auto writer = vocabulary.makeDiskWriterPtr(filenameA);
     for (const auto& [word, isExternal] : words) {
       indicesA.push_back((*writer)(word, isExternal));
@@ -325,25 +351,51 @@ TEST(GeoBlockWriter, sameFilesAndIndicesWithGrid) {
   {
     GV vocabulary;
     vocabulary.setGeoCellGrid(grid);
+    vocabulary.setBuildGeometryStore(true);
     SingleVocabularyParallelWriter writer{
         vocabulary.makeBlockWriterPtr(filenameB)};
     indicesB = writeInBlocks(writer, words);
   }
   EXPECT_EQ(indicesA, indicesB);
-  for (const auto& suffix : GV::fileSuffixes()) {
+  for (const auto& suffix : VocabularyInMemory::fileSuffixes()) {
     EXPECT_EQ(qlever::util::readBinaryFile(absl::StrCat(filenameA, suffix)),
               qlever::util::readBinaryFile(absl::StrCat(filenameB, suffix)))
         << suffix;
   }
 
+  // The opened vocabularies have the same `GeometryInfo` for each word, except
+  // for the ID in the geometry store, which both have or neither has.
+  //
+  // NOTE: The IDs differ, because the store numbers the parts of multi
+  // geometries after the other geometries of a batch, and the writers split
+  // the words into batches differently (see
+  // `GeoVocabulary::addToGeometryStore`).
+  GV vocabularyA;
+  vocabularyA.setGeoCellGrid(grid);
+  vocabularyA.open(filenameA);
+  GV vocabularyB;
+  vocabularyB.setGeoCellGrid(grid);
+  vocabularyB.open(filenameB);
+  size_t numStored = 0;
+  for (uint64_t index : indicesA) {
+    auto infoA = vocabularyA.getGeoInfo(index);
+    auto infoB = vocabularyB.getGeoInfo(index);
+    // Give `infoB` the ID of `infoA` if both are stored, then compare all
+    // fields.
+    if (infoA.has_value() && infoA->getGeometryStoreId().has_value() &&
+        infoB.has_value() && infoB->getGeometryStoreId().has_value()) {
+      infoB->setGeometryStoreId(infoA->getGeometryStoreId()->id_);
+      ++numStored;
+    }
+    EXPECT_EQ(::testing::PrintToString(infoA), ::testing::PrintToString(infoB));
+  }
+  EXPECT_GT(numStored, 0u);
+
   // The opened vocabulary recomputes the same indices.
-  GV vocabulary;
-  vocabulary.setGeoCellGrid(grid);
-  vocabulary.open(filenameB);
   std::vector<uint64_t> recomputedIndices;
   for (size_t i = 0; i < words.size(); ++i) {
     recomputedIndices.push_back(
-        vocabulary.indexFromPosition(i, words[i].first));
+        vocabularyB.indexFromPosition(i, words[i].first));
   }
   EXPECT_EQ(recomputedIndices, indicesA);
 }
@@ -381,4 +433,20 @@ TEST(GeoBlockWriter, cellOrderIsChecked) {
     AD_EXPECT_THROW_WITH_MESSAGE(std::move(appendBlock)(), wrongOrder);
     writer->finish();
   }
+}
+
+// Test that the `BlockWriter` of a `GeoVocabulary` rejects a block that does
+// not start at the position after the previous block.
+TEST(GeoBlockWriter, blockPositionIsChecked) {
+  using GV = GeoVocabulary<VocabularyInMemory>;
+  const std::string filename = gtestCurrentTestName();
+  auto cleanup = vocabulary_test::makeVocabFileCleanup<GV>(filename);
+  GV vocabulary;
+  auto writer = vocabulary.makeBlockWriterPtr(filename);
+
+  // The first block starts at position 1 instead of 0.
+  auto appendBlock =
+      writer->prepare(makeGeoBlock(*writer, 1, {wkt("LINESTRING(1 2, 3 4)")}));
+  EXPECT_ANY_THROW(std::move(appendBlock)());
+  writer->finish();
 }

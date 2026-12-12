@@ -362,12 +362,17 @@ TEST(GeometryInfoValueGetterTest, OperatorWithVocabIdOrLiteral) {
 }
 
 // Build an index that contains the WKT literal `lit`, with the given vocabulary
-// type, and apply the `GeometryInfoValueGetter` for `RequestedInfo` to its id.
+// type and with or without the geometry store, and apply the
+// `GeometryInfoValueGetter` for `RequestedInfo` to its id.
 template <typename RequestedInfo>
 std::optional<RequestedInfo> getGeoInfoFromIndex(
-    std::string_view lit, ad_utility::VocabularyType::Enum type) {
-  TestContextWithGivenTTl testContext{absl::StrCat("<s> <p> ", lit, " ."),
-                                      ad_utility::VocabularyType{type}};
+    std::string_view lit, ad_utility::VocabularyType::Enum type,
+    bool buildGeometryStore = false) {
+  ad_utility::testing::TestIndexConfig config{
+      absl::StrCat("<s> <p> ", lit, " .")};
+  config.vocabularyType = ad_utility::VocabularyType{type};
+  config.buildGeometryStore = buildGeometryStore;
+  TestContextWithGivenTTl testContext{std::move(config)};
   VocabIndex idx;
   AD_CORRECTNESS_CHECK(testContext.qec->getIndex().getVocab().getId(lit, &idx));
   return sparqlExpression::detail::GeometryInfoValueGetter<RequestedInfo>{}(
@@ -470,18 +475,28 @@ TEST(GeometryInfoValueGetterTest, ValidWktWithGeometryInfo) {
               expectedBoundingBox);
 }
 
-// Test that a WKT literal has no geometry store ID, with and without a
-// `GeoVocabulary` and as a plain literal (nothing builds the geometry store
-// yet).
+// Test that a WKT literal has a geometry store ID only in a `GeoVocabulary`
+// whose writers build the geometry store, not without the store, not in
+// another vocabulary and not as a plain literal.
 TEST(GeometryInfoValueGetterTest, GeometryStoreId) {
+  // A line across several boxes of the grid of `libspatialjoin`, which the
+  // geometry store stores (see `GeoVocabulary::parseGeometries`).
   static constexpr std::string_view lit =
       "\"LINESTRING(2 3, 4 5)\""
       "^^<http://www.opengis.net/ont/geosparql#wktLiteral>";
   using ad_utility::GeometryStoreId;
+
+  // In a `GeoVocabulary`, it has an ID only if the store is built.
+  EXPECT_TRUE(
+      getGeoInfoFromIndex<GeometryStoreId>(
+          lit, ad_utility::VocabularyType::Enum::OnDiskCompressedGeoSplit, true)
+          .has_value());
   EXPECT_EQ(
       getGeoInfoFromIndex<GeometryStoreId>(
           lit, ad_utility::VocabularyType::Enum::OnDiskCompressedGeoSplit),
       std::nullopt);
+
+  // In another vocabulary and as a plain literal, it has no ID.
   EXPECT_EQ(getGeoInfoFromIndex<GeometryStoreId>(
                 lit, ad_utility::VocabularyType::Enum::OnDiskCompressed),
             std::nullopt);
