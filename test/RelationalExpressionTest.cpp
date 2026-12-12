@@ -780,6 +780,65 @@ TEST(RelationalExpression, VariableAndConstant) {
                                {B(true), B(true), U});
 }
 
+// A `LocalVocabContext` that forwards all calls to the `LocalVocabContext` of
+// an index and counts how often a word is looked up in the vocabulary.
+class LookupCountingContext : public LocalVocabContext {
+ public:
+  explicit LookupCountingContext(const LocalVocabContext& context)
+      : context_{context} {}
+
+  int compareWords(std::string_view a, std::string_view b) const override {
+    return context_.compareWords(a, b);
+  }
+  VocabBounds getPositionOfWord(std::string_view word) const override {
+    ++numLookups_;
+    return context_.getPositionOfWord(word);
+  }
+  bool hasSecondaryVocabulary() const override {
+    return context_.hasSecondaryVocabulary();
+  }
+  std::optional<SecondaryVocabIndex> getSecondaryVocabIndex(
+      std::string_view word) const override {
+    return context_.getSecondaryVocabIndex(word);
+  }
+  std::optional<Id> encodeAsId(std::string_view word) const override {
+    return context_.encodeAsId(word);
+  }
+  ad_utility::BlankNodeManager* getBlankNodeManager() const override {
+    return context_.getBlankNodeManager();
+  }
+  std::pair<VocabIndex, VocabIndex> getRangeOfIrisInVocabulary()
+      const override {
+    return context_.getRangeOfIrisInVocabulary();
+  }
+
+  mutable size_t numLookups_ = 0;
+
+ private:
+  const LocalVocabContext& context_;
+};
+
+// Test that a row-wise comparison of a variable with a constant that is not in
+// the vocabulary looks up the constant in the vocabulary only once, and not
+// once per row.
+TEST(RelationalExpression, VariableAndConstantSingleVocabularyLookup) {
+  // The constant `"atm"`, which is not in the vocabulary, with a context that
+  // counts the lookups.
+  auto& ctx = testContext();
+  LookupCountingContext countingContext{ctx.qec->getLocalVocabContext()};
+  LocalVocabEntry constant{tripleComponentLiteral("\"atm\""), countingContext};
+
+  // The `?vocab` column is `"Beta", "alpha", "älpha"` and not sorted, so the
+  // three rows are compared one by one.
+  auto expression =
+      makeExpression<LE>(Variable{"?vocab"}, IdOrLocalVocabEntry{constant});
+  auto B = ad_utility::testing::BoolId;
+  EXPECT_THAT(expression.evaluate(&ctx.context),
+              ::testing::VariantWith<VectorWithMemoryLimit<Id>>(
+                  ::testing::ElementsAre(B(false), B(true), B(true))));
+  EXPECT_EQ(countingContext.numLookups_, 1);
+}
+
 TEST(RelationalExpression, VariableAndVariable) {
   auto ints = Variable{"?ints"};
   auto doubles = Variable{"?doubles"};
