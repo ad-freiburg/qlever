@@ -249,6 +249,42 @@ TEST_F(LocatedTriplesTest, numTriplesInBlock) {
   EXPECT_THAT(locatedTriplesPerBlock, locatedTriplesAre({}));
 }
 
+// Test the memory consumption that is reported for the located triples and the
+// augmented metadata of a permutation.
+TEST_F(LocatedTriplesTest, memoryStatistics) {
+  // A permutation with two blocks, and two located triples in block 0 and one
+  // in block 1.
+  using LT = LocatedTriple;
+  auto ltpb = makeLocatedTriplesPerBlock({LT{0, IT(1, 5, 10), true},
+                                          LT{0, IT(1, 12, 10), false},
+                                          LT{1, IT(2, 15, 10), true}});
+  auto statsWithoutMetadata = ltpb.memoryStatistics();
+  ltpb.setOriginalMetadata(std::vector{CBM(PT(1, 10, 10), PT(1, 20, 10)),
+                                       CBM(PT(2, 10, 10), PT(2, 20, 10))});
+  ltpb.updateAugmentedMetadata();
+  auto stats = ltpb.memoryStatistics();
+
+  // The numbers of located triples and blocks are exact.
+  EXPECT_EQ(stats["num-located-triples"], 3);
+  EXPECT_EQ(stats["num-blocks-with-located-triples"], 2);
+  EXPECT_EQ(stats["num-blocks-in-augmented-metadata"], 2);
+
+  // The containers hold at least the memory of their located triples, and
+  // there is one container object per block with located triples.
+  EXPECT_EQ(stats["bytes-located-triples"], 3 * sizeof(LocatedTriple));
+  EXPECT_GE(stats["bytes-container-heap"], 3 * sizeof(LocatedTriple));
+  EXPECT_GE(stats["bytes-container-objects"], 2 * sizeof(LocatedTriples));
+  EXPECT_GE(stats["bytes-hash-map"],
+            2 * (sizeof(size_t) +
+                 sizeof(ad_utility::CopyOnWritePtr<LocatedTriples>)));
+
+  // The augmented metadata only counts once it exists.
+  EXPECT_EQ(statsWithoutMetadata["num-blocks-in-augmented-metadata"], 0);
+  EXPECT_EQ(statsWithoutMetadata["bytes-augmented-metadata"], 0);
+  EXPECT_GE(stats["bytes-augmented-metadata"],
+            2 * sizeof(CompressedBlockMetadata));
+}
+
 // Test that a copy of a `LocatedTriplesPerBlock` shares its blocks with the
 // original and is not affected by later modifications of the original.
 TEST_F(LocatedTriplesTest, copyOnWrite) {

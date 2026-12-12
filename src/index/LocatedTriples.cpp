@@ -458,6 +458,59 @@ size_t LocatedTriplesPerBlock::numTriplesForTesting() const {
 }
 
 // ____________________________________________________________________________
+nlohmann::json LocatedTriplesPerBlock::memoryStatistics() const {
+  // Sum up the number of located triples and the heap memory of their
+  // containers over all blocks.
+  size_t numTriples = 0;
+  size_t containerHeapBytes = 0;
+  for (const auto& block : map_ | ql::views::values) {
+    numTriples += block->sizeUpperBound();
+    containerHeapBytes += block->heapMemoryInBytes();
+  }
+
+  // Compute the memory of the container objects (each one is allocated
+  // together with the control block of its `std::shared_ptr`, which consists
+  // of a pointer and two reference counts) and of the hash map (one slot and
+  // one control byte per bucket).
+  static constexpr size_t controlBlockBytes = 16;
+  size_t containerObjectBytes =
+      map_.size() * (sizeof(LocatedTriples) + controlBlockBytes);
+  size_t hashMapBytes =
+      map_.bucket_count() * (sizeof(decltype(map_)::value_type) + 1);
+
+  // Compute the memory of the augmented metadata, including the heap memory
+  // of each block.
+  size_t numBlocksMetadata = 0;
+  size_t metadataBytes = 0;
+  if (augmentedMetadata_.has_value()) {
+    numBlocksMetadata = augmentedMetadata_->size();
+    metadataBytes =
+        augmentedMetadata_->capacity() * sizeof(CompressedBlockMetadata);
+    for (const CompressedBlockMetadata& block : *augmentedMetadata_) {
+      if (block.offsetsAndCompressedSize_.has_value()) {
+        metadataBytes +=
+            block.offsetsAndCompressedSize_->capacity() *
+            sizeof(CompressedBlockMetadata::OffsetAndCompressedSize);
+      }
+      if (block.graphInfo_.has_value()) {
+        metadataBytes += block.graphInfo_->capacity() * sizeof(Id);
+      }
+    }
+  }
+
+  nlohmann::json result;
+  result["num-located-triples"] = numTriples;
+  result["num-blocks-with-located-triples"] = map_.size();
+  result["num-blocks-in-augmented-metadata"] = numBlocksMetadata;
+  result["bytes-located-triples"] = numTriples * sizeof(LocatedTriple);
+  result["bytes-container-heap"] = containerHeapBytes;
+  result["bytes-container-objects"] = containerObjectBytes;
+  result["bytes-hash-map"] = hashMapBytes;
+  result["bytes-augmented-metadata"] = metadataBytes;
+  return result;
+}
+
+// ____________________________________________________________________________
 bool LocatedTriplesPerBlock::containsLocatedTriplesInBlockRange(
     size_t firstBlockIndex, size_t lastBlockIndex) const {
   AD_CONTRACT_CHECK(firstBlockIndex <= lastBlockIndex);

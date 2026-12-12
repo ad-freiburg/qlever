@@ -303,6 +303,13 @@ class SortedSequenceTwoSortedRanges {
   // might be duplicated between the small and large parts and also inside the
   // parts.
   size_t sizeUpperBound() const { return elements_.size(); }
+
+  // Return the number of bytes of heap memory that this container holds, not
+  // counting the container object itself.
+  size_t heapMemoryInBytes() const {
+    return elements_.capacity() * sizeof(ValueType);
+  }
+
   // Return an exact size but read the whole vector for this. Requires
   // `isConsolidated` to be true.
   size_t sizeForTesting() const {

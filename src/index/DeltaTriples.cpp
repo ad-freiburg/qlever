@@ -228,6 +228,63 @@ DeltaTriplesCount DeltaTriples::getCounts() const {
   return {numInserted(), numDeleted()};
 }
 
+// ____________________________________________________________________________
+nlohmann::json DeltaTriples::memoryStatistics() const {
+  nlohmann::json result;
+
+  // Add the located triples and the augmented metadata of each permutation.
+  auto addPermutations = [&result](const auto& locatedTriplesPerBlock,
+                                   const auto& permutations,
+                                   std::string_view prefix) {
+    for (auto&& [locatedTriples, permutation] :
+         ::ranges::views::zip(locatedTriplesPerBlock, permutations)) {
+      std::string name =
+          absl::StrCat(prefix, Permutation::toString(permutation));
+      result["permutations"][name] = locatedTriples.memoryStatistics();
+    }
+  };
+  addPermutations(locatedTriples_->locatedTriplesPerBlock_,
+                  Permutation::all<false>(), "");
+  addPermutations(locatedTriples_->internalLocatedTriplesPerBlock_,
+                  Permutation::all<true>(), "internal-");
+
+  // Add the sets of inserted and deleted triples (a hash set has one slot and
+  // one control byte per bucket).
+  auto setBytes = [](const auto& sets) {
+    return (sets.triplesInserted_.bucket_count() +
+            sets.triplesDeleted_.bucket_count()) *
+           (sizeof(IdTriple<0>) + 1);
+  };
+  result["num-triples-inserted"] = numInserted();
+  result["num-triples-deleted"] = numDeleted();
+  result["num-internal-triples-inserted"] = numInternalInserted();
+  result["num-internal-triples-deleted"] = numInternalDeleted();
+  result["bytes-triple-sets"] =
+      setBytes(triplesSetsNormal_) + setBytes(triplesSetsInternal_);
+
+  // Add the local vocabulary (a set has one pointer and one control byte per
+  // bucket, and each word is an object of its own).
+  size_t numWords = 0;
+  size_t numChars = 0;
+  size_t numBuckets = 0;
+  auto addSet = [&numWords, &numChars, &numBuckets](const auto& set) {
+    numWords += set.size();
+    numBuckets += set.bucket_count();
+    for (const LocalVocabEntry& word : set) {
+      numChars += std::string_view{word.toStringRepresentation()}.size();
+    }
+  };
+  addSet(localVocab_.primaryWordSet());
+  for (const auto& set : localVocab_.otherSets()) {
+    addSet(*set);
+  }
+  result["num-local-vocab-words"] = numWords;
+  result["bytes-local-vocab-words"] =
+      numWords * sizeof(LocalVocabEntry) + numBuckets * (sizeof(void*) + 1);
+  result["bytes-local-vocab-strings"] = numChars;
+  return result;
+}
+
 // _____________________________________________________________________________
 DeltaTriples::Triples DeltaTriples::makeInternalTriples(const Triples& triples,
                                                         bool insertion) {
@@ -741,6 +798,11 @@ void DeltaTriplesManager::setFilenameForPersistentUpdates(std::string filename,
 // _____________________________________________________________________________
 bool DeltaTriplesManager::persists() const {
   return deltaTriples_.rlock()->persists();
+}
+
+// _____________________________________________________________________________
+nlohmann::json DeltaTriplesManager::memoryStatistics() const {
+  return deltaTriples_.rlock()->memoryStatistics();
 }
 
 // _____________________________________________________________________________

@@ -213,6 +213,18 @@ class DeltaTriples {
   }
   DeltaTriplesCount getCounts() const;
 
+  // Return the memory consumption of the delta triples as a JSON object, see
+  // the definition for the keys. The object contains the result of
+  // `LocatedTriplesPerBlock::memoryStatistics` for each permutation, and the
+  // memory of the sets of inserted and deleted triples and of the local
+  // vocabulary. The cost is linear in the number of blocks of the index and
+  // in the number of words of the local vocabulary.
+  //
+  // NOTE: The snapshot of the delta triples that the queries use is not
+  // included. It shares the located triples with this object, but has its own
+  // copy of the hash map and of the augmented metadata of each permutation.
+  nlohmann::json memoryStatistics() const;
+
   // The number of internal delta triples added and subtracted.
   int64_t numInternalInserted() const {
     return static_cast<int64_t>(triplesSetsInternal_.triplesInserted_.size());
@@ -459,6 +471,10 @@ class DeltaTriplesManager {
 
   // Call `DeltaTriples::persists()`.
   bool persists() const;
+
+  // Call `DeltaTriples::memoryStatistics()`. Concurrent updates wait until
+  // the call has finished, queries are not affected.
+  nlohmann::json memoryStatistics() const;
 
   // Reset the updates represented by the underlying `DeltaTriples` and then
   // update the current snapshot.
