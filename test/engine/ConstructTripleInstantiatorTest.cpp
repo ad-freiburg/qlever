@@ -466,7 +466,7 @@ TEST(FormatTriple, TsvObjectWithTab) {
   // strings.)
   auto triple = EvaluatedTriple{makeTerm("<http://s>"), makeTerm("<http://p>"),
                                 makeTerm("val\tueu")};
-  EXPECT_EQ("<http://s>\t<http://p>\tval ueu\n",
+  EXPECT_EQ("<http://s>\t<http://p>\tval\\tueu\n",
             formatTriple(triple, ad_utility::MediaType::tsv));
 }
 
@@ -474,7 +474,7 @@ TEST(FormatTriple, TsvObjectWithTab) {
 TEST(FormatTriple, TsvTabInSubject) {
   auto triple = EvaluatedTriple{makeTerm("sub\tject"), makeTerm("<http://p>"),
                                 makeTerm("<http://o>")};
-  EXPECT_EQ("sub ject\t<http://p>\t<http://o>\n",
+  EXPECT_EQ("sub\\tject\t<http://p>\t<http://o>\n",
             formatTriple(triple, ad_utility::MediaType::tsv));
 }
 
@@ -482,7 +482,7 @@ TEST(FormatTriple, TsvTabInSubject) {
 TEST(FormatTriple, TsvTabInPredicate) {
   auto triple = EvaluatedTriple{makeTerm("<http://s>"), makeTerm("pred\ticate"),
                                 makeTerm("<http://o>")};
-  EXPECT_EQ("<http://s>\tpred icate\t<http://o>\n",
+  EXPECT_EQ("<http://s>\tpred\\ticate\t<http://o>\n",
             formatTriple(triple, ad_utility::MediaType::tsv));
 }
 
