@@ -42,6 +42,10 @@ bool mayHaveBug(std::string_view machine, std::string_view release);
 using MallctlFunction = absl::AnyInvocable<int(
     const char* name, void* oldp, size_t* oldlenp, void* newp, size_t newlen)>;
 
+// Return the `mallctl` function of `jemalloc`, or an empty function if QLever
+// doesn't use `jemalloc` or doesn't run on Linux.
+MallctlFunction getMallctl();
+
 // The outcome of `applyIfNeeded`.
 enum class Status { NotNeeded, DisabledByUser, NoJemalloc, Applied };
 

@@ -34,6 +34,7 @@ MallctlFunction makeMallctlMock(std::vector<std::string>& calls,
 // Test that `jemalloc` is asked to purge all arenas, and that the result says
 // whether that worked.
 TEST(ReturnFreedMemory, purgesAllArenas) {
+  // A successful call purges all arenas with a single call of `mallctl`.
   std::vector<std::string> calls;
   EXPECT_TRUE(returnFreedMemoryToOs("x86_64", "7.0.0-38-generic", false,
                                     makeMallctlMock(calls)));
@@ -48,6 +49,7 @@ TEST(ReturnFreedMemory, purgesAllArenas) {
 // Test that nothing happens without `jemalloc`, and on a kernel for which the
 // workaround of `KernelBugWorkaround.h` is active.
 TEST(ReturnFreedMemory, noJemallocOrKernelBug) {
+  // An empty `MallctlFunction` stands for a binary without `jemalloc`.
   EXPECT_FALSE(returnFreedMemoryToOs("x86_64", "7.0.0-38-generic", false, {}));
 
   // The workaround keeps `jemalloc` from returning memory, so don't purge.
@@ -65,10 +67,14 @@ TEST(ReturnFreedMemory, noJemallocOrKernelBug) {
 // Test that the overload without arguments works on any machine, and that the
 // base class calls it on destruction.
 TEST(ReturnFreedMemory, realCall) {
+  // The result depends on the machine, except that there is no purge outside
+  // of Linux.
   [[maybe_unused]] bool purged = returnFreedMemoryToOs();
 #ifndef __linux__
   EXPECT_FALSE(purged);
 #endif
+
+  // An object with the base class and a member with 4 MB can be destroyed.
   struct S : ad_utility::ReturnFreedMemoryOnDestruction {
     std::vector<int> v_ = std::vector<int>(1'000'000);
   };
