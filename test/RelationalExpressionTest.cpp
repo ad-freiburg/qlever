@@ -14,6 +14,7 @@
 #include "./util/VariableToColumnMapTestHelpers.h"
 #include "engine/sparqlExpressions/LiteralExpression.h"
 #include "engine/sparqlExpressions/NaryExpression.h"
+#include "engine/sparqlExpressions/RelationalExpressionHelpers.h"
 #include "engine/sparqlExpressions/RelationalExpressions.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
@@ -836,6 +837,23 @@ TEST(RelationalExpression, VariableAndConstantSingleVocabularyLookup) {
   EXPECT_THAT(expression.evaluate(&ctx.context),
               ::testing::VariantWith<VectorWithMemoryLimit<Id>>(
                   ::testing::ElementsAre(B(false), B(true), B(true))));
+  EXPECT_EQ(countingContext.numLookups_, 1);
+}
+
+// Test that comparing a `LocalVocabEntry` that is not in the vocabulary with
+// an `Id` from the vocabulary looks up the entry in the vocabulary only for the
+// first comparison.
+TEST(RelationalExpression, RepeatedComparisonSingleVocabularyLookup) {
+  // The entry `"atm"` with a context that counts the lookups.
+  auto& ctx = testContext();
+  LookupCountingContext countingContext{ctx.qec->getLocalVocabContext()};
+  LocalVocabEntry entry{tripleComponentLiteral("\"atm\""), countingContext};
+
+  // `"alpha" < "atm" < "Beta"`, and the second comparison uses the position
+  // that the first one has cached in the entry.
+  using enum valueIdComparators::ComparisonResult;
+  EXPECT_EQ(compareIdsOrStrings<LT>(ctx.alpha, entry, &ctx.context), True);
+  EXPECT_EQ(compareIdsOrStrings<LT>(ctx.Beta, entry, &ctx.context), False);
   EXPECT_EQ(countingContext.numLookups_, 1);
 }
 
