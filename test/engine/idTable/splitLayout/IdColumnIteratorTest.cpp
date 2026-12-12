@@ -130,7 +130,7 @@ TEST(IdColumnIteratorTest, comparisonOperators) {
 }
 
 // Test that the mutable iterator converts to the const iterator, but not
-// the other way round.
+// the other way round, and that the two can be compared with each other.
 TEST(IdColumnIteratorTest, mutableIteratorConvertsToConstIterator) {
   static_assert(std::is_convertible_v<IdColumnIterator, ConstIdColumnIterator>);
   static_assert(

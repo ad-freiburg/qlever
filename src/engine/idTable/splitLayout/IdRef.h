@@ -410,10 +410,12 @@ inline constexpr bool
                         BasicIdRefWithRestrictedAccess<IsConst>> = true;
 
 #ifdef QLEVER_CPP_17
-// range-v3 (not `std::ranges`) requires functions passed to `for_each`, ... to
-// accept the common reference of `*it` and `Id&`. Make it `IdRef` (`ConstIdRef`
-// if const) instead of a prvalue `Id`, which an `IdRef` cannot refer to. This
-// is at global scope, so `concepts` is the namespace of range-v3.
+// Make the common reference of `*it` and `Id&` the `IdRef` (`ConstIdRef` if
+// const) instead of a prvalue `Id`, which an `IdRef` cannot refer to. This is
+// at global scope, so `concepts` is the namespace of range-v3.
+//
+// NOTE: range-v3 (unlike `std::ranges`) requires that a function passed to
+// `for_each` or a similar algorithm accepts this common reference.
 namespace concepts {
 template <bool IsConst, template <typename> class TQual,
           template <typename> class UQual>
