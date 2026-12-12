@@ -1509,9 +1509,8 @@ struct BlockZipperJoinImplCRTP {
     }
   }
 
-  // If one of the sides is exhausted and has no values to match the pairs
-  // left, we need to pair the remaining values with the undef values we have
-  // left.
+  // Add all pairs of the remaining rows from the side that is not yet exhausted
+  // with all rows of the undef blocks from the other side.
   void addRemainingUndefPairs() {
     if constexpr (potentiallyHasUndef) {
       // One of the sides is exhausted, so at most one of the following two
