@@ -17,6 +17,7 @@
 #include "engine/idTable/IdTable.h"
 #include "global/IdTriple.h"
 #include "index/CompressedRelationMetadata.h"
+#include "index/DeltaTripleStore.h"
 #include "index/KeyOrder.h"
 #include "util/CancellationHandle.h"
 #include "util/CopyOnWriteChunkedVector.h"
@@ -79,6 +80,10 @@ struct TriplesToVacuum {
 
 // A triple and its block in a particular permutation. For a detailed definition
 // of all border cases, see the definition at the end of this file.
+//
+// NOTE: This is the result of locating a triple and the input of
+// `LocatedTriplesPerBlock::add` and `erase`. What is stored per block is the
+// much smaller `LocatedTripleRef` (see below).
 struct LocatedTriple {
   // The index of the block, according to the definition above.
   size_t blockIndex_;
@@ -110,9 +115,115 @@ struct LocatedTriple {
   }
 };
 
-using SortedLocatedTriplesVector = ad_utility::SortedSequence<
-    LocatedTriple, std::less<>,
-    ad_utility::MemberProjection<&LocatedTriple::triple_>>;
+// A reference to a delta triple in a `DeltaTripleStore`, together with the
+// information that a permutation needs about it. This is what is stored per
+// block of a permutation (see `LocatedTriplesPerBlock`), in a single word:
+//
+// 1. The address of the stored triple (a multiple of 32).
+// 2. In bit 0, whether the triple is inserted (1) or deleted (0).
+// 3. In bits 1 to 3, the order in which the permutation reads the first three
+//    `Id`s of the stored triple (one of `keyOrders`). The graph is always last.
+//
+// NOTE: The block index is not stored, it is the key under which the located
+// triples of a block are found.
+class LocatedTripleRef {
+ private:
+  uintptr_t bits_;
+
+ public:
+  // The six orders of the first three `Id`s of a triple. The code of an order
+  // is its index in this array, and `identityOrder` leaves the triple as is.
+  static constexpr std::array<std::array<uint8_t, 3>, 6> keyOrders{
+      {{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}}};
+  static constexpr uint8_t identityOrder = 0;
+
+  // Return the code of the given `keyOrder`, which must have the graph last.
+  static uint8_t keyOrderCode(const qlever::KeyOrder& keyOrder) {
+    const auto& keys = keyOrder.keys();
+    AD_CONTRACT_CHECK(keys[3] == 3);
+    for (uint8_t code = 0; code < keyOrders.size(); ++code) {
+      if (keyOrders[code][0] == keys[0] && keyOrders[code][1] == keys[1]) {
+        return code;
+      }
+    }
+    AD_FAIL();
+  }
+
+  // Refer to `storedTriple`, which must be aligned like the triples of a
+  // `DeltaTripleStore` and must outlive this object.
+  LocatedTripleRef(const IdTriple<0>* storedTriple, uint8_t keyOrderCode,
+                   bool insertOrDelete)
+      : bits_{reinterpret_cast<uintptr_t>(storedTriple) |
+              (static_cast<uintptr_t>(keyOrderCode) << 1) |
+              static_cast<uintptr_t>(insertOrDelete)} {
+    AD_EXPENSIVE_CHECK(reinterpret_cast<uintptr_t>(storedTriple) %
+                           DeltaTripleStore::alignment ==
+                       0);
+  }
+
+  // The triple as it is stored (not permuted).
+  const IdTriple<0>& storedTriple() const {
+    return *reinterpret_cast<const IdTriple<0>*>(
+        bits_ & ~uintptr_t{DeltaTripleStore::alignment - 1});
+  }
+
+  // The `Id`s of the triple in the order of the permutation, see
+  // `LocatedTriple`.
+  IdTriple<0> triple() const {
+    const auto& ids = storedTriple().ids();
+    const auto& order = keyOrders[(bits_ >> 1) & 7];
+    return IdTriple<0>{
+        std::array{ids[order[0]], ids[order[1]], ids[order[2]], ids[3]}};
+  }
+
+  // If `true`, the triple is inserted, otherwise it is deleted.
+  bool insertOrDelete() const { return (bits_ & 1) != 0; }
+
+  // Ask the CPU to load the stored triple into its cache.
+  void prefetch() const {
+    __builtin_prefetch(reinterpret_cast<const void*>(
+        bits_ & ~uintptr_t{DeltaTripleStore::alignment - 1}));
+  }
+
+  // Two references are equal if they refer to equal triples (in the order of
+  // the permutation) with the same status, not only if they refer to the same
+  // stored triple.
+  bool operator==(const LocatedTripleRef& other) const {
+    return insertOrDelete() == other.insertOrDelete() &&
+           triple() == other.triple();
+  }
+  bool operator!=(const LocatedTripleRef& other) const {
+    return !(*this == other);
+  }
+  ql::strong_ordering compareThreeWay(const LocatedTripleRef& other) const {
+    auto order = triple().compareThreeWay(other.triple());
+    if (order != 0) {
+      return order;
+    }
+    return ql::compareThreeWay(insertOrDelete(), other.insertOrDelete());
+  }
+  QL_DEFINE_CUSTOM_THREEWAY_OPERATOR_LOCAL(LocatedTripleRef)
+
+  // This operator is only for debugging and testing. It returns a
+  // human-readable representation.
+  friend std::ostream& operator<<(std::ostream& os,
+                                  const LocatedTripleRef& lt) {
+    os << "LT(" << lt.triple() << " " << lt.insertOrDelete() << ")";
+    return os;
+  }
+};
+static_assert(sizeof(LocatedTripleRef) == sizeof(void*));
+
+// The projection by which the located triples of a block are sorted.
+struct PermutedTripleOfLocatedTripleRef {
+  IdTriple<0> operator()(const LocatedTripleRef& lt) const {
+    return lt.triple();
+  }
+};
+
+using SortedLocatedTriplesVector =
+    ad_utility::SortedSequence<LocatedTripleRef, std::less<>,
+                               PermutedTripleOfLocatedTripleRef>;
 
 using LocatedTriples = SortedLocatedTriplesVector;
 
@@ -133,6 +244,17 @@ class LocatedTriplesPerBlock {
   // the size of an update and not to the total number of delta triples.
   ad_utility::HashSet<size_t> unconsolidatedBlocks_;
   ad_utility::HashSet<size_t> blocksWithUpdatedTriples_;
+
+  // The store for the triples that are added by value (see the first overload
+  // of `add`), created when the first such triple arrives. It is shared with
+  // the copies of this object, which refer to the same stored triples.
+  std::shared_ptr<DeltaTripleStore> ownStore_;
+
+  // Common implementation of the two overloads of `add`. The reference for
+  // `locatedTriples[i]` is `makeRef(i)`.
+  template <typename MakeRef>
+  void addImpl(ql::span<const LocatedTriple> locatedTriples,
+               const MakeRef& makeRef, ad_utility::timer::TimeTracer& tracer);
 
   FRIEND_TEST(LocatedTriplesTest, numTriplesInBlock);
   FRIEND_TEST(LocatedTriplesTest, copyOnWrite);
@@ -215,8 +337,20 @@ class LocatedTriplesPerBlock {
     return map_.contains(blockIndex);
   }
 
-  // Add unsorted `locatedTriples` to the `LocatedTriplesPerBlock`.
+  // Add unsorted `locatedTriples` to the `LocatedTriplesPerBlock`. Each triple
+  // is copied into a store that is owned by this object.
   void add(ql::span<const LocatedTriple> locatedTriples,
+           ad_utility::timer::TimeTracer& tracer =
+               ad_utility::timer::DEFAULT_TIME_TRACER);
+
+  // The same, but without copying the triples. For each `i`, the triple of
+  // `locatedTriples[i]` is `*storedTriples[i]` permuted by `keyOrder`, and
+  // `storedTriples[i]` points into a `DeltaTripleStore` that outlives this
+  // object and its copies. This is the variant for `DeltaTriples`, where the
+  // six permutations refer to the same stored triples.
+  void add(ql::span<const LocatedTriple> locatedTriples,
+           ql::span<const IdTriple<0>* const> storedTriples,
+           const qlever::KeyOrder& keyOrder,
            ad_utility::timer::TimeTracer& tracer =
                ad_utility::timer::DEFAULT_TIME_TRACER);
 
@@ -296,6 +430,7 @@ class LocatedTriplesPerBlock {
     unconsolidatedBlocks_.clear();
     blocksWithUpdatedTriples_.clear();
     augmentedMetadata_.reset();
+    ownStore_.reset();
   }
 
   // Identify, for all blocks in `perm` whose number of located triples is at

@@ -43,6 +43,18 @@ using ad_utility::testing::localVocabEntryFromStringRepresentation;
 
 namespace {
 using namespace deltaTriplesTestHelpers;
+
+// Return the triples that the pointers in a set of `DeltaTriples` point to.
+struct PointedToTriples {
+  template <typename Set>
+  std::vector<IdTriple<0>> operator()(const Set& set) const {
+    std::vector<IdTriple<0>> result;
+    for (const IdTriple<0>* triple : set) {
+      result.push_back(*triple);
+    }
+    return result;
+  }
+};
 using ad_utility::testing::encodedIriManager;
 
 constexpr auto iri = [](std::string_view s) -> TripleComponent {
@@ -115,6 +127,51 @@ class DeltaTriplesTest : public ::testing::Test {
         [&toID](TurtleTriple triple) { return toID(std::move(triple)); });
   }
 };
+
+// Test that each delta triple is stored once, however often it changes
+// between inserted and deleted, and that a snapshot keeps its triples when the
+// delta triples are cleared.
+TEST_F(DeltaTriplesTest, triplesAreStoredOnce) {
+  auto cancellationHandle =
+      std::make_shared<ad_utility::CancellationHandle<>>();
+  DeltaTriples deltaTriples(testQec->getIndex());
+  auto& index = testQec->getIndex();
+  auto& localVocab = deltaTriples.localVocab();
+  auto numStoredTriples = [&deltaTriples]() {
+    return deltaTriples.getLocatedTriplesSharedStateCopy()
+        ->tripleStore_->size();
+  };
+  auto triples = [this, &index, &localVocab](std::vector<std::string> turtles) {
+    return makeIdTriples(index, localVocab, std::move(turtles));
+  };
+
+  // Two inserted triples are stored once each, although each is located in
+  // six permutations (`NumTriples` counts the located triples of one).
+  deltaTriples.insertTriples(cancellationHandle,
+                             triples({"<a> <UPP> <A>", "<b> <UPP> <B>"}));
+  EXPECT_THAT(deltaTriples, NumTriples(2, 0, 2));
+  EXPECT_EQ(numStoredTriples(), 2u);
+
+  // Deleting one of them and inserting it again reuses its stored triple.
+  deltaTriples.deleteTriples(cancellationHandle, triples({"<a> <UPP> <A>"}));
+  EXPECT_THAT(deltaTriples, NumTriples(1, 1, 2));
+  EXPECT_EQ(numStoredTriples(), 2u);
+  deltaTriples.insertTriples(cancellationHandle, triples({"<a> <UPP> <A>"}));
+  EXPECT_THAT(deltaTriples, NumTriples(2, 0, 2));
+  EXPECT_EQ(numStoredTriples(), 2u);
+
+  // After a clear, the delta triples have a new empty store, and a snapshot
+  // from before still reads its two triples.
+  auto snapshot = deltaTriples.getLocatedTriplesSharedStateCopy();
+  deltaTriples.clear();
+  EXPECT_EQ(numStoredTriples(), 0u);
+  EXPECT_EQ(snapshot->tripleStore_->size(), 2u);
+  const auto& snapshotSpo =
+      snapshot->getLocatedTriplesForPermutation<false>(Permutation::SPO);
+  for (const auto& triple : triples({"<a> <UPP> <A>", "<b> <UPP> <B>"})) {
+    EXPECT_TRUE(snapshotSpo.isLocatedTriple(triple, true));
+  }
+}
 
 // Test clear after inserting or deleting a few triples.
 TEST_F(DeltaTriplesTest, clear) {
@@ -204,14 +261,20 @@ TEST_F(DeltaTriplesTest, insertTriplesAndDeleteTriples) {
                    numInternalInserted, numInternalDeleted),
         AD_FIELD(DeltaTriples, triplesSetsNormal_,
                  AllOf(AD_FIELD(TriplesNormal, triplesInserted_,
-                                TriplesAreStr(inserted)),
+                                testing::ResultOf(PointedToTriples{},
+                                                  TriplesAreStr(inserted))),
                        AD_FIELD(TriplesNormal, triplesDeleted_,
-                                TriplesAreStr(deleted)))),
-        AD_FIELD(DeltaTriples, triplesSetsInternal_,
-                 AllOf(AD_FIELD(TriplesInternal, triplesInserted_,
-                                TriplesAreStr(internalInserted)),
-                       AD_FIELD(TriplesInternal, triplesDeleted_,
-                                TriplesAreStr(internalDeleted)))));
+                                testing::ResultOf(PointedToTriples{},
+                                                  TriplesAreStr(deleted))))),
+        AD_FIELD(
+            DeltaTriples, triplesSetsInternal_,
+            AllOf(
+                AD_FIELD(TriplesInternal, triplesInserted_,
+                         testing::ResultOf(PointedToTriples{},
+                                           TriplesAreStr(internalInserted))),
+                AD_FIELD(TriplesInternal, triplesDeleted_,
+                         testing::ResultOf(PointedToTriples{},
+                                           TriplesAreStr(internalDeleted))))));
   };
 
   EXPECT_THAT(deltaTriples, StateIs(0, 0, 0, 0, 0, {}, {}, {}, {}));
@@ -434,16 +497,23 @@ TEST_F(DeltaTriplesTest, insertTriplesAndDeleteTriples) {
     using TriplesNormal = DeltaTriples::TriplesSets<false>;
     using TriplesInternal = DeltaTriples::TriplesSets<true>;
     return AllOf(
-        AD_FIELD(DeltaTriples, triplesSetsNormal_,
-                 AllOf(AD_FIELD(TriplesNormal, triplesInserted_,
-                                keysMatch(std::move(inserted))),
-                       AD_FIELD(TriplesNormal, triplesDeleted_,
-                                keysMatch(std::move(deleted))))),
+        AD_FIELD(
+            DeltaTriples, triplesSetsNormal_,
+            AllOf(AD_FIELD(TriplesNormal, triplesInserted_,
+                           testing::ResultOf(PointedToTriples{},
+                                             keysMatch(std::move(inserted)))),
+                  AD_FIELD(TriplesNormal, triplesDeleted_,
+                           testing::ResultOf(PointedToTriples{},
+                                             keysMatch(std::move(deleted)))))),
         AD_FIELD(DeltaTriples, triplesSetsInternal_,
                  AllOf(AD_FIELD(TriplesInternal, triplesInserted_,
-                                keysMatch(std::move(internalInserted))),
+                                testing::ResultOf(
+                                    PointedToTriples{},
+                                    keysMatch(std::move(internalInserted)))),
                        AD_FIELD(TriplesInternal, triplesDeleted_,
-                                keysMatch(std::move(internalDeleted))))));
+                                testing::ResultOf(
+                                    PointedToTriples{},
+                                    keysMatch(std::move(internalDeleted)))))));
   };
 
   deltaTriples.insertTriples(
@@ -545,10 +615,13 @@ TEST_F(DeltaTriplesTest, insertTriplesAddsHasWordTriples) {
         DeltaTriples, triplesSetsInternal_,
         testing::AllOf(
             AD_FIELD(TriplesInternal, triplesInserted_,
-                     testing::UnorderedElementsAreArray(toIdTriples(inserted))),
-            AD_FIELD(
-                TriplesInternal, triplesDeleted_,
-                testing::UnorderedElementsAreArray(toIdTriples(deleted)))));
+                     testing::ResultOf(PointedToTriples{},
+                                       testing::UnorderedElementsAreArray(
+                                           toIdTriples(inserted)))),
+            AD_FIELD(TriplesInternal, triplesDeleted_,
+                     testing::ResultOf(PointedToTriples{},
+                                       testing::UnorderedElementsAreArray(
+                                           toIdTriples(deleted))))));
   };
 
   // An index with `ql:has-word` triples. Its data has no words, so that the
@@ -1233,8 +1306,8 @@ TEST_F(DeltaTriplesTest, storeAndRestoreData) {
                                 ::testing::Eq(LANGUAGE_PREDICATE))));
 
     std::vector<IdTriple<>> insertedTriples;
-    ql::ranges::copy(deltaTriples.triplesSetsNormal_.triplesInserted_,
-                     std::back_inserter(insertedTriples));
+    insertedTriples =
+        PointedToTriples{}(deltaTriples.triplesSetsNormal_.triplesInserted_);
     EXPECT_THAT(
         insertedTriples,
         ::testing::ElementsAre(::testing::Eq(IdTriple<>{
@@ -1246,8 +1319,8 @@ TEST_F(DeltaTriplesTest, storeAndRestoreData) {
                      .value()),
              Id::makeFromBool(true), defaultGraph}})));
     std::vector<IdTriple<>> deletedTriples;
-    ql::ranges::copy(deltaTriples.triplesSetsNormal_.triplesDeleted_,
-                     std::back_inserter(deletedTriples));
+    deletedTriples =
+        PointedToTriples{}(deltaTriples.triplesSetsNormal_.triplesDeleted_);
     EXPECT_THAT(
         deletedTriples,
         ::testing::ElementsAre(::testing::Eq(IdTriple<>{
@@ -1555,7 +1628,7 @@ TEST_F(DeltaTriplesTest, addFromSnapshotDiff) {
     auto updates = locatedTriples.getUpdatesIfPresent(counter);
     if (updates.has_value()) {
       for (const auto& locatedTriple : updates.value().getSortedView()) {
-        insertedTriples.push_back(locatedTriple.triple_);
+        insertedTriples.push_back(locatedTriple.triple());
       }
     }
 

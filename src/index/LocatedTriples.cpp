@@ -156,6 +156,48 @@ auto tieLocatedTriple(T& lt) {
   return tieLocatedTripleValue<numIndexColumns, includeGraphColumn>(*lt);
 }
 
+namespace {
+// A located triple of a block by value, with the `Id`s in the order of the
+// permutation.
+struct MaterializedLocatedTriple {
+  IdTriple<0> triple_;
+  bool insertOrDelete_;
+};
+
+// Return the located triples of a block by value, in sorted order.
+//
+// NOTE: The stored triples that the located triples refer to are scattered
+// in memory, so reading them one after the other would wait for each of them.
+// Therefore ask for each triple a few steps before it is read. This function
+// runs in the task that reads and decompresses the block, ahead of the
+// consumer of a scan (see `CompressedRelationReader`).
+std::vector<MaterializedLocatedTriple> materialize(
+    const LocatedTriples& locatedTriples) {
+  static constexpr size_t prefetchDistance = 16;
+  std::vector<MaterializedLocatedTriple> result;
+  result.reserve(locatedTriples.sizeUpperBound());
+  auto view = locatedTriples.getSortedView();
+  auto end = view.end();
+
+  // Prefetch the first triples.
+  auto ahead = view.begin();
+  for (size_t i = 0; i < prefetchDistance && ahead != end; ++i, ++ahead) {
+    (*ahead).prefetch();
+  }
+
+  // Copy each triple, and prefetch the one `prefetchDistance` steps ahead.
+  for (auto it = view.begin(); it != end; ++it) {
+    if (ahead != end) {
+      (*ahead).prefetch();
+      ++ahead;
+    }
+    const LocatedTripleRef& lt = *it;
+    result.push_back({lt.triple(), lt.insertOrDelete()});
+  }
+  return result;
+}
+}  // namespace
+
 // ____________________________________________________________________________
 template <size_t numIndexColumns, bool includeGraphColumn>
 IdTable LocatedTriplesPerBlock::mergeTriplesImpl(size_t blockIndex,
@@ -171,10 +213,8 @@ IdTable LocatedTriplesPerBlock::mergeTriplesImpl(size_t blockIndex,
   IdTable result{block.numColumns(), block.getAllocator()};
   result.resize(block.numRows() + numInsertsAndDeletes.numAdded_);
 
-  const auto& locatedTriples = *map_.at(blockIndex);
-
   auto rowIt = block.begin();
-  auto sortedLocatedTriples = locatedTriples.getSortedView();
+  auto sortedLocatedTriples = materialize(*map_.at(blockIndex));
   auto locatedTripleIt = sortedLocatedTriples.begin();
   auto locatedTripleEnd = sortedLocatedTriples.end();
   auto resultIt = result.begin();
@@ -229,7 +269,7 @@ IdTable LocatedTriplesPerBlock::mergeTriplesImpl(size_t blockIndex,
     AD_CORRECTNESS_CHECK(rowIt == block.end());
     ql::ranges::for_each(
         ql::ranges::subrange(locatedTripleIt, locatedTripleEnd) |
-            ql::views::filter(&LocatedTriple::insertOrDelete_),
+            ql::views::filter(&MaterializedLocatedTriple::insertOrDelete_),
         writeLocatedTripleToResult);
   }
   if (rowIt != block.end()) {
@@ -284,7 +324,8 @@ VacuumStatistics processBlockForVacuum(
     return IdTriple<0>{toSpoKeyOrder.permuteTuple(permuted)};
   };
 
-  auto ltProj = [](const LocatedTriple& lt)
+  auto materialized = materialize(locatedTriples);
+  auto ltProj = [](const MaterializedLocatedTriple& lt)
       -> std::tuple<ConstIdRef, ConstIdRef, ConstIdRef, ConstIdRef> {
     return tieLocatedTripleValue<3, true>(lt);
   };
@@ -292,10 +333,11 @@ VacuumStatistics processBlockForVacuum(
 
   auto rowsAsTuple = idTable | ql::views::transform(rowProj);
   auto filteredTriples = [&](bool isInsertion) {
-    return locatedTriples.getSortedView() |
-           ql::views::filter([isInsertion](const LocatedTriple& lt) {
-             return lt.insertOrDelete_ == isInsertion;
-           }) |
+    return materialized |
+           ql::views::filter(
+               [isInsertion](const MaterializedLocatedTriple& lt) {
+                 return lt.insertOrDelete_ == isInsertion;
+               }) |
            ql::views::transform(ltProj);
   };
   auto processTriples = [&](bool isInsertion, auto setAlgorithm,
@@ -315,14 +357,13 @@ VacuumStatistics processBlockForVacuum(
   // TODO<qup42>: we could also get these without an extra iteration by
   // instrumenting the iteration in `processTriples`.
   size_t insertionsInBlock = 0, deletionsInBlock = 0;
-  ql::ranges::for_each(locatedTriples.getSortedView(),
-                       [&](const LocatedTriple& lt) {
-                         if (lt.insertOrDelete_) {
-                           insertionsInBlock++;
-                         } else {
-                           deletionsInBlock++;
-                         }
-                       });
+  ql::ranges::for_each(materialized, [&](const MaterializedLocatedTriple& lt) {
+    if (lt.insertOrDelete_) {
+      insertionsInBlock++;
+    } else {
+      deletionsInBlock++;
+    }
+  });
 
   return {deletionsRemovedInBlock, insertionsRemovedInBlock,
           deletionsInBlock - deletionsRemovedInBlock,
@@ -383,8 +424,10 @@ TriplesToVacuum LocatedTriplesPerBlock::identifyTriplesToVacuum(
 }
 
 // ____________________________________________________________________________
-void LocatedTriplesPerBlock::add(ql::span<const LocatedTriple> locatedTriples,
-                                 ad_utility::timer::TimeTracer& tracer) {
+template <typename MakeRef>
+void LocatedTriplesPerBlock::addImpl(
+    ql::span<const LocatedTriple> locatedTriples, const MakeRef& makeRef,
+    ad_utility::timer::TimeTracer& tracer) {
   tracer.beginTrace("adding");
   // Count the new triples per block, so that a block that has to be cloned
   // gets enough capacity for them (see `mutableBlock`).
@@ -397,24 +440,68 @@ void LocatedTriplesPerBlock::add(ql::span<const LocatedTriple> locatedTriples,
   // so only look the block up when the block index changes.
   LocatedTriples* block = nullptr;
   std::optional<size_t> currentBlockIndex;
-  for (const auto& locatedTriple : locatedTriples) {
-    if (currentBlockIndex != locatedTriple.blockIndex_) {
-      currentBlockIndex = locatedTriple.blockIndex_;
-      block =
-          &mutableBlock(locatedTriple.blockIndex_,
-                        numNewTriplesPerBlock.at(locatedTriple.blockIndex_));
+  for (size_t i = 0; i < locatedTriples.size(); ++i) {
+    size_t blockIndex = locatedTriples[i].blockIndex_;
+    if (currentBlockIndex != blockIndex) {
+      currentBlockIndex = blockIndex;
+      block = &mutableBlock(blockIndex, numNewTriplesPerBlock.at(blockIndex));
     }
-    block->insert(locatedTriple);
+    block->insert(makeRef(i));
   }
   tracer.endTrace("adding");
 }
+
+// ____________________________________________________________________________
+void LocatedTriplesPerBlock::add(ql::span<const LocatedTriple> locatedTriples,
+                                 ad_utility::timer::TimeTracer& tracer) {
+  if (ownStore_ == nullptr) {
+    ownStore_ = std::make_shared<DeltaTripleStore>();
+  }
+  // The triples are already in the order of the permutation.
+  addImpl(
+      locatedTriples,
+      [this, &locatedTriples](size_t i) {
+        const auto& lt = locatedTriples[i];
+        return LocatedTripleRef{ownStore_->add(lt.triple_),
+                                LocatedTripleRef::identityOrder,
+                                lt.insertOrDelete_};
+      },
+      tracer);
+}
+
+// ____________________________________________________________________________
+void LocatedTriplesPerBlock::add(
+    ql::span<const LocatedTriple> locatedTriples,
+    ql::span<const IdTriple<0>* const> storedTriples,
+    const qlever::KeyOrder& keyOrder, ad_utility::timer::TimeTracer& tracer) {
+  AD_CONTRACT_CHECK(locatedTriples.size() == storedTriples.size());
+  uint8_t keyOrderCode = LocatedTripleRef::keyOrderCode(keyOrder);
+  addImpl(
+      locatedTriples,
+      [&locatedTriples, &storedTriples, keyOrderCode](size_t i) {
+        return LocatedTripleRef{storedTriples[i], keyOrderCode,
+                                locatedTriples[i].insertOrDelete_};
+      },
+      tracer);
+}
+
+namespace {
+// A triple on the stack or in a vector that is aligned like the triples of a
+// `DeltaTripleStore`, so that a `LocatedTripleRef` can refer to it (used to
+// look up located triples by value).
+struct alignas(DeltaTripleStore::alignment) AlignedTriple {
+  IdTriple<0> triple_;
+};
+}  // namespace
 
 // ____________________________________________________________________________
 void LocatedTriplesPerBlock::erase(size_t blockIndex, const LocatedTriple& lt) {
   AD_CONTRACT_CHECK(map_.contains(blockIndex), "Block ", blockIndex,
                     " is not contained");
   auto& block = mutableBlock(blockIndex);
-  block.erase(lt);
+  AlignedTriple key{lt.triple_};
+  block.erase(LocatedTripleRef{&key.triple_, LocatedTripleRef::identityOrder,
+                               lt.insertOrDelete_});
   if (block.empty()) {
     map_.erase(blockIndex);
   }
@@ -425,18 +512,34 @@ void LocatedTriplesPerBlock::erase(ql::span<LocatedTriple> sortedTriples) {
   AD_CORRECTNESS_CHECK(
       ql::ranges::is_sorted(sortedTriples, {}, &LocatedTriple::triple_));
 
-  for (const auto chunk :
-       ::ranges::views::chunk_by(sortedTriples, [](auto& lt1, auto& lt2) {
-         return lt1.blockIndex_ == lt2.blockIndex_;
-       })) {
-    size_t blockIndex = chunk.front().blockIndex_;
+  // The keys of the triples to erase, as references to aligned copies.
+  std::vector<AlignedTriple> keys;
+  keys.reserve(sortedTriples.size());
+  std::vector<LocatedTripleRef> refs;
+  refs.reserve(sortedTriples.size());
+  for (const auto& lt : sortedTriples) {
+    keys.push_back({lt.triple_});
+    refs.emplace_back(&keys.back().triple_, LocatedTripleRef::identityOrder,
+                      lt.insertOrDelete_);
+  }
+
+  // Erase them block by block.
+  size_t begin = 0;
+  while (begin < sortedTriples.size()) {
+    size_t blockIndex = sortedTriples[begin].blockIndex_;
+    size_t end = begin + 1;
+    while (end < sortedTriples.size() &&
+           sortedTriples[end].blockIndex_ == blockIndex) {
+      ++end;
+    }
     AD_CONTRACT_CHECK(map_.contains(blockIndex), "Block ", blockIndex,
                       " is not contained");
     auto& block = mutableBlock(blockIndex);
-    block.eraseSorted(chunk);
+    block.eraseSorted(ql::span{refs}.subspan(begin, end - begin));
     if (block.empty()) {
       map_.erase(blockIndex);
     }
+    begin = end;
   }
 }
 
@@ -489,9 +592,10 @@ void updateGraphMetadata(CompressedBlockMetadata& blockMetadata,
   if (graphs.has_value()) {
     graphs = computeDistinctGraphs(
         locatedTriples.getSortedView() |
-            ql::views::filter(&LocatedTriple::insertOrDelete_) |
-            ql::views::transform([](const LocatedTriple& lt) {
-              return lt.triple_.ids().at(ADDITIONAL_COLUMN_GRAPH_ID);
+            ql::views::filter(&LocatedTripleRef::insertOrDelete) |
+            ql::views::transform([](const LocatedTripleRef& lt) {
+              // The graph is the last `Id` in every order.
+              return lt.storedTriple().ids().at(ADDITIONAL_COLUMN_GRAPH_ID);
             }),
         graphs.value());
   }
@@ -502,7 +606,7 @@ void updateGraphMetadata(CompressedBlockMetadata& blockMetadata,
     // have to be conservative and assume that there are duplicates when data
     // was inserted.
     blockMetadata.containsDuplicatesWithDifferentGraphs_ |= ql::ranges::any_of(
-        locatedTriples.getSortedView(), &LocatedTriple::insertOrDelete_);
+        locatedTriples.getSortedView(), &LocatedTripleRef::insertOrDelete);
   }
 }
 
@@ -546,10 +650,10 @@ void LocatedTriplesPerBlock::updateAugmentedMetadata() {
       if (blockUpdates.has_value()) {
         blockMetadata.firstTriple_ =
             std::min(blockMetadata.firstTriple_,
-                     blockUpdates->front().triple_.toPermutedTriple());
+                     blockUpdates->front().triple().toPermutedTriple());
         blockMetadata.lastTriple_ =
             std::max(blockMetadata.lastTriple_,
-                     blockUpdates->back().triple_.toPermutedTriple());
+                     blockUpdates->back().triple().toPermutedTriple());
         updateGraphMetadata(blockMetadata, *blockUpdates);
       }
       continue;
@@ -565,8 +669,8 @@ void LocatedTriplesPerBlock::updateAugmentedMetadata() {
       }
       continue;
     }
-    auto firstTriple = blockUpdates->front().triple_.toPermutedTriple();
-    auto lastTriple = blockUpdates->back().triple_.toPermutedTriple();
+    auto firstTriple = blockUpdates->front().triple().toPermutedTriple();
+    auto lastTriple = blockUpdates->back().triple().toPermutedTriple();
 
     // The first `std::nullopt` means that this block contains only
     // `LocatedTriple`s.
@@ -626,16 +730,16 @@ std::ostream& operator<<(std::ostream& os, const std::vector<IdTriple<0>>& v) {
 // ____________________________________________________________________________
 bool LocatedTriplesPerBlock::isLocatedTriple(const IdTriple<0>& triple,
                                              bool insertOrDelete) const {
-  auto blockContains = [&triple, insertOrDelete](const LocatedTriples& lt,
-                                                 size_t blockIndex) {
-    LocatedTriple locatedTriple{blockIndex, triple, insertOrDelete};
-    locatedTriple.blockIndex_ = blockIndex;
-    return ad_utility::contains(lt.getSortedView(), locatedTriple);
+  auto blockContains = [&triple, insertOrDelete](const LocatedTriples& lt) {
+    AlignedTriple key{triple};
+    return ad_utility::contains(
+        lt.getSortedView(),
+        LocatedTripleRef{&key.triple_, LocatedTripleRef::identityOrder,
+                         insertOrDelete});
   };
 
   return ql::ranges::any_of(map_, [&blockContains](auto& indexAndBlock) {
-    const auto& [index, block] = indexAndBlock;
-    return blockContains(*block, index);
+    return blockContains(*indexAndBlock.second);
   });
 }
 
@@ -647,8 +751,9 @@ std::array<std::vector<IdTriple<0>>, 2> LocatedTriplesPerBlock::computeDiff(
   // The located triples are stored in the order of the `keyOrder`, undo this
   // to obtain triples in SPO order.
   auto toSpo = keyOrder.inverse();
-  auto addTriple = [&result, &toSpo](const LocatedTriple& lt) {
-    result.at(lt.insertOrDelete_ ? 0 : 1).push_back(lt.triple_.permute(toSpo));
+  auto addTriple = [&result, &toSpo](const LocatedTripleRef& lt) {
+    result.at(lt.insertOrDelete() ? 0 : 1)
+        .push_back(lt.triple().permute(toSpo));
   };
 
   // Compute all `LocatedTriples` that are in the new snapshot, but not in the
@@ -661,9 +766,8 @@ std::array<std::vector<IdTriple<0>>, 2> LocatedTriplesPerBlock::computeDiff(
     const auto& oldTriplesSortedView = it != oldBlocks.map_.end()
                                            ? it->second->getSortedView()
                                            : empty.getSortedView();
-    // The default comparator compares the whole `LocatedTriple` with
-    // `IdTriple`, `insertOrDelete_` and `blockIndex_`. When the `IdTriple`s are
-    // equal the `blockIndex_` is also the same, so this does the right thing.
+    // The default comparator of `LocatedTripleRef` compares the triple and
+    // whether it is inserted or deleted.
     ql::ranges::set_difference(
         currentTriples->getSortedView(), oldTriplesSortedView,
         ad_utility::IteratorForAssigmentOperator(addTriple));
