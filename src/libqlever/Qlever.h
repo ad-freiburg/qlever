@@ -46,6 +46,7 @@
 #include "util/Executor.h"
 #include "util/GlobalExecutor.h"
 #include "util/NoCopyNoMove.h"
+#include "util/ReturnFreedMemory.h"
 #include "util/Synchronized.h"
 #include "util/TimeTracer.h"
 #include "util/TransparentFunctors.h"
@@ -345,7 +346,13 @@ class Qlever : public ad_utility::NoCopyNoMove {
   // continue to read the previous instances via the `shared_ptr`s they hold.
   // Not copyable or movable, so it is only passed around as a `shared_ptr` or
   // reference.
-  struct IndexAndViews : public ad_utility::NoCopyNoMove {
+  //
+  // NOTE: After an index rebuild, the old instance is destroyed when the last
+  // query that still uses it has finished. That frees the memory of the old
+  // index and its delta triples at once, so return it to the operating system
+  // then (see `ReturnFreedMemory.h`).
+  struct IndexAndViews : public ad_utility::NoCopyNoMove,
+                         public ad_utility::ReturnFreedMemoryOnDestruction {
     Index index_;
     MaterializedViewsManager materializedViewsManager_;
 
