@@ -395,6 +395,23 @@ class PrefilterExpressionOnMetadataTest : public ::testing::Test {
   const CompressedBlockMetadata bNegInt4 = makeBlock(IntId(-10), IntId(-1));
   const std::vector<CompressedBlockMetadata> negIntBlocks = {
       bNegInt1, bNegInt2, bNegInt3, bNegInt4};
+  // Blocks over booleans. The booleans written as "0" and "1" are sorted
+  // after `false` and `true` (see `ValueId::makeBoolFromZeroOrOne`), so the
+  // order is [false, true, "0", "1"], and `bBool3` contains values that are
+  // equal to `true` and values that are equal to `false` (see issue #4052).
+  const Id zeroId = Id::makeBoolFromZeroOrOne(false);
+  const Id oneId = Id::makeBoolFromZeroOrOne(true);
+  const CompressedBlockMetadata bBool1 = makeBlock(falseId, falseId);
+  const CompressedBlockMetadata bBool2 = makeBlock(trueId, trueId);
+  const CompressedBlockMetadata bBool3 = makeBlock(trueId, zeroId);
+  const CompressedBlockMetadata bBool4 = makeBlock(oneId, oneId);
+  const std::vector<CompressedBlockMetadata> boolBlocks = {bBool1, bBool2,
+                                                           bBool3, bBool4};
+  // Blocks whose first and last ID are equal booleans of different spellings,
+  // with a value of the other boolean in between.
+  const CompressedBlockMetadata bBoolFalseToZero = makeBlock(falseId, zeroId);
+  const CompressedBlockMetadata bBoolTrueToOne = makeBlock(trueId, oneId);
+  const CompressedBlockMetadata bBoolOnes = makeBlock(oneId, oneId);
   const CompressedBlockMetadata bNegDouble1 =
       makeBlock(DoubleId(0.5), DoubleId(2.5));
   const CompressedBlockMetadata bNegDouble2 =
@@ -586,7 +603,8 @@ class PrefilterExpressionOnMetadataTest : public ::testing::Test {
     ASSERT_EQ(toVec(expr->evaluate(indexImpl, dateBlocks, 2)), expected);
   }
 
-  // Simple `ASSERT_EQ` on `negIntBlocks` / `negDoubleBlocks`.
+  // Simple `ASSERT_EQ` on the given `testBlocks` (for example `negIntBlocks`,
+  // `negDoubleBlocks`, or `boolBlocks`).
   auto makeTestNegativeBoundary(
       std::unique_ptr<PrefilterExpression> expr,
       const std::vector<CompressedBlockMetadata>& testBlocks,
@@ -834,6 +852,65 @@ TEST_F(PrefilterExpressionOnMetadataTest, testNegativeNumberBoundaryBlocks) {
   makeTestNegativeBoundary(lt(DoubleId(-2.0)), negDoubleBlocks, {bNegDouble4});
   makeTestNegativeBoundary(lt(DoubleId(-4.0)), negDoubleBlocks, {});
   makeTestNegativeBoundary(eq(DoubleId(70.0)), negDoubleBlocks, {bNegDouble3});
+}
+
+// Test the prefiltering of blocks of booleans, some of which are written as "0"
+// and "1" and are therefore sorted after `false` and `true` (see issue #4052).
+TEST_F(PrefilterExpressionOnMetadataTest, testZeroOrOneBooleans) {
+  // The blocks must be valid input for the prefilter, which is only checked
+  // with expensive checks enabled.
+  EXPECT_NO_THROW(
+      CompressedRelationReader::ScanSpecAndBlocks::checkBlockMetadataInvariant(
+          boolBlocks, 2));
+  // The blocks that may contain values equal to `false` and `true`.
+  auto falseBlocks = [this] {
+    return std::vector<CompressedBlockMetadata>{bBool1, bBool3};
+  };
+  auto trueBlocks = [this] {
+    return std::vector<CompressedBlockMetadata>{bBool2, bBool3, bBool4};
+  };
+  makeTestNegativeBoundary(eq(falseId), boolBlocks, falseBlocks());
+  makeTestNegativeBoundary(eq(zeroId), boolBlocks, falseBlocks());
+  makeTestNegativeBoundary(lt(trueId), boolBlocks, falseBlocks());
+  makeTestNegativeBoundary(neq(trueId), boolBlocks, falseBlocks());
+  makeTestNegativeBoundary(eq(trueId), boolBlocks, trueBlocks());
+  makeTestNegativeBoundary(eq(oneId), boolBlocks, trueBlocks());
+  makeTestNegativeBoundary(gt(falseId), boolBlocks, trueBlocks());
+  makeTestNegativeBoundary(neq(falseId), boolBlocks, trueBlocks());
+
+  // `NOT IN` prefilters the complement of `=`. The adjacent ranges for `=` in
+  // the two parts of a block must not be merged, the block may contain the
+  // other boolean. With fewer than three blocks, all blocks are returned.
+  makeTestNegativeBoundary(inExpr({trueId}, true),
+                           {bBool1, bBool2, bBoolTrueToOne},
+                           {bBool1, bBoolTrueToOne});
+  makeTestNegativeBoundary(inExpr({falseId}, true),
+                           {bBool1, bBoolFalseToZero, bBoolOnes},
+                           {bBoolFalseToZero, bBoolOnes});
+}
+
+// Test that `NOT IN (0)` keeps a block from `0.0` to `-0.0`. Its first and its
+// last ID are both equal to zero, but the positive numbers are sorted between
+// them.
+TEST_F(PrefilterExpressionOnMetadataTest,
+       testNotInForBlockFromZeroToMinusZero) {
+  // Three blocks of doubles, only the middle one can contain a value that is
+  // not equal to zero.
+  const CompressedBlockMetadata bZeros =
+      makeBlock(DoubleId(0.0), DoubleId(0.0));
+  const CompressedBlockMetadata bZeroToMinusZero =
+      makeBlock(DoubleId(0.0), DoubleId(-0.0));
+  const CompressedBlockMetadata bMinusZeros =
+      makeBlock(DoubleId(-0.0), DoubleId(-0.0));
+  const std::vector<CompressedBlockMetadata> zeroBlocks = {
+      bZeros, bZeroToMinusZero, bMinusZeros};
+
+  // The two ranges for `= 0` (one for `0.0`, one for `-0.0`) are adjacent in
+  // the middle block and must not be merged.
+  makeTestNegativeBoundary(inExpr({DoubleId(0.0)}, true), zeroBlocks,
+                           {bZeroToMinusZero});
+  makeTestNegativeBoundary(inExpr({IntId(0)}, true), zeroBlocks,
+                           {bZeroToMinusZero});
 }
 
 //______________________________________________________________________________

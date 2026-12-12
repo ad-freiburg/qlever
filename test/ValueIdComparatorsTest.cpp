@@ -270,6 +270,48 @@ TEST_F(ValueIdComparators, IndexTypes) {
   testImpl(vi<Datatype::TripleTermIndex>, &getTripleTermIndex<>);
 }
 
+// Test that `getRangesForId` works correctly for booleans, in particular for
+// those that are written as "0" and "1" and are sorted after `false` and
+// `true` (see issue #4052).
+TEST_F(ValueIdComparators, Bool) {
+  // Random IDs of all datatypes, plus three copies of each of the four
+  // booleans `false`, `true`, "0", and "1".
+  auto f = ValueId::makeFromBool(false);
+  auto t = ValueId::makeFromBool(true);
+  auto zero = ValueId::makeBoolFromZeroOrOne(false);
+  auto one = ValueId::makeBoolFromZeroOrOne(true);
+  std::array bools{f, t, zero, one};
+  auto ids = makeRandomIds();
+  for (size_t i = 0; i < 3; ++i) {
+    ql::ranges::copy(bools, std::back_inserter(ids));
+  }
+  ql::ranges::sort(ids, compareByBits);
+
+  // For each of the four booleans and each comparison, the ranges contain
+  // exactly the booleans for which the comparison of the values is true.
+  auto isTypeMatching = [](ValueId id) {
+    return id.getDatatype() == Datatype::Bool;
+  };
+  auto applyComparator = [](auto comparator, ValueId a, ValueId b) {
+    return comparator(a.getBool(), b.getBool());
+  };
+  for (auto id : bools) {
+    testGetRangesForId(ids.begin(), ids.end(), id, isTypeMatching,
+                       applyComparator);
+  }
+
+  // The examples from issue #4052: `= true` and `> false` both yield `true`
+  // and "1", but not "0".
+  std::vector sorted{f, t, zero, one};
+  using Ranges = std::vector<std::pair<std::vector<ValueId>::iterator,
+                                       std::vector<ValueId>::iterator>>;
+  auto it = sorted.begin();
+  EXPECT_EQ(getRangesForId(sorted.begin(), sorted.end(), t, Comparison::EQ),
+            (Ranges{{it + 1, it + 2}, {it + 3, it + 4}}));
+  EXPECT_EQ(getRangesForId(sorted.begin(), sorted.end(), f, Comparison::GT),
+            (Ranges{{it + 1, it + 2}, {it + 3, it + 4}}));
+}
+
 // _______________________________________________________________________
 TEST_F(ValueIdComparators, undefinedWithItself) {
   auto u = ValueId::makeUndefined();
