@@ -137,13 +137,15 @@ auto mergeVocabulary(const std::string& basename, size_t numPartialVocabularies,
   auto options = vocabularyMergeOptions(
       numPartialVocabularies, inputStatistics.numBytes_, memoryForChunks);
   const size_t maxSegmentsInFlight = maxNumSegmentsInFlight();
-  AD_LOG_INFO << "Merging " << input.numRuns() << " partial vocabularies ("
-              << inputStatistics.numWords_ << " words in "
-              << inputStatistics.numBlocks_ << " blocks) in "
-              << options.targetNumChunks() << " chunks, using "
-              << options.parallelism() << " threads, up to "
-              << options.maxNumChunksInFlight << " chunks and up to "
-              << maxSegmentsInFlight << " segments in flight ..." << std::endl;
+  AD_LOG_INFO << "Statistics for the partial vocabularies: #words = "
+              << inputStatistics.numWords_
+              << ", #blocks = " << inputStatistics.numBlocks_ << std::endl;
+  AD_LOG_INFO << "Settings for the merge: #chunks = "
+              << options.targetNumChunks()
+              << ", #threads = " << options.parallelism()
+              << ", max #chunks in flight = " << options.maxNumChunksInFlight
+              << ", max #segments in flight = " << maxSegmentsInFlight
+              << std::endl;
   auto mergedWords = parallelBlockMerge::parallelBlockMergeToRange<true>(
       ad_utility::globalExecutor(), std::move(input), lessThan,
       parallelBlockMerge::makeInMemoryStorageFactory<MergedBlock>(
