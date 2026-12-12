@@ -521,7 +521,12 @@ void LocatedTriplesPerBlock::updateAugmentedMetadata() {
   const auto& original = *originalMetadata_.value();
   const size_t numOriginalBlocks = original.size();
   if (!augmentedMetadata_.has_value()) {
-    augmentedMetadata_.emplace(original);
+    // The augmented metadata refers to the original metadata (which is kept
+    // alive by `originalMetadata_`) and only copies the chunks with changed
+    // blocks.
+    augmentedMetadata_.emplace(
+        ad_utility::CopyOnWriteChunkedVector<CompressedBlockMetadata>::borrow(
+            original));
   }
   auto& augmented = augmentedMetadata_.value();
 

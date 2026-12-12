@@ -149,10 +149,11 @@ class LocatedTriplesPerBlock {
   IdTable mergeTriplesImpl(size_t blockIndex, const IdTable& block) const;
 
   // The block metadata where the block borders have been adjusted for the
-  // updated triples, engaged once the first update arrives. Copying the
-  // chunked copy-on-write vector (for every snapshot of the delta triples) only
-  // copies one pointer per chunk, and an update clones only the chunks of the
-  // blocks that it touches.
+  // updated triples, engaged once the first update arrives. It refers to the
+  // `originalMetadata_` and only holds copies of the chunks with changed
+  // blocks. Copying the chunked copy-on-write vector (for every snapshot of the
+  // delta triples) only copies one pointer per chunk, and an update clones
+  // only the chunks of the blocks that it touches.
   std::optional<ad_utility::CopyOnWriteChunkedVector<CompressedBlockMetadata>>
       augmentedMetadata_;
   std::optional<std::shared_ptr<const std::vector<CompressedBlockMetadata>>>
