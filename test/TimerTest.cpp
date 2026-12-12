@@ -26,9 +26,9 @@ static constexpr auto sleepWhileStopped = 100ms;
 // a thread can be descheduled for several milliseconds after a `sleep_for`
 // returns. The lower bound is tight, because `sleep_for` never returns early.
 //
-// NOTE: The slack of the upper bound is at most 80ms for the expected times
-// used below. Time that is wrongly counted is therefore only detected if it
-// is larger, hence `sleepWhileStopped`.
+// NOTE: The slack of the upper bound is `expected + 50ms`, which is at most
+// 80ms in the tests that stop the timer. Time that is wrongly counted is
+// therefore only detected if it is larger, hence `sleepWhileStopped`.
 void testTime(Timer::Duration duration, std::chrono::milliseconds msecs,
               std::chrono::milliseconds expected) {
   auto lowerBound = 0.9 * expected;
@@ -152,8 +152,9 @@ TEST(Timer, ThreadSafeTimerMultiThreaded) {
   QLEVER_SKIP_TEST_IF_FLAKY_TIMING;
   ad_utility::timer::ThreadSafeTimer t;
 
-  // NOTE: Each measurement is much longer than it takes to start ten threads
-  // (also on a loaded machine), so that the measurements overlap in time.
+  // Each thread makes one measurement of 10ms. That is much longer than it
+  // takes to start ten threads (also on a loaded machine), so that the
+  // measurements overlap in time.
   auto f = [&t]() {
     auto m = t.startMeasurement();
     std::this_thread::sleep_for(10ms);

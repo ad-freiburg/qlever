@@ -23,11 +23,12 @@ using namespace std::string_literals;
 
 namespace ad_benchmark {
 // Check that `measured` is the time (in seconds) measured for a wait lambda
-// from below that waits for `expected` seconds. The lower bound is tight,
-// because the busy waiting never ends early (the 0.1ms are for the rounding
-// to `float`). The upper bound is generous, because on a loaded machine (e.g.
-// a CI runner) the busy-waiting thread can be descheduled for tens of
-// milliseconds.
+// from below that waits for `expected` seconds.
+//
+// NOTE: The lower bound is tight, because the busy waiting never ends early
+// (the 0.1ms are for the rounding to `float`). The upper bound is generous,
+// because on a loaded machine (e.g. a CI runner) the busy-waiting thread can
+// be descheduled for tens of milliseconds.
 static void expectWaitTime(double expected, double measured) {
   EXPECT_GE(measured, expected - 0.0001);
   EXPECT_LE(measured, expected + 0.2);
