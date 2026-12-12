@@ -486,6 +486,13 @@ void IndexImpl::prepareIndexBuild() {
 
   vocab_.resetToType(vocabularyTypeForIndexBuilding_);
 
+  // Build the geometry store of the geo vocabulary if requested, and record
+  // this in the configuration, so that a rebuild of the index (see
+  // `IndexRebuilder`) builds it as well.
+  vocab_.setBuildGeometryStore(buildGeometryStoreForIndexBuilding_);
+  configurationJson_["build-geometry-store"] =
+      buildGeometryStoreForIndexBuilding_;
+
   readIndexBuilderSettings();
 }
 
@@ -1753,6 +1760,13 @@ void IndexImpl::applyConfiguration(const nlohmann::json& configuration) {
       ad_utility::VocabularyType::Enum::OnDiskCompressed);
   loadDataMember("vocabulary-type", vocabType, vocabType);
   vocab_.resetToType(vocabType);
+
+  // Whether the geo vocabulary of this index has a geometry store, so that the
+  // writers of a rebuild (see `IndexRebuilder`) build one as well (an index
+  // built before this key existed has none).
+  bool buildGeometryStore = false;
+  loadDataMember("build-geometry-store", buildGeometryStore, false);
+  vocab_.setBuildGeometryStore(buildGeometryStore);
 
   // The normalization of the words of the `ql:has-word` triples of this index
   // (an index built before this key existed uses `Lowercase`).
