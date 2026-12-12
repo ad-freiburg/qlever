@@ -99,6 +99,18 @@ class LocatedTriplesTest : public ::testing::Test {
     result.consolidateAllBlocks();
     return result;
   }
+
+  // Return the located triples of the block with the given index by value
+  // (the block must have located triples).
+  static std::vector<LocatedTriple> locatedTriplesOfBlock(
+      const LocatedTriplesPerBlock& ltpb, size_t blockIndex) {
+    std::vector<LocatedTriple> result;
+    for (const LocatedTripleRef& lt :
+         ltpb.getUpdatesIfPresent(blockIndex).value().getSortedView()) {
+      result.push_back({blockIndex, lt.triple(), lt.insertOrDelete()});
+    }
+    return result;
+  }
 };
 
 // Test the check whether a range of blocks has located triples.
@@ -132,7 +144,7 @@ TEST_F(LocatedTriplesTest, numTriplesInBlock) {
     return testing::ResultOf(
         absl::StrCat(".map_.at(", std::to_string(blockIndex), ")"),
         [blockIndex](const LocatedTriplesPerBlock& ltpb) {
-          return ltpb.map_.at(blockIndex)->getSortedView();
+          return locatedTriplesOfBlock(ltpb, blockIndex);
         },
         testing::ElementsAreArray(expectedLTs));
   };
@@ -270,16 +282,16 @@ TEST_F(LocatedTriplesTest, copyOnWrite) {
   original.consolidateAllBlocks();
   EXPECT_FALSE(original.map_.at(2).isShared());
   EXPECT_TRUE(original.map_.at(5).isShared());
-  EXPECT_THAT(original.map_.at(2)->getSortedView(),
+  EXPECT_THAT(locatedTriplesOfBlock(original, 2),
               testing::ElementsAre(lt1, lt4));
-  EXPECT_THAT(copy.map_.at(2)->getSortedView(), testing::ElementsAre(lt1));
+  EXPECT_THAT(locatedTriplesOfBlock(copy, 2), testing::ElementsAre(lt1));
 
   // Erasing all triples of block 5 removes the block from the original only.
   original.erase(5, lt2);
   original.erase(5, lt3);
   original.consolidateAllBlocks();
   EXPECT_FALSE(original.containsTriples(5));
-  EXPECT_THAT(copy.map_.at(5)->getSortedView(), testing::ElementsAre(lt2, lt3));
+  EXPECT_THAT(locatedTriplesOfBlock(copy, 5), testing::ElementsAre(lt2, lt3));
   EXPECT_EQ(copy.numTriplesForTesting(), 3u);
 }
 
@@ -1155,16 +1167,127 @@ TEST_F(LocatedTriplesTest, augmentedMetadataGraphInfo) {
   }
 }
 
+// Test that the triples of a `DeltaTripleStore` are aligned and keep their
+// address when the store grows.
+TEST_F(LocatedTriplesTest, deltaTripleStore) {
+  // 1000 triples, which is more than the first chunks of the store hold.
+  DeltaTripleStore store;
+  std::vector<const IdTriple<0>*> pointers;
+  for (int i = 0; i < 1000; ++i) {
+    pointers.push_back(store.add(IT(i, 2 * i, 3 * i)));
+  }
+  EXPECT_EQ(store.size(), 1000u);
+  EXPECT_GE(store.heapMemoryInBytes(), 1000 * sizeof(IdTriple<0>));
+
+  // Each pointer is aligned and still points to its triple.
+  for (int i = 0; i < 1000; ++i) {
+    EXPECT_EQ(
+        reinterpret_cast<uintptr_t>(pointers[i]) % DeltaTripleStore::alignment,
+        0u);
+    EXPECT_EQ(*pointers[i], IT(i, 2 * i, 3 * i));
+  }
+}
+
+// Test that a `LocatedTripleRef` returns its triple in the order of the
+// permutation and whether it is inserted, and that it compares by value.
+TEST_F(LocatedTriplesTest, locatedTripleRef) {
+  // A stored triple in SPO order, and a reference to it for a key order.
+  using KO = qlever::KeyOrder;
+  DeltaTripleStore store;
+  const IdTriple<0>* spo = store.add(IT(1, 2, 3));
+  auto ref = [](const IdTriple<0>* triple, const KO& keyOrder,
+                bool insertOrDelete) {
+    return LocatedTripleRef{triple, LocatedTripleRef::keyOrderCode(keyOrder),
+                            insertOrDelete};
+  };
+
+  // The six key orders with the graph last.
+  EXPECT_EQ(ref(spo, KO{0, 1, 2, 3}, true).triple(), IT(1, 2, 3));
+  EXPECT_EQ(ref(spo, KO{0, 2, 1, 3}, true).triple(), IT(1, 3, 2));
+  EXPECT_EQ(ref(spo, KO{1, 0, 2, 3}, true).triple(), IT(2, 1, 3));
+  EXPECT_EQ(ref(spo, KO{1, 2, 0, 3}, true).triple(), IT(2, 3, 1));
+  EXPECT_EQ(ref(spo, KO{2, 0, 1, 3}, true).triple(), IT(3, 1, 2));
+  EXPECT_EQ(ref(spo, KO{2, 1, 0, 3}, true).triple(), IT(3, 2, 1));
+
+  // A key order with the graph elsewhere is rejected.
+  EXPECT_ANY_THROW(LocatedTripleRef::keyOrderCode(KO{0, 1, 3, 2}));
+
+  // The status and the stored triple are returned unchanged.
+  KO pos{1, 2, 0, 3};
+  EXPECT_TRUE(ref(spo, pos, true).insertOrDelete());
+  EXPECT_FALSE(ref(spo, pos, false).insertOrDelete());
+  EXPECT_EQ(&ref(spo, pos, true).storedTriple(), spo);
+
+  // References are equal if triple and status are equal, also for different
+  // stored triples. A deleted triple sorts before the same inserted triple,
+  // and otherwise the order is that of the permuted triples.
+  const IdTriple<0>* copy = store.add(IT(1, 2, 3));
+  const IdTriple<0>* larger = store.add(IT(0, 2, 4));
+  EXPECT_EQ(ref(spo, pos, true), ref(copy, pos, true));
+  EXPECT_NE(ref(spo, pos, true), ref(copy, pos, false));
+  EXPECT_LT(ref(spo, pos, false), ref(copy, pos, true));
+  EXPECT_LT(ref(spo, pos, true), ref(larger, pos, false));
+}
+
+// Test that located triples that are added together with their stored triples
+// refer to these (so that several permutations share them), and that each
+// permutation reads them in its own order.
+TEST_F(LocatedTriplesTest, addWithStoredTriples) {
+  // Two triples in SPO order in a store. The first is inserted, the second
+  // deleted, both in block 0 of the permutations SPO and POS.
+  using KO = qlever::KeyOrder;
+  using LT = LocatedTriple;
+  DeltaTripleStore store;
+  std::vector<IdTriple<0>> triples{IT(1, 10, 100), IT(2, 20, 200)};
+  std::vector<const IdTriple<0>*> stored{store.add(triples[0]),
+                                         store.add(triples[1])};
+  auto makeLocatedTriples = [&triples, &stored](const KO& keyOrder) {
+    LocatedTriplesPerBlock result;
+    result.add(std::vector{LT{0, triples[0].permute(keyOrder), true},
+                           LT{0, triples[1].permute(keyOrder), false}},
+               stored, keyOrder);
+    result.consolidateAllBlocks();
+    return result;
+  };
+  auto spo = makeLocatedTriples(KO{0, 1, 2, 3});
+  auto pos = makeLocatedTriples(KO{1, 2, 0, 3});
+
+  // No triple was copied, both permutations refer to the stored triples.
+  EXPECT_EQ(store.size(), 2u);
+  auto firstStoredTriple = [](const LocatedTriplesPerBlock& ltpb) {
+    const LocatedTripleRef& first =
+        *ltpb.getUpdatesIfPresent(0).value().getSortedView().begin();
+    return &first.storedTriple();
+  };
+  EXPECT_EQ(firstStoredTriple(spo), stored[0]);
+  EXPECT_EQ(firstStoredTriple(pos), stored[0]);
+
+  // Each permutation sees the triples in its own order.
+  EXPECT_THAT(locatedTriplesOfBlock(spo, 0),
+              testing::ElementsAre(LT{0, IT(1, 10, 100), true},
+                                   LT{0, IT(2, 20, 200), false}));
+  EXPECT_THAT(locatedTriplesOfBlock(pos, 0),
+              testing::ElementsAre(LT{0, IT(10, 100, 1), true},
+                                   LT{0, IT(20, 200, 2), false}));
+
+  // Merging into a block of POS inserts the first and deletes the second.
+  IdTable block = makeIdTableFromVector({{20, 200, 2}, {30, 300, 3}});
+  EXPECT_EQ(pos.mergeTriples(0, block, 3, false),
+            makeIdTableFromVector({{10, 100, 1}, {30, 300, 3}}));
+}
+
 TEST_F(LocatedTriplesTest, debugPrints) {
   using LT = LocatedTriple;
 
   {
     LocatedTriples lts;
     EXPECT_THAT(lts, InsertIntoStream(testing::StrEq("{ }")));
-    lts.insert(LT(0, IT(1, 1, 1, 28), true));
+    DeltaTripleStore store;
+    lts.insert(LocatedTripleRef{store.add(IT(1, 1, 1, 28)),
+                                LocatedTripleRef::identityOrder, true});
     lts.consolidate();
     EXPECT_THAT(lts, InsertIntoStream(testing::StrEq(
-                         "{ LT(0 IdTriple(V:1, V:1, V:1, V:28, ) 1) }")));
+                         "{ LT(IdTriple(V:1, V:1, V:1, V:28, ) 1) }")));
   }
 
   {
@@ -1173,9 +1296,9 @@ TEST_F(LocatedTriplesTest, debugPrints) {
     EXPECT_THAT(ltpb, InsertIntoStream(testing::StrEq("")));
     ltpb.add(std::vector{LT(0, IT(1, 1, 1), true)});
     ltpb.consolidateAllBlocks();
-    EXPECT_THAT(ltpb, InsertIntoStream(testing::StrEq(
-                          "LTs in Block #0: { LT(0 IdTriple(V:1, "
-                          "V:1, V:1, V:123948, ) 1) }\n")));
+    EXPECT_THAT(ltpb, InsertIntoStream(
+                          testing::StrEq("LTs in Block #0: { LT(IdTriple(V:1, "
+                                         "V:1, V:1, V:123948, ) 1) }\n")));
   }
 
   {

@@ -91,6 +91,9 @@ void DeltaTriples::clear() {
   };
   clearImpl(triplesSetsNormal_, locatedTriples_->getLocatedTriples<false>());
   clearImpl(triplesSetsInternal_, locatedTriples_->getLocatedTriples<true>());
+  // Nothing refers to the stored triples anymore, except for snapshots, which
+  // keep the old store alive.
+  locatedTriples_->tripleStore_ = std::make_shared<DeltaTripleStore>();
   // Update the index of the located triples to mark that they have changed.
   locatedTriples_->index_++;
 }
@@ -199,10 +202,10 @@ DeltaTriples::TriplesSets<isInternal>& DeltaTriples::getState() {
 
 // ____________________________________________________________________________
 template <bool isInternal>
-void DeltaTriples::locateAndAddTriples(CancellationHandle cancellationHandle,
-                                       ql::span<const IdTriple<0>> triples,
-                                       bool insertOrDelete,
-                                       ad_utility::timer::TimeTracer& tracer) {
+void DeltaTriples::locateAndAddTriples(
+    CancellationHandle cancellationHandle, ql::span<const IdTriple<0>> triples,
+    ql::span<const IdTriple<0>* const> storedTriples, bool insertOrDelete,
+    ad_utility::timer::TimeTracer& tracer) {
   auto& lt = locatedTriples_->getLocatedTriples<isInternal>();
   // The triples are only located in the permutations that are loaded.
   for (auto permutation : index_.loadedPermutations<isInternal>()) {
@@ -216,7 +219,8 @@ void DeltaTriples::locateAndAddTriples(CancellationHandle cancellationHandle,
     cancellationHandle->throwIfCancelled();
     tracer.endTrace("locateTriples");
     tracer.beginTrace("addToLocatedTriples");
-    lt[static_cast<size_t>(permutation)].add(locatedTriples, tracer);
+    lt[static_cast<size_t>(permutation)].add(locatedTriples, storedTriples,
+                                             perm.keyOrder(), tracer);
     cancellationHandle->throwIfCancelled();
     tracer.endTrace("addToLocatedTriples");
     tracer.endTrace(Permutation::toString(permutation));
@@ -538,20 +542,31 @@ void DeltaTriples::modifyTriplesImpl(CancellationHandle cancellationHandle,
     return targetMap.contains(triple);
   });
   tracer.endTrace("removeExistingTriples");
+  // Remove the triples from the inverse set. A triple that was there is
+  // already stored and keeps its place in the store, each other triple is
+  // added to the store.
   tracer.beginTrace("removeInverseTriples");
-  ql::ranges::for_each(triples, [&inverseMap](const IdTriple<0>& triple) {
-    // Note: if a triple does not exist, `erase` does nothing.
-    inverseMap.erase(triple);
-  });
+  std::vector<const IdTriple<0>*> storedTriples;
+  storedTriples.reserve(triples.size());
+  auto& store = *locatedTriples_->tripleStore_;
+  for (const IdTriple<0>& triple : triples) {
+    auto it = inverseMap.find(triple);
+    if (it != inverseMap.end()) {
+      storedTriples.push_back(*it);
+      inverseMap.erase(it);
+    } else {
+      storedTriples.push_back(store.add(triple));
+    }
+  }
   tracer.endTrace("removeInverseTriples");
   tracer.beginTrace("locatedAndAdd");
 
   locateAndAddTriples<isInternal>(std::move(cancellationHandle), triples,
-                                  insertOrDelete, tracer);
+                                  storedTriples, insertOrDelete, tracer);
   tracer.endTrace("locatedAndAdd");
   tracer.beginTrace("markTriples");
 
-  ql::ranges::move(triples, std::inserter(targetMap, targetMap.end()));
+  targetMap.insert(storedTriples.begin(), storedTriples.end());
   tracer.endTrace("markTriples");
 }
 
@@ -562,11 +577,12 @@ LocatedTriplesSharedState DeltaTriples::getLocatedTriplesSharedStateCopy()
   // snapshot. NOTE: `LocatedTriplesState` is an aggregate, and `make_shared`
   // initializes with parentheses, which only works for aggregates since C++20.
   // The explicit `LocatedTriplesState{...}` is therefore required for C++17.
-  return LocatedTriplesSharedState{std::make_shared<LocatedTriplesState>(
-      LocatedTriplesState{locatedTriples_->locatedTriplesPerBlock_,
-                          locatedTriples_->internalLocatedTriplesPerBlock_,
-                          localVocab_.getLifetimeExtender(),
-                          locatedTriples_->index_, getCounts()})};
+  return LocatedTriplesSharedState{
+      std::make_shared<LocatedTriplesState>(LocatedTriplesState{
+          locatedTriples_->locatedTriplesPerBlock_,
+          locatedTriples_->internalLocatedTriplesPerBlock_,
+          localVocab_.getLifetimeExtender(), locatedTriples_->index_,
+          getCounts(), locatedTriples_->tripleStore_})};
 }
 
 // ____________________________________________________________________________
@@ -773,8 +789,8 @@ void DeltaTriples::writeToDisk() const {
   auto toRange = [](const TriplesSets<false>::TriplesSet& map) {
     return map |
            ql::views::transform(
-               [](const IdTriple<0>& triple) -> const std::array<Id, 4>& {
-                 return triple.ids();
+               [](const IdTriple<0>* triple) -> const std::array<Id, 4>& {
+                 return triple->ids();
                }) |
            ql::views::join;
   };

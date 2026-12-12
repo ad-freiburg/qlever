@@ -52,6 +52,14 @@ struct LocatedTriplesState {
   // Counts of the external triples. Only set when this is a deep copy, not for
   // references.
   std::optional<DeltaTriplesCount> counts_ = std::nullopt;
+  // The store that holds each delta triple once. The located triples of all
+  // permutations refer to its triples, so it has to live as long as they do.
+  //
+  // NOTE: `DeltaTriples` may add triples to the store while a snapshot is in
+  // use. This is safe because a snapshot only reads the triples that its
+  // located triples refer to (see `DeltaTripleStore`).
+  std::shared_ptr<DeltaTripleStore> tripleStore_ =
+      std::make_shared<DeltaTripleStore>();
   // Get `LocatedTriplesPerBlock` objects for the given permutation.
   template <bool isInternal>
   const LocatedTriplesPerBlock& getLocatedTriplesForPermutation(
@@ -93,6 +101,7 @@ class DeltaTriples {
   FRIEND_TEST(DeltaTriplesTest, insertTriplesAndDeleteTriples);
   FRIEND_TEST(DeltaTriplesTest, insertTriplesAddsHasWordTriples);
   FRIEND_TEST(DeltaTriplesTest, clear);
+  FRIEND_TEST(DeltaTriplesTest, triplesAreStoredOnce);
   FRIEND_TEST(DeltaTriplesTest, addTriplesToLocalVocab);
   FRIEND_TEST(DeltaTriplesTest, storeAndRestoreData);
 
@@ -165,11 +174,38 @@ class DeltaTriples {
   // triples.
   template <bool isInternal>
   struct TriplesSets {
-    using TriplesSet = ad_utility::HashSet<IdTriple<0>>;
-    // The sets of triples added to and subtracted from the original index. Any
-    // triple can be at most in one of the sets. The information whether a
-    // triple is in the index is missing. This means that a triple that is in
-    // the index may still be in the inserted set and vice versa.
+    // Hash and compare pointers to stored triples by the triples they point
+    // to. Both also accept a triple by value, so that a set can be searched
+    // for a triple that is not stored.
+    struct HashTriple {
+      using is_transparent = void;
+      size_t operator()(const IdTriple<0>* triple) const {
+        return absl::Hash<IdTriple<0>>{}(*triple);
+      }
+      size_t operator()(const IdTriple<0>& triple) const {
+        return absl::Hash<IdTriple<0>>{}(triple);
+      }
+    };
+    struct EqualTriple {
+      using is_transparent = void;
+      static const IdTriple<0>& get(const IdTriple<0>* triple) {
+        return *triple;
+      }
+      static const IdTriple<0>& get(const IdTriple<0>& triple) {
+        return triple;
+      }
+      template <typename A, typename B>
+      bool operator()(const A& a, const B& b) const {
+        return get(a) == get(b);
+      }
+    };
+    using TriplesSet =
+        ad_utility::HashSet<const IdTriple<0>*, HashTriple, EqualTriple>;
+    // The sets of triples added to and subtracted from the original index, as
+    // pointers into the `tripleStore_` of the located triples. Any triple can
+    // be at most in one of the sets. The information whether a triple is in
+    // the index is missing. This means that a triple that is in the index may
+    // still be in the inserted set and vice versa.
     TriplesSet triplesInserted_;
     TriplesSet triplesDeleted_;
   };
@@ -379,9 +415,13 @@ class DeltaTriples {
   // to each of the six `LocatedTriplesPerBlock` maps (one per permutation).
   // When `insertOrDelete` is `true`, the triples are inserted, otherwise
   // deleted.
+  //
+  // The triples are given twice, by value and as pointers to their copies in
+  // the `tripleStore_` (`*storedTriples[i]` is equal to `triples[i]`).
   template <bool isInternal>
   void locateAndAddTriples(CancellationHandle cancellationHandle,
                            ql::span<const IdTriple<0>> triples,
+                           ql::span<const IdTriple<0>* const> storedTriples,
                            bool insertOrDelete,
                            ad_utility::timer::TimeTracer& tracer =
                                ad_utility::timer::DEFAULT_TIME_TRACER);
