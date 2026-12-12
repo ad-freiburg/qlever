@@ -163,7 +163,7 @@ class AddCombinedRowToIdTable {
 
   // The number of rows for which the indices are buffered until they are
   // materialized and written to the result in one go.
-  size_t bufferSize_ = 100'000;
+  size_t bufferSize_ = DEFAULT_BUFFER_SIZE;
 
   // This callback is called with the result as an argument each time `flush()`
   // is called. It can be used to consume parts of the result early, before the
@@ -187,12 +187,15 @@ class AddCombinedRowToIdTable {
   std::optional<std::vector<ColumnIndex>> leftColumnsOfResult_;
 
  public:
+  // The default value of the `bufferSize` of the constructors.
+  static constexpr size_t DEFAULT_BUFFER_SIZE = 100'000;
+
   // Construct from the number of join columns, the two inputs, and the output.
   // The `bufferSize` can be configured for testing.
   explicit AddCombinedRowToIdTable(
       size_t numJoinColumns, IdTableView<0> input1, IdTableView<0> input2,
       IdTable output, CancellationHandle cancellationHandle,
-      bool keepJoinColumns = true, size_t bufferSize = 100'000,
+      bool keepJoinColumns = true, size_t bufferSize = DEFAULT_BUFFER_SIZE,
       BlockwiseCallback blockwiseCallback = ad_utility::noop)
       : numUndefinedPerColumn_(output.numColumns()),
         numJoinColumns_{numJoinColumns},
@@ -214,7 +217,7 @@ class AddCombinedRowToIdTable {
   explicit AddCombinedRowToIdTable(
       size_t numJoinColumns, IdTable output,
       CancellationHandle cancellationHandle, bool keepJoinColumns = true,
-      size_t bufferSize = 100'000,
+      size_t bufferSize = DEFAULT_BUFFER_SIZE,
       BlockwiseCallback blockwiseCallback = ad_utility::noop)
       : numUndefinedPerColumn_(output.numColumns()),
         numJoinColumns_{numJoinColumns},

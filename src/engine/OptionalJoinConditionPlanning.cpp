@@ -13,35 +13,63 @@
 #include <absl/strings/str_join.h>
 
 #include "backports/algorithm.h"
+#include "backports/span.h"
 #include "engine/sparqlExpressions/ExistsExpression.h"
 #include "util/Algorithm.h"
+#include "util/Coverage.h"
+#include "util/Exception.h"
 #include "util/ParseException.h"
 
 namespace qlever::queryPlanner {
 
 namespace {
-// Return the message for the `filter` of an OPTIONAL that uses the
-// `variables`, which are bound outside of the OPTIONAL, but not always inside
-// of it. If `inExists` is true, the `variables` are used by an `EXISTS` in the
-// `filter` and the message is for a `NotSupportedException`, otherwise it is
-// for the warning that the `filter` is evaluated on the content of the
-// OPTIONAL alone.
-std::string makeMessage(const sparqlExpression::SparqlExpressionPimpl& filter,
-                        bool inExists,
-                        const std::vector<std::string>& variables) {
+// Return the message of the `NotSupportedException` for the `filter` of an
+// OPTIONAL that contains an `EXISTS` that uses the `variables`, which are
+// bound outside of the OPTIONAL, but not always inside of it.
+std::string makeExistsMessage(
+    const sparqlExpression::SparqlExpressionPimpl& filter,
+    ql::span<const std::string> variables) {
   return absl::StrCat(
-      "The FILTER ", filter.getDescriptor(), " inside of an OPTIONAL",
-      inExists ? " contains an EXISTS that" : "", " uses ",
+      "The FILTER ", filter.getDescriptor(),
+      " inside of an OPTIONAL contains an EXISTS that uses ",
       absl::StrJoin(variables, ", "), ", which ",
       variables.size() > 1 ? "are" : "is",
       " bound outside of the OPTIONAL but not always inside of it. The SPARQL "
-      "standard evaluates such ",
-      inExists ? "an EXISTS" : "a FILTER",
-      " on the joined rows, which is not supported yet",
-      inExists ? ""
-               : ", so QLever evaluates it on the content of the OPTIONAL "
-                 "alone",
-      ".");
+      "standard evaluates such an EXISTS on the joined rows, which is not "
+      "supported yet.");
+}
+
+// Return the warning for the `filter` of an OPTIONAL that uses the
+// `variables`, which are bound outside of the OPTIONAL, but not always inside
+// of it, when the `filter` is evaluated on the content of the OPTIONAL alone
+// for the given `reason`.
+std::string makeWarning(const sparqlExpression::SparqlExpressionPimpl& filter,
+                        ql::span<const std::string> variables,
+                        ConditionInGroupReason reason) {
+  // The `AD_FAIL()` after the `switch` is unreachable, so the lambda is
+  // excluded from the coverage instrumentation.
+  auto reasonText = [reason]() QL_EXCLUDE_FROM_COVERAGE -> std::string_view {
+    switch (reason) {
+      case ConditionInGroupReason::ParameterNotSet:
+        return "which QLever only does if the runtime parameter "
+               "`optional-join-condition-enabled` is set";
+      case ConditionInGroupReason::NoSharedVariable:
+        return "which QLever doesn't do yet for an OPTIONAL that shares no "
+               "variable with the patterns before it";
+      case ConditionInGroupReason::SpatialJoin:
+        return "which QLever doesn't do if it computes the FILTER with a "
+               "spatial join";
+    }
+    AD_FAIL();
+  }();
+  return absl::StrCat(
+      "The FILTER ", filter.getDescriptor(), " inside of an OPTIONAL uses ",
+      absl::StrJoin(variables, ", "), ", which ",
+      variables.size() > 1 ? "are" : "is",
+      " bound outside of the OPTIONAL but not always inside of it. The SPARQL "
+      "standard evaluates such a FILTER on the joined rows, ",
+      reasonText,
+      ", so QLever evaluates it on the content of the OPTIONAL alone.");
 }
 
 // Return the names of the `variables` (pointers) for which `predicate` is
@@ -89,21 +117,36 @@ bool isPartOfOptionalJoinCondition(
                 [](const Variable& variable) { return &variable; }),
         getsValueFromLeftSide);
     if (!variables.empty()) {
-      throw NotSupportedException{makeMessage(filter, true, variables)};
+      throw NotSupportedException{makeExistsMessage(filter, variables)};
     }
   }
   return ql::ranges::any_of(filter.containedVariables(), getsValueFromLeftSide);
 }
 
 // _____________________________________________________________________________
+void throwIfConditionContainsExists(
+    const std::optional<sparqlExpression::SparqlExpressionPimpl>& condition) {
+  if (!condition.has_value() || condition->getExistsExpressions().empty()) {
+    return;
+  }
+  throw NotSupportedException{absl::StrCat(
+      "The FILTER ", condition->getDescriptor(),
+      " inside of an OPTIONAL uses a variable that is bound outside of the "
+      "OPTIONAL but not always inside of it, and it contains an EXISTS. The "
+      "SPARQL standard evaluates such a FILTER, including the EXISTS, on the "
+      "joined rows, which is not supported yet for a FILTER with an EXISTS.")};
+}
+
+// _____________________________________________________________________________
 std::string getOptionalJoinConditionWarning(
-    const sparqlExpression::SparqlExpressionPimpl& filter,
+    const sparqlExpression::SparqlExpressionPimpl& condition,
     const ad_utility::HashSet<Variable>& variablesOfLeftSide,
-    absl::FunctionRef<bool(const Variable&)> isAlwaysDefinedInGroup) {
+    absl::FunctionRef<bool(const Variable&)> isAlwaysDefinedInGroup,
+    ConditionInGroupReason reason) {
   auto variables = getNamesOfVariables(
-      filter.containedVariables(),
+      condition.containedVariables(),
       makeGetsValueFromLeftSide(variablesOfLeftSide, isAlwaysDefinedInGroup));
-  return makeMessage(filter, false, variables);
+  return makeWarning(condition, variables, reason);
 }
 
 }  // namespace qlever::queryPlanner

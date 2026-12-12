@@ -58,12 +58,10 @@ std::unique_ptr<OptionalJoinConditionFilter> makeFilter(
     ad_utility::SharedCancellationHandle handle) {
   if (leftRowsInOrder) {
     return std::make_unique<OptionalJoinConditionFilterInOrder>(
-        *getQec(), condition, xyzColumns(), 2, std::move(handle),
-        makeAllocator());
+        *getQec(), condition, xyzColumns(), std::move(handle), makeAllocator());
   }
   return std::make_unique<OptionalJoinConditionFilterOutOfOrder>(
-      *getQec(), condition, xyzColumns(), 2, std::move(handle),
-      makeAllocator());
+      *getQec(), condition, xyzColumns(), std::move(handle), makeAllocator());
 }
 
 // An `AddCombinedRowToIdTable` for the inputs `left_` and `right_` (columns
@@ -462,7 +460,7 @@ TEST(OptionalJoinConditionFilter, candidatesKeepTheirLocalVocab) {
                            {Variable{"?s"}, makeAlwaysDefinedColumn(2)},
                            {Variable{"?z"}, makePossiblyUndefinedColumn(3)}},
                           makeAllocator()},
-      3, handle, makeAllocator());
+      handle, makeAllocator());
   ad_utility::AddCombinedRowToIdTable rowAdder{1, IdTable{4, makeAllocator()},
                                                handle, true, 1};
   rowAdder.setRowFilter(std::move(filter));
