@@ -191,16 +191,20 @@ auto mergeVocabulary(const std::string& basename, size_t numPartialVocabularies,
       ad_utility::ceilDiv(inputPerChunkOfVocabularyMerge(numPartialVocabularies,
                                                          memoryForChunks),
                           VOCAB_MERGER_INPUT_PER_CHUNK.getBytes());
-  AD_LOG_INFO << "Merging " << input.numRuns() << " partial vocabularies ("
-              << inputStatistics.numWords_ << " words in "
-              << inputStatistics.numBlocks_ << " blocks, block index "
+  AD_LOG_INFO << "Statistics for the partial vocabularies: #words = "
+              << inputStatistics.numWords_
+              << ", #blocks = " << inputStatistics.numBlocks_
+              << ", block index = "
               << ad_utility::MemorySize::bytes(
                      inputStatistics.numBytesOfBlockIndex_)
                      .asString()
-              << ") in " << options.targetNumChunks() << " chunks, using "
-              << options.parallelism() << " threads, up to "
-              << options.maxNumChunksInFlight << " chunks and up to "
-              << maxSegmentsInFlight << " segments in flight ..." << std::endl;
+              << std::endl;
+  AD_LOG_INFO << "Settings for the merge: #chunks = "
+              << options.targetNumChunks()
+              << ", #threads = " << options.parallelism()
+              << ", max #chunks in flight = " << options.maxNumChunksInFlight
+              << ", max #segments in flight = " << maxSegmentsInFlight
+              << std::endl;
   auto mergedWords = parallelBlockMerge::parallelBlockMergeToRange<true>(
       ad_utility::globalExecutor(), std::move(input), lessThan,
       parallelBlockMerge::makeInMemoryStorageFactory<MergedBlock>(
