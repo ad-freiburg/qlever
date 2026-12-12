@@ -494,7 +494,10 @@ class AddCombinedRowToIdTable {
           // Write the optional rows. For the right input those are always
           // undefined.
           for (const auto& [targetIndex, sourceIndex] : optionalIndexBuffer_) {
-            Id id = [&col, isColFromLeft, sourceIndex = sourceIndex]() {
+            // `-> Id`: with the split layout, `col[sourceIndex]` is a reference
+            // type, and without `if constexpr` (see below) both returns must
+            // have the same type.
+            Id id = [&col, isColFromLeft, sourceIndex = sourceIndex]() -> Id {
               // Note: `if constexpr` doesn't work here for QCC 8.3 for some
               // reason which has yet to be analyzed.
               if QL_CONSTEXPR (isColFromLeft) {
