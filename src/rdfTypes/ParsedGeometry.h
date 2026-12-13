@@ -24,9 +24,11 @@ namespace ad_utility {
 // The version of the stored form of a `ParsedGeometry` (see
 // `GeoVocabulary`). It must be increased when the serialization of `Part`
 // changes, or when `libspatialjoin` changes the format of the geometries in
-// its `sj::GeometryStore`. The parsed geometries of an index with another
-// version are not used (see `GeoVocabulary::open`).
-constexpr uint64_t PARSED_GEOMETRY_VERSION = 2;
+// its `sj::GeometryStore` or its precision (the coordinates are stored as
+// integers in units of that precision). The parsed geometries of an index with
+// another version are not used (see `GeoVocabulary::open`). Version 3 is the
+// precision of 2 cm instead of 10 cm.
+constexpr uint64_t PARSED_GEOMETRY_VERSION = 3;
 
 // A WKT literal that was parsed and preprocessed by `libspatialjoin` at index
 // build time, so that a spatial join can add it to its `sj::GeometryStore`
