@@ -1391,8 +1391,8 @@ struct BlockZipperJoinImplCRTP {
           sideHasMoreElementsEqualToCurrentEl =
               getNextBlocks(equalToCurrentElLeft, leftSide_);
           break;
-        default:
-          AD_FAIL();
+        default:      // LCOV_EXCL_LINE
+          AD_FAIL();  // LCOV_EXCL_LINE
       }
     }
     // Handle the case where status `leftMissing`/`rightMissing` turned into
