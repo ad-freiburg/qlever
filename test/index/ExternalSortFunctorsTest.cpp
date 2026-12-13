@@ -12,6 +12,7 @@
 
 #include <array>
 #include <random>
+#include <type_traits>
 #include <vector>
 
 #include "../util/AllocatorTestHelpers.h"
@@ -126,13 +127,15 @@ TEST(ExternalSortFunctors, sortTripleMatchesThreeWayComparison) {
   testSortTriple<2, 1, 0, false>(5);
 }
 
-// Test that `bitwiseKeyColumns` lists the columns that `SortTriple` compares,
-// in the order in which it compares them.
-TEST(ExternalSortFunctors, bitwiseKeyColumns) {
-  EXPECT_THAT(SortByPSO::bitwiseKeyColumns,
+// Test that `rowMajorKeyColumns` lists the columns that `SortTriple` compares,
+// in the order in which it compares them, by their bits.
+TEST(ExternalSortFunctors, rowMajorKeyColumns) {
+  static_assert(std::is_same_v<SortByPSO::RowMajorCompareId,
+                               ad_utility::rowMajorSort::CompareIdsByBits>);
+  EXPECT_THAT(SortByPSO::rowMajorKeyColumns,
               ::testing::ElementsAre(1, 0, 2, ADDITIONAL_COLUMN_GRAPH_ID));
-  EXPECT_THAT(SortByOSP::bitwiseKeyColumns,
+  EXPECT_THAT(SortByOSP::rowMajorKeyColumns,
               ::testing::ElementsAre(2, 0, 1, ADDITIONAL_COLUMN_GRAPH_ID));
-  EXPECT_THAT(SortByPSONoGraphColumn::bitwiseKeyColumns,
+  EXPECT_THAT(SortByPSONoGraphColumn::rowMajorKeyColumns,
               ::testing::ElementsAre(1, 0, 2));
 }

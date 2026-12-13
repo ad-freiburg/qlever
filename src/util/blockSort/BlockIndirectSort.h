@@ -205,8 +205,16 @@ struct ThrowIfCancelled {
   void operator()() const { handle_->throwIfCancelled(); }
 };
 
-// The implementation of both overloads of `blockIndirectSort` below.
-// `checkCancellation` is `ad_utility::Noop` or a `ThrowIfCancelled`.
+// Like `ThrowIfCancelled`, but for the overload of `blockIndirectSort` that
+// takes the handle by reference (the handle outlives the synchronous sort).
+struct ThrowIfCancelledRef {
+  ad_utility::CancellationHandle<>* handle_;
+  void operator()() const { handle_->throwIfCancelled(); }
+};
+
+// The implementation of all overloads of `blockIndirectSort` below.
+// `checkCancellation` is `ad_utility::Noop`, a `ThrowIfCancelled`, or a
+// `ThrowIfCancelledRef`.
 template <typename Range, typename Compare, typename CheckCancellation>
 void blockIndirectSortImpl(
     Range&& range, Compare comp, [[maybe_unused]] uint32_t numThreads,
@@ -287,6 +295,18 @@ void blockIndirectSort(
   detail::blockIndirectSortImpl(
       AD_FWD(range), std::move(comp), numThreads, std::move(exec),
       detail::ThrowIfCancelled{std::move(cancellationHandle)});
+}
+
+// Like above, but the `cancellationHandle` is passed by reference. This is
+// enough, because the sort is synchronous.
+CPP_template(typename Range, typename Compare)(
+    requires ql::ranges::random_access_range<Range>)
+void blockIndirectSort(Range&& range, Compare comp, uint32_t numThreads,
+                       ql::any_io_executor exec,
+                       ad_utility::CancellationHandle<>& cancellationHandle) {
+  detail::blockIndirectSortImpl(
+      AD_FWD(range), std::move(comp), numThreads, std::move(exec),
+      detail::ThrowIfCancelledRef{&cancellationHandle});
 }
 
 #ifndef QLEVER_REDUCED_FEATURE_SET_FOR_CPP17

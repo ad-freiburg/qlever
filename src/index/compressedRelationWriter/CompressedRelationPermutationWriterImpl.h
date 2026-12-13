@@ -19,8 +19,8 @@
 #include <optional>
 #include <utility>
 
-#include "engine/idTable/BitwiseKeySort.h"
 #include "engine/idTable/CompressedExternalIdTable.h"
+#include "engine/idTable/rowMajorSort/RowMajorSort.h"
 #include "index/compressedRelationWriter/CompressedRelationHelpersImpl.h"
 #include "index/compressedRelationWriter/CompressedRelationWriter.h"
 #include "index/compressedRelationWriter/RelationBlockCutter.h"
@@ -44,10 +44,13 @@ struct CompressedRelationWriter::AddBlockOfSmallRelationsToSwitched {
 
     // We only need to sort by the columns of the triple + the graph
     // column, not the additional payload. The comparison is performed on the
-    // bits of the `Id`s, which is much cheaper, see `sortByBitwiseKeys`.
-    ad_utility::sortByBitwiseKeys(
+    // bits of the `Id`s, which is much cheaper, see
+    // `rowMajorSort::sortIdTable`.
+    using namespace ad_utility::rowMajorSort;
+    sortIdTable(
         blockOfSmallRelations,
-        std::array<size_t, 4>{c0Idx, c1Idx, c2Idx, ADDITIONAL_COLUMN_GRAPH_ID});
+        std::array<size_t, 4>{c0Idx, c1Idx, c2Idx, ADDITIONAL_COLUMN_GRAPH_ID},
+        CompareIdsByBits{}, Stability::Unstable);
     AD_CORRECTNESS_CHECK(!blockOfSmallRelations.empty());
     // Note: it is important that we store these two IDs before moving the
     // `relation`, because the evaluation order of function arguments is
