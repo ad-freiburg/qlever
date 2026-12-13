@@ -261,6 +261,8 @@ void Qlever::buildIndex(IndexBuilderConfig config) {
       config.hasWordRestrictPredicates_);
   index.getImpl().setVocabularyTypeForIndexBuilding(config.vocabType_);
   index.getImpl().setGeoPointEncodingForIndexBuilding(config.geoPointEncoding_);
+  index.getImpl().setBuildGeometryStoreForIndexBuilding(
+      config.buildGeometryStore_);
   index.getImpl().setPrefixesForEncodedValues(config.prefixesForIdEncodedIris_,
                                               config.patternsForIdEncodedIris_);
   index.getImpl().setBlankNodeIriRegexes(
@@ -868,11 +870,11 @@ void Qlever::swapInRebuiltIndex(
   // are not compatible with the freshly built index (their `Id`s refer to
   // the old vocabulary), so they have to be regenerated.
   newIndexAndViews->index_.deltaTriplesManager().modify<void>(
-      [&oldSnapshot, &newSnapshot, &mapping,
+      [&index, &oldSnapshot, &newSnapshot, &mapping,
        &handle](DeltaTriples& deltaTriples) {
         ad_utility::timer::TimeTracer tracer{"swapIndex"};
-        deltaTriples.addFromSnapshotDiff(*oldSnapshot, *newSnapshot, mapping,
-                                         handle, tracer);
+        deltaTriples.addFromSnapshotDiff(index.getImpl(), *oldSnapshot,
+                                         *newSnapshot, mapping, handle, tracer);
       },
       true);
   // Move the old index out of the way and the new index into its final

@@ -7,11 +7,15 @@
 // You may not use this file except in compliance with the Apache 2.0 License,
 // which can be found in the `LICENSE` file at the root of the QLever project.
 
+#include <absl/strings/str_join.h>
 #include <gmock/gmock.h>
 
 #include "../QueryPlannerTestHelpers.h"
 #include "../util/GTestHelpers.h"
+#include "../util/RuntimeParametersTestHelpers.h"
 #include "engine/OptionalJoinConditionPlanning.h"
+#include "engine/operation/IndexScan.h"
+#include "engine/operation/OptionalJoin.h"
 #include "util/ParseException.h"
 
 namespace {
@@ -60,10 +64,28 @@ void expectWarning(std::string query, std::string_view message,
               ::testing::Contains(HasSubstr(message)));
 }
 
-constexpr std::string_view conditionMessage =
-    "so QLever evaluates it on the content of the OPTIONAL alone";
+// Set the runtime parameter `optional-join-condition-enabled`, so that the
+// condition of an OPTIONAL is evaluated by the `OptionalJoin`, until the
+// returned cleanup is destroyed.
+[[nodiscard]] auto enableOptionalJoinCondition() {
+  return setRuntimeParameterForTest<
+      &RuntimeParameters::optionalJoinConditionEnabled_>(true);
+}
+
+// The parts of the warnings that name the reason why the condition is
+// evaluated on the content of the OPTIONAL alone, see
+// `ConditionInGroupReason`.
+constexpr std::string_view parameterNotSetMessage =
+    "which QLever only does if the runtime parameter";
+constexpr std::string_view noSharedVariableMessage =
+    "which QLever doesn't do yet for an OPTIONAL that shares no variable";
+constexpr std::string_view spatialJoinMessage =
+    "which QLever doesn't do if it computes the FILTER with a spatial join";
 constexpr std::string_view existsMessage =
     "inside of an OPTIONAL contains an EXISTS that uses";
+// The part of the message of `throwIfConditionContainsExists`.
+constexpr std::string_view existsInConditionMessage =
+    "which is not supported yet for a FILTER with an EXISTS";
 
 }  // namespace
 
@@ -157,81 +179,244 @@ TEST(OptionalJoinConditionPlanning, filterStaysInGroup) {
       "{ ?x <r> ?z } } }");
 }
 
-// Test that a FILTER of the condition is applied to the group of the OPTIONAL
-// with a warning, as long as the `OptionalJoin` can't evaluate it.
-TEST(OptionalJoinConditionPlanning, conditionIsAppliedToGroupWithWarning) {
+// Test that a FILTER of the condition is passed to the `OptionalJoin`, which
+// evaluates it on the joined rows, without a warning.
+TEST(OptionalJoinConditionPlanning, conditionIsPassedToOptionalJoin) {
+  auto enabled = enableOptionalJoinCondition();
+  // Expect that the root of the plan for the `query` is an `OptionalJoin` with
+  // the conjunction of the `condition` (the expressions as written in the
+  // FILTERs) as its condition, and that there is no warning.
+  auto expectCondition = [](std::string query,
+                            std::vector<std::string> condition,
+                            ad_utility::source_location l =
+                                AD_CURRENT_SOURCE_LOC()) {
+    auto trace = generateLocationTrace(l);
+    SCOPED_TRACE(query);
+    auto qet = h::parseAndPlan(std::move(query), ad_utility::testing::getQec());
+    auto join =
+        std::dynamic_pointer_cast<OptionalJoin>(qet->getRootOperation());
+    ASSERT_NE(join, nullptr);
+    ASSERT_TRUE(join->condition().has_value());
+    // The descriptor of the expression of a FILTER is in parentheses.
+    EXPECT_EQ(join->condition()->getDescriptor(),
+              absl::StrJoin(condition, " && ",
+                            [](std::string* out, const auto& expression) {
+                              absl::StrAppend(out, "(", expression, ")");
+                            }));
+    EXPECT_THAT(qet->collectWarnings(), ::testing::IsEmpty());
+  };
   auto scan = h::IndexScanFromStrings;
-  // `?y` is only bound on the left side. The FILTER is applied to the group,
-  // after all other FILTERs, like before the condition was determined.
-  h::expect(
-      "SELECT * { ?x <p> ?y OPTIONAL { ?x <q> ?z FILTER(?y < ?z) } }",
-      h::QetWithWarnings(
-          {std::string{conditionMessage}},
-          h::OptionalJoin(scan("?x", "<p>", "?y"),
-                          h::Filter("?y < ?z", scan("?x", "<q>", "?z")))));
-  h::expect(
+  // `?y` is only bound on the left side.
+  auto query = "SELECT * { ?x <p> ?y OPTIONAL { ?x <q> ?z FILTER(?y < ?z) } }";
+  expectCondition(query, {"?y < ?z"});
+  h::expect(query,
+            h::OptionalJoin(scan("?x", "<p>", "?y"), scan("?x", "<q>", "?z")));
+  // A FILTER that is not part of the condition is applied to the group.
+  query =
       "SELECT * { ?x <p> ?y OPTIONAL { ?x <q> ?z FILTER(?y < ?z) "
-      "FILTER(?z > 3) } }",
-      h::QetWithWarnings(
-          {std::string{conditionMessage}},
-          h::OptionalJoin(
-              scan("?x", "<p>", "?y"),
-              h::Filter("?y < ?z",
-                        h::Filter("?z > 3", scan("?x", "<q>", "?z"))))));
-  // The same for an OPTIONAL that shares no variable with the left side, and
-  // for an OPTIONAL with an empty group.
-  expectWarning("SELECT * { ?x <p> ?y OPTIONAL { ?a <q> ?z FILTER(?y < ?z) } }",
-                conditionMessage);
-  expectWarning("SELECT * { ?x <p> ?y OPTIONAL { FILTER(?y < 5) } }",
-                conditionMessage);
-  // A group that only consists of a MINUS is planned like an empty group.
-  expectWarning(
-      "SELECT * { ?x <p> ?y OPTIONAL { MINUS { ?x <q> ?z } FILTER(?y != <a>) "
-      "} }",
-      conditionMessage);
-  // `?y` might be UNDEF in the group.
-  expectWarning(
+      "FILTER(?z > 3) } }";
+  expectCondition(query, {"?y < ?z"});
+  h::expect(query,
+            h::OptionalJoin(scan("?x", "<p>", "?y"),
+                            h::Filter("?z > 3", scan("?x", "<q>", "?z"))));
+  // Two FILTERs of the condition.
+  expectCondition(
+      "SELECT * { ?x <p> ?y OPTIONAL { ?x <q> ?z FILTER(?y < ?z) "
+      "FILTER(?y > 3) } }",
+      {"?y < ?z", "?y > 3"});
+  // `?y` might be UNDEF in the group, so it is a second join column, which
+  // might be UNDEF on the right side.
+  expectCondition(
       "SELECT * { ?x <p> ?y OPTIONAL { ?x <q> ?z OPTIONAL { ?z <r> ?y } "
       "FILTER(?y < 5) } }",
-      conditionMessage);
-  expectWarning(
+      {"?y < 5"});
+  expectCondition(
       "SELECT * { ?x <p> ?y OPTIONAL { VALUES ?y { 1 UNDEF } ?x <q> ?z "
       "FILTER(?y < ?z) } }",
-      conditionMessage);
-  // The left side is a previous OPTIONAL.
-  expectWarning(
+      {"?y < ?z"});
+  // The left side is a previous OPTIONAL, so `?z` might be UNDEF there.
+  expectCondition(
       "SELECT * { ?x <p> ?y OPTIONAL { ?x <q> ?z } OPTIONAL { ?x <r> ?w "
       "FILTER(?z < ?w) } }",
-      conditionMessage);
-  // Inside `GRAPH ?g`, the left side binds `?g`, but the group doesn't.
-  expectWarning(
-      "SELECT * { GRAPH ?g { ?x <p> ?y OPTIONAL { VALUES ?z { 1 } "
-      "FILTER(?g != <a>) } } }",
-      conditionMessage);
+      {"?z < ?w"});
+  // The join variable `?z` might be UNDEF on the left side.
+  expectCondition(
+      "SELECT * { ?x <p> ?y OPTIONAL { ?x <q> ?z } OPTIONAL { ?z <r> ?w "
+      "FILTER(?y < ?w) } }",
+      {"?y < ?w"});
+  // Two join columns, `?x` and `?p`.
+  expectCondition("SELECT * { ?x ?p ?y OPTIONAL { ?x ?p ?z FILTER(?y < ?z) } }",
+                  {"?y < ?z"});
   // A FILTER that can be replaced by a `SpatialJoin`, see the NOTE in
   // `QueryPlanner::applyRemainingFilters`. If `?y` doesn't occur in the group,
   // the `SpatialJoin` can't be completed there, so the FILTER is part of the
   // condition.
   std::string geof =
       "PREFIX geof: <http://www.opengis.net/def/function/geosparql/> ";
-  expectWarning(geof +
-                    "SELECT * { ?x <p> ?y OPTIONAL { ?x <q> ?b "
-                    "FILTER(geof:distance(?y, ?b) <= 0.5) } }",
-                conditionMessage);
-  expectWarning(geof +
-                    "SELECT * { ?x <p> ?y OPTIONAL { ?x <q> ?b . ?b <r> ?c "
-                    "FILTER(geof:distance(?y, ?b) <= 0.5) } }",
-                conditionMessage);
+  expectCondition(geof +
+                      "SELECT * { ?x <p> ?y OPTIONAL { ?x <q> ?b "
+                      "FILTER(geof:distance(?y, ?b) <= 0.5) } }",
+                  {"geof:distance(?y, ?b) <= 0.5"});
+  expectCondition(geof +
+                      "SELECT * { ?x <p> ?y OPTIONAL { ?x <q> ?b . ?b <r> ?c "
+                      "FILTER(geof:distance(?y, ?b) <= 0.5) } }",
+                  {"geof:distance(?y, ?b) <= 0.5"});
   // If `?y` occurs in the group, but might be UNDEF there, the `SpatialJoin`
   // can be completed in the group. Then the FILTER is evaluated on the content
-  // of the group like before, but without a warning.
+  // of the group like before, with a warning.
   auto qet = h::parseAndPlan(
       geof +
           "SELECT * { ?x <p> ?y OPTIONAL { ?x <q> ?b VALUES ?y { <a> UNDEF } "
           "FILTER(geof:distance(?y, ?b) <= 0.5) } }",
       ad_utility::testing::getQec());
   EXPECT_THAT(qet->getCacheKey(), HasSubstr("SpatialJoin"));
-  EXPECT_THAT(qet->getRootOperation()->collectWarnings(), ::testing::IsEmpty());
+  EXPECT_THAT(qet->getRootOperation()->collectWarnings(),
+              ::testing::ElementsAre(HasSubstr(spatialJoinMessage)));
+}
+
+// Test that the condition of an OPTIONAL that shares no variable with the
+// preceding patterns is applied to the group of the OPTIONAL with a warning,
+// also if the runtime parameter `optional-join-condition-enabled` is set,
+// because there is no `OptionalJoin` that could evaluate it.
+TEST(OptionalJoinConditionPlanning, conditionWithoutSharedVariable) {
+  auto enabled = enableOptionalJoinCondition();
+  // The FILTER of the condition is applied to the group after all other
+  // FILTERs, like before the condition was determined.
+  auto scan = h::IndexScanFromStrings;
+  h::expect(
+      "SELECT * { ?x <p> ?y OPTIONAL { ?a <q> ?z FILTER(?y < ?z) "
+      "FILTER(?z > 3) } }",
+      h::QetWithWarnings(
+          {std::string{noSharedVariableMessage}},
+          h::CartesianProductJoin(
+              scan("?x", "<p>", "?y"),
+              h::NeutralOptional(h::Filter(
+                  "?y < ?z", h::Filter("?z > 3", scan("?a", "<q>", "?z")))))));
+  // The same for an OPTIONAL with an empty group, and with a group that only
+  // consists of a MINUS, which is planned like an empty group.
+  expectWarning("SELECT * { ?x <p> ?y OPTIONAL { FILTER(?y < 5) } }",
+                noSharedVariableMessage);
+  expectWarning(
+      "SELECT * { ?x <p> ?y OPTIONAL { MINUS { ?x <q> ?z } FILTER(?y != <a>) "
+      "} }",
+      noSharedVariableMessage);
+  // Inside `GRAPH ?g`, the left side binds `?g`, but the group doesn't.
+  expectWarning(
+      "SELECT * { GRAPH ?g { ?x <p> ?y OPTIONAL { VALUES ?z { 1 } "
+      "FILTER(?g != <a>) } } }",
+      noSharedVariableMessage);
+}
+
+// Test that the condition of an OPTIONAL is applied to its group as a FILTER,
+// with a warning, if the runtime parameter `optional-join-condition-enabled`
+// is not set.
+TEST(OptionalJoinConditionPlanning, conditionIsAppliedToGroupIfDisabled) {
+  // The default value of the parameter.
+  ASSERT_FALSE(
+      getRuntimeParameter<&RuntimeParameters::optionalJoinConditionEnabled_>());
+  // The FILTER of the condition is applied to the group after the other
+  // FILTERs, and the `OptionalJoin` gets no condition.
+  auto scan = h::IndexScanFromStrings;
+  auto query =
+      "SELECT * { ?x <p> ?y OPTIONAL { ?x <q> ?z FILTER(?y < ?z) "
+      "FILTER(?z > 3) } }";
+  h::expect(query,
+            h::QetWithWarnings(
+                {std::string{parameterNotSetMessage}},
+                h::OptionalJoin(
+                    scan("?x", "<p>", "?y"),
+                    h::Filter("?y < ?z",
+                              h::Filter("?z > 3", scan("?x", "<q>", "?z"))))));
+  auto join = std::dynamic_pointer_cast<OptionalJoin>(
+      h::parseAndPlan(query, ad_utility::testing::getQec())
+          ->getRootOperation());
+  ASSERT_NE(join, nullptr);
+  EXPECT_FALSE(join->condition().has_value());
+  // An OPTIONAL without a shared variable gets the warning that names this
+  // reason, because the parameter would not change anything for it.
+  EXPECT_THAT(
+      getWarnings(
+          "SELECT * { ?x <p> ?y OPTIONAL { ?a <q> ?z FILTER(?y < ?z) } }"),
+      ::testing::ElementsAre(HasSubstr(noSharedVariableMessage)));
+}
+
+namespace {
+// Return a `QueryExecutionContext` with an index that contains `<s5>`, so that
+// a FILTER with `?x != <s5>` yields a prefilter for an index scan that is
+// sorted by `?x`.
+QueryExecutionContext* getQecWithS5() {
+  return ad_utility::testing::getQec(
+      "<s1> <p> 1 . <s1> <q> 2 . <s5> <p> 3 . <s5> <q> 1 .");
+}
+
+// Return true iff the `qet` contains an `IndexScan` that has been prefiltered
+// by a `Filter` above it. Such a scan is the only operation in these plans that
+// can't store its result in the cache, see `Operation::canResultBeCached`.
+bool containsPrefilteredIndexScan(const QueryExecutionTree& qet) {
+  const auto& operation = *qet.getRootOperation();
+  if (dynamic_cast<const IndexScan*>(&operation) != nullptr &&
+      !operation.canResultBeCached()) {
+    return true;
+  }
+  return ql::ranges::any_of(operation.getChildren(),
+                            [](const QueryExecutionTree* child) {
+                              return containsPrefilteredIndexScan(*child);
+                            });
+}
+}  // namespace
+
+// Test that the condition of an OPTIONAL is applied to its group if the
+// runtime parameter `optional-join-condition-enabled` is not set, also when the
+// FILTER of the condition replaces the index scan of the group by a prefiltered
+// one.
+//
+// NOTE: Then nothing holds the plan of the group without the FILTER anymore.
+// So far, the planner read the variables of the group from this plan after it
+// had been destroyed.
+TEST(OptionalJoinConditionPlanning, conditionWithPrefilterIsAppliedToGroup) {
+  // `?x != <s5>` yields a prefilter for the scan of `?x <q> ?z`, which is
+  // sorted by `?x`.
+  auto query =
+      "SELECT * { ?x <p> ?y OPTIONAL { ?x <q> ?z "
+      "FILTER(?x != <s5> && ?y < ?z) } }";
+  auto scan = h::IndexScanFromStrings;
+  h::expect(
+      query,
+      h::QetWithWarnings({std::string{parameterNotSetMessage}},
+                         h::OptionalJoin(scan("?x", "<p>", "?y"),
+                                         h::Filter("?x != <s5> && ?y < ?z",
+                                                   scan("?x", "<q>", "?z")))),
+      getQecWithS5());
+  EXPECT_TRUE(
+      containsPrefilteredIndexScan(*h::parseAndPlan(query, getQecWithS5())));
+}
+
+// Test that the condition of an OPTIONAL that shares no variable with the
+// preceding patterns is applied to its group, also when the FILTER of the
+// condition replaces the index scan of the group by a prefiltered one.
+//
+// NOTE: This is the same case as in `conditionWithPrefilterIsAppliedToGroup`.
+// The runtime parameter `optional-join-condition-enabled` is set to show that
+// it doesn't change anything for an OPTIONAL without a shared variable.
+TEST(OptionalJoinConditionPlanning,
+     conditionWithPrefilterWithoutSharedVariable) {
+  auto enabled = enableOptionalJoinCondition();
+  // `?a != <s5>` yields a prefilter for the scan of `?a <q> ?z`, which is
+  // sorted by `?a`.
+  auto query =
+      "SELECT * { ?x <p> ?y OPTIONAL { ?a <q> ?z "
+      "FILTER(?a != <s5> && ?y < ?z) } }";
+  auto scan = h::IndexScanFromStrings;
+  h::expect(query,
+            h::QetWithWarnings(
+                {std::string{noSharedVariableMessage}},
+                h::CartesianProductJoin(
+                    scan("?x", "<p>", "?y"),
+                    h::NeutralOptional(h::Filter("?a != <s5> && ?y < ?z",
+                                                 scan("?a", "<q>", "?z"))))),
+            getQecWithS5());
+  EXPECT_TRUE(
+      containsPrefilteredIndexScan(*h::parseAndPlan(query, getQecWithS5())));
 }
 
 // Test that a query is rejected if the argument of an `EXISTS` in a FILTER of
@@ -253,19 +438,50 @@ TEST(OptionalJoinConditionPlanning, existsThatDependsOnLeftSide) {
       existsMessage);
 }
 
-// Test the exact messages of the warning and of the exception.
+// Test that a query is rejected if the condition of an OPTIONAL, which the
+// `OptionalJoin` evaluates, contains an `EXISTS`, although the argument of the
+// `EXISTS` only uses variables of the OPTIONAL.
+TEST(OptionalJoinConditionPlanning, existsInConditionIsNotSupported) {
+  // `?y` makes the FILTER part of the condition, the `EXISTS` doesn't depend
+  // on the left side.
+  std::string query =
+      "SELECT * { ?x <p> ?y OPTIONAL { ?x <q> ?z "
+      "FILTER(?y < ?z || EXISTS { ?z <r> ?w }) } }";
+  // Without the runtime parameter, the condition is applied to the group, so
+  // the `EXISTS` is computed there as usual.
+  expectWarning(query, parameterNotSetMessage);
+  auto enabled = enableOptionalJoinCondition();
+  expectNotSupported(query, existsInConditionMessage);
+  // The same if the `EXISTS` is in the second of two FILTERs of the condition.
+  expectNotSupported(
+      "SELECT * { ?x <p> ?y OPTIONAL { ?x <q> ?z FILTER(?y < ?z) "
+      "FILTER(?y != ?z || EXISTS { ?z <r> ?w }) } }",
+      existsInConditionMessage);
+  // An OPTIONAL without a shared variable applies its condition to the group,
+  // so the `EXISTS` is computed there, too.
+  expectWarning(
+      "SELECT * { ?x <p> ?y OPTIONAL { ?a <q> ?z "
+      "FILTER(?y < ?z || EXISTS { ?z <r> ?w }) } }",
+      noSharedVariableMessage);
+  // In a FILTER of its own, the `EXISTS` is not part of the condition and is
+  // applied to the group.
+  auto qet = h::parseAndPlan(
+      "SELECT * { ?x <p> ?y OPTIONAL { ?x <q> ?z FILTER(?y < ?z) "
+      "FILTER EXISTS { ?z <r> ?w } } }",
+      ad_utility::testing::getQec());
+  auto join = std::dynamic_pointer_cast<OptionalJoin>(qet->getRootOperation());
+  ASSERT_NE(join, nullptr);
+  ASSERT_TRUE(join->condition().has_value());
+  EXPECT_EQ(join->condition()->getDescriptor(), "(?y < ?z)");
+}
+
+// Test the exact messages of the warnings and of the exception.
 TEST(OptionalJoinConditionPlanning, messages) {
-  // The messages name the FILTER and the variables that make it part of the
-  // condition, but not the other variables, each only once.
-  auto query = "SELECT * { ?x <p> ?y OPTIONAL { ?x <q> ?z FILTER(?y < ?z) } }";
-  EXPECT_THAT(
-      getWarnings(query),
-      ::testing::ElementsAre(
-          "The FILTER (?y < ?z) inside of an OPTIONAL uses ?y, which is bound "
-          "outside of the OPTIONAL but not always inside of it. The SPARQL "
-          "standard evaluates such a FILTER on the joined rows, which is not "
-          "supported yet, so QLever evaluates it on the content of the "
-          "OPTIONAL alone."));
+  // The warnings name the condition and the variables that make it part of
+  // the condition, but not the other variables, each only once, and the
+  // reason why the condition is evaluated on the content of the OPTIONAL.
+  //
+  // Without the runtime parameter.
   EXPECT_THAT(
       getWarnings("SELECT * { ?x <p> ?y . ?x <r> ?w OPTIONAL { ?x <q> ?z "
                   "FILTER(?y < ?w || ?y = ?z) } }"),
@@ -273,8 +489,37 @@ TEST(OptionalJoinConditionPlanning, messages) {
           "The FILTER (?y < ?w || ?y = ?z) inside of an OPTIONAL uses ?y, ?w, "
           "which are bound outside of the OPTIONAL but not always inside of "
           "it. The SPARQL standard evaluates such a FILTER on the joined rows, "
-          "which is not supported yet, so QLever evaluates it on the content "
-          "of the OPTIONAL alone."));
+          "which QLever only does if the runtime parameter "
+          "`optional-join-condition-enabled` is set, so QLever evaluates it on "
+          "the content of the OPTIONAL alone."));
+  auto enabled = enableOptionalJoinCondition();
+  // An OPTIONAL without a shared variable.
+  EXPECT_THAT(
+      getWarnings(
+          "SELECT * { ?x <p> ?y OPTIONAL { ?a <q> ?z FILTER(?y < ?z) } }"),
+      ::testing::ElementsAre(
+          "The FILTER (?y < ?z) inside of an OPTIONAL uses ?y, which is bound "
+          "outside of the OPTIONAL but not always inside of it. The SPARQL "
+          "standard evaluates such a FILTER on the joined rows, which QLever "
+          "doesn't do yet for an OPTIONAL that shares no variable with the "
+          "patterns before it, so QLever evaluates it on the content of the "
+          "OPTIONAL alone."));
+  // A FILTER that is computed by a `SpatialJoin` in the group, see
+  // `conditionIsPassedToOptionalJoin`.
+  EXPECT_THAT(
+      getWarnings("PREFIX geof: <http://www.opengis.net/def/function/"
+                  "geosparql/> SELECT * { ?x <p> ?y OPTIONAL { ?x <q> ?b "
+                  "VALUES ?y { <a> UNDEF } FILTER(geof:distance(?y, ?b) <= "
+                  "0.5) } }"),
+      ::testing::ElementsAre(
+          "The FILTER (geof:distance(?y, ?b) <= 0.5) inside of an OPTIONAL "
+          "uses ?y, which is bound outside of the OPTIONAL but not always "
+          "inside of it. The SPARQL standard evaluates such a FILTER on the "
+          "joined rows, which QLever doesn't do if it computes the FILTER with "
+          "a spatial join, so QLever evaluates it on the content of the "
+          "OPTIONAL alone."));
+  // The message for an EXISTS names the FILTER and the variables that are
+  // bound outside of the OPTIONAL.
   AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
       h::parseAndPlan("SELECT * { ?x <p> ?y OPTIONAL { ?x <q> ?z FILTER EXISTS "
                       "{ ?z <r> ?y } } }",
@@ -284,5 +529,26 @@ TEST(OptionalJoinConditionPlanning, messages) {
           "EXISTS that uses ?y, which is bound outside of the OPTIONAL but not "
           "always inside of it. The SPARQL standard evaluates such an EXISTS "
           "on the joined rows, which is not supported yet."),
+      NotSupportedException);
+  // With two such variables, the message for an EXISTS names both.
+  AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
+      h::parseAndPlan("SELECT * { ?x <p> ?y . ?x <s> ?w OPTIONAL { ?x <q> ?z "
+                      "FILTER EXISTS { ?y <r> ?w } } }",
+                      ad_utility::testing::getQec()),
+      ::testing::HasSubstr("contains an EXISTS that uses ?y, ?w, which are "
+                           "bound outside of the OPTIONAL"),
+      NotSupportedException);
+  // The message for an `EXISTS` in the condition names the FILTER.
+  AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
+      h::parseAndPlan("SELECT * { ?x <p> ?y OPTIONAL { ?x <q> ?z "
+                      "FILTER(?y < ?z || EXISTS { ?z <r> ?w }) } }",
+                      ad_utility::testing::getQec()),
+      ::testing::EndsWith(
+          "The FILTER (?y < ?z || EXISTS { ?z <r> ?w }) inside of an OPTIONAL "
+          "uses a variable that is bound outside of the OPTIONAL but not "
+          "always inside of it, and it contains an EXISTS. The SPARQL "
+          "standard evaluates such a FILTER, including the EXISTS, on the "
+          "joined rows, which is not supported yet for a FILTER with an "
+          "EXISTS."),
       NotSupportedException);
 }
