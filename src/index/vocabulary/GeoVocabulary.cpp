@@ -30,6 +30,7 @@
 #include "util/Exception.h"
 #include "util/File.h"
 #include "util/GlobalExecutor.h"
+#include "util/jthread.h"
 #include "util/memorySize/MemorySize.h"
 
 using ad_utility::GeometryInfo;
@@ -838,6 +839,95 @@ std::optional<ParsedGeometry> GeoVocabulary<V>::getParsedGeometry(
   std::string bytes(numBytes, '\0');
   parsedGeometriesFile_.read(bytes.data(), numBytes, offset + sizeof(numBytes));
   return ParsedGeometry::fromBytes(bytes);
+}
+
+// ____________________________________________________________________________
+template <typename V>
+void GeoVocabulary<V>::regenerateParsedGeometries(const std::string& filename,
+                                                  size_t numThreads) const {
+  AD_CONTRACT_CHECK(geoInfoFile_.isOpen() && numThreads > 0);
+  AD_CONTRACT_CHECK(
+      geoInfoVersion_ == ad_utility::GEOMETRY_INFO_VERSION &&
+          !isOldServingFile_,
+      "The parsed geometries can only be regenerated for an index with the "
+      "current geometry info version");
+  auto parsedGeometryOffset = [](const GeometryInfoBuffer& record) {
+    return record == invalidGeoInfoBuffer
+               ? int64_t{-1}
+               : absl::bit_cast<GeometryInfo>(record).getParsedGeometryOffset();
+  };
+  // Call `action(firstPosition, records)` for all records in chunks.
+  auto forEachChunkOfRecords = [this](const auto& action) {
+    const size_t chunkSize = 1'000'000;
+    std::vector<GeometryInfoBuffer> records;
+    for (uint64_t first = 0; first < size(); first += chunkSize) {
+      records.resize(std::min<uint64_t>(chunkSize, size() - first));
+      geoInfoFile_.read(records.data(), records.size() * geoInfoOffset,
+                        geoInfoHeader + first * geoInfoOffset);
+      action(first, records);
+    }
+  };
+
+  // The positions of the words that have a parsed geometry so far.
+  std::vector<uint64_t> positions;
+  forEachChunkOfRecords([&](uint64_t first, const auto& records) {
+    for (size_t i = 0; i < records.size(); ++i) {
+      if (parsedGeometryOffset(records[i]) >= 0) {
+        positions.push_back(first + i);
+      }
+    }
+  });
+  AD_LOG_INFO << "Regenerating the parsed geometries of " << positions.size()
+              << " of the " << size() << " WKT literals" << std::endl;
+
+  // Parse these words again with `numThreads` threads and remember the new
+  // offsets (-1 if a word yields no parsed geometry anymore).
+  const std::string newFilename = absl::StrCat(filename, ".new");
+  ParsedGeometriesWriter writer{newFilename, 1};
+  std::vector<int64_t> newOffsets(positions.size(), -1);
+  std::atomic<size_t> next = 0;
+  {
+    std::vector<ad_utility::JThread> threads;
+    for (size_t t = 0; t < numThreads; ++t) {
+      threads.emplace_back([&]() {
+        for (size_t i = next++; i < positions.size(); i = next++) {
+          std::string word{literals_[positions[i]]};
+          auto info = geoInfoAtPosition(positions[i]);
+          if (info.has_value()) {
+            info.value().setParsedGeometryOffset(-1);
+            writer.store(word, info);
+            newOffsets[i] = info.value().getParsedGeometryOffset();
+          }
+          if ((i + 1) % 1'000'000 == 0) {
+            AD_LOG_INFO << "Parsed geometries regenerated: " << (i + 1)
+                        << std::endl;
+          }
+        }
+      });
+    }
+  }
+  writer.finish();
+
+  // Write the geo info with the new offsets.
+  ad_utility::File newGeoInfoFile{getGeoInfoFilename(newFilename), "w"};
+  newGeoInfoFile.write(&ad_utility::GEOMETRY_INFO_VERSION, geoInfoHeader);
+  size_t nextPosition = 0;
+  forEachChunkOfRecords([&](uint64_t first, auto& records) {
+    for (; nextPosition < positions.size() &&
+           positions[nextPosition] < first + records.size();
+         ++nextPosition) {
+      auto& record = records[positions[nextPosition] - first];
+      auto info = absl::bit_cast<GeometryInfo>(record);
+      info.setParsedGeometryOffset(newOffsets[nextPosition]);
+      record = absl::bit_cast<GeometryInfoBuffer>(info);
+    }
+    newGeoInfoFile.write(records.data(), records.size() * geoInfoOffset);
+  });
+  newGeoInfoFile.close();
+  AD_LOG_INFO << "Wrote " << getParsedGeometriesFilename(newFilename) << " and "
+              << getGeoInfoFilename(newFilename) << ", "
+              << ql::ranges::count(newOffsets, -1)
+              << " of the words have no parsed geometry anymore" << std::endl;
 }
 
 // Explicit template instantiations

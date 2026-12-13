@@ -1094,6 +1094,9 @@ if (NOT EMSCRIPTEN)
 
     add_executable(PrintIndexVersionMain src/PrintIndexVersionMain.cpp)
     qlever_target_link_libraries(PrintIndexVersionMain qlever_util)
+
+    add_executable(qlever-regenerate-parsed-geometries src/RegenerateParsedGeometriesMain.cpp)
+    qlever_target_link_libraries(qlever-regenerate-parsed-geometries index ${CMAKE_THREAD_LIBS_INIT})
 endif()
 
 if (NOT EMSCRIPTEN)
