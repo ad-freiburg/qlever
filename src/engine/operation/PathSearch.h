@@ -148,6 +148,10 @@ struct PathSearchConfiguration {
       os << "  " << edgeProperty.toSparql() << '\n';
     }
 
+    os << "Cartesian: " << cartesian_ << '\n';
+    if (numPathsPerTarget_.has_value()) {
+      os << "NumPathsPerTarget: " << numPathsPerTarget_.value() << '\n';
+    }
     if (maxDepth_.has_value()) {
       os << "MaxDepth: " << maxDepth_.value() << '\n';
     }
