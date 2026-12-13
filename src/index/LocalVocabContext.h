@@ -69,6 +69,13 @@ class LocalVocabContext {
   // vocabulary.
   virtual bool hasSecondaryVocabulary() const = 0;
 
+  // Return true iff the vocabulary of this index stores some of its words
+  // separately from all the others (see `SplitVocabulary`, which does this for
+  // the WKT literals). Like for a secondary vocabulary, the order of the
+  // positions in the vocabulary is then not the order of the words, see
+  // `LocalVocabEntry::compareThreeWay`.
+  virtual bool hasSplitVocabulary() const = 0;
+
   // Look up `word` in the secondary vocabulary of this index (see
   // `index/vocabulary/SecondaryVocabulary.h`). Return `std::nullopt` if it is
   // not contained there, and in particular also if the index has no secondary
