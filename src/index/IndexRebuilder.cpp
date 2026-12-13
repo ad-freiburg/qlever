@@ -39,6 +39,7 @@
 #include "index/IndexRebuilderImpl.h"
 #include "index/LocalVocabEntry.h"
 #include "index/Permutation.h"
+#include "index/vocabulary/PolymorphicVocabulary.h"
 #include "util/CancellationHandle.h"
 #include "util/ConcurrencyLimitedExecutor.h"
 #include "util/Exception.h"
@@ -158,9 +159,7 @@ std::tuple<InsertionPositions, LocalVocabMapping> materializeLocalVocab(
   auto denseInfo = insertInfo |
                    ql::views::transform(&InsertionInfo::insertionPosition_) |
                    ::ranges::to<std::vector>;
-  return std::make_tuple(
-      InsertionPositions{std::move(denseInfo), vocab.subVocabularyBitMask()},
-      std::move(localVocabMapping));
+  return std::make_tuple(std::move(denseInfo), std::move(localVocabMapping));
 }
 
 // _____________________________________________________________________________
@@ -174,24 +173,37 @@ BlankNodeBlocks flattenBlankNodeBlocks(const OwnedBlocks& ownedBlocks) {
 
 // _____________________________________________________________________________
 namespace {
-// Compute how many of the `insertionPositions` are not larger than `value`.
-size_t computeNumPositionsUpTo(VocabIndex value,
-                               const InsertionPositions& insertionPositions) {
-  const auto& positions = insertionPositions.positions();
+// Return the number of `insertionPositions` that are not larger than `value`.
+size_t numInsertionsUpTo(VocabIndex value,
+                         const InsertionPositions& insertionPositions) {
   return ql::ranges::distance(
-      positions.begin(),
-      ql::ranges::upper_bound(positions, value, std::less{}));
+      insertionPositions.begin(),
+      ql::ranges::upper_bound(insertionPositions, value, std::less{}));
 }
 
-// Return the new `Id` of `value`, given that `numPositionsUpTo` of the
-// `insertionPositions` are not larger than `value`. The offset that is added
-// to `value` only counts the positions in the underlying vocabulary of `value`
-// (see `InsertionPositions`).
-Id applyOffset(VocabIndex value, size_t numPositionsUpTo,
-               const InsertionPositions& insertionPositions) {
-  size_t offset =
-      numPositionsUpTo -
-      insertionPositions.numPositionsInPreviousSubVocabularies(value);
+// Return the number of `insertionPositions` that belong to another vocabulary
+// than `value`, namely to one of the underlying vocabularies of a split
+// vocabulary that come before the one of `value`. For a vocabulary that is not
+// split, and for the first underlying vocabulary, this is zero.
+//
+// NOTE: Each underlying vocabulary numbers its words on its own, so these
+// insertions must not shift the index of `value`.
+size_t numInsertionsIntoPreviousVocabularies(
+    VocabIndex value, const InsertionPositions& insertionPositions) {
+  uint64_t firstIndexOfVocabulary =
+      value.get() & PolymorphicVocabulary::splitVocabularyMarkerBitMask;
+  if (firstIndexOfVocabulary == 0) [[likely]] {
+    return 0;
+  }
+  return ql::ranges::distance(
+      insertionPositions.begin(),
+      ql::ranges::lower_bound(insertionPositions,
+                              VocabIndex::make(firstIndexOfVocabulary),
+                              std::less{}));
+}
+
+// Apply `offset` to `value` and return the new `Id` resulting from this.
+Id applyOffset(VocabIndex value, size_t offset) {
   return Id::makeFromVocabIndex(VocabIndex::make(value.get() + offset));
 }
 }  // namespace
@@ -202,8 +214,9 @@ Id remapVocabId(Id original, const InsertionPositions& insertionPositions) {
       original.getDatatype() == Datatype::VocabIndex,
       "Only ids resembling a vocab index can be remapped with this function.");
   auto value = original.getVocabIndex();
-  return applyOffset(value, computeNumPositionsUpTo(value, insertionPositions),
-                     insertionPositions);
+  return applyOffset(value, numInsertionsUpTo(value, insertionPositions) -
+                                numInsertionsIntoPreviousVocabularies(
+                                    value, insertionPositions));
 }
 
 // _____________________________________________________________________________
@@ -212,13 +225,13 @@ Id remapVocabId(Id original, const InsertionPositions& insertionPositions,
   AD_EXPENSIVE_CHECK(
       original.getDatatype() == Datatype::VocabIndex,
       "Only ids resembling a vocab index can be remapped with this function.");
-  const auto& positions = insertionPositions.positions();
-  AD_EXPENSIVE_CHECK(hint <= positions.size(),
+  AD_EXPENSIVE_CHECK(hint <= insertionPositions.size(),
                      "Hint must be a valid index into the insertion positions "
                      "or equal to its size.");
   auto value = original.getVocabIndex();
-  auto isUpperBound = [value, &positions](size_t candidate) {
-    return candidate == positions.size() || positions[candidate] > value;
+  auto isUpperBound = [value, &insertionPositions](size_t candidate) {
+    return candidate == insertionPositions.size() ||
+           insertionPositions[candidate] > value;
   };
 
   // Update `hint` to the correct upper bound for `value`. Avoid writing `hint`
@@ -242,10 +255,11 @@ Id remapVocabId(Id original, const InsertionPositions& insertionPositions,
     }
 
     // Fallback and write the hint for the next iteration.
-    hint = computeNumPositionsUpTo(value, insertionPositions);
+    hint = numInsertionsUpTo(value, insertionPositions);
   }();
 
-  return applyOffset(value, hint, insertionPositions);
+  return applyOffset(value, hint - numInsertionsIntoPreviousVocabularies(
+                                       value, insertionPositions));
 }
 
 // _____________________________________________________________________________
@@ -293,7 +307,7 @@ ad_utility::InputRangeTypeErased<IdTableStatic<0>> readIndexAndRemap(
     const BlankNodeBlocks& blankNodeBlocks, uint64_t minBlankNodeIndex,
     const ad_utility::SharedCancellationHandle& cancellationHandle,
     ql::span<const ColumnIndex> additionalColumns, qlever::Executor executor) {
-  AD_CORRECTNESS_CHECK(ql::ranges::is_sorted(insertionPositions.positions()));
+  AD_CORRECTNESS_CHECK(ql::ranges::is_sorted(insertionPositions));
   AD_CORRECTNESS_CHECK(ql::ranges::is_sorted(blankNodeBlocks));
   Permutation::ScanSpecAndBlocks scanSpecAndBlocks{
       ScanSpecification{std::nullopt, std::nullopt, std::nullopt},
@@ -467,6 +481,7 @@ indexRebuilder::IndexRebuildMapping materializeToIndex(
     qlever::Executor executor, const std::string& logFileName) {
   using namespace indexRebuilder;
   AD_CONTRACT_CHECK(!logFileName.empty(), "Log file name must not be empty");
+
   // All the work of the rebuild on the `executor` (the scans of the old
   // permutations and the writers of the new ones) shares a single limit, see
   // the runtime parameter `rebuild-index-max-num-threads`.

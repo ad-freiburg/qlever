@@ -127,7 +127,7 @@ TEST(IndexRebuilder, materializeEmptyLocalVocab) {
   auto getId = ad_utility::testing::makeGetId(oldIndex);
   auto [insertionPositions, localVocabMapping] =
       materializeLocalVocab({}, oldIndex.getVocab(), vocabPrefix);
-  EXPECT_THAT(insertionPositions.positions(), ::testing::ElementsAre());
+  EXPECT_THAT(insertionPositions, ::testing::ElementsAre());
   EXPECT_THAT(localVocabMapping, ::testing::UnorderedElementsAre());
 
   for (const auto& suffix : getVocabSuffixesForType(type.value())) {
@@ -176,7 +176,7 @@ TEST(IndexRebuilder, materializeLocalVocab) {
   auto [insertionPositions, localVocabMapping] =
       materializeLocalVocab(entries, oldIndex.getVocab(), vocabPrefix);
   EXPECT_THAT(
-      insertionPositions.positions(),
+      insertionPositions,
       ::testing::ElementsAre(
           c.getVocabIndex(), e.getVocabIndex(), g.getVocabIndex(),
           Id::fromBits(h.positionInVocab().upperBound_.get()).getVocabIndex(),
@@ -263,7 +263,7 @@ TEST(IndexRebuilder, materializeLocalVocabProgressBatches) {
                             [&reportedBatches](size_t numWords) {
                               reportedBatches.push_back(numWords);
                             });
-  EXPECT_EQ(insertionPositions.positions().size(), numEntries);
+  EXPECT_EQ(insertionPositions.size(), numEntries);
   EXPECT_EQ(localVocabMapping.size(), numEntries);
   ASSERT_GE(reportedBatches.size(), 2u);
   EXPECT_EQ(reportedBatches.front(), batchSize);
@@ -284,8 +284,8 @@ TEST(IndexRebuilder, flattenBlankNodeBlocks) {
 
 // _____________________________________________________________________________
 TEST(IndexRebuilder, remapVocabId) {
-  InsertionPositions insertionPositionsA{std::vector{
-      VocabIndex::make(3), VocabIndex::make(5), VocabIndex::make(7)}};
+  std::vector insertionPositionsA{VocabIndex::make(3), VocabIndex::make(5),
+                                  VocabIndex::make(7)};
 
   EXPECT_EQ(remapVocabId(V(0), insertionPositionsA), V(0));
   EXPECT_EQ(remapVocabId(V(1), insertionPositionsA), V(1));
@@ -297,8 +297,7 @@ TEST(IndexRebuilder, remapVocabId) {
   EXPECT_EQ(remapVocabId(V(7), insertionPositionsA), V(10));
   EXPECT_EQ(remapVocabId(V(8), insertionPositionsA), V(11));
 
-  InsertionPositions insertionPositionsB{
-      std::vector{VocabIndex::make(0), VocabIndex::make(1)}};
+  std::vector insertionPositionsB{VocabIndex::make(0), VocabIndex::make(1)};
   EXPECT_EQ(remapVocabId(V(0), insertionPositionsB), V(1));
   EXPECT_EQ(remapVocabId(V(1), insertionPositionsB), V(3));
   EXPECT_EQ(remapVocabId(V(2), insertionPositionsB), V(4));
@@ -310,8 +309,8 @@ TEST(IndexRebuilder, remapVocabId) {
 // production call site does it) and across non-monotone inputs to verify that
 // it self-corrects.
 TEST(IndexRebuilder, remapVocabIdHinted) {
-  InsertionPositions insertionPositionsA{std::vector{
-      VocabIndex::make(3), VocabIndex::make(5), VocabIndex::make(7)}};
+  std::vector insertionPositionsA{VocabIndex::make(3), VocabIndex::make(5),
+                                  VocabIndex::make(7)};
 
   size_t hint = 0;
   // Monotone forward sweep.
@@ -347,8 +346,7 @@ TEST(IndexRebuilder, remapVocabIdHinted) {
   EXPECT_EQ(3, hint);
 
   // Independent insertion-position vector with a fresh hint.
-  InsertionPositions insertionPositionsB{
-      std::vector{VocabIndex::make(0), VocabIndex::make(1)}};
+  std::vector insertionPositionsB{VocabIndex::make(0), VocabIndex::make(1)};
   size_t hintB = 0;
   EXPECT_EQ(remapVocabId(V(0), insertionPositionsB, hintB), V(1));
   EXPECT_EQ(1, hintB);
@@ -358,7 +356,7 @@ TEST(IndexRebuilder, remapVocabIdHinted) {
   EXPECT_EQ(2, hintB);
 
   // Empty insertion positions: every id is unchanged regardless of pattern.
-  InsertionPositions insertionPositionsEmpty;
+  std::vector<VocabIndex> insertionPositionsEmpty;
   size_t hintE = 0;
   EXPECT_EQ(remapVocabId(V(0), insertionPositionsEmpty, hintE), V(0));
   EXPECT_EQ(0, hintE);
@@ -366,6 +364,35 @@ TEST(IndexRebuilder, remapVocabIdHinted) {
   EXPECT_EQ(0, hintE);
   EXPECT_EQ(remapVocabId(V(7), insertionPositionsEmpty, hintE), V(7));
   EXPECT_EQ(0, hintE);
+}
+
+// Test that for a split vocabulary, `remapVocabId` (both overloads) shifts an
+// `Id` only by the insertions into its own underlying vocabulary.
+TEST(IndexRebuilder, remapVocabIdForSplitVocabulary) {
+  // Two insertions into the first underlying vocabulary (before the words 1
+  // and 4) and one into the second (before its word 1).
+  uint64_t marker = PolymorphicVocabulary::splitVocabularyMarkerBitMask;
+  std::vector insertionPositions{VocabIndex::make(1), VocabIndex::make(4),
+                                 VocabIndex::make(marker | 1)};
+
+  // The words of the first vocabulary are shifted as without a split.
+  size_t hint = 0;
+  EXPECT_EQ(remapVocabId(V(0), insertionPositions), V(0));
+  EXPECT_EQ(remapVocabId(V(0), insertionPositions, hint), V(0));
+  EXPECT_EQ(remapVocabId(V(5), insertionPositions), V(7));
+  EXPECT_EQ(remapVocabId(V(5), insertionPositions, hint), V(7));
+
+  // The words of the second vocabulary are only shifted by its one insertion.
+  EXPECT_EQ(remapVocabId(V(marker | 0), insertionPositions), V(marker | 0));
+  EXPECT_EQ(remapVocabId(V(marker | 0), insertionPositions, hint),
+            V(marker | 0));
+  EXPECT_EQ(remapVocabId(V(marker | 1), insertionPositions), V(marker | 2));
+  EXPECT_EQ(remapVocabId(V(marker | 1), insertionPositions, hint),
+            V(marker | 2));
+
+  // The hinted overload is also correct when going back to the first
+  // vocabulary.
+  EXPECT_EQ(remapVocabId(V(2), insertionPositions, hint), V(3));
 }
 
 // _____________________________________________________________________________
@@ -456,8 +483,8 @@ TEST(IndexRebuilder, readIndexAndRemap) {
       {Id::makeFromLocalVocabIndex(vocabEntries.at(1)).getBits(),
        Id::makeFromVocabIndex(VocabIndex::make(5))}};
 
-  InsertionPositions insertionPositions{
-      std::vector{VocabIndex::make(1), VocabIndex::make(4)}};
+  std::vector<VocabIndex> insertionPositions{VocabIndex::make(1),
+                                             VocabIndex::make(4)};
   std::vector<uint64_t> blankNodeBlocks{rawBlocks.at(0).blockIndices_.at(0)};
   uint64_t minBlankNodeIndex = 1;
   std::vector<ColumnIndex> additionalColumns{
@@ -564,7 +591,7 @@ TEST(IndexRebuilder, createPermutationWriterTask) {
   auto state =
       index.deltaTriplesManager().getCurrentLocatedTriplesSharedState();
   ad_utility::HashMap<Id::T, Id> localVocabMapping;
-  InsertionPositions insertionPositions;
+  std::vector<VocabIndex> insertionPositions;
   std::vector<uint64_t> blankNodeBlocks;
   auto task = createPermutationWriterTask(
       newIndex, index.getImpl().getPermutation(Permutation::Enum::PSO),
@@ -875,6 +902,77 @@ TEST(IndexRebuilder, materializeToIndexKeepsGeoPointEncoding) {
   EXPECT_NEAR(north.getLng(), 7.8, 1e-6);
 }
 
+// Test that rebuilding an index with a split vocabulary keeps the geometries of
+// the old index intact when new geometries and new other words were inserted
+// (regression test for issue #4178).
+TEST(IndexRebuilder, materializeToIndexWithSplitVocabulary) {
+  // The names of the index and of the rebuilt index.
+  std::string sourceIndexName = gtestCurrentTestName();
+  std::string baseFolder = absl::StrCat(sourceIndexName, "-new");
+  std::string newIndexName = baseFolder + "/index";
+
+  // An index with two geometries that are stored in the vocabulary (unlike
+  // points, which are encoded directly in the `Id`).
+  auto wkt = [](std::string_view coordinates) {
+    return absl::StrCat(
+        "\"LINESTRING(", coordinates,
+        ")\"^^<http://www.opengis.net/ont/geosparql#wktLiteral>");
+  };
+  ad_utility::testing::TestIndexConfig config{absl::StrCat(
+      "<s1> <p> ", wkt("1 1,1 0"), " . <s3> <p> ", wkt("3 3,3 0"), " .")};
+  config.vocabularyType = ad_utility::VocabularyType{
+      ad_utility::VocabularyType::Enum::OnDiskCompressedGeoSplit};
+  auto index =
+      ad_utility::testing::makeTestIndex(sourceIndexName, std::move(config));
+
+  // Insert a triple with a new subject and a new geometry that lies between
+  // the two others, and rebuild the index.
+  auto cancellationHandle =
+      std::make_shared<ad_utility::SharedCancellationHandle::element_type>();
+  LocalVocab localVocab = makeLocalVocab();
+  auto toLocalId = [&localVocab, &index](std::string word) {
+    return Id::makeFromLocalVocabIndex(localVocab.getIndexAndAddIfNotContained(
+        ad_utility::testing::localVocabEntryFromStringRepresentation(
+            std::move(word), index.getLocalVocabContext())));
+  };
+  auto toId = [&index](std::string_view iriref) {
+    return toValueId(
+               TripleComponent{
+                   ad_utility::triple_component::Iri::fromIriref(iriref)},
+               index)
+        .value();
+  };
+  index.deltaTriplesManager().modify<void>([&](DeltaTriples& deltaTriples) {
+    deltaTriples.insertTriples(
+        cancellationHandle,
+        {IdTriple<0>{std::array{toLocalId("<s0>"), toId("<p>"),
+                                toLocalId(wkt("2 2,2 0")),
+                                toId(DEFAULT_GRAPH_IRI)}}});
+  });
+  auto [state, vocab, blankNodes] =
+      index.deltaTriplesManager()
+          .getCurrentLocatedTriplesSharedStateWithVocab();
+  ql::filesystem::create_directory(baseFolder);
+  absl::Cleanup removeIndexFiles{
+      [&baseFolder] { ql::filesystem::remove_all(baseFolder); }};
+  qlever::materializeToIndex(index.getImpl(), newIndexName, state, vocab,
+                             blankNodes, cancellationHandle, executor(),
+                             newIndexName + ".log");
+
+  // The objects of the rebuilt index are the three geometries in their order
+  // (the first and the last one are those of the old index).
+  IndexImpl newIndex{ad_utility::makeUnlimitedAllocator<Id>()};
+  newIndex.createFromOnDiskIndex(newIndexName, false);
+  const auto& blocks =
+      newIndex.getPermutation(Permutation::OSP).metaData().blockData();
+  auto toString = [&newIndex](Id id) {
+    return std::string{newIndex.indexToString(id.getVocabIndex())};
+  };
+  EXPECT_EQ(toString(blocks.front().firstTriple_.col0Id_), wkt("1 1,1 0"));
+  EXPECT_EQ(toString(blocks.back().lastTriple_.col0Id_), wkt("3 3,3 0"));
+  EXPECT_EQ(newIndex.numTriples().normal, 3);
+}
+
 // _____________________________________________________________________________
 TEST(IndexRebuilder, materializeToIndexNoLogFileName) {
   auto cancellationHandle =
@@ -893,16 +991,16 @@ TEST(IndexRebuilder, materializeToIndexNoLogFileName) {
                ad_utility::Exception);
 }
 
-// Test that with several underlying vocabularies (see `SplitVocabulary`), the
-// index of a word only grows by the number of words that are inserted before
-// it into its own underlying vocabulary, and that with a geo cell grid, the
-// grid cell in the bits above the position stays as it is. The end-to-end test
-// for the rebuild of such an index is
+// Test that with a geo cell grid, the index of a WKT literal only grows by the
+// number of WKT literals that are inserted before it, and that its grid cell
+// in the bits above the position stays as it is (see
+// `remapVocabIdForSplitVocabulary` for the case without a grid). The end-to-end
+// test for the rebuild of such an index is
 // `LibQlever.rebuildIndexWithGeoVocabulary`.
-TEST(IndexRebuilder, remapVocabIdWithSubVocabularies) {
-  // The topmost bit of an index says to which of two underlying vocabularies
-  // the word belongs.
-  constexpr uint64_t mask = uint64_t{1} << (ValueId::numVocabIndexBits - 1);
+TEST(IndexRebuilder, remapVocabIdWithGeoCellGrid) {
+  // The marker bit of an index says to which of the two underlying
+  // vocabularies the word belongs.
+  constexpr uint64_t mask = PolymorphicVocabulary::splitVocabularyMarkerBitMask;
   auto I = [](uint64_t index) { return VocabIndex::make(index); };
   // The indices of the second vocabulary additionally have a cell in the bits
   // from 20 on.
@@ -918,7 +1016,7 @@ TEST(IndexRebuilder, remapVocabIdWithSubVocabularies) {
                             AD_CURRENT_SOURCE_LOC()) {
     auto trace = generateLocationTrace(location);
     EXPECT_EQ(remapVocabId(V(oldIndex), insertionPositions), V(newIndex));
-    for (size_t i = 0; i <= insertionPositions.positions().size(); ++i) {
+    for (size_t i = 0; i <= insertionPositions.size(); ++i) {
       size_t hint = i;
       EXPECT_EQ(remapVocabId(V(oldIndex), insertionPositions, hint),
                 V(newIndex));
@@ -929,9 +1027,8 @@ TEST(IndexRebuilder, remapVocabIdWithSubVocabularies) {
   // which has the index 9) and four in the second: one before the first word,
   // two before the word at position 2 (which is the first word of cell 7, the
   // new words can be in any cell from 3 to 7), and one after the last word.
-  InsertionPositions both{std::vector{I(3), I(10), I(10), I(G(3, 0)),
-                                      I(G(7, 2)), I(G(7, 2)), I(G(9, 5))},
-                          mask};
+  InsertionPositions both{I(3),       I(10),      I(10),     I(G(3, 0)),
+                          I(G(7, 2)), I(G(7, 2)), I(G(9, 5))};
   expectRemap(both, 0, 0);
   expectRemap(both, 2, 2);
   expectRemap(both, 3, 4);
@@ -943,14 +1040,14 @@ TEST(IndexRebuilder, remapVocabIdWithSubVocabularies) {
   expectRemap(both, G(8, 4), G(8, 7));
 
   // New words only in the first vocabulary leave the second one unchanged.
-  InsertionPositions onlyFirst{std::vector{I(0), I(3)}, mask};
+  InsertionPositions onlyFirst{I(0), I(3)};
   expectRemap(onlyFirst, 0, 1);
   expectRemap(onlyFirst, 3, 5);
   expectRemap(onlyFirst, G(0, 0), G(0, 0));
   expectRemap(onlyFirst, G(7, 3), G(7, 3));
 
   // New words only in the second vocabulary leave the first one unchanged.
-  InsertionPositions onlySecond{std::vector{I(G(3, 1)), I(G(8, 4))}, mask};
+  InsertionPositions onlySecond{I(G(3, 1)), I(G(8, 4))};
   expectRemap(onlySecond, 0, 0);
   expectRemap(onlySecond, 9, 9);
   expectRemap(onlySecond, G(3, 0), G(3, 0));
@@ -958,14 +1055,9 @@ TEST(IndexRebuilder, remapVocabIdWithSubVocabularies) {
   expectRemap(onlySecond, G(8, 4), G(8, 6));
 
   // No new words at all.
-  InsertionPositions none{std::vector<VocabIndex>{}, mask};
+  InsertionPositions none;
   expectRemap(none, 5, 5);
   expectRemap(none, G(7, 3), G(7, 3));
-
-  // Without the mask, all the indices are indices of a single vocabulary.
-  InsertionPositions single{std::vector{I(3), I(G(3, 0))}};
-  expectRemap(single, 3, 4);
-  expectRemap(single, G(3, 0), G(3, 2));
 }
 
 namespace {

@@ -66,6 +66,13 @@ class PolymorphicVocabulary {
   Variant vocab_;
 
  public:
+  // The bits of an index that say which of the underlying vocabularies of a
+  // split vocabulary (see `SplitVocabulary`) a word belongs to. The indices of
+  // each underlying vocabulary start at zero in the remaining bits. For all
+  // the other vocabularies, these bits are zero for every index.
+  static constexpr uint64_t splitVocabularyMarkerBitMask =
+      OnDiskCompressedGeoSplit::markerBitMask;
+
   // Read a vocabulary with the given `type` from the file with the `filename`.
   // A vocabulary with the corresponding `type` must have been previously
   // written to that file.
@@ -121,19 +128,6 @@ class PolymorphicVocabulary {
               NeverProvidesGeometryInfo<std::decay_t<decltype(vocab)>>);
           return std::nullopt;
         });
-  }
-
-  // The bits of an index that say to which underlying vocabulary a word
-  // belongs (see `SplitVocabulary`), or zero if the active vocabulary has only
-  // one. Two indices that agree in these bits are indices of the same
-  // underlying vocabulary.
-  uint64_t subVocabularyBitMask() const {
-    return ad_utility::visitIf(
-        vocab_,
-        [](const OnDiskCompressedGeoSplit&) -> uint64_t {
-          return OnDiskCompressedGeoSplit::markerBitMask;
-        },
-        [](const auto&) -> uint64_t { return 0; });
   }
 
   // Close the vocabulary s.t. it consumes no more RAM.

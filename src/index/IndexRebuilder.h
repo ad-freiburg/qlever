@@ -34,6 +34,9 @@ namespace indexRebuilder {
 // remapping when there are long sequences of ids that are mostly monotonically
 // increasing. Once the call returns, `hint` will be updated to the position of
 // the remapped id, so that the next call can use it as a hint.
+//
+// NOTE: For a split vocabulary (see `SplitVocabulary`), an `Id` is only shifted
+// by the insertions into its own underlying vocabulary.
 Id remapVocabId(Id original, const InsertionPositions& insertionPositions);
 Id remapVocabId(Id original, const InsertionPositions& insertionPositions,
                 size_t& hint);
