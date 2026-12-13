@@ -244,8 +244,8 @@ TEST_F(LoadTest, computeResult) {
 
 // Regression test for https://github.com/ad-freiburg/qlever/issues/3350: Blank
 // nodes in the loaded document used to make the `LOAD` fail with an assertion,
-// because the RDF parsers represent blank nodes as plain strings, which the
-// conversion to `Id`s rejects.
+// because the conversion to `Id`s rejects the blank nodes that the RDF parsers
+// produce.
 TEST_F(LoadTest, blankNodes) {
   auto loadWithBlankNodes = [this]() {
     Load load{testQec, pqLoad("https://mundhahs.dev"),

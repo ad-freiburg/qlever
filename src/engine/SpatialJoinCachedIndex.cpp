@@ -4,6 +4,8 @@
 
 #include "engine/SpatialJoinCachedIndex.h"
 
+#include <absl/strings/str_cat.h>
+#include <absl/strings/str_join.h>
 #include <s2/mutable_s2shape_index.h>
 #include <s2/s2error.h>
 #include <s2/s2polyline.h>
@@ -16,35 +18,86 @@
 #include "index/ExportIds.h"
 #include "rdfTypes/GeometryInfoHelpersImpl.h"
 #include "util/GeoConverters.h"
+#include "util/Log.h"
 
 namespace {
+// Return a human-readable representation of the given `row` of the `restable`,
+// with all `Id`s resolved to their actual values (IRIs, literals, numbers,
+// etc.). Used for warnings about invalid geometries.
+//
+// NOTE: The column indices are joined with a formatter (instead of a view of
+// the resolved strings), because `absl::StrJoin` iterates twice over a range
+// of strings, which would resolve each `Id` twice.
+std::string rowToString(const IdTableView<0>& restable, size_t row,
+                        const Index& index) {
+  LocalVocab localVocab{index.getImpl().allocator()};
+  return absl::StrJoin(
+      ql::views::iota(size_t{0}, restable.numColumns()), " ",
+      [&restable, row, &index, &localVocab](std::string* out, size_t col) {
+        auto str = ql::exportIds::idToStringAndType(
+            index, restable.at(row, col), localVocab);
+        absl::StrAppend(out, str.has_value() ? str.value().first : "UNDEF");
+      });
+}
+
 // Helper that collects the linestrings of some rows of an `IdTable` in a new
 // `MutableS2ShapeIndex` (one segment of a `SpatialJoinCachedIndex`).
 class SegmentBuilder {
   std::unique_ptr<MutableS2ShapeIndex> index_ =
       std::make_unique<MutableS2ShapeIndex>();
+  // The number of invalid linestrings that have been skipped so far.
+  size_t numInvalidLinestrings_ = 0;
 
  public:
   // Add the geometry of the given `row` to the segment (simplified if
   // `simplificationErrorInMeters` has a value) and return its shape id, or
-  // return `std::nullopt` (and add nothing) if the row contains no linestring.
+  // return `std::nullopt` (and add nothing) if the row contains no linestring
+  // or an invalid one. For the first `MAX_NUM_LOGGED_INVALID_LINESTRINGS`
+  // invalid linestrings, log a warning that contains the complete row to make
+  // the offending entity easy to find.
   std::optional<int> addRow(const IdTableView<0>& restable, size_t row,
                             ColumnIndex col, const Index& index,
                             std::optional<double> simplificationErrorInMeters) {
-    auto p = SpatialJoinCachedIndex::getPolyline(restable, row, col, index);
-    if (!p.has_value()) {
+    auto result =
+        SpatialJoinCachedIndex::getPolyline(restable, row, col, index);
+    if (!result.has_value()) {
       return std::nullopt;
     }
+    if (const auto* error = std::get_if<S2Error>(&result.value())) {
+      if (numInvalidLinestrings_ <
+          SpatialJoinCachedIndex::MAX_NUM_LOGGED_INVALID_LINESTRINGS) {
+        AD_LOG_WARN << "Skipping an invalid linestring when building the "
+                       "cached spatial join index ("
+                    << error->message() << "); the complete row is: "
+                    << rowToString(restable, row, index) << std::endl;
+      }
+      ++numInvalidLinestrings_;
+      return std::nullopt;
+    }
+    auto p = std::get<S2Polyline>(std::move(result.value()));
     if (simplificationErrorInMeters.has_value()) {
       p = geometryConverters::simplifyPolyline(
-          p.value(), simplificationErrorInMeters.value());
+          p, simplificationErrorInMeters.value());
     }
     return index_->Add(std::make_unique<S2Polyline::OwningShape>(
-        std::make_unique<S2Polyline>(std::move(p.value()))));
+        std::make_unique<S2Polyline>(std::move(p))));
   }
 
   // Return the number of shapes that have been added.
   int numShapes() const { return index_->num_shape_ids(); }
+
+  // If more invalid linestrings were skipped than were logged individually by
+  // `addRow`, log their total number.
+  void logNumInvalidLinestrings() const {
+    if (numInvalidLinestrings_ >
+        SpatialJoinCachedIndex::MAX_NUM_LOGGED_INVALID_LINESTRINGS) {
+      AD_LOG_WARN << numInvalidLinestrings_
+                  << " invalid linestrings were skipped in total when "
+                     "building the cached spatial join index, only the first "
+                  << SpatialJoinCachedIndex::MAX_NUM_LOGGED_INVALID_LINESTRINGS
+                  << " of them were logged" << std::endl;
+    }
+  }
 
   // Finish the segment and return it. No more rows may be added afterwards.
   std::shared_ptr<const MutableS2ShapeIndex> finish() {
@@ -65,9 +118,9 @@ uint64_t SpatialJoinCachedIndex::encodeShape(size_t segment, size_t shapeId) {
 }
 
 // ____________________________________________________________________________
-std::optional<S2Polyline> SpatialJoinCachedIndex::getPolyline(
-    const IdTableView<0>& restable, size_t row, ColumnIndex col,
-    const Index& index) {
+std::optional<std::variant<S2Polyline, S2Error>>
+SpatialJoinCachedIndex::getPolyline(const IdTableView<0>& restable, size_t row,
+                                    ColumnIndex col, const Index& index) {
   auto id = restable.at(row, col);
   auto str = ql::exportIds::idToStringAndType(
       index, id, LocalVocab{index.getImpl().allocator()});
@@ -81,8 +134,10 @@ std::optional<S2Polyline> SpatialJoinCachedIndex::getPolyline(
     return std::nullopt;
   }
   auto line = ad_utility::detail::lineFromWKT<double>(str.value().first);
-  return line.empty() ? std::nullopt
-                      : std::optional{geometryConverters::toS2Polyline(line)};
+  if (line.empty()) {
+    return std::nullopt;
+  }
+  return geometryConverters::toS2Polyline(line);
 }
 
 // ____________________________________________________________________________
@@ -103,6 +158,7 @@ SpatialJoinCachedIndex::SpatialJoinCachedIndex(
           encodeShape(segmentIdx, static_cast<size_t>(shapeId.value()));
     }
   }
+  builder.logNumInvalidLinestrings();
   segments_.push_back(builder.finish());
   computeShapeToRow();
 }
@@ -243,6 +299,7 @@ SpatialJoinCachedIndex SpatialJoinCachedIndex::forUpdatedTable(
           encodeShape(newSegment, static_cast<size_t>(shapeId.value()));
     }
   }
+  builder.logNumInvalidLinestrings();
   Segments segments = base.segments_;
   if (builder.numShapes() > 0) {
     segments.push_back(builder.finish());

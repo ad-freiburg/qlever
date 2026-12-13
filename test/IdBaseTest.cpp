@@ -147,6 +147,33 @@ TYPED_TEST(IdBaseTest, makeFromDouble) {
   testSmallestNumber(-Id::minPositiveDouble);
 }
 
+// Test that `isNaN` is true exactly for the `Double`s that are NaN.
+TYPED_TEST(IdBaseTest, isNaN) {
+  using Id = TypeParam;
+  auto quietNan = std::numeric_limits<double>::quiet_NaN();
+  auto signalingNan = std::numeric_limits<double>::signaling_NaN();
+  EXPECT_TRUE(Id::makeFromDouble(quietNan).isNaN());
+  EXPECT_TRUE(Id::makeFromDouble(-quietNan).isNaN());
+  EXPECT_TRUE(Id::makeFromDouble(signalingNan).isNaN());
+  // NaNs with different sign or payload are all NaN, but not equal.
+  EXPECT_NE(Id::makeFromDouble(quietNan), Id::makeFromDouble(-quietNan));
+
+  EXPECT_FALSE(Id::makeFromDouble(0.0).isNaN());
+  EXPECT_FALSE(Id::makeFromDouble(-1.5).isNaN());
+  EXPECT_FALSE(
+      Id::makeFromDouble(std::numeric_limits<double>::infinity()).isNaN());
+  EXPECT_FALSE(
+      Id::makeFromDouble(-std::numeric_limits<double>::infinity()).isNaN());
+  EXPECT_FALSE(Id::makeUndefined().isNaN());
+  EXPECT_FALSE(Id::makeFromInt(0).isNaN());
+  EXPECT_FALSE(Id::makeFromBool(true).isNaN());
+  // The payload of a `VocabIndex` with all bits set would be a NaN if it was
+  // interpreted as a `Double`.
+  EXPECT_TRUE(std::isnan(
+      Id::makeFromVocabIndex(VocabIndex::make(Id::maxIndex)).getDouble()));
+  EXPECT_FALSE(Id::makeFromVocabIndex(VocabIndex::make(Id::maxIndex)).isNaN());
+}
+
 // Test that the integers of the `IntegerType` of the `Id` are stored exactly.
 TYPED_TEST(IdBaseTest, makeFromInt) {
   using Id = TypeParam;
