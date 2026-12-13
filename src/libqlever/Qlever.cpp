@@ -355,7 +355,7 @@ UpdateMetadata Qlever::applyToDeltaTriplesImpl(
   // Clear the cache, because all cache entries have been invalidated by
   // the update anyway (The index of the located triples snapshot is
   // part of the cache key). The only exception are the results of queries
-  // without delta triples (see `default-use-delta-triples`), which are
+  // without delta triples (see `use-delta-triples-default`), which are
   // cleared as well.
   cache_.clearAll();
   namedResultCache_.clear();

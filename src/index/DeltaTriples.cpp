@@ -12,6 +12,9 @@
 
 #include "index/DeltaTriples.h"
 
+#include <atomic>
+#include <limits>
+
 #include "Permutation.h"
 #include "backports/algorithm.h"
 #include "backports/filesystem.h"
@@ -693,8 +696,8 @@ DeltaTriplesManager::getLocatedTriplesSharedStateWithoutDeltaTriples() const {
         // The indices of the states with delta triples count up from zero,
         // those of the states without delta triples count down from the
         // largest possible value.
-        static std::atomic<size_t> nextIndex =
-            std::numeric_limits<size_t>::max();
+        static std::atomic<size_t> nextIndex{
+            std::numeric_limits<size_t>::max()};
         state = std::make_shared<LocatedTriplesState>(LocatedTriplesState{
             withoutLocatedTriples(current->locatedTriplesPerBlock_),
             withoutLocatedTriples(current->internalLocatedTriplesPerBlock_),
