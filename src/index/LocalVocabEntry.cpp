@@ -21,13 +21,12 @@ ql::strong_ordering BasicLocalVocabEntry<LiteralOrIriT>::compareThreeWay(
       "Contexts of LocalVocabEntries have to be identical. If this is not the "
       "case this means that stale entries associated with an old index are "
       "falsely carried over somewhere.");
-  // If the index has a secondary vocabulary or a split vocabulary, then first
-  // compare the positions in the vocabularies, see the documentation of this
-  // function in the header for why this is required. Without such a vocabulary
-  // the comparison of the strings below already yields the same result, so
-  // skip the position, which would require a lookup in the vocabulary of the
-  // index.
-  if (context_->hasSecondaryVocabulary() || context_->hasSplitVocabulary()) {
+  // If the index has a secondary vocabulary, then first compare the positions
+  // in the vocabularies, see the documentation of this function in the header
+  // for why this is required. Without such a vocabulary the comparison of the
+  // strings below already yields the same result, so skip the position, which
+  // would require a lookup in the vocabulary of the index.
+  if (context_->hasSecondaryVocabulary()) {
     auto position = positionInVocab();
     auto rhsPosition = rhs.positionInVocab();
     if (position.lowerBound_ != rhsPosition.lowerBound_) {
@@ -45,6 +44,16 @@ ql::strong_ordering BasicLocalVocabEntry<LiteralOrIriT>::compareThreeWay(
       return isContained ? ql::strong_ordering::greater
                          : ql::strong_ordering::less;
     }
+  }
+  // If the vocabulary of the index is split, then first compare the underlying
+  // vocabularies of the two words, see the documentation in the header.
+  auto subVocabulary =
+      context_->getSubVocabularyOfWord(this->toStringRepresentation());
+  auto rhsSubVocabulary =
+      context_->getSubVocabularyOfWord(rhs.toStringRepresentation());
+  if (subVocabulary != rhsSubVocabulary) {
+    return subVocabulary < rhsSubVocabulary ? ql::strong_ordering::less
+                                            : ql::strong_ordering::greater;
   }
   int i = context_->compareWords(this->toStringRepresentation(),
                                  rhs.toStringRepresentation());

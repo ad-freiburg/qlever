@@ -237,19 +237,21 @@ class alignas(16) BasicLocalVocabEntry : public LiteralOrIriT {
   // yield the same result as comparing the corresponding `Id`s, which are
   // compared by their positions.
   //
-  // The same holds for an index with a split vocabulary (see
-  // `SplitVocabulary`), where the WKT literals are positioned after all the
-  // other words, so the positions are compared first there, too.
-  //
-  // If the index has neither of the two, then the comparison of the strings
-  // alone already yields the same result as the comparison of the positions, so
-  // the position is deliberately NOT looked up (`LocalVocabContext` has the
-  // cheap `hasSecondaryVocabulary()` and `hasSplitVocabulary()` for exactly
+  // If the index has no secondary vocabulary, then the comparison of the
+  // strings alone already yields the same result as the comparison of the
+  // positions, so the position is deliberately NOT looked up
+  // (`LocalVocabContext` has the cheap `hasSecondaryVocabulary()` for exactly
   // this purpose). This matters because that lookup goes to the (on-disk)
   // vocabulary of the index, which the comparison of two entries would
   // otherwise require even for a workload that only ever compares entries of a
   // `LocalVocab` to each other, and never to an `Id` of the index (which needs
   // the position anyway).
+  //
+  // The one exception is an index with a split vocabulary (see
+  // `SplitVocabulary`), where all the WKT literals are positioned after all
+  // the other words. There, the underlying vocabularies of the two words are
+  // compared before the strings, which also needs no lookup (see
+  // `LocalVocabContext::getSubVocabularyOfWord`).
   //
   // NOTE: `operator==` below never looks up the position, no matter which
   // vocabularies exist. Owning entries and views can be compared with each
