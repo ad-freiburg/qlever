@@ -285,6 +285,7 @@ Index makeTestIndex(const std::string& indexBasename, TestIndexConfig c) {
           ad_utility::GeoCellGrid{c.geoCellGridLevel});
     }
     index.getImpl().setGeoPointEncodingForIndexBuilding(c.geoPointEncoding);
+    index.getImpl().setBuildGeometryStoreForIndexBuilding(c.buildGeometryStore);
     if (c.encodedPrefixesWithoutAngleBrackets.has_value() ||
         !c.encodedIriPatterns.empty()) {
       index.getImpl().setPrefixesForEncodedValues(
