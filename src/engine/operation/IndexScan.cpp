@@ -568,6 +568,15 @@ const Permutation& IndexScan::permutation() const {
 }
 
 // _____________________________________________________________________________
+size_t IndexScan::rowsPerBlock() const {
+  auto view = permutation().materializedView();
+  if (view != nullptr && view->rowsPerBlock().has_value()) {
+    return view->rowsPerBlock().value();
+  }
+  return getIndex().rowsPerBlock();
+}
+
+// _____________________________________________________________________________
 const LocatedTriplesState& IndexScan::locatedTriplesState() const {
   AD_CONTRACT_CHECK(locatedTriplesSharedState_ != nullptr);
   return *locatedTriplesSharedState_;

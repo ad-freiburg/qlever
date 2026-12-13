@@ -307,6 +307,10 @@ class IndexScan final : public Operation {
   // Retrieve the `Permutation` entity for this `IndexScan`.
   const Permutation& permutation() const;
 
+  // The number of rows per block that the permutation of this scan was written
+  // with. For a materialized view this may differ from the value of the index.
+  size_t rowsPerBlock() const;
+
  private:
   [[nodiscard]] bool isDeterministicImpl() const override { return true; }
 

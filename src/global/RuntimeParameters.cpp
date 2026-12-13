@@ -71,6 +71,7 @@ RuntimeParameters::RuntimeParameters() {
   add(treatDefaultGraphAsNamedGraph_);
   add(sparqlResultsJsonWithMeta_);
   add(materializedViewWriterMemory_);
+  add(materializedViewRowsPerBlock_);
   add(defaultQueryTimeout_);
   add(useDeltaTriplesDefault_);
   add(sortInMemoryThreshold_);
@@ -161,6 +162,15 @@ RuntimeParameters::RuntimeParameters() {
               "Parameter ", parameterName,
               " must be a known HTTP status code of class 4xx or 5xx, was ",
               value)};
+        }
+      });
+
+  materializedViewRowsPerBlock_.setParameterConstraint(
+      [](size_t value, std::string_view parameterName) {
+        if (value == 0 || value > MAX_INDEX_ROWS_PER_BLOCK) {
+          throw std::runtime_error{absl::StrCat(
+              "Parameter ", parameterName, " must be between 1 and ",
+              MAX_INDEX_ROWS_PER_BLOCK, ", was ", value)};
         }
       });
 }

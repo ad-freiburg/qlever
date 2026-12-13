@@ -1598,11 +1598,15 @@ TEST_F(MaterializedViewsTestLarge, Multiplicities) {
   }
 
   // Fixed first column with a small relation that fills a large part of its
-  // block (20'000 of 60'000 rows): the size estimate of the scan (a fixed
-  // fraction of the block) is smaller than the relation, but the multiplicity
-  // of the additional column `?o` is computed from the exact number of rows
-  // of the relation (about 10'001 distinct values of `?o` in the whole view).
+  // block (20'000 of 60'000 rows, the view is written with blocks that are
+  // large enough for that): the size estimate of the scan (a fixed fraction of
+  // the block) is smaller than the relation, but the multiplicity of the
+  // additional column `?o` is computed from the exact number of rows of the
+  // relation (about 10'001 distinct values of `?o` in the whole view).
   {
+    auto cleanup = setRuntimeParameterForTest<
+        &RuntimeParameters::materializedViewRowsPerBlock_>(
+        DEFAULT_INDEX_ROWS_PER_BLOCK);
     manager.writeViewToDisk(
         "multViewG", qlv().parseAndPlanQuery("SELECT ?g ?s ?p ?o { ?s ?p ?o . "
                                              "VALUES ?g { 1 2 3 } }"));
@@ -1671,6 +1675,55 @@ TEST_F(MaterializedViewsTestLarge, Multiplicities) {
       EXPECT_FLOAT_EQ(multiplicity(*scan, var), 1.0f);
     }
   }
+}
+
+// Test that a view is written with the number of rows per block given by the
+// runtime parameter `materialized-view-rows-per-block`, and that a scan of the
+// view knows this number.
+TEST_F(MaterializedViewsTestLarge, RowsPerBlock) {
+  // A view with 200'000 rows (two predicates with 100'000 rows each), written
+  // with 1000 rows per block.
+  auto cleanup = setRuntimeParameterForTest<
+      &RuntimeParameters::materializedViewRowsPerBlock_>(1000);
+  MaterializedViewsManager manager{testIndexBase_};
+  manager.writeViewToDisk(
+      "blocksView",
+      qlv().parseAndPlanQuery("SELECT ?p ?s ?o ?g { ?s ?p ?o . "
+                              "VALUES ?g { 1 2 3 4 5 6 7 8 9 10 } }"));
+  auto qec = getQec();
+  using ViewQuery = parsedQuery::MaterializedViewQuery;
+  const ViewQuery viewQuery{"blocksView",
+                            {{V{"?p"}, V{"?P"}}, {V{"?s"}, V{"?S"}}}};
+
+  // The view has 200 blocks of 1000 rows, although the index has a different
+  // number of rows per block.
+  auto view = manager.getView("blocksView", nullptr);
+  const auto& blocks = view->permutation()->metaData().blockData();
+  EXPECT_NE(qec->getIndex().rowsPerBlock(), 1000u);
+  EXPECT_EQ(blocks.size(), 200u);
+  EXPECT_THAT(blocks, ::testing::Each(
+                          AD_FIELD(CompressedBlockMetadata, numRows_, 1000u)));
+
+  // The number of rows per block is stored in the info JSON, loaded with the
+  // view, and known to a scan of the view.
+  auto filename =
+      absl::StrCat(testIndexBase_, ".view.blocksView", VIEW_INFO_SUFFIX);
+  nlohmann::json viewInfo;
+  ad_utility::makeIfstream(filename) >> viewInfo;
+  EXPECT_EQ(viewInfo.at("rows_per_block").get<size_t>(), 1000u);
+  EXPECT_THAT(view->rowsPerBlock(), ::testing::Optional(1000u));
+  EXPECT_EQ(manager.makeIndexScan(qec.get(), viewQuery)->rowsPerBlock(), 1000u);
+
+  // A view written by an older version of QLever (without the `rows_per_block`
+  // entry in its info JSON) has the number of rows per block of the index.
+  viewInfo.erase("rows_per_block");
+  ad_utility::makeOfstream(filename) << viewInfo.dump();
+  auto oldView =
+      std::make_shared<MaterializedView>(testIndexBase_, "blocksView");
+  oldView->connectPermutationBackReference();
+  EXPECT_EQ(oldView->rowsPerBlock(), std::nullopt);
+  EXPECT_EQ(oldView->makeIndexScan(qec.get(), viewQuery)->rowsPerBlock(),
+            qec->getIndex().rowsPerBlock());
 }
 
 // _____________________________________________________________________________
