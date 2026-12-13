@@ -36,12 +36,12 @@ std::vector<TurtleTriple> parseTurtleFile(const ql::filesystem::path& path,
           util::readBinaryFile<qlever::parser::ByteBlock>(path),
           &index.encodedIriManager(), settings, path.string());
   // The RDF parsers represent blank nodes (both labeled and anonymous ones) as
-  // plain strings, see `BlankNodeAdder::resolveParsedComponent`.
+  // `BlankNode`, see `BlankNodeAdder::resolveParsedComponent`.
   for (const auto& [i, triple] : ::ranges::views::enumerate(triples)) {
-    AD_CORRECTNESS_CHECK(!triple.predicate_.isString(),
+    AD_CORRECTNESS_CHECK(!triple.predicate_.isBlankNode(),
                          "A blank node as a predicate is not valid Turtle and "
                          "should have been rejected by the parser");
-    if (triple.subject_.isString() || triple.object_.isString()) {
+    if (triple.subject_.isBlankNode() || triple.object_.isBlankNode()) {
       throw std::runtime_error(absl::StrCat(
           "The triple number ", i + 1, " of \"", path.string(),
           "\" contains a blank node, which is not supported when computing "
@@ -56,7 +56,7 @@ std::vector<IdTriple<0>> toIdTriples(std::vector<TurtleTriple> triples,
                                      const Index& index,
                                      LocalVocab& localVocab) {
   auto toId = [&index, &localVocab](TripleComponent&& component) {
-    AD_CONTRACT_CHECK(!component.isString(),
+    AD_CONTRACT_CHECK(!component.isBlankNode(),
                       "Blank nodes are not supported by `toIdTriples`");
     return toValueId(std::move(component), index.getImpl(), localVocab);
   };
