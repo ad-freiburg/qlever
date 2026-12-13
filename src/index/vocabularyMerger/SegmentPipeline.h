@@ -307,17 +307,24 @@ class SegmentPipeline : public ad_utility::NoCopyNoMove {
     commitTimer_.stop();
     using Milliseconds =
         ad_utility::ParseableDuration<std::chrono::milliseconds>;
-    AD_LOG_INFO << "Time spent by the thread behind the merge: waiting for "
-                   "merged blocks "
-                << Milliseconds{totalTimer_.msecs() - commitTimer_.msecs()}
-                << ", committing the segments "
-                << Milliseconds{commitTimer_.msecs()}
-                << "; building the segments " << cutter_.segmentBusyTime()
-                << std::endl;
+    AD_LOG_DEBUG << "Thread behind the merge: waiting for merged blocks "
+                 << Milliseconds{totalTimer_.msecs() - commitTimer_.msecs()}
+                 << ", committing the segments "
+                 << Milliseconds{commitTimer_.msecs()} << std::endl;
     blockWriter_.finish();
     idMapWriters_.finish();
     AD_LOG_INFO << committer_.progressBar().getFinalProgressString()
                 << std::flush;
+    AD_LOG_DEBUG << "Stages behind the merge: building the segments "
+                 << cutter_.segmentBusyTime() << ", preparing "
+                 << blockWriter_.numBlocks() << " blocks "
+                 << blockWriter_.prepareBusyTime() << std::endl;
+    AD_LOG_DEBUG
+        << "Stages behind the merge: appending the blocks "
+        << blockWriter_.appendBusyTime() << ", writing the ID maps "
+        << Milliseconds{std::chrono::duration_cast<std::chrono::milliseconds>(
+               idMapWriters_.busyTime())}
+        << std::endl;
     // NOTE: `peak()` locks the mutex of the budget, so it is called before the
     // log statement, which holds the global lock of the log while it evaluates
     // its operands. Otherwise ThreadSanitizer reports a (spurious)
@@ -325,17 +332,9 @@ class SegmentPipeline : public ad_utility::NoCopyNoMove {
     // that lives at the same stack address in a later call (`std::mutex` has a
     // trivial destructor, so ThreadSanitizer cannot tell the two apart).
     const auto peakMemory = memoryBudget_.peak();
-    AD_LOG_INFO
-        << "Time spent by the stages behind the vocabulary merge: "
-           "preparing "
-        << blockWriter_.numBlocks() << " blocks "
-        << blockWriter_.prepareBusyTime() << ", appending them "
-        << blockWriter_.appendBusyTime() << ", writing the ID maps "
-        << Milliseconds{std::chrono::duration_cast<std::chrono::milliseconds>(
-               idMapWriters_.busyTime())}
-        << "; peak memory of the data behind the merge "
-        << peakMemory.asString() << " (limit "
-        << memoryBudget_.limit().asString() << ")" << std::endl;
+    AD_LOG_INFO << "Peak memory of the data behind the merge: "
+                << peakMemory.asString() << " (limit "
+                << memoryBudget_.limit().asString() << ")" << std::endl;
     return metaData;
   }
 

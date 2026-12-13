@@ -1598,11 +1598,15 @@ TEST_F(MaterializedViewsTestLarge, Multiplicities) {
   }
 
   // Fixed first column with a small relation that fills a large part of its
-  // block (20'000 of 60'000 rows): the size estimate of the scan (a fixed
-  // fraction of the block) is smaller than the relation, but the multiplicity
-  // of the additional column `?o` is computed from the exact number of rows
-  // of the relation (about 10'001 distinct values of `?o` in the whole view).
+  // block (20'000 of 60'000 rows, the view is written with blocks that are
+  // large enough for that): the size estimate of the scan (a fixed fraction of
+  // the block) is smaller than the relation, but the multiplicity of the
+  // additional column `?o` is computed from the exact number of rows of the
+  // relation (about 10'001 distinct values of `?o` in the whole view).
   {
+    auto cleanup = setRuntimeParameterForTest<
+        &RuntimeParameters::materializedViewRowsPerBlock_>(
+        DEFAULT_INDEX_ROWS_PER_BLOCK);
     manager.writeViewToDisk(
         "multViewG", qlv().parseAndPlanQuery("SELECT ?g ?s ?p ?o { ?s ?p ?o . "
                                              "VALUES ?g { 1 2 3 } }"));
@@ -1671,6 +1675,55 @@ TEST_F(MaterializedViewsTestLarge, Multiplicities) {
       EXPECT_FLOAT_EQ(multiplicity(*scan, var), 1.0f);
     }
   }
+}
+
+// Test that a view is written with the number of rows per block given by the
+// runtime parameter `materialized-view-rows-per-block`, and that a scan of the
+// view knows this number.
+TEST_F(MaterializedViewsTestLarge, RowsPerBlock) {
+  // A view with 200'000 rows (two predicates with 100'000 rows each), written
+  // with 1000 rows per block.
+  auto cleanup = setRuntimeParameterForTest<
+      &RuntimeParameters::materializedViewRowsPerBlock_>(1000);
+  MaterializedViewsManager manager{testIndexBase_};
+  manager.writeViewToDisk(
+      "blocksView",
+      qlv().parseAndPlanQuery("SELECT ?p ?s ?o ?g { ?s ?p ?o . "
+                              "VALUES ?g { 1 2 3 4 5 6 7 8 9 10 } }"));
+  auto qec = getQec();
+  using ViewQuery = parsedQuery::MaterializedViewQuery;
+  const ViewQuery viewQuery{"blocksView",
+                            {{V{"?p"}, V{"?P"}}, {V{"?s"}, V{"?S"}}}};
+
+  // The view has 200 blocks of 1000 rows, although the index has a different
+  // number of rows per block.
+  auto view = manager.getView("blocksView", nullptr);
+  const auto& blocks = view->permutation()->metaData().blockData();
+  EXPECT_NE(qec->getIndex().rowsPerBlock(), 1000u);
+  EXPECT_EQ(blocks.size(), 200u);
+  EXPECT_THAT(blocks, ::testing::Each(
+                          AD_FIELD(CompressedBlockMetadata, numRows_, 1000u)));
+
+  // The number of rows per block is stored in the info JSON, loaded with the
+  // view, and known to a scan of the view.
+  auto filename =
+      absl::StrCat(testIndexBase_, ".view.blocksView", VIEW_INFO_SUFFIX);
+  nlohmann::json viewInfo;
+  ad_utility::makeIfstream(filename) >> viewInfo;
+  EXPECT_EQ(viewInfo.at("rows_per_block").get<size_t>(), 1000u);
+  EXPECT_THAT(view->rowsPerBlock(), ::testing::Optional(1000u));
+  EXPECT_EQ(manager.makeIndexScan(qec.get(), viewQuery)->rowsPerBlock(), 1000u);
+
+  // A view written by an older version of QLever (without the `rows_per_block`
+  // entry in its info JSON) has the number of rows per block of the index.
+  viewInfo.erase("rows_per_block");
+  ad_utility::makeOfstream(filename) << viewInfo.dump();
+  auto oldView =
+      std::make_shared<MaterializedView>(testIndexBase_, "blocksView");
+  oldView->connectPermutationBackReference();
+  EXPECT_EQ(oldView->rowsPerBlock(), std::nullopt);
+  EXPECT_EQ(oldView->makeIndexScan(qec.get(), viewQuery)->rowsPerBlock(),
+            qec->getIndex().rowsPerBlock());
 }
 
 // _____________________________________________________________________________
@@ -2998,8 +3051,11 @@ TEST(MaterializedViewsSpatialJoinTest, BoundingBoxBindRewrite) {
     // evaluation of the query plan.
     auto res = qet.getResult();
     const auto& runtimeInfo = qet.getRootOperation()->runtimeInfo().details_;
-    ASSERT_TRUE(runtimeInfo.contains("num-geoms-dropped-by-prefilter"));
-    EXPECT_EQ(runtimeInfo.at("num-geoms-dropped-by-prefilter"), 3);
+    ASSERT_TRUE(runtimeInfo.contains("num-geoms-after-block-prefilter"));
+    EXPECT_EQ(
+        runtimeInfo.at("num-geoms-after-block-prefilter").get<int64_t>() -
+            runtimeInfo.at("num-geoms-after-bbox-prefilter").get<int64_t>(),
+        3);
   }
 
   // Return true iff the children of the `SpatialJoin` of the
@@ -3075,6 +3131,97 @@ TEST(MaterializedViewsSpatialJoinTest, FixedValueFilterOnFullyCoveredView) {
                PayloadVariables::all(), SpatialJoinAlgorithm::LIBSPATIALJOIN,
                SpatialJoinType::WITHIN_DIST, std::nullopt, valuesPoint,
                viewScan(viewName, "?osm_id", "?intermediate", "?geometry", 3)));
+}
+
+// Whether the plan `tree` contains a scan of a materialized view.
+bool containsViewScan(const QueryExecutionTree& tree) {
+  if (const auto* scan =
+          dynamic_cast<const IndexScan*>(tree.getRootOperation().get());
+      scan != nullptr && scan->permutation().materializedView() != nullptr) {
+    return true;
+  }
+  return ql::ranges::any_of(
+      std::as_const(*tree.getRootOperation()).getChildren(),
+      [](const auto* child) { return containsViewScan(*child); });
+}
+
+// _____________________________________________________________________________
+TEST(MaterializedViewsSpatialJoinTest, EvaluatedPartFilterOnViewCoveredSide) {
+  // A spatial `FILTER` whose one side is the geometry of a fixed subject,
+  // obtained via `geo:hasGeometry/geo:asWKT`, and whose other side is fully
+  // covered by a materialized view. The planner evaluates the fixed side at
+  // planning time and prefilters the other side with its rectangle; the
+  // prefiltered scan of the view must then be the plan for the other side.
+  const std::string onDiskBase = gtestCurrentTestName();
+  const std::string viewName = "geoms";
+  std::string ttl{geoTtl};
+  absl::StrAppend(&ttl,
+                  "<region> geo:hasGeometry <rm> .\n<rm> geo:asWKT "
+                  "\"POLYGON((0 0, 10 0, 10 10, 0 10, 0 0))\"^^geo:wktLiteral "
+                  ".\n");
+  for (size_t i = 0; i < 500; ++i) {
+    absl::StrAppend(&ttl, "<pad", i, "> geo:hasGeometry <nowkt", i, "> .\n");
+    absl::StrAppend(&ttl, "<nogeom", i, "> geo:asWKT \"POINT(", i % 10, " ",
+                    i / 10, ")\"^^geo:wktLiteral .\n");
+  }
+  materializedViewsTestHelpers::makeTestIndex(onDiskBase, ttl);
+  auto cleanUp = absl::Cleanup(
+      [&]() { materializedViewsTestHelpers::removeTestIndex(onDiskBase); });
+  qlever::EngineConfig config;
+  config.baseName_ = onDiskBase;
+  qlever::Qlever qlv{config};
+  qlv.writeMaterializedView(
+      viewName,
+      "PREFIX geo: <http://www.opengis.net/ont/geosparql#>\n"
+      "PREFIX geof: <http://www.opengis.net/def/function/geosparql/>\n"
+      "PREFIX ql: <http://qlever.cs.uni-freiburg.de/builtin-functions/>\n"
+      "SELECT ?g ?o ?m ?ll ?ur ?c {\n"
+      "  ?o geo:hasGeometry ?m .\n"
+      "  ?m geo:asWKT ?g .\n"
+      "  BIND (ql:envelopeLowerLeft(?g) AS ?ll)\n"
+      "  BIND (ql:envelopeUpperRight(?g) AS ?ur)\n"
+      "  BIND (geof:centroid(?g) AS ?c)\n"
+      "}");
+
+  const std::string query = R"qy(
+    PREFIX geo: <http://www.opengis.net/ont/geosparql#>
+    PREFIX geof: <http://www.opengis.net/def/function/geosparql/>
+    SELECT * {
+      <region> geo:hasGeometry ?rm . ?rm geo:asWKT ?r .
+      ?o geo:hasGeometry ?m . ?m geo:asWKT ?g .
+      FILTER geof:sfContains(?r, ?g)
+    }
+  )qy";
+  qlv.clearQueryResultCache();
+  auto plannedQuery = qlv.parseAndPlanQuery(query);
+  const auto& tree = plannedQuery.queryExecutionTree();
+  EXPECT_TRUE(containsViewScan(tree)) << tree.getCacheKey();
+
+  // With a fixed polygon instead of the fixed subject, and without any
+  // evaluation at planning time, the scans of the side that the view covers,
+  // also the scan of the view, are prefiltered with the rectangle of the
+  // polygon. The plan uses the view, and its result is the same as without
+  // the prefilter.
+  auto noEvaluation = setRuntimeParameterForTest<
+      &RuntimeParameters::geoPrefilterPlanningMaxRows_>(0);
+  const std::string queryFixedPolygon = R"qy(
+    PREFIX geo: <http://www.opengis.net/ont/geosparql#>
+    PREFIX geof: <http://www.opengis.net/def/function/geosparql/>
+    SELECT * {
+      ?o geo:hasGeometry ?m . ?m geo:asWKT ?g .
+      FILTER geof:sfContains("POLYGON((0 0, 10 0, 10 10, 0 10, 0 0))"^^geo:wktLiteral, ?g)
+    }
+  )qy";
+  auto numRows = [&qlv](const std::string& q) {
+    qlv.clearQueryResultCache();
+    auto planned = qlv.parseAndPlanQuery(q);
+    EXPECT_TRUE(containsViewScan(planned.queryExecutionTree()));
+    return planned.queryExecutionTree().getResult()->idTableView().numRows();
+  };
+  auto numRowsWithPrefilter = numRows(queryFixedPolygon);
+  auto noPrefilter = setRuntimeParameterForTest<
+      &RuntimeParameters::enablePrefilterOnIndexScans_>(false);
+  EXPECT_EQ(numRows(queryFixedPolygon), numRowsWithPrefilter);
 }
 
 // _____________________________________________________________________________

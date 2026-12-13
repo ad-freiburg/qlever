@@ -247,6 +247,12 @@ int main(int argc, char** argv) {
           &RuntimeParameters::materializedViewWriterMemory_>(),
       "Memory limit for sorting rows during the writing of materialized "
       "views.");
+  add("materialized-view-rows-per-block",
+      optionFactory.getProgramOption<
+          &RuntimeParameters::materializedViewRowsPerBlock_>(),
+      "The number of rows per block of the materialized views that are "
+      "written from now on. Smaller blocks make joins with a view faster, but "
+      "need more RAM for the metadata of the view.");
   add("preload-materialized-views,l",
       po::value<std::vector<std::string>>(&config.preloadMaterializedViews_)
           ->multitoken(),

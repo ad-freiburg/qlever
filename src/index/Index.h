@@ -205,11 +205,16 @@ class Index {
   ad_utility::MemorySize& memoryLimitIndexBuilding();
   const ad_utility::MemorySize& memoryLimitIndexBuilding() const;
 
+  std::optional<ad_utility::MemorySize>& memoryLimitVocabularyMerge();
+
   ad_utility::MemorySize& parserBufferSize();
   const ad_utility::MemorySize& parserBufferSize() const;
 
   size_t& rowsPerBlock();
   const size_t& rowsPerBlock() const;
+
+  size_t& parsedGeometriesMinLength();
+  const size_t& parsedGeometriesMinLength() const;
 
   void setOnDiskBase(const std::string& onDiskBase);
 

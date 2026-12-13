@@ -76,15 +76,17 @@ void checkSetPrefilterExpressionVariablePair(
     QueryExecutionContext* qec, const Permutation::Enum& permutation,
     SparqlTripleSimple triple,
     std::unique_ptr<sparqlExpression::SparqlExpression> sparqlExpr,
-    bool prefilterIsApplicable, bool enablePrefilterForFilter = true) {
+    bool prefilterIsApplicable, bool enablePrefilterForFilter = true,
+    bool prefilterSubtree = true) {
   [[maybe_unused]] const auto& rtp = setRuntimeParameterForTest<
       &RuntimeParameters::enablePrefilterOnIndexScans_>(
       enablePrefilterForFilter);
   auto subtree =
       ad_utility::makeExecutionTree<IndexScan>(qec, permutation, triple);
-  Filter filter{qec, subtree, {std::move(sparqlExpr), "Expression ?x"}};
+  Filter filter{
+      qec, subtree, {std::move(sparqlExpr), "Expression ?x"}, prefilterSubtree};
   const auto& optUpdatedSubtree = filter.getSubtree();
-  if (prefilterIsApplicable && enablePrefilterForFilter) {
+  if (prefilterIsApplicable && enablePrefilterForFilter && prefilterSubtree) {
     EXPECT_NE(subtree, optUpdatedSubtree);
     EXPECT_FALSE(optUpdatedSubtree->getRootOperation()->canResultBeCached());
   } else {
@@ -222,6 +224,11 @@ TEST(Filter, verifySetPrefilterExpressionVariablePairForIndexScanChild) {
   checkSetPrefilterExpressionVariablePair(
       qec, Permutation::POS, {Variable{"?x"}, iri("<p>"), Variable{"?z"}},
       ltSprql(Variable{"?z"}, IntId(10)), true, false);
+  // Neither if the caller already applied the prefilters (see
+  // `QueryPlanner::applyPrefiltersToIndexScans`).
+  checkSetPrefilterExpressionVariablePair(
+      qec, Permutation::POS, {Variable{"?x"}, iri("<p>"), Variable{"?z"}},
+      ltSprql(Variable{"?z"}, IntId(10)), true, true, false);
   checkSetPrefilterExpressionVariablePair(
       qec, Permutation::POS, {Variable{"?x"}, iri("<p>"), Variable{"?z"}},
       andSprqlExpr(neqSprql(Variable{"?z"}, IntId(10)),

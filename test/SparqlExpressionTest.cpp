@@ -15,6 +15,7 @@
 #include "./util/ParsedQueryTestHelpers.h"
 #include "./util/RuntimeParametersTestHelpers.h"
 #include "./util/TripleComponentTestHelpers.h"
+#include "engine/SpatialJoinConfig.h"
 #include "engine/sparqlExpressions/AggregateExpression.h"
 #include "engine/sparqlExpressions/CountStarExpression.h"
 #include "engine/sparqlExpressions/ExistsExpression.h"
@@ -2352,6 +2353,46 @@ TEST(SparqlExpression, testToBooleanExpression) {
                       {Id::makeUndefined(),
                        Id::makeFromTripleTermIndex(TripleTermIndex::make(17))}),
                   Ids{U, U});
+}
+
+// Test the `geof:sf...` expressions on the two geometries of each row.
+TEST(SparqlExpression, geoRelationExpressions) {
+  using enum SpatialJoinType::Enum;
+  auto checkEquals =
+      std::bind_front(testNaryExpression, &makeGeoRelationExpression<EQUALS>);
+  auto checkContains =
+      std::bind_front(testNaryExpression, &makeGeoRelationExpression<CONTAINS>);
+  auto checkIntersects = std::bind_front(
+      testNaryExpression, &makeGeoRelationExpression<INTERSECTS>);
+
+  // Two points, and a square that contains only the first point.
+  auto point1 = ValueId::makeFromGeoPoint(GeoPoint(5, 5));
+  auto point2 = ValueId::makeFromGeoPoint(GeoPoint(50, 50));
+  auto square = geoLit("POLYGON((0 0, 10 0, 10 10, 0 10, 0 0))");
+
+  // Both operands are given by `Id`s, one for each row or one for all rows.
+  checkEquals(Ids{B(true), B(false)}, Ids{point1, point1}, Ids{point1, point2});
+  checkEquals(Ids{B(true), B(false)}, Ids{point1, point2}, point1);
+  checkIntersects(Ids{B(false), B(true)}, point2, Ids{point1, point2});
+
+  // The result is undefined if an operand is not a geometry.
+  checkEquals(Ids{U, U}, Ids{I(12), point1}, Ids{point1, U});
+  checkIntersects(U, square, IdOrLocalVocabEntry{lit("NotAGeometry")});
+
+  // An operand that is not given by an `Id`.
+  checkContains(B(true), square, point1);
+  checkContains(B(false), square, point2);
+  checkContains(B(false), point1, square);
+
+  // More rows than one thread evaluates in one go.
+  Ids points;
+  Ids expected;
+  for (size_t i = 0; i < 5000; ++i) {
+    points.push_back(i % 3 == 0 ? point1 : point2);
+    expected.push_back(B(i % 3 == 0));
+  }
+  checkEquals(expected, points, point1);
+  checkEquals(expected, point1, points);
 }
 
 // ____________________________________________________________________________

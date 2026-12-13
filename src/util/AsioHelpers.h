@@ -8,6 +8,7 @@
 
 #include <absl/cleanup/cleanup.h>
 
+#include <atomic>
 #include <boost/asio/as_tuple.hpp>
 #include <boost/asio/associated_executor.hpp>
 #include <boost/asio/async_result.hpp>
@@ -20,10 +21,17 @@
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/multiple_exceptions.hpp>
 #include <boost/asio/post.hpp>
+#include <boost/asio/static_thread_pool.hpp>
 #include <boost/asio/steady_timer.hpp>
 #include <boost/asio/strand.hpp>
 #include <boost/asio/this_coro.hpp>
+#include <boost/asio/use_awaitable.hpp>
 #include <boost/asio/use_future.hpp>
+#include <chrono>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <variant>
 
 #include "backports/atomic_flag.h"
 #include "global/Constants.h"
@@ -149,6 +157,130 @@ inline net::awaitable<T> interruptible(
                        std::promise<std::function<void()>>{}, std::move(loc));
 }
 
+// Thrown by `runOnThreadPoolWithQueueDeadline` below when no thread of the pool
+// has picked the function up before the deadline.
+class ThreadPoolQueueDeadlineError : public std::runtime_error {
+ public:
+  using std::runtime_error::runtime_error;
+};
+
+// Run `function` on the `threadPool` and return its result, like
+// `ad_utility::runFunctionOnExecutor` with `net::use_awaitable`, but give up
+// when no thread of the pool has picked the function up within `maxQueueWait`.
+// Then throw a `ThreadPoolQueueDeadlineError` with the `errorMessage` right
+// away, and the pool skips the function when it eventually gets to it (so the
+// thread is free again at once and no work is done for a caller that has
+// already given up). Once the function has been picked up, wait for it without
+// a deadline.
+//
+// NOTE 1: A function that has been picked up is always waited for, also when
+// this coroutine is cancelled meanwhile (the function typically refers to
+// objects of the caller, which are destroyed as soon as this coroutine
+// returns).
+//
+// NOTE 2: The coroutine has to run on a strand (or a single-threaded executor),
+// like `ad_utility::interruptible`, because the pool thread cancels the
+// `timer` via `net::dispatch` on the executor of this coroutine.
+template <typename Function, typename T = std::invoke_result_t<Function>>
+net::awaitable<T> runOnThreadPoolWithQueueDeadline(
+    net::static_thread_pool& threadPool, Function function,
+    std::chrono::milliseconds maxQueueWait, std::string errorMessage) {
+  // The state shared between this coroutine and the task on the pool. The task
+  // moves it from `PENDING` to `STARTED` when it picks the function up and to
+  // `DONE` when the function has returned. This coroutine moves it from
+  // `PENDING` to `ABANDONED` when the deadline has passed first (or when it is
+  // cancelled while waiting, see below).
+  enum class State { PENDING, STARTED, DONE, ABANDONED };
+  static constexpr bool isVoid = std::is_void_v<T>;
+  using Result = std::conditional_t<isVoid, std::monostate, T>;
+  struct Shared {
+    std::atomic<State> state_{State::PENDING};
+    std::optional<Result> result_;
+    std::exception_ptr exception_;
+  };
+  auto shared = std::make_shared<Shared>();
+
+  // The `timer` doubles as the event that wakes this coroutine up when the task
+  // is done. It is owned by this coroutine only, so that the task never touches
+  // an executor that may be gone when the coroutine has already returned.
+  struct Timer {
+    net::any_io_executor executor_;
+    net::steady_timer timer_;
+    explicit Timer(net::any_io_executor executor)
+        : executor_{executor}, timer_{executor} {}
+  };
+  auto timer = std::make_shared<Timer>(co_await net::this_coro::executor);
+  net::post(threadPool, [shared, weakTimer = std::weak_ptr{timer},
+                         function = std::move(function)]() mutable {
+    auto expected = State::PENDING;
+    if (!shared->state_.compare_exchange_strong(expected, State::STARTED)) {
+      AD_CORRECTNESS_CHECK(expected == State::ABANDONED);
+      return;
+    }
+    try {
+      if constexpr (isVoid) {
+        std::invoke(std::move(function));
+        shared->result_.emplace();
+      } else {
+        shared->result_.emplace(std::invoke(std::move(function)));
+      }
+    } catch (...) {
+      shared->exception_ = std::current_exception();
+    }
+    shared->state_.store(State::DONE);
+    if (auto timer = weakTimer.lock()) {
+      // The executor is copied before the `timer` is moved into the handler
+      // (the order in which the arguments are evaluated is unspecified).
+      auto executor = timer->executor_;
+      net::dispatch(executor,
+                    [timer = std::move(timer)]() { timer->timer_.cancel(); });
+    }
+  });
+
+  // Wait until the deadline has passed or the task is done, whichever comes
+  // first. If the task has not even started by then, abandon it.
+  timer->timer_.expires_after(maxQueueWait);
+  auto [deadlineError] =
+      co_await timer->timer_.async_wait(net::as_tuple(net::use_awaitable));
+  if (!deadlineError) {
+    auto expected = State::PENDING;
+    if (shared->state_.compare_exchange_strong(expected, State::ABANDONED)) {
+      throw ThreadPoolQueueDeadlineError{std::move(errorMessage)};
+    }
+  }
+
+  // Wait until the task is done. A wait ends early only when the task is done
+  // or this coroutine has been cancelled (see `ad_utility::interruptible`,
+  // whose own exception then supersedes the one thrown here). In the latter
+  // case, abandon the task if it has not started yet, so that it does not
+  // occupy a thread later on.
+  //
+  // NOTE: If the task is already running, ignore all further cancellations and
+  // keep waiting for it (see NOTE 1 above).
+  while (shared->state_.load() != State::DONE) {
+    auto cancellationState = co_await net::this_coro::cancellation_state;
+    if (cancellationState.cancelled() != net::cancellation_type::none) {
+      auto expected = State::PENDING;
+      if (shared->state_.compare_exchange_strong(expected, State::ABANDONED)) {
+        throw ad_utility::CancellationException{
+            ad_utility::CancellationState::MANUAL,
+            "Cancelled while waiting for a free thread of the query thread "
+            "pool"};
+      }
+      co_await net::this_coro::reset_cancellation_state(
+          net::disable_cancellation());
+      continue;
+    }
+    timer->timer_.expires_at(std::chrono::steady_clock::time_point::max());
+    co_await timer->timer_.async_wait(net::as_tuple(net::use_awaitable));
+  }
+  if (shared->exception_) {
+    std::rethrow_exception(shared->exception_);
+  }
+  if constexpr (!isVoid) {
+    co_return std::move(shared->result_.value());
+  }
+}
 /// Helper function to wait for an awaitable that is supposed to be run on an io
 /// context.
 template <typename T>

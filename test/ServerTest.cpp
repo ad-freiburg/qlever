@@ -720,6 +720,93 @@ TEST(ServerTest, clearDeltaTriples) {
   expectCounts(DeltaTriplesCount{0, 0});
 }
 
+// Test that `determineUseDeltaTriples` returns the value of the URL parameter
+// if given and the runtime parameter otherwise.
+TEST(ServerTest, determineUseDeltaTriples) {
+  // Without a URL parameter, the runtime parameter decides.
+  {
+    auto cleanup =
+        setRuntimeParameterForTest<&RuntimeParameters::useDeltaTriplesDefault_>(
+            true);
+    EXPECT_TRUE(Server::determineUseDeltaTriples(std::nullopt));
+  }
+  auto cleanup =
+      setRuntimeParameterForTest<&RuntimeParameters::useDeltaTriplesDefault_>(
+          false);
+  EXPECT_FALSE(Server::determineUseDeltaTriples(std::nullopt));
+
+  // The URL parameter overrides the runtime parameter.
+  EXPECT_TRUE(Server::determineUseDeltaTriples("true"));
+  EXPECT_FALSE(Server::determineUseDeltaTriples("false"));
+
+  // A value other than `true` or `false` is rejected.
+  expectHttpError([] { Server::determineUseDeltaTriples("yes"); },
+                  http::status::bad_request,
+                  testing::HasSubstr("must be `true` or `false`"));
+}
+
+// Test that a query without the delta triples sees the index as it was built,
+// and that an update always uses the delta triples.
+TEST(ServerTest, queryWithoutDeltaTriples) {
+  // An index with the triple `<a> <b> <c>`.
+  auto qec = getQec(TestIndexConfig{"<a> <b> <c> ."});
+  auto server = makeServerForTesting(qec->getIndex().getOnDiskBase());
+
+  // Send `update` to the server and return the response. Insert the triple
+  // `<a> <b> <d>` that way.
+  auto update = [&server](std::string target, std::string update) {
+    return server.process(
+        makeRequest(http::verb::post, std::move(target),
+                    {{http::field::content_type, "application/sparql-update"},
+                     {http::field::authorization, "Bearer accessToken"}},
+                    std::move(update)));
+  };
+  EXPECT_THAT(update("/", "INSERT DATA { <a> <b> <d> }"),
+              StatusIs(http::status::ok));
+
+  // Return the objects of `<a> <b>` as seen by a query, and the two expected
+  // results (with and without the inserted triple).
+  auto resultOfQuery = [&server](std::string target) {
+    auto response = server.process(
+        makeRequest(http::verb::post, std::move(target),
+                    {{http::field::content_type, "application/sparql-query"},
+                     {http::field::accept, "text/tab-separated-values"}},
+                    "SELECT ?o { <a> <b> ?o } ORDER BY ?o"));
+    EXPECT_THAT(response, StatusIs(http::status::ok));
+    return responseBodyToString(std::move(response.body()));
+  };
+  std::string withDeltaTriples = "?o\n<c>\n<d>\n";
+  std::string withoutDeltaTriples = "?o\n<c>\n";
+
+  // By default, a query uses the delta triples. The same query without them
+  // gives a different result (in particular, not the cached one).
+  EXPECT_EQ(resultOfQuery("/"), withDeltaTriples);
+  EXPECT_EQ(resultOfQuery("/?use-delta-triples=false"), withoutDeltaTriples);
+  EXPECT_EQ(resultOfQuery("/?use-delta-triples=true"), withDeltaTriples);
+
+  // The same with the runtime parameter set to `false`.
+  auto cleanup =
+      setRuntimeParameterForTest<&RuntimeParameters::useDeltaTriplesDefault_>(
+          false);
+  EXPECT_EQ(resultOfQuery("/"), withoutDeltaTriples);
+  EXPECT_EQ(resultOfQuery("/?use-delta-triples=true"), withDeltaTriples);
+
+  // An update still sees the delta triples (it inserts `<a> <b> <e>` because
+  // of the inserted triple), and a query without delta triples is not
+  // affected by it.
+  EXPECT_THAT(update("/", "INSERT { <a> <b> <e> } WHERE { <a> <b> <d> }"),
+              StatusIs(http::status::ok));
+  EXPECT_EQ(resultOfQuery("/?use-delta-triples=true"), "?o\n<c>\n<d>\n<e>\n");
+  EXPECT_EQ(resultOfQuery("/"), withoutDeltaTriples);
+
+  // The URL parameter is rejected for an update.
+  auto response =
+      update("/?use-delta-triples=false", "INSERT DATA { <a> <b> <f> }");
+  EXPECT_THAT(response, StatusIs(http::status::bad_request));
+  EXPECT_THAT(responseBodyToString(std::move(response.body())),
+              testing::HasSubstr("is only supported for queries"));
+}
+
 // _____________________________________________________________________________
 TEST(ServerTest, vacuumDeltaTriples) {
   auto qec = getQec(TestIndexConfig{"<a> <b> <c> ."});
@@ -1314,6 +1401,117 @@ TEST(ServerTest, queryEventLogIgnoresUnparsableOperations) {
   });
 
   EXPECT_THAT(lines, testing::IsEmpty());
+}
+
+namespace {
+// Occupy the (single) thread of the `pool` until the returned promise is
+// fulfilled, and return only once the thread is occupied.
+std::shared_ptr<std::promise<void>> occupyPool(
+    boost::asio::static_thread_pool& pool) {
+  auto release = std::make_shared<std::promise<void>>();
+  auto occupied = std::make_shared<std::promise<void>>();
+  boost::asio::post(pool,
+                    [release = release->get_future().share(), occupied]() {
+                      occupied->set_value();
+                      release.wait();
+                    });
+  occupied->get_future().wait();
+  return release;
+}
+
+// Wait until all tasks that were posted to the (single-threaded) `pool` before
+// this call have run.
+void waitForPool(boost::asio::static_thread_pool& pool) {
+  std::promise<void> done;
+  boost::asio::post(pool, [&done]() { done.set_value(); });
+  done.get_future().wait();
+}
+}  // namespace
+
+// Test that a query which waits longer than `query-queue-max-wait` for a free
+// thread of the query thread pool is rejected with the status code
+// `query-queue-full-status-code` and a `Retry-After` header, that this is
+// logged with status "rejected" in the query event log and counted in the
+// metrics, and that a query with a valid access token waits indefinitely.
+TEST(ServerTest, queryQueueFull) {
+  using namespace std::chrono_literals;
+  auto cleanupMaxWait =
+      setRuntimeParameterForTest<&RuntimeParameters::queryQueueMaxWait_>(50ms);
+  auto cleanupStatusCode =
+      setRuntimeParameterForTest<&RuntimeParameters::queryQueueFullStatusCode_>(
+          503);
+  auto cleanupRetryAfter =
+      setRuntimeParameterForTest<&RuntimeParameters::queryQueueFullRetryAfter_>(
+          7s);
+
+  // Only queries without a valid access token have a maximal queue wait, and
+  // the value 0 means "wait indefinitely".
+  EXPECT_EQ(Server::queryQueueMaxWait(false), 50ms);
+  EXPECT_EQ(Server::queryQueueMaxWait(true), std::nullopt);
+  {
+    auto cleanupZero =
+        setRuntimeParameterForTest<&RuntimeParameters::queryQueueMaxWait_>(0ms);
+    EXPECT_EQ(Server::queryQueueMaxWait(false), std::nullopt);
+  }
+
+  auto queryRequest = [](bool withAccessToken) {
+    ad_utility::HashMap<http::field, std::string> headers{
+        {http::field::content_type, "application/sparql-query"}};
+    if (withAccessToken) {
+      headers[http::field::authorization] = "Bearer accessToken";
+    }
+    return makeRequest(http::verb::post, "/", headers,
+                       "SELECT * WHERE { ?s ?p ?o }");
+  };
+  auto qec = getQec(TestIndexConfig{"<a> <b> <c> ."});
+  auto [path, cleanupLog] = ad_utility::testing::filenameForTesting();
+  {
+    ServerForTesting server{
+        1, "accessToken",
+        getDefaultConfigWithName(qec->getIndex().getOnDiskBase()), false,
+        ad_utility::metrics::initialize(true)};
+    server.configureQueryEventLog(path);
+    auto& pool = server.server().queryThreadPool_;
+
+    // The single thread is busy: the query is rejected after 50 ms with the
+    // configured status code, a `Retry-After` header and an explanation.
+    auto release = occupyPool(pool);
+    auto response = server.process(queryRequest(false));
+    EXPECT_THAT(response, StatusIs(http::status::service_unavailable));
+    EXPECT_THAT(response,
+                HeaderFieldIs(http::field::retry_after, testing::StrEq("7")));
+    EXPECT_THAT(responseBodyToString(std::move(response.body())),
+                testing::HasSubstr("all 1 threads for processing queries were "
+                                   "busy for more than 50ms"));
+    release->set_value();
+    waitForPool(pool);
+
+    // The same query with a valid access token waits for the thread (here
+    // clearly longer than 50 ms) and then succeeds.
+    release = occupyPool(pool);
+    auto responseWithToken = std::async(std::launch::async, [&]() {
+      return server.process(queryRequest(true));
+    });
+    EXPECT_EQ(responseWithToken.wait_for(200ms), std::future_status::timeout);
+    release->set_value();
+    EXPECT_THAT(responseWithToken.get(), StatusIs(http::status::ok));
+
+    // The rejection is counted in the metrics.
+    auto metrics = server.process(makeGetRequest("/metrics", "accessToken"));
+    EXPECT_THAT(metrics, StatusIs(http::status::ok));
+    EXPECT_THAT(responseBodyToString(std::move(metrics.body())),
+                MetricIs("qlever_sparql_operation_errors_total", "1",
+                         Label{"type", "queue_full"}));
+  }
+
+  // The rejected query is logged with status "rejected", the one with the
+  // access token with status "ok".
+  auto events = parseEventLog(ad_utility::testing::readLines(path));
+  ASSERT_EQ(events.size(), 4u);
+  EXPECT_EQ(events[0].at("event").get<std::string>(), "start");
+  EXPECT_EQ(events[1].at("event").get<std::string>(), "end");
+  EXPECT_EQ(events[1].at("status").get<std::string>(), "rejected");
+  EXPECT_EQ(events[3].at("status").get<std::string>(), "ok");
 }
 
 // Test that a `Server` can be loaded from a blob file, but rejects the

@@ -24,6 +24,15 @@
 template <int i0, int i1, int i2, bool hasGraphColumn = true>
 struct SortTriple {
   using T = std::array<Id, 3>;
+  // The comparison below is a lexicographic comparison of the bits of these
+  // columns, see `ad_utility::sortByBitwiseKeys` in `BitwiseKeySort.h`.
+  static constexpr auto bitwiseKeyColumns = []() {
+    if constexpr (hasGraphColumn) {
+      return std::array<size_t, 4>{i0, i1, i2, ADDITIONAL_COLUMN_GRAPH_ID};
+    } else {
+      return std::array<size_t, 3>{i0, i1, i2};
+    }
+  }();
 
   // comparison function
   template <typename T1, typename T2>

@@ -66,6 +66,13 @@ class PolymorphicVocabulary {
   Variant vocab_;
 
  public:
+  // The bits of an index that say which of the underlying vocabularies of a
+  // split vocabulary (see `SplitVocabulary`) a word belongs to. The indices of
+  // each underlying vocabulary start at zero in the remaining bits. For all
+  // the other vocabularies, these bits are zero for every index.
+  static constexpr uint64_t splitVocabularyMarkerBitMask =
+      OnDiskCompressedGeoSplit::markerBitMask;
+
   // Read a vocabulary with the given `type` from the file with the `filename`.
   // A vocabulary with the corresponding `type` must have been previously
   // written to that file.
@@ -92,6 +99,20 @@ class PolymorphicVocabulary {
           static_assert(
               NeverProvidesGeometryInfo<std::decay_t<decltype(vocab)>>);
         });
+  }
+
+  // Forward the minimum length for parsed geometries to the currently active
+  // vocabulary if it might hold a `GeoVocabulary` (see there); no-op
+  // otherwise.
+  void setParsedGeometriesMinLength(size_t minLength) {
+    std::visit(
+        [minLength](auto& vocab) {
+          using T = std::decay_t<decltype(vocab)>;
+          if constexpr (MaybeProvidesGeometryInfo<T>) {
+            vocab.setParsedGeometriesMinLength(minLength);
+          }
+        },
+        vocab_);
   }
 
   // Forward `setBuildGeometryStore` to the currently active vocabulary if it
@@ -236,6 +257,11 @@ class PolymorphicVocabulary {
         },
         vocab_);
   }
+
+  // Retrieve the parsed geometry from an underlying vocabulary, if it is a
+  // `GeoVocabulary` (see `GeoVocabulary::getParsedGeometry`).
+  std::optional<ad_utility::ParsedGeometry> getParsedGeometry(
+      uint64_t index) const;
 
   // Checks if any of the underlying vocabularies is a `GeoVocabulary`.
   bool isGeoInfoAvailable() const {
