@@ -31,6 +31,10 @@ class KeyOrder {
   // numbers `0, 1, 2, 3`, then an `AD_CONTRACT_CHECK` will fail.
   KeyOrder(T a, T b, T c, T d) : keys_{a, b, c, d} { validate(); }
 
+  // Construct from an array of keys. If the `keys` are not a permutation of the
+  // numbers `0, 1, 2, 3`, then an `AD_CONTRACT_CHECK` will fail.
+  explicit KeyOrder(const Array& keys) : keys_{keys} { validate(); }
+
   // Get access to the keys.
   const auto& keys() const { return keys_; }
 
@@ -40,6 +44,16 @@ class KeyOrder {
   std::array<T, NumKeys> permuteTuple(
       const std::array<T, NumKeys>& input) const {
     return permuteImpl(input, std::make_index_sequence<NumKeys>());
+  }
+
+  // Return the inverse permutation, that is, the `KeyOrder` that undoes the
+  // effect of `permuteTuple` with this `KeyOrder`.
+  KeyOrder inverse() const {
+    Array inverseKeys{};
+    for (size_t i = 0; i < NumKeys; ++i) {
+      inverseKeys[keys_[i]] = static_cast<T>(i);
+    }
+    return KeyOrder{inverseKeys};
   }
 
   // Check that `keys()[3] == 3`, i.e that the first three keys specify a

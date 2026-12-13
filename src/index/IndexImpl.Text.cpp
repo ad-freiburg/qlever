@@ -146,7 +146,8 @@ IdTable IndexImpl::getWordPostingsForTerm(
   IdTable idTable{allocator};
   auto tbmds = getTextBlockMetadataForWordOrPrefix(term);
   if (tbmds.empty()) {
-    idTable.setNumColumns(ql::ends_with(term, PREFIX_CHAR) ? 3 : 2);
+    // Same columns as for a nonempty result (see `readWordCl`).
+    idTable.setNumColumns(3);
     return idTable;
   }
 
