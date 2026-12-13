@@ -7,6 +7,7 @@
 // You may not use this file except in compliance with the Apache 2.0 License,
 // which can be found in the `LICENSE` file at the root of the QLever project.
 
+#include <absl/strings/str_format.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
@@ -19,6 +20,7 @@
 #include "global/RuntimeParameters.h"
 #include "index/LocalVocab.h"
 #include "index/LocalVocabEntry.h"
+#include "rdfTypes/GeoPoint.h"
 
 namespace {
 
@@ -35,9 +37,18 @@ const std::string polygonFreiburg = absl::StrCat(
     "\"POLYGON((7.7 47.9, 7.85299 47.9, 7.85299 48.1, 7.7 48.1, 7.7 47.9))\"",
     wktDatatype);
 // The same polygon with the Minster point exactly on its right edge.
-const std::string polygonMinsterOnEdge = absl::StrCat(
-    "\"POLYGON((7.7 47.9, 7.85298 47.9, 7.85298 48.1, 7.7 48.1, 7.7 47.9))\"",
-    wktDatatype);
+//
+// NOTE: The edge has the longitude of the point as it is stored in an `Id`
+// (with all its digits), which differs from 7.85298 by less than the
+// resolution of an `Id`, but by more than the 2 cm resolution of
+// `libspatialjoin`.
+const GeoPoint minsterAsStored = GeoPoint::fromBitRepresentation(
+    GeoPoint{47.99557, 7.85298}.toBitRepresentation());
+const std::string polygonMinsterOnEdge = [] {
+  std::string edge = absl::StrFormat("%.17g", minsterAsStored.getLng());
+  return absl::StrCat("\"POLYGON((7.7 47.9, ", edge, " 47.9, ", edge,
+                      " 48.1, 7.7 48.1, 7.7 47.9))\"", wktDatatype);
+}();
 // A polygon that contains none of the points.
 const std::string polygonAtlantic = absl::StrCat(
     "\"POLYGON((-30 40, -20 40, -20 50, -30 50, -30 40))\"", wktDatatype);
@@ -375,14 +386,16 @@ TEST(FixedGeometryAlgorithm, relate) {
   EXPECT_TRUE(relate(48.0, 7.8).within());
   EXPECT_TRUE(relate(48.0, 7.8).coveredBy());
   // On the boundary (the right edge of the polygon).
-  EXPECT_FALSE(relate(47.99557, 7.85298).within());
-  EXPECT_TRUE(relate(47.99557, 7.85298).coveredBy());
+  double edgeLat = minsterAsStored.getLat();
+  double edgeLng = minsterAsStored.getLng();
+  EXPECT_FALSE(relate(edgeLat, edgeLng).within());
+  EXPECT_TRUE(relate(edgeLat, edgeLng).coveredBy());
   // Outside, inside and outside the bounding box.
   EXPECT_FALSE(relate(48.0, 7.9).coveredBy());
   EXPECT_FALSE(relate(0.0, 0.0).coveredBy());
   // The shortcuts agree with the exact check for all these points.
   for (auto [lat, lng] : std::vector<std::pair<double, double>>{
-           {48.0, 7.8}, {47.99557, 7.85298}, {48.0, 7.9}, {0.0, 0.0}}) {
+           {48.0, 7.8}, {edgeLat, edgeLng}, {48.0, 7.9}, {0.0, 0.0}}) {
     auto point = FixedGeometryAlgorithm::toWebMercator(GeoPoint{lat, lng});
     auto exact = util::geo::DE9IM(point, prepared.polygon_);
     EXPECT_EQ(relate(lat, lng).within(), exact.within());
