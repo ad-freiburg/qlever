@@ -260,11 +260,9 @@ SubtreePlanVec QueryPlanner::createExecutionTrees(ParsedQuery& pq,
   }
 
   AD_CONTRACT_CHECK(!lastRow.empty());
-  if (pq._rootGraphPattern._optional) {
-    for (auto& plan : lastRow) {
-      plan.type = SubtreePlan::OPTIONAL;
-    }
-  }
+  AD_CORRECTNESS_CHECK(!pq._rootGraphPattern._optional,
+                       "The root graph pattern of a query is never OPTIONAL, "
+                       "only the children of an OPTIONAL clause are");
 
   checkCancellation();
 
@@ -317,33 +315,28 @@ SubtreePlanVec QueryPlanner::optimize(
   // candidates. Do one last pass over them.
   optimizer.optimizeCommutatively();
   auto& candidatePlans = optimizer.candidatePlans_;
+  AD_CORRECTNESS_CHECK(
+      candidatePlans.size() == 1,
+      "optimizeCommutatively always leaves exactly one row of candidates");
 
-  // it might be, that we have not yet applied all the filters
-  // (it might be, that the last join was optional and introduced new variables)
-  if (!candidatePlans.empty()) {
-    if (candidatePlans[0].empty()) {
-      // This happens if either graph pattern is an empty group,
-      // or it only consists of a MINUS clause (which then has no effect).
-      // The neutral element can potentially still get filtered out.
-      candidatePlans[0] =
-          singlePlanVec(makeSubtreePlan<NeutralElementOperation>(_qec));
-    }
-    applyRemainingFilters(candidatePlans[0], optimizer.filtersAndSubst_,
-                          variablesOfLeftSideOfOptional);
-    applyTextLimitsIfPossible(
-        candidatePlans[0],
-        TextLimitVec{rootPattern->textLimits_.begin(),
-                     rootPattern->textLimits_.end(), allocator()},
-        true);
-    checkCancellation();
+  // If there are no candidates, use the neutral element (the graph pattern is
+  // an empty group or consists only of a MINUS clause, which has no effect).
+  // The neutral element can potentially still get filtered out.
+  if (candidatePlans[0].empty()) {
+    candidatePlans[0] =
+        singlePlanVec(makeSubtreePlan<NeutralElementOperation>(_qec));
   }
 
-  AD_CONTRACT_CHECK(candidatePlans.size() == 1 || candidatePlans.empty());
-  if (candidatePlans.empty()) {
-    // this case is needed e.g. if we have the empty graph pattern due to a
-    // pattern trick
-    return SubtreePlanVec{allocator()};
-  }
+  // Apply the filters and text limits that have not been applied yet (the last
+  // join might have been an OPTIONAL join that introduced new variables).
+  applyRemainingFilters(candidatePlans[0], optimizer.filtersAndSubst_,
+                        variablesOfLeftSideOfOptional);
+  applyTextLimitsIfPossible(
+      candidatePlans[0],
+      TextLimitVec{rootPattern->textLimits_.begin(),
+                   rootPattern->textLimits_.end(), allocator()},
+      true);
+  checkCancellation();
   return candidatePlans[0];
 }
 
@@ -2583,16 +2576,12 @@ SubtreePlanVec QueryPlanner::createJoinCandidates(
     return candidates;
   }
 
-  if (a.type == SubtreePlan::MINUS) {
-    AD_THROW(
-        "MINUS can only appear after"
-        " another graph pattern.");
-  }
-
-  // This case shouldn't happen. If the first pattern is OPTIONAL, it
-  // is made non optional earlier. If a minus occurs after an optional
+  // This case shouldn't happen. If the first pattern is OPTIONAL or MINUS, it
+  // is made non optional (or ignored) earlier, see
+  // `handleUnconnectedMinusOrOptional`. If a minus occurs after an optional
   // further into the query that optional should be resolved by now.
-  AD_CONTRACT_CHECK(a.type != SubtreePlan::OPTIONAL);
+  AD_CORRECTNESS_CHECK(a.type != SubtreePlan::OPTIONAL &&
+                       a.type != SubtreePlan::MINUS);
   if (b.type == SubtreePlan::MINUS) {
     return singlePlanVec(makeSubtreePlan<Minus>(_qec, a._qet, b._qet));
   }
@@ -2669,7 +2658,8 @@ auto QueryPlanner::createSpatialJoin(const SubtreePlan& a, const SubtreePlan& b,
     -> std::optional<SubtreePlan> {
   auto [aIs, bIs] = checkSpatialJoin(a, b);
 
-  // Exactly one of the inputs must be a SpatialJoin.
+  // Exactly one of the inputs must be a SpatialJoin that is not yet
+  // constructed (see `checkSpatialJoin`).
   if (aIs == bIs) {
     return std::nullopt;
   }
@@ -2679,10 +2669,10 @@ auto QueryPlanner::createSpatialJoin(const SubtreePlan& a, const SubtreePlan& b,
 
   std::shared_ptr<Operation> op = spatialSubtreePlan._qet->getRootOperation();
   auto spatialJoin = static_cast<SpatialJoin*>(op.get());
-
-  if (spatialJoin->isConstructed()) {
-    return std::nullopt;
-  }
+  AD_CORRECTNESS_CHECK(
+      !spatialJoin->isConstructed(),
+      "checkSpatialJoin only selects a SpatialJoin whose children are not yet "
+      "set");
 
   if (jcs.size() > 1) {
     // If a spatial join operation substitutes a geometric relation filter,
