@@ -250,12 +250,12 @@ size_t Index::getNofNonLiteralsInTextIndex() const {
 }
 
 // ____________________________________________________________________________
-Index::NumNormalAndInternal Index::numDistinctSubjects() const {
+std::optional<Index::NumNormalAndInternal> Index::numDistinctSubjects() const {
   return pimpl_->numDistinctSubjects();
 }
 
 // ____________________________________________________________________________
-Index::NumNormalAndInternal Index::numDistinctObjects() const {
+std::optional<Index::NumNormalAndInternal> Index::numDistinctObjects() const {
   return pimpl_->numDistinctObjects();
 }
 
@@ -266,6 +266,16 @@ Index::NumNormalAndInternal Index::numDistinctPredicates() const {
 
 // ____________________________________________________________________________
 bool Index::hasAllPermutations() const { return pimpl_->hasAllPermutations(); }
+
+// ____________________________________________________________________________
+bool Index::hasPermutation(Permutation::Enum permutation) const {
+  return pimpl_->hasPermutation(permutation);
+}
+
+// ____________________________________________________________________________
+ql::span<const Permutation::Enum> Index::loadedPermutations() const {
+  return pimpl_->loadedPermutations();
+}
 
 // ____________________________________________________________________________
 std::vector<float> Index::getMultiplicities(

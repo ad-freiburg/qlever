@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "backports/span.h"
 #include "backports/three_way_comparison.h"
 #include "global/Id.h"
 #include "index/GraphNameManager.h"
@@ -233,11 +234,20 @@ class Index {
   size_t getNofEntityPostings() const;
   size_t getNofNonLiteralsInTextIndex() const;
 
-  NumNormalAndInternal numDistinctSubjects() const;
-  NumNormalAndInternal numDistinctObjects() const;
+  // The number of distinct subjects (objects) is only known if a permutation
+  // that starts with the subject (object) is loaded, otherwise return
+  // `std::nullopt`.
+  std::optional<NumNormalAndInternal> numDistinctSubjects() const;
+  std::optional<NumNormalAndInternal> numDistinctObjects() const;
   NumNormalAndInternal numDistinctPredicates() const;
 
   bool hasAllPermutations() const;
+
+  // Return true iff the `permutation` is loaded.
+  bool hasPermutation(Permutation::Enum permutation) const;
+
+  // Return the loaded permutations, in the order of `Permutation::ALL`.
+  ql::span<const Permutation::Enum> loadedPermutations() const;
 
   // ___________________________________________________________________________
   std::vector<float> getMultiplicities(

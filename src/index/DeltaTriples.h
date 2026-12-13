@@ -342,10 +342,12 @@ class DeltaTriples {
   // Compute the diff between `oldState` (the snapshot used to start the index
   // rebuild) and `newState` (the current snapshot), remap the IDs using
   // `idMapping`, and add the resulting triples to this `DeltaTriples` instance.
-  // Afterwards, the index of the located triples is larger than that of
-  // `newState`.
+  // Both snapshots belong to the `oldIndex`, which has to have the PSO
+  // permutation loaded. Afterwards, the index of the located triples is larger
+  // than that of `newState`.
   void addFromSnapshotDiff(
-      const LocatedTriplesState& oldState, const LocatedTriplesState& newState,
+      const IndexImpl& oldIndex, const LocatedTriplesState& oldState,
+      const LocatedTriplesState& newState,
       const qlever::indexRebuilder::IndexRebuildMapping& idMapping,
       CancellationHandle cancellationHandle,
       ad_utility::timer::TimeTracer& tracer);
@@ -427,9 +429,11 @@ class DeltaTriples {
   };
 
   // Compute which located triples are present in `newState` but not in
-  // `oldState`.
+  // `oldState`. Both snapshots belong to the `oldIndex`, which has to have the
+  // PSO permutation loaded.
   static LocatedTriplesDiff computeLocatedTriplesDiff(
-      const LocatedTriplesState& oldState, const LocatedTriplesState& newState);
+      const IndexImpl& oldIndex, const LocatedTriplesState& oldState,
+      const LocatedTriplesState& newState);
 
   // Drop multiple update triples in a permutation.
   // Note: This is currently used for `vacuum`.
