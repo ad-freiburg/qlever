@@ -726,12 +726,12 @@ TEST(ServerTest, determineUseDeltaTriples) {
   // Without a URL parameter, the runtime parameter decides.
   {
     auto cleanup =
-        setRuntimeParameterForTest<&RuntimeParameters::defaultUseDeltaTriples_>(
+        setRuntimeParameterForTest<&RuntimeParameters::useDeltaTriplesDefault_>(
             true);
     EXPECT_TRUE(Server::determineUseDeltaTriples(std::nullopt));
   }
   auto cleanup =
-      setRuntimeParameterForTest<&RuntimeParameters::defaultUseDeltaTriples_>(
+      setRuntimeParameterForTest<&RuntimeParameters::useDeltaTriplesDefault_>(
           false);
   EXPECT_FALSE(Server::determineUseDeltaTriples(std::nullopt));
 
@@ -748,9 +748,12 @@ TEST(ServerTest, determineUseDeltaTriples) {
 // Test that a query without the delta triples sees the index as it was built,
 // and that an update always uses the delta triples.
 TEST(ServerTest, queryWithoutDeltaTriples) {
-  // An index with one triple and a second triple inserted by an update.
+  // An index with the triple `<a> <b> <c>`.
   auto qec = getQec(TestIndexConfig{"<a> <b> <c> ."});
   auto server = makeServerForTesting(qec->getIndex().getOnDiskBase());
+
+  // Send `update` to the server and return the response. Insert the triple
+  // `<a> <b> <d>` that way.
   auto update = [&server](std::string target, std::string update) {
     return server.process(
         makeRequest(http::verb::post, std::move(target),
@@ -760,6 +763,9 @@ TEST(ServerTest, queryWithoutDeltaTriples) {
   };
   EXPECT_THAT(update("/", "INSERT DATA { <a> <b> <d> }"),
               StatusIs(http::status::ok));
+
+  // Return the objects of `<a> <b>` as seen by a query, and the two expected
+  // results (with and without the inserted triple).
   auto resultOfQuery = [&server](std::string target) {
     auto response = server.process(
         makeRequest(http::verb::post, std::move(target),
@@ -780,7 +786,7 @@ TEST(ServerTest, queryWithoutDeltaTriples) {
 
   // The same with the runtime parameter set to `false`.
   auto cleanup =
-      setRuntimeParameterForTest<&RuntimeParameters::defaultUseDeltaTriples_>(
+      setRuntimeParameterForTest<&RuntimeParameters::useDeltaTriplesDefault_>(
           false);
   EXPECT_EQ(resultOfQuery("/"), withoutDeltaTriples);
   EXPECT_EQ(resultOfQuery("/?use-delta-triples=true"), withDeltaTriples);

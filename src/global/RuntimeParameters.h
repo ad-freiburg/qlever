@@ -112,11 +112,12 @@ struct RuntimeParameters {
       0, "rebuild-max-concurrent-permutation-pairs"};
   Duration<std::chrono::seconds> defaultQueryTimeout_{std::chrono::seconds(30),
                                                       "default-query-timeout"};
-  // If set to `false`, queries are executed without the delta triples, that
-  // is, on the index as it was built (or last rebuilt). Updates are still
-  // processed and always see the delta triples. Can be overridden for a
-  // single query with the URL parameter `use-delta-triples`.
-  Bool defaultUseDeltaTriples_{true, "default-use-delta-triples"};
+  // If set to `false`, the queries sent to the server are executed without
+  // the delta triples, that is, on the index as it was built (or last
+  // rebuilt). Updates are still processed and always see the delta triples.
+  // Can be overridden for a single query with the URL parameter
+  // `use-delta-triples`.
+  Bool useDeltaTriplesDefault_{true, "use-delta-triples-default"};
   // When all threads of the query thread pool (`-j`, `NUM_THREADS` in the
   // Qleverfile) are busy, a query waits at most this long for one of them to
   // become free. After that, it is rejected with the HTTP status code

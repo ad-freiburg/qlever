@@ -302,7 +302,7 @@ Server::TimeLimit Server::verifyUserSubmittedQueryTimeout(
 bool Server::determineUseDeltaTriples(
     std::optional<std::string_view> userValue) {
   if (!userValue.has_value()) {
-    return getRuntimeParameter<&RuntimeParameters::defaultUseDeltaTriples_>();
+    return getRuntimeParameter<&RuntimeParameters::useDeltaTriplesDefault_>();
   }
   if (userValue.value() != "true" && userValue.value() != "false") {
     throw HttpError(

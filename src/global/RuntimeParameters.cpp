@@ -71,7 +71,7 @@ RuntimeParameters::RuntimeParameters() {
   add(sparqlResultsJsonWithMeta_);
   add(materializedViewWriterMemory_);
   add(defaultQueryTimeout_);
-  add(defaultUseDeltaTriples_);
+  add(useDeltaTriplesDefault_);
   add(sortInMemoryThreshold_);
   add(prefilteredOptionalJoin_);
   add(enableMaterializedViewQueryRewrite_);
