@@ -94,6 +94,26 @@ TEST(TripleComponent, setAndGetId) {
   ASSERT_EQ(tcConst.getId(), id);
 }
 
+// Test that a `TripleComponent` constructed from a `BlankNode` holds it, and
+// that `BlankNode::fromSparql` rejects an invalid complete form.
+TEST(TripleComponent, setAndGetBlankNode) {
+  // A blank node is its own alternative, it is neither a string nor an IRI.
+  TripleComponent tc{blankNode("_:u_42_b0")};
+  ASSERT_TRUE(tc.isBlankNode());
+  ASSERT_FALSE(tc.isString());
+  ASSERT_FALSE(tc.isIri());
+  EXPECT_EQ(tc.getBlankNode().toSparql(), "_:u_42_b0");
+  EXPECT_EQ(tc, blankNode("_:u_42_b0"));
+  EXPECT_NE(tc, blankNode("_:u_42_b1"));
+  EXPECT_NE(tc, TripleComponent{"u_42_b0"});
+  EXPECT_EQ(absl::HashOf(tc), absl::HashOf(TripleComponent{tc}));
+
+  // The complete form must start with `_:g_` or `_:u_`.
+  EXPECT_ANY_THROW(blankNode("u_42_b0"));
+  EXPECT_ANY_THROW(blankNode("_:b0"));
+  EXPECT_ANY_THROW(blankNode("<x>"));
+}
+
 // Test that a `TripleComponent` constructed from a `LiteralOrIri` holds the
 // contained `Iri` or `Literal`.
 TEST(TripleComponent, constructFromLiteralOrIri) {
@@ -197,6 +217,7 @@ TEST(TripleComponent, toRdfLiteralView) {
   expectSameAsToRdfLiteral(TripleComponent{"plainString"});
   expectSameAsToRdfLiteral(iri("<someIri>"));
   expectSameAsToRdfLiteral(TripleComponent{Variable{"?alpha"}});
+  expectSameAsToRdfLiteral(blankNode("_:g_3_0"));
 
   // The view points into the `TripleComponent`, it is not a copy.
   TripleComponent iriComponent = iri("<someIri>");
@@ -244,6 +265,8 @@ TEST(TripleComponent, toValueIdIfNotString) {
   tc = "<x>";
   ASSERT_FALSE(toValueIdIfNotString(tc, encodedIriManager()).has_value());
   tc = lit("\"a\"");
+  ASSERT_FALSE(toValueIdIfNotString(tc, encodedIriManager()).has_value());
+  tc = blankNode("_:u_3_b");
   ASSERT_FALSE(toValueIdIfNotString(tc, encodedIriManager()).has_value());
 
   tc = Variable{"?x"};
@@ -342,6 +365,11 @@ TEST(TripleComponent, toValueIdOrBounds) {
   expectBounds(iri("<k>"), bounds(5, 5));
   expectBounds(iri("<xx>"), bounds(6, 6));
   expectBounds(iri("<yy>"), bounds(7, 7));
+
+  // Blank nodes from an RDF parser have to be resolved with a
+  // `BlankNodeAdder` first.
+  EXPECT_ANY_THROW([[maybe_unused]] auto x =
+                       toValueIdOrBounds(blankNode("_:u_3_b"), index));
 }
 
 TEST(TripleComponent, settingVariablesAsStringsIsIllegal) {
@@ -397,6 +425,7 @@ TEST(TripleComponent, toString) {
   EXPECT_THAT(Variable("?x"), match("?x"));
   EXPECT_THAT(Tc::Literal::literalWithoutQuotes("hallo"), match("\"hallo\""));
   EXPECT_THAT(Tc::Iri::fromIrirefWithoutBrackets("blim"), match("<blim>"));
+  EXPECT_THAT(blankNode("_:g_1_0"), match("_:g_1_0"));
   EXPECT_THAT(DateYearOrDuration(Date(2000, 1, 1)), match("DATE: 2000-01-01"));
   EXPECT_THAT(true, match("true"));
   EXPECT_THAT(false, match("false"));

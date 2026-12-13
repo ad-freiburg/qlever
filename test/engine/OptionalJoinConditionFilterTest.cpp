@@ -72,15 +72,15 @@ std::unique_ptr<OptionalJoinConditionFilter> makeFilter(
   switch (order) {
     case Order::LeftRowsInOrder:
       return std::make_unique<OptionalJoinConditionFilterInOrder>(
-          *getQec(), condition, xyzColumns(), 2, std::move(handle),
+          *getQec(), condition, xyzColumns(), std::move(handle),
           makeAllocator());
     case Order::SortedByJoinValue:
       return std::make_unique<OptionalJoinConditionFilterSortedByJoinValue>(
-          *getQec(), condition, xyzColumns(), 2, 1, std::move(handle),
+          *getQec(), condition, xyzColumns(), 1, std::move(handle),
           makeAllocator());
     default:
       return std::make_unique<OptionalJoinConditionFilterOutOfOrder>(
-          *getQec(), condition, xyzColumns(), 2, std::move(handle),
+          *getQec(), condition, xyzColumns(), std::move(handle),
           makeAllocator());
   }
 }
@@ -643,7 +643,7 @@ struct FilterOnRowAdderWithTwoJoinColumns {
         makeAllocator()};
     rowAdder_.setRowFilter(
         std::make_unique<OptionalJoinConditionFilterSortedByJoinValue>(
-            *getQec(), condition_, std::move(columns), 3, 2,
+            *getQec(), condition_, std::move(columns), 2,
             std::make_shared<ad_utility::CancellationHandle<>>(),
             makeAllocator()));
   }
@@ -705,7 +705,7 @@ TEST(OptionalJoinConditionFilter, sortedByJoinValueTwoJoinColumnsThrowIfUndef) {
 TEST(OptionalJoinConditionFilter, sortedByJoinValueThrowIfNoJoinColumn) {
   AD_EXPECT_THROW_WITH_MESSAGE(
       OptionalJoinConditionFilterSortedByJoinValue(
-          *getQec(), parseExpression("?y < ?z"), xyzColumns(), 2, 0,
+          *getQec(), parseExpression("?y < ?z"), xyzColumns(), 0,
           std::make_shared<ad_utility::CancellationHandle<>>(),
           makeAllocator()),
       ::testing::HasSubstr("numJoinColumns_ > 0"));
@@ -774,7 +774,7 @@ TEST(OptionalJoinConditionFilter, candidatesKeepTheirLocalVocab) {
                            {Variable{"?s"}, makeAlwaysDefinedColumn(2)},
                            {Variable{"?z"}, makePossiblyUndefinedColumn(3)}},
                           makeAllocator()},
-      3, handle, makeAllocator());
+      handle, makeAllocator());
   ad_utility::AddCombinedRowToIdTable rowAdder{1, IdTable{4, makeAllocator()},
                                                handle, true, 1};
   rowAdder.setRowFilter(std::move(filter));
@@ -817,7 +817,7 @@ TEST(OptionalJoinConditionFilter, sortedByJoinValueInsertedRowsKeepLocalVocab) {
                            {Variable{"?s"}, makeAlwaysDefinedColumn(2)},
                            {Variable{"?z"}, makePossiblyUndefinedColumn(3)}},
                           makeAllocator()},
-      3, 1, handle, makeAllocator());
+      1, handle, makeAllocator());
   ad_utility::AddCombinedRowToIdTable rowAdder{1, IdTable{4, makeAllocator()},
                                                handle, true, 1};
   rowAdder.setRowFilter(std::move(filter));
@@ -864,7 +864,7 @@ TEST(OptionalJoinConditionFilter, sortedByJoinValueLocalVocabDoesNotGrow) {
                            {Variable{"?s"}, makeAlwaysDefinedColumn(2)},
                            {Variable{"?z"}, makePossiblyUndefinedColumn(3)}},
                           makeAllocator()},
-      3, 1, handle, makeAllocator());
+      1, handle, makeAllocator());
   ad_utility::AddCombinedRowToIdTable rowAdder{1, IdTable{4, makeAllocator()},
                                                handle, true, 1};
   rowAdder.setRowFilter(std::move(filter));
@@ -913,7 +913,7 @@ TEST(OptionalJoinConditionFilter, candidatesKeepOnlyTheLocalVocabOfTheirLeft) {
                            {Variable{"?s"}, makeAlwaysDefinedColumn(2)},
                            {Variable{"?z"}, makePossiblyUndefinedColumn(3)}},
                           makeAllocator()},
-      3, 1, handle, makeAllocator());
+      1, handle, makeAllocator());
   // The nonempty blocks that the callback has taken, with their local vocabs.
   std::vector<IdTable> blocks;
   std::vector<LocalVocab> vocabsOfBlocks;

@@ -22,13 +22,12 @@
 OptionalJoinConditionFilter::OptionalJoinConditionFilter(
     const QueryExecutionContext& qec,
     const sparqlExpression::SparqlExpressionPimpl& condition,
-    VariableToColumnMap columns, size_t firstRightColumnIdx,
+    VariableToColumnMap columns,
     ad_utility::SharedCancellationHandle cancellationHandle,
     ad_utility::AllocatorWithLimit<Id> allocator)
     : qec_{qec},
       condition_{condition},
       columns_{std::move(columns)},
-      firstRightColumnIdx_{firstRightColumnIdx},
       cancellationHandle_{std::move(cancellationHandle)},
       allocator_{std::move(allocator)} {}
 
@@ -91,6 +90,16 @@ void OptionalJoinConditionFilter::writeRowWithoutMatch(
 }
 
 // _____________________________________________________________________________
+void OptionalJoinConditionFilter::addCandidate(
+    IdTable& candidates, const IdTableView<0>& leftColumns, size_t leftRowIdx) {
+  if (candidates.numColumns() == 0) {
+    candidates.setNumColumns(leftColumns.numColumns());
+  }
+  AD_CORRECTNESS_CHECK(candidates.numColumns() == leftColumns.numColumns());
+  candidates.push_back(leftColumns[leftRowIdx]);
+}
+
+// _____________________________________________________________________________
 void OptionalJoinConditionFilter::appendRowsWithoutMatch(
     IdTable& result, const IdTable& candidates,
     ql::span<const size_t> candidateRowIndices) const {
@@ -105,7 +114,8 @@ void OptionalJoinConditionFilter::appendRowsWithoutMatch(
     ql::ranges::transform(candidateRowIndices, target.begin() + oldSize,
                           [&source](size_t rowIdx) { return source[rowIdx]; });
   }
-  for (auto&& column : resultColumns | ql::views::drop(firstRightColumnIdx_)) {
+  for (auto&& column :
+       resultColumns | ql::views::drop(candidates.numColumns())) {
     ql::ranges::fill(column.subspan(oldSize), Id::makeUndefined());
   }
 }
@@ -114,16 +124,13 @@ void OptionalJoinConditionFilter::appendRowsWithoutMatch(
 OptionalJoinConditionFilterInOrder::OptionalJoinConditionFilterInOrder(
     const QueryExecutionContext& qec,
     const sparqlExpression::SparqlExpressionPimpl& condition,
-    VariableToColumnMap columns, size_t firstRightColumnIdx,
+    VariableToColumnMap columns,
     ad_utility::SharedCancellationHandle cancellationHandle,
     ad_utility::AllocatorWithLimit<Id> allocator)
-    : OptionalJoinConditionFilter{qec,
-                                  condition,
-                                  std::move(columns),
-                                  firstRightColumnIdx,
+    : OptionalJoinConditionFilter{qec, condition, std::move(columns),
                                   std::move(cancellationHandle),
                                   std::move(allocator)},
-      candidate_{firstRightColumnIdx_, allocator_} {}
+      candidate_{0, allocator_} {}
 
 // _____________________________________________________________________________
 void OptionalJoinConditionFilterInOrder::beforeWritingRows(
@@ -144,7 +151,6 @@ void OptionalJoinConditionFilterInOrder::filterWrittenRows(
     [[maybe_unused]] const IdTableView<0>& leftInput,
     [[maybe_unused]] const LocalVocab* localVocabOfLeftInput,
     [[maybe_unused]] LocalVocab& localVocab) {
-  AD_CORRECTNESS_CHECK(leftColumns.numColumns() == firstRightColumnIdx_);
   checkLeftRowsInOrder(matches, leftTableIdentifier);
   auto isKept = rowsToKeep(result, beginIdx, matches);
   // The first pair in this call of the `lastLeftRow_` (relative to `beginIdx`)
@@ -193,7 +199,7 @@ void OptionalJoinConditionFilterInOrder::filterWrittenRows(
     // The `lastLeftRow_` has a match, possibly the candidate in this call.
     candidate_.clear();
   } else if (candidate_.empty()) {
-    candidate_.push_back(leftColumns[lastLeftRow_->rowIdx_]);
+    addCandidate(candidate_, leftColumns, lastLeftRow_->rowIdx_);
   }
   result.keepOnlyRows(beginIdx, isKept);
 }
@@ -256,17 +262,14 @@ OptionalJoinConditionFilterWithStatePerLeftRow::
     OptionalJoinConditionFilterWithStatePerLeftRow(
         const QueryExecutionContext& qec,
         const sparqlExpression::SparqlExpressionPimpl& condition,
-        VariableToColumnMap columns, size_t firstRightColumnIdx,
+        VariableToColumnMap columns,
         ad_utility::SharedCancellationHandle cancellationHandle,
         ad_utility::AllocatorWithLimit<Id> allocator)
-    : OptionalJoinConditionFilter{qec,
-                                  condition,
-                                  std::move(columns),
-                                  firstRightColumnIdx,
+    : OptionalJoinConditionFilter{qec, condition, std::move(columns),
                                   std::move(cancellationHandle),
                                   std::move(allocator)},
       stateOfLeftRow_{allocator_},
-      candidates_{firstRightColumnIdx_, allocator_},
+      candidates_{0, allocator_},
       candidatesVocab_{allocator_} {}
 
 // _____________________________________________________________________________
@@ -289,7 +292,7 @@ void OptionalJoinConditionFilterWithStatePerLeftRow::updateStateOfLeftRows(
                    .second) {
       // The pair doesn't match, and it is the first pair of its left row, so
       // the left row becomes a candidate.
-      candidates_.push_back(leftColumns[leftRow.rowIdx_]);
+      addCandidate(candidates_, leftColumns, leftRow.rowIdx_);
       isCandidateValid_.push_back(1);
     }
   }
@@ -324,15 +327,11 @@ size_t OptionalJoinConditionFilterWithStatePerLeftRow::finishLeftRowsWithState(
 OptionalJoinConditionFilterOutOfOrder::OptionalJoinConditionFilterOutOfOrder(
     const QueryExecutionContext& qec,
     const sparqlExpression::SparqlExpressionPimpl& condition,
-    VariableToColumnMap columns, size_t firstRightColumnIdx,
+    VariableToColumnMap columns,
     ad_utility::SharedCancellationHandle cancellationHandle,
     ad_utility::AllocatorWithLimit<Id> allocator)
     : OptionalJoinConditionFilterWithStatePerLeftRow{
-          qec,
-          condition,
-          std::move(columns),
-          firstRightColumnIdx,
-          std::move(cancellationHandle),
+          qec, condition, std::move(columns), std::move(cancellationHandle),
           std::move(allocator)} {}
 
 // _____________________________________________________________________________
@@ -342,7 +341,6 @@ void OptionalJoinConditionFilterOutOfOrder::filterWrittenRows(
     [[maybe_unused]] const IdTableView<0>& leftInput,
     const LocalVocab* localVocabOfLeftInput,
     [[maybe_unused]] LocalVocab& localVocab) {
-  AD_CORRECTNESS_CHECK(leftColumns.numColumns() == firstRightColumnIdx_);
   auto isKept = rowsToKeep(result, beginIdx, matches);
   updateStateOfLeftRows(isKept, matches, leftTableIdentifier, leftColumns,
                         localVocabOfLeftInput);
@@ -372,14 +370,11 @@ OptionalJoinConditionFilterSortedByJoinValue::
     OptionalJoinConditionFilterSortedByJoinValue(
         const QueryExecutionContext& qec,
         const sparqlExpression::SparqlExpressionPimpl& condition,
-        VariableToColumnMap columns, size_t firstRightColumnIdx,
-        size_t numJoinColumns,
+        VariableToColumnMap columns, size_t numJoinColumns,
         ad_utility::SharedCancellationHandle cancellationHandle,
         ad_utility::AllocatorWithLimit<Id> allocator)
-    : OptionalJoinConditionFilterWithStatePerLeftRow{qec,
-                                                     condition,
+    : OptionalJoinConditionFilterWithStatePerLeftRow{qec, condition,
                                                      std::move(columns),
-                                                     firstRightColumnIdx,
                                                      std::move(
                                                          cancellationHandle),
                                                      std::move(allocator)},
@@ -393,8 +388,7 @@ void OptionalJoinConditionFilterSortedByJoinValue::filterWrittenRows(
     std::uintptr_t leftTableIdentifier, const IdTableView<0>& leftColumns,
     const IdTableView<0>& leftInput, const LocalVocab* localVocabOfLeftInput,
     LocalVocab& localVocab) {
-  AD_CORRECTNESS_CHECK(leftColumns.numColumns() == firstRightColumnIdx_ &&
-                       leftInput.numColumns() >= numJoinColumns_);
+  AD_CORRECTNESS_CHECK(leftInput.numColumns() >= numJoinColumns_);
   auto isKept = rowsToKeep(result, beginIdx, matches);
   auto joinValue = [this, &leftInput](const auto& pair) {
     return joinValueOf(leftInput, pair.rowIndices_[0], numJoinColumns_);
