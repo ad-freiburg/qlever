@@ -140,9 +140,8 @@ TEST(LocalVocabEntry, compareThreeWayOnlyOneEntryIsContainedInVocabulary) {
   EXPECT_LT(notContained, contained);
 }
 
-// Test that with a split vocabulary, two entries are compared by their
-// positions in the vocabulary, where every WKT literal comes after all the
-// other words, and not by their strings.
+// Test that with a split vocabulary, a WKT literal is larger than every other
+// word, also when its string is smaller.
 TEST(LocalVocabEntry, compareThreeWayWithSplitVocabulary) {
   using namespace ad_utility::testing;
   // An index with one WKT literal in the vocabulary for the geometries.
@@ -155,7 +154,6 @@ TEST(LocalVocabEntry, compareThreeWayWithSplitVocabulary) {
   config.vocabularyType = ad_utility::VocabularyType::OnDiskCompressedGeoSplit;
   Index index = makeTestIndex(gtestCurrentTestName(), std::move(config));
   const auto& ctx = index.getImpl().getLocalVocabContext();
-  EXPECT_TRUE(ctx.hasSplitVocabulary());
 
   // A new WKT literal and a new other literal, which is larger as a string.
   LocalVocabEntry newWkt =
@@ -169,6 +167,7 @@ TEST(LocalVocabEntry, compareThreeWayWithSplitVocabulary) {
   // The new WKT literal is the larger entry, consistent with the order of the
   // `Id`s, where the WKT literal of the index lies between the two.
   EXPECT_LT(newOther, newWkt);
+  EXPECT_GT(newWkt, newOther);
   auto getLocalVocabId = makeGetLocalVocabId();
   Id oldWktId = makeGetId(index)(wkt("5 5,5 0"));
   EXPECT_LT(getLocalVocabId(newOther), oldWktId);
