@@ -1860,6 +1860,25 @@ TEST_P(TransitivePathTest, sameVariableResultsInDifferentCacheKey) {
   EXPECT_NE(T1->getCacheKey(), T2->getCacheKey());
 }
 
+// Test that the cache keys of two `TransitivePathSide`s are different if their
+// fixed values are different numbers.
+TEST(TransitivePathSide, cacheKeyOfNumbers) {
+  auto cacheKey = [](TripleComponent value) {
+    TransitivePathSide side{std::nullopt, 0, std::move(value), 0};
+    return std::string{side.getCacheKey(ad_utility::testing::makeAllocator())};
+  };
+
+  // Equal values have the same cache key.
+  EXPECT_EQ(cacheKey(1.0), cacheKey(1.0));
+
+  // The integer `1` and the double `1.0` have different cache keys.
+  EXPECT_NE(cacheKey(1), cacheKey(1.0));
+
+  // Two doubles that only differ after the sixth significant digit have
+  // different cache keys.
+  EXPECT_NE(cacheKey(3.14159), cacheKey(3.14159265358979));
+}
+
 // _____________________________________________________________________________
 TEST_P(TransitivePathTest, columnContainsOnlyKnowledgeGraphNodes) {
   auto sub = makeIdTableFromVector({{0, 2}});
