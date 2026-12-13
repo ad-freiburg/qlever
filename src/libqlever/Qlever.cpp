@@ -360,7 +360,9 @@ UpdateMetadata Qlever::applyToDeltaTriplesImpl(
   tracer.beginTrace("clearCache");
   // Clear the cache, because all cache entries have been invalidated by
   // the update anyway (The index of the located triples snapshot is
-  // part of the cache key).
+  // part of the cache key). The only exception are the results of queries
+  // without delta triples (see `default-use-delta-triples`), which are
+  // cleared as well.
   cache_.clearAll();
   namedResultCache_.clear();
   tracer.endTrace("clearCache");

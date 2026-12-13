@@ -671,6 +671,39 @@ DeltaTriplesManager::getCurrentLocatedTriplesSharedState() const {
 }
 
 // _____________________________________________________________________________
+LocatedTriplesSharedState
+DeltaTriplesManager::getLocatedTriplesSharedStateWithoutDeltaTriples() const {
+  return locatedTriplesSharedStateWithoutDeltaTriples_.withWriteLock(
+      [this](LocatedTriplesSharedState& state) {
+        if (state != nullptr) {
+          return state;
+        }
+
+        // Take the original metadata of each permutation from the current
+        // state (the metadata does not change after the index was loaded).
+        auto current = getCurrentLocatedTriplesSharedState();
+        auto withoutLocatedTriples = [](const auto& allPermutations) {
+          std::decay_t<decltype(allPermutations)> result;
+          ql::ranges::transform(
+              allPermutations, result.begin(),
+              &LocatedTriplesPerBlock::cloneWithoutLocatedTriples);
+          return result;
+        };
+
+        // The indices of the states with delta triples count up from zero,
+        // those of the states without delta triples count down from the
+        // largest possible value.
+        static std::atomic<size_t> nextIndex =
+            std::numeric_limits<size_t>::max();
+        state = std::make_shared<LocatedTriplesState>(LocatedTriplesState{
+            withoutLocatedTriples(current->locatedTriplesPerBlock_),
+            withoutLocatedTriples(current->internalLocatedTriplesPerBlock_),
+            std::nullopt, nextIndex--, DeltaTriplesCount{0, 0}});
+        return state;
+      });
+}
+
+// _____________________________________________________________________________
 std::tuple<
     LocatedTriplesSharedState, std::vector<LocalVocabIndex>,
     std::vector<

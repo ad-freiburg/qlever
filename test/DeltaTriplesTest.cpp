@@ -883,6 +883,41 @@ TEST_F(DeltaTriplesTest, rewriteRemovesLocalVocabEntriesInVocab) {
             std::nullopt);
 }
 
+// Test that `getLocatedTriplesSharedStateWithoutDeltaTriples` returns a state
+// without delta triples and with an `index_` of its own.
+TEST_F(DeltaTriplesTest, stateWithoutDeltaTriples) {
+  // A manager with one inserted triple.
+  auto& index = testQec->getIndex();
+  DeltaTriplesManager manager(index);
+  LocalVocab localVocab = makeLocalVocab();
+  manager.modify<void>([&](DeltaTriples& deltaTriples) {
+    deltaTriples.insertTriples(
+        std::make_shared<ad_utility::CancellationHandle<>>(),
+        makeIdTriples(index, localVocab, {"<A> <B> <C>"}));
+  });
+  auto current = manager.getCurrentLocatedTriplesSharedState();
+  EXPECT_EQ(current->counts_, (DeltaTriplesCount{1, 0}));
+
+  // The state without delta triples has no located triples in any
+  // permutation, and every call returns the same state.
+  auto state = manager.getLocatedTriplesSharedStateWithoutDeltaTriples();
+  EXPECT_EQ(state->counts_, (DeltaTriplesCount{0, 0}));
+  for (auto permutation : Permutation::all<false>()) {
+    EXPECT_EQ(
+        state->getLocatedTriplesForPermutation<false>(permutation).numBlocks(),
+        0);
+  }
+  EXPECT_EQ(state, manager.getLocatedTriplesSharedStateWithoutDeltaTriples());
+
+  // Its `index_` differs from that of the current state and from that of the
+  // state without delta triples of another manager.
+  EXPECT_NE(state->index_, current->index_);
+  DeltaTriplesManager otherManager(index);
+  EXPECT_NE(
+      state->index_,
+      otherManager.getLocatedTriplesSharedStateWithoutDeltaTriples()->index_);
+}
+
 // _____________________________________________________________________________
 TEST_F(DeltaTriplesTest, DeltaTriplesManager) {
   // Preparation.

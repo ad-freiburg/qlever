@@ -252,6 +252,7 @@ TEST(RuntimeParameters, allParametersAreRegistered) {
   check(params.sparqlResultsJsonWithMeta_);
   check(params.materializedViewWriterMemory_);
   check(params.defaultQueryTimeout_);
+  check(params.defaultUseDeltaTriples_);
   check(params.queryQueueMaxWait_);
   check(params.queryQueueFullStatusCode_);
   check(params.queryQueueFullRetryAfter_);

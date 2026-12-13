@@ -281,6 +281,14 @@ class LocatedTriplesPerBlock {
   // and expensive checks, because it copies the metadata of all blocks.
   std::vector<CompressedBlockMetadata> getAugmentedMetadataForTesting() const;
 
+  // Return a `LocatedTriplesPerBlock` with the same original metadata as this
+  // one, but without located triples.
+  LocatedTriplesPerBlock cloneWithoutLocatedTriples() const {
+    LocatedTriplesPerBlock result;
+    result.originalMetadata_ = originalMetadata_;
+    return result;
+  }
+
   // Remove all located triples.
   void clear() {
     map_.clear();
