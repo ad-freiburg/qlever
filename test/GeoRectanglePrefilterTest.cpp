@@ -448,7 +448,9 @@ TEST(GeoRectanglePrefilter, rowFilterOnPrefilteredScan) {
                              ->getResult()
                              ->idTableView()
                              .numRows();
-  EXPECT_FALSE(rowFilter->canResultBeCached());
+  // With #3871, the cache key of a prefiltered scan names the blocks that it
+  // kept, so its result and the result of the row filter can be cached.
+  EXPECT_TRUE(rowFilter->canResultBeCached());
   EXPECT_EQ(rowFilter->getResultWidth(), scan->getResultWidth());
   EXPECT_EQ(rowFilter->getResultSortedOn(), scan->resultSortedOn());
 
