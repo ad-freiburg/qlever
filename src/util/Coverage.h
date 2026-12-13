@@ -22,11 +22,34 @@
 //     }
 //   }();
 //
-// NOTE: Clang's source-based coverage (which the coverage build uses)
+// NOTE 1: Clang's source-based coverage (which the coverage build uses)
 // attributes the lines of such a function to the enclosing code region and
-// creates no branch regions for them; GCC's `gcov` honors the attribute only
-// partially. The `LCOV_EXCL_...` comments do not work for this purpose, as
-// neither `llvm-cov` (before version 23) nor Codecov evaluate them.
+// creates no branch regions for them. GCC's `gcov` honors the attribute only
+// partially.
+//
+// NOTE 2: The macro only helps for code inside a region that is executed. A
+// line that is never executed itself is excluded with a `// LCOV_EXCL_LINE`
+// comment instead, and a branch that is never taken with a
+// `// LCOV_EXCL_BR_LINE` comment. The typical case is a `switch` that handles
+// all values of an `enum`. Its implicit `default` branch, the `AD_FAIL()`
+// after it, and the closing brace of the function can never be reached:
+//
+//   switch (value) {  // LCOV_EXCL_BR_LINE
+//     case Enum::A:
+//       return ...;
+//     case Enum::B:
+//       return ...;
+//   }
+//   AD_FAIL();  // LCOV_EXCL_LINE
+// }  // LCOV_EXCL_LINE
+//
+// For a `switch` with an explicit `default: AD_FAIL();`, the `default:` line
+// and the `AD_FAIL();` line each get a `// LCOV_EXCL_LINE` comment (and the
+// `switch` line gets none).
+//
+// NOTE 3: Neither `llvm-cov` nor Codecov evaluate these comments. The coverage
+// workflow applies them with `lcov --filter region,branch_region` before the
+// upload (see `.github/workflows/code-coverage.yml`).
 #if defined(__GNUC__) || defined(__clang__)
 #define QL_EXCLUDE_FROM_COVERAGE __attribute__((no_profile_instrument_function))
 #else
