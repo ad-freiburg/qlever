@@ -1,5 +1,5 @@
 
-// Generated from SparqlAutomatic.g4 by ANTLR 4.11.1
+// Generated from SparqlAutomatic.g4 by ANTLR 4.13.2
 
 #ifndef QLEVER_SRC_PARSER_SPARQLPARSER_GENERATED_SPARQLAUTOMATICVISITOR_H
 #define QLEVER_SRC_PARSER_SPARQLPARSER_GENERATED_SPARQLAUTOMATICVISITOR_H
@@ -20,6 +20,9 @@ class SparqlAutomaticVisitor : public antlr4::tree::AbstractParseTreeVisitor {
 
   virtual std::any visitPrologue(
       SparqlAutomaticParser::PrologueContext* context) = 0;
+
+  virtual std::any visitNamedSubqueryDefinition(
+      SparqlAutomaticParser::NamedSubqueryDefinitionContext* context) = 0;
 
   virtual std::any visitBaseDecl(
       SparqlAutomaticParser::BaseDeclContext* context) = 0;
@@ -185,6 +188,9 @@ class SparqlAutomaticVisitor : public antlr4::tree::AbstractParseTreeVisitor {
   virtual std::any visitGraphPatternNotTriples(
       SparqlAutomaticParser::GraphPatternNotTriplesContext* context) = 0;
 
+  virtual std::any visitIncludeClause(
+      SparqlAutomaticParser::IncludeClauseContext* context) = 0;
+
   virtual std::any visitOptionalGraphPattern(
       SparqlAutomaticParser::OptionalGraphPatternContext* context) = 0;
 
@@ -273,9 +279,6 @@ class SparqlAutomaticVisitor : public antlr4::tree::AbstractParseTreeVisitor {
   virtual std::any visitVerbSimple(
       SparqlAutomaticParser::VerbSimpleContext* context) = 0;
 
-  virtual std::any visitTupleWithoutPath(
-      SparqlAutomaticParser::TupleWithoutPathContext* context) = 0;
-
   virtual std::any visitTupleWithPath(
       SparqlAutomaticParser::TupleWithPathContext* context) = 0;
 
@@ -304,6 +307,21 @@ class SparqlAutomaticVisitor : public antlr4::tree::AbstractParseTreeVisitor {
 
   virtual std::any visitPathMod(
       SparqlAutomaticParser::PathModContext* context) = 0;
+
+  virtual std::any visitPathSyntaxExtension(
+      SparqlAutomaticParser::PathSyntaxExtensionContext* context) = 0;
+
+  virtual std::any visitExactLength(
+      SparqlAutomaticParser::ExactLengthContext* context) = 0;
+
+  virtual std::any visitOnlyMin(
+      SparqlAutomaticParser::OnlyMinContext* context) = 0;
+
+  virtual std::any visitMinMax(
+      SparqlAutomaticParser::MinMaxContext* context) = 0;
+
+  virtual std::any visitOnlyMax(
+      SparqlAutomaticParser::OnlyMaxContext* context) = 0;
 
   virtual std::any visitPathPrimary(
       SparqlAutomaticParser::PathPrimaryContext* context) = 0;
@@ -335,6 +353,18 @@ class SparqlAutomaticVisitor : public antlr4::tree::AbstractParseTreeVisitor {
   virtual std::any visitCollectionPath(
       SparqlAutomaticParser::CollectionPathContext* context) = 0;
 
+  virtual std::any visitAnnotationPath(
+      SparqlAutomaticParser::AnnotationPathContext* context) = 0;
+
+  virtual std::any visitAnnotationBlockPath(
+      SparqlAutomaticParser::AnnotationBlockPathContext* context) = 0;
+
+  virtual std::any visitAnnotation(
+      SparqlAutomaticParser::AnnotationContext* context) = 0;
+
+  virtual std::any visitAnnotationBlock(
+      SparqlAutomaticParser::AnnotationBlockContext* context) = 0;
+
   virtual std::any visitGraphNode(
       SparqlAutomaticParser::GraphNodeContext* context) = 0;
 
@@ -343,6 +373,54 @@ class SparqlAutomaticVisitor : public antlr4::tree::AbstractParseTreeVisitor {
 
   virtual std::any visitVarOrTerm(
       SparqlAutomaticParser::VarOrTermContext* context) = 0;
+
+  virtual std::any visitTripleTerm(
+      SparqlAutomaticParser::TripleTermContext* context) = 0;
+
+  virtual std::any visitTripleTermSubject(
+      SparqlAutomaticParser::TripleTermSubjectContext* context) = 0;
+
+  virtual std::any visitTripleTermObject(
+      SparqlAutomaticParser::TripleTermObjectContext* context) = 0;
+
+  virtual std::any visitReifiedTripleBlock(
+      SparqlAutomaticParser::ReifiedTripleBlockContext* context) = 0;
+
+  virtual std::any visitReifiedTripleBlockPath(
+      SparqlAutomaticParser::ReifiedTripleBlockPathContext* context) = 0;
+
+  virtual std::any visitReifier(
+      SparqlAutomaticParser::ReifierContext* context) = 0;
+
+  virtual std::any visitVarOrReifierId(
+      SparqlAutomaticParser::VarOrReifierIdContext* context) = 0;
+
+  virtual std::any visitReifiedTriple(
+      SparqlAutomaticParser::ReifiedTripleContext* context) = 0;
+
+  virtual std::any visitReifiedTripleSubject(
+      SparqlAutomaticParser::ReifiedTripleSubjectContext* context) = 0;
+
+  virtual std::any visitReifiedTripleObject(
+      SparqlAutomaticParser::ReifiedTripleObjectContext* context) = 0;
+
+  virtual std::any visitTripleTermData(
+      SparqlAutomaticParser::TripleTermDataContext* context) = 0;
+
+  virtual std::any visitTripleTermDataSubject(
+      SparqlAutomaticParser::TripleTermDataSubjectContext* context) = 0;
+
+  virtual std::any visitTripleTermDataObject(
+      SparqlAutomaticParser::TripleTermDataObjectContext* context) = 0;
+
+  virtual std::any visitExprTripleTerm(
+      SparqlAutomaticParser::ExprTripleTermContext* context) = 0;
+
+  virtual std::any visitExprTripleTermSubject(
+      SparqlAutomaticParser::ExprTripleTermSubjectContext* context) = 0;
+
+  virtual std::any visitExprTripleTermObject(
+      SparqlAutomaticParser::ExprTripleTermObjectContext* context) = 0;
 
   virtual std::any visitVarOrIri(
       SparqlAutomaticParser::VarOrIriContext* context) = 0;

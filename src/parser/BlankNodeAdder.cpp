@@ -34,8 +34,8 @@ Id BlankNodeAdder::getBlankNodeIndexForLabelWithoutPrefix(
 // _____________________________________________________________________________
 TripleComponent BlankNodeAdder::resolveParsedComponent(
     TripleComponent&& tripleComponent) {
-  if (tripleComponent.isString()) {
-    return getBlankNodeIndex(tripleComponent.getString());
+  if (tripleComponent.isBlankNode()) {
+    return getBlankNodeIndex(tripleComponent.getBlankNode().toSparql());
   }
   return std::move(tripleComponent);
 }
