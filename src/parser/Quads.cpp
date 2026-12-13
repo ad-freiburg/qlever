@@ -99,6 +99,25 @@ qlm::vector<parsedQuery::GraphPatternOperation> Quads::toGraphPatternOperations(
 }
 
 // ____________________________________________________________________________________
+void Quads::replaceBlankNodesByVariables(
+    absl::FunctionRef<Variable(const BlankNode&)> toVariable) {
+  auto replaceInTriples =
+      [&toVariable](ad_utility::sparql_types::Triples& triples) {
+        for (auto& triple : triples) {
+          for (GraphTerm& term : triple) {
+            if (const auto* blankNode = std::get_if<BlankNode>(&term)) {
+              term = toVariable(*blankNode);
+            }
+          }
+        }
+      };
+  replaceInTriples(freeTriples_);
+  for (auto& [graph, triples] : graphTriples_) {
+    replaceInTriples(triples);
+  }
+}
+
+// ____________________________________________________________________________________
 void Quads::forAllVariables(absl::FunctionRef<void(const Variable&)> f) {
   auto visitGraphTerm = [&f](const GraphTerm& t) {
     if (std::holds_alternative<Variable>(t)) {
