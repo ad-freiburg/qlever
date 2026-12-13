@@ -99,6 +99,11 @@ class IndexScan final : public Operation {
 
   ~IndexScan() override = default;
 
+  // Return a copy of this scan that is restricted to those of the given
+  // `graphs` that this scan allows. The result of the copy is not cached.
+  std::shared_ptr<QueryExecutionTree> makeCopyWithGraphs(
+      const ad_utility::HashSet<Id>& graphs) const;
+
   // Const getters for testing.
   const TripleComponent& predicate() const { return predicate_; }
   const TripleComponent& subject() const { return subject_; }

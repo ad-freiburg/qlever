@@ -460,6 +460,23 @@ IndexScan::makeCopyWithPrefilteredScanSpecAndBlocks(
 }
 
 // _____________________________________________________________________________
+std::shared_ptr<QueryExecutionTree> IndexScan::makeCopyWithGraphs(
+    const ad_utility::HashSet<Id>& graphs) const {
+  const ScanSpecification& scanSpec = scanSpecAndBlocks_.scanSpec_;
+  ad_utility::HashSet<Id> allowedGraphs;
+  for (Id graph : graphs) {
+    if (scanSpec.graphFilter().isGraphAllowed(graph)) {
+      allowedGraphs.insert(graph);
+    }
+  }
+  auto filter =
+      ScanSpecification::GraphFilter::Whitelist(std::move(allowedGraphs));
+  return makeCopyWithPrefilteredScanSpecAndBlocks(
+      {scanSpec.withGraphFilter(std::move(filter)),
+       scanSpecAndBlocks_.blockMetadata_});
+}
+
+// _____________________________________________________________________________
 Result::LazyResult IndexScan::chunkedIndexScan() const {
   return Result::LazyResult{ad_utility::CachingTransformInputRange(
       getLazyScan(), [allocator = allocator()](auto& table) {
