@@ -12,6 +12,7 @@
 #include "engine/Result.h"
 #include "engine/idTable/IdTable.h"
 #include "engine/operation/Values.h"
+#include "rdfTypes/GeoPoint.h"
 #include "util/IndexTestHelpers.h"
 #include "util/LocalVocabEntryTestHelpers.h"
 #include "util/OperationTestHelpers.h"
@@ -58,7 +59,7 @@ TEST(Values, basicMethods) {
 }
 
 // Test that the cache keys of two `Values` operations are different if their
-// values are different numbers.
+// values are different numbers or points.
 TEST(Values, cacheKeyOfNumbers) {
   QueryExecutionContext* testQec = ad_utility::testing::getQec();
   auto cacheKey = [&testQec](TC value) {
@@ -75,6 +76,11 @@ TEST(Values, cacheKeyOfNumbers) {
   // Two doubles that only differ after the sixth significant digit have
   // different cache keys.
   EXPECT_NE(cacheKey(TC{3.14159}), cacheKey(TC{3.14159265358979}));
+
+  // Two points that only differ after the sixth decimal place have different
+  // cache keys.
+  EXPECT_NE(cacheKey(TC{GeoPoint{1.0000001, 1.0000001}}),
+            cacheKey(TC{GeoPoint{1.0000004, 1.0000004}}));
 }
 
 // Check some corner cases for an empty VALUES clause.

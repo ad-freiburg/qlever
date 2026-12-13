@@ -230,6 +230,16 @@ TEST(TripleComponent, toCacheKey) {
   // Two doubles that agree in the first 13 significant digits are different.
   EXPECT_NE(toCacheKey(TripleComponent{0.1234567890123}),
             toCacheKey(TripleComponent{0.1234567890123456}));
+
+  // Two points with different `Id`s that agree in the first six decimal places
+  // are different.
+  GeoPoint point1{1.0000001, 1.0000001};
+  GeoPoint point2{1.0000004, 1.0000004};
+  EXPECT_NE(Id::makeFromGeoPoint(point1), Id::makeFromGeoPoint(point2));
+  EXPECT_EQ(TripleComponent{point1}.toString(),
+            TripleComponent{point2}.toString());
+  EXPECT_NE(toCacheKey(TripleComponent{point1}),
+            toCacheKey(TripleComponent{point2}));
 }
 
 // _____________________________________________________________________________

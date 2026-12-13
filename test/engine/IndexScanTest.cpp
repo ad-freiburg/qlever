@@ -625,12 +625,15 @@ TEST(IndexScan, makeCopyWithSelectedBlocksWithoutRestriction) {
 // Test that the cache keys of two `IndexScan`s are different if their objects
 // are doubles that agree in the first 13 significant digits.
 TEST(IndexScan, cacheKeyOfDoubles) {
+  // The cache key of the scan `?x <y> object` on a small index.
   auto qec = getQec("<x> <y> <z>.");
   auto cacheKey = [&qec](double object) {
     SparqlTripleSimple triple{Variable{"?x"}, iri("<y>"), object};
     return std::string{IndexScan{qec, Permutation::POS, triple}.getCacheKey()};
   };
 
+  // Equal doubles have the same cache key, doubles that only differ after the
+  // 13th significant digit have different cache keys.
   EXPECT_EQ(cacheKey(0.1234567890123), cacheKey(0.1234567890123));
   EXPECT_NE(cacheKey(0.1234567890123), cacheKey(0.1234567890123456));
 }
