@@ -724,10 +724,10 @@ TEST(IndexRebuilder, materializeToIndex) {
       EXPECT_EQ(newIndex.numDistinctPredicates().normal, 3);
       EXPECT_EQ(newIndex.numDistinctPredicates().internal, usePatterns ? 1 : 0);
       if (newIndex.loadAllPermutations()) {
-        EXPECT_EQ(newIndex.numDistinctSubjects().normal, 4);
-        EXPECT_EQ(newIndex.numDistinctSubjects().internal, 0);
-        EXPECT_EQ(newIndex.numDistinctObjects().normal, 4);
-        EXPECT_EQ(newIndex.numDistinctObjects().internal, 0);
+        EXPECT_EQ(newIndex.numDistinctSubjects().value().normal, 4);
+        EXPECT_EQ(newIndex.numDistinctSubjects().value().internal, 0);
+        EXPECT_EQ(newIndex.numDistinctObjects().value().normal, 4);
+        EXPECT_EQ(newIndex.numDistinctObjects().value().internal, 0);
       }
       // The patterns are copied from the old index, and so are their
       // statistics.
