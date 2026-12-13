@@ -1378,23 +1378,12 @@ TEST(LibQlever, rebuildIndexWithGeoVocabulary) {
     // The second rebuild has no new words, but an update with new words
     // arrives while the new index is written. Its delta triples are carried
     // over to the new index, where the IDs of the existing words have changed.
-    //
-    // TODO: With a geo vocabulary without a grid, new WKT literals are left
-    // out of this update, because of a problem that is independent of the
-    // rebuild: `LocalVocabEntry::compareThreeWay` compares two new words by
-    // their strings, but in the index all the WKT literals come after all the
-    // other words (with a grid, the comparison of the strings takes that into
-    // account). With a new WKT literal and a new other literal in this update,
-    // the deletes of this update are lost in the OPS and OSP permutations.
     for (size_t i = 0; i < n; i += 6) {
       remove(engine, second(i));
     }
-    bool newWktLiterals = !hasGeoVocabulary || c.gridLevel_ > 0;
     rebuild(engine, [&] {
       for (size_t i = 3; i < n; i += 4) {
-        if (newWktLiterals) {
-          insert(engine, first(i));
-        }
+        insert(engine, first(i));
         insert(engine, second(i - 1));
       }
       for (size_t i = 0; i < n; i += 10) {
