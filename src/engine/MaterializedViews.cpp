@@ -58,7 +58,9 @@ MaterializedViewWriter::MaterializedViewWriter(
       qec_{plannedQuery.sharedQueryExecutionContext()},
       parsedQuery_{plannedQuery.parsedQuery()},
       memoryLimit_{std::move(memoryLimit)},
-      allocator_{std::move(allocator)} {
+      allocator_{std::move(allocator)},
+      rowsPerBlock_{getRuntimeParameter<
+          &RuntimeParameters::materializedViewRowsPerBlock_>()} {
   MaterializedView::throwIfInvalidName(name_);
   throwIfLimitOffset();
 
@@ -332,12 +334,12 @@ MaterializedViewWriter::RangeOfIdTables MaterializedViewWriter::getSortedBlocks(
 IndexMetaData MaterializedViewWriter::writePermutation(
     RangeOfIdTables sortedBlocksSPO) const {
   std::string spoFilename = absl::StrCat(getFilenameBase(), VIEW_SPO_SUFFIX);
-  // NOTE: The block size of an index is not necessarily the default, see
-  // `INDEX_ROWS_PER_BLOCK_KEY`. The blocks are written on the executor of the
-  // query that computes the view.
+  // NOTE: The block size of a view is independent of that of the index, see
+  // `materializedViewRowsPerBlock_`. The blocks are written on the executor of
+  // the query that computes the view.
   auto spoWriter = std::make_unique<CompressedRelationWriter>(
-      numCols(), ad_utility::File{spoFilename, "w"},
-      qec_->getIndex().rowsPerBlock(), qec_->executor());
+      numCols(), ad_utility::File{spoFilename, "w"}, rowsPerBlock_,
+      qec_->executor());
 
   qlever::KeyOrder spoKeyOrder{0, 1, 2, 3};
   IndexMetaData spoMetaData;
@@ -386,6 +388,7 @@ void MaterializedViewWriter::writeViewMetadata(
   nlohmann::json viewInfo = {{"version", MATERIALIZED_VIEWS_VERSION},
                              {"columns", std::move(columns)},
                              {"sorted_on_all_columns", true},
+                             {"rows_per_block", rowsPerBlock_},
                              {"query", parsedQuery_._originalString}};
   std::string serializedViewInfo = absl::StrCat(viewInfo.dump(), "\n");
   qlever::util::writeFileAtomically(
@@ -541,6 +544,12 @@ MaterializedView::MaterializedView(std::string onDiskBase, std::string name,
   // by older versions of QLever have no such entry and are only sorted by their
   // first four columns.
   isSortedOnAllColumns_ = viewInfoJson.value("sorted_on_all_columns", false);
+
+  // Restore the block size of the view. Views written by older versions of
+  // QLever have no such entry.
+  if (viewInfoJson.contains("rows_per_block")) {
+    rowsPerBlock_ = viewInfoJson.at("rows_per_block").get<size_t>();
+  }
 
   // Restore original query string and parse it for query analysis.
   if (viewInfoJson.contains("query")) {
