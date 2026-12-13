@@ -753,10 +753,10 @@ TEST(IndexRebuilder, materializeToIndex) {
       EXPECT_EQ(newIndex.numDistinctPredicates().normal, 3);
       EXPECT_EQ(newIndex.numDistinctPredicates().internal, usePatterns ? 1 : 0);
       if (newIndex.loadAllPermutations()) {
-        EXPECT_EQ(newIndex.numDistinctSubjects().normal, 4);
-        EXPECT_EQ(newIndex.numDistinctSubjects().internal, 0);
-        EXPECT_EQ(newIndex.numDistinctObjects().normal, 4);
-        EXPECT_EQ(newIndex.numDistinctObjects().internal, 0);
+        EXPECT_EQ(newIndex.numDistinctSubjects().value().normal, 4);
+        EXPECT_EQ(newIndex.numDistinctSubjects().value().internal, 0);
+        EXPECT_EQ(newIndex.numDistinctObjects().value().normal, 4);
+        EXPECT_EQ(newIndex.numDistinctObjects().value().internal, 0);
       }
       // The patterns are copied from the old index, and so are their
       // statistics.
@@ -971,6 +971,49 @@ TEST(IndexRebuilder, materializeToIndexWithSplitVocabulary) {
   EXPECT_EQ(toString(blocks.front().firstTriple_.col0Id_), wkt("1 1,1 0"));
   EXPECT_EQ(toString(blocks.back().lastTriple_.col0Id_), wkt("3 3,3 0"));
   EXPECT_EQ(newIndex.numTriples().normal, 3);
+}
+
+// Test that rebuilding an index with a geometry store gives an index with a
+// geometry store.
+TEST(IndexRebuilder, materializeToIndexKeepsGeometryStore) {
+  // The names of the index and of the rebuilt index.
+  std::string sourceIndexName = gtestCurrentTestName();
+  std::string baseFolder = absl::StrCat(sourceIndexName, "-new");
+  std::string newIndexName = baseFolder + "/index";
+
+  // An index with a polygon in its geo vocabulary and its geometry store.
+  std::string polygon =
+      "\"POLYGON((0 0, 2 0, 2 2, 0 2, 0 0))\"^^"
+      "<http://www.opengis.net/ont/geosparql#wktLiteral>";
+  ad_utility::testing::TestIndexConfig config{
+      absl::StrCat("<a> <b> ", polygon, " .")};
+  config.vocabularyType = ad_utility::VocabularyType::OnDiskCompressedGeoSplit;
+  config.buildGeometryStore = true;
+  ad_utility::testing::makeTestIndex(sourceIndexName, std::move(config));
+
+  // Load it and rebuild it.
+  auto cancellationHandle =
+      std::make_shared<ad_utility::SharedCancellationHandle::element_type>();
+  Index index{ad_utility::makeUnlimitedAllocator<Id>()};
+  index.createFromOnDiskIndex(sourceIndexName, false);
+  auto [state, vocab, blankNodes] =
+      index.deltaTriplesManager()
+          .getCurrentLocatedTriplesSharedStateWithVocab();
+  ql::filesystem::create_directory(baseFolder);
+  absl::Cleanup removeIndexFiles{
+      [&baseFolder] { ql::filesystem::remove_all(baseFolder); }};
+  qlever::materializeToIndex(index.getImpl(), newIndexName, state, vocab,
+                             blankNodes, cancellationHandle, executor(),
+                             newIndexName + ".log");
+
+  // The polygon has an ID in the geometry store of the rebuilt index.
+  Index newIndex{ad_utility::makeUnlimitedAllocator<Id>()};
+  newIndex.createFromOnDiskIndex(newIndexName, false);
+  VocabIndex polygonIndex;
+  ASSERT_TRUE(newIndex.getVocab().getId(polygon, &polygonIndex));
+  auto info = newIndex.getVocab().getGeoInfo(polygonIndex);
+  ASSERT_TRUE(info.has_value());
+  EXPECT_TRUE(info->getGeometryStoreId().has_value());
 }
 
 // _____________________________________________________________________________

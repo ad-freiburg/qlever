@@ -951,7 +951,12 @@ std::optional<IdTable> GroupByImpl::computeGroupByForSingleIndexScan() const {
     }
     auto permutation =
         getPermutationForThreeVariableTriple(*_subtree, var, var);
-    AD_CONTRACT_CHECK(permutation.has_value());
+    // If no permutation that starts with the counted variable is loaded (e.g.
+    // `COUNT(DISTINCT ?s)` with only PSO and POS), compute the result
+    // regularly.
+    if (!permutation.has_value()) {
+      return std::nullopt;
+    }
     return idTableFromInt(
         getIndex()
             .getImpl()
@@ -1129,12 +1134,22 @@ GroupByImpl::getPermutationForThreeVariableTriple(
   // correctly or we can't use it.
 
   if (indexScan->permutation().permutationType() == Permutation::Type::NORMAL) {
+    // Return the first of the `permutations` that is loaded, if any.
+    auto firstLoaded = [this](const IndexImpl::PermutationList& permutations)
+        -> boost::optional<const Permutation&> {
+      const auto* permutation =
+          getIndex().getImpl().firstLoadedPermutation(permutations);
+      if (permutation == nullptr) {
+        return boost::none;
+      }
+      return *permutation;
+    };
     if (variableByWhichToSort == indexScan->subject()) {
-      return getIndex().getImpl().getPermutation(Permutation::SPO);
+      return firstLoaded({Permutation::SPO, Permutation::SOP});
     } else if (variableByWhichToSort == indexScan->predicate()) {
-      return getIndex().getImpl().getPermutation(Permutation::POS);
+      return firstLoaded({Permutation::POS, Permutation::PSO});
     } else if (variableByWhichToSort == indexScan->object()) {
-      return getIndex().getImpl().getPermutation(Permutation::OSP);
+      return firstLoaded({Permutation::OSP, Permutation::OPS});
     }
   } else if (indexScan->permutation().permutationType() ==
                  Permutation::Type::MATERIALIZED_VIEW &&
