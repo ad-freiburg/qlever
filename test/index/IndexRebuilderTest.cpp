@@ -462,10 +462,12 @@ TEST(IndexRebuilder, readIndexAndRemap) {
       ADDITIONAL_COLUMN_GRAPH_ID, ADDITIONAL_COLUMN_INDEX_SUBJECT_PATTERN,
       ADDITIONAL_COLUMN_INDEX_OBJECT_PATTERN};
 
-  auto range = readIndexAndRemap(
-      permutation, blockMetadataRanges, state, localVocabMapping,
-      insertionPositions, blankNodeBlocks, minBlankNodeIndex,
-      cancellationHandle, additionalColumns, executor());
+  RemappingContext context{
+      state,           localVocabMapping, insertionPositions,
+      blankNodeBlocks, minBlankNodeIndex, cancellationHandle,
+      executor()};
+  auto range = context.readIndexAndRemap(permutation, blockMetadataRanges,
+                                         additionalColumns);
 
   std::vector<IdTableStatic<0>> idTables = ::ranges::to<std::vector>(
       ql::views::transform(range, ad_utility::staticCast<IdTableStatic<0>&&>));
@@ -564,11 +566,12 @@ TEST(IndexRebuilder, createPermutationWriterTask) {
   ad_utility::HashMap<Id::T, Id> localVocabMapping;
   std::vector<VocabIndex> insertionPositions;
   std::vector<uint64_t> blankNodeBlocks;
+  RemappingContext context{
+      state, localVocabMapping,  insertionPositions, blankNodeBlocks,
+      1,     cancellationHandle, executor()};
   auto task = createPermutationWriterTask(
       newIndex, index.getImpl().getPermutation(Permutation::Enum::PSO),
-      index.getImpl().getPermutation(Permutation::Enum::POS), false, state,
-      localVocabMapping, insertionPositions, blankNodeBlocks, 1,
-      cancellationHandle, executor());
+      index.getImpl().getPermutation(Permutation::Enum::POS), false, context);
 
   // Assert nothing has happened yet
   for (std::string_view suffix : suffixes) {
