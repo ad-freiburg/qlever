@@ -375,8 +375,8 @@ static std::string getDatatypeIsTypeStr(const IsDatatype isDtype) {
       return "EncodedIri";
     case GEO_POINT:
       return "GeoPoint";
-    default:
-      AD_FAIL();
+    default:      // LCOV_EXCL_LINE
+      AD_FAIL();  // LCOV_EXCL_LINE
   }
 }
 
@@ -388,8 +388,8 @@ static std::string getLogicalOpStr(const LogicalOperator logOp) {
       return "AND(&&)";
     case OR:
       return "OR(||)";
-    default:
-      AD_FAIL();
+    default:      // LCOV_EXCL_LINE
+      AD_FAIL();  // LCOV_EXCL_LINE
   }
 }
 
