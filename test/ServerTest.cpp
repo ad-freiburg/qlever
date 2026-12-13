@@ -720,6 +720,87 @@ TEST(ServerTest, clearDeltaTriples) {
   expectCounts(DeltaTriplesCount{0, 0});
 }
 
+// Test that `determineUseDeltaTriples` returns the value of the URL parameter
+// if given and the runtime parameter otherwise.
+TEST(ServerTest, determineUseDeltaTriples) {
+  // Without a URL parameter, the runtime parameter decides.
+  {
+    auto cleanup =
+        setRuntimeParameterForTest<&RuntimeParameters::defaultUseDeltaTriples_>(
+            true);
+    EXPECT_TRUE(Server::determineUseDeltaTriples(std::nullopt));
+  }
+  auto cleanup =
+      setRuntimeParameterForTest<&RuntimeParameters::defaultUseDeltaTriples_>(
+          false);
+  EXPECT_FALSE(Server::determineUseDeltaTriples(std::nullopt));
+
+  // The URL parameter overrides the runtime parameter.
+  EXPECT_TRUE(Server::determineUseDeltaTriples("true"));
+  EXPECT_FALSE(Server::determineUseDeltaTriples("false"));
+
+  // A value other than `true` or `false` is rejected.
+  expectHttpError([] { Server::determineUseDeltaTriples("yes"); },
+                  http::status::bad_request,
+                  testing::HasSubstr("must be `true` or `false`"));
+}
+
+// Test that a query without the delta triples sees the index as it was built,
+// and that an update always uses the delta triples.
+TEST(ServerTest, queryWithoutDeltaTriples) {
+  // An index with one triple and a second triple inserted by an update.
+  auto qec = getQec(TestIndexConfig{"<a> <b> <c> ."});
+  auto server = makeServerForTesting(qec->getIndex().getOnDiskBase());
+  auto update = [&server](std::string target, std::string update) {
+    return server.process(
+        makeRequest(http::verb::post, std::move(target),
+                    {{http::field::content_type, "application/sparql-update"},
+                     {http::field::authorization, "Bearer accessToken"}},
+                    std::move(update)));
+  };
+  EXPECT_THAT(update("/", "INSERT DATA { <a> <b> <d> }"),
+              StatusIs(http::status::ok));
+  auto resultOfQuery = [&server](std::string target) {
+    auto response = server.process(
+        makeRequest(http::verb::post, std::move(target),
+                    {{http::field::content_type, "application/sparql-query"},
+                     {http::field::accept, "text/tab-separated-values"}},
+                    "SELECT ?o { <a> <b> ?o } ORDER BY ?o"));
+    EXPECT_THAT(response, StatusIs(http::status::ok));
+    return responseBodyToString(std::move(response.body()));
+  };
+  std::string withDeltaTriples = "?o\n<c>\n<d>\n";
+  std::string withoutDeltaTriples = "?o\n<c>\n";
+
+  // By default, a query uses the delta triples. The same query without them
+  // gives a different result (in particular, not the cached one).
+  EXPECT_EQ(resultOfQuery("/"), withDeltaTriples);
+  EXPECT_EQ(resultOfQuery("/?use-delta-triples=false"), withoutDeltaTriples);
+  EXPECT_EQ(resultOfQuery("/?use-delta-triples=true"), withDeltaTriples);
+
+  // The same with the runtime parameter set to `false`.
+  auto cleanup =
+      setRuntimeParameterForTest<&RuntimeParameters::defaultUseDeltaTriples_>(
+          false);
+  EXPECT_EQ(resultOfQuery("/"), withoutDeltaTriples);
+  EXPECT_EQ(resultOfQuery("/?use-delta-triples=true"), withDeltaTriples);
+
+  // An update still sees the delta triples (it inserts `<a> <b> <e>` because
+  // of the inserted triple), and a query without delta triples is not
+  // affected by it.
+  EXPECT_THAT(update("/", "INSERT { <a> <b> <e> } WHERE { <a> <b> <d> }"),
+              StatusIs(http::status::ok));
+  EXPECT_EQ(resultOfQuery("/?use-delta-triples=true"), "?o\n<c>\n<d>\n<e>\n");
+  EXPECT_EQ(resultOfQuery("/"), withoutDeltaTriples);
+
+  // The URL parameter is rejected for an update.
+  auto response =
+      update("/?use-delta-triples=false", "INSERT DATA { <a> <b> <f> }");
+  EXPECT_THAT(response, StatusIs(http::status::bad_request));
+  EXPECT_THAT(responseBodyToString(std::move(response.body())),
+              testing::HasSubstr("is only supported for queries"));
+}
+
 // _____________________________________________________________________________
 TEST(ServerTest, vacuumDeltaTriples) {
   auto qec = getQec(TestIndexConfig{"<a> <b> <c> ."});

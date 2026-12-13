@@ -143,9 +143,11 @@ class QueryExecutionContext
   // NOTE: This is a dangerous function. It may only be called if no query with
   // the context is currently running.
   //
-  // This function is only needed for chained updates, which have to see the
-  // effect of previous updates but use the same execution context. Chained
-  // updates are processed strictly sequentially, so this use case works.
+  // This function is needed for chained updates, which have to see the effect
+  // of previous updates but use the same execution context (chained updates
+  // are processed strictly sequentially, so this use case works), and for a
+  // query that is executed without the delta triples (the state is then set
+  // before the query is planned).
   void setLocatedTriplesForEvaluation(
       LocatedTriplesSharedState locatedTriplesSharedState) {
     locatedTriplesSharedState_ = std::move(locatedTriplesSharedState);

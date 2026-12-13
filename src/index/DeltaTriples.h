@@ -453,6 +453,10 @@ class DeltaTriplesManager {
   ad_utility::Synchronized<DeltaTriples> deltaTriples_;
   ad_utility::Synchronized<LocatedTriplesSharedState, std::shared_mutex>
       currentLocatedTriplesSharedState_;
+  // The state without delta triples, created on the first call of
+  // `getLocatedTriplesSharedStateWithoutDeltaTriples`.
+  mutable ad_utility::Synchronized<LocatedTriplesSharedState>
+      locatedTriplesSharedStateWithoutDeltaTriples_;
 
  public:
   using CancellationHandle = DeltaTriples::CancellationHandle;
@@ -490,6 +494,16 @@ class DeltaTriplesManager {
   // This can be safely used to execute a query without interfering with future
   // updates.
   LocatedTriplesSharedState getCurrentLocatedTriplesSharedState() const;
+
+  // Return a state without delta triples. A query that is executed with this
+  // state sees the index as it was built (or last rebuilt), no matter which
+  // updates have been processed since then.
+  //
+  // NOTE: The `index_` of this state differs from the `index_` of all other
+  // states (also those of other instances of this class), so that the query
+  // cache never confuses results with and without delta triples.
+  LocatedTriplesSharedState getLocatedTriplesSharedStateWithoutDeltaTriples()
+      const;
 
   // In addition to the located triples shared state, also acquire a copy of the
   // local vocab indices and the local blank node blocks owned by the local

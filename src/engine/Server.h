@@ -522,6 +522,15 @@ class Server {
   TimeLimit verifyUserSubmittedQueryTimeout(
       std::optional<std::string_view> userTimeout, bool accessTokenOk) const;
 
+  /// Return whether a query is executed with the delta triples. This is the
+  /// value of the URL parameter `use-delta-triples` (`userValue`) if given,
+  /// and the runtime parameter `default-use-delta-triples` otherwise. Throw an
+  /// `HttpError` (400 Bad Request) if `userValue` is neither `true` nor
+  /// `false`.
+  static bool determineUseDeltaTriples(
+      std::optional<std::string_view> userValue);
+  FRIEND_TEST(ServerTest, determineUseDeltaTriples);
+
   /// Send response for the streamable media types (tsv, csv, octet-stream,
   /// turtle, sparqlJson, qleverJson).
   CPP_template(typename RequestT, typename SendT)(
