@@ -486,19 +486,76 @@ TEST(OptionalJoinConditionFilter, sortedByJoinValueMatchInLaterPair) {
 }
 
 // Test that the rows with UNDEF of several join values that end in the same
-// call are each inserted right after their join value. None of the left rows
-// 0 and 1 has a match, the left row 2 has one.
+// call are each inserted right after their join value. The pairs of the two
+// left rows of the join values 1 and 2 are interleaved, as in a block-wise join
+// whose right rows span two blocks, so these left rows get a state. In both
+// join values, the first left row has no match and the second one has two.
+// The left row of the join value 3 has a match.
 TEST(OptionalJoinConditionFilter,
      sortedByJoinValueSeveralJoinValuesWithoutMatchInOneCall) {
   FilterOnRowAdder f{100, Order::SortedByJoinValue,
-                     intTable({{1, 20}, {2, 30}, {3, 10}}),
-                     intTable({{1, 15}, {2, 5}, {3, 15}})};
+                     intTable({{1, 20}, {1, 10}, {2, 30}, {2, 10}, {3, 10}}),
+                     intTable({{1, 15}, {1, 18}, {2, 15}, {2, 18}, {3, 15}})};
+  auto& r = f.rowAdder_;
+  for (size_t leftRowIdx : {0, 2}) {
+    r.addRow(leftRowIdx, leftRowIdx);
+    r.addRow(leftRowIdx + 1, leftRowIdx);
+    r.addRow(leftRowIdx, leftRowIdx + 1);
+    r.addRow(leftRowIdx + 1, leftRowIdx + 1);
+  }
+  r.addRow(4, 4);
+  EXPECT_EQ(std::move(r).resultTable(), intTable({{1, 10, 15},
+                                                  {1, 10, 18},
+                                                  {1, 20, U},
+                                                  {2, 10, 15},
+                                                  {2, 10, 18},
+                                                  {2, 30, U},
+                                                  {3, 10, 15}}));
+}
+
+// Test that with the rows sorted by the join value, the left rows of a join
+// value that is complete in one call are finished right away if the pairs of
+// each left row are consecutive: A left row without a match gets its row with
+// UNDEF in place of its pairs, before the pairs of the later left rows of the
+// join value. The left row 0 has two pairs that both fail, the left row 1 a
+// matching and a failing one. The join value 2 ends with the last row of the
+// call, so it still gets a state.
+//
+// NOTE: This is the shortcut `finishLeftRowsInPlace`, which needs no state.
+// With a state, the row with UNDEF would come after the pairs of the join
+// value, as in `sortedByJoinValueSeveralJoinValuesWithoutMatchInOneCall`.
+TEST(OptionalJoinConditionFilter, sortedByJoinValueLeftRowsInPlace) {
+  FilterOnRowAdder f{100, Order::SortedByJoinValue,
+                     intTable({{1, 20}, {1, 10}, {2, 10}}),
+                     intTable({{1, 15}, {1, 5}, {2, 15}})};
   auto& r = f.rowAdder_;
   r.addRow(0, 0);
+  r.addRow(0, 1);
+  r.addRow(1, 0);
   r.addRow(1, 1);
   r.addRow(2, 2);
   EXPECT_EQ(std::move(r).resultTable(),
-            intTable({{1, 20, U}, {2, 30, U}, {3, 10, 15}}));
+            intTable({{1, 20, U}, {1, 10, 15}, {2, 10, 15}}));
+}
+
+// Test that with the rows sorted by the join value, a left row whose pairs
+// continue from the previous call gets no row with UNDEF if only its pair in
+// the second call matches. The buffer holds two rows, so the two failing pairs
+// of the left row 0 fill the first call, and its matching pair starts the
+// second call, which also ends the join value 1.
+//
+// NOTE: The join value 1 is complete in the second call, but it continues from
+// the first one, so its left row keeps its state and is not finished by
+// `finishLeftRowsInPlace`.
+TEST(OptionalJoinConditionFilter, sortedByJoinValueMatchAfterCallBoundary) {
+  FilterOnRowAdder f{2, Order::SortedByJoinValue, intTable({{1, 20}, {2, 10}}),
+                     intTable({{1, 15}, {1, 18}, {1, 25}, {2, 15}})};
+  auto& r = f.rowAdder_;
+  r.addRow(0, 0);
+  r.addRow(0, 1);
+  r.addRow(0, 2);
+  r.addRow(1, 3);
+  EXPECT_EQ(std::move(r).resultTable(), intTable({{1, 20, 25}, {2, 10, 15}}));
 }
 
 // Test that the rows with UNDEF of a join value whose last pair is the last

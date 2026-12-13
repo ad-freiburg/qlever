@@ -298,7 +298,11 @@ class OptionalJoinConditionFilterOutOfOrder
 // This state has at most one entry and one candidate per left row of the
 // current join value, and it is freed when the join value is finished.
 //
-// NOTE: As for all filters, the join has to call `finishPreviousLeftRows`
+// NOTE 1: The left rows of a join value that is complete in one call need no
+// state if the pairs of each left row are consecutive. They are finished right
+// away, see `finishLeftRowsInPlace`.
+//
+// NOTE 2: As for all filters, the join has to call `finishPreviousLeftRows`
 // before it destroys a left input from which rows were added, see `LeftRowId`.
 // This class needs it for two reasons: A left row with a state is identified
 // by the address of its left input, and the `lastJoinValue_` may point into
@@ -383,6 +387,26 @@ class OptionalJoinConditionFilterSortedByJoinValue
   // `lastJoinValue_`.
   void checkOrderOfPairs(Matches pairs, const IdTableView<0>& leftInput,
                          bool continuesLastJoinValue) const;
+
+  // Finish the left rows of the `pairs` of a join value right away, if the
+  // join value is complete in this call and the pairs of each left row are
+  // consecutive. Return false and do nothing otherwise. The join value is not
+  // complete if it continues from the previous call (`continuesLastJoinValue`)
+  // or if its last pair is the last written row of this call (it might
+  // continue in the next call). For each left row none of whose pairs is
+  // kept, the first of its pairs becomes its row with UNDEF on the right (taken
+  // from `leftColumns`), and it is marked as kept in `isKept`.
+  //
+  // NOTE: This is a shortcut for the most common case, which needs neither a
+  // state nor candidates. The pairs of each left row are consecutive in a
+  // materialized join, and in a block-wise join if the join value has its rows
+  // in one block of each input. A row with UNDEF then stays among the pairs of
+  // its join value instead of following them, so the result is still sorted by
+  // the join columns.
+  bool finishLeftRowsInPlace(IdTable& result, size_t beginIdx, Matches pairs,
+                             bool continuesLastJoinValue,
+                             const IdTableView<0>& leftColumns,
+                             std::vector<char>& isKept) const;
 
   // Replace each local vocab entry of the `lastJoinValue_` by a copy in a new
   // `lastJoinValueVocab_`. Called by `finishPreviousLeftRows`, after which the

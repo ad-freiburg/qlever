@@ -417,10 +417,14 @@ void OptionalJoinConditionFilterSortedByJoinValue::filterWrittenRows(
       finishLastJoinValue(rowsWithoutMatch, endOfLastJoinValue, localVocab);
       lastJoinValue_.assign(value.begin(), value.end());
     }
+    endOfLastJoinValue = pairs.back().targetIndex_ + 1;
+    if (finishLeftRowsInPlace(result, beginIdx, pairs, continuesLastJoinValue,
+                              leftColumns, isKept)) {
+      continue;
+    }
     lastJoinValueHasState_ = true;
     updateStateOfLeftRows(isKept, pairs, leftTableIdentifier, leftColumns,
                           localVocabOfLeftInput);
-    endOfLastJoinValue = pairs.back().targetIndex_ + 1;
   }
   // If the last row of this call is not a pair of the `lastJoinValue_`, finish
   // that join value now. This happens iff the call ends with rows from
@@ -435,6 +439,38 @@ void OptionalJoinConditionFilterSortedByJoinValue::filterWrittenRows(
     finishLastJoinValue(rowsWithoutMatch, endOfLastJoinValue, localVocab);
   }
   keepRowsAndInsert(result, beginIdx, isKept, std::move(rowsWithoutMatch));
+}
+
+// _____________________________________________________________________________
+bool OptionalJoinConditionFilterSortedByJoinValue::finishLeftRowsInPlace(
+    IdTable& result, size_t beginIdx, Matches pairs,
+    bool continuesLastJoinValue, const IdTableView<0>& leftColumns,
+    std::vector<char>& isKept) const {
+  auto leftRowIdxOf = [](const auto& pair) { return pair.rowIndices_[0]; };
+  // If the pairs are sorted by their left row, the pairs of each left row are
+  // consecutive. The joins write the left rows of a join value in order, so
+  // this is the case unless the pairs of the left rows are interleaved.
+  if (continuesLastJoinValue ||
+      pairs.back().targetIndex_ + 1 == isKept.size() ||
+      !ql::ranges::is_sorted(pairs, ql::ranges::less{}, leftRowIdxOf)) {
+    return false;
+  }
+  auto haveSameLeftRow = [&leftRowIdxOf](const auto& a, const auto& b) {
+    return leftRowIdxOf(a) == leftRowIdxOf(b);
+  };
+  auto isPairKept = [&isKept](const auto& pair) {
+    return isKept[pair.targetIndex_] != 0;
+  };
+  for (auto pairsOfLeftRow :
+       ::ranges::views::chunk_by(pairs, haveSameLeftRow)) {
+    if (ql::ranges::none_of(pairsOfLeftRow, isPairKept)) {
+      const auto& firstPair = *pairsOfLeftRow.begin();
+      writeRowWithoutMatch(result, beginIdx + firstPair.targetIndex_,
+                           leftColumns, leftRowIdxOf(firstPair));
+      isKept[firstPair.targetIndex_] = 1;
+    }
+  }
+  return true;
 }
 
 // _____________________________________________________________________________
