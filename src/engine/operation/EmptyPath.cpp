@@ -297,8 +297,11 @@ std::unique_ptr<Operation> EmptyPath::cloneImpl() const {
 
 // _____________________________________________________________________________
 bool EmptyPath::hasSubjectAndObjectPermutations(const IndexImpl& index) {
-  return index.firstLoadedPermutation(subjectPermutations()) != nullptr &&
-         index.firstLoadedPermutation(objectPermutations()) != nullptr;
+  return ql::ranges::all_of(
+      std::array{subjectPermutations(), objectPermutations()},
+      [&index](const IndexImpl::PermutationList& permutations) {
+        return index.firstLoadedPermutation(permutations) != nullptr;
+      });
 }
 
 // _____________________________________________________________________________
