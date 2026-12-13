@@ -375,6 +375,22 @@ size_t SpatialJoin::getCostEstimate() {
          childRight_->getCostEstimate();
 }
 
+namespace {
+// Return `a * b`, or a quarter of the largest `uint64_t` if the product is
+// larger than that.
+//
+// NOTE 1: A product that wraps around can become arbitrarily small. The query
+// planner then prefers a `SpatialJoin` of two huge inputs (for example, all
+// geometries of OSM with all geometries of OSM) to every reasonable plan.
+//
+// NOTE 2: The limit leaves room for adding up the estimates of several
+// operations (like `toSaturatedInt` in `TransitivePathBase.cpp`).
+uint64_t multiplyWithSaturation(uint64_t a, uint64_t b) {
+  constexpr auto max = std::numeric_limits<uint64_t>::max() / 4;
+  return b != 0 && a > max / b ? max : a * b;
+}
+}  // namespace
+
 // ____________________________________________________________________________
 uint64_t SpatialJoin::getSizeEstimateBeforeLimit() {
   if (childLeft_ && childRight_) {
@@ -382,7 +398,8 @@ uint64_t SpatialJoin::getSizeEstimateBeforeLimit() {
     // result can be at most `|childLeft| * k`
     auto maxResults = getMaxResults();
     if (maxResults.has_value()) {
-      return childLeft_->getSizeEstimate() * maxResults.value();
+      return multiplyWithSaturation(childLeft_->getSizeEstimate(),
+                                    maxResults.value());
     }
 
     // If the rectangle of one side was known at planning time and the scans
@@ -412,7 +429,8 @@ uint64_t SpatialJoin::getSizeEstimateBeforeLimit() {
     // least one: an estimate of zero makes the multiplicities of the
     // operations above infinite and their size estimates overflow.
     return std::max<uint64_t>(
-        1, (childLeft_->getSizeEstimate() * childRight_->getSizeEstimate()) /
+        1, multiplyWithSaturation(childLeft_->getSizeEstimate(),
+                                  childRight_->getSizeEstimate()) /
                SPATIAL_JOIN_MAX_DIST_SIZE_ESTIMATE);
   }
   return 1;  // dummy return if not both children are added

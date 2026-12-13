@@ -18,7 +18,7 @@
 #include "engine/sparqlExpressions/NaryExpression.h"
 #include "engine/sparqlExpressions/NaryExpressionImpl.h"
 #include "engine/sparqlExpressions/StringExpressionsHelper.h"
-#include "util/ParsedUri.h"
+#include "util/ParsedIri.h"
 #include "util/StringUtils.h"
 
 namespace sparqlExpression {
@@ -59,7 +59,7 @@ const Iri& extractIri(const IdOrLiteralOrIri& litOrIri) {
 struct ApplyBaseIfPresent {
   IdOrLiteralOrIri operator()(
       IdOrLiteralOrIri iri,
-      const std::optional<qlever::util::ParsedUri>& base) const {
+      const std::optional<qlever::util::ParsedIri>& base) const {
     if (std::holds_alternative<Id>(iri)) {
       AD_CORRECTNESS_CHECK(std::get<Id>(iri).isUndefined());
       return std::get<Id>(iri);
@@ -71,7 +71,7 @@ struct ApplyBaseIfPresent {
   }
 };
 using IriOrUriExpression =
-    NARY<2, FV<ApplyBaseIfPresent, IriOrUriValueGetter, ParsedUriGetter>>;
+    NARY<2, FV<ApplyBaseIfPresent, IriOrUriValueGetter, ParsedIriGetter>>;
 
 // STRLEN
 struct Strlen {

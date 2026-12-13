@@ -119,11 +119,6 @@ class QueryExecutionTree {
   std::optional<std::shared_ptr<QueryExecutionTree>> makeTreeWithBindColumn(
       const parsedQuery::Bind& bind) const;
 
-  size_t getDistinctEstimate(size_t col) const {
-    return static_cast<size_t>(rootOperation_->getSizeEstimate() /
-                               rootOperation_->getMultiplicity(col));
-  }
-
   // Check whether the result of this tree has a column for the given variable.
   // Note that this says nothing about whether that column might be UNDEF; use
   // `Operation::isVariableAlwaysDefined` if that distinction matters.
@@ -213,7 +208,7 @@ class QueryExecutionTree {
 
   // The return type of the `getSortedTreesAndJoinColumns` function below. It is
   // deliberately stored as a tuple vs. a struct with named members, so that we
-  // can use `std::tie` on it (see for example `MultiColumnJoin.cpp`).
+  // can use `std::tie` on it (see for example `Minus.cpp`).
   using SortedTreesAndJoinColumns =
       std::tuple<std::shared_ptr<QueryExecutionTree>,
                  std::shared_ptr<QueryExecutionTree>,
@@ -325,10 +320,6 @@ class QueryExecutionTree {
           predicate_{std::move(predicate)},
           object_{std::move(object)} {}
     StringTriple() = default;
-
-    bool isEmpty() const {
-      return subject_.empty() && predicate_.empty() && object_.empty();
-    }
   };
 
   // define a `makeShared` member function that has the same interface as

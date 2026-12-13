@@ -622,6 +622,22 @@ TEST(IndexScan, makeCopyWithSelectedBlocksWithoutRestriction) {
   EXPECT_EQ(numCalls, 1);
 }
 
+// Test that the cache keys of two `IndexScan`s are different if their objects
+// are doubles that agree in the first 13 significant digits.
+TEST(IndexScan, cacheKeyOfDoubles) {
+  // The cache key of the scan `?x <y> object` on a small index.
+  auto qec = getQec("<x> <y> <z>.");
+  auto cacheKey = [&qec](double object) {
+    SparqlTripleSimple triple{Variable{"?x"}, iri("<y>"), object};
+    return std::string{IndexScan{qec, Permutation::POS, triple}.getCacheKey()};
+  };
+
+  // Equal doubles have the same cache key, doubles that only differ after the
+  // 13th significant digit have different cache keys.
+  EXPECT_EQ(cacheKey(0.1234567890123), cacheKey(0.1234567890123));
+  EXPECT_NE(cacheKey(0.1234567890123), cacheKey(0.1234567890123456));
+}
+
 // Test that the graphs by which an `IndexScan` is to be filtered is correctly
 // reflected in its cache key and its `ScanSpecification`.
 TEST(IndexScan, namedGraphs) {
@@ -1388,6 +1404,39 @@ TEST_P(IndexScanWithLazyJoin, prefilterTablesDoesFilterCorrectly) {
   EXPECT_EQ(rti.numRows_, 4);
   // Note: In the code the `totalTime_` is also set, but the actual code runs
   // faster than a single millisecond, so it won't show up in the data.
+  EXPECT_EQ(rti.details_["num-blocks-read"], 2);
+  EXPECT_EQ(rti.details_["num-blocks-all"], 3);
+  EXPECT_EQ(rti.details_["num-elements-read"], 4);
+}
+
+// Test that the runtime info of the scan side is up to date even if the
+// consumer stops right after the last row, without requesting the end.
+TEST_P(IndexScanWithLazyJoin, prefilterTablesUpdatesRuntimeInfoWithoutEnd) {
+  // A join side with one table, which matches two of the three blocks of the
+  // scan, with two rows each.
+  IndexScan scan = makeScan();
+  std::array joinSide{Result::IdTableVocabPair{
+      makeIdTable({iri("<a>"), iri("<c>")}), makeLocalVocab()}};
+  auto [joinSideRange, scanRange] =
+      scan.prefilterTables(LazyResult{std::move(joinSide)}, 0);
+
+  // Read the scan side up to and including its last table, but do not advance
+  // the iterator to the end.
+  size_t numRows = 0;
+  auto it = scanRange.begin();
+  while (true) {
+    ASSERT_NE(it, scanRange.end());
+    numRows += it->idTable_.numRows();
+    if (numRows >= 4) {
+      break;
+    }
+    ++it;
+  }
+  EXPECT_EQ(numRows, 4);
+
+  // The runtime info already contains all the rows and blocks that were read.
+  const auto& rti = scan.runtimeInfo();
+  EXPECT_EQ(rti.numRows_, 4);
   EXPECT_EQ(rti.details_["num-blocks-read"], 2);
   EXPECT_EQ(rti.details_["num-blocks-all"], 3);
   EXPECT_EQ(rti.details_["num-elements-read"], 4);
