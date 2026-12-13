@@ -39,6 +39,7 @@
 #include "index/IndexRebuilderImpl.h"
 #include "index/LocalVocabEntry.h"
 #include "index/Permutation.h"
+#include "index/vocabulary/PolymorphicVocabulary.h"
 #include "util/CancellationHandle.h"
 #include "util/ConcurrencyLimitedExecutor.h"
 #include "util/Exception.h"
@@ -172,12 +173,33 @@ BlankNodeBlocks flattenBlankNodeBlocks(const OwnedBlocks& ownedBlocks) {
 
 // _____________________________________________________________________________
 namespace {
-// Compute by what offset `value` needs to be increased to fit in the new index.
-size_t computeIndexOffset(VocabIndex value,
-                          const InsertionPositions& insertionPositions) {
+// Return the number of `insertionPositions` that are not larger than `value`.
+size_t numInsertionsUpTo(VocabIndex value,
+                         const InsertionPositions& insertionPositions) {
   return ql::ranges::distance(
       insertionPositions.begin(),
       ql::ranges::upper_bound(insertionPositions, value, std::less{}));
+}
+
+// Return the number of `insertionPositions` that belong to another vocabulary
+// than `value`, namely to one of the underlying vocabularies of a split
+// vocabulary that come before the one of `value`. For a vocabulary that is not
+// split, and for the first underlying vocabulary, this is zero.
+//
+// NOTE: Each underlying vocabulary numbers its words on its own, so these
+// insertions must not shift the index of `value`.
+size_t numInsertionsIntoPreviousVocabularies(
+    VocabIndex value, const InsertionPositions& insertionPositions) {
+  uint64_t firstIndexOfVocabulary =
+      value.get() & PolymorphicVocabulary::splitVocabularyMarkerBitMask;
+  if (firstIndexOfVocabulary == 0) [[likely]] {
+    return 0;
+  }
+  return ql::ranges::distance(
+      insertionPositions.begin(),
+      ql::ranges::lower_bound(insertionPositions,
+                              VocabIndex::make(firstIndexOfVocabulary),
+                              std::less{}));
 }
 
 // Apply `offset` to `value` and return the new `Id` resulting from this.
@@ -192,7 +214,9 @@ Id remapVocabId(Id original, const InsertionPositions& insertionPositions) {
       original.getDatatype() == Datatype::VocabIndex,
       "Only ids resembling a vocab index can be remapped with this function.");
   auto value = original.getVocabIndex();
-  return applyOffset(value, computeIndexOffset(value, insertionPositions));
+  return applyOffset(value, numInsertionsUpTo(value, insertionPositions) -
+                                numInsertionsIntoPreviousVocabularies(
+                                    value, insertionPositions));
 }
 
 // _____________________________________________________________________________
@@ -231,10 +255,11 @@ Id remapVocabId(Id original, const InsertionPositions& insertionPositions,
     }
 
     // Fallback and write the hint for the next iteration.
-    hint = computeIndexOffset(value, insertionPositions);
+    hint = numInsertionsUpTo(value, insertionPositions);
   }();
 
-  return applyOffset(value, hint);
+  return applyOffset(value, hint - numInsertionsIntoPreviousVocabularies(
+                                       value, insertionPositions));
 }
 
 // _____________________________________________________________________________
