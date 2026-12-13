@@ -30,6 +30,13 @@ bool LocalVocabContextImpl::hasSecondaryVocabulary() const {
 }
 
 // _____________________________________________________________________________
+bool LocalVocabContextImpl::hasSplitVocabulary() const {
+  // The only split vocabulary is the one with a `GeoVocabulary` for the WKT
+  // literals.
+  return vocabulary_->isGeoInfoAvailable();
+}
+
+// _____________________________________________________________________________
 std::optional<SecondaryVocabIndex>
 LocalVocabContextImpl::getSecondaryVocabIndex(std::string_view word) const {
   if (!hasSecondaryVocabulary()) {
