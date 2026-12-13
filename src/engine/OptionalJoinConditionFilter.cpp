@@ -378,7 +378,8 @@ OptionalJoinConditionFilterSortedByJoinValue::
                                                      std::move(
                                                          cancellationHandle),
                                                      std::move(allocator)},
-      numJoinColumns_{numJoinColumns} {
+      numJoinColumns_{numJoinColumns},
+      lastJoinValueVocab_{allocator_} {
   AD_CONTRACT_CHECK(numJoinColumns_ > 0);
 }
 
@@ -503,4 +504,24 @@ void OptionalJoinConditionFilterSortedByJoinValue::finishPreviousLeftRows(
   // it.
   finishLeftRowsWithState(result, localVocab);
   lastJoinValueHasState_ = false;
+  copyLocalVocabEntriesOfLastJoinValue();
+}
+
+// _____________________________________________________________________________
+void OptionalJoinConditionFilterSortedByJoinValue::
+    copyLocalVocabEntriesOfLastJoinValue() {
+  auto isLocalVocabEntry = [](Id id) {
+    return id.getDatatype() == Datatype::LocalVocabIndex;
+  };
+  if (ql::ranges::none_of(lastJoinValue_, isLocalVocabEntry)) {
+    return;
+  }
+  // The entries might be owned by the old `lastJoinValueVocab_`, so it is only
+  // replaced after the copy.
+  LocalVocab vocab{allocator_};
+  for (Id& id : lastJoinValue_ | ql::views::filter(isLocalVocabEntry)) {
+    id = Id::makeFromLocalVocabIndex(
+        vocab.getIndexAndAddIfNotContained(*id.getLocalVocabIndex()));
+  }
+  lastJoinValueVocab_ = std::move(vocab);
 }

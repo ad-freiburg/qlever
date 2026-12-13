@@ -951,6 +951,50 @@ TEST(OptionalJoinConditionFilter, candidatesKeepOnlyTheLocalVocabOfTheirLeft) {
   EXPECT_THAT(words, ::testing::Not(::testing::Contains("\"r\"")));
 }
 
+// Test that with the rows sorted by the join value, a join value that is a
+// local vocab entry can still be compared to the next join value after its left
+// input and the local vocab of that input are destroyed.
+//
+// NOTE: Without the copy in `lastJoinValueVocab_`, the comparison reads freed
+// memory. The test then still passes in a normal build, only a build with
+// AddressSanitizer (or valgrind) reports the error.
+TEST(OptionalJoinConditionFilter,
+     sortedByJoinValueLastJoinValueOutlivesItsLeftInput) {
+  const auto& context = getQec()->getLocalVocabContext();
+  // A block with the columns `?x ?y` and one row, whose join value is the
+  // `word`, which is only in the local vocab of the block.
+  auto blockWithJoinValue = [&context](const std::string& word) {
+    BlockWithLocalVocab block{intTable({{0, 10}}), makeLocalVocab()};
+    block.table_(0, 0) = Id::makeFromLocalVocabIndex(
+        block.localVocab_.getIndexAndAddIfNotContained(
+            localVocabEntryFromStringRepresentation(word, context)));
+    return block;
+  };
+  auto a = std::make_optional(blockWithJoinValue("\"a\""));
+  auto b = blockWithJoinValue("\"b\"");
+  const Id joinValueOfA = a->table_(0, 0);
+  const Id joinValueOfB = b.table_(0, 0);
+  IdTable right = intTable({{0, 20}});
+
+  // The blockwise callback takes the rows out of the result, like a lazy join,
+  // so the row adder drops the local vocab of `a` when the input changes to
+  // `b`. The pair of `a` matches, so there is no candidate that keeps it
+  // either.
+  FilterOnRowAdder f{1, Order::SortedByJoinValue};
+  f.takeRows_ = true;
+  f.rowAdder_.setInput(*a, right);
+  f.rowAdder_.addRow(0, 0);
+  f.rowAdder_.finishPreviousLeftRows();
+  f.rowAdder_.setInput(b, right);
+  a.reset();
+  f.rowAdder_.addRow(0, 0);
+  EXPECT_TRUE(std::move(f.rowAdder_).resultTable().empty());
+
+  // Both pairs match.
+  EXPECT_EQ(f.taken_, makeIdTableFromVector({{joinValueOfA, I(10), I(20)},
+                                             {joinValueOfB, I(10), I(20)}}));
+}
+
 // Test that the evaluation of the condition can be cancelled.
 TEST(OptionalJoinConditionFilter, cancellation) {
   auto handle = std::make_shared<ad_utility::CancellationHandle<>>();

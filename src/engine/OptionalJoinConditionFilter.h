@@ -298,14 +298,14 @@ class OptionalJoinConditionFilterOutOfOrder
 // This state has at most one entry and one candidate per left row of the
 // current join value, and it is freed when the join value is finished.
 //
-// NOTE: A left row is identified by the address of its left input, which is
-// only unique as long as the input is alive, see `LeftRowId`. The state is
-// forgotten before the rows of the next join value are handled, so only a left
-// input of the current join value must not be destroyed while its rows have a
-// state. If the left rows of a join value span several blocks, the join has to
-// call `finishPreviousLeftRows` before it destroys one of them, so also in the
-// middle of the join value. The later left rows of that join value then get a
-// new state.
+// NOTE: As for all filters, the join has to call `finishPreviousLeftRows`
+// before it destroys a left input from which rows were added, see `LeftRowId`.
+// This class needs it for two reasons: A left row with a state is identified
+// by the address of its left input, and the `lastJoinValue_` may point into
+// the local vocab of that input until `finishPreviousLeftRows` copies it. If
+// the left rows of a join value span several blocks, the join therefore calls
+// `finishPreviousLeftRows` also in the middle of the join value. The later left
+// rows of that join value then get a new state.
 class OptionalJoinConditionFilterSortedByJoinValue
     : public OptionalJoinConditionFilterWithStatePerLeftRow {
   // The number of join columns, see above.
@@ -321,6 +321,12 @@ class OptionalJoinConditionFilterSortedByJoinValue
   // The join value of the last pair written so far, with one entry per join
   // column. Empty before the first pair.
   std::vector<Id> lastJoinValue_;
+  // Owns copies of the local vocab entries of the `lastJoinValue_` after
+  // `finishPreviousLeftRows`, at most one per join column. Until then, the left
+  // input that the `lastJoinValue_` comes from is alive (see `LeftRowId`).
+  // Afterwards it may be destroyed, together with its local vocab, while the
+  // `lastJoinValue_` is still compared to the join values of later inputs.
+  LocalVocab lastJoinValueVocab_;
   // True iff the left rows with the `lastJoinValue_` are not yet finished, so
   // they have a state.
   bool lastJoinValueHasState_ = false;
@@ -377,6 +383,15 @@ class OptionalJoinConditionFilterSortedByJoinValue
   // `lastJoinValue_`.
   void checkOrderOfPairs(Matches pairs, const IdTableView<0>& leftInput,
                          bool continuesLastJoinValue) const;
+
+  // Replace each local vocab entry of the `lastJoinValue_` by a copy in a new
+  // `lastJoinValueVocab_`. Called by `finishPreviousLeftRows`, after which the
+  // left inputs seen so far may be destroyed.
+  //
+  // NOTE: This happens once per call of `finishPreviousLeftRows` (for a lazy
+  // join about once per left block), not once per join value. It allocates
+  // only if the `lastJoinValue_` contains a local vocab entry.
+  void copyLocalVocabEntriesOfLastJoinValue();
 
   // Finish the left rows of the `lastJoinValue_`, if they have a state. Their
   // rows with UNDEF are added to `rowsWithoutMatch`, to be inserted right
