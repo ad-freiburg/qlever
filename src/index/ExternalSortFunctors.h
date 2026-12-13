@@ -80,7 +80,8 @@ struct SortText {
 // Uses simple `<` comparison on Ids (internal order).
 //
 // TODO: This is not as efficient as it could be, because of the runtime state
-// (the vector of column indices); see `Sort::computeResultExternal`.
+// (the vector of column indices); see `SortContext::sortExternally` in
+// `SortHelpers.cpp`.
 struct SortByColumns {
   std::vector<ColumnIndex> sortColumns_;
 

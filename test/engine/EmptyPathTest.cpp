@@ -48,13 +48,18 @@ constexpr std::string_view nquads =
     "<a> <p> <b> <g1> . <b> <p> <a> <g1> . <c> <p> <z> <g2> . "
     "<a> <p> <z> <g2> .";
 
-// Create a `QueryExecutionContext` for one of the knowledge graphs above.
+// Create a `QueryExecutionContext` for one of the knowledge graphs above. If
+// `loadAllPermutations` is false, only PSO and POS are loaded.
 QueryExecutionContext* makeQec(std::string_view turtleInput,
-                               bool isQuads = false) {
+                               bool isQuads = false,
+                               bool loadAllPermutations = true) {
   ad_utility::testing::TestIndexConfig config;
   config.turtleInput = std::string{turtleInput};
   config.indexType =
       isQuads ? qlever::Filetype::NQuad : qlever::Filetype::Turtle;
+  config.loadAllPermutations = loadAllPermutations;
+  // The patterns can only be built with all six permutations.
+  config.usePatterns = loadAllPermutations;
   auto* qec = getQec(std::move(config));
   qec->clearCacheUnpinnedOnly();
   return qec;
@@ -606,9 +611,9 @@ TEST(EmptyPath, estimatesAndMultiplicities) {
     // Without a child we have to read both permutations completely, and the
     // size is the (pessimistic) upper bound for the number of distinct
     // entities.
-    EXPECT_EQ(
-        emptyPath.getSizeEstimate(),
-        index.numDistinctSubjects().normal + index.numDistinctObjects().normal);
+    EXPECT_EQ(emptyPath.getSizeEstimate(),
+              index.numDistinctSubjects().value().normal +
+                  index.numDistinctObjects().value().normal);
     EXPECT_EQ(emptyPath.getCostEstimate(), 2 * index.numTriples().normal);
     EXPECT_FLOAT_EQ(emptyPath.getMultiplicity(0), 1.0f);
   }
@@ -816,4 +821,19 @@ TEST(EmptyPath, allEntitiesAreYieldedInChunks) {
   // The four entities of `kg` are added to the inserted ones.
   EXPECT_EQ(numRows, numEntities + 4);
   EXPECT_GT(numTables, 1);
+}
+
+// Test that an `EmptyPath` requires a permutation that starts with the subject
+// and one that starts with the object, which an index with only PSO and POS
+// doesn't have.
+TEST(EmptyPath, onlyPsoAndPosIsNotSupported) {
+  EXPECT_TRUE(EmptyPath::hasSubjectAndObjectPermutations(
+      makeQec(kg)->getIndex().getImpl()));
+  auto* qec = makeQec(kg, false, false);
+  EXPECT_FALSE(
+      EmptyPath::hasSubjectAndObjectPermutations(qec->getIndex().getImpl()));
+  EmptyPath emptyPath{qec, Variable{"?x"}, Graphs::All(), std::nullopt};
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      computeResult(emptyPath),
+      ::testing::HasSubstr("hasSubjectAndObjectPermutations"));
 }

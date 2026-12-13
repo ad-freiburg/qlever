@@ -8,6 +8,11 @@ add_subdirectory(http)
 add_library(stringUtils StringUtils.cpp)
 qlever_target_link_libraries(stringUtils)
 
+# Parsing and resolving of IRI references (RFC 3986 and RFC 3987). This is
+# needed by `rdfTypes`, so it must not be part of `qlever_util`.
+add_library(parsedIri ParsedIri.cpp)
+qlever_target_link_libraries(parsedIri stringUtils)
+
 # The error handling for the ANTLR-generated parsers. This has to be separate
 # from `qlever_util`, because `rdfTypes` (which `qlever_util` depends on) needs
 # it, and a single library would therefore be a cyclic dependency.
