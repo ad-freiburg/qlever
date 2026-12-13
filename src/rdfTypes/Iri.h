@@ -18,8 +18,9 @@
 
 #include "backports/concepts.h"
 #include "backports/three_way_comparison.h"
+#include "util/DefaultedHash.h"
 #include "util/Exception.h"
-#include "util/ParsedUri.h"
+#include "util/ParsedIri.h"
 
 namespace ad_utility::triple_component {
 
@@ -63,11 +64,7 @@ class BasicIri {
   // A default constructed IRI is empty.
   BasicIri() = default;
 
-  CPP_template(typename H, typename I)(
-      requires ql::concepts::same_as<I, BasicIri>)
-  friend H AbslHashValue(H h, const I& iri) {
-    return H::combine(std::move(h), iri.iri_);
-  }
+  QL_DEFINE_DEFAULTED_HASH(BasicIri, iri_)
 
   QL_DEFINE_DEFAULTED_EQUALITY_OPERATOR_LOCAL(BasicIri, iri_)
 
@@ -193,17 +190,18 @@ class Iri : public BasicIri<true> {
   static Iri fromPrefixAndSuffix(const Iri& prefix, std::string_view suffix);
 
   // Create a new `Iri` object, considering the base IRI, following the
-  // specification of RFC 3986. For absolute IRIs with a scheme (like
-  // `<http://...>`), this is the same as `fromIriref`.
+  // specification of RFC 3986 and RFC 3987 (see `ParsedIri::resolveIri`). For
+  // absolute IRIs with a scheme (like `<http://...>`), this is the same as
+  // `fromIriref`, except that dot segments (like `/../`) are removed.
   static Iri fromIrirefConsiderBase(std::string_view iriStringWithBrackets,
-                                    const qlever::util::ParsedUri& baseUri);
+                                    const qlever::util::ParsedIri& baseUri);
 
   // Like `fromIrirefConsiderBase`, but for an `Iri` that is already in QLever's
   // internal representation (see the class comment). Its escape sequences have
   // already been resolved, so they must not be resolved a second time; a
   // backslash in this `Iri` is therefore an ordinary character and not the
   // start of an escape sequence.
-  Iri resolveAgainstBase(const qlever::util::ParsedUri& baseUri) const;
+  Iri resolveAgainstBase(const qlever::util::ParsedIri& baseUri) const;
 
   // Like `fromLangtagAndIriref`, but for an `Iri` that is already in QLever's
   // internal representation (see the class comment), so that its escape
@@ -211,8 +209,8 @@ class Iri : public BasicIri<true> {
   // and must not include the leading `@`.
   Iri withLanguageTag(std::string_view langtag) const;
 
-  // Create an `Iri` object given from the given `ParsedUri` object.
-  static Iri fromUri(const qlever::util::ParsedUri& uri);
+  // Create an `Iri` object from the given `ParsedIri` object.
+  static Iri fromUri(const qlever::util::ParsedIri& uri);
 };
 
 // Non-owning IRI view type (stores a `std::string_view`).

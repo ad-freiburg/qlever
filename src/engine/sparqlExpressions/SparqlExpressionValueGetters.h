@@ -20,7 +20,7 @@
 #include "util/ConstexprSmallString.h"
 #include "util/Iterators.h"
 #include "util/LruCache.h"
-#include "util/ParsedUri.h"
+#include "util/ParsedIri.h"
 #include "util/TypeTraits.h"
 #include "util/UnitOfMeasurement.h"
 
@@ -490,15 +490,18 @@ struct IriOrUriValueGetter : Mixin<IriOrUriValueGetter> {
                               const EvaluationContext* context) const;
 };
 
-// Value getter similar to `IriOrUriValueGetter`. Parses the base IRI once so
-// that the parsing cost is not repeated for every row when the base is a
-// constant expression.
-struct ParsedUriGetter : Mixin<ParsedUriGetter> {
-  using Value = std::optional<qlever::util::ParsedUri>;
-  using Mixin<ParsedUriGetter>::operator();
-  [[noreturn]] std::optional<qlever::util::ParsedUri> operator()(
+// Value getter for the base IRI of the expressions `IRI()`/`URI()`. Returns
+// `std::nullopt` for the empty IRI (which stands for "no base IRI").
+//
+// NOTE: A `ParsedIri` only stores the IRI as a string. The base IRI is split
+// into its components again for every IRI reference that is resolved against
+// it, which is cheap (see `ParsedIri.cpp`).
+struct ParsedIriGetter : Mixin<ParsedIriGetter> {
+  using Value = std::optional<qlever::util::ParsedIri>;
+  using Mixin<ParsedIriGetter>::operator();
+  [[noreturn]] std::optional<qlever::util::ParsedIri> operator()(
       ValueId id, const EvaluationContext* context) const;
-  std::optional<qlever::util::ParsedUri> operator()(
+  std::optional<qlever::util::ParsedIri> operator()(
       const LiteralOrIri& litOrIri, const EvaluationContext* context) const;
 };
 
@@ -559,6 +562,24 @@ struct IntValueGetter : Mixin<IntValueGetter> {
                                     const EvaluationContext*) const;
 
   std::optional<int64_t> operator()(ValueId id, const EvaluationContext*) const;
+};
+
+// Value getter that returns the RDF term itself (and not its value, its string,
+// etc.), unchanged. Used for the `sameTerm` function, which compares RDF terms.
+//
+// NOTE: The overload for a `LocalVocabEntry` deliberately does not take a
+// `LiteralOrIri`, because the `LocalVocabEntry` caches the position of its word
+// in the vocabulary of the index, which is required to compare it with an `Id`.
+struct RdfTermValueGetter : Mixin<RdfTermValueGetter> {
+  using Value = IdOrLocalVocabEntry;
+  using Mixin<RdfTermValueGetter>::operator();
+  IdOrLocalVocabEntry operator()(ValueId id, const EvaluationContext*) const {
+    return id;
+  }
+  IdOrLocalVocabEntry operator()(LocalVocabEntry entry,
+                                 const EvaluationContext*) const {
+    return entry;
+  }
 };
 
 // Dummy value getter that always returns true, only used for unit tests.
