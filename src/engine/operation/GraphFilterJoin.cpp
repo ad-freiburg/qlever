@@ -138,35 +138,39 @@ Result GraphFilterJoin::computeResult(bool requestLaziness) {
   ad_utility::HashSet<Id> graphs(graphColumn.begin(), graphColumn.end());
   checkCancellation();
 
-  // Compute the scan restricted to these graphs. In the runtime information,
+  // Make the scan restricted to these graphs. In the runtime information,
   // show it below the unrestricted scan (which is not computed).
   auto scan = std::dynamic_pointer_cast<IndexScan>(scan_->getRootOperation());
-  auto filteredScan = scan->makeCopyWithGraphs(graphs);
-  filteredScan->getRootOperation()->createRuntimeInfoFromEstimates(
+  auto filteredScan = std::dynamic_pointer_cast<IndexScan>(
+      scan->makeCopyWithGraphs(graphs)->getRootOperation());
+  filteredScan->createRuntimeInfoFromEstimates(
       getRuntimeInfoPointerOfWholeQuery());
-  runtimeInfo().addDetail("num-graphs", graphs.size());
-  auto result = filteredScan->getResult(true);
   scan->updateRuntimeInformationWhenOptimizedOut(
-      {filteredScan->getRootOperation()->getRuntimeInfoPointer()});
+      {filteredScan->getRuntimeInfoPointer()});
+  runtimeInfo().addDetail("num-graphs", graphs.size());
 
-  // A restricted scan is never cached, so its result is lazy when asked for.
-  AD_CORRECTNESS_CHECK(!result->isFullyMaterialized());
+  // Read the restricted scan lazily (the tables need the scan and the graphs
+  // to stay alive).
+  //
+  // NOTE: The scan is read directly and not via `getResult`, because the cache
+  // key of a scan does not depend on the restriction. The cache would return
+  // the result of the unrestricted scan if it contains it.
+  auto tables = filteredScan->lazyResultNotFromCache();
 
-  // Pass on the tables of the scan (which need the scan and the graphs to
-  // stay alive) ...
+  // Pass on the tables ...
   if (requestLaziness) {
-    return {
-        Result::LazyResult{ad_utility::CachingTransformInputRange(
-            result->idTables(),
-            [filteredScan, result, graphsResult](
-                Result::IdTableVocabPair& pair) { return std::move(pair); })},
-        resultSortedOn()};
+    return {Result::LazyResult{ad_utility::CachingTransformInputRange(
+                std::move(tables),
+                [filteredScan, graphsResult](Result::IdTableVocabPair& pair) {
+                  return std::move(pair);
+                })},
+            resultSortedOn()};
   }
 
   // ... or concatenate them to a single table.
   IdTable idTable{getResultWidth(), allocator()};
   LocalVocab localVocab{allocator()};
-  for (Result::IdTableVocabPair& pair : result->idTables()) {
+  for (Result::IdTableVocabPair& pair : tables) {
     idTable.insertAtEnd(pair.idTable_);
     localVocab.mergeWith(pair.localVocab_);
     checkCancellation();

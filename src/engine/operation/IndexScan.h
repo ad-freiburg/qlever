@@ -100,9 +100,17 @@ class IndexScan final : public Operation {
   ~IndexScan() override = default;
 
   // Return a copy of this scan that is restricted to those of the given
-  // `graphs` that this scan allows. The result of the copy is not cached.
+  // `graphs` that this scan allows.
+  //
+  // NOTE: The cache key of the copy is that of this scan. So the copy must be
+  // read with `lazyResultNotFromCache` and not with `getResult`, which could
+  // return the cached result of this scan.
   std::shared_ptr<QueryExecutionTree> makeCopyWithGraphs(
       const ad_utility::HashSet<Id>& graphs) const;
+
+  // Return the lazy result of this scan without asking the cache. The runtime
+  // info of this scan is kept up to date while the result is consumed.
+  Result::LazyResult lazyResultNotFromCache();
 
   // Const getters for testing.
   const TripleComponent& predicate() const { return predicate_; }

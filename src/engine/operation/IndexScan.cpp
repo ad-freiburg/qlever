@@ -477,6 +477,11 @@ std::shared_ptr<QueryExecutionTree> IndexScan::makeCopyWithGraphs(
 }
 
 // _____________________________________________________________________________
+Result::LazyResult IndexScan::lazyResultNotFromCache() {
+  return chunkedIndexScanWithRuntimeInfo(scanSpecAndBlocks_.sizeBlockMetadata_);
+}
+
+// _____________________________________________________________________________
 Result::LazyResult IndexScan::chunkedIndexScan() const {
   return Result::LazyResult{ad_utility::CachingTransformInputRange(
       getLazyScan(), [allocator = allocator()](auto& table) {

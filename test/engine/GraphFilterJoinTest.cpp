@@ -86,6 +86,23 @@ TEST(GraphFilterJoin, computeResult) {
   }
 }
 
+// Test that the result is also correct when the result of the unrestricted
+// scan is in the cache (the restricted scan has the same cache key).
+TEST(GraphFilterJoin, unrestrictedScanInCache) {
+  auto* qec = getQecWithGraphs();
+  auto id = ad_utility::testing::makeGetId(qec->getIndex());
+
+  // The unrestricted scan has four rows and is now cached.
+  qec->clearCacheUnpinnedOnly();
+  EXPECT_EQ(makeScan(qec)->getResult()->idTableView().numRows(), 4);
+
+  // The join yields the two rows with a graph from the other subtree.
+  GraphFilterJoin join{qec, makeScan(qec), 2, makeGraphs(qec)};
+  EXPECT_EQ(getRows(join, false),
+            makeIdTableFromVector({{id("<s1>"), id("<o1>"), id("<g1>")},
+                                   {id("<s3>"), id("<o3>"), id("<g3>")}}));
+}
+
 // Test that a scan that is already restricted to certain graphs yields only
 // those of the graphs from the other subtree that it allows.
 TEST(GraphFilterJoin, scanWithGraphFilter) {
