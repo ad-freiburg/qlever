@@ -3628,7 +3628,7 @@ void QueryPlanner::GraphPatternPlanner::visitBasicGraphPattern(
           std::get<PropertyPath>(triple.p_) == typeSubClassOfStar)) &&
         !(triple.s_ == triple.o_ && triple.s_.isVariable())) {
       // There are two views for ?s rdf:type/rdfs:subClassOf* ?o: One sorted by
-      // its subjects (rdfs9_so), one sorted by its objects (rdfs9_os):
+      // its subjects (rdfs9-so), one sorted by its objects (rdfs9-os):
       std::string entailment_view = triple.o_.isVariable()
                                         ? "entailment-rdfs9-so"
                                         : "entailment-rdfs9-os";
