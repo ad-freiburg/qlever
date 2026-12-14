@@ -25,6 +25,7 @@
 #include <mutex>
 #include <optional>
 #include <stdexcept>
+#include <thread>
 #include <type_traits>
 #include <vector>
 
@@ -390,4 +391,43 @@ TEST(WaitOnExecutor, fairSchedulerPollOne) {
   release.Notify();
   pool.join();
   EXPECT_EQ(numRun, 11);
+}
+
+// Test that the polls of a thread are only nested up to
+// `maxPollingNestingDepth` levels deep, after which a wait blocks instead (many
+// queued handlers that all wait would otherwise overflow the stack).
+TEST(WaitOnExecutor, nestingDepthIsBounded) {
+  using ad_utility::detail::maxPollingNestingDepth;
+  using ad_utility::detail::pollingNestingDepth;
+  net::thread_pool pool{1};
+  Executor executor{pool.get_executor()};
+  // Wait for a future that is fulfilled by another thread after a short
+  // while, with `depth` polls already nested in the waiting thread, and
+  // return whether the waiting thread has run a handler meanwhile.
+  auto runsHandlersWhileWaiting = [&executor](size_t depth) {
+    return runOnExecutorAndWait(executor, [executor, depth]() {
+      pollingNestingDepth = depth;
+      std::atomic<bool> handlerWasRun = false;
+      net::post(executor, [&handlerWasRun]() { handlerWasRun = true; });
+      std::promise<void> promise;
+      std::thread fulfiller{[&promise]() {
+        std::this_thread::sleep_for(50ms);
+        promise.set_value();
+      }};
+      ad_utility::waitForFutureOnExecutor(executor, promise.get_future());
+      fulfiller.join();
+      bool result = handlerWasRun;
+      // Run the handler (if it hasn't been run yet), before it would access
+      // the `handlerWasRun` of this frame after it has been destroyed.
+      pollingNestingDepth = 0;
+      while (!handlerWasRun) {
+        executor.poll_one();
+      }
+      return result;
+    });
+  };
+  EXPECT_TRUE(runsHandlersWhileWaiting(0));
+  EXPECT_TRUE(runsHandlersWhileWaiting(maxPollingNestingDepth - 1));
+  EXPECT_FALSE(runsHandlersWhileWaiting(maxPollingNestingDepth));
+  pool.join();
 }

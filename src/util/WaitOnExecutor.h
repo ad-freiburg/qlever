@@ -32,7 +32,11 @@
 // returns only after the handler it currently runs is done, even if the work
 // it waits for was done earlier. Nested waits are fine (a handler that is run
 // while waiting may itself wait in the same way), but each of them adds to the
-// stack of the waiting thread.
+// stack of the waiting thread. Without a bound, many queued handlers that all
+// wait would nest as deep as the queue is long and overflow the stack. A wait
+// that is already nested `detail::maxPollingNestingDepth` levels deep therefore
+// blocks instead of polling (as all waits did before the polling was
+// introduced).
 //
 // NOTE: A wait on a `boost::asio::strand` (or any other executor that runs
 // its handlers one at a time) still deadlocks if it is called from a handler
@@ -57,15 +61,33 @@ namespace detail {
 // it notices new handlers of the executor.
 inline constexpr std::chrono::milliseconds waitOnExecutorPollingInterval{1};
 
+// The maximal number of polls of a thread that may be nested in each other, see
+// the comment at the top of this file.
+inline constexpr size_t maxPollingNestingDepth = 64;
+
+// The number of polls of the calling thread that are currently nested in each
+// other (the handler that the outermost one runs may itself poll, etc.).
+inline thread_local size_t pollingNestingDepth = 0;
+
+// Return `true` if a thread that has to wait for work on the `executor` should
+// poll the `executor` instead of blocking, see the comment at the top of this
+// file.
+inline bool shouldPollWhileWaiting(const qlever::Executor& executor) {
+  return pollingNestingDepth < maxPollingNestingDepth &&
+         executor.running_in_this_thread();
+}
+
 // Run at most one ready handler of the `executor` in the calling thread and
 // return the number of handlers that were run, see the NOTE on exceptions
 // above.
 inline size_t pollOneOrTerminate(const qlever::Executor& executor) {
   size_t numHandlers = 0;
+  ++pollingNestingDepth;
   ad_utility::terminateIfThrows(
       [&executor, &numHandlers]() { numHandlers = executor.poll_one(); },
       "A handler that was run while waiting for work on an executor (see "
       "`util/WaitOnExecutor.h`) has thrown an exception");
+  --pollingNestingDepth;
   return numHandlers;
 }
 }  // namespace detail
@@ -75,7 +97,7 @@ inline size_t pollOneOrTerminate(const qlever::Executor& executor) {
 template <typename Future>
 void waitForFutureOnExecutor(const qlever::Executor& executor,
                              const Future& future) {
-  if (!executor.running_in_this_thread()) {
+  if (!detail::shouldPollWhileWaiting(executor)) {
     future.wait();
     return;
   }
@@ -116,7 +138,7 @@ decltype(auto) getFutureOnExecutor(const qlever::Executor& executor,
 template <typename Lock, typename ConditionVariable, typename Predicate>
 void waitOnExecutor(const qlever::Executor& executor, Lock& lock,
                     ConditionVariable& conditionVariable, Predicate predicate) {
-  if (!executor.running_in_this_thread()) {
+  if (!detail::shouldPollWhileWaiting(executor)) {
     conditionVariable.wait(lock, predicate);
     return;
   }
