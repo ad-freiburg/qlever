@@ -189,6 +189,19 @@ TEST(LocaleManagerTest, getPrefixesCoveringExtensions) {
     // contraction "и" + U+0306.
     EXPECT_THAT(prefixes("Би\xcc\xa3"), ElementsAre("Би", "Би\xcc\x86"));
     EXPECT_THAT(prefixes("ab\xcc\x81"), ElementsAre("ab"));
+    // Partial contractions with a `prefix_` of two code points: Kannada
+    // U+0CC6 U+0CC2 of the contraction U+0CC6 U+0CC2 U+0CD5, and U+1611E
+    // U+1611E (two 4-byte code points) of the contractions with U+1611F and
+    // U+16120.
+    EXPECT_THAT(prefixes("x\xe0\xb3\x86\xe0\xb3\x82"),
+                ElementsAre("x\xe0\xb3\x86\xe0\xb3\x82",
+                            "x\xe0\xb3\x86\xe0\xb3\x82\xe0\xb3\x95"));
+    EXPECT_THAT(
+        prefixes("x\xf0\x96\x84\x9e\xf0\x96\x84\x9e"),
+        ::testing::IsSupersetOf({"x\xf0\x96\x84\x9e\xf0\x96\x84\x9e\xf0\x96"
+                                 "\x84\x9f",
+                                 "x\xf0\x96\x84\x9e\xf0\x96\x84\x9e\xf0\x96"
+                                 "\x84\xa0"}));
     // All other strings are unchanged. In particular "l·" is a contraction,
     // but its sort key starts with the sort key of "l".
     EXPECT_THAT(prefixes("เชียง"), ElementsAre("เชียง"));

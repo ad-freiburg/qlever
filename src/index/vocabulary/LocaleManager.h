@@ -168,8 +168,9 @@ class LocaleManagerICU : public LocaleManagerBase {
     std::once_flag computed_;
     // Sorted and without duplicates.
     std::vector<PartialContraction> entries_;
-    // The maximal size (in bytes) of the `prefix_` of the `entries_`.
-    size_t maxPrefixSize_ = 0;
+    // The maximal number of code points of the `prefix_` of the `entries_` (2
+    // for "en_US", 0 if the collation has no partial contractions).
+    size_t maxPrefixNumCodepoints_ = 0;
   };
   // Computed on first use, as this takes several milliseconds, and many
   // `LocaleManagerICU`s are created but never need it (e.g. one per
@@ -370,14 +371,22 @@ class LocaleManagerICU : public LocaleManagerBase {
   // (e.g. "и" + U+0323 + U+0306 contains the contraction "и" + U+0306). Most
   // of them have no `PRIMARY` weight anyway.
   //
-  // The cost is `O(maxPrefixSize_)` binary searches over the partial
-  // contractions, where `maxPrefixSize_` is small (8 bytes for "en_US", i.e.
-  // two code points), so the one-time computation of the partial contractions
-  // (see `getPartialContractions`) dominates.
+  // The cost:
+  // 1. Removing the trailing combining marks takes one step per trailing
+  //    combining mark plus one step for the code point that ends the loop. A
+  //    string that ends with a non-combining code point (which is the common
+  //    case) takes a single step.
+  // 2. Then for each of the last `maxPrefixNumCodepoints_` code points of the
+  //    stripped `s` (at most 2 for "en_US"), one binary search over the
+  //    partial contractions (about 1100 entries for "en_US") looks up the
+  //    suffix of `s` that starts at that code point. This is independent of
+  //    whether these code points are combining or not.
+  // 3. The one-time computation of the partial contractions (see
+  //    `getPartialContractions`) takes several milliseconds and dominates.
   [[nodiscard]] std::vector<std::string> getPrefixesCoveringExtensions(
       std::string_view s) const {
-    const auto& partialContractions = getPartialContractions();
     const auto* bytes = reinterpret_cast<const uint8_t*>(s.data());
+    // Remove the trailing combining marks (see above).
     auto end = static_cast<int32_t>(s.size());
     while (end > 0) {
       int32_t begin = end;
@@ -390,19 +399,19 @@ class LocaleManagerICU : public LocaleManagerBase {
     }
     s = s.substr(0, end);
     std::vector<std::string> result{std::string{s}};
-    const auto& entries = partialContractions.entries_;
-    for (int32_t begin = end;
-         begin > 0 && static_cast<size_t>(end - begin) <
-                          partialContractions.maxPrefixSize_;) {
+    // Split `s = p + t` for each suffix `t` of up to `maxPrefixNumCodepoints_`
+    // code points (longer suffixes cannot be the `prefix_` of a partial
+    // contraction), and add `p + c` for each partial contraction `c` that
+    // starts with `t`.
+    int32_t begin = end;
+    for (size_t numCodepoints = 0;
+         begin > 0 &&
+         numCodepoints < getPartialContractions().maxPrefixNumCodepoints_;
+         ++numCodepoints) {
       U8_BACK_1(bytes, 0, begin);
-      std::string_view suffix = s.substr(begin);
-      auto it = ql::ranges::lower_bound(
-          entries, suffix, std::less<>{},
-          [](const PartialContraction& entry) -> std::string_view {
-            return entry.prefix_;
-          });
-      for (; it != entries.end() && it->prefix_ == suffix; ++it) {
-        result.push_back(absl::StrCat(s.substr(0, begin), it->contraction_));
+      for (const auto& entry :
+           getPartialContractionsWithPrefix(s.substr(begin))) {
+        result.push_back(absl::StrCat(s.substr(0, begin), entry.contraction_));
       }
     }
     return result;
@@ -428,6 +437,21 @@ class LocaleManagerICU : public LocaleManagerBase {
     if (U_FAILURE(err)) {
       throw std::runtime_error(u_errorName(err));
     }
+  }
+
+  // Return the (contiguous) subrange of the partial contractions whose
+  // `prefix_` is exactly `prefix`. For example, for the Thai vowel "เ" these
+  // are all the contractions "เ" + consonant. The `entries_` are sorted by
+  // `prefix_`, so this is a single binary search. The result is empty for most
+  // strings, in particular for all strings that do not end with a code point
+  // of one of the few scripts that have such contractions.
+  ql::ranges::subrange<std::vector<PartialContraction>::const_iterator>
+  getPartialContractionsWithPrefix(std::string_view prefix) const {
+    return ql::ranges::equal_range(
+        getPartialContractions().entries_, prefix, std::less<>{},
+        [](const PartialContraction& entry) -> std::string_view {
+          return entry.prefix_;
+        });
   }
 
   // Return the `partialContractions_`, computing them on the first call.
@@ -464,10 +488,14 @@ class LocaleManagerICU : public LocaleManagerBase {
       // the interfaces of `std::ranges` and `range-v3`.
       entries.erase(::ranges::unique(entries, {}, &PartialContraction::tie),
                     entries.end());
-      for (const auto& entry : entries) {
-        partialContractions.maxPrefixSize_ =
-            std::max(partialContractions.maxPrefixSize_, entry.prefix_.size());
-      }
+      auto numCodepoints = [](const PartialContraction& entry) {
+        return ad_utility::getUTF8Prefix(entry.prefix_,
+                                         std::numeric_limits<size_t>::max())
+            .first;
+      };
+      partialContractions.maxPrefixNumCodepoints_ =
+          ::ranges::fold_left(entries | ql::views::transform(numCodepoints),
+                              size_t{0}, ql::ranges::max);
     });
     return partialContractions;
   }
