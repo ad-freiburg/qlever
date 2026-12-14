@@ -36,8 +36,9 @@ std::shared_ptr<SpatialJoin> rewriteFilterToSpatialJoin(
 // on its own (e.g. to a `SpatialJoin`), and the other conjuncts are applied as
 // regular FILTERs. A conjunct that is a fact only with the definitions of
 // `group` (e.g. `geof:distance(?a, ?b) <= ?max` with `VALUES ?max { 500 }`) is
-// replaced by an equivalent FILTER without them. A `LangIn` fact is applied to
-// the triples of `group` (see `GraphPattern::addLanguageFilter`), which
+// followed by an equivalent FILTER without them, which is only used for the
+// rewrite (see `SparqlFilter::isOnlyForRewrite_`). A `LangIn` fact is applied
+// to the triples of `group` (see `GraphPattern::addLanguageFilter`), which
 // replaces its conjunct if this succeeds and the fact is exact.
 void rewriteFiltersWithFacts(parsedQuery::GraphPattern& group);
 

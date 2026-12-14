@@ -76,9 +76,10 @@ struct DistanceComparison {
 // `rhs_` (from `=`, `IN`, or `||` of such comparisons). The conjunct implies
 // the comparison.
 //
-// NOTE: The conjunct and the comparison are equivalent iff `exact_` is true. It
+// NOTE: If `exact_` is true, the conjunct and the comparison are equivalent. It
 // is false if a constant is a variable from a `VALUES` clause with different
-// values in different rows: then `rhs_` contains all of them.
+// values in different rows. Then `rhs_` contains all of them, and the
+// comparison may also hold in a row where the conjunct does not.
 struct LangEquals {
   Variable var_;
   std::vector<TripleComponent> rhs_;

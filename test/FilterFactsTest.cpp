@@ -176,6 +176,9 @@ TEST(FilterFactsCanonicalizer, Lang) {
                                      ::testing::VariantWith<LangEquals>(
                                          LangEquals{V{"?y"}, rhs, exact}))));
   };
+
+  // `=` with the operands in either order, `IN` and `||`, also with a
+  // definition for `LANG(?y)` or for the constant.
   expect("", "LANG(?y) = \"en\"", {"en"});
   expect("", "\"en\" = LANG(?y)", {"en"});
   expect("BIND(LANG(?y) AS ?l)", "?l = \"en\"", {"en"});
@@ -362,6 +365,8 @@ TEST(FilterFactsRecognizers, DistanceBound) {
 // Test that a `LangEquals` with plain string literals is recognized as
 // `LangIn`.
 TEST(FilterFactsRecognizers, LangIn) {
+  // Return the `LangIn` of `filter`, which must be a single conjunct. `?y` is
+  // bound by `VALUES`, like in the test `Lang` above.
   auto recognize = [](std::string_view filter,
                       std::string_view definitions = "") {
     auto conjuncts =
@@ -370,6 +375,9 @@ TEST(FilterFactsRecognizers, LangIn) {
     EXPECT_EQ(conjuncts.size(), 1u) << filter;
     return recognizeLangIn(conjuncts.at(0));
   };
+
+  // Plain string literals, also with the datatype `xsd:string` (which is the
+  // same RDF term as the plain literal).
   EXPECT_THAT(recognize("LANG(?y) IN (\"en\", \"de\")"),
               ::testing::Optional(LangIn{V{"?y"}, {"en", "de"}}));
   EXPECT_THAT(recognize("LANG(?y) = "

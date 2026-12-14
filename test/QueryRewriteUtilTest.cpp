@@ -305,9 +305,12 @@ TEST(QueryRewriteUtilTest, GetGeoFunctionExpressionParametersWithFixedValue) {
 
 // Test that a FILTER is split into its conjuncts iff one of them is a fact,
 // that each conjunct keeps its original input as descriptor, that a conjunct
-// which is a fact only with the definitions of its group is replaced, and that
-// a conjunct with an exact language filter is applied to the triples.
+// which is a fact only with the definitions of its group is followed by an
+// equivalent FILTER without them, which is only for the rewrite, and that a
+// conjunct with an exact language filter is applied to the triples.
 TEST(QueryRewriteUtilTest, RewriteFiltersWithFacts) {
+  // The descriptors of the FILTERs after the rewrite (with a prefix for those
+  // that are only for the rewrite).
   auto rewrite = [](std::string_view filter,
                     std::string_view definitions = "") {
     auto query = ad_utility::testing::parseQuery(absl::StrCat(
@@ -317,7 +320,9 @@ TEST(QueryRewriteUtilTest, RewriteFiltersWithFacts) {
     rewriteFiltersWithFacts(query._rootGraphPattern);
     std::vector<std::string> descriptors;
     for (const auto& f : query._rootGraphPattern._filters) {
-      descriptors.push_back(f.expression_.getDescriptor());
+      descriptors.push_back(
+          absl::StrCat(f.isOnlyForRewrite_ ? "only for rewrite: " : "",
+                       f.expression_.getDescriptor()));
     }
     return descriptors;
   };
@@ -336,10 +341,13 @@ TEST(QueryRewriteUtilTest, RewriteFiltersWithFacts) {
     EXPECT_THAT(rewrite(filter), ElementsAre(absl::StrCat("(", filter, ")")));
   }
 
-  // A fact with the maximum distance from `VALUES` is replaced.
+  // A fact with the maximum distance from `VALUES` is followed by the
+  // equivalent FILTER without it.
   EXPECT_THAT(
       rewrite("geof:distance(?y, ?b) <= ?r && ?x != ?a", "VALUES ?r { 0.5 }"),
-      ElementsAre("geof:metricDistance(?y, ?b) <= 500", "?x != ?a"));
+      ElementsAre("geof:distance(?y, ?b) <= ?r",
+                  "only for rewrite: geof:metricDistance(?y, ?b) <= 500",
+                  "?x != ?a"));
 
   // The same with a constant geometry that is not a point (which stays a
   // literal, while a point becomes an `Id`).
@@ -347,9 +355,12 @@ TEST(QueryRewriteUtilTest, RewriteFiltersWithFacts) {
       "\"LINESTRING(7.8 48.0, 7.8 48.1)\"^^"
       "<http://www.opengis.net/ont/geosparql#wktLiteral>";
   EXPECT_THAT(
-      rewrite(absl::StrCat("geof:distance(?y, ", line, ") <= ?r"),
+      rewrite(absl::StrCat("geof:distance(?y, ", line, ") <= ?r && ?x != ?a"),
               "VALUES ?r { 0.5 }"),
-      ElementsAre(absl::StrCat("geof:metricDistance(?y, ", line, ") <= 500")));
+      ElementsAre(absl::StrCat("geof:distance(?y, ", line, ") <= ?r"),
+                  absl::StrCat("only for rewrite: geof:metricDistance(?y, ",
+                               line, ") <= 500"),
+                  "?x != ?a"));
 
   // A conjunct with a language filter is replaced by it, unless the language
   // differs between the rows.
