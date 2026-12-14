@@ -102,6 +102,10 @@ struct SelectClause : ClauseBase {
   /// `GROUP BY` and a trailing `VALUES` clause, where some of them do (see
   /// `ParsedQuery::moveAliasesAfterPostQueryValues`).
   qlm::vector<Alias> deleteAliasesButKeepVariables();
+
+  // Clone the expressions of the aliases for the `context`, see
+  // `ParsedQuery::cloneExpressionsFor`.
+  void cloneExpressionsFor(sparqlExpression::ExpressionCloneContext& context);
 };
 }  // namespace parsedQuery
 

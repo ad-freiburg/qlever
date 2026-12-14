@@ -148,6 +148,14 @@ QueryPlanner::QueryPlanner(QueryExecutionContext* qec,
 // _____________________________________________________________________________
 SubtreePlanVec QueryPlanner::createExecutionTrees(ParsedQuery& pq,
                                                   bool isSubquery) {
+  // Plan the query with its own clones of the expressions, which belong to the
+  // index of `_qec` and share no (mutable) state with other copies of `pq`.
+  // The expressions of a subquery (or of the argument of an `EXISTS`) that is
+  // planned as part of a query that was already planned with the same `_qec`
+  // are already cloned, which `cloneExpressionsFor` detects.
+  sparqlExpression::ExpressionCloneContext cloneContext{*_qec};
+  pq.cloneExpressionsFor(cloneContext);
+
   // Store the dataset clause (FROM and FROM NAMED clauses), s.t. we have access
   // to them down the callstack. Subqueries can't have their own dataset clause,
   // but inherit it from the parent query.

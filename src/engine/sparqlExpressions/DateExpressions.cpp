@@ -142,6 +142,8 @@ NARY_EXPRESSION(SecondsExpression, 1, FV<ExtractSeconds, DateValueGetter>);
 // provided as a `SparqlExpression*` object.
 CPP_class_template(typename NaryOperation)(requires(isOperation<NaryOperation>))
 class YearExpressionImpl : public NaryExpression<NaryOperation> {
+  QL_DEFINE_NARY_EXPRESSION_CLONE_IMPL(YearExpressionImpl)
+
  public:
   using NaryExpression<NaryOperation>::NaryExpression;
   bool isYearExpression() const override { return true; }

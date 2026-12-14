@@ -64,6 +64,9 @@ class PrefixMatchExpression : public SparqlExpression {
  private:
   ql::span<Ptr> childrenImpl() override;
 
+  // ___________________________________________________________________________
+  Ptr cloneImpl(ExpressionCloneContext& context) const override;
+
   // Check if the `CancellationHandle` of `context` has been cancelled and throw
   // an exception if this is the case.
   static void checkCancellation(

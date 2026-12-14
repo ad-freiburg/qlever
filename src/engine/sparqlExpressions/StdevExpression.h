@@ -56,6 +56,11 @@ class DeviationExpression : public SparqlExpression {
   ql::span<SparqlExpression::Ptr> childrenImpl() override {
     return {&child_, 1};
   }
+
+  // ___________________________________________________________________________
+  Ptr cloneImpl(ExpressionCloneContext& context) const override {
+    return std::make_unique<DeviationExpression>(cloneChild(child_, context));
+  }
 };
 
 // Separate subclass of AggregateOperation, that replaces its child with a
@@ -100,6 +105,16 @@ using StdevExpressionBase =
 class StdevExpression : public StdevExpressionBase {
   using StdevExpressionBase::StdevExpressionBase;
   ValueId resultForEmptyGroup() const override { return Id::makeFromDouble(0); }
+
+  // The constructor wraps the child in a `DeviationExpression`, so we pass the
+  // clone of the child of the `DeviationExpression`.
+  SparqlExpression::Ptr cloneImpl(
+      ExpressionCloneContext& context) const override {
+    const auto& deviationChildren = _child->children();
+    AD_CORRECTNESS_CHECK(deviationChildren.size() == 1);
+    return std::make_unique<StdevExpression>(
+        _distinct, cloneChild(deviationChildren[0], context), _aggregateOp);
+  }
 };
 
 }  // namespace detail

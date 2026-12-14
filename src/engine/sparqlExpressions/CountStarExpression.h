@@ -38,6 +38,12 @@ class CountStarExpression : public SparqlExpression {
   // ___________________________________________________________________________
   ql::span<SparqlExpression::Ptr> childrenImpl() override { return {}; }
 
+  // ___________________________________________________________________________
+  Ptr cloneImpl(
+      [[maybe_unused]] ExpressionCloneContext& context) const override {
+    return std::make_unique<CountStarExpression>(distinct_);
+  }
+
   [[nodiscard]] bool isDeterministic() const override { return true; }
 
   bool isDistinct() const { return distinct_; }

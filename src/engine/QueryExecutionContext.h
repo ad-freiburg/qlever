@@ -258,6 +258,12 @@ class QueryExecutionContext
     return getIndex().getLocalVocabContext();
   }
 
+  // An id that no other `QueryExecutionContext` of this process has. Unlike
+  // the address of this context, it is not reused when this context is
+  // destroyed and another one is created at the same address. A copy of this
+  // context has the same id.
+  uint64_t uniqueId() const { return uniqueId_; }
+
   // The executor on which the operations of this query run their parallel
   // work (for example, the reading and decompressing of the blocks of lazy
   // index scans). The server uses an executor that limits the number of
@@ -363,6 +369,12 @@ class QueryExecutionContext
   // See the documentation for the getter with the same name above. Declared
   // after `executor_` and `cancellationHandle_`, from which it is created.
   SortConfig sortConfig_ = makeSortConfig(executor_, cancellationHandle_);
+
+  // See the documentation for the getter with the same name above.
+  uint64_t uniqueId_ = makeUniqueId();
+
+  // Return a new value for `uniqueId_`.
+  static uint64_t makeUniqueId();
 };
 
 #endif  // QLEVER_SRC_ENGINE_QUERYEXECUTIONCONTEXT_H

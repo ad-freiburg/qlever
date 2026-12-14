@@ -4,6 +4,10 @@
 
 #include "engine/sparqlExpressions/SparqlExpression.h"
 
+#include <absl/strings/str_cat.h>
+
+#include <typeinfo>
+
 #include "backports/algorithm.h"
 #include "backports/iterator.h"
 
@@ -65,6 +69,34 @@ bool SparqlExpression::containsAggregate() const {
 bool SparqlExpression::areChildrenDeterministic() const {
   return ql::ranges::all_of(
       children(), [](const Ptr& child) { return child->isDeterministic(); });
+}
+
+// _____________________________________________________________________________
+auto SparqlExpression::clone(ExpressionCloneContext& context) const -> Ptr {
+  Ptr result = cloneImpl(context);
+  AD_CORRECTNESS_CHECK(result != nullptr);
+  // A subclass that doesn't implement `cloneImpl` itself would silently be
+  // cloned as the class it inherits it from.
+  const SparqlExpression& resultRef = *result;
+  AD_CORRECTNESS_CHECK(typeid(resultRef) == typeid(*this), [this]() {
+    return absl::StrCat("The expression class ", typeid(*this).name(),
+                        " doesn't implement `cloneImpl`");
+  });
+  result->_descriptor = _descriptor;
+  result->isInsideAggregate_ = isInsideAggregate_;
+  return result;
+}
+
+// _____________________________________________________________________________
+auto SparqlExpression::cloneChildren(const std::vector<Ptr>& children,
+                                     ExpressionCloneContext& context)
+    -> std::vector<Ptr> {
+  std::vector<Ptr> result;
+  result.reserve(children.size());
+  for (const auto& child : children) {
+    result.push_back(cloneChild(child, context));
+  }
+  return result;
 }
 
 // _____________________________________________________________________________

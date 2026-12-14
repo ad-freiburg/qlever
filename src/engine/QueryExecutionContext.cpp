@@ -5,6 +5,8 @@
 
 #include "engine/QueryExecutionContext.h"
 
+#include <atomic>
+
 #include "global/RuntimeParameters.h"
 #include "util/Exception.h"
 
@@ -107,4 +109,10 @@ void QueryExecutionContext::setDisableMaterializedViewRewriting(
       !getRuntimeParameter<
           &RuntimeParameters::enableMaterializedViewQueryRewrite_>() ||
       disableMaterializedViewRewriting;
+}
+
+// _____________________________________________________________________________
+uint64_t QueryExecutionContext::makeUniqueId() {
+  static std::atomic<uint64_t> nextId{0};
+  return nextId.fetch_add(1, std::memory_order_relaxed);
 }

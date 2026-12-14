@@ -5,10 +5,12 @@
 #ifndef QLEVER_SRC_ENGINE_SPARQLEXPRESSIONS_SPARQLEXPRESSION_H
 #define QLEVER_SRC_ENGINE_SPARQLEXPRESSIONS_SPARQLEXPRESSION_H
 
+#include <array>
 #include <memory>
 #include <vector>
 
 #include "backports/span.h"
+#include "engine/sparqlExpressions/ExpressionCloneContext.h"
 #include "engine/sparqlExpressions/SparqlExpressionPimpl.h"
 #include "engine/sparqlExpressions/SparqlExpressionTypes.h"
 #include "rdfTypes/Variable.h"
@@ -172,6 +174,15 @@ class SparqlExpression {
       std::vector<const SparqlExpression*>& result) const;
   virtual void getExistsExpressions(std::vector<SparqlExpression*>& result);
 
+  // Return a deep copy of this expression (including all its children) that is
+  // evaluated in the `QueryExecutionContext` of the `context`. The copy shares
+  // no state with this expression, in particular no caches, so that both can
+  // be used independently (and concurrently). It may also use the index of the
+  // `context` to precompute values, for example the `Id` of a constant (see
+  // `LiteralExpression`). The descriptor and whether the expression is inside
+  // an aggregate are copied.
+  Ptr clone(ExpressionCloneContext& context) const;
+
   // __________________________________________________________________________
   virtual ~SparqlExpression() = default;
 
@@ -206,10 +217,35 @@ class SparqlExpression {
  private:
   virtual ql::span<SparqlExpression::Ptr> childrenImpl() = 0;
 
+  // The implementation of `clone`, which every concrete expression has to
+  // implement (including expressions that inherit from another concrete
+  // expression, as `clone` checks that the clone has the type of the
+  // original). It only has to copy the state of the subclasses; `clone`
+  // copies the state of `SparqlExpression` itself.
+  virtual Ptr cloneImpl(ExpressionCloneContext& context) const = 0;
+
  protected:
   // Helper for `isDeterministic()` in subclasses: return true iff every direct
   // child of this expression is deterministic.
   bool areChildrenDeterministic() const;
+
+  // Helpers for `cloneImpl()` in subclasses: return clones of all the
+  // `children` (see `clone`), some of which may be `nullptr`.
+  template <size_t N>
+  static std::array<Ptr, N> cloneChildren(const std::array<Ptr, N>& children,
+                                          ExpressionCloneContext& context) {
+    std::array<Ptr, N> result;
+    for (size_t i = 0; i < N; ++i) {
+      result[i] = cloneChild(children[i], context);
+    }
+    return result;
+  }
+  static std::vector<Ptr> cloneChildren(const std::vector<Ptr>& children,
+                                        ExpressionCloneContext& context);
+  // Return a clone of `child` or `nullptr` if it is `nullptr`.
+  static Ptr cloneChild(const Ptr& child, ExpressionCloneContext& context) {
+    return child ? child->clone(context) : nullptr;
+  }
 };
 }  // namespace sparqlExpression
 

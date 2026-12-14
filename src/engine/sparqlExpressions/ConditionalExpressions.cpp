@@ -44,6 +44,8 @@ using IfExpressionImpl = NaryExpressionStronglyTyped<
 // The actual `IfExpression` class that adds an override for
 // `isResultAlwaysDefined`.
 class IfExpression : public IfExpressionImpl {
+  QL_DEFINE_NARY_EXPRESSION_CLONE_IMPL(IfExpression)
+
  public:
   using IfExpressionImpl::IfExpressionImpl;
 
@@ -255,6 +257,8 @@ class CoalesceEvaluation {
 // be done manually as we have no Generic implementation for variadic
 // expressions, as it is the first one.
 class CoalesceExpression : public VariadicExpression {
+  QL_DEFINE_VARIADIC_EXPRESSION_CLONE_IMPL(CoalesceExpression)
+
  public:
   using VariadicExpression::VariadicExpression;
 

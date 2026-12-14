@@ -2850,6 +2850,9 @@ class SetOfIntervalsExpression : public SparqlExpression {
 
  private:
   ql::span<Ptr> childrenImpl() override { return {}; }
+  Ptr cloneImpl(ExpressionCloneContext&) const override {
+    return std::make_unique<SetOfIntervalsExpression>();
+  }
 };
 
 // _____________________________________________________________________________
@@ -2871,6 +2874,9 @@ class AggregationFunctionWithVector : public SparqlExpression {
 
  private:
   ql::span<Ptr> childrenImpl() override { return {}; }
+  Ptr cloneImpl(ExpressionCloneContext&) const override {
+    return std::make_unique<AggregationFunctionWithVector>(vector_.clone());
+  }
 };
 }  // namespace
 

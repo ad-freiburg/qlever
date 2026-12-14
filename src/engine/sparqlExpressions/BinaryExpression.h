@@ -175,6 +175,15 @@ class BinaryExpression<FunctionAndValueGetters<Function, ValueGetters...>>
 
     return std::visit(visitor, std::move(leftResult), std::move(rightResult));
   }
+
+ private:
+  // ___________________________________________________________________________
+  SparqlExpression::Ptr cloneImpl(
+      ExpressionCloneContext& context) const override {
+    return std::make_unique<BinaryExpression>(
+        this->cloneChild(this->children_[0], context),
+        this->cloneChild(this->children_[1], context));
+  }
 };
 
 #ifdef _QLEVER_TYPE_ERASED_EXPRESSIONS
@@ -183,10 +192,16 @@ class BinaryExpression<FunctionAndValueGetters<Function, ValueGetters...>>
 
 #else
 
-#define BINARY_EXPRESSION(Name, ...)                  \
-  class Name : public BinaryExpression<__VA_ARGS__> { \
-    using Base = BinaryExpression<__VA_ARGS__>;       \
-    using Base::Base;                                 \
+#define BINARY_EXPRESSION(Name, ...)                      \
+  class Name : public BinaryExpression<__VA_ARGS__> {     \
+    using Base = BinaryExpression<__VA_ARGS__>;           \
+    using Base::Base;                                     \
+    SparqlExpression::Ptr cloneImpl(                      \
+        ExpressionCloneContext& context) const override { \
+      return std::make_unique<Name>(                      \
+          this->cloneChild(this->children_[0], context),  \
+          this->cloneChild(this->children_[1], context)); \
+    }                                                     \
   }
 
 #endif

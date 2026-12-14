@@ -59,6 +59,13 @@ class RandomExpression : public SparqlExpression {
  private:
   // Get the direct child expressions.
   ql::span<SparqlExpression::Ptr> childrenImpl() override { return {}; }
+
+  // The clone gets a new `randId`, so that its values (and its cache key) are
+  // independent of this expression, like for a newly parsed `RAND()`.
+  Ptr cloneImpl(
+      [[maybe_unused]] ExpressionCloneContext& context) const override {
+    return std::make_unique<RandomExpression>();
+  }
 };
 
 }  // namespace sparqlExpression
