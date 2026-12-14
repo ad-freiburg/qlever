@@ -547,6 +547,13 @@ class QueryPlanner {
   static std::optional<SubtreePlan> createJoinWithHasPredicateScan(
       const SubtreePlan& a, const SubtreePlan& b, const JoinColumns& jcs);
 
+  // Used internally by `createJoinCandidates`. If one of `a` and `b` is an
+  // `IndexScan` that is joined on its graph variable, and the other one yields
+  // distinct graphs (see `GraphFilterJoin::isApplicable`), return a plan that
+  // restricts the scan to these graphs. Otherwise return `std::nullopt`.
+  static std::optional<SubtreePlan> createGraphFilterJoin(
+      const SubtreePlan& a, const SubtreePlan& b, const JoinColumns& jcs);
+
   static std::optional<SubtreePlan> createJoinWithPathSearch(
       const SubtreePlan& a, const SubtreePlan& b, const JoinColumns& jcs);
 
