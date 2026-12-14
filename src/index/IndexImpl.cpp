@@ -2012,7 +2012,8 @@ void IndexImpl::readIndexBuilderSettings() {
   if (j.find("languages-internal") != j.end()) {
     // Lowercase the tags (if enabled) like those of the literals, which they
     // are compared to.
-    std::vector<std::string> languagesInternal;
+    // (`initializeInternalizedLangs` is only instantiated for JSON.)
+    auto languagesInternal = nlohmann::json::array();
     for (const auto& lang : j["languages-internal"]) {
       auto tag = lang.get<std::string>();
       ad_utility::triple_component::lowercaseLanguageTagInPlace(tag, 0,
