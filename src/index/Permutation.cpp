@@ -10,6 +10,7 @@
 
 #include "index/Permutation.h"
 
+#include <absl/strings/ascii.h>
 #include <absl/strings/str_cat.h>
 #include <absl/strings/str_join.h>
 
@@ -178,7 +179,7 @@ Permutation::getDistinctCol0Ids(const ScanSpecification& scanSpec,
 // _____________________________________________________________________
 auto Permutation::toKeyOrder(Permutation::Enum permutation) -> KeyOrder {
   using enum Permutation::Enum;
-  switch (permutation) {
+  switch (permutation) {  // LCOV_EXCL_BR_LINE
     case POS:
       return {1, 2, 0, 3};
     case PSO:
@@ -192,8 +193,8 @@ auto Permutation::toKeyOrder(Permutation::Enum permutation) -> KeyOrder {
     case OSP:
       return {2, 0, 1, 3};
   }
-  AD_FAIL();
-}
+  AD_FAIL();  // LCOV_EXCL_LINE
+}  // LCOV_EXCL_LINE
 
 // _____________________________________________________________________
 std::vector<ql::filesystem::path> Permutation::fileNames(
@@ -207,7 +208,7 @@ std::vector<ql::filesystem::path> Permutation::fileNames(
 // _____________________________________________________________________
 std::string_view Permutation::toString(Permutation::Enum permutation) {
   using enum Permutation::Enum;
-  switch (permutation) {
+  switch (permutation) {  // LCOV_EXCL_BR_LINE
     case POS:
       return "POS";
     case PSO:
@@ -221,8 +222,8 @@ std::string_view Permutation::toString(Permutation::Enum permutation) {
     case OSP:
       return "OSP";
   }
-  AD_FAIL();
-}
+  AD_FAIL();  // LCOV_EXCL_LINE
+}  // LCOV_EXCL_LINE
 
 // _____________________________________________________________________
 std::optional<CompressedRelationMetadata> Permutation::getMetadata(
@@ -240,25 +241,26 @@ std::optional<CompressedRelationMetadata> Permutation::getMetadata(
 
 // _____________________________________________________________________
 Permutation::Enum Permutation::fromString(std::string_view name) {
-  std::string upper = ad_utility::utf8ToUpper(name);
   // Strip a trailing graph column, which is implicit in the names of the
   // permutations (the graph is always their last column).
+  std::string upper = absl::AsciiStrToUpper(name);
   std::string_view withoutTrailingGraph = upper;
   if (withoutTrailingGraph.size() == 4 && withoutTrailingGraph.back() == 'G') {
     withoutTrailingGraph.remove_suffix(1);
   }
   for (auto permutation : ALL) {
-    if (toString(permutation) == upper ||
-        toString(permutation) == withoutTrailingGraph) {
+    if (toString(permutation) == withoutTrailingGraph) {
       return permutation;
     }
   }
+  auto validNames = ALL | ql::views::transform([](Enum permutation) {
+                      return toString(permutation);
+                    });
   throw std::runtime_error{absl::StrCat(
-      "\"", name,
-      "\" is not the name of a permutation. Valid names consist of the "
-      "letters S, P, O, and optionally G (e.g. \"SPO\", \"PSOG\", or "
-      "\"GSPO\"), each of which must occur exactly once; a missing G means "
-      "that the graph is the last column")};
+      "\"", name, "\" is not the name of a permutation. Valid names are ",
+      absl::StrJoin(validNames, ", "),
+      " (case-insensitive), optionally followed by G for the graph, which is "
+      "always the last column")};
 }
 
 // _____________________________________________________________________
