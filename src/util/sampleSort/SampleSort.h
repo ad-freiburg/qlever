@@ -304,10 +304,12 @@ class SampleSorter {
 // The `scratch` and the `buckets` have to be at least as large as the `rows`.
 // All other memory of the sort (the sample, the splitters, the histograms and
 // the layout of the buckets) is allocated with the `allocator`. Its size only
-// depends on `numThreads`, not on the number of `rows`. The sort runs on up to
-// `numThreads` threads of the `executor`, and in the calling thread (see
-// `runIndexedTasksOnExecutor`, so it is correct, but serial, if the calling
-// thread is a thread of the `executor`). The sort is not stable.
+// depends on `numThreads`, not on the number of `rows`.
+//
+// The sort runs on up to `numThreads` threads of the `executor`, and in the
+// calling thread (see `runIndexedTasksOnExecutor`, so it is correct, but
+// serial, if the calling thread is a thread of the `executor`). The sort is not
+// stable.
 //
 // Before the sort of each bucket, the sort calls `checkCancellation()`, which
 // may throw to cancel the sort (for example, by calling `throwIfCancelled` on

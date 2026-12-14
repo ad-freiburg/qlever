@@ -110,7 +110,7 @@ size_t bytesPerRow(size_t numColumns,
 
 // Return a callable that throws if the `cancellationHandle` is cancelled.
 inline auto makeCancellationCheck(CancellationHandle<>& cancellationHandle) {
-  return [&cancellationHandle]() { cancellationHandle.throwIfCancelled(); };
+  return cancellationHandle.cancellationChecker();
 }
 // Return a callable that does nothing, for a sort that can't be cancelled.
 inline Noop makeCancellationCheck(const Noop&) { return {}; }

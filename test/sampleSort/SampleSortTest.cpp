@@ -95,7 +95,8 @@ struct GreaterKeyAndPayload {
 };
 }  // namespace
 
-// _____________________________________________________________________________
+// Test that the sort is correct for inputs of 0 to 100,000 elements on 1 to 100
+// threads.
 TEST(SampleSort, sortsCorrectly) {
   // With 100 threads, there are more buckets than fit into a byte.
   for (size_t numThreads : {1u, 2u, 8u, 100u}) {
@@ -106,7 +107,8 @@ TEST(SampleSort, sortsCorrectly) {
   }
 }
 
-// _____________________________________________________________________________
+// Test the sort of inputs whose elements are all equal, already sorted, or
+// reversed.
 TEST(SampleSort, specialInputs) {
   // All equal, so all rows end up in a single bucket.
   testSort(std::vector<uint64_t>(50'000, 42), multiThreadExecutor(), 4);
@@ -129,10 +131,11 @@ TEST(SampleSort, customTypeAndComparator) {
 }
 
 // Test that the sort is correct (and terminates) when it is called from a
-// thread of its own executor. This uses its own small pool, so that all its
-// threads are busy with the outer task.
+// thread of its own executor. This uses a pool of its own with a single
+// thread, which is busy with the outer task, so that no other thread of the
+// executor is available to the sort.
 TEST(SampleSort, onAThreadOfTheExecutor) {
-  boost::asio::thread_pool pool{2};
+  boost::asio::thread_pool pool{1};
   auto future = boost::asio::post(
       pool.get_executor(), boost::asio::use_future([&pool]() {
         testSort(randomNumbers(50'000, 3), pool.get_executor(), 2);
@@ -141,7 +144,8 @@ TEST(SampleSort, onAThreadOfTheExecutor) {
   pool.join();
 }
 
-// _____________________________________________________________________________
+// Test that the sort throws if the `scratch` or the `buckets` are smaller than
+// the `rows`, or if `numThreads` is zero.
 TEST(SampleSort, contractChecks) {
   std::vector<uint64_t> rows(10);
   std::vector<uint64_t> scratch(10);
