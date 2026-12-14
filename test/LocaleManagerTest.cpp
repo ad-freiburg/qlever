@@ -9,6 +9,9 @@
 // which can be found in the `LICENSE` file at the root of the QLever project.
 
 #include <gtest/gtest.h>
+#ifndef QLEVER_NO_UNICODE
+#include <unicode/uvernum.h>
+#endif
 
 #include "./util/GTestHelpers.h"
 #include "backports/StartsWithAndEndsWith.h"
@@ -189,19 +192,22 @@ TEST(LocaleManagerTest, getPrefixesCoveringExtensions) {
     // contraction "и" + U+0306.
     EXPECT_THAT(prefixes("Би\xcc\xa3"), ElementsAre("Би", "Би\xcc\x86"));
     EXPECT_THAT(prefixes("ab\xcc\x81"), ElementsAre("ab"));
-    // Partial contractions with a `prefix_` of two code points: Kannada
-    // U+0CC6 U+0CC2 of the contraction U+0CC6 U+0CC2 U+0CD5, and U+1611E
-    // U+1611E (two 4-byte code points) of the contractions with U+1611F and
-    // U+16120.
+    // A partial contraction with a `prefix_` of two code points: Kannada
+    // U+0CC6 U+0CC2 of the contraction U+0CC6 U+0CC2 U+0CD5.
     EXPECT_THAT(prefixes("x\xe0\xb3\x86\xe0\xb3\x82"),
                 ElementsAre("x\xe0\xb3\x86\xe0\xb3\x82",
                             "x\xe0\xb3\x86\xe0\xb3\x82\xe0\xb3\x95"));
+#if U_ICU_VERSION_MAJOR_NUM >= 76
+    // The same with two 4-byte code points: Gurung Khema (added in Unicode 16,
+    // which ICU supports since version 76) U+1611E U+1611E of the contractions
+    // with U+1611F and U+16120.
     EXPECT_THAT(
         prefixes("x\xf0\x96\x84\x9e\xf0\x96\x84\x9e"),
         ::testing::IsSupersetOf({"x\xf0\x96\x84\x9e\xf0\x96\x84\x9e\xf0\x96"
                                  "\x84\x9f",
                                  "x\xf0\x96\x84\x9e\xf0\x96\x84\x9e\xf0\x96"
                                  "\x84\xa0"}));
+#endif
     // All other strings are unchanged. In particular "l·" is a contraction,
     // but its sort key starts with the sort key of "l".
     EXPECT_THAT(prefixes("เชียง"), ElementsAre("เชียง"));

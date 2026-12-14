@@ -169,7 +169,8 @@ class LocaleManagerICU : public LocaleManagerBase {
     // Sorted and without duplicates.
     std::vector<PartialContraction> entries_;
     // The maximal number of code points of the `prefix_` of the `entries_` (2
-    // for "en_US", 0 if the collation has no partial contractions).
+    // for "en_US" with ICU 78, 0 if the collation has no partial
+    // contractions).
     size_t maxPrefixNumCodepoints_ = 0;
   };
   // Computed on first use, as this takes several milliseconds, and many
@@ -377,10 +378,10 @@ class LocaleManagerICU : public LocaleManagerBase {
   //    string that ends with a non-combining code point (which is the common
   //    case) takes a single step.
   // 2. Then for each of the last `maxPrefixNumCodepoints_` code points of the
-  //    stripped `s` (at most 2 for "en_US"), one binary search over the
-  //    partial contractions (about 1100 entries for "en_US") looks up the
-  //    suffix of `s` that starts at that code point. This is independent of
-  //    whether these code points are combining or not.
+  //    stripped `s` (at most 2 for "en_US" with ICU 78), one binary
+  //    search over the partial contractions (about 1100 entries for "en_US"
+  //    with ICU 78) looks up the suffix of `s` that starts at that code point.
+  //    This is independent of whether these code points are combining or not.
   // 3. The one-time computation of the partial contractions (see
   //    `getPartialContractions`) takes several milliseconds and dominates.
   [[nodiscard]] std::vector<std::string> getPrefixesCoveringExtensions(
