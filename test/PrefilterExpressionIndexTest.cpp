@@ -887,6 +887,46 @@ TEST_F(PrefilterExpressionOnMetadataTest, testZeroOrOneBooleans) {
   makeTestNegativeBoundary(inExpr({falseId}, true),
                            {bBool1, bBoolFalseToZero, bBoolOnes},
                            {bBoolFalseToZero, bBoolOnes});
+
+  // `!(?b NOT IN (true))` is `?b IN (true)`.
+  makeTestNegativeBoundary(notExpr(inExpr({trueId}, true)), boolBlocks,
+                           trueBlocks());
+  makeTestNegativeBoundary(notExpr(inExpr({falseId}, true)), boolBlocks,
+                           falseBlocks());
+}
+
+// Test the prefiltering of blocks of doubles where `NaN` is the first or the
+// last value of a block. `NaN` is sorted between the positive and the negative
+// numbers.
+TEST_F(PrefilterExpressionOnMetadataTest, testNaNAtBlockBoundary) {
+  const Id nan = DoubleId(std::numeric_limits<double>::quiet_NaN());
+  const CompressedBlockMetadata bPositive =
+      makeBlock(DoubleId(0.0), DoubleId(1.0));
+  const CompressedBlockMetadata bPositiveToNaN = makeBlock(DoubleId(2.0), nan);
+  const CompressedBlockMetadata bNaNToNegative = makeBlock(nan, DoubleId(-0.5));
+  const CompressedBlockMetadata bNegative =
+      makeBlock(DoubleId(-1.0), DoubleId(-2.0));
+
+  const std::vector<CompressedBlockMetadata> nanLast = {
+      bPositive, bPositiveToNaN, bNegative};
+  makeTestNegativeBoundary(gt(DoubleId(0.0)), nanLast,
+                           {bPositive, bPositiveToNaN});
+  makeTestNegativeBoundary(ge(DoubleId(0.0)), nanLast,
+                           {bPositive, bPositiveToNaN});
+  makeTestNegativeBoundary(neq(DoubleId(0.0)), nanLast,
+                           {bPositive, bPositiveToNaN, bNegative});
+  makeTestNegativeBoundary(lt(DoubleId(0.0)), nanLast, {bNegative});
+
+  // `bNaNToNegative` contains `-0.0`, which is equal to zero.
+  const std::vector<CompressedBlockMetadata> nanFirst = {
+      bPositive, bNaNToNegative, bNegative};
+  makeTestNegativeBoundary(gt(DoubleId(0.0)), nanFirst, {bPositive});
+  makeTestNegativeBoundary(ge(DoubleId(0.0)), nanFirst,
+                           {bPositive, bNaNToNegative});
+  makeTestNegativeBoundary(neq(DoubleId(0.0)), nanFirst,
+                           {bPositive, bNaNToNegative, bNegative});
+  makeTestNegativeBoundary(lt(DoubleId(0.0)), nanFirst,
+                           {bNaNToNegative, bNegative});
 }
 
 // Test that `NOT IN (0)` keeps a block from `0.0` to `-0.0`. Its first and its

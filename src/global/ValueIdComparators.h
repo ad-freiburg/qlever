@@ -221,8 +221,9 @@ inline std::vector<std::pair<RandomIt, RandomIt>> getRangesForDouble(
     rangeFilter.addEqual(eqBegin, eqEnd);
     rangeFilter.addSmaller(eqEnd, end);
   } else if (value == 0) {
+    // Exclude the NaNs from the search, they are unordered w.r.t. 0.0.
     auto positiveEnd =
-        std::upper_bound(begin, beginOfNegatives, 0.0, comparatorLess);
+        std::upper_bound(begin, beginOfNans, 0.0, comparatorLess);
     auto negativeEnd =
         std::upper_bound(beginOfNegatives, end, 0.0, comparatorGreater);
     // The order is [0.0, > 0, nan,  -0.0, , < 0.0]

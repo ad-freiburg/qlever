@@ -312,6 +312,41 @@ TEST_F(ValueIdComparators, Bool) {
             (Ranges{{it + 1, it + 2}, {it + 3, it + 4}}));
 }
 
+// Test that the ranges for the value zero are valid when the column contains
+// `NaN`, which is sorted between the positive and the negative numbers.
+TEST_F(ValueIdComparators, ZeroWithNaN) {
+  auto nan = ValueId::makeFromDouble(std::numeric_limits<double>::quiet_NaN());
+  auto d = &ValueId::makeFromDouble;
+  using Ids = std::vector<ValueId>;
+  for (const Ids& ids :
+       {Ids{nan}, Ids{d(0.0), d(1.0), nan}, Ids{nan, d(-0.0), d(-1.0)},
+        Ids{d(0.0), d(1.0), nan, nan, d(-0.0), d(-1.0)}}) {
+    AD_CORRECTNESS_CHECK(ql::ranges::is_sorted(ids, compareByBits));
+    for (auto zero : {d(0.0), d(-0.0), ValueId::makeFromInt(0)}) {
+      for (auto comparison : {Comparison::LT, Comparison::LE, Comparison::EQ,
+                              Comparison::NE, Comparison::GE, Comparison::GT}) {
+        for (bool removeEmptyRanges : {true, false}) {
+          auto ranges = getRangesForId(ids.begin(), ids.end(), zero, comparison,
+                                       removeEmptyRanges);
+          // Exactly the numbers that fulfill the comparison are contained.
+          Ids contained;
+          for (auto [begin, end] : ranges) {
+            ASSERT_LE(begin, end);
+            contained.insert(contained.end(), begin, end);
+          }
+          Ids expected;
+          ql::ranges::copy_if(ids, std::back_inserter(expected),
+                              [&](ValueId id) {
+                                return compareIds(id, zero, comparison) ==
+                                       ComparisonResult::True;
+                              });
+          EXPECT_EQ(contained, expected);
+        }
+      }
+    }
+  }
+}
+
 // _______________________________________________________________________
 TEST_F(ValueIdComparators, undefinedWithItself) {
   auto u = ValueId::makeUndefined();
