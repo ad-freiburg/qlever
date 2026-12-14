@@ -20,6 +20,7 @@
 
 #include "backports/span.h"
 #include "engine/CheckUsePatternTrick.h"
+#include "engine/OptionalJoinConditionPlanning.h"
 #include "engine/QueryExecutionTree.h"
 #include "engine/operation/RuntimeInformation.h"
 #include "parser/GraphPattern.h"
@@ -171,10 +172,12 @@ class QueryPlanner {
     bool containsFilterSubstitute_ = false;
     bool containsBindSubstitute_ = false;
     Type type = Type::BASIC;
-    // Only for the plans of the group of an OPTIONAL: The FILTERs of the group
-    // that are the condition of the left join and thus have not been applied
-    // to the plan, see `isPartOfOptionalJoinCondition`.
-    std::vector<sparqlExpression::SparqlExpressionPimpl> optionalJoinCondition_;
+    // Only for the plans of the group of an OPTIONAL: The conjunction of the
+    // FILTERs of the group that are the condition of the left join and thus
+    // have not been applied to the plan (see `isPartOfOptionalJoinCondition`),
+    // or `std::nullopt` if there are none.
+    std::optional<sparqlExpression::SparqlExpressionPimpl>
+        optionalJoinCondition_;
 
     size_t getCostEstimate() const;
 
@@ -845,20 +848,26 @@ class QueryPlanner {
     // `SELECT * { OPTIONAL { ?a ?b ?c }}`, `SELECT * { MINUS { ?a ?b ?c }}` or
     // `SELECT * { ?x ?y ?z . OPTIONAL { ?a ?b ?c }}` need special handling.
     // For the meaning of `isGraphVariableInScopeOnBothSidesOfMinus` see
-    // `visitGroupOptionalOrMinus`.
-    template <typename Variables>
+    // `visitGroupOptionalOrMinus`. For an OPTIONAL, also decide whether its
+    // `optionalJoinCondition_` is applied to the group, see
+    // `applyOptionalJoinConditionToGroup`. In that case, the `candidates` are
+    // replaced by new plans, so a reference into one of the previous plans
+    // (for example, to its `VariableToColumnMap`) must not be used after this
+    // call.
     bool handleUnconnectedMinusOrOptional(
-        SubtreePlanVec& candidates, const Variables& variables,
+        SubtreePlanVec& candidates,
         bool isGraphVariableInScopeOnBothSidesOfMinus);
 
-    // Helper function for `graphPatternOperationVisitor`. The `OptionalJoin`
-    // can't evaluate the `optionalJoinCondition_` of the `candidates` (the
-    // plans of the group of an OPTIONAL) yet. Therefore apply its FILTERs to
-    // the group, like it was done before the condition was determined, and add
-    // a warning for each of them.
+    // Helper function for `handleUnconnectedMinusOrOptional`, for the
+    // `candidates` (the plans of the group of an OPTIONAL) if their
+    // `optionalJoinCondition_` is not evaluated by an `OptionalJoin`, for the
+    // given `reason`. Apply the condition as a FILTER to the group, like it was
+    // done before the condition was determined, and add a warning that names
+    // the `reason`. Afterwards, the `candidates` have no condition.
     void applyOptionalJoinConditionToGroup(
         SubtreePlanVec& candidates,
-        const ad_utility::HashSet<Variable>& variablesOfLeftSideOfOptional);
+        const ad_utility::HashSet<Variable>& variablesOfLeftSideOfOptional,
+        qlever::queryPlanner::ConditionInGroupReason reason);
 
     // This function is called for groups, optional, or minus clauses.
     // The `candidates` are the result of planning the pattern inside the
