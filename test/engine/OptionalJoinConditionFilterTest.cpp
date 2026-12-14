@@ -12,6 +12,7 @@
 // filter is tested together with an `AddCombinedRowToIdTable`, without an
 // `OptionalJoin`.
 
+#include <absl/strings/str_join.h>
 #include <gmock/gmock.h>
 
 #include <array>
@@ -23,6 +24,7 @@
 #include "../util/ParsedQueryTestHelpers.h"
 #include "engine/AddCombinedRowToTable.h"
 #include "engine/OptionalJoinConditionFilter.h"
+#include "util/Random.h"
 
 using namespace ad_utility::testing;
 
@@ -1060,4 +1062,178 @@ TEST(OptionalJoinConditionFilter, cancellation) {
                      handle};
   f.rowAdder_.addRow(0, 0);
   EXPECT_THROW(f.rowAdder_.flush(), ad_utility::CancellationException);
+}
+
+namespace {
+// The rows of the `table` (with integer values) as integers, with -1 for
+// UNDEF, so that they can be compared as a set and printed.
+std::vector<std::array<int64_t, 3>> integerRows(const IdTable& table) {
+  auto value = [](Id id) { return id.isUndefined() ? -1 : id.getInt(); };
+  std::vector<std::array<int64_t, 3>> rows;
+  for (const auto& row : table) {
+    rows.push_back({value(row[0]), value(row[1]), value(row[2])});
+  }
+  return rows;
+}
+
+// The `rows` as a string like `(1,10) (1,20)`, for the messages of failed
+// tests.
+std::string rowsToString(const auto& rows) {
+  return absl::StrJoin(rows, " ", [](std::string* out, const auto& row) {
+    absl::StrAppend(out, "(", absl::StrJoin(row, ","), ")");
+  });
+}
+}  // namespace
+
+// Test that with the rows sorted by the join value, the filter gives the rows
+// of the definition on random inputs: each pair that fulfills the condition,
+// and one row with UNDEF for each left row without such a pair. The result is
+// sorted by the join column.
+//
+// NOTE 1: Each join value has one to three left rows and up to three right rows
+// (none means that its left rows have no partner). Its pairs are written per
+// left row (as in a materialized join) or interleaved (as in a block-wise join
+// whose right rows span several blocks). Its left rows may be split into
+// groups with `finishPreviousLeftRows` in between (as in a block-wise join
+// whose left rows span several blocks). With the different buffer sizes and
+// with the callback taking the rows or not, this hits the shortcut
+// `finishLeftRowsInPlace`, the state across calls, and the insertion of the
+// rows with UNDEF.
+//
+// NOTE 2: After 30 runs, the test already covers all lines and branches of the
+// filter that these inputs can reach, and it finds each of four errors that
+// were built into `finishLeftRowsInPlace` for a check. The 100 runs are a
+// margin for further combinations and take a few milliseconds.
+TEST(OptionalJoinConditionFilter, sortedByJoinValueRandomInputs) {
+  using ad_utility::RandomSeed;
+  using ad_utility::SlowRandomIntGenerator;
+  SlowRandomIntGenerator<size_t> numJoinValues{1, 5, RandomSeed::make(1)};
+  SlowRandomIntGenerator<size_t> numLeftRows{1, 3, RandomSeed::make(2)};
+  SlowRandomIntGenerator<size_t> numRightRows{0, 3, RandomSeed::make(3)};
+  SlowRandomIntGenerator<int64_t> randomValue{0, 9, RandomSeed::make(4)};
+  SlowRandomIntGenerator<size_t> oneOfFour{0, 3, RandomSeed::make(5)};
+  SlowRandomIntGenerator<int> coin{0, 1, RandomSeed::make(6)};
+  constexpr std::array<size_t, 4> bufferSizes{1, 2, 3, 100};
+  // The rows of an input, with the join column `?x` and one more column.
+  using Rows = std::vector<std::array<int64_t, 2>>;
+  auto toIdTable = [](const Rows& rows) {
+    IdTable table{2, makeAllocator()};
+    for (const auto& [x, value] : rows) {
+      table.push_back({I(x), I(value)});
+    }
+    return table;
+  };
+  // The rows of a join value in the left and the right input.
+  struct JoinValue {
+    size_t beginLeft_, endLeft_, beginRight_, endRight_;
+    auto leftRowIndices() const {
+      return ql::views::iota(beginLeft_, endLeft_);
+    }
+    auto rightRowIndices() const {
+      return ql::views::iota(beginRight_, endRight_);
+    }
+  };
+
+  for ([[maybe_unused]] size_t iteration : ad_utility::integerRange(100u)) {
+    // The inputs, with the columns `?x ?y` and `?x ?z`.
+    Rows leftRows;
+    Rows rightRows;
+    std::vector<JoinValue> joinValues;
+    for (int64_t x :
+         ql::views::iota(int64_t{0}, static_cast<int64_t>(numJoinValues()))) {
+      auto row = [x, &randomValue]() {
+        return std::array<int64_t, 2>{x, randomValue()};
+      };
+      JoinValue joinValue{leftRows.size(), 0, rightRows.size(), 0};
+      ql::ranges::generate_n(std::back_inserter(leftRows), numLeftRows(), row);
+      ql::ranges::generate_n(std::back_inserter(rightRows), numRightRows(),
+                             row);
+      joinValue.endLeft_ = leftRows.size();
+      joinValue.endRight_ = rightRows.size();
+      joinValues.push_back(joinValue);
+    }
+
+    // The rows of the definition.
+    std::vector<std::array<int64_t, 3>> expected;
+    for (const auto& joinValue : joinValues) {
+      for (size_t leftRowIdx : joinValue.leftRowIndices()) {
+        const auto [x, y] = leftRows[leftRowIdx];
+        auto matchingZ = joinValue.rightRowIndices() |
+                         ql::views::transform([&rightRows](size_t rightRowIdx) {
+                           return rightRows[rightRowIdx][1];
+                         }) |
+                         ql::views::filter([y](int64_t z) { return y < z; });
+        for (int64_t z : matchingZ) {
+          expected.push_back({x, y, z});
+        }
+        if (ql::ranges::empty(matchingZ)) {
+          expected.push_back({x, y, -1});
+        }
+      }
+    }
+
+    // Write the pairs, and record the calls for the message.
+    const size_t bufferSize = bufferSizes.at(oneOfFour());
+    FilterOnRowAdder f{bufferSize, Order::SortedByJoinValue,
+                       toIdTable(leftRows), toIdTable(rightRows)};
+    f.takeRows_ = coin() == 1;
+    auto& r = f.rowAdder_;
+    std::string calls;
+    auto finishPreviousLeftRows = [&r, &calls]() {
+      r.finishPreviousLeftRows();
+      absl::StrAppend(&calls, "finish ");
+    };
+    // Write the `pairs` (left and right row) per left row or (sorted by the
+    // right row) interleaved, and clear them.
+    std::vector<std::array<size_t, 2>> pairs;
+    auto writePairs = [&]() {
+      if (coin() == 1) {
+        ql::ranges::stable_sort(pairs, ql::ranges::less{},
+                                [](const auto& pair) { return pair[1]; });
+      }
+      for (const auto& [leftRowIdx, rightRowIdx] : pairs) {
+        r.addRow(leftRowIdx, rightRowIdx);
+        absl::StrAppend(&calls, "(", leftRowIdx, ",", rightRowIdx, ") ");
+      }
+      pairs.clear();
+    };
+    for (const auto& joinValue : joinValues) {
+      if (ql::ranges::empty(joinValue.rightRowIndices())) {
+        for (size_t leftRowIdx : joinValue.leftRowIndices()) {
+          r.addOptionalRow(leftRowIdx);
+          absl::StrAppend(&calls, "optional(", leftRowIdx, ") ");
+        }
+        continue;
+      }
+      // The left rows are split into groups at random, with
+      // `finishPreviousLeftRows` between them.
+      for (size_t leftRowIdx : joinValue.leftRowIndices()) {
+        for (size_t rightRowIdx : joinValue.rightRowIndices()) {
+          pairs.push_back({leftRowIdx, rightRowIdx});
+        }
+        if (leftRowIdx + 1 < joinValue.endLeft_ && coin() == 1) {
+          writePairs();
+          finishPreviousLeftRows();
+        }
+      }
+      writePairs();
+      if (oneOfFour() == 0) {
+        finishPreviousLeftRows();
+      }
+    }
+    IdTable rest = std::move(r).resultTable();
+    auto actual = integerRows(f.taken_);
+    ql::ranges::copy(integerRows(rest), std::back_inserter(actual));
+
+    auto message = absl::StrCat(
+        "left ", rowsToString(leftRows), ", right ", rowsToString(rightRows),
+        ", buffer size ", bufferSize, ", rows taken ", f.takeRows_, ", calls ",
+        calls, ", result ", rowsToString(actual));
+    ASSERT_TRUE(ql::ranges::is_sorted(actual, ql::ranges::less{},
+                                      [](const auto& row) { return row[0]; }))
+        << message;
+    ql::ranges::sort(actual);
+    ql::ranges::sort(expected);
+    ASSERT_EQ(actual, expected) << message;
+  }
 }
