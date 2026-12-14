@@ -412,8 +412,8 @@ Result LibspatialjoinAlgorithm::run() {
   const auto storeId = cache.addStore(&store);
 
   // The geometries from the persisted store of the index (see `GeoVocabulary`)
-  // are not parsed again. The store is opened for each query (which is cheap,
-  // it only opens its files for reading).
+  // are not parsed again. The store is opened for this query only, which is
+  // cheap (it opens its files for reading) and ties its lifetime to the sweep.
   std::unique_ptr<sj::GeometryStore> persistedStore;
   std::optional<uint8_t> persistedStoreId;
   if (persistedStorePrefix.has_value()) {
