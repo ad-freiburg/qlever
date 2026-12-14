@@ -12,6 +12,7 @@
 #define QLEVER_SRC_INDEX_PERMUTATION_H
 
 #include <array>
+#include <initializer_list>
 #include <memory>
 #include <string>
 #include <utility>
@@ -63,12 +64,17 @@ class Permutation {
   // The permutations that do not contain the graph as an explicit column (the
   // graph is always their last column). Currently these are all permutations,
   // but permutations with an explicit graph column might be added later.
-  static constexpr auto PERMUTATIONS_WITHOUT_GRAPH = {
+  //
+  // NOTE: The type is spelled out (also for `PSO_AND_POS`), because GCC 8
+  // deduces `std::initializer_list<const Enum>` for `auto`, which converts
+  // neither to a `std::vector<Enum>` nor to the arguments of `isSameSet`.
+  static constexpr std::initializer_list<Enum> PERMUTATIONS_WITHOUT_GRAPH = {
       Enum::PSO, Enum::POS, Enum::SPO, Enum::SOP, Enum::OPS, Enum::OSP};
   // The PSO and POS permutations. Every index has them, and they are always
   // loaded (see `checkContainsPsoAndPos`). An index that has only these is
   // the "legacy" index without the other permutations.
-  static constexpr auto PSO_AND_POS = {Enum::PSO, Enum::POS};
+  static constexpr std::initializer_list<Enum> PSO_AND_POS = {Enum::PSO,
+                                                              Enum::POS};
   // The pairs of twin permutations, which have the same first column and the
   // other two columns swapped. Twins are written together, because the
   // multiplicities of the last column of one can only be computed from the

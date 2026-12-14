@@ -2691,19 +2691,23 @@ nlohmann::json IndexImpl::recomputeStatistics(
                                  }));
 
   // The distinct subjects (objects) can be counted on any loaded permutation
-  // that starts with the subject (object).
+  // that starts with the subject (object). Add a task that counts into
+  // `counter` on the first loaded of the `permutations`, if there is one, and
+  // return that permutation (or `nullptr`).
+  auto addCounterTaskIfLoaded =
+      [this, &tasks, &getCounterTask](
+          size_t& counter,
+          const PermutationList& permutations) -> const Permutation* {
+    const Permutation* permutation = firstLoadedPermutation(permutations);
+    if (permutation) {
+      tasks.push_back(getCounterTask(counter, *permutation, ad_utility::noop));
+    }
+    return permutation;
+  };
   const Permutation* subjectPermutation =
-      firstLoadedPermutation({Permutation::SPO, Permutation::SOP});
+      addCounterTaskIfLoaded(numSubjects, {Permutation::SPO, Permutation::SOP});
   const Permutation* objectPermutation =
-      firstLoadedPermutation({Permutation::OSP, Permutation::OPS});
-  if (subjectPermutation) {
-    tasks.push_back(
-        getCounterTask(numSubjects, *subjectPermutation, ad_utility::noop));
-  }
-  if (objectPermutation) {
-    tasks.push_back(
-        getCounterTask(numObjects, *objectPermutation, ad_utility::noop));
-  }
+      addCounterTaskIfLoaded(numObjects, {Permutation::OSP, Permutation::OPS});
   ad_utility::runTasksInParallel(std::move(tasks));
   auto configuration = configurationJson_;
   configuration["num-triples"] =
