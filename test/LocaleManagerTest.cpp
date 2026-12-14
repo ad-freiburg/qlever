@@ -182,46 +182,34 @@ TEST(LocaleManagerTest, getPrefixesCoveringExtensions) {
     auto thai = prefixes("เ");
     EXPECT_EQ(thai.front(), "เ");
     EXPECT_THAT(thai, Contains("เก"));
-    // A nonempty `p` is separated from the contraction by a CGJ (U+034F), so
-    // that the two do not form another contraction.
-    EXPECT_THAT(prefixes("กรุงเ"), Contains("กรุง\xcd\x8fเท"));
+    EXPECT_THAT(prefixes("กรุงเ"), Contains("กรุงเท"));
     // The same holds for the Lao vowel "ເ".
     EXPECT_THAT(prefixes("ເ"), Contains("ເກ"));
     // "и" + U+0306 is a contraction, the decomposed "й".
-    auto bi = ElementsAre("Би", "Б\xcd\x8fи\xcc\x86");
-    EXPECT_THAT(prefixes("Би"), bi);
+    EXPECT_THAT(prefixes("Би"), ElementsAre("Би", "Би\xcc\x86"));
     // Trailing combining marks are removed, because a contraction may skip
     // them: "и" + U+0323 (combining dot below) + U+0306 contains the
     // contraction "и" + U+0306.
-    EXPECT_THAT(prefixes("Би\xcc\xa3"), bi);
+    EXPECT_THAT(prefixes("Би\xcc\xa3"), ElementsAre("Би", "Би\xcc\x86"));
     // The same for U+0F75, which has combining class 0, but decomposes to the
     // combining marks U+0F71 U+0F74.
-    EXPECT_THAT(prefixes("Би\xe0\xbd\xb5"), bi);
-    // A trailing precomposed code point is decomposed if a combining mark that
-    // follows it may be reordered into it and form a contraction: "أ" is
-    // U+0627 U+0654, and U+0627 U+0655 is a contraction.
-    auto alef = prefixes("\xd8\xb3\xd8\xa3");
-    EXPECT_EQ(alef.front(), "\xd8\xb3\xd8\xa7");
-    EXPECT_THAT(alef, Contains("\xd8\xb3\xcd\x8f\xd8\xa7\xd9\x95"));
-    // But not "й", as U+0306 cannot be reordered before its U+0306, and not
-    // "é", as "e" starts no partial contraction.
-    EXPECT_THAT(prefixes("Б\xd0\xb9"), ElementsAre("Б\xd0\xb9"));
-    EXPECT_THAT(prefixes("Caf\xc3\xa9"), ElementsAre("Caf\xc3\xa9"));
+    EXPECT_THAT(prefixes("Би\xe0\xbd\xb5"), ElementsAre("Би", "Би\xcc\x86"));
     EXPECT_THAT(prefixes("ab\xcc\x81"), ElementsAre("ab"));
     // A partial contraction with a `prefix_` of two code points: Kannada
     // U+0CC6 U+0CC2 of the contraction U+0CC6 U+0CC2 U+0CD5.
     EXPECT_THAT(prefixes("x\xe0\xb3\x86\xe0\xb3\x82"),
                 ElementsAre("x\xe0\xb3\x86\xe0\xb3\x82",
-                            "x\xcd\x8f\xe0\xb3\x86\xe0\xb3\x82\xe0\xb3\x95"));
+                            "x\xe0\xb3\x86\xe0\xb3\x82\xe0\xb3\x95"));
 #if U_ICU_VERSION_MAJOR_NUM >= 76
     // The same with two 4-byte code points: Gurung Khema (added in Unicode 16,
     // which ICU supports since version 76) U+1611E U+1611E of the contractions
     // with U+1611F and U+16120.
     EXPECT_THAT(
         prefixes("x\xf0\x96\x84\x9e\xf0\x96\x84\x9e"),
-        ::testing::IsSupersetOf(
-            {"x\xcd\x8f\xf0\x96\x84\x9e\xf0\x96\x84\x9e\xf0\x96\x84\x9f",
-             "x\xcd\x8f\xf0\x96\x84\x9e\xf0\x96\x84\x9e\xf0\x96\x84\xa0"}));
+        ::testing::IsSupersetOf({"x\xf0\x96\x84\x9e\xf0\x96\x84\x9e\xf0\x96"
+                                 "\x84\x9f",
+                                 "x\xf0\x96\x84\x9e\xf0\x96\x84\x9e\xf0\x96"
+                                 "\x84\xa0"}));
 #endif
     // All other strings are unchanged. In particular "l·" is a contraction,
     // but its sort key starts with the sort key of "l".
@@ -233,44 +221,12 @@ TEST(LocaleManagerTest, getPrefixesCoveringExtensions) {
   }
 }
 
-// Test the guarantee of `getPrefixesCoveringExtensions` for the locale
-// `language`_`country`: for each prefix of each of the `strings`, the sort key
-// of one of the returned strings is a prefix of the sort key of the string.
-// That string need not be a prefix of the string itself, as a contraction may
-// skip combining marks (see the "и" below).
-static void expectPrefixesCoverExtensions(
-    const std::string& language, const std::string& country,
-    const std::vector<std::string>& strings,
-    ad_utility::source_location l = AD_CURRENT_SOURCE_LOC()) {
-  auto trace = generateLocationTrace(l);
-  using L = LocaleManager::Level;
-  for (bool ignorePunctuation : {false, true}) {
-    LocaleManagerICU loc(language, country, ignorePunctuation);
-    // Copies share the (lazily computed) partial contractions.
-    LocaleManagerICU copy = loc;
-    for (const auto& s : strings) {
-      auto key = loc.getSortKey(s, L::PRIMARY);
-      for (size_t numCodepoints = 1;; ++numCodepoints) {
-        auto [actualNumCodepoints, prefix] =
-            ad_utility::getUTF8Prefix(s, numCodepoints);
-        if (actualNumCodepoints < numCodepoints) {
-          break;
-        }
-        auto covering = loc.getPrefixesCoveringExtensions(prefix);
-        EXPECT_EQ(covering, copy.getPrefixesCoveringExtensions(prefix));
-        EXPECT_TRUE(ql::ranges::any_of(covering,
-                                       [&](const std::string& p) {
-                                         return key.starts_with(
-                                             loc.getSortKey(p, L::PRIMARY));
-                                       }))
-            << language << "_" << country << " " << s << " " << prefix;
-      }
-    }
-  }
-}
-
-// _____________________________________________________________________________
+// Test the guarantee of `getPrefixesCoveringExtensions`: for each prefix of a
+// string, the sort key of one of the returned strings is a prefix of the sort
+// key of the string. That string need not be a prefix of the string itself, as
+// a contraction may skip combining marks (see the "и" below).
 TEST(LocaleManagerTest, getPrefixesCoveringExtensionsYieldsSortKeyPrefix) {
+  using L = LocaleManager::Level;
   std::vector<std::string> strings{"เชียงใหม่",
                                    "กรุงเทพมหานคร",
                                    "ເມືອງ",
@@ -292,35 +248,29 @@ TEST(LocaleManagerTest, getPrefixesCoveringExtensionsYieldsSortKeyPrefix) {
                                    "ا"
                                    "\xd9\x93"
                                    "ب"};
-  expectPrefixesCoverExtensions("en", "US", strings);
-}
-
-// Words that need the CGJ and the decomposition of a trailing precomposed code
-// point in `getPrefixesCoveringExtensions` in some other locales. Some of them
-// are not in NFC, which the vocabulary does not require.
-TEST(LocaleManagerTest, getPrefixesCoveringExtensionsOtherLocales) {
-  // "ဥ" + "ဒ်" is a contraction, which the word does not contain, as it skips
-  // the U+1037 only for the contraction "ဒ်" (U+1012 U+103A). Needs the CGJ.
-  expectPrefixesCoverExtensions(
-      "my", "MM", {"\xe1\x80\xa5\xe1\x80\x92\xe1\x80\xb7\xe1\x80\xba"});
-  // "D" + U+0EB9 + U+030C contains the contraction "DŽ" (not in NFC). Needs the
-  // CGJ.
-  expectPrefixesCoverExtensions("hr", "HR", {"DZ\xe0\xba\xb9\xcc\x8c"});
-  // "ḝ" + U+0323 contains the contraction "ẹ" ("e" + U+0323), as U+0323 is
-  // reordered before the U+0306 of "ḝ". Needs the decomposition.
-  expectPrefixesCoverExtensions("yo", "NG",
-                                {"\xe1\xb8\x9d\xcc\xa3"
-                                 "x"});
-  // "ọ" + U+031B contains the contraction "ơ" (not in NFC). Needs the
-  // decomposition.
-  expectPrefixesCoverExtensions("vi", "VN",
-                                {"\xe1\xbb\x8d\xcc\x9b"
-                                 "x"});
-  // U+0F76 decomposes to U+0FB2 U+0F80 (not in NFC). Needs the decomposition.
-  expectPrefixesCoverExtensions(
-      "bo", "CN",
-      {"\xe0\xbd\x96\xe0\xbd\x82\xe0\xbd\xb6\xe0\xba\xb9\xe0\xbd\xbc"
-       "x"});
+  for (bool ignorePunctuation : {false, true}) {
+    LocaleManagerICU loc("en", "US", ignorePunctuation);
+    // Copies share the (lazily computed) partial contractions.
+    LocaleManagerICU copy = loc;
+    for (const auto& s : strings) {
+      auto key = loc.getSortKey(s, L::PRIMARY);
+      for (size_t numCodepoints = 1;; ++numCodepoints) {
+        auto [actualNumCodepoints, prefix] =
+            ad_utility::getUTF8Prefix(s, numCodepoints);
+        if (actualNumCodepoints < numCodepoints) {
+          break;
+        }
+        auto covering = loc.getPrefixesCoveringExtensions(prefix);
+        EXPECT_EQ(covering, copy.getPrefixesCoveringExtensions(prefix));
+        EXPECT_TRUE(ql::ranges::any_of(covering,
+                                       [&](const std::string& p) {
+                                         return key.starts_with(
+                                             loc.getSortKey(p, L::PRIMARY));
+                                       }))
+            << s << " " << prefix;
+      }
+    }
+  }
 }
 #endif  // QLEVER_NO_UNICODE
 

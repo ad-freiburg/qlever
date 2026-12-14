@@ -48,7 +48,6 @@
 #include "util/EnumSize.h"
 #include "util/Exception.h"
 #include "util/GenericCharTraits.h"
-#include "util/HashMap.h"
 #include "util/StringUtils.h"
 #include "util/TransparentFunctors.h"
 
@@ -173,10 +172,6 @@ class LocaleManagerICU : public LocaleManagerBase {
     // for "en_US" with ICU 78, 0 if the collation has no partial
     // contractions).
     size_t maxPrefixNumCodepoints_ = 0;
-    // For each last code point of the `prefix_` of the `entries_`, the minimal
-    // combining class of the code point that follows the `prefix_` in the
-    // `contraction_`. See `removeTrailingCombiningMarks`.
-    ad_utility::HashMap<UChar32, uint8_t> minCombiningClassAfterPrefix_;
   };
   // Computed on first use, as this takes several milliseconds, and many
   // `LocaleManagerICU`s are created but never need it (e.g. one per
@@ -357,9 +352,8 @@ class LocaleManagerICU : public LocaleManagerBase {
 
   // Return strings whose prefix ranges in a vocabulary (see
   // `UnicodeVocabulary::prefix_range`) together contain every word that starts
-  // with the UTF-8 string `s`. The first one is `s` without its trailing
-  // combining marks (see below), the others are only needed because of
-  // contractions.
+  // with the UTF-8 string `s`. The first one is `s` without trailing combining
+  // marks, the others are only needed because of contractions.
   //
   // The prefix range of `s` alone does not suffice, because the collation has
   // contractions, which sort a sequence of code points as a unit. For example,
@@ -368,39 +362,30 @@ class LocaleManagerICU : public LocaleManagerBase {
   // word `w` that starts with `s`. If no contraction of `w` starts in `s` and
   // ends after it, the sort key of `w` starts with the one of `s`. Otherwise,
   // let `s = p + t` and `w = p + c + ...` where `c` is that contraction. Then
-  // the sort key of `w` starts with the one of `p` followed by the one of `c`,
-  // and `p + CGJ + c` (just `c` if `p` is empty) is one of the returned
-  // strings, unless the sort key of `c` starts with the one of `t` (then the
-  // sort key of `w` starts with the one of `s`, too). Such contractions only
-  // exist in a few scripts, for all other strings the result is `{s}`.
-  //
-  // The CGJ (U+034F COMBINING GRAPHEME JOINER) is ignored by the collation, but
-  // prevents that `p + c` forms a contraction that `w` does not contain. For
-  // example, in the locale "my" the word "ဥဒ့်" (U+1025 U+1012 U+1037 U+103A)
-  // contains the contraction "ဒ်" (U+1012 U+103A), as the collation skips the
-  // U+1037. But "ဥ" + "ဒ်" is itself a longer contraction, which sorts
-  // differently.
+  // the sort key of `w` starts with the one of `p + c`, and `p + c` is one of
+  // the returned strings, unless the sort key of `c` starts with the one of
+  // `t` (then the sort key of `w` starts with the one of `s`, too). Such
+  // contractions only exist in a few scripts, for all other strings the result
+  // is `{s}`.
   //
   // Trailing combining marks are removed, because a contraction may skip them
   // (e.g. "и" + U+0323 + U+0306 contains the contraction "и" + U+0306). Most
   // of them have no `PRIMARY` weight anyway. This includes code points whose
   // canonical decomposition starts with a combining mark (e.g. the Tibetan
-  // vowel sign U+0F75, which decomposes to U+0F71 U+0F74). A trailing code
-  // point whose canonical decomposition ends with a combining mark may have to
-  // be decomposed first, because a combining mark of `w` that follows it may be
-  // reordered into it. For example, in the locale "yo" the word "ḝ" + U+0323
-  // (where "ḝ" is "e" + U+0327 + U+0306) contains the contraction "ẹ" ("e" +
-  // U+0323), so its range is covered by the one of "ẹ", but not by the one of
-  // "ḝ". See `removeTrailingCombiningMarks` for the details.
+  // vowel sign U+0F75, which decomposes to U+0F71 U+0F74), as the collation
+  // skips them in the same way.
   //
-  // The guarantee was checked with random words for all locales of ICU 78.
+  // NOTE: The guarantee is only verified for the default locale "en_US". In
+  // some other locales, a contraction skips combining marks only if it extends
+  // a shorter contraction. Then `p + c` (see above) may form a longer
+  // contraction, which `w` does not contain, so the range of `p + c` misses
+  // `w` (e.g. "ဥဒ" and "ဥဒ့်" in "my").
   //
   // The cost:
   // 1. Removing the trailing combining marks takes one step per trailing
   //    combining mark plus one step for the code point that ends the loop. A
-  //    string that ends with an ASCII character takes a single comparison, and
-  //    one that ends with another code point without combining marks a single
-  //    lookup of its combining classes.
+  //    string that ends with a non-combining code point (which is the common
+  //    case) takes a single step.
   // 2. Then for each of the last `maxPrefixNumCodepoints_` code points of the
   //    stripped `s` (at most 2 for "en_US" with ICU 78), one binary
   //    search over the partial contractions (about 1100 entries for "en_US"
@@ -410,28 +395,34 @@ class LocaleManagerICU : public LocaleManagerBase {
   //    `getPartialContractions`) takes several milliseconds and dominates.
   [[nodiscard]] std::vector<std::string> getPrefixesCoveringExtensions(
       std::string_view s) const {
-    std::string decomposed;
-    std::string_view prefix = removeTrailingCombiningMarks(s, decomposed);
-    std::vector<std::string> result{std::string{prefix}};
-    // Split `prefix = p + t` for each suffix `t` of up to
-    // `maxPrefixNumCodepoints_` code points (longer suffixes cannot be the
-    // `prefix_` of a partial contraction), and add `p + CGJ + c` for each
-    // partial contraction `c` that starts with `t`.
-    static constexpr std::string_view combiningGraphemeJoiner = "\xcd\x8f";
-    const auto* bytes = reinterpret_cast<const uint8_t*>(prefix.data());
-    auto begin = static_cast<int32_t>(prefix.size());
+    const auto* bytes = reinterpret_cast<const uint8_t*>(s.data());
+    // Remove the trailing combining marks (see above).
+    auto end = static_cast<int32_t>(s.size());
+    while (end > 0) {
+      int32_t begin = end;
+      UChar32 codepoint;
+      U8_PREV(bytes, 0, begin, codepoint);
+      if (u_getIntPropertyValue(codepoint,
+                                UCHAR_LEAD_CANONICAL_COMBINING_CLASS) == 0) {
+        break;
+      }
+      end = begin;
+    }
+    s = s.substr(0, end);
+    std::vector<std::string> result{std::string{s}};
+    // Split `s = p + t` for each suffix `t` of up to `maxPrefixNumCodepoints_`
+    // code points (longer suffixes cannot be the `prefix_` of a partial
+    // contraction), and add `p + c` for each partial contraction `c` that
+    // starts with `t`.
+    int32_t begin = end;
     for (size_t numCodepoints = 0;
          begin > 0 &&
          numCodepoints < getPartialContractions().maxPrefixNumCodepoints_;
          ++numCodepoints) {
       U8_BACK_1(bytes, 0, begin);
       for (const auto& entry :
-           getPartialContractionsWithPrefix(prefix.substr(begin))) {
-        // The CGJ is not needed if `p` is empty.
-        result.push_back(absl::StrCat(
-            prefix.substr(0, begin),
-            begin == 0 ? std::string_view{} : combiningGraphemeJoiner,
-            entry.contraction_));
+           getPartialContractionsWithPrefix(s.substr(begin))) {
+        result.push_back(absl::StrCat(s.substr(0, begin), entry.contraction_));
       }
     }
     return result;
@@ -457,62 +448,6 @@ class LocaleManagerICU : public LocaleManagerBase {
     if (U_FAILURE(err)) {
       throw std::runtime_error(u_errorName(err));
     }
-  }
-
-  // Return `s` without its trailing combining marks, for
-  // `getPrefixesCoveringExtensions`. If a code point has to be decomposed, the
-  // result is stored in `decomposed`, else the result is a prefix of `s`.
-  //
-  // A trailing code point `x` whose canonical decomposition ends with a
-  // combining mark (`x` = `b` + marks, e.g. "ḝ" = "e" + U+0327 + U+0306) is
-  // decomposed (and then its marks removed) if a combining mark `m` of a word
-  // that follows `x` may be reordered into `x` and form a contraction with
-  // `b` that the range of `x` does not cover. This requires that `b` is the
-  // last code point of the `prefix_` of a partial contraction, which continues
-  // with a code point whose combining class is less than the one of the last
-  // mark of `x` (else `m` cannot be reordered before that mark). For "en_US",
-  // this holds only for a few Arabic, Indic and Tibetan code points (e.g. "أ",
-  // which is U+0627 U+0654, and U+0627 U+0655 is a contraction), so for most
-  // strings nothing is decomposed.
-  std::string_view removeTrailingCombiningMarks(std::string_view s,
-                                                std::string& decomposed) const {
-    const auto& minCombiningClassAfterPrefix =
-        getPartialContractions().minCombiningClassAfterPrefix_;
-    while (!s.empty()) {
-      // ASCII characters are no combining marks and have no decomposition.
-      if (static_cast<unsigned char>(s.back()) < 0x80) {
-        break;
-      }
-      const auto* bytes = reinterpret_cast<const uint8_t*>(s.data());
-      auto begin = static_cast<int32_t>(s.size());
-      UChar32 codepoint;
-      U8_PREV(bytes, 0, begin, codepoint);
-      if (u_getIntPropertyValue(codepoint,
-                                UCHAR_LEAD_CANONICAL_COMBINING_CLASS) != 0) {
-        s = s.substr(0, begin);
-        continue;
-      }
-      auto trailingCombiningClass = u_getIntPropertyValue(
-          codepoint, UCHAR_TRAIL_CANONICAL_COMBINING_CLASS);
-      if (trailingCombiningClass == 0) {
-        break;
-      }
-      icu::UnicodeString decomposition;
-      AD_CORRECTNESS_CHECK(
-          normalizer_->getDecomposition(codepoint, decomposition));
-      auto it = minCombiningClassAfterPrefix.find(decomposition.char32At(0));
-      if (it == minCombiningClassAfterPrefix.end() ||
-          it->second >= trailingCombiningClass) {
-        break;
-      }
-      // The decomposition is complete, so its first code point has no
-      // decomposition, and the loop terminates.
-      std::string result{s.substr(0, begin)};
-      decomposition.toUTF8String(result);
-      decomposed = std::move(result);
-      s = decomposed;
-    }
-    return s;
   }
 
   // Return the (contiguous) subrange of the partial contractions whose
@@ -556,14 +491,6 @@ class LocaleManagerICU : public LocaleManagerBase {
           contraction.tempSubString(0, end).toUTF8String(prefix);
           if (!contractionKey.starts_with(getSortKey(prefix, Level::PRIMARY))) {
             entries.push_back({std::move(prefix), contractionUtf8});
-            UChar32 last =
-                contraction.char32At(contraction.moveIndex32(end, -1));
-            auto next = static_cast<uint8_t>(
-                u_getCombiningClass(contraction.char32At(end)));
-            auto [it, isNew] =
-                partialContractions.minCombiningClassAfterPrefix_.try_emplace(
-                    last, next);
-            it->second = std::min(it->second, next);
           }
         }
       }
