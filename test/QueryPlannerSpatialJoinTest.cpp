@@ -1916,8 +1916,8 @@ TEST(QueryPlanner, SpatialJoinFromFilterWithFixedValue) {
   };
   std::string point =
       "\"POINT(1 1)\"^^<http://www.opengis.net/ont/geosparql#wktLiteral>";
-  auto valuesPoint = valuesForLiteral(
-      absl::StrCat("G:", GeoPoint{1, 1}.toStringRepresentation()));
+  auto valuesPoint =
+      valuesForLiteral(toCacheKey(TripleComponent{GeoPoint{1, 1}}));
   std::string line =
       "\"LINESTRING(0 0, 1 1)\""
       "^^<http://www.opengis.net/ont/geosparql#wktLiteral>";
@@ -2067,8 +2067,8 @@ TEST(QueryPlanner, ForcedSubstituteAfterSelectiveJoin) {
   Var internalVar{
       absl::StrCat(QLEVER_INTERNAL_VARIABLE_QUERY_PLANNER_PREFIX, 0)};
   auto valuesPoint = h::ValuesClause(
-      absl::StrCat("VALUES (", internalVar.name(),
-                   ") { (G:", GeoPoint{1, 1}.toStringRepresentation(), ") }"));
+      absl::StrCat("VALUES (", internalVar.name(), ") { (",
+                   toCacheKey(TripleComponent{GeoPoint{1, 1}}), ") }"));
 
   std::string query =
       "PREFIX geof: <http://www.opengis.net/def/function/geosparql/> "
