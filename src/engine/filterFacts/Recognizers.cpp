@@ -55,6 +55,23 @@ std::optional<DistanceBound> recognizeDistanceBound(const Conjunct& conjunct) {
 }
 
 // _____________________________________________________________________________
+std::optional<LangIn> recognizeLangIn(const Conjunct& conjunct) {
+  const auto* langEquals = std::get_if<LangEquals>(&conjunct.canonical_);
+  if (langEquals == nullptr || langEquals->rhs_.empty()) {
+    return std::nullopt;
+  }
+  ad_utility::HashSet<std::string> langs;
+  for (const auto& constant : langEquals->rhs_) {
+    if (!constant.isLiteral() || constant.getLiteral().hasLanguageTag() ||
+        constant.getLiteral().hasDatatype()) {
+      return std::nullopt;
+    }
+    langs.emplace(constant.getLiteral().getContent());
+  }
+  return LangIn{langEquals->var_, std::move(langs), langEquals->exact_};
+}
+
+// _____________________________________________________________________________
 std::optional<GeoRelation> recognizeGeoRelation(const Conjunct& conjunct) {
   const auto* relation = std::get_if<GeoRelation>(&conjunct.canonical_);
   if (relation == nullptr ||

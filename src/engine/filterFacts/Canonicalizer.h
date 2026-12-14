@@ -73,6 +73,21 @@ struct DistanceComparison {
   QL_DEFINE_DEFAULTED_EQUALITY_OPERATOR(DistanceComparison, lhs_, op_, rhs_)
 };
 
+// The comparison `LANG(var_) = c` for at least one of the constants `c` in
+// `rhs_` (from `=`, `IN`, or `||` of such comparisons). The conjunct implies
+// the comparison.
+//
+// NOTE: If `exact_` is true, the conjunct and the comparison are equivalent. It
+// is false if a constant is a variable from a `VALUES` clause with different
+// values in different rows. Then `rhs_` contains all of them, and the
+// comparison may also hold in a row where the conjunct does not.
+struct LangEquals {
+  Variable var_;
+  std::vector<TripleComponent> rhs_;
+  bool exact_ = true;
+  QL_DEFINE_DEFAULTED_EQUALITY_OPERATOR(LangEquals, var_, rhs_, exact_)
+};
+
 // A relation between the geometries `a_` and `b_` (variables or constants):
 // `geof:sfIntersects(a_, b_)` or another `geof:sf...` function (see
 // `SpatialJoinType`), or `geof:relate(a_, b_, pattern)` with a constant DE-9IM
@@ -93,15 +108,16 @@ struct Opaque {};
 // expression and its canonical form.
 struct Conjunct {
   sparqlExpression::SparqlExpressionPimpl expression_;
-  std::variant<DistanceComparison, GeoRelation, Opaque> canonical_;
+  std::variant<DistanceComparison, LangEquals, GeoRelation, Opaque> canonical_;
 };
 
 // Bring the expression of a FILTER into canonical form: split it at `&&` into
 // its conjuncts, bring each comparison `distance < number` or
 // `distance <= number` into a `DistanceComparison` (with the number in meters),
-// and each relation between two geometries into a `GeoRelation`.
-// A variable with a definition in `defs` is replaced by its definition (for the
-// distance and the number).
+// each comparison of `LANG(?x)` with constants into a `LangEquals`, and each
+// relation between two geometries into a `GeoRelation`. A variable with a
+// definition in `defs` is replaced by its definition (for the distance, the
+// number, `LANG(?x)` and the constants).
 std::vector<Conjunct> canonicalize(
     const sparqlExpression::SparqlExpressionPimpl& filter,
     const Definitions& defs = {});
