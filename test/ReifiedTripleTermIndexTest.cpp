@@ -7,27 +7,21 @@
 // You may not use this file except in compliance with the Apache 2.0 License,
 // which can be found in the `LICENSE` file at the root of the QLever project.
 
-// Tests for the experimental storage of RDF 1.2 reification statements
-// `<r> rdf:reifies <<( <s> <p> <o> )>>` as one `rdf:reifies` triple to a
-// triple-term node (a blank node that is numbered after the vocabulary merge)
-// plus three internal component triples (see `appendReificationRows` in
-// `index/IndexBuilderTypes.h`). The tests query the stored triples with
-// hand-written SPARQL that spells out the extra hop via the internal `ql:tt-*`
-// predicates.
+// These tests query stored triple-term objects by following the internal
+// `ql:tt-*` predicates to their components.
 
 #include <absl/strings/str_split.h>
 #include <gmock/gmock.h>
 
+#include "engine/ExecuteUpdate.h"
 #include "engine/ExportQueryExecutionTrees.h"
 #include "engine/MaterializedViews.h"
 #include "engine/NamedResultCache.h"
 #include "engine/QueryPlanner.h"
 #include "index/IndexRebuilder.h"
-#include "index/TripleComponentConversions.h"
+#include "parser/SparqlParser.h"
 #include "util/GTestHelpers.h"
 #include "util/IndexTestHelpers.h"
-#include "util/LocalVocabEntryTestHelpers.h"
-#include "util/LocalVocabTestHelpers.h"
 #include "util/ParsedQueryTestHelpers.h"
 
 namespace {
@@ -46,22 +40,27 @@ constexpr std::string_view hop =
     "?r rdf:reifies ?t . ?t ql:tt-subject ?s . ?t ql:tt-predicate ?p . "
     "?t ql:tt-object ?o . ";
 
-// Run the SPARQL `query` on the index of the `qec` and return the result rows
-// as TSV lines (without the header), so that they can be compared as a
-// multiset.
-std::vector<std::string> runQuery(QueryExecutionContext* qec,
-                                  std::string_view query) {
+// Collect the serialized result so export errors from the generator surface.
+std::string exportQuery(QueryExecutionContext* qec, std::string_view query,
+                        ad_utility::MediaType mediaType) {
   qec->clearCacheUnpinnedOnly();
   auto handle = std::make_shared<ad_utility::CancellationHandle<>>();
   QueryPlanner qp{qec, handle};
   auto pq = ad_utility::testing::parseQuery(absl::StrCat(prefixes, query));
   auto qet = qp.createExecutionTree(pq);
   ad_utility::Timer timer{ad_utility::Timer::Started};
-  std::string tsv;
+  std::string serialized;
   for (const auto& block : ExportQueryExecutionTrees::computeResult(
-           pq, *qet, ad_utility::MediaType::tsv, timer, std::move(handle))) {
-    tsv += block;
+           pq, *qet, mediaType, timer, std::move(handle))) {
+    serialized += block;
   }
+  return serialized;
+}
+
+// Return the TSV bindings without the header for multiset comparisons.
+std::vector<std::string> runQuery(QueryExecutionContext* qec,
+                                  std::string_view query) {
+  std::string tsv = exportQuery(qec, query, ad_utility::MediaType::tsv);
   std::vector<std::string> rows = absl::StrSplit(tsv, '\n', absl::SkipEmpty());
   AD_CORRECTNESS_CHECK(!rows.empty());
   rows.erase(rows.begin());
@@ -111,9 +110,25 @@ std::vector<uint64_t> blankNodeIndices(const std::vector<std::string>& rows) {
   }
   return result;
 }
+// Read the projected term IDs without invoking SPARQL result serialization.
+std::vector<Id> termIds(QueryExecutionContext* qec, std::string_view query) {
+  qec->clearCacheUnpinnedOnly();
+  auto handle = std::make_shared<ad_utility::CancellationHandle<>>();
+  QueryPlanner planner{qec, handle};
+  auto parsed = ad_utility::testing::parseQuery(absl::StrCat(prefixes, query));
+  auto tree = planner.createExecutionTree(parsed);
+  auto result = tree->getResult(false);
+  auto column = result->idTableView().getColumn(
+      tree->getVariableColumns().at(Variable{"?t"}).columnIndex_);
+  return {column.begin(), column.end()};
+}
+
+Id termId(uint64_t index) {
+  return Id::makeFromTripleTermIndex(TripleTermIndex::make(index));
+}
 }  // namespace
 
-// _____________________________________________________________________________
+// Test that a component hop reconstructs the tuple from a single outer link.
 TEST(ReifiedTripleTermIndex, oneReifierOneTerm) {
   std::string kb = absl::StrCat("<r1> ", reifies, " <<( <a> <p> <b> )>> .");
   EXPECT_THAT(reifications(kb),
@@ -121,7 +136,7 @@ TEST(ReifiedTripleTermIndex, oneReifierOneTerm) {
   EXPECT_EQ(numTermNodes(TestIndexConfig{kb}), "1");
 }
 
-// _____________________________________________________________________________
+// Test that two outer links share a term and one set of component rows.
 TEST(ReifiedTripleTermIndex, twoReifiersOneTerm) {
   std::string kb = absl::StrCat("<r1> ", reifies, " <<( <a> <p> <b> )>> .\n",
                                 "<r2> ", reifies, " <<( <a> <p> <b> )>> .");
@@ -130,11 +145,11 @@ TEST(ReifiedTripleTermIndex, twoReifiersOneTerm) {
                   {"<r1>\t<a>\t<p>\t<b>", "<r2>\t<a>\t<p>\t<b>"}));
   // Both reifiers point to the same node, which has one set of components.
   EXPECT_EQ(numTermNodes(TestIndexConfig{kb}), "1");
-  EXPECT_THAT(runQuery(kb, "SELECT ?t ?s WHERE { ?t ql:tt-subject ?s }"),
+  EXPECT_THAT(runQuery(kb, "SELECT ?s WHERE { ?t ql:tt-subject ?s }"),
               ::testing::SizeIs(1));
 }
 
-// _____________________________________________________________________________
+// Test that two terms of the same reifier keep their components separate.
 TEST(ReifiedTripleTermIndex, oneReifierTwoTerms) {
   // The two terms share no component, so mixing up their components (as a
   // representation without the triple-term node would) is visible.
@@ -146,7 +161,7 @@ TEST(ReifiedTripleTermIndex, oneReifierTwoTerms) {
   EXPECT_EQ(numTermNodes(TestIndexConfig{kb}), "2");
 }
 
-// _____________________________________________________________________________
+// Test that references from different vocabulary batches share one term ID.
 TEST(ReifiedTripleTermIndex, sameTermAcrossBatches) {
   // The test indices are built with two triples per batch (see
   // `IndexTestHelpers.cpp`), so the two occurrences of the triple term are
@@ -175,7 +190,8 @@ TEST(ReifiedTripleTermIndex, sameTermAcrossBatches) {
   }
 }
 
-// _____________________________________________________________________________
+// Test that repeated input creates only one outer link and one set of
+// components.
 TEST(ReifiedTripleTermIndex, duplicateStatements) {
   std::string statement =
       absl::StrCat("<r1> ", reifies, " <<( <a> <p> <b> )>> .\n");
@@ -184,11 +200,12 @@ TEST(ReifiedTripleTermIndex, duplicateStatements) {
   // RDF graphs are sets, so the repeated statement is stored once.
   EXPECT_THAT(reifications(kb),
               UnorderedElementsAreArray({"<r1>\t<a>\t<p>\t<b>"}));
-  EXPECT_THAT(runQuery(kb, "SELECT ?t ?c WHERE { ?t ql:tt-object ?c }"),
+  EXPECT_THAT(runQuery(kb, "SELECT ?c WHERE { ?t ql:tt-object ?c }"),
               ::testing::SizeIs(1));
 }
 
-// _____________________________________________________________________________
+// Test that reopening preserves typed IDs and keeps component rows out of
+// normal scans.
 TEST(ReifiedTripleTermIndex, visibilityAndReopening) {
   std::string kb = absl::StrCat("<r1> ", reifies, " <<( <a> <p> <b> )>> .\n",
                                 "<r1> <source> <hr> .");
@@ -197,7 +214,7 @@ TEST(ReifiedTripleTermIndex, visibilityAndReopening) {
   Index index =
       makeTestIndex("ReifiedTripleTermIndex_visibility", TestIndexConfig{kb});
 
-  // The triple-term node is a blank node and has no entry in the vocabulary:
+  // The triple-term ID has no entry in the vocabulary:
   // besides the input IRIs, only `rdf:reifies` and the three `ql:tt-*`
   // predicates were added.
   VocabIndex idx;
@@ -205,12 +222,14 @@ TEST(ReifiedTripleTermIndex, visibilityAndReopening) {
   EXPECT_TRUE(index.getVocab().getId(std::string{reifies}, &idx));
   EXPECT_TRUE(
       index.getVocab().getId(std::string{TRIPLE_TERM_SUBJECT_PREDICATE}, &idx));
-  EXPECT_THAT(runQuery(kb, "SELECT ?t WHERE { ?r rdf:reifies ?t }"),
-              UnorderedElementsAreArray({"_:bn0"}));
+  EXPECT_THAT(termIds(getQec(TestIndexConfig{kb}),
+                      "SELECT ?t WHERE { ?r rdf:reifies ?t }"),
+              UnorderedElementsAreArray({termId(0)}));
 
   // Only the `rdf:reifies` triple and the ordinary triple are normal triples.
   // The contained triple `<a> <p> <b>` is not asserted.
   EXPECT_EQ(index.numTriples().normal, 2u);
+  EXPECT_EQ(index.getImpl().configurationJson().at("num-triple-terms"), 1u);
   EXPECT_THAT(runQuery(kb, "SELECT ?p WHERE { ?s ?p ?o }"),
               UnorderedElementsAreArray(
                   {std::string{reifies}, std::string{"<source>"}}));
@@ -228,7 +247,7 @@ TEST(ReifiedTripleTermIndex, visibilityAndReopening) {
               UnorderedElementsAreArray({"<a>\t<hr>"}));
 }
 
-// _____________________________________________________________________________
+// Test that fixed and variable component hops preserve link multiplicity.
 TEST(ReifiedTripleTermIndex, handWrittenHopQueries) {
   // `<r1>` reifies two terms, `<a> <p> <b>` is reified by `<r1>` and `<r2>`.
   std::string kb = absl::StrCat("<r1> ", reifies, " <<( <a> <p> <b> )>> .\n",
@@ -266,7 +285,7 @@ TEST(ReifiedTripleTermIndex, handWrittenHopQueries) {
               UnorderedElementsAreArray({"4\t3"}));
 }
 
-// _____________________________________________________________________________
+// Test that indexing reports which unsupported component a term contains.
 TEST(ReifiedTripleTermIndex, unsupportedInput) {
   auto expectFailure = [](const std::string& kb, const std::string& message,
                           ad_utility::source_location l =
@@ -277,55 +296,48 @@ TEST(ReifiedTripleTermIndex, unsupportedInput) {
                       TestIndexConfig{kb}),
         HasSubstr(message));
   };
-  expectFailure("<r1> <says> <<( <a> <p> <b> )>> .",
-                "only supported as the object of rdf:reifies, but the "
-                "predicate is <says>");
   std::string r = absl::StrCat("<r1> ", reifies, " ");
   expectFailure(absl::StrCat(r, "<<( <a> <p> \"lit\" )>> ."),
-                "the object of a triple term reified by <r1> is a literal");
+                "the object of a triple term referenced by <r1> is a literal");
   expectFailure(absl::StrCat(r, "<<( <a> <p> 42 )>> ."),
-                "the object of a triple term reified by <r1> is a literal");
-  expectFailure(absl::StrCat(r, "<<( _:b <p> <b> )>> ."),
-                "the subject of a triple term reified by <r1> is a blank node");
+                "the object of a triple term referenced by <r1> is a literal");
+  expectFailure(
+      absl::StrCat(r, "<<( _:b <p> <b> )>> ."),
+      "the subject of a triple term referenced by <r1> is a blank node");
   expectFailure(absl::StrCat(r, "<<( <a> <p> <<( <a> <p> <b> )>> )>> ."),
-                "the object of a triple term reified by <r1> is a nested "
+                "the object of a triple term referenced by <r1> is a nested "
                 "triple term");
 }
 
-// _____________________________________________________________________________
-// Diagnostic, not a specification: the component triples are stored in the
-// graph of their `rdf:reifies` triple. This test documents what the hop
-// returns when the same triple term is reified in two named graphs.
-TEST(ReifiedTripleTermIndex, namedGraphDiagnostic) {
-  std::string nq =
-      absl::StrCat("<r1> ", reifies, " <<( <a> <p> <b> )>> <g1> .\n", "<r2> ",
-                   reifies, " <<( <a> <p> <b> )>> <g2> .\n");
-  TestIndexConfig config{nq};
+// Test that component rows stay in their own graphs while the term ID is
+// shared.
+TEST(ReifiedTripleTermIndex, namedGraphs) {
+  TestIndexConfig config{
+      absl::StrCat("<r1> ", reifies,
+                   " <<( <a> <p> <b> )>> <g1> .\n"
+                   "<r2> <mentions> <<( <a> <p> <b> )>> <g2> .\n"
+                   "<ordinary> <mentions> <b> <g3> .\n")};
   config.indexType = qlever::Filetype::NQuad;
-  // Inside `GRAPH ?g`, every link only meets the components of its own graph.
+  auto* qec = getQec(config);
+
   EXPECT_THAT(
-      runQuery(config, absl::StrCat("SELECT ?g ?r ?s WHERE { GRAPH ?g "
-                                    "{ ",
-                                    hop, "} }")),
-      UnorderedElementsAreArray({"<g1>\t<r1>\t<a>", "<g2>\t<r2>\t<a>"}));
-  // Outside of `GRAPH`, the query sees the union of all graphs. Each component
-  // triple is stored once per graph, but a scan without the graph column drops
-  // rows that differ only in the graph (see
-  // `CompressedRelationReader::FilterDuplicatesAndGraphs`), so every link is
-  // still reported exactly once.
-  EXPECT_THAT(runQuery(config, absl::StrCat("SELECT ?r ?s WHERE { ", hop, "}")),
-              UnorderedElementsAreArray({"<r1>\t<a>", "<r2>\t<a>"}));
-  // The term node is shared across graphs, and each graph has its own copy of
-  // the three component triples.
-  EXPECT_EQ(numTermNodes(config), "1");
-  EXPECT_THAT(
-      runQuery(config,
-               "SELECT ?g ?t ?s WHERE { GRAPH ?g { "
+      runQuery(qec,
+               "SELECT ?g ?r ?s { GRAPH ?g { ?r ?link ?t . "
                "?t ql:tt-subject ?s } }"),
-      UnorderedElementsAreArray({"<g1>\t_:bn0\t<a>", "<g2>\t_:bn0\t<a>"}));
+      UnorderedElementsAreArray({"<g1>\t<r1>\t<a>", "<g2>\t<r2>\t<a>"}));
+  // In the default union graph, scans collapse copies that differ only by
+  // graph.
+  EXPECT_THAT(
+      runQuery(qec, "SELECT ?r ?s { ?r ?link ?t . ?t ql:tt-subject ?s }"),
+      UnorderedElementsAreArray({"<r1>\t<a>", "<r2>\t<a>"}));
+  EXPECT_THAT(termIds(qec, "SELECT ?t { GRAPH ?g { ?t ql:tt-subject ?s } }"),
+              UnorderedElementsAreArray({termId(0), termId(0)}));
+  EXPECT_THAT(runQuery(qec, "SELECT ?s FROM <g3> { ?t ql:tt-subject ?s }"),
+              ::testing::IsEmpty());
 }
 
-// _____________________________________________________________________________
+// Test that term IDs are distinct from blank nodes even when their payloads
+// match.
 TEST(ReifiedTripleTermIndex, blankNodeIdCollisions) {
   // Input blank nodes as ordinary subjects and as reifiers. The test indices
   // are built with two triples per batch, so the blank nodes and the triple
@@ -337,11 +349,19 @@ TEST(ReifiedTripleTermIndex, blankNodeIdCollisions) {
   TestIndexConfig config{kb};
   auto inputBlankNodes = blankNodeIndices(runQuery(
       config, "SELECT ?b WHERE { { ?b <p> ?x } UNION { ?b rdf:reifies ?t } }"));
-  auto termNodes = blankNodeIndices(
-      runQuery(config, "SELECT DISTINCT ?t WHERE { ?r rdf:reifies ?t }"));
-  // The four input blank nodes come first, the two triple terms follow.
+  auto termNodes =
+      termIds(getQec(config), "SELECT DISTINCT ?t WHERE { ?r rdf:reifies ?t }");
   EXPECT_THAT(inputBlankNodes, UnorderedElementsAreArray({0u, 1u, 2u, 3u}));
-  EXPECT_THAT(termNodes, UnorderedElementsAreArray({4u, 5u}));
+  EXPECT_THAT(termNodes, UnorderedElementsAreArray({termId(0), termId(1)}));
+  EXPECT_NE(termId(0), Id::makeFromBlankNodeIndex(BlankNodeIndex::make(0)));
+  EXPECT_THAT(
+      runQuery(config,
+               "SELECT (COUNT(*) AS ?n) { ?s ?p ?t FILTER(isBlank(?t)) }"),
+      UnorderedElementsAreArray({"1"}));
+  EXPECT_THAT(runQuery(config,
+                       "SELECT ?s { ?b <p> ?o . ?r rdf:reifies ?t . "
+                       "?t ql:tt-subject ?s FILTER(sameTerm(?b, ?t)) }"),
+              ::testing::IsEmpty());
   // The blank node `_:r1` and the triple term that it reifies are different
   // nodes, also when they are joined.
   EXPECT_THAT(runQuery(config,
@@ -354,14 +374,15 @@ TEST(ReifiedTripleTermIndex, blankNodeIdCollisions) {
               ::testing::IsEmpty());
 
   // After reopening the index (which `getQec` does), new blank nodes (e.g.
-  // from updates) are allocated after the triple terms.
+  // from updates) are allocated after the input blank nodes.
   auto* blankNodeManager = getQec(config)->getIndex().getBlankNodeManager();
-  EXPECT_EQ(blankNodeManager->minIndex_, 6u);
+  EXPECT_EQ(blankNodeManager->minIndex_, 4u);
   ad_utility::BlankNodeManager::LocalBlankNodeManager local{blankNodeManager};
-  EXPECT_GE(local.getId(), 6u);
+  EXPECT_GE(local.getId(), 4u);
 }
 
-// _____________________________________________________________________________
+// Test that component changes distinguish terms and input order does not
+// determine numbering.
 TEST(ReifiedTripleTermIndex, stableComponentGrouping) {
   // Triple terms that share components, spread over several batches, with
   // one triple term twice (`<r1>` and `<r5>`) and one reifier of two terms.
@@ -387,15 +408,22 @@ TEST(ReifiedTripleTermIndex, stableComponentGrouping) {
   // The triple terms are numbered in the order of the IDs of their subject,
   // predicate, and object (here the order of the IRIs), independent of the
   // order of the input.
-  EXPECT_THAT(runQuery(kb,
-                       "SELECT ?t ?s ?p ?o WHERE { ?t ql:tt-subject ?s . "
-                       "?t ql:tt-predicate ?p . ?t ql:tt-object ?o }"),
-              UnorderedElementsAreArray(
-                  {"_:bn0\t<a>\t<p>\t<b>", "_:bn1\t<a>\t<p>\t<c>",
-                   "_:bn2\t<a>\t<q>\t<b>", "_:bn3\t<b>\t<p>\t<a>"}));
+  auto* qec = getQec(TestIndexConfig{kb});
+  for (const auto& [filter, expected] :
+       std::array<std::pair<std::string_view, Id>, 4>{{
+           {"<a> . ?t ql:tt-predicate <p> . ?t ql:tt-object <b>", termId(0)},
+           {"<a> . ?t ql:tt-predicate <p> . ?t ql:tt-object <c>", termId(1)},
+           {"<a> . ?t ql:tt-predicate <q> . ?t ql:tt-object <b>", termId(2)},
+           {"<b> . ?t ql:tt-predicate <p> . ?t ql:tt-object <a>", termId(3)},
+       }}) {
+    EXPECT_THAT(termIds(qec, absl::StrCat("SELECT ?t { ?t ql:tt-subject ",
+                                          filter, " }")),
+                UnorderedElementsAreArray({expected}));
+  }
 }
 
-// _____________________________________________________________________________
+// Test that encoded and vocabulary-backed components participate in the same
+// identity checks.
 TEST(ReifiedTripleTermIndex, mixedEncodedComponents) {
   // With the prefix `http://x.org/Q` encoded, the components of a triple term
   // are a mix of encoded `Id`s and vocabulary `Id`s. The two triple terms only
@@ -419,57 +447,57 @@ TEST(ReifiedTripleTermIndex, mixedEncodedComponents) {
   EXPECT_EQ(numTermNodes(config), "2");
 }
 
-// _____________________________________________________________________________
-// Rebuilding an index from its updates (`materializeToIndex`) keeps the
-// triple-term nodes, which are part of the original index, and remaps the
-// blank nodes of the updates to indices after them. Triple terms in updates
-// are not supported yet, so the updates are ordinary triples.
+// Test that an ordinary update and rebuild preserve term IDs and remap update
+// blank nodes.
 TEST(ReifiedTripleTermIndex, rebuildFromUpdates) {
   std::string kb = absl::StrCat("_:b1 <p> <x> .\n", "<r1> ", reifies,
                                 " <<( <a> <p> <b> )>> .\n", "<r2> ", reifies,
                                 " <<( <a> <p> <b> )>> .\n", "<r1> ", reifies,
                                 " <<( <c> <q> <d> )>> .\n");
   std::string base = "ReifiedTripleTermIndex_rebuild";
-  Index index = makeTestIndex(base, TestIndexConfig{kb});
-  // `_:b1` is blank node 0, the two triple terms are 1 and 2.
-  ASSERT_EQ(index.getBlankNodeManager()->minIndex_, 3u);
+  auto index =
+      std::make_shared<Index>(makeTestIndex(base, TestIndexConfig{kb}));
+  // `_:b1` is the only input blank node.
+  ASSERT_EQ(index->getBlankNodeManager()->minIndex_, 1u);
 
-  // Insert `<r1> <p> _:new` and `_:new <p> <aaa>` with a new blank node and a
-  // new IRI, which sorts before all other words, so that the rebuild has to
-  // change the `Id`s of all the components of the triple terms.
+  QueryResultCache cache;
+  NamedResultCache namedCache;
+  auto allocator = ad_utility::makeUnlimitedAllocator<Id>();
+  auto makeContext = [&](const std::shared_ptr<Index>& queryIndex) {
+    return QueryExecutionContext{queryIndex,
+                                 &cache,
+                                 allocator,
+                                 &namedCache,
+                                 std::make_shared<MaterializedViewsManager>(),
+                                 ad_utility::testing::singleThreadExecutor()};
+  };
+  auto sourceContext = makeContext(index);
+
+  // `<aaa>` sorts before the old IRIs, so rebuilding shifts the vocabulary
+  // IDs of the triple-term components.
   auto cancellationHandle =
       std::make_shared<ad_utility::SharedCancellationHandle::element_type>();
-  // A blank node of an update is any blank node outside of the index, which
-  // `insertTriples` maps to a new blank node owned by the updates.
-  Id updateBlankNode =
-      Id::makeFromBlankNodeIndex(BlankNodeIndex::make(1'000'000));
-  LocalVocab updateVocab = ad_utility::testing::makeLocalVocab();
-  Id newIri =
-      Id::makeFromLocalVocabIndex(updateVocab.getIndexAndAddIfNotContained(
-          ad_utility::testing::iriLocalVocabEntry(
-              "<aaa>", index.getLocalVocabContext())));
-  index.deltaTriplesManager().modify<void>([&](DeltaTriples& deltaTriples) {
-    auto id = [&index](std::string_view iri) {
-      return toValueId(
-                 TripleComponent{
-                     ad_utility::triple_component::Iri::fromIriref(iri)},
-                 index)
-          .value();
-    };
-    Id g = id(DEFAULT_GRAPH_IRI);
-    deltaTriples.insertTriples(
-        cancellationHandle,
-        {IdTriple<0>{std::array{id("<r1>"), id("<p>"), updateBlankNode, g}},
-         IdTriple<0>{std::array{updateBlankNode, id("<p>"), newIri, g}}});
+  ad_utility::BlankNodeManager updateBlankNodeManager;
+  auto parsed = SparqlParser::parseUpdate(
+      &updateBlankNodeManager, &index->getImpl().encodedIriManager(), allocator,
+      "INSERT DATA { <r1> <p> _:new . _:new <p> <aaa> }");
+  ASSERT_EQ(parsed.size(), 1u);
+  index->deltaTriplesManager().modify<void>([&](DeltaTriples& deltaTriples) {
+    sourceContext.setLocatedTriplesForEvaluation(
+        deltaTriples.getLocatedTriplesSharedStateReference());
+    QueryPlanner planner{&sourceContext, cancellationHandle};
+    auto tree = planner.createExecutionTree(parsed.front());
+    ExecuteUpdate::executeUpdate(*index, parsed.front(), *tree, deltaTriples,
+                                 cancellationHandle);
   });
   auto [state, vocab, blankNodes] =
-      index.deltaTriplesManager()
+      index->deltaTriplesManager()
           .getCurrentLocatedTriplesSharedStateWithVocab();
   std::string newIndexName = base + "_rebuilt";
   absl::Cleanup removeIndexFiles{[&newIndexName] {
     ad_utility::testing::deleteTestIndexFiles(newIndexName);
   }};
-  qlever::materializeToIndex(index.getImpl(), newIndexName, state, vocab,
+  qlever::materializeToIndex(index->getImpl(), newIndexName, state, vocab,
                              blankNodes, cancellationHandle,
                              ad_utility::testing::multiThreadExecutor(),
                              newIndexName + ".log");
@@ -478,35 +506,71 @@ TEST(ReifiedTripleTermIndex, rebuildFromUpdates) {
   auto rebuilt =
       std::make_shared<Index>(ad_utility::makeUnlimitedAllocator<Id>());
   rebuilt->createFromOnDiskIndex(newIndexName, false);
-  QueryResultCache cache;
-  NamedResultCache namedCache;
-  auto allocator = ad_utility::makeUnlimitedAllocator<Id>();
-  QueryExecutionContext qec{rebuilt,
-                            &cache,
-                            allocator,
-                            &namedCache,
-                            std::make_shared<MaterializedViewsManager>(),
-                            ad_utility::testing::singleThreadExecutor()};
+  EXPECT_EQ(rebuilt->getImpl().configurationJson().at("num-triple-terms"), 2u);
+  auto qec = makeContext(rebuilt);
 
-  // The reifiers, the triple-term nodes, and their components are unchanged.
   EXPECT_THAT(
-      runQuery(&qec, absl::StrCat("SELECT ?r ?t ?s ?p ?o WHERE { ", hop, "}")),
-      UnorderedElementsAreArray({"<r1>\t_:bn1\t<a>\t<p>\t<b>",
-                                 "<r2>\t_:bn1\t<a>\t<p>\t<b>",
-                                 "<r1>\t_:bn2\t<c>\t<q>\t<d>"}));
-  EXPECT_THAT(runQuery(&qec, "SELECT ?t ?c WHERE { ?t ql:tt-object ?c }"),
-              UnorderedElementsAreArray({"_:bn1\t<b>", "_:bn2\t<d>"}));
-  // The blank node of the update gets the first index after the triple terms,
-  // the input blank node keeps its index, and the new IRI is found.
+      runQuery(&qec, absl::StrCat("SELECT ?r ?s ?p ?o WHERE { ", hop, "}")),
+      UnorderedElementsAreArray({"<r1>\t<a>\t<p>\t<b>", "<r2>\t<a>\t<p>\t<b>",
+                                 "<r1>\t<c>\t<q>\t<d>"}));
+  for (const auto* query : {
+           "SELECT ?t { ?r rdf:reifies ?t }",
+           "SELECT ?t { ?t ql:tt-object <b> }",
+           "SELECT ?t { ?t ql:tt-object <d> }",
+       }) {
+    EXPECT_THAT(termIds(&qec, query),
+                UnorderedElementsAreArray(termIds(&sourceContext, query)));
+  }
+  // The update gets blank-node index 1 and the input keeps index 0.
   EXPECT_THAT(
       runQuery(&qec, "SELECT ?y ?z WHERE { ?y <p> ?z }"),
-      UnorderedElementsAreArray({"_:bn0\t<x>", "<r1>\t_:bn3", "_:bn3\t<aaa>"}));
+      UnorderedElementsAreArray({"_:bn0\t<x>", "<r1>\t_:bn1", "_:bn1\t<aaa>"}));
   EXPECT_THAT(runQuery(&qec, "SELECT ?y WHERE { <r1> <p> ?y }"),
-              UnorderedElementsAreArray({"_:bn3"}));
+              UnorderedElementsAreArray({"_:bn1"}));
   // New blank nodes of the rebuilt index are allocated after all of these.
   auto* blankNodeManager = rebuilt->getBlankNodeManager();
   EXPECT_EQ(blankNodeManager->minIndex_,
-            3u + ad_utility::BlankNodeManager::blockSize_);
+            1u + ad_utility::BlankNodeManager::blockSize_);
   ad_utility::BlankNodeManager::LocalBlankNodeManager local{blankNodeManager};
-  EXPECT_GE(local.getId(), 3u + ad_utility::BlankNodeManager::blockSize_);
+  EXPECT_GE(local.getId(), 1u + ad_utility::BlankNodeManager::blockSize_);
+}
+
+// Test that links with different predicates join on the same typed term ID.
+TEST(ReifiedTripleTermIndex, mixedOuterPredicates) {
+  TestIndexConfig config{
+      absl::StrCat("<alice> <http://x.org/P1> <<( <a> <p> <b> )>> .\n"
+                   "<source> <mentions> <<( <a> <p> <b> )>> .\n"
+                   "<alice> <http://x.org/P1> <<( <a> <p> <b> )>> .\n"
+                   "<other> <mentions> <<( <a> <p> <c> )>> .\n"
+                   "<r> ",
+                   reifies, " <<( <a> <p> <b> )>> .\n")};
+  config.encodedPrefixesWithoutAngleBrackets =
+      std::vector<std::string>{"http://x.org/P"};
+  auto* qec = getQec(config);
+  EXPECT_THAT(
+      termIds(qec, "SELECT ?t { ?s ?p ?t }"),
+      UnorderedElementsAreArray({termId(0), termId(0), termId(0), termId(1)}));
+  EXPECT_THAT(runQuery(qec,
+                       "SELECT ?s ?r ?o { ?s <http://x.org/P1> ?t . "
+                       "?r <mentions> ?t . ?t ql:tt-object ?o }"),
+              UnorderedElementsAreArray({"<alice>\t<source>\t<b>"}));
+  EXPECT_THAT(runQuery(qec, "SELECT ?r { ?r ?p <b> }"), ::testing::IsEmpty());
+  EXPECT_THAT(runQuery(qec,
+                       "SELECT (COUNT(?p) AS ?count) "
+                       "{ ?s ?p ?t FILTER (!isBlank(?t)) } GROUP BY ?t"),
+              UnorderedElementsAreArray({"3", "1"}));
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      runQuery(qec, "SELECT ?s { ?s ?p ?t } ORDER BY ?t"),
+      HasSubstr("ORDER BY for triple terms is not supported yet"));
+}
+
+// Test that text and raw binary export reject index-local term references.
+TEST(ReifiedTripleTermIndex, unsupportedExport) {
+  auto* qec = getQec(TestIndexConfig{"<r> <link> <<( <s> <p> <o> )>> ."});
+  for (auto format :
+       {ad_utility::MediaType::tsv, ad_utility::MediaType::octetStream}) {
+    AD_EXPECT_THROW_WITH_MESSAGE(
+        exportQuery(qec, "SELECT ?t { <r> <link> ?t }", format),
+        HasSubstr("Export of triple-term references is not supported yet"));
+  }
 }

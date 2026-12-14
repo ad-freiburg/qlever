@@ -213,7 +213,7 @@ constexpr inline std::string_view HAS_WORD_PREDICATE =
 
 // RDF 1.2 reification: the predicate `rdf:reifies` and the internal
 // predicates that link a triple-term node to the components of its triple
-// term. See `appendReificationRows` in `index/IndexBuilderTypes.h` for how they
+// term. See `appendTripleTermRows` in `index/IndexBuilderTypes.h` for how they
 // are used during index building.
 constexpr inline std::string_view RDF_REIFIES_IRI =
     "<http://www.w3.org/1999/02/22-rdf-syntax-ns#reifies>";

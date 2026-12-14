@@ -121,7 +121,7 @@ extern template class CompressedExternalIdTableSorter<
 extern template class CompressedExternalIdTableSorter<SortBySPO,
                                                       NumColumnsIndexBuilding>;
 extern template class CompressedExternalIdTableSorter<
-    SortBySPO, NumColumnsIndexBuilding + 1>;
+    SortBySPO, NumColumnsIndexBuilding + 2>;
 extern template class CompressedExternalIdTableSorter<SortByOSP,
                                                       NumColumnsIndexBuilding>;
 extern template class CompressedExternalIdTableSorter<SortByPSO,

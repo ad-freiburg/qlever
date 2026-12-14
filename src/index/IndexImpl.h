@@ -810,14 +810,12 @@ class IndexImpl {
   // file per partial vocabulary) back from disk, convert their partial to
   // global IDs using the corresponding partial-vocabulary mappings, and feed
   // them into the sorter for the first permutation. Use at most `numThreads`
-  // workers for the conversion. The RDF 1.2 triple terms get their blank-node
-  // indices from `vocabularyMetaData` (see `appendReificationRows` in
-  // `IndexBuilderTypes.h`).
+  // workers for the conversion. Assign triple-term indices after conversion
+  // (see `appendTripleTermRows` in `IndexBuilderTypes.h`).
   template <typename Func>
   FirstPermutationSorterAndInternalTriplesAsPso convertPartialToGlobalIds(
-      const BuildPartialVocabulariesResult& data,
-      ad_utility::vocabulary_merger::VocabularyMetaData& vocabularyMetaData,
-      Func isQLeverInternalTriple, size_t numThreads);
+      const BuildPartialVocabulariesResult& data, Func isQLeverInternalTriple,
+      size_t numThreads);
 
   // Helper function to get the filename for a given permutation.
   std::string getFilenameForPermutation(const Permutation& permutation,
@@ -1007,17 +1005,16 @@ class IndexImpl {
   //    together with their term frequencies
   // 3. If the IRI or literal can be encoded directly into an `Id`, do so
   // 4. If the object is an RDF 1.2 triple term, store its components and
-  //    replace it by a scratch marker (see `extractReifiedTripleTerm`)
+  //    replace it by a scratch marker (see `extractTripleTermComponents`)
   ProcessedTriple processTriple(TurtleTriple&& triple) const;
 
-  // For a `triple` of the form `<r> rdf:reifies <<( <s> <p> <o> )>>`, replace
+  // For a `triple` of the form `<r> <link> <<( <s> <p> <o> )>>`, replace
   // the object by the `TRIPLE_TERM_SCRATCH_MARKER` and return the three
   // components, prepared like the components of an ordinary triple. Throw if
-  // the predicate is not `rdf:reifies` or a component is not an IRI (these are
-  // not supported yet). See `appendReificationRows` in `IndexBuilderTypes.h`
-  // for the overall approach.
-  std::array<PossiblyExternalizedTripleComponent, 3> extractReifiedTripleTerm(
-      TurtleTriple& triple) const;
+  // a component is not an IRI. See `appendTripleTermRows` in
+  // `IndexBuilderTypes.h` for the overall approach.
+  std::array<PossiblyExternalizedTripleComponent, 3>
+  extractTripleTermComponents(TurtleTriple& triple) const;
 
   // Return the distinct words of the `content` of a literal together with their
   // term frequencies. These are the words of the `ql:has-word` triples of the
