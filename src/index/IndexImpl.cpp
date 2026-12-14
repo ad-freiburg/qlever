@@ -2482,7 +2482,6 @@ void IndexImpl::createOSPAndOPS(size_t numColumns, Input sortedTriples,
                             pushToNextSorter(nextSorter)...);
   configurationJson_["num-objects"] =
       NumNormalAndInternal::fromNormal(numObjects);
-  configurationJson_["has-all-permutations"] = true;
   writeConfiguration();
 }
 
