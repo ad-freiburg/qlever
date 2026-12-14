@@ -32,11 +32,13 @@ json composeIndexStats(const Index& index) {
   result["permutations"] = Permutation::toStrings(permutations);
   result["num-predicates-normal"] = index.numDistinctPredicates().normal;
   result["num-predicates-internal"] = index.numDistinctPredicates().internal;
-  if (index.hasAllPermutations()) {
-    result["num-subjects-normal"] = index.numDistinctSubjects().normal;
-    result["num-subjects-internal"] = index.numDistinctSubjects().internal;
-    result["num-objects-normal"] = index.numDistinctObjects().normal;
-    result["num-objects-internal"] = index.numDistinctObjects().internal;
+  if (auto numSubjects = index.numDistinctSubjects()) {
+    result["num-subjects-normal"] = numSubjects->normal;
+    result["num-subjects-internal"] = numSubjects->internal;
+  }
+  if (auto numObjects = index.numDistinctObjects()) {
+    result["num-objects-normal"] = numObjects->normal;
+    result["num-objects-internal"] = numObjects->internal;
   }
 
   auto numTriples = index.numTriples();

@@ -23,6 +23,7 @@ std::ostream& operator<<(std::ostream& stream, const TripleComponent& obj) {
       [&stream](const TripleComponent::Iri& v) {
         stream << v.toStringRepresentation();
       },
+      [&stream](const BlankNode& v) { stream << v.toSparql(); },
       [&stream](const DateYearOrDuration& v) {
         stream << "DATE: " << v.toStringAndType().first;
       },
