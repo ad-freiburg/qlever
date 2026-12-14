@@ -289,13 +289,18 @@ static BlockMetadataRanges getRangesMixedDatatypeBlocks(
   }
   AD_CORRECTNESS_CHECK(idRange.size() % 2 == 0);
 
-  // `VocabIndex`, `LocalVocabIndex`, and `SecondaryVocabIndex` count as one
-  // datatype here: `LocalVocabIndex` IDs are interleaved with the IDs of both
-  // vocabularies, so only the three together form a contiguous run.
-  auto group = [](Datatype datatype) {
-    return datatype == LocalVocabIndex || datatype == SecondaryVocabIndex
-               ? VocabIndex
-               : datatype;
+  // `LocalVocabIndex` IDs are interleaved with the IDs of both vocabularies, so
+  // they belong to the run of `VocabIndex` or of `SecondaryVocabIndex`,
+  // depending on their position relative to the first word of the secondary
+  // vocabulary.
+  static constexpr auto firstSecondaryVocabId =
+      ValueId::makeFromSecondaryVocabIndex(SecondaryVocabIndex::make(0));
+  auto group = [](const ValueId& id) {
+    auto datatype = id.getDatatype();
+    if (datatype != LocalVocabIndex) {
+      return datatype;
+    }
+    return id < firstSecondaryVocabId ? VocabIndex : SecondaryVocabIndex;
   };
 
   // The IDs in `idRange` (first and last ID of each block) are sorted, and the
@@ -309,25 +314,17 @@ static BlockMetadataRanges getRangesMixedDatatypeBlocks(
   auto end = idRange.end();
   auto runBegin = begin;
   while (runBegin != end) {
-    auto currentGroup = group((*runBegin).getDatatype());
+    auto currentGroup = group(*runBegin);
     auto runEnd = ql::ranges::partition_point(
         runBegin, end, [&group, currentGroup](const ValueId& id) {
-          return group(id.getDatatype()) == currentGroup;
+          return group(id) == currentGroup;
         });
-    if (currentGroup == VocabIndex) {
+    if (currentGroup == SecondaryVocabIndex) {
       // The IDs of the secondary vocabulary (and the local vocab entries stored
-      // in it) are sorted after all words of the main vocabulary, but by their
-      // insertion order, not by their string value (see
-      // `index/vocabulary/SecondaryVocabulary.h`). No prefilter can judge
-      // them, so keep all blocks from the first of them to the end of the run.
-      static constexpr auto firstSecondaryVocabId =
-          ValueId::makeFromSecondaryVocabIndex(SecondaryVocabIndex::make(0));
-      auto secondaryBegin = ql::ranges::partition_point(
-          runBegin, runEnd,
-          [](const ValueId& id) { return id < firstSecondaryVocabId; });
-      if (secondaryBegin != runEnd) {
-        mixedDatatypeRanges.emplace_back(secondaryBegin, runEnd);
-      }
+      // in it) are sorted by their insertion order, not by their string value
+      // (see `index/vocabulary/SecondaryVocabulary.h`). No prefilter can judge
+      // them, so keep all blocks of this run.
+      mixedDatatypeRanges.emplace_back(runBegin, runEnd);
     }
     if (runEnd != end && (runEnd - begin) % 2 == 1) {
       mixedDatatypeRanges.emplace_back(std::prev(runEnd), runEnd);
