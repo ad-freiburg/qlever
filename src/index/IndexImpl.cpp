@@ -2010,8 +2010,17 @@ void IndexImpl::readIndexBuilderSettings() {
   }
 
   if (j.find("languages-internal") != j.end()) {
-    vocab_.initializeInternalizedLangs(j["languages-internal"]);
-    configurationJson_["languages-internal"] = j["languages-internal"];
+    // Lowercase the tags (if enabled) like those of the literals, which they
+    // are compared to.
+    std::vector<std::string> languagesInternal;
+    for (const auto& lang : j["languages-internal"]) {
+      auto tag = lang.get<std::string>();
+      ad_utility::triple_component::lowercaseLanguageTagInPlace(tag, 0,
+                                                                tag.size());
+      languagesInternal.push_back(std::move(tag));
+    }
+    vocab_.initializeInternalizedLangs(languagesInternal);
+    configurationJson_["languages-internal"] = languagesInternal;
   }
   if (j.count("ascii-prefixes-only")) {
     onlyAsciiTurtlePrefixes_ = static_cast<bool>(j["ascii-prefixes-only"]);

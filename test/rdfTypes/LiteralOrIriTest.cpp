@@ -765,6 +765,9 @@ TEST(LanguageTag, lowercaseLanguageTags) {
   std::string unchanged = "ABC";
   lowercaseLanguageTagInPlace(unchanged, 0, unchanged.size());
   EXPECT_EQ(unchanged, "ABC");
+  unchanged = "\"X\"@en-GB";
+  lowercaseLanguageTagOfStringRepresentation(unchanged);
+  EXPECT_EQ(unchanged, "\"X\"@en-GB");
 
   // With the flag, only the language tag is lowercased (not the content of the
   // literal or the IRI), and digits and hyphens are kept.
@@ -783,6 +786,17 @@ TEST(LanguageTag, lowercaseLanguageTags) {
   EXPECT_EQ(
       Iri::fromIriref("<P>").withLanguageTag("en-GB").toStringRepresentation(),
       "@en-gb@<P>");
+  auto lowercaseRepresentation = [](std::string representation) {
+    lowercaseLanguageTagOfStringRepresentation(representation);
+    return representation;
+  };
+  EXPECT_EQ(lowercaseRepresentation("\"X\"@En-GB"), "\"X\"@en-gb");
+  EXPECT_EQ(lowercaseRepresentation("\"X\"Y\"@EN"), "\"X\"Y\"@en");
+  EXPECT_EQ(lowercaseRepresentation("@En-GB@<P>"), "@en-gb@<P>");
+  for (std::string keep :
+       {"", "\"X\"", "\"X\"^^<http://Y>", "<P>", "@EN", "\"X@EN\""}) {
+    EXPECT_EQ(lowercaseRepresentation(keep), keep);
+  }
   std::string partial = "ABC-DEF";
   lowercaseLanguageTagInPlace(partial, 1, 5);
   EXPECT_EQ(partial, "Abc-dEF");

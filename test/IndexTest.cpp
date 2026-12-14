@@ -1791,6 +1791,20 @@ TEST(IndexImpl, buildIndexWithLowercaseLanguageTags) {
     EXPECT_EQ(hasId(index, iri("@en-gb@<p>")), lowercase);
     EXPECT_EQ(hasId(index, iri("@en-GB@<p>")), !lowercase);
   }
+
+  // The `languages-internal` setting is lowercased like the literals.
+  for (bool lowercase : {true, false}) {
+    ad_utility::testing::TestIndexConfig config{kg};
+    config.lowercaseLanguageTags = lowercase;
+    config.additionalSettings = {{"languages-internal", R"(["en-GB", "de"])"}};
+    const Index& index = getQec(config)->getIndex();
+    using Tags = std::vector<std::string>;
+    EXPECT_EQ(index.getImpl()
+                  .configurationJson()
+                  .at("languages-internal")
+                  .get<Tags>(),
+              lowercase ? Tags{"en-gb", "de"} : Tags{"en-GB", "de"});
+  }
 }
 
 // Test the encoding of the geo points of a built index and of a loaded index in

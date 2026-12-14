@@ -45,4 +45,24 @@ void lowercaseLanguageTagInPlace(std::string& storage, size_t begin,
   }
 }
 
+// ____________________________________________________________________________
+void lowercaseLanguageTagOfStringRepresentation(std::string& representation) {
+  if (!lowercaseLanguageTags() || representation.empty()) {
+    return;
+  }
+  if (representation.front() == '"') {
+    size_t endOfContent = representation.rfind('"');
+    if (endOfContent + 1 < representation.size() &&
+        representation[endOfContent + 1] == '@') {
+      lowercaseLanguageTagInPlace(representation, endOfContent + 2,
+                                  representation.size());
+    }
+  } else if (representation.front() == '@') {
+    size_t endOfTag = representation.find('@', 1);
+    if (endOfTag != std::string::npos) {
+      lowercaseLanguageTagInPlace(representation, 1, endOfTag);
+    }
+  }
+}
+
 }  // namespace ad_utility::triple_component

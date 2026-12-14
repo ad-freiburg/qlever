@@ -35,6 +35,11 @@ bool lowercaseLanguageTags();
 void lowercaseLanguageTagInPlace(std::string& storage, size_t begin,
                                  size_t end);
 
+// Like `lowercaseLanguageTagInPlace`, but for the language tag (if any) of the
+// internal string representation of a literal (`"x"@en-GB`) or of an IRI with
+// a language tag (`@en-GB@<p>`).
+void lowercaseLanguageTagOfStringRepresentation(std::string& representation);
+
 }  // namespace ad_utility::triple_component
 
 #endif  // QLEVER_SRC_RDFTYPES_LANGUAGETAG_H

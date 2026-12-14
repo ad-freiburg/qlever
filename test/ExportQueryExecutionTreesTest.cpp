@@ -2558,15 +2558,26 @@ TEST(ExportQueryExecutionTrees, LowercaseLanguageTags) {
   EXPECT_EQ(run(false, "SELECT ?s { ?s <p> \"x\"@en-gb }"), "?s\n");
 
   // The language filter (which is rewritten to a language-tagged predicate),
-  // and a language-tagged predicate.
+  // and a language-tagged predicate. `LANG` is lowercase, so a comparison with
+  // a tag that is not is always false, with and without the rewrite.
+  EXPECT_EQ(run(true, "SELECT ?s { ?s <p> ?o FILTER(LANG(?o) = \"en\") }"),
+            "?s\n<b>\n");
   EXPECT_EQ(run(true, "SELECT ?s { ?s <p> ?o FILTER(LANG(?o) = \"EN\") }"),
-            "?s\n<b>\n");
-  // Tags that only differ in their case are the same tag (so `<b>` is only
-  // returned once).
+            "?s\n");
+  EXPECT_EQ(
+      run(true, "SELECT ?s { ?s <p> ?o FILTER(LANG(?o) IN (\"de\", \"EN\")) }"),
+      "?s\n<c>\n");
   EXPECT_EQ(run(true,
-                "SELECT ?s { ?s <p> ?o FILTER(LANG(?o) = \"EN\" || "
-                "LANG(?o) = \"en\") }"),
+                "SELECT ?s { ?s <p> ?o BIND(LANG(?o) AS ?l) "
+                "FILTER(?l = \"EN\") }"),
+            "?s\n");
+  EXPECT_EQ(run(false, "SELECT ?s { ?s <p> ?o FILTER(LANG(?o) = \"EN\") }"),
             "?s\n<b>\n");
+  // `LANGMATCHES` is case-insensitive.
+  EXPECT_EQ(run(true,
+                "SELECT ?s { ?s <p> ?o FILTER(LANGMATCHES(LANG(?o), "
+                "\"EN-gb\")) }"),
+            "?s\n<a>\n");
   EXPECT_EQ(run(true, "SELECT ?s { ?s @EN-gb@<p> ?o }"), "?s\n<a>\n");
   EXPECT_EQ(run(false, "SELECT ?s { ?s @en-GB@<p> ?o }"), "?s\n<a>\n");
   EXPECT_EQ(run(false, "SELECT ?s { ?s @en-gb@<p> ?o }"), "?s\n");
