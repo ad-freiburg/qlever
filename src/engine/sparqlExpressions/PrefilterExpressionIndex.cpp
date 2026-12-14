@@ -277,10 +277,9 @@ static BlockMetadataRanges getNegationAwareUnionOfBlockRanges(
 }  // namespace logicalOps
 }  // namespace detail
 
-// This function retrieves the `BlockRange`s for `CompressedBlockMetadata`
-// values that contain bounding `ValueId`s with different underlying datatypes,
-// and of those that contain words of a secondary vocabulary. All of these are
-// kept by every prefilter.
+// Return the ranges of the blocks whose first and last `ValueId` have different
+// datatypes, and of the blocks that contain words of a secondary vocabulary.
+// All of these blocks are kept by every prefilter.
 static BlockMetadataRanges getRangesMixedDatatypeBlocks(
     const ValueIdSubrange& idRange, BlockMetadataSpan blockRange) {
   using enum Datatype;
@@ -303,12 +302,15 @@ static BlockMetadataRanges getRangesMixedDatatypeBlocks(
     return id < firstSecondaryVocabId ? VocabIndex : SecondaryVocabIndex;
   };
 
-  // The IDs in `idRange` (first and last ID of each block) are sorted, and the
-  // datatype is the most significant part of an ID, so the datatypes form
-  // sorted runs. Find the end of each run by binary search, which costs
-  // O(#datatypes * log #blocks) instead of a pass over all blocks. A block has
-  // mixed datatypes iff a run ends between its first ID (even position) and
-  // its last ID (odd position).
+  // Find the end of each run of IDs with the same datatype by binary search. A
+  // block has mixed datatypes if and only if a run ends between its first ID
+  // (even position) and its last ID (odd position).
+  //
+  // NOTE: The IDs in `idRange` (the first and last ID of each block) are
+  // sorted, and the datatype is the most significant part of an ID, so the IDs
+  // of each datatype form one run. This takes time O(#datatypes * log #blocks)
+  // instead of one pass over all blocks, which matters for the query planning
+  // time when a relation has millions of blocks.
   std::vector<ValueIdItPair> mixedDatatypeRanges;
   auto begin = idRange.begin();
   auto end = idRange.end();
@@ -320,10 +322,11 @@ static BlockMetadataRanges getRangesMixedDatatypeBlocks(
           return group(id) == currentGroup;
         });
     if (currentGroup == SecondaryVocabIndex) {
-      // The IDs of the secondary vocabulary (and the local vocab entries stored
-      // in it) are sorted by their insertion order, not by their string value
-      // (see `index/vocabulary/SecondaryVocabulary.h`). No prefilter can judge
-      // them, so keep all blocks of this run.
+      // Keep all blocks of this run. The IDs of the secondary vocabulary (and
+      // the local vocab entries stored in it) are sorted by their insertion
+      // order and not by their string value (see
+      // `index/vocabulary/SecondaryVocabulary.h`), so a prefilter that compares
+      // by the string value cannot judge them.
       mixedDatatypeRanges.emplace_back(runBegin, runEnd);
     }
     if (runEnd != end && (runEnd - begin) % 2 == 1) {
@@ -335,6 +338,7 @@ static BlockMetadataRanges getRangesMixedDatatypeBlocks(
       mixedDatatypeRanges, idRange, blockRange);
 }
 
+// Return `CompOp`s as string.
 static std::string getRelationalOpStr(const CompOp relOp) {
   using enum CompOp;
   switch (relOp) {

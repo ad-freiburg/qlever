@@ -1921,11 +1921,15 @@ TEST(PrefilterExpressionIndex, blocksWithSecondaryVocabularyAreKept) {
   auto secondaryVocabId = [](uint64_t i) {
     return Id::makeFromSecondaryVocabIndex(SecondaryVocabIndex::make(i));
   };
+
+  // A local vocab entry for `<b>`, which is stored in the secondary vocabulary.
   auto getLocalVocabId = ad_utility::testing::makeGetLocalVocabId();
   Id localVocabIdB = getLocalVocabId(ad_utility::testing::iriLocalVocabEntry(
       "<b>", indexImpl.getLocalVocabContext()));
   ASSERT_EQ(localVocabIdB, secondaryVocabId(1));
 
+  // Three blocks without a word of the secondary vocabulary (the first, the
+  // second, and the last one), and three blocks with such a word.
   auto makeBlock = [blockIndex = size_t{0}](
                        Id first, Id last) mutable -> CompressedBlockMetadata {
     return {{{},
@@ -1950,11 +1954,13 @@ TEST(PrefilterExpressionIndex, blocksWithSecondaryVocabularyAreKept) {
                                                     blockSecondary,
                                                     blockBlankNodes};
 
-  // A prefilter that has nothing to do with the vocabularies.
+  // A prefilter that has nothing to do with the vocabularies keeps the three
+  // blocks with a word of the secondary vocabulary.
   EXPECT_EQ(toVec(eq(IntId(1))->evaluate(indexImpl, blocks, 2)),
             (std::vector<CompressedBlockMetadata>{
                 blockInt, blockVocabAndSecondary, blockLocalVocabInSecondary,
                 blockSecondary}));
+
   // `isIri` keeps the IRIs of the main vocabulary, and those of the secondary
   // vocabulary, which its own ranges do not cover.
   EXPECT_EQ(toVec(isIri()->evaluate(indexImpl, blocks, 2)),
