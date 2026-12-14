@@ -26,12 +26,14 @@ namespace ad_benchmark {
 // from below that waits for `expected` seconds.
 //
 // NOTE: The lower bound is tight, because the busy waiting never ends early
-// (the 0.1ms are for the rounding to `float`). The upper bound is generous,
-// because on a loaded machine (e.g. a CI runner) the busy-waiting thread can
-// be descheduled for tens of milliseconds.
+// (the 0.1ms are for the rounding to `float`). The upper bound has a slack of
+// 50ms, because on a loaded machine (e.g. a CI runner) the busy-waiting thread
+// can be descheduled for tens of milliseconds. The slack is absolute, which is
+// why the tests wait for 100ms and more: a measured time that is twice the
+// time of the wait then fails.
 static void expectWaitTime(double expected, double measured) {
   EXPECT_GE(measured, expected - 0.0001);
-  EXPECT_LE(measured, expected + 0.2);
+  EXPECT_LE(measured, expected + 0.05);
 }
 
 /// Create a lambda that waits the given amount of time.
@@ -47,8 +49,8 @@ TEST(BenchmarkMeasurementContainerTest, ResultEntry) {
 
   // There's really no special cases.
   const std::string entryDescriptor{"entry"};
-  // The function should just wait 0.01 seconds.
-  constexpr auto waitTime = 10ms;
+  // The function should just wait 0.1 seconds.
+  constexpr auto waitTime = 100ms;
 
   // The normal constructor.
   ResultEntry entryNormalConstructor(entryDescriptor,
@@ -70,8 +72,8 @@ TEST(BenchmarkMeasurementContainerTest, ResultEntry) {
 
 TEST(BenchmarkMeasurementContainerTest, ResultGroup) {
   QLEVER_SKIP_TEST_IF_FLAKY_TIMING;
-  // The function should just wait 0.01 seconds.
-  constexpr auto waitTime = 10ms;
+  // The function should just wait 0.1 seconds.
+  constexpr auto waitTime = 100ms;
   // There's really no special cases.
   ResultGroup group("group");
 
@@ -202,7 +204,7 @@ TEST(BenchmarkMeasurementContainerTest, ResultTable) {
             "T", rowNames, columnNames);
 
   // Add measured function to it.
-  table.addMeasurement(0, 1, createWaitLambda(10ms));
+  table.addMeasurement(0, 1, createWaitLambda(100ms));
 
   // Check, if it works with custom entries.
   doForTypeInResultTableEntryType([&table, &checkNeverSet](auto t1) {
@@ -215,7 +217,7 @@ TEST(BenchmarkMeasurementContainerTest, ResultTable) {
       table.setEntry(1, 1, createDummyValueEntryType<T2>());
 
       // Check the entries.
-      checkResultTableRow(table, 0, "row1"s, 0.01f,
+      checkResultTableRow(table, 0, "row1"s, 0.1f,
                           createDummyValueEntryType<T1>());
       checkResultTableRow(table, 1, "row2"s, createDummyValueEntryType<T2>());
       checkNeverSet(table, 1, 2);
@@ -237,7 +239,7 @@ TEST(BenchmarkMeasurementContainerTest, ResultTable) {
     addRowRowNames.emplace_back(absl::StrCat("row", indexNewRow + 1));
     table.setEntry(indexNewRow, 0, addRowRowNames.back());
     checkForm(table, "My table", "My table", addRowRowNames, columnNames);
-    checkResultTableRow(table, 0, "row1"s, 0.01f);
+    checkResultTableRow(table, 0, "row1"s, 0.1f);
     checkResultTableRow(table, 1, "row2"s);
     checkNeverSet(table, 1, 2);
 
@@ -246,9 +248,9 @@ TEST(BenchmarkMeasurementContainerTest, ResultTable) {
     checkNeverSet(table, indexNewRow, 2);
 
     // To those new fields work like the old ones?
-    table.addMeasurement(indexNewRow, 1, createWaitLambda(29ms));
+    table.addMeasurement(indexNewRow, 1, createWaitLambda(150ms));
     table.setEntry(indexNewRow, 2, createDummyValueEntryType<T>());
-    checkResultTableRow(table, indexNewRow, addRowRowNames.back(), 0.029f,
+    checkResultTableRow(table, indexNewRow, addRowRowNames.back(), 0.15f,
                         createDummyValueEntryType<T>());
   });
 
