@@ -58,12 +58,11 @@ bool isIri(const EvaluatedTermData& term) {
          ql::starts_with(term.rdfTermString_, '<');
 }
 
-// Instantiates one template triple for one result row, or returns
-// `nullopt` if a term is undefined, the triple is not a valid RDF triple
-// because its subject is a literal or its predicate is not an IRI, or the
-// triple is a
-// duplicate under `deduplication`. Per SPARQL 1.1 Query §16.2, such invalid
-// triples are silently dropped from the CONSTRUCT result.
+// Instantiates one template triple for one result row, or returns `nullopt`
+// if a term is undefined, the triple is not a valid RDF triple, or the triple
+// is a duplicate under `deduplication`. A triple is not valid if its subject
+// is a literal or its predicate is not an IRI. Such triples are silently
+// dropped from the CONSTRUCT result (SPARQL 1.1 Query §16.2).
 std::optional<EvaluatedTriple> tryInstantiateTriple(
     const PreprocessedTriple& triple, const BatchEvaluationResult& batchResult,
     size_t rowInBatch, size_t blankNodeRowId, size_t tripleIdx,

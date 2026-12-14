@@ -953,9 +953,9 @@ TEST(ExportQueryExecutionTrees, LiteralWithLanguageTag) {
   runConstructQueryTestCase(testCaseConstruct);
 }
 
-// Instantiating a CONSTRUCT template must not produce triples with a literal in
-// subject or predicate position, as these are not valid RDF (SPARQL 1.1 Query
-// §16.2, see https://github.com/ad-freiburg/qlever/issues/4136).
+// Test that a CONSTRUCT query does not return triples with a literal as subject
+// or predicate, as these are not valid RDF (SPARQL 1.1 Query §16.2, see
+// https://github.com/ad-freiburg/qlever/issues/4136).
 TEST(ExportQueryExecutionTrees, ConstructDropsLiteralSubjectsAndPredicates) {
   TestCaseConstructQuery testCase{
       "<x> <p> \"a\"@en .",

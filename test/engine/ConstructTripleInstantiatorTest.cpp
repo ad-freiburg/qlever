@@ -262,14 +262,14 @@ TEST(InstantiateBatch, UnboundVariableDropsTriple) {
   EXPECT_EQ(result[0].object_.get(), result[1].object_.get());
 }
 
-// A variable that is bound to a literal (stored in the vocabulary or encoded in
-// the `Id`) in subject or predicate position, or to a blank node in predicate
-// position, yields an illegal RDF triple, which is dropped (SPARQL 1.1 Query
-// §16.2). Literals and blank nodes in object position, blank nodes in subject
-// position, and IRIs in all positions are kept.
+// Test that a triple with a literal (stored in the vocabulary or encoded in the
+// `Id`) as subject or predicate, or with a blank node as predicate, is dropped
+// (SPARQL 1.1 Query §16.2). Literals and blank nodes as object, blank nodes as
+// subject, and IRIs in all positions are kept.
 TEST(InstantiateBatch, InvalidSubjectOrPredicateDropsTriple) {
+  // One column with a literal from the vocabulary, a literal encoded in the
+  // `Id`, an IRI, and a blank node.
   const ColumnIndex col = 0;
-  // column 0: [vocab literal, encoded literal, IRI, blank node]
   EvaluatedVariableValues vals = {makeTerm("\"a\"@en"),
                                   makeTerm("42", XSD_INT_TYPE),
                                   makeTerm("<http://a>"), makeTerm("_:b")};
@@ -277,7 +277,9 @@ TEST(InstantiateBatch, InvalidSubjectOrPredicateDropsTriple) {
   auto iri = makeTerm("<http://p>");
   PreprocessedConstructTemplate tmpl{.localVocabForConstants_ =
                                          makeLocalVocab()};
-  // Variable as subject, predicate, and object (in this order).
+
+  // Three template triples with the variable as subject, predicate, and object
+  // (in this order).
   tmpl.preprocessedTriples_ = {
       {PrecomputedVariable{col}, PrecomputedConstant{iri},
        PrecomputedConstant{iri}},
@@ -286,8 +288,9 @@ TEST(InstantiateBatch, InvalidSubjectOrPredicateDropsTriple) {
       {PrecomputedConstant{iri}, PrecomputedConstant{iri},
        PrecomputedVariable{col}}};
 
+  // Of the twelve instantiated triples, the five that are not valid are
+  // dropped.
   auto result = instantiateBatch(tmpl, batchResult, 0);
-
   auto matchesWithObject = [](const std::string& o, const char* type) {
     return ::testing::AllOf(
         AD_FIELD(EvaluatedTriple, subject_,
