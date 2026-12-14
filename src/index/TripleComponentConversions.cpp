@@ -106,6 +106,23 @@ std::string toRdfLiteral(const TripleComponent& tripleComponent) {
   return absl::StrCat("\"", value, "\"^^<", type, ">");
 }
 
+// ____________________________________________________________________________
+std::string toCacheKey(const TripleComponent& tripleComponent) {
+  if (auto view = toRdfLiteralView(tripleComponent)) {
+    return std::string{view.value()};
+  }
+  if (tripleComponent.isInt()) {
+    return std::to_string(tripleComponent.getInt());
+  }
+  if (tripleComponent.isUndef()) {
+    return "UNDEF";
+  }
+  EncodedIriManager ev;
+  return absl::StrCat(
+      "#valueId ", toValueIdIfNotString(tripleComponent, &ev).value().getBits(),
+      "#");
+}
+
 // _____________________________________________________________________________
 LocalVocabContext::IdOrVocabBounds toValueIdOrBounds(
     const TripleComponent& tripleComponent, const IndexImpl& index) {

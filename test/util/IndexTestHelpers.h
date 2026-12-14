@@ -161,6 +161,9 @@ struct TestIndexConfig {
   // If true, the vocabulary is sorted by Unicode codepoints (see
   // `IndexImpl::setCodepointOrderForIndexBuilding`).
   bool codepointOrder = false;
+  // Build the geometry store of the geo vocabulary (see
+  // `GeoVocabulary::setBuildGeometryStore`).
+  bool buildGeometryStore = false;
 
   // A very typical use case is to only specify the turtle input, and leave all
   // the other members as the default. We therefore have a dedicated constructor
@@ -179,7 +182,8 @@ struct TestIndexConfig {
                            encodedIriPatterns, addHasWordTriples,
                            hasWordNormalization, hasWordRestrictPredicates,
                            secondaryVocabWords, numThreads, parseInParallel,
-                           additionalSettings, geoPointEncoding, codepointOrder)
+                           additionalSettings, geoPointEncoding, codepointOrder,
+                           buildGeometryStore)
   QL_DEFINE_DEFAULTED_EQUALITY_OPERATOR_LOCAL(
       TestIndexConfig, turtleInput, loadAllPermutations, usePatterns,
       usePrefixCompression, rowsPerBlock, createTextIndex, addWordsFromLiterals,
@@ -188,7 +192,7 @@ struct TestIndexConfig {
       encodedPrefixesWithoutAngleBrackets, encodedIriPatterns,
       addHasWordTriples, hasWordNormalization, hasWordRestrictPredicates,
       secondaryVocabWords, numThreads, parseInParallel, additionalSettings,
-      geoPointEncoding, codepointOrder)
+      geoPointEncoding, codepointOrder, buildGeometryStore)
 };
 
 // Create a test index at the given `indexBasename` and with the given `config`.

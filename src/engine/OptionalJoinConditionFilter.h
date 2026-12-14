@@ -63,16 +63,13 @@ class OptionalJoinConditionFilter
   VariableToColumnMap columns_;
 
  protected:
-  // In the output, all columns with idx >= `firstRightColumnIdx_` come from
-  // the right input.
-  size_t firstRightColumnIdx_;
   ad_utility::SharedCancellationHandle cancellationHandle_;
   ad_utility::AllocatorWithLimit<Id> allocator_;
 
   OptionalJoinConditionFilter(
       const QueryExecutionContext& qec,
       const sparqlExpression::SparqlExpressionPimpl& condition,
-      VariableToColumnMap columns, size_t firstRightColumnIdx,
+      VariableToColumnMap columns,
       ad_utility::SharedCancellationHandle cancellationHandle,
       ad_utility::AllocatorWithLimit<Id> allocator);
 
@@ -93,6 +90,15 @@ class OptionalJoinConditionFilter
   void writeRowWithoutMatch(IdTable& result, size_t rowIdx,
                             const IdTableView<0>& leftColumns,
                             size_t leftRowIdx) const;
+
+  // Append row `leftRowIdx` of `leftColumns` to `candidates`. The
+  // `candidates` are created without columns and get those of the
+  // `leftColumns` with their first row, which is the first time that the
+  // number of columns from the left is known. All later rows need the same
+  // number of columns.
+  static void addCandidate(IdTable& candidates,
+                           const IdTableView<0>& leftColumns,
+                           size_t leftRowIdx);
 
   // Append a row with UNDEF on the right to `result` for each of the
   // `candidateRowIndices` of `candidates`, which hold the columns from the
@@ -136,7 +142,7 @@ class OptionalJoinConditionFilterInOrder : public OptionalJoinConditionFilter {
   OptionalJoinConditionFilterInOrder(
       const QueryExecutionContext& qec,
       const sparqlExpression::SparqlExpressionPimpl& condition,
-      VariableToColumnMap columns, size_t firstRightColumnIdx,
+      VariableToColumnMap columns,
       ad_utility::SharedCancellationHandle cancellationHandle,
       ad_utility::AllocatorWithLimit<Id> allocator);
 
@@ -198,7 +204,7 @@ class OptionalJoinConditionFilterOutOfOrder
   OptionalJoinConditionFilterOutOfOrder(
       const QueryExecutionContext& qec,
       const sparqlExpression::SparqlExpressionPimpl& condition,
-      VariableToColumnMap columns, size_t firstRightColumnIdx,
+      VariableToColumnMap columns,
       ad_utility::SharedCancellationHandle cancellationHandle,
       ad_utility::AllocatorWithLimit<Id> allocator);
 

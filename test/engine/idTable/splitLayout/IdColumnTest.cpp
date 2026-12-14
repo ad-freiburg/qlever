@@ -315,6 +315,8 @@ void expectFunctionsTakingIdWork(Column column) {
   const Id three = Id::makeFromInt(3);
   EXPECT_EQ(ql::ranges::lower_bound(column, three, less) - column.begin(), 2);
   EXPECT_EQ(ql::ranges::lower_bound(column, three) - column.begin(), 2);
+  EXPECT_EQ(ql::ranges::equal_range(column, three).size(), 1);
+  EXPECT_TRUE(ql::ranges::is_sorted(column));
 
   // The type of a copy of the elements is `Id`, so it can be used as one.
   std::vector copy(column.begin(), column.end());
