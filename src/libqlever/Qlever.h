@@ -378,14 +378,16 @@ class Qlever : public ad_utility::NoCopyNoMove {
   // that it is destroyed last, after all the members that hold copies of
   // `allocator_` or memory allocated by it (e.g. the results in `cache_`).
   qlever::Allocator<Id> owningAllocator_;
-  // The `cache_` of this instance, from which the hook of the memory limit of
-  // `owningAllocator_` evicts results when the limit would be exceeded, or
-  // `nullptr` once this instance is destroyed. The memory limit is shared with
-  // the `ParsedQuery`s from `parseQuery`, which may outlive this instance, so
-  // the hook must not refer to this instance directly. `nullptr` if this
-  // instance uses a caller-provided allocator.
   using CacheForMemoryHook =
       ad_utility::Synchronized<QueryResultCache*, std::shared_mutex>;
+  // A pointer to the `cache_` of this instance, from which the hook of the
+  // memory limit of `owningAllocator_` evicts results when the limit would be
+  // exceeded. The destructor sets the pointer to `nullptr`. The member itself
+  // is `nullptr` if this instance uses a caller-provided allocator.
+  //
+  // NOTE: The memory limit is shared with the `ParsedQuery`s from `parseQuery`,
+  // which may outlive this instance, so the hook must not refer to this
+  // instance directly.
   std::shared_ptr<CacheForMemoryHook> cacheForMemoryHook_;
   // The cache is threadsafe, so making it `mutable` is reasonably safe.
   mutable QueryResultCache cache_;
