@@ -4,7 +4,6 @@
 
 #include "engine/SpatialJoinParser.h"
 
-#include <algorithm>
 #include <iterator>
 #include <range/v3/numeric/accumulate.hpp>
 #include <tuple>
@@ -115,24 +114,9 @@ std::optional<GeometryStoreRow> WKTParser::geometryStoreRow(
   auto position = _index.getVocab().getGeoVocabularyPosition(vocabIndex);
   AD_CORRECTNESS_CHECK(position.has_value());
 
-  // Pad the bounding box to be sure that it contains the geometry, but not
-  // beyond the valid coordinates.
-  //
-  // NOTE: The corners of the bounding box are rounded to the nearest
-  // `GeoPoint` (an error of less than `2e-7` degrees). A longitude beyond 180
-  // degrees would wrap around in the projection (see `latLngToWebMerc`).
-  constexpr double padding = 1e-6;
-  auto box = ad_utility::detail::boundingBoxToUtilBox(boundingBox);
-  auto pad = [](double coordinate, double delta, double limit) {
-    return std::clamp(coordinate + delta, -limit, limit);
-  };
-  box = ::util::geo::DBox{{pad(box.getLowerLeft().getX(), -padding, 180),
-                           pad(box.getLowerLeft().getY(), -padding, 90)},
-                          {pad(box.getUpperRight().getX(), padding, 180),
-                           pad(box.getUpperRight().getY(), padding, 90)}};
   return GeometryStoreRow{
       position.value(), job.line, geometryStoreId,
-      ad_utility::detail::projectDoubleLatLngToInt32WebMerc(box)};
+      ad_utility::detail::paddedBoundingBoxToInt32WebMerc(boundingBox)};
 }
 
 // _____________________________________________________________________________
