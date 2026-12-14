@@ -233,6 +233,7 @@ void Qlever::buildIndex(IndexBuilderConfig config) {
   if (config.memoryLimit_.has_value()) {
     index.memoryLimitIndexBuilding() = config.memoryLimit_.value();
   }
+  index.memoryLimitVocabularyMerge() = config.vocabularyMergeMemoryLimit_;
   if (config.parserBufferSize_.has_value()) {
     index.parserBufferSize() = config.parserBufferSize_.value();
   }

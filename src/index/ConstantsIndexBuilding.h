@@ -161,9 +161,11 @@ constexpr inline size_t VOCAB_MERGER_NUM_ID_MAP_WRITER_GROUPS = 8;
 // The amount of input (the serialized words of the partial vocabularies,
 // counted with their repetitions in different partial vocabularies) that a
 // chunk of the parallel merge of the partial vocabularies (see
-// `mergeVocabulary` in `index/VocabularyMerger.h`) merges. A chunk keeps its
-// whole output in memory until the pipeline behind the merge takes it, see
-// `vocabularyMergeOptions`.
+// `mergeVocabulary` in `index/VocabularyMerger.h`) merges, unless there are
+// so many partial vocabularies that a chunk merges more (see
+// `inputPerChunkOfVocabularyMerge` in `index/VocabularyMergerImpl.h`). A chunk
+// keeps its whole output in memory until the pipeline behind the merge takes
+// it, see `vocabularyMergeOptions`.
 //
 // NOTE 1: The chunks are cut by bytes and not by words, because the cost of
 // comparing two words grows with their length, so that all chunks cost about
