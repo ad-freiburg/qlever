@@ -30,13 +30,13 @@
 #include "util/Exception.h"
 #include "util/Timer.h"
 
-using ad_utility::detail::parallel_wkt_parser::StoredGeometryRow;
+using ad_utility::detail::parallel_wkt_parser::GeometryStoreRow;
 
 namespace {
 // The key of a geometry in the results of `libspatialjoin`: the row for a
 // geometry that was parsed for this query, or the position in the geo
 // vocabulary, marked by the `persistedKeyBit`, for a geometry from the
-// persisted store of the index (see `StoredGeometryRow`).
+// persisted store of the index (see `GeometryStoreRow`).
 //
 // NOTE: A `gid` of neither form gives the `invalidResultKey`, which is checked
 // only after the sweep (see `forEachRow` in `run()`), because an exception on
@@ -281,19 +281,24 @@ LibspatialjoinAlgorithm::ParseMetadata LibspatialjoinAlgorithm::parse(
 
   // Add each geometry from the persisted store to the events once, also if it
   // occurs in several rows (which are sorted by the position of the geometry).
-  auto storedRows = parser.takeStoredRows();
-  for (size_t i = 0; i < storedRows.size(); ++i) {
-    if (i == 0 || storedRows[i].position_ != storedRows[i - 1].position_) {
-      target.events_.add(storedRows[i].geometryStoreId_,
-                         storedRows[i].boundingBox_,
+  auto rowsFromGeometryStore = parser.collectRowsFromGeometryStore();
+  for (size_t i = 0; i < rowsFromGeometryStore.size(); ++i) {
+    if (i == 0 || rowsFromGeometryStore[i].position_ !=
+                      rowsFromGeometryStore[i - 1].position_) {
+      target.events_.add(rowsFromGeometryStore[i].geometryStoreId_,
+                         rowsFromGeometryStore[i].boundingBox_,
                          target.persistedStoreId_.value());
     }
   }
 
   auto numGeomsDropped = parser.getPrefilterCounter();
   auto numGeomsParsed = idTable->size() - numGeomsDropped;
-  return {parser.getBoundingBox(), numGeomsParsed, numGeomsDropped,
-          parser.getNumInvalid(),  numThreads,     std::move(storedRows)};
+  return {parser.getBoundingBox(),
+          numGeomsParsed,
+          numGeomsDropped,
+          parser.getNumInvalid(),
+          numThreads,
+          std::move(rowsFromGeometryStore)};
 }
 
 // ____________________________________________________________________________
@@ -422,7 +427,7 @@ Result LibspatialjoinAlgorithm::run() {
 
   // The rows of each side whose geometry is from the persisted store, see
   // `resultKey`.
-  std::array<std::vector<StoredGeometryRow>, 2> storedRows;
+  std::array<std::vector<GeometryStoreRow>, 2> rowsFromGeometryStore;
   ad_utility::Timer tParse{ad_utility::Timer::Started};
 
   // Parse the geometries from the left and right input table, starting with the
@@ -438,7 +443,7 @@ Result LibspatialjoinAlgorithm::run() {
     auto [boxSmall, countSmall, droppedSmall, invalidSmall, threadsSmall,
           storedSmall] =
         parse(smaller, parseTarget(smallerIsRight), NUM_THREADS, std::nullopt);
-    storedRows[smallerIsRight] = std::move(storedSmall);
+    rowsFromGeometryStore[smallerIsRight] = std::move(storedSmall);
     AD_CORRECTNESS_CHECK(droppedSmall == 0);
     spatialJoin_.value()->runtimeInfo().addDetail(
         "num-parser-threads-smaller-side", threadsSmall);
@@ -459,7 +464,7 @@ Result LibspatialjoinAlgorithm::run() {
           storedLarge] =
         parse(larger, parseTarget(!smallerIsRight), NUM_THREADS,
               store.getPaddedBoundingBox(boxSmall));
-    storedRows[!smallerIsRight] = std::move(storedLarge);
+    rowsFromGeometryStore[!smallerIsRight] = std::move(storedLarge);
     auto numValidGeomsLarge = eventsLarge.numObjects();
     auto numValidGeomsTotal = numValidGeomsSmall + numValidGeomsLarge;
 
@@ -475,7 +480,7 @@ Result LibspatialjoinAlgorithm::run() {
                                                   invalidSmall + invalidLarge);
     spatialJoin_.value()->runtimeInfo().addDetail(
         "num-rows-from-geometry-store",
-        storedRows[0].size() + storedRows[1].size());
+        rowsFromGeometryStore[0].size() + rowsFromGeometryStore[1].size());
     addSkippedRowsWarning(smallerIsRight ? invalidLarge : invalidSmall,
                           smallerIsRight ? invalidSmall : invalidLarge);
 
@@ -517,15 +522,17 @@ Result LibspatialjoinAlgorithm::run() {
 
   // Call `f` for each row of the given side with the given `resultKey`: the
   // row itself, or all the rows of a geometry from the persisted store.
-  auto forEachRow = [&storedRows](bool side, uint64_t key, const auto& f) {
+  auto forEachRow = [&rowsFromGeometryStore](bool side, uint64_t key,
+                                             const auto& f) {
     AD_CORRECTNESS_CHECK(key != invalidResultKey);
     if ((key & persistedKeyBit) == 0) {
       f(key);
       return;
     }
     uint64_t position = key & ~persistedKeyBit;
-    auto [begin, end] = ql::ranges::equal_range(storedRows[side], position, {},
-                                                &StoredGeometryRow::position_);
+    auto [begin, end] =
+        ql::ranges::equal_range(rowsFromGeometryStore[side], position, {},
+                                &GeometryStoreRow::position_);
     for (auto it = begin; it != end; ++it) {
       f(it->row_);
     }
