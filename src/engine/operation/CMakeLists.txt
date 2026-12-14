@@ -18,7 +18,6 @@ target_sources(engine PRIVATE
         JoinImpl.cpp
         Load.cpp
         Minus.cpp
-        MultiColumnJoin.cpp
         NeutralOptional.cpp
         Operation.cpp
         OptionalJoin.cpp

@@ -231,6 +231,11 @@ class IndexImpl {
   ad_utility::GeoPointEncoding geoPointEncodingForIndexBuilding_{
       ad_utility::GeoPointEncoding::ZOrder};
 
+  // Whether the index build parses the WKT literals into the persistent
+  // geometry store of the geo vocabulary (see
+  // `GeoVocabulary::setBuildGeometryStore`).
+  bool buildGeometryStoreForIndexBuilding_ = false;
+
   // The encoding of the geo points of the loaded index (see
   // `applyGeoPointEncoding`).
   ad_utility::GeoPointEncoding geoPointEncodingOfLoadedIndex_{
@@ -472,6 +477,12 @@ class IndexImpl {
     geoPointEncodingForIndexBuilding_ = encoding;
   }
 
+  // Set whether the index build parses the WKT literals into the geometry
+  // store of the geo vocabulary (see `GeoVocabulary::setBuildGeometryStore`).
+  void setBuildGeometryStoreForIndexBuilding(bool buildGeometryStore) {
+    buildGeometryStoreForIndexBuilding_ = buildGeometryStore;
+  }
+
   // Set the normalization of the words of the `ql:has-word` triples; see
   // `ad_utility::HasWordNormalization` for details.
   void setHasWordNormalization(ad_utility::HasWordNormalization normalization) {
@@ -488,10 +499,11 @@ class IndexImpl {
     materializeEntailment_ = materializeEntailment;
   }
   // __________________________________________________________________________
-  NumNormalAndInternal numDistinctSubjects() const;
-
-  // __________________________________________________________________________
-  NumNormalAndInternal numDistinctObjects() const;
+  // The number of distinct subjects (objects) is only known if a permutation
+  // that starts with the subject (object) is loaded, otherwise return
+  // `std::nullopt`.
+  std::optional<NumNormalAndInternal> numDistinctSubjects() const;
+  std::optional<NumNormalAndInternal> numDistinctObjects() const;
 
   // __________________________________________________________________________
   NumNormalAndInternal numDistinctPredicates() const;
@@ -591,9 +603,10 @@ class IndexImpl {
   // Returns a set of [textRecord, term] pairs where the term is contained in
   // the textRecord. The term can be either the wordOrPrefix itself or a word
   // that has wordOrPrefix as a prefix. Returned IdTable has columns:
-  // textRecord, word. Sorted by textRecord. If several blocks have to be
-  // merged, they are sorted using the `sortConfig`, the cancellation handle of
-  // which is also checked once per block.
+  // textRecord, word, score (also if there are no postings). Sorted by
+  // textRecord. If several blocks have to be merged, they are sorted using the
+  // `sortConfig`, the cancellation handle of which is also checked once per
+  // block.
   IdTable getWordPostingsForTerm(
       const std::string& wordOrPrefix,
       const ad_utility::AllocatorWithLimit<Id>& allocator,

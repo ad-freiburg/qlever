@@ -439,18 +439,6 @@ constexpr inline auto compareThreeWay(const T& /*lhs*/,
 // implementation).
 namespace ql::reflection {
 namespace detail {
-// Return true iff `c` is a whitespace character.
-consteval bool isWhitespace(char c) {
-  return c == ' ' || c == '\t' || c == '\n' || c == '\r';
-}
-
-// Advance `pos` past all the whitespace in `text`.
-consteval void skipWhitespace(std::string_view text, std::size_t& pos) {
-  while (pos < text.size() && isWhitespace(text[pos])) {
-    ++pos;
-  }
-}
-
 // Return true iff the direct base classes of `type` are exactly the class
 // `base` (or no base classes at all if `base` is the null reflection). The
 // `base` that is passed to the macro may be a type alias (which is required if
@@ -467,21 +455,6 @@ consteval bool basesMatch(std::meta::info type, std::meta::info base) {
                                  std::meta::dealias(base));
 }
 }  // namespace detail
-
-// Return the names of the non-static data members of the class `type`
-// (including the private ones) in declaration order, separated by `", "`.
-consteval std::string namesOfDataMembers(std::meta::info type) {
-  std::string result;
-  auto members = std::meta::nonstatic_data_members_of(
-      type, std::meta::access_context::unchecked());
-  for (auto member : members) {
-    if (!result.empty()) {
-      result += ", ";
-    }
-    result += std::meta::identifier_of(member);
-  }
-  return result;
-}
 
 // Return true iff the stringified list of members of one of the defaulted
 // comparison macros (`listedMembers`, the identifiers separated by commas and
