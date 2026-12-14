@@ -792,7 +792,7 @@ BlockMetadataRanges IsDatatypeExpression<IsDatatype::LITERAL>::evaluateImpl(
 // SECTION IS-IN-EXPRESSION (and NOT-IS-IN-EXPRESSION)
 //______________________________________________________________________________
 std::unique_ptr<PrefilterExpression> IsInExpression::logicalComplement() const {
-  return make<IsInExpression>(referenceValues_, true);
+  return make<IsInExpression>(referenceValues_, !isNegated_);
 }
 
 //______________________________________________________________________________
