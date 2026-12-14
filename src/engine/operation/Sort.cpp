@@ -12,21 +12,10 @@
 #include "engine/operation/Sort.h"
 
 #include "engine/QueryExecutionTree.h"
-#include "engine/idTable/CompressedExternalIdTable.h"
+#include "engine/SortHelpers.h"
 #include "engine/operation/ColumnStrippingHelpers.h"
-#include "global/RuntimeParameters.h"
-#include "index/ExternalSortFunctors.h"
-#include "index/IdTableUtils.h"
-#include "util/Algorithm.h"
-#include "util/UuidGenerator.h"
 
-// Type alias for the external sorter.
-//
-// TODO: The `SortByColumns` has runtime state (the vector of column indices).
-// This could be made more efficient by using `ad_utility::callFixedSize` on
-// the number of sort columns and permuting the columns such that the sort
-// columns come first.
-using Sorter = ad_utility::CompressedExternalIdTableSorter<SortByColumns, 0>;
+using namespace qlever;
 
 // _____________________________________________________________________________
 size_t Sort::getResultWidth() const { return subtree_->getResultWidth(); }
@@ -42,14 +31,8 @@ Sort::Sort(QueryExecutionContext* qec,
 
 // _____________________________________________________________________________
 qlm::string Sort::getCacheKeyImpl() const {
-  qlm::ostringstream os{allocator()};
-  os << "SORT(internal) on columns:";
-
-  for (const auto& sortCol : sortColumnIndices_) {
-    os << "asc(" << sortCol << ") ";
-  }
-  os << "\n" << subtree_->getCacheKey();
-  return std::move(os).str();
+  return sortHelpers::makeSortCacheKey(sortColumnIndices_,
+                                       subtree_->getCacheKey(), allocator());
 }
 
 // _____________________________________________________________________________
@@ -81,159 +64,10 @@ void Sort::onLimitOffsetChanged(const LimitOffsetClause& limitOffset,
 
 // _____________________________________________________________________________
 Result Sort::computeResult(bool requestLaziness) {
-  size_t numColumns = subtree_->getResultWidth();
-  // Maximum number of rows that can be sorted in memory.
-  size_t maxNumRowsToBeSortedInMemory =
-      getRuntimeParameter<&RuntimeParameters::sortInMemoryThreshold_>()
-          .getBytes() /
-      (numColumns * BYTES_PER_ID_COLUMN_ENTRY);
-
   // Always request lazy input to avoid premature materialization.
   std::shared_ptr<const Result> input = subtree_->getResult(true);
-
-  // For fully materialized input, we know the size upfront.
-  if (input->isFullyMaterialized()) {
-    if (input->idTableView().numRows() <= maxNumRowsToBeSortedInMemory) {
-      return computeResultInMemory(input->cloneIdTable(cancellationChecker()),
-                                   input->getCopyOfLocalVocab());
-    } else {
-      LocalVocab localVocab = input->getCopyOfLocalVocab();
-      ql::span<const IdTableView<0>> inputViewSpan{&input->idTableView(), 1};
-      return computeResultExternal({}, std::move(localVocab),
-                                   inputViewSpan.begin(), inputViewSpan.end(),
-                                   std::move(input), requestLaziness);
-    }
-  }
-
-  // For lazy input, collect blocks until we exceed the threshold. Note that we
-  // may exceed the threshold by the size of one block.
-  std::vector<IdTable> collectedBlocks;
-  LocalVocab mergedLocalVocab{allocator()};
-  size_t totalRows = 0;
-  auto idTables = input->idTables();
-  auto it = idTables.begin();
-  while (it != idTables.end() && totalRows <= maxNumRowsToBeSortedInMemory) {
-    checkCancellation();
-    auto& idTableAndLocalVocab = *it;
-    totalRows += idTableAndLocalVocab.idTable_.numRows();
-    collectedBlocks.push_back(std::move(idTableAndLocalVocab.idTable_));
-    mergedLocalVocab.mergeWith(idTableAndLocalVocab.localVocab_);
-    ++it;
-  }
-
-  // If we exceeded the threshold (by one block), use external sort.
-  if (totalRows > maxNumRowsToBeSortedInMemory) {
-    return computeResultExternal(
-        std::move(collectedBlocks), std::move(mergedLocalVocab), std::move(it),
-        idTables.end(), std::move(input), requestLaziness);
-  }
-
-  // Stayed under threshold: concatenate and sort in-memory.
-  IdTable combined{numColumns, allocator()};
-  combined.reserve(totalRows);
-  for (auto& block : collectedBlocks) {
-    checkCancellation();
-    combined.insertAtEnd(block);
-  }
-  return computeResultInMemory(std::move(combined),
-                               std::move(mergedLocalVocab));
-}
-
-// _____________________________________________________________________________
-Result Sort::computeResultInMemory(IdTable idTable,
-                                   LocalVocab localVocab) const {
-  runtimeInfo().addDetail("is-external", "false");
-
-  IdTableUtils::sort(idTable, sortColumnIndices_, sortConfig());
-
-  return {std::move(idTable), resultSortedOn(), std::move(localVocab)};
-}
-
-// _____________________________________________________________________________
-template <typename Iterator, typename Sentinel>
-Result Sort::computeResultExternal(std::vector<IdTable> collectedBlocks,
-                                   LocalVocab mergedLocalVocab, Iterator it,
-                                   Sentinel end,
-                                   std::shared_ptr<const Result> input,
-                                   bool requestLaziness) const {
-  runtimeInfo().addDetail("is-external", "true");
-
-  // Create a unique temporary filename in the index directory.
-  const std::string& onDiskBase =
-      getExecutionContext()->getIndex().getOnDiskBase();
-  ad_utility::UuidGenerator uuidGen;
-  std::string tempFilename =
-      absl::StrCat(onDiskBase, ".sort.", uuidGen(), ".dat");
-
-  // Use the value of `sort-in-memory-threshold` also as memory limit for the
-  // external sorter.
-  ad_utility::MemorySize memoryLimit =
-      getRuntimeParameter<&RuntimeParameters::sortInMemoryThreshold_>();
-  size_t numColumns = subtree_->getResultWidth();
-
-  // We use a `unique_ptr` because the `Sorter` is not moveable (contains
-  // `std::atomic`), but the `unique_ptr` can be moved into the lambda below.
-  auto sorter = std::make_unique<Sorter>(
-      tempFilename, numColumns, memoryLimit, allocator(),
-      ad_utility::DEFAULT_BLOCKSIZE_EXTERNAL_ID_TABLE,
-      SortByColumns{sortColumnIndices_}, cancellationHandle());
-
-  // Push the already collected blocks and the remaining blocks from the
-  // iterator. For lazy input, the iterator yields `IdTableVocabPair` (move the
-  // table, merge the local vocab). For materialized input, the iterator yields
-  // `const IdTable&` (pass to `pushBlock`, which handles chunking internally).
-  for (auto& block : collectedBlocks) {
-    sorter->pushBlock(std::move(block));
-  }
-  while (it != end) {
-    checkCancellation();
-    if constexpr (ad_utility::isSimilar<ql::iter_value_t<Iterator>,
-                                        Result::IdTableVocabPair>) {
-      auto& idTableAndLocalVocab = *it;
-      sorter->pushBlock(std::move(idTableAndLocalVocab.idTable_));
-      mergedLocalVocab.mergeWith(idTableAndLocalVocab.localVocab_);
-    } else {
-      // NOTE: `pushBlock` copies the columns of the input into the sorter's
-      // internal buffer and flushes that buffer to disk when it is full. This
-      // avoids having to clone the (potentially large) input table.
-      sorter->pushBlock(*it);
-    }
-    ++it;
-  }
-
-  // The `input` has served its purpose; we can (and should) free its resources.
-  input.reset();
-
-  // If laziness is not requested, materialize the result. The sorter knows the
-  // size of the result, so we can reserve exactly the right amount of space.
-  //
-  // TODO: We could tell `getSortedBlocks` to give us a single block and thus
-  // avoid the loop (the merge checks the cancellation handle itself).
-  if (!requestLaziness) {
-    IdTable result{numColumns, allocator()};
-    result.reserve(sorter->size());
-    for (auto& block : sorter->getSortedBlocks<0>()) {
-      checkCancellation();
-      result.insertAtEnd(block);
-    }
-    checkCancellation();
-    return {std::move(result), resultSortedOn(), std::move(mergedLocalVocab)};
-  }
-
-  // Otherwise, return a lazy result that yields sorted blocks. Each block gets
-  // a clone of the merged local vocab because the consumers may read only a
-  // subset of blocks.
-  auto sortedBlocks = sorter->getSortedBlocks<0>();
-  return {Result::LazyResult{ad_utility::CachingTransformInputRange{
-              std::move(sortedBlocks),
-              [sorter = std::move(sorter),
-               mergedLocalVocab =
-                   std::move(mergedLocalVocab)](IdTableStatic<0>& block) {
-                IdTable idTable = std::move(block).toDynamic();
-                return Result::IdTableVocabPair{std::move(idTable),
-                                                mergedLocalVocab.clone()};
-              }}},
-          resultSortedOn()};
+  return sortHelpers::sortResult(*this, std::move(input), sortColumnIndices_,
+                                 requestLaziness);
 }
 
 // _____________________________________________________________________________
