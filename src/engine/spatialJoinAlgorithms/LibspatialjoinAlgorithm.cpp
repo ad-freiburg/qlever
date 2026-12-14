@@ -18,6 +18,7 @@
 
 #include <array>
 #include <limits>
+#include <range/v3/view/unique.hpp>
 #include <thread>
 
 #include "backports/filesystem.h"
@@ -282,13 +283,13 @@ LibspatialjoinAlgorithm::ParseMetadata LibspatialjoinAlgorithm::parse(
   // Add each geometry from the persisted store to the events once, also if it
   // occurs in several rows (which are sorted by the position of the geometry).
   auto rowsFromGeometryStore = parser.collectRowsFromGeometryStore();
-  for (size_t i = 0; i < rowsFromGeometryStore.size(); ++i) {
-    if (i == 0 || rowsFromGeometryStore[i].position_ !=
-                      rowsFromGeometryStore[i - 1].position_) {
-      target.events_.add(rowsFromGeometryStore[i].geometryStoreId_,
-                         rowsFromGeometryStore[i].boundingBox_,
-                         target.persistedStoreId_.value());
-    }
+  auto samePosition = [](const auto& a, const auto& b) {
+    return a.position_ == b.position_;
+  };
+  for (const auto& row :
+       rowsFromGeometryStore | ::ranges::views::unique(samePosition)) {
+    target.events_.add(row.geometryStoreId_, row.boundingBox_,
+                       target.persistedStoreId_.value());
   }
 
   auto numGeomsDropped = parser.getPrefilterCounter();
