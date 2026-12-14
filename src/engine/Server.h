@@ -541,9 +541,14 @@ class Server {
   // directory for the old index; the full resolved configuration is returned.
   // This assumes that the access token has already been checked and no other
   // rebuild is currently in progress.
+  //
+  // If `swapInRebuiltIndex` is `false`, only build the new index. It then
+  // stays in the temporary directory, and the server keeps serving the
+  // current index, of which no file is moved.
   Awaitable<qlever::IndexSwapConfig> rebuildIndex(
       std::optional<std::string> rebuildTmpDir,
-      std::optional<std::string> rebuildPreviousIndexDir);
+      std::optional<std::string> rebuildPreviousIndexDir,
+      bool swapInRebuiltIndex = true);
 
   // Like `rebuildIndex` above, but do nothing and return `std::nullopt` if
   // another rebuild is currently in progress (the `rebuildInProgress_` flag
@@ -553,7 +558,8 @@ class Server {
   Awaitable<std::optional<qlever::IndexSwapConfig>>
   rebuildIndexUnlessInProgress(
       std::optional<std::string> rebuildTmpDir,
-      std::optional<std::string> rebuildPreviousIndexDir);
+      std::optional<std::string> rebuildPreviousIndexDir,
+      bool swapInRebuiltIndex = true);
 
   // If `rebuildIndexStrategy_` is set and it says a rebuild should be
   // triggered for `count` (the number of delta triples after an update) and

@@ -64,16 +64,25 @@ json composeCacheStats(const QueryResultCache& cache,
 }
 
 // _____________________________________________________________________________
-json composeRebuildSuccess(const qlever::IndexSwapConfig& config) {
+json composeRebuildSuccess(const qlever::IndexSwapConfig& config,
+                           bool swappedIn) {
   json result;
+  auto directoryOf = [](const std::string& baseName) {
+    return ql::filesystem::path{baseName}.parent_path().string();
+  };
+  if (!swappedIn) {
+    result["message"] =
+        "Index successfully rebuilt, the server keeps using the current index";
+    result["rebuilt-index-dir"] = directoryOf(config.newIndexSource());
+    return result;
+  }
   result["message"] = "Index successfully rebuilt and swapped in";
   // Report the directory (not the full base name): it mirrors the
   // `rebuild-previous-index-dir` command parameter and is the one piece of
   // information the client cannot know in advance (the default is derived from
   // the build date of the old index). The new index is not mentioned because
   // it is always served from the base name of the old one.
-  result["previous-index-dir"] =
-      ql::filesystem::path{config.oldIndexTarget()}.parent_path().string();
+  result["previous-index-dir"] = directoryOf(config.oldIndexTarget());
   return result;
 }
 
