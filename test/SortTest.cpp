@@ -17,6 +17,7 @@
 #include "./util/RuntimeParametersTestHelpers.h"
 #include "engine/SortHelpers.h"
 #include "engine/ValuesForTesting.h"
+#include "engine/operation/OrderBy.h"
 #include "engine/operation/Sort.h"
 #include "engine/operation/StripColumns.h"
 #include "global/RuntimeParameters.h"
@@ -209,8 +210,8 @@ TEST(Sort, SimpleMemberFunctions) {
     EXPECT_EQ(8u, s.getSizeEstimate());
     EXPECT_EQ("Sort (internal order) on ?0", s.getDescriptor());
 
-    EXPECT_THAT(s.getCacheKey(),
-                ::testing::StartsWith("SORT(internal) on columns:asc(0) \n"));
+    // The sort order is not part of the cache key.
+    EXPECT_EQ(s.getCacheKey(), s.getChildren().at(0)->getCacheKey());
     auto varColMap = s.getExternallyVisibleVariableColumns();
     ASSERT_EQ(1u, varColMap.size());
     ASSERT_EQ(0u, varColMap.at(Variable{"?0"}).columnIndex_);
@@ -227,9 +228,7 @@ TEST(Sort, SimpleMemberFunctions) {
     EXPECT_FALSE(s.knownEmptyResult());
     EXPECT_EQ("Sort (internal order) on ?1 ?0", s.getDescriptor());
 
-    EXPECT_THAT(
-        s.getCacheKey(),
-        ::testing::StartsWith("SORT(internal) on columns:asc(1) asc(0) \n"));
+    EXPECT_EQ(s.getCacheKey(), s.getChildren().at(0)->getCacheKey());
     const auto& varColMap = s.getExternallyVisibleVariableColumns();
     ASSERT_EQ(2u, varColMap.size());
     ASSERT_EQ(0u, varColMap.at(Variable{"?0"}).columnIndex_);
@@ -240,17 +239,61 @@ TEST(Sort, SimpleMemberFunctions) {
   }
 }
 
-// Test that `sortHelpers::makeSortCacheKey` yields the cache key of a `Sort`.
-TEST(Sort, makeSortCacheKey) {
-  using qlever::sortHelpers::makeSortCacheKey;
-  auto alloc = ad_utility::testing::makeAllocator();
-  EXPECT_EQ(makeSortCacheKey(std::vector<ColumnIndex>{2, 0}, "subtree", alloc),
-            "SORT(internal) on columns:asc(2) asc(0) \nsubtree");
+// Test that the cache stores the results of `Sort`s and of their child, which
+// all have the same cache key, in their respective sort orders, and that a
+// `Sort` reads its input from a cached result in a different sort order.
+TEST(Sort, cachingOfDifferentSortOrders) {
+  auto qec = ad_utility::testing::getQec();
+  auto& cache = qec->getQueryTreeCache();
+  cache.clearAll();
+  auto child = ad_utility::makeExecutionTree<ValuesForTesting>(
+      qec, makeIdTableFromVector({{3, 1}, {1, 2}, {2, 0}}),
+      std::vector<std::optional<Variable>>{V{"?0"}, V{"?1"}});
+  ASSERT_TRUE(child->resultSortedOn().empty());
+  Sort sort0{qec, child, colIndices({0})};
+  Sort sort1{qec, child, colIndices({1})};
+  ASSERT_EQ(sort0.getCacheKey(), child->getCacheKey());
+  ASSERT_EQ(sort1.getCacheKey(), child->getCacheKey());
+  auto key = [&](std::vector<ColumnIndex> sortedOn) {
+    return child->getRootOperation()->makeQueryCacheKey(sortedOn);
+  };
+  auto cacheStatus = [](Operation& operation) {
+    return operation.getRuntimeInfoPointer()->cacheStatus_;
+  };
+  using CS = ad_utility::CacheStatus;
 
-  Sort s = makeSort(makeIdTableFromVector({{0, 1}, {0, 2}}), {1, 0});
-  EXPECT_EQ(s.getCacheKey(),
-            makeSortCacheKey(std::vector<ColumnIndex>{1, 0},
-                             s.getChildren().at(0)->getCacheKey(), alloc));
+  auto expected0 = makeIdTableFromVector({{1, 2}, {2, 0}, {3, 1}});
+  auto expected1 = makeIdTableFromVector({{2, 0}, {3, 1}, {1, 2}});
+  auto result0 = sort0.getResult();
+  EXPECT_EQ(result0->idTableView(), expected0);
+  EXPECT_THAT(result0->sortedBy(), ::testing::ElementsAre(0));
+  // The sorted result makes the unsorted result of the child redundant.
+  EXPECT_EQ(cache.numNonPinnedEntries(), 1u);
+  EXPECT_TRUE(cache.cacheContains(key({0})));
+  EXPECT_FALSE(cache.cacheContains(key({1})));
+
+  // The child (which requires no sort order) is read from the cache.
+  auto childResult = child->getResult();
+  EXPECT_EQ(cacheStatus(*child->getRootOperation()), CS::cachedNotPinned);
+  EXPECT_EQ(childResult->idTableView(), expected0);
+
+  // The `Sort` by column 1 reads its input from the cached result that is
+  // sorted by column 0, and adds a second sort order to the cache.
+  auto result1 = sort1.getResult();
+  EXPECT_EQ(cacheStatus(sort1), CS::computed);
+  ASSERT_EQ(sort1.getRuntimeInfoPointer()->children_.size(), 1u);
+  EXPECT_EQ(sort1.getRuntimeInfoPointer()->children_.at(0)->cacheStatus_,
+            CS::cachedNotPinned);
+  EXPECT_EQ(result1->idTableView(), expected1);
+  EXPECT_THAT(result1->sortedBy(), ::testing::ElementsAre(1));
+  EXPECT_EQ(cache.numNonPinnedEntries(), 2u);
+  EXPECT_TRUE(cache.cacheContains(key({1})));
+
+  // Both `Sort`s are now read from the cache in their respective order.
+  EXPECT_EQ(sort0.getResult()->idTableView(), expected0);
+  EXPECT_EQ(cacheStatus(sort0), CS::cachedNotPinned);
+  EXPECT_EQ(sort1.getResult()->idTableView(), expected1);
+  EXPECT_EQ(cacheStatus(sort1), CS::cachedNotPinned);
 }
 
 // _____________________________________________________________________________
@@ -673,4 +716,68 @@ TEST(Sort, makeTreeWithStrippedColumns) {
             matchesIdTableFromVector(
                 {{1, 2, 5, 1}, {2, 6, 3, 5}, {3, 5, 5, 4}, {6, 1, 3, 6}})));
   }
+}
+
+// Test that the sort columns are part of the cache key of a `Sort` with a
+// `LIMIT` or `OFFSET` (they determine which rows are in the result) and of a
+// `Sort` above an `OrderBy` (the order of its result is part of its result),
+// but not otherwise.
+TEST(Sort, sortColumnsInCacheKey) {
+  auto qec = ad_utility::testing::getQec();
+  auto child = ad_utility::makeExecutionTree<ValuesForTesting>(
+      qec, makeIdTableFromVector({{3, 1}, {1, 2}, {2, 0}}),
+      std::vector<std::optional<Variable>>{V{"?0"}, V{"?1"}});
+  auto expectKey = [&qec](std::shared_ptr<QueryExecutionTree> subtree,
+                          std::optional<uint64_t> limit, bool keyHasColumns) {
+    Sort sort{qec, subtree, colIndices({1, 0}), true};
+    if (limit.has_value()) {
+      sort.applyLimitOffset(LimitOffsetClause{limit.value()}, true);
+    }
+    auto expected =
+        keyHasColumns
+            ? qlever::sortHelpers::makeSortCacheKey(colIndices({1, 0}),
+                                                    subtree->getCacheKey(),
+                                                    qec->getAllocator())
+            : qlm::string{subtree->getCacheKey(), qec->getAllocator()};
+    if (limit.has_value()) {
+      qlm::StrAppend(&expected, " LIMIT ", limit.value());
+    }
+    EXPECT_EQ(sort.getCacheKey(), expected);
+  };
+  expectKey(child, std::nullopt, false);
+  expectKey(child, 2, true);
+  auto orderBy = ad_utility::makeExecutionTree<OrderBy>(
+      qec, child, OrderBy::SortIndices{{0, true}});
+  expectKey(orderBy, std::nullopt, true);
+  // Also if the `OrderBy` is further below.
+  auto sortOfOrderBy =
+      ad_utility::makeExecutionTree<Sort>(qec, orderBy, colIndices({0}));
+  expectKey(sortOfOrderBy, std::nullopt, true);
+}
+
+// Test that a `Sort` directly below another `Sort` (which has the same cache
+// key) is skipped, instead of deadlocking on the computation of the outer
+// `Sort`.
+TEST(Sort, sortOfSortIsSkipped) {
+  auto qec = ad_utility::testing::getQec();
+  qec->getQueryTreeCache().clearAll();
+  auto child = ad_utility::makeExecutionTree<ValuesForTesting>(
+      qec, makeIdTableFromVector({{3, 1}, {1, 2}, {2, 0}}),
+      std::vector<std::optional<Variable>>{V{"?0"}, V{"?1"}});
+  auto inner = ad_utility::makeExecutionTree<Sort>(qec, child, colIndices({0}));
+  Sort outer{qec, inner, colIndices({1})};
+  auto result = outer.getResult();
+  EXPECT_EQ(result->idTableView(),
+            makeIdTableFromVector({{2, 0}, {3, 1}, {1, 2}}));
+  EXPECT_EQ(inner->getRootOperation()->getRuntimeInfoPointer()->status_,
+            RuntimeInformation::Status::optimizedOut);
+
+  // A `Sort` with a `LIMIT` is not skipped, because it determines the rows.
+  qec->getQueryTreeCache().clearAll();
+  auto innerWithLimit =
+      ad_utility::makeExecutionTree<Sort>(qec, child, colIndices({0}), true);
+  innerWithLimit->applyLimitOffset(LimitOffsetClause{2}, true);
+  Sort outer2{qec, innerWithLimit, colIndices({1})};
+  EXPECT_EQ(outer2.getResult()->idTableView(),
+            makeIdTableFromVector({{2, 0}, {1, 2}}));
 }

@@ -69,9 +69,16 @@ qlm::vector<QueryExecutionTree*> RowNumber::getChildrenImpl() const {
 // _____________________________________________________________________________
 qlm::string RowNumber::getCacheKeyImpl() const {
   // The `sortedOn_` columns are not part of the key, because they don't change
-  // the result.
-  return qlm::StrCat(allocator(), "ROW NUMBER (offset ", offset_, ") ",
-                     child_->getCacheKey());
+  // the result. However, the row numbers depend on the order of the rows of the
+  // child, which is not part of the child's cache key (see `QueryCacheKey`), so
+  // the columns by which the child is sorted are part of the key.
+  auto key = qlm::StrCat(allocator(), "ROW NUMBER (offset ", offset_,
+                         ") child sorted on:");
+  for (auto col : child_->resultSortedOn()) {
+    qlm::StrAppend(&key, " ", col);
+  }
+  qlm::StrAppend(&key, " ", child_->getCacheKey());
+  return key;
 }
 
 // _____________________________________________________________________________

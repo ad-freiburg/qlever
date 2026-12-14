@@ -658,8 +658,9 @@ TEST(Union, sortedMergeWithLocalVocab) {
   }
 }
 
-// _____________________________________________________________________________
-TEST(Union, cacheKeyDiffersForDifferentOrdering) {
+// Test that the target order of a `Union` is not part of its cache key, and
+// that the cache still returns the result in the correct sort order.
+TEST(Union, cacheKeyIgnoresOrdering) {
   using Var = Variable;
   auto* qec = ad_utility::testing::getQec();
   auto U = Id::makeUndefined();
@@ -675,7 +676,7 @@ TEST(Union, cacheKeyDiffersForDifferentOrdering) {
   Union unionOperation2{qec, std::move(leftT), std::move(rightT),
                         colIndices({0, 2, 1})};
 
-  EXPECT_NE(unionOperation1.getCacheKey(), unionOperation2.getCacheKey());
+  EXPECT_EQ(unionOperation1.getCacheKey(), unionOperation2.getCacheKey());
   EXPECT_EQ(unionOperation1.getChildren().at(0)->getCacheKey(),
             unionOperation2.getChildren().at(0)->getCacheKey());
   EXPECT_EQ(unionOperation1.getChildren().at(1)->getCacheKey(),
@@ -694,10 +695,21 @@ TEST(Union, cacheKeyDiffersForDifferentOrdering) {
     auto expected = makeIdTableFromVector({{1, 4, U}, {1, U, 8}});
     EXPECT_EQ(result->idTableView(), expected);
   }
+  // Both sort orders are now cached under the same cache key.
+  auto key = [&](std::vector<ColumnIndex> sortedOn) {
+    return unionOperation1.makeQueryCacheKey(sortedOn);
+  };
+  auto& cache = qec->getQueryTreeCache();
+  EXPECT_TRUE(cache.cacheContains(key({0, 1, 2})));
+  EXPECT_TRUE(cache.cacheContains(key({0, 2, 1})));
+  EXPECT_TRUE(cache.cacheContains(key({0, 2})));
+  EXPECT_FALSE(cache.cacheContains(key({1})));
 }
 
-// _____________________________________________________________________________
-TEST(Union, cacheKeyPreventsAmbiguity) {
+// Test that a `Sort` below and above a `Union` yield the same cache key,
+// because the order of the rows is not part of the cache key. The cache tells
+// the two results apart by their sort order.
+TEST(Union, cacheKeyOfSortBelowAndAboveUnion) {
   using Var = Variable;
   auto* qec = ad_utility::testing::getQec();
 
@@ -720,9 +732,11 @@ TEST(Union, cacheKeyPreventsAmbiguity) {
                                                        std::move(values2)),
                   colIndices({0})};
 
-  // Check that the two cache keys are different (which was not the case before
-  // #1933).
-  EXPECT_NE(operation1.getCacheKey(), operation2.getCacheKey());
+  // The two results only differ in the order of their rows, which is not part
+  // of the cache key (see `QueryCacheKey`), so the two cache keys are equal.
+  // The cache distinguishes the two results by their sort order.
+  EXPECT_EQ(operation1.getCacheKey(), operation2.getCacheKey());
+  EXPECT_NE(operation1.getResultSortedOn(), operation2.getResultSortedOn());
 }
 
 // _____________________________________________________________________________

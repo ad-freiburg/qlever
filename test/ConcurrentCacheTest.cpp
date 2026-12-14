@@ -10,10 +10,13 @@
 #include <string>
 #include <thread>
 
+#include "backports/StartsWithAndEndsWith.h"
 #include "backports/atomic_flag.h"
+#include "backports/three_way_comparison.h"
 #include "util/Cache.h"
 #include "util/ConcurrentCache.h"
 #include "util/DefaultValueSizeGetter.h"
+#include "util/DefaultedHash.h"
 #include "util/GTestHelpers.h"
 #include "util/Parameters.h"
 #include "util/TestException.h"
@@ -669,4 +672,196 @@ TEST(ConcurrentCache, computeButDontStore) {
   res = cache.computeButDontStore(
       42, []() { return "blubb"; }, true, alwaysSuitable);
   EXPECT_EQ(res._resultPointer, nullptr);
+}
+
+namespace {
+// A key for testing a `ConcurrentCache` with variants. The `variant_` of a
+// cached entry is its value, and a lookup of a key finds all the entries with
+// the same `base_` whose value starts with the `variant_` of the key.
+struct VariantKey {
+  int base_;
+  std::string variant_;
+
+  QL_DEFINE_DEFAULTED_EQUALITY_OPERATOR_LOCAL(VariantKey, base_, variant_)
+  QL_DEFINE_DEFAULTED_HASH(VariantKey, base_, variant_)
+};
+
+struct StringPrefixVariantTraits {
+  static constexpr bool hasVariants = true;
+  using BaseKey = int;
+  static BaseKey baseKey(const VariantKey& key) { return key.base_; }
+  static bool satisfies(const VariantKey& entryKey,
+                        const VariantKey& requestedKey) {
+    return ql::starts_with(entryKey.variant_, requestedKey.variant_);
+  }
+  static VariantKey storageKey(const VariantKey& requestedKey,
+                               const std::string& value) {
+    return {requestedKey.base_, value};
+  }
+};
+
+using VariantCache = ad_utility::ConcurrentCache<
+    ad_utility::LRUCache<VariantKey, std::string,
+                         ad_utility::StringSizeGetter<std::string>>,
+    StringPrefixVariantTraits>;
+
+// Return a function for `computeOnce` that returns `result`.
+auto returnValue(std::string result) {
+  return [result = std::move(result)]() { return result; };
+}
+
+// A function for `computeOnce` that must not be called.
+auto mustNotCompute = []() -> std::string {
+  ADD_FAILURE() << "The value should have been read from the cache";
+  return "";
+};
+
+// Return a matcher for a `ResultAndCacheStatus` whose value is `value`.
+auto holdsValue(std::string value) {
+  return ::testing::Field(&VariantCache::ResultAndCacheStatus::_resultPointer,
+                          Pointee(std::move(value)));
+}
+
+// Return the number of keys in the index of the variants of the `cache`.
+size_t numKeysInVariantIndex(VariantCache& cache) {
+  return cache.getStorage().wlock()->_numKeysInVariantIndex;
+}
+}  // namespace
+
+// Test that a lookup returns an entry with the same base key whose variant
+// satisfies the requested variant, and that values are stored under their
+// storage key.
+TEST(ConcurrentCacheWithVariants, lookup) {
+  VariantCache cache{10ul};
+  auto res =
+      cache.computeOnce({1, "ab"}, returnValue("abc"), false, returnTrue);
+  EXPECT_EQ(res._cacheStatus, ad_utility::CacheStatus::computed);
+  EXPECT_THAT(res, holdsValue("abc"));
+  // The value is stored under its storage key, which satisfies `{1, "ab"}`,
+  // `{1, "a"}`, and `{1, ""}`.
+  EXPECT_TRUE(cache.cacheContains({1, "abc"}));
+  for (std::string variant : {"", "a", "ab", "abc"}) {
+    res = cache.computeOnce({1, variant}, mustNotCompute, false, returnTrue);
+    EXPECT_EQ(res._cacheStatus, ad_utility::CacheStatus::cachedNotPinned);
+    EXPECT_THAT(res, holdsValue("abc"));
+    EXPECT_THAT(cache.getIfContained({1, variant}),
+                ::testing::Optional(holdsValue("abc")));
+  }
+  // Different variants and different base keys are not found.
+  EXPECT_FALSE(cache.cacheContains({1, "abcd"}));
+  EXPECT_FALSE(cache.cacheContains({1, "b"}));
+  EXPECT_FALSE(cache.cacheContains({2, ""}));
+  EXPECT_FALSE(cache.getIfContained({2, ""}).has_value());
+  res = cache.computeOnce({1, "b"}, mustNotCompute, true, returnTrue);
+  EXPECT_EQ(res._resultPointer, nullptr);
+  EXPECT_EQ(res._cacheStatus,
+            ad_utility::CacheStatus::notInCacheAndNotComputed);
+
+  // A second variant of the same base key is stored in addition to the first.
+  res = cache.computeOnce({1, "b"}, returnValue("bc"), false, returnTrue);
+  EXPECT_THAT(res, holdsValue("bc"));
+  EXPECT_EQ(cache.numNonPinnedEntries(), 2u);
+  EXPECT_THAT(cache.getIfContained({1, "b"}),
+              ::testing::Optional(holdsValue("bc")));
+  EXPECT_THAT(cache.getIfContained({1, "a"}),
+              ::testing::Optional(holdsValue("abc")));
+
+  // `computeButDontStore` also finds the variants.
+  res = cache.computeButDontStore({1, "bc"}, mustNotCompute, false, returnTrue);
+  EXPECT_THAT(res, holdsValue("bc"));
+  res =
+      cache.computeButDontStore({1, "c"}, returnValue("cd"), false, returnTrue);
+  EXPECT_THAT(res, holdsValue("cd"));
+  EXPECT_FALSE(cache.cacheContains({1, "c"}));
+}
+
+// Test that an insertion is skipped if an entry that satisfies it exists, and
+// that it removes the unpinned entries that it satisfies.
+TEST(ConcurrentCacheWithVariants, redundantEntries) {
+  VariantCache cache{10ul};
+  auto insert = [&cache](bool pinned, std::string value) {
+    cache.tryInsertIfNotPresent(pinned, {1, ""},
+                                std::make_shared<std::string>(value));
+  };
+  insert(false, "a");
+  insert(false, "b");
+  EXPECT_EQ(cache.numNonPinnedEntries(), 2u);
+  // `"ab"` satisfies `"a"`, so `"a"` is removed.
+  insert(false, "ab");
+  EXPECT_EQ(cache.numNonPinnedEntries(), 2u);
+  EXPECT_FALSE(cache.getStorage().wlock()->_cache.contains({1, "a"}));
+  EXPECT_THAT(cache.getIfContained({1, "a"}),
+              ::testing::Optional(holdsValue("ab")));
+  // `"ab"` already satisfies `"a"`, so nothing is inserted.
+  insert(false, "a");
+  EXPECT_EQ(cache.numNonPinnedEntries(), 2u);
+  EXPECT_EQ(cache.numPinnedEntries(), 0u);
+  // A pinned insertion pins the existing entry that satisfies it.
+  insert(true, "a");
+  EXPECT_EQ(cache.numNonPinnedEntries(), 1u);
+  EXPECT_EQ(cache.numPinnedEntries(), 1u);
+  EXPECT_EQ(cache.getIfContained({1, "ab"})->_cacheStatus,
+            ad_utility::CacheStatus::cachedPinned);
+  // Pinned entries are not removed, even if they are redundant.
+  insert(false, "abc");
+  EXPECT_EQ(cache.numNonPinnedEntries(), 2u);
+  EXPECT_EQ(cache.numPinnedEntries(), 1u);
+  EXPECT_TRUE(cache.getStorage().wlock()->_cache.contains({1, "ab"}));
+  EXPECT_EQ(numKeysInVariantIndex(cache), 3u);
+
+  // `clearUnpinnedOnly` keeps the pinned entry and its index entry.
+  cache.clearUnpinnedOnly();
+  EXPECT_EQ(numKeysInVariantIndex(cache), 1u);
+  EXPECT_THAT(cache.getIfContained({1, "a"}),
+              ::testing::Optional(holdsValue("ab")));
+  EXPECT_FALSE(cache.cacheContains({1, "b"}));
+  cache.clearAll();
+  EXPECT_EQ(numKeysInVariantIndex(cache), 0u);
+  EXPECT_FALSE(cache.cacheContains({1, ""}));
+}
+
+// Test that the index of the variants doesn't keep the keys of the entries
+// that the cache has evicted.
+TEST(ConcurrentCacheWithVariants, evictedEntries) {
+  // A cache with at most two entries.
+  VariantCache cache{2ul};
+  cache.computeOnce({1, ""}, returnValue("a"), false, returnTrue);
+  cache.computeOnce({2, ""}, returnValue("b"), false, returnTrue);
+  cache.computeOnce({3, ""}, returnValue("c"), false, returnTrue);
+  EXPECT_EQ(numKeysInVariantIndex(cache), 3u);
+  // The entry for base key `1` was evicted, the lookup removes it from the
+  // index.
+  EXPECT_FALSE(cache.cacheContains({1, ""}));
+  EXPECT_EQ(numKeysInVariantIndex(cache), 2u);
+  EXPECT_TRUE(cache.cacheContains({3, ""}));
+
+  // Without lookups, the index is pruned from time to time.
+  for (int i = 4; i < 1000; ++i) {
+    cache.computeOnce({i, ""}, returnValue("x"), false, returnTrue);
+    EXPECT_LE(numKeysInVariantIndex(cache), 2 * 2 + 64 + 1);
+  }
+
+  // `makeRoomAsMuchAsPossible` also prunes the index.
+  cache.makeRoomAsMuchAsPossible(1_B);
+  EXPECT_EQ(numKeysInVariantIndex(cache), cache.numNonPinnedEntries());
+}
+
+// Test that a computation only waits for a computation of exactly the same
+// key, and not for a computation of a different variant of the same base key
+// (which would deadlock if the latter is a part of the former).
+TEST(ConcurrentCacheWithVariants, onlyWaitForTheSameKey) {
+  VariantCache cache{10ul};
+  // The computation of `{1, "ab"}` needs the value for `{1, "a"}` (like a
+  // `Sort` needs the result of its child, which has the same cache key).
+  auto outer = [&cache]() {
+    auto inner =
+        cache.computeOnce({1, "a"}, returnValue("a"), false, returnTrue);
+    EXPECT_EQ(inner._cacheStatus, ad_utility::CacheStatus::computed);
+    return *inner._resultPointer + "b";
+  };
+  auto res = cache.computeOnce({1, "ab"}, outer, false, returnTrue);
+  EXPECT_THAT(res, holdsValue("ab"));
+  EXPECT_TRUE(cache.getStorage().wlock()->_inProgress.empty());
+  // `"ab"` made `"a"` redundant.
+  EXPECT_EQ(cache.numNonPinnedEntries(), 1u);
 }

@@ -32,6 +32,13 @@ qlm::string Minus::getCacheKeyImpl() const {
   qlm::ostringstream os{allocator()};
   os << "MINUS\n" << _left->getCacheKey() << "\n";
   os << _right->getCacheKey() << " ";
+  // The join columns are part of the key, because they are not determined by
+  // the keys of the children (which also don't contain the order of their
+  // rows, see `QueryCacheKey`).
+  os << "join columns:";
+  for (const auto& [leftCol, rightCol] : _matchedColumns) {
+    os << " " << leftCol << "=" << rightCol;
+  }
   return std::move(os).str();
 }
 

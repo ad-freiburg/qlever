@@ -141,10 +141,8 @@ qlm::string Union::getCacheKeyImpl() const {
   for (auto [left, right] : _columnOrigins) {
     os << '(' << left << ", " << right << ") ";
   }
-  os << " sort order: ";
-  for (size_t i : targetOrder_) {
-    os << i << " ";
-  }
+  // NOTE: The `targetOrder_` is not part of the cache key, because it only
+  // changes the order of the rows (see `QueryCacheKey`).
   return std::move(os).str();
 }
 

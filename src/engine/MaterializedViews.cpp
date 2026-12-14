@@ -966,13 +966,14 @@ std::shared_ptr<IndexScan> MaterializedViewsManager::makeIndexScan(
 // _____________________________________________________________________________
 std::shared_ptr<IndexScan> MaterializedViewsManager::makeIndexScan(
     QueryExecutionContext* qec, std::string_view cacheKey,
+    ql::span<const ColumnIndex> sortedOn,
     const VariableToColumnMap& varToCol) const {
   // TODO<ullingerc> Do we want to forcefully disable query rewriting if delta
   // triples are present in the current index to prevent diverging results?
   // (Same concern as in `QueryPlanner::createMaterializedViewJoinReplacements`,
   // since a cache key alone does not capture the located-triples state.)
-  auto info =
-      loadedViews_.rlock()->queryPatternCache_.lookupByCacheKey(cacheKey);
+  auto info = loadedViews_.rlock()->queryPatternCache_.lookupByCacheKey(
+      cacheKey, sortedOn);
   if (info == nullptr) {
     return nullptr;
   }
@@ -1035,8 +1036,10 @@ MaterializedView::computeCacheKey(
       }
       mapping.insert({col.columnIndex_, it->second.columnIndex_});
     }
-    return CacheKeyAndColumnMapping{std::string{executionTree->getCacheKey()},
-                                    std::move(mapping)};
+    const auto& sortedOn = executionTree->resultSortedOn();
+    return CacheKeyAndColumnMapping{
+        std::string{executionTree->getCacheKey()}, std::move(mapping),
+        std::vector<ColumnIndex>{sortedOn.begin(), sortedOn.end()}};
   };
 
   // Needs to be passed by value as `qp.createExecutionTree` modifies the parsed

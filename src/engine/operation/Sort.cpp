@@ -14,6 +14,7 @@
 #include "engine/QueryExecutionTree.h"
 #include "engine/SortHelpers.h"
 #include "engine/operation/ColumnStrippingHelpers.h"
+#include "engine/operation/OrderBy.h"
 
 using namespace qlever;
 
@@ -29,10 +30,39 @@ Sort::Sort(QueryExecutionContext* qec,
       sortColumnIndices_{std::move(sortColumnIndices)},
       explicitSort_{explicitSort} {}
 
+namespace {
+// Return true iff the `tree` contains an `OrderBy`.
+bool containsOrderBy(const QueryExecutionTree& tree) {
+  const auto& operation = *tree.getRootOperation();
+  if (dynamic_cast<const OrderBy*>(&operation) != nullptr) {
+    return true;
+  }
+  return ql::ranges::any_of(
+      operation.getChildren(),
+      [](const QueryExecutionTree* child) { return containsOrderBy(*child); });
+}
+}  // namespace
+
 // _____________________________________________________________________________
 qlm::string Sort::getCacheKeyImpl() const {
-  return sortHelpers::makeSortCacheKey(sortColumnIndices_,
-                                       subtree_->getCacheKey(), allocator());
+  // Usually, a `Sort` only changes the order of the rows, which is not part of
+  // the cache key (see `QueryCacheKey`). There are two exceptions, in which the
+  // sort columns are part of the key:
+  //
+  // 1. With a `LIMIT` or `OFFSET`, the sort columns determine which rows are
+  // part of the result.
+  //
+  // 2. The order of the rows of an `OrderBy` is not expressed by its
+  // `resultSortedOn()` (which is empty), but it is part of its result (for
+  // example, for the `LIMIT` of the query or for a `RowNumber`). The result
+  // of this `Sort` must therefore never be used for an `OrderBy` (or for an
+  // operation above it that keeps its order) with the same cache key. For
+  // simplicity, this also applies if the order of the `OrderBy` is not kept.
+  if (!getLimitOffset().isUnconstrained() || containsOrderBy(*subtree_)) {
+    return sortHelpers::makeSortCacheKey(sortColumnIndices_,
+                                         subtree_->getCacheKey(), allocator());
+  }
+  return subtree_->getCacheKey();
 }
 
 // _____________________________________________________________________________
@@ -64,8 +94,30 @@ void Sort::onLimitOffsetChanged(const LimitOffsetClause& limitOffset,
 
 // _____________________________________________________________________________
 Result Sort::computeResult(bool requestLaziness) {
-  // Always request lazy input to avoid premature materialization.
-  std::shared_ptr<const Result> input = subtree_->getResult(true);
+  // Skip the `Sort`s without `LIMIT` and `OFFSET` directly below this `Sort`,
+  // because they only reorder the rows that this `Sort` reorders again. This is
+  // also required to avoid a deadlock: such a `Sort` has the same cache key as
+  // this `Sort` (see `QueryCacheKey`), so its request for its input below would
+  // wait for the request of this `Sort` for its input to finish.
+  std::shared_ptr<QueryExecutionTree> subtree = subtree_;
+  std::vector<Sort*> skippedSorts;
+  for (;;) {
+    auto* sort = dynamic_cast<Sort*>(subtree->getRootOperation().get());
+    if (sort == nullptr || !sort->getLimitOffset().isUnconstrained()) {
+      break;
+    }
+    skippedSorts.push_back(sort);
+    subtree = sort->subtree_;
+  }
+  // Always request lazy input to avoid premature materialization. The input is
+  // reordered anyway, so it can also be read from a cached result of the
+  // subtree in a different sort order.
+  std::shared_ptr<const Result> input =
+      subtree->getResult(true, RequiredSortOrder::ANY);
+  for (Sort* sort : skippedSorts) {
+    sort->updateRuntimeInformationWhenOptimizedOut(
+        {sort->subtree_->getRootOperation()->getRuntimeInfoPointer()});
+  }
   return sortHelpers::sortResult(*this, std::move(input), sortColumnIndices_,
                                  requestLaziness);
 }

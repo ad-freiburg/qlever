@@ -64,10 +64,16 @@ class QueryExecutionTree {
 
   size_t getResultWidth() const { return resultWidth_.value(); }
 
-  std::shared_ptr<const Result> getResult(bool requestLaziness = false) const {
-    return rootOperation_->getResult(
-        isRoot(), requestLaziness ? ComputationMode::LAZY_IF_SUPPORTED
-                                  : ComputationMode::FULLY_MATERIALIZED);
+  // Return the result of the root operation (see `Operation::getResult`).
+  std::shared_ptr<const Result> getResult(
+      bool requestLaziness = false,
+      RequiredSortOrder requiredSortOrder =
+          RequiredSortOrder::RESULT_SORTED_ON) const {
+    return rootOperation_->getResult(isRoot(),
+                                     requestLaziness
+                                         ? ComputationMode::LAZY_IF_SUPPORTED
+                                         : ComputationMode::FULLY_MATERIALIZED,
+                                     requiredSortOrder);
   }
 
   // A variable, its column index in the Id space result, and the `ResultType`
