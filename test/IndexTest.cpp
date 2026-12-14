@@ -1799,11 +1799,12 @@ TEST(IndexImpl, buildIndexWithLowercaseLanguageTags) {
     config.additionalSettings = {{"languages-internal", R"(["en-GB", "de"])"}};
     const Index& index = getQec(config)->getIndex();
     using Tags = std::vector<std::string>;
+    Tags expected = lowercase ? Tags{"en-gb", "de"} : Tags{"en-GB", "de"};
     EXPECT_EQ(index.getImpl()
                   .configurationJson()
                   .at("languages-internal")
                   .get<Tags>(),
-              lowercase ? Tags{"en-gb", "de"} : Tags{"en-GB", "de"});
+              expected);
   }
 }
 
