@@ -427,7 +427,9 @@ uint64_t QueryPlanner::getIdsOfOptionalJoinConditionFilters(
     const ad_utility::HashSet<Variable>& variablesOfLeftSideOfOptional) const {
   auto isAlwaysDefined = makeIsAlwaysDefined(plan);
   // All FILTERs are checked, also those that have been applied before, see
-  // the NOTE in `applyRemainingFilters`.
+  // the NOTE in `applyRemainingFilters`. The only exception are the FILTERs
+  // that are only for a rewrite (they are never applied themselves, so they
+  // are never part of the condition).
   uint64_t ids = 0;
   for (const auto& [i, filterAndSubst] : ::ranges::views::enumerate(filters)) {
     if (!filterAndSubst.filter_.isOnlyForRewrite_ &&
