@@ -274,7 +274,7 @@ LibspatialjoinAlgorithm::ParseMetadata LibspatialjoinAlgorithm::parse(
   ad_utility::detail::parallel_wkt_parser::WKTParser parser(
       &target.store_, target.events_.addCb(target.storeId_), numThreads,
       usePrefiltering, prefilterLatLngBox, qec_->getIndex(),
-      target.persistedStoreId_.has_value());
+      target.persistedStoreId_.has_value(), qec_->getAllocator());
 
   // Iterate over all rows in `idTable` and add the geometries from `column`
   // to the parallel WKT parser. Stop early if the query is cancelled or a
@@ -445,7 +445,9 @@ Result LibspatialjoinAlgorithm::run() {
 
   // The rows of each side whose geometry is from the persisted store, see
   // `resultKey`.
-  std::array<std::vector<GeometryStoreRow>, 2> rowsFromGeometryStore;
+  std::array rowsFromGeometryStore{
+      qlm::vector<GeometryStoreRow>{qec_->getAllocator()},
+      qlm::vector<GeometryStoreRow>{qec_->getAllocator()}};
   ad_utility::Timer tParse{ad_utility::Timer::Started};
 
   // Parse the geometries from the left and right input table, starting with the

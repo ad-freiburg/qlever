@@ -87,7 +87,7 @@ class LibspatialjoinAlgorithm : public SpatialJoinAlgorithmBase {
     size_t numThreadsUsed_;
     // The rows whose geometry is from the persisted store, see
     // `WKTParser::collectRowsFromGeometryStore`.
-    std::vector<ad_utility::detail::parallel_wkt_parser::GeometryStoreRow>
+    qlm::vector<ad_utility::detail::parallel_wkt_parser::GeometryStoreRow>
         rowsFromGeometryStore_;
   };
   struct ParseTarget {

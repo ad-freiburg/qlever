@@ -12,6 +12,8 @@
 
 #include "global/Id.h"
 #include "index/Index.h"
+#include "util/AllocatorWithLimit.h"
+#include "util/ContainersWithAllocator.h"
 
 namespace ad_utility::detail::parallel_wkt_parser {
 
@@ -59,13 +61,16 @@ struct GeometryStoreRow {
 //
 // With `usePersistedGeometries`, the geometries that are in the persisted
 // `sj::GeometryStore` of the index are not parsed, but collected (see
-// `collectRowsFromGeometryStore`).
+// `collectRowsFromGeometryStore`) in memory from the `allocator` (so that they
+// count against the memory limit of the query).
 class WKTParser : public sj::WKTParserBase<SpatialJoinParseJob> {
  public:
   WKTParser(sj::GeometryStore* store, sj::PreparedGeomMetaCb metaCb,
             size_t numThreads, bool usePrefiltering,
             const std::optional<::util::geo::DBox>& prefilterLatLngBox,
-            const Index& index, bool usePersistedGeometries = false);
+            const Index& index, bool usePersistedGeometries = false,
+            qlm::Allocator<GeometryStoreRow> allocator =
+                ad_utility::makeUnlimitedAllocator<GeometryStoreRow>());
 
   // Stop the worker threads if the parsing ends without `done()`, for example
   // because the query was cancelled.
@@ -92,7 +97,7 @@ class WKTParser : public sj::WKTParserBase<SpatialJoinParseJob> {
   // The rows whose geometry is in the persisted store (see
   // `usePersistedGeometries`), sorted by the position of the geometry and
   // then by row. Only valid after `done()`, and only once.
-  std::vector<GeometryStoreRow> collectRowsFromGeometryStore();
+  qlm::vector<GeometryStoreRow> collectRowsFromGeometryStore();
 
   // Accumulate the counters across all threads. They count the number of
   // geometries skipped by bounding box prefilter and the number of parsed (that
@@ -123,7 +128,8 @@ class WKTParser : public sj::WKTParserBase<SpatialJoinParseJob> {
 
   // See `collectRowsFromGeometryStore`, per thread.
   bool _usePersistedGeometries;
-  std::vector<std::vector<GeometryStoreRow>> _rowsFromGeometryStore;
+  qlm::Allocator<GeometryStoreRow> _allocator;
+  std::vector<qlm::vector<GeometryStoreRow>> _rowsFromGeometryStore;
 
   // Configure prefiltering geometries by bounding box.
   bool _usePrefiltering;

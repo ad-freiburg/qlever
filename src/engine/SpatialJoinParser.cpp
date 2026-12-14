@@ -18,13 +18,16 @@ namespace ad_utility::detail::parallel_wkt_parser {
 WKTParser::WKTParser(sj::GeometryStore* store, sj::PreparedGeomMetaCb metaCb,
                      size_t numThreads, bool usePrefiltering,
                      const std::optional<::util::geo::DBox>& prefilterLatLngBox,
-                     const Index& index, bool usePersistedGeometries)
+                     const Index& index, bool usePersistedGeometries,
+                     qlm::Allocator<GeometryStoreRow> allocator)
     : sj::WKTParserBase<SpatialJoinParseJob>(store, std::move(metaCb),
                                              numThreads),
       _numSkipped(numThreads),
       _numParsed(numThreads),
       _usePersistedGeometries(usePersistedGeometries),
-      _rowsFromGeometryStore(numThreads),
+      _allocator(allocator),
+      _rowsFromGeometryStore(numThreads,
+                             qlm::vector<GeometryStoreRow>{allocator}),
       _usePrefiltering(usePrefiltering),
       _prefilterLatLngBox(prefilterLatLngBox),
       _index(index) {
@@ -71,8 +74,8 @@ size_t WKTParser::getParseCounter() {
 }
 
 // _____________________________________________________________________________
-std::vector<GeometryStoreRow> WKTParser::collectRowsFromGeometryStore() {
-  std::vector<GeometryStoreRow> result;
+qlm::vector<GeometryStoreRow> WKTParser::collectRowsFromGeometryStore() {
+  qlm::vector<GeometryStoreRow> result{_allocator};
   for (auto& rows : _rowsFromGeometryStore) {
     ql::ranges::move(rows, std::back_inserter(result));
     rows.clear();
