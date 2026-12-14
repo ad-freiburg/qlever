@@ -2023,8 +2023,14 @@ void IndexImpl::readIndexBuilderSettings() {
                      "the locale is only used for the conversion to lowercase"
                   << std::endl;
     }
-    // A new index always compares IRIs without their closing `>`.
-    legacyIriOrder_ = false;
+    legacyIriOrder_ = legacyIriOrderForIndexBuilding_;
+    if (legacyIriOrder_) {
+      AD_LOG_WARN << "The IRIs of the vocabulary will be sorted including "
+                     "their closing `>`, which is wrong for SPARQL. This "
+                     "legacy order is deprecated, only use it to build an "
+                     "index for older versions of QLever"
+                  << std::endl;
+    }
     LocaleConfig localeConfig{lang, country, ignorePunctuation, codepointOrder_,
                               legacyIriOrder_};
     vocab_.setLocale(localeConfig);

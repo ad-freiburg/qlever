@@ -259,13 +259,19 @@ class IndexImpl {
   bool codepointOrderForIndexBuilding_ = false;
 
   // If true, IRIs in the vocabulary are compared including their closing `>`
-  // (see `TripleComponentComparatorImpl`). A new index never uses this order,
-  // an index is loaded with it iff its configuration has no
-  // `IRIS_SORTED_WITHOUT_CLOSING_BRACKET_KEY`.
+  // (see `TripleComponentComparatorImpl`). A new index only uses this order if
+  // `legacyIriOrderForIndexBuilding_` is set. An index is loaded with it iff
+  // its configuration has no `IRIS_SORTED_WITHOUT_CLOSING_BRACKET_KEY` or the
+  // value `false` for it.
   //
   // TODO<RobinTF> Drop this flag as soon as we make the next breaking change
   // to the index format.
   bool legacyIriOrder_ = false;
+
+  // The setting for `legacyIriOrder_` that was requested for the index build
+  // (only relevant during index building, see
+  // `setLegacyIriOrderForIndexBuilding`).
+  bool legacyIriOrderForIndexBuilding_ = false;
 
   // Compiled regexes for IRIs that should be treated as blank nodes during
   // index building (only relevant during index building). Set (and compiled
@@ -524,6 +530,13 @@ class IndexImpl {
   // Return true iff IRIs in the vocabulary are compared including their
   // closing `>` (see `legacyIriOrder_`).
   bool usesLegacyIriOrder() const { return legacyIriOrder_; }
+
+  // Sort the IRIs of the vocabulary including their closing `>` (see
+  // `legacyIriOrder_`). This order is wrong for SPARQL, but older versions of
+  // QLever can load such an index. Deprecated, only use it for compatibility.
+  void setLegacyIriOrderForIndexBuilding(bool legacyIriOrder) {
+    legacyIriOrderForIndexBuilding_ = legacyIriOrder;
+  }
 
   // Set whether the index build parses the WKT literals into the geometry
   // store of the geo vocabulary (see `GeoVocabulary::setBuildGeometryStore`).

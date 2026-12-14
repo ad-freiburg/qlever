@@ -168,6 +168,12 @@ struct IndexBuilderConfig : CommonConfig {
   // always used, so `false` has no effect then.
   bool codepointOrder_ = false;
 
+  // If set to true, IRIs are sorted including their closing `>`, as by older
+  // versions of QLever, which can then load the index. This order is wrong for
+  // SPARQL (e.g. `<a-b>` comes before `<a>`), so this option is deprecated and
+  // only meant for compatibility.
+  bool legacyIriOrder_ = false;
+
   // If set to true, the WKT literals are parsed into a persistent geometry
   // store at index build, such that spatial joins do not have to parse them
   // again (only with a geo split vocabulary, see `GeoVocabulary`).

@@ -282,6 +282,7 @@ Index makeTestIndex(const std::string& indexBasename, TestIndexConfig c) {
     index.getImpl().setVocabularyTypeForIndexBuilding(vocabularyType);
     index.getImpl().setGeoPointEncodingForIndexBuilding(c.geoPointEncoding);
     index.getImpl().setCodepointOrderForIndexBuilding(c.codepointOrder);
+    index.getImpl().setLegacyIriOrderForIndexBuilding(c.legacyIriOrder);
     index.getImpl().setBuildGeometryStoreForIndexBuilding(c.buildGeometryStore);
     if (c.encodedPrefixesWithoutAngleBrackets.has_value() ||
         !c.encodedIriPatterns.empty()) {

@@ -138,8 +138,9 @@ struct LocaleConfig {
   // according to the locale (see `LocaleManagerICU`).
   bool codepointOrder_ = false;
   // If true, IRIs are compared including their closing `>` (see
-  // `TripleComponentComparatorImpl::legacyIriOrder_`). Only the
-  // `TripleComponentComparatorImpl` uses this.
+  // `TripleComponentComparatorImpl::legacyIriOrder_`). This is the order of all
+  // indexes built before, with the ICU collation as well as with the codepoint
+  // order. Only the `TripleComponentComparatorImpl` uses this.
   //
   // TODO<RobinTF> Drop this flag as soon as we make the next breaking change
   // to the index format.

@@ -175,6 +175,37 @@ TEST(LibQlever, codepointOrder) {
       "?o\n\"b\"\n");
 }
 
+// Test that `legacyIriOrder_` builds an index that sorts IRIs including their
+// closing `>` (as older versions of QLever do), and warns about it.
+TEST(LibQlever, legacyIriOrder) {
+  std::string filename = absl::StrCat(gtestCurrentTestName(), ".ttl");
+  ad_utility::makeOfstream(filename) << "<s> <p> <x/a>, <x/a-b> .";
+  absl::Cleanup cleanup = [&filename] { ad_utility::deleteFile(filename); };
+  auto tsv = ad_utility::MediaType::tsv;
+  auto query = "SELECT ?o { <s> <p> ?o } ORDER BY ?o";
+  for (bool legacyIriOrder : {false, true}) {
+    IndexBuilderConfig c;
+    c.inputFiles_.push_back({filename, Filetype::Turtle, std::nullopt});
+    c.baseName_ = absl::StrCat(gtestCurrentTestName(), legacyIriOrder);
+    c.legacyIriOrder_ = legacyIriOrder;
+    auto [logCleanup, logStream] = setGlobalLoggingStreamToStringStream();
+    Qlever::buildIndex(c);
+    auto warning = HasSubstr("legacy order is deprecated");
+    if (legacyIriOrder) {
+      EXPECT_THAT(logStream.str(),
+                  ifLogLevelIsCompiledIn<LogLevel::Enum::WARN>(warning));
+    } else {
+      EXPECT_THAT(logStream.str(), Not(warning));
+    }
+    EngineConfig ec{c};
+    Qlever engine{ec};
+    // `-` comes before `>` (with the codepoint order and the ICU collation),
+    // but the string `x/a` comes before `x/a-b`.
+    EXPECT_EQ(engine.query(query, tsv),
+              legacyIriOrder ? "?o\n<x/a-b>\n<x/a>\n" : "?o\n<x/a>\n<x/a-b>\n");
+  }
+}
+
 // _____________________________________________________________________________
 TEST(LibQlever, buildIndexWithAnExistingGlobalThreadPool) {
   // The global thread pool is created on its first use and cannot be resized

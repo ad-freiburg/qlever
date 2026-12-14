@@ -37,9 +37,10 @@ class SimpleStringComparatorImpl {
  public:
   using Level = LocaleManagerBase::Level;
 
-  // Compare according to the `config` (see `LocaleConfig`, the
-  // `legacyIriOrder_` is ignored). Throw `std::runtime_error` if the locale
-  // cannot be constructed.
+  // Compare according to the `config` (see `LocaleConfig`). The
+  // `legacyIriOrder_` is ignored: it only affects IRIs, and this class compares
+  // plain strings. Throw `std::runtime_error` if the locale cannot be
+  // constructed.
   explicit SimpleStringComparatorImpl(const LocaleConfig& config)
       : locManager_(config) {}
 
@@ -486,8 +487,11 @@ class TripleComponentComparatorImpl {
   // By default, IRIs are compared without their closing `>`, so that an IRI
   // comes before all IRIs that it is a prefix of (SPARQL orders IRIs by their
   // string, see section 15.1 of the SPARQL 1.1 standard). If true, the full IRI
-  // is compared, which is the order of indexes that were built before (see
-  // `IRIS_SORTED_WITHOUT_CLOSING_BRACKET_KEY`).
+  // is compared, which is the order of all indexes that were built before, with
+  // the ICU collation as well as with the codepoint order (see
+  // `IRIS_SORTED_WITHOUT_CLOSING_BRACKET_KEY`). The ICU collation hides this
+  // order better, as `>` comes before digits and letters there, but e.g.
+  // `<a-b>` still comes before `<a>`.
   //
   // TODO<RobinTF> Drop this flag as soon as we make the next breaking change
   // to the index format.

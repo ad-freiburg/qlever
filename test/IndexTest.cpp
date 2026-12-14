@@ -1637,6 +1637,32 @@ TEST(IndexImpl, iriOrderWithoutClosingBracket) {
   }
 }
 
+// Test that an index can still be built with the legacy order that compares
+// the full IRIs (for older versions of QLever), and that it is loaded with it.
+TEST(IndexImpl, legacyIriOrderForIndexBuilding) {
+  for (bool codepointOrder : {false, true}) {
+    TestIndexConfig config{"<s> <p> <x/a> . <s> <p> <x/a/b> ."};
+    config.codepointOrder = codepointOrder;
+    config.legacyIriOrder = true;
+    auto index = makeTestIndex(std::move(config));
+    auto& impl = index.getImpl();
+    // NOTE: `makeTestIndex` loads the index from disk, so this also checks that
+    // the order is detected when the index is loaded.
+    EXPECT_TRUE(impl.usesLegacyIriOrder());
+    EXPECT_TRUE(impl.getVocab().getCaseComparator().usesLegacyIriOrder());
+    EXPECT_EQ(impl.configurationJson()["iris-sorted-without-closing-bracket"],
+              false);
+
+    // `>` comes after `/` in the codepoint order and in the ICU collation.
+    auto getVocabIndex = [&impl](const std::string& word) {
+      VocabIndex idx;
+      EXPECT_TRUE(impl.getVocab().getId(word, &idx)) << word;
+      return idx;
+    };
+    EXPECT_LT(getVocabIndex("<x/a/b>"), getVocabIndex("<x/a>"));
+  }
+}
+
 namespace {
 // Return a minimal configuration (index metadata) that
 // `IndexImpl::applyConfiguration` accepts. The tests below tamper with single
