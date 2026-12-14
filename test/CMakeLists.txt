@@ -219,6 +219,8 @@ addLinkAndDiscoverTest(BinaryDiffApplierTest qlever_util)
 
 addLinkAndDiscoverTestNoLibs(ConstexprSmallStringTest)
 
+addLinkAndDiscoverTestNoLibs(ReusableBufferTest)
+
 addLinkAndDiscoverTest(CryptographicHashUtilsTest qlever_util)
 
 addLinkAndDiscoverTest(CacheTest)
@@ -635,6 +637,8 @@ addLinkAndDiscoverTest(GeneratorsTest)
 addLinkAndDiscoverTest(FilterTest engine)
 
 addLinkAndDiscoverTest(ResultTest engine)
+
+addLinkAndDiscoverTest(ResultPrefixTest engine)
 
 addLinkAndDiscoverTest(BlankNodeManagerTest)
 
