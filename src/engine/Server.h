@@ -544,7 +544,8 @@ class Server {
   //
   // If `swapInRebuiltIndex` is `false`, only build the new index. It then
   // stays in the temporary directory, and the server keeps serving the
-  // current index, of which no file is moved.
+  // current index, of which no file is moved. An update that is applied after
+  // the rebuild has started is then not part of the new index.
   Awaitable<qlever::IndexSwapConfig> rebuildIndex(
       std::optional<std::string> rebuildTmpDir,
       std::optional<std::string> rebuildPreviousIndexDir,

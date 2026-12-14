@@ -1800,7 +1800,9 @@ Awaitable<Server::ResponseT> Server::processRebuildIndex(
   auto previousIndexDir = getParameter("rebuild-previous-index-dir");
 
   // With `rebuild-target-dir`, the new index is built in that directory and
-  // stays there, and the current index is neither replaced nor moved.
+  // stays there, and the current index is neither replaced nor moved. The new
+  // index then lacks the updates that are applied after the rebuild has
+  // started.
   auto targetDir = getParameter("rebuild-target-dir");
   bool swapInRebuiltIndex = !targetDir.has_value();
   if (!swapInRebuiltIndex) {
