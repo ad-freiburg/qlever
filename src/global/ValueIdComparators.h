@@ -184,6 +184,7 @@ inline std::vector<std::pair<RandomIt, RandomIt>> getRangesForDouble(
     return bits & ad_utility::bitMaskForHigherBits(1);
   };
 
+  // The order is [non-negatives, positive NaNs, negatives, negative NaNs].
   auto beginOfNans = std::lower_bound(
       begin, end, true, [&doubleIdIsNegative](ValueId id, bool) {
         return !doubleIdIsNegative(id) && !id.isNaN();
@@ -192,6 +193,9 @@ inline std::vector<std::pair<RandomIt, RandomIt>> getRangesForDouble(
       begin, end, true, [&doubleIdIsNegative](ValueId id, bool) {
         return !doubleIdIsNegative(id);
       });
+  auto beginOfNegativeNans =
+      std::lower_bound(beginOfNegatives, end, true,
+                       [](ValueId id, bool) { return !id.isNaN(); });
 
   AD_CONTRACT_CHECK(beginOfNegatives >= beginOfNans);
 
@@ -202,35 +206,37 @@ inline std::vector<std::pair<RandomIt, RandomIt>> getRangesForDouble(
   RangeFilter<RandomIt> rangeFilter{comparison};
 
   rangeFilter.addNotEqual(beginOfNans, beginOfNegatives);
+  rangeFilter.addNotEqual(beginOfNegativeNans, end);
+  // The NaNs are excluded from all the searches below, they are unordered
+  // w.r.t. all values.
   if (value > 0) {
     // The order is [smaller positives, equal, greater positives, nan, all
-    // negatives].
+    // negatives, nan].
     auto [eqBegin, eqEnd] =
         std::equal_range(begin, beginOfNans, value, comparatorLess);
     rangeFilter.addSmaller(begin, eqBegin);
     rangeFilter.addEqual(eqBegin, eqEnd);
     rangeFilter.addGreater(eqEnd, beginOfNans);
-    rangeFilter.addSmaller(beginOfNegatives, end);
+    rangeFilter.addSmaller(beginOfNegatives, beginOfNegativeNans);
   } else if (value < 0) {
-    // The order is [all positives, nan,  greater negatives, equal, smaller
-    // negatives].
-    auto [eqBegin, eqEnd] =
-        std::equal_range(beginOfNegatives, end, value, comparatorGreater);
+    // The order is [all positives, nan, greater negatives, equal, smaller
+    // negatives, nan].
+    auto [eqBegin, eqEnd] = std::equal_range(
+        beginOfNegatives, beginOfNegativeNans, value, comparatorGreater);
     rangeFilter.addGreater(begin, beginOfNans);
     rangeFilter.addGreater(beginOfNegatives, eqBegin);
     rangeFilter.addEqual(eqBegin, eqEnd);
-    rangeFilter.addSmaller(eqEnd, end);
+    rangeFilter.addSmaller(eqEnd, beginOfNegativeNans);
   } else if (value == 0) {
-    // Exclude the NaNs from the search, they are unordered w.r.t. 0.0.
     auto positiveEnd =
         std::upper_bound(begin, beginOfNans, 0.0, comparatorLess);
-    auto negativeEnd =
-        std::upper_bound(beginOfNegatives, end, 0.0, comparatorGreater);
-    // The order is [0.0, > 0, nan,  -0.0, , < 0.0]
+    auto negativeEnd = std::upper_bound(beginOfNegatives, beginOfNegativeNans,
+                                        0.0, comparatorGreater);
+    // The order is [0.0, > 0, nan, -0.0, < 0.0, nan].
     rangeFilter.addEqual(begin, positiveEnd);
     rangeFilter.addGreater(positiveEnd, beginOfNans);
     rangeFilter.addEqual(beginOfNegatives, negativeEnd);
-    rangeFilter.addSmaller(negativeEnd, end);
+    rangeFilter.addSmaller(negativeEnd, beginOfNegativeNans);
   } else {
     AD_FAIL();
   }

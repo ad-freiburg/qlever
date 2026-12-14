@@ -312,35 +312,47 @@ TEST_F(ValueIdComparators, Bool) {
             (Ranges{{it + 1, it + 2}, {it + 3, it + 4}}));
 }
 
-// Test that the ranges for the value zero are valid when the column contains
-// `NaN`, which is sorted between the positive and the negative numbers.
-TEST_F(ValueIdComparators, ZeroWithNaN) {
-  auto nan = ValueId::makeFromDouble(std::numeric_limits<double>::quiet_NaN());
+// Test `getRangesForId` on doubles that contain `NaN`s. A positive `NaN` is
+// sorted between the positive and the negative numbers, a negative `NaN` after
+// all negative numbers.
+TEST_F(ValueIdComparators, DoublesWithNaN) {
   auto d = &ValueId::makeFromDouble;
+  auto nan = d(std::numeric_limits<double>::quiet_NaN());
+  auto negNan = d(-std::numeric_limits<double>::quiet_NaN());
+  ASSERT_TRUE(nan.isNaN());
+  ASSERT_TRUE(negNan.isNaN());
   using Ids = std::vector<ValueId>;
+  Ids all{d(0.0), d(1.0), d(2.0), nan, d(-0.0), d(-1.0), d(-2.0), negNan};
   for (const Ids& ids :
-       {Ids{nan}, Ids{d(0.0), d(1.0), nan}, Ids{nan, d(-0.0), d(-1.0)},
-        Ids{d(0.0), d(1.0), nan, nan, d(-0.0), d(-1.0)}}) {
-    AD_CORRECTNESS_CHECK(ql::ranges::is_sorted(ids, compareByBits));
-    for (auto zero : {d(0.0), d(-0.0), ValueId::makeFromInt(0)}) {
+       {Ids{nan}, Ids{negNan}, Ids{d(0.0), d(1.0), nan},
+        Ids{nan, d(-0.0), d(-1.0)}, Ids{d(-1.0), negNan, negNan}, all}) {
+    ASSERT_TRUE(ql::ranges::is_sorted(ids, compareByBits));
+    for (auto value : {d(0.0), d(-0.0), ValueId::makeFromInt(0), d(1.0),
+                       d(-1.0), d(1.5), d(-1.5), ValueId::makeFromInt(-1)}) {
       for (auto comparison : {Comparison::LT, Comparison::LE, Comparison::EQ,
                               Comparison::NE, Comparison::GE, Comparison::GT}) {
         for (bool removeEmptyRanges : {true, false}) {
-          auto ranges = getRangesForId(ids.begin(), ids.end(), zero, comparison,
-                                       removeEmptyRanges);
-          // Exactly the numbers that fulfill the comparison are contained.
+          auto ranges = getRangesForId(ids.begin(), ids.end(), value,
+                                       comparison, removeEmptyRanges);
+          // The ranges are valid, sorted, and contain exactly the numbers that
+          // fulfill the comparison.
           Ids contained;
+          auto previousEnd = ids.begin();
           for (auto [begin, end] : ranges) {
+            ASSERT_LE(previousEnd, begin);
             ASSERT_LE(begin, end);
+            previousEnd = end;
             contained.insert(contained.end(), begin, end);
           }
           Ids expected;
           ql::ranges::copy_if(ids, std::back_inserter(expected),
                               [&](ValueId id) {
-                                return compareIds(id, zero, comparison) ==
+                                return compareIds(id, value, comparison) ==
                                        ComparisonResult::True;
                               });
-          EXPECT_EQ(contained, expected);
+          EXPECT_EQ(contained, expected)
+              << value << " " << static_cast<int>(comparison) << " "
+              << ids.size();
         }
       }
     }
