@@ -1766,8 +1766,9 @@ void IndexImpl::applyConfiguration(const nlohmann::json& configuration) {
   };
 
   loadDataMember("git-hash", gitShortHash_);
-  // Older indexes only store whether they have all six permutations or only
-  // PSO and POS.
+  // Read the permutations of the index from the key `permutations`. Older
+  // indexes do not have it, they only store whether they have all six
+  // permutations or only PSO and POS.
   if (auto it = configurationJson_.find("permutations");
       it != configurationJson_.end()) {
     permutationsAvailableOnDisk_ =
