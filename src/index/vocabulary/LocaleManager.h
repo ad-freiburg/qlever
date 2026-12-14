@@ -370,7 +370,16 @@ class LocaleManagerICU : public LocaleManagerBase {
   //
   // Trailing combining marks are removed, because a contraction may skip them
   // (e.g. "и" + U+0323 + U+0306 contains the contraction "и" + U+0306). Most
-  // of them have no `PRIMARY` weight anyway.
+  // of them have no `PRIMARY` weight anyway. This includes code points whose
+  // canonical decomposition starts with a combining mark (e.g. the Tibetan
+  // vowel sign U+0F75, which decomposes to U+0F71 U+0F74), as the collation
+  // skips them in the same way.
+  //
+  // NOTE: The guarantee is only verified for the default locale "en_US". In
+  // some other locales, a contraction skips combining marks only if it extends
+  // a shorter contraction. Then `p + c` (see above) may form a longer
+  // contraction, which `w` does not contain, so the range of `p + c` misses
+  // `w` (e.g. "ဥဒ" and "ဥဒ့်" in "my").
   //
   // The cost:
   // 1. Removing the trailing combining marks takes one step per trailing
@@ -393,7 +402,8 @@ class LocaleManagerICU : public LocaleManagerBase {
       int32_t begin = end;
       UChar32 codepoint;
       U8_PREV(bytes, 0, begin, codepoint);
-      if (u_getCombiningClass(codepoint) == 0) {
+      if (u_getIntPropertyValue(codepoint,
+                                UCHAR_LEAD_CANONICAL_COMBINING_CLASS) == 0) {
         break;
       }
       end = begin;

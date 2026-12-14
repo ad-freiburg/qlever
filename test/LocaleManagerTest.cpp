@@ -191,6 +191,9 @@ TEST(LocaleManagerTest, getPrefixesCoveringExtensions) {
     // them: "и" + U+0323 (combining dot below) + U+0306 contains the
     // contraction "и" + U+0306.
     EXPECT_THAT(prefixes("Би\xcc\xa3"), ElementsAre("Би", "Би\xcc\x86"));
+    // The same for U+0F75, which has combining class 0, but decomposes to the
+    // combining marks U+0F71 U+0F74.
+    EXPECT_THAT(prefixes("Би\xe0\xbd\xb5"), ElementsAre("Би", "Би\xcc\x86"));
     EXPECT_THAT(prefixes("ab\xcc\x81"), ElementsAre("ab"));
     // A partial contraction with a `prefix_` of two code points: Kannada
     // U+0CC6 U+0CC2 of the contraction U+0CC6 U+0CC2 U+0CD5.
@@ -238,6 +241,9 @@ TEST(LocaleManagerTest, getPrefixesCoveringExtensionsYieldsSortKeyPrefix) {
                                    "ошкар-Ола",
                                    "и"
                                    "\xcc\xa3\xcc\x86"
+                                   "x",
+                                   "и"
+                                   "\xe0\xbd\xb5\xcc\x86"
                                    "x",
                                    "ا"
                                    "\xd9\x93"
