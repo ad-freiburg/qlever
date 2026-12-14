@@ -156,6 +156,12 @@ constexpr inline std::string_view entailed_graph = "entailed-graph";
 constexpr inline std::string_view ENTAILED_GRAPH_IRI =
     makeQleverInternalIriConst<string_constants::detail::entailed_graph>();
 
+// The names of materialized views that are used for entailment.
+constexpr inline std::string_view ENTAILMENT_VIEW_RDFS9_SO =
+    "entailment-rdfs9-so";
+constexpr inline std::string_view ENTAILMENT_VIEW_RDFS9_OS =
+    "entailment-rdfs9-os";
+
 namespace string_constants::detail {
 constexpr inline std::string_view blank_node_prefix = "blank-node/";
 }  // namespace string_constants::detail

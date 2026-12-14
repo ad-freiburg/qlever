@@ -3642,23 +3642,23 @@ void QueryPlanner::GraphPatternPlanner::visitBasicGraphPattern(
   // the bound variables.
   v.collectAllContainedVariables(boundVariables_);
 
+  // The property path "rdf:type/rdfs:subClassOf*", used for entailment.
+  static const PropertyPath typeSubClassOfStar = PropertyPath::makeSequence(
+      {PropertyPath::fromIri(TripleComponent::Iri::fromIriref(
+           "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>")),
+       PropertyPath::makeWithLength(
+           PropertyPath::fromIri(
+               TripleComponent::Iri::fromIriref("<http://www.w3.org/2000/01/"
+                                                "rdf-schema#subClassOf>")),
+           0, std::numeric_limits<size_t>::max())});
   // Then collect the triples. Transform each triple with a property path to
   // an equivalent form without property path (using `seedFromPropertyPath`).
   for (const auto& t : v._triples) {
     auto triple = t;
 
-    // If entailment is enabled, alter the query: If the predicate is
-    // "rdf:type" or "rdf:type/rdfs:subClassOf*", get
-    // the result from the entailment view instead.
-    static const PropertyPath typeSubClassOfStar = PropertyPath::makeSequence(
-        {PropertyPath::fromIri(TripleComponent::Iri::fromIriref(
-             "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>")),
-         PropertyPath::makeWithLength(
-             PropertyPath::fromIri(
-                 TripleComponent::Iri::fromIriref("<http://www.w3.org/2000/01/"
-                                                  "rdf-schema#subClassOf>")),
-             0, std::numeric_limits<size_t>::max())});
-
+    // If entailment is enabled, alter the query: If the predicate is "rdf:type"
+    // or "rdf:type/rdfs:subClassOf*", get the result from the entailment view
+    // instead.
     if (qec_->enableEntailment() &&
         (triple.getSimplePredicate() == "<http://www.w3.org/1999/02/"
                                         "22-rdf-syntax-ns#type>" ||
@@ -3667,13 +3667,13 @@ void QueryPlanner::GraphPatternPlanner::visitBasicGraphPattern(
         !(triple.s_ == triple.o_ && triple.s_.isVariable())) {
       // There are two views for ?s rdf:type/rdfs:subClassOf* ?o: One sorted by
       // its subjects (rdfs9-so), one sorted by its objects (rdfs9-os):
-      std::string entailment_view = triple.o_.isVariable()
-                                        ? "entailment-rdfs9-so"
-                                        : "entailment-rdfs9-os";
+      std::string_view entailmentView = triple.o_.isVariable()
+                                            ? ENTAILMENT_VIEW_RDFS9_SO
+                                            : ENTAILMENT_VIEW_RDFS9_OS;
       ad_utility::HashMap<Variable, TripleComponent> requestedColumns = {
           {Variable("?s"), triple.s_}, {Variable("?o"), triple.o_}};
       visitMaterializedViewQuery(parsedQuery::MaterializedViewQuery(
-          entailment_view, requestedColumns));
+          std::string{entailmentView}, requestedColumns));
     } else if (std::holds_alternative<Variable>(triple.p_) ||
                triple.getSimplePredicate().has_value()) {
       candidateTriples_._triples.push_back(triple);
