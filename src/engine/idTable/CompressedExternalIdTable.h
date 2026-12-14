@@ -18,6 +18,7 @@
 #include <future>
 #include <memory>
 #include <optional>
+#include <type_traits>
 #include <utility>
 
 #include "backports/algorithm.h"
@@ -27,6 +28,8 @@
 #include "engine/idTable/ExternalIdTableSorterMergeConfig.h"
 #include "engine/idTable/IdColumnByteIO.h"
 #include "engine/idTable/IdTable.h"
+#include "engine/idTable/RowMajorBlockSorter.h"
+#include "engine/idTable/rowMajorSort/RowMajorSort.h"
 #include "util/AsyncStream.h"
 #include "util/CancellationHandle.h"
 #include "util/CompilerWarnings.h"
@@ -634,6 +637,38 @@ struct PushBlockCallback {
   }
 };
 
+// The optional hooks of a block transformation of a
+// `CompressedExternalIdTableBase` (see `RowMajorBlockSorter` for a
+// transformation that has all of them).
+namespace compressedExternalIdTable {
+// The transformation keeps memory for its next block that it can free via
+// `releaseBuffers()`, and whose size in bytes is `bufferBytes()`.
+template <typename T>
+CPP_requires(HasReleaseBuffersRequires,
+             requires(T& t)(t.releaseBuffers(), t.bufferBytes()));
+template <typename T>
+CPP_concept HasReleaseBuffers = CPP_requires_ref(HasReleaseBuffersRequires, T);
+
+// The transformation needs `T::sortBytesPerRow(numColumns)` bytes per row in
+// addition to the block, see `transformationBytesPerRow` below.
+template <typename T>
+CPP_requires(HasSortBytesPerRowRequires,
+             requires()(T::sortBytesPerRow(size_t{})));
+template <typename T>
+CPP_concept HasSortBytesPerRow =
+    CPP_requires_ref(HasSortBytesPerRowRequires, T);
+
+// The transformation runs on the executor and with the number of threads that
+// are set via `setParallelism(executor, numThreads)`, see
+// `CompressedExternalIdTableSorter::setMergeExecutor`.
+template <typename T>
+CPP_requires(HasSetParallelismRequires,
+             requires(T& t, ql::any_io_executor executor)(
+                 t.setParallelism(executor, size_t{})));
+template <typename T>
+CPP_concept HasSetParallelism = CPP_requires_ref(HasSetParallelismRequires, T);
+}  // namespace compressedExternalIdTable
+
 // The conversion between the memory limit and the number of rows per block of
 // a `CompressedExternalIdTableBase` (see below). These functions have rather
 // general names, but are tied to that class, hence the dedicated namespace.
@@ -643,22 +678,41 @@ namespace compressedExternalIdTable {
 // `numColumns` columns requires per row of its block size. The factor of two is
 // there because we store two blocks at the same time: One that is currently
 // being sorted and written to disk in the background, and one that is used to
-// collect rows in the calls to `push`.
-inline size_t blockMemoryPerRow(size_t numColumns) {
-  return numColumns * BYTES_PER_ID_COLUMN_ENTRY * 2;
+// collect rows in the calls to `push`. The `transformationBytesPerRow` are the
+// bytes per row that the transformation of a block needs in addition (see
+// `RowMajorBlockSorter::sortBytesPerRow`).
+inline size_t blockMemoryPerRow(size_t numColumns,
+                                size_t transformationBytesPerRow = 0) {
+  return numColumns * BYTES_PER_ID_COLUMN_ENTRY * 2 + transformationBytesPerRow;
 }
 
 // The number of rows per block that a `CompressedExternalIdTableBase` with
 // `numColumns` columns uses for the given `memory` limit.
-inline size_t blocksizeForMemory(MemorySize memory, size_t numColumns) {
-  return memory.getBytes() / blockMemoryPerRow(numColumns);
+inline size_t blocksizeForMemory(MemorySize memory, size_t numColumns,
+                                 size_t transformationBytesPerRow = 0) {
+  return memory.getBytes() /
+         blockMemoryPerRow(numColumns, transformationBytesPerRow);
 }
 
 // The inverse of `blocksizeForMemory`: the memory limit for which a
 // `CompressedExternalIdTableBase` with `numColumns` columns uses exactly
 // `blocksize` rows per block.
-inline MemorySize memoryForBlocksize(size_t blocksize, size_t numColumns) {
-  return MemorySize::bytes(blocksize * blockMemoryPerRow(numColumns));
+inline MemorySize memoryForBlocksize(size_t blocksize, size_t numColumns,
+                                     size_t transformationBytesPerRow = 0) {
+  return MemorySize::bytes(
+      blocksize * blockMemoryPerRow(numColumns, transformationBytesPerRow));
+}
+
+// The bytes per row that a block transformation `T` of a
+// `CompressedExternalIdTableBase` needs in addition to the block, see
+// `HasSortBytesPerRow`. Zero for a transformation that doesn't say.
+template <typename T>
+size_t transformationBytesPerRow(size_t numColumns) {
+  if constexpr (HasSortBytesPerRow<T>) {
+    return T::sortBytesPerRow(numColumns);
+  } else {
+    return 0;
+  }
 }
 
 }  // namespace compressedExternalIdTable
@@ -692,8 +746,10 @@ class CompressedExternalIdTableBase {
   MemorySize memory_;
 
   // The number of rows per block in the first phase.
-  size_t blocksize_{
-      compressedExternalIdTable::blocksizeForMemory(memory_, numColumns_)};
+  size_t blocksize_{compressedExternalIdTable::blocksizeForMemory(
+      memory_, numColumns_,
+      compressedExternalIdTable::transformationBytesPerRow<BlockTransformation>(
+          numColumns_))};
   CompressedExternalIdTableWriter writer_;
 
   // The dedicated thread on which the blocks are transformed (for the
@@ -781,7 +837,7 @@ class CompressedExternalIdTableBase {
         numColumns_{numCols},
         memory_{memory},
         writer_{std::move(filename), numCols, allocator, blocksizeCompression},
-        blockTransformation_{blockTransformation} {
+        blockTransformation_{std::move(blockTransformation)} {
     this->currentBlock_.reserve(blocksize_);
     AD_CONTRACT_CHECK(NumStaticCols == 0 || NumStaticCols == numCols);
   }
@@ -908,6 +964,7 @@ class CompressedExternalIdTableBase {
     resetCurrentBlock(false);
     numElementsPushed_ = 0;
     waitForFuture();
+    releaseTransformationBuffers();
     writer_.clear();
     numBlocksPushed_ = 0;
     isFirstIteration_ = true;
@@ -1042,12 +1099,26 @@ class CompressedExternalIdTableBase {
       AD_CORRECTNESS_CHECK(this->numElementsPushed_ ==
                            this->currentBlock_.size());
       blockTransformation_(this->currentBlock_);
+      releaseTransformationBuffers();
       return false;
     }
     transformAndWriteBlock(std::move(this->currentBlock_));
     resetCurrentBlock(false);
     waitForFuture();
+    releaseTransformationBuffers();
     return true;
+  }
+
+  // Free the memory that the `blockTransformation_` keeps for its next block
+  // (see `compressedExternalIdTable::HasReleaseBuffers`), at the end of the
+  // input phase.
+  //
+  // PRECONDITION: No task of the background thread is in flight.
+  void releaseTransformationBuffers() {
+    if constexpr (compressedExternalIdTable::HasReleaseBuffers<
+                      BlockTransformation>) {
+      blockTransformation_.releaseBuffers();
+    }
   }
 };
 
@@ -1218,14 +1289,25 @@ template <typename Comparator>
 BlockSorter(Comparator,
             ad_utility::SharedCancellationHandle) -> BlockSorter<Comparator>;
 
+// The block transformation of a `CompressedExternalIdTableSorter` with the
+// `Comparator`: the much faster `RowMajorBlockSorter` if the `Comparator`
+// supports it (see `rowMajorSort::hasRowMajorKeyColumns`), else the generic
+// `BlockSorter`.
+template <typename Comparator>
+using BlockSorterFor =
+    std::conditional_t<rowMajorSort::hasRowMajorKeyColumns<Comparator>,
+                       RowMajorBlockSorter<Comparator>,
+                       BlockSorter<Comparator>>;
+
 template <typename Comparator, size_t NumStaticCols>
 class CompressedExternalIdTableSorter
     : public CompressedExternalIdTableBase<NumStaticCols,
-                                           BlockSorter<Comparator>>,
+                                           BlockSorterFor<Comparator>>,
       public CompressedExternalIdTableSorterTypeErased {
  private:
+  using BlockTransformation = BlockSorterFor<Comparator>;
   using Base =
-      CompressedExternalIdTableBase<NumStaticCols, BlockSorter<Comparator>>;
+      CompressedExternalIdTableBase<NumStaticCols, BlockTransformation>;
   // The parameters and the options of a merge phase, see `prepareMergePhase`.
   struct MergePhaseSetup {
     compressedExternalIdTable::MergePhaseParameters parameters_;
@@ -1278,6 +1360,17 @@ class CompressedExternalIdTableSorter
       compressedExternalIdTable::MERGE_PHASE_SPILL_COMPRESSION;
 
  public:
+  // The memory that the sorts of the blocks currently keep for the next block,
+  // in bytes (see `RowMajorBlockSorter`). For testing.
+  size_t sortBufferBytes() const {
+    if constexpr (compressedExternalIdTable::HasReleaseBuffers<
+                      BlockTransformation>) {
+      return this->blockTransformation_.bufferBytes();
+    } else {
+      return 0;
+    }
+  }
+
   // Constructor. The sorter can be cancelled via the `cancellationHandle`,
   // which must not be `nullptr` (the default is a handle that is never
   // cancelled): the sorts of the blocks and the merge phase check it regularly
@@ -1298,11 +1391,12 @@ class CompressedExternalIdTableSorter
              memory,
              std::move(allocator),
              blocksizeCompression,
-             BlockSorter{comparator, cancellationHandle}},
+             BlockTransformation{comparator, cancellationHandle}},
         comparator_{comparator},
         cancellationHandle_{std::move(cancellationHandle)} {
     AD_CONTRACT_CHECK(cancellationHandle_ != nullptr);
     this->setAsyncPushExecutor(mergeExecutor_);
+    setBlockSortParallelism();
   }
 
   // When we have a static number of columns, then the `numCols` argument to the
@@ -1342,9 +1436,16 @@ class CompressedExternalIdTableSorter
   // PRECONDITION: No `asyncPushBlock` is in flight.
   void setMergeExecutor(ql::any_io_executor executor, size_t parallelism) {
     AD_CONTRACT_CHECK(parallelism > 0);
+    // A block that is currently being sorted in the background uses the
+    // parallelism that is changed below, so wait for it (without consuming
+    // the future, which `transformAndPushLastBlock` still needs).
+    if (this->compressAndWriteFuture_.valid()) {
+      this->compressAndWriteFuture_.wait();
+    }
     mergeExecutor_ = std::move(executor);
     mergeParallelism_ = parallelism;
     this->setAsyncPushExecutor(mergeExecutor_);
+    setBlockSortParallelism();
   }
 
   // Make this sorter do all its work in the thread that calls its member
@@ -1752,6 +1853,17 @@ class CompressedExternalIdTableSorter
                 << this->memory_.asString()
                 << ". Increasing the memory limit will speed up the merge."
                 << std::endl;
+  }
+
+  // Let the sorts of the blocks run on the merge executor with the merge
+  // parallelism, see `setMergeExecutor`, if the block transformation supports
+  // it (see `compressedExternalIdTable::HasSetParallelism`).
+  void setBlockSortParallelism() {
+    if constexpr (compressedExternalIdTable::HasSetParallelism<
+                      BlockTransformation>) {
+      this->blockTransformation_.setParallelism(mergeExecutor_,
+                                                mergeParallelism_);
+    }
   }
 };
 }  // namespace ad_utility

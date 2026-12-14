@@ -172,6 +172,11 @@ const ad_utility::MemorySize& Index::memoryLimitIndexBuilding() const {
 }
 
 // ____________________________________________________________________________
+std::optional<ad_utility::MemorySize>& Index::memoryLimitVocabularyMerge() {
+  return pimpl_->memoryLimitVocabularyMerge();
+}
+
+// ____________________________________________________________________________
 ad_utility::MemorySize& Index::parserBufferSize() {
   return pimpl_->parserBufferSize();
 }

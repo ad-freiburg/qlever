@@ -181,6 +181,7 @@ add_subdirectory(joinAlgorithms)
 add_subdirectory(libqlever)
 add_subdirectory(parallelBlockMerge)
 add_subdirectory(blockSort)
+add_subdirectory(sampleSort)
 
 # Only register tests whose libraries are built (not the case for Emscripten).
 if (TARGET benchmark)
@@ -229,6 +230,8 @@ addLinkAndDiscoverTestSerialNoLibs(ConcurrentCacheTest)
 
 # This test also seems to use the same filenames and should be fixed.
 addLinkAndDiscoverTest(FileTest)
+
+addLinkAndDiscoverTest(ConcurrentFileWriterTest)
 
 addLinkAndDiscoverTest(Simple8bTest)
 
