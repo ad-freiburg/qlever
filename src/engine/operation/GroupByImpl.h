@@ -619,9 +619,11 @@ class GroupByImpl : public Operation {
   // Check if the following is true: the `tree` represents a three variable
   // triple, that contains both `variableByWhichToSort` and
   // `variableThatMustBeContained`. (They might be the same). If this check
-  // fails, an empty optional is returned. Else the permutation corresponding
-  // to `variableByWhichToSort` is returned, for example `SPO` if the
-  // `variableByWhichToSort` is the subject of the triple.
+  // fails, an empty optional is returned. Else the first loaded permutation
+  // that starts with `variableByWhichToSort` is returned, for example `SPO` (or
+  // `SOP` if `SPO` is not loaded) if the `variableByWhichToSort` is the subject
+  // of the triple. If no such permutation is loaded (for example for the
+  // subject with only `PSO` and `POS`), an empty optional is returned.
   boost::optional<const Permutation&> getPermutationForThreeVariableTriple(
       const QueryExecutionTree& tree, const Variable& variableByWhichToSort,
       const Variable& variableThatMustBeContained) const;

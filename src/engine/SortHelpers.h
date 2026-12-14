@@ -7,14 +7,16 @@
 // You may not use this file except in compliance with the Apache 2.0 License,
 // which can be found in the `LICENSE` file at the root of the QLever project.
 
-#ifndef QLEVER_SRC_ENGINE_OPERATION_SORTHELPERS_H
-#define QLEVER_SRC_ENGINE_OPERATION_SORTHELPERS_H
+#ifndef QLEVER_SRC_ENGINE_SORTHELPERS_H
+#define QLEVER_SRC_ENGINE_SORTHELPERS_H
 
 #include <memory>
+#include <string_view>
 
 #include "backports/span.h"
 #include "engine/Result.h"
 #include "engine/operation/Operation.h"
+#include "util/StringWithAllocator.h"
 
 namespace qlever::sortHelpers {
 
@@ -26,6 +28,15 @@ bool isSortedBy(ql::span<const ColumnIndex> sortedBy,
 // Return the maximal number of rows with `numColumns` columns that fit into
 // the runtime parameter `sort-in-memory-threshold`.
 size_t maxNumRowsToSortInMemory(size_t numColumns);
+
+// Return the cache key of a `Sort` with the given `sortColumns` and a subtree
+// with the given `subtreeCacheKey` (the full cache key, including a `LIMIT`).
+// `Sort` uses this for its own cache key. Operations that can produce a sorted
+// result directly can use this, s.t. their sorted results share the cache
+// entries with an explicit `Sort` of their unsorted result.
+qlm::string makeSortCacheKey(ql::span<const ColumnIndex> sortColumns,
+                             std::string_view subtreeCacheKey,
+                             const ad_utility::AllocatorWithLimit<Id>& alloc);
 
 // Sort the rows of `input` by the `sortColumns`, using the internal order of
 // the `Id`s (see `Sort`). If the `input` has at most as many bytes as the
@@ -42,4 +53,4 @@ Result sortResult(const Operation& operation,
 
 }  // namespace qlever::sortHelpers
 
-#endif  // QLEVER_SRC_ENGINE_OPERATION_SORTHELPERS_H
+#endif  // QLEVER_SRC_ENGINE_SORTHELPERS_H

@@ -400,8 +400,8 @@ inline auto visitAnyGeometry(Visitor visitor, T&& geom) {
       return visitor(AD_FWD(geom).getCollection());
     case MULTIPOINT:
       return visitor(AD_FWD(geom).getMultiPoint());
-    default:
-      AD_FAIL();
+    default:      // LCOV_EXCL_LINE
+      AD_FAIL();  // LCOV_EXCL_LINE
   }
 }
 

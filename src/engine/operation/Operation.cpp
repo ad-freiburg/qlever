@@ -11,9 +11,10 @@
 
 #include "engine/NamedResultCache.h"
 #include "engine/QueryExecutionTree.h"
+#include "engine/ResultPrefix.h"
+#include "engine/SortHelpers.h"
 #include "engine/SpatialJoinCachedIndex.h"
 #include "engine/VariableToColumnMap.h"
-#include "engine/operation/SortHelpers.h"
 #include "global/RuntimeParameters.h"
 #include "parser/GraphPatternOperation.h"
 #include "util/Algorithm.h"
@@ -313,15 +314,8 @@ std::shared_ptr<const Result> Operation::materializeLazyResult(
     const Result& lazyResult) {
   // Set before the conversion, so it is also visible if the conversion fails.
   runtimeInfo().addDetail("lazy-result-materialized-for-parent", true);
-  IdTable idTable{getResultWidth(), allocator()};
-  LocalVocab localVocab{allocator()};
-  for (auto& pair : lazyResult.idTables()) {
-    checkCancellation();
-    idTable.insertAtEnd(pair.idTable_);
-    localVocab.mergeWith(pair.localVocab_);
-  }
-  return makeShared<const Result>(std::move(idTable), lazyResult.sortedBy(),
-                                  std::move(localVocab));
+  return makeShared<const Result>(ResultPrefix::materialize(
+      lazyResult, getResultWidth(), allocator(), cancellationChecker()));
 }
 
 // ________________________________________________________________________

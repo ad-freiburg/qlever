@@ -6,7 +6,6 @@
 
 #include "./util/LocalVocabTestHelpers.h"
 #include "engine/Result.h"
-#include "engine/ResultPrefix.h"
 #include "util/ContainersWithAllocator.h"
 #include "util/IdTableHelpers.h"
 #include "util/IndexTestHelpers.h"
@@ -824,19 +823,33 @@ TEST(Result, viewBackedSortOrderIsRespected) {
       HasSubstr("compareRowsBySortColumns"), ad_utility::Exception);
 }
 
+// Test that a `Result` can't be constructed from a `SharedLocalVocabWrapper`
+// that doesn't hold a local vocab (because it has been moved from).
+TEST(Result, assertionOnMovedFromSharedLocalVocab) {
+  Result result{makeIdTableFromVector({{1}}), sortOrder(), makeLocalVocab()};
+  auto sharedVocab = result.getSharedLocalVocab();
+  [[maybe_unused]] auto movedTo = std::move(sharedVocab);
+  EXPECT_THROW((Result{makeIdTableFromVector({{1}}), sortOrder(),
+                       std::move(sharedVocab)}),
+               ad_utility::Exception);
+}
+
+// Test that the local vocab of a lazy `Result` can't be accessed directly.
+TEST(Result, localVocabThrowsWhenActuallyLazy) {
+  Result result{[]() -> Result::Generator { co_return; }(), sortOrder()};
+  EXPECT_FALSE(result.isFullyMaterialized());
+  EXPECT_THROW(result.localVocab(), ad_utility::Exception);
+  EXPECT_THROW(result.getSharedLocalVocab(), ad_utility::Exception);
+}
+
 namespace {
 // Return a lazy `Result` that is sorted by `sortedBy` and yields `numBlocks`
-// copies of `block`, each with a local vocab that contains `word`.
+// copies of `block`, each with an empty local vocab.
 Result makeLazyResult(const IdTable& block, size_t numBlocks,
-                      const std::vector<ColumnIndex>& sortedBy,
-                      const std::string& word = "word") {
+                      const std::vector<ColumnIndex>& sortedBy) {
   std::vector<IdTableVocabPair> pairs;
   for (size_t i = 0; i < numBlocks; ++i) {
-    auto localVocab = makeLocalVocab();
-    localVocab.getIndexAndAddIfNotContained(
-        LocalVocabEntry::literalWithoutQuotes(
-            word, ad_utility::testing::getQec()->getLocalVocabContext()));
-    pairs.emplace_back(block.clone(), std::move(localVocab));
+    pairs.emplace_back(block.clone(), makeLocalVocab());
   }
   return Result{Result::LazyResult{std::move(pairs)}, sortOrder(sortedBy)};
 }
@@ -897,103 +910,9 @@ TEST(Result, shareContents) {
   EXPECT_ANY_THROW(Result::shareContents(nullptr));
 }
 
-// Test the reading of a `ResultPrefix` and the two ways of continuing with its
-// blocks.
-TEST(ResultPrefix, readAndContinue) {
-  // All blocks are equal, so they are sorted by the first column.
-  auto block = makeIdTableFromVector({{1, 7}, {1, 6}});
-  auto noop = []() {};
-  auto makeInput = [&block](size_t numBlocks) {
-    return makeLazyResult(block, numBlocks, {0});
-  };
-  auto expectedTable = [&block](size_t numBlocks) {
-    IdTable expected{2, ad_utility::makeUnlimitedAllocator<Id>()};
-    for (size_t i = 0; i < numBlocks; ++i) {
-      expected.insertAtEnd(block);
-    }
-    return expected;
-  };
-
-  // The limit can be exceeded by the size of one block.
-  for (size_t numBlocks : {0, 1, 2, 3, 5}) {
-    for (size_t maxNumRows : {0, 1, 2, 3, 4, 100}) {
-      auto input = makeInput(numBlocks);
-      ResultPrefix prefix{input, maxNumRows, noop};
-      size_t expectedNumBlocksRead = std::min(numBlocks, maxNumRows / 2 + 1);
-      EXPECT_EQ(prefix.numRows(), 2 * expectedNumBlocksRead);
-      bool fits = 2 * numBlocks <= maxNumRows;
-      EXPECT_EQ(prefix.fitsIntoLimit(maxNumRows), fits);
-      EXPECT_THAT(prefix.sortedBy(), ::testing::ElementsAre(0));
-
-      // The lazy continuation yields all the blocks of the input.
-      auto lazy = std::move(prefix).toLazyResult();
-      EXPECT_THAT(lazy.sortedBy(), ::testing::ElementsAre(0));
-      EXPECT_EQ(consume(lazy), expectedTable(numBlocks));
-    }
-  }
-
-  // Concatenating the blocks requires that the input is exhausted, and merges
-  // the local vocabs.
-  {
-    auto input = makeLazyResult(block, 2, {0}, "abc");
-    ResultPrefix prefix{input, 100, noop};
-    ASSERT_TRUE(prefix.fitsIntoLimit(100));
-    auto [table, localVocab] =
-        std::move(prefix).concatenateBlocks(2, block.getAllocator(), noop);
-    EXPECT_EQ(table, expectedTable(2));
-    EXPECT_THAT(
-        localVocab.getAllWordsForTesting(),
-        ::testing::Contains(LocalVocabEntry::literalWithoutQuotes(
-            "abc", ad_utility::testing::getQec()->getLocalVocabContext())));
-  }
-  {
-    auto input = makeInput(3);
-    ResultPrefix prefix{input, 1, noop};
-    ASSERT_FALSE(prefix.fitsIntoLimit(1));
-    EXPECT_ANY_THROW(
-        std::move(prefix).concatenateBlocks(2, block.getAllocator(), noop));
-  }
-
-  // The `remainder` and `moveBlocks` give access to the unread and the read
-  // blocks.
-  {
-    auto input = makeInput(3);
-    ResultPrefix prefix{input, 1, noop};
-    size_t numRemainingBlocks = 0;
-    for ([[maybe_unused]] auto& pair : prefix.remainder()) {
-      ++numRemainingBlocks;
-    }
-    EXPECT_EQ(numRemainingBlocks, 2);
-    EXPECT_EQ(std::move(prefix).moveBlocks().size(), 1);
-  }
-
-  // The cancellation is checked after each block.
-  {
-    auto input = makeInput(3);
-    size_t numChecks = 0;
-    ResultPrefix prefix{input, 100, [&numChecks]() { ++numChecks; }};
-    EXPECT_EQ(numChecks, 4);
-  }
-
-  // A materialized `Result` keeps the sort order and the local vocab.
-  auto expectMaterialized = [&expectedTable](const Result& result) {
-    ASSERT_TRUE(result.isFullyMaterialized());
-    EXPECT_EQ(result.idTableView(), expectedTable(3));
-    EXPECT_THAT(result.sortedBy(), ::testing::ElementsAre(0));
-    EXPECT_THAT(
-        result.localVocab().getAllWordsForTesting(),
-        ::testing::Contains(LocalVocabEntry::literalWithoutQuotes(
-            "abc", ad_utility::testing::getQec()->getLocalVocabContext())));
-  };
-  {
-    auto input = makeLazyResult(block, 3, {0}, "abc");
-    ResultPrefix prefix{input, 100, noop};
-    expectMaterialized(
-        std::move(prefix).toMaterializedResult(2, block.getAllocator(), noop));
-  }
-  {
-    auto input = makeLazyResult(block, 3, {0}, "abc");
-    expectMaterialized(
-        ResultPrefix::materialize(input, 2, block.getAllocator(), noop));
-  }
+// Test that `applyLimitOffset` requires a valid callback.
+TEST(Result, applyLimitOffsetRequiresCallback) {
+  Result result{makeIdTableFromVector({{1}}), sortOrder(), makeLocalVocab()};
+  EXPECT_THROW(result.applyLimitOffset(LimitOffsetClause{1, 0}, nullptr),
+               ad_utility::Exception);
 }
