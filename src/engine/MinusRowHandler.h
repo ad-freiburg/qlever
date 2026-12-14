@@ -15,6 +15,7 @@
 #include "index/LocalVocab.h"
 #include "util/CancellationHandle.h"
 #include "util/ChunkedForLoop.h"
+#include "util/UninitializedAllocator.h"
 
 namespace ad_utility {
 
@@ -33,7 +34,9 @@ class MinusRowHandler {
   // Pointer to the current `LocalVocab` of the left input.
   const LocalVocab* currentVocab_ = nullptr;
   // Non-matching indices of the left input, the ones to copy to the result.
-  std::vector<size_t> indexBuffer_{};
+  // The allocator leaves new elements uninitialized, so `addOptionalRows` can
+  // grow the buffer with `resize` and then write each element only once.
+  std::vector<size_t, default_init_allocator<size_t>> indexBuffer_{};
   // This callback is called with the result as an argument each time `flush()`
   // is called. It can be used to consume parts of the result early, before the
   // complete operation has finished.
@@ -120,13 +123,15 @@ class MinusRowHandler {
     indexBuffer_.push_back(rowIndexA);
   }
 
-  // Same as calling `addOptionalRow` for each element of `rowIndicesA`.
-  template <typename R>
+  // Same as calling `addOptionalRow` for each element of `rowIndicesA`, but
+  // the buffer grows only once and the rows are written without a call to
+  // `push_back` per row.
+  CPP_template(typename R)(requires ql::ranges::sized_range<R>)
   void addOptionalRows(const R& rowIndicesA) {
     AD_EXPENSIVE_CHECK(inputLeft_.has_value());
-    for (auto rowIndexA : rowIndicesA) {
-      indexBuffer_.push_back(rowIndexA);
-    }
+    const size_t oldSize = indexBuffer_.size();
+    indexBuffer_.resize(oldSize + ql::ranges::size(rowIndicesA));
+    ql::ranges::copy(rowIndicesA, indexBuffer_.begin() + oldSize);
   }
 
   // Move the result out after the last write. The function ensures, that the
