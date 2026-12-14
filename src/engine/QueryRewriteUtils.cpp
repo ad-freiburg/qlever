@@ -166,9 +166,9 @@ void rewriteFiltersWithFacts(qlm::vector<SparqlFilter>& filters,
       continue;
     }
 
-    // Split `filter` into its conjuncts. Replace a conjunct whose fact needs
-    // the definitions by an equivalent FILTER without them, which can be
-    // rewritten on its own.
+    // Split `filter` into its conjuncts. After a conjunct whose fact needs the
+    // definitions, add an equivalent FILTER without them, which is only used
+    // for the rewrite (see `SparqlFilter::isOnlyForRewrite_`).
     for (auto&& [conjunct, bound] : ::ranges::views::zip(conjuncts, bounds)) {
       // The `conjunct` is not an `&&`, so its canonical form without the
       // definitions has exactly one conjunct.
@@ -176,10 +176,10 @@ void rewriteFiltersWithFacts(qlm::vector<SparqlFilter>& filters,
           bound.has_value() &&
           !filterFacts::recognizeDistanceBound(
               filterFacts::canonicalize(conjunct.expression_)[0]);
+      result.push_back(SparqlFilter{std::move(conjunct.expression_)});
       if (needsDefinitions) {
         result.push_back(distanceBoundToFilter(bound.value()));
-      } else {
-        result.push_back(SparqlFilter{std::move(conjunct.expression_)});
+        result.back().isOnlyForRewrite_ = true;
       }
     }
   }

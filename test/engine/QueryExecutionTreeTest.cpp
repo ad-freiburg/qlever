@@ -395,3 +395,38 @@ TEST(QueryExecutionTree, constructorRequiresQecAndRootOperation) {
       QueryExecutionTree(qec, nullptr),
       ::testing::HasSubstr("Assertion `rootOperation_ != nullptr` failed."));
 }
+
+// Test that `PrintTo`, which is used by GoogleTest to print a
+// `QueryExecutionTree`, prints the descriptor of the root operation.
+TEST(QueryExecutionTree, printTo) {
+  auto qet = ad_utility::makeExecutionTree<ValuesForTesting>(
+      getQec(), makeIdTableFromVector({{3}}),
+      std::vector<std::optional<Variable>>{Variable{"?x"}});
+  EXPECT_EQ(::testing::PrintToString(*qet),
+            qet->getRootOperation()->getDescriptor());
+}
+
+// Test that `getSortedSubtreesAndJoinColumns` requires the two trees to share
+// at least one variable.
+TEST(QueryExecutionTree, getSortedSubtreesAndJoinColumnsRequiresJoinColumn) {
+  using Vars = std::vector<std::optional<Variable>>;
+  auto* qec = getQec();
+  auto left = ad_utility::makeExecutionTree<ValuesForTesting>(
+      qec, makeIdTableFromVector({{3}}), Vars{Variable{"?x"}});
+  auto right = ad_utility::makeExecutionTree<ValuesForTesting>(
+      qec, makeIdTableFromVector({{3}}), Vars{Variable{"?y"}});
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      QueryExecutionTree::getSortedSubtreesAndJoinColumns(left, right),
+      ::testing::HasSubstr("!joinCols.empty()"));
+}
+
+// Test `getVariableAndInfoByColumnIndex` for an existing and a nonexisting
+// column.
+TEST(QueryExecutionTree, getVariableAndInfoByColumnIndex) {
+  auto qet = ad_utility::makeExecutionTree<ValuesForTesting>(
+      getQec(), makeIdTableFromVector({{3, 4}}),
+      std::vector<std::optional<Variable>>{Variable{"?x"}, Variable{"?y"}});
+  EXPECT_EQ(qet->getVariableAndInfoByColumnIndex(1).first, Variable{"?y"});
+  AD_EXPECT_THROW_WITH_MESSAGE(qet->getVariableAndInfoByColumnIndex(2),
+                               ::testing::HasSubstr("varColMap.end()"));
+}
