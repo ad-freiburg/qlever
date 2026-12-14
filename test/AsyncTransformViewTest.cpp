@@ -12,12 +12,9 @@
 
 #include <atomic>
 #include <boost/asio/io_context.hpp>
-#include <boost/asio/post.hpp>
 #include <boost/asio/thread_pool.hpp>
-#include <boost/asio/use_future.hpp>
 #include <chrono>
 #include <condition_variable>
-#include <future>
 #include <memory>
 #include <mutex>
 #include <new>
@@ -27,6 +24,7 @@
 #include <thread>
 #include <vector>
 
+#include "util/ExecutorTestHelpers.h"
 #include "util/GlobalExecutor.h"
 #include "util/Random.h"
 #include "util/TestException.h"
@@ -78,8 +76,8 @@ TEST(AsyncTransformView, consumedFromAThreadOfTheExecutor) {
   boost::asio::thread_pool pool{1};
   qlever::Executor executor{pool.get_executor()};
   auto transformation = [](size_t i) { return 2 * i; };
-  auto future = boost::asio::post(
-      executor, boost::asio::use_future([executor, &transformation]() {
+  auto result = ad_utility::testing::runOnExecutorAndWait(
+      executor, [executor, &transformation]() {
         {
           AsyncTransformView view{integerRange(100u), transformation, 8,
                                   executor};
@@ -88,9 +86,7 @@ TEST(AsyncTransformView, consumedFromAThreadOfTheExecutor) {
         AsyncTransformView view{integerRange(100u), transformation, 8,
                                 executor};
         return ::ranges::to_vector(view);
-      }));
-  ASSERT_EQ(future.wait_for(timeout), std::future_status::ready);
-  auto result = future.get();
+      });
   ASSERT_EQ(result.size(), 100u);
   for (size_t i : integerRange(100u)) {
     EXPECT_EQ(result[i], 2 * i);

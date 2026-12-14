@@ -83,7 +83,7 @@ constexpr inline size_t DEFAULT_UNIQUE_BLOCK_VIEW_NUM_BLOCKS_IN_FLIGHT = 4;
 // blocks (for the index build, the external sorter), so `numBlocksInFlight`
 // times the size of a block has to be small compared to that limit.
 //
-// NOTE: The consuming thread blocks until the deduplication of the next block
+// NOTE 3: The consuming thread blocks until the deduplication of the next block
 // has finished on the pool. If it is itself a thread of the global pool, it
 // runs other tasks of the pool (in particular the deduplication) in the
 // meantime, see `AsyncTransformView`.

@@ -11,10 +11,8 @@
 #include <gtest/gtest.h>
 
 #include <atomic>
-#include <boost/asio/post.hpp>
 #include <boost/asio/strand.hpp>
 #include <boost/asio/thread_pool.hpp>
-#include <boost/asio/use_future.hpp>
 #include <chrono>
 #include <condition_variable>
 #include <future>
@@ -23,6 +21,7 @@
 #include <thread>
 #include <vector>
 
+#include "./util/ExecutorTestHelpers.h"
 #include "./util/GTestHelpers.h"
 #include "./util/TestException.h"
 #include "util/TaskQueueOnExecutor.h"
@@ -424,22 +423,21 @@ TEST(TaskQueueOnExecutor, usableFromAThreadOfTheExecutor) {
   net::thread_pool pool{1};
   qlever::Executor executor{pool.get_executor()};
   auto result =
-      net::post(executor, net::use_future([executor]() {
-                  std::atomic<size_t> numRun = 0;
-                  TaskQueueOnExecutor queue{executor, 2, "fromTheExecutor"};
-                  // More tasks than the queue keeps in flight, so `push` has to
-                  // wait for free slots.
-                  for (size_t i = 0; i < 10; ++i) {
-                    queue.push([&numRun]() { ++numRun; });
-                  }
-                  queue.waitUntilAllTasksAreDone();
-                  EXPECT_EQ(numRun.load(), 10u);
-                  auto submitted = queue.submit([]() { return 5; });
-                  queue.finish();
-                  queue.waitUntilFinished();
-                  return numRun.load() + submitted.get();
-                }));
-  ASSERT_TRUE(becomesReady(result));
-  EXPECT_EQ(result.get(), 15u);
+      ad_utility::testing::runOnExecutorAndWait(executor, [executor]() {
+        std::atomic<size_t> numRun = 0;
+        TaskQueueOnExecutor queue{executor, 2, "fromTheExecutor"};
+        // More tasks than the queue keeps in flight, so `push` has to
+        // wait for free slots.
+        for (size_t i = 0; i < 10; ++i) {
+          queue.push([&numRun]() { ++numRun; });
+        }
+        queue.waitUntilAllTasksAreDone();
+        EXPECT_EQ(numRun.load(), 10u);
+        auto submitted = queue.submit([]() { return 5; });
+        queue.finish();
+        queue.waitUntilFinished();
+        return numRun.load() + submitted.get();
+      });
+  EXPECT_EQ(result, 15u);
   pool.join();
 }

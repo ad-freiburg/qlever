@@ -122,7 +122,7 @@ class ConcurrencyLimitedExecutor {
         }));
   }
 
-  // Polling is forwarded to the underlying executor (see
+  // Forward polling to the underlying executor (see
   // `qlever::Executor::poll_one`), which makes this a pollable executor (see
   // `qlever::GetContextPoller`).
   //

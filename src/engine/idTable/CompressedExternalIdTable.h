@@ -21,7 +21,6 @@
 #include <utility>
 
 #include "backports/algorithm.h"
-#include "backports/asio.h"
 #include "engine/CallFixedSize.h"
 #include "engine/idTable/AsyncIdTablePusher.h"
 #include "engine/idTable/ExternalIdTableSorterMergeConfig.h"

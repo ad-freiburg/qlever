@@ -443,10 +443,11 @@ class Qlever : public ad_utility::NoCopyNoMove {
   // instance is populated from that blob file instead of from the on-disk
   // index, independent of `skipLoading`.
   //
-  // NOTE: Neither this constructor nor the computation of a query must be
-  // called from a thread of the executor on which the parallel work runs,
-  // because they block while waiting for work on that executor (e.g. the sorts
-  // of `IdTableUtils::sort`).
+  // NOTE: This constructor and the computation of a query wait for work on the
+  // executor on which the parallel work runs (e.g. the sorts of
+  // `IdTableUtils::sort`). When they are called from a thread of that
+  // executor, that thread runs other work of the executor in the meantime (see
+  // `util/WaitOnExecutor.h`).
   explicit Qlever(const EngineConfig& config, bool skipLoading = false);
 
   // Same as above, but the parallel work runs on the `executor`, which must

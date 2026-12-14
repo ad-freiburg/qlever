@@ -13,9 +13,7 @@
 
 #include <atomic>
 #include <boost/asio/io_context.hpp>
-#include <boost/asio/post.hpp>
 #include <boost/asio/thread_pool.hpp>
-#include <boost/asio/use_future.hpp>
 #include <chrono>
 #include <cstddef>
 #include <functional>
@@ -33,6 +31,7 @@
 #include <vector>
 
 #include "../util/AsyncTestHelpers.h"
+#include "../util/ExecutorTestHelpers.h"
 #include "../util/GTestHelpers.h"
 #include "../util/ParallelBlockMergeTestHelpers.h"
 #include "../util/TestException.h"
@@ -1237,26 +1236,24 @@ TEST(ParallelBlockMerge, rangeConsumedFromAThreadOfItsExecutor) {
   options.parallelismHint = 4;
   net::thread_pool pool{1};
   qlever::Executor executor{pool.get_executor()};
-  auto future =
-      net::post(executor, net::use_future([&runs, &options, executor]() {
-                  // Abandon a range after its first block.
-                  {
-                    auto blocks = parallelBlockMergeToRange<false>(
-                        executor, makeVectorInput(runs, 16), std::less<>{},
-                        makeInMemoryStorageFactory<SizeVec>(1), options);
-                    EXPECT_NE(blocks.begin(), blocks.end());
-                  }
-                  SizeVec result;
-                  for (const auto& block : parallelBlockMergeToRange<false>(
-                           executor, makeVectorInput(runs, 16), std::less<>{},
-                           makeInMemoryStorageFactory<SizeVec>(1), options)) {
-                    ql::ranges::copy(block, std::back_inserter(result));
-                  }
-                  return result;
-                }));
-  ASSERT_EQ(future.wait_for(std::chrono::seconds{60}),
-            std::future_status::ready);
-  EXPECT_THAT(future.get(), ::testing::ElementsAreArray(expected));
+  auto result = ad_utility::testing::runOnExecutorAndWait(
+      executor, [&runs, &options, executor]() {
+        // Abandon a range after its first block.
+        {
+          auto blocks = parallelBlockMergeToRange<false>(
+              executor, makeVectorInput(runs, 16), std::less<>{},
+              makeInMemoryStorageFactory<SizeVec>(1), options);
+          EXPECT_NE(blocks.begin(), blocks.end());
+        }
+        SizeVec result;
+        for (const auto& block : parallelBlockMergeToRange<false>(
+                 executor, makeVectorInput(runs, 16), std::less<>{},
+                 makeInMemoryStorageFactory<SizeVec>(1), options)) {
+          ql::ranges::copy(block, std::back_inserter(result));
+        }
+        return result;
+      });
+  EXPECT_THAT(result, ::testing::ElementsAreArray(expected));
   pool.join();
 }
 

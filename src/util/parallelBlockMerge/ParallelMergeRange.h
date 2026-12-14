@@ -19,7 +19,6 @@
 
 #include <absl/cleanup/cleanup.h>
 
-#include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/use_future.hpp>
 #include <cstddef>
 #include <exception>

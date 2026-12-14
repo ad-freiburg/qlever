@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "backports/algorithm.h"
+#include "util/ExecutorTestHelpers.h"
 #include "util/GTestHelpers.h"
 #include "util/HashSet.h"
 #include "util/IndexTestHelpers.h"
@@ -191,14 +192,12 @@ TEST(ComputeInParallelChunks, singleChunkRunsInCallingThread) {
 TEST(ComputeInParallelChunks, calledFromAThreadOfTheExecutor) {
   boost::asio::thread_pool pool{1};
   qlever::Executor poolExecutor{pool.get_executor()};
-  auto future =
-      boost::asio::post(poolExecutor, boost::asio::use_future([poolExecutor]() {
-                          return ad_utility::computeInParallelChunks(
-                              poolExecutor, 1000, 10, &addChunk, 4);
-                        }));
-  ASSERT_EQ(future.wait_for(std::chrono::seconds{60}),
-            std::future_status::ready);
-  expectPartitionOf(future.get(), 1000);
+  auto chunks =
+      ad_utility::testing::runOnExecutorAndWait(poolExecutor, [poolExecutor]() {
+        return ad_utility::computeInParallelChunks(poolExecutor, 1000, 10,
+                                                   &addChunk, 4);
+      });
+  expectPartitionOf(chunks, 1000);
   pool.join();
 }
 

@@ -74,8 +74,7 @@ struct Options {
   // threads instead of by an additional stage in front of the writer (both use
   // `ad_utility::removeDuplicatesFromBlock`). The view itself can't be used
   // here, because the chunks are handed their blocks one by one (the writer is
-  // a sink of the merge, not the consumer of a range), and because they run on
-  // the global thread pool, from which the view must not be consumed. Removing
+  // a sink of the merge, not the consumer of a range). Removing
   // the duplicates per chunk is correct, because the merge never splits equal
   // rows across chunks. This property is asserted by
   // `BoundaryConsolidator::addChunkResult`.

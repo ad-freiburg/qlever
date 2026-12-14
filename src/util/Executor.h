@@ -58,20 +58,6 @@ struct GetContextPoller<
 };
 
 namespace executorDetail {
-// The `ContextPoller` for an execution context of type `Context` that has a
-// `get_executor()` whose result has a `running_in_this_thread()`.
-// `pollOneImpl(Context&)` runs at most one ready handler of the context.
-template <typename Context, size_t (*pollOneImpl)(Context&)>
-ContextPoller makeContextPoller(Context& context) {
-  return {&context,
-          [](void* ctx) { return pollOneImpl(*static_cast<Context*>(ctx)); },
-          [](void* ctx) {
-            return static_cast<Context*>(ctx)
-                ->get_executor()
-                .running_in_this_thread();
-          }};
-}
-
 // Run at most one ready handler of the `scheduler`, which implements both the
 // `boost::asio::thread_pool` and the `boost::asio::io_context`, in the calling
 // thread.
@@ -117,26 +103,6 @@ inline size_t pollOneScheduler(boost::asio::detail::scheduler& scheduler) {
   return numHandlers;
 }
 
-// Run at most one ready handler of the `ioContext` in the calling thread, see
-// `pollOneScheduler`.
-inline size_t pollOneIoContext(boost::asio::io_context& ioContext) {
-  static_assert(std::is_same_v<boost::asio::detail::io_context_impl,
-                               boost::asio::detail::scheduler>);
-  return pollOneScheduler(
-      boost::asio::use_service<boost::asio::detail::scheduler>(ioContext));
-}
-
-// Run at most one ready handler of the `pool` in the calling thread, see
-// `pollOneScheduler`.
-//
-// NOTE: `boost::asio::thread_pool` has no public `poll_one()`, but it is
-// implemented by the same `scheduler` as the `io_context`, which is a service
-// of the pool.
-inline size_t pollOneThreadPool(boost::asio::thread_pool& pool) {
-  return pollOneScheduler(
-      boost::asio::use_service<boost::asio::detail::scheduler>(pool));
-}
-
 // Return the execution context of an asio executor.
 template <typename E>
 auto& contextOf(const E& executor) {
@@ -146,51 +112,51 @@ auto& contextOf(const E& executor) {
   return executor.context();
 #endif
 }
+
+// The `GetContextPoller` for the executors of the asio execution context
+// `Context`, which is a `boost::asio::thread_pool` or a
+// `boost::asio::io_context`. Both are implemented by a `scheduler`, which is a
+// service of the context (`boost::asio::thread_pool` has no public
+// `poll_one()`, so we poll the `scheduler` directly, see `pollOneScheduler`).
+template <typename Context>
+struct ContextPollerOfAsioContext {
+  static_assert(std::is_same_v<boost::asio::detail::io_context_impl,
+                               boost::asio::detail::scheduler>);
+  template <typename E>
+  static ContextPoller get(const E& executor) {
+    Context& context = contextOf(executor);
+    return {&context,
+            [](void* ctx) {
+              return pollOneScheduler(
+                  boost::asio::use_service<boost::asio::detail::scheduler>(
+                      *static_cast<Context*>(ctx)));
+            },
+            [](void* ctx) {
+              return static_cast<Context*>(ctx)
+                  ->get_executor()
+                  .running_in_this_thread();
+            }};
+  }
+};
 }  // namespace executorDetail
 
 // The executors of `boost::asio::thread_pool` and `boost::asio::io_context`.
 #if BOOST_VERSION >= 107400
 template <typename Allocator, auto Bits>
 struct GetContextPoller<
-    boost::asio::thread_pool::basic_executor_type<Allocator, Bits>> {
-  static ContextPoller get(
-      const boost::asio::thread_pool::basic_executor_type<Allocator, Bits>&
-          executor) {
-    return executorDetail::makeContextPoller<
-        boost::asio::thread_pool, &executorDetail::pollOneThreadPool>(
-        executorDetail::contextOf(executor));
-  }
-};
+    boost::asio::thread_pool::basic_executor_type<Allocator, Bits>>
+    : executorDetail::ContextPollerOfAsioContext<boost::asio::thread_pool> {};
 template <typename Allocator, auto Bits>
 struct GetContextPoller<
-    boost::asio::io_context::basic_executor_type<Allocator, Bits>> {
-  static ContextPoller get(
-      const boost::asio::io_context::basic_executor_type<Allocator, Bits>&
-          executor) {
-    return executorDetail::makeContextPoller<boost::asio::io_context,
-                                             &executorDetail::pollOneIoContext>(
-        executorDetail::contextOf(executor));
-  }
-};
+    boost::asio::io_context::basic_executor_type<Allocator, Bits>>
+    : executorDetail::ContextPollerOfAsioContext<boost::asio::io_context> {};
 #else
 template <>
-struct GetContextPoller<boost::asio::thread_pool::executor_type> {
-  static ContextPoller get(
-      const boost::asio::thread_pool::executor_type& executor) {
-    return executorDetail::makeContextPoller<
-        boost::asio::thread_pool, &executorDetail::pollOneThreadPool>(
-        executorDetail::contextOf(executor));
-  }
-};
+struct GetContextPoller<boost::asio::thread_pool::executor_type>
+    : executorDetail::ContextPollerOfAsioContext<boost::asio::thread_pool> {};
 template <>
-struct GetContextPoller<boost::asio::io_context::executor_type> {
-  static ContextPoller get(
-      const boost::asio::io_context::executor_type& executor) {
-    return executorDetail::makeContextPoller<boost::asio::io_context,
-                                             &executorDetail::pollOneIoContext>(
-        executorDetail::contextOf(executor));
-  }
-};
+struct GetContextPoller<boost::asio::io_context::executor_type>
+    : executorDetail::ContextPollerOfAsioContext<boost::asio::io_context> {};
 #endif
 
 // A strand is pollable if its inner executor is. Polling runs the handlers of
@@ -205,7 +171,7 @@ struct GetContextPoller<boost::asio::strand<Inner>,
   }
 };
 
-// `true` if the executor type `E` is pollable, see `GetContextPoller`.
+// This is `true` if the executor type `E` is pollable, see `GetContextPoller`.
 template <typename E, typename = void>
 constexpr bool isPollableExecutor = false;
 template <typename E>
@@ -241,9 +207,6 @@ constexpr bool isPollableExecutor<
 class Executor : public ql::any_io_executor {
  private:
   ContextPoller poller_;
-
-  Executor(ql::any_io_executor executor, ContextPoller poller)
-      : ql::any_io_executor{std::move(executor)}, poller_{poller} {}
 
  public:
   Executor() = default;
@@ -299,6 +262,9 @@ class Executor : public ql::any_io_executor {
 #endif
 
  private:
+  Executor(ql::any_io_executor executor, ContextPoller poller)
+      : ql::any_io_executor{std::move(executor)}, poller_{poller} {}
+
   const ql::any_io_executor& base() const { return *this; }
 };
 

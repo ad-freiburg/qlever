@@ -275,8 +275,8 @@ inline std::exception_ptr closeAndWaitForHelpers(
 // actually started. That way this function completes even if none of the
 // threads of the executor ever becomes available, so that (unlike the blocking
 // functions of `TaskQueueOnExecutor`) it can safely be called from a thread
-// that the threads of the executor are (indirectly) waiting for, and from the
-// threads of the executor themselves.
+// that the threads of the executor are (indirectly) waiting for. Like those, it
+// can also be called from the threads of the executor themselves.
 template <typename RunTask>
 void runIndexedTasksOnExecutor(const qlever::Executor& executor,
                                size_t numThreads, size_t numTasks,

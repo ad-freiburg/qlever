@@ -23,12 +23,14 @@
 #include <condition_variable>
 #include <future>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <type_traits>
 #include <vector>
 
 #include "util/ConcurrencyLimitedExecutor.h"
 #include "util/Executor.h"
+#include "util/ExecutorTestHelpers.h"
 #include "util/FairShareExecutor.h"
 #include "util/WaitOnExecutor.h"
 
@@ -37,27 +39,23 @@ using namespace std::chrono_literals;
 using qlever::Executor;
 
 namespace {
-// Run `function` on the `executor` and return its result. Fail the test if it
-// does not complete within a generous timeout, which is how a deadlock shows
-// up.
-template <typename Function>
-auto runOn(const Executor& executor, Function function) {
-  auto future = net::post(executor, net::use_future(std::move(function)));
-  EXPECT_EQ(future.wait_for(60s), std::future_status::ready)
-      << "The task on the executor did not complete, probably a deadlock";
-  return future.get();
-}
+using ad_utility::testing::runOnExecutorAndWait;
 
-// From a task on the `executor`, post another task to the same `executor` and
-// wait for it via `getFutureOnExecutor`, and return the result of the inner
-// task. With an executor that has only a single thread, this deadlocks unless
-// the waiting thread polls the executor.
-int waitForInnerTask(const Executor& executor) {
-  return runOn(executor, [executor]() {
-    EXPECT_TRUE(executor.running_in_this_thread());
-    auto inner = net::post(executor, net::use_future([]() { return 42; }));
-    return ad_utility::getFutureOnExecutor(executor, std::move(inner));
-  });
+// From a task on the `waiting` executor, post another task to the `inner`
+// executor (by default the same one) and wait for it via
+// `getFutureOnExecutor`, and return the result of the inner task. With an
+// executor that has only a single thread, this deadlocks unless the waiting
+// thread polls the executor.
+int waitForInnerTask(const Executor& waiting,
+                     std::optional<Executor> inner = std::nullopt,
+                     int value = 42) {
+  return runOnExecutorAndWait(
+      waiting, [waiting, inner = inner.value_or(waiting), value]() {
+        EXPECT_TRUE(waiting.running_in_this_thread());
+        auto future =
+            net::post(inner, net::use_future([value]() { return value; }));
+        return ad_utility::getFutureOnExecutor(waiting, std::move(future));
+      });
 }
 }  // namespace
 
@@ -100,18 +98,18 @@ TEST(Executor, runningInThisThread) {
   net::thread_pool pool{2};
   Executor executor{pool.get_executor()};
   EXPECT_FALSE(executor.running_in_this_thread());
-  EXPECT_TRUE(runOn(
+  EXPECT_TRUE(runOnExecutorAndWait(
       executor, [executor]() { return executor.running_in_this_thread(); }));
   // A strand runs in the threads of its inner executor.
   Executor strand{net::make_strand(executor)};
   EXPECT_FALSE(strand.running_in_this_thread());
-  EXPECT_TRUE(
-      runOn(executor, [strand]() { return strand.running_in_this_thread(); }));
+  EXPECT_TRUE(runOnExecutorAndWait(
+      executor, [strand]() { return strand.running_in_this_thread(); }));
   // Another pool is not running in the threads of this pool.
   net::thread_pool otherPool{1};
   Executor other{otherPool.get_executor()};
-  EXPECT_FALSE(
-      runOn(executor, [other]() { return other.running_in_this_thread(); }));
+  EXPECT_FALSE(runOnExecutorAndWait(
+      executor, [other]() { return other.running_in_this_thread(); }));
 
   net::io_context ioContext;
   Executor io{ioContext.get_executor()};
@@ -137,8 +135,8 @@ TEST(Executor, pollOneIoContext) {
   EXPECT_EQ(numRun, 2);
 }
 
-// Same as the previous test, but for a `thread_pool`, all of whose threads are
-// busy, so that only the polling thread can run the handlers.
+// Test the same as the previous test, but for a `thread_pool`, all of whose
+// threads are busy, so that only the polling thread can run the handlers.
 TEST(Executor, pollOneThreadPool) {
   net::thread_pool pool{2};
   Executor executor{pool.get_executor()};
@@ -187,30 +185,24 @@ TEST(WaitOnExecutor, waitForFutureFromThePool) {
   Executor executor{pool.get_executor()};
   EXPECT_EQ(waitForInnerTask(executor), 42);
   // A nested wait: the inner task itself waits for another task.
-  EXPECT_EQ(runOn(executor,
-                  [executor]() {
-                    auto inner = net::post(
-                        executor, net::use_future([executor]() {
-                          auto innermost = net::post(
-                              executor, net::use_future([]() { return 7; }));
-                          return ad_utility::getFutureOnExecutor(
-                              executor, std::move(innermost));
-                        }));
-                    return ad_utility::getFutureOnExecutor(executor,
-                                                           std::move(inner));
-                  }),
-            7);
+  EXPECT_EQ(
+      runOnExecutorAndWait(
+          executor,
+          [executor]() {
+            auto inner =
+                net::post(executor, net::use_future([executor]() {
+                            auto innermost = net::post(
+                                executor, net::use_future([]() { return 7; }));
+                            return ad_utility::getFutureOnExecutor(
+                                executor, std::move(innermost));
+                          }));
+            return ad_utility::getFutureOnExecutor(executor, std::move(inner));
+          }),
+      7);
   // Also for a strand on the pool, as long as the inner task is not on the
   // same strand.
   Executor strand{net::make_strand(executor)};
-  EXPECT_EQ(
-      runOn(strand,
-            [strand, executor]() {
-              auto inner =
-                  net::post(executor, net::use_future([]() { return 5; }));
-              return ad_utility::getFutureOnExecutor(strand, std::move(inner));
-            }),
-      5);
+  EXPECT_EQ(waitForInnerTask(strand, executor, 5), 5);
   pool.join();
 }
 
@@ -224,7 +216,7 @@ TEST(WaitOnExecutor, waitForOperationsInThePrivateQueue) {
     net::thread_pool pool{numThreads};
     Executor executor{pool.get_executor()};
     auto postAndWait = [executor](auto postOrDefer) {
-      return runOn(executor, [executor, postOrDefer]() {
+      return runOnExecutorAndWait(executor, [executor, postOrDefer]() {
         std::vector<std::future<int>> futures;
         for (int i = 0; i < 10; ++i) {
           std::promise<int> promise;
@@ -245,7 +237,7 @@ TEST(WaitOnExecutor, waitForOperationsInThePrivateQueue) {
     EXPECT_EQ(postAndWait(post), 45);
     EXPECT_EQ(postAndWait(defer), 45);
     // The pool is still running.
-    EXPECT_EQ(runOn(executor, []() { return 1; }), 1);
+    EXPECT_EQ(runOnExecutorAndWait(executor, []() { return 1; }), 1);
     pool.join();
   }
 }
@@ -268,22 +260,24 @@ TEST(WaitOnExecutor, waitForFutureVariants) {
   ad_utility::waitForFutureOnExecutor(executor, shared);
   EXPECT_EQ(shared.get(), 4);
   // An exception of the task is rethrown.
-  EXPECT_THROW(runOn(executor,
-                     [executor]() {
-                       ad_utility::getFutureOnExecutor(
-                           executor,
-                           net::post(executor, net::use_future([]() {
-                                       throw std::runtime_error{"inner"};
-                                     })));
-                     }),
-               std::runtime_error);
+  EXPECT_THROW(
+      runOnExecutorAndWait(executor,
+                           [executor]() {
+                             ad_utility::getFutureOnExecutor(
+                                 executor,
+                                 net::post(executor, net::use_future([]() {
+                                             throw std::runtime_error{"inner"};
+                                           })));
+                           }),
+      std::runtime_error);
   // A deferred future is run by the waiting thread.
-  EXPECT_EQ(runOn(executor,
-                  [executor]() {
-                    return ad_utility::getFutureOnExecutor(
-                        executor,
-                        std::async(std::launch::deferred, []() { return 9; }));
-                  }),
+  EXPECT_EQ(runOnExecutorAndWait(executor,
+                                 [executor]() {
+                                   return ad_utility::getFutureOnExecutor(
+                                       executor,
+                                       std::async(std::launch::deferred,
+                                                  []() { return 9; }));
+                                 }),
             9);
   pool.join();
 }
@@ -310,7 +304,7 @@ TEST(WaitOnExecutor, waitOnConditionVariable) {
   }
   // From the thread of the pool, the waiting thread runs the task that changes
   // the `value` itself.
-  EXPECT_TRUE(runOn(executor, [&]() {
+  EXPECT_TRUE(runOnExecutorAndWait(executor, [&]() {
     net::post(executor, [&]() {
       std::lock_guard lock{mutex};
       value = 2;
@@ -351,15 +345,7 @@ TEST(WaitOnExecutor, fairShareExecutor) {
   // task of another client.
   Executor limited = ad_utility::makeFairShareClientExecutor(
       executor, ad_utility::FairShareClass::Background, 1);
-  EXPECT_EQ(
-      runOn(limited,
-            [limited, executor]() {
-              EXPECT_TRUE(limited.running_in_this_thread());
-              auto inner =
-                  net::post(executor, net::use_future([]() { return 6; }));
-              return ad_utility::getFutureOnExecutor(limited, std::move(inner));
-            }),
-      6);
+  EXPECT_EQ(waitForInnerTask(limited, executor, 6), 6);
   pool.join();
 }
 

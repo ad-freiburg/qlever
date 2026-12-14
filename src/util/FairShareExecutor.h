@@ -325,8 +325,8 @@ class FairShareExecutor {
     scheduler_->submit(client_, AD_FWD(function));
   }
 
-  // The poller of the scheduler (see `FairScheduler::pollOne`), which makes
-  // this a pollable executor (see `qlever::GetContextPoller`).
+  // Return the poller of the scheduler (see `FairScheduler::pollOne`), which
+  // makes this a pollable executor (see `qlever::GetContextPoller`).
   qlever::ContextPoller poller() const { return scheduler_->poller(); }
 
   // See `qlever::Executor::poll_one` and `FairScheduler::pollOne`.

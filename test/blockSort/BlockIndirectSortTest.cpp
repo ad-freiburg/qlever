@@ -17,7 +17,6 @@
 #include <atomic>
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/io_context.hpp>
-#include <boost/asio/post.hpp>
 #include <boost/asio/thread_pool.hpp>
 #include <boost/asio/use_future.hpp>
 #include <cstddef>
@@ -33,6 +32,7 @@
 #include <vector>
 
 #include "../util/AllocatorTestHelpers.h"
+#include "../util/ExecutorTestHelpers.h"
 #include "../util/GTestHelpers.h"
 #include "../util/TestException.h"
 #include "backports/algorithm.h"
@@ -428,13 +428,9 @@ TEST(BlockIndirectSort, parallelSortFromAThreadOfTheExecutor) {
     std::mt19937_64 gen{13};
     auto keys = makeKeys(Shape::Random, 200'000, gen);
     auto values = Uint32Values::fromKeys(keys);
-    auto done =
-        net::post(executor, net::use_future([&values, executor]() {
-                    blockIndirectSort(values, std::less<>{}, 8, executor);
-                  }));
-    ASSERT_EQ(done.wait_for(std::chrono::seconds{60}),
-              std::future_status::ready);
-    done.get();
+    ad_utility::testing::runOnExecutorAndWait(executor, [&values, executor]() {
+      blockIndirectSort(values, std::less<>{}, 8, executor);
+    });
     ql::ranges::sort(keys);
     EXPECT_EQ(Uint32Values::toKeys(values), keys);
     pool.join();
