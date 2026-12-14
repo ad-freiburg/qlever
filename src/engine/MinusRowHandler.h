@@ -120,6 +120,15 @@ class MinusRowHandler {
     indexBuffer_.push_back(rowIndexA);
   }
 
+  // Same as calling `addOptionalRow` for each element of `rowIndicesA`.
+  template <typename R>
+  void addOptionalRows(const R& rowIndicesA) {
+    AD_EXPENSIVE_CHECK(inputLeft_.has_value());
+    for (auto rowIndexA : rowIndicesA) {
+      indexBuffer_.push_back(rowIndexA);
+    }
+  }
+
   // Move the result out after the last write. The function ensures, that the
   // `flush()` is called before doing so.
   IdTable&& resultTable() && {

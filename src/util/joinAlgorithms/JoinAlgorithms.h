@@ -1081,9 +1081,7 @@ struct BlockZipperJoinImplCRTP {
         for (const auto& lBlock : blocksLeft) {
           compatibleRowAction_.setOnlyLeftInputForOptionalJoin(
               lBlock.fullBlock());
-          for (size_t i : lBlock.getIndexRange()) {
-            compatibleRowAction_.addOptionalRow(i);
-          }
+          compatibleRowAction_.addOptionalRows(lBlock.getIndexRange());
         }
       }
     }
@@ -1421,9 +1419,7 @@ struct BlockZipperJoinImplCRTP {
     auto& currentBlocksLeft = leftSide_.currentBlocks_;
     for (auto& block : currentBlocksLeft) {
       compatibleRowAction_.setOnlyLeftInputForOptionalJoin(block.fullBlock());
-      for (size_t idx : block.getIndexRange()) {
-        compatibleRowAction_.addOptionalRow(idx);
-      }
+      compatibleRowAction_.addOptionalRows(block.getIndexRange());
     }
 
     auto& it1 = leftSide_.it_;
@@ -1431,9 +1427,8 @@ struct BlockZipperJoinImplCRTP {
     while (it1 != end1) {
       auto& block = *it1;
       compatibleRowAction_.setOnlyLeftInputForOptionalJoin(block);
-      for (size_t idx : ad_utility::integerRange(block.size())) {
-        compatibleRowAction_.addOptionalRow(idx);
-      }
+      compatibleRowAction_.addOptionalRows(
+          ad_utility::integerRange(block.size()));
       // We need to manually flush, because the `block` is captured by reference
       // and might not be valid anymore after increasing the iterator.
       compatibleRowAction_.flush();
@@ -1562,9 +1557,7 @@ struct BlockZipperJoinImplCRTP {
   void matchLeftUndefValuesWithNothing() {
     for (const auto& lBlock : leftSide_.undefBlocks_) {
       compatibleRowAction_.setOnlyLeftInputForOptionalJoin(lBlock.fullBlock());
-      for (size_t i : lBlock.getIndexRange()) {
-        compatibleRowAction_.addOptionalRow(i);
-      }
+      compatibleRowAction_.addOptionalRows(lBlock.getIndexRange());
       compatibleRowAction_.flush();
     }
   }

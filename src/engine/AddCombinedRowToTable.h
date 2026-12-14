@@ -361,6 +361,27 @@ class AddCombinedRowToIdTable {
     }
   }
 
+  // Same as calling `addOptionalRow` for each element of `rowIndicesA`, but
+  // the counter of the next row stays in a local variable. With a call per row
+  // the CPU has to wait for the store of `nextIndex_` from the previous call.
+  CPP_template(typename R)(requires sizedRangeOfUnsigned<R>)
+  void addOptionalRows(const R& rowIndicesA) {
+    AD_EXPENSIVE_CHECK(inputLeftAndRight_.has_value());
+    const size_t bufferSize = bufferSize_;
+    size_t nextIndex = nextIndex_;
+    for (auto rowIndexA : rowIndicesA) {
+      optionalIndexBuffer_.push_back(
+          TargetIndexAndRowIndex{nextIndex, rowIndexA});
+      ++nextIndex;
+      if (nextIndex >= bufferSize) {
+        nextIndex_ = nextIndex;
+        flush();
+        nextIndex = nextIndex_;
+      }
+    }
+    nextIndex_ = nextIndex;
+  }
+
   // Write the buffered rows, and let the `rowFilter_` (if there is one) append
   // the rows it held back. By calling this, the caller promises that none of
   // the left rows from the previous calls to `addRow(s)` and `addOptionalRow`

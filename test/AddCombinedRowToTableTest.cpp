@@ -98,6 +98,31 @@ TEST_P(RowAdderTest, AddRows) {
 }
 
 // _______________________________________________________________________________
+TEST_P(RowAdderTest, AddOptionalRows) {
+  auto [bufferSize, keepJoinColumns] = GetParam();
+  auto left = makeIdTableFromVector({{3, 4}, {7, 8}, {7, 10}, {14, 11}});
+  auto right = makeIdTableFromVector({{7, 14, 0}, {33, 5, 3}});
+  auto result = makeIdTableFromVector({});
+  size_t numColsResult = keepJoinColumns ? 4 : 3;
+  result.setNumColumns(numColsResult);
+  auto adder = ad_utility::AddCombinedRowToIdTable(
+      1, left.asStaticView<0>(), right.asStaticView<0>(), std::move(result),
+      std::make_shared<ad_utility::CancellationHandle<>>(), keepJoinColumns,
+      bufferSize);
+  adder.addRow(1, 0);
+  adder.setOnlyLeftInputForOptionalJoin(left);
+  // With the small buffer sizes the rows of one call go over a `flush`.
+  adder.addOptionalRows(ql::views::iota(2u, 4u));
+  adder.addOptionalRows(ql::views::iota(0u, 0u));
+  adder.addOptionalRows(ql::views::iota(0u, 1u));
+
+  auto expected = makeIdTableFromVector(
+      {{7, 8, 14, 0}, {7, 10, U, U}, {14, 11, U, U}, {3, 4, U, U}});
+  auto expectedUndefined = std::vector<size_t>{0, 0, 3, 3};
+  testAdder(adder, expected, expectedUndefined, 1, keepJoinColumns);
+}
+
+// _______________________________________________________________________________
 TEST_P(RowAdderTest, AddRowsZeroColumns) {
   auto [bufferSize, keepJoinColumns] = GetParam();
   auto left = makeIdTableFromVector({{3}, {3}, {3}, {7}});
