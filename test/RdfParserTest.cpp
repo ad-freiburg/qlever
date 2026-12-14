@@ -288,9 +288,11 @@ TEST(RdfParserTest, prefixedName) {
   }
 }
 
-// A `.` directly after a prefixed name in object position ends the statement,
-// for both the standard-compliant and the relaxed parser.
+// Test that a `.` directly after a prefixed name in object position ends the
+// statement, for both the standard-compliant and the relaxed parser.
 TEST(RdfParserTest, dotDirectlyAfterPrefixedName) {
+  // Two statements without whitespace before the final `.`, the second with a
+  // `.` inside the local name of the object.
   std::string input =
       "@prefix ex: <http://x/> .\n"
       "ex:a ex:b ex:c.\n"
@@ -301,6 +303,8 @@ TEST(RdfParserTest, dotDirectlyAfterPrefixedName) {
                    iri("<http://x/c>"), defaultGraph},
       TurtleTriple{iri("<http://x/d>"), iri("<http://x/e>"),
                    iri("<http://x/f.g>"), defaultGraph});
+
+  // Both parsers yield the same two triples.
   Re2Parser re2Parser{encodedIriManager()};
   EXPECT_THAT(parseAllTriples(re2Parser, input), expected);
   CtreParser ctreParser{encodedIriManager()};
