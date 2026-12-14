@@ -206,8 +206,7 @@ TEST(LocaleManagerTest, getPrefixesCoveringExtensions) {
     // But not "й", as U+0306 cannot be reordered before its U+0306, and not
     // "é", as "e" starts no partial contraction.
     EXPECT_THAT(prefixes("Б\xd0\xb9"), ElementsAre("Б\xd0\xb9"));
-    std::string_view cafe = "Caf\xc3\xa9";  // codespell-ignore
-    EXPECT_THAT(prefixes(cafe), ElementsAre(cafe));
+    EXPECT_THAT(prefixes("Caf\xc3\xa9"), ElementsAre("Caf\xc3\xa9"));
     EXPECT_THAT(prefixes("ab\xcc\x81"), ElementsAre("ab"));
     // A partial contraction with a `prefix_` of two code points: Kannada
     // U+0CC6 U+0CC2 of the contraction U+0CC6 U+0CC2 U+0CD5.
