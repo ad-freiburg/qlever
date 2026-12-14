@@ -1248,6 +1248,19 @@ TEST(IndexRebuilder, serverIntegration) {
                          (indexName + ".meta-data.json")));
   EXPECT_FALSE(fs::exists("serverIntegration.tmp"));
 
+  // Rebuild with `rebuild-target-dir`. The new index stays in that directory
+  // and can be loaded from there, and the current index is not moved.
+  auto requestTarget =
+      makeRebuildRequest("&rebuild-target-dir=serverIntegration.target");
+  auto responseTarget = performRequest(requestTarget).get();
+  EXPECT_EQ(responseTarget.base().result(), boost::beast::http::status::ok);
+  EXPECT_TRUE(fs::exists(indexName + ".meta-data.json"));
+  EXPECT_EQ(dirsWithPrefix("previous.").size(), 1u);
+  qlever::EngineConfig targetConfig;
+  targetConfig.baseName_ =
+      (fs::path{"serverIntegration.target"} / indexName).string();
+  EXPECT_NO_THROW(qlever::Qlever{targetConfig});
+
   // The directory for the old index must be empty or non-existing.
   auto request4 =
       makeRebuildRequest("&rebuild-previous-index-dir=serverIntegration.old");
@@ -1264,7 +1277,14 @@ TEST(IndexRebuilder, serverIntegration) {
   auto request6 = makeRebuildRequest("&rebuild-tmp-dir=..%2Fother");
   expectRequestFailsWith(request6, ::testing::HasSubstr("not a subdirectory"));
 
-  // These three rebuilds threw after they had started. The cleanup in
+  // With `rebuild-target-dir`, there is no temporary directory and no
+  // directory for the old index.
+  auto request7 = makeRebuildRequest(
+      "&rebuild-target-dir=serverIntegration.target2"
+      "&rebuild-tmp-dir=serverIntegration.tmp");
+  expectRequestFailsWith(request7, ::testing::HasSubstr("cannot be combined"));
+
+  // Three of these rebuilds threw after they had started. The cleanup in
   // `rebuildIndexUnlessInProgress` cleared the ID, which the log would
   // otherwise report forever.
   EXPECT_FALSE(indexRebuildIdTracker->currentId().has_value());
@@ -1305,15 +1325,26 @@ TEST(IndexRebuilder, serverIntegrationDroppedStateWarnings) {
   Server server{4321, 1, "accessToken", config};
 
   auto [cleanup, logStream] = setGlobalLoggingStreamToStringStream();
-  auto request = ad_utility::testing::makeGetRequest(
-      "/?cmd=rebuild-index&access-token=accessToken"
+  auto performRequest = [&threadPool, &server](std::string_view parameters) {
+    auto request = ad_utility::testing::makeGetRequest(absl::StrCat(
+        "/?cmd=rebuild-index&access-token=accessToken", parameters));
+    return net::co_spawn(
+               threadPool,
+               serverTestHelpers::ServerForTesting::process(server, request),
+               net::use_future)
+        .get();
+  };
+
+  // A rebuild with `rebuild-target-dir` drops nothing, so it does not warn.
+  auto responseTarget =
+      performRequest("&rebuild-target-dir=droppedState.target");
+  EXPECT_EQ(responseTarget.base().result(), boost::beast::http::status::ok);
+  EXPECT_THAT(logStream.str(),
+              ::testing::Not(::testing::HasSubstr("no longer")));
+
+  auto response = performRequest(
       "&rebuild-tmp-dir=droppedState.tmp"
       "&rebuild-previous-index-dir=droppedState.old");
-  auto response = net::co_spawn(threadPool,
-                                serverTestHelpers::ServerForTesting::process(
-                                    server, request),
-                                net::use_future)
-                      .get();
   EXPECT_EQ(response.base().result(), boost::beast::http::status::ok);
 
   EXPECT_THAT(logStream.str(),
