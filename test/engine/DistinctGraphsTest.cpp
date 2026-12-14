@@ -90,7 +90,7 @@ TEST(DistinctGraphs, isDeterministic) {
 
 // _____________________________________________________________________________
 TEST(DistinctGraphs, getCostEstimate) {
-  // The cost estimate is the number of blocks of the SPO permutation (two
+  // The cost estimate is the number of blocks of the PSO permutation (two
   // for this input with the block size of the test index).
   {
     auto dg = makeDistinctGraphs(
@@ -240,4 +240,21 @@ TEST(DistinctGraphs, makeAllGraphsUsesValuesForAWhitelist) {
   // so the graphs are not looked up in the index. The order of the hash set is
   // unspecified, so the values are sorted to keep the cache key deterministic.
   EXPECT_EQ(tree->getCacheKey(), "VALUES (?g) { (<g1>) (<g2>) }");
+}
+
+// Test that with only PSO and POS, the distinct graphs are the same as with
+// all permutations.
+TEST(DistinctGraphs, onlyPsoAndPos) {
+  TestIndexConfig config{
+      "<a> <p> <b> <g1> . <a> <p> <c> <g2> . <b> <q> <c> <g1> . "
+      "<c> <q> <c> ."};
+  config.indexType = qlever::Filetype::NQuad;
+  for (bool includeDefaultGraph : {false, true}) {
+    auto rows = ad_utility::testing::expectSameResultWithOnlyPsoAndPos(
+        config, [includeDefaultGraph](QueryExecutionContext* qec) {
+          return std::make_shared<DistinctGraphs>(qec, Variable{"?g"},
+                                                  includeDefaultGraph);
+        });
+    EXPECT_EQ(rows.size(), includeDefaultGraph ? 3u : 2u);
+  }
 }

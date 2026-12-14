@@ -17,7 +17,7 @@
 #include "rdfTypes/GeometryInfo.h"
 #include "rdfTypes/Literal.h"
 #include "rdfTypes/LiteralOrIri.h"
-#include "util/ParsedUri.h"
+#include "util/ParsedIri.h"
 
 using namespace sparqlExpression::detail;
 
@@ -64,7 +64,7 @@ auto idToStringAndType(Id id, EvaluationContextPtr context) {
 // _____________________________________________________________________________
 NumericValue NumericValueGetter::operator()(
     ValueId id, const sparqlExpression::EvaluationContext*) const {
-  switch (id.getDatatype()) {
+  switch (id.getDatatype()) {  // LCOV_EXCL_BR_LINE
     case Datatype::Double:
       return id.getDouble();
     case Datatype::Int:
@@ -87,13 +87,13 @@ NumericValue NumericValueGetter::operator()(
     case Datatype::SecondaryVocabIndex:
       return NotNumeric{};
   }
-  AD_FAIL();
-}
+  AD_FAIL();  // LCOV_EXCL_LINE
+}  // LCOV_EXCL_LINE
 
 // _____________________________________________________________________________
 NumericOrDateValue NumericOrDateValueGetter::operator()(
     ValueId id, const sparqlExpression::EvaluationContext*) const {
-  switch (id.getDatatype()) {
+  switch (id.getDatatype()) {  // LCOV_EXCL_BR_LINE
     case Datatype::Double:
       return id.getDouble();
     case Datatype::Int:
@@ -115,14 +115,14 @@ NumericOrDateValue NumericOrDateValueGetter::operator()(
     case Datatype::SecondaryVocabIndex:
       return NotNumeric{};
   }
-  AD_FAIL();
-}
+  AD_FAIL();  // LCOV_EXCL_LINE
+}  // LCOV_EXCL_LINE
 
 // _____________________________________________________________________________
 auto EffectiveBooleanValueGetter::operator()(
     ValueId id, const EvaluationContext* context) const -> Result {
   using enum Result;
-  switch (id.getDatatype()) {
+  switch (id.getDatatype()) {  // LCOV_EXCL_BR_LINE
     case Datatype::Double: {
       auto d = id.getDouble();
       return (d != 0.0 && !std::isnan(d)) ? True : False;
@@ -157,8 +157,8 @@ auto EffectiveBooleanValueGetter::operator()(
     case Datatype::GeoPoint:
       return True;
   }
-  AD_FAIL();
-}
+  AD_FAIL();  // LCOV_EXCL_LINE
+}  // LCOV_EXCL_LINE
 
 // ____________________________________________________________________________
 std::optional<std::string> StringValueGetter::operator()(
@@ -307,7 +307,7 @@ bool IsValidValueGetter::operator()(
 // _____________________________________________________________________________
 IntDoubleStr ToNumericValueGetter::operator()(
     ValueId id, [[maybe_unused]] const EvaluationContext* context) const {
-  switch (id.getDatatype()) {
+  switch (id.getDatatype()) {  // LCOV_EXCL_BR_LINE
     // A triple term cannot be cast to a numeric or boolean literal, the
     // `monostate` becomes an undefined expression result.
     case Datatype::TripleTermIndex:
@@ -336,8 +336,8 @@ IntDoubleStr ToNumericValueGetter::operator()(
         return std::monostate{};
       }
   }
-  AD_FAIL();
-}
+  AD_FAIL();  // LCOV_EXCL_LINE
+}  // LCOV_EXCL_LINE
 
 // _____________________________________________________________________________
 IntDoubleStr ToNumericValueGetter::operator()(
@@ -469,7 +469,7 @@ template struct EnumValueGetter<&ad_utility::SourceCrsType::iriToCrsType,
 std::optional<ad_utility::GeoPointOrWkt> GeoPointOrWktValueGetter::operator()(
     ValueId id, const EvaluationContext* context) const {
   using enum Datatype;
-  switch (id.getDatatype()) {
+  switch (id.getDatatype()) {  // LCOV_EXCL_BR_LINE
     case GeoPoint:
       return id.getGeoPoint();
     case VocabIndex:
@@ -491,8 +491,8 @@ std::optional<ad_utility::GeoPointOrWkt> GeoPointOrWktValueGetter::operator()(
       return std::nullopt;
   }
 
-  AD_FAIL();
-}
+  AD_FAIL();  // LCOV_EXCL_LINE
+}  // LCOV_EXCL_LINE
 
 //______________________________________________________________________________
 std::optional<ad_utility::GeoPointOrWkt> GeoPointOrWktValueGetter::operator()(
@@ -511,7 +511,7 @@ CPP_template(typename T, typename ValueGetter)(
 T getValue(ValueId id, const sparqlExpression::EvaluationContext* context,
            ValueGetter& valueGetter) {
   using enum Datatype;
-  switch (id.getDatatype()) {
+  switch (id.getDatatype()) {  // LCOV_EXCL_BR_LINE
     case LocalVocabIndex:
     case EncodedVal:
     case VocabIndex:
@@ -533,8 +533,8 @@ T getValue(ValueId id, const sparqlExpression::EvaluationContext* context,
         return std::nullopt;
       }
   }
-  AD_FAIL();
-}
+  AD_FAIL();  // LCOV_EXCL_LINE
+}  // LCOV_EXCL_LINE
 
 //_____________________________________________________________________________
 sparqlExpression::IdOrLiteralOrIri IriOrUriValueGetter::operator()(
@@ -572,14 +572,29 @@ std::optional<std::string> LanguageTagValueGetter::operator()(
 //______________________________________________________________________________
 sparqlExpression::IdOrLiteralOrIri IriOrUriValueGetter::operator()(
     const LiteralOrIri& litOrIri, const EvaluationContext*) const {
-  return LiteralOrIri{
-      litOrIri.isIri()
-          ? litOrIri.getIri()
-          : Iri::fromIrirefWithoutBrackets(litOrIri.getLiteral().getContent())};
+  if (litOrIri.isIri()) {
+    return LiteralOrIri{litOrIri.getIri()};
+  }
+  auto content = litOrIri.getLiteral().getContent();
+  // An argument that contains an angle bracket is an error, which yields
+  // `UNDEF`. For example, `IRI("a")` becomes `<a>`, but `IRI("<a>")` would
+  // become `<<a>>`.
+  //
+  // NOTE: Angle brackets can never be part of an IRI. They are excluded by the
+  // IRI grammar of RFC 3987 (section 2.2) and by the `IRIREF` production of
+  // SPARQL and Turtle, because they delimit an IRI. QLever also cannot
+  // represent such an IRI (its internal representation of an IRI is the string
+  // with the enclosing angle brackets). Other characters that are not allowed
+  // in an IRI (like spaces) are kept as they are, see
+  // `qlever::util::ParsedIri`.
+  if (content.find_first_of("<>") != std::string_view::npos) {
+    return Id::makeUndefined();
+  }
+  return LiteralOrIri{Iri::fromIrirefWithoutBrackets(content)};
 }
 
 //______________________________________________________________________________
-[[noreturn]] std::optional<qlever::util::ParsedUri> ParsedUriGetter::operator()(
+[[noreturn]] std::optional<qlever::util::ParsedIri> ParsedIriGetter::operator()(
     ValueId, const EvaluationContext*) const {
   // The base IRI argument of `IriOrUriExpression` is always an `IriExpression`
   // which evaluates to a `LocalVocabEntry`, never a `ValueId`. This overload
@@ -588,14 +603,14 @@ sparqlExpression::IdOrLiteralOrIri IriOrUriValueGetter::operator()(
 }
 
 //______________________________________________________________________________
-std::optional<qlever::util::ParsedUri> ParsedUriGetter::operator()(
+std::optional<qlever::util::ParsedIri> ParsedIriGetter::operator()(
     const LiteralOrIri& litOrIri, const EvaluationContext*) const {
   AD_CORRECTNESS_CHECK(litOrIri.isIri());
   const auto& iri = litOrIri.getIri();
   if (iri.empty()) {
     return std::nullopt;
   }
-  return qlever::util::ParsedUri{iri.getContent()};
+  return qlever::util::ParsedIri{iri.getContent()};
 }
 
 //______________________________________________________________________________
@@ -621,7 +636,7 @@ std::optional<RequestedInfo> GeometryInfoValueGetter<CPP_sfinae_args(
     RequestedInfo)>::operator()(ValueId id,
                                 const EvaluationContext * context) const {
   using enum Datatype;
-  switch (id.getDatatype()) {
+  switch (id.getDatatype()) {  // LCOV_EXCL_BR_LINE
     case EncodedVal:
     case LocalVocabIndex:
     case VocabIndex:
@@ -654,8 +669,8 @@ std::optional<RequestedInfo> GeometryInfoValueGetter<CPP_sfinae_args(
     case Undefined:
       return std::nullopt;
   }
-  AD_FAIL();
-}
+  AD_FAIL();  // LCOV_EXCL_LINE
+}  // LCOV_EXCL_LINE
 
 //______________________________________________________________________________
 CPP_template_out_def(typename RequestedInfo)(
@@ -754,7 +769,7 @@ template struct TypeErasedValueGetter<CRSTypeValueGetter>;
 template struct TypeErasedValueGetter<GeoPointOrWktValueGetter>;
 template struct TypeErasedValueGetter<LanguageTagValueGetter>;
 template struct TypeErasedValueGetter<IriOrUriValueGetter>;
-template struct TypeErasedValueGetter<ParsedUriGetter>;
+template struct TypeErasedValueGetter<ParsedIriGetter>;
 template struct TypeErasedValueGetter<
     GeometryInfoValueGetter<ad_utility::GeometryInfo>>;
 template struct TypeErasedValueGetter<

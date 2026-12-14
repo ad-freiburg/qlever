@@ -47,7 +47,6 @@
 #include "engine/operation/Join.h"
 #include "engine/operation/Load.h"
 #include "engine/operation/Minus.h"
-#include "engine/operation/MultiColumnJoin.h"
 #include "engine/operation/NeutralElementOperation.h"
 #include "engine/operation/NeutralOptional.h"
 #include "engine/operation/OptionalJoin.h"
@@ -261,11 +260,9 @@ SubtreePlanVec QueryPlanner::createExecutionTrees(ParsedQuery& pq,
   }
 
   AD_CONTRACT_CHECK(!lastRow.empty());
-  if (pq._rootGraphPattern._optional) {
-    for (auto& plan : lastRow) {
-      plan.type = SubtreePlan::OPTIONAL;
-    }
-  }
+  AD_CORRECTNESS_CHECK(!pq._rootGraphPattern._optional,
+                       "The root graph pattern of a query is never OPTIONAL, "
+                       "only the children of an OPTIONAL clause are");
 
   checkCancellation();
 
@@ -318,33 +315,28 @@ SubtreePlanVec QueryPlanner::optimize(
   // candidates. Do one last pass over them.
   optimizer.optimizeCommutatively();
   auto& candidatePlans = optimizer.candidatePlans_;
+  AD_CORRECTNESS_CHECK(
+      candidatePlans.size() == 1,
+      "optimizeCommutatively always leaves exactly one row of candidates");
 
-  // it might be, that we have not yet applied all the filters
-  // (it might be, that the last join was optional and introduced new variables)
-  if (!candidatePlans.empty()) {
-    if (candidatePlans[0].empty()) {
-      // This happens if either graph pattern is an empty group,
-      // or it only consists of a MINUS clause (which then has no effect).
-      // The neutral element can potentially still get filtered out.
-      candidatePlans[0] =
-          singlePlanVec(makeSubtreePlan<NeutralElementOperation>(_qec));
-    }
-    applyRemainingFilters(candidatePlans[0], optimizer.filtersAndSubst_,
-                          variablesOfLeftSideOfOptional);
-    applyTextLimitsIfPossible(
-        candidatePlans[0],
-        TextLimitVec{rootPattern->textLimits_.begin(),
-                     rootPattern->textLimits_.end(), allocator()},
-        true);
-    checkCancellation();
+  // If there are no candidates, use the neutral element (the graph pattern is
+  // an empty group or consists only of a MINUS clause, which has no effect).
+  // The neutral element can potentially still get filtered out.
+  if (candidatePlans[0].empty()) {
+    candidatePlans[0] =
+        singlePlanVec(makeSubtreePlan<NeutralElementOperation>(_qec));
   }
 
-  AD_CONTRACT_CHECK(candidatePlans.size() == 1 || candidatePlans.empty());
-  if (candidatePlans.empty()) {
-    // this case is needed e.g. if we have the empty graph pattern due to a
-    // pattern trick
-    return SubtreePlanVec{allocator()};
-  }
+  // Apply the filters and text limits that have not been applied yet (the last
+  // join might have been an OPTIONAL join that introduced new variables).
+  applyRemainingFilters(candidatePlans[0], optimizer.filtersAndSubst_,
+                        variablesOfLeftSideOfOptional);
+  applyTextLimitsIfPossible(
+      candidatePlans[0],
+      TextLimitVec{rootPattern->textLimits_.begin(),
+                   rootPattern->textLimits_.end(), allocator()},
+      true);
+  checkCancellation();
   return candidatePlans[0];
 }
 
@@ -375,9 +367,17 @@ void QueryPlanner::applyRemainingFilters(
     //
     // NOTE: A FILTER of the condition can already be part of a plan if
     // `applyFiltersIfPossible` has replaced it by a `SpatialJoin`. Such a plan
-    // gets neither the FILTER as part of its condition nor a warning, and it
-    // evaluates the FILTER on the content of the group, like before the
-    // condition was determined.
+    // doesn't get the FILTER as part of its condition, and it evaluates the
+    // FILTER on the content of the group, like before the condition was
+    // determined. The other plans evaluate it on the joined rows, so the result
+    // may depend on the chosen plan. Therefore, such a plan gets a warning,
+    // which only reaches the user if this plan is chosen.
+    //
+    // If the runtime parameter `optional-join-condition-enabled` is not set and
+    // such a plan is chosen, the user also gets the warning from
+    // `applyOptionalJoinConditionToGroup` for the condition of the other plans.
+    // It names the parameter, although the parameter doesn't change how this
+    // plan evaluates the FILTER.
     //
     // This only happens if the variable of the left side occurs in the group,
     // but might be UNDEF there (for example, from `VALUES ?y { <a> UNDEF }`).
@@ -386,17 +386,30 @@ void QueryPlanner::applyRemainingFilters(
     // other one, and plans with an incomplete `SpatialJoin` never reach the
     // final row of the dynamic programming.
     //
-    // TODO<ninofrey> Such a plan should at least get the warning, and once the
-    // `OptionalJoin` evaluates the condition, the FILTER must not be applied
-    // in the group as well.
+    // TODO<ninofrey> Don't replace a FILTER that uses a variable of the left
+    // side which might be UNDEF in the group by a `SpatialJoin`, so that all
+    // plans evaluate it on the joined rows.
     for (auto& plan : plans) {
+      std::vector<sparqlExpression::SparqlExpressionPimpl> conditionFilters;
       for (const auto& [i, filterAndSubst] :
            ::ranges::views::enumerate(filters)) {
-        if (((idsOfConditionFilters >> i) & 1) != 0 &&
-            ((plan._idsOfIncludedFilters >> i) & 1) == 0) {
-          plan.optionalJoinCondition_.push_back(
-              filterAndSubst.filter_.expression_);
+        if (((idsOfConditionFilters >> i) & 1) == 0) {
+          continue;
         }
+        const auto& expression = filterAndSubst.filter_.expression_;
+        if (((plan._idsOfIncludedFilters >> i) & 1) == 0) {
+          conditionFilters.push_back(expression);
+        } else {
+          plan._qet->getRootOperation()->addWarning(
+              qlever::queryPlanner::getOptionalJoinConditionWarning(
+                  expression, variablesOfLeftSide, makeIsAlwaysDefined(plan),
+                  qlever::queryPlanner::ConditionInGroupReason::SpatialJoin));
+        }
+      }
+      if (!conditionFilters.empty()) {
+        plan.optionalJoinCondition_ =
+            sparqlExpression::SparqlExpressionPimpl::makeConjunction(
+                conditionFilters);
       }
     }
   }
@@ -1220,8 +1233,8 @@ ParsedQuery::GraphPattern QueryPlanner::seedFromPropertyPath(
             return seedFromNegated(left, children, right);
           case SEQUENCE:
             return seedFromSequence(left, children, right);
-          default:
-            AD_FAIL();
+          default:      // LCOV_EXCL_LINE
+            AD_FAIL();  // LCOV_EXCL_LINE
         }
       },
       [this, &left, &right](const PropertyPath& basePath, size_t min,
@@ -2563,24 +2576,33 @@ SubtreePlanVec QueryPlanner::createJoinCandidates(
     return candidates;
   }
 
-  if (a.type == SubtreePlan::MINUS) {
-    AD_THROW(
-        "MINUS can only appear after"
-        " another graph pattern.");
-  }
-
-  // This case shouldn't happen. If the first pattern is OPTIONAL, it
-  // is made non optional earlier. If a minus occurs after an optional
+  // This case shouldn't happen. If the first pattern is OPTIONAL or MINUS, it
+  // is made non optional (or ignored) earlier, see
+  // `handleUnconnectedMinusOrOptional`. If a minus occurs after an optional
   // further into the query that optional should be resolved by now.
-  AD_CONTRACT_CHECK(a.type != SubtreePlan::OPTIONAL);
+  AD_CORRECTNESS_CHECK(a.type != SubtreePlan::OPTIONAL &&
+                       a.type != SubtreePlan::MINUS);
   if (b.type == SubtreePlan::MINUS) {
     return singlePlanVec(makeSubtreePlan<Minus>(_qec, a._qet, b._qet));
   }
 
   // OPTIONAL JOINS are not symmetric!
   if (b.type == SubtreePlan::OPTIONAL) {
-    // Join the two optional columns using an optional join
-    return singlePlanVec(makeSubtreePlan<OptionalJoin>(_qec, a._qet, b._qet));
+    // Join the two optional columns using an optional join, which evaluates
+    // the condition of the OPTIONAL (see `applyRemainingFilters`). Without the
+    // runtime parameter, `handleUnconnectedMinusOrOptional` has already applied
+    // the condition to the group, so `b` must not have one anymore.
+    AD_CORRECTNESS_CHECK(
+        !b.optionalJoinCondition_.has_value() ||
+            getRuntimeParameter<
+                &RuntimeParameters::optionalJoinConditionEnabled_>(),
+        "The condition of an OPTIONAL is passed to the `OptionalJoin` "
+        "although the runtime parameter `optional-join-condition-enabled` is "
+        "not set.");
+    qlever::queryPlanner::throwIfConditionContainsExists(
+        b.optionalJoinCondition_);
+    return singlePlanVec(makeSubtreePlan<OptionalJoin>(
+        _qec, a._qet, b._qet, true, b.optionalJoinCondition_));
   }
 
   if (auto opt = createJoinWithPathSearch(a, b, jcs)) {
@@ -2600,28 +2622,19 @@ SubtreePlanVec QueryPlanner::createJoinCandidates(
     candidates.push_back(std::move(plan));
   }
 
-  if (jcs.size() >= 2) {
-    // If there are two or more join columns use a multiColumnJoin.
-    SubtreePlan plan = makeSubtreePlan<MultiColumnJoin>(_qec, a._qet, b._qet);
-    mergeSubtreePlanIds(plan, a, b);
-    candidates.push_back(plan);
-    return candidates;
-  }
-
-  // CASE: JOIN ON ONE COLUMN ONLY.
-
   // Check if one of the two operations is a HAS_PREDICATE_SCAN.
   // If the join column corresponds to the has-predicate scan's
   // subject column we can use a specialized join that avoids
   // loading the full has-predicate predicate.
-  if (auto opt = createJoinWithHasPredicateScan(a, b, jcs)) {
-    candidates.push_back(std::move(opt.value()));
+  if (jcs.size() == 1) {
+    if (auto opt = createJoinWithHasPredicateScan(a, b, jcs)) {
+      candidates.push_back(std::move(opt.value()));
+    }
   }
 
   // "NORMAL" CASE:
-  // The join class takes care of sorting the subtrees if necessary
-  SubtreePlan plan =
-      makeSubtreePlan<Join>(_qec, a._qet, b._qet, jcs[0][0], jcs[0][1]);
+  // The join class takes care of sorting the subtrees if necessary.
+  SubtreePlan plan = makeSubtreePlan<Join>(_qec, a._qet, b._qet, jcs);
   mergeSubtreePlanIds(plan, a, b);
   candidates.push_back(std::move(plan));
 
@@ -2645,7 +2658,8 @@ auto QueryPlanner::createSpatialJoin(const SubtreePlan& a, const SubtreePlan& b,
     -> std::optional<SubtreePlan> {
   auto [aIs, bIs] = checkSpatialJoin(a, b);
 
-  // Exactly one of the inputs must be a SpatialJoin.
+  // Exactly one of the inputs must be a SpatialJoin that is not yet
+  // constructed (see `checkSpatialJoin`).
   if (aIs == bIs) {
     return std::nullopt;
   }
@@ -2655,10 +2669,10 @@ auto QueryPlanner::createSpatialJoin(const SubtreePlan& a, const SubtreePlan& b,
 
   std::shared_ptr<Operation> op = spatialSubtreePlan._qet->getRootOperation();
   auto spatialJoin = static_cast<SpatialJoin*>(op.get());
-
-  if (spatialJoin->isConstructed()) {
-    return std::nullopt;
-  }
+  AD_CORRECTNESS_CHECK(
+      !spatialJoin->isConstructed(),
+      "checkSpatialJoin only selects a SpatialJoin whose children are not yet "
+      "set");
 
   if (jcs.size() > 1) {
     // If a spatial join operation substitutes a geometric relation filter,
@@ -3278,23 +3292,26 @@ QueryPlanner::GraphPatternPlanner::getVariablesOfPreviousPatterns() const {
 // _____________________________________________________________________________
 void QueryPlanner::GraphPatternPlanner::applyOptionalJoinConditionToGroup(
     SubtreePlanVec& candidates,
-    const ad_utility::HashSet<Variable>& variablesOfLeftSideOfOptional) {
-  // All plans have the same condition (up to the case in the NOTE in
-  // `applyRemainingFilters`), so the warnings are created for the first one
-  // only.
-  AD_CORRECTNESS_CHECK(!candidates.empty());
-  const auto& firstPlan = candidates.front();
-  for (const auto& expression : firstPlan.optionalJoinCondition_) {
+    const ad_utility::HashSet<Variable>& variablesOfLeftSideOfOptional,
+    qlever::queryPlanner::ConditionInGroupReason reason) {
+  // All plans that have a condition have the same one (a plan without one is
+  // the case in the NOTE in `applyRemainingFilters`), so the warning is created
+  // for the first of them only.
+  auto firstPlanWithCondition =
+      ql::ranges::find_if(candidates, [](const SubtreePlan& plan) {
+        return plan.optionalJoinCondition_.has_value();
+      });
+  if (firstPlanWithCondition != candidates.end()) {
     planner_.warnings_.push_back(
         qlever::queryPlanner::getOptionalJoinConditionWarning(
-            expression, variablesOfLeftSideOfOptional,
-            makeIsAlwaysDefined(firstPlan)));
+            firstPlanWithCondition->optionalJoinCondition_.value(),
+            variablesOfLeftSideOfOptional,
+            makeIsAlwaysDefined(*firstPlanWithCondition), reason));
   }
   for (auto& plan : candidates) {
-    for (const auto& expression :
-         std::exchange(plan.optionalJoinCondition_, {})) {
-      SubtreePlan newPlan =
-          makeSubtreePlan<Filter>(qec_, plan._qet, expression);
+    if (auto condition = std::exchange(plan.optionalJoinCondition_, {})) {
+      SubtreePlan newPlan = makeSubtreePlan<Filter>(
+          qec_, plan._qet, std::move(condition.value()));
       mergeSubtreePlanIds(newPlan, newPlan, plan);
       newPlan.type = plan.type;
       plan = std::move(newPlan);
@@ -3303,10 +3320,8 @@ void QueryPlanner::GraphPatternPlanner::applyOptionalJoinConditionToGroup(
 }
 
 // _____________________________________________________________________________
-template <typename Variables>
 bool QueryPlanner::GraphPatternPlanner::handleUnconnectedMinusOrOptional(
-    SubtreePlanVec& candidates, const Variables& variables,
-    bool isGraphVariableInScopeOnBothSidesOfMinus) {
+    SubtreePlanVec& candidates, bool isGraphVariableInScopeOnBothSidesOfMinus) {
   using enum SubtreePlan::Type;
   auto type = candidates[0].type;
   if (type != MINUS && type != OPTIONAL) {
@@ -3327,11 +3342,22 @@ bool QueryPlanner::GraphPatternPlanner::handleUnconnectedMinusOrOptional(
       !isGraphVariableInScopeOnBothSidesOfMinus) {
     previousVariables.erase(graphVariable.value());
   }
-  bool areVariablesUnconnected =
-      ql::ranges::none_of(variables, [&previousVariables](const Variable& var) {
+  bool areVariablesUnconnected = ql::ranges::none_of(
+      candidates[0]._qet->getVariableColumns() | ql::views::keys,
+      [&previousVariables](const Variable& var) {
         return previousVariables.contains(var);
       });
   if (!areVariablesUnconnected) {
+    // A connected OPTIONAL is joined with an `OptionalJoin`, which only
+    // evaluates the condition if the runtime parameter is set. Otherwise, the
+    // condition is applied to the group with a warning.
+    if (type == OPTIONAL &&
+        !getRuntimeParameter<
+            &RuntimeParameters::optionalJoinConditionEnabled_>()) {
+      applyOptionalJoinConditionToGroup(
+          candidates, previousVariables,
+          qlever::queryPlanner::ConditionInGroupReason::ParameterNotSet);
+    }
     return false;
   }
   // A MINUS clause that doesn't share any variable with the preceding
@@ -3343,6 +3369,15 @@ bool QueryPlanner::GraphPatternPlanner::handleUnconnectedMinusOrOptional(
         "remove all results whenever the pattern of the MINUS clause matches.");
     return true;
   }
+  // There is no `OptionalJoin`, which could evaluate the condition of the
+  // OPTIONAL, so the condition is applied to the group with a warning.
+  //
+  // TODO<ninofrey> Evaluate the condition on all pairs of a row of the
+  // preceding patterns and a row of the OPTIONAL, as the SPARQL standard
+  // requires.
+  applyOptionalJoinConditionToGroup(
+      candidates, previousVariables,
+      qlever::queryPlanner::ConditionInGroupReason::NoSharedVariable);
   // An OPTIONAL clause that doesn't share any variable with the preceding
   // patterns behaves as if it is joined with the neutral element.
   //
@@ -3366,20 +3401,27 @@ void QueryPlanner::GraphPatternPlanner::visitGroupOptionalOrMinus(
 
   // Optionals that occur before any of their variables have been bound,
   // actually behave like ordinary (Group)GraphPatterns.
-  // TODO<RobinTF> The candidates can differ in their internal variables (e.g.
-  // the bounding box columns of a `SpatialJoin`), so taking the variables of
-  // the first candidate (here and in `getVariablesOfPreviousPatterns`) is not
-  // clean. This should be fixed.
-  auto variables = candidates[0]._qet->getVariableColumns() | ql::views::keys;
-
   bool specialCaseHandled = handleUnconnectedMinusOrOptional(
-      candidates, variables, isGraphVariableInScopeOnBothSidesOfMinus);
+      candidates, isGraphVariableInScopeOnBothSidesOfMinus);
 
   // All variables seen so far are considered bound and cannot appear as the
   // RHS of a BIND operation. This is also true for variables from OPTIONALs
   // and MINUS clauses (this used to be a bug in an old version of the code).
+  //
+  // NOTE: The variables are only taken from the `candidates` now, because
+  // `handleUnconnectedMinusOrOptional` may have replaced the candidates of an
+  // OPTIONAL by plans that apply its condition to the group. These plans have
+  // the same variables, but a replaced plan may already be destroyed, together
+  // with its `VariableToColumnMap` (for example, if the new `Filter` replaced
+  // its child by a prefiltered index scan).
+  //
+  // TODO<RobinTF> The candidates can differ in their internal variables (e.g.
+  // the bounding box columns of a `SpatialJoin`), so taking the variables of
+  // the first candidate (here, in `handleUnconnectedMinusOrOptional`, and in
+  // `getVariablesOfPreviousPatterns`) is not clean. This should be fixed.
   ql::ranges::for_each(
-      variables, [this](const Variable& var) { boundVariables_.insert(var); });
+      candidates[0]._qet->getVariableColumns() | ql::views::keys,
+      [this](const Variable& var) { boundVariables_.insert(var); });
 
   if (specialCaseHandled) {
     return;
@@ -3521,10 +3563,6 @@ void QueryPlanner::GraphPatternPlanner::graphPatternOperationVisitor(Arg& arg) {
       for (auto& c : candidates) {
         c.type = SubtreePlan::OPTIONAL;
       }
-      // TODO<ninofrey> Pass the condition to the `OptionalJoin`, which has to
-      // evaluate it on the joined rows.
-      applyOptionalJoinConditionToGroup(candidates,
-                                        variablesOfLeftSideOfOptional.value());
     }
     visitGroupOptionalOrMinus(std::move(candidates));
     if (datasetBackup.has_value()) {
