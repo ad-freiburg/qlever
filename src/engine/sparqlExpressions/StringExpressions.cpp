@@ -39,6 +39,7 @@ NARY_EXPRESSION(StrExpressionImpl, 1, FV<StrImpl, StringValueGetter>);
 class StrExpression : public StrExpressionImpl {
   using StrExpressionImpl::StrExpressionImpl;
   bool isStrExpression() const override { return true; }
+  QL_DEFINE_NARY_EXPRESSION_CLONE_IMPL(StrExpression)
 };
 
 // IRI or URI

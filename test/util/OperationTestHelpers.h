@@ -5,12 +5,16 @@
 #ifndef QLEVER_OPERATIONTESTHELPERS_H
 #define QLEVER_OPERATIONTESTHELPERS_H
 
+#include <absl/functional/function_ref.h>
+
 #include <chrono>
 #include <initializer_list>
+#include <memory>
 #include <vector>
 
 #include "./AllocatorTestHelpers.h"
 #include "./GTestHelpers.h"
+#include "./IndexTestHelpers.h"
 #include "engine/QueryExecutionTree.h"
 #include "engine/operation/Operation.h"
 #include "util/ContainersWithAllocator.h"
@@ -26,6 +30,36 @@ inline constexpr auto colIndices =
        const qlever::Allocator<ColumnIndex>& allocator = makeAllocator()) {
       return qlm::vector<ColumnIndex>{columns, allocator};
     };
+
+// Build the test index of the `config` twice, once with all six permutations
+// and once with only PSO and POS (see `TestIndexConfig::loadAllPermutations`),
+// create an operation for each of them via `makeOperation`, and expect that
+// both operations compute the same rows (in arbitrary order). Return these
+// rows, such that the caller can check that the test is not trivial. Use this
+// to test the fallbacks of operations that prefer other permutations.
+inline std::vector<std::vector<Id>> expectSameResultWithOnlyPsoAndPos(
+    TestIndexConfig config,
+    absl::FunctionRef<std::shared_ptr<Operation>(QueryExecutionContext*)>
+        makeOperation,
+    ad_utility::source_location loc = AD_CURRENT_SOURCE_LOC()) {
+  auto trace = generateLocationTrace(loc);
+  auto computeRows = [&makeOperation](QueryExecutionContext* qec) {
+    Result result = makeOperation(qec)->computeResultOnlyForTesting();
+    std::vector<std::vector<Id>> rows;
+    for (const auto& row : result.idTableView()) {
+      rows.emplace_back(row.begin(), row.end());
+    }
+    return rows;
+  };
+  // The patterns can only be built with all six permutations.
+  config.usePatterns = false;
+  config.loadAllPermutations = true;
+  auto expected = computeRows(getQec(config));
+  config.loadAllPermutations = false;
+  auto actual = computeRows(getQec(std::move(config)));
+  EXPECT_THAT(actual, ::testing::UnorderedElementsAreArray(expected));
+  return actual;
+}
 }  // namespace ad_utility::testing
 
 class StallForeverOperation : public Operation {

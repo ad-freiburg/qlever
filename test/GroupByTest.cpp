@@ -2417,6 +2417,90 @@ TEST_F(GroupByOptimizations, computeGroupByForFullIndexScanWithLimitAndOffset) {
   }
 }
 
+// Test that with only PSO and POS, the shortcut for a `COUNT(DISTINCT ...)`
+// over a full index scan is only applied if a permutation that starts with the
+// counted variable is loaded.
+TEST_F(GroupByOptimizations,
+       computeGroupByForSingleIndexScanWithOnlyPsoAndPos) {
+  TestIndexConfig config{turtleInput};
+  config.loadAllPermutations = false;
+  config.usePatterns = false;
+  auto* qecPsoPos = getQec(config);
+  auto xyzScan = makeExecutionTree<IndexScan>(qecPsoPos, Permutation::Enum::PSO,
+                                              xyzTriple);
+  auto countDistinct = [](const Variable& variable) {
+    return std::vector<Alias>{
+        Alias{makeCountPimpl(variable, true), Variable{"?count"}}};
+  };
+  auto shortcut = [&](const Variable& variable) {
+    return GroupByImpl(qecPsoPos, emptyVariables, countDistinct(variable),
+                       xyzScan)
+        .computeGroupByForSingleIndexScan();
+  };
+
+  // Neither SPO nor SOP (resp. neither OSP nor OPS) is loaded, so the shortcut
+  // is disabled for the subject and the object.
+  EXPECT_EQ(shortcut(varX), std::nullopt);
+  EXPECT_EQ(shortcut(varZ), std::nullopt);
+
+  // POS and PSO start with the predicate, so the shortcut is applied. The
+  // test index has the three predicates `<label>`, `<is-a>`, and `<is>`.
+  EXPECT_THAT(shortcut(varY), optionalHasTable({{I(3)}}));
+}
+
+// Test that with only PSO and POS, the `GROUP BY` shortcut for a full index
+// scan is only applied if a permutation that starts with the grouped variable
+// is loaded, and that the result is the same as with all permutations.
+TEST_F(GroupByOptimizations, computeGroupByForFullIndexScanWithOnlyPsoAndPos) {
+  TestIndexConfig config{turtleInput};
+  config.loadAllPermutations = false;
+  config.usePatterns = false;
+  auto* qecPsoPos = getQec(config);
+  auto xyzScan = makeExecutionTree<IndexScan>(qecPsoPos, Permutation::Enum::PSO,
+                                              xyzTriple);
+  auto countX = [] {
+    return std::vector<Alias>{
+        Alias{makeCountPimpl(Variable{"?x"}), Variable{"?count"}}};
+  };
+  // Neither SPO nor SOP is loaded, so the shortcut is disabled.
+  EXPECT_EQ(GroupByImpl(qecPsoPos, variablesOnlyX, countX(), xyzScan)
+                .computeGroupByForFullIndexScan(),
+            std::nullopt);
+  // POS and PSO start with the predicate, so the shortcut is applied.
+  EXPECT_NE(GroupByImpl(qecPsoPos, variablesOnlyY, countX(), xyzScan)
+                .computeGroupByForFullIndexScan(),
+            std::nullopt);
+
+  // Like the query planner, use a scan that is sorted by the grouped variable
+  // if such a permutation is loaded (then the shortcut applies), and an
+  // explicitly sorted scan of PSO otherwise.
+  using P = Permutation;
+  std::array cases{std::pair{varX, P::SPO}, std::pair{varY, P::POS},
+                   std::pair{varZ, P::OSP}};
+  for (const auto& [groupByVariable, sortedPermutation] : cases) {
+    auto rows = expectSameResultWithOnlyPsoAndPos(
+        config,
+        [&groupByVariable, sortedPermutation, &countX,
+         this](QueryExecutionContext* qec) -> std::shared_ptr<Operation> {
+          std::shared_ptr<QueryExecutionTree> child;
+          if (qec->getIndex().getImpl().firstLoadedPermutation(
+                  {sortedPermutation}) != nullptr) {
+            child =
+                makeExecutionTree<IndexScan>(qec, sortedPermutation, xyzTriple);
+          } else {
+            auto scan = makeExecutionTree<IndexScan>(qec, P::PSO, xyzTriple);
+            auto column = scan->getVariableColumn(groupByVariable);
+            child = makeExecutionTree<Sort>(qec, std::move(scan),
+                                            colIndices({column}));
+          }
+          return std::make_shared<GroupByImpl>(
+              qec, std::vector<Variable>{groupByVariable}, countX(),
+              std::move(child));
+        });
+    EXPECT_THAT(rows, ::testing::Not(::testing::IsEmpty()));
+  }
+}
+
 namespace {
 // A helper function to set up expression trees in the following test.
 template <typename ExprT>
@@ -2766,6 +2850,9 @@ class SetOfIntervalsExpression : public SparqlExpression {
 
  private:
   ql::span<Ptr> childrenImpl() override { return {}; }
+  Ptr cloneImpl(ExpressionCloneContext&) const override {
+    return std::make_unique<SetOfIntervalsExpression>();
+  }
 };
 
 // _____________________________________________________________________________
@@ -2787,6 +2874,9 @@ class AggregationFunctionWithVector : public SparqlExpression {
 
  private:
   ql::span<Ptr> childrenImpl() override { return {}; }
+  Ptr cloneImpl(ExpressionCloneContext&) const override {
+    return std::make_unique<AggregationFunctionWithVector>(vector_.clone());
+  }
 };
 }  // namespace
 

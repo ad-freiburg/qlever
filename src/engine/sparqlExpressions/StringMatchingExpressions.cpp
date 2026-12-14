@@ -34,6 +34,8 @@ namespace {
 
 CPP_template(typename NaryOperation)(requires isOperation<NaryOperation>)
 class StrStartsExpressionImpl : public NaryExpression<NaryOperation> {
+  QL_DEFINE_NARY_EXPRESSION_CLONE_IMPL(StrStartsExpressionImpl)
+
  public:
   using NaryExpression<NaryOperation>::NaryExpression;
   std::vector<PrefilterExprVariablePair> getPrefilterExpressionForMetadata(

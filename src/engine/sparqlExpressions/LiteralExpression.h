@@ -52,13 +52,7 @@ class LiteralExpression : public SparqlExpression {
       if (auto ptr = cachedResult_.load(std::memory_order_relaxed)) {
         return *ptr;
       }
-      TripleComponent tc{s};
-      std::optional<Id> id = toValueId(tc, context->_qec.getIndex());
-      IdOrLocalVocabEntry result =
-          id.has_value() ? IdOrLocalVocabEntry{id.value()}
-                         : toIdOrLocalVocabEntry(
-                               ad_utility::triple_component::LiteralOrIri{s},
-                               context->getLocalVocabContext());
+      IdOrLocalVocabEntry result = computeIdOrLocalVocabEntry(s, context->_qec);
       auto ptrForCache = std::make_unique<IdOrLocalVocabEntry>(result);
       ptrForCache.reset(std::atomic_exchange_explicit(
           &cachedResult_, ptrForCache.release(), std::memory_order_relaxed));
@@ -179,6 +173,37 @@ class LiteralExpression : public SparqlExpression {
  private:
   T _value;
 
+  // Return the value of the IRI or literal `s` for the index of the `qec`.
+  template <typename S>
+  static IdOrLocalVocabEntry computeIdOrLocalVocabEntry(
+      const S& s, const QueryExecutionContext& qec) {
+    std::optional<Id> id = toValueId(TripleComponent{s}, qec.getIndex());
+    return id.has_value() ? IdOrLocalVocabEntry{id.value()}
+                          : toIdOrLocalVocabEntry(
+                                ad_utility::triple_component::LiteralOrIri{s},
+                                qec.getLocalVocabContext());
+  }
+
+  // The value of an IRI or literal depends on the index, so the clone computes
+  // it for the index of the `context` upfront (and thus doesn't share the cache
+  // of this expression, which might have been computed for a different
+  // index).
+  Ptr cloneImpl(ExpressionCloneContext& context) const override {
+    if constexpr (std::is_same_v<T, VectorWithMemoryLimit<ValueId>>) {
+      return std::make_unique<LiteralExpression>(_value.clone());
+    } else {
+      auto clone = std::make_unique<LiteralExpression>(_value);
+      if constexpr (ad_utility::SameAsAny<T, TripleComponent::Literal,
+                                          TripleComponent::Iri>) {
+        clone->cachedResult_.store(
+            new IdOrLocalVocabEntry{
+                computeIdOrLocalVocabEntry(_value, context.qec())},
+            std::memory_order_relaxed);
+      }
+      return clone;
+    }
+  }
+
   // Evaluate the expression if it is a variable expression with the given
   // `variable`. The variable is passed in explicitly because this function
   // might be called recursively.
@@ -262,6 +287,13 @@ struct SingleUseExpression : public SparqlExpression {
   }
 
   ql::span<SparqlExpression::Ptr> childrenImpl() override { return {}; }
+
+  // ___________________________________________________________________________
+  Ptr cloneImpl(
+      [[maybe_unused]] ExpressionCloneContext& context) const override {
+    AD_CONTRACT_CHECK(!resultWasMoved_);
+    return std::make_unique<SingleUseExpression>(copyExpressionResult(result_));
+  }
 
   [[nodiscard]] bool isDeterministic() const override { return true; }
 };
