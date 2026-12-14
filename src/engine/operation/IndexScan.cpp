@@ -15,6 +15,7 @@
 #include "engine/QueryExecutionTree.h"
 #include "engine/VariableToColumnMap.h"
 #include "engine/operation/RuntimeJoinFilter.h"
+#include "global/RuntimeParameters.h"
 #include "index/IndexImpl.h"
 #include "index/TripleComponentConversions.h"
 #include "util/Exception.h"
@@ -566,7 +567,18 @@ size_t IndexScan::getExactSize() const {
 size_t IndexScan::getCostEstimate() {
   // If we have a limit present, we only have to read the first
   // `limit + offset` elements.
-  return getLimitOffset().upperBound(getSizeEstimateBeforeLimit());
+  return static_cast<size_t>(static_cast<double>(getLimitOffset().upperBound(
+                                 getSizeEstimateBeforeLimit())) *
+                             getCostFactorForColumnsRead());
+}
+
+// _____________________________________________________________________________
+double IndexScan::getCostFactorForColumnsRead() const {
+  size_t numColumnsRead = numVariables_ + additionalColumns_.size();
+  return 1.0 +
+         getRuntimeParameter<
+             &RuntimeParameters::indexScanCostFactorPerAdditionalColumn_>() *
+             static_cast<double>(std::max<size_t>(numColumnsRead, 2) - 2);
 }
 
 // _____________________________________________________________________________

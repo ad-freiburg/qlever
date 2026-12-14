@@ -69,6 +69,7 @@ RuntimeParameters::RuntimeParameters() {
   add(enableMaterializedViewQueryRewrite_);
   add(materializedViewPatternMatchNumAssignments_);
   add(materializedViewPatternMatchNumReplacementPlans_);
+  add(indexScanCostFactorPerAdditionalColumn_);
   add(serviceAllowedIriPrefixes_);
   add(permutationWriterNumBlocksInFlight_);
   add(vacuumMinimumBlockSize_);
