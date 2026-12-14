@@ -3625,12 +3625,17 @@ void QueryPlanner::GraphPatternPlanner::visitBasicGraphPattern(
         (triple.getSimplePredicate() == "<http://www.w3.org/1999/02/"
                                         "22-rdf-syntax-ns#type>" ||
          (std::get_if<PropertyPath>(&triple.p_) &&
-          std::get<PropertyPath>(triple.p_) == typeSubClassOfStar))) {
+          std::get<PropertyPath>(triple.p_) == typeSubClassOfStar)) &&
+        !(triple.s_ == triple.o_ && triple.s_.isVariable())) {
+      // There are two views for ?s rdf:type/rdfs:subClassOf* ?o: One sorted by
+      // its subjects (rdfs9_so), one sorted by its objects (rdfs9_os):
+      std::string entailment_view = triple.o_.isVariable()
+                                        ? "entailment-rdfs9-so"
+                                        : "entailment-rdfs9-os";
       ad_utility::HashMap<Variable, TripleComponent> requestedColumns = {
           {Variable("?s"), triple.s_}, {Variable("?o"), triple.o_}};
-      parsedQuery::MaterializedViewQuery entailment_view =
-          parsedQuery::MaterializedViewQuery("entailment", requestedColumns);
-      visitMaterializedViewQuery(entailment_view);
+      visitMaterializedViewQuery(parsedQuery::MaterializedViewQuery(
+          entailment_view, requestedColumns));
     } else if (std::holds_alternative<Variable>(triple.p_) ||
                triple.getSimplePredicate().has_value()) {
       candidateTriples_._triples.push_back(triple);
