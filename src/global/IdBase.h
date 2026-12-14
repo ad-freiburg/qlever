@@ -469,7 +469,12 @@ class IdBase : public IdReadMixin<Derived, Derived, PayloadTypeT> {
 
  private:
   // Access the `Derived` class (CRTP).
-  constexpr const Derived& derived() const {
+  //
+  // NOTE: Without `AD_ALWAYS_INLINE`, GCC 13 does not always inline this call
+  // in `compareThreeWay` early. Then `compareThreeWay` looks larger to the
+  // inliner, and in large translation units like `JoinImpl.cpp` it calls the
+  // comparison of two `Id`s in the zipper join instead of inlining it.
+  AD_ALWAYS_INLINE constexpr const Derived& derived() const {
     return static_cast<const Derived&>(*this);
   }
 
