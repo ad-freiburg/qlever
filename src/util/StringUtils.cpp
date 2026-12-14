@@ -122,6 +122,43 @@ void utf8EncodeCodepoint(uint32_t codepoint, std::string& output) {
 }
 
 // ___________________________________________________________________________
+bool isUtf8ContinuationByte(unsigned char c) { return (c & 0xC0) == 0x80; }
+
+// ___________________________________________________________________________
+size_t numBytesOfUtf8Character(unsigned char lead) {
+  return lead < 0x80             ? 1
+         : (lead & 0xE0) == 0xC0 ? 2
+         : (lead & 0xF0) == 0xE0 ? 3
+         : (lead & 0xF8) == 0xF0 ? 4
+                                 : 0;
+}
+
+// ___________________________________________________________________________
+std::string_view removeTrailingIncompleteUtf8Character(std::string_view str) {
+  // The last character starts at the last byte that is not a continuation byte,
+  // and that lead byte announces the total number of bytes of the character.
+  auto reversed = ql::views::reverse(str);
+  auto lastLeadByte = ql::ranges::find_if_not(reversed, isUtf8ContinuationByte);
+  if (lastLeadByte == reversed.end()) {
+    // There is no lead byte at all (in particular `str` is empty), so there is
+    // nothing that could be removed. This has to be handled separately, because
+    // the dereferencing below would read the byte in front of `str`.
+    return str;
+  }
+  // The number of bytes of the last (possibly incomplete) character that are
+  // present in `str`, including its lead byte.
+  size_t numBytesPresent =
+      static_cast<size_t>(lastLeadByte - reversed.begin()) + 1;
+  auto lead = static_cast<unsigned char>(*lastLeadByte);
+  // Keep `str` if its last character is complete, otherwise remove that
+  // character (`numBytesOfUtf8Character` returns 0 for an invalid lead byte,
+  // which is hence removed as well).
+  return numBytesPresent == numBytesOfUtf8Character(lead)
+             ? str
+             : str.substr(0, str.size() - numBytesPresent);
+}
+
+// ___________________________________________________________________________
 std::optional<std::pair<uint32_t, size_t>> decodeUtf8Codepoint(
     std::string_view s) {
   if (s.empty()) {
@@ -129,11 +166,7 @@ std::optional<std::pair<uint32_t, size_t>> decodeUtf8Codepoint(
   }
   auto lead = static_cast<unsigned char>(s.front());
   // The length of the sequence and the payload bits of the lead byte.
-  size_t sequenceLength = lead < 0x80             ? 1
-                          : (lead & 0xE0) == 0xC0 ? 2
-                          : (lead & 0xF0) == 0xE0 ? 3
-                          : (lead & 0xF8) == 0xF0 ? 4
-                                                  : 0;
+  size_t sequenceLength = numBytesOfUtf8Character(lead);
   if (sequenceLength == 0 || sequenceLength > s.size()) {
     return std::nullopt;
   }
@@ -141,7 +174,7 @@ std::optional<std::pair<uint32_t, size_t>> decodeUtf8Codepoint(
   uint32_t codepoint = lead & leadMask[sequenceLength];
   for (size_t j = 1; j < sequenceLength; ++j) {
     auto continuation = static_cast<unsigned char>(s[j]);
-    if ((continuation & 0xC0) != 0x80) {
+    if (!isUtf8ContinuationByte(continuation)) {
       return std::nullopt;
     }
     codepoint = (codepoint << 6) | (continuation & 0x3F);
