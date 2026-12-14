@@ -430,7 +430,8 @@ uint64_t QueryPlanner::getIdsOfOptionalJoinConditionFilters(
   // the NOTE in `applyRemainingFilters`.
   uint64_t ids = 0;
   for (const auto& [i, filterAndSubst] : ::ranges::views::enumerate(filters)) {
-    if (qlever::queryPlanner::isPartOfOptionalJoinCondition(
+    if (!filterAndSubst.filter_.isOnlyForRewrite_ &&
+        qlever::queryPlanner::isPartOfOptionalJoinCondition(
             filterAndSubst.filter_.expression_, variablesOfLeftSideOfOptional,
             isAlwaysDefined)) {
       ids |= uint64_t{1} << i;
@@ -1715,6 +1716,11 @@ void QueryPlanner::applyFiltersIfPossible(
         continue;
       }
 
+      // A FILTER that is only for a rewrite is never applied itself.
+      if (filterAndSubst.filter_.isOnlyForRewrite_) {
+        continue;
+      }
+
       constexpr bool applyAll =
           mode == FilterMode::ApplyAllFiltersAndReplaceUnfiltered;
       if constexpr (mode == FilterMode::SeedSubstitutesOnly) {
@@ -2066,8 +2072,13 @@ QueryPlanner::FiltersAndOptionalSubstitutes QueryPlanner::seedFilterSubstitutes(
       // one more child completes it.
       bool forceSubstitution = sj->getChildren().size() == 1;
       auto plan = makeSubtreePlan(std::move(sj));
-      // Mark that this subtree plan handles (that is, substitutes) the filter.
+      // Mark that this subtree plan handles (that is, substitutes) the filter,
+      // and also the FILTER before it if this one is only for the rewrite.
       plan._idsOfIncludedFilters |= 1ULL << i;
+      if (filterExpression.isOnlyForRewrite_) {
+        AD_CORRECTNESS_CHECK(i > 0);
+        plan._idsOfIncludedFilters |= 1ULL << (i - 1);
+      }
       plan.containsFilterSubstitute_ = true;
       plans.push_back({filterExpression, std::move(plan), forceSubstitution});
     }
@@ -2736,12 +2747,13 @@ SubtreePlanVec QueryPlanner::createJoinsWithSubstitutes(
     return newPlans;
   };
 
-  // Join each substitute that is not applied to `a` or `b` yet with both of
-  // them. (An enforced substitute is complete after `a` and gets no join
-  // with `b`, which shares no variable with it.)
-  for (const auto& [i, filterAndSubst] : ::ranges::views::enumerate(filters)) {
+  // Join each substitute none of whose FILTERs is applied to `a` or `b` yet
+  // with both of them. (An enforced substitute is complete after `a` and gets
+  // no join with `b`, which shares no variable with it.)
+  for (const auto& filterAndSubst : filters) {
     if (!filterAndSubst.hasSubstitute() ||
-        (((a._idsOfIncludedFilters | b._idsOfIncludedFilters) >> i) & 1) != 0) {
+        (filterAndSubst.substitute_->_idsOfIncludedFilters &
+         (a._idsOfIncludedFilters | b._idsOfIncludedFilters)) != 0) {
       continue;
     }
     for (const auto& withA : join(filterAndSubst.substitute_.value(), a)) {

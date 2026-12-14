@@ -130,6 +130,16 @@ TEST(QueryPlannerFilterFacts, BindOfDistance) {
           std::nullopt, scan("?a", "<p>", "?ga"), scan("?b", "<p>", "?gb")));
 }
 
+// Test that only the FILTER as written is applied if there is no `SpatialJoin`
+// (here because a single triple binds both geometries), so that the distance
+// from the `BIND` is not computed a second time.
+TEST(QueryPlannerFilterFacts, NoSpatialJoin) {
+  auto summary = plan(query(
+      absl::StrCat("?ga <q> ?gb . BIND(", dist, " AS ?d) FILTER(?d <= 500)")));
+  EXPECT_THAT(summary.spatialJoinMaxDists_, IsEmpty());
+  EXPECT_THAT(summary.filters_, ElementsAre(::testing::HasSubstr("?d <= 500")));
+}
+
 // Test that a FILTER on the target of a `BIND` of the distance to a fixed
 // geometry becomes a `SpatialJoin` with this geometry in a `VALUES` child. The
 // `BIND` stays above the `SpatialJoin`, which only provides the distance
