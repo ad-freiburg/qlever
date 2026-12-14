@@ -205,8 +205,8 @@ TEST(RowMajorSort, smallTables) {
 
 // Test the sort of tables that are large enough for the parallel code paths.
 TEST(RowMajorSort, largeTables) {
-  // Large enough for the parallel sort to use `blockIndirectSort` and for the
-  // parallel gathering of the keys.
+  // Large enough for the parallel sort to use many buckets and for the parallel
+  // gathering of the keys.
   forAllComparisonsAndParallelisms(
       [](const auto& compareId, const auto& parallelism) {
         testSort<4, 4>(300'000, 4, {0, 1, 2, 3}, compareId, parallelism, 11);
@@ -218,14 +218,14 @@ TEST(RowMajorSort, largeTables) {
 TEST(RowMajorSort, veryLargeTables) {
   forAllComparisonsAndParallelisms(
       [](const auto& compareId, const auto& parallelism) {
-        // Large enough for the parallel sample sort, see
-        // `MIN_ROWS_FOR_SAMPLE_SORT`. The serial sort does not depend on the
-        // size, see `largeTables` above.
+        // Large enough for many rows per bucket of the parallel sample sort.
+        // The serial sort does not depend on the size, see `largeTables`
+        // above.
         //
         // NOTE: The constant is defined inside the lambda, because GCC warns
         // that it is unused if it is defined outside of the (capture-less)
         // lambda.
-        constexpr size_t numRows = MIN_ROWS_FOR_SAMPLE_SORT + 12345;
+        constexpr size_t numRows = (1 << 20) + 12345;
         testSort<4, 4>(numRows, 4, {3, 1, 2, 0}, compareId, parallelism, 14);
         testSort<2, 5>(numRows, 5, {4, 0}, compareId, parallelism, 15);
       },
@@ -256,15 +256,15 @@ TEST(RowMajorSort, localVocab) {
 // Test that the sorts work in the given `Buffers`, reuse them for the next
 // sort, need exactly or at most `bytesPerRow`, and that `release` frees them.
 TEST(RowMajorSort, explicitBuffers) {
-  // Large enough for the parallel sample sort, which uses all three buffers.
-  constexpr size_t numRows = MIN_ROWS_FOR_SAMPLE_SORT + 12345;
+  constexpr size_t numRows = 200'000;
   constexpr std::array<size_t, 4> keyColumns{3, 1, 2, 0};
   Parallelism parallelism{multiThreadExecutor(), 4};
   Buffers buffers;
   EXPECT_EQ(buffers.numBytes(), 0u);
 
-  // The sample sort uses all the buffers. For an `Unstable` sort, the key rows
-  // are the complete rows, for a `Stable` sort they also need the row index.
+  // The parallel sample sort uses all the buffers. For an `Unstable` sort, the
+  // key rows are the complete rows, for a `Stable` sort they also need the row
+  // index.
   auto testBytes = [&](const auto& compareId, Stability stability) {
     const size_t expectedBytesPerRow = bytesPerRow(4, keyColumns, stability);
     for (unsigned seed : {16u, 17u}) {
@@ -299,14 +299,14 @@ TEST(RowMajorSort, explicitBuffers) {
 
 // Test that a sort with a cancellation handle sorts as usual unless the handle
 // is cancelled. Then it throws, and the table is unchanged. This covers the
-// serial sort, the parallel `blockIndirectSort`, and the parallel sample sort.
+// serial sort and the parallel sample sort.
 TEST(RowMajorSort, cancellation) {
   using ad_utility::CancellationException;
   using ad_utility::CancellationHandle;
   constexpr std::array<size_t, 2> keyColumns{1, 0};
   for (const Parallelism& parallelism :
        {Parallelism{}, Parallelism{multiThreadExecutor(), 4}}) {
-    for (size_t numRows : {size_t{1000}, MIN_ROWS_FOR_SAMPLE_SORT + 12345}) {
+    for (size_t numRows : {size_t{1000}, size_t{200'000}}) {
       auto input = randomTable(numRows, 3, 19);
       CancellationHandle<> handle;
       IdTable table = input.clone();

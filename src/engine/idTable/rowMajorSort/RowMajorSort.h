@@ -27,7 +27,6 @@
 #include "util/Exception.h"
 #include "util/TransparentFunctors.h"
 #include "util/Views.h"
-#include "util/blockSort/BlockIndirectSort.h"
 #include "util/blockSort/BoostSortHeaders.h"
 #include "util/sampleSort/SampleSort.h"
 
@@ -35,9 +34,9 @@
 // below). This is much faster than comparing the rows of the column-based
 // table in place: the keys of each row are gathered into a contiguous
 // row-major array (see `KeyRows.h`), which is then sorted with a cheap
-// comparison and without any proxy references (in parallel via
-// `blockIndirectSort` or, for large tables, via the generic sample sort in
-// `util/sampleSort/SampleSort.h`, see `Parallelism.h`), and the columns are
+// comparison and without any proxy references (in parallel via the generic
+// sample sort in `util/sampleSort/SampleSort.h`, see `Parallelism.h`), and the
+// columns are
 // permuted accordingly. The sort works in reusable memory, see `Buffers.h`.
 namespace ad_utility::rowMajorSort {
 
@@ -109,10 +108,6 @@ size_t bytesPerRow(size_t numColumns,
   return 2 * keyRowBytes + sizeof(sampleSort::BucketIndex);
 }
 
-// Below this many rows, a parallel `sortKeyRows` uses `blockIndirectSort`,
-// above it the sample sort.
-constexpr size_t MIN_ROWS_FOR_SAMPLE_SORT = 1 << 20;
-
 // Return a callable that throws if the `cancellationHandle` is cancelled.
 inline auto makeCancellationCheck(CancellationHandle<>& cancellationHandle) {
   return [&cancellationHandle]() { cancellationHandle.throwIfCancelled(); };
@@ -121,30 +116,19 @@ inline auto makeCancellationCheck(CancellationHandle<>& cancellationHandle) {
 inline Noop makeCancellationCheck(const Noop&) { return {}; }
 
 // Sort the `keyRows` by the `less` comparator: serially with `pdqsort`, or in
-// parallel (if the `parallelism` allows it) with `blockIndirectSort` for small
-// inputs and with the sample sort for large ones, which works in the
-// `scratch_` and the `buckets_` of the `buffers` and allocates its other
+// parallel (if the `parallelism` allows it) with the sample sort, which works
+// in the `scratch_` and the `buckets_` of the `buffers` and allocates its other
 // (small) memory with the `allocator`. The `cancellation` is either a
-// `CancellationHandle<>`, which the parallel sorts check while they run (and
-// throw if it is cancelled), or `Noop` for a sort that can't be cancelled.
+// `CancellationHandle<>`, which the parallel sort checks while it runs (and
+// throws if it is cancelled), or `Noop` for a sort that can't be cancelled.
 template <typename Row, typename Less, typename Cancellation>
 void sortKeyRows(ql::span<Row> keyRows, const Less& less,
                  const Parallelism& parallelism, Buffers& buffers,
                  const qlm::Allocator<Row>& allocator,
                  Cancellation& cancellation) {
-  constexpr bool canBeCancelled = !std::is_same_v<Cancellation, const Noop>;
   const size_t numRows = keyRows.size();
-  const auto numThreads = static_cast<uint32_t>(parallelism.numThreads_);
   if (!parallelism.isParallel()) {
     boost::sort::pdqsort(keyRows.begin(), keyRows.end(), less);
-  } else if (numRows < MIN_ROWS_FOR_SAMPLE_SORT) {
-    if constexpr (canBeCancelled) {
-      blockSort::blockIndirectSort(keyRows, less, numThreads,
-                                   parallelism.executor_, cancellation);
-    } else {
-      blockSort::blockIndirectSort(keyRows, less, numThreads,
-                                   parallelism.executor_);
-    }
   } else {
     sampleSort::sampleSortInParallel(
         keyRows, buffers.scratch_.getAs<Row>(numRows),
