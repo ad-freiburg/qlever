@@ -211,42 +211,42 @@ std::string_view getSecondaryVocabWord(const IndexImpl& index, Id id) {
 // (`checkIri == false`), see there.
 template <bool checkIri>
 std::optional<bool> isIriOrLiteral(const IndexImpl& index, Id id) {
+  // The words of the local and secondary vocabulary are IRIs or literals in
+  // their string representation, which starts with this character.
+  static constexpr char firstChar = checkIri ? '<' : '"';
   using enum Datatype;
-  const Datatype datatype = id.getDatatype();
-  if (datatype == Undefined) {
-    return std::nullopt;
+  switch (id.getDatatype()) {  // LCOV_EXCL_BR_LINE
+    case Undefined:
+      return std::nullopt;
+    case VocabIndex:
+      return checkIri ? index.getVocab().isIri(id.getVocabIndex())
+                      : index.getVocab().isLiteral(id.getVocabIndex());
+    case LocalVocabIndex:
+      return ql::starts_with(
+          std::string_view{id.getLocalVocabIndex()->toStringRepresentation()},
+          firstChar);
+    case SecondaryVocabIndex:
+      return ql::starts_with(getSecondaryVocabWord(index, id), firstChar);
+    case EncodedVal:
+      // We currently only encode IRIs in an `Id` of type `EncodedVal`.
+      return checkIri;
+    case Bool:
+    case Int:
+    case Double:
+    case Date:
+    case GeoPoint:
+      return !checkIri;
+    case TripleTermIndex:
+      // A triple term is neither an IRI nor a literal (SPARQL 1.2 sections
+      // 17.4.2.3 and 17.4.2.5).
+      return false;
+    case TextRecordIndex:
+    case WordVocabIndex:
+    case BlankNodeIndex:
+      return false;
   }
-  if (datatype == VocabIndex) {
-    if constexpr (checkIri) {
-      return index.getVocab().isIri(id.getVocabIndex());
-    } else {
-      return index.getVocab().isLiteral(id.getVocabIndex());
-    }
-  }
-  if (datatype == LocalVocabIndex || datatype == SecondaryVocabIndex) {
-    std::string_view word =
-        datatype == LocalVocabIndex
-            ? std::string_view{id.getLocalVocabIndex()
-                                   ->toStringRepresentation()}
-            : getSecondaryVocabWord(index, id);
-    if constexpr (checkIri) {
-      return ql::starts_with(word, '<');
-    } else {
-      return ql::starts_with(word, '"');
-    }
-  }
-  if constexpr (checkIri) {
-    // We currently only encode IRIs in an `Id` of type `EncodedVal`.
-    return datatype == EncodedVal;
-  } else {
-    // A triple term is neither an IRI nor a literal (SPARQL 1.2 sections
-    // 17.4.2.3 and 17.4.2.5), and neither are blank nodes or the `Id`s of the
-    // text index.
-    static constexpr std::array encodedLiteralDatatypes{Bool, Int, Double, Date,
-                                                        GeoPoint};
-    return ad_utility::contains(encodedLiteralDatatypes, datatype);
-  }
-}
+  AD_FAIL();  // LCOV_EXCL_LINE
+}  // LCOV_EXCL_LINE
 }  // namespace
 
 // _____________________________________________________________________________
