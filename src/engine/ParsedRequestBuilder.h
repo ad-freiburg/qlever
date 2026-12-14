@@ -30,7 +30,7 @@ struct ParsedRequestBuilder {
 
   // The path of the request target as it appears in the request (that is,
   // still percent-encoded). `parsedRequest_.path_` is the decoded path.
-  std::string encodedPath_;
+  std::string percentEncodedPath_;
 
   // Initialize a `ParsedRequestBuilder`, parsing the request target into the
   // `ParsedRequest`.

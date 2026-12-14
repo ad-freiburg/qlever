@@ -20,8 +20,8 @@ ParsedRequestBuilder::ParsedRequestBuilder(const RequestType& request) {
   if (request.find(boost::beast::http::field::host) != request.end()) {
     host_ = request[boost::beast::http::field::host];
   }
-  encodedPath_ = std::move(parsedUrl.encodedPath_);
-  parsedRequest_ = {std::move(parsedUrl.path_), std::nullopt,
+  percentEncodedPath_ = std::move(parsedUrl.percentEncodedPath_);
+  parsedRequest_ = {std::move(parsedUrl.decodedPath_), std::nullopt,
                     std::move(parsedUrl.parameters_), None{}};
 }
 
@@ -29,7 +29,7 @@ ParsedRequestBuilder::ParsedRequestBuilder(const RequestType& request) {
 bool ParsedRequestBuilder::isGraphStoreOperationDirect() const {
   // NOTE: The decoded `parsedRequest_.path_` is not necessarily a valid path
   // anymore, for example, if it contains a space (encoded as `%20`).
-  auto result = boost::urls::parse_path(encodedPath_);
+  auto result = boost::urls::parse_path(percentEncodedPath_);
   // The path being parsed is the path we got from parsing the request target,
   // so it is valid.
   AD_CORRECTNESS_CHECK(!result.has_error());
@@ -102,7 +102,7 @@ void ParsedRequestBuilder::extractGraphStoreOperationDirect() {
   parsedRequest_.operation_ =
       GraphStoreOperation{GraphRef::fromIrirefWithoutBrackets(
           absl::StrCat("http://", host_.value(),
-                       ad_utility::url_parser::uriToIri(encodedPath_)))};
+                       ad_utility::url_parser::uriToIri(percentEncodedPath_)))};
 }
 
 // ____________________________________________________________________________

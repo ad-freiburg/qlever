@@ -39,12 +39,12 @@ std::optional<std::string> checkParameter(const ParamValueMap& parameters,
                                           std::optional<std::string> value);
 
 // A parsed URL.
-// - `path_` is the URL path, percent-decoded
-// - `encodedPath_` is the URL path as it appears in the URL (percent-encoded)
+// - `decodedPath_` is the URL path with all percent-encodings decoded
+// - `percentEncodedPath_` is the URL path as it appears in the URL
 // - `parameters_` is a map of the HTTP Query parameters
 struct ParsedUrl {
-  std::string path_;
-  std::string encodedPath_;
+  std::string decodedPath_;
+  std::string percentEncodedPath_;
   ParamValueMap parameters_;
 };
 

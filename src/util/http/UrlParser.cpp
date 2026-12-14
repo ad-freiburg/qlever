@@ -8,6 +8,9 @@
 
 #include <absl/strings/ascii.h>
 
+#include <charconv>
+#include <ctre.hpp>
+
 #include "util/StringUtils.h"
 
 using namespace ad_utility::url_parser;
@@ -61,6 +64,15 @@ ParsedUrl ad_utility::url_parser::parseRequestTarget(std::string_view target) {
 }
 
 namespace {
+// A run of consecutive percent-encodings, for example `%C3%A9%2F`.
+constexpr ctll::fixed_string percentEncodingRunRegex = "(?:%[0-9A-Fa-f]{2})+";
+constexpr size_t percentEncodingLength = std::string_view{"%XX"}.size();
+
+// Return true iff `c` is an unreserved character (RFC 3986, section 2.3).
+bool isUnreservedCharacter(char c) {
+  return absl::ascii_isalnum(c) || c == '-' || c == '.' || c == '_' || c == '~';
+}
+
 // Return true iff `codepoint` is allowed in an IRI outside of the query (the
 // `ucschar` rule of RFC 3987, section 2.2), and is not one of the
 // bidirectional formatting characters, which must not appear in an IRI (RFC
@@ -78,75 +90,75 @@ bool isAllowedNonAsciiIriCodepoint(uint32_t codepoint) {
   return isUcschar && !isBidiFormattingCharacter;
 }
 
-// If `s` starts with a percent-encoding (`%` followed by two hex digits),
-// return the encoded octet, else `std::nullopt`.
-std::optional<unsigned char> decodePercentEncoding(std::string_view s) {
-  if (s.size() < 3 || s[0] != '%' || !absl::ascii_isxdigit(s[1]) ||
-      !absl::ascii_isxdigit(s[2])) {
-    return std::nullopt;
+// Return the octets encoded by a `run` that matches `percentEncodingRunRegex`,
+// for example `%C3%A9%2F` -> `\xC3\xA9/`.
+std::string decodePercentEncodingRun(std::string_view run) {
+  std::string octets;
+  octets.reserve(run.size() / percentEncodingLength);
+  for (size_t i = 0; i < run.size(); i += percentEncodingLength) {
+    unsigned int octet = 0;
+    // Skip the `%`, the regex guarantees two hex digits after it.
+    std::from_chars(run.data() + i + 1, run.data() + i + percentEncodingLength,
+                    octet, 16);
+    octets.push_back(static_cast<char>(octet));
   }
-  auto hexValue = [](char c) {
-    return absl::ascii_isdigit(c) ? c - '0' : absl::ascii_tolower(c) - 'a' + 10;
-  };
-  return static_cast<unsigned char>(hexValue(s[1]) * 16 + hexValue(s[2]));
+  return octets;
+}
+
+// Return the number of octets at the beginning of `octets` that encode a
+// single character which is decoded in an IRI: an unreserved ASCII character
+// (one octet), or the UTF-8 sequence of an allowed non-ASCII character (up to
+// four octets). Return 0 if the first octet has to stay percent-encoded.
+size_t numOctetsOfDecodableCharacter(std::string_view octets) {
+  if (static_cast<unsigned char>(octets.front()) < 0x80) {
+    return isUnreservedCharacter(octets.front()) ? 1 : 0;
+  }
+  auto decoded = ad_utility::decodeUtf8Codepoint(octets);
+  return decoded.has_value() &&
+                 isAllowedNonAsciiIriCodepoint(decoded.value().first)
+             ? decoded.value().second
+             : 0;
+}
+
+// Append the IRI form of a `run` of percent-encodings to `result`: every
+// decodable character (see `numOctetsOfDecodableCharacter`) is appended
+// decoded, every other octet is appended with its original percent-encoding.
+// The run is handled as a whole, because the UTF-8 sequence of a single
+// character spans several percent-encodings.
+void appendIriOfPercentEncodingRun(std::string& result, std::string_view run) {
+  std::string octets = decodePercentEncodingRun(run);
+  // `octets[i]` is encoded by `run.substr(i * percentEncodingLength, 3)`.
+  size_t i = 0;
+  while (i < octets.size()) {
+    std::string_view remaining = std::string_view{octets}.substr(i);
+    size_t numOctets = numOctetsOfDecodableCharacter(remaining);
+    if (numOctets > 0) {
+      result.append(remaining.substr(0, numOctets));
+      i += numOctets;
+    } else {
+      result.append(
+          run.substr(i * percentEncodingLength, percentEncodingLength));
+      ++i;
+    }
+  }
 }
 }  // namespace
 
 // _____________________________________________________________________________
 std::string ad_utility::url_parser::uriToIri(std::string_view uri) {
-  static constexpr size_t encodingLength = std::string_view{"%XX"}.size();
+  // Everything outside of the percent-encodings stays as it is, so we only
+  // have to look at the runs of consecutive percent-encodings.
   std::string result;
   result.reserve(uri.size());
-  // The octets of the current run of consecutive percent-encodings of non-ASCII
-  // octets, which starts at `runStart` in `uri`. A UTF-8 sequence can span
-  // several percent-encodings, so these are only decoded once the run is
-  // complete.
-  std::string nonAsciiOctets;
-  size_t runStart = 0;
-  auto appendNonAsciiOctets = [&result, &nonAsciiOctets, &runStart, uri]() {
-    std::string_view remaining = nonAsciiOctets;
-    // The percent-encodings of the `remaining` octets in `uri`.
-    std::string_view remainingEncoded =
-        uri.substr(runStart, nonAsciiOctets.size() * encodingLength);
-    while (!remaining.empty()) {
-      auto decoded = ad_utility::decodeUtf8Codepoint(remaining);
-      // A valid UTF-8 sequence of an allowed character is decoded, otherwise
-      // the first octet stays percent-encoded (as it was in `uri`), and the
-      // decoding is retried from the next octet.
-      bool decode = decoded.has_value() &&
-                    isAllowedNonAsciiIriCodepoint(decoded.value().first);
-      size_t numOctets = decode ? decoded.value().second : 1;
-      result.append(decode ? remaining.substr(0, numOctets)
-                           : remainingEncoded.substr(0, encodingLength));
-      remaining.remove_prefix(numOctets);
-      remainingEncoded.remove_prefix(numOctets * encodingLength);
-    }
-    nonAsciiOctets.clear();
-  };
-  for (size_t i = 0; i < uri.size();) {
-    auto octet = decodePercentEncoding(uri.substr(i));
-    if (octet.has_value() && octet.value() >= 0x80) {
-      if (nonAsciiOctets.empty()) {
-        runStart = i;
-      }
-      nonAsciiOctets.push_back(static_cast<char>(octet.value()));
-      i += encodingLength;
-      continue;
-    }
-    appendNonAsciiOctets();
-    // The unreserved characters (RFC 3986, section 2.3) are decoded, all the
-    // other ASCII characters stay as they are.
-    auto c = static_cast<char>(octet.value_or(0));
-    if (octet.has_value() && (absl::ascii_isalnum(c) || c == '-' || c == '.' ||
-                              c == '_' || c == '~')) {
-      result.push_back(c);
-      i += encodingLength;
-    } else {
-      result.push_back(uri[i]);
-      ++i;
-    }
+  size_t endOfPreviousRun = 0;
+  for (const auto& match : ctre::search_all<percentEncodingRunRegex>(uri)) {
+    std::string_view run = match.to_view();
+    size_t startOfRun = static_cast<size_t>(run.data() - uri.data());
+    result.append(uri.substr(endOfPreviousRun, startOfRun - endOfPreviousRun));
+    appendIriOfPercentEncodingRun(result, run);
+    endOfPreviousRun = startOfRun + run.size();
   }
-  appendNonAsciiOctets();
+  result.append(uri.substr(endOfPreviousRun));
   return result;
 }
 

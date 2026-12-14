@@ -73,15 +73,15 @@ TEST(UrlParserTest, paramsToMap) {
 TEST(UrlParserTest, parseRequestTarget) {
   using namespace ad_utility::url_parser;
 
-  // The `encodedPath` defaults to the `path`.
+  // The `percentEncodedPath` defaults to the `path`.
   auto IsParsedUrl =
       [](const std::string& path, const url_parser::ParamValueMap& parameters,
-         std::optional<std::string> encodedPath =
+         std::optional<std::string> percentEncodedPath =
              std::nullopt) -> ::testing::Matcher<const ParsedUrl&> {
     return ::testing::AllOf(
-        AD_FIELD(ParsedUrl, path_, ::testing::Eq(path)),
-        AD_FIELD(ParsedUrl, encodedPath_,
-                 ::testing::Eq(encodedPath.value_or(path))),
+        AD_FIELD(ParsedUrl, decodedPath_, ::testing::Eq(path)),
+        AD_FIELD(ParsedUrl, percentEncodedPath_,
+                 ::testing::Eq(percentEncodedPath.value_or(path))),
         AD_FIELD(ParsedUrl, parameters_, ::testing::ContainerEq(parameters)));
   };
 
