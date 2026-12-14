@@ -894,23 +894,23 @@ TEST_F(PrefilterExpressionOnMetadataTest, testZeroOrOneBooleans) {
 // them.
 TEST_F(PrefilterExpressionOnMetadataTest,
        testNotInForBlockFromZeroToMinusZero) {
-  // Three blocks of doubles, only the middle one can contain a value that is
-  // not equal to zero.
+  // Three blocks of doubles, in this order: only `0.0`, from `0.0` to `-0.0`
+  // (may contain positive numbers), and only negative numbers.
   const CompressedBlockMetadata bZeros =
       makeBlock(DoubleId(0.0), DoubleId(0.0));
   const CompressedBlockMetadata bZeroToMinusZero =
       makeBlock(DoubleId(0.0), DoubleId(-0.0));
-  const CompressedBlockMetadata bMinusZeros =
-      makeBlock(DoubleId(-0.0), DoubleId(-0.0));
+  const CompressedBlockMetadata bNegative =
+      makeBlock(DoubleId(-1.5), DoubleId(-2.5));
   const std::vector<CompressedBlockMetadata> zeroBlocks = {
-      bZeros, bZeroToMinusZero, bMinusZeros};
+      bZeros, bZeroToMinusZero, bNegative};
 
   // The two ranges for `= 0` (one for `0.0`, one for `-0.0`) are adjacent in
   // the middle block and must not be merged.
   makeTestNegativeBoundary(inExpr({DoubleId(0.0)}, true), zeroBlocks,
-                           {bZeroToMinusZero});
+                           {bZeroToMinusZero, bNegative});
   makeTestNegativeBoundary(inExpr({IntId(0)}, true), zeroBlocks,
-                           {bZeroToMinusZero});
+                           {bZeroToMinusZero, bNegative});
 }
 
 //______________________________________________________________________________
