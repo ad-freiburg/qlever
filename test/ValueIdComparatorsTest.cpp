@@ -321,6 +321,10 @@ TEST_F(ValueIdComparators, DoublesWithNaN) {
   auto negNan = d(-std::numeric_limits<double>::quiet_NaN());
   ASSERT_TRUE(nan.isNaN());
   ASSERT_TRUE(negNan.isNaN());
+
+  // Sorted sequences of doubles with a positive `NaN`, a negative `NaN`, or
+  // both. Each one is searched for several values with all six comparisons,
+  // with and without empty ranges.
   using Ids = std::vector<ValueId>;
   Ids all{d(0.0), d(1.0), d(2.0), nan, d(-0.0), d(-1.0), d(-2.0), negNan};
   for (const Ids& ids :

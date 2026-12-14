@@ -899,6 +899,9 @@ TEST_F(PrefilterExpressionOnMetadataTest, testZeroOrOneBooleans) {
 // last value of a block. `NaN` is sorted between the positive and the negative
 // numbers.
 TEST_F(PrefilterExpressionOnMetadataTest, testNaNAtBlockBoundary) {
+  // Four blocks of doubles: only non-negative numbers, from a positive number
+  // to `NaN`, from `NaN` to a negative number (may contain `-0.0`), and only
+  // negative numbers.
   const Id nan = DoubleId(std::numeric_limits<double>::quiet_NaN());
   const CompressedBlockMetadata bPositive =
       makeBlock(DoubleId(0.0), DoubleId(1.0));
@@ -907,6 +910,7 @@ TEST_F(PrefilterExpressionOnMetadataTest, testNaNAtBlockBoundary) {
   const CompressedBlockMetadata bNegative =
       makeBlock(DoubleId(-1.0), DoubleId(-2.0));
 
+  // `NaN` is the last value of a block.
   const std::vector<CompressedBlockMetadata> nanLast = {
       bPositive, bPositiveToNaN, bNegative};
   makeTestNegativeBoundary(gt(DoubleId(0.0)), nanLast,
@@ -917,7 +921,8 @@ TEST_F(PrefilterExpressionOnMetadataTest, testNaNAtBlockBoundary) {
                            {bPositive, bPositiveToNaN, bNegative});
   makeTestNegativeBoundary(lt(DoubleId(0.0)), nanLast, {bNegative});
 
-  // `bNaNToNegative` contains `-0.0`, which is equal to zero.
+  // `NaN` is the first value of a block. That block may contain `-0.0`, which
+  // is equal to zero.
   const std::vector<CompressedBlockMetadata> nanFirst = {
       bPositive, bNaNToNegative, bNegative};
   makeTestNegativeBoundary(gt(DoubleId(0.0)), nanFirst, {bPositive});

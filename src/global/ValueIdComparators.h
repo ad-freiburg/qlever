@@ -55,7 +55,8 @@ inline ValueId toValueId(ComparisonResult comparisonResult) {
 // the positive integers (>= 0) in order and then the negative integers (< 0)
 // in order. For doubles it is first the positive doubles in order, then the
 // negative doubles in reversed order. In detail it is [0.0 ... infinity, NaN,
-// -0.0, ... -infinity]. This is a direct consequence of comparing the bit
+// -0.0, ... -infinity, -NaN] (a `NaN` with the sign bit set is sorted after
+// all negative numbers). This is a direct consequence of comparing the bit
 // representation of these values as unsigned integers.
 inline bool compareByBits(ValueId a, ValueId b) { return a < b; }
 
@@ -205,10 +206,10 @@ inline std::vector<std::pair<RandomIt, RandomIt>> getRangesForDouble(
 
   RangeFilter<RandomIt> rangeFilter{comparison};
 
+  // The NaNs are unordered w.r.t. all values, so they only fulfill `!=`, and
+  // they are excluded from all the searches below.
   rangeFilter.addNotEqual(beginOfNans, beginOfNegatives);
   rangeFilter.addNotEqual(beginOfNegativeNans, end);
-  // The NaNs are excluded from all the searches below, they are unordered
-  // w.r.t. all values.
   if (value > 0) {
     // The order is [smaller positives, equal, greater positives, nan, all
     // negatives, nan].
