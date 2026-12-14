@@ -39,8 +39,8 @@ inline bool operator==(const SpatialJoinParseJob& a,
 
 // A row of the input whose geometry is in the persisted `sj::GeometryStore`
 // of the index (see `GeoVocabulary`), so it is not parsed again (see
-// `WKTParser::takeStoredRows`).
-struct StoredGeometryRow {
+// `WKTParser::collectRowsFromGeometryStore`).
+struct GeometryStoreRow {
   // The position of the geometry in the geo vocabulary, which identifies it
   // in the results of `libspatialjoin` (see `GeoVocabulary::geometryStoreGid`).
   uint64_t position_;
@@ -59,7 +59,7 @@ struct StoredGeometryRow {
 //
 // With `usePersistedGeometries`, the geometries that are in the persisted
 // `sj::GeometryStore` of the index are not parsed, but collected (see
-// `takeStoredRows`).
+// `collectRowsFromGeometryStore`).
 class WKTParser : public sj::WKTParserBase<SpatialJoinParseJob> {
  public:
   WKTParser(sj::GeometryStore* store, sj::PreparedGeomMetaCb metaCb,
@@ -92,7 +92,7 @@ class WKTParser : public sj::WKTParserBase<SpatialJoinParseJob> {
   // The rows whose geometry is in the persisted store (see
   // `usePersistedGeometries`), sorted by the position of the geometry and
   // then by row. Only valid after `done()`, and only once.
-  std::vector<StoredGeometryRow> takeStoredRows();
+  std::vector<GeometryStoreRow> collectRowsFromGeometryStore();
 
   // Accumulate the counters across all threads. They count the number of
   // geometries skipped by bounding box prefilter and the number of parsed (that
@@ -106,11 +106,11 @@ class WKTParser : public sj::WKTParserBase<SpatialJoinParseJob> {
   void processQueue(size_t t) override;
 
  private:
-  // The `StoredGeometryRow` of a job with a `VocabIndex`, or `std::nullopt` if
+  // The `GeometryStoreRow` of a job with a `VocabIndex`, or `std::nullopt` if
   // its geometry is not in the persisted store (or that is not used). If the
   // job has a precomputed bounding box and geometry store ID, the
   // `GeometryInfo` is not read from the `GeoVocabulary`.
-  std::optional<StoredGeometryRow> storedGeometryRow(
+  std::optional<GeometryStoreRow> geometryStoreRow(
       const SpatialJoinParseJob& job) const;
 
   // Members are named `_member`, not `member_` for consistency with the base
@@ -121,9 +121,9 @@ class WKTParser : public sj::WKTParserBase<SpatialJoinParseJob> {
   std::vector<size_t> _numSkipped;
   std::vector<size_t> _numParsed;
 
-  // See `takeStoredRows`, per thread.
+  // See `collectRowsFromGeometryStore`, per thread.
   bool _usePersistedGeometries;
-  std::vector<std::vector<StoredGeometryRow>> _storedRows;
+  std::vector<std::vector<GeometryStoreRow>> _rowsFromGeometryStore;
 
   // Configure prefiltering geometries by bounding box.
   bool _usePrefiltering;

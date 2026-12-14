@@ -25,7 +25,7 @@ WKTParser::WKTParser(sj::GeometryStore* store, sj::PreparedGeomMetaCb metaCb,
       _numSkipped(numThreads),
       _numParsed(numThreads),
       _usePersistedGeometries(usePersistedGeometries),
-      _storedRows(numThreads),
+      _rowsFromGeometryStore(numThreads),
       _usePrefiltering(usePrefiltering),
       _prefilterLatLngBox(prefilterLatLngBox),
       _index(index) {
@@ -72,9 +72,9 @@ size_t WKTParser::getParseCounter() {
 }
 
 // _____________________________________________________________________________
-std::vector<StoredGeometryRow> WKTParser::takeStoredRows() {
-  std::vector<StoredGeometryRow> result;
-  for (auto& rows : _storedRows) {
+std::vector<GeometryStoreRow> WKTParser::collectRowsFromGeometryStore() {
+  std::vector<GeometryStoreRow> result;
+  for (auto& rows : _rowsFromGeometryStore) {
     ql::ranges::move(rows, std::back_inserter(result));
     rows.clear();
   }
@@ -85,7 +85,7 @@ std::vector<StoredGeometryRow> WKTParser::takeStoredRows() {
 }
 
 // _____________________________________________________________________________
-std::optional<StoredGeometryRow> WKTParser::storedGeometryRow(
+std::optional<GeometryStoreRow> WKTParser::geometryStoreRow(
     const SpatialJoinParseJob& job) const {
   if (!_usePersistedGeometries) {
     return std::nullopt;
@@ -130,7 +130,7 @@ std::optional<StoredGeometryRow> WKTParser::storedGeometryRow(
                            pad(box.getLowerLeft().getY(), -padding, 90)},
                           {pad(box.getUpperRight().getX(), padding, 180),
                            pad(box.getUpperRight().getY(), padding, 90)}};
-  return StoredGeometryRow{
+  return GeometryStoreRow{
       position.value(), job.line, geometryStoreId,
       ad_utility::detail::projectDoubleLatLngToInt32WebMerc(box)};
 }
@@ -157,7 +157,7 @@ void WKTParser::processQueue(size_t t) {
         if (dt == Datatype::VocabIndex) {
           // A geometry from the persisted store is collected instead of parsed.
           // Its bounding box serves for the prefilter (no further disk access).
-          if (auto stored = storedGeometryRow(job); stored.has_value()) {
+          if (auto stored = geometryStoreRow(job); stored.has_value()) {
             if (_prefilterLatLngBox.has_value() &&
                 !::util::geo::intersects(
                     _prefilterLatLngBox.value(),
@@ -167,7 +167,7 @@ void WKTParser::processQueue(size_t t) {
               continue;
             }
             addBox(_store->getPaddedBoundingBox(stored->boundingBox_), t);
-            _storedRows[t].push_back(std::move(stored.value()));
+            _rowsFromGeometryStore[t].push_back(std::move(stored.value()));
             parseCounter++;
             continue;
           }

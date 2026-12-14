@@ -162,8 +162,8 @@ TEST(SpatialJoinParser, StoredGeometryFromPrecomputedColumns) {
   parser.addValueIdToQueue(idxUni, 1, std::nullopt, otherId);
   parser.addValueIdToQueue(idxUni, 2, otherBox, otherId);
   parser.done();
-  auto rows = parser.takeStoredRows();
-  ql::ranges::sort(rows, {}, &StoredGeometryRow::row_);
+  auto rows = parser.collectRowsFromGeometryStore();
+  ql::ranges::sort(rows, {}, &GeometryStoreRow::row_);
   ASSERT_EQ(rows.size(), 3);
 
   // Only the last row takes the ID and the bounding box from the job (so the
