@@ -50,7 +50,7 @@ namespace ad_utility::vocabulary_merger::detail {
 //
 // NOTE: All the member functions are called by a single thread, the one that
 // commits the segments of the merged vocabulary in order (the caller of this
-// class, which a follow-up PR adds), which must not be a thread of the global
+// class, which a follow-up PR adds), which may also be a thread of the global
 // executor (see `TaskQueueOnExecutor`).
 class IdMapWriters {
  private:

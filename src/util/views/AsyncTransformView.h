@@ -27,12 +27,13 @@
 #include <utility>
 
 #include "backports/algorithm.h"
-#include "backports/asio.h"
 #include "backports/atomic_flag.h"
 #include "util/Exception.h"
+#include "util/Executor.h"
 #include "util/Iterators.h"
 #include "util/Math.h"
 #include "util/NoCopyNoMove.h"
+#include "util/WaitOnExecutor.h"
 
 namespace ad_utility {
 
@@ -89,10 +90,13 @@ namespace ad_utility {
 // and that no runner has started yet are dropped without being transformed.
 // The destructor waits for the transformations that are already running.
 //
-// IMPORTANT: The consumer blocks while it waits for an element that a runner
-// is currently transforming, so this range must not be consumed from a thread
-// of the `executor`. The execution context behind the `executor` has to
-// outlive this range.
+// NOTE: The consumer blocks while it waits for an element that a runner is
+// currently transforming (and so does the destructor, see `NOTE 3`). If it is
+// a thread of the `executor`, it runs other handlers of the `executor` in the
+// meantime, see `util/WaitOnExecutor.h`.
+//
+// IMPORTANT: The execution context behind the `executor` has to outlive this
+// range.
 //
 // NOTE 4: This range is neither copyable nor movable. Wrap it into an
 // `InputRangeTypeErased` (via `std::make_unique`) if it has to be passed
@@ -165,7 +169,7 @@ class AsyncTransformView
   struct Shared : std::enable_shared_from_this<Shared> {
     // Owned by the view. A runner only uses it while it holds a slot.
     const Transformation& transformation_;
-    ql::any_io_executor executor_;
+    qlever::Executor executor_;
     size_t maxNumRunners_;
     // One more runner is started per this many unfinished slots (queued or
     // held by a runner).
@@ -187,7 +191,7 @@ class AsyncTransformView
     // it).
     size_t numBusyRunners_ = 0;
 
-    Shared(const Transformation& transformation, ql::any_io_executor executor,
+    Shared(const Transformation& transformation, qlever::Executor executor,
            size_t maxNumElementsInFlight, size_t maxNumRunners,
            std::chrono::steady_clock::duration maxRunnerDuration)
         : transformation_{transformation},
@@ -303,7 +307,8 @@ class AsyncTransformView
     void clearAndWaitUntilIdle() {
       std::unique_lock lock{mutex_};
       todo_.clear();
-      slotReleased_.wait(lock, [this]() { return numBusyRunners_ == 0; });
+      waitOnExecutor(executor_, lock, slotReleased_,
+                     [this]() { return numBusyRunners_ == 0; });
     }
   };
 
@@ -318,10 +323,12 @@ class AsyncTransformView
         : slot_{std::move(slot)}, future_{slot_->task_.get_future()} {}
 
     // Return the result, and transform the element right here if no runner has
-    // started on it yet.
-    Result get(const Transformation& transformation) {
+    // started on it yet. Wait for a runner that has started on it as described
+    // in the class comment.
+    Result get(const Transformation& transformation,
+               const qlever::Executor& executor) {
       slot_->runIfUnclaimed(transformation);
-      return future_.get();
+      return getFutureOnExecutor(executor, std::move(future_));
     }
   };
 
@@ -349,8 +356,7 @@ class AsyncTransformView
   // range at the same time, and each of them for at most `maxRunnerDuration`
   // (plus the time to transform one element) at a time.
   AsyncTransformView(Range range, Transformation transformation,
-                     size_t maxNumElementsInFlight,
-                     ql::any_io_executor executor,
+                     size_t maxNumElementsInFlight, qlever::Executor executor,
                      size_t maxNumRunners = defaultMaxNumRunners,
                      std::chrono::steady_clock::duration maxRunnerDuration =
                          defaultMaxRunnerDuration)
@@ -376,7 +382,7 @@ class AsyncTransformView
     // that `get()` rethrows doesn't leave an invalid future behind.
     auto pending = std::move(pending_.front());
     pending_.pop_front();
-    return pending.get(transformation_);
+    return pending.get(transformation_, shared_->executor_);
   }
 
  private:

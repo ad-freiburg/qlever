@@ -27,6 +27,7 @@
 #include "index/chunkwisePermutationWriter/Options.h"
 #include "index/chunkwisePermutationWriter/Statistics.h"
 #include "index/compressedRelationWriter/CompressedRelationWriter.h"
+#include "util/Executor.h"
 #include "util/GlobalExecutor.h"
 #include "util/NoCopyNoMove.h"
 #include "util/ThreadSafeReorderBuffer.h"
@@ -112,7 +113,7 @@ class ChunkwisePermutationWriter
   // The writers of the two permutations, which the `context_` refers to.
   std::unique_ptr<CompressedRelationWriter> writer1_;
   std::unique_ptr<CompressedRelationWriter> writer2_;
-  net::any_io_executor executor_;
+  qlever::Executor executor_;
   // The state that is shared by all the `ChunkWriter`s (including the
   // statistics that they count).
   ChunkWriterContext context_;
@@ -144,8 +145,7 @@ class ChunkwisePermutationWriter
                              WriterAndCallback writerAndCallback2,
                              const qlever::KeyOrder& permutation,
                              std::vector<ConcurrentBlockCallback> callbacks,
-                             const Options& options,
-                             net::any_io_executor executor);
+                             const Options& options, qlever::Executor executor);
 
   // Create a writer, which is at the same time the sink of a parallel merge
   // with `numChunks` chunks (at least one). The arguments:
@@ -178,7 +178,7 @@ class ChunkwisePermutationWriter
       WriterAndCallback writerAndCallback1,
       WriterAndCallback writerAndCallback2, const qlever::KeyOrder& permutation,
       std::vector<ConcurrentBlockCallback> callbacks, const Options& options,
-      net::any_io_executor executor);
+      qlever::Executor executor);
 
   // Consolidate the results of the chunks (as they become available, in the
   // order of the chunks), wait for the merge (the `mergeCompletion` is the
@@ -282,7 +282,7 @@ PermutationPairResult createPermutationPair(
     WriterAndCallback writerAndCallback2, Sorter& sortedInput,
     qlever::KeyOrder permutation,
     std::vector<ConcurrentBlockCallback> callbacks, Options options = {},
-    ql::any_io_executor executor = ad_utility::globalExecutor()) {
+    qlever::Executor executor = ad_utility::globalExecutor()) {
 #ifdef QLEVER_REDUCED_FEATURE_SET_FOR_CPP17
   (void)basename, (void)writerAndCallback1, (void)writerAndCallback2,
       (void)sortedInput, (void)permutation, (void)callbacks, (void)options,

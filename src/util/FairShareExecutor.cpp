@@ -51,7 +51,7 @@ TaskOutcome runAndDestroy(FairScheduler::Task task) {
 }  // namespace
 
 // _____________________________________________________________________________
-FairScheduler::FairScheduler(ql::any_io_executor executor, size_t numSlots)
+FairScheduler::FairScheduler(qlever::Executor executor, size_t numSlots)
     : executor_{std::move(executor)}, numSlots_{numSlots} {
   AD_CONTRACT_CHECK(static_cast<bool>(executor_));
   AD_CONTRACT_CHECK(numSlots_ > 0);
@@ -161,11 +161,19 @@ void FairScheduler::postWorker() {
 // _____________________________________________________________________________
 auto FairScheduler::State::popNextTaskOrRetireWorker()
     -> std::optional<ClientAndTask> {
-  auto next = nextClassAndClient();
+  auto next = popNextTask();
   if (!next.has_value()) {
     // Retiring in the same critical section in which no task was found
     // guarantees that a task that is submitted later starts a new worker.
     --numWorkers_;
+  }
+  return next;
+}
+
+// _____________________________________________________________________________
+auto FairScheduler::State::popNextTask() -> std::optional<ClientAndTask> {
+  auto next = nextClassAndClient();
+  if (!next.has_value()) {
     return std::nullopt;
   }
   auto& [cls, clientIt] = next.value();
@@ -214,6 +222,50 @@ void FairScheduler::runWorker() {
           return state.popNextTaskOrRetireWorker();
         });
   }
+}
+
+// _____________________________________________________________________________
+size_t FairScheduler::pollOne() {
+  // Prefer the handlers of the underlying executor, which are typically short
+  // (e.g. completion handlers or the resumption of coroutines).
+  if (executor_.poll_one() > 0) {
+    return 1;
+  }
+  auto next = state_.wlock()->popNextTask();
+  if (!next.has_value()) {
+    return 0;
+  }
+  auto& [client, task] = next.value();
+  auto [seconds, exception] = runAndDestroy(std::move(task));
+  state_.withWriteLock(
+      [this, &client = client, seconds = seconds](State& state) {
+        state.recordRunTime(*client, seconds);
+        // The task ran without a worker, so the workers may all have retired
+        // while its client was at its maximal concurrency. If the client has
+        // more tasks queued, make sure that a worker runs them.
+        if (state.numWorkers_ < numSlots_ &&
+            state.nextClassAndClient().has_value()) {
+          ++state.numWorkers_;
+          postWorker();
+        }
+      });
+  if (exception) {
+    std::rethrow_exception(exception);
+  }
+  return 1;
+}
+
+// _____________________________________________________________________________
+qlever::ContextPoller FairScheduler::poller() {
+  return {this,
+          [](void* scheduler) {
+            return static_cast<FairScheduler*>(scheduler)->pollOne();
+          },
+          [](void* scheduler) {
+            return static_cast<FairScheduler*>(scheduler)
+                ->underlyingExecutor()
+                .running_in_this_thread();
+          }};
 }
 
 // _____________________________________________________________________________

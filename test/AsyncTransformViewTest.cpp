@@ -12,9 +12,12 @@
 
 #include <atomic>
 #include <boost/asio/io_context.hpp>
+#include <boost/asio/post.hpp>
 #include <boost/asio/thread_pool.hpp>
+#include <boost/asio/use_future.hpp>
 #include <chrono>
 #include <condition_variable>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <new>
@@ -67,6 +70,32 @@ TEST(AsyncTransformView, resultsAreYieldedInOrder) {
     // An exhausted view stays exhausted.
     EXPECT_FALSE(view.get().has_value());
   }
+}
+
+// The view may be consumed (and destroyed before it is exhausted) by the single
+// thread of its executor, which then runs the runners itself while it waits.
+TEST(AsyncTransformView, consumedFromAThreadOfTheExecutor) {
+  boost::asio::thread_pool pool{1};
+  qlever::Executor executor{pool.get_executor()};
+  auto transformation = [](size_t i) { return 2 * i; };
+  auto future = boost::asio::post(
+      executor, boost::asio::use_future([executor, &transformation]() {
+        {
+          AsyncTransformView view{integerRange(100u), transformation, 8,
+                                  executor};
+          EXPECT_EQ(view.get(), 0u);
+        }
+        AsyncTransformView view{integerRange(100u), transformation, 8,
+                                executor};
+        return ::ranges::to_vector(view);
+      }));
+  ASSERT_EQ(future.wait_for(timeout), std::future_status::ready);
+  auto result = future.get();
+  ASSERT_EQ(result.size(), 100u);
+  for (size_t i : integerRange(100u)) {
+    EXPECT_EQ(result[i], 2 * i);
+  }
+  pool.join();
 }
 
 // _____________________________________________________________________________
@@ -475,7 +504,7 @@ TEST(AsyncTransformView, shortMaxRunnerDurationOnThreadPool) {
 namespace {
 // An executor that throws `std::bad_alloc` whenever a task is submitted to it,
 // as if memory ran out. Counts the attempts. Property queries are forwarded to
-// the `InnerExecutor`, so that it can be wrapped into a `ql::any_io_executor`.
+// the `InnerExecutor`, so that it can be wrapped into a `qlever::Executor`.
 template <typename InnerExecutor>
 class ThrowingExecutor {
  public:
@@ -532,6 +561,12 @@ class ThrowingExecutor {
     return boost::asio::query(inner_, p);
   }
 
+  // Polling is forwarded to the `InnerExecutor`, so that this can be wrapped
+  // into a `qlever::Executor`.
+  qlever::ContextPoller poller() const {
+    return qlever::GetContextPoller<InnerExecutor>::get(inner_);
+  }
+
  private:
   void fail() const {
     ++*numAttempts_;
@@ -547,8 +582,7 @@ class ThrowingExecutor {
 TEST(AsyncTransformView, consumerTransformsElementsIfPostingFails) {
   boost::asio::io_context ctx;
   auto numAttempts = std::make_shared<std::atomic<size_t>>(0);
-  ql::any_io_executor executor{
-      ThrowingExecutor{ctx.get_executor(), numAttempts}};
+  qlever::Executor executor{ThrowingExecutor{ctx.get_executor(), numAttempts}};
   auto consumerThread = std::this_thread::get_id();
   auto transformation = [consumerThread](size_t i) {
     EXPECT_EQ(std::this_thread::get_id(), consumerThread);

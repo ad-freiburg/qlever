@@ -11,8 +11,10 @@
 #include <gtest/gtest.h>
 
 #include <atomic>
+#include <boost/asio/post.hpp>
 #include <boost/asio/strand.hpp>
 #include <boost/asio/thread_pool.hpp>
+#include <boost/asio/use_future.hpp>
 #include <chrono>
 #include <condition_variable>
 #include <future>
@@ -78,7 +80,7 @@ bool becomesReady(const std::future<T>& future) {
 TEST(TaskQueueOnExecutor, invalidArguments) {
   net::thread_pool pool{2};
   // The executor must not be empty.
-  EXPECT_ANY_THROW(TaskQueueOnExecutor(ql::any_io_executor{}, 2));
+  EXPECT_ANY_THROW(TaskQueueOnExecutor(qlever::Executor{}, 2));
   // At least one task has to be allowed in flight.
   EXPECT_ANY_THROW(TaskQueueOnExecutor(pool.get_executor(), 0));
   // A valid combination.
@@ -413,4 +415,31 @@ TEST(TaskQueueOnExecutor, aPushThatIsBlockedWhenFinishStartsIsRejected) {
   latch.release();
   finisher.join();
   queue.waitUntilFinished();
+}
+
+// Test that the queue can be used from the single thread of the executor
+// itself: the blocking functions then run the tasks of the queue instead of
+// waiting for a thread that never becomes available.
+TEST(TaskQueueOnExecutor, usableFromAThreadOfTheExecutor) {
+  net::thread_pool pool{1};
+  qlever::Executor executor{pool.get_executor()};
+  auto result =
+      net::post(executor, net::use_future([executor]() {
+                  std::atomic<size_t> numRun = 0;
+                  TaskQueueOnExecutor queue{executor, 2, "fromTheExecutor"};
+                  // More tasks than the queue keeps in flight, so `push` has to
+                  // wait for free slots.
+                  for (size_t i = 0; i < 10; ++i) {
+                    queue.push([&numRun]() { ++numRun; });
+                  }
+                  queue.waitUntilAllTasksAreDone();
+                  EXPECT_EQ(numRun.load(), 10u);
+                  auto submitted = queue.submit([]() { return 5; });
+                  queue.finish();
+                  queue.waitUntilFinished();
+                  return numRun.load() + submitted.get();
+                }));
+  ASSERT_TRUE(becomesReady(result));
+  EXPECT_EQ(result.get(), 15u);
+  pool.join();
 }

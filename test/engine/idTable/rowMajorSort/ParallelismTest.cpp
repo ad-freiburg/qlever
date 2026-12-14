@@ -54,24 +54,24 @@ void expectCover(const std::vector<std::pair<size_t, size_t>>& ranges,
 }
 }  // namespace
 
-// Test that `isParallel` requires more than one thread and the executor of a
-// thread pool, and that it is `false` on a thread of that pool.
+// Test that `isParallel` requires more than one thread and an executor, also
+// on a thread of that executor (which helps instead of blocking while it
+// waits, see `util/WaitOnExecutor.h`).
 TEST(Parallelism, isParallel) {
   EXPECT_FALSE(Parallelism{}.isParallel());
   auto executor = multiThreadExecutor();
   EXPECT_TRUE((Parallelism{executor, 4}.isParallel()));
   // A single thread is never parallel.
   EXPECT_FALSE((Parallelism{executor, 1}.isParallel()));
-  // For an executor that is not the one of a `thread_pool`, it cannot be
-  // determined whether the calling thread runs it, so the sort is serial.
+  // Any pollable executor can be used, for example that of an `io_context`.
   boost::asio::io_context ioContext;
-  EXPECT_FALSE((Parallelism{ioContext.get_executor(), 4}.isParallel()));
-  // On a thread of the pool itself, the sort is serial.
+  EXPECT_TRUE((Parallelism{ioContext.get_executor(), 4}.isParallel()));
+  // On a thread of the pool itself, the sort is parallel, too.
   auto isParallelInPool =
       boost::asio::post(executor, boost::asio::use_future([&executor]() {
                           return Parallelism{executor, 4}.isParallel();
                         }));
-  EXPECT_FALSE(isParallelInPool.get());
+  EXPECT_TRUE(isParallelInPool.get());
 }
 
 // Test that a serial `forRowRanges`, and a parallel one with few rows, calls

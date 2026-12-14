@@ -88,8 +88,8 @@ struct AsyncBlockWriterSharedState {
 // NOTE 1: This is written without coroutines, because the vocabulary merge is
 // also compiled in the reduced C++17 build.
 //
-// NOTE 2: All the member functions are called by a single thread, which must
-// not be a thread of the global executor (see `TaskQueueOnExecutor`).
+// NOTE 2: All the member functions are called by a single thread (which may
+// also be a thread of the global executor, see `TaskQueueOnExecutor`).
 class AsyncBlockWriterPerSubVocabulary {
  private:
   // A block that is being prepared or waiting to be appended. Only touched on
@@ -245,8 +245,8 @@ class AsyncBlockWriterPerSubVocabulary {
 // `AsyncBlockWriterPerSubVocabulary` (see above) of its sub-vocabulary, which
 // do all the work.
 //
-// NOTE: All the member functions are called by a single thread, which must not
-// be a thread of the global executor (see `TaskQueueOnExecutor`).
+// NOTE: All the member functions are called by a single thread (which may also
+// be a thread of the global executor, see `TaskQueueOnExecutor`).
 class AsyncBlockWriter {
  private:
   AsyncBlockWriterSharedState sharedState_;

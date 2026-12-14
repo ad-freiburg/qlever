@@ -31,6 +31,7 @@
 #include "util/CancellationHandle.h"
 #include "util/CompilerWarnings.h"
 #include "util/ExceptionHandling.h"
+#include "util/Executor.h"
 #include "util/File.h"
 #include "util/GlobalExecutor.h"
 #include "util/InputRangeUtils.h"
@@ -42,6 +43,7 @@
 #include "util/TransparentFunctors.h"
 #include "util/UniqueCleanup.h"
 #include "util/Views.h"
+#include "util/WaitOnExecutor.h"
 #include "util/blockSort/BlockIndirectSort.h"
 #include "util/compressionUsingZstd/ZstdContext.h"
 #include "util/memorySize/MemorySize.h"
@@ -717,12 +719,24 @@ class CompressedExternalIdTableBase {
   // buffer of its own.
   std::future<IdTableStatic<NumStaticCols>> compressAndWriteFuture_;
 
+  // The executor of the `asyncPusher_` (see `setAsyncPushExecutor`), if any.
+  // A thread of this executor that waits for the `compressAndWriteFuture_`
+  // runs other handlers of that executor in the meantime, see `waitForFuture`.
+  qlever::Executor asyncPushExecutor_;
+
   // If the `compressAndWriteFuture_` is currently active, wait for its
   // computation to be completed and return the block that the background task
   // has given back. Else do nothing and return `std::nullopt`.
+  //
+  // NOTE: The background task sorts the block on the global thread pool (see
+  // `sortBlockRange`). If the waiting thread is a thread of the
+  // `asyncPushExecutor_` (which typically is the global pool, see
+  // `setAsyncPushExecutor`), it therefore helps with that sort instead of
+  // blocking, see `util/WaitOnExecutor.h`.
   std::optional<IdTableStatic<NumStaticCols>> waitForFuture() {
     if (compressAndWriteFuture_.valid()) {
-      return compressAndWriteFuture_.get();
+      return ad_utility::getFutureOnExecutor(asyncPushExecutor_,
+                                             compressAndWriteFuture_);
     }
     return std::nullopt;
   }
@@ -918,16 +932,18 @@ class CompressedExternalIdTableBase {
   // Create the `asyncPusher_`, which runs its work on the `executor`.
   //
   // PRECONDITION: No `asyncPushBlock` is in flight.
-  void setAsyncPushExecutor(ql::any_io_executor executor) {
+  void setAsyncPushExecutor(qlever::Executor executor) {
     finishConcurrentPushes();
+    asyncPushExecutor_ = executor;
     // NOTE: A `blocksize_` of zero (which only happens for the very small
     // memory limits of some unit tests) is rounded up to one, so that every
     // push makes progress.
     //
     // NOTE: The sink runs on the strand of the `asyncPusher_`. The
     // `transformAndWriteBlock` blocks while the previous block is still being
-    // written, which delays the pushes that wait for the next block, but that
-    // is also what the synchronous `pushBlock` does.
+    // written (and runs other handlers of the `executor` in the meantime, see
+    // `waitForFuture`), which delays the pushes that wait for the next block,
+    // but that is also what the synchronous `pushBlock` does.
     asyncPusher_.emplace(std::move(executor), numColumns_,
                          std::max<size_t>(blocksize_, 1),
                          currentBlock_.getAllocator(),
@@ -1156,35 +1172,26 @@ inline std::atomic<bool>
 // a property of the executor: a smaller number would also work, for example to
 // run several sorts concurrently without oversubscribing the pool.
 //
-// NOTE: The sort blocks the calling thread until it is complete, so it must
-// not be called from a thread of the global thread pool itself, or it could
-// deadlock against the pool. It isn't: the only caller that matters is
-// `BlockSorter::operator()` below, which runs either on the dedicated
-// background thread of
-// `CompressedExternalIdTableBase::transformAndWriteBlock`, or in the thread
-// that ends the input phase in
-// `CompressedExternalIdTableBase::transformAndPushLastBlock`. The latter is
-// the thread that consumes the sorted output, and a consumer is never a thread
-// of the pool: the ranges that the output is passed through (see
-// `ad_utility::uniqueBlockView` and `util/views/AsyncTransformView.h`) block
-// their consumer and therefore must not be consumed from such a thread
-// themselves.
+// NOTE: The sort blocks the calling thread until it is complete. If that
+// thread is itself a thread of the global thread pool (e.g. the thread that
+// consumes the sorted output and ends the input phase in
+// `CompressedExternalIdTableBase::transformAndPushLastBlock`), it runs tasks of
+// the pool (in particular those of the sort) in the meantime, see
+// `util/WaitOnExecutor.h`.
 //
 // NOTE: The same holds for a thread that merely WAITS for the sort. The sink
 // of `asyncPushBlock` (see `setAsyncPushExecutor`) runs on a strand of the
-// executor of `setMergeExecutor` and blocks in `waitForFuture` until the
-// previous block is sorted and written. If that executor is the global pool,
-// each such sorter occupies one thread of the pool while it waits. With as many
-// sorters as the pool has threads (a single sorter with `-j 1`), no thread is
-// left to run the sort and the process deadlocks. So before `asyncPushBlock` is
-// used with the global executor, either the sink must not block on the pool,
-// or the sort has to become non-blocking (see `blockIndirectSortAsync`).
+// executor of `setMergeExecutor` and waits in `waitForFuture` until the
+// previous block (which the dedicated background thread of
+// `CompressedExternalIdTableBase::transformAndWriteBlock` sorts) is sorted and
+// written. If that executor is the global pool, the sink runs the tasks of the
+// sort while it waits, so even as many sorters as the pool has threads (a
+// single sorter with `-j 1`) don't deadlock.
 //
 // The sort can be cancelled via the `cancellationHandle`.
 //
 // If `inCallingThread` is `true`, then the sort runs completely in the calling
-// thread instead, without using the global thread pool. Then none of the above
-// restrictions applies, see
+// thread instead, without using the global thread pool, see
 // `CompressedExternalIdTableSorter::setDoAllWorkInCallingThread`.
 template <typename Range, typename Comparator>
 void sortBlockRange(
@@ -1259,7 +1266,7 @@ class CompressedExternalIdTableSorter
   // and doesn't have to equal the number of threads of the executor: A smaller
   // value leaves part of a (possibly much larger) executor to other work, a
   // larger one merely oversubscribes it.
-  ql::any_io_executor mergeExecutor_ =
+  qlever::Executor mergeExecutor_ =
       compressedExternalIdTable::defaultSorterMergeExecutor();
   size_t mergeParallelism_ = ad_utility::globalExecutorNumThreads();
 
@@ -1331,16 +1338,18 @@ class CompressedExternalIdTableSorter
   //
   // The `executor` is also the one on which `asyncPushBlock` runs its work.
   //
-  // IMPORTANT: The `executor` must not be run by the thread that consumes the
-  // sorted output, see `parallelBlockMerge::parallelBlockMergeToRange`. It
-  // must also not be the global pool as long as the blocks are sorted on that
-  // pool, see the second NOTE at `sortBlockRange`. The
-  // execution context behind the `executor` (e.g. a `boost::asio::thread_pool`)
-  // has to outlive this sorter, because the sorter holds a strand on the
-  // `executor` (for `asyncPushBlock`), whose destructor accesses the context.
+  // NOTE: The `executor` may also be run by the thread that consumes the sorted
+  // output, see `parallelBlockMerge::parallelBlockMergeToRange`, and it may be
+  // the global pool on which the blocks are sorted, see the second NOTE at
+  // `sortBlockRange`.
+  //
+  // IMPORTANT: The execution context behind the `executor` (e.g. a
+  // `boost::asio::thread_pool`) has to outlive this sorter, because the sorter
+  // holds a strand on the `executor` (for `asyncPushBlock`), whose destructor
+  // accesses the context.
   //
   // PRECONDITION: No `asyncPushBlock` is in flight.
-  void setMergeExecutor(ql::any_io_executor executor, size_t parallelism) {
+  void setMergeExecutor(qlever::Executor executor, size_t parallelism) {
     AD_CONTRACT_CHECK(parallelism > 0);
     mergeExecutor_ = std::move(executor);
     mergeParallelism_ = parallelism;

@@ -257,10 +257,11 @@ auto parallelBlockMergeToSink(
 // so the `storageFactory` and the read-ahead are ignored. Except on that path
 // the `executor` must not be empty, see `parallelBlockMergeToSink`.
 //
-// IMPORTANT: Except on the serial path, the `executor` has to be run by *other*
-// threads (for example by a `boost::asio::thread_pool`), because the thread
-// that iterates over the returned range is blocked while it waits for the next
-// block and can therefore not run any of the merge's coroutines itself.
+// NOTE: The thread that iterates over the returned range blocks while it waits
+// for the next block. If it is itself a thread of the `executor`, it runs the
+// coroutines of the merge (and other handlers of the `executor`) in the
+// meantime, see `util/WaitOnExecutor.h`. The same holds for the thread that
+// destroys the range.
 //
 // NOTE: The returned range keeps everything that the concurrently running
 // coroutines refer to alive, so it is safe (and cheap) to destroy it before it
@@ -277,7 +278,7 @@ CPP_template(bool moveElements, typename Input, typename Comparator,
              typename StorageFactory)(requires InputConcept<Input>)
 ad_utility::
     InputRangeTypeErased<detail::OutputBlockT<Input>> parallelBlockMergeToRange(
-        ql::any_io_executor executor, Input input, Comparator comparator,
+        qlever::Executor executor, Input input, Comparator comparator,
         StorageFactory storageFactory, MergeOptions options = {},
         ad_utility::SharedCancellationHandle cancellationHandle =
             std::make_shared<ad_utility::CancellationHandle<>>()) {

@@ -330,11 +330,10 @@ class CompressedRelationWriter {
   // The actual work of `compressAndWriteBlock` (see there), performed in the
   // calling thread. This is what the tasks of the `blockWriteQueue_` run.
   //
-  // NOTE: This function has to be called directly (instead of going through
-  // the `blockWriteQueue_`) by code that already runs on a thread of the
-  // global executor, because a `push` to the queue may block, which would
-  // occupy that thread and can deadlock the executor, see
-  // `AddBlockOfSmallRelationsToSwitched`.
+  // NOTE: Code that already runs on a thread of the global executor (see
+  // `AddBlockOfSmallRelationsToSwitched`) calls this function directly instead
+  // of going through the `blockWriteQueue_`, which saves the hop to another
+  // thread of the same executor.
   void compressAndWriteBlockInCallingThread(Id firstCol0Id, Id lastCol0Id,
                                             BlockToWrite block,
                                             bool invokeCallback);

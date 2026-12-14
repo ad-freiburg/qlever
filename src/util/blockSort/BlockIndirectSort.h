@@ -29,6 +29,7 @@
 #include "backports/concepts.h"
 #include "util/CancellationHandle.h"
 #include "util/Exception.h"
+#include "util/Executor.h"
 #include "util/Forward.h"
 #include "util/TransparentFunctors.h"
 #include "util/blockSort/BoostSortHeaders.h"
@@ -40,6 +41,7 @@
 #include <boost/asio/use_awaitable.hpp>
 #include <boost/asio/use_future.hpp>
 
+#include "util/WaitOnExecutor.h"
 #include "util/blockSort/MergeBlocks.h"
 #include "util/blockSort/MoveBlocks.h"
 #include "util/blockSort/ParallelQuicksort.h"
@@ -184,13 +186,14 @@ net::awaitable<void> sortOnExecutor(Iterator begin, Iterator end, Compare comp,
 // Rethrows the first exception of any task.
 template <typename Iterator, typename Compare, typename CheckCancellation>
 void runSort(Iterator begin, Iterator end, Compare comp, uint32_t numThreads,
-             ql::any_io_executor exec, SortParams params,
+             qlever::Executor exec, SortParams params,
              CheckCancellation checkCancellation) {
-  net::co_spawn(exec,
-                sortOnExecutor(begin, end, std::move(comp), numThreads, exec,
-                               params, std::move(checkCancellation)),
-                net::use_future)
-      .get();
+  getFutureOnExecutor(
+      exec,
+      net::co_spawn(exec,
+                    sortOnExecutor(begin, end, std::move(comp), numThreads,
+                                   exec, params, std::move(checkCancellation)),
+                    net::use_future));
 }
 
 }  // namespace detail
@@ -210,7 +213,7 @@ struct ThrowIfCancelled {
 template <typename Range, typename Compare, typename CheckCancellation>
 void blockIndirectSortImpl(
     Range&& range, Compare comp, [[maybe_unused]] uint32_t numThreads,
-    ql::any_io_executor exec,
+    qlever::Executor exec,
     [[maybe_unused]] CheckCancellation checkCancellation) {
   AD_CONTRACT_CHECK(static_cast<bool>(exec));
   auto begin = ql::ranges::begin(range);
@@ -243,10 +246,10 @@ void blockIndirectSortImpl(
 // It determines the number of parts of the sort.
 //
 // IMPORTANT: Unless `numThreads < 2`, the calling thread blocks until the sort
-// is done, so `exec` has to be run by other threads (e.g. a
-// `boost::asio::thread_pool` that this thread is not part of), and must not be
-// a strand. From a coroutine, prefer `blockIndirectSortAsync` below, which
-// doesn't block.
+// is done. If it is itself a thread of `exec`, it runs tasks of `exec` (in
+// particular those of the sort) in the meantime, see `util/WaitOnExecutor.h`.
+// The `exec` must not be a strand. From a coroutine, prefer
+// `blockIndirectSortAsync` below, which doesn't block.
 //
 // The iterators may hand out proxy references, like those of `IdTable`. The
 // elements are sorted in place, so sorting a temporary container (e.g. a
@@ -260,7 +263,7 @@ void blockIndirectSortImpl(
 CPP_template(typename Range, typename Compare)(
     requires ql::ranges::random_access_range<Range>)
 void blockIndirectSort(Range&& range, Compare comp, uint32_t numThreads,
-                       ql::any_io_executor exec) {
+                       qlever::Executor exec) {
   detail::blockIndirectSortImpl(AD_FWD(range), std::move(comp), numThreads,
                                 std::move(exec), ad_utility::noop);
 }
@@ -281,7 +284,7 @@ void blockIndirectSort(Range&& range, Compare comp, uint32_t numThreads,
 CPP_template(typename Range, typename Compare)(
     requires ql::ranges::random_access_range<Range>)
 void blockIndirectSort(
-    Range&& range, Compare comp, uint32_t numThreads, ql::any_io_executor exec,
+    Range&& range, Compare comp, uint32_t numThreads, qlever::Executor exec,
     ad_utility::SharedCancellationHandle cancellationHandle) {
   AD_CONTRACT_CHECK(cancellationHandle != nullptr);
   detail::blockIndirectSortImpl(

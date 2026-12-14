@@ -115,10 +115,10 @@ constexpr inline size_t MIN_USABLE_MERGE_PHASE_OUTPUT_BLOCK_SIZE = 10'000;
 // Return the executor that a `CompressedExternalIdTableSorter` merges on if its
 // owner does not supply one, which is `ad_utility::globalExecutor()`. This is a
 // policy of the sorter, the parallel merge itself has no default executor.
-// Concurrent merges may safely share this pool, but a merge must never be
+// Concurrent merges may safely share this pool, and a merge may also be
 // consumed from a thread of its own executor, see
 // `parallelBlockMerge::parallelBlockMergeToRange`.
-inline ql::any_io_executor defaultSorterMergeExecutor() {
+inline qlever::Executor defaultSorterMergeExecutor() {
   return ad_utility::globalExecutor();
 }
 

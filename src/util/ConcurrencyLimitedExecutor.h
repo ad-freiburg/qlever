@@ -71,14 +71,14 @@ concept ExecutableFunction =
 class ConcurrencyLimitedExecutor {
   using Semaphore = AsyncResourcePool<void>;
 
-  ql::any_io_executor executor_;
+  qlever::Executor executor_;
   // `mutable`, because `execute` has to be `const`.
   mutable Semaphore semaphore_;
 
-  ConcurrencyLimitedExecutor(ql::any_io_executor executor, Semaphore semaphore)
+  ConcurrencyLimitedExecutor(qlever::Executor executor, Semaphore semaphore)
       : executor_{std::move(executor)}, semaphore_{std::move(semaphore)} {}
 
-  static ql::any_io_executor checkNotEmpty(ql::any_io_executor executor) {
+  static qlever::Executor checkNotEmpty(qlever::Executor executor) {
     AD_CONTRACT_CHECK(static_cast<bool>(executor));
     return executor;
   }
@@ -86,8 +86,7 @@ class ConcurrencyLimitedExecutor {
  public:
   // The `executor` must not be empty and `maxConcurrency` has to be at least
   // one.
-  ConcurrencyLimitedExecutor(ql::any_io_executor executor,
-                             size_t maxConcurrency)
+  ConcurrencyLimitedExecutor(qlever::Executor executor, size_t maxConcurrency)
       : executor_{checkNotEmpty(std::move(executor))},
         semaphore_{executor_, maxConcurrency} {}
 
@@ -121,6 +120,19 @@ class ConcurrencyLimitedExecutor {
           // The `permit` is released after this returns (or throws).
           std::invoke(function);
         }));
+  }
+
+  // Polling is forwarded to the underlying executor (see
+  // `qlever::Executor::poll_one`), which makes this a pollable executor (see
+  // `qlever::GetContextPoller`).
+  //
+  // NOTE: This only runs function objects of this executor that already have a
+  // slot. In particular, a function object of this executor that waits (see
+  // `util/WaitOnExecutor.h`) keeps its slot while it waits.
+  qlever::ContextPoller poller() const { return executor_.poller(); }
+  size_t poll_one() const { return executor_.poll_one(); }
+  bool running_in_this_thread() const {
+    return executor_.running_in_this_thread();
   }
 };
 #endif

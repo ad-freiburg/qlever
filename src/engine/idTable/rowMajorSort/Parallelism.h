@@ -11,10 +11,9 @@
 #define QLEVER_SRC_ENGINE_IDTABLE_ROWMAJORSORT_PARALLELISM_H
 
 #include <algorithm>
-#include <boost/asio/thread_pool.hpp>
 #include <cstddef>
 
-#include "backports/asio.h"
+#include "util/Executor.h"
 #include "util/ParallelExecutor.h"
 
 namespace ad_utility::rowMajorSort {
@@ -22,28 +21,16 @@ namespace ad_utility::rowMajorSort {
 // Where, and with how many threads, a `sortIdTable` (see `RowMajorSort.h`)
 // runs. By default it runs serially in the calling thread.
 struct Parallelism {
-  ql::any_io_executor executor_{};
+  qlever::Executor executor_{};
   size_t numThreads_ = 1;
 
-  // Return whether the sort runs in parallel. This is never the case on a
-  // thread that runs the `executor_` itself, because a parallel sort waits for
-  // its tasks on the executor, and these might never run if all the threads of
-  // the executor wait like this.
+  // Return whether the sort runs in parallel.
+  //
+  // NOTE: This is also the case on a thread that runs the `executor_` itself:
+  // such a thread runs other tasks of the executor while it waits for the
+  // tasks of the sort, see `util/WaitOnExecutor.h`.
   bool isParallel() const {
-    return numThreads_ > 1 && static_cast<bool>(executor_) &&
-           !runsInThisThread();
-  }
-
- private:
-  // Return whether the calling thread is one of the threads of the
-  // `executor_`. This can only be determined for the executor of a
-  // `boost::asio::thread_pool` (which the global executor is); for all other
-  // executors, assume that it is the case, which is the safe choice (see
-  // `isParallel`).
-  bool runsInThisThread() const {
-    using PoolExecutor = boost::asio::thread_pool::executor_type;
-    const auto* poolExecutor = executor_.target<PoolExecutor>();
-    return poolExecutor == nullptr || poolExecutor->running_in_this_thread();
+    return numThreads_ > 1 && static_cast<bool>(executor_);
   }
 };
 

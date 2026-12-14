@@ -13,11 +13,14 @@
 
 #include <atomic>
 #include <boost/asio/io_context.hpp>
+#include <boost/asio/post.hpp>
 #include <boost/asio/thread_pool.hpp>
+#include <boost/asio/use_future.hpp>
 #include <chrono>
 #include <cstddef>
 #include <functional>
 #include <future>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -1223,6 +1226,40 @@ TEST(ParallelBlockMerge, rangeYieldsTheGloballySortedResult) {
   testRandomInts(1, 4, 20, 30);
 }
 
+// The range may be consumed (and destroyed before it is exhausted) by a thread
+// of the executor of the merge, even if that executor has only that single
+// thread: the consumer then runs the coroutines of the merge while it waits,
+// see `util/WaitOnExecutor.h`.
+TEST(ParallelBlockMerge, rangeConsumedFromAThreadOfItsExecutor) {
+  auto runs = makeRandomRuns(8, 200, 300);
+  auto expected = sortedConcatenation(runs);
+  MergeOptions options = alwaysParallelOptions(16);
+  options.parallelismHint = 4;
+  net::thread_pool pool{1};
+  qlever::Executor executor{pool.get_executor()};
+  auto future =
+      net::post(executor, net::use_future([&runs, &options, executor]() {
+                  // Abandon a range after its first block.
+                  {
+                    auto blocks = parallelBlockMergeToRange<false>(
+                        executor, makeVectorInput(runs, 16), std::less<>{},
+                        makeInMemoryStorageFactory<SizeVec>(1), options);
+                    EXPECT_NE(blocks.begin(), blocks.end());
+                  }
+                  SizeVec result;
+                  for (const auto& block : parallelBlockMergeToRange<false>(
+                           executor, makeVectorInput(runs, 16), std::less<>{},
+                           makeInMemoryStorageFactory<SizeVec>(1), options)) {
+                    ql::ranges::copy(block, std::back_inserter(result));
+                  }
+                  return result;
+                }));
+  ASSERT_EQ(future.wait_for(std::chrono::seconds{60}),
+            std::future_status::ready);
+  EXPECT_THAT(future.get(), ::testing::ElementsAreArray(expected));
+  pool.join();
+}
+
 // _____________________________________________________________________________
 TEST(ParallelBlockMerge, rangeWithASingleInFlightChunk) {
   // A single in-flight chunk is perfectly legal and does not deadlock, because
@@ -1396,7 +1433,7 @@ TEST(ParallelBlockMerge, rangeTakesTheSerialFastPath) {
   for (const MergeOptions& options : {singleThreaded, smallInput}) {
     SizeVec result;
     for (const auto& block : parallelBlockMergeToRange<false>(
-             ql::any_io_executor{}, makeVectorInput(runs, 16), std::less<>{},
+             qlever::Executor{}, makeVectorInput(runs, 16), std::less<>{},
              makeInMemoryStorageFactory<SizeVec>(2), options)) {
       result.insert(result.end(), block.begin(), block.end());
     }

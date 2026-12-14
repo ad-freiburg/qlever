@@ -62,7 +62,7 @@ struct ConcurrencyTracker {
 // Test that an empty executor and a limit of zero are rejected.
 TEST(ConcurrencyLimitedExecutor, invalidArguments) {
   net::thread_pool pool{2};
-  EXPECT_ANY_THROW(ConcurrencyLimitedExecutor(ql::any_io_executor{}, 2));
+  EXPECT_ANY_THROW(ConcurrencyLimitedExecutor(qlever::Executor{}, 2));
   EXPECT_ANY_THROW(ConcurrencyLimitedExecutor(pool.get_executor(), 0));
   EXPECT_NO_THROW(ConcurrencyLimitedExecutor(pool.get_executor(), 3));
 }

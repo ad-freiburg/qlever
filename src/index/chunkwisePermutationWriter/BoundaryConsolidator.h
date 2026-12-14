@@ -18,6 +18,7 @@
 #include "index/chunkwisePermutationWriter/Options.h"
 #include "index/compressedRelationWriter/CompressedRelationHelpersImpl.h"
 #include "index/compressedRelationWriter/CompressedRelationWriter.h"
+#include "util/Executor.h"
 #include "util/NoCopyNoMove.h"
 #include "util/memorySize/MemorySize.h"
 
@@ -58,7 +59,7 @@ class BoundaryConsolidator : public ad_utility::NoCopyNoMove {
   // The writer of the metadata, which batches them. It is reset by `finish`,
   // which passes the last batch on to the callbacks.
   std::optional<compressedRelationHelpers::PairMetadataWriter> writeMetadata_;
-  net::any_io_executor executor_;
+  qlever::Executor executor_;
   // The memory of the parallel merge of the twin rows of a boundary relation,
   // see `Options::boundaryTwinMergeMemory_`.
   ad_utility::MemorySize boundaryTwinMergeMemory_;
@@ -88,7 +89,7 @@ class BoundaryConsolidator : public ad_utility::NoCopyNoMove {
       ChunkWriterContext& context,
       compressedRelationHelpers::MetadataCallback metadataCallback1,
       compressedRelationHelpers::MetadataCallback metadataCallback2,
-      net::any_io_executor executor,
+      qlever::Executor executor,
       ad_utility::MemorySize boundaryTwinMergeMemory);
 
   // Consolidate the `chunk`, which has to be the result of the chunk with the

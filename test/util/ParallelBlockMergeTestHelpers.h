@@ -43,6 +43,7 @@
 
 #include "backports/asio.h"
 #include "util/AsioHelpers.h"
+#include "util/Executor.h"
 #include "util/NoCopyNoMove.h"
 #include "util/parallelBlockMerge/BlockSinkPolicy.h"
 #include "util/parallelBlockMerge/BlockStorage.h"
@@ -195,7 +196,7 @@ namespace net = boost::asio;
 // (parked in a condition variable inside Boost.Asio, so they cost no CPU) for
 // as long as there is no work, and the pool is stopped and joined by the
 // destructor of the function-local static at the end of the process.
-inline ql::any_io_executor sharedTestExecutor() {
+inline qlever::Executor sharedTestExecutor() {
   static net::thread_pool pool{
       ad_utility::parallelBlockMerge::defaultMergeParallelism()};
   return pool.get_executor();

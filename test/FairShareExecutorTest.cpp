@@ -323,7 +323,7 @@ TEST(FairShareExecutor, setFairShare) {
 // Test that invalid arguments are rejected.
 TEST(FairShareExecutor, invalidArguments) {
   boost::asio::thread_pool pool{1};
-  EXPECT_ANY_THROW(FairScheduler(ql::any_io_executor{}, 1));
+  EXPECT_ANY_THROW(FairScheduler(qlever::Executor{}, 1));
   EXPECT_ANY_THROW(FairScheduler(pool.get_executor(), 0));
   auto scheduler = std::make_shared<FairScheduler>(pool.get_executor(), 1);
   EXPECT_ANY_THROW(FairScheduler::makeClient(FairShareClass::Foreground, 0));

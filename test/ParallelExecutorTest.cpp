@@ -186,6 +186,22 @@ TEST(ComputeInParallelChunks, singleChunkRunsInCallingThread) {
   }
 }
 
+// The function may also be called from the single thread of its executor,
+// which then runs the tasks itself while it waits for them.
+TEST(ComputeInParallelChunks, calledFromAThreadOfTheExecutor) {
+  boost::asio::thread_pool pool{1};
+  qlever::Executor poolExecutor{pool.get_executor()};
+  auto future =
+      boost::asio::post(poolExecutor, boost::asio::use_future([poolExecutor]() {
+                          return ad_utility::computeInParallelChunks(
+                              poolExecutor, 1000, 10, &addChunk, 4);
+                        }));
+  ASSERT_EQ(future.wait_for(std::chrono::seconds{60}),
+            std::future_status::ready);
+  expectPartitionOf(future.get(), 1000);
+  pool.join();
+}
+
 // _____________________________________________________________________________
 TEST(ComputeInParallelChunks, multipleChunksArePartitionAndAreMerged) {
   // A chunk size of one means that there is one chunk per element.
