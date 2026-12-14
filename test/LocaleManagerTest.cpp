@@ -165,7 +165,10 @@ TEST(LocaleManagerTest, RaiseThrowsOnIcuError) {
       (void)loc.compare(nullView, "a", LocaleManager::Level::PRIMARY),
       ::testing::HasSubstr("U_ILLEGAL_ARGUMENT_ERROR"));
 }
-// _____________________________________________________________________________
+
+// Test `getPrefixesCoveringExtensions` for prefixes that end with the start of
+// a contraction (the prefix itself comes first, then one string per such
+// contraction) and for prefixes that do not (only the prefix itself).
 TEST(LocaleManagerTest, getPrefixesCoveringExtensions) {
   using L = LocaleManager::Level;
   using ::testing::Contains;
@@ -338,7 +341,8 @@ TEST(LocaleManager, NoICU) {
             -1);
 }
 
-// _____________________________________________________________________________
+// Test that `upperBoundOfExtensionsOrNullopt` increments the last byte that is
+// not `0xFF`, and returns `std::nullopt` if there is no such byte.
 TEST(LocaleManager, upperBoundOfExtensionsOrNullopt) {
   using SortKey = LocaleManagerBase::SortKey;
   auto key = [](std::vector<uint8_t> bytes) {

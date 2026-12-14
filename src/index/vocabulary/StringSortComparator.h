@@ -83,7 +83,7 @@ class SimpleStringComparatorImpl {
    *
    * Since this class only exports WeightStrings on the PRIMARY level via the
    * transformToFirstPossibleBiggerValueOrNullopt method, we also always use the
-   * PRIMARY level for this function to avoid mistakes The Level argument is
+   * PRIMARY level for this function to avoid mistakes. The Level argument is
    * therefore ignored but left in as a dummy to make the getLowerBoundLambda
    * api of the Vocabulary easier.
    * @TODO<joka921> Allow prefix ranges on different levels.

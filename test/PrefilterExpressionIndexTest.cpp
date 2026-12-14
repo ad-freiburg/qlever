@@ -1566,11 +1566,14 @@ TEST_F(PrefilterExpressionOnMetadataTest,
 // prefilter keeps: all words that start with the prefix, and a few others that
 // lie in the same ranges of the `PRIMARY` level.
 TEST_F(PrefilterExpressionOnMetadataTest, testPrefixRegexWithContractions) {
+  // Words in Latin, Thai, Cyrillic, and Arabic script, some of which start
+  // with a contraction.
   std::vector<std::string> words{"a",   "z",  "ก",  "กข", "เก", "เข", "ข",
                                  "ขเก", "ขเ", "и",  "иб", "й",  "йа", "к",
                                  "ا",   "اب", "آب", "ب",  "بِ"};
-  // The IRIs are encoded in their `Id`s, so the vocabulary ends with the last
-  // word.
+
+  // An index with one triple per word. The IRIs are encoded in their `Id`s, so
+  // the vocabulary ends with the last word.
   std::string turtle;
   for (size_t i = 0; i < words.size(); ++i) {
     absl::StrAppend(&turtle, "<http://ex/", i + 1, "> <http://ex/0> \"",
@@ -1580,6 +1583,8 @@ TEST_F(PrefilterExpressionOnMetadataTest, testPrefixRegexWithContractions) {
   config.encodedPrefixesWithoutAngleBrackets =
       std::vector<std::string>{"http://ex/"};
   auto* qec = ad_utility::testing::getQec(std::move(config));
+
+  // One block per word, in the order of the `Id`s of the words.
   auto getId = ad_utility::testing::makeGetId(qec->getIndex());
   std::vector<std::pair<Id, std::string>> idsAndWords;
   for (const auto& word : words) {
@@ -1590,6 +1595,8 @@ TEST_F(PrefilterExpressionOnMetadataTest, testPrefixRegexWithContractions) {
   for (const auto& [id, word] : idsAndWords) {
     blocks.push_back(makeBlock(id, id));
   }
+
+  // Return the words of the blocks that the prefilter for the `prefix` keeps.
   auto keptWords = [&](std::string_view prefix, bool isNegated = false) {
     std::vector<std::string> result;
     for (const auto& block :
@@ -1602,24 +1609,32 @@ TEST_F(PrefilterExpressionOnMetadataTest, testPrefixRegexWithContractions) {
     return result;
   };
   using ::testing::UnorderedElementsAre;
+
   // The Thai vowel "เ" sorts after the consonant that follows it, so the words
   // that start with "เ" are not in the range of "เ", but in the ranges of the
   // contractions "เก" and "เข". The latter also contains "ขเ", which is equal
   // to "เข" on the `PRIMARY` level.
   EXPECT_THAT(keptWords("เ"), UnorderedElementsAre("ขเ", "เก", "เข"));
   EXPECT_THAT(keptWords("ขเ"), UnorderedElementsAre("ขเ", "ขเก", "เข"));
+
   // "เก" sorts like "กเ", so it is in the range of "ก".
   EXPECT_THAT(keptWords("ก"), UnorderedElementsAre("ก", "กข", "เก"));
+
   // "и" + U+0306 is a contraction, the decomposed "й".
   EXPECT_THAT(keptWords("и"), UnorderedElementsAre("и", "иб", "й", "йа"));
+
   // "ا" + U+0653 (madda) is a contraction, the decomposed "آ".
   EXPECT_THAT(keptWords("ا"), UnorderedElementsAre("ا", "اب", "آب"));
+
   // Trailing combining marks are removed: "ب" + U+0650 (kasra) keeps "ب".
   EXPECT_THAT(keptWords("بِ"), UnorderedElementsAre("ب", "بِ"));
+
   // The ranges at the begin and at the end of the vocabulary.
   EXPECT_THAT(keptWords("ข"), UnorderedElementsAre("ข", "ขเ", "ขเก", "เข"));
   EXPECT_THAT(keptWords("0"), UnorderedElementsAre());
-  // The negated prefilter keeps all blocks if no word matches.
+
+  // The negated prefilter keeps all blocks if no word is in the range of the
+  // prefix, and drops the block of "a" for the prefix "a".
   EXPECT_THAT(keptWords("0", true), ::testing::SizeIs(words.size()));
   EXPECT_THAT(keptWords("a", true), ::testing::SizeIs(words.size() - 1));
 }
