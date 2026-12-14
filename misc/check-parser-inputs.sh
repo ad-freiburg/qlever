@@ -83,6 +83,22 @@ ENTRY_FILES=(
   src/parser/ParserAndVisitorBase.h
 )
 
+# Run `grep -E` with the `pattern` and the `files`, and fail on an error of
+# `grep` (for example an unsupported regular expression), so that the check
+# can't pass silently. Note: the patterns only use POSIX regular expressions,
+# so that the check also works with the `grep` of macOS.
+grepOrFail() {
+  local pattern="$1"
+  shift
+  local output
+  output=$(cd "$ROOT" && grep -nE "$pattern" "$@")
+  if [ $? -gt 1 ]; then
+    printf "\x1b[31mError:\x1b[m grep failed for the pattern %s\n" "$pattern" >&2
+    exit 2
+  fi
+  printf "%s" "$output"
+}
+
 for file in "${PARSE_FILES[@]}"; do
   if [ ! -f "$ROOT/$file" ]; then
     report "The file $file doesn't exist, please update $0." ""
@@ -97,8 +113,9 @@ done
 # is planned, which doesn't change the `ParsedQuery`.
 GLOBAL_STATE='getRuntimeParameter|globalRuntimeParameters|global/RuntimeParameters\.h|absl::Now|absl::LocalTimeZone|system_clock|steady_clock|high_resolution_clock|std::time\(|globalExecutor|GlobalExecutor'
 ALLOWED='src/parser/ParsedQuery\.cpp:[0-9]+:(#include "global/RuntimeParameters\.h"|.*getRuntimeParameter<&RuntimeParameters::cacheServiceResults_>)'
-MATCHES=$(cd "$ROOT" && grep -nE "$GLOBAL_STATE" "${PARSE_FILES[@]}" 2>/dev/null |
-  grep -vE ':[0-9]+:\s*//' | grep -vE "$ALLOWED")
+MATCHES=$(grepOrFail "$GLOBAL_STATE" "${PARSE_FILES[@]}") || exit 2
+MATCHES=$(printf "%s" "$MATCHES" | grep -vE ':[0-9]+:[[:space:]]*//' |
+  grep -vE "$ALLOWED")
 if [ -n "$MATCHES" ]; then
   report "The parser must not read global state, see \`SparqlParser::Context\`:" "$MATCHES"
 fi
@@ -106,12 +123,35 @@ fi
 # The entry points of the parser get no index, no `QueryExecutionContext`, and
 # no `Qlever` instance. Blank nodes in updates are the only exception, they get
 # the `BlankNodeManager` of the index explicitly, see `SparqlParser::parseUpdate`.
-INSTANCE_STATE='QueryExecutionContext|IndexImpl|index/Index\.h|\bIndex\b|\bQlever\b|libqlever/|getBlankNodeManager'
-MATCHES=$(cd "$ROOT" && grep -nE "$INSTANCE_STATE" "${ENTRY_FILES[@]}" 2>/dev/null |
-  grep -vE ':[0-9]+:\s*//')
+INSTANCE_STATE='QueryExecutionContext|IndexImpl|index/Index\.h|(^|[^A-Za-z0-9_])(Index|Qlever)([^A-Za-z0-9_]|$)|libqlever/|getBlankNodeManager'
+MATCHES=$(grepOrFail "$INSTANCE_STATE" "${ENTRY_FILES[@]}") || exit 2
+MATCHES=$(printf "%s" "$MATCHES" | grep -vE ':[0-9]+:[[:space:]]*//')
 if [ -n "$MATCHES" ]; then
   report "The parser must not get any state of an index or an instance, see \`SparqlParser::Context\`:" "$MATCHES"
 fi
+
+# Make sure that the patterns match what they are supposed to match, so that
+# the check doesn't pass silently with a `grep` that interprets them
+# differently.
+selfTest() {
+  local pattern="$1"
+  local line="$2"
+  local expected="$3"
+  if printf "%s\n" "$line" | grep -qE "$pattern"; then
+    local matched=1
+  else
+    local matched=0
+  fi
+  if [ "$matched" != "$expected" ]; then
+    report "The self-test of the pattern failed for the line: $line" ""
+  fi
+}
+selfTest "$GLOBAL_STATE" '  if (getRuntimeParameter<&RuntimeParameters::x_>()) {' 1
+selfTest "$GLOBAL_STATE" '  auto now = absl::Now();' 1
+selfTest "$INSTANCE_STATE" '  const Index& index;' 1
+selfTest "$INSTANCE_STATE" 'Index& index' 1
+selfTest "$INSTANCE_STATE" '  size_t posBeg = context->getStartIndex();' 0
+selfTest "$INSTANCE_STATE" '  qlever::Qlever* engine;' 1
 
 if [ $ERROR -eq 0 ]; then
   printf "The parser has no hidden inputs.\n"

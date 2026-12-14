@@ -11,6 +11,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <range/v3/view/enumerate.hpp>
 #include <thread>
 #include <typeinfo>
@@ -74,8 +75,8 @@ void expectIsDeepCopy(
 // Clone the `expression` and check that the clone is a deep copy (see
 // `expectIsDeepCopy`) with the same cache key, unless the expression is not
 // deterministic, contains an `EXISTS` (the cache key of which is random
-// before planning), or is `NOW()` (which has no value and thus no cache key
-// before cloning, see the `nowIsTheStartTimeOfTheContext` test below).
+// before planning), or is `NOW()` (which has no value before cloning, see the
+// `nowIsTheStartTimeOfTheContext` test below).
 void testClone(const SparqlExpressionPimpl& expression,
                ad_utility::source_location loc = AD_CURRENT_SOURCE_LOC()) {
   auto l = generateLocationTrace(loc);
@@ -415,21 +416,27 @@ TEST(ExpressionClone, nowIsTheStartTimeOfTheContext) {
   auto* qec = getQec(turtle);
   VariableToColumnMap map{qec->getAllocator()};
 
-  // Without a value, there is neither a cache key nor a result.
-  AD_EXPECT_THROW_WITH_MESSAGE(original.getCacheKey(map),
-                               ::testing::HasSubstr("was not cloned"));
-
-  // The value of a clone is the start time of the `QueryExecutionContext`.
+  // Without a value, there is no result, and the cache key is unique.
   auto getValue = [](const SparqlExpressionPimpl& expression) {
     return dynamic_cast<const NowDatetimeExpression&>(*expression.getPimpl())
         .date();
   };
+  AD_EXPECT_THROW_WITH_MESSAGE(getValue(original),
+                               ::testing::HasSubstr("was not cloned"));
+  auto otherParsedQuery =
+      parseQuery("SELECT * WHERE { ?s ?p ?o BIND(NOW() AS ?y) }");
+  EXPECT_NE(original.getCacheKey(map),
+            getFirstBind(otherParsedQuery).getCacheKey(map));
+  EXPECT_EQ(original.getCacheKey(map), original.getCacheKey(map));
+
+  // The value of a clone is the start time of the `QueryExecutionContext`.
   ExpressionCloneContext context{*qec};
   auto clone = original;
   clone.cloneFor(context);
   EXPECT_EQ(getValue(clone),
             NowDatetimeExpression::dateFromTime(qec->startTime()));
   EXPECT_THAT(clone.getCacheKey(map), ::testing::StartsWith("NOW "));
+  EXPECT_NE(clone.getCacheKey(map), original.getCacheKey(map));
 
   // A context that is created later has a later start time (the value of
   // `NOW()` has a precision of milliseconds). Cloning the clone for it again

@@ -714,10 +714,7 @@ TEST_F(DeltaTriplesTest, hasWordTriplesForUpdatedLiterals) {
   auto runUpdate = [&](const std::string& update) {
     ad_utility::BlankNodeManager blankNodeManager;
     auto parsedUpdates = SparqlParser::parseUpdate(
-        &blankNodeManager,
-        ad_utility::testing::parserContext(
-            encodedIriManager(), ad_utility::testing::makeAllocator()),
-        update);
+        &blankNodeManager, ad_utility::testing::parserContext(), update);
     index->deltaTriplesManager().modify<void>([&](DeltaTriples& deltaTriples) {
       qec.setLocatedTriplesForEvaluation(
           deltaTriples.getLocatedTriplesSharedStateReference());

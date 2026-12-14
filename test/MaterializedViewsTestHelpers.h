@@ -242,7 +242,6 @@ class MaterializedViewsPatternMatchingTest
   std::optional<qlever::Qlever> qlv_;
   std::optional<MaterializedViewsManager> manager_;
   std::shared_ptr<QueryExecutionContext> qec_;
-  EncodedIriManager encodedIriManager_;
 
   // ___________________________________________________________________________
   void SetUp() override {
@@ -275,10 +274,8 @@ class MaterializedViewsPatternMatchingTest
   // Parse `query`'s single basic graph pattern, without going through full
   // query planning.
   parsedQuery::BasicGraphPattern parseTriples(const std::string& query) {
-    auto parsed = SparqlParser::parseQuery(
-        ad_utility::testing::parserContext(
-            &encodedIriManager_, ad_utility::testing::makeAllocator()),
-        query, {});
+    auto parsed = SparqlParser::parseQuery(ad_utility::testing::parserContext(),
+                                           query, {});
     return parsed._rootGraphPattern._graphPatterns.at(0).getBasic();
   }
 

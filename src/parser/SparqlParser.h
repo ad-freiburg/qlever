@@ -5,7 +5,9 @@
 #ifndef QLEVER_SRC_PARSER_SPARQLPARSER_H
 #define QLEVER_SRC_PARSER_SPARQLPARSER_H
 
+#include <memory>
 #include <string>
+#include <vector>
 
 #include "global/Id.h"
 #include "parser/ParsedQuery.h"

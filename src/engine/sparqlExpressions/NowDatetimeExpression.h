@@ -11,13 +11,10 @@
 
 #include "engine/sparqlExpressions/SparqlExpression.h"
 #include "util/DateYearDuration.h"
+#include "util/Random.h"
 
 namespace sparqlExpression {
 
-// The expression `NOW()` is evaluated within NowDatetimeExpression.h.
-// `NowDatetimeExpression` has to be explicitly constructed from a
-// `date-formatted string`, which is for all evaluations within a Sparql
-// query the same.
 // The SPARQL function `NOW()`. Its value is the start time of the processing of
 // the query, which is the same for all its calls in the query (see
 // `QueryExecutionContext::startTime()`). The parser creates the expression
@@ -29,6 +26,10 @@ class NowDatetimeExpression : public SparqlExpression {
   // Not set before the expression was cloned (see `cloneImpl`), unless the
   // expression was constructed with an explicit value.
   std::optional<DateYearOrDuration> date_;
+  // Make the cache key of an expression without a value unique, see
+  // `getCacheKey`.
+  int64_t randomIdWithoutValue_ =
+      ad_utility::FastRandomIntGenerator<int64_t>{}();
 
  public:
   // Construct without a value, see above.
@@ -43,10 +44,12 @@ class NowDatetimeExpression : public SparqlExpression {
   // was not cloned for a `QueryExecutionContext`.
   const DateYearOrDuration& date() const;
 
-  std::string getCacheKey(
-      [[maybe_unused]] const VariableToColumnMap& varColMap) const override {
-    return absl::StrCat("NOW ", date().toBits());
-  }
+  // The cache key contains the value. An expression without a value (which
+  // can't be evaluated) gets a unique cache key, so that it is equal to no
+  // other expression. This is needed for code that compares the expressions of
+  // a `ParsedQuery` before planning, like the analysis of the query of a
+  // materialized view (see `extractBindExpressions`).
+  std::string getCacheKey(const VariableToColumnMap& varColMap) const override;
 
   ExpressionResult evaluate(
       [[maybe_unused]] EvaluationContext* context) const override {
@@ -62,10 +65,10 @@ class NowDatetimeExpression : public SparqlExpression {
   static DateYearOrDuration dateFromTime(absl::Time time);
 
  private:
-  ql::span<SparqlExpression::Ptr> childrenImpl() override { return {}; }
-
   // Construct from the `date` directly, see `cloneImpl`.
   explicit NowDatetimeExpression(DateYearOrDuration date) : date_{date} {}
+
+  ql::span<SparqlExpression::Ptr> childrenImpl() override { return {}; }
 
   // Use the start time of the `QueryExecutionContext` of the `context`.
   Ptr cloneImpl(ExpressionCloneContext& context) const override;

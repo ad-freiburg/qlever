@@ -17,11 +17,7 @@ namespace {
 
 // Parse the given query and return the resulting `ParsedQuery`.
 ParsedQuery parse(std::string query) {
-  static EncodedIriManager encodedIriManager;
-  return SparqlParser::parseQuery(
-      ad_utility::testing::parserContext(&encodedIriManager,
-                                         ad_utility::testing::makeAllocator()),
-      std::move(query));
+  return ad_utility::testing::parseQuery(std::move(query));
 }
 
 // The dataset for the equivalence tests below.

@@ -205,11 +205,11 @@ class SparqlQleverVisitor {
   ad_utility::HashSet<std::string> allBlankNodeLabels_{};
   ad_utility::HashSet<std::string> blankNodeLabelsInCurrentBasicGraphPattern_{};
 
-  // If the runtime parameter `throw-on-invalid-wkt` is set, WKT literals that
-  // are given inline in the query and passed to a geo function are parsed
-  // strictly (invalid WKT is an error). This also applies to `VALUES` in the
-  // same group as the geo function, so we remember the variables passed to geo
-  // functions in the current group.
+  // If `settings_.throwOnInvalidWkt_` is set, WKT literals that are given
+  // inline in the query and passed to a geo function are parsed strictly
+  // (invalid WKT is an error). This also applies to `VALUES` in the same group
+  // as the geo function, so we remember the variables passed to geo functions
+  // in the current group.
   ad_utility::HashSet<Variable> geoFunctionArgVariables_{};
 
   // Report an error if one of `args` (the arguments of a geo function) is an
@@ -828,8 +828,8 @@ class SparqlQleverVisitor {
       Context* ctx, const TripleWithPropertyPath& triple);
 
   // If any of the variables used in `expression` did not appear previously in
-  // the query, add a warning or throw an exception (depending on the setting of
-  // the corresponding `RuntimeParameter`).
+  // the query, add a warning or throw an exception (depending on
+  // `settings_.throwOnUnboundVariables_`).
   template <typename Context>
   void warnOrThrowIfUnboundVariables(Context* ctx,
                                      const SparqlExpressionPimpl& expression,

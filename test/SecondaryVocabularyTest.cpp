@@ -823,13 +823,10 @@ std::string runQuery(QueryExecutionContext* qec, const std::string& query) {
   // The updates below change the result of a query, so a cached result of an
   // earlier run of the same query must not be reused.
   qec->clearCacheUnpinnedOnly();
-  static const EncodedIriManager encodedIriManager;
   auto cancellationHandle =
       std::make_shared<ad_utility::CancellationHandle<>>();
-  auto parsedQuery = SparqlParser::parseQuery(
-      ad_utility::testing::parserContext(&encodedIriManager,
-                                         ad_utility::testing::makeAllocator()),
-      query);
+  auto parsedQuery =
+      SparqlParser::parseQuery(ad_utility::testing::parserContext(), query);
   QueryPlanner queryPlanner{qec, cancellationHandle};
   auto executionTree = queryPlanner.createExecutionTree(parsedQuery);
   ad_utility::Timer timer{ad_utility::Timer::Started};
@@ -858,15 +855,11 @@ std::vector<std::string> runQueryAndGetRows(QueryExecutionContext* qec,
 
 // Run the SPARQL `update` on `context`.
 void runUpdate(ContextWithSecondaryVocab& context, const std::string& update) {
-  static const EncodedIriManager encodedIriManager;
   auto cancellationHandle =
       std::make_shared<ad_utility::CancellationHandle<>>();
   ad_utility::BlankNodeManager blankNodeManager;
   auto parsedQueries = SparqlParser::parseUpdate(
-      &blankNodeManager,
-      ad_utility::testing::parserContext(&encodedIriManager,
-                                         ad_utility::testing::makeAllocator()),
-      update);
+      &blankNodeManager, ad_utility::testing::parserContext(), update);
   context.index_->deltaTriplesManager().modify<void>(
       [&context, &parsedQueries,
        &cancellationHandle](DeltaTriples& deltaTriples) {

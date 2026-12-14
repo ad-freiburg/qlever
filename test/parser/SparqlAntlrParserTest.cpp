@@ -2298,12 +2298,9 @@ TEST(ParserTest, propertyPathInCollection) {
   std::string query =
       "PREFIX : <http://example.org/>\n"
       "SELECT * { ?s ?p ([:p* 123] [^:r \"hello\"]) }";
-  EncodedIriManager encodedIriManager;
   EXPECT_THAT(
-      SparqlParser::parseQuery(
-          ad_utility::testing::parserContext(
-              &encodedIriManager, ad_utility::testing::makeAllocator()),
-          std::move(query)),
+      SparqlParser::parseQuery(ad_utility::testing::parserContext(),
+                               std::move(query)),
       m::SelectQuery(
           m::AsteriskSelect(),
           m::GraphPattern(m::Triples(
@@ -2537,10 +2534,8 @@ TEST(SparqlParser, blankNodeLabelsAreScopedToASingleBasicGraphPattern) {
 // literal given inline to a geo function is a parse error.
 TEST(SparqlParser, strictInlineWktForGeoFunctions) {
   auto parse = [](std::string_view body) {
-    EncodedIriManager encodedIriManager;
     return SparqlParser::parseQuery(
-        ad_utility::testing::parserContext(
-            &encodedIriManager, ad_utility::testing::makeAllocator()),
+        ad_utility::testing::parserContext(),
         absl::StrCat("PREFIX geo: <http://www.opengis.net/ont/geosparql#> "
                      "PREFIX geof: <http://www.opengis.net/def/function/"
                      "geosparql/> PREFIX ql: <",

@@ -357,9 +357,7 @@ TEST_F(LoadTest, clone) {
 
 TEST_F(LoadTest, Integration) {
   auto parsedUpdate = SparqlParser::parseUpdate(
-      &blankNodeManager_,
-      ad_utility::testing::parserContext(
-          &testQec->getIndex().encodedIriManager(), testQec->getAllocator()),
+      &blankNodeManager_, ad_utility::testing::parserContext(*testQec),
       "LOAD <https://mundhahs.dev>");
   ASSERT_THAT(parsedUpdate, testing::SizeIs(1));
   auto qec =
@@ -384,9 +382,7 @@ TEST_F(LoadTest, Integration) {
 // which used to respond with an HTTP 500.
 TEST_F(LoadTest, IntegrationWithBlankNodes) {
   auto parsedUpdate = SparqlParser::parseUpdate(
-      &blankNodeManager_,
-      ad_utility::testing::parserContext(
-          &testQec->getIndex().encodedIriManager(), testQec->getAllocator()),
+      &blankNodeManager_, ad_utility::testing::parserContext(*testQec),
       "LOAD <https://mundhahs.dev>");
   ASSERT_THAT(parsedUpdate, testing::SizeIs(1));
   auto qec =

@@ -42,7 +42,6 @@ auto parseOperation(BnodeMgr bnodeMgr, const SparqlParser::Context& context,
   return std::move(resultOfParseAndRemainingText.resultOfParse_);
 }
 
-// _____________________________________________________________________________
 // Store the parts of the `context` that are needed after the parsing in the
 // `parsedQuery`.
 void storeContext(ParsedQuery& parsedQuery,

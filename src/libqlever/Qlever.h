@@ -539,6 +539,11 @@ class Qlever : public ad_utility::NoCopyNoMove {
   // `SparqlParserSettings`). Use it with the static `parseQuery` below.
   SparqlParser::Context parserContext() const;
 
+  // Same as `parserContext()`, but with the `EncodedIriManager` of the given
+  // `index`, which has to be a snapshot of the index of this instance (for
+  // example, the one of a `QueryExecutionContext` of this instance).
+  SparqlParser::Context parserContext(const Index& index) const;
+
   // Parse the given `query` (despite the name, `query` may also be a SPARQL
   // update operation) with the given `context` only. This function is static,
   // so the result can't depend on the state of any `Qlever` instance, apart
@@ -812,10 +817,6 @@ class Qlever : public ad_utility::NoCopyNoMove {
   std::shared_ptr<IndexAndViews> indexAndViewsSnapshot() const {
     return *indexAndViews_.rlock();
   }
-
-  // Return the `parserContext()` for the given `index`, which has to be the
-  // index of this instance or a snapshot of it.
-  SparqlParser::Context parserContext(const Index& index) const;
 
   // Return the `Index` of `indexAndViewsSnapshot()`. The returned pointer keeps
   // the complete snapshot alive (via the aliasing constructor of `shared_ptr`).

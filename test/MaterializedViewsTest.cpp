@@ -179,6 +179,20 @@ TEST_F(MaterializedViewsTest, Basic) {
   }
 }
 
+// Test that a view whose query contains `NOW()` can be written, loaded, and
+// queried. The analysis of the query of the view compares the cache keys of its
+// `BIND` expressions before they have a value for `NOW()`.
+TEST_F(MaterializedViewsTest, ViewWithNow) {
+  qlv().writeMaterializedView(
+      "nowView", "SELECT * { ?s <p1> ?o . BIND(YEAR(NOW()) AS ?g) }");
+  qlv().loadMaterializedView("nowView");
+  auto plannedQuery = qlv().parseAndPlanQuery(R"(
+      PREFIX view: <https://qlever.cs.uni-freiburg.de/materializedView/>
+      SELECT * { ?s view:nowView-g ?g . })");
+  auto res = plannedQuery.queryExecutionTree().getResult(false);
+  EXPECT_GE(res->idTableView().numRows(), 1);
+}
+
 // _____________________________________________________________________________
 TEST_F(MaterializedViewsTest, ViewReferencingAnotherViewDoesNotDeadlock) {
   // A materialized view's defining query may itself scan another materialized
@@ -232,10 +246,8 @@ TEST_F(MaterializedViewsTest, ParserConfigChecks) {
                                ad_utility::source_location location =
                                    AD_CURRENT_SOURCE_LOC()) {
     auto trace = generateLocationTrace(location);
-    EncodedIriManager encodedIriManager;
     AD_EXPECT_THROW_WITH_MESSAGE(
-        SparqlParser::parseQuery(ad_utility::testing::parserContext(
-                                     &encodedIriManager, makeAllocator()),
+        SparqlParser::parseQuery(ad_utility::testing::parserContext(),
                                  std::move(query), {}),
         ::testing::HasSubstr(expectedError));
   };
@@ -270,10 +282,8 @@ TEST_F(MaterializedViewsTest, MetadataDependentConfigChecks) {
     auto trace = generateLocationTrace(location);
 
     // Parse query.
-    EncodedIriManager encodedIriManager;
-    auto parsed = SparqlParser::parseQuery(
-        ad_utility::testing::parserContext(&encodedIriManager, makeAllocator()),
-        std::move(query), {});
+    auto parsed = SparqlParser::parseQuery(ad_utility::testing::parserContext(),
+                                           std::move(query), {});
     ASSERT_TRUE(parsed.hasSelectClause());
     ASSERT_EQ(parsed.children().size(), 1);
 

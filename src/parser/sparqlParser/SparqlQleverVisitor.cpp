@@ -196,8 +196,8 @@ std::string Visitor::getOriginalInputForContext(
 // ___________________________________________________________________________
 void Visitor::checkGeoFunctionArgs(ql::span<const ExpressionPtr> args,
                                    const antlr4::ParserRuleContext* ctx) {
-  // Without the runtime parameter, invalid WKT literals are not an error here,
-  // but only make the geo function evaluate to UNDEF.
+  // Without `settings_.throwOnInvalidWkt_`, invalid WKT literals are not an
+  // error here, but only make the geo function evaluate to UNDEF.
   if (!settings_.throwOnInvalidWkt_) {
     return;
   }
@@ -217,7 +217,7 @@ void Visitor::checkGeoFunctionArgs(ql::span<const ExpressionPtr> args,
 // ___________________________________________________________________________
 void Visitor::checkWktInValues(ql::span<const GraphPatternOperation> ops,
                                const antlr4::ParserRuleContext* ctx) const {
-  // Always empty if the runtime parameter `throw-on-invalid-wkt` is not set.
+  // Always empty if `settings_.throwOnInvalidWkt_` is not set.
   if (geoFunctionArgVariables_.empty()) {
     return;
   }

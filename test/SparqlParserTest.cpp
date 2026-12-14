@@ -1877,10 +1877,8 @@ TEST(SparqlParser, usesTheSettingsOfTheContext) {
   auto parse = [&setRuntimeParameters](bool value, std::string query) {
     [[maybe_unused]] auto cleanup = setRuntimeParameters(!value);
     SparqlParserSettings settings{value, value, value, value};
-    auto pq = SparqlParser::parseQuery(
-        parserContext(ad_utility::testing::encodedIriManager(),
-                      ad_utility::testing::makeAllocator(), settings),
-        std::move(query));
+    auto pq =
+        SparqlParser::parseQuery(parserContext(settings), std::move(query));
     EXPECT_EQ(pq.parserSettings_, settings);
     return pq;
   };
@@ -1929,10 +1927,7 @@ TEST(SparqlParser, contextOfUpdatesAndWithoutEncodedIriManager) {
   SparqlParserSettings settings;
   settings.syntaxTestMode_ = true;
   auto updates = SparqlParser::parseUpdate(
-      &bnm,
-      ad_utility::testing::parserContext(
-          ad_utility::testing::encodedIriManager(),
-          ad_utility::testing::makeAllocator(), settings),
+      &bnm, ad_utility::testing::parserContext(settings),
       "INSERT DATA { <a> <b> <c> }; DELETE WHERE { ?s ?p ?o }");
   ASSERT_EQ(updates.size(), 2);
   for (const auto& update : updates) {
@@ -1947,35 +1942,34 @@ TEST(SparqlParser, contextOfUpdatesAndWithoutEncodedIriManager) {
       ::testing::HasSubstr("encodedIriManager_ != nullptr"));
 }
 
+namespace {
+// Check that `SparqlParserSettings::fromRuntimeParameters` reads the runtime
+// parameter `Parameter` into the `field`, and into no other field.
+template <auto Parameter>
+void expectSettingFollowsRuntimeParameter(
+    bool SparqlParserSettings::*field,
+    ad_utility::source_location l = AD_CURRENT_SOURCE_LOC()) {
+  auto trace = generateLocationTrace(l);
+  auto cleanup = setRuntimeParameterForTest<Parameter>(true);
+  SparqlParserSettings expected;
+  expected.*field = true;
+  EXPECT_EQ(SparqlParserSettings::fromRuntimeParameters(), expected);
+}
+}  // namespace
+
 // Test that `SparqlParserSettings::fromRuntimeParameters` reads each of the
 // corresponding runtime parameters.
 TEST(SparqlParser, settingsFromRuntimeParameters) {
   EXPECT_EQ(SparqlParserSettings::fromRuntimeParameters(),
             SparqlParserSettings{});
-  {
-    auto cleanup = setRuntimeParameterForTest<
-        &RuntimeParameters::throwOnUnboundVariables_>(true);
-    EXPECT_TRUE(
-        SparqlParserSettings::fromRuntimeParameters().throwOnUnboundVariables_);
-  }
-  {
-    auto cleanup =
-        setRuntimeParameterForTest<&RuntimeParameters::syntaxTestMode_>(true);
-    EXPECT_TRUE(SparqlParserSettings::fromRuntimeParameters().syntaxTestMode_);
-  }
-  {
-    auto cleanup =
-        setRuntimeParameterForTest<&RuntimeParameters::throwOnInvalidWkt_>(
-            true);
-    EXPECT_TRUE(
-        SparqlParserSettings::fromRuntimeParameters().throwOnInvalidWkt_);
-  }
-  {
-    auto cleanup = setRuntimeParameterForTest<
-        &RuntimeParameters::treatDefaultGraphAsNamedGraph_>(true);
-    EXPECT_TRUE(SparqlParserSettings::fromRuntimeParameters()
-                    .treatDefaultGraphAsNamedGraph_);
-  }
-  EXPECT_EQ(SparqlParserSettings::fromRuntimeParameters(),
-            SparqlParserSettings{});
+  expectSettingFollowsRuntimeParameter<
+      &RuntimeParameters::throwOnUnboundVariables_>(
+      &SparqlParserSettings::throwOnUnboundVariables_);
+  expectSettingFollowsRuntimeParameter<&RuntimeParameters::syntaxTestMode_>(
+      &SparqlParserSettings::syntaxTestMode_);
+  expectSettingFollowsRuntimeParameter<&RuntimeParameters::throwOnInvalidWkt_>(
+      &SparqlParserSettings::throwOnInvalidWkt_);
+  expectSettingFollowsRuntimeParameter<
+      &RuntimeParameters::treatDefaultGraphAsNamedGraph_>(
+      &SparqlParserSettings::treatDefaultGraphAsNamedGraph_);
 }

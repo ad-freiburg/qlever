@@ -22,6 +22,15 @@ const DateYearOrDuration& NowDatetimeExpression::date() const {
 }
 
 // _____________________________________________________________________________
+std::string NowDatetimeExpression::getCacheKey(
+    [[maybe_unused]] const VariableToColumnMap& varColMap) const {
+  if (!date_.has_value()) {
+    return absl::StrCat("NOW without a value #", randomIdWithoutValue_);
+  }
+  return absl::StrCat("NOW ", date_.value().toBits());
+}
+
+// _____________________________________________________________________________
 DateYearOrDuration NowDatetimeExpression::dateFromTime(absl::Time time) {
   // The format is, for example, `2011-01-10T14:45:13.815-05:00`.
   return DateYearOrDuration::parseXsdDatetime(
