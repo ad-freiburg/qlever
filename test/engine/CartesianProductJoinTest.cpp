@@ -883,8 +883,11 @@ TEST(CartesianProductJoin, distinctCollapsesChildWithoutSelectedColumn) {
   using SC = std::vector<ColumnIndex>;
   auto qec = getQec();
 
+  // The `?a` child has the actual multiplicity 1.5 (three rows with two
+  // distinct values), so that its `Distinct` has a size estimate of 2.
   auto left = ad_utility::makeExecutionTree<ValuesForTesting>(
-      qec, makeIdTableFromVector({{0}, {0}, {1}}), Vars{Variable{"?a"}});
+      qec, makeIdTableFromVector({{0}, {0}, {1}}), Vars{Variable{"?a"}}, false,
+      std::vector<ColumnIndex>{}, ad_utility::testing::makeLocalVocab(), 1.5f);
   auto right = ad_utility::makeExecutionTree<ValuesForTesting>(
       qec, makeIdTableFromVector({{5}, {6}}), Vars{Variable{"?b"}});
   auto cartesian = ad_utility::makeExecutionTree<CartesianProductJoin>(

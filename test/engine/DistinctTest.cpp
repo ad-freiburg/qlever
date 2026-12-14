@@ -265,6 +265,43 @@ TEST(Distinct, isDistinctBy) {
   EXPECT_FALSE(op.isDistinctBy(SC{0}));
 }
 
+// Test that the size estimate of a `Distinct` is the size estimate of its
+// subtree divided by the smallest multiplicity of its distinct columns, and
+// that the multiplicities of all columns are divided by the same factor (at
+// least 1).
+TEST(Distinct, sizeEstimateAndMultiplicity) {
+  // A subtree with a size estimate of 8400 and the multiplicities 42, 84 and
+  // 126 for its three columns (see `ValuesForTesting::getMultiplicity`).
+  auto* qec = ad_utility::testing::getQec();
+  auto makeDistinct = [qec](std::vector<ColumnIndex> keepIndices) {
+    auto values = std::make_shared<ValuesForTesting>(
+        qec, makeIdTableFromVector({{1, 2, 3}}),
+        std::vector<std::optional<V>>{V{"?x"}, V{"?y"}, V{"?z"}});
+    values->sizeEstimate() = 8400;
+    return Distinct{qec, std::make_shared<QueryExecutionTree>(qec, values),
+                    keepIndices};
+  };
+
+  // Distinct on the column with multiplicity 84: 100 rows, in which this
+  // column is unique.
+  auto oneColumn = makeDistinct({1});
+  EXPECT_EQ(oneColumn.getSizeEstimate(), 100);
+  EXPECT_FLOAT_EQ(oneColumn.getMultiplicity(0), 1.0f);
+  EXPECT_FLOAT_EQ(oneColumn.getMultiplicity(1), 1.0f);
+  EXPECT_FLOAT_EQ(oneColumn.getMultiplicity(2), 1.5f);
+
+  // Distinct on two columns: the smaller multiplicity 42 counts.
+  auto twoColumns = makeDistinct({2, 0});
+  EXPECT_EQ(twoColumns.getSizeEstimate(), 200);
+  EXPECT_FLOAT_EQ(twoColumns.getMultiplicity(1), 2.0f);
+  EXPECT_FLOAT_EQ(twoColumns.getMultiplicity(2), 3.0f);
+
+  // Distinct on no columns: the estimates of the subtree.
+  auto noColumns = makeDistinct({});
+  EXPECT_EQ(noColumns.getSizeEstimate(), 8400);
+  EXPECT_FLOAT_EQ(noColumns.getMultiplicity(2), 126.0f);
+}
+
 // Test that `makeTreeWithStrippedColumns` strips the subtree to the requested
 // variables plus the variables the `DISTINCT` compares on, translates
 // `keepIndices_` accordingly, and adds a `StripColumns` for the compared
