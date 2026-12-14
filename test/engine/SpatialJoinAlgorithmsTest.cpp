@@ -2297,15 +2297,13 @@ TEST(SpatialJoin, LibspatialJoinWithGeometryStoreIdColumns) {
   indexConfig.parserBufferSize = 10_kB;
   auto qec = ad_utility::testing::getQec(std::move(indexConfig));
 
-  // A scan of all geometries into `?geo<i>`, with the precomputed columns of
-  // the spatial join if `withColumns` is set.
-  auto makeChild = [qec](std::string i, bool withColumns) {
+  // A scan of all geometries into `?geo<i>`, with the precomputed bounding box
+  // and geometry store ID columns of the spatial join if `withBoundingBox` and
+  // `withId` are set.
+  auto makeChild = [qec](std::string i, bool withBoundingBox, bool withId) {
     Variable geo{absl::StrCat("?geo", i)};
     auto tree = buildIndexScan(
         qec, {absl::StrCat("?obj", i), std::string{"<asWKT>"}, geo.name()});
-    if (!withColumns) {
-      return tree;
-    }
     auto bind = [&](auto factory, const Variable& target) {
       tree = ad_utility::makeExecutionTree<Bind>(
           qec, tree,
@@ -2318,17 +2316,21 @@ TEST(SpatialJoin, LibspatialJoinWithGeometryStoreIdColumns) {
               target});
     };
     auto [lowerLeft, upperRight] = SpatialJoin::getBoundingBoxColumnNames(geo);
-    bind(&sparqlExpression::makeEnvelopeLowerLeftExpression, lowerLeft);
-    bind(&sparqlExpression::makeEnvelopeUpperRightExpression, upperRight);
-    bind(&sparqlExpression::makeGeometryStoreIdExpression,
-         SpatialJoin::getGeometryStoreIdColumnName(geo));
+    if (withBoundingBox) {
+      bind(&sparqlExpression::makeEnvelopeLowerLeftExpression, lowerLeft);
+      bind(&sparqlExpression::makeEnvelopeUpperRightExpression, upperRight);
+    }
+    if (withId) {
+      bind(&sparqlExpression::makeGeometryStoreIdExpression,
+           SpatialJoin::getGeometryStoreIdColumnName(geo));
+    }
     return tree;
   };
 
   // Return the sorted result rows of an `INTERSECTS` join of all geometries
   // with all geometries, the number of rows from the geometry store, and
   // whether the children had a geometry store ID column.
-  auto run = [&](bool withColumns) {
+  auto run = [&](bool withBoundingBox, bool withId) {
     SpatialJoinConfiguration config{
         LibSpatialJoinConfig{SpatialJoinType::INTERSECTS},
         Variable{"?geo1"},
@@ -2337,8 +2339,8 @@ TEST(SpatialJoin, LibspatialJoinWithGeometryStoreIdColumns) {
         PayloadVariables::all(),
         SpatialJoinAlgorithm::LIBSPATIALJOIN};
     auto tree = ad_utility::makeExecutionTree<SpatialJoin>(
-        qec, std::move(config), makeChild("1", withColumns),
-        makeChild("2", withColumns));
+        qec, std::move(config), makeChild("1", withBoundingBox, withId),
+        makeChild("2", withBoundingBox, withId));
     auto spatialJoin =
         std::dynamic_pointer_cast<SpatialJoin>(tree->getRootOperation());
     auto [colsLeft, colsRight] =
@@ -2373,14 +2375,21 @@ TEST(SpatialJoin, LibspatialJoinWithGeometryStoreIdColumns) {
 
   // With the columns, the geometries are taken from the store as without them,
   // and the result is the same.
-  auto [rowsWithout, storedWithout, idColumnsWithout] = run(false);
-  auto [rowsWith, storedWith, idColumnsWith] = run(true);
+  auto [rowsWithout, storedWithout, idColumnsWithout] = run(false, false);
+  auto [rowsWith, storedWith, idColumnsWith] = run(true, true);
   EXPECT_FALSE(idColumnsWithout);
   EXPECT_TRUE(idColumnsWith);
   EXPECT_GT(storedWithout, 0);
   EXPECT_EQ(storedWith, storedWithout);
   EXPECT_FALSE(rowsWith.empty());
   EXPECT_EQ(rowsWith, rowsWithout);
+
+  // The same with the geometry store ID column alone (the bounding boxes are
+  // then read from the `GeoVocabulary`).
+  auto [rowsIdOnly, storedIdOnly, idColumnsIdOnly] = run(false, true);
+  EXPECT_TRUE(idColumnsIdOnly);
+  EXPECT_EQ(storedIdOnly, storedWithout);
+  EXPECT_EQ(rowsIdOnly, rowsWithout);
 }
 
 }  // namespace

@@ -66,11 +66,14 @@ std::optional<ad_utility::BoundingBox>
 LibspatialjoinAlgorithm::getBoundingBoxFromIdTable(
     const IdTableView<0>* idTable,
     const SpatialJoinBoundingBoxColumns& boundingBoxes, size_t row) {
-  if (!boundingBoxes.has_value()) {
+  if (!boundingBoxes.has_value() ||
+      !boundingBoxes.value().boundingBox_.has_value()) {
     return std::nullopt;
   }
-  auto idLowerLeft = idTable->at(row, boundingBoxes.value().lowerLeft_);
-  auto idUpperRight = idTable->at(row, boundingBoxes.value().upperRight_);
+  auto [colLowerLeft, colUpperRight] =
+      boundingBoxes.value().boundingBox_.value();
+  auto idLowerLeft = idTable->at(row, colLowerLeft);
+  auto idUpperRight = idTable->at(row, colUpperRight);
   if (idLowerLeft.getDatatype() != Datatype::GeoPoint ||
       idUpperRight.getDatatype() != Datatype::GeoPoint) {
     return std::nullopt;

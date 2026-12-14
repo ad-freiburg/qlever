@@ -23,12 +23,11 @@
 #include "util/ContainersWithAllocator.h"
 
 // The columns of a child of a `SpatialJoin` with precomputed information about
-// the geometries in its join column: the corners of their bounding boxes and,
-// if available, their IDs in the persisted `sj::GeometryStore` (see
+// the geometries in its join column: the corners of their bounding boxes and
+// their IDs in the persisted `sj::GeometryStore`, each if available (see
 // `SpatialJoin::cloneWithBoundingBoxColumns`).
 struct SpatialJoinPrecomputedColumns {
-  ColumnIndex lowerLeft_;
-  ColumnIndex upperRight_;
+  std::optional<std::pair<ColumnIndex, ColumnIndex>> boundingBox_;
   std::optional<ColumnIndex> geometryStoreId_;
 };
 using SpatialJoinBoundingBoxColumns =
@@ -203,8 +202,8 @@ class SpatialJoin : public Operation {
   // geometries in the persisted `sj::GeometryStore`.
   static Variable getGeometryStoreIdColumnName(const Variable& joinVar);
 
-  // Check if the child provides bounding boxes and if yes, return the column
-  // indices.
+  // The columns of the child with the precomputed bounding boxes and geometry
+  // store IDs, or `std::nullopt` if it has neither.
   SpatialJoinBoundingBoxColumns getBoundingBoxColumnIndices(
       std::shared_ptr<QueryExecutionTree> child, const Variable& joinVar) const;
 

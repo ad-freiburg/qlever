@@ -767,15 +767,23 @@ Variable SpatialJoin::getGeometryStoreIdColumnName(const Variable& joinVar) {
 // _____________________________________________________________________________
 SpatialJoinBoundingBoxColumns SpatialJoin::getBoundingBoxColumnIndices(
     std::shared_ptr<QueryExecutionTree> child, const Variable& joinVar) const {
+  // The bounding box needs both of its columns.
   auto [lowerLeft, upperRight] = getBoundingBoxColumnNames(joinVar);
   auto colLowerLeft = child->getVariableColumnOrNullopt(lowerLeft);
   auto colUpperRight = child->getVariableColumnOrNullopt(upperRight);
-  if (!colLowerLeft.has_value() || !colUpperRight.has_value()) {
+  std::optional<std::pair<ColumnIndex, ColumnIndex>> boundingBox;
+  if (colLowerLeft.has_value() && colUpperRight.has_value()) {
+    boundingBox = std::pair{colLowerLeft.value(), colUpperRight.value()};
+  }
+
+  // Return `std::nullopt` if neither the bounding box nor the geometry store ID
+  // is available.
+  auto geometryStoreId =
+      child->getVariableColumnOrNullopt(getGeometryStoreIdColumnName(joinVar));
+  if (!boundingBox.has_value() && !geometryStoreId.has_value()) {
     return std::nullopt;
   }
-  return SpatialJoinPrecomputedColumns{
-      colLowerLeft.value(), colUpperRight.value(),
-      child->getVariableColumnOrNullopt(getGeometryStoreIdColumnName(joinVar))};
+  return SpatialJoinPrecomputedColumns{boundingBox, geometryStoreId};
 }
 
 // _____________________________________________________________________________
@@ -812,37 +820,33 @@ SpatialJoin::cloneWithBoundingBoxColumns() const {
       singleBindPushDown, &sparqlExpression::makeGeometryStoreIdExpression);
 
   // Try to push down both lower left and upper right `BIND`s into a child, and
-  // then the `BIND` of the geometry store ID. Return the new child if at least
-  // the first two were successful and `nullopt` otherwise.
+  // independently the `BIND` of the geometry store ID. Return the new child if
+  // at least one of the two was successful and `nullopt` otherwise.
   auto tryPushDown = [bindLowerLeft, bindUpperRight, bindGeometryStoreId](
                          std::shared_ptr<QueryExecutionTree> child,
                          const Variable& geomVar)
       -> std::optional<std::shared_ptr<QueryExecutionTree>> {
     AD_CORRECTNESS_CHECK(child != nullptr);
 
-    // Try to push down `ql:envelopeLowerLeft`.
+    // Try to push down `ql:envelopeLowerLeft` and then
+    // `ql:envelopeUpperRight` (the bounding box needs both).
     auto [varLowerLeft, varUpperRight] = getBoundingBoxColumnNames(geomVar);
-    auto pushDownLowerLeft = bindLowerLeft(child, geomVar, varLowerLeft);
-    if (!pushDownLowerLeft.has_value()) {
-      return std::nullopt;
+    auto pushDownBoundingBox = bindLowerLeft(child, geomVar, varLowerLeft);
+    if (pushDownBoundingBox.has_value()) {
+      pushDownBoundingBox =
+          bindUpperRight(pushDownBoundingBox.value(), geomVar, varUpperRight);
     }
 
-    // Try to push down `ql:envelopeUpperRight`.
-    auto pushDownUpperRight =
-        bindUpperRight(pushDownLowerLeft.value(), geomVar, varUpperRight);
-    if (!pushDownUpperRight.has_value()) {
-      return std::nullopt;
-    }
-
-    // Try to push down `ql:geometryStoreId` (it is only useful together with
-    // the bounding box, see `WKTParser::storedGeometryRow`).
-    return bindGeometryStoreId(pushDownUpperRight.value(), geomVar,
-                               getGeometryStoreIdColumnName(geomVar))
-        .value_or(pushDownUpperRight.value());
+    // Try to push down `ql:geometryStoreId`, also without the bounding box.
+    auto pushDownGeometryStoreId =
+        bindGeometryStoreId(pushDownBoundingBox.value_or(child), geomVar,
+                            getGeometryStoreIdColumnName(geomVar));
+    return pushDownGeometryStoreId.has_value() ? pushDownGeometryStoreId
+                                               : pushDownBoundingBox;
   };
 
-  // Try to push down both `BIND`s into each of the children. If at least one of
-  // them accepts the `BIND`s return a new `QueryExecutionTree`.
+  // Try to push down the `BIND`s into each of the children. If at least one of
+  // them accepts them, return a new `QueryExecutionTree`.
   auto left = tryPushDown(childLeft_, config_.left_);
   auto right = tryPushDown(childRight_, config_.right_);
   if (!left.has_value() && !right.has_value()) {
