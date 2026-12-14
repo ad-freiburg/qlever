@@ -133,8 +133,9 @@ TEST(ExecuteUpdate, executeUpdate) {
     expectExecuteUpdate("INSERT DATA { <s> <p> <o> . }", NumTriples(1, 0, 1));
     // Triples with a literal as subject or predicate are not valid RDF and are
     // not inserted, the rest of the update is unaffected (see
-    // https://github.com/ad-freiburg/qlever/issues/4136). The two internal
-    // triples in the last case are for the language tag of `"zz"@en`.
+    // https://github.com/ad-freiburg/qlever/issues/4136). Deleting such triples
+    // is fine. The two internal triples in the last case are for the language
+    // tag of `"zz"@en`.
     expectExecuteUpdate("INSERT DATA { \"b\"@en <q> <o> }",
                         NumTriples(0, 0, 0));
     expectExecuteUpdate("INSERT DATA { 42 <q> <o> . <s> <p> <o> }",
@@ -146,7 +147,7 @@ TEST(ExecuteUpdate, executeUpdate) {
     expectExecuteUpdate(
         "DELETE { ?l <label> <o> } INSERT { ?l <q> <o> . <z> <q> ?l } "
         "WHERE { <z> <label> ?l }",
-        NumTriples(1, 0, 1, 2, 0));
+        NumTriples(1, 1, 2, 2, 0));
     expectExecuteUpdate("DELETE DATA { <z> <label> \"zz\"@en }",
                         NumTriples(0, 1, 1, 0, 1));
     expectExecuteUpdate(
