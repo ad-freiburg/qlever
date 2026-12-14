@@ -972,22 +972,10 @@ TEST(LibQlever, bindParsedQueryChecksTheEncodedIris) {
   std::string turtle = "<http://example.org/1> <p> <o> .";
   Qlever withoutEncoding{
       buildTestEngineConfig(turtle, std::nullopt, ".withoutEncoding")};
-
-  // Same as `buildTestEngineConfig`, but with encoded IRIs.
-  std::string basename = absl::StrCat(gtestCurrentTestName(), ".withEncoding");
-  std::string sourceFilename = absl::StrCat(basename, ".ttl");
-  ad_utility::makeOfstream(sourceFilename) << turtle;
-  absl::Cleanup cleanup = [&sourceFilename] {
-    ad_utility::deleteFile(sourceFilename);
-  };
-  IndexBuilderConfig indexConfig;
-  indexConfig.inputFiles_.push_back(
-      {sourceFilename, Filetype::Turtle, std::nullopt});
-  indexConfig.baseName_ = basename;
-  indexConfig.prefixesForIdEncodedIris_ = {"http://example.org/"};
-  Qlever::buildIndex(indexConfig);
-  Qlever withEncoding{EngineConfig{indexConfig}};
-  Qlever withEncoding2{EngineConfig{indexConfig}};
+  auto configWithEncoding = buildTestEngineConfig(
+      turtle, std::nullopt, ".withEncoding", {"http://example.org/"});
+  Qlever withEncoding{configWithEncoding};
+  Qlever withEncoding2{configWithEncoding};
 
   // A query that was parsed for one of the indexes is rejected by the other
   // one.
