@@ -49,12 +49,14 @@ class LibspatialjoinAlgorithm : public SpatialJoinAlgorithmBase {
   // Parse the WKT geometries from the given `column` in `idTable` into the
   // `store_` of the `target` and add them to its `events_` (the
   // `sj::SweepEventList` of one side of the spatial join), using up to
-  // `numThreads` threads. A geometry from the persisted store of the index (if
-  // the `target` has a `persistedStoreId_`) is added to the `events_` without
-  // parsing, once for all of its rows. Return the bounding box of all added
-  // geometries and the counters described in `ParseMetadata`. This function is
-  // only `public` for testing purposes and should otherwise not be used outside
-  // of this class.
+  // `numThreads` threads. Return the bounding box of all added geometries and
+  // the counters described in `ParseMetadata`. This function is only `public`
+  // for testing purposes and should otherwise not be used outside of this
+  // class.
+  //
+  // A geometry from the persisted store of the index (if the `target` has a
+  // `persistedStoreId_`) is added to the `events_` without parsing, once for
+  // all of its rows.
   //
   // NOTE 1: If a `prefilterBox` is given, geometries whose precomputed
   // bounding box (from the `GeoVocabulary` or the bounding box columns) does

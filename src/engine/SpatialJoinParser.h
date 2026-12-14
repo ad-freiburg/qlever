@@ -55,8 +55,9 @@ struct StoredGeometryRow {
 // literals and fetches the corresponding bounding boxes and literals from the
 // vocabulary on the fly (and in parallel). The parsed geometries are added to
 // `store`, and `metaCb` is called for each of them (usually the `addCb` of the
-// `sj::SweepEventList` of one side of the spatial join). With
-// `usePersistedGeometries`, the geometries that are in the persisted
+// `sj::SweepEventList` of one side of the spatial join).
+//
+// With `usePersistedGeometries`, the geometries that are in the persisted
 // `sj::GeometryStore` of the index are not parsed, but collected (see
 // `takeStoredRows`).
 class WKTParser : public sj::WKTParserBase<SpatialJoinParseJob> {
@@ -104,6 +105,7 @@ class WKTParser : public sj::WKTParserBase<SpatialJoinParseJob> {
  protected:
   void processQueue(size_t t) override;
 
+ private:
   // The `StoredGeometryRow` of a job with a `VocabIndex`, or `std::nullopt` if
   // its geometry is not in the persisted store (or that is not used). If the
   // job has a precomputed bounding box and geometry store ID, the
@@ -111,7 +113,6 @@ class WKTParser : public sj::WKTParserBase<SpatialJoinParseJob> {
   std::optional<StoredGeometryRow> storedGeometryRow(
       const SpatialJoinParseJob& job) const;
 
- private:
   // Members are named `_member`, not `member_` for consistency with the base
   // class from `libspatialjoin`.
 
