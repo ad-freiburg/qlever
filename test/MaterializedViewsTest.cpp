@@ -3074,18 +3074,6 @@ TEST(MaterializedViewsSpatialJoinTest, GeometryStoreIdBindRewrite) {
         SpatialJoin::getGeometryStoreIdColumnName(geometry)));
   }
 
-  // The index has no geometry store, so all IDs are `UNDEF`, and the
-  // geometries are parsed as without the columns (with query rewriting using
-  // materialized views disabled).
-  auto numRows = qet.getResult()->idTableView().numRows();
-  auto cleanup = setRuntimeParameterForTest<
-      &RuntimeParameters::enableMaterializedViewQueryRewrite_>(false);
-  auto plannedWithout = qlv.parseAndPlanQuery(query);
-  EXPECT_GT(numRows, 0);
-  EXPECT_EQ(
-      plannedWithout.queryExecutionTree().getResult()->idTableView().numRows(),
-      numRows);
-
   // With a view of the geometries with only their geometry store IDs, the
   // children read only that column.
   qlv.writeMaterializedView("ids", R"(
@@ -3113,6 +3101,18 @@ TEST(MaterializedViewsSpatialJoinTest, GeometryStoreIdBindRewrite) {
       SpatialJoin::getGeometryStoreIdColumnName(geometry1)));
   EXPECT_FALSE(childrenIdOnly[0]->containsVariable(
       SpatialJoin::getBoundingBoxColumnNames(geometry1).first));
+
+  // The index has no geometry store, so all IDs are `UNDEF`, and the
+  // geometries are parsed as without the columns (with query rewriting using
+  // materialized views disabled).
+  auto numRows = qet.getResult()->idTableView().numRows();
+  auto cleanup = setRuntimeParameterForTest<
+      &RuntimeParameters::enableMaterializedViewQueryRewrite_>(false);
+  auto plannedWithout = qlv.parseAndPlanQuery(query);
+  EXPECT_GT(numRows, 0);
+  EXPECT_EQ(
+      plannedWithout.queryExecutionTree().getResult()->idTableView().numRows(),
+      numRows);
 }
 
 // _____________________________________________________________________________
