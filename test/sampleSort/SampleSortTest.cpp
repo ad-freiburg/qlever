@@ -33,7 +33,11 @@
 #include "util/sampleSort/SampleSort.h"
 
 using ad_utility::sampleSort::BucketIndex;
+using ad_utility::sampleSort::DEFAULT_MIN_NUM_ROWS_PER_CHUNK;
 using ad_utility::sampleSort::MAX_NUM_BUCKETS;
+using ad_utility::sampleSort::NUM_BUCKETS_PER_THREAD;
+using ad_utility::sampleSort::NUM_CHUNKS_PER_THREAD;
+using ad_utility::sampleSort::numThreadsForNumRows;
 using ad_utility::sampleSort::sampleSortInParallel;
 using ad_utility::sampleSort::detail::bucketOf;
 using ad_utility::sampleSort::detail::chooseSplitters;
@@ -62,17 +66,21 @@ qlm::Allocator<T> unlimited() {
 }
 
 // Sort the `input` with `sampleSortInParallel` on the `executor` with
-// `numThreads`, and check that the result is the one of `ql::ranges::sort`.
+// `numThreads`, and check that the result is the one of `ql::ranges::sort`. By
+// default, the `minNumRowsPerChunk` is `1`, so that also small inputs are
+// sorted in parallel.
 template <typename T, typename Less = std::less<>>
 void testSort(std::vector<T> input, const ql::any_io_executor& executor,
-              size_t numThreads, Less less = {}) {
+              size_t numThreads, Less less = {},
+              size_t minNumRowsPerChunk = 1) {
   auto expected = input;
   ql::ranges::sort(expected, less);
   std::vector<T> scratch(input.size());
   std::vector<BucketIndex> buckets(input.size());
   sampleSortInParallel(ql::span<T>{input}, ql::span<T>{scratch},
                        ql::span<BucketIndex>{buckets}, less, executor,
-                       numThreads, unlimited<T>());
+                       numThreads, unlimited<T>(), ad_utility::noop,
+                       minNumRowsPerChunk);
   EXPECT_EQ(input, expected);
 }
 
@@ -104,6 +112,52 @@ TEST(SampleSort, sortsCorrectly) {
       testSort(randomNumbers(n, static_cast<unsigned>(n + numThreads)),
                multiThreadExecutor(), numThreads);
     }
+  }
+}
+
+// Test that the number of threads is bounded such that each chunk has at least
+// `minNumRowsPerChunk` rows, and that it is at least one and at most
+// `numThreads`.
+TEST(SampleSort, numThreadsForNumRows) {
+  constexpr size_t perThread = 100 * NUM_CHUNKS_PER_THREAD;
+  EXPECT_EQ(numThreadsForNumRows(0, 8, 100), 1u);
+  EXPECT_EQ(numThreadsForNumRows(2 * perThread - 1, 8, 100), 1u);
+  EXPECT_EQ(numThreadsForNumRows(2 * perThread, 8, 100), 2u);
+  EXPECT_EQ(numThreadsForNumRows(5 * perThread + 3, 8, 100), 5u);
+  EXPECT_EQ(numThreadsForNumRows(100 * perThread, 8, 100), 8u);
+  // A `minNumRowsPerChunk` of zero is treated as one.
+  EXPECT_EQ(numThreadsForNumRows(17, 100, 0), 17 / NUM_CHUNKS_PER_THREAD);
+  EXPECT_EQ(numThreadsForNumRows(1'000'000, 100, 0), 100u);
+}
+
+// Test that inputs with too few rows for two threads (with the default
+// `minNumRowsPerChunk`) are sorted serially, which calls the cancellation check
+// only once, and that larger inputs are sorted in parallel, with one check per
+// bucket.
+TEST(SampleSort, smallInputsAreSortedSerially) {
+  constexpr size_t minRowsForTwoThreads =
+      2 * DEFAULT_MIN_NUM_ROWS_PER_CHUNK * NUM_CHUNKS_PER_THREAD;
+  auto numChecksForSort = [](size_t numRows) {
+    auto numbers = randomNumbers(numRows, 7);
+    std::vector<uint64_t> scratch(numRows);
+    std::vector<BucketIndex> buckets(numRows);
+    size_t numChecks = 0;
+    sampleSortInParallel(
+        ql::span<uint64_t>{numbers}, ql::span<uint64_t>{scratch},
+        ql::span<BucketIndex>{buckets}, std::less<>{}, multiThreadExecutor(),
+        32, unlimited<uint64_t>(), [&numChecks]() { ++numChecks; });
+    EXPECT_TRUE(ql::ranges::is_sorted(numbers));
+    return numChecks;
+  };
+  EXPECT_EQ(numChecksForSort(2), 1u);
+  EXPECT_EQ(numChecksForSort(1000), 1u);
+  EXPECT_EQ(numChecksForSort(minRowsForTwoThreads - 1), 1u);
+  EXPECT_EQ(numChecksForSort(minRowsForTwoThreads), 2 * NUM_BUCKETS_PER_THREAD);
+
+  // The default `minNumRowsPerChunk` also sorts correctly.
+  for (size_t n : {17u, 1000u, 100'000u}) {
+    testSort(randomNumbers(n, static_cast<unsigned>(n)), multiThreadExecutor(),
+             8, std::less<>{}, DEFAULT_MIN_NUM_ROWS_PER_CHUNK);
   }
 }
 
@@ -192,8 +246,7 @@ TEST(SampleSort, cancellation) {
   std::vector<BucketIndex> buckets(numbers.size());
   // There are `NUM_BUCKETS_PER_THREAD` buckets per thread.
   constexpr size_t numThreads = 4;
-  constexpr size_t numBuckets =
-      numThreads * ad_utility::sampleSort::NUM_BUCKETS_PER_THREAD;
+  constexpr size_t numBuckets = numThreads * NUM_BUCKETS_PER_THREAD;
   std::atomic<size_t> numChecks = 0;
   auto sort = [&](auto checkCancellation) {
     auto input = numbers;
@@ -210,15 +263,18 @@ TEST(SampleSort, cancellation) {
   EXPECT_TRUE(ql::ranges::is_sorted(sorted));
   EXPECT_EQ(numChecks, numBuckets);
 
-  // A check that throws at its third call: the remaining buckets are skipped.
+  // A check that throws from its third call on (like a cancelled
+  // `CancellationHandle`): the remaining buckets are skipped. Each of the (at
+  // most `numThreads + 1`) threads makes at most one more call after the first
+  // throw.
   auto throwAtThirdCall = [&numChecks]() {
-    if (++numChecks == 3) {
+    if (++numChecks >= 3) {
       throw ad_utility::CancellationException{
           ad_utility::CancellationState::MANUAL};
     }
   };
   EXPECT_THROW(sort(throwAtThirdCall), ad_utility::CancellationException);
-  EXPECT_LT(numChecks, numBuckets);
+  EXPECT_LE(numChecks, 3 + numThreads);
 }
 
 // Test that the splitters are sorted, are elements of the rows, and that there

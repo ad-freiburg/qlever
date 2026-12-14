@@ -55,6 +55,24 @@ constexpr size_t NUM_CHUNKS_PER_THREAD = 4;
 // The size of the random sample per splitter (more precisely, per bucket),
 // from which the splitters are chosen.
 constexpr size_t NUM_SAMPLES_PER_SPLITTER = 32;
+// The default for the minimal number of rows per chunk of
+// `sampleSortInParallel`. For smaller inputs, the sort uses fewer threads (and
+// therefore fewer chunks and buckets), or sorts serially, because the
+// overhead of the tasks and of the sample would dominate the time. With this
+// value, the sort was never slower than a serial `pdqsort` in our measurements
+// (24-byte rows, 4 to 32 threads, 100 to 1M rows).
+constexpr size_t DEFAULT_MIN_NUM_ROWS_PER_CHUNK = 1024;
+
+// Return the number of threads that `sampleSortInParallel` uses for `numRows`
+// rows: as many as possible (at most `numThreads`) such that each of the
+// `NUM_CHUNKS_PER_THREAD` chunks per thread has at least `minNumRowsPerChunk`
+// rows, but at least one. With one thread, the sort is serial.
+inline size_t numThreadsForNumRows(size_t numRows, size_t numThreads,
+                                   size_t minNumRowsPerChunk) {
+  const size_t numRowsPerThread =
+      std::max(minNumRowsPerChunk, size_t{1}) * NUM_CHUNKS_PER_THREAD;
+  return std::clamp(numRows / numRowsPerThread, size_t{1}, numThreads);
+}
 
 namespace detail {
 
@@ -306,23 +324,27 @@ class SampleSorter {
 // the layout of the buckets) is allocated with the `allocator`. Its size only
 // depends on `numThreads`, not on the number of `rows`.
 //
-// The sort runs on up to `numThreads` threads of the `executor`, and in the
-// calling thread (see `runIndexedTasksOnExecutor`, so it is correct, but
-// serial, if the calling thread is a thread of the `executor`). The sort is not
-// stable.
+// The sort runs on up to `numThreads` threads of the `executor`, but on fewer
+// for small inputs, such that each chunk has at least `minNumRowsPerChunk` rows
+// (see `numThreadsForNumRows`). If this is only one thread, the `rows` are
+// sorted serially with `pdqsort` in the calling thread, without the `scratch`
+// and the `buckets`. The parallel sort also runs in the calling thread (see
+// `runIndexedTasksOnExecutor`, so it is correct, but serial, if the calling
+// thread is a thread of the `executor`). The sort is not stable.
 //
-// Before the sort of each bucket, the sort calls `checkCancellation()`, which
-// may throw to cancel the sort (for example, by calling `throwIfCancelled` on
-// a `CancellationHandle`). The exception is rethrown once all running tasks
-// are done, and the content of the `rows` is then unspecified (in particular,
-// it is not necessarily a permutation of the input). The default `Noop` check
-// is optimized away.
+// Before the sort of each bucket (or once before the serial sort), the sort
+// calls `checkCancellation()`, which may throw to cancel the sort (for example,
+// by calling `throwIfCancelled` on a `CancellationHandle`). The exception is
+// rethrown once all running tasks are done, and the content of the `rows` is
+// then unspecified (in particular, it is not necessarily a permutation of the
+// input). The default `Noop` check is optimized away.
 template <typename T, typename Less, typename CheckCancellation = Noop>
-void sampleSortInParallel(ql::span<T> rows, ql::span<T> scratch,
-                          ql::span<BucketIndex> buckets, Less less,
-                          const ql::any_io_executor& executor,
-                          size_t numThreads, const qlm::Allocator<T>& allocator,
-                          CheckCancellation checkCancellation = {}) {
+void sampleSortInParallel(
+    ql::span<T> rows, ql::span<T> scratch, ql::span<BucketIndex> buckets,
+    Less less, const ql::any_io_executor& executor, size_t numThreads,
+    const qlm::Allocator<T>& allocator,
+    CheckCancellation checkCancellation = {},
+    size_t minNumRowsPerChunk = DEFAULT_MIN_NUM_ROWS_PER_CHUNK) {
   // The `scratch` may be uninitialized memory (as in
   // `rowMajorSort::sortIdTable`), into which the rows are copied by
   // assignment. Non-trivial types would need a different kind of scratch
@@ -334,9 +356,16 @@ void sampleSortInParallel(ql::span<T> rows, ql::span<T> scratch,
   if (rows.size() < 2) {
     return;
   }
+  const size_t numThreadsToUse =
+      numThreadsForNumRows(rows.size(), numThreads, minNumRowsPerChunk);
+  if (numThreadsToUse == 1) {
+    checkCancellation();
+    boost::sort::pdqsort(rows.begin(), rows.end(), less);
+    return;
+  }
   detail::SampleSorter<T, Less, CheckCancellation>{
-      rows,     scratch,    buckets,   std::move(less),
-      executor, numThreads, allocator, std::move(checkCancellation)}
+      rows,     scratch,         buckets,   std::move(less),
+      executor, numThreadsToUse, allocator, std::move(checkCancellation)}
       .sort();
 }
 
