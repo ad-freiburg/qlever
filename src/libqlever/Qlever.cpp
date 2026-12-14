@@ -525,6 +525,29 @@ PlannedQuery Qlever::planQuery(
 }
 
 // ___________________________________________________________________________
+SparqlParser::Context Qlever::parserContext() const {
+  return parserContext(*indexSnapshot());
+}
+
+// ___________________________________________________________________________
+SparqlParser::Context Qlever::parserContext(const Index& index) const {
+  // Use the owning allocator, so that the `ParsedQuery` keeps the memory limit
+  // of this instance alive. This is required because the `ParsedQuery` may
+  // outlive this instance, see the note on reusing a parsed query in
+  // `Qlever.h`.
+  return SparqlParser::Context{index.getImpl().sharedEncodedIriManager(),
+                               owningAllocator_,
+                               SparqlParserSettings::fromRuntimeParameters()};
+}
+
+// ___________________________________________________________________________
+ParsedQuery Qlever::parseQuery(
+    const SparqlParser::Context& context, std::string query,
+    const std::vector<DatasetClause>& datasetClauses) {
+  return SparqlParser::parseQuery(context, std::move(query), datasetClauses);
+}
+
+// ___________________________________________________________________________
 ParsedQueryAndContext Qlever::parseQuery(
     std::string query, const std::vector<DatasetClause>& datasetClauses,
     std::function<void(std::string)> updateCallback, bool pinSubtrees,
@@ -533,13 +556,10 @@ ParsedQueryAndContext Qlever::parseQuery(
       indexAndViewsSnapshot(), executor_, std::move(updateCallback),
       pinSubtrees, pinResult, disableCaching_, std::move(handle));
 
-  // Parse with the owning allocator, so that the `ParsedQuery` keeps the memory
-  // limit of this instance alive. This is required because the `ParsedQuery`
-  // may outlive this instance, see the note on reusing a parsed query in
-  // `Qlever.h`.
-  auto parsedQuery = SparqlParser::parseQuery(
-      qecPtr->getIndex().getImpl().sharedEncodedIriManager(), owningAllocator_,
-      std::move(query), datasetClauses);
+  // Parse with the index of the `qecPtr`, so that the `EncodedIriManager`
+  // matches even if the index of this instance is swapped concurrently.
+  auto parsedQuery = parseQuery(parserContext(qecPtr->getIndex()),
+                                std::move(query), datasetClauses);
 
   return ParsedQueryAndContext{std::move(parsedQuery), std::move(qecPtr)};
 }

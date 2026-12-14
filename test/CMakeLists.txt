@@ -209,6 +209,11 @@ addLinkAndDiscoverTest(ValueIdComparatorsTest qlever_util)
 
 addLinkAndDiscoverTest(SparqlParserTest sparqlParser engine sparqlExpressions)
 
+# Check that the SPARQL parser reads no global state and gets no state of an
+# index or a `Qlever` instance (see `SparqlParser::Context`).
+add_test(NAME ParserHasNoHiddenInputs
+        COMMAND ${PROJECT_SOURCE_DIR}/misc/check-parser-inputs.sh ${PROJECT_SOURCE_DIR})
+
 addLinkAndDiscoverTest(VariableCounterTest sparqlParser engine)
 
 addLinkAndDiscoverTest(StringUtilsTest qlever_util)

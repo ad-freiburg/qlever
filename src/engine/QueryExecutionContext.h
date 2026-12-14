@@ -6,6 +6,8 @@
 #ifndef QLEVER_SRC_ENGINE_QUERYEXECUTIONCONTEXT_H
 #define QLEVER_SRC_ENGINE_QUERYEXECUTIONCONTEXT_H
 
+#include <absl/time/clock.h>
+#include <absl/time/time.h>
 #include <gtest/gtest_prod.h>
 
 #include <chrono>
@@ -264,6 +266,11 @@ class QueryExecutionContext
   // context has the same id.
   uint64_t uniqueId() const { return uniqueId_; }
 
+  // The time when this context was created, which is the start of the
+  // processing of its query. It is the value of `NOW()` in the query, see
+  // `NowDatetimeExpression`. A copy of this context has the same start time.
+  absl::Time startTime() const { return startTime_; }
+
   // The executor on which the operations of this query run their parallel
   // work (for example, the reading and decompressing of the blocks of lazy
   // index scans). The server uses an executor that limits the number of
@@ -372,6 +379,9 @@ class QueryExecutionContext
 
   // See the documentation for the getter with the same name above.
   uint64_t uniqueId_ = makeUniqueId();
+
+  // See the documentation for the getter with the same name above.
+  absl::Time startTime_ = absl::Now();
 
   // Return a new value for `uniqueId_`.
   static uint64_t makeUniqueId();

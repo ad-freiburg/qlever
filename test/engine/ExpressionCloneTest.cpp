@@ -12,6 +12,7 @@
 #include <gtest/gtest.h>
 
 #include <range/v3/view/enumerate.hpp>
+#include <thread>
 #include <typeinfo>
 
 #include "../util/GTestHelpers.h"
@@ -22,6 +23,7 @@
 #include "engine/QueryPlanner.h"
 #include "engine/sparqlExpressions/ExpressionCloneContext.h"
 #include "engine/sparqlExpressions/LiteralExpression.h"
+#include "engine/sparqlExpressions/NowDatetimeExpression.h"
 #include "engine/sparqlExpressions/SparqlExpression.h"
 #include "engine/sparqlExpressions/SparqlExpressionPimpl.h"
 #include "index/TripleComponentConversions.h"
@@ -71,8 +73,9 @@ void expectIsDeepCopy(
 
 // Clone the `expression` and check that the clone is a deep copy (see
 // `expectIsDeepCopy`) with the same cache key, unless the expression is not
-// deterministic or contains an `EXISTS` (the cache key of which is random
-// before planning).
+// deterministic, contains an `EXISTS` (the cache key of which is random
+// before planning), or is `NOW()` (which has no value and thus no cache key
+// before cloning, see the `nowIsTheStartTimeOfTheContext` test below).
 void testClone(const SparqlExpressionPimpl& expression,
                ad_utility::source_location loc = AD_CURRENT_SOURCE_LOC()) {
   auto l = generateLocationTrace(loc);
@@ -90,7 +93,8 @@ void testClone(const SparqlExpressionPimpl& expression,
     map.emplace(Variable{name}, makePossiblyUndefinedColumn(i));
   }
   if (expression.isDeterministic() &&
-      expression.getExistsExpressions().empty()) {
+      expression.getExistsExpressions().empty() &&
+      typeid(*expression.getPimpl()) != typeid(NowDatetimeExpression)) {
     EXPECT_EQ(clone.getCacheKey(map), expression.getCacheKey(map));
   }
 }
@@ -401,4 +405,43 @@ TEST(ExpressionClone, queryPlannerClonesTheExpressions) {
   EXPECT_NE(getFirstBind(copy2).getPimpl(), original);
   EXPECT_NE(getFirstBind(copy1).getPimpl(), getFirstBind(copy2).getPimpl());
   EXPECT_EQ(getFirstBind(pq).getPimpl(), original);
+}
+
+// Test that `NOW()` has no value after parsing, and gets the start time of
+// the `QueryExecutionContext` for which it is cloned.
+TEST(ExpressionClone, nowIsTheStartTimeOfTheContext) {
+  auto pq = parseQuery("SELECT * WHERE { ?s ?p ?o BIND(NOW() AS ?y) }");
+  const auto& original = getFirstBind(pq);
+  auto* qec = getQec(turtle);
+  VariableToColumnMap map{qec->getAllocator()};
+
+  // Without a value, there is neither a cache key nor a result.
+  AD_EXPECT_THROW_WITH_MESSAGE(original.getCacheKey(map),
+                               ::testing::HasSubstr("was not cloned"));
+
+  // The value of a clone is the start time of the `QueryExecutionContext`.
+  auto getValue = [](const SparqlExpressionPimpl& expression) {
+    return dynamic_cast<const NowDatetimeExpression&>(*expression.getPimpl())
+        .date();
+  };
+  ExpressionCloneContext context{*qec};
+  auto clone = original;
+  clone.cloneFor(context);
+  EXPECT_EQ(getValue(clone),
+            NowDatetimeExpression::dateFromTime(qec->startTime()));
+  EXPECT_THAT(clone.getCacheKey(map), ::testing::StartsWith("NOW "));
+
+  // A context that is created later has a later start time (the value of
+  // `NOW()` has a precision of milliseconds). Cloning the clone for it again
+  // takes the new start time, not the one of the first clone.
+  std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  auto* laterQec = getQec(absl::StrCat(turtle, " <later> <p> <o> ."));
+  ASSERT_GT(laterQec->startTime(), qec->startTime());
+  ExpressionCloneContext laterContext{*laterQec};
+  auto laterClone = clone;
+  laterClone.cloneFor(laterContext);
+  EXPECT_EQ(getValue(laterClone),
+            NowDatetimeExpression::dateFromTime(laterQec->startTime()));
+  EXPECT_NE(getValue(laterClone), getValue(clone));
+  EXPECT_NE(laterClone.getCacheKey(map), clone.getCacheKey(map));
 }

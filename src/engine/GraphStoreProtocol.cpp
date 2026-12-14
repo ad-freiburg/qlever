@@ -100,7 +100,8 @@ ad_utility::triple_component::Iri GraphStoreProtocol::generateNewGraphIri() {
 
 // ____________________________________________________________________________
 ParsedQuery GraphStoreProtocol::transformGet(
-    const GraphOrDefault& graph, const EncodedIriManager* encodedIriManager,
+    const GraphOrDefault& graph,
+    std::shared_ptr<const EncodedIriManager> encodedIriManager,
     qlever::Allocator<Id> allocator) {
   // Construct the parsed query from its short equivalent SPARQL Update
   // string. This is easier and also provides e.g. the `_originalString` field.
@@ -113,15 +114,19 @@ ParsedQuery GraphStoreProtocol::transformGet(
       return "CONSTRUCT { ?s ?p ?o } WHERE { ?s ?p ?o }";
     }
   };
-  return SparqlParser::parseQuery(encodedIriManager, std::move(allocator),
-                                  getQuery());
+  return SparqlParser::parseQuery(
+      {std::move(encodedIriManager), std::move(allocator),
+       SparqlParserSettings::fromRuntimeParameters()},
+      getQuery());
 }
 
 // ____________________________________________________________________________
 ParsedQuery GraphStoreProtocol::transformHead(
-    const GraphOrDefault& graph, const EncodedIriManager* encodedIriManager,
+    const GraphOrDefault& graph,
+    std::shared_ptr<const EncodedIriManager> encodedIriManager,
     qlever::Allocator<Id> allocator) {
-  auto pq = transformGet(graph, encodedIriManager, std::move(allocator));
+  auto pq =
+      transformGet(graph, std::move(encodedIriManager), std::move(allocator));
   // HEAD does the same as GET except that the response has no body.
   // Overwrite the body to be empty.
   pq.responseMiddleware_ = std::make_shared<const ResponseMiddleware>(
@@ -149,8 +154,10 @@ ParsedQuery GraphStoreProtocol::transformDelete(
     }
   };
   auto update = ad_utility::getSingleElement(SparqlParser::parseUpdate(
-      index.getBlankNodeManager(), &index.encodedIriManager(),
-      std::move(allocator), getUpdate()));
+      index.getBlankNodeManager(),
+      {index.sharedEncodedIriManager(), std::move(allocator),
+       SparqlParserSettings::fromRuntimeParameters()},
+      getUpdate()));
   // DELETE must return 404 if the graph being deleted does not exist (GSP 5.4).
   // With implicit graph existence a graph existed iff triples were actually
   // deleted.

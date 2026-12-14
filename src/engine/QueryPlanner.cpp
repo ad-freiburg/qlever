@@ -732,9 +732,10 @@ SparqlFilter createSameTermFilter(const Variable& var1, const Variable& var2,
 
   ad_utility::BlankNodeManager bn;
   static EncodedIriManager ev;
+  // The settings don't influence the parsing of this filter.
   auto result =
-      sparqlParserHelpers::ParserAndVisitor{&bn, &ev, std::move(allocator),
-                                            filterString}
+      sparqlParserHelpers::ParserAndVisitor{
+          &bn, &ev, std::move(allocator), SparqlParserSettings{}, filterString}
           .parseTypesafe(&SparqlAutomaticParser::filterR)
           .resultOfParse_;
 

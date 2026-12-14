@@ -1262,9 +1262,12 @@ auto parse =
       // We might parse updates here, should we move the blank node manager out
       // to make it testable/accessible?
       static ad_utility::BlankNodeManager blankNodeManager;
+      // The tests set the runtime parameters to test the corresponding
+      // settings of the parser.
       ParserAndVisitor p{&blankNodeManager,
                          encodedIriManager(),
                          ad_utility::testing::makeAllocator(),
+                         SparqlParserSettings::fromRuntimeParameters(),
                          input,
                          std::move(prefixes),
                          std::move(clauses),

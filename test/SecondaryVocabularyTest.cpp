@@ -38,6 +38,7 @@
 #include "rdfTypes/LiteralOrIri.h"
 #include "util/CompactStringVector.h"
 #include "util/LocalVocabEntryTestHelpers.h"
+#include "util/ParsedQueryTestHelpers.h"
 #include "util/serializer/ByteBufferSerializer.h"
 
 using ad_utility::testing::makeLocalVocab;
@@ -826,7 +827,9 @@ std::string runQuery(QueryExecutionContext* qec, const std::string& query) {
   auto cancellationHandle =
       std::make_shared<ad_utility::CancellationHandle<>>();
   auto parsedQuery = SparqlParser::parseQuery(
-      &encodedIriManager, ad_utility::testing::makeAllocator(), query);
+      ad_utility::testing::parserContext(&encodedIriManager,
+                                         ad_utility::testing::makeAllocator()),
+      query);
   QueryPlanner queryPlanner{qec, cancellationHandle};
   auto executionTree = queryPlanner.createExecutionTree(parsedQuery);
   ad_utility::Timer timer{ad_utility::Timer::Started};
@@ -859,9 +862,11 @@ void runUpdate(ContextWithSecondaryVocab& context, const std::string& update) {
   auto cancellationHandle =
       std::make_shared<ad_utility::CancellationHandle<>>();
   ad_utility::BlankNodeManager blankNodeManager;
-  auto parsedQueries =
-      SparqlParser::parseUpdate(&blankNodeManager, &encodedIriManager,
-                                ad_utility::testing::makeAllocator(), update);
+  auto parsedQueries = SparqlParser::parseUpdate(
+      &blankNodeManager,
+      ad_utility::testing::parserContext(&encodedIriManager,
+                                         ad_utility::testing::makeAllocator()),
+      update);
   context.index_->deltaTriplesManager().modify<void>(
       [&context, &parsedQueries,
        &cancellationHandle](DeltaTriples& deltaTriples) {

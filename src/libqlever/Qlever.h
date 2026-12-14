@@ -42,6 +42,7 @@
 #include "index/vocabulary/EncodedIriPattern.h"
 #include "libqlever/NamedCachedQueryBlobManager.h"
 #include "libqlever/QleverTypes.h"
+#include "parser/SparqlParser.h"
 #include "util/Allocator.h"
 #include "util/Executor.h"
 #include "util/GlobalExecutor.h"
@@ -531,10 +532,28 @@ class Qlever : public ad_utility::NoCopyNoMove {
                          boost::optional<const ad_utility::Timer&>
                              requestTimer = boost::none) const;
 
+  // Return everything that parsing a query for this instance depends on: the
+  // `EncodedIriManager` of the current index, the allocator of this instance
+  // (which keeps the memory limit of this instance alive), and the current
+  // values of the runtime parameters that influence the parsing (see
+  // `SparqlParserSettings`). Use it with the static `parseQuery` below.
+  SparqlParser::Context parserContext() const;
+
+  // Parse the given `query` (despite the name, `query` may also be a SPARQL
+  // update operation) with the given `context` only. This function is static,
+  // so the result can't depend on the state of any `Qlever` instance, apart
+  // from what was explicitly put into the `context` (see `parserContext`). It
+  // can be planned on every instance that `bindParsedQuery` accepts it for.
+  static ParsedQuery parseQuery(
+      const SparqlParser::Context& context, std::string query,
+      const std::vector<DatasetClause>& datasetClauses = {});
+
   // Parse the given `query` (despite the name, `query` may also be a SPARQL
   // update operation) and return it together with the
   // `QueryExecutionContext` to plan and execute it against, see
-  // `ParsedQueryAndContext`.
+  // `ParsedQueryAndContext`. This is the static `parseQuery` above with the
+  // `parserContext()` of this instance, and the same `QueryExecutionContext`
+  // that `bindParsedQuery` would create.
   //
   // This is the first half of `parseAndPlanQuery`, the second half being the
   // `planQuery` overload above. Calling the two separately is useful to inspect
@@ -542,16 +561,18 @@ class Qlever : public ad_utility::NoCopyNoMove {
   // the parsing and the planning separately, and to reuse a parsed query (see
   // below).
   //
-  // NOTE ON REUSING A PARSED QUERY: The `ParsedQuery` depends on the
-  // `QueryExecutionContext` it was parsed with, but only through that context's
-  // `EncodedIriManager` (which determines which IRIs are encoded directly in
-  // the ID). It is therefore valid, and saves the repeated parsing of the same
-  // query, to take the `ParsedQuery` out of the result and plan it against a
-  // *different* context, as long as that context has an equivalent
-  // `EncodedIriManager` (see `bindParsedQuery`). This is in particular the case
-  // for several `Qlever` instances whose indexes were built with the same
+  // NOTE ON REUSING A PARSED QUERY: The `ParsedQuery` depends only on the
+  // `SparqlParser::Context` it was parsed with (see `parserContext`). Of that,
+  // only the `EncodedIriManager` (which determines which IRIs are encoded
+  // directly in the ID) has to match the instance on which it is planned. It
+  // is therefore valid, and saves the repeated parsing of the same query, to
+  // take the `ParsedQuery` out of the result and plan it against a *different*
+  // context, as long as that context has an equivalent `EncodedIriManager`
+  // (see `bindParsedQuery`). This is in particular the case for several
+  // `Qlever` instances whose indexes were built with the same
   // `IndexBuilderConfig::prefixesForIdEncodedIris_`; `bindParsedQuery` checks
-  // this.
+  // this. The constants and the value of `NOW()` in the query are determined
+  // anew for each planning (see `QueryPlanner::createExecutionTrees`).
   //
   // The `ParsedQuery` may outlive the instance that parsed it, so it can e.g.
   // be stored and reused after that instance was destroyed (the containers of
@@ -791,6 +812,10 @@ class Qlever : public ad_utility::NoCopyNoMove {
   std::shared_ptr<IndexAndViews> indexAndViewsSnapshot() const {
     return *indexAndViews_.rlock();
   }
+
+  // Return the `parserContext()` for the given `index`, which has to be the
+  // index of this instance or a snapshot of it.
+  SparqlParser::Context parserContext(const Index& index) const;
 
   // Return the `Index` of `indexAndViewsSnapshot()`. The returned pointer keeps
   // the complete snapshot alive (via the aliasing constructor of `shared_ptr`).

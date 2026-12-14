@@ -107,7 +107,9 @@ void ParsedQuery::addBind(sparqlExpression::SparqlExpressionPimpl expression,
 void ParsedQuery::addSolutionModifiers(
     SolutionModifiers modifiers,
     InternalVariableGenerator internalVariableGenerator,
-    std::optional<parsedQuery::Values> postQueryValues) {
+    std::optional<parsedQuery::Values> postQueryValues,
+    const SparqlParserSettings& settings) {
+  parserSettings_ = settings;
   // Process groupClause
   addGroupByClause(std::move(modifiers.groupByVariables_),
                    internalVariableGenerator);
@@ -925,7 +927,7 @@ void ParsedQuery::moveAliasesAfterPostQueryValues(
 
 // _____________________________________________________________________________
 void ParsedQuery::addUnboundVariableWarningOrThrow(std::string warning) {
-  if (getRuntimeParameter<&RuntimeParameters::throwOnUnboundVariables_>()) {
+  if (parserSettings_.throwOnUnboundVariables_) {
     throw InvalidSparqlQueryException(std::move(warning));
   } else {
     addWarning(std::move(warning));

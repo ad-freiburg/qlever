@@ -97,6 +97,7 @@ TEST(SparqlParser, Prefix) {
     static ad_utility::BlankNodeManager blankNodeManager;
     ParserAndVisitor p{&blankNodeManager, encodedIriManager(),
                        ad_utility::testing::makeAllocator(),
+                       SparqlParserSettings{},
                        "PREFIX wd: <www.wikidata.org/>"};
     auto defaultPrefixes = p.visitor_.prefixMap();
     ASSERT_EQ(defaultPrefixes.size(), 0);
@@ -1638,6 +1639,7 @@ TEST(SparqlParser, ensureExceptionOnInvalidGraphTerm) {
   SparqlQleverVisitor visitor{&blankNodeManager,
                               encodedIriManager(),
                               ad_utility::testing::makeAllocator(),
+                              SparqlParserSettings{},
                               {},
                               std::nullopt};
 
@@ -1666,7 +1668,9 @@ TEST(SparqlParser, graphPatternAllocationsCountTowardsMemoryLimit) {
     auto allocator = ad_utility::testing::makeAllocator(
         ad_utility::MemorySize::megabytes(100));
     const size_t memoryLeftBefore = allocator.amountMemoryLeft().getBytes();
-    auto pq = SparqlParser::parseQuery(encodedIriManager(), allocator, query);
+    auto pq = SparqlParser::parseQuery(
+        ad_utility::testing::parserContext(encodedIriManager(), allocator),
+        query);
     return memoryLeftBefore - allocator.amountMemoryLeft().getBytes();
   };
   auto expectGrowth = [&memoryUsedByParsedQuery](const auto& makePattern,
@@ -1692,9 +1696,10 @@ TEST(SparqlParser, graphPatternAllocationsCountTowardsMemoryLimit) {
 TEST(SparqlParser, parsingRespectsTheMemoryLimitOfTheAllocator) {
   EncodedIriManager encodedIriManager;
   auto parseWithLimit = [&encodedIriManager](ad_utility::MemorySize limit) {
-    return SparqlParser::parseQuery(&encodedIriManager,
-                                    ad_utility::testing::makeAllocator(limit),
-                                    "SELECT * { ?s ?p ?o FILTER(?s = ?o) }");
+    return SparqlParser::parseQuery(
+        ad_utility::testing::parserContext(
+            &encodedIriManager, ad_utility::testing::makeAllocator(limit)),
+        "SELECT * { ?s ?p ?o FILTER(?s = ?o) }");
   };
   EXPECT_NO_THROW(parseWithLimit(ad_utility::MemorySize::megabytes(1)));
   EXPECT_THROW(parseWithLimit(ad_utility::MemorySize::bytes(1)),
@@ -1710,7 +1715,9 @@ TEST(SparqlParser, parsedQueryAllocationsCountTowardsMemoryLimit) {
         ad_utility::MemorySize::megabytes(1));
     const auto memoryLeftBefore = allocator.amountMemoryLeft();
     {
-      auto pq = SparqlParser::parseQuery(encodedIriManager(), allocator, query);
+      auto pq = SparqlParser::parseQuery(
+          ad_utility::testing::parserContext(encodedIriManager(), allocator),
+          query);
       EXPECT_LT(allocator.amountMemoryLeft(), memoryLeftBefore);
     }
     EXPECT_EQ(allocator.amountMemoryLeft(), memoryLeftBefore);
@@ -2293,9 +2300,10 @@ TEST(ParserTest, propertyPathInCollection) {
       "SELECT * { ?s ?p ([:p* 123] [^:r \"hello\"]) }";
   EncodedIriManager encodedIriManager;
   EXPECT_THAT(
-      SparqlParser::parseQuery(&encodedIriManager,
-                               ad_utility::testing::makeAllocator(),
-                               std::move(query)),
+      SparqlParser::parseQuery(
+          ad_utility::testing::parserContext(
+              &encodedIriManager, ad_utility::testing::makeAllocator()),
+          std::move(query)),
       m::SelectQuery(
           m::AsteriskSelect(),
           m::GraphPattern(m::Triples(
@@ -2381,7 +2389,8 @@ TEST(SparqlParser, EncodedIriManagerUsage) {
   auto parseWithEncoding = [&](const std::string& input) {
     static ad_utility::BlankNodeManager blankNodeManager;
     return ParserAndVisitor{&blankNodeManager, encodedIriManager.get(),
-                            ad_utility::testing::makeAllocator(), input}
+                            ad_utility::testing::makeAllocator(),
+                            SparqlParserSettings{}, input}
         .parseTypesafe(&SparqlAutomaticParser::query);
   };
 
@@ -2530,7 +2539,8 @@ TEST(SparqlParser, strictInlineWktForGeoFunctions) {
   auto parse = [](std::string_view body) {
     EncodedIriManager encodedIriManager;
     return SparqlParser::parseQuery(
-        &encodedIriManager, ad_utility::testing::makeAllocator(),
+        ad_utility::testing::parserContext(
+            &encodedIriManager, ad_utility::testing::makeAllocator()),
         absl::StrCat("PREFIX geo: <http://www.opengis.net/ont/geosparql#> "
                      "PREFIX geof: <http://www.opengis.net/def/function/"
                      "geosparql/> PREFIX ql: <",

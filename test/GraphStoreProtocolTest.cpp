@@ -145,8 +145,8 @@ TEST(GraphStoreProtocolTest, transformGet) {
          const testing::Matcher<const ParsedQuery&>& matcher,
          ad_utility::source_location l = AD_CURRENT_SOURCE_LOC()) {
         auto trace = generateLocationTrace(l);
-        EXPECT_THAT(GraphStoreProtocol::transformGet(graph, encodedIriManager(),
-                                                     makeAllocator()),
+        EXPECT_THAT(GraphStoreProtocol::transformGet(
+                        graph, sharedEncodedIriManager(), makeAllocator()),
                     matcher);
       };
   expectTransformGet(
@@ -547,7 +547,7 @@ TEST(GraphStoreProtocolTest, EncodedIriManagerUsage) {
 
   // Test transformGet functionality
   auto getQuery = GraphStoreProtocol::transformGet(
-      DEFAULT{}, encodedIriManager(), makeAllocator());
+      DEFAULT{}, sharedEncodedIriManager(), makeAllocator());
   EXPECT_EQ(getQuery._originalString,
             "CONSTRUCT { ?s ?p ?o } WHERE { ?s ?p ?o }");
   EXPECT_TRUE(
@@ -557,7 +557,7 @@ TEST(GraphStoreProtocolTest, EncodedIriManagerUsage) {
   auto graphIri =
       ad_utility::triple_component::Iri::fromIriref("<http://example.org/123>");
   auto graphQuery = GraphStoreProtocol::transformGet(
-      graphIri, encodedIriManager(), makeAllocator());
+      graphIri, sharedEncodedIriManager(), makeAllocator());
   EXPECT_THAT(
       graphQuery._originalString,
       testing::HasSubstr("GRAPH <http://example.org/123> { ?s ?p ?o }"));

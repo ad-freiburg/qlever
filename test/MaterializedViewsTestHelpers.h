@@ -25,6 +25,7 @@
 #include "parser/SparqlParser.h"
 #include "util/Exception.h"
 #include "util/FilesystemHelpers.h"
+#include "util/ParsedQueryTestHelpers.h"
 
 namespace materializedViewsTestHelpers {
 
@@ -275,7 +276,9 @@ class MaterializedViewsPatternMatchingTest
   // query planning.
   parsedQuery::BasicGraphPattern parseTriples(const std::string& query) {
     auto parsed = SparqlParser::parseQuery(
-        &encodedIriManager_, ad_utility::testing::makeAllocator(), query, {});
+        ad_utility::testing::parserContext(
+            &encodedIriManager_, ad_utility::testing::makeAllocator()),
+        query, {});
     return parsed._rootGraphPattern._graphPatterns.at(0).getBasic();
   }
 

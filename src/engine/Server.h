@@ -590,6 +590,14 @@ class Server {
     return qlever().allocator();
   }
   NamedResultCache& namedResultCache() { return qlever().namedResultCache(); }
+
+  // Return the `SparqlParser::Context` for parsing an operation on the given
+  // `index` (a snapshot of the index of this server). The runtime parameters
+  // are read once per operation here, and not by the parser.
+  SparqlParser::Context parserContext(const Index& index) const {
+    return {index.sharedEncodedIriManager(), allocator(),
+            SparqlParserSettings::fromRuntimeParameters()};
+  }
   const NamedResultCache& namedResultCache() const {
     return qlever().namedResultCache();
   }

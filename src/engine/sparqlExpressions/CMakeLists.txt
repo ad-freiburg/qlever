@@ -3,6 +3,7 @@ add_library(sparqlExpressions
         SparqlExpressionGenerators.cpp
         SetOfIntervals.cpp
         SparqlExpressionPimpl.cpp
+        NowDatetimeExpression.cpp
         SampleExpression.cpp
         RelationalExpressions.cpp
         AggregateExpression.cpp

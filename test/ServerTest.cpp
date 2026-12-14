@@ -223,8 +223,10 @@ TEST(ServerTest, createResponseMetadata) {
   DeltaTriples deltaTriples{index};
   const std::string update = "INSERT DATA { <b> <c> <d> }";
   ad_utility::BlankNodeManager bnm;
-  auto pqs = SparqlParser::parseUpdate(&bnm, encodedIriManager(),
-                                       makeAllocator(), update);
+  auto pqs = SparqlParser::parseUpdate(
+      &bnm,
+      ad_utility::testing::parserContext(encodedIriManager(), makeAllocator()),
+      update);
   EXPECT_THAT(pqs, testing::SizeIs(1));
   ParsedQuery pq = std::move(pqs[0]);
   QueryPlanner qp(qec, handle);
@@ -280,8 +282,11 @@ TEST(ServerTest, createResponseMetadata) {
     QueryExecutionContext* qec = ad_utility::testing::getQec(config);
     const Index& index = qec->getIndex();
     DeltaTriples deltaTriples{index};
-    auto pqs = SparqlParser::parseUpdate(&bnm, encodedIriManager(),
-                                         makeAllocator(), update);
+    auto pqs =
+        SparqlParser::parseUpdate(&bnm,
+                                  ad_utility::testing::parserContext(
+                                      encodedIriManager(), makeAllocator()),
+                                  update);
     ASSERT_THAT(pqs, testing::SizeIs(1));
     ParsedQuery pq = std::move(pqs[0]);
     QueryPlanner qp(qec, handle);

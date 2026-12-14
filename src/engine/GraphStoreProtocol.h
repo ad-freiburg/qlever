@@ -191,16 +191,18 @@ class GraphStoreProtocol {
 
   // Transform a SPARQL Graph Store Protocol GET to an equivalent ParsedQuery
   // which is a SPARQL Query. The `allocator` is used for parsing that query.
-  static ParsedQuery transformGet(const GraphOrDefault& graph,
-                                  const EncodedIriManager* encodedIriManager,
-                                  qlever::Allocator<Id> allocator);
+  static ParsedQuery transformGet(
+      const GraphOrDefault& graph,
+      std::shared_ptr<const EncodedIriManager> encodedIriManager,
+      qlever::Allocator<Id> allocator);
   FRIEND_TEST(GraphStoreProtocolTest, transformGet);
 
   // Transform a SPARQL Graph Store Protocol HEAD to an equivalent
   // `ParsedQuery`. The response is the same as for GET but without the body.
-  static ParsedQuery transformHead(const GraphOrDefault& graph,
-                                   const EncodedIriManager* encodedIriManager,
-                                   qlever::Allocator<Id> allocator);
+  static ParsedQuery transformHead(
+      const GraphOrDefault& graph,
+      std::shared_ptr<const EncodedIriManager> encodedIriManager,
+      qlever::Allocator<Id> allocator);
 
   // Transform a SPARQL Graph Store Protocol PUT to equivalent ParsedQueries
   // which are SPARQL Updates. The `allocator` is used for parsing them.
@@ -226,7 +228,9 @@ class GraphStoreProtocol {
     };
 
     ParsedQuery drop = ad_utility::getSingleElement(SparqlParser::parseUpdate(
-        index.getBlankNodeManager(), &index.encodedIriManager(), allocator,
+        index.getBlankNodeManager(),
+        {index.sharedEncodedIriManager(), allocator,
+         SparqlParserSettings::fromRuntimeParameters()},
         getDrop()));
     drop._originalString = stringRepresentation;
 
@@ -285,7 +289,7 @@ class GraphStoreProtocol {
     using enum boost::beast::http::verb;
     std::string_view method = rawRequest.method_string();
     if (method == "GET") {
-      return {transformGet(operation.graph_, &index.encodedIriManager(),
+      return {transformGet(operation.graph_, index.sharedEncodedIriManager(),
                            std::move(allocator))};
     } else if (method == "PUT") {
       return transformPut(rawRequest, operation.graph_, index, allocator);
@@ -298,7 +302,7 @@ class GraphStoreProtocol {
       // DATA` of the payload.
       return {transformTsop(rawRequest, operation.graph_, index, allocator)};
     } else if (method == "HEAD") {
-      return {transformHead(operation.graph_, &index.encodedIriManager(),
+      return {transformHead(operation.graph_, index.sharedEncodedIriManager(),
                             std::move(allocator))};
     } else if (method == "PATCH") {
       throwNotYetImplementedHTTPMethod("PATCH");

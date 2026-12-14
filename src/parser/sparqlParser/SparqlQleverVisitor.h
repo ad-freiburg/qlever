@@ -26,6 +26,7 @@
 #include "util/ParsedIri.h"
 #undef EOF
 #include "parser/Quads.h"
+#include "parser/SparqlParserSettings.h"
 #include "parser/sparqlParser/generated/SparqlAutomaticVisitor.h"
 #define EOF std::char_traits<char>::eof()
 #include "util/BlankNodeManager.h"
@@ -98,6 +99,10 @@ class SparqlQleverVisitor {
   // the containers that only live inside the visitor.
   qlever::Allocator<Id> allocator_;
   const qlever::Allocator<Id>& allocator() const { return allocator_; }
+
+  // The settings that influence the parsing. The visitor never reads the
+  // runtime parameters directly, see `SparqlParserSettings`.
+  SparqlParserSettings settings_;
 
   // Convert a GraphTerm to TripleComponent with IRI encoding support
   TripleComponent graphTermToTripleComponentWithEncoding(
@@ -243,13 +248,15 @@ class SparqlQleverVisitor {
   explicit SparqlQleverVisitor(
       ad_utility::BlankNodeManager* bnodeManager,
       const EncodedIriManager* encodedIriManager,
-      qlever::Allocator<Id> allocator, PrefixMap prefixMap,
+      qlever::Allocator<Id> allocator, SparqlParserSettings settings,
+      PrefixMap prefixMap,
       std::optional<ParsedQuery::DatasetClauses> datasetOverride,
       DisableSomeChecksOnlyForTesting disableSomeChecksOnlyForTesting =
           DisableSomeChecksOnlyForTesting::False)
       : blankNodeManager_{bnodeManager},
         encodedIriManager_{encodedIriManager},
         allocator_{std::move(allocator)},
+        settings_{settings},
         prefixMap_{std::move(prefixMap)},
         disableSomeChecksOnlyForTesting_{disableSomeChecksOnlyForTesting} {
     if (datasetOverride.has_value()) {
@@ -677,14 +684,6 @@ class SparqlQleverVisitor {
   DatasetClause visit(Parser::UsingClauseContext* ctx);
 
  private:
-  // Helper to assign variable `startTime_` a correctly formatted time string.
-  static std::string currentTimeAsXsdString();
-
-  // Member starTime_ is needed for the NOW expression. All calls within
-  // the query execution reference it. The underlying date time format is e.g.:
-  // 2011-01-10T14:45:13.815-05:00
-  std::string startTime_ = currentTimeAsXsdString();
-
   template <typename Visitor, typename Ctx>
   static constexpr bool voidWhenVisited =
       std::is_void_v<decltype(std::declval<Visitor&>().visit(

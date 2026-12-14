@@ -48,6 +48,12 @@ auto Index::encodedIriManager() const -> const EncodedIriManager& {
 }
 
 // ____________________________________________________________________________
+auto Index::sharedEncodedIriManager() const
+    -> const std::shared_ptr<const EncodedIriManager>& {
+  return pimpl_->sharedEncodedIriManager();
+}
+
+// ____________________________________________________________________________
 auto Index::getNonConstVocabForTesting() -> Vocab& {
   return pimpl_->getNonConstVocabForTesting();
 }

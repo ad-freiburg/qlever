@@ -13,6 +13,7 @@
 #include "../util/GTestHelpers.h"
 #include "../util/IdTableHelpers.h"
 #include "../util/IndexTestHelpers.h"
+#include "../util/ParsedQueryTestHelpers.h"
 #include "../util/RuntimeParametersTestHelpers.h"
 #include "./QleverTestHelpers.h"
 #include "backports/filesystem.h"
@@ -1016,6 +1017,58 @@ TEST(LibQlever, bindParsedQueryChecksTheEncodedIris) {
       HasSubstr("doesn't know the `EncodedIriManager`"));
 }
 
+// Test that the static `parseQuery` depends only on the
+// `SparqlParser::Context`: a query that was parsed with the `parserContext()`
+// of one instance can be planned on another one. The `parserContext()` contains
+// the current values of the runtime parameters.
+TEST(LibQlever, staticParseQueryWithTheParserContext) {
+  Qlever engine{buildTestEngineConfig("<s> <p> <o> .")};
+  Qlever engine2{buildTestEngineConfig("<s> <p> <o2> .", std::nullopt, ".2")};
+
+  // The context of an instance whose index encodes no IRIs.
+  auto context = engine.parserContext();
+  ASSERT_NE(context.encodedIriManager_, nullptr);
+  EXPECT_EQ(*context.encodedIriManager_, EncodedIriManager{});
+  EXPECT_EQ(context.settings_, SparqlParserSettings{});
+  {
+    auto cleanup =
+        setRuntimeParameterForTest<&RuntimeParameters::syntaxTestMode_>(true);
+    EXPECT_TRUE(engine.parserContext().settings_.syntaxTestMode_);
+  }
+
+  // The parsed query stores the context and can be planned on both instances.
+  ParsedQuery parsedQuery =
+      Qlever::parseQuery(context, "SELECT ?o WHERE { <s> <p> ?o }");
+  EXPECT_EQ(parsedQuery.encodedIriManager_, context.encodedIriManager_);
+  EXPECT_EQ(parsedQuery.parserSettings_, context.settings_);
+  auto run = [&parsedQuery](const Qlever& instance) {
+    return instance.query(
+        instance.planQuery(instance.bindParsedQuery(parsedQuery)),
+        ad_utility::MediaType::tsv);
+  };
+  EXPECT_EQ(run(engine), "?o\n<o>\n");
+  EXPECT_EQ(run(engine2), "?o\n<o2>\n");
+}
+
+// Test that `NOW()` in a query that is parsed once has a new value each time
+// the query is planned, and not the time of the parsing. In particular, the
+// result of a previous planning is not taken from the cache.
+TEST(LibQlever, nowIsNewForEachPlanning) {
+  Qlever engine{buildTestEngineConfig("<s> <p> <o> .")};
+  ParsedQuery parsedQuery =
+      engine.parseQuery("SELECT (NOW() AS ?now) {}").parsedQuery();
+  auto run = [&engine, &parsedQuery]() {
+    return engine.query(engine.planQuery(engine.bindParsedQuery(parsedQuery)),
+                        ad_utility::MediaType::tsv);
+  };
+  auto first = run();
+  // The value of `NOW()` has a precision of milliseconds.
+  std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  auto second = run();
+  EXPECT_THAT(first, StartsWith("?now\n20"));
+  EXPECT_NE(first, second);
+}
+
 // _____________________________________________________________________________
 // Test the trivial getters of `ParsedQueryAndContext`, both the `const` and the
 // non-`const` overloads. All of them refer to the same objects.
@@ -1092,7 +1145,9 @@ TEST(LibQlever, applyUpdate) {
   // has to be parsed separately and then planned via `bindParsedQuery`.
   ad_utility::BlankNodeManager bnm;
   auto parsedUpdates = SparqlParser::parseUpdate(
-      &bnm, ad_utility::testing::encodedIriManager(), engine.allocator(),
+      &bnm,
+      ad_utility::testing::parserContext(
+          ad_utility::testing::encodedIriManager(), engine.allocator()),
       "INSERT DATA { <a> <b> <c> }");
   ASSERT_THAT(parsedUpdates, SizeIs(1));
   auto plannedUpdate =
@@ -1322,9 +1377,10 @@ TEST(Qlever, makeIndexRebuildConfig) {
 // accessors dereference it.
 TEST(LibQlever, plannedQueryRequiresQueryExecutionTree) {
   auto* qec = ad_utility::testing::getQec();
-  ParsedQuery parsedQuery =
-      SparqlParser::parseQuery(&qec->getIndex().encodedIriManager(),
-                               qec->getAllocator(), "SELECT * { ?s ?p ?o }");
+  ParsedQuery parsedQuery = SparqlParser::parseQuery(
+      ad_utility::testing::parserContext(&qec->getIndex().encodedIriManager(),
+                                         qec->getAllocator()),
+      "SELECT * { ?s ?p ?o }");
   AD_EXPECT_THROW_WITH_MESSAGE(
       PlannedQuery(std::move(parsedQuery), nullptr, *qec),
       HasSubstr("Assertion `queryExecutionTree_ != nullptr` failed."));

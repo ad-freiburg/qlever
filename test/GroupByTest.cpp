@@ -43,6 +43,7 @@
 #include "util/IndexTestHelpers.h"
 #include "util/LocalVocabEntryTestHelpers.h"
 #include "util/OperationTestHelpers.h"
+#include "util/ParsedQueryTestHelpers.h"
 #include "util/VariableToColumnMapTestHelpers.h"
 
 using ad_utility::testing::makeLocalVocab;
@@ -2645,8 +2646,10 @@ TEST(GroupBy, AddedHavingRows) {
       " VALUES (?x ?y) {(0 1) (0 3) (0 5) (1 4) (1 3) } }"
       "GROUP BY ?x HAVING (?count > 2)";
   auto qec = ad_utility::testing::getQec();
-  auto pq = SparqlParser::parseQuery(&qec->getIndex().encodedIriManager(),
-                                     makeAllocator(), query);
+  auto pq = SparqlParser::parseQuery(
+      ad_utility::testing::parserContext(&qec->getIndex().encodedIriManager(),
+                                         makeAllocator()),
+      query);
   QueryPlanner qp{qec, std::make_shared<ad_utility::CancellationHandle<>>()};
   auto tree = qp.createExecutionTree(pq);
 
@@ -4154,8 +4157,9 @@ TEST(GroupBy, aggregateOfComputedEncodableIri) {
         setRuntimeParameterForTest<&RuntimeParameters::groupByHashMapEnabled_>(
             hashMapEnabled);
     qec->clearCacheUnpinnedOnly();
-    auto parsedQuery = SparqlParser::parseQuery(&encodedIriManager,
-                                                makeAllocator(), query, {});
+    auto parsedQuery = SparqlParser::parseQuery(
+        ad_utility::testing::parserContext(&encodedIriManager, makeAllocator()),
+        query, {});
     QueryPlanner qp{qec, std::make_shared<ad_utility::CancellationHandle<>>()};
     auto qet = qp.createExecutionTree(parsedQuery);
     auto result = qet->getResult();

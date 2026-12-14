@@ -58,6 +58,7 @@
 #include "util/ContainersWithAllocator.h"
 #include "util/GTestHelpers.h"
 #include "util/IdTableHelpers.h"
+#include "util/ParsedQueryTestHelpers.h"
 #include "util/VariableToColumnMapTestHelpers.h"
 
 namespace {
@@ -233,7 +234,8 @@ TEST_F(MaterializedViewsTest, ParserConfigChecks) {
     auto trace = generateLocationTrace(location);
     EncodedIriManager encodedIriManager;
     AD_EXPECT_THROW_WITH_MESSAGE(
-        SparqlParser::parseQuery(&encodedIriManager, makeAllocator(),
+        SparqlParser::parseQuery(ad_utility::testing::parserContext(
+                                     &encodedIriManager, makeAllocator()),
                                  std::move(query), {}),
         ::testing::HasSubstr(expectedError));
   };
@@ -269,8 +271,9 @@ TEST_F(MaterializedViewsTest, MetadataDependentConfigChecks) {
 
     // Parse query.
     EncodedIriManager encodedIriManager;
-    auto parsed = SparqlParser::parseQuery(&encodedIriManager, makeAllocator(),
-                                           std::move(query), {});
+    auto parsed = SparqlParser::parseQuery(
+        ad_utility::testing::parserContext(&encodedIriManager, makeAllocator()),
+        std::move(query), {});
     ASSERT_TRUE(parsed.hasSelectClause());
     ASSERT_EQ(parsed.children().size(), 1);
 
