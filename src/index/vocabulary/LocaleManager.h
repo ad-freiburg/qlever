@@ -124,6 +124,28 @@ class LocaleManagerBase {
   }
 };
 
+// The settings that determine how the words of a vocabulary are compared and
+// sorted.
+struct LocaleConfig {
+  // The language of the locale, e.g. "en" or "de".
+  std::string language_{LOCALE_DEFAULT_LANG};
+  // The country of the locale, e.g. "US" or "CA".
+  std::string country_{LOCALE_DEFAULT_COUNTRY};
+  // If true, spaces, punctuation etc. are only considered if the strings are
+  // otherwise equal.
+  bool ignorePunctuation_ = LOCALE_DEFAULT_IGNORE_PUNCTUATION;
+  // If true, the strings are compared by their Unicode codepoints instead of
+  // according to the locale (see `LocaleManagerICU`).
+  bool codepointOrder_ = false;
+  // If true, IRIs are compared including their closing `>` (see
+  // `TripleComponentComparatorImpl::legacyIriOrder_`). Only the
+  // `TripleComponentComparatorImpl` uses this.
+  //
+  // TODO<RobinTF> Drop this flag as soon as we make the next breaking change
+  // to the index format.
+  bool legacyIriOrder_ = false;
+};
+
 #ifndef QLEVER_NO_UNICODE
 
 // This class wraps all calls to the ICU library that are required by QLever
@@ -148,29 +170,20 @@ class LocaleManagerICU : public LocaleManagerBase {
 
  public:
   // Default constructor. Use the settings from "../global/Constants.h"
-  LocaleManagerICU()
-      : LocaleManagerICU(std::string{LOCALE_DEFAULT_LANG},
-                         std::string{LOCALE_DEFAULT_COUNTRY},
-                         LOCALE_DEFAULT_IGNORE_PUNCTUATION) {}
+  LocaleManagerICU() : LocaleManagerICU(LocaleConfig{}) {}
 
-  // `lang` is the language of the locale, e.g. "en" or "de". `country` is the
-  // country of the locale, e.g. "US" or "CA". If
-  // `ignorePunctuationAtFirstLevel` is true then spaces/punctuation etc. will
-  // only be considered for comparisons if strings match otherwise. Throws
-  // `std::runtime_error` if the locale cannot be constructed from `lang` and
-  // `country`. If `codepointOrder` is true, strings are compared by their
-  // codepoints (see the class comment). \todo(joka921): make the exact
-  // punctuation level configurable.
-  LocaleManagerICU(const std::string& lang, const std::string& country,
-                   bool ignorePunctuationAtFirstLevel,
-                   bool codepointOrder = false)
-      : icuLocale_(lang.c_str(), country.c_str()),
-        codepointOrder_(codepointOrder),
+  // Throw `std::runtime_error` if the locale cannot be constructed from the
+  // language and country of the `config` (`legacyIriOrder_` is ignored).
+  // \todo(joka921): make the exact punctuation level configurable.
+  explicit LocaleManagerICU(const LocaleConfig& config)
+      : icuLocale_(config.language_.c_str(), config.country_.c_str()),
+        codepointOrder_(config.codepointOrder_),
         ignorePunctuationStatus_(
-            ignorePunctuationAtFirstLevel ? UCOL_SHIFTED : UCOL_NON_IGNORABLE) {
+            config.ignorePunctuation_ ? UCOL_SHIFTED : UCOL_NON_IGNORABLE) {
     if (icuLocale_.isBogus()) {
-      throw std::runtime_error("Could not create locale with language " + lang +
-                               " and Country " + country);
+      throw std::runtime_error("Could not create locale with language " +
+                               config.language_ + " and Country " +
+                               config.country_);
     }
     setupCollators();
     setIgnorePunctuationOnFirstLevels(ignorePunctuationStatus_);
@@ -412,13 +425,10 @@ class LocaleManagerNoICU : public LocaleManagerBase {
  public:
   LocaleManagerNoICU() = default;
 
-  // The arguments are ignored. In particular, this class always uses the
-  // codepoint order, so the `codepointOrder` argument only exists for a
-  // uniform interface with the `LocaleManagerICU`.
-  LocaleManagerNoICU(const std::string& /*lang*/,
-                     const std::string& /*country*/,
-                     bool /*ignorePunctuationAtFirstLevel*/,
-                     bool /*codepointOrder*/ = true) {}
+  // The `config` is ignored, in particular this class always uses the
+  // codepoint order. This constructor only exists for a uniform interface with
+  // the `LocaleManagerICU`.
+  explicit LocaleManagerNoICU(const LocaleConfig& /*config*/) {}
 
   // This class always compares by codepoints.
   [[nodiscard]] static constexpr bool usesCodepointOrder() { return true; }

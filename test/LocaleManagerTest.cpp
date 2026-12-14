@@ -39,13 +39,13 @@ TEST(LocaleManagerTest, getLowercaseUtf8) {
 TEST(LocaleManagerTest, Punctuation) {
   using L = LocaleManager::Level;
   {
-    LocaleManager loc("en", "US", false);
+    LocaleManager loc(LocaleConfig{"en", "US", false});
     ASSERT_LT(loc.compare("a.c", "ab", L::IDENTICAL), 0);
     ASSERT_LT(loc.compare(".a", "a", L::IDENTICAL), 0);
     ASSERT_LT(loc.compare(".a", "a", L::PRIMARY), 0);
   }
   {
-    LocaleManager loc("en", "US", true);
+    LocaleManager loc(LocaleConfig{"en", "US", true});
     ASSERT_GT(loc.compare("a.c", "ab", L::IDENTICAL), 0);
     ASSERT_LT(loc.compare(".a", "a", L::IDENTICAL), 0);
     ASSERT_EQ(loc.compare(".a", "a", L::PRIMARY), 0);
@@ -57,9 +57,9 @@ TEST(LocaleManagerTest, Punctuation) {
 
 // _____________________________________________________________________________
 TEST(LocaleManager, PrefixSortKey) {
-  SimpleStringComparator comp("en", "US", true);
+  SimpleStringComparator comp(LocaleConfig{"en", "US", true});
   LocaleManager locIgnorePunct = comp.getLocaleManager();
-  LocaleManager locRespectPunct("en", "US", false);
+  LocaleManager locRespectPunct(LocaleConfig{"en", "US", false});
 
   // Assert that all possible prefix sort keys of `s` are indeed prefixes
   // of the `SortKey` of `s`.
@@ -114,15 +114,15 @@ TEST(LocaleManagerTest, BogusLocaleThrows) {
   // A language string that is too long for ICU yields a "bogus" locale, which
   // the constructor must reject.
   AD_EXPECT_THROW_WITH_MESSAGE(
-      LocaleManagerICU(std::string(1000, 'a'), "US", false),
+      LocaleManagerICU(LocaleConfig{std::string(1000, 'a'), "US", false}),
       ::testing::HasSubstr("Could not create locale"));
 }
 
 // _____________________________________________________________________________
 TEST(LocaleManagerTest, CopyAssignment) {
   using L = LocaleManager::Level;
-  LocaleManagerICU ignorePunct("en", "US", true);
-  LocaleManagerICU respectPunct("en", "US", false);
+  LocaleManagerICU ignorePunct(LocaleConfig{"en", "US", true});
+  LocaleManagerICU respectPunct(LocaleConfig{"en", "US", false});
   // Precondition: the two managers disagree on punctuation handling.
   ASSERT_EQ(ignorePunct.compare(".a", "a", L::PRIMARY), 0);
   ASSERT_LT(respectPunct.compare(".a", "a", L::PRIMARY), 0);
@@ -152,7 +152,7 @@ TEST(LocaleManagerTest, RaiseThrowsOnIcuError) {
 // like the `LocaleManagerNoICU`.
 TEST(LocaleManagerTest, CodepointOrder) {
   using L = LocaleManager::Level;
-  LocaleManagerICU loc{"en", "US", false, true};
+  LocaleManagerICU loc{LocaleConfig{"en", "US", false, true}};
   LocaleManagerNoICU noIcu;
   EXPECT_TRUE(loc.usesCodepointOrder());
   EXPECT_FALSE(LocaleManagerICU{}.usesCodepointOrder());

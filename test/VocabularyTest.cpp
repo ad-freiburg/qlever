@@ -174,7 +174,7 @@ TEST(VocabularyTest, getIdForWordTest) {
 
   // with case-insensitive ordering
   TextVocabulary voc;
-  voc.setLocale("en", "US", false);
+  voc.setLocale(LocaleConfig{"en", "US", false});
   ad_utility::HashSet<string> s2{"a", "A", "Ba", "car"};
   auto filename = "vocTest2.dat";
   voc.createFromSet(s2, filename);
@@ -261,7 +261,7 @@ TEST(VocabularyTest, createFromSetTest) {
 
 // _____________________________________________________________________________
 TEST(VocabularyTest, IncompleteLiterals) {
-  TripleComponentComparator comp("en", "US", false);
+  TripleComponentComparator comp(LocaleConfig{"en", "US", false});
 
   ASSERT_TRUE(comp("\"fieldofwork", "\"GOLD\"@en"));
 }
@@ -269,7 +269,7 @@ TEST(VocabularyTest, IncompleteLiterals) {
 // _____________________________________________________________________________
 TEST(Vocabulary, PrefixFilter) {
   RdfsVocabulary vocabulary;
-  vocabulary.setLocale("en", "US", true);
+  vocabulary.setLocale(LocaleConfig{"en", "US", true});
   ad_utility::HashSet<string> words;
 
   words.insert("\"exa\"");

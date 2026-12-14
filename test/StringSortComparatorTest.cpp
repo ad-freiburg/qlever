@@ -18,7 +18,7 @@ using ad_utility::source_location;
 
 // ______________________________________________________________________________________________
 TEST(StringSortComparatorTest, TripleComponentComparatorQuarternary) {
-  TripleComponentComparator comp("en", "US", false);
+  TripleComponentComparator comp(LocaleConfig{"en", "US", false});
 
   // strange casings must not affect order
   ASSERT_TRUE(comp("\"ALPHA\"", "\"beta\""));
@@ -65,7 +65,7 @@ TEST(StringSortComparatorTest, TripleComponentComparatorQuarternary) {
 }
 
 TEST(StringSortComparatorTest, TripleComponentComparatorTotal) {
-  TripleComponentComparator comparator("en", "US", false);
+  TripleComponentComparator comparator(LocaleConfig{"en", "US", false});
   auto comp = [&comparator](const auto& a, const auto& b) {
     return comparator(a, b, TripleComponentComparator::Level::TOTAL);
   };
@@ -148,7 +148,7 @@ TEST(StringSortComparatorTest, TripleComponentComparatorTotal) {
 // and by their grid cell, and that the variants with precomputed geo sort
 // keys and the purely lexicographic variants behave as documented.
 TEST(StringSortComparatorTest, GeoCellGridOrder) {
-  TripleComponentComparator comp("en", "US", false);
+  TripleComponentComparator comp(LocaleConfig{"en", "US", false});
   auto wkt = [](std::string_view content) {
     return absl::StrCat("\"", content, GEO_LITERAL_SUFFIX);
   };
@@ -217,7 +217,7 @@ TEST(StringSortComparatorTest, GeoCellGridOrder) {
 }
 
 TEST(StringSortComparatorTest, IsLessInTotalWithExternalFlag) {
-  TripleComponentComparator comp("en", "US", false);
+  TripleComponentComparator comp(LocaleConfig{"en", "US", false});
 
   // When the strings differ on the TOTAL level, the external flags must not
   // influence the result.
@@ -267,7 +267,7 @@ TEST(StringSortComparatorTest, IsLessInTotalWithExternalFlag) {
 
 // ______________________________________________________________________________________________
 TEST(StringSortComparatorTest, SimpleStringComparator) {
-  SimpleStringComparator comp("en", "US", true);
+  SimpleStringComparator comp(LocaleConfig{"en", "US", true});
 
   // strange casings must not affect order
   ASSERT_TRUE(comp("ALPHA", "beta"));
@@ -301,7 +301,7 @@ TEST(StringSortComparatorTest, SimpleStringComparator) {
 
 // ______________________________________________________________________________
 TEST(StringSortComparatorNoICU, SimpleStringComparator) {
-  SimpleStringComparatorNoICU comp("en", "US", true);
+  SimpleStringComparatorNoICU comp(LocaleConfig{"en", "US", true});
 
   // Bytewise ordering: uppercase letters come before lowercase ones.
   EXPECT_TRUE(comp("ALPHA", "alpha"));
@@ -321,7 +321,7 @@ TEST(StringSortComparatorNoICU, SimpleStringComparator) {
 
 // ______________________________________________________________________________
 TEST(StringSortComparatorNoICU, TripleComponentComparator) {
-  TripleComponentComparatorNoICU comp("en", "US", false);
+  TripleComponentComparatorNoICU comp(LocaleConfig{"en", "US", false});
   using L = TripleComponentComparatorNoICU::Level;
 
   // The inner value is compared bytewise, so casing DOES affect the order
@@ -387,7 +387,8 @@ TEST(StringSortComparatorTest, IriOrderWithoutClosingBracket) {
 
   // Codepoint order: `>` (0x3E) comes after the digits, `-`, and `/`.
   using NoIcu = TripleComponentComparatorNoICU;
-  test(NoIcu("en", "US", false), NoIcu("en", "US", false, true, true),
+  test(NoIcu(LocaleConfig{"en", "US", false}),
+       NoIcu(LocaleConfig{"en", "US", false, true, true}),
        {"<x/100>", "<x/10>", "<x/1>"},
        {"<x/a-b>", "<x/a/b>", "<x/a>", "<x/ab>"});
 
@@ -395,10 +396,12 @@ TEST(StringSortComparatorTest, IriOrderWithoutClosingBracket) {
   // ICU collation (the default): `>` is a symbol, which comes after
   // punctuation, but before digits and letters.
   using Icu = TripleComponentComparatorImpl<LocaleManagerICU>;
-  test(Icu("en", "US", false), Icu("en", "US", false, false, true), numbers,
+  test(Icu(LocaleConfig{"en", "US", false}),
+       Icu(LocaleConfig{"en", "US", false, false, true}), numbers,
        {"<x/a-b>", "<x/a/b>", "<x/a>", "<x/ab>"});
   // The codepoint order of a binary with ICU is the same as without ICU.
-  test(Icu("en", "US", false, true), Icu("en", "US", false, true, true),
+  test(Icu(LocaleConfig{"en", "US", false, true}),
+       Icu(LocaleConfig{"en", "US", false, true, true}),
        {"<x/100>", "<x/10>", "<x/1>"},
        {"<x/a-b>", "<x/a/b>", "<x/a>", "<x/ab>"});
 #endif  // QLEVER_NO_UNICODE
@@ -415,7 +418,7 @@ TEST(StringSortComparatorTest, IriPrefixKeepsTrailingBracket) {
     // Return true iff `word` is in the range of `prefix` according to `c`.
     auto inRange = [](const auto& c, std::string_view word,
                       std::string_view prefix) {
-      auto lower = c.transformPrefix(prefix, L::PRIMARY);
+      auto lower = c.getSortKeyOfPrefix(prefix, L::PRIMARY);
       auto upper = c.transformToFirstPossibleBiggerValue(prefix, L::PRIMARY);
       return !c(word, lower, L::PRIMARY) && c(word, upper, L::PRIMARY);
     };
@@ -430,10 +433,12 @@ TEST(StringSortComparatorTest, IriPrefixKeepsTrailingBracket) {
     EXPECT_FALSE(inRange(legacyComp, "<x/ab>", "<x/a>"));
   };
   using NoIcu = TripleComponentComparatorNoICU;
-  test(NoIcu("en", "US", false), NoIcu("en", "US", false, true, true));
+  test(NoIcu(LocaleConfig{"en", "US", false}),
+       NoIcu(LocaleConfig{"en", "US", false, true, true}));
 #ifndef QLEVER_NO_UNICODE
   using Icu = TripleComponentComparatorImpl<LocaleManagerICU>;
-  test(Icu("en", "US", false), Icu("en", "US", false, false, true));
+  test(Icu(LocaleConfig{"en", "US", false}),
+       Icu(LocaleConfig{"en", "US", false, false, true}));
 #endif  // QLEVER_NO_UNICODE
 }
 
@@ -448,24 +453,25 @@ TEST(StringSortComparatorTest, IriWithoutClosingBracket) {
     EXPECT_FALSE(comp("<x/a>", "<x/a", L::TOTAL));
     EXPECT_TRUE(comp("<x/a", "<x/ab>", L::PRIMARY));
   };
-  test(TripleComponentComparatorNoICU("en", "US", false));
+  test(TripleComponentComparatorNoICU(LocaleConfig{"en", "US", false}));
 #ifndef QLEVER_NO_UNICODE
-  test(TripleComponentComparatorImpl<LocaleManagerICU>("en", "US", false));
+  test(TripleComponentComparatorImpl<LocaleManagerICU>(
+      LocaleConfig{"en", "US", false}));
 #endif  // QLEVER_NO_UNICODE
 }
 
-// `transformPrefix` only supports the PRIMARY level.
-TEST(StringSortComparatorTest, TransformPrefixRequiresPrimaryLevel) {
+// `getSortKeyOfPrefix` only supports the PRIMARY level.
+TEST(StringSortComparatorTest, GetSortKeyOfPrefixRequiresPrimaryLevel) {
   using L = LocaleManagerBase::Level;
   auto test = [](const auto& comp) {
-    EXPECT_NO_THROW(std::ignore = comp.transformPrefix("<x/a", L::PRIMARY));
+    EXPECT_NO_THROW(std::ignore = comp.getSortKeyOfPrefix("<x/a", L::PRIMARY));
     for (auto level : {L::IDENTICAL, L::TOTAL}) {
       AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
-          std::ignore = comp.transformPrefix("<x/a", level),
+          std::ignore = comp.getSortKeyOfPrefix("<x/a", level),
           ::testing::HasSubstr("level == Level::PRIMARY"),
           ad_utility::Exception);
     }
   };
-  test(SimpleStringComparatorNoICU("en", "US", false));
-  test(TripleComponentComparatorNoICU("en", "US", false));
+  test(SimpleStringComparatorNoICU(LocaleConfig{"en", "US", false}));
+  test(TripleComponentComparatorNoICU(LocaleConfig{"en", "US", false}));
 }

@@ -1735,9 +1735,10 @@ void IndexImpl::applyConfiguration(const nlohmann::json& configuration) {
     std::string lang{configurationJson_["locale"]["language"]};
     std::string country{configurationJson_["locale"]["country"]};
     bool ignorePunctuation{configurationJson_["locale"]["ignore-punctuation"]};
-    vocab_.setLocale(lang, country, ignorePunctuation, codepointOrder_,
-                     legacyIriOrder_);
-    textVocab_.setLocale(lang, country, ignorePunctuation, codepointOrder_);
+    LocaleConfig localeConfig{lang, country, ignorePunctuation, codepointOrder_,
+                              legacyIriOrder_};
+    vocab_.setLocale(localeConfig);
+    textVocab_.setLocale(localeConfig);
   } else {
     AD_LOG_ERROR
         << "Key \"locale\" is missing in the metadata. This is probably "
@@ -2024,9 +2025,10 @@ void IndexImpl::readIndexBuilderSettings() {
     }
     // A new index always compares IRIs without their closing `>`.
     legacyIriOrder_ = false;
-    vocab_.setLocale(lang, country, ignorePunctuation, codepointOrder_,
-                     legacyIriOrder_);
-    textVocab_.setLocale(lang, country, ignorePunctuation, codepointOrder_);
+    LocaleConfig localeConfig{lang, country, ignorePunctuation, codepointOrder_,
+                              legacyIriOrder_};
+    vocab_.setLocale(localeConfig);
+    textVocab_.setLocale(localeConfig);
     configurationJson_["locale"]["language"] = lang;
     configurationJson_["locale"]["country"] = country;
     configurationJson_["locale"]["ignore-punctuation"] = ignorePunctuation;
