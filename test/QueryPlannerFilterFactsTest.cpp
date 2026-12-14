@@ -17,6 +17,7 @@
 #include "engine/ExportQueryExecutionTrees.h"
 #include "engine/operation/Filter.h"
 #include "engine/operation/SpatialJoin.h"
+#include "index/TripleComponentConversions.h"
 
 // Tests for the rewrite of FILTERs that are facts only with the definitions of
 // their group (from `VALUES` and `BIND`), see `rewriteFiltersWithFacts`.
@@ -151,9 +152,9 @@ TEST(QueryPlannerFilterFacts, NoSpatialJoin) {
 TEST(QueryPlannerFilterFacts, BindOfDistanceToFixedGeometry) {
   auto scan = h::IndexScanFromStrings;
   V fixed{absl::StrCat(QLEVER_INTERNAL_VARIABLE_QUERY_PLANNER_PREFIX, 0)};
-  auto values = h::ValuesClause(absl::StrCat(
-      "VALUES (", fixed.name(),
-      ") { (G:", GeoPoint{48.0, 7.8}.toStringRepresentation(), ") }"));
+  auto values = h::ValuesClause(
+      absl::StrCat("VALUES (", fixed.name(), ") { (",
+                   toCacheKey(TripleComponent{GeoPoint{48.0, 7.8}}), ") }"));
   auto bind = absl::StrCat("geof:distance(?ga, ", point, ")");
   h::expect(
       query(absl::StrCat("?a <p> ?ga . BIND(", bind,
