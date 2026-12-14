@@ -1,7 +1,12 @@
-// Copyright 2015 - 2024, University of Freiburg
-// Chair of Algorithms and Data Structures
-// Authors: Björn Buchhold <buchhold@cs.uni-freiburg.de>    [2015 - 2017]
-//          Johannes Kalmbach <kalmbach@cs.uni-freiburg.de> [2018 - 2024]
+// Copyright 2015 - 2024 The QLever Authors, in particular:
+//
+// 2015 - 2017 Björn Buchhold <buchhold@cs.uni-freiburg.de>, UFR
+// 2018 - 2024 Johannes Kalmbach <kalmbach@cs.uni-freiburg.de>, UFR
+//
+// UFR = University of Freiburg, Chair of Algorithms and Data Structures
+//
+// You may not use this file except in compliance with the Apache 2.0 License,
+// which can be found in the `LICENSE` file at the root of the QLever project.
 
 #ifndef QLEVER_SRC_ENGINE_OPERATION_OPERATION_H
 #define QLEVER_SRC_ENGINE_OPERATION_OPERATION_H
@@ -150,6 +155,13 @@ class Operation : public std::enable_shared_from_this<Operation> {
   // Holds a `PrefilterExpression` with its corresponding `Variable`.
   using PrefilterVariablePair = sparqlExpression::PrefilterExprVariablePair;
 
+  // Deep-copy a vector of prefilter pairs (the contained
+  // `PrefilterExpression`s are owned via `unique_ptr`). Used by operations
+  // that forward prefilters to more than one child or need to retain the
+  // original pairs.
+  static std::vector<PrefilterVariablePair> clonePrefilters(
+      const std::vector<PrefilterVariablePair>& prefilters);
+
   // Constructor. The `executionContext` must not be `nullptr`, as it is
   // required by the default member initializers of the members above, so it
   // is checked before those are initialized.
@@ -242,14 +254,9 @@ class Operation : public std::enable_shared_from_this<Operation> {
   //   - the operation is not deterministic (see `isDeterministic()`), because
   //     such a result could never be retrieved anyway: its cache key is either
   //     unique per instantiation, or the operation is not meant to be reused;
-  //   - `disableStoringInCache()` was called on this operation;
-  //   - `resultDoesMatchCacheKey()` returns `false`, i.e. the operation only
-  //     returns a subset of the actual result associated with its cache key
-  //     because it has been constrained by a parent operation (e.g. an
-  //     `IndexScan` that has been prefiltered by another operation which it is
-  //     joined with).
+  //   - `disableStoringInCache()` was called on this operation.
   virtual bool canResultBeCached() const final {
-    return resultDoesMatchCacheKey() && canResultBeCached_ && isDeterministic();
+    return canResultBeCached_ && isDeterministic();
   }
 
   // After calling this function, `canResultBeCached()` will return `false` (see
@@ -257,16 +264,6 @@ class Operation : public std::enable_shared_from_this<Operation> {
   virtual void disableStoringInCache() final { canResultBeCached_ = false; }
 
  private:
-  // Return whether the result produced by this `Operation` actually matches the
-  // result associated with its cache key. This is `true` for almost all
-  // operations, but `false` e.g. for an `IndexScan` that has been prefiltered
-  // by a parent operation: such a scan shares the cache key of the unfiltered
-  // scan but only produces a subset of its result, so storing it would poison
-  // the cache entry for the full scan. This is independent of
-  // `disableStoringInCache()` and of `isDeterministic()`; see
-  // `canResultBeCached()` for how the three are combined.
-  virtual bool resultDoesMatchCacheKey() const { return true; }
-
   // Per-class component of `isDeterministic()`. Return true iff this specific
   // operation (ignoring children) is deterministic. Override and return false
   // for operations that evaluate non-deterministic expressions (BIND/FILTER
@@ -364,6 +361,13 @@ class Operation : public std::enable_shared_from_this<Operation> {
 
   std::shared_ptr<RuntimeInformation> getRuntimeInfoPointer() {
     return _runtimeInfo;
+  }
+
+  // The root of the runtime information tree this operation belongs to.
+  // Needed when an operation replaces a child tree at execution time and has
+  // to wire the replacement's runtime information into the tree.
+  std::shared_ptr<const RuntimeInformation> rootRuntimeInfo() const {
+    return _rootRuntimeInfo;
   }
 
   QueryPlanningInfo& getQueryPlanningInfo() { return queryPlanningInfo_; }

@@ -16,6 +16,7 @@
 #include <absl/strings/str_join.h>
 
 #include <algorithm>
+#include <cmath>
 #include <sstream>
 #include <vector>
 
@@ -146,6 +147,31 @@ string JoinImpl::getDescriptor() const {
       absl::StrJoin(joinVars_, " ", [](std::string* out, const Variable& var) {
         out->append(var.name());
       }));
+}
+
+// _____________________________________________________________________________
+std::optional<std::shared_ptr<QueryExecutionTree>>
+JoinImpl::getUpdatedQueryExecutionTreeWithPrefilterApplied(
+    const std::vector<PrefilterVariablePair>& prefilters) const {
+  // Try to apply the prefilters on both children (each child only applies
+  // the pairs whose variable it binds).
+  auto updatedLeft = left_->getUpdatedQueryExecutionTreeWithPrefilterApplied(
+      clonePrefilters(prefilters));
+  auto updatedRight = right_->getUpdatedQueryExecutionTreeWithPrefilterApplied(
+      clonePrefilters(prefilters));
+  if (!updatedLeft.has_value() && !updatedRight.has_value()) {
+    return std::nullopt;
+  }
+  // Keep the order of the children (the constructor would otherwise order
+  // them by cache key, and the prefiltered child has a new one): the column
+  // layout of the result is the layout of the left child followed by the
+  // remaining columns of the right child, and the operations above this join
+  // refer to the columns of the result by index.
+  return ad_utility::makeExecutionTree<Join>(
+      getExecutionContext(), updatedLeft.value_or(left_),
+      updatedRight.value_or(right_),
+      ql::span<const std::array<ColumnIndex, 2>>{joinColumns_}, keepJoinColumn_,
+      false);
 }
 
 // _____________________________________________________________________________
@@ -410,9 +436,16 @@ void JoinImpl::computeSizeEstimateAndMultiplicities() {
 
   double jcMultiplicityInResult = left_->getMultiplicity(leftJoinCol) *
                                   right_->getMultiplicity(rightJoinCol);
-  sizeEstimate_ = std::max(
-      size_t(1), static_cast<size_t>(corrFactor * jcMultiplicityInResult *
-                                     nofDistinctInResult));
+  double sizeEstimate =
+      corrFactor * jcMultiplicityInResult * nofDistinctInResult;
+  // A multiplicity of a child that is infinite or NaN (from a size estimate
+  // of zero below) must not turn into a huge estimate here (the cast of such
+  // a value is undefined); the sizes of the children are the fallback then.
+  if (!std::isfinite(sizeEstimate)) {
+    sizeEstimate = static_cast<double>(
+        std::max(left_->getSizeEstimate(), right_->getSizeEstimate()));
+  }
+  sizeEstimate_ = std::max(size_t(1), static_cast<size_t>(sizeEstimate));
 
   AD_LOG_TRACE << "Estimated size as: " << sizeEstimate_ << " := " << corrFactor
                << " * " << jcMultiplicityInResult << " * "

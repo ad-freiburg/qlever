@@ -19,11 +19,13 @@
 #include <stdexcept>
 #include <vector>
 
+#include "backports/filesystem.h"
 #include "index/vocabulary/CompressedVocabulary.h"
 #include "index/vocabulary/VocabularyConstraints.h"
 #include "index/vocabulary/VocabularyInMemory.h"
 #include "index/vocabulary/VocabularyInternalExternal.h"
 #include "rdfTypes/GeometryInfo.h"
+#include "rdfTypes/ParsedGeometry.h"
 #include "util/Coverage.h"
 #include "util/Exception.h"
 #include "util/File.h"
@@ -31,6 +33,7 @@
 #include "util/memorySize/MemorySize.h"
 
 using ad_utility::GeometryInfo;
+using ad_utility::ParsedGeometry;
 
 namespace {
 // Parse WKT literals into a `sj::WriteBatch` for a `sj::GeometryStore` on the
@@ -104,6 +107,19 @@ void GeoVocabulary<V>::open(const std::string& filename) {
   std::decay_t<decltype(ad_utility::GEOMETRY_INFO_VERSION)> versionOfFile = 0;
   geoInfoFile_.read(&versionOfFile, geoInfoHeader, 0);
 
+  // See `isOldServingFile_`.
+  isOldServingFile_ = versionOfFile == oldServingFileVersion &&
+                      ql::filesystem::file_size(getGeoInfoFilename(filename)) ==
+                          geoInfoHeader + size() * oldServingFileRecordSize;
+  if (isOldServingFile_) {
+    static_assert(ad_utility::geometryInfoSize(7) == oldServingFileRecordSize);
+    AD_LOG_INFO << "The geometry info file " << getGeoInfoFilename(filename)
+                << " was built with an earlier version of the serving branch "
+                   "of QLever, it is read as version 7"
+                << std::endl;
+    versionOfFile = 7;
+  }
+
   // Check version of geo info file
   if (!ad_utility::isLoadableGeometryInfoVersion(versionOfFile)) {
     throw std::runtime_error(absl::StrCat(
@@ -124,6 +140,43 @@ void GeoVocabulary<V>::open(const std::string& filename) {
                 << std::endl;
   }
   geoInfoVersion_ = versionOfFile;
+
+  // The file must have one record per word of the size of its version.
+  const auto geoInfoFilename = getGeoInfoFilename(filename);
+  const uint64_t expectedFileSize =
+      geoInfoHeader + size() * ad_utility::geometryInfoSize(versionOfFile);
+  const uint64_t actualFileSize = ql::filesystem::file_size(geoInfoFilename);
+  if (actualFileSize != expectedFileSize) {
+    throw std::runtime_error(absl::StrCat(
+        "The geometry info file ", geoInfoFilename, " has ", actualFileSize,
+        " bytes, but ", expectedFileSize, " bytes are expected for ", size(),
+        " WKT literals with geometry info version ", versionOfFile,
+        ". The index was probably built with an incompatible version of "
+        "QLever. Please rebuild your index."));
+  }
+
+  // The parsed geometries, only for the versions that have them.
+  if (versionOfFile >= firstVersionWithParsedGeometries) {
+    const auto parsedGeometriesFilename = getParsedGeometriesFilename(filename);
+    parsedGeometriesFile_.open(parsedGeometriesFilename.c_str(), "r");
+    uint64_t parsedGeometriesVersion = 0;
+    parsedGeometriesFile_.read(&parsedGeometriesVersion,
+                               sizeof(parsedGeometriesVersion), 0);
+    // The parsed geometries of another version are not used, the literals are
+    // then parsed at query time (see `getParsedGeometry`).
+    if (parsedGeometriesVersion != ad_utility::PARSED_GEOMETRY_VERSION) {
+      AD_LOG_WARN << "The parsed geometry version of "
+                  << parsedGeometriesFilename << " is "
+                  << parsedGeometriesVersion
+                  << ", but this version of QLever requires version "
+                  << ad_utility::PARSED_GEOMETRY_VERSION
+                  << ". The parsed geometries are not used, which makes "
+                     "spatial joins with large geometries slower. Rebuild the "
+                     "index to use them."
+                  << std::endl;
+      parsedGeometriesFile_.close();
+    }
+  }
 
   endIndex_ = computeEndIndex();
 }
@@ -220,6 +273,9 @@ template <typename V>
 void GeoVocabulary<V>::close() {
   literals_.close();
   geoInfoFile_.close();
+  if (parsedGeometriesFile_.isOpen()) {
+    parsedGeometriesFile_.close();
+  }
   endIndex_ = 0;
 }
 
@@ -269,12 +325,14 @@ VocabBatchLookupResult GeoVocabulary<V>::lookupBatch(
 template <typename V>
 GeoVocabulary<V>::WordWriter::WordWriter(
     const V& vocabulary, const std::string& filename,
-    std::optional<ad_utility::GeoCellGrid> grid, bool buildGeometryStore)
+    std::optional<ad_utility::GeoCellGrid> grid,
+    size_t parsedGeometriesMinLength, bool buildGeometryStore)
     : underlyingWordWriter_{vocabulary.makeDiskWriterPtr(filename)},
       geoInfoFile_{getGeoInfoFilename(filename), "w"},
       geometryStore_{makeGeometryStoreForWriting(filename)},
       buildGeometryStore_{buildGeometryStore},
-      grid_{grid} {
+      grid_{grid},
+      parsedGeometries_{filename, parsedGeometriesMinLength} {
   // Initialize the geo info file with its header. Like the records (see
   // `writeOldestBatch`), it is written with a positioned write, because
   // positioned and sequential writes must not be mixed on the same file (see
@@ -338,10 +396,14 @@ uint64_t GeoVocabulary<V>::WordWriter::operator()(std::string_view word,
 template <typename V>
 auto GeoVocabulary<V>::computeGeoInfoRecord(
     std::string_view word, std::atomic<size_t>& numInvalidGeometries,
-    std::atomic<size_t>& numInvalidPolygonArea) -> GeometryInfoBuffer {
+    std::atomic<size_t>& numInvalidPolygonArea,
+    ParsedGeometriesWriter& parsedGeometries) -> GeometryInfoBuffer {
   // Invalid WKT (according to the strict parsing mode) is treated as an
   // invalid geometry.
   auto info = GeometryInfo::fromWktLiteral(word);
+  // Store the parsed geometry of a long enough literal (this also counts the
+  // invalid ones that are long enough, see `ParsedGeometriesWriter`).
+  parsedGeometries.store(word, info);
   if (!info.has_value()) {
     ++numInvalidGeometries;
     return invalidGeoInfoBuffer;
@@ -374,7 +436,8 @@ void GeoVocabulary<V>::WordWriter::flushBatch() {
     records.reserve(words.size());
     for (const auto& word : words) {
       records.push_back(computeGeoInfoRecord(word, numInvalidGeometries_,
-                                             numInvalidPolygonArea_));
+                                             numInvalidPolygonArea_,
+                                             parsedGeometries_));
     }
     auto geometries =
         parseGeometries(buildGeometryStore_, *geometryStore_, words,
@@ -416,6 +479,7 @@ void GeoVocabulary<V>::WordWriter::finishImpl() {
     writeOldestBatch();
   }
   geoInfoFile_.close();
+  parsedGeometries_.finish();
   geometryStore_->flush();
 
   logSkippedGeometries(numInvalidGeometries_, numInvalidPolygonArea_,
@@ -436,14 +500,19 @@ GeoVocabulary<V>::WordWriter::~WordWriter() {
 template <typename V>
 GeoVocabulary<V>::BlockWriter::BlockWriter(
     const V& vocabulary, const std::string& filename,
-    std::optional<ad_utility::GeoCellGrid> grid, bool buildGeometryStore)
+    std::optional<ad_utility::GeoCellGrid> grid,
+    size_t parsedGeometriesMinLength, bool buildGeometryStore)
     : underlyingWriter_{vocabulary.makeBlockWriterPtr(filename)},
       geoInfoFile_{getGeoInfoFilename(filename), "w"},
       geometryStore_{makeGeometryStoreForWriting(filename)},
       buildGeometryStore_{buildGeometryStore},
-      grid_{grid} {
-  // The header, with a positioned write, see `WordWriter::WordWriter`.
+      grid_{grid},
+      parsedGeometries_{filename, parsedGeometriesMinLength} {
+  // The header, with a positioned write, see `WordWriter::WordWriter`. The
+  // writer for the records continues after it.
   geoInfoFile_.write(&ad_utility::GEOMETRY_INFO_VERSION, geoInfoHeader, 0);
+  geoInfoWriter_ = std::make_unique<ad_utility::ConcurrentFileWriter>(
+      getGeoInfoFilename(filename), geoInfoHeader);
 }
 
 // ____________________________________________________________________________
@@ -472,7 +541,8 @@ void GeoVocabulary<V>::BlockWriter::precomputePayload(
     std::string_view word, ql::span<char> payload) const {
   AD_CONTRACT_CHECK(payload.size() == geoInfoOffset);
   ql::ranges::copy(
-      computeGeoInfoRecord(word, numInvalidGeometries_, numInvalidPolygonArea_),
+      computeGeoInfoRecord(word, numInvalidGeometries_, numInvalidPolygonArea_,
+                           parsedGeometries_),
       payload.begin());
 }
 
@@ -545,23 +615,29 @@ void GeoVocabulary<V>::BlockWriter::appendRecords(
                       "the order of their geo grid cells");
     lastCellIndex_ = lastCellIndex;
   }
-  auto offset = static_cast<off_t>(geoInfoHeader + numWords_ * geoInfoOffset);
+  uint64_t offset = geoInfoHeader + numWords_ * geoInfoOffset;
   numWords_ += numWords;
+  geoInfoWriter_->reserve(geoInfoHeader + numWords_ * geoInfoOffset);
   std::move(appendUnderlying)();
   addToGeometryStore(*geometryStore_, batch);
   // The records are written by the pool, see `WordWriter::flushBatch` for
   // the bound on the writes in flight.
+  //
+  // NOTE: A future is removed before its result is read. Otherwise, when the
+  // write has failed, `finishImpl` would read the future a second time, which
+  // throws an exception that hides the reason of the failure.
   const size_t maxNumPendingWrites = 2 * ad_utility::globalExecutorNumThreads();
   while (pendingWrites_.size() >= maxNumPendingWrites) {
-    pendingWrites_.front().get();
+    auto write = std::move(pendingWrites_.front());
     pendingWrites_.pop_front();
+    write.get();
   }
   pendingWrites_.push_back(boost::asio::post(
       ad_utility::globalExecutor(),
       boost::asio::use_future(
           [this, records = std::move(batch.records_), offset]() {
-            geoInfoFile_.write(records.data(), records.size() * geoInfoOffset,
-                               offset);
+            geoInfoWriter_->write(records.data(),
+                                  records.size() * geoInfoOffset, offset);
           })));
 }
 
@@ -571,11 +647,14 @@ void GeoVocabulary<V>::BlockWriter::finishImpl() {
   underlyingWriter_->finish();
   // Wait for the writes on the pool (and rethrow their exceptions) before the
   // file is closed.
-  for (auto& write : pendingWrites_) {
+  while (!pendingWrites_.empty()) {
+    auto write = std::move(pendingWrites_.front());
+    pendingWrites_.pop_front();
     write.get();
   }
-  pendingWrites_.clear();
+  geoInfoWriter_->close(geoInfoHeader + numWords_ * geoInfoOffset);
   geoInfoFile_.close();
+  parsedGeometries_.finish();
   geometryStore_->flush();
   logSkippedGeometries(numInvalidGeometries_, numInvalidPolygonArea_,
                        numRejectedGeometries_);
@@ -600,8 +679,165 @@ std::optional<GeometryInfo> GeoVocabulary<V>::geoInfoAtPosition(
     return std::nullopt;
   }
 
+  // See `isOldServingFile_`.
+  if (isOldServingFile_) {
+    std::fill(buffer.begin() + oldServingFileReservedBytesBegin,
+              buffer.begin() + oldServingFileReservedBytesEnd, uint8_t{0});
+  }
+
   return GeometryInfo::fromSerialized(
       ql::span<const uint8_t>{buffer.data(), recordSize}, geoInfoVersion_);
+}
+
+// ____________________________________________________________________________
+template <typename V>
+GeoVocabulary<V>::ParsedGeometriesWriter::ParsedGeometriesWriter(
+    const std::string& filename, size_t minLength)
+    : file_{getParsedGeometriesFilename(filename), "w"}, minLength_{minLength} {
+  // All the writes to the file are positional, see `store`.
+  file_.write(&ad_utility::PARSED_GEOMETRY_VERSION,
+              sizeof(ad_utility::PARSED_GEOMETRY_VERSION), 0);
+  fileSize_ = sizeof(ad_utility::PARSED_GEOMETRY_VERSION);
+
+  // The stores that preprocess the parsed geometries are created on demand,
+  // see `store`.
+  ql::filesystem::path path{filename};
+  std::string dir = path.parent_path().string();
+  storeDir_ = dir.empty() ? "." : dir;
+  storeName_ = absl::StrCat(path.filename().string(), ".spatialjoin");
+}
+
+// ____________________________________________________________________________
+template <typename V>
+GeoVocabulary<V>::ParsedGeometriesWriter::~ParsedGeometriesWriter() = default;
+
+// ____________________________________________________________________________
+template <typename V>
+void GeoVocabulary<V>::ParsedGeometriesWriter::store(
+    std::string_view word, std::optional<GeometryInfo>& info) {
+  if (minLength_ == 0 || word.size() < minLength_) {
+    return;
+  }
+  if (!info.has_value()) {
+    ++numSkipped_;
+    return;
+  }
+
+  // The geometry store of this thread. Nothing is added to a store, so it
+  // never writes a file, and all the stores have the same configuration, so
+  // one store per thread serves all the writers.
+  static std::atomic<size_t> numStores = 0;
+  thread_local std::unique_ptr<sj::GeometryStore> store;
+  if (store == nullptr) {
+    store = std::make_unique<sj::GeometryStore>(
+        ParsedGeometry::spatialJoinConfig(), storeDir_,
+        absl::StrCat(storeName_, ".", numStores++), false);
+  }
+
+  // Parse the literal.
+  auto parsed = ParsedGeometry::fromWktLiteral(word, *store);
+  if (!parsed.has_value()) {
+    ++numSkipped_;
+    return;
+  }
+
+  // Reserve the range of the file for the parsed geometry (its number of
+  // bytes, then the bytes) and write it there, see the class comment.
+  std::string bytes = parsed.value().toBytes();
+  uint64_t numBytes = bytes.size();
+  const size_t numBytesInFile = sizeof(numBytes) + numBytes;
+  ++numStored_;
+
+  // A parsed geometry that does not fit into a buffer gets a range of its own
+  // and is written right away.
+  if (numBytesInFile > writeBufferSize_) {
+    uint64_t offset = fileSize_.fetch_add(numBytesInFile);
+    info.value().setParsedGeometryOffset(offset);
+    file_.write(&numBytes, sizeof(numBytes), static_cast<off_t>(offset));
+    file_.write(bytes.data(), bytes.size(),
+                static_cast<off_t>(offset + sizeof(numBytes)));
+    return;
+  }
+
+  // Append to the buffer of this thread. Write the buffer first if the parsed
+  // geometry does not fit anymore, and reserve the range of an empty buffer.
+  auto& buffer = writeBufferOfThisThread();
+  if (buffer.bytes_.size() + numBytesInFile > writeBufferSize_) {
+    flush(buffer);
+  }
+  if (buffer.bytes_.empty()) {
+    buffer.fileOffset_ = fileSize_.fetch_add(writeBufferSize_);
+  }
+  info.value().setParsedGeometryOffset(buffer.fileOffset_ +
+                                       buffer.bytes_.size());
+  buffer.bytes_.append(reinterpret_cast<const char*>(&numBytes),
+                       sizeof(numBytes));
+  buffer.bytes_.append(bytes);
+}
+
+// ____________________________________________________________________________
+template <typename V>
+auto GeoVocabulary<V>::ParsedGeometriesWriter::writeBufferOfThisThread()
+    -> WriteBuffer& {
+  WriteBuffer** buffer = writeBufferOfThread_.getOrCreate();
+  AD_CORRECTNESS_CHECK(buffer != nullptr);
+  if (*buffer == nullptr) {
+    auto newBuffer = std::make_unique<WriteBuffer>();
+    newBuffer->bytes_.reserve(writeBufferSize_);
+    *buffer = newBuffer.get();
+    writeBuffers_.wlock()->push_back(std::move(newBuffer));
+  }
+  return **buffer;
+}
+
+// ____________________________________________________________________________
+template <typename V>
+void GeoVocabulary<V>::ParsedGeometriesWriter::flush(WriteBuffer& buffer) {
+  if (buffer.bytes_.empty()) {
+    return;
+  }
+  file_.write(buffer.bytes_.data(), buffer.bytes_.size(),
+              static_cast<off_t>(buffer.fileOffset_));
+  buffer.bytes_.clear();
+}
+
+// ____________________________________________________________________________
+template <typename V>
+void GeoVocabulary<V>::ParsedGeometriesWriter::finish() {
+  // No thread stores anymore, so the buffers of all threads can be written.
+  for (auto& buffer : *writeBuffers_.wlock()) {
+    flush(*buffer);
+  }
+  file_.close();
+  if (numStored_ + numSkipped_ > 0) {
+    AD_LOG_INFO << "Stored the parsed geometries of " << numStored_
+                << " of the " << numStored_ + numSkipped_
+                << " WKT literals with at least " << minLength_
+                << " bytes (the others are invalid geometries or cannot be "
+                   "parsed by libspatialjoin)"
+                << std::endl;
+  }
+}
+
+// ____________________________________________________________________________
+template <typename V>
+std::optional<ParsedGeometry> GeoVocabulary<V>::getParsedGeometry(
+    uint64_t index) const {
+  if (!parsedGeometriesFile_.isOpen()) {
+    return std::nullopt;
+  }
+  auto info = getGeoInfo(index);
+  if (!info.has_value() || info.value().getParsedGeometryOffset() < 0) {
+    return std::nullopt;
+  }
+
+  // Read the number of bytes and then the bytes (see `ParsedGeometriesWriter`).
+  uint64_t offset = info.value().getParsedGeometryOffset();
+  uint64_t numBytes = 0;
+  parsedGeometriesFile_.read(&numBytes, sizeof(numBytes), offset);
+  std::string bytes(numBytes, '\0');
+  parsedGeometriesFile_.read(bytes.data(), numBytes, offset + sizeof(numBytes));
+  return ParsedGeometry::fromBytes(bytes);
 }
 
 // Explicit template instantiations
