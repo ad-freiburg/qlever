@@ -59,14 +59,19 @@ class ExecuteUpdate {
 
   // Calculate and add the set of quads for the update that results from
   // interpolating one result row into the template. The resulting `IdTriple`s
-  // consist of only `Id`s. Quads that contain an unbound variable or that are
-  // not valid RDF because their subject or predicate is a literal are skipped
-  // (SPARQL 1.1 Update §3.1.3 and §4.2.3).
+  // consist of only `Id`s.
   static void computeAndAddQuadsForResultRow(
-      const IndexImpl& index, const std::vector<TransformedTriple>& templates,
+      const std::vector<TransformedTriple>& templates,
       std::vector<IdTriple<>>& result, const IdTableView<0>& idTable,
       uint64_t rowIdx);
   FRIEND_TEST(ExecuteUpdate, computeAndAddQuadsForResultRow);
+
+  // Remove the triples that are not valid RDF because their subject is a
+  // literal or their predicate is not an IRI (SPARQL 1.1 Update §3.1.3 and
+  // §4.2.3). Only applied to the triples to insert, see the call in
+  // `computeGraphUpdateQuads`.
+  static void removeInvalidRdfTriples(const IndexImpl& index,
+                                      std::vector<IdTriple<>>& triples);
 
   struct IdTriplesAndLocalVocab {
     std::vector<IdTriple<>> idTriples_;

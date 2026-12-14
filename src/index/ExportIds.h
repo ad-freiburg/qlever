@@ -124,9 +124,7 @@ LiteralOrIri getLiteralOrIriFromVocabIndex(const IndexImpl& index, Id id,
                                            const LocalVocab& localVocab);
 
 // Return whether the RDF term that `id` refers to is an IRI (`isIri`) or a
-// literal (`isLiteral`), or `std::nullopt` if `id` is undefined. A word of the
-// local or the secondary vocabulary that is a QLever-internal blank node IRI
-// (see `blankNodeIriToString`) is a blank node and thus neither of the two.
+// literal (`isLiteral`), or `std::nullopt` if `id` is undefined.
 std::optional<bool> isIri(const IndexImpl& index, Id id);
 std::optional<bool> isLiteral(const IndexImpl& index, Id id);
 

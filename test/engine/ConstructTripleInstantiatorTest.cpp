@@ -263,16 +263,17 @@ TEST(InstantiateBatch, UnboundVariableDropsTriple) {
 }
 
 // A variable that is bound to a literal (stored in the vocabulary or encoded in
-// the `Id`) in subject or predicate position yields an illegal RDF triple,
-// which is dropped (SPARQL 1.1 Query §16.2). A literal in object position as
-// well as IRIs in all positions are kept.
-TEST(InstantiateBatch, LiteralInSubjectOrPredicateDropsTriple) {
+// the `Id`) in subject or predicate position, or to a blank node in predicate
+// position, yields an illegal RDF triple, which is dropped (SPARQL 1.1 Query
+// §16.2). Literals and blank nodes in object position, blank nodes in subject
+// position, and IRIs in all positions are kept.
+TEST(InstantiateBatch, InvalidSubjectOrPredicateDropsTriple) {
   const ColumnIndex col = 0;
-  // column 0: [vocab literal, encoded literal, IRI]
+  // column 0: [vocab literal, encoded literal, IRI, blank node]
   EvaluatedVariableValues vals = {makeTerm("\"a\"@en"),
                                   makeTerm("42", XSD_INT_TYPE),
-                                  makeTerm("<http://a>")};
-  auto batchResult = BatchEvaluationResult{{{col, vals}}, 3};
+                                  makeTerm("<http://a>"), makeTerm("_:b")};
+  auto batchResult = BatchEvaluationResult{{{col, vals}}, 4};
   auto iri = makeTerm("<http://p>");
   PreprocessedConstructTemplate tmpl{.localVocabForConstants_ =
                                          makeLocalVocab()};
@@ -302,7 +303,9 @@ TEST(InstantiateBatch, LiteralInSubjectOrPredicateDropsTriple) {
           matchesWithObject("42", XSD_INT_TYPE),
           matchesEvaluatedTriple("<http://a>", "<http://p>", "<http://p>"),
           matchesEvaluatedTriple("<http://p>", "<http://a>", "<http://p>"),
-          matchesEvaluatedTriple("<http://p>", "<http://p>", "<http://a>")));
+          matchesEvaluatedTriple("<http://p>", "<http://p>", "<http://a>"),
+          matchesEvaluatedTriple("_:b", "<http://p>", "<http://p>"),
+          matchesEvaluatedTriple("<http://p>", "<http://p>", "_:b")));
 }
 
 // _____________________________________________________________________________

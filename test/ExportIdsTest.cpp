@@ -658,8 +658,7 @@ TEST(ExportIds, isIriAndIsLiteral) {
       std::vector<std::string>{"http://encoded.example.com/"};
   // The words of a secondary vocabulary have to be sorted.
   config.secondaryVocabWords = std::vector<std::string>{
-      "\"secondaryLiteral\"", "<http://example.com/secondary>",
-      absl::StrCat(QLEVER_INTERNAL_BLANK_NODE_IRI_PREFIX, "_:secondary>")};
+      "\"secondaryLiteral\"", "<http://example.com/secondary>"};
   const auto* qec = ad_utility::testing::getQec(std::move(config));
   const auto& index = qec->getIndex().getImpl();
   auto getId = ad_utility::testing::makeGetId(qec->getIndex());
@@ -701,18 +700,12 @@ TEST(ExportIds, isIriAndIsLiteral) {
   expectKind(getId("\"vocabLiteral\""), LITERAL);
   expectKind(getId("\"vocabLang\"@en"), LITERAL);
   expectKind(getId("<vocabIri>"), IRI);
-  // Literals, IRIs, and blank nodes from the local vocabulary.
+  // Literals and IRIs from the local vocabulary.
   expectKind(localVocabId("\"local\"@en"), LITERAL);
   expectKind(localVocabId("<http://example.com/local>"), IRI);
-  expectKind(localVocabId(absl::StrCat(QLEVER_INTERNAL_BLANK_NODE_IRI_PREFIX,
-                                       "_:local>")),
-             NEITHER);
-  // Literals, IRIs, and blank nodes from the secondary vocabulary.
+  // Literals and IRIs from the secondary vocabulary.
   expectKind(secondaryVocabId("\"secondaryLiteral\""), LITERAL);
   expectKind(secondaryVocabId("<http://example.com/secondary>"), IRI);
-  expectKind(secondaryVocabId(absl::StrCat(
-                 QLEVER_INTERNAL_BLANK_NODE_IRI_PREFIX, "_:secondary>")),
-             NEITHER);
   // Everything else is neither.
   expectKind(Id::makeFromBlankNodeIndex(BlankNodeIndex::make(0)), NEITHER);
   expectKind(Id::makeFromWordVocabIndex(WordVocabIndex::make(0)), NEITHER);

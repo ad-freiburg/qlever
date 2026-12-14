@@ -52,9 +52,16 @@ bool isLiteral(const EvaluatedTermData& term) {
          ql::starts_with(term.rdfTermString_, '"');
 }
 
+// Return true iff `term` is an IRI, see `isLiteral` above.
+bool isIri(const EvaluatedTermData& term) {
+  return term.rdfTermDataType_ == nullptr &&
+         ql::starts_with(term.rdfTermString_, '<');
+}
+
 // Instantiates one template triple for one result row, or returns
 // `nullopt` if a term is undefined, the triple is not a valid RDF triple
-// because it has a literal as its subject or predicate, or the triple is a
+// because its subject is a literal or its predicate is not an IRI, or the
+// triple is a
 // duplicate under `deduplication`. Per SPARQL 1.1 Query §16.2, such invalid
 // triples are silently dropped from the CONSTRUCT result.
 std::optional<EvaluatedTriple> tryInstantiateTriple(
@@ -73,7 +80,7 @@ std::optional<EvaluatedTriple> tryInstantiateTriple(
   if (!subject || !predicate || !object) {
     return std::nullopt;
   }
-  if (isLiteral(**subject) || isLiteral(**predicate)) {
+  if (isLiteral(**subject) || !isIri(**predicate)) {
     return std::nullopt;
   }
   if (deduplication) {

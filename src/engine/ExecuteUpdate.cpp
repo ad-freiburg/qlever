@@ -202,7 +202,7 @@ std::optional<Id> ExecuteUpdate::resolveVariable(const IdTableView<0>& idTable,
 
 // _____________________________________________________________________________
 void ExecuteUpdate::computeAndAddQuadsForResultRow(
-    const IndexImpl& index, const std::vector<TransformedTriple>& templates,
+    const std::vector<TransformedTriple>& templates,
     std::vector<IdTriple<>>& result, const IdTableView<0>& idTable,
     const uint64_t rowIdx) {
   for (const auto& [s, p, o, g] : templates) {
@@ -213,14 +213,6 @@ void ExecuteUpdate::computeAndAddQuadsForResultRow(
 
     if (!subject.has_value() || !predicate.has_value() || !object.has_value() ||
         !graph.has_value()) {
-      continue;
-    }
-    // A literal in subject or predicate position is not valid RDF, so such a
-    // triple is neither inserted nor deleted (SPARQL 1.1 Update §3.1.3). This
-    // also applies to `INSERT DATA`, which only adds valid RDF triples (SPARQL
-    // 1.1 Update §4.2.3).
-    if (ql::exportIds::isLiteral(index, subject.value()).value() ||
-        ql::exportIds::isLiteral(index, predicate.value()).value()) {
       continue;
     }
     result.emplace_back(std::array{*subject, *predicate, *object, *graph});
@@ -271,11 +263,11 @@ ExecuteUpdate::computeGraphUpdateQuads(
            query._limitOffset, result, resultSize)) {
     auto& idTable = pair.idTable_;
     for (const uint64_t i : range) {
-      computeAndAddQuadsForResultRow(index, toInsertTemplates, toInsert,
+      computeAndAddQuadsForResultRow(toInsertTemplates, toInsert,
                                      idTable.asStaticView<0>(), i);
       cancellationHandle->throwIfCancelled();
 
-      computeAndAddQuadsForResultRow(index, toDeleteTemplates, toDelete,
+      computeAndAddQuadsForResultRow(toDeleteTemplates, toDelete,
                                      idTable.asStaticView<0>(), i);
       cancellationHandle->throwIfCancelled();
     }
@@ -284,6 +276,11 @@ ExecuteUpdate::computeGraphUpdateQuads(
   tracer.beginTrace("deduplication");
   sortAndRemoveDuplicates(toInsert);
   sortAndRemoveDuplicates(toDelete);
+  // Only the triples to insert are filtered: invalid triples to delete can only
+  // match data that an older version of QLever has inserted, and removing that
+  // data is desired, although SPARQL 1.1 Update §3.1.3 says that such triples
+  // are not deleted.
+  removeInvalidRdfTriples(index.getImpl(), toInsert);
   metadata.inUpdate_ = DeltaTriplesCount{static_cast<int64_t>(toInsert.size()),
                                          static_cast<int64_t>(toDelete.size())};
   toDelete = setMinus(toDelete, toInsert);
@@ -293,6 +290,16 @@ ExecuteUpdate::computeGraphUpdateQuads(
   return {
       IdTriplesAndLocalVocab{std::move(toInsert), std::move(localVocabInsert)},
       IdTriplesAndLocalVocab{std::move(toDelete), std::move(localVocabDelete)}};
+}
+
+// _____________________________________________________________________________
+void ExecuteUpdate::removeInvalidRdfTriples(const IndexImpl& index,
+                                            std::vector<IdTriple<>>& triples) {
+  ql::erase_if(triples, [&index](const IdTriple<>& triple) {
+    const auto& ids = triple.ids();
+    return ql::exportIds::isLiteral(index, ids[0]).value() ||
+           !ql::exportIds::isIri(index, ids[1]).value();
+  });
 }
 
 // _____________________________________________________________________________

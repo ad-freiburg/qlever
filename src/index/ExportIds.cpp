@@ -230,8 +230,7 @@ std::optional<bool> isIriOrLiteral(const IndexImpl& index, Id id) {
                                    ->toStringRepresentation()}
             : getSecondaryVocabWord(index, id);
     if constexpr (checkIri) {
-      return ql::starts_with(word, '<') &&
-             !ql::starts_with(word, QLEVER_INTERNAL_BLANK_NODE_IRI_PREFIX);
+      return ql::starts_with(word, '<');
     } else {
       return ql::starts_with(word, '"');
     }
