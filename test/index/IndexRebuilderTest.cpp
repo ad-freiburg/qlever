@@ -52,6 +52,7 @@
 #include "index/IndexRebuilderImpl.h"
 #include "index/TripleComponentConversions.h"
 #include "index/vocabulary/VocabularyType.h"
+#include "rdfTypes/ParsedGeometry.h"
 #include "util/File.h"
 #include "util/FilesystemHelpers.h"
 #include "util/SourceLocation.h"
@@ -1014,6 +1015,73 @@ TEST(IndexRebuilder, materializeToIndexKeepsGeometryStore) {
   auto info = newIndex.getVocab().getGeoInfo(polygonIndex);
   ASSERT_TRUE(info.has_value());
   EXPECT_TRUE(info->getGeometryStoreId().has_value());
+}
+
+// Test that rebuilding an index with parsed geometries gives an index with
+// parsed geometries, also for a geometry that was inserted by an update.
+TEST(IndexRebuilder, materializeToIndexKeepsParsedGeometries) {
+  // The names of the index and of the rebuilt index.
+  std::string sourceIndexName = gtestCurrentTestName();
+  std::string baseFolder = absl::StrCat(sourceIndexName, "-new");
+  std::string newIndexName = baseFolder + "/index";
+
+  // An index with a polygon in its geo vocabulary, with its parsed geometry.
+  auto wkt = [](std::string_view coordinates) {
+    return absl::StrCat(
+        "\"POLYGON((", coordinates,
+        "))\"^^<http://www.opengis.net/ont/geosparql#wktLiteral>");
+  };
+  std::string polygon = wkt("0 0,2 0,2 2,0 2,0 0");
+  std::string newPolygon = wkt("1 1,3 1,3 3,1 3,1 1");
+  ad_utility::testing::TestIndexConfig config{
+      absl::StrCat("<s> <p> ", polygon, " .")};
+  config.vocabularyType = ad_utility::VocabularyType::OnDiskCompressedGeoSplit;
+  config.parsedGeometriesMinLength = 1;
+  auto index =
+      ad_utility::testing::makeTestIndex(sourceIndexName, std::move(config));
+  auto hasParsedGeometry = [](const Index& index, const std::string& literal) {
+    VocabIndex vocabIndex;
+    return index.getVocab().getId(literal, &vocabIndex) &&
+           index.getVocab().getParsedGeometry(vocabIndex).has_value();
+  };
+  ASSERT_TRUE(hasParsedGeometry(index, polygon));
+
+  // Insert a triple with a second polygon and rebuild the index.
+  auto cancellationHandle =
+      std::make_shared<ad_utility::SharedCancellationHandle::element_type>();
+  LocalVocab localVocab = makeLocalVocab();
+  auto toId = [&index](std::string_view iriref) {
+    return toValueId(
+               TripleComponent{
+                   ad_utility::triple_component::Iri::fromIriref(iriref)},
+               index)
+        .value();
+  };
+  Id newPolygonId =
+      Id::makeFromLocalVocabIndex(localVocab.getIndexAndAddIfNotContained(
+          ad_utility::testing::localVocabEntryFromStringRepresentation(
+              newPolygon, index.getLocalVocabContext())));
+  index.deltaTriplesManager().modify<void>([&](DeltaTriples& deltaTriples) {
+    deltaTriples.insertTriples(
+        cancellationHandle,
+        {IdTriple<0>{std::array{toId("<s>"), toId("<p>"), newPolygonId,
+                                toId(DEFAULT_GRAPH_IRI)}}});
+  });
+  auto [state, vocab, blankNodes] =
+      index.deltaTriplesManager()
+          .getCurrentLocatedTriplesSharedStateWithVocab();
+  ql::filesystem::create_directory(baseFolder);
+  absl::Cleanup removeIndexFiles{
+      [&baseFolder] { ql::filesystem::remove_all(baseFolder); }};
+  qlever::materializeToIndex(index.getImpl(), newIndexName, state, vocab,
+                             blankNodes, cancellationHandle, executor(),
+                             newIndexName + ".log");
+
+  // Both polygons have a parsed geometry in the rebuilt index.
+  Index newIndex{ad_utility::makeUnlimitedAllocator<Id>()};
+  newIndex.createFromOnDiskIndex(newIndexName, false);
+  EXPECT_TRUE(hasParsedGeometry(newIndex, polygon));
+  EXPECT_TRUE(hasParsedGeometry(newIndex, newPolygon));
 }
 
 // _____________________________________________________________________________
