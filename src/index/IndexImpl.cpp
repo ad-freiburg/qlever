@@ -486,6 +486,13 @@ void IndexImpl::prepareIndexBuild() {
 
   vocab_.resetToType(vocabularyTypeForIndexBuilding_);
 
+  // Build the geometry store of the geo vocabulary if requested, and record
+  // this in the configuration, so that a rebuild of the index (see
+  // `IndexRebuilder`) builds it as well.
+  vocab_.setBuildGeometryStore(buildGeometryStoreForIndexBuilding_);
+  configurationJson_["build-geometry-store"] =
+      buildGeometryStoreForIndexBuilding_;
+
   readIndexBuilderSettings();
 }
 
@@ -1754,6 +1761,13 @@ void IndexImpl::applyConfiguration(const nlohmann::json& configuration) {
   loadDataMember("vocabulary-type", vocabType, vocabType);
   vocab_.resetToType(vocabType);
 
+  // Whether the geo vocabulary of this index has a geometry store, so that the
+  // writers of a rebuild (see `IndexRebuilder`) build one as well (an index
+  // built before this key existed has none).
+  bool buildGeometryStore = false;
+  loadDataMember("build-geometry-store", buildGeometryStore, false);
+  vocab_.setBuildGeometryStore(buildGeometryStore);
+
   // The normalization of the words of the `ql:has-word` triples of this index
   // (an index built before this key existed uses `Lowercase`).
   loadDataMember(ad_utility::HAS_WORD_NORMALIZATION_KEY, hasWordNormalization_,
@@ -2115,7 +2129,7 @@ IndexImpl::NumNormalAndInternal IndexImpl::numTriples() const {
 const IndexImpl::PermutationPtr& IndexImpl::permutationMember(
     Permutation::Enum p) const {
   using enum Permutation::Enum;
-  switch (p) {
+  switch (p) {  // LCOV_EXCL_BR_LINE
     case PSO:
       return pso_;
     case POS:
@@ -2129,8 +2143,8 @@ const IndexImpl::PermutationPtr& IndexImpl::permutationMember(
     case OPS:
       return ops_;
   }
-  AD_FAIL();
-}
+  AD_FAIL();  // LCOV_EXCL_LINE
+}  // LCOV_EXCL_LINE
 
 // ____________________________________________________________________________
 Permutation& IndexImpl::getPermutation(Permutation::Enum p) {
@@ -2188,22 +2202,20 @@ const Permutation& IndexImpl::getFirstLoadedPermutation(
 }
 
 // __________________________________________________________________________
-Index::NumNormalAndInternal IndexImpl::numDistinctSubjects() const {
-  AD_CONTRACT_CHECK(
-      hasAllPermutations(),
-      "Can only get # distinct subjects if all 6 permutations "
-      "have been registered on sever start (and index build time) "
-      "with the -a option.");
+std::optional<Index::NumNormalAndInternal> IndexImpl::numDistinctSubjects()
+    const {
+  if (firstLoadedPermutation({Permutation::SPO, Permutation::SOP}) == nullptr) {
+    return std::nullopt;
+  }
   return numSubjects_;
 }
 
 // __________________________________________________________________________
-Index::NumNormalAndInternal IndexImpl::numDistinctObjects() const {
-  AD_CONTRACT_CHECK(
-      hasAllPermutations(),
-      "Can only get # distinct objects if all 6 permutations "
-      "have been registered on sever start (and index build time) "
-      "with the -a option.");
+std::optional<Index::NumNormalAndInternal> IndexImpl::numDistinctObjects()
+    const {
+  if (firstLoadedPermutation({Permutation::OSP, Permutation::OPS}) == nullptr) {
+    return std::nullopt;
+  }
   return numObjects_;
 }
 
@@ -2218,10 +2230,10 @@ Index::NumNormalAndInternal IndexImpl::numDistinctCol0(
   switch (permutation) {
     case Permutation::SOP:
     case Permutation::SPO:
-      return numDistinctSubjects();
+      return numDistinctSubjects().value();
     case Permutation::OPS:
     case Permutation::OSP:
-      return numDistinctObjects();
+      return numDistinctObjects().value();
     case Permutation::POS:
     case Permutation::PSO:
       return numDistinctPredicates();
@@ -2266,21 +2278,16 @@ std::vector<float> IndexImpl::getMultiplicities(
 std::vector<float> IndexImpl::getMultiplicities(
     const Permutation& permutation) const {
   auto numTriples = static_cast<float>(this->numTriples().normal);
-  // The number of distinct subjects (objects) is only known if a permutation
-  // that starts with the subject (object) is loaded. Otherwise, we
+  // If the number of distinct subjects (objects) is not known, we
   // (optimistically) assume that they are all distinct.
-  auto multiplicity = [this, numTriples](const PermutationList& perms,
-                                         auto getNumDistinct) {
-    if (firstLoadedPermutation(perms) == nullptr) {
-      return 1.0f;
-    }
-    return numTriples / std::invoke(getNumDistinct, this).normal;
-  };
-  std::array multiplicities{multiplicity({Permutation::SPO, Permutation::SOP},
-                                         &IndexImpl::numDistinctSubjects),
+  auto multiplicity =
+      [numTriples](const std::optional<NumNormalAndInternal>& numDistinct) {
+        return numDistinct.has_value() ? numTriples / numDistinct->normal
+                                       : 1.0f;
+      };
+  std::array multiplicities{multiplicity(numDistinctSubjects()),
                             numTriples / numDistinctPredicates().normal,
-                            multiplicity({Permutation::OSP, Permutation::OPS},
-                                         &IndexImpl::numDistinctObjects)};
+                            multiplicity(numDistinctObjects())};
   auto permuted = permutation.keyOrder().permuteTriple(multiplicities);
   return {permuted.begin(), permuted.end()};
 }
