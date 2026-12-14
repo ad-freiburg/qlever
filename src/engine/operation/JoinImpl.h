@@ -58,7 +58,9 @@ class JoinImpl : public Operation {
   // be all the columns of common variables of `t1` and `t2`.
   // `keepJoinColumn == false` is currently only supported for a single join
   // column.
-  // `allowSwappingChildrenOnlyForTesting` should only ever be changed by tests.
+  // `allowSwappingChildrenOnlyForTesting` should only ever be changed by tests
+  // and by `getUpdatedQueryExecutionTreeWithPrefilterApplied`, which has to
+  // keep the column layout of the original join.
   JoinImpl(QueryExecutionContext* qec, std::shared_ptr<QueryExecutionTree> t1,
            std::shared_ptr<QueryExecutionTree> t2,
            ql::span<const std::array<ColumnIndex, 2>> joinColumns,
@@ -66,6 +68,11 @@ class JoinImpl : public Operation {
            bool allowSwappingChildrenOnlyForTesting = true);
 
   using OptionalPermutation = std::optional<std::vector<ColumnIndex>>;
+
+  // See `Join::getUpdatedQueryExecutionTreeWithPrefilterApplied`.
+  std::optional<std::shared_ptr<QueryExecutionTree>>
+  getUpdatedQueryExecutionTreeWithPrefilterApplied(
+      const std::vector<PrefilterVariablePair>& prefilters) const override;
 
   std::string getDescriptor() const override;
 

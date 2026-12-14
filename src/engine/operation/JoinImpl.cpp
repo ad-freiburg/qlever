@@ -149,6 +149,31 @@ string JoinImpl::getDescriptor() const {
 }
 
 // _____________________________________________________________________________
+std::optional<std::shared_ptr<QueryExecutionTree>>
+JoinImpl::getUpdatedQueryExecutionTreeWithPrefilterApplied(
+    const std::vector<PrefilterVariablePair>& prefilters) const {
+  // Try to apply the prefilters on both children (each child only applies
+  // the pairs whose variable it binds).
+  auto updatedLeft = left_->getUpdatedQueryExecutionTreeWithPrefilterApplied(
+      clonePrefilters(prefilters));
+  auto updatedRight = right_->getUpdatedQueryExecutionTreeWithPrefilterApplied(
+      clonePrefilters(prefilters));
+  if (!updatedLeft.has_value() && !updatedRight.has_value()) {
+    return std::nullopt;
+  }
+  // Keep the order of the children (the constructor would otherwise order
+  // them by cache key, and the prefiltered child has a new one): the column
+  // layout of the result is the layout of the left child followed by the
+  // remaining columns of the right child, and the operations above this join
+  // refer to the columns of the result by index.
+  return ad_utility::makeExecutionTree<Join>(
+      getExecutionContext(), updatedLeft.value_or(left_),
+      updatedRight.value_or(right_),
+      ql::span<const std::array<ColumnIndex, 2>>{joinColumns_}, keepJoinColumn_,
+      false);
+}
+
+// _____________________________________________________________________________
 Result JoinImpl::computeResult(bool requestLaziness) {
   if (joinColumns_.size() > 1) {
     // TODO<joka921> Support lazy and prefiltered inputs for more than one join
