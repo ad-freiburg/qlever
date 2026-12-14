@@ -582,9 +582,8 @@ void IndexImpl::createFromFilesAfterPreparation(
   }
   setPermutationsInConfiguration(
       loadAllPermutations_
-          ? std::vector<Permutation::Enum>(
-                Permutation::PERMUTATIONS_WITHOUT_GRAPH)
-          : std::vector<Permutation::Enum>(Permutation::PSO_AND_POS));
+          ? ::ranges::to_vector(Permutation::PERMUTATIONS_WITHOUT_GRAPH)
+          : ::ranges::to_vector(Permutation::PSO_AND_POS));
 
   configurationJson_[BLANK_NODE_ALLOCATION_START] =
       indexBuilderData.vocabularyMetaData_.getNextBlankNodeIndex();
@@ -1781,9 +1780,8 @@ void IndexImpl::applyConfiguration(const nlohmann::json& configuration) {
     loadDataMember("has-all-permutations", hasAllPermutations, true);
     permutationsAvailableOnDisk_ =
         hasAllPermutations
-            ? std::vector<Permutation::Enum>(
-                  Permutation::PERMUTATIONS_WITHOUT_GRAPH)
-            : std::vector<Permutation::Enum>(Permutation::PSO_AND_POS);
+            ? ::ranges::to_vector(Permutation::PERMUTATIONS_WITHOUT_GRAPH)
+            : ::ranges::to_vector(Permutation::PSO_AND_POS);
   }
   AD_CORRECTNESS_CHECK(
       Permutation::containsPsoAndPos(permutationsAvailableOnDisk_), [this]() {
