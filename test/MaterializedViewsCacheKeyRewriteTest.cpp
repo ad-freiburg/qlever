@@ -173,3 +173,40 @@ TEST_F(MaterializedViewsCacheKeyRewriteTest, CacheKeyRewrite) {
                                    {{3, V{"?o2"}}, {4, V{"?b1"}}}),
                           "?o2 + 2", V{"?b2"}));
 }
+
+// Test that a query that sees delta triples is not rewritten to a materialized
+// view, because the view does not contain them.
+TEST_F(MaterializedViewsCacheKeyRewriteTest, NoRewriteWithDeltaTriples) {
+  // A view for a join of three triples, which has two rows.
+  const std::string query = R"(
+    SELECT ?s ?m ?o1 ?o2 {
+      ?s <p1> ?o1 .
+      ?s <p3> ?m .
+      ?m <p2> ?o2 .
+    }
+  )";
+  auto scan = viewScan("testView", "?s", "?m", "?o1", 4, {{3, V{"?o2"}}});
+  qlv().writeMaterializedView("testView", query);
+
+  // Without delta triples, the query is rewritten to a scan of the view.
+  qpExpect<false>(qlv(), query, scan);
+  EXPECT_EQ(getQueryResultAsIdTable(query).numRows(), 2);
+
+  // Insert three triples that add a row to the result of the query.
+  ad_utility::BlankNodeManager blankNodeManager;
+  auto parsedUpdates = SparqlParser::parseUpdate(
+      &blankNodeManager, encodedIriManager(), qlv().allocator(),
+      "INSERT DATA { <s5> <p1> \"new\" . <s5> <p3> <s6> . <s6> <p2> 9 }");
+  auto plannedUpdate =
+      qlv().planQuery(qlv().bindParsedQuery(std::move(parsedUpdates.at(0))));
+  auto handle = std::make_shared<ad_utility::CancellationHandle<>>();
+  qlv().indexAndViewsSnapshot()->index_.deltaTriplesManager().modify<void>(
+      [&](DeltaTriples& deltaTriples) {
+        qlv().applyUpdate(plannedUpdate, handle, deltaTriples);
+      });
+
+  // With delta triples, the query is computed from the index and has the new
+  // row.
+  qpExpect<false>(qlv(), query, ::testing::Not(scan));
+  EXPECT_EQ(getQueryResultAsIdTable(query).numRows(), 3);
+}
