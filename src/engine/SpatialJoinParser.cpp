@@ -4,6 +4,7 @@
 
 #include "engine/SpatialJoinParser.h"
 
+#include <algorithm>
 #include <iterator>
 #include <range/v3/numeric/accumulate.hpp>
 #include <tuple>
@@ -102,15 +103,21 @@ std::optional<StoredGeometryRow> WKTParser::storedGeometryRow(
   auto position = _index.getVocab().getGeoVocabularyPosition(vocabIndex);
   AD_CORRECTNESS_CHECK(position.has_value());
 
-  // The corners of the bounding box are rounded to the nearest `GeoPoint` (a
-  // step of less than `2e-7` degrees), so pad it to be sure that it contains
-  // the geometry.
+  // Pad the bounding box to be sure that it contains the geometry, but not
+  // beyond the valid coordinates.
+  //
+  // NOTE: The corners of the bounding box are rounded to the nearest
+  // `GeoPoint` (an error of less than `2e-7` degrees). A longitude beyond 180
+  // degrees would wrap around in the projection (see `latLngToWebMerc`).
   constexpr double padding = 1e-6;
   auto box = ad_utility::detail::boundingBoxToUtilBox(boundingBox);
-  box = ::util::geo::DBox{{box.getLowerLeft().getX() - padding,
-                           box.getLowerLeft().getY() - padding},
-                          {box.getUpperRight().getX() + padding,
-                           box.getUpperRight().getY() + padding}};
+  auto pad = [](double coordinate, double delta, double limit) {
+    return std::clamp(coordinate + delta, -limit, limit);
+  };
+  box = ::util::geo::DBox{{pad(box.getLowerLeft().getX(), -padding, 180),
+                           pad(box.getLowerLeft().getY(), -padding, 90)},
+                          {pad(box.getUpperRight().getX(), padding, 180),
+                           pad(box.getUpperRight().getY(), padding, 90)}};
   return StoredGeometryRow{
       position.value(), job.line, geometryStoreId,
       ad_utility::detail::projectDoubleLatLngToInt32WebMerc(box)};
@@ -139,7 +146,7 @@ void WKTParser::processQueue(size_t t) {
           // A geometry from the persisted store is collected instead of parsed.
           // Its bounding box serves for the prefilter (no further disk access).
           if (auto stored = storedGeometryRow(job); stored.has_value()) {
-            if (_usePrefiltering && _prefilterLatLngBox.has_value() &&
+            if (_prefilterLatLngBox.has_value() &&
                 !::util::geo::intersects(
                     _prefilterLatLngBox.value(),
                     ad_utility::detail::projectInt32WebMercToDoubleLatLng(

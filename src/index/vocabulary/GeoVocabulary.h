@@ -235,18 +235,10 @@ class GeoVocabulary {
 
   // The prefix of the files of the `sj::GeometryStore` of the opened
   // vocabulary (see `getGeometryStorePrefix(filename)`), or `std::nullopt` if
-  // the vocabulary was written before these files existed. If the files exist,
-  // a geometry is in the store iff its `GeometryInfo` has a
-  // `getGeometryStoreId`.
+  // it has no store (see `setBuildGeometryStore`). If it has one, a geometry
+  // is in the store iff its `GeometryInfo` has a `getGeometryStoreId`.
   const std::optional<std::string>& getGeometryStorePrefix() const {
     return geometryStorePrefix_;
-  }
-
-  // The position of the word with the given index (the same as
-  // `positionFromIndex`, under the name of the other vocabularies that may
-  // contain a `GeoVocabulary`).
-  std::optional<uint64_t> getGeoVocabularyPosition(uint64_t index) const {
-    return positionFromIndex(index);
   }
 
   // Set the grid. Must be called before `open` (when loading a vocabulary
@@ -265,7 +257,8 @@ class GeoVocabulary {
 
   // Set whether the writers created after this call parse the geometries into
   // the `sj::GeometryStore` (see the class comment). If not, the files of the
-  // store are empty.
+  // store are empty. When loading a vocabulary, it must be called before
+  // `open`, which uses the store only if it was built.
   //
   // NOTE: This is off by default, because the store makes the index build
   // slower and the index considerably larger.

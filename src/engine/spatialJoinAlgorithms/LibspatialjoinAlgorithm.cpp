@@ -17,6 +17,7 @@
 #include <spatialjoin/Sweeper.h>
 
 #include <array>
+#include <limits>
 #include <thread>
 
 #include "backports/filesystem.h"
@@ -36,15 +37,19 @@ namespace {
 // geometry that was parsed for this query, or the position in the geo
 // vocabulary, marked by the `persistedKeyBit`, for a geometry from the
 // persisted store of the index (see `StoredGeometryRow`).
+//
+// NOTE: A `gid` of neither form gives the `invalidResultKey`, which is checked
+// only after the sweep (see `forEachRow` in `run()`), because an exception on
+// a worker thread of `libspatialjoin` would terminate the program.
 constexpr uint64_t persistedKeyBit = uint64_t{1} << 63;
+constexpr uint64_t invalidResultKey = std::numeric_limits<uint64_t>::max();
 uint64_t resultKey(const char* gid, size_t size) {
   std::string_view gidView{gid, size};
   if (auto position = positionOfGeometryStoreGid(gidView)) {
     return position.value() | persistedKeyBit;
   }
   uint64_t row = 0;
-  AD_CORRECTNESS_CHECK(absl::SimpleAtoi(gidView, &row));
-  return row;
+  return absl::SimpleAtoi(gidView, &row) ? row : invalidResultKey;
 }
 
 // The number of geometry types for which an `sj::GeometryStore` has a store of
@@ -402,8 +407,8 @@ Result LibspatialjoinAlgorithm::run() {
   const auto storeId = cache.addStore(&store);
 
   // The geometries from the persisted store of the index (see `GeoVocabulary`)
-  // are not parsed again. The store is opened for this query only, because its
-  // read streams must not be shared by concurrent sweeps.
+  // are not parsed again. The store is opened for each query (which is cheap,
+  // it only opens its files for reading).
   std::unique_ptr<sj::GeometryStore> persistedStore;
   std::optional<uint8_t> persistedStoreId;
   if (persistedStorePrefix.has_value()) {
@@ -513,6 +518,7 @@ Result LibspatialjoinAlgorithm::run() {
   // Call `f` for each row of the given side with the given `resultKey`: the
   // row itself, or all the rows of a geometry from the persisted store.
   auto forEachRow = [&storedRows](bool side, uint64_t key, const auto& f) {
+    AD_CORRECTNESS_CHECK(key != invalidResultKey);
     if ((key & persistedKeyBit) == 0) {
       f(key);
       return;

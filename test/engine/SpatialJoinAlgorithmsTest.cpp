@@ -2222,26 +2222,40 @@ TEST(SpatialJoin, LibspatialJoinWithAbsoluteOnDiskBase) {
 // and has the same result as on an index without a geometry store for each join
 // type.
 TEST(SpatialJoin, LibspatialJoinWithGeometryStore) {
-  // Areas, of which one is the object of two subjects, a line, an invalid
-  // literal and points, which are `GeoPoint`s and thus not in the store.
+  // Areas, of which one is the object of two subjects and one touches the 180th
+  // meridian, a line, an invalid literal and points, which are `GeoPoint`s and
+  // thus not in the store (one of them in the area at the 180th meridian).
   std::string kg = createTrueDistanceDataset();
   addArea(kg, "7", "\"Minster Freiburg Area again\"", areaMuenster);
   addArea(kg, "8", "\"Georges-Koehler-Allee\"", lineSegmentGeorgesKoehlerAllee);
   addArea(kg, "9", "\"Invalid\"", invalidWkt);
-  using VocabEnum = ad_utility::VocabularyType::Enum;
-  auto makeQec = [&kg](VocabEnum vocabularyType) {
+  addArea(kg, "10", "\"Antimeridian\"",
+          makeAreaLiteral("179 0,180 0,180 1,179 0"));
+  addPoint(kg, "11", "\"In antimeridian\"", makePointLiteral("179.9", "0.5"));
+  auto makeQec = [&kg](bool buildGeometryStore) {
     ad_utility::testing::TestIndexConfig config{kg};
-    config.vocabularyType = ad_utility::VocabularyType{vocabularyType};
-    config.buildGeometryStore = true;
+    config.vocabularyType = ad_utility::VocabularyType{
+        ad_utility::VocabularyType::Enum::OnDiskCompressedGeoSplit};
+    config.buildGeometryStore = buildGeometryStore;
     config.parserBufferSize = 10_kB;
     return ad_utility::testing::getQec(std::move(config));
   };
-  auto qecWithoutStore = makeQec(VocabEnum::OnDiskCompressed);
-  auto qecWithStore = makeQec(VocabEnum::OnDiskCompressedGeoSplit);
+  auto qecWithoutStore = makeQec(false);
+  auto qecWithStore = makeQec(true);
 
-  // Join all geometries with all geometries using the given `task` and return
-  // the sorted result rows and the number of rows from the geometry store.
-  auto run = [](QueryExecutionContext* qec, LibSpatialJoinConfig task) {
+  // Only the index built with the store uses it (without, its files are
+  // empty).
+  EXPECT_EQ(qecWithoutStore->getIndex().getVocab().getGeometryStorePrefix(),
+            std::nullopt);
+  EXPECT_NE(qecWithStore->getIndex().getVocab().getGeometryStorePrefix(),
+            std::nullopt);
+
+  // Join the geometries of the given subject (all by default) with all
+  // geometries using the given `task`. Return the sorted result rows, the
+  // number of rows from the geometry store and the number of rows dropped by
+  // the prefilter.
+  auto run = [](QueryExecutionContext* qec, LibSpatialJoinConfig task,
+                std::optional<std::string> subject = std::nullopt) {
     SpatialJoinConfiguration config{task,
                                     Variable{"?geo1"},
                                     Variable{"?geo2"},
@@ -2249,9 +2263,17 @@ TEST(SpatialJoin, LibspatialJoinWithGeometryStore) {
                                     PayloadVariables::all(),
                                     SpatialJoinAlgorithm::LIBSPATIALJOIN};
     config.distanceUnit_ = UnitOfMeasurement::METERS;
+    auto left =
+        subject.has_value()
+            ? ad_utility::makeExecutionTree<IndexScan>(
+                  qec, Permutation::Enum::PSO,
+                  SparqlTripleSimple{
+                      TripleComponent::Iri::fromIriref(subject.value()),
+                      TripleComponent::Iri::fromIriref("<asWKT>"),
+                      Variable{"?geo1"}})
+            : buildIndexScan(qec, {"?obj1", std::string{"<asWKT>"}, "?geo1"});
     auto tree = ad_utility::makeExecutionTree<SpatialJoin>(
-        qec, std::move(config),
-        buildIndexScan(qec, {"?obj1", std::string{"<asWKT>"}, "?geo1"}),
+        qec, std::move(config), std::move(left),
         buildIndexScan(qec, {"?obj2", std::string{"<asWKT>"}, "?geo2"}));
     auto spatialJoin =
         std::dynamic_pointer_cast<SpatialJoin>(tree->getRootOperation());
@@ -2259,25 +2281,43 @@ TEST(SpatialJoin, LibspatialJoinWithGeometryStore) {
     auto rows = printTable(qec, &result);
     ql::ranges::sort(rows);
     auto details = spatialJoin->runtimeInfo().details_;
-    return std::pair{
-        rows, static_cast<size_t>(details["num-rows-from-geometry-store"])};
+    return std::tuple{
+        rows, static_cast<size_t>(details["num-rows-from-geometry-store"]),
+        static_cast<size_t>(details["num-geoms-dropped-by-prefilter"])};
   };
 
-  // The four valid literals of the geo vocabulary (five rows) are taken from
+  // The five valid literals of the geo vocabulary (six rows) are taken from
   // the store on each side, and the results are the same as without the store
-  // (including the pairs of a stored geometry with itself, see `EQUALS`).
+  // (including the pairs of a stored geometry with itself, see `EQUALS`, and
+  // the point in the area at the 180th meridian).
   using enum SpatialJoinType::Enum;
   for (auto task :
        {LibSpatialJoinConfig{INTERSECTS}, LibSpatialJoinConfig{CONTAINS},
         LibSpatialJoinConfig{WITHIN}, LibSpatialJoinConfig{EQUALS},
         LibSpatialJoinConfig{WITHIN_DIST, 100'000, std::nullopt}}) {
-    auto [rowsWithoutStore, storedWithoutStore] = run(qecWithoutStore, task);
-    auto [rowsWithStore, storedWithStore] = run(qecWithStore, task);
+    auto [rowsWithoutStore, storedWithoutStore, droppedWithoutStore] =
+        run(qecWithoutStore, task);
+    auto [rowsWithStore, storedWithStore, droppedWithStore] =
+        run(qecWithStore, task);
     EXPECT_EQ(storedWithoutStore, 0);
-    EXPECT_EQ(storedWithStore, 2 * 5);
+    EXPECT_EQ(storedWithStore, 2 * 6);
     EXPECT_FALSE(rowsWithStore.empty());
     EXPECT_EQ(rowsWithStore, rowsWithoutStore);
   }
+
+  // Joining the area at the 180th meridian with all geometries drops the five
+  // other stored rows by the prefilter, also if the prefilter is disabled for
+  // the bounding boxes from the vocabulary.
+  auto cleanUp = setRuntimeParameterForTest<
+      &RuntimeParameters::spatialJoinPrefilterMaxSize_>(0);
+  auto [rowsWithoutStore, storedWithoutStore, droppedWithoutStore] = run(
+      qecWithoutStore, LibSpatialJoinConfig{INTERSECTS}, "<geometryArea10>");
+  auto [rowsWithStore, storedWithStore, droppedWithStore] =
+      run(qecWithStore, LibSpatialJoinConfig{INTERSECTS}, "<geometryArea10>");
+  EXPECT_EQ(storedWithStore, 2);
+  EXPECT_EQ(droppedWithStore, droppedWithoutStore + 5);
+  EXPECT_EQ(rowsWithStore.size(), 2);
+  EXPECT_EQ(rowsWithStore, rowsWithoutStore);
 }
 
 }  // namespace

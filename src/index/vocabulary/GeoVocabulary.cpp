@@ -125,11 +125,14 @@ void GeoVocabulary<V>::open(const std::string& filename) {
   }
   geoInfoVersion_ = versionOfFile;
 
-  // The files of the geometry store exist iff the vocabulary was written by a
-  // version of QLever that writes them.
+  // Use the geometry store if the index was built with it and its files exist.
+  //
+  // NOTE: Without `buildGeometryStore_`, the writers still write the files,
+  // but the store is empty.
   auto prefix = getGeometryStorePrefix(filename);
   geometryStorePrefix_ = std::nullopt;
-  if (ql::ranges::all_of(geometryStoreTypes, [&prefix](std::string_view type) {
+  if (buildGeometryStore_ &&
+      ql::ranges::all_of(geometryStoreTypes, [&prefix](std::string_view type) {
         return ql::filesystem::exists(absl::StrCat(prefix, type));
       })) {
     geometryStorePrefix_ = std::move(prefix);
