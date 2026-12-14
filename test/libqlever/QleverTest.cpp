@@ -29,6 +29,7 @@
 #include "util/BlankNodeManager.h"
 #include "util/FilesystemHelpers.h"
 #include "util/GlobalExecutor.h"
+#include "util/UnicodeSupport.h"
 
 using namespace qlever;
 using namespace testing;
@@ -176,7 +177,8 @@ TEST(LibQlever, codepointOrder) {
 }
 
 // Test that `legacyIriOrder_` builds an index that sorts IRIs including their
-// closing `>` (as older versions of QLever do), and warns about it.
+// closing `>` (as older versions of QLever do), and warns about it. Without
+// ICU, this is the default.
 TEST(LibQlever, legacyIriOrder) {
   std::string filename = absl::StrCat(gtestCurrentTestName(), ".ttl");
   ad_utility::makeOfstream(filename) << "<s> <p> <x/a>, <x/a-b> .";
@@ -185,6 +187,7 @@ TEST(LibQlever, legacyIriOrder) {
   auto query = "SELECT ?o { <s> <p> ?o } ORDER BY ?o";
   for (bool legacyIriOrder : {false, true}) {
     IndexBuilderConfig c;
+    EXPECT_EQ(c.legacyIriOrder_, !ad_utility::useICUDefault);
     c.inputFiles_.push_back({filename, Filetype::Turtle, std::nullopt});
     c.baseName_ = absl::StrCat(gtestCurrentTestName(), legacyIriOrder);
     c.legacyIriOrder_ = legacyIriOrder;

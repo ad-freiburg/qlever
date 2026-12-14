@@ -2028,7 +2028,9 @@ void IndexImpl::readIndexBuilderSettings() {
       AD_LOG_WARN << "The IRIs of the vocabulary will be sorted including "
                      "their closing `>`, which is wrong for SPARQL. This "
                      "legacy order is deprecated, only use it to build an "
-                     "index for older versions of QLever"
+                     "index for older versions of QLever (without ICU, it is "
+                     "still the default, set it to `false` explicitly to use "
+                     "the correct order)"
                   << std::endl;
     }
     LocaleConfig localeConfig{lang, country, ignorePunctuation, codepointOrder_,

@@ -1610,6 +1610,8 @@ TEST(IndexImpl, iriOrderWithoutClosingBracket) {
     TestIndexConfig config{
         "<s> <p> <x/1> . <s> <p> <x/10> . <s> <p> <x/a> . <s> <p> <x/a/b> ."};
     config.codepointOrder = codepointOrder;
+    // NOTE: Without ICU, the legacy order is the default.
+    config.legacyIriOrder = false;
     auto index = makeTestIndex(std::move(config));
     auto& impl = index.getImpl();
     // NOTE: `makeTestIndex` loads the index from disk, so this also checks that
@@ -1635,6 +1637,12 @@ TEST(IndexImpl, iriOrderWithoutClosingBracket) {
     EXPECT_TRUE(impl.usesLegacyIriOrder());
     EXPECT_TRUE(impl.getVocab().getCaseComparator().usesLegacyIriOrder());
   }
+}
+
+// Test that the legacy IRI order is the default only without ICU.
+TEST(IndexImpl, legacyIriOrderDefault) {
+  auto index = makeTestIndex(TestIndexConfig{"<s> <p> <o> ."});
+  EXPECT_EQ(index.getImpl().usesLegacyIriOrder(), !ad_utility::useICUDefault);
 }
 
 // Test that an index can still be built with the legacy order that compares

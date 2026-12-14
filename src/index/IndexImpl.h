@@ -259,7 +259,7 @@ class IndexImpl {
   bool codepointOrderForIndexBuilding_ = false;
 
   // If true, IRIs in the vocabulary are compared including their closing `>`
-  // (see `TripleComponentComparatorImpl`). A new index only uses this order if
+  // (see `TripleComponentComparatorImpl`). A new index uses this order iff
   // `legacyIriOrderForIndexBuilding_` is set. An index is loaded with it iff
   // its configuration has no `IRIS_SORTED_WITHOUT_CLOSING_BRACKET_KEY` or the
   // value `false` for it.
@@ -270,8 +270,14 @@ class IndexImpl {
 
   // The setting for `legacyIriOrder_` that was requested for the index build
   // (only relevant during index building, see
-  // `setLegacyIriOrderForIndexBuilding`).
-  bool legacyIriOrderForIndexBuilding_ = false;
+  // `setLegacyIriOrderForIndexBuilding`). The default is the legacy order only
+  // without ICU, as older versions of QLever without ICU then still load the
+  // index correctly.
+  //
+  // TODO<RobinTF> Make the new order the default without ICU as well as soon
+  // as we make the next breaking change to the index format (then older
+  // versions of QLever cannot load a new index anyway).
+  bool legacyIriOrderForIndexBuilding_ = !ad_utility::useICUDefault;
 
   // Compiled regexes for IRIs that should be treated as blank nodes during
   // index building (only relevant during index building). Set (and compiled

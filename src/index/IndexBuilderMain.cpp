@@ -343,11 +343,18 @@ int main(int argc, char** argv) {
       "depend on the version of ICU. The index records the order, and the "
       "server uses the same order. A QLever binary built without ICU "
       "(`QLEVER_NO_UNICODE`) supports only the codepoint order.");
-  add("legacy-iri-order", po::bool_switch(&config.legacyIriOrder_),
+  add("legacy-iri-order",
+      po::value(&config.legacyIriOrder_)
+          ->default_value(config.legacyIriOrder_,
+                          config.legacyIriOrder_ ? "true" : "false")
+          ->implicit_value(true, "true"),
       "Deprecated, only use this to build an index for older versions of "
       "QLever. Sort the IRIs of the vocabulary including their closing `>`, as "
-      "older versions of QLever do. This order is wrong for SPARQL: for "
-      "example, `<a-b>` comes before `<a>` with the order of `ORDER BY`.");
+      "older versions of QLever do (`true` or `false`, `true` if no value is "
+      "given). This order is wrong for SPARQL: for example, `<a-b>` comes "
+      "before `<a>` with the order of `ORDER BY`. The default is `true` only "
+      "for a QLever binary without ICU (`QLEVER_NO_UNICODE`), as older "
+      "versions without ICU then still load the index correctly.");
 
   add("geo-point-encoding", po::value(&config.geoPointEncoding_),
       "How geo points are encoded in the IDs of the index: `z-order` (the "

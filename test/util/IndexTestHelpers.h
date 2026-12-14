@@ -29,6 +29,7 @@
 #include "index/vocabulary/EncodedIriPattern.h"
 #include "util/DefaultedHash.h"
 #include "util/Executor.h"
+#include "util/UnicodeSupport.h"
 #include "util/memorySize/MemorySize.h"
 
 // Several useful functions to quickly set up an `Index` and a
@@ -163,7 +164,7 @@ struct TestIndexConfig {
   bool codepointOrder = false;
   // If true, IRIs are sorted including their closing `>` (see
   // `IndexImpl::setLegacyIriOrderForIndexBuilding`).
-  bool legacyIriOrder = false;
+  bool legacyIriOrder = !ad_utility::useICUDefault;
   // Build the geometry store of the geo vocabulary (see
   // `GeoVocabulary::setBuildGeometryStore`).
   bool buildGeometryStore = false;
