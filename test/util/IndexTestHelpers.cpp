@@ -284,6 +284,7 @@ Index makeTestIndex(const std::string& indexBasename, TestIndexConfig c) {
     index.getImpl().setGeoPointEncodingForIndexBuilding(c.geoPointEncoding);
     index.getImpl().setLowercaseLanguageTagsForIndexBuilding(
         c.lowercaseLanguageTags);
+    index.getImpl().setBuildGeometryStoreForIndexBuilding(c.buildGeometryStore);
     if (c.encodedPrefixesWithoutAngleBrackets.has_value() ||
         !c.encodedIriPatterns.empty()) {
       index.getImpl().setPrefixesForEncodedValues(

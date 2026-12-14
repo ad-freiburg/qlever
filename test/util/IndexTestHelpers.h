@@ -27,6 +27,7 @@
 #include "index/Index.h"
 #include "index/vocabulary/EncodedIriManager.h"
 #include "index/vocabulary/EncodedIriPattern.h"
+#include "util/DefaultedHash.h"
 #include "util/Executor.h"
 #include "util/memorySize/MemorySize.h"
 
@@ -161,6 +162,9 @@ struct TestIndexConfig {
   // `rdfTypes/LanguageTag.h`). This is also a process-wide setting, which
   // `getQec` sets according to the index that it returns.
   bool lowercaseLanguageTags = false;
+  // Build the geometry store of the geo vocabulary (see
+  // `GeoVocabulary::setBuildGeometryStore`).
+  bool buildGeometryStore = false;
 
   // A very typical use case is to only specify the turtle input, and leave all
   // the other members as the default. We therefore have a dedicated constructor
@@ -170,18 +174,17 @@ struct TestIndexConfig {
       : turtleInput{std::move(turtleKgInput)} {}
 
   // Hashing.
-  template <typename H>
-  friend H AbslHashValue(H h, const TestIndexConfig& c) {
-    return H::combine(
-        std::move(h), c.turtleInput, c.loadAllPermutations, c.usePatterns,
-        c.usePrefixCompression, c.rowsPerBlock, c.createTextIndex,
-        c.addWordsFromLiterals, c.contentsOfWordsFileAndDocsfile,
-        c.parserBufferSize, c.scoringMetric, c.bAndKParam, c.indexType,
-        c.encodedPrefixesWithoutAngleBrackets, c.encodedIriPatterns,
-        c.addHasWordTriples, c.hasWordRestrictPredicates, c.secondaryVocabWords,
-        c.numThreads, c.parseInParallel, c.additionalSettings,
-        c.geoPointEncoding.value(), c.lowercaseLanguageTags);
-  }
+  QL_DEFINE_DEFAULTED_HASH(TestIndexConfig, turtleInput, loadAllPermutations,
+                           usePatterns, usePrefixCompression, rowsPerBlock,
+                           createTextIndex, addWordsFromLiterals,
+                           contentsOfWordsFileAndDocsfile, parserBufferSize,
+                           scoringMetric, bAndKParam, indexType, vocabularyType,
+                           encodedPrefixesWithoutAngleBrackets,
+                           encodedIriPatterns, addHasWordTriples,
+                           hasWordNormalization, hasWordRestrictPredicates,
+                           secondaryVocabWords, numThreads, parseInParallel,
+                           additionalSettings, geoPointEncoding,
+                           buildGeometryStore, lowercaseLanguageTags)
   QL_DEFINE_DEFAULTED_EQUALITY_OPERATOR_LOCAL(
       TestIndexConfig, turtleInput, loadAllPermutations, usePatterns,
       usePrefixCompression, rowsPerBlock, createTextIndex, addWordsFromLiterals,
@@ -190,7 +193,7 @@ struct TestIndexConfig {
       encodedPrefixesWithoutAngleBrackets, encodedIriPatterns,
       addHasWordTriples, hasWordNormalization, hasWordRestrictPredicates,
       secondaryVocabWords, numThreads, parseInParallel, additionalSettings,
-      geoPointEncoding, lowercaseLanguageTags)
+      geoPointEncoding, buildGeometryStore, lowercaseLanguageTags)
 };
 
 // Create a test index at the given `indexBasename` and with the given `config`.
