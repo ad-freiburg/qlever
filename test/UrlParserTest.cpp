@@ -212,6 +212,15 @@ TEST(UrlParserTest, uriToIri) {
   EXPECT_EQ(uriToIri("/%C2%85%EF%B7%90%F3%B0%80%80"),
             "/%C2%85%EF%B7%90%F3%B0%80%80");
   EXPECT_EQ(uriToIri("/%EF%A8%80%EF%BC%81"), "/\xEF\xA8\x80\xEF\xBC\x81");
+
+  // The tags and variation selectors (U+E0000 to U+E0FFF) are not allowed and
+  // stay encoded, the characters right before (U+DFFFD) and after that range
+  // (U+E1000) are decoded.
+  EXPECT_EQ(uriToIri("/%F3%A0%80%80%F3%A0%81%A7%F3%A0%BF%BF"),
+            "/%F3%A0%80%80%F3%A0%81%A7%F3%A0%BF%BF");
+  EXPECT_EQ(uriToIri("/%F3%9F%BF%BD%F3%A1%80%80"),
+            "/\xF3\x9F\xBF\xBD\xF3\xA1\x80\x80");
+
   // The other bidirectional formatting characters (U+200E, U+200F) also stay
   // encoded.
   EXPECT_EQ(uriToIri("/%E2%80%8E%E2%80%8F"), "/%E2%80%8E%E2%80%8F");

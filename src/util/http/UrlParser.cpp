@@ -87,9 +87,11 @@ bool isDecodedInIri(uint32_t codepoint) {
                    (codepoint >= 0xF900 && codepoint <= 0xFDCF) ||
                    (codepoint >= 0xFDF0 && codepoint <= 0xFFEF) ||
                    // From U+10000 to U+EFFFD, all codepoints except the last
-                   // two of each plane (U+xFFFE and U+xFFFF).
+                   // two of each plane (U+xFFFE and U+xFFFF) and the range
+                   // from U+E0000 to U+E0FFF (tags and variation selectors).
                    (codepoint >= 0x10000 && codepoint <= 0xEFFFD &&
-                    (codepoint & 0xFFFF) <= 0xFFFD);
+                    (codepoint & 0xFFFF) <= 0xFFFD &&
+                    (codepoint < 0xE0000 || codepoint > 0xE0FFF));
   bool isBidiFormattingCharacter = codepoint == 0x200E || codepoint == 0x200F ||
                                    (codepoint >= 0x202A && codepoint <= 0x202E);
   return isUcschar && !isBidiFormattingCharacter;
