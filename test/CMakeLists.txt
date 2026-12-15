@@ -181,6 +181,7 @@ add_subdirectory(joinAlgorithms)
 add_subdirectory(libqlever)
 add_subdirectory(parallelBlockMerge)
 add_subdirectory(blockSort)
+add_subdirectory(sampleSort)
 
 # Only register tests whose libraries are built (not the case for Emscripten).
 if (TARGET benchmark)
@@ -218,6 +219,8 @@ addLinkAndDiscoverTest(RegexSetTest qlever_util)
 addLinkAndDiscoverTest(BinaryDiffApplierTest qlever_util)
 
 addLinkAndDiscoverTestNoLibs(ConstexprSmallStringTest)
+
+addLinkAndDiscoverTestNoLibs(ReusableBufferTest)
 
 addLinkAndDiscoverTest(CryptographicHashUtilsTest qlever_util)
 
@@ -635,6 +638,8 @@ addLinkAndDiscoverTest(GeneratorsTest)
 addLinkAndDiscoverTest(FilterTest engine)
 
 addLinkAndDiscoverTest(ResultTest engine)
+
+addLinkAndDiscoverTest(ResultPrefixTest engine)
 
 addLinkAndDiscoverTest(BlankNodeManagerTest)
 

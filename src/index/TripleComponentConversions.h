@@ -89,6 +89,19 @@ using IdOrLocalVocabEntry = std::variant<Id, LocalVocabEntry>;
 // calls that work on the strongly typed `TripleComponent` directly.
 [[nodiscard]] std::string toRdfLiteral(const TripleComponent& tripleComponent);
 
+// Return a string for `tripleComponent` that is suitable as part of a cache
+// key, that is, two triple components get the same string if and only if they
+// are converted to the same `Id` or to the same word. A variable, string,
+// literal or IRI is returned as it is, an integer as its decimal digits, and
+// an undefined value as `UNDEF`. Every other value is returned as the bits of
+// its `Id`.
+//
+// NOTE: Do not use `toRdfLiteral` or `TripleComponent::toString` for a cache
+// key. They write a `double` with 13 and six significant digits, respectively,
+// and the latter writes the decimal `1.0` like the integer `1` and a
+// `GeoPoint` with six decimal places.
+[[nodiscard]] std::string toCacheKey(const TripleComponent& tripleComponent);
+
 // Like `toRdfLiteral`, but return a view of the string that `tripleComponent`
 // already stores, instead of a copy of it. This works for variables, strings,
 // literals, IRIs, and blank nodes; for the values that are directly encoded in
