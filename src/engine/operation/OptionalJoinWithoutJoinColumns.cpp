@@ -15,7 +15,6 @@
 #include "engine/JoinHelpers.h"
 #include "engine/OptionalJoinConditionFilter.h"
 #include "engine/operation/ColumnStrippingHelpers.h"
-#include "engine/operation/ExistsJoin.h"
 
 namespace qlever::optionalJoinWithoutJoinColumns {
 
@@ -73,11 +72,11 @@ OptionalJoinWithoutJoinColumns::OptionalJoinWithoutJoinColumns(
   AD_CONTRACT_CHECK(QueryExecutionTree::getJoinColumns(*left_, *right_).empty(),
                     "The inputs of an `OptionalJoinWithoutJoinColumns` must "
                     "not share a variable");
-  // Each `EXISTS` in the condition is evaluated on a column that an
-  // `ExistsJoin` adds to the right input, as for an `OptionalJoin`. Its column
-  // has a new internal variable, so the inputs still share no variable.
-  right_ = ExistsJoin::addExistsJoinsToSubtree(condition_, std::move(right_),
-                                               qec, cancellationHandle());
+  // An `EXISTS` in the condition would have to be evaluated on the joined
+  // rows, which is not supported yet, as for the `OptionalJoin`.
+  AD_CONTRACT_CHECK(condition_.getExistsExpressions().empty(),
+                    "The condition of an `OptionalJoinWithoutJoinColumns` "
+                    "must not contain an `EXISTS`");
 }
 
 // _____________________________________________________________________________
@@ -86,7 +85,7 @@ qlm::string OptionalJoinWithoutJoinColumns::getCacheKeyImpl() const {
   os << "OPTIONAL_JOIN_WITHOUT_JOIN_COLUMNS\n"
      << left_->getCacheKey() << "\n|X|\n"
      << right_->getCacheKey() << "\ncondition: ["
-     << condition_.getCacheKey(computeVariableToColumnMapWithExists()) << "]";
+     << condition_.getCacheKey(computeVariableToColumnMap()) << "]";
   return std::move(os).str();
 }
 
@@ -136,19 +135,11 @@ size_t OptionalJoinWithoutJoinColumns::getCostEstimate() {
 }
 
 // _____________________________________________________________________________
-VariableToColumnMap
-OptionalJoinWithoutJoinColumns::computeVariableToColumnMapWithExists() const {
+VariableToColumnMap OptionalJoinWithoutJoinColumns::computeVariableToColumnMap()
+    const {
   return makeVarToColMapForJoinOperation(
       left_->getVariableColumns(), right_->getVariableColumns(), {},
       BinOpType::OptionalJoin, left_->getResultWidth(), true);
-}
-
-// _____________________________________________________________________________
-VariableToColumnMap OptionalJoinWithoutJoinColumns::computeVariableToColumnMap()
-    const {
-  auto variableColumns = computeVariableToColumnMapWithExists();
-  ExistsJoin::hideExistsVariables(variableColumns, condition_);
-  return variableColumns;
 }
 
 // _____________________________________________________________________________
@@ -178,9 +169,8 @@ Result OptionalJoinWithoutJoinColumns::computeResult(bool requestLaziness) {
     // `AddCombinedRowToIdTable` stores at most `rowAdderBufferSize_` rows, and
     // the filter at most one further row.
     rowAdder.setRowFilter(std::make_unique<OptionalJoinConditionFilterInOrder>(
-        *getExecutionContext(), condition_,
-        computeVariableToColumnMapWithExists(), cancellationHandle(),
-        allocator()));
+        *getExecutionContext(), condition_, computeVariableToColumnMap(),
+        cancellationHandle(), allocator()));
 
     auto allColumns = [](size_t numColumns) {
       return ::ranges::to<std::vector<ColumnIndex>>(

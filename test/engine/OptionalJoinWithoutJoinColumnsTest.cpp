@@ -247,6 +247,15 @@ TEST(OptionalJoinWithoutJoinColumns, sharedVariableIsRejected) {
       ::testing::HasSubstr("must not share a variable"));
 }
 
+// Test that a condition with an `EXISTS` is rejected.
+TEST(OptionalJoinWithoutJoinColumns, existsInConditionIsRejected) {
+  Relation left{{"?x"}, rows({{1}})};
+  Relation right{{"?y"}, rows({{2}})};
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      makeJoin(left, right, "?x < ?y && EXISTS { ?x ?p ?y }"),
+      ::testing::HasSubstr("must not contain an `EXISTS`"));
+}
+
 // Test that the descriptor contains the condition.
 TEST(OptionalJoinWithoutJoinColumns, descriptor) {
   Relation left{{"?x"}, rows({{1}})};

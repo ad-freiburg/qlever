@@ -79,8 +79,6 @@ Estimates computeEstimates(QueryExecutionTree& left, QueryExecutionTree& right);
 class OptionalJoinWithoutJoinColumns : public Operation {
  private:
   std::shared_ptr<QueryExecutionTree> left_;
-  // The right input, with an `ExistsJoin` for each `EXISTS` of the
-  // `condition_`, see `ExistsJoin::addExistsJoinsToSubtree`.
   std::shared_ptr<QueryExecutionTree> right_;
   // A pair of a left and a right row is only part of the result if the
   // condition is true for the joined row, see the comment of the class.
@@ -96,7 +94,7 @@ class OptionalJoinWithoutJoinColumns : public Operation {
 
  public:
   // `left` and `right` must not share a variable. The `condition` may use
-  // variables of both.
+  // variables of both, but must not contain an `EXISTS`.
   OptionalJoinWithoutJoinColumns(
       QueryExecutionContext* qec, std::shared_ptr<QueryExecutionTree> left,
       std::shared_ptr<QueryExecutionTree> right,
@@ -163,10 +161,6 @@ class OptionalJoinWithoutJoinColumns : public Operation {
 
   // ___________________________________________________________________________
   VariableToColumnMap computeVariableToColumnMap() const override;
-
-  // Like `computeVariableToColumnMap`, but including the columns of the
-  // `ExistsJoin`s for the `condition_`, which the condition needs.
-  VariableToColumnMap computeVariableToColumnMapWithExists() const;
 
   // Return the `Estimates`, compute them on the first call.
   const qlever::optionalJoinWithoutJoinColumns::Estimates& getEstimates();
