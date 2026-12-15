@@ -597,21 +597,20 @@ struct CoordinateFromGeoPointOrWktVisitor {
 
     try {
       auto point = pointFromWKTProj<double>(c, &c, projFunc, crsType, true);
+      // `POINT EMPTY` yields a point with sentinel coordinates.
+      if (point.empty()) {
+        return std::numeric_limits<double>::quiet_NaN();
+      }
+
+      if constexpr (C == Coordinate::Longitude) {
+        return point.getX();
+      } else if constexpr (C == Coordinate::Latitude) {
+        return point.getY();
+      } else {
+        static_assert(ad_utility::alwaysFalse<decltype(C)>);
+      }
     } catch (...) {
       return std::numeric_limits<double>::quiet_NaN();
-    }
-
-    // `POINT EMPTY` yields a point with sentinel coordinates.
-    if (point.empty()) {
-      return std::numeric_limits<double>::quiet_NaN();
-    }
-
-    if constexpr (C == Coordinate::Longitude) {
-      return point.getX();
-    } else if constexpr (C == Coordinate::Latitude) {
-      return point.getY();
-    } else {
-      static_assert(ad_utility::alwaysFalse<decltype(C)>);
     }
   }
 
