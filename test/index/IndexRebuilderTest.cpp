@@ -26,6 +26,7 @@
 #include <thread>
 
 #include "../ServerTestHelpers.h"
+#include "../libqlever/QleverTestHelpers.h"
 #include "../util/AsioTestHelpers.h"
 #include "../util/FileTestHelpers.h"
 #include "../util/GTestHelpers.h"
@@ -42,6 +43,7 @@
 // emsdk 6.0.2's clang backend, see `src/engine/CMakeLists.txt`), so the
 // server-integration test below is compiled out there.
 #ifndef __EMSCRIPTEN__
+#include "engine/MaterializedViews.h"
 #include "engine/Server.h"
 #include "util/ResourceMonitor.h"
 #endif
@@ -1129,13 +1131,13 @@ TEST(IndexRebuilder, serverIntegrationDroppedStateWarnings) {
   // Write a materialized view to disk so it can be preloaded below.
   {
     qlever::Qlever engine{config};
-    engine.writeMaterializedView("droppedView", "SELECT * { ?s ?p ?o }");
+    engine.writeMaterializedView("keptView", "SELECT * { ?s ?p ?o }");
   }
 
-  // Load both the text index and the materialized view, so the rebuild warns
-  // that they will be dropped.
+  // Load both the text index and the materialized view. The rebuild warns
+  // that the text index will be dropped, and it keeps the view.
   config.loadTextIndex_ = true;
-  config.preloadMaterializedViews_ = {"droppedView"};
+  config.preloadMaterializedViews_ = {"keptView"};
   Server server{4321, 1, "accessToken", config};
 
   auto [cleanup, logStream] = setGlobalLoggingStreamToStringStream();
@@ -1152,11 +1154,75 @@ TEST(IndexRebuilder, serverIntegrationDroppedStateWarnings) {
 
   EXPECT_THAT(logStream.str(),
               ::testing::HasSubstr("text search will no longer work"));
-  EXPECT_THAT(logStream.str(),
-              ::testing::HasSubstr("Materialized views were loaded"));
+  EXPECT_TRUE(server.qlever().isMaterializedViewLoaded("keptView"));
 
   threadPool.join();
   cleanDirsWithPrefix("droppedState.");
+}
+
+// Test that an index rebuild writes the materialized views again for the
+// rebuilt index and loads those that were loaded for the old index.
+TEST(IndexRebuilder, materializedViews) {
+  // An index with one triple and four views of it: one that is loaded, one
+  // that is not loaded, one that stores no query (like a view written by an
+  // older version of QLever), and one with a query that cannot be parsed.
+  auto cleanup = ad_utility::testing::useFreshWorkingDirectory();
+  std::string indexName = gtestCurrentTestName();
+  ad_utility::testing::makeTestIndex(indexName, "<a> <p> <b> .");
+  qlever::EngineConfig config;
+  config.baseName_ = indexName;
+  config.persistUpdates_ = false;
+  qlever::Qlever engine{config};
+  auto viewInfoFile = [&indexName](std::string_view name) {
+    return absl::StrCat(MaterializedView::getFilenameBase(indexName, name),
+                        VIEW_INFO_SUFFIX);
+  };
+  auto changeViewInfo = [&viewInfoFile](std::string_view name,
+                                        const auto& change) {
+    nlohmann::json viewInfo;
+    ad_utility::makeIfstream(viewInfoFile(name)) >> viewInfo;
+    change(viewInfo);
+    ad_utility::makeOfstream(viewInfoFile(name)) << viewInfo;
+  };
+  for (std::string name : {"loaded", "unloaded", "noQuery", "badQuery"}) {
+    engine.writeMaterializedView(name, "SELECT ?s ?o { ?s <p> ?o }");
+  }
+  for (std::string name : {"unloaded", "noQuery", "badQuery"}) {
+    engine.unloadMaterializedView(name);
+  }
+  changeViewInfo("noQuery", [](auto& viewInfo) { viewInfo.erase("query"); });
+  changeViewInfo("badQuery",
+                 [](auto& viewInfo) { viewInfo["query"] = "SELECT"; });
+
+  // Insert a second triple, then rebuild the index.
+  ad_utility::testing::applyUpdateToEngine(engine,
+                                           "INSERT DATA { <c> <p> <d> }");
+  auto handle = std::make_shared<ad_utility::CancellationHandle<>>();
+  auto old = engine.indexAndViewsSnapshot();
+  auto swapConfig = qlever::Qlever::makeIndexRebuildConfig(
+      old->index_, std::nullopt, std::nullopt);
+  auto rebuildResult = engine.rebuildIndexToDisk(
+      old->index_, old->materializedViewsManager_, swapConfig, handle);
+  engine.swapInRebuiltIndex(old->index_, std::move(rebuildResult), handle,
+                            swapConfig, qlever::KeepPreviousIndexDirs::All);
+
+  // The view that was loaded is loaded again and has both triples.
+  EXPECT_TRUE(engine.isMaterializedViewLoaded("loaded"));
+  EXPECT_EQ(
+      engine.query(
+          "PREFIX view: <https://qlever.cs.uni-freiburg.de/materializedView/> "
+          "SELECT ?s ?o { ?s view:loaded-o ?o } ORDER BY ?s",
+          ad_utility::MediaType::tsv),
+      "?s\t?o\n<a>\t<b>\n<c>\t<d>\n");
+
+  // The view that was not loaded exists for the rebuilt index and is still
+  // not loaded.
+  EXPECT_TRUE(ql::filesystem::exists(viewInfoFile("unloaded")));
+  EXPECT_FALSE(engine.isMaterializedViewLoaded("unloaded"));
+
+  // The two views that cannot be written do not exist for the rebuilt index.
+  EXPECT_FALSE(ql::filesystem::exists(viewInfoFile("noQuery")));
+  EXPECT_FALSE(ql::filesystem::exists(viewInfoFile("badQuery")));
 }
 
 // _____________________________________________________________________________

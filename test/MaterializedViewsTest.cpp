@@ -3305,3 +3305,29 @@ TEST(MaterializedViewsManager, viewFilesOnDisk) {
                   MaterializedView::getFilenameBase(base, "viewA"),
                   MaterializedView::getFilenameBase(base, "viewB") + ".spo"));
 }
+
+// Test that `viewNamesAndQueriesOnDisk` returns the views sorted by name, each
+// with the query from its `viewinfo.json` file.
+TEST(MaterializedViewsManager, viewNamesAndQueriesOnDisk) {
+  // A view with a query, a view without a query, and two files that belong to
+  // no view of the index.
+  auto [directory, cleanup] =
+      makeTemporaryDirectory("viewNamesAndQueriesOnDisk");
+  std::string base = directory + "/index";
+  auto write = [](const std::string& file, std::string_view content) {
+    ad_utility::makeOfstream(file) << content;
+  };
+  auto viewInfoFile = [](const std::string& base, std::string_view name) {
+    return absl::StrCat(MaterializedView::getFilenameBase(base, name),
+                        VIEW_INFO_SUFFIX);
+  };
+  write(viewInfoFile(base, "viewB"), R"({"query": "SELECT * { ?s ?p ?o }"})");
+  write(viewInfoFile(base, "viewA"), "{}");
+  write(MaterializedView::getFilenameBase(base, "viewA") + ".index.spo", "x");
+  write(viewInfoFile(directory + "/other", "viewC"), "{}");
+
+  using V = std::pair<std::string, std::optional<std::string>>;
+  EXPECT_THAT(MaterializedViewsManager::viewNamesAndQueriesOnDisk(base),
+              ::testing::ElementsAre(V{"viewA", std::nullopt},
+                                     V{"viewB", "SELECT * { ?s ?p ?o }"}));
+}
