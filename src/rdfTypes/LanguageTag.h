@@ -1,9 +1,9 @@
 // Copyright 2026 The QLever Authors, in particular:
 //
-// 2026 Robin Textor-Falconi <textorr@informatik.uni-freiburg.de>, UFR
-
+// 2026 Robin Textor-Falconi <textorr@cs.uni-freiburg.de>, UFR
+//
 // UFR = University of Freiburg, Chair of Algorithms and Data Structures
-
+//
 // You may not use this file except in compliance with the Apache 2.0 License,
 // which can be found in the `LICENSE` file at the root of the QLever project.
 
@@ -30,8 +30,7 @@ bool lowercaseLanguageTags();
 // If `lowercaseLanguageTags()` is set, convert the ASCII letters of
 // `storage[begin, end)`, which must be a language tag, to lowercase in place.
 // Language tags consist of ASCII letters, digits and hyphens only, so no
-// Unicode case conversion is needed. Nothing is allocated, and a tag that is
-// already lowercase (the common case) is only read.
+// Unicode case conversion is needed, and nothing is allocated.
 void lowercaseLanguageTagInPlace(std::string& storage, size_t begin,
                                  size_t end);
 

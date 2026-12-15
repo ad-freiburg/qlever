@@ -2529,14 +2529,16 @@ TEST(ExportQueryExecutionTrees, SelectStarWithTrailingValues) {
             "?s\t?o\t?x\n<a>\t<c>\t1\n");
 }
 
-// On an index with lowercased language tags, all the language tags of a query
-// are lowercased as well, so that they match regardless of their case. On an
-// index without, the case of the language tags is kept.
+// Test that on an index with lowercased language tags, all the language tags of
+// a query are lowercased as well, so that they match regardless of their case,
+// and that on an index without, the case of the language tags is kept.
 TEST(ExportQueryExecutionTrees, LowercaseLanguageTags) {
   absl::Cleanup restore{
       [previous = ad_utility::triple_component::lowercaseLanguageTags()] {
         ad_utility::triple_component::setLowercaseLanguageTags(previous);
       }};
+
+  // Three literals, two of them with a language tag with uppercase letters.
   const std::string kg =
       "<a> <p> \"x\"@en-GB . <b> <p> \"y\"@EN . <c> <p> \"z\"@de .";
   auto run = [&kg](bool lowercase, std::string_view query) {
@@ -2575,6 +2577,7 @@ TEST(ExportQueryExecutionTrees, LowercaseLanguageTags) {
             "?s\n");
   EXPECT_EQ(run(false, "SELECT ?s { ?s <p> ?o FILTER(LANG(?o) = \"EN\") }"),
             "?s\n<b>\n");
+
   // `LANGMATCHES` is case-insensitive.
   EXPECT_EQ(run(true,
                 "SELECT ?s { ?s <p> ?o FILTER(LANGMATCHES(LANG(?o), "

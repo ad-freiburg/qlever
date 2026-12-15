@@ -2062,8 +2062,8 @@ void IndexImpl::readIndexBuilderSettings() {
 
   if (j.find("languages-internal") != j.end()) {
     // Lowercase the tags (if enabled) like those of the literals, which they
-    // are compared to.
-    // (`initializeInternalizedLangs` is only instantiated for JSON.)
+    // are compared to. Store them as JSON again, because
+    // `initializeInternalizedLangs` is only instantiated for JSON.
     auto languagesInternal = nlohmann::json::array();
     for (const auto& lang : j["languages-internal"]) {
       auto tag = lang.get<std::string>();

@@ -734,7 +734,9 @@ using LitTypes =
 
 }  // namespace
 
-// _____________________________________________________________________________
+// Test that the functions that add a language tag to a literal or an IRI, and
+// the functions from `LanguageTag.h`, lowercase exactly the language tag if the
+// process-wide flag is set, and nothing otherwise.
 TEST(LanguageTag, lowercaseLanguageTags) {
   using namespace ad_utility::triple_component;
   absl::Cleanup restore{[previous = lowercaseLanguageTags()] {

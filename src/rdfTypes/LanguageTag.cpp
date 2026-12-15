@@ -1,13 +1,15 @@
 // Copyright 2026 The QLever Authors, in particular:
 //
-// 2026 Robin Textor-Falconi <textorr@informatik.uni-freiburg.de>, UFR
-
+// 2026 Robin Textor-Falconi <textorr@cs.uni-freiburg.de>, UFR
+//
 // UFR = University of Freiburg, Chair of Algorithms and Data Structures
-
+//
 // You may not use this file except in compliance with the Apache 2.0 License,
 // which can be found in the `LICENSE` file at the root of the QLever project.
 
 #include "rdfTypes/LanguageTag.h"
+
+#include <absl/strings/ascii.h>
 
 #include <atomic>
 
@@ -38,10 +40,7 @@ void lowercaseLanguageTagInPlace(std::string& storage, size_t begin,
   }
   AD_CORRECTNESS_CHECK(begin <= end && end <= storage.size());
   for (size_t i = begin; i < end; ++i) {
-    char& c = storage[i];
-    if (c >= 'A' && c <= 'Z') {
-      c = static_cast<char>(c - 'A' + 'a');
-    }
+    storage[i] = absl::ascii_tolower(storage[i]);
   }
 }
 

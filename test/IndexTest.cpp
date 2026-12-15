@@ -1849,11 +1849,16 @@ TEST(IndexImpl, applyConfigurationLowercaseLanguageTags) {
     indexImpl.applyConfiguration(configuration);
   };
   auto configuration = minimalValidConfiguration();
+
+  // The entry of the configuration is used.
   for (bool lowercase : {true, false}) {
     configuration[LOWERCASE_LANGUAGE_TAGS_KEY] = lowercase;
     apply(configuration);
     EXPECT_EQ(lowercaseLanguageTags(), lowercase);
   }
+
+  // Without the entry, the language tags are not lowercased, also if they were
+  // before.
   setLowercaseLanguageTags(true);
   configuration.erase(LOWERCASE_LANGUAGE_TAGS_KEY);
   apply(configuration);
@@ -1868,6 +1873,8 @@ TEST(IndexImpl, buildIndexWithLowercaseLanguageTags) {
   absl::Cleanup restore{[previous = lowercaseLanguageTags()] {
     setLowercaseLanguageTags(previous);
   }};
+
+  // One language tag with and one without uppercase letters.
   const std::string kg = "<s> <p> \"x\"@en-GB . <s> <p> \"y\"@de .";
   auto hasId = [](const Index& index, TripleComponent tc) {
     return toValueId(tc, index).has_value();
@@ -1879,10 +1886,13 @@ TEST(IndexImpl, buildIndexWithLowercaseLanguageTags) {
   auto iri = [](std::string s) {
     // The language-tagged predicates (`@en@<p>`) are no valid IRIREFs.
     return TripleComponent{
-        s.starts_with('@')
+        ql::starts_with(s, '@')
             ? TripleComponent::Iri::fromStringRepresentation(std::move(s))
             : TripleComponent::Iri::fromIriref(std::move(s))};
   };
+
+  // The index contains the literals, the language tags, and the
+  // language-tagged predicates either all in lowercase or all unchanged.
   for (bool lowercase : {true, false}) {
     ad_utility::testing::TestIndexConfig config{kg};
     config.lowercaseLanguageTags = lowercase;
