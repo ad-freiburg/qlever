@@ -93,8 +93,9 @@ class OptionalJoinWithoutJoinColumns : public Operation {
   std::optional<qlever::optionalJoinWithoutJoinColumns::Estimates> estimates_;
 
  public:
-  // `left` and `right` must not share a variable. The `condition` may use
-  // variables of both, but must not contain an `EXISTS`.
+  // `left` and `right` must not share a variable, and `left` must have at
+  // least one column. The `condition` may use variables of both, but must not
+  // contain an `EXISTS`.
   OptionalJoinWithoutJoinColumns(
       QueryExecutionContext* qec, std::shared_ptr<QueryExecutionTree> left,
       std::shared_ptr<QueryExecutionTree> right,

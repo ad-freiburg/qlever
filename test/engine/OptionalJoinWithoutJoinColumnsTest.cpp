@@ -66,15 +66,18 @@ std::vector<std::optional<Variable>> toVariables(const Relation& relation) {
       }));
 }
 
-// A `ValuesForTesting` for `relation`, which is sorted by its first column.
-// With a `blockSize`, it yields its rows lazily in blocks of this size,
-// otherwise it is fully materialized, even if a lazy result is requested.
+// A `ValuesForTesting` for `relation`, which is sorted by its first column if
+// it has one. With a `blockSize`, it yields its rows lazily in blocks of this
+// size, otherwise it is fully materialized, even if a lazy result is requested.
 std::shared_ptr<QueryExecutionTree> makeTree(
     const Relation& relation, std::optional<size_t> blockSize = std::nullopt) {
+  auto sortedColumns = relation.variables_.empty()
+                           ? std::vector<ColumnIndex>{}
+                           : std::vector<ColumnIndex>{0};
   if (!blockSize.has_value()) {
     return ad_utility::makeExecutionTree<ValuesForTesting>(
         getQec(), toIdTable(relation.variables_, relation.rows_),
-        toVariables(relation), false, std::vector<ColumnIndex>{0},
+        toVariables(relation), false, std::move(sortedColumns),
         makeLocalVocab(), std::nullopt, true);
   }
   std::vector<IdTable> blocks;
@@ -90,7 +93,7 @@ std::shared_ptr<QueryExecutionTree> makeTree(
   }
   return ad_utility::makeExecutionTree<ValuesForTesting>(
       getQec(), std::move(blocks), toVariables(relation), false,
-      std::vector<ColumnIndex>{0});
+      std::move(sortedColumns));
 }
 
 // Parse a SPARQL expression, e.g. `?x < ?y`.
@@ -202,6 +205,15 @@ TEST(OptionalJoinWithoutJoinColumns, emptyRightInput) {
   expectOptionalJoin(left, right, "?x < ?y", rows({{1, U}, {2, U}}));
 }
 
+// Test that each left row is repeated once per right row if the right input
+// has no columns and the condition holds.
+TEST(OptionalJoinWithoutJoinColumns, rightInputWithoutColumns) {
+  Relation left{{"?x"}, rows({{1}, {2}})};
+  Relation right{{}, {Row{}, Row{}}};
+  // The condition only holds for `?x = 1`, which therefore occurs twice.
+  expectOptionalJoin(left, right, "?x < 2", rows({{1}, {1}, {2}}));
+}
+
 // Test that a left row with UNDEF in a variable of the condition gets a row
 // with UNDEF, because the condition is an error and thus not true.
 TEST(OptionalJoinWithoutJoinColumns, undefInLeftInput) {
@@ -245,6 +257,14 @@ TEST(OptionalJoinWithoutJoinColumns, sharedVariableIsRejected) {
   AD_EXPECT_THROW_WITH_MESSAGE(
       makeJoin(left, right, "?x < 2"),
       ::testing::HasSubstr("must not share a variable"));
+}
+
+// Test that a left input without columns is rejected.
+TEST(OptionalJoinWithoutJoinColumns, leftInputWithoutColumnsIsRejected) {
+  Relation left{{}, {Row{}}};
+  Relation right{{"?y"}, rows({{1}})};
+  AD_EXPECT_THROW_WITH_MESSAGE(makeJoin(left, right, "?y < 2"),
+                               ::testing::HasSubstr("at least one column"));
 }
 
 // Test that a condition with an `EXISTS` is rejected.

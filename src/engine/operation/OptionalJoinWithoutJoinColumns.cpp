@@ -72,6 +72,12 @@ OptionalJoinWithoutJoinColumns::OptionalJoinWithoutJoinColumns(
   AD_CONTRACT_CHECK(QueryExecutionTree::getJoinColumns(*left_, *right_).empty(),
                     "The inputs of an `OptionalJoinWithoutJoinColumns` must "
                     "not share a variable");
+  // The number of rows of a left block is read from its columns, see
+  // `computeResult`. The query planner never builds a join with a left input
+  // without columns, because the condition uses a variable of the left input.
+  AD_CONTRACT_CHECK(left_->getResultWidth() > 0,
+                    "The left input of an `OptionalJoinWithoutJoinColumns` "
+                    "must have at least one column");
   // An `EXISTS` in the condition would have to be evaluated on the joined
   // rows, which is not supported yet, as for the `OptionalJoin`.
   AD_CONTRACT_CHECK(condition_.getExistsExpressions().empty(),
