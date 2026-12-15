@@ -3067,8 +3067,8 @@ TEST(MaterializedViewsSpatialJoinTest, FixedValueFilterOnFullyCoveredView) {
   // The fixed side becomes the first internal variable.
   V internalVar{absl::StrCat(QLEVER_INTERNAL_VARIABLE_QUERY_PLANNER_PREFIX, 0)};
   auto valuesPoint = h::ValuesClause(
-      absl::StrCat("VALUES (", internalVar.name(),
-                   ") { (G:", GeoPoint{1, 1}.toStringRepresentation(), ") }"));
+      absl::StrCat("VALUES (", internalVar.name(), ") { (",
+                   toCacheKey(TripleComponent{GeoPoint{1, 1}}), ") }"));
   qpExpect(qlv, query,
            h::spatialJoinFilterSubstitute(
                500, -1, internalVar, V{"?geometry"}, std::nullopt,

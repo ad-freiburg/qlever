@@ -11,6 +11,8 @@
 
 #include "engine/NamedResultCache.h"
 #include "engine/QueryExecutionTree.h"
+#include "engine/ResultPrefix.h"
+#include "engine/SortHelpers.h"
 #include "engine/SpatialJoinCachedIndex.h"
 #include "engine/VariableToColumnMap.h"
 #include "engine/operation/IndexScan.h"
@@ -305,15 +307,8 @@ std::shared_ptr<const Result> Operation::materializeLazyResult(
     const Result& lazyResult) {
   // Set before the conversion, so it is also visible if the conversion fails.
   runtimeInfo().addDetail("lazy-result-materialized-for-parent", true);
-  IdTable idTable{getResultWidth(), allocator()};
-  LocalVocab localVocab{allocator()};
-  for (auto& pair : lazyResult.idTables()) {
-    checkCancellation();
-    idTable.insertAtEnd(pair.idTable_);
-    localVocab.mergeWith(pair.localVocab_);
-  }
-  return makeShared<const Result>(std::move(idTable), lazyResult.sortedBy(),
-                                  std::move(localVocab));
+  return makeShared<const Result>(ResultPrefix::materialize(
+      lazyResult, getResultWidth(), allocator(), cancellationChecker()));
 }
 
 // ________________________________________________________________________
@@ -922,16 +917,7 @@ void Operation::getExternalValues(
 
 // _____________________________________________________________________________
 bool Operation::isSortedBy(ql::span<const ColumnIndex> sortColumns) const {
-  auto inputSortedOn = resultSortedOn();
-  if (sortColumns.size() > inputSortedOn.size()) {
-    return false;
-  }
-  for (size_t i = 0; i < sortColumns.size(); ++i) {
-    if (sortColumns[i] != inputSortedOn[i]) {
-      return false;
-    }
-  }
-  return true;
+  return qlever::sortHelpers::isSortedBy(resultSortedOn(), sortColumns);
 }
 
 // _____________________________________________________________________________

@@ -96,6 +96,14 @@ ad_utility::url_parser::ParsedRequest SparqlProtocol::parseSPARQLPOST(
   return std::move(parsedRequestBuilder).build();
 }
 
+// Explicit instantiations for the tests, which don't see the definition.
+template ad_utility::url_parser::ParsedRequest
+SparqlProtocol::parseSPARQLPOST<ad_utility::url_parser::sparqlOperation::Query>(
+    const RequestType& request, std::string_view contentType);
+template ad_utility::url_parser::ParsedRequest SparqlProtocol::parseSPARQLPOST<
+    ad_utility::url_parser::sparqlOperation::Update>(
+    const RequestType& request, std::string_view contentType);
+
 // ____________________________________________________________________________
 ad_utility::url_parser::ParsedRequest SparqlProtocol::parsePOST(
     const RequestType& request) {
