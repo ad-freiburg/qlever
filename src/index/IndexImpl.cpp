@@ -12,6 +12,7 @@
 #include <absl/time/time.h>
 #include <sys/stat.h>
 
+#include <array>
 #include <atomic>
 #include <cstdio>
 #include <functional>
@@ -2265,6 +2266,15 @@ const Permutation* IndexImpl::firstLoadedPermutation(
     }
   }
   return nullptr;
+}
+
+// _____________________________________________________________________________
+size_t IndexImpl::numDistinctFirstColumnsOfLoadedPermutations() const {
+  std::array<bool, 3> isFirstColumn{};
+  for (auto permutation : loadedPermutations()) {
+    isFirstColumn.at(Permutation::toKeyOrder(permutation).keys()[0]) = true;
+  }
+  return static_cast<size_t>(ql::ranges::count(isFirstColumn, true));
 }
 
 // ____________________________________________________________________________

@@ -150,6 +150,11 @@ class IndexImpl {
   // permutations are loaded, all of which have to be available on disk (see
   // `permutationsToLoad`).
   //
+  // TODO<joka921> This member has a different meaning at build time and at load
+  // time. Separate the two (e.g. by splitting the index builder out of
+  // `IndexImpl`) once building arbitrary subsets of the permutations is
+  // supported.
+  //
   // NOTE: The user-facing entry points (`qlever::Qlever` and thus
   // `qlever-server`, and `qlever-index`) already reject a list without PSO and
   // POS with a readable error message, so the checks for this in `IndexImpl`
@@ -805,6 +810,13 @@ class IndexImpl {
   // them is loaded.
   const Permutation& getFirstLoadedPermutation(
       const PermutationList& permutations) const;
+
+  // Return the number of distinct first columns (subject, predicate, object)
+  // of the loaded (non-internal) permutations, i.e. the number of distinct
+  // permutations that have to be scanned to count the distinct values of each
+  // column that can be counted. The result is between 1 (only PSO and POS) and
+  // 3, because PSO and POS are always loaded.
+  size_t numDistinctFirstColumnsOfLoadedPermutations() const;
 
   // ___________________________________________________________________________
   std::vector<float> getMultiplicities(

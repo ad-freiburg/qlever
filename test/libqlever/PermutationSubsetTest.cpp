@@ -517,18 +517,26 @@ TEST(PermutationSubset, loadOnlySomePermutations) {
   auto config = buildIndex(false, "");
   Qlever reference{config};
   EXPECT_TRUE(reference.indexAndViewsSnapshot()->index_.hasAllPermutations());
+  EXPECT_EQ(reference.indexAndViewsSnapshot()
+                ->index_.getImpl()
+                .numDistinctFirstColumnsOfLoadedPermutations(),
+            3);
   auto expected = runQueries(reference);
 
-  const std::vector<std::vector<std::string>> subsets{
-      {"PSO", "POS"},
-      {"PSO", "POS", "SPO"},
-      {"POS", "SOP", "PSO"},
-      {"PSO", "POS", "OSP"},
-      {"PSO", "POS", "OPS"},
-      {"PSO", "POS", "SPO", "OPS"},
-      {"PSO", "POS", "SOP", "OSP"},
-      {"psog", "POS", "spog", "OPSG", "SPO", "POS"}};
-  for (const auto& subset : subsets) {
+  // The subsets to load, each with the expected number of distinct first
+  // columns of the loaded permutations.
+  const std::vector<std::pair<std::vector<std::string>, size_t>> subsets{
+      {{"PSO", "POS"}, 1},
+      {{"PSO", "POS", "SPO"}, 2},
+      {{"POS", "SOP", "PSO"}, 2},
+      {{"PSO", "POS", "OSP"}, 2},
+      {{"PSO", "POS", "OPS"}, 2},
+      {{"PSO", "POS", "SPO", "OPS"}, 3},
+      {{"PSO", "POS", "SOP", "OSP"}, 3},
+      {{"psog", "POS", "spog", "OPSG", "SPO", "POS"}, 3}};
+  for (const auto& subsetAndNumColumns : subsets) {
+    const auto& subset = subsetAndNumColumns.first;
+    size_t numDistinctFirstColumns = subsetAndNumColumns.second;
     SCOPED_TRACE(::testing::PrintToString(subset));
     config.permutations_ = subset;
     Qlever engine{config};
@@ -546,6 +554,8 @@ TEST(PermutationSubset, loadOnlySomePermutations) {
                 ad_utility::contains(expectedPermutations, permutation));
     }
     EXPECT_FALSE(index.hasAllPermutations());
+    EXPECT_EQ(index.getImpl().numDistinctFirstColumnsOfLoadedPermutations(),
+              numDistinctFirstColumns);
     expectResults(engine, expected);
   }
 
