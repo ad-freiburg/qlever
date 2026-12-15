@@ -326,22 +326,24 @@ MetricArea::MetricArea(double area) : area_{area} {
 
 // ____________________________________________________________________________
 template <BoundingCoordinate RequestedCoordinate>
-double BoundingBox::getBoundingCoordinate(SourceCrsType projCrs) const {
+double BoundingBox::getBoundingCoordinate(SourceCrsType crs) const {
   using enum BoundingCoordinate;
-  ::util::geo::CRSType projectionCrs =
-      static_cast<::util::geo::CRSType>(projCrs.type());
-  // We cannot project to an unsupported CRS.
-  if (projectionCrs == ::util::geo::CRSType::UNSUPPORTED) {
+  auto projCrs = static_cast<util::geo::CRSType>(crs.type());
+  // The projection to an unsupported CRS would throw.
+  if (projCrs == util::geo::CRSType::UNSUPPORTED) {
     return std::numeric_limits<double>::quiet_NaN();
   }
+  auto project = [projCrs](const GeoPoint& corner) {
+    return detail::geoPointToUtilPoint(corner, projCrs);
+  };
   if constexpr (RequestedCoordinate == MIN_X) {
-    return detail::geoPointToUtilPoint(lowerLeft_, projectionCrs).getX();
+    return project(lowerLeft_).getX();
   } else if constexpr (RequestedCoordinate == MIN_Y) {
-    return detail::geoPointToUtilPoint(lowerLeft_, projectionCrs).getY();
+    return project(lowerLeft_).getY();
   } else if constexpr (RequestedCoordinate == MAX_X) {
-    return detail::geoPointToUtilPoint(upperRight_, projectionCrs).getX();
+    return project(upperRight_).getX();
   } else if constexpr (RequestedCoordinate == MAX_Y) {
-    return detail::geoPointToUtilPoint(upperRight_, projectionCrs).getY();
+    return project(upperRight_).getY();
   } else {
     // Unfortunately, we cannot use a `static_assert` here because some
     // compiler versions don't like it.

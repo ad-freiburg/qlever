@@ -233,7 +233,7 @@ class WktEnvelopeCorner {
   }
 };
 
-// Get a single coordinate of the bounding box.
+// Get a single coordinate of the bounding box in the CRS of the geometry.
 template <BoundingCoordinate RequestedCoordinate>
 class WktBoundingCoordinate {
  public:
