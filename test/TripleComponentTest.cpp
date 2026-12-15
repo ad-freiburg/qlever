@@ -28,8 +28,8 @@ auto D = DoubleId;
 auto lit = tripleComponentLiteral;
 }  // namespace
 
-// A `TripleComponent` only holds typed values, there is no alternative for an
-// untyped string, so it can be neither constructed from nor assigned a string.
+// Test that a `TripleComponent` can neither be constructed from nor assigned a
+// plain string, because it only holds typed values.
 TEST(TripleComponent, noPlainStrings) {
   static_assert(!std::is_constructible_v<TripleComponent, const char*>);
   static_assert(!std::is_constructible_v<TripleComponent, std::string>);

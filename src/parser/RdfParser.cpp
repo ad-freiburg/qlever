@@ -579,8 +579,6 @@ void TurtleParser<T>::parseIntegerConstant(std::string_view input) {
   if (ql::starts_with(input, '+')) {
     input.remove_prefix(1);
   }
-  // We cannot directly store this in `lastParseResult_` because this might
-  // overwrite `input`.
   auto [firstNonMatching, errorCode] =
       std::from_chars(input.data(), input.data() + input.size(), result);
   if (errorCode == std::errc::result_out_of_range) {
