@@ -173,16 +173,19 @@ sj::SpatialJoinCfg LibspatialjoinAlgorithm::sweeperConfig(
 
   sj::SpatialJoinCfg cfg;
   cfg.numThreads = threads;
-  cfg.numCacheBuckets = threads;
+  cfg.numCacheBuckets = 64 * threads;
   // The geometry cache gets half of `totalAllowedMemory` (the other half is
-  // used in `run()`). The limit applies to each bucket of each cache.
+  // used in `run()`), split evenly between its caches. The limits apply to each
+  // cache as a whole, over all its buckets. The number of buckets and the
+  // maximal number of elements grow with the threads, like the defaults of
+  // `libspatialjoin`.
   //
   // NOTE: The limit is at least 1 byte, because `libspatialjoin` treats a
   // limit of 0 as "unlimited". The limit is soft (a geometry that is larger
   // is still cached), so a small limit only makes the cache less effective.
-  cfg.geomCacheMaxSize = std::max<size_t>(
-      1, totalAllowedMemory.getBytes() / 2 / (NUM_TYPED_CACHES * threads));
-  cfg.geomCacheMaxNumElements = 10'000;
+  cfg.geomCacheMaxSize =
+      std::max<size_t>(1, totalAllowedMemory.getBytes() / 2 / NUM_TYPED_CACHES);
+  cfg.geomCacheMaxNumElements = 10'000 * threads;
   cfg.sepIsect = sep(INTERSECTS);
   cfg.sepContains = sep(CONTAINS);
   cfg.sepCovers = sep(COVERS);
