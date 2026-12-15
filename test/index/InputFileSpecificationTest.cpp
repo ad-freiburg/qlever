@@ -12,10 +12,10 @@
 #include <boost/asio/thread_pool.hpp>
 #include <fstream>
 
+#include "../util/GTestHelpers.h"
 #include "backports/filesystem.h"
 #include "index/InputFileSpecification.h"
 #include "parser/AsyncBlockSource.h"
-#include "../util/GTestHelpers.h"
 #include "util/memorySize/MemorySize.h"
 
 using namespace qlever;
