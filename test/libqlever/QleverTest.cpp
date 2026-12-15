@@ -1293,7 +1293,8 @@ TEST(LibQlever, rebuildIndexWithGeoVocabulary) {
     auto& index = snapshot->index_;
     auto config = Qlever::makeIndexRebuildConfig(index, {}, {});
     auto handle = std::make_shared<ad_utility::CancellationHandle<>>();
-    auto rebuildResult = engine.rebuildIndexToDisk(index, config, handle);
+    auto rebuildResult = engine.rebuildIndexToDisk(
+        index, snapshot->materializedViewsManager_, config, handle);
     beforeSwap();
     engine.swapInRebuiltIndex(index, std::move(rebuildResult), handle, config,
                               KeepPreviousIndexDirs::None);
@@ -1515,7 +1516,7 @@ TEST(LibQlever, loadFromCompressedBlobFile) {
   auto snapshot = qlever.indexAndViewsSnapshot();
   AD_EXPECT_THROW_WITH_MESSAGE(
       (void)qlever.rebuildIndexToDisk(
-          snapshot->index_,
+          snapshot->index_, snapshot->materializedViewsManager_,
           IndexSwapConfig{"oldSource", "newSource", "oldTarget", "newTarget"},
           std::make_shared<ad_utility::CancellationHandle<>>()),
       HasSubstr("An index rebuild is not supported"));

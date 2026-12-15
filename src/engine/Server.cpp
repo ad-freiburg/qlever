@@ -1868,21 +1868,13 @@ Awaitable<qlever::IndexSwapConfig> Server::rebuildIndex(
       index, std::move(rebuildTmpDir), std::move(rebuildPreviousIndexDir));
 
   // Warn if state that won't carry over to the rebuilt index was previously
-  // loaded: the new index never calls `addTextFromOnDiskIndex()` and is paired
-  // with a fresh, empty `MaterializedViewsManager`.
+  // loaded: the new index never calls `addTextFromOnDiskIndex()`.
   if (swapInRebuiltIndex && index.getNofTextRecords() > 0) {
     AD_LOG_WARN << "A text index was loaded for the current index, but text "
                    "search will no longer work after the rebuild completes. "
                    "Restart the server using the original index to re-enable "
                    "text search."
                 << std::endl;
-  }
-  if (swapInRebuiltIndex && oldManager.hasLoadedViews()) {
-    AD_LOG_WARN
-        << "Materialized views were loaded for the current index, but they "
-           "will no longer be available after the rebuild completes. You'll "
-           "have to recompute them on the rebuilt index."
-        << std::endl;
   }
   // NOTE: We deliberately use the plain `runFunctionOnExecutor` and not
   // `computeInNewThread` here: the latter wraps the awaitable in
@@ -1896,8 +1888,8 @@ Awaitable<qlever::IndexSwapConfig> Server::rebuildIndex(
   // Conan setup.
   auto coroutine = ad_utility::runFunctionOnExecutor(
       queryThreadPool_.get_executor(),
-      [this, &index, &handle, &config] {
-        return qlever().rebuildIndexToDisk(index, config, handle);
+      [this, &index, &oldManager, &handle, &config] {
+        return qlever().rebuildIndexToDisk(index, oldManager, config, handle);
       },
       net::use_awaitable);
   auto rebuildResult = co_await std::move(coroutine);

@@ -837,12 +837,57 @@ void Qlever::moveRebuiltIndexIntoPlace(IndexAndViews& newIndexAndViews,
 }
 
 // ___________________________________________________________________________
+std::vector<std::string> Qlever::rewriteMaterializedViews(
+    const std::string& oldOnDiskBase,
+    const std::shared_ptr<IndexAndViews>& newIndexAndViews,
+    const ad_utility::SharedCancellationHandle& handle) const {
+  auto& [newIndex, newManager] = *newIndexAndViews;
+  auto memoryLimit =
+      getRuntimeParameter<&RuntimeParameters::materializedViewWriterMemory_>();
+  std::vector<std::string> writtenViews;
+  for (const auto& [name, query] :
+       MaterializedViewsManager::viewNamesAndQueriesOnDisk(oldOnDiskBase)) {
+    if (!query.has_value()) {
+      AD_LOG_WARN << "The materialized view \"" << name
+                  << "\" does not store its query, so it is not available "
+                     "for the rebuilt index"
+                  << std::endl;
+      continue;
+    }
+
+    // Run the query of the view on the new index and write the result (the
+    // query cache is not used, because it holds results for the old index).
+    try {
+      auto qec = createQueryExecutionContext(
+          newIndexAndViews, executor_, ad_utility::noop, false, false,
+          QueryExecutionContext::DisableCaching::True, handle);
+      auto parsedQuery =
+          SparqlParser::parseQuery(&newIndex.getImpl().encodedIriManager(),
+                                   allocator(), query.value(), {});
+      auto plannedQuery = planQuery(std::move(parsedQuery), *qec, boost::none);
+      newManager.writeViewToDisk(name, plannedQuery, memoryLimit);
+    } catch (const std::exception& e) {
+      AD_LOG_ERROR << "Failed to write the materialized view \"" << name
+                   << "\" for the rebuilt index: " << e.what() << std::endl;
+      continue;
+    }
+
+    // Unload the view again (writing a view also loads it, see NOTE 2 in the
+    // header).
+    newManager.unloadViewIfLoaded(name);
+    writtenViews.push_back(name);
+  }
+  return writtenViews;
+}
+
+// ___________________________________________________________________________
 // The two functions below rely on `materializeToIndex` and
 // `DeltaTriples::addFromSnapshotDiff`, which are only available in the C++20
 // build, so they are not compiled in the reduced C++17 feature set.
 #ifndef QLEVER_REDUCED_FEATURE_SET_FOR_CPP17
 Qlever::RebuildResult Qlever::rebuildIndexToDisk(
-    Index& index, const IndexSwapConfig& config,
+    Index& index, const MaterializedViewsManager& viewsManager,
+    const IndexSwapConfig& config,
     const ad_utility::SharedCancellationHandle& handle) const {
   throwIfLoadedFromBlob("An index rebuild");
   const std::string& indexBaseName = config.newIndexSource();
@@ -871,8 +916,16 @@ Qlever::RebuildResult Qlever::rebuildIndexToDisk(
   AD_CORRECTNESS_CHECK(index.getImpl().encodedIriManager() ==
                        newIndex.getImpl().encodedIriManager());
   newManager.setOnDiskBase(indexBaseName);
+
+  // Write the views of `index` again for the new index, and remember those
+  // that are loaded for `index`.
+  auto viewsToLoad =
+      rewriteMaterializedViews(index.getOnDiskBase(), indexAndViews, handle);
+  ql::erase_if(viewsToLoad, [&viewsManager](const std::string& name) {
+    return !viewsManager.isViewLoaded(name);
+  });
   return {std::move(currentSnapshot), std::move(mapping),
-          std::move(indexAndViews)};
+          std::move(indexAndViews), std::move(viewsToLoad)};
 }
 
 // ___________________________________________________________________________
@@ -881,7 +934,7 @@ void Qlever::swapInRebuiltIndex(
     const ad_utility::SharedCancellationHandle& handle,
     const IndexSwapConfig& config,
     KeepPreviousIndexDirs keepPreviousIndexDirs) {
-  auto& [oldSnapshot, mapping, newIndexAndViews] = rebuildResult;
+  auto& [oldSnapshot, mapping, newIndexAndViews, viewsToLoad] = rebuildResult;
   auto newSnapshot =
       index.deltaTriplesManager().getCurrentLocatedTriplesSharedState();
 
@@ -907,6 +960,13 @@ void Qlever::swapInRebuiltIndex(
   // file handles survive the renames), but the on-disk layout has to be
   // repaired manually before the next restart.
   moveRebuiltIndexIntoPlace(*newIndexAndViews, config, keepPreviousIndexDirs);
+
+  // Load the views that were loaded for the old index, so that the index and
+  // its views are swapped in together.
+  auto qec = createQueryExecutionContext(newIndexAndViews, executor_);
+  for (const auto& name : viewsToLoad) {
+    newIndexAndViews->materializedViewsManager_.loadView(name, qec.get());
+  }
   swapIndexAndViews(std::move(newIndexAndViews));
   // Clear the query cache, including pinned entries, to free the memory of
   // the results that were computed against the old index. They can never be
