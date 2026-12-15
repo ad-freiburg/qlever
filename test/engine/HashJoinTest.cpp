@@ -15,7 +15,10 @@
 #include "../util/IndexTestHelpers.h"
 #include "../util/LocalVocabEntryTestHelpers.h"
 #include "../util/LocalVocabTestHelpers.h"
+#include "backports/algorithm.h"
 #include "engine/HashJoin.h"
+#include "global/Id.h"
+#include "util/Algorithm.h"
 
 namespace ad_utility {
 
@@ -74,7 +77,7 @@ TEST(HashJoin, bucketBits) {
   EXPECT_EQ(join.getBucketBits(0xFFFF'FFFF'FFFF'FFFF), 0b1111'1111'1111'1111);
   AD_EXPECT_THROW_WITH_MESSAGE(
       join.setNumBucketBits(45),
-      ::testing::HasSubstr("numBucketBits would overlap with radix bits."));
+      ::testing::HasSubstr("numBucketBits must be at most"));
   join.setNumBucketBits(44);
   EXPECT_EQ(join.getBucketBits(0xFFFF'FFFF'FFFF'FFFF), 0xFFF'FFFF'FFFF);
 }
@@ -226,6 +229,179 @@ TEST(HashJoin, addBuildChunkWithLocalVocab) {
   EXPECT_EQ(partition.at(0)[1], partition.at(1)[1]);
   EXPECT_THAT(join.localVocab_.getAllWordsForTesting(),
               ::testing::Contains(lve1));
+}
+
+// _____________________________________________________________________________
+TEST(HashJoin, computeNumBucketBits) {
+  static_assert(HashJoin::computeNumBucketBits(0) == 0);
+  static_assert(HashJoin::computeNumBucketBits(1) == 0);
+  static_assert(HashJoin::computeNumBucketBits(8) == 3);
+  static_assert(HashJoin::computeNumBucketBits(9) == 4);
+  static_assert(HashJoin::computeNumBucketBits(10) == 4);
+  static_assert(HashJoin::computeNumBucketBits(20) == 5);
+}
+
+// _____________________________________________________________________________
+TEST(HashJoin, prepareHashTable) {
+  HashJoin join = HashJoin(1, testing::makeAllocator());
+  EXPECT_EQ(join.numRadixBits_, 4);
+  EXPECT_EQ(join.slotsPerRow_, 2.0);
+  const std::vector<size_t> partitionSizes = {1, 0, 7,  15, 2, 4,  39, 8,
+                                              0, 0, 11, 2,  0, 44, 10, 7};
+  const std::vector<size_t> expectedOffsets = {
+      1, 2, 2, 9, 24, 26, 30, 69, 77, 77, 77, 88, 90, 90, 134, 144};
+  for (const auto& [i, partition] :
+       ::ranges::views::enumerate(join.partitions_)) {
+    partition.resize(partitionSizes[i]);
+  }
+  join.prepareHashTable();
+  // 150 rows * 2.0 slotsPerRow_ = 300 slots, rounded up to 512 = 2^9.
+  EXPECT_EQ(join.numBucketBits_, 9);
+  EXPECT_EQ(join.partitionOffsets_, expectedOffsets);
+  EXPECT_EQ(join.hashTable_.size(), 512);
+  EXPECT_THAT(join.hashTable_, ::testing::Each(uint64_t{0}));
+  // 150 rows + 1, index 0 is unused
+  EXPECT_EQ(join.next_.size(), 151);
+  EXPECT_THAT(join.next_, ::testing::Each(uint64_t{0}));
+}
+
+// _____________________________________________________________________________
+TEST(HashJoin, getGlobalRowNumber) {
+  static_assert(HashJoin::numRowNumberBits_ == 48);
+  static_assert(HashJoin::getGlobalRowNumber(0x0000'0000'0000'0001) ==
+                0x0000'0000'0000'0001);
+  static_assert(HashJoin::getGlobalRowNumber(0x0000'FFFF'FFFF'FFFF) ==
+                0x0000'FFFF'FFFF'FFFF);
+  static_assert(HashJoin::getGlobalRowNumber(0x0001'0000'0000'0000) ==
+                0x0000'0000'0000'0000);
+  static_assert(HashJoin::getGlobalRowNumber(0xFFFF'0000'0000'0001) ==
+                0x0000'0000'0000'0001);
+  static_assert(HashJoin::getGlobalRowNumber(0xFFFF'FFFF'FFFF'FFFF) ==
+                0x0000'FFFF'FFFF'FFFF);
+  static_assert(HashJoin::getGlobalRowNumber(0x0000'0000'0000'0000) ==
+                0x0000'0000'0000'0000);
+}
+
+// _____________________________________________________________________________
+TEST(HashJoin, buildEntry) {
+  static_assert(HashJoin::numSaltBits_ == 16);
+  // The maximal row number keeps all 48 bits.
+  static_assert(
+      HashJoin::buildEntry(0x0000'FFFF'FFFF'FFFF, 0x0000'FFFF'FFFF'FFFF) ==
+      0x0000'FFFF'FFFF'FFFF);
+  // Hash bits below the salt must not leak into the entry.
+  static_assert(
+      HashJoin::buildEntry(0x0000'FFFF'FFFF'FFFF, 0x0000'123A'123A'123A) ==
+      0x0000'123A'123A'123A);
+  // The full salt is kept; hash bits below the salt must not leak.
+  static_assert(
+      HashJoin::buildEntry(0xFFFF'FFFF'FFFF'FFFF, 0x0000'123A'123A'123A) ==
+      0xFFFF'123A'123A'123A);
+  // Row number 0 leaves only the salt.
+  static_assert(
+      HashJoin::buildEntry(0xFFFF'FFFF'FFFF'FFFF, 0x0000'0000'0000'0000) ==
+      0xFFFF'0000'0000'0000);
+  // Typical case: full salt and the smallest valid row number.
+  static_assert(
+      HashJoin::buildEntry(0xFFFF'FFFF'FFFF'FFFF, 0x0000'0000'0000'0001) ==
+      0xFFFF'0000'0000'0001);
+  // Overflow beyond 48 bits must not leak into the salt; the salt is kept.
+  static_assert(
+      HashJoin::buildEntry(0x123A'123A'123A'123A, 0x0001'FFFF'FFFF'FFFF) ==
+      0x123A'FFFF'FFFF'FFFF);
+  // A valid row with salt 0 must not look like an empty slot.
+  static_assert(
+      HashJoin::buildEntry(0x0000'FFFF'FFFF'FFFF, 0x0000'0000'0000'0001) ==
+      0x0000'0000'0000'0001);
+}
+
+// _____________________________________________________________________________
+TEST(HashJoin, buildEntryRoundtrip) {
+  static_assert(HashJoin::getGlobalRowNumber(HashJoin::buildEntry(
+                    0x123A'9ABC'DEF0'1234, 0x0000'4321'8765'0BCD)) ==
+                0x0000'4321'8765'0BCD);
+  static_assert(HashJoin::getGlobalRowNumber(HashJoin::buildEntry(
+                    0xFFFF'FFFF'FFFF'FFFF, 0x0000'FFFF'FFFF'FFFF)) ==
+                0x0000'FFFF'FFFF'FFFF);
+  static_assert(HashJoin::getGlobalRowNumber(HashJoin::buildEntry(
+                    0x0000'FFFF'FFFF'FFFF, 0x0000'0000'0000'0001)) ==
+                0x0000'0000'0000'0001);
+  static_assert(HashJoin::getSaltBits(HashJoin::buildEntry(
+                    0x123A'9ABC'DEF0'1234, 0x0000'4321'8765'0BCD)) ==
+                HashJoin::getSaltBits(0x123A'0000'0000'0000));
+  static_assert(HashJoin::getSaltBits(HashJoin::buildEntry(
+                    0xFFFF'FFFF'FFFF'FFFF, 0x0000'FFFF'FFFF'FFFF)) ==
+                HashJoin::getSaltBits(0xFFFF'0000'0000'0000));
+  static_assert(HashJoin::getSaltBits(HashJoin::buildEntry(
+                    0x0000'FFFF'FFFF'FFFF, 0x0000'0000'0000'0001)) ==
+                HashJoin::getSaltBits(0x0000'0000'0000'0000));
+}
+
+// _____________________________________________________________________________
+TEST(HashJoin, getJoinKey) {
+  const std::vector<int> keys = {1, 2, 3, 4, 5, 6};
+  const std::vector<int> partitionIndices = {1, 1, 4, 7, 14, 14};
+  // Global row numbers are assigned partition by partition, so the i-th key
+  // gets the global row number i + 1 only if the partition indices ascend.
+  ASSERT_TRUE(ql::ranges::is_sorted(partitionIndices));
+  const std::vector<Id> keysAsIds =
+      ad_utility::transform(keys, Id::makeFromInt);
+  // Each key needs exactly one partition index.
+  ASSERT_EQ(partitionIndices.size(), keysAsIds.size());
+  HashJoin join{1, testing::makeAllocator()};
+  // `partitionIndices` assume 2^4 = 16 partitions.
+  ASSERT_EQ(join.numRadixBits_, 4);
+  for (const auto& [i, index] : ::ranges::views::enumerate(partitionIndices)) {
+    auto& partition = join.partitions_[index];
+    partition.emplace_back();
+    partition.back()[0] = Id::fromBits(HashJoin::hashKey(keysAsIds[i]));
+    partition.back()[1] = keysAsIds[i];
+  }
+  join.prepareHashTable();
+  for (const auto& [i, key] : ::ranges::views::enumerate(keysAsIds)) {
+    EXPECT_EQ(join.getJoinKey(i + 1), key);
+  }
+  AD_EXPECT_THROW_WITH_MESSAGE(join.getJoinKey(0),
+                               ::testing::HasSubstr("globalRowNumber >= 1"));
+}
+
+// _____________________________________________________________________________
+TEST(HashJoin, buildHashTable) {
+  const size_t numTestRows = 8;
+  // The hashes are chosen by hand to control where each row is inserted: the
+  // first 4 hexes are the salt, the next hex the partition. 8 rows lead to
+  // 16 slots, so the last hex digit is the start slot. The rows are ordered by
+  // partition, so row `i` has the global row number `i + 1`.
+  const std::vector<int> keys = {22, 22, 22, 1255, 9, 6, 4, 72};
+  const std::vector<uint64_t> hashes = {
+      0xFFFF'0000'0000'000F, 0xFFFF'0000'0000'000F, 0xFFFF'0000'0000'000F,
+      0x1111'1000'0000'000F, 0x1234'A000'0000'0005, 0xF234'B000'0000'0005,
+      0xEEA4'C000'0000'0009, 0xEEA4'D000'0000'0009};
+  HashJoin join{1, testing::makeAllocator()};
+  for (size_t i = 0; i < numTestRows; ++i) {
+    auto& partition = join.partitions_[join.getRadixBits(hashes[i])];
+    partition.emplace_back();
+    partition.back()[0] = Id::fromBits(hashes[i]);
+    partition.back()[1] = Id::makeFromInt(keys[i]);
+  }
+  join.buildHashTable();
+  std::vector<uint64_t> expectedHashTable(16, 0);
+  // Key 1255: start slot 15 is occupied by key 22, wraps around to slot 0.
+  expectedHashTable[0] = 0x1111'0000'0000'0004;
+  // Keys 9 and 6: same start slot, different salt.
+  expectedHashTable[5] = 0x1234'0000'0000'0005;
+  expectedHashTable[6] = 0xF234'0000'0000'0006;
+  // Keys 4 and 72: same start slot and same salt, but different keys.
+  expectedHashTable[9] = 0xEEA4'0000'0000'0007;
+  expectedHashTable[10] = 0xEEA4'0000'0000'0008;
+  // Key 22: three duplicates share one slot, the last row is the chain head.
+  expectedHashTable[15] = 0xFFFF'0000'0000'0003;
+  EXPECT_THAT(join.hashTable_, ::testing::ElementsAreArray(expectedHashTable));
+  // Only key 22 has a chain with more than one row: 3 -> 2 -> 1.
+  std::vector<uint64_t> expectedNext(numTestRows + 1, 0);
+  expectedNext[2] = 1;
+  expectedNext[3] = 2;
+  EXPECT_THAT(join.next_, ::testing::ElementsAreArray(expectedNext));
 }
 
 }  // namespace ad_utility

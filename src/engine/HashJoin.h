@@ -213,10 +213,16 @@ class HashJoin {
     numRadixBits_ = numRadixBits;
   }
 
-  // Only called after the partitioning phase. TODO: more details
+  // Set the hash table size to 2^`numBucketBits` slots. The bucket bits must
+  // not overlap with the radix bits, i.e. `numBucketBits` is at most
+  // 64 - `numSaltBits_` - `numRadixBits_`. Only called by `prepareHashTable`,
+  // once the number of build rows is known.
   void setNumBucketBits(uint64_t numBucketBits) {
-    bool isValid = 64 - numSaltBits_ - numRadixBits_ >= numBucketBits;
-    AD_CONTRACT_CHECK(isValid, "numBucketBits would overlap with radix bits.");
+    const uint64_t maxNumBucketBits = 64 - numSaltBits_ - numRadixBits_;
+    AD_CONTRACT_CHECK(numBucketBits <= maxNumBucketBits,
+                      "numBucketBits must be at most ", maxNumBucketBits,
+                      " to not overlap with the radix bits, but was ",
+                      numBucketBits);
     numBucketBits_ = numBucketBits;
   }
 
@@ -225,6 +231,7 @@ class HashJoin {
   // `slotsPerRow_` slots per row (rounded up to a power of two), and allocate
   // `hashTable_` and `next_` with all entries 0 (empty). Only called by
   // `buildHashTable`, after all build chunks have been added.
+  // TODO: decide how to handle empty partitions. For now Contract Check.
   void prepareHashTable() {
     size_t globalRowNumber = 1;
     partitionOffsets_.assign(partitions_.size(), 0);
@@ -232,9 +239,10 @@ class HashJoin {
       partitionOffsets_[i] = globalRowNumber;
       globalRowNumber += partition.size();
     }
+    AD_CONTRACT_CHECK(globalRowNumber > 1);
     size_t numRows = globalRowNumber - 1;
     // The global row number must fit into the lower bits of an entry.
-    AD_CORRECTNESS_CHECK(numRows < (size_t{1} << numRowNumberBits_));
+    AD_CONTRACT_CHECK(numRows < (size_t{1} << numRowNumberBits_));
     size_t numSlots = static_cast<size_t>(std::ceil(numRows * slotsPerRow_));
     setNumBucketBits(computeNumBucketBits(numSlots));
     hashTable_.assign(size_t{1} << numBucketBits_, 0);
@@ -283,6 +291,12 @@ class HashJoin {
   FRIEND_TEST(HashJoin, addBuildChunk);
   FRIEND_TEST(HashJoin, addBuildChunkWithLocalVocab);
   FRIEND_TEST(HashJoin, computeNumBucketBits);
+  FRIEND_TEST(HashJoin, getGlobalRowNumber);
+  FRIEND_TEST(HashJoin, buildEntry);
+  FRIEND_TEST(HashJoin, buildEntryRoundtrip);
+  FRIEND_TEST(HashJoin, getJoinKey);
+  FRIEND_TEST(HashJoin, prepareHashTable);
+  FRIEND_TEST(HashJoin, buildHashTable);
 };
 
 }  // namespace ad_utility
