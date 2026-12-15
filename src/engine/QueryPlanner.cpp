@@ -1164,22 +1164,9 @@ auto QueryPlanner::seedWithScansAndText(
                                     : graphVariable;
         // If the pattern contains the graph variable, make sure to apply a
         // proper filter.
-        // TODO<joka921> This filter has to check that the graph and the
-        // triple component are the same term, which is `sameTerm`, not `=`.
-        // Use `sameTerm` once it is supported (see PR
-        // ad-freiburg/qlever#3730).
         if (tripleContainsGraphVariable) {
-          using namespace sparqlExpression;
-          auto makeVarExpr = [](Variable variable) {
-            return std::make_unique<VariableExpression>(std::move(variable));
-          };
-          addFilter(SparqlFilter{
-              SparqlExpressionPimpl{_qec->makeShared<EqualExpression>(
-                                        std::array<SparqlExpression::Ptr, 2>{
-                                            makeVarExpr(graphVariable),
-                                            makeVarExpr(internalVariable)}),
-                                    absl::StrCat(graphVariable.name(), " = ",
-                                                 internalVariable.name())}});
+          addFilter(createSameTermFilter(internalVariable, graphVariable,
+                                         allocator()));
         }
         additionalColumns.emplace_back(ADDITIONAL_COLUMN_GRAPH_ID,
                                        std::move(internalVariable));

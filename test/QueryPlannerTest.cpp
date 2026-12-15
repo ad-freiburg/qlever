@@ -2960,60 +2960,61 @@ TEST(QueryPlanner, graphVariablesWithinPattern) {
   auto scan = h::IndexScanFromStrings;
   // Single variable
   h::expect("SELECT * { GRAPH ?x { ?x <b> <c> } }",
-            h::Filter("?x = ?_QLever_internal_variable_qp_0",
+            h::Filter("sameTerm(?_QLever_internal_variable_qp_0, ?x)",
                       scan("?x", "<b>", "<c>", {}, NamedTag{},
                            {Variable{internalVar(0)}}, {3})));
   h::expect("SELECT * { GRAPH ?x { <a> ?x <c> } }",
-            h::Filter("?x = ?_QLever_internal_variable_qp_0",
+            h::Filter("sameTerm(?_QLever_internal_variable_qp_0, ?x)",
                       scan("<a>", "?x", "<c>", {}, NamedTag{},
                            {Variable{internalVar(0)}}, {3})));
   h::expect("SELECT * { GRAPH ?x { <a> <b> ?x } }",
-            h::Filter("?x = ?_QLever_internal_variable_qp_0",
+            h::Filter("sameTerm(?_QLever_internal_variable_qp_0, ?x)",
                       scan("<a>", "<b>", "?x", {}, NamedTag{},
                            {Variable{internalVar(0)}}, {3})));
   // Two variables
   h::expect(
       "SELECT * { GRAPH ?x { ?x ?x <c> } }",
       h::Filter("sameTerm(?_QLever_internal_variable_qp_0, ?x)",
-                h::Filter("?x = ?_QLever_internal_variable_qp_1",
+                h::Filter("sameTerm(?_QLever_internal_variable_qp_1, ?x)",
                           scan(internalVar(0), "?x", "<c>", {}, NamedTag{},
                                {Variable{internalVar(1)}}, {3}))));
   h::expect(
       "SELECT * { GRAPH ?x { ?x <b> ?x } }",
       h::Filter("sameTerm(?_QLever_internal_variable_qp_0, ?x)",
-                h::Filter("?x = ?_QLever_internal_variable_qp_1",
+                h::Filter("sameTerm(?_QLever_internal_variable_qp_1, ?x)",
                           scan("?x", "<b>", internalVar(0), {}, NamedTag{},
                                {Variable{internalVar(1)}}, {3}))));
   h::expect(
       "SELECT * { GRAPH ?x { <a> ?x ?x } }",
       h::Filter("sameTerm(?_QLever_internal_variable_qp_0, ?x)",
-                h::Filter("?x = ?_QLever_internal_variable_qp_1",
+                h::Filter("sameTerm(?_QLever_internal_variable_qp_1, ?x)",
                           scan("<a>", "?x", internalVar(0), {}, NamedTag{},
                                {Variable{internalVar(1)}}, {3}))));
   // Three variables
   h::expect(
       "SELECT * { GRAPH ?x { ?x ?x ?x } }",
-      h::Filter("sameTerm(?_QLever_internal_variable_qp_1, ?x)",
-                h::Filter("sameTerm(?_QLever_internal_variable_qp_0, ?x)",
-                          h::Filter("?x = ?_QLever_internal_variable_qp_2",
-                                    scan(internalVar(1), "?x", internalVar(0),
-                                         {}, NamedTag{},
-                                         {Variable{internalVar(2)}}, {3})))));
+      h::Filter(
+          "sameTerm(?_QLever_internal_variable_qp_1, ?x)",
+          h::Filter(
+              "sameTerm(?_QLever_internal_variable_qp_0, ?x)",
+              h::Filter("sameTerm(?_QLever_internal_variable_qp_2, ?x)",
+                        scan(internalVar(1), "?x", internalVar(0), {},
+                             NamedTag{}, {Variable{internalVar(2)}}, {3})))));
   // Three distinct variables
   h::expect("SELECT * { GRAPH ?x { ?x ?y ?z } }",
-            h::Filter("?x = ?_QLever_internal_variable_qp_0",
+            h::Filter("sameTerm(?_QLever_internal_variable_qp_0, ?x)",
                       scan("?x", "?y", "?z", {}, NamedTag{},
                            {Variable{internalVar(0)}}, {3})));
 
   // Wrapped in subquery (one of the compliance tests)
   h::expect(
       "SELECT ?x ?p WHERE { GRAPH ?g { { SELECT * WHERE { ?x ?p ?g } } } }",
-      h::Filter("?g = ?_QLever_internal_variable_qp_0",
+      h::Filter("sameTerm(?_QLever_internal_variable_qp_0, ?g)",
                 scan("?x", "?p", "?g", {}, NamedTag{},
                      {Variable{internalVar(0)}}, {3})));
   h::expect(
       "SELECT ?x ?p WHERE { GRAPH ?g { { SELECT ?x ?p ?g { ?x ?p ?g } } } }",
-      h::Filter("?g = ?_QLever_internal_variable_qp_0",
+      h::Filter("sameTerm(?_QLever_internal_variable_qp_0, ?g)",
                 scan("?x", "?p", "?g", {}, NamedTag{},
                      {Variable{internalVar(0)}}, {3})));
   h::expect(
@@ -3080,7 +3081,7 @@ TEST(QueryPlanner, graphVariableBoundInsideGraphClause) {
   // graph to an internal variable, which is then filtered for equality. This
   // still guarantees that `?g` is a graph.
   h::expect("SELECT * { GRAPH ?g { ?g <p> ?o } }",
-            h::Filter("?g = ?_QLever_internal_variable_qp_0",
+            h::Filter("sameTerm(?_QLever_internal_variable_qp_0, ?g)",
                       scan("?g", "<p>", "?o", {}, NamedTag{},
                            {Variable{internalVar(0)}}, graphCol)));
 }

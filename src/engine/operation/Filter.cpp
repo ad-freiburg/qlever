@@ -14,7 +14,7 @@
 #include "engine/operation/ColumnStrippingHelpers.h"
 #include "engine/operation/ExistsJoin.h"
 #include "engine/sparqlExpressions/ExistsExpression.h"
-#include "engine/sparqlExpressions/RelationalExpressions.h"
+#include "engine/sparqlExpressions/NaryExpression.h"
 #include "engine/sparqlExpressions/SparqlExpression.h"
 #include "engine/sparqlExpressions/SparqlExpressionGenerators.h"
 #include "engine/sparqlExpressions/SparqlExpressionValueGetters.h"
@@ -321,23 +321,20 @@ bool Filter::columnContainsOnlyActiveGraphs(const Variable& variable) const {
   if (Operation::columnContainsOnlyActiveGraphs(variable)) {
     return true;
   }
-  // `?x = ?y` is only true if both are bound to the same term (for two IRIs
-  // `=` means that they are identical), so if `?y` is a graph, then so is `?x`.
-  const auto* equal = dynamic_cast<const sparqlExpression::EqualExpression*>(
+  // `sameTerm(?x, ?y)` is only true if both are bound to the same term, so if
+  // `?y` is a graph, then so is `?x`. This does not hold for `?x = ?y`, which
+  // compares values (for example, `1 = 1.0` is true).
+  auto sameTermVariables = sparqlExpression::getVariablesFromSameTermExpression(
       _expression.getPimpl());
-  if (equal == nullptr) {
+  if (!sameTermVariables.has_value()) {
     return false;
   }
-  auto children = equal->children();
-  AD_CORRECTNESS_CHECK(children.size() == 2);
-  auto left = children[0]->getVariableOrNullopt();
-  auto right = children[1]->getVariableOrNullopt();
-  auto isGuaranteedOther = [this, &variable](const std::optional<Variable>& a,
-                                             const std::optional<Variable>& b) {
-    return a == variable && b.has_value() &&
-           _subtree->getVariableColumnOrNullopt(b.value()).has_value() &&
-           _subtree->getRootOperation()->columnContainsOnlyActiveGraphs(
-               b.value());
+  const auto& [left, right] = sameTermVariables.value();
+  auto isGuaranteedByOther = [this, &variable](const Variable& a,
+                                               const Variable& b) {
+    return a == variable &&
+           _subtree->getVariableColumnOrNullopt(b).has_value() &&
+           _subtree->getRootOperation()->columnContainsOnlyActiveGraphs(b);
   };
-  return isGuaranteedOther(left, right) || isGuaranteedOther(right, left);
+  return isGuaranteedByOther(left, right) || isGuaranteedByOther(right, left);
 }
