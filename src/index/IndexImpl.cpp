@@ -2030,13 +2030,14 @@ void IndexImpl::readIndexBuilderSettings() {
 
     if (lang != LOCALE_DEFAULT_LANG || country != LOCALE_DEFAULT_COUNTRY) {
       AD_LOG_WARN
-          << "You are using Locale settings that differ from the default "
-             "language or country.\n\t"
-          << "This should work but is untested by the QLever team. If "
-             "you are running into unexpected problems,\n\t"
-          << "Please make sure to also report your used locale when "
-             "filing a bug report. Also note that changing the\n\t"
-          << "locale requires to completely rebuild the index\n";
+          << "You are using a locale other than the default "
+          << LOCALE_DEFAULT_LANG << "_" << LOCALE_DEFAULT_COUNTRY
+          << ". Other locales are not tested by the QLever team.\n\t"
+          << "In particular, prefix filters (`STRSTARTS` or `REGEX` with "
+             "`^`) may miss matching values for some of them.\n\t"
+          << "When you report a bug, please mention the locale. Note that "
+             "changing the locale requires a complete rebuild of the index."
+          << std::endl;
     }
     vocab_.setLocale(lang, country, ignorePunctuation);
     textVocab_.setLocale(lang, country, ignorePunctuation);

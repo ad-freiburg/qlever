@@ -1033,6 +1033,40 @@ TEST(IndexTest, trivialGettersAndSetters) {
   EXPECT_EQ(std::as_const(index).parserBufferSize(), 8_kB);
 }
 
+// Test that an index build with a locale other than the default `en_US` logs a
+// warning, and that an index build with the default locale does not.
+TEST(IndexTest, warningForNonDefaultLocale) {
+  ENFORCE_LOG_LEVEL_OR_SKIP(WARN);
+  // Build a small index with the given `language` and `country` of the locale
+  // and return the log of the build (built without `makeTestIndex`, which
+  // discards the log output).
+  std::string basename = gtestCurrentTestName();
+  absl::Cleanup cleanup = [&basename] { deleteTestIndexFiles(basename); };
+  ad_utility::makeOfstream(basename + ".ttl") << "<a> <b> <c> .";
+  auto buildAndGetLog = [&basename](std::string_view language,
+                                    std::string_view country) {
+    Index index = makeIndexWithTestSettings();
+    index.setOnDiskBase(basename);
+    index.setSettingsJson({{"locale",
+                            {{"language", language},
+                             {"country", country},
+                             {"ignore-punctuation", false}}}});
+    auto [logCleanup, logStream] = setGlobalLoggingStreamToStringStream();
+    index.createFromFiles(
+        {qlever::InputFileSpecification{
+            basename + ".ttl", qlever::Filetype::Turtle, std::nullopt}},
+        1);
+    return logStream.str();
+  };
+  auto warning = ::testing::HasSubstr(
+      "You are using a locale other than the default en_US");
+
+  // Only a language or a country other than the default gives the warning.
+  EXPECT_THAT(buildAndGetLog("en", "US"), ::testing::Not(warning));
+  EXPECT_THAT(buildAndGetLog("de", "US"), warning);
+  EXPECT_THAT(buildAndGetLog("en", "CA"), warning);
+}
+
 // _____________________________________________________________________________
 TEST(IndexTest, destructorLogsUnloading) {
   ENFORCE_LOG_LEVEL_OR_SKIP(INFO);
