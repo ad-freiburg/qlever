@@ -435,7 +435,7 @@ class IndexImpl {
 
   // Return the `EncodedIriManager` of this index as a shared pointer, so that
   // it can outlive this index (e.g. in a `ParsedQuery`, see
-  // `ParsedQuery::encodedIriManager()`).
+  // `ParsedQuery::encodedIriManager_`).
   const std::shared_ptr<const EncodedIriManager>& sharedEncodedIriManager()
       const {
     return encodedIriManager_;
