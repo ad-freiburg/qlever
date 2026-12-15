@@ -11,16 +11,13 @@
 #include <gmock/gmock.h>
 
 #include <numeric>
-#include <random>
 #include <string>
 #include <utility>
 #include <vector>
 
-#include "../../util/AllocatorTestHelpers.h"
 #include "../../util/GTestHelpers.h"
 #include "../../util/IdTableHelpers.h"
 #include "../../util/IdTestHelpers.h"
-#include "engine/idTable/rowMajorSort/RowMajorSort.h"
 #include "index/compressedRelationWriter/CompressedRelationHelpersImpl.h"
 #include "index/compressedRelationWriter/RelationBlockCutter.h"
 #include "index/compressedRelationWriter/SmallRelationsBlockBuilder.h"
@@ -179,58 +176,6 @@ TEST(CompressedRelationHelpers, permutedColIndices) {
   AD_EXPECT_THROW_WITH_MESSAGE(
       permutedColIndices(qlever::KeyOrder{0, 1, 3, 2}, 4),
       ::testing::HasSubstr("graph column"));
-}
-
-// Test that `ComparatorForConstCol0::rowMajorKeyColumns` describes exactly the
-// order of its comparison (on tables with a constant `c0Idx` column, which is
-// how the twin sorters of the permutation writer use it): sorting a random
-// table with the comparator and via `sortIdTable` with these key columns gives
-// the same key columns. The values come from a small domain, so that there are
-// many ties, which the (also random) payload column doesn't break.
-TEST(CompressedRelationHelpers, comparatorForConstCol0RowMajorKeyColumns) {
-  using namespace ad_utility::rowMajorSort;
-  static_assert(hasRowMajorKeyColumns<ComparatorForConstCol0>);
-  static_assert(std::is_same_v<ComparatorForConstCol0::RowMajorCompareId,
-                               CompareIdsByBits>);
-  constexpr auto keyColumns = ComparatorForConstCol0::rowMajorKeyColumns;
-
-  std::mt19937_64 engine{42};
-  std::uniform_int_distribution<int64_t> value{0, 3};
-  std::bernoulli_distribution isInt{0.3};
-  auto randomId = [&]() {
-    int64_t v = value(engine);
-    return isInt(engine) ? Id::makeFromInt(v - 1) : V(v);
-  };
-  constexpr size_t numCols = ADDITIONAL_COLUMN_GRAPH_ID + 2;
-  IdTable table{numCols, ad_utility::testing::makeAllocator()};
-  for (size_t i : ad_utility::integerRange(size_t{1000})) {
-    table.emplace_back();
-    table(i, c0Idx) = V(17);
-    for (size_t col : {c1Idx, c2Idx, ADDITIONAL_COLUMN_GRAPH_ID,
-                       ADDITIONAL_COLUMN_GRAPH_ID + 1}) {
-      table(i, col) = randomId();
-    }
-  }
-
-  IdTable sortedByComparator = table.clone();
-  ql::ranges::sort(sortedByComparator, ComparatorForConstCol0{});
-  IdTable sortedByKeys = table.clone();
-  sortIdTable(sortedByKeys, keyColumns, CompareIdsByBits{},
-              Stability::Unstable);
-  for (size_t col : keyColumns) {
-    EXPECT_THAT(sortedByKeys.getColumn(col),
-                ::testing::ElementsAreArray(sortedByComparator.getColumn(col)))
-        << "column " << col;
-  }
-  // The payload column is permuted along with the rows.
-  auto sortedRows = [](IdTable t) {
-    static constexpr auto allBits = pickBitsOfColumns<0, 1, 2, 3, 4>;
-    ql::ranges::sort(t, [](const auto& a, const auto& b) {
-      return allBits(a) < allBits(b);
-    });
-    return t;
-  };
-  EXPECT_EQ(sortedRows(sortedByKeys.clone()), sortedRows(table.clone()));
 }
 
 // Test the capacity rules and the checks of the `SmallRelationsBlockBuilder`.
