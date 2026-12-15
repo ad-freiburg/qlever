@@ -19,6 +19,7 @@
 #include "backports/algorithm.h"
 #include "backports/asio.h"
 #include "backports/concepts.h"
+#include "backports/keywords.h"
 #include "engine/idTable/rowMajorSort/RowMajorSort.h"
 #include "util/CancellationHandle.h"
 #include "util/GlobalExecutor.h"
@@ -102,7 +103,9 @@ CPP_concept HasSetParallelism = CPP_requires_ref(HasSetParallelismRequires, T);
 // sorters as the pool has threads (a single sorter with `-j 1`), no thread is
 // left to run the sort and the process deadlocks. So before `asyncPushBlock` is
 // used with the global executor, either the sink must not block on the pool,
-// or the sort has to become non-blocking (see `blockIndirectSortAsync`).
+// or the sort has to become non-blocking (see `blockIndirectSortAsync`). This
+// does not hold for the `RowMajorBlockSorter`, which cannot deadlock this way,
+// see the NOTE there.
 //
 // The sort can be cancelled via the `cancellationHandle`.
 //
@@ -162,6 +165,13 @@ BlockSorter(Comparator,
 // as the memory of its blocks) until it is destroyed. The sorter's memory limit
 // accounts for this memory, see `sortBytesPerRow`.
 //
+// NOTE: Unlike `sortBlockRange`, the sort cannot deadlock against the
+// executor, even if all of its threads are blocked (for example, by the sinks
+// of `asyncPushBlock`, which wait for this sort): all the parallel parts of
+// `sortIdTable` run their tasks also in the calling thread and wait only for
+// the threads of the executor that have actually started (see
+// `runIndexedTasksOnExecutor`). Then the sort is merely serial.
+//
 // NOTE: The `operator()` is never called concurrently: it runs either on the
 // dedicated background thread of the sorter, or in the thread that ends the
 // input phase, after the background thread is done (see
@@ -189,7 +199,7 @@ class RowMajorBlockSorter {
   // Construct from the arguments of the generic `BlockSorter`. The
   // `Comparator` itself is not needed, because the sort uses its
   // `rowMajorKeyColumns` and its `RowMajorCompareId`.
-  RowMajorBlockSorter([[maybe_unused]] const Comparator& comparator,
+  RowMajorBlockSorter(QL_MAYBE_UNUSED const Comparator& comparator,
                       ad_utility::SharedCancellationHandle cancellationHandle)
       : cancellationHandle_{std::move(cancellationHandle)} {}
 

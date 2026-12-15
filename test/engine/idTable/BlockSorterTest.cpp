@@ -23,10 +23,12 @@
 #include "engine/idTable/CompressedExternalIdTable.h"
 #include "engine/idTable/IdTable.h"
 #include "engine/idTable/rowMajorSort/CompareIds.h"
+#include "engine/idTable/rowMajorSort/KeyRows.h"
 #include "index/ConstantsIndexBuilding.h"
 #include "index/ExternalSortFunctors.h"
 #include "util/CancellationHandle.h"
 #include "util/SourceLocation.h"
+#include "util/sampleSort/SampleSort.h"
 
 using ad_utility::BlockSorter;
 using ad_utility::BlockSorterFor;
@@ -251,18 +253,26 @@ TEST(BlockSorter, rowMajorBlockSorterBuffers) {
 }
 
 // Test the memory per row that the sorts of the blocks need in addition to the
-// blocks: for the row-major sort of the triples with their graph (two key rows
-// of 32 bytes and two bytes for the bucket index per row), and not at all for
-// the generic sort.
+// blocks: for the row-major sort of the triples with their graph two key rows
+// (of the four keys) and the bucket index per row, and nothing for the generic
+// sort. The sizes are computed from the types, because they depend on
+// `sizeof(Id)` (see `USE_SPLIT_LAYOUT`) and on whether `[[no_unique_address]]`
+// is honored (see `KeyRow`).
 TEST(BlockSorter, sortBytesPerRow) {
+  using ad_utility::rowMajorSort::KeyRow;
+  using ad_utility::sampleSort::BucketIndex;
   static_assert(NUM_COLS == 4);
+  static_assert(sizeof(KeyRow<4, false>) >= 4 * sizeof(Id));
   using RowMajor = RowMajorBlockSorter<SortByOSP>;
-  EXPECT_EQ(RowMajor::sortBytesPerRow(NUM_COLS), 66u);
-  EXPECT_EQ(hooks::transformationBytesPerRow<RowMajor>(NUM_COLS), 66u);
+  const size_t expected = 2 * sizeof(KeyRow<4, false>) + sizeof(BucketIndex);
+  EXPECT_EQ(RowMajor::sortBytesPerRow(NUM_COLS), expected);
+  EXPECT_EQ(hooks::transformationBytesPerRow<RowMajor>(NUM_COLS), expected);
 
-  // With a payload column, the key rows also carry the index of the row (two
-  // key rows of 40 bytes), and the payload is permuted through the second one.
-  EXPECT_EQ(RowMajor::sortBytesPerRow(NUM_COLS + 1), 82u);
+  // With a payload column, the key rows also carry the index of the row, and
+  // the payload is permuted through the second one.
+  static_assert(sizeof(KeyRow<4, true>) > sizeof(KeyRow<4, false>));
+  EXPECT_EQ(RowMajor::sortBytesPerRow(NUM_COLS + 1),
+            2 * sizeof(KeyRow<4, true>) + sizeof(BucketIndex));
 
   EXPECT_EQ(
       hooks::transformationBytesPerRow<BlockSorter<std::less<>>>(NUM_COLS), 0u);

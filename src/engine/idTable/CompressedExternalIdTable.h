@@ -1313,8 +1313,11 @@ class CompressedExternalIdTableSorter
   //
   // IMPORTANT: The `executor` must not be run by the thread that consumes the
   // sorted output, see `parallelBlockMerge::parallelBlockMergeToRange`. It
-  // must also not be the global pool as long as the blocks are sorted on that
-  // pool, see the second NOTE at `sortBlockRange` in `BlockSorter.h`. The
+  // must also not be the global pool if the blocks are sorted by the generic
+  // `BlockSorter` (on that pool), see the second NOTE at `sortBlockRange` in
+  // `BlockSorter.h`. The `RowMajorBlockSorter` sorts on the `executor`, but
+  // cannot deadlock against it, because its parallel sort also runs in the
+  // calling thread (see the NOTE at `RowMajorBlockSorter`). The
   // execution context behind the `executor` (e.g. a `boost::asio::thread_pool`)
   // has to outlive this sorter, because the sorter holds a strand on the
   // `executor` (for `asyncPushBlock`), whose destructor accesses the context.
