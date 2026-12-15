@@ -718,19 +718,17 @@ bool TurtleParser<T>::rdfLiteralImpl(bool allowMultilineLiterals) {
     return false;
   }
 
-  // Parsing the language tag or the datatype IRI overwrites
-  // `lastParseResult_`, so the literal has to be moved out of it first, and
-  // moved back in if there is neither. Copying it instead would mean an
-  // additional allocation for every single literal in the input.
-  auto literal = std::move(lastParseResult_.getLiteral());
+  // A language tag is added to the literal in place. Parsing the datatype IRI
+  // overwrites `lastParseResult_`, so the literal has to be moved out of it
+  // first. Copying it instead would mean an additional allocation for every
+  // literal with a datatype.
   if (langtag()) {
-    literal.addLanguageTag(lastToken_);
-    lastParseResult_ = std::move(literal);
-  } else if (skip<TurtleTokenId::DoubleCircumflex>() && check(iri())) {
+    lastParseResult_.getLiteral().addLanguageTag(lastToken_);
+  } else if (skip<TurtleTokenId::DoubleCircumflex>()) {
+    auto literal = std::move(lastParseResult_.getLiteral());
+    check(iri());
     literalAndDatatypeToTripleComponentImpl(std::move(literal),
                                             lastParseResult_.getIri());
-  } else {
-    lastParseResult_ = std::move(literal);
   }
 
   // It is okay to neither have a langtag nor an XSD datatype.
