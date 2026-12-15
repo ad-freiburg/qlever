@@ -21,6 +21,7 @@
 #include "./ValuesForTesting.h"
 #include "engine/operation/OptionalJoinWithoutJoinColumns.h"
 #include "util/CancellationHandle.h"
+#include "util/Math.h"
 
 using namespace ad_utility::testing;
 using ::testing::ElementsAreArray;
@@ -366,6 +367,24 @@ TEST(OptionalJoinWithoutJoinColumns, costEstimate) {
   // The cost of a `ValuesForTesting` is its number of rows, the size estimate
   // is 2 * 3 + 1.
   EXPECT_EQ(join.getCostEstimate(), 2u + 3u + 7u);
+}
+
+// Test that the size and cost estimates saturate instead of wrapping around
+// for huge inputs.
+//
+// NOTE: Without saturation, the product of the two size estimates 2^32 wraps
+// around to 0, so the size estimate would be 1 and the cost estimate 3.
+TEST(OptionalJoinWithoutJoinColumns, estimatesSaturate) {
+  auto makeHugeTree = [](const std::string& variable) {
+    auto tree = makeTree(Relation{{variable}, rows({{1}})});
+    auto& values = dynamic_cast<ValuesForTesting&>(*tree->getRootOperation());
+    values.sizeEstimate() = size_t{1} << 32;
+    values.costEstimate() = 1;
+    return tree;
+  };
+  auto join = makeJoin(makeHugeTree("?x"), makeHugeTree("?y"), "?x < ?y");
+  EXPECT_EQ(join.getSizeEstimate(), ad_utility::SATURATED_ESTIMATE);
+  EXPECT_EQ(join.getCostEstimate(), ad_utility::SATURATED_ESTIMATE);
 }
 
 // Test that the children keep the variables of the condition when the parent

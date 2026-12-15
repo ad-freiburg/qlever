@@ -47,7 +47,8 @@ struct Estimates {
 // `right`. Each left row gives at most one row per right row, or a single row
 // with UNDEF if there is no right row. The estimates are those of the Cartesian
 // product, so the size estimate is an upper bound. Like for an `OptionalJoin`,
-// 1 is added, so that the estimate is never 0.
+// 1 is added, so that the estimate is never 0. The size estimate saturates at
+// `ad_utility::SATURATED_ESTIMATE` instead of wrapping around.
 //
 // TODO<ninofrey> Take into account how many pairs the condition removes (see
 // `Filter::getSizeEstimateBeforeLimit`), for the size estimate and the

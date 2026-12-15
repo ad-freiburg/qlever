@@ -15,6 +15,7 @@
 #include "engine/JoinHelpers.h"
 #include "engine/OptionalJoinConditionFilter.h"
 #include "engine/operation/ColumnStrippingHelpers.h"
+#include "util/Math.h"
 
 namespace qlever::optionalJoinWithoutJoinColumns {
 
@@ -50,7 +51,11 @@ Estimates computeEstimates(QueryExecutionTree& left,
                  return tree.getMultiplicity(columnIdx) * factor;
                });
   };
-  return {numLeftRows * numRowsPerLeftRow + 1,
+  // The size estimate saturates, because a product that wraps around can
+  // become arbitrarily small.
+  return {ad_utility::addWithSaturation(ad_utility::multiplyWithSaturation(
+                                            numLeftRows, numRowsPerLeftRow),
+                                        1),
           ::ranges::to_vector(::ranges::views::concat(
               multiplicitiesOf(left, numRowsPerLeftRow),
               multiplicitiesOf(right, std::max(size_t{1}, numLeftRows))))};
@@ -136,8 +141,10 @@ uint64_t OptionalJoinWithoutJoinColumns::getSizeEstimateBeforeLimit() {
 size_t OptionalJoinWithoutJoinColumns::getCostEstimate() {
   // The condition is evaluated on every pair, so the size of the Cartesian
   // product dominates the cost.
-  return left_->getCostEstimate() + right_->getCostEstimate() +
-         getSizeEstimateBeforeLimit();
+  return ad_utility::addWithSaturation(
+      ad_utility::addWithSaturation(left_->getCostEstimate(),
+                                    right_->getCostEstimate()),
+      getSizeEstimateBeforeLimit());
 }
 
 // _____________________________________________________________________________
