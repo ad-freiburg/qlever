@@ -519,7 +519,7 @@ BlockMetadataRanges PrefixRegexExpression::evaluateImpl(
                   Id::makeFromVocabIndex(upperVocabIndex))
             : make<GreaterThanExpression>(
                   Id::makeFromVocabIndex(upperVocabIndex.decremented()));
-    // Case `!STRSTARTS(?var, "prefix")` or `!REGEX(?var, "^prefix")`.
+    // Case `!ql:prefix-match(?var, "prefix")`.
     // Prefilter ?var >= Id(next("prefix)) || ?var < Id("prefix).
     return OrExpression(
                make<LessThanExpression>(
@@ -529,7 +529,8 @@ BlockMetadataRanges PrefixRegexExpression::evaluateImpl(
         .evaluateImpl(index, idRange, blockRange, getTotalComplement);
   }
 
-  // Case `STRSTARTS(?var, "prefix")` or `REGEX(?var, "^prefix")`.
+  // Case `STRSTARTS(?var, "prefix")`, `REGEX(?var, "^prefix")`, or
+  // `ql:prefix-match(?var, "prefix")`.
   // Prefilter ?var > Id(prev("prefix)) && ?var < Id(next("prefix)) for each of
   // the prefixes whose ranges together contain all matching vocab entries
   // (more than one only because of contractions, see

@@ -281,6 +281,49 @@ TEST(RegexExpression, prefixRegexRejectsVocabEntriesById) {
   test("?everything", "^notInVocabC", {T, F, U}, true);
 }
 
+// `STRSTARTS` with a constant prefix rejects vocabulary entries outside the
+// range of the prefix via their `Id` like a prefix `REGEX` (see
+// `GuaranteedPrefix`). Test that the result is still that of the actual
+// `STRSTARTS`, which also matches IRIs and numbers without `STR()`.
+TEST(RegexExpression, strStartsRejectsVocabEntriesById) {
+  auto test = [](std::string var, std::string_view prefix,
+                 const std::vector<Id>& expected, bool childAsStr = false,
+                 source_location l = AD_CURRENT_SOURCE_LOC()) {
+    auto trace = generateLocationTrace(std::move(l), "test");
+    SparqlExpression::Ptr child = variable(std::move(var));
+    if (childAsStr) {
+      child = makeStrExpression(std::move(child));
+    }
+    auto expr = makeStrStartsExpression(
+        std::move(child), literal(absl::StrCat("\"", prefix, "\"")));
+    testWithExplicitResult(*expr, expected);
+  };
+  // ?vocab column is `"Beta", "alpha", "älpha"`.
+  test("?vocab", "Be", {T, F, F});
+  // Case variants lie in the same range, but do not match.
+  test("?vocab", "be", {F, F, F});
+  test("?vocab", "al", {F, T, F}, true);
+  test("?vocab", "äl", {F, F, T});
+  test("?vocab", "0", {F, F, F});
+  test("?vocab", "zzz", {F, F, F}, true);
+
+  // ?mixed column is `1, -0.1, <x>`.
+  for (bool childAsStr : {false, true}) {
+    test("?mixed", "x", {F, F, T}, childAsStr);
+    test("?mixed", "y", {F, F, F}, childAsStr);
+    test("?mixed", "1", {T, F, F}, childAsStr);
+    test("?mixed", "-0.1", {F, T, F}, childAsStr);
+  }
+
+  // ?localVocab column is `"notInVocabA", "notInVocabB", <notInVocabD>`.
+  test("?localVocab", "notInVocabB", {F, T, F});
+  test("?localVocab", "notInVocabD", {F, F, T});
+
+  // ?everything column is `<notInVocabC>, "alpha", UNDEF`.
+  test("?everything", "al", {F, T, U});
+  test("?everything", "notInVocabC", {T, F, U}, true);
+}
+
 // Local vocab entries are never rejected via their `Id`, also not when they
 // share the prefix with entries of the vocabulary.
 TEST(RegexExpression, prefixRegexOnLocalVocabEntries) {
@@ -678,4 +721,33 @@ TEST(RegexExpression, prefixRangeOfContractionsAndMaxByte) {
   expect("ql:prefix-match(?o, \"ቻ\")", V{"\"ቻይና\""});
   expect("!REGEX(?o, \"^ቻ\")",
          V{"\"abc\"", "\"กรุงเทพมหานคร\"", "\"เชียงใหม่\"", "\"ቼ\""});
+}
+
+// A negated `STRSTARTS` or prefix `REGEX` must not drop the blocks within the
+// range of the prefix, as that range also contains values that do not start
+// with the prefix (here the upper-case variants).
+TEST(RegexExpression, negatedPrefixKeepsBlocksWithinRange) {
+  // Enough triples (one per line) that the index has blocks which only contain
+  // values from the range of "abc".
+  std::string kg;
+  for (size_t i = 0; i < 8; ++i) {
+    absl::StrAppend(&kg, "<s", i, "> <p> \"abc", i, "\" .\n");
+    absl::StrAppend(&kg, "<t", i, "> <p> \"ABC", i, "\" .\n");
+  }
+  absl::StrAppend(&kg, "<u> <p> \"xyz\" .\n");
+  std::vector<std::string> expected{"\"xyz\""};
+  for (size_t i = 0; i < 8; ++i) {
+    expected.push_back(absl::StrCat("\"ABC", i, "\""));
+  }
+  ql::ranges::sort(expected);
+  for (std::string_view filter :
+       {"!STRSTARTS(?o, \"abc\")", "!REGEX(?o, \"^abc\")"}) {
+    EXPECT_THAT(filterObjects(kg, filter),
+                ::testing::ElementsAreArray(expected))
+        << filter;
+  }
+  // The non-negated `STRSTARTS` is prefiltered and still finds all matches.
+  EXPECT_THAT(
+      filterObjects(kg, "STRSTARTS(?o, \"ABC\")"),
+      ::testing::ElementsAreArray(expected.begin(), expected.begin() + 8));
 }

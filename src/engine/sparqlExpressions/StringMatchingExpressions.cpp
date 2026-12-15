@@ -15,6 +15,7 @@
 // statically analyzing a single translation unit.
 
 #include "backports/StartsWithAndEndsWith.h"
+#include "engine/sparqlExpressions/GuaranteedPrefix.h"
 #include "engine/sparqlExpressions/LiteralExpression.h"
 #include "engine/sparqlExpressions/NaryExpression.h"
 #include "engine/sparqlExpressions/NaryExpressionImpl.h"
@@ -32,31 +33,54 @@ struct StrStartsImpl {
 
 namespace {
 
+// `STRSTARTS` with a constant prefix exploits it for prefiltering and for
+// rejecting vocabulary entries via their `Id` (see `GuaranteedPrefix`).
 CPP_template(typename NaryOperation)(requires isOperation<NaryOperation>)
 class StrStartsExpressionImpl : public NaryExpression<NaryOperation> {
+ private:
+  using Base = NaryExpression<NaryOperation>;
+  // `std::nullopt` unless the arguments are `?var` or `STR(?var)` and a
+  // constant non-empty literal.
+  std::optional<GuaranteedPrefix> prefix_;
+
  public:
-  using NaryExpression<NaryOperation>::NaryExpression;
+  StrStartsExpressionImpl(SparqlExpression::Ptr child,
+                          SparqlExpression::Ptr prefix)
+      : Base{std::move(child), std::move(prefix)} {
+    const auto& children = this->children();
+    if (auto literal = getLiteralFromLiteralExpression(children[1].get())) {
+      // The `StringValueGetter` also yields the content of an IRI, so IRIs can
+      // match even without `STR()`.
+      prefix_ = GuaranteedPrefix::fromChildOrNullopt(
+          *children[0], std::string{literal->getContent()}, true);
+    }
+  }
+
+  // Evaluate `STRSTARTS` on all values that are not rejected by
+  // `GuaranteedPrefix::evaluateOrNullopt`.
+  ExpressionResult evaluate(EvaluationContext* context) const override {
+    if (!prefix_.has_value()) {
+      return Base::evaluate(context);
+    }
+    // `STR()` does not change the result of the `StringValueGetter`, so it can
+    // be applied to the `Id` directly.
+    auto evaluateOnId = [context, &prefix = prefix_->prefix()](Id id) {
+      auto string = StringValueGetter{}(id, context);
+      return string.has_value() ? StrStartsImpl{}(string.value(), prefix)
+                                : Id::makeUndefined();
+    };
+    auto result = prefix_->evaluateOrNullopt(*this, context, evaluateOnId);
+    return result.has_value() ? std::move(result.value())
+                              : Base::evaluate(context);
+  }
+
   std::vector<PrefilterExprVariablePair> getPrefilterExpressionForMetadata(
       [[maybe_unused]] const LocalVocabContext& context,
-      [[maybe_unused]] bool isNegated) const override {
-    std::vector<PrefilterExprVariablePair> prefilterVec;
-    const auto& children = this->children();
-    AD_CORRECTNESS_CHECK(children.size() == 2);
-
-    auto var = children[0].get()->getVariableOrNullopt();
-    if (!var.has_value()) {
-      return prefilterVec;
+      bool isNegated) const override {
+    if (!prefix_.has_value()) {
+      return {};
     }
-    auto prefixStr = getLiteralFromLiteralExpression(children[1].get());
-    if (!prefixStr.has_value()) {
-      return prefilterVec;
-    }
-
-    prefilterVec.emplace_back(
-        std::make_unique<prefilterExpressions::PrefixRegexExpression>(
-            prefixStr.value()),
-        var.value());
-    return prefilterVec;
+    return prefix_->getPrefilterExpressionForMetadata(isNegated);
   }
 };
 

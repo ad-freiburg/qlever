@@ -598,8 +598,6 @@ TEST(GetPrefilterExpressionFromSparqlExpression,
                        pr(prefixRegex(L("\"de\"")), varX));
   evalAndEqualityCheck(strStartsSprql(L("\"\""), varX));
   evalAndEqualityCheck(strStartsSprql(L("\"someRefStr\""), varX));
-  evalAndEqualityCheck(notSprqlExpr(strStartsSprql(varX, L("\"de\""))),
-                       pr(notExpr(prefixRegex(L("\"de\""))), varX));
   evalAndEqualityCheck(regexSparql(varX, L("\"^prefix\"")),
                        pr(prefixRegex(L("\"prefix\"")), varX));
   // A prefix regex followed by other regex syntax still prefilters on the
@@ -643,14 +641,18 @@ TEST(GetPrefilterExpressionFromSparqlExpression,
   evalAndEqualityCheck(strStartsSprql(strSprql(varX), L("\"Bob\"")));
   evalAndEqualityCheck(regexSparql(strSprql(varX), L("\"^Bob\"")));
   evalAndEqualityCheck(strStartsSprql(strSprql(L("\"\"")), L("\"Bob\"")));
-  // A negated `REGEX` is not prefiltered at all: the range of the prefix is
-  // computed on the PRIMARY level of the collation and hence also contains
-  // values that the regex does not match (e.g. "ÄBC" for the prefix "abc").
-  // Those values satisfy the negated `REGEX`, so their blocks must not be
-  // dropped. See `RegexExpression::getPrefilterExpressionForMetadata`.
+  // A negated `REGEX` or `STRSTARTS` is not prefiltered at all: the range of
+  // the prefix is computed on the PRIMARY level of the collation and hence also
+  // contains values that do not start with the prefix (e.g. "ÄBC" for the
+  // prefix "abc"). Those values satisfy the negated expression, so their blocks
+  // must not be dropped. See
+  // `GuaranteedPrefix::getPrefilterExpressionForMetadata`.
   evalAndEqualityCheck(notSprqlExpr(regexSparql(varX, L("\"^prefix\""))));
+  evalAndEqualityCheck(notSprqlExpr(strStartsSprql(varX, L("\"de\""))));
   // The dedicated `ql:prefix-match` function is prefiltered in the same way as
-  // `STRSTARTS` (note that its argument is a plain prefix, not a regex).
+  // `STRSTARTS` (note that its argument is a plain prefix, not a regex). Unlike
+  // `STRSTARTS`, it is also prefiltered when negated, as it is defined via the
+  // very same range.
   evalAndEqualityCheck(prefixMatchSparql(varX, L("\"prefix\"")),
                        pr(prefixRegex(L("\"prefix\"")), varX));
   evalAndEqualityCheck(notSprqlExpr(prefixMatchSparql(varX, L("\"prefix\""))),
