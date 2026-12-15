@@ -1673,6 +1673,16 @@ TEST(IndexImpl, iriOrderWithoutClosingBracket) {
     EXPECT_LT(getVocabIndex("<x/1>"), getVocabIndex("<x/10>"));
     EXPECT_LT(getVocabIndex("<x/a>"), getVocabIndex("<x/a/b>"));
 
+    // The range of an IRI prefix contains the IRIs whose string starts with
+    // the prefix, so a prefix that ends with `>` matches no IRI.
+    auto numWordsWithPrefix = [&impl](std::string_view prefix) {
+      auto [begin, end] = impl.prefixRanges(prefix).ranges().front();
+      return end.get() - begin.get();
+    };
+    EXPECT_EQ(numWordsWithPrefix("<x/1"), 2);
+    EXPECT_EQ(numWordsWithPrefix("<x/a"), 2);
+    EXPECT_EQ(numWordsWithPrefix("<x/a>"), 0);
+
     // An index without the entry uses the legacy order.
     auto legacyConfig = impl.configurationJson();
     legacyConfig.erase("iris-sorted-without-closing-bracket");
