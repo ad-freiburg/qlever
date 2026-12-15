@@ -140,8 +140,13 @@ class IndexImpl {
   std::vector<WordIndex> blockBoundaries_;
   mutable ad_utility::File textIndexFile_;
 
-  // If false, only PSO and POS permutations are loaded and expected.
+  // If false, only PSO and POS permutations are built. When an index is
+  // loaded, this is set according to `permutationsAvailableOnDisk_`.
   bool loadAllPermutations_ = true;
+  // The permutations that are available on disk for the loaded index (read
+  // from the `permutations` key of its configuration, or from the
+  // `has-all-permutations` key of older indexes). All of them are loaded.
+  std::vector<Permutation::Enum> permutationsAvailableOnDisk_;
 
   // The normal resp. internal permutations that are loaded, in the order of
   // `Permutation::ALL`. Both are set in `createFromOnDiskIndex`, see
@@ -593,9 +598,10 @@ class IndexImpl {
   // Returns a set of [textRecord, term] pairs where the term is contained in
   // the textRecord. The term can be either the wordOrPrefix itself or a word
   // that has wordOrPrefix as a prefix. Returned IdTable has columns:
-  // textRecord, word. Sorted by textRecord. If several blocks have to be
-  // merged, they are sorted using the `sortConfig`, the cancellation handle of
-  // which is also checked once per block.
+  // textRecord, word, score (also if there are no postings). Sorted by
+  // textRecord. If several blocks have to be merged, they are sorted using the
+  // `sortConfig`, the cancellation handle of which is also checked once per
+  // block.
   IdTable getWordPostingsForTerm(
       const std::string& wordOrPrefix,
       const ad_utility::AllocatorWithLimit<Id>& allocator,
@@ -637,6 +643,16 @@ class IndexImpl {
   bool usePatterns() const;
 
   bool& loadAllPermutations();
+
+  // Store the `permutations` that were built in the configuration and write
+  // it.
+  void setPermutationsInConfiguration(
+      const std::vector<Permutation::Enum>& permutations);
+
+  // Store the `permutations` that an index has in its configuration `json`,
+  // also in the format of older versions of QLever.
+  static void writePermutationsToJson(
+      nlohmann::json& json, const std::vector<Permutation::Enum>& permutations);
 
   bool& addHasWordTriples();
 
@@ -727,7 +743,8 @@ class IndexImpl {
     return nofNonLiteralsInTextIndex_;
   }
 
-  bool hasAllPermutations() const { return SPO().isLoaded(); }
+  // Return true iff all six permutations are loaded.
+  bool hasAllPermutations() const;
 
   // Return true iff the `permutation` is loaded.
   bool hasPermutation(Permutation::Enum permutation) const;
