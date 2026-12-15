@@ -228,17 +228,13 @@ Result JoinImpl::computeResult(bool requestLaziness) {
         requestLaziness, std::move(leftRes), rightIndexScan);
   }
 
-  // Restrict an `IndexScan` in the right child to the blocks that can match the
-  // left child. This has to happen between computing the left child and
-  // computing the right child. `makeTreeWithRuntimeJoinFilter` relies on this
-  // restriction of the right child.
-  if (!rightResIfCached) {
-    tryApplyRuntimeJoinFilter(leftRes, singleJoinColumn()[0], right_,
-                              joinVars_.front(), true);
-  }
-
+  // The lazy right child is restricted to the rows that can match the left
+  // child (see `copyPathToStreamedScan`, which relies on this).
   std::shared_ptr<const Result> rightRes =
-      rightResIfCached ? rightResIfCached : right_->getResult(true);
+      rightResIfCached
+          ? rightResIfCached
+          : getLazyResultWithRuntimeJoinFilter(leftRes, singleJoinColumn()[0],
+                                               right_, joinVars_.front(), true);
   checkCancellation();
   if (leftRes->isFullyMaterialized() && rightRes->isFullyMaterialized()) {
     return computeResultForTwoMaterializedInputs(std::move(leftRes),
@@ -1082,17 +1078,21 @@ std::unique_ptr<Operation> JoinImpl::cloneWithNewChildren(
 }
 
 // _____________________________________________________________________________
-std::optional<Operation::TreeAndScanForRuntimeJoinFilter>
-JoinImpl::makeTreeWithRuntimeJoinFilter(const Variable& variable) const {
+std::optional<Operation::TreeWithStreamedScan> JoinImpl::copyPathToStreamedScan(
+    const Variable& variable) const {
   // A join on several columns fully materializes its children.
   if (joinColumns_.size() > 1) {
     return std::nullopt;
   }
-  // Restricting the left child suffices: `computeResult` computes it first and
-  // restricts the right child by it (see the NOTE at
-  // `Operation::makeTreeWithRuntimeJoinFilter`). The right child is only tried
-  // if the left child can't be restricted. A small child is fully materialized
-  // by `computeResult`.
+  // `tryCopyPathToStreamedScan` has checked that this join is sorted on
+  // `variable`, so `variable` is the join variable, and both children are
+  // streamed on it. Only one of them gets the scan for the filter of the
+  // parent: preferably the left child, because `computeResult` computes it
+  // first and then restricts a scan in the right child by it with a filter of
+  // its own (see `getLazyResultWithRuntimeJoinFilter`). So the scans of both
+  // children are restricted. The right child is only tried if the left child
+  // has no streamed scan. A small child is fully materialized by
+  // `computeResult`, which ignores the filter.
   size_t minSize = getRuntimeParameter<
       &RuntimeParameters::lazyIndexScanMaxSizeMaterialization_>();
   qlm::vector<std::shared_ptr<QueryExecutionTree>> children{{left_, right_},
@@ -1101,7 +1101,7 @@ JoinImpl::makeTreeWithRuntimeJoinFilter(const Variable& variable) const {
     if (children.at(i)->getSizeEstimate() < minSize) {
       continue;
     }
-    if (auto result = pushDownRuntimeJoinFilterToChild(variable, children, i)) {
+    if (auto result = copyPathToStreamedScanInChild(variable, children, i)) {
       return result;
     }
   }

@@ -486,10 +486,11 @@ IdTable IndexScan::materializedIndexScan() const {
 Result IndexScan::computeResult(bool requestLaziness) {
   AD_LOG_DEBUG << "IndexScan result computation...\n";
   // A materialized scan ignores the filter, as the join side would have to be
-  // buffered completely. The join side works on its own (see
-  // `RuntimeJoinFilter`).
-  if (auto filter = std::exchange(runtimeJoinFilter_, nullptr);
-      filter && requestLaziness) {
+  // buffered completely. The join side then yields its input unfiltered.
+  auto filter = std::exchange(runtimeJoinFilter_, nullptr);
+  if (filter && !requestLaziness) {
+    filter->disable();
+  } else if (filter) {
     using enum LazyScanRuntimeInfo;
     runtimeInfo().addDetail("runtime-join-filter", true);
     if (auto column = filter->materializedJoinColumn()) {
@@ -984,9 +985,9 @@ std::pair<Result::LazyResult, Result::LazyResult> IndexScan::prefilterTables(
                                   metaBlocks.value().sizeBlockMetadata_)};
   }
 
-  auto filter = makeShared<RuntimeJoinFilter>(std::move(input), joinColumn,
-                                              std::move(metaBlocks.value()),
-                                              filterJoinSide);
+  auto filter =
+      makeRuntimeJoinFilter(std::move(input), joinColumn,
+                            std::move(metaBlocks.value()), filterJoinSide);
   return {RuntimeJoinFilter::joinSide(filter),
           createPrefilteredIndexScanSide(std::move(filter))};
 }
@@ -1001,8 +1002,8 @@ std::shared_ptr<IndexScan> IndexScan::getIfSupportsPrefilteredJoin(
 }
 
 // _____________________________________________________________________________
-std::optional<Operation::TreeAndScanForRuntimeJoinFilter>
-IndexScan::makeTreeWithRuntimeJoinFilter(const Variable& variable) const {
+std::optional<Operation::TreeWithStreamedScan>
+IndexScan::copyPathToStreamedScan(const Variable& variable) const {
   // A scan without variables reads at most one block (but may be sorted on its
   // graph column). Small scans are fully materialized by most joins, which
   // ignores the filter, so don't bother. A scan restricted by another filter
@@ -1012,7 +1013,7 @@ IndexScan::makeTreeWithRuntimeJoinFilter(const Variable& variable) const {
   if (numVariables_ == 0 || runtimeJoinFilter_ || sizeEstimate_ < minSize) {
     return std::nullopt;
   }
-  // `tryMakeTreeWithRuntimeJoinFilter` has checked that this scan is sorted on
+  // `tryCopyPathToStreamedScan` has checked that this scan is sorted on
   // `variable`, so it is the first variable of the scan, by which the blocks
   // can be restricted.
   AD_CORRECTNESS_CHECK(getPermutedTriple()[3 - numVariables_]->getVariable() ==
@@ -1021,7 +1022,30 @@ IndexScan::makeTreeWithRuntimeJoinFilter(const Variable& variable) const {
       _executionContext, cloneImpl());
   auto scan = std::dynamic_pointer_cast<IndexScan>(tree->getRootOperation());
   AD_CORRECTNESS_CHECK(scan != nullptr);
-  return TreeAndScanForRuntimeJoinFilter{std::move(tree), std::move(scan)};
+  return TreeWithStreamedScan{std::move(tree), std::move(scan)};
+}
+
+// _____________________________________________________________________________
+template <typename Input>
+std::shared_ptr<RuntimeJoinFilter> IndexScan::makeRuntimeJoinFilter(
+    Input input, ColumnIndex joinColumn,
+    Permutation::MetadataAndBlocks metaBlocks, bool filterJoinSide) {
+  auto filter = makeShared<RuntimeJoinFilter>(
+      std::move(input), joinColumn, std::move(metaBlocks), filterJoinSide);
+  // The scan outlives the filter, which is only used while the scan or the join
+  // that reads it is computed.
+  filter->setWarningCallback([this](std::string warning) {
+    runtimeInfo().addDetail("runtime-join-filter-disabled", true);
+    addWarning(std::move(warning));
+  });
+  return filter;
+}
+
+// _____________________________________________________________________________
+void IndexScan::disableRuntimeJoinFilterIfPresent() {
+  if (auto filter = std::exchange(runtimeJoinFilter_, nullptr)) {
+    filter->disable();
+  }
 }
 
 // _____________________________________________________________________________
@@ -1033,7 +1057,7 @@ std::shared_ptr<const Result> IndexScan::addRuntimeJoinFilterIfPresent(
   if (!metaBlocks.has_value()) {
     return nullptr;
   }
-  runtimeJoinFilter_ = makeShared<RuntimeJoinFilter>(
+  runtimeJoinFilter_ = makeRuntimeJoinFilter(
       input, joinColumn, std::move(metaBlocks.value()), filterJoinSide);
   // A fully materialized `input` is read by the join as it is, and the scan
   // reads the blocks that match its join column. A lazy `input` can only be

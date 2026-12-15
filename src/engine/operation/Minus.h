@@ -134,7 +134,7 @@ class Minus : public Operation {
   std::unique_ptr<Operation> cloneWithNewChildren(
       qlm::vector<std::shared_ptr<QueryExecutionTree>> children) const override;
 
-  std::optional<TreeAndScanForRuntimeJoinFilter> makeTreeWithRuntimeJoinFilter(
+  std::optional<TreeWithStreamedScan> copyPathToStreamedScan(
       const Variable& variable) const override;
 
   std::optional<std::shared_ptr<QueryExecutionTree>>

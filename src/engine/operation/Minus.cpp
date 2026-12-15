@@ -57,17 +57,17 @@ Result Minus::computeResult(bool requestLaziness) {
   bool lazyJoinIsSupported = _matchedColumns.size() == 1;
 
   auto leftResult = _left->getResult(lazyJoinIsSupported);
-  // Restrict an `IndexScan` in the right child to the blocks that can match the
-  // left child. This has to happen between computing the left child and
-  // computing the right child. `makeTreeWithRuntimeJoinFilter` relies on this
-  // restriction of the right child.
-  if (lazyJoinIsSupported) {
+  // The lazy right child is restricted to the rows that can match the left
+  // child (see `copyPathToStreamedScan`, which relies on this).
+  auto rightResult = [this, lazyJoinIsSupported, &leftResult]() {
+    if (!lazyJoinIsSupported) {
+      return _right->getResult(false);
+    }
     auto leftJoinCol = _matchedColumns.at(0).at(0);
-    tryApplyRuntimeJoinFilter(
+    return getLazyResultWithRuntimeJoinFilter(
         leftResult, leftJoinCol, _right,
         _left->getVariableAndInfoByColumnIndex(leftJoinCol).first, false);
-  }
-  auto rightResult = _right->getResult(lazyJoinIsSupported);
+  }();
 
   if (!leftResult->isFullyMaterialized() ||
       !rightResult->isFullyMaterialized()) {
@@ -427,15 +427,15 @@ Minus::makeTreeWithStrippedColumns(const std::set<Variable>& variables) const {
 }
 
 // _____________________________________________________________________________
-std::optional<Operation::TreeAndScanForRuntimeJoinFilter>
-Minus::makeTreeWithRuntimeJoinFilter(const Variable& variable) const {
+std::optional<Operation::TreeWithStreamedScan> Minus::copyPathToStreamedScan(
+    const Variable& variable) const {
   // Only the rows of the left child determine which rows are in the result.
-  // `computeResult` restricts the right child by the left one (see the NOTE at
-  // `Operation::makeTreeWithRuntimeJoinFilter`). With several join columns,
-  // the left child is fully materialized.
+  // `computeResult` restricts the right child by the left one (as in
+  // `JoinImpl::copyPathToStreamedScan`). With several join columns, the left
+  // child is fully materialized.
   if (_matchedColumns.size() != 1) {
     return std::nullopt;
   }
-  return pushDownRuntimeJoinFilterToChild(variable,
-                                          {{_left, _right}, allocator()}, 0);
+  return copyPathToStreamedScanInChild(variable, {{_left, _right}, allocator()},
+                                       0);
 }

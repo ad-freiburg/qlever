@@ -11,9 +11,11 @@
 #define QLEVER_SRC_ENGINE_OPERATION_RUNTIMEJOINFILTER_H
 
 #include <absl/container/inlined_vector.h>
+#include <absl/functional/any_invocable.h>
 
 #include <memory>
 #include <optional>
+#include <string>
 #include <vector>
 
 #include "engine/Result.h"
@@ -22,16 +24,17 @@
 // The lazy input of a join (the "join side") that restricts an `IndexScan`
 // (the "scan side") to the blocks that can match one of its values in the join
 // column, and vice versa. The scan can be anywhere in the other input of the
-// join, see `Operation::tryApplyRuntimeJoinFilter`.
+// join, see `Operation::getLazyResultWithRuntimeJoinFilter`.
 //
 // Both sides read the input via this class: whichever side needs the next
 // table pulls it from the input, and the table stays buffered until the join
-// side yields it. The join side works without the scan side being consumed (it
-// finds the matching blocks itself, and the scan only reads them). The other
-// way around, a scan side that is consumed far ahead of the join side buffers
-// the input. Therefore, only scans that are consumed in step with the join get
-// a filter (see `Operation::makeTreeWithRuntimeJoinFilter`), and a scan that is
-// computed fully materialized ignores its filter.
+// side yields it. Likewise, the blocks found for the scan stay buffered until
+// the scan side reads them. This is cheap as long as both sides are consumed in
+// step, which `Operation::tryCopyPathToStreamedScan` makes sure of in all cases
+// we know of. If one side is still consumed far ahead of the other, the buffers
+// grow beyond the runtime parameter `runtime-join-filter-max-buffer-size`. The
+// filter is then disabled (see `disable()`), and a warning is logged and added
+// via the callback of `setWarningCallback`. This keeps the memory bounded.
 //
 // NOTE: Both sides must be consumed from the same thread or with proper
 // synchronization between the threads (as given by the lazy joins, which never
@@ -73,8 +76,28 @@ class RuntimeJoinFilter {
   // For the scan: Return the total number of blocks of the scan.
   size_t numBlocksAll() const { return metaBlocks_.sizeBlockMetadata_; }
 
+  // Stop restricting: From now on, the scan reads all its remaining blocks, and
+  // the join side yields all remaining tables of the input. The tables and
+  // blocks that are already buffered are still handed out. This is used when
+  // one side will never be consumed (e.g. because the result of the scan is
+  // read from the cache), and when the buffers grow too large.
+  void disable();
+
+  // Return true if `disable()` has been called and had an effect.
+  bool isDisabled() const { return disabled_; }
+
+  // Set the function that is called with a warning when the buffers grow too
+  // large (see above).
+  void setWarningCallback(absl::AnyInvocable<void(std::string)> addWarning) {
+    addWarning_ = std::move(addWarning);
+  }
+
  private:
   enum struct Status { Running, ScanSideExhausted, BothSidesExhausted };
+
+  // The number of blocks that `nextBlocksForScan` returns at once after
+  // `disable()`, so that the metadata of all blocks isn't copied at once.
+  static constexpr size_t numBlocksPerChunkWhenDisabled = 100;
 
   // The input that yields the tables to be joined with the index scan.
   Result::LazyResult generator_;
@@ -107,6 +130,19 @@ class RuntimeJoinFilter {
   // have been handed out, the following tables of the join side might still
   // match the last of these blocks.
   Status status_ = Status::Running;
+  // See `disable()`.
+  bool disabled_ = false;
+  // The (approximate) memory of the tables in `prefetchedValues_` and the
+  // blocks in `pendingBlocks_`, and the limit for their sum.
+  size_t bytesOfPrefetchedValues_ = 0;
+  size_t bytesOfPendingBlocks_ = 0;
+  size_t maxBytesBuffered_;
+  // See `setWarningCallback`.
+  absl::AnyInvocable<void(std::string)> addWarning_;
+
+  // Disable the filter with a warning if the buffers are larger than
+  // `maxBytesBuffered_`.
+  void disableIfBuffersAreTooLarge();
 
   // Advance `iterator_` to the next non-empty table. For the first such table,
   // set `hasUndef_` to true if its first join column entry is undefined. Set
@@ -123,7 +159,8 @@ class RuntimeJoinFilter {
   // Consume the next non-empty table from the generator and calculate the next
   // matching blocks from the index scan. This function guarantees that after
   // it returns, both `prefetchedValues_` and `pendingBlocks_` contain at least
-  // one element, unless the respective side is exhausted.
+  // one element, unless the respective side is exhausted or the filter is
+  // disabled.
   void fetch();
 };
 

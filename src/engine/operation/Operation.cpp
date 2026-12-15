@@ -1061,24 +1061,21 @@ Operation::pushDownBindToChild(
 }
 
 // _____________________________________________________________________________
-std::optional<Operation::TreeAndScanForRuntimeJoinFilter>
-Operation::tryMakeTreeWithRuntimeJoinFilter(const QueryExecutionTree& tree,
-                                            const Variable& variable) {
+std::optional<Operation::TreeWithStreamedScan>
+Operation::tryCopyPathToStreamedScan(const QueryExecutionTree& tree,
+                                     const Variable& variable) {
   const auto& root = *tree.getRootOperation();
-  // The scan reads its blocks in the order of `variable`, so the subtree has
-  // to be sorted on it as well. Otherwise the join side would have to be
-  // buffered until the subtree is consumed.
+  // The common conditions from the header.
   auto column = tree.getVariableColumnOrNullopt(variable);
   const auto& sortedOn = tree.resultSortedOn();
   bool isSortedOnVariable = column.has_value() && !sortedOn.empty() &&
                             sortedOn.front() == column.value();
-  // With a `LIMIT`, the restricted subtree would yield other rows. A subtree
-  // that was precomputed for a `SERVICE` is not computed again.
   if (!isSortedOnVariable || !root.getLimitOffset().isUnconstrained() ||
-      root.precomputedResultBecauseSiblingOfService_.has_value()) {
+      root.precomputedResultBecauseSiblingOfService_.has_value() ||
+      root.isResultInCache()) {
     return std::nullopt;
   }
-  auto result = root.makeTreeWithRuntimeJoinFilter(variable);
+  auto result = root.copyPathToStreamedScan(variable);
   if (!result.has_value()) {
     return std::nullopt;
   }
@@ -1089,7 +1086,7 @@ Operation::tryMakeTreeWithRuntimeJoinFilter(const QueryExecutionTree& tree,
   AD_CORRECTNESS_CHECK(result->tree_->getVariableColumns() ==
                        tree.getVariableColumns());
   // Each new operation below `newRoot` is the root of a result of this
-  // function, because the overrides of `makeTreeWithRuntimeJoinFilter` rebuild
+  // function, because the overrides of `copyPathToStreamedScan` rebuild
   // their child via this function. So none of the new operations stores its
   // result in the cache.
   newRoot.disableStoringInCache();
@@ -1103,8 +1100,8 @@ Operation::tryMakeTreeWithRuntimeJoinFilter(const QueryExecutionTree& tree,
 }
 
 // _____________________________________________________________________________
-std::optional<Operation::TreeAndScanForRuntimeJoinFilter>
-Operation::pushDownRuntimeJoinFilterToChild(
+std::optional<Operation::TreeWithStreamedScan>
+Operation::copyPathToStreamedScanInChild(
     const Variable& variable,
     qlm::vector<std::shared_ptr<QueryExecutionTree>> children,
     size_t childIndex) const {
@@ -1119,7 +1116,7 @@ Operation::pushDownRuntimeJoinFilterToChild(
   }
   auto& child = children.at(childIndex);
   AD_CORRECTNESS_CHECK(child != nullptr);
-  auto newChild = tryMakeTreeWithRuntimeJoinFilter(*child, variable);
+  auto newChild = tryCopyPathToStreamedScan(*child, variable);
   if (!newChild.has_value()) {
     return std::nullopt;
   }
@@ -1132,7 +1129,7 @@ Operation::pushDownRuntimeJoinFilterToChild(
   // never happens: the new child has the same cache key and columns as the old
   // one, so e.g. `Join` makes the same choices when ordering its children.
   // This check is a safeguard for future overrides. The hidden variables are
-  // hidden by `tryMakeTreeWithRuntimeJoinFilter`.
+  // hidden by `tryCopyPathToStreamedScan`.
   const auto& newRoot = *result->getRootOperation();
   if (newRoot.getInternallyVisibleVariableColumns() !=
           getInternallyVisibleVariableColumns() ||
@@ -1140,30 +1137,30 @@ Operation::pushDownRuntimeJoinFilterToChild(
       !ad_utility::contains(newRoot.getChildren(), newChild->tree_.get())) {
     return std::nullopt;
   }
-  return TreeAndScanForRuntimeJoinFilter{std::move(result),
-                                         std::move(newChild->scan_)};
+  return TreeWithStreamedScan{std::move(result), std::move(newChild->scan_)};
 }
 
 // _____________________________________________________________________________
-bool Operation::tryApplyRuntimeJoinFilter(
+std::shared_ptr<const Result> Operation::getLazyResultWithRuntimeJoinFilter(
     std::shared_ptr<const Result>& left, ColumnIndex leftJoinColumn,
     std::shared_ptr<QueryExecutionTree>& right, const Variable& joinVariable,
     bool filterJoinSide) {
   auto& oldRoot = *right->getRootOperation();
   if (!getRuntimeParameter<&RuntimeParameters::runtimeJoinFilter_>() ||
       oldRoot.runtimeInfo().status_ != RuntimeInformation::Status::notStarted) {
-    return false;
+    return right->getResult(true);
   }
-  auto newRight = tryMakeTreeWithRuntimeJoinFilter(*right, joinVariable);
+  auto newRight = tryCopyPathToStreamedScan(*right, joinVariable);
   if (!newRight.has_value()) {
-    return false;
+    return right->getResult(true);
   }
   // The filter is only added once the tree is final, so it always restricts
   // the scan that is computed.
-  auto newLeft = newRight->scan_->addRuntimeJoinFilterIfPresent(
-      left, leftJoinColumn, filterJoinSide);
+  auto& scan = *newRight->scan_;
+  auto newLeft =
+      scan.addRuntimeJoinFilterIfPresent(left, leftJoinColumn, filterJoinSide);
   if (!newLeft) {
-    return false;
+    return right->getResult(true);
   }
   left = std::move(newLeft);
 
@@ -1175,7 +1172,25 @@ bool Operation::tryApplyRuntimeJoinFilter(
   newRoot._runtimeInfo = oldRoot._runtimeInfo;
   newRoot.createRuntimeInfoFromEstimates(oldRoot._rootRuntimeInfo, true);
   right = std::move(newRight->tree_);
-  return true;
+
+  auto result = right->getResult(true);
+  // A fully materialized result is complete, so the scan won't be read any
+  // more, or has never been read, e.g. because an operation on the path to it
+  // was read from the cache after all (by a race with another query). Then the
+  // filter must not wait for the scan.
+  if (result->isFullyMaterialized()) {
+    scan.disableRuntimeJoinFilterIfPresent();
+  }
+  return result;
+}
+
+// _____________________________________________________________________________
+bool Operation::isResultInCache() const {
+  if (_executionContext->disableCaching()) {
+    return false;
+  }
+  return _executionContext->getQueryTreeCache().cacheContains(
+      {std::string{getCacheKey()}, locatedTriplesState().index_});
 }
 
 // _____________________________________________________________________________

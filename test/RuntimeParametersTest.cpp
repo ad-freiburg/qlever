@@ -214,6 +214,7 @@ TEST(RuntimeParameters, allParametersAreRegistered) {
   check(params.sortInMemoryThreshold_);
   check(params.prefilteredOptionalJoin_);
   check(params.runtimeJoinFilter_);
+  check(params.runtimeJoinFilterMaxBufferSize_);
   check(params.enableMaterializedViewQueryRewrite_);
   check(params.materializedViewPatternMatchNumAssignments_);
   check(params.materializedViewPatternMatchNumReplacementPlans_);

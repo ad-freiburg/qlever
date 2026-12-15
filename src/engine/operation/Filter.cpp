@@ -325,11 +325,11 @@ Filter::makeTreeWithStrippedColumns(
 }
 
 // _____________________________________________________________________________
-std::optional<Operation::TreeAndScanForRuntimeJoinFilter>
-Filter::makeTreeWithRuntimeJoinFilter(const Variable& variable) const {
+std::optional<Operation::TreeWithStreamedScan> Filter::copyPathToStreamedScan(
+    const Variable& variable) const {
   // Not via `cloneWithNewChildren`: its constructor would apply the prefilters
   // again, which replaces the new `IndexScan` by a prefiltered copy.
-  auto newChild = tryMakeTreeWithRuntimeJoinFilter(*_subtree, variable);
+  auto newChild = tryCopyPathToStreamedScan(*_subtree, variable);
   if (!newChild.has_value()) {
     return std::nullopt;
   }
@@ -337,6 +337,5 @@ Filter::makeTreeWithRuntimeJoinFilter(const Variable& variable) const {
       _executionContext,
       std::make_unique<Filter>(_executionContext, std::move(newChild->tree_),
                                _expression, SubtreeIsPrepared{}));
-  return TreeAndScanForRuntimeJoinFilter{std::move(tree),
-                                         std::move(newChild->scan_)};
+  return TreeWithStreamedScan{std::move(tree), std::move(newChild->scan_)};
 }

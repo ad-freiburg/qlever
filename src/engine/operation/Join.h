@@ -94,7 +94,7 @@ class Join : public Operation {
   std::optional<std::shared_ptr<QueryExecutionTree>> makeTreeWithBindColumn(
       const parsedQuery::Bind& bind) const override;
 
-  std::optional<TreeAndScanForRuntimeJoinFilter> makeTreeWithRuntimeJoinFilter(
+  std::optional<TreeWithStreamedScan> copyPathToStreamedScan(
       const Variable& variable) const override;
 };
 

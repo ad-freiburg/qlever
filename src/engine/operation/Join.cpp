@@ -126,7 +126,7 @@ std::optional<std::shared_ptr<QueryExecutionTree>> Join::makeTreeWithBindColumn(
 }
 
 // ____________________________________________________________________________
-std::optional<Operation::TreeAndScanForRuntimeJoinFilter>
-Join::makeTreeWithRuntimeJoinFilter(const Variable& variable) const {
-  return impl_->makeTreeWithRuntimeJoinFilter(variable);
+std::optional<Operation::TreeWithStreamedScan> Join::copyPathToStreamedScan(
+    const Variable& variable) const {
+  return impl_->copyPathToStreamedScan(variable);
 }

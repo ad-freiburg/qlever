@@ -243,6 +243,11 @@ struct RuntimeParameters {
   // input to the blocks that can match (see `RuntimeJoinFilter`).
   Bool runtimeJoinFilter_{true, "runtime-join-filter"};
 
+  // A `RuntimeJoinFilter` whose buffers grow beyond this size is disabled.
+  MemorySizeParameter runtimeJoinFilterMaxBufferSize_{
+      ad_utility::MemorySize::megabytes(500),
+      "runtime-join-filter-max-buffer-size"};
+
   // If set, the query planner checks if suitable materialized views are loaded
   // to substitute more expensive query plans.
   Bool enableMaterializedViewQueryRewrite_{

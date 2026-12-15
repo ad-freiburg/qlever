@@ -48,7 +48,7 @@ class Bind : public Operation {
       qlm::vector<std::shared_ptr<QueryExecutionTree>> children) const override;
 
  private:
-  std::optional<TreeAndScanForRuntimeJoinFilter> makeTreeWithRuntimeJoinFilter(
+  std::optional<TreeWithStreamedScan> copyPathToStreamedScan(
       const Variable& variable) const override;
 
   [[nodiscard]] bool isDeterministicImpl() const override;

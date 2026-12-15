@@ -216,17 +216,30 @@ class IndexScan final : public Operation {
   // match `input` in column `joinColumn` (see `RuntimeJoinFilter`). Return what
   // the join has to read instead of `input`, or `nullptr` if this scan has no
   // blocks (then nothing changes). Only for a scan from
-  // `Operation::tryMakeTreeWithRuntimeJoinFilter` that has not been computed
+  // `Operation::tryCopyPathToStreamedScan` that has not been computed
   // yet. For `filterJoinSide`, see `RuntimeJoinFilter`.
   std::shared_ptr<const Result> addRuntimeJoinFilterIfPresent(
       std::shared_ptr<const Result> input, ColumnIndex joinColumn,
       bool filterJoinSide);
 
+  // Disable the filter of `addRuntimeJoinFilterIfPresent` if this scan hasn't
+  // been computed yet (see `RuntimeJoinFilter::disable`). For a scan that will
+  // never be computed, e.g. because the result of its parent is read from the
+  // cache.
+  void disableRuntimeJoinFilterIfPresent();
+
  private:
   // Return a copy of this scan if `variable` is the variable the scan is
-  // sorted on (see `Operation::makeTreeWithRuntimeJoinFilter`).
-  std::optional<TreeAndScanForRuntimeJoinFilter> makeTreeWithRuntimeJoinFilter(
+  // sorted on (see `Operation::copyPathToStreamedScan`).
+  std::optional<TreeWithStreamedScan> copyPathToStreamedScan(
       const Variable& variable) const override;
+
+  // Create a `RuntimeJoinFilter` whose warnings are added to this scan.
+  // `Input` is a `Result::LazyResult` or a `std::shared_ptr<const Result>`.
+  template <typename Input>
+  std::shared_ptr<RuntimeJoinFilter> makeRuntimeJoinFilter(
+      Input input, ColumnIndex joinColumn,
+      Permutation::MetadataAndBlocks metaBlocks, bool filterJoinSide);
 
   // Which parts of the runtime info a lazy scan keeps up to date. A scan that
   // is consumed via `Operation::getResult` only updates its block statistics
