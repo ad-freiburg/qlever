@@ -51,12 +51,13 @@ std::optional<char> findFirstUnsupportedFlag(std::string_view flags) {
 // Return true iff `regex` or any of its subexpressions is one of the zero-width
 // word-boundary assertions `\b` or `\B`.
 //
-// Such regexes have to be excluded, because `PossibleMatchRange` walks the DFA
-// byte by byte without keeping track of whether the previous byte was a word
-// character, and therefore reports bounds that are simply wrong. For example
-// for
+// NOTE: Such regexes have to be excluded, because whether these assertions hold
+// at the end of a match depends on the character after the match, which the
+// bounds of `PossibleMatchRange` do not take into account. For example, for
 // `^(?:a|\b)` it reports the range ["a", "a"], although that regex also matches
-// "b" (via the empty match of `\b` at the very beginning).
+// "b" (via the empty match of `\b` at the very beginning). The bounds can also
+// be wrong for a word boundary in the middle of a regex (for `^ab\B(?:a)*?`
+// both bounds are "ab", although the regex matches "aba" in full).
 bool containsWordBoundary(re2::Regexp* regex) {
   if (regex->op() == re2::kRegexpWordBoundary ||
       regex->op() == re2::kRegexpNoWordBoundary) {
@@ -104,12 +105,20 @@ std::string getLiteralPrefixOfRegex(std::string_view regex) {
     return "";
   }
 
-  // `PossibleMatchRange` computes bounds such that every matched string `s`
-  // satisfies `lower <= s <= upper`. Every such `s` then has to start with the
-  // longest common prefix `p` of the two bounds: if `s` deviated from `p` at
-  // some position, then `s` would be smaller than `lower` (if it is smaller at
-  // that position, or ends before it) or larger than `upper` (if it is larger
-  // at that position), because both bounds start with `p`.
+  // `PossibleMatchRange` computes bounds such that every string `m` that the
+  // regex matches in full satisfies `lower <= m <= upper`. Every such `m` then
+  // has to start with the longest common prefix `p` of the two bounds: if `m`
+  // deviated from `p` at some position, then `m` would be smaller than `lower`
+  // (if it is smaller at that position, or ends before it) or larger than
+  // `upper` (if it is larger at that position), because both bounds start with
+  // `p`.
+  //
+  // NOTE: `REGEX` also matches a string `s` of which only a part `m` matches,
+  // and the bounds do not hold for such an `s` (for `^abc` both bounds are
+  // "abc", but "abcd" is matched as well). The prefix `p` holds nevertheless:
+  // the regex is anchored, so `m` is a prefix of `s`, and `m` on its own is
+  // matched in full (only the word-boundary assertions excluded above can hold
+  // before the next character of `s`, but not at the end of `m`).
   std::string lower;
   std::string upper;
 

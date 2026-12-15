@@ -222,3 +222,22 @@ TEST(Describe, clone) {
   EXPECT_THAT(describe, IsDeepCopy(*clone));
   EXPECT_EQ(clone->getDescriptor(), describe.getDescriptor());
 }
+
+// Test that `DESCRIBE` throws for an index without SPO and SOP, because it
+// would have to sort the complete index by the subject.
+TEST(Describe, onlyPsoAndPos) {
+  TestIndexConfig config{"<s> <p> <o> ."};
+  config.usePatterns = false;
+  config.loadAllPermutations = false;
+  auto* qec = getQec(std::move(config));
+  parsedQuery::Describe parsedDescribe{
+      {}, {}, parsedQuery::Subquery{qec->getAllocator()}};
+  parsedDescribe.resources_.push_back(TripleComponent::Iri::fromIriref("<s>"));
+  Describe describe{qec,
+                    ad_utility::makeExecutionTree<NeutralElementOperation>(qec),
+                    parsedDescribe};
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      describe.computeResultOnlyForTesting(),
+      ::testing::HasSubstr("DESCRIBE is not supported for an index without a "
+                           "permutation that starts with the subject"));
+}

@@ -135,26 +135,36 @@ class RegexExpression : public RegexExpressionBase {
     const bool childIsStrExpression = info.childIsStrExpression_;
 
     const auto& vocab = context->_qec.getIndex().getVocab();
-    // The prefix ranges are computed via the collation, which only guarantees
-    // that they contain every entry that starts with the shortened prefix (see
-    // `removeTrailingPartialContraction`).
-    std::string_view prefix =
-        vocab.getLocaleManager().removeTrailingPartialContraction(info.prefix_);
-    auto literalRange = vocab.prefixRanges(absl::StrCat("\"", prefix));
-    auto iriRange = vocab.prefixRanges(absl::StrCat("<", prefix));
+    // Because of contractions, the prefix range of a single prefix may miss
+    // entries that start with it, so use the union of the ranges of all the
+    // covering prefixes (see `getPrefixesCoveringExtensions`).
+    using PrefixRanges = std::decay_t<decltype(vocab)>::PrefixRanges;
+    std::vector<PrefixRanges> literalRanges;
+    std::vector<PrefixRanges> iriRanges;
+    for (const auto& prefix :
+         vocab.getLocaleManager().getPrefixesCoveringExtensions(info.prefix_)) {
+      literalRanges.push_back(vocab.prefixRanges(absl::StrCat("\"", prefix)));
+      iriRanges.push_back(vocab.prefixRanges(absl::StrCat("<", prefix)));
+    }
+    auto isInNone = [](const std::vector<PrefixRanges>& ranges,
+                       VocabIndex index) {
+      return ql::ranges::none_of(ranges, [index](const PrefixRanges& range) {
+        return range.contain(index);
+      });
+    };
     // Without `STR()`, the regex yields UNDEF (not `false`) for an IRI.
-    auto isOutsideOfPrefixRange = [&vocab, &literalRange, &iriRange,
-                                   childIsStrExpression](Id id) {
+    auto isOutsideOfPrefixRange = [&vocab, &literalRanges, &iriRanges,
+                                   &isInNone, childIsStrExpression](Id id) {
       // TODO<RobinTF> Handle encoded IRIs more efficiently
       if (id.getDatatype() != Datatype::VocabIndex) {
         return false;
       }
       auto index = id.getVocabIndex();
       if (vocab.isLiteral(index)) {
-        return !literalRange.contain(index);
+        return isInNone(literalRanges, index);
       }
       return childIsStrExpression && vocab.isIri(index) &&
-             !iriRange.contain(index);
+             isInNone(iriRanges, index);
     };
 
     // The same value getters as in `StringExpressionImpl`.

@@ -49,7 +49,7 @@ void ensureIsValidRegex(std::string_view regex);
 // prefix can be proven; this needs no special handling by the caller, as every
 // string trivially starts with the empty prefix.
 //
-// This is used for prefiltering: a `REGEX` filter can never match a value that
+// This is meant for prefiltering: a `REGEX` filter can never match a value that
 // does not start with the prefix, so blocks that only contain values outside of
 // the range of the prefix can be skipped. The actual regex is always evaluated
 // on the remaining values afterwards. A prefix that is shorter than the

@@ -64,9 +64,10 @@ size_t numBytesOfUtf8Character(unsigned char lead);
 // Return `str` without a trailing UTF-8 character that is cut off in the
 // middle, that is, the longest prefix of `str` that consists of complete
 // characters only. In particular `str` is returned unchanged if it already ends
-// at a character boundary. Note that only the last character is inspected, so
-// malformed byte sequences earlier in `str` are not detected. This function
-// does not depend on ICU.
+// at a character boundary. This function does not depend on ICU.
+//
+// NOTE: Only the last character is inspected, so malformed byte sequences
+// earlier in `str` are not detected.
 std::string_view removeTrailingIncompleteUtf8Character(std::string_view str);
 
 // Convert a UTF-8 string to lowercase. `localeName` is the ICU locale name used

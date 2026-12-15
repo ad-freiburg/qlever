@@ -150,8 +150,9 @@ std::string_view removeTrailingIncompleteUtf8Character(std::string_view str) {
   size_t numBytesPresent =
       static_cast<size_t>(lastLeadByte - reversed.begin()) + 1;
   auto lead = static_cast<unsigned char>(*lastLeadByte);
-  // Note that `numBytesOfUtf8Character` returns 0 for an invalid lead byte, in
-  // which case the incomplete character is removed as well.
+  // Keep `str` if its last character is complete, otherwise remove that
+  // character (`numBytesOfUtf8Character` returns 0 for an invalid lead byte,
+  // which is hence removed as well).
   return numBytesPresent == numBytesOfUtf8Character(lead)
              ? str
              : str.substr(0, str.size() - numBytesPresent);
