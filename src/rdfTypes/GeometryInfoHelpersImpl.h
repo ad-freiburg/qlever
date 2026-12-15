@@ -594,7 +594,13 @@ struct CoordinateFromGeoPointOrWktVisitor {
     auto projFunc = [](const Point<double>& p, CRSType sourceCrs) {
       return projectToCRS(p, sourceCrs, defaultCrs);
     };
-    auto point = pointFromWKTProj<double>(c, &c, projFunc, crsType);
+
+    try {
+      auto point = pointFromWKTProj<double>(c, &c, projFunc, crsType, true);
+    } catch (...) {
+      return std::numeric_limits<double>::quiet_NaN();
+    }
+
     // `POINT EMPTY` yields a point with sentinel coordinates.
     if (point.empty()) {
       return std::numeric_limits<double>::quiet_NaN();
