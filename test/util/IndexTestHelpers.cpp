@@ -8,7 +8,6 @@
 #include <absl/strings/str_cat.h>
 
 #include <array>
-#include <boost/asio/thread_pool.hpp>
 #include <memory>
 #include <utility>
 
@@ -29,6 +28,7 @@
 #include "util/Algorithm.h"
 #include "util/FilesystemHelpers.h"
 #include "util/ProgressBar.h"
+#include "util/ThreadPool.h"
 
 using qlever::TextScoringMetric;
 namespace ad_utility::testing {
@@ -38,14 +38,14 @@ qlever::Executor singleThreadExecutor() {
   // Deliberately never destroyed (like the global thread pool, see
   // `util/GlobalExecutor.h`), such that it outlives the static
   // `QueryExecutionContext`s of `getQec` that refer to it.
-  static absl::NoDestructor<boost::asio::thread_pool> pool{1};
+  static absl::NoDestructor<qlever::ThreadPool> pool{1};
   return pool->get_executor();
 }
 
 // ______________________________________________________________
 qlever::Executor multiThreadExecutor() {
   // Deliberately never destroyed, see `singleThreadExecutor` above.
-  static absl::NoDestructor<boost::asio::thread_pool> pool{4};
+  static absl::NoDestructor<qlever::ThreadPool> pool{4};
   return pool->get_executor();
 }
 

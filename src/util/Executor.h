@@ -11,10 +11,7 @@
 #ifndef QLEVER_SRC_UTIL_EXECUTOR_H
 #define QLEVER_SRC_UTIL_EXECUTOR_H
 
-#include <boost/asio/io_context.hpp>
 #include <boost/asio/strand.hpp>
-#include <boost/asio/thread_pool.hpp>
-#include <boost/system/system_error.hpp>
 #include <cstddef>
 #include <type_traits>
 #include <utility>
@@ -24,7 +21,7 @@
 namespace qlever {
 
 // The type-erased ability to run the ready handlers of an execution context
-// (e.g. a `boost::asio::thread_pool`) in the calling thread, see
+// (e.g. a `qlever::ThreadPool`) in the calling thread, see
 // `Executor::poll_one`. The `context_` is a non-owning pointer, which the two
 // functions receive as their argument. Like for the asio executors themselves,
 // the execution context has to outlive all the pollers that refer to it.
@@ -43,12 +40,19 @@ struct ContextPoller {
 // `static ContextPoller get(const E&)`. The primary template has no members, so
 // all other executor types are rejected by the constructor of
 // `qlever::Executor`.
+//
+// NOTE: The executors of `boost::asio::thread_pool` and
+// `boost::asio::io_context` are deliberately not pollable. The former has no
+// public function for polling, and both of them don't fully support polling
+// from inside a handler. Use a `qlever::ThreadPool` instead, which explains the
+// details.
 template <typename E, typename = void>
 struct GetContextPoller {};
 
 // Executors that provide their poller themselves via a member function
 // `poller()`, in particular `qlever::Executor` itself and QLever's own
-// executors (e.g. `ad_utility::FairShareExecutor` and
+// executors (e.g. those of `qlever::ThreadPool`,
+// `ad_utility::FairShareExecutor`, and
 // `ad_utility::ConcurrencyLimitedExecutor`).
 template <typename E>
 struct GetContextPoller<
@@ -56,108 +60,6 @@ struct GetContextPoller<
            decltype(std::declval<const E&>().poller()), ContextPoller>>> {
   static ContextPoller get(const E& executor) { return executor.poller(); }
 };
-
-namespace executorDetail {
-// Run at most one ready handler of the `scheduler`, which implements both the
-// `boost::asio::thread_pool` and the `boost::asio::io_context`, in the calling
-// thread.
-//
-// NOTE: The `scheduler` supports nested calls of `poll_one` from inside a
-// handler that it runs, but only partially. A handler that runs on a thread of
-// the `scheduler` doesn't hand the operations that it posts to the
-// `scheduler` right away, but collects them (in some cases, see below) in a
-// private queue of its thread, together with their count of outstanding work,
-// both of which reach the `scheduler` only once the handler returns. A nested
-// `poll_one` of a `scheduler` with a single thread (in particular a
-// `thread_pool` with a single thread) moves the operations of that queue, but
-// not their count, so the `scheduler` would count each of them as finished
-// without ever having counted it as started. Once its count of outstanding
-// work drops to zero, the `scheduler` stops for good (and with it the
-// `thread_pool`). A `scheduler` with several threads only collects the
-// continuations of the handler (e.g. operations that are passed to
-// `boost::asio::defer`), and doesn't move them at all, so the nested
-// `poll_one` would never see them. We therefore hand both the private
-// operations and their count to the `scheduler` before polling it.
-inline size_t pollOneScheduler(boost::asio::detail::scheduler& scheduler) {
-  namespace detail = boost::asio::detail;
-  // NOTE: This is `scheduler::thread_call_stack`, which is not accessible.
-  using ThreadCallStack =
-      detail::call_stack<detail::thread_context, detail::thread_info_base>;
-  if (auto* outer = static_cast<detail::scheduler_thread_info*>(
-          ThreadCallStack::contains(&scheduler))) {
-    for (; outer->private_outstanding_work > 0;
-         --outer->private_outstanding_work) {
-      scheduler.work_started();
-    }
-    // NOTE: For a `scheduler` with a single thread, this puts the operations
-    // back into the private queue, from where the `poll_one` below moves them.
-    detail::op_queue<detail::scheduler_operation> operations;
-    operations.push(outer->private_op_queue);
-    scheduler.post_deferred_completions(operations);
-  }
-  boost::system::error_code errorCode;
-  size_t numHandlers = scheduler.poll_one(errorCode);
-  if (errorCode) {
-    throw boost::system::system_error{errorCode};
-  }
-  return numHandlers;
-}
-
-// Return the execution context of an asio executor.
-template <typename E>
-auto& contextOf(const E& executor) {
-#if BOOST_VERSION >= 107400
-  return boost::asio::query(executor, boost::asio::execution::context);
-#else
-  return executor.context();
-#endif
-}
-
-// The `GetContextPoller` for the executors of the asio execution context
-// `Context`, which is a `boost::asio::thread_pool` or a
-// `boost::asio::io_context`. Both are implemented by a `scheduler`, which is a
-// service of the context (`boost::asio::thread_pool` has no public
-// `poll_one()`, so we poll the `scheduler` directly, see `pollOneScheduler`).
-template <typename Context>
-struct ContextPollerOfAsioContext {
-  static_assert(std::is_same_v<boost::asio::detail::io_context_impl,
-                               boost::asio::detail::scheduler>);
-  template <typename E>
-  static ContextPoller get(const E& executor) {
-    Context& context = contextOf(executor);
-    return {&context,
-            [](void* ctx) {
-              return pollOneScheduler(
-                  boost::asio::use_service<boost::asio::detail::scheduler>(
-                      *static_cast<Context*>(ctx)));
-            },
-            [](void* ctx) {
-              return static_cast<Context*>(ctx)
-                  ->get_executor()
-                  .running_in_this_thread();
-            }};
-  }
-};
-}  // namespace executorDetail
-
-// The executors of `boost::asio::thread_pool` and `boost::asio::io_context`.
-#if BOOST_VERSION >= 107400
-template <typename Allocator, auto Bits>
-struct GetContextPoller<
-    boost::asio::thread_pool::basic_executor_type<Allocator, Bits>>
-    : executorDetail::ContextPollerOfAsioContext<boost::asio::thread_pool> {};
-template <typename Allocator, auto Bits>
-struct GetContextPoller<
-    boost::asio::io_context::basic_executor_type<Allocator, Bits>>
-    : executorDetail::ContextPollerOfAsioContext<boost::asio::io_context> {};
-#else
-template <>
-struct GetContextPoller<boost::asio::thread_pool::executor_type>
-    : executorDetail::ContextPollerOfAsioContext<boost::asio::thread_pool> {};
-template <>
-struct GetContextPoller<boost::asio::io_context::executor_type>
-    : executorDetail::ContextPollerOfAsioContext<boost::asio::io_context> {};
-#endif
 
 // A strand is pollable if its inner executor is. Polling runs the handlers of
 // the context of the inner executor (not only those of the strand), and a

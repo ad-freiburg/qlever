@@ -450,7 +450,8 @@ class Qlever : public ad_utility::NoCopyNoMove {
   // `util/WaitOnExecutor.h`).
   explicit Qlever(const EngineConfig& config, bool skipLoading = false);
 
-  // Same as above, but the parallel work runs on the `executor`, which must
+  // Same as above, but the parallel work runs on the `executor` (typically
+  // that of a `qlever::ThreadPool`, see `util/ThreadPool.h`), which must
   // have `executorNumThreads` threads (an executor can't be asked for its
   // number of threads). At most that many tasks of this instance are handed
   // to the `executor` at the same time. With a smaller number, threads of the

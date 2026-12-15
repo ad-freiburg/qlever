@@ -11,16 +11,16 @@
 
 #include <algorithm>
 #include <atomic>
-#include <boost/asio/io_context.hpp>
 #include <boost/asio/post.hpp>
-#include <boost/asio/thread_pool.hpp>
 #include <boost/asio/use_future.hpp>
 #include <chrono>
 #include <cstdint>
 #include <future>
 #include <thread>
 
+#include "util/ExecutorTestHelpers.h"
 #include "util/FairShareExecutor.h"
+#include "util/ThreadPool.h"
 #include "util/Timer.h"
 #include "util/jthread.h"
 
@@ -106,7 +106,7 @@ struct Feeder {
 
 // Test that a single client without a limit gets all the slots.
 TEST(FairShareExecutor, singleClientIsWorkConserving) {
-  boost::asio::thread_pool pool{8};
+  qlever::ThreadPool pool{8};
   auto scheduler = std::make_shared<FairScheduler>(pool.get_executor(), 4);
   qlever::Executor executor = FairShareExecutor{
       scheduler, FairScheduler::makeClient(FairShareClass::Foreground)};
@@ -116,7 +116,7 @@ TEST(FairShareExecutor, singleClientIsWorkConserving) {
 
 // Test that the limit of a client is respected.
 TEST(FairShareExecutor, maxConcurrencyOfClient) {
-  boost::asio::thread_pool pool{8};
+  qlever::ThreadPool pool{8};
   auto scheduler = std::make_shared<FairScheduler>(pool.get_executor(), 8);
   qlever::Executor root = FairShareExecutor{
       scheduler, FairScheduler::makeClient(FairShareClass::Background)};
@@ -137,8 +137,8 @@ TEST(FairShareExecutor, maxConcurrencyOfClient) {
 // all tasks are queued, so that neither class runs alone at the start.
 #ifndef _QLEVER_NO_TIMING_TESTS
 TEST(FairShareExecutor, sharesOfClasses) {
-  boost::asio::io_context ctx;
-  auto scheduler = std::make_shared<FairScheduler>(ctx.get_executor(), 1);
+  qlever::ThreadPool pool{0};
+  auto scheduler = std::make_shared<FairScheduler>(pool.get_executor(), 1);
   scheduler->setShare(FairShareClass::Background, 0.25);
   scheduler->setShare(FairShareClass::Foreground, 0.75);
   qlever::Executor background = FairShareExecutor{
@@ -166,7 +166,9 @@ TEST(FairShareExecutor, sharesOfClasses) {
     feed(q, foregroundRunTime);
   }
   {
-    ad_utility::JThread worker{[&ctx]() { ctx.run(); }};
+    ad_utility::JThread worker{[&pool]() {
+      ad_utility::testing::runReadyHandlers(pool.get_executor());
+    }};
     std::this_thread::sleep_for(1s);
     stop = true;
   }  // `worker` joins here.
@@ -182,7 +184,7 @@ TEST(FairShareExecutor, sharesOfClasses) {
 // Test that the background class gets all the threads if it is the only one
 // with work.
 TEST(FairShareExecutor, idleClassLeavesItsShareToOthers) {
-  boost::asio::thread_pool pool{4};
+  qlever::ThreadPool pool{4};
   auto scheduler = std::make_shared<FairScheduler>(pool.get_executor(), 4);
   scheduler->setShare(FairShareClass::Background, 0.1);
   scheduler->setShare(FairShareClass::Foreground, 0.9);
@@ -196,7 +198,7 @@ TEST(FairShareExecutor, idleClassLeavesItsShareToOthers) {
 // scheduler, which runs at most `numSlots` tasks at the same time, and from
 // which clients of other classes can be derived.
 TEST(FairShareExecutor, makeFairShareExecutor) {
-  boost::asio::thread_pool pool{8};
+  qlever::ThreadPool pool{8};
   auto executor = makeFairShareExecutor(pool.get_executor(), 3);
   EXPECT_NE(executor.target<FairShareExecutor>(), nullptr);
   EXPECT_EQ(runAndWait(executor, 32, 3), 3u);
@@ -229,7 +231,7 @@ TEST(FairShareExecutor, makeFairShareExecutor) {
 // Test that executors that are not `FairShareExecutor`s fall back to a
 // concurrency limit.
 TEST(FairShareExecutor, fallbackForOtherExecutors) {
-  boost::asio::thread_pool pool{8};
+  qlever::ThreadPool pool{8};
   auto limited = makeFairShareClientExecutor(pool.get_executor(),
                                              FairShareClass::Foreground, 3);
   EXPECT_EQ(runAndWait(limited, 32, 3), 3u);
@@ -243,7 +245,7 @@ TEST(FairShareExecutor, fallbackForOtherExecutors) {
 // whose clients are at their limits, are skipped in favor of a client that
 // may run.
 TEST(FairShareExecutor, clientsAtTheirLimitAreSkipped) {
-  boost::asio::thread_pool pool{3};
+  qlever::ThreadPool pool{3};
   auto scheduler = std::make_shared<FairScheduler>(pool.get_executor(), 3);
   auto makeExecutor = [&scheduler](FairShareClass fairShareClass,
                                    size_t maxConcurrency) {
@@ -296,21 +298,22 @@ TEST(FairShareExecutor, clientsAtTheirLimitAreSkipped) {
 // next task runs, and that the exception propagates out of the underlying
 // executor.
 TEST(FairShareExecutor, throwingTaskReleasesItsSlot) {
-  boost::asio::io_context ctx;
-  auto executor = makeFairShareExecutor(ctx.get_executor(), 1);
+  qlever::ThreadPool pool{0};
+  auto executor = makeFairShareExecutor(pool.get_executor(), 1);
   bool secondHasRun = false;
   boost::asio::post(executor, []() { throw std::runtime_error{"expected"}; });
   boost::asio::post(executor, [&secondHasRun]() { secondHasRun = true; });
-  EXPECT_THROW(ctx.run(), std::runtime_error);
+  EXPECT_THROW(ad_utility::testing::runReadyHandlers(pool.get_executor()),
+               std::runtime_error);
   EXPECT_FALSE(secondHasRun);
-  ctx.run();
+  ad_utility::testing::runReadyHandlers(pool.get_executor());
   EXPECT_TRUE(secondHasRun);
 }
 
 // Test that `setFairShare` sets the share on the scheduler of a
 // `FairShareExecutor`, and does nothing for other executors.
 TEST(FairShareExecutor, setFairShare) {
-  boost::asio::thread_pool pool{1};
+  qlever::ThreadPool pool{1};
   auto fair = makeFairShareExecutor(pool.get_executor(), 1);
   EXPECT_NO_THROW(setFairShare(fair, FairShareClass::Foreground, 0.5));
   // The share is checked by the scheduler, so the call reached it.
@@ -322,7 +325,7 @@ TEST(FairShareExecutor, setFairShare) {
 
 // Test that invalid arguments are rejected.
 TEST(FairShareExecutor, invalidArguments) {
-  boost::asio::thread_pool pool{1};
+  qlever::ThreadPool pool{1};
   EXPECT_ANY_THROW(FairScheduler(qlever::Executor{}, 1));
   EXPECT_ANY_THROW(FairScheduler(pool.get_executor(), 0));
   auto scheduler = std::make_shared<FairScheduler>(pool.get_executor(), 1);

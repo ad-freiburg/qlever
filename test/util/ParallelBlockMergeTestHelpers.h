@@ -33,7 +33,6 @@
 #ifndef QLEVER_REDUCED_FEATURE_SET_FOR_CPP17
 #include <atomic>
 #include <boost/asio/awaitable.hpp>
-#include <boost/asio/thread_pool.hpp>
 #include <boost/asio/use_awaitable.hpp>
 #include <exception>
 #include <future>
@@ -45,6 +44,7 @@
 #include "util/AsioHelpers.h"
 #include "util/Executor.h"
 #include "util/NoCopyNoMove.h"
+#include "util/ThreadPool.h"
 #include "util/parallelBlockMerge/BlockSinkPolicy.h"
 #include "util/parallelBlockMerge/BlockStorage.h"
 #endif  // QLEVER_REDUCED_FEATURE_SET_FOR_CPP17
@@ -197,7 +197,7 @@ namespace net = boost::asio;
 // as long as there is no work, and the pool is stopped and joined by the
 // destructor of the function-local static at the end of the process.
 inline qlever::Executor sharedTestExecutor() {
-  static net::thread_pool pool{
+  static qlever::ThreadPool pool{
       ad_utility::parallelBlockMerge::defaultMergeParallelism()};
   return pool.get_executor();
 }

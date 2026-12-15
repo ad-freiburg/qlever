@@ -12,11 +12,11 @@
 #include <absl/strings/str_cat.h>
 
 #include <algorithm>
-#include <boost/asio/thread_pool.hpp>
 #include <mutex>
 #include <thread>
 
 #include "util/Exception.h"
+#include "util/ThreadPool.h"
 
 namespace ad_utility {
 
@@ -85,7 +85,7 @@ qlever::Executor globalExecutor() {
   // NOTE: The initialization of a function-local static is thread-safe, so the
   // lambda (and with it the marking of the configuration as final) runs exactly
   // once.
-  static boost::asio::thread_pool pool{[]() {
+  static qlever::ThreadPool pool{[]() {
     auto& conf = config();
     std::lock_guard lock{conf.mutex_};
     conf.poolWasCreated_ = true;

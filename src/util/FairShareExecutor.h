@@ -52,7 +52,7 @@ enum class FairShareClass { Foreground = 0, Background = 1 };
 QLEVER_ENUM_SIZE(FairShareClass, 2);
 
 // A scheduler that runs the tasks of several clients on the threads of an
-// underlying executor (typically a `boost::asio::thread_pool`).
+// underlying executor (typically a `qlever::ThreadPool`).
 //
 // - A client is a source of tasks, for example a single query (see
 //   `makeClient`). It may have a limit on the number of its tasks that run at

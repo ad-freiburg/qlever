@@ -16,8 +16,6 @@
 #include <array>
 #include <atomic>
 #include <boost/asio/co_spawn.hpp>
-#include <boost/asio/io_context.hpp>
-#include <boost/asio/thread_pool.hpp>
 #include <boost/asio/use_future.hpp>
 #include <cstddef>
 #include <cstdint>
@@ -41,6 +39,7 @@
 #include "engine/idTable/IdTable.h"
 #include "global/Id.h"
 #include "util/EnumSize.h"
+#include "util/ThreadPool.h"
 #include "util/blockSort/BlockIndirectSort.h"
 
 // The tests of this file are organized around one fuzzer per element type
@@ -61,8 +60,8 @@ using namespace ad_utility::blockSort::detail;
 
 // The thread pool shared by all tests.
 constexpr uint32_t numPoolThreads = 8;
-boost::asio::thread_pool& threadPool() {
-  static boost::asio::thread_pool pool{numPoolThreads};
+qlever::ThreadPool& threadPool() {
+  static qlever::ThreadPool pool{numPoolThreads};
   return pool;
 }
 
@@ -405,7 +404,7 @@ TEST(BlockIndirectSort, defaultParameters) {
 // Without parallelism, the sort runs in the calling thread and never uses the
 // executor, so it also works with an executor that no thread runs.
 TEST(BlockIndirectSort, singleThreadRunsInCallingThread) {
-  net::io_context notRunning;
+  qlever::ThreadPool notRunning{0};
   std::vector<Key> keys(100'000);
   std::iota(keys.begin(), keys.end(), Key{0});
   auto values = Uint32Values::fromKeys(keys);
@@ -423,7 +422,7 @@ TEST(BlockIndirectSort, singleThreadRunsInCallingThread) {
 // then runs the tasks of the sort itself, see `util/WaitOnExecutor.h`.
 TEST(BlockIndirectSort, parallelSortFromAThreadOfTheExecutor) {
   for (size_t numThreads : {1u, 2u}) {
-    net::thread_pool pool{numThreads};
+    qlever::ThreadPool pool{numThreads};
     qlever::Executor executor{pool.get_executor()};
     std::mt19937_64 gen{13};
     auto keys = makeKeys(Shape::Random, 200'000, gen);

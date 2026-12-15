@@ -19,6 +19,7 @@
 #include <future>
 
 #include "util/Executor.h"
+#include "util/ThreadPool.h"
 
 namespace ad_utility::testing {
 // Run `function` on the `executor` (typically in a thread of a pool with very
@@ -40,6 +41,17 @@ auto runOnExecutorAndWait(const qlever::Executor& executor, Function function,
     std::abort();
   }
   return future.get();
+}
+
+// Run the handlers of the `executor` in the calling thread, until none of them
+// is ready anymore, and return their number. This is typically used for a
+// `qlever::ThreadPool` with zero threads, to control when its handlers run.
+inline size_t runReadyHandlers(const qlever::Executor& executor) {
+  size_t numHandlers = 0;
+  while (executor.poll_one() > 0) {
+    ++numHandlers;
+  }
+  return numHandlers;
 }
 }  // namespace ad_utility::testing
 

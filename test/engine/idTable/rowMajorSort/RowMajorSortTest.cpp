@@ -11,7 +11,6 @@
 
 #include <array>
 #include <boost/asio/post.hpp>
-#include <boost/asio/thread_pool.hpp>
 #include <boost/asio/use_future.hpp>
 #include <future>
 #include <random>
@@ -30,6 +29,7 @@
 #include "engine/idTable/rowMajorSort/RowMajorSort.h"
 #include "global/Id.h"
 #include "util/Exception.h"
+#include "util/ThreadPool.h"
 
 using namespace ad_utility::rowMajorSort;
 using ad_utility::testing::multiThreadExecutor;
@@ -368,7 +368,7 @@ TEST(RowMajorSort, hasRowMajorKeyColumns) {
 // might never run, because all the threads of the pool might be busy with such
 // sorts).
 TEST(RowMajorSort, sortOnAThreadOfTheExecutor) {
-  boost::asio::thread_pool pool{2};
+  qlever::ThreadPool pool{2};
   std::vector<std::future<void>> futures;
   for (unsigned seed = 0; seed < 4; ++seed) {
     futures.push_back(boost::asio::post(

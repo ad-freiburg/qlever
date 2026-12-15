@@ -205,13 +205,13 @@ void FairScheduler::runWorker() {
     auto [seconds, exception] = runAndDestroy(std::move(task));
     if (exception) {
       // Like a plain thread pool, let the exception propagate out of the
-      // thread of the underlying executor. For a `boost::asio::thread_pool`,
-      // this calls `std::terminate`, for an `io_context`, the exception is
-      // thrown from `run()`. Tasks are therefore expected to handle their own
-      // exceptions (e.g. by passing them to a completion handler, as
-      // `boost::asio::use_future` and `co_spawn` do). The slot of this worker
-      // is handed over to a new one (which retires right away if there is no
-      // task).
+      // thread of the underlying executor. For a thread of a
+      // `qlever::ThreadPool`, this calls `std::terminate`, for other threads
+      // the exception is thrown from `poll_one()`. Tasks are therefore expected
+      // to handle their own exceptions (e.g. by passing them to a completion
+      // handler, as `boost::asio::use_future` and `co_spawn` do). The slot of
+      // this worker is handed over to a new one (which retires right away if
+      // there is no task).
       state_.wlock()->recordRunTime(*client, seconds);
       postWorker();
       std::rethrow_exception(exception);

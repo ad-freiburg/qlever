@@ -266,8 +266,8 @@ auto parallelBlockMergeToSink(
 // NOTE: The returned range keeps everything that the concurrently running
 // coroutines refer to alive, so it is safe (and cheap) to destroy it before it
 // is exhausted. The converse does not hold: the context of the `executor` (for
-// example the `thread_pool`) has to outlive the range, because the destructor
-// of the range posts the stop of the merge onto the `executor`.
+// example the `qlever::ThreadPool`) has to outlive the range, because the
+// destructor of the range posts the stop of the merge onto the `executor`.
 //
 // NOTE: The parallel merge is implemented with coroutines and hence only
 // available in C++20 mode. When `QLEVER_REDUCED_FEATURE_SET_FOR_CPP17` is set,

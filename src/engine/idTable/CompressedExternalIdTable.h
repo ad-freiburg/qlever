@@ -1343,7 +1343,7 @@ class CompressedExternalIdTableSorter
   // `sortBlockRange`.
   //
   // IMPORTANT: The execution context behind the `executor` (e.g. a
-  // `boost::asio::thread_pool`) has to outlive this sorter, because the sorter
+  // `qlever::ThreadPool`) has to outlive this sorter, because the sorter
   // holds a strand on the `executor` (for `asyncPushBlock`), whose destructor
   // accesses the context.
   //

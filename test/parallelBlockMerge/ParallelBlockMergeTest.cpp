@@ -12,8 +12,6 @@
 #include <gtest/gtest.h>
 
 #include <atomic>
-#include <boost/asio/io_context.hpp>
-#include <boost/asio/thread_pool.hpp>
 #include <chrono>
 #include <cstddef>
 #include <functional>
@@ -40,6 +38,7 @@
 #include "util/CancellationHandle.h"
 #include "util/SourceLocation.h"
 #include "util/Synchronized.h"
+#include "util/ThreadPool.h"
 #include "util/memorySize/MemorySize.h"
 #include "util/parallelBlockMerge/InMemoryBlockStorage.h"
 #include "util/parallelBlockMerge/ParallelBlockMerge.h"
@@ -834,7 +833,7 @@ std::vector<typename Input::value_type> parallelMergeToVector(
     size_t numThreads = 4,
     ad_utility::SharedCancellationHandle cancellationHandle =
         detail::freshCancellationHandle()) {
-  net::thread_pool pool{numThreads};
+  qlever::ThreadPool pool{numThreads};
   auto sink = startParallelMerge<moveElements>(
                   pool.get_executor(), std::move(input), std::move(comparator),
                   std::move(options), numThreads, std::move(cancellationHandle))
@@ -1042,7 +1041,7 @@ TEST(ParallelBlockMerge, chunksOverlapForAllOfTheirOutputBlocks) {
 // _____________________________________________________________________________
 TEST(ParallelBlockMerge, stopStopsTheMerge) {
   auto runs = makeRandomRuns(50, 2000, 2000);
-  net::thread_pool pool{8};
+  qlever::ThreadPool pool{8};
   auto stateAndSink =
       startParallelMerge<false>(pool.get_executor(), makeVectorInput(runs, 64),
                                 std::less<>{}, parallelOptions(16), 8);
@@ -1066,7 +1065,7 @@ TEST(ParallelBlockMerge, sinkThatStopsTheMergeEarly) {
   // and does not dispatch the remaining ones at all.
   static constexpr size_t stopAfterNumBlocks = 3;
   auto runs = makeRandomRuns(50, 2000, 2000);
-  net::thread_pool pool{8};
+  qlever::ThreadPool pool{8};
   auto sink = startParallelMerge<false>(
                   pool.get_executor(), makeVectorInput(runs, 64), std::less<>{},
                   parallelOptions(16), 8, detail::freshCancellationHandle(),
@@ -1097,7 +1096,7 @@ TEST(ParallelBlockMerge, chunksWithoutAnyOutputBlockStillSendTheirSentinel) {
   auto expected = sortedConcatenation(runs);
   using Sink = CollectingBlockSink<SizeVec>;
   using State = detail::ParallelMergeState<false, SizeInput, std::less<>, Sink>;
-  net::thread_pool pool{4};
+  qlever::ThreadPool pool{4};
   auto mergeWithSplitPoints = [&runs, &pool](const SizeVec& splitPoints) {
     auto boundaries = detail::chunkBoundariesFromSplitPoints(splitPoints);
     size_t numChunks = boundaries.size();
@@ -1179,7 +1178,7 @@ std::vector<typename Input::value_type> mergeToRangeAndCollect(
     ad_utility::SharedCancellationHandle cancellationHandle =
         detail::freshCancellationHandle()) {
   options.parallelismHint = numThreads;
-  net::thread_pool pool{numThreads};
+  qlever::ThreadPool pool{numThreads};
   // All the coroutines that are still in flight have to finish before the pool
   // is destroyed, otherwise this hangs. This also has to happen if the consumer
   // below exits via an exception, and only after the range is destroyed (which
@@ -1234,7 +1233,7 @@ TEST(ParallelBlockMerge, rangeConsumedFromAThreadOfItsExecutor) {
   auto expected = sortedConcatenation(runs);
   MergeOptions options = alwaysParallelOptions(16);
   options.parallelismHint = 4;
-  net::thread_pool pool{1};
+  qlever::ThreadPool pool{1};
   qlever::Executor executor{pool.get_executor()};
   auto result = ad_utility::testing::runOnExecutorAndWait(
       executor, [&runs, &options, executor]() {
@@ -1304,7 +1303,7 @@ static_assert(
 bool inputIsDestroyedWithTheRange(std::optional<size_t> numBlocksToConsume) {
   auto runs = makeRandomRuns(8, 100, 200);
   std::atomic<bool> inputWasDestroyed = false;
-  net::thread_pool pool{4};
+  qlever::ThreadPool pool{4};
   // See the note in `mergeToRangeAndCollect` above for why the pool is joined
   // only after the range is destroyed.
   absl::Cleanup joinPool = [&pool] { pool.join(); };
@@ -1351,7 +1350,7 @@ TEST(ParallelBlockMerge, exhaustedRangeReleasesTheInputWhileItStaysAlive) {
   auto runs = makeRandomRuns(8, 100, 200);
   auto expected = sortedConcatenation(runs);
   std::atomic<bool> inputWasDestroyed = false;
-  net::thread_pool pool{4};
+  qlever::ThreadPool pool{4};
   // See the note in `mergeToRangeAndCollect` above for why the pool is joined
   // only after the range is destroyed.
   absl::Cleanup joinPool = [&pool] { pool.join(); };
@@ -1402,7 +1401,7 @@ TEST(ParallelBlockMerge, rangeThatThrewReleasesTheInputWhileItStaysAlive) {
   std::atomic<bool> inputWasDestroyed = false;
   auto handle = detail::freshCancellationHandle();
   handle->cancel(ad_utility::CancellationState::MANUAL);
-  net::thread_pool pool{4};
+  qlever::ThreadPool pool{4};
   absl::Cleanup joinPool = [&pool] { pool.join(); };
   auto blocks = parallelBlockMergeToRange<false>(
       pool.get_executor(),
@@ -1441,7 +1440,7 @@ TEST(ParallelBlockMerge, rangeTakesTheSerialFastPath) {
 // _____________________________________________________________________________
 TEST(ParallelBlockMerge, consumerAbandonsRangeEarly) {
   auto runs = makeRandomRuns(50, 2000, 2000);
-  net::thread_pool pool{8};
+  qlever::ThreadPool pool{8};
   MergeOptions options = alwaysParallelOptions(16);
   options.parallelismHint = 8;
   // This must neither hang, nor crash, nor leak. The destructor of the range
@@ -1553,8 +1552,8 @@ TEST(ParallelBlockMerge, rangeRequiresAStateAndASink) {
   using Range = detail::ParallelMergeRange<DummyMergeState, DummySink>;
   auto state = std::make_shared<DummyMergeState>();
   auto sink = std::make_shared<DummySink>();
-  net::io_context ioContext;
-  auto executor = ioContext.get_executor();
+  qlever::ThreadPool pool{0};
+  auto executor = pool.get_executor();
   AD_EXPECT_THROW_WITH_MESSAGE(Range(executor, nullptr, sink, 2),
                                ::testing::HasSubstr("state_ != nullptr"));
   AD_EXPECT_THROW_WITH_MESSAGE(Range(executor, state, nullptr, 2),
@@ -1679,7 +1678,7 @@ TEST(ParallelBlockMerge, readAheadFillsTheBufferWhileTheConsumerIdles) {
   // consumer side after the consumer has taken a single block and then idled.
   auto numBlocksReadWhileIdling = [&runs](size_t numPrefetched) {
     auto numBlocksRead = std::make_shared<std::atomic<size_t>>(0);
-    net::thread_pool pool{4};
+    qlever::ThreadPool pool{4};
     absl::Cleanup joinPool = [&pool] { pool.join(); };
     auto blocks = parallelBlockMergeToRange<false>(
         pool.get_executor(), makeVectorInput(runs, 16), std::less<>{},
@@ -1716,7 +1715,7 @@ TEST(ParallelBlockMerge, consumerAbandonsRangeWhileReadingAhead) {
   // destroyed is what this test is about.
   for (size_t i = 0; i < 5; ++i) {
     for (size_t numPrefetched : {1u, 64u}) {
-      net::thread_pool pool{8};
+      qlever::ThreadPool pool{8};
       MergeOptions options = optionsWithPrefetching(numPrefetched, 16);
       options.parallelismHint = 8;
       {

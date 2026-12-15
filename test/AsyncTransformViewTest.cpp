@@ -11,8 +11,6 @@
 #include <gtest/gtest.h>
 
 #include <atomic>
-#include <boost/asio/io_context.hpp>
-#include <boost/asio/thread_pool.hpp>
 #include <chrono>
 #include <condition_variable>
 #include <memory>
@@ -28,6 +26,7 @@
 #include "util/GlobalExecutor.h"
 #include "util/Random.h"
 #include "util/TestException.h"
+#include "util/ThreadPool.h"
 #include "util/Views.h"
 #include "util/views/AsyncTransformView.h"
 
@@ -47,7 +46,7 @@ constexpr auto timeout = 10s;
 
 // _____________________________________________________________________________
 TEST(AsyncTransformView, resultsAreYieldedInOrder) {
-  boost::asio::thread_pool pool{4};
+  qlever::ThreadPool pool{4};
   // The random sleeps make the transformations complete in an order that
   // differs from the order of the elements.
   auto transformation = [](size_t i) {
@@ -73,7 +72,7 @@ TEST(AsyncTransformView, resultsAreYieldedInOrder) {
 // The view may be consumed (and destroyed before it is exhausted) by the single
 // thread of its executor, which then runs the runners itself while it waits.
 TEST(AsyncTransformView, consumedFromAThreadOfTheExecutor) {
-  boost::asio::thread_pool pool{1};
+  qlever::ThreadPool pool{1};
   qlever::Executor executor{pool.get_executor()};
   auto transformation = [](size_t i) { return 2 * i; };
   auto result = ad_utility::testing::runOnExecutorAndWait(
@@ -96,7 +95,7 @@ TEST(AsyncTransformView, consumedFromAThreadOfTheExecutor) {
 
 // _____________________________________________________________________________
 TEST(AsyncTransformView, emptyInput) {
-  boost::asio::thread_pool pool{2};
+  qlever::ThreadPool pool{2};
   std::atomic<size_t> numCalls = 0;
   AsyncTransformView view{std::vector<int>{},
                           [&numCalls](int i) {
@@ -111,14 +110,14 @@ TEST(AsyncTransformView, emptyInput) {
 
 // _____________________________________________________________________________
 TEST(AsyncTransformView, invalidNumberOfElementsInFlight) {
-  boost::asio::thread_pool pool{1};
+  qlever::ThreadPool pool{1};
   EXPECT_ANY_THROW((AsyncTransformView{integerRange(3u), std::identity{}, 0,
                                        pool.get_executor()}));
 }
 
 // _____________________________________________________________________________
 TEST(AsyncTransformView, inputIsNotOwnedWhenPassedAsRefView) {
-  boost::asio::thread_pool pool{2};
+  qlever::ThreadPool pool{2};
   auto input = ::ranges::to_vector(integerRange(10u));
   // The view only skips the odd elements, the actual input stays untouched,
   // because the view only refers to it.
@@ -133,7 +132,7 @@ TEST(AsyncTransformView, inputIsNotOwnedWhenPassedAsRefView) {
 
 // _____________________________________________________________________________
 TEST(AsyncTransformView, moveOnlyElementsAndResults) {
-  boost::asio::thread_pool pool{3};
+  qlever::ThreadPool pool{3};
   std::vector<std::unique_ptr<size_t>> input;
   for (size_t i : integerRange(20u)) {
     input.push_back(std::make_unique<size_t>(i));
@@ -159,7 +158,7 @@ TEST(AsyncTransformView, moveOnlyElementsAndResults) {
 // _____________________________________________________________________________
 TEST(AsyncTransformView, elementsAreTransformedConcurrently) {
   constexpr size_t numInFlight = 3;
-  boost::asio::thread_pool pool{numInFlight};
+  qlever::ThreadPool pool{numInFlight};
   // Every transformation waits until `numInFlight` transformations are running
   // at the same time. This can only succeed if the view hands that many
   // elements to the pool before it waits for the first result.
@@ -187,7 +186,7 @@ TEST(AsyncTransformView, elementsAreTransformedConcurrently) {
 
 // _____________________________________________________________________________
 TEST(AsyncTransformView, readsAheadLazilyAndBounded) {
-  boost::asio::thread_pool pool{4};
+  qlever::ThreadPool pool{4};
   constexpr size_t numInFlight = 3;
   constexpr size_t numElements = 20;
   // Count how many elements have been read from the input so far.
@@ -217,7 +216,7 @@ TEST(AsyncTransformView, readsAheadLazilyAndBounded) {
 
 // _____________________________________________________________________________
 TEST(AsyncTransformView, exceptionInTransformation) {
-  boost::asio::thread_pool pool{2};
+  qlever::ThreadPool pool{2};
   auto transformation = [](size_t i) {
     if (i == 5) {
       throw TestException{"transformation failed"};
@@ -239,7 +238,7 @@ TEST(AsyncTransformView, exceptionInTransformation) {
 
 // _____________________________________________________________________________
 TEST(AsyncTransformView, exceptionInInput) {
-  boost::asio::thread_pool pool{2};
+  qlever::ThreadPool pool{2};
   auto throwingInput = []() {
     return integerRange(10u) | ql::views::transform([](size_t i) {
              if (i == 4) {
@@ -271,7 +270,7 @@ TEST(AsyncTransformView, exceptionInInput) {
 
 // _____________________________________________________________________________
 TEST(AsyncTransformView, destructionWithPendingElements) {
-  boost::asio::thread_pool pool{2};
+  qlever::ThreadPool pool{2};
   // The transformations are slow, so that several elements are still pending
   // when the view is destroyed. The destructor drops the ones that haven't
   // been started yet and waits for the running ones, because they use the
@@ -320,22 +319,22 @@ TEST(AsyncTransformView, nothingOutlivesTheView) {
   const auto numCopiesOutsideTheView = token.use_count();
   ASSERT_EQ(numCopiesOutsideTheView, 2);
 
-  // The `io_context` is only run after the view is destroyed, so the posted
-  // runner outlives the view.
+  // The handlers of the pool are only run after the view is destroyed, so the
+  // posted runner outlives the view.
   {
-    boost::asio::io_context ctx;
+    qlever::ThreadPool pool{0};
     {
       AsyncTransformView view{makeInput(), transformation, 4,
-                              ctx.get_executor()};
+                              pool.get_executor()};
       EXPECT_EQ(*view.get().value(), 42);
     }
     EXPECT_EQ(token.use_count(), numCopiesOutsideTheView);
-    ctx.run();
+    ad_utility::testing::runReadyHandlers(pool.get_executor());
     EXPECT_EQ(token.use_count(), numCopiesOutsideTheView);
   }
 
   // The runners are busy when the view is destroyed.
-  boost::asio::thread_pool pool{4};
+  qlever::ThreadPool pool{4};
   for ([[maybe_unused]] size_t i : integerRange(20u)) {
     {
       AsyncTransformView view{makeInput(), transformation, 8,
@@ -348,11 +347,11 @@ TEST(AsyncTransformView, nothingOutlivesTheView) {
 
 // _____________________________________________________________________________
 TEST(AsyncTransformView, consumerTransformsElementsThatNoRunnerStarted) {
-  // The `io_context` is never run, so no runner ever starts. The consumer
+  // The pool has no threads, so no runner ever starts. The consumer
   // transforms all the elements itself, in order.
-  boost::asio::io_context ctx;
+  qlever::ThreadPool pool{0};
   AsyncTransformView view{integerRange(50u), [](size_t i) { return 3 * i; }, 4,
-                          ctx.get_executor()};
+                          pool.get_executor()};
   std::vector<size_t> expected;
   for (size_t i : integerRange(50u)) {
     expected.push_back(3 * i);
@@ -362,7 +361,7 @@ TEST(AsyncTransformView, consumerTransformsElementsThatNoRunnerStarted) {
 
 // _____________________________________________________________________________
 TEST(AsyncTransformView, numberOfRunnersIsBounded) {
-  boost::asio::thread_pool pool{8};
+  qlever::ThreadPool pool{8};
   std::atomic<size_t> numActive = 0;
   std::atomic<size_t> maxActive = 0;
   std::thread::id consumerThread = std::this_thread::get_id();
@@ -401,7 +400,7 @@ TEST(AsyncTransformView, numberOfRunnersIsBounded) {
 
 // _____________________________________________________________________________
 TEST(AsyncTransformView, invalidNumberOfRunners) {
-  boost::asio::thread_pool pool{1};
+  qlever::ThreadPool pool{1};
   EXPECT_ANY_THROW(
       (AsyncTransformView{integerRange(3u), [](size_t i) { return i; }, 2,
                           pool.get_executor(), 0}));
@@ -426,14 +425,15 @@ TEST(AsyncTransformView, globalExecutorAndTypeErasure) {
 
 // _____________________________________________________________________________
 TEST(AsyncTransformView, runnersEndAfterMaxRunnerDuration) {
-  // The `io_context` runs one runner at a time, which makes the number of
+  // The test runs one runner at a time, which makes the number of
   // elements that a single runner transforms observable.
   using View = AsyncTransformView<decltype(integerRange(0u)),
                                   std::function<size_t(size_t)>>;
   for (auto [maxRunnerDuration, numPerRunner] :
        {std::pair{std::chrono::steady_clock::duration{0}, 1u},
         std::pair{std::chrono::steady_clock::duration{1h}, 7u}}) {
-    boost::asio::io_context ctx;
+    qlever::ThreadPool pool{0};
+    qlever::Executor executor{pool.get_executor()};
     std::atomic<size_t> numTransformed = 0;
     View view{integerRange(20u),
               [&numTransformed](size_t i) {
@@ -441,7 +441,7 @@ TEST(AsyncTransformView, runnersEndAfterMaxRunnerDuration) {
                 return 2 * i;
               },
               8,
-              ctx.get_executor(),
+              executor,
               View::defaultMaxNumRunners,
               maxRunnerDuration};
     // Reads eight elements ahead and posts a runner, which hasn't started yet,
@@ -450,12 +450,12 @@ TEST(AsyncTransformView, runnersEndAfterMaxRunnerDuration) {
     EXPECT_EQ(numTransformed, 1u);
     // A runner transforms one element if its time is up right away, and
     // otherwise all the remaining seven elements that are in flight.
-    ASSERT_EQ(ctx.run_one(), 1u);
+    ASSERT_EQ(executor.poll_one(), 1u);
     EXPECT_EQ(numTransformed, 1u + numPerRunner);
     if (numPerRunner == 1u) {
       // The runner that ended has left the remaining elements to the runner
       // that it posted when it started, which again transforms one element.
-      ASSERT_EQ(ctx.run_one(), 1u);
+      ASSERT_EQ(executor.poll_one(), 1u);
       EXPECT_EQ(numTransformed, 3u);
     }
     // All the results are correct, no matter who transformed them.
@@ -464,7 +464,7 @@ TEST(AsyncTransformView, runnersEndAfterMaxRunnerDuration) {
       expected.push_back(2 * (i + 1));
     }
     EXPECT_THAT(::ranges::to_vector(view), ElementsAreArray(expected));
-    ctx.run();
+    ad_utility::testing::runReadyHandlers(pool.get_executor());
   }
 }
 
@@ -472,7 +472,7 @@ TEST(AsyncTransformView, runnersEndAfterMaxRunnerDuration) {
 TEST(AsyncTransformView, shortMaxRunnerDurationOnThreadPool) {
   // Every runner ends after a single element, so the elements are passed
   // from runner to runner, which must neither lose nor duplicate any of them.
-  boost::asio::thread_pool pool{4};
+  qlever::ThreadPool pool{4};
   std::atomic<size_t> numTransformed = 0;
   auto transformation = [&numTransformed](size_t i) {
     ++numTransformed;
@@ -576,9 +576,9 @@ class ThrowingExecutor {
 
 // _____________________________________________________________________________
 TEST(AsyncTransformView, consumerTransformsElementsIfPostingFails) {
-  boost::asio::io_context ctx;
+  qlever::ThreadPool pool{0};
   auto numAttempts = std::make_shared<std::atomic<size_t>>(0);
-  qlever::Executor executor{ThrowingExecutor{ctx.get_executor(), numAttempts}};
+  qlever::Executor executor{ThrowingExecutor{pool.get_executor(), numAttempts}};
   auto consumerThread = std::this_thread::get_id();
   auto transformation = [consumerThread](size_t i) {
     EXPECT_EQ(std::this_thread::get_id(), consumerThread);
@@ -596,5 +596,5 @@ TEST(AsyncTransformView, consumerTransformsElementsIfPostingFails) {
     expected.push_back(3 * (i + 2));
   }
   EXPECT_THAT(::ranges::to_vector(view), ElementsAreArray(expected));
-  EXPECT_EQ(ctx.poll(), 0u);
+  EXPECT_EQ(ad_utility::testing::runReadyHandlers(pool.get_executor()), 0u);
 }

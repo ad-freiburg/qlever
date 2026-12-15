@@ -11,6 +11,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <atomic>
 #include <boost/asio/defer.hpp>
 #include <boost/asio/io_context.hpp>
@@ -22,6 +23,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <future>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
@@ -33,11 +35,13 @@
 #include "util/Executor.h"
 #include "util/ExecutorTestHelpers.h"
 #include "util/FairShareExecutor.h"
+#include "util/ThreadPool.h"
 #include "util/WaitOnExecutor.h"
 
 namespace net = boost::asio;
 using namespace std::chrono_literals;
 using qlever::Executor;
+using qlever::ThreadPool;
 
 namespace {
 using ad_utility::testing::runOnExecutorAndWait;
@@ -62,10 +66,9 @@ int waitForInnerTask(const Executor& waiting,
 
 // The executors from which a `qlever::Executor` can be constructed, and those
 // from which it can't.
-static_assert(qlever::isPollableExecutor<net::thread_pool::executor_type>);
-static_assert(qlever::isPollableExecutor<net::io_context::executor_type>);
+static_assert(qlever::isPollableExecutor<ThreadPool::executor_type>);
 static_assert(
-    qlever::isPollableExecutor<net::strand<net::thread_pool::executor_type>>);
+    qlever::isPollableExecutor<net::strand<ThreadPool::executor_type>>);
 static_assert(qlever::isPollableExecutor<net::strand<Executor>>);
 static_assert(qlever::isPollableExecutor<Executor>);
 static_assert(qlever::isPollableExecutor<ad_utility::FairShareExecutor>);
@@ -73,8 +76,10 @@ static_assert(
     qlever::isPollableExecutor<ad_utility::ConcurrencyLimitedExecutor>);
 static_assert(!qlever::isPollableExecutor<ql::any_io_executor>);
 static_assert(!qlever::isPollableExecutor<net::system_executor>);
+static_assert(!qlever::isPollableExecutor<net::thread_pool::executor_type>);
+static_assert(!qlever::isPollableExecutor<net::io_context::executor_type>);
 static_assert(!qlever::isPollableExecutor<net::strand<ql::any_io_executor>>);
-static_assert(std::is_convertible_v<net::thread_pool::executor_type, Executor>);
+static_assert(std::is_convertible_v<ThreadPool::executor_type, Executor>);
 static_assert(!std::is_constructible_v<Executor, ql::any_io_executor>);
 static_assert(!std::is_constructible_v<Executor, net::system_executor>);
 // A `qlever::Executor` is a `ql::any_io_executor`.
@@ -93,10 +98,10 @@ TEST(Executor, emptyExecutor) {
   EXPECT_EQ(ad_utility::getFutureOnExecutor(executor, promise.get_future()), 3);
 }
 
-// Test `running_in_this_thread` for the executors of a `thread_pool`, an
-// `io_context`, and a strand.
+// Test `running_in_this_thread` for the executors of a `ThreadPool` (with and
+// without threads of its own) and a strand.
 TEST(Executor, runningInThisThread) {
-  net::thread_pool pool{2};
+  ThreadPool pool{2};
   Executor executor{pool.get_executor()};
   EXPECT_FALSE(executor.running_in_this_thread());
   EXPECT_TRUE(runOnExecutorAndWait(
@@ -107,24 +112,27 @@ TEST(Executor, runningInThisThread) {
   EXPECT_TRUE(runOnExecutorAndWait(
       executor, [strand]() { return strand.running_in_this_thread(); }));
   // Another pool is not running in the threads of this pool.
-  net::thread_pool otherPool{1};
+  ThreadPool otherPool{1};
   Executor other{otherPool.get_executor()};
   EXPECT_FALSE(runOnExecutorAndWait(
       executor, [other]() { return other.running_in_this_thread(); }));
 
-  net::io_context ioContext;
-  Executor io{ioContext.get_executor()};
-  EXPECT_FALSE(io.running_in_this_thread());
+  // While the main thread polls a pool, it counts as one of its threads.
+  ThreadPool poolWithoutThreads{0};
+  Executor polled{poolWithoutThreads.get_executor()};
   bool runningInHandler = false;
-  net::post(io, [&]() { runningInHandler = io.running_in_this_thread(); });
-  ioContext.run();
+  net::post(polled,
+            [&]() { runningInHandler = polled.running_in_this_thread(); });
+  EXPECT_FALSE(polled.running_in_this_thread());
+  EXPECT_EQ(polled.poll_one(), 1u);
   EXPECT_TRUE(runningInHandler);
+  EXPECT_FALSE(polled.running_in_this_thread());
 }
 
 // Test that `poll_one` runs exactly one ready handler.
-TEST(Executor, pollOneIoContext) {
-  net::io_context ioContext;
-  Executor executor{ioContext.get_executor()};
+TEST(Executor, pollOneWithoutThreads) {
+  ThreadPool pool{0};
+  Executor executor{pool.get_executor()};
   int numRun = 0;
   net::post(executor, [&numRun]() { ++numRun; });
   net::post(executor, [&numRun]() { ++numRun; });
@@ -136,10 +144,10 @@ TEST(Executor, pollOneIoContext) {
   EXPECT_EQ(numRun, 2);
 }
 
-// Test the same as the previous test, but for a `thread_pool`, all of whose
-// threads are busy, so that only the polling thread can run the handlers.
-TEST(Executor, pollOneThreadPool) {
-  net::thread_pool pool{2};
+// Test the same as the previous test, but for a pool, all of whose threads are
+// busy, so that only the polling thread can run the handlers.
+TEST(Executor, pollOneBusyThreads) {
+  ThreadPool pool{2};
   Executor executor{pool.get_executor()};
   absl::Notification release;
   std::atomic<int> numBlocked = 0;
@@ -163,8 +171,8 @@ TEST(Executor, pollOneThreadPool) {
 
 // Test that `require` and `prefer` yield executors that are pollable again.
 TEST(Executor, requireAndPreferKeepThePoller) {
-  net::io_context ioContext;
-  Executor executor{ioContext.get_executor()};
+  ThreadPool pool{0};
+  Executor executor{pool.get_executor()};
   auto never = net::require(executor, net::execution::blocking.never);
   static_assert(std::is_same_v<decltype(never), Executor>);
   auto tracked =
@@ -182,7 +190,7 @@ TEST(Executor, requireAndPreferKeepThePoller) {
 // Test that a thread of a pool with a single thread can wait for a task that it
 // has posted to that pool itself, also when the wait is nested.
 TEST(WaitOnExecutor, waitForFutureFromThePool) {
-  net::thread_pool pool{1};
+  ThreadPool pool{1};
   Executor executor{pool.get_executor()};
   EXPECT_EQ(waitForInnerTask(executor), 42);
   // A nested wait: the inner task itself waits for another task.
@@ -207,22 +215,20 @@ TEST(WaitOnExecutor, waitForFutureFromThePool) {
   pool.join();
 }
 
-// Test that a handler that has posted (or deferred) several operations can
-// wait for them. The scheduler of a `thread_pool` keeps such operations in a
-// private queue of the thread until the handler returns, see
-// `qlever::executorDetail::pollOneScheduler`. In particular, the pool must not
-// stop because its count of outstanding work drops to zero.
-TEST(WaitOnExecutor, waitForOperationsInThePrivateQueue) {
+// Test that a handler can wait for several operations that it has posted or
+// deferred to its own pool, either directly or via a strand. The optimizations
+// of asio for such operations have to be disabled for this, see `ThreadPool`.
+TEST(WaitOnExecutor, waitForPostedAndDeferredOperations) {
   for (size_t numThreads : {1u, 2u}) {
-    net::thread_pool pool{numThreads};
+    ThreadPool pool{numThreads};
     Executor executor{pool.get_executor()};
-    auto postAndWait = [executor](auto postOrDefer) {
-      return runOnExecutorAndWait(executor, [executor, postOrDefer]() {
+    auto postAndWait = [executor](const Executor& target, auto postOrDefer) {
+      return runOnExecutorAndWait(executor, [executor, target, postOrDefer]() {
         std::vector<std::future<int>> futures;
         for (int i = 0; i < 10; ++i) {
           std::promise<int> promise;
           futures.push_back(promise.get_future());
-          postOrDefer(executor, [promise = std::move(promise), i]() mutable {
+          postOrDefer(target, [promise = std::move(promise), i]() mutable {
             promise.set_value(i);
           });
         }
@@ -235,8 +241,11 @@ TEST(WaitOnExecutor, waitForOperationsInThePrivateQueue) {
     };
     auto post = [](const auto& ex, auto f) { net::post(ex, std::move(f)); };
     auto defer = [](const auto& ex, auto f) { net::defer(ex, std::move(f)); };
-    EXPECT_EQ(postAndWait(post), 45);
-    EXPECT_EQ(postAndWait(defer), 45);
+    Executor strand{net::make_strand(executor)};
+    for (const auto& target : {executor, strand}) {
+      EXPECT_EQ(postAndWait(target, post), 45);
+      EXPECT_EQ(postAndWait(target, defer), 45);
+    }
     // The pool is still running.
     EXPECT_EQ(runOnExecutorAndWait(executor, []() { return 1; }), 1);
     pool.join();
@@ -247,7 +256,7 @@ TEST(WaitOnExecutor, waitForOperationsInThePrivateQueue) {
 // that is not a thread of the executor, and for exceptions and deferred
 // futures.
 TEST(WaitOnExecutor, waitForFutureVariants) {
-  net::thread_pool pool{2};
+  ThreadPool pool{2};
   Executor executor{pool.get_executor()};
   // From the main thread, the wait simply blocks.
   auto slow = net::post(executor, net::use_future([]() {
@@ -286,7 +295,7 @@ TEST(WaitOnExecutor, waitForFutureVariants) {
 // Test `waitOnExecutor` with a condition variable, from the single thread of a
 // pool.
 TEST(WaitOnExecutor, waitOnConditionVariable) {
-  net::thread_pool pool{1};
+  ThreadPool pool{1};
   Executor executor{pool.get_executor()};
   std::mutex mutex;
   std::condition_variable cv;
@@ -323,14 +332,14 @@ TEST(WaitOnExecutor, waitOnConditionVariable) {
 // program.
 TEST(WaitOnExecutor, exceptionOfPolledHandlerTerminates) {
   auto throwWhilePolling = []() {
-    net::io_context ioContext;
-    Executor executor{ioContext.get_executor()};
+    ThreadPool pool{0};
+    Executor executor{pool.get_executor()};
     net::post(executor, [executor]() {
       std::promise<void> neverReady;
       net::post(executor, []() { throw std::runtime_error{"polled"}; });
       ad_utility::waitForFutureOnExecutor(executor, neverReady.get_future());
     });
-    ioContext.run();
+    executor.poll_one();
   };
   EXPECT_DEATH_IF_SUPPORTED(throwWhilePolling(), "polled");
 }
@@ -339,7 +348,7 @@ TEST(WaitOnExecutor, exceptionOfPolledHandlerTerminates) {
 // same scheduler, even if all the slots of the scheduler are occupied (so that
 // the inner task is only queued in the scheduler, not in the pool).
 TEST(WaitOnExecutor, fairShareExecutor) {
-  net::thread_pool pool{1};
+  ThreadPool pool{1};
   Executor executor = ad_utility::makeFairShareExecutor(pool.get_executor(), 1);
   EXPECT_EQ(waitForInnerTask(executor), 42);
   // Also for a task of a client with a limited concurrency that waits for a
@@ -353,7 +362,7 @@ TEST(WaitOnExecutor, fairShareExecutor) {
 // Test that a task of a `ConcurrencyLimitedExecutor` can wait for another task
 // of that executor, as long as the limit leaves room for it.
 TEST(WaitOnExecutor, concurrencyLimitedExecutor) {
-  net::thread_pool pool{1};
+  ThreadPool pool{1};
   Executor executor =
       ad_utility::makeConcurrencyLimitedExecutor(pool.get_executor(), 2);
   EXPECT_EQ(waitForInnerTask(executor), 42);
@@ -364,7 +373,7 @@ TEST(WaitOnExecutor, concurrencyLimitedExecutor) {
 // respects the limit of their client, and starts a worker for the tasks of a
 // client that only become runnable when an inlined task is done.
 TEST(WaitOnExecutor, fairSchedulerPollOne) {
-  net::thread_pool pool{1};
+  ThreadPool pool{1};
   auto scheduler =
       std::make_shared<ad_utility::FairScheduler>(pool.get_executor(), 1);
   auto client = ad_utility::FairScheduler::makeClient(
@@ -393,41 +402,65 @@ TEST(WaitOnExecutor, fairSchedulerPollOne) {
   EXPECT_EQ(numRun, 11);
 }
 
-// Test that the polls of a thread are only nested up to
-// `maxPollingNestingDepth` levels deep, after which a wait blocks instead (many
-// queued handlers that all wait would otherwise overflow the stack).
-TEST(WaitOnExecutor, nestingDepthIsBounded) {
-  using ad_utility::detail::maxPollingNestingDepth;
-  using ad_utility::detail::pollingNestingDepth;
-  net::thread_pool pool{1};
-  Executor executor{pool.get_executor()};
-  // Wait for a future that is fulfilled by another thread after a short
-  // while, with `depth` polls already nested in the waiting thread, and
-  // return whether the waiting thread has run a handler meanwhile.
-  auto runsHandlersWhileWaiting = [&executor](size_t depth) {
-    return runOnExecutorAndWait(executor, [executor, depth]() {
-      pollingNestingDepth = depth;
-      std::atomic<bool> handlerWasRun = false;
-      net::post(executor, [&handlerWasRun]() { handlerWasRun = true; });
-      std::promise<void> promise;
-      std::thread fulfiller{[&promise]() {
-        std::this_thread::sleep_for(50ms);
-        promise.set_value();
-      }};
-      ad_utility::waitForFutureOnExecutor(executor, promise.get_future());
-      fulfiller.join();
-      bool result = handlerWasRun;
-      // Run the handler (if it hasn't been run yet), before it would access
-      // the `handlerWasRun` of this frame after it has been destroyed.
-      pollingNestingDepth = 0;
-      while (!handlerWasRun) {
-        executor.poll_one();
-      }
-      return result;
-    });
+// Test that many queued handlers that all wait for another handler neither
+// overflow the stack nor deadlock. The single thread of the pool nests all
+// these waits, see `maxPollingNestingDepth`.
+TEST(WaitOnExecutor, manyNestedWaits) {
+  static constexpr size_t numHandlers = 10'000;
+  auto run = [](const Executor& executor) {
+    std::atomic<size_t> maxDepth = 0;
+    std::atomic<size_t> numNotPolling = 0;
+    std::vector<std::future<int>> futures;
+    // Block the thread of the pool until all the handlers are queued.
+    absl::Notification allQueued;
+    net::post(executor, [&allQueued]() { allQueued.WaitForNotification(); });
+    for (size_t i = 0; i < numHandlers; ++i) {
+      futures.push_back(net::post(
+          executor, net::use_future([&, executor]() {
+            size_t depth = ad_utility::detail::pollingNestingDepth;
+            // There is only one thread running at a time, so this is not a
+            // race.
+            maxDepth = std::max(maxDepth.load(), depth);
+            numNotPolling += !executor.running_in_this_thread();
+            auto inner =
+                net::post(executor, net::use_future([]() { return 1; }));
+            return ad_utility::getFutureOnExecutor(executor, std::move(inner));
+          })));
+    }
+    allQueued.Notify();
+    size_t sum = 0;
+    for (auto& future : futures) {
+      sum += future.get();
+    }
+    EXPECT_EQ(sum, numHandlers);
+    EXPECT_EQ(maxDepth, ad_utility::detail::maxPollingNestingDepth);
+    EXPECT_EQ(numNotPolling, 0u);
   };
-  EXPECT_TRUE(runsHandlersWhileWaiting(0));
-  EXPECT_TRUE(runsHandlersWhileWaiting(maxPollingNestingDepth - 1));
-  EXPECT_FALSE(runsHandlersWhileWaiting(maxPollingNestingDepth));
+  ThreadPool pool{1};
+  run(pool.get_executor());
+  run(ad_utility::makeFairShareExecutor(pool.get_executor(), 1));
+  pool.join();
+}
+
+// Test that the destructor of a `ThreadPool` discards the handlers that have
+// not been started, and that `join` runs them and can be called repeatedly.
+TEST(ThreadPool, joinAndDestructor) {
+  auto token = std::make_shared<int>(0);
+  bool wasRun = false;
+  {
+    ThreadPool pool{0};
+    net::post(pool.get_executor(), [token, &wasRun]() { wasRun = true; });
+    EXPECT_EQ(token.use_count(), 2);
+  }
+  EXPECT_FALSE(wasRun);
+  EXPECT_EQ(token.use_count(), 1);
+
+  std::atomic<size_t> numRun = 0;
+  ThreadPool pool{3};
+  for (size_t i = 0; i < 100; ++i) {
+    net::post(pool.get_executor(), [&numRun]() { ++numRun; });
+  }
+  pool.join();
+  EXPECT_EQ(numRun, 100u);
   pool.join();
 }

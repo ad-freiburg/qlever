@@ -10,7 +10,6 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
-#include <boost/asio/io_context.hpp>
 #include <boost/asio/post.hpp>
 #include <boost/asio/use_future.hpp>
 #include <utility>
@@ -63,9 +62,6 @@ TEST(Parallelism, isParallel) {
   EXPECT_TRUE((Parallelism{executor, 4}.isParallel()));
   // A single thread is never parallel.
   EXPECT_FALSE((Parallelism{executor, 1}.isParallel()));
-  // Any pollable executor can be used, for example that of an `io_context`.
-  boost::asio::io_context ioContext;
-  EXPECT_TRUE((Parallelism{ioContext.get_executor(), 4}.isParallel()));
   // On a thread of the pool itself, the sort is parallel, too.
   auto isParallelInPool =
       boost::asio::post(executor, boost::asio::use_future([&executor]() {

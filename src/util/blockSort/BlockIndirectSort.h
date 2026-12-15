@@ -316,7 +316,7 @@ net::awaitable<void> blockIndirectSortAsyncImpl(
 
 // Like `blockIndirectSort`, but the calling coroutine suspends until the sort
 // is done instead of blocking its thread, so it may also run on `exec` (e.g. on
-// a `boost::asio::thread_pool` with a single thread). Afterwards, it resumes on
+// a `qlever::ThreadPool` with a single thread). Afterwards, it resumes on
 // its own executor.
 //
 // NOTE: `range` is only accessed once the result is awaited, so it has to stay
