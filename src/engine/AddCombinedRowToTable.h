@@ -163,12 +163,12 @@ class AddCombinedRowToIdTable {
     // - `localVocab`: covers the written rows and the `leftColumns`. If the
     //   hook inserts rows, it has to add their local vocab to it.
     //
-    // NOTE: The hook should not merge the `localVocab` into a vocab of its
+    // NOTE 1: The hook should not merge the `localVocab` into a vocab of its
     // own: it contains the sets of all inputs since the last blockwise
     // callback, so merging it for each call would cost time that grows with
     // the number of inputs.
     //
-    // NOTE: The `leftColumns` hold the values of a left row as
+    // NOTE 2: The `leftColumns` hold the values of a left row as
     // `addOptionalRow` would write them. A pair can differ from that, because
     // it takes the value of a join column from the right if it is UNDEF on the
     // left.

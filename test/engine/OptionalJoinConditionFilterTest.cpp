@@ -55,6 +55,16 @@ VariableToColumnMap xyzColumns() {
                              makeAllocator()};
 }
 
+// The columns `?x ?y ?v ?z` of the rows for a left input with the further
+// column `?v`, which holds values from the local vocab of that input.
+VariableToColumnMap xyvzColumns() {
+  return VariableToColumnMap{{{Variable{"?x"}, makeAlwaysDefinedColumn(0)},
+                              {Variable{"?y"}, makeAlwaysDefinedColumn(1)},
+                              {Variable{"?v"}, makeAlwaysDefinedColumn(2)},
+                              {Variable{"?z"}, makePossiblyUndefinedColumn(3)}},
+                             makeAllocator()};
+}
+
 // The order of the rows that a filter assumes, each of the three selects one of
 // the implementations of `OptionalJoinConditionFilter`.
 enum class Order { Any, LeftRowsInOrder, SortedByJoinValue };
@@ -817,7 +827,7 @@ TEST(OptionalJoinConditionFilter, candidatesKeepTheirLocalVocab) {
   auto* qec = getQec();
   auto word = localVocabEntryFromStringRepresentation(
       "\"a\"", qec->getLocalVocabContext());
-  // Columns `?x ?y ?s`, the word is only in the local vocab of block `a`.
+  // Columns `?x ?y ?v`, the word is only in the local vocab of block `a`.
   BlockWithLocalVocab a{intTable({{1, 10, 0}}), makeLocalVocab()};
   a.table_(0, 2) = Id::makeFromLocalVocabIndex(
       a.localVocab_.getIndexAndAddIfNotContained(word));
@@ -827,13 +837,7 @@ TEST(OptionalJoinConditionFilter, candidatesKeepTheirLocalVocab) {
   auto condition = parseExpression("?y < ?z");
   auto handle = std::make_shared<ad_utility::CancellationHandle<>>();
   auto filter = std::make_unique<OptionalJoinConditionFilterOutOfOrder>(
-      *qec, condition,
-      VariableToColumnMap{{{Variable{"?x"}, makeAlwaysDefinedColumn(0)},
-                           {Variable{"?y"}, makeAlwaysDefinedColumn(1)},
-                           {Variable{"?s"}, makeAlwaysDefinedColumn(2)},
-                           {Variable{"?z"}, makePossiblyUndefinedColumn(3)}},
-                          makeAllocator()},
-      handle, makeAllocator());
+      *qec, condition, xyvzColumns(), handle, makeAllocator());
   ad_utility::AddCombinedRowToIdTable rowAdder{1, IdTable{4, makeAllocator()},
                                                handle, true, 1};
   rowAdder.setRowFilter(std::move(filter));
@@ -859,7 +863,7 @@ TEST(OptionalJoinConditionFilter, sortedByJoinValueInsertedRowsKeepLocalVocab) {
   auto* qec = getQec();
   auto word = localVocabEntryFromStringRepresentation(
       "\"a\"", qec->getLocalVocabContext());
-  // Columns `?x ?y ?s`, the word is only in the local vocab of block `a`.
+  // Columns `?x ?y ?v`, the word is only in the local vocab of block `a`.
   BlockWithLocalVocab a{intTable({{1, 10, 0}}), makeLocalVocab()};
   a.table_(0, 2) = Id::makeFromLocalVocabIndex(
       a.localVocab_.getIndexAndAddIfNotContained(word));
@@ -870,13 +874,7 @@ TEST(OptionalJoinConditionFilter, sortedByJoinValueInsertedRowsKeepLocalVocab) {
   auto condition = parseExpression("?y < ?z");
   auto handle = std::make_shared<ad_utility::CancellationHandle<>>();
   auto filter = std::make_unique<OptionalJoinConditionFilterSortedByJoinValue>(
-      *qec, condition,
-      VariableToColumnMap{{{Variable{"?x"}, makeAlwaysDefinedColumn(0)},
-                           {Variable{"?y"}, makeAlwaysDefinedColumn(1)},
-                           {Variable{"?s"}, makeAlwaysDefinedColumn(2)},
-                           {Variable{"?z"}, makePossiblyUndefinedColumn(3)}},
-                          makeAllocator()},
-      1, handle, makeAllocator());
+      *qec, condition, xyvzColumns(), 1, handle, makeAllocator());
   ad_utility::AddCombinedRowToIdTable rowAdder{1, IdTable{4, makeAllocator()},
                                                handle, true, 1};
   rowAdder.setRowFilter(std::move(filter));
@@ -905,7 +903,7 @@ TEST(OptionalJoinConditionFilter, sortedByJoinValueLocalVocabDoesNotGrow) {
   auto* qec = getQec();
   auto word = localVocabEntryFromStringRepresentation(
       "\"a\"", qec->getLocalVocabContext());
-  // Columns `?x ?y ?s`, five join values, each left row has the word in `?s`.
+  // Columns `?x ?y ?v`, five join values, each left row has the word in `?v`.
   BlockWithLocalVocab left{
       intTable({{1, 10, 0}, {2, 10, 0}, {3, 10, 0}, {4, 10, 0}, {5, 10, 0}}),
       makeLocalVocab()};
@@ -917,13 +915,7 @@ TEST(OptionalJoinConditionFilter, sortedByJoinValueLocalVocabDoesNotGrow) {
   auto condition = parseExpression("?y < ?z");
   auto handle = std::make_shared<ad_utility::CancellationHandle<>>();
   auto filter = std::make_unique<OptionalJoinConditionFilterSortedByJoinValue>(
-      *qec, condition,
-      VariableToColumnMap{{{Variable{"?x"}, makeAlwaysDefinedColumn(0)},
-                           {Variable{"?y"}, makeAlwaysDefinedColumn(1)},
-                           {Variable{"?s"}, makeAlwaysDefinedColumn(2)},
-                           {Variable{"?z"}, makePossiblyUndefinedColumn(3)}},
-                          makeAllocator()},
-      1, handle, makeAllocator());
+      *qec, condition, xyvzColumns(), 1, handle, makeAllocator());
   ad_utility::AddCombinedRowToIdTable rowAdder{1, IdTable{4, makeAllocator()},
                                                handle, true, 1};
   rowAdder.setRowFilter(std::move(filter));
@@ -952,7 +944,7 @@ TEST(OptionalJoinConditionFilter, candidatesKeepOnlyTheLocalVocabOfTheirLeft) {
   const auto& context = qec->getLocalVocabContext();
   auto wordA = localVocabEntryFromStringRepresentation("\"a\"", context);
   auto wordR = localVocabEntryFromStringRepresentation("\"r\"", context);
-  // Columns `?x ?y ?s` on the left and `?x ?z` on the right. The word "a" is
+  // Columns `?x ?y ?v` on the left and `?x ?z` on the right. The word "a" is
   // only in the local vocab of `left1`, the word "r" only in the one of
   // `right1`.
   BlockWithLocalVocab left1{intTable({{1, 10, 0}}), makeLocalVocab()};
@@ -966,13 +958,7 @@ TEST(OptionalJoinConditionFilter, candidatesKeepOnlyTheLocalVocabOfTheirLeft) {
   auto condition = parseExpression("?y < ?z");
   auto handle = std::make_shared<ad_utility::CancellationHandle<>>();
   auto filter = std::make_unique<OptionalJoinConditionFilterSortedByJoinValue>(
-      *qec, condition,
-      VariableToColumnMap{{{Variable{"?x"}, makeAlwaysDefinedColumn(0)},
-                           {Variable{"?y"}, makeAlwaysDefinedColumn(1)},
-                           {Variable{"?s"}, makeAlwaysDefinedColumn(2)},
-                           {Variable{"?z"}, makePossiblyUndefinedColumn(3)}},
-                          makeAllocator()},
-      1, handle, makeAllocator());
+      *qec, condition, xyvzColumns(), 1, handle, makeAllocator());
   // The nonempty blocks that the callback has taken, with their local vocabs.
   std::vector<IdTable> blocks;
   std::vector<LocalVocab> vocabsOfBlocks;
@@ -1024,13 +1010,7 @@ TEST(OptionalJoinConditionFilter,
   auto condition = parseExpression("?y < ?z");
   auto handle = std::make_shared<ad_utility::CancellationHandle<>>();
   auto filter = std::make_unique<OptionalJoinConditionFilterSortedByJoinValue>(
-      *getQec(), condition,
-      VariableToColumnMap{{{Variable{"?x"}, makeAlwaysDefinedColumn(0)},
-                           {Variable{"?y"}, makeAlwaysDefinedColumn(1)},
-                           {Variable{"?b"}, makeAlwaysDefinedColumn(2)},
-                           {Variable{"?z"}, makePossiblyUndefinedColumn(3)}},
-                          makeAllocator()},
-      1, handle, makeAllocator());
+      *getQec(), condition, xyvzColumns(), 1, handle, makeAllocator());
   // The number of blank node blocks in the local vocab of each nonempty block
   // that the callback has taken.
   std::vector<size_t> numBlankNodeBlocks;
@@ -1049,7 +1029,7 @@ TEST(OptionalJoinConditionFilter,
       }};
   rowAdder.setRowFilter(std::move(filter));
 
-  // Ten left blocks with one row and the join values 0 to 9. In each row, `?b`
+  // Ten left blocks with one row and the join values 0 to 9. In each row, `?v`
   // is a blank node from the local vocab of the block, which has no words. Each
   // pair fails, so each left row gets a row with UNDEF. Each pair is the last
   // row of its call, so its join value might continue, and the left row becomes
@@ -1156,7 +1136,7 @@ std::string rowsToString(const auto& rows) {
 // and one row with UNDEF for each left row without such a pair. The result is
 // sorted by the join column.
 //
-// NOTE 1: Each join value has one to three left rows and up to three right rows
+// NOTE: Each join value has one to three left rows and up to three right rows
 // (none means that its left rows have no partner). Its pairs are written per
 // left row (as in a materialized join) or interleaved (as in a block-wise join
 // whose right rows span several blocks). Its left rows may be split into
@@ -1165,11 +1145,6 @@ std::string rowsToString(const auto& rows) {
 // with the callback taking the rows or not, this hits the shortcut
 // `finishLeftRowsInPlaceIfPossible`, the state across calls, and the insertion
 // of the rows with UNDEF.
-//
-// NOTE 2: After 30 runs, the test already covers all lines and branches of the
-// filter that these inputs can reach, and it finds each of four errors that
-// were built into `finishLeftRowsInPlaceIfPossible` for a check. The 100 runs
-// are a margin for further combinations and take a few milliseconds.
 TEST(OptionalJoinConditionFilter, sortedByJoinValueRandomInputs) {
   using ad_utility::RandomSeed;
   using ad_utility::SlowRandomIntGenerator;
