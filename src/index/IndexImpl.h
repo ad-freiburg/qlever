@@ -7,6 +7,7 @@
 #ifndef QLEVER_SRC_INDEX_INDEXIMPL_H
 #define QLEVER_SRC_INDEX_INDEXIMPL_H
 
+#include <absl/container/inlined_vector.h>
 #include <absl/strings/str_cat.h>
 #include <absl/time/time.h>
 #include <gtest/gtest_prod.h>
@@ -20,6 +21,7 @@
 #include "backports/algorithm.h"
 #include "backports/asio.h"
 #include "backports/filesystem.h"
+#include "backports/span.h"
 #include "engine/Result.h"
 #include "engine/idTable/CompressedExternalIdTable.h"
 #include "global/SpecialIds.h"
@@ -68,8 +70,6 @@ template <typename Comparator, size_t I = NumColumnsIndexBuilding>
 using ExternalSorter =
     ad_utility::CompressedExternalIdTableSorter<Comparator, I>;
 
-// The Order in which the permutations are created during the index building.
-
 // Data produced after parsing: vocabulary metadata and the number of partial
 // vocabularies. The ID triples and partial vocabularies themselves are written
 // to disk (one file per partial vocabulary, see `unsortedTriplesFilename`) and
@@ -103,10 +103,15 @@ class IndexImpl {
 
   using NumNormalAndInternal = Index::NumNormalAndInternal;
 
+  // A short list of permutations. Up to six of them (that is, all distinct
+  // permutations) are stored without a heap allocation.
+  using PermutationList = absl::InlinedVector<Permutation::Enum, 6>;
+
   // Private data members.
  protected:
   std::string onDiskBase_;
-  std::string settingsFileName_;
+  // The additional settings of the index build, see `setSettingsJson`.
+  nlohmann::json settingsJson_ = nlohmann::json::object();
   bool onlyAsciiTurtlePrefixes_ = false;
   // Note: `std::nullopt` means `not specified by the user`.
   std::optional<bool> useParallelParser_ = std::nullopt;
@@ -136,8 +141,16 @@ class IndexImpl {
   // otherwise only those of the given permutations that the index has are
   // loaded.
   std::optional<std::vector<Permutation::Enum>> permutationsToBuildOrLoad_;
-  // The permutations that the loaded index has (read from its configuration).
-  std::vector<Permutation::Enum> permutationsOfLoadedIndex_;
+  // The permutations that are available on disk for the loaded index (read
+  // from the `permutations` key of its configuration, or from the
+  // `has-all-permutations` key of older indexes).
+  std::vector<Permutation::Enum> permutationsAvailableOnDisk_;
+
+  // The normal resp. internal permutations that are loaded, in the order of
+  // `Permutation::ALL`. Both are set in `createFromOnDiskIndex`, see
+  // `loadedPermutations()`.
+  std::vector<Permutation::Enum> loadedPermutations_;
+  std::vector<Permutation::Enum> loadedInternalPermutations_;
 
   // Pattern trick data
   bool usePatterns_ = false;
@@ -212,6 +225,11 @@ class IndexImpl {
   ad_utility::GeoPointEncoding geoPointEncodingForIndexBuilding_{
       ad_utility::GeoPointEncoding::ZOrder};
 
+  // Whether the index build parses the WKT literals into the persistent
+  // geometry store of the geo vocabulary (see
+  // `GeoVocabulary::setBuildGeometryStore`).
+  bool buildGeometryStoreForIndexBuilding_ = false;
+
   // The encoding of the geo points of the loaded index (see
   // `applyGeoPointEncoding`).
   ad_utility::GeoPointEncoding geoPointEncodingOfLoadedIndex_{
@@ -266,9 +284,10 @@ class IndexImpl {
   // For a given `Permutation::Enum` (e.g. `PSO`) return the corresponding
   // `Permutation` object by reference or shared pointer. Note that the
   // returned permutation is not necessarily loaded (see `hasPermutation`).
+  // Throw if the permutation does not exist (for example, because the index was
+  // loaded with `doNotLoadPermutations`).
   Permutation& getPermutation(Permutation::Enum p);
   const Permutation& getPermutation(Permutation::Enum p) const;
-  PermutationPtr getPermutationPtr(Permutation::Enum p);
   std::shared_ptr<const Permutation> getPermutationPtr(
       Permutation::Enum p) const;
 
@@ -285,7 +304,7 @@ class IndexImpl {
       size_t numThreads);
 
  private:
-  // Check the configuration and read the settings file, before the input files
+  // Check the configuration and read the settings JSON, before the input files
   // of `createFromFiles` are processed.
   void prepareIndexBuild();
 
@@ -449,6 +468,12 @@ class IndexImpl {
     geoPointEncodingForIndexBuilding_ = encoding;
   }
 
+  // Set whether the index build parses the WKT literals into the geometry
+  // store of the geo vocabulary (see `GeoVocabulary::setBuildGeometryStore`).
+  void setBuildGeometryStoreForIndexBuilding(bool buildGeometryStore) {
+    buildGeometryStoreForIndexBuilding_ = buildGeometryStore;
+  }
+
   // Set the normalization of the words of the `ql:has-word` triples; see
   // `ad_utility::HasWordNormalization` for details.
   void setHasWordNormalization(ad_utility::HasWordNormalization normalization) {
@@ -459,11 +484,11 @@ class IndexImpl {
   // IRI in angle brackets.
   void setHasWordRestrictPredicates(const std::vector<std::string>& predicates);
 
-  // __________________________________________________________________________
-  NumNormalAndInternal numDistinctSubjects() const;
-
-  // __________________________________________________________________________
-  NumNormalAndInternal numDistinctObjects() const;
+  // The number of distinct subjects (objects) is only known if a permutation
+  // that starts with the subject (object) is loaded, otherwise return
+  // `std::nullopt`.
+  std::optional<NumNormalAndInternal> numDistinctSubjects() const;
+  std::optional<NumNormalAndInternal> numDistinctObjects() const;
 
   // __________________________________________________________________________
   NumNormalAndInternal numDistinctPredicates() const;
@@ -563,9 +588,10 @@ class IndexImpl {
   // Returns a set of [textRecord, term] pairs where the term is contained in
   // the textRecord. The term can be either the wordOrPrefix itself or a word
   // that has wordOrPrefix as a prefix. Returned IdTable has columns:
-  // textRecord, word. Sorted by textRecord. If several blocks have to be
-  // merged, they are sorted using the `sortConfig`, the cancellation handle of
-  // which is also checked once per block.
+  // textRecord, word, score (also if there are no postings). Sorted by
+  // textRecord. If several blocks have to be merged, they are sorted using the
+  // `sortConfig`, the cancellation handle of which is also checked once per
+  // block.
   IdTable getWordPostingsForTerm(
       const std::string& wordOrPrefix,
       const ad_utility::AllocatorWithLimit<Id>& allocator,
@@ -615,6 +641,11 @@ class IndexImpl {
     return permutationsToBuildOrLoad_;
   }
 
+  // See `permutationsAvailableOnDisk_`.
+  const std::vector<Permutation::Enum>& permutationsAvailableOnDisk() const {
+    return permutationsAvailableOnDisk_;
+  }
+
   // Return the permutations that are built when an index is built with the
   // current settings (see `permutationsToBuildOrLoad_`).
   std::vector<Permutation::Enum> permutationsToBuild() const;
@@ -650,6 +681,11 @@ class IndexImpl {
   // it.
   void setPermutationsInConfiguration(
       const std::vector<Permutation::Enum>& permutations);
+
+  // Store the `permutations` that an index has in its configuration `json`,
+  // also in the format of older versions of QLever.
+  static void writePermutationsToJson(
+      nlohmann::json& json, const std::vector<Permutation::Enum>& permutations);
 
   bool& addHasWordTriples();
 
@@ -695,7 +731,7 @@ class IndexImpl {
   static std::vector<ql::filesystem::path> allIndexFiles(
       std::string_view onDiskBase);
 
-  void setSettingsFile(const std::string& filename);
+  void setSettingsJson(nlohmann::json settingsJson);
 
   void setNumTriplesPerBatch(uint64_t numTriplesPerBatch) {
     numTriplesPerBatch_ = numTriplesPerBatch;
@@ -747,13 +783,27 @@ class IndexImpl {
   // Return true iff the `permutation` is loaded.
   bool hasPermutation(Permutation::Enum permutation) const;
 
-  // Return the loaded permutations, in the order of `Permutation::ALL`.
-  std::vector<Permutation::Enum> loadedPermutations() const;
+  // Return those of the `Permutation::all<isInternal>()` that are loaded, in
+  // the order of `Permutation::ALL`. The internal permutations are loaded
+  // together with their normal counterparts.
+  template <bool isInternal = false>
+  ql::span<const Permutation::Enum> loadedPermutations() const {
+    if constexpr (isInternal) {
+      return loadedInternalPermutations_;
+    } else {
+      return loadedPermutations_;
+    }
+  }
 
   // Return the first of the `permutations` that is loaded, or `nullptr` if
   // none of them is loaded.
   const Permutation* firstLoadedPermutation(
-      std::initializer_list<Permutation::Enum> permutations) const;
+      const PermutationList& permutations) const;
+
+  // Return the first of the `permutations` that is loaded. Throw if none of
+  // them is loaded.
+  const Permutation& getFirstLoadedPermutation(
+      const PermutationList& permutations) const;
 
   // ___________________________________________________________________________
   std::vector<float> getMultiplicities(
@@ -1067,11 +1117,15 @@ class IndexImpl {
   static std::array<PermutationPtr, Permutation::ALL.size()> makePermutations(
       const ad_utility::AllocatorWithLimit<Id>& allocator);
 
+  // Return the element of `permutations_` that stores the permutation `p`. The
+  // result is `nullptr` if the permutation does not exist.
+  const PermutationPtr& permutationMember(Permutation::Enum p) const;
+
   void writeConfiguration() const;
   void readConfiguration();
 
   // initialize the index-build-time settings for the vocabulary
-  void readIndexBuilderSettingsFromFile();
+  void readIndexBuilderSettings();
 
   /**
    * Delete a temporary file unless the keepTempFiles_ flag is set

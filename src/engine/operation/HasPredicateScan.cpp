@@ -160,19 +160,22 @@ VariableToColumnMap HasPredicateScan::computeVariableToColumnMap() const {
   auto col = makeAlwaysDefinedColumn;
 
   checkType(type_);
-  switch (type_) {
+  switch (type_) {  // LCOV_EXCL_BR_LINE
     case ScanType::FREE_S:
-      return {{subject_.getVariable(), col(0)}};
+      return VariableToColumnMap{{{subject_.getVariable(), col(0)}},
+                                 allocator()};
     case ScanType::FREE_O:
-      return {{object_.getVariable(), col(0)}};
+      return VariableToColumnMap{{{object_.getVariable(), col(0)}},
+                                 allocator()};
     case ScanType::FULL_SCAN:
-      return {{subject_.getVariable(), col(0)},
-              {object_.getVariable(), col(1)}};
+      return VariableToColumnMap{
+          {{subject_.getVariable(), col(0)}, {object_.getVariable(), col(1)}},
+          allocator()};
     case ScanType::SUBQUERY_S:
       return subtree().getVariableColumns();
   }
-  AD_FAIL();
-}
+  AD_FAIL();  // LCOV_EXCL_LINE
+}  // LCOV_EXCL_LINE
 
 // ___________________________________________________________________________
 bool HasPredicateScan::knownEmptyResult() {
@@ -287,7 +290,7 @@ Result HasPredicateScan::computeResult([[maybe_unused]] bool requestLaziness) {
     }
     return id.value();
   };
-  switch (type_) {
+  switch (type_) {  // LCOV_EXCL_BR_LINE
     case ScanType::FREE_S:
       runOnResult([this, &idTable, &getId, &patterns](auto hasPattern) {
         computeFreeS(&idTable, getId(object_), hasPattern, patterns);
@@ -311,8 +314,8 @@ Result HasPredicateScan::computeResult([[maybe_unused]] bool requestLaziness) {
       };
       return ad_utility::callFixedSizeVi(width, doCompute);
   }
-  AD_FAIL();
-}
+  AD_FAIL();  // LCOV_EXCL_LINE
+}  // LCOV_EXCL_LINE
 
 // ___________________________________________________________________________
 template <typename HasPattern>

@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <optional>
+#include <range/v3/range/conversion.hpp>
 #include <string>
 #include <thread>
 #include <utility>
@@ -27,6 +28,7 @@
 #include "index/Index.h"
 #include "index/vocabulary/EncodedIriManager.h"
 #include "index/vocabulary/EncodedIriPattern.h"
+#include "util/DefaultedHash.h"
 #include "util/Executor.h"
 #include "util/memorySize/MemorySize.h"
 
@@ -82,9 +84,8 @@ Index makeIndexWithTestSettings(ad_utility::MemorySize parserBufferSize = 1_kB);
 
 // Delete all files of the test index with the given `indexBasename` in the
 // current directory, by their common prefix `<indexBasename>.` (the input file
-// and the settings file of the index included). Failures are not logged,
-// because this also runs at process exit, when the logging may already be
-// destroyed.
+// of the index included). Failures are not logged, because this also runs at
+// process exit, when the logging may already be destroyed.
 void deleteTestIndexFiles(const std::string& indexBasename);
 
 // A struct, that defines the configuration of an index, and after that,
@@ -150,9 +151,9 @@ struct TestIndexConfig {
   // input file is parsed in parallel for reasons of backward compatibility (see
   // `IndexImpl::updateInputFileSpecificationsAndLog`).
   std::optional<bool> parseInParallel = std::nullopt;
-  // Additional entries for the `.settings.json` file of the index build (see
-  // `IndexImpl::readIndexBuilderSettingsFromFile`) as pairs of a key and a
-  // value in JSON syntax (so a string value has to be quoted).
+  // Additional entries for the settings JSON of the index build (see
+  // `IndexImpl::readIndexBuilderSettings`) as pairs of a key and a value in
+  // JSON syntax (so a string value has to be quoted).
   std::vector<std::pair<std::string, std::string>> additionalSettings;
   // The encoding of the geo points of the index (see
   // `ad_utility::GeoPointEncoding`).
@@ -162,6 +163,9 @@ struct TestIndexConfig {
   // should therefore not use the cached `getQec`, and restore the encoding.
   ad_utility::GeoPointEncoding geoPointEncoding =
       ad_utility::GeoPointEncoding::ZOrder;
+  // Build the geometry store of the geo vocabulary (see
+  // `GeoVocabulary::setBuildGeometryStore`).
+  bool buildGeometryStore = false;
 
   // A very typical use case is to only specify the turtle input, and leave all
   // the other members as the default. We therefore have a dedicated constructor
@@ -180,22 +184,21 @@ struct TestIndexConfig {
     if (loadAllPermutations) {
       return std::nullopt;
     }
-    return std::vector<Permutation::Enum>{Permutation::PSO, Permutation::POS};
+    return ::ranges::to_vector(Permutation::PSO_AND_POS);
   }
 
   // Hashing.
-  template <typename H>
-  friend H AbslHashValue(H h, const TestIndexConfig& c) {
-    return H::combine(
-        std::move(h), c.turtleInput, c.loadAllPermutations, c.permutations,
-        c.usePatterns, c.usePrefixCompression, c.rowsPerBlock,
-        c.createTextIndex, c.addWordsFromLiterals,
-        c.contentsOfWordsFileAndDocsfile, c.parserBufferSize, c.scoringMetric,
-        c.bAndKParam, c.indexType, c.encodedPrefixesWithoutAngleBrackets,
-        c.encodedIriPatterns, c.addHasWordTriples, c.hasWordRestrictPredicates,
-        c.secondaryVocabWords, c.numThreads, c.parseInParallel,
-        c.additionalSettings, c.geoPointEncoding.value());
-  }
+  QL_DEFINE_DEFAULTED_HASH(TestIndexConfig, turtleInput, loadAllPermutations,
+                           permutations, usePatterns, usePrefixCompression,
+                           rowsPerBlock, createTextIndex, addWordsFromLiterals,
+                           contentsOfWordsFileAndDocsfile, parserBufferSize,
+                           scoringMetric, bAndKParam, indexType, vocabularyType,
+                           encodedPrefixesWithoutAngleBrackets,
+                           encodedIriPatterns, addHasWordTriples,
+                           hasWordNormalization, hasWordRestrictPredicates,
+                           secondaryVocabWords, numThreads, parseInParallel,
+                           additionalSettings, geoPointEncoding,
+                           buildGeometryStore)
   QL_DEFINE_DEFAULTED_EQUALITY_OPERATOR_LOCAL(
       TestIndexConfig, turtleInput, loadAllPermutations, permutations,
       usePatterns, usePrefixCompression, rowsPerBlock, createTextIndex,
@@ -204,7 +207,7 @@ struct TestIndexConfig {
       encodedPrefixesWithoutAngleBrackets, encodedIriPatterns,
       addHasWordTriples, hasWordNormalization, hasWordRestrictPredicates,
       secondaryVocabWords, numThreads, parseInParallel, additionalSettings,
-      geoPointEncoding)
+      geoPointEncoding, buildGeometryStore)
 };
 
 // Create a test index at the given `indexBasename` and with the given `config`.

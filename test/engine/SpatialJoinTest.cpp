@@ -24,6 +24,7 @@
 #include "../util/IndexTestHelpers.h"
 #include "../util/LocalVocabTestHelpers.h"
 #include "../util/RuntimeParametersTestHelpers.h"
+#include "../util/VariableToColumnMapTestHelpers.h"
 #include "./SpatialJoinTestHelpers.h"
 #include "./ValuesForTesting.h"
 #include "engine/ExportQueryExecutionTrees.h"
@@ -553,7 +554,7 @@ class SpatialJoinVarColParamTest
                             bool addDist, bool withObj, bool withName,
                             bool withGeo) -> VariableToColumnMap {
       size_t currentColumn = 0;
-      VariableToColumnMap expected;
+      auto expected = makeVariableToColumnMap();
 
       auto addV = [&](std::vector<V> vec, bool right = false) {
         for (auto v : vec) {
@@ -750,11 +751,11 @@ TEST(SpatialJoinVarColTest, ChildResultWidth) {
   // The `SpatialJoin`'s `VariableToColumnMap` is expected to include all named
   // columns from the left child and from the right child only the requested
   // ones.
-  VariableToColumnMap expectedVarToCol{
+  auto expectedVarToCol = makeVariableToColumnMap({
       {V{"?a"}, makeAlwaysDefinedColumn(0)},
       {V{"?b"}, makeAlwaysDefinedColumn(1)},
       {V{"?c"}, makeAlwaysDefinedColumn(2)},
-  };
+  });
   EXPECT_THAT(spatialJoin->getVariableColumns(),
               ::testing::UnorderedElementsAreArray(expectedVarToCol));
 }
@@ -802,11 +803,11 @@ TEST(SpatialJoinVarColTest, InvisibleColumnsAndWithinSwap) {
 
   // We expect the three visible columns (two join cols and the payload column)
   // to be in the result, but not the invisible column.
-  VariableToColumnMap expectedVarToCol{
+  auto expectedVarToCol = makeVariableToColumnMap({
       {Variable{"?a"}, makeAlwaysDefinedColumn(0)},
       {Variable{"?b"}, makeAlwaysDefinedColumn(1)},
       {Variable{"?c"}, makeAlwaysDefinedColumn(2)},
-  };
+  });
   EXPECT_THAT(spatialJoin->getVariableColumns(),
               ::testing::UnorderedElementsAreArray(expectedVarToCol));
 
@@ -1440,6 +1441,57 @@ TEST(SpatialJoin, InvalidGeometriesAreExcludedFromNonEmptyCheck) {
               Contains(HasSubstr(
                   "Spatial Join of ?a and ?b using contains: skipped rows with "
                   "invalid or unsupported geometry literals (?b: 2)")));
+}
+
+// Test that the size estimate of a `SpatialJoin` saturates at a quarter of the
+// largest `uint64_t` if the product of the size estimates of its children is
+// larger than that.
+TEST(SpatialJoin, SizeEstimateSaturates) {
+  auto* qec = ad_utility::testing::getQec();
+  constexpr auto max = std::numeric_limits<uint64_t>::max();
+  constexpr auto saturated = max / 4;
+
+  // Two children with one point each. Return a `SpatialJoin` of them (with at
+  // most `maxResults` results per row of the left child if specified) after
+  // setting their size estimates to `sizeLeft` and `sizeRight`.
+  auto makeSpatialJoin = [&](uint64_t sizeLeft, uint64_t sizeRight,
+                             std::optional<size_t> maxResults = std::nullopt) {
+    auto makeChild = [&](std::string variable, uint64_t sizeEstimate) {
+      auto child = ad_utility::makeExecutionTree<ValuesForTesting>(
+          qec, makeIdTableFromVector({{ValueId::makeFromGeoPoint({0, 0})}}),
+          std::vector<std::optional<Variable>>{Variable{std::move(variable)}});
+      std::dynamic_pointer_cast<ValuesForTesting>(child->getRootOperation())
+          ->sizeEstimate() = sizeEstimate;
+      return child;
+    };
+    auto task =
+        maxResults.has_value()
+            ? SpatialJoinTask{NearestNeighborsConfig{maxResults.value(),
+                                                     std::nullopt}}
+            : SpatialJoinTask{LibSpatialJoinConfig{SpatialJoinType::CONTAINS}};
+    return ad_utility::makeExecutionTree<SpatialJoin>(
+        qec,
+        SpatialJoinConfiguration{
+            std::move(task), Variable{"?a"}, Variable{"?b"}, std::nullopt,
+            PayloadVariables::all(),
+            maxResults.has_value() ? SpatialJoinAlgorithm::S2_GEOMETRY
+                                   : SpatialJoinAlgorithm::LIBSPATIALJOIN},
+        makeChild("?a", sizeLeft), makeChild("?b", sizeRight));
+  };
+
+  // A product that fits is divided by the constant of the estimate.
+  EXPECT_EQ(makeSpatialJoin(1'000'000, 1'000'000)->getSizeEstimate(),
+            1'000'000'000'000 / SPATIAL_JOIN_MAX_DIST_SIZE_ESTIMATE);
+
+  // The product of the numbers of geometries of OSM saturates (it is
+  // `1.5 * 10^20`, which wrapped around to a much smaller number before).
+  constexpr uint64_t numGeometries = 12'263'925'132;
+  EXPECT_EQ(makeSpatialJoin(numGeometries, numGeometries)->getSizeEstimate(),
+            saturated / SPATIAL_JOIN_MAX_DIST_SIZE_ESTIMATE);
+
+  // The same for the estimate with a maximum number of results per row.
+  EXPECT_EQ(makeSpatialJoin(1'000, 1'000, 5)->getSizeEstimate(), 5'000);
+  EXPECT_EQ(makeSpatialJoin(max / 2, 1'000, 5)->getSizeEstimate(), saturated);
 }
 
 // Test that no geometry of the larger side is added if the smaller side has no

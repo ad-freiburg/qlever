@@ -12,9 +12,11 @@
 #include "engine/Result.h"
 #include "engine/idTable/IdTable.h"
 #include "engine/operation/Values.h"
+#include "rdfTypes/GeoPoint.h"
 #include "util/IndexTestHelpers.h"
 #include "util/LocalVocabEntryTestHelpers.h"
 #include "util/OperationTestHelpers.h"
+#include "util/VariableToColumnMapTestHelpers.h"
 
 using TC = TripleComponent;
 using ValuesComponents = std::vector<std::vector<TripleComponent>>;
@@ -48,12 +50,37 @@ TEST(Values, basicMethods) {
   EXPECT_FLOAT_EQ(valuesOp.getMultiplicity(4), 1.0f);
 
   using V = Variable;
-  VariableToColumnMap expectedVariables{
-      {V{"?x"}, makeAlwaysDefinedColumn(0)},
-      {V{"?y"}, makeAlwaysDefinedColumn(1)},
-      {V{"?z"}, makePossiblyUndefinedColumn(2)}};
+  auto expectedVariables =
+      makeVariableToColumnMap({{V{"?x"}, makeAlwaysDefinedColumn(0)},
+                               {V{"?y"}, makeAlwaysDefinedColumn(1)},
+                               {V{"?z"}, makePossiblyUndefinedColumn(2)}});
   EXPECT_THAT(valuesOp.getExternallyVisibleVariableColumns(),
               ::testing::UnorderedElementsAreArray(expectedVariables));
+}
+
+// Test that the cache keys of two `Values` operations are different if their
+// values are different numbers or points.
+TEST(Values, cacheKeyOfNumbers) {
+  QueryExecutionContext* testQec = ad_utility::testing::getQec();
+  auto cacheKey = [&testQec](TC value) {
+    Values valuesOp{testQec, {{Variable{"?x"}}, {{std::move(value)}}}};
+    return std::string{valuesOp.getCacheKey()};
+  };
+
+  // Equal values have the same cache key.
+  EXPECT_EQ(cacheKey(TC{1.0}), cacheKey(TC{1.0}));
+
+  // The integer `1` and the double `1.0` have different cache keys.
+  EXPECT_NE(cacheKey(TC{1}), cacheKey(TC{1.0}));
+
+  // Two doubles that only differ after the sixth significant digit have
+  // different cache keys.
+  EXPECT_NE(cacheKey(TC{3.14159}), cacheKey(TC{3.14159265358979}));
+
+  // Two points that only differ after the sixth decimal place have different
+  // cache keys.
+  EXPECT_NE(cacheKey(TC{GeoPoint{1.0000001, 1.0000001}}),
+            cacheKey(TC{GeoPoint{1.0000004, 1.0000004}}));
 }
 
 // Check some corner cases for an empty VALUES clause.

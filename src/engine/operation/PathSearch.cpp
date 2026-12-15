@@ -146,18 +146,23 @@ qlm::string PathSearch::getCacheKeyImpl() const {
   AD_CORRECTNESS_CHECK(subtree_);
   os << "Subtree:\n" << subtree_->getCacheKey() << '\n';
 
+  // The columns of the bound sides are part of the key, because the cache key
+  // of a subtree does not depend on which of its columns is the source and
+  // which is the target (`?source <p> ?target` and `?target <p> ?source` are
+  // the same scan).
   if (sourceTree_.has_value()) {
-    os << "Source Side subtree:\n"
+    os << "Source Side subtree (column " << sourceCol_.value() << "):\n"
        << sourceTree_.value()->getCacheKey() << '\n';
   }
 
   if (targetTree_.has_value()) {
-    os << "Target Side subtree:\n"
+    os << "Target Side subtree (column " << targetCol_.value() << "):\n"
        << targetTree_.value()->getCacheKey() << '\n';
   }
 
   if (sourceAndTargetTree_.has_value()) {
-    os << "Source And Target Side subtree:\n"
+    os << "Source And Target Side subtree (columns " << sourceCol_.value()
+       << " and " << targetCol_.value() << "):\n"
        << sourceAndTargetTree_.value()->getCacheKey() << '\n';
   }
 
@@ -208,26 +213,28 @@ qlm::vector<ColumnIndex> PathSearch::resultSortedOn() const {
 }
 
 // _____________________________________________________________________________
-void PathSearch::bindSourceSide(std::shared_ptr<QueryExecutionTree> sourcesOp,
-                                size_t inputCol) {
-  sourceTree_ = sourcesOp;
-  sourceCol_ = inputCol;
-}
-
-// _____________________________________________________________________________
-void PathSearch::bindTargetSide(std::shared_ptr<QueryExecutionTree> targetsOp,
-                                size_t inputCol) {
-  targetTree_ = targetsOp;
-  targetCol_ = inputCol;
-}
-
-// _____________________________________________________________________________
-void PathSearch::bindSourceAndTargetSide(
-    std::shared_ptr<QueryExecutionTree> sourceAndTargetOp, size_t sourceCol,
-    size_t targetCol) {
-  sourceAndTargetTree_ = sourceAndTargetOp;
-  sourceCol_ = sourceCol;
-  targetCol_ = targetCol;
+std::shared_ptr<PathSearch> PathSearch::bindSides(
+    std::shared_ptr<QueryExecutionTree> op, std::optional<size_t> sourceCol,
+    std::optional<size_t> targetCol) const {
+  AD_CONTRACT_CHECK(sourceCol.has_value() || targetCol.has_value());
+  AD_CONTRACT_CHECK(!sourceCol.has_value() || !isSourceBound());
+  AD_CONTRACT_CHECK(!targetCol.has_value() || !isTargetBound());
+  // The subtrees are shared, they are never modified.
+  auto copy = makeShared<PathSearch>(*this);
+  if (sourceCol.has_value() && targetCol.has_value()) {
+    copy->sourceAndTargetTree_ = std::move(op);
+  } else if (sourceCol.has_value()) {
+    copy->sourceTree_ = std::move(op);
+  } else {
+    copy->targetTree_ = std::move(op);
+  }
+  if (sourceCol.has_value()) {
+    copy->sourceCol_ = sourceCol;
+  }
+  if (targetCol.has_value()) {
+    copy->targetCol_ = targetCol;
+  }
+  return copy;
 }
 
 // _____________________________________________________________________________
@@ -253,20 +260,33 @@ Result PathSearch::computeResult([[maybe_unused]] bool requestLaziness) {
     auto buildingTime = timer.msecs();
     timer.start();
 
-    auto [sources, targets] = handleSearchSides();
+    auto [sources, targets, sideResults] = handleSearchSides();
 
     timer.stop();
     auto sideTime = timer.msecs();
     timer.start();
 
+    // A side that is bound to an empty result matches no paths.
+    bool sourceBoundToTree =
+        sourceTree_.has_value() || sourceAndTargetTree_.has_value();
+    bool targetBoundToTree =
+        targetTree_.has_value() || sourceAndTargetTree_.has_value();
+    bool boundSideIsEmpty = (sourceBoundToTree && sources.empty()) ||
+                            (targetBoundToTree && targets.empty());
+
     PathsLimited paths{allocator()};
     IdColumn allSources;
-    if (sources.empty()) {
-      allSources = binSearch.getSources();
-      sources = allSources;
+    if (!boundSideIsEmpty) {
+      if (sources.empty()) {
+        allSources = binSearch.getSources();
+        sources = allSources;
+      }
+      // A tree that binds both sides yields (source, target) pairs. Their
+      // cartesian product would contain pairs that are not in the tree.
+      bool cartesian = config_.cartesian_ && !sourceAndTargetTree_.has_value();
+      paths = allPaths(sources, targets, binSearch, cartesian,
+                       config_.numPathsPerTarget_, config_.maxDepth_);
     }
-    paths = allPaths(sources, targets, binSearch, config_.cartesian_,
-                     config_.numPathsPerTarget_, config_.maxDepth_);
 
     timer.stop();
     auto searchTime = timer.msecs();
@@ -297,37 +317,36 @@ VariableToColumnMap PathSearch::computeVariableToColumnMap() const {
 }
 
 // _____________________________________________________________________________
-std::pair<ConstIdColumnRef, ConstIdColumnRef> PathSearch::handleSearchSides()
-    const {
-  ConstIdColumnRef sourceIds;
-  ConstIdColumnRef targetIds;
+PathSearch::SearchSides PathSearch::handleSearchSides() const {
+  SearchSides sides;
+  // Compute the result of `tree`, keep it alive, and return its table.
+  auto getTable =
+      [&sides](const std::shared_ptr<QueryExecutionTree>& tree) -> const auto& {
+    return sides.results_.emplace_back(tree->getResult())->idTableView();
+  };
 
   if (sourceAndTargetTree_.has_value()) {
-    auto resultTable = sourceAndTargetTree_.value()->getResult();
-    sourceIds = resultTable->idTableView().getColumn(sourceCol_.value());
-    targetIds = resultTable->idTableView().getColumn(targetCol_.value());
-    return {sourceIds, targetIds};
+    const auto& table = getTable(sourceAndTargetTree_.value());
+    sides.sources_ = table.getColumn(sourceCol_.value());
+    sides.targets_ = table.getColumn(targetCol_.value());
+    return sides;
   }
 
   if (sourceTree_.has_value()) {
-    sourceIds = sourceTree_.value()->getResult()->idTableView().getColumn(
-        sourceCol_.value());
-  } else if (config_.sourceIsVariable()) {
-    sourceIds = {};
-  } else {
-    sourceIds = std::get<IdColumn>(config_.sources_);
+    sides.sources_ =
+        getTable(sourceTree_.value()).getColumn(sourceCol_.value());
+  } else if (!config_.sourceIsVariable()) {
+    sides.sources_ = std::get<IdColumn>(config_.sources_);
   }
 
   if (targetTree_.has_value()) {
-    targetIds = targetTree_.value()->getResult()->idTableView().getColumn(
-        targetCol_.value());
-  } else if (config_.targetIsVariable()) {
-    targetIds = {};
-  } else {
-    targetIds = std::get<IdColumn>(config_.targets_);
+    sides.targets_ =
+        getTable(targetTree_.value()).getColumn(targetCol_.value());
+  } else if (!config_.targetIsVariable()) {
+    sides.targets_ = std::get<IdColumn>(config_.targets_);
   }
 
-  return {sourceIds, targetIds};
+  return sides;
 }
 
 // _____________________________________________________________________________

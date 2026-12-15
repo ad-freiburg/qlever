@@ -10,7 +10,9 @@
 
 #include "index/Permutation.h"
 
+#include <absl/strings/ascii.h>
 #include <absl/strings/str_cat.h>
+#include <absl/strings/str_join.h>
 
 #include "engine/VariableToColumnMap.h"
 #include "global/FileSuffixConstants.h"
@@ -137,7 +139,7 @@ std::pair<size_t, size_t> Permutation::getSizeEstimateForScan(
 // ____________________________________________________________________________
 IdTable Permutation::getDistinctCol1IdsAndCounts(
     Id col0Id, const CancellationHandle& cancellationHandle,
-    const LocatedTriplesState& locatedTriplesState,
+    const LocatedTriplesState& locatedTriplesState, qlever::Executor executor,
     const LimitOffsetClause& limitOffset) const {
   return reader().getDistinctColIdsAndCounts(
       1,
@@ -145,19 +147,19 @@ IdTable Permutation::getDistinctCol1IdsAndCounts(
           ScanSpecification{col0Id, std::nullopt, std::nullopt},
           locatedTriplesState),
       cancellationHandle, getLocatedTriplesForPermutation(locatedTriplesState),
-      limitOffset);
+      std::move(executor), limitOffset);
 }
 
 // ____________________________________________________________________________
 IdTable Permutation::getDistinctCol0IdsAndCounts(
     const CancellationHandle& cancellationHandle,
-    const LocatedTriplesState& locatedTriplesState,
+    const LocatedTriplesState& locatedTriplesState, qlever::Executor executor,
     const LimitOffsetClause& limitOffset) const {
   ScanSpecification scanSpec{std::nullopt, std::nullopt, std::nullopt};
   return reader().getDistinctColIdsAndCounts(
       0, getScanSpecAndBlocks(scanSpec, locatedTriplesState),
       cancellationHandle, getLocatedTriplesForPermutation(locatedTriplesState),
-      limitOffset);
+      std::move(executor), limitOffset);
 }
 
 #ifndef QLEVER_REDUCED_FEATURE_SET_FOR_CPP17
@@ -212,8 +214,8 @@ Permutation::Enum Permutation::fromKeyOrder(const KeyOrder& keyOrder) {
       return permutation;
     }
   }
-  AD_FAIL();
-}
+  AD_FAIL();  // LCOV_EXCL_LINE
+}  // LCOV_EXCL_LINE
 
 // _____________________________________________________________________
 bool Permutation::hasGraphLast(Enum permutation) {
@@ -247,29 +249,6 @@ std::string_view Permutation::toString(Permutation::Enum permutation) {
 }
 
 // _____________________________________________________________________
-Permutation::Enum Permutation::fromString(std::string_view name) {
-  std::string upper = ad_utility::utf8ToUpper(name);
-  // Strip a trailing graph column, which is implicit in the names of the
-  // permutations that have the graph as their last column.
-  std::string_view withoutTrailingGraph = upper;
-  if (withoutTrailingGraph.size() == 4 && withoutTrailingGraph.back() == 'G') {
-    withoutTrailingGraph.remove_suffix(1);
-  }
-  for (auto permutation : ALL) {
-    if (toString(permutation) == upper ||
-        toString(permutation) == withoutTrailingGraph) {
-      return permutation;
-    }
-  }
-  throw std::runtime_error{absl::StrCat(
-      "\"", name,
-      "\" is not the name of a permutation. Valid names consist of the "
-      "letters S, P, O, and optionally G (e.g. \"SPO\", \"PSOG\", or "
-      "\"GSPO\"), each of which must occur exactly once; a missing G means "
-      "that the graph is the last column")};
-}
-
-// _____________________________________________________________________
 std::optional<CompressedRelationMetadata> Permutation::getMetadata(
     Id col0Id, const LocatedTriplesState& locatedTriplesState) const {
   auto optionalMetadata = meta_.getMetaDataIfPresent(col0Id);
@@ -281,6 +260,70 @@ std::optional<CompressedRelationMetadata> Permutation::getMetadata(
           ScanSpecification{col0Id, std::nullopt, std::nullopt},
           locatedTriplesState),
       col0Id, getLocatedTriplesForPermutation(locatedTriplesState));
+}
+
+// _____________________________________________________________________
+Permutation::Enum Permutation::fromString(std::string_view name) {
+  // Strip a trailing graph column, which is implicit in the names of the
+  // permutations that have the graph as their last column.
+  std::string upper = absl::AsciiStrToUpper(name);
+  std::string_view withoutTrailingGraph = upper;
+  if (withoutTrailingGraph.size() == 4 && withoutTrailingGraph.back() == 'G') {
+    withoutTrailingGraph.remove_suffix(1);
+  }
+  for (auto permutation : ALL) {
+    auto permutationName = toString(permutation);
+    if (permutationName == upper || permutationName == withoutTrailingGraph) {
+      return permutation;
+    }
+  }
+  auto validNames = ALL | ql::views::transform([](Enum permutation) {
+                      return toString(permutation);
+                    });
+  throw std::runtime_error{absl::StrCat(
+      "\"", name, "\" is not the name of a permutation. Valid names are ",
+      absl::StrJoin(validNames, ", "),
+      " (case-insensitive). A missing G for the graph means that the graph is "
+      "the last column, it can optionally be appended")};
+}
+
+// _____________________________________________________________________
+std::vector<std::string> Permutation::toStrings(
+    ql::span<const Enum> permutations) {
+  return ::ranges::to_vector(permutations |
+                             ql::views::transform([](Enum permutation) {
+                               return std::string{toString(permutation)};
+                             }));
+}
+
+// _____________________________________________________________________
+bool Permutation::containsPsoAndPos(ql::span<const Enum> permutations) {
+  return ql::ranges::all_of(PSO_AND_POS, [&permutations](Enum permutation) {
+    return ad_utility::contains(permutations, permutation);
+  });
+}
+
+// _____________________________________________________________________
+void Permutation::checkContainsPsoAndPos(ql::span<const Enum> permutations) {
+  if (!containsPsoAndPos(permutations)) {
+    throw std::runtime_error{absl::StrCat(
+        "The PSO and POS permutations are always required, but the given "
+        "permutations are: ",
+        absl::StrJoin(toStrings(permutations), ", "))};
+  }
+}
+
+// _____________________________________________________________________
+bool Permutation::isSameSet(ql::span<const Enum> permutations,
+                            ql::span<const Enum> expected) {
+  auto isExpected = [&expected](Enum permutation) {
+    return ad_utility::contains(expected, permutation);
+  };
+  auto isContained = [&permutations](Enum permutation) {
+    return ad_utility::contains(permutations, permutation);
+  };
+  return ql::ranges::all_of(permutations, isExpected) &&
+         ql::ranges::all_of(expected, isContained);
 }
 
 // _____________________________________________________________________

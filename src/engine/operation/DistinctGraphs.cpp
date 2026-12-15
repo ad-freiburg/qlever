@@ -46,30 +46,27 @@ qlm::string DistinctGraphs::getCacheKeyImpl() const {
 
 // ____________________________________________________________________________
 VariableToColumnMap DistinctGraphs::computeVariableToColumnMap() const {
-  return {{graphVariable_, makeAlwaysDefinedColumn(0)}};
-}
-
-// ____________________________________________________________________________
-const Permutation& DistinctGraphs::permutation() const {
-  const auto* result = getIndex().getImpl().firstLoadedPermutation(
-      {Permutation::SPO, Permutation::PSO});
-  // If no permutation is loaded, `getPermutation` throws a readable error.
-  return result != nullptr
-             ? *result
-             : getIndex().getImpl().getPermutation(Permutation::PSO);
+  return VariableToColumnMap{{{graphVariable_, makeAlwaysDefinedColumn(0)}},
+                             allocator()};
 }
 
 // ____________________________________________________________________________
 size_t DistinctGraphs::getCostEstimate() {
-  return permutation().metaData().blockData().size();
+  return getIndex()
+      .getImpl()
+      .getPermutation(Permutation::Enum::PSO)
+      .metaData()
+      .blockData()
+      .size();
 }
 
-// Compute the distinct graph IDs of all blocks of the `permutation()` (see
+// Compute the distinct graph IDs of all blocks of the PSO permutation (see
 // `CompressedRelationReader::computeUniqueGraphIds` for the details of the
 // block metadata shortcut) and remove the default graph if requested.
 // ____________________________________________________________________________
 Result DistinctGraphs::computeResult([[maybe_unused]] bool requestLaziness) {
-  const auto& permutation = this->permutation();
+  const auto& permutation =
+      getIndex().getImpl().getPermutation(Permutation::Enum::PSO);
   const LocatedTriplesPerBlock& ltpb =
       permutation.getLocatedTriplesForPermutation(locatedTriplesState());
   auto scanSpecAndBlocks = permutation.getScanSpecAndBlocks(

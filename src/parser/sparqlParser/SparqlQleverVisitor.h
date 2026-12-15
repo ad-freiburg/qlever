@@ -18,11 +18,12 @@
 #include "engine/sparqlExpressions/StdevExpression.h"
 #include "global/Id.h"
 #include "parser/data/GraphRef.h"
+#include "parser/data/Literal.h"
 #include "parser/sparqlParser/DatasetClause.h"
 #include "util/Allocator.h"
 #include "util/ContainersWithAllocator.h"
 #include "util/HashSet.h"
-#include "util/ParsedUri.h"
+#include "util/ParsedIri.h"
 #undef EOF
 #include "parser/Quads.h"
 #include "parser/sparqlParser/generated/SparqlAutomaticVisitor.h"
@@ -67,6 +68,18 @@ class SparqlQleverVisitor {
   using Parser = SparqlAutomaticParser;
   using ExpressionPtr = sparqlExpression::SparqlExpression::Ptr;
   using IntOrDouble = std::variant<int64_t, double>;
+
+  // A numeric literal of SPARQL, with its value and its text as it was written
+  // in the query. The text is needed, because printing the value might yield a
+  // literal with a different datatype or value when it is parsed again (for
+  // example, `1.0` is printed as the integer `1`).
+  struct NumericLiteral {
+    IntOrDouble value_;
+    std::string text_;
+
+    // Return the literal as it was written in the query.
+    explicit operator Literal() const { return Literal{text_}; }
+  };
 
   enum struct DisableSomeChecksOnlyForTesting { False, True };
 
@@ -130,7 +143,7 @@ class SparqlQleverVisitor {
   bool isInsideRemoteService_ = false;
 
   // The `BASE` IRI of the query if any.
-  std::optional<qlever::util::ParsedUri> baseIri_{};
+  std::optional<qlever::util::ParsedIri> baseIri_{};
 
   // We need to remember the prologue (prefix declarations) when we encounter it
   // because we need it when we encounter a SERVICE query. When there is no
@@ -146,6 +159,10 @@ class SparqlQleverVisitor {
   // The trailing `VALUES` clause of the top-level query. It is visited before
   // the query itself, because `ParsedQuery::addSolutionModifiers` needs it.
   std::optional<parsedQuery::Values> postQueryValues_;
+
+  // Warnings about the whole input (e.g. from unescaping it), which are added
+  // to every parsed query or update. Not reset between updates.
+  std::vector<std::string> warningsForEveryOperation_;
 
   // In most contexts, blank node labels in a SPARQL query are actually
   // variables. But sometimes they are in fact blank node labels (e.g. in
@@ -245,12 +262,17 @@ class SparqlQleverVisitor {
   const PrefixMap& prefixMap() const { return prefixMap_; }
   void setPrefixMapManually(PrefixMap map) { prefixMap_ = std::move(map); }
 
+  // Add a warning to every query or update parsed by this visitor.
+  void addWarningForEveryOperation(std::string warning) {
+    warningsForEveryOperation_.push_back(std::move(warning));
+  }
+
   void setParseModeToInsideConstructTemplateForTesting() {
     treatBlankNodesAs_ = TreatBlankNodesAs::BlankNodes;
   }
 
   void setBaseIriForTesting(std::string_view uri) {
-    baseIri_ = qlever::util::ParsedUri{uri};
+    baseIri_ = qlever::util::ParsedIri{uri};
   }
 
   // ___________________________________________________________________________
@@ -492,8 +514,6 @@ class SparqlQleverVisitor {
 
   static Variable visit(Parser::VerbSimpleContext* ctx);
 
-  PathObjectPairsAndTriples visit(Parser::TupleWithoutPathContext* term);
-
   PathObjectPairsAndTriples visit(Parser::TupleWithPathContext* ctx);
 
   ad_utility::sparql_types::VarOrPath visit(
@@ -630,7 +650,7 @@ class SparqlQleverVisitor {
 
   std::string visit(Parser::RdfLiteralContext* ctx);
 
-  IntOrDouble visit(Parser::NumericLiteralContext* ctx);
+  NumericLiteral visit(Parser::NumericLiteralContext* ctx);
 
   static IntOrDouble visit(Parser::NumericLiteralUnsignedContext* ctx);
 

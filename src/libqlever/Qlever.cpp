@@ -13,6 +13,7 @@
 #include <boost/optional.hpp>
 #include <functional>
 #include <memory>
+#include <range/v3/range/conversion.hpp>
 #include <stdexcept>
 #include <string_view>
 
@@ -30,6 +31,7 @@
 #include "index/IndexRebuilder.h"
 #include "index/TextIndexBuilder.h"
 #include "libqlever/QleverTypes.h"
+#include "libqlever/blobDiff/TurtleDelta.h"
 #include "parser/SparqlParser.h"
 #include "util/Exception.h"
 #include "util/FairShareExecutor.h"
@@ -54,7 +56,7 @@ std::optional<std::vector<Permutation::Enum>> getPermutationsFromConfig(
           "The option to only use the PSO and POS permutations must not be "
           "combined with an explicit list of permutations"};
     }
-    return std::vector<Permutation::Enum>{Permutation::PSO, Permutation::POS};
+    return ::ranges::to_vector(Permutation::PSO_AND_POS);
   }
   if (config.permutations_.empty()) {
     return std::nullopt;
@@ -280,7 +282,7 @@ void Qlever::buildIndex(IndexBuilderConfig config) {
   index.usePatterns() = !config.noPatterns_;
   index.setOnDiskBase(config.baseName_);
   index.setKeepTempFiles(config.keepTemporaryFiles_);
-  index.setSettingsFile(config.settingsFile_);
+  index.setSettingsJson(std::move(config.settingsJson_));
   index.permutationsToBuildOrLoad() = getPermutationsFromConfig(config);
   index.addHasWordTriples() = config.addHasWordTriples_;
   index.getImpl().setHasWordNormalization(config.hasWordNormalization_);
@@ -288,6 +290,8 @@ void Qlever::buildIndex(IndexBuilderConfig config) {
       config.hasWordRestrictPredicates_);
   index.getImpl().setVocabularyTypeForIndexBuilding(config.vocabType_);
   index.getImpl().setGeoPointEncodingForIndexBuilding(config.geoPointEncoding_);
+  index.getImpl().setBuildGeometryStoreForIndexBuilding(
+      config.buildGeometryStore_);
   index.getImpl().setPrefixesForEncodedValues(config.prefixesForIdEncodedIris_,
                                               config.patternsForIdEncodedIris_);
   index.getImpl().setBlankNodeIriRegexes(
@@ -366,20 +370,13 @@ std::string Qlever::query(const PlannedQuery& plannedQuery,
 }
 
 // _____________________________________________________________________________
-UpdateMetadata Qlever::applyUpdate(
-    const PlannedQuery& plannedUpdate,
-    ad_utility::SharedCancellationHandle cancellationHandle,
-    DeltaTriples& deltaTriples, ad_utility::timer::TimeTracer& tracer) {
-  throwIfLoadedFromBlob("An update");
-  const auto& qet = plannedUpdate.queryExecutionTree();
-  AD_CORRECTNESS_CHECK(plannedUpdate.parsedQuery().hasUpdateClause());
-  AD_CORRECTNESS_CHECK(&plannedUpdate.getIndex().getImpl() ==
-                       &deltaTriples.getIndex());
-
+UpdateMetadata Qlever::applyToDeltaTriplesImpl(
+    std::string_view operation, DeltaTriples& deltaTriples,
+    absl::FunctionRef<UpdateMetadata(DeltaTriples&)> modification,
+    ad_utility::timer::TimeTracer& tracer) {
+  throwIfLoadedFromBlob(operation);
   DeltaTriplesCount countBefore = deltaTriples.getCounts();
-  UpdateMetadata updateMetadata = ExecuteUpdate::executeUpdate(
-      plannedUpdate.getIndex(), plannedUpdate.parsedQuery(), qet, deltaTriples,
-      cancellationHandle, tracer);
+  UpdateMetadata updateMetadata = modification(deltaTriples);
   updateMetadata.countBefore_ = countBefore;
   updateMetadata.countAfter_ = deltaTriples.getCounts();
 
@@ -392,6 +389,59 @@ UpdateMetadata Qlever::applyUpdate(
   tracer.endTrace("clearCache");
 
   return updateMetadata;
+}
+
+// _____________________________________________________________________________
+UpdateMetadata Qlever::applyUpdate(
+    const PlannedQuery& plannedUpdate,
+    ad_utility::SharedCancellationHandle cancellationHandle,
+    DeltaTriples& deltaTriples, ad_utility::timer::TimeTracer& tracer) {
+  AD_CORRECTNESS_CHECK(plannedUpdate.parsedQuery().hasUpdateClause());
+  AD_CORRECTNESS_CHECK(&plannedUpdate.getIndex().getImpl() ==
+                       &deltaTriples.getIndex());
+  return applyToDeltaTriplesImpl(
+      "An update", deltaTriples,
+      [&plannedUpdate, &cancellationHandle, &tracer](DeltaTriples& triples) {
+        return ExecuteUpdate::executeUpdate(
+            plannedUpdate.getIndex(), plannedUpdate.parsedQuery(),
+            plannedUpdate.queryExecutionTree(), triples, cancellationHandle,
+            tracer);
+      },
+      tracer);
+}
+
+// _____________________________________________________________________________
+UpdateMetadata Qlever::applyTripleDelta(blobDiff::TripleDelta delta) {
+  auto snapshot = indexAndViewsSnapshot();
+  // Both the index of the `snapshot` and the locked index of the `delta` are
+  // alive, so equal addresses mean the same index.
+  auto deltaIndex = delta.index_.lock();
+  if (deltaIndex.get() != &snapshot->index_) {
+    throw std::runtime_error(
+        "The triple delta was not computed for the current index of this "
+        "`Qlever` instance (or that index no longer exists)");
+  }
+  auto handle = std::make_shared<ad_utility::CancellationHandle<>>();
+  // The deletions come first, as in `ExecuteUpdate::executeUpdate`. The sets
+  // are disjoint by construction.
+  auto deleteAndInsert = [&handle, &delta](DeltaTriples& deltaTriples) {
+    if (!delta.toDelete_.empty()) {
+      deltaTriples.deleteTriples<DeltaTriples::Consolidate::No>(
+          handle, std::move(delta.toDelete_));
+    }
+    if (!delta.toInsert_.empty()) {
+      deltaTriples.insertTriples<DeltaTriples::Consolidate::No>(
+          handle, std::move(delta.toInsert_));
+    }
+    deltaTriples.consolidateAll();
+    return UpdateMetadata{};
+  };
+  return snapshot->index_.deltaTriplesManager().modify<UpdateMetadata>(
+      [this, &deleteAndInsert](DeltaTriples& deltaTriples) {
+        return applyToDeltaTriplesImpl("Applying a triple delta", deltaTriples,
+                                       deleteAndInsert,
+                                       ad_utility::timer::DEFAULT_TIME_TRACER);
+      });
 }
 
 // _____________________________________________________________________________
@@ -820,7 +870,8 @@ Qlever::RebuildResult Qlever::rebuildIndexToDisk(
       allocator(), Index{allocator()}, MaterializedViewsManager{allocator()});
   auto& [newIndex, newManager] = *indexAndViews;
   newIndex.usePatterns() = index.usePatterns();
-  newIndex.permutationsToBuildOrLoad() = index.loadedPermutations();
+  newIndex.permutationsToBuildOrLoad() =
+      ::ranges::to_vector(index.loadedPermutations());
   newIndex.createFromOnDiskIndex(indexBaseName,
                                  index.deltaTriplesManager().persists());
   // The rebuilt index has to encode exactly the same IRIs directly in an `Id`,
@@ -849,11 +900,11 @@ void Qlever::swapInRebuiltIndex(
   // are not compatible with the freshly built index (their `Id`s refer to
   // the old vocabulary), so they have to be regenerated.
   newIndexAndViews->index_.deltaTriplesManager().modify<void>(
-      [&oldSnapshot, &newSnapshot, &mapping,
+      [&index, &oldSnapshot, &newSnapshot, &mapping,
        &handle](DeltaTriples& deltaTriples) {
         ad_utility::timer::TimeTracer tracer{"swapIndex"};
-        deltaTriples.addFromSnapshotDiff(*oldSnapshot, *newSnapshot, mapping,
-                                         handle, tracer);
+        deltaTriples.addFromSnapshotDiff(index.getImpl(), *oldSnapshot,
+                                         *newSnapshot, mapping, handle, tracer);
       },
       true);
   // Move the old index out of the way and the new index into its final

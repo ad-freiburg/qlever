@@ -14,7 +14,10 @@
 #include <array>
 #include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 
+#include "backports/span.h"
 #include "engine/VariableToColumnMap.h"
 #include "global/Constants.h"
 #include "index/CompressedRelationReader.h"
@@ -83,9 +86,6 @@ class Permutation {
   static constexpr auto SOP = Enum::SOP;
   static constexpr auto OPS = Enum::OPS;
   static constexpr auto OSP = Enum::OSP;
-  // The six permutations with the graph as the last column.
-  static constexpr std::array<Enum, 6> GRAPH_LAST{
-      Enum::PSO, Enum::POS, Enum::SPO, Enum::SOP, Enum::OPS, Enum::OSP};
   // All 24 permutations, in the order of their values.
   static constexpr std::array<Enum, 24> ALL = [] {
     std::array<Enum, 24> result{};
@@ -94,9 +94,23 @@ class Permutation {
     }
     return result;
   }();
-  // The permutations that may have an internal permutation (see
-  // `internalPermutation`).
+  // The permutations that have an attached internal permutation.
   static constexpr std::array<Enum, 2> INTERNAL{Enum::PSO, Enum::POS};
+  // The permutations that do not contain the graph as an explicit column (the
+  // graph is always their last column, see `hasGraphLast`).
+  static constexpr std::array<Enum, 6> PERMUTATIONS_WITHOUT_GRAPH{
+      Enum::PSO, Enum::POS, Enum::SPO, Enum::SOP, Enum::OPS, Enum::OSP};
+  // The PSO and POS permutations. Every index has them, and they are always
+  // loaded (see `checkContainsPsoAndPos`). An index that has only these is
+  // the "legacy" index without the other permutations.
+  static constexpr std::array<Enum, 2> PSO_AND_POS{Enum::PSO, Enum::POS};
+  // The pairs of twin permutations among the `PERMUTATIONS_WITHOUT_GRAPH`,
+  // which have the same first column and the other two columns swapped. Twins
+  // are written together, because the multiplicities of the last column of one
+  // can only be computed from the other. For the twin of an arbitrary
+  // permutation see `twin`.
+  static constexpr std::array<std::pair<Enum, Enum>, 3> TWIN_PAIRS{
+      {{Enum::PSO, Enum::POS}, {Enum::SPO, Enum::SOP}, {Enum::OPS, Enum::OSP}}};
 
   template <bool isInternal>
   static constexpr const auto& all() {
@@ -140,6 +154,21 @@ class Permutation {
   // multiplicities of the third column of a permutation are those of the
   // second column of its twin.
   static Enum twin(Enum permutation);
+
+  // Convert each of the `permutations` via `toString`.
+  static std::vector<std::string> toStrings(ql::span<const Enum> permutations);
+
+  // Return true iff the `permutations` contain all of `PSO_AND_POS`.
+  static bool containsPsoAndPos(ql::span<const Enum> permutations);
+
+  // Throw an exception with a readable message if the `permutations` do not
+  // contain all of `PSO_AND_POS`.
+  static void checkContainsPsoAndPos(ql::span<const Enum> permutations);
+
+  // Return true iff the `permutations` contain exactly the elements of
+  // `expected` (in any order, duplicates are ignored).
+  static bool isSameSet(ql::span<const Enum> permutations,
+                        ql::span<const Enum> expected);
 
   // Return the paths of the files that store `permutation` for the index with
   // the given `onDiskBase` (the permutation file and its `.meta` file). For the
@@ -188,15 +217,16 @@ class Permutation {
 
   // For a given relation, determine the `col1Id`s and their counts. This is
   // used for `computeGroupByObjectWithCount`. The `col0Id` must have metadata
-  // in `meta_`.
+  // in `meta_`. The blocks are read on the `executor`, see
+  // `CompressedRelationReader::getDistinctColIdsAndCounts`.
   IdTable getDistinctCol1IdsAndCounts(
       Id col0Id, const CancellationHandle& cancellationHandle,
-      const LocatedTriplesState& locatedTriplesState,
+      const LocatedTriplesState& locatedTriplesState, qlever::Executor executor,
       const LimitOffsetClause& limitOffset) const;
 
   IdTable getDistinctCol0IdsAndCounts(
       const CancellationHandle& cancellationHandle,
-      const LocatedTriplesState& locatedTriplesState,
+      const LocatedTriplesState& locatedTriplesState, qlever::Executor executor,
       const LimitOffsetClause& limitOffset) const;
 
 #ifndef QLEVER_REDUCED_FEATURE_SET_FOR_CPP17

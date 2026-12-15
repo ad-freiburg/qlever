@@ -18,6 +18,7 @@
 
 #include <memory>
 #include <optional>
+#include <range/v3/range/conversion.hpp>
 #include <range/v3/view/cartesian_product.hpp>
 #include <variant>
 
@@ -28,6 +29,7 @@
 #include "engine/CountConnectedSubgraphs.h"
 #include "engine/MaterializedViews.h"
 #include "engine/NamedResultCache.h"
+#include "engine/OptionalJoinConditionPlanning.h"
 #include "engine/PermutationSelector.h"
 #include "engine/QueryExecutionContext.h"
 #include "engine/QueryExecutionTree.h"
@@ -46,7 +48,6 @@
 #include "engine/operation/Join.h"
 #include "engine/operation/Load.h"
 #include "engine/operation/Minus.h"
-#include "engine/operation/MultiColumnJoin.h"
 #include "engine/operation/NeutralElementOperation.h"
 #include "engine/operation/NeutralOptional.h"
 #include "engine/operation/OptionalJoin.h"
@@ -65,15 +66,16 @@
 #include "engine/sparqlExpressions/NaryExpression.h"
 #include "engine/sparqlExpressions/RelationalExpressions.h"
 #include "engine/sparqlExpressions/SparqlExpression.h"
+#include "engine/sparqlExpressions/TripleComponentExpression.h"
 #include "global/Id.h"
 #include "global/RuntimeParameters.h"
-#include "index/TripleComponentConversions.h"
 #include "parser/Alias.h"
 #include "parser/GraphPatternOperation.h"
 #include "parser/MagicServiceIriConstants.h"
 #include "parser/MaterializedViewQuery.h"
 #include "parser/SparqlParserHelpers.h"
 #include "rdfTypes/Variable.h"
+#include "util/Algorithm.h"
 #include "util/CompilerWarnings.h"
 #include "util/Exception.h"
 #include "util/Log.h"
@@ -114,6 +116,14 @@ void mergeSubtreePlanIds(SubtreePlan& target, const SubtreePlan& a,
       a.containsFilterSubstitute_ || b.containsFilterSubstitute_;
   target.containsBindSubstitute_ =
       a.containsBindSubstitute_ || b.containsBindSubstitute_;
+}
+
+// Return a predicate that is true for a `variable` iff it is always defined in
+// the result of the `plan`.
+auto makeIsAlwaysDefined(const SubtreePlan& plan) {
+  return [&plan](const Variable& variable) {
+    return plan._qet->getRootOperation()->isVariableAlwaysDefined(variable);
+  };
 }
 
 // Helper function that assigns the node, filter and text limit ids from
@@ -251,11 +261,9 @@ SubtreePlanVec QueryPlanner::createExecutionTrees(ParsedQuery& pq,
   }
 
   AD_CONTRACT_CHECK(!lastRow.empty());
-  if (pq._rootGraphPattern._optional) {
-    for (auto& plan : lastRow) {
-      plan.type = SubtreePlan::OPTIONAL;
-    }
-  }
+  AD_CORRECTNESS_CHECK(!pq._rootGraphPattern._optional,
+                       "The root graph pattern of a query is never OPTIONAL, "
+                       "only the children of an OPTIONAL clause are");
 
   checkCancellation();
 
@@ -288,7 +296,10 @@ std::shared_ptr<QueryExecutionTree> QueryPlanner::createExecutionTree(
 }
 
 // _____________________________________________________________________________
-SubtreePlanVec QueryPlanner::optimize(ParsedQuery::GraphPattern* rootPattern) {
+SubtreePlanVec QueryPlanner::optimize(
+    ParsedQuery::GraphPattern* rootPattern,
+    const std::optional<ad_utility::HashSet<Variable>>&
+        variablesOfLeftSideOfOptional) {
   // Split each FILTER with a conjunct that is a fact (e.g. a maximum
   // distance) into its conjuncts, so that the fact can be rewritten on its
   // own (e.g. to a `SpatialJoin`).
@@ -305,38 +316,124 @@ SubtreePlanVec QueryPlanner::optimize(ParsedQuery::GraphPattern* rootPattern) {
   // candidates. Do one last pass over them.
   optimizer.optimizeCommutatively();
   auto& candidatePlans = optimizer.candidatePlans_;
+  AD_CORRECTNESS_CHECK(
+      candidatePlans.size() == 1,
+      "optimizeCommutatively always leaves exactly one row of candidates");
 
-  // it might be, that we have not yet applied all the filters
-  // (it might be, that the last join was optional and introduced new variables)
-  if (!candidatePlans.empty()) {
-    applyFiltersIfPossible<FilterMode::ApplyAllFiltersAndReplaceUnfiltered>(
-        candidatePlans[0], optimizer.filtersAndSubst_);
-    applyTextLimitsIfPossible(
-        candidatePlans[0],
-        TextLimitVec{rootPattern->textLimits_.begin(),
-                     rootPattern->textLimits_.end(), allocator()},
-        true);
-    checkCancellation();
+  // If there are no candidates, use the neutral element (the graph pattern is
+  // an empty group or consists only of a MINUS clause, which has no effect).
+  // The neutral element can potentially still get filtered out.
+  if (candidatePlans[0].empty()) {
+    candidatePlans[0] =
+        singlePlanVec(makeSubtreePlan<NeutralElementOperation>(_qec));
   }
 
-  AD_CONTRACT_CHECK(candidatePlans.size() == 1 || candidatePlans.empty());
-  if (candidatePlans.empty()) {
-    // this case is needed e.g. if we have the empty graph pattern due to a
-    // pattern trick
-    return SubtreePlanVec{allocator()};
-  } else {
-    if (candidatePlans.at(0).empty()) {
-      // This happens if either graph pattern is an empty group,
-      // or it only consists of a MINUS clause (which then has no effect).
-      auto neutralPlans =
-          singlePlanVec(makeSubtreePlan<NeutralElementOperation>(_qec));
-      // Neutral element can potentially still get filtered out
-      applyFiltersIfPossible<FilterMode::ApplyAllFiltersAndReplaceUnfiltered>(
-          neutralPlans, optimizer.filtersAndSubst_);
-      return neutralPlans;
+  // Apply the filters and text limits that have not been applied yet (the last
+  // join might have been an OPTIONAL join that introduced new variables).
+  applyRemainingFilters(candidatePlans[0], optimizer.filtersAndSubst_,
+                        variablesOfLeftSideOfOptional);
+  applyTextLimitsIfPossible(
+      candidatePlans[0],
+      TextLimitVec{rootPattern->textLimits_.begin(),
+                   rootPattern->textLimits_.end(), allocator()},
+      true);
+  checkCancellation();
+  return candidatePlans[0];
+}
+
+// _____________________________________________________________________________
+void QueryPlanner::applyRemainingFilters(
+    SubtreePlanVec& plans, const FiltersAndOptionalSubstitutes& filters,
+    const std::optional<ad_utility::HashSet<Variable>>&
+        variablesOfLeftSideOfOptional) const {
+  // The FILTERs that are the condition of an OPTIONAL are not applied to its
+  // group, but stored in the plans, because they have to be evaluated on the
+  // joined rows.
+  uint64_t idsOfConditionFilters = 0;
+  if (variablesOfLeftSideOfOptional.has_value()) {
+    AD_CORRECTNESS_CHECK(!plans.empty());
+    const auto& variablesOfLeftSide = variablesOfLeftSideOfOptional.value();
+    // Whether a FILTER is part of the condition only depends on the group and
+    // not on the plan, because all plans compute the same result. This is
+    // checked in expensive builds.
+    idsOfConditionFilters = getIdsOfOptionalJoinConditionFilters(
+        plans.front(), filters, variablesOfLeftSide);
+    AD_EXPENSIVE_CHECK(ql::ranges::all_of(plans, [&](const SubtreePlan& plan) {
+      return getIdsOfOptionalJoinConditionFilters(
+                 plan, filters, variablesOfLeftSide) == idsOfConditionFilters;
+    }));
+
+    // Store the FILTERs of the condition in each plan, except for those that
+    // are already part of the plan.
+    //
+    // NOTE: A FILTER of the condition can already be part of a plan if
+    // `applyFiltersIfPossible` has replaced it by a `SpatialJoin`. Such a plan
+    // doesn't get the FILTER as part of its condition, and it evaluates the
+    // FILTER on the content of the group, like before the condition was
+    // determined. The other plans evaluate it on the joined rows, so the result
+    // may depend on the chosen plan. Therefore, such a plan gets a warning,
+    // which only reaches the user if this plan is chosen.
+    //
+    // If the runtime parameter `optional-join-condition-enabled` is not set and
+    // such a plan is chosen, the user also gets the warning from
+    // `applyOptionalJoinConditionToGroup` for the condition of the other plans.
+    // It names the parameter, although the parameter doesn't change how this
+    // plan evaluates the FILTER.
+    //
+    // This only happens if the variable of the left side occurs in the group,
+    // but might be UNDEF there (for example, from `VALUES ?y { <a> UNDEF }`).
+    // The substitute is added as soon as one of the variables of the FILTER is
+    // bound, but it is only completed by a join with a plan that binds the
+    // other one, and plans with an incomplete `SpatialJoin` never reach the
+    // final row of the dynamic programming.
+    //
+    // TODO<ninofrey> Don't replace a FILTER that uses a variable of the left
+    // side which might be UNDEF in the group by a `SpatialJoin`, so that all
+    // plans evaluate it on the joined rows.
+    for (auto& plan : plans) {
+      std::vector<sparqlExpression::SparqlExpressionPimpl> conditionFilters;
+      for (const auto& [i, filterAndSubst] :
+           ::ranges::views::enumerate(filters)) {
+        if (((idsOfConditionFilters >> i) & 1) == 0) {
+          continue;
+        }
+        const auto& expression = filterAndSubst.filter_.expression_;
+        if (((plan._idsOfIncludedFilters >> i) & 1) == 0) {
+          conditionFilters.push_back(expression);
+        } else {
+          plan._qet->getRootOperation()->addWarning(
+              qlever::queryPlanner::getOptionalJoinConditionWarning(
+                  expression, variablesOfLeftSide, makeIsAlwaysDefined(plan),
+                  qlever::queryPlanner::ConditionInGroupReason::SpatialJoin));
+        }
+      }
+      if (!conditionFilters.empty()) {
+        plan.optionalJoinCondition_ =
+            sparqlExpression::SparqlExpressionPimpl::makeConjunction(
+                conditionFilters);
+      }
     }
-    return candidatePlans[0];
   }
+  applyFiltersIfPossible<FilterMode::ApplyAllFiltersAndReplaceUnfiltered>(
+      plans, filters, idsOfConditionFilters);
+}
+
+// _____________________________________________________________________________
+uint64_t QueryPlanner::getIdsOfOptionalJoinConditionFilters(
+    const SubtreePlan& plan, const FiltersAndOptionalSubstitutes& filters,
+    const ad_utility::HashSet<Variable>& variablesOfLeftSideOfOptional) const {
+  auto isAlwaysDefined = makeIsAlwaysDefined(plan);
+  // All FILTERs are checked, also those that have been applied before, see
+  // the NOTE in `applyRemainingFilters`.
+  uint64_t ids = 0;
+  for (const auto& [i, filterAndSubst] : ::ranges::views::enumerate(filters)) {
+    if (qlever::queryPlanner::isPartOfOptionalJoinCondition(
+            filterAndSubst.filter_.expression_, variablesOfLeftSideOfOptional,
+            isAlwaysDefined)) {
+      ids |= uint64_t{1} << i;
+    }
+  }
+  return ids;
 }
 
 // _____________________________________________________________________________
@@ -615,12 +712,16 @@ CPP_concept TriplePosition =
     ad_utility::InvocableWithExactReturnType<Function, TripleComponent&,
                                              SparqlTripleSimple&>;
 
-// Create a `SparqlFilter` that corresponds to the expression `var1==var2`.
-// Used as a helper function below.
-SparqlFilter createEqualFilter(const Variable& var1, const Variable& var2,
-                               qlever::Allocator<Id> allocator) {
+// Create a `SparqlFilter` that corresponds to the expression
+// `sameTerm(var1, var2)`. Used as a helper function below for a variable that
+// occurs more than once in a triple pattern, so the filter has to match exactly
+// the rows that a scan with the variable in both positions would match. The `=`
+// of SPARQL compares values (for example, `1 = 1.0` is true), which is why
+// `sameTerm` is used instead.
+SparqlFilter createSameTermFilter(const Variable& var1, const Variable& var2,
+                                  qlever::Allocator<Id> allocator) {
   std::string filterString =
-      absl::StrCat("FILTER ( ", var1.name(), "=", var2.name(), ")");
+      absl::StrCat("FILTER sameTerm(", var1.name(), ", ", var2.name(), ")");
 
   ad_utility::BlankNodeManager bn;
   static EncodedIriManager ev;
@@ -645,7 +746,7 @@ constexpr auto rewriteSingle = CPP_template_lambda()(typename T)(
     const qlever::Allocator<Id>& allocator)(requires TriplePosition<T>) {
   Variable filterVar = generateUniqueVarName();
   auto& target = std::invoke(rewritePosition, scanTriple).getVariable();
-  addFilter(createEqualFilter(filterVar, target, allocator));
+  addFilter(createSameTermFilter(filterVar, target, allocator));
   target = filterVar;
 };
 
@@ -796,16 +897,30 @@ void QueryPlanner::seedFromOrdinaryTriple(
   const size_t numVars = static_cast<size_t>(triple.s_.isVariable()) +
                          static_cast<size_t>(triple.p_.isVariable()) +
                          static_cast<size_t>(triple.o_.isVariable());
-  // First only record the scans (and the filters that they require) that would
-  // be used if all permutations were loaded.
-  std::vector<std::pair<Permutation::Enum, std::optional<SparqlTripleSimple>>>
-      scans;
+  // Of the scans that would be used if all permutations were loaded, add those
+  // whose permutation is loaded. If there is none, fall back to
+  // `seedWithoutSuitablePermutation`.
+  //
+  // NOTE 1: If no permutation is loaded at all (for example, for an index that
+  // was loaded from a blob), all the scans are added. The creation of the
+  // first one then throws an exception that names the missing permutation.
+  //
+  // NOTE 2: The filters that these scans require only depend on the triple,
+  // not on the permutation. They are only recorded here and added below,
+  // because they are not needed for the fallback.
+  const auto& index = _qec->getIndex();
+  bool noPermutationIsLoaded = index.loadedPermutations().empty();
+  bool anyScanWasAdded = false;
   std::vector<SparqlFilter> filters;
-  auto recordScan = [&scans](Permutation::Enum permutation,
-                             std::optional<SparqlTripleSimple> scanTriple =
-                                 std::nullopt) {
-    scans.emplace_back(permutation, std::move(scanTriple));
-  };
+  auto recordScan =
+      [&index, noPermutationIsLoaded, &anyScanWasAdded, &addIndexScan](
+          Permutation::Enum permutation,
+          std::optional<SparqlTripleSimple> scanTriple = std::nullopt) {
+        if (noPermutationIsLoaded || index.hasPermutation(permutation)) {
+          addIndexScan(permutation, std::move(scanTriple));
+          anyScanWasAdded = true;
+        }
+      };
   auto recordFilter = [&filters](SparqlFilter filter) {
     filters.push_back(std::move(filter));
   };
@@ -821,41 +936,33 @@ void QueryPlanner::seedFromOrdinaryTriple(
     indexScanThreeVarsCase(triple, recordScan, recordFilter);
   }
 
-  // Use those of the recorded scans whose permutation is loaded. The recorded
-  // filters only depend on the triple, not on the permutation. If no
-  // permutation is loaded at all (for example, for an index that was loaded
-  // from a blob), the recorded scans are used, and their execution reports
-  // the missing permutation.
-  bool noPermutationIsLoaded =
-      _qec != nullptr && _qec->getIndex().loadedPermutations().empty();
-  auto isLoaded = [this, noPermutationIsLoaded](Permutation::Enum permutation) {
-    return _qec == nullptr || noPermutationIsLoaded ||
-           _qec->getIndex().hasPermutation(permutation);
-  };
-  if (ql::ranges::any_of(scans | ql::views::keys, isLoaded)) {
-    for (auto& filter : filters) {
-      addFilter(std::move(filter));
+  bool anyGraphKeyScanWasAdded =
+      seedWithGraphAsKeyColumn(triple, addIndexScan, addPlan);
+  if (!anyScanWasAdded) {
+    // If a permutation with the graph as a key column is suitable, the fallback
+    // is not needed. Its filters would also be wrong for the scans of such a
+    // permutation, because they refer to new variables that only the scan of
+    // the fallback binds.
+    if (anyGraphKeyScanWasAdded) {
+      return;
     }
-    for (auto& [permutation, scanTriple] : scans) {
-      if (isLoaded(permutation)) {
-        addIndexScan(permutation, std::move(scanTriple));
-      }
-    }
-  } else {
+    // The recorded `filters` are deliberately dropped: they check the equality
+    // of repeated variables, and `seedWithoutSuitablePermutation` adds its own
+    // filter for each repeated variable.
     seedWithoutSuitablePermutation(triple, addIndexScan, addFilter);
+    return;
   }
-  seedWithGraphAsKeyColumn(triple, addIndexScan, addPlan);
+  for (auto& filter : filters) {
+    addFilter(std::move(filter));
+  }
 }
 
 // _____________________________________________________________________________
 template <typename AddedIndexScanFunction, typename AddPlanFunction>
-void QueryPlanner::seedWithGraphAsKeyColumn(
+bool QueryPlanner::seedWithGraphAsKeyColumn(
     const SparqlTripleSimple& triple,
     const AddedIndexScanFunction& addIndexScan,
     const AddPlanFunction& addPlan) const {
-  if (_qec == nullptr) {
-    return;
-  }
   // Determine the graph of the scan, which is either the graph variable (if
   // all graphs are allowed) or one or a few fixed graphs.
   auto activeGraphs = getActiveGraphs();
@@ -875,7 +982,7 @@ void QueryPlanner::seedWithGraphAsKeyColumn(
     graph = fixedGraphs.front();
   }
   if (!graph.has_value()) {
-    return;
+    return false;
   }
 
   // Repeated variables (including the graph variable) are handled by the
@@ -886,17 +993,19 @@ void QueryPlanner::seedWithGraphAsKeyColumn(
   for (const auto* component : components) {
     if (component->isVariable() &&
         !variables.insert(component->getVariable()).second) {
-      return;
+      return false;
     }
   }
 
   // Add a scan for each loaded permutation that doesn't have the graph as its
   // last column, for which the fixed columns are a prefix of its columns.
+  bool anyPlanWasAdded = false;
   for (auto permutation : _qec->getIndex().loadedPermutations()) {
     if (Permutation::hasGraphLast(permutation)) {
       continue;
     }
-    const auto& keys = Permutation::toKeyOrder(permutation).keys();
+    auto keyOrder = Permutation::toKeyOrder(permutation);
+    const auto& keys = keyOrder.keys();
     auto isVariable = [&components, &keys](size_t i) {
       return components.at(keys.at(i))->isVariable();
     };
@@ -910,6 +1019,7 @@ void QueryPlanner::seedWithGraphAsKeyColumn(
     if (!fixedColumnsArePrefix || !isVariable(3)) {
       continue;
     }
+    anyPlanWasAdded = true;
     if (fixedGraphs.size() <= 1) {
       addIndexScan(permutation);
       continue;
@@ -940,6 +1050,7 @@ void QueryPlanner::seedWithGraphAsKeyColumn(
         ::ranges::to<std::vector>();
     addPlan(makeSubtreePlan<Distinct>(_qec, std::move(tree), allColumns));
   }
+  return anyPlanWasAdded;
 }
 
 // _____________________________________________________________________________
@@ -947,97 +1058,87 @@ template <typename AddedIndexScanFunction, typename AddFilter>
 void QueryPlanner::seedWithoutSuitablePermutation(
     const SparqlTripleSimple& triple,
     const AddedIndexScanFunction& addIndexScan, const AddFilter& addFilter) {
-  AD_CORRECTNESS_CHECK(_qec != nullptr);
   auto scanTriple = triple;
   std::array<TripleComponent*, 3> components{&scanTriple.s_, &scanTriple.p_,
                                              &scanTriple.o_};
 
-  // Choose the loaded permutation for which the longest prefix of its columns
-  // is fixed in the `triple` (in case of a tie the first one in the order of
-  // `Permutation::ALL`).
+  // The permutations that have the graph as a key column are handled by
+  // `seedWithGraphAsKeyColumn`.
+  auto graphLastPermutations = _qec->getIndex().loadedPermutations() |
+                               ql::views::filter(&Permutation::hasGraphLast) |
+                               ::ranges::to_vector;
+  auto [best, prefixLength] =
+      choosePermutationForFallback(triple, graphLastPermutations);
+  auto keyOrder = Permutation::toKeyOrder(best);
+  const auto& keys = keyOrder.keys();
+
+  // Replace each fixed column after the prefix and each repeated occurrence of
+  // a variable by a new variable, and add a filter that checks for the
+  // equality with the original value.
+  ad_utility::HashSet<Variable> seenVariables;
+  for (size_t i = prefixLength; i < 3; ++i) {
+    TripleComponent& component = *components.at(keys.at(i));
+    bool isNewVariable = component.isVariable() &&
+                         seenVariables.insert(component.getVariable()).second;
+    if (isNewVariable) {
+      continue;
+    }
+    Variable newVariable = generateUniqueVarName();
+    addFilter(component.isVariable()
+                  ? createSameTermFilter(newVariable, component.getVariable(),
+                                         allocator())
+                  : createSameTermFilterWithConstant(newVariable, component));
+    component = std::move(newVariable);
+  }
+  warnings_.push_back(absl::StrCat(
+      "None of the loaded permutations is suitable for the triple pattern ",
+      triple.s_.toString(), " ", triple.p_.toString(), " ",
+      triple.o_.toString(), ", it is therefore evaluated by a scan of the ",
+      Permutation::toString(best),
+      " permutation followed by a FILTER, which can be very slow. To make "
+      "this efficient, build and load an index with a permutation that starts "
+      "with the fixed positions of this triple pattern"));
+  addIndexScan(best, std::move(scanTriple));
+}
+
+// _____________________________________________________________________________
+auto QueryPlanner::choosePermutationForFallback(
+    const SparqlTripleSimple& triple,
+    ql::span<const Permutation::Enum> permutations)
+    -> PermutationAndPrefixLength {
+  std::array<const TripleComponent*, 3> components{&triple.s_, &triple.p_,
+                                                   &triple.o_};
   auto numFixedPrefixColumns = [&components](Permutation::Enum permutation) {
-    const auto& keys = Permutation::toKeyOrder(permutation).keys();
+    auto keyOrder = Permutation::toKeyOrder(permutation);
+    const auto& keys = keyOrder.keys();
     size_t result = 0;
     while (result < 3 && !components.at(keys.at(result))->isVariable()) {
       ++result;
     }
     return result;
   };
-  std::optional<Permutation::Enum> best;
-  for (auto permutation : _qec->getIndex().loadedPermutations()) {
-    if (!Permutation::hasGraphLast(permutation)) {
-      continue;
-    }
-    if (!best.has_value() ||
-        numFixedPrefixColumns(permutation) > numFixedPrefixColumns(*best)) {
-      best = permutation;
-    }
-  }
-  AD_CORRECTNESS_CHECK(best.has_value());
-  const auto& keys = Permutation::toKeyOrder(best.value()).keys();
-
-  // Replace each fixed column after the prefix and each repeated occurrence of
-  // a variable by a new variable, and add a filter that checks for the
-  // equality with the original value.
-  size_t prefixLength = numFixedPrefixColumns(best.value());
-  ad_utility::HashSet<Variable> seenVariables;
-  for (size_t i = 0; i < 3; ++i) {
-    TripleComponent& component = *components.at(keys.at(i));
-    if (i < prefixLength) {
-      continue;
-    }
-    if (component.isVariable()) {
-      if (seenVariables.insert(component.getVariable()).second) {
-        continue;
-      }
-      Variable newVariable = generateUniqueVarName();
-      addFilter(
-          createEqualFilter(newVariable, component.getVariable(), allocator()));
-      component = newVariable;
-    } else {
-      Variable newVariable = generateUniqueVarName();
-      addFilter(createEqualFilterWithConstant(newVariable, component));
-      component = newVariable;
-    }
-  }
-  warnings_.push_back(absl::StrCat(
-      "None of the loaded permutations is suitable for the triple pattern ",
-      triple.s_.toString(), " ", triple.p_.toString(), " ",
-      triple.o_.toString(), ", it is therefore evaluated by a scan of the ",
-      Permutation::toString(best.value()),
-      " permutation followed by a FILTER, which can be very slow. To make "
-      "this efficient, build and load an index with a permutation that starts "
-      "with the fixed positions of this triple pattern"));
-  addIndexScan(best.value(), std::move(scanTriple));
+  AD_CORRECTNESS_CHECK(!permutations.empty());
+  auto best = *ql::ranges::max_element(permutations, std::less{},
+                                       numFixedPrefixColumns);
+  return {best, numFixedPrefixColumns(best)};
 }
 
 // _____________________________________________________________________________
-SparqlFilter QueryPlanner::createEqualFilterWithConstant(
+SparqlFilter QueryPlanner::createSameTermFilterWithConstant(
     const Variable& variable, const TripleComponent& constant) const {
   using namespace sparqlExpression;
-  SparqlExpression::Ptr constantExpression;
-  if (constant.isIri()) {
-    constantExpression = std::make_unique<IriExpression>(constant.getIri());
-  } else if (constant.isLiteral()) {
-    constantExpression =
-        std::make_unique<StringLiteralExpression>(constant.getLiteral());
-  } else {
-    // All other constants (numbers, dates, ...) are directly encoded in an
-    // `Id`.
-    auto id =
-        toValueIdIfNotString(constant, &_qec->getIndex().encodedIriManager());
-    AD_CORRECTNESS_CHECK(id.has_value());
-    constantExpression = std::make_unique<IdExpression>(id.value());
-  }
-  // NOTE: The `=` of SPARQL compares the values of terms, so for example the
-  // integer `1` is equal to the decimal `1.0`, while a triple pattern only
-  // matches the exact term. As this is only a fallback for very unusual
-  // configurations, we accept this difference.
+  auto variableExpression = std::make_unique<VariableExpression>(variable);
+  auto constantExpression = makeExpressionFromTripleComponent(
+      constant, &_qec->getIndex().encodedIriManager());
+  // The filter has to match exactly the rows that the index scan would match
+  // if the `constant` was a fixed column, so `sameTerm` is used and not `=`,
+  // which compares the values of terms (for example, the integer `1` is equal
+  // to the decimal `1.0`, and `true` is equal to `"1"^^xsd:boolean`).
   return SparqlFilter{SparqlExpressionPimpl{
-      _qec->makeShared<EqualExpression>(std::array<SparqlExpression::Ptr, 2>{
-          std::make_unique<VariableExpression>(variable),
-          std::move(constantExpression)}),
-      absl::StrCat(variable.name(), " = ", constant.toString())}};
+      std::shared_ptr<SparqlExpression>{makeSameTermExpression(
+          std::move(variableExpression), std::move(constantExpression))},
+      absl::StrCat("sameTerm(", variable.name(), ", ", constant.toString(),
+                   ")")}};
 }
 
 // _____________________________________________________________________________
@@ -1175,6 +1276,10 @@ auto QueryPlanner::seedWithScansAndText(
                                     : graphVariable;
         // If the pattern contains the graph variable, make sure to apply a
         // proper filter.
+        // TODO<joka921> This filter has to check that the graph and the
+        // triple component are the same term, which is `sameTerm`, not `=`.
+        // Use `sameTerm` once it is supported (see PR
+        // ad-freiburg/qlever#3730).
         if (tripleContainsGraphVariable) {
           using namespace sparqlExpression;
           auto makeVarExpr = [](Variable variable) {
@@ -1240,8 +1345,8 @@ ParsedQuery::GraphPattern QueryPlanner::seedFromPropertyPath(
             return seedFromNegated(left, children, right);
           case SEQUENCE:
             return seedFromSequence(left, children, right);
-          default:
-            AD_FAIL();
+          default:      // LCOV_EXCL_LINE
+            AD_FAIL();  // LCOV_EXCL_LINE
         }
       },
       [this, &left, &right](const PropertyPath& basePath, size_t min,
@@ -1467,9 +1572,10 @@ SubtreePlan QueryPlanner::getTextLeafPlan(
 }
 
 // _____________________________________________________________________________
-SubtreePlanVec QueryPlanner::merge(const SubtreePlanVec& a,
-                                   const SubtreePlanVec& b,
-                                   const QueryPlanner::TripleGraph& tg) const {
+SubtreePlanVec QueryPlanner::merge(
+    const SubtreePlanVec& a, const SubtreePlanVec& b,
+    const QueryPlanner::TripleGraph& tg,
+    const FiltersAndOptionalSubstitutes& filters) const {
   // TODO: Add the following features:
   // If a join is supposed to happen, always check if it happens between
   // a scan with a relatively large result size
@@ -1482,7 +1588,10 @@ SubtreePlanVec QueryPlanner::merge(const SubtreePlanVec& a,
                << b.size() << " plans...\n";
   for (const auto& ai : a) {
     for (const auto& bj : b) {
-      for (auto& plan : createJoinCandidates(ai, bj, tg)) {
+      auto newPlans = createJoinCandidates(ai, bj, tg);
+      ql::ranges::move(createJoinsWithSubstitutes(ai, bj, filters),
+                       std::back_inserter(newPlans));
+      for (auto& plan : newPlans) {
         ++numCandidatePlans_;
         candidates
             .try_emplace(getPruningKey(plan, plan._qet->resultSortedOn()),
@@ -1624,7 +1733,8 @@ std::string QueryPlanner::getPruningKey(
 // _____________________________________________________________________________
 template <QueryPlanner::FilterMode mode>
 void QueryPlanner::applyFiltersIfPossible(
-    SubtreePlanVec& row, const FiltersAndOptionalSubstitutes& filters) const {
+    SubtreePlanVec& row, const FiltersAndOptionalSubstitutes& filters,
+    uint64_t idsOfFiltersToSkip) const {
   // For each plan in `row`, apply every filter that is not applied to it yet
   // and whose variables are all always defined in the plan (not just present,
   // see the NOTE at the check below). Whether the unfiltered plan is kept or
@@ -1647,7 +1757,7 @@ void QueryPlanner::applyFiltersIfPossible(
     for (const auto& [i, filterAndSubst] :
          ::ranges::views::enumerate(filters)) {
       checkCancellation();
-      if (((plan._idsOfIncludedFilters >> i) & 1) != 0) {
+      if ((((plan._idsOfIncludedFilters | idsOfFiltersToSkip) >> i) & 1) != 0) {
         continue;
       }
 
@@ -1665,16 +1775,15 @@ void QueryPlanner::applyFiltersIfPossible(
         }
       }
 
-      // In `SeedSubstitutesOnly` mode there are no joining rounds afterwards
-      // that could complete a partial `SpatialJoin`. Therefore only enforced
-      // substitutes may be applied there, because they are complete as soon as
-      // `plan` is attached. A non-enforced substitute would stay incomplete
-      // forever and could still win the final plan selection via its dummy
-      // cost estimate.
-      const bool allowSubstitutes = mode == FilterMode::KeepUnfiltered ||
-                                    mode == FilterMode::ReplaceUnfiltered ||
-                                    (mode == FilterMode::SeedSubstitutesOnly &&
-                                     filterAndSubst.forceSubstitution_);
+      // Apply only enforced substitutes to a single plan, because they are
+      // complete as soon as `plan` is attached. The other substitutes connect
+      // two plans and are applied by `merge`, see `createJoinsWithSubstitutes`.
+      constexpr bool modeAllowsSubstitutes =
+          ad_utility::contains(std::array{FilterMode::KeepUnfiltered,
+                                          FilterMode::SeedSubstitutesOnly},
+                               mode);
+      const bool allowSubstitutes =
+          modeAllowsSubstitutes && filterAndSubst.forceSubstitution_;
       if (allowSubstitutes && filterAndSubst.hasSubstitute() &&
           (filterAndSubst.filter_.expression_.containedVariables().empty() ||
            ql::ranges::any_of(
@@ -1705,10 +1814,8 @@ void QueryPlanner::applyFiltersIfPossible(
           continue;
         }
 
-        // If we need to enforce substitution, replace `plan` with our first
-        // candidate. This is not done in all cases, because an incomplete
-        // `SpatialJoin` would not get a join partner if `plan` were removed.
-        if (!substPlans.empty() && filterAndSubst.forceSubstitution_) {
+        // Otherwise, replace `plan` with the first candidate.
+        if (!substPlans.empty()) {
           plan = std::move(substPlans.front());
           substPlans.erase(substPlans.begin());
         }
@@ -1871,7 +1978,7 @@ SubtreePlanVec QueryPlanner::runDynamicProgrammingOnConnectedComponent(
     // Regular query planning round for connected component.
     for (size_t i = 1; i * 2 <= k; ++i) {
       checkCancellation();
-      auto newPlans = merge(dpTab[i - 1], dpTab[k - i - 1], tg);
+      auto newPlans = merge(dpTab[i - 1], dpTab[k - i - 1], tg, filters);
       extendDpRow(newPlans);
     }
     // As we only passed in connected components, we expect the result to always
@@ -1979,21 +2086,19 @@ SubtreePlanVec QueryPlanner::runGreedyPlanningOnConnectedComponent(
     ReplacementPlans&& replacementPlans) const {
   const size_t numSeeds =
       findUniqueNodeIds(connectedComponent, !replacementPlans.empty());
+  // Apply the filters and text limits to the `plans` as early as possible.
+  auto applyFiltersAndTextLimits = [this, &filters,
+                                    &textLimits](SubtreePlanVec& plans) {
+    applyFiltersIfPossible<FilterMode::SeedSubstitutesOnly>(plans, filters);
+    applyFiltersIfPossible<FilterMode::ReplaceUnfilteredNoSubstitutes>(plans,
+                                                                       filters);
+    applyTextLimitsIfPossible(plans, textLimits, true);
+  };
+  applyFiltersAndTextLimits(connectedComponent);
   if (numSeeds <= 1) {
-    // Only 0 or 1 nodes in the input, nothing to plan. As in the dynamic
-    // programming planner, only enforced filter substitutes may be applied
-    // here: there are no joining rounds that could complete a partial
-    // `SpatialJoin`, so a non-enforced substitute would stay incomplete.
-    applyFiltersIfPossible<FilterMode::SeedSubstitutesOnly>(connectedComponent,
-                                                            filters);
-    applyFiltersIfPossible<FilterMode::ReplaceUnfilteredNoSubstitutes>(
-        connectedComponent, filters);
-    applyTextLimitsIfPossible(connectedComponent, textLimits, true);
+    // Only 0 or 1 nodes in the input, nothing to plan.
     return connectedComponent;
   }
-  applyFiltersIfPossible<FilterMode::ReplaceUnfiltered>(connectedComponent,
-                                                        filters);
-  applyTextLimitsIfPossible(connectedComponent, textLimits, true);
 
   // Perform a single step of greedy query planning.
   // `nextBestPlan` contains the result of the last step of greedy query
@@ -2005,26 +2110,20 @@ SubtreePlanVec QueryPlanner::runGreedyPlanningOnConnectedComponent(
   // reinforces the above pre-/postconditions. Exception: if `isFirstStep` then
   // `cache` and `nextResult` must be empty, and the first step of greedy
   // planning is performed, which also establishes the pre-/postconditions.
-  auto greedyStep = [this, &tg, &filters, &textLimits,
+  auto greedyStep = [this, &tg, &filters, &applyFiltersAndTextLimits,
                      currentPlans = std::move(connectedComponent),
                      cache = SubtreePlanVec{allocator()}](
-                        SubtreePlanVec& nextBestPlan, bool isFirstStep,
-                        bool isLastStep) mutable {
+                        SubtreePlanVec& nextBestPlan,
+                        bool isFirstStep) mutable {
     checkCancellation();
     // Normally, we already have all combinations of two nodes in `currentPlans`
     // in the cache, so we only have to add the combinations between
     // `currentPlans` and `nextResult`. In the first step, we need to initially
     // compute all possible combinations.
-    auto newPlans = isFirstStep ? merge(currentPlans, currentPlans, tg)
-                                : merge(currentPlans, nextBestPlan, tg);
-    // Do not apply filter substitutes in the last round
-    if (isLastStep) {
-      applyFiltersIfPossible<FilterMode::ReplaceUnfilteredNoSubstitutes>(
-          newPlans, filters);
-    } else {
-      applyFiltersIfPossible<FilterMode::ReplaceUnfiltered>(newPlans, filters);
-    }
-    applyTextLimitsIfPossible(newPlans, textLimits, true);
+    auto newPlans = isFirstStep
+                        ? merge(currentPlans, currentPlans, tg, filters)
+                        : merge(currentPlans, nextBestPlan, tg, filters);
+    applyFiltersAndTextLimits(newPlans);
     AD_CORRECTNESS_CHECK(!newPlans.empty());
     ql::ranges::move(newPlans, std::back_inserter(cache));
     ql::ranges::move(nextBestPlan, std::back_inserter(currentPlans));
@@ -2051,7 +2150,7 @@ SubtreePlanVec QueryPlanner::runGreedyPlanningOnConnectedComponent(
 
   SubtreePlanVec result{allocator()};
   for (size_t i : ad_utility::integerRange(numSeeds - 1)) {
-    greedyStep(result, i == 0, i == numSeeds - 2);
+    greedyStep(result, i == 0);
   }
   // TODO<joka921> Assert that all seeds are covered by the result.
   return result;
@@ -2589,24 +2688,33 @@ SubtreePlanVec QueryPlanner::createJoinCandidates(
     return candidates;
   }
 
-  if (a.type == SubtreePlan::MINUS) {
-    AD_THROW(
-        "MINUS can only appear after"
-        " another graph pattern.");
-  }
-
-  // This case shouldn't happen. If the first pattern is OPTIONAL, it
-  // is made non optional earlier. If a minus occurs after an optional
+  // This case shouldn't happen. If the first pattern is OPTIONAL or MINUS, it
+  // is made non optional (or ignored) earlier, see
+  // `handleUnconnectedMinusOrOptional`. If a minus occurs after an optional
   // further into the query that optional should be resolved by now.
-  AD_CONTRACT_CHECK(a.type != SubtreePlan::OPTIONAL);
+  AD_CORRECTNESS_CHECK(a.type != SubtreePlan::OPTIONAL &&
+                       a.type != SubtreePlan::MINUS);
   if (b.type == SubtreePlan::MINUS) {
     return singlePlanVec(makeSubtreePlan<Minus>(_qec, a._qet, b._qet));
   }
 
   // OPTIONAL JOINS are not symmetric!
   if (b.type == SubtreePlan::OPTIONAL) {
-    // Join the two optional columns using an optional join
-    return singlePlanVec(makeSubtreePlan<OptionalJoin>(_qec, a._qet, b._qet));
+    // Join the two optional columns using an optional join, which evaluates
+    // the condition of the OPTIONAL (see `applyRemainingFilters`). Without the
+    // runtime parameter, `handleUnconnectedMinusOrOptional` has already applied
+    // the condition to the group, so `b` must not have one anymore.
+    AD_CORRECTNESS_CHECK(
+        !b.optionalJoinCondition_.has_value() ||
+            getRuntimeParameter<
+                &RuntimeParameters::optionalJoinConditionEnabled_>(),
+        "The condition of an OPTIONAL is passed to the `OptionalJoin` "
+        "although the runtime parameter `optional-join-condition-enabled` is "
+        "not set.");
+    qlever::queryPlanner::throwIfConditionContainsExists(
+        b.optionalJoinCondition_);
+    return singlePlanVec(makeSubtreePlan<OptionalJoin>(
+        _qec, a._qet, b._qet, true, b.optionalJoinCondition_));
   }
 
   if (auto opt = createJoinWithPathSearch(a, b, jcs)) {
@@ -2626,28 +2734,19 @@ SubtreePlanVec QueryPlanner::createJoinCandidates(
     candidates.push_back(std::move(plan));
   }
 
-  if (jcs.size() >= 2) {
-    // If there are two or more join columns use a multiColumnJoin.
-    SubtreePlan plan = makeSubtreePlan<MultiColumnJoin>(_qec, a._qet, b._qet);
-    mergeSubtreePlanIds(plan, a, b);
-    candidates.push_back(plan);
-    return candidates;
-  }
-
-  // CASE: JOIN ON ONE COLUMN ONLY.
-
   // Check if one of the two operations is a HAS_PREDICATE_SCAN.
   // If the join column corresponds to the has-predicate scan's
   // subject column we can use a specialized join that avoids
   // loading the full has-predicate predicate.
-  if (auto opt = createJoinWithHasPredicateScan(a, b, jcs)) {
-    candidates.push_back(std::move(opt.value()));
+  if (jcs.size() == 1) {
+    if (auto opt = createJoinWithHasPredicateScan(a, b, jcs)) {
+      candidates.push_back(std::move(opt.value()));
+    }
   }
 
   // "NORMAL" CASE:
-  // The join class takes care of sorting the subtrees if necessary
-  SubtreePlan plan =
-      makeSubtreePlan<Join>(_qec, a._qet, b._qet, jcs[0][0], jcs[0][1]);
+  // The join class takes care of sorting the subtrees if necessary.
+  SubtreePlan plan = makeSubtreePlan<Join>(_qec, a._qet, b._qet, jcs);
   mergeSubtreePlanIds(plan, a, b);
   candidates.push_back(std::move(plan));
 
@@ -2671,7 +2770,8 @@ auto QueryPlanner::createSpatialJoin(const SubtreePlan& a, const SubtreePlan& b,
     -> std::optional<SubtreePlan> {
   auto [aIs, bIs] = checkSpatialJoin(a, b);
 
-  // Exactly one of the inputs must be a SpatialJoin.
+  // Exactly one of the inputs must be a SpatialJoin that is not yet
+  // constructed (see `checkSpatialJoin`).
   if (aIs == bIs) {
     return std::nullopt;
   }
@@ -2681,10 +2781,10 @@ auto QueryPlanner::createSpatialJoin(const SubtreePlan& a, const SubtreePlan& b,
 
   std::shared_ptr<Operation> op = spatialSubtreePlan._qet->getRootOperation();
   auto spatialJoin = static_cast<SpatialJoin*>(op.get());
-
-  if (spatialJoin->isConstructed()) {
-    return std::nullopt;
-  }
+  AD_CORRECTNESS_CHECK(
+      !spatialJoin->isConstructed(),
+      "checkSpatialJoin only selects a SpatialJoin whose children are not yet "
+      "set");
 
   if (jcs.size() > 1) {
     // If a spatial join operation substitutes a geometric relation filter,
@@ -2712,6 +2812,51 @@ auto QueryPlanner::createSpatialJoin(const SubtreePlan& a, const SubtreePlan& b,
   SubtreePlan plan = makeSubtreePlan<SpatialJoin>(std::move(newSpatialJoin));
   mergeSubtreePlanIds(plan, a, b);
   return plan;
+}
+
+// _____________________________________________________________________________
+SubtreePlanVec QueryPlanner::createJoinsWithSubstitutes(
+    const SubtreePlan& a, const SubtreePlan& b,
+    const FiltersAndOptionalSubstitutes& filters) const {
+  SubtreePlanVec candidates{allocator()};
+  if ((a._idsOfIncludedNodes & b._idsOfIncludedNodes) != 0 ||
+      !getJoinColumns(a, b).empty()) {
+    return candidates;
+  }
+
+  // Join `plan` to `substitute`.
+  //
+  // NOTE: This also joins on a variable that is possibly undefined in `plan`.
+  // This is needed when the filter is the only connection between `a` and `b`
+  // (for example, when `b` is an `OPTIONAL` that shares no variable with the
+  // rest). The `SpatialJoin` drops the rows where the variable is undefined.
+  //
+  // TODO<ullingerc> This is wrong when a pattern outside of `a` and `b` binds
+  // the variable for these rows (for example, when `b` is a `UNION` with the
+  // variable in only one branch, followed by a triple with the variable). It
+  // was already wrong before the substitutes were applied here.
+  auto join = [this](const SubtreePlan& substitute, const SubtreePlan& plan) {
+    auto newPlans = createJoinCandidates(substitute, plan,
+                                         getJoinColumns(substitute, plan));
+    for (auto& newPlan : newPlans) {
+      mergeSubtreePlanIds(newPlan, newPlan, plan);
+    }
+    return newPlans;
+  };
+
+  // Join each substitute that is not applied to `a` or `b` yet with both of
+  // them. (An enforced substitute is complete after `a` and gets no join
+  // with `b`, which shares no variable with it.)
+  for (const auto& [i, filterAndSubst] : ::ranges::views::enumerate(filters)) {
+    if (!filterAndSubst.hasSubstitute() ||
+        (((a._idsOfIncludedFilters | b._idsOfIncludedFilters) >> i) & 1) != 0) {
+      continue;
+    }
+    for (const auto& withA : join(filterAndSubst.substitute_.value(), a)) {
+      ql::ranges::move(join(withA, b), std::back_inserter(candidates));
+    }
+  }
+  return candidates;
 }
 
 // _____________________________________________________________________________________________________________________
@@ -3028,80 +3173,44 @@ auto QueryPlanner::createJoinWithPathSearch(
   if (static_cast<bool>(aRootOp) == static_cast<bool>(bRootOp)) {
     return std::nullopt;
   }
+  const PathSearch& pathSearch = aRootOp ? *aRootOp : *bRootOp;
+  const SubtreePlan& sibling = aRootOp ? b : a;
 
-  auto pathSearch = aRootOp ? aRootOp : bRootOp;
-  auto sibling = bRootOp ? a : b;
-
-  auto decideColumns = [aRootOp](std::array<ColumnIndex, 2> joinColumns)
-      -> std::pair<ColumnIndex, ColumnIndex> {
-    auto thisCol = aRootOp ? joinColumns[0] : joinColumns[1];
-    auto otherCol = aRootOp ? joinColumns[1] : joinColumns[0];
-    return {thisCol, otherCol};
-  };
-
-  // Only source and target may be bound directly
-  if (jcs.size() > 2) {
+  // The path search replaces the join with the sibling, so the sibling must
+  // not have any columns other than the join columns.
+  if (sibling._qet->getVariableColumns().size() != jcs.size()) {
     return std::nullopt;
   }
 
-  auto sourceColumn = pathSearch->getSourceColumn();
-  auto targetColumn = pathSearch->getTargetColumn();
-
-  // Either source or target column have to be a variable to create a join
-  if (!sourceColumn && !targetColumn) {
-    return std::nullopt;
-  }
-
-  // A join on an edge property column should not create any candidates
-  auto isJoinOnSourceOrTarget = [sourceColumn,
-                                 targetColumn](size_t joinColumn) {
-    return ((sourceColumn && sourceColumn.value() == joinColumn) ||
-            (targetColumn && targetColumn.value() == joinColumn));
-  };
-
-  if (jcs.size() == 2) {
-    // To join source and target, both must be variables
-    if (!sourceColumn || !targetColumn) {
+  // Only unbound source and target columns can be bound to the sibling, and
+  // only to columns that are always defined, because an undefined value would
+  // match paths from or to any node.
+  std::optional<ColumnIndex> siblingSourceCol;
+  std::optional<ColumnIndex> siblingTargetCol;
+  for (const auto& [aCol, bCol] : jcs) {
+    auto [pathSearchCol, siblingCol] =
+        aRootOp ? std::pair{aCol, bCol} : std::pair{bCol, aCol};
+    const auto& info =
+        sibling._qet->getVariableAndInfoByColumnIndex(siblingCol).second;
+    if (info.mightContainUndef_ != ColumnIndexAndTypeInfo::AlwaysDefined) {
       return std::nullopt;
     }
-
-    auto [firstCol, firstOtherCol] = decideColumns(jcs[0]);
-
-    auto [secondCol, secondOtherCol] = decideColumns(jcs[1]);
-
-    if (!isJoinOnSourceOrTarget(firstCol) &&
-        !isJoinOnSourceOrTarget(secondCol)) {
-      return std::nullopt;
-    }
-
-    if (sourceColumn == firstCol && targetColumn == secondCol) {
-      pathSearch->bindSourceAndTargetSide(sibling._qet, firstOtherCol,
-                                          secondOtherCol);
-    } else if (sourceColumn == secondCol && targetColumn == firstCol) {
-      pathSearch->bindSourceAndTargetSide(sibling._qet, secondOtherCol,
-                                          firstOtherCol);
+    if (pathSearchCol == pathSearch.getSourceColumn() &&
+        !pathSearch.isSourceBound()) {
+      siblingSourceCol = siblingCol;
+    } else if (pathSearchCol == pathSearch.getTargetColumn() &&
+               !pathSearch.isTargetBound()) {
+      siblingTargetCol = siblingCol;
     } else {
       return std::nullopt;
     }
-  } else if (jcs.size() == 1) {
-    auto [thisCol, otherCol] = decideColumns(jcs[0]);
-
-    if (!isJoinOnSourceOrTarget(thisCol)) {
-      return std::nullopt;
-    }
-
-    if (sourceColumn && sourceColumn == thisCol &&
-        !pathSearch->isSourceBound()) {
-      pathSearch->bindSourceSide(sibling._qet, otherCol);
-    } else if (targetColumn && targetColumn == thisCol &&
-               !pathSearch->isTargetBound()) {
-      pathSearch->bindTargetSide(sibling._qet, otherCol);
-    }
-  } else {
-    return std::nullopt;
   }
 
-  SubtreePlan plan = makeSubtreePlan(pathSearch);
+  // `jcs` is never empty, so at least one side is bound.
+  auto boundPathSearch =
+      pathSearch.bindSides(sibling._qet, siblingSourceCol, siblingTargetCol);
+
+  SubtreePlan plan = makeSubtreePlan(boundPathSearch);
   mergeSubtreePlanIds(plan, a, b);
   return plan;
 }
@@ -3280,23 +3389,59 @@ QueryPlanner::GraphPatternPlanner::getVariablesOfPreviousPatterns() const {
       variables.insert(variable);
     }
   }
+  // The index scan of a triple inside of `GRAPH ?g {...}` has a column for
+  // `?g`, but only once the triple is planned (contains-word and materialized
+  // views are not allowed inside a `GRAPH` clause). The planned triples are
+  // among the `candidatePlans_` and have this column, but the triples in
+  // `candidateTriples_` are not planned yet.
+  if (const auto& graphVariable = planner_.activeGraphVariable_;
+      graphVariable.has_value() && !candidateTriples_._triples.empty()) {
+    variables.insert(graphVariable.value());
+  }
   return variables;
 }
 
 // _____________________________________________________________________________
-template <typename Variables>
+void QueryPlanner::GraphPatternPlanner::applyOptionalJoinConditionToGroup(
+    SubtreePlanVec& candidates,
+    const ad_utility::HashSet<Variable>& variablesOfLeftSideOfOptional,
+    qlever::queryPlanner::ConditionInGroupReason reason) {
+  // All plans that have a condition have the same one (a plan without one is
+  // the case in the NOTE in `applyRemainingFilters`), so the warning is created
+  // for the first of them only.
+  auto firstPlanWithCondition =
+      ql::ranges::find_if(candidates, [](const SubtreePlan& plan) {
+        return plan.optionalJoinCondition_.has_value();
+      });
+  if (firstPlanWithCondition != candidates.end()) {
+    planner_.warnings_.push_back(
+        qlever::queryPlanner::getOptionalJoinConditionWarning(
+            firstPlanWithCondition->optionalJoinCondition_.value(),
+            variablesOfLeftSideOfOptional,
+            makeIsAlwaysDefined(*firstPlanWithCondition), reason));
+  }
+  for (auto& plan : candidates) {
+    if (auto condition = std::exchange(plan.optionalJoinCondition_, {})) {
+      SubtreePlan newPlan = makeSubtreePlan<Filter>(
+          qec_, plan._qet, std::move(condition.value()));
+      mergeSubtreePlanIds(newPlan, newPlan, plan);
+      newPlan.type = plan.type;
+      plan = std::move(newPlan);
+    }
+  }
+}
+
+// _____________________________________________________________________________
 bool QueryPlanner::GraphPatternPlanner::handleUnconnectedMinusOrOptional(
-    SubtreePlanVec& candidates, const Variables& variables,
-    bool isGraphVariableInScopeOnBothSidesOfMinus) {
+    SubtreePlanVec& candidates, bool isGraphVariableInScopeOnBothSidesOfMinus) {
   using enum SubtreePlan::Type;
   auto type = candidates[0].type;
   if (type != MINUS && type != OPTIONAL) {
     return false;
   }
   // Inside `GRAPH ?g {...}` the patterns are evaluated per graph, so an
-  // OPTIONAL has to be joined on `?g` if the previous patterns bind it. The
-  // triples only get their `?g` column when they are planned (contains-word and
-  // materialized views are not allowed inside a `GRAPH` clause).
+  // OPTIONAL has to be joined on `?g` if the previous patterns bind it, see
+  // `getVariablesOfPreviousPatterns`.
   //
   // For a MINUS on the other hand, `?g` only counts as a shared variable if it
   // is in scope on both sides without the implicit graph columns of the index
@@ -3305,18 +3450,26 @@ bool QueryPlanner::GraphPatternPlanner::handleUnconnectedMinusOrOptional(
   // is still joined on `?g`, as the patterns are evaluated per graph.
   auto previousVariables = getVariablesOfPreviousPatterns();
   if (const auto& graphVariable = planner_.activeGraphVariable_;
-      graphVariable.has_value()) {
-    if (type == OPTIONAL && !candidateTriples_._triples.empty()) {
-      previousVariables.insert(graphVariable.value());
-    } else if (type == MINUS && !isGraphVariableInScopeOnBothSidesOfMinus) {
-      previousVariables.erase(graphVariable.value());
-    }
+      graphVariable.has_value() && type == MINUS &&
+      !isGraphVariableInScopeOnBothSidesOfMinus) {
+    previousVariables.erase(graphVariable.value());
   }
-  bool areVariablesUnconnected =
-      ql::ranges::none_of(variables, [&previousVariables](const Variable& var) {
+  bool areVariablesUnconnected = ql::ranges::none_of(
+      candidates[0]._qet->getVariableColumns() | ql::views::keys,
+      [&previousVariables](const Variable& var) {
         return previousVariables.contains(var);
       });
   if (!areVariablesUnconnected) {
+    // A connected OPTIONAL is joined with an `OptionalJoin`, which only
+    // evaluates the condition if the runtime parameter is set. Otherwise, the
+    // condition is applied to the group with a warning.
+    if (type == OPTIONAL &&
+        !getRuntimeParameter<
+            &RuntimeParameters::optionalJoinConditionEnabled_>()) {
+      applyOptionalJoinConditionToGroup(
+          candidates, previousVariables,
+          qlever::queryPlanner::ConditionInGroupReason::ParameterNotSet);
+    }
     return false;
   }
   // A MINUS clause that doesn't share any variable with the preceding
@@ -3328,6 +3481,15 @@ bool QueryPlanner::GraphPatternPlanner::handleUnconnectedMinusOrOptional(
         "remove all results whenever the pattern of the MINUS clause matches.");
     return true;
   }
+  // There is no `OptionalJoin`, which could evaluate the condition of the
+  // OPTIONAL, so the condition is applied to the group with a warning.
+  //
+  // TODO<ninofrey> Evaluate the condition on all pairs of a row of the
+  // preceding patterns and a row of the OPTIONAL, as the SPARQL standard
+  // requires.
+  applyOptionalJoinConditionToGroup(
+      candidates, previousVariables,
+      qlever::queryPlanner::ConditionInGroupReason::NoSharedVariable);
   // An OPTIONAL clause that doesn't share any variable with the preceding
   // patterns behaves as if it is joined with the neutral element.
   //
@@ -3351,20 +3513,27 @@ void QueryPlanner::GraphPatternPlanner::visitGroupOptionalOrMinus(
 
   // Optionals that occur before any of their variables have been bound,
   // actually behave like ordinary (Group)GraphPatterns.
-  // TODO<RobinTF> The candidates can differ in their internal variables (e.g.
-  // the bounding box columns of a `SpatialJoin`), so taking the variables of
-  // the first candidate (here and in `getVariablesOfPreviousPatterns`) is not
-  // clean. This should be fixed.
-  auto variables = candidates[0]._qet->getVariableColumns() | ql::views::keys;
-
   bool specialCaseHandled = handleUnconnectedMinusOrOptional(
-      candidates, variables, isGraphVariableInScopeOnBothSidesOfMinus);
+      candidates, isGraphVariableInScopeOnBothSidesOfMinus);
 
   // All variables seen so far are considered bound and cannot appear as the
   // RHS of a BIND operation. This is also true for variables from OPTIONALs
   // and MINUS clauses (this used to be a bug in an old version of the code).
+  //
+  // NOTE: The variables are only taken from the `candidates` now, because
+  // `handleUnconnectedMinusOrOptional` may have replaced the candidates of an
+  // OPTIONAL by plans that apply its condition to the group. These plans have
+  // the same variables, but a replaced plan may already be destroyed, together
+  // with its `VariableToColumnMap` (for example, if the new `Filter` replaced
+  // its child by a prefiltered index scan).
+  //
+  // TODO<RobinTF> The candidates can differ in their internal variables (e.g.
+  // the bounding box columns of a `SpatialJoin`), so taking the variables of
+  // the first candidate (here, in `handleUnconnectedMinusOrOptional`, and in
+  // `getVariablesOfPreviousPatterns`) is not clean. This should be fixed.
   ql::ranges::for_each(
-      variables, [this](const Variable& var) { boundVariables_.insert(var); });
+      candidates[0]._qet->getVariableColumns() | ql::views::keys,
+      [this](const Variable& var) { boundVariables_.insert(var); });
 
   if (specialCaseHandled) {
     return;
@@ -3487,7 +3656,12 @@ void QueryPlanner::GraphPatternPlanner::graphPatternOperationVisitor(Arg& arg) {
       }
     }
 
-    auto candidates = planner_.optimize(&arg._child);
+    std::optional<ad_utility::HashSet<Variable>> variablesOfLeftSideOfOptional;
+    if constexpr (std::is_same_v<T, p::Optional>) {
+      variablesOfLeftSideOfOptional = getVariablesOfPreviousPatterns();
+    }
+    auto candidates =
+        planner_.optimize(&arg._child, variablesOfLeftSideOfOptional);
 
     if constexpr (std::is_same_v<T, p::GroupGraphPattern>) {
       if (const auto* graphPair = std::get_if<std::pair<

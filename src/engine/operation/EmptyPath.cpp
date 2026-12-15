@@ -71,6 +71,15 @@ auto entitiesAndGraphs(const IdTable& table) {
         return entityAndGraph(table[row], table.numColumns());
       });
 }
+
+// The permutations from which `EmptyPath::scanIndex` reads the subjects (resp.
+// the objects) of the knowledge graph, in the order of preference.
+IndexImpl::PermutationList subjectPermutations() {
+  return {Permutation::SPO, Permutation::SOP};
+}
+IndexImpl::PermutationList objectPermutations() {
+  return {Permutation::OPS, Permutation::OSP};
+}
 }  // namespace
 
 // _____________________________________________________________________________
@@ -184,22 +193,14 @@ uint64_t EmptyPath::getSizeEstimateBeforeLimit() {
     // entity, so we simply use the child's estimate.
     return child().getSizeEstimate();
   }
-  const auto& index = getIndex().getImpl();
-  // The number of distinct subjects and objects is only known if a permutation
-  // that starts with them is loaded, otherwise the number of triples is an
-  // upper bound.
-  auto numDistinct = [&index](std::initializer_list<Permutation::Enum> perms,
-                              auto getNumDistinct) {
-    return index.firstLoadedPermutation(perms) != nullptr
-               ? std::invoke(getNumDistinct, index).normal
-               : index.numTriples().normal;
-  };
+  const auto& index = getIndex();
+  // If the number of distinct subjects (objects) is not known, the number of
+  // triples is an upper bound.
+  Index::NumNormalAndInternal numTriples = index.numTriples();
   // We don't know how much the subjects and the objects overlap, so we use the
   // (pessimistic) upper bound for the size of their union.
-  return numDistinct({Permutation::SPO, Permutation::SOP},
-                     &IndexImpl::numDistinctSubjects) +
-         numDistinct({Permutation::OSP, Permutation::OPS},
-                     &IndexImpl::numDistinctObjects);
+  return index.numDistinctSubjects().value_or(numTriples).normal +
+         index.numDistinctObjects().value_or(numTriples).normal;
 }
 
 // _____________________________________________________________________________
@@ -295,49 +296,19 @@ std::unique_ptr<Operation> EmptyPath::cloneImpl() const {
 }
 
 // _____________________________________________________________________________
-IdTable EmptyPath::distinctCol1IdsViaFullScan(
-    const Permutation& permutation, const ScanSpecification& scanSpec,
-    bool addGraphColumn, const std::optional<std::vector<Id>>& idFilter) const {
-  AD_LOG_WARN << "The " << permutation.readableName()
-              << " permutation is fully scanned to compute an empty path, "
-                 "because no better permutation is loaded"
-              << std::endl;
-  std::vector<ColumnIndex> additionalColumns;
-  if (addGraphColumn) {
-    additionalColumns.push_back(ADDITIONAL_COLUMN_GRAPH_ID);
-  }
-  IdTable fullScan = permutation.scan(
-      permutation.getScanSpecAndBlocks(scanSpec, locatedTriplesState()),
-      additionalColumns, cancellationHandle(), locatedTriplesState(),
-      executor());
-  std::optional<ad_utility::HashSet<Id>> allowedIds;
-  if (idFilter.has_value()) {
-    allowedIds.emplace(idFilter->begin(), idFilter->end());
-  }
-  IdTable result{numKgColumns(), allocator()};
-  for (const auto& row : fullScan) {
-    checkCancellation();
-    Id id = row[1];
-    if (allowedIds.has_value() && !allowedIds->contains(id)) {
-      continue;
-    }
-    result.emplace_back();
-    result.back()[0] = id;
-    if (addGraphColumn) {
-      result.back()[1] = row[3];
-    }
-  }
-  // The scan has the columns (col0, col1, col2, graph), so the result is
-  // neither sorted nor free of duplicates.
-  ql::ranges::sort(result, ql::ranges::lexicographical_compare);
-  result.erase(std::unique(result.begin(), result.end()), result.end());
-  return result;
+bool EmptyPath::hasSubjectAndObjectPermutations(const IndexImpl& index) {
+  return ql::ranges::all_of(
+      std::array{subjectPermutations(), objectPermutations()},
+      [&index](const IndexImpl::PermutationList& permutations) {
+        return index.firstLoadedPermutation(permutations) != nullptr;
+      });
 }
 
 // _____________________________________________________________________________
 cppcoro::generator<IdTable> EmptyPath::scanIndex(
     std::optional<std::vector<Id>> idFilter) const {
   const IndexImpl& index = getIndex().getImpl();
+  AD_CONTRACT_CHECK(hasSubjectAndObjectPermutations(index));
   // A scan specification that doesn't fix any of the three columns, such that
   // we get all the subjects (resp. objects) of the knowledge graph.
   auto scanSpec =
@@ -348,10 +319,10 @@ cppcoro::generator<IdTable> EmptyPath::scanIndex(
   // The `LazyScanMetadata` of the generators is not used here, so we simply
   // type-erase them.
   auto scan = [this, &index, &scanSpec, addGraphColumn](
-                  Permutation::Enum permutation,
+                  const IndexImpl::PermutationList& permutations,
                   std::optional<std::vector<Id>> ids) {
     return ad_utility::InputRangeTypeErased<IdTable>{
-        index.getPermutation(permutation)
+        index.getFirstLoadedPermutation(permutations)
             .getDistinctCol0Ids(scanSpec, addGraphColumn, std::move(ids),
                                 cancellationHandle(), locatedTriplesState(),
                                 executor())};
@@ -364,32 +335,10 @@ cppcoro::generator<IdTable> EmptyPath::scanIndex(
                                   return entityAndGraph(row, numColumns);
                                 });
   };
-  // If no permutation that starts with the subject (object) is loaded, the
-  // distinct subjects (objects) are computed from a full scan of the PSO (POS)
-  // permutation, which is always loaded. This is slow, but correct.
-  auto fullScan = [this, &index, &scanSpec, addGraphColumn](
-                      Permutation::Enum permutation,
-                      std::optional<std::vector<Id>> ids) {
-    std::vector<IdTable> tables;
-    tables.push_back(distinctCol1IdsViaFullScan(
-        index.getPermutation(permutation), scanSpec, addGraphColumn, ids));
-    return ad_utility::InputRangeTypeErased<IdTable>{std::move(tables)};
-  };
-  auto scanOrFullScan = [&index, &scan, &fullScan](
-                            std::initializer_list<Permutation::Enum> preferred,
-                            Permutation::Enum fallback,
-                            std::optional<std::vector<Id>> ids) {
-    const auto* permutation = index.firstLoadedPermutation(preferred);
-    return permutation != nullptr
-               ? scan(permutation->permutation(), std::move(ids))
-               : fullScan(fallback, std::move(ids));
-  };
   // Separate statements, because the second scan moves out of `idFilter` and
   // argument evaluation order is unspecified.
-  auto subjectRows = rows(scanOrFullScan({Permutation::SPO, Permutation::SOP},
-                                         Permutation::PSO, idFilter));
-  auto objectRows = rows(scanOrFullScan({Permutation::OPS, Permutation::OSP},
-                                        Permutation::POS, std::move(idFilter)));
+  auto subjectRows = rows(scan(subjectPermutations(), idFilter));
+  auto objectRows = rows(scan(objectPermutations(), std::move(idFilter)));
   // Merge the distinct subjects and the distinct objects. Both ranges are
   // sorted and free of duplicates, so `set_union` yields each row exactly once.
   auto merged =
