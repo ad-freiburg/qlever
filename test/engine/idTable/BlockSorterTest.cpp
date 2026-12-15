@@ -174,26 +174,38 @@ TEST(BlockSorter, rowMajorBlockSorterSorts) {
     for (size_t numRows : {0u, 1u, 1000u, 50'000u}) {
       IdTable input = createRandomlyFilledIdTable(numRows, numCols);
       RowMajorBlockSorter<Comp> sorter{Comp{}, makeHandle()};
-      auto sortAndCheck = [&](bool expectParallel) {
+      // Sort a copy of the `input`, check the result, and return whether a
+      // thread other than the calling thread took part in the sort.
+      auto sortAndCheck = [&]() {
         ThreadRecorder::start();
         IdTable block = input.clone();
         sorter(block);
         expectSortedPermutation(block, input, SortByOSP{});
-        if (!expectParallel) {
-          EXPECT_FALSE(ThreadRecorder::otherThreadWasSeen_);
-        } else if (numRows >= 50'000) {
-          // Small blocks are sorted serially even in parallel mode, see
-          // `sampleSort::numThreadsForNumRows`.
-          EXPECT_TRUE(ThreadRecorder::otherThreadWasSeen_);
-        }
+        return ThreadRecorder::otherThreadWasSeen_.load();
       };
 
       // Without `setParallelism`, the sort is serial.
-      sortAndCheck(false);
+      EXPECT_FALSE(sortAndCheck());
+
+      // With `setParallelism`, the sort of a large block is parallel (small
+      // blocks are still sorted serially, see
+      // `sampleSort::numThreadsForNumRows`).
+      //
+      // NOTE: On a busy machine, the calling thread may have done all the work
+      // before another thread starts, so try again in that case.
       sorter.setParallelism(pool.get_executor(), 4);
-      sortAndCheck(true);
+      bool otherThreadWasSeen = sortAndCheck();
+      if (numRows >= 50'000) {
+        for (size_t i = 0; i < 1000 && !otherThreadWasSeen; ++i) {
+          otherThreadWasSeen = sortAndCheck();
+        }
+        EXPECT_TRUE(otherThreadWasSeen);
+      }
+
+      // With `inCallingThread_`, the sort is serial again.
       sorter.inCallingThread_ = true;
-      sortAndCheck(false);
+      EXPECT_FALSE(sortAndCheck());
+
       // A static `IdTable` is also supported.
       if (numCols == NUM_COLS) {
         auto staticBlock = input.clone().toStatic<NUM_COLS>();

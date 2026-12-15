@@ -623,8 +623,9 @@ TEST(CompressedExternalIdTable, asyncPushBlockBuffersAreRecycled) {
 
 // Test that a sorter releases the buffers of the sorts of its blocks (see
 // `RowMajorBlockSorter`) when its input phase ends (with several blocks, and
-// with a single block that is sorted in the calling thread) and when it is
-// cleared. The buffers of the `RowMajorBlockSorter` itself are tested in
+// with a single block that is sorted in the calling thread, also if
+// `finishAndGetRunsInput` writes that block to disk) and when it is cleared.
+// The buffers of the `RowMajorBlockSorter` itself are tested in
 // `BlockSorterTest.cpp`.
 TEST(CompressedExternalIdTable, sortBuffersAreReleasedAfterTheInputPhase) {
   std::string filename = gtestCurrentTestName();
@@ -665,6 +666,16 @@ TEST(CompressedExternalIdTable, sortBuffersAreReleasedAfterTheInputPhase) {
     Sorter sorter{filename, memoryForRows(2 * blockSize), alloc};
     sorter.pushBlock(block);
     EXPECT_EQ(sortedSize(sorter), blockSize);
+    EXPECT_EQ(sorter.sortBufferBytes(), 0u);
+  }
+
+  // The same, but `finishAndGetRunsInput` writes the single block to disk, for
+  // which it is sorted once more.
+  {
+    Sorter sorter{filename, memoryForRows(2 * blockSize), alloc};
+    sorter.pushBlock(block);
+    auto input = sorter.finishAndGetRunsInput();
+    EXPECT_EQ(input.numRuns(), 1u);
     EXPECT_EQ(sorter.sortBufferBytes(), 0u);
   }
 
@@ -1317,12 +1328,9 @@ TEST(CompressedExternalIdTable, sorterManyRunsParallel) {
   EXPECT_THAT(result.table_, ::testing::ElementsAreArray(expected));
 }
 
-// _____________________________________________________________________________
-// The blocks of a sorter whose comparator compares the bits of some columns
-// (see `ad_utility::rowMajorSort::hasRowMajorKeyColumns`) are sorted via
-// `ad_utility::rowMajorSort::sortIdTable` in parallel on the merge executor.
-// Check the result for blocks that are large enough for the parallel sort, also
-// when the merge executor is changed while a block is being sorted in the
+// Test that the output of a sorter with a `RowMajorBlockSorter` is correct for
+// blocks that are large enough to be sorted in parallel on the merge executor,
+// also when the merge executor is changed while a block is being sorted in the
 // background.
 TEST(CompressedExternalIdTable, sorterWithParallelBlockSorts) {
   auto ignoreMemoryLimit = setIgnoreMemoryLimit(true);
@@ -2099,6 +2107,50 @@ TEST(CompressedExternalIdTable, asyncPushBlock) {
   // Mixing the concurrent pushes with sequential ones.
   testAsyncPushBlock(tables, 64, 20);
   testAsyncPushBlock(tables, 100'000, 20);
+}
+
+// Test that the merge executor can be changed when the pending rows of an
+// `asyncPushBlock` complete a block, which `setMergeExecutor` then hands to the
+// background thread. The sort of that block must not run concurrently to the
+// change of its executor (which the thread sanitizer checks).
+TEST(CompressedExternalIdTable, setMergeExecutorWithPendingAsyncPush) {
+  auto alloc = ad_utility::testing::makeAllocator();
+  auto ignoreMemoryLimit = setIgnoreMemoryLimit(true);
+  std::string filename = absl::StrCat(gtestCurrentTestName(), ".dat");
+  absl::Cleanup cleanup = [&filename] {
+    ad_utility::deleteFile(filename, false);
+  };
+
+  // The pools have to outlive the sorter, see `setMergeExecutor`.
+  constexpr size_t blocksize = 1000;
+  net::thread_pool pool{4};
+  net::thread_pool otherPool{2};
+  ad_utility::CompressedExternalIdTableSorter<SortByOSP, NUM_COLS> sorter{
+      filename, NUM_COLS,
+      memoryForBlocksize(
+          blocksize, NUM_COLS,
+          ad_utility::RowMajorBlockSorter<SortByOSP>::sortBytesPerRow(
+              NUM_COLS)),
+      alloc};
+  sorter.setMergeExecutor(pool.get_executor(), 4);
+
+  // Neither the rows of the `pushBlock` nor those of the `asyncPushBlock` fill
+  // a block, but together they do.
+  std::vector<IdTable> tables;
+  tables.push_back(createRandomlyFilledIdTable(600, NUM_COLS));
+  tables.push_back(createRandomlyFilledIdTable(700, NUM_COLS));
+  sorter.pushBlock(tables[0]);
+  sorter
+      .asyncPushBlock(asyncPushTestHelpers::viewOf(tables[1]), net::use_future)
+      .get();
+  sorter.setMergeExecutor(otherPool.get_executor(), 2);
+
+  // The sorted output consists of exactly the rows of both tables.
+  IdTable expected{NUM_COLS, alloc};
+  expected.insertAtEnd(tables[0]);
+  expected.insertAtEnd(tables[1]);
+  ql::ranges::sort(expected, SortByOSP{});
+  EXPECT_THAT(sortedOutput(sorter), ::testing::ElementsAreArray(expected));
 }
 
 // Test that the callback of `makeAsyncPushBlockCallback` pushes its blocks via

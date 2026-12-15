@@ -1314,10 +1314,10 @@ class CompressedExternalIdTableSorter
   // IMPORTANT: The `executor` must not be run by the thread that consumes the
   // sorted output, see `parallelBlockMerge::parallelBlockMergeToRange`. It
   // must also not be the global pool if the blocks are sorted by the generic
-  // `BlockSorter` (on that pool), see the second NOTE at `sortBlockRange` in
+  // `BlockSorter` (on that pool), see NOTE 2 at `sortBlockRange` in
   // `BlockSorter.h`. The `RowMajorBlockSorter` sorts on the `executor`, but
   // cannot deadlock against it, because its parallel sort also runs in the
-  // calling thread (see the NOTE at `RowMajorBlockSorter`). The
+  // calling thread (see NOTE 1 at `RowMajorBlockSorter`). The
   // execution context behind the `executor` (e.g. a `boost::asio::thread_pool`)
   // has to outlive this sorter, because the sorter holds a strand on the
   // `executor` (for `asyncPushBlock`), whose destructor accesses the context.
@@ -1325,9 +1325,11 @@ class CompressedExternalIdTableSorter
   // PRECONDITION: No `asyncPushBlock` is in flight.
   void setMergeExecutor(ql::any_io_executor executor, size_t parallelism) {
     AD_CONTRACT_CHECK(parallelism > 0);
-    // A block that is currently being sorted in the background uses the
-    // parallelism that is changed below, so wait for it (without consuming
-    // the future, which `transformAndPushLastBlock` still needs).
+    // A block that is being sorted in the background uses the parallelism that
+    // is changed below. So first push the pending rows of `asyncPushBlock`
+    // (which might complete such a block), and then wait for the block (without
+    // consuming the future, which `transformAndPushLastBlock` still needs).
+    this->finishConcurrentPushes();
     if (this->compressAndWriteFuture_.valid()) {
       this->compressAndWriteFuture_.wait();
     }
@@ -1538,6 +1540,7 @@ class CompressedExternalIdTableSorter
         this->transformAndWriteBlock(std::move(this->currentBlock_));
         this->resetCurrentBlock(false);
         this->waitForFuture();
+        this->releaseTransformationBuffers();
       }
     }
     this->isFirstIteration_ = false;
