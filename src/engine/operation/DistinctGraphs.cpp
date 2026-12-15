@@ -54,19 +54,19 @@ VariableToColumnMap DistinctGraphs::computeVariableToColumnMap() const {
 size_t DistinctGraphs::getCostEstimate() {
   return getIndex()
       .getImpl()
-      .getPermutation(Permutation::Enum::SPO)
+      .getPermutation(Permutation::Enum::PSO)
       .metaData()
       .blockData()
       .size();
 }
 
-// Compute the distinct graph IDs of all blocks of the SPO permutation (see
+// Compute the distinct graph IDs of all blocks of the PSO permutation (see
 // `CompressedRelationReader::computeUniqueGraphIds` for the details of the
 // block metadata shortcut) and remove the default graph if requested.
 // ____________________________________________________________________________
 Result DistinctGraphs::computeResult([[maybe_unused]] bool requestLaziness) {
   const auto& permutation =
-      getIndex().getImpl().getPermutation(Permutation::Enum::SPO);
+      getIndex().getImpl().getPermutation(Permutation::Enum::PSO);
   const LocatedTriplesPerBlock& ltpb =
       permutation.getLocatedTriplesForPermutation(locatedTriplesState());
   auto scanSpecAndBlocks = permutation.getScanSpecAndBlocks(

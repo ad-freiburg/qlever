@@ -29,9 +29,9 @@
 // `treat-default-graph-as-named-graph`.
 //
 // The implementation reads graph IDs directly from the block metadata of the
-// SPO permutation, falling back to a full block decompression only when a
-// block may contain a previously unseen graph ID. For most datasets this
-// avoids a full table scan.
+// PSO permutation (any permutation would do, but PSO is always loaded), falling
+// back to a full block decompression only when a block may contain a previously
+// unseen graph ID. For most datasets this avoids a full table scan.
 //
 // Example SPARQL queries that use this class:
 //
