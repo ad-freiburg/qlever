@@ -49,18 +49,18 @@ class Distinct : public Operation {
   IdTable outOfPlaceDistinctForTesting(const IdTable& input) const;
 
  private:
-  // The number of distinct rows is the size of the `subtree_` divided by the
-  // smallest multiplicity of one of the `keepIndices_` (like for `GroupBy`).
-  uint64_t getSizeEstimateBeforeLimit() override;
+  uint64_t getSizeEstimateBeforeLimit() override {
+    return subtree_->getSizeEstimate();
+  }
 
  public:
   size_t getCostEstimate() override {
     return getSizeEstimateBeforeLimit() + subtree_->getCostEstimate();
   }
 
-  // The multiplicity of `col` in the `subtree_`, divided by the factor by which
-  // the number of rows is reduced (see `getSizeEstimateBeforeLimit`).
-  float getMultiplicity(size_t col) override;
+  float getMultiplicity(size_t col) override {
+    return subtree_->getMultiplicity(col);
+  }
 
   bool knownEmptyResult() override { return subtree_->knownEmptyResult(); }
 
@@ -82,10 +82,6 @@ class Distinct : public Operation {
   Result computeResult(bool requestLaziness) override;
 
   VariableToColumnMap computeVariableToColumnMap() const override;
-
-  // Return the smallest multiplicity of one of the `keepIndices_` in the
-  // `subtree_`, 1 if there are none.
-  float getMinMultiplicityOfKeepIndices();
 
   // Helper function that only compares rows on the columns in `keepIndices_`.
   template <typename T1, typename T2>

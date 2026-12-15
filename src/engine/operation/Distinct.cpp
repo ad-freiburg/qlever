@@ -43,28 +43,6 @@ bool Distinct::isDistinctByImpl(
 }
 
 // _____________________________________________________________________________
-float Distinct::getMinMultiplicityOfKeepIndices() {
-  if (keepIndices_.empty()) {
-    return 1.0f;
-  }
-  return ql::ranges::min(keepIndices_ |
-                         ql::views::transform([this](ColumnIndex col) {
-                           return subtree_->getMultiplicity(col);
-                         }));
-}
-
-// _____________________________________________________________________________
-uint64_t Distinct::getSizeEstimateBeforeLimit() {
-  return subtree_->getSizeEstimate() / getMinMultiplicityOfKeepIndices();
-}
-
-// _____________________________________________________________________________
-float Distinct::getMultiplicity(size_t col) {
-  return std::max(
-      1.0f, subtree_->getMultiplicity(col) / getMinMultiplicityOfKeepIndices());
-}
-
-// _____________________________________________________________________________
 qlm::string Distinct::getCacheKeyImpl() const {
   return qlm::StrCat(allocator(), "DISTINCT (", subtree_->getCacheKey(), ") (",
                      qlm::StrJoin(allocator(), keepIndices_, ","), ")");
