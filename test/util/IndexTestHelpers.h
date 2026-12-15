@@ -158,13 +158,13 @@ struct TestIndexConfig {
   // should therefore not use the cached `getQec`, and restore the encoding.
   ad_utility::GeoPointEncoding geoPointEncoding =
       ad_utility::GeoPointEncoding::ZOrder;
+  // Build the geometry store of the geo vocabulary (see
+  // `GeoVocabulary::setBuildGeometryStore`).
+  bool buildGeometryStore = false;
   // Whether the language tags of the index are lowercased (see
   // `rdfTypes/LanguageTag.h`). This is also a process-wide setting, which
   // `getQec` sets according to the index that it returns.
   bool lowercaseLanguageTags = false;
-  // Build the geometry store of the geo vocabulary (see
-  // `GeoVocabulary::setBuildGeometryStore`).
-  bool buildGeometryStore = false;
 
   // A very typical use case is to only specify the turtle input, and leave all
   // the other members as the default. We therefore have a dedicated constructor
