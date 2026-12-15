@@ -28,6 +28,7 @@
 #include "engine/AddCombinedRowToTable.h"
 #include "global/FileSuffixConstants.h"
 #include "global/RuntimeParameters.h"
+#include "index/ConfigurationDefaults.h"
 #include "index/Index.h"
 #include "index/IndexFormatConverter.h"
 #include "index/IndexFormatVersion.h"
@@ -1691,6 +1692,14 @@ void IndexImpl::applyConfiguration(const nlohmann::json& configuration) {
   }
 
   if (auto error = checkIndexFormatVersion(configurationJson_);
+      error.has_value()) {
+    throw std::runtime_error{std::move(error).value()};
+  }
+
+  // Reject settings of a newer version of QLever that this version would
+  // silently misinterpret.
+  if (auto error = qlever::checkUnknownConfigurationSettings(
+          configurationJson_, qlever::CONFIGURATION_KEYS_WITH_DEFAULT);
       error.has_value()) {
     throw std::runtime_error{std::move(error).value()};
   }

@@ -1697,6 +1697,27 @@ TEST(IndexImpl, applyConfigurationPermutations) {
 }
 
 // _____________________________________________________________________________
+TEST(IndexImpl, applyConfigurationUnknownSettings) {
+  // A setting of a newer version of QLever that is unknown to this version is
+  // accepted if it has its legacy default, and rejected otherwise.
+  auto configuration = minimalValidConfiguration();
+  configuration["_defaults"]["setting-of-the-future"] = false;
+  configuration["setting-of-the-future"] = false;
+  {
+    IndexImpl indexImpl{ad_utility::makeUnlimitedAllocator<Id>()};
+    EXPECT_NO_THROW(indexImpl.applyConfiguration(configuration));
+  }
+  configuration["setting-of-the-future"] = true;
+  {
+    IndexImpl indexImpl{ad_utility::makeUnlimitedAllocator<Id>()};
+    AD_EXPECT_THROW_WITH_MESSAGE(
+        indexImpl.applyConfiguration(configuration),
+        ::testing::HasSubstr("\"setting-of-the-future\" is true, but only "
+                             "false is supported"));
+  }
+}
+
+// _____________________________________________________________________________
 TEST(IndexImpl, applyConfigurationIndexFormatVersion) {
   // Apply the `minimalValidConfiguration()`, but with the
   // `index-format-version` replaced by `version` (or removed, if `version` is
