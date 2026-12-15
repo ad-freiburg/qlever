@@ -199,6 +199,51 @@ TEST(OptionalJoinWithoutJoinColumns, emptyLeftInput) {
   expectOptionalJoin(left, right, "?x < ?y", {});
 }
 
+// Test that the right input is not computed if the left input is empty, both
+// if this is known before computing the left input and if not.
+TEST(OptionalJoinWithoutJoinColumns, rightInputIsNotComputedForEmptyLeft) {
+  // The empty `ValuesForTestingNoKnownEmptyResult` is fully materialized, but
+  // `knownEmptyResult` is false for it.
+  auto unknownEmptyLeft =
+      ad_utility::makeExecutionTree<ValuesForTestingNoKnownEmptyResult>(
+          getQec(), toIdTable({"?x"}, {}),
+          std::vector<std::optional<Variable>>{Variable{"?x"}}, false,
+          std::vector<ColumnIndex>{0}, makeLocalVocab(), std::nullopt, true);
+  for (const auto& left :
+       {makeTree(Relation{{"?x"}, {}}), std::move(unknownEmptyLeft)}) {
+    auto join =
+        makeJoin(left, makeTree(Relation{{"?y"}, rows({{1}})}), "?x < ?y");
+    EXPECT_TRUE(computeRows(join, false).empty());
+    EXPECT_EQ(
+        join.getChildren().at(1)->getRootOperation()->runtimeInfo().status_,
+        RuntimeInformation::Status::optimizedOut);
+  }
+}
+
+// Test that the result is empty for a lazy left input that only turns out to
+// be empty when its blocks are read.
+//
+// NOTE: The right input is computed then, because it is only skipped if the
+// left input is known to be empty or is fully materialized and empty.
+TEST(OptionalJoinWithoutJoinColumns, lazyLeftInputThatTurnsOutEmpty) {
+  // A `QueryExecutionTree` reads its result from the cache when it is created,
+  // and an empty `ValuesForTesting` of an earlier test has the same cache key.
+  // Then `knownEmptyResult` would be true for the left input.
+  getQec()->getQueryTreeCache().clearAll();
+  std::vector<IdTable> leftBlocks;
+  leftBlocks.push_back(toIdTable({"?x"}, {}));
+  leftBlocks.push_back(toIdTable({"?x"}, {}));
+  auto left = ad_utility::makeExecutionTree<ValuesForTestingNoKnownEmptyResult>(
+      getQec(), std::move(leftBlocks),
+      std::vector<std::optional<Variable>>{Variable{"?x"}}, false,
+      std::vector<ColumnIndex>{0});
+  auto join =
+      makeJoin(left, makeTree(Relation{{"?y"}, rows({{1}})}), "?x < ?y");
+  EXPECT_TRUE(computeRows(join, false).empty());
+  EXPECT_NE(join.getChildren().at(1)->getRootOperation()->runtimeInfo().status_,
+            RuntimeInformation::Status::optimizedOut);
+}
+
 // Test that each left row gets a row with UNDEF if the right input is empty.
 TEST(OptionalJoinWithoutJoinColumns, emptyRightInput) {
   Relation left{{"?x"}, rows({{1}, {2}})};

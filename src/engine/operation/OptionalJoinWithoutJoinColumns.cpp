@@ -157,9 +157,24 @@ VariableToColumnMap OptionalJoinWithoutJoinColumns::computeVariableToColumnMap()
 
 // _____________________________________________________________________________
 Result OptionalJoinWithoutJoinColumns::computeResult(bool requestLaziness) {
+  // The result is empty if the left input is, so the right input is not
+  // computed then, as in the `Join`.
+  auto createEmptyResult = [this]() -> Result {
+    right_->getRootOperation()->updateRuntimeInformationWhenOptimizedOut();
+    return {IdTable{getResultWidth(), allocator()}, resultSortedOn(),
+            LocalVocab{allocator()}};
+  };
+  if (left_->knownEmptyResult()) {
+    left_->getRootOperation()->updateRuntimeInformationWhenOptimizedOut();
+    return createEmptyResult();
+  }
   // Each left row is combined with all right rows, so only the left input can
   // be lazy.
   auto left = left_->getResult(true);
+  checkCancellation();
+  if (left->isFullyMaterialized() && left->idTableView().empty()) {
+    return createEmptyResult();
+  }
   auto right = right_->getResult(false);
   checkCancellation();
 
