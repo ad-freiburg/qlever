@@ -17,7 +17,6 @@
 #include <chrono>
 #include <future>
 #include <tuple>
-#include <type_traits>
 
 #include "../../util/AllocatorTestHelpers.h"
 #include "../../util/GTestHelpers.h"
@@ -619,10 +618,11 @@ TEST(CompressedExternalIdTable, asyncPushBlockBuffersAreRecycled) {
   EXPECT_NE(buffers->at(0), buffers->at(1));
 }
 
-// Test that the `RowMajorBlockSorter` keeps the buffers of its sorts for the
-// next block and frees them in `releaseBuffers`, and that a sorter releases
-// them when its input phase ends (with several blocks, and with a single block
-// that is sorted in the calling thread) and when it is cleared.
+// Test that a sorter releases the buffers of the sorts of its blocks (see
+// `RowMajorBlockSorter`) when its input phase ends (with several blocks, and
+// with a single block that is sorted in the calling thread) and when it is
+// cleared. The buffers of the `RowMajorBlockSorter` itself are tested in
+// `BlockSorterTest.cpp`.
 TEST(CompressedExternalIdTable, sortBuffersAreReleasedAfterTheInputPhase) {
   std::string filename = gtestCurrentTestName();
   auto alloc = ad_utility::testing::makeAllocator();
@@ -645,19 +645,6 @@ TEST(CompressedExternalIdTable, sortBuffersAreReleasedAfterTheInputPhase) {
     }
     return numRows;
   };
-
-  // The `RowMajorBlockSorter` keeps at least the key rows of a block after a
-  // sort.
-  {
-    ad_utility::RowMajorBlockSorter<SortByOSP> blockSorter{
-        {}, std::make_shared<ad_utility::CancellationHandle<>>()};
-    IdTableStatic<NUM_COLS> copy = block.clone().toStatic<NUM_COLS>();
-    blockSorter(copy);
-    EXPECT_GE(blockSorter.bufferBytes(),
-              blockSize * SortByOSP::rowMajorKeyColumns.size() * sizeof(Id));
-    blockSorter.releaseBuffers();
-    EXPECT_EQ(blockSorter.bufferBytes(), 0u);
-  }
 
   // Several blocks, sorted on the background thread.
   {
@@ -704,32 +691,6 @@ TEST(CompressedExternalIdTable, blocksizeAndMemoryAreInverses) {
       }
     }
   }
-}
-
-// Test that the memory per row of a sorter accounts for the sorts of its
-// blocks: for the row-major sort of the triples with their graph (two key
-// rows of 32 bytes and two bytes for the bucket index per row), and not at all
-// for the other sorts.
-TEST(CompressedExternalIdTable, sortBytesPerRow) {
-  static_assert(NUM_COLS == 4);
-  EXPECT_EQ(
-      ad_utility::RowMajorBlockSorter<SortByOSP>::sortBytesPerRow(NUM_COLS),
-      66u);
-
-  // With a payload column, the key rows also carry the index of the row (two
-  // key rows of 40 bytes), and the payload is permuted through the second one.
-  EXPECT_EQ(ad_utility::RowMajorBlockSorter<SortByOSP>::sortBytesPerRow(5),
-            82u);
-
-  // A comparator without row-major key columns uses the generic `BlockSorter`,
-  // which needs no memory in addition to the block.
-  static_assert(std::is_same_v<ad_utility::BlockSorterFor<SortByOSP>,
-                               ad_utility::RowMajorBlockSorter<SortByOSP>>);
-  static_assert(std::is_same_v<ad_utility::BlockSorterFor<std::less<>>,
-                               ad_utility::BlockSorter<std::less<>>>);
-  EXPECT_EQ(ad_utility::compressedExternalIdTable::transformationBytesPerRow<
-                ad_utility::BlockSorter<std::less<>>>(NUM_COLS),
-            0u);
 }
 
 namespace {
