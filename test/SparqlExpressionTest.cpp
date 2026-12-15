@@ -165,7 +165,7 @@ auto nonVectorResultMatcher(const T& expected) {
 // Return a matcher, that matches the `expected` expression result. The case of
 // `expected` being a single element or a vector and the case of `expected`
 // storing `Ids` which have to be handled using the
-// `ad_utility::testing::matchId` matcher (see above) are all handled correctly.
+// `ad_utility::testing::matchId` matcher are all handled correctly.
 auto sparqlExpressionResultMatcher = [](const auto& expected) {
   using Expected = std::decay_t<decltype(expected)>;
   CPP_assert(SingleExpressionResult<Expected>);
@@ -2460,7 +2460,8 @@ TEST(SparqlExpression, geoSparqlExpressions) {
           crsType("http://www.opengis.net/def/crs/EPSG/0/3857"),
           crsType("http://www.opengis.net/def/crs/EPSG/0/4326"), U});
 
-  // Bounding coordinate expressions
+  // The bounding coordinates are returned in the CRS of the literal. For
+  // EPSG:4326, X is the latitude.
   using enum ad_utility::BoundingCoordinate;
   auto checkMinX =
       testUnaryExpression<&makeBoundingCoordinateExpression<MIN_X>>;
@@ -2477,6 +2478,7 @@ TEST(SparqlExpression, geoSparqlExpressions) {
       v,  // POINT(24.3, 26.8)
       geoLit("LINESTRING(2 8, 4 6)"),
       geoLit("POLYGON((2 4, 4 4, 4 2, 2 2, 2 4))"),
+      // The same triangle in CRS84 and EPSG:4326, and a square in EPSG:3857.
       geoLit("<http://www.opengis.net/def/crs/OGC/1.3/CRS84> POLYGON((2 4, 6 "
              "4, 4 4, 2 4))"),
       geoLit("<http://www.opengis.net/def/crs/EPSG/0/4326> POLYGON((4 2, 4 6, "
