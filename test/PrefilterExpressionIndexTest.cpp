@@ -1080,13 +1080,15 @@ TEST_F(PrefilterExpressionOnMetadataTest, testPrefixRegexExpression) {
   // Case-insensitive: the prefix is shortened to the part whose case variants
   // lie in the same ranges (see `getLongestPrefixWithCaseInvariantSortKey`).
   // For "en_US", this is all of "Ham", but nothing of a prefix that starts
-  // with "ι" (U+0345 is a case variant of it), which then keeps all blocks.
+  // with "ι" (U+0345 is a case variant of it), which then keeps all blocks
+  // (unlike the empty prefix above, also the ones without literals).
   makeTestPrefixRegex(prefixRegex(L("Ham"), false, true),
                       {b4RegexTest, b5RegexTest, b6RegexTest, b7RegexTest});
-  makeTestPrefixRegex(prefixRegex(L("\xce\xb9Ham"), false, true),
-                      {bRegexTest, b0RegexTest, b1RegexTest, b2RegexTest,
-                       b3RegexTest, b4RegexTest, b5RegexTest, b6RegexTest,
-                       b7RegexTest, b8RegexTest, b9RegexTest, b10RegexTest});
+  makeTestPrefixRegex(
+      prefixRegex(L("\xce\xb9Ham"), false, true),
+      {bRegexTest, b0RegexTest, b1RegexTest, b2RegexTest, b3RegexTest,
+       b4RegexTest, b5RegexTest, b6RegexTest, b7RegexTest, b8RegexTest,
+       b9RegexTest, b10RegexTest, b11RegexTest});
 
   // test `mirrored_ = false` and `isNegated_ = true`
   makeTestPrefixRegex(
