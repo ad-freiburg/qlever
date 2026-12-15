@@ -81,7 +81,7 @@ CPP_concept HasSetParallelism = CPP_requires_ref(HasSetParallelismRequires, T);
 // a property of the executor: a smaller number would also work, for example to
 // run several sorts concurrently without oversubscribing the pool.
 //
-// NOTE: The sort blocks the calling thread until it is complete, so it must
+// NOTE 1: The sort blocks the calling thread until it is complete, so it must
 // not be called from a thread of the global thread pool itself, or it could
 // deadlock against the pool. It isn't: the only caller that matters is
 // `BlockSorter::operator()` below, which runs either on the dedicated
@@ -95,7 +95,7 @@ CPP_concept HasSetParallelism = CPP_requires_ref(HasSetParallelismRequires, T);
 // their consumer and therefore must not be consumed from such a thread
 // themselves.
 //
-// NOTE: The same holds for a thread that merely WAITS for the sort. The sink
+// NOTE 2: The same holds for a thread that merely WAITS for the sort. The sink
 // of `asyncPushBlock` (see `setAsyncPushExecutor`) runs on a strand of the
 // executor of `setMergeExecutor` and blocks in `waitForFuture` until the
 // previous block is sorted and written. If that executor is the global pool,
@@ -105,7 +105,7 @@ CPP_concept HasSetParallelism = CPP_requires_ref(HasSetParallelismRequires, T);
 // used with the global executor, either the sink must not block on the pool,
 // or the sort has to become non-blocking (see `blockIndirectSortAsync`). This
 // does not hold for the `RowMajorBlockSorter`, which cannot deadlock this way,
-// see the NOTE there.
+// see NOTE 1 there.
 //
 // The sort can be cancelled via the `cancellationHandle`.
 //
@@ -165,14 +165,14 @@ BlockSorter(Comparator,
 // as the memory of its blocks) until it is destroyed. The sorter's memory limit
 // accounts for this memory, see `sortBytesPerRow`.
 //
-// NOTE: Unlike `sortBlockRange`, the sort cannot deadlock against the
+// NOTE 1: Unlike `sortBlockRange`, the sort cannot deadlock against the
 // executor, even if all of its threads are blocked (for example, by the sinks
 // of `asyncPushBlock`, which wait for this sort): all the parallel parts of
 // `sortIdTable` run their tasks also in the calling thread and wait only for
 // the threads of the executor that have actually started (see
 // `runIndexedTasksOnExecutor`). Then the sort is merely serial.
 //
-// NOTE: The `operator()` is never called concurrently: it runs either on the
+// NOTE 2: The `operator()` is never called concurrently: it runs either on the
 // dedicated background thread of the sorter, or in the thread that ends the
 // input phase, after the background thread is done (see
 // `CompressedExternalIdTableBase`).
