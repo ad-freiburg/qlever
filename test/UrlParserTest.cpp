@@ -199,6 +199,12 @@ TEST(UrlParserTest, uriToIri) {
   EXPECT_EQ(uriToIri("/%C3%A9%A9"), "/é%A9");
   EXPECT_EQ(uriToIri("/%EF%BF%BE%F0%9F%BF%BF%EE%80%80"),
             "/%EF%BF%BE%F0%9F%BF%BF%EE%80%80");
+  // Malformed UTF-8 is not an error, it silently stays encoded: an overlong
+  // encoding, a surrogate, a codepoint beyond U+10FFFF, and a sequence that is
+  // truncated at the end of the run.
+  EXPECT_EQ(uriToIri("/%C0%AF%ED%A0%80%F4%90%80%80%E2%82"),
+            "/%C0%AF%ED%A0%80%F4%90%80%80%E2%82");
+  EXPECT_EQ(uriToIri("/%E2%82/%E2%82%AC"), "/%E2%82/€");
   // The boundaries of the allowed ranges: a C1 control character (U+0085), a
   // non-character between two ranges (U+FDD0), and a private use character
   // after the last range (U+F0000) stay encoded, characters of the two middle

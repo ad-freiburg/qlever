@@ -73,11 +73,16 @@ bool isUnreservedCharacter(char c) {
   return absl::ascii_isalnum(c) || c == '-' || c == '.' || c == '_' || c == '~';
 }
 
-// Return true iff `codepoint` is allowed in an IRI outside of the query (the
-// `ucschar` rule of RFC 3987, section 2.2), and is not one of the
-// bidirectional formatting characters, which must not appear in an IRI (RFC
-// 3987, section 4.1).
-bool isAllowedNonAsciiIriCodepoint(uint32_t codepoint) {
+// Return true iff the percent-encoding of `codepoint` is decoded when
+// converting a URI to an IRI: `codepoint` is an unreserved ASCII character, or
+// a non-ASCII character that is allowed in an IRI outside of the query (the
+// `ucschar` rule of RFC 3987, section 2.2) and is not one of the bidirectional
+// formatting characters, which must not appear in an IRI (RFC 3987, section
+// 4.1).
+bool isDecodedInIri(uint32_t codepoint) {
+  if (codepoint < 0x80) {
+    return isUnreservedCharacter(static_cast<char>(codepoint));
+  }
   bool isUcschar = (codepoint >= 0xA0 && codepoint <= 0xD7FF) ||
                    (codepoint >= 0xF900 && codepoint <= 0xFDCF) ||
                    (codepoint >= 0xFDF0 && codepoint <= 0xFFEF) ||
@@ -105,41 +110,46 @@ std::string decodePercentEncodingRun(std::string_view run) {
   return octets;
 }
 
-// Return the number of octets at the beginning of `octets` that encode a
-// single character which is decoded in an IRI: an unreserved ASCII character
-// (one octet), or the UTF-8 sequence of an allowed non-ASCII character (up to
-// four octets). Return 0 if the first octet has to stay percent-encoded.
-size_t numOctetsOfDecodableCharacter(std::string_view octets) {
-  if (static_cast<unsigned char>(octets.front()) < 0x80) {
-    return isUnreservedCharacter(octets.front()) ? 1 : 0;
-  }
+// The first character of a sequence of octets: its length in octets, and
+// whether it is decoded in the IRI or keeps its percent-encodings.
+struct FirstCharacter {
+  size_t numOctets_;
+  bool decode_;
+};
+
+// Return the first character of the (non-empty) `octets`. If `octets` does not
+// start with well-formed UTF-8 (for example, Latin-1 as in `D%FCrst`), this is
+// not an error, because the URI is still valid. Then only the first octet
+// keeps its percent-encoding, as the next octet might start a well-formed
+// UTF-8 sequence again (RFC 3987, section 3.2).
+FirstCharacter getFirstCharacter(std::string_view octets) {
   auto decoded = ad_utility::decodeUtf8Codepoint(octets);
-  return decoded.has_value() &&
-                 isAllowedNonAsciiIriCodepoint(decoded.value().first)
-             ? decoded.value().second
-             : 0;
+  if (!decoded.has_value()) {
+    return {1, false};
+  }
+  auto [codepoint, numOctets] = decoded.value();
+  return {numOctets, isDecodedInIri(codepoint)};
 }
 
 // Append the IRI form of a `run` of percent-encodings to `result`: every
-// decodable character (see `numOctetsOfDecodableCharacter`) is appended
-// decoded, every other octet is appended with its original percent-encoding.
-// The run is handled as a whole, because the UTF-8 sequence of a single
-// character spans several percent-encodings.
+// character for which `isDecodedInIri` holds is appended decoded, every other
+// character with its original percent-encodings. The run is handled as a
+// whole, because the UTF-8 sequence of a single character spans several
+// percent-encodings.
 void appendIriOfPercentEncodingRun(std::string& result, std::string_view run) {
   std::string octets = decodePercentEncodingRun(run);
   // `octets[i]` is encoded by `run.substr(i * percentEncodingLength, 3)`.
   size_t i = 0;
   while (i < octets.size()) {
-    std::string_view remaining = std::string_view{octets}.substr(i);
-    size_t numOctets = numOctetsOfDecodableCharacter(remaining);
-    if (numOctets > 0) {
-      result.append(remaining.substr(0, numOctets));
-      i += numOctets;
+    auto [numOctets, decode] =
+        getFirstCharacter(std::string_view{octets}.substr(i));
+    if (decode) {
+      result.append(octets, i, numOctets);
     } else {
-      result.append(
-          run.substr(i * percentEncodingLength, percentEncodingLength));
-      ++i;
+      result.append(run.substr(i * percentEncodingLength,
+                               numOctets * percentEncodingLength));
     }
+    i += numOctets;
   }
 }
 }  // namespace
