@@ -11,10 +11,13 @@
 #define QLEVER_SRC_UTIL_THREADPOOL_H
 
 #include <algorithm>
+#include <atomic>
 #include <boost/asio/executor_work_guard.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/version.hpp>
+#include <chrono>
 #include <cstddef>
+#include <exception>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -22,6 +25,8 @@
 #include "util/Executor.h"
 #include "util/Forward.h"
 #include "util/HeldSlot.h"
+#include "util/Log.h"
+#include "util/NoCopyNoMove.h"
 #include "util/jthread.h"
 
 namespace qlever {
@@ -50,7 +55,7 @@ class ThreadPoolExecutor;
 //
 // NOTE: A pool with zero threads is allowed. Its handlers only run in the
 // threads that call `poll_one()` on one of its executors.
-class ThreadPool {
+class ThreadPool : public ad_utility::NoCopyNoMove {
  public:
   using executor_type =
       ThreadPoolExecutor<boost::asio::io_context::executor_type>;
@@ -61,15 +66,21 @@ class ThreadPool {
 
   // The pool whose handlers the current thread runs (if any), and an RAII type
   // to set it temporarily.
-  static inline thread_local const ThreadPool* current_ = nullptr;
-  struct SetCurrent {
-    const ThreadPool* previous_;
-    explicit SetCurrent(const ThreadPool* pool)
+  static inline thread_local ThreadPool* current_ = nullptr;
+  struct SetCurrent : public ad_utility::NoCopyNoMove {
+    ThreadPool* previous_;
+    explicit SetCurrent(ThreadPool* pool)
         : previous_{std::exchange(current_, pool)} {}
     ~SetCurrent() { current_ = previous_; }
-    SetCurrent(const SetCurrent&) = delete;
-    SetCurrent& operator=(const SetCurrent&) = delete;
   };
+
+  // The number of calls to `runOnFreshStack` from a thread of this pool, and
+  // the time before which no further warning about them is logged.
+  using Clock = std::chrono::steady_clock;
+  std::atomic<size_t> numFreshStacks_ = 0;
+  std::atomic<Clock::time_point> nextFreshStackWarning_ =
+      Clock::time_point::min();
+  std::chrono::milliseconds freshStackWarningInterval_;
 
   boost::asio::io_context ioContext_;
   // Keeps the threads running while there is nothing to do.
@@ -78,8 +89,12 @@ class ThreadPool {
   std::vector<ad_utility::JThread> threads_;
 
  public:
-  explicit ThreadPool(size_t numThreads)
-      : ioContext_{static_cast<int>(std::max<size_t>(2, numThreads))} {
+  // For the `freshStackWarningInterval` see `runOnFreshStack`.
+  explicit ThreadPool(size_t numThreads,
+                      std::chrono::milliseconds freshStackWarningInterval =
+                          std::chrono::minutes{1})
+      : freshStackWarningInterval_{freshStackWarningInterval},
+        ioContext_{static_cast<int>(std::max<size_t>(2, numThreads))} {
     try {
       threads_.reserve(numThreads);
       for (size_t i = 0; i < numThreads; ++i) {
@@ -102,45 +117,86 @@ class ThreadPool {
     join();
   }
 
-  ThreadPool(const ThreadPool&) = delete;
-  ThreadPool& operator=(const ThreadPool&) = delete;
-
   executor_type get_executor();
 
   // Don't start any more handlers. Return without waiting for the handlers that
   // are currently running.
   void stop() { ioContext_.stop(); }
 
-  // Wait until there is no more work and all the threads have finished.
+  // Wait until there is no more work and all the threads have finished. The
+  // pool can't be used anymore afterwards.
   void join() {
     workGuard_.reset();
-    for (auto& thread : threads_) {
-      if (thread.joinable()) {
-        thread.join();
+    // The destructor of a `JThread` joins it.
+    threads_.clear();
+  }
+
+  // Run the `function` in a new thread and wait until it is done. If it throws,
+  // rethrow the exception. The new thread acts on behalf of the calling thread:
+  // it counts as a thread of the same pool, and can lend the same slots (see
+  // `HeldSlot`). As the calling thread is blocked in the meantime, the number
+  // of threads that are actually running doesn't change.
+  //
+  // The only purpose of the new thread is its empty stack. This is NOT the
+  // typical way to wait for work on a pool, but an expensive fallback for the
+  // corner case that a thread has so many nested blocking waits on its stack
+  // (see `util/WaitOnExecutor.h`) that the stack might overflow. This requires
+  // many handlers that block (e.g. on a `std::future`) instead of waiting
+  // asynchronously, which should be the exception in the handlers of a pool. We
+  // therefore log a warning, but at most once per `freshStackWarningInterval`
+  // (see the constructor) and pool.
+  template <typename Function>
+  static void runOnFreshStack(const Function& function) {
+    if (current_ != nullptr) {
+      current_->countFreshStack();
+    }
+    std::exception_ptr exception;
+    ad_utility::JThread{[&function, &exception, pool = current_,
+                         slots = ad_utility::HeldSlot::innermost()]() {
+      SetCurrent setCurrent{pool};
+      ad_utility::HeldSlot::UseSlotsOfBlockedThread useSlots{slots};
+      try {
+        function();
+      } catch (...) {
+        exception = std::current_exception();
       }
+    }}.join();
+    if (exception) {
+      std::rethrow_exception(exception);
     }
   }
 
-  // Run the `function` in a new thread, which counts as a thread of the same
-  // pool as the calling thread and can lend the same slots (see `HeldSlot`),
-  // and wait until it is done. This gives the
-  // `function` a fresh stack, and doesn't change the number of threads that are
-  // actually running. The `function` must not throw.
-  template <typename Function>
-  static void runOnFreshStack(const Function& function) {
-    ad_utility::JThread{[&function, pool = current_,
-                         slots = ad_utility::HeldSlot::innermost()]() {
-      SetCurrent setCurrent{pool};
-      ad_utility::HeldSlot::Adopt adopt{slots};
-      function();
-    }}.join();
-  }
+  // The number of calls to `runOnFreshStack` from a thread of this pool so far.
+  size_t numFreshStacks() const { return numFreshStacks_; }
 
  private:
   // See `qlever::Executor::poll_one`.
   size_t pollOne() {
     SetCurrent setCurrent{this};
     return ioContext_.poll_one();
+  }
+
+  // Count a call to `runOnFreshStack`, and log a warning if the last one was
+  // long enough ago.
+  void countFreshStack() {
+    size_t count = ++numFreshStacks_;
+    auto now = Clock::now();
+    auto next = nextFreshStackWarning_.load();
+    // If several threads get here at the same time, only one of them succeeds
+    // in updating the time and logs the warning.
+    if (now < next || !nextFreshStackWarning_.compare_exchange_strong(
+                          next, now + freshStackWarningInterval_)) {
+      return;
+    }
+    AD_LOG_WARN << "A thread of a thread pool had too many nested blocking "
+                   "waits for other work on the same pool, so an additional "
+                   "thread had to be started to avoid a stack overflow. This "
+                   "is expensive and has happened "
+                << count
+                << " time(s) so far for this pool. Blocking waits inside a "
+                   "thread pool should be the exception, consider waiting "
+                   "asynchronously instead"
+                << std::endl;
   }
 };
 

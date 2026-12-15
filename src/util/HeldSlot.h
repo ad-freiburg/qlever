@@ -12,73 +12,103 @@
 
 #include <utility>
 
+#include "util/NoCopyNoMove.h"
+
 namespace ad_utility {
 
 // An executor that limits the number of its tasks that run at the same time
 // creates a `HeldSlot` on the stack for the duration of each task. It records
-// that the current thread runs a task that occupies one of the slots of the
-// executor.
+// that the current thread runs a task that occupies one of the slots of that
+// executor. This makes it possible that tasks wait for each other without a
+// deadlock, even if the limit is reached.
 //
-// If such a task waits for other work, its thread polls for other tasks in the
-// meantime (see `util/WaitOnExecutor.h`). While it runs such a nested task, all
-// the outer tasks on its stack are suspended, so the executor may run the
-// nested task in the slot of one of them (the outer task lends its slot)
-// without exceeding its limit. Without this, the tasks of an executor would
-// deadlock if they occupied all its slots while they wait for tasks that don't
-// have a slot yet.
-class HeldSlot {
+// Example: The executor `E` has a limit of one, and the thread `T` runs the
+// task `A` of `E`.
+//
+// 1. `A` occupies the only slot of `E`, so there is a `HeldSlot` for `E` on the
+//    stack of `T`.
+// 2. `A` posts the task `B` to `E`, and waits for it via the functions from
+//    `util/WaitOnExecutor.h`. `B` has to be queued, because there is no free
+//    slot. If `T` simply blocked now, this would be a deadlock: `A` waits for
+//    `B`, and `B` waits for the slot of `A`.
+// 3. Instead, `T` asks `E` for something to run. `E` finds the `HeldSlot` of
+//    `A` on the stack of `T` and concludes that `A` is currently suspended. So
+//    `T` can run `B` right away, on top of `A`, and still only one task of `E`
+//    is actually running. We say that `A` *lends* its slot to `B`.
+// 4. While `B` runs, the slot of `A` is marked as lent, and `B` has a
+//    `HeldSlot` of its own. If `B` now waits for a task `C`, then `C` can run
+//    in the slot of `B`, but not also in that of `A`, which is already in use.
+// 5. When `B` is done, `A` gets its slot back, and continues.
+//
+// A thread that has no `HeldSlot` for `E` on its stack (e.g. because it runs a
+// task of another executor) can't run `B` in step 3, because `A` might actually
+// be running at the same time in another thread.
+//
+// Some executors don't have a single limit, but one for each of their clients
+// (see `FairScheduler`). A `HeldSlot` then also stores the client the task of
+// which occupies the slot. For example, if `A` belongs to the client `X`, then
+// it can lend its slot to other tasks of `X`, but this doesn't help the tasks
+// of a client `Y` that has reached its own limit.
+class HeldSlot : public NoCopyNoMove {
  private:
   // The innermost slot that is held by the current thread. The slots form a
-  // linked list, from the innermost to the outermost task.
+  // linked list, from the innermost to the outermost task (from `B` to `A` in
+  // the example above).
   static inline thread_local HeldSlot* innermost_ = nullptr;
 
-  // Identify the executor, and optionally the part of it that has the limit.
-  const void* owner_;
+  // The executor to which the slot belongs, and its client (`nullptr` if the
+  // executor has no clients). They are only used to identify the slot.
+  const void* executor_;
   void* client_;
   bool isLent_ = false;
   HeldSlot* outer_;
 
  public:
-  explicit HeldSlot(const void* owner, void* client = nullptr)
-      : owner_{owner},
+  explicit HeldSlot(const void* executor, void* client = nullptr)
+      : executor_{executor},
         client_{client},
         outer_{std::exchange(innermost_, this)} {}
   ~HeldSlot() { innermost_ = outer_; }
-  HeldSlot(const HeldSlot&) = delete;
-  HeldSlot& operator=(const HeldSlot&) = delete;
 
   void* client() const { return client_; }
 
-  // Mark the slot as lent or as given back. A slot can only be lent once at a
-  // time.
+  // Mark the slot as lent to another task (step 4 of the example above), or as
+  // given back (step 5).
   void setLent(bool isLent) { isLent_ = isLent; }
 
-  // Call `function(HeldSlot&)` for each slot of the `owner` that is held by the
-  // current thread and that is not lent, starting with the innermost one.
+  // Call `function(HeldSlot&)` for each slot of the `executor` that is held by
+  // the current thread and that is not lent, starting with the innermost one.
   template <typename Function>
-  static void forEachLendable(const void* owner, const Function& function) {
+  static void forEachLendable(const void* executor, const Function& function) {
     for (auto* slot = innermost_; slot != nullptr; slot = slot->outer_) {
-      if (slot->owner_ == owner && !slot->isLent_) {
+      if (slot->executor_ == executor && !slot->isLent_) {
         function(*slot);
       }
     }
   }
 
-  // Let the current thread act on behalf of another thread, which holds the
-  // slots `innermost` (obtained via `innermost()`), and which is blocked until
-  // this object is destroyed.
-  class Adopt {
+  // Return the innermost slot that is held by the current thread, or `nullptr`
+  // if there is none.
+  static HeldSlot* innermost() { return innermost_; }
+
+  // While an object of this class exists, the current thread can lend the slots
+  // of another thread, which must be blocked during that time.
+  //
+  // Example: The thread `T` from the example above has so many nested tasks on
+  // its stack that it starts a helper thread `H` to run the next one, and
+  // blocks until `H` is done (see `ThreadPool::runOnFreshStack`). `H` has no
+  // slots of its own, so it couldn't run `B`. But as `T` is blocked, `A` is
+  // still suspended, so `H` may use its slot. For this, `T` passes its
+  // `innermost()` slot to `H`, which then creates an object of this class.
+  class UseSlotsOfBlockedThread : public NoCopyNoMove {
    private:
     HeldSlot* previous_;
 
    public:
-    explicit Adopt(HeldSlot* innermost)
-        : previous_{std::exchange(innermost_, innermost)} {}
-    ~Adopt() { innermost_ = previous_; }
-    Adopt(const Adopt&) = delete;
-    Adopt& operator=(const Adopt&) = delete;
+    explicit UseSlotsOfBlockedThread(HeldSlot* innermostOfBlockedThread)
+        : previous_{std::exchange(innermost_, innermostOfBlockedThread)} {}
+    ~UseSlotsOfBlockedThread() { innermost_ = previous_; }
   };
-  static HeldSlot* innermost() { return innermost_; }
 };
 
 }  // namespace ad_utility

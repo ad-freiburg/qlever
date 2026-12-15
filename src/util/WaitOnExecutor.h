@@ -10,6 +10,8 @@
 #ifndef QLEVER_SRC_UTIL_WAITONEXECUTOR_H
 #define QLEVER_SRC_UTIL_WAITONEXECUTOR_H
 
+#include <absl/cleanup/cleanup.h>
+
 #include <chrono>
 #include <cstddef>
 #include <future>
@@ -35,7 +37,9 @@
 // while waiting may itself wait in the same way), but each of them adds to the
 // stack of the waiting thread. To not overflow that stack, even if many queued
 // handlers all wait, a thread in which `detail::maxPollingNestingDepth` waits
-// are already nested runs the next handler in a new thread and waits for it.
+// are already nested performs the next wait in a new thread, which can then
+// again nest that many waits. This is an expensive fallback for a rare corner
+// case, see `qlever::ThreadPool::runOnFreshStack`, which also logs a warning.
 //
 // NOTE: A wait on a `boost::asio::strand` (or any other executor that runs
 // its handlers one at a time) still deadlocks if it is called from a handler
@@ -76,24 +80,22 @@ inline constexpr size_t maxPollingNestingDepth = 64;
 // other (the handler that the outermost one runs may itself poll, etc.).
 inline thread_local size_t pollingNestingDepth = 0;
 
-// Run at most one ready handler of the `executor` in the calling thread (or in
-// a new thread if the calling thread is already nested too deeply) and return
-// the number of handlers that were run, see the NOTE on exceptions above.
+// Return true if the stack of the calling thread has room for another wait.
+inline bool canNestAnotherWait() {
+  return pollingNestingDepth < maxPollingNestingDepth;
+}
+
+// Run at most one ready handler of the `executor` in the calling thread and
+// return the number of handlers that were run, see the NOTE on exceptions
+// above.
 inline size_t pollOneOrTerminate(const qlever::Executor& executor) {
   size_t numHandlers = 0;
-  auto poll = [&executor, &numHandlers]() {
-    ++pollingNestingDepth;
-    ad_utility::terminateIfThrows(
-        [&executor, &numHandlers]() { numHandlers = executor.poll_one(); },
-        "A handler that was run while waiting for work on an executor (see "
-        "`util/WaitOnExecutor.h`) has thrown an exception");
-    --pollingNestingDepth;
-  };
-  if (pollingNestingDepth < maxPollingNestingDepth) {
-    poll();
-  } else {
-    qlever::ThreadPool::runOnFreshStack(poll);
-  }
+  ++pollingNestingDepth;
+  ad_utility::terminateIfThrows(
+      [&executor, &numHandlers]() { numHandlers = executor.poll_one(); },
+      "A handler that was run while waiting for work on an executor (see "
+      "`util/WaitOnExecutor.h`) has thrown an exception");
+  --pollingNestingDepth;
   return numHandlers;
 }
 }  // namespace detail
@@ -117,11 +119,26 @@ void waitForFutureOnExecutor(const qlever::Executor& executor,
     }
     return status == std::future_status::ready;
   };
-  while (!isReady(std::chrono::seconds{0})) {
-    if (detail::pollOneOrTerminate(executor) == 0 &&
-        isReady(detail::waitOnExecutorPollingInterval)) {
-      return;
+  auto wait = [&executor, &isReady]() {
+    while (!isReady(std::chrono::seconds{0})) {
+      // If a handler was run, then it might have been the one we are waiting
+      // for, and there might be more of them. So check the `future` and
+      // possibly poll again immediately, without blocking in between.
+      if (detail::pollOneOrTerminate(executor) > 0) {
+        continue;
+      }
+      // There was nothing to run, so the work we are waiting for either runs in
+      // another thread or has not been posted yet. Block until the `future` is
+      // ready, but only for a short time, because new handlers might arrive.
+      if (isReady(detail::waitOnExecutorPollingInterval)) {
+        return;
+      }
     }
+  };
+  if (detail::canNestAnotherWait()) {
+    wait();
+  } else if (!isReady(std::chrono::seconds{0})) {
+    qlever::ThreadPool::runOnFreshStack(wait);
   }
 }
 
@@ -148,14 +165,37 @@ void waitOnExecutor(const qlever::Executor& executor, Lock& lock,
     conditionVariable.wait(lock, predicate);
     return;
   }
+  // The `lock` is passed as an argument, because a mutex has to be unlocked by
+  // the same thread that has locked it, see below.
+  auto wait = [&executor, &conditionVariable, &predicate](Lock& lock) {
+    while (!predicate()) {
+      // The handler might need the mutex, so release it while polling.
+      lock.unlock();
+      size_t numHandlers = detail::pollOneOrTerminate(executor);
+      lock.lock();
+      // If a handler was run, then check the `predicate` and possibly poll
+      // again immediately. Otherwise there was nothing to run, so block until
+      // the `predicate` holds, but only for a short time, because new handlers
+      // might arrive.
+      if (numHandlers == 0) {
+        conditionVariable.wait_for(lock, detail::waitOnExecutorPollingInterval,
+                                   predicate);
+      }
+    }
+  };
+  if (detail::canNestAnotherWait()) {
+    wait(lock);
+    return;
+  }
+  // NOTE: The `predicate` might become false again after the new thread has
+  // released its lock and before this thread has locked the mutex again.
   while (!predicate()) {
     lock.unlock();
-    size_t numHandlers = detail::pollOneOrTerminate(executor);
-    lock.lock();
-    if (numHandlers == 0) {
-      conditionVariable.wait_for(lock, detail::waitOnExecutorPollingInterval,
-                                 predicate);
-    }
+    absl::Cleanup lockAgain{[&lock]() { lock.lock(); }};
+    qlever::ThreadPool::runOnFreshStack([&lock, &wait]() {
+      Lock lockOfNewThread{*lock.mutex()};
+      wait(lockOfNewThread);
+    });
   }
 }
 

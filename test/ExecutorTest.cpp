@@ -33,11 +33,14 @@
 #include <vector>
 
 #include "util/ConcurrencyLimitedExecutor.h"
+#include "util/Exception.h"
 #include "util/Executor.h"
 #include "util/ExecutorTestHelpers.h"
 #include "util/FairShareExecutor.h"
+#include "util/GTestHelpers.h"
 #include "util/ThreadPool.h"
 #include "util/WaitOnExecutor.h"
+#include "util/jthread.h"
 
 namespace net = boost::asio;
 using namespace std::chrono_literals;
@@ -545,6 +548,84 @@ TEST(WaitOnExecutor, manyNestedWaits) {
       2000);
   run(ad_utility::makeConcurrencyLimitedExecutor(pool.get_executor(), 1), 2000);
   pool.join();
+}
+
+// Test that a thread with too many nested waits performs the next wait in a
+// single new thread (no matter how long it takes), and that this is counted and
+// logged, but not too often.
+TEST(WaitOnExecutor, freshStackWarning) {
+  using namespace std::chrono_literals;
+  using ::testing::HasSubstr;
+  // Return the number of warnings, and check the number of new threads.
+  auto run = [](std::chrono::milliseconds interval, bool useFuture) {
+    auto [restoreLog, logStream] = setGlobalLoggingStreamToStringStream();
+    ThreadPool pool{1, interval};
+    Executor executor = pool.get_executor();
+    // Each call waits for the next one, the innermost one waits for a timer.
+    std::mutex mutex;
+    std::condition_variable cv;
+    std::function<void(size_t)> nest = [&](size_t depth) {
+      std::promise<void> promise;
+      auto future = promise.get_future();
+      bool done = false;
+      auto finish = [&]() {
+        std::lock_guard lock{mutex};
+        done = true;
+        promise.set_value();
+        cv.notify_all();
+      };
+      ad_utility::JThread timer;
+      if (depth == 0) {
+        timer = ad_utility::JThread{[&finish]() {
+          std::this_thread::sleep_for(50ms);
+          finish();
+        }};
+      } else {
+        net::post(executor, [&nest, &finish, depth]() {
+          nest(depth - 1);
+          finish();
+        });
+      }
+      if (useFuture) {
+        ad_utility::waitForFutureOnExecutor(executor, future);
+      }
+      std::unique_lock lock{mutex};
+      ad_utility::waitOnExecutor(executor, lock, cv,
+                                 [&done]() { return done; });
+      EXPECT_TRUE(lock.owns_lock());
+    };
+    constexpr size_t maxDepth = ad_utility::detail::maxPollingNestingDepth;
+    net::post(executor, net::use_future([&nest]() { nest(maxDepth - 1); }))
+        .get();
+    EXPECT_EQ(pool.numFreshStacks(), 0u);
+    net::post(executor, net::use_future([&nest]() { nest(3 * maxDepth); }))
+        .get();
+    EXPECT_EQ(pool.numFreshStacks(), 3u);
+    pool.join();
+    std::string log = logStream.str();
+    EXPECT_THAT(log, HasSubstr("has happened 1 time(s)"));
+    size_t numWarnings = 0;
+    for (size_t pos = log.find("time(s)"); pos != std::string::npos;
+         pos = log.find("time(s)", pos + 1)) {
+      ++numWarnings;
+    }
+    return numWarnings;
+  };
+  for (bool useFuture : {true, false}) {
+    EXPECT_EQ(run(1h, useFuture), 1u);
+    EXPECT_EQ(run(0ms, useFuture), 3u);
+  }
+}
+
+// Test that an exception is propagated from the new thread, and that the lock
+// is held afterwards.
+TEST(WaitOnExecutor, freshStackException) {
+  ThreadPool pool{1};
+  auto throwing = []() { throw ad_utility::AbortException{"fresh"}; };
+  AD_EXPECT_THROW_WITH_MESSAGE(ThreadPool::runOnFreshStack(throwing),
+                               ::testing::HasSubstr("fresh"));
+  // A thread that doesn't belong to a pool isn't counted.
+  EXPECT_EQ(pool.numFreshStacks(), 0u);
 }
 
 // Test that the destructor of a `ThreadPool` discards the handlers that have
