@@ -300,7 +300,7 @@ class OptionalJoinConditionFilterOutOfOrder
 //
 // NOTE 1: The left rows of a join value that is complete in one call need no
 // state if the pairs of each left row are consecutive. They are finished right
-// away, see `finishLeftRowsInPlace`.
+// away, see `finishLeftRowsInPlaceIfPossible`.
 //
 // NOTE 2: As for all filters, the join has to call `finishPreviousLeftRows`
 // before it destroys a left input from which rows were added, see `LeftRowId`.
@@ -403,10 +403,11 @@ class OptionalJoinConditionFilterSortedByJoinValue
   // in one block of each input. A row with UNDEF then stays among the pairs of
   // its join value instead of following them, so the result is still sorted by
   // the join columns.
-  bool finishLeftRowsInPlace(IdTable& result, size_t beginIdx, Matches pairs,
-                             bool continuesLastJoinValue,
-                             const IdTableView<0>& leftColumns,
-                             std::vector<char>& isKept) const;
+  bool finishLeftRowsInPlaceIfPossible(IdTable& result, size_t beginIdx,
+                                       Matches pairs,
+                                       bool continuesLastJoinValue,
+                                       const IdTableView<0>& leftColumns,
+                                       std::vector<char>& isKept) const;
 
   // Replace each local vocab entry of the `lastJoinValue_` by a copy in a new
   // `lastJoinValueVocab_`. Called by `finishPreviousLeftRows`, after which the

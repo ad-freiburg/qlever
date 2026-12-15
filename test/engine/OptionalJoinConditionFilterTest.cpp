@@ -523,9 +523,9 @@ TEST(OptionalJoinConditionFilter,
 // matching and a failing one. The join value 2 ends with the last row of the
 // call, so it still gets a state.
 //
-// NOTE: This is the shortcut `finishLeftRowsInPlace`, which needs no state.
-// With a state, the row with UNDEF would come after the pairs of the join
-// value, as in `sortedByJoinValueSeveralJoinValuesWithoutMatchInOneCall`.
+// NOTE: This is the shortcut `finishLeftRowsInPlaceIfPossible`, which needs no
+// state. With a state, the row with UNDEF would come after the pairs of the
+// join value, as in `sortedByJoinValueSeveralJoinValuesWithoutMatchInOneCall`.
 TEST(OptionalJoinConditionFilter, sortedByJoinValueLeftRowsInPlace) {
   FilterOnRowAdder f{100, Order::SortedByJoinValue,
                      intTable({{1, 20}, {1, 10}, {2, 10}}),
@@ -548,7 +548,7 @@ TEST(OptionalJoinConditionFilter, sortedByJoinValueLeftRowsInPlace) {
 //
 // NOTE: The join value 1 is complete in the second call, but it continues from
 // the first one, so its left row keeps its state and is not finished by
-// `finishLeftRowsInPlace`.
+// `finishLeftRowsInPlaceIfPossible`.
 TEST(OptionalJoinConditionFilter, sortedByJoinValueMatchAfterCallBoundary) {
   FilterOnRowAdder f{2, Order::SortedByJoinValue, intTable({{1, 20}, {2, 10}}),
                      intTable({{1, 15}, {1, 18}, {1, 25}, {2, 15}})};
@@ -1097,13 +1097,13 @@ std::string rowsToString(const auto& rows) {
 // groups with `finishPreviousLeftRows` in between (as in a block-wise join
 // whose left rows span several blocks). With the different buffer sizes and
 // with the callback taking the rows or not, this hits the shortcut
-// `finishLeftRowsInPlace`, the state across calls, and the insertion of the
-// rows with UNDEF.
+// `finishLeftRowsInPlaceIfPossible`, the state across calls, and the insertion
+// of the rows with UNDEF.
 //
 // NOTE 2: After 30 runs, the test already covers all lines and branches of the
 // filter that these inputs can reach, and it finds each of four errors that
-// were built into `finishLeftRowsInPlace` for a check. The 100 runs are a
-// margin for further combinations and take a few milliseconds.
+// were built into `finishLeftRowsInPlaceIfPossible` for a check. The 100 runs
+// are a margin for further combinations and take a few milliseconds.
 TEST(OptionalJoinConditionFilter, sortedByJoinValueRandomInputs) {
   using ad_utility::RandomSeed;
   using ad_utility::SlowRandomIntGenerator;

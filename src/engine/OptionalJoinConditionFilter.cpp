@@ -418,8 +418,9 @@ void OptionalJoinConditionFilterSortedByJoinValue::filterWrittenRows(
       lastJoinValue_.assign(value.begin(), value.end());
     }
     endOfLastJoinValue = pairs.back().targetIndex_ + 1;
-    if (finishLeftRowsInPlace(result, beginIdx, pairs, continuesLastJoinValue,
-                              leftColumns, isKept)) {
+    if (finishLeftRowsInPlaceIfPossible(result, beginIdx, pairs,
+                                        continuesLastJoinValue, leftColumns,
+                                        isKept)) {
       continue;
     }
     lastJoinValueHasState_ = true;
@@ -442,10 +443,11 @@ void OptionalJoinConditionFilterSortedByJoinValue::filterWrittenRows(
 }
 
 // _____________________________________________________________________________
-bool OptionalJoinConditionFilterSortedByJoinValue::finishLeftRowsInPlace(
-    IdTable& result, size_t beginIdx, Matches pairs,
-    bool continuesLastJoinValue, const IdTableView<0>& leftColumns,
-    std::vector<char>& isKept) const {
+bool OptionalJoinConditionFilterSortedByJoinValue::
+    finishLeftRowsInPlaceIfPossible(IdTable& result, size_t beginIdx,
+                                    Matches pairs, bool continuesLastJoinValue,
+                                    const IdTableView<0>& leftColumns,
+                                    std::vector<char>& isKept) const {
   auto leftRowIdxOf = [](const auto& pair) { return pair.rowIndices_[0]; };
   // If the pairs are sorted by their left row, the pairs of each left row are
   // consecutive. The joins write the left rows of a join value in order, so
@@ -463,12 +465,15 @@ bool OptionalJoinConditionFilterSortedByJoinValue::finishLeftRowsInPlace(
   };
   for (auto pairsOfLeftRow :
        ::ranges::views::chunk_by(pairs, haveSameLeftRow)) {
-    if (ql::ranges::none_of(pairsOfLeftRow, isPairKept)) {
-      const auto& firstPair = *pairsOfLeftRow.begin();
-      writeRowWithoutMatch(result, beginIdx + firstPair.targetIndex_,
-                           leftColumns, leftRowIdxOf(firstPair));
-      isKept[firstPair.targetIndex_] = 1;
+    if (ql::ranges::any_of(pairsOfLeftRow, isPairKept)) {
+      continue;
     }
+    // The left row has no match, so its first pair becomes its row with UNDEF.
+    const auto& firstPair = *pairsOfLeftRow.begin();
+    const size_t rowWithUndefIdx = firstPair.targetIndex_;
+    writeRowWithoutMatch(result, beginIdx + rowWithUndefIdx, leftColumns,
+                         leftRowIdxOf(firstPair));
+    isKept[rowWithUndefIdx] = 1;
   }
   return true;
 }
