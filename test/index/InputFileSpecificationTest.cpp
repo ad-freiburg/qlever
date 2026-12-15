@@ -15,6 +15,7 @@
 #include "backports/filesystem.h"
 #include "index/InputFileSpecification.h"
 #include "parser/AsyncBlockSource.h"
+#include "../util/GTestHelpers.h"
 #include "util/memorySize/MemorySize.h"
 
 using namespace qlever;
@@ -112,8 +113,13 @@ TEST(InputFileSpecification, MakeAsyncBlockSourceFactoryBased) {
 
 // Test that `fileIriFromPath` creates the `file:` IRI of an absolute or
 // relative path, and percent-encodes all characters that are not allowed in
-// the path of an IRI, as well as all non-ASCII characters.
+// the path of an IRI, as well as all non-ASCII characters. In the reduced
+// feature set for C++17, it throws.
 TEST(InputFileSpecification, FileIriFromPath) {
+#ifdef QLEVER_REDUCED_FEATURE_SET_FOR_CPP17
+  AD_EXPECT_THROW_WITH_MESSAGE(fileIriFromPath("/data/a.ttl"),
+                               ::testing::HasSubstr("not supported"));
+#else
   EXPECT_EQ(fileIriFromPath("/data/a.ttl"), "file:///data/a.ttl");
   EXPECT_EQ(fileIriFromPath("/a/b:c@d!$&'()*+,;=~-._/e"),
             "file:///a/b:c@d!$&'()*+,;=~-._/e");
@@ -125,4 +131,5 @@ TEST(InputFileSpecification, FileIriFromPath) {
   EXPECT_EQ(
       fileIriFromPath("a.ttl"),
       fileIriFromPath((ql::filesystem::current_path() / "a.ttl").string()));
+#endif
 }

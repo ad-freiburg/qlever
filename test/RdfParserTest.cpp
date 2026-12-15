@@ -1093,7 +1093,9 @@ std::vector<TurtleTriple> parseFromFile(
     std::optional<std::string> baseIri = std::nullopt) {
   qlever::InputFileSpecification spec{filename, qlever::Filetype::Turtle,
                                       std::nullopt};
-  spec.baseIri_ = std::move(baseIri);
+  if (baseIri.has_value()) {
+    spec.baseIri_ = qlever::util::ParsedIri{baseIri.value()};
+  }
   auto parser = [&]() {
     if constexpr (isMultifileParser<Parser>) {
       return Parser{ad_utility::InputRangeTypeErased{

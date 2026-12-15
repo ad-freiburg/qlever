@@ -18,6 +18,7 @@
 
 #include "backports/asio.h"
 #include "parser/AsyncBlockSource.h"
+#include "util/ParsedIri.h"
 #include "util/http/MediaTypes.h"
 #include "util/memorySize/MemorySize.h"
 
@@ -37,7 +38,8 @@ std::optional<Filetype> filetypeFromMediaType(ad_utility::MediaType mediaType);
 // A relative `path` is made absolute with respect to the current working
 // directory. All characters that are not allowed in the path of an IRI, as
 // well as all non-ASCII characters, are percent-encoded. This can be used as
-// the base IRI of the file (see `InputFileSpecification::baseIri_`).
+// the base IRI of the file (see `InputFileSpecification::baseIri_`). Throw in
+// the reduced feature set for C++17, which lacks `Boost::url`.
 std::string fileIriFromPath(std::string_view path);
 
 // Specify a single input file or stream for the index builder. The source of
@@ -80,7 +82,7 @@ struct InputFileSpecification {
   // IRIs of this input are resolved until the input declares its own base IRI
   // (via `@base` or `BASE`). It must be absolute. If not set, relative IRIs
   // are kept as they are. Also see `fileIriFromPath`.
-  std::optional<std::string> baseIri_ = std::nullopt;
+  std::optional<qlever::util::ParsedIri> baseIri_ = std::nullopt;
 
   // Return the filename/description for the `source_`.
   const std::string& filename() const {

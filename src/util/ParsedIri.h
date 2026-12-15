@@ -111,6 +111,9 @@ class ParsedIri {
   // Serialize a string representation of this IRI with `<>`.
   std::string toIriString() const;
 
+  // Return the IRI reference without angle brackets.
+  const std::string& iriWithoutAngleBrackets() const { return iri_; }
+
  private:
   std::string iri_;
 };

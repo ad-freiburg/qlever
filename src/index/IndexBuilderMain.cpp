@@ -165,17 +165,21 @@ auto getFileSpecifications = [](const auto& filetype, auto& inputFile,
     bool parseInParallel = getParameterValue(i, parseParallel, false);
     bool parseInParallelSetExplicitly = i < parseParallel.size();
     auto& filename = inputFile.at(i);
-    auto baseIri =
+    auto baseIriString =
         getParameterValue<std::optional<string>>(i, baseIris, std::nullopt);
-    if (baseIri == "-") {
-      baseIri = std::nullopt;
-    } else if (baseIri == "file-location") {
+    std::optional<qlever::util::ParsedIri> baseIri;
+    if (baseIriString == "file-location") {
       if (filename == "-") {
         throw std::runtime_error{
             "The base IRI `file-location` cannot be used for the input that "
             "is read from stdin"};
       }
-      baseIri = qlever::fileIriFromPath(filename);
+      baseIri = qlever::util::ParsedIri{qlever::fileIriFromPath(filename)};
+      AD_LOG_INFO << "Using " << baseIri->toIriString()
+                  << " as the base IRI of the input file \"" << filename << "\""
+                  << std::endl;
+    } else if (baseIriString.has_value() && baseIriString != "-") {
+      baseIri = qlever::util::ParsedIri{baseIriString.value()};
     }
     if (filename == "-") {
       filename = "/dev/stdin";
@@ -276,7 +280,8 @@ int main(int argc, char** argv) {
   add("base-iri,b", po::value(&baseIris),
       "The initial base IRI without angle brackets, against which the "
       "relative IRIs of the input file are resolved until the file declares "
-      "its own base IRI. Write `-` for no base IRI (then relative IRIs are "
+      "its own base IRI. It must be an absolute IRI (with a scheme like "
+      "`http:`). Write `-` for no base IRI (then relative IRIs are "
       "kept as they are), and `file-location` for the `file:` IRI of the "
       "input file. Can be omitted (then no file has a base IRI), specified "
       "once (then all files use that base IRI), or once per file.");

@@ -117,7 +117,21 @@ EMSCRIPTEN_BINDINGS(qlever) {
               }))
       .property("filetype", &qlever::InputFileSpecification::filetype_)
       .property("defaultGraph", &qlever::InputFileSpecification::defaultGraph_)
-      .property("baseIri", &qlever::InputFileSpecification::baseIri_)
+      // The base IRI as a string (without angle brackets), see `baseIri_`.
+      .property(
+          "baseIri",
+          optional_override([](const qlever::InputFileSpecification& self) {
+            return self.baseIri_.has_value()
+                       ? std::optional{self.baseIri_->iriWithoutAngleBrackets()}
+                       : std::nullopt;
+          }),
+          optional_override([](qlever::InputFileSpecification& self,
+                               std::optional<std::string> baseIri) {
+            self.baseIri_ =
+                baseIri.has_value()
+                    ? std::optional{qlever::util::ParsedIri{baseIri.value()}}
+                    : std::nullopt;
+          }))
       .property("parseInParallel",
                 &qlever::InputFileSpecification::parseInParallel_);
 
