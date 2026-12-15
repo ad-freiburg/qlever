@@ -84,7 +84,7 @@ void logSkippedGeometries(size_t numInvalidGeometries,
   if (numUnsupportedCrs > 0) {
     AD_LOG_WARN << "Geometry preprocessing skipped " << numUnsupportedCrs
                 << " WKT literal" << (numUnsupportedCrs == 1 ? "" : "s")
-                << " due to unsupported CRS IRI" << std::endl;
+                << " with an unsupported CRS IRI" << std::endl;
   }
 }
 }  // namespace
@@ -347,8 +347,8 @@ auto GeoVocabulary<V>::computeGeoInfoRecord(
     std::atomic<size_t>& numInvalidPolygonArea,
     std::atomic<size_t>& numUnsupportedCrs) -> GeometryInfoBuffer {
   // Invalid WKT (according to the strict parsing mode) is treated as an
-  // invalid geometry. If the parsing fails because of an unsupported CRS
-  // increase `numUnsupportedCrs` instead.
+  // invalid geometry. An unsupported CRS yields the same record, but is counted
+  // separately.
   bool failsUnsupportedCrs = false;
   auto info = GeometryInfo::fromWktLiteral(word, failsUnsupportedCrs);
   if (!info.has_value()) {

@@ -567,53 +567,39 @@ TYPED_TEST(GeoVocabularyUnderlyingVocabTypedTest, GeoCellGridIndices) {
   }
 }
 
-// Tests that the unsupported CRS warnings are logged correctly by the
-// `GeoVocabulary`.
+// Test that the `WordWriter` logs the number of invalid WKT literals and of
+// literals with an unsupported CRS.
 TYPED_TEST(GeoVocabularyUnderlyingVocabTypedTest, LogWarnings) {
   ENFORCE_LOG_LEVEL_OR_SKIP(WARN);
-
-  using GV = GeoVocabulary<TypeParam>;
+  using ad_utility::detail::addDatatype;
   auto cleanup = this->getFileCleanup();
 
-  // Contains one invalid WKT literal and two unsupported and one supported CRS
-  // IRI.
+  // One invalid literal, two literals with an unsupported CRS IRI, and two
+  // valid literals (one of them with a supported CRS IRI).
   std::vector<std::string> literals{
-      "\"LINESTRING(1 1, 2 2, 3 3)\""
-      "^^<http://www.opengis.net/ont/geosparql#wktLiteral>",
-      "\"Invalid\"^^<http://www.opengis.net/ont/geosparql#wktLiteral>",
-      "\"<http://www.opengis.net/def/crs/EPSG/0/4326> POINT(3 "
-      "4)\"^^<http://www.opengis.net/ont/geosparql#wktLiteral>",
-      "\"<http://www.opengis.net/def/crs/EPSG/0/2154> POINT(8 "
-      "3)\"^^<http://www.opengis.net/ont/geosparql#wktLiteral>",
-      "\"<http://BlaBlub.de> POINT(1 "
-      "7)\"^^<http://www.opengis.net/ont/geosparql#wktLiteral>",
-  };
-
+      addDatatype("LINESTRING(1 1, 2 2, 3 3)"), addDatatype("Invalid"),
+      addDatatype("<http://www.opengis.net/def/crs/EPSG/0/4326> POINT(3 4)"),
+      addDatatype("<http://www.opengis.net/def/crs/EPSG/0/2154> POINT(8 3)"),
+      addDatatype("<http://example.org/crs> POINT(1 7)")};
   ql::ranges::sort(literals);
 
+  // Write all literals.
   auto [logCleanup, logStream] = setGlobalLoggingStreamToStringStream();
-
-  {
-    GV geoVocab;
-    const std::string fn = this->filename();
-    auto ww = geoVocab.makeDiskWriterPtr(fn);
-    ww->readableName() = "test";
-    for (size_t i = 0; i < literals.size(); i++) {
-      auto lit = literals[i];
-      auto idx = (*ww)(lit, true);
-      ASSERT_EQ(i, idx);
-    }
-    ww->finish();
+  GeoVocabulary<TypeParam> geoVocab;
+  auto writer = geoVocab.makeDiskWriterPtr(this->filename());
+  for (const auto& literal : literals) {
+    (*writer)(literal, true);
   }
+  writer->finish();
 
-  EXPECT_THAT(logStream.str(),
-              ::testing::HasSubstr(
-                  "Geometry preprocessing skipped 1 invalid WKT literal"));
-  EXPECT_THAT(logStream.str(),
-              ::testing::HasSubstr("Geometry preprocessing skipped 2 WKT "
-                                   "literals due to unsupported CRS IRI"));
+  // Each kind is counted separately.
+  EXPECT_THAT(
+      logStream.str(),
+      ::testing::AllOf(::testing::HasSubstr("skipped 1 invalid WKT literal\n"),
+                       ::testing::HasSubstr("skipped 2 WKT literals with an "
+                                            "unsupported CRS IRI\n")));
 }
-  
+
 // Test that the `WordWriter` parses the valid geometries into the geometry
 // store under their position, except for points and short lines with two
 // points, such that a spatial join can use them via the ID and the bounding

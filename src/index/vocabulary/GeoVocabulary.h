@@ -129,8 +129,9 @@ class GeoVocabulary {
 
   // Compute the serialized `GeometryInfo` of the WKT literal `word`, or the
   // `invalidGeoInfoBuffer` if the `word` cannot be parsed. Increment the
-  // respective counter for an invalid geometry and for a polygon whose area
-  // could not be computed. This is the per-word work that the `WordWriter` and
+  // respective counter for an invalid geometry, for a polygon whose area could
+  // not be computed, and for a geometry with an unsupported CRS (which is not
+  // counted as invalid). This is the per-word work that the `WordWriter` and
   // the `BlockWriter` share.
   static GeometryInfoBuffer computeGeoInfoRecord(
       std::string_view word, std::atomic<size_t>& numInvalidGeometries,

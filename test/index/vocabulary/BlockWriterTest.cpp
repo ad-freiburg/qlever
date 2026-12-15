@@ -435,50 +435,37 @@ TEST(GeoBlockWriter, cellOrderIsChecked) {
   }
 }
 
-// Test that the `BlockWriter` logs invalid WKTs and unsupported CRS correctly.
+// Test that the `BlockWriter` of a `GeoVocabulary` logs the number of invalid
+// WKT literals and of literals with an unsupported CRS.
 TEST(GeoBlockWriter, logWarnings) {
   ENFORCE_LOG_LEVEL_OR_SKIP(WARN);
-
   using GV = GeoVocabulary<VocabularyInMemory>;
   const std::string filename = gtestCurrentTestName();
   auto cleanup = vocabulary_test::makeVocabFileCleanup<GV>(filename);
 
-  // Contains one invalid WKT literal and two unsupported and one supported CRS
-  // IRI.
+  // One invalid literal, two literals with an unsupported CRS IRI, and two
+  // valid literals (one of them with a supported CRS IRI).
   std::vector<std::string> literals{
-      "\"LINESTRING(1 1, 2 2, 3 3)\""
-      "^^<http://www.opengis.net/ont/geosparql#wktLiteral>",
-      "\"Invalid\"^^<http://www.opengis.net/ont/geosparql#wktLiteral>",
-      "\"<http://www.opengis.net/def/crs/EPSG/0/4326> POINT(3 "
-      "4)\"^^<http://www.opengis.net/ont/geosparql#wktLiteral>",
-      "\"<http://www.opengis.net/def/crs/EPSG/0/2154> POINT(8 "
-      "3)\"^^<http://www.opengis.net/ont/geosparql#wktLiteral>",
-      "\"<http://BlaBlub.de> POINT(1 "
-      "7)\"^^<http://www.opengis.net/ont/geosparql#wktLiteral>",
-  };
+      wkt("LINESTRING(1 1, 2 2, 3 3)"), wkt("Invalid"),
+      wkt("<http://www.opengis.net/def/crs/EPSG/0/4326> POINT(3 4)"),
+      wkt("<http://www.opengis.net/def/crs/EPSG/0/2154> POINT(8 3)"),
+      wkt("<http://example.org/crs> POINT(1 7)")};
 
-  ql::ranges::sort(literals);
-
+  // Write all literals as a single block.
   auto [logCleanup, logStream] = setGlobalLoggingStreamToStringStream();
+  GV vocabulary;
+  auto writer = vocabulary.makeBlockWriterPtr(filename);
+  writer->prepare(makeGeoBlock(*writer, 0, literals))();
+  writer->finish();
 
-  {
-    GV geoVocab;
-    const std::string fn = gtestCurrentTestName();
-    auto ww = geoVocab.makeBlockWriterPtr(fn);
-
-    auto block = makeGeoBlock(*ww, 0, literals);
-    ww->prepare(std::move(block))();
-    ww->finish();
-  }
-
-  EXPECT_THAT(logStream.str(),
-              ::testing::HasSubstr(
-                  "Geometry preprocessing skipped 1 invalid WKT literal"));
-  EXPECT_THAT(logStream.str(),
-              ::testing::HasSubstr("Geometry preprocessing skipped 2 WKT "
-                                   "literals due to unsupported CRS IRI"));
+  // Each kind is counted separately.
+  EXPECT_THAT(
+      logStream.str(),
+      ::testing::AllOf(::testing::HasSubstr("skipped 1 invalid WKT literal\n"),
+                       ::testing::HasSubstr("skipped 2 WKT literals with an "
+                                            "unsupported CRS IRI\n")));
 }
-  
+
 // Test that the `BlockWriter` of a `GeoVocabulary` rejects a block that does
 // not start at the position after the previous block.
 TEST(GeoBlockWriter, blockPositionIsChecked) {

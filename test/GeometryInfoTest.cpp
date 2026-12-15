@@ -418,6 +418,8 @@ TEST(GeometryInfoTest, FromWktLiteral) {
   EXPECT_THAT(g11.value().getCentroid(),
               centroidNear(Centroid{40.916274, 44.915764}));
 
+  // An unsupported CRS is reported as the reason for the missing result, an
+  // invalid WKT type is not.
   bool containedUnsupported = false;
   auto g12 =
       GeometryInfo::fromWktLiteral(litUnsupportedCrsIri, containedUnsupported);
@@ -427,6 +429,12 @@ TEST(GeometryInfoTest, FromWktLiteral) {
   containedUnsupported = true;
   auto g13 = GeometryInfo::fromWktLiteral(litInvalidType, containedUnsupported);
   EXPECT_THAT(g13, geoInfoMatcher(std::nullopt));
+  EXPECT_FALSE(containedUnsupported);
+
+  // For a valid literal, the flag is reset.
+  containedUnsupported = true;
+  auto g14 = GeometryInfo::fromWktLiteral(litPoint, containedUnsupported);
+  EXPECT_TRUE(g14.has_value());
   EXPECT_FALSE(containedUnsupported);
 }
 
@@ -686,13 +694,14 @@ TEST(GeometryInfoTest, GeometryInfoHelpers) {
               parseResultNear(ParseResult{expectedPoint, POINT, defaultCrs,
                                           CRSType::WEB_MERCATOR}));
 
-  // Test literal with unsupported CRS IRI.
+  // Test a literal with an unsupported CRS IRI.
   auto parseRes5 = parseWkt(litUnsupportedCrsIri);
   EXPECT_THAT(parseRes5, parseResultNear(ParseResult{
                              std::nullopt, WKTType::NONE, CRSType::UNSUPPORTED,
                              CRSType::UNSUPPORTED, true}));
-  // Test literal with invalid CRS IRI that leads to an overall invalid WKT
-  // literal. Therefore not setting `failedWithUnsupportedCrs_` to `true`.
+
+  // A malformed CRS IRI makes the whole literal invalid, which does not count
+  // as an unsupported CRS.
   auto parseRes6 = parseWkt(litInvalidCrsIri);
   EXPECT_THAT(parseRes6, parseResultNear(ParseResult{
                              std::nullopt, WKTType::NONE, CRSType::UNSUPPORTED,

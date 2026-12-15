@@ -91,11 +91,8 @@ std::optional<GeometryInfo> GeometryInfo::fromWktLiteral(std::string_view wkt,
   using namespace detail;
   auto [parsed, wktType, crsType, sourceCrs, unsupportedCrsFail] =
       parseWkt(wkt);
+  unsupportedCrs = unsupportedCrsFail;
   if (!parsed.has_value()) {
-    // If the parsing failed due to an unsupported CRS IRI set the flag
-    // accordingly.
-    unsupportedCrs = unsupportedCrsFail;
-
     return std::nullopt;
   }
 
