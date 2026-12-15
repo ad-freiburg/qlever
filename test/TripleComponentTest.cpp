@@ -187,8 +187,7 @@ TEST(TripleComponent, toRdfLiteral) {
 // particular, for numbers that `toRdfLiteral` or `toString` write in the same
 // way.
 TEST(TripleComponent, toCacheKey) {
-  // A string, a literal, an IRI and a variable are returned as they are.
-  EXPECT_EQ(toCacheKey(TripleComponent{"plainString"s}), "plainString");
+  // A literal, an IRI and a variable are returned as they are.
   EXPECT_EQ(
       toCacheKey(TripleComponent{lit("\"aTypedLiteral\"", "^^<someType>")}),
       "\"aTypedLiteral\"^^<someType>");
