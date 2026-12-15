@@ -275,10 +275,14 @@ TEST(Distinct, sizeEstimateAndMultiplicity) {
 
   // A subtree with twelve rows and three columns. Return a `Distinct` on the
   // given `columns` of it, where each value of each column is estimated to
-  // occur `multiplicity` times.
+  // occur `multiplicity` times (the actual values are irrelevant, but must be
+  // initialized).
   auto makeDistinct = [&](SC columns, float multiplicity) {
     IdTable table{3, makeAllocator()};
     table.resize(12);
+    for (auto column : table.getColumns()) {
+      ql::ranges::fill(column, Id::makeFromInt(0));
+    }
     auto values = ad_utility::makeExecutionTree<ValuesForTesting>(
         qec, std::move(table),
         Vars{Variable{"?x"}, Variable{"?y"}, Variable{"?z"}}, false, SC{0},
