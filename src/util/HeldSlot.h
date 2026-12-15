@@ -1,0 +1,116 @@
+// Copyright 2026 The QLever Authors, in particular:
+//
+// 2026 Johannes Kalmbach <kalmbach@cs.uni-freiburg.de>, UFR
+//
+// UFR = University of Freiburg, Chair of Algorithms and Data Structures
+//
+// You may not use this file except in compliance with the Apache 2.0 License,
+// which can be found in the `LICENSE` file at the root of the QLever project.
+
+#ifndef QLEVER_SRC_UTIL_HELDSLOT_H
+#define QLEVER_SRC_UTIL_HELDSLOT_H
+
+#include <utility>
+
+#include "util/NoCopyNoMove.h"
+
+namespace ad_utility {
+
+// An executor that limits the number of its tasks that run at the same time
+// creates a `HeldSlot` on the stack for the duration of each task. It records
+// that the current thread runs a task that occupies one of the slots of that
+// executor. This makes it possible that tasks wait for each other without a
+// deadlock, even if the limit is reached.
+//
+// Example: The executor `E` has a limit of one, and the thread `T` runs the
+// task `A` of `E`.
+//
+// 1. `A` occupies the only slot of `E`, so there is a `HeldSlot` for `E` on the
+//    stack of `T`.
+// 2. `A` posts the task `B` to `E`, and waits for it via the functions from
+//    `util/WaitOnExecutor.h`. `B` has to be queued, because there is no free
+//    slot. If `T` simply blocked now, this would be a deadlock: `A` waits for
+//    `B`, and `B` waits for the slot of `A`.
+// 3. Instead, `T` asks `E` for something to run. `E` finds the `HeldSlot` of
+//    `A` on the stack of `T` and concludes that `A` is currently suspended. So
+//    `T` can run `B` right away, on top of `A`, and still only one task of `E`
+//    is actually running. We say that `A` *lends* its slot to `B`.
+// 4. While `B` runs, the slot of `A` is marked as lent, and `B` has a
+//    `HeldSlot` of its own. If `B` now waits for a task `C`, then `C` can run
+//    in the slot of `B`, but not also in that of `A`, which is already in use.
+// 5. When `B` is done, `A` gets its slot back, and continues.
+//
+// A thread that has no `HeldSlot` for `E` on its stack (e.g. because it runs a
+// task of another executor) can't run `B` in step 3, because `A` might actually
+// be running at the same time in another thread.
+//
+// Some executors don't have a single limit, but one for each of their clients
+// (see `FairScheduler`). A `HeldSlot` then also stores the client the task of
+// which occupies the slot. For example, if `A` belongs to the client `X`, then
+// it can lend its slot to other tasks of `X`, but this doesn't help the tasks
+// of a client `Y` that has reached its own limit.
+class HeldSlot : public NoCopyNoMove {
+ private:
+  // The innermost slot that is held by the current thread. The slots form a
+  // linked list, from the innermost to the outermost task (from `B` to `A` in
+  // the example above).
+  static inline thread_local HeldSlot* innermost_ = nullptr;
+
+  // The executor to which the slot belongs, and its client (`nullptr` if the
+  // executor has no clients). They are only used to identify the slot.
+  const void* executor_;
+  void* client_;
+  bool isLent_ = false;
+  HeldSlot* outer_;
+
+ public:
+  explicit HeldSlot(const void* executor, void* client = nullptr)
+      : executor_{executor},
+        client_{client},
+        outer_{std::exchange(innermost_, this)} {}
+  ~HeldSlot() { innermost_ = outer_; }
+
+  void* client() const { return client_; }
+
+  // Mark the slot as lent to another task (step 4 of the example above), or as
+  // given back (step 5).
+  void setLent(bool isLent) { isLent_ = isLent; }
+
+  // Call `function(HeldSlot&)` for each slot of the `executor` that is held by
+  // the current thread and that is not lent, starting with the innermost one.
+  template <typename Function>
+  static void forEachLendable(const void* executor, const Function& function) {
+    for (auto* slot = innermost_; slot != nullptr; slot = slot->outer_) {
+      if (slot->executor_ == executor && !slot->isLent_) {
+        function(*slot);
+      }
+    }
+  }
+
+  // Return the innermost slot that is held by the current thread, or `nullptr`
+  // if there is none.
+  static HeldSlot* innermost() { return innermost_; }
+
+  // While an object of this class exists, the current thread can lend the slots
+  // of another thread, which must be blocked during that time.
+  //
+  // Example: The thread `T` from the example above has so many nested tasks on
+  // its stack that it starts a helper thread `H` to run the next one, and
+  // blocks until `H` is done (see `ThreadPool::runOnFreshStack`). `H` has no
+  // slots of its own, so it couldn't run `B`. But as `T` is blocked, `A` is
+  // still suspended, so `H` may use its slot. For this, `T` passes its
+  // `innermost()` slot to `H`, which then creates an object of this class.
+  class UseSlotsOfBlockedThread : public NoCopyNoMove {
+   private:
+    HeldSlot* previous_;
+
+   public:
+    explicit UseSlotsOfBlockedThread(HeldSlot* innermostOfBlockedThread)
+        : previous_{std::exchange(innermost_, innermostOfBlockedThread)} {}
+    ~UseSlotsOfBlockedThread() { innermost_ = previous_; }
+  };
+};
+
+}  // namespace ad_utility
+
+#endif  // QLEVER_SRC_UTIL_HELDSLOT_H

@@ -19,6 +19,7 @@
 #include "backports/algorithm.h"
 #include "util/Algorithm.h"
 #include "util/ConcurrencyLimitedExecutor.h"
+#include "util/HeldSlot.h"
 #include "util/Timer.h"
 
 namespace ad_utility {
@@ -31,12 +32,15 @@ struct TaskOutcome {
   std::exception_ptr exception_;
 };
 
-// Run the `task` and destroy it. Return how long this took and the exception
-// that the task threw (if any).
+// Run the `task` of the `client` of the `scheduler` and destroy it. Return how
+// long this took and the exception that the task threw (if any).
 //
 // NOTE: This must not be called while the state of the scheduler is locked,
 // because the task (and also its destructor) may submit further tasks.
-TaskOutcome runAndDestroy(FairScheduler::Task task) {
+TaskOutcome runAndDestroy(const FairScheduler& scheduler,
+                          FairScheduler::Client& client,
+                          FairScheduler::Task task) {
+  HeldSlot slot{&scheduler, &client};
   Timer timer{Timer::Started};
   std::exception_ptr exception;
   try {
@@ -51,8 +55,11 @@ TaskOutcome runAndDestroy(FairScheduler::Task task) {
 }  // namespace
 
 // _____________________________________________________________________________
-FairScheduler::FairScheduler(ql::any_io_executor executor, size_t numSlots)
-    : executor_{std::move(executor)}, numSlots_{numSlots} {
+FairScheduler::FairScheduler(qlever::ContextPoller underlyingPoller,
+                             ql::any_io_executor executor, size_t numSlots)
+    : executor_{std::move(executor)},
+      underlyingPoller_{underlyingPoller},
+      numSlots_{numSlots} {
   AD_CONTRACT_CHECK(static_cast<bool>(executor_));
   AD_CONTRACT_CHECK(numSlots_ > 0);
 }
@@ -161,11 +168,19 @@ void FairScheduler::postWorker() {
 // _____________________________________________________________________________
 auto FairScheduler::State::popNextTaskOrRetireWorker()
     -> std::optional<ClientAndTask> {
-  auto next = nextClassAndClient();
+  auto next = popNextTask();
   if (!next.has_value()) {
     // Retiring in the same critical section in which no task was found
     // guarantees that a task that is submitted later starts a new worker.
     --numWorkers_;
+  }
+  return next;
+}
+
+// _____________________________________________________________________________
+auto FairScheduler::State::popNextTask() -> std::optional<ClientAndTask> {
+  auto next = nextClassAndClient();
+  if (!next.has_value()) {
     return std::nullopt;
   }
   auto& [cls, clientIt] = next.value();
@@ -194,7 +209,7 @@ void FairScheduler::runWorker() {
   auto next = state_.wlock()->popNextTaskOrRetireWorker();
   while (next.has_value()) {
     auto& [client, task] = next.value();
-    auto [seconds, exception] = runAndDestroy(std::move(task));
+    auto [seconds, exception] = runAndDestroy(*this, *client, std::move(task));
     if (exception) {
       // Like a plain thread pool, let the exception propagate out of the
       // thread of the underlying executor. For a `boost::asio::thread_pool`,
@@ -214,6 +229,86 @@ void FairScheduler::runWorker() {
           return state.popNextTaskOrRetireWorker();
         });
   }
+}
+
+// _____________________________________________________________________________
+size_t FairScheduler::pollOne() {
+  AD_CONTRACT_CHECK(underlyingPoller_.pollOne_ != nullptr,
+                    "The underlying executor of the `FairScheduler` is not "
+                    "pollable");
+  // Prefer the handlers of the underlying executor, which are typically short
+  // (e.g. completion handlers or the resumption of coroutines).
+  if (underlyingPoller_.pollOne_(underlyingPoller_.context_) > 0) {
+    return 1;
+  }
+  // The slot of a suspended task of this thread that is lent to the next task
+  // (if any).
+  HeldSlot* lentSlot = nullptr;
+  auto next = state_.withWriteLock([this, &lentSlot](State& state) {
+    // The tasks that this thread runs are suspended, so don't count them as
+    // running while the next task is chosen.
+    auto numRunning = [](HeldSlot& slot) -> size_t& {
+      return static_cast<Client*>(slot.client())->numRunning_;
+    };
+    HeldSlot::forEachLendable(
+        this, [&numRunning](HeldSlot& slot) { --numRunning(slot); });
+    auto result = state.popNextTask();
+    HeldSlot::forEachLendable(
+        this, [&numRunning, &lentSlot, &result](HeldSlot& slot) {
+          // A slot that is lent remains uncounted until it is given back below.
+          if (lentSlot == nullptr && result.has_value() &&
+              slot.client() == result.value().first.get()) {
+            lentSlot = &slot;
+          } else {
+            ++numRunning(slot);
+          }
+        });
+    return result;
+  });
+  if (!next.has_value()) {
+    return 0;
+  }
+  auto& [client, task] = next.value();
+  if (lentSlot != nullptr) {
+    lentSlot->setLent(true);
+  }
+  auto [seconds, exception] = runAndDestroy(*this, *client, std::move(task));
+  state_.withWriteLock(
+      [this, &client = client, seconds = seconds, lentSlot](State& state) {
+        state.recordRunTime(*client, seconds);
+        if (lentSlot != nullptr) {
+          lentSlot->setLent(false);
+          ++client->numRunning_;
+        }
+        // The task ran without a worker, so the workers may all have retired
+        // while its client was at its maximal concurrency. If the client has
+        // more tasks queued, make sure that a worker runs them.
+        if (state.numWorkers_ < numSlots_ &&
+            state.nextClassAndClient().has_value()) {
+          ++state.numWorkers_;
+          postWorker();
+        }
+      });
+  if (exception) {
+    std::rethrow_exception(exception);
+  }
+  return 1;
+}
+
+// _____________________________________________________________________________
+qlever::ContextPoller FairScheduler::poller() {
+  AD_CONTRACT_CHECK(underlyingPoller_.pollOne_ != nullptr,
+                    "The underlying executor of the `FairScheduler` is not "
+                    "pollable");
+  return {this,
+          [](void* scheduler) {
+            return static_cast<FairScheduler*>(scheduler)->pollOne();
+          },
+          [](void* scheduler) {
+            const auto& poller =
+                static_cast<FairScheduler*>(scheduler)->underlyingPoller_;
+            return poller.runningInThisThread_(poller.context_);
+          }};
 }
 
 // _____________________________________________________________________________
