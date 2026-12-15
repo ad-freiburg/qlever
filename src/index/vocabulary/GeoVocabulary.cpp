@@ -81,7 +81,7 @@ void logSkippedGeometries(size_t numInvalidGeometries,
                 << (numRejectedGeometries == 1 ? "" : "s")
                 << " to the geometry store of the spatial join" << std::endl;
   }
-  if (numUnsupportedCrs_ > 0) {
+  if (numUnsupportedCrs > 0) {
     AD_LOG_WARN << "Geometry preprocessing skipped " << numUnsupportedCrs
                 << " WKT literal" << (numUnsupportedCrs == 1 ? "" : "s")
                 << " due to unsupported CRS IRI" << std::endl;
