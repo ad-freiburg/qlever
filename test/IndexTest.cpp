@@ -1698,6 +1698,11 @@ TEST(IndexImpl, applyConfigurationIndexFormatVersion) {
     configuration["index-format-version"] =
         qlever::indexFormatVersionWithLatMajorGeoPoints;
     EXPECT_EQ(indexImpl.checkIndexFormatVersion(configuration), std::nullopt);
+    // The format of an index with critical settings is accepted as well.
+    configuration = minimalValidConfiguration();
+    configuration["index-format-version"] =
+        qlever::indexFormatVersionWithCriticalSettings;
+    EXPECT_EQ(indexImpl.checkIndexFormatVersion(configuration), std::nullopt);
   }
 
   // An index that was built before the index format was versioned at all.
@@ -1799,6 +1804,83 @@ TEST(IndexImpl, applyConfigurationGeoPointEncoding) {
   configuration["geo-point-encoding"] = "lng-major";
   AD_EXPECT_THROW_WITH_MESSAGE(apply(configuration),
                                ::testing::HasSubstr("lng-major"));
+}
+
+// Test that an index with a critical setting that this version of QLever does
+// not know is refused, and that an index gets the format version
+// `indexFormatVersionWithCriticalSettings` iff it has a critical setting.
+TEST(IndexImpl, criticalSettings) {
+  // A configuration with the critical settings `settings`, and the settings
+  // that the checks below take as known.
+  auto withSettings = [](const nlohmann::json& settings) {
+    auto configuration = minimalValidConfiguration();
+    configuration["critical-settings"] = settings;
+    return configuration;
+  };
+  nlohmann::json oneSetting = {{"vocabulary-order", "codepoints"}};
+  nlohmann::json twoSettings = {{"split-layout", true},
+                                {"vocabulary-order", "codepoints"}};
+  std::array<std::string_view, 1> known{"vocabulary-order"};
+
+  // Without critical settings, the check passes and the version is the same
+  // as before the critical settings.
+  for (const auto& configuration :
+       {minimalValidConfiguration(), withSettings(nlohmann::json::object())}) {
+    EXPECT_EQ(qlever::checkCriticalSettings(configuration), std::nullopt);
+    EXPECT_EQ(qlever::indexFormatVersionForConfiguration(configuration),
+              qlever::indexFormatVersion);
+  }
+
+  // With a critical setting, the version is the one that older versions of
+  // QLever refuse, and the check passes iff all settings are known.
+  EXPECT_EQ(
+      qlever::indexFormatVersionForConfiguration(withSettings(oneSetting)),
+      qlever::indexFormatVersionWithCriticalSettings);
+  EXPECT_EQ(qlever::checkCriticalSettings(withSettings(oneSetting), known),
+            std::nullopt);
+  auto unknownSetting = ::testing::Optional(::testing::AllOf(
+      ::testing::HasSubstr("the setting \"split-layout\": true"),
+      ::testing::HasSubstr("which this version of QLever does not know")));
+  EXPECT_THAT(qlever::checkCriticalSettings(withSettings(twoSettings), known),
+              unknownSetting);
+
+  // Critical settings that are not an object are refused.
+  EXPECT_THAT(qlever::checkCriticalSettings(withSettings("codepoints")),
+              ::testing::Optional(::testing::HasSubstr("is malformed")));
+
+  // An unknown critical setting is refused when an index is loaded, with each
+  // format version that can be loaded.
+  for (const auto& version : {qlever::indexFormatVersion,
+                              qlever::indexFormatVersionWithCriticalSettings}) {
+    auto configuration = withSettings(twoSettings);
+    configuration["index-format-version"] = version;
+    IndexImpl indexImpl{ad_utility::makeUnlimitedAllocator<Id>()};
+    EXPECT_THAT(indexImpl.checkIndexFormatVersion(configuration),
+                unknownSetting);
+    AD_EXPECT_THROW_WITH_MESSAGE(
+        indexImpl.applyConfiguration(configuration),
+        ::testing::HasSubstr("which this version of QLever does not know"));
+  }
+
+  // The written configuration of an index keeps its critical settings and has
+  // the version that matches them.
+  for (const auto& [settings, version] :
+       {std::pair{nlohmann::json::object(), qlever::indexFormatVersion},
+        std::pair{oneSetting,
+                  qlever::indexFormatVersionWithCriticalSettings}}) {
+    std::string basename = "criticalSettings.written";
+    absl::Cleanup cleanup{
+        [&basename] { ad_utility::deleteFile(basename + CONFIGURATION_FILE); }};
+    IndexImpl indexImpl{ad_utility::makeUnlimitedAllocator<Id>()};
+    indexImpl.setOnDiskBase(basename);
+    indexImpl.configurationJson_ = withSettings(settings);
+    indexImpl.writeConfiguration();
+    nlohmann::json written;
+    ad_utility::makeIfstream(basename + CONFIGURATION_FILE) >> written;
+    EXPECT_EQ(written["critical-settings"], settings);
+    EXPECT_EQ(written["index-format-version"].get<qlever::IndexFormatVersion>(),
+              version);
+  }
 }
 
 // Test the encoding of the geo points of a built index and of a loaded index in

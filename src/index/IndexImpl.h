@@ -401,9 +401,10 @@ class IndexImpl {
   // obtained from elsewhere (e.g. a serialized blob) can be applied directly.
   void applyConfiguration(const nlohmann::json& configuration);
 
-  // Check whether the index format version that is stored in the
-  // `configuration` JSON (index metadata) is compatible with this version of
-  // QLever. Return `std::nullopt` if it is, and a message that describes the
+  // Check whether the index format version and the critical settings (see
+  // `qlever::CRITICAL_SETTINGS_KEY`) that are stored in the `configuration`
+  // JSON (index metadata) are compatible with this version of QLever. Return
+  // `std::nullopt` if they are, and a message that describes the
   // incompatibility otherwise. Throw no exception for any `configuration`
   // (except for allocation failures), so that this check can also be used by
   // code that must not throw. `applyConfiguration` throws an exception with the
@@ -1019,6 +1020,7 @@ class IndexImpl {
   FRIEND_TEST(IndexImpl, writePatternsToFile);
   FRIEND_TEST(IndexImpl, loadConfigFromOldIndex);
   FRIEND_TEST(IndexImpl, dateOfIndexBuild);
+  FRIEND_TEST(IndexImpl, criticalSettings);
   FRIEND_TEST(IndexImpl, hasWordNormalizationOfBuiltAndLoadedIndex);
   FRIEND_TEST(IndexImpl, hasWordRestrictPredicatesOfBuiltAndLoadedIndex);
 
