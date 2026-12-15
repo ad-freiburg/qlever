@@ -771,24 +771,25 @@ bool TransitivePathBase::columnContainsOnlyActiveGraphs(
         ColumnIndexAndTypeInfo::UndefStatus::AlwaysDefined) {
       return false;
     }
-    bool someChildHasGraphColumn = false;
-    for (const auto* child : getChildren()) {
-      for (const auto& graphColumnVariable :
-           {internalGraphHelper_, graphVariable_.value()}) {
-        if (child->getVariableColumnOrNullopt(graphColumnVariable)
-                .has_value()) {
-          someChildHasGraphColumn = true;
-          if (!child->getRootOperation()->columnContainsOnlyActiveGraphs(
-                  graphColumnVariable)) {
-            return false;
-          }
-          // `internalGraphHelper_` takes precedence, see
-          // `getActualGraphColumnIndex`.
-          break;
-        }
-      }
-    }
-    return someChildHasGraphColumn;
+    // `internalGraphHelper_` takes precedence, see `getActualGraphColumnIndex`.
+    auto graphColumnVariable = [this](const QueryExecutionTree* child) {
+      return child->getVariableColumnOrNullopt(internalGraphHelper_).has_value()
+                 ? internalGraphHelper_
+                 : graphVariable_.value();
+    };
+    auto hasGraphColumn =
+        [&graphColumnVariable](const QueryExecutionTree* child) {
+          return child->getVariableColumnOrNullopt(graphColumnVariable(child))
+              .has_value();
+        };
+    auto children = getChildren();
+    return ql::ranges::any_of(children, hasGraphColumn) &&
+           ql::ranges::all_of(children, [&graphColumnVariable, &hasGraphColumn](
+                                            const QueryExecutionTree* child) {
+             return !hasGraphColumn(child) ||
+                    child->getRootOperation()->columnContainsOnlyActiveGraphs(
+                        graphColumnVariable(child));
+           });
   }
   // Otherwise the two sides are bound to nodes, which are not necessarily
   // graphs. The payload columns are copied over from the children, which is
