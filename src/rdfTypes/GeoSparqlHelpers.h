@@ -74,7 +74,12 @@ static constexpr double invalidCoordinate =
 // TODO: Make the SPARQL expressions work for function pointers or
 // std::function.
 
-// Extract coordinates from a well-known text literal.
+// Parse a single WKT point and return a pair of longitude and latitude, or a
+// pair of `invalidCoordinate` if `point` is not a WKT point in `defaultCrs`
+// (CRS84, with or without the IRI).
+//
+// NOTE: `point` may be enclosed in the quotes of a literal, they are skipped.
+// This way, the string of a `Literal` can be passed without copying it.
 std::pair<double, double> parseWktPoint(const std::string& point);
 
 // Calculate geographic distance between points in kilometers using s2geometry.

@@ -32,10 +32,10 @@ TEST(GeoSparqlHelpers, ParseWktPoint) {
   auto testParseWktPointCorrect = [](const std::string& point,
                                      double expected_lng, double expected_lat) {
     auto [lng, lat] = parseWktPoint(point);
-    ASSERT_NEAR(expected_lng, lng, 1e-9);
-    ASSERT_NEAR(expected_lat, lat, 1e-9);
-    ASSERT_NEAR(expected_lng, WktLongitude()(GeoPoint(lat, lng)), 1e-9);
-    ASSERT_NEAR(expected_lat, WktLatitude()(GeoPoint(lat, lng)), 1e-9);
+    ASSERT_DOUBLE_EQ(expected_lng, lng);
+    ASSERT_DOUBLE_EQ(expected_lat, lat);
+    ASSERT_DOUBLE_EQ(expected_lng, WktLongitude()(GeoPoint(lat, lng)));
+    ASSERT_DOUBLE_EQ(expected_lat, WktLatitude()(GeoPoint(lat, lng)));
   };
 
   // Test that the given WKT point is invalid (with all three of
@@ -60,7 +60,7 @@ TEST(GeoSparqlHelpers, ParseWktPoint) {
   testParseWktPointCorrect("POINT(17 47)", 17.0, 47.0);
   testParseWktPointCorrect("POINT(7 47)", 7.0, 47.0);
 
-  // Some valid WKT points containing CRS IRIs.
+  // Some valid WKT points with the IRI of the default CRS (CRS84).
   testParseWktPointCorrect(
       "<http://www.opengis.net/def/crs/OGC/1.3/CRS84> POINT(2.0 1.5)", 2.0,
       1.5);
@@ -73,13 +73,19 @@ TEST(GeoSparqlHelpers, ParseWktPoint) {
   testParseWktPointCorrect(
       "<http://www.opengis.net/def/crs/OGC/1.3/CRS84> pOiNt(7 -0.0)", 7.0, 0.0);
 
-  // Some WKT points with other the number formats.
+  // Number formats without integer or decimal part, with an explicit plus
+  // sign, or in scientific notation.
   testParseWktPointCorrect("POINT(42. 7.)", 42.0, 7.0);
   testParseWktPointCorrect("POINT(.42 .8)", 0.42, 0.8);
   testParseWktPointCorrect("POINT(+42.0 7.8)", 42.0, 7.8);
   testParseWktPointCorrect("POINT(42.0 +7.8)", 42.0, 7.8);
+  testParseWktPointCorrect("POINT(9.8E-5 4.2e1)", 0.000098, 42.0);
 
-  // Valid WKT points that are in non-default CRS (here WGS84 and Web Mercator).
+  // The quotes of a literal are skipped.
+  testParseWktPointCorrect("\"POINT(2.0 1.5)\"", 2.0, 1.5);
+
+  // Points in another CRS (here WGS84 and Web Mercator) are valid WKT, but not
+  // accepted by `parseWktPoint`.
   testWktPointInvalid(
       "<http://www.opengis.net/def/crs/EPSG/0/4326> POINT(1.5 2.0)");
   testWktPointInvalid(
@@ -98,7 +104,7 @@ TEST(GeoSparqlHelpers, ParseWktPoint) {
   testWktPointInvalid("POINT(42.0 7.8");
   testWktPointInvalid("POINT(42.0)");
 
-  // Empty Point.
+  // The empty point has no coordinates.
   testWktPointInvalid("POINT EMPTY");
 }
 

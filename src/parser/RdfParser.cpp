@@ -796,7 +796,7 @@ void TurtleParser<T>::literalAndDatatypeToTripleComponentImpl(
       lastParseResult_ =
           DateYearOrDuration::parseXsdDayTimeDuration(normalizedLiteralContent);
     } else if (type == GEO_WKT_LITERAL) {
-      // Not all WKT literals represent points (we can only fold points)
+      // Only WKT literals that are points in the default CRS are folded.
       auto geopoint = GeoPoint::parseFromLiteral(literal, false);
       if (geopoint.has_value()) {
         lastParseResult_ = geopoint.value();

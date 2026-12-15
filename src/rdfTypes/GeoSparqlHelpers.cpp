@@ -55,9 +55,7 @@ namespace detail {
 // projecting it to Web Mercator.
 static constexpr double webMercatorMaxLatitude = 85.05112878;
 
-// Parse a single WKT point and return a pair of longitude and latitude. This
-// function only accepts points in `defaultCrs` (CRS84). If the given string
-// does not parse as a WKT point, a pair of `invalidCoordinate` is returned.
+// ____________________________________________________________________________
 std::pair<double, double> parseWktPoint(const std::string& point) {
   static constexpr std::pair<double, double> invalid{invalidCoordinate,
                                                      invalidCoordinate};
