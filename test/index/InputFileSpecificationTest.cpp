@@ -120,13 +120,17 @@ TEST(InputFileSpecification, FileIriFromPath) {
   AD_EXPECT_THROW_WITH_MESSAGE(fileIriFromPath("/data/a.ttl"),
                                ::testing::HasSubstr("not supported"));
 #else
+  // Characters that are allowed in the path of an IRI are kept.
   EXPECT_EQ(fileIriFromPath("/data/a.ttl"), "file:///data/a.ttl");
   EXPECT_EQ(fileIriFromPath("/a/b:c@d!$&'()*+,;=~-._/e"),
             "file:///a/b:c@d!$&'()*+,;=~-._/e");
+
+  // All other characters are percent-encoded.
   EXPECT_EQ(fileIriFromPath("/data/my file%.ttl"),
             "file:///data/my%20file%25.ttl");
   EXPECT_EQ(fileIriFromPath("/data/é#?<>.ttl"),
             "file:///data/%C3%A9%23%3F%3C%3E.ttl");
+
   // A relative path is made absolute.
   EXPECT_EQ(
       fileIriFromPath("a.ttl"),

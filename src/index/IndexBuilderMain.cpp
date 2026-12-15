@@ -139,8 +139,8 @@ T getParameterValue(size_t idx, const TsList& values, const T& defaultValue) {
   }
   return values.at(idx);
 }
-// Convert the parameters for the filenames, file types, and default graphs
-// into a `vector<InputFileSpecification>`.
+// Convert the parameters for the filenames, file types, default graphs,
+// parallel parsing, and base IRIs into a `vector<InputFileSpecification>`.
 auto getFileSpecifications = [](const auto& filetype, auto& inputFile,
                                 const auto& defaultGraphs,
                                 const auto& parseParallel,
@@ -165,6 +165,9 @@ auto getFileSpecifications = [](const auto& filetype, auto& inputFile,
     bool parseInParallel = getParameterValue(i, parseParallel, false);
     bool parseInParallelSetExplicitly = i < parseParallel.size();
     auto& filename = inputFile.at(i);
+
+    // Determine the initial base IRI, with the special values `-` (no base IRI)
+    // and `file-location` (the `file:` IRI of the input file).
     auto baseIriString =
         getParameterValue<std::optional<string>>(i, baseIris, std::nullopt);
     std::optional<qlever::util::ParsedIri> baseIri;
@@ -181,6 +184,7 @@ auto getFileSpecifications = [](const auto& filetype, auto& inputFile,
     } else if (baseIriString.has_value() && baseIriString != "-") {
       baseIri = qlever::util::ParsedIri{baseIriString.value()};
     }
+
     if (filename == "-") {
       filename = "/dev/stdin";
     }

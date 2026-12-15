@@ -1177,12 +1177,14 @@ TEST(RdfParserTest, initialBaseIri) {
       return parseFromFile<Parser>(filename, 1_kB, std::move(baseIri));
     };
     using ::testing::ElementsAre;
+
     // Relative IRIs, also in a prefix declaration, are resolved against the
     // initial base IRI.
     EXPECT_THAT(parse("@prefix p: <p/> .\n<a> p:b <../c> .\n", "http://ex/d/"),
                 ElementsAre(IsRdfTriple(iri("<http://ex/d/a>"),
                                         iri("<http://ex/d/p/b>"),
                                         iri("<http://ex/c>"))));
+
     // A base IRI that is declared in the input replaces the initial one (a
     // relative one is resolved against it).
     EXPECT_THAT(parse("@base <http://other/> .\n<a> <b> <c> .\n", "http://ex/"),
@@ -1193,9 +1195,11 @@ TEST(RdfParserTest, initialBaseIri) {
                 ElementsAre(IsRdfTriple(iri("<http://ex/sub/a>"),
                                         iri("<http://ex/sub/b>"),
                                         iri("<http://ex/sub/c>"))));
+
     // Without an initial base IRI, relative IRIs are kept as they are.
     EXPECT_THAT(parse("<a> <b> <c> .\n", std::nullopt),
                 ElementsAre(IsRdfTriple(iri("<a>"), iri("<b>"), iri("<c>"))));
+
     // The initial base IRI must be absolute.
     AD_EXPECT_THROW_WITH_MESSAGE(
         parse("<a> <b> <c> .\n", "relative/"),
@@ -1209,11 +1213,15 @@ TEST(RdfParserTest, initialBaseIri) {
 TEST(RdfParserTest, parseTriplesFromStringWithInitialBaseIri) {
   using ::testing::ElementsAre;
   qlever::util::ParsedIri base{"http://ex/a/"};
+
+  // Turtle.
   EXPECT_THAT(
       Re2Parser::parseTriplesFromString("<b> <../c> <d> .", encodedIriManager(),
                                         {}, std::nullopt, base),
       ElementsAre(IsRdfTriple(iri("<http://ex/a/b>"), iri("<http://ex/c>"),
                               iri("<http://ex/a/d>"))));
+
+  // N-Quads, where the graph IRI is resolved too.
   EXPECT_THAT(
       NQuadRe2Parser::parseTriplesFromString(
           "<b> <c> <d> <g> .", encodedIriManager(), {}, std::nullopt, base),
