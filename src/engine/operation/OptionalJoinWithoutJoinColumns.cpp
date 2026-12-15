@@ -179,8 +179,8 @@ Result OptionalJoinWithoutJoinColumns::computeResult(bool requestLaziness) {
     // the filter at most one further row.
     rowAdder.setRowFilter(std::make_unique<OptionalJoinConditionFilterInOrder>(
         *getExecutionContext(), condition_,
-        computeVariableToColumnMapWithExists(), left_->getResultWidth(),
-        cancellationHandle(), allocator()));
+        computeVariableToColumnMapWithExists(), cancellationHandle(),
+        allocator()));
 
     auto allColumns = [](size_t numColumns) {
       return ::ranges::to<std::vector<ColumnIndex>>(

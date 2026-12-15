@@ -259,6 +259,18 @@ TEST(SparqlParser, relationalExpression) {
                        matchPtrWithVariables<InExpression>(x, y, z)));
   // TODO<joka921> Technically the other relational expressions (=, <, >, etc.)
   // are also untested.
+
+  // Test that a less-than directly followed by an IRI is not mistaken for the
+  // `<<` of a reified triple, also as the constraint of a `FILTER`.
+  auto matchLessThanIri = matchPtrWithChildren<LessThanExpression>(
+      variableExpressionMatcher(x), matchPtr<IriExpression>());
+  expectRelational("?x<<http://example.org/a>", matchLessThanIri);
+  expectRelational("?x < <http://example.org/a>", matchLessThanIri);
+  auto expectConstraint = ExpectCompleteParse<&Parser::constraint>{};
+  expectConstraint("(?x<<http://example.org/a>)", matchLessThanIri);
+  expectConstraint("(?x < <http://example.org/a>)", matchLessThanIri);
+  EXPECT_NO_THROW(parse<&Parser::query>(
+      "SELECT * WHERE { ?s <p> ?x FILTER(?x<<http://example.org/a>) }"));
 }
 
 // Return a matcher for an `OperatorAndExpression`.
