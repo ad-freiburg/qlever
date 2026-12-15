@@ -21,7 +21,6 @@
 #include <memory>
 #include <numeric>
 #include <optional>
-#include <range/v3/range/conversion.hpp>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -38,6 +37,7 @@
 #include "../util/LocalVocabTestHelpers.h"
 #include "../util/RuntimeParametersTestHelpers.h"
 #include "../util/TripleComponentTestHelpers.h"
+#include "backports/algorithm.h"
 #include "backports/filesystem.h"
 // The `server` library is not built under Emscripten (`Server.cpp` crashes
 // emsdk 6.0.2's clang backend, see `src/engine/CMakeLists.txt`), so the

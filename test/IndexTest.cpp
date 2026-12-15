@@ -1682,6 +1682,18 @@ TEST(IndexImpl, applyConfigurationPermutations) {
     EXPECT_FALSE(loadsAllPermutations(configuration));
   }
 
+  // The permutations are loaded in the order of `Permutation::ALL` and without
+  // duplicates, whatever the order of the key `permutations`.
+  {
+    auto configuration = minimalValidConfiguration();
+    configuration["permutations"] = {"OSP", "POS", "pso", "SPO", "PSO", "OSP"};
+    IndexImpl indexImpl{ad_utility::makeUnlimitedAllocator<Id>()};
+    indexImpl.applyConfiguration(configuration);
+    using enum Permutation::Enum;
+    EXPECT_THAT(indexImpl.permutationsToLoad(),
+                ::testing::ElementsAre(PSO, POS, SPO, OSP));
+  }
+
   // Every index has the PSO and POS permutations.
   {
     auto configuration = minimalValidConfiguration();

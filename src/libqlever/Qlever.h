@@ -101,7 +101,8 @@ struct CommonConfig {
   // empty, all permutations that the index has are loaded, and all six
   // permutations are built. An index build currently only supports all six
   // permutations or only PSO and POS. Must not be combined with
-  // `onlyPsoAndPos_`.
+  // `onlyPsoAndPos_`. Both are ignored (and not validated) if an index is
+  // loaded with `EngineConfig::doNotLoadPermutations_`.
   std::vector<std::string> permutations_;
 
   // Option to add `ql:has-word` triples for each word in each literal. For

@@ -148,8 +148,9 @@ int main(int argc, char** argv) {
       "(field `name-text-index`).");
   add("only-pso-and-pos-permutations,o",
       po::bool_switch(&config.onlyPsoAndPos_),
-      "Only load the PSO and POS permutations. This makes queries with "
-      "predicate variables very slow.");
+      "Deprecated, use `--permutations PSO POS` instead. Only load the PSO "
+      "and POS permutations. This makes queries with predicate variables "
+      "very slow.");
   add("permutations", po::value(&config.permutations_)->multitoken(),
       "Only load the given permutations, e.g. `PSO POS SPO OSP` "
       "(case-insensitive). The list must contain the PSO and POS "

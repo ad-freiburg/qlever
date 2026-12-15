@@ -194,7 +194,11 @@ Qlever::Qlever(const EngineConfig& config, bool skipLoading,
     loadedFromBlob_ = true;
   } else {
     index.usePatterns() = enablePatternTrick_;
-    index.permutationsToBuildOrLoad() = getPermutationsFromConfig(config);
+    // Without any permutations, the options that select them are ignored
+    // (see `CommonConfig::permutations_`).
+    if (!config.doNotLoadPermutations_) {
+      index.permutationsToBuildOrLoad() = getPermutationsFromConfig(config);
+    }
     index.doNotLoadPermutations() = config.doNotLoadPermutations_;
     index.createFromOnDiskIndex(config.baseName_, config.persistUpdates_);
     if (config.loadTextIndex_) {

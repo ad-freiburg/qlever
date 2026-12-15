@@ -2287,18 +2287,14 @@ const Permutation& IndexImpl::getFirstLoadedPermutation(
 std::vector<Permutation::Enum> IndexImpl::permutationsToBuild() const {
   auto result = permutationsToBuildOrLoad_.value_or(
       ::ranges::to_vector(Permutation::PERMUTATIONS_WITHOUT_GRAPH));
-  // Never user-facing, see `permutationsToBuildOrLoad_`.
   AD_CORRECTNESS_CHECK(Permutation::containsPsoAndPos(result));
   return result;
 }
 
 // ____________________________________________________________________________
 std::vector<Permutation::Enum> IndexImpl::permutationsToLoad() const {
-  if (!permutationsToBuildOrLoad_.has_value()) {
-    return permutationsAvailableOnDisk_;
-  }
-  const auto& toLoad = permutationsToBuildOrLoad_.value();
-  // Never user-facing, see `permutationsToBuildOrLoad_`.
+  const auto& toLoad =
+      permutationsToBuildOrLoad_.value_or(permutationsAvailableOnDisk_);
   AD_CORRECTNESS_CHECK(Permutation::containsPsoAndPos(toLoad));
   for (auto permutation : toLoad) {
     if (!ad_utility::contains(permutationsAvailableOnDisk_, permutation)) {
@@ -2310,12 +2306,13 @@ std::vector<Permutation::Enum> IndexImpl::permutationsToLoad() const {
                         ", "))};
     }
   }
-  std::vector<Permutation::Enum> result;
-  ql::ranges::copy_if(Permutation::ALL, std::back_inserter(result),
-                      [&toLoad](auto permutation) {
-                        return ad_utility::contains(toLoad, permutation);
-                      });
-  return result;
+  // Normalize to the order of `Permutation::ALL` and remove duplicates, as
+  // documented for `loadedPermutations_`. The `toLoad` can be in any order
+  // (e.g. the order of the `permutations` key of the configuration).
+  return ::ranges::to_vector(Permutation::ALL |
+                             ql::views::filter([&toLoad](auto permutation) {
+                               return ad_utility::contains(toLoad, permutation);
+                             }));
 }
 
 // __________________________________________________________________________

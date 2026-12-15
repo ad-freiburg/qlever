@@ -988,14 +988,17 @@ class IndexImpl {
 
   // Write the (non-internal) `permutation` completely (including its
   // metadata) from the `sortedTriples`, which have to be sorted by it and
-  // already be in its column order (like the result of a full scan). The
+  // already be in its column order (like the result of a full scan). Only PSO
+  // and POS have internal permutations, and they are always written together
+  // with their twin (see `createPermutationPair`). The
   // multiplicities of its last column can only be computed from its twin (the
   // permutation with the same first column and the other two columns
   // swapped), so the twin is written to a temporary file as well, which is
   // deleted afterwards.
   //
-  // TODO<joka921> Allow to not write the twin at all, at the cost of
-  // inaccurate multiplicities of the last column.
+  // TODO<joka921> Implement a more efficient variant that builds only the
+  // single `permutation`, at the cost of slightly less accurate multiplicity
+  // estimates for its last column.
   void createPermutationWithoutTwin(
       size_t numColumns,
       ad_utility::InputRangeTypeErased<IdTableStatic<0>> sortedTriples,
