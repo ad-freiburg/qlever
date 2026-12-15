@@ -1412,7 +1412,7 @@ struct BlockZipperJoinImplCRTP {
     }
   }
 
-  // Needed for the optional join: Call `addOptionalRow` for all remaining
+  // Needed for the optional join: Call `addOptionalRows` for all remaining
   // elements from the left input after the right input has been completely
   // processed.
   auto fillWithAllFromLeft() {
@@ -1553,7 +1553,7 @@ struct BlockZipperJoinImplCRTP {
     }
   }
 
-  // Call `addOptionalRow` for all undef values on the left side.
+  // Call `addOptionalRows` for all undef values on the left side.
   void matchLeftUndefValuesWithNothing() {
     for (const auto& lBlock : leftSide_.undefBlocks_) {
       compatibleRowAction_.setOnlyLeftInputForOptionalJoin(lBlock.fullBlock());

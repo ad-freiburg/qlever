@@ -823,10 +823,9 @@ TEST(Minus, MinusRowHandlerKeepsLeftLocalVocabAfterFlush) {
   EXPECT_TRUE(std::move(handler).resultTable().empty());
 }
 
-// _____________________________________________________________________________
-// `addOptionalRows` keeps exactly the given left rows (which have to be sorted,
-// like for `addOptionalRow`), also mixed with `addOptionalRow` and with an
-// empty range.
+// Test that `addOptionalRows` keeps exactly the given left rows (which have to
+// be sorted, like for `addOptionalRow`), also mixed with `addOptionalRow` and
+// with an empty range.
 TEST(Minus, MinusRowHandlerAddOptionalRows) {
   auto qec = ad_utility::testing::getQec();
   std::vector<IdTable> resultTables;
@@ -841,6 +840,8 @@ TEST(Minus, MinusRowHandlerAddOptionalRows) {
   LocalVocab leftVocab = makeLocalVocab();
   Wrapper wrapper{input.asStaticView<0>(), leftVocab};
   handler.setOnlyLeftInputForOptionalJoin(wrapper);
+
+  // Keep all rows except the second one.
   handler.addOptionalRow(0);
   handler.addOptionalRows(ql::views::iota(2u, 4u));
   handler.addOptionalRows(ql::views::iota(4u, 4u));

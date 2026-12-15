@@ -97,7 +97,8 @@ TEST_P(RowAdderTest, AddRows) {
   testAdder(adder, expected, expectedUndefined, 1, keepJoinColumns);
 }
 
-// _______________________________________________________________________________
+// Test that `addOptionalRows` adds the given left rows with UNDEF on the right,
+// also after a matching row, for an empty range, and across a `flush`.
 TEST_P(RowAdderTest, AddOptionalRows) {
   auto [bufferSize, keepJoinColumns] = GetParam();
   auto left = makeIdTableFromVector({{3, 4}, {7, 8}, {7, 10}, {14, 11}});
@@ -109,9 +110,11 @@ TEST_P(RowAdderTest, AddOptionalRows) {
       1, left.asStaticView<0>(), right.asStaticView<0>(), std::move(result),
       std::make_shared<ad_utility::CancellationHandle<>>(), keepJoinColumns,
       bufferSize);
+
+  // One matching row, then the left rows 2, 3, and 0 without a partner. With a
+  // buffer size of 1, there is a `flush` within the first range.
   adder.addRow(1, 0);
   adder.setOnlyLeftInputForOptionalJoin(left);
-  // With the small buffer sizes the rows of one call go over a `flush`.
   adder.addOptionalRows(ql::views::iota(2u, 4u));
   adder.addOptionalRows(ql::views::iota(0u, 0u));
   adder.addOptionalRows(ql::views::iota(0u, 1u));
@@ -122,10 +125,9 @@ TEST_P(RowAdderTest, AddOptionalRows) {
   testAdder(adder, expected, expectedUndefined, 1, keepJoinColumns);
 }
 
-// _______________________________________________________________________________
-// `addOptionalRows` gives the same result as `addOptionalRow` for each index,
-// also for indices that are not sorted or repeat, and for ranges that go over
-// several `flush`es and start in the middle of the buffer.
+// Test that `addOptionalRows` gives the same result as `addOptionalRow` for
+// each index, also for indices that are not sorted or repeat, and for ranges
+// that go over several `flush`es and start in the middle of the buffer.
 TEST_P(RowAdderTest, AddOptionalRowsSameAsSingleRows) {
   auto [bufferSize, keepJoinColumns] = GetParam();
   auto left = makeIdTableFromVector({{1, 10},
@@ -140,6 +142,9 @@ TEST_P(RowAdderTest, AddOptionalRowsSameAsSingleRows) {
                                      {10, 100}});
   auto right = makeIdTableFromVector({{2, 200, 2000}});
   const std::vector<size_t> unsortedRows{9, 0, 4, 4, 7, 2, 8};
+
+  // Add the same rows, either with `addOptionalRows` or one by one. Return the
+  // result and the number of UNDEF values per column.
   auto addRows = [&](bool asRanges) {
     auto result = makeIdTableFromVector({});
     result.setNumColumns(keepJoinColumns ? 4 : 3);
@@ -165,6 +170,8 @@ TEST_P(RowAdderTest, AddOptionalRowsSameAsSingleRows) {
     auto numUndefined = adder.numUndefinedPerColumn();
     return std::pair{std::move(adder).resultTable(), numUndefined};
   };
+
+  // One matching row and 7 + 1 + 5 rows without a partner.
   auto [resultFromRanges, undefinedFromRanges] = addRows(true);
   auto [resultFromSingleRows, undefinedFromSingleRows] = addRows(false);
   EXPECT_EQ(resultFromRanges.numRows(), 14u);

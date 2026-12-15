@@ -364,11 +364,14 @@ class AddCombinedRowToIdTable {
     }
   }
 
-  // Same as calling `addOptionalRow` for each element of `rowIndicesA`. The
-  // rows are added in chunks up to the next `flush`: the buffer grows once per
-  // chunk, and the loop that writes the rows neither checks the capacity nor
-  // stores `nextIndex_`. With a call per row the CPU has to wait for the store
-  // of `nextIndex_` from the previous call.
+  // Same as calling `addOptionalRow` for each element of `rowIndicesA`, but
+  // faster. The rows are added in chunks, each of which ends at the next
+  // `flush` or at the last row.
+  //
+  // NOTE: The buffer grows only once per chunk, and the loop that writes the
+  // rows neither checks the capacity nor stores `nextIndex_`. With one call per
+  // row, the CPU has to wait for the store of `nextIndex_` from the previous
+  // call.
   CPP_template(typename R)(requires sizedRangeOfUnsigned<R>)
   void addOptionalRows(const R& rowIndicesA) {
     AD_EXPENSIVE_CHECK(inputLeftAndRight_.has_value());
