@@ -131,7 +131,8 @@ class MinusRowHandler {
     AD_EXPENSIVE_CHECK(inputLeft_.has_value());
     const size_t oldSize = indexBuffer_.size();
     indexBuffer_.resize(oldSize + ql::ranges::size(rowIndicesA));
-    std::copy(rowIndicesA, indexBuffer_.begin() + oldSize);
+    std::copy(ql::ranges::begin(rowIndicesA), ql::ranges::end(rowIndicesA),
+              indexBuffer_.begin() + oldSize);
   }
 
   // Move the result out after the last write. The function ensures, that the
