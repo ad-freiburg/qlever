@@ -157,8 +157,10 @@ TEST(StringUtils, decodeUtf8Codepoint) {
   EXPECT_THAT(decodeUtf8Codepoint("€"), ::testing::Optional(P{0x20AC, 3}));
   EXPECT_THAT(decodeUtf8Codepoint("\xF0\x9F\x98\x80"),
               ::testing::Optional(P{0x1F600, 4}));
-  // A stray continuation byte, a truncated sequence, an overlong encoding, a
-  // surrogate, a codepoint beyond U+10FFFF, and an invalid lead byte.
+
+  // The empty string, a stray continuation byte, a truncated sequence, an
+  // overlong encoding, a surrogate, a codepoint beyond U+10FFFF, and an invalid
+  // lead byte.
   for (std::string_view malformed :
        {"", "\x80", "\xC3", "\xC0\xAF", "\xED\xA0\x80", "\xF4\x90\x80\x80",
         "\xFF"}) {

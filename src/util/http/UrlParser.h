@@ -101,13 +101,13 @@ struct ParsedRequest {
 ParsedUrl parseRequestTarget(std::string_view target);
 
 // Convert the (valid) URI or part of a URI `uri` to the IRI it represents, as
-// specified in RFC 3987, section 3.2: decode the percent-encodings of the
-// unreserved characters and of the UTF-8 sequences of the non-ASCII characters
-// that are allowed in IRIs (`ucschar`, without the bidirectional formatting
-// characters, see section 4.1). All the other percent-encodings (for example,
-// of `%`, of the reserved characters, or of a space) are kept, so that the
-// result is a valid IRI again. For example, `/a%20b/%C3%A9%7E` becomes
+// specified in RFC 3987, section 3.2. For example, `/a%20b/%C3%A9%7E` becomes
 // `/a%20b/é~`.
+//
+// The percent-encodings of the unreserved characters and of the non-ASCII
+// characters that are allowed in IRIs are decoded. All the other
+// percent-encodings (for example, of `%`, of the reserved characters, of a
+// space, or of malformed UTF-8) are kept, so that the result is a valid IRI.
 std::string uriToIri(std::string_view uri);
 
 // Convert the HTTP Query parameters `params` to a ParamValueMap (a map from

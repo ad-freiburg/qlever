@@ -8,7 +8,7 @@
 
 #include <absl/strings/ascii.h>
 
-#include <charconv>
+#include <boost/url/pct_string_view.hpp>
 #include <ctre.hpp>
 
 #include "util/StringUtils.h"
@@ -74,11 +74,12 @@ bool isUnreservedCharacter(char c) {
 }
 
 // Return true iff the percent-encoding of `codepoint` is decoded when
-// converting a URI to an IRI: `codepoint` is an unreserved ASCII character, or
-// a non-ASCII character that is allowed in an IRI outside of the query (the
-// `ucschar` rule of RFC 3987, section 2.2) and is not one of the bidirectional
-// formatting characters, which must not appear in an IRI (RFC 3987, section
-// 4.1).
+// converting a URI to an IRI.
+//
+// For ASCII, these are the unreserved characters. For non-ASCII, these are the
+// characters that are allowed in an IRI outside of the query (the `ucschar`
+// rule of RFC 3987, section 2.2), except for the bidirectional formatting
+// characters, which must not appear in an IRI (RFC 3987, section 4.1).
 bool isDecodedInIri(uint32_t codepoint) {
   if (codepoint < 0x80) {
     return isUnreservedCharacter(static_cast<char>(codepoint));
@@ -95,21 +96,6 @@ bool isDecodedInIri(uint32_t codepoint) {
   bool isBidiFormattingCharacter = codepoint == 0x200E || codepoint == 0x200F ||
                                    (codepoint >= 0x202A && codepoint <= 0x202E);
   return isUcschar && !isBidiFormattingCharacter;
-}
-
-// Return the octets encoded by a `run` that matches `percentEncodingRunRegex`,
-// for example `%C3%A9%2F` -> `\xC3\xA9/`.
-std::string decodePercentEncodingRun(std::string_view run) {
-  std::string octets;
-  octets.reserve(run.size() / percentEncodingLength);
-  for (size_t i = 0; i < run.size(); i += percentEncodingLength) {
-    unsigned int octet = 0;
-    // Skip the `%`, the regex guarantees two hex digits after it.
-    std::from_chars(run.data() + i + 1, run.data() + i + percentEncodingLength,
-                    octet, 16);
-    octets.push_back(static_cast<char>(octet));
-  }
-  return octets;
 }
 
 // The first character of a sequence of octets: its length in octets, and
@@ -139,7 +125,7 @@ FirstCharacter getFirstCharacter(std::string_view octets) {
 // whole, because the UTF-8 sequence of a single character spans several
 // percent-encodings.
 void appendIriOfPercentEncodingRun(std::string& result, std::string_view run) {
-  std::string octets = decodePercentEncodingRun(run);
+  std::string octets = boost::urls::pct_string_view{run}.decode();
   // `octets[i]` is encoded by `run.substr(i * percentEncodingLength, 3)`.
   size_t i = 0;
   while (i < octets.size()) {

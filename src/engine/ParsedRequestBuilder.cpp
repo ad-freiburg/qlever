@@ -27,11 +27,10 @@ ParsedRequestBuilder::ParsedRequestBuilder(const RequestType& request) {
 
 // ____________________________________________________________________________
 bool ParsedRequestBuilder::isGraphStoreOperationDirect() const {
-  // NOTE: The decoded `parsedRequest_.path_` is not necessarily a valid path
-  // anymore, for example, if it contains a space (encoded as `%20`).
+  // Parse the percent-encoded path, which is valid because it comes from
+  // parsing the request target. The decoded `parsedRequest_.path_` is not
+  // necessarily valid, for example, if it contains a space (encoded as `%20`).
   auto result = boost::urls::parse_path(percentEncodedPath_);
-  // The path being parsed is the path we got from parsing the request target,
-  // so it is valid.
   AD_CORRECTNESS_CHECK(!result.has_error());
   auto segments = result.value();
   return !segments.empty() &&

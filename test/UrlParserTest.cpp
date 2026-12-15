@@ -168,18 +168,22 @@ TEST(UrlParserTest, checkParameter) {
 // characters and of allowed non-ASCII characters (RFC 3987, section 3.2).
 TEST(UrlParserTest, uriToIri) {
   using ad_utility::url_parser::uriToIri;
+
   // Nothing to decode.
   EXPECT_EQ(uriToIri(""), "");
   EXPECT_EQ(uriToIri("http://example.org/a/b?c#d"),
             "http://example.org/a/b?c#d");
+
   // Unreserved characters are decoded, also with lowercase hex digits.
   EXPECT_EQ(uriToIri("/%41%7a%30%2D%2e%5F%7E"), "/Az0-._~");
+
   // `%`, reserved characters, and ASCII characters that are not allowed in
   // URIs stay encoded, exactly as they were.
   EXPECT_EQ(uriToIri("/%25%2F%3f%23%5B%40%21%2C%3D"),
             "/%25%2F%3f%23%5B%40%21%2C%3D");
   EXPECT_EQ(uriToIri("/a%20b%3C%3E%22%7B%7d%7C%5C%5E%60%00%7F"),
             "/a%20b%3C%3E%22%7B%7d%7C%5C%5E%60%00%7F");
+
   // The examples of RFC 3987, section 3.2.1: valid UTF-8 is decoded, an
   // invalid sequence (here Latin-1) and a bidirectional formatting character
   // (U+202E) stay encoded.
@@ -189,8 +193,10 @@ TEST(UrlParserTest, uriToIri) {
             "http://www.example.org/D%FCrst");
   EXPECT_EQ(uriToIri("http://xn--99zt52a.example.org/%e2%80%ae"),
             "http://xn--99zt52a.example.org/%e2%80%ae");
+
   // Characters of two, three and four bytes, also in a single run.
   EXPECT_EQ(uriToIri("/%C3%A9%E2%82%AC%F0%9F%98%80"), "/é€\xF0\x9F\x98\x80");
+
   // Within a run, only the octets that do not form an allowed character stay
   // encoded: a truncated sequence before a valid one, a valid one before a
   // stray continuation octet, and non-characters (U+FFFE, U+1FFFF) and the
@@ -199,12 +205,14 @@ TEST(UrlParserTest, uriToIri) {
   EXPECT_EQ(uriToIri("/%C3%A9%A9"), "/é%A9");
   EXPECT_EQ(uriToIri("/%EF%BF%BE%F0%9F%BF%BF%EE%80%80"),
             "/%EF%BF%BE%F0%9F%BF%BF%EE%80%80");
+
   // Malformed UTF-8 is not an error, it silently stays encoded: an overlong
   // encoding, a surrogate, a codepoint beyond U+10FFFF, and a sequence that is
   // truncated at the end of the run.
   EXPECT_EQ(uriToIri("/%C0%AF%ED%A0%80%F4%90%80%80%E2%82"),
             "/%C0%AF%ED%A0%80%F4%90%80%80%E2%82");
   EXPECT_EQ(uriToIri("/%E2%82/%E2%82%AC"), "/%E2%82/€");
+
   // The boundaries of the allowed ranges: a C1 control character (U+0085), a
   // non-character between two ranges (U+FDD0), and a private use character
   // after the last range (U+F0000) stay encoded, characters of the two middle
@@ -224,6 +232,7 @@ TEST(UrlParserTest, uriToIri) {
   // The other bidirectional formatting characters (U+200E, U+200F) also stay
   // encoded.
   EXPECT_EQ(uriToIri("/%E2%80%8E%E2%80%8F"), "/%E2%80%8E%E2%80%8F");
+
   // A `%` that does not start a percent-encoding is kept.
   EXPECT_EQ(uriToIri("/%4"), "/%4");
   EXPECT_EQ(uriToIri("/%zz%C3%A9"), "/%zzé");
