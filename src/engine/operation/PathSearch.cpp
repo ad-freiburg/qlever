@@ -366,7 +366,23 @@ PathsLimited PathSearch::findPaths(const Id& source,
   };
   std::vector<StackEntry> edgeStack;
   Path currentPath{EdgesLimited(allocator())};
-  qlm::flat_hash_map<Id::T, uint64_t> numPathsPerNode{allocator()};
+  // Depth-aware per-node expansion tracking for `numPathsPerTarget`:
+  // - For k == 1, store only the minimum depth seen at each node (complete with
+  //   or without `maxDepth`, avoiding per-node heap vectors).
+  // - For k >= 2, store up to k smallest expansion depths per node so a deeper
+  //   branch hitting `maxDepth` cannot prune a shallower branch with remaining
+  //   depth budget. (This remains a heuristic for k >= 2 when dead ends blocked
+  //   by `currentPath` consume slots.)
+  qlm::flat_hash_map<Id::T, size_t> minDepthPerNode{allocator()};
+  qlm::flat_hash_map<Id::T, qlm::vector<size_t>> expandedDepthsPerNode{
+      allocator()};
+  // Tracks actual emitted paths per target separately from intermediate
+  // expansions.
+  qlm::flat_hash_map<Id::T, uint64_t> emittedPathsPerTarget{allocator()};
+  const size_t expectedTargets =
+      targets.size() -
+      (ad_utility::contains(targets, source.getBits()) ? 1 : 0);
+  size_t satisfiedTargets = 0;
   qlm::flat_hash_set<Id::T> visited{allocator()};
 
   visited.insert(source.getBits());
@@ -392,10 +408,28 @@ PathsLimited PathSearch::findPaths(const Id& source,
     }
 
     auto edgeEnd = edge.end_.getBits();
+    size_t nextDepth = parentDepth + 1;
     if (numPathsPerTarget.has_value()) {
-      auto numPaths = ++numPathsPerNode[edgeEnd];
-      if (numPaths > numPathsPerTarget.value()) {
-        continue;
+      uint64_t limit = numPathsPerTarget.value();
+      if (limit == 1) {
+        auto [it, inserted] = minDepthPerNode.try_emplace(edgeEnd, nextDepth);
+        if (!inserted) {
+          if (it->second <= nextDepth) {
+            continue;
+          }
+          it->second = nextDepth;
+        }
+      } else {
+        auto it = expandedDepthsPerNode.try_emplace(edgeEnd, allocator()).first;
+        auto& depths = it->second;
+        if (depths.size() >= limit && depths.back() <= nextDepth) {
+          continue;
+        }
+        auto pos = ql::ranges::lower_bound(depths, nextDepth);
+        depths.insert(pos, nextDepth);
+        if (depths.size() > limit) {
+          depths.pop_back();
+        }
       }
     }
 
@@ -403,8 +437,27 @@ PathsLimited PathSearch::findPaths(const Id& source,
     visited.insert(edgeEnd);
 
     if (targets.empty() || ad_utility::contains(targets, edgeEnd)) {
-      // `currentPath` keeps being extended below, so store an independent copy.
-      result.push_back(currentPath.clone());
+      bool shouldEmit = true;
+      if (numPathsPerTarget.has_value()) {
+        auto& emitted = emittedPathsPerTarget[edgeEnd];
+        if (emitted >= numPathsPerTarget.value()) {
+          shouldEmit = false;
+        } else {
+          ++emitted;
+          if (!targets.empty() && emitted == numPathsPerTarget.value()) {
+            ++satisfiedTargets;
+          }
+        }
+      }
+      if (shouldEmit) {
+        // `currentPath` keeps being extended below, so store an independent
+        // copy.
+        result.push_back(currentPath.clone());
+      }
+      if (!targets.empty() && numPathsPerTarget.has_value() &&
+          satisfiedTargets == expectedTargets) {
+        break;
+      }
     }
 
     // Only expand the frontier if we are still allowed to grow the spine.

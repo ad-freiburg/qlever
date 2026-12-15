@@ -1166,3 +1166,133 @@ TEST(PathSearchTest, sourceSelfLoopIsIgnored) {
   ASSERT_THAT(resultTable.idTableView(),
               ::testing::UnorderedElementsAreArray(expected));
 }
+
+// _____________________________________________________________________________
+// With both `numPathsPerTarget` and `maxDepth` set, reaching an intermediate
+// node at `maxDepth` on a longer branch does not prevent a shallower branch
+// from expanding that node.
+TEST(PathSearchTest, numPathsPerTargetWithMaxDepthDoesNotPruneShorterPath) {
+  auto sub = makeIdTableFromVector({{0, 2}, {2, 5}, {0, 9}, {9, 8}, {8, 2}});
+  auto expected = makeIdTableFromVector({
+      {V(0), V(2), I(0), I(0)},
+      {V(2), V(5), I(0), I(1)},
+  });
+
+  IdColumn sources{V(0)};
+  IdColumn targets{V(5)};
+  Vars vars = {Variable{"?start"}, Variable{"?end"}};
+  PathSearchConfiguration config{PathSearchAlgorithm::ALL_PATHS,
+                                 sources,
+                                 targets,
+                                 Var{"?start"},
+                                 Var{"?end"},
+                                 Var{"?edgeIndex"},
+                                 Var{"?pathIndex"},
+                                 {},
+                                 true,
+                                 1,
+                                 3};
+
+  auto resultTable = performPathSearch(config, std::move(sub), vars);
+  ASSERT_THAT(resultTable.idTableView(),
+              ::testing::UnorderedElementsAreArray(expected));
+}
+
+// _____________________________________________________________________________
+// When a target node is reached at `maxDepth` before a shallower branch, the
+// shallower branch still expands through it to reach downstream targets without
+// emitting more than `numPathsPerTarget` paths ending at the intermediate
+// target itself. Assertions are independent of which valid path DFS emits first
+// for target 2.
+TEST(PathSearchTest, numPathsPerTargetWithMaxDepthTargetAsIntermediate) {
+  auto sub = makeIdTableFromVector({{0, 2}, {2, 5}, {0, 9}, {9, 8}, {8, 2}});
+  IdColumn sources{V(0)};
+  IdColumn targets{V(2), V(5)};
+  Vars vars = {Variable{"?start"}, Variable{"?end"}};
+  PathSearchConfiguration config{PathSearchAlgorithm::ALL_PATHS,
+                                 sources,
+                                 targets,
+                                 Var{"?start"},
+                                 Var{"?end"},
+                                 Var{"?edgeIndex"},
+                                 Var{"?pathIndex"},
+                                 {},
+                                 true,
+                                 1,
+                                 3};
+
+  auto resultTable = performPathSearch(config, std::move(sub), vars);
+  const auto& view = resultTable.idTableView();
+
+  // Reconstruct paths grouped by pathIndex (col 2), ordered by edgeIndex (col
+  // 3).
+  std::map<int64_t, std::vector<std::pair<Id, Id>>> pathsByIndex;
+  for (size_t r = 0; r < view.numRows(); ++r) {
+    int64_t pathIdx = view(r, 2).getInt();
+    size_t edgeIdx = static_cast<size_t>(view(r, 3).getInt());
+    auto& edges = pathsByIndex[pathIdx];
+    if (edges.size() <= edgeIdx) {
+      edges.resize(edgeIdx + 1);
+    }
+    edges[edgeIdx] = {view(r, 0), view(r, 1)};
+  }
+
+  ASSERT_EQ(pathsByIndex.size(), 2);
+  size_t pathsTo2 = 0;
+  size_t pathsTo5 = 0;
+  for (const auto& [idx, edges] : pathsByIndex) {
+    ASSERT_FALSE(edges.empty());
+    EXPECT_LE(edges.size(), 3);
+    EXPECT_EQ(edges.front().first, V(0));
+    if (edges.back().second == V(2)) {
+      ++pathsTo2;
+    } else if (edges.back().second == V(5)) {
+      ++pathsTo5;
+      EXPECT_EQ(edges,
+                (std::vector<std::pair<Id, Id>>{{V(0), V(2)}, {V(2), V(5)}}));
+    } else {
+      FAIL() << "Unexpected path target: " << edges.back().second;
+    }
+  }
+  EXPECT_EQ(pathsTo2, 1);
+  EXPECT_EQ(pathsTo5, 1);
+}
+
+// _____________________________________________________________________________
+// Adding a non-binding `maxDepth` produces the same result as an unbounded
+// search under `numPathsPerTarget`.
+TEST(PathSearchTest, numPathsPerTargetUnbindingMaxDepthMatchesUnbounded) {
+  auto sub = makeIdTableFromVector(
+      {{0, 1}, {0, 6}, {1, 4}, {4, 6}, {5, 4}, {6, 3}, {6, 4}, {6, 5}});
+  IdColumn sources{V(0)};
+  IdColumn targets{V(3)};
+  Vars vars = {Variable{"?start"}, Variable{"?end"}};
+
+  PathSearchConfiguration unbounded{PathSearchAlgorithm::ALL_PATHS,
+                                    sources,
+                                    targets,
+                                    Var{"?start"},
+                                    Var{"?end"},
+                                    Var{"?edgeIndex"},
+                                    Var{"?pathIndex"},
+                                    {},
+                                    true,
+                                    2,
+                                    std::nullopt};
+  PathSearchConfiguration nonBindingMaxDepth{PathSearchAlgorithm::ALL_PATHS,
+                                             sources,
+                                             targets,
+                                             Var{"?start"},
+                                             Var{"?end"},
+                                             Var{"?edgeIndex"},
+                                             Var{"?pathIndex"},
+                                             {},
+                                             true,
+                                             2,
+                                             10};
+
+  auto resUnbounded = performPathSearch(unbounded, sub.clone(), vars);
+  auto resBounded = performPathSearch(nonBindingMaxDepth, std::move(sub), vars);
+  ASSERT_THAT(resBounded.idTableView(),
+              ::testing::UnorderedElementsAreArray(resUnbounded.idTableView()));
+}
