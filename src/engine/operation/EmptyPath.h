@@ -134,8 +134,7 @@ class EmptyPath : public Operation {
   bool knownEmptyResult() override;
   bool columnContainsOnlyKnowledgeGraphNodes(
       const Variable& variable) const override;
-  bool columnContainsOnlyActiveGraphs(
-      const Variable& variable) const override;
+  bool columnContainsOnlyActiveGraphs(const Variable& variable) const override;
 
   // Return true iff the `index` has a permutation that starts with the subject
   // and one that starts with the object loaded, which this operation requires.

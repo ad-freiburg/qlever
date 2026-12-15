@@ -223,7 +223,7 @@ struct VariadicExpressionFactory {
 // same test helpers for all expressions.
 CPP_template(auto function)(requires std::is_invocable_r_v<
                                   SparqlExpression::Ptr, decltype(function),
-                                  std::vector<SparqlExpression::Ptr> >)
+                                  std::vector<SparqlExpression::Ptr>>)
 constexpr auto variadicExpressionFactory =
     detail::VariadicExpressionFactory<function>{};
 

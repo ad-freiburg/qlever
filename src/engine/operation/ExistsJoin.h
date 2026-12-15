@@ -81,8 +81,7 @@ class ExistsJoin : public Operation {
  public:
   bool columnContainsOnlyKnowledgeGraphNodes(
       const Variable& variable) const override;
-  bool columnContainsOnlyActiveGraphs(
-      const Variable& variable) const override;
+  bool columnContainsOnlyActiveGraphs(const Variable& variable) const override;
 
  private:
   [[nodiscard]] bool isDeterministicImpl() const override { return true; }

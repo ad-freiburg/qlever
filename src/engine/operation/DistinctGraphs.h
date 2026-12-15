@@ -78,8 +78,7 @@ class DistinctGraphs : public Operation {
   bool knownEmptyResult() override { return false; }
 
   // The result consists of exactly the graphs of the index.
-  bool columnContainsOnlyActiveGraphs(
-      const Variable& variable) const override {
+  bool columnContainsOnlyActiveGraphs(const Variable& variable) const override {
     AD_CONTRACT_CHECK(variable == graphVariable_);
     return true;
   }

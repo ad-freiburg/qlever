@@ -9,9 +9,8 @@
 #include "../util/LocalVocabEntryTestHelpers.h"
 #include "../util/OperationTestHelpers.h"
 #include "./ValuesForTesting.h"
-#include "engine/operation/IndexScan.h"
-#include "engine/operation/IndexScan.h"
 #include "engine/QueryExecutionTree.h"
+#include "engine/operation/IndexScan.h"
 #include "engine/operation/NeutralOptional.h"
 
 // _____________________________________________________________________________

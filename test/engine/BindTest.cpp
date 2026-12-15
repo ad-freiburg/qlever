@@ -296,19 +296,18 @@ TEST(Bind, columnContainsOnlyActiveGraphs) {
   auto* qec = ad_utility::testing::getQec();
   auto scan = ad_utility::makeExecutionTree<IndexScan>(
       qec, Permutation::PSO,
-      SparqlTripleSimple{
-          V{"?a"},
-          Iri::fromIriref("<b>"),
-          V{"?c"},
-          {std::pair{ADDITIONAL_COLUMN_GRAPH_ID, V{"?g"}}}});
+      SparqlTripleSimple{V{"?a"},
+                         Iri::fromIriref("<b>"),
+                         V{"?c"},
+                         {std::pair{ADDITIONAL_COLUMN_GRAPH_ID, V{"?g"}}}});
   // Create `BIND(?source AS ?h)` on top of the scan.
   auto makeRenamingBind = [&](const Variable& source) {
-    return Bind{qec,
-                scan,
-                {SparqlExpressionPimpl{
-                     std::make_unique<VariableExpression>(source),
-                     absl::StrCat(source.name(), " as ?h")},
-                 V{"?h"}}};
+    return Bind{
+        qec,
+        scan,
+        {SparqlExpressionPimpl{std::make_unique<VariableExpression>(source),
+                               absl::StrCat(source.name(), " as ?h")},
+         V{"?h"}}};
   };
 
   // Renaming the graph column keeps its guarantee, both for the target and the
@@ -332,12 +331,12 @@ TEST(Bind, columnContainsOnlyActiveGraphs) {
   EXPECT_FALSE(renameUnbound.columnContainsOnlyActiveGraphs(V{"?h"}));
 
   // Any other expression computes new values, which can be arbitrary.
-  Bind constant{qec,
-                scan,
-                {SparqlExpressionPimpl{
-                     std::make_unique<IdExpression>(Id::makeFromInt(42)),
-                     "42 as ?h"},
-                 V{"?h"}}};
+  Bind constant{
+      qec,
+      scan,
+      {SparqlExpressionPimpl{
+           std::make_unique<IdExpression>(Id::makeFromInt(42)), "42 as ?h"},
+       V{"?h"}}};
   EXPECT_FALSE(constant.columnContainsOnlyActiveGraphs(V{"?h"}));
   EXPECT_TRUE(constant.columnContainsOnlyActiveGraphs(V{"?g"}));
 }
