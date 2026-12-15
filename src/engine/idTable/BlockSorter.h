@@ -19,7 +19,6 @@
 #include "backports/algorithm.h"
 #include "backports/asio.h"
 #include "backports/concepts.h"
-#include "backports/keywords.h"
 #include "engine/idTable/rowMajorSort/RowMajorSort.h"
 #include "util/CancellationHandle.h"
 #include "util/GlobalExecutor.h"
@@ -199,7 +198,7 @@ class RowMajorBlockSorter {
   // Construct from the arguments of the generic `BlockSorter`. The
   // `Comparator` itself is not needed, because the sort uses its
   // `rowMajorKeyColumns` and its `RowMajorCompareId`.
-  RowMajorBlockSorter(QL_MAYBE_UNUSED const Comparator& comparator,
+  RowMajorBlockSorter(const Comparator&,
                       ad_utility::SharedCancellationHandle cancellationHandle)
       : cancellationHandle_{std::move(cancellationHandle)} {}
 
