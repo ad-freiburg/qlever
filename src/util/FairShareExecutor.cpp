@@ -247,15 +247,16 @@ size_t FairScheduler::pollOne() {
     HeldSlot::forEachLendable(
         this, [&numRunning](HeldSlot& slot) { --numRunning(slot); });
     auto result = state.popNextTask();
-    HeldSlot::forEachLendable(this, [&](HeldSlot& slot) {
-      // A slot that is lent remains uncounted until it is given back below.
-      if (lentSlot == nullptr && result.has_value() &&
-          slot.client() == result.value().first.get()) {
-        lentSlot = &slot;
-      } else {
-        ++numRunning(slot);
-      }
-    });
+    HeldSlot::forEachLendable(
+        this, [&numRunning, &lentSlot, &result](HeldSlot& slot) {
+          // A slot that is lent remains uncounted until it is given back below.
+          if (lentSlot == nullptr && result.has_value() &&
+              slot.client() == result.value().first.get()) {
+            lentSlot = &slot;
+          } else {
+            ++numRunning(slot);
+          }
+        });
     return result;
   });
   if (!next.has_value()) {
