@@ -281,7 +281,7 @@ TEST(RegexExpression, prefixRegexRejectsVocabEntriesById) {
 // `STRSTARTS` with a constant prefix rejects vocabulary entries outside the
 // range of the prefix via their `Id` like a prefix `REGEX` (see
 // `GuaranteedPrefix`). Test that the result is still that of the actual
-// `STRSTARTS`, which also matches IRIs and numbers without `STR()`.
+// `STRSTARTS`, which only matches IRIs and numbers inside of `STR()`.
 TEST(RegexExpression, strStartsRejectsVocabEntriesById) {
   auto test = [](std::string var, std::string_view prefix,
                  const std::vector<Id>& expected, bool childAsStr = false,
@@ -305,19 +305,19 @@ TEST(RegexExpression, strStartsRejectsVocabEntriesById) {
   test("?vocab", "zzz", {F, F, F}, true);
 
   // ?mixed column is `1, -0.1, <x>`.
-  for (bool childAsStr : {false, true}) {
-    test("?mixed", "x", {F, F, T}, childAsStr);
-    test("?mixed", "y", {F, F, F}, childAsStr);
-    test("?mixed", "1", {T, F, F}, childAsStr);
-    test("?mixed", "-0.1", {F, T, F}, childAsStr);
-  }
+  test("?mixed", "x", {U, U, U});
+  test("?mixed", "x", {F, F, T}, true);
+  test("?mixed", "y", {F, F, F}, true);
+  test("?mixed", "1", {T, F, F}, true);
+  test("?mixed", "-0.1", {F, T, F}, true);
 
   // ?localVocab column is `"notInVocabA", "notInVocabB", <notInVocabD>`.
-  test("?localVocab", "notInVocabB", {F, T, F});
-  test("?localVocab", "notInVocabD", {F, F, T});
+  test("?localVocab", "notInVocabB", {F, T, U});
+  test("?localVocab", "notInVocabD", {F, F, U});
+  test("?localVocab", "notInVocabD", {F, F, T}, true);
 
   // ?everything column is `<notInVocabC>, "alpha", UNDEF`.
-  test("?everything", "al", {F, T, U});
+  test("?everything", "al", {U, T, U});
   test("?everything", "notInVocabC", {T, F, U}, true);
 }
 
@@ -747,4 +747,22 @@ TEST(RegexExpression, caseInsensitivePrefixWithVariantOutsideOfRange) {
               ::testing::ElementsAreArray(expected));
   EXPECT_THAT(filterObjects(kg, "REGEX(STR(?o), \"^x\xce\xb9\", \"i\")"),
               ::testing::ElementsAreArray(expected));
+}
+
+// `STRSTARTS` only matches an IRI inside of `STR()`, so the prefilter, which
+// only keeps the blocks with literals in the range of the prefix, drops no
+// matches.
+TEST(RegexExpression, strStartsOnIris) {
+  // Enough triples (one per line) that the prefilter can drop blocks.
+  std::string kg;
+  std::vector<std::string> iris;
+  for (size_t i = 0; i < 8; ++i) {
+    iris.push_back(absl::StrCat("<http://example.org/", i, ">"));
+    absl::StrAppend(&kg, "<s", i, "> <p> ", iris.back(), " .\n");
+    absl::StrAppend(&kg, "<t", i, "> <p> \"literal", i, "\" .\n");
+  }
+  EXPECT_THAT(filterObjects(kg, "STRSTARTS(?o, \"http\")"),
+              ::testing::IsEmpty());
+  EXPECT_THAT(filterObjects(kg, "STRSTARTS(STR(?o), \"http\")"),
+              ::testing::ElementsAreArray(iris));
 }
