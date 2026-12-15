@@ -67,6 +67,12 @@ inline void PrintTo(const SerializationType& st, std::ostream* os) {
 }
 
 // _____________________________________________________________________________
+inline void PrintTo(const GeometryStoreId& id, std::ostream* os) {
+  auto& s = *os;
+  s << "GeometryStoreId(" << id.id_ << ")";
+}
+
+// _____________________________________________________________________________
 inline void PrintTo(const GeometryInfo& gi, std::ostream* os) {
   auto& s = *os;
   s << "GeometryInfo(";
@@ -85,6 +91,8 @@ inline void PrintTo(const GeometryInfo& gi, std::ostream* os) {
   PrintTo(gi.getMetricArea(), os);
   s << ",";
   PrintTo(gi.getSerializationType(), os);
+  s << ",";
+  s << ::testing::PrintToString(gi.getGeometryStoreId());
   s << ")";
 }
 

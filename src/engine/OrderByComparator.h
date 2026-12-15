@@ -10,7 +10,6 @@
 #ifndef QLEVER_SRC_ENGINE_ORDERBYCOMPARATOR_H
 #define QLEVER_SRC_ENGINE_ORDERBYCOMPARATOR_H
 
-#include <cmath>
 #include <cstdint>
 #include <utility>
 
@@ -158,11 +157,8 @@ class OrderByComparator {
 
   // Compare two `Id`s of type `Int` or `Double`.
   static int compareNumbers(Id a, Id b) {
-    auto isNan = [](Id id) {
-      return id.getDatatype() == Datatype::Double && std::isnan(id.getDouble());
-    };
-    bool aIsNan = isNan(a);
-    bool bIsNan = isNan(b);
+    bool aIsNan = a.isNaN();
+    bool bIsNan = b.isNaN();
     if (aIsNan || bIsNan) {
       return static_cast<int>(aIsNan) - static_cast<int>(bIsNan);
     }

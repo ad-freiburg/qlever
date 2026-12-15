@@ -36,10 +36,19 @@ using ErrorType = BlobDiffErrorType;
 // The offsets of some fields of the header of a diff file (see the file format
 // in `BlobDiff.h`), used to corrupt them.
 constexpr size_t versionOffset = 8;
-constexpr size_t targetSizeOffset = versionOffset + 2 + 8 + 32;
+constexpr size_t checksumTypeOffset = versionOffset + 2;
+constexpr size_t targetSizeOffset = checksumTypeOffset + 1 + 8 + 32;
 constexpr size_t targetChecksumOffset = targetSizeOffset + 8;
 constexpr size_t payloadSizeOffset = targetChecksumOffset + 32;
 constexpr size_t payloadOffset = payloadSizeOffset + 8;
+
+// The options of `computeBlobDiff` with the given checksum `type` (and the
+// default values otherwise).
+BlobDiffOptions withChecksums(BlobChecksumType type) {
+  BlobDiffOptions options;
+  options.checksumType_ = type;
+  return options;
+}
 
 // The `maxTargetSize` that is passed to the functions in `BlobDiff.h`, unless a
 // test checks the limit itself. It is much larger than all targets in the
@@ -118,19 +127,22 @@ auto isDecompressedBlob(ql::span<const char> expected) {
 // Compute the diff of `base` and `target`, check that applying it to `base`
 // yields `target` and that the header is consistent, and return it.
 Bytes diffAndCheck(ql::span<const char> base, ql::span<const char> target,
-                   int compressionLevel = defaultBlobDiffCompressionLevel,
+                   const BlobDiffOptions& options = {},
                    ad_utility::source_location l = AD_CURRENT_SOURCE_LOC()) {
   auto trace = generateLocationTrace(l);
-  auto diff = computeBlobDiff(base, target, compressionLevel);
+  auto diff = computeBlobDiff(base, target, options);
   EXPECT_THAT(applyBlobDiffToDecompressedBase(base, diff, maxTargetSize),
               isDecompressedBlob(target));
+  auto type = options.checksumType_;
   EXPECT_THAT(
       readBlobDiffHeader(diff, maxTargetSize),
       VariantWith<BlobDiffHeader>(AllOf(
+          AD_FIELD(BlobDiffHeader, checksumType_, Eq(type)),
           AD_FIELD(BlobDiffHeader, baseSize_, Eq(base.size())),
           AD_FIELD(BlobDiffHeader, targetSize_, Eq(target.size())),
-          AD_FIELD(BlobDiffHeader, baseChecksum_, Eq(blobChecksum(base))),
-          AD_FIELD(BlobDiffHeader, targetChecksum_, Eq(blobChecksum(target))),
+          AD_FIELD(BlobDiffHeader, baseChecksum_, Eq(blobChecksum(base, type))),
+          AD_FIELD(BlobDiffHeader, targetChecksum_,
+                   Eq(blobChecksum(target, type))),
           AD_FIELD(BlobDiffHeader, payloadSize_,
                    AllOf(Gt(0u), Eq(diff.size() - payloadOffset))))));
   return diff;
@@ -184,9 +196,14 @@ TEST(BlobDiff, syntheticBytes) {
   auto zeros = Bytes(10'000'000, '\0');
   EXPECT_LT(diffAndCheck({}, zeros).size(), 2'000u);
 
-  // All compression levels work.
+  // All compression levels and checksum types work.
   for (int level : {1, 3, 9, 22}) {
-    diffAndCheck(base, target, level);
+    BlobDiffOptions options;
+    options.compressionLevel_ = level;
+    diffAndCheck(base, target, options);
+  }
+  for (BlobChecksumType type : BlobChecksumType::all()) {
+    diffAndCheck(base, target, withChecksums(type));
   }
 }
 
@@ -196,20 +213,48 @@ TEST(BlobDiff, syntheticBytes) {
 TEST(BlobDiff, invalidInputsAreReported) {
   auto base = randomBytes(10'000, 1);
   auto other = randomBytes(10'000, 2);
-  auto target = randomBytes(10'000, 3);
-  auto diff = diffAndCheck(base, target);
+  // The target consists of pieces of the base, so applying the diff to the
+  // wrong base yields a wrong result (which is detected).
+  Bytes target{base.begin() + 5'000, base.end()};
+  target.insert(target.end(), base.begin(), base.begin() + 5'000);
+  auto diff =
+      diffAndCheck(base, target, withChecksums(BlobChecksumType::sha256));
   Bytes garbage(100, 'x');
 
-  // The diff only fits its base (same size, different content).
+  // The diff only fits its base (same size, different content), which is
+  // detected by the checksums. Without checksums, it is detected by the
+  // checksum of the payload.
   EXPECT_THAT(
       applyBlobDiffToDecompressedBase(other, diff, maxTargetSize),
       isError(ErrorType::wrongBase, "does not belong to the given base"));
+  auto crcDiff =
+      diffAndCheck(base, target, withChecksums(BlobChecksumType::crc32c));
+  EXPECT_THAT(
+      applyBlobDiffToDecompressedBase(other, crcDiff, maxTargetSize),
+      isError(ErrorType::wrongBase, "does not belong to the given base"));
+  auto noChecksums = diffAndCheck(base, target);
+  EXPECT_THAT(
+      applyBlobDiffToDecompressedBase(other, noChecksums, maxTargetSize),
+      isError(ErrorType::corruptedPayload, "cannot be decompressed"));
+  // A base of the wrong size is always detected.
+  EXPECT_THAT(
+      applyBlobDiffToDecompressedBase(randomBytes(9'999, 1), noChecksums,
+                                      maxTargetSize),
+      isError(ErrorType::wrongBase, "does not belong to the given base"));
+  // An unknown checksum type.
+  auto wrongType = diff;
+  wrongType[checksumTypeOffset] = 3;
+  EXPECT_THAT(
+      readBlobDiffHeader(wrongType, maxTargetSize),
+      isError(ErrorType::invalidChecksumType, "unknown checksum type 3"));
   // Garbage instead of a diff, also when applied.
   EXPECT_THAT(readBlobDiffHeader(garbage, maxTargetSize),
               isError(ErrorType::invalidMagicBytes, "not a blob diff file"));
   EXPECT_THAT(applyBlobDiffToDecompressedBase(base, garbage, maxTargetSize),
               isError(ErrorType::invalidMagicBytes, "not a blob diff file"));
   EXPECT_THAT(readBlobDiffHeader(Bytes(5, 'x'), maxTargetSize),
+              isError(ErrorType::invalidMagicBytes, "too small"));
+  EXPECT_THAT(readBlobDiffHeader(Bytes(98, 'x'), maxTargetSize),
               isError(ErrorType::invalidMagicBytes, "too small"));
   AD_EXPECT_THROW_WITH_MESSAGE(describeBlobDiff(garbage),
                                HasSubstr("not a blob diff file"));
@@ -313,6 +358,42 @@ TEST(BlobDiff, maxTargetSizeIsRespected) {
               matcher);
 }
 
+// Test that `applyBlobDiffToCompressedBase` compresses the target with the
+// given compression level, and with `defaultBlobCompressionLevel` by default.
+TEST(BlobDiff, compressionLevelOfTheTarget) {
+  using Manager = qlever::NamedCachedQueryBlobManager;
+  // Compressible inputs, such that different levels give different results.
+  std::string text;
+  for (size_t i = 0; i < 20'000; ++i) {
+    absl::StrAppend(&text, "entry ", i % 997, " -> ", i * 7919 % 10'007, "\n");
+  }
+  Bytes base{text.begin(), text.end()};
+  auto target = base;
+  target.insert(target.begin() + 1'000, base.begin() + 5'000,
+                base.begin() + 9'000);
+  auto diff = diffAndCheck(base, target);
+  auto compressedBase = Manager::compressBlob(base);
+
+  // Without a level, the target is compressed with the default level.
+  EXPECT_THAT(
+      applyBlobDiffToCompressedBase(compressedBase, diff, maxTargetSize),
+      isBlob(Manager::compressBlob(target)));
+
+  // With a level, the target is compressed with that level. The level only
+  // changes the compressed bytes, not the decompressed target.
+  for (int level : {-5, 1, 3, 19}) {
+    auto result = applyBlobDiffToCompressedBase(compressedBase, diff,
+                                                maxTargetSize, level);
+    EXPECT_THAT(result, isBlob(Manager::compressBlob(target, level)));
+    EXPECT_THAT(decompressOrFail(std::get<Bytes>(result)),
+                ElementsAreArray(target));
+  }
+
+  // The level is actually used.
+  EXPECT_NE(Manager::compressBlob(target, 1),
+            Manager::compressBlob(target, 19));
+}
+
 // Test the diff between the blobs of a real index before and after an update
 // with new words: the diff is small, applying it to the compressed base gives
 // the compressed target byte for byte, the result loads and answers queries,
@@ -376,7 +457,8 @@ TEST(BlobDiff, compressedBaseIsCheckedAfterTheDiff) {
   using Manager = qlever::NamedCachedQueryBlobManager;
   auto base = randomBytes(10'000, 1);
   auto target = randomBytes(10'000, 3);
-  auto diff = diffAndCheck(base, target);
+  auto diff =
+      diffAndCheck(base, target, withChecksums(BlobChecksumType::crc32c));
   Bytes garbage(100, 'x');
 
   // The diff is validated before the base, so an invalid diff is reported even

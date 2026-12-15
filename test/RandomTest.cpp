@@ -9,8 +9,10 @@
 #include <array>
 #include <boost/uuid/string_generator.hpp>
 #include <ctre.hpp>
+#include <limits>
 #include <random>
 #include <ranges>
+#include <type_traits>
 #include <unordered_set>
 
 #include "../test/util/RandomTestHelpers.h"
@@ -83,6 +85,28 @@ void testSeed(T randomNumberGeneratorFactory,
 TEST(RandomNumberGeneratorTest, FastRandomIntGenerator) {
   testSeed(
       [](RandomSeed seed) { return FastRandomIntGenerator<size_t>{seed}; });
+}
+
+// Test that the `FastRandomIntGenerator` can be used with the distributions of
+// the standard library.
+TEST(RandomNumberGeneratorTest, FastRandomIntGeneratorWithDistribution) {
+  using Generator = FastRandomIntGenerator<uint64_t>;
+  static_assert(std::is_same_v<Generator::result_type, uint64_t>);
+  static_assert(Generator::min() == 0);
+  static_assert(Generator::max() == std::numeric_limits<uint64_t>::max());
+  Generator generator{RandomSeed::make(42)};
+  std::uniform_int_distribution<size_t> distribution{3, 9};
+  std::array<size_t, 7> counts{};
+  for (size_t i = 0; i < 7000; ++i) {
+    size_t value = distribution(generator);
+    ASSERT_GE(value, 3u);
+    ASSERT_LE(value, 9u);
+    ++counts[value - 3];
+  }
+  // Every value occurs (for a uniform distribution, about 1000 times each).
+  for (size_t count : counts) {
+    EXPECT_GT(count, 0u);
+  }
 }
 
 // Describes an inclusive numerical range `[min, max]`.
