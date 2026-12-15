@@ -81,9 +81,9 @@ using IdOrLocalVocabEntry = std::variant<Id, LocalVocabEntry>;
     ad_utility::triple_component::LiteralOrIri word,
     const LocalVocabContext& context);
 
-// Convert `tripleComponent` to an RDF literal, where a variable, literal, IRI,
-// or blank node is emitted directly, an `int64_t` becomes an `xsd:integer`
-// literal, and a `double` becomes an `xsd:double` literal.
+// Convert `tripleComponent` to an RDF literal, where a `std::string` is emitted
+// directly, an `int64_t` becomes an `xsd:integer` literal, and a `double`
+// becomes an `xsd:double` literal.
 // TODO<joka921> This function is used in only few places and ignores the strong
 // typing of `Literal`s etc. It should be removed and its calls be replaced by
 // calls that work on the strongly typed `TripleComponent` directly.
@@ -91,10 +91,10 @@ using IdOrLocalVocabEntry = std::variant<Id, LocalVocabEntry>;
 
 // Return a string for `tripleComponent` that is suitable as part of a cache
 // key, that is, two triple components get the same string if and only if they
-// are converted to the same `Id` or to the same word. A variable, literal, IRI
-// or blank node is returned as it is, an integer as its decimal digits, and
-// an undefined value as `UNDEF`. Every other value is returned as the bits of
-// its `Id`.
+// are converted to the same `Id` or to the same word. A variable, literal,
+// IRI or blank node is returned as it is, an integer as its decimal digits,
+// and an undefined value as `UNDEF`. Every other value is returned as the bits
+// of its `Id`.
 //
 // NOTE: Do not use `toRdfLiteral` or `TripleComponent::toString` for a cache
 // key. They write a `double` with 13 and six significant digits, respectively,
