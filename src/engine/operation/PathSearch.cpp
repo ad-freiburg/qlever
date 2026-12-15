@@ -355,49 +355,52 @@ PathsLimited PathSearch::findPaths(const Id& source,
                                    const BinSearchWrapper& binSearch,
                                    std::optional<uint64_t> numPathsPerTarget,
                                    std::optional<uint64_t> maxDepth) const {
-  std::vector<Edge> edgeStack;
-  Path currentPath{EdgesLimited(allocator())};
-  std::unordered_map<
-      Id::T, uint64_t, std::hash<Id::T>, std::equal_to<Id::T>,
-      ad_utility::AllocatorWithLimit<std::pair<const Id::T, uint64_t>>>
-      numPathsPerNode{allocator()};
   PathsLimited result{allocator()};
-  std::unordered_set<Id::T, std::hash<Id::T>, std::equal_to<Id::T>,
-                     ad_utility::AllocatorWithLimit<Id::T>>
-      visited{allocator()};
+  if (maxDepth == 0 || numPathsPerTarget == 0) {
+    return result;
+  }
+
+  struct StackEntry {
+    Edge edge_;
+    size_t parentDepth_;
+  };
+  std::vector<StackEntry> edgeStack;
+  Path currentPath{EdgesLimited(allocator())};
+  qlm::flat_hash_map<Id::T, uint64_t> numPathsPerNode{allocator()};
+  qlm::flat_hash_set<Id::T> visited{allocator()};
 
   visited.insert(source.getBits());
-  // The source sits at depth 0, so its outgoing edges yield paths of depth
-  // 1. If `maxDepth` is 0, we therefore must not seed the stack at all.
-  // NOTE: `std::nullopt` (no depth limit) compares unequal to 0 here.
-  if (maxDepth != 0) {
-    for (auto edge : binSearch.outgoingEdes(source)) {
-      edgeStack.push_back(std::move(edge));
+  // The source sits at depth 0, so its outgoing edges yield paths of depth 1.
+  // Skip self-loops on the source so all emitted paths remain simple.
+  for (auto edge : binSearch.outgoingEdes(source)) {
+    if (edge.end_ != source) {
+      edgeStack.push_back({std::move(edge), 0});
     }
   }
 
   while (!edgeStack.empty()) {
     checkCancellation();
-    auto edge = edgeStack.back();
+    auto [edge, parentDepth] = edgeStack.back();
     edgeStack.pop_back();
 
-    visited.insert(edge.end_.getBits());
-
-    while (!currentPath.empty() && edge.start_ != currentPath.end()) {
+    // Unwind to the exact parent depth before pruning or inserting into
+    // `visited`, keeping `visited` equal to
+    // `{source} U {e.end_ : e in currentPath}`.
+    while (currentPath.size() > parentDepth) {
       visited.erase(currentPath.end().getBits());
       currentPath.pop_back();
     }
 
     auto edgeEnd = edge.end_.getBits();
-    if (numPathsPerTarget) {
+    if (numPathsPerTarget.has_value()) {
       auto numPaths = ++numPathsPerNode[edgeEnd];
-
-      if (numPaths > numPathsPerTarget) {
+      if (numPaths > numPathsPerTarget.value()) {
         continue;
       }
     }
 
     currentPath.push_back(edge);
+    visited.insert(edgeEnd);
 
     if (targets.empty() || ad_utility::contains(targets, edgeEnd)) {
       // `currentPath` keeps being extended below, so store an independent copy.
@@ -408,9 +411,10 @@ PathsLimited PathSearch::findPaths(const Id& source,
     // `currentPath.size()` is the depth of the just-extended path; the
     // pushed edges would extend it by one.
     if (!maxDepth.has_value() || currentPath.size() < maxDepth.value()) {
+      size_t curDepth = currentPath.size();
       for (const auto& outgoingEdge : binSearch.outgoingEdes(edge.end_)) {
         if (!ad_utility::contains(visited, outgoingEdge.end_.getBits())) {
-          edgeStack.push_back(outgoingEdge);
+          edgeStack.push_back({outgoingEdge, curDepth});
         }
       }
     }
