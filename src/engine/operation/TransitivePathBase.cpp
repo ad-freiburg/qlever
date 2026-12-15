@@ -763,5 +763,5 @@ const Variable TransitivePathBase::internalGraphHelper_{
 // _____________________________________________________________________________
 bool TransitivePathBase::noGraphsAreActive() const {
   return activeGraphs_.areAllGraphsAllowed() && !graphVariable_.has_value();
-};
+}
 #endif

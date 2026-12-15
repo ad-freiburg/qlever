@@ -4429,6 +4429,33 @@ TEST(QueryPlanner, emptyPathRemovalOptimization) {
                                     "?_QLever_internal_variable_qp_1")),
         qec);
   }
+  {
+    // Positive case: Here, we test that the variables of the newly bound sides
+    // are consistent with what they were before. If it were not the case, we
+    // would bind random other columns and mess up the results.
+    auto* qec = ad_utility::testing::getQec(
+        "<Q1> <P1> <Q2> . <Q2> <P1> <Q1> . <Q2> <P1> <Q3> . <Q3> <P2> <Q4> . "
+        "<Q1> <P2> <Q5>");
+    auto query =
+        "SELECT * { VALUES (?x ?w) { (<Q1> <Q4>) (<Q2> <Q5>) } ?x <P1>* ?y . "
+        "?y <P2> ?z . FILTER(?w = ?z) }";
+    TransitivePathSide left{std::nullopt, 1, Variable{"?x"}, 0};
+    TransitivePathSide right{std::nullopt, 0, Variable{"?y"}, 1};
+    h::expectWithGivenBudgets(
+        query,
+        h::Filter(
+            "(?w = ?z)",
+            h::Join(h::Sort(h::transitivePath(
+                        left, right, 0, std::numeric_limits<size_t>::max(),
+                        h::IndexScanFromStrings("?y", "<P2>", "?z"),
+                        h::IndexScanFromStrings(
+                            "?_QLever_internal_variable_qp_0", "<P1>",
+                            "?_QLever_internal_variable_qp_1"))),
+                    h::Sort(h::ValuesClause(
+                        "VALUES (?x\t?w) { (<Q1> <Q4>) (<Q2> <Q5>) }")))),
+
+        qec, {16, 64'000'000});
+  }
   auto* qec = ad_utility::testing::getQec(
       "<1> <P1> <10> . <2> <P1> <3> . <3> <P2> <11> ");
   {

@@ -2703,11 +2703,16 @@ QueryPlanner::createJoinWithTransitivePathEmptyPathChildRemovalOptimization(
       auto newTransPath =
           transPathOp->bindSides(child, colInChild(child, leftSide),
                                  colInChild(child, rightSide), true);
-      tpPlan._qet = qec->makeShared<QueryExecutionTree>(qec, newTransPath);
 
+      // Ensure the variables don't change with the new child.
+      auto varOldA = a._qet->getVariableAndInfoByColumnIndex(jcs[0][0]).first;
+      auto varOldB = b._qet->getVariableAndInfoByColumnIndex(jcs[0][1]).first;
+      tpPlan._qet = qec->makeShared<QueryExecutionTree>(qec, newTransPath);
+      AD_CORRECTNESS_CHECK(
+          varOldA == a._qet->getVariableAndInfoByColumnIndex(jcs[0][0]).first &&
+          varOldB == b._qet->getVariableAndInfoByColumnIndex(jcs[0][1]).first);
       // Create the regular `Join` above the `TransitivePathBase`.
-      SubtreePlan joinPlan =
-          makeSubtreePlan<Join>(qec, a._qet, b._qet, jcs[0][0], jcs[0][1]);
+      SubtreePlan joinPlan = makeSubtreePlan<Join>(qec, a._qet, b._qet, jcs);
       mergeSubtreePlanIds(joinPlan, a, b);
       return joinPlan;
     };

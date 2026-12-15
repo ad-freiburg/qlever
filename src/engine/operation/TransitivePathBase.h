@@ -189,7 +189,11 @@ class TransitivePathBase : public Operation {
   // `std::nullopt`, this side is not bound. This may result in a faster
   // transitive path operation if the amount of those values is smaller than all
   // possible values (as the transitive path has to be computed for fewer
-  // elements).
+  // elements). The parameter `skipMatchWithKnowledgeGraph` allows to skip
+  // running the `op` through `matchWithKnowledgeGraph`. This is useful in
+  // case we don't want to validate that each node is in the knowledge graph,
+  // like in e.g. the optimization
+  // `QueryPlanner.createJoinWithTransitivePathEmptyPathChildRemovalOptimization`.
   std::shared_ptr<TransitivePathBase> bindSides(
       std::shared_ptr<QueryExecutionTree> op, std::optional<size_t> leftCol,
       std::optional<size_t> rightCol = std::nullopt,
