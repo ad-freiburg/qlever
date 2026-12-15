@@ -1055,3 +1055,83 @@ TEST(PathSearchTest, cacheKeyDependsOnBoundColumns) {
   EXPECT_NE(pathSearch.bindSides(subtree, std::nullopt, 0)->getCacheKey(),
             pathSearch.bindSides(subtree, std::nullopt, 1)->getCacheKey());
 }
+
+// _____________________________________________________________________________
+// Paired (source, target) rows sharing a source emit the same multiset of
+// (source, target, edge-sequence) paths as running each pair individually,
+// independent of `?pathIndex` numbering, while preserving duplicate pair
+// multiplicity and `numPathsPerTarget` per target.
+TEST(PathSearchTest, pairedSourcesGroupedBySourcePreservesMultiplicity) {
+  auto sub = makeIdTableFromVector(
+      {{0, 1}, {1, 2}, {1, 3}, {2, 4}, {3, 4}, {4, 5}, {6, 5}});
+  // Interleaved sources with duplicate pair (0, 4).
+  std::vector<std::pair<Id, Id>> pairs = {
+      {V(0), V(4)}, {V(6), V(5)}, {V(0), V(5)}, {V(0), V(4)}};
+  IdTable sideTable{2, ad_utility::testing::makeAllocator()};
+  for (const auto& [s, t] : pairs) {
+    sideTable.push_back({s, t});
+  }
+
+  using EdgeSeq = std::vector<std::pair<Id, Id>>;
+  using PathKey = std::tuple<Id, Id, EdgeSeq>;
+  auto extractMultiset = [](const IdTableView<0>& view) {
+    std::map<int64_t, PathKey> byPathIdx;
+    for (size_t r = 0; r < view.numRows(); ++r) {
+      int64_t pathIdx = view(r, 2).getInt();
+      size_t edgeIdx = static_cast<size_t>(view(r, 3).getInt());
+      auto& [src, tgt, edges] = byPathIdx[pathIdx];
+      src = view(r, 4);
+      tgt = view(r, 5);
+      if (edges.size() <= edgeIdx) {
+        edges.resize(edgeIdx + 1);
+      }
+      edges[edgeIdx] = {view(r, 0), view(r, 1)};
+    }
+    std::multiset<PathKey> out;
+    for (auto& [_, key] : byPathIdx) {
+      out.insert(std::move(key));
+    }
+    return out;
+  };
+
+  Vars vars = {Variable{"?start"}, Variable{"?end"}};
+  PathSearchConfiguration config{PathSearchAlgorithm::ALL_PATHS,
+                                 Var{"?source"},
+                                 Var{"?target"},
+                                 Var{"?start"},
+                                 Var{"?end"},
+                                 Var{"?edgeIndex"},
+                                 Var{"?pathIndex"},
+                                 {},
+                                 true,
+                                 1};
+
+  auto qec = getQec();
+  auto subtree = ad_utility::makeExecutionTree<ValuesForTesting>(
+      qec, std::move(sub), vars);
+  PathSearch pathSearch{qec, std::move(subtree), std::move(config)};
+
+  Vars sideVars = {Var{"?source"}, Var{"?target"}};
+  auto groupedSide = ad_utility::makeExecutionTree<ValuesForTesting>(
+      qec, std::move(sideTable), sideVars);
+  auto groupedRes =
+      pathSearch.bindSides(groupedSide, 0, 1)->computeResult(false);
+
+  // Reference: execute each (source, target) pair separately and combine.
+  std::multiset<PathKey> expected;
+  for (const auto& [s, t] : pairs) {
+    IdTable singlePair{2, ad_utility::testing::makeAllocator()};
+    singlePair.push_back({s, t});
+    auto singleSide = ad_utility::makeExecutionTree<ValuesForTesting>(
+        qec, std::move(singlePair), sideVars);
+    auto singleRes =
+        pathSearch.bindSides(singleSide, 0, 1)->computeResult(false);
+    for (auto&& key : extractMultiset(singleRes.idTableView())) {
+      expected.insert(std::move(key));
+    }
+  }
+
+  auto actual = extractMultiset(groupedRes.idTableView());
+  EXPECT_EQ(actual.size(), 4);  // (0,4) x2, (0,5) x1, (6,5) x1
+  EXPECT_EQ(actual, expected);
+}
