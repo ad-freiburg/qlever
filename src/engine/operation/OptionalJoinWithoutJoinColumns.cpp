@@ -16,13 +16,14 @@
 #include "engine/OptionalJoinConditionFilter.h"
 #include "engine/operation/ColumnStrippingHelpers.h"
 #include "util/Math.h"
+#include "util/Views.h"
 
 namespace qlever::optionalJoinWithoutJoinColumns {
 
 // _____________________________________________________________________________
 void addAllPairs(ad_utility::AddCombinedRowToIdTable& rowAdder,
                  size_t numLeftRows, size_t numRightRows) {
-  auto leftRowIndices = ql::views::iota(size_t{0}, numLeftRows);
+  auto leftRowIndices = ad_utility::integerRange(numLeftRows);
   if (numRightRows == 0) {
     for (size_t leftRowIdx : leftRowIndices) {
       rowAdder.addOptionalRow(leftRowIdx);
@@ -30,7 +31,7 @@ void addAllPairs(ad_utility::AddCombinedRowToIdTable& rowAdder,
   } else {
     // `addRows` adds the pairs of a left row consecutively and the left rows
     // in order.
-    rowAdder.addRows(leftRowIndices, ql::views::iota(size_t{0}, numRightRows));
+    rowAdder.addRows(leftRowIndices, ad_utility::integerRange(numRightRows));
   }
 }
 
@@ -44,7 +45,7 @@ Estimates computeEstimates(QueryExecutionTree& left,
   // An empty left side counts as one row, so that no multiplicity becomes 0.
   auto multiplicitiesOf = [](QueryExecutionTree& tree,
                              size_t numRowsOfOtherSide) {
-    return ql::views::iota(size_t{0}, tree.getResultWidth()) |
+    return ad_utility::integerRange(tree.getResultWidth()) |
            ql::views::transform(
                [&tree, factor = static_cast<float>(numRowsOfOtherSide)](
                    size_t columnIdx) {
@@ -102,8 +103,7 @@ qlm::string OptionalJoinWithoutJoinColumns::getCacheKeyImpl() const {
 
 // _____________________________________________________________________________
 std::string OptionalJoinWithoutJoinColumns::getDescriptor() const {
-  return "OptionalJoin without join columns with condition " +
-         condition_.getDescriptor();
+  return "Cartesian Optional Join with condition " + condition_.getDescriptor();
 }
 
 // _____________________________________________________________________________
@@ -201,8 +201,8 @@ Result OptionalJoinWithoutJoinColumns::computeResult(bool requestLaziness) {
         cancellationHandle(), allocator()));
 
     auto allColumns = [](size_t numColumns) {
-      return ::ranges::to<std::vector<ColumnIndex>>(
-          ql::views::iota(ColumnIndex{0}, ColumnIndex{numColumns}));
+      return ::ranges::to_vector(
+          ad_utility::integerRange(ColumnIndex{numColumns}));
     };
     auto rightView = qlever::joinHelpers::asSingleTableView(
         *right, allColumns(right_->getResultWidth()));
@@ -216,6 +216,12 @@ Result OptionalJoinWithoutJoinColumns::computeResult(bool requestLaziness) {
             addAllPairs(rowAdder, leftBlock.size(), numRightRows);
             // The left rows of this block get no more partners, and the block
             // may be gone before the next one is read.
+            //
+            // TODO<ninofrey> This writes the pairs and evaluates the condition
+            // once per left block, which is expensive for very small left
+            // blocks. For example, for 100'000 left rows and 2 right rows, a
+            // debug build takes 7.0 s with left blocks of one row and 0.3 s
+            // with left blocks of 1'000 rows. Combine small left blocks first.
             rowAdder.finishPreviousLeftRows();
           }
         },
@@ -228,10 +234,7 @@ Result OptionalJoinWithoutJoinColumns::computeResult(bool requestLaziness) {
 
 // _____________________________________________________________________________
 std::unique_ptr<Operation> OptionalJoinWithoutJoinColumns::cloneImpl() const {
-  auto copy = std::make_unique<OptionalJoinWithoutJoinColumns>(*this);
-  copy->left_ = left_->clone();
-  copy->right_ = right_->clone();
-  return copy;
+  return cloneWithNewChildren({{left_->clone(), right_->clone()}, allocator()});
 }
 
 // _____________________________________________________________________________

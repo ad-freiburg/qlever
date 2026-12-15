@@ -73,6 +73,12 @@ Estimates computeEstimates(QueryExecutionTree& left, QueryExecutionTree& right);
 // by block. The right input is materialized, because each left row is combined
 // with all of its rows.
 //
+// TODO<ninofrey> If the right input is much smaller than the left input, read
+// the right input block by block and materialize the left one instead. Then
+// the rows of a left row are no longer consecutive, so the result is not
+// sorted, and the left rows without a match can only be written after the last
+// right block.
+//
 // NOTE: The `QueryPlanner` does not use this operation yet. So far, an
 // OPTIONAL without a shared variable is joined with a `CartesianProductJoin`
 // and a `NeutralOptional`, see

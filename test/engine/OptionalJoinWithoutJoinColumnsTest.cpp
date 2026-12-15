@@ -327,7 +327,7 @@ TEST(OptionalJoinWithoutJoinColumns, descriptor) {
   Relation left{{"?x"}, rows({{1}})};
   Relation right{{"?y"}, rows({{2}})};
   EXPECT_EQ(makeJoin(left, right, "?x < ?y").getDescriptor(),
-            "OptionalJoin without join columns with condition (?x < ?y)");
+            "Cartesian Optional Join with condition (?x < ?y)");
 }
 
 // Test that the cache key contains the condition, so that two joins of the
