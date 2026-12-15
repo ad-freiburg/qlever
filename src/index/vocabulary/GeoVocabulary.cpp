@@ -63,7 +63,8 @@ class GeometryStoreParser : public sj::WKTParserBase<sj::ParseJob> {
 // of a writer of the `GeoVocabulary` could not fully process.
 void logSkippedGeometries(size_t numInvalidGeometries,
                           size_t numInvalidPolygonArea,
-                          size_t numRejectedGeometries) {
+                          size_t numRejectedGeometries,
+                          size_t numUnsupportedCrs) {
   if (numInvalidGeometries > 0) {
     AD_LOG_WARN << "Geometry preprocessing skipped " << numInvalidGeometries
                 << " invalid WKT literal"
@@ -79,6 +80,11 @@ void logSkippedGeometries(size_t numInvalidGeometries,
                 << numRejectedGeometries << " WKT literal"
                 << (numRejectedGeometries == 1 ? "" : "s")
                 << " to the geometry store of the spatial join" << std::endl;
+  }
+  if (numUnsupportedCrs_ > 0) {
+    AD_LOG_WARN << "Geometry preprocessing skipped " << numUnsupportedCrs
+                << " WKT literal" << (numUnsupportedCrs == 1 ? "" : "s")
+                << " due to unsupported CRS IRI" << std::endl;
   }
 }
 }  // namespace
