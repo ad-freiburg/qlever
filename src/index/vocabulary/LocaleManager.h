@@ -2,6 +2,7 @@
 //
 // 2019 Johannes Kalmbach <kalmbach@cs.uni-freiburg.de>, UFR
 // 2025 Bayerische Motoren Werke Aktiengesellschaft (BMW AG)
+// 2026 Robin Textor-Falconi <textorr@cs.uni-freiburg.de>, UFR
 //
 // UFR = University of Freiburg, Chair of Algorithms and Data Structures
 //
@@ -14,17 +15,28 @@
 #ifndef QLEVER_NO_UNICODE
 #include <unicode/coll.h>
 #include <unicode/locid.h>
+#include <unicode/uchar.h>
+#include <unicode/ucol.h>
+#include <unicode/uniset.h>
 #include <unicode/unistr.h>
+#include <unicode/usetiter.h>
+#include <unicode/utf8.h>
 #include <unicode/utypes.h>
 #endif  // QLEVER_NO_UNICODE
+
+#include <absl/strings/str_cat.h>
 
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 #include "backports/StartsWithAndEndsWith.h"
@@ -93,6 +105,32 @@ class LocaleManagerBase {
 
     // Return the number of bytes in the `SortKey`.
     std::string::size_type size() const noexcept { return get().size(); }
+
+    // Return the smallest `SortKey` that is larger than every `SortKey` that
+    // starts with this one, or `std::nullopt` if there is no such key, because
+    // this one is empty or consists of `0xFF` bytes only.
+    //
+    // Appending bytes cannot yield such a key: the result would itself start
+    // with this key, and appending further bytes makes it larger again (e.g.
+    // `[0x41, 0x01] < [0x41, 0x02]`). The result must thus be larger than this
+    // key within the first `size()` bytes. The smallest such key is obtained by
+    // incrementing the last byte and dropping everything after it. A trailing
+    // `0xFF` cannot be incremented, so it is dropped and the byte before it is
+    // incremented instead. For example, the extensions of `[0x41, 0xFF]` are
+    // `[0x41, 0xFF, ...]`, so the result is `[0x42]`.
+    [[nodiscard]] std::optional<SortKey> upperBoundOfExtensionsOrNullopt()
+        const {
+      U8String result = sortKey_;
+      while (!result.empty() &&
+             result.back() == std::numeric_limits<uint8_t>::max()) {
+        result.pop_back();
+      }
+      if (result.empty()) {
+        return std::nullopt;
+      }
+      ++result.back();
+      return SortKey{std::move(result)};
+    }
   };
 
  protected:
@@ -169,6 +207,31 @@ class LocaleManagerICU : public LocaleManagerBase {
   UColAttributeValue ignorePunctuationStatus_ =
       UCOL_NON_IGNORABLE;  // how to sort punctuation etc.
 
+  // The contractions of the collation together with each of their proper
+  // prefixes whose `PRIMARY` sort key is not a prefix of the `PRIMARY` sort key
+  // of the contraction (e.g. the Thai vowel "เ" of the contraction "เก", which
+  // sorts like "กเ"). See `getPrefixesCoveringExtensions`.
+  struct PartialContraction {
+    std::string prefix_;
+    std::string contraction_;
+    auto tie() const { return std::tie(prefix_, contraction_); }
+  };
+  struct PartialContractions {
+    std::once_flag computed_;
+    // Sorted and without duplicates.
+    std::vector<PartialContraction> entries_;
+    // The maximal number of code points of the `prefix_` of the `entries_` (2
+    // for "en_US" with ICU 74 and 78, 0 if the collation has no partial
+    // contractions).
+    size_t maxPrefixNumCodepoints_ = 0;
+  };
+  // Computed on first use, as this takes several milliseconds, and many
+  // `LocaleManagerICU`s are created but never need it (e.g. one per
+  // `Vocabulary` and per `setLocale` call, also in tests). Copies share it,
+  // because they use the same collation.
+  std::shared_ptr<PartialContractions> partialContractions_ =
+      std::make_shared<PartialContractions>();
+
  public:
   // Default constructor. Use the settings from "../global/Constants.h"
   LocaleManagerICU() : LocaleManagerICU(LocaleConfig{}) {}
@@ -195,7 +258,8 @@ class LocaleManagerICU : public LocaleManagerBase {
       : LocaleManagerBase(),
         icuLocale_(rhs.icuLocale_),
         codepointOrder_(rhs.codepointOrder_),
-        ignorePunctuationStatus_(rhs.ignorePunctuationStatus_) {
+        ignorePunctuationStatus_(rhs.ignorePunctuationStatus_),
+        partialContractions_(rhs.partialContractions_) {
     setupCollators();
     setIgnorePunctuationOnFirstLevels(ignorePunctuationStatus_);
   }
@@ -206,6 +270,7 @@ class LocaleManagerICU : public LocaleManagerBase {
     icuLocale_ = other.icuLocale_;
     codepointOrder_ = other.codepointOrder_;
     ignorePunctuationStatus_ = other.ignorePunctuationStatus_;
+    partialContractions_ = other.partialContractions_;
     setupCollators();
     setIgnorePunctuationOnFirstLevels(ignorePunctuationStatus_);
     return *this;
@@ -347,12 +412,164 @@ class LocaleManagerICU : public LocaleManagerBase {
     return ad_utility::utf8ToLower(s, icuLocale_.getName());
   }
 
+  // Return strings whose prefix ranges in a vocabulary (see
+  // `UnicodeVocabulary::prefix_range`) together contain every word that starts
+  // with the UTF-8 string `s`. The first one is `s` without trailing combining
+  // marks. The others are only needed because of contractions, which only
+  // exist in a few scripts. For all other strings, the result is `{s}`.
+  //
+  // NOTE 1: The prefix range of `s` alone does not suffice, because the
+  // collation has contractions, which sort a sequence of code points as a unit.
+  // For example, the Thai vowel "เ" is written before, but sorted after the
+  // consonant that follows it, so the prefix range of "เ" does not contain
+  // "เก".
+  //
+  // NOTE 2: The returned strings suffice for the following reason. Consider a
+  // word `w` that starts with `s`. If no contraction of `w` starts in `s` and
+  // ends after it, the sort key of `w` starts with the one of `s`. Otherwise,
+  // let `s = p + t` and `w = p + c + ...` where `c` is that contraction. Then
+  // the sort key of `w` starts with the one of `p + c`, and `p + c` is one of
+  // the returned strings, unless the sort key of `c` starts with the one of
+  // `t` (then the sort key of `w` starts with the one of `s`, too).
+  //
+  // NOTE 3: Trailing combining marks are removed, because a contraction may
+  // skip them (e.g. "и" + U+0323 + U+0306 contains the contraction "и" +
+  // U+0306). Most of them have no `PRIMARY` weight anyway. This includes code
+  // points whose canonical decomposition starts with a combining mark (e.g.
+  // the Tibetan vowel sign U+0F75, which decomposes to U+0F71 U+0F74), as the
+  // collation skips them in the same way.
+  //
+  // NOTE 4: The guarantee is only verified for the default locale "en_US".
+  // There are two known exceptions in other locales.
+  // 1. In some locales, a contraction skips combining marks only if it extends
+  //    a shorter contraction. Then `p + c` (see NOTE 2) may form a longer
+  //    contraction, which `w` does not contain, so the range of `p + c` misses
+  //    `w` (e.g. "ဥဒ" and "ဥဒ့်" in "my").
+  // 2. Some collations normalize their input (e.g. "th_TH" and "hi_IN", but
+  //    not "en_US"). Then a combining mark that follows `s` in `w` can be
+  //    reordered before the marks of a precomposed last code point of `s`
+  //    (e.g. U+0655 after U+0623), and `w` may lie in none of the ranges.
+  //
+  // NOTE 5: The cost is as follows.
+  // 1. Removing the trailing combining marks takes one step per trailing
+  //    combining mark plus one step for the code point that ends the loop. A
+  //    string that ends with a non-combining code point (which is the common
+  //    case) takes a single step.
+  // 2. Then for each of the last `maxPrefixNumCodepoints_` code points of the
+  //    stripped `s`, one binary search over the partial contractions looks up
+  //    the suffix of `s` that starts at that code point (for "en_US" with ICU
+  //    74 and 78: at most 2 code points, about 1100 partial contractions).
+  //    This is independent of whether these code points are combining or not.
+  // 3. The one-time computation of the partial contractions (see
+  //    `getPartialContractions`) takes several milliseconds and dominates.
+  [[nodiscard]] std::vector<std::string> getPrefixesCoveringExtensions(
+      std::string_view s) const {
+    if (codepointOrder_) {
+      // Every byte is its own sort weight, as for the `LocaleManagerNoICU`.
+      return {std::string{s}};
+    }
+    const auto* bytes = reinterpret_cast<const uint8_t*>(s.data());
+    // Remove the trailing combining marks (see above).
+    auto end = static_cast<int32_t>(s.size());
+    while (end > 0) {
+      int32_t begin = end;
+      UChar32 codepoint;
+      U8_PREV(bytes, 0, begin, codepoint);
+      // The lead combining class is nonzero for combining marks and for code
+      // points whose decomposition starts with one (see NOTE 3).
+      if (u_getIntPropertyValue(codepoint,
+                                UCHAR_LEAD_CANONICAL_COMBINING_CLASS) == 0) {
+        break;
+      }
+      end = begin;
+    }
+    s = s.substr(0, end);
+    std::vector<std::string> result{std::string{s}};
+    // Split `s = p + t` for each suffix `t` of up to `maxPrefixNumCodepoints_`
+    // code points (longer suffixes cannot be the `prefix_` of a partial
+    // contraction), and add `p + c` for each partial contraction `c` that
+    // starts with `t`.
+    int32_t begin = end;
+    for (size_t numCodepoints = 0;
+         begin > 0 &&
+         numCodepoints < getPartialContractions().maxPrefixNumCodepoints_;
+         ++numCodepoints) {
+      U8_BACK_1(bytes, 0, begin);
+      for (const auto& entry :
+           getPartialContractionsWithPrefix(s.substr(begin))) {
+        result.push_back(absl::StrCat(s.substr(0, begin), entry.contraction_));
+      }
+    }
+    return result;
+  }
+
  private:
   // raise an exception if the error code holds an error.
   static void raise(const UErrorCode& err) {
     if (U_FAILURE(err)) {
       throw std::runtime_error(u_errorName(err));
     }
+  }
+
+  // Return the (contiguous) subrange of the partial contractions whose
+  // `prefix_` is exactly `prefix`. For example, for the Thai vowel "เ" these
+  // are all the contractions "เ" + consonant. The `entries_` are sorted by
+  // `prefix_`, so this is a single binary search. The result is empty for most
+  // strings, in particular for all strings that do not end with a code point
+  // of one of the few scripts that have such contractions.
+  ql::ranges::subrange<std::vector<PartialContraction>::const_iterator>
+  getPartialContractionsWithPrefix(std::string_view prefix) const {
+    return ql::ranges::equal_range(
+        getPartialContractions().entries_, prefix, std::less<>{},
+        [](const PartialContraction& entry) -> std::string_view {
+          return entry.prefix_;
+        });
+  }
+
+  // Return the `partialContractions_`, computing them on the first call.
+  const PartialContractions& getPartialContractions() const {
+    auto& partialContractions = *partialContractions_;
+    std::call_once(partialContractions.computed_, [this,
+                                                   &partialContractions]() {
+      UErrorCode err = U_ZERO_ERROR;
+      icu::LocalUCollatorPointer collator{
+          ucol_open(icuLocale_.getName(), &err)};
+      raise(err);
+      icu::UnicodeSet contractions;
+      ucol_getContractionsAndExpansions(
+          collator.getAlias(), contractions.toUSet(), nullptr, true, &err);
+      raise(err);
+      auto& entries = partialContractions.entries_;
+      for (icu::UnicodeSetIterator it{contractions}; it.next();) {
+        const icu::UnicodeString& contraction = it.getString();
+        std::string contractionUtf8;
+        contraction.toUTF8String(contractionUtf8);
+        auto contractionKey = getSortKey(contractionUtf8, Level::PRIMARY);
+        for (int32_t end = contraction.moveIndex32(0, 1);
+             end < contraction.length();
+             end = contraction.moveIndex32(end, 1)) {
+          std::string prefix;
+          contraction.tempSubString(0, end).toUTF8String(prefix);
+          if (!contractionKey.starts_with(getSortKey(prefix, Level::PRIMARY))) {
+            entries.push_back({std::move(prefix), contractionUtf8});
+          }
+        }
+      }
+      ql::ranges::sort(entries, std::less<>{}, &PartialContraction::tie);
+      // Use `::ranges::unique`, because `ql::ranges::unique` does not work here
+      // (the interfaces of `std::ranges` and `range-v3` differ).
+      entries.erase(::ranges::unique(entries, {}, &PartialContraction::tie),
+                    entries.end());
+      auto numCodepoints = [](const PartialContraction& entry) {
+        return ad_utility::getUTF8Prefix(entry.prefix_,
+                                         std::numeric_limits<size_t>::max())
+            .first;
+      };
+      partialContractions.maxPrefixNumCodepoints_ =
+          ::ranges::fold_left(entries | ql::views::transform(numCodepoints),
+                              size_t{0}, ql::ranges::max);
+    });
+    return partialContractions;
   }
 
   /* create one collator for each of the possible collation levels.
@@ -459,6 +676,14 @@ class LocaleManagerNoICU : public LocaleManagerBase {
   // when ICU is actually made optional.
   [[nodiscard]] std::string getLowercaseUtf8(std::string_view s) const {
     return ad_utility::utf8ToLower(s);
+  }
+
+  // Every byte is its own sort weight (see `getSortKey`), so the prefix range
+  // of `s` contains every word that starts with `s` (see
+  // `LocaleManagerICU::getPrefixesCoveringExtensions`).
+  [[nodiscard]] std::vector<std::string> getPrefixesCoveringExtensions(
+      std::string_view s) const {
+    return {std::string{s}};
   }
 };
 

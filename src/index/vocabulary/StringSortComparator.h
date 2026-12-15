@@ -75,14 +75,14 @@ class SimpleStringComparatorImpl {
    * CAVEAT: The Level l argument IS IGNORED
    *
    * Since this class only exports WeightStrings on the PRIMARY level via the
-   * transformToFirstPossibleBiggerValue method, we also always use the PRIMARY
-   * level for this function to avoid mistakes
-   * The Level argument is therefore ignored but left in as a dummy to make the
-   * getLowerBoundLambda api of the Vocabulary easier.
+   * transformToFirstPossibleBiggerValueOrNullopt method, we also always use the
+   * PRIMARY level for this function to avoid mistakes. The Level argument is
+   * therefore ignored but left in as a dummy to make the getLowerBoundLambda
+   * api of the Vocabulary easier.
    * @TODO<joka921> Allow prefix ranges on different levels.
    * @param a A UTF-8 encoded string
    * @param b This Weight string has to be obtained by a previous call to
-   * transformToFirstPossibleBiggerValue
+   * transformToFirstPossibleBiggerValueOrNullopt
    * @return true iff a comes before the string whose SortKey is b
    */
   bool operator()(std::string_view a, const LocaleManagerBase::SortKey& b,
@@ -104,9 +104,11 @@ class SimpleStringComparatorImpl {
                   [[maybe_unused]] Level level = Level::PRIMARY) const;
 
   /**
-   * @brief Transform a string s to the SortKey of the first possible
-   * string that compares greater to s according to the held locale on the
-   * PRIMARY level (other levels will cause an assertion fail.
+   * @brief Return the smallest SortKey that is larger than the SortKey of
+   * every string whose SortKey starts with the SortKey of `s` on the PRIMARY
+   * level (other levels will cause an assertion fail), or `std::nullopt` if
+   * there is no such SortKey (then every such string is larger than all other
+   * strings).
    *
    * This is needed for calculating whether one string is a prefix of another
    * CAVEAT: This currently only supports the primary collation Level!!!
@@ -114,24 +116,18 @@ class SimpleStringComparatorImpl {
    * hacking the collation strings
    *
    * @param s A UTF-8 encoded string
-   * @return the PRIMARY level SortKey of the first possible string greater than
-   * s
    */
-  [[nodiscard]] LocaleManagerBase::SortKey transformToFirstPossibleBiggerValue(
-      std::string_view s, const Level level) const {
+  [[nodiscard]] std::optional<LocaleManagerBase::SortKey>
+  transformToFirstPossibleBiggerValueOrNullopt(std::string_view s,
+                                               const Level level) const {
     AD_CONTRACT_CHECK(level == Level::PRIMARY);
-    auto transformed = locManager_.getSortKey(s, Level::PRIMARY);
-    unsigned char last = transformed.get().back();
-    if (last < std::numeric_limits<unsigned char>::max()) {
-      transformed.get().back() += 1;
-    } else {
-      transformed.get().push_back('\0');
-    }
-    return transformed;
+    return locManager_.getSortKey(s, Level::PRIMARY)
+        .upperBoundOfExtensionsOrNullopt();
   }
 
   // Return the PRIMARY level `SortKey` of the prefix `s`, the lower bound of a
-  // prefix search (`transformToFirstPossibleBiggerValue` is the upper bound).
+  // prefix search (`transformToFirstPossibleBiggerValueOrNullopt` is the upper
+  // bound).
   [[nodiscard]] LocaleManagerBase::SortKey getSortKeyOfPrefix(
       std::string_view s, const Level level) const {
     AD_CONTRACT_CHECK(level == Level::PRIMARY);
@@ -418,42 +414,38 @@ class TripleComponentComparatorImpl {
    *
    * @param s A UTF-8 encoded string that contains an element of an RDF triple
    * @param level must be Level::PRIMARY
-   * @return the PRIMARY level SortKey of the first possible string greater than
-   * s
+   * @return the smallest SplitVal that is larger than every vocabulary string
+   * of the same datatype whose SortKey starts with the SortKey of `s` on the
+   * PRIMARY level. Never `std::nullopt`; the `optional` is only for the
+   * interface shared with the `SimpleStringComparatorImpl`.
    */
-  [[nodiscard]] SplitVal transformToFirstPossibleBiggerValue(
-      std::string_view s, const Level level) const {
+  [[nodiscard]] std::optional<SplitVal>
+  transformToFirstPossibleBiggerValueOrNullopt(std::string_view s,
+                                               const Level level) const {
     // `s` is a prefix, so a trailing `>` must be kept (see
     // `getSortKeyOfPrefix`). `extractAndTransformComparable` would drop it,
     // and then e.g. the prefix `<a>` would also match `<a/b>`.
-    //
-    // TODO<#3101> PR #3101 (which fixes further bugs of the prefix ranges)
-    // replaces this function by `transformToFirstPossibleBiggerValueOrNullopt`,
-    // which calls `extractAndTransformComparable`. When rebasing #3101 onto
-    // this change, use `getSortKeyOfPrefix` there instead, and remove this
-    // TODO.
     auto transformed = getSortKeyOfPrefix(s, level);
-    // The `firstOriginalChar_` is either " or < or @
+    if (auto upperBound =
+            transformed.transformedVal_.upperBoundOfExtensionsOrNullopt()) {
+      transformed.transformedVal_ = std::move(upperBound.value());
+      return transformed;
+    }
+    // Every string of the same datatype is an extension, so the bound is the
+    // first string of the next datatype. The `firstOriginalChar_` is either "
+    // or < or @.
     AD_CONTRACT_CHECK(
         static_cast<unsigned char>(transformed.firstOriginalChar_) <
         std::numeric_limits<unsigned char>::max());
-    if (transformed.transformedVal_.get().empty()) {
-      transformed.firstOriginalChar_ += 1;
-    } else {
-      unsigned char last = transformed.transformedVal_.get().back();
-      if (last < std::numeric_limits<unsigned char>::max()) {
-        transformed.transformedVal_.get().back() += 1;
-      } else {
-        transformed.transformedVal_.get().push_back('\1');
-      }
-    }
+    transformed.firstOriginalChar_ += 1;
+    transformed.transformedVal_ = {};
     return transformed;
   }
 
   // Return the `SplitVal` (which holds the sort key) of the prefix `s` on the
   // PRIMARY level, the lower bound of a prefix search
-  // (`transformToFirstPossibleBiggerValue` is the upper bound). Unlike for a
-  // full word, a trailing `>` of an IRI prefix is kept: it is part of the
+  // (`transformToFirstPossibleBiggerValueOrNullopt` is the upper bound). Unlike
+  // for a full word, a trailing `>` of an IRI prefix is kept: it is part of the
   // prefix, not the closing bracket of an IRI.
   [[nodiscard]] SplitVal getSortKeyOfPrefix(std::string_view s,
                                             const Level level) const {
