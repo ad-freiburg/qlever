@@ -183,7 +183,7 @@ struct TestIndexConfig {
     if (loadAllPermutations) {
       return std::nullopt;
     }
-    return std::vector<Permutation::Enum>(Permutation::PSO_AND_POS);
+    return ::ranges::to_vector(Permutation::PSO_AND_POS);
   }
 
   // Hashing.

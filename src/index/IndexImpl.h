@@ -156,7 +156,8 @@ class IndexImpl {
   // only guard against programming errors.
   std::optional<std::vector<Permutation::Enum>> permutationsToBuildOrLoad_;
   // The permutations that are available on disk for the loaded index (read
-  // from the `permutations` key of its configuration).
+  // from the `permutations` key of its configuration, or from the
+  // `has-all-permutations` key of older indexes).
   //
   // NOTE: Loading only some of the permutations never makes the others stale:
   // persisted updates are stored as triples (see `DeltaTriples::writeToDisk`)
@@ -1073,6 +1074,7 @@ class IndexImpl {
   FRIEND_TEST(IndexImpl, recomputeStatistics);
   FRIEND_TEST(IndexImpl, writePatternsToFile);
   FRIEND_TEST(IndexImpl, loadConfigFromOldIndex);
+  FRIEND_TEST(IndexImpl, applyConfigurationPermutations);
   FRIEND_TEST(IndexImpl, dateOfIndexBuild);
   FRIEND_TEST(IndexImpl, hasWordNormalizationOfBuiltAndLoadedIndex);
   FRIEND_TEST(IndexImpl, hasWordRestrictPredicatesOfBuiltAndLoadedIndex);

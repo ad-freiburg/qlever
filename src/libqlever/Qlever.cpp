@@ -55,7 +55,7 @@ std::optional<std::vector<Permutation::Enum>> getPermutationsFromConfig(
           "The option to only use the PSO and POS permutations must not be "
           "combined with an explicit list of permutations"};
     }
-    return std::vector<Permutation::Enum>(Permutation::PSO_AND_POS);
+    return ::ranges::to_vector(Permutation::PSO_AND_POS);
   }
   if (config.permutations_.empty()) {
     return std::nullopt;

@@ -1482,7 +1482,6 @@ bool& IndexImpl::usePatterns() { return usePatterns_; }
 bool IndexImpl::usePatterns() const { return usePatterns_; }
 
 // _____________________________________________________________________________
-// _____________________________________________________________________________
 bool& IndexImpl::addHasWordTriples() { return addHasWordTriples_; }
 
 // _____________________________________________________________________________
@@ -1793,8 +1792,9 @@ void IndexImpl::applyConfiguration(const nlohmann::json& configuration) {
   };
 
   loadDataMember("git-hash", gitShortHash_);
-  // Older indexes only store whether they have all six permutations or only
-  // PSO and POS.
+  // Read the permutations of the index from the key `permutations`. Older
+  // indexes do not have it, they only store whether they have all six
+  // permutations or only PSO and POS.
   if (auto it = configurationJson_.find("permutations");
       it != configurationJson_.end()) {
     permutationsAvailableOnDisk_ =
@@ -1807,9 +1807,8 @@ void IndexImpl::applyConfiguration(const nlohmann::json& configuration) {
     loadDataMember("has-all-permutations", hasAllPermutations, true);
     permutationsAvailableOnDisk_ =
         hasAllPermutations
-            ? std::vector<Permutation::Enum>(
-                  Permutation::PERMUTATIONS_WITHOUT_GRAPH)
-            : std::vector<Permutation::Enum>(Permutation::PSO_AND_POS);
+            ? ::ranges::to_vector(Permutation::PERMUTATIONS_WITHOUT_GRAPH)
+            : ::ranges::to_vector(Permutation::PSO_AND_POS);
   }
   AD_CORRECTNESS_CHECK(
       Permutation::containsPsoAndPos(permutationsAvailableOnDisk_), [this]() {
@@ -2055,13 +2054,14 @@ void IndexImpl::readIndexBuilderSettings() {
 
     if (lang != LOCALE_DEFAULT_LANG || country != LOCALE_DEFAULT_COUNTRY) {
       AD_LOG_WARN
-          << "You are using Locale settings that differ from the default "
-             "language or country.\n\t"
-          << "This should work but is untested by the QLever team. If "
-             "you are running into unexpected problems,\n\t"
-          << "Please make sure to also report your used locale when "
-             "filing a bug report. Also note that changing the\n\t"
-          << "locale requires to completely rebuild the index\n";
+          << "You are using a locale other than the default "
+          << LOCALE_DEFAULT_LANG << "_" << LOCALE_DEFAULT_COUNTRY
+          << ". Other locales are not tested by the QLever team.\n\t"
+          << "In particular, prefix filters (`STRSTARTS` or `REGEX` with "
+             "`^`) may miss matching values for some of them.\n\t"
+          << "When you report a bug, please mention the locale. Note that "
+             "changing the locale requires a complete rebuild of the index."
+          << std::endl;
     }
     vocab_.setLocale(lang, country, ignorePunctuation);
     textVocab_.setLocale(lang, country, ignorePunctuation);
@@ -2286,7 +2286,7 @@ const Permutation& IndexImpl::getFirstLoadedPermutation(
 // ____________________________________________________________________________
 std::vector<Permutation::Enum> IndexImpl::permutationsToBuild() const {
   auto result = permutationsToBuildOrLoad_.value_or(
-      std::vector<Permutation::Enum>(Permutation::PERMUTATIONS_WITHOUT_GRAPH));
+      ::ranges::to_vector(Permutation::PERMUTATIONS_WITHOUT_GRAPH));
   // Never user-facing, see `permutationsToBuildOrLoad_`.
   AD_CORRECTNESS_CHECK(Permutation::containsPsoAndPos(result));
   return result;
@@ -2543,7 +2543,6 @@ void IndexImpl::createOSPAndOPS(size_t numColumns, Input sortedTriples,
                             pushToNextSorter(nextSorter)...);
   configurationJson_["num-objects"] =
       NumNormalAndInternal::fromNormal(numObjects);
-  configurationJson_["has-all-permutations"] = true;
   writeConfiguration();
 }
 
@@ -2750,19 +2749,23 @@ nlohmann::json IndexImpl::recomputeStatistics(
                                  }));
 
   // The distinct subjects (objects) can be counted on any loaded permutation
-  // that starts with the subject (object).
+  // that starts with the subject (object). Add a task that counts into
+  // `counter` on the first loaded of the `permutations`, if there is one, and
+  // return that permutation (or `nullptr`).
+  auto addCounterTaskIfLoaded =
+      [this, &tasks, &getCounterTask](
+          size_t& counter,
+          const PermutationList& permutations) -> const Permutation* {
+    const Permutation* permutation = firstLoadedPermutation(permutations);
+    if (permutation) {
+      tasks.push_back(getCounterTask(counter, *permutation, ad_utility::noop));
+    }
+    return permutation;
+  };
   const Permutation* subjectPermutation =
-      firstLoadedPermutation({Permutation::SPO, Permutation::SOP});
+      addCounterTaskIfLoaded(numSubjects, {Permutation::SPO, Permutation::SOP});
   const Permutation* objectPermutation =
-      firstLoadedPermutation({Permutation::OSP, Permutation::OPS});
-  if (subjectPermutation) {
-    tasks.push_back(
-        getCounterTask(numSubjects, *subjectPermutation, ad_utility::noop));
-  }
-  if (objectPermutation) {
-    tasks.push_back(
-        getCounterTask(numObjects, *objectPermutation, ad_utility::noop));
-  }
+      addCounterTaskIfLoaded(numObjects, {Permutation::OSP, Permutation::OPS});
   ad_utility::runTasksInParallel(std::move(tasks));
   auto configuration = configurationJson_;
   configuration["num-triples"] =

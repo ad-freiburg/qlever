@@ -11,7 +11,6 @@
 #include "engine/ResponseJson.h"
 
 #include "CompilationInfo.h"
-#include "backports/algorithm.h"
 #include "backports/filesystem.h"
 #include "global/Constants.h"
 #include "util/StringUtils.h"

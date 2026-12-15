@@ -17,8 +17,10 @@
 namespace ad_utility::rowMajorSort {
 
 // The memory that `sortIdTable` (see `RowMajorSort.h`) works in: the key rows,
-// and the buffer for permuting the columns that are not keys, one column at a
-// time. See `bytesPerRow` for the memory per row of a table.
+// the second buffer that the parallel sample sort scatters the key rows into
+// (and that is afterwards used for permuting the columns that are not keys,
+// one column at a time), and the bucket indices of the sample sort. See
+// `bytesPerRow` for the memory per row of a table.
 //
 // The owner of such buffers reuses them for several sorts, because a freshly
 // allocated buffer of the size of a large table has to be faulted in page by
@@ -27,17 +29,19 @@ namespace ad_utility::rowMajorSort {
 // rest of its lifetime.
 struct Buffers {
   ReusableBuffer keys_;
-  ReusableBuffer columnBuffer_;
+  ReusableBuffer scratch_;
+  ReusableBuffer buckets_;
 
   // Free the memory of all the buffers.
   void release() {
     keys_.release();
-    columnBuffer_.release();
+    scratch_.release();
+    buckets_.release();
   }
 
   // Return the size of the memory that the buffers currently hold, in bytes.
   size_t numBytes() const {
-    return keys_.numBytes() + columnBuffer_.numBytes();
+    return keys_.numBytes() + scratch_.numBytes() + buckets_.numBytes();
   }
 };
 
