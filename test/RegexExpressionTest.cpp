@@ -9,23 +9,20 @@
 // which can be found in the `LICENSE` file at the root of the QLever project.
 
 #include <absl/strings/str_cat.h>
-#include <absl/strings/str_split.h>
 #include <gmock/gmock.h>
 
 #include <optional>
 #include <string>
 
 #include "./SparqlExpressionTestHelpers.h"
+#include "./util/FilterTestHelpers.h"
 #include "./util/GTestHelpers.h"
 #include "./util/TripleComponentTestHelpers.h"
-#include "engine/ExportQueryExecutionTrees.h"
-#include "engine/QueryPlanner.h"
 #include "engine/sparqlExpressions/LiteralExpression.h"
 #include "engine/sparqlExpressions/NaryExpression.h"
 #include "engine/sparqlExpressions/PrefixMatchExpression.h"
 #include "engine/sparqlExpressions/RegexExpression.h"
 #include "util/IndexTestHelpers.h"
-#include "util/ParsedQueryTestHelpers.h"
 #include "util/VariableToColumnMapTestHelpers.h"
 
 using namespace sparqlExpression;
@@ -662,32 +659,7 @@ TEST(RegexExpression, getEstimatesForFilterExpression) {
               hasEstimate(10000, 10000));
 }
 
-// Return the values of `?o` (as in the TSV format, sorted) for the query
-// `SELECT ?o { ?s <p> ?o FILTER(filter) }` on the `kg`.
-std::vector<std::string> filterObjects(const std::string& kg,
-                                       std::string_view filter) {
-  auto* qec = ad_utility::testing::getQec(kg);
-  auto cancellationHandle =
-      std::make_shared<ad_utility::CancellationHandle<>>();
-  auto query = ad_utility::testing::parseQuery(absl::StrCat(
-      "PREFIX ql: <http://qlever.cs.uni-freiburg.de/builtin-functions/> "
-      "SELECT ?o WHERE { ?s <p> ?o FILTER(",
-      filter, ") }"));
-  auto tree = QueryPlanner{qec, cancellationHandle}.createExecutionTree(query);
-  ad_utility::Timer timer{ad_utility::Timer::Started};
-  std::string tsv;
-  for (const auto& block : ExportQueryExecutionTrees::computeResult(
-           query, *tree, ad_utility::MediaType::tsv, timer,
-           std::move(cancellationHandle))) {
-    tsv += block;
-  }
-  // Drop the header and the empty string after the last newline.
-  std::vector<std::string> rows = absl::StrSplit(tsv, '\n');
-  AD_CORRECTNESS_CHECK(rows.size() >= 2);
-  std::vector<std::string> objects(rows.begin() + 1, rows.end() - 1);
-  ql::ranges::sort(objects);
-  return objects;
-}
+using ad_utility::testing::filterObjects;
 
 // Test prefixes for which the prefix range of the vocabulary needs special
 // care, both for the rejection via the `Id` and for the prefiltering:
