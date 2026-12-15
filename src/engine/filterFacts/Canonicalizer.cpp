@@ -9,6 +9,7 @@
 
 #include "engine/filterFacts/Canonicalizer.h"
 
+#include "engine/sparqlExpressions/NaryExpression.h"
 #include "engine/sparqlExpressions/QueryRewriteExpressionHelpers.h"
 #include "engine/sparqlExpressions/RelationalExpressions.h"
 #include "engine/sparqlExpressions/SparqlExpression.h"
@@ -156,34 +157,118 @@ const SparqlExpression& resolve(const SparqlExpression& expression,
   return expression;
 }
 
-// Return the single value of `variable` from `defs` (from `VALUES` or a `BIND`
-// of a constant), and `std::nullopt` if it has none or several.
-std::optional<TripleComponent> getConstant(const Variable& variable,
-                                           const Definitions& defs) {
+// Return the values of `variable` in `defs` (from `VALUES` or a `BIND` of a
+// constant), and `std::nullopt` if it has none.
+std::optional<std::vector<TripleComponent>> getConstants(
+    const Variable& variable, const Definitions& defs) {
   auto it = defs.constants_.find(variable);
-  if (it == defs.constants_.end() || it->second.size() != 1) {
+  if (it == defs.constants_.end() || it->second.empty()) {
     return std::nullopt;
   }
-  return it->second.front();
+  return it->second;
 }
 
-// Return the value of `expression` if it is a number (an `Int` or `Double`
-// `Id`, e.g. `500` or `0.5`) or a variable with a single number in `defs`, and
-// `std::nullopt` otherwise (e.g. for the string "500").
-std::optional<double> getNumber(const SparqlExpression& expression,
-                                const Definitions& defs) {
+// Return the possible values of `expression` if it is a constant or a variable
+// with values in `defs`, and `std::nullopt` otherwise.
+std::optional<std::vector<TripleComponent>> getConstants(
+    const SparqlExpression& expression, const Definitions& defs) {
   const auto& resolved = resolve(expression, defs);
-  auto variable = resolved.getVariableOrNullopt();
-  auto constant = variable.has_value() ? getConstant(variable.value(), defs)
-                                       : resolved.getConstantValue();
-  return constant.has_value() ? constant->getNumber() : std::nullopt;
+  if (auto variable = resolved.getVariableOrNullopt()) {
+    return getConstants(variable.value(), defs);
+  }
+  if (auto constant = resolved.getConstantValue()) {
+    return std::vector{std::move(constant).value()};
+  }
+  return std::nullopt;
+}
+
+// Return the possible values of `expression` if it is a number (an `Int` or
+// `Double` `Id`, e.g. `500` or `0.5`) or a variable with only numbers in
+// `defs`, and `std::nullopt` otherwise (e.g. for the string "500").
+std::optional<std::vector<double>> getNumbers(
+    const SparqlExpression& expression, const Definitions& defs) {
+  auto constants = getConstants(expression, defs);
+  if (!constants.has_value()) {
+    return std::nullopt;
+  }
+  std::vector<double> numbers;
+  for (const auto& constant : constants.value()) {
+    auto number = constant.getNumber();
+    if (!number.has_value()) {
+      return std::nullopt;
+    }
+    numbers.push_back(number.value());
+  }
+  return numbers;
+}
+
+// Return the canonical form of `LANG(?x) = c`, `c = LANG(?x)`,
+// `LANG(?x) IN (c1, c2, ...)` and `||` of such comparisons for the same `?x`,
+// and `std::nullopt` for every other expression.
+std::optional<LangEquals> toLangEquals(const SparqlExpression& expression,
+                                       const Definitions& defs) {
+  using namespace sparqlExpression;
+  auto children = expression.children();
+
+  // Merge the constants of the two sides of `||` (`LANG(?x) = "en" ||
+  // LANG(?x) = "de"` is `LANG(?x) IN ("en", "de")`).
+  if (isOrExpression(expression)) {
+    auto left = toLangEquals(*children[0], defs);
+    auto right = toLangEquals(*children[1], defs);
+    if (!left.has_value() || !right.has_value() || left->var_ != right->var_) {
+      return std::nullopt;
+    }
+    ql::ranges::move(right->rhs_, std::back_inserter(left->rhs_));
+    left->exact_ = left->exact_ && right->exact_;
+    return left;
+  }
+
+  // Find `LANG(?x)` and the operands that it is compared with.
+  auto getLangVariable = [&defs](const SparqlExpression& operand) {
+    return getVariableFromLangExpression(&resolve(operand, defs));
+  };
+  bool isEqual = dynamic_cast<const EqualExpression*>(&expression);
+  if (!isEqual && !dynamic_cast<const InExpression*>(&expression)) {
+    return std::nullopt;
+  }
+  auto variable = getLangVariable(*children[0]);
+  auto constants = children.subspan(1);
+  if (isEqual && !variable.has_value()) {
+    variable = getLangVariable(*children[1]);
+    constants = children.first(1);
+  }
+  if (!variable.has_value()) {
+    return std::nullopt;
+  }
+
+  // Collect the values of these operands. The comparison is not exact if an
+  // operand has different values in different rows.
+  LangEquals result{variable.value(), {}};
+  for (const auto& constant : constants) {
+    auto values = getConstants(*constant, defs);
+    if (!values.has_value()) {
+      return std::nullopt;
+    }
+    result.exact_ =
+        result.exact_ &&
+        ql::ranges::all_of(values.value(), [&values](const auto& value) {
+          return value == values->front();
+        });
+    ql::ranges::move(values.value(), std::back_inserter(result.rhs_));
+  }
+  return result;
 }
 
 // Return the canonical form of a single conjunct: `distance < number` and
-// `distance <= number` become a `DistanceComparison`, everything else is
+// `distance <= number` become a `DistanceComparison`, a comparison of
+// `LANG(?x)` with constants becomes a `LangEquals`, everything else is
 // `Opaque`.
-std::variant<DistanceComparison, Opaque> toCanonicalForm(
+std::variant<DistanceComparison, LangEquals, Opaque> toCanonicalForm(
     const SparqlExpression& expression, const Definitions& defs) {
+  if (auto langEquals = toLangEquals(expression, defs)) {
+    return std::move(langEquals).value();
+  }
+
   // Match `distance op number` for a distance in a unit of length, return
   // `Opaque` for every other expression.
   auto op = sparqlExpression::getComparison(expression);
@@ -192,9 +277,9 @@ std::variant<DistanceComparison, Opaque> toCanonicalForm(
   }
   auto call = sparqlExpression::getGeoDistanceExpressionParameters(
       resolve(*expression.children()[0], defs));
-  auto number = getNumber(*expression.children()[1], defs);
+  auto numbers = getNumbers(*expression.children()[1], defs);
   if (!call.has_value() || !ad_utility::detail::isLengthUnit(call->unit_) ||
-      !number.has_value()) {
+      !numbers.has_value() || numbers->size() != 1) {
     return Opaque{};
   }
 
@@ -203,11 +288,12 @@ std::variant<DistanceComparison, Opaque> toCanonicalForm(
   // NOTE: A number in meters is not converted to kilometers and back (which may
   // change it). For the other units, the conversion is exact only up to the
   // rounding of the conversion factor.
-  double meters = call->unit_ == UnitOfMeasurement::METERS
-                      ? number.value()
-                      : ad_utility::detail::valueInUnitToKilometer(
-                            number.value(), call->unit_) *
-                            1000;
+  double number = numbers->front();
+  double meters =
+      call->unit_ == UnitOfMeasurement::METERS
+          ? number
+          : ad_utility::detail::valueInUnitToKilometer(number, call->unit_) *
+                1000;
   return DistanceComparison{Distance{call->left_, call->right_}, op.value(),
                             meters};
 }

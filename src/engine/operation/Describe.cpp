@@ -10,6 +10,7 @@
 #include "engine/operation/ExplicitIdTableOperation.h"
 #include "engine/operation/IndexScan.h"
 #include "engine/operation/Join.h"
+#include "index/IndexImpl.h"
 #include "index/TripleComponentConversions.h"
 #include "util/ChunkedForLoop.h"
 
@@ -96,9 +97,10 @@ qlm::vector<ColumnIndex> Describe::resultSortedOn() const {
 VariableToColumnMap Describe::computeVariableToColumnMap() const {
   using V = Variable;
   auto col = makeAlwaysDefinedColumn;
-  return {{V("?subject"), col(0)},
-          {V("?predicate"), col(1)},
-          {V("?object"), col(2)}};
+  return VariableToColumnMap{{{V("?subject"), col(0)},
+                              {V("?predicate"), col(1)},
+                              {V("?object"), col(2)}},
+                             allocator()};
 }
 
 // A helper function for the recursive BFS. Return those `Id`s from `input` (an
@@ -159,6 +161,14 @@ void Describe::recursivelyAddBlankNodes(
                            std::move(newBlankNodes));
 }
 
+namespace {
+// The permutations from which `DESCRIBE` reads the triples of the described
+// resources, in the order of preference.
+IndexImpl::PermutationList subjectPermutations() {
+  return {Permutation::SPO, Permutation::SOP};
+}
+}  // namespace
+
 // _____________________________________________________________________________
 IdTable Describe::makeAndExecuteJoinWithFullIndex(
     IdTable input, LocalVocab& localVocab) const {
@@ -174,14 +184,20 @@ IdTable Describe::makeAndExecuteJoinWithFullIndex(
   auto valuesOp = ad_utility::makeExecutionTree<ExplicitIdTableOperation>(
       getExecutionContext(), makeShared<IdTable>(std::move(input)),
       VariableToColumnMap{
-          {subjectVar,
-           ColumnIndexAndTypeInfo{0, ColumnIndexAndTypeInfo::AlwaysDefined}}},
+          {{subjectVar,
+            ColumnIndexAndTypeInfo{0, ColumnIndexAndTypeInfo::AlwaysDefined}}},
+          allocator()},
       qlm::vector<ColumnIndex>{allocator()}, LocalVocab{allocator()},
       absl::StrCat("INTERNAL DESCRIBE ", uniqueCounter++));
   SparqlTripleSimple triple{subjectVar, V{"?predicate"}, V{"?object"}};
   auto activeGraphs = describe_.datasetClauses_.activeDefaultGraphs();
+  // The scan has to be sorted by the subject (see `computeResult`).
+  auto scanPermutation = getIndex()
+                             .getImpl()
+                             .getFirstLoadedPermutation(subjectPermutations())
+                             .permutation();
   auto indexScan = ad_utility::makeExecutionTree<IndexScan>(
-      getExecutionContext(), Permutation::SPO, triple,
+      getExecutionContext(), scanPermutation, triple,
       activeGraphs.has_value()
           ? IndexScan::Graphs::Whitelist(std::move(activeGraphs).value())
           : IndexScan::Graphs::All());
@@ -251,6 +267,15 @@ IdTable Describe::getIdsToDescribe(const Result& result,
 
 // _____________________________________________________________________________
 Result Describe::computeResult([[maybe_unused]] bool requestLaziness) {
+  // The triples of the described resources are read from a permutation that
+  // starts with the subject. With any other permutation, the complete index
+  // would have to be sorted by the subject, which is prohibitively expensive.
+  if (getIndex().getImpl().firstLoadedPermutation(subjectPermutations()) ==
+      nullptr) {
+    throw std::runtime_error{
+        "DESCRIBE is not supported for an index without a permutation that "
+        "starts with the subject (SPO or SOP)."};
+  }
   LocalVocab localVocab{allocator()};
   // Compute the results of the WHERE clause and extract the `Id`s to describe.
   //

@@ -1053,11 +1053,18 @@ struct BlockZipperJoinImplCRTP {
 
   // Combine all elements from all blocks on the left with all elements from all
   // blocks on the right and add them to the result.
-  template <bool reversed = false>
   void addCartesianProduct(const LeftBlocks& blocksLeft,
                            const RightBlocks& blocksRight) {
-    static_cast<Derived*>(this)->template addCartesianProductImpl<reversed>(
-        blocksLeft, blocksRight);
+    static_cast<Derived*>(this)->addCartesianProductImpl(blocksLeft,
+                                                         blocksRight);
+  }
+
+  // Report that the left rows from all previous calls to `addCartesianProduct`
+  // get no more partners, because all their partners have been passed already.
+  // The derived class may then finalize these rows, see
+  // `BlockZipperJoinImplForSpecialOptionalJoin::finishPreviousLeftRowsImpl`.
+  void finishPreviousLeftRows() {
+    static_cast<Derived*>(this)->finishPreviousLeftRowsImpl();
   }
 
   // Handle non-matching rows from the left side for an optional join or a minus
@@ -1366,6 +1373,11 @@ struct BlockZipperJoinImplCRTP {
                           equalToCurrentElRight);
       addAll<DoOptionalJoinOrMinus>(equalToCurrentElLeft,
                                     equalToCurrentElRight);
+      // Unless more blocks from the right are missing, the left rows were just
+      // joined with all their partners.
+      if (blockStatus != BlockStatus::rightMissing) {
+        finishPreviousLeftRows();
+      }
       switch (blockStatus) {
         case BlockStatus::allFilled:
           removeEqualToCurrentEl(currentBlocksLeft, currentEl);
@@ -1379,8 +1391,8 @@ struct BlockZipperJoinImplCRTP {
           sideHasMoreElementsEqualToCurrentEl =
               getNextBlocks(equalToCurrentElLeft, leftSide_);
           break;
-        default:
-          AD_FAIL();
+        default:      // LCOV_EXCL_LINE
+          AD_FAIL();  // LCOV_EXCL_LINE
       }
     }
     // Handle the case where status `leftMissing`/`rightMissing` turned into
@@ -1390,6 +1402,10 @@ struct BlockZipperJoinImplCRTP {
     AD_CORRECTNESS_CHECK(blockStatus == BlockStatus::allFilled);
     joinWithUndefBlocks(blockStatus, equalToCurrentElLeft,
                         equalToCurrentElRight);
+    // Flush the rows that were just added (they refer to the current blocks,
+    // which are deleted before the next automatic `flush`).
+    compatibleRowAction_.flush();
+    finishPreviousLeftRows();
     if (!currentBlocksLeft.empty()) {
       removeEqualToCurrentEl(currentBlocksLeft, currentEl);
     }
@@ -1426,48 +1442,81 @@ struct BlockZipperJoinImplCRTP {
     compatibleRowAction_.flush();
   }
 
-  // Consume all remaining blocks from one side and add the Cartesian product of
-  // those blocks with the undef blocks from the other side.
-  // `reverse` is used to determine if the left or right side is consumed.
-  template <bool reversed, Side S, Blocks B>
-  void consumeRemainingBlocks(S& side, const B& undefBlocks) {
-    while (side.it_ != side.end_) {
-      const auto& lBlock = *side.it_;
-      for (const auto& rBlock : undefBlocks) {
-        if constexpr (reversed) {
-          compatibleRowAction_.setInput(rBlock.fullBlock(), lBlock);
-        } else {
-          compatibleRowAction_.setInput(lBlock, rBlock.fullBlock());
+  // Add all pairs of the rows `[beginRowIdx, endRowIdx)` of the `block` with
+  // all rows of the `undefBlocks` from the other side, such that the result
+  // stays sorted. If `blockIsLeft` is true, the `block` is from the left input,
+  // otherwise from the right input.
+  //
+  // NOTE: Each row is paired with all undef blocks before the next row. With a
+  // single undef block (the common case), the input is set only once, so all
+  // pairs of the `block` are flushed together. With more than one undef block,
+  // this needs one `setInput` (and therefore one `flush`) per row and undef
+  // block, which the main loop needs for every row anyway (see
+  // `findUndefValues`).
+  template <bool blockIsLeft, typename Block, Blocks B>
+  void addPairsWithUndefBlocks(const Block& block, size_t beginRowIdx,
+                               size_t endRowIdx, const B& undefBlocks) {
+    // Set the `block` and the `undefBlock` as the inputs of the row adder, each
+    // on its side.
+    auto setInput = [&](const auto& undefBlock) {
+      if constexpr (blockIsLeft) {
+        compatibleRowAction_.setInput(block, undefBlock.fullBlock());
+      } else {
+        compatibleRowAction_.setInput(undefBlock.fullBlock(), block);
+      }
+    };
+    const bool hasSingleUndefBlock = undefBlocks.size() == 1;
+    if (hasSingleUndefBlock) {
+      setInput(undefBlocks.front());
+    }
+    for (size_t rowIdx : ql::views::iota(beginRowIdx, endRowIdx)) {
+      auto row = ql::views::iota(rowIdx, rowIdx + 1);
+      for (const auto& undefBlock : undefBlocks) {
+        if (!hasSingleUndefBlock) {
+          setInput(undefBlock);
         }
-        for (size_t i : ad_utility::integerRange(lBlock.size())) {
-          for (size_t j : rBlock.getIndexRange()) {
-            if constexpr (reversed) {
-              compatibleRowAction_.addRow(j, i);
-            } else {
-              compatibleRowAction_.addRow(i, j);
-            }
-          }
+        if constexpr (blockIsLeft) {
+          compatibleRowAction_.addRows(row, undefBlock.getIndexRange());
+        } else {
+          compatibleRowAction_.addRows(undefBlock.getIndexRange(), row);
         }
       }
-      compatibleRowAction_.flush();
-      ++side.it_;
+    }
+    // The added rows refer to the `block`, which might be deleted before the
+    // next call to `flush`.
+    compatibleRowAction_.flush();
+  }
+
+  // Add all pairs of the remaining rows from the `side` (its current blocks
+  // and all blocks that have not been read yet) with all rows of the
+  // `undefBlocks` from the other side, and consume the `side`. If `sideIsLeft`
+  // is true, the `side` is the left input, otherwise the right input.
+  // Without `undefBlocks`, the `side` is not consumed: for an optional join,
+  // the remaining rows from the left are then added by `fillWithAllFromLeft`.
+  template <bool sideIsLeft, Side S, Blocks B>
+  void consumeRemainingBlocks(S& side, const B& undefBlocks) {
+    if (undefBlocks.empty()) {
+      return;
+    }
+    for (const auto& block : side.currentBlocks_) {
+      auto [beginRowIdx, endRowIdx] = block.getIndices();
+      addPairsWithUndefBlocks<sideIsLeft>(block.fullBlock(), beginRowIdx,
+                                          endRowIdx, undefBlocks);
+    }
+    for (; side.it_ != side.end_; ++side.it_) {
+      const auto& block = *side.it_;
+      addPairsWithUndefBlocks<sideIsLeft>(block, 0, block.size(), undefBlocks);
     }
   }
 
-  // If one of the sides is exhausted and has no values to match the pairs
-  // left, we need to pair the remaining values with the undef values we have
-  // left.
+  // Add all pairs of the remaining rows from the side that is not yet exhausted
+  // with all rows of the undef blocks from the other side.
   void addRemainingUndefPairs() {
     if constexpr (potentiallyHasUndef) {
-      addCartesianProduct<false>(leftSide_.currentBlocks_,
-                                 rightSide_.undefBlocks_);
-      consumeRemainingBlocks<false>(leftSide_, rightSide_.undefBlocks_);
-
-      addCartesianProduct<true>(leftSide_.undefBlocks_,
-                                rightSide_.currentBlocks_);
-      consumeRemainingBlocks<true>(rightSide_, leftSide_.undefBlocks_);
-
-      compatibleRowAction_.flush();
+      // One of the sides is exhausted, so at most one of the following two
+      // calls has remaining rows to pair.
+      consumeRemainingBlocks<true>(leftSide_, rightSide_.undefBlocks_);
+      consumeRemainingBlocks<false>(rightSide_, leftSide_.undefBlocks_);
     }
   }
 
@@ -1526,6 +1575,10 @@ struct BlockZipperJoinImplCRTP {
       findFirstBlockWithoutUndef(leftSide_);
       findFirstBlockWithoutUndef(rightSide_);
       addCartesianProduct(leftSide_.undefBlocks_, rightSide_.undefBlocks_);
+      // The added rows refer to the undef blocks. If both sides only contain
+      // UNDEF values, nothing else is added, and the undef blocks are deleted
+      // before the caller calls `flush`.
+      compatibleRowAction_.flush();
       // Handle case where the left has undef values in optional join, but the
       // right doesn't contain any values.
       if (doOptionalJoin && rightSide_.undefBlocks_.empty() &&
@@ -1624,34 +1677,20 @@ struct BlockZipperJoinImpl
   // Inherit constructors from the base class.
   using Base::Base;
 
+  // Implement the `finishPreviousLeftRows` customization point. All rows are
+  // already added in `addCartesianProductImpl`, so there is nothing to do.
+  void finishPreviousLeftRowsImpl() {}
+
   // Implement the `addCartesianProduct` customization point with the default
-  // behavior. If `reversed` is false, we assume that the Cartesian product is
-  // added not by matching iterating over the right side for every row of the
-  // left side, but by matching iterating over the left side for every row of
-  // the right side.
-  template <bool reversed>
+  // behavior.
   void addCartesianProductImpl(const LeftBlocks& blocksLeft,
                                const RightBlocks& blocksRight) {
-    auto setInput = [this](const auto& lBlock, const auto& rBlock) {
+    for (const auto& [lBlock, rBlock] :
+         ::ranges::views::cartesian_product(blocksLeft, blocksRight)) {
       this->compatibleRowAction_.setInput(lBlock.fullBlock(),
                                           rBlock.fullBlock());
-    };
-    if constexpr (reversed) {
-      for (const auto& [rBlock, lBlock] :
-           ::ranges::views::cartesian_product(blocksRight, blocksLeft)) {
-        setInput(lBlock, rBlock);
-        for (const auto& [j, i] : ::ranges::views::cartesian_product(
-                 rBlock.getIndexRange(), lBlock.getIndexRange())) {
-          this->compatibleRowAction_.addRow(i, j);
-        }
-      }
-    } else {
-      for (const auto& [lBlock, rBlock] :
-           ::ranges::views::cartesian_product(blocksLeft, blocksRight)) {
-        setInput(lBlock, rBlock);
-        this->compatibleRowAction_.addRows(lBlock.getIndexRange(),
-                                           rBlock.getIndexRange());
-      }
+      this->compatibleRowAction_.addRows(lBlock.getIndexRange(),
+                                         rBlock.getIndexRange());
     }
   }
 
@@ -1716,6 +1755,14 @@ struct BlockZipperJoinImplForSpecialOptionalJoin
   // Store the number of join columns.
   NumJoinColumnsT numJoinColumns_;
 
+  // The right blocks with the current values in all but the last join column
+  // may be passed to `addCartesianProductImpl` in several parts, each time with
+  // the same left blocks. Until `finishPreviousLeftRowsImpl` is called, store
+  // the copy of these left blocks and which of their rows have already been
+  // added to the result (with a partner or without one).
+  std::optional<IdTableAndFirstCols<1, IdTable>> leftTable_;
+  std::vector<bool> leftRowIsAdded_;
+
   // Constructor that accepts numJoinColumns as a templated parameter.
   // This allows passing either std::integral_constant<size_t, N> for
   // compile-time optimization or plain size_t for runtime flexibility.
@@ -1735,10 +1782,8 @@ struct BlockZipperJoinImplForSpecialOptionalJoin
   // single IdTable-like thing.
   // TODO<joka921> mitigate this requirement, or at least assess how expensive
   // it is.
-  template <bool reversed>
   void addCartesianProductImpl(const LeftBlocks& blocksLeft,
                                const RightBlocks& blocksRight) {
-    static_assert(!reversed, "Not implemented.");
     auto isEmpty = [](const auto& side) {
       return side.empty() || side.front().fullBlock().empty();
     };
@@ -1782,13 +1827,22 @@ struct BlockZipperJoinImplForSpecialOptionalJoin
       // `getFirstCols` interface.
       return makeIdTableAndFirstCols<1>(std::move(table), std::move(vocab));
     };
-    auto leftTable = materializeBlocksAsTable(blocksLeft);
     auto rightTable = materializeBlocksAsTable(blocksRight);
+    // If the right table is empty, the base class has already added the left
+    // rows without a partner, so they must not be stored below.
+    if (rightTable.empty()) {
+      return;
+    }
+    if (!leftTable_.has_value()) {
+      leftTable_.emplace(materializeBlocksAsTable(blocksLeft));
+      leftRowIsAdded_.assign(leftTable_->size(), false);
+    }
+    const auto& leftTable = leftTable_.value();
 
-    // If either table is empty, we don't have to do anything (same as above).
+    // If the left table is empty, we don't have to do anything (same as above).
     // TODO<joka921> Check if this case can happen at all, or whether we can
     // simply put an assertion here.
-    if (leftTable.empty() || rightTable.empty()) {
+    if (leftTable.empty()) {
       return;
     }
 
@@ -1805,6 +1859,7 @@ struct BlockZipperJoinImplForSpecialOptionalJoin
                                                     const auto& itR) {
       size_t leftIdx = itL - begL;
       size_t rightIdx = itR - begR;
+      leftRowIsAdded_[leftIdx] = true;
       // Call the row adder with the full rows.
       this->compatibleRowAction_.addRow(leftIdx, rightIdx);
     };
@@ -1816,8 +1871,17 @@ struct BlockZipperJoinImplForSpecialOptionalJoin
       return ad_utility::IteratorRange{lastColLeft.begin(), endOfUndef};
     };
 
-    auto notFoundAction = [this, begL = lastColLeft.begin()](const auto& it) {
+    // A left row without a partner in this part of the right blocks may still
+    // get one in a later part, unless its value is less than the largest value
+    // in this part. Otherwise it is added in `finishPreviousLeftRowsImpl`, so
+    // the result stays sorted.
+    auto notFoundAction = [this, begL = lastColLeft.begin(),
+                           largestRight = lastColRight.back()](const auto& it) {
       size_t leftIdx = it - begL;
+      if (leftRowIsAdded_[leftIdx] || !(*it < largestRight)) {
+        return;
+      }
+      leftRowIsAdded_[leftIdx] = true;
       this->compatibleRowAction_.addOptionalRow(leftIdx);
     };
 
@@ -1828,6 +1892,28 @@ struct BlockZipperJoinImplForSpecialOptionalJoin
     AD_EXPENSIVE_CHECK(res == 0);
 
     this->compatibleRowAction_.flush();
+  }
+
+  // Implement the `finishPreviousLeftRows` customization point: Add the stored
+  // left rows that got no partner in any part of the right blocks. Their value
+  // in the last join column is larger than all the right values, so adding
+  // them after all other rows for the current value keeps the result sorted.
+  void finishPreviousLeftRowsImpl() {
+    if (!leftTable_.has_value()) {
+      return;
+    }
+    if (ql::ranges::find(leftRowIsAdded_, false) != leftRowIsAdded_.end()) {
+      auto& rowAction = this->compatibleRowAction_;
+      rowAction.setOnlyLeftInputForOptionalJoin(leftTable_.value());
+      for (size_t i : ad_utility::integerRange(leftTable_->size())) {
+        if (!leftRowIsAdded_[i]) {
+          rowAction.addOptionalRow(i);
+        }
+      }
+      // The rows refer to `leftTable_`, which is deleted below.
+      rowAction.flush();
+    }
+    leftTable_.reset();
   }
 
   // Implement joinSubranges customization point by forwarding to
@@ -1894,6 +1980,8 @@ void specialOptionalJoinForBlocks(LeftBlocks&& leftBlocks,
            CompareAllButLast{static_cast<size_t>(numJoinColumns)},
            compatibleRowAction};
   impl.template runJoin<JoinType::OPTIONAL>();
+  // All stored left rows have been added by `finishPreviousLeftRows`.
+  AD_CORRECTNESS_CHECK(!impl.leftTable_.has_value());
 }
 
 /**

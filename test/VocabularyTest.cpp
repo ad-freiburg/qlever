@@ -287,6 +287,40 @@ TEST(Vocabulary, PrefixFilter) {
   ad_utility::deleteFile(filename);
 }
 
+// Test the prefix range of a prefix whose sort key ends with the byte `0xFF`
+// (see `LocaleManagerBase::SortKey::upperBoundOfExtensionsOrNullopt`).
+TEST(Vocabulary, PrefixFilterSortKeyEndsWithMaxByte) {
+  RdfsVocabulary vocabulary;
+  ad_utility::HashSet<string> words{"\"abc\"", "\"ቻ\"", "\"ቻይና\"", "\"ቻድ\"@am",
+                                    "\"ቼ\""};
+  auto filename = gtestCurrentTestName();
+  absl::Cleanup cleanup{[filename]() { ad_utility::deleteFile(filename); }};
+  vocabulary.createFromSet(words, filename);
+  RdfsVocabulary::PrefixRanges expectedRanges{
+      {std::pair{VocabIndex::make(1u), VocabIndex::make(4u)}}};
+  EXPECT_EQ(vocabulary.prefixRanges("\"ቻ"), expectedRanges);
+}
+
+// Test the same for the `TextVocabulary`, and that a prefix with an empty
+// sort key matches all words.
+TEST(VocabularyTest, getIdRangeForFullTextPrefixSortKeyEndsWithMaxByte) {
+  TextVocabulary v;
+  v.setLocale("en", "US", true);
+  ad_utility::HashSet<string> words{"abc", "ቻ", "ቻይና", "ቻድ", "ቼ"};
+  auto filename = gtestCurrentTestName();
+  absl::Cleanup cleanup{[filename]() { ad_utility::deleteFile(filename); }};
+  v.createFromSet(words, filename);
+  auto range = v.getIdRangeForFullTextPrefix("ቻ*");
+  ASSERT_TRUE(range.has_value());
+  EXPECT_EQ(range.value().first().get(), 1u);
+  EXPECT_EQ(range.value().last().get(), 3u);
+  // The sort key of "-" is empty, because punctuation is ignored.
+  range = v.getIdRangeForFullTextPrefix("-*");
+  ASSERT_TRUE(range.has_value());
+  EXPECT_EQ(range.value().first().get(), 0u);
+  EXPECT_EQ(range.value().last().get(), 4u);
+}
+
 // _____________________________________________________________________________
 TEST(Vocabulary, IsGeoInfoAvailable) {
   using ad_utility::VocabularyType;

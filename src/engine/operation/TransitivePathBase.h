@@ -15,6 +15,7 @@
 #include "backports/functional.h"
 #include "engine/QueryExecutionTree.h"
 #include "engine/operation/Operation.h"
+#include "index/TripleComponentConversions.h"
 #include "util/ContainersWithAllocator.h"
 
 using TreeAndCol = std::pair<std::shared_ptr<QueryExecutionTree>, size_t>;
@@ -38,8 +39,10 @@ struct TransitivePathSide {
 
   qlm::string getCacheKey(const qlm::Allocator<char>& allocator) const {
     qlm::ostringstream os{allocator};
+    // Write a fixed value with `toCacheKey`, so that different values always
+    // give different cache keys.
     if (!isVariable()) {
-      os << "Value " << value_;
+      os << "Value " << toCacheKey(value_);
     }
 
     os << ", subColumn: " << subCol_ << "to " << outputCol_;
@@ -151,7 +154,7 @@ class TransitivePathBase : public Operation {
   size_t resultWidth_ = 2;
   size_t minDist_;
   size_t maxDist_;
-  VariableToColumnMap variableColumns_;
+  VariableToColumnMap variableColumns_{allocator()};
   // Indicate that the variable is only bound because the path is empty, not
   // because `bindSides` was called. This means that it is bound to a
   // full scan of all subjects and objects in the knowledge graph, but can be
@@ -206,6 +209,14 @@ class TransitivePathBase : public Operation {
 
  protected:
   qlm::string getCacheKeyImpl() const override;
+
+  // Throw if the hull computation that starts at the `startSide` requires an
+  // `EmptyPath` (to match paths of length zero), but the index lacks the
+  // permutations that it requires (e.g. an index with only PSO and POS, see
+  // `EmptyPath::hasSubjectAndObjectPermutations`). Called at the beginning of
+  // `computeResult`, so that a query plan that is never executed doesn't fail.
+  void throwIfEmptyPathCannotBeComputed(
+      const TransitivePathSide& startSide) const;
 
   /**
    * @brief Decide on which transitive path side the hull computation should
@@ -378,7 +389,7 @@ class TransitivePathBase : public Operation {
  public:
   VariableToColumnMap computeVariableToColumnMap() const override;
 
-  bool columnOriginatesFromGraphOrUndef(
+  bool columnContainsOnlyKnowledgeGraphNodes(
       const Variable& variable) const override;
 
   // Return a set of subtrees that can be used alternatively when the left or

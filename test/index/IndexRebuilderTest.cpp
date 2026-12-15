@@ -18,7 +18,6 @@
 #include <chrono>
 #include <fstream>
 #include <future>
-#include <iterator>
 #include <memory>
 #include <numeric>
 #include <optional>
@@ -71,14 +70,6 @@ using namespace std::string_literals;
 namespace {
 auto V = ad_utility::testing::VocabId;
 auto B = ad_utility::testing::BlankNodeId;
-
-// Read a file into a buffer.
-std::vector<char> fileToBuffer(const std::string& filename) {
-  std::ifstream f{filename, std::ios::binary};
-  EXPECT_TRUE(f.is_open()) << "Could not open file " << filename;
-  return std::vector(std::istreambuf_iterator<char>(f),
-                     std::istreambuf_iterator<char>());
-}
 
 // Select the correct suffixes.
 std::vector<std::string> getVocabSuffixesForType(
@@ -140,9 +131,9 @@ TEST(IndexRebuilder, materializeEmptyLocalVocab) {
   EXPECT_THAT(localVocabMapping, ::testing::UnorderedElementsAre());
 
   for (const auto& suffix : getVocabSuffixesForType(type.value())) {
-    EXPECT_EQ(
-        fileToBuffer("materializeEmptyLocalVocab"s + VOCAB_SUFFIX + suffix),
-        fileToBuffer(vocabFileName + suffix));
+    EXPECT_EQ(qlever::util::readBinaryFile("materializeEmptyLocalVocab"s +
+                                           VOCAB_SUFFIX + suffix),
+              qlever::util::readBinaryFile(vocabFileName + suffix));
   }
 }
 
@@ -471,10 +462,12 @@ TEST(IndexRebuilder, readIndexAndRemap) {
       ADDITIONAL_COLUMN_GRAPH_ID, ADDITIONAL_COLUMN_INDEX_SUBJECT_PATTERN,
       ADDITIONAL_COLUMN_INDEX_OBJECT_PATTERN};
 
-  auto range = readIndexAndRemap(
-      permutation, blockMetadataRanges, state, localVocabMapping,
-      insertionPositions, blankNodeBlocks, minBlankNodeIndex,
-      cancellationHandle, additionalColumns, executor());
+  RemappingContext context{
+      state,           localVocabMapping, insertionPositions,
+      blankNodeBlocks, minBlankNodeIndex, cancellationHandle,
+      executor()};
+  auto range = context.readIndexAndRemap(permutation, blockMetadataRanges,
+                                         additionalColumns);
 
   std::vector<IdTableStatic<0>> idTables = ::ranges::to<std::vector>(
       ql::views::transform(range, ad_utility::staticCast<IdTableStatic<0>&&>));
@@ -573,11 +566,12 @@ TEST(IndexRebuilder, createPermutationWriterTask) {
   ad_utility::HashMap<Id::T, Id> localVocabMapping;
   std::vector<VocabIndex> insertionPositions;
   std::vector<uint64_t> blankNodeBlocks;
+  RemappingContext context{
+      state, localVocabMapping,  insertionPositions, blankNodeBlocks,
+      1,     cancellationHandle, executor()};
   auto task = createPermutationWriterTask(
       newIndex, index.getImpl().getPermutation(Permutation::Enum::PSO),
-      index.getImpl().getPermutation(Permutation::Enum::POS), false, state,
-      localVocabMapping, insertionPositions, blankNodeBlocks, 1,
-      cancellationHandle, executor());
+      index.getImpl().getPermutation(Permutation::Enum::POS), false, context);
 
   // Assert nothing has happened yet
   for (std::string_view suffix : suffixes) {
@@ -599,8 +593,8 @@ TEST(IndexRebuilder, createPermutationWriterTask) {
   threadPool.join();
   for (std::string_view suffix : suffixes) {
     EXPECT_TRUE(ql::filesystem::exists(prefix + suffix));
-    EXPECT_EQ(fileToBuffer(index.getOnDiskBase() + suffix),
-              fileToBuffer(prefix + suffix));
+    EXPECT_EQ(qlever::util::readBinaryFile(index.getOnDiskBase() + suffix),
+              qlever::util::readBinaryFile(prefix + suffix));
   }
 }
 
@@ -683,8 +677,7 @@ TEST(IndexRebuilder, materializeToIndex) {
       // progress line (with a percentage and an average speed) to the rebuild's
       // log file.
       {
-        auto logStream = ad_utility::makeIfstream(logFile);
-        std::string logContent{std::istreambuf_iterator<char>{logStream}, {}};
+        auto logContent = qlever::util::readBinaryFile<std::string>(logFile);
         using ::testing::HasSubstr;
         EXPECT_THAT(logContent, HasSubstr("Writing new vocabulary (merging "
                                           "existing and new words) ..."));
@@ -734,10 +727,22 @@ TEST(IndexRebuilder, materializeToIndex) {
       EXPECT_EQ(newIndex.numDistinctPredicates().normal, 3);
       EXPECT_EQ(newIndex.numDistinctPredicates().internal, usePatterns ? 1 : 0);
       if (newIndex.loadAllPermutations()) {
-        EXPECT_EQ(newIndex.numDistinctSubjects().normal, 4);
-        EXPECT_EQ(newIndex.numDistinctSubjects().internal, 0);
-        EXPECT_EQ(newIndex.numDistinctObjects().normal, 4);
-        EXPECT_EQ(newIndex.numDistinctObjects().internal, 0);
+        EXPECT_EQ(newIndex.numDistinctSubjects().value().normal, 4);
+        EXPECT_EQ(newIndex.numDistinctSubjects().value().internal, 0);
+        EXPECT_EQ(newIndex.numDistinctObjects().value().normal, 4);
+        EXPECT_EQ(newIndex.numDistinctObjects().value().internal, 0);
+      }
+      // The patterns are copied from the old index, and so are their
+      // statistics.
+      if (usePatterns) {
+        const auto& oldImpl = index.getImpl();
+        EXPECT_EQ(newIndex.getNumDistinctSubjectPredicatePairs(),
+                  oldImpl.getNumDistinctSubjectPredicatePairs());
+        EXPECT_EQ(newIndex.getAvgNumDistinctPredicatesPerSubject(),
+                  oldImpl.getAvgNumDistinctPredicatesPerSubject());
+        EXPECT_EQ(newIndex.getAvgNumDistinctSubjectsPerPredicate(),
+                  oldImpl.getAvgNumDistinctSubjectsPerPredicate());
+        EXPECT_EQ(newIndex.getNumDistinctSubjectPredicatePairs(), 2);
       }
     }
   }
@@ -869,6 +874,49 @@ TEST(IndexRebuilder, materializeToIndexKeepsGeoPointEncoding) {
   EXPECT_NEAR(south.getLng(), 18.4, 1e-6);
   EXPECT_NEAR(north.getLat(), 48.0, 1e-6);
   EXPECT_NEAR(north.getLng(), 7.8, 1e-6);
+}
+
+// Test that rebuilding an index with a geometry store gives an index with a
+// geometry store.
+TEST(IndexRebuilder, materializeToIndexKeepsGeometryStore) {
+  // The names of the index and of the rebuilt index.
+  std::string sourceIndexName = gtestCurrentTestName();
+  std::string baseFolder = absl::StrCat(sourceIndexName, "-new");
+  std::string newIndexName = baseFolder + "/index";
+
+  // An index with a polygon in its geo vocabulary and its geometry store.
+  std::string polygon =
+      "\"POLYGON((0 0, 2 0, 2 2, 0 2, 0 0))\"^^"
+      "<http://www.opengis.net/ont/geosparql#wktLiteral>";
+  ad_utility::testing::TestIndexConfig config{
+      absl::StrCat("<a> <b> ", polygon, " .")};
+  config.vocabularyType = ad_utility::VocabularyType::OnDiskCompressedGeoSplit;
+  config.buildGeometryStore = true;
+  ad_utility::testing::makeTestIndex(sourceIndexName, std::move(config));
+
+  // Load it and rebuild it.
+  auto cancellationHandle =
+      std::make_shared<ad_utility::SharedCancellationHandle::element_type>();
+  Index index{ad_utility::makeUnlimitedAllocator<Id>()};
+  index.createFromOnDiskIndex(sourceIndexName, false);
+  auto [state, vocab, blankNodes] =
+      index.deltaTriplesManager()
+          .getCurrentLocatedTriplesSharedStateWithVocab();
+  ql::filesystem::create_directory(baseFolder);
+  absl::Cleanup removeIndexFiles{
+      [&baseFolder] { ql::filesystem::remove_all(baseFolder); }};
+  qlever::materializeToIndex(index.getImpl(), newIndexName, state, vocab,
+                             blankNodes, cancellationHandle, executor(),
+                             newIndexName + ".log");
+
+  // The polygon has an ID in the geometry store of the rebuilt index.
+  Index newIndex{ad_utility::makeUnlimitedAllocator<Id>()};
+  newIndex.createFromOnDiskIndex(newIndexName, false);
+  VocabIndex polygonIndex;
+  ASSERT_TRUE(newIndex.getVocab().getId(polygon, &polygonIndex));
+  auto info = newIndex.getVocab().getGeoInfo(polygonIndex);
+  ASSERT_TRUE(info.has_value());
+  EXPECT_TRUE(info->getGeometryStoreId().has_value());
 }
 
 // _____________________________________________________________________________

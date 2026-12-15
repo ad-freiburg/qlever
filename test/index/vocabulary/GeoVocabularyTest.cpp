@@ -5,10 +5,14 @@
 #include <absl/base/casts.h>
 #include <absl/strings/str_cat.h>
 #include <gtest/gtest.h>
+#include <spatialjoin/GeometryCache.h>
+#include <spatialjoin/GeometryStore.h>
+#include <spatialjoin/SweepEventList.h>
+#include <spatialjoin/Sweeper.h>
 
 #include <algorithm>
 #include <cstring>
-#include <fstream>
+#include <set>
 
 #include "../../GeometryInfoTestHelpers.h"
 #include "VocabularyTestHelpers.h"
@@ -18,7 +22,9 @@
 #include "index/vocabulary/Vocabulary.h"
 #include "index/vocabulary/VocabularyInMemory.h"
 #include "index/vocabulary/VocabularyInternalExternal.h"
+#include "rdfTypes/GeometryInfoHelpersImpl.h"
 #include "util/File.h"
+#include "util/FilesystemHelpers.h"
 
 namespace {
 
@@ -296,7 +302,8 @@ TEST(GeoVocabularyTest, InvalidGeometryInfoVersion) {
 }
 
 // Test that a geoinfo file of version 5, whose padding bytes may hold arbitrary
-// content, is read with the source CRS zeroed and the serialization type `WKT`.
+// content, is read with the source CRS zeroed, the serialization type `WKT` and
+// no geometry store ID.
 TEST(GeoVocabularyTest, ReadVersion5) {
   // Write a `GeoVocabulary` of the current version.
   const std::string filename = absl::StrCat(gtestCurrentTestName(), ".dat");
@@ -317,34 +324,33 @@ TEST(GeoVocabularyTest, ReadVersion5) {
     ww->finish();
   }
 
-  // Turn the geoinfo file into one of version 5: the version 6 has the same
-  // record size, but in version 5, the bytes `[28, 32)` of a valid record could
-  // contain arbitrary content.
+  // Turn the geoinfo file into one of version 5: its records are the first
+  // `geometryInfoSize(5)` bytes of the current ones, and the bytes `[28, 32)`
+  // of a valid record could contain arbitrary content.
   const std::string geoInfoFilename = AnyGeoVocab::getGeoInfoFilename(filename);
-  std::string contents;
-  {
-    std::ifstream in{geoInfoFilename, std::ios::binary};
-    contents.assign(std::istreambuf_iterator<char>{in}, {});
-  }
+  auto contents = qlever::util::readBinaryFile(geoInfoFilename);
   constexpr size_t recordSize = 48;
   static_assert(geometryInfoSize(5) == recordSize);
-  ASSERT_EQ(contents.size(), sizeof(uint64_t) + literals.size() * recordSize);
+  ASSERT_EQ(contents.size(),
+            sizeof(uint64_t) + literals.size() * sizeof(GeometryInfo));
   const uint64_t version5 = 5;
-  std::memcpy(contents.data(), &version5, sizeof(version5));
+  std::string contents5(reinterpret_cast<const char*>(&version5),
+                        sizeof(version5));
   for (size_t i = 0; i < literals.size(); ++i) {
-    auto record = contents.begin() + sizeof(uint64_t) + i * recordSize;
-    if (std::any_of(record, record + recordSize,
+    std::string record(
+        contents.data() + sizeof(uint64_t) + i * sizeof(GeometryInfo),
+        recordSize);
+    if (std::any_of(record.begin(), record.end(),
                     [](char c) { return c != 0; })) {
-      std::fill(record + 28, record + 32, '\xab');
+      std::fill(record.begin() + 28, record.begin() + 32, '\xab');
     }
+    contents5 += record;
   }
-  {
-    std::ofstream out{geoInfoFilename, std::ios::binary | std::ios::trunc};
-    out << contents;
-  }
+  qlever::util::writeFileAtomically(geoInfoFilename, contents5);
 
   // Read the version 5 file. The fields in the bytes `[28, 32)` must be zero:
-  // the source CRS "not computed" and the serialization type `WKT`.
+  // the source CRS "not computed" and the serialization type `WKT`. The
+  // geometry is not in the geometry store, which version 5 did not have.
   AnyGeoVocab geoVocab;
   geoVocab.open(filename);
   using Bytes = std::array<uint8_t, sizeof(GeometryInfo)>;
@@ -355,6 +361,7 @@ TEST(GeoVocabularyTest, ReadVersion5) {
     if (expected.has_value()) {
       EXPECT_EQ(actual.value().getSourceCrsType(), std::nullopt);
       EXPECT_EQ(actual.value().getRequestedInfo<SourceCrsType>(), std::nullopt);
+      EXPECT_EQ(actual.value().getGeometryStoreId(), std::nullopt);
       auto expectedBytes = absl::bit_cast<Bytes>(expected.value());
       std::fill(expectedBytes.begin() + 28, expectedBytes.begin() + 32, 0);
       EXPECT_EQ(absl::bit_cast<Bytes>(actual.value()), expectedBytes);
@@ -551,6 +558,118 @@ TYPED_TEST(GeoVocabularyUnderlyingVocabTypedTest, GeoCellGridIndices) {
                                  ::testing::HasSubstr("Too many WKT literals"));
     ww->finish();
   }
+}
+
+// Test that the `WordWriter` parses the valid geometries into the geometry
+// store under their position, except for points and short lines with two
+// points, such that a spatial join can use them via the ID and the bounding
+// box in their `GeometryInfo`, without parsing.
+TEST(GeoVocabularyTest, GeometryStore) {
+  // Two overlapping squares, a line that crosses both, a multipolygon with one
+  // part inside the second square, a square far away, a point, a short line
+  // with two points, a line with trailing input (which only `libspatialjoin`
+  // rejects) and an invalid literal, and the `gid` of each of them in the
+  // geometry store (from its position).
+  auto wkt = [](std::string_view content) {
+    return absl::StrCat("\"", content, GEO_LITERAL_SUFFIX);
+  };
+  std::string line = wkt("LINESTRING(1.5 0, 1.6 1.5, 1.5 3)");
+  std::string square1 = wkt("POLYGON((0 0, 2 0, 2 2, 0 2, 0 0))");
+  std::string square2 = wkt("POLYGON((1 1, 3 1, 3 3, 1 3, 1 1))");
+  std::string multi =
+      wkt("MULTIPOLYGON(((10 10, 11 10, 11 11, 10 11, 10 10)), "
+          "((2.5 2.5, 2.8 2.5, 2.8 2.8, 2.5 2.8, 2.5 2.5)))");
+  std::string farSquare = wkt("POLYGON((50 50, 51 50, 51 51, 50 51, 50 50))");
+  std::string point = wkt("POINT(1.5 1.5)");
+  std::string segment = wkt("LINESTRING(20.3 20.3, 20.3001 20.3001)");
+  std::string trailing = wkt("LINESTRING(1.5 0, 1.6 1.5, 1.5 3) x");
+  std::string invalid = wkt("NOTAGEOMETRY");
+  std::vector<std::string> literals{line,  square1, square2,  multi,  farSquare,
+                                    point, segment, trailing, invalid};
+  ql::ranges::sort(literals);
+  auto gidOf = [&literals](const std::string& literal) {
+    return AnyGeoVocab::geometryStoreGid(ql::ranges::find(literals, literal) -
+                                         literals.begin());
+  };
+
+  // Write the literals with the `WordWriter` and open the vocabulary.
+  const std::string filename = absl::StrCat(gtestCurrentTestName(), ".dat");
+  auto cleanup = vocabulary_test::makeVocabFileCleanup<AnyGeoVocab>(filename);
+  {
+    AnyGeoVocab writerVocab;
+    writerVocab.setBuildGeometryStore(true);
+    auto ww = writerVocab.makeDiskWriterPtr(filename);
+    for (const auto& lit : literals) {
+      (*ww)(lit, true);
+    }
+    ww->finish();
+  }
+  AnyGeoVocab geoVocab;
+  geoVocab.open(filename);
+
+  // Every valid geometry except the point, the short line with two points and
+  // the line with trailing input is in the store.
+  for (size_t i = 0; i < literals.size(); ++i) {
+    auto info = geoVocab.getGeoInfo(i);
+    EXPECT_EQ(info.has_value(), literals[i] != invalid);
+    if (info.has_value()) {
+      EXPECT_EQ(info.value().getGeometryStoreId().has_value(),
+                literals[i] != point && literals[i] != segment &&
+                    literals[i] != trailing)
+          << literals[i];
+    }
+  }
+
+  // The `gid` of a position is translated back, other strings are not.
+  EXPECT_EQ(AnyGeoVocab::positionOfGeometryStoreGid(
+                AnyGeoVocab::geometryStoreGid(42)),
+            42u);
+  EXPECT_EQ(AnyGeoVocab::positionOfGeometryStoreGid("42"), std::nullopt);
+  EXPECT_EQ(AnyGeoVocab::positionOfGeometryStoreGid("vx"), std::nullopt);
+
+  // A spatial join that collects the pairs of different geometries that
+  // intersect, by their `gid`s.
+  sj::SpatialJoinCfg cfg;
+  cfg.numThreads = 1;
+  cfg.numCacheBuckets = 1;
+  const std::string sepIntersects = cfg.sepIsect;
+  std::set<std::pair<std::string, std::string>> intersecting;
+  cfg.writeRelCb = [&](size_t, const char* a, size_t aSize, const char* b,
+                       size_t bSize, const char* pred, size_t predSize) {
+    std::string first{a, aSize};
+    std::string second{b, bSize};
+    if (std::string_view{pred, predSize} == sepIntersects && first != second) {
+      intersecting.insert(std::minmax(first, second));
+    }
+  };
+
+  // One sweep event per stored geometry, from the ID and the bounding box in
+  // its `GeometryInfo`, without parsing.
+  sj::GeometryStore store{cfg, "",
+                          AnyGeoVocab::getGeometryStorePrefix(filename)};
+  sj::GeometryCache cache{cfg};
+  const uint8_t storeId = cache.addStore(&store);
+  sj::SweepEventList events{cfg, ".", filename};
+  for (size_t i = 0; i < literals.size(); ++i) {
+    auto info = geoVocab.getGeoInfo(i);
+    if (info.has_value() && info.value().getGeometryStoreId().has_value()) {
+      events.add(info.value().getGeometryStoreId().value().id_,
+                 ad_utility::detail::boundingBoxToUtilBox(
+                     info.value().getBoundingBox()),
+                 ::util::geo::CRSType::CRS84, storeId);
+    }
+  }
+  events.finalize(1);
+
+  // A self join reports the pairs among the line and the two squares, and the
+  // multipolygon with the second square, but nothing for the far square.
+  sj::Sweeper{cfg, &cache}.sweep(&events);
+  std::set<std::pair<std::string, std::string>> expected{
+      std::minmax(gidOf(line), gidOf(square1)),
+      std::minmax(gidOf(line), gidOf(square2)),
+      std::minmax(gidOf(square1), gidOf(square2)),
+      std::minmax(gidOf(multi), gidOf(square2))};
+  EXPECT_EQ(intersecting, expected);
 }
 
 }  // namespace

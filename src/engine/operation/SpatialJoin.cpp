@@ -14,25 +14,20 @@
 
 #include <absl/container/flat_hash_set.h>
 #include <absl/functional/bind_front.h>
-#include <absl/strings/charconv.h>
 
 #include <cstdint>
 #include <iomanip>
 #include <limits>
 #include <memory>
 #include <optional>
-#include <queue>
 #include <tuple>
-#include <unordered_set>
 #include <variant>
 
 #include "backports/type_traits.h"
-#include "engine/ExportQueryExecutionTrees.h"
 #include "engine/NamedResultCache.h"
 #include "engine/QueryExecutionTree.h"
 #include "engine/SpatialJoinConfig.h"
 #include "engine/VariableToColumnMap.h"
-#include "engine/idTable/IdTable.h"
 #include "engine/sparqlExpressions/LiteralExpression.h"
 #include "engine/sparqlExpressions/NaryExpression.h"
 #include "engine/sparqlExpressions/QueryRewriteExpressionHelpers.h"
@@ -42,14 +37,9 @@
 #include "engine/spatialJoinAlgorithms/LibspatialjoinAlgorithm.h"
 #include "engine/spatialJoinAlgorithms/S2GeometryAlgorithm.h"
 #include "engine/spatialJoinAlgorithms/S2PointPolylineAlgorithm.h"
-#include "global/Constants.h"
 #include "global/Id.h"
-#include "parser/ParsedQuery.h"
-#include "rdfTypes/GeoSparqlHelpers.h"
-#include "util/AllocatorWithLimit.h"
 #include "util/ContainersWithAllocator.h"
 #include "util/Exception.h"
-#include "util/memorySize/MemorySize.h"
 
 // ____________________________________________________________________________
 SpatialJoin::SpatialJoin(
@@ -366,6 +356,22 @@ size_t SpatialJoin::getCostEstimate() {
          childRight_->getCostEstimate();
 }
 
+namespace {
+// Return `a * b`, or a quarter of the largest `uint64_t` if the product is
+// larger than that.
+//
+// NOTE 1: A product that wraps around can become arbitrarily small. The query
+// planner then prefers a `SpatialJoin` of two huge inputs (for example, all
+// geometries of OSM with all geometries of OSM) to every reasonable plan.
+//
+// NOTE 2: The limit leaves room for adding up the estimates of several
+// operations (like `toSaturatedInt` in `TransitivePathBase.cpp`).
+uint64_t multiplyWithSaturation(uint64_t a, uint64_t b) {
+  constexpr auto max = std::numeric_limits<uint64_t>::max() / 4;
+  return b != 0 && a > max / b ? max : a * b;
+}
+}  // namespace
+
 // ____________________________________________________________________________
 uint64_t SpatialJoin::getSizeEstimateBeforeLimit() {
   if (childLeft_ && childRight_) {
@@ -373,14 +379,16 @@ uint64_t SpatialJoin::getSizeEstimateBeforeLimit() {
     // result can be at most `|childLeft| * k`
     auto maxResults = getMaxResults();
     if (maxResults.has_value()) {
-      return childLeft_->getSizeEstimate() * maxResults.value();
+      return multiplyWithSaturation(childLeft_->getSizeEstimate(),
+                                    maxResults.value());
     }
 
     // If we don't limit the number of results, we cannot draw conclusions about
     // the size, other than the worst case `|childLeft| * |childRight|`. However
     // to improve query planning for the average case, we apply a constant
     // factor (the asymptotic behavior remains unchanged).
-    return (childLeft_->getSizeEstimate() * childRight_->getSizeEstimate()) /
+    return multiplyWithSaturation(childLeft_->getSizeEstimate(),
+                                  childRight_->getSizeEstimate()) /
            SPATIAL_JOIN_MAX_DIST_SIZE_ESTIMATE;
   }
   return 1;  // dummy return if not both children are added
@@ -456,7 +464,7 @@ VariableToColumnMap SpatialJoin::getVarColMapPayloadVars() const {
                     "column map can be computed.");
 
   const auto& varColMap = childRight_->getVariableColumns();
-  VariableToColumnMap newVarColMap;
+  VariableToColumnMap newVarColMap{allocator()};
 
   if (config_.payloadVariables_.isAll()) {
     newVarColMap = VariableToColumnMap{varColMap};
@@ -589,7 +597,7 @@ Result SpatialJoin::computeResult([[maybe_unused]] bool requestLaziness) {
 
 // ____________________________________________________________________________
 VariableToColumnMap SpatialJoin::computeVariableToColumnMap() const {
-  VariableToColumnMap variableToColumnMap;
+  VariableToColumnMap variableToColumnMap{allocator()};
   auto makeUndefCol = makePossiblyUndefinedColumn;
 
   if (!(childLeft_ || childRight_)) {

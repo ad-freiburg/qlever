@@ -10,6 +10,7 @@
 
 #include "parser/RdfParser.h"
 
+#include <absl/cleanup/cleanup.h>
 #include <absl/functional/bind_front.h>
 #include <absl/strings/charconv.h>
 
@@ -28,6 +29,7 @@
 #include "parser/Tokenizer.h"
 #include "parser/TokenizerCtre.h"
 #include "rdfTypes/GeoPoint.h"
+#include "rdfTypes/RdfEscaping.h"
 #include "util/DateYearDuration.h"
 #include "util/ExceptionHandling.h"
 #include "util/StringUtils.h"
@@ -169,6 +171,7 @@ void TurtleParser<Tokenizer_T>::clear() {
   tok_.reset(nullptr, 0);
   triples_.clear();
   numBlankNodes_ = 0;
+  tripleTermDepth_ = 0;
   isParserExhausted_ = false;
 }
 
@@ -333,14 +336,25 @@ bool TurtleParser<T>::objectList() {
 // ______________________________________________________
 template <class T>
 bool TurtleParser<T>::verb() {
-  return predicate() || predicateSpecialA();
+  if (!verbImpl()) {
+    return false;
+  }
+  activePredicate_ = lastParseResult_;
+  return true;
+}
+
+// ____________________________________________________________________
+template <class T>
+bool TurtleParser<T>::verbImpl() {
+  rejectTripleTermInNonObjectPosition();
+  return iri() || predicateSpecialA();
 }
 
 // ___________________________________________________________________
 template <class T>
 bool TurtleParser<T>::predicateSpecialA() {
   if (parseTerminal<TurtleTokenId::A>()) {
-    activePredicate_ = TripleComponent::Iri::fromIriref(
+    lastParseResult_ = TripleComponent::Iri::fromIriref(
         "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>");
     return true;
   } else {
@@ -350,7 +364,17 @@ bool TurtleParser<T>::predicateSpecialA() {
 
 // ____________________________________________________________________
 template <class T>
+void TurtleParser<T>::rejectTripleTermInNonObjectPosition() {
+  tok_.skipWhitespaceAndComments();
+  if (ql::starts_with(tok_.view(), "<<")) {
+    raise("Triple terms are only allowed as the object of a triple or quad");
+  }
+}
+
+// ____________________________________________________________________
+template <class T>
 bool TurtleParser<T>::subject() {
+  rejectTripleTermInNonObjectPosition();
   if (blankNode() || iri() || collection()) {
     activeSubject_ = lastParseResult_;
     return true;
@@ -362,6 +386,7 @@ bool TurtleParser<T>::subject() {
 // ____________________________________________________________________
 template <class T>
 bool TurtleParser<T>::predicate() {
+  rejectTripleTermInNonObjectPosition();
   if (iri()) {
     activePredicate_ = lastParseResult_;
     return true;
@@ -372,11 +397,73 @@ bool TurtleParser<T>::predicate() {
 
 // ____________________________________________________________________
 template <class T>
+bool TurtleParser<T>::ttSubject(TripleTermSyntax syntax) {
+  rejectTripleTermInNonObjectPosition();
+  return syntax == TripleTermSyntax::NQuads ? (blankNodeLabel() || iriref())
+                                            : (blankNode() || iri());
+}
+
+// ____________________________________________________________________
+template <class T>
+bool TurtleParser<T>::ttObject(TripleTermSyntax syntax) {
+  return tripleTerm(syntax) ||
+         (syntax == TripleTermSyntax::NQuads
+              ? (blankNodeLabel() || rdfLiteralImpl(false) || iriref())
+              : (blankNode() || literal() || iri()));
+}
+
+// ____________________________________________________________________
+template <class T>
+bool TurtleParser<T>::tripleTerm(TripleTermSyntax syntax) {
+  tok_.skipWhitespaceAndComments();
+  if (!ql::starts_with(tok_.view(), "<<")) {
+    return false;
+  }
+  if (!ql::starts_with(tok_.view(), "<<(")) {
+    raise(
+        "Expected <<( for a triple term; reification shorthand "
+        "such as << <s> <p> <o> >> is not supported");
+  }
+  // Bound recursion to avoid exhausting the stack on deeply nested input.
+  if (tripleTermDepth_ >= MAX_TRIPLE_TERM_NESTING_DEPTH) {
+    raise(absl::StrCat("Triple-term nesting exceeds the supported limit of ",
+                       MAX_TRIPLE_TERM_NESTING_DEPTH));
+  }
+  ++tripleTermDepth_;
+  absl::Cleanup restoreDepth = [this] { --tripleTermDepth_; };
+  tok_.remove_prefix(3);
+  if (!ttSubject(syntax)) {
+    raise("Expected an IRI or blank node as triple-term subject");
+  }
+  auto subject = std::move(lastParseResult_);
+  rejectTripleTermInNonObjectPosition();
+  if (!(syntax == TripleTermSyntax::NQuads ? iriref() : verbImpl())) {
+    raise("Expected an IRI as triple-term predicate");
+  }
+  auto predicate = std::move(lastParseResult_);
+  if (!ttObject(syntax)) {
+    raise(
+        "Expected an IRI, blank node, literal, or triple term as triple-term "
+        "object");
+  }
+  auto object = std::move(lastParseResult_);
+  tok_.skipWhitespaceAndComments();
+  if (!ql::starts_with(tok_.view(), ")>>")) {
+    raise("Expected )>> after the three triple-term components");
+  }
+  tok_.remove_prefix(3);
+  lastParseResult_ = TripleComponent::TripleTerm{
+      std::move(subject), std::move(predicate), std::move(object)};
+  return true;
+}
+
+// ____________________________________________________________________
+template <class T>
 bool TurtleParser<T>::object() {
   // these produce a single object that becomes part of a triple
   // check blank Node first because _: also could look like a prefix
-  if (blankNode() || literal() || iri() || collection() ||
-      blankNodePropertyList()) {
+  if (tripleTerm(TripleTermSyntax::Turtle) || blankNode() || literal() ||
+      iri() || collection() || blankNodePropertyList()) {
     emitTriple();
     return true;
   } else {
@@ -400,7 +487,7 @@ bool TurtleParser<T>::blankNodePropertyList() {
   auto savedSubject = activeSubject_;
   auto savedPredicate = activePredicate_;
   // new triple with blank node as object
-  std::string blank = createAnonNode();
+  auto blank = createAnonNode();
   // the following triples have the blank node as subject
   activeSubject_ = blank;
   check(predicateObjectList());
@@ -409,7 +496,7 @@ bool TurtleParser<T>::blankNodePropertyList() {
   activeSubject_ = savedSubject;
   activePredicate_ = savedPredicate;
   // The parse result is the current
-  lastParseResult_ = blank;
+  lastParseResult_ = std::move(blank);
   return true;
 }
 
@@ -584,6 +671,7 @@ bool NQuadParser<T>::nQuadLiteral() {
 // _____________________________________________________________________________
 template <typename T>
 bool NQuadParser<T>::nQuadSubject() {
+  this->rejectTripleTermInNonObjectPosition();
   if (Base::iriref() || Base::blankNodeLabel()) {
     this->activeSubject_ = std::move(this->lastParseResult_);
     return true;
@@ -595,6 +683,7 @@ bool NQuadParser<T>::nQuadSubject() {
 
 template <typename T>
 bool NQuadParser<T>::nQuadPredicate() {
+  this->rejectTripleTermInNonObjectPosition();
   if (Base::iriref()) {
     this->activePredicate_ = std::move(this->lastParseResult_);
     return true;
@@ -604,7 +693,8 @@ bool NQuadParser<T>::nQuadPredicate() {
 
 template <typename T>
 bool NQuadParser<T>::nQuadObject() {
-  if (Base::iriref() || Base::blankNodeLabel() || nQuadLiteral()) {
+  if (Base::tripleTerm(TripleTermSyntax::NQuads) || Base::iriref() ||
+      Base::blankNodeLabel() || nQuadLiteral()) {
     this->activeObject_ = std::move(this->lastParseResult_);
     return true;
   }
@@ -614,6 +704,7 @@ bool NQuadParser<T>::nQuadObject() {
 // _____________________________________________________________________________
 template <typename T>
 bool NQuadParser<T>::nQuadGraphLabel() {
+  this->rejectTripleTermInNonObjectPosition();
   if (Base::iriref() || Base::blankNodeLabel()) {
     activeGraphLabel_ = std::move(this->lastParseResult_);
     return true;
@@ -760,7 +851,13 @@ void TurtleParser<Tokenizer_T>::setPrefixOrThrow(
 template <class Tokenizer_T>
 void TurtleParser<Tokenizer_T>::setBaseIriOrThrow(
     const ad_utility::triple_component::Iri& iri) {
-  qlever::util::ParsedUri uri{iri.getContent()};
+  qlever::util::ParsedIri uri{iri.getContent()};
+  // A relative base IRI is resolved against the previous base IRI (if any) by
+  // `iriref()`, so a base IRI without a scheme cannot be used for anything.
+  if (!uri.hasScheme()) {
+    raise(absl::StrCat("The base IRI ", iri.toStringRepresentation(),
+                       " is not an absolute IRI (it has no scheme)"));
+  }
   if (useSimplifiedGrammar_ &&
       (!baseIri().has_value() || baseIri().value() != uri)) {
     raiseDisallowedPrefixOrBaseError();
@@ -851,8 +948,14 @@ bool TurtleParser<T>::stringParseImpl(bool allowMultilineLiterals) {
     raise("Unterminated string literal");
   }
   // also include the quotation marks in the word
-  lastParseResult_ = TripleComponent::Literal::fromEscapedRdfLiteral(
-      view.substr(0, endPos + startPos));
+  try {
+    lastParseResult_ = TripleComponent::Literal::fromEscapedRdfLiteral(
+        view.substr(0, endPos + startPos));
+  } catch (const RdfEscaping::InvalidNumericEscapeException& e) {
+    raiseOrIgnoreTriple(e.what());
+    // The triple is ignored, so any literal will do.
+    lastParseResult_ = TripleComponent::Literal::fromEscapedRdfLiteral("\"\"");
+  }
   tok_.remove_prefix(endPos + startPos);
   return true;
 }
@@ -950,9 +1053,8 @@ const TripleComponent::Iri& TurtleParser<Tokenizer_T>::expandPrefix(
 
 // _____________________________________________________________________________
 template <class Tokenizer_T>
-std::string TurtleParser<Tokenizer_T>::createAnonNode() {
-  return BlankNode{true, absl::StrCat(blankNodePrefix_, "_", numBlankNodes_++)}
-      .toSparql();
+BlankNode TurtleParser<Tokenizer_T>::createAnonNode() {
+  return {true, absl::StrCat(blankNodePrefix_, "_", numBlankNodes_++)};
 }
 
 // ________________________________________________________________________
@@ -967,10 +1069,10 @@ bool TurtleParser<T>::blankNodeLabel() {
     // with the same label from different files are treated as different, but
     // blank nodes with the same label from the same file (even when parsed in
     // parallel) are treated as the same.
-    lastParseResult_ =
-        BlankNode{false, absl::StrCat(fileBlankNodePrefix_, "_",
-                                      lastParseResult_.getString().substr(2))}
-            .toSparql();
+    lastParseResult_ = BlankNode{
+        false,
+        absl::StrCat(fileBlankNodePrefix_, "_",
+                     std::string_view{lastParseResult_.getString()}.substr(2))};
   }
   return res;
 }
@@ -1007,27 +1109,46 @@ bool TurtleParser<T>::pnameLnRelaxed() {
   tok_.skipWhitespaceAndComments();
   auto view = tok_.view();
   // Characters that can be part of neither the prefix nor the local name of a
-  // prefixed name, assuming that no escape sequences are used (which is
-  // exactly the assumption that makes this parsing "relaxed"). They are used
-  // below to determine where the prefix and the local name end. Note that the
-  // `:` (the last of the `prefixDelimiters`) terminates the prefix, but may
-  // legally occur inside a local name, hence it is not part of the
-  // `localNameDelimiters`.
+  // prefixed name, unless they are escaped. They are used below to determine
+  // where the prefix and the local name end.
+  //
+  // NOTE: The `:` (the last of the `prefixDelimiters`) terminates the prefix,
+  // but may legally occur inside a local name, hence it is not one of the
+  // delimiters of the local name. Instead, those include the `\` that starts
+  // an escape sequence.
   constexpr std::string_view prefixDelimiters = " \t\r\n,;[]():";
-  constexpr std::string_view localNameDelimiters =
-      prefixDelimiters.substr(0, prefixDelimiters.size() - 1);
+  constexpr std::string_view localNameDelimitersAndEscape = " \t\r\n,;[]()\\";
+  static_assert(prefixDelimiters.substr(0, prefixDelimiters.size() - 1) ==
+                localNameDelimitersAndEscape.substr(
+                    0, localNameDelimitersAndEscape.size() - 1));
   static constexpr ad_utility::CharLookupTable prefixDelimiterTable =
       ad_utility::makeCharLookupTable(prefixDelimiters);
-  static constexpr ad_utility::CharLookupTable localNameDelimiterTable =
-      ad_utility::makeCharLookupTable(localNameDelimiters);
+  static constexpr ad_utility::CharLookupTable localNameDelimiterOrEscapeTable =
+      ad_utility::makeCharLookupTable(localNameDelimitersAndEscape);
   // If anything but a `:` comes first, this is not a prefixed name, but for
   // example the `[` of a blank node property list.
   auto pos = ad_utility::findFirstOfWithLookupTable(view, prefixDelimiterTable);
   if (pos == std::string::npos || view[pos] != ':') {
     return false;
   }
-  auto posEnd = ad_utility::findFirstOfWithLookupTable(
-      view, localNameDelimiterTable, pos + 1);
+  // Find the end of the local name, which is the first delimiter that is not
+  // escaped. An escape sequence like `\;` or `\,` (see `PN_LOCAL_ESC` in the
+  // Turtle grammar) is skipped as a whole. It is resolved later, when the
+  // local name is unescaped.
+  //
+  // NOTE: A `\` at the end of the input is a `ParseException`, so that
+  // `RdfStreamParser` retries with more input when its buffer ends there.
+  auto findDelimiterOrEscape = [&view](size_t start) {
+    return ad_utility::findFirstOfWithLookupTable(
+        view, localNameDelimiterOrEscapeTable, start);
+  };
+  auto posEnd = findDelimiterOrEscape(pos + 1);
+  while (posEnd != std::string::npos && view[posEnd] == '\\') {
+    if (posEnd + 1 == view.size()) {
+      raise("Prefixed name ends with an incomplete escape sequence");
+    }
+    posEnd = findDelimiterOrEscape(posEnd + 2);
+  }
   if (posEnd == std::string::npos) {
     // make tests work
     posEnd = view.size();
@@ -1063,11 +1184,15 @@ bool TurtleParser<T>::iriref() {
   }
 
   auto resolveIri = [this](std::string_view iri) {
-    if (baseIri().has_value()) {
-      lastParseResult_ =
-          TripleComponent::Iri::fromIrirefConsiderBase(iri, baseIri().value());
-    } else {
-      lastParseResult_ = TripleComponent::Iri::fromIriref(iri);
+    try {
+      if (baseIri().has_value()) {
+        lastParseResult_ = TripleComponent::Iri::fromIrirefConsiderBase(
+            iri, baseIri().value());
+      } else {
+        lastParseResult_ = TripleComponent::Iri::fromIriref(iri);
+      }
+    } catch (const RdfEscaping::InvalidNumericEscapeException& e) {
+      raise(e.what());
     }
   };
   // In relaxed mode, that is all we check. Otherwise, we check if the IRI is
