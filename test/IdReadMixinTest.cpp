@@ -1,4 +1,4 @@
-// Copyright 2022 - 2026 The QLever Authors, in particular:
+// Copyright 2026 The QLever Authors, in particular:
 //
 // 2022 - 2026 Johannes Kalmbach <kalmbach@cs.uni-freiburg.de>, UFR
 // 2026 Pascal Keßler <kesslerp@cs.uni-freiburg.de>, UFR

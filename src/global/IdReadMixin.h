@@ -14,7 +14,6 @@
 #include <absl/base/casts.h>
 #include <absl/strings/str_format.h>
 
-#include <array>
 #include <cmath>
 #include <cstdint>
 #include <functional>
@@ -97,6 +96,7 @@ class IdReadMixin {
 
   // Obtain the `double` that this `Id` encodes. If `getDatatype() != Double`
   // then the result is unspecified.
+  //
   // NOTE: This function is only `constexpr` in C++20 mode, where
   // `absl::bit_cast` is `std::bit_cast`. In C++17 mode it falls back to a
   // `memcpy`.
@@ -180,6 +180,7 @@ class IdReadMixin {
   }
 
   // Load a `Date` object.
+  //
   // NOTE: This function cannot be `constexpr`, because `DateYearOrDuration` is
   // not a literal type.
   DateYearOrDuration getDate() const noexcept {
