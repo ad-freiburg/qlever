@@ -25,6 +25,7 @@
 #include "rdfTypes/LiteralOrIri.h"
 #include "util/ChunkedForLoop.h"
 #include "util/Exception.h"
+#include "util/Generators.h"
 #include "util/HashMap.h"
 #include "util/HashSet.h"
 #include "util/OverloadCallOperator.h"
@@ -82,6 +83,10 @@ qlever::raster::PixelTable lookupPixels(
 
 // The number of cells that are written between two cancellation checks.
 constexpr size_t CHUNK_SIZE = 10'000;
+
+// A lazy result hands out its rows once it has collected at least this many.
+// The rows of one geometry are never split, so a chunk can be larger.
+constexpr size_t MIN_ROWS_PER_CHUNK = 100'000;
 
 using qlever::raster::valueToId;
 
@@ -675,180 +680,237 @@ qlm::vector<ColumnIndex> RasterLookup::resultSortedOn() const {
 }
 
 // _____________________________________________________________________________
-Result RasterLookup::computeResult([[maybe_unused]] bool requestLaziness) {
+Result RasterLookup::computeResult(bool requestLaziness) {
   std::shared_ptr<const Result> subResult = subtree_->getResult();
-  const IdTableView<0>& input = subResult->idTableView();
-  IdTable output{getResultWidth(), allocator()};
+  // Look up all input rows. With laziness, `handOut` is called with the rows
+  // collected so far whenever there are enough of them. The rows that are left
+  // at the end are returned.
+  auto lookUpAllRows = [this, subResult, requestLaziness](
+                           std::function<void(Result::IdTableVocabPair)>
+                               handOut) {
+    const IdTableView<0>& input = subResult->idTableView();
+    IdTable output{getResultWidth(), allocator()};
+    // The pixel values and centers are stored in the `Id`s themselves, so the
+    // words of the child are all that the result needs.
+    LocalVocab localVocab = subResult->getCopyOfLocalVocab();
 
-  if (!input.empty()) {
-    ColumnIndex geometryColumn = subtree_->getVariableColumn(config_.geometry_);
-    // Every row is looked up with these options.
-    qlever::raster::LookupOptions options;
-    // The parser already checked that each number is at least 1. A band
-    // without a rule from a FILTER adds `std::nullopt`.
-    for (const RasterLookupConfiguration::Band& band : config_.bands_) {
-      options.bands_.push_back(band.number_);
-      options.allowedValuesPerBand_.push_back(band.allowedValues_);
-    }
-    options.radius_ = config_.radius_;
-    options.wantCenters_ = config_.center_.has_value();
-    options.centerAccuracy_ = config_.centerAccuracy_;
-    // A fixed dataset is opened once and used for all rows, so GDAL's cache of
-    // read blocks stays warm. Closed at the end of this block.
-    std::optional<qlever::raster::RasterFile> fixedRasterFile;
-    if (const auto* name = std::get_if<std::string>(&config_.dataset_)) {
-      fixedRasterFile = openRasterFile(path_.value(), *name, options.bands_);
-    }
-    // A variable dataset opens each file when a row first names it, keyed by
-    // the `Id`, so that the name is only read once per value.
-    std::optional<ColumnIndex> datasetColumn;
-    if (const auto* variable = std::get_if<Variable>(&config_.dataset_)) {
-      datasetColumn = subtree_->getVariableColumn(*variable);
-    }
-    // Empty for a value without a usable raster, so that it is only checked
-    // once.
-    ad_utility::HashMap<Id, std::optional<qlever::raster::RasterFile>>
-        rasterFilesPerDataset;
-    // The file of a row, or `nullptr` if its dataset has no usable raster.
-    // Only valid until the next call, as the map moves its entries when it
-    // grows.
-    auto rasterFileForRow =
-        [&](size_t inputRow) -> qlever::raster::RasterFile* {
-      if (fixedRasterFile.has_value()) {
-        return &fixedRasterFile.value();
+    if (!input.empty()) {
+      ColumnIndex geometryColumn =
+          subtree_->getVariableColumn(config_.geometry_);
+      // Every row is looked up with these options.
+      qlever::raster::LookupOptions options;
+      // The parser already checked that each number is at least 1. A band
+      // without a rule from a FILTER adds `std::nullopt`.
+      for (const RasterLookupConfiguration::Band& band : config_.bands_) {
+        options.bands_.push_back(band.number_);
+        options.allowedValuesPerBand_.push_back(band.allowedValues_);
       }
-      Id dataset = input(inputRow, datasetColumn.value());
-      auto it = rasterFilesPerDataset.find(dataset);
-      if (it == rasterFilesPerDataset.end()) {
-        std::optional<qlever::raster::RasterFile> rasterFile;
-        std::optional<std::string> name =
-            datasetName(dataset, getIndex(), subResult->localVocab());
-        // An unknown name or a missing band is a mistake in the data, so the
-        // rows with this value are skipped. A file that cannot be read is
-        // still an error, because `RasterFile` throws a different exception.
-        if (name.has_value()) {
-          try {
-            rasterFile = openRasterFile(findRasterFile(name.value()),
-                                        name.value(), options.bands_);
-          } catch (const InvalidSparqlQueryException&) {
+      options.radius_ = config_.radius_;
+      options.wantCenters_ = config_.center_.has_value();
+      options.centerAccuracy_ = config_.centerAccuracy_;
+      // A fixed dataset is opened once and used for all rows, so GDAL's cache
+      // of read blocks stays warm. Closed at the end of this block.
+      std::optional<qlever::raster::RasterFile> fixedRasterFile;
+      if (const auto* name = std::get_if<std::string>(&config_.dataset_)) {
+        fixedRasterFile = openRasterFile(path_.value(), *name, options.bands_);
+      }
+      // A variable dataset opens each file when a row first names it, keyed by
+      // the `Id`, so that the name is only read once per value.
+      std::optional<ColumnIndex> datasetColumn;
+      if (const auto* variable = std::get_if<Variable>(&config_.dataset_)) {
+        datasetColumn = subtree_->getVariableColumn(*variable);
+      }
+      // Empty for a value without a usable raster, so that it is only checked
+      // once.
+      ad_utility::HashMap<Id, std::optional<qlever::raster::RasterFile>>
+          rasterFilesPerDataset;
+      // The file of a row, or `nullptr` if its dataset has no usable raster.
+      // Only valid until the next call, as the map moves its entries when it
+      // grows.
+      auto rasterFileForRow =
+          [&](size_t inputRow) -> qlever::raster::RasterFile* {
+        if (fixedRasterFile.has_value()) {
+          return &fixedRasterFile.value();
+        }
+        Id dataset = input(inputRow, datasetColumn.value());
+        auto it = rasterFilesPerDataset.find(dataset);
+        if (it == rasterFilesPerDataset.end()) {
+          std::optional<qlever::raster::RasterFile> rasterFile;
+          std::optional<std::string> name =
+              datasetName(dataset, getIndex(), subResult->localVocab());
+          // An unknown name or a missing band is a mistake in the data, so the
+          // rows with this value are skipped. A file that cannot be read is
+          // still an error, because `RasterFile` throws a different exception.
+          if (name.has_value()) {
+            try {
+              rasterFile = openRasterFile(findRasterFile(name.value()),
+                                          name.value(), options.bands_);
+            } catch (const InvalidSparqlQueryException&) {
+            }
+          }
+          it = rasterFilesPerDataset.try_emplace(dataset, std::move(rasterFile))
+                   .first;
+        }
+        return it->second.has_value() ? &it->second.value() : nullptr;
+      };
+      // Input rows whose dataset names no usable raster. Only possible for a
+      // variable dataset.
+      size_t numRowsWithoutRaster = 0;
+      // Input rows whose geometry is not a point or WKT literal, lies outside
+      // the grid, or only covers NoData pixels.
+      size_t numRowsWithoutPixels = 0;
+      // The time to fetch the WKT literals of all input rows.
+      ad_utility::Timer::Duration timeFetchingGeometries{};
+      // The time to write the output rows of all input rows.
+      ad_utility::Timer::Duration timeWritingRows{};
+      // Write the counters, times and statistics of the lookup so far into the
+      // runtime information. Called again whenever they change, so it always
+      // shows the current values.
+      auto updateRuntimeInfoForLookup = [&]() {
+        runtimeInfo().addDetail("num-input-rows-without-pixels",
+                                numRowsWithoutPixels);
+        // A fixed dataset always has a raster, so the counter would always be
+        // 0.
+        if (datasetColumn.has_value()) {
+          runtimeInfo().addDetail("num-input-rows-without-raster",
+                                  numRowsWithoutRaster);
+        }
+        runtimeInfo().addDetail("time-fetching-geometries",
+                                milliseconds(timeFetchingGeometries));
+        runtimeInfo().addDetail("time-writing-rows",
+                                milliseconds(timeWritingRows));
+        // The statistics of all files that this lookup opened.
+        qlever::raster::LookupStatistics statistics;
+        if (fixedRasterFile.has_value()) {
+          statistics += fixedRasterFile->statistics();
+        }
+        for (const auto& [dataset, rasterFile] : rasterFilesPerDataset) {
+          if (rasterFile.has_value()) {
+            statistics += rasterFile->statistics();
           }
         }
-        it = rasterFilesPerDataset.try_emplace(dataset, std::move(rasterFile))
-                 .first;
-      }
-      return it->second.has_value() ? &it->second.value() : nullptr;
-    };
-    // Input rows whose dataset names no usable raster. Only possible for a
-    // variable dataset.
-    size_t numRowsWithoutRaster = 0;
-    // Input rows whose geometry is not a point or WKT literal, lies outside the
-    // grid, or only covers NoData pixels.
-    size_t numRowsWithoutPixels = 0;
-    // The time to fetch the WKT literals of all input rows.
-    ad_utility::Timer::Duration timeFetchingGeometries{};
-    // The time to write the output rows of all input rows.
-    ad_utility::Timer::Duration timeWritingRows{};
-    auto checkCancellationCallback = [this]() { checkCancellation(); };
-    size_t firstBandColumn = input.numColumns();
-    for (size_t inputRow = 0; inputRow < input.numRows(); ++inputRow) {
-      checkCancellation();
-      // Send the runtime information now and then, so that the client sees
-      // that the query is still running while this operation computes.
-      runtimeInfo().addDetail("num-input-rows-done", inputRow);
-      signalQueryUpdate(RuntimeInformation::SendPriority::IfDue);
-      qlever::raster::RasterFile* rasterFile = rasterFileForRow(inputRow);
-      if (rasterFile == nullptr) {
-        ++numRowsWithoutRaster;
-        continue;
-      }
-      // NOTE: `pixels` and the buffers of the lookup count towards the memory
-      // limit. GDAL's own memory (its block cache, and the mask image while it
-      // is drawn) does not.
-      qlever::raster::PixelTable pixels = lookupPixels(
-          *rasterFile, options, input(inputRow, geometryColumn), getIndex(),
-          subResult->localVocab(), allocator(), timeFetchingGeometries);
-      if (pixels.numPixels_ == 0) {
-        ++numRowsWithoutPixels;
-        continue;
-      }
+        // Only a FILTER above this lookup sets the allowed values of a band.
+        bool hasFilter = ql::ranges::any_of(
+            config_.bands_, [](const RasterLookupConfiguration::Band& band) {
+              return band.allowedValues_.has_value();
+            });
+        addStatisticsToDetails(runtimeInfo(), statistics,
+                               config_.radius_.has_value(), hasFilter);
+      };
+      auto checkCancellationCallback = [this]() { checkCancellation(); };
+      size_t firstBandColumn = input.numColumns();
+      for (size_t inputRow = 0; inputRow < input.numRows(); ++inputRow) {
+        checkCancellation();
+        // Send the runtime information now and then, so that the client sees
+        // that the query is still running while this operation computes.
+        runtimeInfo().addDetail("num-input-rows-done", inputRow);
+        signalQueryUpdate(RuntimeInformation::SendPriority::IfDue);
+        qlever::raster::RasterFile* rasterFile = rasterFileForRow(inputRow);
+        if (rasterFile == nullptr) {
+          ++numRowsWithoutRaster;
+          continue;
+        }
+        // NOTE: `pixels` and the buffers of the lookup count towards the memory
+        // limit. GDAL's own memory (its block cache, and the mask image while
+        // it is drawn) does not.
+        qlever::raster::PixelTable pixels = lookupPixels(
+            *rasterFile, options, input(inputRow, geometryColumn), getIndex(),
+            subResult->localVocab(), allocator(), timeFetchingGeometries);
+        if (pixels.numPixels_ == 0) {
+          ++numRowsWithoutPixels;
+          continue;
+        }
 
-      ad_utility::Timer timer{ad_utility::Timer::Started};
-      // One new row per pixel, written column by column, because an `IdTable`
-      // stores each column contiguously. `resize` grows the table
-      // geometrically, like `std::vector::resize`.
-      size_t firstRow = output.numRows();
-      output.resize(firstRow + pixels.numPixels_);
-      // The columns of the child hold the same `Id` in all new rows.
-      for (size_t column = 0; column < input.numColumns(); ++column) {
-        ad_utility::chunkedFill(output.getColumn(column).subspan(firstRow),
-                                input(inputRow, column), CHUNK_SIZE,
-                                checkCancellationCallback);
+        ad_utility::Timer timer{ad_utility::Timer::Started};
+        // One new row per pixel, written column by column, because an `IdTable`
+        // stores each column contiguously. `resize` grows the table
+        // geometrically, like `std::vector::resize`.
+        size_t firstRow = output.numRows();
+        output.resize(firstRow + pixels.numPixels_);
+        // The columns of the child hold the same `Id` in all new rows.
+        for (size_t column = 0; column < input.numColumns(); ++column) {
+          ad_utility::chunkedFill(output.getColumn(column).subspan(firstRow),
+                                  input(inputRow, column), CHUNK_SIZE,
+                                  checkCancellationCallback);
+        }
+        for (size_t bandIndex = 0; bandIndex < options.bands_.size();
+             ++bandIndex) {
+          const qlever::raster::BandValues& band =
+              pixels.valuesPerBand_[bandIndex];
+          auto column =
+              output.getColumn(firstBandColumn + bandIndex).subspan(firstRow);
+          // UNDEF is written where the band is NoData.
+          ad_utility::chunkedForLoop<CHUNK_SIZE>(
+              0, pixels.numPixels_,
+              [&](size_t pixelIndex) {
+                column[pixelIndex] =
+                    band.isNoData_[pixelIndex]
+                        ? Id::makeUndefined()
+                        : valueToId(band.values_[pixelIndex], band.isInteger_);
+              },
+              checkCancellationCallback);
+        }
+        if (config_.center_.has_value()) {
+          auto column =
+              output.getColumn(firstBandColumn + options.bands_.size())
+                  .subspan(firstRow);
+          ad_utility::chunkedForLoop<CHUNK_SIZE>(
+              0, pixels.numPixels_,
+              [&](size_t pixelIndex) {
+                column[pixelIndex] =
+                    Id::makeFromGeoPoint(pixels.centers_[pixelIndex]);
+              },
+              checkCancellationCallback);
+        }
+        timeWritingRows += timer.value();
+        // Hand out the rows collected so far once there are enough of them. The
+        // next rows still come from the child, so they need its words again.
+        if (requestLaziness && output.numRows() >= MIN_ROWS_PER_CHUNK) {
+          // If the parent stops early, this lookup stops inside `handOut`, so
+          // the runtime information must already be up to date.
+          runtimeInfo().addDetail("num-input-rows-done", inputRow + 1);
+          updateRuntimeInfoForLookup();
+          handOut({std::move(output), std::move(localVocab)});
+          output = IdTable{getResultWidth(), allocator()};
+          // Reserve room for a whole chunk, so that the table is not grown and
+          // copied again and again. Only a result with more than one chunk gets
+          // here, and at most the room of its last chunk is left unused.
+          output.reserve(MIN_ROWS_PER_CHUNK);
+          localVocab = subResult->getCopyOfLocalVocab();
+        }
       }
-      for (size_t bandIndex = 0; bandIndex < options.bands_.size();
-           ++bandIndex) {
-        const qlever::raster::BandValues& band =
-            pixels.valuesPerBand_[bandIndex];
-        auto column =
-            output.getColumn(firstBandColumn + bandIndex).subspan(firstRow);
-        // UNDEF is written where the band is NoData.
-        ad_utility::chunkedForLoop<CHUNK_SIZE>(
-            0, pixels.numPixels_,
-            [&](size_t pixelIndex) {
-              column[pixelIndex] =
-                  band.isNoData_[pixelIndex]
-                      ? Id::makeUndefined()
-                      : valueToId(band.values_[pixelIndex], band.isInteger_);
-            },
-            checkCancellationCallback);
-      }
-      if (config_.center_.has_value()) {
-        auto column = output.getColumn(firstBandColumn + options.bands_.size())
-                          .subspan(firstRow);
-        ad_utility::chunkedForLoop<CHUNK_SIZE>(
-            0, pixels.numPixels_,
-            [&](size_t pixelIndex) {
-              column[pixelIndex] =
-                  Id::makeFromGeoPoint(pixels.centers_[pixelIndex]);
-            },
-            checkCancellationCallback);
-      }
-      timeWritingRows += timer.value();
+      // The progress is only meaningful while the rows are processed.
+      runtimeInfo().eraseDetail("num-input-rows-done");
+      updateRuntimeInfoForLookup();
     }
-    // The progress is only meaningful while the rows are processed.
-    runtimeInfo().eraseDetail("num-input-rows-done");
-    runtimeInfo().addDetail("num-input-rows-without-pixels",
-                            numRowsWithoutPixels);
-    // A fixed dataset always has a raster, so the counter would always be 0.
-    if (datasetColumn.has_value()) {
-      runtimeInfo().addDetail("num-input-rows-without-raster",
-                              numRowsWithoutRaster);
-    }
-    runtimeInfo().addDetail("time-fetching-geometries",
-                            milliseconds(timeFetchingGeometries));
-    runtimeInfo().addDetail("time-writing-rows", milliseconds(timeWritingRows));
-    // The statistics of all files that this lookup opened.
-    qlever::raster::LookupStatistics statistics;
-    if (fixedRasterFile.has_value()) {
-      statistics += fixedRasterFile->statistics();
-    }
-    for (const auto& [dataset, rasterFile] : rasterFilesPerDataset) {
-      if (rasterFile.has_value()) {
-        statistics += rasterFile->statistics();
-      }
-    }
-    // Only a FILTER above this lookup sets the allowed values of a band.
-    bool hasFilter = ql::ranges::any_of(
-        config_.bands_, [](const RasterLookupConfiguration::Band& band) {
-          return band.allowedValues_.has_value();
-        });
-    addStatisticsToDetails(runtimeInfo(), statistics,
-                           config_.radius_.has_value(), hasFilter);
+
+    return Result::IdTableVocabPair{std::move(output), std::move(localVocab)};
+  };
+
+  if (requestLaziness) {
+    // Run the lookup on its own thread when the parent asks for the first
+    // chunk. Each call of `handOut` passes one chunk to the parent and waits
+    // until it asks for the next one. The rows left at the end are the last
+    // chunk.
+    auto lookUpAndHandOutAll =
+        [lookUpAllRows = std::move(lookUpAllRows)](
+            std::function<void(Result::IdTableVocabPair)> handOut) {
+          Result::IdTableVocabPair rest = lookUpAllRows(handOut);
+          if (!rest.idTable_.empty()) {
+            handOut(std::move(rest));
+          }
+        };
+    return {
+        ad_utility::generatorFromActionWithCallback<Result::IdTableVocabPair>(
+            std::move(lookUpAndHandOutAll)),
+        resultSortedOn()};
   }
 
-  // The pixel values and centers are stored in the `Id`s themselves, so no
-  // new words are added and the local vocab of the child can be shared.
-  return {std::move(output), resultSortedOn(),
-          subResult->getSharedLocalVocab()};
+  // All rows are returned at the end. Without laziness, nothing is handed out
+  // early, so `handOut` is never called.
+  auto [output, localVocab] =
+      lookUpAllRows([](Result::IdTableVocabPair) { AD_FAIL(); });
+  return {std::move(output), resultSortedOn(), std::move(localVocab)};
 }
 
 // _____________________________________________________________________________
