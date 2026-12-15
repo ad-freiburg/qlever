@@ -41,10 +41,18 @@
 // its handlers one at a time) still deadlocks if it is called from a handler
 // of that same strand and waits for another handler of that strand: polling
 // runs the handlers of the underlying execution context, but the strand only
-// releases its next handler once the current one has returned. Similarly, a
+// releases its next handler once the current one has returned. In contrast, a
 // task of an executor that limits its concurrency (see
-// `ad_utility::ConcurrencyLimitedExecutor` or the clients of
-// `ad_utility::FairScheduler`) counts towards that limit while it waits.
+// `ad_utility::ConcurrencyLimitedExecutor` and the clients of
+// `ad_utility::FairScheduler`) may wait for other tasks of the same executor,
+// even if the limit is reached, because it lends them its slot while it waits.
+// For this, the `executor` that is passed to the functions below has to be the
+// limited executor, not the executor below it.
+//
+// NOTE: A handler that is run while waiting is nested in the waiting handler,
+// which can only continue once the nested one is done. So a handler must not
+// wait for something that another handler will only do after a wait of its own
+// (e.g. for the release of a mutex that is held during the wait).
 //
 // NOTE: An exception that is thrown by a handler that runs while waiting
 // terminates the program (the same as if it had been thrown on a thread of a

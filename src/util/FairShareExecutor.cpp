@@ -19,6 +19,7 @@
 #include "backports/algorithm.h"
 #include "util/Algorithm.h"
 #include "util/ConcurrencyLimitedExecutor.h"
+#include "util/HeldSlot.h"
 #include "util/Timer.h"
 
 namespace ad_utility {
@@ -31,12 +32,15 @@ struct TaskOutcome {
   std::exception_ptr exception_;
 };
 
-// Run the `task` and destroy it. Return how long this took and the exception
-// that the task threw (if any).
+// Run the `task` of the `client` of the `scheduler` and destroy it. Return how
+// long this took and the exception that the task threw (if any).
 //
 // NOTE: This must not be called while the state of the scheduler is locked,
 // because the task (and also its destructor) may submit further tasks.
-TaskOutcome runAndDestroy(FairScheduler::Task task) {
+TaskOutcome runAndDestroy(const FairScheduler& scheduler,
+                          FairScheduler::Client& client,
+                          FairScheduler::Task task) {
+  HeldSlot slot{&scheduler, &client};
   Timer timer{Timer::Started};
   std::exception_ptr exception;
   try {
@@ -202,7 +206,7 @@ void FairScheduler::runWorker() {
   auto next = state_.wlock()->popNextTaskOrRetireWorker();
   while (next.has_value()) {
     auto& [client, task] = next.value();
-    auto [seconds, exception] = runAndDestroy(std::move(task));
+    auto [seconds, exception] = runAndDestroy(*this, *client, std::move(task));
     if (exception) {
       // Like a plain thread pool, let the exception propagate out of the
       // thread of the underlying executor. For a thread of a
@@ -231,15 +235,44 @@ size_t FairScheduler::pollOne() {
   if (executor_.poll_one() > 0) {
     return 1;
   }
-  auto next = state_.wlock()->popNextTask();
+  // The slot of a suspended task of this thread that is lent to the next task
+  // (if any).
+  HeldSlot* lentSlot = nullptr;
+  auto next = state_.withWriteLock([this, &lentSlot](State& state) {
+    // The tasks that this thread runs are suspended, so don't count them as
+    // running while the next task is chosen.
+    auto numRunning = [](HeldSlot& slot) -> size_t& {
+      return static_cast<Client*>(slot.client())->numRunning_;
+    };
+    HeldSlot::forEachLendable(
+        this, [&numRunning](HeldSlot& slot) { --numRunning(slot); });
+    auto result = state.popNextTask();
+    HeldSlot::forEachLendable(this, [&](HeldSlot& slot) {
+      // A slot that is lent remains uncounted until it is given back below.
+      if (lentSlot == nullptr && result.has_value() &&
+          slot.client() == result.value().first.get()) {
+        lentSlot = &slot;
+      } else {
+        ++numRunning(slot);
+      }
+    });
+    return result;
+  });
   if (!next.has_value()) {
     return 0;
   }
   auto& [client, task] = next.value();
-  auto [seconds, exception] = runAndDestroy(std::move(task));
+  if (lentSlot != nullptr) {
+    lentSlot->setLent(true);
+  }
+  auto [seconds, exception] = runAndDestroy(*this, *client, std::move(task));
   state_.withWriteLock(
-      [this, &client = client, seconds = seconds](State& state) {
+      [this, &client = client, seconds = seconds, lentSlot](State& state) {
         state.recordRunTime(*client, seconds);
+        if (lentSlot != nullptr) {
+          lentSlot->setLent(false);
+          ++client->numRunning_;
+        }
         // The task ran without a worker, so the workers may all have retired
         // while its client was at its maximal concurrency. If the client has
         // more tasks queued, make sure that a worker runs them.

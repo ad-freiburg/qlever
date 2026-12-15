@@ -21,6 +21,7 @@
 
 #include "util/Executor.h"
 #include "util/Forward.h"
+#include "util/HeldSlot.h"
 #include "util/jthread.h"
 
 namespace qlever {
@@ -121,13 +122,16 @@ class ThreadPool {
   }
 
   // Run the `function` in a new thread, which counts as a thread of the same
-  // pool as the calling thread, and wait until it is done. This gives the
+  // pool as the calling thread and can lend the same slots (see `HeldSlot`),
+  // and wait until it is done. This gives the
   // `function` a fresh stack, and doesn't change the number of threads that are
   // actually running. The `function` must not throw.
   template <typename Function>
   static void runOnFreshStack(const Function& function) {
-    ad_utility::JThread{[&function, pool = current_]() {
+    ad_utility::JThread{[&function, pool = current_,
+                         slots = ad_utility::HeldSlot::innermost()]() {
       SetCurrent setCurrent{pool};
+      ad_utility::HeldSlot::Adopt adopt{slots};
       function();
     }}.join();
   }

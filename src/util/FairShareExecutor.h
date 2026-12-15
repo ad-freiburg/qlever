@@ -228,7 +228,9 @@ class FairScheduler : public std::enable_shared_from_this<FairScheduler> {
   // possible if all the slots are occupied, because the calling thread is
   // supposed to be a thread of the underlying executor that waits for other
   // work (see `util/WaitOnExecutor.h`), so it lends its slot to the task. The
-  // limit of the client of that task (see `makeClient`) is respected.
+  // limit of the client of that task (see `makeClient`) is respected, but the
+  // tasks that the calling thread currently runs don't count towards it,
+  // because they are suspended while this function runs (see `HeldSlot`).
   //
   // NOTE: The run time of such a task is accounted to its client as usual, but
   // also to the task that the calling thread runs (if any), because that task

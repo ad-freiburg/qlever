@@ -22,6 +22,7 @@
 #include <boost/asio/use_future.hpp>
 #include <chrono>
 #include <condition_variable>
+#include <functional>
 #include <future>
 #include <memory>
 #include <mutex>
@@ -356,17 +357,115 @@ TEST(WaitOnExecutor, fairShareExecutor) {
   Executor limited = ad_utility::makeFairShareClientExecutor(
       executor, ad_utility::FairShareClass::Background, 1);
   EXPECT_EQ(waitForInnerTask(limited, executor, 6), 6);
+  // Also if the inner task belongs to the same limited client. The waiting task
+  // then lends its slot to the inner task.
+  EXPECT_EQ(waitForInnerTask(limited), 42);
   pool.join();
 }
 
 // Test that a task of a `ConcurrencyLimitedExecutor` can wait for another task
-// of that executor, as long as the limit leaves room for it.
+// of that executor, even if it occupies the only slot (which it then lends to
+// the other task), and also if two such executors are stacked.
 TEST(WaitOnExecutor, concurrencyLimitedExecutor) {
+  using ad_utility::makeConcurrencyLimitedExecutor;
   ThreadPool pool{1};
-  Executor executor =
-      ad_utility::makeConcurrencyLimitedExecutor(pool.get_executor(), 2);
-  EXPECT_EQ(waitForInnerTask(executor), 42);
+  for (size_t limit : {1u, 2u}) {
+    Executor executor =
+        makeConcurrencyLimitedExecutor(pool.get_executor(), limit);
+    EXPECT_EQ(waitForInnerTask(executor), 42);
+    Executor stacked = makeConcurrencyLimitedExecutor(executor, 1);
+    EXPECT_EQ(waitForInnerTask(stacked), 42);
+    EXPECT_EQ(waitForInnerTask(stacked, executor), 42);
+  }
   pool.join();
+}
+
+// Test that polling a limited executor never runs a task that has no slot if
+// the calling thread has no slot to lend.
+TEST(WaitOnExecutor, onlyHeldSlotsAreLent) {
+  auto test = [](auto makeLimited) {
+    ThreadPool pool{1};
+    Executor limited = makeLimited(Executor{pool.get_executor()});
+    absl::Notification release;
+    absl::Notification blocked;
+    net::post(limited, [&]() {
+      blocked.Notify();
+      release.WaitForNotification();
+    });
+    blocked.WaitForNotification();
+    std::atomic<bool> wasRun = false;
+    net::post(limited, [&wasRun]() { wasRun = true; });
+    EXPECT_EQ(limited.poll_one(), 0u);
+    EXPECT_FALSE(wasRun);
+    release.Notify();
+    pool.join();
+    EXPECT_TRUE(wasRun);
+  };
+  test([](const Executor& executor) {
+    return ad_utility::makeConcurrencyLimitedExecutor(executor, 1);
+  });
+  test([](const Executor& executor) {
+    return ad_utility::makeFairShareClientExecutor(
+        ad_utility::makeFairShareExecutor(executor, 1),
+        ad_utility::FairShareClass::Background, 1);
+  });
+}
+
+// Test that the limit is respected when many tasks on several threads wait for
+// each other and lend their slots. A task that waits doesn't count as running.
+TEST(WaitOnExecutor, lendingRespectsTheLimit) {
+  constexpr size_t numThreads = 8;
+  auto test = [](const Executor& limited, size_t limit) {
+    std::atomic<size_t> numRunning = 0;
+    std::atomic<size_t> maxRunning = 0;
+    auto enter = [&]() {
+      size_t current = ++numRunning;
+      size_t max = maxRunning.load();
+      while (current > max && !maxRunning.compare_exchange_weak(max, current)) {
+      }
+      std::this_thread::yield();
+    };
+    // Each task recursively waits for two other tasks.
+    std::function<size_t(size_t)> run = [&](size_t depth) -> size_t {
+      enter();
+      size_t result = 1;
+      if (depth > 0) {
+        std::vector<std::future<size_t>> inner;
+        for (size_t i = 0; i < 2; ++i) {
+          inner.push_back(net::post(limited, net::use_future([&run, depth]() {
+                                      return run(depth - 1);
+                                    })));
+        }
+        for (auto& future : inner) {
+          --numRunning;
+          result += ad_utility::getFutureOnExecutor(limited, future);
+          enter();
+        }
+      }
+      --numRunning;
+      return result;
+    };
+    std::vector<std::future<size_t>> futures;
+    for (size_t i = 0; i < 50; ++i) {
+      futures.push_back(
+          net::post(limited, net::use_future([&run]() { return run(4); })));
+    }
+    for (auto& future : futures) {
+      EXPECT_EQ(future.get(), 31u);
+    }
+    EXPECT_EQ(numRunning, 0u);
+    EXPECT_LE(maxRunning, limit);
+  };
+  for (size_t limit : {1u, 3u}) {
+    ThreadPool pool{numThreads};
+    test(ad_utility::makeConcurrencyLimitedExecutor(pool.get_executor(), limit),
+         limit);
+    test(ad_utility::makeFairShareClientExecutor(
+             ad_utility::makeFairShareExecutor(pool.get_executor(), numThreads),
+             ad_utility::FairShareClass::Background, limit),
+         limit);
+    pool.join();
+  }
 }
 
 // Test that `FairScheduler::pollOne` runs the queued tasks of the scheduler,
@@ -406,8 +505,7 @@ TEST(WaitOnExecutor, fairSchedulerPollOne) {
 // overflow the stack nor deadlock. The single thread of the pool nests all
 // these waits, see `maxPollingNestingDepth`.
 TEST(WaitOnExecutor, manyNestedWaits) {
-  static constexpr size_t numHandlers = 10'000;
-  auto run = [](const Executor& executor) {
+  auto run = [](const Executor& executor, size_t numHandlers) {
     std::atomic<size_t> maxDepth = 0;
     std::atomic<size_t> numNotPolling = 0;
     std::vector<std::future<int>> futures;
@@ -437,8 +535,15 @@ TEST(WaitOnExecutor, manyNestedWaits) {
     EXPECT_EQ(numNotPolling, 0u);
   };
   ThreadPool pool{1};
-  run(pool.get_executor());
-  run(ad_utility::makeFairShareExecutor(pool.get_executor(), 1));
+  run(pool.get_executor(), 10'000);
+  auto fair = ad_utility::makeFairShareExecutor(pool.get_executor(), 1);
+  run(fair, 10'000);
+  // With a limit of one, the same slot is lent to each nested handler, also
+  // across the additional threads that provide the fresh stacks.
+  run(ad_utility::makeFairShareClientExecutor(
+          fair, ad_utility::FairShareClass::Background, 1),
+      2000);
+  run(ad_utility::makeConcurrencyLimitedExecutor(pool.get_executor(), 1), 2000);
   pool.join();
 }
 
