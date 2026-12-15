@@ -751,3 +751,28 @@ TEST(RegexExpression, negatedPrefixKeepsBlocksWithinRange) {
       filterObjects(kg, "STRSTARTS(?o, \"ABC\")"),
       ::testing::ElementsAreArray(expected.begin(), expected.begin() + 8));
 }
+
+// With the `i` flag, a value matches if it starts with a case variant of the
+// prefix. Test a case variant that does not lie in the range of the prefix
+// (U+0345, a case variant of the iota "\xce\xb9", see
+// `getLongestPrefixWithCaseInvariantSortKey`).
+TEST(RegexExpression, caseInsensitivePrefixWithVariantOutsideOfRange) {
+  // Enough triples (one per line) that the prefilter can drop blocks.
+  std::string kg;
+  std::vector<std::string> expected;
+  for (size_t i = 0; i < 4; ++i) {
+    for (std::string_view value :
+         {"x\xce\xb9", "X\xce\x99", "x\xcd\x85", "y"}) {
+      std::string literal = absl::StrCat("\"", value, i, "\"");
+      absl::StrAppend(&kg, "<s", kg.size(), "> <p> ", literal, " .\n");
+      if (value != "y") {
+        expected.push_back(std::move(literal));
+      }
+    }
+  }
+  ql::ranges::sort(expected);
+  EXPECT_THAT(filterObjects(kg, "REGEX(?o, \"^x\xce\xb9\", \"i\")"),
+              ::testing::ElementsAreArray(expected));
+  EXPECT_THAT(filterObjects(kg, "REGEX(STR(?o), \"^x\xce\xb9\", \"i\")"),
+              ::testing::ElementsAreArray(expected));
+}

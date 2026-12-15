@@ -19,16 +19,16 @@ namespace sparqlExpression::detail {
 // _____________________________________________________________________________
 std::optional<GuaranteedPrefix> GuaranteedPrefix::fromChildOrNullopt(
     const SparqlExpression& child, std::string prefix,
-    bool irisCanMatchWithoutStr) {
+    bool irisCanMatchWithoutStr, bool caseInsensitive) {
   bool childIsStrExpression = child.isStrExpression();
   const auto* variableExpression = dynamic_cast<const VariableExpression*>(
       childIsStrExpression ? child.children()[0].get() : &child);
   if (!variableExpression || prefix.empty()) {
     return std::nullopt;
   }
-  return GuaranteedPrefix{variableExpression->value(), std::move(prefix),
-                          childIsStrExpression,
-                          childIsStrExpression || irisCanMatchWithoutStr};
+  return GuaranteedPrefix{
+      variableExpression->value(), std::move(prefix), childIsStrExpression,
+      childIsStrExpression || irisCanMatchWithoutStr, caseInsensitive};
 }
 
 // _____________________________________________________________________________
@@ -40,17 +40,27 @@ std::optional<ExpressionResult> GuaranteedPrefix::evaluateOrNullopt(
     return std::nullopt;
   }
   const auto& vocab = context->_qec.getIndex().getVocab();
+  const auto& localeManager = vocab.getLocaleManager();
+  std::string_view prefix =
+      caseInsensitive_
+          ? localeManager.getLongestPrefixWithCaseInvariantSortKey(prefix_)
+          : std::string_view{prefix_};
+  if (prefix.empty()) {
+    return std::nullopt;
+  }
   // Because of contractions, the range of a single prefix may miss entries
   // that start with it, so use the union of the ranges of all the covering
   // prefixes (see `getPrefixesCoveringExtensions`).
   using PrefixRanges = std::decay_t<decltype(vocab)>::PrefixRanges;
   std::vector<PrefixRanges> literalRanges;
   std::vector<PrefixRanges> iriRanges;
-  for (const auto& prefix :
-       vocab.getLocaleManager().getPrefixesCoveringExtensions(prefix_)) {
-    literalRanges.push_back(vocab.prefixRanges(absl::StrCat("\"", prefix)));
+  for (const auto& coveringPrefix :
+       localeManager.getPrefixesCoveringExtensions(prefix)) {
+    literalRanges.push_back(
+        vocab.prefixRanges(absl::StrCat("\"", coveringPrefix)));
     if (irisCanMatch_) {
-      iriRanges.push_back(vocab.prefixRanges(absl::StrCat("<", prefix)));
+      iriRanges.push_back(
+          vocab.prefixRanges(absl::StrCat("<", coveringPrefix)));
     }
   }
   auto isInNone = [](const std::vector<PrefixRanges>& ranges,
@@ -76,7 +86,8 @@ std::optional<ExpressionResult> GuaranteedPrefix::evaluateOrNullopt(
 
   // TODO<#4114> With the codepoint order, the ranges contain exactly the
   // entries that start with the prefix, so `STRSTARTS` (and a `REGEX` that is
-  // just `^prefix`) is `true` for all entries in them without evaluation.
+  // just `^prefix` without the `i` flag) is `true` for all entries in them
+  // without evaluation.
   VectorWithMemoryLimit<Id> result{context->_allocator};
   result.reserve(context->size());
   for (Id id : makeGenerator(variable_, context->size(), context)) {
@@ -96,7 +107,8 @@ GuaranteedPrefix::getPrefilterExpressionForMetadata(bool isNegated) const {
   std::vector<PrefilterExprVariablePair> prefilterVec;
   prefilterVec.emplace_back(
       std::make_unique<prefilterExpressions::PrefixRegexExpression>(
-          TripleComponent::Literal::literalWithNormalizedContent(prefix_)),
+          TripleComponent::Literal::literalWithNormalizedContent(prefix_),
+          false, caseInsensitive_),
       variable_);
   return prefilterVec;
 }

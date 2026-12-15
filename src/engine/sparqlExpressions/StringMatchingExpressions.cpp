@@ -52,7 +52,7 @@ class StrStartsExpressionImpl : public NaryExpression<NaryOperation> {
       // The `StringValueGetter` also yields the content of an IRI, so IRIs can
       // match even without `STR()`.
       prefix_ = GuaranteedPrefix::fromChildOrNullopt(
-          *children[0], std::string{literal->getContent()}, true);
+          *children[0], std::string{literal->getContent()}, true, false);
     }
   }
 

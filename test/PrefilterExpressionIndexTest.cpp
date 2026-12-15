@@ -1077,6 +1077,17 @@ TEST_F(PrefilterExpressionOnMetadataTest, testPrefixRegexExpression) {
   makeTestPrefixRegex(prefixRegex(L("Wolfs"), false),
                       {b9RegexTest, b10RegexTest});
 
+  // Case-insensitive: the prefix is shortened to the part whose case variants
+  // lie in the same ranges (see `getLongestPrefixWithCaseInvariantSortKey`).
+  // For "en_US", this is all of "Ham", but nothing of a prefix that starts
+  // with "ι" (U+0345 is a case variant of it), which then keeps all blocks.
+  makeTestPrefixRegex(prefixRegex(L("Ham"), false, true),
+                      {b4RegexTest, b5RegexTest, b6RegexTest, b7RegexTest});
+  makeTestPrefixRegex(prefixRegex(L("\xce\xb9Ham"), false, true),
+                      {bRegexTest, b0RegexTest, b1RegexTest, b2RegexTest,
+                       b3RegexTest, b4RegexTest, b5RegexTest, b6RegexTest,
+                       b7RegexTest, b8RegexTest, b9RegexTest, b10RegexTest});
+
   // test `mirrored_ = false` and `isNegated_ = true`
   makeTestPrefixRegex(
       prefixRegex(L("H"), true),
@@ -1741,6 +1752,7 @@ TEST_F(PrefilterExpressionOnMetadataTest, testMethodClonePrefilterExpression) {
   makeTestClone(prefixRegex(L("prefixPreeefix")));
   makeTestClone(prefixRegex(L("prefixPreeefix"), true));
   makeTestClone(prefixRegex(L("prefixPreeefix"), false));
+  makeTestClone(prefixRegex(L("prefixPreeefix"), false, true));
 }
 
 //______________________________________________________________________________
@@ -1790,6 +1802,9 @@ TEST_F(PrefilterExpressionOnMetadataTest, testEqualityOperator) {
   // PrefixRegex PrefilterExpression
   ASSERT_NE(*prefixRegex(L("prefix"), true), *prefixRegex(L("pref"), true));
   ASSERT_NE(*prefixRegex(L("prefix"), false), *prefixRegex(L("prefix"), true));
+  ASSERT_NE(*prefixRegex(L("prefix")), *prefixRegex(L("prefix"), false, true));
+  ASSERT_EQ(*prefixRegex(L("prefix"), false, true)->logicalComplement(),
+            *prefixRegex(L("prefix"), true, true));
   ASSERT_EQ(*prefixRegex(L(""), false), *prefixRegex(L(""), false));
   ASSERT_EQ(*prefixRegex(L(""), true), *prefixRegex(L(""), true));
   ASSERT_EQ(*notExpr(prefixRegex(L(""))), *notExpr(prefixRegex(L(""))));
@@ -1941,6 +1956,11 @@ TEST_F(PrefilterExpressionOnMetadataTest,
       matcher(
           "Prefilter PrefixRegexExpression with prefix \"\".\nExpression is "
           "negated: true.\n.\n"));
+  EXPECT_THAT(
+      *prefixRegex(L("str"), false, true),
+      matcher(
+          "Prefilter PrefixRegexExpression with prefix \"str\".\nExpression is "
+          "negated: false.\nCase-insensitive.\n.\n"));
 }
 
 // Test PrefilterExpression unknown `CompOp comparison` value detection.

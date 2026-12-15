@@ -623,13 +623,14 @@ TEST(GetPrefilterExpressionFromSparqlExpression,
       regexSparqlWithFlags(varX, L("\"^prefix\""), L("\"im\"")));
   // ... and the `i` flag is dropped before the prefix is derived (see
   // `getConstantRegexForPrefiltering`), so the prefix is the one of the regex
-  // as written, including its case. The prefix range of the prefilter ignores
-  // case anyway, which is exactly what makes this sound.
+  // as written, including its case. The prefilter is marked as case-insensitive
+  // and shortens the prefix to the part whose case variants lie in the same
+  // range (see `getLongestPrefixWithCaseInvariantSortKey`).
   evalAndEqualityCheck(regexSparqlWithFlags(varX, L("\"^PreFix\""), L("\"i\"")),
-                       pr(prefixRegex(L("\"PreFix\"")), varX));
+                       pr(prefixRegex(L("\"PreFix\""), false, true), varX));
   evalAndEqualityCheck(
       regexSparqlWithFlags(varX, L("\"^prefix[0-9]\""), L("\"iU\"")),
-      pr(prefixRegex(L("\"prefix\"")), varX));
+      pr(prefixRegex(L("\"prefix\""), false, true), varX));
   // Flags that are not known at query planning time also disable the
   // prefiltering (invalid constant flags are rejected at construction time, see
   // `RegexExpression, invalidConstruction`).

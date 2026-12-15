@@ -26,6 +26,7 @@
 #include <unicode/utypes.h>
 #endif  // QLEVER_NO_UNICODE
 
+#include <absl/strings/ascii.h>
 #include <absl/strings/str_cat.h>
 
 #include <algorithm>
@@ -437,6 +438,53 @@ class LocaleManagerICU : public LocaleManagerBase {
     return result;
   }
 
+  // Return the longest prefix `p` of the UTF-8 string `s` such that each case
+  // variant of each code point of `p` has the same `PRIMARY` weight as the code
+  // point itself (in the context of the code points before it). Every word
+  // that starts with a case variant of `p` (as matched by the `i` flag of a
+  // regex) then lies in the prefix ranges of `p` (see
+  // `getPrefixesCoveringExtensions`).
+  //
+  // NOTE: This does not hold for all code points of all locales (e.g. in "tr",
+  // "I" is the upper case of "ı", not of "i", and U+0345 is a case variant of
+  // "ι", but has a different weight). The case variants are computed via
+  // `USET_CASE_INSENSITIVE`, which contains all simple case variants (the ones
+  // that RE2 matches), and possibly more.
+  //
+  // TODO<#4114> With the codepoint order, `compare` is byte-wise, so the
+  // result ends before the first code point that has a case variant. This is
+  // sound, but leaves no prefix for most case-insensitive regexes. To keep
+  // them efficient, the prefix ranges of the case variants of the prefix (e.g.
+  // the upper and lower case one) would have to be used together instead.
+  [[nodiscard]] std::string_view getLongestPrefixWithCaseInvariantSortKey(
+      std::string_view s) const {
+    const auto* bytes = reinterpret_cast<const uint8_t*>(s.data());
+    auto length = static_cast<int32_t>(s.size());
+    int32_t end = 0;
+    while (end < length) {
+      int32_t begin = end;
+      UChar32 codepoint;
+      U8_NEXT(bytes, end, length, codepoint);
+      if (codepoint < 0) {
+        return s.substr(0, begin);
+      }
+      icu::UnicodeSet variants{codepoint, codepoint};
+      variants.closeOver(USET_CASE_INSENSITIVE);
+      for (icu::UnicodeSetIterator it{variants}; it.next();) {
+        // RE2 only matches single code points as case variants.
+        if (it.isString()) {
+          continue;
+        }
+        std::string withVariant{s.substr(0, begin)};
+        icu::UnicodeString(it.getCodepoint()).toUTF8String(withVariant);
+        if (compare(withVariant, s.substr(0, end), Level::PRIMARY) != 0) {
+          return s.substr(0, begin);
+        }
+      }
+    }
+    return s;
+  }
+
   // Normalize a Utf8 string to a canonical representation.
   // Maps e.g. single codepoint é and e + accent aigu to single codepoint é by
   // applying the UNICODE NFC (Normalization form C) This is independent from
@@ -634,6 +682,18 @@ class LocaleManagerNoICU : public LocaleManagerBase {
   // As this class does no unicode handling, normalization is a no-op.
   [[nodiscard]] std::string normalizeUtf8(std::string_view input) const {
     return std::string(input);
+  }
+
+  // Every byte is its own sort weight (see `getSortKey`), so a byte that has a
+  // case variant must not be part of the result (see
+  // `LocaleManagerICU::getLongestPrefixWithCaseInvariantSortKey`). Without ICU,
+  // only the ASCII bytes other than letters are known to have none.
+  [[nodiscard]] std::string_view getLongestPrefixWithCaseInvariantSortKey(
+      std::string_view s) const {
+    auto end = ql::ranges::find_if(s, [](char c) {
+      return static_cast<unsigned char>(c) >= 0x80 || absl::ascii_isalpha(c);
+    });
+    return s.substr(0, static_cast<size_t>(end - s.begin()));
   }
 
   // Every byte is its own sort weight (see `getSortKey`), so the prefix range

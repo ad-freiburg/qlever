@@ -193,14 +193,24 @@ std::optional<std::string> getConstantRegexWithFlags(
 //
 // The only flag that is treated specially is `i`, which is dropped: every value
 // that the case-insensitive regex matches is a case variant of a value that the
-// case-sensitive regex matches, and case variants all lie in the same prefix
-// range, because that range is computed on the PRIMARY level of the collation
-// (see `UnicodeVocabulary::prefix_range`). Keeping the flag would yield no
-// prefix at all, as the bounds that RE2 reports for `(?i:^abc)` are "ABC" and
-// "abc", which have no common prefix.
+// case-sensitive regex matches. Keeping the flag would yield no prefix at all,
+// as the bounds that RE2 reports for `(?i:^abc)` are "ABC" and "abc", which
+// have no common prefix. The prefix is then only guaranteed up to case, which
+// `GuaranteedPrefix` accounts for (see `hasCaseInsensitiveFlag`).
 std::optional<std::string> getConstantRegexForPrefiltering(
     const SparqlExpression& regex, const SparqlExpression* flags) {
   return getConstantRegexWithFlags(regex, flags, "i");
+}
+
+// Return true iff `flags` (which may be `nullptr`) is a constant that contains
+// the `i` flag, which `getConstantRegexForPrefiltering` drops.
+bool hasCaseInsensitiveFlag(const SparqlExpression* flags) {
+  if (flags == nullptr) {
+    return false;
+  }
+  auto flagsString = getConstantLiteralContent(*flags);
+  return flagsString.has_value() &&
+         flagsString.value().find('i') != std::string_view::npos;
 }
 
 // If `string` is a plain variable (optionally wrapped in `STR()`) and `regex`
@@ -217,7 +227,8 @@ std::optional<RegexPrefixInfo> getRegexPrefixInfo(
   }
   // Without `STR()`, the regex yields UNDEF (not `false`) for an IRI.
   auto prefix = GuaranteedPrefix::fromChildOrNullopt(
-      string, getLiteralPrefixOfRegex(constantRegex.value()), false);
+      string, getLiteralPrefixOfRegex(constantRegex.value()), false,
+      hasCaseInsensitiveFlag(flags));
   if (!prefix.has_value()) {
     return std::nullopt;
   }

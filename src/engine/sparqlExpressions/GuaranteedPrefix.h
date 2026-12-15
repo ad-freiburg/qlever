@@ -45,6 +45,11 @@ class GuaranteedPrefix {
   // are rejected as well). Otherwise IRIs are never rejected, as the function
   // may then yield UNDEF for them, not `false`.
   bool irisCanMatch_;
+  // If true, the strings only start with a case variant of the prefix (for a
+  // `REGEX` with the `i` flag). The prefix is then shortened to the part whose
+  // case variants lie in the same ranges, which depends on the locale of the
+  // index (see `getLongestPrefixWithCaseInvariantSortKey`).
+  bool caseInsensitive_;
 
  public:
   // Return the `GuaranteedPrefix` for the first argument `child` of the
@@ -53,7 +58,7 @@ class GuaranteedPrefix {
   // always match. Without it, iff `irisCanMatchWithoutStr`.
   static std::optional<GuaranteedPrefix> fromChildOrNullopt(
       const SparqlExpression& child, std::string prefix,
-      bool irisCanMatchWithoutStr);
+      bool irisCanMatchWithoutStr, bool caseInsensitive);
 
   const Variable& variable() const { return variable_; }
   const std::string& prefix() const { return prefix_; }
@@ -62,8 +67,9 @@ class GuaranteedPrefix {
   // Evaluate the function of `expression` on `context`: rows whose value is a
   // vocabulary entry outside the range of the prefix are `false`, all other
   // rows are `evaluateOnId` of their value. Return `std::nullopt` if this is
-  // not applicable (aggregated data or unbound variable), then the caller has
-  // to evaluate `expression` as usual.
+  // not applicable (aggregated data, unbound variable, or no prefix left after
+  // shortening a case-insensitive one), then the caller has to evaluate
+  // `expression` as usual.
   std::optional<ExpressionResult> evaluateOrNullopt(
       const SparqlExpression& expression, EvaluationContext* context,
       absl::FunctionRef<Id(Id)> evaluateOnId) const;
@@ -83,11 +89,13 @@ class GuaranteedPrefix {
 
  private:
   GuaranteedPrefix(Variable variable, std::string prefix,
-                   bool childIsStrExpression, bool irisCanMatch)
+                   bool childIsStrExpression, bool irisCanMatch,
+                   bool caseInsensitive)
       : variable_{std::move(variable)},
         prefix_{std::move(prefix)},
         childIsStrExpression_{childIsStrExpression},
-        irisCanMatch_{irisCanMatch} {}
+        irisCanMatch_{irisCanMatch},
+        caseInsensitive_{caseInsensitive} {}
 };
 
 }  // namespace sparqlExpression::detail
