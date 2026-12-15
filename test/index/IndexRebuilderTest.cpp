@@ -784,13 +784,7 @@ TEST(IndexRebuilder, materializeToIndexWithSomePermutations) {
 
   index.deltaTriplesManager().modify<void>(
       [&cancellationHandle, &index](DeltaTriples& deltaTriples) {
-        auto id = [&index](std::string iri) {
-          return toValueId(
-                     TripleComponent{
-                         ad_utility::triple_component::Iri::fromIriref(iri)},
-                     index)
-              .value();
-        };
+        auto id = ad_utility::testing::makeGetId(index);
         auto g = id(std::string{DEFAULT_GRAPH_IRI});
         deltaTriples.insertTriples(
             cancellationHandle,

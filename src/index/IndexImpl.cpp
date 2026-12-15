@@ -2283,7 +2283,7 @@ const Permutation& IndexImpl::getFirstLoadedPermutation(
   return *result;
 }
 
-// ____________________________________________________________________________
+// _____________________________________________________________________________
 std::vector<Permutation::Enum> IndexImpl::permutationsToBuild() const {
   auto result = permutationsToBuildOrLoad_.value_or(
       ::ranges::to_vector(Permutation::PERMUTATIONS_WITHOUT_GRAPH));
@@ -2291,7 +2291,7 @@ std::vector<Permutation::Enum> IndexImpl::permutationsToBuild() const {
   return result;
 }
 
-// ____________________________________________________________________________
+// _____________________________________________________________________________
 std::vector<Permutation::Enum> IndexImpl::permutationsToLoad() const {
   const auto& toLoad =
       permutationsToBuildOrLoad_.value_or(permutationsAvailableOnDisk_);

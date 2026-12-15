@@ -584,9 +584,12 @@ indexRebuilder::IndexRebuildMapping materializeToIndex(
   auto permutationsProgressCallback = progressCallbackFor(permutationsProgress);
 
   auto patternThreads = static_cast<size_t>(index.usePatterns());
-  // The permutations are written as pairs (PSO+POS, SPO+SOP, OPS+OSP, and the
-  // internal PSO+POS), each pair using two threads (one per permutation).
-  size_t numberOfPairs = (numNormalPermutations + 2) / 2;
+  // The loaded permutations are written as pairs of twins (PSO+POS, SPO+SOP,
+  // OPS+OSP, and the internal PSO+POS), each pair using two threads (one per
+  // permutation). A permutation whose twin is not loaded is written on its own
+  // (see `createSinglePermutationWriterTask`), using one thread. So there is
+  // one thread per written permutation.
+  size_t numPermutationThreads = numNormalPermutations + 2;
   // Limit how many pairs run in parallel (see the runtime parameter
   // `rebuild-max-concurrent-permutation-pairs`; 0 means "no limit"). Sizing
   // the thread pool accordingly is all that is needed: with two threads per
@@ -595,8 +598,9 @@ indexRebuilder::IndexRebuildMapping materializeToIndex(
   // concurrent queries and updates.
   size_t maxConcurrentPairs = getRuntimeParameter<
       &RuntimeParameters::rebuildMaxConcurrentPermutationPairs_>();
-  if (maxConcurrentPairs == 0 || maxConcurrentPairs > numberOfPairs) {
-    maxConcurrentPairs = numberOfPairs;
+  if (maxConcurrentPairs != 0) {
+    numPermutationThreads =
+        std::min(numPermutationThreads, 2 * maxConcurrentPairs);
   }
   namespace net = boost::asio;
 
@@ -624,7 +628,7 @@ indexRebuilder::IndexRebuildMapping materializeToIndex(
   // destructor of `threadPool` joins them, and they must still find a live
   // collector.
   ad_utility::ExceptionCollector exceptionCollector;
-  net::thread_pool threadPool{patternThreads + 2 * maxConcurrentPairs};
+  net::thread_pool threadPool{patternThreads + numPermutationThreads};
 
   if (index.usePatterns()) {
     net::post(threadPool, exceptionCollector.wrap([&newIndex, &index,

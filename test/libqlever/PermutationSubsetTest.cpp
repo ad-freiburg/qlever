@@ -7,17 +7,16 @@
 // You may not use this file except in compliance with the Apache 2.0 License,
 // which can be found in the `LICENSE` file at the root of the QLever project.
 
-// Tests for indexes that only have a subset of the permutations (see
-// `CommonConfig::onlyPsoAndPos_`).
+// Tests for indexes that only have or load a subset of the permutations (see
+// `CommonConfig::permutations_` and `CommonConfig::onlyPsoAndPos_`).
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
-#include <range/v3/range/conversion.hpp>
-
 #include "../util/GTestHelpers.h"
 #include "../util/RuntimeParametersTestHelpers.h"
 #include "./QleverTestHelpers.h"
+#include "backports/algorithm.h"
 #include "index/IndexImpl.h"
 #include "libqlever/Qlever.h"
 
@@ -142,14 +141,20 @@ void expectResults(Qlever& engine, const std::vector<std::string>& expected,
   }
 }
 
-// Build an index from the `knowledgeGraph`, either with all six permutations
-// or only with the PSO and POS permutations, and return the configuration of
-// an engine for it. The `suffix` makes the base name of the index unique
-// within a test.
-EngineConfig buildIndex(bool onlyPsoAndPos, std::string_view suffix) {
-  std::string basename = absl::StrCat(gtestCurrentTestName(), suffix);
+// Delete all files of the index with the given `basename`.
+void deleteIndexFiles(const std::string& basename) {
   ql::ranges::for_each(IndexImpl::allIndexFiles(basename),
                        [](const auto& f) { ad_utility::deleteFile(f); });
+}
+
+// Build an index from the `knowledgeGraph` with the `IndexBuilderConfig` that
+// is modified by `modifyConfig`, and return the configuration of an engine for
+// it. The `suffix` makes the base name of the index unique within a test.
+EngineConfig buildIndexWithConfig(
+    std::string_view suffix,
+    absl::FunctionRef<void(IndexBuilderConfig&)> modifyConfig) {
+  std::string basename = absl::StrCat(gtestCurrentTestName(), suffix);
+  deleteIndexFiles(basename);
   std::string sourceFilename = absl::StrCat(basename, ".ttl");
   ad_utility::makeOfstream(sourceFilename) << knowledgeGraph;
   absl::Cleanup cleanup = [&sourceFilename] {
@@ -159,14 +164,65 @@ EngineConfig buildIndex(bool onlyPsoAndPos, std::string_view suffix) {
   config.inputFiles_.push_back(
       {sourceFilename, qlever::Filetype::Turtle, std::nullopt});
   config.baseName_ = std::move(basename);
-  config.onlyPsoAndPos_ = onlyPsoAndPos;
-  // The patterns can only be built with all six permutations.
-  config.noPatterns_ = onlyPsoAndPos;
+  modifyConfig(config);
   Qlever::buildIndex(config);
   EngineConfig engineConfig{config};
   engineConfig.persistUpdates_ = false;
   return engineConfig;
 }
+
+// Build an index from the `knowledgeGraph`, either with all six permutations
+// or only with the PSO and POS permutations, see `buildIndexWithConfig`.
+EngineConfig buildIndex(bool onlyPsoAndPos, std::string_view suffix) {
+  return buildIndexWithConfig(suffix,
+                              [onlyPsoAndPos](IndexBuilderConfig& config) {
+                                config.onlyPsoAndPos_ = onlyPsoAndPos;
+                                // The patterns can only be built with all six
+                                // permutations.
+                                config.noPatterns_ = onlyPsoAndPos;
+                              });
+}
+
+// Return the permutations that are loaded by the `engine`.
+std::vector<Permutation::Enum> loadedPermutations(Qlever& engine) {
+  return ::ranges::to_vector(
+      engine.indexAndViewsSnapshot()->index_.loadedPermutations());
+}
+
+#ifndef QLEVER_REDUCED_FEATURE_SET_FOR_CPP17
+// The directories for the rebuild of the index with the given `basename` (the
+// new index is built in a directory of its own, and the old index is moved to
+// another directory of its own), which are deleted together with all files of
+// the index when this object is destroyed.
+struct RebuildDirs {
+  std::string basename_;
+  std::string stagingDir_ = absl::StrCat("staging-", basename_);
+  std::string previousDir_ = absl::StrCat("previous-", basename_);
+  IndexSwapConfig swapConfig_{basename_, absl::StrCat(stagingDir_, "/index"),
+                              absl::StrCat(previousDir_, "/index"), basename_};
+  ~RebuildDirs() {
+    deleteIndexFiles(basename_);
+    ql::filesystem::remove_all(stagingDir_);
+    ql::filesystem::remove_all(previousDir_);
+  }
+};
+
+// Rebuild the index of the `engine` and swap the rebuilt index in. The
+// `duringRebuild` is called after the new index has been written, but before
+// it is swapped in.
+void rebuildAndSwap(
+    Qlever& engine, const RebuildDirs& dirs,
+    const std::shared_ptr<ad_utility::CancellationHandle<>>& handle,
+    absl::FunctionRef<void()> duringRebuild = [] {}) {
+  auto oldIndexAndViews = engine.indexAndViewsSnapshot();
+  auto rebuildResult = engine.rebuildIndexToDisk(oldIndexAndViews->index_,
+                                                 dirs.swapConfig_, handle);
+  duringRebuild();
+  engine.swapInRebuiltIndex(oldIndexAndViews->index_, std::move(rebuildResult),
+                            handle, dirs.swapConfig_,
+                            KeepPreviousIndexDirs::All);
+}
+#endif
 
 }  // namespace
 
@@ -181,7 +237,7 @@ TEST(PermutationSubset, sameResultsAsWithAllPermutations) {
   // The loaded permutations are as expected.
   {
     const auto& index = engine.indexAndViewsSnapshot()->index_;
-    EXPECT_THAT(::ranges::to_vector(index.loadedPermutations()),
+    EXPECT_THAT(loadedPermutations(engine),
                 ElementsAre(Permutation::PSO, Permutation::POS));
     EXPECT_TRUE(index.hasPermutation(Permutation::PSO));
     EXPECT_FALSE(index.hasPermutation(Permutation::SPO));
@@ -299,29 +355,14 @@ TEST(PermutationSubset, updatesDuringIndexRebuild) {
   for (bool onlyPsoAndPos : {true, false}) {
     std::string suffix = onlyPsoAndPos ? "psoPos" : "all";
     auto engineConfig = buildIndex(onlyPsoAndPos, suffix);
-    // The new index is built in a directory of its own, and the old index is
-    // moved to another directory of its own.
-    std::string basename = engineConfig.baseName_;
-    std::string stagingDir = absl::StrCat("staging-", basename);
-    std::string previousDir = absl::StrCat("previous-", basename);
-    absl::Cleanup cleanup = [&basename, &stagingDir, &previousDir] {
-      ql::ranges::for_each(IndexImpl::allIndexFiles(basename),
-                           [](const auto& f) { ad_utility::deleteFile(f); });
-      ql::filesystem::remove_all(stagingDir);
-      ql::filesystem::remove_all(previousDir);
-    };
-    IndexSwapConfig swapConfig{basename, absl::StrCat(stagingDir, "/index"),
-                               absl::StrCat(previousDir, "/index"), basename};
+    RebuildDirs dirs{engineConfig.baseName_};
 
     Qlever engine{engineConfig};
     applyUpdates(engine, beforeRebuild);
-    auto oldIndexAndViews = engine.indexAndViewsSnapshot();
-    auto rebuildResult =
-        engine.rebuildIndexToDisk(oldIndexAndViews->index_, swapConfig, handle);
-    applyUpdates(engine, duringRebuild);
-    engine.swapInRebuiltIndex(oldIndexAndViews->index_,
-                              std::move(rebuildResult), handle, swapConfig,
-                              KeepPreviousIndexDirs::All);
+    rebuildAndSwap(engine, dirs, handle,
+                   [&applyUpdates, &engine, &duringRebuild] {
+                     applyUpdates(engine, duringRebuild);
+                   });
 
     expectResults(engine, expected);
   }
@@ -348,24 +389,18 @@ TEST(PermutationSubset, noStalePermutationsAfterUpdates) {
   const std::vector<std::string> subset{"PSO", "POS", "SOP", "OSP"};
   const std::vector expectedSubset{Permutation::PSO, Permutation::POS,
                                    Permutation::SOP, Permutation::OSP};
-  auto loaded = [](Qlever& engine) {
-    return ::ranges::to_vector(
-        engine.indexAndViewsSnapshot()->index_.loadedPermutations());
-  };
 
   // Persist the updates while only a subset is loaded, then load all six
   // permutations.
   {
     auto config = buildIndex(false, "persisted");
-    absl::Cleanup cleanup = [&config] {
-      ql::ranges::for_each(IndexImpl::allIndexFiles(config.baseName_),
-                           [](const auto& f) { ad_utility::deleteFile(f); });
-    };
+    absl::Cleanup cleanup = [&config] { deleteIndexFiles(config.baseName_); };
     config.persistUpdates_ = true;
     config.permutations_ = subset;
     {
       Qlever engine{config};
-      EXPECT_THAT(loaded(engine), ::testing::ElementsAreArray(expectedSubset));
+      EXPECT_THAT(loadedPermutations(engine),
+                  ::testing::ElementsAreArray(expectedSubset));
       applyUpdates(engine);
     }
     config.permutations_.clear();
@@ -378,27 +413,13 @@ TEST(PermutationSubset, noStalePermutationsAfterUpdates) {
   // its default (all of its permutations).
   {
     auto config = buildIndex(false, "rebuilt");
-    std::string basename = config.baseName_;
-    std::string stagingDir = absl::StrCat("staging-", basename);
-    std::string previousDir = absl::StrCat("previous-", basename);
-    absl::Cleanup cleanup = [&basename, &stagingDir, &previousDir] {
-      ql::ranges::for_each(IndexImpl::allIndexFiles(basename),
-                           [](const auto& f) { ad_utility::deleteFile(f); });
-      ql::filesystem::remove_all(stagingDir);
-      ql::filesystem::remove_all(previousDir);
-    };
-    IndexSwapConfig swapConfig{basename, absl::StrCat(stagingDir, "/index"),
-                               absl::StrCat(previousDir, "/index"), basename};
+    RebuildDirs dirs{config.baseName_};
+    const auto& basename = dirs.basename_;
     config.permutations_ = subset;
     {
       Qlever engine{config};
       applyUpdates(engine);
-      auto oldIndexAndViews = engine.indexAndViewsSnapshot();
-      auto rebuildResult = engine.rebuildIndexToDisk(oldIndexAndViews->index_,
-                                                     swapConfig, handle);
-      engine.swapInRebuiltIndex(oldIndexAndViews->index_,
-                                std::move(rebuildResult), handle, swapConfig,
-                                KeepPreviousIndexDirs::All);
+      rebuildAndSwap(engine, dirs, handle);
       expectResults(engine, expected);
     }
     // The files of the permutations that were not loaded were retired
@@ -411,7 +432,8 @@ TEST(PermutationSubset, noStalePermutationsAfterUpdates) {
     config.permutations_.clear();
     {
       Qlever engine{config};
-      EXPECT_THAT(loaded(engine), ::testing::ElementsAreArray(expectedSubset));
+      EXPECT_THAT(loadedPermutations(engine),
+                  ::testing::ElementsAreArray(expectedSubset));
       expectResults(engine, expected);
     }
     config.permutations_ = {"PSO", "POS", "SOP", "SPO"};
@@ -510,17 +532,14 @@ TEST(PermutationSubset, loadOnlySomePermutations) {
     SCOPED_TRACE(::testing::PrintToString(subset));
     config.permutations_ = subset;
     Qlever engine{config};
-    std::vector<Permutation::Enum> expectedPermutations;
-    for (auto permutation : Permutation::ALL) {
-      bool requested = ql::ranges::any_of(subset, [permutation](const auto& n) {
-        return Permutation::fromString(n) == permutation;
-      });
-      if (requested) {
-        expectedPermutations.push_back(permutation);
-      }
-    }
+    auto expectedPermutations = ::ranges::to_vector(
+        Permutation::ALL | ql::views::filter([&subset](auto permutation) {
+          return ql::ranges::any_of(subset, [permutation](const auto& name) {
+            return Permutation::fromString(name) == permutation;
+          });
+        }));
     const auto& index = engine.indexAndViewsSnapshot()->index_;
-    EXPECT_THAT(::ranges::to_vector(index.loadedPermutations()),
+    EXPECT_THAT(loadedPermutations(engine),
                 ::testing::ElementsAreArray(expectedPermutations));
     for (auto permutation : Permutation::ALL) {
       EXPECT_EQ(index.hasPermutation(permutation),
@@ -567,25 +586,13 @@ TEST(PermutationSubset, invalidPermutations) {
   AD_EXPECT_THROW_WITH_MESSAGE(Qlever{config},
                                HasSubstr("must not be combined"));
 
-  // Build an index with the given `permutations` and without patterns.
-  auto basename = absl::StrCat(gtestCurrentTestName(), "build");
-  std::string sourceFilename = absl::StrCat(basename, ".ttl");
-  ad_utility::makeOfstream(sourceFilename) << knowledgeGraph;
-  absl::Cleanup cleanup = [&sourceFilename] {
-    ad_utility::deleteFile(sourceFilename);
-  };
-  auto build = [&basename, &sourceFilename](
-                   std::vector<std::string> permutations, bool noPatterns) {
-    IndexBuilderConfig builderConfig;
-    builderConfig.inputFiles_.push_back(
-        {sourceFilename, qlever::Filetype::Turtle, std::nullopt});
-    builderConfig.baseName_ = basename;
-    builderConfig.permutations_ = std::move(permutations);
-    builderConfig.noPatterns_ = noPatterns;
-    Qlever::buildIndex(builderConfig);
-    EngineConfig engineConfig{builderConfig};
-    engineConfig.persistUpdates_ = false;
-    return engineConfig;
+  // Build an index with the given `permutations`, with or without patterns.
+  auto build = [](std::vector<std::string> permutations, bool noPatterns) {
+    return buildIndexWithConfig(
+        "build", [&permutations, noPatterns](IndexBuilderConfig& config) {
+          config.permutations_ = std::move(permutations);
+          config.noPatterns_ = noPatterns;
+        });
   };
   AD_EXPECT_THROW_WITH_MESSAGE(
       build({"PSO", "POS", "SPO"}, true),
@@ -597,8 +604,7 @@ TEST(PermutationSubset, invalidPermutations) {
   // Building only the PSO and POS permutations is supported. Loading all
   // permutations of the index then loads exactly these two.
   Qlever engine{build({"pso", "POSG"}, true)};
-  EXPECT_THAT(::ranges::to_vector(
-                  engine.indexAndViewsSnapshot()->index_.loadedPermutations()),
+  EXPECT_THAT(loadedPermutations(engine),
               ElementsAre(Permutation::PSO, Permutation::POS));
 
   // A permutation that the index does not have can not be loaded.
