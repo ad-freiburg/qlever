@@ -1829,11 +1829,10 @@ void IndexImpl::applyConfiguration(const nlohmann::json& configuration) {
   blankNodeManager_ =
       std::make_unique<ad_utility::BlankNodeManager>(numBlankNodesTotal);
 
-  EncodedIriManager encodedIriManager;
-  loadDataMember("encoded-iri-prefixes", encodedIriManager,
+  auto encodedIriManager = std::make_shared<EncodedIriManager>();
+  loadDataMember("encoded-iri-prefixes", *encodedIriManager,
                  EncodedIriManager{});
-  encodedIriManager_ =
-      std::make_shared<const EncodedIriManager>(std::move(encodedIriManager));
+  encodedIriManager_ = std::move(encodedIriManager);
   loadDataMember("graphNameManager", graphNameManager_,
                  GraphNameManager(std::string(QLEVER_NEW_GRAPH_PREFIX), 1));
 }
