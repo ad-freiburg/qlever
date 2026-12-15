@@ -1010,6 +1010,72 @@ TEST(OptionalJoinConditionFilter, candidatesKeepOnlyTheLocalVocabOfTheirLeft) {
   EXPECT_THAT(words, ::testing::Not(::testing::Contains("\"r\"")));
 }
 
+// Test that with the rows sorted by the join value, the local vocabs of the
+// result don't grow with the number of join values whose left rows get a row
+// with UNDEF, also if the local vocabs of the left inputs have blank nodes, but
+// no words.
+//
+// NOTE: `LocalVocab::mergeWith` also merges the blank nodes of a local vocab
+// without words, see `finishLeftRowsWithState`.
+TEST(OptionalJoinConditionFilter,
+     sortedByJoinValueLocalVocabWithOnlyBlankNodesDoesNotGrow) {
+  // Has to outlive all local vocabs with its blank nodes.
+  ad_utility::BlankNodeManager blankNodeManager;
+  auto condition = parseExpression("?y < ?z");
+  auto handle = std::make_shared<ad_utility::CancellationHandle<>>();
+  auto filter = std::make_unique<OptionalJoinConditionFilterSortedByJoinValue>(
+      *getQec(), condition,
+      VariableToColumnMap{{{Variable{"?x"}, makeAlwaysDefinedColumn(0)},
+                           {Variable{"?y"}, makeAlwaysDefinedColumn(1)},
+                           {Variable{"?b"}, makeAlwaysDefinedColumn(2)},
+                           {Variable{"?z"}, makePossiblyUndefinedColumn(3)}},
+                          makeAllocator()},
+      1, handle, makeAllocator());
+  // The number of blank node blocks in the local vocab of each nonempty block
+  // that the callback has taken.
+  std::vector<size_t> numBlankNodeBlocks;
+  ad_utility::AddCombinedRowToIdTable rowAdder{
+      1,
+      IdTable{4, makeAllocator()},
+      handle,
+      true,
+      1,
+      [&numBlankNodeBlocks](IdTable& table, LocalVocab& localVocab) {
+        if (!table.empty()) {
+          numBlankNodeBlocks.push_back(
+              localVocab.getOwnedLocalBlankNodeBlocks().size());
+          table.clear();
+        }
+      }};
+  rowAdder.setRowFilter(std::move(filter));
+
+  // Ten left blocks with one row and the join values 0 to 9. In each row, `?b`
+  // is a blank node from the local vocab of the block, which has no words. Each
+  // pair fails, so each left row gets a row with UNDEF. Each pair is the last
+  // row of its call, so its join value might continue, and the left row becomes
+  // a candidate instead of being finished by `finishLeftRowsInPlaceIfPossible`.
+  std::vector<BlockWithLocalVocab> leftBlocks;
+  std::vector<BlockWithLocalVocab> rightBlocks;
+  for (int64_t joinValue = 0; joinValue < 10; ++joinValue) {
+    BlockWithLocalVocab left{intTable({{joinValue, 10, 0}}), makeLocalVocab()};
+    left.table_(0, 2) = Id::makeFromBlankNodeIndex(
+        left.localVocab_.getBlankNodeIndex(&blankNodeManager));
+    leftBlocks.push_back(std::move(left));
+    rightBlocks.push_back({intTable({{joinValue, 5}}), makeLocalVocab()});
+  }
+  for (size_t blockIdx : ad_utility::integerRange(leftBlocks.size())) {
+    rowAdder.setInput(leftBlocks[blockIdx], rightBlocks[blockIdx]);
+    rowAdder.addRow(0, 0);
+    rowAdder.finishPreviousLeftRows();
+  }
+  // The callback has taken the rows with UNDEF of the first nine left rows, one
+  // per block, the last one is still in the result. So the local vocabs of all
+  // blocks have the same number of blank node blocks.
+  EXPECT_EQ(std::move(rowAdder).resultTable().size(), 1u);
+  ASSERT_EQ(numBlankNodeBlocks.size(), 9u);
+  EXPECT_THAT(numBlankNodeBlocks, ::testing::Each(numBlankNodeBlocks.front()));
+}
+
 // Test that with the rows sorted by the join value, a join value that is a
 // local vocab entry can still be compared to the next join value after its left
 // input and the local vocab of that input are destroyed.

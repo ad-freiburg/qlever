@@ -319,11 +319,10 @@ size_t OptionalJoinConditionFilterWithStatePerLeftRow::finishLeftRowsWithState(
   stateOfLeftRow_.clear();
   candidates_.clear();
   isCandidateValid_.clear();
-  // An empty `candidatesVocab_` is kept, because a new `LocalVocab` allocates.
-  // It covers no Ids, since `mergeWith` doesn't add empty word sets.
-  if (!candidatesVocab_.empty()) {
-    candidatesVocab_ = LocalVocab{allocator_};
-  }
+  // NOTE: The `candidatesVocab_` is replaced even if it has no words, because
+  // `mergeWith` also adds the blank nodes of the local vocabs of the left
+  // inputs.
+  candidatesVocab_ = LocalVocab{allocator_};
   return validRowIndices.size();
 }
 
