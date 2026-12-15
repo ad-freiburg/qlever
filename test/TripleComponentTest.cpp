@@ -183,6 +183,44 @@ TEST(TripleComponent, toRdfLiteral) {
   EXPECT_THAT(result, ::testing::HasSubstr("encodedId: "));
 }
 
+// Test that `toCacheKey` returns different strings for different values, in
+// particular, for numbers that `toRdfLiteral` or `toString` write in the same
+// way.
+TEST(TripleComponent, toCacheKey) {
+  // A string, a literal, an IRI and a variable are returned as they are.
+  EXPECT_EQ(toCacheKey(TripleComponent{"plainString"s}), "plainString");
+  EXPECT_EQ(
+      toCacheKey(TripleComponent{lit("\"aTypedLiteral\"", "^^<someType>")}),
+      "\"aTypedLiteral\"^^<someType>");
+  EXPECT_EQ(toCacheKey(TripleComponent{iri("<x>")}), "<x>");
+  EXPECT_EQ(toCacheKey(TripleComponent{Variable{"?x"}}), "?x");
+
+  // An integer and an undefined value are returned in readable form.
+  EXPECT_EQ(toCacheKey(TripleComponent{42}), "42");
+  EXPECT_EQ(toCacheKey(TripleComponent{TripleComponent::UNDEF{}}), "UNDEF");
+
+  // Every other value is returned as the bits of its `Id`.
+  EXPECT_EQ(toCacheKey(TripleComponent{true}),
+            absl::StrCat("#valueId ", Id::makeFromBool(true).getBits(), "#"));
+
+  // The integer `1` and the double `1.0` are different.
+  EXPECT_NE(toCacheKey(TripleComponent{1}), toCacheKey(TripleComponent{1.0}));
+
+  // Two doubles that agree in the first 13 significant digits are different.
+  EXPECT_NE(toCacheKey(TripleComponent{0.1234567890123}),
+            toCacheKey(TripleComponent{0.1234567890123456}));
+
+  // Two points with different `Id`s that agree in the first six decimal places
+  // are different.
+  GeoPoint point1{1.0000001, 1.0000001};
+  GeoPoint point2{1.0000004, 1.0000004};
+  EXPECT_NE(Id::makeFromGeoPoint(point1), Id::makeFromGeoPoint(point2));
+  EXPECT_EQ(TripleComponent{point1}.toString(),
+            TripleComponent{point2}.toString());
+  EXPECT_NE(toCacheKey(TripleComponent{point1}),
+            toCacheKey(TripleComponent{point2}));
+}
+
 // _____________________________________________________________________________
 TEST(TripleComponent, toRdfLiteralView) {
   // For all `TripleComponent`s that store their string representation, the view
