@@ -19,7 +19,7 @@
 #include "rdfTypes/Literal.h"
 #include "rdfTypes/LiteralOrIri.h"
 #include "util/HashSet.h"
-#include "util/ParsedUri.h"
+#include "util/ParsedIri.h"
 
 namespace {
 
@@ -106,7 +106,7 @@ TEST(IriTest, emptyIri) {
 TEST(IriTest, fromIrirefConsiderBase) {
   // Helper lambda that calls `Iri::fromIrirefConsiderBase` with the base
   // IRI and returns the results as a string (including the angle brackets).
-  qlever::util::ParsedUri baseUri{"http://example.com/uniprot"};
+  qlever::util::ParsedIri baseUri{"http://example.com/uniprot"};
   Iri baseForAbsoluteIris;
   auto fromIrirefConsiderBase =
       [&baseUri](std::string_view iriStringWithBrackets) {
@@ -134,11 +134,26 @@ TEST(IriTest, fromIrirefConsiderBase) {
   EXPECT_EQ(fromIrirefConsiderBase(R"(</\u0061>)"), "<http://example.com/a>");
   EXPECT_EQ(fromIrirefConsiderBase(R"(<http://example.org/\u0061>)"),
             "<http://example.org/a>");
+
+  // Non-ASCII characters are allowed in IRIs (RFC 3987), both directly and as
+  // numeric escapes (regression test for #3885).
+  EXPECT_EQ(fromIrirefConsiderBase("<http://ex/escé>"), "<http://ex/escé>");
+  EXPECT_EQ(fromIrirefConsiderBase("<escé>"), "<http://example.com/escé>");
+  EXPECT_EQ(fromIrirefConsiderBase(R"(<esc\u00E9>)"),
+            "<http://example.com/escé>");
+
+  // IRI references that are not valid according to RFC 3987 are resolved
+  // leniently, the invalid parts are kept as they are.
+  EXPECT_EQ(fromIrirefConsiderBase(R"(<a\u0020b>)"),
+            "<http://example.com/a b>");
+  EXPECT_EQ(fromIrirefConsiderBase("<../a%zz/./b>"),
+            "<http://example.com/a%zz/b>");
+  EXPECT_EQ(fromIrirefConsiderBase("<http://[x/../y>"), "<http://[x/y>");
 }
 
 // _____________________________________________________________________________
 TEST(IriTest, resolveAgainstBase) {
-  qlever::util::ParsedUri baseUri{"http://example.com/uniprot"};
+  qlever::util::ParsedIri baseUri{"http://example.com/uniprot"};
   auto resolve = [&baseUri](const Iri& iri) {
     return iri.resolveAgainstBase(baseUri).toStringRepresentation();
   };
@@ -160,14 +175,13 @@ TEST(IriTest, resolveAgainstBase) {
   // IRI can be built at runtime by the SPARQL `IRI()` function, which does not
   // unescape its argument.
   //
-  // A backslash is not a valid character in a URI (RFC 3986), so such an IRI
-  // cannot be resolved against a base IRI at all and is rejected. The point of
-  // `resolveAgainstBase` is that it is rejected rather than silently rewritten:
-  // `fromIrirefConsiderBase` reads the same bytes as the escape sequence
-  // `\u0062` and turns `a\u0062c` into `abc`.
+  // The backslash is kept as it is (it is not valid in an IRI, but IRIs are
+  // resolved leniently). The point of `resolveAgainstBase` is that the IRI is
+  // not silently rewritten: `fromIrirefConsiderBase` reads the same bytes as
+  // the escape sequence `\u0062` and turns `a\u0062c` into `abc`.
   auto looksLikeAnEscape = Iri::fromIrirefWithoutBrackets(R"(a\u0062c)");
   EXPECT_EQ(looksLikeAnEscape.toStringRepresentation(), R"(<a\u0062c>)");
-  EXPECT_ANY_THROW(resolve(looksLikeAnEscape));
+  EXPECT_EQ(resolve(looksLikeAnEscape), R"(<http://example.com/a\u0062c>)");
   EXPECT_EQ(resolveIriref(looksLikeAnEscape.toStringRepresentation()),
             "<http://example.com/abc>");
 

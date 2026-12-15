@@ -18,7 +18,6 @@ target_sources(engine PRIVATE
         JoinImpl.cpp
         Load.cpp
         Minus.cpp
-        MultiColumnJoin.cpp
         NeutralOptional.cpp
         Operation.cpp
         OptionalJoin.cpp
@@ -26,6 +25,7 @@ target_sources(engine PRIVATE
         PathSearch.cpp
         RowNumber.cpp
         RuntimeInformation.cpp
+        RuntimeJoinFilter.cpp
         Service.cpp
         Sort.cpp
         SpatialJoin.cpp

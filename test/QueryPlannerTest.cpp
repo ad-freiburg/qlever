@@ -13,7 +13,9 @@
 #include "./util/RuntimeParametersTestHelpers.h"
 #include "QueryPlannerTestHelpers.h"
 #include "engine/QueryPlanner.h"
+#include "engine/operation/HasPredicateScan.h"
 #include "engine/operation/RowNumber.h"
+#include "engine/operation/Service.h"
 #include "parser/GraphPatternOperation.h"
 #include "parser/MagicServiceQuery.h"
 #include "rdfTypes/Variable.h"
@@ -341,9 +343,8 @@ TEST(QueryPlanner, joinOfFullScans) {
             h::Join(scan("?s", "?p", "?x"), scan("?x", "?p2", "?o2")));
 
   // Join between two full index scans on two columns.
-  h::expect(
-      "SELECT * {?s ?p ?x. ?x ?p2 ?s .}",
-      h::MultiColumnJoin(scan("?s", "?p", "?x"), scan("?x", "?p2", "?s")));
+  h::expect("SELECT * {?s ?p ?x. ?x ?p2 ?s .}",
+            h::Join(scan("?s", "?p", "?x"), scan("?x", "?p2", "?s")));
 
   // Join between two full index scans, one of which has a FILTER which can be
   // applied before the JOIN.
@@ -523,12 +524,12 @@ TEST(QueryPlanner, threeVarTriplesTCJ) {
   h::expect(
       "SELECT ?x ?p ?o WHERE {"
       "<s> ?p ?x . ?x ?p ?o }",
-      h::MultiColumnJoin(scan("<s>", "?p", "?x"), scan("?x", "?p", "?o")), qec);
+      h::Join(scan("<s>", "?p", "?x"), scan("?x", "?p", "?o")), qec);
 
   h::expect(
       "SELECT ?s ?p ?o WHERE {"
       "?s ?p ?o . ?s ?p <x> }",
-      h::MultiColumnJoin(scan("?s", "?p", "?o"), scan("?s", "?p", "<x>")), qec);
+      h::Join(scan("?s", "?p", "?o"), scan("?s", "?p", "<x>")), qec);
 }
 
 TEST(QueryPlanner, threeVarXthreeVarException) {
@@ -536,7 +537,7 @@ TEST(QueryPlanner, threeVarXthreeVarException) {
   h::expect(
       "SELECT ?s ?s2 WHERE {"
       "?s ?p ?o . ?s2 ?p ?o }",
-      h::MultiColumnJoin(scan("?s", "?p", "?o"), scan("?s2", "?p", "?o")));
+      h::Join(scan("?s", "?p", "?o"), scan("?s2", "?p", "?o")));
 }
 
 TEST(QueryExecutionTreeTest, testBooksbyNewman) {
@@ -613,115 +614,23 @@ TEST(QueryExecutionTreeTest, testPoliticiansFriendWithScieManHatProj) {
                         wordScan(Var{"?c2"}, "project")));
 }
 
+// A cyclic query requires a join on two columns. Any of the three triples can
+// be the input of this join, the other two are joined first and then sorted.
+// These plans are equally cheap and which one is chosen differs between runs,
+// so all of them are accepted.
 TEST(QueryExecutionTreeTest, testCyclicQuery) {
-  ParsedQuery pq = parseQuery(
-      "SELECT ?x ?y ?m WHERE { ?x <Spouse_(or_domestic_partner)> ?y . "
-      "?x <Film_performance> ?m . ?y <Film_performance> ?m }");
-  QueryPlanner qp = makeQueryPlanner();
-  auto qet = qp.createExecutionTree(pq);
-
-  // There are four possible outcomes of this test with the same size
-  // estimate. It is currently very hard to make the query planning
-  // deterministic in a test scenario, so we allow all four candidates
-
-  // delete all whitespace from the strings to make the matching easier.
-  auto strip = [](std::string s) {
-    s.erase(std::remove_if(s.begin(), s.end(), ::isspace), s.end());
-    return s;
+  auto scan = h::IndexScanFromStrings;
+  auto spouse = scan("?x", "<Spouse_(or_domestic_partner)>", "?y");
+  auto filmX = scan("?x", "<Film_performance>", "?m");
+  auto filmY = scan("?y", "<Film_performance>", "?m");
+  auto plan = [](const auto& a, const auto& b, const auto& c) {
+    return h::Join(h::Sort(h::Join(a, b)), c);
   };
-  std::string possible1 = strip(
-      "{\n  MULTI_COLUMN_JOIN\n    {\n    SCAN PSO with P = "
-      "\"<Film_performance>\"\n    qet-width: 2 \n  }\n  join-columns: [0 & "
-      "1]\n  |X|\n    {\n    SORT(internal) on columns:asc(2) asc(1) \n    "
-      "{\n      JOIN\n      {\n        SCAN PSO with P = "
-      "\"<Film_performance>\"\n        qet-width: 2 \n      } join-column: "
-      "[0]\n      |X|\n      {\n        SCAN PSO with P = "
-      "\"<Spouse_(or_domestic_partner)>\"\n        qet-width: 2 \n      } "
-      "join-column: [0]\n      qet-width: 3 \n    }\n    qet-width: 3 \n  "
-      "}\n  join-columns: [2 & 1]\n  qet-width: 3 \n}");
-  std::string possible2 = strip(
-      "{\n  MULTI_COLUMN_JOIN\n    {\n    SCAN POS with P = "
-      "\"<Film_performance>\"\n    qet-width: 2 \n  }\n  join-columns: [0 & "
-      "1]\n  |X|\n    {\n    SORT(internal) on columns:asc(1) asc(2) \n    "
-      "{\n      JOIN\n      {\n        SCAN PSO with P = "
-      "\"<Film_performance>\"\n        qet-width: 2 \n      } join-column: "
-      "[0]\n      |X|\n      {\n        SCAN PSO with P = "
-      "\"<Spouse_(or_domestic_partner)>\"\n        qet-width: 2 \n      } "
-      "join-column: [0]\n      qet-width: 3 \n    }\n    qet-width: 3 \n  "
-      "}\n  join-columns: [1 & 2]\n  qet-width: 3 \n}");
-  std::string possible3 = strip(
-      "{\n  MULTI_COLUMN_JOIN\n    {\n    SCAN POS with P = "
-      "\"<Spouse_(or_domestic_partner)>\"\n    qet-width: 2 \n  }\n  "
-      "join-columns: [0 & 1]\n  |X|\n    {\n    SORT(internal) on "
-      "columns:asc(1) asc(2) \n    {\n      JOIN\n      {\n        SCAN POS "
-      "with P = \"<Film_performance>\"\n        qet-width: 2 \n      } "
-      "join-column: [0]\n      |X|\n      {\n        SCAN POS with P = "
-      "\"<Film_performance>\"\n        qet-width: 2 \n      } join-column: "
-      "[0]\n      qet-width: 3 \n    }\n    qet-width: 3 \n  }\n  "
-      "join-columns: [1 & 2]\n  qet-width: 3 \n}");
-  std::string possible4 = strip(R"xxx(MULTI_COLUMN_JOIN
-        {
-          SCAN PSO with P = "<Film_performance>"
-          qet-width: 2
-        } join-columns: [0 & 1]
-        |X|
-        {
-          SORT(internal) on columns:asc(1) asc(2)
-          {
-            JOIN
-            {
-              SCAN POS with P = "<Spouse_(or_domestic_partner)>"
-              qet-width: 2
-            } join-column: [0]
-            |X|
-            {
-              SCAN PSO with P = "<Film_performance>"
-              qet-width: 2
-            } join-column: [0]
-            qet-width: 3
-          }
-          qet-width: 3
-        } join-columns: [1 & 2]
-        qet-width: 3
-        })xxx");
-  std::string possible5 = strip(R"xxx(MULTI_COLUMN_JOIN
-{
-  SCAN POS with P = "<Film_performance>"
-  qet-width: 2
-} join-columns: [0 & 1]
-|X|
-{
-  SORT / ORDER BY on columns:asc(2) asc(1)
-  {
-    JOIN
-    {
-      SCAN POS with P = "<Spouse_(or_domestic_partner)>"
-      qet-width: 2
-    } join-column: [0]
-    |X|
-    {
-      SCAN PSO with P = "<Film_performance>"
-      qet-width: 2
-    } join-column: [0]
-    qet-width: 3
-  }
-  qet-width: 3
-} join-columns: [2 & 1]
-qet-width: 3
-}
-)xxx");
-
-  auto actual = strip(std::string{qet->getCacheKey()});
-
-  if (actual != possible1 && actual != possible2 && actual != possible3 &&
-      actual != possible4 && actual != possible5) {
-    // TODO<joka921> Make this work, there are just too many possibilities.
-    /*
-    FAIL() << "query execution tree is none of the possible trees, it is "
-              "actually "
-           << qet->getCacheKey() << '\n' << actual << '\n'
-           */
-  }
+  h::expect(
+      "SELECT ?x ?y ?m WHERE { ?x <Spouse_(or_domestic_partner)> ?y . "
+      "?x <Film_performance> ?m . ?y <Film_performance> ?m }",
+      ::testing::AnyOf(plan(spouse, filmX, filmY), plan(spouse, filmY, filmX),
+                       plan(filmX, filmY, spouse)));
 }
 
 TEST(QueryExecutionTreeTest, testFormerSegfaultTriFilter) {
@@ -1012,7 +921,7 @@ TEST(QueryPlanner, RowNumber) {
           rowNumberService("[] <bind> ?n ; <offset> 1 .", "?y2",
                            "INTERNAL SORT BY ?x ?y2"),
           " }"),
-      h::MultiColumnJoin(
+      h::Join(
           rowNumber(h::OrderBy({{Variable{"?x"}, Asc}, {Variable{"?y"}, Desc}},
                                h::IndexScanFromStrings("?x", "<p>", "?y"))),
           rowNumber(h::IndexScanFromStrings("?x", "<p>", "?y2"))),
@@ -2824,6 +2733,25 @@ TEST(QueryPlanner, TextLimit) {
       qec);
 }
 
+// Test a `TEXTLIMIT` that can already be applied to a partial plan in the
+// dynamic programming, because all the text operations are part of it.
+TEST(QueryPlanner, TextLimitOnPartialPlan) {
+  auto qec = getQecWithTextIndex();
+  h::expectDynamicProgramming(
+      "SELECT * WHERE { ?text ql:contains-word \"test*\" . ?text "
+      "ql:contains-entity ?sc . ?sc <p> ?o } TEXTLIMIT 5",
+      h::TextLimit(
+          5,
+          h::UnorderedJoins(
+              h::TextIndexScanForWord(Var{"?text"}, "test*"),
+              h::TextIndexScanForEntity(Var{"?text"}, Var{"?sc"}, "test*"),
+              h::IndexScanFromStrings("?sc", "<p>", "?o")),
+          Var{"?text"}, std::vector<Variable>{Var{"?sc"}},
+          std::vector<Variable>{
+              Var{"?text"}.getEntityScoreVariable(Var{"?sc"})}),
+      qec);
+}
+
 TEST(QueryPlanner, NonDistinctVariablesInTriple) {
   auto eq = [](std::string_view l, std::string_view r) {
     return absl::StrCat("sameTerm(", l, ", ", r, ")");
@@ -3639,10 +3567,8 @@ TEST(QueryPlanner, testDistributiveJoinInUnionWithMultipleJoinColumns) {
   h::expectWithGivenBudgets(
       "SELECT * WHERE { ?s <P31> ?o . "
       "{ ?s <P279> ?o } UNION { ?s <P280> ?o } }",
-      h::Union(h::MultiColumnJoin(
-                   scan, h::IndexScanFromStrings("?s", "<P279>", "?o")),
-               h::MultiColumnJoin(
-                   scan, h::IndexScanFromStrings("?s", "<P280>", "?o"))),
+      h::Union(h::Join(scan, h::IndexScanFromStrings("?s", "<P279>", "?o")),
+               h::Join(scan, h::IndexScanFromStrings("?s", "<P280>", "?o"))),
       ad_utility::testing::getQec(), {4, 16, 64'000'000});
 }
 
@@ -3998,7 +3924,7 @@ TEST(QueryPlanner, PropertyPathWithGraphVariable) {
     h::expectWithGivenBudgets(query, completeHull(1, isAScan), std::nullopt,
                               dpBudgets);
     h::expectWithGivenBudgets(
-        query, h::MultiColumnJoin(h::Sort(isAScan), h::Sort(completeHull(1))),
+        query, h::Join(h::Sort(isAScan), h::Sort(completeHull(1))),
         std::nullopt, greedyBudgets);
     // Verify query planning also works when ?g is the first variable.
     query = "SELECT * { VALUES (?g ?a) { (1 1) } GRAPH ?g { ?a <label>+ ?b } }";
@@ -4006,8 +3932,8 @@ TEST(QueryPlanner, PropertyPathWithGraphVariable) {
     h::expectWithGivenBudgets(query, completeHull(1, values), std::nullopt,
                               dpBudgets);
     h::expectWithGivenBudgets(
-        query, h::MultiColumnJoin(h::Sort(values), h::Sort(completeHull(1))),
-        std::nullopt, greedyBudgets);
+        query, h::Join(h::Sort(values), h::Sort(completeHull(1))), std::nullopt,
+        greedyBudgets);
 
     // Ensure join with too many columns doesn't result in an exception and that
     // both sides are bound at once.
@@ -4898,4 +4824,135 @@ TEST(QueryPlanner, fallbackForIndexWithOnlyPsoAndPos) {
                 h::Filter("sameTerm(" + internalVar(1) + ", <a>)",
                           scan(internalVar(1), "?x", internalVar(2), {PSO}))),
       qec);
+}
+
+// Test that the `QueryPlanner` rejects a null `CancellationHandle`.
+TEST(QueryPlanner, constructorRequiresCancellationHandle) {
+  EXPECT_ANY_THROW(QueryPlanner(ad_utility::testing::getQec(), nullptr));
+}
+
+// Test the cases in which `TripleGraph::isSimilar` returns `false`. Some of the
+// graphs contain text nodes, which also covers the printing of those nodes.
+TEST(QueryPlanner, tripleGraphIsNotSimilar) {
+  using TripleGraph = QueryPlanner::TripleGraph;
+  using Node = TripleGraph::Node;
+  using Nodes = std::vector<std::pair<Node, std::vector<size_t>>>;
+  auto triple = [](std::string_view predicate) {
+    return SparqlTriple(Var{"?x"}, iri(predicate), Var{"?y"});
+  };
+  auto graph = [](const Nodes& nodes) { return TripleGraph(nodes, alloc()); };
+  auto expectNotSimilar = [](const TripleGraph& a, const TripleGraph& b,
+                             ad_utility::source_location l =
+                                 AD_CURRENT_SOURCE_LOC()) {
+    auto trace = generateLocationTrace(l);
+    EXPECT_FALSE(a.isSimilar(b));
+    EXPECT_FALSE(b.isSimilar(a));
+  };
+  // NOTE: The id of a node has to be its position in the graph.
+  Node a{0, triple("<a>")};
+  Node b{1, triple("<b>")};
+  Node bAtZero{0, triple("<b>")};
+  auto textNode = [&](std::string word) {
+    return Node{0, Var{"?c"}, std::move(word), triple("<a>")};
+  };
+
+  // Different numbers of nodes.
+  expectNotSimilar(graph({{a, {}}}), graph({{a, {1}}, {b, {0}}}));
+
+  // A node without a match in the other graph. The nodes only differ in the
+  // triple, the text variable, the word, or the (graph) variables.
+  expectNotSimilar(graph({{a, {}}}), graph({{bAtZero, {}}}));
+  expectNotSimilar(graph({{a, {}}}), graph({{textNode("word"), {}}}));
+  expectNotSimilar(graph({{textNode("word"), {}}}),
+                   graph({{textNode("other"), {}}}));
+  expectNotSimilar(graph({{a, {}}}),
+                   graph({{Node{0, triple("<a>"), Var{"?g"}}, {}}}));
+
+  // Two nodes match the same node of the other graph.
+  Node a2{1, triple("<a>")};
+  EXPECT_FALSE(graph({{a, {}}, {a2, {}}}).isSimilar(graph({{a, {}}, {b, {}}})));
+
+  // The nodes match, but the edges don't.
+  expectNotSimilar(graph({{a, {1}}, {b, {0}}}), graph({{a, {}}, {b, {}}}));
+
+  // The text node is printed with its text variable and word.
+  EXPECT_THAT(graph({{textNode("word"), {}}}).asString(),
+              HasSubstr("{TextOP for ?c, wordPart: \"word\"}"));
+}
+
+// Test the copy assignment of a `TripleGraph`.
+TEST(QueryPlanner, tripleGraphCopyAssignment) {
+  ParsedQuery pq =
+      parseQuery("SELECT ?x WHERE {?x ?p <X>. ?x ?p2 <Y>. <X> ?p <Y>}");
+  QueryPlanner qp = makeQueryPlanner();
+  auto tg = qp.createTripleGraph(&pq.children()[0].getBasic());
+  QueryPlanner::TripleGraph copy{alloc()};
+  copy = tg;
+  EXPECT_TRUE(copy.isSimilar(tg));
+  EXPECT_EQ(copy.asString(), tg.asString());
+  // The nodes of the copy are independent of the nodes of the original.
+  EXPECT_NE(copy._nodeMap.at(0), tg._nodeMap.at(0));
+}
+
+// Test the planning of `ql:has-predicate` triples that are not handled by the
+// pattern trick.
+TEST(QueryPlanner, hasPredicateScan) {
+  using ScanType = HasPredicateScan::ScanType;
+  auto hasPredicateScan = [](ScanType type) {
+    return h::RootOperation<::HasPredicateScan>(
+        ::testing::Property(&HasPredicateScan::getType, type));
+  };
+  h::expect("SELECT * { ?s ql:has-predicate ?p }",
+            hasPredicateScan(ScanType::FULL_SCAN));
+  // A join with a full `HasPredicateScan` on its subject is planned as a
+  // `HasPredicateScan` for the subjects of the other side.
+  h::expect(
+      "SELECT * { ?s <x> ?o . ?s ql:has-predicate ?p }",
+      ::testing::AnyOf(hasPredicateScan(ScanType::SUBQUERY_S),
+                       h::Join(hasPredicateScan(ScanType::FULL_SCAN),
+                               h::IndexScanFromStrings("?s", "<x>", "?o"))));
+  h::expectDynamicProgramming("SELECT * { ?s <x> ?o . ?s ql:has-predicate ?p }",
+                              hasPredicateScan(ScanType::SUBQUERY_S));
+
+  // With the pattern trick disabled, a `ql:has-predicate` triple in a `GROUP
+  // BY` query is also computed via a `HasPredicateScan`.
+  auto qp = makeQueryPlanner();
+  qp.setEnablePatternTrick(false);
+  auto pq = parseQuery(
+      "SELECT ?p (COUNT(DISTINCT ?s) as ?cnt) WHERE { ?s ql:has-predicate ?p } "
+      "GROUP BY ?p");
+  auto qet = qp.createExecutionTree(pq);
+  EXPECT_THAT(*qet, h::GroupBy({Var{"?p"}}, {"(COUNT(DISTINCT ?s) as ?cnt)"},
+                               h::Sort(hasPredicateScan(ScanType::FULL_SCAN))));
+}
+
+#ifndef QLEVER_REDUCED_FEATURE_SET_FOR_CPP17
+// Test the planning of a `SERVICE` clause.
+TEST(QueryPlanner, service) {
+  h::expect("SELECT * { SERVICE <http://example.org/sparql> { ?x <p> ?y } }",
+            h::RootOperation<::Service>(::testing::_));
+}
+#endif
+
+// Test that a variable that appears in a `MINUS` clause can't be the target of
+// a later `BIND`.
+TEST(QueryPlanner, bindTargetMustNotBeUsedInPrecedingMinus) {
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      h::parseAndPlan(
+          "SELECT * { ?x <p> ?z MINUS { ?x <q> ?y } BIND(1 AS ?y) }",
+          ad_utility::testing::getQec()),
+      HasSubstr("The target variable of a BIND must not be used before the "
+                "BIND clause"));
+}
+
+// Test that at most 64 filters are allowed in a single group graph pattern.
+TEST(QueryPlanner, tooManyFilters) {
+  std::string filters;
+  for (size_t i = 0; i < 65; ++i) {
+    absl::StrAppend(&filters, " FILTER(?o != ", i, ")");
+  }
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      h::parseAndPlan(absl::StrCat("SELECT * { ?s <p> ?o", filters, " }"),
+                      ad_utility::testing::getQec()),
+      HasSubstr("At most 64 filters allowed"));
 }

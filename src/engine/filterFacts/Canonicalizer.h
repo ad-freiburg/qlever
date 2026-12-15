@@ -96,6 +96,21 @@ struct VariableComparisonDisjunction {
                                         comparisons_, isNegated_)
 };
 
+// The comparison `LANG(var_) = c` for at least one of the constants `c` in
+// `rhs_` (from `=`, `IN`, or `||` of such comparisons). The conjunct implies
+// the comparison.
+//
+// NOTE: If `exact_` is true, the conjunct and the comparison are equivalent. It
+// is false if a constant is a variable from a `VALUES` clause with different
+// values in different rows. Then `rhs_` contains all of them, and the
+// comparison may also hold in a row where the conjunct does not.
+struct LangEquals {
+  Variable var_;
+  std::vector<TripleComponent> rhs_;
+  bool exact_ = true;
+  QL_DEFINE_DEFAULTED_EQUALITY_OPERATOR(LangEquals, var_, rhs_, exact_)
+};
+
 // Any other expression.
 struct Opaque {};
 
@@ -104,18 +119,19 @@ struct Opaque {};
 struct Conjunct {
   sparqlExpression::SparqlExpressionPimpl expression_;
   std::variant<DistanceComparison, VariableComparison,
-               VariableComparisonDisjunction, Opaque>
+               VariableComparisonDisjunction, LangEquals, Opaque>
       canonical_;
 };
 
 // Bring the expression of a FILTER into canonical form: split it at `&&` into
 // its conjuncts, and bring each comparison `distance < number` or
 // `distance <= number` into a `DistanceComparison` (with the number in meters),
-// each comparison of a variable with a number into a `VariableComparison`, and
+// each comparison of a variable with a number into a `VariableComparison`,
 // each `IN` or `||` of such comparisons on one variable, or its negation with
-// `!`, into a `VariableComparisonDisjunction`.
-// A variable with a definition in `defs` is replaced by its definition (for the
-// distance and the number).
+// `!`, into a `VariableComparisonDisjunction`, and each comparison of
+// `LANG(?x)` with constants into a `LangEquals`. A variable with a definition
+// in `defs` is replaced by its definition (for the distance, the number,
+// `LANG(?x)` and the constants).
 std::vector<Conjunct> canonicalize(
     const sparqlExpression::SparqlExpressionPimpl& filter,
     const Definitions& defs = {});
