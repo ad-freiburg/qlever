@@ -73,9 +73,7 @@ class AddCombinedRowToIdTable {
   // Store the indices of OPTIONAL inputs that have not yet been written. The
   // allocator leaves new elements uninitialized, so `addOptionalRows` can grow
   // the buffer with `resize` and then write each element only once.
-  std::vector<TargetIndexAndRowIndex,
-              default_init_allocator<TargetIndexAndRowIndex>>
-      optionalIndexBuffer_;
+  UninitializedVector<TargetIndexAndRowIndex> optionalIndexBuffer_;
 
   // Identifies a row of a left input across calls to `setInput`.
   struct LeftRowId {

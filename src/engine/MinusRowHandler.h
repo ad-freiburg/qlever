@@ -36,7 +36,7 @@ class MinusRowHandler {
   // Non-matching indices of the left input, the ones to copy to the result.
   // The allocator leaves new elements uninitialized, so `addOptionalRows` can
   // grow the buffer with `resize` and then write each element only once.
-  std::vector<size_t, default_init_allocator<size_t>> indexBuffer_{};
+  UninitializedVector<size_t> indexBuffer_{};
   // This callback is called with the result as an argument each time `flush()`
   // is called. It can be used to consume parts of the result early, before the
   // complete operation has finished.
