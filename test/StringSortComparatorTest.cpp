@@ -389,10 +389,10 @@ TEST(StringSortComparatorNoICU, TripleComponentComparator) {
       comp.isLessInTotalWithExternalFlag("\"beta\"", false, "\"beta\"", true));
 }
 
-// By default, IRIs are compared without their closing `>`, so that an IRI comes
-// before the IRIs that it is a prefix of (as SPARQL requires). With
-// `legacyIriOrder`, the full IRI is compared, which is the order of indexes
-// built before.
+// Test that IRIs are compared without their closing `>` by default, so that an
+// IRI comes before the IRIs that it is a prefix of (as SPARQL requires), and
+// that the full IRIs are compared with `legacyIriOrder_` (the order of indexes
+// built before).
 TEST(StringSortComparatorTest, IriOrderWithoutClosingBracket) {
   // Expect that `comp` sorts the words strictly in the order of `expected`.
   auto expectOrder = [](const auto& comp, std::vector<std::string> expected,
@@ -448,11 +448,10 @@ TEST(StringSortComparatorTest, IriOrderWithoutClosingBracket) {
 #endif  // QLEVER_NO_UNICODE
 }
 
-// A prefix keeps a trailing `>`, and the IRIs of the vocabulary are compared
-// without their closing `>`. The range of an IRI prefix therefore contains the
-// IRIs whose string (as returned by `STR`) starts with the prefix, so a prefix
-// that ends with `>` matches no IRI. With the legacy order, it matches the IRI
-// that it equals.
+// Test that the range of an IRI prefix contains exactly the IRIs whose string
+// (as returned by `STR`) starts with the prefix. In particular, a prefix that
+// ends with `>` matches no IRI (with the legacy order, it matches the IRI that
+// it equals).
 TEST(StringSortComparatorTest, IriPrefixKeepsTrailingBracket) {
   using L = LocaleManagerBase::Level;
   auto test = [](const auto& comp, const auto& legacyComp) {
@@ -485,8 +484,8 @@ TEST(StringSortComparatorTest, IriPrefixKeepsTrailingBracket) {
 #endif  // QLEVER_NO_UNICODE
 }
 
-// A word that starts with `<` but has no closing `>` is compared as is. On the
-// TOTAL level it comes before the IRI with the closing `>`.
+// Test that a word that starts with `<` but has no closing `>` is compared as
+// is, and that it comes before the IRI with the closing `>` on the TOTAL level.
 TEST(StringSortComparatorTest, IriWithoutClosingBracket) {
   using L = LocaleManagerBase::Level;
   auto test = [](const auto& comp) {
@@ -503,7 +502,7 @@ TEST(StringSortComparatorTest, IriWithoutClosingBracket) {
 #endif  // QLEVER_NO_UNICODE
 }
 
-// `getSortKeyOfPrefix` only supports the PRIMARY level.
+// Test that `getSortKeyOfPrefix` only supports the PRIMARY level.
 TEST(StringSortComparatorTest, GetSortKeyOfPrefixRequiresPrimaryLevel) {
   using L = LocaleManagerBase::Level;
   auto test = [](const auto& comp) {
