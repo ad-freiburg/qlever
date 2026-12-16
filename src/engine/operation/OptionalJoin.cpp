@@ -8,6 +8,7 @@
 #include "engine/AddCombinedRowToTable.h"
 #include "engine/JoinHelpers.h"
 #include "engine/JoinWithIndexScanHelpers.h"
+#include "engine/OptionalJoinConditionEvaluator.h"
 #include "engine/OptionalJoinConditionFilter.h"
 #include "engine/operation/ColumnStrippingHelpers.h"
 #include "engine/operation/IndexScan.h"
@@ -803,18 +804,25 @@ std::unique_ptr<Operation> OptionalJoin::cloneWithNewChildren(
 // _____________________________________________________________________________
 template <typename Filter>
 std::unique_ptr<Filter> OptionalJoin::makeConditionFilter() const {
+  return std::make_unique<Filter>(makeConditionEvaluator(), allocator());
+}
+
+// _____________________________________________________________________________
+OptionalJoinConditionEvaluator OptionalJoin::makeConditionEvaluator() const {
   AD_CORRECTNESS_CHECK(condition_.has_value());
-  // The condition is evaluated on the rows that the join algorithms write,
-  // before `permutationResult()` is applied, so the columns of the variables
-  // are mapped to this order.
+  return OptionalJoinConditionEvaluator{
+      *getExecutionContext(), condition_.value(), columnsOfJoinedRows(),
+      cancellationHandle(), allocator()};
+}
+
+// _____________________________________________________________________________
+VariableToColumnMap OptionalJoin::columnsOfJoinedRows() const {
   const auto mapping = getJoinColumnMapping();
   VariableToColumnMap columns = computeVariableToColumnMap();
   for (auto& info : columns | ql::views::values) {
     info.columnIndex_ = mapping.permutationResult().at(info.columnIndex_);
   }
-  return std::make_unique<Filter>(*getExecutionContext(), condition_.value(),
-                                  std::move(columns), cancellationHandle(),
-                                  allocator());
+  return columns;
 }
 
 // _____________________________________________________________________________

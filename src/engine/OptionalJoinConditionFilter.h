@@ -16,21 +16,17 @@
 #include <vector>
 
 #include "engine/AddCombinedRowToTable.h"
-#include "engine/VariableToColumnMap.h"
-#include "engine/sparqlExpressions/SparqlExpressionPimpl.h"
+#include "engine/OptionalJoinConditionEvaluator.h"
 #include "util/AllocatorWithLimit.h"
-#include "util/CancellationHandle.h"
 #include "util/HashMap.h"
 
-class QueryExecutionContext;
-
-// Applies the condition of an `OptionalJoin` (the FILTERs of the OPTIONAL group
-// that use variables from the left, see `isPartOfOptionalJoinCondition`) to the
-// rows that an `AddCombinedRowToIdTable` writes, see `OptionalJoinRowFilter`
-// for how the two work together. By the SPARQL standard, a pair of a left and
-// a right row is only part of the result if the condition holds for the joined
-// row. A left row for which this holds for none of its pairs is part of the
-// result once, with UNDEF in all columns from the right.
+// Applies the condition of an `OptionalJoin` (see
+// `OptionalJoinConditionEvaluator`) to the rows that an
+// `AddCombinedRowToIdTable` writes, see `OptionalJoinRowFilter` for how the two
+// work together. By the SPARQL standard, a pair of a left and a right row is
+// only part of the result if the condition holds for the joined row. A left
+// row for which this holds for none of its pairs is part of the result once,
+// with UNDEF in all columns from the right.
 //
 // Terminology:
 // - A *pair* is a row that the join writes from a left and a right row.
@@ -53,31 +49,17 @@ class OptionalJoinConditionFilter
       const ad_utility::AddCombinedRowToIdTable::TargetIndexAndRowIndices>;
 
  private:
-  const QueryExecutionContext& qec_;
-  // A pair matches iff the effective boolean value of the `condition_` is
-  // `true` for it. Several FILTERs are combined with `&&`. The object this
-  // reference refers to has to stay alive longer than this filter.
-  const sparqlExpression::SparqlExpressionPimpl& condition_;
-  // The variables of the rows that the `AddCombinedRowToIdTable` writes, in
-  // the order of its columns.
-  VariableToColumnMap columns_;
+  // Says for the rows that the `AddCombinedRowToIdTable` writes whether the
+  // condition holds for them, see `rowsToKeep`.
+  OptionalJoinConditionEvaluator evaluator_;
 
  protected:
-  ad_utility::SharedCancellationHandle cancellationHandle_;
   ad_utility::AllocatorWithLimit<Id> allocator_;
 
-  OptionalJoinConditionFilter(
-      const QueryExecutionContext& qec,
-      const sparqlExpression::SparqlExpressionPimpl& condition,
-      VariableToColumnMap columns,
-      ad_utility::SharedCancellationHandle cancellationHandle,
-      ad_utility::AllocatorWithLimit<Id> allocator);
-
-  // Return for each row in `[beginIdx, result.size())` of `result` whether the
-  // condition holds for it, that is, whether its effective boolean value is
-  // `true` (not `false` or an error).
-  std::vector<char> evaluateCondition(const IdTable& result,
-                                      size_t beginIdx) const;
+  // The columns of the `evaluator` have to be those of the rows that the
+  // `AddCombinedRowToIdTable` writes.
+  OptionalJoinConditionFilter(OptionalJoinConditionEvaluator evaluator,
+                              ad_utility::AllocatorWithLimit<Id> allocator);
 
   // Return for each row in `[beginIdx, result.size())` of `result` whether it
   // stays: The pairs in `matches` stay iff they match, all other rows (from
@@ -140,10 +122,7 @@ class OptionalJoinConditionFilterInOrder : public OptionalJoinConditionFilter {
 
  public:
   OptionalJoinConditionFilterInOrder(
-      const QueryExecutionContext& qec,
-      const sparqlExpression::SparqlExpressionPimpl& condition,
-      VariableToColumnMap columns,
-      ad_utility::SharedCancellationHandle cancellationHandle,
+      OptionalJoinConditionEvaluator evaluator,
       ad_utility::AllocatorWithLimit<Id> allocator);
 
   // ___________________________________________________________________________
@@ -202,10 +181,7 @@ class OptionalJoinConditionFilterOutOfOrder
 
  public:
   OptionalJoinConditionFilterOutOfOrder(
-      const QueryExecutionContext& qec,
-      const sparqlExpression::SparqlExpressionPimpl& condition,
-      VariableToColumnMap columns,
-      ad_utility::SharedCancellationHandle cancellationHandle,
+      OptionalJoinConditionEvaluator evaluator,
       ad_utility::AllocatorWithLimit<Id> allocator);
 
   // The left rows are only finished in `finishPreviousLeftRows`, so nothing is
