@@ -25,8 +25,9 @@
 namespace ad_utility {
 
 namespace {
-// The outcome of `runAndDestroy`: the run time of the task, and the exception
-// that it threw (or `nullptr`).
+// The outcome of `runAndDestroy`: the run time of the task (without the other
+// tasks that ran on top of it while it waited, see `FairScheduler::pollOne`),
+// and the exception that it threw (or `nullptr`).
 struct TaskOutcome {
   double seconds_;
   std::exception_ptr exception_;
@@ -50,7 +51,8 @@ TaskOutcome runAndDestroy(const FairScheduler& scheduler,
   }
   // Destroy the task explicitly, so that its destruction is also measured.
   task = FairScheduler::Task{};
-  return {Timer::toSeconds(timer.value()), std::move(exception)};
+  return {slot.finishAndGetOwnSeconds(Timer::toSeconds(timer.value())),
+          std::move(exception)};
 }
 }  // namespace
 
@@ -110,9 +112,8 @@ void FairScheduler::submit(const std::shared_ptr<Client>& client, Task task) {
     // A new worker is only needed if the task may start right away. Otherwise
     // the client already runs its maximal number of tasks, and the worker that
     // finishes one of them takes the next one.
-    if (client->isBelowMaxConcurrency() && state.numWorkers_ < numSlots_) {
-      ++state.numWorkers_;
-      postWorker();
+    if (client->isBelowMaxConcurrency()) {
+      postWorkerIfSlotIsFree(state);
     }
   });
 }
@@ -163,6 +164,14 @@ auto FairScheduler::State::nextClassAndClient()
 void FairScheduler::postWorker() {
   boost::asio::post(executor_,
                     [self = shared_from_this()]() { self->runWorker(); });
+}
+
+// _____________________________________________________________________________
+void FairScheduler::postWorkerIfSlotIsFree(State& state) {
+  if (state.numWorkers_ < numSlots_) {
+    ++state.numWorkers_;
+    postWorker();
+  }
 }
 
 // _____________________________________________________________________________
@@ -241,41 +250,60 @@ size_t FairScheduler::pollOne() {
   if (underlyingPoller_.pollOne_(underlyingPoller_.context_) > 0) {
     return 1;
   }
-  // The slot of a suspended task of this thread that is lent to the next task
-  // (if any).
+  // The tasks of this scheduler that the calling thread currently runs (if any)
+  // are suspended while it polls, but `Client::numRunning_` still counts them.
+  // We call the next task `B`. If this thread runs a suspended task `A` of the
+  // same client, then `A` lends its slot to `B`: while `B` runs, it is counted
+  // instead of `A`, so `numRunning_` is the same as before. This is important
+  // for two reasons:
+  //
+  // 1. If `A` was also counted, then `B` couldn't run at all if the client is
+  //    at its `maxConcurrency_`. This is a deadlock if `A` waits for `B`. And
+  //    if the client is below its maximum, then a single running task would
+  //    count twice, so the other threads couldn't make use of the full maximum.
+  // 2. If `A` was not counted, but also not replaced by `B`, then another
+  //    thread could start a task of the client in the meantime. As soon as `A`
+  //    continues, the client would then exceed its maximum. For this reason,
+  //    the suspended tasks that don't lend their slot to `B` (e.g. because they
+  //    belong to other clients) remain counted.
   HeldSlot* lentSlot = nullptr;
   auto next = state_.withWriteLock([this, &lentSlot](State& state) {
-    // The tasks that this thread runs are suspended, so don't count them as
-    // running while the next task is chosen.
     auto numRunning = [](HeldSlot& slot) -> size_t& {
       return static_cast<Client*>(slot.client())->numRunning_;
     };
+    // Choose the next task as if none of the suspended tasks was running. They
+    // have to be uncounted before, because `popNextTask` only considers clients
+    // that are below their maximum. As the state is locked, no other thread
+    // sees these temporary values.
     HeldSlot::forEachLendable(
         this, [&numRunning](HeldSlot& slot) { --numRunning(slot); });
     auto result = state.popNextTask();
     HeldSlot::forEachLendable(
-        this, [&numRunning, &lentSlot, &result](HeldSlot& slot) {
-          // A slot that is lent remains uncounted until it is given back below.
-          if (lentSlot == nullptr && result.has_value() &&
-              slot.client() == result.value().first.get()) {
-            lentSlot = &slot;
-          } else {
-            ++numRunning(slot);
-          }
-        });
+        this, [&numRunning](HeldSlot& slot) { ++numRunning(slot); });
+    if (!result.has_value()) {
+      return result;
+    }
+    // `popNextTask` has already counted the new task, so stop counting the
+    // suspended task that lends its slot.
+    lentSlot = HeldSlot::innermostLendable(this, result.value().first.get());
+    if (lentSlot != nullptr) {
+      lentSlot->setLent(true);
+      --numRunning(*lentSlot);
+    }
     return result;
   });
   if (!next.has_value()) {
     return 0;
   }
   auto& [client, task] = next.value();
-  if (lentSlot != nullptr) {
-    lentSlot->setLent(true);
-  }
   auto [seconds, exception] = runAndDestroy(*this, *client, std::move(task));
   state_.withWriteLock(
       [this, &client = client, seconds = seconds, lentSlot](State& state) {
         state.recordRunTime(*client, seconds);
+        // Give the slot back to the suspended task, which now counts as running
+        // again. This happens in the same critical section in which the task
+        // that borrowed the slot stops counting, so no other thread can start a
+        // task of the `client` in between.
         if (lentSlot != nullptr) {
           lentSlot->setLent(false);
           ++client->numRunning_;
@@ -283,10 +311,8 @@ size_t FairScheduler::pollOne() {
         // The task ran without a worker, so the workers may all have retired
         // while its client was at its maximal concurrency. If the client has
         // more tasks queued, make sure that a worker runs them.
-        if (state.numWorkers_ < numSlots_ &&
-            state.nextClassAndClient().has_value()) {
-          ++state.numWorkers_;
-          postWorker();
+        if (state.nextClassAndClient().has_value()) {
+          postWorkerIfSlotIsFree(state);
         }
       });
   if (exception) {

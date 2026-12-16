@@ -17,6 +17,8 @@
 #include <utility>
 
 #include "backports/asio.h"
+#include "backports/concepts.h"
+#include "backports/keywords.h"
 
 namespace qlever {
 
@@ -36,58 +38,58 @@ struct ContextPoller {
   bool (*runningInThisThread_)(void* context) = nullptr;
 };
 
-// The customization point that makes an executor type `E` pollable, i.e.
-// usable as a `qlever::PollableExecutor`: a specialization has a
-// `static ContextPoller get(const E&)`. The primary template has no members, so
-// all other executor types are rejected by the constructor of
-// `qlever::PollableExecutor`.
+namespace detail {
+// Check whether an executor has a member function `poller()` that returns a
+// `ContextPoller`.
+template <typename E>
+CPP_requires(HasPoller, requires(const E& executor)(
+                            executor.poller(),
+                            concepts::requires_<ql::concepts::same_as<
+                                decltype(executor.poller()), ContextPoller>>));
+
+template <typename E>
+constexpr bool isPollableExecutorImpl = CPP_requires_ref(HasPoller, E);
+
+// A strand is pollable if its inner executor is.
+template <typename Inner>
+constexpr bool isPollableExecutorImpl<boost::asio::strand<Inner>> =
+    isPollableExecutorImpl<Inner>;
+}  // namespace detail
+
+// An executor type `E` is pollable, i.e. usable as a
+// `qlever::PollableExecutor`, if it provides its poller via a member function
+// `ContextPoller poller() const`, or if it is a strand of a pollable executor.
+// The former holds for `qlever::PollableExecutor` itself and for QLever's own
+// executors (those of `qlever::ThreadPool` and
+// `ad_utility::FairShareExecutor`).
 //
 // NOTE: The executors of `boost::asio::thread_pool` and
 // `boost::asio::io_context` are deliberately not pollable. The former has no
 // public function for polling, and both of them don't fully support polling
 // from inside a handler. Use a `qlever::ThreadPool` instead, which explains the
 // details.
-template <typename E, typename = void>
-struct GetContextPoller {};
-
-// Executors that provide their poller themselves via a member function
-// `poller()`, in particular `qlever::PollableExecutor` itself and QLever's own
-// executors (those of `qlever::ThreadPool` and
-// `ad_utility::FairShareExecutor`).
 template <typename E>
-struct GetContextPoller<
-    E, std::enable_if_t<std::is_same_v<
-           decltype(std::declval<const E&>().poller()), ContextPoller>>> {
-  static ContextPoller get(const E& executor) { return executor.poller(); }
-};
+CPP_concept isPollableExecutor = detail::isPollableExecutorImpl<E>;
 
-// A strand is pollable if its inner executor is. Polling runs the handlers of
-// the context of the inner executor (not only those of the strand), and a
-// thread runs "in" the strand's context if it runs the inner executor's.
-template <typename Inner>
-struct GetContextPoller<boost::asio::strand<Inner>,
-                        std::void_t<decltype(GetContextPoller<Inner>::get(
-                            std::declval<const Inner&>()))>> {
-  static ContextPoller get(const boost::asio::strand<Inner>& strand) {
-    return GetContextPoller<Inner>::get(strand.get_inner_executor());
+// Return the poller of the pollable `executor`.
+CPP_template(typename E)(requires isPollableExecutor<E>)
+ContextPoller getContextPoller(const E& executor) {
+  if constexpr (CPP_requires_ref(detail::HasPoller, E)) {
+    return executor.poller();
+  } else {
+    // Polling a strand runs the handlers of the context of the inner executor
+    // (not only those of the strand), and a thread runs "in" the strand's
+    // context if it runs the inner executor's.
+    return getContextPoller(executor.get_inner_executor());
   }
-};
-
-// This is `true` if the executor type `E` is pollable, see `GetContextPoller`.
-template <typename E, typename = void>
-constexpr bool isPollableExecutor = false;
-template <typename E>
-constexpr bool isPollableExecutor<
-    E,
-    std::void_t<decltype(GetContextPoller<E>::get(std::declval<const E&>()))>> =
-    true;
+}
 
 // Return the poller of the `executor` if its type is pollable, or an empty
 // poller (without functions) otherwise.
 template <typename E>
 ContextPoller getContextPollerIfPollable([[maybe_unused]] const E& executor) {
   if constexpr (isPollableExecutor<E>) {
-    return GetContextPoller<E>::get(executor);
+    return getContextPoller(executor);
   } else {
     return {};
   }
@@ -102,7 +104,7 @@ ContextPoller getContextPollerIfPollable([[maybe_unused]] const E& executor) {
 //
 // It is a `ql::any_io_executor` (and can be used wherever one is expected),
 // but it can only be constructed from a pollable executor (see
-// `GetContextPoller`), whose two additional abilities it keeps:
+// `isPollableExecutor`), whose two additional abilities it keeps:
 //
 // - `poll_one()` runs at most one ready handler of the execution context of the
 //   executor in the calling thread, and returns the number of handlers that
@@ -125,19 +127,21 @@ class PollableExecutor : public ql::any_io_executor {
  public:
   PollableExecutor() = default;
 
-  // Construct from any pollable executor, see `GetContextPoller`.
+  // Construct from any pollable executor, see `isPollableExecutor`.
   //
-  // NOTE: The `std::conjunction` short-circuits, so that the other conditions
-  // are not even instantiated for `PollableExecutor` itself (they would
-  // recursively depend on whether `PollableExecutor` is an executor, which is
-  // what asio checks when it copies a `PollableExecutor`).
-  template <typename E, typename = std::enable_if_t<std::conjunction_v<
-                            std::negation<std::is_same<E, PollableExecutor>>,
-                            std::bool_constant<isPollableExecutor<E>>,
-                            std::is_constructible<ql::any_io_executor, E>>>>
-  PollableExecutor(E executor)  // NOLINT(google-explicit-constructor)
-      : ql::any_io_executor{executor},
-        poller_{GetContextPoller<E>::get(executor)} {}
+  // NOTE: The `std::conjunction` short-circuits (also in C++17 mode, where a
+  // plain `&&` doesn't), so that the last condition is not even instantiated
+  // for `PollableExecutor` itself (it would recursively depend on whether
+  // `PollableExecutor` is an executor, which is what asio checks when it copies
+  // a `PollableExecutor`).
+  CPP_template(typename E)(
+              requires std::conjunction_v<
+                  std::negation<std::is_same<E, PollableExecutor>>,
+                  std::bool_constant<isPollableExecutor<E>>,
+                  std::is_constructible<ql::any_io_executor, E>>)
+  QL_EXPLICIT(false)
+  PollableExecutor(E executor)
+      : ql::any_io_executor{executor}, poller_{getContextPoller(executor)} {}
 
   // Run at most one ready handler of the execution context in the calling
   // thread without blocking. Return the number of handlers that were run
@@ -154,22 +158,22 @@ class PollableExecutor : public ql::any_io_executor {
   }
 
   // Return the type-erased poller of this executor, which makes
-  // `qlever::PollableExecutor` itself pollable (see `GetContextPoller`).
+  // `qlever::PollableExecutor` itself pollable (see `isPollableExecutor`).
   ContextPoller poller() const { return poller_; }
 
 #if BOOST_VERSION >= 107400
   // Like the `require` and `prefer` of `ql::any_io_executor`, but the result
   // is again a `qlever::PollableExecutor` for the same execution context.
-  template <typename Property,
-            typename = std::enable_if_t<boost::asio::can_require_v<
-                const ql::any_io_executor&, const Property&>>>
+  CPP_template(typename Property)(
+      requires boost::asio::can_require_v<const ql::any_io_executor&,
+                                          const Property&>)
   PollableExecutor require(const Property& property) const {
     return {boost::asio::require(base(), property), poller_};
   }
 
-  template <typename Property,
-            typename = std::enable_if_t<boost::asio::can_prefer_v<
-                const ql::any_io_executor&, const Property&>>>
+  CPP_template(typename Property)(
+      requires boost::asio::can_prefer_v<const ql::any_io_executor&,
+                                         const Property&>)
   PollableExecutor prefer(const Property& property) const {
     return {boost::asio::prefer(base(), property), poller_};
   }

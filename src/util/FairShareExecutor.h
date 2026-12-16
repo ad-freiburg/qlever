@@ -146,7 +146,9 @@ class FairScheduler : public std::enable_shared_from_this<FairScheduler> {
     //
     // NOTE: The run time of a task is the wall-clock time for which it
     // occupied a slot, so a task that blocks (e.g. on I/O) is charged for
-    // that time, too.
+    // that time, too. The only exception are the other tasks that its thread
+    // runs while the task waits (see `pollOne`), which are charged to their own
+    // clients.
     double virtualTime_ = 0;
     // True if the client is in the `activeClients_` of its class.
     bool isActive_ = false;
@@ -210,8 +212,9 @@ class FairScheduler : public std::enable_shared_from_this<FairScheduler> {
 
  public:
   // The `executor` can be of any type that is convertible to
-  // `ql::any_io_executor`. If it is pollable (see `qlever::GetContextPoller`),
-  // then this scheduler is also pollable (see `pollOne`).
+  // `ql::any_io_executor`. If it is pollable (see
+  // `qlever::isPollableExecutor`), then this scheduler is also pollable (see
+  // `pollOne`).
   //
   // NOTE: A `ql::any_io_executor` is never pollable, no matter which executor
   // it stores.
@@ -246,9 +249,9 @@ class FairScheduler : public std::enable_shared_from_this<FairScheduler> {
   // tasks that the calling thread currently runs don't count towards it,
   // because they are suspended while this function runs (see `HeldSlot`).
   //
-  // NOTE: The run time of such a task is accounted to its client as usual, but
-  // also to the task that the calling thread runs (if any), because that task
-  // occupies its slot for the whole time it waits.
+  // NOTE: The run time of such a task is only accounted to its own client, and
+  // not also to the client of the suspended task that the calling thread runs
+  // (if any), see `HeldSlot::finishAndGetOwnSeconds`.
   //
   // NOTE: This (and `poller()`) must only be called if the underlying executor
   // is pollable, otherwise an exception is thrown.
@@ -271,6 +274,10 @@ class FairScheduler : public std::enable_shared_from_this<FairScheduler> {
   // Post a new worker to the underlying executor. The caller has to account
   // for its slot in `State::numWorkers_`.
   void postWorker();
+
+  // If not all of the slots are occupied, occupy one of them and post a new
+  // worker for it. The `state` must be that of this scheduler, and be locked.
+  void postWorkerIfSlotIsFree(State& state);
 };
 
 #ifndef QLEVER_REDUCED_FEATURE_SET_FOR_CPP17
@@ -349,7 +356,7 @@ class FairShareExecutor {
   }
 
   // Return the poller of the scheduler (see `FairScheduler::pollOne`), which
-  // makes this a pollable executor (see `qlever::GetContextPoller`).
+  // makes this a pollable executor (see `qlever::isPollableExecutor`).
   //
   // NOTE: Whether the underlying executor of the scheduler is pollable is only
   // known at runtime. If it is not, then this throws an exception, so a

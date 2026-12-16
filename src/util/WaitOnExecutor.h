@@ -38,8 +38,21 @@
 // stack of the waiting thread. To not overflow that stack, even if many queued
 // handlers all wait, a thread in which `detail::maxPollingNestingDepth` waits
 // are already nested performs the next wait in a new thread, which can then
-// again nest that many waits. This is an expensive fallback for a rare corner
-// case, see `qlever::ThreadPool::runOnFreshStack`, which also logs a warning.
+// again nest that many waits. So one new thread is needed for every
+// `maxPollingNestingDepth` nested waits, and not for each wait beyond the first
+// `maxPollingNestingDepth` ones.
+//
+// There is one unlikely scenario in which more threads are started: the new
+// thread only exists for a single wait. So if a handler that runs exactly at
+// the maximal depth of its thread waits several times in a row (e.g. for 100
+// futures in a loop), then each of these sequential waits starts a new thread,
+// unless the work it waits for is already done. The same holds if many handlers
+// run one after the other at exactly that depth, and each of them waits. This
+// costs time, but is still correct, and at most one of these threads exists at
+// a time. We accept this, because the whole mechanism is an expensive fallback
+// for a rare corner case. If it ever becomes a problem, then it is visible:
+// each new thread is counted by `qlever::ThreadPool::numFreshStacks`, and the
+// count is part of the warning that `qlever::ThreadPool::runOnFreshStack` logs.
 //
 // NOTE: A wait on a `boost::asio::strand` (or any other executor that runs
 // its handlers one at a time) still deadlocks if it is called from a handler

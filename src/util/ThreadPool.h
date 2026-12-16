@@ -22,6 +22,7 @@
 #include <utility>
 #include <vector>
 
+#include "backports/concepts.h"
 #include "util/Forward.h"
 #include "util/HeldSlot.h"
 #include "util/Log.h"
@@ -222,7 +223,7 @@ class ThreadPoolExecutor {
     return !(a == b);
   }
 
-  // Make this a pollable executor, see `qlever::GetContextPoller`.
+  // Make this a pollable executor, see `qlever::isPollableExecutor`.
   ContextPoller poller() const {
     return {
         pool_,
@@ -236,20 +237,18 @@ class ThreadPoolExecutor {
     inner_.execute(AD_FWD(function));
   }
 
-  template <typename Property,
-            typename = std::enable_if_t<
-                boost::asio::can_query_v<const Inner&, const Property&>>>
+  CPP_template(typename Property)(
+      requires boost::asio::can_query_v<const Inner&, const Property&>)
   decltype(auto) query(const Property& property) const {
     return boost::asio::query(inner_, property);
   }
 
   // NOTE: `boost::asio::prefer` ignores the properties that are not supported
   // here, in particular `relationship.continuation`.
-  template <typename Property,
-            typename = std::enable_if_t<
-                boost::asio::can_require_v<const Inner&, const Property&> &&
-                !std::is_same_v<Property, boost::asio::execution::
-                                              relationship_t::continuation_t>>>
+  CPP_template(typename Property)(
+      requires boost::asio::can_require_v<const Inner&, const Property&> &&
+      (!std::is_same_v<Property,
+                       boost::asio::execution::relationship_t::continuation_t>))
   auto require(const Property& property) const {
     auto inner = boost::asio::require(inner_, property);
     return ThreadPoolExecutor<decltype(inner)>{pool_, std::move(inner)};

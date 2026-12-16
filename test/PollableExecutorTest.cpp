@@ -504,6 +504,52 @@ TEST(WaitOnExecutor, fairSchedulerPollOne) {
   EXPECT_EQ(numRun, 11);
 }
 
+// Test that the run time of a task that is run while another task waits is only
+// charged to its own client, and not also to the client of the waiting task.
+// Also test this for several levels of nesting.
+TEST(WaitOnExecutor, nestedRunTimeIsChargedOnce) {
+  ThreadPool pool{1};
+  auto scheduler =
+      std::make_shared<ad_utility::FairScheduler>(pool.get_executor(), 1);
+  constexpr size_t numLevels = 3;
+  std::vector<std::shared_ptr<ad_utility::FairScheduler::Client>> clients;
+  std::vector<PollableExecutor> executors;
+  for (size_t i = 0; i < numLevels; ++i) {
+    clients.push_back(ad_utility::FairScheduler::makeClient(
+        ad_utility::FairShareClass::Foreground));
+    executors.push_back(
+        ad_utility::FairShareExecutor{scheduler, clients.back()});
+  }
+  // The task of each level waits for the task of the next level (which belongs
+  // to another client), the innermost one sleeps.
+  std::function<void(size_t)> run = [&](size_t level) {
+    if (level + 1 == numLevels) {
+      std::this_thread::sleep_for(100ms);
+      return;
+    }
+    auto inner =
+        net::post(executors.at(level + 1),
+                  net::use_future([&run, level]() { run(level + 1); }));
+    ad_utility::getFutureOnExecutor(executors.at(level), std::move(inner));
+  };
+  auto start = std::chrono::steady_clock::now();
+  runOnExecutorAndWait(executors.at(0), [&run]() { run(0); });
+  // The tasks are only charged after their futures have become ready.
+  pool.join();
+  double elapsed =
+      std::chrono::duration<double>(std::chrono::steady_clock::now() - start)
+          .count();
+  EXPECT_GE(clients.back()->virtualTime_, 0.1);
+  // There is only one thread, so the charged times can only add up to more than
+  // the elapsed time if some of it is charged more than once.
+  double sum = 0;
+  for (const auto& client : clients) {
+    EXPECT_GE(client->virtualTime_, 0.0);
+    sum += client->virtualTime_;
+  }
+  EXPECT_LE(sum, elapsed);
+}
+
 // Test that many queued handlers that all wait for another handler neither
 // overflow the stack nor deadlock. The single thread of the pool nests all
 // these waits, see `maxPollingNestingDepth`.

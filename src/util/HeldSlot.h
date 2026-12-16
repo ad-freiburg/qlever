@@ -60,7 +60,16 @@ class HeldSlot : public NoCopyNoMove {
   // executor has no clients). They are only used to identify the slot.
   const void* executor_;
   void* client_;
+  // While this is `true`, the task that occupies this slot is suspended, and
+  // another task (further inside on the same stack) runs in its place (step 4
+  // of the example above). The slot then can't be lent a second time.
   bool isLent_ = false;
+  // The total run time of the tasks that ran directly on top of the task of
+  // this slot while that task was suspended, see `finishAndGetOwnSeconds`.
+  double nestedSeconds_ = 0;
+  // The next slot of the linked list, i.e. the slot of the task on top of which
+  // the task of this slot runs, or `nullptr` if this is the outermost one. It
+  // may belong to another executor.
   HeldSlot* outer_;
 
  public:
@@ -75,6 +84,32 @@ class HeldSlot : public NoCopyNoMove {
   // Mark the slot as lent to another task (step 4 of the example above), or as
   // given back (step 5).
   void setLent(bool isLent) { isLent_ = isLent; }
+
+  // Report that the task of this slot (including everything that ran on top of
+  // it) has run for `totalSeconds`. Return the part of that time that the task
+  // itself is responsible for, i.e. without the tasks that ran on top of it
+  // while it was suspended. In turn, the `totalSeconds` are excluded from the
+  // time of the task below this one (if any, possibly of another executor).
+  // That way, the time of each task is counted exactly once. This must be
+  // called once, when the task is done.
+  double finishAndGetOwnSeconds(double totalSeconds) {
+    if (outer_ != nullptr) {
+      outer_->nestedSeconds_ += totalSeconds;
+    }
+    return totalSeconds - nestedSeconds_;
+  }
+
+  // Return the innermost slot of the `client` of the `executor` that is held by
+  // the current thread and that is not lent, or `nullptr` if there is none.
+  static HeldSlot* innermostLendable(const void* executor, const void* client) {
+    HeldSlot* result = nullptr;
+    forEachLendable(executor, [&result, client](HeldSlot& slot) {
+      if (result == nullptr && slot.client_ == client) {
+        result = &slot;
+      }
+    });
+    return result;
+  }
 
   // Call `function(HeldSlot&)` for each slot of the `executor` that is held by
   // the current thread and that is not lent, starting with the innermost one.
