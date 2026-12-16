@@ -129,7 +129,7 @@ class WKTParser : public sj::WKTParserBase<SpatialJoinParseJob> {
   // See `collectRowsFromGeometryStore`, per thread.
   bool _usePersistedGeometries;
   qlm::Allocator<GeometryStoreRow> _allocator;
-  std::vector<qlm::vector<GeometryStoreRow>> _rowsFromGeometryStore;
+  qlm::vector<qlm::vector<GeometryStoreRow>> _rowsFromGeometryStore;
 
   // Configure prefiltering geometries by bounding box.
   bool _usePrefiltering;
