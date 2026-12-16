@@ -155,10 +155,12 @@ TEST(SpatialJoinParser, RowsFromGeometryStoreUseAllocator) {
     return parser.collectRowsFromGeometryStore();
   };
 
-  // With enough memory, both rows are collected, without any memory, the
-  // parsing throws.
+  // With enough memory, both rows are collected. With only enough memory for
+  // the outer vector of the per-thread rows, the parsing throws.
   EXPECT_EQ(parse(1_MB).size(), 2);
-  EXPECT_THROW(parse(0_B), ad_utility::detail::AllocationExceedsLimitException);
+  EXPECT_THROW(parse(ad_utility::MemorySize::bytes(
+                   sizeof(qlm::vector<GeometryStoreRow>))),
+               ad_utility::detail::AllocationExceedsLimitException);
 }
 
 // Test that a parser can be destroyed without `done()` while its worker
