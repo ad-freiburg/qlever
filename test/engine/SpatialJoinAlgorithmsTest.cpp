@@ -2226,8 +2226,9 @@ TEST(SpatialJoin, LibspatialJoinWithAbsoluteOnDiskBase) {
 // type.
 TEST(SpatialJoin, LibspatialJoinWithGeometryStore) {
   // Areas, of which one is the object of two subjects and one touches the 180th
-  // meridian, a line, an invalid literal and points, which are `GeoPoint`s and
-  // thus not in the store (one of them in the area at the 180th meridian).
+  // meridian, a line, an invalid literal, a literal that is no WKT at all (so
+  // it has no `GeometryInfo`) and points, which are `GeoPoint`s and thus not in
+  // the store (one of them in the area at the 180th meridian).
   std::string kg = createTrueDistanceDataset();
   addArea(kg, "7", "\"Minster Freiburg Area again\"", areaMuenster);
   addArea(kg, "8", "\"Georges-Köhler-Allee\"", lineSegmentGeorgesKoehlerAllee);
@@ -2235,6 +2236,8 @@ TEST(SpatialJoin, LibspatialJoinWithGeometryStore) {
   addArea(kg, "10", "\"Antimeridian\"",
           makeAreaLiteral("179 0,180 0,180 1,179 0"));
   addPoint(kg, "11", "\"In antimeridian\"", makePointLiteral("179.9", "0.5"));
+  addArea(kg, "12", "\"No WKT\"",
+          absl::StrCat("\"NOTAGEOMETRY\"^^<", GEO_WKT_LITERAL, ">"));
   auto makeQec = [&kg](bool buildGeometryStore) {
     ad_utility::testing::TestIndexConfig config{kg};
     config.vocabularyType = ad_utility::VocabularyType{
