@@ -1313,3 +1313,21 @@ TEST(JoinAlgorithms, makeEqualityFromLessThan) {
   EXPECT_TRUE(eqInts(3, 3));
   EXPECT_FALSE(eqInts(3, 13));
 }
+
+// Test which types count as a row of `Id`s for `makeEqualityFromLessThan`.
+TEST(JoinAlgorithms, isRowOfIds) {
+  using joinAlgorithms::detail::isRowOfIds;
+  // The rows that the join algorithms get from an `IdTable` or its views.
+  static_assert(isRowOfIds<ql::ranges::range_reference_t<IdTable&>>());
+  static_assert(isRowOfIds<ql::ranges::range_reference_t<const IdTable&>>());
+  static_assert(
+      isRowOfIds<ql::ranges::range_reference_t<const IdTableView<0>&>>());
+  static_assert(isRowOfIds<std::array<Id, 2>>());
+  static_assert(isRowOfIds<std::vector<Id>>());
+  // A single `Id` is not a row.
+  static_assert(!isRowOfIds<Id>());
+  // Ranges of other elements, also a range of rows of `Id`s.
+  static_assert(!isRowOfIds<std::vector<int>>());
+  static_assert(!isRowOfIds<std::vector<std::array<Id, 2>>>());
+  static_assert(!isRowOfIds<int>());
+}
