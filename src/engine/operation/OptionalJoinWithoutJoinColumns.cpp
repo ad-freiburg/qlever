@@ -141,10 +141,15 @@ uint64_t OptionalJoinWithoutJoinColumns::getSizeEstimateBeforeLimit() {
 size_t OptionalJoinWithoutJoinColumns::getCostEstimate() {
   // The condition is evaluated on every pair, so the size of the Cartesian
   // product dominates the cost.
-  return ad_utility::addWithSaturation(
-      ad_utility::addWithSaturation(left_->getCostEstimate(),
-                                    right_->getCostEstimate()),
-      getSizeEstimateBeforeLimit());
+  //
+  // NOTE: The costs of the children are added without saturation, as in
+  // `TransitivePathBase::getCostEstimate`. Otherwise the total could be smaller
+  // than their sum, and `RuntimeInformation::getOperationCostEstimate`, which
+  // subtracts the costs of the children from the total, would wrap around. The
+  // size estimate saturates at `ad_utility::SATURATED_ESTIMATE`, which leaves
+  // room for this sum.
+  return left_->getCostEstimate() + right_->getCostEstimate() +
+         getSizeEstimateBeforeLimit();
 }
 
 // _____________________________________________________________________________

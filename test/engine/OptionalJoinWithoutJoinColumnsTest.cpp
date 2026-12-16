@@ -414,22 +414,28 @@ TEST(OptionalJoinWithoutJoinColumns, costEstimate) {
   EXPECT_EQ(join.getCostEstimate(), 2u + 3u + 7u);
 }
 
-// Test that the size and cost estimates saturate instead of wrapping around
-// for huge inputs.
+// Test that the size estimate saturates instead of wrapping around for huge
+// inputs, and that the cost estimate is never smaller than the sum of the costs
+// of the children.
 //
-// NOTE: Without saturation, the product of the two size estimates 2^32 wraps
-// around to 0, so the size estimate would be 1 and the cost estimate 3.
+// NOTE 1: Without saturation, the product of the two size estimates 2^32 wraps
+// around to 0, so the size estimate would be 1.
+//
+// NOTE 2: `RuntimeInformation::getOperationCostEstimate` subtracts the costs of
+// the children from the cost estimate, which must therefore not saturate.
 TEST(OptionalJoinWithoutJoinColumns, estimatesSaturate) {
-  auto makeHugeTree = [](const std::string& variable) {
+  auto makeHugeTree = [](const std::string& variable, size_t costEstimate) {
     auto tree = makeTree(Relation{{variable}, rows({{1}})});
     auto& values = dynamic_cast<ValuesForTesting&>(*tree->getRootOperation());
     values.sizeEstimate() = size_t{1} << 32;
-    values.costEstimate() = 1;
+    values.costEstimate() = costEstimate;
     return tree;
   };
-  auto join = makeJoin(makeHugeTree("?x"), makeHugeTree("?y"), "?x < ?y");
-  EXPECT_EQ(join.getSizeEstimate(), ad_utility::SATURATED_ESTIMATE);
-  EXPECT_EQ(join.getCostEstimate(), ad_utility::SATURATED_ESTIMATE);
+  constexpr auto saturated = ad_utility::SATURATED_ESTIMATE;
+  auto join =
+      makeJoin(makeHugeTree("?x", saturated), makeHugeTree("?y", 5), "?x < ?y");
+  EXPECT_EQ(join.getSizeEstimate(), saturated);
+  EXPECT_EQ(join.getCostEstimate(), saturated + saturated + 5);
 }
 
 // Test that the children keep the variables of the condition when the parent
