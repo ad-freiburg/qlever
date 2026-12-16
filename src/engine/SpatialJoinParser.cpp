@@ -26,8 +26,8 @@ WKTParser::WKTParser(sj::GeometryStore* store, sj::PreparedGeomMetaCb metaCb,
       _numParsed(numThreads),
       _usePersistedGeometries(usePersistedGeometries),
       _allocator(allocator),
-      _rowsFromGeometryStore(numThreads,
-                             qlm::vector<GeometryStoreRow>{allocator}),
+      _rowsFromGeometryStore(
+          numThreads, qlm::vector<GeometryStoreRow>{allocator}, allocator),
       _usePrefiltering(usePrefiltering),
       _prefilterLatLngBox(prefilterLatLngBox),
       _index(index) {
