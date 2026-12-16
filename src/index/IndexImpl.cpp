@@ -447,7 +447,7 @@ void IndexImpl::createFromFiles(
 
 // _____________________________________________________________________________
 void IndexImpl::prepareIndexBuild() {
-  if (!buildsAllPermutations() && usePatterns_) {
+  if (!buildsAllNonGraphPermutations() && usePatterns_) {
     throw std::runtime_error{
         "The patterns can only be built when all 6 permutations are created"};
   }
@@ -527,7 +527,7 @@ void IndexImpl::createFromFilesAfterPreparation(
   // permutations are built, and by SPO otherwise (see
   // `IndexBuilderDataAsFirstPermutationSorter`). The chunkwise writer needs
   // the concrete sorter, so it is cast back here.
-  if (!buildsAllPermutations()) {
+  if (!buildsAllNonGraphPermutations()) {
     createInternalPsoAndPosAndSetMetadata();
     // Only two permutations, no patterns, in this case the `firstSorter` is a
     // PSO sorter, and `createPSOAndPOS` creates PSO/POS permutations.
@@ -608,7 +608,7 @@ void IndexImpl::addInternalStatisticsToConfiguration(
 }
 
 // _____________________________________________________________________________
-bool IndexImpl::buildsAllPermutations() const {
+bool IndexImpl::buildsAllNonGraphPermutations() const {
   auto permutations = permutationsToBuild();
   if (Permutation::isSameSet(permutations,
                              Permutation::PERMUTATIONS_WITHOUT_GRAPH)) {
@@ -771,7 +771,7 @@ class ConversionOutput {
   // is only known at runtime.
   static Sorters::SorterPtr makeFirstPermutationSorter(
       IndexImpl& index, std::string_view permutationName) {
-    if (index.buildsAllPermutations()) {
+    if (index.buildsAllNonGraphPermutations()) {
       return index.makeSorterPtr<FirstPermutation>(permutationName);
     }
     return index.makeSorterPtr<SortByPSO>(permutationName);

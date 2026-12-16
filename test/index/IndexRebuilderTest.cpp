@@ -749,35 +749,36 @@ TEST(IndexRebuilder, materializeToIndex) {
   }
 }
 
-// Rebuild an index of which only some of the permutations are loaded, in
+// Rebuild an index of which only the `expectedPermutations` are loaded, in
 // particular permutations without their twin (see
 // `createSinglePermutationWriterTask`). The rebuilt index must have exactly the
 // loaded permutations with the same contents (including the delta triples) and
-// multiplicities as an index that is built from scratch.
-TEST(IndexRebuilder, materializeToIndexWithSomePermutations) {
+// multiplicities as an index that is built from scratch. The `suffix` makes
+// the names of the index files unique.
+void testMaterializeToIndexWithSomePermutations(
+    const std::vector<Permutation::Enum>& expectedPermutations,
+    std::string_view suffix) {
   auto cancellationHandle =
       std::make_shared<ad_utility::SharedCancellationHandle::element_type>();
-  std::string baseFolder = absl::StrCat(gtestCurrentTestName(), "-new");
+  std::string indexName = absl::StrCat(gtestCurrentTestName(), suffix);
+  std::string baseFolder = absl::StrCat(indexName, "-new");
   std::string newIndexName = baseFolder + "/index";
   const std::string originalTriples =
       "<a> <b> <c> . <a> <b> <d> . <a> <e> <c> . <d> <e> <a> . ";
   const std::string insertedTriples = "<c> <b> <a> . <a> <b> <a> . ";
-  const std::vector expectedPermutations{Permutation::PSO, Permutation::POS,
-                                         Permutation::SOP, Permutation::OSP};
   auto makeIndex = [](std::string name, std::string turtle) {
     ad_utility::testing::TestIndexConfig config{std::move(turtle)};
     config.usePatterns = false;
     return ad_utility::testing::makeTestIndex(name, std::move(config));
   };
   // Build an index with all six permutations, but only load some of them.
-  std::string indexName = gtestCurrentTestName();
   makeIndex(indexName, originalTriples);
   Index index{ad_utility::makeUnlimitedAllocator<Id>()};
   index.usePatterns() = false;
   index.permutationsToBuildOrLoad() = expectedPermutations;
   index.createFromOnDiskIndex(indexName, false);
   // An index that is built from scratch from all the triples, for reference.
-  auto reference = makeIndex(absl::StrCat(gtestCurrentTestName(), "-ref"),
+  auto reference = makeIndex(absl::StrCat(indexName, "-ref"),
                              originalTriples + insertedTriples);
   ASSERT_THAT(::ranges::to_vector(index.loadedPermutations()),
               ::testing::ElementsAreArray(expectedPermutations));
@@ -808,7 +809,10 @@ TEST(IndexRebuilder, materializeToIndexWithSomePermutations) {
               ::testing::ElementsAreArray(expectedPermutations));
   // Neither the permutations that were not loaded nor the temporary twins
   // exist.
-  for (auto permutation : {Permutation::SPO, Permutation::OPS}) {
+  for (auto permutation : Permutation::PERMUTATIONS_WITHOUT_GRAPH) {
+    if (ad_utility::contains(expectedPermutations, permutation)) {
+      continue;
+    }
     for (const auto& file : Permutation::fileNames(permutation, newIndexName)) {
       EXPECT_FALSE(ql::filesystem::exists(file)) << file;
     }
@@ -857,6 +861,18 @@ TEST(IndexRebuilder, materializeToIndexWithSomePermutations) {
                 expectedMetadata->getCol2Multiplicity());
     }
   }
+}
+
+// Test `materializeToIndex` for an index of which only some of the
+// permutations are loaded. The single permutations are the second (SOP, OSP)
+// or the first (SPO, OPS) of their pair of twins in `Permutation::TWIN_PAIRS`.
+TEST(IndexRebuilder, materializeToIndexWithSomePermutations) {
+  testMaterializeToIndexWithSomePermutations(
+      {Permutation::PSO, Permutation::POS, Permutation::SOP, Permutation::OSP},
+      "-sop-osp");
+  testMaterializeToIndexWithSomePermutations(
+      {Permutation::PSO, Permutation::POS, Permutation::SPO, Permutation::OPS},
+      "-spo-ops");
 }
 
 // _____________________________________________________________________________

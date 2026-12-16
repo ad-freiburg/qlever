@@ -145,10 +145,10 @@ class IndexImpl {
   // POS permutations (see `Permutation::checkContainsPsoAndPos`). When an index
   // is built, `nullopt` means all six permutations; the only other currently
   // supported choice is `Permutation::PSO_AND_POS` (see
-  // `buildsAllPermutations`). When an index is loaded, `nullopt` means all the
-  // permutations that are available on disk, and otherwise exactly the given
-  // permutations are loaded, all of which have to be available on disk (see
-  // `permutationsToLoad`).
+  // `buildsAllNonGraphPermutations`). When an index is loaded, `nullopt` means
+  // all the permutations that are available on disk, and otherwise exactly the
+  // given permutations are loaded, all of which have to be available on disk
+  // (see `permutationsToLoad`).
   //
   // TODO<joka921> This member has a different meaning at build time and at load
   // time. Separate the two (e.g. by splitting the index builder out of
@@ -670,19 +670,17 @@ class IndexImpl {
   std::optional<std::vector<Permutation::Enum>>& permutationsToBuildOrLoad() {
     return permutationsToBuildOrLoad_;
   }
-  const std::optional<std::vector<Permutation::Enum>>&
-  permutationsToBuildOrLoad() const {
-    return permutationsToBuildOrLoad_;
-  }
 
   // Return the permutations that are built when an index is built with the
   // current settings (see `permutationsToBuildOrLoad_`).
   std::vector<Permutation::Enum> permutationsToBuild() const;
 
-  // Return true iff all six permutations are built, and false iff only the
-  // PSO and POS permutations are built (see `permutationsToBuild`). Throw for
-  // any other subset of the permutations, which can not yet be built.
-  bool buildsAllPermutations() const;
+  // Return true iff all six permutations of subject, predicate, and object
+  // (`Permutation::PERMUTATIONS_WITHOUT_GRAPH`, which does not include any
+  // permutations with the graph as a key column) are built, and false iff only
+  // the PSO and POS permutations are built (see `permutationsToBuild`). Throw
+  // for any other subset of the permutations, which can not yet be built.
+  bool buildsAllNonGraphPermutations() const;
 
   // Store the `permutations` that were built in the configuration and write
   // it.
@@ -1256,21 +1254,18 @@ class IndexImpl {
   // function names are consistent with the aliases for the sorters, i.e. that
   // `createFirstPermutationPair` corresponds to the `FirstPermutation`.
 
-  // The `createFirstPermutationPair` has a special implementation for the case
-  // of only two permutations (where we have to build the Pxx permutations). In
-  // all other cases the Sxx permutations are built first because we need the
-  // patterns.
+  // The `createFirstPermutationPair` must only be called if all the six
+  // permutations are built, in which case the Sxx permutations are built first
+  // because we need the patterns. If only the PSO and POS permutations are
+  // built, `createPSOAndPOS` is called directly instead (see
+  // `createFromFilesAfterPreparation`).
   template <typename... Args>
   std::optional<PatternCreator::TripleSorter> createFirstPermutationPair(
       Args&&... args) {
     static_assert(std::is_same_v<FirstPermutation, SortBySPO>);
     static_assert(std::is_same_v<SecondPermutation, SortByOSP>);
-    if (buildsAllPermutations()) {
-      return createSPOAndSOP(AD_FWD(args)...);
-    } else {
-      createPSOAndPOS(AD_FWD(args)...);
-      return std::nullopt;
-    }
+    AD_CORRECTNESS_CHECK(buildsAllNonGraphPermutations());
+    return createSPOAndSOP(AD_FWD(args)...);
   }
 
   template <typename... Args>
