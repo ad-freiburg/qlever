@@ -80,8 +80,8 @@ qlm::vector<GeometryStoreRow> WKTParser::collectRowsFromGeometryStore() {
     ql::ranges::move(rows, std::back_inserter(result));
     rows.clear();
   }
-  ql::ranges::sort(result, [](const auto& a, const auto& b) {
-    return std::tie(a.position_, a.row_) < std::tie(b.position_, b.row_);
+  ql::ranges::sort(result, std::less{}, [](const GeometryStoreRow& row) {
+    return std::tie(row.position_, row.row_);
   });
   return result;
 }

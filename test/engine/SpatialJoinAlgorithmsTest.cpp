@@ -2227,7 +2227,7 @@ TEST(SpatialJoin, LibspatialJoinWithGeometryStore) {
   // thus not in the store (one of them in the area at the 180th meridian).
   std::string kg = createTrueDistanceDataset();
   addArea(kg, "7", "\"Minster Freiburg Area again\"", areaMuenster);
-  addArea(kg, "8", "\"Georges-Koehler-Allee\"", lineSegmentGeorgesKoehlerAllee);
+  addArea(kg, "8", "\"Georges-Köhler-Allee\"", lineSegmentGeorgesKoehlerAllee);
   addArea(kg, "9", "\"Invalid\"", invalidWkt);
   addArea(kg, "10", "\"Antimeridian\"",
           makeAreaLiteral("179 0,180 0,180 1,179 0"));

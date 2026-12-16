@@ -40,17 +40,35 @@ namespace {
 // persisted store of the index (see `GeometryStoreRow`).
 //
 // NOTE: A `gid` of neither form gives the `invalidResultKey`, which is checked
-// only after the sweep (see `forEachRow` in `run()`), because an exception on
-// a worker thread of `libspatialjoin` would terminate the program.
+// only after the sweep (see `forEachRow`), because an exception on a worker
+// thread of `libspatialjoin` would terminate the program.
 constexpr uint64_t persistedKeyBit = uint64_t{1} << 63;
 constexpr uint64_t invalidResultKey = std::numeric_limits<uint64_t>::max();
-uint64_t resultKey(const char* gid, size_t size) {
-  std::string_view gidView{gid, size};
-  if (auto position = positionOfGeometryStoreGid(gidView)) {
+uint64_t resultKey(std::string_view gid) {
+  if (auto position = positionOfGeometryStoreGid(gid)) {
     return position.value() | persistedKeyBit;
   }
   uint64_t row = 0;
-  return absl::SimpleAtoi(gidView, &row) ? row : invalidResultKey;
+  return absl::SimpleAtoi(gid, &row) ? row : invalidResultKey;
+}
+
+// Call `processRow` for each row with the given `resultKey`: the row itself, or
+// all the rows of a geometry from the persisted store, which are looked up in
+// the `rowsFromGeometryStore` of the side of the key (sorted by position).
+template <typename F>
+void forEachRow(const qlm::vector<GeometryStoreRow>& rowsFromGeometryStore,
+                uint64_t key, const F& processRow) {
+  AD_CORRECTNESS_CHECK(key != invalidResultKey);
+  if ((key & persistedKeyBit) == 0) {
+    processRow(key);
+    return;
+  }
+  uint64_t position = key & ~persistedKeyBit;
+  auto [begin, end] = ql::ranges::equal_range(rowsFromGeometryStore, position,
+                                              {}, &GeometryStoreRow::position_);
+  for (auto it = begin; it != end; ++it) {
+    processRow(it->row_);
+  }
 }
 
 // The number of geometry types for which an `sj::GeometryStore` has a store of
@@ -378,7 +396,7 @@ Result LibspatialjoinAlgorithm::run() {
                                 size_t t, const char* a, size_t aSize,
                                 const char* b, size_t bSize, const char* pred,
                                 size_t) {
-      results[t].push_back({resultKey(a, aSize), resultKey(b, bSize)});
+      results[t].push_back({resultKey({a, aSize}), resultKey({b, bSize})});
       resultDists[t].push_back(atof(pred));
     };
   } else if (joinTypeVal == SpatialJoinType::DE9IM) {
@@ -387,7 +405,7 @@ Result LibspatialjoinAlgorithm::run() {
     sweeperCfg.writeRelCb = [&results](size_t t, const char* a, size_t aSize,
                                        const char* b, size_t bSize, const char*,
                                        size_t) {
-      results[t].push_back({resultKey(a, aSize), resultKey(b, bSize)});
+      results[t].push_back({resultKey({a, aSize}), resultKey({b, bSize})});
     };
   } else {
     sweeperCfg.writeRelCb = [&results, joinTypeVal](size_t t, const char* a,
@@ -395,7 +413,7 @@ Result LibspatialjoinAlgorithm::run() {
                                                     size_t bSize,
                                                     const char* pred, size_t) {
       if (pred[0] == static_cast<char>(joinTypeVal.value())) {
-        results[t].push_back({resultKey(a, aSize), resultKey(b, bSize)});
+        results[t].push_back({resultKey({a, aSize}), resultKey({b, bSize})});
       }
     };
   }
@@ -526,24 +544,6 @@ Result LibspatialjoinAlgorithm::run() {
                                                 tSweep.msecs().count());
   ad_utility::Timer tCollect{ad_utility::Timer::Started};
 
-  // Call `f` for each row of the given side with the given `resultKey`: the
-  // row itself, or all the rows of a geometry from the persisted store.
-  auto forEachRow = [&rowsFromGeometryStore](bool side, uint64_t key,
-                                             const auto& f) {
-    AD_CORRECTNESS_CHECK(key != invalidResultKey);
-    if ((key & persistedKeyBit) == 0) {
-      f(key);
-      return;
-    }
-    uint64_t position = key & ~persistedKeyBit;
-    auto [begin, end] =
-        ql::ranges::equal_range(rowsFromGeometryStore[side], position, {},
-                                &GeometryStoreRow::position_);
-    for (auto it = begin; it != end; ++it) {
-      f(it->row_);
-    }
-  };
-
   // Collect the results and add them to the result table. For `WITHIN_DIST`,
   // also add the distance for each pair of objects in the result (which
   // `libspatialjoin` reports in meters).
@@ -556,8 +556,8 @@ Result LibspatialjoinAlgorithm::run() {
       if (joinTypeVal == SpatialJoinType::WITHIN_DIST) {
         dist = resultDists[t][i];
       }
-      forEachRow(false, keyLeft, [&](size_t rowLeft) {
-        forEachRow(true, keyRight, [&](size_t rowRight) {
+      forEachRow(rowsFromGeometryStore[0], keyLeft, [&](size_t rowLeft) {
+        forEachRow(rowsFromGeometryStore[1], keyRight, [&](size_t rowRight) {
           addResultTableEntry(&result, idTableLeft, idTableRight, rowLeft,
                               rowRight, kilometersToDistanceId(dist / 1000),
                               swapBack);
