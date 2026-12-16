@@ -2342,12 +2342,14 @@ std::vector<float> IndexImpl::getMultiplicities(
   // (optimistically) assume that they are all distinct.
   auto multiplicity =
       [numTriples](const std::optional<NumNormalAndInternal>& numDistinct) {
-        return numDistinct.has_value() ? numTriples / numDistinct->normal
-                                       : 1.0f;
+        return numDistinct.has_value()
+                   ? numTriples / static_cast<float>(numDistinct->normal)
+                   : 1.0f;
       };
-  std::array multiplicities{multiplicity(numDistinctSubjects()),
-                            numTriples / numDistinctPredicates().normal,
-                            multiplicity(numDistinctObjects())};
+  std::array multiplicities{
+      multiplicity(numDistinctSubjects()),
+      numTriples / static_cast<float>(numDistinctPredicates().normal),
+      multiplicity(numDistinctObjects())};
   auto permuted = permutation.keyOrder().permuteTriple(multiplicities);
   return {permuted.begin(), permuted.end()};
 }
