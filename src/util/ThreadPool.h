@@ -10,6 +10,8 @@
 #ifndef QLEVER_SRC_UTIL_THREADPOOL_H
 #define QLEVER_SRC_UTIL_THREADPOOL_H
 
+#include <absl/strings/str_cat.h>
+
 #include <algorithm>
 #include <atomic>
 #include <boost/asio/executor_work_guard.hpp>
@@ -18,6 +20,7 @@
 #include <chrono>
 #include <cstddef>
 #include <exception>
+#include <string>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -28,6 +31,7 @@
 #include "util/Log.h"
 #include "util/NoCopyNoMove.h"
 #include "util/PollableExecutor.h"
+#include "util/ThreadName.h"
 #include "util/jthread.h"
 
 namespace qlever {
@@ -82,6 +86,8 @@ class ThreadPool : public ad_utility::NoCopyNoMove {
   std::atomic<Clock::time_point> nextFreshStackWarning_ =
       Clock::time_point::min();
   std::chrono::milliseconds freshStackWarningInterval_;
+  // See the constructor.
+  std::string name_;
 
   boost::asio::io_context ioContext_;
   // Keeps the threads running while there is nothing to do.
@@ -90,16 +96,23 @@ class ThreadPool : public ad_utility::NoCopyNoMove {
   std::vector<ad_utility::JThread> threads_;
 
  public:
-  // For the `freshStackWarningInterval` see `runOnFreshStack`.
-  explicit ThreadPool(size_t numThreads,
+  // The threads are named `<name>-0`, `<name>-1`, etc., so that the threads of
+  // different pools can be told apart (e.g. in a profiler). The `name` should
+  // be short, because it is truncated if the names of the threads would
+  // otherwise be longer than `ad_utility::maxThreadNameLength`. For the
+  // `freshStackWarningInterval` see `runOnFreshStack`.
+  explicit ThreadPool(size_t numThreads, std::string name = "qlever-pool",
                       std::chrono::milliseconds freshStackWarningInterval =
                           std::chrono::minutes{1})
       : freshStackWarningInterval_{freshStackWarningInterval},
+        name_{std::move(name)},
         ioContext_{static_cast<int>(std::max<size_t>(2, numThreads))} {
     try {
       threads_.reserve(numThreads);
       for (size_t i = 0; i < numThreads; ++i) {
-        threads_.emplace_back([this]() {
+        threads_.emplace_back([this, i]() {
+          ad_utility::setNameOfCurrentThread(
+              ad_utility::makeThreadName(name_, absl::StrCat("-", i)));
           SetCurrent setCurrent{this};
           ioContext_.run();
         });
@@ -136,7 +149,9 @@ class ThreadPool : public ad_utility::NoCopyNoMove {
   // rethrow the exception. The new thread acts on behalf of the calling thread:
   // it counts as a thread of the same pool, and can lend the same slots (see
   // `HeldSlot`). As the calling thread is blocked in the meantime, the number
-  // of threads that are actually running doesn't change.
+  // of threads that are actually running doesn't change. The name of the new
+  // thread is `<name>-stack`, where `<name>` is the name of the pool (or
+  // `fresh` if the calling thread doesn't belong to a pool).
   //
   // The only purpose of the new thread is its empty stack. This is NOT the
   // typical way to wait for work on a pool, but an expensive fallback for the
@@ -154,6 +169,8 @@ class ThreadPool : public ad_utility::NoCopyNoMove {
     std::exception_ptr exception;
     ad_utility::JThread{[&function, &exception, pool = current_,
                          slots = ad_utility::HeldSlot::innermost()]() {
+      ad_utility::setNameOfCurrentThread(ad_utility::makeThreadName(
+          pool == nullptr ? "fresh" : pool->name_, "-stack"));
       SetCurrent setCurrent{pool};
       ad_utility::HeldSlot::UseSlotsOfBlockedThread useSlots{slots};
       try {
@@ -169,6 +186,9 @@ class ThreadPool : public ad_utility::NoCopyNoMove {
 
   // The number of calls to `runOnFreshStack` from a thread of this pool so far.
   size_t numFreshStacks() const { return numFreshStacks_; }
+
+  // The name of the pool, see the constructor.
+  const std::string& name() const { return name_; }
 
  private:
   // See `qlever::PollableExecutor::poll_one`.

@@ -19,30 +19,28 @@
 #include "backports/algorithm.h"
 #include "util/Algorithm.h"
 #include "util/ConcurrencyLimitedExecutor.h"
-#include "util/HeldSlot.h"
-#include "util/Timer.h"
 
 namespace ad_utility {
 
 namespace {
-// The outcome of `runAndDestroy`: the run time of the task (without the other
-// tasks that ran on top of it while it waited, see `FairScheduler::pollOne`),
-// and the exception that it threw (or `nullptr`).
+// The outcome of `runAndDestroy`: the run time of the task that it was not yet
+// charged for (see `HeldSlot::takeUnchargedSeconds`), and the exception that it
+// threw (or `nullptr`).
 struct TaskOutcome {
-  double seconds_;
+  double unchargedSeconds_;
   std::exception_ptr exception_;
 };
 
-// Run the `task` of the `client` of the `scheduler` and destroy it. Return how
-// long this took and the exception that the task threw (if any).
+// Run the `task` of the `client` of the scheduler with the given `id` and
+// destroy it. Return its uncharged run time and the exception that it threw (if
+// any).
 //
 // NOTE: This must not be called while the state of the scheduler is locked,
 // because the task (and also its destructor) may submit further tasks.
-TaskOutcome runAndDestroy(const FairScheduler& scheduler,
+TaskOutcome runAndDestroy(HeldSlot::ExecutorId id,
                           FairScheduler::Client& client,
                           FairScheduler::Task task) {
-  HeldSlot slot{&scheduler, &client};
-  Timer timer{Timer::Started};
+  HeldSlot slot{id, &client};
   std::exception_ptr exception;
   try {
     std::invoke(std::move(task));
@@ -51,8 +49,7 @@ TaskOutcome runAndDestroy(const FairScheduler& scheduler,
   }
   // Destroy the task explicitly, so that its destruction is also measured.
   task = FairScheduler::Task{};
-  return {slot.finishAndGetOwnSeconds(Timer::toSeconds(timer.value())),
-          std::move(exception)};
+  return {slot.takeUnchargedSeconds(), std::move(exception)};
 }
 }  // namespace
 
@@ -175,9 +172,9 @@ void FairScheduler::postWorkerIfSlotIsFree(State& state) {
 }
 
 // _____________________________________________________________________________
-auto FairScheduler::State::popNextTaskOrRetireWorker()
+auto FairScheduler::State::popNextTaskOrRetireWorker(HeldSlot::ExecutorId id)
     -> std::optional<ClientAndTask> {
-  auto next = popNextTask();
+  auto next = popNextTask(id);
   if (!next.has_value()) {
     // Retiring in the same critical section in which no task was found
     // guarantees that a task that is submitted later starts a new worker.
@@ -187,7 +184,17 @@ auto FairScheduler::State::popNextTaskOrRetireWorker()
 }
 
 // _____________________________________________________________________________
-auto FairScheduler::State::popNextTask() -> std::optional<ClientAndTask> {
+void FairScheduler::State::chargeSuspendedTasks(HeldSlot::ExecutorId id) {
+  HeldSlot::forEach(id, [this](HeldSlot& slot) {
+    chargeRunTime(*static_cast<Client*>(slot.client()),
+                  slot.takeUnchargedSeconds());
+  });
+}
+
+// _____________________________________________________________________________
+auto FairScheduler::State::popNextTask(HeldSlot::ExecutorId id)
+    -> std::optional<ClientAndTask> {
+  chargeSuspendedTasks(id);
   auto next = nextClassAndClient();
   if (!next.has_value()) {
     return std::nullopt;
@@ -206,8 +213,14 @@ auto FairScheduler::State::popNextTask() -> std::optional<ClientAndTask> {
 }
 
 // _____________________________________________________________________________
-void FairScheduler::State::recordRunTime(Client& client, double seconds) {
+void FairScheduler::State::recordFinishedTask(Client& client,
+                                              double unchargedSeconds) {
   --client.numRunning_;
+  chargeRunTime(client, unchargedSeconds);
+}
+
+// _____________________________________________________________________________
+void FairScheduler::State::chargeRunTime(Client& client, double seconds) {
   client.virtualTime_ += seconds;
   auto& cls = classOf(client.class_);
   cls.virtualTime_ += seconds / cls.share_;
@@ -215,10 +228,10 @@ void FairScheduler::State::recordRunTime(Client& client, double seconds) {
 
 // _____________________________________________________________________________
 void FairScheduler::runWorker() {
-  auto next = state_.wlock()->popNextTaskOrRetireWorker();
+  auto next = state_.wlock()->popNextTaskOrRetireWorker(id_);
   while (next.has_value()) {
     auto& [client, task] = next.value();
-    auto [seconds, exception] = runAndDestroy(*this, *client, std::move(task));
+    auto [seconds, exception] = runAndDestroy(id_, *client, std::move(task));
     if (exception) {
       // Like a plain thread pool, let the exception propagate out of the
       // thread of the underlying executor. For a `boost::asio::thread_pool`,
@@ -228,14 +241,14 @@ void FairScheduler::runWorker() {
       // `boost::asio::use_future` and `co_spawn` do). The slot of this worker
       // is handed over to a new one (which retires right away if there is no
       // task).
-      state_.wlock()->recordRunTime(*client, seconds);
+      state_.wlock()->recordFinishedTask(*client, seconds);
       postWorker();
       std::rethrow_exception(exception);
     }
     next = state_.withWriteLock(
-        [&client = client, seconds = seconds](State& state) {
-          state.recordRunTime(*client, seconds);
-          return state.popNextTaskOrRetireWorker();
+        [this, &client = client, seconds = seconds](State& state) {
+          state.recordFinishedTask(*client, seconds);
+          return state.popNextTaskOrRetireWorker(id_);
         });
   }
 }
@@ -247,8 +260,10 @@ size_t FairScheduler::pollOne() {
                     "pollable");
   // Prefer the handlers of the underlying executor, which are typically short
   // (e.g. completion handlers or the resumption of coroutines).
-  if (underlyingPoller_.pollOne_(underlyingPoller_.context_) > 0) {
-    return 1;
+  if (size_t numHandlers =
+          underlyingPoller_.pollOne_(underlyingPoller_.context_);
+      numHandlers > 0) {
+    return numHandlers;
   }
   // The tasks of this scheduler that the calling thread currently runs (if any)
   // are suspended while it polls, but `Client::numRunning_` still counts them.
@@ -276,16 +291,16 @@ size_t FairScheduler::pollOne() {
     // that are below their maximum. As the state is locked, no other thread
     // sees these temporary values.
     HeldSlot::forEachLendable(
-        this, [&numRunning](HeldSlot& slot) { --numRunning(slot); });
-    auto result = state.popNextTask();
+        id_, [&numRunning](HeldSlot& slot) { --numRunning(slot); });
+    auto result = state.popNextTask(id_);
     HeldSlot::forEachLendable(
-        this, [&numRunning](HeldSlot& slot) { ++numRunning(slot); });
+        id_, [&numRunning](HeldSlot& slot) { ++numRunning(slot); });
     if (!result.has_value()) {
       return result;
     }
     // `popNextTask` has already counted the new task, so stop counting the
     // suspended task that lends its slot.
-    lentSlot = HeldSlot::innermostLendable(this, result.value().first.get());
+    lentSlot = HeldSlot::innermostLendable(id_, result.value().first.get());
     if (lentSlot != nullptr) {
       lentSlot->setLent(true);
       --numRunning(*lentSlot);
@@ -296,10 +311,10 @@ size_t FairScheduler::pollOne() {
     return 0;
   }
   auto& [client, task] = next.value();
-  auto [seconds, exception] = runAndDestroy(*this, *client, std::move(task));
+  auto [seconds, exception] = runAndDestroy(id_, *client, std::move(task));
   state_.withWriteLock(
       [this, &client = client, seconds = seconds, lentSlot](State& state) {
-        state.recordRunTime(*client, seconds);
+        state.recordFinishedTask(*client, seconds);
         // Give the slot back to the suspended task, which now counts as running
         // again. This happens in the same critical section in which the task
         // that borrowed the slot stops counting, so no other thread can start a

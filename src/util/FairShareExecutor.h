@@ -27,6 +27,7 @@
 #include "util/EnumSize.h"
 #include "util/Exception.h"
 #include "util/Executor.h"
+#include "util/HeldSlot.h"
 #include "util/PollableExecutor.h"
 #include "util/Synchronized.h"
 
@@ -148,7 +149,9 @@ class FairScheduler : public std::enable_shared_from_this<FairScheduler> {
     // occupied a slot, so a task that blocks (e.g. on I/O) is charged for
     // that time, too. The only exception are the other tasks that its thread
     // runs while the task waits (see `pollOne`), which are charged to their own
-    // clients.
+    // clients. The run time is charged when the task is done, and additionally
+    // each time that its thread chooses another task to run while the task
+    // waits (see `State::chargeSuspendedTasks`).
     double virtualTime_ = 0;
     // True if the client is in the `activeClients_` of its class.
     bool isActive_ = false;
@@ -188,24 +191,42 @@ class FairScheduler : public std::enable_shared_from_this<FairScheduler> {
     // has a queued task and runs fewer tasks than its `maxConcurrency_`.
     std::optional<ClassAndClient> nextClassAndClient();
 
-    // Pop the next task to run (of the client from `nextClassAndClient`), and
-    // account it as running. Return `std::nullopt` if there is none.
-    std::optional<ClientAndTask> popNextTask();
+    // Charge the tasks of the scheduler with the given `id` that the calling
+    // thread currently runs for their run time so far. These tasks are
+    // suspended, because the thread is about to run another task on top of them
+    // (see `FairScheduler::pollOne`), and they are only done after that task.
+    // Without this, a task that has already run for a long time before it waits
+    // would look as if it hadn't run at all, so its client would be preferred
+    // for too long.
+    void chargeSuspendedTasks(HeldSlot::ExecutorId id);
+
+    // Pop the next task to run (of the client from `nextClassAndClient`) for
+    // the scheduler with the given `id`, and account it as running. Return
+    // `std::nullopt` if there is none. This first calls `chargeSuspendedTasks`,
+    // so that the choice is based on the actual run times.
+    std::optional<ClientAndTask> popNextTask(HeldSlot::ExecutorId id);
 
     // Pop the next task to run for the calling worker, see `popNextTask`. If
     // there is none, retire the worker (which then has to return without
     // running another task), and return `std::nullopt`.
-    std::optional<ClientAndTask> popNextTaskOrRetireWorker();
+    std::optional<ClientAndTask> popNextTaskOrRetireWorker(
+        HeldSlot::ExecutorId id);
 
-    // Account the `seconds` that a task of the `client` ran (and that has
-    // finished) to the `client` and its class.
-    void recordRunTime(Client& client, double seconds);
+    // Charge the `client` and its class for `seconds` of run time.
+    void chargeRunTime(Client& client, double seconds);
+
+    // Account that a task of the `client` has finished, and charge it for the
+    // `unchargedSeconds`, i.e. the part of its run time that was not already
+    // charged by `chargeSuspendedTasks`.
+    void recordFinishedTask(Client& client, double unchargedSeconds);
   };
 
   ql::any_io_executor executor_;
   // The poller of the `executor_`, or empty if it is not pollable.
   qlever::ContextPoller underlyingPoller_;
   size_t numSlots_;
+  // Identifies the `HeldSlot`s of the tasks of this scheduler.
+  HeldSlot::ExecutorId id_ = HeldSlot::ExecutorId::makeUnique();
   // NOTE: `State` has to be passed explicitly, because for a nested class with
   // default member initializers, `Synchronized` sees no default constructor.
   ad_utility::Synchronized<State, std::mutex> state_{State{}};
@@ -251,7 +272,8 @@ class FairScheduler : public std::enable_shared_from_this<FairScheduler> {
   //
   // NOTE: The run time of such a task is only accounted to its own client, and
   // not also to the client of the suspended task that the calling thread runs
-  // (if any), see `HeldSlot::finishAndGetOwnSeconds`.
+  // (if any). That task is charged for the time it has run so far before the
+  // next task is chosen, see `State::chargeSuspendedTasks`.
   //
   // NOTE: This (and `poller()`) must only be called if the underlying executor
   // is pollable, otherwise an exception is thrown.

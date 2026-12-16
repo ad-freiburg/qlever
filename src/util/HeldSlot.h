@@ -10,9 +10,12 @@
 #ifndef QLEVER_SRC_UTIL_HELDSLOT_H
 #define QLEVER_SRC_UTIL_HELDSLOT_H
 
+#include <atomic>
+#include <cstdint>
 #include <utility>
 
 #include "util/NoCopyNoMove.h"
+#include "util/Timer.h"
 
 namespace ad_utility {
 
@@ -50,34 +53,66 @@ namespace ad_utility {
 // it can lend its slot to other tasks of `X`, but this doesn't help the tasks
 // of a client `Y` that has reached its own limit.
 class HeldSlot : public NoCopyNoMove {
+ public:
+  // A unique ID that identifies the executor to which a slot belongs. Each
+  // executor that uses `HeldSlot`s has to create one via `makeUnique`.
+  class ExecutorId {
+   private:
+    static inline std::atomic<uint64_t> next_ = 0;
+    uint64_t value_;
+    explicit ExecutorId(uint64_t value) : value_{value} {}
+
+   public:
+    static ExecutorId makeUnique() { return ExecutorId{next_++}; }
+    friend bool operator==(const ExecutorId& a, const ExecutorId& b) {
+      return a.value_ == b.value_;
+    }
+  };
+
  private:
   // The innermost slot that is held by the current thread. The slots form a
   // linked list, from the innermost to the outermost task (from `B` to `A` in
   // the example above).
   static inline thread_local HeldSlot* innermost_ = nullptr;
 
-  // The executor to which the slot belongs, and its client (`nullptr` if the
-  // executor has no clients). They are only used to identify the slot.
-  const void* executor_;
+  // The executor to which the slot belongs.
+  ExecutorId executor_;
+  // The client to which the slot belongs, or `nullptr` if the executor has no
+  // clients. Its type is only known to the executor, which also uses this
+  // pointer to access the client (see `FairScheduler::pollOne`). The client has
+  // to outlive the slot.
   void* client_;
   // While this is `true`, the task that occupies this slot is suspended, and
   // another task (further inside on the same stack) runs in its place (step 4
   // of the example above). The slot then can't be lent a second time.
   bool isLent_ = false;
-  // The total run time of the tasks that ran directly on top of the task of
-  // this slot while that task was suspended, see `finishAndGetOwnSeconds`.
-  double nestedSeconds_ = 0;
+  // The time for which the task of this slot has been running so far. The timer
+  // is paused while another task (possibly of another executor) runs on top of
+  // this one, so the time of each task is only measured once.
+  Timer ownTime_{Timer::Started};
+  // The part of the `ownTime_` that was already returned by
+  // `takeUnchargedSeconds`.
+  Timer::Duration chargedTime_ = Timer::Duration::zero();
   // The next slot of the linked list, i.e. the slot of the task on top of which
   // the task of this slot runs, or `nullptr` if this is the outermost one. It
   // may belong to another executor.
   HeldSlot* outer_;
 
  public:
-  explicit HeldSlot(const void* executor, void* client = nullptr)
+  explicit HeldSlot(ExecutorId executor, void* client = nullptr)
       : executor_{executor},
         client_{client},
-        outer_{std::exchange(innermost_, this)} {}
-  ~HeldSlot() { innermost_ = outer_; }
+        outer_{std::exchange(innermost_, this)} {
+    if (outer_ != nullptr) {
+      outer_->ownTime_.stop();
+    }
+  }
+  ~HeldSlot() {
+    innermost_ = outer_;
+    if (outer_ != nullptr) {
+      outer_->ownTime_.cont();
+    }
+  }
 
   void* client() const { return client_; }
 
@@ -85,38 +120,42 @@ class HeldSlot : public NoCopyNoMove {
   // given back (step 5).
   void setLent(bool isLent) { isLent_ = isLent; }
 
-  // Report that the task of this slot (including everything that ran on top of
-  // it) has run for `totalSeconds`. Return the part of that time that the task
-  // itself is responsible for, i.e. without the tasks that ran on top of it
-  // while it was suspended. In turn, the `totalSeconds` are excluded from the
-  // time of the task below this one (if any, possibly of another executor).
-  // That way, the time of each task is counted exactly once. This must be
-  // called once, when the task is done.
-  double finishAndGetOwnSeconds(double totalSeconds) {
-    if (outer_ != nullptr) {
-      outer_->nestedSeconds_ += totalSeconds;
-    }
-    return totalSeconds - nestedSeconds_;
+  // Return the run time of the task of this slot (without the tasks that ran on
+  // top of it) since the last call to this function, or since the start of the
+  // task for the first call. This makes it possible to charge a task for its
+  // run time before it is done, and without charging anything twice.
+  double takeUnchargedSeconds() {
+    auto ownTime = ownTime_.value();
+    return Timer::toSeconds(ownTime - std::exchange(chargedTime_, ownTime));
   }
 
   // Return the innermost slot of the `client` of the `executor` that is held by
   // the current thread and that is not lent, or `nullptr` if there is none.
-  static HeldSlot* innermostLendable(const void* executor, const void* client) {
-    HeldSlot* result = nullptr;
-    forEachLendable(executor, [&result, client](HeldSlot& slot) {
-      if (result == nullptr && slot.client_ == client) {
-        result = &slot;
+  static HeldSlot* innermostLendable(ExecutorId executor, const void* client) {
+    for (auto* slot = innermost_; slot != nullptr; slot = slot->outer_) {
+      if (slot->isLendable(executor) && slot->client_ == client) {
+        return slot;
       }
-    });
-    return result;
+    }
+    return nullptr;
   }
 
   // Call `function(HeldSlot&)` for each slot of the `executor` that is held by
   // the current thread and that is not lent, starting with the innermost one.
   template <typename Function>
-  static void forEachLendable(const void* executor, const Function& function) {
+  static void forEachLendable(ExecutorId executor, const Function& function) {
     for (auto* slot = innermost_; slot != nullptr; slot = slot->outer_) {
-      if (slot->executor_ == executor && !slot->isLent_) {
+      if (slot->isLendable(executor)) {
+        function(*slot);
+      }
+    }
+  }
+
+  // Like `forEachLendable`, but also include the slots that are lent.
+  template <typename Function>
+  static void forEach(ExecutorId executor, const Function& function) {
+    for (auto* slot = innermost_; slot != nullptr; slot = slot->outer_) {
+      if (slot->executor_ == executor) {
         function(*slot);
       }
     }
@@ -144,6 +183,12 @@ class HeldSlot : public NoCopyNoMove {
         : previous_{std::exchange(innermost_, innermostOfBlockedThread)} {}
     ~UseSlotsOfBlockedThread() { innermost_ = previous_; }
   };
+
+ private:
+  // Return true if this slot belongs to the `executor` and is not lent.
+  bool isLendable(ExecutorId executor) const {
+    return executor_ == executor && !isLent_;
+  }
 };
 
 }  // namespace ad_utility

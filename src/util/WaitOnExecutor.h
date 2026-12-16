@@ -110,6 +110,14 @@ inline size_t pollOneOrTerminate(const qlever::PollableExecutor& executor) {
   --pollingNestingDepth;
   return numHandlers;
 }
+
+// Return the time for which a waiting thread may block after a poll that has
+// run `numHandlers` handlers: not at all if there was a handler to run (there
+// might be more of them), else the `waitOnExecutorPollingInterval`.
+inline std::chrono::milliseconds timeoutAfterPolling(size_t numHandlers) {
+  return numHandlers > 0 ? std::chrono::milliseconds{0}
+                         : waitOnExecutorPollingInterval;
+}
 }  // namespace detail
 
 // Block until the `future` (a `std::future` or `std::shared_future`) is ready,
@@ -132,19 +140,18 @@ void waitForFutureOnExecutor(const qlever::PollableExecutor& executor,
     return status == std::future_status::ready;
   };
   auto wait = [&executor, &isReady]() {
-    while (!isReady(std::chrono::seconds{0})) {
+    // The first check doesn't block, so if the `future` is already ready, then
+    // return immediately without running any handler.
+    std::chrono::milliseconds timeout{0};
+    while (!isReady(timeout)) {
       // If a handler was run, then it might have been the one we are waiting
       // for, and there might be more of them. So check the `future` and
-      // possibly poll again immediately, without blocking in between.
-      if (detail::pollOneOrTerminate(executor) > 0) {
-        continue;
-      }
-      // There was nothing to run, so the work we are waiting for either runs in
-      // another thread or has not been posted yet. Block until the `future` is
+      // possibly poll again without blocking in between. Otherwise there was
+      // nothing to run, so the work we are waiting for either runs in another
+      // thread or has not been posted yet. Then block until the `future` is
       // ready, but only for a short time, because new handlers might arrive.
-      if (isReady(detail::waitOnExecutorPollingInterval)) {
-        return;
-      }
+      timeout =
+          detail::timeoutAfterPolling(detail::pollOneOrTerminate(executor));
     }
   };
   if (detail::canNestAnotherWait()) {
@@ -180,19 +187,17 @@ void waitOnExecutor(const qlever::PollableExecutor& executor, Lock& lock,
   // The `lock` is passed as an argument, because a mutex has to be unlocked by
   // the same thread that has locked it, see below.
   auto wait = [&executor, &conditionVariable, &predicate](Lock& lock) {
-    while (!predicate()) {
-      // The handler might need the mutex, so release it while polling.
+    // As in `waitForFutureOnExecutor`, the first check doesn't block, and the
+    // later ones only block if there was no handler to run. Note that
+    // `wait_for` always checks the `predicate` first.
+    std::chrono::milliseconds timeout{0};
+    while (!conditionVariable.wait_for(lock, timeout, predicate)) {
+      // The handler might need the mutex, so release it while polling. This
+      // needs no RAII, because `pollOneOrTerminate` never throws.
       lock.unlock();
-      size_t numHandlers = detail::pollOneOrTerminate(executor);
+      timeout =
+          detail::timeoutAfterPolling(detail::pollOneOrTerminate(executor));
       lock.lock();
-      // If a handler was run, then check the `predicate` and possibly poll
-      // again immediately. Otherwise there was nothing to run, so block until
-      // the `predicate` holds, but only for a short time, because new handlers
-      // might arrive.
-      if (numHandlers == 0) {
-        conditionVariable.wait_for(lock, detail::waitOnExecutorPollingInterval,
-                                   predicate);
-      }
     }
   };
   if (detail::canNestAnotherWait()) {
@@ -203,6 +208,9 @@ void waitOnExecutor(const qlever::PollableExecutor& executor, Lock& lock,
   // released its lock and before this thread has locked the mutex again.
   while (!predicate()) {
     lock.unlock();
+    // The `lock` has to be locked when this function returns, also if it
+    // throws. In contrast to the polling above, `runOnFreshStack` may throw,
+    // e.g. if the `predicate` throws or if the new thread can't be started.
     absl::Cleanup lockAgain{[&lock]() { lock.lock(); }};
     qlever::ThreadPool::runOnFreshStack([&lock, &wait]() {
       Lock lockOfNewThread{*lock.mutex()};
