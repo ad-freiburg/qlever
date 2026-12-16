@@ -28,6 +28,7 @@
 #include "../test/util/IndexTestHelpers.h"
 #include "../test/util/ParsedQueryTestHelpers.h"
 #include "engine/AddCombinedRowToTable.h"
+#include "engine/OptionalJoinConditionEvaluator.h"
 #include "engine/OptionalJoinConditionFilter.h"
 #include "engine/sparqlExpressions/SparqlExpression.h"
 #include "engine/sparqlExpressions/SparqlExpressionGenerators.h"
@@ -99,16 +100,16 @@ enum class Variant { NoCondition, FilterAfterJoin, InOrder, SortedByJoinValue };
 // condition.
 std::unique_ptr<OptionalJoinConditionFilter> makeFilter(
     Variant variant, const SparqlExpressionPimpl& condition) {
-  auto handle = std::make_shared<ad_utility::CancellationHandle<>>();
+  OptionalJoinConditionEvaluator evaluator{
+      *getQec(), condition, xyzColumns(),
+      std::make_shared<ad_utility::CancellationHandle<>>(), makeAllocator()};
   switch (variant) {
     case Variant::InOrder:
       return std::make_unique<OptionalJoinConditionFilterInOrder>(
-          *getQec(), condition, xyzColumns(), std::move(handle),
-          makeAllocator());
+          std::move(evaluator), makeAllocator());
     case Variant::SortedByJoinValue:
       return std::make_unique<OptionalJoinConditionFilterSortedByJoinValue>(
-          *getQec(), condition, xyzColumns(), 1, std::move(handle),
-          makeAllocator());
+          std::move(evaluator), 1, makeAllocator());
     default:
       return nullptr;
   }

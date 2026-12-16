@@ -16,6 +16,7 @@
 
 // Forward declaration
 class IndexScan;
+class OptionalJoinConditionEvaluator;
 class OptionalJoin : public Operation {
  public:
   // The condition of the left join: the conjunction (see
@@ -51,7 +52,8 @@ class OptionalJoin : public Operation {
   // A pair of a left and a right row is only part of the result if the
   // `condition_` is true for the joined row. A left row without a partner for
   // which this holds is part of the result once, with UNDEF on the right. The
-  // filters of the joins refer to this expression, see `makeConditionFilter`.
+  // joins evaluate this expression with an `OptionalJoinConditionEvaluator`,
+  // which refers to it, see `makeConditionEvaluator`.
   // It contains no `EXISTS`, see `throwIfConditionContainsExists`.
   JoinCondition condition_;
 
@@ -156,6 +158,16 @@ class OptionalJoin : public Operation {
   // alive longer than the filter.
   template <typename Filter>
   std::unique_ptr<Filter> makeConditionFilter() const;
+
+  // Return an evaluator of the `condition_` for the rows that the join
+  // algorithms write, see `columnsOfJoinedRows`. Requires a `condition_`, which
+  // has to stay alive longer than the evaluator.
+  OptionalJoinConditionEvaluator makeConditionEvaluator() const;
+
+  // The variables of the rows that the join algorithms write, in the order of
+  // their columns. This is the order before `permutationResult()` of the
+  // `getJoinColumnMapping()` is applied.
+  VariableToColumnMap columnsOfJoinedRows() const;
 
   std::unique_ptr<Operation> cloneImpl() const override;
 

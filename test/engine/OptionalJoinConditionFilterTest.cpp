@@ -65,6 +65,16 @@ VariableToColumnMap xyvzColumns() {
                              makeAllocator()};
 }
 
+// The evaluator of the `condition` for rows with the `columns`. The
+// `condition` has to stay alive longer than the evaluator.
+OptionalJoinConditionEvaluator makeEvaluator(
+    const sparqlExpression::SparqlExpressionPimpl& condition,
+    VariableToColumnMap columns, ad_utility::SharedCancellationHandle handle) {
+  return OptionalJoinConditionEvaluator{*getQec(), condition,
+                                        std::move(columns), std::move(handle),
+                                        makeAllocator()};
+}
+
 // The order of the rows that a filter assumes, each of the three selects one of
 // the implementations of `OptionalJoinConditionFilter`.
 enum class Order { Any, LeftRowsInOrder, SortedByJoinValue };
@@ -81,19 +91,17 @@ std::ostream& operator<<(std::ostream& os, Order order) {
 std::unique_ptr<OptionalJoinConditionFilter> makeFilter(
     Order order, const sparqlExpression::SparqlExpressionPimpl& condition,
     ad_utility::SharedCancellationHandle handle) {
+  auto evaluator = makeEvaluator(condition, xyzColumns(), std::move(handle));
   switch (order) {
     case Order::LeftRowsInOrder:
       return std::make_unique<OptionalJoinConditionFilterInOrder>(
-          *getQec(), condition, xyzColumns(), std::move(handle),
-          makeAllocator());
+          std::move(evaluator), makeAllocator());
     case Order::SortedByJoinValue:
       return std::make_unique<OptionalJoinConditionFilterSortedByJoinValue>(
-          *getQec(), condition, xyzColumns(), 1, std::move(handle),
-          makeAllocator());
+          std::move(evaluator), 1, makeAllocator());
     default:
       return std::make_unique<OptionalJoinConditionFilterOutOfOrder>(
-          *getQec(), condition, xyzColumns(), std::move(handle),
-          makeAllocator());
+          std::move(evaluator), makeAllocator());
   }
 }
 
@@ -712,9 +720,9 @@ struct FilterOnRowAdderWithTwoJoinColumns {
         makeAllocator()};
     rowAdder_.setRowFilter(
         std::make_unique<OptionalJoinConditionFilterSortedByJoinValue>(
-            *getQec(), condition_, std::move(columns), 2,
-            std::make_shared<ad_utility::CancellationHandle<>>(),
-            makeAllocator()));
+            makeEvaluator(condition_, std::move(columns),
+                          std::make_shared<ad_utility::CancellationHandle<>>()),
+            2, makeAllocator()));
   }
 };
 
@@ -774,9 +782,9 @@ TEST(OptionalJoinConditionFilter, sortedByJoinValueTwoJoinColumnsThrowIfUndef) {
 TEST(OptionalJoinConditionFilter, sortedByJoinValueThrowIfNoJoinColumn) {
   AD_EXPECT_THROW_WITH_MESSAGE(
       OptionalJoinConditionFilterSortedByJoinValue(
-          *getQec(), parseExpression("?y < ?z"), xyzColumns(), 0,
-          std::make_shared<ad_utility::CancellationHandle<>>(),
-          makeAllocator()),
+          makeEvaluator(parseExpression("?y < ?z"), xyzColumns(),
+                        std::make_shared<ad_utility::CancellationHandle<>>()),
+          0, makeAllocator()),
       ::testing::HasSubstr("numJoinColumns_ > 0"));
 }
 
@@ -837,7 +845,7 @@ TEST(OptionalJoinConditionFilter, candidatesKeepTheirLocalVocab) {
   auto condition = parseExpression("?y < ?z");
   auto handle = std::make_shared<ad_utility::CancellationHandle<>>();
   auto filter = std::make_unique<OptionalJoinConditionFilterOutOfOrder>(
-      *qec, condition, xyvzColumns(), handle, makeAllocator());
+      makeEvaluator(condition, xyvzColumns(), handle), makeAllocator());
   ad_utility::AddCombinedRowToIdTable rowAdder{1, IdTable{4, makeAllocator()},
                                                handle, true, 1};
   rowAdder.setRowFilter(std::move(filter));
@@ -874,7 +882,7 @@ TEST(OptionalJoinConditionFilter, sortedByJoinValueInsertedRowsKeepLocalVocab) {
   auto condition = parseExpression("?y < ?z");
   auto handle = std::make_shared<ad_utility::CancellationHandle<>>();
   auto filter = std::make_unique<OptionalJoinConditionFilterSortedByJoinValue>(
-      *qec, condition, xyvzColumns(), 1, handle, makeAllocator());
+      makeEvaluator(condition, xyvzColumns(), handle), 1, makeAllocator());
   ad_utility::AddCombinedRowToIdTable rowAdder{1, IdTable{4, makeAllocator()},
                                                handle, true, 1};
   rowAdder.setRowFilter(std::move(filter));
@@ -915,7 +923,7 @@ TEST(OptionalJoinConditionFilter, sortedByJoinValueLocalVocabDoesNotGrow) {
   auto condition = parseExpression("?y < ?z");
   auto handle = std::make_shared<ad_utility::CancellationHandle<>>();
   auto filter = std::make_unique<OptionalJoinConditionFilterSortedByJoinValue>(
-      *qec, condition, xyvzColumns(), 1, handle, makeAllocator());
+      makeEvaluator(condition, xyvzColumns(), handle), 1, makeAllocator());
   ad_utility::AddCombinedRowToIdTable rowAdder{1, IdTable{4, makeAllocator()},
                                                handle, true, 1};
   rowAdder.setRowFilter(std::move(filter));
@@ -958,7 +966,7 @@ TEST(OptionalJoinConditionFilter, candidatesKeepOnlyTheLocalVocabOfTheirLeft) {
   auto condition = parseExpression("?y < ?z");
   auto handle = std::make_shared<ad_utility::CancellationHandle<>>();
   auto filter = std::make_unique<OptionalJoinConditionFilterSortedByJoinValue>(
-      *qec, condition, xyvzColumns(), 1, handle, makeAllocator());
+      makeEvaluator(condition, xyvzColumns(), handle), 1, makeAllocator());
   // The nonempty blocks that the callback has taken, with their local vocabs.
   std::vector<IdTable> blocks;
   std::vector<LocalVocab> vocabsOfBlocks;
@@ -1010,7 +1018,7 @@ TEST(OptionalJoinConditionFilter,
   auto condition = parseExpression("?y < ?z");
   auto handle = std::make_shared<ad_utility::CancellationHandle<>>();
   auto filter = std::make_unique<OptionalJoinConditionFilterSortedByJoinValue>(
-      *getQec(), condition, xyvzColumns(), 1, handle, makeAllocator());
+      makeEvaluator(condition, xyvzColumns(), handle), 1, makeAllocator());
   // The number of blank node blocks in the local vocab of each nonempty block
   // that the callback has taken.
   std::vector<size_t> numBlankNodeBlocks;

@@ -13,6 +13,7 @@
 
 #include "backports/algorithm.h"
 #include "engine/JoinHelpers.h"
+#include "engine/OptionalJoinConditionEvaluator.h"
 #include "engine/OptionalJoinConditionFilter.h"
 #include "engine/operation/ColumnStrippingHelpers.h"
 #include "util/Math.h"
@@ -212,8 +213,10 @@ Result::IdTableVocabPair OptionalJoinWithoutJoinColumns::joinInputs(
   // filtered yet (at most `rowAdderBufferSize_`) and at most one left row (in
   // the filter) are stored.
   rowAdder.setRowFilter(std::make_unique<OptionalJoinConditionFilterInOrder>(
-      *getExecutionContext(), condition_, computeVariableToColumnMap(),
-      cancellationHandle(), allocator()));
+      OptionalJoinConditionEvaluator{*getExecutionContext(), condition_,
+                                     computeVariableToColumnMap(),
+                                     cancellationHandle(), allocator()},
+      allocator()));
 
   auto allColumns = [](size_t numColumns) {
     return ::ranges::to_vector(

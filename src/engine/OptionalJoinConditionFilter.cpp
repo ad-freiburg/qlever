@@ -12,53 +12,13 @@
 #include <array>
 
 #include "backports/algorithm.h"
-#include "engine/QueryExecutionContext.h"
-#include "engine/sparqlExpressions/SparqlExpression.h"
-#include "engine/sparqlExpressions/SparqlExpressionGenerators.h"
-#include "engine/sparqlExpressions/SparqlExpressionValueGetters.h"
 #include "util/Views.h"
 
 // _____________________________________________________________________________
 OptionalJoinConditionFilter::OptionalJoinConditionFilter(
-    const QueryExecutionContext& qec,
-    const sparqlExpression::SparqlExpressionPimpl& condition,
-    VariableToColumnMap columns,
-    ad_utility::SharedCancellationHandle cancellationHandle,
+    OptionalJoinConditionEvaluator evaluator,
     ad_utility::AllocatorWithLimit<Id> allocator)
-    : qec_{qec},
-      condition_{condition},
-      columns_{std::move(columns)},
-      cancellationHandle_{std::move(cancellationHandle)},
-      allocator_{std::move(allocator)} {}
-
-// _____________________________________________________________________________
-std::vector<char> OptionalJoinConditionFilter::evaluateCondition(
-    const IdTable& result, size_t beginIdx) const {
-  // Strings that are created while the condition is evaluated are not part of
-  // the result.
-  LocalVocab localVocab{allocator_};
-  sparqlExpression::EvaluationContext context{
-      qec_,       columns_,   result.asStaticView<0>(),
-      allocator_, localVocab, cancellationHandle_};
-  context._beginIndex = beginIdx;
-  context._endIndex = result.size();
-  std::vector<char> conditionHolds(result.size() - beginIdx);
-  using ValueGetter = sparqlExpression::detail::EffectiveBooleanValueGetter;
-  auto storeWhetherConditionHolds = [&](auto&& expressionResult) {
-    auto values = sparqlExpression::detail::makeGenerator(
-        AD_FWD(expressionResult), context.size(), &context);
-    size_t rowIdx = 0;
-    for (auto&& value : values) {
-      conditionHolds[rowIdx] =
-          ValueGetter{}(value, &context) == ValueGetter::Result::True;
-      ++rowIdx;
-    }
-  };
-  std::visit(storeWhetherConditionHolds,
-             condition_.getPimpl()->evaluate(&context));
-  cancellationHandle_->throwIfCancelled();
-  return conditionHolds;
-}
+    : evaluator_{std::move(evaluator)}, allocator_{std::move(allocator)} {}
 
 // _____________________________________________________________________________
 std::vector<char> OptionalJoinConditionFilter::rowsToKeep(
@@ -71,7 +31,7 @@ std::vector<char> OptionalJoinConditionFilter::rowsToKeep(
   // `matches`, because the evaluation needs a contiguous range of rows. So the
   // result is only used for the rows in `matches`, all other rows (from
   // `addOptionalRow`) stay.
-  auto conditionHolds = evaluateCondition(result, beginIdx);
+  auto conditionHolds = evaluator_.evaluate(result, beginIdx);
   for (const auto& match : matches) {
     isKept[match.targetIndex_] = conditionHolds[match.targetIndex_];
   }
@@ -122,14 +82,9 @@ void OptionalJoinConditionFilter::appendRowsWithoutMatch(
 
 // _____________________________________________________________________________
 OptionalJoinConditionFilterInOrder::OptionalJoinConditionFilterInOrder(
-    const QueryExecutionContext& qec,
-    const sparqlExpression::SparqlExpressionPimpl& condition,
-    VariableToColumnMap columns,
-    ad_utility::SharedCancellationHandle cancellationHandle,
+    OptionalJoinConditionEvaluator evaluator,
     ad_utility::AllocatorWithLimit<Id> allocator)
-    : OptionalJoinConditionFilter{qec, condition, std::move(columns),
-                                  std::move(cancellationHandle),
-                                  std::move(allocator)},
+    : OptionalJoinConditionFilter{std::move(evaluator), std::move(allocator)},
       candidate_{0, allocator_} {}
 
 // _____________________________________________________________________________
@@ -260,14 +215,9 @@ void OptionalJoinConditionFilterInOrder::appendCandidate(IdTable& result) {
 // _____________________________________________________________________________
 OptionalJoinConditionFilterWithStatePerLeftRow::
     OptionalJoinConditionFilterWithStatePerLeftRow(
-        const QueryExecutionContext& qec,
-        const sparqlExpression::SparqlExpressionPimpl& condition,
-        VariableToColumnMap columns,
-        ad_utility::SharedCancellationHandle cancellationHandle,
+        OptionalJoinConditionEvaluator evaluator,
         ad_utility::AllocatorWithLimit<Id> allocator)
-    : OptionalJoinConditionFilter{qec, condition, std::move(columns),
-                                  std::move(cancellationHandle),
-                                  std::move(allocator)},
+    : OptionalJoinConditionFilter{std::move(evaluator), std::move(allocator)},
       stateOfLeftRow_{allocator_},
       candidates_{0, allocator_},
       candidatesVocab_{allocator_} {}
@@ -328,14 +278,10 @@ size_t OptionalJoinConditionFilterWithStatePerLeftRow::finishLeftRowsWithState(
 
 // _____________________________________________________________________________
 OptionalJoinConditionFilterOutOfOrder::OptionalJoinConditionFilterOutOfOrder(
-    const QueryExecutionContext& qec,
-    const sparqlExpression::SparqlExpressionPimpl& condition,
-    VariableToColumnMap columns,
-    ad_utility::SharedCancellationHandle cancellationHandle,
+    OptionalJoinConditionEvaluator evaluator,
     ad_utility::AllocatorWithLimit<Id> allocator)
-    : OptionalJoinConditionFilterWithStatePerLeftRow{
-          qec, condition, std::move(columns), std::move(cancellationHandle),
-          std::move(allocator)} {}
+    : OptionalJoinConditionFilterWithStatePerLeftRow{std::move(evaluator),
+                                                     std::move(allocator)} {}
 
 // _____________________________________________________________________________
 void OptionalJoinConditionFilterOutOfOrder::filterWrittenRows(
@@ -371,15 +317,9 @@ auto joinValueOf(const IdTableView<0>& leftInput, size_t leftRowIdx,
 // _____________________________________________________________________________
 OptionalJoinConditionFilterSortedByJoinValue::
     OptionalJoinConditionFilterSortedByJoinValue(
-        const QueryExecutionContext& qec,
-        const sparqlExpression::SparqlExpressionPimpl& condition,
-        VariableToColumnMap columns, size_t numJoinColumns,
-        ad_utility::SharedCancellationHandle cancellationHandle,
+        OptionalJoinConditionEvaluator evaluator, size_t numJoinColumns,
         ad_utility::AllocatorWithLimit<Id> allocator)
-    : OptionalJoinConditionFilterWithStatePerLeftRow{qec, condition,
-                                                     std::move(columns),
-                                                     std::move(
-                                                         cancellationHandle),
+    : OptionalJoinConditionFilterWithStatePerLeftRow{std::move(evaluator),
                                                      std::move(allocator)},
       numJoinColumns_{numJoinColumns},
       lastJoinValueVocab_{allocator_} {
