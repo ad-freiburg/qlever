@@ -706,12 +706,8 @@ bool OptionalJoin::isIndexNestedLoopJoinSuitable() const {
                                                             _right);
   };
   // This algorithm only works well if the left side is smaller and we can avoid
-  // sorting the right side. It currently doesn't support undef. A condition is
-  // only supported by `optionalJoin`.
-  //
-  // TODO<ninofrey> Support a condition in the index nested loop join.
-  return !condition_.has_value() &&
-         std::dynamic_pointer_cast<Sort>(_right->getRootOperation()) &&
+  // sorting the right side. It currently doesn't support undef.
+  return std::dynamic_pointer_cast<Sort>(_right->getRootOperation()) &&
          _left->getSizeEstimate() <= _right->getSizeEstimate() &&
          alwaysDefined();
 }
@@ -733,10 +729,30 @@ std::optional<Result> OptionalJoin::tryIndexNestedLoopJoinIfSuitable(
   // This algorithm doesn't produce sorted output
   AD_CORRECTNESS_CHECK(resultSortedOn().empty());
 
+  // If there is a condition, evaluate it on the joined rows of the
+  // `IndexNestedLoopJoin`.
+  //
+  // NOTE 1: These rows have the same columns as those of an
+  // `AddCombinedRowToIdTable`, so the evaluator is the same as in the filters
+  // of `optionalJoin`.
+  //
+  // NOTE 2: The evaluator refers to the `condition_`. So with a lazy result,
+  // this operation has to stay alive until the result is consumed, as for the
+  // lazy result of `lazyOptionalJoin`, which captures `this`.
+  ::joinAlgorithms::indexNestedLoop::detail::EvaluateCondition
+      evaluateCondition;
+  if (condition_.has_value()) {
+    evaluateCondition = [evaluator = makeConditionEvaluator()](
+                            const IdTable& table, size_t beginIdx) {
+      return evaluator.evaluate(table, beginIdx);
+    };
+  }
+
   auto lazyResult =
       std::move(nestedLoopJoin)
           .computeOptionalJoin(!requestLaziness, getResultWidth(),
-                               _right->getResultWidth(), keepJoinColumns_);
+                               _right->getResultWidth(), keepJoinColumns_,
+                               std::move(evaluateCondition));
   return requestLaziness
              ? Result{std::move(lazyResult), resultSortedOn()}
              : Result{ad_utility::getSingleElement(std::move(lazyResult)),
