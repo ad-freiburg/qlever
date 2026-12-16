@@ -103,6 +103,8 @@ struct TestIndexConfig {
   bool usePatterns = true;
   bool usePrefixCompression = true;
   size_t rowsPerBlock = 2;
+  // See `Index::parsedGeometriesMinLength`.
+  size_t parsedGeometriesMinLength = 0;
   bool createTextIndex = false;
   bool addWordsFromLiterals = true;
   std::optional<std::pair<std::string, std::string>>
@@ -170,22 +172,20 @@ struct TestIndexConfig {
       : turtleInput{std::move(turtleKgInput)} {}
 
   // Hashing.
-  QL_DEFINE_DEFAULTED_HASH(TestIndexConfig, turtleInput, loadAllPermutations,
-                           usePatterns, usePrefixCompression, rowsPerBlock,
-                           createTextIndex, addWordsFromLiterals,
-                           contentsOfWordsFileAndDocsfile, parserBufferSize,
-                           scoringMetric, bAndKParam, indexType, vocabularyType,
-                           encodedPrefixesWithoutAngleBrackets,
-                           encodedIriPatterns, addHasWordTriples,
-                           hasWordNormalization, hasWordRestrictPredicates,
-                           secondaryVocabWords, numThreads, parseInParallel,
-                           additionalSettings, geoPointEncoding,
-                           buildGeometryStore)
+  QL_DEFINE_DEFAULTED_HASH(
+      TestIndexConfig, turtleInput, loadAllPermutations, usePatterns,
+      usePrefixCompression, rowsPerBlock, parsedGeometriesMinLength,
+      createTextIndex, addWordsFromLiterals, contentsOfWordsFileAndDocsfile,
+      parserBufferSize, scoringMetric, bAndKParam, indexType, vocabularyType,
+      encodedPrefixesWithoutAngleBrackets, encodedIriPatterns,
+      addHasWordTriples, hasWordNormalization, hasWordRestrictPredicates,
+      secondaryVocabWords, numThreads, parseInParallel, additionalSettings,
+      geoPointEncoding, buildGeometryStore)
   QL_DEFINE_DEFAULTED_EQUALITY_OPERATOR_LOCAL(
       TestIndexConfig, turtleInput, loadAllPermutations, usePatterns,
-      usePrefixCompression, rowsPerBlock, createTextIndex, addWordsFromLiterals,
-      contentsOfWordsFileAndDocsfile, parserBufferSize, scoringMetric,
-      bAndKParam, indexType, vocabularyType,
+      usePrefixCompression, rowsPerBlock, parsedGeometriesMinLength,
+      createTextIndex, addWordsFromLiterals, contentsOfWordsFileAndDocsfile,
+      parserBufferSize, scoringMetric, bAndKParam, indexType, vocabularyType,
       encodedPrefixesWithoutAngleBrackets, encodedIriPatterns,
       addHasWordTriples, hasWordNormalization, hasWordRestrictPredicates,
       secondaryVocabWords, numThreads, parseInParallel, additionalSettings,
