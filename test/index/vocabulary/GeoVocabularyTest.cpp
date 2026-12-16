@@ -613,7 +613,7 @@ TYPED_TEST(GeoVocabularyUnderlyingVocabTypedTest, LogWarnings) {
               ::testing::HasSubstr("Geometry preprocessing skipped 2 WKT "
                                    "literals due to unsupported CRS IRI"));
 }
-  
+
 // Test that the `WordWriter` parses the valid geometries into the geometry
 // store under their position, except for points and short lines with two
 // points, such that a spatial join can use them via the ID and the bounding

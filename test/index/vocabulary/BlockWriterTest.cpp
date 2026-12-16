@@ -478,7 +478,7 @@ TEST(GeoBlockWriter, logWarnings) {
               ::testing::HasSubstr("Geometry preprocessing skipped 2 WKT "
                                    "literals due to unsupported CRS IRI"));
 }
-  
+
 // Test that the `BlockWriter` of a `GeoVocabulary` rejects a block that does
 // not start at the position after the previous block.
 TEST(GeoBlockWriter, blockPositionIsChecked) {
