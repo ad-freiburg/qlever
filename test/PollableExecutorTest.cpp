@@ -421,6 +421,31 @@ TEST(WaitOnExecutor, onlyHeldSlotsAreLent) {
   EXPECT_TRUE(wasRun);
 }
 
+// Test that a task can't lend its slot to the tasks of another scheduler.
+TEST(WaitOnExecutor, slotsOfOtherSchedulersAreNotLent) {
+  ThreadPool pool{2};
+  PollableExecutor limited = makeFairShareClient(pool.get_executor(), 1, 1);
+  PollableExecutor other = makeFairShareClient(pool.get_executor(), 1, 1);
+  // Occupy the only slot of `limited`, and queue another task.
+  absl::Notification release;
+  absl::Notification blocked;
+  net::post(limited, [&]() {
+    blocked.Notify();
+    release.WaitForNotification();
+  });
+  blocked.WaitForNotification();
+  std::atomic<bool> wasRun = false;
+  net::post(limited, [&wasRun]() { wasRun = true; });
+  // The polling task holds a slot of `other`, but none of `limited`.
+  EXPECT_EQ(
+      runOnExecutorAndWait(other, [&limited]() { return limited.poll_one(); }),
+      0u);
+  EXPECT_FALSE(wasRun);
+  release.Notify();
+  pool.join();
+  EXPECT_TRUE(wasRun);
+}
+
 // Test that the limit is respected when many tasks on several threads wait for
 // each other and lend their slots. A task that waits doesn't count as running.
 TEST(WaitOnExecutor, lendingRespectsTheLimit) {
@@ -506,6 +531,38 @@ TEST(WaitOnExecutor, fairSchedulerPollOne) {
   release.Notify();
   pool.join();
   EXPECT_EQ(numRun, 11);
+}
+
+// Test that `FairScheduler::pollOne` propagates the exception of a task, and
+// that the client of this task can still run other tasks afterwards.
+TEST(WaitOnExecutor, fairSchedulerPollOneRethrows) {
+  ThreadPool pool{1};
+  auto scheduler =
+      std::make_shared<ad_utility::FairScheduler>(pool.get_executor(), 1);
+  auto makeClient = []() {
+    return ad_utility::FairScheduler::makeClient(
+        ad_utility::FairShareClass::Foreground, 1);
+  };
+  // Occupy the single slot, so that only `pollOne` can run further tasks.
+  absl::Notification release;
+  absl::Notification blocked;
+  scheduler->submit(makeClient(), [&]() {
+    blocked.Notify();
+    release.WaitForNotification();
+  });
+  blocked.WaitForNotification();
+  auto client = makeClient();
+  scheduler->submit(client, []() { throw std::runtime_error{"polled task"}; });
+  AD_EXPECT_THROW_WITH_MESSAGE(scheduler->pollOne(),
+                               ::testing::HasSubstr("polled task"));
+  // The client has a limit of one, so this only works if the task that has
+  // thrown doesn't count as running anymore.
+  bool wasRun = false;
+  scheduler->submit(client, [&wasRun]() { wasRun = true; });
+  EXPECT_EQ(scheduler->pollOne(), 1u);
+  EXPECT_TRUE(wasRun);
+  release.Notify();
+  pool.join();
 }
 
 // Test that the run time of a task that is run while another task waits is only
@@ -790,4 +847,22 @@ TEST(ThreadPool, threadNames) {
   ThreadPool defaultName{1};
   EXPECT_EQ(runOnExecutorAndWait(defaultName.get_executor(), getName),
             "qlever-pool-0");
+}
+
+// Test that the executors of a pool are equal to each other, but not to those
+// of another pool.
+TEST(ThreadPool, executorEquality) {
+  ThreadPool pool{0};
+  ThreadPool otherPool{0};
+  EXPECT_TRUE(pool.get_executor() == pool.get_executor());
+  EXPECT_FALSE(pool.get_executor() != pool.get_executor());
+  EXPECT_FALSE(pool.get_executor() == otherPool.get_executor());
+  EXPECT_TRUE(pool.get_executor() != otherPool.get_executor());
+}
+
+// Test that an exception in the constructor (here because of an impossible
+// number of threads) is propagated.
+TEST(ThreadPool, constructorThrows) {
+  EXPECT_THROW(ThreadPool{std::numeric_limits<size_t>::max()},
+               std::length_error);
 }
