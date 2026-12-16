@@ -10,6 +10,7 @@
 #ifndef QLEVER_SRC_ENGINE_OPERATION_OPTIONALJOINWITHOUTJOINCOLUMNS_H
 #define QLEVER_SRC_ENGINE_OPERATION_OPTIONALJOINWITHOUTJOINCOLUMNS_H
 
+#include <functional>
 #include <optional>
 #include <vector>
 
@@ -163,6 +164,16 @@ class OptionalJoinWithoutJoinColumns : public Operation {
 
   // ___________________________________________________________________________
   Result computeResult(bool requestLaziness) override;
+
+  // Compute the result from the `left` input, which is read block by block,
+  // and the fully materialized `right` input, see the comment of the class.
+  // Each time the `AddCombinedRowToIdTable` has written its buffer, it passes
+  // the rows of the result to `yieldTable`, which may move them out (see
+  // `qlever::joinHelpers::createResultFromAction`). Return the rows that are
+  // left at the end.
+  Result::IdTableVocabPair joinInputs(
+      const Result& left, const Result& right,
+      std::function<void(IdTable&, LocalVocab&)> yieldTable) const;
 
   // ___________________________________________________________________________
   VariableToColumnMap computeVariableToColumnMap() const override;

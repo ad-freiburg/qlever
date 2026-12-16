@@ -43,7 +43,7 @@ Estimates computeEstimates(QueryExecutionTree& left,
   size_t numRowsPerLeftRow = std::max(size_t{1}, right.getSizeEstimate());
   // Each value of a column of one side occurs once per row of the other side.
   // An empty left side counts as one row, so that no multiplicity becomes 0.
-  auto multiplicitiesOf = [](QueryExecutionTree& tree,
+  auto multiplicitiesOf = [](const QueryExecutionTree& tree,
                              size_t numRowsOfOtherSide) {
     return ad_utility::integerRange(tree.getResultWidth()) |
            ql::views::transform(
@@ -185,50 +185,57 @@ Result OptionalJoinWithoutJoinColumns::computeResult(bool requestLaziness) {
 
   auto action = [this, left = std::move(left), right = std::move(right)](
                     std::function<void(IdTable&, LocalVocab&)> yieldTable) {
-    ad_utility::AddCombinedRowToIdTable rowAdder{
-        0,
-        IdTable{getResultWidth(), allocator()},
-        cancellationHandle(),
-        true,
-        rowAdderBufferSize_,
-        std::move(yieldTable)};
-    // The rows that the `rowAdder` writes consist of the left columns followed
-    // by the right columns, the condition is evaluated on these rows.
-    //
-    // NOTE: `addAllPairs` adds the pairs of a left row consecutively and the
-    // left rows in order, so `OptionalJoinConditionFilterInOrder` writes the
-    // row with UNDEF of a left row without a match in place of its pairs, and
-    // the left rows stay in order. Besides the right input, the
-    // `AddCombinedRowToIdTable` stores at most `rowAdderBufferSize_` rows, and
-    // the filter at most one further row.
-    rowAdder.setRowFilter(std::make_unique<OptionalJoinConditionFilterInOrder>(
-        *getExecutionContext(), condition_, computeVariableToColumnMap(),
-        cancellationHandle(), allocator()));
-
-    auto allColumns = [](size_t numColumns) {
-      return ::ranges::to_vector(
-          ad_utility::integerRange(ColumnIndex{numColumns}));
-    };
-    auto rightView = qlever::joinHelpers::asSingleTableView(
-        *right, allColumns(right_->getResultWidth()));
-    const size_t numRightRows = right->idTableView().numRows();
-    auto leftBlocks = qlever::joinHelpers::resultToView(
-        *left, allColumns(left_->getResultWidth()));
-    std::visit(
-        [&](auto& blocks) {
-          for (const auto& leftBlock : blocks) {
-            rowAdder.setInput(leftBlock, rightView.at(0));
-            addAllPairs(rowAdder, leftBlock.size(), numRightRows);
-            // The left rows of this block get no more partners, and the block
-            // may be gone before the next one is read.
-            rowAdder.finishPreviousLeftRows();
-          }
-        },
-        leftBlocks);
-    return std::move(rowAdder).toIdTableVocabPair();
+    return joinInputs(*left, *right, std::move(yieldTable));
   };
   return qlever::joinHelpers::createResultFromAction(
       requestLaziness, std::move(action), resultSortedOn(), std::nullopt);
+}
+
+// _____________________________________________________________________________
+Result::IdTableVocabPair OptionalJoinWithoutJoinColumns::joinInputs(
+    const Result& left, const Result& right,
+    std::function<void(IdTable&, LocalVocab&)> yieldTable) const {
+  ad_utility::AddCombinedRowToIdTable rowAdder{
+      0,
+      IdTable{getResultWidth(), allocator()},
+      cancellationHandle(),
+      true,
+      rowAdderBufferSize_,
+      std::move(yieldTable)};
+  // The rows that the `rowAdder` writes consist of the left columns followed
+  // by the right columns, the condition is evaluated on these rows.
+  //
+  // NOTE: `addAllPairs` adds the pairs of a left row consecutively and the
+  // left rows in order, so `OptionalJoinConditionFilterInOrder` writes the
+  // row with UNDEF of a left row without a match in place of its pairs, and
+  // the left rows stay in order. Besides the right input, the
+  // `AddCombinedRowToIdTable` stores at most `rowAdderBufferSize_` rows, and
+  // the filter at most one further row.
+  rowAdder.setRowFilter(std::make_unique<OptionalJoinConditionFilterInOrder>(
+      *getExecutionContext(), condition_, computeVariableToColumnMap(),
+      cancellationHandle(), allocator()));
+
+  auto allColumns = [](size_t numColumns) {
+    return ::ranges::to_vector(
+        ad_utility::integerRange(ColumnIndex{numColumns}));
+  };
+  auto rightView = qlever::joinHelpers::asSingleTableView(
+      right, allColumns(right_->getResultWidth()));
+  const size_t numRightRows = right.idTableView().numRows();
+  auto leftBlocks = qlever::joinHelpers::resultToView(
+      left, allColumns(left_->getResultWidth()));
+  std::visit(
+      [&](auto& blocks) {
+        for (const auto& leftBlock : blocks) {
+          rowAdder.setInput(leftBlock, rightView.at(0));
+          addAllPairs(rowAdder, leftBlock.size(), numRightRows);
+          // The left rows of this block get no more partners, and the block
+          // may be gone before the next one is read.
+          rowAdder.finishPreviousLeftRows();
+        }
+      },
+      leftBlocks);
+  return std::move(rowAdder).toIdTableVocabPair();
 }
 
 // _____________________________________________________________________________
