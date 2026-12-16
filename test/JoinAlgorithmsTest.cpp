@@ -1314,20 +1314,22 @@ TEST(JoinAlgorithms, makeEqualityFromLessThan) {
   EXPECT_FALSE(eqInts(3, 13));
 }
 
-// Test which types count as a row of `Id`s for `makeEqualityFromLessThan`.
+// Test which types count as a row of `Id`s for `makeEqualityFromLessThan`. The
+// checks run at runtime and not in a `static_assert`, because the coverage tool
+// does not count a call at compile time.
 TEST(JoinAlgorithms, isRowOfIds) {
   using joinAlgorithms::detail::isRowOfIds;
   // The rows that the join algorithms get from an `IdTable` or its views.
-  static_assert(isRowOfIds<ql::ranges::range_reference_t<IdTable&>>());
-  static_assert(isRowOfIds<ql::ranges::range_reference_t<const IdTable&>>());
-  static_assert(
+  EXPECT_TRUE(isRowOfIds<ql::ranges::range_reference_t<IdTable&>>());
+  EXPECT_TRUE(isRowOfIds<ql::ranges::range_reference_t<const IdTable&>>());
+  EXPECT_TRUE(
       isRowOfIds<ql::ranges::range_reference_t<const IdTableView<0>&>>());
-  static_assert(isRowOfIds<std::array<Id, 2>>());
-  static_assert(isRowOfIds<std::vector<Id>>());
+  EXPECT_TRUE((isRowOfIds<std::array<Id, 2>>()));
+  EXPECT_TRUE(isRowOfIds<std::vector<Id>>());
   // A single `Id` is not a row.
-  static_assert(!isRowOfIds<Id>());
+  EXPECT_FALSE(isRowOfIds<Id>());
   // Ranges of other elements, also a range of rows of `Id`s.
-  static_assert(!isRowOfIds<std::vector<int>>());
-  static_assert(!isRowOfIds<std::vector<std::array<Id, 2>>>());
-  static_assert(!isRowOfIds<int>());
+  EXPECT_FALSE(isRowOfIds<std::vector<int>>());
+  EXPECT_FALSE((isRowOfIds<std::vector<std::array<Id, 2>>>()));
+  EXPECT_FALSE(isRowOfIds<int>());
 }
