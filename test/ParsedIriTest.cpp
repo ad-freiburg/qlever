@@ -103,6 +103,19 @@ TEST(ParsedIri, ToIriString) {
             "<HTTP://A/b/./c/%7e>");
 }
 
+// Test that `iriWithoutAngleBrackets` returns the unchanged IRI reference.
+TEST(ParsedIri, IriWithoutAngleBrackets) {
+  EXPECT_EQ(ParsedIri("https://example.com/path").iriWithoutAngleBrackets(),
+            "https://example.com/path");
+  EXPECT_EQ(ParsedIri("relative/./path").iriWithoutAngleBrackets(),
+            "relative/./path");
+  EXPECT_EQ(ParsedIri("").iriWithoutAngleBrackets(), "");
+  EXPECT_EQ(ParsedIri("http://a/b/c/d;p?q")
+                .resolveIri("../g")
+                .iriWithoutAngleBrackets(),
+            "http://a/b/g");
+}
+
 // Test that `splitIriReference` splits every string into the five components
 // from RFC 3986, appendix B.
 TEST(ParsedIri, SplitIriReference) {
