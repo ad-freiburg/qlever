@@ -33,6 +33,7 @@
 #include "libqlever/blobDiff/TurtleDelta.h"
 #include "parser/SparqlParser.h"
 #include "util/Exception.h"
+#include "util/ExceptionHandling.h"
 #include "util/FairShareExecutor.h"
 #include "util/File.h"
 #include "util/FilesystemHelpers.h"
@@ -217,18 +218,25 @@ Qlever::Qlever(const EngineConfig& config, bool skipLoading,
 
 // _____________________________________________________________________________
 Qlever::~Qlever() {
-  // The memory limit (and thus the hook that evicts from the `cache_`) may
-  // outlive this instance, e.g. in the containers of a `ParsedQuery` from
-  // `parseQuery`. Waits until a concurrent call of the hook has finished.
-  if (cacheForMemoryHook_ != nullptr) {
-    *cacheForMemoryHook_->wlock() = nullptr;
-  }
-  auto runtimeParameters = globalRuntimeParameters.wlock();
-  runtimeParameters->cacheMaxNumEntries_.clearOnUpdateAction();
-  runtimeParameters->cacheMaxSize_.clearOnUpdateAction();
-  runtimeParameters->cacheMaxSizeSingleEntry_.clearOnUpdateAction();
-  runtimeParameters->memoryForQueries_.clearOnUpdateAction();
-  runtimeParameters->backgroundThreadSharePercent_.clearOnUpdateAction();
+  // Acquiring the locks might throw in theory, but never does in practice.
+  ad_utility::terminateIfThrows(
+      [this]() {
+        // The memory limit (and thus the hook that evicts from the `cache_`)
+        // may outlive this instance, e.g. in the containers of a `ParsedQuery`
+        // from `parseQuery`. Wait until a concurrent call of the hook has
+        // finished.
+        if (cacheForMemoryHook_ != nullptr) {
+          *cacheForMemoryHook_->wlock() = nullptr;
+        }
+        auto runtimeParameters = globalRuntimeParameters.wlock();
+        runtimeParameters->cacheMaxNumEntries_.clearOnUpdateAction();
+        runtimeParameters->cacheMaxSize_.clearOnUpdateAction();
+        runtimeParameters->cacheMaxSizeSingleEntry_.clearOnUpdateAction();
+        runtimeParameters->memoryForQueries_.clearOnUpdateAction();
+        runtimeParameters->backgroundThreadSharePercent_.clearOnUpdateAction();
+      },
+      "The destructor of `Qlever` failed to detach the instance from the "
+      "memory limit and the runtime parameters.");
 }
 
 // _____________________________________________________________________________

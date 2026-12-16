@@ -63,12 +63,12 @@ class Permutation {
   // The permutations that do not contain the graph as an explicit column (the
   // graph is always their last column). Currently these are all permutations,
   // but permutations with an explicit graph column might be added later.
-  static constexpr auto PERMUTATIONS_WITHOUT_GRAPH = {
+  static constexpr std::array<Enum, 6> PERMUTATIONS_WITHOUT_GRAPH{
       Enum::PSO, Enum::POS, Enum::SPO, Enum::SOP, Enum::OPS, Enum::OSP};
   // The PSO and POS permutations. Every index has them, and they are always
   // loaded (see `checkContainsPsoAndPos`). An index that has only these is
   // the "legacy" index without the other permutations.
-  static constexpr auto PSO_AND_POS = {Enum::PSO, Enum::POS};
+  static constexpr std::array<Enum, 2> PSO_AND_POS{Enum::PSO, Enum::POS};
   // The pairs of twin permutations, which have the same first column and the
   // other two columns swapped. Twins are written together, because the
   // multiplicities of the last column of one can only be computed from the
@@ -118,7 +118,7 @@ class Permutation {
   // Return true iff the `permutations` contain exactly the elements of
   // `expected` (in any order, duplicates are ignored).
   static bool isSameSet(ql::span<const Enum> permutations,
-                        std::initializer_list<Enum> expected);
+                        ql::span<const Enum> expected);
 
   // Return the paths of the files that store `permutation` for the index with
   // the given `onDiskBase` (the permutation file and its `.meta` file). For the
