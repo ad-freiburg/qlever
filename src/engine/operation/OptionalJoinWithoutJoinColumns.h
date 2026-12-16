@@ -92,7 +92,8 @@ class OptionalJoinWithoutJoinColumns : public Operation {
   sparqlExpression::SparqlExpressionPimpl condition_;
 
   // The buffer size of the `AddCombinedRowToIdTable`, can be changed for
-  // testing.
+  // testing. It must be positive, which the `AddCombinedRowToIdTable` checks
+  // when its input is set.
   size_t rowAdderBufferSize_ =
       ad_utility::AddCombinedRowToIdTable::DEFAULT_BUFFER_SIZE;
 
@@ -109,12 +110,7 @@ class OptionalJoinWithoutJoinColumns : public Operation {
       std::shared_ptr<QueryExecutionTree> right,
       sparqlExpression::SparqlExpressionPimpl condition);
 
-  const sparqlExpression::SparqlExpressionPimpl& condition() const {
-    return condition_;
-  }
-
   void setRowAdderBufferSizeForTesting(size_t bufferSize) {
-    AD_CONTRACT_CHECK(bufferSize > 0);
     rowAdderBufferSize_ = bufferSize;
   }
 
