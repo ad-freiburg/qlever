@@ -27,7 +27,9 @@ class QueryExecutionContext;
 // NOTE: This only says for which rows the condition holds. Which rows stay in
 // the result, and when a left row gets its row with UNDEF, depends on the order
 // in which the join writes the rows and is decided by the
-// `OptionalJoinConditionFilter`.
+// `OptionalJoinConditionFilter`. The `IndexNestedLoopJoin` uses an evaluator
+// without a filter, because it adds the left rows without a match only at the
+// end.
 class OptionalJoinConditionEvaluator {
   const QueryExecutionContext& qec_;
   // Several FILTERs are combined with `&&`. The object this reference refers

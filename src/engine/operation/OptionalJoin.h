@@ -180,8 +180,9 @@ class OptionalJoin : public Operation {
   // sorted.
   std::vector<ColumnIndex> leftJoinColumns() const;
 
-  // Nested loop join optimization than can apply when a memory intensive sort
-  // can be avoided this way.
+  // Nested loop join optimization that can apply when a memory intensive sort
+  // can be avoided this way. If there is a `condition_`, it is evaluated on the
+  // joined rows, see `isIndexNestedLoopJoinSuitable` for when this is used.
   std::optional<Result> tryIndexNestedLoopJoinIfSuitable(bool requestLaziness);
 
   std::optional<std::shared_ptr<QueryExecutionTree>>
