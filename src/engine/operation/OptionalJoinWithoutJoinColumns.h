@@ -102,7 +102,8 @@ class OptionalJoinWithoutJoinColumns : public Operation {
  public:
   // `left` and `right` must not share a variable, and `left` must have at
   // least one column. The `condition` may use variables of both, but must not
-  // contain an `EXISTS`.
+  // contain an `EXISTS`. If one of these conditions is violated, the
+  // constructor throws an exception.
   OptionalJoinWithoutJoinColumns(
       QueryExecutionContext* qec, std::shared_ptr<QueryExecutionTree> left,
       std::shared_ptr<QueryExecutionTree> right,
