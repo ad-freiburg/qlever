@@ -547,17 +547,19 @@ TEST(OptionalJoinWithoutJoinColumns, addAllPairsChecksCancellation) {
 
 namespace {
 
-// A `ValuesForTesting` with `numRows` rows and two columns, the multiplicity of
-// both columns is 1.
+// A `ValuesForTesting` with `numRows` rows and the two columns
+// `firstVariable` and `secondVariable`, the multiplicity of both columns is 1.
 std::shared_ptr<QueryExecutionTree> makeTreeWithMultiplicityOne(
-    int64_t numRows) {
+    int64_t numRows, const std::string& firstVariable,
+    const std::string& secondVariable) {
   IdTable table{2, makeAllocator()};
   for (int64_t rowIdx = 0; rowIdx < numRows; ++rowIdx) {
     table.push_back({I(rowIdx), I(rowIdx)});
   }
   return ad_utility::makeExecutionTree<ValuesForTesting>(
       getQec(), std::move(table),
-      std::vector<std::optional<Variable>>{Variable{"?a"}, Variable{"?b"}},
+      std::vector<std::optional<Variable>>{Variable{firstVariable},
+                                           Variable{secondVariable}},
       false, std::vector<ColumnIndex>{}, makeLocalVocab(), 1.0f);
 }
 
@@ -568,11 +570,23 @@ std::shared_ptr<QueryExecutionTree> makeTreeWithMultiplicityOne(
 // other side.
 TEST(OptionalJoinWithoutJoinColumns, computeEstimates) {
   auto estimates = qlever::optionalJoinWithoutJoinColumns::computeEstimates(
-      *makeTreeWithMultiplicityOne(3), *makeTreeWithMultiplicityOne(4));
+      *makeTreeWithMultiplicityOne(3, "?a", "?b"),
+      *makeTreeWithMultiplicityOne(4, "?c", "?d"));
   EXPECT_EQ(estimates.sizeEstimate_, 13u);
   // The two left columns come first.
   EXPECT_THAT(estimates.multiplicities_,
               ::testing::ElementsAre(4.0f, 4.0f, 3.0f, 3.0f));
+}
+
+// Test that the multiplicities of the operation are those of
+// `computeEstimates`, first for the left columns, then for the right columns.
+TEST(OptionalJoinWithoutJoinColumns, getMultiplicity) {
+  auto join = makeJoin(makeTreeWithMultiplicityOne(3, "?a", "?b"),
+                       makeTreeWithMultiplicityOne(4, "?c", "?d"), "?a < ?c");
+  EXPECT_EQ(join.getMultiplicity(0), 4.0f);
+  EXPECT_EQ(join.getMultiplicity(1), 4.0f);
+  EXPECT_EQ(join.getMultiplicity(2), 3.0f);
+  EXPECT_EQ(join.getMultiplicity(3), 3.0f);
 }
 
 // Test that an empty right input counts as one row for the size estimate and
@@ -580,7 +594,8 @@ TEST(OptionalJoinWithoutJoinColumns, computeEstimates) {
 // of the result once.
 TEST(OptionalJoinWithoutJoinColumns, computeEstimatesWithEmptyRightInput) {
   auto estimates = qlever::optionalJoinWithoutJoinColumns::computeEstimates(
-      *makeTreeWithMultiplicityOne(3), *makeTreeWithMultiplicityOne(0));
+      *makeTreeWithMultiplicityOne(3, "?a", "?b"),
+      *makeTreeWithMultiplicityOne(0, "?c", "?d"));
   EXPECT_EQ(estimates.sizeEstimate_, 4u);
   EXPECT_THAT(estimates.multiplicities_,
               ::testing::ElementsAre(1.0f, 1.0f, 3.0f, 3.0f));
@@ -591,7 +606,8 @@ TEST(OptionalJoinWithoutJoinColumns, computeEstimatesWithEmptyRightInput) {
 // that they don't become 0.
 TEST(OptionalJoinWithoutJoinColumns, computeEstimatesWithEmptyLeftInput) {
   auto estimates = qlever::optionalJoinWithoutJoinColumns::computeEstimates(
-      *makeTreeWithMultiplicityOne(0), *makeTreeWithMultiplicityOne(3));
+      *makeTreeWithMultiplicityOne(0, "?a", "?b"),
+      *makeTreeWithMultiplicityOne(3, "?c", "?d"));
   EXPECT_EQ(estimates.sizeEstimate_, 1u);
   EXPECT_THAT(estimates.multiplicities_,
               ::testing::ElementsAre(3.0f, 3.0f, 1.0f, 1.0f));
