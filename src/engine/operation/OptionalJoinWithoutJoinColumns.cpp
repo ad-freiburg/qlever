@@ -221,12 +221,6 @@ Result OptionalJoinWithoutJoinColumns::computeResult(bool requestLaziness) {
             addAllPairs(rowAdder, leftBlock.size(), numRightRows);
             // The left rows of this block get no more partners, and the block
             // may be gone before the next one is read.
-            //
-            // TODO<ninofrey> This writes the pairs and evaluates the condition
-            // once per left block, which is expensive for very small left
-            // blocks. For example, for 100'000 left rows and 2 right rows, a
-            // debug build takes 7.0 s with left blocks of one row and 0.3 s
-            // with left blocks of 1'000 rows. Combine small left blocks first.
             rowAdder.finishPreviousLeftRows();
           }
         },
