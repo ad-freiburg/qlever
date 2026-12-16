@@ -153,11 +153,12 @@ int main(int argc, char** argv) {
       "very slow.");
   add("permutations", po::value(&config.permutations_)->multitoken(),
       "Only load the given permutations, e.g. `PSO POS SPO OSP` "
-      "(case-insensitive). The list must contain the PSO and POS "
-      "permutations, which are always loaded, and the index must have all of "
-      "them. By default, all permutations of the index are loaded. Queries "
-      "for which none of the loaded permutations is a good fit are evaluated "
-      "with a full scan and a filter and can be very slow.");
+      "(case-insensitive). The list must contain PSO and POS, and the index "
+      "must have all the permutations in the list. By default, all "
+      "permutations of the index are loaded. Queries for which none of the "
+      "loaded permutations is a good fit are evaluated with a full scan and a "
+      "filter and can be very slow. A rebuild of the index only writes the "
+      "loaded permutations, so the rebuilt index no longer has the others.");
   add("default-query-timeout,s",
       optionFactory
           .getProgramOption<&RuntimeParameters::defaultQueryTimeout_>(),

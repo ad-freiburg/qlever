@@ -88,6 +88,9 @@ struct RemappingContext {
   // Read all the blocks of the `permutation` with `readIndexAndRemap`, and
   // report the number of processed triples to `progress` per block. Return
   // the number of columns and the blocks.
+  //
+  // NOTE: The returned range only refers to `progress`, so the callable behind
+  // it must outlive the range.
   std::pair<size_t, ad_utility::InputRangeTypeErased<IdTableStatic<0>>>
   readPermutationWithProgress(const Permutation& permutation,
                               absl::FunctionRef<void(size_t)> progress) const;

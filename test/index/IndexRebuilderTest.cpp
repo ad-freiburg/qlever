@@ -807,8 +807,7 @@ void testMaterializeToIndexWithSomePermutations(
   newIndex.createFromOnDiskIndex(newIndexName, false);
   EXPECT_THAT(::ranges::to_vector(newIndex.loadedPermutations()),
               ::testing::ElementsAreArray(expectedPermutations));
-  // Neither the permutations that were not loaded nor the temporary twins
-  // exist.
+  // The permutations that were not loaded do not exist.
   for (auto permutation : Permutation::PERMUTATIONS_WITHOUT_GRAPH) {
     if (ad_utility::contains(expectedPermutations, permutation)) {
       continue;

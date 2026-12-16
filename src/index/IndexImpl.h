@@ -142,13 +142,15 @@ class IndexImpl {
 
   // The permutations that are built (at index build time) or loaded (when an
   // index is loaded from disk). If set, it must explicitly contain the PSO and
-  // POS permutations (see `Permutation::checkContainsPsoAndPos`). When an index
-  // is built, `nullopt` means all six permutations; the only other currently
-  // supported choice is `Permutation::PSO_AND_POS` (see
-  // `buildsAllNonGraphPermutations`). When an index is loaded, `nullopt` means
-  // all the permutations that are available on disk, and otherwise exactly the
-  // given permutations are loaded, all of which have to be available on disk
-  // (see `permutationsToLoad`).
+  // POS permutations (see `Permutation::checkContainsPsoAndPos`).
+  //
+  // Build: `nullopt` means all six permutations. The only other choice that is
+  // currently supported is `Permutation::PSO_AND_POS` (see
+  // `buildsAllNonGraphPermutations`).
+  //
+  // Load: `nullopt` means all the permutations that are available on disk.
+  // Otherwise exactly the given permutations are loaded, all of which have to
+  // be available on disk (see `permutationsToLoad`).
   //
   // TODO<joka921> This member has a different meaning at build time and at load
   // time. Separate the two (e.g. by splitting the index builder out of
@@ -164,10 +166,10 @@ class IndexImpl {
   // from the `permutations` key of its configuration, or from the
   // `has-all-permutations` key of older indexes).
   //
-  // NOTE: Loading only some of the permutations never makes the others stale:
-  // persisted updates are stored as triples (see `DeltaTriples::writeToDisk`)
-  // and are located again in each loaded permutation, and a rebuild (see
-  // `materializeToIndex`) writes only the loaded permutations, sets the
+  // NOTE: Loading only some of the permutations never makes the others stale.
+  // Persisted updates are stored as triples (see `DeltaTriples::writeToDisk`)
+  // and are located again in each loaded permutation. A rebuild (see
+  // `materializeToIndex`) writes only the loaded permutations and sets the
   // `permutations` key accordingly, and the swap of the rebuilt index retires
   // all files of the old one (see `IndexSwap.h`).
   std::vector<Permutation::Enum> permutationsAvailableOnDisk_;

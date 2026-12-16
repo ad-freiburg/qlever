@@ -508,11 +508,9 @@ TEST(PermutationSubset, multiplicities) {
   }
 }
 
-// Load only some of the permutations of an index that has all six, and check
-// that exactly the requested permutations (which always include PSO and POS)
-// are loaded and
-// that all queries have the same results as with all six permutations, also
-// after updates.
+// Test that exactly the requested permutations of an index that has all six are
+// loaded, and that all queries have the same results as with all six
+// permutations, also after updates.
 TEST(PermutationSubset, loadOnlySomePermutations) {
   auto config = buildIndex(false, "");
   Qlever reference{config};
