@@ -149,10 +149,14 @@ TEST(VocabularyTest, geoCellGrid) {
   ASSERT_TRUE(vocab.getId("<a>", &idx));
   EXPECT_EQ(vocab[idx], "<a>");
 
-  // A vocabulary that cannot hold a `GeoVocabulary` ignores the grid.
+  // A vocabulary that cannot hold a `GeoVocabulary` ignores the grid, and has
+  // no geometry store and no positions in a geo vocabulary.
   TextVocabulary textVocab;
   textVocab.setGeoCellGrid(grid);
   EXPECT_FALSE(textVocab.getGeoCellGrid().has_value());
+  EXPECT_FALSE(textVocab.getGeometryStorePrefix().has_value());
+  EXPECT_FALSE(
+      textVocab.getGeoVocabularyPosition(WordVocabIndex::make(0)).has_value());
 }
 
 // _____________________________________________________________________________

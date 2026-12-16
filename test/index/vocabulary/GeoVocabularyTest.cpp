@@ -563,7 +563,8 @@ TYPED_TEST(GeoVocabularyUnderlyingVocabTypedTest, GeoCellGridIndices) {
 // Test that the `WordWriter` parses the valid geometries into the geometry
 // store under their position, except for points and short lines with two
 // points, such that a spatial join can use them via the ID and the bounding
-// box in their `GeometryInfo`, without parsing.
+// box in their `GeometryInfo`, without parsing. An opened vocabulary uses the
+// store only if the index was built with it and all its files exist.
 TEST(GeoVocabularyTest, GeometryStore) {
   // Two overlapping squares, a line that crosses both, a multipolygon with one
   // part inside the second square, a square far away, a point, a short line
@@ -668,6 +669,23 @@ TEST(GeoVocabularyTest, GeometryStore) {
       std::minmax(gidOf(square1), gidOf(square2)),
       std::minmax(gidOf(multi), gidOf(square2))};
   EXPECT_EQ(intersecting, expected);
+
+  // The prefix of the store of the vocabulary when opened with the given
+  // `buildGeometryStore`.
+  const std::string prefix = AnyGeoVocab::getGeometryStorePrefix(filename);
+  auto prefixWhenOpened = [&filename](bool buildGeometryStore) {
+    AnyGeoVocab vocab;
+    vocab.setBuildGeometryStore(buildGeometryStore);
+    vocab.open(filename);
+    return vocab.getGeometryStorePrefix();
+  };
+
+  // The store is used if the index was built with it, but not if one of its
+  // files is missing.
+  EXPECT_EQ(prefixWhenOpened(false), std::nullopt);
+  EXPECT_EQ(prefixWhenOpened(true), std::optional{prefix});
+  ad_utility::deleteFile(absl::StrCat(prefix, "areas"));
+  EXPECT_EQ(prefixWhenOpened(true), std::nullopt);
 }
 
 }  // namespace
