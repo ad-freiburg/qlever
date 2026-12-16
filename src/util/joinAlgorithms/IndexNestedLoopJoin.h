@@ -68,7 +68,13 @@ struct RightFiller {
 // Helper class for `IndexNestedLoopJoin::matchLeft` tracks matches to be used
 // by `OptionalJoin`.
 struct Adder {
-  std::vector<std::array<size_t, 2>> matchingPairs_;
+  // The pairs of a left and a right row found by `track` since the last call
+  // to `materializeTables`, as their row indices.
+  //
+  // NOTE: `matchLeft` stops as soon as there are `CHUNK_SIZE` pairs, see
+  // `isFull`. So there are fewer than `CHUNK_SIZE` pairs plus those of a
+  // single right row, which are at most as many as the left rows.
+  ad_utility::VectorWithMemoryLimit<std::array<size_t, 2>> matchingPairs_;
   // Should conceptually be bool, but doesn't allow the compiler to use
   // memset in `matchLeft`.
   ad_utility::VectorWithMemoryLimit<char> missingIndices_;
@@ -80,7 +86,8 @@ struct Adder {
                  const ad_utility::AllocatorWithLimit<char>& allocator,
                  ad_utility::SharedCancellationHandle cancellationHandle,
                  size_t numJoinColumns, bool keepJoinColumns)
-      : missingIndices_(size, true, allocator),
+      : matchingPairs_(allocator.as<std::array<size_t, 2>>()),
+        missingIndices_(size, true, allocator),
         cancellationHandle_{std::move(cancellationHandle)},
         numJoinColumns_{numJoinColumns},
         keepJoinColumns_{keepJoinColumns} {}
@@ -93,9 +100,16 @@ struct Adder {
                      missingIndices_.begin() + offset + size, false);
   }
 
-  // Return false, so that `matchLeft` never stops early and all pairs of a
-  // block of the right input (or of all of it) are collected at once.
-  static constexpr bool isFull() { return false; }
+  // Return true once there are `CHUNK_SIZE` pairs in `matchingPairs_`, so that
+  // `matchLeft` stops and `materializeTables` writes their rows before the next
+  // right rows are matched.
+  //
+  // NOTE: Otherwise, for a large block or a fully materialized right input,
+  // `matchingPairs_` would contain all of its pairs at once, next to the rows
+  // that `result` gets for them.
+  bool isFull() const {
+    return matchingPairs_.size() >= qlever::joinHelpers::CHUNK_SIZE;
+  }
 
   // Turn collected indices in `matchingPairs_` and write them into an actual
   // result table and clear `matchingPairs_` afterwards.
