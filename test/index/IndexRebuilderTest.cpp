@@ -873,6 +873,13 @@ TEST(IndexRebuilder, materializeToIndexWithSomePermutations) {
   testMaterializeToIndexWithSomePermutations(
       {Permutation::PSO, Permutation::POS, Permutation::SPO, Permutation::OPS},
       "-spo-ops");
+
+  // All the scans and writers share a single thread, which must not deadlock.
+  auto cleanup = setRuntimeParameterForTest<
+      &RuntimeParameters::rebuildIndexMaxNumThreads_>(1);
+  testMaterializeToIndexWithSomePermutations(
+      {Permutation::PSO, Permutation::POS, Permutation::SPO, Permutation::OSP},
+      "-spo-osp-one-thread");
 }
 
 // _____________________________________________________________________________

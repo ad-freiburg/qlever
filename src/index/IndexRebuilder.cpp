@@ -450,7 +450,7 @@ boost::asio::awaitable<void> createSinglePermutationWriterTask(
     auto [numColumns, countingStream] =
         context.readPermutationWithProgress(permutation, progress);
     newIndex.createPermutationWithoutTwin(numColumns, std::move(countingStream),
-                                          permutation);
+                                          permutation, context.executor_);
   };
   co_await asCoroutine(std::move(task));
 }

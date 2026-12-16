@@ -916,12 +916,14 @@ class IndexImpl {
   // `PushToNextSorter` (see `IndexImpl.cpp`), or a callable that takes a
   // `const IdTableStatic<0>&`. For a `ChunkwiseInput`, the latter is invoked
   // concurrently for several blocks and in an arbitrary order of the blocks, so
-  // it has to be thread-safe.
+  // it has to be thread-safe. The blocks are compressed and written on the
+  // `executor` (see `getWriterAndCallback`).
   template <typename T, typename... Callbacks>
   std::tuple<size_t, IndexMetaData, IndexMetaData> createPermutationPairImpl(
       size_t numColumns, const std::string& fileName1,
       const std::string& fileName2, T&& sortedTriples,
-      Permutation::KeyOrder permutation, Callbacks&&... callbacks);
+      Permutation::KeyOrder permutation, qlever::Executor executor,
+      Callbacks&&... callbacks);
 
   // Write a single permutation to disk. `numColumns` specifies the number of
   // columns in the relation (usually 4, sometimes 6 with patterns).
@@ -998,11 +1000,11 @@ class IndexImpl {
 
   // Write the (non-internal) `permutation` completely (including its
   // metadata) from the `sortedTriples`, which have to be sorted by it and
-  // already be in its column order (like the result of a full scan). Only PSO
-  // and POS have internal permutations, and they are always written together
-  // with their twin (see `createPermutationPair`). The
-  // multiplicities of its last column can only be computed from its twin (the
-  // permutation with the same first column and the other two columns
+  // already be in its column order (like the result of a full scan). The
+  // blocks are compressed and written on the `executor`.
+  //
+  // The multiplicities of the last column can only be computed from the twin
+  // (the permutation with the same first column and the other two columns
   // swapped), so the twin is written to a temporary file as well, which is
   // deleted afterwards.
   //
@@ -1012,7 +1014,7 @@ class IndexImpl {
   void createPermutationWithoutTwin(
       size_t numColumns,
       ad_utility::InputRangeTypeErased<IdTableStatic<0>> sortedTriples,
-      const Permutation& permutation);
+      const Permutation& permutation, qlever::Executor executor);
 
   // Finalize the writing of a permutation by appending the metadata to
   // the corresponding file on disk.
