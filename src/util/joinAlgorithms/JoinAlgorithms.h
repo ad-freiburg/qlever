@@ -315,9 +315,9 @@ CPP_template(typename Range1, typename Range2, typename LessThan,
       // Find the following ranges in `left` and `right` where the elements are
       // equal.
       auto eq = joinAlgorithms::detail::makeEqualityFromLessThan(lessThan);
-      auto endSame1 = std::find_if_not(
+      auto endSame1 = ql::ranges::find_if_not(
           it1, end1, [&](const auto& row) { return eq(row, *it2); });
-      auto endSame2 = std::find_if_not(
+      auto endSame2 = ql::ranges::find_if_not(
           it2, end2, [&](const auto& row) { return eq(*it1, row); });
       checkCancellation();
 
