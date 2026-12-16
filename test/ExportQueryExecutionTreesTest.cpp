@@ -2562,6 +2562,8 @@ TEST(ExportQueryExecutionTrees, LowercaseLanguageTags) {
   // a tag that is not is always false, with and without the rewrite.
   EXPECT_EQ(run(true, "SELECT ?s { ?s <p> ?o FILTER(LANG(?o) = \"en\") }"),
             "?s\n<b>\n");
+  EXPECT_EQ(run(true, "SELECT ?s { ?s <p> ?o FILTER(LANG(?o) = \"en-gb\") }"),
+            "?s\n<a>\n");
   EXPECT_EQ(run(true, "SELECT ?s { ?s <p> ?o FILTER(LANG(?o) = \"EN\") }"),
             "?s\n");
   EXPECT_EQ(
