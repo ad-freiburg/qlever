@@ -25,9 +25,6 @@ using ad_utility::WktLatitude;
 using ad_utility::WktLongitude;
 using ad_utility::detail::parseWktPoint;
 
-// Helper matcher used for `WktLongitude/Latitude` tests.
-MATCHER(nanMatcher, "Test that input is Nan") { return std::isnan(arg); }
-
 // _____________________________________________________________________________
 TEST(GeoSparqlHelpers, ParseWktPoint) {
   // Test that the given WKT point parses correctly (with all three of
@@ -86,6 +83,7 @@ TEST(GeoSparqlHelpers, ParseWktPoint) {
 TEST(GeoSparqlHelpers, WktLongitudeLatitude) {
   using ::testing::AllOf;
   using ::testing::DoubleEq;
+  using ::testing::IsNan;
   using ::testing::ResultOf;
   auto testWktPointCorrect = [](const std::string& pointWkt, double expectedLng,
                                 double expectedLat) {
@@ -97,8 +95,8 @@ TEST(GeoSparqlHelpers, WktLongitudeLatitude) {
   // Test that the given WKT point is invalid (with all three of
   // parseWktPoint, wktLongitude, and wktLatitude).
   auto testWktPointInvalid = [](const std::string& pointWkt) {
-    EXPECT_THAT(pointWkt, AllOf(ResultOf(WktLongitude(), nanMatcher()),
-                                ResultOf(WktLatitude(), nanMatcher())));
+    EXPECT_THAT(pointWkt, AllOf(ResultOf(WktLongitude(), IsNan()),
+                                ResultOf(WktLatitude(), IsNan())));
   };
 
   // Test same point in different coordinate reference systems.
