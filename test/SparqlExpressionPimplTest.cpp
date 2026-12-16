@@ -298,6 +298,21 @@ TEST(MakeConjunction, conjunctsForwardFunctionsWithDefault) {
                 .sizeEstimate);
 }
 
+// Test that splitting an expression doesn't write to it, because it might be
+// shared with copies of the same query that are used by other threads.
+TEST(SplitConjunction, doesNotModifyTheExpression) {
+  auto expression = parseFilter("?c > 3 && ?d > 4");
+  auto& conjunct = *expression.getPimpl()->children()[0];
+  // Make the descriptor too long for the small string optimization, s.t. each
+  // assignment of a new value changes the address of its characters.
+  conjunct.descriptor() = std::string(100, 'x');
+  const auto* address = conjunct.descriptor().data();
+  auto conjuncts = expression.splitConjunction();
+  ASSERT_EQ(conjuncts.size(), 2);
+  EXPECT_EQ(conjuncts[0].getDescriptor(), std::string(100, 'x'));
+  EXPECT_EQ(conjunct.descriptor().data(), address);
+}
+
 // Test that a conjunct has the unaggregated variables of its expression.
 TEST(MakeConjunction, conjunctsForwardUnaggregatedVariables) {
   EXPECT_THAT(makeConjunct(parseFilter("?c > ?d")).getUnaggregatedVariables(),
