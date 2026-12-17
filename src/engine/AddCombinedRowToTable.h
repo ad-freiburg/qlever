@@ -28,6 +28,7 @@
 #include "util/CancellationHandle.h"
 #include "util/Exception.h"
 #include "util/TransparentFunctors.h"
+#include "util/UninitializedAllocator.h"
 
 namespace ad_utility {
 
@@ -69,8 +70,10 @@ class AddCombinedRowToIdTable {
     size_t rowIndex_;
   };
 
-  // Store the indices of OPTIONAL inputs that have not yet been written.
-  std::vector<TargetIndexAndRowIndex> optionalIndexBuffer_;
+  // Store the indices of OPTIONAL inputs that have not yet been written. The
+  // allocator leaves new elements uninitialized, so `addOptionalRows` can grow
+  // the buffer with `resize` and then write each element only once.
+  UninitializedVector<TargetIndexAndRowIndex> optionalIndexBuffer_;
 
   // Identifies a row of a left input across calls to `setInput`.
   struct LeftRowId {
@@ -163,7 +166,7 @@ class AddCombinedRowToIdTable {
 
   // The number of rows for which the indices are buffered until they are
   // materialized and written to the result in one go.
-  size_t bufferSize_ = 100'000;
+  size_t bufferSize_ = DEFAULT_BUFFER_SIZE;
 
   // This callback is called with the result as an argument each time `flush()`
   // is called. It can be used to consume parts of the result early, before the
@@ -187,12 +190,15 @@ class AddCombinedRowToIdTable {
   std::optional<std::vector<ColumnIndex>> leftColumnsOfResult_;
 
  public:
+  // The default value of the `bufferSize` of the constructors.
+  static constexpr size_t DEFAULT_BUFFER_SIZE = 100'000;
+
   // Construct from the number of join columns, the two inputs, and the output.
   // The `bufferSize` can be configured for testing.
   explicit AddCombinedRowToIdTable(
       size_t numJoinColumns, IdTableView<0> input1, IdTableView<0> input2,
       IdTable output, CancellationHandle cancellationHandle,
-      bool keepJoinColumns = true, size_t bufferSize = 100'000,
+      bool keepJoinColumns = true, size_t bufferSize = DEFAULT_BUFFER_SIZE,
       BlockwiseCallback blockwiseCallback = ad_utility::noop)
       : numUndefinedPerColumn_(output.numColumns()),
         numJoinColumns_{numJoinColumns},
@@ -214,7 +220,7 @@ class AddCombinedRowToIdTable {
   explicit AddCombinedRowToIdTable(
       size_t numJoinColumns, IdTable output,
       CancellationHandle cancellationHandle, bool keepJoinColumns = true,
-      size_t bufferSize = 100'000,
+      size_t bufferSize = DEFAULT_BUFFER_SIZE,
       BlockwiseCallback blockwiseCallback = ad_utility::noop)
       : numUndefinedPerColumn_(output.numColumns()),
         numJoinColumns_{numJoinColumns},
@@ -358,6 +364,37 @@ class AddCombinedRowToIdTable {
     }
   }
 
+  // Same as calling `addOptionalRow` for each element of `rowIndicesA`, but
+  // faster. The rows are added in chunks, each of which ends at the next
+  // `flush` or at the last row.
+  //
+  // NOTE: The buffer grows only once per chunk, and the loop that writes the
+  // rows neither checks the capacity nor stores `nextIndex_`. With one call per
+  // row, the CPU has to wait for the store of `nextIndex_` from the previous
+  // call.
+  CPP_template(typename R)(requires sizedRangeOfUnsigned<R>)
+  void addOptionalRows(const R& rowIndicesA) {
+    AD_EXPENSIVE_CHECK(inputLeftAndRight_.has_value());
+    auto rowIndexA = ql::ranges::begin(rowIndicesA);
+    size_t remaining = ql::ranges::size(rowIndicesA);
+    while (remaining > 0) {
+      const size_t firstTarget = nextIndex_;
+      const size_t chunkSize = std::min(bufferSize_ - firstTarget, remaining);
+      const size_t oldSize = optionalIndexBuffer_.size();
+      optionalIndexBuffer_.resize(oldSize + chunkSize);
+      auto* out = optionalIndexBuffer_.data() + oldSize;
+      for (size_t i = 0; i < chunkSize; ++i, ++rowIndexA) {
+        out[i] = TargetIndexAndRowIndex{firstTarget + i,
+                                        static_cast<size_t>(*rowIndexA)};
+      }
+      nextIndex_ = firstTarget + chunkSize;
+      remaining -= chunkSize;
+      if (nextIndex_ >= bufferSize_) {
+        flush();
+      }
+    }
+  }
+
   // Write the buffered rows, and let the `rowFilter_` (if there is one) append
   // the rows it held back. By calling this, the caller promises that none of
   // the left rows from the previous calls to `addRow(s)` and `addOptionalRow`
@@ -491,7 +528,10 @@ class AddCombinedRowToIdTable {
           // Write the optional rows. For the right input those are always
           // undefined.
           for (const auto& [targetIndex, sourceIndex] : optionalIndexBuffer_) {
-            Id id = [&col, isColFromLeft, sourceIndex = sourceIndex]() {
+            // The return type is explicit, because with the split layout
+            // `col[sourceIndex]` is a proxy reference, and both returns must
+            // have the same type without `if constexpr` (see below).
+            Id id = [&col, isColFromLeft, sourceIndex = sourceIndex]() -> Id {
               // Note: `if constexpr` doesn't work here for QCC 8.3 for some
               // reason which has yet to be analyzed.
               if QL_CONSTEXPR (isColFromLeft) {
