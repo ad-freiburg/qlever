@@ -72,6 +72,12 @@ class PolymorphicVocabulary {
   // the other vocabularies, these bits are zero for every index.
   static constexpr uint64_t splitVocabularyMarkerBitMask =
       OnDiskCompressedGeoSplit::markerBitMask;
+  // The position of the lowest of these bits, and the largest number of
+  // underlying vocabularies of a split vocabulary.
+  static constexpr uint64_t splitVocabularyMarkerShift =
+      OnDiskCompressedGeoSplit::markerShift;
+  static constexpr size_t maxNumUnderlyingVocabularies =
+      OnDiskCompressedGeoSplit::numberOfVocabs;
 
   // Read a vocabulary with the given `type` from the file with the `filename`.
   // A vocabulary with the corresponding `type` must have been previously

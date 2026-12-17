@@ -393,6 +393,18 @@ TEST(IndexRebuilder, remapVocabIdForSplitVocabulary) {
   // The hinted overload is also correct when going back to the first
   // vocabulary.
   EXPECT_EQ(remapVocabId(V(2), insertionPositions, hint), V(3));
+
+  // The numbers of insertions into the previous vocabularies can be computed
+  // once, and the overload that takes them gives the same results.
+  NumInsertionsIntoPreviousVocabularies numInsertionsBefore{insertionPositions};
+  EXPECT_EQ(numInsertionsBefore(VocabIndex::make(5)), 0);
+  EXPECT_EQ(numInsertionsBefore(VocabIndex::make(marker | 1)), 2);
+  size_t otherHint = 0;
+  for (uint64_t index : std::vector<uint64_t>{0, 5, marker, marker | 1, 2}) {
+    EXPECT_EQ(remapVocabId(V(index), insertionPositions, otherHint,
+                           numInsertionsBefore),
+              remapVocabId(V(index), insertionPositions));
+  }
 }
 
 // _____________________________________________________________________________
