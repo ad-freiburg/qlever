@@ -143,7 +143,9 @@ class FairScheduler : public std::enable_shared_from_this<FairScheduler>,
     // is locked.
     // The tasks that wait to be run.
     std::deque<Task> queue_;
-    // The number of tasks that currently run.
+    // The number of tasks that currently run. A task that waits for other work
+    // still counts, unless it has lent its slot to another task of this client
+    // (see `pollOne`).
     size_t numRunning_ = 0;
     // The run time (in seconds) that the tasks of this client received, plus
     // the time it is moved forward when it becomes active again (see
@@ -275,13 +277,13 @@ class FairScheduler : public std::enable_shared_from_this<FairScheduler>,
   // tasks that the calling thread currently runs don't count towards it,
   // because they are suspended while this function runs (see `HeldSlot`).
   //
-  // NOTE: The run time of such a task is only accounted to its own client, and
-  // not also to the client of the suspended task that the calling thread runs
-  // (if any). That task is charged for the time it has run so far before the
-  // next task is chosen, see `State::chargeSuspendedTasks`.
+  // NOTE 1: The run time of such a task is only accounted to its own client,
+  // and not also to the client of the suspended task that the calling thread
+  // runs (if any). That task is charged for the time it has run so far before
+  // the next task is chosen, see `State::chargeSuspendedTasks`.
   //
-  // NOTE: This (and `poller()`) must only be called if the underlying executor
-  // is pollable, otherwise an exception is thrown.
+  // NOTE 2: This (and `poller()`) must only be called if the underlying
+  // executor is pollable, otherwise an exception is thrown.
   size_t pollOne();
 
   // Return the `qlever::ContextPoller` that polls this scheduler via

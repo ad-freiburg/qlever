@@ -817,7 +817,7 @@ TEST(WaitOnExecutor, freshStackWarning) {
 }
 
 // Test that an exception is propagated from the new thread, and that the lock
-// is held afterwards.
+// of `waitOnExecutor` is held afterwards.
 TEST(WaitOnExecutor, freshStackException) {
   ThreadPool pool{1};
   auto throwing = []() { throw ad_utility::AbortException{"fresh"}; };
@@ -825,6 +825,29 @@ TEST(WaitOnExecutor, freshStackException) {
                                ::testing::HasSubstr("fresh"));
   // A thread that doesn't belong to a pool isn't counted.
   EXPECT_EQ(pool.numFreshStacks(), 0u);
+
+  // A `predicate` that throws in the new thread. The thread of the pool
+  // pretends to already have the maximal number of nested waits.
+  PollableExecutor executor{pool.get_executor()};
+  runOnExecutorAndWait(executor, [&executor]() {
+    std::mutex mutex;
+    std::condition_variable cv;
+    std::unique_lock lock{mutex};
+    auto predicate = [waitingThread = std::this_thread::get_id()]() {
+      if (std::this_thread::get_id() != waitingThread) {
+        throw std::runtime_error{"predicate"};
+      }
+      return false;
+    };
+    ad_utility::detail::pollingNestingDepth =
+        ad_utility::detail::maxPollingNestingDepth;
+    AD_EXPECT_THROW_WITH_MESSAGE(
+        ad_utility::waitOnExecutor(executor, lock, cv, predicate),
+        ::testing::HasSubstr("predicate"));
+    ad_utility::detail::pollingNestingDepth = 0;
+    EXPECT_TRUE(lock.owns_lock());
+  });
+  EXPECT_EQ(pool.numFreshStacks(), 1u);
 }
 
 // Test that the destructor of a `ThreadPool` without threads discards the

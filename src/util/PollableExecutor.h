@@ -111,7 +111,7 @@ ContextPoller getContextPollerIfPollable([[maybe_unused]] const E& executor) {
 // A type-erased executor the threads of which can wait for other work on the
 // same executor.
 //
-// NOTE: This is currently not used outside of its tests. The general executor
+// NOTE 1: This is currently not used outside of its tests. The general executor
 // type `qlever::Executor` (see `util/Executor.h`) is still an alias for
 // `ql::any_io_executor`, but is supposed to become an alias for this class.
 //
@@ -129,7 +129,7 @@ ContextPoller getContextPollerIfPollable([[maybe_unused]] const E& executor) {
 // posted to that executor without deadlocking: instead of blocking, it runs
 // other handlers until the work is done, see `util/WaitOnExecutor.h`.
 //
-// NOTE: The properties that are `require`d or `prefer`red don't change the
+// NOTE 2: The properties that are `require`d or `prefer`red don't change the
 // execution context, so the results of `require` and `prefer` are pollable
 // again. A default-constructed `PollableExecutor` is empty, polls nothing, and
 // is running in no thread.

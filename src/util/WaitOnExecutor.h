@@ -30,7 +30,7 @@
 // other ready handlers of the executor via `poll_one()` until the work is
 // done. Otherwise it blocks as usual.
 //
-// NOTE: The handlers that a waiting thread runs are arbitrary handlers of the
+// NOTE 1: The handlers that a waiting thread runs are arbitrary handlers of the
 // execution context, possibly long-running ones, and the waiting thread
 // returns only after the handler it currently runs is done, even if the work
 // it waits for was done earlier. Nested waits are fine (a handler that is run
@@ -54,7 +54,7 @@
 // each new thread is counted by `qlever::ThreadPool::numFreshStacks`, and the
 // count is part of the warning that `qlever::ThreadPool::runOnFreshStack` logs.
 //
-// NOTE: A wait on a `boost::asio::strand` (or any other executor that runs
+// NOTE 2: A wait on a `boost::asio::strand` (or any other executor that runs
 // its handlers one at a time) still deadlocks if it is called from a handler
 // of that same strand and waits for another handler of that strand: polling
 // runs the handlers of the underlying execution context, but the strand only
@@ -65,12 +65,12 @@
 // while it waits. For this, the `executor` that is passed to the functions
 // below has to be the limited executor, not the executor below it.
 //
-// NOTE: A handler that is run while waiting is nested in the waiting handler,
+// NOTE 3: A handler that is run while waiting is nested in the waiting handler,
 // which can only continue once the nested one is done. So a handler must not
 // wait for something that another handler will only do after a wait of its own
 // (e.g. for the release of a mutex that is held during the wait).
 //
-// NOTE: An exception that is thrown by a handler that runs while waiting
+// NOTE 4: An exception that is thrown by a handler that runs while waiting
 // terminates the program (the same as if it had been thrown on a thread of a
 // `qlever::ThreadPool`), because it is unrelated to the work that the
 // waiting thread waits for.
@@ -96,8 +96,8 @@ inline bool canNestAnotherWait() {
 }
 
 // Run at most one ready handler of the `executor` in the calling thread and
-// return the number of handlers that were run, see the NOTE on exceptions
-// above.
+// return the number of handlers that were run, see NOTE 4 at the top of this
+// file.
 inline size_t pollOneOrTerminate(const qlever::PollableExecutor& executor) {
   size_t numHandlers = 0;
   ++pollingNestingDepth;

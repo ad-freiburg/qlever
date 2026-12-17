@@ -59,7 +59,8 @@ class ThreadPoolExecutor;
 //    treats continuations like all other operations.
 //
 // NOTE: A pool with zero threads is allowed. Its handlers only run in the
-// threads that call `poll_one()` on one of its executors.
+// threads that call `poll_one()` on one of its executors. The handlers that
+// have not been run when such a pool is destroyed are discarded.
 class ThreadPool : public ad_utility::NoCopyNoMove {
  public:
   using executor_type =
@@ -127,12 +128,13 @@ class ThreadPool : public ad_utility::NoCopyNoMove {
   }
 
   // Unlike for a `boost::asio::thread_pool`, the handlers that have not been
-  // started yet are not discarded, but run by the threads of the pool before
-  // the destructor returns (see `join()`). Discarding them would be unsafe: a
-  // running handler might wait for one of them (see `util/WaitOnExecutor.h`),
-  // and could then never continue, because asio only destroys the discarded
-  // handlers (which would e.g. break the promise of a waited-for `std::future`)
-  // after all threads have finished. For the same reason, there is no `stop()`.
+  // started yet are not discarded, but run by the threads of the pool (if it
+  // has any) before the destructor returns (see `join()`). Discarding them
+  // would be unsafe: a running handler might wait for one of them (see
+  // `util/WaitOnExecutor.h`), and could then never continue, because asio only
+  // destroys the discarded handlers (which would e.g. break the promise of a
+  // waited-for `std::future`) after all threads have finished. For the same
+  // reason, there is no `stop()`.
   ~ThreadPool() { join(); }
 
   executor_type get_executor();
