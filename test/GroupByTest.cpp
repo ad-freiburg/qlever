@@ -106,6 +106,31 @@ TEST(GroupBy, getDescriptor) {
   ASSERT_EQ(groupBy.getDescriptor(), "GroupBy on ?a");
 }
 
+// Test that the cache key contains the columns of the group-by variables in the
+// input (and not in the result, where they are always the first columns).
+TEST(GroupBy, cacheKeyContainsInputColumnsOfGroupByVariables) {
+  auto* qec = getQec();
+  qec->getQueryTreeCache().clearAll();
+  // The same table (so the same cache key) with the variables in a different
+  // order, both sorted by `?a`.
+  auto makeInput = [qec](Variable first, Variable second,
+                         ColumnIndex sortedOn) {
+    return ad_utility::makeExecutionTree<ValuesForTesting>(
+        qec, makeIdTableFromVector({{1, 7}, {2, 7}}),
+        std::vector<std::optional<Variable>>{first, second}, false,
+        std::vector<ColumnIndex>{sortedOn});
+  };
+  auto inputA = makeInput(Variable{"?a"}, Variable{"?b"}, 0);
+  auto inputB = makeInput(Variable{"?b"}, Variable{"?a"}, 1);
+  ASSERT_EQ(inputA->getCacheKey(), inputB->getCacheKey());
+  GroupBy groupByA{qec, {Variable{"?a"}}, {}, inputA};
+  GroupBy groupByB{qec, {Variable{"?a"}}, {}, inputB};
+  EXPECT_NE(groupByA.getCacheKey(), groupByB.getCacheKey());
+  EXPECT_EQ(groupByA.getResult()->idTableView(),
+            makeIdTableFromVector({{1}, {2}}));
+  EXPECT_EQ(groupByB.getResult()->idTableView(), makeIdTableFromVector({{7}}));
+}
+
 // _____________________________________________________________________________
 TEST(GroupBy, clone) {
   auto expr =

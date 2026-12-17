@@ -379,8 +379,12 @@ qlm::string GroupByImpl::getCacheKeyImpl() const {
 
   qlm::ostringstream os{allocator()};
   os << (isImplicitGroupBy_ ? "IMPLICIT_GROUP_BY " : "GROUP_BY ");
+  // The columns of the group-by variables in the input, not in the result: In
+  // the result, the group-by variables are always the first columns, so with
+  // these, `GROUP BY ?a` and `GROUP BY ?b` over inputs with the same cache key
+  // (`?a <p> ?b` and `?b <p> ?a` are the same scan) would have the same key.
   for (const auto& var : _groupByVariables) {
-    os << varMap.at(var).columnIndex_ << ", ";
+    os << varMapInput.at(var).columnIndex_ << ", ";
   }
   for (const auto& alias : _aliases) {
     os << alias._expression.getCacheKey(varMapInput) << " AS "
