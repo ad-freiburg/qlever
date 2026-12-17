@@ -124,10 +124,12 @@ void splitFiltersWithFacts(qlm::vector<SparqlFilter>& filters) {
   for (auto& filter : filters) {
     auto conjuncts = filterFacts::canonicalize(filter.expression_);
     bool hasFact = ql::ranges::any_of(conjuncts, [](const auto& conjunct) {
-      return filterFacts::recognizeDistanceBound(conjunct).has_value();
+      return getSpatialJoinConfigForFilter(conjunct.expression_).has_value();
     });
 
-    // Split the FILTER only if one of its conjuncts is a fact.
+    // Split the FILTER only if one of its conjuncts can be rewritten to a
+    // `SpatialJoin` (a fact like a maximum distance, or a GeoSPARQL relation
+    // like `geof:sfIntersects`).
     //
     // NOTE: This is for efficiency, not for correctness. Splitting every
     // FILTER would also be correct (a FILTER holds iff all its conjuncts

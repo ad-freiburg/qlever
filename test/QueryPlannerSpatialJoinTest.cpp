@@ -1802,6 +1802,21 @@ TEST(QueryPlanner, SpatialJoinFromGeofRelationFilter) {
                          scan("?x", "<p>", "?y"), scan("?a", "<p>", "?b")));
   }
 
+  // A geo relation conjunct of a FILTER with `&&` (the other conjunct is
+  // applied as a FILTER on top)
+  h::expect(
+      "PREFIX geof: <http://www.opengis.net/def/function/geosparql/> "
+      "SELECT * WHERE {"
+      "?a <p> ?b ."
+      "?x <p> ?y ."
+      "FILTER(?x != ?a && geof:sfIntersects(?y, ?b))"
+      " }",
+      h::Filter("?x != ?a",
+                h::spatialJoinFilterSubstitute(
+                    -1, -1, V{"?y"}, V{"?b"}, std::nullopt,
+                    PayloadVariables::all(), algo, INTERSECTS, std::nullopt,
+                    scan("?x", "<p>", "?y"), scan("?a", "<p>", "?b"))));
+
   // Combination of two geo relation filters
   for (const auto& [a, b] : ::ranges::views::cartesian_product(
            geofFunctionNameAndSJType, geofFunctionNameAndSJType)) {
