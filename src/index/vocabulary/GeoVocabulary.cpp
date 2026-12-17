@@ -10,7 +10,6 @@
 
 #include "index/vocabulary/GeoVocabulary.h"
 
-#include <absl/strings/numbers.h>
 #include <spatialjoin/GeometryStore.h>
 #include <spatialjoin/WKTParse.h>
 
@@ -19,6 +18,7 @@
 #include <stdexcept>
 #include <vector>
 
+#include "backports/filesystem.h"
 #include "index/vocabulary/CompressedVocabulary.h"
 #include "index/vocabulary/VocabularyConstraints.h"
 #include "index/vocabulary/VocabularyInMemory.h"
@@ -125,6 +125,19 @@ void GeoVocabulary<V>::open(const std::string& filename) {
   }
   geoInfoVersion_ = versionOfFile;
 
+  // Use the geometry store if the index was built with it and its files exist.
+  //
+  // NOTE: Without `buildGeometryStore_`, the writers still write the files,
+  // but the store is empty.
+  auto prefix = getGeometryStorePrefix(filename);
+  geometryStorePrefix_ = std::nullopt;
+  if (buildGeometryStore_ &&
+      ql::ranges::all_of(geometryStoreTypes, [&prefix](std::string_view type) {
+        return ql::filesystem::exists(absl::StrCat(prefix, type));
+      })) {
+    geometryStorePrefix_ = std::move(prefix);
+  }
+
   endIndex_ = computeEndIndex();
 }
 
@@ -205,21 +218,10 @@ void GeoVocabulary<V>::addToGeometryStore(sj::GeometryStore& store,
 
 // ____________________________________________________________________________
 template <typename V>
-std::optional<uint64_t> GeoVocabulary<V>::positionOfGeometryStoreGid(
-    std::string_view gid) {
-  uint64_t position;
-  if (!ql::starts_with(gid, "v") ||
-      !absl::SimpleAtoi(gid.substr(1), &position)) {
-    return std::nullopt;
-  }
-  return position;
-}
-
-// ____________________________________________________________________________
-template <typename V>
 void GeoVocabulary<V>::close() {
   literals_.close();
   geoInfoFile_.close();
+  geometryStorePrefix_ = std::nullopt;
   endIndex_ = 0;
 }
 
