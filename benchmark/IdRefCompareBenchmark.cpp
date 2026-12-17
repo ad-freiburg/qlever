@@ -7,8 +7,8 @@
 // You may not use this file except in compliance with the Apache 2.0 License,
 // which can be found in the `LICENSE` file at the root of the QLever project.
 
-// Measure the comparisons (`operator<=>`, `operator==` and the operators
-// derived from them) and `isUndefined` of the elements of an `IdTable` column.
+// Measure the comparisons (`<=>`, `<`, `==` and the other operators) and
+// `isUndefined` of the elements of an `IdTable` column.
 // With the split layout these elements are proxies (`IdRef.h`), without it
 // plain `Id`s, so the same code measures both layouts.
 //
@@ -115,7 +115,7 @@ IdTable makeColumnWithUndefined(size_t n, std::mt19937_64& gen) {
   return table;
 }
 
-// Two elements of the column, `<` (via `operator<=>`).
+// Two elements of the column, `<` (via `isLess`, without `<=>`).
 AD_NO_INLINE size_t countLessNeighbours(const IdTable& table) {
   auto column = table.getColumn(0);
   size_t count = 0;
@@ -125,8 +125,8 @@ AD_NO_INLINE size_t countLessNeighbours(const IdTable& table) {
   return count;
 }
 
-// Two elements of the column with > 0, `<=>` itself (`ql::compareThreeWay` is
-// `<=>` in C++20 and also compiles with the C++17 backports).
+// Two elements of the column, `<=>` with `> 0`. `ql::compareThreeWay` is `<=>`
+// in C++20 and also compiles with the C++17 backports.
 AD_NO_INLINE size_t countGreaterInThreeWayNeighbours(const IdTable& table) {
   auto column = table.getColumn(0);
   size_t count = 0;
@@ -136,8 +136,7 @@ AD_NO_INLINE size_t countGreaterInThreeWayNeighbours(const IdTable& table) {
   return count;
 }
 
-// Two elements of the column with < 0, `<=>` itself (`ql::compareThreeWay` is
-// `<=>` in C++20 and also compiles with the C++17 backports).
+// Like `countGreaterInThreeWayNeighbours`, but with `< 0`.
 AD_NO_INLINE size_t countLessInThreeWayNeighbours(const IdTable& table) {
   auto column = table.getColumn(0);
   size_t count = 0;
@@ -147,8 +146,7 @@ AD_NO_INLINE size_t countLessInThreeWayNeighbours(const IdTable& table) {
   return count;
 }
 
-// Two elements of the column with == 0, `<=>` itself (`ql::compareThreeWay` is
-// `<=>` in C++20 and also compiles with the C++17 backports).
+// Like `countGreaterInThreeWayNeighbours`, but with `== 0`.
 AD_NO_INLINE size_t countEqualInThreeWayNeighbours(const IdTable& table) {
   auto column = table.getColumn(0);
   size_t count = 0;
@@ -184,7 +182,7 @@ AD_NO_INLINE bool equalNotInlined(const A& a, const B& b) {
   return a == b;
 }
 
-// The same call without a comparison, it only reads the datatypes. The
+// The same call without a comparison, which only reads the datatypes. The
 // difference to the two functions above is what the comparison costs.
 template <typename A, typename B>
 AD_NO_INLINE bool callOnlyNotInlined(const A& a, const B& b) {

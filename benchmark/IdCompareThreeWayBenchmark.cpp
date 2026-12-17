@@ -7,13 +7,13 @@
 // You may not use this file except in compliance with the Apache 2.0 License,
 // which can be found in the `LICENSE` file at the root of the QLever project.
 
-// Measure the comparison of `Id`s (`IdBase::compareThreeWay` and the operators
-// `<`, `<=`, `>`, `>=` and `==`) in the loops where it matters: the sort of an
-// `IdTable` by one or several columns, the zipper join and the galloping join
-// (all with the real functions of the engine), sorting a vector of `Id`s, the
-// plain comparison of two `Id`s, the comparison of neighbouring `Id`s from few
-// distinct values (where a branch on their equality is hard to predict), the
-// lexicographic comparison of triples via `std::tie` and via
+// Measure the comparison of `Id`s (`IdReadMixin::compareThreeWay` and the
+// operators `<`, `<=`, `>`, `>=` and `==`) in the loops where it matters: the
+// sort of an `IdTable` by one or several columns, the zipper join and the
+// galloping join (all with the real functions of the engine), sorting a vector
+// of `Id`s, the plain comparison of two `Id`s, the comparison of neighbouring
+// `Id`s from few distinct values (where a branch on their equality is hard to
+// predict), the lexicographic comparison of triples via `std::tie` and via
 // `ad_utility::tie`, comparisons where one `Id` is of type `LocalVocabIndex`
 // (the rare case), and the functions of `LocatedTriples.cpp` that compare
 // `Id`s.

@@ -43,8 +43,9 @@ TEST(LexicographicLess, agreesWithLexicographicalCompare) {
   }
 }
 
-// Test `lexicographicLess` for rows of `Id`s, including `Id`s of type
-// `LocalVocabIndex`, which are compared by their words and not by their bits.
+// Test that `lexicographicLess` compares rows of `Id`s correctly, also with
+// `Id`s of type `LocalVocabIndex`, which are compared by their words and not by
+// their bits, and for rows of different types.
 TEST(LexicographicLess, rowsOfIds) {
   // Two `LocalVocab`s, so that the same word gets `Id`s with different bits.
   auto getLocalVocabId = ad_utility::testing::makeGetLocalVocabId();

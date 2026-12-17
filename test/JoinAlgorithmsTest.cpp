@@ -1292,7 +1292,10 @@ TEST(JoinAlgorithms, SpecialOptionalJoinRowsWithoutPartnerBetweenParts) {
   }
 }
 
-// Test the equality that the join algorithms derive from their `lessThan`.
+// Test that the equality that the join algorithms derive from their `lessThan`
+// is correct for `Id`s, for rows of `Id`s (both also with `Id`s of type
+// `LocalVocabIndex` that are equal, but have different bits), and for other
+// elements and comparators.
 TEST(JoinAlgorithms, makeEqualityFromLessThan) {
   using joinAlgorithms::detail::makeEqualityFromLessThan;
   // Two `LocalVocab`s, so that the same word gets `Id`s with different bits.
@@ -1342,9 +1345,12 @@ TEST(JoinAlgorithms, makeEqualityFromLessThan) {
   EXPECT_FALSE(eqInts(3, 13));
 }
 
-// Test which types count as a row of `Id`s for `makeEqualityFromLessThan`. The
-// checks run at runtime and not in a `static_assert`, because the coverage tool
-// does not count a call at compile time.
+// Test that `isRowOfIds` is true for the rows of an `IdTable`, its views, and
+// other ranges of `Id`s, and false for a single `Id` and for ranges of other
+// elements.
+//
+// NOTE: The checks run at runtime and not in a `static_assert`, because the
+// coverage tool does not count a call at compile time.
 TEST(JoinAlgorithms, isRowOfIds) {
   using joinAlgorithms::detail::isRowOfIds;
   // The rows that the join algorithms get from an `IdTable` or its views.

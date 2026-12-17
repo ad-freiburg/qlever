@@ -166,9 +166,9 @@ TEST(IdRefTest, orderingOperatorsAgreeWithId) {
   }
 }
 
-// Test the comparisons of proxies of an `Id` of type `LocalVocabIndex`. They
-// take the rare path of `Id` (`compareThreeWayWithLocalVocab`), which compares
-// the words and not the bits.
+// Test that the comparisons of proxies of an `Id` of type `LocalVocabIndex`
+// compare the words and not the bits, for a proxy and an `Id` and for two
+// proxies. They take the rare path of `Id` (`compareThreeWayWithLocalVocab`).
 TEST(IdRefTest, comparisonWithLocalVocabIndex) {
   using namespace ad_utility::testing;
   const auto* qec = getQec();

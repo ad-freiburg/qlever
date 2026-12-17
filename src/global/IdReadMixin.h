@@ -395,10 +395,11 @@ class IdReadMixin {
  private:
   // The comparison where at least one of `a` and `b` is a `LocalVocabIndex`.
   // Two `IdType`s go directly to `compareThreeWayWithLocalVocab` of `IdBase`.
-  // For a reference only the bits are passed, and the `IdType`s are built in
-  // `compareBitsWithLocalVocab` below, so that the inlined callers need no
-  // stack (with an `Id` on the stack, GCC adds a stack protector to every
-  // comparison).
+  // For a reference, only the bits are passed, and the `IdType`s are built in
+  // `compareBitsWithLocalVocab` below.
+  //
+  // NOTE: This way, the inlined callers need no stack. With an `Id` on the
+  // stack, GCC adds a stack protector to every comparison.
   template <typename A, typename B>
   AD_ALWAYS_INLINE static QL_CONSTEXPR ql::strong_ordering
   compareWithLocalVocab(const A& a, const B& b) {
@@ -410,8 +411,11 @@ class IdReadMixin {
     }
   }
 
-  // A template only because `IdType` (and with it its `DatatypeType`) is still
-  // incomplete where this class is instantiated.
+  // Build the two `IdType`s from their bits and compare them via
+  // `compareThreeWayWithLocalVocab` of `IdBase`.
+  //
+  // NOTE: This is a template only because `IdType` (and with it its
+  // `DatatypeType`) is still incomplete where this class is instantiated.
   template <typename DatatypeType>
   AD_NO_INLINE static QL_CONSTEXPR ql::strong_ordering
   compareBitsWithLocalVocab(DatatypeType typeA, PayloadType payloadA,

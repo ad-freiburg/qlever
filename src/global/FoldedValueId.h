@@ -165,9 +165,11 @@ class ValueId : public qlever::IdBase<ValueId, uint64_t, uint64_t, uint8_t> {
   }
 
   // Return true iff `a` is smaller than `b`, consistently with
-  // `compareBitwiseImpl` above. This is a single comparison without a branch,
-  // while `compareBitwiseImpl(a, b) < 0` is compiled by GCC into a branch on
-  // the equality of the bits.
+  // `compareBitwiseImpl` above.
+  //
+  // NOTE: This is a single comparison without a branch, while
+  // `compareBitwiseImpl(a, b) < 0` is compiled by GCC into a branch on the
+  // equality of the bits.
   template <typename A, typename B>
   [[nodiscard]] AD_ALWAYS_INLINE static constexpr bool lessBitwiseImpl(
       const A& a, const B& b) {

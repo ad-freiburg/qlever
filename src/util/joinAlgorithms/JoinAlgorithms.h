@@ -86,10 +86,11 @@ constexpr bool isRowOfIds() {
 // the `lessThan` by which the inputs of a join are sorted, so two elements are
 // equal iff neither is smaller than the other. For the comparators of the
 // engine (`<` on `Id`s and the lexicographic `<` on rows of `Id`s), this is
-// done via `operator==` of the `Id`s, otherwise via `lessThan`. Comparing two
-// `Id`s via `operator==` is cheaper than calling `<` twice, which needs two
-// comparisons and two branches (GCC only merges them into one comparison if
-// `<` is derived from `operator<=>`).
+// done via `operator==` of the `Id`s, otherwise via `lessThan`.
+//
+// NOTE: Comparing two `Id`s via `operator==` is cheaper than calling `<` twice,
+// which needs two comparisons and two branches. GCC only merges them into one
+// comparison if `<` is derived from `operator<=>`.
 template <typename LessThan>
 auto makeEqualityFromLessThan(const LessThan& lessThan) {
   return [&lessThan](const auto& a, const auto& b) -> bool {
