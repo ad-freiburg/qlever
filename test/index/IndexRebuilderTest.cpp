@@ -491,10 +491,12 @@ TEST(IndexRebuilder, readIndexAndRemap) {
       ADDITIONAL_COLUMN_GRAPH_ID, ADDITIONAL_COLUMN_INDEX_SUBJECT_PATTERN,
       ADDITIONAL_COLUMN_INDEX_OBJECT_PATTERN};
 
-  auto range = readIndexAndRemap(
-      permutation, blockMetadataRanges, state, localVocabMapping,
-      insertionPositions, blankNodeBlocks, minBlankNodeIndex,
-      cancellationHandle, additionalColumns, executor());
+  RemappingContext context{
+      state,           localVocabMapping, insertionPositions,
+      blankNodeBlocks, minBlankNodeIndex, cancellationHandle,
+      executor()};
+  auto range = context.readIndexAndRemap(permutation, blockMetadataRanges,
+                                         additionalColumns);
 
   std::vector<IdTableStatic<0>> idTables = ::ranges::to<std::vector>(
       ql::views::transform(range, ad_utility::staticCast<IdTableStatic<0>&&>));
@@ -593,11 +595,12 @@ TEST(IndexRebuilder, createPermutationWriterTask) {
   ad_utility::HashMap<Id::T, Id> localVocabMapping;
   std::vector<VocabIndex> insertionPositions;
   std::vector<uint64_t> blankNodeBlocks;
+  RemappingContext context{
+      state, localVocabMapping,  insertionPositions, blankNodeBlocks,
+      1,     cancellationHandle, executor()};
   auto task = createPermutationWriterTask(
       newIndex, index.getImpl().getPermutation(Permutation::Enum::PSO),
-      index.getImpl().getPermutation(Permutation::Enum::POS), false, state,
-      localVocabMapping, insertionPositions, blankNodeBlocks, 1,
-      cancellationHandle, executor());
+      index.getImpl().getPermutation(Permutation::Enum::POS), false, context);
 
   // Assert nothing has happened yet
   for (std::string_view suffix : suffixes) {
@@ -753,10 +756,10 @@ TEST(IndexRebuilder, materializeToIndex) {
       EXPECT_EQ(newIndex.numDistinctPredicates().normal, 3);
       EXPECT_EQ(newIndex.numDistinctPredicates().internal, usePatterns ? 1 : 0);
       if (newIndex.loadAllPermutations()) {
-        EXPECT_EQ(newIndex.numDistinctSubjects().normal, 4);
-        EXPECT_EQ(newIndex.numDistinctSubjects().internal, 0);
-        EXPECT_EQ(newIndex.numDistinctObjects().normal, 4);
-        EXPECT_EQ(newIndex.numDistinctObjects().internal, 0);
+        EXPECT_EQ(newIndex.numDistinctSubjects().value().normal, 4);
+        EXPECT_EQ(newIndex.numDistinctSubjects().value().internal, 0);
+        EXPECT_EQ(newIndex.numDistinctObjects().value().normal, 4);
+        EXPECT_EQ(newIndex.numDistinctObjects().value().internal, 0);
       }
       // The patterns are copied from the old index, and so are their
       // statistics.
