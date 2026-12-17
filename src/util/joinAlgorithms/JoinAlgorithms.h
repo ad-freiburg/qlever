@@ -82,6 +82,18 @@ constexpr bool isRowOfIds() {
   }
 }
 
+// True iff `LessThan` is the `<` of the engine on single elements.
+template <typename LessThan>
+constexpr bool isLess = ad_utility::isSimilar<LessThan, std::less<>> ||
+                        ad_utility::isSimilar<LessThan, ql::ranges::less>;
+
+// True iff `LessThan` is the lexicographic `<` of the engine on rows.
+template <typename LessThan>
+constexpr bool isLexicographicLess =
+    ad_utility::isSimilar<LessThan, ad_utility::LexicographicLess> ||
+    ad_utility::isSimilar<LessThan,
+                          decltype(ql::ranges::lexicographical_compare)>;
+
 // Return a function that checks two elements for equality, consistently with
 // the `lessThan` by which the inputs of a join are sorted, so two elements are
 // equal iff neither is smaller than the other. For the comparators of the
@@ -96,15 +108,9 @@ auto makeEqualityFromLessThan(const LessThan& lessThan) {
   return [&lessThan](const auto& a, const auto& b) -> bool {
     using A = std::decay_t<decltype(a)>;
     using B = std::decay_t<decltype(b)>;
-    constexpr bool isLess = ad_utility::isSimilar<LessThan, std::less<>> ||
-                            ad_utility::isSimilar<LessThan, ql::ranges::less>;
-    constexpr bool isLexicographicLess =
-        ad_utility::isSimilar<LessThan, ad_utility::LexicographicLess> ||
-        ad_utility::isSimilar<LessThan,
-                              decltype(ql::ranges::lexicographical_compare)>;
-    if constexpr (isLess && isIdLike<A> && isIdLike<B>) {
+    if constexpr (isLess<LessThan> && isIdLike<A> && isIdLike<B>) {
       return a == b;
-    } else if constexpr (isLexicographicLess && isRowOfIds<A>() &&
+    } else if constexpr (isLexicographicLess<LessThan> && isRowOfIds<A>() &&
                          isRowOfIds<B>()) {
       return ql::ranges::equal(a, b);
     } else {
