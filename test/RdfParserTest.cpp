@@ -54,6 +54,7 @@ using NQuadCtreParser = RdfStringParser<NQuadParser<TokenizerCtre>>;
 
 namespace {
 auto lit = ad_utility::testing::tripleComponentLiteral;
+auto bn = ad_utility::testing::blankNode;
 auto iri = [](std::string_view s) {
   return TripleComponent::Iri::fromIriref(s);
 };
@@ -253,7 +254,61 @@ TEST(RdfParserTest, prefixedName) {
     ASSERT_THROW(p.prefixedName(), ad_utility::Exception);
     p.setInputStream(R"(wd:esc\)");
     ASSERT_THROW(p.prefixedName(), CtreParser::ParseException);
+
+    // A local name must not end with an unescaped `.`, a trailing `.` ends the
+    // statement instead. A `.` inside the local name is kept.
+    p.setInputStream("wd:Q42. <y>");
+    ASSERT_TRUE(p.prefixedName());
+    ASSERT_EQ(p.lastParseResult_, iri("<www.wikidata.org/Q42>"));
+    ASSERT_EQ(p.getPosition(), 6u);
+    p.setInputStream("wd:a.b.c..");
+    ASSERT_TRUE(p.prefixedName());
+    ASSERT_EQ(p.lastParseResult_, iri("<www.wikidata.org/a.b.c>"));
+    ASSERT_EQ(p.getPosition(), 8u);
+    p.setInputStream(R"(wd:a\.)");
+    ASSERT_TRUE(p.prefixedName());
+    ASSERT_EQ(p.lastParseResult_, iri("<www.wikidata.org/a.>"));
+    ASSERT_EQ(p.getPosition(), 6u);
+    p.setInputStream(R"(wd:a\..)");
+    ASSERT_TRUE(p.prefixedName());
+    ASSERT_EQ(p.lastParseResult_, iri("<www.wikidata.org/a.>"));
+    ASSERT_EQ(p.getPosition(), 6u);
+
+    // Unescaped dots alone never form a local name, but an escaped one does.
+    for (std::string_view input : {"wd:.", "wd:...", "wd:. <y>", "wd:.;"}) {
+      p.setInputStream(input);
+      ASSERT_TRUE(p.prefixedName());
+      ASSERT_EQ(p.lastParseResult_, iri("<www.wikidata.org/>"));
+      ASSERT_EQ(p.getPosition(), 3u);
+    }
+    p.setInputStream(R"(wd:\..)");
+    ASSERT_TRUE(p.prefixedName());
+    ASSERT_EQ(p.lastParseResult_, iri("<www.wikidata.org/.>"));
+    ASSERT_EQ(p.getPosition(), 5u);
   }
+}
+
+// Test that a `.` directly after a prefixed name in object position ends the
+// statement, for both the standard-compliant and the relaxed parser.
+TEST(RdfParserTest, dotDirectlyAfterPrefixedName) {
+  // Two statements without whitespace before the final `.`, the second with a
+  // `.` inside the local name of the object.
+  std::string input =
+      "@prefix ex: <http://x/> .\n"
+      "ex:a ex:b ex:c.\n"
+      "ex:d ex:e ex:f.g.";
+  auto defaultGraph = qlever::specialIds().at(DEFAULT_GRAPH_IRI);
+  auto expected = ::testing::ElementsAre(
+      TurtleTriple{iri("<http://x/a>"), iri("<http://x/b>"),
+                   iri("<http://x/c>"), defaultGraph},
+      TurtleTriple{iri("<http://x/d>"), iri("<http://x/e>"),
+                   iri("<http://x/f.g>"), defaultGraph});
+
+  // Both parsers yield the same two triples.
+  Re2Parser re2Parser{encodedIriManager()};
+  EXPECT_THAT(parseAllTriples(re2Parser, input), expected);
+  CtreParser ctreParser{encodedIriManager()};
+  EXPECT_THAT(parseAllTriples(ctreParser, input), expected);
 }
 
 TEST(RdfParserTest, prefixID) {
@@ -413,12 +468,12 @@ TEST(RdfParserTest, blankNode) {
   auto runCommonTests = [](const auto& checker) {
     // Labeled blank nodes include the blankNodePrefix (4) to ensure uniqueness
     // across different input files.
-    checker(" _:blank1", "_:u_4_blank1", 9);
-    checker(" _:blank1 someRemainder", "_:u_4_blank1", 9);
-    auto p = checker("  _:blank2 someOtherStuff", "_:u_4_blank2", 10);
+    checker(" _:blank1", bn("_:u_4_blank1"), 9);
+    checker(" _:blank1 someRemainder", bn("_:u_4_blank1"), 9);
+    auto p = checker("  _:blank2 someOtherStuff", bn("_:u_4_blank2"), 10);
     ASSERT_EQ(p.numBlankNodes_, 0u);
     // anonymous blank node
-    p = checker(" [    \n\t  ]", "_:g_4_0", 11u);
+    p = checker(" [    \n\t  ]", bn("_:g_4_0"), 11u);
     ASSERT_EQ(p.numBlankNodes_, 1u);
   };
   auto checkRe2 = checkParseResult<Re2Parser, &Re2Parser::blankNode, 4>;
@@ -439,12 +494,12 @@ TEST(RdfParserTest, blankNodesUniqueAcrossFiles) {
 
   // Same label "_:x" but different parser prefixes should yield different
   // blank node identifiers.
-  checkRe2Prefix3(" _:x", "_:u_3_x", 4);
-  checkRe2Prefix7(" _:x", "_:u_7_x", 4);
+  checkRe2Prefix3(" _:x", bn("_:u_3_x"), 4);
+  checkRe2Prefix7(" _:x", bn("_:u_7_x"), 4);
 
   // Anonymous blank nodes should also be unique across parsers.
-  checkRe2Prefix3(" []", "_:g_3_0", 3);
-  checkRe2Prefix7(" []", "_:g_7_0", 3);
+  checkRe2Prefix3(" []", bn("_:g_3_0"), 3);
+  checkRe2Prefix7(" []", bn("_:g_7_0"), 3);
 }
 
 TEST(RdfParserTest, blankNodePropertyList) {
@@ -453,9 +508,9 @@ TEST(RdfParserTest, blankNodePropertyList) {
     p.activePredicate_ = iri("<p1>");
 
     string blankNodeL = "[<p2> <ob2>; <p3> <ob3>]";
-    std::vector<TurtleTriple> exp = {{"_:g_5_0", iri("<p2>"), iri("<ob2>")},
-                                     {"_:g_5_0", iri("<p3>"), iri("<ob3>")},
-                                     {iri("<s>"), iri("<p1>"), "_:g_5_0"}};
+    std::vector<TurtleTriple> exp = {{bn("_:g_5_0"), iri("<p2>"), iri("<ob2>")},
+                                     {bn("_:g_5_0"), iri("<p3>"), iri("<ob3>")},
+                                     {iri("<s>"), iri("<p1>"), bn("_:g_5_0")}};
     p.setInputStream(blankNodeL);
     p.setBlankNodePrefixOnlyForTesting(5);
     ASSERT_TRUE(p.object());
@@ -463,11 +518,11 @@ TEST(RdfParserTest, blankNodePropertyList) {
     ASSERT_EQ(p.getPosition(), blankNodeL.size());
 
     blankNodeL = "[\n\tp:p2 p:ob2 ;\n\tp:p3 p:ob3\n]";
-    exp = {{"_:g_5_1", iri("<http://example.org/p2>"),
+    exp = {{bn("_:g_5_1"), iri("<http://example.org/p2>"),
             iri("<http://example.org/ob2>")},
-           {"_:g_5_1", iri("<http://example.org/p3>"),
+           {bn("_:g_5_1"), iri("<http://example.org/p3>"),
             iri("<http://example.org/ob3>")},
-           {iri("<s>"), iri("<p1>"), "_:g_5_1"}};
+           {iri("<s>"), iri("<p1>"), bn("_:g_5_1")}};
     p.prefixMap()["p"] = iri("<http://example.org/>");
     p.triples_.clear();
     p.setInputStream(blankNodeL);
@@ -485,9 +540,10 @@ TEST(RdfParserTest, blankNodePropertyList) {
 
   auto testPropertyListAsSubject = [](auto p) {
     string blankNodeL = "[<p2> <ob2>; <p3> <ob3>] <p1> <ob1>";
-    std::vector<TurtleTriple> exp = {{"_:g_5_0", iri("<p2>"), iri("<ob2>")},
-                                     {"_:g_5_0", iri("<p3>"), iri("<ob3>")},
-                                     {"_:g_5_0", iri("<p1>"), iri("<ob1>")}};
+    std::vector<TurtleTriple> exp = {
+        {bn("_:g_5_0"), iri("<p2>"), iri("<ob2>")},
+        {bn("_:g_5_0"), iri("<p3>"), iri("<ob3>")},
+        {bn("_:g_5_0"), iri("<p1>"), iri("<ob1>")}};
     p.setInputStream(blankNodeL);
     p.setBlankNodePrefixOnlyForTesting(5);
     ASSERT_TRUE(p.triples());
@@ -558,9 +614,9 @@ TEST(RdfParserTest, object) {
     string blank = "_:someblank";
     p.setInputStream(blank);
     ASSERT_TRUE(p.object());
-    ASSERT_EQ(p.lastParseResult_, "_:u_99_someblank");
+    ASSERT_EQ(p.lastParseResult_, bn("_:u_99_someblank"));
 
-    exp = TurtleTriple{sub, pred, "_:u_99_someblank"};
+    exp = TurtleTriple{sub, pred, bn("_:u_99_someblank")};
     ASSERT_EQ(p.triples_.back(), exp);
   };
   runCommonTests(re2Parser());
@@ -937,13 +993,13 @@ TEST(RdfParserTest, collection) {
 
     checker("()", nil);
 
-    checker("(42 <alpha> \"me\")", TC{"_:g_22_0"}, {},
-            std::vector<TT>{{"_:g_22_0", first, 42},
-                            {"_:g_22_0", rest, "_:g_22_1"},
-                            {"_:g_22_1", first, iri("<alpha>")},
-                            {"_:g_22_1", rest, "_:g_22_2"},
-                            {"_:g_22_2", first, lit("\"me\"")},
-                            {"_:g_22_2", rest, nil}});
+    checker("(42 <alpha> \"me\")", TC{bn("_:g_22_0")}, {},
+            std::vector<TT>{{bn("_:g_22_0"), first, 42},
+                            {bn("_:g_22_0"), rest, bn("_:g_22_1")},
+                            {bn("_:g_22_1"), first, iri("<alpha>")},
+                            {bn("_:g_22_1"), rest, bn("_:g_22_2")},
+                            {bn("_:g_22_2"), first, lit("\"me\"")},
+                            {bn("_:g_22_2"), rest, nil}});
   };
   runCommonTests(checkParseResult<Re2Parser, &Re2Parser::collection, 22>);
   runCommonTests(checkParseResult<CtreParser, &CtreParser::collection, 22>);
@@ -956,10 +1012,10 @@ TEST(RdfParserTest, collection) {
 
     string collection = "(p:a p:b)";
     std::vector<TurtleTriple> exp = {
-        {"_:g_22_0", first, iri("<http://example.org/a>")},
-        {"_:g_22_0", rest, "_:g_22_1"},
-        {"_:g_22_1", first, iri("<http://example.org/b>")},
-        {"_:g_22_1", rest, nil}};
+        {bn("_:g_22_0"), first, iri("<http://example.org/a>")},
+        {bn("_:g_22_0"), rest, bn("_:g_22_1")},
+        {bn("_:g_22_1"), first, iri("<http://example.org/b>")},
+        {bn("_:g_22_1"), rest, nil}};
     p.setInputStream(collection);
     p.setBlankNodePrefixOnlyForTesting(22);
     ASSERT_TRUE(p.collection());
@@ -1015,6 +1071,56 @@ TEST(RdfParserTest, iriref) {
     ASSERT_FALSE(parser.iriref());
   };
   // Run tests for both parsers and reset std::cout.
+  runTestsForParser(re2Parser());
+  runTestsForParser(ctreParser());
+}
+
+// Test the parsing of IRI references in the presence of a base IRI.
+TEST(RdfParserTest, irirefWithBase) {
+  auto runTestsForParser = [](auto parser) {
+    auto parse = [&parser](std::string input) {
+      parser.setInputStream(absl::StrCat("@base <http://ex/> . ", input));
+      EXPECT_TRUE(parser.base());
+      EXPECT_TRUE(parser.iriref());
+      return parser.lastParseResult_.getIri().toStringRepresentation();
+    };
+    EXPECT_EQ(parse("<a>"), "<http://ex/a>");
+    EXPECT_EQ(parse("<../a/./b>"), "<http://ex/a/b>");
+    EXPECT_EQ(parse("<http://other/a>"), "<http://other/a>");
+    // Non-ASCII characters are allowed in IRIs (regression test for #3885).
+    EXPECT_EQ(parse("<escé>"), "<http://ex/escé>");
+    EXPECT_EQ(parse("<http://ex/escé>"), "<http://ex/escé>");
+    EXPECT_EQ(parse(R"(<esc\u00E9>)"), "<http://ex/escé>");
+    // IRI references that are not valid according to RFC 3987 are resolved
+    // leniently, the invalid parts are kept as they are.
+    EXPECT_EQ(parse(R"(<a\u0020b>)"), "<http://ex/a b>");
+    EXPECT_EQ(parse("<a%zz>"), "<http://ex/a%zz>");
+    EXPECT_EQ(parse("<http://[x/../y>"), "<http://[x/y>");
+
+    // A base IRI must be absolute, but it doesn't have to be valid.
+    for (std::string input : {"@base <relative> .", "@base <//ex/a> ."}) {
+      parser.baseIri().reset();
+      parser.setInputStream(input);
+      AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
+          parser.base(), ::testing::HasSubstr("not an absolute IRI"),
+          TurtleParser<Tokenizer>::ParseException);
+    }
+    parser.baseIri().reset();
+    parser.setInputStream(R"(@base <http://ex/\u0020/> . <a>)");
+    EXPECT_TRUE(parser.base());
+    EXPECT_TRUE(parser.iriref());
+    EXPECT_EQ(parser.lastParseResult_.getIri().toStringRepresentation(),
+              "<http://ex/ /a>");
+
+    // A relative base IRI is resolved against the previous one.
+    parser.baseIri().reset();
+    parser.setInputStream("@base <http://ex/a/> . @base <b/> . <c>");
+    EXPECT_TRUE(parser.base());
+    EXPECT_TRUE(parser.base());
+    EXPECT_TRUE(parser.iriref());
+    EXPECT_EQ(parser.lastParseResult_.getIri().toStringRepresentation(),
+              "<http://ex/a/b/c>");
+  };
   runTestsForParser(re2Parser());
   runTestsForParser(ctreParser());
 }
@@ -1983,10 +2089,10 @@ TEST(RdfParserTest, nQuadParser) {
         qlever::specialIds().at(std::string{DEFAULT_GRAPH_IRI});
     // Blank node labels include the parser prefix (42) for cross-file
     // uniqueness.
-    expected.emplace_back(iri("<x2>"), iri("<y2>"), "_:u_42_blank",
+    expected.emplace_back(iri("<x2>"), iri("<y2>"), bn("_:u_42_blank"),
                           internalGraphId);
     expected.emplace_back(iri("<x2>"), iri("<y2>"), lit("literal"),
-                          "_:u_42_blank2");
+                          bn("_:u_42_blank2"));
     EXPECT_THAT(triples, ::testing::ElementsAreArray(expected));
 
     auto expectParsingFails = [](const std::string& input,
@@ -2782,8 +2888,8 @@ TEST(RdfParserTest, parseTriplesObject) {
               isTC(Iri("<http://www.w3.org/1999/02/22-rdf-syntax-ns#nil>")));
   // Not a single object
   EXPECT_ANY_THROW(Parser::parseTripleObject("( <a> )"));
-  expectParse("[ ]", AD_PROPERTY(TripleComponent, isString, IsTrue()));
-  expectParse("_:bar", AD_PROPERTY(TripleComponent, isString, IsTrue()));
+  expectParse("[ ]", AD_PROPERTY(TripleComponent, isBlankNode, IsTrue()));
+  expectParse("_:bar", AD_PROPERTY(TripleComponent, isBlankNode, IsTrue()));
   // Not a single object
   EXPECT_ANY_THROW(Parser::parseTripleObject("[ a <bar> ]"));
 }
@@ -3032,12 +3138,13 @@ TEST(RdfParserTest, recursiveTripleTermContents) {
             "<blank> <relation> <<( _:b <p> _:b )>> ."),
         ::testing::ElementsAre(
             IsRdfTriple(iri("<outer>"), iri("<relation>"),
-                        IsTripleTerm("_:u_42_b", iri("<p>"),
+                        IsTripleTerm(bn("_:u_42_b"), iri("<p>"),
                                      IsTripleTerm(iri("<s>"), iri("<q>"),
                                                   lit("hello", "@en")))),
             IsRdfTriple(iri("<next>"), iri("<r>"), iri("<o>")),
-            IsRdfTriple(iri("<blank>"), iri("<relation>"),
-                        IsTripleTerm("_:u_42_b", iri("<p>"), "_:u_42_b"))));
+            IsRdfTriple(
+                iri("<blank>"), iri("<relation>"),
+                IsTripleTerm(bn("_:u_42_b"), iri("<p>"), bn("_:u_42_b")))));
   };
   run(Re2Parser{encodedIriManager()});
   run(CtreParser{encodedIriManager()});
@@ -3065,15 +3172,16 @@ TEST(RdfParserTest, turtleTripleTermContents) {
             IsRdfTriple(
                 outer, p,
                 IsTripleTerm(
-                    "_:g_42_0",
+                    bn("_:g_42_0"),
                     iri("<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>"),
                     int64_t{42})),
             IsRdfTriple(outer, p,
                         IsTripleTerm(iri("<http://example.org/relative>"),
                                      iri("<http://example.org/q>"), true)),
-            IsRdfTriple(outer, p,
-                        IsTripleTerm("_:u_42_b", iri("<http://example.org/q>"),
-                                     "_:u_42_b")),
+            IsRdfTriple(
+                outer, p,
+                IsTripleTerm(bn("_:u_42_b"), iri("<http://example.org/q>"),
+                             bn("_:u_42_b"))),
             IsRdfTriple(outer, next,
                         IsTripleTerm(iri("<http://example.org/s>"), p,
                                      iri("<http://example.org/o>")))));
@@ -3222,7 +3330,7 @@ TEST(RdfParserTest, nQuadTripleTermRestrictions) {
     parser.setBlankNodePrefixOnlyForTesting(42);
     EXPECT_THAT(parseAllTriples(parser, "_:subject <p> <<( <s> <p> <o> )>> ."),
                 ::testing::ElementsAre(IsRdfTriple(
-                    "_:u_42_subject", iri("<p>"),
+                    bn("_:u_42_subject"), iri("<p>"),
                     IsTripleTerm(iri("<s>"), iri("<p>"), iri("<o>")))));
     expectParseFailure(
         parser, "<s> <p> <o> <<( <s> <p> <o> )>> .",

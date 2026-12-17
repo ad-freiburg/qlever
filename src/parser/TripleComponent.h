@@ -17,6 +17,7 @@
 #include "global/Id.h"
 #include "global/SpecialIds.h"
 #include "parser/ParsedTripleTerm.h"
+#include "parser/data/BlankNode.h"
 #include "rdfTypes/LiteralOrIri.h"
 #include "rdfTypes/RdfEscaping.h"
 #include "rdfTypes/Variable.h"
@@ -45,6 +46,10 @@ class TripleComponent {
   using Literal = ad_utility::triple_component::Literal;
   using Iri = ad_utility::triple_component::Iri;
   using TripleTerm = ParsedTripleTerm;
+  // A blank node from an RDF document. Blank nodes in SPARQL queries and
+  // updates never become a `BlankNode` here, they are turned into (internal)
+  // variables by the SPARQL parser.
+  using BlankNode = ::BlankNode;
   // Own class for the UNDEF value.
   struct UNDEF {
     // Default equality operator.
@@ -59,9 +64,9 @@ class TripleComponent {
 
  private:
   // The underlying variant type.
-  using Variant =
-      std::variant<Id, std::string, double, int64_t, bool, UNDEF, Variable,
-                   Literal, Iri, DateYearOrDuration, GeoPoint, TripleTerm>;
+  using Variant = std::variant<Id, std::string, double, int64_t, bool, UNDEF,
+                               Variable, Literal, Iri, BlankNode,
+                               DateYearOrDuration, GeoPoint, TripleTerm>;
   Variant _variant;
 
  public:
@@ -190,6 +195,13 @@ class TripleComponent {
 
   bool isUndef() const { return std::holds_alternative<UNDEF>(_variant); }
 
+  bool isBlankNode() const {
+    return std::holds_alternative<BlankNode>(_variant);
+  }
+  const BlankNode& getBlankNode() const {
+    return std::get<BlankNode>(_variant);
+  }
+
   /// Access the value. If one of those methods is called but the variant
   /// doesn't hold the correct type, an exception is thrown.
   [[nodiscard]] const std::string& getString() const {
@@ -253,12 +265,11 @@ class TripleComponent {
   // was also used for variables and literals, which now have their
   // own alternative. This function checks that a stored `std::string` does not
   // store a literal or a variable.
-  // TODO<joka921> In most parts of the code, the `std::string` case only stores
-  // IRIs and blank nodes. It would be desirable to check that we are indeed in
-  // one of these cases. However, the `TurtleParser` currently uses a
-  // `TripleComponent` to store literals like `true`, `false`, `12.3` etc. in a
-  // TripleComponent as an intermediate step. Change the turtle parser to make
-  // these cases unnecessary.
+  // TODO<joka921, RobinTF> The `std::string` case is now only used by the
+  // `TurtleParser`, which stores the raw text of a token (for example `12.3`,
+  // `@en`, or `ex:`) in a `TripleComponent` as an intermediate step. Change the
+  // turtle parser to make this unnecessary and then remove the `std::string`
+  // alternative.
   void checkThatStringIsValid() {
     if (isString()) {
       const auto& s = getString();

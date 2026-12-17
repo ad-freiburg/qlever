@@ -465,10 +465,12 @@ TEST(IndexRebuilder, readIndexAndRemap) {
       ADDITIONAL_COLUMN_GRAPH_ID, ADDITIONAL_COLUMN_INDEX_SUBJECT_PATTERN,
       ADDITIONAL_COLUMN_INDEX_OBJECT_PATTERN};
 
-  auto range = readIndexAndRemap(
-      permutation, blockMetadataRanges, state, localVocabMapping,
-      insertionPositions, blankNodeBlocks, minBlankNodeIndex,
-      cancellationHandle, additionalColumns, executor());
+  RemappingContext context{
+      state,           localVocabMapping, insertionPositions,
+      blankNodeBlocks, minBlankNodeIndex, cancellationHandle,
+      executor()};
+  auto range = context.readIndexAndRemap(permutation, blockMetadataRanges,
+                                         additionalColumns);
 
   std::vector<IdTableStatic<0>> idTables = ::ranges::to<std::vector>(
       ql::views::transform(range, ad_utility::staticCast<IdTableStatic<0>&&>));
@@ -567,11 +569,12 @@ TEST(IndexRebuilder, createPermutationWriterTask) {
   ad_utility::HashMap<Id::T, Id> localVocabMapping;
   std::vector<VocabIndex> insertionPositions;
   std::vector<uint64_t> blankNodeBlocks;
+  RemappingContext context{
+      state, localVocabMapping,  insertionPositions, blankNodeBlocks,
+      1,     cancellationHandle, executor()};
   auto task = createPermutationWriterTask(
       newIndex, index.getImpl().getPermutation(Permutation::Enum::PSO),
-      index.getImpl().getPermutation(Permutation::Enum::POS), false, state,
-      localVocabMapping, insertionPositions, blankNodeBlocks, 1,
-      cancellationHandle, executor());
+      index.getImpl().getPermutation(Permutation::Enum::POS), false, context);
 
   // Assert nothing has happened yet
   for (std::string_view suffix : suffixes) {
@@ -727,10 +730,10 @@ TEST(IndexRebuilder, materializeToIndex) {
       EXPECT_EQ(newIndex.numDistinctPredicates().normal, 3);
       EXPECT_EQ(newIndex.numDistinctPredicates().internal, usePatterns ? 1 : 0);
       if (newIndex.loadAllPermutations()) {
-        EXPECT_EQ(newIndex.numDistinctSubjects().normal, 4);
-        EXPECT_EQ(newIndex.numDistinctSubjects().internal, 0);
-        EXPECT_EQ(newIndex.numDistinctObjects().normal, 4);
-        EXPECT_EQ(newIndex.numDistinctObjects().internal, 0);
+        EXPECT_EQ(newIndex.numDistinctSubjects().value().normal, 4);
+        EXPECT_EQ(newIndex.numDistinctSubjects().value().internal, 0);
+        EXPECT_EQ(newIndex.numDistinctObjects().value().normal, 4);
+        EXPECT_EQ(newIndex.numDistinctObjects().value().internal, 0);
       }
       // The patterns are copied from the old index, and so are their
       // statistics.
@@ -874,6 +877,49 @@ TEST(IndexRebuilder, materializeToIndexKeepsGeoPointEncoding) {
   EXPECT_NEAR(south.getLng(), 18.4, 1e-6);
   EXPECT_NEAR(north.getLat(), 48.0, 1e-6);
   EXPECT_NEAR(north.getLng(), 7.8, 1e-6);
+}
+
+// Test that rebuilding an index with a geometry store gives an index with a
+// geometry store.
+TEST(IndexRebuilder, materializeToIndexKeepsGeometryStore) {
+  // The names of the index and of the rebuilt index.
+  std::string sourceIndexName = gtestCurrentTestName();
+  std::string baseFolder = absl::StrCat(sourceIndexName, "-new");
+  std::string newIndexName = baseFolder + "/index";
+
+  // An index with a polygon in its geo vocabulary and its geometry store.
+  std::string polygon =
+      "\"POLYGON((0 0, 2 0, 2 2, 0 2, 0 0))\"^^"
+      "<http://www.opengis.net/ont/geosparql#wktLiteral>";
+  ad_utility::testing::TestIndexConfig config{
+      absl::StrCat("<a> <b> ", polygon, " .")};
+  config.vocabularyType = ad_utility::VocabularyType::OnDiskCompressedGeoSplit;
+  config.buildGeometryStore = true;
+  ad_utility::testing::makeTestIndex(sourceIndexName, std::move(config));
+
+  // Load it and rebuild it.
+  auto cancellationHandle =
+      std::make_shared<ad_utility::SharedCancellationHandle::element_type>();
+  Index index{ad_utility::makeUnlimitedAllocator<Id>()};
+  index.createFromOnDiskIndex(sourceIndexName, false);
+  auto [state, vocab, blankNodes] =
+      index.deltaTriplesManager()
+          .getCurrentLocatedTriplesSharedStateWithVocab();
+  ql::filesystem::create_directory(baseFolder);
+  absl::Cleanup removeIndexFiles{
+      [&baseFolder] { ql::filesystem::remove_all(baseFolder); }};
+  qlever::materializeToIndex(index.getImpl(), newIndexName, state, vocab,
+                             blankNodes, cancellationHandle, executor(),
+                             newIndexName + ".log");
+
+  // The polygon has an ID in the geometry store of the rebuilt index.
+  Index newIndex{ad_utility::makeUnlimitedAllocator<Id>()};
+  newIndex.createFromOnDiskIndex(newIndexName, false);
+  VocabIndex polygonIndex;
+  ASSERT_TRUE(newIndex.getVocab().getId(polygon, &polygonIndex));
+  auto info = newIndex.getVocab().getGeoInfo(polygonIndex);
+  ASSERT_TRUE(info.has_value());
+  EXPECT_TRUE(info->getGeometryStoreId().has_value());
 }
 
 // _____________________________________________________________________________
