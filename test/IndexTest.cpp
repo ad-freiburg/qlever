@@ -1840,78 +1840,160 @@ TEST(IndexImpl, applyConfigurationGeoPointEncoding) {
                                ::testing::HasSubstr("lng-major"));
 }
 
-// Test that an index with a critical setting that this version of QLever does
-// not know is refused, and that an index gets the format version
-// `indexFormatVersionWithCriticalSettings` iff it has a critical setting.
+// Test that an index is refused iff it has a critical setting that this version
+// of QLever does not know and that differs from its legacy value, or a known
+// one with a value that is not supported, and that an index gets the format
+// version `indexFormatVersionWithCriticalSettings` iff a critical setting
+// differs from its legacy value.
 TEST(IndexImpl, criticalSettings) {
-  // A configuration with the critical settings `settings`, and the settings
-  // that the checks below take as known.
+  // The setting `iri-order` with the two values `old` (legacy) and `new`, of
+  // which the checks below support either both or only `new`. The setting
+  // `id-layout` is not known in the checks below.
+  static constexpr std::array<std::string_view, 2> bothValues{"old", "new"};
+  static constexpr std::array<std::string_view, 1> onlyNew{"new"};
+  qlever::CriticalSetting iriOrder{"iri-order", "old", bothValues};
+  std::array known{iriOrder};
+  std::array knownWithoutLegacy{
+      qlever::CriticalSetting{"iri-order", "old", onlyNew}};
+  auto entry = [](std::string_view value, std::string_view legacyValue) {
+    return nlohmann::json{{"value", std::string{value}},
+                          {"legacy-value", std::string{legacyValue}}};
+  };
   auto withSettings = [](const nlohmann::json& settings) {
     auto configuration = minimalValidConfiguration();
     configuration["critical-settings"] = settings;
     return configuration;
   };
-  nlohmann::json oneSetting = {{"vocabulary-order", "codepoints"}};
-  nlohmann::json twoSettings = {{"split-layout", true},
-                                {"vocabulary-order", "codepoints"}};
-  std::array<std::string_view, 1> known{"vocabulary-order"};
+  using namespace ::testing;
 
-  // Without critical settings, the check passes and the version is the same
-  // as before the critical settings.
+  // Without critical settings (an index from before the settings), the check
+  // passes, the version is the one from before the settings, and a known
+  // setting has its legacy value.
   for (const auto& configuration :
        {minimalValidConfiguration(), withSettings(nlohmann::json::object())}) {
     EXPECT_EQ(qlever::checkCriticalSettings(configuration), std::nullopt);
+    EXPECT_EQ(qlever::checkCriticalSettings(configuration, known),
+              std::nullopt);
     EXPECT_EQ(qlever::indexFormatVersionForConfiguration(configuration),
               qlever::indexFormatVersion);
+    EXPECT_EQ(qlever::getCriticalSetting(configuration, iriOrder), "old");
   }
 
-  // With a critical setting, the version is the one that older versions of
-  // QLever refuse, and the check passes iff all settings are known.
-  EXPECT_EQ(
-      qlever::indexFormatVersionForConfiguration(withSettings(oneSetting)),
-      qlever::indexFormatVersionWithCriticalSettings);
-  EXPECT_EQ(qlever::checkCriticalSettings(withSettings(oneSetting), known),
+  // `setCriticalSetting` writes the value together with the legacy value, and
+  // `getCriticalSetting` reads the value back. A value that is not supported
+  // cannot be set.
+  auto legacyConfiguration = minimalValidConfiguration();
+  qlever::setCriticalSetting(legacyConfiguration, iriOrder, "old");
+  EXPECT_EQ(legacyConfiguration["critical-settings"]["iri-order"],
+            entry("old", "old"));
+  EXPECT_EQ(qlever::getCriticalSetting(legacyConfiguration, iriOrder), "old");
+  auto newConfiguration = minimalValidConfiguration();
+  qlever::setCriticalSetting(newConfiguration, iriOrder, "new");
+  EXPECT_EQ(newConfiguration["critical-settings"]["iri-order"],
+            entry("new", "old"));
+  EXPECT_EQ(qlever::getCriticalSetting(newConfiguration, iriOrder), "new");
+  EXPECT_ANY_THROW(
+      qlever::setCriticalSetting(newConfiguration, iriOrder, "newer"));
+
+  // A setting with its legacy value keeps the version from before the
+  // settings, and the index is loaded by a version of QLever whether it knows
+  // the setting or not.
+  EXPECT_EQ(qlever::indexFormatVersionForConfiguration(legacyConfiguration),
+            qlever::indexFormatVersion);
+  EXPECT_EQ(qlever::checkCriticalSettings(legacyConfiguration), std::nullopt);
+  EXPECT_EQ(qlever::checkCriticalSettings(legacyConfiguration, known),
             std::nullopt);
-  auto unknownSetting = ::testing::Optional(::testing::AllOf(
-      ::testing::HasSubstr("the setting \"split-layout\": true"),
-      ::testing::HasSubstr("which this version of QLever does not know")));
-  EXPECT_THAT(qlever::checkCriticalSettings(withSettings(twoSettings), known),
-              unknownSetting);
 
-  // Critical settings that are not an object are refused.
-  EXPECT_THAT(qlever::checkCriticalSettings(withSettings("codepoints")),
-              ::testing::Optional(::testing::HasSubstr("is malformed")));
+  // A setting that differs from its legacy value gets the version that older
+  // versions of QLever refuse. The index is loaded by a version that knows the
+  // setting, and refused with the legacy value as a hint by one that does not.
+  EXPECT_EQ(qlever::indexFormatVersionForConfiguration(newConfiguration),
+            qlever::indexFormatVersionWithCriticalSettings);
+  EXPECT_EQ(qlever::checkCriticalSettings(newConfiguration, known),
+            std::nullopt);
+  auto unknownSetting = Optional(
+      AllOf(HasSubstr("the setting \"iri-order\" = \"new\""),
+            HasSubstr("which this version of QLever does not know"),
+            HasSubstr("rebuild the index with \"iri-order\" = \"old\".")));
+  EXPECT_THAT(qlever::checkCriticalSettings(newConfiguration), unknownSetting);
 
-  // An unknown critical setting is refused when an index is loaded, with each
-  // format version that can be loaded.
+  // With several settings, one unknown setting that differs from its legacy
+  // value is enough for a refusal.
+  auto twoSettings = withSettings(
+      {{"iri-order", entry("new", "old")}, {"id-layout", entry("a", "a")}});
+  EXPECT_EQ(qlever::checkCriticalSettings(twoSettings, known), std::nullopt);
+  twoSettings["critical-settings"]["id-layout"] = entry("b", "a");
+  EXPECT_THAT(
+      qlever::checkCriticalSettings(twoSettings, known),
+      Optional(HasSubstr("rebuild the index with \"id-layout\" = \"a\".")));
+  EXPECT_EQ(qlever::indexFormatVersionForConfiguration(twoSettings),
+            qlever::indexFormatVersionWithCriticalSettings);
+
+  // A known setting with a value that is not supported is refused. This
+  // includes an index without the setting when the legacy value is no longer
+  // supported.
+  auto unsupportedValue = [](std::string_view value) {
+    return Optional(
+        AllOf(HasSubstr(absl::StrCat("\"iri-order\" = \"", value, "\"")),
+              HasSubstr("which this version of QLever does not support")));
+  };
+  EXPECT_THAT(qlever::checkCriticalSettings(
+                  withSettings({{"iri-order", entry("newer", "old")}}), known),
+              unsupportedValue("newer"));
+  EXPECT_EQ(qlever::checkCriticalSettings(newConfiguration, knownWithoutLegacy),
+            std::nullopt);
+  for (const auto& configuration :
+       {legacyConfiguration, minimalValidConfiguration()}) {
+    EXPECT_THAT(
+        qlever::checkCriticalSettings(configuration, knownWithoutLegacy),
+        AllOf(unsupportedValue("old"),
+              Optional(HasSubstr("The supported values are \"new\"."))));
+  }
+
+  // Malformed critical settings are refused and get the version that older
+  // versions of QLever refuse: settings that are not an object, and an entry
+  // without a value or a legacy value.
+  for (const nlohmann::json& settings :
+       {nlohmann::json("new"), nlohmann::json{{"iri-order", "new"}},
+        nlohmann::json{{"iri-order", {{"value", "new"}}}},
+        nlohmann::json{{"iri-order", {{"legacy-value", "old"}}}}}) {
+    EXPECT_THAT(qlever::checkCriticalSettings(withSettings(settings), known),
+                Optional(HasSubstr("is malformed")));
+    EXPECT_EQ(
+        qlever::indexFormatVersionForConfiguration(withSettings(settings)),
+        qlever::indexFormatVersionWithCriticalSettings);
+  }
+
+  // An unknown setting that differs from its legacy value is refused when an
+  // index is loaded, with each format version that can be loaded.
   for (const auto& version : {qlever::indexFormatVersion,
                               qlever::indexFormatVersionWithCriticalSettings}) {
-    auto configuration = withSettings(twoSettings);
+    auto configuration = newConfiguration;
     configuration["index-format-version"] = version;
     IndexImpl indexImpl{ad_utility::makeUnlimitedAllocator<Id>()};
     EXPECT_THAT(indexImpl.checkIndexFormatVersion(configuration),
                 unknownSetting);
     AD_EXPECT_THROW_WITH_MESSAGE(
         indexImpl.applyConfiguration(configuration),
-        ::testing::HasSubstr("which this version of QLever does not know"));
+        HasSubstr("which this version of QLever does not know"));
   }
 
   // The written configuration of an index keeps its critical settings and has
   // the version that matches them.
-  for (const auto& [settings, version] :
-       {std::pair{nlohmann::json::object(), qlever::indexFormatVersion},
-        std::pair{oneSetting,
+  for (const auto& [configuration, version] :
+       {std::pair{legacyConfiguration, qlever::indexFormatVersion},
+        std::pair{newConfiguration,
                   qlever::indexFormatVersionWithCriticalSettings}}) {
     std::string basename = "criticalSettings.written";
     absl::Cleanup cleanup{
         [&basename] { ad_utility::deleteFile(basename + CONFIGURATION_FILE); }};
     IndexImpl indexImpl{ad_utility::makeUnlimitedAllocator<Id>()};
     indexImpl.setOnDiskBase(basename);
-    indexImpl.configurationJson_ = withSettings(settings);
+    indexImpl.configurationJson_ = configuration;
     indexImpl.writeConfiguration();
     nlohmann::json written;
     ad_utility::makeIfstream(basename + CONFIGURATION_FILE) >> written;
-    EXPECT_EQ(written["critical-settings"], settings);
+    EXPECT_EQ(written["critical-settings"], configuration["critical-settings"]);
     EXPECT_EQ(written["index-format-version"].get<qlever::IndexFormatVersion>(),
               version);
   }
