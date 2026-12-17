@@ -111,17 +111,26 @@ std::vector<uint64_t> blankNodeIndices(const std::vector<std::string>& rows) {
   }
   return result;
 }
-// Read the projected term IDs without invoking SPARQL result serialization.
-std::vector<Id> termIds(QueryExecutionContext* qec, std::string_view query) {
+// Read the IDs of the `variable` in the result of the `query` without invoking
+// SPARQL result serialization.
+std::vector<Id> idsOf(QueryExecutionContext* qec, std::string_view query,
+                      std::string variable) {
   qec->clearCacheUnpinnedOnly();
   auto handle = std::make_shared<ad_utility::CancellationHandle<>>();
   QueryPlanner planner{qec, handle};
   auto parsed = ad_utility::testing::parseQuery(absl::StrCat(prefixes, query));
   auto tree = planner.createExecutionTree(parsed);
   auto result = tree->getResult(false);
-  auto column = result->idTableView().getColumn(
-      tree->getVariableColumns().at(Variable{"?t"}).columnIndex_);
+  auto column =
+      result->idTableView().getColumn(tree->getVariableColumns()
+                                          .at(Variable{std::move(variable)})
+                                          .columnIndex_);
   return {column.begin(), column.end()};
+}
+
+// Read the projected term IDs `?t`.
+std::vector<Id> termIds(QueryExecutionContext* qec, std::string_view query) {
+  return idsOf(qec, query, "?t");
 }
 
 Id termId(uint64_t index) {
@@ -338,7 +347,8 @@ TEST(ReifiedTripleTermIndex, handWrittenHopQueries) {
               UnorderedElementsAreArray({"4\t3"}));
 }
 
-// Test that indexing reports which unsupported component a term contains.
+// Test that indexing reports unsupported components and that the parser only
+// accepts literals as the object of a triple term.
 TEST(ReifiedTripleTermIndex, unsupportedInput) {
   auto expectFailure = [](const std::string& kb, const std::string& message,
                           ad_utility::source_location l =
@@ -350,10 +360,10 @@ TEST(ReifiedTripleTermIndex, unsupportedInput) {
         HasSubstr(message));
   };
   std::string r = absl::StrCat("<r1> ", reifies, " ");
-  expectFailure(absl::StrCat(r, "<<( <a> <p> \"lit\" )>> ."),
-                "the object of a triple term referenced by <r1> is a literal");
-  expectFailure(absl::StrCat(r, "<<( <a> <p> 42 )>> ."),
-                "the object of a triple term referenced by <r1> is a literal");
+  expectFailure(absl::StrCat(r, "<<( \"lit\" <p> <o> )>> ."),
+                "Expected an IRI or blank node as triple-term subject");
+  expectFailure(absl::StrCat(r, "<<( <a> \"lit\" <o> )>> ."),
+                "Expected an IRI as triple-term predicate");
   expectFailure(absl::StrCat(r, "<<( <a> <p> <<( <a> <p> <b> )>> )>> ."),
                 "the object of a triple term referenced by <r1> is a nested "
                 "triple term");
@@ -759,4 +769,148 @@ TEST(ReifiedTripleTermIndex, blankNodeComponentsAcrossFiles) {
                        "?b <ordinary> ?v }"),
               UnorderedElementsAreArray(
                   {"<rA1>\t<valueA>", "<rA2>\t<valueA>", "<rB>\t<valueB>"}));
+}
+
+namespace {
+constexpr std::string_view xsdPrefix =
+    "@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n";
+}  // namespace
+
+// Test that a literal object of a triple term has the same ID as the same
+// literal as the object of an ordinary triple, both for a literal in the
+// vocabulary and for a literal that is folded into its ID.
+TEST(ReifiedTripleTermIndex, literalComponents) {
+  // Each literal is the object of an ordinary triple `<ordinary> <name> ...`
+  // and of the triple term linked from `<name>`, together with the datatype
+  // of its ID.
+  std::vector<std::tuple<std::string, std::string, Datatype>> literals{
+      {"plain", "\"hello\"", Datatype::VocabIndex},
+      {"english", "\"hello\"@en", Datatype::VocabIndex},
+      {"german", "\"hello\"@de", Datatype::VocabIndex},
+      {"custom", "\"hello\"^^<dt>", Datatype::VocabIndex},
+      {"integer", "42", Datatype::Int},
+      {"decimal", "3.5", Datatype::Double},
+      {"double", "1.5e0", Datatype::Double},
+      {"true", "true", Datatype::Bool},
+      {"false", "false", Datatype::Bool},
+      {"date", "\"2024-01-15\"^^xsd:date", Datatype::Date},
+      {"dateTime", "\"2024-01-15T10:00:00Z\"^^xsd:dateTime", Datatype::Date}};
+  std::string kb{xsdPrefix};
+  std::vector<std::string> expected;
+  for (const auto& [name, literal, datatype] : literals) {
+    absl::StrAppend(&kb, "<ordinary> <", name, "> ", literal, " .\n<", name,
+                    "> <link> <<( <s> <p> ", literal, " )>> .\n");
+    expected.push_back(absl::StrCat("<", name, ">\t<", name, ">"));
+  }
+  TestIndexConfig config{kb};
+  auto* qec = getQec(config);
+
+  // Joining on the ID matches each term only with its own ordinary literal.
+  EXPECT_THAT(runQuery(qec,
+                       "SELECT ?r ?q { ?r <link> ?t . ?t ql:tt-object ?o . "
+                       "<ordinary> ?q ?o }"),
+              UnorderedElementsAreArray(expected));
+  for (const auto& [name, literal, datatype] : literals) {
+    SCOPED_TRACE(literal);
+    auto ids = idsOf(qec,
+                     absl::StrCat("SELECT ?o { <", name,
+                                  "> <link> ?t . ?t ql:tt-object ?o }"),
+                     "?o");
+    ASSERT_EQ(ids.size(), 1u);
+    EXPECT_EQ(ids[0].getDatatype(), datatype);
+  }
+  EXPECT_EQ(numTermNodes(config), std::to_string(literals.size()));
+}
+
+// Test that two triple terms with literal objects are the same term exactly
+// when QLever gives the two literals the same ID. For example,
+// `"01"^^xsd:integer` and `"1"^^xsd:integer` are the same integer, but the
+// integer 1 and the double 1.0 are different.
+TEST(ReifiedTripleTermIndex, literalIdentity) {
+  // Each literal is the object of an ordinary triple `<name> <value> ...` and
+  // of the triple term linked from `<name>`.
+  std::vector<std::pair<std::string, std::string>> literals{
+      {"int01", "\"01\"^^xsd:integer"},
+      {"int1", "\"1\"^^xsd:integer"},
+      {"int2", "\"2\"^^xsd:integer"},
+      {"double1", "\"1.0\"^^xsd:double"},
+      {"a", "\"a\""},
+      {"aString", "\"a\"^^xsd:string"},
+      {"aEnglish", "\"a\"@en"},
+      {"upperA", "\"A\""}};
+  std::string kb{xsdPrefix};
+  for (const auto& [name, literal] : literals) {
+    absl::StrAppend(&kb, "<", name, "> <value> ", literal, " .\n<", name,
+                    "> <link> <<( <s> <p> ", literal, " )>> .\n");
+  }
+  TestIndexConfig config{kb};
+  auto* qec = getQec(config);
+
+  // The same pairs of names share an ordinary object and a triple term.
+  std::vector<std::string> samePairs{"<a>\t<aString>", "<int01>\t<int1>"};
+  EXPECT_THAT(runQuery(qec,
+                       "SELECT ?a ?b { ?a <value> ?o . ?b <value> ?o "
+                       "FILTER(STR(?a) < STR(?b)) }"),
+              UnorderedElementsAreArray(samePairs));
+  EXPECT_THAT(runQuery(qec,
+                       "SELECT ?a ?b { ?a <link> ?t . ?b <link> ?t "
+                       "FILTER(STR(?a) < STR(?b)) }"),
+              UnorderedElementsAreArray(samePairs));
+  EXPECT_EQ(numTermNodes(config), "6");
+}
+
+// Test that a literal that only occurs inside a triple term gets no
+// `ql:langtag` or `ql:has-word` triples, unlike an ordinary literal object.
+TEST(ReifiedTripleTermIndex, literalComponentsWithoutSideEffects) {
+  TestIndexConfig config{
+      "<ordinary> <value> \"asserted word\"@de .\n"
+      "<r> <link> <<( <s> <p> \"quoted word\"@fr )>> .\n"};
+  config.addHasWordTriples = true;
+  auto* qec = getQec(config);
+  EXPECT_THAT(runQuery(qec, "SELECT ?o { ?o ql:langtag ?l }"),
+              UnorderedElementsAreArray({"\"asserted word\"@de"}));
+  EXPECT_THAT(runQuery(qec, "SELECT ?o { ?o ql:has-word \"word\" }"),
+              UnorderedElementsAreArray({"\"asserted word\"@de"}));
+  EXPECT_THAT(runQuery(qec, "SELECT ?s ?p ?o { ?s ?p \"quoted word\"@fr }"),
+              ::testing::IsEmpty());
+  // The quoted literal is still reachable via the hop.
+  EXPECT_THAT(runQuery(qec, "SELECT ?o { <r> <link> ?t . ?t ql:tt-object ?o }"),
+              UnorderedElementsAreArray({"\"quoted word\"@fr"}));
+}
+
+// Test that literal components, including externalized ones, and the identity
+// of their triple terms survive building, closing and reopening an index from
+// N-Quads.
+TEST(ReifiedTripleTermIndex, literalComponentsAfterReopening) {
+  constexpr std::string_view integer =
+      "^^<http://www.w3.org/2001/XMLSchema#integer>";
+  std::string nq =
+      absl::StrCat("<ordinary> <value> \"text\"@de <g> .\n",
+                   "<r1> <link> <<( <s> <p> \"text\"@de )>> <g> .\n",
+                   "<r2> <link> <<( <s> <p> \"text\"@de )>> <g> .\n",
+                   "<r3> <link> <<( <s> <p> \"01\"", integer, " )>> <g> .\n",
+                   "<r4> <link> <<( <s> <p> \"1\"", integer, " )>> <g> .\n",
+                   "<r5> <link> <<( <s> <p> \"only in a term\" )>> <g> .\n");
+  // Without settings, all literals in the vocabulary are externalized.
+  IndexFromFiles index{"ReifiedTripleTermIndex_literalsAfterReopening",
+                       {{".nq", std::move(nq)}},
+                       qlever::Filetype::NQuad,
+                       2};
+
+  EXPECT_THAT(index.buildLog_,
+              HasSubstr("Number of RDF 1.2 triple terms: 3 [created 5 outer "
+                        "triples and 9 `ql:tt-*` triples]"));
+  EXPECT_THAT(runQuery(index.qec(),
+                       "SELECT ?r ?o { ?r <link> ?t . ?t ql:tt-object ?o }"),
+              UnorderedElementsAreArray(
+                  {"<r1>\t\"text\"@de", "<r2>\t\"text\"@de", "<r3>\t1",
+                   "<r4>\t1", "<r5>\t\"only in a term\""}));
+  EXPECT_THAT(runQuery(index.qec(),
+                       "SELECT ?r { ?r <link> ?t . ?t ql:tt-object ?o . "
+                       "<ordinary> <value> ?o }"),
+              UnorderedElementsAreArray({"<r1>", "<r2>"}));
+  EXPECT_THAT(runQuery(index.qec(),
+                       "SELECT ?a ?b { ?a <link> ?t . ?b <link> ?t "
+                       "FILTER(STR(?a) < STR(?b)) }"),
+              UnorderedElementsAreArray({"<r1>\t<r2>", "<r3>\t<r4>"}));
 }

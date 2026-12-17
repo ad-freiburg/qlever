@@ -390,7 +390,8 @@ void mapTripleToIds(Triple&& triple, ItemMapManager& map, IndexPtr* index,
   ProcessedTriple lt = index->processTriple(AD_FWD(triple));
 
   // An RDF 1.2 triple-term object has neither a language tag nor words, so
-  // only its scratch rows are needed.
+  // only its scratch rows are needed. A literal component is not asserted, so
+  // it gets no language-tag or `ql:has-word` triples either.
   if (lt.tripleTermComponents_.has_value()) {
     appendTripleTermRows(lt, map, result);
     return;

@@ -2077,12 +2077,20 @@ IndexImpl::extractTripleTermComponents(TurtleTriple& triple) const {
     const bool isIri = component.isIri() ||
                        (component.isId() && component.getId().getDatatype() ==
                                                 Datatype::EncodedVal);
-    // TODO<Prashanth0703> Preserve literal lexical identity before allowing
-    // literal components, and assign inner IDs before allowing nested terms.
-    if (!isIri && !(i != 1 && isBlankNode(component))) {
+    // A literal object has been parsed and is prepared exactly like the
+    // literal object of an ordinary triple, so it gets the same ID. For
+    // example, `"01"^^xsd:integer` and `"1"^^xsd:integer` give the same
+    // component and hence the same triple term.
+    // TODO<Prashanth0703> Assign the IDs of inner triple terms before those of
+    // the outer ones to support nested triple terms.
+    const bool isSupported = i == 2
+                                 ? !component.isTripleTerm()
+                                 : isIri || (i == 0 && isBlankNode(component));
+    if (!isSupported) {
       throw std::runtime_error{absl::StrCat(
-          "RDF 1.2 triple terms currently support IRIs and blank nodes "
-          "in subject and object position, but the ",
+          "RDF 1.2 triple terms currently support IRIs and blank nodes as "
+          "subject, IRIs as predicate, and IRIs, blank nodes, and literals as "
+          "object, but the ",
           positions[i], " of a triple term referenced by ",
           iriString(triple.subject_).value_or("a blank node"), " is ",
           describe(component))};

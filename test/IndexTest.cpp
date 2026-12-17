@@ -828,6 +828,69 @@ TEST(IndexTest, processTripleHasWordNormalization) {
               UnorderedElementsAre(Pair("cafe", 3), Pair("cafes", 1)));
 }
 
+// Test that a literal object of an RDF 1.2 triple term is prepared exactly like
+// the literal object of an ordinary triple, but without the language-tag and
+// `ql:has-word` triples, because the components of a triple term are not
+// asserted.
+TEST(IndexTest, processTripleWithLiteralInTripleTerm) {
+  IndexImpl index{ad_utility::makeUnlimitedAllocator<Id>()};
+  index.getNonConstVocabForTesting().initializeExternalizePrefixes(
+      std::vector{"\"ext"s});
+  index.getNonConstVocabForTesting().initializeInternalizedLangs(
+      nlohmann::json::array({"en"}));
+  index.addHasWordTriples() = true;
+  auto inTripleTerm = [](const TripleComponent& object) {
+    return TurtleTriple{
+        iri("<r>"), iri("<link>"),
+        TripleComponent::TripleTerm{iri("<s>"), iri("<p>"), object}};
+  };
+
+  // Each literal, and whether it is stored in the external vocabulary.
+  std::vector<std::pair<TripleComponent, bool>> literals{
+      {lit("\"internal word\""), false},
+      {lit("\"external word\""), true},
+      {lit("\"word\"", "@en"), false},
+      {lit("\"word\"", "@fr"), true},
+      {int64_t{42}, false},
+      {3.5, false},
+      {true, false}};
+  for (const auto& [literal, isExternal] : literals) {
+    SCOPED_TRACE(literal.toString());
+    ProcessedTriple ordinary =
+        index.processTriple(TurtleTriple{iri("<s>"), iri("<p>"), literal});
+    EXPECT_EQ(ordinary.triple_[2].isExternal_, isExternal);
+
+    ProcessedTriple term = index.processTriple(inTripleTerm(literal));
+    ASSERT_TRUE(term.tripleTermComponents_.has_value());
+    EXPECT_THAT(term.tripleTermComponents_.value()[2],
+                IsPossiblyExternalString(ordinary.triple_[2].tripleComponent_,
+                                         isExternal));
+    EXPECT_TRUE(term.langtag_.empty());
+    EXPECT_TRUE(term.wordFrequencies_.empty());
+  }
+
+  // The ordinary literal object with a language tag does get the extra
+  // triples.
+  ProcessedTriple ordinary = index.processTriple(
+      TurtleTriple{iri("<s>"), iri("<p>"), lit("\"word\"", "@fr")});
+  EXPECT_EQ(ordinary.langtag_, "fr");
+  EXPECT_FALSE(ordinary.wordFrequencies_.empty());
+
+  // A literal is not a valid subject or predicate of a triple term.
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      index.processTriple(TurtleTriple{
+          iri("<r>"), iri("<link>"),
+          TripleComponent::TripleTerm{lit("\"x\""), iri("<p>"), iri("<o>")}}),
+      ::testing::HasSubstr(
+          "the subject of a triple term referenced by <r> is a literal"));
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      index.processTriple(TurtleTriple{
+          iri("<r>"), iri("<link>"),
+          TripleComponent::TripleTerm{iri("<s>"), lit("\"x\""), iri("<o>")}}),
+      ::testing::HasSubstr(
+          "the predicate of a triple term referenced by <r> is a literal"));
+}
+
 // Test the names of the normalizations in the option of `qlever-index`.
 TEST(IndexTest, hasWordNormalizationNames) {
   using ad_utility::HasWordNormalization;
