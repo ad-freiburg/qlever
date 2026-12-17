@@ -1920,6 +1920,7 @@ IdTable GroupByImpl::createResultFromHashMap(
   // Initialize evaluation context
   sparqlExpression::EvaluationContext evaluationContext =
       createEvaluationContext(*localVocab, result.asStaticView<0>());
+  evaluationContext._rowsAreGroups = true;
 
   ad_utility::Timer evaluationAndResultsTimer{ad_utility::Timer::Started};
   for (size_t i = 0; i < numberOfGroups; i += GROUP_BY_HASH_MAP_BLOCK_SIZE) {

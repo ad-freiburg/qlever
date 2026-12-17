@@ -10,6 +10,7 @@
 #include "../util/IndexTestHelpers.h"
 #include "../util/LocalVocabEntryTestHelpers.h"
 #include "../util/LocalVocabTestHelpers.h"
+#include "../util/RuntimeParametersTestHelpers.h"
 #include "../util/VariableToColumnMapTestHelpers.h"
 #include "engine/sparqlExpressions/BlankNodeExpression.h"
 #include "engine/sparqlExpressions/LiteralExpression.h"
@@ -543,4 +544,14 @@ TEST(BlankNodeExpression, groupByStrategies) {
   ad_utility::testing::getQec(kg)->clearCacheUnpinnedOnly();
   expectSharedPerGroup(aliases + "{ ?s <str> ?x } GROUP BY ?x");
   expectSharedPerGroup(aliases + "{ ?s <str> ?x } GROUP BY ?x");
+
+  // The hash map `GroupBy` (which requires a `Sort` as input), which evaluates
+  // the aliases for blocks of several groups.
+  const std::string unsortedQuery =
+      aliases + "{ ?s <str> ?o BIND(STR(?o) AS ?x) } GROUP BY ?x";
+  expectSharedPerGroup(unsortedQuery);
+  auto cleanup =
+      setRuntimeParameterForTest<&RuntimeParameters::groupByHashMapEnabled_>(
+          true);
+  expectSharedPerGroup(unsortedQuery);
 }

@@ -50,13 +50,6 @@ class BlankNodeExpressionBase : public SparqlExpression {
   bool isDeterministic() const final { return false; }
 
  protected:
-  // Return true iff all rows of the evaluation belong to a single group of a
-  // GROUP BY and this expression is outside of an aggregate, so that it has to
-  // return a single blank node.
-  bool isSingleGroup(const EvaluationContext* context) const {
-    return worksOnAggregatedData(context);
-  }
-
   // Return the results of `getResult(i)` for each row `i` of the evaluation.
   template <typename GetResult>
   static VectorWithMemoryLimit<Id> evaluateRowWise(EvaluationContext* context,
@@ -88,7 +81,7 @@ class BlankNodeExpression final : public BlankNodeExpressionBase {
     // single (constant) blank node per group. Inside an aggregate we must still
     // produce one blank node per row, so that e.g. `COUNT(BNODE())` counts the
     // number of rows in the group.
-    if (isSingleGroup(context)) {
+    if (evaluatesSingleGroup(context)) {
       return makeNewBlankNode(context);
     }
     return evaluateRowWise(
@@ -185,7 +178,7 @@ class LabeledBlankNodeExpression final : public BlankNodeExpressionBase {
             // As part of a GROUP BY (and outside of an aggregate) the label is
             // constant within the group, so we only produce a single
             // (constant) blank node.
-            if (isSingleGroup(context)) {
+            if (evaluatesSingleGroup(context)) {
               return getBlankNodeForRow(0, label.value());
             }
             return evaluateRowWise(

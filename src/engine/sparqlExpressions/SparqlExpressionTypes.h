@@ -149,6 +149,12 @@ struct EvaluationContext {
   // as part of a GROUP BY clause.
   bool _isPartOfGroupBy = false;
 
+  // True iff each row of `[_beginIndex, _endIndex)` is a separate group of a
+  // GROUP BY. This is the case when the hash map GROUP BY evaluates the aliases
+  // for a block of groups at once. Otherwise, the rows are the input rows of a
+  // single group.
+  bool _rowsAreGroups = false;
+
   // The blank nodes that `BNODE` with an argument has created during this
   // evaluation, keyed by the index of the row. They are used when several calls
   // of `BNODE` in the same expression or in the aliases of the same GROUP BY
