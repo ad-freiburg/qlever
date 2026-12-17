@@ -88,9 +88,7 @@ inline constexpr std::chrono::milliseconds waitOnExecutorPollingInterval{1};
 // the comment at the top of this file.
 inline constexpr size_t maxPollingNestingDepth = 64;
 
-// The number of polls of the calling thread that are currently nested in each
-// other (the handler that the outermost one runs may itself poll, etc.).
-inline thread_local size_t pollingNestingDepth = 0;
+using qlever::detail::pollingNestingDepth;
 
 // Return true if the stack of the calling thread has room for another wait.
 inline bool canNestAnotherWait() {

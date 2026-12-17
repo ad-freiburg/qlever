@@ -39,7 +39,7 @@ namespace qlever {
 template <typename Inner>
 class ThreadPoolExecutor;
 
-// A thread pool with the same interface as `boost::asio::thread_pool`, the
+// A thread pool with a similar interface as `boost::asio::thread_pool`, the
 // handlers of which may wait for other handlers of the same pool (via the
 // functions from `util/WaitOnExecutor.h`). Its executors are therefore pollable
 // and can be used as a `qlever::PollableExecutor`.
@@ -106,6 +106,8 @@ class ThreadPool : public ad_utility::NoCopyNoMove {
                           std::chrono::minutes{1})
       : freshStackWarningInterval_{freshStackWarningInterval},
         name_{std::move(name)},
+        // The concurrency hint must not be one, even if there is only one
+        // thread, see point 1 of the comment at the top of this class.
         ioContext_{static_cast<int>(std::max<size_t>(2, numThreads))} {
     try {
       threads_.reserve(numThreads);
@@ -124,18 +126,17 @@ class ThreadPool : public ad_utility::NoCopyNoMove {
     }
   }
 
-  // Like for a `boost::asio::thread_pool`, the handlers that have not been
-  // started yet are discarded. Call `join()` before to wait for them.
-  ~ThreadPool() {
-    stop();
-    join();
-  }
+  // Unlike for a `boost::asio::thread_pool`, the handlers that have not been
+  // started yet are not discarded, but run by the threads of the pool before
+  // the destructor returns (see `join()`). Discarding them would be unsafe: a
+  // running handler might wait for one of them (see `util/WaitOnExecutor.h`),
+  // and could then never continue, because asio only destroys the discarded
+  // handlers (which would e.g. break the promise of a waited-for `std::future`)
+  // after all threads have finished. For the same reason, there is no public
+  // `stop()`.
+  ~ThreadPool() { join(); }
 
   executor_type get_executor();
-
-  // Don't start any more handlers. Return without waiting for the handlers that
-  // are currently running.
-  void stop() { ioContext_.stop(); }
 
   // Wait until there is no more work and all the threads have finished. The
   // pool can't be used anymore afterwards.
@@ -191,6 +192,11 @@ class ThreadPool : public ad_utility::NoCopyNoMove {
   const std::string& name() const { return name_; }
 
  private:
+  // Don't start any more handlers. Return without waiting for the handlers that
+  // are currently running. This is only used if the constructor fails, see the
+  // destructor for why it is not public.
+  void stop() { ioContext_.stop(); }
+
   // See `qlever::PollableExecutor::poll_one`.
   size_t pollOne() {
     SetCurrent setCurrent{this};

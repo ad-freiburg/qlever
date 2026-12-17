@@ -679,6 +679,34 @@ TEST(WaitOnExecutor, nothingIsPolledIfAlreadyReady) {
   EXPECT_TRUE(otherWasRun);
 }
 
+// Test that a waiting task continues soon after the work it waits for is done,
+// even if a worker of its scheduler runs on top of it while the scheduler
+// always has more tasks queued. Such a worker only runs a single task, so the
+// waiting task doesn't have to wait until the queue is empty.
+TEST(WaitOnExecutor, workerOnTopOfWaitingTaskRunsOneTask) {
+  ThreadPool pool{1};
+  // With a second slot, the scheduler posts a second worker to the pool, which
+  // then runs on top of the waiting task.
+  PollableExecutor executor = makeFairShareClient(pool.get_executor(), 2);
+  // A stream of tasks, each of which posts the next one.
+  constexpr size_t numStreamTasks = 1000;
+  std::atomic<size_t> numRun = 0;
+  std::function<void()> streamTask = [&]() {
+    if (++numRun < numStreamTasks) {
+      net::post(executor, streamTask);
+    }
+  };
+  size_t numRunWhenWaitReturned = runOnExecutorAndWait(executor, [&]() {
+    net::post(executor, streamTask);
+    auto future = net::post(executor, net::use_future([]() { return 5; }));
+    EXPECT_EQ(ad_utility::getFutureOnExecutor(executor, std::move(future)), 5);
+    return numRun.load();
+  });
+  EXPECT_LT(numRunWhenWaitReturned, 10u);
+  pool.join();
+  EXPECT_EQ(numRun, numStreamTasks);
+}
+
 // Test that many queued handlers that all wait for another handler neither
 // overflow the stack nor deadlock. The single thread of the pool nests all
 // these waits, see `maxPollingNestingDepth`.
@@ -799,8 +827,9 @@ TEST(WaitOnExecutor, freshStackException) {
   EXPECT_EQ(pool.numFreshStacks(), 0u);
 }
 
-// Test that the destructor of a `ThreadPool` discards the handlers that have
-// not been started, and that `join` runs them and can be called repeatedly.
+// Test that the destructor of a `ThreadPool` without threads discards the
+// handlers that have not been started, and that `join` runs them (if the pool
+// has threads) and can be called repeatedly.
 TEST(ThreadPool, joinAndDestructor) {
   auto token = std::make_shared<int>(0);
   bool wasRun = false;
@@ -820,6 +849,33 @@ TEST(ThreadPool, joinAndDestructor) {
   pool.join();
   EXPECT_EQ(numRun, 100u);
   pool.join();
+}
+
+// Test that the destructor of a `ThreadPool` runs the handlers that have not
+// been started yet. This is necessary for a running handler that waits for one
+// of them, which could otherwise never continue.
+TEST(ThreadPool, destructorRunsQueuedHandlers) {
+  absl::Notification isWaiting;
+  absl::Notification destructorHasStarted;
+  int result = 0;
+  ad_utility::JThread notifier;
+  {
+    ThreadPool pool{1};
+    PollableExecutor executor{pool.get_executor()};
+    net::post(executor, [&]() {
+      auto future = net::post(executor, net::use_future([]() { return 7; }));
+      isWaiting.Notify();
+      // Only start waiting after the destructor has (most likely) started.
+      destructorHasStarted.WaitForNotification();
+      result = ad_utility::getFutureOnExecutor(executor, std::move(future));
+    });
+    isWaiting.WaitForNotification();
+    notifier = ad_utility::JThread{[&destructorHasStarted]() {
+      std::this_thread::sleep_for(20ms);
+      destructorHasStarted.Notify();
+    }};
+  }
+  EXPECT_EQ(result, 7);
 }
 
 // Test that the threads of a pool are named after the pool, that the index of

@@ -243,6 +243,16 @@ void FairScheduler::runWorker() {
       postWorker();
       std::rethrow_exception(exception);
     }
+    // If this worker runs on top of a waiting task, then that task can only
+    // continue after this worker returns. Without the following, the waiting
+    // task would have to wait until the queue is empty, which might never
+    // happen under steady load, even if the work it waits for is long done. So
+    // only run one task, and hand the slot of this worker over to a new one.
+    if (qlever::isRunningInsideWait()) {
+      state_.wlock()->recordFinishedTask(*client, seconds);
+      postWorker();
+      return;
+    }
     next = state_.withWriteLock(
         [&client = client, seconds = seconds](State& state) {
           state.recordFinishedTask(*client, seconds);

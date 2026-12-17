@@ -39,6 +39,19 @@ struct ContextPoller {
 };
 
 namespace detail {
+// The number of polls of the calling thread that are currently nested in each
+// other (the handler that the outermost one runs may itself poll, etc.). Only
+// the polls of a waiting thread are counted (see `util/WaitOnExecutor.h`).
+inline thread_local size_t pollingNestingDepth = 0;
+}  // namespace detail
+
+// Return true if the calling thread runs on top of a handler that waits (see
+// `util/WaitOnExecutor.h`). That handler only continues after the calling
+// thread returns, so code that runs a long sequence of work (e.g. a worker that
+// processes a queue) should then return early.
+inline bool isRunningInsideWait() { return detail::pollingNestingDepth > 0; }
+
+namespace detail {
 // Check whether an executor has a member function `poller()` that returns a
 // `ContextPoller`.
 template <typename E>
