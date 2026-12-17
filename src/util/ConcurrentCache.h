@@ -502,10 +502,12 @@ class ConcurrentCache {
   // `storage`. Without variants, it is stored under the `key` unless the `key`
   // is already present. With variants, it is stored under its storage key (see
   // the `VariantTraits`) unless an entry that satisfies the storage key is
-  // already present, and the entries that the storage key satisfies are
-  // removed if they are not pinned, because they are now redundant. Assume that
-  // the caller holds the lock on the `storage`. If `pinned` is true and an
-  // entry already exists, pin the existing entry.
+  // already present. The entries that the storage key satisfies are now
+  // redundant and are replaced by the new entry, which is pinned if one of them
+  // was pinned. As a consequence, no entry of the cache satisfies another
+  // entry with the same base key. Assume that the caller holds the lock on the
+  // `storage`. If `pinned` is true and an entry already exists, pin the
+  // existing entry.
   static void insertIfNotPresent(CacheAndInProgressMap& storage, bool pinned,
                                  const Key& key, std::shared_ptr<Value> value) {
     auto& cache = storage._cache;
@@ -528,14 +530,15 @@ class ConcurrentCache {
         }
         return;
       }
-      // Remove the unpinned entries that the new entry makes redundant.
+      // Replace the entries that the new entry makes redundant. The new entry
+      // takes over their pins.
       auto& keys = storage._variantIndex[VariantTraits::baseKey(storageKey)];
-      auto numErased =
-          ql::erase_if(keys, [&cache, &storageKey](const Key& entryKey) {
-            if (!VariantTraits::satisfies(storageKey, entryKey) ||
-                cache.containsPinned(entryKey)) {
+      auto numErased = ql::erase_if(
+          keys, [&cache, &storageKey, &pinned](const Key& entryKey) {
+            if (!VariantTraits::satisfies(storageKey, entryKey)) {
               return false;
             }
+            pinned = pinned || cache.containsPinned(entryKey);
             cache.erase(entryKey);
             return true;
           });

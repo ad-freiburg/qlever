@@ -802,18 +802,21 @@ TEST(ConcurrentCacheWithVariants, redundantEntries) {
   EXPECT_EQ(cache.numPinnedEntries(), 1u);
   EXPECT_EQ(cache.getIfContained({1, "ab"})->_cacheStatus,
             ad_utility::CacheStatus::cachedPinned);
-  // Pinned entries are not removed, even if they are redundant.
+  // A redundant pinned entry is also replaced, and the new entry takes over
+  // its pin (although it was inserted without pinning).
   insert(false, "abc");
-  EXPECT_EQ(cache.numNonPinnedEntries(), 2u);
+  EXPECT_EQ(cache.numNonPinnedEntries(), 1u);
   EXPECT_EQ(cache.numPinnedEntries(), 1u);
-  EXPECT_TRUE(cache.getStorage().wlock()->_cache.contains({1, "ab"}));
-  EXPECT_EQ(numKeysInVariantIndex(cache), 3u);
+  EXPECT_FALSE(cache.getStorage().wlock()->_cache.contains({1, "ab"}));
+  EXPECT_EQ(cache.getIfContained({1, "abc"})->_cacheStatus,
+            ad_utility::CacheStatus::cachedPinned);
+  EXPECT_EQ(numKeysInVariantIndex(cache), 2u);
 
   // `clearUnpinnedOnly` keeps the pinned entry and its index entry.
   cache.clearUnpinnedOnly();
   EXPECT_EQ(numKeysInVariantIndex(cache), 1u);
   EXPECT_THAT(cache.getIfContained({1, "a"}),
-              ::testing::Optional(holdsValue("ab")));
+              ::testing::Optional(holdsValue("abc")));
   EXPECT_FALSE(cache.cacheContains({1, "b"}));
   cache.clearAll();
   EXPECT_EQ(numKeysInVariantIndex(cache), 0u);
