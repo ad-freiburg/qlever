@@ -316,8 +316,9 @@ TEST(PermutationSubset, updatesDuringIndexRebuild) {
     Qlever engine{engineConfig};
     applyUpdates(engine, beforeRebuild);
     auto oldIndexAndViews = engine.indexAndViewsSnapshot();
-    auto rebuildResult =
-        engine.rebuildIndexToDisk(oldIndexAndViews->index_, swapConfig, handle);
+    auto rebuildResult = engine.rebuildIndexToDisk(
+        oldIndexAndViews->index_, oldIndexAndViews->materializedViewsManager_,
+        swapConfig, handle);
     applyUpdates(engine, duringRebuild);
     engine.swapInRebuiltIndex(oldIndexAndViews->index_,
                               std::move(rebuildResult), handle, swapConfig,
