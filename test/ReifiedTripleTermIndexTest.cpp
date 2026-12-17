@@ -859,16 +859,23 @@ TEST(ReifiedTripleTermIndex, literalIdentity) {
   EXPECT_EQ(numTermNodes(config), "6");
 }
 
-// Test that a literal that only occurs inside a triple term gets no
-// `ql:langtag` or `ql:has-word` triples, unlike an ordinary literal object.
-TEST(ReifiedTripleTermIndex, literalComponentsWithoutSideEffects) {
+// Test that a literal that only occurs inside a triple term gets its
+// `ql:langtag` triple, which describes the literal, but no `ql:has-word`
+// triples and no asserted triple, unlike an ordinary literal object.
+TEST(ReifiedTripleTermIndex, literalComponentsInternalTriples) {
   TestIndexConfig config{
       "<ordinary> <value> \"asserted word\"@de .\n"
       "<r> <link> <<( <s> <p> \"quoted word\"@fr )>> .\n"};
   config.addHasWordTriples = true;
   auto* qec = getQec(config);
-  EXPECT_THAT(runQuery(qec, "SELECT ?o { ?o ql:langtag ?l }"),
-              UnorderedElementsAreArray({"\"asserted word\"@de"}));
+  auto langtag = [](std::string_view tag) {
+    return absl::StrCat("<http://qlever.cs.uni-freiburg.de/builtin-functions/@",
+                        tag, ">");
+  };
+  EXPECT_THAT(runQuery(qec, "SELECT ?o ?l { ?o ql:langtag ?l }"),
+              UnorderedElementsAreArray(
+                  {absl::StrCat("\"asserted word\"@de\t", langtag("de")),
+                   absl::StrCat("\"quoted word\"@fr\t", langtag("fr"))}));
   EXPECT_THAT(runQuery(qec, "SELECT ?o { ?o ql:has-word \"word\" }"),
               UnorderedElementsAreArray({"\"asserted word\"@de"}));
   EXPECT_THAT(runQuery(qec, "SELECT ?s ?p ?o { ?s ?p \"quoted word\"@fr }"),
@@ -876,6 +883,32 @@ TEST(ReifiedTripleTermIndex, literalComponentsWithoutSideEffects) {
   // The quoted literal is still reachable via the hop.
   EXPECT_THAT(runQuery(qec, "SELECT ?o { <r> <link> ?t . ?t ql:tt-object ?o }"),
               UnorderedElementsAreArray({"\"quoted word\"@fr"}));
+}
+
+// Test that a language filter on the literal object of a triple term finds
+// the literal also if it only occurs inside triple terms. The query planner
+// implements `FILTER(LANG(?o) = "fr")` on the internal `ql:tt-object`
+// predicate via the `ql:langtag` triple of `?o`.
+TEST(ReifiedTripleTermIndex, languageFilterOnLiteralComponents) {
+  auto* qec = getQec(
+      TestIndexConfig{"<r1> <says> <<( <a> <name> \"quoted only\"@fr )>> .\n"
+                      "<r2> <says> <<( <a> <name> \"both\"@fr )>> .\n"
+                      "<r3> <says> <<( <a> <name> \"english\"@en )>> .\n"
+                      "<a> <name> \"both\"@fr .\n"});
+  std::string_view hop = "?r <says> ?t . ?t ql:tt-object ?o";
+  std::vector<std::string> french{"<r1>\t\"quoted only\"@fr",
+                                  "<r2>\t\"both\"@fr"};
+  EXPECT_THAT(runQuery(qec, absl::StrCat("SELECT ?r ?o { ", hop,
+                                         " FILTER(LANG(?o) = \"fr\") }")),
+              UnorderedElementsAreArray(french));
+  EXPECT_THAT(
+      runQuery(qec, absl::StrCat("SELECT ?r ?o { ", hop,
+                                 " FILTER(LANGMATCHES(LANG(?o), \"fr\")) }")),
+      UnorderedElementsAreArray(french));
+  EXPECT_THAT(runQuery(qec, absl::StrCat("SELECT ?r ?l { ", hop,
+                                         " BIND(LANG(?o) AS ?l) }")),
+              UnorderedElementsAreArray(
+                  {"<r1>\t\"fr\"", "<r2>\t\"fr\"", "<r3>\t\"en\""}));
 }
 
 // Test that literal components, including externalized ones, and the identity

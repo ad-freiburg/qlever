@@ -84,8 +84,8 @@ struct FirstPassSharedState {
   std::atomic<size_t> nextPartialVocabIdx_ = 0;
 
   // The total number of triples (including the internal ones added by QLever,
-  // but without the scratch rows of the RDF 1.2 triple-term occurrences) that
-  // were written by all task chains. Only used for logging.
+  // but without the triple-term occurrence rows of the RDF 1.2 triple terms)
+  // that were written by all task chains. Only used for logging.
   std::atomic<size_t> numTriples_ = 0;
 
   // The number of RDF 1.2 triple-term occurrences (see
@@ -207,10 +207,11 @@ class PartialVocabularyTaskChain {
   // to the item map's strings once it returns.
   void writeCurrentPartialVocabulary() {
     size_t partialVocabIdx = shared_.nextPartialVocabIdx_.fetch_add(1);
-    size_t numScratchRows =
-        numTripleTermOccurrences_ * NUM_SCRATCH_ROWS_PER_TRIPLE_TERM;
-    AD_CORRECTNESS_CHECK(localTriples_.size() >= numScratchRows);
-    shared_.numTriples_.fetch_add(localTriples_.size() - numScratchRows);
+    size_t numTripleTermOccurrenceRows =
+        numTripleTermOccurrences_ * NUM_ROWS_PER_TRIPLE_TERM_OCCURRENCE;
+    AD_CORRECTNESS_CHECK(localTriples_.size() >= numTripleTermOccurrenceRows);
+    shared_.numTriples_.fetch_add(localTriples_.size() -
+                                  numTripleTermOccurrenceRows);
     shared_.numTripleTermOccurrences_.fetch_add(numTripleTermOccurrences_);
     shared_.index_->writePartialVocabulary(partialVocabIdx, itemMap_.map_,
                                            localTriples_);

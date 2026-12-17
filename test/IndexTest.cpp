@@ -829,9 +829,9 @@ TEST(IndexTest, processTripleHasWordNormalization) {
 }
 
 // Test that a literal object of an RDF 1.2 triple term is prepared exactly like
-// the literal object of an ordinary triple, but without the language-tag and
-// `ql:has-word` triples, because the components of a triple term are not
-// asserted.
+// the literal object of an ordinary triple, with the same language tag (for its
+// `ql:langtag` triple), but without the words for the `ql:has-word` triples,
+// because the components of a triple term are not asserted.
 TEST(IndexTest, processTripleWithLiteralInTripleTerm) {
   IndexImpl index{ad_utility::makeUnlimitedAllocator<Id>()};
   index.getNonConstVocabForTesting().initializeExternalizePrefixes(
@@ -865,30 +865,66 @@ TEST(IndexTest, processTripleWithLiteralInTripleTerm) {
     EXPECT_THAT(term.tripleTermComponents_.value()[2],
                 IsPossiblyExternalString(ordinary.triple_[2].tripleComponent_,
                                          isExternal));
-    EXPECT_TRUE(term.langtag_.empty());
+    EXPECT_EQ(term.langtag_, ordinary.langtag_);
     EXPECT_TRUE(term.wordFrequencies_.empty());
   }
 
-  // The ordinary literal object with a language tag does get the extra
-  // triples.
+  // The ordinary literal object with a language tag does get the words.
   ProcessedTriple ordinary = index.processTriple(
       TurtleTriple{iri("<s>"), iri("<p>"), lit("\"word\"", "@fr")});
   EXPECT_EQ(ordinary.langtag_, "fr");
   EXPECT_FALSE(ordinary.wordFrequencies_.empty());
+}
 
-  // A literal is not a valid subject or predicate of a triple term.
-  AD_EXPECT_THROW_WITH_MESSAGE(
-      index.processTriple(TurtleTriple{
-          iri("<r>"), iri("<link>"),
-          TripleComponent::TripleTerm{lit("\"x\""), iri("<p>"), iri("<o>")}}),
-      ::testing::HasSubstr(
-          "the subject of a triple term referenced by <r> is a literal"));
-  AD_EXPECT_THROW_WITH_MESSAGE(
-      index.processTriple(TurtleTriple{
-          iri("<r>"), iri("<link>"),
-          TripleComponent::TripleTerm{iri("<s>"), lit("\"x\""), iri("<o>")}}),
-      ::testing::HasSubstr(
-          "the predicate of a triple term referenced by <r> is a literal"));
+// Test that the subject of an ordinary triple and of an RDF 1.2 triple term
+// must be an IRI (also an encoded one) or a blank node, and the predicate must
+// be an IRI. The parser already guarantees this, so violating it is a bug.
+TEST(IndexTest, processTripleChecksPositions) {
+  IndexImpl index{ad_utility::makeUnlimitedAllocator<Id>()};
+  index.setPrefixesForEncodedValues({"http://e/"});
+  TripleComponent encodedIri{
+      index.encodedIriManager().encode("<http://e/1>").value()};
+  // Make an ordinary triple, or a triple with a triple-term object, from the
+  // given subject and predicate.
+  using MakeTriple =
+      std::function<TurtleTriple(TripleComponent, TripleComponent)>;
+  std::vector<MakeTriple> makeTriples{
+      [](TripleComponent subject, TripleComponent predicate) {
+        return TurtleTriple{std::move(subject), std::move(predicate),
+                            iri("<o>")};
+      },
+      [](TripleComponent subject, TripleComponent predicate) {
+        return TurtleTriple{
+            iri("<r>"), iri("<link>"),
+            TripleComponent::TripleTerm{std::move(subject),
+                                        std::move(predicate), iri("<o>")}};
+      }};
+  std::vector<TripleComponent> validSubjects{
+      iri("<s>"), TripleComponent{blankNode("_:u_0_b")}, encodedIri};
+
+  // Valid subjects and predicates.
+  for (const auto& makeTriple : makeTriples) {
+    for (const auto& subject : validSubjects) {
+      EXPECT_NO_THROW(index.processTriple(makeTriple(subject, iri("<p>"))));
+    }
+    EXPECT_NO_THROW(index.processTriple(makeTriple(iri("<s>"), encodedIri)));
+  }
+
+  // A literal is not a valid subject or predicate, and a blank node is not a
+  // valid predicate.
+  for (const auto& makeTriple : makeTriples) {
+    AD_EXPECT_THROW_WITH_MESSAGE(
+        index.processTriple(makeTriple(lit("\"x\""), iri("<p>"))),
+        ::testing::HasSubstr(
+            "The subject of a triple must be an IRI or a blank node"));
+    AD_EXPECT_THROW_WITH_MESSAGE(
+        index.processTriple(makeTriple(iri("<s>"), lit("\"x\""))),
+        ::testing::HasSubstr("The predicate of a triple must be an IRI"));
+    AD_EXPECT_THROW_WITH_MESSAGE(
+        index.processTriple(
+            makeTriple(iri("<s>"), TripleComponent{blankNode("_:u_0_b")})),
+        ::testing::HasSubstr("The predicate of a triple must be an IRI"));
+  }
 }
 
 // Test the names of the normalizations in the option of `qlever-index`.

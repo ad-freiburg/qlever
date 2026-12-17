@@ -839,7 +839,7 @@ class IndexImpl {
   // global IDs using the corresponding partial-vocabulary mappings, and feed
   // them into the sorter for the first permutation. Use at most `numThreads`
   // workers for the conversion. Assign triple-term indices after conversion
-  // (see `appendTripleTermRows` in `IndexBuilderTypes.h`).
+  // (see `appendTripleTermOccurrenceRows` in `IndexBuilderTypes.h`).
   template <typename Func>
   FirstPermutationSorterAndInternalTriplesAsPso convertPartialToGlobalIds(
       const BuildPartialVocabulariesResult& data,
@@ -1035,18 +1035,24 @@ class IndexImpl {
   //    together with their term frequencies
   // 3. If the IRI or literal can be encoded directly into an `Id`, do so
   // 4. If the object is an RDF 1.2 triple term, store its components and
-  //    replace it by a scratch marker (see `extractTripleTermComponents`)
+  //    replace it by the `TRIPLE_TERM_OCCURRENCE_MARKER` (see
+  //    `extractTripleTermComponents`). If the object of the triple term has a
+  //    language tag, extract and store it (but not the words).
   ProcessedTriple processTriple(TurtleTriple&& triple) const;
 
   // Fold a component to an ID when possible, or decide where to store it
   // in the vocabulary. Language and text-index rows are handled separately.
-  PossiblyExternalizedTripleComponent prepareIndexComponent(
-      TripleComponent component) const;
+  // The `position` of the `component` in its triple (or triple term) is 0 for
+  // the subject, 1 for the predicate, 2 for the object, and 3 for the graph. A
+  // subject must be an IRI or a blank node, and a predicate must be an IRI,
+  // which the parser already guarantees (checked).
+  PossiblyExternalizedTripleComponent prepareTripleComponent(
+      TripleComponent component, size_t position) const;
 
   // For a `triple` of the form `<r> <link> <<( <s> <p> <o> )>>`, replace
-  // the object by the `TRIPLE_TERM_SCRATCH_MARKER` and return the three
+  // the object by the `TRIPLE_TERM_OCCURRENCE_MARKER` and return the three
   // components, prepared like the components of an ordinary triple. Throw if
-  // a component is unsupported. See `appendTripleTermRows` in
+  // a component is unsupported. See `appendTripleTermOccurrenceRows` in
   // `IndexBuilderTypes.h` for the overall approach.
   std::array<PossiblyExternalizedTripleComponent, 3>
   extractTripleTermComponents(TurtleTriple& triple) const;

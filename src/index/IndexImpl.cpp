@@ -748,16 +748,24 @@ void transformTriples(Buffer& triples,
   }
 }
 
-// A batch of global-ID records in the order {s, p, o, graph, subject,
-// predicate}, where the final two columns describe the outer link.
+// The occurrences of RDF 1.2 triple terms, with global IDs. The input triple
+// `<subject> <predicate> <<( <s> <p> <o> )>>` in graph `<g>` is one
+// occurrence, stored as the row {<s>, <p>, <o>, <g>, <subject>, <predicate>}:
+// the three components of the triple term, the graph, and the subject and
+// predicate of the triple that has the triple term as its object.
 constexpr size_t NumColumnsTripleTermOccurrence = NumColumnsIndexBuilding + 2;
 using TripleTermOccurrences = IdTableStatic<NumColumnsTripleTermOccurrence>;
 
-// Recover the two adjacent scratch rows of each occurrence before partitioning
-// the batch, which would separate them. Move the other rows to the front.
+// The `triples` of a batch (with global IDs) contain the two adjacent triple-
+// term occurrence rows {<s>, <p>, <o>, M} and {<subject>, <predicate>, M, <g>}
+// for each occurrence (`M` is the `TRIPLE_TERM_OCCURRENCE_MARKER`, see
+// `appendTripleTermOccurrenceRows` in `IndexBuilderTypes.h`). Return one
+// `TripleTermOccurrences` row per occurrence, and the number of the other rows.
+// The `triples` are reordered such that the other rows come first (in an
+// unspecified order); the occurrence rows behind them are no longer needed.
 std::pair<TripleTermOccurrences, size_t> extractTripleTermOccurrences(
     Buffer& triples, const ad_utility::AllocatorWithLimit<Id>& allocator) {
-  static constexpr auto marker = TRIPLE_TERM_SCRATCH_MARKER;
+  static constexpr auto marker = TRIPLE_TERM_OCCURRENCE_MARKER;
   static constexpr size_t g = ADDITIONAL_COLUMN_GRAPH_ID;
   static_assert(g == 3, "The occurrence records are sorted by `SortBySPO`");
   TripleTermOccurrences result{allocator};
@@ -777,11 +785,11 @@ std::pair<TripleTermOccurrences, size_t> extractTripleTermOccurrences(
   if (result.empty()) {
     return {std::move(result), numRows};
   }
-  const size_t numNonScratchRows =
+  const size_t numRowsWithoutTripleTermOccurrences =
       std::partition(triples.begin(), triples.end(),
                      [](const auto& row) { return row[g] != marker; }) -
       triples.begin();
-  return {std::move(result), numNonScratchRows};
+  return {std::move(result), numRowsWithoutTripleTermOccurrences};
 }
 
 // The output of `IndexImpl::convertPartialToGlobalIds`: the sorter for the
@@ -858,8 +866,18 @@ class ConversionOutput {
     tripleTermOccurrences_->pushBlock(occurrences.asStaticView<0>());
   }
 
-  // Assign IDs from the globally sorted component tuples and emit outer links
-  // and graph-local component rows into their respective sorters.
+  // Read the `TripleTermOccurrences` rows from the `tripleTermOccurrences_`
+  // sorter (filled by `pushTripleTermOccurrences` during the conversion to
+  // global IDs), sorted by the components {<s>, <p>, <o>} and then by the
+  // graph. Give each distinct triple term {<s>, <p>, <o>} the next
+  // `TripleTermIndex` `T`, starting from 0. For each occurrence
+  // `<subject> <predicate> <<( <s> <p> <o> )>>` in graph `<g>`, add the
+  // ordinary triple `<subject> <predicate> T` in `<g>` to the sorter for the
+  // ordinary triples. For each triple term and each graph in which it occurs,
+  // add the three internal triples `T ql:tt-subject <s>`,
+  // `T ql:tt-predicate <p>`, and `T ql:tt-object <o>` in that graph (the
+  // component triples, with the `componentPredicates`) to the sorter for the
+  // internal triples. Return the number of distinct triple terms.
   template <typename Func>
   size_t assignTripleTermIdsAndEmitTriples(
       IndexImpl& index, const Func& isQLeverInternalTriple,
@@ -898,14 +916,27 @@ class ConversionOutput {
         std::array<Id, 3> components{record[0], record[1], record[2]};
         Id graph = record[ADDITIONAL_COLUMN_GRAPH_ID];
         // The records are sorted by the component tuple and then by the graph,
-        // so all the occurrences of one triple term are adjacent:
-        // - Each distinct component tuple gets the next `TripleTermIndex`.
-        // - Further links to the same term in the same graph only add their
-        //   link triple, the component triples of that graph already exist.
-        // - In each further graph, the term keeps its ID but gets its three
-        //   component triples again, because a hop that is restricted to a
-        //   graph (via `GRAPH` or `FROM`) only sees the component triples of
-        //   that graph.
+        // so all the occurrences of one triple term are adjacent. For example,
+        // the occurrences (already sorted)
+        //   <r1> <says> <<( <a> <p> <b> )>>  in graph <g1>
+        //   <r2> <says> <<( <a> <p> <b> )>>  in graph <g1>
+        //   <r3> <says> <<( <a> <p> <b> )>>  in graph <g2>
+        //   <r4> <says> <<( <a> <p> <c> )>>  in graph <g1>
+        // give the triple term `<<( <a> <p> <b> )>>` the ID T0 and the triple
+        // term `<<( <a> <p> <c> )>>` the ID T1, and the following triples:
+        //   <r1> <says> T0, <r2> <says> T0  in graph <g1> (ordinary triples)
+        //   <r3> <says> T0                  in graph <g2>
+        //   <r4> <says> T1                  in graph <g1>
+        //   T0 ql:tt-subject <a>, T0 ql:tt-predicate <p>, T0 ql:tt-object <b>
+        //                                   in graph <g1> (component triples)
+        //   the same three triples          in graph <g2>
+        //   T1 ql:tt-subject <a>, T1 ql:tt-predicate <p>, T1 ql:tt-object <c>
+        //                                   in graph <g1>
+        // That is, a further occurrence of the same triple term in the same
+        // graph only adds its ordinary triple. In each further graph, the
+        // triple term keeps its ID but gets its three component triples again,
+        // because a hop that is restricted to a graph (via `GRAPH` or `FROM`)
+        // only sees the component triples of that graph.
         // TODO<Prashanth0703> Storing the component triples only once,
         // independent of the graph, would save space for terms that occur in
         // several graphs, but it must keep the results of graph-restricted
@@ -994,16 +1025,17 @@ auto IndexImpl::convertPartialToGlobalIds(
     // The RDF 1.2 triple-term occurrences are removed here and only become
     // triples once all of them are known (see
     // `assignTripleTermIdsAndEmitTriples`).
-    auto [tripleTermOccurrences, numNonScratchRows] =
+    auto [tripleTermOccurrences, numRowsWithoutTripleTermOccurrences] =
         extractTripleTermOccurrences(triples, allocator());
     // Partitioning makes each of the two kinds of triples contiguous, so that
     // each of them can be copied to its sorter in one go. The QLever-internal
     // triples come first.
-    auto normalTriples =
-        std::partition(triples.begin(), triples.begin() + numNonScratchRows,
-                       isQLeverInternalTriple);
+    auto normalTriples = std::partition(
+        triples.begin(), triples.begin() + numRowsWithoutTripleTermOccurrences,
+        isQLeverInternalTriple);
     size_t numInternalTriples = normalTriples - triples.begin();
-    size_t numNormalTriples = numNonScratchRows - numInternalTriples;
+    size_t numNormalTriples =
+        numRowsWithoutTripleTermOccurrences - numInternalTriples;
     auto lock = output.wlock();
     lock->pushTripleTermOccurrences(*this, tripleTermOccurrences);
     lock->push(triples.subView(numInternalTriples, numNormalTriples),
@@ -2089,8 +2121,24 @@ ad_utility::HashMap<std::string, size_t> IndexImpl::computeHasWordFrequencies(
 }
 
 // ___________________________________________________________________________
-PossiblyExternalizedTripleComponent IndexImpl::prepareIndexComponent(
-    TripleComponent component) const {
+PossiblyExternalizedTripleComponent IndexImpl::prepareTripleComponent(
+    TripleComponent component, size_t position) const {
+  // An IRI is either stored as such or, if it matches one of the prefixes for
+  // encoded IRIs, already encoded as an `Id` by the parser.
+  const bool isIri = component.isIri() ||
+                     (component.isId() &&
+                      component.getId().getDatatype() == Datatype::EncodedVal);
+  if (position == 0) {
+    AD_CORRECTNESS_CHECK(isIri || component.isBlankNode(),
+                         "The subject of a triple must be an IRI or a blank "
+                         "node, but is ",
+                         component.toString());
+  } else if (position == 1) {
+    AD_CORRECTNESS_CHECK(isIri,
+                         "The predicate of a triple must be an IRI, "
+                         "but is ",
+                         component.toString());
+  }
   if (auto id = toValueIdIfNotString(component, &encodedIriManager())) {
     return {TripleComponent{*id}, false};
   }
@@ -2119,55 +2167,32 @@ IndexImpl::extractTripleTermComponents(TurtleTriple& triple) const {
     }
     return std::nullopt;
   };
-  auto isBlankNode = [](const TripleComponent& component) {
-    return component.isBlankNode();
-  };
-  auto describe =
-      [&isBlankNode](const TripleComponent& component) -> std::string_view {
-    if (component.isTripleTerm()) {
-      return "a nested triple term";
-    }
-    if (isBlankNode(component)) {
-      return "a blank node";
-    }
-    return "a literal";
-  };
-
   const auto& term = triple.object_.getTripleTerm();
-  static constexpr std::array<std::string_view, 3> positions{
-      "subject", "predicate", "object"};
-  std::array<const TripleComponent*, 3> components{
-      &term.subject(), &term.predicate(), &term.object()};
-  std::array<PossiblyExternalizedTripleComponent, 3> result;
-  for (size_t i = 0; i < 3; ++i) {
-    const TripleComponent& component = *components[i];
-    const bool isIri = component.isIri() ||
-                       (component.isId() && component.getId().getDatatype() ==
-                                                Datatype::EncodedVal);
-    // A literal object has been parsed and is prepared exactly like the
-    // literal object of an ordinary triple, so it gets the same ID. For
-    // example, `"01"^^xsd:integer` and `"1"^^xsd:integer` give the same
-    // component and hence the same triple term.
-    // TODO<Prashanth0703> Assign the IDs of inner triple terms before those of
-    // the outer ones to support nested triple terms.
-    const bool isSupported = i == 2
-                                 ? !component.isTripleTerm()
-                                 : isIri || (i == 0 && isBlankNode(component));
-    if (!isSupported) {
-      throw std::runtime_error{absl::StrCat(
-          "RDF 1.2 triple terms currently support IRIs and blank nodes as "
-          "subject, IRIs as predicate, and IRIs, blank nodes, and literals as "
-          "object, but the ",
-          positions[i], " of a triple term referenced by ",
-          iriString(triple.subject_).value_or("a blank node"), " is ",
-          describe(component))};
-    }
-    result[i] = prepareIndexComponent(component);
+  // The parser accepts a nested triple term as the object of a triple term,
+  // but indexing it is not supported yet.
+  // TODO<Prashanth0703> Assign the IDs of inner triple terms before those of
+  // the outer ones to support nested triple terms.
+  if (term.object().isTripleTerm()) {
+    throw std::runtime_error{absl::StrCat(
+        "RDF 1.2 triple terms currently do not support nested triple terms, "
+        "but the object of a triple term referenced by ",
+        iriString(triple.subject_).value_or("a blank node"),
+        " is a nested triple term")};
   }
+  // The positions of the subject and the predicate are checked by
+  // `prepareTripleComponent`, just like for an ordinary triple.
+  // A literal object has been parsed and is prepared exactly like the
+  // literal object of an ordinary triple, so it gets the same ID. For
+  // example, `"01"^^xsd:integer` and `"1"^^xsd:integer` give the same
+  // component and hence the same triple term.
+  std::array<PossiblyExternalizedTripleComponent, 3> result{
+      prepareTripleComponent(term.subject(), 0),
+      prepareTripleComponent(term.predicate(), 1),
+      prepareTripleComponent(term.object(), 2)};
 
   // The triple-term node is only assigned after the vocabulary merge (see
-  // `appendTripleTermRows` in `IndexBuilderTypes.h`).
-  triple.object_ = TripleComponent{TRIPLE_TERM_SCRATCH_MARKER};
+  // `appendTripleTermOccurrenceRows` in `IndexBuilderTypes.h`).
+  triple.object_ = TripleComponent{TRIPLE_TERM_OCCURRENCE_MARKER};
   return result;
 }
 
@@ -2175,6 +2200,12 @@ IndexImpl::extractTripleTermComponents(TurtleTriple& triple) const {
 ProcessedTriple IndexImpl::processTriple(TurtleTriple&& triple) const {
   ProcessedTriple result;
   if (triple.object_.isTripleTerm()) {
+    // The language tag of a literal object of the triple term is needed for
+    // its `ql:langtag` triple (see `mapTripleToIds`).
+    const auto& object = triple.object_.getTripleTerm().object();
+    if (object.isLiteral() && object.getLiteral().hasLanguageTag()) {
+      result.langtag_ = std::string(object.getLiteral().getLanguageTag());
+    }
     result.tripleTermComponents_ = extractTripleTermComponents(triple);
   }
   auto& resultTriple = result.triple_;
@@ -2209,10 +2240,10 @@ ProcessedTriple IndexImpl::processTriple(TurtleTriple&& triple) const {
   static_assert(NumColumnsIndexBuilding == 4,
                 "This place probably has to be changed when additional payload "
                 "columns are added to the index");
-  resultTriple = {prepareIndexComponent(std::move(triple.subject_)),
-                  prepareIndexComponent(std::move(triple.predicate_)),
-                  prepareIndexComponent(std::move(triple.object_)),
-                  prepareIndexComponent(std::move(triple.graphIri_))};
+  resultTriple = {prepareTripleComponent(std::move(triple.subject_), 0),
+                  prepareTripleComponent(std::move(triple.predicate_), 1),
+                  prepareTripleComponent(std::move(triple.object_), 2),
+                  prepareTripleComponent(std::move(triple.graphIri_), 3)};
   return result;
 }
 
