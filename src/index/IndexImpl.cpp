@@ -18,6 +18,7 @@
 #include <future>
 #include <numeric>
 #include <optional>
+#include <range/v3/range/conversion.hpp>
 #include <type_traits>
 #include <utility>
 
@@ -228,6 +229,66 @@ static auto fixBlockAfterPatternJoin(T block) {
 }
 }  // namespace
 
+namespace {
+// An adapter for an external `Sorter` that pushes only the given `columns` of
+// each block (in the given order) to the `Sorter`. It has the same interface
+// for the creation of the push callbacks as the sorter (see
+// `toSequentialBlockCallback` and `toConcurrentBlockCallback` below), so it can
+// be used as the next sorter of a pair of permutations. It is used to push the
+// triples in the column order of a permutation that doesn't have the graph as
+// its last column, see `IndexImpl::createPermutationsWithoutGraphLast`.
+template <typename Sorter>
+class PushInColumnOrder {
+ private:
+  Sorter& sorter_;
+  std::vector<ColumnIndex> columns_;
+
+ public:
+  PushInColumnOrder(Sorter& sorter, std::vector<ColumnIndex> columns)
+      : sorter_{sorter}, columns_{std::move(columns)} {}
+
+  // Return a callback that synchronously pushes a block.
+  auto makePushBlockCallback() {
+    return [this](const IdTableStatic<0>& block) {
+      sorter_.pushBlock(block.asColumnSubsetView(columns_));
+    };
+  }
+
+  // Return a callback that asynchronously pushes a block (see
+  // `CompressedExternalIdTableSorter::makeAsyncPushBlockCallback`).
+  auto makeAsyncPushBlockCallback() {
+    return [this](auto block, auto done) {
+      // The view (and the rows that it refers to) has to stay alive until the
+      // push has completed, which the aliasing `shared_ptr` guarantees.
+      using Holder = std::pair<decltype(block), IdTableView<0>>;
+      auto holder =
+          std::make_shared<Holder>(block, block->asColumnSubsetView(columns_));
+      auto* viewPtr = &holder->second;
+      std::shared_ptr<const IdTableView<0>> view{std::move(holder), viewPtr};
+      sorter_.asyncPushBlock(
+          std::move(view),
+          [done = std::move(done)](std::exception_ptr e) mutable {
+            std::move(done)(std::move(e));
+          });
+    };
+  }
+};
+
+// Return the indices of the columns that reorder a block, the columns of which
+// are in the order of the key order `from`, into the order of the key order
+// `to`.
+std::vector<ColumnIndex> columnsToReorder(const qlever::KeyOrder& from,
+                                          const qlever::KeyOrder& to) {
+  std::vector<ColumnIndex> result;
+  for (auto key : to.keys()) {
+    auto it = ql::ranges::find(from.keys(), key);
+    AD_CORRECTNESS_CHECK(it != from.keys().end());
+    result.push_back(static_cast<ColumnIndex>(it - from.keys().begin()));
+  }
+  return result;
+}
+}  // namespace
+
 // ____________________________________________________________________________
 template <typename InternalTripleSorter>
 std::unique_ptr<ExternalSorter<SortByPSO, NumColumnsIndexBuilding + 2>>
@@ -328,9 +389,9 @@ IndexImpl::buildOspWithPatterns(
                         [&queue]() noexcept { queue.finish(); }}};
   // Actually create the permutations.
   auto thirdSorter =
-      makeSorterPtr<ThirdPermutation, NumColumnsIndexBuilding + 2>("third");
-  createSecondPermutationPair(NumColumnsIndexBuilding + 2,
-                              std::move(blockGenerator), *thirdSorter);
+      makeSorterPtr<SortByPSO, NumColumnsIndexBuilding + 2>("third");
+  createOSPAndOPS(NumColumnsIndexBuilding + 2, std::move(blockGenerator),
+                  *thirdSorter);
   joinWithPatternThread.join();
   secondSorter->clear();
   // Add the `ql:has-pattern` predicate to the sorter such that it will become
@@ -446,7 +507,13 @@ void IndexImpl::createFromFiles(
 
 // _____________________________________________________________________________
 void IndexImpl::prepareIndexBuild() {
-  if (!loadAllPermutations_ && usePatterns_) {
+  // This also checks that the requested permutations are supported.
+  auto permutations = permutationsToBuild();
+  if (usePatterns_ &&
+      !ql::ranges::all_of(Permutation::PERMUTATIONS_WITHOUT_GRAPH,
+                          [&permutations](auto p) {
+                            return ad_utility::contains(permutations, p);
+                          })) {
     throw std::runtime_error{
         "The patterns can only be built when all 6 permutations are created"};
   }
@@ -522,68 +589,128 @@ void IndexImpl::createFromFilesAfterPreparation(
         createInternalPSOandPOS(*indexBuilderData.sorter_.internalTriplesPso_);
   };
 
-  // The `firstSorter` is type-erased, because it sorts by PSO if only two
-  // permutations are built, and by SPO otherwise (see
-  // `IndexBuilderDataAsFirstPermutationSorter`). The chunkwise writer needs
-  // the concrete sorter, so it is cast back here.
-  if (!loadAllPermutations_) {
-    createInternalPsoAndPosAndSetMetadata();
-    // Only two permutations, no patterns, in this case the `firstSorter` is a
-    // PSO sorter, and `createPSOAndPOS` creates PSO/POS permutations.
-    auto& firstSorterPso =
-        dynamic_cast<ExternalSorter<SortByPSO>&>(firstSorter);
-    // The first sorter may yield duplicate triples, which are removed by the
-    // writer of the first pair of permutations (also below).
-    createPSOAndPOS(NumColumnsIndexBuilding,
-                    ChunkwiseInput{firstSorterPso, RemoveDuplicates::True});
-  } else if (!usePatterns_) {
-    createInternalPsoAndPosAndSetMetadata();
-    // Without patterns, we explicitly have to pass in the next sorters to all
-    // permutation creating functions. All the pairs are written directly from
-    // the chunks of the merge of the respective sorter.
-    auto& firstSorterSpo =
-        dynamic_cast<ExternalSorter<FirstPermutation>&>(firstSorter);
-    auto secondSorter = makeSorter<SecondPermutation>("second");
-    createFirstPermutationPair(
-        NumColumnsIndexBuilding,
-        ChunkwiseInput{firstSorterSpo, RemoveDuplicates::True}, secondSorter);
-    firstSorter.clearUnderlying();
-
-    auto thirdSorter = makeSorter<ThirdPermutation>("third");
-    createSecondPermutationPair(
-        NumColumnsIndexBuilding,
-        ChunkwiseInput{secondSorter, RemoveDuplicates::False}, thirdSorter);
-    secondSorter.clear();
-    createThirdPermutationPair(
-        NumColumnsIndexBuilding,
-        ChunkwiseInput{thirdSorter, RemoveDuplicates::False});
-  } else {
+  // The permutations are built in pairs that share their first column (SPO and
+  // SOP, OSP and OPS, PSO and POS), in this order. The PSO and POS
+  // permutations are always built (see `permutationsToBuild`), the other pairs
+  // only if at least one of their permutations was requested. Each pair pushes
+  // its triples to the sorter of the next pair.
+  //
+  // The `firstSorter` is type-erased, because its sort order depends on the
+  // first pair that is built (see `makeFirstPermutationSorter`). The chunkwise
+  // writer needs the concrete sorter, so it is cast back here.
+  const auto permutations = permutationsToBuild();
+  const bool buildSubjectPair = buildsSubjectPair(permutations);
+  const bool buildObjectPair = buildsObjectPair(permutations);
+  // The permutations that don't have the graph as their last column are built
+  // last, from the triples that the PSO and POS permutations push to them (see
+  // `createPermutationsWithoutGraphLast`).
+  const auto pairsWithoutGraphLast = getPairsWithoutGraphLast(permutations);
+  std::unique_ptr<ExternalSorter<SortBySPO>> sorterWithoutGraphLast;
+  std::optional<PushInColumnOrder<ExternalSorter<SortBySPO>>>
+      pushToSorterWithoutGraphLast;
+  if (!pairsWithoutGraphLast.empty()) {
+    sorterWithoutGraphLast =
+        makeSorterPtr<SortBySPO>("permutations-without-graph-last-0");
+    pushToSorterWithoutGraphLast.emplace(
+        *sorterWithoutGraphLast,
+        columnsToReorder(
+            qlever::KeyOrder{0, 1, 2, 3},
+            Permutation::toKeyOrder(pairsWithoutGraphLast.front().first)));
+  }
+  auto createPsoAndPos = [this, &pushToSorterWithoutGraphLast](
+                             size_t numColumns, auto sortedTriples) {
+    if (pushToSorterWithoutGraphLast.has_value()) {
+      createPSOAndPOS(numColumns, std::move(sortedTriples),
+                      pushToSorterWithoutGraphLast.value());
+    } else {
+      createPSOAndPOS(numColumns, std::move(sortedTriples));
+    }
+  };
+  if (usePatterns_) {
     // Load all permutations and also load the patterns. In this case the
-    // `createFirstPermutationPair` function returns the next sorter, already
-    // enriched with the patterns of the subjects in the triple.
+    // `createSPOAndSOP` function returns the next sorter, already enriched
+    // with the patterns of the subjects in the triple.
     //
     // NOTE: The pattern creation needs the triples in order, so the first
     // pair of permutations is written from the sequential (deduplicated)
     // output of the sorter, and the second pair from the output of the join
     // with the patterns (see `buildOspWithPatterns`). Only the last pair is
     // written directly from the chunks of the merge of its sorter.
+    AD_CORRECTNESS_CHECK(buildSubjectPair && buildObjectPair);
     BlocksOfTriples firstSorterWithUnique =
         ad_utility::uniqueBlockView(firstSorter.getSortedOutput());
-    auto patternOutput = createFirstPermutationPair(
-        NumColumnsIndexBuilding, std::move(firstSorterWithUnique));
+    auto patternOutput = createSPOAndSOP(NumColumnsIndexBuilding,
+                                         std::move(firstSorterWithUnique));
     firstSorter.clearUnderlying();
     auto thirdSorterPtr =
         buildOspWithPatterns(std::move(patternOutput.value()),
                              *indexBuilderData.sorter_.internalTriplesPso_);
     createInternalPsoAndPosAndSetMetadata();
-    createThirdPermutationPair(
-        NumColumnsIndexBuilding + 2,
-        ChunkwiseInput{*thirdSorterPtr, RemoveDuplicates::False});
+    createPsoAndPos(NumColumnsIndexBuilding + 2,
+                    ChunkwiseInput{*thirdSorterPtr, RemoveDuplicates::False});
+  } else {
+    createInternalPsoAndPosAndSetMetadata();
+    // Without patterns, all the pairs are written directly from the chunks of
+    // the merge of the respective sorter. The first sorter may yield duplicate
+    // triples, which are removed by the writer of the first pair.
+    auto psoSorter = makeSorter<SortByPSO>("third");
+    auto buildObjectPairFrom = [this, &psoSorter](auto& ospSorter,
+                                                  RemoveDuplicates unique) {
+      createOSPAndOPS(NumColumnsIndexBuilding,
+                      ChunkwiseInput{ospSorter, unique}, psoSorter);
+    };
+    if (buildSubjectPair) {
+      auto& spoSorter = dynamic_cast<ExternalSorter<SortBySPO>&>(firstSorter);
+      if (buildObjectPair) {
+        auto ospSorter = makeSorter<SortByOSP>("second");
+        createSPOAndSOP(NumColumnsIndexBuilding,
+                        ChunkwiseInput{spoSorter, RemoveDuplicates::True},
+                        ospSorter);
+        firstSorter.clearUnderlying();
+        buildObjectPairFrom(ospSorter, RemoveDuplicates::False);
+        ospSorter.clear();
+      } else {
+        createSPOAndSOP(NumColumnsIndexBuilding,
+                        ChunkwiseInput{spoSorter, RemoveDuplicates::True},
+                        psoSorter);
+        firstSorter.clearUnderlying();
+      }
+    } else if (buildObjectPair) {
+      buildObjectPairFrom(dynamic_cast<ExternalSorter<SortByOSP>&>(firstSorter),
+                          RemoveDuplicates::True);
+      firstSorter.clearUnderlying();
+    }
+    if (buildSubjectPair || buildObjectPair) {
+      createPsoAndPos(NumColumnsIndexBuilding,
+                      ChunkwiseInput{psoSorter, RemoveDuplicates::False});
+    } else {
+      // Only the PSO and POS permutations are built (with the graph last), so
+      // the `firstSorter` is a PSO sorter.
+      createPsoAndPos(
+          NumColumnsIndexBuilding,
+          ChunkwiseInput{dynamic_cast<ExternalSorter<SortByPSO>&>(firstSorter),
+                         RemoveDuplicates::True});
+    }
   }
-  setPermutationsInConfiguration(
-      loadAllPermutations_
-          ? ::ranges::to_vector(Permutation::PERMUTATIONS_WITHOUT_GRAPH)
-          : ::ranges::to_vector(Permutation::PSO_AND_POS));
+  if (sorterWithoutGraphLast) {
+    createPermutationsWithoutGraphLast(std::move(sorterWithoutGraphLast),
+                                       pairsWithoutGraphLast);
+  }
+  // A pair of permutations is always built completely, so delete those
+  // permutations that were not requested.
+  //
+  // TODO<joka921> Don't write them in the first place.
+  for (auto permutation : Permutation::ALL) {
+    if (!ad_utility::contains(permutations, permutation)) {
+      for (const auto& file :
+           Permutation::fileNames(permutation, onDiskBase_)) {
+        if (ql::filesystem::exists(file)) {
+          ad_utility::deleteFile(file);
+        }
+      }
+    }
+  }
+  setPermutationsInConfiguration(permutations);
 
   configurationJson_[BLANK_NODE_ALLOCATION_START] =
       indexBuilderData.vocabularyMetaData_.getNextBlankNodeIndex();
@@ -591,6 +718,20 @@ void IndexImpl::createFromFilesAfterPreparation(
   addInternalStatisticsToConfiguration(numTriplesInternal,
                                        numPredicatesInternal);
   AD_LOG_INFO << "Index build completed" << std::endl;
+}
+
+// _____________________________________________________________________________
+bool IndexImpl::buildsSubjectPair(
+    const std::vector<Permutation::Enum>& permutations) {
+  return ad_utility::contains(permutations, Permutation::SPO) ||
+         ad_utility::contains(permutations, Permutation::SOP);
+}
+
+// _____________________________________________________________________________
+bool IndexImpl::buildsObjectPair(
+    const std::vector<Permutation::Enum>& permutations) {
+  return ad_utility::contains(permutations, Permutation::OSP) ||
+         ad_utility::contains(permutations, Permutation::OPS);
 }
 
 // _____________________________________________________________________________
@@ -613,9 +754,13 @@ void IndexImpl::addInternalStatisticsToConfiguration(
 void IndexImpl::writePermutationsToJson(
     nlohmann::json& json, const std::vector<Permutation::Enum>& permutations) {
   json["permutations"] = Permutation::toStrings(permutations);
-  // Also write the key that older versions of QLever use.
-  json["has-all-permutations"] = Permutation::isSameSet(
-      permutations, Permutation::PERMUTATIONS_WITHOUT_GRAPH);
+  // Also write the key that older versions of QLever use. They don't know the
+  // permutations with the graph as a key column.
+  json["has-all-permutations"] = ql::ranges::all_of(
+      Permutation::PERMUTATIONS_WITHOUT_GRAPH,
+      [&permutations](auto permutation) {
+        return ad_utility::contains(permutations, permutation);
+      });
 }
 
 // _____________________________________________________________________________
@@ -754,12 +899,17 @@ class ConversionOutput {
                                        "Triples converted: "};
 
   // The sorter for the first permutation. Its type is erased, because its
-  // comparator depends on `loadAllPermutations()` and hence is only known at
+  // comparator depends on the permutations that are built (see
+  // `IndexImpl::createFromFilesAfterPreparation`) and hence is only known at
   // runtime.
   static Sorters::SorterPtr makeFirstPermutationSorter(
       IndexImpl& index, std::string_view permutationName) {
-    if (index.loadAllPermutations()) {
-      return index.makeSorterPtr<FirstPermutation>(permutationName);
+    auto permutations = index.permutationsToBuild();
+    if (IndexImpl::buildsSubjectPair(permutations)) {
+      return index.makeSorterPtr<SortBySPO>(permutationName);
+    }
+    if (IndexImpl::buildsObjectPair(permutations)) {
+      return index.makeSorterPtr<SortByOSP>(permutationName);
     }
     return index.makeSorterPtr<SortByPSO>(permutationName);
   }
@@ -965,6 +1115,74 @@ inline void atomicMax(std::atomic<uint64_t>& maximum, uint64_t value) {
 }  // namespace
 
 // _____________________________________________________________________________
+auto IndexImpl::getPairsWithoutGraphLast(
+    const std::vector<Permutation::Enum>& permutations)
+    -> std::vector<PermutationPair> {
+  std::vector<PermutationPair> result;
+  std::vector<Permutation::Enum> handled;
+  for (auto permutation : permutations) {
+    if (Permutation::hasGraphLast(permutation) ||
+        ad_utility::contains(handled, permutation)) {
+      continue;
+    }
+    auto twin = Permutation::twin(permutation);
+    result.emplace_back(permutation, twin);
+    handled.push_back(permutation);
+    handled.push_back(twin);
+  }
+  return result;
+}
+
+// _____________________________________________________________________________
+void IndexImpl::createPermutationsWithoutGraphLast(
+    std::unique_ptr<ExternalSorter<SortBySPO>> sorter,
+    const std::vector<PermutationPair>& pairs) {
+  for (size_t i = 0; i < pairs.size(); ++i) {
+    const auto& p1 = getPermutation(pairs.at(i).first);
+    const auto& p2 = getPermutation(pairs.at(i).second);
+    // The triples are pushed to the sorter of the next pair while this pair
+    // is written.
+    std::unique_ptr<ExternalSorter<SortBySPO>> nextSorter;
+    std::optional<PushInColumnOrder<ExternalSorter<SortBySPO>>> pushToNext;
+    if (i + 1 < pairs.size()) {
+      nextSorter = makeSorterPtr<SortBySPO>(
+          absl::StrCat("permutations-without-graph-last-", i + 1));
+      pushToNext.emplace(
+          *nextSorter,
+          columnsToReorder(p1.keyOrder(),
+                           Permutation::toKeyOrder(pairs.at(i + 1).first)));
+    }
+    AD_LOG_INFO << "Creating permutations " << p1.readableName() << " and "
+                << p2.readableName() << " ..." << std::endl;
+    // The triples of the `sorter` are already in the column order of `p1`
+    // (and sorted lexicographically), so they are written with the identity
+    // as the key order. Its twin `p2` is then derived by the writer as usual.
+    ChunkwiseInput<ExternalSorter<SortBySPO>> input{*sorter,
+                                                    RemoveDuplicates::False};
+    qlever::KeyOrder identity{0, 1, 2, 3};
+    auto fileName1 = getFilenameForPermutation(p1, false);
+    auto fileName2 = getFilenameForPermutation(p2, false);
+    auto [numDistinctCol0, meta1, meta2] =
+        pushToNext.has_value()
+            ? createPermutationPairImpl(NumColumnsIndexBuilding, fileName1,
+                                        fileName2, input, identity,
+                                        pushToNextSorter(pushToNext.value()))
+            : createPermutationPairImpl(NumColumnsIndexBuilding, fileName1,
+                                        fileName2, input, identity);
+    meta1.calculateStatistics(numDistinctCol0);
+    meta2.calculateStatistics(numDistinctCol0);
+    AD_LOG_INFO << "Statistics for " << p1.readableName() << ": "
+                << meta1.statistics() << std::endl;
+    AD_LOG_INFO << "Statistics for " << p2.readableName() << ": "
+                << meta2.statistics() << std::endl;
+    writeMetaData(meta1, fileName1);
+    writeMetaData(meta2, fileName2);
+    sorter->clear();
+    sorter = std::move(nextSorter);
+  }
+}
+
+// _____________________________________________________________________________
 std::string IndexImpl::getFilenameForPermutation(const Permutation& permutation,
                                                  bool internal) const {
   return absl::StrCat(onDiskBase_, internal ? QLEVER_INTERNAL_INDEX_INFIX : "",
@@ -1104,6 +1322,25 @@ std::tuple<size_t, IndexMetaData, IndexMetaData> IndexImpl::createPermutations(
 }
 
 // _____________________________________________________________________________
+void IndexImpl::createPermutationWithoutTwin(size_t numColumns,
+                                             BlocksOfTriples sortedTriples,
+                                             const Permutation& permutation) {
+  AD_LOG_INFO << "Creating permutation " << permutation.readableName() << " ..."
+              << std::endl;
+  auto fileName = getFilenameForPermutation(permutation, false);
+  auto twinFileName = absl::StrCat(fileName, ".twin-tmp");
+  absl::Cleanup deleteTwin = [&twinFileName]() {
+    ad_utility::deleteFile(twinFileName, false);
+  };
+  // The `sortedTriples` are already in the column order of the `permutation`.
+  auto [numDistinctCol0, metaData, twinMetaData] = createPermutationPairImpl(
+      numColumns, fileName, twinFileName, std::move(sortedTriples),
+      qlever::KeyOrder{0, 1, 2, 3});
+  metaData.calculateStatistics(numDistinctCol0);
+  writeMetaData(metaData, fileName);
+}
+
+// _____________________________________________________________________________
 void IndexImpl::writeMetaData(IndexMetaData& metaData,
                               const std::string& filename) const {
   metaData.setName(getKbName());
@@ -1187,22 +1424,27 @@ void IndexImpl::createFromOnDiskIndex(const std::string& onDiskBase,
 
   if (doNotLoadPermutations_) {
     // Set all permutations to nullptr to indicate they are not loaded.
-    pso_ = nullptr;
-    pos_ = nullptr;
-    ops_ = nullptr;
-    osp_ = nullptr;
-    spo_ = nullptr;
-    sop_ = nullptr;
+    ql::ranges::fill(permutations_, nullptr);
     AD_LOG_INFO
         << "No permutations were loaded due to `doNotLoadPermutations` "
            "being set to true. Only queries that don't contain any triples "
            "can be executed."
         << std::endl;
   } else {
-    // The permutations in `Permutation::INTERNAL` are loaded together with
-    // their internal permutations.
+    // The PSO and POS permutations are always loaded, together with their
+    // internal permutations. Of the others, those are loaded that are available
+    // on disk and that were requested (see `permutationsToBuildOrLoad_`).
+    auto shouldBeLoaded = [this](Permutation::Enum permutation) {
+      if (ad_utility::contains(Permutation::INTERNAL, permutation)) {
+        return true;
+      }
+      return ad_utility::contains(permutationsAvailableOnDisk_, permutation) &&
+             (!permutationsToBuildOrLoad_.has_value() ||
+              ad_utility::contains(permutationsToBuildOrLoad_.value(),
+                                   permutation));
+    };
     for (auto permutation : Permutation::ALL) {
-      if (ad_utility::contains(permutationsAvailableOnDisk_, permutation)) {
+      if (shouldBeLoaded(permutation)) {
         load(permutationMember(permutation),
              ad_utility::contains(Permutation::INTERNAL, permutation));
       }
@@ -1285,7 +1527,8 @@ bool IndexImpl::mayContainGeoPoints() const {
   auto locatedTriplesState =
       deltaTriplesManager().getCurrentLocatedTriplesSharedState();
   BlockMetadataSpan blocks =
-      osp_->getLocatedTriplesForPermutation(*locatedTriplesState)
+      OSP()
+          .getLocatedTriplesForPermutation(*locatedTriplesState)
           .getAugmentedMetadata();
 
   // Find the first block whose last object is not of a datatype before
@@ -1310,7 +1553,7 @@ bool IndexImpl::mayContainGeoPoints() const {
   CompressedRelationReader::ScanSpecAndBlocks blockOnly{
       {std::nullopt, std::nullopt, std::nullopt},
       {BlockMetadataRange{block, block + 1}}};
-  auto objects = osp_->scan(
+  auto objects = OSP().scan(
       blockOnly, {}, std::make_shared<ad_utility::CancellationHandle<>>(),
       *locatedTriplesState, ad_utility::globalExecutor());
   return ql::ranges::any_of(objects.getColumn(0), [](Id id) {
@@ -1381,12 +1624,11 @@ bool IndexImpl::isLiteral(std::string_view object) const {
 
 // _____________________________________________________________________________
 void IndexImpl::setKbName(const std::string& name) {
-  if (pos_) pos_->setKbName(name);
-  if (pso_) pso_->setKbName(name);
-  if (sop_) sop_->setKbName(name);
-  if (spo_) spo_->setKbName(name);
-  if (ops_) ops_->setKbName(name);
-  if (osp_) osp_->setKbName(name);
+  for (const auto& permutation : permutations_) {
+    if (permutation) {
+      permutation->setKbName(name);
+    }
+  }
 }
 
 // ____________________________________________________________________________
@@ -1451,9 +1693,6 @@ bool& IndexImpl::usePatterns() { return usePatterns_; }
 
 // _____________________________________________________________________________
 bool IndexImpl::usePatterns() const { return usePatterns_; }
-
-// _____________________________________________________________________________
-bool& IndexImpl::loadAllPermutations() { return loadAllPermutations_; }
 
 // _____________________________________________________________________________
 bool& IndexImpl::addHasWordTriples() { return addHasWordTriples_; }
@@ -1793,8 +2032,6 @@ void IndexImpl::applyConfiguration(const nlohmann::json& configuration) {
             absl::StrJoin(Permutation::toStrings(permutationsAvailableOnDisk_),
                           ", "));
       });
-  loadAllPermutations_ = Permutation::isSameSet(
-      permutationsAvailableOnDisk_, Permutation::PERMUTATIONS_WITHOUT_GRAPH);
   loadDataMember("num-predicates", numPredicates_);
   // These might be missing if there are only two permutations.
   loadDataMember("num-subjects", numSubjects_, NumNormalAndInternal{});
@@ -2179,23 +2416,40 @@ IndexImpl::NumNormalAndInternal IndexImpl::numTriples() const {
 // ____________________________________________________________________________
 const IndexImpl::PermutationPtr& IndexImpl::permutationMember(
     Permutation::Enum p) const {
-  using enum Permutation::Enum;
-  switch (p) {  // LCOV_EXCL_BR_LINE
-    case PSO:
-      return pso_;
-    case POS:
-      return pos_;
-    case SPO:
-      return spo_;
-    case SOP:
-      return sop_;
-    case OSP:
-      return osp_;
-    case OPS:
-      return ops_;
+  return permutations_.at(static_cast<size_t>(p));
+}
+
+// ____________________________________________________________________________
+auto IndexImpl::makePermutations(
+    const ad_utility::AllocatorWithLimit<Id>& allocator)
+    -> std::array<PermutationPtr, Permutation::ALL.size()> {
+  std::array<PermutationPtr, Permutation::ALL.size()> result;
+  for (auto permutation : Permutation::ALL) {
+    result.at(static_cast<size_t>(permutation)) =
+        std::make_shared<Permutation>(permutation, allocator);
   }
-  AD_FAIL();  // LCOV_EXCL_LINE
-}  // LCOV_EXCL_LINE
+  return result;
+}
+
+// ____________________________________________________________________________
+std::vector<Permutation::Enum> IndexImpl::permutationsToBuild() const {
+  std::vector<Permutation::Enum> result;
+  const auto& requested = permutationsToBuildOrLoad_;
+  // The PSO and POS permutations are always built, see
+  // `permutationsToBuildOrLoad_`.
+  ql::ranges::copy_if(
+      Permutation::ALL, std::back_inserter(result),
+      [&requested](auto permutation) {
+        if (ad_utility::contains(Permutation::INTERNAL, permutation)) {
+          return true;
+        }
+        if (!requested.has_value()) {
+          return Permutation::hasGraphLast(permutation);
+        }
+        return ad_utility::contains(requested.value(), permutation);
+      });
+  return result;
+}
 
 // ____________________________________________________________________________
 Permutation& IndexImpl::getPermutation(Permutation::Enum p) {
@@ -2227,9 +2481,9 @@ bool IndexImpl::hasPermutation(Permutation::Enum permutation) const {
 
 // ____________________________________________________________________________
 bool IndexImpl::hasAllPermutations() const {
-  return ql::ranges::all_of(Permutation::ALL, [this](auto permutation) {
-    return hasPermutation(permutation);
-  });
+  return ql::ranges::all_of(
+      Permutation::PERMUTATIONS_WITHOUT_GRAPH,
+      [this](auto permutation) { return hasPermutation(permutation); });
 }
 
 // ____________________________________________________________________________
@@ -2343,11 +2597,14 @@ std::vector<float> IndexImpl::getMultiplicities(
         return numDistinct.has_value() ? numTriples / numDistinct->normal
                                        : 1.0f;
       };
+  // The number of distinct graphs is not known, so we (pessimistically) assume
+  // that there is only one.
   std::array multiplicities{multiplicity(numDistinctSubjects()),
                             numTriples / numDistinctPredicates().normal,
-                            multiplicity(numDistinctObjects())};
-  auto permuted = permutation.keyOrder().permuteTriple(multiplicities);
-  return {permuted.begin(), permuted.end()};
+                            multiplicity(numDistinctObjects()), numTriples};
+  // The multiplicities of the first three columns of the `permutation`.
+  auto permuted = permutation.keyOrder().permuteTuple(multiplicities);
+  return {permuted.begin(), permuted.begin() + 3};
 }
 
 // _____________________________________________________________________________
@@ -2398,7 +2655,7 @@ void IndexImpl::createPSOAndPOSImpl(size_t numColumns, Input sortedTriples,
                   EncodedIriManager::decodeDecimalFrom64Bit(payload) + 1);
       };
   size_t numPredicates =
-      createPermutationPair(numColumns, std::move(sortedTriples), *pso_, *pos_,
+      createPermutationPair(numColumns, std::move(sortedTriples), PSO(), POS(),
                             pushToNextSorter(nextSorter)..., countTriples,
                             liftCallback(determineNextAvailableInternalGraph));
   configurationJson_["num-predicates"] =
@@ -2453,8 +2710,8 @@ std::optional<PatternCreator::TripleSorter> IndexImpl::createSPOAndSOP(
           }
         };
     size_t numSubjects =
-        createPermutationPair(numColumns, std::move(sortedTriples), *spo_,
-                              *sop_, pushTriplesToPatterns);
+        createPermutationPair(numColumns, std::move(sortedTriples), SPO(),
+                              SOP(), pushTriplesToPatterns);
     patternCreator.finish();
     configurationJson_["num-subjects"] =
         NumNormalAndInternal::fromNormal(numSubjects);
@@ -2463,8 +2720,8 @@ std::optional<PatternCreator::TripleSorter> IndexImpl::createSPOAndSOP(
   } else {
     AD_CORRECTNESS_CHECK(sizeof...(nextSorter) == 1);
     size_t numSubjects =
-        createPermutationPair(numColumns, std::move(sortedTriples), *spo_,
-                              *sop_, pushToNextSorter(nextSorter)...);
+        createPermutationPair(numColumns, std::move(sortedTriples), SPO(),
+                              SOP(), pushToNextSorter(nextSorter)...);
     configurationJson_["num-subjects"] =
         NumNormalAndInternal::fromNormal(numSubjects);
     writeConfiguration();
@@ -2480,7 +2737,7 @@ void IndexImpl::createOSPAndOPS(size_t numColumns, Input sortedTriples,
   // For the last pair of permutations we don't need a next sorter, so we
   // have no fourth argument.
   size_t numObjects =
-      createPermutationPair(numColumns, std::move(sortedTriples), *osp_, *ops_,
+      createPermutationPair(numColumns, std::move(sortedTriples), OSP(), OPS(),
                             pushToNextSorter(nextSorter)...);
   configurationJson_["num-objects"] =
       NumNormalAndInternal::fromNormal(numObjects);
@@ -2680,11 +2937,11 @@ nlohmann::json IndexImpl::recomputeStatistics(
   };
 
   tasks.push_back(getCounterTask(
-      numPredicates, *pso_,
+      numPredicates, PSO(),
       [&numTriples](const IdTable& table) { numTriples += table.numRows(); }));
 
   tasks.push_back(getCounterTask(numPredicatesInternal,
-                                 pso_->internalPermutation(),
+                                 PSO().internalPermutation(),
                                  [&numTriplesInternal](const IdTable& table) {
                                    numTriplesInternal += table.numRows();
                                  }));

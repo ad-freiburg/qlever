@@ -1653,12 +1653,13 @@ TEST(IndexImpl, applyConfigurationPermutations) {
               loadAllPermutations);
   }
 
-  // Apply a configuration and return whether all permutations are loaded.
+  // Apply a configuration and return whether the index has exactly the six
+  // permutations with the graph as the last column.
   auto loadsAllPermutations = [](const nlohmann::json& configuration) {
     IndexImpl indexImpl{ad_utility::makeUnlimitedAllocator<Id>()};
-    indexImpl.loadAllPermutations() = false;
     indexImpl.applyConfiguration(configuration);
-    return indexImpl.loadAllPermutations();
+    return Permutation::isSameSet(indexImpl.permutationsAvailableOnDisk(),
+                                  Permutation::PERMUTATIONS_WITHOUT_GRAPH);
   };
   // Without any of the keys, the index has all permutations.
   EXPECT_TRUE(loadsAllPermutations(minimalValidConfiguration()));

@@ -10,6 +10,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <range/v3/range/conversion.hpp>
 #include <string>
 #include <vector>
 
@@ -315,7 +316,7 @@ TEST_F(IndexFormatConverterTest, convertedIndexHasTheSameContent) {
       };
   auto expectedSortedTriples = sortedTriplesOfPermutation(Permutation::SPO);
   EXPECT_EQ(expectedSortedTriples.size(), expectedTriples().size());
-  for (auto permutationEnum : Permutation::ALL) {
+  for (auto permutationEnum : Permutation::PERMUTATIONS_WITHOUT_GRAPH) {
     EXPECT_EQ(sortedTriplesOfPermutation(permutationEnum),
               expectedSortedTriples)
         << Permutation::toString(permutationEnum);
@@ -660,7 +661,7 @@ class MultiBlockIndexFormatConverterTest : public ::testing::Test {
   static std::vector<Permutation::Enum> permutationsOfIndex(
       bool allPermutations) {
     if (allPermutations) {
-      return std::vector<Permutation::Enum>(Permutation::ALL);
+      return ::ranges::to_vector(Permutation::PERMUTATIONS_WITHOUT_GRAPH);
     }
     return {Permutation::PSO, Permutation::POS};
   }
@@ -670,8 +671,9 @@ class MultiBlockIndexFormatConverterTest : public ::testing::Test {
   // index has many blocks), pretend that it is in the previous format, and
   // convert it. Check that the converted index has exactly the same content as
   // the index that it was converted from, and return the number of blocks that
-  // each permutation of the latter had (in the order of `Permutation::ALL`), so
-  // that a test can check which case it actually covers.
+  // each permutation of the latter had (in the order of
+  // `Permutation::PERMUTATIONS_WITHOUT_GRAPH`), so that a test can check which
+  // case it actually covers.
   std::vector<size_t> convertAndExpectTheSameContent(
       std::string turtleInput, bool allPermutations = true) {
     auto permutations = permutationsOfIndex(allPermutations);
@@ -820,7 +822,7 @@ TEST_F(MultiBlockIndexFormatConverterTest, convertEmptyIndex) {
   {
     Index oldIndex = ad_utility::testing::makeTestIndex(
         oldBasename_, ad_utility::testing::TestIndexConfig{""});
-    for (auto permutationEnum : Permutation::ALL) {
+    for (auto permutationEnum : Permutation::PERMUTATIONS_WITHOUT_GRAPH) {
       EXPECT_TRUE(oldIndex.getImpl()
                       .getPermutation(permutationEnum)
                       .metaData()
@@ -838,7 +840,7 @@ TEST_F(MultiBlockIndexFormatConverterTest, convertEmptyIndex) {
   Index newIndex = loadConvertedIndex();
   auto locatedTriples =
       newIndex.deltaTriplesManager().getCurrentLocatedTriplesSharedState();
-  for (auto permutationEnum : Permutation::ALL) {
+  for (auto permutationEnum : Permutation::PERMUTATIONS_WITHOUT_GRAPH) {
     SCOPED_TRACE(Permutation::toString(permutationEnum));
     const auto& permutation =
         newIndex.getImpl().getPermutation(permutationEnum);

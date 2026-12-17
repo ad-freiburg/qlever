@@ -297,11 +297,11 @@ class QueryPlanner {
     size_t prefixLength_;
   };
 
-  // Of the `permutations` (which must not be empty), return the one for which
-  // the longest prefix of its columns is fixed (that is, not a variable) in the
-  // `triple`, together with the length of that prefix. In case of a tie,
-  // return the first of the tied `permutations`. This is used by
-  // `seedWithoutSuitablePermutation`.
+  // Of the `permutations` (which must not be empty, and must all have the graph
+  // as their last column), return the one for which the longest prefix of its
+  // columns is fixed (that is, not a variable) in the `triple`, together with
+  // the length of that prefix. In case of a tie, return the first of the tied
+  // `permutations`. This is used by `seedWithoutSuitablePermutation`.
   static PermutationAndPrefixLength choosePermutationForFallback(
       const SparqlTripleSimple& triple,
       ql::span<const Permutation::Enum> permutations);
@@ -368,11 +368,14 @@ class QueryPlanner {
 
   // Add all the possible index scans for the triple represented by the node.
   // The triple is "ordinary" in the sense that it is neither a text triple with
-  // ql:contains-word nor a special pattern trick triple.
-  template <typename AddedIndexScanFunction, typename AddFilterFunction>
+  // ql:contains-word nor a special pattern trick triple. Plans that are not a
+  // single index scan are added via `addPlan`.
+  template <typename AddedIndexScanFunction, typename AddFilterFunction,
+            typename AddPlanFunction>
   void seedFromOrdinaryTriple(const TripleGraph::Node& node,
                               const AddedIndexScanFunction& addIndexScan,
-                              const AddFilterFunction& addFilter);
+                              const AddFilterFunction& addFilter,
+                              const AddPlanFunction& addPlan);
 
   // Add an index scan for the `triple` (plus filters) for the case that none
   // of the permutations that `seedFromOrdinaryTriple` would use is loaded.
@@ -385,6 +388,26 @@ class QueryPlanner {
       const SparqlTripleSimple& triple,
       const AddedIndexScanFunction& addIndexScan,
       const AddFilterFunction& addFilter);
+
+  // Add an index scan for the `triple` for each loaded permutation that doesn't
+  // have the graph as its last column, if the graph of the scan is a single
+  // fixed graph (inside of `GRAPH <g>` or with a single `FROM <g>`) or the
+  // graph variable (inside of `GRAPH ?g`, if all graphs are allowed), and the
+  // fixed positions of the `triple` and the graph are a prefix of the columns
+  // of the permutation. For example, `GRAPH <g> { ?s <p> ?o }` can be read from
+  // a single range of `GPSO`, without filtering by the graph. For a few fixed
+  // graphs (`FROM <g1> FROM <g2>`), add the `DISTINCT` of the `UNION` of the
+  // scans for the single graphs via `addPlan`. Return true iff at least one
+  // plan was added.
+  template <typename AddedIndexScanFunction, typename AddPlanFunction>
+  bool seedWithGraphAsKeyColumn(const SparqlTripleSimple& triple,
+                                const AddedIndexScanFunction& addIndexScan,
+                                const AddPlanFunction& addPlan) const;
+
+  // The maximal number of graphs in a `FROM` clause for which the union of
+  // the scans for the single graphs is considered (see
+  // `seedWithGraphAsKeyColumn`).
+  static constexpr size_t MAX_NUM_GRAPHS_FOR_UNION_OF_GRAPH_SCANS = 64;
 
   // Create a `SparqlFilter` that corresponds to the expression
   // `sameTerm(variable, constant)`.

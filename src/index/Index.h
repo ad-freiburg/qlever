@@ -194,7 +194,9 @@ class Index {
 
   bool& usePatterns();
 
-  bool& loadAllPermutations();
+  // The permutations that are built or loaded, see
+  // `IndexImpl::permutationsToBuildOrLoad_`.
+  std::optional<std::vector<Permutation::Enum>>& permutationsToBuildOrLoad();
 
   bool& addHasWordTriples();
 
@@ -239,6 +241,8 @@ class Index {
   std::optional<NumNormalAndInternal> numDistinctObjects() const;
   NumNormalAndInternal numDistinctPredicates() const;
 
+  // Return true iff all six permutations that have the graph as their last
+  // column are loaded.
   bool hasAllPermutations() const;
 
   // Return true iff the `permutation` is loaded.

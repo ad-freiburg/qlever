@@ -25,6 +25,7 @@
 #include <cstdint>
 #include <functional>
 #include <mutex>
+#include <range/v3/range/conversion.hpp>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -436,6 +437,19 @@ boost::asio::awaitable<void> createPermutationWriterTask(
   co_await (asCoroutine(makeFinalizerTasks(metaA, permutationA)) &&
             asCoroutine(makeFinalizerTasks(metaB, permutationB)));
 }
+
+// _____________________________________________________________________________
+boost::asio::awaitable<void> createSinglePermutationWriterTask(
+    IndexImpl& newIndex, const Permutation& permutation,
+    const RemappingContext& context, std::function<void(size_t)> progress) {
+  auto task = [&newIndex, &permutation, &context, progress]() {
+    auto [numColumns, countingStream] =
+        context.readPermutationWithProgress(permutation, progress);
+    newIndex.createPermutationWithoutTwin(numColumns, std::move(countingStream),
+                                          permutation);
+  };
+  co_await asCoroutine(std::move(task));
+}
 }  // namespace qlever::indexRebuilder
 
 // _____________________________________________________________________________
@@ -516,10 +530,19 @@ indexRebuilder::IndexRebuildMapping materializeToIndex(
   // enough for a progress bar.
   // The number of normal (non-internal) permutations; there are always two
   // internal permutations (PSO and POS) in addition.
-  size_t numNormalPermutations = index.hasAllPermutations() ? 6 : 2;
-  // The statistics scan one permutation per normal pair, plus the internal
-  // PSO permutation.
-  size_t numStatsScans = numNormalPermutations / 2;
+  const auto loadedPermutations = index.loadedPermutations();
+  size_t numNormalPermutations = loadedPermutations.size();
+  // The statistics scan the PSO permutation, one permutation that starts with
+  // the subject and one that starts with the object (if loaded, with the graph
+  // last), plus the internal PSO permutation.
+  auto isLoaded = [&loadedPermutations](Permutation::Enum p) {
+    return ad_utility::contains(loadedPermutations, p);
+  };
+  size_t numStatsScans = 1 +
+                         static_cast<size_t>(isLoaded(Permutation::SPO) ||
+                                             isLoaded(Permutation::SOP)) +
+                         static_cast<size_t>(isLoaded(Permutation::OSP) ||
+                                             isLoaded(Permutation::OPS));
   REBUILD_LOG_INFO << "Recomputing statistics (from " << numStatsScans + 1
                    << " permutations, " << numStatsScans
                    << " normal and 1 internal) ..." << std::endl;
@@ -532,6 +555,10 @@ indexRebuilder::IndexRebuildMapping materializeToIndex(
                                             progressCallbackFor(statsProgress));
   REBUILD_LOG_INFO << statsProgress.getFinalProgressString() << std::flush;
   newStats[DATE_OF_INDEX_BUILD_KEY] = dateOfIndexBuild;
+  // The new index has exactly the permutations that are loaded (which may be
+  // fewer than the old index has, see `IndexImpl::permutationsToBuildOrLoad`).
+  IndexImpl::writePermutationsToJson(newStats,
+                                     ::ranges::to_vector(loadedPermutations));
 
   // Set newer lower bound for dynamic blank node indices.
   auto minBlankNodeIndex = index.getBlankNodeManager()->minIndex_;
@@ -618,9 +645,30 @@ indexRebuilder::IndexRebuildMapping materializeToIndex(
   std::vector<std::pair<std::pair<Permutation::Enum, Permutation::Enum>, bool>>
       permutationSettings{{{PSO, POS}, false}, {{PSO, POS}, true}};
 
-  if (index.hasAllPermutations()) {
-    permutationSettings.push_back({{SPO, SOP}, false});
-    permutationSettings.push_back({{OPS, OSP}, false});
+  // The pairs of which both permutations are loaded are written together, the
+  // others one by one (see `createSinglePermutationWriterTask`).
+  std::vector<Permutation::Enum> singlePermutations;
+  std::vector<Permutation::Enum> handled{PSO, POS};
+  for (auto permutation : loadedPermutations) {
+    if (ad_utility::contains(handled, permutation)) {
+      continue;
+    }
+    auto twin = Permutation::twin(permutation);
+    handled.push_back(permutation);
+    handled.push_back(twin);
+    if (isLoaded(twin)) {
+      permutationSettings.push_back({{permutation, twin}, false});
+    } else {
+      singlePermutations.push_back(permutation);
+    }
+  }
+
+  for (auto permutation : singlePermutations) {
+    net::co_spawn(threadPool,
+                  createSinglePermutationWriterTask(
+                      newIndex, index.getPermutation(permutation),
+                      remappingContext, permutationsProgressCallback),
+                  std::ref(exceptionCollector));
   }
 
   for (const auto& [permutationEnums, isInternal] : permutationSettings) {

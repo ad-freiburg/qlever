@@ -42,31 +42,53 @@ TEST(Permutation, namesAndKeyOrders) {
 
   // All permutations have distinct names, `fromString` is the inverse of
   // `toString`, is case-insensitive, and accepts a trailing `G`. The name
-  // lists the columns in the order of the key order.
+  // lists the columns in the order of the key order, a missing fourth letter
+  // means that the graph is the last column.
   ad_utility::HashSet<std::string> names;
   for (auto permutation : P::ALL) {
     auto name = std::string{P::toString(permutation)};
     EXPECT_TRUE(names.insert(name).second) << name;
     EXPECT_EQ(P::fromString(name), permutation);
     EXPECT_EQ(P::fromString(ad_utility::utf8ToLower(name)), permutation);
-    EXPECT_EQ(P::fromString(absl::StrCat(name, "G")), permutation);
+    // The explicit `G` can only be appended if the graph is the last column.
+    if (P::hasGraphLast(permutation)) {
+      EXPECT_EQ(P::fromString(absl::StrCat(name, "G")), permutation);
+    }
+    EXPECT_EQ(P::fromKeyOrder(P::toKeyOrder(permutation)), permutation);
     auto keys = P::toKeyOrder(permutation).keys();
     for (size_t i = 0; i < name.size(); ++i) {
       EXPECT_EQ(name.at(i), "SPOG"[keys.at(i)]);
     }
+    EXPECT_EQ(P::hasGraphLast(permutation), name.size() == 3);
+    EXPECT_EQ(P::hasGraphLast(permutation),
+              ad_utility::contains(P::PERMUTATIONS_WITHOUT_GRAPH, permutation));
+    // The twin has the same first and last column, and is different.
+    auto twin = P::twin(permutation);
+    EXPECT_NE(twin, permutation);
+    EXPECT_EQ(P::twin(twin), permutation);
+    EXPECT_EQ(P::toKeyOrder(twin).keys().at(0), keys.at(0));
+    EXPECT_EQ(P::toKeyOrder(twin).keys().at(3), keys.at(3));
   }
-  EXPECT_EQ(names.size(), 6);
+  EXPECT_EQ(names.size(), 24);
   EXPECT_EQ(P::fromString("ospg"), P::OSP);
+  EXPECT_EQ(P::twin(P::SPO), P::SOP);
+  EXPECT_EQ(P::twin(P::Enum::GSPO), P::Enum::GPSO);
+  EXPECT_EQ(P::toString(P::Enum::GSPO), "GSPO");
+  EXPECT_THAT(P::toKeyOrder(P::Enum::OPGS).keys(),
+              ::testing::ElementsAre(2, 1, 3, 0));
+  EXPECT_THAT(
+      P::fileNames(P::Enum::GSPO, "base"),
+      ::testing::ElementsAre("base.index.gspo", "base.index.gspo.meta"));
 
-  // All other names are rejected, in particular those with the graph not as
-  // the last column, and non-ASCII letters with an ASCII uppercase form (the
-  // uppercase form of "ſ" is "S"). The message lists the valid names.
+  // All other names are rejected, in particular non-ASCII letters with an ASCII
+  // uppercase form (the uppercase form of "ſ" is "S"). The message lists the
+  // valid names.
   for (std::string_view invalid :
-       {"", "SP", "SPOO", "SPOGG", "XPO", "GSP", "GSPO", "ſPO"}) {
+       {"", "SP", "SPOO", "SPOGG", "XPO", "GSP", "GSPOG", "ſPO"}) {
     AD_EXPECT_THROW_WITH_MESSAGE(
         P::fromString(invalid),
         ::testing::HasSubstr("is not the name of a permutation. Valid names "
-                             "are PSO, POS, SPO, SOP, OPS, OSP "));
+                             "are PSO, POS, SPO, SOP, OPS, OSP, GSPO, "));
   }
 }
 
@@ -96,15 +118,15 @@ TEST(Permutation, setsOfPermutations) {
   EXPECT_TRUE(P::isSameSet(V{P::POS, P::PSO, P::POS}, P::PSO_AND_POS));
   EXPECT_FALSE(P::isSameSet(V{P::POS}, P::PSO_AND_POS));
   EXPECT_FALSE(P::isSameSet(V{P::POS, P::PSO, P::SPO}, P::PSO_AND_POS));
-  EXPECT_TRUE(P::isSameSet(V(P::ALL), P::PERMUTATIONS_WITHOUT_GRAPH));
+  EXPECT_FALSE(P::isSameSet(P::ALL, P::PERMUTATIONS_WITHOUT_GRAPH));
 
-  // The twin pairs cover each permutation exactly once, and twins have the
-  // same first column.
+  // The twin pairs cover each permutation without an explicit graph column
+  // exactly once, and are consistent with `twin`.
   V fromPairs;
   for (auto [a, b] : P::TWIN_PAIRS) {
     fromPairs.push_back(a);
     fromPairs.push_back(b);
-    EXPECT_EQ(P::toKeyOrder(a).keys().at(0), P::toKeyOrder(b).keys().at(0));
+    EXPECT_EQ(P::twin(a), b);
   }
   EXPECT_EQ(fromPairs.size(), 6);
   EXPECT_TRUE(P::isSameSet(fromPairs, P::PERMUTATIONS_WITHOUT_GRAPH));
