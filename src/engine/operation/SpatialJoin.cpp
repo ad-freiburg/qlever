@@ -766,7 +766,7 @@ Variable SpatialJoin::getGeometryStoreIdColumnName(const Variable& joinVar) {
 
 // _____________________________________________________________________________
 SpatialJoinPrecomputedColumns SpatialJoin::getPrecomputedColumnIndices(
-    std::shared_ptr<QueryExecutionTree> child, const Variable& joinVar) const {
+    std::shared_ptr<QueryExecutionTree> child, const Variable& joinVar) {
   // The bounding box needs both of its columns.
   auto [lowerLeft, upperRight] = getBoundingBoxColumnNames(joinVar);
   auto colLowerLeft = child->getVariableColumnOrNullopt(lowerLeft);

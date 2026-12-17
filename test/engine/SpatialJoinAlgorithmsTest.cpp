@@ -2226,8 +2226,9 @@ TEST(SpatialJoin, LibspatialJoinWithAbsoluteOnDiskBase) {
 // type.
 TEST(SpatialJoin, LibspatialJoinWithGeometryStore) {
   // Areas, of which one is the object of two subjects and one touches the 180th
-  // meridian, a line, an invalid literal, a literal that is no WKT at all (so
-  // it has no `GeometryInfo`) and points, which are `GeoPoint`s and thus not in
+  // meridian, a line, a very short line (which is not in the store, but has a
+  // `GeometryInfo`), an invalid literal, a literal that is no WKT at all (so it
+  // has no `GeometryInfo`) and points, which are `GeoPoint`s and thus not in
   // the store (one of them in the area at the 180th meridian).
   std::string kg = createTrueDistanceDataset();
   addArea(kg, "7", "\"Minster Freiburg Area again\"", areaMuenster);
@@ -2238,6 +2239,8 @@ TEST(SpatialJoin, LibspatialJoinWithGeometryStore) {
   addPoint(kg, "11", "\"In antimeridian\"", makePointLiteral("179.9", "0.5"));
   addArea(kg, "12", "\"No WKT\"",
           absl::StrCat("\"NOTAGEOMETRY\"^^<", GEO_WKT_LITERAL, ">"));
+  addArea(kg, "13", "\"Short line\"",
+          makeLineLiteral("7.8350 48.0126, 7.8351 48.0127"));
   auto makeQec = [&kg](bool buildGeometryStore) {
     ad_utility::testing::TestIndexConfig config{kg};
     config.vocabularyType = ad_utility::VocabularyType{
@@ -2340,31 +2343,37 @@ TEST(SpatialJoin, LibspatialJoinWithGeometryStoreIdColumns) {
   indexConfig.parserBufferSize = 10_kB;
   auto qec = ad_utility::testing::getQec(std::move(indexConfig));
 
+  // Bind the expression made by `factory` from `geo` to `target` on top of
+  // `tree`.
+  auto bind = [qec](std::shared_ptr<QueryExecutionTree>& tree,
+                    const Variable& geo, auto factory, const Variable& target) {
+    tree = ad_utility::makeExecutionTree<Bind>(
+        qec, tree,
+        parsedQuery::Bind{
+            sparqlExpression::SparqlExpressionPimpl{
+                factory(std::make_unique<sparqlExpression::VariableExpression>(
+                    geo)),
+                target.name()},
+            target});
+  };
+
   // A scan of all geometries into `?geo<i>`, with the precomputed bounding box
   // and geometry store ID columns of the spatial join if `withBoundingBox` and
   // `withId` are set.
-  auto makeChild = [qec](std::string i, bool withBoundingBox, bool withId) {
+  auto makeChild = [qec, &bind](std::string i, bool withBoundingBox,
+                                bool withId) {
     Variable geo{absl::StrCat("?geo", i)};
     auto tree = buildIndexScan(
         qec, {absl::StrCat("?obj", i), std::string{"<asWKT>"}, geo.name()});
-    auto bind = [&](auto factory, const Variable& target) {
-      tree = ad_utility::makeExecutionTree<Bind>(
-          qec, tree,
-          parsedQuery::Bind{
-              sparqlExpression::SparqlExpressionPimpl{
-                  factory(
-                      std::make_unique<sparqlExpression::VariableExpression>(
-                          geo)),
-                  target.name()},
-              target});
-    };
     auto [lowerLeft, upperRight] = SpatialJoin::getBoundingBoxColumnNames(geo);
     if (withBoundingBox) {
-      bind(&sparqlExpression::makeEnvelopeLowerLeftExpression, lowerLeft);
-      bind(&sparqlExpression::makeEnvelopeUpperRightExpression, upperRight);
+      bind(tree, geo, &sparqlExpression::makeEnvelopeLowerLeftExpression,
+           lowerLeft);
+      bind(tree, geo, &sparqlExpression::makeEnvelopeUpperRightExpression,
+           upperRight);
     }
     if (withId) {
-      bind(&sparqlExpression::makeGeometryStoreIdExpression,
+      bind(tree, geo, &sparqlExpression::makeGeometryStoreIdExpression,
            SpatialJoin::getGeometryStoreIdColumnName(geo));
     }
     return tree;
@@ -2432,6 +2441,15 @@ TEST(SpatialJoin, LibspatialJoinWithGeometryStoreIdColumns) {
   EXPECT_TRUE(idColumnsIdOnly);
   EXPECT_EQ(storedIdOnly, storedWithout);
   EXPECT_EQ(rowsIdOnly, rowsWithout);
+
+  // The column of only one corner of the bounding box is not used.
+  Variable geo{"?geo1"};
+  auto onlyLowerLeft = makeChild("1", false, true);
+  bind(onlyLowerLeft, geo, &sparqlExpression::makeEnvelopeLowerLeftExpression,
+       SpatialJoin::getBoundingBoxColumnNames(geo).first);
+  auto cols = SpatialJoin::getPrecomputedColumnIndices(onlyLowerLeft, geo);
+  EXPECT_FALSE(cols.boundingBox_.has_value());
+  EXPECT_TRUE(cols.geometryStoreId_.has_value());
 }
 
 }  // namespace

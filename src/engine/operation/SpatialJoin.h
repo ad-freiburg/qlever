@@ -202,8 +202,8 @@ class SpatialJoin : public Operation {
 
   // The columns of the child with the precomputed bounding boxes and geometry
   // store IDs, each if available.
-  SpatialJoinPrecomputedColumns getPrecomputedColumnIndices(
-      std::shared_ptr<QueryExecutionTree> child, const Variable& joinVar) const;
+  static SpatialJoinPrecomputedColumns getPrecomputedColumnIndices(
+      std::shared_ptr<QueryExecutionTree> child, const Variable& joinVar);
 
   // Make a clone of this `SpatialJoin` which uses precomputed bounding boxes of
   // the geometries from an underlying `MaterializedView` if possible, and also
