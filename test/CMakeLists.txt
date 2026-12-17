@@ -589,6 +589,8 @@ addLinkAndDiscoverTest(JsonUtilTest)
 
 addLinkAndDiscoverTest(JoinAlgorithmsTest)
 
+addLinkAndDiscoverTest(ComparisonHelpersTest)
+
 addLinkAndDiscoverTest(AsioHelpersTest)
 # Emscripten's clang crashes on this file at -O2/-O3, see
 # https://github.com/llvm/llvm-project/issues/226735. The precompiled header is

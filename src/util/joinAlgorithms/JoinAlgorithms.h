@@ -17,6 +17,7 @@
 #include "backports/span.h"
 #include "engine/idTable/IdTable.h"
 #include "global/Id.h"
+#include "util/ComparisonHelpers.h"
 #include "util/InputRangeUtils.h"
 #include "util/LexicographicLess.h"
 #include "util/TransparentFunctors.h"
@@ -67,57 +68,6 @@ CPP_requires(HasAddRowsRequires,
 
 template <typename F, typename It1, typename It2>
 CPP_concept HasAddRows = CPP_requires_ref(HasAddRowsRequires, F, It1, It2);
-
-// True iff `T` is an `Id` or a row of `Id`s, for which `operator==` is
-// consistent with `operator<`.
-template <typename T>
-constexpr bool isIdLike = std::is_convertible_v<const T&, Id>;
-
-template <typename T>
-constexpr bool isRowOfIds() {
-  if constexpr (ql::ranges::range<const T&>) {
-    return isIdLike<std::decay_t<ql::ranges::range_reference_t<const T&>>>;
-  } else {
-    return false;
-  }
-}
-
-// True iff `LessThan` is the `<` of the engine on single elements.
-template <typename LessThan>
-constexpr bool isLess = ad_utility::isSimilar<LessThan, std::less<>> ||
-                        ad_utility::isSimilar<LessThan, ql::ranges::less>;
-
-// True iff `LessThan` is the lexicographic `<` of the engine on rows.
-template <typename LessThan>
-constexpr bool isLexicographicLess =
-    ad_utility::isSimilar<LessThan, ad_utility::LexicographicLess> ||
-    ad_utility::isSimilar<LessThan,
-                          decltype(ql::ranges::lexicographical_compare)>;
-
-// Return a function that checks two elements for equality, consistently with
-// the `lessThan` by which the inputs of a join are sorted, so two elements are
-// equal iff neither is smaller than the other. For the comparators of the
-// engine (`<` on `Id`s and the lexicographic `<` on rows of `Id`s), this is
-// done via `operator==` of the `Id`s, otherwise via `lessThan`.
-//
-// NOTE: Comparing two `Id`s via `operator==` is cheaper than calling `<` twice,
-// which needs two comparisons and two branches. GCC only merges them into one
-// comparison if `<` is derived from `operator<=>`.
-template <typename LessThan>
-auto makeEqualityFromLessThan(const LessThan& lessThan) {
-  return [&lessThan](const auto& a, const auto& b) -> bool {
-    using A = std::decay_t<decltype(a)>;
-    using B = std::decay_t<decltype(b)>;
-    if constexpr (isLess<LessThan> && isIdLike<A> && isIdLike<B>) {
-      return a == b;
-    } else if constexpr (isLexicographicLess<LessThan> && isRowOfIds<A>() &&
-                         isRowOfIds<B>()) {
-      return ql::ranges::equal(a, b);
-    } else {
-      return !lessThan(a, b) && !lessThan(b, a);
-    }
-  };
-}
 
 }  // namespace joinAlgorithms::detail
 
@@ -321,7 +271,7 @@ CPP_template(typename Range1, typename Range2, typename LessThan,
 
       // Find the following ranges in `left` and `right` where the elements are
       // equal.
-      auto eq = joinAlgorithms::detail::makeEqualityFromLessThan(lessThan);
+      auto eq = ad_utility::makeEqualityFromLessThan(lessThan);
       auto endSame1 = ql::ranges::find_if_not(
           it1, end1, [&](const auto& row) { return eq(row, *it2); });
       auto endSame2 = ql::ranges::find_if_not(
@@ -433,7 +383,7 @@ void gallopingJoin(
   auto endSmall = std::end(smaller);
   auto itLarge = std::begin(larger);
   auto endLarge = std::end(larger);
-  auto eq = joinAlgorithms::detail::makeEqualityFromLessThan(lessThan);
+  auto eq = ad_utility::makeEqualityFromLessThan(lessThan);
 
   // Perform an exponential search for the element `*itS` in the range `[itL,
   // endLarge]`. Return a pair `(lower, upper)` of iterators, where the first
@@ -979,8 +929,7 @@ struct BlockZipperJoinImplCRTP {
   // Create an equality comparison from the `lessThan` predicate.
   template <typename T1, typename T2>
   bool eq(const T1& el1, const T2& el2) {
-    return joinAlgorithms::detail::makeEqualityFromLessThan(lessThan_)(el1,
-                                                                       el2);
+    return ad_utility::makeEqualityFromLessThan(lessThan_)(el1, el2);
   }
 
   // Recompute the `currentEl`. It is the minimum of the last element in the
