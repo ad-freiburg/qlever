@@ -202,7 +202,8 @@ class BasicIdRefImpl {
 #endif
 
     // `<`, `<=`, `>` and `>=` are not derived from `compareThreeWay`, but call
-    // `isLess`, like the operators of `Id` (see `IdBase`).
+    // `isLess` for performance reasons, like the operators of `Id` (see
+    // `IdBase`).
     AD_ALWAYS_INLINE friend bool operator<(
         const BasicIdRefWithRestrictedAccess a, const Id b) {
       return isLess(a, b);
