@@ -2030,6 +2030,9 @@ PossiblyExternalizedTripleComponent IndexImpl::prepareIndexComponent(
   if (auto id = toValueIdIfNotString(component, &encodedIriManager())) {
     return {TripleComponent{*id}, false};
   }
+  // TODO<joka921> Perform this normalization right at the beginning of the
+  // parsing. component =
+  // vocab_.getLocaleManager().normalizeUtf8(component);
   const bool isExternal =
       vocab_.shouldBeExternalized(toRdfLiteralView(component).value());
   return {std::move(component), isExternal};
