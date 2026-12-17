@@ -111,10 +111,10 @@ std::shared_ptr<SpatialJoin> SpatialJoin::addChild(
   }
 
   // If the `SpatialJoin` is now fully constructed, try to push down `BIND`s to
-  // retrieve bounding box columns from the children.
+  // retrieve precomputed columns from the children.
   if (sj->isConstructed()) {
-    if (auto sjWithBoundingBoxes = sj->cloneWithBoundingBoxColumns()) {
-      sj = sjWithBoundingBoxes.value();
+    if (auto sjWithPrecomputedColumns = sj->cloneWithPrecomputedColumns()) {
+      sj = sjWithPrecomputedColumns.value();
     }
   }
 
@@ -549,12 +549,12 @@ PreparedSpatialJoinParams SpatialJoin::prepareJoin() const {
 }
 
 // ____________________________________________________________________________
-std::pair<SpatialJoinBoundingBoxColumns, SpatialJoinBoundingBoxColumns>
-SpatialJoin::prepareLibspatialjoinBoundingBoxCols() const {
+std::pair<SpatialJoinPrecomputedColumns, SpatialJoinPrecomputedColumns>
+SpatialJoin::prepareLibspatialjoinPrecomputedCols() const {
   auto [childLeft, childRight, joinVarLeft, joinVarRight] =
       getSwappedJoinSides();
-  return {getBoundingBoxColumnIndices(childLeft, joinVarLeft),
-          getBoundingBoxColumnIndices(childRight, joinVarRight)};
+  return {getPrecomputedColumnIndices(childLeft, joinVarLeft),
+          getPrecomputedColumnIndices(childRight, joinVarRight)};
 }
 
 // ____________________________________________________________________________
@@ -568,10 +568,10 @@ Result SpatialJoin::computeResult([[maybe_unused]] bool requestLaziness) {
   } else if (config_.algo_ == SpatialJoinAlgorithm::S2_GEOMETRY) {
     return S2GeometryAlgorithm{_executionContext, params, config_, this}.run();
   } else if (config_.algo_ == SpatialJoinAlgorithm::LIBSPATIALJOIN) {
-    auto [bbLeft, bbRight] = prepareLibspatialjoinBoundingBoxCols();
-    return LibspatialjoinAlgorithm{_executionContext, params,
-                                   config_,           this,
-                                   std::move(bbLeft), std::move(bbRight)}
+    auto [colsLeft, colsRight] = prepareLibspatialjoinPrecomputedCols();
+    return LibspatialjoinAlgorithm{
+        _executionContext,   params, config_, this, std::move(colsLeft),
+        std::move(colsRight)}
         .run();
   } else if (config_.algo_ == SpatialJoinAlgorithm::S2_POINT_POLYLINE) {
     return S2PointPolylineAlgorithm{_executionContext, params, config_, this}
@@ -765,7 +765,7 @@ Variable SpatialJoin::getGeometryStoreIdColumnName(const Variable& joinVar) {
 }
 
 // _____________________________________________________________________________
-SpatialJoinBoundingBoxColumns SpatialJoin::getBoundingBoxColumnIndices(
+SpatialJoinPrecomputedColumns SpatialJoin::getPrecomputedColumnIndices(
     std::shared_ptr<QueryExecutionTree> child, const Variable& joinVar) const {
   // The bounding box needs both of its columns.
   auto [lowerLeft, upperRight] = getBoundingBoxColumnNames(joinVar);
@@ -775,21 +775,15 @@ SpatialJoinBoundingBoxColumns SpatialJoin::getBoundingBoxColumnIndices(
   if (colLowerLeft.has_value() && colUpperRight.has_value()) {
     boundingBox = std::pair{colLowerLeft.value(), colUpperRight.value()};
   }
-
-  // Return `std::nullopt` if neither the bounding box nor the geometry store ID
-  // is available.
-  auto geometryStoreId =
-      child->getVariableColumnOrNullopt(getGeometryStoreIdColumnName(joinVar));
-  if (!boundingBox.has_value() && !geometryStoreId.has_value()) {
-    return std::nullopt;
-  }
-  return SpatialJoinPrecomputedColumns{boundingBox, geometryStoreId};
+  return SpatialJoinPrecomputedColumns{
+      boundingBox,
+      child->getVariableColumnOrNullopt(getGeometryStoreIdColumnName(joinVar))};
 }
 
 // _____________________________________________________________________________
 std::optional<std::shared_ptr<SpatialJoin>>
-SpatialJoin::cloneWithBoundingBoxColumns() const {
-  // Only the `libspatialjoin` algorithm benefits from bounding box columns.
+SpatialJoin::cloneWithPrecomputedColumns() const {
+  // Only the `libspatialjoin` algorithm benefits from precomputed columns.
   if (config_.algo_ != SpatialJoinAlgorithm::LIBSPATIALJOIN) {
     return std::nullopt;
   }

@@ -96,7 +96,7 @@ std::optional<GeometryStoreRow> WKTParser::geometryStoreRow(
 
   // Take the geometry store ID and the bounding box from the job if it has
   // both (precomputed in a materialized view, see
-  // `SpatialJoin::cloneWithBoundingBoxColumns`), otherwise from the
+  // `SpatialJoin::cloneWithPrecomputedColumns`), otherwise from the
   // `GeometryInfo` (a random access to disk).
   auto idAndBox = [&]() -> std::optional<std::pair<uint64_t, BoundingBox>> {
     if (job.geometryStoreId.has_value() && job.boundingBox.has_value()) {

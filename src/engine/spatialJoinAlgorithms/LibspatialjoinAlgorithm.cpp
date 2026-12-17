@@ -89,13 +89,11 @@ double LibspatialjoinAlgorithm::maxAreaPrefilterBox() {
 std::optional<ad_utility::BoundingBox>
 LibspatialjoinAlgorithm::getBoundingBoxFromIdTable(
     const IdTableView<0>* idTable,
-    const SpatialJoinBoundingBoxColumns& boundingBoxes, size_t row) {
-  if (!boundingBoxes.has_value() ||
-      !boundingBoxes.value().boundingBox_.has_value()) {
+    const SpatialJoinPrecomputedColumns& precomputedCols, size_t row) {
+  if (!precomputedCols.boundingBox_.has_value()) {
     return std::nullopt;
   }
-  auto [colLowerLeft, colUpperRight] =
-      boundingBoxes.value().boundingBox_.value();
+  auto [colLowerLeft, colUpperRight] = precomputedCols.boundingBox_.value();
   auto idLowerLeft = idTable->at(row, colLowerLeft);
   auto idUpperRight = idTable->at(row, colUpperRight);
   if (idLowerLeft.getDatatype() != Datatype::GeoPoint ||
@@ -109,13 +107,12 @@ LibspatialjoinAlgorithm::getBoundingBoxFromIdTable(
 // ____________________________________________________________________________
 std::optional<uint64_t> LibspatialjoinAlgorithm::getGeometryStoreIdFromIdTable(
     const IdTableView<0>* idTable,
-    const SpatialJoinBoundingBoxColumns& boundingBoxes, size_t row) {
-  if (!boundingBoxes.has_value() ||
-      !boundingBoxes.value().geometryStoreId_.has_value()) {
+    const SpatialJoinPrecomputedColumns& precomputedCols, size_t row) {
+  if (!precomputedCols.geometryStoreId_.has_value()) {
     return std::nullopt;
   }
   return ad_utility::geometryStoreIdFromValueId(
-      idTable->at(row, boundingBoxes.value().geometryStoreId_.value()));
+      idTable->at(row, precomputedCols.geometryStoreId_.value()));
 }
 
 // ____________________________________________________________________________
@@ -260,7 +257,7 @@ void LibspatialjoinAlgorithm::prepareSweep(
 LibspatialjoinAlgorithm::ParseMetadata LibspatialjoinAlgorithm::parse(
     ParseInput input, ParseTarget target, size_t numThreads,
     std::optional<util::geo::I32Box> prefilterBox) const {
-  const auto [idTable, column, boundingBoxes] = input;
+  const auto [idTable, column, precomputedCols] = input;
 
   // Convert prefilter box to lat lng coordinates for comparing against geometry
   // info from vocabulary.
@@ -270,7 +267,7 @@ LibspatialjoinAlgorithm::ParseMetadata LibspatialjoinAlgorithm::parse(
         prefilterBox.value());
   }
   bool usePrefiltering = prefilterLatLngBox.has_value() &&
-                         (boundingBoxes.has_value() ||
+                         (precomputedCols.boundingBox_.has_value() ||
                           qec_->getIndex().getVocab().isGeoInfoAvailable());
 
   // If the prefilter box is too large, the prefiltering overhead (cost of
@@ -303,11 +300,11 @@ LibspatialjoinAlgorithm::ParseMetadata LibspatialjoinAlgorithm::parse(
   const auto& geoms = idTable->getColumn(column);
   ad_utility::chunkedForLoop<wktParserChunkSizeForCancellationCheck>(
       0, idTable->size(),
-      [&parser, &geoms, &idTable, &boundingBoxes](size_t row) {
+      [&parser, &geoms, &idTable, &precomputedCols](size_t row) {
         parser.addValueIdToQueue(
             geoms[row], row,
-            getBoundingBoxFromIdTable(idTable, boundingBoxes, row),
-            getGeometryStoreIdFromIdTable(idTable, boundingBoxes, row));
+            getBoundingBoxFromIdTable(idTable, precomputedCols, row),
+            getGeometryStoreIdFromIdTable(idTable, precomputedCols, row));
       },
       [this, &parser]() {
         throwIfCancelled();
@@ -530,9 +527,9 @@ Result LibspatialjoinAlgorithm::run() {
     return numValidGeomsSmall > 0 && numValidGeomsLarge > 0;
   };
 
-  ParseInput leftTableAndCol{idTableLeft, leftJoinCol, boundingBoxColsLeft_};
+  ParseInput leftTableAndCol{idTableLeft, leftJoinCol, precomputedColsLeft_};
   ParseInput rightTableAndCol{idTableRight, rightJoinCol,
-                              boundingBoxColsRight_};
+                              precomputedColsRight_};
   bool nonEmptyChildren =
       idTableLeft->size() < idTableRight->size()
           ? runParser(leftTableAndCol, rightTableAndCol, false)

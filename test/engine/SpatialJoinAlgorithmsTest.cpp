@@ -2330,7 +2330,7 @@ TEST(SpatialJoin, LibspatialJoinWithGeometryStore) {
 // boxes of the geometries in the geometry store from the columns of
 // `ql:geometryStoreId`, `ql:envelopeLowerLeft` and `ql:envelopeUpperRight` of
 // its children (as a materialized view provides them, see
-// `SpatialJoin::cloneWithBoundingBoxColumns`), with the same result.
+// `SpatialJoin::cloneWithPrecomputedColumns`), with the same result.
 TEST(SpatialJoin, LibspatialJoinWithGeometryStoreIdColumns) {
   // An index with a geometry store.
   ad_utility::testing::TestIndexConfig indexConfig{createTrueDistanceDataset()};
@@ -2387,10 +2387,9 @@ TEST(SpatialJoin, LibspatialJoinWithGeometryStoreIdColumns) {
     auto spatialJoin =
         std::dynamic_pointer_cast<SpatialJoin>(tree->getRootOperation());
     auto [colsLeft, colsRight] =
-        spatialJoin->onlyForTestingGetLibspatialjoinBoundingBoxCols();
-    bool hasIdColumns = colsLeft.has_value() && colsRight.has_value() &&
-                        colsLeft.value().geometryStoreId_.has_value() &&
-                        colsRight.value().geometryStoreId_.has_value();
+        spatialJoin->onlyForTestingGetLibspatialjoinPrecomputedCols();
+    bool hasIdColumns = colsLeft.geometryStoreId_.has_value() &&
+                        colsRight.geometryStoreId_.has_value();
     auto result = spatialJoin->computeResult(false);
 
     // The rows of the result in the columns of the scans (the precomputed
