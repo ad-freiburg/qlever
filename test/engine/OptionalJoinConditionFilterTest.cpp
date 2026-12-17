@@ -56,12 +56,14 @@ std::unique_ptr<OptionalJoinConditionFilter> makeFilter(
     bool leftRowsInOrder,
     const sparqlExpression::SparqlExpressionPimpl& condition,
     ad_utility::SharedCancellationHandle handle) {
+  OptionalJoinConditionEvaluator evaluator{*getQec(), condition, xyzColumns(),
+                                           std::move(handle), makeAllocator()};
   if (leftRowsInOrder) {
     return std::make_unique<OptionalJoinConditionFilterInOrder>(
-        *getQec(), condition, xyzColumns(), std::move(handle), makeAllocator());
+        std::move(evaluator), makeAllocator());
   }
   return std::make_unique<OptionalJoinConditionFilterOutOfOrder>(
-      *getQec(), condition, xyzColumns(), std::move(handle), makeAllocator());
+      std::move(evaluator), makeAllocator());
 }
 
 // An `AddCombinedRowToIdTable` for the inputs `left_` and `right_` (columns
@@ -454,13 +456,16 @@ TEST(OptionalJoinConditionFilter, candidatesKeepTheirLocalVocab) {
   auto condition = parseExpression("?y < ?z");
   auto handle = std::make_shared<ad_utility::CancellationHandle<>>();
   auto filter = std::make_unique<OptionalJoinConditionFilterOutOfOrder>(
-      *qec, condition,
-      VariableToColumnMap{{{Variable{"?x"}, makeAlwaysDefinedColumn(0)},
-                           {Variable{"?y"}, makeAlwaysDefinedColumn(1)},
-                           {Variable{"?s"}, makeAlwaysDefinedColumn(2)},
-                           {Variable{"?z"}, makePossiblyUndefinedColumn(3)}},
-                          makeAllocator()},
-      handle, makeAllocator());
+      OptionalJoinConditionEvaluator{
+          *qec, condition,
+          VariableToColumnMap{
+              {{Variable{"?x"}, makeAlwaysDefinedColumn(0)},
+               {Variable{"?y"}, makeAlwaysDefinedColumn(1)},
+               {Variable{"?s"}, makeAlwaysDefinedColumn(2)},
+               {Variable{"?z"}, makePossiblyUndefinedColumn(3)}},
+              makeAllocator()},
+          handle, makeAllocator()},
+      makeAllocator());
   ad_utility::AddCombinedRowToIdTable rowAdder{1, IdTable{4, makeAllocator()},
                                                handle, true, 1};
   rowAdder.setRowFilter(std::move(filter));
