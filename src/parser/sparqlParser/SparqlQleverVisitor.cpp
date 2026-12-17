@@ -14,7 +14,6 @@
 #include <absl/time/time.h>
 
 #include <ctre-unicode.hpp>
-#include <range/v3/numeric/accumulate.hpp>
 #include <string>
 #include <type_traits>
 #include <unordered_map>
@@ -59,6 +58,7 @@
 #include "util/StringUtils.h"
 #include "util/TransparentFunctors.h"
 #include "util/TypeIdentity.h"
+#include "util/VariantRangeFilter.h"
 #include "util/antlr/GenerateAntlrExceptionMetadata.h"
 
 namespace {
@@ -542,18 +542,16 @@ SelectClause Visitor::visit(Parser::SelectClauseContext* ctx) {
   // `BlankNodeExpression.cpp`). Without `GROUP BY`, the aliases become `BIND`s,
   // which are handled by `GraphPattern::shareLabeledBlankNodes`.
   auto aliasExpressions =
-      varsOrAliases | ql::views::filter([](const VarOrAlias& varOrAlias) {
-        return std::holds_alternative<Alias>(varOrAlias);
-      }) |
+      ad_utility::filterRangeOfVariantsByType<Alias>(varsOrAliases) |
       ql::views::transform(
-          [](VarOrAlias& varOrAlias) -> sparqlExpression::SparqlExpression& {
-            return *std::get<Alias>(varOrAlias)._expression.getPimpl();
+          [](Alias& alias) -> sparqlExpression::SparqlExpression& {
+            return *alias._expression.getPimpl();
           });
-  size_t numLabeledBlankNodes = ::ranges::accumulate(
-      aliasExpressions |
-          ql::views::transform(
-              &sparqlExpression::countLabeledBlankNodeExpressions),
-      size_t{0});
+  size_t numLabeledBlankNodes = 0;
+  for (auto& expression : aliasExpressions) {
+    numLabeledBlankNodes +=
+        sparqlExpression::countLabeledBlankNodeExpressions(expression);
+  }
   if (numLabeledBlankNodes > 1) {
     ql::ranges::for_each(
         aliasExpressions,

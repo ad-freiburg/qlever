@@ -836,6 +836,8 @@ void GroupByImpl::processBlock(
     output(rowIdx, i) =
         evaluationContext._inputTable(blockStart, groupByCols[i]);
   }
+  // The blank nodes of the previous group must not be reused.
+  evaluationContext.labeledBlankNodesPerGroup_.clear();
   for (const Aggregate& aggregate : aggregates) {
     processGroup<OUT_WIDTH>(aggregate, evaluationContext, blockStart, blockEnd,
                             &output, rowIdx, aggregate._outCol, localVocab);
@@ -1926,6 +1928,8 @@ IdTable GroupByImpl::createResultFromHashMap(
     evaluationContext._beginIndex = i;
     evaluationContext._endIndex =
         std::min(i + GROUP_BY_HASH_MAP_BLOCK_SIZE, numberOfGroups);
+    // The rows of the previous block are other groups.
+    evaluationContext.labeledBlankNodesPerGroup_.clear();
 
     for (auto& alias : aggregateAliases) {
       evaluateAlias(alias, &result, evaluationContext, aggregationData,

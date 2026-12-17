@@ -10,47 +10,106 @@
 #ifndef QLEVER_SRC_INDEX_LABELEDBLANKNODES_H
 #define QLEVER_SRC_INDEX_LABELEDBLANKNODES_H
 
+#include <absl/functional/function_ref.h>
 #include <absl/hash/hash.h>
 
 #include <cstddef>
-#include <string>
+#include <optional>
 #include <string_view>
 #include <utility>
 
 #include "global/Id.h"
 #include "util/ContainersWithAllocator.h"
+#include "util/StringWithAllocator.h"
 
 namespace labeledBlankNodes::detail {
-// Hash and equality for keys `std::pair<Key, std::string>` that also accept a
-// `std::pair<Key, std::string_view>`, so that lookups don't have to allocate a
-// `std::string`.
-template <typename Key>
-struct Hash {
+// A label that is allocated via a `qlm::Allocator`. This is a class and not a
+// plain `qlm::string`, because `std::pair` (the value type of the map below)
+// checks whether its members are default-constructible, which is a hard error
+// for a `qlm::string`, because its allocator has no default constructor.
+class Label {
+  qlm::string label_;
+
+ public:
+  explicit Label(qlm::string label) : label_{std::move(label)} {}
+  operator std::string_view() const { return label_; }
+};
+
+// Hash and equality for `Label` keys that also accept a `std::string_view`, so
+// that lookups don't have to allocate a string.
+struct LabelHash {
   using is_transparent = void;
-  size_t operator()(const std::pair<Key, std::string_view>& key) const {
-    return absl::HashOf(key.first, key.second);
+  size_t operator()(std::string_view label) const {
+    return absl::HashOf(label);
   }
 };
-template <typename Key>
-struct Equal {
+struct LabelEqual {
   using is_transparent = void;
-  bool operator()(const std::pair<Key, std::string_view>& a,
-                  const std::pair<Key, std::string_view>& b) const {
+  bool operator()(std::string_view a, std::string_view b) const {
     return a == b;
   }
 };
 }  // namespace labeledBlankNodes::detail
 
-// The blank nodes that `BNODE` with an argument has created, keyed by a pair of
-// a `Key` that identifies the solution (a solution token, which is an `Id`, or
-// a row index) and the argument (the label). `BNODE` has to return the same
+// The blank nodes that `BNODE` with an argument has created, keyed by the
+// argument (the label) and a `Key` that identifies the solution (a solution
+// token, which is an `Id`, or a row index). `BNODE` has to return the same
 // blank node for the same label within one solution, see
-// `BlankNodeExpression.cpp` for details. Look up a `std::pair{key, label}` with
-// a `std::string_view` label, so that no string is allocated.
+// `BlankNodeExpression.cpp` for details.
+//
+// There are usually very few distinct labels, but many solutions, so each label
+// is stored only once, in an outer map that maps it to the blank nodes for that
+// label. All memory is allocated via the given allocator.
 template <typename Key>
-using LabeledBlankNodes =
-    qlm::flat_hash_map<std::pair<Key, std::string>, Id,
-                       labeledBlankNodes::detail::Hash<Key>,
-                       labeledBlankNodes::detail::Equal<Key>>;
+class LabeledBlankNodes {
+  using BlankNodesForLabel = qlm::flat_hash_map<Key, Id>;
+  qlm::flat_hash_map<labeledBlankNodes::detail::Label, BlankNodesForLabel,
+                     labeledBlankNodes::detail::LabelHash,
+                     labeledBlankNodes::detail::LabelEqual>
+      blankNodes_;
+
+ public:
+  explicit LabeledBlankNodes(const qlm::Allocator<char>& allocator)
+      : blankNodes_{allocator} {}
+
+  // Return the blank node for `key` and `label`, or `std::nullopt` if there is
+  // none.
+  std::optional<Id> getIfPresent(const Key& key, std::string_view label) const {
+    auto forLabel = blankNodes_.find(label);
+    if (forLabel == blankNodes_.end()) {
+      return std::nullopt;
+    }
+    auto blankNode = forLabel->second.find(key);
+    if (blankNode == forLabel->second.end()) {
+      return std::nullopt;
+    }
+    return blankNode->second;
+  }
+
+  // Return the blank node for `key` and `label`. If there is none, store and
+  // return the result of `makeBlankNode`.
+  Id getOrCreate(const Key& key, std::string_view label,
+                 absl::FunctionRef<Id()> makeBlankNode) {
+    auto forLabel = blankNodes_.find(label);
+    if (forLabel == blankNodes_.end()) {
+      qlm::Allocator<char> allocator = blankNodes_.get_allocator();
+      forLabel = blankNodes_
+                     .try_emplace(labeledBlankNodes::detail::Label{qlm::string{
+                                      label, allocator}},
+                                  BlankNodesForLabel{allocator})
+                     .first;
+    }
+    auto& blankNodes = forLabel->second;
+    if (auto it = blankNodes.find(key); it != blankNodes.end()) {
+      return it->second;
+    }
+    Id blankNode = makeBlankNode();
+    blankNodes.emplace(key, blankNode);
+    return blankNode;
+  }
+
+  // Remove all blank nodes.
+  void clear() { blankNodes_.clear(); }
+};
 
 #endif  // QLEVER_SRC_INDEX_LABELEDBLANKNODES_H

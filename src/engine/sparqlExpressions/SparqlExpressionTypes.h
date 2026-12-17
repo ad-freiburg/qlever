@@ -150,12 +150,14 @@ struct EvaluationContext {
   bool _isPartOfGroupBy = false;
 
   // The blank nodes that `BNODE` with an argument has created during this
-  // evaluation, keyed by the index of the row of the `_inputTable`. They are
-  // used when several calls of `BNODE` in the same expression or in the aliases
-  // of the same GROUP BY have to return the same blank node for the same label
-  // within the same solution (see `BlankNodeExpression.cpp`). Within a GROUP
-  // BY, the solutions are the input rows inside of an aggregate, and the groups
-  // (keyed by their first row) outside of an aggregate.
+  // evaluation, keyed by the index of the row. They are used when several calls
+  // of `BNODE` in the same expression or in the aliases of the same GROUP BY
+  // have to return the same blank node for the same label within the same
+  // solution (see `BlankNodeExpression.cpp`). Within a GROUP BY, the solutions
+  // are the input rows inside of an aggregate, and the groups outside of an
+  // aggregate. The `GroupBy` clears `labeledBlankNodesPerGroup_` before it
+  // evaluates the aliases for the next group(s), so the same row index can be
+  // reused for different groups.
   LabeledBlankNodes<size_t> labeledBlankNodesPerRow_;
   LabeledBlankNodes<size_t> labeledBlankNodesPerGroup_;
 

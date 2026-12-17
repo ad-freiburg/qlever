@@ -180,20 +180,15 @@ bool LocalVocab::isBlankNodeIndexContained(
 Id LocalVocab::getOrCreateLabeledBlankNode(
     ad_utility::BlankNodeManager* blankNodeManager, Id solutionToken,
     std::string_view label) {
-  auto key = std::pair{solutionToken, label};
-  auto find = [&key](const LabeledBlankNodes<Id>* blankNodes) -> const Id* {
-    if (blankNodes == nullptr) {
-      return nullptr;
+  if (primaryLabeledBlankNodes_ != nullptr) {
+    if (auto blankNode =
+            primaryLabeledBlankNodes_->getIfPresent(solutionToken, label)) {
+      return blankNode.value();
     }
-    auto it = blankNodes->find(key);
-    return it == blankNodes->end() ? nullptr : &it->second;
-  };
-  if (const Id* blankNode = find(primaryLabeledBlankNodes_.get())) {
-    return *blankNode;
   }
   for (const auto& blankNodes : otherLabeledBlankNodes_) {
-    if (const Id* blankNode = find(blankNodes.get())) {
-      return *blankNode;
+    if (auto blankNode = blankNodes->getIfPresent(solutionToken, label)) {
+      return blankNode.value();
     }
   }
   // Same as for the words, the primary map must not be modified once it is
@@ -203,10 +198,10 @@ Id LocalVocab::getOrCreateLabeledBlankNode(
     primaryLabeledBlankNodes_ =
         std::allocate_shared<LabeledBlankNodes<Id>>(allocator_, allocator_);
   }
-  auto blankNode =
-      Id::makeFromBlankNodeIndex(getBlankNodeIndex(blankNodeManager));
-  primaryLabeledBlankNodes_->try_emplace(key, blankNode);
-  return blankNode;
+  return primaryLabeledBlankNodes_->getOrCreate(
+      solutionToken, label, [this, blankNodeManager]() {
+        return Id::makeFromBlankNodeIndex(getBlankNodeIndex(blankNodeManager));
+      });
 }
 
 // _____________________________________________________________________________

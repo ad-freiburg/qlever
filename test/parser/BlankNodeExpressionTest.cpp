@@ -439,6 +439,17 @@ TEST(BlankNodeExpression, queries) {
     expectDistinctBlankNodes(blankNodes);
   }
 
+  // The same holds for a nested group graph pattern, which is joined with the
+  // outer one.
+  {
+    auto rows = runQuery(kg,
+                         "SELECT ?b1 ?b2 { BIND(BNODE(\"a\") AS ?b1) "
+                         "{ BIND(BNODE(\"a\") AS ?b2) } }",
+                         {"?b1", "?b2"});
+    ASSERT_EQ(rows.size(), 1);
+    expectDistinctBlankNodes(rows.at(0));
+  }
+
   // Calls within the same `FILTER`.
   {
     auto rows = runQuery(
@@ -501,4 +512,35 @@ TEST(BlankNodeExpression, queries) {
                             isBlankNode(), isBlankNode()));
     EXPECT_EQ(rows.at(0).at(3), rows.at(0).at(4));
   }
+}
+
+// The `SELECT` expressions of a query with `GROUP BY` share their blank nodes
+// per group for all the strategies of the `GroupBy`.
+TEST(BlankNodeExpression, groupByStrategies) {
+  // Expect that `BNODE(?x)` and `BNODE("foo")` return the same blank node iff
+  // `?x` is "foo", and that all calls return different blank nodes for
+  // different groups.
+  auto expectSharedPerGroup = [](const std::string& query,
+                                 ad_utility::source_location loc =
+                                     AD_CURRENT_SOURCE_LOC()) {
+    auto t = generateLocationTrace(loc);
+    auto rows = runQuery(kg, query, {"?isFoo", "?b1", "?b2", "?b3"});
+    ASSERT_EQ(rows.size(), 2);
+    for (const auto& row : rows) {
+      EXPECT_EQ(row.at(0) == Id::makeFromBool(true), row.at(1) == row.at(2));
+    }
+    for (size_t i : {1, 2, 3}) {
+      expectDistinctBlankNodes(getColumn(rows, i));
+    }
+  };
+  const std::string aliases =
+      "SELECT (?x = \"foo\" AS ?isFoo) (BNODE(?x) AS ?b1) "
+      "(BNODE(\"foo\") AS ?b2) (BNODE() AS ?b3) (COUNT(*) AS ?count) ";
+
+  // The input is sorted by `?x`, so with a cold cache, the input is lazy and
+  // the `GroupBy` is computed lazily. With a warm cache, the input is
+  // materialized.
+  ad_utility::testing::getQec(kg)->clearCacheUnpinnedOnly();
+  expectSharedPerGroup(aliases + "{ ?s <str> ?x } GROUP BY ?x");
+  expectSharedPerGroup(aliases + "{ ?s <str> ?x } GROUP BY ?x");
 }
