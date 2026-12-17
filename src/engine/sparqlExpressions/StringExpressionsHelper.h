@@ -106,7 +106,16 @@ class StringExpressionImplImpl : public SparqlExpression {
   }
 
  private:
+  // Construct from an `impl_` that was already chosen, see `cloneImpl`.
+  struct FromImpl {};
+  StringExpressionImplImpl(FromImpl, Ptr impl) : impl_{std::move(impl)} {}
+
   ql::span<Ptr> childrenImpl() override { return impl_->children(); }
+
+  // ___________________________________________________________________________
+  Ptr cloneImpl(ExpressionCloneContext& context) const override {
+    return Ptr{new StringExpressionImplImpl{FromImpl{}, impl_->clone(context)}};
+  }
 };
 
 // Impl class for expressions that work on plain strings.

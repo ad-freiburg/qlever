@@ -13,6 +13,7 @@
 #include "../util/GTestHelpers.h"
 #include "../util/IdTableHelpers.h"
 #include "../util/IndexTestHelpers.h"
+#include "../util/ParsedQueryTestHelpers.h"
 #include "../util/RuntimeParametersTestHelpers.h"
 #include "./QleverTestHelpers.h"
 #include "backports/filesystem.h"
@@ -885,6 +886,189 @@ TEST(LibQlever, bindParsedQueryReusesAParsedQuery) {
   EXPECT_EQ(second.query(planOnSecond, ad_utility::MediaType::tsv), expected);
 }
 
+// Test that a `ParsedQuery` can still be copied, planned on another instance,
+// and destroyed after the `Qlever` instance that parsed it was destroyed. This
+// is the pattern of a store of parsed queries that is shared by several
+// instances, which are destroyed and recreated over time.
+TEST(LibQlever, parsedQueryOutlivesTheInstanceThatParsedIt) {
+  // The same data for all instances, so that their `EncodedIriManager`s are
+  // equivalent, and a query with several non-empty containers (a `VALUES`
+  // clause, a `FILTER`, and an `ORDER BY`).
+  std::string_view turtle = "<s> <p> <o> . <s2> <p> <o2> .";
+  // NOTE: The constant in the `FILTER` is contained in the vocabularies of all
+  // the instances. A constant that is not would currently be resolved only once
+  // (to a `LocalVocabEntry` of the first instance) and then reused for all the
+  // instances. This is fixed separately, by cloning the expressions of a query
+  // for each planning run.
+  std::string query =
+      "SELECT ?s WHERE { ?s <p> ?o . VALUES ?o { <o> <o2> } "
+      "FILTER(?s != <p>) } ORDER BY ?s";
+  std::string expected = "?s\n<s>\n<s2>\n";
+
+  // Parse the query on `first`, store it, and destroy `first`.
+  auto first = std::make_unique<Qlever>(
+      buildTestEngineConfig(turtle, std::nullopt, ".first"));
+  std::optional<ParsedQuery> stored = first->parseQuery(query).parsedQuery();
+  first.reset();
+
+  // A copy of the stored query can be planned and executed on a new instance
+  // (several instances, so that the memory of `first` is reused).
+  for (size_t i = 0; i < 3; ++i) {
+    Qlever second{buildTestEngineConfig(turtle, std::nullopt,
+                                        absl::StrCat(".second", i))};
+    ParsedQuery copy = stored.value();
+    EXPECT_EQ(
+        second.query(second.planQuery(second.bindParsedQuery(std::move(copy))),
+                     ad_utility::MediaType::tsv),
+        expected);
+  }
+
+  // The stored query can be destroyed when no instance exists anymore.
+  stored.reset();
+}
+
+// Test that the memory limit of an instance, which is shared with the
+// `ParsedQuery`s from its `parseQuery`, can outlive the instance. An allocation
+// that would exceed the limit evicts results from the cache of the instance
+// while the instance exists, and must not touch the cache anymore once the
+// instance is destroyed.
+TEST(LibQlever, memoryLimitOfAParsedQueryOutlivesTheInstance) {
+  // An instance with a small memory limit and a result in its cache.
+  auto config = buildTestEngineConfig("<s> <p> <o> . <s2> <p> <o2> .");
+  config.memoryLimit_ = ad_utility::MemorySize::megabytes(10);
+  // The engine sets `memory-for-queries` to its memory limit.
+  auto restoreMemoryForQueries = restoreRuntimeParameterOnScopeExit<
+      &RuntimeParameters::memoryForQueries_>();
+  auto engine = std::make_unique<Qlever>(config);
+  std::string query = "SELECT ?s WHERE { ?s <p> ?o }";
+  engine->query(engine->planQuery(engine->parseQuery(query)),
+                ad_utility::MediaType::tsv);
+  ASSERT_GT(engine->cache().numNonPinnedEntries(), 0U);
+
+  // An allocator of a `ParsedQuery` from the instance, and an amount of memory
+  // that exceeds the limit.
+  ParsedQuery stored = engine->parseQuery(query).parsedQuery();
+  qlever::Allocator<char> allocator{stored._havingClauses.get_allocator()};
+  auto tooMuch = ad_utility::MemorySize::megabytes(20).getBytes();
+
+  // While the instance exists, the allocation evicts the results from its
+  // cache, but still exceeds the limit.
+  EXPECT_ANY_THROW(allocator.allocate(tooMuch));
+  EXPECT_EQ(engine->cache().numNonPinnedEntries(), 0U);
+
+  // After the instance is destroyed, the limit still holds, but the allocation
+  // doesn't access the destroyed cache.
+  engine.reset();
+  EXPECT_ANY_THROW(allocator.allocate(tooMuch));
+  auto* memory = allocator.allocate(1000);
+  allocator.deallocate(memory, 1000);
+}
+
+// Test that `bindParsedQuery` rejects a query that was parsed for an index that
+// encodes different IRIs directly in an `Id`, because these `Id`s would be
+// misinterpreted.
+TEST(LibQlever, bindParsedQueryChecksTheEncodedIris) {
+  // An instance whose index encodes no IRIs, and two instances whose index
+  // encodes the IRIs with the prefix `http://example.org/`.
+  std::string turtle = "<http://example.org/1> <p> <o> .";
+  Qlever withoutEncoding{
+      buildTestEngineConfig(turtle, std::nullopt, ".withoutEncoding")};
+
+  // Same as `buildTestEngineConfig`, but with encoded IRIs.
+  std::string basename = absl::StrCat(gtestCurrentTestName(), ".withEncoding");
+  std::string sourceFilename = absl::StrCat(basename, ".ttl");
+  ad_utility::makeOfstream(sourceFilename) << turtle;
+  absl::Cleanup cleanup = [&sourceFilename] {
+    ad_utility::deleteFile(sourceFilename);
+  };
+  IndexBuilderConfig indexConfig;
+  indexConfig.inputFiles_.push_back(
+      {sourceFilename, Filetype::Turtle, std::nullopt});
+  indexConfig.baseName_ = basename;
+  indexConfig.prefixesForIdEncodedIris_ = {"http://example.org/"};
+  Qlever::buildIndex(indexConfig);
+  Qlever withEncoding{EngineConfig{indexConfig}};
+  Qlever withEncoding2{EngineConfig{indexConfig}};
+
+  // A query that was parsed for one of the indexes is rejected by the other
+  // one.
+  std::string query = "SELECT ?p WHERE { <http://example.org/1> ?p ?o }";
+  auto matcher = HasSubstr("encodes different IRIs directly in an `Id`");
+  ParsedQuery parsedWithEncoding = withEncoding.parseQuery(query).parsedQuery();
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      withoutEncoding.bindParsedQuery(parsedWithEncoding), matcher);
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      withEncoding.bindParsedQuery(
+          withoutEncoding.parseQuery(query).parsedQuery()),
+      matcher);
+
+  // An instance with the same encoding accepts the query.
+  EXPECT_EQ(
+      withEncoding2.query(withEncoding2.planQuery(withEncoding2.bindParsedQuery(
+                              parsedWithEncoding)),
+                          ad_utility::MediaType::tsv),
+      "?p\n<p>\n");
+
+  // A query that doesn't know its `EncodedIriManager` is rejected.
+  ParsedQuery withoutManager = parsedWithEncoding;
+  withoutManager.encodedIriManager_.reset();
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      withEncoding.bindParsedQuery(std::move(withoutManager)),
+      HasSubstr("doesn't know the `EncodedIriManager`"));
+}
+
+// Test that the static `parseQuery` depends only on the
+// `SparqlParser::Context`: a query that was parsed with the `parserContext()`
+// of one instance can be planned on another one. The `parserContext()` contains
+// the current values of the runtime parameters.
+TEST(LibQlever, staticParseQueryWithTheParserContext) {
+  Qlever engine{buildTestEngineConfig("<s> <p> <o> .")};
+  Qlever engine2{buildTestEngineConfig("<s> <p> <o2> .", std::nullopt, ".2")};
+
+  // The context of an instance whose index encodes no IRIs.
+  auto context = engine.parserContext();
+  ASSERT_NE(context.encodedIriManager_, nullptr);
+  EXPECT_EQ(*context.encodedIriManager_, EncodedIriManager{});
+  EXPECT_EQ(context.settings_, SparqlParserSettings{});
+  {
+    auto cleanup =
+        setRuntimeParameterForTest<&RuntimeParameters::syntaxTestMode_>(true);
+    EXPECT_TRUE(engine.parserContext().settings_.syntaxTestMode_);
+  }
+
+  // The parsed query stores the context and can be planned on both instances.
+  ParsedQuery parsedQuery =
+      Qlever::parseQuery(context, "SELECT ?o WHERE { <s> <p> ?o }");
+  EXPECT_EQ(parsedQuery.encodedIriManager_, context.encodedIriManager_);
+  EXPECT_EQ(parsedQuery.parserSettings_, context.settings_);
+  auto run = [&parsedQuery](const Qlever& instance) {
+    return instance.query(
+        instance.planQuery(instance.bindParsedQuery(parsedQuery)),
+        ad_utility::MediaType::tsv);
+  };
+  EXPECT_EQ(run(engine), "?o\n<o>\n");
+  EXPECT_EQ(run(engine2), "?o\n<o2>\n");
+}
+
+// Test that `NOW()` in a query that is parsed once has a new value each time
+// the query is planned, and not the time of the parsing. In particular, the
+// result of a previous planning is not taken from the cache.
+TEST(LibQlever, nowIsNewForEachPlanning) {
+  Qlever engine{buildTestEngineConfig("<s> <p> <o> .")};
+  ParsedQuery parsedQuery =
+      engine.parseQuery("SELECT (NOW() AS ?now) {}").parsedQuery();
+  auto run = [&engine, &parsedQuery]() {
+    return engine.query(engine.planQuery(engine.bindParsedQuery(parsedQuery)),
+                        ad_utility::MediaType::tsv);
+  };
+  auto first = run();
+  // The value of `NOW()` has a precision of milliseconds.
+  std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  auto second = run();
+  EXPECT_THAT(first, StartsWith("?now\n20"));
+  EXPECT_NE(first, second);
+}
+
 // _____________________________________________________________________________
 // Test the trivial getters of `ParsedQueryAndContext`, both the `const` and the
 // non-`const` overloads. All of them refer to the same objects.
@@ -960,9 +1144,8 @@ TEST(LibQlever, applyUpdate) {
   // updates (see `SparqlParser::parseQuery` vs. `parseUpdate`), so an update
   // has to be parsed separately and then planned via `bindParsedQuery`.
   ad_utility::BlankNodeManager bnm;
-  auto parsedUpdates = SparqlParser::parseUpdate(
-      &bnm, ad_utility::testing::encodedIriManager(), engine.allocator(),
-      "INSERT DATA { <a> <b> <c> }");
+  auto parsedUpdates = SparqlParser::parseUpdate(&bnm, engine.parserContext(),
+                                                 "INSERT DATA { <a> <b> <c> }");
   ASSERT_THAT(parsedUpdates, SizeIs(1));
   auto plannedUpdate =
       engine.planQuery(engine.bindParsedQuery(std::move(parsedUpdates[0])));
@@ -1191,9 +1374,8 @@ TEST(Qlever, makeIndexRebuildConfig) {
 // accessors dereference it.
 TEST(LibQlever, plannedQueryRequiresQueryExecutionTree) {
   auto* qec = ad_utility::testing::getQec();
-  ParsedQuery parsedQuery =
-      SparqlParser::parseQuery(&qec->getIndex().encodedIriManager(),
-                               qec->getAllocator(), "SELECT * { ?s ?p ?o }");
+  ParsedQuery parsedQuery = SparqlParser::parseQuery(
+      ad_utility::testing::parserContext(*qec), "SELECT * { ?s ?p ?o }");
   AD_EXPECT_THROW_WITH_MESSAGE(
       PlannedQuery(std::move(parsedQuery), nullptr, *qec),
       HasSubstr("Assertion `queryExecutionTree_ != nullptr` failed."));

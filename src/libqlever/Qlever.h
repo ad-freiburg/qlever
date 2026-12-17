@@ -42,6 +42,7 @@
 #include "index/vocabulary/EncodedIriPattern.h"
 #include "libqlever/NamedCachedQueryBlobManager.h"
 #include "libqlever/QleverTypes.h"
+#include "parser/SparqlParser.h"
 #include "util/Allocator.h"
 #include "util/Executor.h"
 #include "util/GlobalExecutor.h"
@@ -378,6 +379,15 @@ class Qlever : public ad_utility::NoCopyNoMove {
   // that it is destroyed last, after all the members that hold copies of
   // `allocator_` or memory allocated by it (e.g. the results in `cache_`).
   qlever::Allocator<Id> owningAllocator_;
+  // The `cache_` of this instance, from which the hook of the memory limit of
+  // `owningAllocator_` evicts results when the limit would be exceeded, or
+  // `nullptr` once this instance is destroyed. The memory limit is shared with
+  // the `ParsedQuery`s from `parseQuery`, which may outlive this instance, so
+  // the hook must not refer to this instance directly. `nullptr` if this
+  // instance uses a caller-provided allocator.
+  using CacheForMemoryHook =
+      ad_utility::Synchronized<QueryResultCache*, std::shared_mutex>;
+  std::shared_ptr<CacheForMemoryHook> cacheForMemoryHook_;
   // The cache is threadsafe, so making it `mutable` is reasonably safe.
   mutable QueryResultCache cache_;
   // A non-owning copy of `owningAllocator_`, which is passed to the query
@@ -466,8 +476,18 @@ class Qlever : public ad_utility::NoCopyNoMove {
   Qlever(const EngineConfig& config, bool skipLoading, Allocator<Id> allocator,
          qlever::Executor executor, size_t executorNumThreads);
 
+ private:
+  // The implementation of the constructor with an `executor` above. The memory
+  // limit from the `config` evicts results from the `cache_` via the
+  // `cacheForMemoryHook` (see `cacheForMemoryHook_`).
+  Qlever(const EngineConfig& config, bool skipLoading,
+         std::shared_ptr<CacheForMemoryHook> cacheForMemoryHook,
+         qlever::Executor executor, size_t executorNumThreads);
+
+ public:
   // Remove the actions that the constructors registered on the global runtime
-  // parameters, as they refer to this instance.
+  // parameters, as they refer to this instance, and detach the memory limit
+  // from the `cache_` (see `cacheForMemoryHook_`).
   //
   // NOTE: The parameters are global, so only the most recently constructed
   // instance is bound to them, and destroying any instance unbinds all of
@@ -512,10 +532,33 @@ class Qlever : public ad_utility::NoCopyNoMove {
                          boost::optional<const ad_utility::Timer&>
                              requestTimer = boost::none) const;
 
+  // Return everything that parsing a query for this instance depends on: the
+  // `EncodedIriManager` of the current index, the allocator of this instance
+  // (which keeps the memory limit of this instance alive), and the current
+  // values of the runtime parameters that influence the parsing (see
+  // `SparqlParserSettings`). Use it with the static `parseQuery` below.
+  SparqlParser::Context parserContext() const;
+
+  // Same as `parserContext()`, but with the `EncodedIriManager` of the given
+  // `index`, which has to be a snapshot of the index of this instance (for
+  // example, the one of a `QueryExecutionContext` of this instance).
+  SparqlParser::Context parserContext(const Index& index) const;
+
+  // Parse the given `query` (despite the name, `query` may also be a SPARQL
+  // update operation) with the given `context` only. This function is static,
+  // so the result can't depend on the state of any `Qlever` instance, apart
+  // from what was explicitly put into the `context` (see `parserContext`). It
+  // can be planned on every instance that `bindParsedQuery` accepts it for.
+  static ParsedQuery parseQuery(
+      const SparqlParser::Context& context, std::string query,
+      const std::vector<DatasetClause>& datasetClauses = {});
+
   // Parse the given `query` (despite the name, `query` may also be a SPARQL
   // update operation) and return it together with the
   // `QueryExecutionContext` to plan and execute it against, see
-  // `ParsedQueryAndContext`.
+  // `ParsedQueryAndContext`. This is the static `parseQuery` above with the
+  // `parserContext()` of this instance, and the same `QueryExecutionContext`
+  // that `bindParsedQuery` would create.
   //
   // This is the first half of `parseAndPlanQuery`, the second half being the
   // `planQuery` overload above. Calling the two separately is useful to inspect
@@ -523,17 +566,23 @@ class Qlever : public ad_utility::NoCopyNoMove {
   // the parsing and the planning separately, and to reuse a parsed query (see
   // below).
   //
-  // NOTE ON REUSING A PARSED QUERY: The `ParsedQuery` depends on the
-  // `QueryExecutionContext` it was parsed with, but only through that context's
-  // `EncodedIriManager` (which determines which IRIs are encoded directly in
-  // the ID). It is therefore valid, and saves the repeated parsing of the same
-  // query, to take the `ParsedQuery` out of the result and plan it against a
-  // *different* context, as long as that context has an equivalent
-  // `EncodedIriManager` (see `bindParsedQuery`). This is in particular the case
-  // for several `Qlever` instances whose indexes were built with the same
-  // `IndexBuilderConfig::prefixesForIdEncodedIris_`. If the
-  // `EncodedIriManager`s differ, the affected IRIs are silently misinterpreted,
-  // so this has to be ensured by the caller.
+  // NOTE ON REUSING A PARSED QUERY: The `ParsedQuery` depends only on the
+  // `SparqlParser::Context` it was parsed with (see `parserContext`). Of that,
+  // only the `EncodedIriManager` (which determines which IRIs are encoded
+  // directly in the ID) has to match the instance on which it is planned. It
+  // is therefore valid, and saves the repeated parsing of the same query, to
+  // take the `ParsedQuery` out of the result and plan it against a *different*
+  // context, as long as that context has an equivalent `EncodedIriManager`
+  // (see `bindParsedQuery`). This is in particular the case for several
+  // `Qlever` instances whose indexes were built with the same
+  // `IndexBuilderConfig::prefixesForIdEncodedIris_`; `bindParsedQuery` checks
+  // this. The constants and the value of `NOW()` in the query are determined
+  // anew for each planning (see `QueryPlanner::createExecutionTrees`).
+  //
+  // The `ParsedQuery` may outlive the instance that parsed it, so it can e.g.
+  // be stored and reused after that instance was destroyed (the containers of
+  // the `ParsedQuery` keep the memory limit of that instance alive, which no
+  // longer evicts from the cache of that instance once it is destroyed).
   //
   // The planning and the execution of the query can be cancelled via `handle`,
   // which is stored in the `QueryExecutionContext`.
@@ -550,7 +599,8 @@ class Qlever : public ad_utility::NoCopyNoMove {
   //
   // PRECONDITION: `parsedQuery` must have been parsed with a context whose
   // `EncodedIriManager` is equivalent to this instance's; see the note on
-  // reusing a parsed query in `parseQuery` above. This is not checked.
+  // reusing a parsed query in `parseQuery` above. Throw an exception if it
+  // isn't (see `ParsedQuery::encodedIriManager_`).
   //
   // For the semantics of `handle`, see `parseQuery` above.
   ParsedQueryAndContext bindParsedQuery(

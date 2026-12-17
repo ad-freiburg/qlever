@@ -1603,7 +1603,9 @@ TEST(ParserTest, HandlesSurrogatesCorrectly) {
   ad_utility::BlankNodeManager bnm;
   EncodedIriManager ev;
   auto updates = SparqlParser::parseUpdate(
-      &bnm, &ev, ad_utility::testing::makeAllocator(),
+      &bnm,
+      ad_utility::testing::parserContext(&ev,
+                                         ad_utility::testing::makeAllocator()),
       R"(INSERT DATA { <a> <b> "\uD808\uDEC0" }; DELETE WHERE { ?s ?p ?o })",
       {});
   ASSERT_EQ(updates.size(), 2u);
@@ -1742,14 +1744,16 @@ TEST(ParserTest, parseWithDatasets) {
   // If the datasets are specified externally, then `USING [NAMED]` is forbidden
   // by the SPARQL standard.
   AD_EXPECT_THROW_WITH_MESSAGE(
-      SparqlParser::parseUpdate(&bnm, &ev, alloc,
+      SparqlParser::parseUpdate(&bnm,
+                                ad_utility::testing::parserContext(&ev, alloc),
                                 "DELETE { ?x <b> <c> } USING <g> WHERE { ?x ?y "
                                 "?z FILTER EXISTS {?a ?b ?c} }",
                                 {{{iri("<h>"), false}}}),
       ::testing::HasSubstr("`USING [NAMED]` is disallowed"));
   // Same goes for `WITH`
   AD_EXPECT_THROW_WITH_MESSAGE(
-      SparqlParser::parseUpdate(&bnm, &ev, alloc,
+      SparqlParser::parseUpdate(&bnm,
+                                ad_utility::testing::parserContext(&ev, alloc),
                                 "WITH <g> DELETE { ?x <b> <c> } WHERE { "
                                 "?x ?y ?z "
                                 "FILTER EXISTS {?a ?b ?c} }",
@@ -1788,7 +1792,7 @@ TEST(ParserTest, parseWithDatasets) {
       {}, {SparqlTripleSimpleWithGraph{iri("<a>"), iri("<b>"), iri("<c>"),
                                        std::monostate{}}});
   EXPECT_THAT(SparqlParser::parseUpdate(
-                  &bnm, &ev, alloc,
+                  &bnm, ad_utility::testing::parserContext(&ev, alloc),
                   "DELETE WHERE { ?s ?p ?o }; INSERT DATA { <a> <b> <c> }",
                   {DatasetClause{iri("<foo>"), false},
                    DatasetClause{iri("<bar>"), true}}),
@@ -1851,4 +1855,121 @@ TEST(ParserTest, ensureTypeIriDoesntViolateAssertion) {
                   PropertyPath::fromIri(iri("<http://www.w3.org/1999/02/"
                                             "22-rdf-syntax-ns#type>")))}),
               TripleComponent{Variable{"?o"}}}}))));
+}
+
+// Test that the parser uses the settings of its `SparqlParser::Context`, and
+// not the runtime parameters, and that the result stores the settings.
+TEST(SparqlParser, usesTheSettingsOfTheContext) {
+  using ad_utility::testing::parserContext;
+  // Set all the runtime parameters that correspond to a setting to `value`.
+  auto setRuntimeParameters = [](bool value) {
+    return std::tuple{
+        setRuntimeParameterForTest<
+            &RuntimeParameters::throwOnUnboundVariables_>(value),
+        setRuntimeParameterForTest<&RuntimeParameters::syntaxTestMode_>(value),
+        setRuntimeParameterForTest<&RuntimeParameters::throwOnInvalidWkt_>(
+            value),
+        setRuntimeParameterForTest<
+            &RuntimeParameters::treatDefaultGraphAsNamedGraph_>(value)};
+  };
+  // Parse the `query` with all settings set to `value`, while the runtime
+  // parameters are set to the opposite.
+  auto parse = [&setRuntimeParameters](bool value, std::string query) {
+    [[maybe_unused]] auto cleanup = setRuntimeParameters(!value);
+    SparqlParserSettings settings{value, value, value, value};
+    auto pq =
+        SparqlParser::parseQuery(parserContext(settings), std::move(query));
+    EXPECT_EQ(pq.parserSettings_, settings);
+    return pq;
+  };
+
+  // `throwOnUnboundVariables_`.
+  std::string unbound = "SELECT * { } ORDER BY ?s";
+  EXPECT_THAT(parse(false, unbound).warnings(),
+              ::testing::Contains(::testing::HasSubstr("?s was used by")));
+  AD_EXPECT_THROW_WITH_MESSAGE(parse(true, unbound),
+                               ::testing::HasSubstr("?s was used by"));
+
+  // `syntaxTestMode_`: an unknown function is only accepted in this mode.
+  std::string unknownFunction =
+      "SELECT * { BIND(<http://nexiste.pas/nada>(?x) AS ?y) }";
+  AD_EXPECT_THROW_WITH_MESSAGE(parse(false, unknownFunction),
+                               ::testing::HasSubstr("nexiste.pas"));
+  EXPECT_NO_THROW(parse(true, unknownFunction));
+
+  // `throwOnInvalidWkt_`.
+  std::string invalidWkt =
+      "PREFIX geof: <http://www.opengis.net/def/function/geosparql/> "
+      "PREFIX geo: <http://www.opengis.net/ont/geosparql#> "
+      "SELECT * { ?s ?p ?g FILTER geof:sfIntersects(?g, "
+      "\"POINT(1 a)\"^^geo:wktLiteral) }";
+  EXPECT_NO_THROW(parse(false, invalidWkt));
+  AD_EXPECT_THROW_WITH_MESSAGE(parse(true, invalidWkt),
+                               ::testing::HasSubstr("Invalid WKT literal"));
+
+  // `treatDefaultGraphAsNamedGraph_`.
+  using Behaviour = p::GroupGraphPattern::GraphVariableBehaviour;
+  auto getBehaviour = [](const ParsedQuery& pq) {
+    const auto& graphPattern = std::get<p::GroupGraphPattern>(
+        pq._rootGraphPattern._graphPatterns.at(0));
+    return std::get<p::GroupGraphPattern::GraphVar>(graphPattern.graphSpec_)
+        .second;
+  };
+  std::string graphVariable = "SELECT * { GRAPH ?g { ?s ?p ?o } }";
+  EXPECT_EQ(getBehaviour(parse(false, graphVariable)), Behaviour::NAMED);
+  EXPECT_EQ(getBehaviour(parse(true, graphVariable)), Behaviour::ALL);
+}
+
+// Test that the settings of an update are stored in each of its operations,
+// and that a `SparqlParser::Context` needs an `EncodedIriManager`.
+TEST(SparqlParser, contextOfUpdatesAndWithoutEncodedIriManager) {
+  ad_utility::BlankNodeManager bnm;
+  SparqlParserSettings settings;
+  settings.syntaxTestMode_ = true;
+  auto updates = SparqlParser::parseUpdate(
+      &bnm, ad_utility::testing::parserContext(settings),
+      "INSERT DATA { <a> <b> <c> }; DELETE WHERE { ?s ?p ?o }");
+  ASSERT_EQ(updates.size(), 2);
+  for (const auto& update : updates) {
+    EXPECT_EQ(update.parserSettings_, settings);
+    ASSERT_NE(update.encodedIriManager_, nullptr);
+  }
+  EXPECT_EQ(updates[0].encodedIriManager_, updates[1].encodedIriManager_);
+
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      (SparqlParser::Context{nullptr, ad_utility::testing::makeAllocator(),
+                             SparqlParserSettings{}}),
+      ::testing::HasSubstr("encodedIriManager_ != nullptr"));
+}
+
+namespace {
+// Check that `SparqlParserSettings::fromRuntimeParameters` reads the runtime
+// parameter `Parameter` into the `field`, and into no other field.
+template <auto Parameter>
+void expectSettingFollowsRuntimeParameter(
+    bool SparqlParserSettings::*field,
+    ad_utility::source_location l = AD_CURRENT_SOURCE_LOC()) {
+  auto trace = generateLocationTrace(l);
+  auto cleanup = setRuntimeParameterForTest<Parameter>(true);
+  SparqlParserSettings expected;
+  expected.*field = true;
+  EXPECT_EQ(SparqlParserSettings::fromRuntimeParameters(), expected);
+}
+}  // namespace
+
+// Test that `SparqlParserSettings::fromRuntimeParameters` reads each of the
+// corresponding runtime parameters.
+TEST(SparqlParser, settingsFromRuntimeParameters) {
+  EXPECT_EQ(SparqlParserSettings::fromRuntimeParameters(),
+            SparqlParserSettings{});
+  expectSettingFollowsRuntimeParameter<
+      &RuntimeParameters::throwOnUnboundVariables_>(
+      &SparqlParserSettings::throwOnUnboundVariables_);
+  expectSettingFollowsRuntimeParameter<&RuntimeParameters::syntaxTestMode_>(
+      &SparqlParserSettings::syntaxTestMode_);
+  expectSettingFollowsRuntimeParameter<&RuntimeParameters::throwOnInvalidWkt_>(
+      &SparqlParserSettings::throwOnInvalidWkt_);
+  expectSettingFollowsRuntimeParameter<
+      &RuntimeParameters::treatDefaultGraphAsNamedGraph_>(
+      &SparqlParserSettings::treatDefaultGraphAsNamedGraph_);
 }

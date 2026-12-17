@@ -19,12 +19,14 @@
 #include "backports/three_way_comparison.h"
 #include "engine/sparqlExpressions/SparqlExpressionPimpl.h"
 #include "global/Id.h"
+#include "index/vocabulary/EncodedIriManager.h"
 #include "parser/Alias.h"
 #include "parser/ConstructClause.h"
 #include "parser/DatasetClauses.h"
 #include "parser/GraphPattern.h"
 #include "parser/GraphPatternOperation.h"
 #include "parser/SelectClause.h"
+#include "parser/SparqlParserSettings.h"
 #include "parser/UpdateClause.h"
 #include "parser/data/GroupKey.h"
 #include "parser/data/LimitOffsetClause.h"
@@ -122,6 +124,17 @@ class ParsedQuery {
   // The IRIs from the FROM and FROM NAMED clauses.
   DatasetClauses datasetClauses_;
 
+  // The `EncodedIriManager` with which this query was parsed (set by
+  // `SparqlParser`). The query may contain IRIs that were encoded with it
+  // directly into an `Id`, so it can only be planned against an index with an
+  // equal `EncodedIriManager` (see `Qlever::bindParsedQuery`).
+  std::shared_ptr<const EncodedIriManager> encodedIriManager_;
+
+  // The settings with which this query was parsed (set by `SparqlParser` and
+  // `addSolutionModifiers`). The parsing already depends on them, for example
+  // an unsupported function in the `syntaxTestMode_` becomes `UNDEF`.
+  SparqlParserSettings parserSettings_;
+
 #ifndef QLEVER_REDUCED_FEATURE_SET_FOR_CPP17
   // A function to modify the HTTP response for this operation before it is
   // sent. It can be used to set up responses (status code, body, ...) that
@@ -189,7 +202,7 @@ class ParsedQuery {
   }
 
   // If unbound variables that are used in a query are supposed to throw because
-  // the corresponding `RuntimeParameter` is set, then throw. Else add a
+  // `parserSettings_.throwOnUnboundVariables_` is set, then throw. Else add a
   // warning. Only use this for warnings about unbound variables.
   void addUnboundVariableWarningOrThrow(std::string warning);
 
@@ -306,10 +319,13 @@ class ParsedQuery {
   // `internalVariableGenerator` has to generate distinct internal variables so
   // they can be used by operations that might be added as a consequence of this
   // function. `postQueryValues` is the trailing `VALUES` clause of the query
-  // (if any), which is in scope for `ORDER BY` and the `SELECT` clause.
+  // (if any), which is in scope for `ORDER BY` and the `SELECT` clause. The
+  // `settings` are stored in `parserSettings_` and decide whether an unbound
+  // variable is an error or a warning.
   void addSolutionModifiers(SolutionModifiers modifiers,
                             InternalVariableGenerator internalVariableGenerator,
-                            std::optional<parsedQuery::Values> postQueryValues);
+                            std::optional<parsedQuery::Values> postQueryValues,
+                            const SparqlParserSettings& settings);
 
   // Return all the aliases of the query, including the internal ones. For a
   // query without a `SELECT` clause, these are only internal aliases.
@@ -329,6 +345,16 @@ class ParsedQuery {
   // Return false if two evaluations of this query may differ (e.g. `RAND()`).
   // Like `Operation::isDeterministic()`, but available before planning.
   [[nodiscard]] bool isDeterministic() const;
+
+  // Replace all the expressions of this query (including the ones of its
+  // subqueries and of the arguments of its `EXISTS` expressions) by their
+  // clones for the `context`, see `SparqlExpression::clone` and
+  // `SparqlExpressionPimpl::cloneFor`. Expressions that are already cloned for
+  // the `context` are not cloned again. This is done by the `QueryPlanner`
+  // before planning a query, so that the planned query doesn't share mutable
+  // state with other copies of this query, and so that its expressions belong
+  // to the index of the `context`.
+  void cloneExpressionsFor(sparqlExpression::ExpressionCloneContext& context);
 };
 
 #endif  // QLEVER_SRC_PARSER_PARSEDQUERY_H

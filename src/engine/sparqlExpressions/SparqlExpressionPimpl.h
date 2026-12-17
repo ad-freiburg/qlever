@@ -10,6 +10,7 @@
 
 #include "backports/span.h"
 #include "engine/VariableToColumnMap.h"
+#include "engine/sparqlExpressions/ExpressionCloneContext.h"
 #include "engine/sparqlExpressions/PrefilterExpressionIndex.h"
 #include "rdfTypes/Variable.h"
 #include "util/HashSet.h"
@@ -172,9 +173,27 @@ class SparqlExpressionPimpl {
   std::vector<const SparqlExpression*> getExistsExpressions() const;
   std::vector<SparqlExpression*> getExistsExpressions();
 
+  // Replace the expression by its clone for the `context` (see
+  // `SparqlExpression::clone`), unless it already is a clone for (a context
+  // with the same `id()` as) the `context`. Copies of this
+  // `SparqlExpressionPimpl` that are cloned with the same `context` share the
+  // same clone.
+  void cloneFor(ExpressionCloneContext& context);
+
+  // Return true iff this expression has been cloned for a context with the
+  // given `id` by `cloneFor`.
+  bool isClonedFor(const ExpressionCloneContext::Id& id) const {
+    return clonedFor_ == id;
+  }
+
  private:
   // TODO<joka921> Why can't this be a unique_ptr.
   std::shared_ptr<SparqlExpression> _pimpl;
+
+  // The id of the context for which `_pimpl` was cloned by `cloneFor`, if any.
+  // An expression that is created from a cloned expression (for example by
+  // `splitConjunction`) inherits this id.
+  std::optional<ExpressionCloneContext::Id> clonedFor_;
 };
 }  // namespace sparqlExpression
 

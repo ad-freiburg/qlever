@@ -8,6 +8,7 @@
 #include "../QueryPlannerTestHelpers.h"
 #include "../util/GTestHelpers.h"
 #include "../util/IndexTestHelpers.h"
+#include "../util/ParsedQueryTestHelpers.h"
 #include "backports/algorithm.h"
 #include "parser/SparqlParser.h"
 #include "util/VariantRangeFilter.h"
@@ -16,10 +17,7 @@ namespace {
 
 // Parse the given query and return the resulting `ParsedQuery`.
 ParsedQuery parse(std::string query) {
-  static EncodedIriManager encodedIriManager;
-  return SparqlParser::parseQuery(&encodedIriManager,
-                                  ad_utility::testing::makeAllocator(),
-                                  std::move(query));
+  return ad_utility::testing::parseQuery(std::move(query));
 }
 
 // The dataset for the equivalence tests below.

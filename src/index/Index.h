@@ -118,6 +118,9 @@ class Index {
   using Vocab = RdfsVocabulary;
   const Vocab& getVocab() const;
   const EncodedIriManager& encodedIriManager() const;
+  // See `IndexImpl::sharedEncodedIriManager`.
+  const std::shared_ptr<const EncodedIriManager>& sharedEncodedIriManager()
+      const;
   Vocab& getNonConstVocabForTesting();
 
   using TextVocab = TextVocabulary;

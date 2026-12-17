@@ -74,6 +74,14 @@ inline const EncodedIriManager* encodedIriManager() {
   return &instance;
 }
 
+// Return a shared pointer to a single, lazily-initialized `EncodedIriManager`
+// instance shared across all tests (which is equal to the one above).
+inline const std::shared_ptr<const EncodedIriManager>&
+sharedEncodedIriManager() {
+  static const auto instance = std::make_shared<const EncodedIriManager>();
+  return instance;
+}
+
 // Create an empty `Index` object that has certain default settings overwritten
 // such that very small indices, as they are typically used for unit tests,
 // can be built without a lot of time and memory overhead. Using the parameter

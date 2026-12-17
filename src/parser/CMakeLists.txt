@@ -31,6 +31,7 @@ qlever_target_link_libraries(rdfParser basicParser vocabulary localVocab)
 add_library(sparqlParser
         sparqlParser/SparqlQleverVisitor.cpp
         SparqlParser.cpp
+        SparqlParserSettings.cpp
         ParsedQuery.cpp
         SparqlParserHelpers.cpp
         GraphPatternOperation.cpp

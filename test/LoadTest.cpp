@@ -19,6 +19,7 @@
 #include "util/IndexTestHelpers.h"
 #include "util/LocalVocabEntryTestHelpers.h"
 #include "util/OperationTestHelpers.h"
+#include "util/ParsedQueryTestHelpers.h"
 #include "util/RuntimeParametersTestHelpers.h"
 #include "util/TripleComponentTestHelpers.h"
 #include "util/VariableToColumnMapTestHelpers.h"
@@ -356,8 +357,8 @@ TEST_F(LoadTest, clone) {
 
 TEST_F(LoadTest, Integration) {
   auto parsedUpdate = SparqlParser::parseUpdate(
-      &blankNodeManager_, &testQec->getIndex().encodedIriManager(),
-      testQec->getAllocator(), "LOAD <https://mundhahs.dev>");
+      &blankNodeManager_, ad_utility::testing::parserContext(*testQec),
+      "LOAD <https://mundhahs.dev>");
   ASSERT_THAT(parsedUpdate, testing::SizeIs(1));
   auto qec =
       ad_utility::testing::getQec(ad_utility::testing::TestIndexConfig{});
@@ -381,8 +382,8 @@ TEST_F(LoadTest, Integration) {
 // which used to respond with an HTTP 500.
 TEST_F(LoadTest, IntegrationWithBlankNodes) {
   auto parsedUpdate = SparqlParser::parseUpdate(
-      &blankNodeManager_, &testQec->getIndex().encodedIriManager(),
-      testQec->getAllocator(), "LOAD <https://mundhahs.dev>");
+      &blankNodeManager_, ad_utility::testing::parserContext(*testQec),
+      "LOAD <https://mundhahs.dev>");
   ASSERT_THAT(parsedUpdate, testing::SizeIs(1));
   auto qec =
       ad_utility::testing::getQec(ad_utility::testing::TestIndexConfig{});

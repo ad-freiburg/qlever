@@ -11,7 +11,6 @@
 #include <absl/cleanup/cleanup.h>
 #include <absl/functional/function_ref.h>
 #include <absl/strings/str_split.h>
-#include <absl/time/time.h>
 
 #include <ctre-unicode.hpp>
 #include <string>
@@ -39,7 +38,6 @@
 #include "engine/sparqlExpressions/UuidExpressions.h"
 #include "generated/SparqlAutomaticParser.h"
 #include "global/Constants.h"
-#include "global/RuntimeParameters.h"
 #include "index/TripleComponentConversions.h"
 #include "parser/GraphPatternOperation.h"
 #include "parser/MagicServiceIriConstants.h"
@@ -195,18 +193,12 @@ std::string Visitor::getOriginalInputForContext(
       ad_utility::getUTF8Substring(fullInput, posBeg, posEnd - posBeg + 1)};
 }
 
-// _____________________________________________________________________________
-std::string Visitor::currentTimeAsXsdString() {
-  return absl::FormatTime("%Y-%m-%dT%H:%M:%E3S%Ez", absl::Now(),
-                          absl::LocalTimeZone());
-}
-
 // ___________________________________________________________________________
 void Visitor::checkGeoFunctionArgs(ql::span<const ExpressionPtr> args,
                                    const antlr4::ParserRuleContext* ctx) {
-  // Without the runtime parameter, invalid WKT literals are not an error here,
-  // but only make the geo function evaluate to UNDEF.
-  if (!getRuntimeParameter<&RuntimeParameters::throwOnInvalidWkt_>()) {
+  // Without `settings_.throwOnInvalidWkt_`, invalid WKT literals are not an
+  // error here, but only make the geo function evaluate to UNDEF.
+  if (!settings_.throwOnInvalidWkt_) {
     return;
   }
   for (const auto& arg : args) {
@@ -225,7 +217,7 @@ void Visitor::checkGeoFunctionArgs(ql::span<const ExpressionPtr> args,
 // ___________________________________________________________________________
 void Visitor::checkWktInValues(ql::span<const GraphPatternOperation> ops,
                                const antlr4::ParserRuleContext* ctx) const {
-  // Always empty if the runtime parameter `throw-on-invalid-wkt` is not set.
+  // Always empty if `settings_.throwOnInvalidWkt_` is not set.
   if (geoFunctionArgVariables_.empty()) {
     return;
   }
@@ -433,7 +425,7 @@ ExpressionPtr Visitor::processIriFunctionCall(
     }
   }
 
-  if (getRuntimeParameter<&RuntimeParameters::syntaxTestMode_>()) {
+  if (settings_.syntaxTestMode_) {
     // In the syntax test mode we silently create an expression that always
     // returns `UNDEF`.
     return std::make_unique<sparqlExpression::IdExpression>(
@@ -627,9 +619,9 @@ ParsedQuery Visitor::visit(Parser::ConstructQueryContext* ctx) {
     query._rootGraphPattern._graphPatterns.emplace_back(
         toGraphPattern(query.constructClause().triples_));
   }
-  query.addSolutionModifiers(visit(ctx->solutionModifier()),
-                             makeInternalVariableGenerator(),
-                             std::exchange(postQueryValues_, std::nullopt));
+  query.addSolutionModifiers(
+      visit(ctx->solutionModifier()), makeInternalVariableGenerator(),
+      std::exchange(postQueryValues_, std::nullopt), settings_);
 
   return query;
 }
@@ -678,7 +670,7 @@ ParsedQuery Visitor::visit(Parser::DescribeQueryContext* ctx) {
   }
   parsedQuery_.addSolutionModifiers(
       visit(ctx->solutionModifier()), makeInternalVariableGenerator(),
-      std::exchange(postQueryValues_, std::nullopt));
+      std::exchange(postQueryValues_, std::nullopt), settings_);
   if (describedResources.empty()) {
     auto visibleVariables = selectClause.getVisibleVariables();
     ql::ranges::copy(visibleVariables,
@@ -732,7 +724,7 @@ ParsedQuery Visitor::visit(Parser::AskQueryContext* ctx) {
   };
   parsedQuery_.addSolutionModifiers(
       getSolutionModifiers(), makeInternalVariableGenerator(),
-      std::exchange(postQueryValues_, std::nullopt));
+      std::exchange(postQueryValues_, std::nullopt), settings_);
   return parsedQuery_;
 }
 
@@ -1532,8 +1524,7 @@ parsedQuery::GraphPatternOperation Visitor::visit(
       ad_utility::OverloadCallOperator{
           [this, &group](const Variable& graphVar) {
             addVisibleVariable(graphVar);
-            bool includeDefaultGraph = getRuntimeParameter<
-                &RuntimeParameters::treatDefaultGraphAsNamedGraph_>();
+            bool includeDefaultGraph = settings_.treatDefaultGraphAsNamedGraph_;
             using GVB = parsedQuery::GroupGraphPattern::GraphVariableBehaviour;
             return parsedQuery::GroupGraphPattern{
                 std::move(group), graphVar,
@@ -1768,7 +1759,7 @@ ParsedQuery Visitor::visit(Parser::SelectQueryContext* ctx) {
   visitWhereClause(ctx->whereClause(), parsedQuery_);
   parsedQuery_.addSolutionModifiers(
       visit(ctx->solutionModifier()), makeInternalVariableGenerator(),
-      std::exchange(postQueryValues_, std::nullopt));
+      std::exchange(postQueryValues_, std::nullopt), settings_);
   return parsedQuery_;
 }
 
@@ -1920,7 +1911,7 @@ parsedQuery::Subquery Visitor::visit(Parser::SubSelectContext* ctx) {
   // `SELECT *`.
   query.addSolutionModifiers(visit(ctx->solutionModifier()),
                              makeInternalVariableGenerator(),
-                             visit(ctx->valuesClause()));
+                             visit(ctx->valuesClause()), settings_);
   // Variables that are selected in this query are visible in the parent query.
   for (const auto& variable : query.selectClause().getSelectedVariables()) {
     addVisibleVariable(variable);
@@ -2104,7 +2095,7 @@ void Visitor::warnOrThrowIfUnboundVariables(
       auto message = absl::StrCat(
           "The variable ", var->name(), " was used in the expression of a ",
           clauseName, " clause but was not previously bound in the query");
-      if (getRuntimeParameter<&RuntimeParameters::throwOnUnboundVariables_>()) {
+      if (settings_.throwOnUnboundVariables_) {
         reportError(ctx, message);
       } else {
         parsedQuery_.addWarning(std::move(message));
@@ -3133,7 +3124,7 @@ ExpressionPtr Visitor::visit(Parser::BuiltInCallContext* ctx) {
     return createUnary(&makeTimezoneExpression);
   } else if (functionName == "now") {
     AD_CONTRACT_CHECK(argList.empty());
-    return std::make_unique<NowDatetimeExpression>(startTime_);
+    return std::make_unique<NowDatetimeExpression>();
   } else if (functionName == "hours") {
     return createUnary(&makeHoursExpression);
   } else if (functionName == "minutes") {

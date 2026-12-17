@@ -417,6 +417,8 @@ constexpr auto getMergeFunction(bool isNegated) {
 CPP_template(typename BinaryPrefilterExpr, typename NaryOperation)(
     requires isOperation<NaryOperation>)
 class LogicalBinaryExpressionImpl : public NaryExpression<NaryOperation> {
+  QL_DEFINE_NARY_EXPRESSION_CLONE_IMPL(LogicalBinaryExpressionImpl)
+
  public:
   using NaryExpression<NaryOperation>::NaryExpression;
 

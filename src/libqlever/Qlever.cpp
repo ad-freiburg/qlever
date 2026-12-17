@@ -58,14 +58,29 @@ Qlever::Qlever(const EngineConfig& config, bool skipLoading,
 // _____________________________________________________________________________
 Qlever::Qlever(const EngineConfig& config, bool skipLoading,
                qlever::Executor executor, size_t executorNumThreads)
-    : Qlever(config, skipLoading,
-             qlever::makeAllocatorWithLimit<Id>(
-                 config.memoryLimit_.value_or(DEFAULT_MEM_FOR_QUERIES),
-                 [this](ad_utility::MemorySize numMemoryToAllocate) {
-                   cache_.makeRoomAsMuchAsPossible(MAKE_ROOM_SLACK_FACTOR *
-                                                   numMemoryToAllocate);
-                 }),
-             std::move(executor), executorNumThreads) {
+    : Qlever(config, skipLoading, std::make_shared<CacheForMemoryHook>(nullptr),
+             std::move(executor), executorNumThreads) {}
+
+// _____________________________________________________________________________
+Qlever::Qlever(const EngineConfig& config, bool skipLoading,
+               std::shared_ptr<CacheForMemoryHook> cacheForMemoryHook,
+               qlever::Executor executor, size_t executorNumThreads)
+    : Qlever(
+          config, skipLoading,
+          qlever::makeAllocatorWithLimit<Id>(
+              config.memoryLimit_.value_or(DEFAULT_MEM_FOR_QUERIES),
+              [cacheForMemoryHook](ad_utility::MemorySize numMemoryToAllocate) {
+                auto cache = cacheForMemoryHook->rlock();
+                if (*cache != nullptr) {
+                  (*cache)->makeRoomAsMuchAsPossible(MAKE_ROOM_SLACK_FACTOR *
+                                                     numMemoryToAllocate);
+                }
+              }),
+          std::move(executor), executorNumThreads) {
+  // From now on, allocations that would exceed the memory limit first evict
+  // results from the `cache_`. The destructor ends this again.
+  *cacheForMemoryHook->wlock() = &cache_;
+  cacheForMemoryHook_ = std::move(cacheForMemoryHook);
   // Mirror the configured memory limit in the runtime parameter
   // `memory-for-queries`, and apply later changes of the parameter to the
   // allocator as the difference to the current limit. Registering triggers
@@ -202,6 +217,12 @@ Qlever::Qlever(const EngineConfig& config, bool skipLoading,
 
 // _____________________________________________________________________________
 Qlever::~Qlever() {
+  // The memory limit (and thus the hook that evicts from the `cache_`) may
+  // outlive this instance, e.g. in the containers of a `ParsedQuery` from
+  // `parseQuery`. Waits until a concurrent call of the hook has finished.
+  if (cacheForMemoryHook_ != nullptr) {
+    *cacheForMemoryHook_->wlock() = nullptr;
+  }
   auto runtimeParameters = globalRuntimeParameters.wlock();
   runtimeParameters->cacheMaxNumEntries_.clearOnUpdateAction();
   runtimeParameters->cacheMaxSize_.clearOnUpdateAction();
@@ -503,6 +524,29 @@ PlannedQuery Qlever::planQuery(
   return planQuery(std::move(parsedQuery.parsedQuery()), qec, requestTimer);
 }
 
+// _____________________________________________________________________________
+SparqlParser::Context Qlever::parserContext() const {
+  return parserContext(*indexSnapshot());
+}
+
+// _____________________________________________________________________________
+SparqlParser::Context Qlever::parserContext(const Index& index) const {
+  // Use the owning allocator, so that the `ParsedQuery` keeps the memory limit
+  // of this instance alive. This is required because the `ParsedQuery` may
+  // outlive this instance, see the note on reusing a parsed query in
+  // `Qlever.h`.
+  return SparqlParser::Context{index.sharedEncodedIriManager(),
+                               owningAllocator_,
+                               SparqlParserSettings::fromRuntimeParameters()};
+}
+
+// _____________________________________________________________________________
+ParsedQuery Qlever::parseQuery(
+    const SparqlParser::Context& context, std::string query,
+    const std::vector<DatasetClause>& datasetClauses) {
+  return SparqlParser::parseQuery(context, std::move(query), datasetClauses);
+}
+
 // ___________________________________________________________________________
 ParsedQueryAndContext Qlever::parseQuery(
     std::string query, const std::vector<DatasetClause>& datasetClauses,
@@ -512,9 +556,10 @@ ParsedQueryAndContext Qlever::parseQuery(
       indexAndViewsSnapshot(), executor_, std::move(updateCallback),
       pinSubtrees, pinResult, disableCaching_, std::move(handle));
 
-  auto parsedQuery = SparqlParser::parseQuery(
-      &qecPtr->getIndex().getImpl().encodedIriManager(), allocator(),
-      std::move(query), datasetClauses);
+  // Parse with the index of the `qecPtr`, so that the `EncodedIriManager`
+  // matches even if the index of this instance is swapped concurrently.
+  auto parsedQuery = parseQuery(parserContext(qecPtr->getIndex()),
+                                std::move(query), datasetClauses);
 
   return ParsedQueryAndContext{std::move(parsedQuery), std::move(qecPtr)};
 }
@@ -526,6 +571,19 @@ ParsedQueryAndContext Qlever::bindParsedQuery(
   auto qecPtr = createQueryExecutionContext(
       indexAndViewsSnapshot(), executor_, std::move(updateCallback),
       pinSubtrees, pinResult, disableCaching_, std::move(handle));
+  // The query may contain IRIs that were encoded directly into an `Id` when it
+  // was parsed, which are only valid for an index that encodes the same IRIs.
+  const auto& encodedIriManager = parsedQuery.encodedIriManager_;
+  AD_CONTRACT_CHECK(encodedIriManager != nullptr,
+                    "The `ParsedQuery` doesn't know the `EncodedIriManager` "
+                    "it was parsed with, so it can't be bound to this "
+                    "instance. Please use the `SparqlParser` or `parseQuery`.");
+  AD_CONTRACT_CHECK(
+      *encodedIriManager == qecPtr->getIndex().getImpl().encodedIriManager(),
+      "The `ParsedQuery` was parsed for an index that encodes different "
+      "IRIs directly in an `Id` than the index of this instance (see "
+      "`IndexBuilderConfig::prefixesForIdEncodedIris_`), so it can't be "
+      "bound to this instance.");
   return ParsedQueryAndContext{std::move(parsedQuery), std::move(qecPtr)};
 }
 

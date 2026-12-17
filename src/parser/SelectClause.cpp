@@ -84,6 +84,18 @@ SelectClause::getSelectedVariablesAsStrings() const {
 }
 
 // ____________________________________________________________________
+void SelectClause::cloneExpressionsFor(
+    sparqlExpression::ExpressionCloneContext& context) {
+  if (isAsterisk()) {
+    return;
+  }
+  for (auto& alias :
+       std::get<VarsAndAliases>(varsAndAliasesOrAsterisk_).aliases_) {
+    alias._expression.cloneFor(context);
+  }
+}
+
+// ____________________________________________________________________________
 [[nodiscard]] ql::span<const Alias> SelectClause::getAliases() const {
   // Aliases are always manually specified
   if (isAsterisk()) {

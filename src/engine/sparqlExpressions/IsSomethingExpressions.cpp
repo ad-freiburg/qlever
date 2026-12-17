@@ -80,6 +80,8 @@ CPP_class_template(typename NaryOperation,
                    prefilterExpressions::IsDatatype Datatype)(
     requires(isOperation<NaryOperation>))
 class IsDatatypeExpressionImpl : public NaryExpression<NaryOperation> {
+  QL_DEFINE_NARY_EXPRESSION_CLONE_IMPL(IsDatatypeExpressionImpl)
+
  public:
   using NaryExpression<NaryOperation>::NaryExpression;
 
@@ -155,6 +157,8 @@ struct BoolToId {
 using BoundExpressionBase = NARY<1, FV<BoolToId, IsValidValueGetter>>;
 
 class BoundExpression : public BoundExpressionBase {
+  QL_DEFINE_NARY_EXPRESSION_CLONE_IMPL(BoundExpression)
+
  public:
   using BoundExpressionBase::BoundExpressionBase;
 

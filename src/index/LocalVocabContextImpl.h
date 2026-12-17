@@ -33,8 +33,12 @@ class LocalVocabContextImpl : public LocalVocabContext {
 
   using SecondaryVocabularyPtr = std::shared_ptr<const SecondaryVocabulary>;
 
+  using EncodedIriManagerPtr = std::shared_ptr<const EncodedIriManager>;
+
   const RdfsVocabulary* vocabulary_;
-  const EncodedIriManager* encodedIriManager_;
+  // NOTE: This is a pointer to the owning `std::shared_ptr`, because the
+  // manager is replaced while the index is being read or built.
+  const EncodedIriManagerPtr* encodedIriManager_;
   // NOTE: This is a pointer to the owning `std::unique_ptr` and not to the
   // manager itself, because the manager is only created while the index is
   // being read, long after this object has been constructed.
@@ -46,7 +50,7 @@ class LocalVocabContextImpl : public LocalVocabContext {
 
  public:
   LocalVocabContextImpl(const RdfsVocabulary* vocabulary,
-                        const EncodedIriManager* encodedIriManager,
+                        const EncodedIriManagerPtr* encodedIriManager,
                         const BlankNodeManagerPtr* blankNodeManager,
                         const SecondaryVocabularyPtr* secondaryVocab)
       : vocabulary_{vocabulary},

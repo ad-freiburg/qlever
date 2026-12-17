@@ -55,4 +55,15 @@ class VariadicExpression : public SparqlExpression {
 
 }  // namespace sparqlExpression::detail
 
+// Define the `cloneImpl` function (see `SparqlExpression::clone`) for the class
+// `Name`, which has to inherit from `VariadicExpression`, has to be
+// constructible from its children, and must not have any state apart from
+// them.
+#define QL_DEFINE_VARIADIC_EXPRESSION_CLONE_IMPL(Name)             \
+  SparqlExpression::Ptr cloneImpl(ExpressionCloneContext& context) \
+      const override {                                             \
+    return std::make_unique<Name>(                                 \
+        this->cloneChildren(this->childrenVec(), context));        \
+  }
+
 #endif  // QLEVER_VARIADICEXPRESSION_H

@@ -103,6 +103,13 @@ class NaryExpressionStronglyTyped
   ExpressionResult evaluate(EvaluationContext* context) const override;
 
  private:
+  // ___________________________________________________________________________
+  SparqlExpression::Ptr cloneImpl(
+      ExpressionCloneContext& context) const override {
+    return std::make_unique<NaryExpressionStronglyTyped>(
+        this->cloneChildren(this->children_, context));
+  }
+
   // Evaluate the `naryOperation` on the `operands` using the `context`.
   // Is deliberately a functor, s.t. we can pass it to `bind_front` etc,
   // although the call operator is overloaded.
@@ -468,6 +475,14 @@ class NaryExpressionTypeErased<
       (sizeof...(C) == N))
   explicit NaryExpressionTypeErased(C... children)
       : NaryExpressionTypeErased{Children{std::move(children)...}} {}
+
+ private:
+  // ___________________________________________________________________________
+  SparqlExpression::Ptr cloneImpl(
+      ExpressionCloneContext& context) const override {
+    return std::make_unique<NaryExpressionTypeErased>(
+        this->cloneChildren(this->children_, context));
+  }
 };
 
 // A unified alias for either the type-erased or the strongly-typed expressions.
@@ -479,6 +494,17 @@ template <typename... Args>
 using NaryExpression = NaryExpressionStronglyTyped<Args...>;
 #endif
 
+// Define the `cloneImpl` function (see `SparqlExpression::clone`) for the class
+// `Name`, which has to inherit from `NaryExpressionBase`, has to be
+// constructible from its `children_`, and must not have any state apart from
+// them.
+#define QL_DEFINE_NARY_EXPRESSION_CLONE_IMPL(Name)                 \
+  SparqlExpression::Ptr cloneImpl(ExpressionCloneContext& context) \
+      const override {                                             \
+    return std::make_unique<Name>(                                 \
+        this->cloneChildren(this->children_, context));            \
+  }
+
 // Define a class `Name` that is a strong typedef (via inheritance) from
 // `NaryExpression<N, X, ...>`.
 // The strong typedef (vs. a simple `using` declaration) is used to improve
@@ -487,6 +513,7 @@ using NaryExpression = NaryExpressionStronglyTyped<Args...>;
   class Name : public NaryExpression<detail::Operation<N, X, __VA_ARGS__>> { \
     using Base = NaryExpression<Operation<N, X, __VA_ARGS__>>;               \
     using Base::Base;                                                        \
+    QL_DEFINE_NARY_EXPRESSION_CLONE_IMPL(Name)                               \
   }
 
 // Two short aliases to make the instantiations more readable.

@@ -40,7 +40,7 @@ struct ParserAndVisitor : public ParserAndVisitorBase<SparqlQleverVisitor> {
   ParserAndVisitor(
       UnescapedInput input, ad_utility::BlankNodeManager* blankNodeManager,
       const EncodedIriManager* encodedIriManager,
-      qlever::Allocator<Id> allocator,
+      qlever::Allocator<Id> allocator, SparqlParserSettings settings,
       std::optional<ParsedQuery::DatasetClauses> datasetClauses,
       SparqlQleverVisitor::DisableSomeChecksOnlyForTesting disableSomeChecks);
 
@@ -48,18 +48,20 @@ struct ParserAndVisitor : public ParserAndVisitorBase<SparqlQleverVisitor> {
   // The `input` is unescaped via `unescapeUnicodeSequences` before parsing.
   // The `allocator` is used for the containers of the parsed query and for
   // the ones that are only needed during parsing, see `SparqlQleverVisitor`.
+  // The `settings` are passed on to the `SparqlQleverVisitor`.
   ParserAndVisitor(
       ad_utility::BlankNodeManager* blankNodeManager,
       const EncodedIriManager* encodedIriManager,
-      qlever::Allocator<Id> allocator, std::string input,
+      qlever::Allocator<Id> allocator, SparqlParserSettings settings,
+      std::string input,
       std::optional<ParsedQuery::DatasetClauses> datasetClauses = std::nullopt,
       SparqlQleverVisitor::DisableSomeChecksOnlyForTesting disableSomeChecks =
           SparqlQleverVisitor::DisableSomeChecksOnlyForTesting::False);
   ParserAndVisitor(
       ad_utility::BlankNodeManager* blankNodeManager,
       const EncodedIriManager* encodedIriManager,
-      qlever::Allocator<Id> allocator, std::string input,
-      SparqlQleverVisitor::PrefixMap prefixes,
+      qlever::Allocator<Id> allocator, SparqlParserSettings settings,
+      std::string input, SparqlQleverVisitor::PrefixMap prefixes,
       std::optional<ParsedQuery::DatasetClauses> datasetClauses = std::nullopt,
       SparqlQleverVisitor::DisableSomeChecksOnlyForTesting disableSomeChecks =
           SparqlQleverVisitor::DisableSomeChecksOnlyForTesting::False);

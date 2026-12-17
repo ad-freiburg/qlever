@@ -22,12 +22,14 @@ constexpr ctll::fixed_string unicodeEscapeRegex =
 ParserAndVisitor::ParserAndVisitor(
     UnescapedInput input, ad_utility::BlankNodeManager* blankNodeManager,
     const EncodedIriManager* encodedIriManager, qlever::Allocator<Id> allocator,
+    SparqlParserSettings settings,
     std::optional<ParsedQuery::DatasetClauses> datasetClauses,
     SparqlQleverVisitor::DisableSomeChecksOnlyForTesting disableSomeChecks)
     : Base{std::move(input.input_),
            SparqlQleverVisitor{blankNodeManager,
                                encodedIriManager,
                                std::move(allocator),
+                               settings,
                                {},
                                std::move(datasetClauses),
                                disableSomeChecks}} {
@@ -40,13 +42,14 @@ ParserAndVisitor::ParserAndVisitor(
 ParserAndVisitor::ParserAndVisitor(
     ad_utility::BlankNodeManager* blankNodeManager,
     const EncodedIriManager* encodedIriManager, qlever::Allocator<Id> allocator,
-    std::string input,
+    SparqlParserSettings settings, std::string input,
     std::optional<ParsedQuery::DatasetClauses> datasetClauses,
     SparqlQleverVisitor::DisableSomeChecksOnlyForTesting disableSomeChecks)
     : ParserAndVisitor{unescapeUnicodeSequences(std::move(input)),
                        blankNodeManager,
                        encodedIriManager,
                        std::move(allocator),
+                       settings,
                        std::move(datasetClauses),
                        disableSomeChecks} {}
 
@@ -54,12 +57,14 @@ ParserAndVisitor::ParserAndVisitor(
 ParserAndVisitor::ParserAndVisitor(
     ad_utility::BlankNodeManager* blankNodeManager,
     const EncodedIriManager* encodedIriManager, qlever::Allocator<Id> allocator,
-    std::string input, SparqlQleverVisitor::PrefixMap prefixes,
+    SparqlParserSettings settings, std::string input,
+    SparqlQleverVisitor::PrefixMap prefixes,
     std::optional<ParsedQuery::DatasetClauses> datasetClauses,
     SparqlQleverVisitor::DisableSomeChecksOnlyForTesting disableSomeChecks)
-    : ParserAndVisitor{blankNodeManager,          encodedIriManager,
-                       std::move(allocator),      std::move(input),
-                       std::move(datasetClauses), disableSomeChecks} {
+    : ParserAndVisitor{blankNodeManager,     encodedIriManager,
+                       std::move(allocator), settings,
+                       std::move(input),     std::move(datasetClauses),
+                       disableSomeChecks} {
   visitor_.setPrefixMapManually(std::move(prefixes));
 }
 

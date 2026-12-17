@@ -2,6 +2,7 @@
 // Chair of Algorithms and Data Structures
 // Authors: Johannes Kalmbach <kalmbach@cs.uni-freiburg.de>
 //          Julian Mundhahs <mundhahj@cs.uni-freiburg.de>
+#include "../util/ParsedQueryTestHelpers.h"
 #include "../util/TripleComponentTestHelpers.h"
 #include "./SparqlAntlrParserTestHelpers.h"
 #include "parser/TripleComponent.h"
@@ -437,7 +438,9 @@ TEST(SparqlParser, updateTriplesAllocationsCountTowardsMemoryLimit) {
         ad_utility::MemorySize::megabytes(100));
     const size_t memoryLeftBefore = allocator.amountMemoryLeft().getBytes();
     auto parsed = SparqlParser::parseUpdate(
-        &blankNodeManager, ad_utility::testing::encodedIriManager(), allocator,
+        &blankNodeManager,
+        ad_utility::testing::parserContext(
+            ad_utility::testing::encodedIriManager(), allocator),
         makeUpdate(n));
     return memoryLeftBefore - allocator.amountMemoryLeft().getBytes();
   };

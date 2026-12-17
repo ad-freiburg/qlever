@@ -56,6 +56,9 @@ class GraphPattern {
   // See `ParsedQuery::isDeterministic()`.
   [[nodiscard]] bool isDeterministic() const;
 
+  // See `ParsedQuery::cloneExpressionsFor()`.
+  void cloneExpressionsFor(sparqlExpression::ExpressionCloneContext& context);
+
   bool _optional;
 
   // Filters always apply to the complete GraphPattern, no matter where

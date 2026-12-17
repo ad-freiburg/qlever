@@ -215,6 +215,15 @@ class BlankNodeExpression : public SparqlExpression {
     }
     return {};
   }
+
+  // The counters of the clone start at zero, like for a newly parsed `BNODE`.
+  Ptr cloneImpl(ExpressionCloneContext& context) const override {
+    if (!label_.has_value()) {
+      return std::make_unique<BlankNodeExpression>();
+    }
+    return std::make_unique<BlankNodeExpression>(
+        cloneChild(label_.value(), context));
+  }
 };
 }  // namespace detail
 

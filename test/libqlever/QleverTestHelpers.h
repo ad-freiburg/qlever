@@ -24,6 +24,7 @@
 
 #include "../util/GTestHelpers.h"
 #include "../util/IndexTestHelpers.h"
+#include "../util/ParsedQueryTestHelpers.h"
 #include "backports/algorithm.h"
 #include "backports/memory_resource.h"
 #include "backports/span.h"
@@ -60,8 +61,7 @@ inline UpdateMetadata applyUpdateToEngine(qlever::Qlever& engine,
                                           const std::string& update) {
   ad_utility::BlankNodeManager blankNodeManager;
   auto parsedUpdates = SparqlParser::parseUpdate(
-      &blankNodeManager, ad_utility::testing::encodedIriManager(),
-      engine.allocator(), update);
+      &blankNodeManager, engine.parserContext(), update);
   AD_CORRECTNESS_CHECK(parsedUpdates.size() == 1);
   auto plannedUpdate =
       engine.planQuery(engine.bindParsedQuery(std::move(parsedUpdates[0])));
