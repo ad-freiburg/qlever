@@ -79,7 +79,7 @@ void removeRedefinedTargets(const parsedQuery::GraphPatternOperation& operation,
 // Add the values of each variable of `values` without `UNDEF` in its column to
 // `defs`, and the variable to `alwaysBound`. If `defs` already has values for
 // the variable, keep only the values that are in both (the `VALUES` clauses
-// are joined).
+// are joined, with a hash set, so that this is linear in the number of values).
 void addValues(const parsedQuery::Values& values, Definitions& defs,
                ad_utility::HashSet<Variable>& alwaysBound) {
   const auto& [variables, rows] = values._inlineValues;
@@ -92,8 +92,10 @@ void addValues(const parsedQuery::Values& values, Definitions& defs,
     alwaysBound.insert(variables[i]);
     auto [it, isNew] = defs.constants_.try_emplace(variables[i], column);
     if (!isNew) {
-      ql::erase_if(it->second, [&column](const auto& value) {
-        return !ad_utility::contains(column, value);
+      ad_utility::HashSet<TripleComponent> inColumn(column.begin(),
+                                                    column.end());
+      ql::erase_if(it->second, [&inColumn](const auto& value) {
+        return !inColumn.contains(value);
       });
     }
   }
@@ -276,7 +278,14 @@ std::variant<DistanceComparison, LangEquals, Opaque> toCanonicalForm(
     return Opaque{};
   }
   auto call = sparqlExpression::getGeoDistanceExpressionParameters(
-      resolve(*expression.children()[0], defs));
+      resolve(*expression.children()[0], defs),
+      [&defs](const Variable& variable) -> std::optional<TripleComponent> {
+        auto constants = getConstants(variable, defs);
+        if (!constants.has_value() || constants->size() != 1) {
+          return std::nullopt;
+        }
+        return constants->front();
+      });
   auto numbers = getNumbers(*expression.children()[1], defs);
   if (!call.has_value() || !ad_utility::detail::isLengthUnit(call->unit_) ||
       !numbers.has_value() || numbers->size() != 1) {

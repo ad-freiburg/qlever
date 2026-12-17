@@ -102,7 +102,7 @@ struct Conjunct {
 // `distance <= number` into a `DistanceComparison` (with the number in meters),
 // and each comparison of `LANG(?x)` with constants into a `LangEquals`. A
 // variable with a definition in `defs` is replaced by its definition (for the
-// distance, the number, `LANG(?x)` and the constants).
+// distance, the number, the unit, `LANG(?x)` and the constants).
 std::vector<Conjunct> canonicalize(
     const sparqlExpression::SparqlExpressionPimpl& filter,
     const Definitions& defs = {});
