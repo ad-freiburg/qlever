@@ -564,10 +564,11 @@ Result LibspatialjoinAlgorithm::run() {
   // Collect the results and add them to the result table. For `WITHIN_DIST`,
   // also add the distance for each pair of objects in the result (which
   // `libspatialjoin` reports in meters).
+  //
+  // NOTE: The cancellation is checked for each pair of rows, because a single
+  // pair of geometries from the persisted store can stand for many of them.
   for (size_t t = 0; t < NUM_THREADS; t++) {
     for (size_t i = 0; i < results[t].size(); i++) {
-      throwIfCancelled();
-
       const auto& [keyLeft, keyRight] = results[t][i];
       double dist = 0;
       if (joinTypeVal == SpatialJoinType::WITHIN_DIST) {
@@ -575,6 +576,7 @@ Result LibspatialjoinAlgorithm::run() {
       }
       forEachRow(rowsFromGeometryStore[0], keyLeft, [&](size_t rowLeft) {
         forEachRow(rowsFromGeometryStore[1], keyRight, [&](size_t rowRight) {
+          throwIfCancelled();
           addResultTableEntry(&result, idTableLeft, idTableRight, rowLeft,
                               rowRight, kilometersToDistanceId(dist / 1000),
                               swapBack);
