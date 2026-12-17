@@ -814,8 +814,10 @@ class IndexImpl {
   // (see `appendTripleTermRows` in `IndexBuilderTypes.h`).
   template <typename Func>
   FirstPermutationSorterAndInternalTriplesAsPso convertPartialToGlobalIds(
-      const BuildPartialVocabulariesResult& data, Func isQLeverInternalTriple,
-      size_t numThreads);
+      const BuildPartialVocabulariesResult& data,
+      const ad_utility::vocabulary_merger::VocabularyMetaData&
+          vocabularyMetaData,
+      Func isQLeverInternalTriple, size_t numThreads);
 
   // Helper function to get the filename for a given permutation.
   std::string getFilenameForPermutation(const Permutation& permutation,
@@ -1008,10 +1010,15 @@ class IndexImpl {
   //    replace it by a scratch marker (see `extractTripleTermComponents`)
   ProcessedTriple processTriple(TurtleTriple&& triple) const;
 
+  // Fold a component to an ID when possible, or decide where to store it
+  // in the vocabulary. Language and text-index rows are handled separately.
+  PossiblyExternalizedTripleComponent prepareIndexComponent(
+      TripleComponent component) const;
+
   // For a `triple` of the form `<r> <link> <<( <s> <p> <o> )>>`, replace
   // the object by the `TRIPLE_TERM_SCRATCH_MARKER` and return the three
   // components, prepared like the components of an ordinary triple. Throw if
-  // a component is not an IRI. See `appendTripleTermRows` in
+  // a component is unsupported. See `appendTripleTermRows` in
   // `IndexBuilderTypes.h` for the overall approach.
   std::array<PossiblyExternalizedTripleComponent, 3>
   extractTripleTermComponents(TurtleTriple& triple) const;

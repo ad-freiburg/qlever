@@ -1276,10 +1276,11 @@ TEST(IndexImpl, recomputeStatistics) {
       executor());
   EXPECT_EQ(result, indexImpl.configurationJson_);
 
+  auto getId = makeGetId(index);
   // Now, modify the index by adding triples.
   Id blankNodeId = Id::makeFromBlankNodeIndex(BlankNodeIndex::make(42));
   index.deltaTriplesManager().modify<void>([&cancellationHandle, blankNodeId,
-                                            &indexImpl](
+                                            &indexImpl, &getId](
                                                DeltaTriples& deltaTriples) {
     LocalVocabEntry zzz =
         iriLocalVocabEntry("<zzz>", indexImpl.getLocalVocabContext());
@@ -1289,9 +1290,9 @@ TEST(IndexImpl, recomputeStatistics) {
     Id zzzId = getLocalVocabId(zzz);
     Id literalId = getLocalVocabId(literal);
     // Create duplicate in different graph.
-    Id x = Id::makeFromVocabIndex(VocabIndex::make(11));
-    Id label = Id::makeFromVocabIndex(VocabIndex::make(10));
-    Id alpha = Id::makeFromVocabIndex(VocabIndex::make(1));
+    Id x = getId("<x>");
+    Id label = getId("<label>");
+    Id alpha = getId("\"alpha\"");
     deltaTriples.insertTriples(
         cancellationHandle, {IdTriple{{x, label, alpha, x}},
                              IdTriple{{blankNodeId, zzzId, literalId, zzzId}}});

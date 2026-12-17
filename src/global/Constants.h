@@ -211,12 +211,8 @@ constexpr inline std::string_view LANGUAGE_TAGGED_PREDICATE_PREFIX = "@";
 constexpr inline std::string_view HAS_WORD_PREDICATE =
     makeQleverInternalIriConst<constants::details::strings::hasWord>();
 
-// RDF 1.2 reification: the predicate `rdf:reifies` and the internal
-// predicates that link a triple-term node to the components of its triple
-// term. See `appendTripleTermRows` in `index/IndexBuilderTypes.h` for how they
-// are used during index building.
-constexpr inline std::string_view RDF_REIFIES_IRI =
-    "<http://www.w3.org/1999/02/22-rdf-syntax-ns#reifies>";
+// Internal predicates that link an RDF 1.2 triple term to its components.
+// See the storage description in `index/IndexBuilderTypes.h`.
 namespace constants::details::strings {
 constexpr inline std::string_view ttSubject{"tt-subject"};
 constexpr inline std::string_view ttPredicate{"tt-predicate"};

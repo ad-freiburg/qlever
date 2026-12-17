@@ -279,6 +279,11 @@ TEST(TripleComponent, toValueId) {
   ASSERT_EQ(toValueId(tc, index).value(),
             getId(std::string{HAS_PATTERN_PREDICATE}));
 
+  // Test that a word that is not in the vocabulary is placed at the position
+  // of the next larger word that is.
+  auto positionOf = [&getId](std::string_view word) {
+    return getId(std::string{word}).getVocabIndex().get();
+  };
   auto lv = ad_utility::testing::makeLocalVocab();
   auto expectLocalVocab = [&lv, &index](TripleComponent tc, size_t pos) {
     auto id = toValueId(std::move(tc), index, lv);
@@ -292,14 +297,14 @@ TEST(TripleComponent, toValueId) {
     EXPECT_THAT(lve.lowerBoundInVocab_, boundMatcher);
     EXPECT_THAT(lve.upperBoundInVocab_, boundMatcher);
   };
-  expectLocalVocab(iri("<notexisting>"), 5);
-  expectLocalVocab(lit("\"a\""), 0);
-  expectLocalVocab(lit("\"b\""), 1);
+  expectLocalVocab(iri("<notexisting>"), positionOf("<x>"));
+  expectLocalVocab(lit("\"a\""), positionOf("\"alpha\""));
+  expectLocalVocab(lit("\"b\""), positionOf(DEFAULT_GRAPH_IRI));
 }
 
 TEST(TripleComponent, toValueIdOrBounds) {
-  // The vocabulary is "alpha" ql:default-graph ql:has-pattern ql:has-predicate
-  // ql:internal-graph ql:langtag <x> <y> <z>
+  // Besides the words of the input, the vocabulary contains the special IRIs
+  // (see `SpecialIds.h`), which all sort before `<x>`.
   auto qec = getQec("<x> <y> <z>. <x> <y> \"alpha\".");
   const auto& index = qec->getIndex();
   auto getId = makeGetId(index);
@@ -313,8 +318,11 @@ TEST(TripleComponent, toValueIdOrBounds) {
     EXPECT_THAT(idOrBounds, testing::VariantWith<Id>(testing::Eq(expectedId)));
   };
   using BoundsT = std::pair<VocabIndex, VocabIndex>;
-  auto bounds = [](size_t lower, size_t upper) {
-    return BoundsT{VocabIndex::make(lower), VocabIndex::make(upper)};
+  // Test that a word that is not in the vocabulary is bounded by the position
+  // of the next larger word that is.
+  auto boundsAt = [&getId](std::string_view nextWord) {
+    VocabIndex position = getId(std::string{nextWord}).getVocabIndex();
+    return BoundsT{position, position};
   };
   auto makePos = [](VocabIndex vi) {
     return LocalVocabEntry::IdProxy::make(Id::makeFromVocabIndex(vi).getBits());
@@ -336,12 +344,12 @@ TEST(TripleComponent, toValueIdOrBounds) {
 
   expectIsInVocab(iri("<x>"));
   expectIsInVocab(lit("\"alpha\""));
-  expectBounds(lit("\"a\""), bounds(0, 0));
-  expectBounds(lit("\"b\""), bounds(1, 1));
-  expectBounds(iri("<a>"), bounds(1, 1));
-  expectBounds(iri("<k>"), bounds(5, 5));
-  expectBounds(iri("<xx>"), bounds(6, 6));
-  expectBounds(iri("<yy>"), bounds(7, 7));
+  expectBounds(lit("\"a\""), boundsAt("\"alpha\""));
+  expectBounds(lit("\"b\""), boundsAt(DEFAULT_GRAPH_IRI));
+  expectBounds(iri("<a>"), boundsAt(DEFAULT_GRAPH_IRI));
+  expectBounds(iri("<k>"), boundsAt("<x>"));
+  expectBounds(iri("<xx>"), boundsAt("<y>"));
+  expectBounds(iri("<yy>"), boundsAt("<z>"));
 }
 
 TEST(TripleComponent, settingVariablesAsStringsIsIllegal) {

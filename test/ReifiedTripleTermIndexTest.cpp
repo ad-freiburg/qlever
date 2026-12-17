@@ -20,6 +20,7 @@
 #include "engine/QueryPlanner.h"
 #include "index/IndexRebuilder.h"
 #include "parser/SparqlParser.h"
+#include "util/File.h"
 #include "util/GTestHelpers.h"
 #include "util/IndexTestHelpers.h"
 #include "util/ParsedQueryTestHelpers.h"
@@ -126,6 +127,59 @@ std::vector<Id> termIds(QueryExecutionContext* qec, std::string_view query) {
 Id termId(uint64_t index) {
   return Id::makeFromTripleTermIndex(TripleTermIndex::make(index));
 }
+
+// An index that is built from several input files (which `makeTestIndex`
+// does not support) and reopened from disk, the log of its build, and a
+// context to query it. The files are deleted when this object is destroyed.
+struct IndexFromFiles {
+  std::string basename_;
+  std::vector<std::string> inputFiles_;
+  std::string buildLog_;
+  std::shared_ptr<Index> index_;
+  QueryResultCache cache_;
+  NamedResultCache namedCache_;
+  ad_utility::AllocatorWithLimit<Id> allocator_ =
+      ad_utility::makeUnlimitedAllocator<Id>();
+  std::optional<QueryExecutionContext> qec_;
+
+  // Build the index from the `files` (pairs of a name suffix and the
+  // contents), each parsed as a separate input of the given `filetype`.
+  IndexFromFiles(std::string basename,
+                 const std::vector<std::pair<std::string, std::string>>& files,
+                 qlever::Filetype filetype, size_t numTriplesPerBatch)
+      : basename_{std::move(basename)} {
+    std::vector<qlever::InputFileSpecification> specs;
+    for (const auto& [suffix, contents] : files) {
+      inputFiles_.push_back(absl::StrCat(basename_, suffix));
+      ad_utility::makeOfstream(inputFiles_.back()) << contents;
+      specs.emplace_back(inputFiles_.back(), filetype, std::nullopt);
+    }
+    {
+      Index index = ad_utility::testing::makeIndexWithTestSettings();
+      index.setOnDiskBase(basename_);
+      index.setNumTriplesPerBatch(numTriplesPerBatch);
+      auto [cleanup, logStream] = setGlobalLoggingStreamToStringStream();
+      index.createFromFiles(std::move(specs), 1);
+      buildLog_ = logStream.str();
+    }
+    index_ = std::make_shared<Index>(ad_utility::makeUnlimitedAllocator<Id>());
+    index_->createFromOnDiskIndex(basename_, false);
+    qec_.emplace(index_, &cache_, allocator_, &namedCache_,
+                 std::make_shared<MaterializedViewsManager>(),
+                 ad_utility::testing::singleThreadExecutor());
+  }
+
+  ~IndexFromFiles() {
+    qec_.reset();
+    index_.reset();
+    ad_utility::testing::deleteTestIndexFiles(basename_);
+    for (const auto& file : inputFiles_) {
+      ad_utility::deleteFile(file, false);
+    }
+  }
+
+  QueryExecutionContext* qec() { return &qec_.value(); }
+};
 }  // namespace
 
 // Test that a component hop reconstructs the tuple from a single outer link.
@@ -214,9 +268,8 @@ TEST(ReifiedTripleTermIndex, visibilityAndReopening) {
   Index index =
       makeTestIndex("ReifiedTripleTermIndex_visibility", TestIndexConfig{kb});
 
-  // The triple-term ID has no entry in the vocabulary:
-  // besides the input IRIs, only `rdf:reifies` and the three `ql:tt-*`
-  // predicates were added.
+  // The input and component predicates are in the vocabulary. The term
+  // itself is represented by its typed ID.
   VocabIndex idx;
   EXPECT_TRUE(index.getVocab().getId("<a>", &idx));
   EXPECT_TRUE(index.getVocab().getId(std::string{reifies}, &idx));
@@ -301,9 +354,6 @@ TEST(ReifiedTripleTermIndex, unsupportedInput) {
                 "the object of a triple term referenced by <r1> is a literal");
   expectFailure(absl::StrCat(r, "<<( <a> <p> 42 )>> ."),
                 "the object of a triple term referenced by <r1> is a literal");
-  expectFailure(
-      absl::StrCat(r, "<<( _:b <p> <b> )>> ."),
-      "the subject of a triple term referenced by <r1> is a blank node");
   expectFailure(absl::StrCat(r, "<<( <a> <p> <<( <a> <p> <b> )>> )>> ."),
                 "the object of a triple term referenced by <r1> is a nested "
                 "triple term");
@@ -573,4 +623,140 @@ TEST(ReifiedTripleTermIndex, unsupportedExport) {
         exportQuery(qec, "SELECT ?t { <r> <link> ?t }", format),
         HasSubstr("Export of triple-term references is not supported yet"));
   }
+}
+
+// Test that blank nodes in triple terms use the same scoped IDs as plain data.
+TEST(ReifiedTripleTermIndex, blankNodeComponents) {
+  TestIndexConfig config{
+      "_:b <ordinary> <value> .\n"
+      "<r1> <link> <<( _:b <p> <o> )>> .\n"
+      "<r2> <link> <<( _:b <p> <o> )>> .\n"
+      "<r3> <link> <<( <o> <p> _:b )>> .\n"};
+  auto* qec = getQec(config);
+  EXPECT_THAT(runQuery(qec,
+                       "SELECT ?r { ?r <link> ?t . "
+                       "?t ql:tt-subject ?b . ?b <ordinary> <value> }"),
+              UnorderedElementsAreArray({"<r1>", "<r2>"}));
+  EXPECT_THAT(runQuery(qec,
+                       "SELECT ?r { ?r <link> ?t . "
+                       "?t ql:tt-object ?b . ?b <ordinary> <value> }"),
+              UnorderedElementsAreArray({"<r3>"}));
+  EXPECT_EQ(numTermNodes(config), "2");
+}
+
+// Test that unsupported string conversions raise expression errors per row.
+TEST(ReifiedTripleTermIndex, mixedDataExpressions) {
+  auto* qec = getQec(TestIndexConfig{
+      "<plain> <link> \"hello\" . <term> <link> <<( <s> <p> <o> )>> ."});
+  for (std::string_view filter :
+       {"REGEX(STR(?o), \"h\")", "CONTAINS(STR(?o), \"h\")",
+        "STRLEN(STR(?o)) = 5", "STRLEN(?o) = 5"}) {
+    SCOPED_TRACE(filter);
+    EXPECT_THAT(runQuery(qec, absl::StrCat("SELECT ?s { ?s <link> ?o FILTER(",
+                                           filter, ") }")),
+                UnorderedElementsAreArray({"<plain>"}));
+  }
+  for (std::string_view expression :
+       {"STR(?o)", "xsd:string(?o)", "LANG(?o)", "DATATYPE(?o)"}) {
+    SCOPED_TRACE(expression);
+    EXPECT_THAT(
+        runQuery(qec,
+                 absl::StrCat("PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> "
+                              "SELECT ?s { ?s <link> ?o BIND(",
+                              expression, " AS ?v) FILTER(!BOUND(?v)) }")),
+        UnorderedElementsAreArray({"<term>"}));
+  }
+  EXPECT_THAT(runQuery(qec,
+                       "SELECT ?s { ?s <link> ?o "
+                       "FILTER(COALESCE(STR(?o), \"undef\") = \"undef\") }"),
+              UnorderedElementsAreArray({"<term>"}));
+}
+
+// Test that flushing the emission buffer preserves all links and components.
+TEST(ReifiedTripleTermIndex, emissionBufferFlush) {
+  constexpr size_t numTerms = 4'100;
+  std::string kb;
+  for (size_t i = 0; i < numTerms; ++i) {
+    absl::StrAppend(&kb, "<r> <link> <<( <s", i, "> <p> <o> )>> .\n");
+  }
+  TestIndexConfig config{std::move(kb)};
+  config.additionalSettings.emplace_back("num-triples-per-batch", "512");
+  config.rowsPerBlock = 256;
+  config.numThreads = 2;
+  EXPECT_THAT(runQuery(config,
+                       "SELECT (COUNT(*) AS ?n) { <r> <link> ?t . "
+                       "?t ql:tt-subject ?s ; ql:tt-predicate <p> ; "
+                       "ql:tt-object <o> }"),
+              UnorderedElementsAreArray({std::to_string(numTerms)}));
+}
+
+// Test that flushing the emission buffer in the middle of the links of one
+// triple term keeps its ID and does not emit its component triples again.
+// The final index cannot show repeated component triples, because writing the
+// permutations removes duplicates, so the test also checks the counts that
+// the emission itself logs.
+TEST(ReifiedTripleTermIndex, emissionBufferFlushWithinTerm) {
+  // More links in `<g1>` than fit into the emission buffer (16,384 rows), and
+  // then two more links to the same term in `<g2>`.
+  constexpr size_t numLinksInG1 = 16'400;
+  std::string nq;
+  for (size_t i = 0; i < numLinksInG1; ++i) {
+    absl::StrAppend(&nq, "<r", i, "> <link> <<( <s> <p> <o> )>> <g1> .\n");
+  }
+  absl::StrAppend(&nq, "<x1> <link> <<( <s> <p> <o> )>> <g2> .\n",
+                  "<x2> <link> <<( <s> <p> <o> )>> <g2> .\n");
+  IndexFromFiles index{"ReifiedTripleTermIndex_flushWithinTerm",
+                       {{".nq", std::move(nq)}},
+                       qlever::Filetype::NQuad,
+                       1'000};
+
+  // One term, all links, and three component triples per graph.
+  EXPECT_THAT(index.buildLog_,
+              HasSubstr("Number of RDF 1.2 triple terms: 1 [created 16402 "
+                        "outer triples and 6 `ql:tt-*` triples]"));
+  EXPECT_THAT(runQuery(index.qec(),
+                       "SELECT (COUNT(DISTINCT ?r) AS ?links) (COUNT(DISTINCT "
+                       "?t) AS ?terms) { ?r <link> ?t }"),
+              UnorderedElementsAreArray({"16402\t1"}));
+  EXPECT_THAT(
+      runQuery(index.qec(),
+               "SELECT ?g (COUNT(*) AS ?n) { GRAPH ?g { "
+               "{ ?t ql:tt-subject ?x } UNION { ?t ql:tt-predicate ?x } UNION "
+               "{ ?t ql:tt-object ?x } } } GROUP BY ?g"),
+      UnorderedElementsAreArray({"<g1>\t3", "<g2>\t3"}));
+}
+
+// Test that a blank-node label denotes the same node within one input file,
+// also inside triple terms, and a different node in another input file.
+TEST(ReifiedTripleTermIndex, blankNodeComponentsAcrossFiles) {
+  IndexFromFiles index{"ReifiedTripleTermIndex_blankNodesAcrossFiles",
+                       {{".a.ttl",
+                         "_:b <ordinary> <valueA> .\n"
+                         "<rA1> <link> <<( _:b <p> <o> )>> .\n"
+                         "<rA2> <link> <<( _:b <p> <o> )>> .\n"},
+                        {".b.ttl",
+                         "_:b <ordinary> <valueB> .\n"
+                         "<rB> <link> <<( _:b <p> <o> )>> .\n"}},
+                       qlever::Filetype::Turtle,
+                       2};
+
+  // Two distinct ordinary blank nodes and two distinct triple terms.
+  EXPECT_THAT(
+      runQuery(index.qec(),
+               "SELECT (COUNT(DISTINCT ?b) AS ?n) { ?b <ordinary> ?v }"),
+      UnorderedElementsAreArray({"2"}));
+  EXPECT_THAT(runQuery(index.qec(),
+                       "SELECT (COUNT(DISTINCT ?t) AS ?n) { ?r <link> ?t }"),
+              UnorderedElementsAreArray({"2"}));
+  // Only the two links from the first file share their term.
+  EXPECT_THAT(runQuery(index.qec(),
+                       "SELECT ?r1 ?r2 { ?r1 <link> ?t . ?r2 <link> ?t "
+                       "FILTER(STR(?r1) < STR(?r2)) }"),
+              UnorderedElementsAreArray({"<rA1>\t<rA2>"}));
+  // The component of each term is the ordinary blank node of its own file.
+  EXPECT_THAT(runQuery(index.qec(),
+                       "SELECT ?r ?v { ?r <link> ?t . ?t ql:tt-subject ?b . "
+                       "?b <ordinary> ?v }"),
+              UnorderedElementsAreArray(
+                  {"<rA1>\t<valueA>", "<rA2>\t<valueA>", "<rB>\t<valueB>"}));
 }

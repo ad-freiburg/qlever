@@ -199,11 +199,11 @@ TEST(IndexRebuilder, materializeLocalVocab) {
                   std::make_pair(toBits(h),
                                  Id::makeFromVocabIndex(VocabIndex::make(7))),
                   std::make_pair(toBits(j),
-                                 Id::makeFromVocabIndex(VocabIndex::make(13))),
+                                 Id::makeFromVocabIndex(VocabIndex::make(16))),
                   std::make_pair(toBits(l),
-                                 Id::makeFromVocabIndex(VocabIndex::make(15))),
+                                 Id::makeFromVocabIndex(VocabIndex::make(18))),
                   std::make_pair(toBits(m), Id::makeFromVocabIndex(
-                                                VocabIndex::make(16)))));
+                                                VocabIndex::make(19)))));
 
   Index::Vocab newVocab;
   newVocab.resetToType(type);
@@ -221,11 +221,14 @@ TEST(IndexRebuilder, materializeLocalVocab) {
   EXPECT_EQ(newVocab[VocabIndex::make(9)], HAS_PATTERN_PREDICATE);
   EXPECT_EQ(newVocab[VocabIndex::make(10)], HAS_PREDICATE_PREDICATE);
   EXPECT_EQ(newVocab[VocabIndex::make(11)], QLEVER_INTERNAL_GRAPH_IRI);
-  EXPECT_EQ(newVocab[VocabIndex::make(12)], "<i>");
-  EXPECT_EQ(newVocab[VocabIndex::make(13)], "<j>");
-  EXPECT_EQ(newVocab[VocabIndex::make(14)], "<k>");
-  EXPECT_EQ(newVocab[VocabIndex::make(15)], "<l>");
-  EXPECT_EQ(newVocab[VocabIndex::make(16)], "<m>");
+  EXPECT_EQ(newVocab[VocabIndex::make(12)], TRIPLE_TERM_OBJECT_PREDICATE);
+  EXPECT_EQ(newVocab[VocabIndex::make(13)], TRIPLE_TERM_PREDICATE_PREDICATE);
+  EXPECT_EQ(newVocab[VocabIndex::make(14)], TRIPLE_TERM_SUBJECT_PREDICATE);
+  EXPECT_EQ(newVocab[VocabIndex::make(15)], "<i>");
+  EXPECT_EQ(newVocab[VocabIndex::make(16)], "<j>");
+  EXPECT_EQ(newVocab[VocabIndex::make(17)], "<k>");
+  EXPECT_EQ(newVocab[VocabIndex::make(18)], "<l>");
+  EXPECT_EQ(newVocab[VocabIndex::make(19)], "<m>");
 }
 
 // With more words than the progress batch size, the progress callback is

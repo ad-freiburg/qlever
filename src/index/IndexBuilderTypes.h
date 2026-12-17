@@ -330,52 +330,47 @@ using IdRow = std::array<Id, NumColumnsIndexBuilding>;
 // which only exist after the partial vocabularies have been merged:
 //
 // 1. Parsing (`IndexImpl::processTriple` and `appendTripleTermRows` below):
-//    each occurrence becomes three adjacent rows with local IDs, marked by
+//    each occurrence becomes two adjacent rows with local IDs, marked by
 //    `TRIPLE_TERM_SCRATCH_MARKER`:
 //      {<s>, <p>, <o>, M}                               (the components)
-//      {ql:tt-subject, ql:tt-predicate, ql:tt-object, M}  (their predicates)
 //      {<r>, <link>, M, g}                              (the outer link)
-//    The rows of a batch are written and read back in order, so the three
-//    rows stay adjacent until step 2. The second row is needed because the
-//    global IDs of the `ql:tt-*` predicates are otherwise unknown after the
-//    merge (they are not special IDs, which every vocabulary contains). These
-//    scratch rows are not counted as created triples (see
-//    `BuildPartialVocabulariesResult::numTripleTermOccurrences_`).
-// 2. Conversion to global IDs (`IndexImpl::convertPartialToGlobalIds`): the
-//    three rows become one occurrence record {<s>, <p>, <o>, g, <r>, <link>}
-//    that goes to an external sorter. Scratch rows never reach a permutation.
-// 3. Numbering (`ConversionOutput::numberTripleTerms` in `IndexImpl.cpp`):
-//    records are grouped by component tuple and assigned consecutive
-//    `TripleTermIndex` IDs. Emit one outer triple per occurrence and three
-//    internal triples per distinct term and graph. Permutation writing
-//    deduplicates identical rows.
+//    The batch preserves row order until extraction. The vocabulary merger
+//    supplies the global IDs of the three special `ql:tt-*` predicates.
+//    Scratch rows do not count as created triples.
+// 2. Conversion to global IDs (`IndexImpl::convertPartialToGlobalIds`):
+//    the two rows become one occurrence record {<s>, <p>, <o>, g, <r>, <link>}
+//    sorted by the component tuple and then the graph.
+// 3. Emission (`ConversionOutput::assignTripleTermIdsAndEmitTriples`):
+//    assign one consecutive `TripleTermIndex` per distinct component tuple.
+//    Emit the outer link for each occurrence and three component rows for
+//    each graph in which the term occurs. The regular sorter receives the
+//    user links and the internal sorter receives the component rows for
+//    internal PSO/POS. Permutation writing removes duplicate quads. The
+//    IDs persist in the permutations and the count in the index metadata.
+//
+// For example, `<r1> <link> T` and `<r2> <link> T` in graph `g1` and
+// `<r3> <link> T` in graph `g2`, all with the same triple term `T`, give one
+// `TripleTermIndex`, three link triples, and six component quads (three in
+// `g1` and three in `g2`).
 //
 // Marks the scratch rows of step 1 in the graph column (and the object column
 // of the link). A graph is an IRI or a blank node and hence never a `Bool`.
 inline constexpr Id TRIPLE_TERM_SCRATCH_MARKER = Id::makeFromBool(true);
-inline constexpr size_t NUM_SCRATCH_ROWS_PER_TRIPLE_TERM = 3;
+inline constexpr size_t NUM_SCRATCH_ROWS_PER_TRIPLE_TERM = 2;
 
-// Append the three scratch rows of step 1 above for the triple `processed`,
+// Append the two scratch rows of step 1 above for the triple `processed`,
 // which must have `tripleTermComponents_`, to `result`.
 inline void appendTripleTermRows(const ProcessedTriple& processed,
                                  ItemMapManager& map,
                                  std::vector<IdRow>& result) {
   AD_CORRECTNESS_CHECK(processed.tripleTermComponents_.has_value());
   const auto& components = processed.tripleTermComponents_.value();
-  auto predicateId = [&map](std::string_view iri) {
-    return map.getId(
-        TripleComponent{ad_utility::triple_component::Iri::fromIriref(iri)});
-  };
   IdRow link = map.getId(processed.triple_);
   AD_CORRECTNESS_CHECK(link[2] == TRIPLE_TERM_SCRATCH_MARKER);
   AD_CORRECTNESS_CHECK(link[ADDITIONAL_COLUMN_GRAPH_ID].getDatatype() !=
                        Datatype::Bool);
   result.push_back(IdRow{map.getId(components[0]), map.getId(components[1]),
                          map.getId(components[2]), TRIPLE_TERM_SCRATCH_MARKER});
-  result.push_back(IdRow{predicateId(TRIPLE_TERM_SUBJECT_PREDICATE),
-                         predicateId(TRIPLE_TERM_PREDICATE_PREDICATE),
-                         predicateId(TRIPLE_TERM_OBJECT_PREDICATE),
-                         TRIPLE_TERM_SCRATCH_MARKER});
   result.push_back(link);
 }
 
