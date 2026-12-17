@@ -14,6 +14,8 @@
 // `sortCols`.
 void IdTableUtils::sort(IdTable& idTable, ql::span<const ColumnIndex> sortCols,
                         const SortConfig& sortConfig) {
+  AD_CORRECTNESS_CHECK(!sortCols.empty());
+
   size_t width = idTable.numColumns();
 
   // Instantiate specialized comparison lambdas for one and two sort columns
