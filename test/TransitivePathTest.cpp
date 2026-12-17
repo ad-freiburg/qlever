@@ -3,6 +3,7 @@
 // Author: Florian Kramer (florian.kramer@mail.uni-freiburg.de)
 //         Johannes Herrmann (johannes.r.herrmann(at)gmail.com)
 
+#include <absl/cleanup/cleanup.h>
 #include <gmock/gmock.h>
 
 #include <cstddef>
@@ -15,6 +16,7 @@
 #include "./util/TripleComponentTestHelpers.h"
 #include "engine/QueryExecutionTree.h"
 #include "engine/ValuesForTesting.h"
+#include "engine/operation/DistinctGraphs.h"
 #include "engine/operation/IndexScan.h"
 #include "engine/operation/NeutralOptional.h"
 #include "engine/operation/TransitivePathBase.h"
@@ -2687,6 +2689,8 @@ TEST_P(TransitivePathTest, graphVariableConstrainedByTwoIris) {
 
 // _____________________________________________________________________________
 TEST_P(TransitivePathTest, graphVariableConstrainedByTwoIrisEmptyPath) {
+  absl::Cleanup resetEstimate{
+      &DistinctGraphs::resetNumOfDistinctGraphsForTesting};
   auto sub = makeIdTableFromVector({
       {0, 1, 0},
       {1, 0, 0},
@@ -2715,6 +2719,8 @@ TEST_P(TransitivePathTest, graphVariableConstrainedByTwoIrisEmptyPath) {
 
 // _____________________________________________________________________________
 TEST_P(TransitivePathTest, graphVariableEmptyPathWithValueNotInIndex) {
+  absl::Cleanup resetEstimate{
+      &DistinctGraphs::resetNumOfDistinctGraphsForTesting};
   // The edge only exists in the graph <a>, the value 1337 doesn't occur in the
   // knowledge graph at all.
   auto sub = makeIdTableFromVector({

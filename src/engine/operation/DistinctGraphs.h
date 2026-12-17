@@ -10,6 +10,7 @@
 #ifndef QLEVER_SRC_ENGINE_OPERATION_DISTINCTGRAPHS_H
 #define QLEVER_SRC_ENGINE_OPERATION_DISTINCTGRAPHS_H
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 
@@ -90,6 +91,15 @@ class DistinctGraphs : public Operation {
   }
 
   std::unique_ptr<Operation> cloneImpl() const override;
+
+  // Reset the size estimate that is shared by all instances to its initial
+  // value. Only for tests: each test that executes a `DistinctGraphs` operation
+  // has to call this at its end, because otherwise the estimate leaks into the
+  // query plans of other tests (all unit tests are linked into a single binary
+  // in some configurations).
+  static void resetNumOfDistinctGraphsForTesting() {
+    numOfDistinctGraphs_ = MAX_NUM_GRAPHS_STORED_IN_BLOCK_METADATA;
+  }
 
  protected:
   // No column is sorted in result.

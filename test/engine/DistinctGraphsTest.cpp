@@ -7,6 +7,7 @@
 // You may not use this file except in compliance with the Apache 2.0 License,
 // which can be found in the `LICENSE` file at the root of the QLever project.
 
+#include <absl/cleanup/cleanup.h>
 #include <absl/strings/str_cat.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -18,6 +19,7 @@
 #include "engine/operation/ActiveGraphsValues.h"
 #include "engine/operation/DistinctGraphs.h"
 #include "global/Constants.h"
+#include "index/ConstantsIndexBuilding.h"
 #include "index/TripleComponentConversions.h"
 #include "rdfTypes/Variable.h"
 
@@ -108,11 +110,29 @@ TEST(DistinctGraphs, getCostEstimate) {
 
 // _____________________________________________________________________________
 TEST(DistinctGraphs, getSizeEstimateComputed) {
+  absl::Cleanup resetEstimate{
+      &DistinctGraphs::resetNumOfDistinctGraphsForTesting};
   auto dg = makeDistinctGraphsFromQuads(
       "<a> <p> <b> <g1> . <c> <p> <d> <g2> . <e> <p> <f> <g3> .");
 
   dg.getResult();
   EXPECT_EQ(dg.getSizeEstimate(), 3u);
+}
+
+// Test that the size estimate, which is shared by all instances, can be reset
+// to its initial value.
+TEST(DistinctGraphs, resetNumOfDistinctGraphsForTesting) {
+  absl::Cleanup resetEstimate{
+      &DistinctGraphs::resetNumOfDistinctGraphsForTesting};
+  auto dg = makeDistinctGraphsFromQuads(
+      "<a> <p> <b> <g1> . <c> <p> <d> <g2> . <e> <p> <f> <g3> .");
+  // Compute the result directly, because a cached result doesn't change the
+  // estimate.
+  dg.computeResultOnlyForTesting();
+  ASSERT_EQ(dg.getSizeEstimate(), 3u);
+
+  DistinctGraphs::resetNumOfDistinctGraphsForTesting();
+  EXPECT_EQ(dg.getSizeEstimate(), MAX_NUM_GRAPHS_STORED_IN_BLOCK_METADATA);
 }
 
 // _____________________________________________________________________________
@@ -159,6 +179,8 @@ TEST(DistinctGraphs, computeVariableToColumnMap) {
 
 // _____________________________________________________________________________
 TEST(DistinctGraphs, computeResultExcludesDefaultGraphByDefault) {
+  absl::Cleanup resetEstimate{
+      &DistinctGraphs::resetNumOfDistinctGraphsForTesting};
   auto dg =
       makeDistinctGraphs(TestIndexConfig{"<a> <p1> <b> . <a> <p2> <c> ."});
 
@@ -169,6 +191,8 @@ TEST(DistinctGraphs, computeResultExcludesDefaultGraphByDefault) {
 
 // _____________________________________________________________________________
 TEST(DistinctGraphs, computeResultReturnsDistinctGraphIds) {
+  absl::Cleanup resetEstimate{
+      &DistinctGraphs::resetNumOfDistinctGraphsForTesting};
   auto dg = makeDistinctGraphsFromQuads(
       "<a> <p> <b> <g1> . <a> <p> <c> <g2> . <b> <p> <c> <g1> .");
   auto getId = ad_utility::testing::makeGetId(dg.getIndex());
@@ -183,6 +207,8 @@ TEST(DistinctGraphs, computeResultReturnsDistinctGraphIds) {
 
 // _____________________________________________________________________________
 TEST(DistinctGraphs, computeResultIncludesDefaultGraphIfRequested) {
+  absl::Cleanup resetEstimate{
+      &DistinctGraphs::resetNumOfDistinctGraphsForTesting};
   auto dg = makeDistinctGraphs(TestIndexConfig{"<x> <p> <y> ."}, true);
 
   auto result = dg.getResult();
@@ -270,6 +296,8 @@ TEST(DistinctGraphs, makeAllGraphsUsesValuesForAWhitelist) {
 // Test that with only PSO and POS, the distinct graphs are the same as with
 // all permutations.
 TEST(DistinctGraphs, onlyPsoAndPos) {
+  absl::Cleanup resetEstimate{
+      &DistinctGraphs::resetNumOfDistinctGraphsForTesting};
   TestIndexConfig config{
       "<a> <p> <b> <g1> . <a> <p> <c> <g2> . <b> <q> <c> <g1> . "
       "<c> <q> <c> ."};
