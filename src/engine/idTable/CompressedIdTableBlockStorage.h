@@ -114,6 +114,14 @@ class CompressedIdTableBlockStorage : public NoCopyNoMove {
   std::string filenamePrefix_;
   CompressedBlockFile::CompressionLevel compressionLevel_;
   std::shared_ptr<State> state_ = std::make_shared<State>();
+  // The ZSTD contexts and compression buffers (one per thread) that the spill
+  // files of all chunks share.
+  //
+  // NOTE: With a set per spill file, their memory grows with the number of
+  // chunks that are ahead of the consumer, and it is not covered by the memory
+  // limit of the merge.
+  std::shared_ptr<const ThreadLocalZstdContext> zstdContext_ =
+      std::make_shared<const ThreadLocalZstdContext>();
 
  public:
   // Construct from the `ioExecutor` on which the compression and the writes
@@ -265,7 +273,7 @@ class CompressedIdTableBlockStorage : public NoCopyNoMove {
     if (chunk == nullptr) {
       chunk = std::make_shared<ChunkQueue>(
           ioExecutor_, allocator_, spillFilename(chunkIndex), compressionLevel_,
-          maxBufferedBlocksPerChunk_);
+          maxBufferedBlocksPerChunk_, zstdContext_);
     }
     return chunk;
   }
