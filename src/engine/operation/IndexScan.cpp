@@ -494,8 +494,9 @@ Result IndexScan::computeResult(bool requestLaziness) {
     using enum LazyScanRuntimeInfo;
     runtimeInfo().addDetail("runtime-join-filter", true);
     if (auto column = filter->materializedJoinColumn()) {
-      return {lazyScanWithRuntimeInfo(
-                  lazyScanForJoinOfColumnWithScan(column.value()), DetailsOnly),
+      auto scan = lazyScanForJoinOfColumnWithBlocks(
+          column.value(), filter->metadataAndBlocks(), filter->numBlocksAll());
+      return {lazyScanWithRuntimeInfo(std::move(scan), DetailsOnly),
               resultSortedOn()};
     }
     return {createPrefilteredIndexScanSide(std::move(filter), DetailsOnly),
@@ -836,11 +837,23 @@ IndexScan::lazyScanForJoinOfTwoScans(const IndexScan& s1, const IndexScan& s2) {
 // _____________________________________________________________________________
 CompressedRelationReader::IdTableGeneratorInputRange
 IndexScan::lazyScanForJoinOfColumnWithScan(ConstIdColumnRef joinColumn) const {
+  auto metaBlocks = getMetadataForScan();
+  if (!metaBlocks.has_value()) {
+    return {};
+  }
+  return lazyScanForJoinOfColumnWithBlocks(joinColumn, metaBlocks.value(),
+                                           metaBlocks->sizeBlockMetadata_);
+}
+
+// _____________________________________________________________________________
+CompressedRelationReader::IdTableGeneratorInputRange
+IndexScan::lazyScanForJoinOfColumnWithBlocks(
+    ConstIdColumnRef joinColumn,
+    const Permutation::MetadataAndBlocks& metaBlocks,
+    size_t numBlocksAll) const {
   AD_EXPENSIVE_CHECK(ql::ranges::is_sorted(joinColumn));
   AD_CORRECTNESS_CHECK(numVariables_ <= 3 && numVariables_ > 0);
-
-  auto metaBlocks = getMetadataForScan();
-  if (!metaBlocks.has_value() || joinColumn.empty()) {
+  if (joinColumn.empty()) {
     return {};
   }
   auto matchingBlocks =
@@ -849,12 +862,12 @@ IndexScan::lazyScanForJoinOfColumnWithScan(ConstIdColumnRef joinColumn) const {
     if (hasUndef) {
       return std::nullopt;
     }
-    auto blocks = CompressedRelationReader::getBlocksForJoin(
-        joinColumn, metaBlocks.value());
+    auto blocks =
+        CompressedRelationReader::getBlocksForJoin(joinColumn, metaBlocks);
     return std::move(blocks.matchingBlocks_);
   }();
   auto result = getLazyScan(std::move(matchingBlocks));
-  result.details().numBlocksAll_ = metaBlocks.value().sizeBlockMetadata_;
+  result.details().numBlocksAll_ = numBlocksAll;
   return result;
 }
 
@@ -1030,8 +1043,11 @@ template <typename Input>
 std::shared_ptr<RuntimeJoinFilter> IndexScan::makeRuntimeJoinFilter(
     Input input, ColumnIndex joinColumn,
     Permutation::MetadataAndBlocks metaBlocks, bool filterJoinSide) {
+  auto blocksOfOtherScan =
+      otherScanOfJoin_ ? otherScanOfJoin_->getMetadataForScan() : std::nullopt;
   auto filter = makeShared<RuntimeJoinFilter>(
-      std::move(input), joinColumn, std::move(metaBlocks), filterJoinSide);
+      std::move(input), joinColumn, std::move(metaBlocks), filterJoinSide,
+      allocator(), std::move(blocksOfOtherScan));
   // The scan outlives the filter, which is only used while the scan or the join
   // that reads it is computed.
   filter->setWarningCallback([this](std::string warning) {

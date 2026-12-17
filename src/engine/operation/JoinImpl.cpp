@@ -1086,24 +1086,40 @@ std::optional<Operation::TreeWithStreamedScan> JoinImpl::copyPathToStreamedScan(
   }
   // `tryCopyPathToStreamedScan` has checked that this join is sorted on
   // `variable`, so `variable` is the join variable, and both children are
-  // streamed on it. Only one of them gets the scan for the filter of the
-  // parent: preferably the left child, because `computeResult` computes it
-  // first and then restricts a scan in the right child by it with a filter of
-  // its own (see `getLazyResultWithRuntimeJoinFilter`). So the scans of both
-  // children are restricted. The right child is only tried if the left child
-  // has no streamed scan. A small child is fully materialized by
+  // streamed on it. Only the left child gets the scan for the filter of the
+  // parent: `computeResult` computes it first and then restricts a scan in the
+  // right child by it (see `getLazyResultWithRuntimeJoinFilter`, or the special
+  // cases for a right child that is an `IndexScan`). So the scans of both
+  // children are restricted. The right child must not get the filter of the
+  // parent, because a scan takes only one filter: it would lose the
+  // restriction by the left child, which is often much more selective (e.g. if
+  // the left child is small). A small left child is fully materialized by
   // `computeResult`, which ignores the filter.
+  //
+  // If both children are scans, `computeResult` also restricts the left scan
+  // by the right one. If the right scan is small, it is fully materialized and
+  // restricts the left scan to the blocks of its few rows (see
+  // `computeResultForIndexScanAndIdTable`), which is kept by not forwarding the
+  // filter (e.g. for `OPTIONAL { ?x ?p ?o . ?x <rare> <R> }`). Otherwise, the
+  // two scans restrict each other by their blocks (see
+  // `computeResultForTwoIndexScans`), and the left scan keeps this restriction
+  // in addition to the filter.
   size_t minSize = getRuntimeParameter<
       &RuntimeParameters::lazyIndexScanMaxSizeMaterialization_>();
-  qlm::vector<std::shared_ptr<QueryExecutionTree>> children{{left_, right_},
-                                                            allocator()};
-  for (size_t i = 0; i < children.size(); ++i) {
-    if (children.at(i)->getSizeEstimate() < minSize) {
-      continue;
-    }
-    if (auto result = copyPathToStreamedScanInChild(variable, children, i)) {
-      return result;
-    }
+  if (left_->getSizeEstimate() < minSize) {
+    return std::nullopt;
   }
-  return std::nullopt;
+  bool leftIsScan = IndexScan::getIfSupportsPrefilteredJoin(*left_) != nullptr;
+  if (leftIsScan && right_->getSizeEstimate() < minSize) {
+    return std::nullopt;
+  }
+  auto result = copyPathToStreamedScanInChild(
+      variable, {{left_, right_}, allocator()}, 0);
+  if (result.has_value() && leftIsScan) {
+    // The constructor makes a scan the right child unless both are scans.
+    auto rightScan = IndexScan::getIfSupportsPrefilteredJoin(*right_);
+    AD_CORRECTNESS_CHECK(rightScan != nullptr);
+    result->scan_->restrictToBlocksOfOtherScan(std::move(rightScan));
+  }
+  return result;
 }

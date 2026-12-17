@@ -1145,8 +1145,11 @@ std::shared_ptr<const Result> Operation::getLazyResultWithRuntimeJoinFilter(
     std::shared_ptr<const Result>& left, ColumnIndex leftJoinColumn,
     std::shared_ptr<QueryExecutionTree>& right, const Variable& joinVariable,
     bool filterJoinSide) {
+  // With `pinSubtrees`, `right` is computed fully materialized (which ignores
+  // the filter) and pinned in the cache, which the copy of `right` isn't.
   auto& oldRoot = *right->getRootOperation();
   if (!getRuntimeParameter<&RuntimeParameters::runtimeJoinFilter_>() ||
+      _executionContext->_pinSubtrees ||
       oldRoot.runtimeInfo().status_ != RuntimeInformation::Status::notStarted) {
     return right->getResult(true);
   }

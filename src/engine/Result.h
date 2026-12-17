@@ -45,6 +45,14 @@ class Result : public ad_utility::NoCopy {
     IdTableVocabPair(IdTableStatic<COLS> idTable, LocalVocab localVocab)
         : IdTableVocabPair{std::move(idTable).toDynamic(),
                            std::move(localVocab)} {}
+
+    // The memory of the rows of `idTable_`. This is approximate: it ignores
+    // the unused capacity of `idTable_` and the words of `localVocab_`, which
+    // are typically shared with the local vocabs of other tables.
+    size_t approximateNumBytes() const {
+      return idTable_.numRows() * idTable_.numColumns() *
+             BYTES_PER_ID_COLUMN_ENTRY;
+    }
   };
 
   // Helper enum to indicate the state of a generator after consumption.

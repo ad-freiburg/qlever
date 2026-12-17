@@ -7,6 +7,7 @@
 // You may not use this file except in compliance with the Apache 2.0 License,
 // which can be found in the `LICENSE` file at the root of the QLever project.
 
+#include <absl/cleanup/cleanup.h>
 #include <absl/functional/function_ref.h>
 #include <gmock/gmock.h>
 
@@ -17,6 +18,8 @@
 #include "../util/TripleComponentTestHelpers.h"
 #include "./LazyJoinTestHelpers.h"
 #include "./ValuesForTesting.h"
+#include "engine/MaterializedViews.h"
+#include "engine/NamedResultCache.h"
 #include "engine/QueryExecutionTree.h"
 #include "engine/operation/Bind.h"
 #include "engine/operation/ExistsJoin.h"
@@ -156,6 +159,25 @@ class RuntimeJoinFilterTest
     return result;
   }
 
+  // The number of blocks that `scan` has read lazily, if it was read lazily.
+  static std::optional<size_t> numBlocksRead(const IndexScan& scan) {
+    const auto& details = scan.runtimeInfo().details_;
+    if (!details.contains("num-blocks-read")) {
+      return std::nullopt;
+    }
+    return details["num-blocks-read"].get<size_t>();
+  }
+
+  // `numBlocksRead` of each scan in `tree`.
+  static std::vector<std::optional<size_t>> numBlocksReadOfAllScans(
+      const QueryExecutionTree& tree) {
+    std::vector<std::optional<size_t>> result;
+    ql::ranges::transform(
+        allScans(tree), std::back_inserter(result),
+        [](const IndexScan* scan) { return numBlocksRead(*scan); });
+    return result;
+  }
+
   // Return true if `scan` has read fewer blocks than it has.
   static bool readFewerBlocks(const IndexScan& scan) {
     const auto& details = scan.runtimeInfo().details_;
@@ -178,12 +200,14 @@ class RuntimeJoinFilterTest
   };
 
   // Compute `makeTree()` with and without the runtime join filter, check that
-  // the results are the same, and check the scans according to `expect`.
-  // Return the tree that was computed with the filter.
+  // the results are the same, that the scans read no more blocks in total with
+  // the filter, and check the scans according to `expect`. Return the tree that
+  // was computed with the filter.
   Tree checkSameResult(
       const std::function<Tree()>& makeTree, Expect expect,
       ad_utility::source_location l = AD_CURRENT_SOURCE_LOC()) const {
     auto trace = generateLocationTrace(l);
+    std::vector<std::optional<size_t>> blocksReadWithoutFilter;
     IdTable expected = [&]() {
       auto c =
           setRuntimeParameterForTest<&RuntimeParameters::runtimeJoinFilter_>(
@@ -191,10 +215,24 @@ class RuntimeJoinFilterTest
       auto tree = makeTree();
       auto table = computeResult(tree);
       EXPECT_THAT(filteredScans(*tree), ::testing::IsEmpty());
+      blocksReadWithoutFilter = numBlocksReadOfAllScans(*tree);
       return table;
     }();
     auto tree = makeTree();
     EXPECT_EQ(computeResult(tree), expected);
+    auto blocksRead = numBlocksReadOfAllScans(*tree);
+    EXPECT_EQ(blocksRead.size(), blocksReadWithoutFilter.size());
+    // Only the scans that were read lazily both times are compared.
+    size_t totalWith = 0;
+    size_t totalWithout = 0;
+    for (auto [with, without] :
+         ::ranges::views::zip(blocksRead, blocksReadWithoutFilter)) {
+      if (with.has_value() && without.has_value()) {
+        totalWith += with.value();
+        totalWithout += without.value();
+      }
+    }
+    EXPECT_LE(totalWith, totalWithout);
     auto scans = filteredScans(*tree);
     if (expect == Expect::NotFiltered) {
       EXPECT_THAT(scans, ::testing::IsEmpty());
@@ -272,8 +310,12 @@ TEST_P(RuntimeJoinFilterTest, existsJoin) {
 
 // _____________________________________________________________________________
 TEST_P(RuntimeJoinFilterTest, optionalJoinWithJoinOfTwoScans) {
-  // `OPTIONAL { ?x <p> ?y . ?x <q> ?z }`: One of the scans is restricted by the
-  // filter, the other one by the inner join.
+  // `OPTIONAL { ?x <p> ?y . ?x <q> ?z }`: The left scan (`<p>`) is restricted
+  // by the filter and by the blocks of the right scan (`<q>`), as the inner
+  // join does without the filter. The inner join then restricts the right scan
+  // by the rows of the left one. Here, the blocks of `<q>` are more selective
+  // than the left input of the `OPTIONAL`, so without them, the scan of `<p>`
+  // would read more blocks with the filter than without it.
   checkSameResult(
       [this]() {
         auto inner = ad_utility::makeExecutionTree<Join>(
@@ -281,13 +323,31 @@ TEST_P(RuntimeJoinFilterTest, optionalJoinWithJoinOfTwoScans) {
         return ad_utility::makeExecutionTree<OptionalJoin>(qec_, left(),
                                                            std::move(inner));
       },
-      Expect::FewerBlocks);
+      Expect::EveryScanFewerBlocks);
+}
+
+// _____________________________________________________________________________
+TEST_P(RuntimeJoinFilterTest, optionalJoinWithJoinOfLargeAndSmallScan) {
+  // `OPTIONAL { ?x <p> ?y . ?x <q> ?z }`, where the right scan (`<q>`, 4
+  // triples) is small: The inner join fully materializes it and restricts the
+  // left scan to the blocks of its rows, which the filter must not replace.
+  auto c = setRuntimeParameterForTest<
+      &RuntimeParameters::lazyIndexScanMaxSizeMaterialization_>(5);
+  checkSameResult(
+      [this]() {
+        auto inner = ad_utility::makeExecutionTree<Join>(
+            qec_, scan("<p>", "?y"), scan("<q>", "?z"), 0, 0);
+        return ad_utility::makeExecutionTree<OptionalJoin>(qec_, left(),
+                                                           std::move(inner));
+      },
+      Expect::NotFiltered);
 }
 
 // _____________________________________________________________________________
 TEST_P(RuntimeJoinFilterTest, optionalJoinWithJoinOfTwoScansLargerRight) {
   // The larger scan (`<r>`) is the right child of the inner join. The left
-  // child is restricted anyway, the inner join then restricts the right one.
+  // child is restricted by the filter, the inner join then restricts the right
+  // one by the rows of the left one.
   checkSameResult(
       [this]() {
         auto inner = ad_utility::makeExecutionTree<Join>(
@@ -683,25 +743,116 @@ TEST_P(RuntimeJoinFilterTest, notForwardedToUnsortedSubtree) {
 }
 
 // _____________________________________________________________________________
-TEST_P(RuntimeJoinFilterTest, innerJoinForwardsToRightChildIfLeftFails) {
+TEST_P(RuntimeJoinFilterTest, innerJoinDoesNotForwardToRightChild) {
+  // `OPTIONAL { VALUES ?x { <b> } ?x <r> ?z }`: The left child of the inner
+  // join has no scan for the filter of the `OPTIONAL`, but it restricts the
+  // scan in the right child to the blocks of `<b>`. The filter of the
+  // `OPTIONAL` must not take the place of this restriction (a scan takes only
+  // one filter). The same holds for a small left child, which is fully
+  // materialized (see `notForwardedToSmallChildOfJoin`).
+  for (bool rightIsFiltered : {false, true}) {
+    SCOPED_TRACE(absl::StrCat("right child is filtered: ", rightIsFiltered));
+    auto makeInner = [this, rightIsFiltered]() {
+      auto small = ad_utility::makeExecutionTree<ValuesForTesting>(
+          qec_, makeIdTable({iri("<b>")}),
+          std::vector<std::optional<V>>{V{"?x"}}, false,
+          std::vector<ColumnIndex>{0});
+      auto right = scan("<r>", "?z");
+      if (rightIsFiltered) {
+        right = trueFilter(std::move(right));
+      }
+      return ad_utility::makeExecutionTree<Join>(
+          qec_, std::move(small), std::move(right), 0, 0, true, false);
+    };
+    // The blocks that the scan reads when the inner join is computed alone.
+    auto inner = makeInner();
+    computeResult(inner);
+    auto expectedBlocksRead = numBlocksReadOfAllScans(*inner);
+    ASSERT_EQ(expectedBlocksRead.size(), 1);
+    ASSERT_TRUE(expectedBlocksRead.at(0).has_value());
+    // The inner join restricts a direct scan without a `RuntimeJoinFilter`,
+    // also when the filter is switched off.
+    auto tree = checkSameResult(
+        [this, &makeInner]() {
+          return ad_utility::makeExecutionTree<OptionalJoin>(qec_, left(),
+                                                             makeInner());
+        },
+        rightIsFiltered ? Expect::FewerBlocks : Expect::NotFiltered);
+    EXPECT_EQ(numBlocksReadOfAllScans(*tree), expectedBlocksRead);
+  }
+}
+
+// _____________________________________________________________________________
+TEST_P(RuntimeJoinFilterTest, notForwardedThroughOptionalJoinWithCondition) {
+  // An `OPTIONAL` with a condition fully materializes its left child.
   checkSameResult(
       [this]() {
-        // A subtree with a `LIMIT` can't be restricted.
-        auto limited = trueFilter(scan("<p>", "?y"));
-        limited->applyLimitOffset(LimitOffsetClause{100}, false);
-        auto inner = ad_utility::makeExecutionTree<Join>(
-            qec_, limited, trueFilter(scan("<r>", "?z")), 0, 0);
-        // The child with the `LIMIT` has to be the left one.
-        EXPECT_FALSE(inner->getRootOperation()
-                         ->getChildren()
-                         .at(0)
-                         ->getRootOperation()
-                         ->getLimitOffset()
-                         .isUnconstrained());
+        sparqlExpression::SparqlExpressionPimpl condition{
+            std::make_shared<sparqlExpression::IdExpression>(
+                Id::makeFromBool(true)),
+            "true"};
+        auto inner = ad_utility::makeExecutionTree<OptionalJoin>(
+            qec_, trueFilter(scan("<p>", "?y")), scan("<r>", "?z"), true,
+            std::move(condition));
         return ad_utility::makeExecutionTree<OptionalJoin>(qec_, left(),
                                                            std::move(inner));
       },
+      Expect::NotFiltered);
+}
+
+// _____________________________________________________________________________
+TEST_P(RuntimeJoinFilterTest, notForwardedIfSubtreesArePinned) {
+  // With `pinSubtrees`, the right child is computed fully materialized and
+  // pinned in the cache. So it must not be replaced by a copy.
+  qec_->_pinSubtrees = true;
+  absl::Cleanup cleanup{[this]() { qec_->_pinSubtrees = false; }};
+  auto makeRight = [this]() { return trueFilter(scan("<p>", "?y")); };
+  checkSameResult(
+      [this, &makeRight]() {
+        return ad_utility::makeExecutionTree<OptionalJoin>(qec_, left(),
+                                                           makeRight());
+      },
+      Expect::NotFiltered);
+  auto cached = qec_->getQueryTreeCache().getIfContained(
+      {std::string{makeRight()->getCacheKey()},
+       qec_->locatedTriplesState().index_});
+  ASSERT_TRUE(cached.has_value());
+  EXPECT_EQ(cached->_cacheStatus, ad_utility::CacheStatus::cachedPinned);
+}
+
+// _____________________________________________________________________________
+TEST_P(RuntimeJoinFilterTest, cachedResultsAreIgnoredIfCachingIsDisabled) {
+  qec_->setDisableCachingOnlyForTesting(true);
+  absl::Cleanup cleanup{
+      [this]() { qec_->setDisableCachingOnlyForTesting(false); }};
+  // The result of the scan is in the cache, but isn't read from there.
+  scan("<p>", "?y")->getResult();
+  checkSameResult(
+      [this]() {
+        return ad_utility::makeExecutionTree<OptionalJoin>(
+            qec_, left(), trueFilter(scan("<p>", "?y")));
+      },
       Expect::FewerBlocks);
+}
+
+// _____________________________________________________________________________
+TEST_P(RuntimeJoinFilterTest, scanThatIsNeverReadDisablesFilter) {
+  // The inner join has an empty child, so its result is empty, and it never
+  // reads the scan in its other child, which has the filter of the `OPTIONAL`.
+  // The filter is disabled, so that the `OPTIONAL` reads all of its left child.
+  checkSameResult(
+      [this]() {
+        auto empty = ad_utility::makeExecutionTree<ValuesForTesting>(
+            qec_, IdTable{1, ad_utility::testing::makeAllocator()},
+            std::vector<std::optional<V>>{V{"?x"}}, false,
+            std::vector<ColumnIndex>{0});
+        auto inner = ad_utility::makeExecutionTree<Join>(
+            qec_, trueFilter(scan("<p>", "?y")), std::move(empty), 0, 0, true,
+            false);
+        return ad_utility::makeExecutionTree<OptionalJoin>(qec_, left(),
+                                                           std::move(inner));
+      },
+      Expect::NotFiltered);
 }
 
 #ifndef QLEVER_REDUCED_FEATURE_SET_FOR_CPP17
@@ -823,6 +974,45 @@ TEST_P(RuntimeJoinFilterTest, bufferLimitDisablesFilter) {
 }
 
 // _____________________________________________________________________________
+TEST_P(RuntimeJoinFilterTest, lowMemoryDisablesFilter) {
+  if (materializeLeft()) {
+    // A fully materialized left input is never buffered.
+    return;
+  }
+  // A context for the same index, with only 64 kB of memory for queries.
+  QueryResultCache cache;
+  NamedResultCache namedCache;
+  QueryExecutionContext limitedQec{
+      std::shared_ptr<const Index>{std::shared_ptr<const Index>{},
+                                   &qec_->getIndex()},
+      &cache,
+      ad_utility::testing::makeAllocator(ad_utility::MemorySize::kilobytes(64)),
+      &namedCache,
+      std::make_shared<MaterializedViewsManager>(),
+      qec_->executor()};
+  auto* originalQec = std::exchange(qec_, &limitedQec);
+  absl::Cleanup cleanup{[this, originalQec]() { qec_ = originalQec; }};
+  // `{ ?x <p> ?y FILTER(false) }` reads its scan to the end before the join
+  // reads its left input. The first table of the left input (80 kB, allocated
+  // outside of the limit) matches the blocks of `<a>` and `<c>`, but is larger
+  // than the memory that is left, so the filter is disabled after it.
+  auto tree = checkSameResult(
+      [this]() {
+        std::vector<TripleComponent> rows(5'000, iri("<a>"));
+        rows.resize(10'000, iri("<c>"));
+        auto large = makeIdTable(std::move(rows));
+        std::vector<IdTable> chunks;
+        chunks.push_back(std::move(large));
+        chunks.push_back(makeIdTable({iri("<e>")}));
+        return ad_utility::makeExecutionTree<Join>(
+            qec_, makeLeft(std::move(chunks)),
+            trueFilter(scan("<p>", "?y"), false), 0, 0, true, false);
+      },
+      Expect::FewerBlocks);
+  EXPECT_EQ(disabledWarnings(*tree).size(), 1);
+}
+
+// _____________________________________________________________________________
 TEST_P(RuntimeJoinFilterTest, noWarningBelowBufferLimit) {
   for (bool keepRows : {true, false}) {
     auto tree = checkSameResult(
@@ -911,8 +1101,47 @@ TEST_P(RuntimeJoinFilterTest, unreadScanDisablesFilter) {
             2);
   EXPECT_EQ(joinSideRows([](IndexScan& scan) {
               scan.disableRuntimeJoinFilterIfPresent();
+              // The second call does nothing.
+              scan.disableRuntimeJoinFilterIfPresent();
             }),
             2);
+}
+
+// _____________________________________________________________________________
+TEST_P(RuntimeJoinFilterTest, disableAfterInputIsExhausted) {
+  if (materializeLeft()) {
+    // A fully materialized left input has no join side.
+    return;
+  }
+  // A cached left input would be fully materialized.
+  qec_->getQueryTreeCache().clearAll();
+  std::vector<IdTable> chunks;
+  chunks.push_back(makeIdTable({iri("<a>")}));
+  // The lazy result reads the tables of the operation, so keep it alive.
+  auto leftTree = makeLeft(std::move(chunks));
+  auto leftResult = leftTree->getResult(true);
+  auto scanTree = scan("<p>", "?y");
+  auto& scanOp = dynamic_cast<IndexScan&>(*scanTree->getRootOperation());
+  auto metaBlocks = scanOp.getMetadataForScanOnlyForTesting();
+  ASSERT_TRUE(metaBlocks.has_value());
+  size_t numBlocksAll = metaBlocks->sizeBlockMetadata_;
+  auto filter = std::make_shared<RuntimeJoinFilter>(
+      leftResult, 0, std::move(metaBlocks.value()), true,
+      ad_utility::testing::makeAllocator(), std::nullopt);
+  // Consume the join side completely. This finds the blocks of `<a>`.
+  size_t numRows = 0;
+  for (const auto& [idTable, localVocab] :
+       RuntimeJoinFilter::joinSide(filter)) {
+    numRows += idTable.numRows();
+  }
+  EXPECT_EQ(numRows, 1);
+  // Nothing is buffered any more, so disabling the filter has no effect: The
+  // scan only reads the blocks of `<a>`, not all its remaining blocks.
+  filter->disable();
+  auto blocks = filter->nextBlocksForScan();
+  EXPECT_THAT(blocks, ::testing::Not(::testing::IsEmpty()));
+  EXPECT_LT(blocks.size(), numBlocksAll);
+  EXPECT_THAT(filter->nextBlocksForScan(), ::testing::IsEmpty());
 }
 
 INSTANTIATE_TEST_SUITE_P(RuntimeJoinFilter, RuntimeJoinFilterTest,

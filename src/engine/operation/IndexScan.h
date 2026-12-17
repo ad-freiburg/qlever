@@ -47,6 +47,8 @@ class IndexScan final : public Operation {
   // If set, the next lazy computation of this scan only reads the blocks that
   // match the input of this filter (see `addRuntimeJoinFilterIfPresent`).
   std::shared_ptr<RuntimeJoinFilter> runtimeJoinFilter_;
+  // See `restrictToBlocksOfOtherScan`.
+  std::shared_ptr<const IndexScan> otherScanOfJoin_;
 
   // Additional columns (e.g. patterns) that are being retrieved in addition to
   // the "ordinary" subjects, predicates, or objects, as well as the variables
@@ -195,6 +197,14 @@ class IndexScan final : public Operation {
   CompressedRelationReader::IdTableGeneratorInputRange
   lazyScanForJoinOfColumnWithScan(ConstIdColumnRef joinColumn) const;
 
+  // Like the above, but only for the given `metaBlocks` of this scan, which
+  // has `numBlocksAll` blocks in total.
+  CompressedRelationReader::IdTableGeneratorInputRange
+  lazyScanForJoinOfColumnWithBlocks(
+      ConstIdColumnRef joinColumn,
+      const Permutation::MetadataAndBlocks& metaBlocks,
+      size_t numBlocksAll) const;
+
   // Return two generators, the first of which yields exactly the elements of
   // `input` and the second of which yields the matching blocks, skipping the
   // blocks consisting only of rows that don't match the tables yielded by
@@ -227,6 +237,21 @@ class IndexScan final : public Operation {
   // never be computed, e.g. because the result of its parent is read from the
   // cache.
   void disableRuntimeJoinFilterIfPresent();
+
+  // Set the other scan of a join of two scans, whose child this scan is. Then
+  // the filter of `addRuntimeJoinFilterIfPresent` also restricts this scan to
+  // the blocks that can match `other`, as the join would do without the filter
+  // (see `JoinImpl::copyPathToStreamedScan`). Only for a scan from
+  // `Operation::tryCopyPathToStreamedScan`.
+  void restrictToBlocksOfOtherScan(std::shared_ptr<const IndexScan> other) {
+    otherScanOfJoin_ = std::move(other);
+  }
+
+  // Only for testing: see `getMetadataForScan`.
+  std::optional<Permutation::MetadataAndBlocks>
+  getMetadataForScanOnlyForTesting() const {
+    return getMetadataForScan();
+  }
 
  private:
   // Return a copy of this scan if `variable` is the variable the scan is

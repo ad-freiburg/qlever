@@ -20,6 +20,7 @@
 
 #include "engine/Result.h"
 #include "index/Permutation.h"
+#include "util/AllocatorWithLimit.h"
 
 // The lazy input of a join (the "join side") that restricts an `IndexScan`
 // (the "scan side") to the blocks that can match one of its values in the join
@@ -30,11 +31,16 @@
 // table pulls it from the input, and the table stays buffered until the join
 // side yields it. Likewise, the blocks found for the scan stay buffered until
 // the scan side reads them. This is cheap as long as both sides are consumed in
-// step, which `Operation::tryCopyPathToStreamedScan` makes sure of in all cases
-// we know of. If one side is still consumed far ahead of the other, the buffers
-// grow beyond the runtime parameter `runtime-join-filter-max-buffer-size`. The
-// filter is then disabled (see `disable()`), and a warning is logged and added
-// via the callback of `setWarningCallback`. This keeps the memory bounded.
+// step (see `Operation::tryCopyPathToStreamedScan`). But one side may still be
+// consumed far ahead of the other, e.g. if a selective `FILTER` between the
+// scan and the join discards all rows of many blocks: then the join reads the
+// scan side until the `FILTER` yields a row, and all tables of the input that
+// were needed to find these blocks are buffered. If the buffers grow beyond
+// the runtime parameter `runtime-join-filter-max-buffer-size`, or beyond
+// `1 / maxShareOfMemoryLeft` of the memory that would be left for queries
+// without them, the filter is disabled (see `disable()`), and a warning is
+// logged and added via the callback of `setWarningCallback`. This keeps the
+// memory bounded.
 //
 // NOTE: Both sides must be consumed from the same thread or with proper
 // synchronization between the threads (as given by the lazy joins, which never
@@ -45,22 +51,36 @@ class RuntimeJoinFilter {
   // column, and `metaBlocks` are the blocks of the scan. If `filterJoinSide` is
   // true, then the join side skips the tables of the input that can't match any
   // block of the scan. This is only correct if the join drops the rows of the
-  // join side that have no match (inner join).
-  RuntimeJoinFilter(Result::LazyResult input, ColumnIndex joinColumn,
-                    Permutation::MetadataAndBlocks metaBlocks,
-                    bool filterJoinSide);
+  // join side that have no match (inner join). `allocator` tells how much
+  // memory is left for the buffers. If `blocksOfOtherScan` is set, the scan is
+  // also joined with another scan, which has these blocks, and only reads the
+  // blocks that can match them (see `JoinImpl::copyPathToStreamedScan`).
+  RuntimeJoinFilter(
+      Result::LazyResult input, ColumnIndex joinColumn,
+      Permutation::MetadataAndBlocks metaBlocks, bool filterJoinSide,
+      ad_utility::AllocatorWithLimit<Id> allocator,
+      std::optional<Permutation::MetadataAndBlocks> blocksOfOtherScan);
 
   // Like the above, but for a `Result`. If `input` is fully materialized, then
   // there is no join side (the join uses `input` as it is), and the scan only
   // reads the blocks that match `materializedJoinColumn()`.
-  RuntimeJoinFilter(std::shared_ptr<const Result> input, ColumnIndex joinColumn,
-                    Permutation::MetadataAndBlocks metaBlocks,
-                    bool filterJoinSide);
+  RuntimeJoinFilter(
+      std::shared_ptr<const Result> input, ColumnIndex joinColumn,
+      Permutation::MetadataAndBlocks metaBlocks, bool filterJoinSide,
+      ad_utility::AllocatorWithLimit<Id> allocator,
+      std::optional<Permutation::MetadataAndBlocks> blocksOfOtherScan);
 
   // For the scan: The join column of the input if it is fully materialized,
-  // else `std::nullopt`. The scan then reads the blocks that match this column
-  // directly, without `nextBlocksForScan` (see `IndexScan::computeResult`).
+  // else `std::nullopt`. The scan then reads the blocks of
+  // `metadataAndBlocks()` that match this column directly, without
+  // `nextBlocksForScan` (see `IndexScan::computeResult`).
   std::optional<ConstIdColumnRef> materializedJoinColumn() const;
+
+  // For the scan with a fully materialized input: The blocks it may read (see
+  // the constructor).
+  const Permutation::MetadataAndBlocks& metadataAndBlocks() const {
+    return metaBlocks_;
+  }
 
   // Return the join side. Must be called at most once.
   static Result::LazyResult joinSide(std::shared_ptr<RuntimeJoinFilter> self);
@@ -74,7 +94,7 @@ class RuntimeJoinFilter {
   std::vector<CompressedBlockMetadata> nextBlocksForScan();
 
   // For the scan: Return the total number of blocks of the scan.
-  size_t numBlocksAll() const { return metaBlocks_.sizeBlockMetadata_; }
+  size_t numBlocksAll() const { return numBlocksAll_; }
 
   // Stop restricting: From now on, the scan reads all its remaining blocks, and
   // the join side yields all remaining tables of the input. The tables and
@@ -82,9 +102,6 @@ class RuntimeJoinFilter {
   // one side will never be consumed (e.g. because the result of the scan is
   // read from the cache), and when the buffers grow too large.
   void disable();
-
-  // Return true if `disable()` has been called and had an effect.
-  bool isDisabled() const { return disabled_; }
 
   // Set the function that is called with a warning when the buffers grow too
   // large (see above).
@@ -94,6 +111,11 @@ class RuntimeJoinFilter {
 
  private:
   enum struct Status { Running, ScanSideExhausted, BothSidesExhausted };
+
+  // See the class comment. The buffered tables are only released when the join
+  // reads them, also after the filter is disabled, so the rest of the query
+  // still needs most of the memory.
+  static constexpr size_t maxShareOfMemoryLeft = 8;
 
   // The number of blocks that `nextBlocksForScan` returns at once after
   // `disable()`, so that the metadata of all blocks isn't copied at once.
@@ -105,8 +127,13 @@ class RuntimeJoinFilter {
   std::shared_ptr<const Result> materializedInput_;
   // The column index of the join column in the tables of the input.
   ColumnIndex joinColumn_;
-  // Metadata and blocks of the scan.
+  // Metadata and blocks of the scan that are still to be considered.
   Permutation::MetadataAndBlocks metaBlocks_;
+  // See `numBlocksAll()`.
+  size_t numBlocksAll_;
+  // The blocks of the scan that can match the other scan (see the
+  // constructor), to which `metaBlocks_` refers.
+  std::vector<CompressedBlockMetadata> blocksMatchingOtherScan_;
   // See the constructor.
   bool filterJoinSide_ = true;
   // True once `joinSide()` has been called.
@@ -132,17 +159,23 @@ class RuntimeJoinFilter {
   Status status_ = Status::Running;
   // See `disable()`.
   bool disabled_ = false;
-  // The (approximate) memory of the tables in `prefetchedValues_` and the
-  // blocks in `pendingBlocks_`, and the limit for their sum.
+  // The memory of the tables in `prefetchedValues_` (approximate, see
+  // `Result::IdTableVocabPair::approximateNumBytes`) and of the blocks in
+  // `pendingBlocks_`, and the limit for their sum (see the class comment).
   size_t bytesOfPrefetchedValues_ = 0;
   size_t bytesOfPendingBlocks_ = 0;
   size_t maxBytesBuffered_;
+  ad_utility::AllocatorWithLimit<Id> allocator_;
   // See `setWarningCallback`.
-  absl::AnyInvocable<void(std::string)> addWarning_;
+  absl::AnyInvocable<void(std::string)> addWarning_ = [](std::string) {};
 
-  // Disable the filter with a warning if the buffers are larger than
-  // `maxBytesBuffered_`.
+  // Disable the filter with a warning if the buffers are too large (see the
+  // class comment).
   void disableIfBuffersAreTooLarge();
+
+  // Advance `iterator_` by one table (or set it to the first table). Does
+  // nothing if the input is exhausted.
+  void advanceInput();
 
   // Advance `iterator_` to the next non-empty table. For the first such table,
   // set `hasUndef_` to true if its first join column entry is undefined. Set

@@ -839,9 +839,9 @@ std::optional<Operation::TreeWithStreamedScan>
 OptionalJoin::copyPathToStreamedScan(const Variable& variable) const {
   // Only the rows of the left child determine which rows are in the result.
   // `computeResult` restricts the right child by the left one (as in
-  // `JoinImpl::copyPathToStreamedScan`). With several join columns, the left
-  // child is fully materialized.
-  if (_joinColumns.size() != 1) {
+  // `JoinImpl::copyPathToStreamedScan`). With several join columns or a
+  // condition, the left child is fully materialized.
+  if (_joinColumns.size() != 1 || condition_.has_value()) {
     return std::nullopt;
   }
   return copyPathToStreamedScanInChild(variable, {{_left, _right}, allocator()},

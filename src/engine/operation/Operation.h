@@ -232,10 +232,22 @@ class Operation : public std::enable_shared_from_this<Operation> {
   // as soon as it has read them, without blocking on, re-sorting, or fully
   // materializing its child. Then the join reads `left` in step with the scan,
   // and the filter only has to buffer a few tables of `left` and blocks of the
-  // scan. Otherwise one of them would be buffered until the other is consumed,
-  // which is guarded by a memory limit in `RuntimeJoinFilter`.
+  // scan.
+  //
+  // Otherwise the filter has to buffer the tables of `left` that it reads to
+  // find the blocks of the scan, until the join reads them. This is no problem
+  // if `left` is small or fully materialized (then nothing is buffered). But if
+  // `left` is large and lazy, and the scan is consumed far ahead of the join,
+  // e.g. because an operation on the path to the scan reads it completely
+  // first, or discards all rows of many blocks (a selective `FILTER`), then a
+  // large part of `left` would be buffered. This is guarded by a memory limit
+  // in `RuntimeJoinFilter`, which disables the filter.
   //
   // The functions below find such a scan and copy the path to it.
+  //
+  // TODO<RobinTF> It might still pay off to add the filter to a scan that is
+  // not streamed, e.g. below a `Sort` or in the right child of an `OPTIONAL`,
+  // and rely on the memory limit if it fails.
 
   // A plain pair of an execution tree and an `IndexScan` in it (possibly deep
   // below its root), such that the scan is streamed in `tree_` (see above).
@@ -284,9 +296,9 @@ class Operation : public std::enable_shared_from_this<Operation> {
   // The default implementation doesn't forward, which is correct for every
   // operation.
   //
-  // NOTE: Only one scan gets the filter. For the joins, which forward to one of
-  // their children and restrict the other one themselves, see
-  // `JoinImpl::copyPathToStreamedScan`.
+  // NOTE: Only one scan gets the filter, and a scan only takes one filter. For
+  // the joins, which forward to their left child and restrict the right one
+  // themselves, see `JoinImpl::copyPathToStreamedScan`.
   // TODO<RobinTF> Restrict several scans with the same filter, e.g. all scans
   // of a star of joins on the same variable.
   virtual std::optional<TreeWithStreamedScan> copyPathToStreamedScan(

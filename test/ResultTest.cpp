@@ -100,6 +100,13 @@ TEST(Result, idTableViewThrowsWhenActuallyLazy) {
 }
 
 // _____________________________________________________________________________
+TEST(Result, approximateNumBytesOfIdTableVocabPair) {
+  Result::IdTableVocabPair pair{makeIdTableFromVector({{1, 2}, {3, 4}, {5, 6}}),
+                                makeLocalVocab()};
+  EXPECT_EQ(pair.approximateNumBytes(), 6 * BYTES_PER_ID_COLUMN_ENTRY);
+}
+
+// _____________________________________________________________________________
 TEST(Result, cloneIdTableReturnsCopy) {
   auto idTable = makeIdTableFromVector({{1, 2}, {3, 4}});
   Result result{idTable.clone(), sortOrder(), makeLocalVocab()};
