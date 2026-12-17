@@ -4,6 +4,7 @@
 // Co-Author: Andre Schlegel (November of 2022,
 // schlegea@informatik.uni-freiburg.de)
 
+#include <absl/cleanup/cleanup.h>
 #include <absl/strings/str_split.h>
 #include <gtest/gtest.h>
 
@@ -520,6 +521,54 @@ TEST_P(JoinTestParametrized, joinWithColumnAndScanUndefValues) {
     test(3, lazyJoinValues);
     test(1'000'000, lazyJoinValues);
   }
+}
+
+// Test the join of an `IndexScan` with a fully materialized input that has
+// UNDEF values in the join column, when the result of the `IndexScan` is fully
+// materialized although the join requests it lazily. This happens when the
+// result of the `IndexScan` is added to the cache after the join has checked
+// the cache, or when subtrees are pinned.
+TEST_P(JoinTestParametrized, joinWithColumnAndScanUndefValuesScanIsCached) {
+  bool keepJoinCol = GetParam();
+  auto qec = ad_utility::testing::getQec("<x> <p> 1. <x2> <p> 2. <x> <a> 3.");
+  // Make sure that the `IndexScan` is not considered small, so that the join
+  // only reads it from the cache if it is already contained there.
+  auto cleanup = setRuntimeParameterForTest<
+      &RuntimeParameters::lazyIndexScanMaxSizeMaterialization_>(0);
+  auto scan = ad_utility::makeExecutionTree<IndexScan>(
+      qec, PSO, SparqlTripleSimple{Var{"?s"}, iri("<p>"), Var{"?o"}});
+  auto values = ad_utility::makeExecutionTree<ValuesForTesting>(
+      qec, makeIdTableFromVector({{Id::makeUndefined()}}), Vars{Variable{"?s"}},
+      false, std::vector<ColumnIndex>{0});
+  auto join =
+      ad_utility::makeExecutionTree<Join>(qec, values, scan, 0, 0, keepJoinCol);
+
+  auto getId = ad_utility::testing::makeGetId(qec->getIndex());
+  auto expected =
+      makeIdTableFromVector({{getId("<x>"), I(1)}, {getId("<x2>"), I(2)}});
+  if (!keepJoinCol) {
+    expected.setColumnSubset(std::array{ColumnIndex{1}});
+  }
+
+  // The result of the `IndexScan` is added to the cache after the lazy join
+  // has been started, but before it is consumed.
+  qec->getQueryTreeCache().clearAll();
+  auto lazyResult = join->getResult(true);
+  ASSERT_FALSE(lazyResult->isFullyMaterialized());
+  ASSERT_TRUE(scan->getResult()->isFullyMaterialized());
+  EXPECT_THAT(
+      aggregateTables(lazyResult->idTables(), join->getResultWidth()).first,
+      matchesIdTable(expected));
+
+  // All subtrees are pinned, so the `IndexScan` is always computed fully
+  // materialized.
+  qec->getQueryTreeCache().clearAll();
+  qec->_pinSubtrees = true;
+  absl::Cleanup resetPinSubtrees{[qec] {
+    qec->_pinSubtrees = false;
+    qec->getQueryTreeCache().clearAll();
+  }};
+  EXPECT_THAT(join->getResult()->idTableView(), matchesIdTable(expected));
 }
 
 TEST_P(JoinTestParametrized, joinTwoScans) {
