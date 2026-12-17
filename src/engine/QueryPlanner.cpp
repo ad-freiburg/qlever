@@ -2661,7 +2661,7 @@ std::optional<SubtreePlan> QueryPlanner::createSemiJoinWithSubstitute(
   // between (for example, the `SpatialJoin` for one more geometry of a clique
   // of geometric relations).
   const QueryExecutionTree* base = plan._qet.get();
-  while (true) {
+  for (;;) {
     const QueryExecutionTree* tree = base;
     if (std::dynamic_pointer_cast<const Sort>(tree->getRootOperation())) {
       tree = tree->getRootOperation()->getChildren().front();
