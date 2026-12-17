@@ -1940,6 +1940,13 @@ TEST(IndexImpl, criticalSettings) {
   EXPECT_THAT(qlever::checkCriticalSettings(
                   withSettings({{"iri-order", entry("newer", "old")}}), known),
               unsupportedValue("newer"));
+  EXPECT_THAT(qlever::checkCriticalSettings(
+                  withSettings(
+                      {{"iri-order", {{"value", 5}, {"legacy-value", "old"}}}}),
+                  known),
+              Optional(AllOf(
+                  HasSubstr("\"iri-order\" = 5"),
+                  HasSubstr("which this version of QLever does not support"))));
   EXPECT_EQ(qlever::checkCriticalSettings(newConfiguration, knownWithoutLegacy),
             std::nullopt);
   for (const auto& configuration :

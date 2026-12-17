@@ -151,8 +151,9 @@ inline nlohmann::json criticalSettingAsJson(const nlohmann::json& configuration,
   if (settingsIt != configuration.end()) {
     auto entryIt = settingsIt->find(setting.name_);
     if (entryIt != settingsIt->end()) {
-      auto valueIt = entryIt->find(CRITICAL_SETTING_VALUE_KEY);
-      return valueIt != entryIt->end() ? *valueIt : nlohmann::json{};
+      // NOTE: The entry has a value, otherwise it is malformed, which is
+      // checked before this function is called.
+      return entryIt->at(CRITICAL_SETTING_VALUE_KEY);
     }
   }
   return std::string{setting.legacyValue_};
