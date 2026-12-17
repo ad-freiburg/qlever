@@ -176,29 +176,53 @@ auto getFileSpecifications = [](const auto& filetype, auto& inputFile,
 // Helper to convert the JSON given for writing materialized views to a proper
 // `WriteMaterializedViews` vector.
 qlever::IndexBuilderConfig::WriteMaterializedViews parseMaterializedViewsJson(
-    std::string_view materializedViewsJson) {
+    std::string_view materializedViewsJson, bool materializeEntailmentViews) {
   qlever::IndexBuilderConfig::WriteMaterializedViews views;
-  if (!materializedViewsJson.empty()) {
-    AD_LOG_DEBUG << "Parsing materialized views configuration ..." << std::endl;
-    try {
-      auto viewsJson = nlohmann::json::parse(materializedViewsJson);
-      if (!viewsJson.is_object()) {
-        throw std::runtime_error(
-            "The --materialized-views option must be a JSON object "
-            "mapping view names to SPARQL queries.");
-      }
-      for (auto& [viewName, query] : viewsJson.items()) {
-        if (!query.is_string()) {
-          throw std::runtime_error(absl::StrCat(
-              "Query for materialized view '", viewName,
-              "' must be a string, but got type: ", jsonToTypeString(query)));
-        }
-        views.push_back({std::move(viewName), query.get<std::string>()});
-      }
-    } catch (const nlohmann::json::exception& e) {
-      throw std::runtime_error(
-          absl::StrCat("Failed to parse materialized views JSON: ", e.what()));
+  if (materializedViewsJson.empty()) {
+    if (materializeEntailmentViews) {
+      materializedViewsJson = "{}";
+    } else {
+      return views;
     }
+  }
+  AD_LOG_DEBUG << "Parsing materialized views configuration ..." << std::endl;
+  try {
+    auto viewsJson = nlohmann::json::parse(materializedViewsJson);
+    if (!viewsJson.is_object()) {
+      throw std::runtime_error(
+          "The --materialized-views option must be a JSON object "
+          "mapping view names to SPARQL queries.");
+    }
+    if (viewsJson.contains(ENTAILMENT_VIEW_RDFS9_SO) ||
+        viewsJson.contains(ENTAILMENT_VIEW_RDFS9_OS)) {
+      throw std::runtime_error(absl::StrCat(
+          "\"", ENTAILMENT_VIEW_RDFS9_SO, "\" and \"", ENTAILMENT_VIEW_RDFS9_OS,
+          "\" are names for internal views of QLever and can not "
+          "be used for view names in --materialized-views."));
+    }
+    // If enabled, add views that will be used for entailment rules
+    if (materializeEntailmentViews) {
+      viewsJson[std::string(ENTAILMENT_VIEW_RDFS9_SO)] =
+          "SELECT ?s ?o WHERE {?s "
+          "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>/<http://"
+          "www.w3.org/2000/01/rdf-schema#subClassOf>* ?o}";
+      viewsJson[std::string(ENTAILMENT_VIEW_RDFS9_OS)] =
+          "SELECT ?o ?s WHERE {?s "
+          "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>/<http://"
+          "www.w3.org/2000/01/rdf-schema#subClassOf>* ?o}";
+    }
+
+    for (auto& [viewName, query] : viewsJson.items()) {
+      if (!query.is_string()) {
+        throw std::runtime_error(absl::StrCat(
+            "Query for materialized view '", viewName,
+            "' must be a string, but got type: ", jsonToTypeString(query)));
+      }
+      views.push_back({std::move(viewName), query.get<std::string>()});
+    }
+  } catch (const nlohmann::json::exception& e) {
+    throw std::runtime_error(
+        absl::StrCat("Failed to parse materialized views JSON: ", e.what()));
   }
   return views;
 }
@@ -426,7 +450,10 @@ int main(int argc, char** argv) {
       "work in progress). The memory of the first pass grows "
       "linearly with this number, since each thread holds one batch of "
       "`num-triples-per-batch` triples with its partial vocabulary in RAM.");
-  add("entailment", "Materialize triples that follow from entailment rules.");
+  add("entailment",
+      "Materialize triples that follow from entailment rules, and create "
+      "materialized views that are required for entailment. If this is set, "
+      "the server will be able to incorporate entailed triples.");
 
   // Process command line arguments.
   po::variables_map optionsMap;
@@ -470,8 +497,9 @@ int main(int argc, char** argv) {
     }
     config.inputFiles_ = getFileSpecifications(filetype, inputFile,
                                                defaultGraphs, parseParallel);
-    config.writeMaterializedViews_ =
-        parseMaterializedViewsJson(materializedViewsJson);
+    config.materializeEntailment_ = optionsMap.count("entailment");
+    config.writeMaterializedViews_ = parseMaterializedViewsJson(
+        materializedViewsJson, config.materializeEntailment_);
     // Read the settings file, whatever its name (`ad_utility::fileToJson`
     // rejects every filename that does not end with `.json`).
     if (!settingsFile.empty()) {
@@ -487,7 +515,6 @@ int main(int argc, char** argv) {
     if (indexRowsPerBlock.has_value()) {
       config.indexRowsPerBlock_ = indexRowsPerBlock.value();
     }
-    config.materializeEntailment_ = optionsMap.count("entailment");
     config.validate();
     // For index building, let each permutation writer keep two blocks in flight
     // per thread of the global thread pool (whose size is only set to
