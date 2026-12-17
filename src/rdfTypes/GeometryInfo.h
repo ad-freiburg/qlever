@@ -94,9 +94,13 @@ struct BoundingBox {
   std::string asWkt() const;
   std::string asWkt(SourceCrsType crs) const;
 
-  // Extract the minimum or maximum coordinates
+  // Return the requested minimum or maximum coordinate of this bounding box
+  // projected to `crs` (NaN if `crs` is unsupported).
+  //
+  // NOTE: X is the first coordinate in `crs`, which is the latitude for WGS84
+  // (EPSG:4326).
   template <BoundingCoordinate RequestedCoordinate>
-  double getBoundingCoordinate() const;
+  double getBoundingCoordinate(SourceCrsType crs) const;
 };
 
 // The encoded bounding box is a pair of the bit encodings of the

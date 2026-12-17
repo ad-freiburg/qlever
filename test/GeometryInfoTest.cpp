@@ -541,21 +541,47 @@ TEST(GeometryInfoTest, BoundingBoxAndCentroidAsWKT) {
             "POINT(111319.490793 222684.208506)");
 }
 
-// ____________________________________________________________________________
+// Test that the bounding coordinates of a `BoundingBox` are returned in the
+// requested CRS.
 TEST(GeometryInfoTest, BoundingBoxGetBoundingCoordinate) {
   using enum ad_utility::BoundingCoordinate;
+  using util::geo::CRSType;
 
+  // Check all four bounding coordinates of `box` in the given `crs`.
+  auto expectCoordinates = [](const BoundingBox& box, CRSType crs, double minX,
+                              double minY, double maxX, double maxY,
+                              ad_utility::source_location l =
+                                  AD_CURRENT_SOURCE_LOC()) {
+    auto trace = generateLocationTrace(l);
+    SourceCrsType crsType{crs};
+    EXPECT_NEAR(box.getBoundingCoordinate<MIN_X>(crsType), minX, 0.0001);
+    EXPECT_NEAR(box.getBoundingCoordinate<MIN_Y>(crsType), minY, 0.0001);
+    EXPECT_NEAR(box.getBoundingCoordinate<MAX_X>(crsType), maxX, 0.0001);
+    EXPECT_NEAR(box.getBoundingCoordinate<MAX_Y>(crsType), maxY, 0.0001);
+  };
+
+  // Two bounding boxes, given by (latitude, longitude) of their corners.
   BoundingBox bb1{{2, 1}, {4, 3}};
-  EXPECT_NEAR(bb1.getBoundingCoordinate<MIN_X>(), 1, 0.0001);
-  EXPECT_NEAR(bb1.getBoundingCoordinate<MIN_Y>(), 2, 0.0001);
-  EXPECT_NEAR(bb1.getBoundingCoordinate<MAX_X>(), 3, 0.0001);
-  EXPECT_NEAR(bb1.getBoundingCoordinate<MAX_Y>(), 4, 0.0001);
-
   BoundingBox bb2{{-20, -5}, {-4, -3}};
-  EXPECT_NEAR(bb2.getBoundingCoordinate<MIN_X>(), -5, 0.0001);
-  EXPECT_NEAR(bb2.getBoundingCoordinate<MIN_Y>(), -20, 0.0001);
-  EXPECT_NEAR(bb2.getBoundingCoordinate<MAX_X>(), -3, 0.0001);
-  EXPECT_NEAR(bb2.getBoundingCoordinate<MAX_Y>(), -4, 0.0001);
+
+  // In CRS84, X is the longitude.
+  expectCoordinates(bb1, CRSType::CRS84, 1, 2, 3, 4);
+  expectCoordinates(bb2, CRSType::CRS84, -5, -20, -3, -4);
+
+  // In WGS84, X is the latitude.
+  expectCoordinates(bb1, CRSType::WGS84, 2, 1, 4, 3);
+  expectCoordinates(bb2, CRSType::WGS84, -20, -5, -4, -3);
+
+  // In Web Mercator, the coordinates are in meters.
+  expectCoordinates(bb1, CRSType::WEB_MERCATOR, 111319.49079, 222684.20851,
+                    333958.47238, 445640.10966);
+
+  // An unsupported CRS yields NaN.
+  SourceCrsType unsupported{CRSType::UNSUPPORTED};
+  EXPECT_TRUE(std::isnan(bb1.getBoundingCoordinate<MIN_X>(unsupported)));
+  EXPECT_TRUE(std::isnan(bb1.getBoundingCoordinate<MIN_Y>(unsupported)));
+  EXPECT_TRUE(std::isnan(bb1.getBoundingCoordinate<MAX_X>(unsupported)));
+  EXPECT_TRUE(std::isnan(bb1.getBoundingCoordinate<MAX_Y>(unsupported)));
 }
 
 // Test the IRI of each `GeometryType`.
