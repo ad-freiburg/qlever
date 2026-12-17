@@ -28,6 +28,7 @@
 #include "util/CancellationHandle.h"
 #include "util/Exception.h"
 #include "util/TransparentFunctors.h"
+#include "util/UninitializedAllocator.h"
 
 namespace ad_utility {
 
@@ -69,8 +70,10 @@ class AddCombinedRowToIdTable {
     size_t rowIndex_;
   };
 
-  // Store the indices of OPTIONAL inputs that have not yet been written.
-  std::vector<TargetIndexAndRowIndex> optionalIndexBuffer_;
+  // Store the indices of OPTIONAL inputs that have not yet been written. The
+  // allocator leaves new elements uninitialized, so `addOptionalRows` can grow
+  // the buffer with `resize` and then write each element only once.
+  UninitializedVector<TargetIndexAndRowIndex> optionalIndexBuffer_;
 
   // Identifies a row of a left input across calls to `setInput`.
   struct LeftRowId {
@@ -358,6 +361,37 @@ class AddCombinedRowToIdTable {
     ++nextIndex_;
     if (nextIndex_ >= bufferSize_) {
       flush();
+    }
+  }
+
+  // Same as calling `addOptionalRow` for each element of `rowIndicesA`, but
+  // faster. The rows are added in chunks, each of which ends at the next
+  // `flush` or at the last row.
+  //
+  // NOTE: The buffer grows only once per chunk, and the loop that writes the
+  // rows neither checks the capacity nor stores `nextIndex_`. With one call per
+  // row, the CPU has to wait for the store of `nextIndex_` from the previous
+  // call.
+  CPP_template(typename R)(requires sizedRangeOfUnsigned<R>)
+  void addOptionalRows(const R& rowIndicesA) {
+    AD_EXPENSIVE_CHECK(inputLeftAndRight_.has_value());
+    auto rowIndexA = ql::ranges::begin(rowIndicesA);
+    size_t remaining = ql::ranges::size(rowIndicesA);
+    while (remaining > 0) {
+      const size_t firstTarget = nextIndex_;
+      const size_t chunkSize = std::min(bufferSize_ - firstTarget, remaining);
+      const size_t oldSize = optionalIndexBuffer_.size();
+      optionalIndexBuffer_.resize(oldSize + chunkSize);
+      auto* out = optionalIndexBuffer_.data() + oldSize;
+      for (size_t i = 0; i < chunkSize; ++i, ++rowIndexA) {
+        out[i] = TargetIndexAndRowIndex{firstTarget + i,
+                                        static_cast<size_t>(*rowIndexA)};
+      }
+      nextIndex_ = firstTarget + chunkSize;
+      remaining -= chunkSize;
+      if (nextIndex_ >= bufferSize_) {
+        flush();
+      }
     }
   }
 
