@@ -87,14 +87,20 @@ auto makeEqualityFromLessThan(const LessThan& lessThan) {
   return [&lessThan](const auto& a, const auto& b) -> bool {
     using A = std::decay_t<decltype(a)>;
     using B = std::decay_t<decltype(b)>;
-    if constexpr (isLess<LessThan> && hasConsistentEquality<A, B>) {
-      return a == b;
-    } else if constexpr (isLexicographicLess<LessThan> &&
-                         areRowsWithConsistentEquality<A, B>()) {
-      return ql::ranges::equal(a, b);
-    } else {
-      return !lessThan(a, b) && !lessThan(b, a);
+    // NOTE: The nested `if constexpr` checks the traits only for the matching
+    // `lessThan`. For other comparators, `A` and `B` can be rows of an
+    // `IdTable`, for which `ql::hasAnyCompareThreeWayV` in C++17 instantiates
+    // itself recursively, which is a compile error.
+    if constexpr (isLess<LessThan>) {
+      if constexpr (hasConsistentEquality<A, B>) {
+        return a == b;
+      }
+    } else if constexpr (isLexicographicLess<LessThan>) {
+      if constexpr (areRowsWithConsistentEquality<A, B>()) {
+        return ql::ranges::equal(a, b);
+      }
     }
+    return !lessThan(a, b) && !lessThan(b, a);
   };
 }
 
