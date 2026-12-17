@@ -25,9 +25,7 @@ void addAllPairs(ad_utility::AddCombinedRowToIdTable& rowAdder,
                  size_t numLeftRows, size_t numRightRows) {
   auto leftRowIndices = ad_utility::integerRange(numLeftRows);
   if (numRightRows == 0) {
-    for (size_t leftRowIdx : leftRowIndices) {
-      rowAdder.addOptionalRow(leftRowIdx);
-    }
+    rowAdder.addOptionalRows(leftRowIndices);
   } else {
     // `addRows` adds the pairs of a left row consecutively and the left rows
     // in order.
@@ -79,7 +77,7 @@ OptionalJoinWithoutJoinColumns::OptionalJoinWithoutJoinColumns(
                     "The inputs of an `OptionalJoinWithoutJoinColumns` must "
                     "not share a variable");
   // The number of rows of a left block is read from its columns, see
-  // `computeResult`. The query planner never builds a join with a left input
+  // `joinInputs`. The query planner never builds a join with a left input
   // without columns, because the condition uses a variable of the left input.
   AD_CONTRACT_CHECK(left_->getResultWidth() > 0,
                     "The left input of an `OptionalJoinWithoutJoinColumns` "
@@ -115,7 +113,7 @@ size_t OptionalJoinWithoutJoinColumns::getResultWidth() const {
 qlm::vector<ColumnIndex> OptionalJoinWithoutJoinColumns::resultSortedOn()
     const {
   // The left columns come first and the left rows stay in order, see
-  // `computeResult`.
+  // `joinInputs`.
   return left_->resultSortedOn();
 }
 
@@ -205,12 +203,14 @@ Result::IdTableVocabPair OptionalJoinWithoutJoinColumns::joinInputs(
   // The rows that the `rowAdder` writes consist of the left columns followed
   // by the right columns, the condition is evaluated on these rows.
   //
-  // NOTE: `addAllPairs` adds the pairs of a left row consecutively and the
-  // left rows in order, so `OptionalJoinConditionFilterInOrder` writes the
-  // row with UNDEF of a left row without a match in place of its pairs, and
-  // the left rows stay in order. Besides the right input, the
-  // `AddCombinedRowToIdTable` stores at most `rowAdderBufferSize_` rows, and
-  // the filter at most one further row.
+  // NOTE 1: `addAllPairs` adds the pairs of a left row consecutively and the
+  // left rows in order, as `OptionalJoinConditionFilterInOrder` requires. It
+  // writes the row with UNDEF of a left row without a match in place of its
+  // pairs, so the left rows stay in order.
+  //
+  // NOTE 2: Besides the inputs and the result, only the pairs that are not
+  // filtered yet (at most `rowAdderBufferSize_`) and at most one left row (in
+  // the filter) are stored.
   rowAdder.setRowFilter(std::make_unique<OptionalJoinConditionFilterInOrder>(
       *getExecutionContext(), condition_, computeVariableToColumnMap(),
       cancellationHandle(), allocator()));
