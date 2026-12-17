@@ -16,6 +16,7 @@
 #include <cstddef>
 #include <optional>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 
 #include "global/Id.h"
@@ -68,6 +69,20 @@ class LabeledBlankNodes {
                      labeledBlankNodes::detail::LabelEqual>
       blankNodes_;
 
+  // Return the key with which `label` is looked up in `blankNodes_`.
+  auto makeLookupKey(std::string_view label) const {
+#if !defined(QLEVER_HAS_BOOST_UNORDERED_FLAT) && \
+    !defined(__cpp_lib_generic_unordered_lookup)
+    // Without heterogeneous lookup (added in C++20), the `std::unordered_map`
+    // can only look up a `key_type` (see `backports/unordered.h`), which needs
+    // the allocator.
+    return labeledBlankNodes::detail::Label{
+        qlm::string{label, qlm::Allocator<char>{blankNodes_.get_allocator()}}};
+#else
+    return label;
+#endif
+  }
+
  public:
   explicit LabeledBlankNodes(const qlm::Allocator<char>& allocator)
       : blankNodes_{allocator} {}
@@ -75,7 +90,7 @@ class LabeledBlankNodes {
   // Return the blank node for `key` and `label`, or `std::nullopt` if there is
   // none.
   std::optional<Id> getIfPresent(const Key& key, std::string_view label) const {
-    auto forLabel = blankNodes_.find(label);
+    auto forLabel = blankNodes_.find(makeLookupKey(label));
     if (forLabel == blankNodes_.end()) {
       return std::nullopt;
     }
@@ -90,7 +105,7 @@ class LabeledBlankNodes {
   // return the result of `makeBlankNode`.
   Id getOrCreate(const Key& key, std::string_view label,
                  absl::FunctionRef<Id()> makeBlankNode) {
-    auto forLabel = blankNodes_.find(label);
+    auto forLabel = blankNodes_.find(makeLookupKey(label));
     if (forLabel == blankNodes_.end()) {
       qlm::Allocator<char> allocator = blankNodes_.get_allocator();
       forLabel = blankNodes_
