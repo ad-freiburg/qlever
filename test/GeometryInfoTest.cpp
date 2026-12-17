@@ -880,6 +880,32 @@ TEST(GeometryInfoTest, WebMercProjection) {
   EXPECT_THAT(result1, utilBoxNear(b1));
 }
 
+// Test that the padded bounding box of a `GeometryInfo` in web mercator
+// contains the original bounding box (before rounding to `GeoPoint`s), also at
+// the 180th meridian and at the poles.
+TEST(GeometryInfoTest, PaddedBoundingBoxToInt32WebMerc) {
+  auto check = [](DPoint lowerLeft, DPoint upperRight) {
+    auto padded = ad_utility::detail::paddedBoundingBoxToInt32WebMerc(
+        BoundingBox{GeoPoint{lowerLeft.getY(), lowerLeft.getX()},
+                    GeoPoint{upperRight.getY(), upperRight.getX()}});
+    auto lowerLeftWebMerc = latLngToWebMerc(lowerLeft);
+    auto upperRightWebMerc = latLngToWebMerc(upperRight);
+    EXPECT_LE(padded.getLowerLeft().getX(), lowerLeftWebMerc.getX() * PREC);
+    EXPECT_LE(padded.getLowerLeft().getY(), lowerLeftWebMerc.getY() * PREC);
+    EXPECT_GE(padded.getUpperRight().getX(), upperRightWebMerc.getX() * PREC);
+    EXPECT_GE(padded.getUpperRight().getY(), upperRightWebMerc.getY() * PREC);
+  };
+
+  // A box in Freiburg with coordinates that are not exact `GeoPoint`s.
+  check({7.8350512, 48.0126734}, {7.8529871, 48.0155729});
+
+  // Boxes that touch the 180th meridian on either side and the poles.
+  check({179, 0}, {180, 1});
+  check({-180, -1}, {-179, 0});
+  check({0, -90}, {1, -89});
+  check({0, 89}, {1, 90});
+}
+
 // Test the number of geometries of each test literal, computed from the
 // literal and from its `GeometryInfo`.
 TEST(GeometryInfoTest, NumGeometries) {
