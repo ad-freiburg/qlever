@@ -409,6 +409,7 @@ class DeltaTriples {
   void rewriteLocalVocabEntriesAndBlankNodes(Triples& triples);
   FRIEND_TEST(DeltaTriplesTest, rewriteLocalVocabEntriesAndBlankNodes);
   FRIEND_TEST(DeltaTriplesTest, rewriteRemovesLocalVocabEntriesInVocab);
+  FRIEND_TEST(DeltaTriplesTest, insertManyNewBlankNodes);
 
   // The difference between two `LocatedTriplesState` snapshots, split into
   // inserted/deleted and internal/external triples.

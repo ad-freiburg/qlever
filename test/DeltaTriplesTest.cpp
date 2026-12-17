@@ -883,6 +883,43 @@ TEST_F(DeltaTriplesTest, rewriteRemovesLocalVocabEntriesInVocab) {
             std::nullopt);
 }
 
+// Test that triples whose order is broken by the rewrite of their blank nodes
+// can be inserted (the check that the triples are sorted must not run after the
+// rewrite).
+TEST_F(DeltaTriplesTest, insertManyNewBlankNodes) {
+  const IndexImpl& index = testQec->getIndex().getImpl();
+  LocalVocab localVocabOutside = makeLocalVocab();
+  auto templateTriple =
+      makeIdTriples(index, localVocabOutside, {"<a> <upp> <A>"}).at(0);
+  // The new blank nodes come from blocks of `blockSize_` blank nodes that are
+  // placed randomly, so with 10 blocks the rewrite keeps the order of the
+  // triples only with a probability of 1 / 10!.
+  constexpr size_t numBlankNodes =
+      10 * ad_utility::BlankNodeManager::blockSize_;
+  DeltaTriples::Triples triples;
+  for (size_t i = 0; i < numBlankNodes; ++i) {
+    auto& triple = triples.emplace_back(templateTriple);
+    triple.ids()[0] = Id::makeFromBlankNodeIndex(
+        BlankNodeIndex::make(index.getBlankNodeManager()->minIndex_ + i));
+  }
+  ASSERT_TRUE(ql::ranges::is_sorted(triples));
+
+  // The rewrite alone breaks the order.
+  {
+    DeltaTriples deltaTriples(testQec->getIndex());
+    auto rewritten = triples;
+    deltaTriples.rewriteLocalVocabEntriesAndBlankNodes(rewritten);
+    EXPECT_FALSE(ql::ranges::is_sorted(rewritten));
+  }
+
+  // Inserting the triples works nevertheless.
+  DeltaTriples deltaTriples(testQec->getIndex());
+  auto cancellationHandle =
+      std::make_shared<ad_utility::CancellationHandle<>>();
+  deltaTriples.insertTriples(cancellationHandle, std::move(triples));
+  EXPECT_EQ(deltaTriples.numInserted(), numBlankNodes);
+}
+
 // _____________________________________________________________________________
 TEST_F(DeltaTriplesTest, DeltaTriplesManager) {
   // Preparation.

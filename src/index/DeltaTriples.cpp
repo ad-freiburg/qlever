@@ -524,12 +524,15 @@ void DeltaTriples::modifyTriplesImpl(CancellationHandle cancellationHandle,
       return std::tie(state.triplesDeleted_, state.triplesInserted_);
     }
   }();
+  // Check that `triples` is sorted and without duplicates. This is checked
+  // before the rewrite below, which can break the order (the new blank nodes
+  // come from randomly placed blocks). The code after the rewrite doesn't need
+  // the order.
+  AD_EXPENSIVE_CHECK(ql::ranges::adjacent_find(
+                         triples, std::greater_equal<>{}) == triples.end());
   tracer.beginTrace("rewriteLocalVocabEntries");
   rewriteLocalVocabEntriesAndBlankNodes(triples);
   tracer.endTrace("rewriteLocalVocabEntries");
-  // Check that `triples` is sorted and without duplicates.
-  AD_EXPENSIVE_CHECK(ql::ranges::adjacent_find(
-                         triples, std::greater_equal<>{}) == triples.end());
   tracer.beginTrace("removeExistingTriples");
   ql::erase_if(triples, [&targetMap](const IdTriple<0>& triple) {
     return targetMap.contains(triple);
