@@ -121,7 +121,7 @@ class ThreadPool : public ad_utility::NoCopyNoMove {
       }
     } catch (...) {
       // Without this, the destructor of the `threads_` would wait forever.
-      stop();
+      ioContext_.stop();
       throw;
     }
   }
@@ -132,8 +132,7 @@ class ThreadPool : public ad_utility::NoCopyNoMove {
   // running handler might wait for one of them (see `util/WaitOnExecutor.h`),
   // and could then never continue, because asio only destroys the discarded
   // handlers (which would e.g. break the promise of a waited-for `std::future`)
-  // after all threads have finished. For the same reason, there is no public
-  // `stop()`.
+  // after all threads have finished. For the same reason, there is no `stop()`.
   ~ThreadPool() { join(); }
 
   executor_type get_executor();
@@ -192,11 +191,6 @@ class ThreadPool : public ad_utility::NoCopyNoMove {
   const std::string& name() const { return name_; }
 
  private:
-  // Don't start any more handlers. Return without waiting for the handlers that
-  // are currently running. This is only used if the constructor fails, see the
-  // destructor for why it is not public.
-  void stop() { ioContext_.stop(); }
-
   // See `qlever::PollableExecutor::poll_one`.
   size_t pollOne() {
     SetCurrent setCurrent{this};
