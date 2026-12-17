@@ -1096,6 +1096,12 @@ std::optional<Operation::TreeWithStreamedScan> JoinImpl::copyPathToStreamedScan(
   // the left child is small). A small left child is fully materialized by
   // `computeResult`, which ignores the filter.
   //
+  // TODO<RobinTF> Let a scan take several filters and only read the blocks
+  // that match all of them. Then the right child could get the filter if the
+  // left child has no scan for it (e.g. a lazy `Union`, as in `OPTIONAL { ?x ?p
+  // ?o . { ?x <a> ?y } UNION { ?x <b> ?z } }`), without losing the restriction
+  // by the left child.
+  //
   // If both children are scans, `computeResult` also restricts the left scan
   // by the right one. If the right scan is small, it is fully materialized and
   // restricts the left scan to the blocks of its few rows (see
