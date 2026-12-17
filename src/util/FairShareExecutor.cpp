@@ -171,9 +171,9 @@ void FairScheduler::postWorkerIfSlotIsFree(State& state) {
 }
 
 // _____________________________________________________________________________
-auto FairScheduler::State::popNextTaskOrRetireWorker(
-    const FairScheduler* scheduler) -> std::optional<ClientAndTask> {
-  auto next = popNextTask(scheduler);
+auto FairScheduler::State::popNextTaskOrRetireWorker()
+    -> std::optional<ClientAndTask> {
+  auto next = popNextTask();
   if (!next.has_value()) {
     // Retiring in the same critical section in which no task was found
     // guarantees that a task that is submitted later starts a new worker.
@@ -183,18 +183,16 @@ auto FairScheduler::State::popNextTaskOrRetireWorker(
 }
 
 // _____________________________________________________________________________
-void FairScheduler::State::chargeSuspendedTasks(
-    const FairScheduler* scheduler) {
-  HeldSlot::forEach(scheduler, [this](HeldSlot& slot) {
+void FairScheduler::State::chargeSuspendedTasks() {
+  HeldSlot::forEach(scheduler_, [this](HeldSlot& slot) {
     chargeRunTime(*static_cast<Client*>(slot.client()),
                   slot.takeUnchargedSeconds());
   });
 }
 
 // _____________________________________________________________________________
-auto FairScheduler::State::popNextTask(const FairScheduler* scheduler)
-    -> std::optional<ClientAndTask> {
-  chargeSuspendedTasks(scheduler);
+auto FairScheduler::State::popNextTask() -> std::optional<ClientAndTask> {
+  chargeSuspendedTasks();
   auto next = nextClassAndClient();
   if (!next.has_value()) {
     return std::nullopt;
@@ -228,7 +226,7 @@ void FairScheduler::State::chargeRunTime(Client& client, double seconds) {
 
 // _____________________________________________________________________________
 void FairScheduler::runWorker() {
-  auto next = state_.wlock()->popNextTaskOrRetireWorker(this);
+  auto next = state_.wlock()->popNextTaskOrRetireWorker();
   while (next.has_value()) {
     auto& [client, task] = next.value();
     auto [seconds, exception] = runAndDestroy(this, *client, std::move(task));
@@ -246,9 +244,9 @@ void FairScheduler::runWorker() {
       std::rethrow_exception(exception);
     }
     next = state_.withWriteLock(
-        [this, &client = client, seconds = seconds](State& state) {
+        [&client = client, seconds = seconds](State& state) {
           state.recordFinishedTask(*client, seconds);
-          return state.popNextTaskOrRetireWorker(this);
+          return state.popNextTaskOrRetireWorker();
         });
   }
 }
@@ -292,7 +290,7 @@ size_t FairScheduler::pollOne() {
     // sees these temporary values.
     HeldSlot::forEachLendable(
         this, [&numRunning](HeldSlot& slot) { --numRunning(slot); });
-    auto result = state.popNextTask(this);
+    auto result = state.popNextTask();
     HeldSlot::forEachLendable(
         this, [&numRunning](HeldSlot& slot) { ++numRunning(slot); });
     if (!result.has_value()) {

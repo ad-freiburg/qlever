@@ -171,6 +171,9 @@ class FairScheduler : public std::enable_shared_from_this<FairScheduler>,
 
   // The mutable state of the scheduler, which is protected by a single mutex.
   struct State {
+    // The scheduler to which this state belongs. It identifies the `HeldSlot`s
+    // of the scheduler's tasks.
+    const FairScheduler* scheduler_;
     // The number of workers that are posted to or running on the underlying
     // executor. Each of them occupies one of the `numSlots_` slots.
     size_t numWorkers_ = 0;
@@ -180,6 +183,8 @@ class FairScheduler : public std::enable_shared_from_this<FairScheduler>,
     // (see `ClassState::lastDispatchedClientTime_`). Used to place classes that
     // become active (see `submit`).
     double lastDispatchedClassTime_ = 0;
+
+    explicit State(const FairScheduler* scheduler) : scheduler_{scheduler} {}
 
     ClassState& classOf(FairShareClass fairShareClass) {
       return classes_[static_cast<size_t>(fairShareClass)];
@@ -196,26 +201,25 @@ class FairScheduler : public std::enable_shared_from_this<FairScheduler>,
     // has a queued task and runs fewer tasks than its `maxConcurrency_`.
     std::optional<ClassAndClient> nextClassAndClient();
 
-    // Charge the tasks of the `scheduler` that the calling thread currently
+    // Charge the tasks of the `scheduler_` that the calling thread currently
     // runs for their run time so far. These tasks are suspended, because the
     // thread is about to run another task on top of them (see
     // `FairScheduler::pollOne`), and they are only done after that task.
     // Without this, a task that has already run for a long time before it waits
     // would look as if it hadn't run at all, so its client would be preferred
     // for too long.
-    void chargeSuspendedTasks(const FairScheduler* scheduler);
+    void chargeSuspendedTasks();
 
-    // Pop the next task to run (of the client from `nextClassAndClient`) for
-    // the `scheduler`, and account it as running. Return
-    // `std::nullopt` if there is none. This first calls `chargeSuspendedTasks`,
-    // so that the choice is based on the actual run times.
-    std::optional<ClientAndTask> popNextTask(const FairScheduler* scheduler);
+    // Pop the next task to run (of the client from `nextClassAndClient`), and
+    // account it as running. Return `std::nullopt` if there is none. This first
+    // calls `chargeSuspendedTasks`, so that the choice is based on the actual
+    // run times.
+    std::optional<ClientAndTask> popNextTask();
 
     // Pop the next task to run for the calling worker, see `popNextTask`. If
     // there is none, retire the worker (which then has to return without
     // running another task), and return `std::nullopt`.
-    std::optional<ClientAndTask> popNextTaskOrRetireWorker(
-        const FairScheduler* scheduler);
+    std::optional<ClientAndTask> popNextTaskOrRetireWorker();
 
     // Charge the `client` and its class for `seconds` of run time.
     void chargeRunTime(Client& client, double seconds);
@@ -230,9 +234,7 @@ class FairScheduler : public std::enable_shared_from_this<FairScheduler>,
   // The poller of the `executor_`, or empty if it is not pollable.
   qlever::ContextPoller underlyingPoller_;
   size_t numSlots_;
-  // NOTE: `State` has to be passed explicitly, because for a nested class with
-  // default member initializers, `Synchronized` sees no default constructor.
-  ad_utility::Synchronized<State, std::mutex> state_{State{}};
+  ad_utility::Synchronized<State, std::mutex> state_{this};
 
  public:
   // The `executor` can be of any type that is convertible to

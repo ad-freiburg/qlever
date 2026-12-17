@@ -10,8 +10,10 @@
 #ifndef QLEVER_SRC_UTIL_HELDSLOT_H
 #define QLEVER_SRC_UTIL_HELDSLOT_H
 
+#include <type_traits>
 #include <utility>
 
+#include "backports/concepts.h"
 #include "util/NoCopyNoMove.h"
 #include "util/Timer.h"
 
@@ -52,11 +54,11 @@ namespace ad_utility {
 // of a client `Y` that has reached its own limit.
 //
 // An executor is identified by its address. That address must therefore stay
-// the same while any of its slots exist, so the executor must neither be copied
-// nor moved (derive it from `NoCopyNoMove`). It must also outlive all of its
-// slots, so that no other executor can get the same address in the meantime.
-// For example, each task of a `FairScheduler` runs in a worker that keeps the
-// scheduler alive.
+// the same while any of its slots exist, so the executor must not be movable
+// (derive it from `NoCopyNoMove`, the constructor of `HeldSlot` checks this).
+// It must also outlive all of its slots, so that no other executor can get the
+// same address in the meantime. For example, each task of a `FairScheduler`
+// runs in a worker that keeps the scheduler alive.
 class HeldSlot : public NoCopyNoMove {
  private:
   // The innermost slot that is held by the current thread. The slots form a
@@ -89,10 +91,17 @@ class HeldSlot : public NoCopyNoMove {
   HeldSlot* outer_;
 
  public:
-  explicit HeldSlot(const void* executor, void* client = nullptr)
-      : executor_{executor},
+  // The `executor` is passed as a typed pointer, so that it can be checked
+  // that its address is stable (see the class comment).
+  CPP_template(typename Executor)(requires(!std::is_void_v<Executor>))
+  explicit HeldSlot(const Executor* executor, void* client = nullptr)
+      : executor_{static_cast<const void*>(executor)},
         client_{client},
         outer_{std::exchange(innermost_, this)} {
+    static_assert(!std::is_move_constructible_v<Executor> &&
+                      !std::is_move_assignable_v<Executor>,
+                  "An executor that uses `HeldSlot`s is identified by its "
+                  "address, so it must not be movable (see `HeldSlot`)");
     if (outer_ != nullptr) {
       outer_->ownTime_.stop();
     }
