@@ -10,8 +10,6 @@
 #ifndef QLEVER_SRC_UTIL_HELDSLOT_H
 #define QLEVER_SRC_UTIL_HELDSLOT_H
 
-#include <atomic>
-#include <cstdint>
 #include <utility>
 
 #include "util/NoCopyNoMove.h"
@@ -52,31 +50,23 @@ namespace ad_utility {
 // which occupies the slot. For example, if `A` belongs to the client `X`, then
 // it can lend its slot to other tasks of `X`, but this doesn't help the tasks
 // of a client `Y` that has reached its own limit.
+//
+// An executor is identified by its address. That address must therefore stay
+// the same while any of its slots exist, so the executor must neither be copied
+// nor moved (derive it from `NoCopyNoMove`). It must also outlive all of its
+// slots, so that no other executor can get the same address in the meantime.
+// For example, each task of a `FairScheduler` runs in a worker that keeps the
+// scheduler alive.
 class HeldSlot : public NoCopyNoMove {
- public:
-  // A unique ID that identifies the executor to which a slot belongs. Each
-  // executor that uses `HeldSlot`s has to create one via `makeUnique`.
-  class ExecutorId {
-   private:
-    static inline std::atomic<uint64_t> next_ = 0;
-    uint64_t value_;
-    explicit ExecutorId(uint64_t value) : value_{value} {}
-
-   public:
-    static ExecutorId makeUnique() { return ExecutorId{next_++}; }
-    friend bool operator==(const ExecutorId& a, const ExecutorId& b) {
-      return a.value_ == b.value_;
-    }
-  };
-
  private:
   // The innermost slot that is held by the current thread. The slots form a
   // linked list, from the innermost to the outermost task (from `B` to `A` in
   // the example above).
   static inline thread_local HeldSlot* innermost_ = nullptr;
 
-  // The executor to which the slot belongs.
-  ExecutorId executor_;
+  // The executor to which the slot belongs. It is only used to identify the
+  // slot.
+  const void* executor_;
   // The client to which the slot belongs, or `nullptr` if the executor has no
   // clients. Its type is only known to the executor, which also uses this
   // pointer to access the client (see `FairScheduler::pollOne`). The client has
@@ -99,7 +89,7 @@ class HeldSlot : public NoCopyNoMove {
   HeldSlot* outer_;
 
  public:
-  explicit HeldSlot(ExecutorId executor, void* client = nullptr)
+  explicit HeldSlot(const void* executor, void* client = nullptr)
       : executor_{executor},
         client_{client},
         outer_{std::exchange(innermost_, this)} {
@@ -131,7 +121,7 @@ class HeldSlot : public NoCopyNoMove {
 
   // Return the innermost slot of the `client` of the `executor` that is held by
   // the current thread and that is not lent, or `nullptr` if there is none.
-  static HeldSlot* innermostLendable(ExecutorId executor, const void* client) {
+  static HeldSlot* innermostLendable(const void* executor, const void* client) {
     for (auto* slot = innermost_; slot != nullptr; slot = slot->outer_) {
       if (slot->isLendable(executor) && slot->client_ == client) {
         return slot;
@@ -143,7 +133,7 @@ class HeldSlot : public NoCopyNoMove {
   // Call `function(HeldSlot&)` for each slot of the `executor` that is held by
   // the current thread and that is not lent, starting with the innermost one.
   template <typename Function>
-  static void forEachLendable(ExecutorId executor, const Function& function) {
+  static void forEachLendable(const void* executor, const Function& function) {
     for (auto* slot = innermost_; slot != nullptr; slot = slot->outer_) {
       if (slot->isLendable(executor)) {
         function(*slot);
@@ -153,7 +143,7 @@ class HeldSlot : public NoCopyNoMove {
 
   // Like `forEachLendable`, but also include the slots that are lent.
   template <typename Function>
-  static void forEach(ExecutorId executor, const Function& function) {
+  static void forEach(const void* executor, const Function& function) {
     for (auto* slot = innermost_; slot != nullptr; slot = slot->outer_) {
       if (slot->executor_ == executor) {
         function(*slot);
@@ -186,7 +176,7 @@ class HeldSlot : public NoCopyNoMove {
 
  private:
   // Return true if this slot belongs to the `executor` and is not lent.
-  bool isLendable(ExecutorId executor) const {
+  bool isLendable(const void* executor) const {
     return executor_ == executor && !isLent_;
   }
 };

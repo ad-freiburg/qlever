@@ -15,6 +15,8 @@
 #define QLEVER_THREAD_NAMES_ARE_SUPPORTED
 #endif
 
+#include <absl/strings/str_cat.h>
+
 #include <array>
 #include <cstddef>
 #include <string>
@@ -42,9 +44,8 @@ inline constexpr size_t maxThreadNameLength = 15;
 inline std::string makeThreadName(std::string_view name,
                                   std::string_view suffix) {
   suffix = suffix.substr(0, maxThreadNameLength);
-  std::string result{name.substr(0, maxThreadNameLength - suffix.size())};
-  result.append(suffix);
-  return result;
+  return absl::StrCat(name.substr(0, maxThreadNameLength - suffix.size()),
+                      suffix);
 }
 
 // Set the name of the calling thread. Names that are longer than

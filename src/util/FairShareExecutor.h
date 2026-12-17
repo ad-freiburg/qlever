@@ -28,6 +28,7 @@
 #include "util/Exception.h"
 #include "util/Executor.h"
 #include "util/HeldSlot.h"
+#include "util/NoCopyNoMove.h"
 #include "util/PollableExecutor.h"
 #include "util/Synchronized.h"
 
@@ -89,7 +90,11 @@ QLEVER_ENUM_SIZE(FairShareClass, 2);
 // `qlever::ThreadPool`): their tasks may wait for other tasks via the helpers
 // in `util/WaitOnExecutor.h`, which run other tasks in the meantime (see
 // `pollOne`).
-class FairScheduler : public std::enable_shared_from_this<FairScheduler> {
+//
+// The scheduler is identified by its address in the `HeldSlot`s of its tasks,
+// so it can neither be copied nor moved.
+class FairScheduler : public std::enable_shared_from_this<FairScheduler>,
+                      public NoCopyNoMove {
  public:
   using Task = absl::AnyInvocable<void() &&>;
 
@@ -191,26 +196,26 @@ class FairScheduler : public std::enable_shared_from_this<FairScheduler> {
     // has a queued task and runs fewer tasks than its `maxConcurrency_`.
     std::optional<ClassAndClient> nextClassAndClient();
 
-    // Charge the tasks of the scheduler with the given `id` that the calling
-    // thread currently runs for their run time so far. These tasks are
-    // suspended, because the thread is about to run another task on top of them
-    // (see `FairScheduler::pollOne`), and they are only done after that task.
+    // Charge the tasks of the `scheduler` that the calling thread currently
+    // runs for their run time so far. These tasks are suspended, because the
+    // thread is about to run another task on top of them (see
+    // `FairScheduler::pollOne`), and they are only done after that task.
     // Without this, a task that has already run for a long time before it waits
     // would look as if it hadn't run at all, so its client would be preferred
     // for too long.
-    void chargeSuspendedTasks(HeldSlot::ExecutorId id);
+    void chargeSuspendedTasks(const FairScheduler* scheduler);
 
     // Pop the next task to run (of the client from `nextClassAndClient`) for
-    // the scheduler with the given `id`, and account it as running. Return
+    // the `scheduler`, and account it as running. Return
     // `std::nullopt` if there is none. This first calls `chargeSuspendedTasks`,
     // so that the choice is based on the actual run times.
-    std::optional<ClientAndTask> popNextTask(HeldSlot::ExecutorId id);
+    std::optional<ClientAndTask> popNextTask(const FairScheduler* scheduler);
 
     // Pop the next task to run for the calling worker, see `popNextTask`. If
     // there is none, retire the worker (which then has to return without
     // running another task), and return `std::nullopt`.
     std::optional<ClientAndTask> popNextTaskOrRetireWorker(
-        HeldSlot::ExecutorId id);
+        const FairScheduler* scheduler);
 
     // Charge the `client` and its class for `seconds` of run time.
     void chargeRunTime(Client& client, double seconds);
@@ -225,8 +230,6 @@ class FairScheduler : public std::enable_shared_from_this<FairScheduler> {
   // The poller of the `executor_`, or empty if it is not pollable.
   qlever::ContextPoller underlyingPoller_;
   size_t numSlots_;
-  // Identifies the `HeldSlot`s of the tasks of this scheduler.
-  HeldSlot::ExecutorId id_ = HeldSlot::ExecutorId::makeUnique();
   // NOTE: `State` has to be passed explicitly, because for a nested class with
   // default member initializers, `Synchronized` sees no default constructor.
   ad_utility::Synchronized<State, std::mutex> state_{State{}};
