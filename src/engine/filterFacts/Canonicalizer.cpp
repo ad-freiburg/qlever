@@ -79,7 +79,7 @@ void removeRedefinedTargets(const parsedQuery::GraphPatternOperation& operation,
 // Add the values of each variable of `values` without `UNDEF` in its column to
 // `defs`, and the variable to `alwaysBound`. If `defs` already has values for
 // the variable, keep only the values that are in both (the `VALUES` clauses
-// are joined).
+// are joined, with a hash set, so that this is linear in the number of values).
 void addValues(const parsedQuery::Values& values, Definitions& defs,
                ad_utility::HashSet<Variable>& alwaysBound) {
   const auto& [variables, rows] = values._inlineValues;
@@ -92,8 +92,10 @@ void addValues(const parsedQuery::Values& values, Definitions& defs,
     alwaysBound.insert(variables[i]);
     auto [it, isNew] = defs.constants_.try_emplace(variables[i], column);
     if (!isNew) {
-      ql::erase_if(it->second, [&column](const auto& value) {
-        return !ad_utility::contains(column, value);
+      ad_utility::HashSet<TripleComponent> inColumn(column.begin(),
+                                                    column.end());
+      ql::erase_if(it->second, [&inColumn](const auto& value) {
+        return !inColumn.contains(value);
       });
     }
   }
@@ -279,23 +281,22 @@ std::variant<DistanceComparison, LangEquals, Opaque> toCanonicalForm(
       resolve(*expression.children()[0], defs));
   auto numbers = getNumbers(*expression.children()[1], defs);
   if (!call.has_value() || !ad_utility::detail::isLengthUnit(call->unit_) ||
-      !numbers.has_value() || numbers->size() != 1) {
+      !numbers.has_value()) {
     return Opaque{};
   }
 
-  // Convert the number from the unit of the distance to meters.
+  // Convert the largest number from the unit of the distance to meters.
   //
   // NOTE: A number in meters is not converted to kilometers and back (which may
   // change it). For the other units, the conversion is exact only up to the
   // rounding of the conversion factor.
-  double number = numbers->front();
+  auto [min, max] = ql::ranges::minmax(numbers.value());
   double meters =
       call->unit_ == UnitOfMeasurement::METERS
-          ? number
-          : ad_utility::detail::valueInUnitToKilometer(number, call->unit_) *
-                1000;
+          ? max
+          : ad_utility::detail::valueInUnitToKilometer(max, call->unit_) * 1000;
   return DistanceComparison{Distance{call->left_, call->right_}, op.value(),
-                            meters};
+                            meters, min == max};
 }
 
 }  // namespace

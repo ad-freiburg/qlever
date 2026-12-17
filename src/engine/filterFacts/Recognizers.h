@@ -31,7 +31,10 @@ namespace filterFacts {
 struct DistanceBound {
   Distance distance_;
   double maxMeters_;
-  QL_DEFINE_DEFAULTED_EQUALITY_OPERATOR(DistanceBound, distance_, maxMeters_)
+  // True iff the fact holds exactly when its conjunct holds.
+  bool exact_ = true;
+  QL_DEFINE_DEFAULTED_EQUALITY_OPERATOR(DistanceBound, distance_, maxMeters_,
+                                        exact_)
 };
 
 // Recognize `distance(a, b) <= c` and `distance(a, b) < c` for a finite number
