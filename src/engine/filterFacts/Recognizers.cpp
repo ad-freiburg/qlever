@@ -71,4 +71,14 @@ std::optional<LangIn> recognizeLangIn(const Conjunct& conjunct) {
   return LangIn{langEquals->var_, std::move(langs), langEquals->exact_};
 }
 
+// _____________________________________________________________________________
+std::optional<GeoRelation> recognizeGeoRelation(const Conjunct& conjunct) {
+  const auto* relation = std::get_if<GeoRelation>(&conjunct.canonical_);
+  if (relation == nullptr ||
+      (!relation->a_.isVariable() && !relation->b_.isVariable())) {
+    return std::nullopt;
+  }
+  return *relation;
+}
+
 }  // namespace filterFacts

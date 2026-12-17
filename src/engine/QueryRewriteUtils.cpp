@@ -37,38 +37,24 @@ ResolvedGeoOperand resolveGeoOperand(
 
 }  // namespace
 
-// Try the three supported filter patterns in turn and directly build the
-// resulting `LibSpatialJoinConfig` together with the joined variables. Kept
-// as a separate function (as opposed to three loose `optional`s in the
-// caller that have to be kept in sync manually) so that the join type,
-// maximum distance, and DE-9IM filter pattern -- which depend on each other
-// -- can only leave this function bundled together in a single consistent
+// Return the configuration and the operands of a `SpatialJoin` that implements
+// the fact of `conjunct` (a `GeoRelation` or a `DistanceBound`), and
+// `std::nullopt` if `conjunct` has no such fact.
+//
+// NOTE: The join type, the maximum distance and the DE-9IM filter pattern
+// depend on each other, so they are returned together in a single consistent
 // `LibSpatialJoinConfig`.
 static std::optional<
     std::pair<LibSpatialJoinConfig, sparqlExpression::GeoFunctionCall>>
-getSpatialJoinConfigForFilter(
-    const sparqlExpression::SparqlExpressionPimpl& filter) {
-  const auto& filterBody = *filter.getPimpl();
-
-  // The filter body directly is an optimizable `geof:sf...` function.
-  if (auto call = getGeoFunctionExpressionParameters(filterBody)) {
-    return std::pair{LibSpatialJoinConfig{call.value().function_},
-                     std::move(call).value()};
+getSpatialJoinConfig(const filterFacts::Conjunct& conjunct) {
+  if (auto relation = filterFacts::recognizeGeoRelation(conjunct)) {
+    return std::pair{LibSpatialJoinConfig{relation->function_, std::nullopt,
+                                          relation->pattern_},
+                     sparqlExpression::GeoFunctionCall{
+                         relation->function_, std::move(relation->a_),
+                         std::move(relation->b_)}};
   }
-  // The filter body is a `geof:relate` call with an explicit DE-9IM filter
-  // pattern.
-  if (auto call = getDe9imRelationExpressionParameters(filterBody)) {
-    LibSpatialJoinConfig config{call.value().function_, std::nullopt,
-                                call.value().pattern_};
-    return std::pair{std::move(config), std::move(call).value()};
-  }
-  // The filter body bounds the distance between two geometries (see
-  // `filterFacts::recognizeDistanceBound`).
-  auto conjuncts = filterFacts::canonicalize(filter);
-  if (conjuncts.size() != 1) {
-    return std::nullopt;
-  }
-  if (auto bound = filterFacts::recognizeDistanceBound(conjuncts[0])) {
+  if (auto bound = filterFacts::recognizeDistanceBound(conjunct)) {
     using enum SpatialJoinType::Enum;
     return std::pair{
         LibSpatialJoinConfig{WITHIN_DIST, bound->maxMeters_, std::nullopt},
@@ -83,22 +69,20 @@ getSpatialJoinConfigForFilter(
 std::shared_ptr<SpatialJoin> rewriteFilterToSpatialJoin(
     const SparqlFilter& filter, QueryExecutionContext* qec,
     absl::FunctionRef<Variable()> generateUniqueVarName) {
-  // Currently, we can only optimize GeoSPARQL filters.
-  auto configAndCall = getSpatialJoinConfigForFilter(filter.expression_);
+  // Only a FILTER whose single conjunct is a fact can be rewritten.
+  auto conjuncts = filterFacts::canonicalize(filter.expression_);
+  if (conjuncts.size() != 1) {
+    return nullptr;
+  }
+  auto configAndCall = getSpatialJoinConfig(conjuncts[0]);
   if (!configAndCall.has_value()) {
     return nullptr;
   }
   auto& [config, call] = configAndCall.value();
 
-  // If neither side is a variable, rewriting is not possible.
-  bool leftIsVar = call.left_.isVariable();
-  bool rightIsVar = call.right_.isVariable();
-  if (!leftIsVar && !rightIsVar) {
-    return nullptr;
-  }
-
-  if (leftIsVar && rightIsVar &&
-      call.left_.getVariable() == call.right_.getVariable()) {
+  // Report the same variable on both sides as an error (each fact has a
+  // variable on at least one side).
+  if (call.left_ == call.right_) {
     // TODO<ullingerc> As soon as we have a baseline implementation of
     // `WktGeometricRelation`, replace this `throw` by `return nullptr;`.
     throw std::runtime_error(
@@ -124,7 +108,7 @@ void splitFiltersWithFacts(qlm::vector<SparqlFilter>& filters) {
   for (auto& filter : filters) {
     auto conjuncts = filterFacts::canonicalize(filter.expression_);
     bool hasFact = ql::ranges::any_of(conjuncts, [](const auto& conjunct) {
-      return filterFacts::recognizeDistanceBound(conjunct).has_value();
+      return getSpatialJoinConfig(conjunct).has_value();
     });
 
     // Split the FILTER only if one of its conjuncts is a fact.

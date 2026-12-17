@@ -261,12 +261,24 @@ std::optional<LangEquals> toLangEquals(const SparqlExpression& expression,
 
 // Return the canonical form of a single conjunct: `distance < number` and
 // `distance <= number` become a `DistanceComparison`, a comparison of
-// `LANG(?x)` with constants becomes a `LangEquals`, everything else is
-// `Opaque`.
-std::variant<DistanceComparison, LangEquals, Opaque> toCanonicalForm(
-    const SparqlExpression& expression, const Definitions& defs) {
+// `LANG(?x)` with constants becomes a `LangEquals`, a relation between two
+// geometries becomes a `GeoRelation`, everything else is `Opaque`.
+std::variant<DistanceComparison, LangEquals, GeoRelation, Opaque>
+toCanonicalForm(const SparqlExpression& expression, const Definitions& defs) {
   if (auto langEquals = toLangEquals(expression, defs)) {
     return std::move(langEquals).value();
+  }
+
+  // Match a relation `geof:sf...(a, b)` or `geof:relate(a, b, pattern)`.
+  if (auto call =
+          sparqlExpression::getGeoFunctionExpressionParameters(expression)) {
+    return GeoRelation{call->function_, std::move(call->left_),
+                       std::move(call->right_), std::nullopt};
+  }
+  if (auto call =
+          sparqlExpression::getDe9imRelationExpressionParameters(expression)) {
+    return GeoRelation{call->function_, std::move(call->left_),
+                       std::move(call->right_), call->pattern_};
   }
 
   // Match `distance op number` for a distance in a unit of length, return
