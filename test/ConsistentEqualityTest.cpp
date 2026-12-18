@@ -12,15 +12,21 @@
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <typeinfo>
 #include <utility>
 #include <vector>
 
 #include "backports/three_way_comparison.h"
 #include "engine/idTable/IdTable.h"
 #include "util/ConsistentEquality.h"
+#include "util/ConstexprUtils.h"
+#include "util/GTestHelpers.h"
+#include "util/TypeIdentity.h"
 
 using ad_utility::areRowsWithConsistentEquality;
+using ad_utility::forEachTypeInTemplateTypeWithTI;
 using ad_utility::hasConsistentEquality;
+using ad_utility::use_type_identity::ti;
 
 namespace {
 enum class Color { Red, Green };
@@ -38,167 +44,155 @@ struct ValueWithOrdering {
 };
 using Strong = ValueWithOrdering<ql::strong_ordering>;
 using Weak = ValueWithOrdering<ql::weak_ordering>;
+
+// A value with only `<` and `==`, which may not be consistent, for example for
+// a case-insensitive `<`.
+struct OnlyLess {
+  int value_;
+  friend bool operator<(const OnlyLess& a, const OnlyLess& b) {
+    return a.value_ < b.value_;
+  }
+  friend bool operator==(const OnlyLess& a, const OnlyLess& b) {
+    return a.value_ == b.value_;
+  }
+};
+
+// The `IdRef`s that a column of an `IdTable` yields.
+using IdRef = std::decay_t<
+    ql::ranges::range_reference_t<ql::ranges::range_reference_t<IdTable&>>>;
+using ConstIdRef = std::decay_t<ql::ranges::range_reference_t<
+    ql::ranges::range_reference_t<const IdTable&>>>;
+
+// A value with a strong `compareThreeWay` and `<`, but without `==`.
+struct NoEqual {
+  int value_;
+  ql::strong_ordering compareThreeWay(const NoEqual& other) const {
+    return ql::compareThreeWay(value_, other.value_);
+  }
+  QL_DEFINE_CUSTOM_THREEWAY_OPERATOR_LOCAL(NoEqual)
+};
+
+// A value whose `compareThreeWay`, `<`, and `==` accept any type, like those of
+// `Id`.
+struct AnyCompare {
+  int value_;
+  template <typename T>
+  ql::strong_ordering compareThreeWay(const T& other) const {
+    return ql::compareThreeWay(value_, other.value_);
+  }
+  template <typename T>
+  bool operator<(const T& other) const {
+    return compareThreeWay(other) < 0;
+  }
+  template <typename T>
+  bool operator==(const T& other) const {
+    return value_ == other.value_;
+  }
+};
+
+// A value with an own `<` with an `AnyCompare`, which is not consistent with
+// the `compareThreeWay` of `AnyCompare`.
+struct OwnLess {
+  int value_;
+  friend bool operator<(const OwnLess& a, const AnyCompare& b) {
+    return a.value_ > b.value_;
+  }
+};
+
+// Groups of types, such that `hasConsistentEquality` must be true for two
+// types of the same group, because `<` and `==` on them are consistent, and
+// false for two types of different groups, which are not comparable with `<`.
+using ComparableGroups = std::tuple<
+    // Scalars.
+    std::tuple<char, unsigned char, short, int, long>,
+    std::tuple<int*, const int*>, std::tuple<long*>, std::tuple<Color>,
+    std::tuple<Shape>,
+    // `Id`s and other types with a `compareThreeWay`.
+    std::tuple<Id, IdRef, ConstIdRef>, std::tuple<Strong>,
+    // Containers, also nested and of the same template with other elements or
+    // another size.
+    std::tuple<std::string, std::string_view>, std::tuple<std::wstring>,
+    std::tuple<std::vector<int>>, std::tuple<std::vector<long>>,
+    std::tuple<std::vector<std::vector<int>>>, std::tuple<std::vector<Id>>,
+    std::tuple<std::array<Id, 2>>, std::tuple<std::array<Id, 3>>,
+    std::tuple<std::deque<int>>,
+    std::tuple<std::vector<std::tuple<Strong, std::string>>>,
+    // Pairs and tuples, also nested, empty, and of other sizes.
+    std::tuple<std::pair<int, Id>>,
+    std::tuple<std::tuple<int, Strong>, std::tuple<long, Strong>>,
+    std::tuple<std::tuple<int, std::pair<Id, Strong>>>,
+    std::tuple<std::tuple<>>, std::tuple<std::tuple<int>>>;
+
+// Types for which `hasConsistentEquality` must be false with any type, because
+// `<` and `==` on them are not consistent (`NaN`, `Weak`), it is unknown
+// whether they are (`OnlyLess`), the built-in `<` is no total order (pointers
+// to functions), or they have no `<` (`int Strong::*`) or no `==` (`NoEqual`),
+// also inside containers, pairs, and tuples.
+using Inconsistent =
+    std::tuple<double, float, void (*)(), int Strong::*, Weak, OnlyLess,
+               NoEqual, std::vector<NoEqual>, std::pair<int, NoEqual>,
+               std::vector<OnlyLess>, std::optional<double>,
+               std::vector<double>, std::array<Weak, 1>, std::pair<int, double>,
+               std::pair<int, Weak>, std::tuple<int, std::pair<Id, double>>>;
+
+// Check `hasConsistentEquality<X, Y>` for each `X` of the tuple `Xs` and each
+// `Y` of the tuple `Ys`.
+template <typename Xs, typename Ys>
+void expectForAllPairs(
+    bool expected, ad_utility::source_location l = AD_CURRENT_SOURCE_LOC()) {
+  auto trace = generateLocationTrace(l);
+  forEachTypeInTemplateTypeWithTI(ti<Xs>, [expected](auto x) {
+    forEachTypeInTemplateTypeWithTI(ti<Ys>, [expected](auto y) {
+      using X = typename decltype(x)::type;
+      using Y = typename decltype(y)::type;
+      EXPECT_EQ((hasConsistentEquality<X, Y>), expected)
+          << typeid(X).name() << " and " << typeid(Y).name();
+    });
+  });
+}
 }  // namespace
 
-// Test that `hasConsistentEquality` is true for types with a strong ordering
-// (`Id`s, also with the references into an `IdTable`, integers, enums,
-// pointers, strings, and containers, pairs, and tuples of them, and in C++20
-// also optionals and `std::string` with `const char*`), and false for floating
-// points, containers, pairs, and tuples with a floating point, and types
-// without `<`.
+// Test that `hasConsistentEquality` is true for all pairs of types of the same
+// group of `ComparableGroups`, and false for all pairs of different groups and
+// all pairs with a type of `Inconsistent`, in both directions.
 //
-// NOTE: The checks run at runtime and not in a `static_assert`, because the
-// coverage tool does not count a call at compile time.
-TEST(ConsistentEquality, hasConsistentEquality) {
-  using Ref =
-      ql::ranges::range_reference_t<ql::ranges::range_reference_t<IdTable&>>;
-  EXPECT_TRUE((hasConsistentEquality<Id, Id>));
-  EXPECT_TRUE((hasConsistentEquality<Id, std::decay_t<Ref>>));
-  EXPECT_TRUE((hasConsistentEquality<std::decay_t<Ref>, Id>));
-  using ConstRef = ql::ranges::range_reference_t<
-      ql::ranges::range_reference_t<const IdTable&>>;
-  EXPECT_TRUE((hasConsistentEquality<std::decay_t<ConstRef>, Id>));
-  EXPECT_TRUE((hasConsistentEquality<Id, std::decay_t<ConstRef>>));
-  EXPECT_TRUE((hasConsistentEquality<int, int>));
-  EXPECT_TRUE((hasConsistentEquality<int, long>));
-  EXPECT_TRUE((hasConsistentEquality<Color, Color>));
-  EXPECT_TRUE((hasConsistentEquality<const int*, const int*>));
-  EXPECT_TRUE((hasConsistentEquality<std::string, std::string>));
-  EXPECT_TRUE((hasConsistentEquality<std::wstring, std::wstring>));
-  EXPECT_TRUE((hasConsistentEquality<std::string, std::string_view>));
-  EXPECT_TRUE((hasConsistentEquality<std::vector<std::vector<int>>,
-                                     std::vector<std::vector<int>>>));
-  EXPECT_TRUE((hasConsistentEquality<std::deque<int>, std::deque<int>>));
-  EXPECT_TRUE((hasConsistentEquality<std::array<Id, 2>, std::array<Id, 2>>));
-  EXPECT_TRUE((hasConsistentEquality<std::pair<int, std::string>,
-                                     std::pair<int, std::string>>));
-  EXPECT_TRUE(
-      (hasConsistentEquality<std::tuple<int, Id>, std::tuple<int, Id>>));
-  EXPECT_TRUE((hasConsistentEquality<std::vector<std::pair<int, Id>>,
-                                     std::vector<std::pair<int, Id>>>));
-#ifndef QLEVER_CPP_17
-  // In C++17, these are compared via `lessThan`.
-  EXPECT_TRUE((hasConsistentEquality<std::optional<int>, std::optional<int>>));
-  EXPECT_TRUE((hasConsistentEquality<std::string, const char*>));
-#endif
-  EXPECT_FALSE((hasConsistentEquality<double, double>));
-  EXPECT_FALSE((hasConsistentEquality<int, double>));
-  EXPECT_FALSE(
-      (hasConsistentEquality<std::pair<int, double>, std::pair<int, double>>));
-  EXPECT_FALSE(
-      (hasConsistentEquality<std::optional<double>, std::optional<double>>));
-  EXPECT_FALSE(
-      (hasConsistentEquality<std::vector<double>, std::vector<double>>));
-  EXPECT_FALSE((hasConsistentEquality<std::tuple<int, std::pair<Id, double>>,
-                                      std::tuple<int, std::pair<Id, double>>>));
-  EXPECT_FALSE((hasConsistentEquality<std::vector<double>, Id>));
-  EXPECT_FALSE((hasConsistentEquality<std::nullptr_t, std::nullptr_t>));
+// NOTE: Consistent pairs that the check may not recognize, for example an
+// `int` and an `unsigned` in C++20, are in no group, because both results are
+// correct for them.
+TEST(ConsistentEquality, hasConsistentEqualityForAllPairs) {
+  size_t i = 0;
+  forEachTypeInTemplateTypeWithTI(ti<ComparableGroups>, [&i](auto group1) {
+    using Group1 = typename decltype(group1)::type;
+    size_t j = 0;
+    forEachTypeInTemplateTypeWithTI(ti<ComparableGroups>, [&](auto group2) {
+      using Group2 = typename decltype(group2)::type;
+      expectForAllPairs<Group1, Group2>(i == j);
+      ++j;
+    });
+    expectForAllPairs<Group1, Inconsistent>(false);
+    expectForAllPairs<Inconsistent, Group1>(false);
+    ++i;
+  });
+  expectForAllPairs<Inconsistent, Inconsistent>(false);
 }
 
-// Test that `hasConsistentEquality` covers each kind of type, also nested and
-// mixed: scalars, types with a `compareThreeWay`, containers, pairs, and
-// tuples.
-TEST(ConsistentEquality, hasConsistentEqualityForAllKindsOfTypes) {
-  // Scalars, and types with a `compareThreeWay`, also mixed.
-  EXPECT_TRUE((hasConsistentEquality<char, char>));
-  EXPECT_TRUE((hasConsistentEquality<bool, bool>));
-  EXPECT_TRUE((hasConsistentEquality<int*, const int*>));
-  EXPECT_TRUE((hasConsistentEquality<Strong, Strong>));
-  EXPECT_FALSE((hasConsistentEquality<Weak, Weak>));
-  EXPECT_FALSE((hasConsistentEquality<Strong, int>));
-  // Mixed scalars, in both directions: integers of different types and
-  // pointers with the same pointee (up to `const` and `void`) are comparable.
-  EXPECT_TRUE((hasConsistentEquality<int, long>));
-  EXPECT_TRUE((hasConsistentEquality<long, int>));
-  EXPECT_TRUE((hasConsistentEquality<char, int>));
-  EXPECT_TRUE((hasConsistentEquality<int, char>));
-  EXPECT_TRUE((hasConsistentEquality<const int*, int*>));
+// Test that `hasConsistentEquality` is correct for the types that do not fit
+// into the groups of `ComparableGroups`, because they are comparable with
+// types from several groups.
+TEST(ConsistentEquality, hasConsistentEqualityOutsideOfTheGroups) {
+  // `void*` is comparable with any pointer to an object.
+  EXPECT_TRUE((hasConsistentEquality<void*, void*>));
   EXPECT_TRUE((hasConsistentEquality<void*, int*>));
-  EXPECT_TRUE((hasConsistentEquality<int*, void*>));
-  // C++20 rejects `<=>` on integers of different signedness and on a `bool`
-  // with an integer, while in C++17, `<` and `==` on them are consistent.
-#ifndef QLEVER_CPP_17
-  constexpr bool mixedIntegersAreConsistent = false;
-#else
-  constexpr bool mixedIntegersAreConsistent = true;
-#endif
-  EXPECT_EQ((hasConsistentEquality<int, unsigned>), mixedIntegersAreConsistent);
-  EXPECT_EQ((hasConsistentEquality<unsigned, int>), mixedIntegersAreConsistent);
-  EXPECT_EQ((hasConsistentEquality<bool, int>), mixedIntegersAreConsistent);
-  EXPECT_EQ((hasConsistentEquality<int, bool>), mixedIntegersAreConsistent);
-
-  // Scalars for which `<` does not compile or is not a total order, in both
-  // directions.
-  EXPECT_FALSE((hasConsistentEquality<int*, long>));
-  EXPECT_FALSE((hasConsistentEquality<long, int*>));
-  EXPECT_FALSE((hasConsistentEquality<int*, long*>));
-  EXPECT_FALSE((hasConsistentEquality<long*, int*>));
-  EXPECT_FALSE((hasConsistentEquality<int*, double>));
-  EXPECT_FALSE((hasConsistentEquality<double, int*>));
+  EXPECT_TRUE((hasConsistentEquality<long*, void*>));
+  EXPECT_FALSE((hasConsistentEquality<void*, long>));
+  // `nullptr` has no `<`, also not with a pointer.
+  EXPECT_FALSE((hasConsistentEquality<std::nullptr_t, std::nullptr_t>));
   EXPECT_FALSE((hasConsistentEquality<int*, std::nullptr_t>));
   EXPECT_FALSE((hasConsistentEquality<std::nullptr_t, int*>));
-  EXPECT_FALSE((hasConsistentEquality<std::nullptr_t, std::nullptr_t>));
-  EXPECT_FALSE((hasConsistentEquality<int Strong::*, int Strong::*>));
-  EXPECT_FALSE((hasConsistentEquality<Color, int>));
-  EXPECT_FALSE((hasConsistentEquality<int, Color>));
-  EXPECT_FALSE((hasConsistentEquality<Color, Shape>));
-  EXPECT_FALSE((hasConsistentEquality<Shape, Color>));
-  EXPECT_FALSE((hasConsistentEquality<int, double>));
-  EXPECT_FALSE((hasConsistentEquality<double, int>));
-  EXPECT_FALSE((hasConsistentEquality<float, double>));
-
-  // An `Id` or a type with a `compareThreeWay` together with a type that is
-  // not comparable with it, with the `Id` on the left and on the right.
-  EXPECT_FALSE((hasConsistentEquality<Id, double>));
-  EXPECT_FALSE((hasConsistentEquality<double, Id>));
-  EXPECT_FALSE((hasConsistentEquality<Id, int>));
-  EXPECT_FALSE((hasConsistentEquality<int, Id>));
-  EXPECT_FALSE((hasConsistentEquality<Id, int*>));
-  EXPECT_FALSE((hasConsistentEquality<int*, Id>));
-  EXPECT_FALSE((hasConsistentEquality<Id, Color>));
-  EXPECT_FALSE((hasConsistentEquality<Color, Id>));
-  EXPECT_FALSE((hasConsistentEquality<Id, std::string>));
-  EXPECT_FALSE((hasConsistentEquality<std::string, Id>));
-  EXPECT_FALSE((hasConsistentEquality<Id, Strong>));
-  EXPECT_FALSE((hasConsistentEquality<Strong, Id>));
-  EXPECT_FALSE((hasConsistentEquality<Id, std::vector<Id>>));
-  EXPECT_FALSE((hasConsistentEquality<std::vector<Id>, Id>));
-  EXPECT_FALSE((hasConsistentEquality<Strong, int>));
-  EXPECT_FALSE((hasConsistentEquality<int, Strong>));
-  EXPECT_FALSE((hasConsistentEquality<Strong, Weak>));
-  EXPECT_FALSE((hasConsistentEquality<Weak, Strong>));
-  // The same inside containers and pairs.
-  EXPECT_FALSE((hasConsistentEquality<std::vector<Id>, std::vector<double>>));
-  EXPECT_FALSE((hasConsistentEquality<std::vector<double>, std::vector<Id>>));
-  EXPECT_FALSE((hasConsistentEquality<std::vector<int*>, std::vector<long>>));
-  EXPECT_FALSE(
-      (hasConsistentEquality<std::pair<Id, int>, std::pair<double, int>>));
-  EXPECT_FALSE(
-      (hasConsistentEquality<std::pair<double, int>, std::pair<Id, int>>));
-  EXPECT_FALSE(
-      (hasConsistentEquality<std::tuple<int, Id>, std::tuple<int, int>>));
-  EXPECT_FALSE(
-      (hasConsistentEquality<std::tuple<int, int>, std::tuple<int, Id>>));
-
-  // Containers, also nested and with a single element on one side.
-  EXPECT_TRUE(
-      (hasConsistentEquality<std::vector<Strong>, std::vector<Strong>>));
-  EXPECT_FALSE(
-      (hasConsistentEquality<std::array<Weak, 1>, std::array<Weak, 1>>));
-  EXPECT_TRUE(
-      (hasConsistentEquality<std::vector<std::tuple<Strong, std::string>>,
-                             std::vector<std::tuple<Strong, std::string>>>));
-  EXPECT_FALSE((hasConsistentEquality<std::vector<int>, int>));
-  EXPECT_FALSE((hasConsistentEquality<int, std::vector<int>>));
-  // Pairs and tuples, also empty, of different element types, of different
-  // sizes, and mixed with a container.
-  EXPECT_TRUE((hasConsistentEquality<std::tuple<>, std::tuple<>>));
-  EXPECT_TRUE(
-      (hasConsistentEquality<std::tuple<int, Id>, std::tuple<long, Id>>));
-  EXPECT_FALSE((hasConsistentEquality<std::tuple<int, int>, std::tuple<int>>));
-  EXPECT_FALSE(
-      (hasConsistentEquality<std::pair<int, Weak>, std::pair<int, Weak>>));
-  EXPECT_FALSE((hasConsistentEquality<std::vector<int>, std::pair<int, int>>));
+  // `a < b` calls the `compareThreeWay` of `AnyCompare`, but `b < a` calls the
+  // own `<` of `OwnLess`.
+  EXPECT_FALSE((hasConsistentEquality<AnyCompare, OwnLess>));
+  EXPECT_FALSE((hasConsistentEquality<OwnLess, AnyCompare>));
 }
 
 // Test that `areRowsWithConsistentEquality` is true for ranges of elements with

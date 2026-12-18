@@ -26,11 +26,21 @@
 
 namespace ad_utility {
 
-// True iff `a == b` is the same as `!(a < b) && !(b < a)` for an `a` of type
-// `A` and a `b` of type `B`. This holds if `a <=> b` is a `strong_ordering`,
-// for example for integers, strings, `Id`s, and pairs of them, but not if it is
+// True only if `a == b` compiles and is the same as `!(a < b) && !(b < a)` for
+// each `a` of type `A` and each `b` of type `B`, so that `a == b` can replace
+// the two calls of `<`. This holds if `a <=> b` is a `strong_ordering`, for
+// example for integers, strings, `Id`s, and pairs of them, but not if it is
 // only a `partial_ordering`, for example for floating points and pairs with a
-// floating point (`NaN` is neither smaller, greater, nor equal).
+// floating point (`NaN` is neither smaller, greater, nor equal). For types
+// that are not comparable with `<` and `==`, it is false.
+//
+// NOTE: A false only costs the faster `==`, so the check may be false for
+// consistent types that it does not recognize, for example in C++20 for an
+// `int` and an `unsigned` (`<=>` is ill-formed), and in C++17 for a
+// `std::string` and a `const char*` or for a `std::optional<int>`.
+//
+// NOTE: For a type with a `<=>` or a `compareThreeWay`, the check relies on
+// `<` and `==` being defined by it, as with the comparison macros of QLever.
 //
 // NOTE: This checks the result of `<=>` and not
 // `std::three_way_comparable_with`, because the latter also requires a
@@ -42,9 +52,32 @@ namespace ad_utility {
 template <typename A, typename B>
 constexpr bool hasConsistentEquality = requires(const A& a, const B& b) {
   { a <=> b } -> std::same_as<std::strong_ordering>;
+  { a == b } -> std::convertible_to<bool>;
 };
+
 #else
 namespace detail {
+// True iff `a < b`, `b < a`, and `a == b` compile for an `A` and a `B`. This is
+// not the case, for example, for an `Id` and a `double`, an `int*` and a
+// `long`, an `enum class` and an `int`, a `std::vector<int>` and a
+// `std::deque<int>`, or a type without `==`.
+template <typename A, typename B>
+CPP_requires(comparableRequires,
+             requires(const A& a, const B& b)(a < b, b < a, a == b));
+template <typename A, typename B>
+CPP_concept AreComparable = CPP_requires_ref(comparableRequires, A, B);
+
+// True iff `A` and `B` are integers, enums, or pointers to an object or
+// `void`, for which the built-in `<` is a total order and the built-in `==` is
+// the identity (unlike for floating points and pointers to functions).
+template <typename T>
+constexpr bool isTotallyOrderedScalar =
+    std::is_integral_v<T> || std::is_enum_v<T> ||
+    (std::is_pointer_v<T> && !std::is_function_v<std::remove_pointer_t<T>>);
+template <typename A, typename B>
+constexpr bool areTotallyOrderedScalars =
+    isTotallyOrderedScalar<A> && isTotallyOrderedScalar<B>;
+
 // True iff `a.compareThreeWay(b)` returns a `ql::strong_ordering`, for example
 // for `Id`s.
 template <typename A, typename B>
@@ -56,64 +89,88 @@ template <typename A, typename B>
 CPP_concept HasStrongMemberCompare =
     CPP_requires_ref(strongMemberCompareRequires, A, B);
 
-// True iff `T` is an integer, an enum, or a pointer, for which the built-in
-// `<` is a total order (unlike for floating points).
-template <typename T>
-constexpr bool isTotallyOrderedScalar =
-    std::is_integral_v<T> || std::is_enum_v<T> || std::is_pointer_v<T>;
-
-// True iff `A` and `B` are such scalars and `<` on an `A` and a `B` compiles,
-// which is not the case, for example, for an `int*` and a `long`, two
-// different pointer types, or an `enum class` and an `int`.
+// True iff both `a < b` and `b < a` call a `compareThreeWay` that returns a
+// `ql::strong_ordering`.
+//
+// NOTE: One direction is not enough, because `b < a` may call an own `<` of
+// `B`. Also, the member `compareThreeWay` of `IdReadMixin` is a template, so
+// `HasStrongMemberCompare<Id, B>` holds for any `B`.
 template <typename A, typename B>
-constexpr bool areTotallyOrderedScalars =
-    isTotallyOrderedScalar<A> && isTotallyOrderedScalar<B> &&
-    ql::concepts::totally_ordered_with<A, B>;
+constexpr bool haveStrongMemberCompares =
+    HasStrongMemberCompare<A, B> && HasStrongMemberCompare<B, A>;
 
-// True iff `T` is a standard container whose `<` is lexicographic.
+// True iff `A` and `B` are standard containers, whose `<` is lexicographic
+// and whose `==` compares the elements, so that they are consistent iff their
+// elements are.
 template <typename T>
 constexpr bool isLexicographicContainer =
     isArray<T> ||
     similarToAnyInstantiationOf<T, std::vector, std::deque, std::basic_string,
                                 std::basic_string_view>;
+template <typename A, typename B>
+constexpr bool areLexicographicContainers =
+    isLexicographicContainer<A> && isLexicographicContainer<B>;
 
-// True iff `T` is a `std::pair` or a `std::tuple`.
+// True iff `A` and `B` are pairs or tuples, which, like the containers above,
+// are consistent iff their elements are.
 template <typename T>
 constexpr bool isPairOrTuple =
     similarToAnyInstantiationOf<T, std::pair, std::tuple>;
+template <typename A, typename B>
+constexpr bool arePairsOrTuples = isPairOrTuple<A> && isPairOrTuple<B>;
 
 template <typename A, typename B>
 constexpr bool hasConsistentEqualityImpl();
 
-// True iff each element of the tuple `A` has a consistent equality with the
-// element of the tuple `B` at the same position.
+// True iff the pairs or tuples `A` and `B` have the same size, and each
+// element of `A` has a consistent equality with the element of `B` at the same
+// position.
+//
+// NOTE: The size is checked here, because the `<` of `std::tuple` compiles
+// for tuples of different sizes and only fails in its body.
 template <typename A, typename B, size_t... Is>
 constexpr bool tupleElementsHaveConsistentEquality(std::index_sequence<Is...>) {
   return (hasConsistentEqualityImpl<std::tuple_element_t<Is, A>,
                                     std::tuple_element_t<Is, B>>() &&
           ...);
 }
+template <typename A, typename B>
+constexpr bool tuplesHaveConsistentEquality() {
+  if constexpr (std::tuple_size_v<A> != std::tuple_size_v<B>) {
+    return false;
+  } else {
+    return tupleElementsHaveConsistentEquality<A, B>(
+        std::make_index_sequence<std::tuple_size_v<A>>{});
+  }
+}
 
-// The C++17 version of `hasConsistentEquality`: true for the types above, and
-// recursively for containers, pairs, and tuples of them.
+// The C++17 version of `hasConsistentEquality`: true iff `A` and `B` are
+// comparable, and they are scalars or types with a strong `compareThreeWay`,
+// or containers, pairs, or tuples of such types.
+//
+// NOTE: For containers, pairs, and tuples, the elements are checked before
+// `AreComparable`, because GCC 9 instantiates the body of the `constexpr` `==`
+// of `std::pair` already when it checks whether `a == b` compiles, which fails
+// for elements without `==`.
 template <typename A, typename B>
 constexpr bool hasConsistentEqualityImpl() {
-  if constexpr (isLexicographicContainer<A> && isLexicographicContainer<B>) {
-    return hasConsistentEqualityImpl<typename A::value_type,
-                                     typename B::value_type>();
-  } else if constexpr (isPairOrTuple<A> && isPairOrTuple<B>) {
-    if constexpr (std::tuple_size_v<A> != std::tuple_size_v<B>) {
+  if constexpr (areLexicographicContainers<A, B>) {
+    if constexpr (!hasConsistentEqualityImpl<typename A::value_type,
+                                             typename B::value_type>()) {
       return false;
     } else {
-      return tupleElementsHaveConsistentEquality<A, B>(
-          std::make_index_sequence<std::tuple_size_v<A>>{});
+      return AreComparable<A, B>;
     }
+  } else if constexpr (arePairsOrTuples<A, B>) {
+    if constexpr (!tuplesHaveConsistentEquality<A, B>()) {
+      return false;
+    } else {
+      return AreComparable<A, B>;
+    }
+  } else if constexpr (!AreComparable<A, B>) {
+    return false;
   } else {
-    // NOTE: The member `compareThreeWay` of `IdReadMixin` is a template with
-    // a declared return type, so `HasStrongMemberCompare<Id, B>` holds for any
-    // `B`. Requiring it in both directions rules out a `B` that is not an `Id`.
-    return areTotallyOrderedScalars<A, B> ||
-           (HasStrongMemberCompare<A, B> && HasStrongMemberCompare<B, A>);
+    return areTotallyOrderedScalars<A, B> || haveStrongMemberCompares<A, B>;
   }
 }
 }  // namespace detail
