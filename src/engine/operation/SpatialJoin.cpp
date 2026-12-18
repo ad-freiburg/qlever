@@ -111,10 +111,10 @@ std::shared_ptr<SpatialJoin> SpatialJoin::addChild(
   }
 
   // If the `SpatialJoin` is now fully constructed, try to push down `BIND`s to
-  // retrieve bounding box columns from the children.
+  // retrieve precomputed columns from the children.
   if (sj->isConstructed()) {
-    if (auto sjWithBoundingBoxes = sj->cloneWithBoundingBoxColumns()) {
-      sj = sjWithBoundingBoxes.value();
+    if (auto sjWithPrecomputedColumns = sj->cloneWithPrecomputedColumns()) {
+      sj = sjWithPrecomputedColumns.value();
     }
   }
 
@@ -552,12 +552,12 @@ PreparedSpatialJoinParams SpatialJoin::prepareJoin() const {
 }
 
 // ____________________________________________________________________________
-std::pair<SpatialJoinBoundingBoxColumns, SpatialJoinBoundingBoxColumns>
-SpatialJoin::prepareLibspatialjoinBoundingBoxCols() const {
+std::pair<SpatialJoinPrecomputedColumns, SpatialJoinPrecomputedColumns>
+SpatialJoin::prepareLibspatialjoinPrecomputedCols() const {
   auto [childLeft, childRight, joinVarLeft, joinVarRight] =
       getSwappedJoinSides();
-  return {getBoundingBoxColumnIndices(childLeft, joinVarLeft),
-          getBoundingBoxColumnIndices(childRight, joinVarRight)};
+  return {getPrecomputedColumnIndices(childLeft, joinVarLeft),
+          getPrecomputedColumnIndices(childRight, joinVarRight)};
 }
 
 // ____________________________________________________________________________
@@ -571,10 +571,10 @@ Result SpatialJoin::computeResult([[maybe_unused]] bool requestLaziness) {
   } else if (config_.algo_ == SpatialJoinAlgorithm::S2_GEOMETRY) {
     return S2GeometryAlgorithm{_executionContext, params, config_, this}.run();
   } else if (config_.algo_ == SpatialJoinAlgorithm::LIBSPATIALJOIN) {
-    auto [bbLeft, bbRight] = prepareLibspatialjoinBoundingBoxCols();
-    return LibspatialjoinAlgorithm{_executionContext, params,
-                                   config_,           this,
-                                   std::move(bbLeft), std::move(bbRight)}
+    auto [colsLeft, colsRight] = prepareLibspatialjoinPrecomputedCols();
+    return LibspatialjoinAlgorithm{
+        _executionContext,   params, config_, this, std::move(colsLeft),
+        std::move(colsRight)}
         .run();
   } else if (config_.algo_ == SpatialJoinAlgorithm::S2_POINT_POLYLINE) {
     return S2PointPolylineAlgorithm{_executionContext, params, config_, this}
@@ -763,23 +763,30 @@ std::pair<Variable, Variable> SpatialJoin::getBoundingBoxColumnNames(
 }
 
 // _____________________________________________________________________________
-std::optional<std::pair<ColumnIndex, ColumnIndex>>
-SpatialJoin::getBoundingBoxColumnIndices(
-    std::shared_ptr<QueryExecutionTree> child, const Variable& joinVar) const {
+Variable SpatialJoin::getGeometryStoreIdColumnName(const Variable& joinVar) {
+  return Variable{absl::StrCat("?_ql_sj_gsid_", joinVar.name().substr(1))};
+}
+
+// _____________________________________________________________________________
+SpatialJoinPrecomputedColumns SpatialJoin::getPrecomputedColumnIndices(
+    std::shared_ptr<QueryExecutionTree> child, const Variable& joinVar) {
+  // The bounding box needs both of its columns.
   auto [lowerLeft, upperRight] = getBoundingBoxColumnNames(joinVar);
   auto colLowerLeft = child->getVariableColumnOrNullopt(lowerLeft);
   auto colUpperRight = child->getVariableColumnOrNullopt(upperRight);
-  if (!colLowerLeft.has_value() || !colUpperRight.has_value()) {
-    return std::nullopt;
+  std::optional<std::pair<ColumnIndex, ColumnIndex>> boundingBox;
+  if (colLowerLeft.has_value() && colUpperRight.has_value()) {
+    boundingBox = std::pair{colLowerLeft.value(), colUpperRight.value()};
   }
-  return std::pair<ColumnIndex, ColumnIndex>{colLowerLeft.value(),
-                                             colUpperRight.value()};
+  return SpatialJoinPrecomputedColumns{
+      boundingBox,
+      child->getVariableColumnOrNullopt(getGeometryStoreIdColumnName(joinVar))};
 }
 
 // _____________________________________________________________________________
 std::optional<std::shared_ptr<SpatialJoin>>
-SpatialJoin::cloneWithBoundingBoxColumns() const {
-  // Only the `libspatialjoin` algorithm benefits from bounding box columns.
+SpatialJoin::cloneWithPrecomputedColumns() const {
+  // Only the `libspatialjoin` algorithm benefits from precomputed columns.
   if (config_.algo_ != SpatialJoinAlgorithm::LIBSPATIALJOIN) {
     return std::nullopt;
   }
@@ -806,28 +813,37 @@ SpatialJoin::cloneWithBoundingBoxColumns() const {
       singleBindPushDown, &sparqlExpression::makeEnvelopeLowerLeftExpression);
   auto bindUpperRight = absl::bind_front(
       singleBindPushDown, &sparqlExpression::makeEnvelopeUpperRightExpression);
+  auto bindGeometryStoreId = absl::bind_front(
+      singleBindPushDown, &sparqlExpression::makeGeometryStoreIdExpression);
 
-  // Try to push down both lower left and upper right `BIND`s into a child.
-  // Return the new child if it was successful and `nullopt` otherwise.
-  auto tryPushDown = [bindLowerLeft, bindUpperRight](
+  // Try to push down both lower left and upper right `BIND`s into a child, and
+  // independently the `BIND` of the geometry store ID. Return the new child if
+  // at least one of the two was successful and `nullopt` otherwise.
+  auto tryPushDown = [bindLowerLeft, bindUpperRight, bindGeometryStoreId](
                          std::shared_ptr<QueryExecutionTree> child,
                          const Variable& geomVar)
       -> std::optional<std::shared_ptr<QueryExecutionTree>> {
     AD_CORRECTNESS_CHECK(child != nullptr);
 
-    // Try to push down `ql:envelopeLowerLeft`.
+    // Try to push down `ql:envelopeLowerLeft` and then
+    // `ql:envelopeUpperRight` (the bounding box needs both).
     auto [varLowerLeft, varUpperRight] = getBoundingBoxColumnNames(geomVar);
-    auto pushDownLowerLeft = bindLowerLeft(child, geomVar, varLowerLeft);
-    if (!pushDownLowerLeft.has_value()) {
-      return std::nullopt;
+    auto pushDownBoundingBox = bindLowerLeft(child, geomVar, varLowerLeft);
+    if (pushDownBoundingBox.has_value()) {
+      pushDownBoundingBox =
+          bindUpperRight(pushDownBoundingBox.value(), geomVar, varUpperRight);
     }
 
-    // Try to push down `ql:envelopeUpperRight`.
-    return bindUpperRight(pushDownLowerLeft.value(), geomVar, varUpperRight);
+    // Try to push down `ql:geometryStoreId`, also without the bounding box.
+    auto pushDownGeometryStoreId =
+        bindGeometryStoreId(pushDownBoundingBox.value_or(child), geomVar,
+                            getGeometryStoreIdColumnName(geomVar));
+    return pushDownGeometryStoreId.has_value() ? pushDownGeometryStoreId
+                                               : pushDownBoundingBox;
   };
 
-  // Try to push down both `BIND`s into each of the children. If at least one of
-  // them accepts the `BIND`s return a new `QueryExecutionTree`.
+  // Try to push down the `BIND`s into each of the children. If at least one of
+  // them accepts them, return a new `QueryExecutionTree`.
   auto left = tryPushDown(childLeft_, config_.left_);
   auto right = tryPushDown(childRight_, config_.right_);
   if (!left.has_value() && !right.has_value()) {
