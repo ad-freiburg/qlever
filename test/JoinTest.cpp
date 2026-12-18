@@ -1125,15 +1125,16 @@ TEST_P(JoinTestParametrized, columnContainsOnlyKnowledgeGraphNodes) {
 
 // _____________________________________________________________________________
 TEST_P(JoinTestParametrized, columnContainsOnlyActiveGraphs) {
-  using ad_utility::triple_component::Iri;
   auto keepJoinCol = GetParam();
+  using ad_utility::triple_component::Iri;
   auto* qec = ad_utility::testing::getQec();
+
   auto values1 = ad_utility::makeExecutionTree<ValuesForTesting>(
       qec, makeIdTableFromVector({{0, 1}}),
       std::vector<std::optional<Variable>>{Variable{"?a"}, Variable{"?b"}});
   auto values2 = ad_utility::makeExecutionTree<ValuesForTesting>(
       qec, makeIdTableFromVector({{0, 1}}),
-      std::vector<std::optional<Variable>>{Variable{"?g"}, Variable{"?d"}});
+      std::vector<std::optional<Variable>>{Variable{"?g"}, Variable{"?b"}});
   auto scan = ad_utility::makeExecutionTree<IndexScan>(
       qec, Permutation::PSO,
       SparqlTripleSimple{
@@ -1142,55 +1143,55 @@ TEST_P(JoinTestParametrized, columnContainsOnlyActiveGraphs) {
           Variable{"?c"},
           {std::pair{ADDITIONAL_COLUMN_GRAPH_ID, Variable{"?g"}}}});
 
+  auto testWithTrees = [qec, keepJoinCol](
+                           std::shared_ptr<QueryExecutionTree> left,
+                           std::shared_ptr<QueryExecutionTree> right,
+                           const Variable& joinVar, bool a = false,
+                           bool b = false, bool c = false, bool g = true,
+                           ad_utility::source_location location =
+                               AD_CURRENT_SOURCE_LOC()) {
+    auto trace = generateLocationTrace(location);
+    auto leftJoinCol = left->getVariableColumn(joinVar);
+    auto rightJoinCol = right->getVariableColumn(joinVar);
+
+    Join join{qec,         std::move(left), std::move(right),
+              leftJoinCol, rightJoinCol,    keepJoinCol,
+              false};
+    auto check = [&](const Variable& var, bool expected) {
+      SCOPED_TRACE(var.name());
+      if (!keepJoinCol && var == joinVar) {
+        EXPECT_THROW(join.columnContainsOnlyActiveGraphs(var),
+                     ad_utility::Exception);
+      } else {
+        EXPECT_EQ(join.columnContainsOnlyActiveGraphs(var), expected);
+      }
+    };
+    // Only the graph column of the scan is guaranteed to contain active graphs.
+    check(Variable{"?a"}, a);
+    check(Variable{"?b"}, b);
+    check(Variable{"?c"}, c);
+    check(Variable{"?g"}, g);
+    EXPECT_THROW(join.columnContainsOnlyActiveGraphs(Variable{"?notExisting"}),
+                 ad_utility::Exception);
+  };
+
   // Join on `?a`, which neither side guarantees (subject of the scan, plain
   // values). `?g` only occurs in the scan and stays defined in an inner join,
   // so the default rule applies and inherits the guarantee of the scan.
-  Join join1{qec, scan, values1, 0, 0, keepJoinCol, false};
-  if (keepJoinCol) {
-    EXPECT_FALSE(join1.columnContainsOnlyActiveGraphs(Variable{"?a"}));
-  } else {
-    EXPECT_THROW(join1.columnContainsOnlyActiveGraphs(Variable{"?a"}),
-                 ad_utility::Exception);
-  }
-  EXPECT_FALSE(join1.columnContainsOnlyActiveGraphs(Variable{"?b"}));
-  EXPECT_FALSE(join1.columnContainsOnlyActiveGraphs(Variable{"?c"}));
-  EXPECT_TRUE(join1.columnContainsOnlyActiveGraphs(Variable{"?g"}));
-  EXPECT_THROW(join1.columnContainsOnlyActiveGraphs(Variable{"?notExisting"}),
-               ad_utility::Exception);
+  testWithTrees(scan, values1, Variable{"?a"});
 
   // The same with the scan on the right side: for a non-join column, it
   // doesn't matter from which child it comes.
-  Join join2{qec, values1, scan, 0, 0, keepJoinCol, false};
-  if (keepJoinCol) {
-    EXPECT_FALSE(join2.columnContainsOnlyActiveGraphs(Variable{"?a"}));
-  } else {
-    EXPECT_THROW(join2.columnContainsOnlyActiveGraphs(Variable{"?a"}),
-                 ad_utility::Exception);
-  }
-  EXPECT_TRUE(join2.columnContainsOnlyActiveGraphs(Variable{"?g"}));
+  testWithTrees(values1, scan, Variable{"?a"});
 
   // Join on `?g`, where only the scan on the right side guarantees it. That is
   // enough, because the join only keeps values that occur on both sides
   // (unlike for `OptionalJoin`, where the left rows without a match remain).
-  Join join3(qec, values2, scan, 0, 2, keepJoinCol, false);
-  if (keepJoinCol) {
-    EXPECT_TRUE(join3.columnContainsOnlyActiveGraphs(Variable{"?g"}));
-  } else {
-    EXPECT_THROW(join3.columnContainsOnlyActiveGraphs(Variable{"?g"}),
-                 ad_utility::Exception);
-  }
-  EXPECT_FALSE(join3.columnContainsOnlyActiveGraphs(Variable{"?d"}));
+  testWithTrees(values2, scan, Variable{"?g"});
 
   // The same with the scan on the left side, so both operands of `L || R` are
   // covered.
-  Join join4(qec, scan, values2, 2, 0, keepJoinCol, false);
-  if (keepJoinCol) {
-    EXPECT_TRUE(join4.columnContainsOnlyActiveGraphs(Variable{"?g"}));
-  } else {
-    EXPECT_THROW(join4.columnContainsOnlyActiveGraphs(Variable{"?g"}),
-                 ad_utility::Exception);
-  }
-  EXPECT_FALSE(join4.columnContainsOnlyActiveGraphs(Variable{"?d"}));
+  testWithTrees(scan, values2, Variable{"?g"});
 }
 
 // _____________________________________________________________________________
