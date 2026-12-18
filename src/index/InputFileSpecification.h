@@ -35,14 +35,19 @@ std::optional<Filetype> filetypeFromMediaType(ad_utility::MediaType mediaType);
 
 // Return the `file:` IRI (RFC 8089) of the local file at `path` (without angle
 // brackets), for example `file:///data/my%20file.ttl` for `/data/my file.ttl`.
+// This can be used as the base IRI of the file (see
+// `InputFileSpecification::baseIri_`). Throw in the reduced feature set for
+// C++17, which lacks `Boost::url`.
+//
 // A relative `path` is made absolute with respect to the current working
-// directory, and `.` and `..` segments are removed lexically. Symbolic links
-// are not resolved, so for `link/../x.ttl`, where `link` is a symbolic link to
-// another directory, the IRI names `x.ttl` next to `link`, not the file that
-// is actually read. All characters that are not allowed in the path of an IRI,
-// as well as all non-ASCII characters, are percent-encoded. This can be used as
-// the base IRI of the file (see `InputFileSpecification::baseIri_`). Throw in
-// the reduced feature set for C++17, which lacks `Boost::url`.
+// directory, and `.` and `..` segments are removed. All characters that are
+// not allowed in the path of an IRI, as well as all non-ASCII characters, are
+// percent-encoded.
+//
+// NOTE: The `.` and `..` segments are removed lexically, symbolic links are
+// not resolved. For `link/../x.ttl`, where `link` is a symbolic link to
+// another directory, the IRI therefore names `x.ttl` next to `link`, and not
+// the file that is actually read.
 std::string fileIriFromPath(std::string_view path);
 
 // Specify a single input file or stream for the index builder. The source of

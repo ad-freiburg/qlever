@@ -104,10 +104,11 @@ class ParsedIri {
   // Resolve the IRI reference `iriReference` (without angle brackets) against
   // this as the base IRI and return the result, using the algorithm from
   // RFC 3986, section 5.2.2 in its strict form. The result always has a
-  // scheme. Note that this removes the dot segments of an absolute
-  // `iriReference`, which SPARQL and Turtle keep (see
-  // `Iri::fromIrirefConsiderBase`). Throw an `ad_utility::Exception` if this
-  // IRI reference has no scheme, so check `hasScheme()` first.
+  // scheme. Throw an `ad_utility::Exception` if this IRI reference has no
+  // scheme, so check `hasScheme()` first.
+  //
+  // NOTE: This also removes the dot segments of an absolute `iriReference`,
+  // which SPARQL and Turtle keep (see `Iri::fromIrirefConsiderBase`).
   ParsedIri resolveIri(std::string_view iriReference) const;
 
   // Serialize a string representation of this IRI with `<>`.

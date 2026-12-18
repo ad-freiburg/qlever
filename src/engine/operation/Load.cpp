@@ -150,6 +150,7 @@ Result Load::computeResultImpl([[maybe_unused]] bool requestLaziness) {
   }
   // The URL from which the data was retrieved is the initial base IRI, as
   // specified by RDF 1.1 Turtle (section 6.3) and RFC 3986 (section 5.1.3).
+  //
   // NOTE: After a redirect, RFC 3986 requires the last URL as the base IRI.
   // That cannot happen yet, because the request above follows no redirects.
   auto triples = Re2Parser::parseTriplesFromString(
