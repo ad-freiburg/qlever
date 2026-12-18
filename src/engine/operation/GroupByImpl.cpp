@@ -21,6 +21,7 @@
 #include "engine/sparqlExpressions/AggregateExpression.h"
 #include "engine/sparqlExpressions/CountStarExpression.h"
 #include "engine/sparqlExpressions/ExistsExpression.h"
+#include "engine/sparqlExpressions/ExpressionCloneContext.h"
 #include "engine/sparqlExpressions/GroupConcatExpression.h"
 #include "engine/sparqlExpressions/LiteralExpression.h"
 #include "engine/sparqlExpressions/SampleExpression.h"
@@ -678,11 +679,24 @@ Result GroupByImpl::computeResult(bool requestLaziness) {
   std::vector<Aggregate> aggregates;
   aggregates.reserve(_aliases.size() + _groupByVariables.size());
 
-  // parse the aggregate aliases
+  // Parse the aggregate aliases. Each execution works on its own clones of the
+  // expressions, because the hash map optimization and the `LazyGroupBy`
+  // temporarily replace parts of them by precomputed results (see
+  // `substituteAndEvaluate`). Without the clones, an exception during the
+  // evaluation would leave the replaced parts behind for the next execution,
+  // and clones of this operation (which share the `_aliases`) could not be
+  // executed concurrently.
+  //
+  // NOTE: We cannot use `SparqlExpressionPimpl::cloneFor`, because it doesn't
+  // clone expressions again that the `QueryPlanner` has already cloned for the
+  // same `QueryExecutionContext`.
+  sparqlExpression::ExpressionCloneContext cloneContext{*getExecutionContext()};
   const auto& varColMap = getInternallyVisibleVariableColumns();
   for (const Alias& alias : _aliases) {
-    aggregates.push_back(
-        {alias._expression, varColMap.at(alias._target).columnIndex_});
+    aggregates.push_back({sparqlExpression::SparqlExpressionPimpl{
+                              alias._expression.getPimpl()->clone(cloneContext),
+                              alias._expression.getDescriptor()},
+                          varColMap.at(alias._target).columnIndex_});
   }
 
   // Check if optimization for explicitly sorted child can be applied

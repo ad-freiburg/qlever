@@ -40,6 +40,8 @@ void concatOrSetLiteral(
 
 // CONCAT
 class ConcatExpression : public detail::VariadicExpression {
+  QL_DEFINE_VARIADIC_EXPRESSION_CLONE_IMPL(ConcatExpression)
+
  public:
   using VariadicExpression::VariadicExpression;
 

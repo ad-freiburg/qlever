@@ -510,6 +510,72 @@ bool ParsedQuery::isDeterministic() const {
 }
 
 // ____________________________________________________________________________
+void ParsedQuery::cloneExpressionsFor(
+    sparqlExpression::ExpressionCloneContext& context) {
+  // The expressions of `GROUP BY` and `ORDER BY` are `BIND`s in the root
+  // pattern or internal aliases (see `isDeterministic` above).
+  _rootGraphPattern.cloneExpressionsFor(context);
+  for (auto& filter : _havingClauses) {
+    filter.expression_.cloneFor(context);
+  }
+  for (auto& bind : postQueryValuesBinds_) {
+    bind._expression.cloneFor(context);
+  }
+  for (auto& alias : internalAliasesWithoutSelectClause_) {
+    alias._expression.cloneFor(context);
+  }
+  if (hasSelectClause()) {
+    selectClause().cloneExpressionsFor(context);
+  }
+}
+
+// ____________________________________________________________________________
+void ParsedQuery::GraphPattern::cloneExpressionsFor(
+    sparqlExpression::ExpressionCloneContext& context) {
+  using namespace parsedQuery;
+  // Not generic, so that its branches are not instantiated once per type.
+  auto cloneForMagicServiceQuery = [&context](MagicServiceQuery& query) {
+    if (query.childGraphPattern_.has_value()) {
+      query.childGraphPattern_->cloneExpressionsFor(context);
+    }
+  };
+  auto cloneForOperation = [&context,
+                            &cloneForMagicServiceQuery](auto& op) -> void {
+    using T = std::decay_t<decltype(op)>;
+    if constexpr (ad_utility::SimilarToAny<T, Optional, Minus,
+                                           GroupGraphPattern>) {
+      op._child.cloneExpressionsFor(context);
+    } else if constexpr (std::is_same_v<T, Union>) {
+      op._child1.cloneExpressionsFor(context);
+      op._child2.cloneExpressionsFor(context);
+    } else if constexpr (std::is_same_v<T, Subquery>) {
+      op.get().cloneExpressionsFor(context);
+    } else if constexpr (std::is_same_v<T, Describe>) {
+      op.whereClause_.get().cloneExpressionsFor(context);
+    } else if constexpr (std::is_same_v<T, TransPath>) {
+      op._childGraphPattern.cloneExpressionsFor(context);
+    } else if constexpr (std::is_same_v<T, Bind>) {
+      op._expression.cloneFor(context);
+    } else if constexpr (ad_utility::SimilarToAny<
+                             T, PathQuery, SpatialQuery, TextSearchQuery,
+                             NamedCachedResult, MaterializedViewQuery,
+                             RowNumberQuery, ExternalValuesQuery>) {
+      cloneForMagicServiceQuery(op);
+    } else {
+      // The remaining operations contain no expressions.
+      static_assert(ad_utility::SimilarToAny<T, BasicGraphPattern, Values,
+                                             Service, Load>);
+    }
+  };
+  for (auto& filter : _filters) {
+    filter.expression_.cloneFor(context);
+  }
+  for (auto& op : _graphPatterns) {
+    op.visit(cloneForOperation);
+  }
+}
+
+// ____________________________________________________________________________
 bool ParsedQuery::GraphPattern::isDeterministic() const {
   using namespace parsedQuery;
   // Not generic, so that its branches are not instantiated once per type.

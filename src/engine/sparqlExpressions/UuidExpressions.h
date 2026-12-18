@@ -85,6 +85,13 @@ class UuidExpressionImpl : public SparqlExpression {
 
  private:
   ql::span<SparqlExpression::Ptr> childrenImpl() override { return {}; }
+
+  // The clone gets a new `randId_`, so that its values (and its cache key) are
+  // independent of this expression, like for a newly parsed `UUID()`.
+  Ptr cloneImpl(
+      [[maybe_unused]] ExpressionCloneContext& context) const override {
+    return std::make_unique<UuidExpressionImpl>();
+  }
 };
 
 using UuidExpression = UuidExpressionImpl<fromIri, iriUuidKey>;

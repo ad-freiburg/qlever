@@ -24,6 +24,7 @@ add_library(sparqlExpressions
         ConditionalExpressions.cpp
         SparqlExpressionTypes.cpp
         SparqlExpression.cpp
+        ExpressionCloneContext.cpp
         ConvertToDtypeConstructor.cpp
         RdfTermExpressions.cpp
         LangExpression.cpp

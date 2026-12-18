@@ -79,6 +79,7 @@ using SameTermBase = NARY<2, FV<SameTermImpl, RdfTermValueGetter>>;
 class SameTerm : public SameTermBase {
  public:
   using SameTermBase::SameTermBase;
+  QL_DEFINE_NARY_EXPRESSION_CLONE_IMPL(SameTerm)
 
   // ___________________________________________________________________________
   std::vector<PrefilterExprVariablePair> getPrefilterExpressionForMetadata(

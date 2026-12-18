@@ -39,6 +39,15 @@ class NowDatetimeExpression : public SparqlExpression {
 
  private:
   ql::span<SparqlExpression::Ptr> childrenImpl() override { return {}; }
+
+  // Construct from the `date_` directly, see `cloneImpl`.
+  explicit NowDatetimeExpression(DateYearOrDuration date) : date_{date} {}
+
+  // ___________________________________________________________________________
+  Ptr cloneImpl(
+      [[maybe_unused]] ExpressionCloneContext& context) const override {
+    return Ptr{new NowDatetimeExpression{date_}};
+  }
 };
 
 }  // namespace sparqlExpression

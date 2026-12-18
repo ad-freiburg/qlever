@@ -28,6 +28,8 @@ struct UnaryNegate {
 
 CPP_template(typename NaryOperation)(requires isOperation<NaryOperation>)
 class UnaryNegateExpressionImpl : public NaryExpression<NaryOperation> {
+  QL_DEFINE_NARY_EXPRESSION_CLONE_IMPL(UnaryNegateExpressionImpl)
+
  public:
   using NaryExpression<NaryOperation>::NaryExpression;
 
