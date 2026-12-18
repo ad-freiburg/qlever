@@ -122,15 +122,26 @@ auto findSmallerUndefRangesForRowsWithUndefInLastColumns(
                       numLastUndefined == 0 ? size_t{0} : upperBound - 1) |
       ql::views::transform(getIthMask);
 
+  // Compare only the defined columns. The matching rows are those that are
+  // equal to the `row` in these columns, and they are adjacent in the sorted
+  // range.
+  //
+  // NOTE: The end of these rows can't be found via the `lower_bound` of a row
+  // whose last defined column is `incremented()`: an `Id` of type
+  // `LocalVocabIndex` is not ordered by its bits (they are a pointer), so the
+  // incremented `Id` is no valid `Id`, and `Id`s with different bits can be
+  // equal.
+  auto lessInDefinedColumns = [numDefinedColumns](const auto& a,
+                                                  const auto& b) {
+    return ql::ranges::lexicographical_compare(
+        a | ql::views::take(numDefinedColumns),
+        b | ql::views::take(numDefinedColumns));
+  };
   return std::move(permutations) |
          ql::views::transform([begin, end, &resultMightBeUnsorted,
-                               numDefinedColumns](Row&& row) {
-           auto begOfUndef = std::lower_bound(
-               begin, end, row, ql::ranges::lexicographical_compare);
-           row[numDefinedColumns - 1] =
-               row[numDefinedColumns - 1].incremented();
-           auto endOfUndef = std::lower_bound(
-               begin, end, row, ql::ranges::lexicographical_compare);
+                               lessInDefinedColumns](const Row& row) {
+           auto [begOfUndef, endOfUndef] =
+               std::equal_range(begin, end, row, lessInDefinedColumns);
            resultMightBeUnsorted = true;
            return ad_utility::IteratorRange{begOfUndef, endOfUndef};
          }) |
