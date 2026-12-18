@@ -1372,7 +1372,7 @@ class CompressedExternalIdTableSorter
   // `setMergeExecutor`, the restrictions of which also apply here). The default
   // is the global thread pool with all its threads, which is right for the
   // index build. A query passes its own executor, such that the sorter obeys
-  // the limit on the threads of that query, see `Sort::computeResultExternal`.
+  // the limit on the threads of that query, see `SortHelpers.cpp`.
   //
   // NOTE 1: With this, the blocks are sorted on the same executor that the sink
   // of `asyncPushBlock` waits on, so `asyncPushBlock` must not be used on such
