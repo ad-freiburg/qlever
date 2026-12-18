@@ -5,6 +5,8 @@
 #ifndef QLEVER_SRC_UTIL_JOINALGORITHMS_INDEXNESTEDLOOPJOIN_H
 #define QLEVER_SRC_UTIL_JOINALGORITHMS_INDEXNESTEDLOOPJOIN_H
 
+#include <gtest/gtest_prod.h>
+
 #include <vector>
 
 #include "engine/CallFixedSize.h"
@@ -262,6 +264,8 @@ class IndexNestedLoopJoin {
   }
 
  private:
+  FRIEND_TEST(IndexNestedLoopJoin, matchLeftStopsEarlyAndResumes);
+
   // Check which entries in `rightTable` match entries in `leftTable`, and
   // write for the matching row indices on the left the value `true` into
   // `matchTracker`. The `rightTable` might be a large, fully materialized

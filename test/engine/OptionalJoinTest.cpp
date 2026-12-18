@@ -1703,3 +1703,72 @@ TEST(OptionalJoin, makeTreeWithStrippedColumns) {
                 UnorderedElementsAre(Key(Variable{"?x"}), Key(Variable{"?y"})));
   }
 }
+
+// The test is in the namespace of `IndexNestedLoopJoin`, because it is a friend
+// of that class (see the `FRIEND_TEST` there).
+namespace joinAlgorithms::indexNestedLoop {
+// Test that `matchLeft` stops right after a row for which the tracker is full,
+// returns the index of the next row, and continues from that row if it is
+// passed as `beginIdx`.
+TEST(IndexNestedLoopJoin, matchLeftStopsEarlyAndResumes) {
+  // A tracker that records all calls to `track` and is full once it has
+  // `capacity_` calls that were not yet consumed by the test.
+  struct Tracker {
+    std::vector<std::array<size_t, 3>> tracked_;
+    size_t capacity_;
+    void track(size_t offset, size_t size, size_t rightIndex) {
+      tracked_.push_back({offset, size, rightIndex});
+    }
+    bool isFull() const { return tracked_.size() >= capacity_; }
+  };
+  using T = std::array<size_t, 3>;
+
+  auto left = makeIdTableFromVector({{1}, {2}, {2}, {3}});
+  auto right = makeIdTableFromVector({{2}, {0}, {3}, {2}, {1}});
+  auto leftView = left.asStaticView<1>();
+  auto rightView = right.asStaticView<1>();
+  auto handle = std::make_shared<ad_utility::CancellationHandle<>>();
+  // The calls to `track` for all right rows, in order. Row 1 (value `0`) has
+  // no match, so its size is `0`.
+  std::vector<T> expected{
+      {1, 2, 0}, {0, 0, 1}, {3, 1, 2}, {1, 2, 3}, {0, 1, 4}};
+
+  // A tracker that is never full sees all rows in a single call.
+  {
+    Tracker tracker{{}, std::numeric_limits<size_t>::max()};
+    EXPECT_EQ(
+        IndexNestedLoopJoin::matchLeft(tracker, leftView, rightView, handle),
+        5);
+    EXPECT_EQ(tracker.tracked_, expected);
+  }
+
+  // A tracker that is full after every two rows: the calls stop after rows
+  // 1 and 3 and the last call matches the remaining row 4.
+  {
+    Tracker tracker{{}, 2};
+    std::vector<T> allTracked;
+    std::vector<size_t> endIndices;
+    size_t rightIdx = 0;
+    while (rightIdx < rightView.size()) {
+      rightIdx = IndexNestedLoopJoin::matchLeft(tracker, leftView, rightView,
+                                                handle, rightIdx);
+      endIndices.push_back(rightIdx);
+      ql::ranges::copy(tracker.tracked_, std::back_inserter(allTracked));
+      tracker.tracked_.clear();
+    }
+    EXPECT_EQ(endIndices, (std::vector<size_t>{2, 4, 5}));
+    EXPECT_EQ(allTracked, expected);
+  }
+
+  // Starting at the end matches nothing, starting after the end is an error.
+  {
+    Tracker tracker{{}, 1};
+    EXPECT_EQ(
+        IndexNestedLoopJoin::matchLeft(tracker, leftView, rightView, handle, 5),
+        5);
+    EXPECT_TRUE(tracker.tracked_.empty());
+    EXPECT_ANY_THROW(IndexNestedLoopJoin::matchLeft(tracker, leftView,
+                                                    rightView, handle, 6));
+  }
+}
+}  // namespace joinAlgorithms::indexNestedLoop
