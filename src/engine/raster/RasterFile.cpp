@@ -244,7 +244,14 @@ GeoPoint RasterFile::Impl::computePixelCenter(int column, int row) {
   double x = 0.0;
   double y = 0.0;
   GDALApplyGeoTransform(pixelToRaster_.data(), column + 0.5, row + 0.5, &x, &y);
-  AD_CORRECTNESS_CHECK(rasterToCrs84_->Transform(/*nCount=*/1, &x, &y));
+  // This fails for a valid file if the center lies where the CRS of the file
+  // has no longitude and latitude.
+  if (!rasterToCrs84_->Transform(/*nCount=*/1, &x, &y)) {
+    throw std::runtime_error(
+        absl::StrCat("Could not convert the center of pixel (", column, ", ",
+                     row, ") of raster file \"", dataset_->GetDescription(),
+                     "\" to longitude and latitude"));
+  }
   // `GeoPoint` takes the latitude first.
   return GeoPoint{y, x};
 }

@@ -7,6 +7,7 @@
 // You may not use this file except in compliance with the Apache 2.0 License,
 // which can be found in the `LICENSE` file at the root of the QLever project.
 
+#include <absl/strings/str_cat.h>
 #include <gdal_priv.h>
 #include <gmock/gmock.h>
 #include <ogr_spatialref.h>
@@ -367,6 +368,30 @@ TEST(RasterFile, returnsNothingWhereTheTransformFails) {
   RasterFile file{path.string()};
   EXPECT_THAT(file.lookupPoint(GeoPoint{0, 100}, std::vector{1}, allocator),
               isEmptyPixelTable(/*numBands=*/1));
+}
+
+// Test that `lookupPoint` throws if the center of the found pixel has no
+// longitude and latitude. The orthographic CRS shows the Earth as a disk, and
+// positions outside the disk have no longitude and latitude.
+TEST(RasterFile, throwsForPixelCenterWithoutLongitudeAndLatitude) {
+  // The Earth is a sphere of this radius in meters. The edge of the disk lies
+  // at this distance from the center of the map.
+  constexpr int earthRadius = 6'370'000;
+  const std::string orthographic = absl::StrCat(
+      "+proj=ortho +lat_0=0 +lon_0=0 +R=", earthRadius, " +units=m +no_defs");
+  // Pixel (0, 0) starts 40 m before the edge of the disk and is 100 m wide, so
+  // its center lies 10 m outside the disk.
+  constexpr std::array<double, 6> acrossTheEdge{
+      earthRadius - 40, 100, 0, 50, 0, -100};
+  auto [path, cleanup] = ad_utility::testing::filenameForTesting();
+  writeTestRaster(path.string(), acrossTheEdge, orthographic);
+  writePixelValues(path.string(), /*bandNumber=*/1, {1, 2, 3, 4});
+  auto allocator = qlever::makeUnlimitedAllocator<char>();
+  RasterFile file{path.string()};
+  // This point lies about 10 m before the edge of the disk, in pixel (0, 0).
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      file.lookupPoint(GeoPoint{0, 89.9}, std::vector{1}, allocator),
+      HasSubstr("Could not convert the center of pixel (0, 0)"));
 }
 
 // _____________________________________________________________________________
