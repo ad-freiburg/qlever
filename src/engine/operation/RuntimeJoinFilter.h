@@ -21,6 +21,8 @@
 #include "engine/Result.h"
 #include "index/Permutation.h"
 #include "util/AllocatorWithLimit.h"
+#include "util/NoCopyNoMove.h"
+#include "util/VectorWithMemoryLimit.h"
 
 // The lazy input of a join (the "join side") that restricts an `IndexScan`
 // (the "scan side") to the blocks that can match one of its values in the join
@@ -45,7 +47,10 @@
 // NOTE: Both sides must be consumed from the same thread or with proper
 // synchronization between the threads (as given by the lazy joins, which never
 // run the producing and the consuming thread at the same time).
-class RuntimeJoinFilter {
+//
+// NOTE: `metaBlocks_` may refer to `blocksMatchingOtherScan_`, so the class
+// can't be copied or moved.
+class RuntimeJoinFilter : public ad_utility::NoCopyNoMove {
  public:
   // `input` yields the tables of the join side, `joinColumn` is their join
   // column, and `metaBlocks` are the blocks of the scan. If `filterJoinSide` is
@@ -54,7 +59,8 @@ class RuntimeJoinFilter {
   // join side that have no match (inner join). `allocator` tells how much
   // memory is left for the buffers. If `blocksOfOtherScan` is set, the scan is
   // also joined with another scan, which has these blocks, and only reads the
-  // blocks that can match them (see `JoinImpl::copyPathToStreamedScan`).
+  // blocks that can match them (see `JoinImpl::copyPathToStreamedScan`). These
+  // blocks are stored in this filter and allocated with `allocator`.
   RuntimeJoinFilter(
       Result::LazyResult input, ColumnIndex joinColumn,
       Permutation::MetadataAndBlocks metaBlocks, bool filterJoinSide,
@@ -133,7 +139,8 @@ class RuntimeJoinFilter {
   size_t numBlocksAll_;
   // The blocks of the scan that can match the other scan (see the
   // constructor), to which `metaBlocks_` refers.
-  std::vector<CompressedBlockMetadata> blocksMatchingOtherScan_;
+  ad_utility::VectorWithMemoryLimit<CompressedBlockMetadata>
+      blocksMatchingOtherScan_;
   // See the constructor.
   bool filterJoinSide_ = true;
   // True once `joinSide()` has been called.

@@ -26,6 +26,8 @@ RuntimeJoinFilter::RuntimeJoinFilter(
       joinColumn_{joinColumn},
       metaBlocks_{std::move(metaBlocks)},
       numBlocksAll_{metaBlocks_.sizeBlockMetadata_},
+      blocksMatchingOtherScan_{
+          ad_utility::AllocatorWithLimit<CompressedBlockMetadata>{allocator}},
       filterJoinSide_{filterJoinSide},
       maxBytesBuffered_{
           getRuntimeParameter<
@@ -36,12 +38,11 @@ RuntimeJoinFilter::RuntimeJoinFilter(
     return;
   }
   // The blocks are stored in this filter, `metaBlocks_` only refers to them.
-  blocksMatchingOtherScan_ =
-      std::move(CompressedRelationReader::getBlocksForJoin(
-          metaBlocks_, blocksOfOtherScan.value())[0]);
-  BlockMetadataSpan blocks{blocksMatchingOtherScan_};
-  metaBlocks_.blockMetadata_ = {
-      BlockMetadataRange{blocks.begin(), blocks.end()}};
+  auto blocks = std::move(CompressedRelationReader::getBlocksForJoin(
+      metaBlocks_, blocksOfOtherScan.value())[0]);
+  blocksMatchingOtherScan_.assign(blocks.begin(), blocks.end());
+  BlockMetadataSpan span{blocksMatchingOtherScan_};
+  metaBlocks_.blockMetadata_ = {BlockMetadataRange{span.begin(), span.end()}};
   metaBlocks_.sizeBlockMetadata_ = blocksMatchingOtherScan_.size();
 }
 

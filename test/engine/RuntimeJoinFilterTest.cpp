@@ -1144,6 +1144,38 @@ TEST_P(RuntimeJoinFilterTest, disableAfterInputIsExhausted) {
   EXPECT_THAT(filter->nextBlocksForScan(), ::testing::IsEmpty());
 }
 
+// _____________________________________________________________________________
+TEST_P(RuntimeJoinFilterTest, blocksOfOtherScanCountAgainstMemoryLimit) {
+  auto metaBlocksOf = [this](std::string predicate, std::string variable) {
+    auto tree = scan(std::move(predicate), std::move(variable));
+    auto& op = dynamic_cast<IndexScan&>(*tree->getRootOperation());
+    auto metaBlocks = op.getMetadataForScanOnlyForTesting();
+    AD_CORRECTNESS_CHECK(metaBlocks.has_value());
+    return std::move(metaBlocks.value());
+  };
+  // A lazy input can only be read once, so each filter gets its own. The lazy
+  // result reads the tables of the operation, so keep it alive.
+  std::vector<Tree> leftTrees;
+  auto makeFilter = [&](ad_utility::MemorySize memoryLimit) {
+    qec_->getQueryTreeCache().clearAll();
+    leftTrees.push_back(left());
+    return std::make_shared<RuntimeJoinFilter>(
+        leftTrees.back()->getResult(true), 0, metaBlocksOf("<p>", "?y"), true,
+        ad_utility::testing::makeAllocator(memoryLimit),
+        metaBlocksOf("<q>", "?z"));
+  };
+  // The blocks that can match `<q>` are stored in the filter and count against
+  // the memory limit.
+  EXPECT_THROW(makeFilter(ad_utility::MemorySize::bytes(1)),
+               ad_utility::detail::AllocationExceedsLimitException);
+  // Without a limit, the scan is restricted to these blocks.
+  auto filter = makeFilter(ad_utility::MemorySize::max());
+  size_t numBlocksOfP = metaBlocksOf("<p>", "?y").sizeBlockMetadata_;
+  EXPECT_EQ(filter->numBlocksAll(), numBlocksOfP);
+  EXPECT_GT(filter->metadataAndBlocks().sizeBlockMetadata_, 0);
+  EXPECT_LT(filter->metadataAndBlocks().sizeBlockMetadata_, numBlocksOfP);
+}
+
 INSTANTIATE_TEST_SUITE_P(RuntimeJoinFilter, RuntimeJoinFilterTest,
                          ::testing::Combine(::testing::Bool(),
                                             ::testing::Bool()));
