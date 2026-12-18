@@ -17,7 +17,7 @@
 #include "backports/span.h"
 #include "engine/idTable/IdTable.h"
 #include "global/Id.h"
-#include "util/IdComparisonHelpers.h"
+#include "util/ComparisonHelpers.h"
 #include "util/InputRangeUtils.h"
 #include "util/LexicographicLess.h"
 #include "util/TransparentFunctors.h"

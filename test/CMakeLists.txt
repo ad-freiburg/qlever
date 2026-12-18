@@ -589,7 +589,9 @@ addLinkAndDiscoverTest(JsonUtilTest)
 
 addLinkAndDiscoverTest(JoinAlgorithmsTest)
 
-addLinkAndDiscoverTest(IdComparisonHelpersTest)
+addLinkAndDiscoverTest(ComparisonHelpersTest)
+
+addLinkAndDiscoverTest(ConsistentEqualityTest)
 
 addLinkAndDiscoverTest(AsioHelpersTest)
 # Emscripten's clang crashes on this file at -O2/-O3, see
