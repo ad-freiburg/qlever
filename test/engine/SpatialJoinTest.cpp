@@ -1644,17 +1644,18 @@ TEST(SpatialJoin, makeTreeWithStrippedColumns) {
   auto p1 = ValueId::makeFromGeoPoint({1, 1});
   auto p2 = ValueId::makeFromGeoPoint({50, 50});
   auto q1 = ValueId::makeFromGeoPoint({1, 1});
-  auto q2 = ValueId::makeFromGeoPoint({-50, -50});
+  auto q2 = ValueId::makeFromGeoPoint({50, 50.005});
   auto [lowerLeft, upperRight] =
       SpatialJoin::getBoundingBoxColumnNames(V{"?geo_a"});
 
   // The left subtree with the geometry `?geo_a` and the variables `?b` and
   // `?x`.
   auto leftSubtree = ad_utility::makeExecutionTree<ValuesForTesting>(
-      qec, makeIdTableFromVector({{p1, I(1), I(7)}, {p2, I(2), I(8)}}),
+      qec, makeIdTableFromVector({{p2, I(2), I(8)}, {p1, I(1), I(7)}}),
       std::vector<std::optional<V>>{V{"?geo_a"}, V{"?b"}, V{"?x"}});
   // The right subtree with the geometry `?geo_c` and the variables `?d` and
-  // `?e`.
+  // `?e`. The matching rows are in a different order than in the left subtree,
+  // so that wrongly combined rows are detected.
   auto rightSubtree = ad_utility::makeExecutionTree<ValuesForTesting>(
       qec, makeIdTableFromVector({{q1, I(3), I(4)}, {q2, I(5), I(6)}}),
       std::vector<std::optional<V>>{V{"?geo_c"}, V{"?d"}, V{"?e"}});
@@ -1664,26 +1665,62 @@ TEST(SpatialJoin, makeTreeWithStrippedColumns) {
       ad_utility::makeExecutionTree<ValuesForTesting>(
           qec,
           makeIdTableFromVector(
-              {{p1, I(1), I(7), p1, p1}, {p2, I(2), I(8), p2, p2}}),
+              {{p2, I(2), I(8), p2, p2}, {p1, I(1), I(7), p1, p1}}),
           std::vector<std::optional<V>>{V{"?geo_a"}, V{"?b"}, V{"?x"},
                                         lowerLeft, upperRight});
 
-  // Only `p1` and `q1` are within the maximum distance of 1000 meters.
+  // Return the rows of the result of `tree`, restricted to `variables`.
+  auto getRows = [](const QueryExecutionTree& tree,
+                    const std::vector<V>& variables) {
+    auto result = tree.getResult();
+    const auto& table = result->idTableView();
+    std::vector<std::vector<Id>> rows(table.numRows());
+    for (const auto& variable : variables) {
+      auto column = tree.getVariableColumn(variable);
+      for (size_t i = 0; i < table.numRows(); ++i) {
+        rows[i].push_back(table(i, column));
+      }
+    }
+    return rows;
+  };
+
+  // Strip the columns of a `SpatialJoin` with a maximum distance of 1000
+  // meters, so the result consists of the pairs (`p1`, `q1`) and (`p2`, `q2`).
+  // Also check that the result is the same as that of the original
+  // `SpatialJoin`, projected to the remaining variables.
   auto strip = [&](std::set<V> requestedVariables,
                    PayloadVariables payloadVariables = PayloadVariables::all(),
                    std::optional<V> distanceVariable = std::nullopt,
-                   std::shared_ptr<QueryExecutionTree> left = nullptr) {
+                   std::shared_ptr<QueryExecutionTree> left = nullptr,
+                   std::shared_ptr<QueryExecutionTree> right = nullptr,
+                   bool useLibspatialjoin = false) {
     SpatialJoinConfiguration config{MaxDistanceConfig{1000}, V{"?geo_a"},
                                     V{"?geo_c"}, distanceVariable,
                                     std::move(payloadVariables)};
     if (distanceVariable.has_value()) {
       config.distanceUnit_ = UnitOfMeasurement::KILOMETERS;
     }
-    SpatialJoin spatialJoin{qec, std::move(config),
-                            left != nullptr ? left : leftSubtree, rightSubtree};
-    spatialJoin.addWarning("test warning");
-    auto tree = spatialJoin.makeTreeWithStrippedColumns(requestedVariables);
+    if (useLibspatialjoin) {
+      config.task_ = LibSpatialJoinConfig{SpatialJoinType::WITHIN_DIST, 1000,
+                                          std::nullopt};
+      config.algo_ = SpatialJoinAlgorithm::LIBSPATIALJOIN;
+    }
+    auto original = ad_utility::makeExecutionTree<SpatialJoin>(
+        qec, std::move(config), left != nullptr ? left : leftSubtree,
+        right != nullptr ? right : rightSubtree);
+    original->getRootOperation()->addWarning("test warning");
+    auto tree = original->getRootOperation()->makeTreeWithStrippedColumns(
+        requestedVariables);
     AD_CONTRACT_CHECK(tree.has_value() && tree.value() != nullptr);
+
+    std::vector<V> variables;
+    for (const auto& [variable, column] : tree.value()->getVariableColumns()) {
+      variables.push_back(variable);
+    }
+    auto expectedRows = getRows(*original, variables);
+    EXPECT_EQ(expectedRows.size(), 2);
+    EXPECT_THAT(getRows(*tree.value(), variables),
+                ::testing::UnorderedElementsAreArray(expectedRows));
     return std::move(tree).value();
   };
 
@@ -1708,13 +1745,14 @@ TEST(SpatialJoin, makeTreeWithStrippedColumns) {
     EXPECT_THAT(tree.get(),
                 isStrippedColumns<SpatialJoin>(
                     {V{"?geo_a"}, V{"?b"}, V{"?geo_c"}, V{"?d"}},
-                    matchesIdTableFromVector({{I(1), p1, I(3), q1}})));
+                    matchesIdTableFromVector(
+                        {{I(1), p1, I(3), q1}, {I(2), p2, I(5), q2}})));
     // `PayloadVariables::all()` is replaced by the requested variable `?d` of
     // the right subtree (without the right join variable).
     EXPECT_EQ(getPayloadVariables(*tree), PayloadVariables{{V{"?d"}}});
     // Check whether warnings persist
     EXPECT_THAT(tree->getRootOperation()->collectWarnings(),
-            ::testing::Contains("test warning"));
+                ::testing::Contains("test warning"));
   }
 
   // `?b` and `?d` requested: the `SpatialJoin` keeps the join variables
@@ -1722,18 +1760,21 @@ TEST(SpatialJoin, makeTreeWithStrippedColumns) {
   // Warnings must persist.
   {
     auto tree = strip({V{"?b"}, V{"?d"}});
-    EXPECT_THAT(tree.get(), isStrippedColumns<StripColumns>(
-                                {V{"?b"}, V{"?d"}},
-                                matchesIdTableFromVector({{I(1), I(3)}})));
+    EXPECT_THAT(tree.get(),
+                isStrippedColumns<StripColumns>(
+                    {V{"?b"}, V{"?d"}},
+                    matchesIdTableFromVector({{I(1), I(3)}, {I(2), I(5)}})));
     EXPECT_THAT(tree->getRootOperation()->collectWarnings(),
-            ::testing::Contains("test warning"));
+                ::testing::Contains("test warning"));
     EXPECT_THAT(tree->getRootOperation()->getChildren().at(0),
                 isStrippedColumns<SpatialJoin>(
                     {V{"?geo_a"}, V{"?b"}, V{"?geo_c"}, V{"?d"}},
-                    matchesIdTableFromVector({{I(1), p1, I(3), q1}})));
+                    matchesIdTableFromVector(
+                        {{I(1), p1, I(3), q1}, {I(2), p2, I(5), q2}})));
     // Check whether warnings persist
-    EXPECT_THAT(tree->getRootOperation()->getChildren().at(0)->collectWarnings(),
-            ::testing::Contains("test warning"));
+    EXPECT_THAT(
+        tree->getRootOperation()->getChildren().at(0)->collectWarnings(),
+        ::testing::Contains("test warning"));
     EXPECT_EQ(
         getPayloadVariables(*(tree->getRootOperation()->getChildren().at(0))),
         PayloadVariables{{V{"?d"}}});
@@ -1744,9 +1785,11 @@ TEST(SpatialJoin, makeTreeWithStrippedColumns) {
   {
     auto tree = strip({V{"?geo_a"}, V{"?geo_c"}, V{"?d"}, V{"?e"}},
                       PayloadVariables{{V{"?e"}}});
-    EXPECT_THAT(tree.get(), isStrippedColumns<SpatialJoin>(
-                                {V{"?geo_a"}, V{"?geo_c"}, V{"?e"}},
-                                matchesIdTableFromVector({{p1, q1, I(4)}})));
+    EXPECT_THAT(
+        tree.get(),
+        isStrippedColumns<SpatialJoin>(
+            {V{"?geo_a"}, V{"?geo_c"}, V{"?e"}},
+            matchesIdTableFromVector({{p1, q1, I(4)}, {p2, q2, I(6)}})));
     EXPECT_EQ(getPayloadVariables(*tree), PayloadVariables{{V{"?e"}}});
   }
 
@@ -1757,9 +1800,11 @@ TEST(SpatialJoin, makeTreeWithStrippedColumns) {
         &RuntimeParameters::throwOnUnboundVariables_>(true);
     auto tree = strip({V{"?geo_a"}, V{"?geo_c"}, V{"?d"}},
                       PayloadVariables{{V{"?d"}, V{"?e"}}});
-    EXPECT_THAT(tree.get(), isStrippedColumns<SpatialJoin>(
-                                {V{"?geo_a"}, V{"?geo_c"}, V{"?d"}},
-                                matchesIdTableFromVector({{p1, I(3), q1}})));
+    EXPECT_THAT(
+        tree.get(),
+        isStrippedColumns<SpatialJoin>(
+            {V{"?geo_a"}, V{"?geo_c"}, V{"?d"}},
+            matchesIdTableFromVector({{p1, I(3), q1}, {p2, I(5), q2}})));
     EXPECT_EQ(getPayloadVariables(*tree), PayloadVariables{{V{"?d"}}});
   }
 
@@ -1767,22 +1812,22 @@ TEST(SpatialJoin, makeTreeWithStrippedColumns) {
   {
     auto tree =
         strip({V{"?geo_a"}, V{"?geo_c"}}, PayloadVariables::all(), V{"?dist"});
-    EXPECT_THAT(tree.get(), isStrippedColumns<SpatialJoin>(
-                                {V{"?geo_a"}, V{"?geo_c"}},
-                                matchesIdTableFromVector({{p1, q1}})));
+    EXPECT_THAT(tree.get(),
+                isStrippedColumns<SpatialJoin>(
+                    {V{"?geo_a"}, V{"?geo_c"}},
+                    matchesIdTableFromVector({{p1, q1}, {p2, q2}})));
     EXPECT_FALSE(getPayloadVariables(*tree).isAll());
     EXPECT_TRUE(getPayloadVariables(*tree).empty());
   }
 
-  // The distance variable is requested: the distance is computed.
+  // The distance variable is requested: the distance is computed. The values
+  // are compared to the original `SpatialJoin` in `strip`.
   {
     auto tree = strip({V{"?geo_a"}, V{"?geo_c"}, V{"?dist"}},
                       PayloadVariables::all(), V{"?dist"});
-    auto zeroDistance = ValueId::makeFromDouble(0);
     EXPECT_THAT(tree.get(),
                 isStrippedColumns<SpatialJoin>(
-                    {V{"?geo_a"}, V{"?geo_c"}, V{"?dist"}},
-                    matchesIdTableFromVector({{p1, q1, zeroDistance}})));
+                    {V{"?geo_a"}, V{"?geo_c"}, V{"?dist"}}, ::testing::_));
   }
 
   // The bounding box columns are not requested, but kept for the
@@ -1790,11 +1835,45 @@ TEST(SpatialJoin, makeTreeWithStrippedColumns) {
   {
     auto tree = strip({V{"?b"}}, PayloadVariables::all(), std::nullopt,
                       leftSubtreeWithBoundingBoxes);
-    EXPECT_THAT(tree.get(), isStrippedColumns<StripColumns>(
-                                {V{"?b"}}, matchesIdTableFromVector({{I(1)}})));
+    EXPECT_THAT(tree.get(),
+                isStrippedColumns<StripColumns>(
+                    {V{"?b"}}, matchesIdTableFromVector({{I(1)}, {I(2)}})));
     EXPECT_THAT(tree->getRootOperation()->getChildren().at(0),
                 hasVariables({V{"?geo_a"}, V{"?b"}, lowerLeft, upperRight,
                               V{"?geo_c"}}));
+  }
+
+  // With `LIBSPATIALJOIN` and bounding box columns on both sides, the new
+  // `SpatialJoin` still finds the bounding box columns in its stripped
+  // children. They are now the first two columns (see the note on the order
+  // above) instead of the columns 3 and 4.
+  //
+  // NOTE: The indices have to be checked explicitly, because the bounding boxes
+  // don't affect the result for points. The result itself is only checked in
+  // `strip`, because the order of the rows is not deterministic here.
+  {
+    auto [lowerLeftRight, upperRightRight] =
+        SpatialJoin::getBoundingBoxColumnNames(V{"?geo_c"});
+    auto rightSubtreeWithBoundingBoxes =
+        ad_utility::makeExecutionTree<ValuesForTesting>(
+            qec,
+            makeIdTableFromVector(
+                {{q1, I(3), I(4), q1, q1}, {q2, I(5), I(6), q2, q2}}),
+            std::vector<std::optional<V>>{V{"?geo_c"}, V{"?d"}, V{"?e"},
+                                          lowerLeftRight, upperRightRight});
+    auto tree = strip({V{"?b"}, V{"?d"}}, PayloadVariables::all(), std::nullopt,
+                      leftSubtreeWithBoundingBoxes,
+                      rightSubtreeWithBoundingBoxes, true);
+    EXPECT_THAT(tree.get(), isStrippedColumns<StripColumns>({V{"?b"}, V{"?d"}},
+                                                            ::testing::_));
+    const auto* child = tree->getRootOperation()->getChildren().at(0);
+    auto newJoin =
+        std::dynamic_pointer_cast<SpatialJoin>(child->getRootOperation());
+    ASSERT_NE(newJoin, nullptr);
+    EXPECT_EQ(newJoin->getAlgorithm(), SpatialJoinAlgorithm::LIBSPATIALJOIN);
+    SpatialJoinBoundingBoxColumns firstTwoColumns{{0, 1}};
+    EXPECT_EQ(newJoin->onlyForTestingGetLibspatialjoinBoundingBoxCols(),
+              std::pair(firstTwoColumns, firstTwoColumns));
   }
 }
 
