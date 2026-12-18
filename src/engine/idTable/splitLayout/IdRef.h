@@ -10,11 +10,12 @@
 #ifndef QLEVER_SRC_ENGINE_IDTABLE_SPLITLAYOUT_IDREF_H
 #define QLEVER_SRC_ENGINE_IDTABLE_SPLITLAYOUT_IDREF_H
 
-#include <ostream>
 #include <utility>
 
 #include "backports/concepts.h"
+#include "engine/idTable/splitLayout/SplitLayoutId.h"
 #include "global/Id.h"
+#include "global/IdReadMixin.h"
 #include "util/IsProxy.h"
 
 namespace columnBasedIdTable::splitLayout {
@@ -32,19 +33,18 @@ class BasicIdRef;
 // variable, request the full `BasicIdRef` (`IdRef`) explicitly. A thin,
 // cheap-to-copy pair of pointers, not polymorphic, like `Id` itself.
 //
-// TODO<pas-kes>: Most of the read API below first converts to an `Id` via
-// `toId()`. Assess in the future whether this is necessary, or whether the
-// generated code should be avoided.
+// The getters for the value come from `qlever::IdReadMixin`, which reads the
+// bits directly from the two arrays.
+//
+// TODO<pas-kes>: The comparisons below first convert to an `Id` via `toId()`.
+// Assess in the future whether this is necessary, or whether the generated
+// code should be avoided.
 class BasicIdRefImpl {
+ public:
   template <bool IsConst>
-  friend class BasicIdRef;
-  template <bool IsConst>
-  friend class BasicIdColumnIterator;
-  template <bool IsConst>
-  friend class BasicIdColumnView;
-
-  template <bool IsConst>
-  class BasicIdRefWithRestrictedAccess {
+  class BasicIdRefWithRestrictedAccess
+      : public qlever::IdReadMixin<BasicIdRefWithRestrictedAccess<IsConst>, Id,
+                                   Id::PayloadType> {
    public:
     using PayloadPointer =
         std::conditional_t<IsConst, const Id::PayloadType*, Id::PayloadType*>;
@@ -65,9 +65,6 @@ class BasicIdRefImpl {
                                    DatatypePointer datatype)
         : payload_{payload}, datatype_{datatype} {}
 
-    // TODO<pas-kes> With `SplitLayoutId`: implicit constructor from
-    // `SplitLayoutId&` (points to its members, rvalues deleted).
-
     // Explicitly defaulted, because the copy-assignment operator below is
     // user-provided (for good reason, see there), which would otherwise make
     // the implicit generation of these two deprecated-but-not-removed.
@@ -76,6 +73,19 @@ class BasicIdRefImpl {
 
     BasicIdRefWithRestrictedAccess(BasicIdRefWithRestrictedAccess&&) noexcept =
         default;
+
+    // The const and the mutable reference are friends of each other, needed
+    // for the conversion constructor below.
+    template <bool>
+    friend class BasicIdRefWithRestrictedAccess;
+
+    // Implicit conversion from the mutable to the const reference, like
+    // `Id&` -> `const Id&`.
+    CPP_template(typename = void)(requires IsConst)
+    QL_EXPLICIT(false)
+    BasicIdRefWithRestrictedAccess(
+        const BasicIdRefWithRestrictedAccess<false>& other)
+        : payload_{other.payload_}, datatype_{other.datatype_} {}
 
     // Implicit conversion to the legacy `Id`, e.g. to store the referenced
     // value in a variable, or to pass it to a function that expects a real
@@ -135,75 +145,15 @@ class BasicIdRefImpl {
       return toId().compareWithoutLocalVocab(other);
     }
 
+    // The three functions that `qlever::IdReadMixin` needs.
     [[nodiscard]] Id::T getBits() const noexcept { return toId().getBits(); }
 
     [[nodiscard]] Id::PayloadType getPayloadBits() const noexcept {
       return *payload_;
     }
 
-    [[nodiscard]] Datatype getDatatype() const noexcept {
-      return static_cast<Datatype>(*datatype_);
-    }
-
-    [[nodiscard]] Id::UndefinedType getUndefined() const noexcept { return {}; }
-
-    [[nodiscard]] bool isUndefined() const noexcept {
-      return toId().isUndefined();
-    }
-
-    [[nodiscard]] double getDouble() const noexcept {
-      return toId().getDouble();
-    }
-
-    [[nodiscard]] int64_t getInt() const noexcept { return toId().getInt(); }
-    [[nodiscard]] bool getBool() const noexcept { return toId().getBool(); }
-
-    [[nodiscard]] std::string_view getBoolLiteral() const noexcept {
-      return toId().getBoolLiteral();
-    }
-
-    [[nodiscard]] VocabIndex getVocabIndex() const noexcept {
-      return toId().getVocabIndex();
-    }
-
-    [[nodiscard]] Id::PayloadType getEncodedVal() const noexcept {
-      return toId().getEncodedVal();
-    }
-
-    [[nodiscard]] TextRecordIndex getTextRecordIndex() const noexcept {
-      return toId().getTextRecordIndex();
-    }
-
-    [[nodiscard]] LocalVocabIndex getLocalVocabIndex() const noexcept {
-      return toId().getLocalVocabIndex();
-    }
-
-    [[nodiscard]] WordVocabIndex getWordVocabIndex() const noexcept {
-      return toId().getWordVocabIndex();
-    }
-
-    [[nodiscard]] BlankNodeIndex getBlankNodeIndex() const noexcept {
-      return toId().getBlankNodeIndex();
-    }
-
-    [[nodiscard]] SecondaryVocabIndex getSecondaryVocabIndex() const noexcept {
-      return toId().getSecondaryVocabIndex();
-    }
-
-    [[nodiscard]] DateYearOrDuration getDate() const noexcept {
-      return toId().getDate();
-    }
-
-    [[nodiscard]] GeoPoint getGeoPoint() const { return toId().getGeoPoint(); }
-    [[nodiscard]] bool isTrivial() const { return toId().isTrivial(); }
-
-    [[nodiscard]] bool canBeComparedBitwise() const {
-      return toId().canBeComparedBitwise();
-    }
-
-    template <typename Visitor>
-    decltype(auto) visit(Visitor&& visitor) const {
-      return toId().visit(AD_FWD(visitor));
+    [[nodiscard]] Id::DatatypeType getDatatypeBits() const noexcept {
+      return *datatype_;
     }
 
     // Comparisons. Only one side needs to be a `BasicIdRefWithRestrictedAccess`
@@ -292,13 +242,26 @@ class BasicIdRefImpl {
     }
 #endif
 
-    friend std::ostream& operator<<(std::ostream& ostr,
-                                    const BasicIdRefWithRestrictedAccess ref) {
-      return ostr << ref.toId();
-    }
-
    private:
     [[nodiscard]] Id toId() const { return *this; }
+
+#ifdef QLEVER_CPP_17
+   public:
+    // The common reference with a `QualifiedId` (an `Id` with qualifiers, see
+    // `basic_common_reference` at the end of this file): `IdRef`, or
+    // `ConstIdRef` for a const reference or a `const Id&`. None for an rvalue
+    // `Id`, which an `IdRef` cannot refer to.
+    template <typename QualifiedId, typename = void>
+    struct CommonReferenceWithId {};
+    template <typename QualifiedId>
+    struct CommonReferenceWithId<
+        QualifiedId,
+        std::enable_if_t<std::is_lvalue_reference_v<QualifiedId>>> {
+      using type =
+          BasicIdRef<IsConst ||
+                     std::is_const_v<std::remove_reference_t<QualifiedId>>>;
+    };
+#endif
   };
 };
 
@@ -316,6 +279,25 @@ class BasicIdRef
 
   /*implicit*/
   BasicIdRef(Base base) : Base{std::move(base)} {}
+
+  // Refer to an existing `Id`, like `Id&` does. Range algorithms need this to
+  // accept a function that takes an `IdRef` (see
+  // `std::indirectly_unary_invocable`). Without `USE_SPLIT_LAYOUT`, an `IdRef`
+  // refers to a `ValueId`, so the constructor only exists with it.
+  //
+  // NOTE: The restricted reference has no such constructor, because then its
+  // common reference with `Id` would be ambiguous (see `IdRefTest.cpp`).
+  CPP_template(typename = void)(
+      requires std::is_same_v<Id, SplitLayoutId>)
+  QL_EXPLICIT(false)
+  BasicIdRef(
+      std::conditional_t<IsConst, const SplitLayoutId&, SplitLayoutId&> id)
+      : Base{&id.bits_.payload_, &id.bits_.datatype_} {}
+
+  // Not from a temporary, the reference would dangle. Without this, a
+  // temporary would bind to the `const SplitLayoutId&` of a `ConstIdRef`, and
+  // a `ConstIdRef` would look assignable from an `Id`.
+  BasicIdRef(const SplitLayoutId&&) = delete;
 
   // Explicitly defaulted, because the copy-assignment operator below is
   // user-provided (for good reason, see there), which would otherwise make
@@ -356,10 +338,67 @@ using ConstIdRef = BasicIdRef<true>;
 
 // The `IdRef` and the `ConstIdRef` are cheap to copy and refer to an element of
 // a column, so they may be stored by value, also in place of the restricted
-// references returned by `column[i]` (see `FullProxyType` there).
+// references returned by `column[i]` (see `FullProxyType` there). Like the
+// `RowReference` and its restricted base, both are proxies.
 template <bool IsConst>
 inline constexpr bool
-    qlever::isProxy<columnBasedIdTable::splitLayout::BasicIdRef<IsConst> > =
+    qlever::isProxy<columnBasedIdTable::splitLayout::BasicIdRef<IsConst>> =
         true;
+template <bool IsConst>
+inline constexpr bool
+    qlever::isProxy<columnBasedIdTable::splitLayout::BasicIdRefImpl::
+                        BasicIdRefWithRestrictedAccess<IsConst>> = true;
+
+#ifdef QLEVER_CPP_17
+// Make the common reference of `*it` and `Id&` the `IdRef` (`ConstIdRef` if
+// const) instead of a prvalue `Id`, which an `IdRef` cannot refer to. This is
+// at global scope, so `concepts` is the namespace of range-v3.
+//
+// NOTE: range-v3 (unlike `std::ranges`) requires that a function passed to
+// `for_each` or a similar algorithm accepts this common reference.
+namespace concepts {
+template <bool IsConst, template <typename> class TQual,
+          template <typename> class UQual>
+struct basic_common_reference<columnBasedIdTable::splitLayout::BasicIdRefImpl::
+                                  BasicIdRefWithRestrictedAccess<IsConst>,
+                              columnBasedIdTable::splitLayout::SplitLayoutId,
+                              TQual, UQual>
+    : columnBasedIdTable::splitLayout::BasicIdRefImpl::
+          BasicIdRefWithRestrictedAccess<IsConst>::
+              template CommonReferenceWithId<
+                  UQual<columnBasedIdTable::splitLayout::SplitLayoutId>> {};
+// The same with swapped arguments.
+template <bool IsConst, template <typename> class TQual,
+          template <typename> class UQual>
+struct basic_common_reference<columnBasedIdTable::splitLayout::SplitLayoutId,
+                              columnBasedIdTable::splitLayout::BasicIdRefImpl::
+                                  BasicIdRefWithRestrictedAccess<IsConst>,
+                              TQual, UQual>
+    : basic_common_reference<columnBasedIdTable::splitLayout::BasicIdRefImpl::
+                                 BasicIdRefWithRestrictedAccess<IsConst>,
+                             columnBasedIdTable::splitLayout::SplitLayoutId,
+                             UQual, TQual> {};
+// The same for the full reference. Otherwise range-v3 derives the common
+// reference of `const Id&` and `ConstIdRef` (which `ranges::lower_bound` with
+// an `Id` needs) from `false ? id : ref`, which GCC 8 rejects as ambiguous.
+template <bool IsConst, template <typename> class TQual,
+          template <typename> class UQual>
+struct basic_common_reference<
+    columnBasedIdTable::splitLayout::BasicIdRef<IsConst>,
+    columnBasedIdTable::splitLayout::SplitLayoutId, TQual, UQual>
+    : basic_common_reference<columnBasedIdTable::splitLayout::BasicIdRefImpl::
+                                 BasicIdRefWithRestrictedAccess<IsConst>,
+                             columnBasedIdTable::splitLayout::SplitLayoutId,
+                             TQual, UQual> {};
+template <bool IsConst, template <typename> class TQual,
+          template <typename> class UQual>
+struct basic_common_reference<
+    columnBasedIdTable::splitLayout::SplitLayoutId,
+    columnBasedIdTable::splitLayout::BasicIdRef<IsConst>, TQual, UQual>
+    : basic_common_reference<
+          columnBasedIdTable::splitLayout::BasicIdRef<IsConst>,
+          columnBasedIdTable::splitLayout::SplitLayoutId, UQual, TQual> {};
+}  // namespace concepts
+#endif
 
 #endif  // QLEVER_SRC_ENGINE_IDTABLE_SPLITLAYOUT_IDREF_H

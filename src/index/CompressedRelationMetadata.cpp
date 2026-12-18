@@ -32,8 +32,24 @@ static std::array<Id, 3> getMaskedTriple(
       return {triple.col0Id_, undefined, undefined};
     case 0:
       return {undefined, undefined, undefined};
-    default:
+    default:  // LCOV_EXCL_LINE
       // ignoreIndex out of bound.
+      AD_FAIL();  // LCOV_EXCL_LINE
+  }
+}
+
+// _____________________________________________________________________________
+Id CompressedBlockMetadataNoBlockIndex::PermutedTriple::getId(
+    size_t columnIndex) const {
+  switch (columnIndex) {
+    case 0:
+      return col0Id_;
+    case 1:
+      return col1Id_;
+    case 2:
+      return col2Id_;
+    default:
+      // columnIndex out of bounds
       AD_FAIL();
   }
 }

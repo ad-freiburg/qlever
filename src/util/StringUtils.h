@@ -39,11 +39,36 @@ bool strIsLangTag(const std::string& strLangTag);
 // Implements a case insensitive `language-range` to `language-tag`comparison.
 bool isLanguageMatch(std::string& languageTag, std::string& languageRange);
 
+// Return true iff `codepoint` is a Unicode scalar value, that is, at most
+// U+10FFFF and not a UTF-16 surrogate (U+D800 to U+DFFF).
+constexpr bool isUnicodeScalarValue(uint32_t codepoint) {
+  return codepoint <= 0x10FFFF && (codepoint < 0xD800 || codepoint > 0xDFFF);
+}
+
 // Encode the single Unicode `codepoint` as UTF-8 and append the resulting bytes
 // to `output`. Codepoints that are not valid Unicode scalar values (larger than
 // 0x10FFFF, or in the surrogate range 0xD800-0xDFFF) are encoded as the Unicode
 // replacement character U+FFFD. This function does not depend on ICU.
 void utf8EncodeCodepoint(uint32_t codepoint, std::string& output);
+
+// Return true iff `c` is a UTF-8 continuation byte `10xxxxxx`, that is, a byte
+// that continues a multi-byte character instead of starting a character.
+bool isUtf8ContinuationByte(unsigned char c);
+
+// Return the total number of bytes of the UTF-8 encoded character that starts
+// with the lead byte `lead`: 1 for `0xxxxxxx`, 2 for `110xxxxx`, 3 for
+// `1110xxxx`, and 4 for `11110xxx`. Return 0 if `lead` is not a valid lead byte
+// (in particular if it is a continuation byte).
+size_t numBytesOfUtf8Character(unsigned char lead);
+
+// Return `str` without a trailing UTF-8 character that is cut off in the
+// middle, that is, the longest prefix of `str` that consists of complete
+// characters only. In particular `str` is returned unchanged if it already ends
+// at a character boundary. This function does not depend on ICU.
+//
+// NOTE: Only the last character is inspected, so malformed byte sequences
+// earlier in `str` are not detected.
+std::string_view removeTrailingIncompleteUtf8Character(std::string_view str);
 
 // Convert a UTF-8 string to lowercase. `localeName` is the ICU locale name used
 // for locale-specific case folding (e.g. "tr" for Turkish); the default empty

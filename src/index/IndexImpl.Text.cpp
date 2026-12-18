@@ -7,10 +7,7 @@
 #include "index/IndexImpl.h"
 
 #include <absl/strings/str_cat.h>
-#include <absl/strings/str_split.h>
 
-#include <charconv>
-#include <tuple>
 #include <utility>
 
 #include "backports/StartsWithAndEndsWith.h"
@@ -19,7 +16,6 @@
 #include "index/FTSAlgorithms.h"
 #include "index/SortConfig.h"
 #include "index/TextIndexReadWrite.h"
-#include "parser/WordsAndDocsFileParser.h"
 #include "util/TransparentFunctors.h"
 
 // _____________________________________________________________________________
@@ -150,7 +146,8 @@ IdTable IndexImpl::getWordPostingsForTerm(
   IdTable idTable{allocator};
   auto tbmds = getTextBlockMetadataForWordOrPrefix(term);
   if (tbmds.empty()) {
-    idTable.setNumColumns(ql::ends_with(term, PREFIX_CHAR) ? 3 : 2);
+    // Same columns as for a nonempty result (see `readWordCl`).
+    idTable.setNumColumns(3);
     return idTable;
   }
 

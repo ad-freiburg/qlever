@@ -7,14 +7,16 @@
 #include "../util/GTestHelpers.h"
 #include "../util/IdTableHelpers.h"
 #include "../util/IndexTestHelpers.h"
+#include "../util/OperationTestHelpers.h"
+#include "../util/VariableToColumnMapTestHelpers.h"
 #include "./ValuesForTesting.h"
-#include "engine/CartesianProductJoin.h"
-#include "engine/Distinct.h"
-#include "engine/IndexScan.h"
 #include "engine/QueryExecutionTree.h"
-#include "engine/Sort.h"
-#include "engine/StripColumns.h"
-#include "engine/Union.h"
+#include "engine/operation/CartesianProductJoin.h"
+#include "engine/operation/Distinct.h"
+#include "engine/operation/IndexScan.h"
+#include "engine/operation/Sort.h"
+#include "engine/operation/StripColumns.h"
+#include "engine/operation/Union.h"
 
 using namespace ad_utility::testing;
 
@@ -79,7 +81,7 @@ TEST(QueryExecutionTree, createSortedTreeAnyPermutation) {
     auto castTree =
         std::dynamic_pointer_cast<Sort>(sortedTree->getRootOperation());
     ASSERT_TRUE(castTree);
-    EXPECT_EQ(castTree->getResultSortedOn(), (SC{2}));
+    EXPECT_THAT(castTree->getResultSortedOn(), ::testing::ElementsAre(2));
   }
 
   {
@@ -91,7 +93,7 @@ TEST(QueryExecutionTree, createSortedTreeAnyPermutation) {
     auto castTree =
         std::dynamic_pointer_cast<Sort>(sortedTree->getRootOperation());
     ASSERT_TRUE(castTree);
-    EXPECT_EQ(castTree->getResultSortedOn(), (SC{0, 1}));
+    EXPECT_THAT(castTree->getResultSortedOn(), ::testing::ElementsAre(0, 1));
   }
 }
 
@@ -127,7 +129,7 @@ TEST(QueryExecutionTree, createDistinctTreeFallbackAddsDistinct) {
   auto tree = QueryExecutionTree::createDistinctTree(values, SC{0, 1});
   auto distinct = std::dynamic_pointer_cast<Distinct>(tree->getRootOperation());
   ASSERT_TRUE(distinct);
-  EXPECT_EQ(distinct->getDistinctColumns(), (SC{0, 1}));
+  EXPECT_THAT(distinct->getDistinctColumns(), ::testing::ElementsAre(0, 1));
 }
 
 // _____________________________________________________________________________
@@ -168,7 +170,7 @@ TEST(QueryExecutionTree, createDistinctTreeKeepsHiddenVariablesHidden) {
   auto right = ad_utility::makeExecutionTree<ValuesForTesting>(
       qec, makeIdTableFromVector({{5}, {6}}), Vars{Var{"?b"}});
   auto cartesian = ad_utility::makeExecutionTree<CartesianProductJoin>(
-      qec, CartesianProductJoin::Children{left, right});
+      qec, CartesianProductJoin::Children{{left, right}, qec->getAllocator()});
   cartesian->getRootOperation()->setSelectedVariablesForSubquery({a});
 
   auto tree = QueryExecutionTree::createDistinctTree(
@@ -271,10 +273,9 @@ TEST(QueryExecutionTree, limitAndOffsetIsPropagatedWhenCreatingSortedTree) {
 TEST(QueryExecutionTree, createSortedTreeKeepsHiddenVariablesHidden) {
   using Var = Variable;
   using Vars = std::vector<std::optional<Variable>>;
-  using SC = std::vector<ColumnIndex>;
   auto* qec = getQec();
-  VariableToColumnMap expectedVariables{
-      {Var{"?a"}, makeAlwaysDefinedColumn(0)}};
+  auto expectedVariables =
+      makeVariableToColumnMap({{Var{"?a"}, makeAlwaysDefinedColumn(0)}});
 
   // A `Union` whose root hides `?b`, re-sorted by `?a`.
   auto makeValues = [qec](IdTable table) {
@@ -283,7 +284,7 @@ TEST(QueryExecutionTree, createSortedTreeKeepsHiddenVariablesHidden) {
   };
   auto unionTree = ad_utility::makeExecutionTree<Union>(
       qec, makeValues(makeIdTableFromVector({{1, 2}})),
-      makeValues(makeIdTableFromVector({{0, 3}})), SC{1});
+      makeValues(makeIdTableFromVector({{0, 3}})), colIndices({1}));
   unionTree->getRootOperation()->setSelectedVariablesForSubquery({Var{"?a"}});
 
   auto sortedUnion = QueryExecutionTree::createSortedTree(unionTree, {0});
@@ -296,7 +297,8 @@ TEST(QueryExecutionTree, createSortedTreeKeepsHiddenVariablesHidden) {
 
   // The same holds for `Sort`.
   auto sortTree = ad_utility::makeExecutionTree<Sort>(
-      qec, makeValues(makeIdTableFromVector({{1, 0}, {0, 1}})), SC{1});
+      qec, makeValues(makeIdTableFromVector({{1, 0}, {0, 1}})),
+      colIndices({1}));
   sortTree->getRootOperation()->setSelectedVariablesForSubquery({Var{"?a"}});
 
   auto sortedSort = QueryExecutionTree::createSortedTree(sortTree, {0});
@@ -348,8 +350,8 @@ TEST(QueryExecutionTree,
       SparqlTripleSimple{TC{Variable{"?s"}}, TC{Variable{"?p"}},
                          TC{Variable{"?o"}}});
 
-  auto sort = ad_utility::makeExecutionTree<Sort>(qec, indexScan,
-                                                  std::vector<ColumnIndex>{0});
+  auto sort =
+      ad_utility::makeExecutionTree<Sort>(qec, indexScan, colIndices({0}));
 
   sort->applyLimitOffset(limitOffset, false);
   EXPECT_TRUE(
@@ -392,4 +394,39 @@ TEST(QueryExecutionTree, constructorRequiresQecAndRootOperation) {
   AD_EXPECT_THROW_WITH_MESSAGE(
       QueryExecutionTree(qec, nullptr),
       ::testing::HasSubstr("Assertion `rootOperation_ != nullptr` failed."));
+}
+
+// Test that `PrintTo`, which is used by GoogleTest to print a
+// `QueryExecutionTree`, prints the descriptor of the root operation.
+TEST(QueryExecutionTree, printTo) {
+  auto qet = ad_utility::makeExecutionTree<ValuesForTesting>(
+      getQec(), makeIdTableFromVector({{3}}),
+      std::vector<std::optional<Variable>>{Variable{"?x"}});
+  EXPECT_EQ(::testing::PrintToString(*qet),
+            qet->getRootOperation()->getDescriptor());
+}
+
+// Test that `getSortedSubtreesAndJoinColumns` requires the two trees to share
+// at least one variable.
+TEST(QueryExecutionTree, getSortedSubtreesAndJoinColumnsRequiresJoinColumn) {
+  using Vars = std::vector<std::optional<Variable>>;
+  auto* qec = getQec();
+  auto left = ad_utility::makeExecutionTree<ValuesForTesting>(
+      qec, makeIdTableFromVector({{3}}), Vars{Variable{"?x"}});
+  auto right = ad_utility::makeExecutionTree<ValuesForTesting>(
+      qec, makeIdTableFromVector({{3}}), Vars{Variable{"?y"}});
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      QueryExecutionTree::getSortedSubtreesAndJoinColumns(left, right),
+      ::testing::HasSubstr("!joinCols.empty()"));
+}
+
+// Test `getVariableAndInfoByColumnIndex` for an existing and a nonexisting
+// column.
+TEST(QueryExecutionTree, getVariableAndInfoByColumnIndex) {
+  auto qet = ad_utility::makeExecutionTree<ValuesForTesting>(
+      getQec(), makeIdTableFromVector({{3, 4}}),
+      std::vector<std::optional<Variable>>{Variable{"?x"}, Variable{"?y"}});
+  EXPECT_EQ(qet->getVariableAndInfoByColumnIndex(1).first, Variable{"?y"});
+  AD_EXPECT_THROW_WITH_MESSAGE(qet->getVariableAndInfoByColumnIndex(2),
+                               ::testing::HasSubstr("varColMap.end()"));
 }

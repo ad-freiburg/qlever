@@ -16,10 +16,13 @@
 #include "global/Constants.h"
 #include "global/Id.h"
 #include "global/SpecialIds.h"
-#include "parser/LiteralOrIri.h"
+#include "parser/ParsedTripleTerm.h"
+#include "parser/data/BlankNode.h"
+#include "rdfTypes/LiteralOrIri.h"
 #include "rdfTypes/RdfEscaping.h"
 #include "rdfTypes/Variable.h"
 #include "util/Date.h"
+#include "util/DefaultedHash.h"
 #include "util/Exception.h"
 #include "util/Forward.h"
 
@@ -36,13 +39,17 @@ CPP_concept MoveAssignableWith =
 
 // A wrapper around a `std::variant` that can hold the different types that the
 // subject, predicate, or object of a triple can have in the Turtle Parser.
-// Those currently are `double` (xsd:double and xsd:decimal), `int64_t`
-// (xsd:int and xsd:integer) and `std::string` (variables, IRIs, and literals
-// of any other type).
+// This includes scalar RDF terms, variables, encoded values, and recursive
+// parsed triple terms.
 class TripleComponent {
  public:
   using Literal = ad_utility::triple_component::Literal;
   using Iri = ad_utility::triple_component::Iri;
+  using TripleTerm = ParsedTripleTerm;
+  // A blank node from an RDF document. Blank nodes in SPARQL queries and
+  // updates never become a `BlankNode` here, they are turned into (internal)
+  // variables by the SPARQL parser.
+  using BlankNode = ::BlankNode;
   // Own class for the UNDEF value.
   struct UNDEF {
     // Default equality operator.
@@ -57,9 +64,9 @@ class TripleComponent {
 
  private:
   // The underlying variant type.
-  using Variant =
-      std::variant<Id, std::string, double, int64_t, bool, UNDEF, Variable,
-                   Literal, Iri, DateYearOrDuration, GeoPoint>;
+  using Variant = std::variant<Id, std::string, double, int64_t, bool, UNDEF,
+                               Variable, Literal, Iri, BlankNode,
+                               DateYearOrDuration, GeoPoint, TripleTerm>;
   Variant _variant;
 
  public:
@@ -89,6 +96,13 @@ class TripleComponent {
   TripleComponent(std::string_view sv) : _variant{std::string{sv}} {
     checkThatStringIsValid();
   }
+
+  // Construct from a `LiteralOrIri`, which becomes a `Literal` or an `Iri`.
+  explicit TripleComponent(
+      ad_utility::triple_component::LiteralOrIri literalOrIri)
+      : _variant{literalOrIri.isIri()
+                     ? Variant{std::move(literalOrIri.getIri())}
+                     : Variant{std::move(literalOrIri.getLiteral())}} {}
 
   /// Defaulted copy and move constructors.
   TripleComponent(const TripleComponent&) = default;
@@ -134,16 +148,13 @@ class TripleComponent {
     return std::visit(AD_FWD(visitor), _variant);
   }
 
-  /// Hash value for `TripleComponent` object.
-  /// Note: It is important to use `ql::concepts::same_as` because otherwise
-  /// this overload would also be eligible for the contained types that are
-  /// implicitly convertible to `TripleComponent` which would lead to strange
-  /// bugs.
-  CPP_template(typename H, typename TC)(
-      requires ql::concepts::same_as<TC, TripleComponent>)
-  friend H AbslHashValue(H h, const TC& tc) {
-    return H::combine(std::move(h), tc._variant);
-  }
+  // Hash value for a `TripleComponent` object.
+  //
+  // NOTE: It is important that the hash function of the macro only accepts a
+  // `TripleComponent` itself. Otherwise it would also be eligible for the
+  // contained types, which are implicitly convertible to `TripleComponent`,
+  // and that would lead to strange bugs.
+  QL_DEFINE_DEFAULTED_HASH(TripleComponent, _variant)
 
   /// Check which type the underlying variants hold.
   [[nodiscard]] bool isString() const {
@@ -175,7 +186,21 @@ class TripleComponent {
   Iri& getIri() { return std::get<Iri>(_variant); }
   const Iri& getIri() const { return std::get<Iri>(_variant); }
 
+  bool isTripleTerm() const {
+    return std::holds_alternative<TripleTerm>(_variant);
+  }
+  const TripleTerm& getTripleTerm() const {
+    return std::get<TripleTerm>(_variant);
+  }
+
   bool isUndef() const { return std::holds_alternative<UNDEF>(_variant); }
+
+  bool isBlankNode() const {
+    return std::holds_alternative<BlankNode>(_variant);
+  }
+  const BlankNode& getBlankNode() const {
+    return std::get<BlankNode>(_variant);
+  }
 
   /// Access the value. If one of those methods is called but the variant
   /// doesn't hold the correct type, an exception is thrown.
@@ -202,6 +227,22 @@ class TripleComponent {
   const Id& getId() const { return std::get<Id>(_variant); }
   Id& getId() { return std::get<Id>(_variant); }
 
+  // Return the value if this is a number (an `int64_t` or `double`, or an `Int`
+  // or `Double` `Id`), and `std::nullopt` otherwise (e.g. for the string
+  // "500").
+  std::optional<double> getNumber() const {
+    if (isInt()) {
+      return static_cast<double>(getInt());
+    } else if (isDouble()) {
+      return getDouble();
+    } else if (isId() && getId().getDatatype() == Datatype::Int) {
+      return static_cast<double>(getId().getInt());
+    } else if (isId() && getId().getDatatype() == Datatype::Double) {
+      return getId().getDouble();
+    }
+    return std::nullopt;
+  }
+
   // Access the underlying variant (mostly used for testing)
   const auto& getVariant() const { return _variant; }
 
@@ -224,12 +265,11 @@ class TripleComponent {
   // was also used for variables and literals, which now have their
   // own alternative. This function checks that a stored `std::string` does not
   // store a literal or a variable.
-  // TODO<joka921> In most parts of the code, the `std::string` case only stores
-  // IRIs and blank nodes. It would be desirable to check that we are indeed in
-  // one of these cases. However, the `TurtleParser` currently uses a
-  // `TripleComponent` to store literals like `true`, `false`, `12.3` etc. in a
-  // TripleComponent as an intermediate step. Change the turtle parser to make
-  // these cases unnecessary.
+  // TODO<joka921, RobinTF> The `std::string` case is now only used by the
+  // `TurtleParser`, which stores the raw text of a token (for example `12.3`,
+  // `@en`, or `ex:`) in a `TripleComponent` as an intermediate step. Change the
+  // turtle parser to make this unnecessary and then remove the `std::string`
+  // alternative.
   void checkThatStringIsValid() {
     if (isString()) {
       const auto& s = getString();
