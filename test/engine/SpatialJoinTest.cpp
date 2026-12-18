@@ -523,6 +523,13 @@ class SpatialJoinVarColParamTest
           auto vc = spatialJoin->computeVariableToColumnMap();
           ASSERT_THAT(
               vc, ::testing::UnorderedElementsAreArray(expectedVarToColMap));
+          // The result width must be consistent with the variable to column
+          // map, also if some payload variables are not bound by the right
+          // child, and the multiplicities of all columns can be computed.
+          EXPECT_EQ(spatialJoin->getResultWidth(), vc.size());
+          for (size_t col = 0; col < vc.size(); ++col) {
+            EXPECT_NO_THROW(spatialJoin->getMultiplicity(col));
+          }
           if (matchWarning) {
             // The payload variables are also checked when computing the cache
             // key, which must not add the warning a second time (hence
@@ -693,6 +700,43 @@ TEST(SpatialJoinVarColParamTest, testLibspatialjoinFromvalues) {
 
 TEST_P(SpatialJoinVarColParamTest, payloadVariables) {
   testPayloadVariablesVarToColMap(GetParam());
+}
+
+// Test that a payload variable that is not bound by the right child is
+// ignored with a warning, also when computing the result width and the result
+// (this used to throw `vector::_M_range_check`, because the result width also
+// counted the missing payload variable).
+TEST(SpatialJoinVarColTest, PayloadVariableNotInRightChild) {
+  auto qec = buildTestQEC();
+  auto spatialJoin = makeSpatialJoinFromValues(
+      qec, PayloadVariables{std::vector<V>{V{"?typo"}}},
+      SpatialJoinAlgorithm::LIBSPATIALJOIN);
+  auto& op = *spatialJoin;
+  std::string_view warning =
+      "Variable '?typo' selected as payload to spatial join but not present "
+      "in right child.";
+
+  // The result only has the columns of `?a` and `?b`.
+  EXPECT_EQ(op.getResultWidth(), 2);
+  EXPECT_THAT(op.getExternallyVisibleVariableColumns(),
+              ::testing::UnorderedElementsAre(::testing::Key(V{"?a"}),
+                                              ::testing::Key(V{"?b"})));
+  for (size_t col = 0; col < op.getResultWidth(); ++col) {
+    EXPECT_NO_THROW(op.getMultiplicity(col));
+  }
+  auto result = op.getResult();
+  EXPECT_EQ(result->idTableView().numColumns(), 2);
+  EXPECT_EQ(result->idTableView().size(), 1);
+  EXPECT_THAT(op.collectWarnings(),
+              ::testing::Contains(::testing::HasSubstr(warning)).Times(1));
+
+  // With `throw-on-unbound-variables`, the warning becomes an error.
+  auto cleanup =
+      setRuntimeParameterForTest<&RuntimeParameters::throwOnUnboundVariables_>(
+          true);
+  AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(op.getResultWidth(),
+                                        ::testing::HasSubstr(warning),
+                                        InvalidSparqlQueryException);
 }
 
 INSTANTIATE_TEST_SUITE_P(SpatialJoin, SpatialJoinVarColParamTest,

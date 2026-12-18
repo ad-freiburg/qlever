@@ -100,6 +100,10 @@ class SpatialJoin : public Operation {
   // already constructed
   bool isConstructed() const;
 
+  // Return the join variables for which no child has been added yet, the
+  // left variable first (empty iff `isConstructed()`).
+  std::vector<Variable> getJoinVariablesWithoutChild() const;
+
   // this function is used to give the maximum distance for internal purposes
   std::optional<double> getMaxDist() const;
 
