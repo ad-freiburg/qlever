@@ -10,7 +10,6 @@
 
 #include <atomic>
 #include <boost/asio/post.hpp>
-#include <boost/asio/thread_pool.hpp>
 #include <boost/asio/use_future.hpp>
 #include <chrono>
 #include <future>
@@ -23,11 +22,13 @@
 #include <vector>
 
 #include "backports/algorithm.h"
+#include "util/ExecutorTestHelpers.h"
 #include "util/GTestHelpers.h"
 #include "util/HashSet.h"
 #include "util/IndexTestHelpers.h"
 #include "util/ParallelExecutor.h"
 #include "util/TestException.h"
+#include "util/ThreadPool.h"
 #include "util/Views.h"
 
 // _____________________________________________________________________________
@@ -186,6 +187,20 @@ TEST(ComputeInParallelChunks, singleChunkRunsInCallingThread) {
   }
 }
 
+// The function may also be called from the single thread of its executor,
+// which then runs the tasks itself while it waits for them.
+TEST(ComputeInParallelChunks, calledFromAThreadOfTheExecutor) {
+  qlever::ThreadPool pool{1};
+  qlever::Executor poolExecutor{pool.get_executor()};
+  auto chunks =
+      ad_utility::testing::runOnExecutorAndWait(poolExecutor, [poolExecutor]() {
+        return ad_utility::computeInParallelChunks(poolExecutor, 1000, 10,
+                                                   &addChunk, 4);
+      });
+  expectPartitionOf(chunks, 1000);
+  pool.join();
+}
+
 // _____________________________________________________________________________
 TEST(ComputeInParallelChunks, multipleChunksArePartitionAndAreMerged) {
   // A chunk size of one means that there is one chunk per element.
@@ -214,7 +229,7 @@ TEST(ComputeInParallelChunks, defaultNumTasksIsHardwareConcurrency) {
   size_t numThreads = std::max(1u, std::thread::hardware_concurrency());
   // The pool has one thread more than the default number of tasks, so that
   // the limit below could actually be exceeded.
-  boost::asio::thread_pool pool{numThreads + 1};
+  qlever::ThreadPool pool{numThreads + 1};
   std::atomic<size_t> numRunning = 0;
   std::atomic<bool> tooManyRunning = false;
   // There are 1000 chunks, but never more than `numThreads` of them run at the
@@ -340,7 +355,7 @@ constexpr size_t numPoolThreads = 4;
 // Test that `runIndexedTasksOnExecutor` runs each of its tasks exactly once,
 // for fewer tasks than threads of the pool as well as for many more.
 TEST(ParallelExecutor, runIndexedTasksOnExecutorRunsEachTaskOnce) {
-  boost::asio::thread_pool pool{numPoolThreads};
+  qlever::ThreadPool pool{numPoolThreads};
   auto run = [&pool](size_t numTasks, const auto& runTask) {
     ad_utility::runIndexedTasksOnExecutor(pool.get_executor(), numPoolThreads,
                                           numTasks, runTask);
@@ -363,7 +378,7 @@ TEST(ParallelExecutor, runIndexedTasksOnExecutorRunsEachTaskOnce) {
 // Test that an exception of a task is rethrown only after all the tasks that
 // were started are done, and that the tasks not started by then are skipped.
 TEST(ParallelExecutor, runIndexedTasksOnExecutorRethrowsAfterAllTasksAreDone) {
-  boost::asio::thread_pool pool{numPoolThreads};
+  qlever::ThreadPool pool{numPoolThreads};
   constexpr size_t numTasks = 1000;
   std::atomic<size_t> numStarted = 0;
   std::atomic<size_t> numFinished = 0;
@@ -389,7 +404,7 @@ TEST(ParallelExecutor, runIndexedTasksOnExecutorRethrowsAfterAllTasksAreDone) {
 // *all* the threads of the executor at once, such that no thread of the
 // executor is left for the tasks (the calling thread runs tasks itself).
 TEST(ParallelExecutor, runIndexedTasksOnExecutorFromAllThreadsOfThePool) {
-  boost::asio::thread_pool pool{numPoolThreads};
+  qlever::ThreadPool pool{numPoolThreads};
   std::atomic<size_t> numArrived = 0;
   std::atomic<size_t> numTasksRun = 0;
   constexpr size_t numTasksPerCaller = 100;
@@ -454,7 +469,7 @@ TEST(ParallelExecutor, splitIntoChunks) {
 // Test that `forEachChunkOnExecutor` calls its function exactly once for each
 // chunk, with the index and the bounds of that chunk.
 TEST(ParallelExecutor, forEachChunkOnExecutor) {
-  boost::asio::thread_pool pool{4};
+  qlever::ThreadPool pool{4};
   auto chunks = ad_utility::splitIntoChunks(1000, 16);
   std::vector<std::pair<size_t, size_t>> calls(::ranges::size(chunks));
   ad_utility::forEachChunkOnExecutor(

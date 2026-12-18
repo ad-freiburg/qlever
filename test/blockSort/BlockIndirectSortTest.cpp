@@ -16,8 +16,6 @@
 #include <array>
 #include <atomic>
 #include <boost/asio/co_spawn.hpp>
-#include <boost/asio/io_context.hpp>
-#include <boost/asio/thread_pool.hpp>
 #include <boost/asio/use_future.hpp>
 #include <cstddef>
 #include <cstdint>
@@ -32,6 +30,7 @@
 #include <vector>
 
 #include "../util/AllocatorTestHelpers.h"
+#include "../util/ExecutorTestHelpers.h"
 #include "../util/GTestHelpers.h"
 #include "../util/TestException.h"
 #include "backports/algorithm.h"
@@ -40,6 +39,7 @@
 #include "engine/idTable/IdTable.h"
 #include "global/Id.h"
 #include "util/EnumSize.h"
+#include "util/ThreadPool.h"
 #include "util/blockSort/BlockIndirectSort.h"
 
 // The tests of this file are organized around one fuzzer per element type
@@ -60,8 +60,8 @@ using namespace ad_utility::blockSort::detail;
 
 // The thread pool shared by all tests.
 constexpr uint32_t numPoolThreads = 8;
-boost::asio::thread_pool& threadPool() {
-  static boost::asio::thread_pool pool{numPoolThreads};
+qlever::ThreadPool& threadPool() {
+  static qlever::ThreadPool pool{numPoolThreads};
   return pool;
 }
 
@@ -349,7 +349,7 @@ void testValueType(size_t numIterations, size_t maxBlockSize) {
   auto values = Values::fromKeys({3, 1, 2});
   AD_EXPECT_THROW_WITH_MESSAGE(
       blockIndirectSort(Values::range(values), Less{}, numPoolThreads,
-                        ql::any_io_executor{}),
+                        qlever::Executor{}),
       ::testing::HasSubstr("exec"));
   AD_EXPECT_THROW_WITH_MESSAGE(
       runOnPool(blockIndirectSortAsync(Values::range(values), Less{},
@@ -404,7 +404,7 @@ TEST(BlockIndirectSort, defaultParameters) {
 // Without parallelism, the sort runs in the calling thread and never uses the
 // executor, so it also works with an executor that no thread runs.
 TEST(BlockIndirectSort, singleThreadRunsInCallingThread) {
-  net::io_context notRunning;
+  qlever::ThreadPool notRunning{0};
   std::vector<Key> keys(100'000);
   std::iota(keys.begin(), keys.end(), Key{0});
   auto values = Uint32Values::fromKeys(keys);
@@ -417,13 +417,32 @@ TEST(BlockIndirectSort, singleThreadRunsInCallingThread) {
   EXPECT_EQ(Uint32Values::toKeys(values), keys);
 }
 
+// A parallel sort may also be started from a thread of its executor, even if
+// the executor has fewer threads than the sort has tasks: the waiting thread
+// then runs the tasks of the sort itself, see `util/WaitOnExecutor.h`.
+TEST(BlockIndirectSort, parallelSortFromAThreadOfTheExecutor) {
+  for (size_t numThreads : {1u, 2u}) {
+    qlever::ThreadPool pool{numThreads};
+    qlever::Executor executor{pool.get_executor()};
+    std::mt19937_64 gen{13};
+    auto keys = makeKeys(Shape::Random, 200'000, gen);
+    auto values = Uint32Values::fromKeys(keys);
+    ad_utility::testing::runOnExecutorAndWait(executor, [&values, executor]() {
+      blockIndirectSort(values, std::less<>{}, 8, executor);
+    });
+    ql::ranges::sort(keys);
+    EXPECT_EQ(Uint32Values::toKeys(values), keys);
+    pool.join();
+  }
+}
+
 // Both functions of the public interface accept lvalue containers as well as
 // views like `ql::span`.
 namespace {
 template <typename Range>
 constexpr bool canSort = requires(Range&& range) {
   blockIndirectSort(std::forward<Range>(range), std::less<>{}, 1,
-                    ql::any_io_executor{});
+                    qlever::Executor{});
 };
 template <typename Range>
 constexpr bool canSortAsync = requires(Range&& range) {

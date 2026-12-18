@@ -11,7 +11,6 @@
 
 #include <algorithm>
 #include <array>
-#include <boost/asio/thread_pool.hpp>
 #include <cstddef>
 #include <cstdint>
 #include <numeric>
@@ -26,6 +25,7 @@
 #include "engine/idTable/rowMajorSort/RowMajorSort.h"
 #include "global/Id.h"
 #include "util/AllocatorWithLimit.h"
+#include "util/ThreadPool.h"
 #include "util/blockSort/BlockIndirectSort.h"
 
 // Compare `rowMajorSort::sortIdTable` with the default comparison of the
@@ -63,7 +63,7 @@ class RowMajorSortBenchmark : public BenchmarkInterface {
   void addMeasurements(BenchmarkResults& results, size_t numRows,
                        size_t numColumns,
                        const std::array<size_t, NumKeys>& keyColumns,
-                       size_t numThreads, boost::asio::thread_pool& pool) {
+                       size_t numThreads, qlever::ThreadPool& pool) {
     const IdTable pristine = randomIdTable(numRows, numColumns);
     IdTable table = pristine.clone();
     const auto suffix = absl::StrCat(" (", numRows, " rows, ", numColumns,
@@ -136,7 +136,7 @@ class RowMajorSortBenchmark : public BenchmarkInterface {
   BenchmarkResults runAllBenchmarks() final {
     BenchmarkResults results{};
     size_t numThreads = std::max(std::thread::hardware_concurrency(), 2u);
-    boost::asio::thread_pool pool{numThreads};
+    qlever::ThreadPool pool{numThreads};
     addMeasurements(results, 20'000'000, 3, std::array<size_t, 3>{0, 1, 2},
                     numThreads, pool);
     addMeasurements(results, 20'000'000, 4, std::array<size_t, 2>{1, 0},

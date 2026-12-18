@@ -34,9 +34,10 @@ struct SortConfig {
       std::make_shared<ad_utility::CancellationHandle<>>();
 
   // Sort the `range` in place by `comp` via `blockIndirectSort` (not stable),
-  // as configured above. The calling thread blocks until the sort is done, so
-  // it must not belong to the `executor_`. If the sort throws, the contents of
-  // `range` are unspecified.
+  // as configured above. The calling thread blocks until the sort is done (if
+  // it belongs to the `executor_`, it runs other tasks of the `executor_` in
+  // the meantime, see `util/WaitOnExecutor.h`). If the sort throws, the
+  // contents of `range` are unspecified.
   template <typename Range, typename Compare>
   void sort(Range&& range, Compare comp) const {
     ad_utility::blockSort::blockIndirectSort(AD_FWD(range), std::move(comp),

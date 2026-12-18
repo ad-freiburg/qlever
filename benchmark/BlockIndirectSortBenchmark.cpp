@@ -7,7 +7,6 @@
 // You may not use this file except in compliance with the Apache 2.0 License,
 // which can be found in the `LICENSE` file at the root of the QLever project.
 
-#include <boost/asio/thread_pool.hpp>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -25,6 +24,7 @@
 #include "util/AllocatorWithLimit.h"
 #include "util/CancellationHandle.h"
 #include "util/CompilerWarnings.h"
+#include "util/ThreadPool.h"
 #include "util/blockSort/BlockIndirectSort.h"
 
 // `<boost/sort/sort.hpp>` includes the deprecated `<ciso646>`, see
@@ -98,7 +98,7 @@ class BlockIndirectSortBenchmark : public BenchmarkInterface {
   template <size_t NumColumns>
   void addIdTableMeasurements(BenchmarkResults& results, size_t numRows,
                               size_t numColumns, uint32_t numThreads,
-                              boost::asio::thread_pool& pool) {
+                              qlever::ThreadPool& pool) {
     IdTable pristine = randomIdTable(numRows, numColumns);
     IdTable elements = pristine.clone();
     auto compare = [](const auto& a, const auto& b) {
@@ -134,7 +134,7 @@ class BlockIndirectSortBenchmark : public BenchmarkInterface {
   template <typename T>
   void addMeasurementsFor(BenchmarkResults& results, const std::string& name,
                           size_t numElements, uint32_t numThreads,
-                          boost::asio::thread_pool& pool) {
+                          qlever::ThreadPool& pool) {
     auto pristine = randomElements<T>(numElements);
     auto elements = pristine;
     auto suffix = absl::StrCat(" (", name, ", ", numElements, " elements, ",
@@ -170,7 +170,7 @@ class BlockIndirectSortBenchmark : public BenchmarkInterface {
   BenchmarkResults runAllBenchmarks() final {
     BenchmarkResults results{};
     uint32_t numThreads = std::max(std::thread::hardware_concurrency(), 2u);
-    boost::asio::thread_pool pool{numThreads};
+    qlever::ThreadPool pool{numThreads};
     addMeasurementsFor<uint64_t>(results, "uint64_t", 50'000'000, numThreads,
                                  pool);
     addMeasurementsFor<WideElement>(results, "64 bytes", 10'000'000, numThreads,

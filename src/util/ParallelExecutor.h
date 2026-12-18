@@ -31,6 +31,7 @@
 #include "util/Math.h"
 #include "util/TypeTraits.h"
 #include "util/Views.h"
+#include "util/WaitOnExecutor.h"
 #include "util/jthread.h"
 #include "util/views/ChunkedIotaView.h"
 
@@ -107,8 +108,10 @@ auto runTasksInParallel(std::vector<std::packaged_task<R()>>&& tasks)
 // have finished. If several tasks throw, it is unspecified which of the
 // exceptions is rethrown.
 //
-// NOTE: The calling thread blocks until all the tasks have finished, so it must
-// not be a thread of the `executor`.
+// NOTE: The calling thread blocks until all the tasks have finished. If it is
+// itself a thread of the `executor`, it runs other handlers of the `executor`
+// (in particular the tasks of this function) in the meantime, see
+// `util/WaitOnExecutor.h`.
 CPP_template(typename ChunkFunction)(
     requires ql::concepts::invocable<const ChunkFunction&,
                                      detail::FirstArgumentT<ChunkFunction>&,
@@ -160,10 +163,10 @@ auto computeInParallelChunks(const qlever::Executor& executor,
   // The tasks refer to the stack of this function, so wait for all of them,
   // also if posting a task or one of the tasks throws. Note: A future becomes
   // invalid once its `get()` has been called.
-  absl::Cleanup waitForAllTasks{[&futures]() {
+  absl::Cleanup waitForAllTasks{[&futures, &executor]() {
     for (auto& future : futures) {
       if (future.valid()) {
-        future.wait();
+        waitForFutureOnExecutor(executor, future);
       }
     }
   }};
@@ -177,12 +180,15 @@ auto computeInParallelChunks(const qlever::Executor& executor,
   // makes a big difference for `Result` types that are expensive to grow, like
   // a hash map. Note: `future.get()` rethrows an exception that `computeChunk`
   // has thrown.
-  return ::ranges::fold_left(futures.begin() + 1, futures.end(),
-                             futures.front().get(),
-                             [](Result result, std::future<Result>& future) {
-                               result.mergeWith(future.get());
-                               return result;
-                             });
+  auto get = [&executor](std::future<Result>& future) {
+    return getFutureOnExecutor(executor, future);
+  };
+  return ::ranges::fold_left(
+      futures.begin() + 1, futures.end(), get(futures.front()),
+      [&get](Result result, std::future<Result>& future) {
+        result.mergeWith(get(future));
+        return result;
+      });
 }
 
 namespace detail {
@@ -269,8 +275,8 @@ inline std::exception_ptr closeAndWaitForHelpers(
 // actually started. That way this function completes even if none of the
 // threads of the executor ever becomes available, so that (unlike the blocking
 // functions of `TaskQueueOnExecutor`) it can safely be called from a thread
-// that the threads of the executor are (indirectly) waiting for, and from the
-// threads of the executor themselves.
+// that the threads of the executor are (indirectly) waiting for. Like those, it
+// can also be called from the threads of the executor themselves.
 template <typename RunTask>
 void runIndexedTasksOnExecutor(const qlever::Executor& executor,
                                size_t numThreads, size_t numTasks,

@@ -23,10 +23,11 @@
 #include <type_traits>
 #include <utility>
 
-#include "backports/asio.h"
 #include "util/Exception.h"
 #include "util/ExceptionHandling.h"
+#include "util/Executor.h"
 #include "util/Forward.h"
+#include "util/WaitOnExecutor.h"
 
 namespace ad_utility {
 
@@ -48,15 +49,12 @@ namespace ad_utility {
 // 1. This class owns no threads. The number of threads (and thus the actual
 //    parallelism) is a property of the executor and not of this queue. The
 //    queue only bounds how much work it keeps *in flight* (see `push`).
-// 2. No member function of this class may be called from a thread that runs
-//    the executor. The complete interface is blocking (see the NOTE above), so
-//    such a call would occupy one of the executor's threads while waiting for
-//    tasks that then might never get a thread to run on. Depending on the
-//    executor and the number of tasks this is prone to deadlock, or even
-//    guaranteed to deadlock (for example for a single-threaded executor).
-//    Unfortunately this precondition cannot be checked: the concrete asio
-//    executors have a `running_in_this_thread()`, but the type-erased
-//    `ql::any_io_executor` that we store does not.
+// 2. The member functions may also be called from a thread that runs the
+//    executor. Such a thread doesn't block while it waits, but runs other
+//    handlers of the executor (in particular the tasks of this queue) in the
+//    meantime, see `util/WaitOnExecutor.h`. The only exception is a call from
+//    a task of a `boost::asio::strand` that waits for tasks on that same
+//    strand, which deadlocks (see there).
 // 3. The execution context behind the executor has to outlive this queue,
 //    because the destructor waits for tasks that run on that context.
 // 4. Whether the tasks run concurrently, and in which order, is a property of
@@ -83,7 +81,7 @@ class TaskQueueOnExecutor {
   using AsyncTask = absl::AnyInvocable<void(Done)>;
 
  private:
-  ql::any_io_executor executor_;
+  qlever::Executor executor_;
   size_t maxNumTasksInFlight_;
   // The message that is logged if a task throws or cannot be scheduled. It is
   // the only thing that uses the `name` that is passed to the constructor, so
@@ -113,7 +111,7 @@ class TaskQueueOnExecutor {
   // and might not fit into memory. The queue works optimally when on the
   // average the executor is at least as fast as the "pusher", but the pusher
   // is faster sometimes (which the queue can then accommodate).
-  TaskQueueOnExecutor(ql::any_io_executor executor, size_t maxNumTasksInFlight,
+  TaskQueueOnExecutor(qlever::Executor executor, size_t maxNumTasksInFlight,
                       const std::string& name = "")
       : executor_{std::move(executor)},
         maxNumTasksInFlight_{maxNumTasksInFlight},
@@ -173,7 +171,7 @@ class TaskQueueOnExecutor {
   void pushAsync(AsyncTask task) {
     {
       std::unique_lock lock{mutex_};
-      cv_.wait(lock, [this]() {
+      waitOnExecutor(executor_, lock, cv_, [this]() {
         return startedFinishing_ || numTasksInFlight_ < maxNumTasksInFlight_;
       });
       // NOTE: This is checked after the wait and not before it, because
@@ -226,14 +224,16 @@ class TaskQueueOnExecutor {
   void finish() {
     std::unique_lock lock{mutex_};
     if (startedFinishing_) {
-      cv_.wait(lock, [this]() { return finishedFinishing_; });
+      waitOnExecutor(executor_, lock, cv_,
+                     [this]() { return finishedFinishing_; });
       return;
     }
     startedFinishing_ = true;
     // Wake up the pushes that wait for a free slot, so that they can report
     // the contract violation right away, see `push`.
     cv_.notify_all();
-    cv_.wait(lock, [this]() { return numTasksInFlight_ == 0; });
+    waitOnExecutor(executor_, lock, cv_,
+                   [this]() { return numTasksInFlight_ == 0; });
     finishedFinishing_ = true;
     cv_.notify_all();
   }
@@ -244,12 +244,10 @@ class TaskQueueOnExecutor {
   // tasks. It may only be called by the thread that pushes the tasks, because
   // a task that another thread pushes concurrently is not necessarily waited
   // for.
-  //
-  // NOTE: Just like `finish()`, this function must not be called from a thread
-  // that runs the executor, see the class comment above.
   void waitUntilAllTasksAreDone() {
     std::unique_lock lock{mutex_};
-    cv_.wait(lock, [this]() { return numTasksInFlight_ == 0; });
+    waitOnExecutor(executor_, lock, cv_,
+                   [this]() { return numTasksInFlight_ == 0; });
   }
 
   // Block the current thread until a call to `finish()` on this queue has been
@@ -257,7 +255,8 @@ class TaskQueueOnExecutor {
   // the finishing.
   void waitUntilFinished() const {
     std::unique_lock lock{mutex_};
-    cv_.wait(lock, [this]() { return finishedFinishing_; });
+    waitOnExecutor(executor_, lock, cv_,
+                   [this]() { return finishedFinishing_; });
   }
 
   // Return the maximal number of tasks that this queue keeps in flight (see

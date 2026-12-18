@@ -14,9 +14,7 @@
 
 #include <atomic>
 #include <boost/asio/dispatch.hpp>
-#include <boost/asio/io_context.hpp>
 #include <boost/asio/post.hpp>
-#include <boost/asio/thread_pool.hpp>
 #include <chrono>
 #include <memory>
 #include <numeric>
@@ -26,6 +24,8 @@
 
 #include "./util/GTestHelpers.h"
 #include "util/ConcurrencyLimitedExecutor.h"
+#include "util/ExecutorTestHelpers.h"
+#include "util/ThreadPool.h"
 #include "util/jthread.h"
 
 namespace {
@@ -61,8 +61,8 @@ struct ConcurrencyTracker {
 
 // Test that an empty executor and a limit of zero are rejected.
 TEST(ConcurrencyLimitedExecutor, invalidArguments) {
-  net::thread_pool pool{2};
-  EXPECT_ANY_THROW(ConcurrencyLimitedExecutor(ql::any_io_executor{}, 2));
+  qlever::ThreadPool pool{2};
+  EXPECT_ANY_THROW(ConcurrencyLimitedExecutor(qlever::Executor{}, 2));
   EXPECT_ANY_THROW(ConcurrencyLimitedExecutor(pool.get_executor(), 0));
   EXPECT_NO_THROW(ConcurrencyLimitedExecutor(pool.get_executor(), 3));
 }
@@ -70,7 +70,7 @@ TEST(ConcurrencyLimitedExecutor, invalidArguments) {
 // Test that never more than `maxConcurrency` tasks run at the same time, and
 // that the waiting tasks run as soon as a slot is free.
 TEST(ConcurrencyLimitedExecutor, limitIsRespected) {
-  net::thread_pool pool{8};
+  qlever::ThreadPool pool{8};
   ConcurrencyLimitedExecutor ex{pool.get_executor(), 3};
   absl::Notification releaseTasks;
   ConcurrencyTracker tracker;
@@ -96,7 +96,7 @@ TEST(ConcurrencyLimitedExecutor, limitIsRespected) {
 // Test that the limit also holds when several threads submit tasks through
 // their own copies of the executor.
 TEST(ConcurrencyLimitedExecutor, concurrentSubmitters) {
-  net::thread_pool pool{6};
+  qlever::ThreadPool pool{6};
   ConcurrencyLimitedExecutor ex{pool.get_executor(), 2};
   ConcurrencyTracker tracker;
   constexpr size_t numThreads = 4;
@@ -124,7 +124,7 @@ TEST(ConcurrencyLimitedExecutor, concurrentSubmitters) {
 // Test that with a limit of one the tasks run one after the other in FIFO
 // order (which also establishes a happens-before between them).
 TEST(ConcurrencyLimitedExecutor, limitOneRunsTasksInOrder) {
-  net::thread_pool pool{4};
+  qlever::ThreadPool pool{4};
   ConcurrencyLimitedExecutor ex{pool.get_executor(), 1};
   // No synchronization, the executor has to establish the happens-before.
   std::vector<size_t> order;
@@ -143,7 +143,7 @@ TEST(ConcurrencyLimitedExecutor, limitOneRunsTasksInOrder) {
 TEST(ConcurrencyLimitedExecutor, neverRunsInline) {
   // A single thread, so that a submitted task can't run before the current one
   // completes.
-  net::thread_pool pool{1};
+  qlever::ThreadPool pool{1};
   ConcurrencyLimitedExecutor ex{pool.get_executor(), 1};
   std::atomic<bool> dispatchedHasRun = false;
   net::post(ex, [&]() {
@@ -158,7 +158,7 @@ TEST(ConcurrencyLimitedExecutor, neverRunsInline) {
 // Test that copies share the limit and compare equal, while independent
 // executors compare unequal.
 TEST(ConcurrencyLimitedExecutor, copiesAndComparison) {
-  net::thread_pool pool{1};
+  qlever::ThreadPool pool{1};
   ConcurrencyLimitedExecutor ex{pool.get_executor(), 2};
   ConcurrencyLimitedExecutor copy = ex;
   ConcurrencyLimitedExecutor other{pool.get_executor(), 2};
@@ -168,14 +168,15 @@ TEST(ConcurrencyLimitedExecutor, copiesAndComparison) {
 
 // Test that a task that throws releases its slot, so that the next task runs.
 TEST(ConcurrencyLimitedExecutor, throwingTaskReleasesItsSlot) {
-  net::io_context ctx;
-  ConcurrencyLimitedExecutor ex{ctx.get_executor(), 1};
+  qlever::ThreadPool pool{0};
+  ConcurrencyLimitedExecutor ex{pool.get_executor(), 1};
   bool secondHasRun = false;
   net::post(ex, []() { throw std::runtime_error{"expected"}; });
   net::post(ex, [&secondHasRun]() { secondHasRun = true; });
-  EXPECT_THROW(ctx.run(), std::runtime_error);
+  EXPECT_THROW(ad_utility::testing::runReadyHandlers(pool.get_executor()),
+               std::runtime_error);
   EXPECT_FALSE(secondHasRun);
-  ctx.run();
+  ad_utility::testing::runReadyHandlers(pool.get_executor());
   EXPECT_TRUE(secondHasRun);
 }
 
@@ -184,8 +185,8 @@ TEST(ConcurrencyLimitedExecutor, throwingTaskReleasesItsSlot) {
 TEST(ConcurrencyLimitedExecutor, shutdownDestroysQueuedTasks) {
   std::weak_ptr<int> weakToken;
   {
-    net::io_context ctx;
-    ConcurrencyLimitedExecutor ex{ctx.get_executor(), 1};
+    qlever::ThreadPool pool{0};
+    ConcurrencyLimitedExecutor ex{pool.get_executor(), 1};
     auto token = std::make_shared<int>(42);
     weakToken = token;
     // The tasks hold copies of the executor, which would form a reference
@@ -201,9 +202,10 @@ TEST(ConcurrencyLimitedExecutor, shutdownDestroysQueuedTasks) {
 // executor and that the resulting executor keeps the limit.
 TEST(ConcurrencyLimitedExecutor, propertiesAreForwarded) {
   namespace execution = net::execution;
-  net::thread_pool pool{1};
+  qlever::ThreadPool pool{1};
   ConcurrencyLimitedExecutor ex{pool.get_executor(), 2};
-  EXPECT_EQ(&net::query(ex, execution::context), &pool);
+  EXPECT_EQ(&net::query(ex, execution::context),
+            &net::query(pool.get_executor(), execution::context));
 
   auto neverBlocking = net::require(ex, execution::blocking.never);
   static_assert(
@@ -222,7 +224,7 @@ TEST(ConcurrencyLimitedExecutor, propertiesAreForwarded) {
 // Test `makeConcurrencyLimitedExecutor`, whose result is usable as a
 // `qlever::Executor` and keeps the limit.
 TEST(ConcurrencyLimitedExecutor, makeConcurrencyLimitedExecutor) {
-  net::thread_pool pool{4};
+  qlever::ThreadPool pool{4};
   ql::any_io_executor ex =
       ad_utility::makeConcurrencyLimitedExecutor(pool.get_executor(), 2);
   ConcurrencyTracker tracker;

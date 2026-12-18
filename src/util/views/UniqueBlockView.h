@@ -83,11 +83,10 @@ constexpr inline size_t DEFAULT_UNIQUE_BLOCK_VIEW_NUM_BLOCKS_IN_FLIGHT = 4;
 // blocks (for the index build, the external sorter), so `numBlocksInFlight`
 // times the size of a block has to be small compared to that limit.
 //
-// IMPORTANT: The consuming thread blocks until the deduplication of the next
-// block has finished on the pool, so the view must not be consumed from a
-// thread of the global pool itself (if all threads of the pool wait like
-// this, the deduplication never runs). This is the same restriction as for
-// `parallelBlockMerge::parallelBlockMergeToRange`.
+// NOTE 3: The consuming thread blocks until the deduplication of the next block
+// has finished on the pool. If it is itself a thread of the global pool, it
+// runs other tasks of the pool (in particular the deduplication) in the
+// meantime, see `AsyncTransformView`.
 template <typename SortedBlockView>
 InputRangeTypeErased<ql::ranges::range_value_t<SortedBlockView>>
 uniqueBlockView(

@@ -59,7 +59,7 @@ constexpr size_t BLOCKSIZE = 20;
 std::shared_ptr<ChunkwisePermutationWriter> makeWriter(
     size_t numChunks, const std::string& basename,
     chunkwisePermutationWriter::Options options = {},
-    ql::any_io_executor executor = ad_utility::globalExecutor()) {
+    qlever::Executor executor = ad_utility::globalExecutor()) {
   auto writerAndCallback = [](const std::string& filename) {
     return CompressedRelationWriter::WriterAndCallback{
         std::make_unique<CompressedRelationWriter>(
@@ -162,9 +162,8 @@ TEST(ChunkwisePermutationWriter, invalidArguments) {
       permutationFilesWithCleanup(gtestCurrentTestName());
   AD_EXPECT_THROW_WITH_MESSAGE(makeWriter(0, basename),
                                ::testing::HasSubstr("at least one chunk"));
-  AD_EXPECT_THROW_WITH_MESSAGE(
-      makeWriter(1, basename, {}, ql::any_io_executor{}),
-      ::testing::HasSubstr("must not be empty"));
+  AD_EXPECT_THROW_WITH_MESSAGE(makeWriter(1, basename, {}, qlever::Executor{}),
+                               ::testing::HasSubstr("must not be empty"));
 }
 
 // Test the sink directly: a push after which nothing is left of the block

@@ -58,12 +58,10 @@ struct CompressedRelationWriter::AddBlockOfSmallRelationsToSwitched {
     Id lastCol0 =
         blockOfSmallRelations.at(blockOfSmallRelations.numRows() - 1, 0);
     // NOTE: This function is called from within a task of the block write
-    // queue of the other writer, which runs on the global thread pool. We
-    // therefore must not `push` to the (bounded) block write queue of
-    // `writer_`, because that push might block and thus occupy a thread of
-    // that pool, which could deadlock the pool. Doing the work directly
-    // instead is cheap, because we already are on a thread of the pool, and it
-    // even saves the hop to another thread.
+    // queue of the other writer, which runs on the global thread pool. Doing
+    // the work directly (instead of pushing it to the block write queue of
+    // `writer_`) is cheap, because we already are on a thread of the pool, and
+    // it saves the hop to another thread.
     writer_.compressAndWriteBlockInCallingThread(
         firstCol0, lastCol0, BlockToWrite{std::move(blockOfSmallRelations)},
         false);

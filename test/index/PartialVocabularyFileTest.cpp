@@ -14,7 +14,6 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
-#include <boost/asio/thread_pool.hpp>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -22,6 +21,7 @@
 #include "./vocabularyMerger/VocabularyMergerTestHelpers.h"
 #include "index/ConstantsIndexBuilding.h"
 #include "index/vocabularyMerger/PartialVocabularyFile.h"
+#include "util/ThreadPool.h"
 #include "util/parallelBlockMerge/InMemoryBlockStorage.h"
 #include "util/parallelBlockMerge/ParallelBlockMerge.h"
 #include "util/parallelBlockMerge/RunsInputPolicy.h"
@@ -264,7 +264,7 @@ TEST(PartialVocabularyFile, mergeInParallel) {
   MergeOptions options;
   options.parallelismHint = 4;
   options.serialNumElementsThreshold = 0;
-  boost::asio::thread_pool pool{4};
+  qlever::ThreadPool pool{4};
   std::vector<Occurrence> merged;
   std::vector<std::pair<std::string, bool>> mergedIsExternal;
   {

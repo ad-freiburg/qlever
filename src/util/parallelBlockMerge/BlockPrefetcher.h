@@ -36,7 +36,9 @@
 #include "util/AsioHelpers.h"
 #include "util/Exception.h"
 #include "util/ExceptionHandling.h"
+#include "util/Executor.h"
 #include "util/NoCopyNoMove.h"
+#include "util/WaitOnExecutor.h"
 #include "util/parallelBlockMerge/BlockStorage.h"
 
 namespace ad_utility::parallelBlockMerge::detail {
@@ -116,6 +118,9 @@ class BlockPrefetcher : public ad_utility::NoCopyNoMove {
   using Channel = net::experimental::concurrent_channel<void(
       boost::system::error_code, bool, FutureBlock)>;
 
+  // The executor on which the filler and the reads run, and on which the
+  // consumer waits, see `getNextBlock()`.
+  qlever::Executor executor_;
   std::shared_ptr<Sink> sink_;
   std::shared_ptr<Channel> channel_;
   // The future of the `co_spawn` of the filler, which is ready as soon as the
@@ -134,13 +139,13 @@ class BlockPrefetcher : public ad_utility::NoCopyNoMove {
   // Create a read-ahead of up to `numPrefetchedBlocks` (which have to be
   // positive) blocks from the `sink`, and start it right away on the
   // `executor`, which typically is the executor of the merge itself.
-  BlockPrefetcher(net::any_io_executor executor, std::shared_ptr<Sink> sink,
+  BlockPrefetcher(qlever::Executor executor, std::shared_ptr<Sink> sink,
                   size_t numPrefetchedBlocks)
-      : sink_{std::move(sink)} {
+      : executor_{std::move(executor)}, sink_{std::move(sink)} {
     AD_CONTRACT_CHECK(sink_ != nullptr);
     AD_CONTRACT_CHECK(numPrefetchedBlocks > 0);
-    channel_ = std::make_shared<Channel>(executor, numPrefetchedBlocks);
-    fillerIsDone_ = net::co_spawn(executor, fill(executor, sink_, channel_),
+    channel_ = std::make_shared<Channel>(executor_, numPrefetchedBlocks);
+    fillerIsDone_ = net::co_spawn(executor_, fill(executor_, sink_, channel_),
                                   net::use_future);
   }
 
@@ -159,9 +164,9 @@ class BlockPrefetcher : public ad_utility::NoCopyNoMove {
   // exception of the read of a block exactly in that block's place. See the
   // CONCURRENCY note at the class comment above.
   //
-  // NOTE: This blocks the calling thread, which therefore must not be one of
-  // the threads that run the `executor`, because that thread is then no longer
-  // available to deliver the very block that this waits for.
+  // NOTE: This blocks the calling thread. If it is a thread of the `executor`,
+  // it runs other handlers of the `executor` (in particular the filler and the
+  // reads) in the meantime, see `util/WaitOnExecutor.h`.
   std::optional<Block> getNextBlock() {
     if (exception_ != nullptr) {
       std::rethrow_exception(exception_);
@@ -172,7 +177,7 @@ class BlockPrefetcher : public ad_utility::NoCopyNoMove {
     auto [isLastValue, futureBlock] = receive();
     lastValueWasReceived_ = isLastValue;
     try {
-      return futureBlock.get();
+      return getFutureOnExecutor(executor_, std::move(futureBlock));
     } catch (...) {
       exception_ = std::current_exception();
       throw;
@@ -184,8 +189,7 @@ class BlockPrefetcher : public ad_utility::NoCopyNoMove {
   // are still buffered. This can be called at any time, and calling it more
   // than once is fine. See the CONCURRENCY note at the class comment above.
   //
-  // NOTE: This blocks the calling thread, which therefore must not be one of
-  // the threads that run the `executor`, see `getNextBlock()`.
+  // NOTE: This blocks the calling thread, see `getNextBlock()`.
   void shutDown() {
     if (std::exchange(wasShutDown_, true)) {
       return;
@@ -193,7 +197,7 @@ class BlockPrefetcher : public ad_utility::NoCopyNoMove {
     // Once the sink is stopped, a pending and every later `asyncGetNextBlock`
     // of the filler completes with `std::nullopt` promptly. Wait for the stop,
     // such that the sink is no longer referenced once this function returns.
-    sink_->asyncStop(net::use_future).get();
+    getFutureOnExecutor(executor_, sink_->asyncStop(net::use_future));
     // Receive (and drop) the values until the last one, unless the consumer
     // has already received it. This also wakes up a filler that is suspended
     // in `async_send` because the channel is full. Every read that the filler
@@ -209,18 +213,18 @@ class BlockPrefetcher : public ad_utility::NoCopyNoMove {
     while (!lastValueWasReceived_) {
       auto [isLastValue, futureBlock] = receive();
       lastValueWasReceived_ = isLastValue;
-      futureBlock.wait();
+      waitForFutureOnExecutor(executor_, futureBlock);
     }
-    fillerIsDone_.wait();
+    waitForFutureOnExecutor(executor_, fillerIsDone_);
     sink_.reset();
   }
 
  private:
   // Receive the next value from the channel, and block the calling thread
-  // until it is available.
+  // until it is available (see `getNextBlock()`).
   std::pair<bool, FutureBlock> receive() {
-    auto [errorCode, isLastValue, futureBlock] =
-        channel_->async_receive(net::as_tuple(net::use_future)).get();
+    auto [errorCode, isLastValue, futureBlock] = getFutureOnExecutor(
+        executor_, channel_->async_receive(net::as_tuple(net::use_future)));
     AD_CORRECTNESS_CHECK(!errorCode,
                          "The channel of a `BlockPrefetcher` is never closed "
                          "or cancelled.");

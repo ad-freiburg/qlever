@@ -21,7 +21,7 @@ namespace {
 // Check that the `executor` is not empty and return it. This is called in the
 // member initializer list of the writer, so that the check happens before the
 // members that use the executor are constructed.
-net::any_io_executor checkNotEmpty(net::any_io_executor executor) {
+qlever::Executor checkNotEmpty(qlever::Executor executor) {
   AD_CONTRACT_CHECK(static_cast<bool>(executor),
                     "The executor of a chunkwise permutation writer must not "
                     "be empty");
@@ -35,7 +35,7 @@ ChunkwisePermutationWriter::ChunkwisePermutationWriter(
     WriterAndCallback writerAndCallback1, WriterAndCallback writerAndCallback2,
     const qlever::KeyOrder& permutation,
     std::vector<ConcurrentBlockCallback> callbacks, const Options& options,
-    net::any_io_executor executor)
+    qlever::Executor executor)
     : writer1_{std::move(writerAndCallback1.writer_)},
       writer2_{std::move(writerAndCallback2.writer_)},
       executor_{checkNotEmpty(std::move(executor))},
@@ -75,7 +75,7 @@ std::shared_ptr<ChunkwisePermutationWriter> ChunkwisePermutationWriter::create(
     WriterAndCallback writerAndCallback1, WriterAndCallback writerAndCallback2,
     const qlever::KeyOrder& permutation,
     std::vector<ConcurrentBlockCallback> callbacks, const Options& options,
-    net::any_io_executor executor) {
+    qlever::Executor executor) {
   return std::make_shared<ChunkwisePermutationWriter>(
       PrivateTag{}, numChunks, basename, std::move(writerAndCallback1),
       std::move(writerAndCallback2), permutation, std::move(callbacks), options,

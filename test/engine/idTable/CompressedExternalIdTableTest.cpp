@@ -11,8 +11,6 @@
 #include <gtest/gtest.h>
 
 #include <boost/asio/executor_work_guard.hpp>
-#include <boost/asio/io_context.hpp>
-#include <boost/asio/thread_pool.hpp>
 #include <boost/asio/use_future.hpp>
 #include <chrono>
 #include <future>
@@ -30,6 +28,7 @@
 #include "index/ConstantsIndexBuilding.h"
 #include "index/ExternalSortFunctors.h"
 #include "util/ConstexprUtils.h"
+#include "util/ThreadPool.h"
 #include "util/Views.h"
 #include "util/jthread.h"
 
@@ -141,7 +140,7 @@ void testExternalSorterImpl(
   // `parallelism` of one never touches the executor at all. It is declared
   // before the `writer`, which holds a strand on the executor of the pool (see
   // `setMergeExecutor`) and hence has to be destroyed first.
-  std::optional<net::thread_pool> pool;
+  std::optional<qlever::ThreadPool> pool;
   ad_utility::CompressedExternalIdTableSorter<SortByOSP, NumStaticColumns>
       writer{filename, numDynamicColumns, memoryToUse,
              ad_utility::testing::makeAllocator(), 5_kB};
@@ -593,7 +592,7 @@ TEST(CompressedExternalIdTable, asyncPushBlockBuffersAreRecycled) {
   constexpr size_t blockSize = 1000;
   constexpr size_t numBlocks = 20;
   // The pool has to outlive the table, see `setAsyncPushExecutor`.
-  net::thread_pool pool{2};
+  qlever::ThreadPool pool{2};
   {
     AsyncPushingTable table{filename,
                             NUM_COLS,
@@ -1019,23 +1018,29 @@ struct SortResultWithExecutorStatistics {
 };
 
 // Sort the `input` with a `CompressedExternalIdTableSorter` whose merge phase
-// runs on an `io_context` with `numThreads` threads, and return the sorted
-// result together with the statistics of that `io_context`.
+// runs on an executor with `numThreads` threads, and return the sorted result
+// together with the statistics of that executor.
 SortResultWithExecutorStatistics sortWithParallelism(
     const IdTable& input, size_t numThreads, const std::string& filename) {
   auto ignoreMemoryLimit = setIgnoreMemoryLimit(true);
-  net::io_context ioContext;
-  // NOTE: The `work_guard` keeps the threads alive while the sorter is still
-  // being filled, i.e. while the `io_context` has no work at all yet.
-  auto workGuard = net::make_work_guard(ioContext);
+  // The pool has no threads of its own, because its handlers are run (and
+  // counted) by the `workers` below.
+  qlever::ThreadPool pool{0};
+  qlever::Executor executor{pool.get_executor()};
+  std::atomic<bool> isDone{false};
   std::atomic<size_t> numHandlers{0};
   std::atomic<size_t> numBusyThreads{0};
   std::vector<ad_utility::JThread> workers;
   for (size_t i = 0; i < numThreads; ++i) {
-    workers.emplace_back([&ioContext, &numHandlers, &numBusyThreads] {
-      // NOTE: `io_context::run` returns the number of handlers that this thread
-      // has executed.
-      size_t numHandlersOfThisThread = ioContext.run();
+    workers.emplace_back([&executor, &isDone, &numHandlers, &numBusyThreads] {
+      size_t numHandlersOfThisThread = 0;
+      while (!isDone) {
+        size_t numPolled = executor.poll_one();
+        numHandlersOfThisThread += numPolled;
+        if (numPolled == 0) {
+          std::this_thread::sleep_for(std::chrono::microseconds{50});
+        }
+      }
       numHandlers += numHandlersOfThisThread;
       if (numHandlersOfThisThread > 0) {
         ++numBusyThreads;
@@ -1047,14 +1052,14 @@ SortResultWithExecutorStatistics sortWithParallelism(
   {
     ad_utility::CompressedExternalIdTableSorter<SortByOSP, 0> sorter{
         filename, NUM_COLS, 1_MB, ad_utility::testing::makeAllocator(), 5_kB};
-    sorter.setMergeExecutor(ioContext.get_executor(), numThreads);
+    sorter.setMergeExecutor(executor, numThreads);
     for (const auto& row : input) {
       sorter.push(row);
     }
     auto blocks = sorter.getSortedBlocks<0>(BLOCKSIZE_OUTPUT_PARALLEL_MERGE);
     table = idTableFromBlockGenerator(blocks);
   }
-  workGuard.reset();
+  isDone = true;
   workers.clear();
   return {std::move(table), numHandlers.load(), numBusyThreads.load()};
 }
@@ -1129,7 +1134,7 @@ TEST(CompressedExternalIdTable, clearDirectlyAfterParallelMerge) {
     ad_utility::deleteFile(filename, false);
   };
   static constexpr size_t numThreads = 8;
-  net::thread_pool pool{numThreads};
+  qlever::ThreadPool pool{numThreads};
   IdTable input =
       createRandomlyFilledIdTable(NUM_ROWS_PARALLEL_MERGE, NUM_COLS);
 
@@ -1174,7 +1179,7 @@ TEST(CompressedExternalIdTable, clearWhileTheExhaustedOutputRangeIsStillAlive) {
     ad_utility::deleteFile(filename, false);
   };
   static constexpr size_t numThreads = 8;
-  net::thread_pool pool{numThreads};
+  qlever::ThreadPool pool{numThreads};
   IdTable input =
       createRandomlyFilledIdTable(NUM_ROWS_PARALLEL_MERGE, NUM_COLS);
 
@@ -1323,20 +1328,13 @@ TEST(CompressedExternalIdTable, sorterSpillsOutputBlocksToDisk) {
   IdTable input =
       createRandomlyFilledIdTable(NUM_ROWS_PARALLEL_MERGE, NUM_COLS);
 
-  net::io_context ioContext;
-  // NOTE: The `work_guard` keeps the threads alive while the sorter is still
-  // being filled, i.e. while the `io_context` has no work at all yet.
-  auto workGuard = net::make_work_guard(ioContext);
-  std::vector<ad_utility::JThread> workers;
-  for (size_t i = 0; i < 8; ++i) {
-    workers.emplace_back([&ioContext] { ioContext.run(); });
-  }
+  qlever::ThreadPool pool{8};
 
   CopyableIdTable<0> table{NUM_COLS, ad_utility::testing::makeAllocator()};
   {
     ad_utility::CompressedExternalIdTableSorter<SortByOSP, 0> sorter{
         filename, NUM_COLS, 1_MB, ad_utility::testing::makeAllocator(), 5_kB};
-    sorter.setMergeExecutor(ioContext.get_executor(), 8);
+    sorter.setMergeExecutor(pool.get_executor(), 8);
     for (const auto& row : input) {
       sorter.push(row);
     }
@@ -1367,8 +1365,7 @@ TEST(CompressedExternalIdTable, sorterSpillsOutputBlocksToDisk) {
     });
     EXPECT_EQ(currentSpillFiles(spillPrefix).numFiles_, 0u);
   }
-  workGuard.reset();
-  workers.clear();
+  pool.join();
   EXPECT_EQ(currentSpillFiles(spillPrefix).numFiles_, 0u);
   ASSERT_EQ(table.numRows(), input.numRows());
   EXPECT_TRUE(ql::ranges::is_sorted(table, SortByOSP{}));
@@ -1392,21 +1389,14 @@ SortResultWithSpillFileSize sortWithSpillCompression(
     ad_utility::CompressedBlockFile::CompressionLevel compression,
     const std::string& filename, const std::string& spillPrefix) {
   auto ignoreMemoryLimit = setIgnoreMemoryLimit(true);
-  net::io_context ioContext;
-  // NOTE: The `work_guard` keeps the threads alive while the sorter is still
-  // being filled, i.e. while the `io_context` has no work at all yet.
-  auto workGuard = net::make_work_guard(ioContext);
-  std::vector<ad_utility::JThread> workers;
-  for (size_t i = 0; i < 8; ++i) {
-    workers.emplace_back([&ioContext] { ioContext.run(); });
-  }
+  qlever::ThreadPool pool{8};
 
   CopyableIdTable<0> table{NUM_COLS, ad_utility::testing::makeAllocator()};
   size_t spillFileSize = 0;
   {
     ad_utility::CompressedExternalIdTableSorter<SortByOSP, 0> sorter{
         filename, NUM_COLS, 1_MB, ad_utility::testing::makeAllocator(), 5_kB};
-    sorter.setMergeExecutor(ioContext.get_executor(), 8);
+    sorter.setMergeExecutor(pool.get_executor(), 8);
     sorter.setMergeSpillCompression(compression);
     for (const auto& row : input) {
       sorter.push(row);
@@ -1424,8 +1414,7 @@ SortResultWithSpillFileSize sortWithSpillCompression(
           std::max(spillFileSize, currentSpillFiles(spillPrefix).totalSize_);
     }
   }
-  workGuard.reset();
-  workers.clear();
+  pool.join();
   return {std::move(table), spillFileSize};
 }
 }  // namespace
@@ -1648,7 +1637,7 @@ TEST(CompressedExternalIdTable, sorterReducedParallelismWarning) {
 
   auto ignoreMemoryLimit = setIgnoreMemoryLimit(false);
   // The pool has to outlive the sorter, see `setMergeExecutor`.
-  net::thread_pool pool{8};
+  qlever::ThreadPool pool{8};
   ad_utility::CompressedExternalIdTableSorter<SortByOSP, 0> sorter{
       filename, NUM_COLS, memory, ad_utility::testing::makeAllocator(),
       blocksizeCompression};
@@ -1692,7 +1681,7 @@ TEST(CompressedExternalIdTable, setMergeExecutorRejectsZeroParallelism) {
   };
   ad_utility::CompressedExternalIdTableSorter<SortByOSP, 0> sorter{
       filename, NUM_COLS, 1_MB, ad_utility::testing::makeAllocator(), 5_kB};
-  net::thread_pool pool{1};
+  qlever::ThreadPool pool{1};
   AD_EXPECT_THROW_WITH_MESSAGE(sorter.setMergeExecutor(pool.get_executor(), 0),
                                ::testing::HasSubstr("parallelism > 0"));
   pool.join();
@@ -1928,7 +1917,7 @@ void testAsyncPushBlock(const std::vector<IdTable>& tables, size_t blocksize,
     ad_utility::deleteFile(filename, false);
   };
   // The pool has to outlive the sorter, see `setMergeExecutor`.
-  net::thread_pool pool{4};
+  qlever::ThreadPool pool{4};
   ad_utility::CompressedExternalIdTableSorter<SortByOSP, NUM_COLS> sorter{
       filename, NUM_COLS, memoryForBlocksize(blocksize, NUM_COLS), alloc};
   sorter.setMergeExecutor(pool.get_executor(), 4);
@@ -1994,7 +1983,7 @@ TEST(CompressedExternalIdTable, makeAsyncPushBlockCallback) {
   absl::Cleanup cleanup = [&filename] {
     ad_utility::deleteFile(filename, false);
   };
-  net::thread_pool pool{4};
+  qlever::ThreadPool pool{4};
   ad_utility::CompressedExternalIdTableSorter<SortByOSP, 0> sorter{
       filename, NUM_COLS, memoryForBlocksize(64, NUM_COLS), alloc};
   sorter.setMergeExecutor(pool.get_executor(), 4);
@@ -2314,7 +2303,7 @@ TEST(CompressedExternalIdTable, mergeToSink) {
   auto ignoreMemoryLimit = setIgnoreMemoryLimit(true);
   constexpr size_t numThreads = 4;
   // NOTE: The pool has to outlive the sorter, see `setMergeExecutor`.
-  net::thread_pool pool{numThreads};
+  qlever::ThreadPool pool{numThreads};
   for (auto [numRows, blockSize] : mergeToSinkCases) {
     OspSorter<> sorter{filename, NUM_COLS,
                        memoryForBlocksize(blockSize, NUM_COLS),
@@ -2352,8 +2341,8 @@ TEST(CompressedExternalIdTable, mergeToSinkWaitsForTheSink) {
   };
   auto ignoreMemoryLimit = setIgnoreMemoryLimit(true);
   constexpr size_t numThreads = 4;
-  net::thread_pool pool{numThreads};
-  net::thread_pool gatePool{2};
+  qlever::ThreadPool pool{numThreads};
+  qlever::ThreadPool gatePool{2};
   for (auto [numRows, blockSize] : mergeToSinkCases) {
     OspSorter<> sorter{filename, NUM_COLS,
                        memoryForBlocksize(blockSize, NUM_COLS),
@@ -2396,7 +2385,7 @@ TEST(CompressedExternalIdTable, mergeToSinkRethrowsSinkFailure) {
   };
   auto ignoreMemoryLimit = setIgnoreMemoryLimit(true);
   constexpr size_t numThreads = 4;
-  net::thread_pool pool{numThreads};
+  qlever::ThreadPool pool{numThreads};
   // The cases with a single block (one chunk without a merge) and no rows.
   for (auto [numRows, blockSize] : mergeToSinkCases) {
     if (numRows > blockSize) {

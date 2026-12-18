@@ -22,7 +22,6 @@
 #include <boost/asio/experimental/concurrent_channel.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/post.hpp>
-#include <boost/asio/thread_pool.hpp>
 #include <boost/asio/use_awaitable.hpp>
 #include <boost/asio/use_future.hpp>
 #include <cstddef>
@@ -38,6 +37,7 @@
 #include "../util/AsyncTestHelpers.h"
 #include "../util/ParallelBlockMergeTestHelpers.h"
 #include "util/Exception.h"
+#include "util/ThreadPool.h"
 #include "util/parallelBlockMerge/BlockSinkPolicy.h"
 #include "util/parallelBlockMerge/InMemoryBlockStorage.h"
 #include "util/parallelBlockMerge/InOrderBlockSink.h"
@@ -588,7 +588,7 @@ auto startMergeIntoSink(net::any_io_executor executor,
 // when the storage buffers a single block per chunk only.
 TEST(InOrderBlockSink, parallelMergeReadByBlockingConsumer) {
   for (size_t maxBufferedBlocksPerChunk : {1, 4}) {
-    net::thread_pool pool{4};
+    qlever::ThreadPool pool{4};
     auto runs = makeRandomRuns(6, 200, 400);
     auto [state, sink] = startMergeIntoSink(pool.get_executor(), runs,
                                             maxBufferedBlocksPerChunk);
@@ -607,7 +607,7 @@ TEST(InOrderBlockSink, parallelMergeReadByBlockingConsumer) {
 // state: every producer finishes (otherwise the `join` below hangs), and the
 // sink yields nothing anymore.
 TEST(InOrderBlockSink, parallelMergeAbandonedByConsumer) {
-  net::thread_pool pool{4};
+  qlever::ThreadPool pool{4};
   auto runs = makeRandomRuns(6, 200, 400);
   auto [state, sink] = startMergeIntoSink(pool.get_executor(), runs, 1);
   auto first = materialize(sink->asyncGetNextBlock(net::use_future).get());

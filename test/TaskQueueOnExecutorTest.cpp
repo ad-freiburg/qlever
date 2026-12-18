@@ -12,7 +12,6 @@
 
 #include <atomic>
 #include <boost/asio/strand.hpp>
-#include <boost/asio/thread_pool.hpp>
 #include <chrono>
 #include <condition_variable>
 #include <future>
@@ -21,9 +20,11 @@
 #include <thread>
 #include <vector>
 
+#include "./util/ExecutorTestHelpers.h"
 #include "./util/GTestHelpers.h"
 #include "./util/TestException.h"
 #include "util/TaskQueueOnExecutor.h"
+#include "util/ThreadPool.h"
 #include "util/jthread.h"
 
 namespace {
@@ -76,9 +77,9 @@ bool becomesReady(const std::future<T>& future) {
 
 // _____________________________________________________________________________
 TEST(TaskQueueOnExecutor, invalidArguments) {
-  net::thread_pool pool{2};
+  qlever::ThreadPool pool{2};
   // The executor must not be empty.
-  EXPECT_ANY_THROW(TaskQueueOnExecutor(ql::any_io_executor{}, 2));
+  EXPECT_ANY_THROW(TaskQueueOnExecutor(qlever::Executor{}, 2));
   // At least one task has to be allowed in flight.
   EXPECT_ANY_THROW(TaskQueueOnExecutor(pool.get_executor(), 0));
   // A valid combination.
@@ -88,7 +89,7 @@ TEST(TaskQueueOnExecutor, invalidArguments) {
 
 // _____________________________________________________________________________
 TEST(TaskQueueOnExecutor, allTasksAreRunAndFinishWaitsForThem) {
-  net::thread_pool pool{4};
+  qlever::ThreadPool pool{4};
   std::atomic<size_t> counter = 0;
   constexpr size_t numTasks = 200;
   {
@@ -106,7 +107,7 @@ TEST(TaskQueueOnExecutor, allTasksAreRunAndFinishWaitsForThem) {
 
 // _____________________________________________________________________________
 TEST(TaskQueueOnExecutor, destructorWaitsForAllTasks) {
-  net::thread_pool pool{4};
+  qlever::ThreadPool pool{4};
   std::atomic<size_t> counter = 0;
   constexpr size_t numTasks = 100;
   {
@@ -132,7 +133,7 @@ TEST(TaskQueueOnExecutor, capturesAreDestroyedBeforeFinishReturns) {
   // threads), so that it outlives the deleters below even if `finish()`
   // returns too early.
   std::atomic<size_t> numDestroyedCaptures = 0;
-  net::thread_pool pool{4};
+  qlever::ThreadPool pool{4};
   constexpr size_t numTasks = 10;
   TaskQueueOnExecutor queue{pool.get_executor(), 3, "capturesAreDestroyed"};
   for (size_t i = 0; i < numTasks; ++i) {
@@ -153,7 +154,7 @@ TEST(TaskQueueOnExecutor, capturesAreDestroyedBeforeFinishReturns) {
 TEST(TaskQueueOnExecutor, inFlightBoundIsRespected) {
   // A single thread, so that at most one task runs at a time, and a bound of
   // two tasks in flight.
-  net::thread_pool pool{1};
+  qlever::ThreadPool pool{1};
   Latch latch;
   std::atomic<size_t> numStartedTasks = 0;
   TaskQueueOnExecutor queue{pool.get_executor(), 2, "inFlightBound"};
@@ -189,7 +190,7 @@ TEST(TaskQueueOnExecutor, inFlightBoundIsRespected) {
 
 // _____________________________________________________________________________
 TEST(TaskQueueOnExecutor, submitPropagatesValuesAndExceptions) {
-  net::thread_pool pool{2};
+  qlever::ThreadPool pool{2};
   TaskQueueOnExecutor queue{pool.get_executor(), 4, "submit"};
 
   auto valueFuture = queue.submit([]() { return 42; });
@@ -209,7 +210,7 @@ TEST(TaskQueueOnExecutor, submitPropagatesValuesAndExceptions) {
 // Test that a task pushed with `pushAsync` keeps its slot in the queue until
 // it calls its `done` callback, also after it has returned.
 TEST(TaskQueueOnExecutor, pushAsyncKeepsTheTaskInFlightUntilDone) {
-  net::thread_pool pool{2};
+  qlever::ThreadPool pool{2};
   TaskQueueOnExecutor queue{pool.get_executor(), 1, "pushAsync"};
 
   // The task returns right away, but hands its `done` callback out instead of
@@ -240,7 +241,7 @@ TEST(TaskQueueOnExecutor, pushAsyncKeepsTheTaskInFlightUntilDone) {
 
 // _____________________________________________________________________________
 TEST(TaskQueueOnExecutor, pushFromSeveralThreads) {
-  net::thread_pool pool{4};
+  qlever::ThreadPool pool{4};
   std::atomic<size_t> counter = 0;
   constexpr size_t numThreads = 4;
   constexpr size_t numTasksPerThread = 100;
@@ -260,7 +261,7 @@ TEST(TaskQueueOnExecutor, pushFromSeveralThreads) {
 
 // _____________________________________________________________________________
 TEST(TaskQueueOnExecutor, waitUntilFinished) {
-  net::thread_pool pool{2};
+  qlever::ThreadPool pool{2};
   Latch latch;
   TaskQueueOnExecutor queue{pool.get_executor(), 2, "waitUntilFinished"};
   queue.push([&latch]() { latch.wait(); });
@@ -283,7 +284,7 @@ TEST(TaskQueueOnExecutor, waitUntilFinished) {
 
 // _____________________________________________________________________________
 TEST(TaskQueueOnExecutor, waitUntilAllTasksAreDoneWorksForSeveralBatches) {
-  net::thread_pool pool{4};
+  qlever::ThreadPool pool{4};
   std::atomic<size_t> counter = 0;
   constexpr size_t numTasksPerBatch = 20;
   constexpr size_t numBatches = 3;
@@ -311,7 +312,7 @@ TEST(TaskQueueOnExecutor, waitUntilAllTasksAreDoneWorksForSeveralBatches) {
 
 // _____________________________________________________________________________
 TEST(TaskQueueOnExecutor, pushAfterFinishIsAContractViolation) {
-  net::thread_pool pool{2};
+  qlever::ThreadPool pool{2};
   TaskQueueOnExecutor queue{pool.get_executor(), 2, "pushAfterFinish"};
   queue.push([]() {});
   queue.finish();
@@ -325,7 +326,7 @@ TEST(TaskQueueOnExecutor, aStrandRunsTheTasksInOrder) {
   // they were pushed (by a single thread). This is the mode in which the first
   // user of this class (which will be added in a follow-up PR) runs callbacks
   // that have to observe the tasks in their original order.
-  net::thread_pool pool{4};
+  qlever::ThreadPool pool{4};
   std::vector<size_t> result;
   constexpr size_t numTasks = 100;
   {
@@ -351,7 +352,7 @@ TEST(TaskQueueOnExecutor, aBoundOfOneRunsTheTasksSequentiallyAndInOrder) {
   // run concurrently, and they run in the order in which they were pushed by
   // the single pushing thread, even though the underlying executor has
   // several threads.
-  net::thread_pool pool{4};
+  qlever::ThreadPool pool{4};
   std::vector<size_t> result;
   std::atomic<size_t> numRunningTasks = 0;
   std::atomic<bool> sawConcurrentTasks = false;
@@ -386,7 +387,7 @@ TEST(TaskQueueOnExecutor, aPushThatIsBlockedWhenFinishStartsIsRejected) {
   // (and hence the destructor) could then return while the task is still
   // pending. It reports the contract violation instead, like a push that is
   // initiated after `finish()`.
-  net::thread_pool pool{2};
+  qlever::ThreadPool pool{2};
   Latch latch;
   TaskQueueOnExecutor queue{pool.get_executor(), 1, "blockedPushVsFinish"};
   queue.push([&latch]() { latch.wait(); });
@@ -413,4 +414,30 @@ TEST(TaskQueueOnExecutor, aPushThatIsBlockedWhenFinishStartsIsRejected) {
   latch.release();
   finisher.join();
   queue.waitUntilFinished();
+}
+
+// Test that the queue can be used from the single thread of the executor
+// itself: the blocking functions then run the tasks of the queue instead of
+// waiting for a thread that never becomes available.
+TEST(TaskQueueOnExecutor, usableFromAThreadOfTheExecutor) {
+  qlever::ThreadPool pool{1};
+  qlever::Executor executor{pool.get_executor()};
+  auto result =
+      ad_utility::testing::runOnExecutorAndWait(executor, [executor]() {
+        std::atomic<size_t> numRun = 0;
+        TaskQueueOnExecutor queue{executor, 2, "fromTheExecutor"};
+        // More tasks than the queue keeps in flight, so `push` has to
+        // wait for free slots.
+        for (size_t i = 0; i < 10; ++i) {
+          queue.push([&numRun]() { ++numRun; });
+        }
+        queue.waitUntilAllTasksAreDone();
+        EXPECT_EQ(numRun.load(), 10u);
+        auto submitted = queue.submit([]() { return 5; });
+        queue.finish();
+        queue.waitUntilFinished();
+        return numRun.load() + submitted.get();
+      });
+  EXPECT_EQ(result, 15u);
+  pool.join();
 }

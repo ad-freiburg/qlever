@@ -10,7 +10,6 @@
 #include <absl/strings/str_cat.h>
 #include <gtest/gtest.h>
 
-#include <boost/asio/thread_pool.hpp>
 #include <future>
 #include <thread>
 
@@ -33,6 +32,7 @@
 #include "util/OnDestructionDontThrowDuringStackUnwinding.h"
 #include "util/RuntimeParametersTestHelpers.h"
 #include "util/SourceLocation.h"
+#include "util/ThreadPool.h"
 #include "util/serializer/ByteBufferSerializer.h"
 
 using ad_utility::testing::makeLocalVocab;
@@ -2203,7 +2203,7 @@ TEST(CompressedRelationReader, lazyScan) {
 
   // The result must not depend on the number of blocks that are read
   // concurrently, nor on the executor on which they are read.
-  boost::asio::thread_pool ownPool{3};
+  qlever::ThreadPool ownPool{3};
   for (size_t numBlocksInFlight : {1, 2, 5}) {
     auto reset = setRuntimeParameterForTest<
         &RuntimeParameters::lazyIndexScanNumBlocksInFlight_>(numBlocksInFlight);

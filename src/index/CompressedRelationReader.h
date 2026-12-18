@@ -325,8 +325,8 @@ class CompressedRelationReader {
    * @param cancellationHandle An `CancellationException` will be thrown if the
    * cancellationHandle runs out during the execution of this function.
    * @param executor The blocks are read and decompressed on this executor (see
-   * `lazyScan` below). This function must not be called from one of its
-   * threads.
+   * `lazyScan` below). If this function is called from one of its threads,
+   * that thread runs other work of the `executor` while it waits.
    *
    * @param columnSubset If set, only these columns of the result (as specified
    * above) are returned. The indices must be strictly increasing.
@@ -348,10 +348,11 @@ class CompressedRelationReader {
   // computed and returned as a generator of the single blocks that are scanned.
   // The blocks are guaranteed to be in order. They are read, decompressed, and
   // postprocessed on the `executor`, several of them concurrently and ahead of
-  // the consumer (see `lazy-index-scan-num-blocks-in-flight` for how many). The
-  // returned generator must therefore not be consumed from a thread of the
-  // `executor`, and the `executor` as well as this reader and the
-  // `locatedTriplesPerBlock` must outlive it.
+  // the consumer (see `lazy-index-scan-num-blocks-in-flight` for how many). If
+  // the returned generator is consumed from a thread of the `executor`, that
+  // thread runs other work of the `executor` while it waits for the next block
+  // (see `AsyncTransformView`). The `executor` as well as this reader and the
+  // `locatedTriplesPerBlock` must outlive the generator.
   CompressedRelationReader::IdTableGeneratorInputRange lazyScan(
       const ScanSpecification& scanSpec,
       std::vector<CompressedBlockMetadata> relevantBlockMetadata,
@@ -486,7 +487,7 @@ class CompressedRelationReader {
   // NOTE: The counts of the blocks whose contents are known from their
   // metadata (see `contentsAreKnownFromMetadata`) are taken from there. The
   // other blocks are read, decompressed, and counted on the `executor` (see
-  // `lazyScan`), so this function must not be called from one of its threads.
+  // `lazyScan`).
   IdTable getDistinctColIdsAndCounts(
       ColumnIndex columnIndex, const ScanSpecAndBlocks& scanSpecAndBlocks,
       const CancellationHandle& cancellationHandle,

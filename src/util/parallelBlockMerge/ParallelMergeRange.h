@@ -19,7 +19,6 @@
 
 #include <absl/cleanup/cleanup.h>
 
-#include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/use_future.hpp>
 #include <cstddef>
 #include <exception>
@@ -30,8 +29,10 @@
 
 #include "util/Exception.h"
 #include "util/ExceptionHandling.h"
+#include "util/Executor.h"
 #include "util/Iterators.h"
 #include "util/NoCopyNoMove.h"
+#include "util/WaitOnExecutor.h"
 #include "util/parallelBlockMerge/BlockPrefetcher.h"
 #include "util/parallelBlockMerge/InOrderBlockSink.h"
 
@@ -56,12 +57,12 @@ namespace detail {
 // teardown as the destructor, see `releaseEverything()`. That is essential and
 // not merely tidy, see the comment there.
 //
-// IMPORTANT: The executor of the merge has to be run by *other* threads (for
-// example by a `boost::asio::thread_pool`), because the thread that iterates
-// over this range is blocked while it waits for the next block and can
-// therefore not run any of the merge's coroutines itself. The same holds for
-// the thread that destroys this range, which waits for the read-ahead and for
-// the coroutines of the merge, see the destructor.
+// NOTE: The thread that iterates over this range blocks while it waits for the
+// next block, and so does the thread that destroys this range, which waits for
+// the read-ahead and for the coroutines of the merge (see the destructor). If
+// such a thread is itself a thread of the executor of the merge, it runs the
+// merge's coroutines (and other handlers of the executor) in the meantime, see
+// `util/WaitOnExecutor.h`.
 template <typename State, typename Sink>
 class ParallelMergeRange
     : public ad_utility::InputRangeFromGet<typename State::Block>,
@@ -77,6 +78,8 @@ class ParallelMergeRange
   // `state_ == nullptr` is exactly the state "everything was released".
   std::shared_ptr<State> state_;
   std::shared_ptr<Sink> sink_;
+  // The executor of the merge, see the NOTE at the class comment above.
+  qlever::Executor executor_;
   // The read-ahead, which is the only thing that ever reads from the `sink_`.
   std::unique_ptr<Prefetcher> prefetcher_;
   // Becomes ready when the merge has released everything that it owns, see
@@ -93,25 +96,22 @@ class ParallelMergeRange
   // `parallelBlockMergeToSink`. The `numPrefetchedBlocks` (which have to be
   // positive) are the number of blocks that are read ahead (on the `executor`),
   // see `MergeOptions::numPrefetchedOutputBlocks`.
-  ParallelMergeRange(net::any_io_executor executor,
-                     std::shared_ptr<State> state, std::shared_ptr<Sink> sink,
-                     size_t numPrefetchedBlocks)
-      : state_{std::move(state)}, sink_{std::move(sink)} {
+  ParallelMergeRange(qlever::Executor executor, std::shared_ptr<State> state,
+                     std::shared_ptr<Sink> sink, size_t numPrefetchedBlocks)
+      : state_{std::move(state)},
+        sink_{std::move(sink)},
+        executor_{std::move(executor)} {
     AD_CONTRACT_CHECK(state_ != nullptr);
     AD_CONTRACT_CHECK(sink_ != nullptr);
     AD_CONTRACT_CHECK(numPrefetchedBlocks > 0);
     mergeIsComplete_ = state_->asyncWaitForCompletion(net::use_future);
-    prefetcher_ = std::make_unique<Prefetcher>(std::move(executor), sink_,
-                                               numPrefetchedBlocks);
+    prefetcher_ =
+        std::make_unique<Prefetcher>(executor_, sink_, numPrefetchedBlocks);
   }
 
   // Release everything that this range holds, see `releaseEverything()`. It is
   // typically already gone, because a range that was consumed to its end (or
   // that has propagated an exception) has released everything right away.
-  //
-  // NOTE: This blocks the calling thread, which therefore must not be one of
-  // the threads that run the executor of the merge, see the IMPORTANT note at
-  // the class comment above.
   ~ParallelMergeRange() override {
     ad_utility::terminateIfThrows(
         [this] { releaseEverything(); },
@@ -123,14 +123,10 @@ class ParallelMergeRange
   // an exception that the merge has pushed. Release everything that the merge
   // owns as soon as either of the two happens, see `releaseEverything()`.
   //
-  // IMPORTANT: This is *synchronous and blocking*: it waits until the next
-  // block is available and hence occupies its thread for that whole time (which
-  // the read-ahead makes much less likely, but never impossible). It therefore
-  // deadlocks if it is called from one of the threads that run the executor of
-  // the merge, because that thread is then no longer available to run the
-  // coroutines that produce the very block it waits for. In the extreme case of
-  // a single-threaded executor the *first* call already deadlocks. See also the
-  // IMPORTANT note in the class comment above.
+  // NOTE: This is *synchronous and blocking*: it waits until the next block is
+  // available (which the read-ahead makes much less likely, but never
+  // impossible). A thread of the executor of the merge runs other handlers of
+  // that executor in the meantime, see the NOTE at the class comment above.
   std::optional<Block> get() override {
     if (exception_ != nullptr) {
       std::rethrow_exception(exception_);
@@ -184,10 +180,6 @@ class ParallelMergeRange
   //
   // NOTE: The wait for the merge comes last, because the coroutines only
   // release the state once our own references are gone.
-  //
-  // NOTE: The wait blocks the calling thread, which therefore must not be one
-  // of the threads that run the executor of the merge, see the IMPORTANT note
-  // at the class comment above.
   void releaseEverything() {
     if (state_ == nullptr) {
       // Everything was already released, in particular `mergeIsComplete_` was
@@ -201,7 +193,7 @@ class ParallelMergeRange
     prefetcher_.reset();
     sink_.reset();
     state_.reset();
-    mergeIsComplete_.wait();
+    waitForFutureOnExecutor(executor_, mergeIsComplete_);
   }
 };
 

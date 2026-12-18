@@ -31,7 +31,7 @@ static_assert(ad_utility::parallelBlockMerge::InputConcept<
 // _____________________________________________________________________________
 BoundaryConsolidator::BoundaryConsolidator(
     ChunkWriterContext& context, MetadataCallback metadataCallback1,
-    MetadataCallback metadataCallback2, net::any_io_executor executor,
+    MetadataCallback metadataCallback2, qlever::Executor executor,
     ad_utility::MemorySize boundaryTwinMergeMemory)
     : context_{context},
       writeMetadata_{std::in_place, std::move(metadataCallback1),

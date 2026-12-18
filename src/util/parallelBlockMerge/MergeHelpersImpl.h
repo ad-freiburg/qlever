@@ -152,8 +152,9 @@ std::vector<ElementAndWeight<Element>> sortAndAccumulateWeights(
   // NOTE: This is the only work of the boundary computation that grows with
   // the number of blocks, and with an expensive comparator (such as a
   // collation) and millions of blocks it takes a while, so it is sorted in
-  // parallel. This blocks the calling thread, which therefore must not be a
-  // thread of the global executor.
+  // parallel. If the calling thread is a thread of the global executor, it
+  // runs other tasks of the executor while it waits for the sort (see
+  // `util/WaitOnExecutor.h`).
   // NOTE: The comparator is type-erased, because it ends up in the coroutine
   // frames of the parallel sort, and GCC rejects a frame that depends on a
   // `Comparator` without linkage (a local class, as in several tests) with

@@ -35,10 +35,9 @@
 
 #include <boost/asio/associated_executor.hpp>
 #include <boost/asio/async_result.hpp>
-#include <boost/asio/io_context.hpp>
 #include <boost/asio/post.hpp>
-#include <boost/asio/thread_pool.hpp>
 
+#include "util/ThreadPool.h"
 #include "util/parallelBlockMerge/BlockPrefetcher.h"
 
 namespace {
@@ -244,8 +243,8 @@ using Prefetcher = BlockPrefetcher<Block, FakeSink>;
 
 // _____________________________________________________________________________
 TEST(BlockPrefetcher, contractChecks) {
-  net::io_context ioContext;
-  auto executor = ioContext.get_executor();
+  qlever::ThreadPool pool{0};
+  auto executor = pool.get_executor();
   auto sink = std::make_shared<FakeSink>(executor, blocksScript(0));
   AD_EXPECT_THROW_WITH_MESSAGE(Prefetcher(executor, nullptr, 2),
                                ::testing::HasSubstr("sink_ != nullptr"));
@@ -259,7 +258,7 @@ TEST(BlockPrefetcher, contractChecks) {
 // and not at all after the end.
 TEST(BlockPrefetcher, allBlocksInOrder) {
   for (size_t numPrefetched : {1u, 3u, 1000u}) {
-    net::thread_pool pool{4};
+    qlever::ThreadPool pool{4};
     absl::Cleanup joinPool = [&pool] { pool.join(); };
     auto script = blocksScript(100);
     script.emplace_back(FakeSink::EndOfMerge{});
@@ -292,7 +291,7 @@ TEST(BlockPrefetcher, allBlocksInOrder) {
 // as the consumer takes a block.
 TEST(BlockPrefetcher, readAheadIsBounded) {
   for (size_t numPrefetched : {1u, 4u}) {
-    net::thread_pool pool{2};
+    qlever::ThreadPool pool{2};
     absl::Cleanup joinPool = [&pool] { pool.join(); };
     auto sink =
         std::make_shared<FakeSink>(pool.get_executor(), blocksScript(100));
@@ -323,7 +322,7 @@ TEST(BlockPrefetcher, readAheadIsBounded) {
 TEST(BlockPrefetcher, shutDownWhileFillerWaitsForRoom) {
   for (size_t numPrefetched : {1u, 2u}) {
     for (size_t numConsumed : {0u, 1u, 5u}) {
-      net::thread_pool pool{2};
+      qlever::ThreadPool pool{2};
       absl::Cleanup joinPool = [&pool] { pool.join(); };
       auto sink =
           std::make_shared<FakeSink>(pool.get_executor(), blocksScript(100));
@@ -349,7 +348,7 @@ TEST(BlockPrefetcher, shutDownWhileFillerWaitsForRoom) {
 // received, or before the consumer has received anything at all, does not
 // stall either.
 TEST(BlockPrefetcher, shutDownAfterLastValueOrRightAway) {
-  net::thread_pool pool{2};
+  qlever::ThreadPool pool{2};
   absl::Cleanup joinPool = [&pool] { pool.join(); };
   std::vector<std::vector<FakeSink::Outcome>> scripts;
   scripts.push_back({FakeSink::EndOfMerge{}});
@@ -381,7 +380,7 @@ TEST(BlockPrefetcher, shutDownAfterLastValueOrRightAway) {
 // executor that is busy with several read-aheads at once. None of this may
 // stall or leak the sink.
 TEST(BlockPrefetcher, shutDownStress) {
-  net::thread_pool pool{3};
+  qlever::ThreadPool pool{3};
   absl::Cleanup joinPool = [&pool] { pool.join(); };
   for (size_t iteration = 0; iteration < 200; ++iteration) {
     size_t numPrefetched = 1 + iteration % 3;
@@ -418,7 +417,7 @@ TEST(BlockPrefetcher, shutDownStress) {
 // An exception of the merge is rethrown after the blocks that precede it, and
 // then on every further call. The sink is not read after the exception.
 TEST(BlockPrefetcher, exceptionAfterBufferedBlocks) {
-  net::thread_pool pool{2};
+  qlever::ThreadPool pool{2};
   absl::Cleanup joinPool = [&pool] { pool.join(); };
   auto script = blocksScript(5);
   script.emplace_back(std::make_exception_ptr(TestException{"merge failed"}));
@@ -443,7 +442,7 @@ TEST(BlockPrefetcher, exceptionAfterBufferedBlocks) {
 // shutdown stops the sink.
 TEST(BlockPrefetcher, shutDownWhileOperationIsInFlight) {
   for (bool explicitShutDown : {true, false}) {
-    net::thread_pool pool{2};
+    qlever::ThreadPool pool{2};
     absl::Cleanup joinPool = [&pool] { pool.join(); };
     auto sink =
         std::make_shared<FakeSink>(pool.get_executor(), blocksScript(2));
@@ -466,7 +465,7 @@ TEST(BlockPrefetcher, shutDownWhileOperationIsInFlight) {
 // A shutdown drops an exception that is still buffered without rethrowing it,
 // and afterwards `getNextBlock()` returns `std::nullopt` instead of throwing.
 TEST(BlockPrefetcher, shutDownDropsBufferedException) {
-  net::thread_pool pool{2};
+  qlever::ThreadPool pool{2};
   absl::Cleanup joinPool = [&pool] { pool.join(); };
   std::vector<FakeSink::Outcome> script{
       Block{0}, std::make_exception_ptr(TestException{"merge failed"})};
@@ -486,7 +485,7 @@ TEST(BlockPrefetcher, shutDownDropsBufferedException) {
 // `getNextBlock()`, and the shutdown neither stalls nor leaks the sink.
 TEST(BlockPrefetcher, sinkThatThrowsDirectly) {
   for (bool consume : {true, false}) {
-    net::thread_pool pool{2};
+    qlever::ThreadPool pool{2};
     absl::Cleanup joinPool = [&pool] { pool.join(); };
     auto sink = std::make_shared<ThrowingSink>(pool.get_executor());
     {
@@ -512,7 +511,7 @@ TEST(BlockPrefetcher, deferredBlocksAreReadConcurrentlyAndInOrder) {
   constexpr size_t numPrefetched = 4;
   constexpr size_t numBlocks = 20;
   // The readers block their thread, so leave enough threads for the filler.
-  net::thread_pool pool{numPrefetched + 2};
+  qlever::ThreadPool pool{numPrefetched + 2};
   absl::Cleanup joinPool = [&pool] { pool.join(); };
   std::atomic<size_t> numStarted = 0;
   std::atomic<size_t> numActive = 0;
@@ -560,7 +559,7 @@ TEST(BlockPrefetcher, deferredBlocksAreReadConcurrentlyAndInOrder) {
 // sink still has an end of its own.
 TEST(BlockPrefetcher, exceptionOfARead) {
   for (bool withEnd : {true, false}) {
-    net::thread_pool pool{2};
+    qlever::ThreadPool pool{2};
     absl::Cleanup joinPool = [&pool] { pool.join(); };
     std::vector<FakeSink::Outcome> script{
         Block{0}, FakeSink::Reader{[]() -> Block { return 1; }},
@@ -588,7 +587,7 @@ TEST(BlockPrefetcher, exceptionOfARead) {
 // those of blocks that the consumer never takes, and the readers (and
 // everything that they hold) are released afterwards.
 TEST(BlockPrefetcher, shutDownWaitsForTheReads) {
-  net::thread_pool pool{4};
+  qlever::ThreadPool pool{4};
   absl::Cleanup joinPool = [&pool] { pool.join(); };
   std::atomic<size_t> numFinished = 0;
   auto resource = std::make_shared<int>(42);
