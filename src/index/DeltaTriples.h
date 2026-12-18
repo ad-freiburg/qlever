@@ -20,6 +20,7 @@
 #include "index/LocalVocab.h"
 #include "index/LocatedTriples.h"
 #include "index/Permutation.h"
+#include "util/HashMap.h"
 #include "util/LruCache.h"
 #include "util/Synchronized.h"
 #include "util/TimeTracer.h"
@@ -386,16 +387,36 @@ class DeltaTriples {
                            ad_utility::timer::TimeTracer& tracer =
                                ad_utility::timer::DEFAULT_TIME_TRACER);
 
-  // Common implementation for `insertTriples` and `deleteTriples`. When
-  // `insertOrDelete` is `true`, the triples are inserted, `targetMap` contains
-  // the already inserted triples, and `inverseMap` contains the already deleted
-  // triples. When `insertOrDelete` is `false`, the triples are deleted, and it
-  // is the other way around:. This is used to resolve insertions or deletions
-  // that are idempotent or cancel each other out.
+  // Common implementation for `insertTriples` and `deleteTriples`: check and
+  // rewrite the `triples` (see `checkAndRewrite`), make the internal triples
+  // from the rewritten triples, and add both via `modifyTriplesImpl`.
+  template <bool insertOrDelete>
+  void modifyExternalAndInternalTriples(CancellationHandle cancellationHandle,
+                                        Triples triples,
+                                        ad_utility::timer::TimeTracer& tracer);
+
+  // Add the `triples`, which must already be rewritten (see
+  // `checkAndRewrite`). When `insertOrDelete` is `true`, the triples are
+  // inserted, `targetMap` contains the already inserted triples, and
+  // `inverseMap` contains the already deleted triples. When `insertOrDelete` is
+  // `false`, the triples are deleted, and it is the other way around. This is
+  // used to resolve insertions or deletions that are idempotent or cancel each
+  // other out.
   template <bool isInternal, bool insertOrDelete>
   void modifyTriplesImpl(CancellationHandle cancellationHandle, Triples triples,
                          ad_utility::timer::TimeTracer& tracer =
                              ad_utility::timer::DEFAULT_TIME_TRACER);
+
+  // The blank nodes that `rewriteLocalVocabEntriesAndBlankNodes` has mapped,
+  // see there.
+  using BlankNodeMap = ad_utility::HashMap<Id, Id>;
+
+  // Check that `triples` is sorted and without duplicates, then rewrite them
+  // (see `rewriteLocalVocabEntriesAndBlankNodes`). The check comes first,
+  // because the rewrite can break the order (the new blank nodes come from
+  // randomly placed blocks). The code after the rewrite doesn't need the order.
+  void checkAndRewrite(Triples& triples, BlankNodeMap& blankNodeMap,
+                       ad_utility::timer::TimeTracer& tracer);
 
   // Rewrite each triple in `triples` such that all local vocab entries and all
   // local blank nodes are managed by the `localVocab_` of this class.
@@ -406,10 +427,16 @@ class DeltaTriples {
   // temporarily when evaluating the WHERE clause of an update query.
   // NOTE: Words that already have a non-local `Id` are not stored in the
   // `localVocab_` at all, see `LocalVocab::getIdAndAddIfNotContained`.
-  void rewriteLocalVocabEntriesAndBlankNodes(Triples& triples);
+  //
+  // `blankNodeMap` maps each original blank node to the blank node that it was
+  // rewritten to. Triples that have to get the same blank nodes have to be
+  // rewritten with the same map (see `addFromSnapshotDiff`).
+  void rewriteLocalVocabEntriesAndBlankNodes(Triples& triples,
+                                             BlankNodeMap& blankNodeMap);
   FRIEND_TEST(DeltaTriplesTest, rewriteLocalVocabEntriesAndBlankNodes);
   FRIEND_TEST(DeltaTriplesTest, rewriteRemovesLocalVocabEntriesInVocab);
   FRIEND_TEST(DeltaTriplesTest, insertManyNewBlankNodes);
+  FRIEND_TEST(DeltaTriplesTest, internalTriplesGetSameBlankNodes);
 
   // The difference between two `LocatedTriplesState` snapshots, split into
   // inserted/deleted and internal/external triples.

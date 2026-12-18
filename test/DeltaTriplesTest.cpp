@@ -776,7 +776,8 @@ TEST_F(DeltaTriplesTest, rewriteLocalVocabEntriesAndBlankNodes) {
   auto [s1, p1, o1, g1] = triples[0].ids();
 
   // Rewrite the IDs in the triple.
-  deltaTriples.rewriteLocalVocabEntriesAndBlankNodes(triples);
+  DeltaTriples::BlankNodeMap blankNodeMap;
+  deltaTriples.rewriteLocalVocabEntriesAndBlankNodes(triples, blankNodeMap);
   auto [s2, p2, o2, g2] = triples[0].ids();
 
   // The subject <A> is part of the global vocabulary, so it remains unchanged.
@@ -817,7 +818,7 @@ TEST_F(DeltaTriplesTest, rewriteLocalVocabEntriesAndBlankNodes) {
   // If we rewrite the already written triples again, nothing should change,
   // as the `LocalVocab` of the `DeltaTriples` class is aware that it already
   // stores the corresponding values.
-  deltaTriples.rewriteLocalVocabEntriesAndBlankNodes(triples);
+  deltaTriples.rewriteLocalVocabEntriesAndBlankNodes(triples, blankNodeMap);
   ASSERT_EQ(triples.size(), 1);
   auto [s3, p3, o3, g3] = triples[0].ids();
   EXPECT_EQ(s3.getBits(), s2.getBits());
@@ -829,7 +830,7 @@ TEST_F(DeltaTriplesTest, rewriteLocalVocabEntriesAndBlankNodes) {
   // nothing gets rewritten either.
   auto blank0 = Id::makeFromBlankNodeIndex(BlankNodeIndex::make(0));
   triples[0].ids()[0] = blank0;
-  deltaTriples.rewriteLocalVocabEntriesAndBlankNodes(triples);
+  deltaTriples.rewriteLocalVocabEntriesAndBlankNodes(triples, blankNodeMap);
   auto s4 = triples[0].ids()[0];
   EXPECT_EQ(s4.getBits(), blank0.getBits());
 }
@@ -854,7 +855,8 @@ TEST_F(DeltaTriplesTest, rewriteRemovesLocalVocabEntriesInVocab) {
           iriLocalVocabEntry("<a>", index.getLocalVocabContext())));
   ASSERT_EQ(triples[0].ids()[0].getDatatype(), Datatype::LocalVocabIndex);
 
-  deltaTriples.rewriteLocalVocabEntriesAndBlankNodes(triples);
+  DeltaTriples::BlankNodeMap blankNodeMap;
+  deltaTriples.rewriteLocalVocabEntriesAndBlankNodes(triples, blankNodeMap);
 
   // The ID is rewritten to the ID that `<a>` has when it comes from the data,
   // and nothing is stored in the local vocab of the `DeltaTriples`.
@@ -908,7 +910,8 @@ TEST_F(DeltaTriplesTest, insertManyNewBlankNodes) {
   {
     DeltaTriples deltaTriples(testQec->getIndex());
     auto rewritten = triples;
-    deltaTriples.rewriteLocalVocabEntriesAndBlankNodes(rewritten);
+    DeltaTriples::BlankNodeMap blankNodeMap;
+    deltaTriples.rewriteLocalVocabEntriesAndBlankNodes(rewritten, blankNodeMap);
     EXPECT_FALSE(ql::ranges::is_sorted(rewritten));
   }
 
@@ -918,6 +921,48 @@ TEST_F(DeltaTriplesTest, insertManyNewBlankNodes) {
       std::make_shared<ad_utility::CancellationHandle<>>();
   deltaTriples.insertTriples(cancellationHandle, std::move(triples));
   EXPECT_EQ(deltaTriples.numInserted(), numBlankNodes);
+}
+
+// Test that the internal triples get the same new blank nodes as the triples
+// they are made from (here: the subject and the graph of a triple with a
+// language-tagged object).
+TEST_F(DeltaTriplesTest, internalTriplesGetSameBlankNodes) {
+  const IndexImpl& index = testQec->getIndex().getImpl();
+  LocalVocab localVocabOutside = makeLocalVocab();
+  auto triples =
+      makeIdTriples(index, localVocabOutside, {"<a> <label> \"x\"@en"});
+  auto minIndex = index.getBlankNodeManager()->minIndex_;
+  triples.at(0).ids()[0] =
+      Id::makeFromBlankNodeIndex(BlankNodeIndex::make(minIndex + 1));
+  triples.at(0).ids()[3] =
+      Id::makeFromBlankNodeIndex(BlankNodeIndex::make(minIndex + 2));
+
+  DeltaTriples deltaTriples(testQec->getIndex());
+  auto cancellationHandle =
+      std::make_shared<ad_utility::CancellationHandle<>>();
+  deltaTriples.insertTriples(cancellationHandle, std::move(triples));
+
+  // The blank nodes in the inserted triples, with the language tag triples
+  // `<subject> @en@<label> "x"@en <graph>` and `"x"@en ql:langtag <@en>
+  // <graph>`.
+  auto blankNodes = [](const auto& insertedTriples) {
+    ad_utility::HashSet<Id> result;
+    for (const auto& triple : insertedTriples) {
+      for (Id id : triple.ids()) {
+        if (id.getDatatype() == Datatype::BlankNodeIndex) {
+          result.insert(id);
+        }
+      }
+    }
+    return result;
+  };
+  const auto& external = deltaTriples.triplesSetsNormal_.triplesInserted_;
+  const auto& internal = deltaTriples.triplesSetsInternal_.triplesInserted_;
+  ASSERT_EQ(external.size(), 1);
+  ASSERT_EQ(internal.size(), 2);
+  auto externalBlankNodes = blankNodes(external);
+  EXPECT_EQ(externalBlankNodes.size(), 2);
+  EXPECT_EQ(blankNodes(internal), externalBlankNodes);
 }
 
 // _____________________________________________________________________________
