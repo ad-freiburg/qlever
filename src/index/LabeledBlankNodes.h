@@ -136,6 +136,11 @@ class LabeledBlankNodes {
   // afterwards (e.g. `BNODE("a")` for each group of a GROUP BY), because their
   // maps are not freed and allocated again.
   void clearBlankNodesKeepLabels() {
+    // Nothing to do when `BNODE(label)` is not used, which is the common case
+    // (the `GroupBy` calls this function for each group).
+    if (blankNodes_.empty()) {
+      return;
+    }
     // Bounds the memory of labels that are not used again (e.g. `BNODE(?x)`
     // with a different label for each group).
     static constexpr size_t maxNumLabelsToKeep = 16;
