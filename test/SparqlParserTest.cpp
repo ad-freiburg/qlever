@@ -1928,3 +1928,23 @@ TEST(ParserTest, ensureTypeIriDoesntViolateAssertion) {
                                             "22-rdf-syntax-ns#type>")))}),
               TripleComponent{Variable{"?o"}}}}))));
 }
+
+// Test that all overloads of `parseQuery` and `parseUpdate` reject a missing
+// `EncodedIriManager`.
+TEST(SparqlParser, missingEncodedIriManager) {
+  auto allocator = ad_utility::testing::makeAllocator();
+  ad_utility::BlankNodeManager blankNodeManager;
+  auto expectThrow = [&](auto encodedIriManager) {
+    auto matcher = ::testing::HasSubstr("encodedIriManager != nullptr");
+    AD_EXPECT_THROW_WITH_MESSAGE(
+        SparqlParser::parseQuery(encodedIriManager, allocator,
+                                 "SELECT * { ?s ?p ?o }"),
+        matcher);
+    AD_EXPECT_THROW_WITH_MESSAGE(
+        SparqlParser::parseUpdate(&blankNodeManager, encodedIriManager,
+                                  allocator, "INSERT DATA { <a> <b> <c> }"),
+        matcher);
+  };
+  expectThrow(static_cast<const EncodedIriManager*>(nullptr));
+  expectThrow(std::shared_ptr<const EncodedIriManager>{});
+}

@@ -254,7 +254,7 @@ TEST(SparqlParser, InvalidTripleTermGrammar) {
        {"<<(?s <p>)>>", "<<(?s <p> ?o ?extra)>>", "<<(?s <p> ?o)>> extra",
         "<<(?s <p> ?o)", "<<(?s \"predicate\" ?o)>>", "<<(?s <p>/<q> ?o)>>",
         "<<( () <p> ?o )>>", "<<(?s <p> ())>>", "<<(?s <p> [<p> ?o])>>",
-        "<<(?s <p> <<(?s <p>)>>)>>", "<< ?s <p> ?o >>"}) {
+        "<<(?s <p> <<(?s <p>)>>)>>"}) {
     SCOPED_TRACE(input);
     sparqlParserHelpers::ParserAndVisitorBase<int> parser{
         "SELECT * WHERE { ?s <p> " + input + " }"};
@@ -287,6 +287,54 @@ TEST(SparqlParser, TripleTermTranslationNotSupported) {
         parse<&Parser::query>("CONSTRUCT { ?s <p> " + input +
                               " } WHERE { ?s <p> ?o }"),
         fails, NotSupportedException);
+  }
+}
+
+// Test that the SPARQL 1.2 forms for reified triples, annotations and triple
+// terms are parsed without a syntax error and then rejected by the visitor
+// with a `NotSupportedException`. The form `< < ... > >` is not valid SPARQL
+// 1.2, but accepted by our grammar (see the comment for `reifiedTriple` in
+// `SparqlAutomatic.g4`).
+TEST(SparqlParser, ReificationGrammar) {
+  for (const std::string input :
+       {"SELECT * WHERE { <<?s ?p ?o>> . }",
+        "SELECT * WHERE { << <s> a true ~ ?r >> <q>/<r> ?v }",
+        "SELECT * WHERE { ?s <q> << _:b <p> \"literal\" ~ <r> >> }",
+        "SELECT * WHERE { ?s <p> ( << ?a <b> ?c >> ) }",
+        "SELECT * WHERE { << <<?s <p> 42>> <q> <<(?a <b> ?c)>> ~ >> }",
+        "SELECT * WHERE { <<(?s <p> ?o)>> <q> << ?a <b> <<?c <d> ?e>> >> }",
+        "SELECT * WHERE { < < ?s <p> ?o > > }",
+        "SELECT * WHERE { ?s <p> ?o ~ _:r {| <q>/<r> ?v |} ~ }",
+        "SELECT * WHERE { ?s <p> ?o ; <q> ?v {| <r>/<t> ?a |} }",
+        "CONSTRUCT { <<?s <p> ?o>> } WHERE { ?s <p> ?o }",
+        "CONSTRUCT { ?s <p> <<?s <q> ?o>> } WHERE { ?s <p> ?o }",
+        "CONSTRUCT { ?s <p> ( << ?a <b> ?c >> ) } WHERE { ?s <p> ?o }",
+        "CONSTRUCT { ?s <p> ?o {| <q> ?v |} } WHERE { ?s <p> ?o }",
+        "SELECT * WHERE {} VALUES ?t { <<(<s> a <<(<a> <b> true)>>)>> }",
+        "SELECT * WHERE { BIND(<<(?s <p> <<(<a> <b> 1)>>)>> AS ?t) }"}) {
+    SCOPED_TRACE(input);
+    sparqlParserHelpers::ParserAndVisitorBase<int> parser{input};
+    ASSERT_NO_THROW(parser.parser_.query());
+    EXPECT_EQ(parser.parser_.getNumberOfSyntaxErrors(), 0);
+    AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
+        parse<&Parser::query>(input),
+        testing::HasSubstr("currently not supported by QLever"),
+        NotSupportedException);
+  }
+}
+
+// Test that malformed reification syntax is still a syntax error.
+TEST(SparqlParser, InvalidReificationGrammar) {
+  for (const std::string body :
+       {"<< ?s <p> >>", "<< ?s >>", "<< >>", "<< ?s <p> ?o ?x >>",
+        "<< ?s <p>/<q> ?o >>", "<< ?s <p> ?o >", "<< ?s <p> ?o ~ 42 >>",
+        "?s <p> ?o {| |}", "?s <p> ?o {| <q> ?v }"}) {
+    SCOPED_TRACE(body);
+    sparqlParserHelpers::ParserAndVisitorBase<int> parser{"SELECT * WHERE { " +
+                                                          body + " }"};
+    AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
+        parser.parser_.query(), testing::HasSubstr("Invalid SPARQL query:"),
+        InvalidSparqlQueryException);
   }
 }
 
@@ -975,6 +1023,18 @@ TEST(SparqlParser, propertyListPathNotEmpty) {
                ::testing::FieldsAre(internal1, V("?d"), V("?e")),
                ::testing::FieldsAre(internal0, bar, internal2),
                ::testing::FieldsAre(internal2, bar, V("?e")))));
+
+  // A blank node after a `;` can contain a property path (as in SPARQL 1.2,
+  // in SPARQL 1.1 only the blank nodes before the first `;` can).
+  expectPropertyListPath(
+      "<bar> ?foo ; <mehr> [ <bar>/<mehr> ?f ]",
+      Pair(ElementsAre(Pair(bar, V("?foo")),
+                       Pair(m::Predicate(iri("<mehr>")), internal0)),
+           ElementsAre(::testing::FieldsAre(
+               internal0,
+               m::PropertyPath(
+                   PropertyPath::makeSequence({Iri("<bar>"), Iri("<mehr>")})),
+               V("?f")))));
 }
 
 TEST(SparqlParser, triplesSameSubjectPath) {

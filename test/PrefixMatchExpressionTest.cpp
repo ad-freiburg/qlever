@@ -8,6 +8,8 @@
 // You may not use this file except in compliance with the Apache 2.0 License,
 // which can be found in the `LICENSE` file at the root of the QLever project.
 
+#include <absl/strings/str_cat.h>
+#include <absl/strings/str_split.h>
 #include <gmock/gmock.h>
 
 #include <optional>
@@ -16,10 +18,14 @@
 #include "./SparqlExpressionTestHelpers.h"
 #include "./util/GTestHelpers.h"
 #include "./util/TripleComponentTestHelpers.h"
+#include "engine/ExportQueryExecutionTrees.h"
+#include "engine/QueryPlanner.h"
 #include "engine/sparqlExpressions/LiteralExpression.h"
 #include "engine/sparqlExpressions/NaryExpression.h"
 #include "engine/sparqlExpressions/PrefixMatchExpression.h"
 #include "engine/sparqlExpressions/SampleExpression.h"
+#include "util/IndexTestHelpers.h"
+#include "util/ParsedQueryTestHelpers.h"
 #include "util/VariableToColumnMapTestHelpers.h"
 
 using namespace sparqlExpression;
@@ -390,4 +396,61 @@ TEST(PrefixMatchExpression, getEstimatesForFilterExpression) {
   EXPECT_THAT(zeroLengthExpression->getEstimatesForFilterExpression(
                   1000000000, Variable{"?a"}),
               hasEstimate(1000000000, 1000000000));
+}
+
+// Return the values of `?o` (as in the TSV format, sorted) for the query
+// `SELECT ?o { ?s <p> ?o FILTER(filter) }` on the `kg`.
+std::vector<std::string> filterObjects(const std::string& kg,
+                                       std::string_view filter) {
+  auto* qec = ad_utility::testing::getQec(kg);
+  auto cancellationHandle =
+      std::make_shared<ad_utility::CancellationHandle<>>();
+  auto query = ad_utility::testing::parseQuery(absl::StrCat(
+      "PREFIX ql: <http://qlever.cs.uni-freiburg.de/builtin-functions/> "
+      "SELECT ?o WHERE { ?s <p> ?o FILTER(",
+      filter, ") }"));
+  auto tree = QueryPlanner{qec, cancellationHandle}.createExecutionTree(query);
+  ad_utility::Timer timer{ad_utility::Timer::Started};
+  std::string tsv;
+  for (const auto& block : ExportQueryExecutionTrees::computeResult(
+           query, *tree, ad_utility::MediaType::tsv, timer,
+           std::move(cancellationHandle))) {
+    tsv += block;
+  }
+  // Drop the header and the empty string after the last newline.
+  std::vector<std::string> rows = absl::StrSplit(tsv, '\n');
+  AD_CORRECTNESS_CHECK(rows.size() >= 2);
+  std::vector<std::string> objects(rows.begin() + 1, rows.end() - 1);
+  ql::ranges::sort(objects);
+  return objects;
+}
+
+// Test prefixes for which the prefix range of the vocabulary needs special
+// care:
+//
+// 1. The Thai vowel "เ" sorts after the consonant that follows it, so the range
+// of a prefix that ends with it does not contain the values that start with it.
+// The prefilter of `STRSTARTS` therefore also uses the ranges of the
+// contractions that start with it (see `getPrefixesCoveringExtensions`).
+//
+// 2. The sort key of the Ethiopic syllable "ቻ" ends with the byte `0xFF` (see
+// `upperBoundOfExtensionsOrNullopt`).
+TEST(PrefixMatchExpression, prefixRangeOfContractionsAndMaxByte) {
+  std::string kg =
+      "<s1> <p> \"เชียงใหม่\" . <s2> <p> \"กรุงเทพมหานคร\" . "
+      "<s3> <p> \"ቻይና\" . <s4> <p> \"ቼ\" . <s5> <p> \"abc\" .";
+  using V = std::vector<std::string>;
+  auto expect = [&kg](std::string_view filter, const V& expected,
+                      source_location l = AD_CURRENT_SOURCE_LOC()) {
+    auto trace = generateLocationTrace(l, filter);
+    EXPECT_THAT(filterObjects(kg, filter),
+                ::testing::ElementsAreArray(expected));
+  };
+  expect("STRSTARTS(?o, \"เ\")", V{"\"เชียงใหม่\""});
+  expect("STRSTARTS(?o, \"กรุงเ\")", V{"\"กรุงเทพมหานคร\""});
+  expect("STRSTARTS(?o, \"ቻ\")", V{"\"ቻይና\""});
+  expect("ql:prefix-match(?o, \"ቻ\")", V{"\"ቻይና\""});
+  expect("REGEX(?o, \"^ቻ\")", V{"\"ቻይና\""});
+  expect("!STRSTARTS(?o, \"ቻ\")",
+         V{"\"abc\"", "\"กรุงเทพมหานคร\"", "\"เชียงใหม่\"", "\"ቼ\""});
 }

@@ -362,7 +362,7 @@ FetchContent_Declare(
 FetchContent_Declare(
         spatialjoin
         GIT_REPOSITORY https://github.com/ad-freiburg/spatialjoin
-        GIT_TAG 17a7cfd817e1189a8a27562a03e176cda98ae872
+        GIT_TAG 7ff78add15b3b6f136eab8b8111fb5e2bb9eea88
         SYSTEM
         EXCLUDE_FROM_ALL
 )
@@ -963,7 +963,7 @@ if (USE_SPLIT_LAYOUT)
     # `libatomic`. Apple Clang inlines them, so no library is needed there.
     # This is only needed until these atomics are replaced (see the TODO at
     # `LocalVocabEntry::lowerBoundInVocab_`).
-    if (NOT APPLE)
+    if (NOT APPLE AND NOT EMSCRIPTEN)
         link_libraries(atomic)
     endif ()
 endif ()

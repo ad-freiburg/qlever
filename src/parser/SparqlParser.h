@@ -29,7 +29,8 @@ class SparqlParser {
   // overwritten from inside the query (using `FROM`) or update (using `USING`).
   // Passing no datasets means that the datasets are set normally from the
   // query or update. The containers of the result and the ones that are only
-  // needed during parsing use the `allocator`.
+  // needed during parsing use the `allocator`. Each result stores a copy of
+  // the `encodedIriManager` (see `ParsedQuery::encodedIriManager_`).
   static ParsedQuery parseQuery(
       const EncodedIriManager* encodedIriManager,
       qlever::Allocator<Id> allocator, std::string query,
@@ -38,6 +39,18 @@ class SparqlParser {
   static std::vector<ParsedQuery> parseUpdate(
       ad_utility::BlankNodeManager* bnodeManager,
       const EncodedIriManager* encodedIriManager,
+      qlever::Allocator<Id> allocator, std::string update,
+      const std::vector<DatasetClause>& datasets = {});
+
+  // Same as the two functions above, but each result shares the ownership of
+  // the `encodedIriManager` instead of storing a copy of it.
+  static ParsedQuery parseQuery(
+      std::shared_ptr<const EncodedIriManager> encodedIriManager,
+      qlever::Allocator<Id> allocator, std::string query,
+      const std::vector<DatasetClause>& datasets = {});
+  static std::vector<ParsedQuery> parseUpdate(
+      ad_utility::BlankNodeManager* bnodeManager,
+      std::shared_ptr<const EncodedIriManager> encodedIriManager,
       qlever::Allocator<Id> allocator, std::string update,
       const std::vector<DatasetClause>& datasets = {});
 };
