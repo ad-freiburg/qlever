@@ -1816,10 +1816,10 @@ TEST(SpatialJoin, makeTreeWithStrippedColumns) {
     return spatialJoin->onlyForTestingGetPayloadVariables();
   };
 
-  // `?geo_a`, `?b`, `?geo_c` and `?d` requested: `?x` and `?e` are stripped.
-  // Warnings must persist.
+  // `?geo_a`, `?b`, `?geo_c` and `?d` requested: `?x` and `?e` are stripped,
+  // the warnings are kept.
   //
-  // Note: `ValuesForTesting` doesn't implement `makeTreeWithStrippedColumns`,
+  // NOTE: `ValuesForTesting` doesn't implement `makeTreeWithStrippedColumns`,
   // so a stripped subtree is a `StripColumns`, which orders its columns by the
   // variable names (`?b` before `?geo_a` and `?d` before `?geo_c`).
   {
@@ -1834,14 +1834,13 @@ TEST(SpatialJoin, makeTreeWithStrippedColumns) {
     // `PayloadVariables::all()` is replaced by the requested variable `?d` of
     // the right subtree (without the right join variable).
     EXPECT_EQ(getPayloadVariables(*tree), PayloadVariables{{V{"?d"}}});
-    // Check whether warnings persist
     EXPECT_THAT(tree->getRootOperation()->collectWarnings(),
                 ::testing::Contains("test warning"));
   }
 
   // `?b` and `?d` requested: the `SpatialJoin` keeps the join variables
-  // `?geo_a` and `?geo_c`, a `StripColumns` on top removes them.
-  // Warnings must persist.
+  // `?geo_a` and `?geo_c`, a `StripColumns` on top removes them. The warnings
+  // are kept on the new `SpatialJoin`, so they are also found from the root.
   {
     auto tree = strip({V{"?b"}, V{"?d"}});
     EXPECT_THAT(tree.get(),
@@ -1855,7 +1854,6 @@ TEST(SpatialJoin, makeTreeWithStrippedColumns) {
                     {V{"?geo_a"}, V{"?b"}, V{"?geo_c"}, V{"?d"}},
                     matchesIdTableFromVector(
                         {{I(1), p1, I(3), q1}, {I(2), p2, I(5), q2}})));
-    // Check whether warnings persist
     EXPECT_THAT(
         tree->getRootOperation()->getChildren().at(0)->collectWarnings(),
         ::testing::Contains("test warning"));

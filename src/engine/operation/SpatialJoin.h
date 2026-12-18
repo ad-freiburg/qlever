@@ -183,6 +183,8 @@ class SpatialJoin : public Operation {
   std::optional<std::shared_ptr<QueryExecutionTree>>
   makeTreeWithDistanceVariable(const parsedQuery::Bind& bind) const;
 
+  // Strip the children, restrict the payload variables to the requested
+  // variables, and drop the distance column if it is not requested.
   std::optional<std::shared_ptr<QueryExecutionTree>>
   makeTreeWithStrippedColumns(
       const std::set<Variable>& requestedVariables) const override;

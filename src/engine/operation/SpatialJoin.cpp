@@ -854,9 +854,10 @@ SpatialJoin::makeTreeWithStrippedColumns(
   auto left = varsRequiredFromSubtree.stripSubtree(childLeft_);
   auto right = varsRequiredFromSubtree.stripSubtree(childRight_);
 
+  // Restrict the payload variables to the requested variables that the right
+  // subtree provides (the right join variable is always part of the result and
+  // therefore never an explicit payload variable).
   auto config = config_;
-
-  // Only keep `payloadVariables_` that are also part of `requestedVariables`.
   std::vector<Variable> payloadVariables;
   for (const auto& var : requestedVariables) {
     if (var != config_.right_ && right->getVariableColumns().contains(var) &&
@@ -875,10 +876,12 @@ SpatialJoin::makeTreeWithStrippedColumns(
     config.distanceUnit_ = std::nullopt;
   }
 
-  // The new `SpatialJoin` also exports the join variables and all variables of
-  // the left subtree (including the bounding box columns) that the parent did
-  // not request, a `StripColumns` operation is added for them and warnings are
-  // copied to the new `SpatialJoin`.
+  // Create the new `SpatialJoin` and copy the warnings of this one to it.
+  //
+  // NOTE: The new `SpatialJoin` also exports the join variables and all
+  // variables of the left subtree (including the bounding box columns), even if
+  // the parent did not request them. A `StripColumns` operation on top removes
+  // them.
   auto newTree = ad_utility::makeExecutionTree<SpatialJoin>(
       getExecutionContext(), std::move(config), std::optional{std::move(left)},
       std::optional{std::move(right)}, substitutesFilterOp_);
