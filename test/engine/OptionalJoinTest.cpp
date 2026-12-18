@@ -1707,9 +1707,13 @@ TEST(OptionalJoin, makeTreeWithStrippedColumns) {
 // Test the `IndexNestedLoopJoin` of an `OptionalJoin` with empty blocks in the
 // lazy right input, for a materialized and a lazy result.
 TEST(OptionalJoin, indexNestedLoopJoinWithEmptyRightBlocks) {
+  // A left input with the columns `?x ?y`, sorted by `?x`.
   auto* qec = getQec();
   IdTable left = makeIdTableFromVector({{1, 10}, {2, 20}});
+
   for (bool requestLaziness : {false, true}) {
+    // A lazy right input with the columns `?x ?z` that is not sorted and has
+    // an empty block before and after its only block with rows.
     std::vector<IdTable> rightTables;
     rightTables.push_back(IdTable{2, makeAllocator()});
     rightTables.push_back(makeIdTableFromVector({{1, 100}, {3, 300}}));
@@ -1726,15 +1730,21 @@ TEST(OptionalJoin, indexNestedLoopJoinWithEmptyRightBlocks) {
             std::vector<std::optional<Variable>>{Variable{"?x"},
                                                  Variable{"?z"}},
             false, std::vector<ColumnIndex>{}, makeLocalVocab())};
+
+    // The result is lazy if and only if a lazy result was requested.
     auto result = optionalJoin.computeResultOnlyForTesting(requestLaziness);
     EXPECT_EQ(result.isFullyMaterialized(), !requestLaziness);
+
+    // The columns are `?x ?y ?z`, the row without a match comes last.
     IdTable table =
         result.isFullyMaterialized()
             ? result.cloneIdTable()
             : aggregateTables(result.idTables(), optionalJoin.getResultWidth())
                   .first;
-    // The columns are `?x ?y ?z`, the row without a match comes last.
     EXPECT_EQ(table, makeIdTableFromVector({{1, 10, 100}, {2, 20, U}}));
+
+    // The `Sort` of the right input was skipped, which shows that the
+    // `IndexNestedLoopJoin` was used.
     const auto& runtimeInfo =
         optionalJoin.getChildren().at(1)->getRootOperation()->runtimeInfo();
     EXPECT_EQ(runtimeInfo.status_, RuntimeInformation::Status::optimizedOut);
