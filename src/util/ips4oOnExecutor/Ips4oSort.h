@@ -9,6 +9,8 @@
 #ifndef QLEVER_SRC_UTIL_IPS4OONEXECUTOR_IPS4OSORT_H
 #define QLEVER_SRC_UTIL_IPS4OONEXECUTOR_IPS4OSORT_H
 
+#include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -23,6 +25,27 @@
 // https://github.com/ips4o/ips4o) on the threads of an executor (see
 // `ExecutorThreadPool`), and with a cancellation handle.
 namespace ad_utility::ips4oOnExecutor {
+
+// The time that a parallel sort of `numElements` elements waits for the threads
+// of the executor to join its team (see `ExecutorThreadPool`): 3 ns per
+// element, but at least the `DEFAULT_JOIN_TIMEOUT`.
+//
+// The threads of an executor that is busy with long tasks (for example the
+// compression and the merging of an index build) often need longer than the
+// `DEFAULT_JOIN_TIMEOUT` until they are free. A sort that gives up on them
+// after that time runs serially, or with a small team, which costs a large
+// sort far more time than a longer wait would have. So the timeout grows with
+// the input: it is a few percent of the time that a serial sort of the
+// elements takes, which is what the sort can lose by waiting, whereas it can
+// win most of that time if the threads join. If the executor is idle, the
+// timeout does not matter, because the wait ends as soon as the team is
+// complete.
+constexpr std::chrono::microseconds joinTimeoutFor(size_t numElements) {
+  constexpr size_t NANOSECONDS_PER_ELEMENT = 3;
+  return std::max(
+      DEFAULT_JOIN_TIMEOUT,
+      std::chrono::microseconds{numElements * NANOSECONDS_PER_ELEMENT / 1000});
+}
 
 // Sort the `elements` by the `less` comparator in place with IPS⁴o: in
 // parallel on up to `numThreads` threads (including the calling thread) of the
@@ -59,8 +82,8 @@ namespace ad_utility::ips4oOnExecutor {
 // NOTE: Don't call this on a thread of the `executor` with `numThreads > 1`
 // if the threads of the executor might all be waiting for the calling thread:
 // the helpers that the sort posts to the executor would never run, and the
-// sort would then wait for them for the timeout of `ExecutorThreadPool`
-// before it runs serially. It would not deadlock though.
+// sort would then wait for them for the timeout (see `joinTimeoutFor`) before
+// it runs serially. It would not deadlock though.
 template <typename T, typename Less>
 void sort(ql::span<T> elements, const Less& less,
           const qlever::Executor& executor, size_t numThreads,
@@ -73,7 +96,8 @@ void sort(ql::span<T> elements, const Less& less,
       ips4o::sort(elements.begin(), elements.end(), comparator);
       return;
     }
-    ExecutorThreadPool threadPool{executor, maxNumThreads};
+    ExecutorThreadPool threadPool{executor, maxNumThreads,
+                                  joinTimeoutFor(elements.size())};
     ips4o::parallel::sort(elements.begin(), elements.end(), comparator,
                           threadPool);
   };

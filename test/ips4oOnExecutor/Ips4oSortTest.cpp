@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <boost/asio/post.hpp>
 #include <boost/asio/thread_pool.hpp>
 #include <chrono>
 #include <cstdint>
@@ -156,5 +157,56 @@ TEST(Ips4oSort, cancellationDuringSort) {
       EXPECT_EQ(copy, expected);
     }
   }
+  pool.join();
+}
+
+// Test that the time that a sort waits for the threads of the executor grows
+// with the number of elements.
+TEST(Ips4oSort, joinTimeoutFor) {
+  using namespace std::chrono_literals;
+  using ips4oOnExecutor::joinTimeoutFor;
+  EXPECT_EQ(joinTimeoutFor(0), ips4oOnExecutor::DEFAULT_JOIN_TIMEOUT);
+  EXPECT_EQ(joinTimeoutFor(100'000), ips4oOnExecutor::DEFAULT_JOIN_TIMEOUT);
+  EXPECT_EQ(joinTimeoutFor(1'000'000), 3ms);
+  EXPECT_EQ(joinTimeoutFor(8'000'000), 24ms);
+}
+
+// Test that a large sort also runs in parallel if all the threads of the
+// executor are busy for longer than the `DEFAULT_JOIN_TIMEOUT` when the sort
+// starts (but for less than the timeout for the size of the input).
+TEST(Ips4oSort, waitsForBusyExecutor) {
+  using namespace std::chrono_literals;
+  constexpr size_t numThreads = 4;
+  constexpr auto busyTime = 4 * ips4oOnExecutor::DEFAULT_JOIN_TIMEOUT;
+  auto input = randomNumbers(8'000'000, uint64_t{1} << 40, 7);
+  ASSERT_GT(ips4oOnExecutor::joinTimeoutFor(input.size()), 2 * busyTime);
+  boost::asio::thread_pool pool{numThreads};
+  // Keep all the threads of the pool busy, and wait until they have all
+  // started.
+  std::atomic<size_t> numBusyThreads = 0;
+  for (size_t i = 0; i < numThreads; ++i) {
+    boost::asio::post(pool, [&numBusyThreads, busyTime]() {
+      ++numBusyThreads;
+      std::this_thread::sleep_for(busyTime);
+    });
+  }
+  while (numBusyThreads < numThreads) {
+    std::this_thread::yield();
+  }
+  // A comparator that records whether it is called by another thread than the
+  // one that called the sort.
+  std::atomic<bool> usedOtherThread = false;
+  auto less = [&usedOtherThread, caller = std::this_thread::get_id()](
+                  uint64_t a, uint64_t b) {
+    if (std::this_thread::get_id() != caller &&
+        !usedOtherThread.load(std::memory_order_relaxed)) {
+      usedOtherThread = true;
+    }
+    return a < b;
+  };
+  ips4oOnExecutor::sort(ql::span<uint64_t>{input}, less, pool.get_executor(),
+                        numThreads);
+  EXPECT_TRUE(usedOtherThread);
+  EXPECT_TRUE(std::is_sorted(input.begin(), input.end()));
   pool.join();
 }
