@@ -230,9 +230,12 @@ class JoinImpl : public Operation {
 
   // For each child (in the order of `getChildren()`), the result of `fallback`
   // for the child, bounded by the number of rows that the join reads of it if
-  // it is an index scan that the join reads only partially.
+  // it is an index scan that the join reads only partially. If
+  // `chargeForColumnsRead` is set, the bound is multiplied by the scan's
+  // `getCostFactorForColumnsRead()` (for bounding its cost).
   std::vector<size_t> getNumRowsReadOfChildrenOr(
-      absl::FunctionRef<size_t(QueryExecutionTree&)> fallback) const;
+      absl::FunctionRef<size_t(QueryExecutionTree&)> fallback,
+      bool chargeForColumnsRead = false) const;
 
   // Commonly used code for the various known-to-be-empty cases.
   Result createEmptyResult() const;
