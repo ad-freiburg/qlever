@@ -908,6 +908,35 @@ TEST_F(DeltaTriplesTest, insertManyNewBlankNodes) {
   EXPECT_EQ(deltaTriples.numInserted(), numBlankNodes);
 }
 
+// Test that the triples passed to `insertTriples` and `deleteTriples` may
+// contain duplicates, and that a duplicate is counted and located only once.
+TEST_F(DeltaTriplesTest, insertAndDeleteDuplicateTriples) {
+  DeltaTriples deltaTriples(testQec->getIndex());
+  auto& index = testQec->getIndex();
+  LocalVocab localVocab = makeLocalVocab();
+  auto cancellationHandle =
+      std::make_shared<ad_utility::CancellationHandle<>>();
+
+  // Two triples, the first of them twice and with a language-tagged object
+  // (which adds two internal triples), not sorted.
+  deltaTriples.insertTriples(
+      cancellationHandle,
+      makeIdTriples(
+          index, localVocab,
+          {"<b> <label> \"x\"@en", "<a> <next> <c>", "<b> <label> \"x\"@en"}));
+  EXPECT_THAT(deltaTriples, NumTriples(2, 0, 2, 2, 0));
+
+  // Deleting the same triples, now the second of them twice, turns the two
+  // inserted triples into deleted triples. Of the internal triples, only the
+  // one with the predicate `@en@<label>` is deleted.
+  deltaTriples.deleteTriples(
+      cancellationHandle,
+      makeIdTriples(
+          index, localVocab,
+          {"<a> <next> <c>", "<b> <label> \"x\"@en", "<a> <next> <c>"}));
+  EXPECT_THAT(deltaTriples, NumTriples(0, 2, 2, 1, 1));
+}
+
 // Return the blank nodes that occur in the `triples`.
 template <typename Triples>
 static ad_utility::HashSet<Id> getBlankNodes(const Triples& triples) {
