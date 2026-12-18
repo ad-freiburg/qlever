@@ -82,6 +82,12 @@ class CompressedExternalIdTableWriter {
     size_t compressedSize_;
     size_t uncompressedSize_;
     size_t offsetInFile_;
+    // If set, all the entries of the block have this value, and nothing was
+    // written to the file for the block (the `compressedSize_` is then zero).
+    // Such blocks are frequent (for example the graph column, or the first
+    // column of a permutation with few distinct values), and are thus neither
+    // compressed and written nor read and decompressed.
+    std::optional<Id> constantValue_ = std::nullopt;
   };
 
   // The filename and actual file to which the `IdTable` is written .
@@ -238,9 +244,35 @@ class CompressedExternalIdTableWriter {
     return {firstBlockIdx, numBlocks, blockSize};
   }
 
+  // Return `true` if and only if the `column` is not empty and all of its
+  // entries are bitwise equal.
+  static bool isConstantColumn(ql::span<const Id> column) {
+    if (column.empty()) {
+      return false;
+    }
+    const auto first = column[0].getBits();
+    // NOTE: The inner loop has no early exit, so that it can be vectorized. A
+    // column that is not constant typically already differs in the first
+    // chunk, so the check is cheap for such columns.
+    static constexpr size_t chunkSize = 256;
+    for (size_t begin = 0; begin < column.size(); begin += chunkSize) {
+      const size_t end = std::min(begin + chunkSize, column.size());
+      bool hasDifference = false;
+      for (size_t i = begin; i < end; ++i) {
+        hasDifference |= column[i].getBits() != first;
+      }
+      if (hasDifference) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   // Compress the part of the `columnIdx`-th column of the `table` that belongs
   // to the block with index `blockIdx` (counted relative to the `table`), write
-  // it to the file, and store the resulting metadata. This function may be
+  // it to the file, and store the resulting metadata. If all the entries of
+  // that part are equal, only store their value in the metadata and write
+  // nothing to the file, see `CompressedBlockMetadata`. This function may be
   // called concurrently for arbitrary combinations of `blockIdx` and
   // `columnIdx`.
   //
@@ -257,8 +289,15 @@ class CompressedExternalIdTableWriter {
     size_t upper = std::min(lower + layout.blockSize_, column.size());
     AD_CORRECTNESS_CHECK(lower < upper);
     auto uncompressedSize = (upper - lower) * BYTES_PER_ID_COLUMN_ENTRY;
-    auto compressed = idColumnByteIO::encode(
-        column.subspan(lower, upper - lower), [this](const auto& chunks) {
+    ql::span<const Id> columnOfBlock = column.subspan(lower, upper - lower);
+    if (isConstantColumn(columnOfBlock)) {
+      blocksPerColumn_.at(columnIdx).at(layout.firstBlockIdx_ + blockIdx) =
+          CompressedBlockMetadata{0, uncompressedSize, 0,
+                                  columnOfBlock.front()};
+      return;
+    }
+    auto compressed =
+        idColumnByteIO::encode(columnOfBlock, [this](const auto& chunks) {
           return zstdContext_.compressChunks(chunks, compressionLevel_);
         });
     auto offset = nextOffset_.fetch_add(static_cast<off_t>(compressed.size()));
@@ -411,6 +450,10 @@ class CompressedExternalIdTableWriter {
                                  IdTableStatic<NumCols>& block) const {
     decltype(auto) col = block.getColumn(columnIdx);
     const auto& metaData = blocksPerColumn_.at(columnIdx).at(blockIdx);
+    if (metaData.constantValue_.has_value()) {
+      ql::ranges::fill(col, metaData.constantValue_.value());
+      return;
+    }
     std::vector<char> compressed(metaData.compressedSize_);
     auto numBytesRead = file_.rlock()->read(
         compressed.data(), metaData.compressedSize_, metaData.offsetInFile_);
