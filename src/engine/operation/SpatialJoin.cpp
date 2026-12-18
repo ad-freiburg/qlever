@@ -121,10 +121,7 @@ std::shared_ptr<SpatialJoin> SpatialJoin::addChild(
 
   // The new spatial join after adding a child needs to inherit the warnings of
   // its predecessor.
-  auto warnings = getWarnings().rlock();
-  for (const auto& warning : *warnings) {
-    sj->addWarning(warning);
-  }
+  copyWarningsTo(*sj);
 
   return sj;
 }
@@ -821,6 +818,14 @@ SpatialJoin::cloneWithBoundingBoxColumns() const {
 }
 
 // _____________________________________________________________________________
+void SpatialJoin::copyWarningsTo(Operation& target) const {
+  auto warnings = getWarnings().rlock();
+  for (const auto& warning : *warnings) {
+    target.addWarning(warning);
+  }
+}
+
+// _____________________________________________________________________________
 std::optional<std::shared_ptr<QueryExecutionTree>>
 SpatialJoin::makeTreeWithStrippedColumns(
     const std::set<Variable>& requestedVariables) const {
@@ -866,9 +871,15 @@ SpatialJoin::makeTreeWithStrippedColumns(
 
   // The new `SpatialJoin` also exports the join variables and all variables of
   // the left subtree (including the bounding box columns) that the parent did
-  // not request, the helper adds a `StripColumns` operation for them.
-  return columnStrippingHelpers::makeTreeWithOptionalStripOperation<
-      SpatialJoin>(getExecutionContext(), requestedVariables, std::move(config),
-                   std::optional{std::move(left)},
-                   std::optional{std::move(right)}, substitutesFilterOp_);
+  // not request, a `StripColumns` operation is added for them and warnings are
+  // copied to the new `SpatialJoin`.
+  auto newTree = ad_utility::makeExecutionTree<SpatialJoin>(
+      getExecutionContext(), std::move(config), std::optional{std::move(left)},
+      std::optional{std::move(right)}, substitutesFilterOp_);
+  copyWarningsTo(*(newTree->getRootOperation()));
+  if (columnStrippingHelpers::allVariablesAreRequired(*newTree, requestedVariables)) {
+    return newTree;
+  }
+  return ad_utility::makeExecutionTree<StripColumns>(
+      getExecutionContext(), std::move(newTree), requestedVariables);
 }
