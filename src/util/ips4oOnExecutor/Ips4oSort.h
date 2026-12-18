@@ -12,6 +12,8 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
+#include <iostream>
 #include <memory>
 
 #include "backports/span.h"
@@ -100,7 +102,28 @@ void sort(ql::span<T> elements, const Less& less,
       ips4o::sort(elements.begin(), elements.end(), comparator);
       return;
     }
-    ExecutorThreadPool threadPool{executor, maxNumThreads};
+    // EXPERIMENTAL: Wait longer for the threads of the executor to join the
+    // team if the input is large. If the threads of the executor are all busy
+    // with other (long) tasks when the sort starts, the team otherwise only
+    // consists of the calling thread, and a large input is then sorted
+    // serially while the rest of the pipeline waits for the sort. The time is
+    // a few percent of what the serial sort would take. The environment
+    // variable `QLEVER_SORT_JOIN_TIMEOUT_NS_PER_ELEMENT` overrides the factor.
+    static const size_t nanosecondsPerElement = []() -> size_t {
+      const char* value =
+          std::getenv("QLEVER_SORT_JOIN_TIMEOUT_NS_PER_ELEMENT");
+      return value == nullptr ? 3 : std::strtoull(value, nullptr, 10);
+    }();
+    auto joinTimeout =
+        std::max(DEFAULT_JOIN_TIMEOUT,
+                 std::chrono::microseconds{elements.size() *
+                                           nanosecondsPerElement / 1000});
+    ExecutorThreadPool threadPool{executor, maxNumThreads, joinTimeout};
+    if (std::getenv("QLEVER_SORTER_STATISTICS") != nullptr) {
+      std::cerr << "Parallel sort of " << elements.size()
+                << " elements with a team of " << threadPool.numThreads()
+                << " of " << maxNumThreads << " threads" << std::endl;
+    }
     ips4o::parallel::sort(elements.begin(), elements.end(), comparator,
                           threadPool);
   };
