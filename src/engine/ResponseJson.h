@@ -46,8 +46,11 @@ json composeCacheStats(const QueryResultCache& cache,
 // successful rebuild with the given `IndexSwapConfig`: a human-readable
 // message plus the directory to which the old index was retired (the resolved
 // value of the `rebuild-previous-index-dir` command parameter, which the
-// client does not know when the default was used).
-json composeRebuildSuccess(const qlever::IndexSwapConfig& config);
+// client does not know when the default was used). If `swappedIn` is `false`
+// (see the parameter `rebuild-target-dir`), the response instead names the
+// directory in which the rebuilt index was left.
+json composeRebuildSuccess(const qlever::IndexSwapConfig& config,
+                           bool swappedIn = true);
 
 // Compose the JSON error response sent to the client when processing a
 // query or an update fails: the (truncated) operation string, the error
