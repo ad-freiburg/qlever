@@ -10,6 +10,7 @@
 #ifndef QLEVER_SRC_ENGINE_OPERATION_DISTINCTGRAPHS_H
 #define QLEVER_SRC_ENGINE_OPERATION_DISTINCTGRAPHS_H
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 
@@ -38,13 +39,13 @@
 //  SELECT ?g WHERE { GRAPH ?g { } } -> gives all distinct graphs in the dataset
 //  SELECT ?g WHERE { GRAPH ?g { VALUES ?x { <something> } } } -> cartesian
 //  product of all distinct graphs with all values of ?x
-//
-// TODO<metetolga> `SELECT ?g WHERE { GRAPH ?g { VALUES ?g { <something> } } }`
-// is not covered yet.
+//  SELECT ?g WHERE { GRAPH ?g { VALUES ?g { <something> } } } -> join of all
+//  distinct graphs with the values of ?g
 //
 // The query planner injects a `DistinctGraphs` operation whenever it detects
-// a `GRAPH ?g { <inner> }` pattern where `?g` is not already bound by
-// `<inner>`.
+// a `GRAPH ?g { <inner> }` pattern where `<inner>` doesn't bind `?g` or might
+// bind it to values that are not graphs (see
+// `Operation::columnContainsOnlyActiveGraphs`).
 class DistinctGraphs : public Operation {
  public:
   DistinctGraphs(QueryExecutionContext* qec, Variable graphVariable,
@@ -77,6 +78,12 @@ class DistinctGraphs : public Operation {
 
   bool knownEmptyResult() override { return false; }
 
+  // The result consists of exactly the graphs of the index.
+  bool columnContainsOnlyActiveGraphs(const Variable& variable) const override {
+    AD_CONTRACT_CHECK(variable == graphVariable_);
+    return true;
+  }
+
   // Each graph ID appears once, so the result is distinct iff column 0 is kept.
   bool isDistinctByImpl(
       ql::span<const ColumnIndex> distinctIndices) const override {
@@ -84,6 +91,15 @@ class DistinctGraphs : public Operation {
   }
 
   std::unique_ptr<Operation> cloneImpl() const override;
+
+  // Reset the size estimate that is shared by all instances to its initial
+  // value. Only for tests: each test that executes a `DistinctGraphs` operation
+  // has to call this at its end, because otherwise the estimate leaks into the
+  // query plans of other tests (all unit tests are linked into a single binary
+  // in some configurations).
+  static void resetNumOfDistinctGraphsForTesting() {
+    numOfDistinctGraphs_ = MAX_NUM_GRAPHS_STORED_IN_BLOCK_METADATA;
+  }
 
  protected:
   // No column is sorted in result.

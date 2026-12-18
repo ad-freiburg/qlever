@@ -1124,6 +1124,76 @@ TEST_P(JoinTestParametrized, columnContainsOnlyKnowledgeGraphNodes) {
 }
 
 // _____________________________________________________________________________
+TEST_P(JoinTestParametrized, columnContainsOnlyActiveGraphs) {
+  using ad_utility::triple_component::Iri;
+  auto keepJoinCol = GetParam();
+  auto* qec = ad_utility::testing::getQec();
+  auto values1 = ad_utility::makeExecutionTree<ValuesForTesting>(
+      qec, makeIdTableFromVector({{0, 1}}),
+      std::vector<std::optional<Variable>>{Variable{"?a"}, Variable{"?b"}});
+  auto values2 = ad_utility::makeExecutionTree<ValuesForTesting>(
+      qec, makeIdTableFromVector({{0, 1}}),
+      std::vector<std::optional<Variable>>{Variable{"?g"}, Variable{"?d"}});
+  auto scan = ad_utility::makeExecutionTree<IndexScan>(
+      qec, Permutation::PSO,
+      SparqlTripleSimple{
+          Variable{"?a"},
+          Iri::fromIriref("<b>"),
+          Variable{"?c"},
+          {std::pair{ADDITIONAL_COLUMN_GRAPH_ID, Variable{"?g"}}}});
+
+  // Join on `?a`, which neither side guarantees (subject of the scan, plain
+  // values). `?g` only occurs in the scan and stays defined in an inner join,
+  // so the default rule applies and inherits the guarantee of the scan.
+  Join join1{qec, scan, values1, 0, 0, keepJoinCol, false};
+  if (keepJoinCol) {
+    EXPECT_FALSE(join1.columnContainsOnlyActiveGraphs(Variable{"?a"}));
+  } else {
+    EXPECT_THROW(join1.columnContainsOnlyActiveGraphs(Variable{"?a"}),
+                 ad_utility::Exception);
+  }
+  EXPECT_FALSE(join1.columnContainsOnlyActiveGraphs(Variable{"?b"}));
+  EXPECT_FALSE(join1.columnContainsOnlyActiveGraphs(Variable{"?c"}));
+  EXPECT_TRUE(join1.columnContainsOnlyActiveGraphs(Variable{"?g"}));
+  EXPECT_THROW(join1.columnContainsOnlyActiveGraphs(Variable{"?notExisting"}),
+               ad_utility::Exception);
+
+  // The same with the scan on the right side: for a non-join column, it
+  // doesn't matter from which child it comes.
+  Join join2{qec, values1, scan, 0, 0, keepJoinCol, false};
+  if (keepJoinCol) {
+    EXPECT_FALSE(join2.columnContainsOnlyActiveGraphs(Variable{"?a"}));
+  } else {
+    EXPECT_THROW(join2.columnContainsOnlyActiveGraphs(Variable{"?a"}),
+                 ad_utility::Exception);
+  }
+  EXPECT_TRUE(join2.columnContainsOnlyActiveGraphs(Variable{"?g"}));
+
+  // Join on `?g`, where only the scan on the right side guarantees it. That is
+  // enough, because the join only keeps values that occur on both sides
+  // (unlike for `OptionalJoin`, where the left rows without a match remain).
+  Join join3(qec, values2, scan, 0, 2, keepJoinCol, false);
+  if (keepJoinCol) {
+    EXPECT_TRUE(join3.columnContainsOnlyActiveGraphs(Variable{"?g"}));
+  } else {
+    EXPECT_THROW(join3.columnContainsOnlyActiveGraphs(Variable{"?g"}),
+                 ad_utility::Exception);
+  }
+  EXPECT_FALSE(join3.columnContainsOnlyActiveGraphs(Variable{"?d"}));
+
+  // The same with the scan on the left side, so both operands of `L || R` are
+  // covered.
+  Join join4(qec, scan, values2, 2, 0, keepJoinCol, false);
+  if (keepJoinCol) {
+    EXPECT_TRUE(join4.columnContainsOnlyActiveGraphs(Variable{"?g"}));
+  } else {
+    EXPECT_THROW(join4.columnContainsOnlyActiveGraphs(Variable{"?g"}),
+                 ad_utility::Exception);
+  }
+  EXPECT_FALSE(join4.columnContainsOnlyActiveGraphs(Variable{"?d"}));
+}
+
+// _____________________________________________________________________________
 TEST(JoinTest, lazyJoinIndexScanDetails) {
   // Create a dataset with two predicates with ten triples each.
   std::string kg;
@@ -1606,6 +1676,49 @@ TEST(JoinTest, multiColumnJoinColumnContainsOnlyKnowledgeGraphNodes) {
           ad_utility::Exception);
     }
   }
+}
+
+// _____________________________________________________________________________
+TEST(JoinTest, multiColumnJoinColumnContainsOnlyActiveGraphs) {
+  using ad_utility::triple_component::Iri;
+  auto* qec = ad_utility::testing::getQec();
+  auto values = ad_utility::makeExecutionTree<ValuesForTesting>(
+      qec, makeIdTableFromVector({{0, 1}}),
+      std::vector<std::optional<Variable>>{Variable{"?a"}, Variable{"?g"}});
+  auto scan = ad_utility::makeExecutionTree<IndexScan>(
+      qec, Permutation::PSO,
+      SparqlTripleSimple{
+          Variable{"?a"},
+          Iri::fromIriref("<b>"),
+          Variable{"?c"},
+          {std::pair{ADDITIONAL_COLUMN_GRAPH_ID, Variable{"?g"}}}});
+
+  // `?g` is a join column and the scan guarantees it, so only real graphs
+  // survive the join. `?a` is a join column too, but neither side guarantees
+  // it, and `?c` (only in the scan) is an object column.
+  Join join1 = joinOnCommonVariables(qec, scan, values, false);
+  ASSERT_EQ(join1.getJoinColumns().size(), 2);
+  EXPECT_FALSE(join1.columnContainsOnlyActiveGraphs(Variable{"?a"}));
+  EXPECT_FALSE(join1.columnContainsOnlyActiveGraphs(Variable{"?c"}));
+  EXPECT_TRUE(join1.columnContainsOnlyActiveGraphs(Variable{"?g"}));
+  EXPECT_THROW(join1.columnContainsOnlyActiveGraphs(Variable{"?notExisting"}),
+               ad_utility::Exception);
+
+  // The join is symmetric: a guaranteed graph column on the right side is
+  // enough as well (unlike for `OptionalJoin`).
+  Join join2 = joinOnCommonVariables(qec, values, scan, false);
+  ASSERT_EQ(join2.getJoinColumns().size(), 2);
+  EXPECT_TRUE(join2.columnContainsOnlyActiveGraphs(Variable{"?g"}));
+  EXPECT_FALSE(join2.columnContainsOnlyActiveGraphs(Variable{"?a"}));
+
+  // `?g` only occurs in the scan; the inner join keeps it defined, so the
+  // default rule applies.
+  auto valuesAC = ad_utility::makeExecutionTree<ValuesForTesting>(
+      qec, makeIdTableFromVector({{0, 1}}),
+      std::vector<std::optional<Variable>>{Variable{"?a"}, Variable{"?c"}});
+  Join join3 = joinOnCommonVariables(qec, valuesAC, scan, false);
+  ASSERT_EQ(join3.getJoinColumns().size(), 2);
+  EXPECT_TRUE(join3.columnContainsOnlyActiveGraphs(Variable{"?g"}));
 }
 
 // Test that `makeTreeWithStrippedColumns` strips the subtrees to the requested

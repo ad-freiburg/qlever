@@ -1,4 +1,5 @@
 target_sources(engine PRIVATE
+        ActiveGraphsValues.cpp
         Bind.cpp
         CartesianProductJoin.cpp
         CountAvailablePredicates.cpp
