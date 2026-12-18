@@ -19,10 +19,11 @@
 #include "engine/sparqlExpressions/SparqlExpression.h"
 
 namespace sparqlExpression {
-// Class implementing the `ql:prefix-match` function. It does not evaluate a
-// regex, but performs a range search on the sorted vocabulary (which is
-// case-insensitive and works on the primary collation level). It is also used
-// for a `REGEX` whose regex is a simple prefix regex like `^prefix` (see
+// Class implementing the fast, but inaccurate `ql:prefix-match` function. It
+// does not evaluate an actual regex, but performs a range search on the sorted
+// vocabulary (which is case-insensitive and works on the primary collation
+// level). This is only used for the dedicated `ql:prefix-match` function; the
+// standard `REGEX` function always evaluates the real regex (see
 // `makeRegexExpression`).
 class PrefixMatchExpression : public SparqlExpression {
  private:

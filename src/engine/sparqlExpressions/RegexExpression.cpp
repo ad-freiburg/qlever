@@ -1,20 +1,29 @@
-// Copyright 2022 - 2024
-// University of Freiburg
-// Chair of Algorithms and Data Structures
-// Authors: Johannes Kalmbach <kalmbach@cs.uni-freiburg.de>
-//          Hannah Bast <bast@cs.uni-freiburg.de>
+// Copyright 2022 - 2026 The QLever Authors, in particular:
+//
+// 2022 - 2024 Johannes Kalmbach <kalmbach@cs.uni-freiburg.de>, UFR
+// 2022 - 2024 Hannah Bast <bast@cs.uni-freiburg.de>, UFR
+// 2026 Robin Textor-Falconi <textorr@cs.uni-freiburg.de>, UFR
+//
+// UFR = University of Freiburg, Chair of Algorithms and Data Structures
+
+// You may not use this file except in compliance with the Apache 2.0 License,
+// which can be found in the `LICENSE` file at the root of the QLever project.
 
 #include "engine/sparqlExpressions/RegexExpression.h"
 
 #include <re2/re2.h>
 
-#include "backports/StartsWithAndEndsWith.h"
+#include <algorithm>
+#include <cmath>
+#include <memory>
+#include <string_view>
+#include <utility>
+
+#include "engine/sparqlExpressions/GuaranteedPrefix.h"
 #include "engine/sparqlExpressions/LiteralExpression.h"
 #include "engine/sparqlExpressions/NaryExpression.h"
-#include "engine/sparqlExpressions/PrefixMatchExpression.h"
 #include "engine/sparqlExpressions/RegexHelpers.h"
 #include "engine/sparqlExpressions/SimpleLiteralHelpers.h"
-#include "engine/sparqlExpressions/SparqlExpressionGenerators.h"
 #include "engine/sparqlExpressions/SparqlExpressionValueGetters.h"
 #include "engine/sparqlExpressions/StringExpressionsHelper.h"
 
@@ -22,19 +31,32 @@ using namespace std::literals;
 
 namespace sparqlExpression::detail {
 
+// Return the content of `expression` if it is a constant string literal, and
+// `std::nullopt` otherwise. Note that the returned view points into the literal
+// that is owned by `expression`, which therefore has to outlive it. In
+// particular this must not be implemented via
+// `getLiteralFromLiteralExpression`, which returns a copy of the literal.
+std::optional<std::string_view> getConstantLiteralContent(
+    const SparqlExpression& expression) {
+  const auto* literalExpression =
+      dynamic_cast<const StringLiteralExpression*>(&expression);
+  if (!literalExpression) {
+    return std::nullopt;
+  }
+  return literalExpression->value().getContent();
+}
+
 // _____________________________________________________________________________
 void ensureIsValidRegexIfConstant(const SparqlExpression& expression) {
-  if (const auto* stringLiteralExpression =
-          dynamic_cast<const StringLiteralExpression*>(&expression)) {
-    ensureIsValidRegex(stringLiteralExpression->value().getContent());
+  if (auto regex = getConstantLiteralContent(expression)) {
+    ensureIsValidRegex(regex.value());
   }
 }
 
 // _____________________________________________________________________________
 void ensureIsValidFlagIfConstant(const SparqlExpression& expression) {
-  if (const auto* stringLiteralExpression =
-          dynamic_cast<const StringLiteralExpression*>(&expression)) {
-    ensureIsValidRegexFlags(stringLiteralExpression->value().getContent());
+  if (auto flags = getConstantLiteralContent(expression)) {
+    ensureIsValidRegexFlags(flags.value());
   }
 }
 
@@ -53,82 +75,167 @@ struct RegexImpl {
   }
 };
 
-using RegexExpression =
+// The standard `REGEX` expression. It always evaluates the actual regex (via
+// Google's RE2 library) by delegating to the string-expression machinery.
+using RegexExpressionBase =
     string_expressions::StringExpressionImpl<2, RegexImpl, RegexValueGetter>;
 
-// _____________________________________________________________________________
-std::optional<std::string> getPrefixRegex(std::string regex) {
-  if (!ql::starts_with(regex, '^')) {
+// A constant regex with a guaranteed literal prefix (see
+// `getLiteralPrefixOfRegex`), applied to a plain variable, optionally wrapped
+// in `STR()` (see `getRegexPrefixInfo`).
+struct RegexPrefixInfo {
+  GuaranteedPrefix prefix_;
+  // The regex as evaluated at runtime, with all flags (including `i`).
+  std::shared_ptr<RE2> regex_;
+};
+
+// A `RegexExpressionBase` that additionally exploits a guaranteed literal
+// prefix of the regex (e.g. `^prefix`) on a plain variable for prefiltering and
+// for rejecting vocabulary entries via their `Id` (see `GuaranteedPrefix`).
+class RegexExpression : public RegexExpressionBase {
+ private:
+  // See `RegexPrefixInfo`, `std::nullopt` if the regex has no guaranteed prefix
+  // or is not applied to a plain variable.
+  std::optional<RegexPrefixInfo> prefixInfo_;
+
+ public:
+  RegexExpression(Ptr child, Ptr regex,
+                  std::optional<RegexPrefixInfo> prefixInfo)
+      : RegexExpressionBase(std::move(child), std::move(regex)),
+        prefixInfo_{std::move(prefixInfo)} {}
+
+  // Evaluate the actual regex on all values that are not rejected by
+  // `GuaranteedPrefix::evaluateOrNullopt`.
+  ExpressionResult evaluate(EvaluationContext* context) const override {
+    if (!prefixInfo_.has_value()) {
+      return RegexExpressionBase::evaluate(context);
+    }
+    const RegexPrefixInfo& info = prefixInfo_.value();
+    // The same value getters as in `StringExpressionImpl`.
+    auto evaluateOnId = [context, &info](Id id) {
+      return RegexImpl{}(info.prefix_.childIsStrExpression()
+                             ? StringValueGetter{}(id, context)
+                             : LiteralFromIdGetter{}(id, context),
+                         info.regex_);
+    };
+    auto result = info.prefix_.evaluateOrNullopt(*this, context, evaluateOnId);
+    return result.has_value() ? std::move(result.value())
+                              : RegexExpressionBase::evaluate(context);
+  }
+
+  std::vector<PrefilterExprVariablePair> getPrefilterExpressionForMetadata(
+      [[maybe_unused]] const LocalVocabContext& context,
+      bool isNegated) const override {
+    if (!prefixInfo_.has_value()) {
+      return {};
+    }
+    return prefixInfo_->prefix_.getPrefilterExpressionForMetadata(isNegated);
+  }
+
+  // If we know a guaranteed prefix, assume that only 10^-k entries remain,
+  // where k is the length of that prefix, and cap to reasonable maximal values
+  // to prevent numerical stability problems.
+  //
+  // NOTE: Unlike for `PrefixMatchExpression`, each input row has to be looked
+  // at, so the cost always includes the full input size (even if the input is
+  // sorted by the variable).
+  Estimates getEstimatesForFilterExpression(
+      uint64_t inputSize,
+      const std::optional<Variable>& firstSortedVariable) const override {
+    if (!prefixInfo_.has_value()) {
+      return RegexExpressionBase::getEstimatesForFilterExpression(
+          inputSize, firstSortedVariable);
+    }
+    double reductionFactor =
+        std::pow(10, std::min<size_t>(8, prefixInfo_->prefix_.prefix().size()));
+    size_t sizeEstimate = inputSize / static_cast<size_t>(reductionFactor);
+    return {sizeEstimate, sizeEstimate + inputSize};
+  }
+};
+
+// Return the regex that the `regex` expression will evaluate to, with the
+// `flags` (which may be `nullptr` if the `REGEX` call has no third argument)
+// merged into it as at runtime, but without the flags in `flagsToDrop`. Return
+// `std::nullopt` if either of them is not a constant literal or if the flags
+// are invalid.
+std::optional<std::string> getConstantRegexWithFlags(
+    const SparqlExpression& regex, const SparqlExpression* flags,
+    std::string_view flagsToDrop = "") {
+  auto regexString = getConstantLiteralContent(regex);
+  if (!regexString.has_value()) {
     return std::nullopt;
   }
-  // Check if we can use the more efficient prefix filter instead
-  // of an expensive regex filter.
-  bool escaped = false;
-
-  // Positions of backslashes that are used for escaping within the regex. These
-  // have to be removed if the regex is simply a prefix filter.
-  std::vector<size_t> escapePositions;
-
-  // Check if the regex is only a prefix regex or also contains other special
-  // regex characters that are not properly escaped.
-  for (size_t i = 1; i < regex.size(); i++) {
-    if (regex[i] == '\\') {
-      if (!escaped) {
-        escapePositions.push_back(i);
-      }
-      escaped = !escaped;  // correctly deal with consecutive backslashes
-      continue;
-    }
-    char c = regex[i];
-    constexpr std::string_view regexSpecialChars = "[]^$.|?*+()";
-    bool isControlChar = regexSpecialChars.find(c) != std::string_view::npos;
-    if (!escaped && isControlChar) {
-      return std::nullopt;
-    } else if (escaped && !isControlChar) {
-      // The regex contains an escape of a non-special char (e.g. `\d`).
-      // This is a valid regex feature (handled by RE2 in the general path),
-      // but it is not expressible as a simple prefix filter, so bail out.
-      return std::nullopt;
-    }
-    escaped = false;
+  if (flags == nullptr) {
+    return std::string{regexString.value()};
   }
-  // There are no regex special chars apart from the leading '^'
-  // so we can use a prefix filter.
-
-  // we have to remove the escaping backslashes
-  for (auto it = escapePositions.rbegin(); it != escapePositions.rend(); ++it) {
-    regex.erase(regex.begin() + *it);
+  auto flagsString = getConstantLiteralContent(*flags);
+  if (!flagsString.has_value()) {
+    return std::nullopt;
   }
-  // also remove the leading "^".
-  regex.erase(regex.begin());
-  return regex;
+  std::string keptFlags;
+  for (char flag : flagsString.value()) {
+    if (flagsToDrop.find(flag) == std::string_view::npos) {
+      keptFlags.push_back(flag);
+    }
+  }
+  return mergeFlagsIntoRegex(std::string{regexString.value()}, keptFlags);
 }
 
-// Check if `string` and `regex` allow for the prefix regex optimization. If
-// this is the case, return a `PrefixMatchExpression` (and move `string` into
-// it), otherwise return `nullptr`.
-SparqlExpression::Ptr makePrefixMatchExpressionIfPossible(
-    SparqlExpression::Ptr& string, const SparqlExpression& regex) {
-  ensureIsValidRegexIfConstant(regex);
-  const auto* variableExpression = dynamic_cast<const VariableExpression*>(
-      string->isStrExpression() ? string->children()[0].get() : string.get());
-  if (!variableExpression) {
-    return nullptr;
+// Return the regex from which the prefix for the prefiltering is derived (see
+// `getConstantRegexWithFlags`). The result must only be used for that purpose,
+// as the case-insensitivity flag is deliberately dropped from it (see below),
+// so it is *not* equivalent to the regex that is evaluated at runtime.
+//
+// Merging the flags exactly as `MergeFlagsIntoRegex` does at runtime means that
+// RE2, and not this code, decides what they mean. In particular the `m` flag,
+// which lets `^` match after every newline and hence makes prefiltering
+// unsound, is handled correctly for free.
+//
+// The only flag that is treated specially is `i`, which is dropped: every value
+// that the case-insensitive regex matches is a case variant of a value that the
+// case-sensitive regex matches. Keeping the flag would yield no prefix at all,
+// as the bounds that RE2 reports for `(?i:^abc)` are "ABC" and "abc", which
+// have no common prefix. The prefix is then only guaranteed up to case, which
+// `GuaranteedPrefix` accounts for (see `hasCaseInsensitiveFlag`).
+std::optional<std::string> getConstantRegexForPrefiltering(
+    const SparqlExpression& regex, const SparqlExpression* flags) {
+  return getConstantRegexWithFlags(regex, flags, "i");
+}
+
+// Return true iff `flags` (which may be `nullptr`) is a constant that contains
+// the `i` flag, which `getConstantRegexForPrefiltering` drops.
+bool hasCaseInsensitiveFlag(const SparqlExpression* flags) {
+  if (flags == nullptr) {
+    return false;
   }
-  const auto* stringLiteralExpression =
-      dynamic_cast<const StringLiteralExpression*>(&regex);
-  if (!stringLiteralExpression) {
-    return nullptr;
+  auto flagsString = getConstantLiteralContent(*flags);
+  return flagsString.has_value() &&
+         flagsString.value().find('i') != std::string_view::npos;
+}
+
+// If `string` is a plain variable (optionally wrapped in `STR()`) and `regex`
+// is a constant regex (see `getConstantRegexForPrefiltering`) with a guaranteed
+// literal prefix (see `getLiteralPrefixOfRegex`), return the corresponding
+// `RegexPrefixInfo`. Return `std::nullopt` otherwise.
+std::optional<RegexPrefixInfo> getRegexPrefixInfo(
+    const SparqlExpression& string, const SparqlExpression& regex,
+    const SparqlExpression* flags) {
+  auto constantRegex = getConstantRegexForPrefiltering(regex, flags);
+  auto runtimeRegex = getConstantRegexWithFlags(regex, flags);
+  if (!constantRegex.has_value() || !runtimeRegex.has_value()) {
+    return std::nullopt;
   }
-  const auto& stringLiteral = stringLiteralExpression->value();
-  ensureIsSimpleLiteral(stringLiteral, "REGEX");
-  auto prefix = getPrefixRegex(std::string{stringLiteral.getContent()});
+  // Without `STR()`, the regex yields UNDEF (not `false`) for an IRI.
+  auto prefix = GuaranteedPrefix::fromChildOrNullopt(
+      string, getLiteralPrefixOfRegex(constantRegex.value()), false,
+      hasCaseInsensitiveFlag(flags));
   if (!prefix.has_value()) {
-    return nullptr;
+    return std::nullopt;
   }
-  return std::make_unique<PrefixMatchExpression>(std::move(string),
-                                                 std::move(prefix.value()),
-                                                 variableExpression->value());
+  // Compile the regex the same way as `RegexValueGetter`.
+  return RegexPrefixInfo{
+      std::move(prefix.value()),
+      std::make_shared<RE2>(runtimeRegex.value(), RE2::Quiet)};
 }
 
 }  // namespace sparqlExpression::detail
@@ -139,23 +246,29 @@ namespace sparqlExpression {
 SparqlExpression::Ptr makeRegexExpression(SparqlExpression::Ptr string,
                                           SparqlExpression::Ptr regex,
                                           SparqlExpression::Ptr flags) {
+  // The pattern has to be a simple literal, no matter what the other arguments
+  // look like.
+  if (auto literal = detail::getLiteralFromLiteralExpression(regex.get())) {
+    detail::ensureIsSimpleLiteral(literal.value(), "REGEX");
+  }
+  detail::ensureIsValidRegexIfConstant(*regex);
+  // Compute the prefix information (if the regex is a prefix regex) before the
+  // arguments are moved into the expression below. The actual regex is always
+  // evaluated by `RegexExpression`; the prefix only restricts which blocks and
+  // values it is evaluated on.
+  auto prefixInfo = detail::getRegexPrefixInfo(*string, *regex, flags.get());
   if (flags) {
-    if (auto* stringLiteralExpression =
-            dynamic_cast<const StringLiteralExpression*>(flags.get())) {
-      detail::ensureIsSimpleLiteral(stringLiteralExpression->value(), "REGEX");
+    if (auto literal = detail::getLiteralFromLiteralExpression(flags.get())) {
+      detail::ensureIsSimpleLiteral(literal.value(), "REGEX");
     }
-    detail::ensureIsValidRegexIfConstant(*regex);
     detail::ensureIsValidFlagIfConstant(*flags);
+    // Merge the flags into the regex, which turns it into an expression that is
+    // no longer a plain string literal (hence the prefiltering above).
     regex = makeMergeRegexPatternAndFlagsExpression(std::move(regex),
                                                     std::move(flags));
-  } else if (auto prefixExpression =
-                 detail::makePrefixMatchExpressionIfPossible(string, *regex)) {
-    return prefixExpression;
-  } else {
-    detail::ensureIsValidRegexIfConstant(*regex);
   }
-  return std::make_unique<detail::RegexExpression>(std::move(string),
-                                                   std::move(regex));
+  return std::make_unique<detail::RegexExpression>(
+      std::move(string), std::move(regex), std::move(prefixInfo));
 }
 
 }  // namespace sparqlExpression

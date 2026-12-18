@@ -95,10 +95,7 @@ struct StrAfterOrBeforeImpl {
     }
     auto& literal = optLiteral.value();
     const auto& patternLit = optPattern.value();
-    // Check if arguments are compatible with their language tags.
-    if (patternLit.hasLanguageTag() &&
-        (!literal.hasLanguageTag() ||
-         literal.getLanguageTag() != patternLit.getLanguageTag())) {
+    if (!areArgumentCompatible(literal, patternLit)) {
       return Id::makeUndefined();
     }
     const auto& pattern = optPattern.value().getContent();

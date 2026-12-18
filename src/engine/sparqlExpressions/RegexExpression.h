@@ -1,32 +1,27 @@
-// Copyright 2022 - 2024, University of Freiburg
-// Chair of Algorithms and Data Structures
-// Author: Johannes Kalmbach <kalmbacj@cs.uni-freiburg.de>
+// Copyright 2022 - 2026 The QLever Authors, in particular:
+//
+// 2022 - 2024 Johannes Kalmbach <kalmbach@cs.uni-freiburg.de>, UFR
+// 2026 Robin Textor-Falconi <textorr@cs.uni-freiburg.de>, UFR
+//
+// UFR = University of Freiburg, Chair of Algorithms and Data Structures
+
+// You may not use this file except in compliance with the Apache 2.0 License,
+// which can be found in the `LICENSE` file at the root of the QLever project.
 
 #ifndef QLEVER_SRC_ENGINE_SPARQLEXPRESSIONS_REGEXEXPRESSION_H
 #define QLEVER_SRC_ENGINE_SPARQLEXPRESSIONS_REGEXEXPRESSION_H
-
-#include <gtest/gtest_prod.h>
-#include <re2/re2.h>
-
-#include <string>
 
 #include "engine/sparqlExpressions/SparqlExpression.h"
 
 namespace sparqlExpression {
 
-namespace detail {
-// Check if `regex` is a prefix regex which means that it starts with `^` and
-// contains no other "special" regex characters like `*` or `.`. If this check
-// succeeds, the prefix is returned without the leading `^` and with all
-// escaping undone. Else, `std::nullopt` is returned.
-std::optional<std::string> getPrefixRegex(std::string regex);
-}  // namespace detail
-
-// Make a standard SPARQL `REGEX` expression. If there are no flags and the
-// regex is a simple prefix regex like `^prefix` on a plain variable (optionally
-// wrapped in `STR()`), the result is a `PrefixMatchExpression`, which performs
-// a range search in the vocabulary. Otherwise, the result evaluates the actual
-// regex (using Google's RE2 library).
+// Make a standard SPARQL `REGEX` expression. The resulting expression always
+// evaluates the actual regex (using Google's RE2 library). If the regex is a
+// prefix regex (e.g. `^prefix` or `^prefix[0-9]`) on a plain variable
+// (optionally wrapped in `STR()`), vocabulary entries outside the range of the
+// prefix are rejected via their `Id`. Without `STR()`, the expression also
+// supports prefiltering via `getPrefilterExpressionForMetadata`. All remaining
+// values are still checked against the actual regex.
 SparqlExpression::Ptr makeRegexExpression(SparqlExpression::Ptr string,
                                           SparqlExpression::Ptr regex,
                                           SparqlExpression::Ptr flags);
