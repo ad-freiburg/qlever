@@ -244,6 +244,11 @@ class IndexScan final : public Operation {
   // Return the internal flag for testing purposes.
   bool sizeEstimateIsExactForTesting() const { return sizeEstimateIsExact_; }
 
+  // True iff this scan was created with the blocks that a prefilter kept.
+  bool isPrefilteredForTesting() const {
+    return scanSpecAndBlocksIsPrefiltered_;
+  }
+
   bool knownEmptyResult() override {
     return sizeEstimateIsExact_ && sizeEstimate_ == 0;
   }
