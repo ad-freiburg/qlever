@@ -767,22 +767,20 @@ bool TransitivePathBase::isBoundByJoin(const TransitivePathSide& side) const {
 // _____________________________________________________________________________
 std::shared_ptr<QueryExecutionTree> TransitivePathBase::originalSideTree()
     const {
-  // For `minDist_ == 0`, strip the original `sideTree` (instead of the
-  // `EmptyPath` wrapper). We assume that the tree is always the same for both
-  // children.
   bool leftIsBound = isBoundByJoin(lhs_);
   bool rightIsBound = isBoundByJoin(rhs_);
   AD_CORRECTNESS_CHECK(leftIsBound || rightIsBound);
   if (leftIsBound && rightIsBound) {
+    // We assume that the tree is always the same for both children.
     AD_CORRECTNESS_CHECK(lhs_.treeAndCol_->first == rhs_.treeAndCol_->first);
   }
   const auto& startSide = leftIsBound ? lhs_ : rhs_;
   std::shared_ptr<QueryExecutionTree> sideTree = startSide.treeAndCol_->first;
 
   // For `minDist_ == 0`, `bindSides` wrapped the original `sideTree` into
-  // an `EmptyPath` with a `CheckedChild` (see `matchWithKnowledgeGraph`. Unwrap
-  // it, because binding the stripped tree again below would otherwise add a
-  // second wrapper.
+  // an `EmptyPath` with a `CheckedChild` (see `matchWithKnowledgeGraph`).
+  // Unwrap it, because binding the stripped tree again below would otherwise
+  // add a second wrapper.
   if (minDist_ == 0) {
     auto emptyPath =
         std::dynamic_pointer_cast<EmptyPath>(sideTree->getRootOperation());
@@ -824,19 +822,21 @@ TransitivePathBase::makeUnboundPathWithStrippedSubtree() const {
   if (graphVariable_) {
     subtreeVars.insert(*graphVariable_);
   }
-  auto subtree =
+  auto strippedSubtree =
       QueryExecutionTree::makeTreeWithStrippedColumns(subtree_, subtreeVars);
 
-  // Remove the side tree and update the subtree column.
-  auto unbind = [&](const TransitivePathSide& side) {
+  // Remove the side tree and update the subtree column, because the `subtree`
+  // was stripped.
+  auto unbind = [this, &strippedSubtree](const TransitivePathSide& side) {
     auto copy = side;
     copy.treeAndCol_.reset();
-    copy.subCol_ = subtree->getVariableColumn(side.subtreeVariable(*subtree_));
+    copy.subCol_ =
+        strippedSubtree->getVariableColumn(side.subtreeVariable(*subtree_));
     return copy;
   };
-  return makeTransitivePath(
-      getExecutionContext(), subtree, unbind(lhs_), unbind(rhs_), minDist_,
-      maxDist_, useBinSearch(), activeGraphs_, graphVariable_);
+  return makeTransitivePath(getExecutionContext(), strippedSubtree,
+                            unbind(lhs_), unbind(rhs_), minDist_, maxDist_,
+                            useBinSearch(), activeGraphs_, graphVariable_);
 }
 
 // _____________________________________________________________________________
@@ -848,7 +848,8 @@ TransitivePathBase::makeTreeWithStrippedColumns(
   // If a side is bound by a join, strip the side tree and bind it again.
   if (isBoundByJoin(lhs_) || isBoundByJoin(rhs_)) {
     auto strippedSideTree = stripSideTree(requestedVariables);
-    auto newJoinCol = [&](const TransitivePathSide& side) {
+    auto newJoinCol = [this,
+                       &strippedSideTree](const TransitivePathSide& side) {
       return isBoundByJoin(side)
                  ? std::optional{strippedSideTree->getVariableColumn(
                        side.joinVariable())}

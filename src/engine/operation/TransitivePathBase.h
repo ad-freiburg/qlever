@@ -295,16 +295,16 @@ class TransitivePathBase : public Operation {
  private:
   uint64_t getSizeEstimateBeforeLimit() override;
 
-  // True iff `side` is bound by an actual join with another operation, and not
-  // just by the internal `EmptyPath` placeholder that the constructor creates
-  // when both sides are unbound variables.
+  // Return true iff `side` is bound by an actual join with another operation,
+  // and not just by the internal `EmptyPath` placeholder that the constructor
+  // creates when both sides are unbound variables.
   bool isBoundByJoin(const TransitivePathSide& side) const;
 
   // Return the tree that the sides are bound to, as it was before `bindSides`
   // wrapped it into an `EmptyPath` with a `CheckedChild`. Such an `EmptyPath`
   // is only created by `matchWithKnowledgeGraph`, so if it is the root of the
-  // `sideTree`, it is always that wrapper. Requires that at least one side is
-  // bound by a join.
+  // tree in the `treeAndCol_` of a bound side, it is always that wrapper.
+  // Requires that at least one side is bound by a join.
   std::shared_ptr<QueryExecutionTree> originalSideTree() const;
 
   // Return the original side tree (see `originalSideTree`), stripped to the
@@ -312,6 +312,7 @@ class TransitivePathBase : public Operation {
   std::shared_ptr<QueryExecutionTree> stripSideTree(
       const std::set<Variable>& requestedVariables) const;
 
+  // Return true iff operation is of type `TransitivePathBinSearch`.
   bool useBinSearch() const;
 
   // Return a new path of the same implementation (`TransitivePathHashMap` or
