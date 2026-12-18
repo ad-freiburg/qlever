@@ -2908,14 +2908,16 @@ TEST_P(TransitivePathTest, makeTreeWithStrippedColumns) {
                     rows({{1, 2, 10}, {1, 3, 10}, {1, 4, 10}, {3, 4, 11}})));
   }
 
-  // Left side bound, `minDist == 0`: the side tree is already wrapped into an
-  // `EmptyPath` by `bindSides`. The original side tree below this `EmptyPath`
-  // is stripped
-  // (`?y` is removed), and binding it again adds exactly one new `EmptyPath`.
-  {
-    auto T = makeLeftBound(0);
-    auto tree = strip(*T, {V{"?target"}, V{"?x"}});
-    EXPECT_EQ(countOperations<EmptyPath>(*T), 1u);
+  // For `minDist == 0`, `bindSides` wraps the side tree into an `EmptyPath`.
+  // Check that the original side tree below this `EmptyPath` is stripped (`?y`
+  // is removed), and that binding it again adds exactly one new `EmptyPath`.
+  auto checkMinDistZero = [&strip, &rows, &children](
+                              const TransitivePathBase& path,
+                              ad_utility::source_location loc =
+                                  AD_CURRENT_SOURCE_LOC()) {
+    auto trace = generateLocationTrace(loc);
+    auto tree = strip(path, {V{"?target"}, V{"?x"}});
+    EXPECT_EQ(countOperations<EmptyPath>(path), 1u);
     EXPECT_EQ(countOperations<EmptyPath>(*tree), 1u);
     EXPECT_THAT(
         tree.get(),
@@ -2923,39 +2925,27 @@ TEST_P(TransitivePathTest, makeTreeWithStrippedColumns) {
             {V{"?target"}, V{"?x"}},
             rows({{1, 10}, {2, 10}, {3, 10}, {4, 10}, {3, 11}, {4, 11}})));
 
-    const auto* path = children(tree).at(0);
-    const auto* emptyPath = children(path).at(0);
+    const auto* strippedPath = children(tree).at(0);
+    const auto* emptyPath = children(strippedPath).at(0);
     EXPECT_THAT(emptyPath, hasRootOperation<EmptyPath>());
     EXPECT_THAT(children(emptyPath).at(0),
                 hasVariables({V{"?x"}, V{"?start"}}));
-  }
+  };
+
+  // Left side bound, `minDist == 0`.
+  checkMinDistZero(*makeLeftBound(0));
 
   // Left side bound, `minDist == 0` without a graph variable, but only the
   // default graph is active (as with a `FROM` clause): in this case `bindSides`
   // always wraps the side tree into an `EmptyPath`, also when the side tree
-  // already is one. The original side tree below this `EmptyPath` is stripped
-  // (`?y` is removed), and binding it again adds exactly one new `EmptyPath`.
+  // already is one.
   {
     auto [unboundPath, qec] = makePath(
         sub.clone(), subVars, left, right, 0, inf, std::nullopt, std::nullopt,
         Graphs::Whitelist({TripleComponent{iri(DEFAULT_GRAPH_IRI)}}));
     std::variant<IdTable, std::vector<IdTable>> sideTable = leftOpTable.clone();
-    auto T = unboundPath->bindSides(
-        getOperation(qec, sideTable, leftOpVars, 1, std::nullopt, false), 1);
-    auto tree = strip(*T, {V{"?target"}, V{"?x"}});
-    EXPECT_EQ(countOperations<EmptyPath>(*T), 1u);
-    EXPECT_EQ(countOperations<EmptyPath>(*tree), 1u);
-    EXPECT_THAT(
-        tree.get(),
-        isStrippedColumns<StripColumns>(
-            {V{"?target"}, V{"?x"}},
-            rows({{1, 10}, {2, 10}, {3, 10}, {4, 10}, {3, 11}, {4, 11}})));
-
-    const auto* path = children(tree).at(0);
-    const auto* emptyPath = children(path).at(0);
-    EXPECT_THAT(emptyPath, hasRootOperation<EmptyPath>());
-    EXPECT_THAT(children(emptyPath).at(0),
-                hasVariables({V{"?x"}, V{"?start"}}));            
+    checkMinDistZero(*unboundPath->bindSides(
+        getOperation(qec, sideTable, leftOpVars, 1, std::nullopt, false), 1));
   }
 
   // Right side bound to a table with the payload column `?z`, only `?start`
