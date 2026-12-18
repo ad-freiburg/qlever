@@ -132,7 +132,10 @@ class IndexImpl {
   nlohmann::json configurationJson_;
   Index::Vocab vocab_;
   Index::TextVocab textVocab_;
-  EncodedIriManager encodedIriManager_;
+  // Shared, so that a `ParsedQuery` can keep the manager with which it was
+  // parsed (see `Qlever::bindParsedQuery`).
+  std::shared_ptr<const EncodedIriManager> encodedIriManager_ =
+      std::make_shared<const EncodedIriManager>();
   ScoreData scoreData_;
 
   TextMetaData textMeta_;
@@ -462,7 +465,17 @@ class IndexImpl {
   GraphNameManager& graphNameManager() { return graphNameManager_; }
   const GraphNameManager& graphNameManager() const { return graphNameManager_; }
 
-  const auto& encodedIriManager() const { return encodedIriManager_; }
+  const EncodedIriManager& encodedIriManager() const {
+    return *encodedIriManager_;
+  }
+
+  // Return the `EncodedIriManager` of this index as a shared pointer, so that
+  // it can outlive this index (e.g. in a `ParsedQuery`, see
+  // `ParsedQuery::encodedIriManager_`).
+  const std::shared_ptr<const EncodedIriManager>& sharedEncodedIriManager()
+      const {
+    return encodedIriManager_;
+  }
 
   // Return the context of the `LocalVocabEntry`s that belong to this index.
   // Mirror `Index::getLocalVocabContext()`, such that callers can spell this
