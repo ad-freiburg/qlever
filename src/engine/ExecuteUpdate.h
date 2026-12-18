@@ -67,8 +67,8 @@ class ExecuteUpdate {
   FRIEND_TEST(ExecuteUpdate, computeAndAddQuadsForResultRow);
 
   // Remove the triples that are not valid RDF because their subject is a
-  // literal or their predicate is not an IRI (SPARQL 1.1 Update §3.1.3 and
-  // §4.2.3). Only applied to the triples to insert, see the call in
+  // literal or their predicate or graph is not an IRI (SPARQL 1.1 Update §3.1.3
+  // and §4.2.3). Only applied to the triples to insert, see the call in
   // `computeGraphUpdateQuads`.
   static void removeInvalidRdfTriples(const IndexImpl& index,
                                       std::vector<IdTriple<>>& triples);
