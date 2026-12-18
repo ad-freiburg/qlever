@@ -16,6 +16,8 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
+#include <variant>
 #include <vector>
 
 #include "backports/algorithm.h"
@@ -39,6 +41,7 @@
 #include "index/PartialVocabularyFilenames.h"
 #include "index/PatternCreator.h"
 #include "index/Permutation.h"
+#include "index/PermutationPairSorter.h"
 #include "index/TextMetaData.h"
 #include "index/TextScoring.h"
 #include "index/VocabularyMerger.h"
@@ -70,15 +73,6 @@ template <typename Comparator, size_t I = NumColumnsIndexBuilding>
 using ExternalSorter =
     ad_utility::CompressedExternalIdTableSorter<Comparator, I>;
 
-// The comparator of the sorter from which the pair of permutations that starts
-// with `pair` (one of `IndexImpl::PERMUTATION_PAIRS`) is written during the
-// index build: `SortBySPO` for SPO and SOP, `SortByOSP` for OSP and OPS, and
-// `SortByPSO` for PSO and POS.
-template <Permutation::Enum pair>
-using ComparatorOfPermutationPair = std::conditional_t<
-    pair == Permutation::SPO, SortBySPO,
-    std::conditional_t<pair == Permutation::OSP, SortByOSP, SortByPSO>>;
-
 // Data produced after parsing: vocabulary metadata and the number of partial
 // vocabularies. The ID triples and partial vocabularies themselves are written
 // to disk (one file per partial vocabulary, see `unsortedTriplesFilename`) and
@@ -91,8 +85,7 @@ struct IndexBuilderDataAsExternalVector {
 // Store the "normal" triples sorted by the first permutation, together with
 // the additional "internal" triples, sorted by PSO.
 struct FirstPermutationSorterAndInternalTriplesAsPso {
-  using SorterPtr =
-      std::unique_ptr<ad_utility::CompressedExternalIdTableSorterTypeErased>;
+  using SorterPtr = std::unique_ptr<PermutationPairSorter>;
   SorterPtr firstPermutationSorter_;
   std::unique_ptr<ExternalSorter<SortByPSO, NumColumnsIndexBuilding>>
       internalTriplesPso_;
@@ -700,7 +693,7 @@ class IndexImpl {
 
   // The pairs of permutations that are written during an index build, each
   // identified by the permutation with the sort order of its sorter (see
-  // `ComparatorOfPermutationPair`), in the order in which they are written.
+  // `makePermutationPairSorter`), in the order in which they are written.
   static constexpr std::array<Permutation::Enum, 3> PERMUTATION_PAIRS{
       Permutation::SPO, Permutation::OSP, Permutation::PSO};
 
@@ -934,23 +927,49 @@ class IndexImpl {
       IndexMetaData& metaData, size_t numColumns, const std::string& fileName,
       qlever::Executor executor) const;
 
+ public:
+  using BlocksOfTriples = ad_utility::InputRangeTypeErased<IdTableStatic<0>>;
+
+  // The sorted input of a pair of permutations that is written directly from
+  // the chunks of the parallel merge of the `sorter_` (instead of from a
+  // sequential range of sorted blocks), see
+  // `index/chunkwisePermutationWriter/ChunkwisePermutationWriter.h`. The
+  // callbacks for such an input are invoked concurrently and in an arbitrary
+  // order of the blocks (see `createPermutationPairImpl`). With
+  // `removeDuplicates_` set to `RemoveDuplicates::True`, consecutive duplicate
+  // rows are removed first (like `ad_utility::uniqueBlockView` does for a
+  // sequential input).
+  enum struct RemoveDuplicates { False, True };
+  struct ChunkwiseInput {
+    PermutationPairSorter& sorter_;
+    RemoveDuplicates removeDuplicates_;
+  };
+
+  // The sorted input of a pair of permutations: either a sequential range of
+  // sorted blocks, or a `ChunkwiseInput`.
+  using SortedTriples = std::variant<BlocksOfTriples, ChunkwiseInput>;
+
+  // A callback that is invoked for every block of the input of a pair of
+  // permutations, see `createPermutationPairImpl`.
+  using BlockCallback = std::function<void(const IdTableStatic<0>&)>;
+
+ protected:
   // TODO<joka921> Get rid of the `numColumns` by including them into the
   // `sortedTriples` argument.
   //
-  // The `sortedTriples` are either a sequential range of sorted blocks
-  // (`BlocksOfTriples`), or a `ChunkwiseInput` (see below). Each of the
-  // `callbacks` is invoked for every block of the input. It is either a
-  // `PushToNextSorter` (see `IndexImpl.cpp`), or a callable that takes a
-  // `const IdTableStatic<0>&`. For a `ChunkwiseInput`, the latter is invoked
-  // concurrently for several blocks and in an arbitrary order of the blocks, so
-  // it has to be thread-safe. The blocks are compressed and written on the
+  // Write the pair of permutations with the sort order `permutation` from the
+  // `sortedTriples`. All blocks of the input are pushed to the `nextSorter` (if
+  // it is not `nullptr`), and each of the `callbacks` is invoked for every
+  // block of the input. For a `ChunkwiseInput`, this happens concurrently for
+  // several blocks and in an arbitrary order of the blocks, so the `callbacks`
+  // have to be thread-safe. The blocks are compressed and written on the
   // `executor` (see `getWriterAndCallback`).
-  template <typename T, typename... Callbacks>
   std::tuple<size_t, IndexMetaData, IndexMetaData> createPermutationPairImpl(
       size_t numColumns, const std::string& fileName1,
-      const std::string& fileName2, T&& sortedTriples,
+      const std::string& fileName2, SortedTriples sortedTriples,
       Permutation::KeyOrder permutation, qlever::Executor executor,
-      Callbacks&&... callbacks);
+      PermutationPairSorter* nextSorter = nullptr,
+      std::vector<BlockCallback> callbacks = {});
 
   // Write a single permutation to disk. `numColumns` specifies the number of
   // columns in the relation (usually 4, sometimes 6 with patterns).
@@ -984,12 +1003,10 @@ class IndexImpl {
   void writeMetaData(IndexMetaData& metaData,
                      const std::string& filename) const;
 
-  template <typename SortedTriplesType, typename... CallbackTypes>
-  [[nodiscard]] size_t createPermutationPair(size_t numColumns,
-                                             SortedTriplesType&& sortedTriples,
-                                             const Permutation& p1,
-                                             const Permutation& p2,
-                                             CallbackTypes&&... callbacks);
+  [[nodiscard]] size_t createPermutationPair(
+      size_t numColumns, SortedTriples sortedTriples, const Permutation& p1,
+      const Permutation& p2, PermutationPairSorter* nextSorter = nullptr,
+      std::vector<BlockCallback> callbacks = {});
 
   // wrapper for createPermutation that saves a lot of code duplications
   // Writes the permutation that is specified by argument permutation
@@ -1000,10 +1017,10 @@ class IndexImpl {
   // Careful: only multiplicities for first column is valid after call, need to
   // call exchangeMultiplicities as done by createPermutationPair
   // the optional is std::nullopt if vec and thus the index is empty
-  template <typename T, typename... Callbacks>
   std::tuple<size_t, IndexMetaData, IndexMetaData> createPermutations(
-      size_t numColumns, T&& sortedTriples, const Permutation& p1,
-      const Permutation& p2, Callbacks&&... callbacks);
+      size_t numColumns, SortedTriples sortedTriples, const Permutation& p1,
+      const Permutation& p2, PermutationPairSorter* nextSorter,
+      std::vector<BlockCallback> callbacks);
 
  public:
   // Write a single permutation to disk. `numColumns` specifies the number of
@@ -1192,118 +1209,82 @@ class IndexImpl {
   // the input).
   NumNormalAndInternal numTriples() const;
 
-  using BlocksOfTriples = ad_utility::InputRangeTypeErased<IdTableStatic<0>>;
-
-  // The sorted input of a pair of permutations that is written directly from
-  // the chunks of the parallel merge of the `sorter_` (instead of from a
-  // sequential range of sorted blocks), see
-  // `index/chunkwisePermutationWriter/ChunkwisePermutationWriter.h`. The
-  // callbacks for such an input are invoked concurrently and in an arbitrary
-  // order of the blocks (see `createPermutationPairImpl`). With
-  // `removeDuplicates_` set to `RemoveDuplicates::True`, consecutive duplicate
-  // rows are removed first (like `ad_utility::uniqueBlockView` does for a
-  // sequential input).
-  enum struct RemoveDuplicates { False, True };
-  template <typename Sorter>
-  struct ChunkwiseInput {
-    Sorter& sorter_;
-    RemoveDuplicates removeDuplicates_;
-
-    // NOTE: This constructor enables the class template argument deduction,
-    // which C++17 doesn't support for aggregates.
-    ChunkwiseInput(Sorter& sorter, RemoveDuplicates removeDuplicates)
-        : sorter_{sorter}, removeDuplicates_{removeDuplicates} {}
-  };
-
   // Functions to create the pairs of permutations during the index build. Each
   // of them takes the following arguments:
   // * `sortedInput`  The input, must be sorted by the first permutation in the
-  //    function name. It is either a `BlocksOfTriples` or a `ChunkwiseInput`
-  //    (see above and `createPermutationPairImpl`).
+  //    function name (see `SortedTriples` and `createPermutationPairImpl`).
   // * `nextSorter` An external sorter to which all the blocks of the input are
-  //    pushed. Typically used to set up the sorting for the subsequent pair of
-  //    permutations.
+  //    pushed (if it is not `nullptr`). Typically used to set up the sorting
+  //    for the subsequent pair of permutations.
 
   // Create the SPO and SOP permutations. Additionally, count the number of
   // distinct actual (not internal) subjects in the input and write it to the
   // metadata. Also builds the patterns if specified, which is not possible
   // for a `ChunkwiseInput`, because the pattern creation needs the triples in
   // order.
-  CPP_template(typename Input, typename... NextSorter)(
-      requires(sizeof...(NextSorter) <= 1))
   std::optional<PatternCreator::TripleSorter> createSPOAndSOP(
-      size_t numColumns, Input sortedTriples, NextSorter&... nextSorter);
+      size_t numColumns, SortedTriples sortedTriples,
+      PermutationPairSorter* nextSorter = nullptr);
 
   // Create the OSP and OPS permutations. Additionally, count the number of
   // distinct objects and write it to the metadata.
-  CPP_template(typename Input, typename... NextSorter)(
-      requires(sizeof...(NextSorter) <= 1))
-  void createOSPAndOPS(size_t numColumns, Input sortedTriples,
-                       NextSorter&... nextSorter);
+  void createOSPAndOPS(size_t numColumns, SortedTriples sortedTriples,
+                       PermutationPairSorter* nextSorter = nullptr);
 
   // Create the PSO and POS permutations. Additionally, count the number of
   // distinct predicates and the number of actual triples and write them to the
   // metadata. The meta-data JSON file for the index statistics will only be
   // written iff `doWriteConfiguration` is true. That parameter is set to
   // `false` when building the additional permutations for the internal triples.
-  CPP_template(typename Input, typename... NextSorter)(
-      requires(sizeof...(NextSorter) <= 1))
-  void createPSOAndPOSImpl(size_t numColumns, Input sortedTriples,
+  void createPSOAndPOSImpl(size_t numColumns, SortedTriples sortedTriples,
                            bool doWriteConfiguration,
-                           NextSorter&... nextSorter);
+                           PermutationPairSorter* nextSorter = nullptr);
 
   // Call `createPSOAndPOSImpl` with the given arguments and with
   // `doWriteConfiguration` set to `true` (see above).
-  CPP_template(typename Input, typename... NextSorter)(
-      requires(sizeof...(NextSorter) <= 1))
-  void createPSOAndPOS(size_t numColumns, Input sortedTriples,
-                       NextSorter&... nextSorter);
+  void createPSOAndPOS(size_t numColumns, SortedTriples sortedTriples,
+                       PermutationPairSorter* nextSorter = nullptr);
+
+  // Create the pair of permutations that starts with `pair` (one of the
+  // `PERMUTATION_PAIRS`) via `createSPOAndSOP`, `createOSPAndOPS`, or
+  // `createPSOAndPOS`, respectively.
+  void createPermutationPairStartingWith(Permutation::Enum pair,
+                                         size_t numColumns,
+                                         SortedTriples sortedTriples,
+                                         PermutationPairSorter* nextSorter);
 
   // Create the internal PSO and POS permutations from the sorted internal
   // triples. Return `(numInternalTriples, numInternalPredicates)`.
-  template <typename InternalTriplePsoSorter>
   std::pair<size_t, size_t> createInternalPSOandPOS(
-      InternalTriplePsoSorter&& internalTriplesPsoSorter);
+      ExternalSorter<SortByPSO>& internalTriplesPsoSorter);
+
+  // Return the name of the file of a sorter during the index build. The `name`
+  // must be unique for each sorter of one index build.
+  std::string sorterFilename(std::string_view name) const;
 
   // Set up one of the permutation sorters with the appropriate memory limit,
   // as a `unique_ptr`. The `permutationName` is used to determine the filename
-  // and must be unique for each call during one index build.
+  // (see `sorterFilename`).
   template <typename Comparator, size_t N = NumColumnsIndexBuilding>
   std::unique_ptr<ExternalSorter<Comparator, N>> makeSorterPtr(
       std::string_view permutationName) const;
-  // The common implementation of `makeSorterPtr` and `makeSorterForPair`,
-  // which returns the sorter by value iff `returnPtr` is false.
-  template <typename Comparator, size_t N, bool returnPtr>
-  auto makeSorterImpl(std::string_view permutationName) const;
+
   // Set up the sorter for the pair of permutations that starts with `pair`
-  // (see `ComparatorOfPermutationPair`), named after the `pair`, as a
-  // `unique_ptr` iff `returnPtr` is true.
-  template <Permutation::Enum pair, size_t N = NumColumnsIndexBuilding,
-            bool returnPtr = false>
-  auto makeSorterForPair() const;
-  // Set up the sorter for the first pair of `permutationPairsToBuild`, with its
-  // type erased, because the first pair is only known at runtime.
-  std::unique_ptr<ad_utility::CompressedExternalIdTableSorterTypeErased>
-  makeFirstPermutationSorter() const;
+  // with `numColumns` columns (see `makePermutationPairSorter`), named after
+  // the `pair`.
+  std::unique_ptr<PermutationPairSorter> makeSorterForPair(
+      Permutation::Enum pair,
+      size_t numColumns = NumColumnsIndexBuilding) const;
 
-  // Create the pair of permutations that starts with `pair` (one of the
-  // `PERMUTATION_PAIRS`) by forwarding the `args` to `createSPOAndSOP`,
-  // `createOSPAndOPS`, or `createPSOAndPOS`, respectively.
-  template <Permutation::Enum pair, typename... Args>
-  decltype(auto) createPermutationPairStartingWith(Args&&... args);
-
-  // Write the pair of permutations that starts with `pair` from the `sorter`,
-  // followed by the `followingPairs` (see `permutationPairsToBuild`), for an
-  // index build without patterns. Each pair pushes its triples to a new sorter
-  // for the next pair, and its own sorter is cleared as soon as the pair is
-  // written. All pairs are written directly from the chunks of the merge of
-  // their sorter. Only the first sorter can yield duplicate triples, which are
-  // then removed by the writer of the first pair (`removeDuplicates`).
-  template <Permutation::Enum pair>
+  // Write the `permutationPairsToBuild` for an index build without patterns,
+  // starting with the `firstSorter`, which has to be the sorter of the first
+  // of these pairs. Each pair pushes its triples to a new sorter for the next
+  // pair, and its own sorter is cleared as soon as the pair is written. All
+  // pairs are written directly from the chunks of the merge of their sorter.
+  // Only the first sorter can yield duplicate triples, which are removed by
+  // the writer of the first pair.
   void createPermutationPairs(
-      ExternalSorter<ComparatorOfPermutationPair<pair>>& sorter,
-      ql::span<const Permutation::Enum> followingPairs,
-      RemoveDuplicates removeDuplicates);
+      std::unique_ptr<PermutationPairSorter> firstSorter);
 
   // A pair of permutations is always built completely, so delete the files of
   // those permutations that were built only because their twin was requested
@@ -1318,10 +1299,9 @@ class IndexImpl {
   // subject pattern of the object (which is created by this function). Return
   // these five columns sorted by PSO, to be used as an input for building the
   // PSO and POS permutations.
-  template <typename InternalTripleSorter>
-  std::unique_ptr<ExternalSorter<SortByPSO, NumColumnsIndexBuilding + 2>>
-  buildOspWithPatterns(PatternCreator::TripleSorter sortersFromPatternCreator,
-                       InternalTripleSorter& internalTripleSorter);
+  std::unique_ptr<PermutationPairSorter> buildOspWithPatterns(
+      PatternCreator::TripleSorter sortersFromPatternCreator,
+      ExternalSorter<SortByPSO>& internalTripleSorter);
 
   // During the index, building add the number of internal triples and internal
   // predicates to the configuration. Note: the number of internal objects and
