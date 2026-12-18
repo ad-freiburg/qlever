@@ -290,8 +290,8 @@ TEST(CompressedExternalIdTable, sorterIsCancellable) {
         NUM_COLS,
         memoryForBlocksize(
             15, NUM_COLS,
-            ad_utility::RowMajorBlockSorter<SortByOSP>::sortBytesPerRow(
-                NUM_COLS)),
+            ad_utility::compressedExternalIdTable::transformationBytesPerRow<
+                ad_utility::BlockSorterFor<SortByOSP>>(NUM_COLS)),
         ad_utility::testing::makeAllocator(),
         ad_utility::DEFAULT_BLOCKSIZE_EXTERNAL_ID_TABLE,
         {},
@@ -639,7 +639,8 @@ TEST(CompressedExternalIdTable, sortBuffersAreReleasedAfterTheInputPhase) {
   auto memoryForRows = [](size_t n) {
     return memoryForBlocksize(
         n, NUM_COLS,
-        ad_utility::RowMajorBlockSorter<SortByOSP>::sortBytesPerRow(NUM_COLS));
+        ad_utility::compressedExternalIdTable::transformationBytesPerRow<
+            ad_utility::BlockSorterFor<SortByOSP>>(NUM_COLS));
   };
   auto block = createRandomlyFilledIdTable(blockSize, NUM_COLS);
   auto sortedSize = [](Sorter& sorter) {
@@ -1354,8 +1355,8 @@ TEST(CompressedExternalIdTable, sorterWithParallelBlockSorts) {
         filename, NUM_COLS,
         memoryForBlocksize(
             blocksize, NUM_COLS,
-            ad_utility::RowMajorBlockSorter<SortByPSO>::sortBytesPerRow(
-                NUM_COLS)),
+            ad_utility::compressedExternalIdTable::transformationBytesPerRow<
+                ad_utility::BlockSorterFor<SortByPSO>>(NUM_COLS)),
         ad_utility::testing::makeAllocator(), 5_kB};
     sorter.setMergeExecutor(pool.get_executor(), 8);
     size_t numPushed = 0;
@@ -2005,7 +2006,8 @@ TEST(CompressedExternalIdTable, pushBlockCreatesSameBlocksAsRowWisePush) {
     // see `RowMajorBlockSorter::sortBytesPerRow`.
     auto memory = memoryForBlocksize(
         blocksize, NUM_COLS,
-        ad_utility::RowMajorBlockSorter<SortByOSP>::sortBytesPerRow(NUM_COLS));
+        ad_utility::compressedExternalIdTable::transformationBytesPerRow<
+            ad_utility::BlockSorterFor<SortByOSP>>(NUM_COLS));
     // Each time `blocksize` rows have accumulated, a block is written to disk.
     // A possible remainder becomes one additional block.
     size_t expectedNumBlocks = (numRows + blocksize - 1) / blocksize;
@@ -2129,8 +2131,8 @@ TEST(CompressedExternalIdTable, setMergeExecutorWithPendingAsyncPush) {
       filename, NUM_COLS,
       memoryForBlocksize(
           blocksize, NUM_COLS,
-          ad_utility::RowMajorBlockSorter<SortByOSP>::sortBytesPerRow(
-              NUM_COLS)),
+          ad_utility::compressedExternalIdTable::transformationBytesPerRow<
+              ad_utility::BlockSorterFor<SortByOSP>>(NUM_COLS)),
       alloc};
   sorter.setMergeExecutor(pool.get_executor(), 4);
 
@@ -2276,8 +2278,8 @@ TEST(CompressedExternalIdTable, finishAndGetRunsInput) {
         filename, NUM_COLS,
         memoryForBlocksize(
             numRows == 5'000 ? 100 : 10'000, NUM_COLS,
-            ad_utility::RowMajorBlockSorter<SortByOSP>::sortBytesPerRow(
-                NUM_COLS)),
+            ad_utility::compressedExternalIdTable::transformationBytesPerRow<
+                ad_utility::BlockSorterFor<SortByOSP>>(NUM_COLS)),
         ad_utility::testing::makeAllocator(), 5_kB};
   };
   for (size_t numRows : {5'000u, 100u, 0u}) {

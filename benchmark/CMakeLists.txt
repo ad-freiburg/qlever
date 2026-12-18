@@ -50,4 +50,9 @@ if (NOT _NO_BENCHMARK)
 
     addAndLinkBenchmark(RowMajorSortBenchmark engine testUtil)
 
+    # EXPERIMENTAL: A standalone program (with its own `main`) that compares
+    # ways to sort the blocks of the external sorters of the index build.
+    add_executable(SortExperiments SortExperiments.cpp)
+    qlever_target_link_libraries(SortExperiments index engine qlever_util)
+
 endif()

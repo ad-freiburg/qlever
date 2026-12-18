@@ -8,6 +8,7 @@
 #ifndef QLEVER_COMPRESSEDEXTERNALIDTABLE_H
 #define QLEVER_COMPRESSEDEXTERNALIDTABLE_H
 
+#include <absl/cleanup/cleanup.h>
 #include <absl/strings/str_cat.h>
 
 #include <atomic>
@@ -16,6 +17,7 @@
 #include <boost/asio/use_future.hpp>
 #include <cstdint>
 #include <future>
+#include <iostream>
 #include <memory>
 #include <optional>
 #include <utility>
@@ -28,6 +30,7 @@
 #include "engine/idTable/ExternalIdTableSorterMergeConfig.h"
 #include "engine/idTable/IdColumnByteIO.h"
 #include "engine/idTable/IdTable.h"
+#include "engine/idTable/RowMajorBlock.h"
 #include "util/AsyncStream.h"
 #include "util/CancellationHandle.h"
 #include "util/CompilerWarnings.h"
@@ -40,6 +43,7 @@
 #include "util/NoCopyNoMove.h"
 #include "util/ParallelExecutor.h"
 #include "util/Synchronized.h"
+#include "util/Timer.h"
 #include "util/TransparentFunctors.h"
 #include "util/UniqueCleanup.h"
 #include "util/Views.h"
@@ -82,6 +86,11 @@ class CompressedExternalIdTableWriter {
     size_t compressedSize_;
     size_t uncompressedSize_;
     size_t offsetInFile_;
+    // If set, all the entries of the block have this value, and nothing was
+    // written to the file for the block. Such blocks are frequent (for
+    // example the graph column, or the first column of a permutation with few
+    // distinct values) and are thus neither compressed nor decompressed.
+    std::optional<Id> constantValue_ = std::nullopt;
   };
 
   // The filename and actual file to which the `IdTable` is written .
@@ -167,6 +176,41 @@ class CompressedExternalIdTableWriter {
   // depend on the level.
   void setCompressionLevel(int level) { compressionLevel_ = level; }
 
+  // Store a block that is stored as rows (see `RowMajorBlock`), exactly like
+  // `writeIdTable` stores an `IdTable` with the same rows.
+  //
+  // NOTE: The unit of parallelism is a block of rows with all its columns
+  // (and not a single column of a block as in `writeIdTable`), because each
+  // column first has to be gathered from the rows of the block, which is
+  // cheap only as long as those rows are in the cache of the thread.
+  void writeRowMajorBlock(const RowMajorBlock& table) {
+    const BlockLayout layout = prepareWrite(table);
+    ad_utility::runIndexedTasksOnExecutor(
+        ad_utility::globalExecutor(), ad_utility::globalExecutorNumThreads(),
+        layout.numBlocks_, [this, &table, &layout](size_t blockIdx) {
+          // The columns of the block, one after the other.
+          static thread_local std::vector<Id> columns;
+          const size_t lower = blockIdx * layout.blockSize_;
+          const size_t upper =
+              std::min(lower + layout.blockSize_, table.numRows());
+          AD_CORRECTNESS_CHECK(lower < upper);
+          const size_t numRows = upper - lower;
+          columns.resize(numRows * numColumns());
+          std::array<Id*, RowMajorBlock::MAX_NUM_COLUMNS> targets{};
+          for (size_t columnIdx = 0; columnIdx < numColumns(); ++columnIdx) {
+            targets[columnIdx] = columns.data() + columnIdx * numRows;
+          }
+          table.extractColumns(
+              lower, numRows,
+              ql::span<Id* const>{targets.data(), numColumns()});
+          for (size_t columnIdx = 0; columnIdx < numColumns(); ++columnIdx) {
+            compressAndWriteColumnOfBlock(
+                ql::span<const Id>{targets[columnIdx], numRows}, blockIdx,
+                columnIdx, layout);
+          }
+        });
+  }
+
   // Store an `idTable`. The blocks of all its columns are compressed and
   // written in parallel, see `compressAndWriteBlockOfColumn`.
   void writeIdTable(const IdTable& table) {
@@ -206,7 +250,8 @@ class CompressedExternalIdTableWriter {
   // NOTE: The first and the last row of a block have to be stored here and not
   // inside the per-column tasks of `writeIdTable`, because each of those tasks
   // only sees a single column.
-  BlockLayout prepareWrite(const IdTable& table) {
+  template <typename Table>
+  BlockLayout prepareWrite(const Table& table) {
     if (numActiveGenerators_ != 0) {
       AD_THROW(
           "Trying to call `writeIdTable` on an "
@@ -256,9 +301,49 @@ class CompressedExternalIdTableWriter {
     size_t lower = blockIdx * layout.blockSize_;
     size_t upper = std::min(lower + layout.blockSize_, column.size());
     AD_CORRECTNESS_CHECK(lower < upper);
-    auto uncompressedSize = (upper - lower) * BYTES_PER_ID_COLUMN_ENTRY;
-    auto compressed = idColumnByteIO::encode(
-        column.subspan(lower, upper - lower), [this](const auto& chunks) {
+    compressAndWriteColumnOfBlock(column.subspan(lower, upper - lower),
+                                  blockIdx, columnIdx, layout);
+  }
+
+  // Return true iff the `column` is not empty and all its entries are equal.
+  template <typename Column>
+  static bool isConstantColumn(const Column& column) {
+    const size_t size = column.size();
+    if (size == 0) {
+      return false;
+    }
+    const auto first = column[0].getBits();
+    // NOTE: The inner loop has no early exit, so that it can be vectorized.
+    // Most columns that are not constant already differ in the first chunk.
+    static constexpr size_t chunkSize = 256;
+    for (size_t begin = 0; begin < size; begin += chunkSize) {
+      const size_t end = std::min(begin + chunkSize, size);
+      std::remove_const_t<decltype(first)> difference = 0;
+      for (size_t i = begin; i < end; ++i) {
+        difference |= column[i].getBits() ^ first;
+      }
+      if (difference != 0) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  // Compress the `column` of the block with index `blockIdx` (which is already
+  // restricted to the rows of that block), write it to the file, and store the
+  // resulting metadata.
+  template <typename Column>
+  void compressAndWriteColumnOfBlock(const Column& column, size_t blockIdx,
+                                     size_t columnIdx,
+                                     const BlockLayout& layout) {
+    auto uncompressedSize = column.size() * BYTES_PER_ID_COLUMN_ENTRY;
+    if (isConstantColumn(column)) {
+      blocksPerColumn_.at(columnIdx).at(layout.firstBlockIdx_ + blockIdx) =
+          CompressedBlockMetadata{0, uncompressedSize, 0, *column.begin()};
+      return;
+    }
+    auto compressed =
+        idColumnByteIO::encode(column, [this](const auto& chunks) {
           return zstdContext_.compressChunks(chunks, compressionLevel_);
         });
     auto offset = nextOffset_.fetch_add(static_cast<off_t>(compressed.size()));
@@ -411,9 +496,21 @@ class CompressedExternalIdTableWriter {
                                  IdTableStatic<NumCols>& block) const {
     decltype(auto) col = block.getColumn(columnIdx);
     const auto& metaData = blocksPerColumn_.at(columnIdx).at(blockIdx);
-    std::vector<char> compressed(metaData.compressedSize_);
-    auto numBytesRead = file_.rlock()->read(
-        compressed.data(), metaData.compressedSize_, metaData.offsetInFile_);
+    if (metaData.constantValue_.has_value()) {
+      ql::ranges::fill(col, metaData.constantValue_.value());
+      return;
+    }
+    // NOTE: The buffer is reused by all the reads of a thread, which avoids an
+    // allocation (and the zeroing of the memory) per column of each block.
+    static thread_local std::vector<char> compressedBuffer;
+    if (compressedBuffer.size() < metaData.compressedSize_) {
+      compressedBuffer.resize(metaData.compressedSize_);
+    }
+    ql::span<const char> compressed{compressedBuffer.data(),
+                                    metaData.compressedSize_};
+    auto numBytesRead =
+        file_.rlock()->read(compressedBuffer.data(), metaData.compressedSize_,
+                            metaData.offsetInFile_);
     AD_CORRECTNESS_CHECK(numBytesRead >= 0 &&
                          static_cast<size_t>(numBytesRead) ==
                              metaData.compressedSize_);
@@ -509,6 +606,9 @@ class CompressedIdTableRunsInput : public ad_utility::NoCopy {
   using Block = IdTableStatic<NumStaticCols>;
   using Element = IdTable::row_type;
   using value_type = typename Block::value_type;
+  // The chunks of a merge share the blocks that several of them need, see
+  // `parallelBlockMerge::detail::SharedBlockCache`. Rows are cheap to copy.
+  static constexpr bool shareInputBlocksBetweenChunks = true;
 
  private:
   // Unregister this object as an active reader of its `writer`. Runs on
@@ -683,15 +783,85 @@ size_t transformationBytesPerRow(size_t numColumns) {
 
 }  // namespace compressedExternalIdTable
 
+namespace compressedExternalIdTable {
+// EXPERIMENTAL: The wall time that all the external sorters of the process
+// spend in the stages of a block, separately for the sorters that do all
+// their work in the calling thread (index 1, the twin sorters) and the others
+// (index 0). Printed when the process exits if the environment variable
+// `QLEVER_SORTER_STATISTICS` is set.
+struct TimingStatistics {
+  using Counter = std::array<std::atomic<size_t>, 2>;
+  // The time that the thread that pushes waits for the previous block to be
+  // transformed and written.
+  Counter waitForPrevious_{};
+  // The time for the transformation (the sorting) of the blocks.
+  Counter transform_{};
+  // The time for compressing and writing the blocks.
+  Counter write_{};
+  Counter numBlocks_{};
+
+  static TimingStatistics& instance() {
+    static TimingStatistics statistics;
+    return statistics;
+  }
+  void add(bool inCallingThread, Counter& counter,
+           const ad_utility::Timer& timer) {
+    counter[inCallingThread] += static_cast<size_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(timer.value())
+            .count());
+    if (&counter == &transform_) {
+      ++numBlocks_[inCallingThread];
+    }
+  }
+  ~TimingStatistics() {
+    if (std::getenv("QLEVER_SORTER_STATISTICS") == nullptr) {
+      return;
+    }
+    for (size_t i : {0, 1}) {
+      std::cerr << "Sorter statistics ("
+                << (i == 0 ? "background" : "calling thread") << "): blocks "
+                << numBlocks_[i] << ", wait for previous "
+                << waitForPrevious_[i] / 1000 << " ms, transform "
+                << transform_[i] / 1000 << " ms, write " << write_[i] / 1000
+                << " ms" << std::endl;
+    }
+  }
+};
+
+// The type of the blocks of a `CompressedExternalIdTableBase` with the block
+// transformation `T`: the type `T::Block` if it exists (see
+// `RowMajorInPlaceBlockSorter`), else an `IdTableStatic<NumStaticCols>`.
+template <typename T, size_t NumStaticCols, typename = void>
+struct BlockOfTransformation {
+  using type = IdTableStatic<NumStaticCols>;
+  static constexpr bool isIdTable = true;
+};
+template <typename T, size_t NumStaticCols>
+struct BlockOfTransformation<T, NumStaticCols, std::void_t<typename T::Block>> {
+  using type = typename T::Block;
+  static constexpr bool isIdTable = false;
+};
+}  // namespace compressedExternalIdTable
+
 // The common base implementation of `CompressedExternalIdTable` and
 // `CompressedExternalIdTableSorter` (see below). It is implemented as a mixin
 // class.
 CPP_class_template(size_t NumStaticCols,
                    typename BlockTransformation = ad_utility::Noop)(
-    requires(ql::concepts::invocable<BlockTransformation,
-                                     IdTableStatic<NumStaticCols>&>))
+    requires(ql::concepts::invocable<
+             BlockTransformation,
+             typename compressedExternalIdTable::BlockOfTransformation<
+                 BlockTransformation, NumStaticCols>::type&>))
 class CompressedExternalIdTableBase {
  public:
+  // The type of the blocks, and whether it is an `IdTableStatic`, see
+  // `BlockOfTransformation`.
+  using BlockTraits =
+      compressedExternalIdTable::BlockOfTransformation<BlockTransformation,
+                                                       NumStaticCols>;
+  using Block = typename BlockTraits::type;
+  static constexpr bool blockIsIdTable = BlockTraits::isIdTable;
+
   using value_type = typename IdTableStatic<NumStaticCols>::row_type;
   using reference = typename IdTableStatic<NumStaticCols>::row_reference;
   using const_reference =
@@ -700,7 +870,11 @@ class CompressedExternalIdTableBase {
 
  protected:
   // Used to aggregate rows for the next block.
-  IdTableStatic<NumStaticCols> currentBlock_;
+  Block currentBlock_;
+  // If the blocks are not `IdTable`s, and all the rows fit into a single
+  // block, then this is that block after it has been sorted, see
+  // `transformAndPushLastBlock` and `singleBlock`.
+  std::optional<IdTableStatic<NumStaticCols>> sortedSingleBlock_;
   // For statistical reasons
   size_t numElementsPushed_ = 0;
   size_t numBlocksPushed_ = 0;
@@ -737,12 +911,12 @@ class CompressedExternalIdTableBase {
   // this future (empty, but with its memory still allocated), so that the next
   // block can reuse that memory instead of allocating (and faulting in) a
   // buffer of its own.
-  std::future<IdTableStatic<NumStaticCols>> compressAndWriteFuture_;
+  std::future<Block> compressAndWriteFuture_;
 
   // If the `compressAndWriteFuture_` is currently active, wait for its
   // computation to be completed and return the block that the background task
   // has given back. Else do nothing and return `std::nullopt`.
-  std::optional<IdTableStatic<NumStaticCols>> waitForFuture() {
+  std::optional<Block> waitForFuture() {
     if (compressAndWriteFuture_.valid()) {
       return compressAndWriteFuture_.get();
     }
@@ -752,7 +926,7 @@ class CompressedExternalIdTableBase {
   // Store the `future` inside the `compressAndWriteFuture_`. This trivial
   // wrapper can be used to inject more detailed logging when analyzing the
   // control flow of this class or when fixing bugs.
-  void setFuture(std::future<IdTableStatic<NumStaticCols>> future) {
+  void setFuture(std::future<Block> future) {
     AD_CORRECTNESS_CHECK(!compressAndWriteFuture_.valid());
     compressAndWriteFuture_ = std::move(future);
   }
@@ -761,7 +935,7 @@ class CompressedExternalIdTableBase {
   // `CompressedExternalIdTableSorter`) and hands each complete block to
   // `transformAndWriteBlock`. It only exists if the derived class has created
   // it via `setAsyncPushExecutor`.
-  std::optional<AsyncIdTablePusher<NumStaticCols>> asyncPusher_;
+  std::optional<AsyncIdTablePusher<NumStaticCols, Block>> asyncPusher_;
 
   // Flag that is `true` if this is the first iteration over the table, and
   // `false` if there has already been a previous iteration.
@@ -799,7 +973,7 @@ class CompressedExternalIdTableBase {
       ad_utility::AllocatorWithLimit<Id> allocator,
       MemorySize blocksizeCompression = DEFAULT_BLOCKSIZE_EXTERNAL_ID_TABLE,
       BlockTransformation blockTransformation = {})
-      : currentBlock_{numCols, allocator},
+      : currentBlock_{makeEmptyBlock(numCols, allocator)},
         numColumns_{numCols},
         memory_{memory},
         writer_{std::move(filename), numCols, allocator, blocksizeCompression},
@@ -841,6 +1015,13 @@ class CompressedExternalIdTableBase {
   // clang-format on
   CPP_template(typename Table)(requires IdTableLike<Table>)
   void pushBlock(const Table& table) {
+    pushBlockImpl(table);
+  }
+
+  // The implementation of `pushBlock`, which also works for a `table` that is
+  // a `Block` of this class.
+  template <typename Table>
+  void pushBlockImpl(const Table& table) {
     finishConcurrentPushes();
     AD_CONTRACT_CHECK(table.numColumns() == numColumns_);
     const size_t numRows = table.numRows();
@@ -882,7 +1063,7 @@ class CompressedExternalIdTableBase {
     // immediately, because the `asyncPusher_` has been reset.
     auto pendingRows = asyncPusher_->finish();
     if (!pendingRows.empty()) {
-      pushBlock(pendingRows);
+      pushBlockImpl(pendingRows);
     }
   }
 
@@ -928,6 +1109,7 @@ class CompressedExternalIdTableBase {
       asyncPusher_->finish();
     }
     resetCurrentBlock(false);
+    sortedSingleBlock_.reset();
     numElementsPushed_ = 0;
     waitForFuture();
     releaseTransformationBuffers();
@@ -951,10 +1133,9 @@ class CompressedExternalIdTableBase {
     // `transformAndWriteBlock` blocks while the previous block is still being
     // written, which delays the pushes that wait for the next block, but that
     // is also what the synchronous `pushBlock` does.
-    asyncPusher_.emplace(std::move(executor), numColumns_,
-                         std::max<size_t>(blocksize_, 1),
-                         currentBlock_.getAllocator(),
-                         [this](IdTableStatic<NumStaticCols> block) {
+    asyncPusher_.emplace(std::move(executor), std::max<size_t>(blocksize_, 1),
+                         makeEmptyBlock(numColumns_, writer_.allocator()),
+                         [this](Block block) {
                            numElementsPushed_ += block.numRows();
                            // The block of the previous task is handed back
                            // to the pusher, which reuses its memory.
@@ -983,16 +1164,19 @@ class CompressedExternalIdTableBase {
   // still allocated), or `std::nullopt` if there was no previous task. Reusing
   // that block for the next one is what keeps the number of block buffers that
   // are ever allocated at two, see `writeCurrentBlockAndRecycleBuffer`.
-  std::optional<IdTableStatic<NumStaticCols>> transformAndWriteBlock(
-      IdTableStatic<NumStaticCols> block) {
+  std::optional<Block> transformAndWriteBlock(Block block) {
+    ad_utility::Timer waitTimer{ad_utility::Timer::Started};
     auto recycledBlock = waitForFuture();
+    auto& statistics = compressedExternalIdTable::TimingStatistics::instance();
+    statistics.add(transformInCallingThread_, statistics.waitForPrevious_,
+                   waitTimer);
     if (block.empty()) {
       if (numBlocksPushed_ > 0) {
         // NOTE: In `transformAndPushLastBlock` we assert that if at least one
         // block has been pushed, then `compressAndWriteFuture_` is valid.
         // Therefore, we have to set a valid future here, even if it does
         // nothing.
-        std::promise<IdTableStatic<NumStaticCols>> promise;
+        std::promise<Block> promise;
         promise.set_value(std::move(block));
         setFuture(promise.get_future());
       }
@@ -1000,19 +1184,34 @@ class CompressedExternalIdTableBase {
     }
     ++numBlocksPushed_;
     auto transformAndWrite = [block = std::move(block),
-                              this]() mutable -> IdTableStatic<NumStaticCols> {
+                              this]() mutable -> Block {
+      dumpBlockForExperiments(block);
+      auto& statistics =
+          compressedExternalIdTable::TimingStatistics::instance();
+      ad_utility::Timer timer{ad_utility::Timer::Started};
       blockTransformation_(block);
-      // NOTE: The round trip via the dynamic table moves the columns, and
-      // so does the `clear()`, so the block that we give back keeps its
-      // memory and already has the capacity that the next block needs.
-      IdTable dynamicBlock = std::move(block).toDynamic();
-      this->writer_.writeIdTable(dynamicBlock);
-      dynamicBlock.clear();
-      return std::move(dynamicBlock).template toStatic<NumStaticCols>();
+      statistics.add(transformInCallingThread_, statistics.transform_, timer);
+      timer.start();
+      absl::Cleanup addWriteTime{[this, &statistics, &timer]() {
+        statistics.add(transformInCallingThread_, statistics.write_, timer);
+      }};
+      if constexpr (blockIsIdTable) {
+        // NOTE: The round trip via the dynamic table moves the columns, and
+        // so does the `clear()`, so the block that we give back keeps its
+        // memory and already has the capacity that the next block needs.
+        IdTable dynamicBlock = std::move(block).toDynamic();
+        this->writer_.writeIdTable(dynamicBlock);
+        dynamicBlock.clear();
+        return std::move(dynamicBlock).template toStatic<NumStaticCols>();
+      } else {
+        this->writer_.writeRowMajorBlock(block);
+        block.clear();
+        return std::move(block);
+      }
     };
     if (transformInCallingThread_) {
       // The future is already ready, so the next `waitForFuture` doesn't wait.
-      std::promise<IdTableStatic<NumStaticCols>> promise;
+      std::promise<Block> promise;
       promise.set_value(transformAndWrite());
       setFuture(promise.get_future());
     } else {
@@ -1043,7 +1242,10 @@ class CompressedExternalIdTableBase {
   // `transformAndWriteBlock`, block until the writing is actually finished,
   // and return `true`. Using this function allows for an efficient usage of
   // this class for very small inputs.
-  bool transformAndPushLastBlock() {
+  //
+  // If `keepSingleBlockInMemory` is `false`, then also a single block is
+  // written (unless there are no rows at all, then `false` is returned).
+  bool transformAndPushLastBlock(bool keepSingleBlockInMemory = true) {
     finishConcurrentPushes();
     if (!isFirstIteration_) {
       return numBlocksPushed_ != 0;
@@ -1061,10 +1263,19 @@ class CompressedExternalIdTableBase {
         });
     // Optimization for inputs that are smaller than the blocksize, do not use
     // the external file, but simply sort and return the single block.
-    if (numBlocksPushed_ == 0) {
+    if (numBlocksPushed_ == 0 &&
+        (keepSingleBlockInMemory || this->currentBlock_.empty())) {
       AD_CORRECTNESS_CHECK(this->numElementsPushed_ ==
                            this->currentBlock_.size());
+      dumpBlockForExperiments(this->currentBlock_);
       blockTransformation_(this->currentBlock_);
+      if constexpr (!blockIsIdTable) {
+        // The users of the single block need an `IdTable`.
+        sortedSingleBlock_.emplace(
+            this->currentBlock_.template toIdTable<NumStaticCols>(
+                blockTransformation_.parallelism()));
+        resetCurrentBlock(false);
+      }
       releaseTransformationBuffers();
       return false;
     }
@@ -1073,6 +1284,54 @@ class CompressedExternalIdTableBase {
     waitForFuture();
     releaseTransformationBuffers();
     return true;
+  }
+
+  // EXPERIMENTAL: If the environment variable `QLEVER_DUMP_SORT_BLOCKS` is
+  // set to a directory, dump the first unsorted blocks of each sorter to that
+  // directory (as the number of rows, the number of columns, and then the
+  // columns one after the other). The dumps are the input of the sort
+  // benchmarks.
+  template <typename BlockToDump>
+  void dumpBlockForExperiments(const BlockToDump& block) {
+    static const char* dir = std::getenv("QLEVER_DUMP_SORT_BLOCKS");
+    if (dir == nullptr || block.numRows() < 100'000 || numBlocksPushed_ > 2 ||
+        !blockIsIdTable) {
+      return;
+    }
+    static std::atomic<size_t> counter = 0;
+    std::string name = writer_.filename();
+    name = name.substr(name.find_last_of('/') + 1);
+    ad_utility::File file{absl::StrCat(dir, "/", name, ".", counter++, ".bin"),
+                          "w"};
+    std::array<size_t, 2> header{block.numRows(), block.numColumns()};
+    file.write(header.data(), sizeof(header));
+    if constexpr (blockIsIdTable) {
+      for (size_t c = 0; c < block.numColumns(); ++c) {
+        decltype(auto) column = block.getColumn(c);
+        file.write(column.data(), column.size() * sizeof(Id));
+      }
+    }
+  }
+
+  // Return an empty block with `numColumns` columns.
+  static Block makeEmptyBlock(size_t numColumns,
+                              ad_utility::AllocatorWithLimit<Id> allocator) {
+    if constexpr (blockIsIdTable) {
+      return Block{numColumns, std::move(allocator)};
+    } else {
+      return BlockTransformation::makeBlock(numColumns, std::move(allocator));
+    }
+  }
+
+  // The single sorted block of all the rows as an `IdTable`, after
+  // `transformAndPushLastBlock` has returned `false`.
+  IdTableStatic<NumStaticCols>& singleBlock() {
+    if constexpr (blockIsIdTable) {
+      return currentBlock_;
+    } else {
+      AD_CORRECTNESS_CHECK(sortedSingleBlock_.has_value());
+      return sortedSingleBlock_.value();
+    }
   }
 
   // Free the memory that the `blockTransformation_` keeps for its next block
@@ -1485,7 +1744,7 @@ class CompressedExternalIdTableSorter
       // once its consumer (which typically runs after this function has
       // returned) has processed the chunk.
       auto sink = makeSink(1);
-      if (!this->currentBlock_.empty()) {
+      if (!this->singleBlock().empty()) {
         sink->asyncPush(0, takeSingleBlock<N>(), boost::asio::use_future).get();
       }
       // NOTE: The merge is ended also if the sink fails to finish the chunk,
@@ -1531,18 +1790,9 @@ class CompressedExternalIdTableSorter
     // prevented by the input's registration as an active reader of the
     // `writer_`.
     AD_CONTRACT_CHECK(!mergeIsActive_.load());
-    if (!this->transformAndPushLastBlock()) {
-      // The single block has been sorted in place, but is still in memory.
-      // Write it like the last block of a larger input (which sorts it once
-      // more, but counts it as a written block, so that a later merge of this
-      // sorter reads it from the file like all the other runs).
-      if (!this->currentBlock_.empty()) {
-        this->transformAndWriteBlock(std::move(this->currentBlock_));
-        this->resetCurrentBlock(false);
-        this->waitForFuture();
-        this->releaseTransformationBuffers();
-      }
-    }
+    // NOTE: Also a single block is written, so that a later merge of this
+    // sorter reads it from the file like all the other runs.
+    this->transformAndPushLastBlock(/*keepSingleBlockInMemory=*/false);
     this->isFirstIteration_ = false;
     return CompressedIdTableRunsInput<N>{this->writer_};
   }
@@ -1615,7 +1865,7 @@ class CompressedExternalIdTableSorter
       // There was only one block, return it. If a blocksize was explicitly
       // requested for the output, and the single block is larger than this
       // blocksize, we manually have to split it into chunks.
-      auto& block = this->currentBlock_;
+      auto& block = this->singleBlock();
       const auto blocksizeOutput = blocksize.value_or(block.numRows());
       if (block.numRows() <= blocksizeOutput) {
         using namespace ad_utility;
@@ -1676,9 +1926,9 @@ class CompressedExternalIdTableSorter
   template <size_t N>
   IdTableStatic<N> takeSingleBlock() {
     if (this->moveResultOnMerge_) {
-      return std::move(this->currentBlock_).template toStatic<N>();
+      return std::move(this->singleBlock()).template toStatic<N>();
     }
-    return this->currentBlock_.clone().template toStatic<N>();
+    return this->singleBlock().clone().template toStatic<N>();
   }
 
   // Compute the parameters and the options of a merge phase that yields blocks

@@ -19,6 +19,7 @@
 #include "backports/algorithm.h"
 #include "backports/asio.h"
 #include "backports/concepts.h"
+#include "engine/idTable/RowMajorBlock.h"
 #include "engine/idTable/rowMajorSort/RowMajorSort.h"
 #include "util/CancellationHandle.h"
 #include "util/GlobalExecutor.h"
@@ -234,15 +235,97 @@ class RowMajorBlockSorter {
   size_t bufferBytes() const { return buffers_.numBytes(); }
 };
 
+// EXPERIMENTAL: The block transformation of a `CompressedExternalIdTableSorter`
+// whose `Comparator` compares some columns lexicographically by their bits
+// (see `rowMajorSort::hasRowMajorKeyColumns`), and whose blocks are stored as
+// rows (see `RowMajorBlock`): it sorts the rows of a block in place.
+//
+// Compared to the `RowMajorBlockSorter` above, which gathers the keys of a
+// column-major block into rows, sorts them, and scatters them back, this
+// needs no additional memory (so the blocks of the sorter are about twice as
+// large for the same memory limit) and no additional passes over the block.
+//
+// The sort runs in parallel (via IPS⁴o) on the merge executor of the sorter
+// with its merge parallelism, see `setParallelism`. Like the
+// `RowMajorBlockSorter`, it cannot deadlock against that executor, because the
+// calling thread sorts together with those threads of the executor that
+// actually join it (see `ips4oOnExecutor::ExecutorThreadPool`).
+template <typename Comparator>
+class RowMajorInPlaceBlockSorter {
+  static_assert(rowMajorSort::hasRowMajorKeyColumns<Comparator>);
+  static constexpr size_t numKeys = Comparator::rowMajorKeyColumns.size();
+
+ public:
+  // The type of the blocks of a sorter with this transformation.
+  using Block = RowMajorBlock;
+
+  ad_utility::SharedCancellationHandle cancellationHandle_;
+  // If `true`, the sort runs serially in the calling thread, see the
+  // `inCallingThread` argument of `sortBlockRange`.
+  bool inCallingThread_ = false;
+
+ private:
+  rowMajorSort::Parallelism parallelism_{};
+
+ public:
+  // Construct from the arguments of the generic `BlockSorter`.
+  RowMajorInPlaceBlockSorter(
+      const Comparator&,
+      ad_utility::SharedCancellationHandle cancellationHandle)
+      : cancellationHandle_{std::move(cancellationHandle)} {}
+
+  // Return an empty block for a sorter with `numColumns` columns.
+  static Block makeBlock(size_t numColumns, Block::Allocator allocator) {
+    return Block{numColumns, Comparator::rowMajorKeyColumns,
+                 std::move(allocator)};
+  }
+
+  // Sort the `block`. Throw a `CancellationException` if the
+  // `cancellationHandle_` is cancelled during the sort.
+  void operator()(Block& block) {
+    block.template sort<numKeys>(
+        inCallingThread_ ? rowMajorSort::Parallelism{} : parallelism_,
+        cancellationHandle_);
+  }
+
+  // Let the following sorts run on the `executor` with `numThreads` threads.
+  void setParallelism(ql::any_io_executor executor, size_t numThreads) {
+    parallelism_ = rowMajorSort::Parallelism{std::move(executor), numThreads};
+  }
+
+  // The parallelism of the sort, which is also used for the conversion of a
+  // single block to an `IdTable`.
+  const rowMajorSort::Parallelism& parallelism() const {
+    static const rowMajorSort::Parallelism serial{};
+    return inCallingThread_ ? serial : parallelism_;
+  }
+};
+
 // The block transformation of a `CompressedExternalIdTableSorter` with the
-// `Comparator`: the much faster `RowMajorBlockSorter` if the `Comparator`
-// supports it (see `rowMajorSort::hasRowMajorKeyColumns`), else the generic
+// `Comparator`: the `RowMajorInPlaceBlockSorter` if the `Comparator` supports
+// it (see `rowMajorSort::hasRowMajorKeyColumns`), else the generic
 // `BlockSorter`.
+//
+// NOTE: For experiments, the macro `QLEVER_SORTER_KEY_ROWS` selects the
+// `RowMajorBlockSorter` (which gathers the keys of a column-major block)
+// instead, and `QLEVER_SORTER_COLUMN_MAJOR` the generic `BlockSorter` for all
+// comparators.
+#if defined(QLEVER_SORTER_COLUMN_MAJOR)
+template <typename Comparator>
+using BlockSorterFor = BlockSorter<Comparator>;
+#elif defined(QLEVER_SORTER_KEY_ROWS)
 template <typename Comparator>
 using BlockSorterFor =
     std::conditional_t<rowMajorSort::hasRowMajorKeyColumns<Comparator>,
                        RowMajorBlockSorter<Comparator>,
-                       BlockSorter<Comparator>>;
+                       BlockSorter<Comparator> >;
+#else
+template <typename Comparator>
+using BlockSorterFor =
+    std::conditional_t<rowMajorSort::hasRowMajorKeyColumns<Comparator>,
+                       RowMajorInPlaceBlockSorter<Comparator>,
+                       BlockSorter<Comparator> >;
+#endif
 
 }  // namespace ad_utility
 

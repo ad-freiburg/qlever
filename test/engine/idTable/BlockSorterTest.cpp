@@ -114,10 +114,20 @@ void expectSortedPermutation(
 // comparators with row-major key columns, and which of the optional hooks of
 // `CompressedExternalIdTableBase` the two block sorters have.
 TEST(BlockSorter, blockSorterForAndHooks) {
+#if defined(QLEVER_SORTER_KEY_ROWS)
   static_assert(std::is_same_v<BlockSorterFor<SortByOSP>,
                                RowMajorBlockSorter<SortByOSP>>);
   static_assert(std::is_same_v<BlockSorterFor<SortByPSONoGraphColumn>,
                                RowMajorBlockSorter<SortByPSONoGraphColumn>>);
+#elif !defined(QLEVER_SORTER_COLUMN_MAJOR)
+  static_assert(
+      std::is_same_v<BlockSorterFor<SortByOSP>,
+                     ad_utility::RowMajorInPlaceBlockSorter<SortByOSP>>);
+  static_assert(
+      std::is_same_v<
+          BlockSorterFor<SortByPSONoGraphColumn>,
+          ad_utility::RowMajorInPlaceBlockSorter<SortByPSONoGraphColumn>>);
+#endif
   static_assert(
       std::is_same_v<BlockSorterFor<SortText>, BlockSorter<SortText>>);
   static_assert(

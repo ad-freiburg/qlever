@@ -54,10 +54,13 @@ namespace ad_utility {
 // resulting blocks, and the blocks contain the rows of concurrent pushes in an
 // arbitrary order. Only use this for inputs that are sorted (or otherwise
 // reordered) afterwards anyway.
-template <size_t NumStaticCols>
+template <size_t NumStaticCols, typename BlockT = IdTableStatic<NumStaticCols>>
 class AsyncIdTablePusher {
  public:
-  using Block = IdTableStatic<NumStaticCols>;
+  // The type of the blocks: an `IdTableStatic`, or any other type with the
+  // subset of its interface that is used here, and with a `rowWriter()`
+  // (see `RowMajorBlock`).
+  using Block = BlockT;
   // Receive a complete block. It is called on the strand of this class, so the
   // calls never overlap, but a call delays all the pushes that wait for the
   // next block, so it should be cheap or hand its work off. A sink that
@@ -80,7 +83,32 @@ class AsyncIdTablePusher {
  private:
   using Allocator = typename Block::Allocator;
   // The spans of the columns of a `Block`, see `IdTable::getColumns`.
-  using Columns = decltype(std::declval<Block&>().getColumns());
+  // Whether the rows are copied into the block via its `rowWriter()` (see
+  // `RowMajorBlock`) and not via its columns.
+  template <typename B, typename = void>
+  struct HasRowWriter : std::false_type {};
+  template <typename B>
+  struct HasRowWriter<B, std::void_t<decltype(std::declval<B&>().rowWriter())>>
+      : std::true_type {};
+  static constexpr bool usesRowWriter = HasRowWriter<Block>::value;
+  // The target of the copies into the block, which stays valid while the size
+  // of the block changes within its reserved capacity.
+  static auto makeCopyTarget(Block& block) {
+    if constexpr (usesRowWriter) {
+      return block.rowWriter();
+    } else {
+      return block.getColumns();
+    }
+  }
+  using Columns = decltype(makeCopyTarget(std::declval<Block&>()));
+  // Return an empty block that is like the `block`.
+  static Block makeEmptyLike(const Block& block) {
+    if constexpr (usesRowWriter) {
+      return block.makeEmptyLike();
+    } else {
+      return Block{block.numColumns(), block.getAllocator()};
+    }
+  }
 
   // The state of a single `asyncPushBlock` that is in flight.
   struct PushOperation {
@@ -161,6 +189,21 @@ class AsyncIdTablePusher {
 
   // Terminate the program if an `asyncPushBlock` is still in flight, because
   // it would then access this destroyed object.
+  // The same, but the blocks are like the (empty) `prototype`.
+  template <typename SinkFunction>
+  AsyncIdTablePusher(ql::any_io_executor executor, size_t blocksize,
+                     Block prototype, SinkFunction sink)
+      : executor_{std::move(executor)},
+        strand_{boost::asio::make_strand(executor_)},
+        numColumns_{prototype.numColumns()},
+        blocksize_{blocksize},
+        allocator_{prototype.getAllocator()},
+        sink_{wrapSink(std::move(sink))},
+        block_{std::move(prototype)} {
+    AD_CONTRACT_CHECK(blocksize_ > 0);
+    AD_CONTRACT_CHECK(block_.empty());
+  }
+
   ~AsyncIdTablePusher() {
     ad_utility::terminateIfThrows(
         [this]() { checkNoOperationInFlight(); },
@@ -240,7 +283,7 @@ class AsyncIdTablePusher {
                          waitingForNextBlock_.empty());
     pushedSinceFinish_.store(false, std::memory_order_relaxed);
     exception_ = nullptr;
-    Block result{numColumns_, allocator_};
+    Block result = makeEmptyLike(block_);
     std::swap(result, block_);
     numRowsReserved_ = 0;
     return result;
@@ -321,7 +364,7 @@ class AsyncIdTablePusher {
     // the strand, so that it runs concurrently with the copies of the other
     // pushes.
     boost::asio::post(executor_, [this, operation = std::move(operation),
-                                  targetColumns = block_.getColumns(),
+                                  targetColumns = makeCopyTarget(block_),
                                   targetRow, numToPush]() mutable {
       copyColumnsOnExecutor(*operation, targetColumns, targetRow, numToPush);
       boost::asio::dispatch(strand_, [this, operation = std::move(operation),
@@ -373,6 +416,18 @@ class AsyncIdTablePusher {
                              const Columns& targetColumns, size_t targetRow,
                              size_t numToPush) const {
     const size_t beginRow = operation.numPushed_;
+    if constexpr (usesRowWriter) {
+      targetColumns.copyRows(*operation.table_, beginRow, numToPush, targetRow);
+    } else {
+      copyColumns(operation, targetColumns, beginRow, targetRow, numToPush);
+    }
+  }
+
+  // The implementation of `copyColumnsOnExecutor` for a column-major block.
+  template <typename TargetColumns>
+  void copyColumns(const PushOperation& operation,
+                   const TargetColumns& targetColumns, size_t beginRow,
+                   size_t targetRow, size_t numToPush) const {
     for (size_t col = 0; col < numColumns_; ++col) {
       auto source =
           operation.table_->getColumn(col).subspan(beginRow, numToPush);
@@ -420,7 +475,7 @@ class AsyncIdTablePusher {
     }
     // The early return above guarantees that no copy into `block_` is running
     // anymore, so it may be swapped out.
-    Block complete{numColumns_, allocator_};
+    Block complete = makeEmptyLike(block_);
     std::swap(complete, block_);
     numRowsReserved_ = 0;
     std::optional<Block> recycled;
