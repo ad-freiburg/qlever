@@ -970,13 +970,13 @@ TEST(Union, columnContainsOnlyKnowledgeGraphNodes) {
 
 // _____________________________________________________________________________
 TEST(Union, columnContainsOnlyActiveGraphs) {
-  using Var = Variable;
   using ad_utility::triple_component::Iri;
   auto* qec = ad_utility::testing::getQec();
+
   auto values = ad_utility::makeExecutionTree<ValuesForTesting>(
       qec, makeIdTableFromVector({{0, 1}}),
       std::vector<std::optional<Variable>>{Variable{"?a"}, Variable{"?b"}});
-  auto valuesG = ad_utility::makeExecutionTree<ValuesForTesting>(
+  auto valuesWithG = ad_utility::makeExecutionTree<ValuesForTesting>(
       qec, makeIdTableFromVector({{0, 1}}),
       std::vector<std::optional<Variable>>{Variable{"?a"}, Variable{"?g"}});
   auto scan = ad_utility::makeExecutionTree<IndexScan>(
@@ -987,58 +987,56 @@ TEST(Union, columnContainsOnlyActiveGraphs) {
           Variable{"?c"},
           {std::pair{ADDITIONAL_COLUMN_GRAPH_ID, Variable{"?g"}}}});
 
+  auto testWithTrees =
+      [qec](std::shared_ptr<QueryExecutionTree> left,
+            std::shared_ptr<QueryExecutionTree> right, std::optional<bool> a,
+            std::optional<bool> b, std::optional<bool> c, std::optional<bool> g,
+            ad_utility::source_location location = AD_CURRENT_SOURCE_LOC()) {
+        auto trace = generateLocationTrace(location);
+
+        Union unionOp{qec, left, right};
+
+        // std::nullopt means "not part of the result, so the call must throw".
+        auto check = [&](const Variable& var, std::optional<bool> expected) {
+          SCOPED_TRACE(var.name());
+          if (!expected.has_value()) {
+            EXPECT_THROW(unionOp.columnContainsOnlyActiveGraphs(var),
+                         ad_utility::Exception);
+          } else {
+            EXPECT_EQ(unionOp.columnContainsOnlyActiveGraphs(var), *expected);
+          }
+        };
+        check(Variable{"?a"}, a);
+        check(Variable{"?b"}, b);
+        check(Variable{"?c"}, c);
+        check(Variable{"?g"}, g);
+        EXPECT_THROW(
+            unionOp.columnContainsOnlyActiveGraphs(Variable{"?notExisting"}),
+            ad_utility::Exception);
+      };
+
   // Neither child has a column that is guaranteed to contain active graphs.
-  Union union1{qec, values, values};
-  EXPECT_FALSE(union1.columnContainsOnlyActiveGraphs(Var{"?a"}));
-  EXPECT_FALSE(union1.columnContainsOnlyActiveGraphs(Var{"?b"}));
-  EXPECT_THROW(union1.columnContainsOnlyActiveGraphs(Var{"?notExisting"}),
-               ad_utility::Exception);
+  testWithTrees(values, values, false, false, std::nullopt, std::nullopt);
 
   // Both children have `?g` and guarantee that it only contains active graphs,
   // so the union does as well. `?a` and `?c` are subject and object columns.
-  Union union2{qec, scan, scan};
-  EXPECT_FALSE(union2.columnContainsOnlyActiveGraphs(Var{"?a"}));
-  EXPECT_FALSE(union2.columnContainsOnlyActiveGraphs(Var{"?c"}));
-  EXPECT_TRUE(union2.columnContainsOnlyActiveGraphs(Var{"?g"}));
-  EXPECT_THROW(union2.columnContainsOnlyActiveGraphs(Var{"?notExisting"}),
-               ad_utility::Exception);
+  testWithTrees(scan, scan, false, std::nullopt, false, true);
 
   // `?g` only occurs in the scan, so it is UNDEF for the rows of `values`.
-  Union union3{qec, scan, values};
-  EXPECT_FALSE(union3.columnContainsOnlyActiveGraphs(Var{"?a"}));
-  EXPECT_FALSE(union3.columnContainsOnlyActiveGraphs(Var{"?b"}));
-  EXPECT_FALSE(union3.columnContainsOnlyActiveGraphs(Var{"?c"}));
-  EXPECT_FALSE(union3.columnContainsOnlyActiveGraphs(Var{"?g"}));
-  EXPECT_THROW(union3.columnContainsOnlyActiveGraphs(Var{"?notExisting"}),
-               ad_utility::Exception);
+  testWithTrees(scan, values, false, false, false, false);
 
   // The same with the order of the children swapped.
-  Union union4{qec, values, scan};
-  EXPECT_FALSE(union4.columnContainsOnlyActiveGraphs(Var{"?a"}));
-  EXPECT_FALSE(union4.columnContainsOnlyActiveGraphs(Var{"?b"}));
-  EXPECT_FALSE(union4.columnContainsOnlyActiveGraphs(Var{"?c"}));
-  EXPECT_FALSE(union4.columnContainsOnlyActiveGraphs(Var{"?g"}));
-  EXPECT_THROW(union4.columnContainsOnlyActiveGraphs(Var{"?notExisting"}),
-               ad_utility::Exception);
+  testWithTrees(values, scan, false, false, false, false);
 
   // Both children have `?g`, so it is always defined, but only the scan
-  // guarantees that its values are active graphs. The rows of `valuesG` could
-  // contain arbitrary values, as in `{ ?s <p> ?o } UNION { VALUES ?g { <x> }
+  // guarantees that its values are active graphs. The rows of `valuesWithG`
+  // could contain arbitrary values, as in `{ ?s <p> ?o } UNION { VALUES ?g {
+  // <x> }
   // }`.
-  Union union5{qec, scan, valuesG};
-  EXPECT_FALSE(union5.columnContainsOnlyActiveGraphs(Var{"?a"}));
-  EXPECT_FALSE(union5.columnContainsOnlyActiveGraphs(Var{"?c"}));
-  EXPECT_FALSE(union5.columnContainsOnlyActiveGraphs(Var{"?g"}));
-  EXPECT_THROW(union5.columnContainsOnlyActiveGraphs(Var{"?notExisting"}),
-               ad_utility::Exception);
+  testWithTrees(scan, valuesWithG, false, std::nullopt, false, false);
 
   // The same with the order of the children swapped.
-  Union union6{qec, valuesG, scan};
-  EXPECT_FALSE(union6.columnContainsOnlyActiveGraphs(Var{"?a"}));
-  EXPECT_FALSE(union6.columnContainsOnlyActiveGraphs(Var{"?c"}));
-  EXPECT_FALSE(union6.columnContainsOnlyActiveGraphs(Var{"?g"}));
-  EXPECT_THROW(union6.columnContainsOnlyActiveGraphs(Var{"?notExisting"}),
-               ad_utility::Exception);
+  testWithTrees(valuesWithG, scan, false, std::nullopt, false, false);
 }
 
 // _____________________________________________________________________________
