@@ -1,7 +1,13 @@
-// Copyright 2025, University of Freiburg,
-// Chair of Algorithms and Data Structures
-// Authors: Hannah Bast <bast@cs.uni-freiburg.de>,
-//          Christoph Ullinger <ullingec@cs.uni-freiburg.de>
+// Copyright 2025 - 2026 The QLever Authors, in particular:
+//
+// 2025 - 2026 Hannah Bast <bast@cs.uni-freiburg.de>, UFR
+// 2025 - 2026 Christoph Ullinger <ullingec@cs.uni-freiburg.de>, UFR
+// 2026 Yannik Schnell github@yarox-1, UFR
+//
+// UFR = University of Freiburg, Chair of Algorithms and Data Structures
+//
+// You may not use this file except in compliance with the Apache 2.0 License,
+// which can be found in the `LICENSE` file at the root of the QLever project.
 
 #ifndef QLEVER_SRC_RDFTYPES_GEOSPARQLHELPERS_H
 #define QLEVER_SRC_RDFTYPES_GEOSPARQLHELPERS_H
@@ -68,8 +74,13 @@ static constexpr double invalidCoordinate =
 // TODO: Make the SPARQL expressions work for function pointers or
 // std::function.
 
-// Extract coordinates from a well-known text literal.
-std::pair<double, double> parseWktPoint(const std::string_view point);
+// Parse a single WKT point and return a pair of longitude and latitude, or a
+// pair of `invalidCoordinate` if `point` is not a WKT point in `defaultCrs`
+// (CRS84, with or without the IRI).
+//
+// NOTE: `point` may be enclosed in the quotes of a literal, they are skipped.
+// This way, the string of a `Literal` can be passed without copying it.
+std::pair<double, double> parseWktPoint(const std::string& point);
 
 // Calculate geographic distance between points in kilometers using s2geometry.
 double wktDistImpl(GeoPoint point1, GeoPoint point2);
