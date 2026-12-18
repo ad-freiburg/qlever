@@ -12,6 +12,7 @@
 #include <string>
 
 #include "backports/StartsWithAndEndsWith.h"
+#include "backports/memory.h"
 #include "backports/shift.h"
 #include "util/Exception.h"
 #include "util/StringUtils.h"
@@ -37,6 +38,12 @@ static void appendUtf8CodepointFromHexadecimalCharacters(std::string_view hex,
   auto result =
       std::from_chars(hex.data(), hex.data() + hex.size(), codepoint, 16);
   AD_CORRECTNESS_CHECK(result.ec == std::errc{});
+  if (!ad_utility::isUnicodeScalarValue(codepoint)) {
+    throw InvalidNumericEscapeException{absl::StrCat(
+        "The numeric escape sequence for U+", hex,
+        " is invalid: UTF-16 surrogates (U+D800 to U+DFFF) and values above "
+        "U+10FFFF are not allowed")};
+  }
   ad_utility::utf8EncodeCodepoint(codepoint, out);
 }
 
@@ -93,12 +100,12 @@ void unescapeStringAndNumericEscapes(std::string_view input,
                                                    size_t length) {
     if constexpr (!acceptOnlyBackslashAndNewline) {
       AD_CONTRACT_CHECK(iterator + length <= endIterator);
-      // Use `&*iterator` to obtain a raw pointer rather than passing the
+      // Use `ql::to_address` to obtain a raw pointer rather than passing the
       // iterator directly: newer libc++ wraps the string-view iterator in
       // `__wrap_iter` and no longer converts it implicitly to `const char*`.
-      // `length` is always positive here, so dereferencing is safe.
+      // `length` is always positive here, so the iterator is dereferenceable.
       appendUtf8CodepointFromHexadecimalCharacters(
-          std::string_view(&*iterator, length), output);
+          std::string_view(ql::to_address(iterator), length), output);
     } else {
       (void)output;
       (void)endIterator;

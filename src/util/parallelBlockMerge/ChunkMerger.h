@@ -11,6 +11,7 @@
 #define QLEVER_SRC_UTIL_PARALLELBLOCKMERGE_CHUNKMERGER_H
 
 #include <cstddef>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <utility>
@@ -22,8 +23,8 @@
 #include "util/Exception.h"
 #include "util/Forward.h"
 #include "util/Iterators.h"
-#include "util/MemorySize/MemorySize.h"
 #include "util/NoCopyNoMove.h"
+#include "util/memorySize/MemorySize.h"
 #include "util/parallelBlockMerge/MergeHelpers.h"
 #include "util/parallelBlockMerge/MergeOptions.h"
 #include "util/parallelBlockMerge/RunsInputPolicy.h"
@@ -85,9 +86,9 @@ struct MergeState {
 // If `moveElements` is `true`, then the elements are moved out of the input
 // blocks into the output blocks.
 CPP_template(bool moveElements, typename Input, typename Comparator)(
-    requires InputConcept<Input>) class ChunkMerger
-    : public ad_utility::InputRangeFromGet<OutputBlockT<Input>>,
-      public ad_utility::NoCopyNoMove {
+            requires InputConcept<Input>)
+class ChunkMerger : public ad_utility::InputRangeFromGet<OutputBlockT<Input>>,
+                    public ad_utility::NoCopyNoMove {
  public:
   using Block = typename Input::Block;
   using OutputBlock = OutputBlockT<Input>;
@@ -144,6 +145,17 @@ CPP_template(bool moveElements, typename Input, typename Comparator)(
     AD_CONTRACT_CHECK(chunkIdx_ < state_->chunkBoundaries_.size());
   }
 
+  // If the number of elements per output block is bounded, reserve the memory
+  // of a complete output block up front via `input.reserveBlock`, so that the
+  // block doesn't grow in several steps.
+  static void reserveBlockIfPossible(const Input& input, OutputBlock& block,
+                                     const MergeOptions& options) {
+    size_t maxNumElements = options.outputBlockSize.maxNumElements();
+    if (maxNumElements != std::numeric_limits<size_t>::max()) {
+      input.reserveBlock(block, maxNumElements);
+    }
+  }
+
   // Return the next output block, or `std::nullopt` if the chunk is exhausted
   // (the `ChunkMerger` is itself a lazy range of the output blocks of its
   // chunk). The returned block is never empty, because an `OutputBlockSize` is
@@ -156,6 +168,7 @@ CPP_template(bool moveElements, typename Input, typename Comparator)(
     }
     const Input& input = state_->input_;
     auto block = input.makeEmptyBlock();
+    reserveBlockIfPossible(input, block, state_->options_);
     size_t numElements = 0;
     MemorySize memory = MemorySize::bytes(0);
     auto comparator = heapComparator();

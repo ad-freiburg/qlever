@@ -7,7 +7,6 @@
 // You may not use this file except in compliance with the Apache 2.0 License,
 // which can be found in the `LICENSE` file at the root of the QLever project.
 
-#include <absl/cleanup/cleanup.h>
 #include <absl/strings/match.h>
 #include <absl/strings/str_cat.h>
 #include <absl/strings/str_replace.h>
@@ -36,11 +35,11 @@
 #include "libqlever/NamedCacheSecondaryVocabRewriter.h"
 #include "libqlever/NamedCachedQueryBlobManager.h"
 #include "libqlever/Qlever.h"
-#include "util/CompressionUsingZstd/ZstdWrapper.h"
 #include "util/Exception.h"
 #include "util/File.h"
-#include "util/Serializer/ByteBufferSerializer.h"
+#include "util/compressionUsingZstd/ZstdWrapper.h"
 #include "util/json.h"
+#include "util/serializer/ByteBufferSerializer.h"
 
 using namespace qlever;
 using namespace testing;
@@ -51,6 +50,15 @@ namespace {
 using Manager = NamedCachedQueryBlobManager;
 using ErrorType = Manager::BlobErrorType;
 using ad_utility::VocabularyType;
+using ad_utility::testing::decompressOrFail;
+
+// Build an index via `ad_utility::testing::buildTestIndex` with the
+// `InMemoryUncompressed` vocabulary, which the serialization of blobs currently
+// requires (see the comment there).
+const auto buildTestIndex = [](std::string_view turtleContents) {
+  return ad_utility::testing::buildTestIndex(
+      turtleContents, VocabularyType::InMemoryUncompressed);
+};
 
 // A `ql::pmr::memory_resource` that counts the allocations routed through it,
 // used to verify that a caller-provided allocator is actually used for the
@@ -141,19 +149,6 @@ auto isNotDecompressible() {
       blobErrorWith(ErrorType::notDecompressible, "was not written by"));
 }
 
-// Return the decompressed `compressedBlob`, and fail the test if it cannot be
-// decompressed.
-std::vector<char, Manager::BlobAllocator> decompressOrFail(
-    ql::span<const char> compressedBlob,
-    ql::pmr::polymorphic_allocator<char> allocator = {}) {
-  auto result = Manager::tryToDecompressBlob(compressedBlob, allocator);
-  if (const auto* error = std::get_if<Manager::BlobError>(&result)) {
-    ADD_FAILURE() << error->message_;
-    return std::vector<char, Manager::BlobAllocator>{};
-  }
-  return std::get<std::vector<char, Manager::BlobAllocator>>(std::move(result));
-}
-
 // Return a validly ZSTD-compressed blob with a valid header, followed by an
 // index metadata JSON whose index format version is incompatible with the
 // current version of QLever, and nothing else.
@@ -166,37 +161,6 @@ std::vector<char> compressedBlobWithIncompatibleIndexFormat() {
   writer << metadata.dump();
   auto data = std::move(writer).data();
   return Manager::compressBlob(ql::span<const char>{data});
-}
-
-// Write the `turtleContents` to a turtle file, build an index from it with the
-// given vocabulary `type`, and return the corresponding `IndexBuilderConfig`.
-// The basename of the index is derived from the name of the currently running
-// test, so that concurrently running tests do not interfere with each other.
-// The turtle input file is deleted again immediately after the index was built.
-//
-// NOTE: The default vocabulary type is the in-memory, uncompressed one,
-// because `serializeVocabAndNamedCacheToCompressedBlob` currently requires it
-// unless vocabulary entries are excluded (see
-// `Vocabulary::writeAsZeroCopyBlob`).
-IndexBuilderConfig buildTestIndex(
-    std::string_view turtleContents,
-    VocabularyType type = VocabularyType::InMemoryUncompressed) {
-  std::string basename = gtestCurrentTestName();
-  std::string sourceFilename = absl::StrCat(basename, ".ttl");
-  {
-    auto ofs = ad_utility::makeOfstream(sourceFilename);
-    ofs << turtleContents;
-  }
-  absl::Cleanup cleanup = [&sourceFilename] {
-    ad_utility::deleteFile(sourceFilename);
-  };
-  IndexBuilderConfig config;
-  config.inputFiles_.push_back(
-      {sourceFilename, Filetype::Turtle, std::nullopt});
-  config.baseName_ = std::move(basename);
-  config.vocabType_ = type;
-  EXPECT_NO_THROW(Qlever::buildIndex(config));
-  return config;
 }
 
 // The turtle data used by the tests for the filtered vocabulary export below:
@@ -294,11 +258,7 @@ std::vector<std::vector<Id>> columnsOfPinnedResult(const Qlever& qlever,
                                                    const std::string& name) {
   auto view = ExplicitIdTableOperation::viewOf(
       qlever.namedResultCache().get(name)->result_);
-  std::vector<std::vector<Id>> columns;
-  for (const auto& column : view.getColumns()) {
-    columns.emplace_back(column.begin(), column.end());
-  }
-  return columns;
+  return ::ranges::to<std::vector<std::vector<Id>>>(view.getColumns());
 }
 
 // Return the result (as TSV) of the query that selects the `variables` (for
@@ -461,6 +421,73 @@ TEST(NamedCachedQueryBlobManager, compressAndDecompressBlob) {
 
     auto roundTripped = decompressOrFail(compressed);
     EXPECT_THAT(roundTripped, ::testing::ElementsAreArray(original));
+  }
+}
+
+// Test that the compression level is honored by `compressBlob` and by
+// `serialize`, and that a blob can be loaded regardless of its level.
+TEST(NamedCachedQueryBlobManager, compressionLevel) {
+  // Compressible data that is not trivially compressible, so that the levels
+  // make a difference.
+  std::string original;
+  for (size_t i = 0; i < 20'000; ++i) {
+    absl::StrAppend(&original, "<entry", i % 1'000, "> \"literal ", i * 7,
+                    "\" .\n");
+  }
+
+  // Return `original` compressed with the given `level`, and check that it
+  // decompresses to `original` again.
+  auto compressWithLevel = [&original](int level) {
+    auto compressed =
+        Manager::compressBlob(ql::span<const char>{original}, level);
+    EXPECT_THAT(decompressOrFail(compressed),
+                ::testing::ElementsAreArray(original));
+    // The blob is exactly the ZSTD frame of the given level.
+    EXPECT_EQ(compressed,
+              ZstdWrapper::compress(original.data(), original.size(), level));
+    return compressed;
+  };
+
+  // The level makes a difference, and the level of `compressBlob` defaults to
+  // `defaultBlobCompressionLevel`.
+  auto fast = compressWithLevel(-50);
+  auto defaultLevel = compressWithLevel(defaultBlobCompressionLevel);
+  auto strong = compressWithLevel(19);
+  EXPECT_EQ(Manager::compressBlob(ql::span<const char>{original}),
+            defaultLevel);
+  EXPECT_GT(fast.size(), defaultLevel.size());
+  // A higher level does not necessarily give a smaller result (e.g. with
+  // ZSTD 1.4.8, level 19 is larger than level 1 for this input), so only check
+  // that the level makes a difference.
+  EXPECT_NE(strong, defaultLevel);
+
+  // An index with one pinned result, and a function that serializes it with
+  // the given `level`.
+  IndexBuilderConfig config =
+      buildTestIndex("<s> <p> \"a literal\" . <s> <p> \"another literal\" .");
+  Qlever source{EngineConfig{config}};
+  source.queryAndPinResultWithName("pin", "SELECT ?o WHERE { <s> <p> ?o }");
+  auto serialize = [&source](int level) {
+    BlobSerializationConfig serializationConfig;
+    serializationConfig.compressionLevel_ = level;
+    return source.serializeVocabAndNamedCacheToCompressedBlob(
+        serializationConfig);
+  };
+
+  // The level of `serialize` defaults to `defaultBlobCompressionLevel`.
+  auto defaultBlob = source.serializeVocabAndNamedCacheToCompressedBlob();
+  EXPECT_EQ(serialize(defaultBlobCompressionLevel), defaultBlob);
+
+  // Blobs of all levels have the same decompressed content and can be loaded.
+  for (int level : {-50, 1, 19}) {
+    auto blob = serialize(level);
+    EXPECT_EQ(decompressOrFail(blob), decompressOrFail(defaultBlob));
+    Qlever target{EngineConfig{}, /*skipLoading=*/true};
+    target.deserializeVocabAndNamedCacheFromCompressedBlob(blob);
+    EXPECT_EQ(target.query("SELECT ?o WHERE { SERVICE "
+                           "ql:cached-result-with-name-pin {}} ORDER BY ?o",
+                           ad_utility::MediaType::tsv),
+              "?o\n\"a literal\"\n\"another literal\"\n");
   }
 }
 
@@ -662,17 +689,12 @@ TEST(NamedCachedQueryBlobManager, combinedBlob) {
   EXPECT_EQ(res, "?s\t?o\n<combinedBlobSubject>\t\"combined blob literal\"\n");
 
   // Permutations are not part of the blob, so a query that needs them (i.e.
-  // any query with actual triples) is unsupported on a blob-only instance and
-  // throws.
-  //
-  // NOTE: The exception thrown in this case (no index loaded, but the query
-  // requires one) is currently an internal `AD_CORRECTNESS_CHECK` (an
-  // `ad_utility::Exception`) rather than a user-facing error message. We accept
-  // this for now, as turning it into a graceful error would require changes to
-  // a lot of code paths.
-  EXPECT_THROW(target.query("SELECT ?s WHERE { ?s <combinedBlobPredicate> ?o }",
-                            ad_utility::MediaType::tsv),
-               ad_utility::Exception);
+  // any query with actual triples) fails with a readable error.
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      target.query("SELECT ?s WHERE { ?s <combinedBlobPredicate> ?o }",
+                   ad_utility::MediaType::tsv),
+      HasSubstr("This query requires the permutation PSO, which was not "
+                "loaded"));
 
   // Loading a second blob on the same instance must throw.
   AD_EXPECT_THROW_WITH_MESSAGE(
@@ -759,7 +781,8 @@ TEST(NamedCachedQueryBlobManager, tryToDeserializeReportsFailureDetails) {
         compressedBlob);
     EXPECT_THAT(error, isBlobError(expectedType));
     std::string message = error.has_value() ? error.value().message_ : "";
-    EXPECT_THAT(logStream.str(), HasSubstr(message));
+    EXPECT_THAT(logStream.str(), ifLogLevelIsCompiledIn<LogLevel::Enum::ERROR>(
+                                     HasSubstr(message)));
     AD_EXPECT_THROW_WITH_MESSAGE(
         target.deserializeVocabAndNamedCacheFromCompressedBlob(compressedBlob),
         HasSubstr(message));
@@ -930,7 +953,8 @@ class BlobFilterTest
 // strings, the excluded ones to `placeholderForMissingVocabIndex`.
 TEST_P(BlobFilterTest, blobWithExcludedVocabularyEntries) {
   const auto& [sourceType, expectedBlobType] = GetParam();
-  auto sourceConfig = buildTestIndex(filterTestData, sourceType);
+  auto sourceConfig =
+      ad_utility::testing::buildTestIndex(filterTestData, sourceType);
   auto [compressedBlob, droppedSubjectIndex, droppedObjectIndex,
         keptSubjectIndex] = serializeFilterTestBlob(sourceConfig);
 
@@ -1016,8 +1040,8 @@ TEST(NamedCachedQueryBlobManager, blobWithRegexesThatMatchNothing) {
 // descriptive message if the source vocabulary is a geo-split vocabulary (whose
 // marker-encoded indices cannot be represented by a vocabulary with holes).
 TEST(NamedCachedQueryBlobManager, blobWithExcludedEntriesRejectsGeoSplitVocab) {
-  auto sourceConfig =
-      buildTestIndex(filterTestData, VocabularyType::OnDiskCompressedGeoSplit);
+  auto sourceConfig = ad_utility::testing::buildTestIndex(
+      filterTestData, VocabularyType::OnDiskCompressedGeoSplit);
 
   Qlever source{EngineConfig{sourceConfig}};
   source.queryAndPinResultWithName(std::string{filterPinName},
@@ -1975,7 +1999,8 @@ TEST(NamedCachedQueryBlobManager, blobEntriesAreInCanonicalOrder) {
     auto trace = generateLocationTrace(loc);
     auto entry = qlever.namedResultCache().get(name);
     ASSERT_NE(entry, nullptr) << name;
-    EXPECT_EQ(entry->resultSortedOn_, sortedOn) << name;
+    EXPECT_THAT(entry->resultSortedOn_, ::testing::ElementsAreArray(sortedOn))
+        << name;
     EXPECT_TRUE(canonicalRowOrder::isInCanonicalOrder(
         ExplicitIdTableOperation::viewOf(entry->result_),
         entry->resultSortedOn_))

@@ -7,6 +7,7 @@
 #include <gtest/gtest.h>
 
 #include <iostream>
+#include <limits>
 #include <typeindex>
 #include <utility>
 
@@ -16,6 +17,7 @@
 #include "../util/ParsedQueryTestHelpers.h"
 #include "../util/RuntimeParametersTestHelpers.h"
 #include "../util/TripleComponentTestHelpers.h"
+#include "../util/VariableToColumnMapTestHelpers.h"
 #include "SparqlAntlrParserTestHelpers.h"
 #include "backports/type_traits.h"
 #include "global/RuntimeParameters.h"
@@ -56,10 +58,23 @@ TEST(SparqlParser, NumericLiterals) {
   expectNumericLiteral(".234e4", m::NumericLiteralDouble(2340.0));
   expectNumericLiteral("+.0123E-3", m::NumericLiteralDouble(0.0000123));
   expectNumericLiteral("-.5123E12", m::NumericLiteralDouble(-512300000000.0));
+  // The text of the literal is kept as it was written.
+  using NumericLiteral = SparqlQleverVisitor::NumericLiteral;
+  expectNumericLiteral(
+      "4.2E1", ::testing::AllOf(m::NumericLiteralDouble(42.0),
+                                AD_FIELD(NumericLiteral, text_, "4.2E1")));
+  expectNumericLiteral(
+      "-1.0", ::testing::AllOf(m::NumericLiteralDouble(-1.0),
+                               AD_FIELD(NumericLiteral, text_, "-1.0")));
   expectNumericLiteralFails("1000000000000000000000000000000000000");
   expectNumericLiteralFails("-99999999999999999999");
-  expectNumericLiteralFails("12E400");
   expectNumericLiteralFails("-4.2E550");
+  // The error message names the literal and the reason from the Turtle parser.
+  expectNumericLiteralFails(
+      "12E400", ::testing::HasSubstr(
+                    "Could not parse numeric literal \"12E400\": Parse error "
+                    "at byte position 6: Value 12E400 could not be parsed as a "
+                    "floating point value"));
 }
 
 // _____________________________________________________________________________
@@ -81,6 +96,7 @@ TEST(SparqlParser, Prefix) {
   {
     static ad_utility::BlankNodeManager blankNodeManager;
     ParserAndVisitor p{&blankNodeManager, encodedIriManager(),
+                       ad_utility::testing::makeAllocator(),
                        "PREFIX wd: <www.wikidata.org/>"};
     auto defaultPrefixes = p.visitor_.prefixMap();
     ASSERT_EQ(defaultPrefixes.size(), 0);
@@ -116,19 +132,18 @@ TEST(SparqlExpressionParser, First) {
   EXPECT_EQ(resultofParse.remainingText_.length(), 6);
   auto resultAsExpression = std::move(resultofParse.resultOfParse_);
 
-  VariableToColumnMap map;
+  auto map = makeVariableToColumnMap();
   ad_utility::AllocatorWithLimit<Id> alloc{
       ad_utility::testing::makeAllocator()};
   IdTable table{alloc};
-  LocalVocab localVocab;
+  LocalVocab localVocab{ad_utility::testing::makeAllocator()};
   sparqlExpression::EvaluationContext input{
       *ad_utility::testing::getQec(),
       map,
       table.asStaticView<0>(),
       alloc,
       localVocab,
-      std::make_shared<ad_utility::CancellationHandle<>>(),
-      sparqlExpression::EvaluationContext::TimePoint::max()};
+      std::make_shared<ad_utility::CancellationHandle<>>()};
   auto result = resultAsExpression->evaluate(&input);
   AD_CONTRACT_CHECK(std::holds_alternative<Id>(result));
   ASSERT_EQ(std::get<Id>(result).getDatatype(), Datatype::Int);
@@ -165,6 +180,12 @@ TEST(SparqlParser, ComplexConstructTemplate) {
 TEST(SparqlParser, GraphTerm) {
   auto expectGraphTerm = ExpectCompleteParse<&Parser::graphTerm>{};
   expectGraphTerm("1337", m::Literal("1337"));
+  // Numeric literals are kept as they were written, because they are later
+  // parsed by the Turtle parser (`1.0` is a `double`, not the integer `1`).
+  expectGraphTerm("1.0", m::Literal("1.0"));
+  expectGraphTerm("4.2E1", m::Literal("4.2E1"));
+  expectGraphTerm("-.5", m::Literal("-.5"));
+  expectGraphTerm("3.14159265358979", m::Literal("3.14159265358979"));
   expectGraphTerm("true", m::Literal("true"));
   expectGraphTerm("[]", m::InternalVariable("0"));
   auto expectGraphTermConstruct =
@@ -176,6 +197,145 @@ TEST(SparqlParser, GraphTerm) {
   }
   expectGraphTerm("\"abc\"", m::Literal("\"abc\""));
   expectGraphTerm("()", m::Iri(nil));
+}
+
+// Test that the grammar accepts the triple-term syntax `<<( s p o )>>` of
+// SPARQL 1.2, including nested triple terms in the subject and the object.
+// The parser is invoked without the `SparqlQleverVisitor`, which does not
+// translate triple terms yet.
+TEST(SparqlParser, RecursiveTripleTermGrammar) {
+  auto check = [](const std::string& input) {
+    SCOPED_TRACE(input);
+    sparqlParserHelpers::ParserAndVisitorBase<int> p{input};
+    auto* term = p.parser_.tripleTerm();
+    EXPECT_EQ(p.parser_.getNumberOfSyntaxErrors(), 0);
+    // The whole input must be consumed. (`antlr4::Token::EOF` cannot be
+    // named here, `EOF` is a macro.)
+    EXPECT_EQ(p.parser_.getCurrentToken()->getType(),
+              std::numeric_limits<size_t>::max());
+    return term != nullptr;
+  };
+  for (const std::string input :
+       {"<<(?subject <predicate> <object>)>>", "<<( <s> a ?o )>>",
+        "<<( _:s ?predicate [] )>>", "<<( \"subject\" <p> \"object\"@en )>>",
+        "<<( 1 <p> true )>>", "<<( :s :p :o )>>",
+        "<<( <<(?s <p> ?o)>> <p> ?o )>>", "<<( ?s <p> <<(?s <p> ?o)>> )>>",
+        "<<( <<(?s <p> ?o)>> ?p <<(?s <p> <<(?s a 42)>>)>> )>>"}) {
+    EXPECT_TRUE(check(input));
+  }
+
+  // Verify the recursive parse-tree structure, not just token acceptance.
+  sparqlParserHelpers::ParserAndVisitorBase<int> p{
+      "<<( <<(?s <p> ?o)>> <p> <<(?s a 42)>> )>>"};
+  auto* term = p.parser_.tripleTerm();
+  ASSERT_NE(term->tripleTermSubject()->tripleTerm(), nullptr);
+  auto* object = term->tripleTermObject()->tripleTerm();
+  ASSERT_NE(object, nullptr);
+  ASSERT_NE(object->tripleTermObject()->numericLiteral(), nullptr);
+  EXPECT_THAT(object->tripleTermObject()->numericLiteral()->getText(),
+              StrEq("42"));
+
+  // Exercise both `graphNodePath` (WHERE) and `graphNode` (CONSTRUCT) routes.
+  for (const std::string query :
+       {"SELECT * WHERE { ?s <p> <<(?s <p> <<(?s a 42)>>)>> }",
+        "SELECT * WHERE { <<(?s <p> ?o)>> <p> ?o }",
+        "CONSTRUCT { ?s <p> <<(?s <p> ?o)>> } WHERE { ?s <p> ?o }"}) {
+    SCOPED_TRACE(query);
+    sparqlParserHelpers::ParserAndVisitorBase<int> parser{query};
+    EXPECT_NO_THROW(parser.parser_.query());
+    EXPECT_EQ(parser.parser_.getCurrentToken()->getType(),
+              std::numeric_limits<size_t>::max());
+  }
+}
+
+// Test that malformed triple terms are syntax errors.
+TEST(SparqlParser, InvalidTripleTermGrammar) {
+  for (const std::string input :
+       {"<<(?s <p>)>>", "<<(?s <p> ?o ?extra)>>", "<<(?s <p> ?o)>> extra",
+        "<<(?s <p> ?o)", "<<(?s \"predicate\" ?o)>>", "<<(?s <p>/<q> ?o)>>",
+        "<<( () <p> ?o )>>", "<<(?s <p> ())>>", "<<(?s <p> [<p> ?o])>>",
+        "<<(?s <p> <<(?s <p>)>>)>>"}) {
+    SCOPED_TRACE(input);
+    sparqlParserHelpers::ParserAndVisitorBase<int> parser{
+        "SELECT * WHERE { ?s <p> " + input + " }"};
+    AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
+        parser.parser_.query(), testing::HasSubstr("Invalid SPARQL query:"),
+        InvalidSparqlQueryException);
+  }
+}
+
+// Test that a syntactically valid triple term in a `WHERE` pattern or in a
+// `CONSTRUCT` template is rejected with a `NotSupportedException`.
+TEST(SparqlParser, TripleTermTranslationNotSupported) {
+  for (const std::string input :
+       {"<<(?subject <predicate> <object>)>>", "<<( <s> a ?o )>>",
+        "<<( _:s ?p \"object\" )>>", "<<( <<(?s <p> ?o)>> <p> ?o )>>",
+        "<<( ?s <p> <<(?s <p> ?o)>> )>>"}) {
+    SCOPED_TRACE(input);
+    auto fails = testing::HasSubstr(
+        "The triple-term syntax <<( ... )>> is currently not supported by "
+        "QLever.");
+    AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(parse<&Parser::varOrTerm>(input),
+                                          fails, NotSupportedException);
+    AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
+        parse<&Parser::query>("SELECT * WHERE { ?s <p> " + input + " }"), fails,
+        NotSupportedException);
+    AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
+        parse<&Parser::query>("SELECT * WHERE { " + input + " <p> ?o }"), fails,
+        NotSupportedException);
+    AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
+        parse<&Parser::query>("CONSTRUCT { ?s <p> " + input +
+                              " } WHERE { ?s <p> ?o }"),
+        fails, NotSupportedException);
+  }
+}
+
+// Test that the SPARQL 1.2 forms for reified triples, annotations and triple
+// terms are parsed without a syntax error and then rejected by the visitor
+// with a `NotSupportedException`. The form `< < ... > >` is not valid SPARQL
+// 1.2, but accepted by our grammar (see the comment for `reifiedTriple` in
+// `SparqlAutomatic.g4`).
+TEST(SparqlParser, ReificationGrammar) {
+  for (const std::string input :
+       {"SELECT * WHERE { <<?s ?p ?o>> . }",
+        "SELECT * WHERE { << <s> a true ~ ?r >> <q>/<r> ?v }",
+        "SELECT * WHERE { ?s <q> << _:b <p> \"literal\" ~ <r> >> }",
+        "SELECT * WHERE { ?s <p> ( << ?a <b> ?c >> ) }",
+        "SELECT * WHERE { << <<?s <p> 42>> <q> <<(?a <b> ?c)>> ~ >> }",
+        "SELECT * WHERE { <<(?s <p> ?o)>> <q> << ?a <b> <<?c <d> ?e>> >> }",
+        "SELECT * WHERE { < < ?s <p> ?o > > }",
+        "SELECT * WHERE { ?s <p> ?o ~ _:r {| <q>/<r> ?v |} ~ }",
+        "SELECT * WHERE { ?s <p> ?o ; <q> ?v {| <r>/<t> ?a |} }",
+        "CONSTRUCT { <<?s <p> ?o>> } WHERE { ?s <p> ?o }",
+        "CONSTRUCT { ?s <p> <<?s <q> ?o>> } WHERE { ?s <p> ?o }",
+        "CONSTRUCT { ?s <p> ( << ?a <b> ?c >> ) } WHERE { ?s <p> ?o }",
+        "CONSTRUCT { ?s <p> ?o {| <q> ?v |} } WHERE { ?s <p> ?o }",
+        "SELECT * WHERE {} VALUES ?t { <<(<s> a <<(<a> <b> true)>>)>> }",
+        "SELECT * WHERE { BIND(<<(?s <p> <<(<a> <b> 1)>>)>> AS ?t) }"}) {
+    SCOPED_TRACE(input);
+    sparqlParserHelpers::ParserAndVisitorBase<int> parser{input};
+    ASSERT_NO_THROW(parser.parser_.query());
+    EXPECT_EQ(parser.parser_.getNumberOfSyntaxErrors(), 0);
+    AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
+        parse<&Parser::query>(input),
+        testing::HasSubstr("currently not supported by QLever"),
+        NotSupportedException);
+  }
+}
+
+// Test that malformed reification syntax is still a syntax error.
+TEST(SparqlParser, InvalidReificationGrammar) {
+  for (const std::string body :
+       {"<< ?s <p> >>", "<< ?s >>", "<< >>", "<< ?s <p> ?o ?x >>",
+        "<< ?s <p>/<q> ?o >>", "<< ?s <p> ?o >", "<< ?s <p> ?o ~ 42 >>",
+        "?s <p> ?o {| |}", "?s <p> ?o {| <q> ?v }"}) {
+    SCOPED_TRACE(body);
+    sparqlParserHelpers::ParserAndVisitorBase<int> parser{"SELECT * WHERE { " +
+                                                          body + " }"};
+    AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
+        parser.parser_.query(), testing::HasSubstr("Invalid SPARQL query:"),
+        InvalidSparqlQueryException);
+  }
 }
 
 TEST(SparqlParser, RdfCollectionSingleVar) {
@@ -423,6 +583,11 @@ TEST(SparqlParser, VarOrTermVariable) {
 
 TEST(SparqlParser, VarOrTermGraphTerm) {
   expectCompleteParse(parseVarOrTerm("()"), m::Iri(nil));
+  expectCompleteParse(parseVarOrTerm("<iri>"), m::Iri("<iri>"));
+  expectCompleteParse(parseVarOrTerm("42"), m::Literal("42"));
+  expectCompleteParse(parseVarOrTerm("true"), m::Literal("true"));
+  expectCompleteParse(parseVarOrTerm("\"text\""), m::Literal("\"text\""));
+  expectCompleteParse(parseVarOrTerm("[]"), m::InternalVariable("0"));
 }
 
 TEST(SparqlParser, Iri) {
@@ -677,6 +842,31 @@ TEST(SparqlParser, DataBlock) {
                                              {1, lit("\"f\"")}}));
   // TODO<joka921/qup42> implement
   expectDataBlockFails(R"(( ) { (<foo>) })");
+
+  // String literals in every syntactic form (both quote styles, long strings,
+  // language tag, datatype, escape sequences, multiple lines) are parsed to
+  // the expected `TripleComponent`.
+  auto expectLiteral = [&](std::string_view literal, TripleComponent expected,
+                           ad_utility::source_location l =
+                               AD_CURRENT_SOURCE_LOC()) {
+    expectDataBlock(absl::StrCat("?a { ", literal, " }"),
+                    m::Values({Var{"?a"}}, {{std::move(expected)}}), l);
+  };
+  expectLiteral(R"("foo")", lit("\"foo\""));
+  expectLiteral(R"('foo')", lit("\"foo\""));
+  expectLiteral(R"("")", lit("\"\""));
+  expectLiteral(R"('''a'b''c''')", lit("\"a'b''c\""));
+  expectLiteral(R"("foo"@en-US)", lit("\"foo\"", "@en-US"));
+  expectLiteral(R"("foo"^^<http://www.w3.org/2001/XMLSchema#string>)",
+                lit("\"foo\"", "^^<http://www.w3.org/2001/XMLSchema#string>"));
+  expectLiteral(R"("42"^^<http://www.w3.org/2001/XMLSchema#integer>)", 42);
+  expectLiteral(R"("foo"^^<http://example.org/dt>)",
+                lit("\"foo\"", "^^<http://example.org/dt>"));
+  expectLiteral(R"("a\"b\\c\nz")", lit(R"("a\"b\\c\nz")"));
+  expectLiteral(R"("ä\U0001F600")", lit("\"ä😀\""));
+  expectLiteral(R"("""multi
+"line" ""string""")",
+                lit(R"("multi\n\"line\" \"\"string")"));
 }
 
 TEST(SparqlParser, InlineData) {
@@ -833,6 +1023,18 @@ TEST(SparqlParser, propertyListPathNotEmpty) {
                ::testing::FieldsAre(internal1, V("?d"), V("?e")),
                ::testing::FieldsAre(internal0, bar, internal2),
                ::testing::FieldsAre(internal2, bar, V("?e")))));
+
+  // A blank node after a `;` can contain a property path (as in SPARQL 1.2,
+  // in SPARQL 1.1 only the blank nodes before the first `;` can).
+  expectPropertyListPath(
+      "<bar> ?foo ; <mehr> [ <bar>/<mehr> ?f ]",
+      Pair(ElementsAre(Pair(bar, V("?foo")),
+                       Pair(m::Predicate(iri("<mehr>")), internal0)),
+           ElementsAre(::testing::FieldsAre(
+               internal0,
+               m::PropertyPath(
+                   PropertyPath::makeSequence({Iri("<bar>"), Iri("<mehr>")})),
+               V("?f")))));
 }
 
 TEST(SparqlParser, triplesSameSubjectPath) {
@@ -864,8 +1066,9 @@ TEST(SparqlParser, triplesSameSubjectPath) {
       "_:one <bar> ?baz",
       {{Var{absl::StrCat(QLEVER_INTERNAL_BLANKNODE_VARIABLE_PREFIX, "one")},
         PathIri("<bar>"), Var{"?baz"}}});
+  // Numeric literals are kept as they were written (`10.0` and not `10`).
   expectTriples("10.0 <bar> true",
-                {{Literal(10.0), PathIri("<bar>"), Literal(true)}});
+                {{Literal("10.0"), PathIri("<bar>"), Literal(true)}});
   expectTriples(
       "<foo> "
       "<http://qlever.cs.uni-freiburg.de/builtin-functions/contains-word> "
@@ -1432,8 +1635,11 @@ TEST(SparqlParser, ConstructQuery) {
 // _____________________________________________________________________________
 TEST(SparqlParser, ensureExceptionOnInvalidGraphTerm) {
   static ad_utility::BlankNodeManager blankNodeManager;
-  SparqlQleverVisitor visitor{
-      &blankNodeManager, encodedIriManager(), {}, std::nullopt};
+  SparqlQleverVisitor visitor{&blankNodeManager,
+                              encodedIriManager(),
+                              ad_utility::testing::makeAllocator(),
+                              {},
+                              std::nullopt};
 
   EXPECT_THROW(
       visitor.toGraphPattern({{Var{"?a"}, BlankNode{true, "0"}, Var{"?b"}}}),
@@ -1441,6 +1647,81 @@ TEST(SparqlParser, ensureExceptionOnInvalidGraphTerm) {
   EXPECT_THROW(
       visitor.toGraphPattern({{Var{"?a"}, Literal{"\"Abc\""}, Var{"?b"}}}),
       ad_utility::Exception);
+}
+
+// Test that the triples, the filters, and the nested graph patterns of a
+// `WHERE` clause count towards the memory limit of the allocator that is
+// passed to the parser. The memory of the `ParsedQuery` has to grow with the
+// number of these elements by at least the size of the elements.
+TEST(SparqlParser, graphPatternAllocationsCountTowardsMemoryLimit) {
+  // Parse a query that consists of `n` patterns, where the `i`-th pattern is
+  // created by `makePattern(i)`, and return the memory (in bytes) that the
+  // resulting `ParsedQuery` has allocated from the allocator.
+  auto memoryUsedByParsedQuery = [](size_t n, const auto& makePattern) {
+    std::string query = "SELECT ?s { ?s <p> ?o ";
+    for (size_t i = 0; i < n; ++i) {
+      query += makePattern(i);
+    }
+    query += "}";
+    auto allocator = ad_utility::testing::makeAllocator(
+        ad_utility::MemorySize::megabytes(100));
+    const size_t memoryLeftBefore = allocator.amountMemoryLeft().getBytes();
+    auto pq = SparqlParser::parseQuery(encodedIriManager(), allocator, query);
+    return memoryLeftBefore - allocator.amountMemoryLeft().getBytes();
+  };
+  auto expectGrowth = [&memoryUsedByParsedQuery](const auto& makePattern,
+                                                 size_t sizeOfElement) {
+    constexpr size_t numSmall = 10;
+    constexpr size_t numLarge = 1000;
+    EXPECT_GE(memoryUsedByParsedQuery(numLarge, makePattern),
+              memoryUsedByParsedQuery(numSmall, makePattern) +
+                  (numLarge - numSmall) * sizeOfElement);
+  };
+  expectGrowth(
+      [](size_t i) { return absl::StrCat(". ?s <p", i, "> ?o", i, " "); },
+      sizeof(SparqlTriple));
+  expectGrowth(
+      [](size_t i) { return absl::StrCat("FILTER(?s != <x", i, ">) "); },
+      sizeof(SparqlFilter));
+  expectGrowth(
+      [](size_t i) { return absl::StrCat("OPTIONAL { ?s <q", i, "> ?x } "); },
+      sizeof(parsedQuery::GraphPatternOperation));
+}
+
+// Test that the parser respects the memory limit of the passed allocator.
+TEST(SparqlParser, parsingRespectsTheMemoryLimitOfTheAllocator) {
+  EncodedIriManager encodedIriManager;
+  auto parseWithLimit = [&encodedIriManager](ad_utility::MemorySize limit) {
+    return SparqlParser::parseQuery(&encodedIriManager,
+                                    ad_utility::testing::makeAllocator(limit),
+                                    "SELECT * { ?s ?p ?o FILTER(?s = ?o) }");
+  };
+  EXPECT_NO_THROW(parseWithLimit(ad_utility::MemorySize::megabytes(1)));
+  EXPECT_THROW(parseWithLimit(ad_utility::MemorySize::bytes(1)),
+               ad_utility::detail::AllocationExceedsLimitException);
+}
+
+// Test that the containers of the `ParsedQuery` and of its clauses use the
+// allocator that is passed to the parser, i.e. they count towards its memory
+// limit and release the memory when the query is destroyed.
+TEST(SparqlParser, parsedQueryAllocationsCountTowardsMemoryLimit) {
+  auto expectLimited = [](const std::string& query) {
+    auto allocator = ad_utility::testing::makeAllocator(
+        ad_utility::MemorySize::megabytes(1));
+    const auto memoryLeftBefore = allocator.amountMemoryLeft();
+    {
+      auto pq = SparqlParser::parseQuery(encodedIriManager(), allocator, query);
+      EXPECT_LT(allocator.amountMemoryLeft(), memoryLeftBefore);
+    }
+    EXPECT_EQ(allocator.amountMemoryLeft(), memoryLeftBefore);
+  };
+  expectLimited("SELECT ?x ?y { ?x <p> ?y }");
+  expectLimited("SELECT * { ?x <p> ?y }");
+  expectLimited(
+      "SELECT ?x (COUNT(?y) AS ?c) { ?x <p> ?y } GROUP BY ?x HAVING (?c > 1) "
+      "ORDER BY ?x");
+  expectLimited("CONSTRUCT { ?x <q> ?y } WHERE { ?x <p> ?y }");
+  expectLimited("ASK { ?x <p> ?y }");
 }
 
 // Test that ASK queries are parsed as they should.
@@ -1705,6 +1986,11 @@ TEST(SparqlParser, Query) {
                   {"?a was used in the expression of a BIND clause"}));
   expectQuery("SELECT * { } ORDER BY ?s",
               m::WarningsOfParsedQuery({"?s was used by ORDER BY"}));
+  expectQuery("SELECT (STDEV(?x) AS ?s) { ?x <p> ?y }",
+              m::WarningsOfParsedQuery({"STDEV aggregate is deprecated"}));
+  // The deprecation warning is given once per query.
+  expectQuery("SELECT (STDEV(?x) AS ?s) (STDEV(?y) AS ?t) { ?x <p> ?y }",
+              m::WarningsOfParsedQuery({"STDEV aggregate is deprecated"}));
 
   // The variables of a trailing `VALUES` clause are visible in `ORDER BY` and
   // the `SELECT` clause (also with `GROUP BY`), but not in `GROUP BY` itself.
@@ -2007,7 +2293,9 @@ TEST(ParserTest, propertyPathInCollection) {
       "SELECT * { ?s ?p ([:p* 123] [^:r \"hello\"]) }";
   EncodedIriManager encodedIriManager;
   EXPECT_THAT(
-      SparqlParser::parseQuery(&encodedIriManager, std::move(query)),
+      SparqlParser::parseQuery(&encodedIriManager,
+                               ad_utility::testing::makeAllocator(),
+                               std::move(query)),
       m::SelectQuery(
           m::AsteriskSelect(),
           m::GraphPattern(m::Triples(
@@ -2092,7 +2380,8 @@ TEST(SparqlParser, EncodedIriManagerUsage) {
 
   auto parseWithEncoding = [&](const std::string& input) {
     static ad_utility::BlankNodeManager blankNodeManager;
-    return ParserAndVisitor{&blankNodeManager, encodedIriManager.get(), input}
+    return ParserAndVisitor{&blankNodeManager, encodedIriManager.get(),
+                            ad_utility::testing::makeAllocator(), input}
         .parseTypesafe(&SparqlAutomaticParser::query);
   };
 
@@ -2241,7 +2530,7 @@ TEST(SparqlParser, strictInlineWktForGeoFunctions) {
   auto parse = [](std::string_view body) {
     EncodedIriManager encodedIriManager;
     return SparqlParser::parseQuery(
-        &encodedIriManager,
+        &encodedIriManager, ad_utility::testing::makeAllocator(),
         absl::StrCat("PREFIX geo: <http://www.opengis.net/ont/geosparql#> "
                      "PREFIX geof: <http://www.opengis.net/def/function/"
                      "geosparql/> PREFIX ql: <",

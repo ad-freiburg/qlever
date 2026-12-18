@@ -12,6 +12,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "backports/span.h"
@@ -26,16 +27,17 @@
 // and `writeToSerializer`, which have to be defined in this header because
 // they are generic in the serializer.
 #include "util/HashMap.h"
-#include "util/Serializer/SerializeHashMap.h"
-#include "util/Serializer/SerializeOptional.h"
-#include "util/Serializer/SerializePair.h"
-#include "util/Serializer/SerializeString.h"
-#include "util/Serializer/SerializeVector.h"
-#include "util/Serializer/Serializer.h"
+#include "util/serializer/SerializeHashMap.h"
+#include "util/serializer/SerializeOptional.h"
+#include "util/serializer/SerializePair.h"
+#include "util/serializer/SerializeString.h"
+#include "util/serializer/SerializeVector.h"
+#include "util/serializer/Serializer.h"
 
 // Forward declarations
 class MutableS2ShapeIndex;
 class S2Polyline;
+class S2Error;
 
 // This class holds a set of `MutableS2ShapeIndex`es (called "segments") that
 // are created once by the named cached result mechanism and are then kept
@@ -63,6 +65,12 @@ class SpatialJoinCachedIndex {
   // `forUpdatedTable`) for a shape that is not referenced by any row (and for a
   // row that has no counterpart in the base index, respectively).
   static constexpr size_t NO_ROW = std::numeric_limits<size_t>::max();
+
+  // Invalid linestrings are skipped when building the index. For each build
+  // (the constructor or one call to `forUpdatedTable`), a warning with the
+  // complete row is logged for at most this many of them, followed by a
+  // summary if there were more.
+  static constexpr size_t MAX_NUM_LOGGED_INVALID_LINESTRINGS = 20;
 
   // A shape in `rowToShape_` is encoded as `(segment << SHAPE_ID_BITS) |
   // shapeId` (see `encodeShape` and `decodeShape`).
@@ -177,8 +185,9 @@ class SpatialJoinCachedIndex {
   // reuses all segments of `base`. The vector `baseRowOfNewRow` contains for
   // each row of `newTable` the row of the table of `base` that it corresponds
   // to (it inherits the shape of that row), or `NO_ROW` if the row is new.
-  // The new rows that contain a linestring are indexed in one new segment, in
-  // their order in `newTable` (see the overload below for a different order).
+  // The new rows that contain a valid linestring are indexed in one new
+  // segment, in their order in `newTable` (see the overload below for a
+  // different order).
   //
   // NOTE: The new segment uses the simplification of `base`. A row of `base`
   // that no row of `newTable` refers to becomes a dead shape. Each row of
@@ -210,12 +219,15 @@ class SpatialJoinCachedIndex {
 
   // Retrieves and parses a line string from the given cell of an `IdTable`
   // and converts it to an `S2Polyline`. Used when building a segment, in
-  // particular by the constructor and by `forUpdatedTable`.
+  // particular by the constructor and by `forUpdatedTable`. Return
+  // `std::nullopt` if the cell contains no linestring, and the `S2Error` if it
+  // contains a linestring that is not a valid `S2Polyline` (e.g. because it has
+  // two adjacent identical points).
   // This function is only `public` for testing purposes and should otherwise
   // not be used outside of this class.
-  static std::optional<S2Polyline> getPolyline(const IdTableView<0>& restable,
-                                               size_t row, ColumnIndex col,
-                                               const Index& index);
+  static std::optional<std::variant<S2Polyline, S2Error>> getPolyline(
+      const IdTableView<0>& restable, size_t row, ColumnIndex col,
+      const Index& index);
 
   // Encode the given `segment` and `shapeId` in the format of `rowToShape_`.
   // Throw an exception if `segment >= MAX_NUM_SEGMENTS` or if
@@ -254,10 +266,9 @@ class SpatialJoinCachedIndex {
   // an index with a single segment and a simplification (see
   // `NamedCachedQueryBlobManager::serialize`).
   CPP_template(typename Serializer)(
-      requires ad_utility::serialization::WriteSerializer<
-          Serializer>) void writeToSerializer(Serializer& serializer,
-                                              uint16_t entriesFormatVersion)
-      const {
+      requires ad_utility::serialization::WriteSerializer<Serializer>)
+  void writeToSerializer(Serializer& serializer,
+                         uint16_t entriesFormatVersion) const {
     AD_CONTRACT_CHECK(entriesFormatVersion ==
                           namedResultCacheSerializer::legacyFormatVersion ||
                       entriesFormatVersion ==
@@ -297,8 +308,8 @@ class SpatialJoinCachedIndex {
   // an index with one segment and no simplification. `numRows` is the number of
   // rows of the `IdTable` that the index refers to.
   CPP_template(typename Serializer)(
-      requires ad_utility::serialization::ReadSerializer<
-          Serializer>) static SpatialJoinCachedIndex
+      requires ad_utility::serialization::ReadSerializer<Serializer>)
+  static SpatialJoinCachedIndex
       readFromSerializer(Serializer& serializer, size_t numRows,
                          uint16_t entriesFormatVersion) {
     AD_CONTRACT_CHECK(entriesFormatVersion ==

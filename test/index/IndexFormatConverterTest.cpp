@@ -15,6 +15,7 @@
 
 #include "../util/GTestHelpers.h"
 #include "../util/IndexTestHelpers.h"
+#include "../util/LocalVocabTestHelpers.h"
 #include "backports/algorithm.h"
 #include "backports/filesystem.h"
 #include "engine/MaterializedViews.h"
@@ -131,7 +132,6 @@ class IndexFormatConverterTest : public ::testing::Test {
   std::pair<Index, LocatedTriplesSharedState> loadConvertedIndex() {
     Index index{ad_utility::makeUnlimitedAllocator<Id>()};
     index.usePatterns() = true;
-    index.loadAllPermutations() = true;
     index.createFromOnDiskIndex(newBasename_, false);
     index.addTextFromOnDiskIndex();
     auto locatedTriples =
@@ -207,8 +207,8 @@ TEST(IndexFormatConverter, convertIdPreservesTheOrder) {
       convertedIds.push_back(convertId(oldFormatId(datatypeBits, value)));
     }
   }
-  EXPECT_TRUE(ql::ranges::is_sorted(convertedIds));
-  EXPECT_TRUE(ql::ranges::adjacent_find(convertedIds) == convertedIds.end());
+  EXPECT_TRUE(ql::ranges::adjacent_find(convertedIds, std::greater_equal<>{}) ==
+              convertedIds.end());
 }
 
 // _____________________________________________________________________________
@@ -262,7 +262,7 @@ TEST_F(IndexFormatConverterTest, convertedIndexHasTheSameContent) {
             absl::StrCat("_:bn", id.getBlankNodeIndex().get()));
         continue;
       }
-      LocalVocab emptyLocalVocab{};
+      LocalVocab emptyLocalVocab = ad_utility::testing::makeLocalVocab();
       auto word =
           ql::exportIds::idToLiteralOrIri(index.getImpl(), id, emptyLocalVocab);
       components.push_back(word.has_value()
@@ -650,8 +650,8 @@ class MultiBlockIndexFormatConverterTest : public ::testing::Test {
   Index loadConvertedIndex(bool allPermutations = true) const {
     Index index{ad_utility::makeUnlimitedAllocator<Id>()};
     index.usePatterns() = allPermutations;
-    index.loadAllPermutations() = allPermutations;
     index.createFromOnDiskIndex(newBasename_, false);
+    EXPECT_EQ(index.hasAllPermutations(), allPermutations);
     return index;
   }
 
@@ -720,8 +720,9 @@ class MultiBlockIndexFormatConverterTest : public ::testing::Test {
     std::string numTriplesTotal = ad_utility::withThousandSeparators(
         permutations.size() * numTriples.normal + 2 * numTriples.internal);
     EXPECT_THAT(conversionLog,
-                HasSubstr(absl::StrCat("Triples converted: ", numTriplesTotal,
-                                       " of ", numTriplesTotal, " (100.0%)")));
+                ifLogLevelIsCompiledIn<LogLevel::Enum::INFO>(HasSubstr(
+                    absl::StrCat("Triples converted: ", numTriplesTotal, " of ",
+                                 numTriplesTotal, " (100.0%)"))));
     EXPECT_THAT(conversionLog, ::testing::Not(HasSubstr("Registered ")));
     EXPECT_THAT(conversionLog, ::testing::Not(HasSubstr("Triples sorted")));
 

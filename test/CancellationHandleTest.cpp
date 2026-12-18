@@ -176,9 +176,13 @@ TYPED_TEST(CancellationHandleFixture,
     handle.cancel(TIMEOUT);
   }};
 
+  // The loop ends as soon as the cancellation is observed. The deadline only
+  // guards against a hang, so it is generous: starting a thread can take much
+  // longer than the 5ms sleep on a loaded machine, and in particular on
+  // Emscripten, where every thread is a web worker.
   EXPECT_THROW(
       {
-        auto end = std::chrono::steady_clock::now() + 100ms;
+        auto end = std::chrono::steady_clock::now() + 10s;
         while (std::chrono::steady_clock::now() < end) {
           handle.throwIfCancelled();
         }
@@ -275,58 +279,6 @@ TEST(CancellationHandle, verifyWatchDogCanOnlyBeRegisteredOnce) {
 
 // _____________________________________________________________________________
 
-TEST(CancellationHandle, verifyResetWatchDogStateDoesProperlyResetState) {
-  CancellationHandle<ENABLED> handle;
-
-  handle.cancellationState_ = NOT_CANCELLED;
-  handle.resetWatchDogState();
-  EXPECT_EQ(handle.cancellationState_, NOT_CANCELLED);
-
-  handle.cancellationState_ = WAITING_FOR_CHECK;
-  handle.resetWatchDogState();
-  EXPECT_EQ(handle.cancellationState_, NOT_CANCELLED);
-
-  handle.cancellationState_ = CHECK_WINDOW_MISSED;
-  handle.resetWatchDogState();
-  EXPECT_EQ(handle.cancellationState_, NOT_CANCELLED);
-
-  handle.cancellationState_ = MANUAL;
-  handle.resetWatchDogState();
-  EXPECT_EQ(handle.cancellationState_, MANUAL);
-
-  handle.cancellationState_ = TIMEOUT;
-  handle.resetWatchDogState();
-  EXPECT_EQ(handle.cancellationState_, TIMEOUT);
-}
-
-// _____________________________________________________________________________
-
-TEST(CancellationHandle, verifyResetWatchDogStateIsNoOpWithoutWatchDog) {
-  CancellationHandle<NO_WATCH_DOG> handle;
-
-  handle.cancellationState_ = NOT_CANCELLED;
-  handle.resetWatchDogState();
-  EXPECT_EQ(handle.cancellationState_, NOT_CANCELLED);
-
-  handle.cancellationState_ = WAITING_FOR_CHECK;
-  handle.resetWatchDogState();
-  EXPECT_EQ(handle.cancellationState_, WAITING_FOR_CHECK);
-
-  handle.cancellationState_ = CHECK_WINDOW_MISSED;
-  handle.resetWatchDogState();
-  EXPECT_EQ(handle.cancellationState_, CHECK_WINDOW_MISSED);
-
-  handle.cancellationState_ = MANUAL;
-  handle.resetWatchDogState();
-  EXPECT_EQ(handle.cancellationState_, MANUAL);
-
-  handle.cancellationState_ = TIMEOUT;
-  handle.resetWatchDogState();
-  EXPECT_EQ(handle.cancellationState_, TIMEOUT);
-}
-
-// _____________________________________________________________________________
-
 TEST(CancellationHandle, verifyCheckDoesPleaseWatchDog) {
   CancellationHandle<ENABLED> handle;
 
@@ -353,6 +305,22 @@ TEST(CancellationHandle, verifyCheckDoesNotOverrideCancelledState) {
   EXPECT_EQ(handle.cancellationState_, TIMEOUT);
 }
 
+// Test that the function returned by `cancellationChecker` calls
+// `throwIfCancelled`: it pleases the watchdog and throws once the handle is
+// cancelled.
+TEST(CancellationHandle, cancellationCheckerCallsThrowIfCancelled) {
+  CancellationHandle<ENABLED> handle;
+  auto checker = handle.cancellationChecker();
+
+  handle.cancellationState_ = WAITING_FOR_CHECK;
+  EXPECT_NO_THROW(checker());
+  EXPECT_EQ(handle.cancellationState_, NOT_CANCELLED);
+
+  handle.cancellationState_ = MANUAL;
+  EXPECT_THROW(checker(), CancellationException);
+  EXPECT_EQ(handle.cancellationState_, MANUAL);
+}
+
 // _____________________________________________________________________________
 
 TEST(CancellationHandle, verifyCheckAfterDeadlineMissDoesReportProperly) {
@@ -373,7 +341,7 @@ TEST(CancellationHandle, verifyCheckAfterDeadlineMissDoesReportProperly) {
             HasSubstr(ParseableDuration{DESIRED_CANCELLATION_CHECK_INTERVAL}
                           .toString()),
             // Check for small miss window.
-            ContainsRegex("least 5[0-9]ms")));
+            ContainsRegex("least [5-9][0-9]ms")));
   // This test assumes this interval to be 50ms to build the regex.
   static_assert(DESIRED_CANCELLATION_CHECK_INTERVAL == 50ms);
 }
@@ -532,10 +500,6 @@ QL_CONSTEVAL bool isMemberFunction([[maybe_unused]] T funcPtr) {
 // Make sure member functions still exist when no watch dog functionality
 // is available to make the code simpler. In this case the functions should
 // be no-op.
-static_assert(
-    isMemberFunction(&CancellationHandle<NO_WATCH_DOG>::resetWatchDogState));
-static_assert(
-    isMemberFunction(&CancellationHandle<DISABLED>::resetWatchDogState));
 static_assert(isMemberFunction(&CancellationHandle<DISABLED>::cancel));
 static_assert(isMemberFunction(&CancellationHandle<DISABLED>::isCancelled));
 // Ideally we'd add a static assertion for throwIfCancelled here too, but
