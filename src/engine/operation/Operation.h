@@ -42,6 +42,18 @@ enum class ComputationMode {
   LAZY_IF_SUPPORTED
 };
 
+// The sort orders of a result that `Operation::getResult` accepts.
+enum class RequiredSortOrder {
+  // The result must be sorted by `Operation::getResultSortedOn()` (or by more
+  // columns that start with these).
+  RESULT_SORTED_ON,
+  // The result can be in any sort order, s.t. it can also be read from a cached
+  // result of the same cache key in a different sort order (see
+  // `QueryCacheKey`). For example, `Sort` requests the result of its child like
+  // this, because it reorders the rows anyway.
+  ANY
+};
+
 enum class LimitOffsetHandling {
   // The operation does not handle `LIMIT`/`OFFSET` itself; it must be applied
   // externally on the result.
@@ -225,6 +237,10 @@ class Operation : public std::enable_shared_from_this<Operation> {
   // Calls  `getCacheKeyImpl` and adds the information about the `LIMIT` clause.
   virtual qlm::string getCacheKey() const final;
 
+  // Return the key of the `QueryResultCache` for the result of this operation
+  // with the given (required) `sortedOn` columns (see `QueryCacheKey`).
+  QueryCacheKey makeQueryCacheKey(ql::span<const ColumnIndex> sortedOn) const;
+
   // Return true iff this operation and all of its children are guaranteed to
   // produce the same result on every invocation, OR are explicitly configured
   // to be treated as reproducible (e.g. SERVICE/LOAD with result caching
@@ -385,12 +401,16 @@ class Operation : public std::enable_shared_from_this<Operation> {
    * not in the cache, `nullptr` will be returned. If set to `LAZY` this will
    * request the result to be computable at request in chunks. If the operation
    * does not support this, it will do nothing.
+   * @param requiredSortOrder If set to `ANY`, the result may be in any sort
+   * order, otherwise it is sorted by `getResultSortedOn()`.
    * @return A shared pointer to the result. May only be `nullptr` if
    * `onlyReadFromCache` is true.
    */
   std::shared_ptr<const Result> getResult(
       bool isRoot = false,
-      ComputationMode computationMode = ComputationMode::FULLY_MATERIALIZED);
+      ComputationMode computationMode = ComputationMode::FULLY_MATERIALIZED,
+      RequiredSortOrder requiredSortOrder =
+          RequiredSortOrder::RESULT_SORTED_ON);
 
   // Optimization for lazy operations where the very nature of the operation
   // makes it unlikely to ever fit in cache when completely materialized.

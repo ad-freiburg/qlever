@@ -11,8 +11,10 @@
 #include <chrono>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "backports/asio.h"
+#include "backports/span.h"
 #include "backports/three_way_comparison.h"
 #include "engine/Result.h"
 #include "engine/operation/RuntimeInformation.h"
@@ -73,31 +75,80 @@ class CacheValue {
 };
 
 // The key for the `QueryResultCache` below. It consists of a `string` (the
-// actual cache key of a `QueryExecutionTree` and the index of the
-// `LocatedTriplesSnapshot` that was used to create the corresponding value.
-// That way, two identical trees with different snapshot indices will have a
-// different cache key. This has the (desired!) effect that UPDATE requests
-// correctly invalidate preexisting cache results.
+// actual cache key of a `QueryExecutionTree`), the index of the
+// `LocatedTriplesSnapshot` that was used to create the corresponding value, and
+// a sort order. That way, two identical trees with different snapshot indices
+// will have a different cache key. This has the (desired!) effect that UPDATE
+// requests correctly invalidate preexisting cache results.
+//
+// The cache key of a `QueryExecutionTree` doesn't contain the order of the
+// rows of its result (for example, a `Sort` has the same cache key as its
+// child), so the cache can contain the result of the same cache key in
+// several sort orders. For a lookup, the `sortedOn_` columns are the required
+// sort order: every cached result for the same `key_` and
+// `locatedTriplesSnapshotIndex_` that is sorted by `sortedOn_` (or by more
+// columns that start with `sortedOn_`) is a match, in particular, every cached
+// result matches an empty `sortedOn_`. For a cached result, the `sortedOn_`
+// columns are its actual sort order (see `QueryCacheKeyVariantTraits`).
 //
 // TODO<RobinTF> Support heterogeneous lookup in the `QueryResultCache` (e.g.
 // with a key that holds a `std::string_view`), s.t. the lookups (e.g. in
 // `QueryExecutionTree::readFromCache`) don't have to copy the cache key of
-// the operation (which is a `qlm::string`) into a `std::string`.
+// the operation (which is a `qlm::string`) into a `std::string`. This also
+// applies to the index of the sort orders in the `ConcurrentCache`, whose
+// lookups copy the key once more (see `QueryCacheKeyVariantTraits::baseKey`).
 struct QueryCacheKey {
   std::string key_;
-  size_t locatedTriplesSnapshotIndex_;
+  size_t locatedTriplesSnapshotIndex_ = 0;
+  std::vector<ColumnIndex> sortedOn_;
+
+  // Required by the priority queue of the `LRUCache`.
+  QueryCacheKey() = default;
+  // The `sortedOn` columns have no default on purpose, because an empty sort
+  // order matches the results in all sort orders.
+  QueryCacheKey(std::string key, size_t locatedTriplesSnapshotIndex,
+                ql::span<const ColumnIndex> sortedOn)
+      : key_{std::move(key)},
+        locatedTriplesSnapshotIndex_{locatedTriplesSnapshotIndex},
+        sortedOn_{sortedOn.begin(), sortedOn.end()} {}
 
   QL_DEFINE_DEFAULTED_EQUALITY_OPERATOR_LOCAL(QueryCacheKey, key_,
-                                              locatedTriplesSnapshotIndex_)
+                                              locatedTriplesSnapshotIndex_,
+                                              sortedOn_)
 
-  QL_DEFINE_DEFAULTED_HASH(QueryCacheKey, key_, locatedTriplesSnapshotIndex_)
+  QL_DEFINE_DEFAULTED_HASH(QueryCacheKey, key_, locatedTriplesSnapshotIndex_,
+                           sortedOn_)
+};
+
+// The `VariantTraits` (see `ad_utility::ConcurrentCache`) of the
+// `QueryResultCache` below, which make the cache store a result under its
+// actual sort order and return it for every lookup of a sort order that is a
+// prefix of it (see `QueryCacheKey`).
+struct QueryCacheKeyVariantTraits {
+  static constexpr bool hasVariants = true;
+  using BaseKey = std::pair<std::string, size_t>;
+
+  // Return the cache key without the sort order.
+  static BaseKey baseKey(const QueryCacheKey& key) {
+    return {key.key_, key.locatedTriplesSnapshotIndex_};
+  }
+
+  // Return `true` iff the sort order of the `requestedKey` is a prefix of the
+  // sort order of the `entryKey`.
+  static bool satisfies(const QueryCacheKey& entryKey,
+                        const QueryCacheKey& requestedKey);
+
+  // Return the `requestedKey` with the actual sort order of the `value`.
+  static QueryCacheKey storageKey(const QueryCacheKey& requestedKey,
+                                  const CacheValue& value);
 };
 
 // Threadsafe LRU cache for (partial) query results, that
 // checks on insertion, if the result is currently being computed
 // by another query.
 using QueryResultCache = ad_utility::ConcurrentCache<
-    ad_utility::LRUCache<QueryCacheKey, CacheValue, CacheValue::SizeGetter>>;
+    ad_utility::LRUCache<QueryCacheKey, CacheValue, CacheValue::SizeGetter>,
+    QueryCacheKeyVariantTraits>;
 
 // Forward declaration because of cyclic dependency
 class NamedResultCache;

@@ -282,7 +282,8 @@ bool QueryPatternCache::analyzeView(ViewPtr view,
     auto [it, inserted] = byCacheKey_.insert(
         {std::move(cacheKeyAndCol.value().cacheKey_),
          std::make_shared<ByCacheKeyInfo>(ByCacheKeyInfo{
-             view, std::move(cacheKeyAndCol.value().columnMapping_)})});
+             view, std::move(cacheKeyAndCol.value().columnMapping_),
+             std::move(cacheKeyAndCol.value().sortedOn_)})});
     // If `inserted` is `false` because the entry already belongs to `view`
     // itself (its "full" and "without invariants" cache keys coincide, e.g.
     // because the view has no `BIND` to strip), this is expected and not a
@@ -462,8 +463,9 @@ BindExpressionAndTargetCol extractBindExpressions(
 
 // _____________________________________________________________________________
 ByCacheKeyInfoPtr QueryPatternCache::lookupByCacheKey(
-    std::string_view cacheKey) const {
-  if (auto info = ad_utility::findOptional(byCacheKey_, cacheKey)) {
+    std::string_view cacheKey, ql::span<const ColumnIndex> sortedOn) const {
+  if (auto info = ad_utility::findOptional(byCacheKey_, cacheKey);
+      info && ql::ranges::equal(info.value()->sortedOn_, sortedOn)) {
     return info.value();
   }
   return nullptr;

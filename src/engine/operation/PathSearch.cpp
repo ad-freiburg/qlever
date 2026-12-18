@@ -144,7 +144,16 @@ qlm::string PathSearch::getCacheKeyImpl() const {
   os << config_.toString();
 
   AD_CORRECTNESS_CHECK(subtree_);
-  os << "Subtree:\n" << subtree_->getCacheKey() << '\n';
+  // The columns of the start, end, and edge property variables in the
+  // subtree are part of the key, because the cache key of the subtree doesn't
+  // determine them (`?start <p> ?end` and `?end <p> ?start` are the same scan).
+  os << "Subtree (start column " << subtree_->getVariableColumn(config_.start_)
+     << ", end column " << subtree_->getVariableColumn(config_.end_)
+     << ", edge property columns";
+  for (const auto& edgeProperty : config_.edgeProperties_) {
+    os << " " << subtree_->getVariableColumn(edgeProperty);
+  }
+  os << "):\n" << subtree_->getCacheKey() << '\n';
 
   // The columns of the bound sides are part of the key, because the cache key
   // of a subtree does not depend on which of its columns is the source and

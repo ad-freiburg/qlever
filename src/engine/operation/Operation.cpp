@@ -311,7 +311,8 @@ std::shared_ptr<const Result> Operation::materializeLazyResult(
 
 // ________________________________________________________________________
 std::shared_ptr<const Result> Operation::getResult(
-    bool isRoot, ComputationMode computationMode) {
+    bool isRoot, ComputationMode computationMode,
+    RequiredSortOrder requiredSortOrder) {
   // Use the precomputed Result if it exists.
   if (precomputedResultBecauseSiblingOfService_.has_value()) {
     auto result = std::move(precomputedResultBecauseSiblingOfService_).value();
@@ -338,9 +339,12 @@ std::shared_ptr<const Result> Operation::getResult(
     signalQueryUpdate(RuntimeInformation::SendPriority::Always);
   }
   auto& cache = _executionContext->getQueryTreeCache();
-  const QueryCacheKey cacheKey = {
-      std::string{getCacheKey()},
-      _executionContext->locatedTriplesState().index_};
+  // An empty sort order matches the cached results in all sort orders (see
+  // `QueryCacheKey`).
+  const QueryCacheKey cacheKey =
+      makeQueryCacheKey(requiredSortOrder == RequiredSortOrder::ANY
+                            ? ql::span<const ColumnIndex>{}
+                            : ql::span<const ColumnIndex>{getResultSortedOn()});
   const bool pinFinalResultButNotSubtrees =
       _executionContext->_pinResult && isRoot;
   const bool pinResult =
@@ -572,9 +576,27 @@ void Operation::updateRuntimeInformationOnSuccess(
     Milliseconds duration) {
   const auto& result = resultAndCacheStatus._resultPointer->resultTable();
   AD_CONTRACT_CHECK(result.isFullyMaterialized());
-  updateRuntimeInformationOnSuccess(
-      result.idTableView().size(), resultAndCacheStatus._cacheStatus, duration,
-      resultAndCacheStatus._resultPointer->runtimeInfo());
+  // A `Sort` has the same cache key as its child (see `QueryCacheKey`), so the
+  // result might have been computed by a `Sort` of an equivalent operation. In
+  // that case, the runtime information of the child of the `Sort` is the one
+  // that describes this operation. Taking the children of the `Sort`'s runtime
+  // information instead would even make this operation its own child if the
+  // `Sort` was computed from this very operation.
+  const RuntimeInformation* runtimeInfo =
+      &resultAndCacheStatus._resultPointer->runtimeInfo();
+  // NOTE: The pointer comparison is required, because the descriptors are only
+  // set for operations that are part of a tree whose root was computed.
+  if (runtimeInfo->children_.size() == 1) {
+    const auto& child = runtimeInfo->children_.at(0);
+    const auto& descriptor = getDescriptor();
+    if (child == _runtimeInfo || (runtimeInfo->descriptor_ != descriptor &&
+                                  child->descriptor_ == descriptor)) {
+      runtimeInfo = child.get();
+    }
+  }
+  updateRuntimeInformationOnSuccess(result.idTableView().size(),
+                                    resultAndCacheStatus._cacheStatus, duration,
+                                    *runtimeInfo);
 }
 
 // _____________________________________________________________________________
@@ -712,9 +734,8 @@ void Operation::createRuntimeInfoFromEstimates(
     _runtimeInfo->addDetail("warnings", *warnings);
   }
 
-  // TODO<RobinTF> Avoid the copy of the cache key, see `QueryCacheKey`.
   auto cachedResult = _executionContext->getQueryTreeCache().getIfContained(
-      {std::string{getCacheKey()}, locatedTriplesState().index_});
+      makeQueryCacheKey(getResultSortedOn()));
   if (cachedResult.has_value()) {
     const auto& [resultPointer, cacheStatus] = cachedResult.value();
     _runtimeInfo->cacheStatus_ = cacheStatus;
@@ -820,6 +841,14 @@ qlm::string Operation::getCacheKey() const {
     qlm::StrAppend(&result, " OFFSET ", limitOffset_._offset);
   }
   return result;
+}
+
+// _____________________________________________________________________________
+QueryCacheKey Operation::makeQueryCacheKey(
+    ql::span<const ColumnIndex> sortedOn) const {
+  // TODO<RobinTF> Avoid the copy of the cache key, see `QueryCacheKey`.
+  return {std::string{getCacheKey()},
+          _executionContext->locatedTriplesState().index_, sortedOn};
 }
 
 // _____________________________________________________________________________

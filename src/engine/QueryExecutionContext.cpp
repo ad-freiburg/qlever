@@ -5,10 +5,25 @@
 
 #include "engine/QueryExecutionContext.h"
 
+#include "engine/SortHelpers.h"
 #include "global/RuntimeParameters.h"
 #include "util/Exception.h"
 
 using namespace std::chrono_literals;
+
+// _____________________________________________________________________________
+bool QueryCacheKeyVariantTraits::satisfies(const QueryCacheKey& entryKey,
+                                           const QueryCacheKey& requestedKey) {
+  return qlever::sortHelpers::isSortedBy(entryKey.sortedOn_,
+                                         requestedKey.sortedOn_);
+}
+
+// _____________________________________________________________________________
+QueryCacheKey QueryCacheKeyVariantTraits::storageKey(
+    const QueryCacheKey& requestedKey, const CacheValue& value) {
+  return {requestedKey.key_, requestedKey.locatedTriplesSnapshotIndex_,
+          value.resultTable().sortedBy()};
+}
 
 // _____________________________________________________________________________
 SortConfig QueryExecutionContext::makeSortConfig(

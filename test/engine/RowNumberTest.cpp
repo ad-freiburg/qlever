@@ -16,6 +16,7 @@
 #include "./ValuesForTesting.h"
 #include "engine/QueryExecutionTree.h"
 #include "engine/operation/RowNumber.h"
+#include "engine/operation/Sort.h"
 
 namespace {
 using Vars = std::vector<std::optional<Variable>>;
@@ -167,6 +168,34 @@ TEST(RowNumber, clone) {
   auto clone = rowNumber.clone();
   ASSERT_TRUE(clone != nullptr);
   EXPECT_THAT(*clone, IsDeepCopy(rowNumber));
+}
+
+// Test that the row numbers of a cached result are not reused for a child in a
+// different order, although the cache key of the child doesn't contain its
+// order.
+TEST(RowNumber, cacheKeyContainsSortOrderOfChild) {
+  auto qec = getQec();
+  qec->getQueryTreeCache().clearAll();
+  auto values = ad_utility::makeExecutionTree<ValuesForTesting>(
+      qec, makeIdTableFromVector({{1, 20}, {2, 10}}, IntId),
+      Vars{Variable{"?a"}, Variable{"?b"}});
+  auto alloc = qec->getAllocator();
+  auto sortA = ad_utility::makeExecutionTree<Sort>(
+      qec, values, qlm::vector<ColumnIndex>{{0}, alloc});
+  auto sortB = ad_utility::makeExecutionTree<Sort>(
+      qec, values, qlm::vector<ColumnIndex>{{1}, alloc});
+  ASSERT_EQ(sortA->getCacheKey(), sortB->getCacheKey());
+  // Only sorted by the row number column, so the cached result of `byA` would
+  // match the sort order of `byB`.
+  RowNumber byA{qec, sortA, Variable{"?n"}, 0,
+                qlm::vector<ColumnIndex>{{0}, alloc}};
+  RowNumber byB{qec, sortB, Variable{"?n"}, 0,
+                qlm::vector<ColumnIndex>{{0}, alloc}};
+  EXPECT_NE(byA.getCacheKey(), byB.getCacheKey());
+  EXPECT_THAT(byA.getResult()->idTableView(),
+              matchesIdTableFromVector({{0, 1, 20}, {1, 2, 10}}, IntId));
+  EXPECT_THAT(byB.getResult()->idTableView(),
+              matchesIdTableFromVector({{0, 2, 10}, {1, 1, 20}}, IntId));
 }
 
 }  // namespace

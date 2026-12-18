@@ -31,9 +31,8 @@ size_t maxNumRowsToSortInMemory(size_t numColumns);
 
 // Return the cache key of a `Sort` with the given `sortColumns` and a subtree
 // with the given `subtreeCacheKey` (the full cache key, including a `LIMIT`).
-// `Sort` uses this for its own cache key. Operations that can produce a sorted
-// result directly can use this, s.t. their sorted results share the cache
-// entries with an explicit `Sort` of their unsorted result.
+// `Sort` uses this for its own cache key in the cases in which the order of
+// its rows determines their content, see `Sort::getCacheKeyImpl`.
 qlm::string makeSortCacheKey(ql::span<const ColumnIndex> sortColumns,
                              std::string_view subtreeCacheKey,
                              const ad_utility::AllocatorWithLimit<Id>& alloc);
