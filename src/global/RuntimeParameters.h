@@ -9,6 +9,7 @@
 #include <optional>
 
 #include "global/Constants.h"
+#include "index/ConstantsIndexBuilding.h"
 #include "util/Log.h"
 #include "util/Parameters.h"
 #include "util/Synchronized.h"
@@ -231,6 +232,16 @@ struct RuntimeParameters {
   // Memory limit for sorting rows during the writing of materialized views.
   MemorySizeParameter materializedViewWriterMemory_{
       ad_utility::MemorySize::gigabytes(4), "materialized-view-writer-memory"};
+
+  // The number of rows per block of the materialized views that are written
+  // from now on. The blocks of the views that already exist do not change.
+  //
+  // NOTE: The default is a tenth of the default for the index. A join with a
+  // view typically needs few rows per block (it looks up the entities of the
+  // other side), so it profits from small blocks. A view has far fewer blocks
+  // than the index, so the metadata per block (held in RAM) remains small.
+  SizeT materializedViewRowsPerBlock_{DEFAULT_INDEX_ROWS_PER_BLOCK / 10,
+                                      "materialized-view-rows-per-block"};
 
   // Memory threshold for switching from in-memory to external sort.
   // If the input size exceeds this threshold, external sort is used.
