@@ -775,6 +775,10 @@ void DeltaTriples::readFromDisk() {
       triples.emplace_back(
           std::array{ids[i], ids[i + 1], ids[i + 2], ids[i + 3]});
     }
+    // Sort the triples (`writeToDisk` writes them in the order of a hash set).
+    // This is not needed for correctness, but locating and adding sorted
+    // triples is significantly faster.
+    ql::ranges::sort(triples);
     return triples;
   };
   auto cancellationHandle =
