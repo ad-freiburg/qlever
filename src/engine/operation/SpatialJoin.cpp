@@ -877,9 +877,6 @@ SpatialJoin::makeTreeWithStrippedColumns(
       getExecutionContext(), std::move(config), std::optional{std::move(left)},
       std::optional{std::move(right)}, substitutesFilterOp_);
   copyWarningsTo(*(newTree->getRootOperation()));
-  if (columnStrippingHelpers::allVariablesAreRequired(*newTree, requestedVariables)) {
-    return newTree;
-  }
-  return ad_utility::makeExecutionTree<StripColumns>(
+  return columnStrippingHelpers::addStripOperationIfNecessary(
       getExecutionContext(), std::move(newTree), requestedVariables);
 }
