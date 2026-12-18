@@ -43,6 +43,7 @@
 #endif
 #include "parser/WordsAndDocsFileParser.h"
 #include "util/CancellationHandle.h"
+#include "util/ConstexprUtils.h"
 #include "util/FilesystemHelpers.h"
 #include "util/GlobalExecutor.h"
 #include "util/HashMap.h"
@@ -55,6 +56,7 @@
 #include "util/Timer.h"
 #include "util/TypeTraits.h"
 #include "util/UnicodeSupport.h"
+#include "util/ValueIdentity.h"
 #include "util/Views.h"
 #include "util/blockSort/BoostSortHeaders.h"
 #include "util/joinAlgorithms/JoinAlgorithms.h"
@@ -229,6 +231,128 @@ static auto fixBlockAfterPatternJoin(T block) {
 }
 }  // namespace
 
+namespace {
+// Call `function(ad_utility::use_value_identity::vi<pair>)`, where the runtime
+// `pair` must be one of the `possiblePairs`.
+template <Permutation::Enum... possiblePairs, typename F>
+decltype(auto) callWithPermutationPair(Permutation::Enum pair, F&& function) {
+  return ad_utility::ConstexprSwitch<possiblePairs...>{}(
+      ad_utility::ApplyAsValueIdentity{AD_FWD(function)}, pair);
+}
+}  // namespace
+
+// _____________________________________________________________________________
+template <typename Comparator, size_t I, bool returnPtr>
+auto IndexImpl::makeSorterImpl(std::string_view permutationName) const {
+  using Sorter = ExternalSorter<Comparator, I>;
+  auto apply = [](auto&&... args) {
+    if constexpr (returnPtr) {
+      return std::make_unique<Sorter>(AD_FWD(args)...);
+    } else {
+      return Sorter{AD_FWD(args)...};
+    }
+  };
+  return apply(absl::StrCat(onDiskBase_, ".", permutationName, "-sorter.dat"),
+               memoryLimitIndexBuilding() / NUM_EXTERNAL_SORTERS_AT_SAME_TIME,
+               allocator_);
+}
+
+// _____________________________________________________________________________
+template <typename Comparator, size_t I>
+std::unique_ptr<ExternalSorter<Comparator, I>> IndexImpl::makeSorterPtr(
+    std::string_view permutationName) const {
+  return makeSorterImpl<Comparator, I, true>(permutationName);
+}
+
+// _____________________________________________________________________________
+template <Permutation::Enum pair, size_t N, bool returnPtr>
+auto IndexImpl::makeSorterForPair() const {
+  return makeSorterImpl<ComparatorOfPermutationPair<pair>, N, returnPtr>(
+      Permutation::toString(pair));
+}
+
+// _____________________________________________________________________________
+std::unique_ptr<ad_utility::CompressedExternalIdTableSorterTypeErased>
+IndexImpl::makeFirstPermutationSorter() const {
+  return callWithPermutationPair<Permutation::SPO, Permutation::OSP,
+                                 Permutation::PSO>(
+      permutationPairsToBuild().front(),
+      [this](auto pair)
+          -> std::unique_ptr<
+              ad_utility::CompressedExternalIdTableSorterTypeErased> {
+        return makeSorterForPair<decltype(pair)::value, NumColumnsIndexBuilding,
+                                 true>();
+      });
+}
+
+// _____________________________________________________________________________
+template <Permutation::Enum pair, typename... Args>
+decltype(auto) IndexImpl::createPermutationPairStartingWith(Args&&... args) {
+  if constexpr (pair == Permutation::SPO) {
+    return createSPOAndSOP(AD_FWD(args)...);
+  } else if constexpr (pair == Permutation::OSP) {
+    return createOSPAndOPS(AD_FWD(args)...);
+  } else {
+    static_assert(pair == Permutation::PSO);
+    return createPSOAndPOS(AD_FWD(args)...);
+  }
+}
+
+// _____________________________________________________________________________
+template <Permutation::Enum pair>
+void IndexImpl::createPermutationPairs(
+    ExternalSorter<ComparatorOfPermutationPair<pair>>& sorter,
+    ql::span<const Permutation::Enum> followingPairs,
+    RemoveDuplicates removeDuplicates) {
+  if constexpr (pair == Permutation::PSO) {
+    // The PSO and POS permutations are always the last pair.
+    AD_CORRECTNESS_CHECK(followingPairs.empty());
+    createPermutationPairStartingWith<pair>(
+        NumColumnsIndexBuilding, ChunkwiseInput{sorter, removeDuplicates});
+    sorter.clear();
+  } else {
+    // Write the pair of the `sorter`, pushing its triples to the sorter of the
+    // next pair, which is the pair sorted by `next`, and then the
+    // `followingPairs`.
+    auto createPairsFollowedBy = [this, &sorter, removeDuplicates,
+                                  followingPairs](auto next) {
+      constexpr Permutation::Enum nextPair = decltype(next)::value;
+      auto nextSorter = this->template makeSorterForPair<nextPair>();
+      this->template createPermutationPairStartingWith<pair>(
+          NumColumnsIndexBuilding, ChunkwiseInput{sorter, removeDuplicates},
+          nextSorter);
+      sorter.clear();
+      this->template createPermutationPairs<nextPair>(
+          nextSorter, followingPairs.subspan(1), RemoveDuplicates::False);
+    };
+    // The `PERMUTATION_PAIRS` are written in their order, so only the pairs
+    // after `pair` can follow it.
+    if constexpr (pair == Permutation::SPO) {
+      callWithPermutationPair<Permutation::OSP, Permutation::PSO>(
+          followingPairs.front(), createPairsFollowedBy);
+    } else {
+      static_assert(pair == Permutation::OSP);
+      callWithPermutationPair<Permutation::PSO>(followingPairs.front(),
+                                                createPairsFollowedBy);
+    }
+  }
+}
+
+// _____________________________________________________________________________
+void IndexImpl::deletePermutationsThatAreNotBuilt() const {
+  auto permutations = permutationsToBuild();
+  for (auto permutation : Permutation::PERMUTATIONS_WITHOUT_GRAPH) {
+    if (ad_utility::contains(permutations, permutation)) {
+      continue;
+    }
+    for (const auto& file : Permutation::fileNames(permutation, onDiskBase_)) {
+      if (ql::filesystem::exists(file)) {
+        ad_utility::deleteFile(file);
+      }
+    }
+  }
+}
+
 // ____________________________________________________________________________
 template <typename InternalTripleSorter>
 std::unique_ptr<ExternalSorter<SortByPSO, NumColumnsIndexBuilding + 2>>
@@ -329,9 +453,9 @@ IndexImpl::buildOspWithPatterns(
                         [&queue]() noexcept { queue.finish(); }}};
   // Actually create the permutations.
   auto thirdSorter =
-      makeSorterPtr<ThirdPermutation, NumColumnsIndexBuilding + 2>("third");
-  createSecondPermutationPair(NumColumnsIndexBuilding + 2,
-                              std::move(blockGenerator), *thirdSorter);
+      makeSorterForPair<Permutation::PSO, NumColumnsIndexBuilding + 2, true>();
+  createPermutationPairStartingWith<Permutation::OSP>(
+      NumColumnsIndexBuilding + 2, std::move(blockGenerator), *thirdSorter);
   joinWithPatternThread.join();
   secondSorter->clear();
   // Add the `ql:has-pattern` predicate to the sorter such that it will become
@@ -523,119 +647,49 @@ void IndexImpl::createFromFilesAfterPreparation(
         createInternalPSOandPOS(*indexBuilderData.sorter_.internalTriplesPso_);
   };
 
-  // The `firstSorter` is type-erased, because its sort order depends on the
-  // permutations that are built (see `makeFirstPermutationSorter`). The
-  // chunkwise writer needs the concrete sorter, so it is cast back here.
-  const auto permutations = permutationsToBuild();
-  if (!buildsAllNonGraphPermutations()) {
-    // Only some of the permutations, no patterns. The permutations are built
-    // in pairs that share their first column (SPO and SOP, OSP and OPS, PSO and
-    // POS), in this order. The PSO and POS permutations are always built, the
-    // other pairs only if at least one of their permutations was requested.
-    // Each pair pushes its triples to the sorter of the next pair. The first
-    // sorter may yield duplicate triples, which are removed by the writer of
-    // the first pair of permutations (also below).
-    AD_CORRECTNESS_CHECK(!usePatterns_);
-    createInternalPsoAndPosAndSetMetadata();
-    const bool buildSubjectPair = buildsSubjectPair();
-    const bool buildObjectPair = buildsObjectPair();
-    auto psoSorter = makeSorter<SortByPSO>("third");
-    auto buildObjectPairFrom = [this, &psoSorter](auto& ospSorter,
-                                                  RemoveDuplicates unique) {
-      createOSPAndOPS(NumColumnsIndexBuilding,
-                      ChunkwiseInput{ospSorter, unique}, psoSorter);
-    };
-    if (buildSubjectPair) {
-      auto& spoSorter = dynamic_cast<ExternalSorter<SortBySPO>&>(firstSorter);
-      if (buildObjectPair) {
-        auto ospSorter = makeSorter<SortByOSP>("second");
-        createSPOAndSOP(NumColumnsIndexBuilding,
-                        ChunkwiseInput{spoSorter, RemoveDuplicates::True},
-                        ospSorter);
-        firstSorter.clearUnderlying();
-        buildObjectPairFrom(ospSorter, RemoveDuplicates::False);
-        ospSorter.clear();
-      } else {
-        createSPOAndSOP(NumColumnsIndexBuilding,
-                        ChunkwiseInput{spoSorter, RemoveDuplicates::True},
-                        psoSorter);
-        firstSorter.clearUnderlying();
-      }
-    } else if (buildObjectPair) {
-      buildObjectPairFrom(dynamic_cast<ExternalSorter<SortByOSP>&>(firstSorter),
-                          RemoveDuplicates::True);
-      firstSorter.clearUnderlying();
-    }
-    if (buildSubjectPair || buildObjectPair) {
-      createPSOAndPOS(NumColumnsIndexBuilding,
-                      ChunkwiseInput{psoSorter, RemoveDuplicates::False});
-    } else {
-      // Only the PSO and POS permutations are built, so the `firstSorter` is a
-      // PSO sorter.
-      createPSOAndPOS(
-          NumColumnsIndexBuilding,
-          ChunkwiseInput{dynamic_cast<ExternalSorter<SortByPSO>&>(firstSorter),
-                         RemoveDuplicates::True});
-    }
-    // A pair of permutations is always built completely, so delete those
-    // permutations that were not requested.
-    //
-    // TODO<joka921> Don't write them in the first place.
-    for (auto permutation : Permutation::PERMUTATIONS_WITHOUT_GRAPH) {
-      if (!ad_utility::contains(permutations, permutation)) {
-        for (const auto& file :
-             Permutation::fileNames(permutation, onDiskBase_)) {
-          if (ql::filesystem::exists(file)) {
-            ad_utility::deleteFile(file);
-          }
-        }
-      }
-    }
-  } else if (!usePatterns_) {
-    createInternalPsoAndPosAndSetMetadata();
-    // Without patterns, we explicitly have to pass in the next sorters to all
-    // permutation creating functions. All the pairs are written directly from
-    // the chunks of the merge of the respective sorter.
-    auto& firstSorterSpo =
-        dynamic_cast<ExternalSorter<FirstPermutation>&>(firstSorter);
-    auto secondSorter = makeSorter<SecondPermutation>("second");
-    createFirstPermutationPair(
-        NumColumnsIndexBuilding,
-        ChunkwiseInput{firstSorterSpo, RemoveDuplicates::True}, secondSorter);
-    firstSorter.clearUnderlying();
-
-    auto thirdSorter = makeSorter<ThirdPermutation>("third");
-    createSecondPermutationPair(
-        NumColumnsIndexBuilding,
-        ChunkwiseInput{secondSorter, RemoveDuplicates::False}, thirdSorter);
-    secondSorter.clear();
-    createThirdPermutationPair(
-        NumColumnsIndexBuilding,
-        ChunkwiseInput{thirdSorter, RemoveDuplicates::False});
-  } else {
-    // Load all permutations and also load the patterns. In this case the
-    // `createFirstPermutationPair` function returns the next sorter, already
-    // enriched with the patterns of the subjects in the triple.
+  if (usePatterns_) {
+    // Build all six permutations and the patterns (see `prepareIndexBuild`).
+    // The `createPermutationPairStartingWith<Permutation::SPO>` returns the
+    // next sorter, already enriched with the patterns of the subjects in the
+    // triple.
     //
     // NOTE: The pattern creation needs the triples in order, so the first
     // pair of permutations is written from the sequential (deduplicated)
     // output of the sorter, and the second pair from the output of the join
     // with the patterns (see `buildOspWithPatterns`). Only the last pair is
     // written directly from the chunks of the merge of its sorter.
+    AD_CORRECTNESS_CHECK(buildsAllNonGraphPermutations());
     BlocksOfTriples firstSorterWithUnique =
         ad_utility::uniqueBlockView(firstSorter.getSortedOutput());
-    auto patternOutput = createFirstPermutationPair(
+    auto patternOutput = createPermutationPairStartingWith<Permutation::SPO>(
         NumColumnsIndexBuilding, std::move(firstSorterWithUnique));
     firstSorter.clearUnderlying();
     auto thirdSorterPtr =
         buildOspWithPatterns(std::move(patternOutput.value()),
                              *indexBuilderData.sorter_.internalTriplesPso_);
     createInternalPsoAndPosAndSetMetadata();
-    createThirdPermutationPair(
+    createPermutationPairStartingWith<Permutation::PSO>(
         NumColumnsIndexBuilding + 2,
         ChunkwiseInput{*thirdSorterPtr, RemoveDuplicates::False});
+  } else {
+    createInternalPsoAndPosAndSetMetadata();
+    // The `firstSorter` is type-erased, because its sort order depends on the
+    // permutations that are built (see `makeFirstPermutationSorter`). The
+    // chunkwise writer needs the concrete sorter, so it is cast back here.
+    auto pairs = permutationPairsToBuild();
+    callWithPermutationPair<Permutation::SPO, Permutation::OSP,
+                            Permutation::PSO>(
+        pairs.front(), [this, &firstSorter, &pairs](auto first) {
+          constexpr Permutation::Enum pair = decltype(first)::value;
+          createPermutationPairs<pair>(
+              dynamic_cast<ExternalSorter<ComparatorOfPermutationPair<pair>>&>(
+                  firstSorter),
+              ql::span<const Permutation::Enum>{pairs}.subspan(1),
+              RemoveDuplicates::True);
+        });
   }
-  setPermutationsInConfiguration(permutations);
+  deletePermutationsThatAreNotBuilt();
+  setPermutationsInConfiguration(permutationsToBuild());
 
   configurationJson_[BLANK_NODE_ALLOCATION_START] =
       indexBuilderData.vocabularyMetaData_.getNextBlankNodeIndex();
@@ -668,17 +722,21 @@ bool IndexImpl::buildsAllNonGraphPermutations() const {
 }
 
 // _____________________________________________________________________________
-bool IndexImpl::buildsSubjectPair() const {
+std::vector<Permutation::Enum> IndexImpl::permutationPairsToBuild() const {
   auto permutations = permutationsToBuild();
-  return ad_utility::contains(permutations, Permutation::SPO) ||
-         ad_utility::contains(permutations, Permutation::SOP);
-}
-
-// _____________________________________________________________________________
-bool IndexImpl::buildsObjectPair() const {
-  auto permutations = permutationsToBuild();
-  return ad_utility::contains(permutations, Permutation::OSP) ||
-         ad_utility::contains(permutations, Permutation::OPS);
+  auto isBuilt = [&permutations](Permutation::Enum permutation) {
+    return ad_utility::contains(permutations, permutation);
+  };
+  auto result = ::ranges::to_vector(
+      PERMUTATION_PAIRS | ql::views::filter([&isBuilt](auto pair) {
+        auto twins = *ql::ranges::find_if(
+            Permutation::TWIN_PAIRS, [pair](const auto& twinPair) {
+              return twinPair.first == pair || twinPair.second == pair;
+            });
+        return isBuilt(twins.first) || isBuilt(twins.second);
+      }));
+  AD_CORRECTNESS_CHECK(!result.empty() && result.back() == Permutation::PSO);
+  return result;
 }
 
 // _____________________________________________________________________________
@@ -825,32 +883,12 @@ class ConversionOutput {
   ad_utility::ProgressBar progressBar_{numTriplesConverted_,
                                        "Triples converted: "};
 
-  // The sorter for the first permutation. Its type is erased, because its
-  // comparator depends on the subset of permutations that is built and hence
-  // is only known at runtime (see `IndexImpl::createFromFilesAfterPreparation`
-  // for the order in which the pairs of permutations are built).
-  static Sorters::SorterPtr makeFirstPermutationSorter(
-      IndexImpl& index, std::string_view permutationName) {
-    if (index.buildsAllNonGraphPermutations()) {
-      return index.makeSorterPtr<FirstPermutation>(permutationName);
-    }
-    if (index.buildsSubjectPair()) {
-      return index.makeSorterPtr<SortBySPO>(permutationName);
-    }
-    if (index.buildsObjectPair()) {
-      return index.makeSorterPtr<SortByOSP>(permutationName);
-    }
-    return index.makeSorterPtr<SortByPSO>(permutationName);
-  }
-
  public:
-  // Create the two sorters. The names have to be unique for one index build
-  // (see `IndexImpl::makeSorter`).
-  ConversionOutput(IndexImpl& index, std::string_view firstPermutationName,
-                   std::string_view internalTriplesName)
-      : sorters_{makeFirstPermutationSorter(index, firstPermutationName),
+  // Create the two sorters.
+  explicit ConversionOutput(const IndexImpl& index)
+      : sorters_{index.makeFirstPermutationSorter(),
                  index.makeSorterPtr<SortByPSO, NumColumnsIndexBuilding>(
-                     internalTriplesName)} {}
+                     "internalTriples")} {}
 
   // Push a block of normal `triples` and a block of `internalTriples` to their
   // respective sorters and report the progress. Both blocks are views, because
@@ -882,8 +920,7 @@ auto IndexImpl::convertPartialToGlobalIds(
   AD_LOG_INFO << "Converting triples from local IDs to global IDs ..."
               << std::endl;
 
-  ad_utility::Synchronized<ConversionOutput> output{*this, "first",
-                                                    "internalTriples"};
+  ad_utility::Synchronized<ConversionOutput> output{*this};
 
   // Convert the triples that were mapped using the partial vocabulary with
   // index `partialVocabIdx` and push them to the sorters. The partial
@@ -2626,35 +2663,6 @@ void IndexImpl::createOSPAndOPS(size_t numColumns, Input sortedTriples,
   configurationJson_["num-objects"] =
       NumNormalAndInternal::fromNormal(numObjects);
   writeConfiguration();
-}
-
-// _____________________________________________________________________________
-template <typename Comparator, size_t I, bool returnPtr>
-auto IndexImpl::makeSorterImpl(std::string_view permutationName) const {
-  using Sorter = ExternalSorter<Comparator, I>;
-  auto apply = [](auto&&... args) {
-    if constexpr (returnPtr) {
-      return std::make_unique<Sorter>(AD_FWD(args)...);
-    } else {
-      return Sorter{AD_FWD(args)...};
-    }
-  };
-  return apply(absl::StrCat(onDiskBase_, ".", permutationName, "-sorter.dat"),
-               memoryLimitIndexBuilding() / NUM_EXTERNAL_SORTERS_AT_SAME_TIME,
-               allocator_);
-}
-
-// _____________________________________________________________________________
-template <typename Comparator, size_t I>
-ExternalSorter<Comparator, I> IndexImpl::makeSorter(
-    std::string_view permutationName) const {
-  return makeSorterImpl<Comparator, I, false>(permutationName);
-}
-// _____________________________________________________________________________
-template <typename Comparator, size_t I>
-std::unique_ptr<ExternalSorter<Comparator, I>> IndexImpl::makeSorterPtr(
-    std::string_view permutationName) const {
-  return makeSorterImpl<Comparator, I, true>(permutationName);
 }
 
 // _____________________________________________________________________________

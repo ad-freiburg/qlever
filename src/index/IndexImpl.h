@@ -70,11 +70,14 @@ template <typename Comparator, size_t I = NumColumnsIndexBuilding>
 using ExternalSorter =
     ad_utility::CompressedExternalIdTableSorter<Comparator, I>;
 
-// The Order in which the permutations are created during the index building.
-using FirstPermutation = SortBySPO;
-using FirstPermutationSorter = ExternalSorter<FirstPermutation>;
-using SecondPermutation = SortByOSP;
-using ThirdPermutation = SortByPSO;
+// The comparator of the sorter from which the pair of permutations that starts
+// with `pair` (one of `IndexImpl::PERMUTATION_PAIRS`) is written during the
+// index build: `SortBySPO` for SPO and SOP, `SortByOSP` for OSP and OPS, and
+// `SortByPSO` for PSO and POS.
+template <Permutation::Enum pair>
+using ComparatorOfPermutationPair = std::conditional_t<
+    pair == Permutation::SPO, SortBySPO,
+    std::conditional_t<pair == Permutation::OSP, SortByOSP, SortByPSO>>;
 
 // Data produced after parsing: vocabulary metadata and the number of partial
 // vocabularies. The ID triples and partial vocabularies themselves are written
@@ -695,14 +698,16 @@ class IndexImpl {
   // `permutationsToBuild`).
   bool buildsAllNonGraphPermutations() const;
 
-  // Return true iff SPO or SOP is built, so that the pair of these two
-  // permutations is written during the index build (see
-  // `createFromFilesAfterPreparation`).
-  bool buildsSubjectPair() const;
+  // The pairs of permutations that are written during an index build, each
+  // identified by the permutation with the sort order of its sorter (see
+  // `ComparatorOfPermutationPair`), in the order in which they are written.
+  static constexpr std::array<Permutation::Enum, 3> PERMUTATION_PAIRS{
+      Permutation::SPO, Permutation::OSP, Permutation::PSO};
 
-  // Return true iff OSP or OPS is built, so that the pair of these two
-  // permutations is written during the index build.
-  bool buildsObjectPair() const;
+  // Return those of the `PERMUTATION_PAIRS` for which at least one of the two
+  // permutations is built (see `permutationsToBuild`), in the same order. The
+  // last one is always PSO.
+  std::vector<Permutation::Enum> permutationPairsToBuild() const;
 
   // Store the `permutations` that were built in the configuration and write
   // it.
@@ -1260,50 +1265,52 @@ class IndexImpl {
   std::pair<size_t, size_t> createInternalPSOandPOS(
       InternalTriplePsoSorter&& internalTriplesPsoSorter);
 
-  // Set up one of the permutation sorters with the appropriate memory limit.
-  // The `permutationName` is used to determine the filename and must be unique
-  // for each call during one index build.
-  template <typename Comparator, size_t N = NumColumnsIndexBuilding>
-  ExternalSorter<Comparator, N> makeSorter(
-      std::string_view permutationName) const;
-  // Same as the same function, but return a `unique_ptr`.
+  // Set up one of the permutation sorters with the appropriate memory limit,
+  // as a `unique_ptr`. The `permutationName` is used to determine the filename
+  // and must be unique for each call during one index build.
   template <typename Comparator, size_t N = NumColumnsIndexBuilding>
   std::unique_ptr<ExternalSorter<Comparator, N>> makeSorterPtr(
       std::string_view permutationName) const;
-  // The common implementation of the above two functions.
+  // The common implementation of `makeSorterPtr` and `makeSorterForPair`,
+  // which returns the sorter by value iff `returnPtr` is false.
   template <typename Comparator, size_t N, bool returnPtr>
   auto makeSorterImpl(std::string_view permutationName) const;
+  // Set up the sorter for the pair of permutations that starts with `pair`
+  // (see `ComparatorOfPermutationPair`), named after the `pair`, as a
+  // `unique_ptr` iff `returnPtr` is true.
+  template <Permutation::Enum pair, size_t N = NumColumnsIndexBuilding,
+            bool returnPtr = false>
+  auto makeSorterForPair() const;
+  // Set up the sorter for the first pair of `permutationPairsToBuild`, with its
+  // type erased, because the first pair is only known at runtime.
+  std::unique_ptr<ad_utility::CompressedExternalIdTableSorterTypeErased>
+  makeFirstPermutationSorter() const;
 
-  // Aliases for the three functions above that should be consistently used.
-  // They assert that the order of the permutations as communicated by the
-  // function names are consistent with the aliases for the sorters, i.e. that
-  // `createFirstPermutationPair` corresponds to the `FirstPermutation`.
+  // Create the pair of permutations that starts with `pair` (one of the
+  // `PERMUTATION_PAIRS`) by forwarding the `args` to `createSPOAndSOP`,
+  // `createOSPAndOPS`, or `createPSOAndPOS`, respectively.
+  template <Permutation::Enum pair, typename... Args>
+  decltype(auto) createPermutationPairStartingWith(Args&&... args);
 
-  // The `createFirstPermutationPair` must only be called if all the six
-  // permutations are built, in which case the Sxx permutations are built first
-  // because we need the patterns. If only some of the permutations are built,
-  // `createSPOAndSOP`, `createOSPAndOPS`, and `createPSOAndPOS` are called
-  // directly instead (see `createFromFilesAfterPreparation`).
-  template <typename... Args>
-  std::optional<PatternCreator::TripleSorter> createFirstPermutationPair(
-      Args&&... args) {
-    static_assert(std::is_same_v<FirstPermutation, SortBySPO>);
-    static_assert(std::is_same_v<SecondPermutation, SortByOSP>);
-    AD_CORRECTNESS_CHECK(buildsAllNonGraphPermutations());
-    return createSPOAndSOP(AD_FWD(args)...);
-  }
+  // Write the pair of permutations that starts with `pair` from the `sorter`,
+  // followed by the `followingPairs` (see `permutationPairsToBuild`), for an
+  // index build without patterns. Each pair pushes its triples to a new sorter
+  // for the next pair, and its own sorter is cleared as soon as the pair is
+  // written. All pairs are written directly from the chunks of the merge of
+  // their sorter. Only the first sorter can yield duplicate triples, which are
+  // then removed by the writer of the first pair (`removeDuplicates`).
+  template <Permutation::Enum pair>
+  void createPermutationPairs(
+      ExternalSorter<ComparatorOfPermutationPair<pair>>& sorter,
+      ql::span<const Permutation::Enum> followingPairs,
+      RemoveDuplicates removeDuplicates);
 
-  template <typename... Args>
-  void createSecondPermutationPair(Args&&... args) {
-    static_assert(std::is_same_v<SecondPermutation, SortByOSP>);
-    return createOSPAndOPS(AD_FWD(args)...);
-  }
-
-  template <typename... Args>
-  void createThirdPermutationPair(Args&&... args) {
-    static_assert(std::is_same_v<ThirdPermutation, SortByPSO>);
-    return createPSOAndPOS(AD_FWD(args)...);
-  }
+  // A pair of permutations is always built completely, so delete the files of
+  // those permutations that were built only because their twin was requested
+  // (see `permutationsToBuild`).
+  //
+  // TODO<joka921> Don't write them in the first place.
+  void deletePermutationsThatAreNotBuilt() const;
 
   // Build the OSP and OPS permutations from the output of the `PatternCreator`.
   // The permutations will have two additional columns: The subject pattern of
