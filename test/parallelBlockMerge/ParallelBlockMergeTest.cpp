@@ -18,6 +18,7 @@
 #include <cstddef>
 #include <functional>
 #include <future>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -627,6 +628,108 @@ TEST(ParallelBlockMerge, cancellation) {
                                optionsWithBlockSize(16), numChunks,
                                std::move(handle));
         });
+  }
+}
+
+// The merge takes consecutive elements from the same run without touching its
+// heap in between. Check the inputs for which this matters: a single run, runs
+// with long stretches of consecutive elements, ties between the runs, and
+// stretches that are longer than an output block or than an input block.
+TEST(ParallelBlockMerge, consecutiveElementsFromTheSameRun) {
+  // Merge the `runs` (split into input blocks of `inputBlockSize` elements) as
+  // a single chunk with the given `options` and return the result. Check that
+  // every output block but the last one consists of exactly
+  // `expectedOutputBlockSize` elements, so that the limit on the size of an
+  // output block is also honored in the middle of a stretch.
+  auto mergeAndCheckBlocks = [](const auto& runs, size_t inputBlockSize,
+                                auto comparator, MergeOptions options,
+                                size_t expectedOutputBlockSize,
+                                ad_utility::source_location loc =
+                                    AD_CURRENT_SOURCE_LOC()) {
+    auto trace = generateLocationTrace(loc);
+    auto blocks = serialBlockMergeToRange<false>(
+        makeVectorInput(runs, inputBlockSize), std::move(comparator), options);
+    std::vector<size_t> blockSizes;
+    typename ql::ranges::range_value_t<decltype(runs)> result;
+    for (auto& block : blocks) {
+      blockSizes.push_back(block.size());
+      ql::ranges::copy(block, std::back_inserter(result));
+    }
+    if (!blockSizes.empty()) {
+      EXPECT_LE(blockSizes.back(), expectedOutputBlockSize);
+      EXPECT_GT(blockSizes.back(), 0u);
+      blockSizes.pop_back();
+    }
+    EXPECT_THAT(blockSizes, ::testing::Each(expectedOutputBlockSize));
+    return result;
+  };
+  // Return the elements `first ... last - 1`.
+  auto iota = [](size_t first, size_t last) {
+    return ::ranges::to<SizeVec>(ql::views::iota(first, last));
+  };
+
+  // A single run, the stretches of which are only ended by the output blocks.
+  // The input blocks are smaller and larger than the output blocks.
+  {
+    std::vector<SizeVec> runs{iota(0, 100)};
+    for (size_t inputBlockSize : {1u, 7u, 10u, 64u, 1000u}) {
+      EXPECT_THAT(mergeAndCheckBlocks(runs, inputBlockSize, std::less<>{},
+                                      optionsWithBlockSize(10), 10),
+                  ::testing::ElementsAreArray(runs.at(0)));
+    }
+    // The same if it is the memory that limits the output blocks.
+    MergeOptions options;
+    options.outputBlockSize = OutputBlockSize::both(
+        1000, ad_utility::MemorySize::bytes(3 * sizeof(size_t)));
+    EXPECT_THAT(mergeAndCheckBlocks(runs, 7, std::less<>{}, options, 3),
+                ::testing::ElementsAreArray(runs.at(0)));
+  }
+
+  // Several runs with long stretches (that span several input and output
+  // blocks), which are interrupted by single elements of other runs, and one
+  // run that only contributes at the very end.
+  {
+    std::vector<SizeVec> runs;
+    runs.push_back(iota(0, 100));
+    ql::ranges::copy(iota(300, 400), std::back_inserter(runs.back()));
+    runs.push_back(iota(100, 300));
+    ql::ranges::copy(iota(400, 450), std::back_inserter(runs.back()));
+    // Duplicates of single elements in the middle of the stretches, and of the
+    // first and the last element of a stretch.
+    runs.push_back(SizeVec{0, 50, 99, 100, 150, 150, 299, 300, 350, 449});
+    runs.push_back(iota(1000, 1050));
+    auto expected = sortedConcatenation(runs);
+    for (size_t inputBlockSize : {1u, 7u, 1000u}) {
+      for (size_t outputBlockSize : {1u, 16u, 1000u}) {
+        EXPECT_THAT(mergeAndCheckBlocks(runs, inputBlockSize, std::less<>{},
+                                        optionsWithBlockSize(outputBlockSize),
+                                        outputBlockSize),
+                    ::testing::ElementsAreArray(expected));
+      }
+    }
+  }
+
+  // Ties between the runs: the keys of the result are sorted and no element is
+  // lost or duplicated. The relative order of the tied elements is not
+  // specified.
+  {
+    auto tiedRuns = makeTiedPairRuns();
+    // Three more runs that consist of a single key each, two of them of the
+    // same one, so that complete runs are tied.
+    for (size_t key : {7u, 7u, 36u}) {
+      std::vector<Pair> elements;
+      for (size_t i = 0; i < 50; ++i) {
+        elements.emplace_back(key, 1'000'000 * tiedRuns.size() + i);
+      }
+      tiedRuns.push_back(std::move(elements));
+    }
+    for (size_t outputBlockSize : {1u, 8u, 1000u}) {
+      auto result = mergeAndCheckBlocks(tiedRuns, 32, ComparePairs{},
+                                        optionsWithBlockSize(outputBlockSize),
+                                        outputBlockSize);
+      EXPECT_TRUE(ql::ranges::is_sorted(result, ComparePairs{}));
+      expectSameKeysAndMultiset(result, tiedRuns);
+    }
   }
 }
 

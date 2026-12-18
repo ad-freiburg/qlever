@@ -172,16 +172,33 @@ class ChunkMerger : public ad_utility::InputRangeFromGet<OutputBlockT<Input>>,
     size_t numElements = 0;
     MemorySize memory = MemorySize::bytes(0);
     auto comparator = heapComparator();
+    const Comparator& less = state_->comparator_;
+    const auto& outputBlockSize = state_->options_.outputBlockSize;
     while (!heap_.empty() &&
-           !state_->options_.outputBlockSize.isBlockLargeEnough(numElements,
-                                                                memory)) {
+           !outputBlockSize.isBlockLargeEnough(numElements, memory)) {
       ql::ranges::pop_heap(heap_, comparator);
       Cursor* cursor = heap_.back();
-      auto&& element = *cursor->it_;
-      memory += input.memorySizeOfElement(element);
-      input.appendToBlock(block, ad_utility::moveIf<moveElements>(element));
-      ++numElements;
-      ++cursor->it_;
+      // The cursor with the smallest element among all the other cursors, if
+      // there is one. As long as the next element of the `cursor` is not
+      // greater than the element of that cursor, the `cursor` also has the
+      // next element of the result, and the heap need not be touched. This
+      // avoids the (much more expensive) operations on the heap for inputs
+      // where many consecutive elements of the result come from the same run,
+      // and in particular for a single run.
+      //
+      // NOTE: Of several equal elements from different runs, the one from the
+      // `cursor` is taken first. This is fine, because the relative order of
+      // equal elements from different runs is not specified.
+      const Cursor* next = heap_.size() > 1 ? heap_.front() : nullptr;
+      do {
+        auto&& element = *cursor->it_;
+        memory += input.memorySizeOfElement(element);
+        input.appendToBlock(block, ad_utility::moveIf<moveElements>(element));
+        ++numElements;
+        ++cursor->it_;
+      } while (cursor->it_ != cursor->end_ &&
+               !outputBlockSize.isBlockLargeEnough(numElements, memory) &&
+               (next == nullptr || !less(*next->it_, *cursor->it_)));
       // NOTE: `readNextBlockIfNecessary` may replace `cursor->block_`, which
       // invalidates `element`. This is fine, because the element was already
       // appended.
