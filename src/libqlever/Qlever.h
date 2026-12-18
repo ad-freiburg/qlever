@@ -75,6 +75,13 @@ struct CommonConfig {
   // is thrown.
   std::optional<ad_utility::MemorySize> memoryLimit_ = std::nullopt;
 
+  // The amount of memory that the merge of the partial vocabularies may use
+  // during index building, `std::nullopt` means the `memoryLimit_`. With
+  // thousands of partial vocabularies, the merge is faster with more memory
+  // (see `inputPerChunkOfVocabularyMerge` in `index/VocabularyMergerImpl.h`).
+  std::optional<ad_utility::MemorySize> vocabularyMergeMemoryLimit_ =
+      std::nullopt;
+
   // Option to disable the pre-computation of QLever's so-called "patterns". If
   // enabled, QLever pre-computes the set of distinct predicates for each
   // subject, the pattern of the subject. These patterns are stored along with
