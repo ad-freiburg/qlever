@@ -47,7 +47,8 @@ class SparqlParser {
   static ParsedQuery parseQuery(
       std::shared_ptr<const EncodedIriManager> encodedIriManager,
       qlever::Allocator<Id> allocator, std::string query,
-      const std::vector<DatasetClause>& datasets = {});
+      const std::vector<DatasetClause>& datasets = {},
+      IriValidation iriValidation = IriValidation::FromRuntimeParameter);
   static std::vector<ParsedQuery> parseUpdate(
       ad_utility::BlankNodeManager* bnodeManager,
       std::shared_ptr<const EncodedIriManager> encodedIriManager,
