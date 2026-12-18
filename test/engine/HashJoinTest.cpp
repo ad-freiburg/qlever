@@ -365,24 +365,29 @@ TEST(HashJoin, getJoinKey) {
                                ::testing::HasSubstr("globalRowNumber >= 1"));
 }
 
+namespace {
+// Build rows shared by the tests `buildHashTable` and `findSlot`.
+// The hashes are chosen by hand to control where each row is inserted: the
+// first 4 hexes are the salt, the next hex the partition. 8 rows lead to
+// 16 slots, so the last hex digit is the start slot. The rows are ordered by
+// partition, so row `i` has the global row number `i + 1`.
+const std::vector<int> testKeys = {22, 22, 22, 1255, 9, 6, 4, 72};
+const std::vector<uint64_t> testHashes = {
+    0xFFFF'0000'0000'000F, 0xFFFF'0000'0000'000F, 0xFFFF'0000'0000'000F,
+    0x1111'1000'0000'000F, 0x1234'A000'0000'0005, 0xF234'B000'0000'0005,
+    0xEEA4'C000'0000'0009, 0xEEA4'D000'0000'0009};
+const size_t numTestRows = testKeys.size();
+}  // namespace
+
 // _____________________________________________________________________________
 TEST(HashJoin, buildHashTable) {
-  const size_t numTestRows = 8;
-  // The hashes are chosen by hand to control where each row is inserted: the
-  // first 4 hexes are the salt, the next hex the partition. 8 rows lead to
-  // 16 slots, so the last hex digit is the start slot. The rows are ordered by
-  // partition, so row `i` has the global row number `i + 1`.
-  const std::vector<int> keys = {22, 22, 22, 1255, 9, 6, 4, 72};
-  const std::vector<uint64_t> hashes = {
-      0xFFFF'0000'0000'000F, 0xFFFF'0000'0000'000F, 0xFFFF'0000'0000'000F,
-      0x1111'1000'0000'000F, 0x1234'A000'0000'0005, 0xF234'B000'0000'0005,
-      0xEEA4'C000'0000'0009, 0xEEA4'D000'0000'0009};
+  ASSERT_EQ(testKeys.size(), testHashes.size());
   HashJoin join{1, testing::makeAllocator()};
   for (size_t i = 0; i < numTestRows; ++i) {
-    auto& partition = join.partitions_[join.getRadixBits(hashes[i])];
+    auto& partition = join.partitions_[join.getRadixBits(testHashes[i])];
     partition.emplace_back();
-    partition.back()[0] = Id::fromBits(hashes[i]);
-    partition.back()[1] = Id::makeFromInt(keys[i]);
+    partition.back()[0] = Id::fromBits(testHashes[i]);
+    partition.back()[1] = Id::makeFromInt(testKeys[i]);
   }
   join.buildHashTable();
   std::vector<uint64_t> expectedHashTable(16, 0);
@@ -402,6 +407,37 @@ TEST(HashJoin, buildHashTable) {
   expectedNext[2] = 1;
   expectedNext[3] = 2;
   EXPECT_THAT(join.next_, ::testing::ElementsAreArray(expectedNext));
+}
+
+// _____________________________________________________________________________
+TEST(HashJoin, findSlot) {
+  ASSERT_EQ(testKeys.size(), testHashes.size());
+  HashJoin join{1, testing::makeAllocator()};
+  for (size_t i = 0; i < numTestRows; ++i) {
+    auto& partition = join.partitions_[join.getRadixBits(testHashes[i])];
+    partition.emplace_back();
+    partition.back()[0] = Id::fromBits(testHashes[i]);
+    partition.back()[1] = Id::makeFromInt(testKeys[i]);
+  }
+  join.buildHashTable();
+  const std::vector<size_t> expectedSlots = {15, 15, 15, 0, 5, 6, 9, 10};
+  for (size_t i = 0; i < numTestRows; ++i) {
+    EXPECT_EQ(join.findSlot(testHashes[i], Id::makeFromInt(testKeys[i])),
+              expectedSlots[i]);
+  }
+  // Missing key whose start slot 3 is empty: the search ends immediately.
+  int key = 99;
+  uint64_t hash = 0x5555'0000'0000'0003;
+  auto slot = join.findSlot(hash, Id::makeFromInt(key));
+  EXPECT_EQ(slot, 3);
+  // Returns a slot, but actual value in the hashTable is 0, thus empty.
+  EXPECT_EQ(join.hashTable_[slot], 0);
+  // Missing key with the same start slot and salt as keys 4 and 72 in slots 9
+  // and 10: both are skipped because the keys differ, so slot 11 is returned.
+  hash = 0xEEA4'0000'0000'0009;
+  slot = join.findSlot(hash, Id::makeFromInt(key));
+  EXPECT_EQ(slot, 11);
+  EXPECT_EQ(join.hashTable_[slot], 0);
 }
 
 }  // namespace ad_utility

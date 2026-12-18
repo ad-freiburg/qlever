@@ -96,11 +96,12 @@ class HashJoin {
   VectorWithMemoryLimit<uint64_t> next_{allocator_.as<uint64_t>()};
 
  public:
-  HashJoin(size_t numColumns, AllocatorWithLimit<Id> allocator)
+  HashJoin(size_t numBuildColumns, AllocatorWithLimit<Id> allocator)
       : allocator_(std::move(allocator)) {
-    AD_CONTRACT_CHECK(numColumns > 0, "HashJoin requires at least one column");
+    AD_CONTRACT_CHECK(numBuildColumns > 0,
+                      "HashJoin requires at least one column");
     for (size_t i = 0; i < (size_t{1} << numRadixBits_); ++i) {
-      partitions_.emplace_back(numColumns + 1, allocator_);
+      partitions_.emplace_back(numBuildColumns + 1, allocator_);
     }
   }
 
@@ -139,10 +140,8 @@ class HashJoin {
 
   // Insert all rows of `partitions_` into `hashTable_`. Must be called after
   // all build chunks have been added; `partitions_` must not change
-  // afterwards. For each row, slots are probed linearly from its start slot:
-  // at an empty slot, the row becomes the head of a new chain; at a slot with
-  // the same salt and the same join key, the row is prepended to that chain
-  // via `next_`. All other slots are skipped.
+  // afterwards. Each row is prepended to the chain of its join key, so chains
+  // are in reverse insertion order.
   void buildHashTable() {
     prepareHashTable();
     // TODO: Partition / Repartitioning:
@@ -154,24 +153,74 @@ class HashJoin {
     for (const auto& partition : partitions_) {
       for (const auto& row : partition) {
         uint64_t hash = row[0].getBits();
-        size_t slot = getBucketBits(hash);
+        Id key = row[1];
+        size_t slot = findSlot(hash, key);
         uint64_t entry = buildEntry(hash, globalRowNumber);
-        while (true) {
-          const uint64_t entryInSlot = hashTable_[slot];
-          if (entryInSlot == 0) {
-            hashTable_[slot] = entry;
-            break;
-          } else if (getSaltBits(entryInSlot) == getSaltBits(hash) &&
-                     getJoinKey(getGlobalRowNumber(entryInSlot)) == row[1]) {
-            next_[globalRowNumber] = getGlobalRowNumber(entryInSlot);
-            hashTable_[slot] = entry;
-            break;
-          } else {
-            slot = (slot >= (hashTable_.size() - 1)) ? 0 : slot + 1;
-          }
-        }
+        // Prepend the row to the chain of its key. If the slot is empty, its
+        // value 0 becomes the end of the new chain.
+        next_[globalRowNumber] = getGlobalRowNumber(hashTable_[slot]);
+        hashTable_[slot] = entry;
         ++globalRowNumber;
       }
+    }
+  }
+
+  // Probe `hashTable_` with all rows of `chunk`: for each probe row, append
+  // one row to `result` per build row with the same join key. A result row
+  // consists of the join column, the non-join columns of the left side and
+  // then those of the right side; `leftIsBuildSide` says which side is left.
+  // If at least one row is appended, `localVocab_` and `chunkVocab` are merged
+  // into `resultVocab`, so `chunk` and `chunkVocab` may be destroyed
+  // afterwards. Can be called once per chunk of the probe side.
+  //
+  // Requires: `buildHashTable` has been called, the join column of `chunk` is
+  // at index 0 and contains no UNDEF, `chunk` is not empty, and `result` has
+  // the number of build columns plus the number of probe columns minus 1
+  // columns.
+  void probeChunk(const IdTableView<0>& chunk, const LocalVocab& chunkVocab,
+                  IdTable& result, LocalVocab& resultVocab,
+                  bool leftIsBuildSide) const {
+    const size_t expectedNumColumns =
+        getNumBuildColumns() + chunk.numColumns() - 1;
+    AD_CONTRACT_CHECK(!chunk.empty(),
+                      "Empty chunk not supported, should be filtered out "
+                      "before calling probeChunk");
+    AD_CONTRACT_CHECK(result.numColumns() == expectedNumColumns,
+                      "result must have ", expectedNumColumns,
+                      " columns (build + probe - 1 join column), but has ",
+                      result.numColumns());
+    AD_CONTRACT_CHECK(!ql::ranges::any_of(chunk.getColumn(0), Id::isUndefinedL),
+                      "UNDEF values not supported in the join column.");
+    AD_CONTRACT_CHECK(hashTable_.size() != 0);
+    const size_t resultSizeBefore = result.size();
+    // Each result row consists of the join column, the non-join columns of the
+    // left side and then those of the right side.
+    const size_t buildStartColumn = leftIsBuildSide ? 1 : chunk.numColumns();
+    const size_t probeStartColumn = leftIsBuildSide ? getNumBuildColumns() : 1;
+    for (const auto& row : chunk) {
+      size_t slot = findSlot(hashKey(row[0]), row[0]);
+      // One result row per build row with the same join key. For an empty slot,
+      // the global row number is 0 and the loop does not run.
+      for (size_t globalRowNumber = getGlobalRowNumber(hashTable_[slot]);
+           globalRowNumber != 0; globalRowNumber = next_[globalRowNumber]) {
+        auto [partitionIndex, rowIndex] = findPartitionAndRow(globalRowNumber);
+        size_t backIndex = result.size();
+        result.emplace_back();
+        result(backIndex, 0) = row[0];
+        // Skip the hash (column 0) and the join column (column 1).
+        for (size_t i = 2; i < partitions_[partitionIndex].numColumns(); ++i) {
+          result(backIndex, buildStartColumn + i - 2) =
+              partitions_[partitionIndex](rowIndex, i);
+        }
+        // Skip the join column (column 0).
+        for (size_t i = 1; i < chunk.numColumns(); ++i) {
+          result(backIndex, probeStartColumn + i - 1) = row[i];
+        }
+      }
+    }
+    if (result.size() > resultSizeBefore) {
+      resultVocab.mergeWith(localVocab_);
+      resultVocab.mergeWith(chunkVocab);
     }
   }
 
@@ -183,6 +232,7 @@ class HashJoin {
   // would be equal, so the salt would filter nothing.
   static_assert(sizeof(size_t) == 8, "`size_t` must have 8 bytes");
   static uint64_t hashKey(const Id val) { return absl::HashOf(val); }
+  size_t getNumBuildColumns() const { return partitions_[0].numColumns() - 1; }
 
   // Return the salt bits of `hash` at their original position (not shifted),
   // so they can be compared directly with the salt of a hash table entry.
@@ -267,19 +317,46 @@ class HashJoin {
     return entry & bitMaskForLowerBits(numRowNumberBits_);
   }
 
-  // Return the join key of the build row with the given global row number
-  // (> 0). The row is located via `partitionOffsets_`.
+  // The row is located via findPartitionAndRow.
   Id getJoinKey(size_t globalRowNumber) const {
+    auto [partitionIndex, rowIndex] = findPartitionAndRow(globalRowNumber);
+    return partitions_[partitionIndex](rowIndex, 1);
+  }
+
+  // Return the partition index and the row index within that partition of the
+  // build row with the given global row number (> 0), see partitionOffsets_.
+  std::pair<size_t, size_t> findPartitionAndRow(size_t globalRowNumber) const {
     AD_CORRECTNESS_CHECK(globalRowNumber >= 1);
     for (size_t i = partitionOffsets_.size(); i > 0; --i) {
       size_t partitionIndex = i - 1;
       if (partitionOffsets_[partitionIndex] <= globalRowNumber) {
         size_t rowIndex = globalRowNumber - partitionOffsets_[partitionIndex];
-        return partitions_[partitionIndex](rowIndex, 1);
+        return {partitionIndex, rowIndex};
       }
     }
     AD_FAIL();
   }
+
+  // Return the slot of `hashTable_` that contains `key` or, if `key` is not in
+  // the table, the empty slot where it would be inserted. Slots are probed
+  // linearly from the start slot of `hash`; join keys are only compared if the
+  // salts are equal. Requires that `hash` is the hash of `key` and that
+  // `prepareHashTable` has been called.
+  size_t findSlot(uint64_t hash, Id key) const {
+    size_t slot = getBucketBits(hash);
+    while (true) {
+      const uint64_t entryInSlot = hashTable_[slot];
+      if (entryInSlot == 0 ||
+          (getSaltBits(entryInSlot) == getSaltBits(hash) &&
+           getJoinKey(getGlobalRowNumber(entryInSlot)) == key)) {
+        return slot;
+      } else {
+        slot = (slot >= (hashTable_.size() - 1)) ? 0 : slot + 1;
+      }
+    }
+  }
+
+  void appendResultRow() const {}
 
   FRIEND_TEST(HashJoin, saltBits);
   FRIEND_TEST(HashJoin, radixBits);
@@ -296,6 +373,7 @@ class HashJoin {
   FRIEND_TEST(HashJoin, buildEntryRoundtrip);
   FRIEND_TEST(HashJoin, getJoinKey);
   FRIEND_TEST(HashJoin, prepareHashTable);
+  FRIEND_TEST(HashJoin, findSlot);
   FRIEND_TEST(HashJoin, buildHashTable);
 };
 
