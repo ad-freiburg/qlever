@@ -482,9 +482,10 @@ void IndexImpl::prepareIndexBuild() {
   // index with lowercased language tags (see `qlever::CRITICAL_SETTINGS_KEY`).
   ad_utility::triple_component::setLowercaseLanguageTags(
       lowercaseLanguageTagsForIndexBuilding_);
-  qlever::setCriticalSetting(
-      configurationJson_, qlever::languageTagCaseSetting,
-      lowercaseLanguageTagsForIndexBuilding_ ? "lowercase" : "keep");
+  qlever::setCriticalSetting(configurationJson_, qlever::languageTagCaseSetting,
+                             lowercaseLanguageTagsForIndexBuilding_
+                                 ? qlever::languageTagCaseLowercase
+                                 : qlever::languageTagCaseKeep);
 
   // Use the encoding of the index for all points that the index build creates
   // (`writeConfiguration` records it), and warn if it is the deprecated
@@ -1745,8 +1746,9 @@ void IndexImpl::applyConfiguration(const nlohmann::json& configuration) {
   // have the legacy value `keep`). The value was already checked by
   // `checkIndexFormatVersion` above.
   ad_utility::triple_component::setLowercaseLanguageTags(
-      qlever::getCriticalSetting(
-          configurationJson_, qlever::languageTagCaseSetting) == "lowercase");
+      qlever::getCriticalSetting(configurationJson_,
+                                 qlever::languageTagCaseSetting) ==
+      qlever::languageTagCaseLowercase);
 
   // The index and the current binary must agree on whether ICU (Unicode)
   // support is available: the two use different string collations, so mixing

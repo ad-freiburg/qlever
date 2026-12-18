@@ -136,10 +136,12 @@ struct CriticalSetting {
 // of QLever before this setting kept the case of the language tags. These
 // versions would not find a literal with a language tag that is lowercased in
 // the index, but not in the query.
+inline constexpr std::string_view languageTagCaseKeep = "keep";
+inline constexpr std::string_view languageTagCaseLowercase = "lowercase";
 inline constexpr std::array<std::string_view, 2> languageTagCaseValues{
-    "keep", "lowercase"};
+    languageTagCaseKeep, languageTagCaseLowercase};
 inline constexpr CriticalSetting languageTagCaseSetting{
-    "language-tag-case", "keep", languageTagCaseValues};
+    "language-tag-case", languageTagCaseKeep, languageTagCaseValues};
 
 // The critical settings that this version of QLever knows. Add each new
 // critical setting here, write it with `setCriticalSetting` when an index is
