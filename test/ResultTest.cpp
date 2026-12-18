@@ -749,7 +749,6 @@ TEST(Result, getMergedLocalVocabThrowsWithoutResults) {
   EXPECT_ANY_THROW(Result::getMergedLocalVocab(std::vector<Result>{}));
 }
 
-// _____________________________________________________________________________
 // Tests for the `IdTableView<0>`-backed `Result` constructor and the
 // corresponding `if constexpr` branches in `makeView` and `applyLimitOffset`.
 
@@ -847,4 +846,18 @@ TEST(Result, applyLimitOffsetRequiresCallback) {
   Result result{makeIdTableFromVector({{1}}), sortOrder(), makeLocalVocab()};
   EXPECT_THROW(result.applyLimitOffset(LimitOffsetClause{1, 0}, nullptr),
                ad_utility::Exception);
+}
+
+// _____________________________________________________________________________
+TEST(Result, assertCorrectStatistic) {
+
+  auto u = Id::makeUndefined();
+  auto Table1 = makeIdTableFromVector({{u, 7}, {1, 6}, {2, 5}, {3, 4}});
+  Result result{Table1.clone(), {}, LocalVocab{}};
+  std::array<std::array<
+    int, static_cast<int>(Datatype::MaxValue) + 1>, IdTable::numStaticColumns> counts{};
+  counts[0][0] = 1; // undefined
+  counts[0][2] = 3; // ints
+  counts[1][2] = 4;
+  EXPECT_EQ(counts, result.getStatistics());
 }
