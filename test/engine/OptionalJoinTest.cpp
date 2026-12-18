@@ -1704,6 +1704,43 @@ TEST(OptionalJoin, makeTreeWithStrippedColumns) {
   }
 }
 
+// Test the `IndexNestedLoopJoin` of an `OptionalJoin` with empty blocks in the
+// lazy right input, for a materialized and a lazy result.
+TEST(OptionalJoin, indexNestedLoopJoinWithEmptyRightBlocks) {
+  auto* qec = getQec();
+  IdTable left = makeIdTableFromVector({{1, 10}, {2, 20}});
+  for (bool requestLaziness : {false, true}) {
+    std::vector<IdTable> rightTables;
+    rightTables.push_back(IdTable{2, makeAllocator()});
+    rightTables.push_back(makeIdTableFromVector({{1, 100}, {3, 300}}));
+    rightTables.push_back(IdTable{2, makeAllocator()});
+    OptionalJoin optionalJoin{
+        qec,
+        ad_utility::makeExecutionTree<ValuesForTesting>(
+            qec, left.clone(),
+            std::vector<std::optional<Variable>>{Variable{"?x"},
+                                                 Variable{"?y"}},
+            false, std::vector<ColumnIndex>{0}),
+        ad_utility::makeExecutionTree<ValuesForTesting>(
+            qec, std::move(rightTables),
+            std::vector<std::optional<Variable>>{Variable{"?x"},
+                                                 Variable{"?z"}},
+            false, std::vector<ColumnIndex>{}, makeLocalVocab())};
+    auto result = optionalJoin.computeResultOnlyForTesting(requestLaziness);
+    EXPECT_EQ(result.isFullyMaterialized(), !requestLaziness);
+    IdTable table =
+        result.isFullyMaterialized()
+            ? result.cloneIdTable()
+            : aggregateTables(result.idTables(), optionalJoin.getResultWidth())
+                  .first;
+    // The columns are `?x ?y ?z`, the row without a match comes last.
+    EXPECT_EQ(table, makeIdTableFromVector({{1, 10, 100}, {2, 20, U}}));
+    const auto& runtimeInfo =
+        optionalJoin.getChildren().at(1)->getRootOperation()->runtimeInfo();
+    EXPECT_EQ(runtimeInfo.status_, RuntimeInformation::Status::optimizedOut);
+  }
+}
+
 // The test is in the namespace of `IndexNestedLoopJoin`, because it is a friend
 // of that class (see the `FRIEND_TEST` there).
 namespace joinAlgorithms::indexNestedLoop {
@@ -1711,34 +1748,37 @@ namespace joinAlgorithms::indexNestedLoop {
 // returns the index of the next row, and continues from that row if it is
 // passed as `beginIdx`.
 TEST(IndexNestedLoopJoin, matchLeftStopsEarlyAndResumes) {
+  // The arguments `offset`, `size` and `rightIndex` of a call to `track`.
+  using TrackCall = std::array<size_t, 3>;
   // A tracker that records all calls to `track` and is full once it has
   // `capacity_` calls that were not yet consumed by the test.
   struct Tracker {
-    std::vector<std::array<size_t, 3>> tracked_;
+    std::vector<TrackCall> tracked_;
     size_t capacity_;
     void track(size_t offset, size_t size, size_t rightIndex) {
       tracked_.push_back({offset, size, rightIndex});
     }
     bool isFull() const { return tracked_.size() >= capacity_; }
   };
-  using T = std::array<size_t, 3>;
-
   auto left = makeIdTableFromVector({{1}, {2}, {2}, {3}});
   auto right = makeIdTableFromVector({{2}, {0}, {3}, {2}, {1}});
   auto leftView = left.asStaticView<1>();
   auto rightView = right.asStaticView<1>();
   auto handle = std::make_shared<ad_utility::CancellationHandle<>>();
+  auto matchLeft = [&leftView, &rightView, &handle](Tracker& tracker,
+                                                    size_t beginIdx = 0) {
+    return IndexNestedLoopJoin::matchLeft(tracker, leftView, rightView, handle,
+                                          beginIdx);
+  };
   // The calls to `track` for all right rows, in order. Row 1 (value `0`) has
   // no match, so its size is `0`.
-  std::vector<T> expected{
+  std::vector<TrackCall> expected{
       {1, 2, 0}, {0, 0, 1}, {3, 1, 2}, {1, 2, 3}, {0, 1, 4}};
 
   // A tracker that is never full sees all rows in a single call.
   {
     Tracker tracker{{}, std::numeric_limits<size_t>::max()};
-    EXPECT_EQ(
-        IndexNestedLoopJoin::matchLeft(tracker, leftView, rightView, handle),
-        5);
+    EXPECT_EQ(matchLeft(tracker), 5);
     EXPECT_EQ(tracker.tracked_, expected);
   }
 
@@ -1746,12 +1786,11 @@ TEST(IndexNestedLoopJoin, matchLeftStopsEarlyAndResumes) {
   // 1 and 3 and the last call matches the remaining row 4.
   {
     Tracker tracker{{}, 2};
-    std::vector<T> allTracked;
+    std::vector<TrackCall> allTracked;
     std::vector<size_t> endIndices;
     size_t rightIdx = 0;
     while (rightIdx < rightView.size()) {
-      rightIdx = IndexNestedLoopJoin::matchLeft(tracker, leftView, rightView,
-                                                handle, rightIdx);
+      rightIdx = matchLeft(tracker, rightIdx);
       endIndices.push_back(rightIdx);
       ql::ranges::copy(tracker.tracked_, std::back_inserter(allTracked));
       tracker.tracked_.clear();
@@ -1763,12 +1802,9 @@ TEST(IndexNestedLoopJoin, matchLeftStopsEarlyAndResumes) {
   // Starting at the end matches nothing, starting after the end is an error.
   {
     Tracker tracker{{}, 1};
-    EXPECT_EQ(
-        IndexNestedLoopJoin::matchLeft(tracker, leftView, rightView, handle, 5),
-        5);
+    EXPECT_EQ(matchLeft(tracker, 5), 5);
     EXPECT_TRUE(tracker.tracked_.empty());
-    EXPECT_ANY_THROW(IndexNestedLoopJoin::matchLeft(tracker, leftView,
-                                                    rightView, handle, 6));
+    EXPECT_ANY_THROW(matchLeft(tracker, 6));
   }
 }
 }  // namespace joinAlgorithms::indexNestedLoop
