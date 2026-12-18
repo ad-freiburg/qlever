@@ -555,3 +555,22 @@ TEST(BlankNodeExpression, groupByStrategies) {
           true);
   expectSharedPerGroup(unsortedQuery);
 }
+
+// The `GroupBy` keeps the labels of `BNODE(label)` from one group to the next
+// only if there are few of them, so test with more labels than that.
+TEST(BlankNodeExpression, groupByWithManyLabels) {
+  std::string values;
+  for (size_t i = 0; i < 40; ++i) {
+    absl::StrAppend(&values, "\"", i, "\" ");
+  }
+  auto rows = runQuery(kg,
+                       "SELECT (BNODE(?x) AS ?b1) (BNODE(?x) AS ?b2) "
+                       "{ VALUES ?x { " +
+                           values + "} } GROUP BY ?x",
+                       {"?b1", "?b2"});
+  ASSERT_EQ(rows.size(), 40);
+  for (const auto& row : rows) {
+    EXPECT_EQ(row.at(0), row.at(1));
+  }
+  expectDistinctBlankNodes(getColumn(rows, 0));
+}

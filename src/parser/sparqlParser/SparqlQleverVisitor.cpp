@@ -14,6 +14,7 @@
 #include <absl/time/time.h>
 
 #include <ctre-unicode.hpp>
+#include <range/v3/numeric/accumulate.hpp>
 #include <string>
 #include <type_traits>
 #include <unordered_map>
@@ -547,11 +548,11 @@ SelectClause Visitor::visit(Parser::SelectClauseContext* ctx) {
           [](Alias& alias) -> sparqlExpression::SparqlExpression& {
             return *alias._expression.getPimpl();
           });
-  size_t numLabeledBlankNodes = 0;
-  for (auto& expression : aliasExpressions) {
-    numLabeledBlankNodes +=
-        sparqlExpression::countLabeledBlankNodeExpressions(expression);
-  }
+  size_t numLabeledBlankNodes = ::ranges::accumulate(
+      aliasExpressions |
+          ql::views::transform(
+              &sparqlExpression::countLabeledBlankNodeExpressions),
+      size_t{0});
   if (numLabeledBlankNodes > 1) {
     ql::ranges::for_each(
         aliasExpressions,

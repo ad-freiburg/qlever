@@ -20,6 +20,7 @@
 #include <utility>
 
 #include "global/Id.h"
+#include "util/Algorithm.h"
 #include "util/ContainersWithAllocator.h"
 #include "util/StringWithAllocator.h"
 
@@ -77,7 +78,7 @@ class LabeledBlankNodes {
     // can only look up a `key_type` (see `backports/unordered.h`), which needs
     // the allocator.
     return labeledBlankNodes::detail::Label{
-        qlm::string{label, qlm::Allocator<char>{blankNodes_.get_allocator()}}};
+        qlm::string{label, blankNodes_.get_allocator()}};
 #else
     return label;
 #endif
@@ -90,15 +91,13 @@ class LabeledBlankNodes {
   // Return the blank node for `key` and `label`, or `std::nullopt` if there is
   // none.
   std::optional<Id> getIfPresent(const Key& key, std::string_view label) const {
-    auto forLabel = blankNodes_.find(makeLookupKey(label));
-    if (forLabel == blankNodes_.end()) {
+    auto forLabel = ad_utility::findOptional(blankNodes_, makeLookupKey(label));
+    if (!forLabel.has_value()) {
       return std::nullopt;
     }
-    auto blankNode = forLabel->second.find(key);
-    if (blankNode == forLabel->second.end()) {
-      return std::nullopt;
-    }
-    return blankNode->second;
+    auto blankNode = ad_utility::findOptional(forLabel.value(), key);
+    return blankNode.has_value() ? std::optional{blankNode.value()}
+                                 : std::nullopt;
   }
 
   // Return the blank node for `key` and `label`. If there is none, store and
@@ -107,7 +106,7 @@ class LabeledBlankNodes {
                  absl::FunctionRef<Id()> makeBlankNode) {
     auto forLabel = blankNodes_.find(makeLookupKey(label));
     if (forLabel == blankNodes_.end()) {
-      qlm::Allocator<char> allocator = blankNodes_.get_allocator();
+      auto allocator = blankNodes_.get_allocator();
       forLabel = blankNodes_
                      .try_emplace(labeledBlankNodes::detail::Label{qlm::string{
                                       label, allocator}},
@@ -123,8 +122,25 @@ class LabeledBlankNodes {
     return blankNode;
   }
 
-  // Remove all blank nodes.
+  // Remove all blank nodes and labels.
   void clear() { blankNodes_.clear(); }
+
+  // Remove all blank nodes, but keep the labels if there are only few of them.
+  // This is cheaper than `clear` when the same few labels are used again
+  // afterwards (e.g. `BNODE("a")` for each group of a GROUP BY), because their
+  // maps are not freed and allocated again.
+  void clearBlankNodesKeepLabels() {
+    // Bounds the memory of labels that are not used again (e.g. `BNODE(?x)`
+    // with a different label for each group).
+    static constexpr size_t maxNumLabelsToKeep = 16;
+    if (blankNodes_.size() > maxNumLabelsToKeep) {
+      clear();
+      return;
+    }
+    for (auto& [label, blankNodes] : blankNodes_) {
+      blankNodes.clear();
+    }
+  }
 };
 
 #endif  // QLEVER_SRC_INDEX_LABELEDBLANKNODES_H

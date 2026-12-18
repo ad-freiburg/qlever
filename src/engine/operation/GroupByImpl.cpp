@@ -837,7 +837,7 @@ void GroupByImpl::processBlock(
         evaluationContext._inputTable(blockStart, groupByCols[i]);
   }
   // The blank nodes of the previous group must not be reused.
-  evaluationContext.labeledBlankNodesPerGroup_.clear();
+  evaluationContext.labeledBlankNodesPerGroup_.clearBlankNodesKeepLabels();
   for (const Aggregate& aggregate : aggregates) {
     processGroup<OUT_WIDTH>(aggregate, evaluationContext, blockStart, blockEnd,
                             &output, rowIdx, aggregate._outCol, localVocab);

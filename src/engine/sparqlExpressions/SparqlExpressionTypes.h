@@ -104,6 +104,12 @@ constexpr static bool isVectorResult =
 
 /// All the additional information which is needed to evaluate a SPARQL
 /// expression.
+///
+/// NOTE: The `GROUP BY` (in `GroupByImpl.cpp`, both the sort-based and the
+/// hash-map implementation) does not create a new context for each group, but
+/// reuses one and manually modifies its members (e.g. the row range, the
+/// grouped variables, the results of previous aliases, and the labeled blank
+/// nodes). When changing this class, check those places for breakages.
 struct EvaluationContext {
   const QueryExecutionContext& _qec;
   // The VariableToColumnMap of the input

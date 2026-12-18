@@ -147,6 +147,9 @@ class LabeledBlankNodeExpression final : public BlankNodeExpressionBase {
   // functions.
   void shareWithinEvaluation() { shareWithinEvaluation_ = true; }
   void setSolutionToken(const Variable& solutionToken) {
+    // Keep the label (the first child), and replace the token of a previous
+    // call (`GraphPattern::shareLabeledBlankNodes` can be called several times
+    // for the same `BIND`, and then sets the same token again).
     children_.resize(1);
     children_.push_back(std::make_unique<VariableExpression>(solutionToken));
   }
@@ -168,8 +171,8 @@ class LabeledBlankNodeExpression final : public BlankNodeExpressionBase {
     return std::visit(
         [context, &getBlankNodeForRow,
          this](auto&& labels) -> ExpressionResult {
-          using T = std::decay_t<decltype(labels)>;
-          if constexpr (isConstantResult<T>) {
+          using LabelT = std::decay_t<decltype(labels)>;
+          if constexpr (isConstantResult<LabelT>) {
             // An invalid constant label leads to a single undefined value.
             auto label = getLabel(AD_FWD(labels), context);
             if (!label.has_value()) {
@@ -181,6 +184,8 @@ class LabeledBlankNodeExpression final : public BlankNodeExpressionBase {
             if (evaluatesSingleGroup(context)) {
               return getBlankNodeForRow(0, label.value());
             }
+            // The common case of several rows with a constant label (e.g.
+            // `BNODE("a")`).
             return evaluateRowWise(
                 context, [&getBlankNodeForRow, &label](size_t i) {
                   return getBlankNodeForRow(i, label.value());

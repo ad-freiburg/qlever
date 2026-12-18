@@ -28,20 +28,38 @@ void GraphPattern::shareLabeledBlankNodes(
   auto isBind = [](const GraphPatternOperation& operation) {
     return std::holds_alternative<Bind>(operation);
   };
+  // The expression of `operation`, which must be a `BIND`.
   auto getExpression =
       [](GraphPatternOperation& operation) -> SparqlExpression& {
     return *std::get<Bind>(operation)._expression.getPimpl();
   };
+  // True iff `operation` is a `BIND` that contains a `BNODE(label)`.
   auto hasLabeledBlankNode =
       [&isBind, &getExpression](GraphPatternOperation& operation) {
         return isBind(operation) &&
                sparqlExpression::countLabeledBlankNodeExpressions(
                    getExpression(operation)) > 0;
       };
+  // True iff `operation`, which must be a `BIND`, is a `BIND(BNODE() AS ?x)`,
+  // so that `?x` can be used as a solution token.
   auto isTokenBind = [&getExpression](GraphPatternOperation& operation) {
     return sparqlExpression::isBlankNodeExpressionWithoutArgument(
         getExpression(operation));
   };
+
+  // The maximal sequences of consecutive `BIND`s (which are directly nested
+  // `Extend` operations in the SPARQL algebra) of which at least two contain a
+  // `BNODE(label)`. Only these need a solution token, because the calls within
+  // a single `BIND` already share their blank nodes via the
+  // `EvaluationContext`.
+  auto bindSequencesToShare =
+      ::ranges::views::chunk_by(_graphPatterns,
+                                [&isBind](const auto& a, const auto& b) {
+                                  return isBind(a) && isBind(b);
+                                }) |
+      ::ranges::views::filter([&hasLabeledBlankNode](auto&& binds) {
+        return ql::ranges::count_if(binds, hasLabeledBlankNode) >= 2;
+      });
 
   // The new `BIND(BNODE() AS ?token)`s, with the positions at which they have
   // to be inserted. They are inserted after the loop, which must not modify
@@ -49,22 +67,11 @@ void GraphPattern::shareLabeledBlankNodes(
   qlm::vector<std::pair<size_t, Variable>> newTokens{
       _graphPatterns.get_allocator()};
 
-  // Handle each maximal sequence of consecutive `BIND`s separately, they are
-  // directly nested `Extend` operations in the SPARQL algebra. (The other
-  // operations end up in sequences of length one, which are skipped below.)
-  for (auto binds : ::ranges::views::chunk_by(
-           _graphPatterns, [&isBind](const auto& a, const auto& b) {
-             return isBind(a) && isBind(b);
-           })) {
-    // The calls within a single `BIND` already share their blank nodes via the
-    // `EvaluationContext`, so a solution token is only needed for several
-    // `BIND`s.
-    if (ql::ranges::count_if(binds, hasLabeledBlankNode) < 2) {
-      continue;
-    }
-    // Reuse an existing `BIND(BNODE() AS ?token)` before the first `BIND` with
-    // `BNODE(label)` (in particular one that was inserted by a previous call to
-    // this function), otherwise insert a new one.
+  for (auto binds : bindSequencesToShare) {
+    // The token has to be bound before the first `BIND` with `BNODE(label)`.
+    // If there already is a `BIND(BNODE() AS ?token)` there (e.g. one that was
+    // inserted by a previous call to this function), reuse it, otherwise insert
+    // a new one directly before that first `BIND`.
     auto firstBind = ql::ranges::find_if(binds, hasLabeledBlankNode);
     auto existingToken =
         ql::ranges::find_if(binds.begin(), firstBind, isTokenBind);
