@@ -24,6 +24,7 @@ using ad_utility::hasConsistentEquality;
 
 namespace {
 enum class Color { Red, Green };
+enum class Shape { Circle, Square };
 
 // A value whose `compareThreeWay` returns an `Ordering`.
 template <typename Ordering>
@@ -53,6 +54,7 @@ TEST(ConsistentEquality, hasConsistentEquality) {
       ql::ranges::range_reference_t<ql::ranges::range_reference_t<IdTable&>>;
   EXPECT_TRUE((hasConsistentEquality<Id, Id>));
   EXPECT_TRUE((hasConsistentEquality<Id, std::decay_t<Ref>>));
+  EXPECT_TRUE((hasConsistentEquality<std::decay_t<Ref>, Id>));
   using ConstRef = ql::ranges::range_reference_t<
       ql::ranges::range_reference_t<const IdTable&>>;
   EXPECT_TRUE((hasConsistentEquality<std::decay_t<ConstRef>, Id>));
@@ -104,6 +106,80 @@ TEST(ConsistentEquality, hasConsistentEqualityForAllKindsOfTypes) {
   EXPECT_TRUE((hasConsistentEquality<Strong, Strong>));
   EXPECT_FALSE((hasConsistentEquality<Weak, Weak>));
   EXPECT_FALSE((hasConsistentEquality<Strong, int>));
+  // Mixed scalars, in both directions: integers of different types and
+  // pointers with the same pointee (up to `const` and `void`) are comparable.
+  EXPECT_TRUE((hasConsistentEquality<int, long>));
+  EXPECT_TRUE((hasConsistentEquality<long, int>));
+  EXPECT_TRUE((hasConsistentEquality<char, int>));
+  EXPECT_TRUE((hasConsistentEquality<int, char>));
+  EXPECT_TRUE((hasConsistentEquality<const int*, int*>));
+  EXPECT_TRUE((hasConsistentEquality<void*, int*>));
+  EXPECT_TRUE((hasConsistentEquality<int*, void*>));
+  // C++20 rejects `<=>` on integers of different signedness and on a `bool`
+  // with an integer, while in C++17, `<` and `==` on them are consistent.
+#ifndef QLEVER_CPP_17
+  constexpr bool mixedIntegersAreConsistent = false;
+#else
+  constexpr bool mixedIntegersAreConsistent = true;
+#endif
+  EXPECT_EQ((hasConsistentEquality<int, unsigned>), mixedIntegersAreConsistent);
+  EXPECT_EQ((hasConsistentEquality<unsigned, int>), mixedIntegersAreConsistent);
+  EXPECT_EQ((hasConsistentEquality<bool, int>), mixedIntegersAreConsistent);
+  EXPECT_EQ((hasConsistentEquality<int, bool>), mixedIntegersAreConsistent);
+
+  // Scalars for which `<` does not compile or is not a total order, in both
+  // directions.
+  EXPECT_FALSE((hasConsistentEquality<int*, long>));
+  EXPECT_FALSE((hasConsistentEquality<long, int*>));
+  EXPECT_FALSE((hasConsistentEquality<int*, long*>));
+  EXPECT_FALSE((hasConsistentEquality<long*, int*>));
+  EXPECT_FALSE((hasConsistentEquality<int*, double>));
+  EXPECT_FALSE((hasConsistentEquality<double, int*>));
+  EXPECT_FALSE((hasConsistentEquality<int*, std::nullptr_t>));
+  EXPECT_FALSE((hasConsistentEquality<std::nullptr_t, int*>));
+  EXPECT_FALSE((hasConsistentEquality<std::nullptr_t, std::nullptr_t>));
+  EXPECT_FALSE((hasConsistentEquality<int Strong::*, int Strong::*>));
+  EXPECT_FALSE((hasConsistentEquality<Color, int>));
+  EXPECT_FALSE((hasConsistentEquality<int, Color>));
+  EXPECT_FALSE((hasConsistentEquality<Color, Shape>));
+  EXPECT_FALSE((hasConsistentEquality<Shape, Color>));
+  EXPECT_FALSE((hasConsistentEquality<int, double>));
+  EXPECT_FALSE((hasConsistentEquality<double, int>));
+  EXPECT_FALSE((hasConsistentEquality<float, double>));
+
+  // An `Id` or a type with a `compareThreeWay` together with a type that is
+  // not comparable with it, with the `Id` on the left and on the right.
+  EXPECT_FALSE((hasConsistentEquality<Id, double>));
+  EXPECT_FALSE((hasConsistentEquality<double, Id>));
+  EXPECT_FALSE((hasConsistentEquality<Id, int>));
+  EXPECT_FALSE((hasConsistentEquality<int, Id>));
+  EXPECT_FALSE((hasConsistentEquality<Id, int*>));
+  EXPECT_FALSE((hasConsistentEquality<int*, Id>));
+  EXPECT_FALSE((hasConsistentEquality<Id, Color>));
+  EXPECT_FALSE((hasConsistentEquality<Color, Id>));
+  EXPECT_FALSE((hasConsistentEquality<Id, std::string>));
+  EXPECT_FALSE((hasConsistentEquality<std::string, Id>));
+  EXPECT_FALSE((hasConsistentEquality<Id, Strong>));
+  EXPECT_FALSE((hasConsistentEquality<Strong, Id>));
+  EXPECT_FALSE((hasConsistentEquality<Id, std::vector<Id>>));
+  EXPECT_FALSE((hasConsistentEquality<std::vector<Id>, Id>));
+  EXPECT_FALSE((hasConsistentEquality<Strong, int>));
+  EXPECT_FALSE((hasConsistentEquality<int, Strong>));
+  EXPECT_FALSE((hasConsistentEquality<Strong, Weak>));
+  EXPECT_FALSE((hasConsistentEquality<Weak, Strong>));
+  // The same inside containers and pairs.
+  EXPECT_FALSE((hasConsistentEquality<std::vector<Id>, std::vector<double>>));
+  EXPECT_FALSE((hasConsistentEquality<std::vector<double>, std::vector<Id>>));
+  EXPECT_FALSE((hasConsistentEquality<std::vector<int*>, std::vector<long>>));
+  EXPECT_FALSE(
+      (hasConsistentEquality<std::pair<Id, int>, std::pair<double, int>>));
+  EXPECT_FALSE(
+      (hasConsistentEquality<std::pair<double, int>, std::pair<Id, int>>));
+  EXPECT_FALSE(
+      (hasConsistentEquality<std::tuple<int, Id>, std::tuple<int, int>>));
+  EXPECT_FALSE(
+      (hasConsistentEquality<std::tuple<int, int>, std::tuple<int, Id>>));
+
   // Containers, also nested and with a single element on one side.
   EXPECT_TRUE(
       (hasConsistentEquality<std::vector<Strong>, std::vector<Strong>>));

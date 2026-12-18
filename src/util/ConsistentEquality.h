@@ -56,11 +56,19 @@ template <typename A, typename B>
 CPP_concept HasStrongMemberCompare =
     CPP_requires_ref(strongMemberCompareRequires, A, B);
 
-// True iff the built-in `<` on `T` is a total order, which holds for integers,
-// enums, and pointers, but not for floating points.
+// True iff `T` is an integer, an enum, or a pointer, for which the built-in
+// `<` is a total order (unlike for floating points).
 template <typename T>
 constexpr bool isTotallyOrderedScalar =
     std::is_integral_v<T> || std::is_enum_v<T> || std::is_pointer_v<T>;
+
+// True iff `A` and `B` are such scalars and `<` on an `A` and a `B` compiles,
+// which is not the case, for example, for an `int*` and a `long`, two
+// different pointer types, or an `enum class` and an `int`.
+template <typename A, typename B>
+constexpr bool areTotallyOrderedScalars =
+    isTotallyOrderedScalar<A> && isTotallyOrderedScalar<B> &&
+    ql::concepts::totally_ordered_with<A, B>;
 
 // True iff `T` is a standard container whose `<` is lexicographic.
 template <typename T>
@@ -101,8 +109,11 @@ constexpr bool hasConsistentEqualityImpl() {
           std::make_index_sequence<std::tuple_size_v<A>>{});
     }
   } else {
-    return (isTotallyOrderedScalar<A> && isTotallyOrderedScalar<B>) ||
-           HasStrongMemberCompare<A, B>;
+    // NOTE: The member `compareThreeWay` of `IdReadMixin` is a template with
+    // a declared return type, so `HasStrongMemberCompare<Id, B>` holds for any
+    // `B`. Requiring it in both directions rules out a `B` that is not an `Id`.
+    return areTotallyOrderedScalars<A, B> ||
+           (HasStrongMemberCompare<A, B> && HasStrongMemberCompare<B, A>);
   }
 }
 }  // namespace detail
