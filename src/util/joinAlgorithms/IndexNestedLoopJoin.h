@@ -39,6 +39,9 @@ struct Filler {
     ql::ranges::fill(matchTracker_.begin() + offset,
                      matchTracker_.begin() + offset + size, 1);
   }
+
+  // Return false, so that `matchLeft` never stops early.
+  static constexpr bool isFull() { return false; }
 };
 
 // Helper class for `IndexNestedLoopJoin::matchLeft` that simply tracks which
@@ -55,6 +58,9 @@ struct RightFiller {
       matchTracker_.at(offset) = true;
     }
   }
+
+  // Return false, so that `matchLeft` never stops early.
+  static constexpr bool isFull() { return false; }
 };
 
 // Helper class for `IndexNestedLoopJoin::matchLeft` tracks matches to be used
@@ -84,6 +90,10 @@ struct Adder {
     ql::ranges::fill(missingIndices_.begin() + offset,
                      missingIndices_.begin() + offset + size, false);
   }
+
+  // Return false, so that `matchLeft` never stops early and all pairs of a
+  // block of the right input (or of all of it) are collected at once.
+  static constexpr bool isFull() { return false; }
 
   // Turn collected indices in `matchingPairs_` and write them into an actual
   // result table and clear `matchingPairs_` afterwards.
@@ -152,8 +162,10 @@ struct Adder {
 };
 
 // Range to consume and transform a lazy result and apply the `OptionalJoin`
-// algorithm to it. This does not preserve sort order.
-template <typename ComputeMatches>
+// algorithm to it. This does not preserve sort order. For each block of the
+// right input, `addPairs` adds the pairs of its rows to the result block, see
+// `IndexNestedLoopJoin::computeOptionalJoin`.
+template <typename AddPairs>
 class OptionalJoinRange
     : public ad_utility::InputRangeFromGet<Result::IdTableVocabPair> {
   // Kept for correct lifetime.
@@ -165,7 +177,7 @@ class OptionalJoinRange
   Adder matchTracker_;
   size_t resultWidth_;
   ad_utility::JoinColumnMapping joinColumnData_;
-  ComputeMatches computeMatches_;
+  AddPairs addPairs_;
   bool lastProcessed_ = false;
 
  public:
@@ -176,7 +188,7 @@ class OptionalJoinRange
                     Result::LazyResult rightTables, Adder matchTracker,
                     size_t resultWidth,
                     ad_utility::JoinColumnMapping joinColumnData,
-                    ComputeMatches computeMatches)
+                    AddPairs addPairs)
       : leftResult_{std::move(leftResult)},
         rightResult_{std::move(rightResult)},
         leftVocab_{leftVocab},
@@ -185,7 +197,7 @@ class OptionalJoinRange
         matchTracker_{std::move(matchTracker)},
         resultWidth_{resultWidth},
         joinColumnData_{std::move(joinColumnData)},
-        computeMatches_{std::move(computeMatches)} {}
+        addPairs_{std::move(addPairs)} {}
 
   std::optional<Result::IdTableVocabPair> get() override {
     if (lastProcessed_) {
@@ -194,12 +206,8 @@ class OptionalJoinRange
     auto next = rightTables_.get();
     if (next.has_value()) {
       auto& [idTable, localVocab] = next.value();
-      computeMatches_(matchTracker_, idTable);
       IdTable resultTable{resultWidth_, leftTable_.getAllocator()};
-      matchTracker_.materializeTables(
-          resultTable,
-          leftTable_.asColumnSubsetView(joinColumnData_.permutationLeft()),
-          idTable.asColumnSubsetView(joinColumnData_.permutationRight()));
+      addPairs_(matchTracker_, idTable, resultTable);
       resultTable.setColumnSubset(joinColumnData_.permutationResult());
       localVocab.mergeWith(leftVocab_);
       return Result::IdTableVocabPair{std::move(resultTable),
@@ -258,17 +266,25 @@ class IndexNestedLoopJoin {
   // write for the matching row indices on the left the value `true` into
   // `matchTracker`. The `rightTable` might be a large, fully materialized
   // table, so the `cancellationHandle` is checked regularly.
+  //
+  // Only the rows of `rightTable` from `beginIdx` on are matched, and the
+  // matching stops early after a row if `matchTracker.isFull()`. Return the
+  // index of the first row of `rightTable` that was not matched, which is
+  // `rightTable.size()` if the matching didn't stop early.
   template <typename T, int JOIN_COLUMNS>
-  static void matchLeft(
+  static size_t matchLeft(
       T& matchTracker, IdTableView<JOIN_COLUMNS> leftTable,
       IdTableView<JOIN_COLUMNS> rightTable,
-      const ad_utility::SharedCancellationHandle& cancellationHandle) {
+      const ad_utility::SharedCancellationHandle& cancellationHandle,
+      size_t beginIdx = 0) {
+    AD_CORRECTNESS_CHECK(beginIdx <= rightTable.size());
     auto leftColumns = leftTable.getColumns();
-    size_t rightIndex = 0;
-    ad_utility::chunkedForEach(
-        rightTable,
-        [&matchTracker, &leftTable, &leftColumns,
-         &rightIndex](const auto& rightRow) {
+    size_t endIdx = rightTable.size();
+    ad_utility::chunkedForLoop<ad_utility::CANCELLATION_CHECK_CHUNK_SIZE>(
+        beginIdx, rightTable.size(),
+        [&matchTracker, &leftTable, &leftColumns, &rightTable, &endIdx](
+            size_t rightIdx, const auto& stopMatching) {
+          const auto& rightRow = rightTable[rightIdx];
           size_t leftOffset = 0;
           size_t leftSize = leftTable.size();
           for (const auto& [rightId, leftCol] :
@@ -284,10 +300,14 @@ class IndexNestedLoopJoin {
             leftOffset =
                 ql::ranges::distance(leftCol.begin(), subrange.begin());
           }
-          matchTracker.track(leftOffset, leftSize, rightIndex);
-          ++rightIndex;
+          matchTracker.track(leftOffset, leftSize, rightIdx);
+          if (matchTracker.isFull()) {
+            endIdx = rightIdx + 1;
+            stopMatching();
+          }
         },
         cancellationHandle->cancellationChecker());
+    return endIdx;
   }
 
  public:
@@ -399,57 +419,49 @@ class IndexNestedLoopJoin {
               joinColumns_, numColsLeft, numColsRight, keepJoinColumns};
           auto leftTableView = detail::toStaticView<JOIN_COLUMNS>(
               leftTable, joinColumnData.jcsLeft());
-          auto matchHelper = [this, &matchTracker, &leftTableView,
-                              rightColumns = joinColumnData.jcsRight()](
-                                 const auto& idTable) {
-            matchLeft(matchTracker, leftTableView,
-                      detail::toStaticView<JOIN_COLUMNS>(idTable, rightColumns),
-                      cancellationHandle_);
+          auto leftPermuted =
+              leftTable.asColumnSubsetView(joinColumnData.permutationLeft());
+          // Add the pairs of the rows of `rightTable` (a block of the right
+          // input or all of it) with the left rows to `result`. Each time
+          // `matchLeft` stops because the `adder` is full, the pairs found so
+          // far are written before the remaining right rows are matched.
+          auto addPairs = [leftTableView = std::move(leftTableView),
+                           leftPermuted,
+                           rightJoinColumns = joinColumnData.jcsRight(),
+                           permutationRight = joinColumnData.permutationRight(),
+                           cancellationHandle = cancellationHandle_](
+                              detail::Adder& adder, const auto& rightTable,
+                              IdTable& result) {
+            auto rightTableView = detail::toStaticView<JOIN_COLUMNS>(
+                rightTable, rightJoinColumns);
+            auto rightPermuted =
+                rightTable.asColumnSubsetView(permutationRight);
+            size_t rightIdx = 0;
+            while (rightIdx < rightTable.size()) {
+              rightIdx = matchLeft(adder, leftTableView, rightTableView,
+                                   cancellationHandle, rightIdx);
+              adder.materializeTables(result, leftPermuted, rightPermuted);
+            }
           };
           IdTable resultTable{resultWidth, leftTable.getAllocator()};
           LocalVocab mergedVocab = leftResult_->getCopyOfLocalVocab();
           if (rightResult_->isFullyMaterialized()) {
-            matchHelper(rightResult_->idTableView());
-            matchTracker.materializeTables(
-                resultTable,
-                leftTable.asColumnSubsetView(joinColumnData.permutationLeft()),
-                rightResult_->idTableView().asColumnSubsetView(
-                    joinColumnData.permutationRight()));
-            matchTracker.materializeMissing(
-                resultTable,
-                leftTable.asColumnSubsetView(joinColumnData.permutationLeft()));
+            addPairs(matchTracker, rightResult_->idTableView(), resultTable);
+            matchTracker.materializeMissing(resultTable, leftPermuted);
             mergedVocab.mergeWith(rightResult_->localVocab());
           } else if (yieldOnce) {
             for (const auto& [idTable, localVocab] : rightResult_->idTables()) {
-              matchHelper(idTable);
-              matchTracker.materializeTables(
-                  resultTable,
-                  leftTable.asColumnSubsetView(
-                      joinColumnData.permutationLeft()),
-                  idTable.asColumnSubsetView(
-                      joinColumnData.permutationRight()));
+              addPairs(matchTracker, idTable, resultTable);
               mergedVocab.mergeWith(localVocab);
             }
-            matchTracker.materializeMissing(
-                resultTable,
-                leftTable.asColumnSubsetView(joinColumnData.permutationLeft()));
+            matchTracker.materializeMissing(resultTable, leftPermuted);
           } else {
             const LocalVocab& leftVocab = leftResult_->localVocab();
             auto rightTables = rightResult_->idTables();
-            auto rightColumns = joinColumnData.jcsRight();
             return Result::LazyResult{detail::OptionalJoinRange{
                 std::move(leftResult_), std::move(rightResult_), leftVocab,
                 leftTable, std::move(rightTables), std::move(matchTracker),
-                resultWidth, std::move(joinColumnData),
-                [leftTableView = std::move(leftTableView),
-                 rightColumns = std::move(rightColumns),
-                 cancellationHandle = cancellationHandle_](
-                    detail::Adder& adder, const IdTable& rightTable) {
-                  matchLeft(adder, leftTableView,
-                            detail::toStaticView<JOIN_COLUMNS>(rightTable,
-                                                               rightColumns),
-                            cancellationHandle);
-                }}};
+                resultWidth, std::move(joinColumnData), std::move(addPairs)}};
           }
           resultTable.setColumnSubset(joinColumnData.permutationResult());
           return Result::LazyResult{std::array{Result::IdTableVocabPair{
