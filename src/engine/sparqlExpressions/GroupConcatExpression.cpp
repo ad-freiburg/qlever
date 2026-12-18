@@ -19,6 +19,9 @@ sparqlExpression::GroupConcatExpression::GroupConcatExpression(
 sparqlExpression::ExpressionResult
 sparqlExpression::GroupConcatExpression::evaluate(
     EvaluationContext* context) const {
+  if (auto result = context->getPrecomputedResult(this)) {
+    return std::move(result).value();
+  }
   auto impl = [this, context](auto&& el)
       -> CPP_ret(ExpressionResult)(
           requires SingleExpressionResult<decltype(el)>) {

@@ -3060,6 +3060,96 @@ TEST(GroupBy, strOnGroupedVariableWorks) {
                   Id::makeFromLocalVocabIndex(localVocabIndex2.value())}}));
 }
 
+namespace {
+// An expression that throws an exception when it is evaluated while
+// `*shouldThrow` is true, and else returns the integer 0.
+class ThrowOnDemandExpression : public SparqlExpression {
+  const bool* shouldThrow_;
+
+ public:
+  explicit ThrowOnDemandExpression(const bool* shouldThrow)
+      : shouldThrow_{shouldThrow} {}
+
+  // ___________________________________________________________________________
+  ExpressionResult evaluate(EvaluationContext*) const override {
+    if (*shouldThrow_) {
+      throw std::runtime_error{"Thrown on demand"};
+    }
+    return Id::makeFromInt(0);
+  }
+
+  // ___________________________________________________________________________
+  std::string getCacheKey(const VariableToColumnMap&) const override {
+    return "ThrowOnDemand";
+  }
+
+  // ___________________________________________________________________________
+  bool isDeterministic() const override { return true; }
+
+ private:
+  // ___________________________________________________________________________
+  ql::span<SparqlExpression::Ptr> childrenImpl() override { return {}; }
+};
+}  // namespace
+
+// Test that an exception during the evaluation of the aliases doesn't affect
+// later executions that use the same expressions. This is a regression test:
+// the precomputed results that temporarily replace the aggregates and the
+// grouped variables used to remain in the expressions after an exception.
+TEST(GroupBy, exceptionDuringEvaluationDoesNotAffectLaterExecutions) {
+  auto* qec = getQec();
+  Variable x{"?x"};
+  Variable y{"?y"};
+  for (bool useHashMap : {true, false}) {
+    SCOPED_TRACE(absl::StrCat("useHashMap: ", useHashMap));
+    auto cleanup =
+        setRuntimeParameterForTest<&RuntimeParameters::groupByHashMapEnabled_>(
+            useHashMap);
+    bool shouldThrow = false;
+
+    // The alias `((COUNT(?y) + ?x) + <ThrowOnDemand>) AS ?z`.
+    auto expression = makeAddExpression(
+        makeAddExpression(std::make_unique<CountExpression>(
+                              false, std::make_unique<VariableExpression>(y)),
+                          std::make_unique<VariableExpression>(x)),
+        std::make_unique<ThrowOnDemandExpression>(&shouldThrow));
+    Alias alias{SparqlExpressionPimpl{std::move(expression), "alias"},
+                Variable{"?z"}};
+
+    // Create a `GROUP BY ?x` for the given `input`. All of them share the
+    // expression of the `alias`. The hash map optimization requires a `Sort` as
+    // the child, the `LazyGroupBy` a lazy input that is already sorted.
+    auto makeGroupBy = [&](const VectorTable& input) {
+      std::vector<IdTable> tables;
+      tables.push_back(makeIdTableFromVector(input, I));
+      auto subtree = ad_utility::makeExecutionTree<ValuesForTesting>(
+          qec, std::move(tables), std::vector<std::optional<Variable>>{x, y},
+          true,
+          useHashMap ? std::vector<ColumnIndex>{}
+                     : std::vector<ColumnIndex>{0});
+      if (useHashMap) {
+        subtree = ad_utility::makeExecutionTree<Sort>(qec, std::move(subtree),
+                                                      colIndices({0}));
+      }
+      return GroupByImpl{qec, {x}, {alias}, std::move(subtree)};
+    };
+    // The `LazyGroupBy` only evaluates groups that might continue in the next
+    // block of the input, so use inputs with a single group.
+    auto first = makeGroupBy({{1, 5}});
+    auto second = makeGroupBy({{4, 5}, {4, 6}});
+
+    shouldThrow = true;
+    AD_EXPECT_THROW_WITH_MESSAGE(first.computeResultOnlyForTesting(false),
+                                 ::testing::HasSubstr("Thrown on demand"));
+    shouldThrow = false;
+
+    EXPECT_EQ(second.computeResultOnlyForTesting(false).idTableView(),
+              makeIdTableFromVector({{4, 6}}, I));
+    EXPECT_EQ(first.computeResultOnlyForTesting(false).idTableView(),
+              makeIdTableFromVector({{1, 2}}, I));
+  }
+}
+
 // _____________________________________________________________________________
 TEST(GroupBy, localVocabIsProperlyCloned) {
   // Regression test for https://github.com/ad-freiburg/qlever/issues/2445

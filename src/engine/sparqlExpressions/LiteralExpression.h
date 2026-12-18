@@ -19,24 +19,9 @@ namespace detail {
 /// the "leaves" in the expression tree.
 template <typename T>
 class LiteralExpression : public SparqlExpression {
- private:
-  // For string literals, cache the result of the evaluation as it doesn't
-  // change when `evaluate` is called multiple times. It is a `std::atomic` to
-  // make the `const` evaluate function threadsafe and lock-free.
-  // TODO<joka921> Make this unnecessary by completing multiple small groups at
-  // once during the GROUP BY.
-  mutable std::atomic<IdOrLocalVocabEntry*> cachedResult_ = nullptr;
-
  public:
   // ___________________________________________________________________________
   explicit LiteralExpression(T _value) : _value{std::move(_value)} {}
-  ~LiteralExpression() override {
-    delete cachedResult_.load(std::memory_order_relaxed);
-  }
-  // Disallow copying and moving. We currently don't need it, and we would have
-  // to take care of the cache for proper implementations.
-  LiteralExpression(const LiteralExpression&) = delete;
-  LiteralExpression& operator=(const LiteralExpression&) = delete;
 
   // A simple getter for the stored value.
   const T& value() const { return _value; }
@@ -49,8 +34,10 @@ class LiteralExpression : public SparqlExpression {
             requires ad_utility::SameAsAny<std::decay_t<decltype(s)>,
                                            TripleComponent::Literal,
                                            TripleComponent::Iri>) {
-      if (auto ptr = cachedResult_.load(std::memory_order_relaxed)) {
-        return *ptr;
+      auto& resolvedConstants = context->resolvedConstants_;
+      if (auto it = resolvedConstants.find(s.toStringRepresentation());
+          it != resolvedConstants.end()) {
+        return it->second;
       }
       TripleComponent tc{s};
       std::optional<Id> id = toValueId(tc, context->_qec.getIndex());
@@ -59,9 +46,7 @@ class LiteralExpression : public SparqlExpression {
                          : toIdOrLocalVocabEntry(
                                ad_utility::triple_component::LiteralOrIri{s},
                                context->getLocalVocabContext());
-      auto ptrForCache = std::make_unique<IdOrLocalVocabEntry>(result);
-      ptrForCache.reset(std::atomic_exchange_explicit(
-          &cachedResult_, ptrForCache.release(), std::memory_order_relaxed));
+      resolvedConstants.emplace(s.toStringRepresentation(), result);
       context->cancellationHandle_->throwIfCancelled();
       return result;
     };
@@ -69,11 +54,10 @@ class LiteralExpression : public SparqlExpression {
                                         TripleComponent::Iri>) {
       return getIdOrString(_value);
     } else if constexpr (std::is_same_v<Variable, T>) {
+      if (auto result = context->getPrecomputedResult(this)) {
+        return std::move(result).value();
+      }
       return evaluateIfVariable(context, _value);
-    } else if constexpr (std::is_same_v<VectorWithMemoryLimit<ValueId>, T>) {
-      // TODO<kcaliban> Change ExpressionResult such that it might point or
-      //                refer to this vector instead of having to clone it.
-      return _value.clone();
     } else {
       return _value;
     }
@@ -113,11 +97,6 @@ class LiteralExpression : public SparqlExpression {
       return absl::StrCat("#literal: ", _value.toStringRepresentation());
     } else if constexpr (std::is_same_v<T, TripleComponent::Iri>) {
       return absl::StrCat("#iri: ", _value.toStringRepresentation());
-    } else if constexpr (std::is_same_v<T, VectorWithMemoryLimit<ValueId>>) {
-      // We should never cache this, as objects of this type of expression are
-      // used exactly *once* in the HashMap optimization of the GROUP BY
-      // operation
-      AD_THROW("Trying to get cache key for value that should not be cached.");
     } else {
       return {std::to_string(_value)};
     }
@@ -152,16 +131,11 @@ class LiteralExpression : public SparqlExpression {
     } else if constexpr (std::is_same_v<T, ValueId>) {
       // ValueId is defined if it's not undefined
       return !_value.isUndefined();
-    } else if constexpr (std::is_same_v<T, TripleComponent::Literal> ||
-                         std::is_same_v<T, TripleComponent::Iri>) {
+    } else {
+      static_assert(ad_utility::SameAsAny<T, TripleComponent::Literal,
+                                          TripleComponent::Iri>);
       // Literals and IRIs are always defined
       return true;
-    } else {
-      static_assert(std::is_same_v<T, VectorWithMemoryLimit<ValueId>>);
-      // We could iterate through the vector, but as this expression is
-      // currently only used as an implementation detail of `GroupBy` and this
-      // interface is never used there, we save the complexity for now.
-      return false;
     }
   }
 
@@ -274,8 +248,6 @@ using IriExpression = detail::LiteralExpression<TripleComponent::Iri>;
 using StringLiteralExpression =
     detail::LiteralExpression<TripleComponent::Literal>;
 using IdExpression = detail::LiteralExpression<ValueId>;
-using VectorIdExpression =
-    detail::LiteralExpression<VectorWithMemoryLimit<ValueId>>;
 using SingleUseExpression = detail::SingleUseExpression;
 
 namespace detail {

@@ -86,6 +86,16 @@ EvaluationContext::getResultFromPreviousAggregate(const Variable& var) const {
 }
 
 // _____________________________________________________________________________
+std::optional<ExpressionResult> EvaluationContext::getPrecomputedResult(
+    const SparqlExpression* expression) const {
+  auto it = precomputedResults_.find(expression);
+  if (it == precomputedResults_.end()) {
+    return std::nullopt;
+  }
+  return copyExpressionResult(it->second);
+}
+
+// _____________________________________________________________________________
 const LocalVocabContext& EvaluationContext::getLocalVocabContext() const {
   return _qec.getLocalVocabContext();
 }

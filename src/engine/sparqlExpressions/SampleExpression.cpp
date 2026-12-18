@@ -13,6 +13,9 @@ using namespace sparqlExpression::detail;
 
 // ____________________________________________________________________________
 ExpressionResult SampleExpression::evaluate(EvaluationContext* context) const {
+  if (auto result = context->getPrecomputedResult(this)) {
+    return std::move(result).value();
+  }
   auto evaluator = [context](const auto& childResult) -> ExpressionResult {
     using T = std::decay_t<decltype(childResult)>;
     // An empty group has no sample.
