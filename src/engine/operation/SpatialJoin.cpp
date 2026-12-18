@@ -12,7 +12,6 @@
 
 #include "engine/operation/SpatialJoin.h"
 
-#include <absl/container/flat_hash_set.h>
 #include <absl/functional/bind_front.h>
 
 #include <cstdint>
@@ -131,6 +130,18 @@ std::shared_ptr<SpatialJoin> SpatialJoin::addChild(
 
 // ____________________________________________________________________________
 bool SpatialJoin::isConstructed() const { return childLeft_ && childRight_; }
+
+// ____________________________________________________________________________
+std::vector<Variable> SpatialJoin::getJoinVariablesWithoutChild() const {
+  std::vector<Variable> result;
+  if (!childLeft_) {
+    result.push_back(config_.left_);
+  }
+  if (!childRight_) {
+    result.push_back(config_.right_);
+  }
+  return result;
+}
 
 // ____________________________________________________________________________
 std::optional<double> SpatialJoin::getMaxDist() const {
@@ -271,19 +282,14 @@ size_t SpatialJoin::getResultWidth() const {
     // of the spatial join, the join column is different for both sides (e.g.
     // objects with a distance of at most 500m to each other, then each object
     // might contain different positions, which should be kept).
-    // For the right join table we only use the selected columns.
-    size_t sizeRight;
-    if (config_.payloadVariables_.isAll()) {
-      sizeRight = childRight_->getVariableColumns().size();
-    } else {
-      // We convert to a set here, because we allow multiple occurrences of
-      // variables in payloadVariables_
-      std::vector<Variable> pv = config_.payloadVariables_.getVariables();
-      absl::flat_hash_set<Variable> pvSet{pv.begin(), pv.end()};
-
-      // The payloadVariables_ may contain the right join variable
-      sizeRight = pvSet.size() + (pvSet.contains(config_.right_) ? 0 : 1);
-    }
+    // For the right join table we only use the selected columns. Note that
+    // the payload variables may contain variables that are not bound by the
+    // right child, so the width has to be computed from the columns that are
+    // actually selected (see `getVarColMapPayloadVars`), like in
+    // `computeVariableToColumnMap`.
+    size_t sizeRight = config_.payloadVariables_.isAll()
+                           ? childRight_->getVariableColumns().size()
+                           : getVarColMapPayloadVars().size();
     auto widthChildren = childLeft_->getVariableColumns().size() + sizeRight;
 
     if (config_.distanceVariable_.has_value()) {

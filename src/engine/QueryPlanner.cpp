@@ -14,6 +14,7 @@
 
 #include <absl/numeric/bits.h>
 #include <absl/strings/str_cat.h>
+#include <absl/strings/str_join.h>
 #include <absl/strings/str_split.h>
 
 #include <memory>
@@ -275,6 +276,37 @@ SubtreePlanVec QueryPlanner::createExecutionTrees(ParsedQuery& pq,
   return lastRow;
 }
 
+namespace {
+// Throw an `InvalidSparqlQueryException` if `tree` contains a `SpatialJoin`
+// that is missing a child. This happens if one of the variables of a spatial
+// search is not bound by the query, because the `SpatialJoin` gets its
+// children only via the joins of the query planner (see `createSpatialJoin`).
+void throwIfIncompleteSpatialJoin(const QueryExecutionTree& tree) {
+  const auto* spatialJoin =
+      dynamic_cast<const SpatialJoin*>(tree.getRootOperation().get());
+  if (spatialJoin != nullptr && !spatialJoin->isConstructed()) {
+    auto [left, right] = spatialJoin->getSpatialJoinVariables();
+    auto unboundVariables = spatialJoin->getJoinVariablesWithoutChild();
+    bool isSingle = unboundVariables.size() == 1;
+    throw InvalidSparqlQueryException(absl::StrCat(
+        "The spatial search on the variables ", left.name(), " and ",
+        right.name(), " cannot be computed, because the variable",
+        isSingle ? " " : "s ",
+        absl::StrJoin(unboundVariables, " and ",
+                      [](std::string* out, const Variable& var) {
+                        absl::StrAppend(out, var.name());
+                      }),
+        isSingle ? " is" : " are",
+        " not bound by the query. Both variables of a spatial search must be "
+        "bound in the query, for example by a triple pattern that binds them "
+        "to geometries."));
+  }
+  for (const auto* child : tree.getRootOperation()->getChildren()) {
+    throwIfIncompleteSpatialJoin(*child);
+  }
+}
+}  // namespace
+
 // _____________________________________________________________________________
 std::shared_ptr<QueryExecutionTree> QueryPlanner::createExecutionTree(
     ParsedQuery& pq, bool isSubquery) {
@@ -283,6 +315,12 @@ std::shared_ptr<QueryExecutionTree> QueryPlanner::createExecutionTree(
     auto minInd = findCheapestExecutionTree(lastRow);
     AD_LOG_DEBUG << "Done creating execution plan" << std::endl;
     auto result = std::move(lastRow[minInd]._qet);
+    // A subquery may still be joined with the rest of the query, which might
+    // add the missing children of a `SpatialJoin`, so only check complete
+    // queries.
+    if (!isSubquery) {
+      throwIfIncompleteSpatialJoin(*result);
+    }
     auto& rootOperation = *result->getRootOperation();
     // Collect all the warnings and pass them to the created tree such that
     // they become visible to the user once the query is executed.
@@ -3911,6 +3949,18 @@ void QueryPlanner::GraphPatternPlanner::visitSpatialSearch(
   SubtreePlanVec candidatesIn{allocator()};
   if (spatialQuery.childGraphPattern_.has_value()) {
     candidatesIn = planner_.optimize(&spatialQuery.childGraphPattern_.value());
+    // The group graph pattern inside the `SERVICE` becomes the right child of
+    // the `SpatialJoin`, so it has to bind the right variable.
+    if (ql::ranges::any_of(candidatesIn, [&config](const SubtreePlan& plan) {
+          return !plan._qet->getVariableColumnOrNullopt(config.right_)
+                      .has_value();
+        })) {
+      throw InvalidSparqlQueryException(absl::StrCat(
+          "The right variable ", config.right_.name(),
+          " of the spatial search is not bound by the group graph pattern "
+          "inside the SERVICE. If a spatial search has a group graph pattern, "
+          "this pattern must bind the right variable."));
+    }
   } else {
     candidatesIn =
         singlePlanVec(makeSubtreePlan<NeutralElementOperation>(qec_));
