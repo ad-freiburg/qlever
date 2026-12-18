@@ -427,7 +427,6 @@ PathsLimited PathSearch::allPaths(ConstIdColumnRef sources,
                                   std::optional<uint64_t> numPathsPerTarget,
                                   std::optional<uint64_t> maxDepth) const {
   PathsLimited paths{allocator()};
-  Path path{EdgesLimited(allocator())};
 
   if (cartesian || sources.size() != targets.size()) {
     std::unordered_set<Id::T> targetSet;
@@ -435,16 +434,44 @@ PathsLimited PathSearch::allPaths(ConstIdColumnRef sources,
       targetSet.insert(target.getBits());
     }
     for (auto source : sources) {
-      for (auto& path : findPaths(source, targetSet, binSearch,
-                                  numPathsPerTarget, maxDepth)) {
-        paths.push_back(std::move(path));
+      for (auto& foundPath : findPaths(source, targetSet, binSearch,
+                                       numPathsPerTarget, maxDepth)) {
+        paths.push_back(std::move(foundPath));
       }
     }
   } else {
+    // Group paired (source, target) rows by source so each unique source
+    // executes a single graph traversal while preserving pair multiplicity.
+    struct TargetsForSource {
+      Id source_;
+      qlm::flat_hash_map<Id::T, size_t> targetMultiplicity_;
+    };
+    qlm::vector<TargetsForSource> grouped{allocator()};
+    qlm::flat_hash_map<Id::T, size_t> sourceToGroup{allocator()};
     for (size_t i = 0; i < sources.size(); i++) {
-      for (auto& path : findPaths(sources[i], {targets[i].getBits()}, binSearch,
-                                  numPathsPerTarget, maxDepth)) {
-        paths.push_back(std::move(path));
+      Id src = sources[i];
+      Id::T tgt = targets[i].getBits();
+      auto [it, inserted] =
+          sourceToGroup.try_emplace(src.getBits(), grouped.size());
+      if (inserted) {
+        grouped.push_back(
+            {src, qlm::flat_hash_map<Id::T, size_t>{allocator()}});
+      }
+      ++grouped[it->second].targetMultiplicity_[tgt];
+    }
+    for (const auto& entry : grouped) {
+      std::unordered_set<Id::T> targetSet;
+      targetSet.reserve(entry.targetMultiplicity_.size());
+      for (const auto& [tgt, _] : entry.targetMultiplicity_) {
+        targetSet.insert(tgt);
+      }
+      for (auto& foundPath : findPaths(entry.source_, targetSet, binSearch,
+                                       numPathsPerTarget, maxDepth)) {
+        size_t mult = entry.targetMultiplicity_.at(foundPath.end().getBits());
+        for (size_t k = 1; k < mult; k++) {
+          paths.push_back(foundPath.clone());
+        }
+        paths.push_back(std::move(foundPath));
       }
     }
   }
