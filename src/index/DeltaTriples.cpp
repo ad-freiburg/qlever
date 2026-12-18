@@ -342,9 +342,6 @@ DeltaTriples::Triples DeltaTriples::makeInternalTriples(const Triples& triples,
     internalTriples.push_back(IdTriple<0>{
         std::array{objectId, languagePredicate_, langtagId, ids.at(3)}});
   }
-
-  // Because of the special predicates, we need to re-sort the triples.
-  ql::ranges::sort(internalTriples);
   return internalTriples;
 }
 
@@ -374,16 +371,13 @@ void DeltaTriples::modifyExternalAndInternalTriples(
     CancellationHandle cancellationHandle, Triples triples,
     ad_utility::timer::TimeTracer& tracer) {
   BlankNodeMap blankNodeMap;
-  checkAndRewrite(triples, blankNodeMap, tracer);
+  rewriteLocalVocabEntriesAndBlankNodes(triples, blankNodeMap, tracer);
   // The internal triples are made from the rewritten triples, so that they
   // contain the same `Id`s, in particular the same new blank nodes. Their
   // other `Id`s are already managed by the `localVocab_`.
   tracer.beginTrace("makeInternalTriples");
   auto internalTriples = makeInternalTriples(triples, insertOrDelete);
   tracer.endTrace("makeInternalTriples");
-  AD_EXPENSIVE_CHECK(
-      ql::ranges::adjacent_find(internalTriples, std::greater_equal<>{}) ==
-      internalTriples.end());
   tracer.beginTrace("externalPermutation");
   modifyTriplesImpl<false, insertOrDelete>(cancellationHandle,
                                            std::move(triples), tracer);
@@ -392,16 +386,6 @@ void DeltaTriples::modifyExternalAndInternalTriples(
   modifyTriplesImpl<true, insertOrDelete>(std::move(cancellationHandle),
                                           std::move(internalTriples), tracer);
   tracer.endTrace("internalPermutation");
-}
-
-// ____________________________________________________________________________
-void DeltaTriples::checkAndRewrite(Triples& triples, BlankNodeMap& blankNodeMap,
-                                   ad_utility::timer::TimeTracer& tracer) {
-  AD_EXPENSIVE_CHECK(ql::ranges::adjacent_find(
-                         triples, std::greater_equal<>{}) == triples.end());
-  tracer.beginTrace("rewriteLocalVocabEntries");
-  rewriteLocalVocabEntriesAndBlankNodes(triples, blankNodeMap);
-  tracer.endTrace("rewriteLocalVocabEntries");
 }
 
 // ____________________________________________________________________________
@@ -442,7 +426,7 @@ void DeltaTriples::insertInternalTriplesForTesting(
     CancellationHandle cancellationHandle, Triples triples,
     ad_utility::timer::TimeTracer& tracer) {
   BlankNodeMap blankNodeMap;
-  checkAndRewrite(triples, blankNodeMap, tracer);
+  rewriteLocalVocabEntriesAndBlankNodes(triples, blankNodeMap, tracer);
   modifyTriplesImpl<true, true>(std::move(cancellationHandle),
                                 std::move(triples), tracer);
   consolidateIfRequested<consolidate>(tracer);
@@ -460,7 +444,7 @@ void DeltaTriples::deleteInternalTriplesForTesting(
     CancellationHandle cancellationHandle, Triples triples,
     ad_utility::timer::TimeTracer& tracer) {
   BlankNodeMap blankNodeMap;
-  checkAndRewrite(triples, blankNodeMap, tracer);
+  rewriteLocalVocabEntriesAndBlankNodes(triples, blankNodeMap, tracer);
   modifyTriplesImpl<true, false>(std::move(cancellationHandle),
                                  std::move(triples), tracer);
   consolidateIfRequested<consolidate>(tracer);
@@ -474,7 +458,9 @@ DeltaTriples::deleteInternalTriplesForTesting<DeltaTriples::Consolidate::No>(
 
 // ____________________________________________________________________________
 void DeltaTriples::rewriteLocalVocabEntriesAndBlankNodes(
-    Triples& triples, BlankNodeMap& blankNodeMap) {
+    Triples& triples, BlankNodeMap& blankNodeMap,
+    ad_utility::timer::TimeTracer& tracer) {
+  tracer.beginTrace("rewriteLocalVocabEntries");
   // For the given original blank node `id`, check if it has already been
   // mapped. If not, map it to a new blank node managed by the `localVocab_`
   // of this class. Either way, return the (already existing or newly created)
@@ -525,6 +511,7 @@ void DeltaTriples::rewriteLocalVocabEntriesAndBlankNodes(
     ql::ranges::for_each(triple.ids(), convertId);
     ql::ranges::for_each(triple.payload(), convertId);
   });
+  tracer.endTrace("rewriteLocalVocabEntries");
 }
 
 // ____________________________________________________________________________
@@ -788,11 +775,6 @@ void DeltaTriples::readFromDisk() {
       triples.emplace_back(
           std::array{ids[i], ids[i + 1], ids[i + 2], ids[i + 3]});
     }
-    // `insertTriples` and `deleteTriples` require the triples to be sorted.
-    // `writeToDisk` serializes the triples in the order returned by the
-    // HashMap, which is not necessarily sorted. Sort the triples when reading
-    // them from disk.
-    ql::ranges::sort(triples);
     return triples;
   };
   auto cancellationHandle =
@@ -863,13 +845,15 @@ void DeltaTriples::addFromSnapshotDiff(
   });
   tracer.endTrace("computeLocatedTriplesDiff");
   tracer.beginTrace("insertDiffedTriples");
-  // The internal triples are not made from the external triples here, but
-  // they contain the same blank nodes, so all triples share one map.
+  // Unlike in `insertTriples`, the internal triples are not made from the
+  // external triples here, but come from the old index, where they already
+  // contain the same blank nodes as the external triples. To keep it that way,
+  // all four sets of triples are rewritten with the same map.
   BlankNodeMap blankNodeMap;
   auto addTriples = [this, &cancellationHandle, &difference, &blankNodeMap,
                      &tracer](auto isInternal, auto insertOrDelete) {
     auto& triples = difference.triples<isInternal, insertOrDelete>();
-    checkAndRewrite(triples, blankNodeMap, tracer);
+    rewriteLocalVocabEntriesAndBlankNodes(triples, blankNodeMap, tracer);
     modifyTriplesImpl<isInternal, insertOrDelete>(cancellationHandle,
                                                   std::move(triples), tracer);
   };

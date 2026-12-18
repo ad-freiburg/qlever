@@ -282,24 +282,10 @@ TEST_F(DeltaTriplesTest, insertTriplesAndDeleteTriples) {
           {"<A> <B> <D>", "<A> <B> <F>", "<A> <next> <B>", "<B> <next> <C>"},
           {}, {}));
 
-  // Unsorted triples are not allowed, but the assertion that checks this is
-  // 1. an `AD_EXPENSIVE_CHECK`.
-  // 2. Only enabled in C++20 mode.
-#ifndef QLEVER_CPP_17
-  if constexpr (ad_utility::areExpensiveChecksEnabled) {
-    AD_EXPECT_THROW_WITH_MESSAGE(
-        deltaTriples.deleteTriples(
-            cancellationHandle,
-            makeIdTriples(index, localVocab,
-                          {"<C> <prev> <B>", "<B> <prev> <A>"})),
-        testing::_);
-  }
-#endif
-
-  // Deleting triples.
+  // Deleting triples (the order of the triples is irrelevant).
   deltaTriples.deleteTriples(
       cancellationHandle,
-      makeIdTriples(index, localVocab, {"<B> <prev> <A>", "<C> <prev> <B>"}));
+      makeIdTriples(index, localVocab, {"<C> <prev> <B>", "<B> <prev> <A>"}));
   EXPECT_THAT(
       deltaTriples,
       StateIs(4, 6, 10, 0, 0,
@@ -886,8 +872,7 @@ TEST_F(DeltaTriplesTest, rewriteRemovesLocalVocabEntriesInVocab) {
 }
 
 // Test that triples whose order is broken by the rewrite of their blank nodes
-// can be inserted (the check that the triples are sorted must not run after the
-// rewrite).
+// can be inserted.
 TEST_F(DeltaTriplesTest, insertManyNewBlankNodes) {
   const IndexImpl& index = testQec->getIndex().getImpl();
   LocalVocab localVocabOutside = makeLocalVocab();
@@ -963,6 +948,45 @@ TEST_F(DeltaTriplesTest, internalTriplesGetSameBlankNodes) {
   auto externalBlankNodes = blankNodes(external);
   EXPECT_EQ(externalBlankNodes.size(), 2);
   EXPECT_EQ(blankNodes(internal), externalBlankNodes);
+}
+
+// Test that the language tag triples get the correct predicate when each update
+// has its own `LocalVocab` with a new predicate. The predicates are cached by
+// their `Id`, so this requires that the internal triples are made from the
+// rewritten triples, whose `Id`s are managed by the `localVocab_` of the
+// `DeltaTriples`. The `Id`s of the `LocalVocab` of an update can be reused by
+// the next update for a different predicate.
+TEST_F(DeltaTriplesTest, languageTagTriplesForNewPredicates) {
+  const IndexImpl& index = testQec->getIndex().getImpl();
+  DeltaTriples deltaTriples(testQec->getIndex());
+  auto cancellationHandle =
+      std::make_shared<ad_utility::CancellationHandle<>>();
+  constexpr size_t numUpdates = 20;
+  auto tripleString = [](size_t i) {
+    return absl::StrCat("<a> <newPredicate", i, "> \"x", i, "\"@en");
+  };
+  for (size_t i = 0; i < numUpdates; ++i) {
+    LocalVocab localVocabOfUpdate = makeLocalVocab();
+    deltaTriples.insertTriples(
+        cancellationHandle,
+        makeIdTriples(index, localVocabOfUpdate, {tripleString(i)}));
+  }
+
+  // The triple `<a> @en@<newPredicateI> "xI"@en` for each update.
+  auto& localVocab = deltaTriples.localVocab();
+  const auto& internal = deltaTriples.triplesSetsInternal_.triplesInserted_;
+  for (size_t i = 0; i < numUpdates; ++i) {
+    auto [s, p, o, g] =
+        makeIdTriples(index, localVocab, {tripleString(i)}).at(0).ids();
+    Id specialPredicate =
+        toValueId(TripleComponent{ad_utility::triple_component::Iri::fromIriref(
+                                      absl::StrCat("<newPredicate", i, ">"))
+                                      .withLanguageTag("en")},
+                  index, localVocab);
+    EXPECT_TRUE(
+        internal.contains(IdTriple<0>{std::array{s, specialPredicate, o, g}}))
+        << tripleString(i);
+  }
 }
 
 // _____________________________________________________________________________

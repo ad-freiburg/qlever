@@ -250,7 +250,8 @@ class DeltaTriples {
                          const ad_utility::triple_component::Literal& literal,
                          Triples& internalTriples);
 
-  // Insert triples. By default the located triples are consolidated
+  // Insert triples. The `triples` are a set: their order is irrelevant, and
+  // duplicates are allowed. By default the located triples are consolidated
   // immediately; pass `Consolidate::No` when batching several inserts/deletes
   // and calling `consolidateAll()` once at the end.
   template <Consolidate consolidate = Consolidate::Yes>
@@ -258,7 +259,8 @@ class DeltaTriples {
                      ad_utility::timer::TimeTracer& tracer =
                          ad_utility::timer::DEFAULT_TIME_TRACER);
 
-  // Delete triples. See `insertTriples` for the meaning of `consolidate`.
+  // Delete triples. See `insertTriples` for the requirements on `triples` and
+  // the meaning of `consolidate`.
   template <Consolidate consolidate = Consolidate::Yes>
   void deleteTriples(CancellationHandle cancellationHandle, Triples triples,
                      ad_utility::timer::TimeTracer& tracer =
@@ -387,21 +389,22 @@ class DeltaTriples {
                            ad_utility::timer::TimeTracer& tracer =
                                ad_utility::timer::DEFAULT_TIME_TRACER);
 
-  // Common implementation for `insertTriples` and `deleteTriples`: check and
-  // rewrite the `triples` (see `checkAndRewrite`), make the internal triples
-  // from the rewritten triples, and add both via `modifyTriplesImpl`.
+  // Common implementation for `insertTriples` and `deleteTriples`: rewrite the
+  // `triples` (see `rewriteLocalVocabEntriesAndBlankNodes`), make the internal
+  // triples from the rewritten triples, and add both via `modifyTriplesImpl`.
   template <bool insertOrDelete>
   void modifyExternalAndInternalTriples(CancellationHandle cancellationHandle,
                                         Triples triples,
                                         ad_utility::timer::TimeTracer& tracer);
 
   // Add the `triples`, which must already be rewritten (see
-  // `checkAndRewrite`). When `insertOrDelete` is `true`, the triples are
-  // inserted, `targetMap` contains the already inserted triples, and
-  // `inverseMap` contains the already deleted triples. When `insertOrDelete` is
-  // `false`, the triples are deleted, and it is the other way around. This is
-  // used to resolve insertions or deletions that are idempotent or cancel each
-  // other out.
+  // `rewriteLocalVocabEntriesAndBlankNodes`). As in `insertTriples`, their
+  // order is irrelevant, and duplicates are allowed. When `insertOrDelete` is
+  // `true`, the triples are inserted, `targetMap` contains the already inserted
+  // triples, and `inverseMap` contains the already deleted triples. When
+  // `insertOrDelete` is `false`, the triples are deleted, and it is the other
+  // way around. This is used to resolve insertions or deletions that are
+  // idempotent or cancel each other out.
   template <bool isInternal, bool insertOrDelete>
   void modifyTriplesImpl(CancellationHandle cancellationHandle, Triples triples,
                          ad_utility::timer::TimeTracer& tracer =
@@ -410,13 +413,6 @@ class DeltaTriples {
   // The blank nodes that `rewriteLocalVocabEntriesAndBlankNodes` has mapped,
   // see there.
   using BlankNodeMap = ad_utility::HashMap<Id, Id>;
-
-  // Check that `triples` is sorted and without duplicates, then rewrite them
-  // (see `rewriteLocalVocabEntriesAndBlankNodes`). The check comes first,
-  // because the rewrite can break the order (the new blank nodes come from
-  // randomly placed blocks). The code after the rewrite doesn't need the order.
-  void checkAndRewrite(Triples& triples, BlankNodeMap& blankNodeMap,
-                       ad_utility::timer::TimeTracer& tracer);
 
   // Rewrite each triple in `triples` such that all local vocab entries and all
   // local blank nodes are managed by the `localVocab_` of this class.
@@ -431,12 +427,18 @@ class DeltaTriples {
   // `blankNodeMap` maps each original blank node to the blank node that it was
   // rewritten to. Triples that have to get the same blank nodes have to be
   // rewritten with the same map (see `addFromSnapshotDiff`).
-  void rewriteLocalVocabEntriesAndBlankNodes(Triples& triples,
-                                             BlankNodeMap& blankNodeMap);
+  //
+  // NOTE: The rewrite does not keep the order of the `triples` (the new blank
+  // nodes come from randomly placed blocks).
+  void rewriteLocalVocabEntriesAndBlankNodes(
+      Triples& triples, BlankNodeMap& blankNodeMap,
+      ad_utility::timer::TimeTracer& tracer =
+          ad_utility::timer::DEFAULT_TIME_TRACER);
   FRIEND_TEST(DeltaTriplesTest, rewriteLocalVocabEntriesAndBlankNodes);
   FRIEND_TEST(DeltaTriplesTest, rewriteRemovesLocalVocabEntriesInVocab);
   FRIEND_TEST(DeltaTriplesTest, insertManyNewBlankNodes);
   FRIEND_TEST(DeltaTriplesTest, internalTriplesGetSameBlankNodes);
+  FRIEND_TEST(DeltaTriplesTest, languageTagTriplesForNewPredicates);
 
   // The difference between two `LocatedTriplesState` snapshots, split into
   // inserted/deleted and internal/external triples.
