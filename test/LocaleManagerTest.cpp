@@ -42,13 +42,13 @@ TEST(LocaleManagerTest, getLowercaseUtf8) {
 TEST(LocaleManagerTest, Punctuation) {
   using L = LocaleManager::Level;
   {
-    LocaleManager loc("en", "US", false);
+    LocaleManager loc(LocaleConfig{"en", "US", false});
     ASSERT_LT(loc.compare("a.c", "ab", L::IDENTICAL), 0);
     ASSERT_LT(loc.compare(".a", "a", L::IDENTICAL), 0);
     ASSERT_LT(loc.compare(".a", "a", L::PRIMARY), 0);
   }
   {
-    LocaleManager loc("en", "US", true);
+    LocaleManager loc(LocaleConfig{"en", "US", true});
     ASSERT_GT(loc.compare("a.c", "ab", L::IDENTICAL), 0);
     ASSERT_LT(loc.compare(".a", "a", L::IDENTICAL), 0);
     ASSERT_EQ(loc.compare(".a", "a", L::PRIMARY), 0);
@@ -59,25 +59,10 @@ TEST(LocaleManagerTest, Punctuation) {
 }
 
 // _____________________________________________________________________________
-TEST(LocaleManagerTest, Normalization) {
-  // é as single codepoints
-  std::string as = "\xc3\xa9"s;
-  // é as e + accent aigu
-  std::string bs = "e\xcc\x81"s;
-  ASSERT_EQ(2u, as.size());
-  ASSERT_EQ(3u, bs.size());
-  LocaleManager loc;
-  auto resA = loc.normalizeUtf8(as);
-  auto resB = loc.normalizeUtf8(bs);
-  ASSERT_EQ(resA, resB);
-  ASSERT_EQ(resA, as);
-}
-
-// _____________________________________________________________________________
 TEST(LocaleManager, PrefixSortKey) {
-  SimpleStringComparator comp("en", "US", true);
+  SimpleStringComparator comp(LocaleConfig{"en", "US", true});
   LocaleManager locIgnorePunct = comp.getLocaleManager();
-  LocaleManager locRespectPunct("en", "US", false);
+  LocaleManager locRespectPunct(LocaleConfig{"en", "US", false});
 
   // Assert that all possible prefix sort keys of `s` are indeed prefixes
   // of the `SortKey` of `s`.
@@ -132,15 +117,15 @@ TEST(LocaleManagerTest, BogusLocaleThrows) {
   // A language string that is too long for ICU yields a "bogus" locale, which
   // the constructor must reject.
   AD_EXPECT_THROW_WITH_MESSAGE(
-      LocaleManagerICU(std::string(1000, 'a'), "US", false),
+      LocaleManagerICU(LocaleConfig{std::string(1000, 'a'), "US", false}),
       ::testing::HasSubstr("Could not create locale"));
 }
 
 // _____________________________________________________________________________
 TEST(LocaleManagerTest, CopyAssignment) {
   using L = LocaleManager::Level;
-  LocaleManagerICU ignorePunct("en", "US", true);
-  LocaleManagerICU respectPunct("en", "US", false);
+  LocaleManagerICU ignorePunct(LocaleConfig{"en", "US", true});
+  LocaleManagerICU respectPunct(LocaleConfig{"en", "US", false});
   // Precondition: the two managers disagree on punctuation handling.
   ASSERT_EQ(ignorePunct.compare(".a", "a", L::PRIMARY), 0);
   ASSERT_LT(respectPunct.compare(".a", "a", L::PRIMARY), 0);
@@ -166,6 +151,67 @@ TEST(LocaleManagerTest, RaiseThrowsOnIcuError) {
       ::testing::HasSubstr("U_ILLEGAL_ARGUMENT_ERROR"));
 }
 
+// Test that a `LocaleManagerICU` with the codepoint order compares exactly
+// like the `LocaleManagerNoICU`.
+TEST(LocaleManagerTest, CodepointOrder) {
+  using L = LocaleManager::Level;
+  LocaleManagerICU loc{LocaleConfig{"en", "US", false, true}};
+  LocaleManagerNoICU noIcu;
+  EXPECT_TRUE(loc.usesCodepointOrder());
+  EXPECT_FALSE(LocaleManagerICU{}.usesCodepointOrder());
+
+  // The comparison and the sort keys are exactly those of the
+  // `LocaleManagerNoICU`, on all levels.
+  std::vector<std::string> words{"",
+                                 "a",
+                                 "A",
+                                 "b",
+                                 "B",
+                                 "ab",
+                                 "\xc3\xa9",
+                                 "e\xcc\x81",
+                                 "Z",
+                                 ".a",
+                                 "\xc3\xbc"
+                                 "ber"};
+  for (L level : {L::PRIMARY, L::SECONDARY, L::TERTIARY, L::QUARTERNARY,
+                  L::IDENTICAL, L::TOTAL}) {
+    for (const auto& a : words) {
+      for (const auto& b : words) {
+        EXPECT_EQ(loc.compare(a, b, level), noIcu.compare(a, b, level))
+            << a << ' ' << b;
+      }
+      EXPECT_EQ(loc.getSortKey(a, level).get(),
+                noIcu.getSortKey(a, level).get());
+    }
+  }
+  for (const auto& word : words) {
+    for (size_t prefixLength : {0, 1, 2, 4}) {
+      EXPECT_EQ(loc.getPrefixSortKey(word, prefixLength),
+                noIcu.getPrefixSortKey(word, prefixLength));
+    }
+  }
+  // In particular, the case and the punctuation matter.
+  EXPECT_LT(loc.compare("Z", "a", L::PRIMARY), 0);
+  EXPECT_LT(loc.compare(".a", "a", L::PRIMARY), 0);
+
+  // The conversion to lowercase still uses ICU.
+  EXPECT_EQ(loc.getLowercaseUtf8("JOS\xc3\x89"), "jos\xc3\xa9");
+
+  // Copying keeps the codepoint order.
+  LocaleManagerICU copy{loc};
+  EXPECT_TRUE(copy.usesCodepointOrder());
+  LocaleManagerICU assigned;
+  assigned = loc;
+  EXPECT_TRUE(assigned.usesCodepointOrder());
+  EXPECT_LT(assigned.compare("Z", "a", L::PRIMARY), 0);
+
+  // Sort keys are bytes, so the prefix range of a string contains all its
+  // extensions.
+  EXPECT_EQ(loc.getPrefixesCoveringExtensions("เ"),
+            std::vector<std::string>{"เ"});
+}
+
 // Test `getPrefixesCoveringExtensions` for prefixes that end with the start of
 // a contraction (the prefix itself comes first, then one string per such
 // contraction) and for prefixes that do not (only the prefix itself).
@@ -174,7 +220,7 @@ TEST(LocaleManagerTest, getPrefixesCoveringExtensions) {
   using ::testing::Contains;
   using ::testing::ElementsAre;
   for (bool ignorePunctuation : {false, true}) {
-    LocaleManagerICU loc("en", "US", ignorePunctuation);
+    LocaleManagerICU loc{LocaleConfig{"en", "US", ignorePunctuation}};
     auto prefixes = [&loc](std::string_view s) {
       return loc.getPrefixesCoveringExtensions(s);
     };
@@ -252,7 +298,7 @@ TEST(LocaleManagerTest, getPrefixesCoveringExtensionsYieldsSortKeyPrefix) {
                                    "\xd9\x93"
                                    "ب"};
   for (bool ignorePunctuation : {false, true}) {
-    LocaleManagerICU loc("en", "US", ignorePunctuation);
+    LocaleManagerICU loc{LocaleConfig{"en", "US", ignorePunctuation}};
     // Copies share the (lazily computed) partial contractions.
     LocaleManagerICU copy = loc;
     for (const auto& s : strings) {
@@ -299,12 +345,23 @@ TEST(LocaleManager, NoICUPrefixSortKey) {
   expectPrefix("abc", 10, 3, "abc");
   // Empty string.
   expectPrefix("", 5, 0, "");
+  // The prefix length counts codepoints, not bytes ("ü" has two bytes).
+  expectPrefix(
+      "\xc3\xbc"
+      "ber",
+      2, 2,
+      "\xc3\xbc"
+      "b");
 }
 
 // _____________________________________________________________________________
 TEST(LocaleManager, NoICU) {
   using L = LocaleManagerNoICU::Level;
   LocaleManagerNoICU loc;
+
+  // This class always uses the codepoint order.
+  EXPECT_TRUE(loc.usesCodepointOrder());
+  static_assert(LocaleManagerNoICU::usesCodepointOrder());
 
   // Comparison is bytewise, so (unlike ICU) case and punctuation matter and the
   // collation level is irrelevant.
@@ -321,12 +378,6 @@ TEST(LocaleManager, NoICU) {
   // `ad_utility::utf8ToLower`.
   EXPECT_EQ("schindler's list", loc.getLowercaseUtf8("Schindler's List"));
   EXPECT_EQ("café", loc.getLowercaseUtf8("CAFé"));
-
-  // Normalization is a no-op.
-  std::string composed = "\xc3\xa9";     // é as a single codepoint
-  std::string decomposed = "e\xcc\x81";  // é as e + combining accent
-  EXPECT_EQ(loc.normalizeUtf8(composed), composed);
-  EXPECT_EQ(loc.normalizeUtf8(decomposed), decomposed);
 
   // Sort keys are bytes, so the prefix range of a string contains all its
   // extensions.

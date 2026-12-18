@@ -13,7 +13,7 @@ using Vocab = UnicodeVocabulary<VocabularyInMemory, SimpleStringComparator>;
 using namespace vocabulary_test;
 
 auto createVocabulary(const std::vector<std::string>& words) {
-  SimpleStringComparator comparator{"en", "us", false};
+  SimpleStringComparator comparator{LocaleConfig{"en", "us", false}};
   Vocab v{comparator};
   VocabularyInMemory::Words w;
   w.build(words);

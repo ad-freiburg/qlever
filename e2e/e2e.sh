@@ -164,7 +164,7 @@ if [ $i -ge 60 ]; then
 fi
 
 echo "qlever-server was successfully started, running queries ..."
-$PYTHON_BINARY "$PROJECT_DIR/e2e/queryit.py" "$PROJECT_DIR/e2e/scientists_queries.yaml" "http://localhost:9099" | tee "$BINARY_DIR/query_log.txt" || bail "Querying Server failed"
+$PYTHON_BINARY "$PROJECT_DIR/e2e/queryit.py" "$PROJECT_DIR/e2e/scientists_queries.yaml" "http://localhost:9099" "$INDEX.meta-data.json" | tee "$BINARY_DIR/query_log.txt" || bail "Querying Server failed"
 
 # Test that federated queries (`SERVICE`) can be routed through an HTTP proxy,
 # configured via the `http_proxy` environment variable. We start a logging
