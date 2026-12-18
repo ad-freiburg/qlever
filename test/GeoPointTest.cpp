@@ -85,6 +85,30 @@ TEST(GeoPoint, string) {
   g = GeoPoint(0, 0);
   ASSERT_EQ(g.toStringRepresentation(), "POINT(0.000000 0.000000)");
 
+  // Coordinates with seven decimals need the seventh decimal, and the result
+  // then parses to the same point again. Two points that are 2e-7 degrees
+  // apart keep distinct representations.
+  auto roundTrip = [](const GeoPoint& p) {
+    return GeoPoint::fromBitRepresentation(p.toBitRepresentation());
+  };
+  g = roundTrip(GeoPoint(47.4733608, 8.3076639));
+  auto g2 = roundTrip(GeoPoint(47.4733607, 8.3076641));
+  EXPECT_THAT(g.toStringRepresentation(),
+              ::testing::MatchesRegex(R"(POINT\(8\.[0-9]{7} 47\.[0-9]{7}\))"));
+  EXPECT_NE(g.toStringRepresentation(), g2.toStringRepresentation());
+  for (const auto& p : {g, g2, roundTrip(GeoPoint(1, 1)),
+                        roundTrip(GeoPoint(-89.9999999, 179.9999999))}) {
+    auto [lng, lat] =
+        ad_utility::detail::parseWktPoint(p.toStringRepresentation());
+    EXPECT_EQ(GeoPoint(lat, lng).toBitRepresentation(),
+              p.toBitRepresentation());
+  }
+  // A point with at most six decimals keeps them, also after quantization.
+  EXPECT_EQ(roundTrip(GeoPoint(1, 1)).toStringRepresentation(),
+            "POINT(1.000000 1.000000)");
+  EXPECT_EQ(roundTrip(GeoPoint(70.5, 130.2)).toStringRepresentation(),
+            "POINT(130.200000 70.500000)");
+
   g = GeoPoint(-70.5, -130.2);
   auto strpair = g.toStringAndType();
   ASSERT_EQ(strpair.first, "POINT(-130.200000 -70.500000)");
