@@ -149,7 +149,11 @@ class SortedSequenceManySortedBlocks {
     }
     size_t numBlocks = (n + maxBlockSize - 1) / maxBlockSize;
     size_t perBlock = (n + numBlocks - 1) / numBlocks;
+    // A single block takes over the storage of `elements`, without the unused
+    // capacity that `elements` may have (for example, from growing by
+    // doubling).
     if (numBlocks == 1) {
+      elements.shrink_to_fit();
       out.push_back(std::move(elements));
       return;
     }
@@ -270,7 +274,7 @@ class SortedSequenceManySortedBlocks {
     if (blocks_.empty()) {
       numItems_ = pending_.size();
       cutIntoBlocks(std::move(pending_), blocks_, BlockSize);
-      pending_.clear();
+      pending_ = std::vector<ValueType>{};
       return;
     }
     // First route the pending elements to their blocks (while the block
@@ -293,7 +297,10 @@ class SortedSequenceManySortedBlocks {
       numItems_ += blocks_[blockIndex].size() - oldSize;
       splitIfNeeded(blockIndex);
     }
-    pending_.clear();
+    // Release the memory of the pending buffer (there is one container per
+    // block of a permutation, so keeping the capacity would roughly double the
+    // memory of the stored elements).
+    pending_ = std::vector<ValueType>{};
   }
 
   // Insert an element. `consolidate` must be called before the next read
@@ -415,6 +422,18 @@ class SortedSequenceManySortedBlocks {
   // Return whether the container is empty. Can be called even when
   // `isConsolidated` is `false`.
   bool empty() const { return blocks_.empty() && pending_.empty(); }
+
+  // Return the number of bytes of heap memory that this container holds
+  // (the capacities of the block directory, the blocks, and the pending
+  // buffer), not counting the container object itself.
+  size_t heapMemoryInBytes() const {
+    size_t result = blocks_.capacity() * sizeof(Block) +
+                    pending_.capacity() * sizeof(ValueType);
+    for (const Block& block : blocks_) {
+      result += block.capacity() * sizeof(ValueType);
+    }
+    return result;
+  }
 
   // Clear the elements.
   void clear() {
