@@ -1858,8 +1858,10 @@ TEST(IndexImpl, applyConfigurationGeoPointEncoding) {
                                ::testing::HasSubstr("lng-major"));
 }
 
-// Test that lowercasing the language tags is taken from the configuration of
-// the index, and that an index without the entry does not lowercase them.
+// Test that lowercasing the language tags is taken from the critical setting
+// `language-tag-case` of the index, that an index without the setting does not
+// lowercase them, and that only an index with lowercased language tags is
+// refused by a version of QLever that does not know the setting.
 TEST(IndexImpl, applyConfigurationLowercaseLanguageTags) {
   using namespace ad_utility::triple_component;
   absl::Cleanup restore{[previous = lowercaseLanguageTags()] {
@@ -1872,19 +1874,45 @@ TEST(IndexImpl, applyConfigurationLowercaseLanguageTags) {
   };
   auto configuration = minimalValidConfiguration();
 
-  // The entry of the configuration is used.
+  const auto& setting = qlever::languageTagCaseSetting;
+
+  // The setting of the configuration is used. Only `lowercase` differs from the
+  // legacy value, so only then the index gets the index format version that
+  // older versions of QLever refuse, and a version of QLever that does not
+  // know the setting refuses the index.
   for (bool lowercase : {true, false}) {
-    configuration[LOWERCASE_LANGUAGE_TAGS_KEY] = lowercase;
+    qlever::setCriticalSetting(configuration, setting,
+                               lowercase ? "lowercase" : "keep");
     apply(configuration);
     EXPECT_EQ(lowercaseLanguageTags(), lowercase);
+    EXPECT_EQ(qlever::indexFormatVersionForConfiguration(configuration),
+              lowercase ? qlever::indexFormatVersionWithCriticalSettings
+                        : qlever::indexFormatVersion);
+    auto errorOfVersionWithoutSetting = qlever::checkCriticalSettings(
+        configuration, ql::span<const qlever::CriticalSetting>{});
+    if (lowercase) {
+      EXPECT_THAT(errorOfVersionWithoutSetting,
+                  ::testing::Optional(::testing::HasSubstr(
+                      "\"language-tag-case\" = \"lowercase\"")));
+    } else {
+      EXPECT_EQ(errorOfVersionWithoutSetting, std::nullopt);
+    }
   }
 
-  // Without the entry, the language tags are not lowercased, also if they were
-  // before.
+  // Without the setting, the language tags are not lowercased, also if they
+  // were before.
   setLowercaseLanguageTags(true);
-  configuration.erase(LOWERCASE_LANGUAGE_TAGS_KEY);
+  configuration.erase(qlever::CRITICAL_SETTINGS_KEY);
   apply(configuration);
   EXPECT_FALSE(lowercaseLanguageTags());
+
+  // An unknown value of the setting is refused.
+  configuration[qlever::CRITICAL_SETTINGS_KEY][setting.name_] = {
+      {qlever::CRITICAL_SETTING_VALUE_KEY, "uppercase"},
+      {qlever::CRITICAL_SETTING_LEGACY_VALUE_KEY, "keep"}};
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      apply(configuration),
+      ::testing::HasSubstr("which this version of QLever does not support"));
 }
 
 // Test that an index that is built with lowercased language tags contains only
@@ -1920,9 +1948,9 @@ TEST(IndexImpl, buildIndexWithLowercaseLanguageTags) {
     config.lowercaseLanguageTags = lowercase;
     const Index& index = getQec(config)->getIndex();
     EXPECT_EQ(lowercaseLanguageTags(), lowercase);
-    EXPECT_EQ(
-        index.getImpl().configurationJson().at(LOWERCASE_LANGUAGE_TAGS_KEY),
-        lowercase);
+    EXPECT_EQ(qlever::getCriticalSetting(index.getImpl().configurationJson(),
+                                         qlever::languageTagCaseSetting),
+              lowercase ? "lowercase" : "keep");
     EXPECT_EQ(hasId(index, literal("\"x\"@en-gb")), lowercase);
     EXPECT_EQ(hasId(index, literal("\"x\"@en-GB")), !lowercase);
     EXPECT_TRUE(hasId(index, literal("\"y\"@de")));

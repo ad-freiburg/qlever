@@ -343,7 +343,9 @@ int main(int argc, char** argv) {
       "Keep the case of the language tags of the input. By default, they are "
       "lowercased (language tags are case-insensitive, so that `\"x\"@en-GB` "
       "and `\"x\"@en-gb` become the same literal), and the server lowercases "
-      "the language tags of queries and updates as well.");
+      "the language tags of queries and updates as well. Versions of QLever "
+      "that do not know about lowercased language tags refuse to load an "
+      "index with them, but load an index built with this option.");
 
   add("build-geometry-store",
       po::value(&config.buildGeometryStore_)

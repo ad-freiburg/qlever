@@ -477,11 +477,14 @@ void IndexImpl::prepareIndexBuild() {
       hasWordRestrictPredicates_;
   // Lowercase the language tags of all literals that the index build creates
   // (if enabled), and record this, so that the server later lowercases the
-  // language tags of queries and updates in the same way.
+  // language tags of queries and updates in the same way. This is a critical
+  // setting, so that a version of QLever that does not lowercase refuses an
+  // index with lowercased language tags (see `qlever::CRITICAL_SETTINGS_KEY`).
   ad_utility::triple_component::setLowercaseLanguageTags(
       lowercaseLanguageTagsForIndexBuilding_);
-  configurationJson_[LOWERCASE_LANGUAGE_TAGS_KEY] =
-      lowercaseLanguageTagsForIndexBuilding_;
+  qlever::setCriticalSetting(
+      configurationJson_, qlever::languageTagCaseSetting,
+      lowercaseLanguageTagsForIndexBuilding_ ? "lowercase" : "keep");
 
   // Use the encoding of the index for all points that the index build creates
   // (`writeConfiguration` records it), and warn if it is the deprecated
@@ -1738,10 +1741,12 @@ void IndexImpl::applyConfiguration(const nlohmann::json& configuration) {
   applyGeoPointEncoding();
 
   // Lowercase language tags of queries and updates only if the language tags
-  // of the index were lowercased (indexes built before this key existed were
-  // not).
+  // of the index were lowercased (indexes built before this setting existed
+  // have the legacy value `keep`). The value was already checked by
+  // `checkIndexFormatVersion` above.
   ad_utility::triple_component::setLowercaseLanguageTags(
-      configurationJson_.value(LOWERCASE_LANGUAGE_TAGS_KEY, false));
+      qlever::getCriticalSetting(
+          configurationJson_, qlever::languageTagCaseSetting) == "lowercase");
 
   // The index and the current binary must agree on whether ICU (Unicode)
   // support is available: the two use different string collations, so mixing

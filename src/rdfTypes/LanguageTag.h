@@ -20,7 +20,7 @@ namespace ad_utility::triple_component {
 // that are not lowercase, which a lowercased query term would then no longer
 // match. The process-wide flag below is therefore only set if the loaded (or
 // currently built) index has lowercase language tags, see
-// `LOWERCASE_LANGUAGE_TAGS_KEY`.
+// the critical setting `qlever::languageTagCaseSetting`.
 //
 // TODO<RobinTF> Drop this flag and always lowercase as soon as we make the
 // next breaking change to the index format.
