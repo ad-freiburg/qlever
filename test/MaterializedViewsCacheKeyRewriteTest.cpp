@@ -173,3 +173,23 @@ TEST_F(MaterializedViewsCacheKeyRewriteTest, CacheKeyRewrite) {
                                    {{3, V{"?o2"}}, {4, V{"?b1"}}}),
                           "?o2 + 2", V{"?b2"}));
 }
+
+// Test that a view that is matched by its cache key is also used when the user
+// query has an additional `FILTER` that drops blocks of the index scans.
+TEST_F(MaterializedViewsCacheKeyRewriteSeveralBlocksTest,
+       AdditionalFilterThatDropsBlocks) {
+  // The `FILTER` makes sure that the view is matched by its cache key and not
+  // by its join pattern.
+  const std::string viewPattern = "?x <p> ?o . ?x <q> ?z FILTER(?z > 3)";
+  auto viewQuery = absl::StrCat("SELECT ?x ?o ?z { ", viewPattern, " }");
+  qlv().writeMaterializedView("testView", viewQuery);
+  auto view = viewScan("testView", "?x", "?o", "?z");
+  qpExpect<false>(qlv(), viewQuery, view);
+
+  // The additional `FILTER` keeps `<s25>`, ..., `<s29>`, so it drops more than
+  // half of the blocks of both index scans.
+  auto queryWithFilter =
+      absl::StrCat("SELECT ?x ?o ?z { ", viewPattern, " FILTER(?x >= <s25>) }");
+  qpExpect<false>(qlv(), queryWithFilter, h::Filter("?x >= <s25>", view));
+  EXPECT_EQ(getQueryResultAsIdTable(queryWithFilter).numRows(), 5);
+}

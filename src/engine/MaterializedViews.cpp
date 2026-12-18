@@ -1035,8 +1035,9 @@ MaterializedView::computeCacheKey(
       }
       mapping.insert({col.columnIndex_, it->second.columnIndex_});
     }
-    return CacheKeyAndColumnMapping{std::string{executionTree->getCacheKey()},
-                                    std::move(mapping)};
+    return CacheKeyAndColumnMapping{
+        std::string{executionTree->getCacheKeyWithoutKeptBlocks()},
+        std::move(mapping)};
   };
 
   // Needs to be passed by value as `qp.createExecutionTree` modifies the parsed

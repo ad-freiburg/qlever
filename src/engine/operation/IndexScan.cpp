@@ -187,6 +187,9 @@ qlm::string IndexScan::getCacheKeyImpl() const {
 
 // _____________________________________________________________________________
 void IndexScan::appendKeptBlocksToCacheKey(qlm::ostringstream& os) const {
+  if (QueryExecutionTree::isComputingCacheKeyWithoutKeptBlocks()) {
+    return;
+  }
   if (!scanSpecAndBlocksIsPrefiltered_ ||
       scanSpecAndBlocks_.sizeBlockMetadata_ ==
           getScanSpecAndBlocks().sizeBlockMetadata_) {

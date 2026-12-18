@@ -37,6 +37,26 @@ class QueryExecutionTree {
 
   const qlm::string& getCacheKey() const;
 
+  // The cache key of the same tree without any prefilter, that is, without
+  // the kept blocks in the keys of its index scans (see
+  // `IndexScan::appendKeptBlocksToCacheKey`). Materialized views are stored
+  // and looked up by this key.
+  //
+  // NOTE: Replacing a tree with dropped blocks by a view of the unfiltered
+  // tree is correct, because the `Filter` of each prefilter is always applied
+  // further up (see `QueryPlanner::applyPrefiltersToIndexScans`).
+  const qlm::string& getCacheKeyWithoutKeptBlocks() const;
+
+  // True while this thread computes a `getCacheKeyWithoutKeptBlocks`. The
+  // index scans then omit their kept blocks, and `getCacheKey` of each child
+  // returns the key without the kept blocks.
+  //
+  // NOTE: Never store the result of `getCacheKeyImpl` in an operation and
+  // build it only from the `getCacheKey` of the children, because this flag
+  // relies on both. It is an interim mechanism, the second key should become
+  // an explicit part of the `Operation` interface.
+  static bool isComputingCacheKeyWithoutKeptBlocks();
+
   const QueryExecutionContext* getQec() const { return qec_; }
 
   const VariableToColumnMap& getVariableColumns() const {
@@ -284,10 +304,14 @@ class QueryExecutionTree {
     updateCacheKeyAndSizeEstimate();
   }
 
+  // Compute `cacheKey_` and `cacheKeyWithoutKeptBlocks_` from the root
+  // operation.
+  void updateCacheKeys();
+
   // After any change to the limit/offset of the root operation, the cached
   // `cacheKey_` and `sizeEstimate_` must be refreshed.
   void updateCacheKeyAndSizeEstimate() {
-    cacheKey_ = getRootOperation()->getCacheKey();
+    updateCacheKeys();
     sizeEstimate_ = getRootOperation()->getSizeEstimate();
   }
 
@@ -296,6 +320,9 @@ class QueryExecutionTree {
       nullptr;  // Owned child. Will be deleted at deconstruction.
   std::optional<size_t> sizeEstimate_ = std::nullopt;
   std::optional<qlm::string> cacheKey_ = std::nullopt;
+  // Only set if it differs from `cacheKey_`, that is, if a prefilter dropped
+  // blocks of an index scan in this tree.
+  std::optional<qlm::string> cacheKeyWithoutKeptBlocks_ = std::nullopt;
   std::optional<size_t> resultWidth_ = std::nullopt;
   bool isRoot_ = false;  // used to distinguish the root from child
                          // operations/subtrees when pinning only the result.
