@@ -619,9 +619,13 @@ TEST(ReifiedTripleTermIndex, mixedOuterPredicates) {
                        "SELECT (COUNT(?p) AS ?count) "
                        "{ ?s ?p ?t FILTER (!isBlank(?t)) } GROUP BY ?t"),
               UnorderedElementsAreArray({"3", "1"}));
-  AD_EXPECT_THROW_WITH_MESSAGE(
-      runQuery(qec, "SELECT ?s { ?s ?p ?t } ORDER BY ?t"),
-      HasSubstr("ORDER BY for triple terms is not supported yet"));
+  // `ORDER BY` puts the links to the term with ID 0 (in any order among
+  // themselves) before the link to the term with ID 1.
+  auto ordered = runQuery(qec, "SELECT ?s { ?s ?p ?t } ORDER BY ?t");
+  ASSERT_EQ(ordered.size(), 4u);
+  EXPECT_THAT(std::vector(ordered.begin(), ordered.begin() + 3),
+              UnorderedElementsAreArray({"<alice>", "<source>", "<r>"}));
+  EXPECT_EQ(ordered.back(), "<other>");
 }
 
 // Test that text and raw binary export reject index-local term references.
@@ -680,6 +684,55 @@ TEST(ReifiedTripleTermIndex, mixedDataExpressions) {
                        "SELECT ?s { ?s <link> ?o "
                        "FILTER(COALESCE(STR(?o), \"undef\") = \"undef\") }"),
               UnorderedElementsAreArray({"<term>"}));
+}
+
+// Test that `ORDER BY`, `MIN`, and `MAX` work on mixed data with triple terms,
+// which come after all other RDF terms. Two triple terms are ordered by their
+// ID, which is not a semantic order. The queries only export the subjects,
+// because the export of triple terms is not supported yet.
+TEST(ReifiedTripleTermIndex, orderByMinMaxOnMixedData) {
+  auto* qec =
+      getQec(TestIndexConfig{"<string> <p> \"hello\" .\n"
+                             "<term1> <p> <<( <s> <p> <o1> )>> .\n"
+                             "<number> <p> 5 .\n"
+                             "<term2> <p> <<( <s> <p> <o2> )>> .\n"
+                             "<iri> <p> <x> .\n"
+                             "<blank> <p> _:b .\n"});
+  auto termId = [qec](std::string_view subject) {
+    auto ids = termIds(qec, absl::StrCat("SELECT ?t { ", subject, " <p> ?t }"));
+    AD_CORRECTNESS_CHECK(ids.size() == 1);
+    return ids[0];
+  };
+  // The order of the two triple terms below relies on this.
+  ASSERT_LT(termId("<term1>").getBits(), termId("<term2>").getBits());
+
+  // Blank nodes < IRIs < literals (numbers before strings) < triple terms.
+  std::vector<std::string> ascending{"<blank>",  "<iri>",   "<number>",
+                                     "<string>", "<term1>", "<term2>"};
+  EXPECT_THAT(runQuery(qec, "SELECT ?s { ?s <p> ?o } ORDER BY ?o"),
+              ::testing::ElementsAreArray(ascending));
+  EXPECT_THAT(
+      runQuery(qec, "SELECT ?s { ?s <p> ?o } ORDER BY DESC(?o)"),
+      ::testing::ElementsAreArray(ascending.rbegin(), ascending.rend()));
+
+  // The subject whose object is the `MIN` or `MAX` of all (or some) objects.
+  auto subjectOf = [qec](std::string_view aggregate,
+                         std::string_view filter = "") {
+    return runQuery(qec, absl::StrCat("SELECT ?s { { SELECT (", aggregate,
+                                      "(?o) AS ?m) { ?x <p> ?o ", filter,
+                                      " } } ?s <p> ?m }"));
+  };
+  EXPECT_THAT(subjectOf("MIN"), UnorderedElementsAreArray({"<blank>"}));
+  EXPECT_THAT(subjectOf("MAX"), UnorderedElementsAreArray({"<term2>"}));
+  std::string_view onlyStringAndTerms =
+      "FILTER(?x IN (<string>, <term1>, <term2>))";
+  EXPECT_THAT(subjectOf("MIN", onlyStringAndTerms),
+              UnorderedElementsAreArray({"<string>"}));
+  EXPECT_THAT(subjectOf("MAX", onlyStringAndTerms),
+              UnorderedElementsAreArray({"<term2>"}));
+  std::string_view onlyTerms = "FILTER(?x IN (<term1>, <term2>))";
+  EXPECT_THAT(subjectOf("MIN", onlyTerms),
+              UnorderedElementsAreArray({"<term1>"}));
 }
 
 // Test that flushing the emission buffer preserves all links and components.

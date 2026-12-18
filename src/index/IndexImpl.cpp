@@ -2174,8 +2174,9 @@ IndexImpl::extractTripleTermComponents(TurtleTriple& triple) const {
   // the outer ones to support nested triple terms.
   if (term.object().isTripleTerm()) {
     throw std::runtime_error{absl::StrCat(
-        "RDF 1.2 triple terms currently do not support nested triple terms, "
-        "but the object of a triple term referenced by ",
+        "QLever currently doesn't support nested RDF 1.2 triple terms (triple "
+        "terms which are the objects of other triple terms), but the object "
+        "of a triple term referenced by ",
         iriString(triple.subject_).value_or("a blank node"),
         " is a nested triple term")};
   }
@@ -2199,21 +2200,22 @@ IndexImpl::extractTripleTermComponents(TurtleTriple& triple) const {
 // ___________________________________________________________________________
 ProcessedTriple IndexImpl::processTriple(TurtleTriple&& triple) const {
   ProcessedTriple result;
-  if (triple.object_.isTripleTerm()) {
-    // The language tag of a literal object of the triple term is needed for
-    // its `ql:langtag` triple (see `mapTripleToIds`).
-    const auto& object = triple.object_.getTripleTerm().object();
+  // Store the language tag of the `object` if it is a literal that has one.
+  auto addLangtagIfPresent = [&result](const TripleComponent& object) {
     if (object.isLiteral() && object.getLiteral().hasLanguageTag()) {
       result.langtag_ = std::string(object.getLiteral().getLanguageTag());
     }
+  };
+  if (triple.object_.isTripleTerm()) {
+    // The language tag of a literal object of the triple term is needed for
+    // its `ql:langtag` triple (see `mapTripleToIds`).
+    addLangtagIfPresent(triple.object_.getTripleTerm().object());
     result.tripleTermComponents_ = extractTripleTermComponents(triple);
   }
   auto& resultTriple = result.triple_;
   if (triple.object_.isLiteral()) {
+    addLangtagIfPresent(triple.object_);
     const auto& lit = triple.object_.getLiteral();
-    if (lit.hasLanguageTag()) {
-      result.langtag_ = std::string(lit.getLanguageTag());
-    }
     // Return the predicate as a string. The predicate is an `Id` if the parser
     // has encoded it, see `EncodedIriManager`. In this case,
     // `decodedPredicate` owns its string, so that the result is a reference in

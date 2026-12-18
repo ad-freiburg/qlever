@@ -395,6 +395,10 @@ void mapTripleToIds(Triple&& triple, ItemMapManager& map, IndexPtr* index,
 
   // Add the internal triple `<object> ql:langtag <@language>` for the language
   // tag `lt.langtag_` of the literal `object`.
+  // TODO<joka921> The language tag of a literal doesn't depend on the graph, so
+  // storing the `ql:langtag` triples in the `graph` (of the triple or of the
+  // triple-term occurrence) shouldn't be necessary if we handle this
+  // differently.
   auto addLangtagTriple = [&map, &result, &lt](Id object, Id graph) {
     result.push_back(IdRow{
         object,
