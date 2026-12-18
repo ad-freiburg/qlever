@@ -239,6 +239,18 @@ struct RuntimeParameters {
 
   Bool prefilteredOptionalJoin_{true, "prefiltered-optional-join"};
 
+  // If set, a lazy join restricts an `IndexScan` in the subtree of its other
+  // input to the blocks that can match (see `RuntimeJoinFilter`).
+  Bool runtimeJoinFilter_{true, "runtime-join-filter"};
+
+  // A `RuntimeJoinFilter` whose buffers grow beyond this size is disabled. It
+  // is also disabled if its buffers grow beyond a share of the memory that is
+  // left for the query (see `RuntimeJoinFilter`). Buffers of this size are
+  // only needed if the join reads one of its inputs far ahead of the other.
+  MemorySizeParameter runtimeJoinFilterMaxBufferSize_{
+      ad_utility::MemorySize::megabytes(10),
+      "runtime-join-filter-max-buffer-size"};
+
   // If set, the query planner checks if suitable materialized views are loaded
   // to substitute more expensive query plans.
   Bool enableMaterializedViewQueryRewrite_{

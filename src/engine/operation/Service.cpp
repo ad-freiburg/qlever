@@ -699,6 +699,12 @@ VariableToColumnMap getSiblingVariables(const Operation& sibling,
 }  // namespace
 
 // ____________________________________________________________________________
+bool Service::mayPrecomputeSibling(std::shared_ptr<Operation> op) {
+  return skipSortAndStripColumns(op) &&
+         std::dynamic_pointer_cast<Service>(op) != nullptr;
+}
+
+// ____________________________________________________________________________
 void Service::precomputeSiblingResult(std::shared_ptr<Operation> left,
                                       std::shared_ptr<Operation> right,
                                       bool rightOnly, bool requestLaziness) {

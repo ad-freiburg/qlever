@@ -586,6 +586,40 @@ TEST(Operation, runtimeInformationOfClonedAndSharedOperations) {
   EXPECT_EQ(getInfo(unionTree)->children_.size(), 2u);
 }
 
+// With `onlyNewOperations`, `createRuntimeInfoFromEstimates` keeps the runtime
+// information of the operations that already belong to the root.
+TEST(Operation, createRuntimeInfoFromEstimatesOnlyForNewOperations) {
+  auto* qec = getQec();
+  auto makeValues = [qec]() {
+    return ad_utility::makeExecutionTree<ValuesForTesting>(
+        qec, makeIdTableFromVector({{1}, {2}}),
+        std::vector<std::optional<Variable>>{Variable{"?a"}});
+  };
+  auto oldChild =
+      ad_utility::makeExecutionTree<Union>(qec, makeValues(), makeValues());
+  Union root{qec, oldChild, makeValues()};
+  root.createRuntimeInfoFromEstimates(root.getRuntimeInfoPointer());
+  auto& oldInfo = oldChild->getRootOperation()->runtimeInfo();
+  oldInfo.descriptor_ = "unchanged";
+
+  // A new root with the old child and a new child.
+  auto newChild = makeValues();
+  Union newRoot{qec, oldChild, newChild};
+  newRoot.createRuntimeInfoFromEstimates(root.getRuntimeInfoPointer(), true);
+  EXPECT_EQ(oldInfo.descriptor_, "unchanged");
+  const auto& newChildInfo = newChild->getRootOperation()->runtimeInfo();
+  EXPECT_EQ(newChildInfo.descriptor_,
+            newChild->getRootOperation()->getDescriptor());
+  EXPECT_THAT(
+      newRoot.runtimeInfo().children_,
+      ::testing::UnorderedElementsAre(::testing::Pointer(&oldInfo),
+                                      ::testing::Pointer(&newChildInfo)));
+
+  // Without `onlyNewOperations`, all operations are set up.
+  newRoot.createRuntimeInfoFromEstimates(root.getRuntimeInfoPointer());
+  EXPECT_EQ(oldInfo.descriptor_, oldChild->getRootOperation()->getDescriptor());
+}
+
 // _____________________________________________________________________________
 TEST(Operation, lazilyEvaluatedOperationIsNotCached) {
   using V = Variable;

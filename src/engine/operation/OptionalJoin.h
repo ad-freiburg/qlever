@@ -181,6 +181,9 @@ class OptionalJoin : public Operation {
   std::unique_ptr<Operation> cloneWithNewChildren(
       qlm::vector<std::shared_ptr<QueryExecutionTree>> children) const override;
 
+  std::optional<TreeWithStreamedScan> copyPathToStreamedScan(
+      const Variable& variable) const override;
+
   void computeSizeEstimateAndMultiplicities();
 
   Result computeResult(bool requestLaziness) override;

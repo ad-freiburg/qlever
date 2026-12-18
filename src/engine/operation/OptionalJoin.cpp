@@ -223,7 +223,17 @@ Result OptionalJoin::computeResult(bool requestLaziness) {
       _joinColumns.size() == 1 && !condition_.has_value();
 
   auto leftResult = _left->getResult(lazyJoinIsSupported);
-  auto rightResult = _right->getResult(lazyJoinIsSupported);
+  // The lazy right child is restricted to the rows that can match the left
+  // child (see `copyPathToStreamedScan`, which relies on this).
+  auto rightResult = [this, lazyJoinIsSupported, &leftResult]() {
+    if (!lazyJoinIsSupported) {
+      return _right->getResult(false);
+    }
+    auto leftJoinCol = _joinColumns.at(0).at(0);
+    return getLazyResultWithRuntimeJoinFilter(
+        leftResult, leftJoinCol, _right,
+        _left->getVariableAndInfoByColumnIndex(leftJoinCol).first, false);
+  }();
 
   checkCancellation();
 
@@ -822,4 +832,21 @@ ad_utility::JoinColumnMapping OptionalJoin::getJoinColumnMapping() const {
   return ad_utility::JoinColumnMapping{_joinColumns, _left->getResultWidth(),
                                        _right->getResultWidth(),
                                        keepJoinColumns_};
+}
+
+// _____________________________________________________________________________
+std::optional<Operation::TreeWithStreamedScan>
+OptionalJoin::copyPathToStreamedScan(const Variable& variable) const {
+  // Only the rows of the left child determine which rows are in the result.
+  // `computeResult` restricts the right child by the left one (as in
+  // `JoinImpl::copyPathToStreamedScan`). With several join columns or a
+  // condition, the left child is fully materialized.
+  //
+  // TODO<ninofrey> Lift the restriction for a condition once the `OPTIONAL`
+  // with a condition is computed lazily again.
+  if (_joinColumns.size() != 1 || condition_.has_value()) {
+    return std::nullopt;
+  }
+  return copyPathToStreamedScanInChild(variable, {{_left, _right}, allocator()},
+                                       0);
 }

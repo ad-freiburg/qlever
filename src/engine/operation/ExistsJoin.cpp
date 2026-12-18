@@ -138,7 +138,17 @@ Result ExistsJoin::computeResult(bool requestLaziness) {
   bool lazyJoinIsSupported = joinColumns_.size() == 1;
   auto leftRes = left_->getResult(requestLaziness &&
                                   (noJoinNecessary || lazyJoinIsSupported));
-  auto rightRes = right_->getResult(!noJoinNecessary && lazyJoinIsSupported);
+  // The lazy right child is restricted to the rows that can match the left
+  // child (see `copyPathToStreamedScan`, which relies on this).
+  auto rightRes = [this, noJoinNecessary, lazyJoinIsSupported, &leftRes]() {
+    if (noJoinNecessary || !lazyJoinIsSupported) {
+      return right_->getResult(false);
+    }
+    auto leftJoinCol = joinColumns_.at(0).at(0);
+    return getLazyResultWithRuntimeJoinFilter(
+        leftRes, leftJoinCol, right_,
+        left_->getVariableAndInfoByColumnIndex(leftJoinCol).first, false);
+  }();
 
   if (noJoinNecessary && !leftRes->isFullyMaterialized()) {
     // Forward lazy result, otherwise let the existing code handle the join with
@@ -613,4 +623,18 @@ void ExistsJoin::addExistsColumn(IdTable& idTable, Range&& range) const {
                            }),
       idTable.getColumn(idTable.numColumns() - 1).begin(),
       qlever::joinHelpers::CHUNK_SIZE, cancellationChecker());
+}
+
+// _____________________________________________________________________________
+std::optional<Operation::TreeWithStreamedScan>
+ExistsJoin::copyPathToStreamedScan(const Variable& variable) const {
+  // Only the rows of the left child determine which rows are in the result.
+  // `computeResult` restricts the right child by the left one (as in
+  // `JoinImpl::copyPathToStreamedScan`). With several join columns, the left
+  // child is fully materialized.
+  if (joinColumns_.size() != 1) {
+    return std::nullopt;
+  }
+  return copyPathToStreamedScanInChild(variable, {{left_, right_}, allocator()},
+                                       0);
 }

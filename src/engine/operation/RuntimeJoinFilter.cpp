@@ -9,27 +9,91 @@
 
 #include "engine/operation/RuntimeJoinFilter.h"
 
+#include <absl/strings/str_cat.h>
+
+#include "global/RuntimeParameters.h"
 #include "util/InputRangeUtils.h"
 #include "util/Iterators.h"
+#include "util/Log.h"
 
 // _____________________________________________________________________________
-RuntimeJoinFilter::RuntimeJoinFilter(Result::LazyResult input,
-                                     ColumnIndex joinColumn,
-                                     Permutation::MetadataAndBlocks metaBlocks,
-                                     bool filterJoinSide)
+RuntimeJoinFilter::RuntimeJoinFilter(
+    Result::LazyResult input, ColumnIndex joinColumn,
+    Permutation::MetadataAndBlocks metaBlocks, bool filterJoinSide,
+    ad_utility::AllocatorWithLimit<Id> allocator,
+    std::optional<Permutation::MetadataAndBlocks> blocksOfOtherScan,
+    absl::AnyInvocable<void(std::string)> addWarning)
     : generator_{std::move(input)},
       joinColumn_{joinColumn},
       metaBlocks_{std::move(metaBlocks)},
-      filterJoinSide_{filterJoinSide} {}
+      numBlocksAll_{metaBlocks_.sizeBlockMetadata_},
+      blocksMatchingOtherScan_{
+          qlm::Allocator<CompressedBlockMetadata>{allocator}},
+      filterJoinSide_{filterJoinSide},
+      maxBytesBuffered_{
+          getRuntimeParameter<
+              &RuntimeParameters::runtimeJoinFilterMaxBufferSize_>()
+              .getBytes()},
+      allocator_{std::move(allocator)},
+      addWarning_{std::move(addWarning)} {
+  if (!blocksOfOtherScan.has_value()) {
+    return;
+  }
+  // `getBlocksForJoin` returns copies of the matching blocks. They are moved
+  // to `blocksMatchingOtherScan_`, so that they count against the memory limit
+  // of the query, and `metaBlocks_` then refers to them instead of the blocks
+  // of the permutation.
+  auto blocks = std::move(CompressedRelationReader::getBlocksForJoin(
+      metaBlocks_, blocksOfOtherScan.value())[0]);
+  blocksMatchingOtherScan_.assign(std::make_move_iterator(blocks.begin()),
+                                  std::make_move_iterator(blocks.end()));
+  BlockMetadataSpan span{blocksMatchingOtherScan_};
+  metaBlocks_.blockMetadata_ = {BlockMetadataRange{span.begin(), span.end()}};
+  metaBlocks_.sizeBlockMetadata_ = blocksMatchingOtherScan_.size();
+}
+
+// _____________________________________________________________________________
+RuntimeJoinFilter::RuntimeJoinFilter(
+    std::shared_ptr<const Result> input, ColumnIndex joinColumn,
+    Permutation::MetadataAndBlocks metaBlocks, bool filterJoinSide,
+    ad_utility::AllocatorWithLimit<Id> allocator,
+    std::optional<Permutation::MetadataAndBlocks> blocksOfOtherScan,
+    absl::AnyInvocable<void(std::string)> addWarning)
+    : RuntimeJoinFilter{input->isFullyMaterialized() ? Result::LazyResult{}
+                                                     : input->idTables(),
+                        joinColumn,
+                        std::move(metaBlocks),
+                        filterJoinSide,
+                        std::move(allocator),
+                        std::move(blocksOfOtherScan),
+                        std::move(addWarning)} {
+  if (input->isFullyMaterialized()) {
+    materializedInput_ = std::move(input);
+  }
+}
+
+// _____________________________________________________________________________
+std::optional<ConstIdColumnRef> RuntimeJoinFilter::materializedJoinColumn()
+    const {
+  if (!materializedInput_) {
+    return std::nullopt;
+  }
+  return materializedInput_->idTableView().getColumn(joinColumn_);
+}
+
+// _____________________________________________________________________________
+void RuntimeJoinFilter::advanceInput() {
+  if (!iterator_.has_value()) {
+    iterator_ = generator_.begin();
+  } else if (iterator_.value() != generator_.end()) {
+    ++iterator_.value();
+  }
+}
 
 // _____________________________________________________________________________
 void RuntimeJoinFilter::advanceInputToNextNonEmptyTable() {
   bool firstStep = !iterator_.has_value();
-  if (iterator_.has_value()) {
-    ++iterator_.value();
-  } else {
-    iterator_ = generator_.begin();
-  }
+  advanceInput();
   auto& iterator = iterator_.value();
   iterator = ql::ranges::find_if(
       iterator, generator_.end(),
@@ -67,6 +131,7 @@ void RuntimeJoinFilter::pushDummyBlockIfBufferTooLarge() {
   AD_CORRECTNESS_CHECK(CompressedRelationReader::getRelevantIdFromTriple(
                            block.firstTriple_, metaBlocks_) > lastValue);
   // Found a suitable block, add it to pendingBlocks.
+  bytesOfPendingBlocks_ += block.numBytes();
   pendingBlocks_.push_back(block);
   lastEntryInBlocks_ = CompressedRelationReader::getRelevantIdFromTriple(
       block.lastTriple_, metaBlocks_);
@@ -75,8 +140,9 @@ void RuntimeJoinFilter::pushDummyBlockIfBufferTooLarge() {
 
 // _____________________________________________________________________________
 void RuntimeJoinFilter::fetch() {
-  while (prefetchedValues_.empty() ||
-         (pendingBlocks_.empty() && status_ == Status::Running)) {
+  while (!disabled_ &&
+         (prefetchedValues_.empty() ||
+          (pendingBlocks_.empty() && status_ == Status::Running))) {
     advanceInputToNextNonEmptyTable();
     if (status_ == Status::BothSidesExhausted) {
       return;
@@ -109,9 +175,13 @@ void RuntimeJoinFilter::fetch() {
     if (newBlockWasFound) {
       lastEntryInBlocks_ = CompressedRelationReader::getRelevantIdFromTriple(
           newBlocks.back().lastTriple_, metaBlocks_);
-      ql::ranges::move(newBlocks, std::back_inserter(pendingBlocks_));
+      for (auto& block : newBlocks) {
+        bytesOfPendingBlocks_ += block.numBytes();
+        pendingBlocks_.push_back(std::move(block));
+      }
     }
     if (joinSideBlockWillBeYielded) {
+      bytesOfPrefetchedValues_ += iterator_.value()->approximateNumBytes();
       prefetchedValues_.push_back(std::move(*iterator_.value()));
     }
 
@@ -133,7 +203,48 @@ void RuntimeJoinFilter::fetch() {
     if (!newBlockWasFound && joinSideBlockWillBeYielded && !scanSideExhausted) {
       pushDummyBlockIfBufferTooLarge();
     }
+    disableIfBuffersAreTooLarge();
   }
+}
+
+// _____________________________________________________________________________
+void RuntimeJoinFilter::disableIfBuffersAreTooLarge() {
+  size_t bytesBuffered = bytesOfPrefetchedValues_ + bytesOfPendingBlocks_;
+  // The two limits from the class comment. The buffered tables are allocated by
+  // the allocator, so the second one is `bytesBuffered <= (bytesBuffered +
+  // memoryLeft) / maxShareOfMemoryLeft`, written such that it doesn't overflow
+  // for an unlimited allocator.
+  size_t memoryLeft = allocator_.amountMemoryLeft().getBytes();
+  if (bytesBuffered <= maxBytesBuffered_ &&
+      bytesBuffered * (maxShareOfMemoryLeft - 1) <= memoryLeft) {
+    return;
+  }
+  disable();
+  auto warning = absl::StrCat(
+      "A runtime join filter was disabled, because one side of the join was "
+      "consumed far ahead of the other, e.g. because of a selective FILTER, so "
+      "that ",
+      ad_utility::MemorySize::bytes(bytesBuffered).asString(),
+      " had to be buffered (", prefetchedValues_.size(),
+      " tables of the input, ", pendingBlocks_.size(),
+      " blocks of the scan). The scan now reads all its remaining blocks. The "
+      "buffers may use at most 1/",
+      maxShareOfMemoryLeft,
+      " of the memory that is left for queries, and at most the value of the "
+      "runtime parameter `runtime-join-filter-max-buffer-size`.");
+  AD_LOG_WARN << warning << std::endl;
+  addWarning_(std::move(warning));
+}
+
+// _____________________________________________________________________________
+void RuntimeJoinFilter::disable() {
+  // If the input is exhausted, then nothing more is buffered, and the scan only
+  // has to read the blocks that are already pending. A fully materialized
+  // input is never buffered.
+  if (status_ == Status::BothSidesExhausted || materializedInput_) {
+    return;
+  }
+  disabled_ = true;
 }
 
 // _____________________________________________________________________________
@@ -146,13 +257,23 @@ bool RuntimeJoinFilter::hasUndef() {
 
 // _____________________________________________________________________________
 std::vector<CompressedBlockMetadata> RuntimeJoinFilter::nextBlocksForScan() {
-  while (pendingBlocks_.empty()) {
+  while (pendingBlocks_.empty() && !disabled_) {
     // The scan side also ends when only the scan side is exhausted.
     if (status_ != Status::Running) {
       return {};
     }
     fetch();
   }
+  if (pendingBlocks_.empty()) {
+    // The filter is disabled. Hand out the remaining blocks in chunks.
+    std::vector<CompressedBlockMetadata> result;
+    ql::ranges::copy(metaBlocks_.getBlockMetadataView() |
+                         ql::views::take(numBlocksPerChunkWhenDisabled),
+                     std::back_inserter(result));
+    metaBlocks_.removePrefix(result.size());
+    return result;
+  }
+  bytesOfPendingBlocks_ = 0;
   return std::exchange(pendingBlocks_, {});
 }
 
@@ -161,6 +282,8 @@ Result::LazyResult RuntimeJoinFilter::joinSide(
     std::shared_ptr<RuntimeJoinFilter> self) {
   AD_CONTRACT_CHECK(!self->joinSideWasCreated_,
                     "`joinSide()` must be called at most once.");
+  AD_CORRECTNESS_CHECK(!self->materializedInput_,
+                       "A fully materialized input has no join side.");
   self->joinSideWasCreated_ = true;
   using LoopControl = ad_utility::LoopControl<Result::IdTableVocabPair>;
 
@@ -182,26 +305,27 @@ Result::LazyResult RuntimeJoinFilter::joinSide(
     }
 
     if (prefetched.empty()) {
-      AD_CORRECTNESS_CHECK(state->status_ == Status::BothSidesExhausted);
-      // If not filtering join side, yield all remaining elements.
-      AD_CORRECTNESS_CHECK(state->iterator_.has_value());
-      auto it = state->iterator_.value();
-      if (!state->filterJoinSide_ && it != state->generator_.end()) {
-        // Advance the iterator past the last value we already yielded.
-        ++it;
-        return LoopControl::breakWithYieldAll(
-            ql::ranges::subrange(it, state->generator_.end()) |
-            ql::views::filter(
-                [](const auto& block) { return !block.idTable_.empty(); }));
-      } else {
+      AD_CORRECTNESS_CHECK(state->status_ == Status::BothSidesExhausted ||
+                           state->disabled_);
+      // The remaining tables of the input can't match the scan, unless the
+      // join side isn't filtered or the filter is disabled.
+      if (state->filterJoinSide_ && !state->disabled_) {
         return LoopControl::makeBreak();
       }
+      // The table at `iterator_` has already been handled by `fetch()`.
+      state->advanceInput();
+      return LoopControl::breakWithYieldAll(
+          ql::ranges::subrange(state->iterator_.value(),
+                               state->generator_.end()) |
+          ql::views::filter(
+              [](const auto& block) { return !block.idTable_.empty(); }));
     }
 
     // Make a defensive copy of the values to avoid modification during
     // iteration when yielding.
     auto copy = std::move(prefetched);
     prefetched.clear();
+    state->bytesOfPrefetchedValues_ = 0;
 
     // Yield all the newly found values
     return LoopControl::yieldAll(std::move(copy));

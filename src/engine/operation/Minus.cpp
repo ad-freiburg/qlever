@@ -57,7 +57,17 @@ Result Minus::computeResult(bool requestLaziness) {
   bool lazyJoinIsSupported = _matchedColumns.size() == 1;
 
   auto leftResult = _left->getResult(lazyJoinIsSupported);
-  auto rightResult = _right->getResult(lazyJoinIsSupported);
+  // The lazy right child is restricted to the rows that can match the left
+  // child (see `copyPathToStreamedScan`, which relies on this).
+  auto rightResult = [this, lazyJoinIsSupported, &leftResult]() {
+    if (!lazyJoinIsSupported) {
+      return _right->getResult(false);
+    }
+    auto leftJoinCol = _matchedColumns.at(0).at(0);
+    return getLazyResultWithRuntimeJoinFilter(
+        leftResult, leftJoinCol, _right,
+        _left->getVariableAndInfoByColumnIndex(leftJoinCol).first, false);
+  }();
 
   if (!leftResult->isFullyMaterialized() ||
       !rightResult->isFullyMaterialized()) {
@@ -414,4 +424,18 @@ Minus::makeTreeWithStrippedColumns(const std::set<Variable>& variables) const {
       });
   return ad_utility::makeExecutionTree<Minus>(
       getExecutionContext(), std::move(left), std::move(right));
+}
+
+// _____________________________________________________________________________
+std::optional<Operation::TreeWithStreamedScan> Minus::copyPathToStreamedScan(
+    const Variable& variable) const {
+  // Only the rows of the left child determine which rows are in the result.
+  // `computeResult` restricts the right child by the left one (as in
+  // `JoinImpl::copyPathToStreamedScan`). With several join columns, the left
+  // child is fully materialized.
+  if (_matchedColumns.size() != 1) {
+    return std::nullopt;
+  }
+  return copyPathToStreamedScanInChild(variable, {{_left, _right}, allocator()},
+                                       0);
 }
