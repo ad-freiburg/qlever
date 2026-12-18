@@ -439,6 +439,8 @@ class DeltaTriples {
   FRIEND_TEST(DeltaTriplesTest, insertManyNewBlankNodes);
   FRIEND_TEST(DeltaTriplesTest, internalTriplesGetSameBlankNodes);
   FRIEND_TEST(DeltaTriplesTest, languageTagTriplesForNewPredicates);
+  FRIEND_TEST(DeltaTriplesTest,
+              addFromSnapshotDiffKeepsBlankNodesOfInternalTriples);
 
   // The difference between two `LocatedTriplesState` snapshots, split into
   // inserted/deleted and internal/external triples.

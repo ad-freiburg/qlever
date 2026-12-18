@@ -908,6 +908,20 @@ TEST_F(DeltaTriplesTest, insertManyNewBlankNodes) {
   EXPECT_EQ(deltaTriples.numInserted(), numBlankNodes);
 }
 
+// Return the blank nodes that occur in the `triples`.
+template <typename Triples>
+static ad_utility::HashSet<Id> getBlankNodes(const Triples& triples) {
+  ad_utility::HashSet<Id> result;
+  for (const auto& triple : triples) {
+    for (Id id : triple.ids()) {
+      if (id.getDatatype() == Datatype::BlankNodeIndex) {
+        result.insert(id);
+      }
+    }
+  }
+  return result;
+}
+
 // Test that the internal triples get the same new blank nodes as the triples
 // they are made from (here: the subject and the graph of a triple with a
 // language-tagged object).
@@ -927,27 +941,16 @@ TEST_F(DeltaTriplesTest, internalTriplesGetSameBlankNodes) {
       std::make_shared<ad_utility::CancellationHandle<>>();
   deltaTriples.insertTriples(cancellationHandle, std::move(triples));
 
-  // The blank nodes in the inserted triples, with the language tag triples
+  // The inserted triples, with the language tag triples
   // `<subject> @en@<label> "x"@en <graph>` and `"x"@en ql:langtag <@en>
   // <graph>`.
-  auto blankNodes = [](const auto& insertedTriples) {
-    ad_utility::HashSet<Id> result;
-    for (const auto& triple : insertedTriples) {
-      for (Id id : triple.ids()) {
-        if (id.getDatatype() == Datatype::BlankNodeIndex) {
-          result.insert(id);
-        }
-      }
-    }
-    return result;
-  };
   const auto& external = deltaTriples.triplesSetsNormal_.triplesInserted_;
   const auto& internal = deltaTriples.triplesSetsInternal_.triplesInserted_;
   ASSERT_EQ(external.size(), 1);
   ASSERT_EQ(internal.size(), 2);
-  auto externalBlankNodes = blankNodes(external);
+  auto externalBlankNodes = getBlankNodes(external);
   EXPECT_EQ(externalBlankNodes.size(), 2);
-  EXPECT_EQ(blankNodes(internal), externalBlankNodes);
+  EXPECT_EQ(getBlankNodes(internal), externalBlankNodes);
 }
 
 // Test that the language tag triples get the correct predicate when each update
@@ -1774,5 +1777,51 @@ TEST_F(DeltaTriplesTest, addFromSnapshotDiffKeepsColumnsOfInternalTriples) {
                                      true))
         << Permutation::toString(permutation);
   }
+}
+
+// Test that `addFromSnapshotDiff` gives the external triples and the internal
+// triples the same blank nodes. The blank nodes that were allocated after the
+// snapshot are not remapped by `remapId`, but rewritten by
+// `addFromSnapshotDiff`, which must use the same mapping for all triples.
+TEST_F(DeltaTriplesTest, addFromSnapshotDiffKeepsBlankNodesOfInternalTriples) {
+  auto cancellationHandle =
+      std::make_shared<ad_utility::CancellationHandle<>>();
+  ad_utility::timer::TimeTracer tracer{"testBlankNodesOfInternalTriples"};
+  auto& index = testQec->getIndex();
+  DeltaTriples deltaTriples(index);
+
+  // Insert a triple with a new blank node as the subject and the graph and a
+  // language-tagged object after the snapshot that the rebuild starts from.
+  auto originalSnapshot = deltaTriples.getLocatedTriplesSharedStateCopy();
+  LocalVocab localVocabOutside = makeLocalVocab();
+  auto triples = makeIdTriples(index.getImpl(), localVocabOutside,
+                               {"<a> <label> \"x\"@en"});
+  auto minIndex = index.getImpl().getBlankNodeManager()->minIndex_;
+  triples.at(0).ids()[0] =
+      Id::makeFromBlankNodeIndex(BlankNodeIndex::make(minIndex + 1));
+  triples.at(0).ids()[3] =
+      Id::makeFromBlankNodeIndex(BlankNodeIndex::make(minIndex + 2));
+  deltaTriples.insertTriples(cancellationHandle, std::move(triples));
+  auto newSnapshot = deltaTriples.getLocatedTriplesSharedStateCopy();
+
+  // A mapping without blank node blocks, so the new blank nodes are not
+  // remapped.
+  qlever::indexRebuilder::IndexRebuildMapping mapping{};
+  mapping.minBlankNodeIndex_ = minIndex;
+  DeltaTriples newDeltaTriples(index);
+  newDeltaTriples.addFromSnapshotDiff(index.getImpl(), *originalSnapshot,
+                                      *newSnapshot, mapping, cancellationHandle,
+                                      tracer);
+
+  // The external triple and the language tag triples
+  // `<subject> @en@<label> "x"@en <graph>` and `"x"@en ql:langtag <@en>
+  // <graph>`.
+  const auto& external = newDeltaTriples.triplesSetsNormal_.triplesInserted_;
+  const auto& internal = newDeltaTriples.triplesSetsInternal_.triplesInserted_;
+  ASSERT_EQ(external.size(), 1);
+  ASSERT_EQ(internal.size(), 2);
+  auto externalBlankNodes = getBlankNodes(external);
+  EXPECT_EQ(externalBlankNodes.size(), 2);
+  EXPECT_EQ(getBlankNodes(internal), externalBlankNodes);
 }
 #endif
