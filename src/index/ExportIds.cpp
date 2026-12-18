@@ -180,22 +180,6 @@ std::optional<LiteralOrIri> idToLiteralOrIri(const IndexImpl& index, Id id,
 }
 
 // _____________________________________________________________________________
-template <typename IriType>
-std::optional<std::string_view> blankNodeIriToString(const IriType& iri) {
-  std::string_view representation = iri.toStringRepresentation();
-  if (ql::starts_with(representation, QLEVER_INTERNAL_BLANK_NODE_IRI_PREFIX)) {
-    representation.remove_prefix(QLEVER_INTERNAL_BLANK_NODE_IRI_PREFIX.size());
-    representation.remove_suffix(1);
-    AD_CORRECTNESS_CHECK(ql::starts_with(representation, "_:"));
-    return representation;
-  }
-  return std::nullopt;
-}
-
-template std::optional<std::string_view> blankNodeIriToString<Iri>(const Iri&);
-template std::optional<std::string_view> blankNodeIriToString<IriView>(
-    const IriView&);
-
 namespace {
 // Return the word of the secondary vocabulary of `index` that `id` (which must
 // be of type `SecondaryVocabIndex`) refers to.

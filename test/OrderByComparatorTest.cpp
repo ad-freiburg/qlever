@@ -86,11 +86,6 @@ TEST(OrderByComparator, getTermKind) {
       std::runtime_error);
 
   EXPECT_EQ(kind(BlankNodeId(3)), TermKind::BlankNode);
-  auto blankNodeOfBnodeFunction = localVocabEntryFromStringRepresentation(
-      absl::StrCat(QLEVER_INTERNAL_BLANK_NODE_IRI_PREFIX, "_:un_label_0>"),
-      context);
-  EXPECT_EQ(kind(getLocalVocabId(blankNodeOfBnodeFunction)),
-            TermKind::BlankNode);
 
   EXPECT_EQ(kind(getId("<x>")), TermKind::Iri);
   auto localIri = localVocabEntryFromStringRepresentation("<a:1>", context);
@@ -124,9 +119,6 @@ TEST(OrderByComparator, compare) {
   const auto& context = qec->getLocalVocabContext();
   auto getId = makeGetId(qec->getIndex());
   auto local = ad_utility::testing::makeGetLocalVocabId();
-  auto blankNodeOfBnodeFunction = localVocabEntryFromStringRepresentation(
-      absl::StrCat(QLEVER_INTERNAL_BLANK_NODE_IRI_PREFIX, "_:un_label_0>"),
-      context);
   auto a1 = localVocabEntryFromStringRepresentation("<a:1>", context);
   auto a2 = localVocabEntryFromStringRepresentation("<a:2>", context);
   auto alx = LocalVocabEntry::literalWithoutQuotes("alx", context);
@@ -142,9 +134,7 @@ TEST(OrderByComparator, compare) {
   // can only represent multiples of 32, like `d53 + 64`.
   std::vector<std::vector<Id>> groups{
       {UndefId()},
-      // Blank nodes. Those of the `BNODE` function come first, because their
-      // datatype (`LocalVocabIndex`) is smaller.
-      {local(blankNodeOfBnodeFunction)},
+      // Blank nodes.
       {BlankNodeId(3)},
       {BlankNodeId(7)},
       // IRIs.

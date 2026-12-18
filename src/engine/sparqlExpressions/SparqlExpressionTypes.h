@@ -16,6 +16,7 @@
 #include "engine/QueryExecutionContext.h"
 #include "engine/sparqlExpressions/SetOfIntervals.h"
 #include "global/Id.h"
+#include "index/LabeledBlankNodes.h"
 #include "index/TripleComponentConversions.h"
 #include "rdfTypes/Variable.h"
 #include "util/AllocatorWithLimit.h"
@@ -103,6 +104,12 @@ constexpr static bool isVectorResult =
 
 /// All the additional information which is needed to evaluate a SPARQL
 /// expression.
+///
+/// NOTE: The `GROUP BY` (in `GroupByImpl.cpp`, both the sort-based and the
+/// hash-map implementation) does not create a new context for each group, but
+/// reuses one and manually modifies its members (e.g. the row range, the
+/// grouped variables, the results of previous aliases, and the labeled blank
+/// nodes). When changing this class, check those places for breakages.
 struct EvaluationContext {
   const QueryExecutionContext& _qec;
   // The VariableToColumnMap of the input
@@ -147,6 +154,24 @@ struct EvaluationContext {
   // Used to modify the behavior of the RAND() expression when it is evaluated
   // as part of a GROUP BY clause.
   bool _isPartOfGroupBy = false;
+
+  // True iff each row of `[_beginIndex, _endIndex)` is a separate group of a
+  // GROUP BY. This is the case when the hash map GROUP BY evaluates the aliases
+  // for a block of groups at once. Otherwise, the rows are the input rows of a
+  // single group.
+  bool _rowsAreGroups = false;
+
+  // The blank nodes that `BNODE` with an argument has created during this
+  // evaluation, keyed by the index of the row. They are used when several calls
+  // of `BNODE` in the same expression or in the aliases of the same GROUP BY
+  // have to return the same blank node for the same label within the same
+  // solution (see `BlankNodeExpression.cpp`). Within a GROUP BY, the solutions
+  // are the input rows inside of an aggregate, and the groups outside of an
+  // aggregate. The `GroupBy` clears `labeledBlankNodesPerGroup_` before it
+  // evaluates the aliases for the next group(s), so the same row index can be
+  // reused for different groups.
+  LabeledBlankNodes<size_t> labeledBlankNodesPerRow_;
+  LabeledBlankNodes<size_t> labeledBlankNodesPerGroup_;
 
   ad_utility::SharedCancellationHandle cancellationHandle_;
 

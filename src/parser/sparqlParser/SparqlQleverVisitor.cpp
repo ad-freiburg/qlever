@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "backports/StartsWithAndEndsWith.h"
+#include "backports/algorithm.h"
 #include "engine/SpatialJoinConfig.h"
 #include "engine/sparqlExpressions/BlankNodeExpression.h"
 #include "engine/sparqlExpressions/CountStarExpression.h"
@@ -58,6 +59,7 @@
 #include "util/StringUtils.h"
 #include "util/TransparentFunctors.h"
 #include "util/TypeIdentity.h"
+#include "util/VariantRangeFilter.h"
 #include "util/antlr/GenerateAntlrExceptionMetadata.h"
 
 namespace {
@@ -462,7 +464,13 @@ PathObjectPairs joinPredicateAndObject(const VarOrPath& predicate,
 // ___________________________________________________________________________
 template <typename Context>
 SparqlExpressionPimpl Visitor::visitExpressionPimpl(Context* ctx) {
-  return {visit(ctx), getOriginalInputForContext(ctx)};
+  ExpressionPtr expression = visit(ctx);
+  // Several calls of `BNODE` with the same argument within the same expression
+  // have to return the same blank node (see `BlankNodeExpression.cpp`).
+  if (sparqlExpression::countLabeledBlankNodeExpressions(*expression) > 1) {
+    sparqlExpression::shareLabeledBlankNodesWithinEvaluation(*expression);
+  }
+  return {std::move(expression), getOriginalInputForContext(ctx)};
 }
 
 // ____________________________________________________________________________________
@@ -526,9 +534,31 @@ SelectClause Visitor::visit(Parser::SelectClauseContext* ctx) {
 
   if (ctx->asterisk) {
     select.setAsterisk();
-  } else {
-    select.setSelected(visitQlmVector(ctx->varOrAlias()));
+    return select;
   }
+  auto varsOrAliases = visitQlmVector(ctx->varOrAlias());
+  // With `GROUP BY`, the aliases are evaluated by the `GroupBy` with a single
+  // `EvaluationContext`, so the calls of `BNODE` with the same argument in
+  // different aliases can share their blank nodes via that context (see
+  // `BlankNodeExpression.cpp`). Without `GROUP BY`, the aliases become `BIND`s,
+  // which are handled by `GraphPattern::shareLabeledBlankNodes`.
+  auto aliasExpressions =
+      ad_utility::filterRangeOfVariantsByType<Alias>(varsOrAliases) |
+      ql::views::transform(
+          [](Alias& alias) -> sparqlExpression::SparqlExpression& {
+            return *alias._expression.getPimpl();
+          });
+  size_t numLabeledBlankNodes = ::ranges::accumulate(
+      aliasExpressions |
+          ql::views::transform(
+              &sparqlExpression::countLabeledBlankNodeExpressions),
+      size_t{0});
+  if (numLabeledBlankNodes > 1) {
+    ql::ranges::for_each(
+        aliasExpressions,
+        &sparqlExpression::shareLabeledBlankNodesWithinEvaluation);
+  }
+  select.setSelected(std::move(varsOrAliases));
   return select;
 }
 
@@ -1304,6 +1334,7 @@ GraphPattern Visitor::visit(Parser::GroupGraphPatternContext* ctx) {
   }
   auto [subOps, filters] = visit(ctx->groupGraphPatternSub());
   pattern._graphPatterns = std::move(subOps);
+  pattern.shareLabeledBlankNodes(makeInternalVariableGenerator());
   for (auto& filter : filters) {
     selectExistsVariables(filter);
     if (auto langFilterData = filter.expression_.getLanguageFilterExpression();
