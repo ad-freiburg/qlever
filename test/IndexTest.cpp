@@ -1656,9 +1656,9 @@ TEST(IndexImpl, applyConfigurationPermutations) {
   // Apply a configuration and return whether all permutations are loaded.
   auto loadsAllPermutations = [](const nlohmann::json& configuration) {
     IndexImpl indexImpl{ad_utility::makeUnlimitedAllocator<Id>()};
-    indexImpl.loadAllPermutations() = false;
     indexImpl.applyConfiguration(configuration);
-    return indexImpl.loadAllPermutations();
+    return Permutation::isSameSet(indexImpl.permutationsToLoad(),
+                                  Permutation::PERMUTATIONS_WITHOUT_GRAPH);
   };
   // Without any of the keys, the index has all permutations.
   EXPECT_TRUE(loadsAllPermutations(minimalValidConfiguration()));
@@ -1680,6 +1680,18 @@ TEST(IndexImpl, applyConfigurationPermutations) {
     EXPECT_TRUE(loadsAllPermutations(configuration));
     configuration["permutations"] = {"PSO", "POS", "SOP", "OSP"};
     EXPECT_FALSE(loadsAllPermutations(configuration));
+  }
+
+  // The permutations are loaded in the order of `Permutation::ALL` and without
+  // duplicates, whatever the order of the key `permutations`.
+  {
+    auto configuration = minimalValidConfiguration();
+    configuration["permutations"] = {"OSP", "POS", "pso", "SPO", "PSO", "OSP"};
+    IndexImpl indexImpl{ad_utility::makeUnlimitedAllocator<Id>()};
+    indexImpl.applyConfiguration(configuration);
+    using enum Permutation::Enum;
+    EXPECT_THAT(indexImpl.permutationsToLoad(),
+                ::testing::ElementsAre(PSO, POS, SPO, OSP));
   }
 
   // Every index has the PSO and POS permutations.

@@ -141,13 +141,14 @@ TEST(SampleSort, smallInputsAreSortedSerially) {
     auto numbers = randomNumbers(numRows, 7);
     std::vector<uint64_t> scratch(numRows);
     std::vector<BucketIndex> buckets(numRows);
-    size_t numChecks = 0;
+    // The parallel sort calls the check concurrently from several threads.
+    std::atomic<size_t> numChecks = 0;
     sampleSortInParallel(
         ql::span<uint64_t>{numbers}, ql::span<uint64_t>{scratch},
         ql::span<BucketIndex>{buckets}, std::less<>{}, multiThreadExecutor(),
         32, unlimited<uint64_t>(), [&numChecks]() { ++numChecks; });
     EXPECT_TRUE(ql::ranges::is_sorted(numbers));
-    return numChecks;
+    return numChecks.load();
   };
   EXPECT_EQ(numChecksForSort(2), 1u);
   EXPECT_EQ(numChecksForSort(1000), 1u);
