@@ -174,31 +174,31 @@ class OptionalJoinRange
   std::shared_ptr<const Result> leftResult_;
   std::shared_ptr<const Result> rightResult_;
   const LocalVocab& leftVocab_;
-  const IdTableView<0>& leftTable_;
+  // The left input with its columns permuted, see `JoinColumnMapping`.
+  IdTableView<0> leftPermuted_;
   Result::LazyResult rightTables_;
   Adder matchTracker_;
   size_t resultWidth_;
-  ad_utility::JoinColumnMapping joinColumnData_;
+  std::vector<ColumnIndex> permutationResult_;
   AddPairs addPairs_;
   bool lastProcessed_ = false;
 
  public:
   OptionalJoinRange(std::shared_ptr<const Result> leftResult,
                     std::shared_ptr<const Result> rightResult,
-                    const LocalVocab& leftVocab,
-                    const IdTableView<0>& leftTable,
+                    const LocalVocab& leftVocab, IdTableView<0> leftPermuted,
                     Result::LazyResult rightTables, Adder matchTracker,
                     size_t resultWidth,
-                    ad_utility::JoinColumnMapping joinColumnData,
+                    std::vector<ColumnIndex> permutationResult,
                     AddPairs addPairs)
       : leftResult_{std::move(leftResult)},
         rightResult_{std::move(rightResult)},
         leftVocab_{leftVocab},
-        leftTable_{leftTable},
+        leftPermuted_{std::move(leftPermuted)},
         rightTables_{std::move(rightTables)},
         matchTracker_{std::move(matchTracker)},
         resultWidth_{resultWidth},
-        joinColumnData_{std::move(joinColumnData)},
+        permutationResult_{std::move(permutationResult)},
         addPairs_{std::move(addPairs)} {}
 
   std::optional<Result::IdTableVocabPair> get() override {
@@ -208,22 +208,20 @@ class OptionalJoinRange
     auto next = rightTables_.get();
     if (next.has_value()) {
       auto& [idTable, localVocab] = next.value();
-      IdTable resultTable{resultWidth_, leftTable_.getAllocator()};
+      IdTable resultTable{resultWidth_, leftPermuted_.getAllocator()};
       addPairs_(matchTracker_, idTable, resultTable);
-      resultTable.setColumnSubset(joinColumnData_.permutationResult());
+      resultTable.setColumnSubset(permutationResult_);
       localVocab.mergeWith(leftVocab_);
       return Result::IdTableVocabPair{std::move(resultTable),
                                       std::move(localVocab)};
     }
     lastProcessed_ = true;
-    IdTable resultTable{resultWidth_, leftTable_.getAllocator()};
-    matchTracker_.materializeMissing(
-        resultTable,
-        leftTable_.asColumnSubsetView(joinColumnData_.permutationLeft()));
+    IdTable resultTable{resultWidth_, leftPermuted_.getAllocator()};
+    matchTracker_.materializeMissing(resultTable, leftPermuted_);
     if (resultTable.empty()) {
       return std::nullopt;
     }
-    resultTable.setColumnSubset(joinColumnData_.permutationResult());
+    resultTable.setColumnSubset(permutationResult_);
     return Result::IdTableVocabPair{std::move(resultTable), leftVocab_.clone()};
   }
 };
@@ -464,8 +462,9 @@ class IndexNestedLoopJoin {
             auto rightTables = rightResult_->idTables();
             return Result::LazyResult{detail::OptionalJoinRange{
                 std::move(leftResult_), std::move(rightResult_), leftVocab,
-                leftTable, std::move(rightTables), std::move(matchTracker),
-                resultWidth, std::move(joinColumnData), std::move(addPairs)}};
+                leftPermuted, std::move(rightTables), std::move(matchTracker),
+                resultWidth, joinColumnData.permutationResult(),
+                std::move(addPairs)}};
           }
           resultTable.setColumnSubset(joinColumnData.permutationResult());
           return Result::LazyResult{std::array{Result::IdTableVocabPair{

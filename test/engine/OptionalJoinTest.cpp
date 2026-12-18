@@ -1804,7 +1804,9 @@ TEST(IndexNestedLoopJoin, matchLeftStopsEarlyAndResumes) {
     Tracker tracker{{}, 1};
     EXPECT_EQ(matchLeft(tracker, 5), 5);
     EXPECT_TRUE(tracker.tracked_.empty());
-    EXPECT_ANY_THROW(matchLeft(tracker, 6));
+    AD_EXPECT_THROW_WITH_MESSAGE(
+        matchLeft(tracker, 6),
+        ::testing::HasSubstr("beginIdx <= rightTable.size()"));
   }
 }
 }  // namespace joinAlgorithms::indexNestedLoop
