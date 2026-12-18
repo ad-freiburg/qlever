@@ -73,6 +73,22 @@ struct OutputBlockType<T, std::void_t<typename T::OutputBlock>> {
 // ___________________________________________________________________________
 template <typename T>
 using OutputBlockT = typename OutputBlockType<T>::type;
+
+// Whether the chunks of a merge of the `Input` share the blocks that several
+// of them need instead of reading them once per chunk (see `SharedBlockCache`
+// in `ChunkMerger.h`). An input opts into this via a static member
+// `shareInputBlocksBetweenChunks` that is `true`. The chunks then only copy
+// (and never move) the elements out of the blocks, so this is only meant for
+// inputs whose elements are cheap to copy and whose blocks are expensive to
+// read.
+template <typename Input, typename = void>
+constexpr bool sharesInputBlocks = false;
+
+// ___________________________________________________________________________
+template <typename Input>
+constexpr bool sharesInputBlocks<
+    Input, std::void_t<decltype(Input::shareInputBlocksBetweenChunks)>> =
+    Input::shareInputBlocksBetweenChunks;
 }  // namespace detail
 
 template <typename T>

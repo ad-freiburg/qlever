@@ -509,6 +509,10 @@ class CompressedIdTableRunsInput : public ad_utility::NoCopy {
   using Block = IdTableStatic<NumStaticCols>;
   using Element = IdTable::row_type;
   using value_type = typename Block::value_type;
+  // Reading a block means decompressing it, and copying a row is cheap, so the
+  // chunks of a merge share the blocks that several of them need, see
+  // `parallelBlockMerge::detail::sharesInputBlocks`.
+  static constexpr bool shareInputBlocksBetweenChunks = true;
 
  private:
   // Unregister this object as an active reader of its `writer`. Runs on
@@ -619,6 +623,8 @@ class CompressedIdTableRunsInput : public ad_utility::NoCopy {
 // Make a mismatch with the `InputConcept` a clear compile error.
 static_assert(parallelBlockMerge::InputConcept<CompressedIdTableRunsInput<0>>);
 static_assert(parallelBlockMerge::InputConcept<CompressedIdTableRunsInput<3>>);
+static_assert(parallelBlockMerge::detail::sharesInputBlocks<
+              CompressedIdTableRunsInput<3>>);
 
 // A callback that pushes complete blocks (instead of single rows) into a
 // `CompressedExternalIdTableBase` (see `makePushBlockCallback` below). This is
