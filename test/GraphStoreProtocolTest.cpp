@@ -9,6 +9,7 @@
 #include "./util/GTestHelpers.h"
 #include "./util/HttpRequestHelpers.h"
 #include "./util/IndexTestHelpers.h"
+#include "./util/RuntimeParametersTestHelpers.h"
 #include "./util/TripleComponentTestHelpers.h"
 #include "engine/GraphStoreProtocol.h"
 #include "parser/SparqlParserHelpers.h"
@@ -385,6 +386,18 @@ TEST(GraphStoreProtocolTest, parseTriples) {
       GraphStoreProtocol::parseTriples("<a> <b>",
                                        ad_utility::MediaType::ntriples),
       testing::HasSubstr(" Parse error at byte position 7"));
+
+  // With the runtime parameter `strict-iri-validation`, relative IRIs are
+  // rejected (there is no base IRI).
+  auto cleanup =
+      setRuntimeParameterForTest<&RuntimeParameters::strictIriValidation_>(
+          true);
+  for (auto mediaType :
+       {ad_utility::MediaType::ntriples, ad_utility::MediaType::turtle}) {
+    AD_EXPECT_THROW_WITH_MESSAGE(
+        GraphStoreProtocol::parseTriples("<a> <b> <c> .", mediaType),
+        testing::HasSubstr("is not a valid IRI reference"));
+  }
 }
 
 // _____________________________________________________________________________________________

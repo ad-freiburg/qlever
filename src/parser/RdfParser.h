@@ -69,6 +69,12 @@ struct RdfParserSettings {
   // files, when they choose the parser for a single file. The parsers for a
   // single file have the tokenizer as a template parameter.
   bool useRelaxedParsing_ = false;
+  // If true, every IRI must be a valid IRI reference according to RFC 3987,
+  // and must be absolute after resolving it against the base IRI (so a
+  // relative IRI reference without a base IRI is an error, in particular in
+  // N-Triples and N-Quads). If false, IRIs are accepted leniently (see
+  // `ParsedIri`).
+  bool strictIriValidation_ = false;
 };
 
 namespace detail {

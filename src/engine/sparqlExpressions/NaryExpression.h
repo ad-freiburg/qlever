@@ -125,6 +125,11 @@ SparqlExpression::Ptr makeStrLangTagExpression(SparqlExpression::Ptr child1,
 SparqlExpression::Ptr makeStrExpression(SparqlExpression::Ptr child);
 SparqlExpression::Ptr makeIriOrUriExpression(SparqlExpression::Ptr child,
                                              SparqlExpression::Ptr baseIri);
+// Like `makeIriOrUriExpression`, but the result is `UNDEF` if it is not a valid
+// absolute IRI according to RFC 3987 (see `Iri::resolveStrictly`). Used if the
+// runtime parameter `strict-iri-validation` is set.
+SparqlExpression::Ptr makeStrictIriOrUriExpression(
+    SparqlExpression::Ptr child, SparqlExpression::Ptr baseIri);
 SparqlExpression::Ptr makeStrlenExpression(SparqlExpression::Ptr child);
 SparqlExpression::Ptr makeSubstrExpression(SparqlExpression::Ptr string,
                                            SparqlExpression::Ptr start,

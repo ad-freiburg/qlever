@@ -5,6 +5,7 @@
 #ifndef QLEVER_REDUCED_FEATURE_SET_FOR_CPP17
 #include "engine/GraphStoreProtocol.h"
 
+#include "global/RuntimeParameters.h"
 #include "parser/Tokenizer.h"
 #include "util/UuidGenerator.h"
 #include "util/http/beast.h"
@@ -44,7 +45,11 @@ std::vector<TurtleTriple> GraphStoreProtocol::parseTriples(
       // of the underlying index more consistently to all parsing and update
       // functions.
       EncodedIriManager encodedIriManager;
-      return Re2Parser::parseTriplesFromString(body, &encodedIriManager);
+      RdfParserSettings parserSettings;
+      parserSettings.strictIriValidation_ =
+          getRuntimeParameter<&RuntimeParameters::strictIriValidation_>();
+      return Re2Parser::parseTriplesFromString(body, &encodedIriManager,
+                                               parserSettings);
     }
     default: {
       throwUnsupportedMediatype(toString(contentType));
