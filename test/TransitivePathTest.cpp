@@ -2119,6 +2119,27 @@ TEST_P(TransitivePathTest, columnContainsOnlyActiveGraphs) {
         std::numeric_limits<size_t>::max(), std::nullopt, Variable{"?g"});
     EXPECT_FALSE(T->columnContainsOnlyActiveGraphs(Variable{"?g"}));
   }
+
+  {
+    // `GRAPH ?g { ?g <b>* ?x }`, where `?g` is bound by another operation:
+    // the empty path matches the values of `?g` against the knowledge graph and
+    // stores the graphs in which they occur in an internal helper column, which
+    // takes precedence over the column of `?g` (see
+    // `matchWithKnowledgeGraph`). The payload column `?other` is copied from
+    // the other operation, which doesn't guarantee anything.
+    auto T = TransitivePathBase::makeTransitivePath(
+        qec, scan, TransitivePathSide{std::nullopt, 0, Variable{"?g"}, 0},
+        TransitivePathSide{std::nullopt, 1, Variable{"?x"}, 1}, 0,
+        std::numeric_limits<size_t>::max(), useBinSearch, Graphs::All(),
+        Variable{"?g"});
+    auto side = ad_utility::makeExecutionTree<ValuesForTesting>(
+        qec, makeIdTableFromVector({{0, 1}}),
+        Vars{Variable{"?g"}, Variable{"?other"}});
+    auto boundPath = T->bindSides(side, 0);
+    EXPECT_TRUE(boundPath->columnContainsOnlyActiveGraphs(Variable{"?g"}));
+    EXPECT_FALSE(boundPath->columnContainsOnlyActiveGraphs(Variable{"?x"}));
+    EXPECT_FALSE(boundPath->columnContainsOnlyActiveGraphs(Variable{"?other"}));
+  }
 }
 
 // _____________________________________________________________________________

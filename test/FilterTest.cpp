@@ -504,6 +504,15 @@ TEST(Filter, columnContainsOnlyActiveGraphs) {
   auto cSameTermConstant = makeFilter(makeSameTermExpression(
       makeVar("?c"), std::make_unique<IriExpression>(iri("<x>"))));
   EXPECT_FALSE(cSameTermConstant.columnContainsOnlyActiveGraphs(V{"?c"}));
+  auto constantSameTermC = makeFilter(makeSameTermExpression(
+      std::make_unique<IriExpression>(iri("<x>")), makeVar("?c")));
+  EXPECT_FALSE(constantSameTermC.columnContainsOnlyActiveGraphs(V{"?c"}));
+
+  // `sameTerm` with a variable that the child doesn't bind keeps no rows, but
+  // that variable isn't a graph either, so it doesn't guarantee anything.
+  auto cSameTermUnbound =
+      makeFilter(makeSameTermExpression(makeVar("?c"), makeVar("?unbound")));
+  EXPECT_FALSE(cSameTermUnbound.columnContainsOnlyActiveGraphs(V{"?c"}));
 
   // `=` compares values and not terms (for example, `1 = 1.0` is true), so
   // `?c = ?g` doesn't guarantee that `?c` is a graph.

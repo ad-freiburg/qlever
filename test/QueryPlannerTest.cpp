@@ -3513,6 +3513,12 @@ TEST(QueryPlanner, graphVariableBoundBeforeOptionalMinusAndUnion) {
   h::expect("SELECT * { GRAPH ?g { OPTIONAL { ?x <q> ?y } } }",
             h::OptionalJoin(h::Sort(h::DistinctGraphs()),
                             h::Sort(scan("?x", "<q>", "?y"))));
+  // If the OPTIONAL doesn't bind `?g`, its result is the same in every graph,
+  // so it is combined with all graphs at the end of the `GRAPH` clause.
+  h::expect("SELECT * { GRAPH ?g { OPTIONAL { VALUES ?x { 1 } } } }",
+            h::CartesianProductJoin(
+                h::NeutralOptional(h::ValuesClause("VALUES (?x) { (1) }")),
+                h::DistinctGraphs()));
   // The same, followed by a triple that is joined afterwards.
   h::expect("SELECT * { GRAPH ?g { OPTIONAL { ?x <q> ?y } ?x <p> ?z } }",
             h::Join(h::Sort(h::OptionalJoin(h::Sort(h::DistinctGraphs()),

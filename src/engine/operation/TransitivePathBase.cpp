@@ -767,10 +767,11 @@ bool TransitivePathBase::columnContainsOnlyActiveGraphs(
     // is one of the sides, e.g. in `GRAPH ?g { ?g <p>* ?x }`, because the
     // implementation only keeps the start nodes that are equal to the graph,
     // and sets the target to the graph (see `TransitivePathImpl`).
-    if (columns.at(variable).mightContainUndef_ !=
-        ColumnIndexAndTypeInfo::UndefStatus::AlwaysDefined) {
-      return false;
-    }
+    // The graph column is always defined: it is either one of the two sides
+    // or the graph column itself (see the constructor), and `bindSides` never
+    // overwrites it with a payload column.
+    AD_CORRECTNESS_CHECK(columns.at(variable).mightContainUndef_ ==
+                         ColumnIndexAndTypeInfo::UndefStatus::AlwaysDefined);
     // `internalGraphHelper_` takes precedence, see `getActualGraphColumnIndex`.
     auto graphColumnVariable = [this](const QueryExecutionTree* child) {
       return child->getVariableColumnOrNullopt(internalGraphHelper_).has_value()
@@ -782,14 +783,17 @@ bool TransitivePathBase::columnContainsOnlyActiveGraphs(
           return child->getVariableColumnOrNullopt(graphColumnVariable(child))
               .has_value();
         };
-    auto children = getChildren();
-    return ql::ranges::any_of(children, hasGraphColumn) &&
-           ql::ranges::all_of(children, [&graphColumnVariable, &hasGraphColumn](
-                                            const QueryExecutionTree* child) {
-             return !hasGraphColumn(child) ||
-                    child->getRootOperation()->columnContainsOnlyActiveGraphs(
-                        graphColumnVariable(child));
-           });
+    // The subtree always has a graph column, because the implementations read
+    // the graphs from it (see `TransitivePathBinSearch` and
+    // `TransitivePathHashMap`).
+    AD_CORRECTNESS_CHECK(hasGraphColumn(subtree_.get()));
+    return ql::ranges::all_of(
+        getChildren(), [&graphColumnVariable,
+                        &hasGraphColumn](const QueryExecutionTree* child) {
+          return !hasGraphColumn(child) ||
+                 child->getRootOperation()->columnContainsOnlyActiveGraphs(
+                     graphColumnVariable(child));
+        });
   }
   // Otherwise the two sides are bound to nodes, which are not necessarily
   // graphs. The payload columns are copied over from the children, which is
