@@ -10,6 +10,7 @@
 // Tests for indexes that only have or load a subset of the permutations (see
 // `CommonConfig::permutations_` and `CommonConfig::onlyPsoAndPos_`).
 
+#include <absl/strings/str_join.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
@@ -574,8 +575,68 @@ TEST(PermutationSubset, loadOnlySomePermutations) {
   expectResults(engine, runQueries(reference));
 }
 
+// Test that building an index with only some of the permutations builds exactly
+// these (the twin of a requested permutation is written, but then deleted),
+// that they are loaded by default, and that all queries have the same results
+// as with all six permutations.
+TEST(PermutationSubset, buildOnlySomePermutations) {
+  Qlever reference{buildIndex(false, "all")};
+  auto expected = runQueries(reference);
+
+  const std::vector<std::vector<std::string>> subsets{
+      {"PSO", "POS", "SPO"},           {"PSO", "POS", "SOP"},
+      {"PSO", "POS", "OSP"},           {"PSO", "POS", "OPS"},
+      {"PSO", "POS", "SPO", "OPS"},    {"PSO", "POS", "SOP", "OSP"},
+      {"psog", "POSG", "spog", "OPSG"}};
+  for (const auto& subset : subsets) {
+    auto name = absl::StrJoin(subset, "_");
+    SCOPED_TRACE(name);
+    auto config =
+        buildIndexWithConfig(name, [&subset](IndexBuilderConfig& config) {
+          config.permutations_ = subset;
+          config.noPatterns_ = true;
+        });
+    absl::Cleanup cleanup = [&config] { deleteIndexFiles(config.baseName_); };
+    Qlever engine{config};
+    auto expectedPermutations = ::ranges::to_vector(
+        Permutation::ALL | ql::views::filter([&subset](auto permutation) {
+          return ql::ranges::any_of(subset, [permutation](const auto& name) {
+            return Permutation::fromString(name) == permutation;
+          });
+        }));
+    const auto& index = engine.indexAndViewsSnapshot()->index_;
+    EXPECT_THAT(loadedPermutations(engine),
+                ::testing::ElementsAreArray(expectedPermutations));
+    for (auto permutation : Permutation::ALL) {
+      bool exists = ad_utility::contains(expectedPermutations, permutation);
+      EXPECT_EQ(index.hasPermutation(permutation), exists);
+      for (const auto& file :
+           Permutation::fileNames(permutation, config.baseName_)) {
+        EXPECT_EQ(ql::filesystem::exists(file), exists) << file;
+      }
+    }
+    expectResults(engine, expected);
+  }
+
+  // With only OPS (and PSO and POS), the OPS permutation is suitable for
+  // `?s ?p <a>`, but no permutation is suitable for `<a> ?p ?o`.
+  auto config = buildIndexWithConfig("ops", [](IndexBuilderConfig& config) {
+    config.permutations_ = {"PSO", "POS", "OPS"};
+    config.noPatterns_ = true;
+  });
+  absl::Cleanup cleanup = [&config] { deleteIndexFiles(config.baseName_); };
+  Qlever engine{config};
+  EXPECT_THAT(
+      engine.query("SELECT * { <a> ?p ?o }", ad_utility::MediaType::qleverJson),
+      HasSubstr("None of the loaded permutations is suitable "
+                "for the triple pattern <a> ?p ?o"));
+  EXPECT_THAT(
+      engine.query("SELECT * { ?s ?p <a> }", ad_utility::MediaType::qleverJson),
+      Not(HasSubstr("None of the loaded permutations")));
+}
+
 // Test the invalid combinations of the options for the permutations, and that
-// only the PSO and POS permutations (or all six) can be built.
+// the patterns can only be built with all six permutations.
 TEST(PermutationSubset, invalidPermutations) {
   auto config = buildIndex(false, "");
   config.permutations_ = {"SPX"};
@@ -602,12 +663,12 @@ TEST(PermutationSubset, invalidPermutations) {
           config.noPatterns_ = noPatterns;
         });
   };
-  AD_EXPECT_THROW_WITH_MESSAGE(
-      build({"PSO", "POS", "SPO"}, true),
-      HasSubstr("only supported for the PSO and POS permutations"));
   // The patterns require all six permutations.
   AD_EXPECT_THROW_WITH_MESSAGE(build({"PSO", "POS"}, false),
                                HasSubstr("all 6 permutations"));
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      build({"PSO", "POS", "SPO", "SOP", "OSP"}, false),
+      HasSubstr("all 6 permutations"));
 
   // Building only the PSO and POS permutations is supported. Loading all
   // permutations of the index then loads exactly these two.

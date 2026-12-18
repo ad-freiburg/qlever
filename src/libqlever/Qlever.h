@@ -104,8 +104,8 @@ struct CommonConfig {
   // only writes the loaded permutations, so the rebuilt index no longer has
   // the others.
   //
-  // Build: Only all six permutations (also if the list is empty) or only PSO
-  // and POS are currently supported.
+  // Build: Exactly the permutations in the list are built (all six if the list
+  // is empty). The patterns (see `noPatterns_`) require all six permutations.
   //
   // NOTE: This option and `onlyPsoAndPos_` are ignored (and not validated) if
   // no permutations are loaded, that is, with

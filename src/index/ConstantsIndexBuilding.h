@@ -240,7 +240,8 @@ constexpr inline size_t MAX_NUM_GRAPHS_STORED_IN_BLOCK_METADATA = 20;
 // `chunkwisePermutationWriter::Options::twinSorterMemoryPerChunk_`). Each
 // running chunk has its own twin sorter, so the memory of the sorter whose
 // output is written is split evenly among the threads, and the result is
-// clamped to these bounds (see `IndexImpl::createPermutationPairImpl`).
+// clamped to these bounds (see
+// `IndexPermutationWriter::writePermutationPairImpl`).
 //
 // NOTE: The lower bound keeps the twin sorters from writing tiny runs (and
 // hence from merging very many of them) if there are many threads. The upper
