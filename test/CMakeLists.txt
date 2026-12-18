@@ -239,6 +239,8 @@ addLinkAndDiscoverTest(IndexMetaDataTest index)
 
 addLinkAndDiscoverTest(IndexTest index)
 
+addLinkAndDiscoverTest(ReifiedTripleTermIndexTest index engine sparqlParser)
+
 addLinkAndDiscoverTest(PermutationTest index)
 
 addLinkAndDiscoverTest(LocatedTriplesTest index)

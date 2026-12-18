@@ -517,6 +517,11 @@ STREAMABLE_GENERATOR_TYPE ExportQueryExecutionTrees::selectQueryResultToStream(
           // ID is wasteful (128 bits for 72 bits of payload, the rest is
           // padding).
           Id id = pair.idTable()(i, columnIndex.value().columnIndex_);
+          // A triple-term ID needs its index's component triples to be decoded.
+          if (id.getDatatype() == Datatype::TripleTermIndex) {
+            throw std::runtime_error(
+                "Export of triple-term references is not supported yet");
+          }
           STREAMABLE_YIELD(
               std::string_view{reinterpret_cast<const char*>(&id), sizeof(Id)});
         }

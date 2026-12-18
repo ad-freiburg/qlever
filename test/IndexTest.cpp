@@ -828,6 +828,105 @@ TEST(IndexTest, processTripleHasWordNormalization) {
               UnorderedElementsAre(Pair("cafe", 3), Pair("cafes", 1)));
 }
 
+// Test that a literal object of an RDF 1.2 triple term is prepared exactly like
+// the literal object of an ordinary triple, with the same language tag (for its
+// `ql:langtag` triple), but without the words for the `ql:has-word` triples,
+// because the components of a triple term are not asserted.
+TEST(IndexTest, processTripleWithLiteralInTripleTerm) {
+  IndexImpl index{ad_utility::makeUnlimitedAllocator<Id>()};
+  index.getNonConstVocabForTesting().initializeExternalizePrefixes(
+      std::vector{"\"ext"s});
+  index.getNonConstVocabForTesting().initializeInternalizedLangs(
+      nlohmann::json::array({"en"}));
+  index.addHasWordTriples() = true;
+  auto inTripleTerm = [](const TripleComponent& object) {
+    return TurtleTriple{
+        iri("<r>"), iri("<link>"),
+        TripleComponent::TripleTerm{iri("<s>"), iri("<p>"), object}};
+  };
+
+  // Each literal, and whether it is stored in the external vocabulary.
+  std::vector<std::pair<TripleComponent, bool>> literals{
+      {lit("\"internal word\""), false},
+      {lit("\"external word\""), true},
+      {lit("\"word\"", "@en"), false},
+      {lit("\"word\"", "@fr"), true},
+      {int64_t{42}, false},
+      {3.5, false},
+      {true, false}};
+  for (const auto& [literal, isExternal] : literals) {
+    SCOPED_TRACE(literal.toString());
+    ProcessedTriple ordinary =
+        index.processTriple(TurtleTriple{iri("<s>"), iri("<p>"), literal});
+    EXPECT_EQ(ordinary.triple_[2].isExternal_, isExternal);
+
+    ProcessedTriple term = index.processTriple(inTripleTerm(literal));
+    ASSERT_TRUE(term.tripleTermComponents_.has_value());
+    EXPECT_THAT(term.tripleTermComponents_.value()[2],
+                IsPossiblyExternalString(ordinary.triple_[2].tripleComponent_,
+                                         isExternal));
+    EXPECT_EQ(term.langtag_, ordinary.langtag_);
+    EXPECT_TRUE(term.wordFrequencies_.empty());
+  }
+
+  // The ordinary literal object with a language tag does get the words.
+  ProcessedTriple ordinary = index.processTriple(
+      TurtleTriple{iri("<s>"), iri("<p>"), lit("\"word\"", "@fr")});
+  EXPECT_EQ(ordinary.langtag_, "fr");
+  EXPECT_FALSE(ordinary.wordFrequencies_.empty());
+}
+
+// Test that the subject of an ordinary triple and of an RDF 1.2 triple term
+// must be an IRI (also an encoded one) or a blank node, and the predicate must
+// be an IRI. The parser already guarantees this, so violating it is a bug.
+TEST(IndexTest, processTripleChecksPositions) {
+  IndexImpl index{ad_utility::makeUnlimitedAllocator<Id>()};
+  index.setPrefixesForEncodedValues({"http://e/"});
+  TripleComponent encodedIri{
+      index.encodedIriManager().encode("<http://e/1>").value()};
+  // Make an ordinary triple, or a triple with a triple-term object, from the
+  // given subject and predicate.
+  using MakeTriple =
+      std::function<TurtleTriple(TripleComponent, TripleComponent)>;
+  std::vector<MakeTriple> makeTriples{
+      [](TripleComponent subject, TripleComponent predicate) {
+        return TurtleTriple{std::move(subject), std::move(predicate),
+                            iri("<o>")};
+      },
+      [](TripleComponent subject, TripleComponent predicate) {
+        return TurtleTriple{
+            iri("<r>"), iri("<link>"),
+            TripleComponent::TripleTerm{std::move(subject),
+                                        std::move(predicate), iri("<o>")}};
+      }};
+  std::vector<TripleComponent> validSubjects{
+      iri("<s>"), TripleComponent{blankNode("_:u_0_b")}, encodedIri};
+
+  // Valid subjects and predicates.
+  for (const auto& makeTriple : makeTriples) {
+    for (const auto& subject : validSubjects) {
+      EXPECT_NO_THROW(index.processTriple(makeTriple(subject, iri("<p>"))));
+    }
+    EXPECT_NO_THROW(index.processTriple(makeTriple(iri("<s>"), encodedIri)));
+  }
+
+  // A literal is not a valid subject or predicate, and a blank node is not a
+  // valid predicate.
+  for (const auto& makeTriple : makeTriples) {
+    AD_EXPECT_THROW_WITH_MESSAGE(
+        index.processTriple(makeTriple(lit("\"x\""), iri("<p>"))),
+        ::testing::HasSubstr(
+            "The subject of a triple must be an IRI or a blank node"));
+    AD_EXPECT_THROW_WITH_MESSAGE(
+        index.processTriple(makeTriple(iri("<s>"), lit("\"x\""))),
+        ::testing::HasSubstr("The predicate of a triple must be an IRI"));
+    AD_EXPECT_THROW_WITH_MESSAGE(
+        index.processTriple(
+            makeTriple(iri("<s>"), TripleComponent{blankNode("_:u_0_b")})),
+        ::testing::HasSubstr("The predicate of a triple must be an IRI"));
+  }
+}
+
 // Test the names of the normalizations in the option of `qlever-index`.
 TEST(IndexTest, hasWordNormalizationNames) {
   using ad_utility::HasWordNormalization;
@@ -1308,10 +1407,11 @@ TEST(IndexImpl, recomputeStatistics) {
       executor());
   EXPECT_EQ(result, indexImpl.configurationJson_);
 
+  auto getId = makeGetId(index);
   // Now, modify the index by adding triples.
   Id blankNodeId = Id::makeFromBlankNodeIndex(BlankNodeIndex::make(42));
   index.deltaTriplesManager().modify<void>([&cancellationHandle, blankNodeId,
-                                            &indexImpl](
+                                            &indexImpl, &getId](
                                                DeltaTriples& deltaTriples) {
     LocalVocabEntry zzz =
         iriLocalVocabEntry("<zzz>", indexImpl.getLocalVocabContext());
@@ -1321,9 +1421,9 @@ TEST(IndexImpl, recomputeStatistics) {
     Id zzzId = getLocalVocabId(zzz);
     Id literalId = getLocalVocabId(literal);
     // Create duplicate in different graph.
-    Id x = Id::makeFromVocabIndex(VocabIndex::make(11));
-    Id label = Id::makeFromVocabIndex(VocabIndex::make(10));
-    Id alpha = Id::makeFromVocabIndex(VocabIndex::make(1));
+    Id x = getId("<x>");
+    Id label = getId("<label>");
+    Id alpha = getId("\"alpha\"");
     deltaTriples.insertTriples(
         cancellationHandle, {IdTriple{{x, label, alpha, x}},
                              IdTriple{{blankNodeId, zzzId, literalId, zzzId}}});
