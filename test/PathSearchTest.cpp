@@ -1055,3 +1055,114 @@ TEST(PathSearchTest, cacheKeyDependsOnBoundColumns) {
   EXPECT_NE(pathSearch.bindSides(subtree, std::nullopt, 0)->getCacheKey(),
             pathSearch.bindSides(subtree, std::nullopt, 1)->getCacheKey());
 }
+
+// _____________________________________________________________________________
+// Backtracking removes popped nodes from the active path before recording the
+// next edge, so a triangle combined with a 2-cycle yields only simple paths.
+TEST(PathSearchTest, triangleWithTwoCycleYieldsOnlySimplePaths) {
+  auto sub =
+      makeIdTableFromVector({{0, 1}, {0, 2}, {2, 1}, {1, 4}, {4, 1}, {1, 3}});
+  auto expected = makeIdTableFromVector({
+      {V(0), V(2), I(0), I(0)},
+      {V(2), V(1), I(0), I(1)},
+      {V(1), V(3), I(0), I(2)},
+      {V(0), V(1), I(1), I(0)},
+      {V(1), V(3), I(1), I(1)},
+  });
+
+  IdColumn sources{V(0)};
+  IdColumn targets{V(3)};
+  Vars vars = {Variable{"?start"}, Variable{"?end"}};
+  PathSearchConfiguration config{PathSearchAlgorithm::ALL_PATHS,
+                                 sources,
+                                 targets,
+                                 Var{"?start"},
+                                 Var{"?end"},
+                                 Var{"?edgeIndex"},
+                                 Var{"?pathIndex"},
+                                 {}};
+
+  auto resultTable = performPathSearch(config, std::move(sub), vars);
+  ASSERT_THAT(resultTable.idTableView(),
+              ::testing::UnorderedElementsAreArray(expected));
+}
+
+// _____________________________________________________________________________
+// Parallel edges with distinct edge properties into a node with a 2-cycle
+// yield only simple paths.
+TEST(PathSearchTest, parallelEdgesWithTwoCycleYieldsOnlySimplePaths) {
+  auto sub = makeIdTableFromVector(
+      {{0, 1, 10}, {0, 1, 11}, {1, 2, 20}, {2, 1, 21}, {1, 3, 30}});
+  auto expected = makeIdTableFromVector({
+      {V(0), V(1), I(0), I(0), V(11)},
+      {V(1), V(3), I(0), I(1), V(30)},
+      {V(0), V(1), I(1), I(0), V(10)},
+      {V(1), V(3), I(1), I(1), V(30)},
+  });
+
+  IdColumn sources{V(0)};
+  IdColumn targets{V(3)};
+  Vars vars = {Variable{"?start"}, Variable{"?end"}, Variable{"?rel"}};
+  PathSearchConfiguration config{PathSearchAlgorithm::ALL_PATHS,
+                                 sources,
+                                 targets,
+                                 Var{"?start"},
+                                 Var{"?end"},
+                                 Var{"?edgeIndex"},
+                                 Var{"?pathIndex"},
+                                 {Var{"?rel"}}};
+
+  auto resultTable = performPathSearch(config, std::move(sub), vars);
+  ASSERT_THAT(resultTable.idTableView(),
+              ::testing::UnorderedElementsAreArray(expected));
+}
+
+// _____________________________________________________________________________
+TEST(PathSearchTest, numPathsPerTargetZeroYieldsNoPaths) {
+  auto sub = makeIdTableFromVector({{0, 1}, {1, 2}});
+  auto expected = makeIdTableFromVector({});
+  expected.setNumColumns(4);
+
+  IdColumn sources{V(0)};
+  IdColumn targets{V(2)};
+  Vars vars = {Variable{"?start"}, Variable{"?end"}};
+  PathSearchConfiguration config{PathSearchAlgorithm::ALL_PATHS,
+                                 sources,
+                                 targets,
+                                 Var{"?start"},
+                                 Var{"?end"},
+                                 Var{"?edgeIndex"},
+                                 Var{"?pathIndex"},
+                                 {},
+                                 true,
+                                 0};
+
+  auto resultTable = performPathSearch(config, std::move(sub), vars);
+  ASSERT_THAT(resultTable.idTableView(),
+              ::testing::UnorderedElementsAreArray(expected));
+}
+
+// _____________________________________________________________________________
+// A self-loop on the source node is ignored so all emitted paths remain simple.
+TEST(PathSearchTest, sourceSelfLoopIsIgnored) {
+  auto sub = makeIdTableFromVector({{0, 0}, {0, 1}});
+  auto expected = makeIdTableFromVector({
+      {V(0), V(1), I(0), I(0)},
+  });
+
+  IdColumn sources{V(0)};
+  IdColumn targets{V(1)};
+  Vars vars = {Variable{"?start"}, Variable{"?end"}};
+  PathSearchConfiguration config{PathSearchAlgorithm::ALL_PATHS,
+                                 sources,
+                                 targets,
+                                 Var{"?start"},
+                                 Var{"?end"},
+                                 Var{"?edgeIndex"},
+                                 Var{"?pathIndex"},
+                                 {}};
+
+  auto resultTable = performPathSearch(config, std::move(sub), vars);
+  ASSERT_THAT(resultTable.idTableView(),
+              ::testing::UnorderedElementsAreArray(expected));
+}
