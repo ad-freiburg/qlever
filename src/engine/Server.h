@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "backports/filesystem.h"
+#include "engine/ClientQueryTimeLimiter.h"
 #include "engine/HttpApiHelpers.h"
 #include "engine/KeepPreviousIndexDirs.h"
 #include "engine/MaterializedViews.h"
@@ -77,6 +78,7 @@ class Server {
           SharedIndexAndView)>;
   FRIEND_TEST(ServerTest, getQueryId);
   FRIEND_TEST(ServerTest, queryQueueFull);
+  FRIEND_TEST(ServerTest, clientQueryTimeBudget);
   FRIEND_TEST(ServerTest, createMessageSender);
   FRIEND_TEST(ServerTest, configurePinnedResultWithName);
   FRIEND_TEST(IndexRebuilder, serverIntegration);
@@ -111,6 +113,9 @@ class Server {
   std::string accessToken_;
   bool noAccessCheck_;
   ad_utility::websocket::QueryRegistry queryRegistry_{};
+  // The time that the queries of each client were running, for the limit set
+  // by the runtime parameter `client-query-time-budget`.
+  ClientQueryTimeLimiter clientQueryTimeLimiter_;
 
   /// Non-owning reference to the `QueryHub` instance living inside
   /// the `WebSocketHandler` created for `HttpServer`.
@@ -402,15 +407,17 @@ class Server {
       const ParsedQuery& parsedQuery);
   FRIEND_TEST(ServerTest, chooseBestFittingMediaType);
 
-  // Do the actual execution of a query.
+  // Do the actual execution of a query. When the query starts to run on a
+  // thread of the `queryThreadPool_`, call `runningQuery.start()`.
   CPP_template(typename RequestT, typename SendT)(
       requires ad_utility::httpUtils::HttpRequest<RequestT>)
   Awaitable<void> processQuery(
       const ParamValueMap& params, ParsedQuery&& query,
       const ad_utility::Timer& requestTimer,
       ad_utility::SharedCancellationHandle cancellationHandle,
-      std::optional<TimeLimit> maxQueueWait, QueryExecutionContext& qec,
-      const RequestT& request, SendT&& send,
+      std::optional<TimeLimit> maxQueueWait,
+      ClientQueryTimeLimiter::RunningQuery& runningQuery,
+      QueryExecutionContext& qec, const RequestT& request, SendT&& send,
       std::optional<PlannedQuery>& plannedQuery);
 
   // Return how long a query may wait for a free thread of the
@@ -418,6 +425,18 @@ class Server {
   // `query-queue-max-wait`), or `std::nullopt` if it may wait indefinitely
   // (the access token is valid, or the parameter is 0).
   static std::optional<TimeLimit> queryQueueMaxWait(bool accessTokenOk);
+
+  // Throw a `ClientQueryTimeBudgetExceededError` if the queries of the given
+  // `client` (the value of the `X-Client-Entity` header of the request, or of
+  // its `X-Real-IP` header if there is none) have used up their budget of query
+  // time (see the runtime parameters `client-query-time-budget` and
+  // `client-query-time-long-budget`). Otherwise, return an object that counts
+  // the time of the query toward those budgets, from its `start()` until its
+  // destruction. If there is no limit (both budgets are 0,
+  // the access token is valid, or `client` is empty), never throw and return an
+  // object that does nothing.
+  ClientQueryTimeLimiter::RunningQuery checkClientQueryTimeBudget(
+      std::string_view client, bool accessTokenOk);
   // For an executed update create a JSON with some stats on the update (timing,
   // number of changed triples, etc.).
   static nlohmann::ordered_json createResponseMetadataForUpdate(
@@ -461,7 +480,7 @@ class Server {
       const std::weak_ptr<ad_utility::websocket::QueryHub>& queryHub,
       const RequestT& request, std::string_view operationString,
       ad_utility::websocket::QueryOperation operationType,
-      std::string_view clientIp = {});
+      std::string_view clientIp = {}, std::string_view clientEntity = {});
   /// Invoke `function` on `threadPool_`, and return an awaitable to wait for
   /// its completion, wrapping the result. If `maxQueueWait` is given and no
   /// thread of the pool has picked the function up within that time, throw a
@@ -493,7 +512,8 @@ class Server {
   ad_utility::websocket::OwningQueryId
       getQueryId(const RequestT& request, std::string_view query,
                  ad_utility::websocket::QueryOperation operationType,
-                 std::string_view clientIp = {});
+                 std::string_view clientIp = {},
+                 std::string_view clientEntity = {});
 
   /// Schedule a task to trigger the timeout after the `timeLimit`.
   /// The returned callback can be used to prevent this task from executing
