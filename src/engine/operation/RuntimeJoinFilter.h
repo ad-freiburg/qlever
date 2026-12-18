@@ -49,7 +49,7 @@
 //    queries.
 //
 // If either limit is exceeded, the filter is disabled (see `disable()`), and a
-// warning is logged and added via the callback of `setWarningCallback`. This
+// warning is logged and passed to `addWarning` (see the constructor). This
 // keeps the memory bounded.
 //
 // NOTE: Both sides must be consumed from the same thread or with proper
@@ -69,11 +69,14 @@ class RuntimeJoinFilter : public ad_utility::NoCopyNoMove {
   // also joined with another scan, which has these blocks, and only reads the
   // blocks that can match them (see `JoinImpl::copyPathToStreamedScan`). These
   // blocks are stored in this filter and allocated with `allocator`.
+  // `addWarning` is called with a warning when the filter is disabled because
+  // its buffers grow too large (see above).
   RuntimeJoinFilter(
       Result::LazyResult input, ColumnIndex joinColumn,
       Permutation::MetadataAndBlocks metaBlocks, bool filterJoinSide,
       ad_utility::AllocatorWithLimit<Id> allocator,
-      std::optional<Permutation::MetadataAndBlocks> blocksOfOtherScan);
+      std::optional<Permutation::MetadataAndBlocks> blocksOfOtherScan,
+      absl::AnyInvocable<void(std::string)> addWarning);
 
   // Like the above, but for a `Result`. If `input` is fully materialized, then
   // there is no join side (the join uses `input` as it is), and the scan only
@@ -82,7 +85,8 @@ class RuntimeJoinFilter : public ad_utility::NoCopyNoMove {
       std::shared_ptr<const Result> input, ColumnIndex joinColumn,
       Permutation::MetadataAndBlocks metaBlocks, bool filterJoinSide,
       ad_utility::AllocatorWithLimit<Id> allocator,
-      std::optional<Permutation::MetadataAndBlocks> blocksOfOtherScan);
+      std::optional<Permutation::MetadataAndBlocks> blocksOfOtherScan,
+      absl::AnyInvocable<void(std::string)> addWarning);
 
   // For the scan: The join column of the input if it is fully materialized,
   // else `std::nullopt`. The scan then reads the blocks of
@@ -116,12 +120,6 @@ class RuntimeJoinFilter : public ad_utility::NoCopyNoMove {
   // one side will never be consumed (e.g. because the result of the scan is
   // read from the cache), and when the buffers grow too large.
   void disable();
-
-  // Set the function that is called with a warning when the buffers grow too
-  // large (see above).
-  void setWarningCallback(absl::AnyInvocable<void(std::string)> addWarning) {
-    addWarning_ = std::move(addWarning);
-  }
 
  private:
   enum struct Status { Running, ScanSideExhausted, BothSidesExhausted };
@@ -186,8 +184,8 @@ class RuntimeJoinFilter : public ad_utility::NoCopyNoMove {
   size_t bytesOfPendingBlocks_ = 0;
   size_t maxBytesBuffered_;
   ad_utility::AllocatorWithLimit<Id> allocator_;
-  // See `setWarningCallback`.
-  absl::AnyInvocable<void(std::string)> addWarning_ = [](std::string) {};
+  // See the constructor.
+  absl::AnyInvocable<void(std::string)> addWarning_;
 
   // Disable the filter with a warning if the buffers are too large (see the
   // class comment).

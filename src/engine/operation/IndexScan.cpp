@@ -1045,16 +1045,15 @@ std::shared_ptr<RuntimeJoinFilter> IndexScan::makeRuntimeJoinFilter(
     Permutation::MetadataAndBlocks metaBlocks, bool filterJoinSide) {
   auto blocksOfOtherScan =
       otherScanOfJoin_ ? otherScanOfJoin_->getMetadataForScan() : std::nullopt;
-  auto filter = makeShared<RuntimeJoinFilter>(
-      std::move(input), joinColumn, std::move(metaBlocks), filterJoinSide,
-      allocator(), std::move(blocksOfOtherScan));
   // The scan outlives the filter, which is only used while the scan or the join
   // that reads it is computed.
-  filter->setWarningCallback([this](std::string warning) {
+  auto addWarningToScan = [this](std::string warning) {
     runtimeInfo().addDetail("runtime-join-filter-disabled", true);
     addWarning(std::move(warning));
-  });
-  return filter;
+  };
+  return makeShared<RuntimeJoinFilter>(
+      std::move(input), joinColumn, std::move(metaBlocks), filterJoinSide,
+      allocator(), std::move(blocksOfOtherScan), std::move(addWarningToScan));
 }
 
 // _____________________________________________________________________________

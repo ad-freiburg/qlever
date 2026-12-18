@@ -1127,7 +1127,7 @@ TEST_P(RuntimeJoinFilterTest, disableAfterInputIsExhausted) {
   size_t numBlocksAll = metaBlocks->sizeBlockMetadata_;
   auto filter = std::make_shared<RuntimeJoinFilter>(
       leftResult, 0, std::move(metaBlocks.value()), true,
-      ad_utility::testing::makeAllocator(), std::nullopt);
+      ad_utility::testing::makeAllocator(), std::nullopt, [](std::string) {});
   // Consume the join side completely. This finds the blocks of `<a>`.
   size_t numRows = 0;
   for (const auto& [idTable, localVocab] :
@@ -1162,7 +1162,7 @@ TEST_P(RuntimeJoinFilterTest, blocksOfOtherScanCountAgainstMemoryLimit) {
     return std::make_shared<RuntimeJoinFilter>(
         leftTrees.back()->getResult(true), 0, metaBlocksOf("<p>", "?y"), true,
         ad_utility::testing::makeAllocator(memoryLimit),
-        metaBlocksOf("<q>", "?z"));
+        metaBlocksOf("<q>", "?z"), [](std::string) {});
   };
   // The blocks that can match `<q>` are stored in the filter and count against
   // the memory limit.

@@ -21,7 +21,8 @@ RuntimeJoinFilter::RuntimeJoinFilter(
     Result::LazyResult input, ColumnIndex joinColumn,
     Permutation::MetadataAndBlocks metaBlocks, bool filterJoinSide,
     ad_utility::AllocatorWithLimit<Id> allocator,
-    std::optional<Permutation::MetadataAndBlocks> blocksOfOtherScan)
+    std::optional<Permutation::MetadataAndBlocks> blocksOfOtherScan,
+    absl::AnyInvocable<void(std::string)> addWarning)
     : generator_{std::move(input)},
       joinColumn_{joinColumn},
       metaBlocks_{std::move(metaBlocks)},
@@ -33,7 +34,8 @@ RuntimeJoinFilter::RuntimeJoinFilter(
           getRuntimeParameter<
               &RuntimeParameters::runtimeJoinFilterMaxBufferSize_>()
               .getBytes()},
-      allocator_{std::move(allocator)} {
+      allocator_{std::move(allocator)},
+      addWarning_{std::move(addWarning)} {
   if (!blocksOfOtherScan.has_value()) {
     return;
   }
@@ -55,14 +57,16 @@ RuntimeJoinFilter::RuntimeJoinFilter(
     std::shared_ptr<const Result> input, ColumnIndex joinColumn,
     Permutation::MetadataAndBlocks metaBlocks, bool filterJoinSide,
     ad_utility::AllocatorWithLimit<Id> allocator,
-    std::optional<Permutation::MetadataAndBlocks> blocksOfOtherScan)
+    std::optional<Permutation::MetadataAndBlocks> blocksOfOtherScan,
+    absl::AnyInvocable<void(std::string)> addWarning)
     : RuntimeJoinFilter{input->isFullyMaterialized() ? Result::LazyResult{}
                                                      : input->idTables(),
                         joinColumn,
                         std::move(metaBlocks),
                         filterJoinSide,
                         std::move(allocator),
-                        std::move(blocksOfOtherScan)} {
+                        std::move(blocksOfOtherScan),
+                        std::move(addWarning)} {
   if (input->isFullyMaterialized()) {
     materializedInput_ = std::move(input);
   }
