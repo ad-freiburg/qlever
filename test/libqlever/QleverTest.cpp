@@ -16,14 +16,15 @@
 #include "../util/RuntimeParametersTestHelpers.h"
 #include "./QleverTestHelpers.h"
 #include "backports/filesystem.h"
-#include "engine/ExternalValues.h"
 #include "engine/MaterializedViews.h"
 #include "engine/UpdateMetadata.h"
+#include "engine/operation/ExternalValues.h"
 #include "global/FileSuffixConstants.h"
 #include "global/RuntimeParameters.h"
 #include "index/DeltaTriples.h"
 #include "index/IndexImpl.h"
 #include "libqlever/Qlever.h"
+#include "libqlever/blobDiff/TurtleDelta.h"
 #include "parser/SparqlParser.h"
 #include "util/BlankNodeManager.h"
 #include "util/FilesystemHelpers.h"
@@ -322,8 +323,11 @@ TEST(LibQlever, loadIndexWithoutPermutations) {
   EngineConfig ec =
       buildTestEngineConfig("<s> <p> <o>. <s2> <p2> \"literal\".");
 
-  // Load the index with `doNotLoadPermutations` set to true.
+  // Load the index with `doNotLoadPermutations` set to true. The options that
+  // select the permutations are then ignored, even if they are invalid.
   ec.doNotLoadPermutations_ = true;
+  ec.permutations_ = {"garbage"};
+  ec.onlyPsoAndPos_ = true;
   Qlever engine{ec};
 
   // Test that the `setKbName` function silently does nothing, if we have no
@@ -341,7 +345,24 @@ TEST(LibQlever, loadIndexWithoutPermutations) {
   std::string queryNeedingPermutations = "SELECT ?s WHERE { ?s <p> <o> }";
   AD_EXPECT_THROW_WITH_MESSAGE(
       engine.query(queryNeedingPermutations, ad_utility::MediaType::tsv),
+      HasSubstr("requires the POS permutation to be loaded"));
+
+  // The query planner adds the scans of all permutations if none of them is
+  // loaded, so the error message names the missing permutation also for
+  // triple patterns for which the PSO and POS permutations are not suitable,
+  // and for which the fallback would otherwise be used.
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      engine.query("SELECT * { <s> ?p ?o }", ad_utility::MediaType::tsv),
+      HasSubstr("requires the SPO permutation to be loaded"));
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      engine.query("SELECT * { ?x ?p ?x }", ad_utility::MediaType::tsv),
       HasSubstr("permutation to be loaded"));
+
+  // The same for `getPermutationPtr`.
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      engine.indexAndViewsSnapshot()->index_.getImpl().getPermutationPtr(
+          Permutation::PSO),
+      HasSubstr("requires the PSO permutation to be loaded"));
 }
 
 // _____________________________________________________________________________
@@ -363,6 +384,61 @@ TEST(LibQlever, swapIndexAndViewsThrowsWithNonEmptyNamedCache) {
   AD_EXPECT_THROW_WITH_MESSAGE(
       qlever.swapIndexAndViews(qlever.indexAndViewsSnapshot()),
       HasSubstr("named result cache is not empty"));
+}
+
+// Test that a numeric literal in a query or update has the same value as the
+// same literal in the input of the index, which is parsed by the Turtle
+// parser. This is a regression test: numeric literals in triple patterns and
+// updates were once printed and parsed again, so `1.0` became the integer `1`
+// and `3.14159265358979` became `3.14159`.
+TEST(LibQlever, numericLiteralsInQueriesMatchTheIndex) {
+  // An index with the integers `1` and `42`, the same values as a decimal and
+  // as a double, and a decimal with 15 significant digits.
+  Qlever qlever{buildTestEngineConfig(
+      "<int> <p> 1 . <decimal> <p> 1.0 . <double> <p> 1.0E0 . "
+      "<pi> <p> 3.14159265358979 . <fortyTwo> <p> 42 . "
+      "<fortyTwoDouble> <p> 4.2E1 .")};
+  auto tsv = ad_utility::MediaType::tsv;
+  auto subjects = [&qlever, tsv](std::string_view object) {
+    return qlever.query(
+        absl::StrCat("SELECT ?s { ?s <p> ", object, " } ORDER BY ?s"), tsv);
+  };
+  // `1.0` and `1.0E0` are both stored as the `double` 1.0.
+  EXPECT_EQ(subjects("1"), "?s\n<int>\n");
+  EXPECT_EQ(subjects("1.0"), "?s\n<decimal>\n<double>\n");
+  EXPECT_EQ(subjects("1.0E0"), "?s\n<decimal>\n<double>\n");
+  EXPECT_EQ(subjects("42"), "?s\n<fortyTwo>\n");
+  EXPECT_EQ(subjects("4.2E1"), "?s\n<fortyTwoDouble>\n");
+  EXPECT_EQ(subjects("3.14159265358979"), "?s\n<pi>\n");
+  EXPECT_EQ(subjects("3.14159"), "?s\n");
+
+  // The same for `VALUES`, for an update, and for the value that is inserted.
+  EXPECT_EQ(qlever.query(
+                "SELECT ?s { VALUES ?o { 1.0 } ?s <p> ?o } ORDER BY ?s", tsv),
+            "?s\n<decimal>\n<double>\n");
+  ad_utility::testing::applyUpdateToEngine(
+      qlever,
+      "INSERT DATA { <newDecimal> <p> 1.0 . <newPi> <p> "
+      "3.14159265358979 }");
+  EXPECT_EQ(subjects("1.0"), "?s\n<decimal>\n<double>\n<newDecimal>\n");
+  EXPECT_EQ(subjects("1"), "?s\n<int>\n");
+  EXPECT_EQ(subjects("3.14159265358979"), "?s\n<newPi>\n<pi>\n");
+}
+
+// Test that a variable that occurs more than once in a triple pattern only
+// matches the same term, and not a different term with the same value (like
+// `true` and `"1"^^xsd:boolean`). This is a regression test: the
+// equality was once checked with the `=` of SPARQL, which compares values.
+TEST(LibQlever, repeatedVariableMatchesOnlyTheSameTerm) {
+  Qlever qlever{buildTestEngineConfig("<s> <p> <o> .")};
+  // Literals can only become subjects via an update.
+  ad_utility::testing::applyUpdateToEngine(
+      qlever,
+      "INSERT DATA { 2 <r> 2 . "
+      "true <r> \"1\"^^<http://www.w3.org/2001/XMLSchema#boolean> }");
+  auto tsv = ad_utility::MediaType::tsv;
+  EXPECT_EQ(qlever.query("SELECT ?x { ?x <r> ?x }", tsv), "?x\n2\n");
+  EXPECT_EQ(qlever.query("SELECT ?x ?p { ?x ?p ?x }", tsv), "?x\t?p\n2\t<r>\n");
 }
 
 // _____________________________________________________________________________
@@ -440,6 +516,8 @@ TEST(LibQlever, destructorUnbindsRuntimeParameters) {
           1_MB);
   auto cleanupMemoryForQueries =
       setRuntimeParameterForTest<&RuntimeParameters::memoryForQueries_>(1_GB);
+  auto cleanupThreadSharePercent = setRuntimeParameterForTest<
+      &RuntimeParameters::backgroundThreadSharePercent_>(50.0);
 }
 
 namespace {
@@ -579,15 +657,13 @@ RebuildSetup setUpRebuild(const std::string& baseFolder) {
   ad_utility::testing::makeTestIndex(oldBase, "<a> <b> <c> .");
   Index rebuilt = ad_utility::testing::makeTestIndex(
       rebuiltBase, "<a> <b> <c> . <d> <e> <f> .");
-  // Remove the input files of the index build (which are not part of the index
+  // Remove the input file of the index build (which is not part of the index
   // itself), so that the temporary directory holds nothing but the rebuilt
   // index and can hence be removed once that index has been moved out of it
   // (see `moveRebuiltIndexIntoPlace`, and
   // `moveRebuiltIndexIntoPlaceWithNonRemovableBuildDirectory` for the opposite
   // case).
-  for (auto suffix : {".ttl", ".ttl.settings.json"}) {
-    ql::filesystem::remove(rebuiltBase + suffix);
-  }
+  ql::filesystem::remove(rebuiltBase + ".ttl");
   auto indexAndViews = std::make_shared<qlever::Qlever::IndexAndViews>(
       std::move(rebuilt), MaterializedViewsManager{rebuiltBase});
   return {std::move(oldBase), std::move(rebuiltBase), std::move(indexAndViews)};
@@ -812,6 +888,125 @@ TEST(LibQlever, bindParsedQueryReusesAParsedQuery) {
   EXPECT_EQ(second.query(planOnSecond, ad_utility::MediaType::tsv), expected);
 }
 
+// Test that a `ParsedQuery` can still be copied, planned on another instance,
+// and destroyed after the `Qlever` instance that parsed it was destroyed. This
+// is the pattern of a store of parsed queries that is shared by several
+// instances, which are destroyed and recreated over time.
+TEST(LibQlever, parsedQueryOutlivesTheInstanceThatParsedIt) {
+  // The same data for all instances, so that their `EncodedIriManager`s are
+  // equivalent, and a query with several non-empty containers (a `VALUES`
+  // clause, a `FILTER`, and an `ORDER BY`).
+  std::string_view turtle = "<s> <p> <o> . <s2> <p> <o2> .";
+  // NOTE: The constant in the `FILTER` is contained in the vocabularies of all
+  // the instances. A constant that is not would currently be resolved only once
+  // (to a `LocalVocabEntry` of the first instance) and then reused for all the
+  // instances. This is fixed separately, by cloning the expressions of a query
+  // for each planning run.
+  std::string query =
+      "SELECT ?s WHERE { ?s <p> ?o . VALUES ?o { <o> <o2> } "
+      "FILTER(?s != <p>) } ORDER BY ?s";
+  std::string expected = "?s\n<s>\n<s2>\n";
+
+  // Parse the query on `first`, store it, and destroy `first`.
+  auto first = std::make_unique<Qlever>(
+      buildTestEngineConfig(turtle, std::nullopt, ".first"));
+  std::optional<ParsedQuery> stored = first->parseQuery(query).parsedQuery();
+  first.reset();
+
+  // A copy of the stored query can be planned and executed on a new instance
+  // (several instances, so that the memory of `first` is reused).
+  for (size_t i = 0; i < 3; ++i) {
+    Qlever second{buildTestEngineConfig(turtle, std::nullopt,
+                                        absl::StrCat(".second", i))};
+    ParsedQuery copy = stored.value();
+    EXPECT_EQ(
+        second.query(second.planQuery(second.bindParsedQuery(std::move(copy))),
+                     ad_utility::MediaType::tsv),
+        expected);
+  }
+
+  // The stored query can be destroyed when no instance exists anymore.
+  stored.reset();
+}
+
+// Test that the memory limit of an instance, which is shared with the
+// `ParsedQuery`s from its `parseQuery`, can outlive the instance. An allocation
+// that would exceed the limit evicts results from the cache of the instance
+// while the instance exists, and must not touch the cache anymore once the
+// instance is destroyed.
+TEST(LibQlever, memoryLimitOfAParsedQueryOutlivesTheInstance) {
+  // An instance with a small memory limit and a result in its cache.
+  auto config = buildTestEngineConfig("<s> <p> <o> . <s2> <p> <o2> .");
+  config.memoryLimit_ = ad_utility::MemorySize::megabytes(10);
+  // The engine sets `memory-for-queries` to its memory limit.
+  auto restoreMemoryForQueries = restoreRuntimeParameterOnScopeExit<
+      &RuntimeParameters::memoryForQueries_>();
+  auto engine = std::make_unique<Qlever>(config);
+  std::string query = "SELECT ?s WHERE { ?s <p> ?o }";
+  engine->query(engine->planQuery(engine->parseQuery(query)),
+                ad_utility::MediaType::tsv);
+  ASSERT_GT(engine->cache().numNonPinnedEntries(), 0U);
+
+  // An allocator of a `ParsedQuery` from the instance, and an amount of memory
+  // that exceeds the limit.
+  ParsedQuery stored = engine->parseQuery(query).parsedQuery();
+  qlever::Allocator<char> allocator{stored._havingClauses.get_allocator()};
+  auto tooMuch = ad_utility::MemorySize::megabytes(20).getBytes();
+
+  // While the instance exists, the allocation evicts the results from its
+  // cache, but still exceeds the limit.
+  EXPECT_ANY_THROW(allocator.allocate(tooMuch));
+  EXPECT_EQ(engine->cache().numNonPinnedEntries(), 0U);
+
+  // After the instance is destroyed, the limit still holds, but the allocation
+  // doesn't access the destroyed cache.
+  engine.reset();
+  EXPECT_ANY_THROW(allocator.allocate(tooMuch));
+  auto* memory = allocator.allocate(1000);
+  allocator.deallocate(memory, 1000);
+}
+
+// Test that `bindParsedQuery` rejects a query that was parsed for an index that
+// encodes different IRIs directly in an `Id`, because these `Id`s would be
+// misinterpreted.
+TEST(LibQlever, bindParsedQueryChecksTheEncodedIris) {
+  // An instance whose index encodes no IRIs, and two instances whose index
+  // encodes the IRIs with the prefix `http://example.org/`.
+  std::string turtle = "<http://example.org/1> <p> <o> .";
+  Qlever withoutEncoding{
+      buildTestEngineConfig(turtle, std::nullopt, ".withoutEncoding")};
+  auto configWithEncoding = buildTestEngineConfig(
+      turtle, std::nullopt, ".withEncoding", {"http://example.org/"});
+  Qlever withEncoding{configWithEncoding};
+  Qlever withEncoding2{configWithEncoding};
+
+  // A query that was parsed for one of the indexes is rejected by the other
+  // one.
+  std::string query = "SELECT ?p WHERE { <http://example.org/1> ?p ?o }";
+  auto matcher = HasSubstr("encodes different IRIs directly in an `Id`");
+  ParsedQuery parsedWithEncoding = withEncoding.parseQuery(query).parsedQuery();
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      withoutEncoding.bindParsedQuery(parsedWithEncoding), matcher);
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      withEncoding.bindParsedQuery(
+          withoutEncoding.parseQuery(query).parsedQuery()),
+      matcher);
+
+  // An instance with the same encoding accepts the query.
+  EXPECT_EQ(
+      withEncoding2.query(withEncoding2.planQuery(withEncoding2.bindParsedQuery(
+                              parsedWithEncoding)),
+                          ad_utility::MediaType::tsv),
+      "?p\n<p>\n");
+
+  // A query that doesn't know its `EncodedIriManager` is rejected.
+  ParsedQuery withoutManager = parsedWithEncoding;
+  withoutManager.encodedIriManager_.reset();
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      withEncoding.bindParsedQuery(std::move(withoutManager)),
+      HasSubstr("doesn't know the `EncodedIriManager`"));
+}
+
 // _____________________________________________________________________________
 // Test the trivial getters of `ParsedQueryAndContext`, both the `const` and the
 // non-`const` overloads. All of them refer to the same objects.
@@ -887,9 +1082,9 @@ TEST(LibQlever, applyUpdate) {
   // updates (see `SparqlParser::parseQuery` vs. `parseUpdate`), so an update
   // has to be parsed separately and then planned via `bindParsedQuery`.
   ad_utility::BlankNodeManager bnm;
-  auto parsedUpdates =
-      SparqlParser::parseUpdate(&bnm, ad_utility::testing::encodedIriManager(),
-                                "INSERT DATA { <a> <b> <c> }");
+  auto parsedUpdates = SparqlParser::parseUpdate(
+      &bnm, ad_utility::testing::encodedIriManager(), engine.allocator(),
+      "INSERT DATA { <a> <b> <c> }");
   ASSERT_THAT(parsedUpdates, SizeIs(1));
   auto plannedUpdate =
       engine.planQuery(engine.bindParsedQuery(std::move(parsedUpdates[0])));
@@ -1005,6 +1200,30 @@ TEST(LibQlever, allocatorGetter) {
   EXPECT_EQ(constEngine.allocator().amountMemoryLeft(), memoryLeftBefore);
 }
 
+// Test the constructor with a caller-provided allocator: the engine uses it
+// as-is (the memory limit from the config is not applied), and can answer
+// queries.
+TEST(LibQlever, callerProvidedAllocator) {
+  using namespace ad_utility::memory_literals;
+  EngineConfig ec = buildTestEngineConfig("<s> <p> <o> .");
+  ec.memoryLimit_ = 50_MB;
+  auto allocator = ad_utility::makeAllocatorWithLimit<Id>(1_GB);
+  Qlever engine{ec, false, allocator};
+  EXPECT_GT(engine.allocator().amountMemoryLeft(), 50_MB);
+
+  // The engine allocates from the caller's allocator.
+  const auto memoryLeftBefore = allocator.amountMemoryLeft();
+  constexpr size_t numIds = 16;
+  Id* ptr = engine.allocator().allocate(numIds);
+  EXPECT_EQ(allocator.amountMemoryLeft(),
+            memoryLeftBefore - memoryOfIds(numIds));
+  engine.allocator().deallocate(ptr, numIds);
+
+  EXPECT_EQ(
+      engine.query("SELECT ?o { <s> <p> ?o }", ad_utility::MediaType::tsv),
+      "?o\n<o>\n");
+}
+
 // _____________________________________________________________________________
 // The `clearOnAllocation` hook that `Qlever` installs in its allocator (see the
 // constructor in `Qlever.cpp`) evicts entries from the query result cache when
@@ -1094,8 +1313,9 @@ TEST(Qlever, makeIndexRebuildConfig) {
 // accessors dereference it.
 TEST(LibQlever, plannedQueryRequiresQueryExecutionTree) {
   auto* qec = ad_utility::testing::getQec();
-  ParsedQuery parsedQuery = SparqlParser::parseQuery(
-      &qec->getIndex().encodedIriManager(), "SELECT * { ?s ?p ?o }");
+  ParsedQuery parsedQuery =
+      SparqlParser::parseQuery(&qec->getIndex().encodedIriManager(),
+                               qec->getAllocator(), "SELECT * { ?s ?p ?o }");
   AD_EXPECT_THROW_WITH_MESSAGE(
       PlannedQuery(std::move(parsedQuery), nullptr, *qec),
       HasSubstr("Assertion `queryExecutionTree_ != nullptr` failed."));
@@ -1171,6 +1391,13 @@ TEST(LibQlever, loadFromCompressedBlobFile) {
       qlever.vacuumDeltaTriples(
           std::make_shared<ad_utility::CancellationHandle<>>()),
       HasSubstr("Vacuuming the delta triples is not supported"));
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      qlever.applyTripleDelta(blobDiff::TripleDelta{
+          qlever.indexSnapshot(),
+          LocalVocab{qlever.indexSnapshot()->getImpl().allocator()},
+          {},
+          {}}),
+      HasSubstr("Applying a triple delta is not supported"));
   AD_EXPECT_THROW_WITH_MESSAGE(
       qlever.writeMaterializedView("someView", "SELECT * { ?s ?p ?o }"),
       HasSubstr("Writing a materialized view is not supported"));

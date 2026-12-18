@@ -16,8 +16,10 @@
 #include <future>
 #include <iterator>
 #include <mutex>
+#include <range/v3/range/conversion.hpp>
 #include <stdexcept>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "backports/algorithm.h"
@@ -412,4 +414,55 @@ TEST(ParallelExecutor, runIndexedTasksOnExecutorFromAllThreadsOfThePool) {
     future.get();
   }
   EXPECT_EQ(numTasksRun.load(), numPoolThreads * numTasksPerCaller);
+}
+
+// Test that `splitIntoChunks` yields at most the given number of non-empty
+// chunks of almost the same size that cover the range exactly.
+TEST(ParallelExecutor, splitIntoChunks) {
+  using ::testing::ElementsAre;
+  using ::testing::IsEmpty;
+  using ::testing::Pair;
+  auto chunks = [](size_t numRows, size_t maxNumChunks) {
+    return ad_utility::splitIntoChunks(numRows, maxNumChunks) |
+           ::ranges::to<std::vector<std::pair<size_t, size_t>>>();
+  };
+  EXPECT_THAT(chunks(0, 4), IsEmpty());
+  EXPECT_THAT(chunks(3, 4), ElementsAre(Pair(0, 1), Pair(1, 2), Pair(2, 3)));
+  EXPECT_THAT(chunks(10, 4),
+              ElementsAre(Pair(0, 3), Pair(3, 6), Pair(6, 9), Pair(9, 10)));
+  // Rounding up the chunk size can yield fewer chunks than allowed.
+  EXPECT_THAT(chunks(9, 4), ElementsAre(Pair(0, 3), Pair(3, 6), Pair(6, 9)));
+  EXPECT_THAT(chunks(7, 1), ElementsAre(Pair(0, 7)));
+  for (size_t numRows : {1u, 17u, 1000u, 12345u}) {
+    for (size_t maxNumChunks : {1u, 2u, 7u, 32u}) {
+      auto result = chunks(numRows, maxNumChunks);
+      EXPECT_LE(result.size(), maxNumChunks);
+      // The chunks are non-empty and cover `[0, numRows)` without gaps or
+      // overlaps.
+      size_t expectedBegin = 0;
+      for (auto [begin, end] : result) {
+        EXPECT_EQ(begin, expectedBegin);
+        EXPECT_LT(begin, end);
+        expectedBegin = end;
+      }
+      EXPECT_EQ(expectedBegin, numRows);
+    }
+  }
+  EXPECT_THROW(ad_utility::splitIntoChunks(10, 0), ad_utility::Exception);
+}
+
+// Test that `forEachChunkOnExecutor` calls its function exactly once for each
+// chunk, with the index and the bounds of that chunk.
+TEST(ParallelExecutor, forEachChunkOnExecutor) {
+  boost::asio::thread_pool pool{4};
+  auto chunks = ad_utility::splitIntoChunks(1000, 16);
+  std::vector<std::pair<size_t, size_t>> calls(::ranges::size(chunks));
+  ad_utility::forEachChunkOnExecutor(
+      pool.get_executor(), 4, chunks,
+      [&calls](size_t chunkIdx, size_t begin, size_t end) {
+        calls[chunkIdx] = {begin, end};
+      });
+  using Chunks = std::vector<std::pair<size_t, size_t>>;
+  EXPECT_EQ(calls, chunks | ::ranges::to<Chunks>());
+  pool.join();
 }

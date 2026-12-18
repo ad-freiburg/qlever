@@ -12,13 +12,9 @@
 
 #include "index/DeltaTriples.h"
 
-#include <absl/strings/str_cat.h>
-
 #include "Permutation.h"
 #include "backports/algorithm.h"
 #include "backports/filesystem.h"
-#include "engine/ExecuteUpdate.h"
-#include "engine/ExportQueryExecutionTrees.h"
 #include "index/ExportIds.h"
 #include "index/Index.h"
 #include "index/IndexImpl.h"
@@ -26,6 +22,7 @@
 #include "index/LocatedTriples.h"
 #include "index/TripleComponentConversions.h"
 #include "util/ChunkedForLoop.h"
+#include "util/FilesystemHelpers.h"
 #include "util/serializer/TripleSerializer.h"
 
 // ____________________________________________________________________________
@@ -137,7 +134,7 @@ nlohmann::json DeltaTriples::vacuum(
         auto cancellationHandle =
             std::make_shared<ad_utility::CancellationHandle<>>();
         // Erase located triples
-        for (auto permutation : Permutation::all<isInternal>()) {
+        for (auto permutation : index_.loadedPermutations<isInternal>()) {
           eraseTriplesInPermutation(permutation, triples, isInternal,
                                     cancellationHandle);
         }
@@ -203,9 +200,9 @@ void DeltaTriples::locateAndAddTriples(CancellationHandle cancellationHandle,
                                        ql::span<const IdTriple<0>> triples,
                                        bool insertOrDelete,
                                        ad_utility::timer::TimeTracer& tracer) {
-  constexpr const auto& allPermutations = Permutation::all<isInternal>();
   auto& lt = locatedTriples_->getLocatedTriples<isInternal>();
-  for (auto permutation : allPermutations) {
+  // The triples are only located in the permutations that are loaded.
+  for (auto permutation : index_.loadedPermutations<isInternal>()) {
     tracer.beginTrace(std::string{Permutation::toString(permutation)});
     tracer.beginTrace("locateTriples");
     auto& basePerm = index_.getPermutation(permutation);
@@ -582,7 +579,12 @@ DeltaTriples::DeltaTriples(const Index& index)
     : DeltaTriples(index.getImpl()) {}
 
 // ____________________________________________________________________________
-DeltaTriples::DeltaTriples(const IndexImpl& index) : index_{index} {}
+DeltaTriples::DeltaTriples(const IndexImpl& index)
+    : index_{index},
+      // The delta triples are part of the state of the index, not of a query,
+      // so they must not count toward the memory limit of the queries (which
+      // the allocator of the index typically is).
+      localVocab_{ad_utility::makeUnlimitedAllocator<Id>()} {}
 
 // ____________________________________________________________________________
 DeltaTriplesManager::DeltaTriplesManager(const IndexImpl& index)
@@ -740,13 +742,14 @@ void DeltaTriples::writeToDisk() const {
                }) |
            ql::views::join;
   };
-  ql::filesystem::path tempPath = filenameForPersisting_.value();
-  tempPath += ".tmp";
-  ad_utility::serializeIds(
-      tempPath, localVocab_,
-      std::array{toRange(triplesSetsNormal_.triplesDeleted_),
-                 toRange(triplesSetsNormal_.triplesInserted_)});
-  ql::filesystem::rename(tempPath, filenameForPersisting_.value());
+  qlever::util::writeFileAtomically(
+      filenameForPersisting_.value(),
+      [this, &toRange](const ql::filesystem::path& temporaryPath) {
+        ad_utility::serializeIds(
+            temporaryPath, localVocab_,
+            std::array{toRange(triplesSetsNormal_.triplesDeleted_),
+                       toRange(triplesSetsNormal_.triplesInserted_)});
+      });
 }
 
 // _____________________________________________________________________________
@@ -756,7 +759,8 @@ void DeltaTriples::readFromDisk() {
   }
   AD_CONTRACT_CHECK(localVocab_.empty());
   auto [vocab, idRanges] = ad_utility::deserializeIds(
-      filenameForPersisting_.value(), index_.getLocalVocabContext());
+      filenameForPersisting_.value(), index_.getLocalVocabContext(),
+      localVocab_.allocator());
   if (idRanges.empty()) {
     return;
   }
@@ -834,12 +838,13 @@ DeltaTriples::copyLocalVocab() const {
 #ifndef QLEVER_REDUCED_FEATURE_SET_FOR_CPP17
 // _____________________________________________________________________________
 void DeltaTriples::addFromSnapshotDiff(
-    const LocatedTriplesState& oldState, const LocatedTriplesState& newState,
+    const IndexImpl& oldIndex, const LocatedTriplesState& oldState,
+    const LocatedTriplesState& newState,
     const qlever::indexRebuilder::IndexRebuildMapping& idMapping,
     CancellationHandle cancellationHandle,
     ad_utility::timer::TimeTracer& tracer) {
   tracer.beginTrace("computeLocatedTriplesDiff");
-  auto difference = computeLocatedTriplesDiff(oldState, newState);
+  auto difference = computeLocatedTriplesDiff(oldIndex, oldState, newState);
   difference.remapIds([this, &idMapping](Id& id) {
     remapId(idMapping, id, localVocab_, index_);
   });
@@ -945,17 +950,23 @@ DeltaTriples::Triples& DeltaTriples::LocatedTriplesDiff::triples() {
 
 // _____________________________________________________________________________
 DeltaTriples::LocatedTriplesDiff DeltaTriples::computeLocatedTriplesDiff(
-    const LocatedTriplesState& oldState, const LocatedTriplesState& newState) {
-  auto computeDifference = [&oldState, &newState](
-                               auto isInternal, Permutation::Enum permutation) {
+    const IndexImpl& oldIndex, const LocatedTriplesState& oldState,
+    const LocatedTriplesState& newState) {
+  // The located triples are only maintained for the loaded permutations (see
+  // `locateAndAddTriples`).
+  static constexpr auto permutation = Permutation::PSO;
+  AD_CORRECTNESS_CHECK(oldIndex.hasPermutation(permutation),
+                       "The located triples of an index rebuild are read from "
+                       "the PSO permutation, which is not loaded");
+  auto computeDifference = [&oldState, &newState](auto isInternal) {
     return newState.getLocatedTriplesForPermutation<isInternal>(permutation)
         .computeDiff(
-            oldState.getLocatedTriplesForPermutation<isInternal>(permutation));
+            oldState.getLocatedTriplesForPermutation<isInternal>(permutation),
+            Permutation::toKeyOrder(permutation));
   };
-  auto [insertions, deletions] =
-      computeDifference(std::bool_constant<false>{}, Permutation::SPO);
+  auto [insertions, deletions] = computeDifference(std::bool_constant<false>{});
   auto [internalInsertions, internalDeletions] =
-      computeDifference(std::bool_constant<true>{}, Permutation::PSO);
+      computeDifference(std::bool_constant<true>{});
   return LocatedTriplesDiff{std::move(insertions), std::move(deletions),
                             std::move(internalInsertions),
                             std::move(internalDeletions)};

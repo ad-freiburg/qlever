@@ -5,14 +5,18 @@
 #ifndef QLEVER_OPERATIONTESTHELPERS_H
 #define QLEVER_OPERATIONTESTHELPERS_H
 
+#include <absl/functional/function_ref.h>
+
 #include <chrono>
 #include <initializer_list>
+#include <memory>
 #include <vector>
 
 #include "./AllocatorTestHelpers.h"
 #include "./GTestHelpers.h"
-#include "engine/Operation.h"
+#include "./IndexTestHelpers.h"
 #include "engine/QueryExecutionTree.h"
+#include "engine/operation/Operation.h"
 #include "util/ContainersWithAllocator.h"
 
 using namespace std::chrono_literals;
@@ -26,14 +30,44 @@ inline constexpr auto colIndices =
        const qlever::Allocator<ColumnIndex>& allocator = makeAllocator()) {
       return qlm::vector<ColumnIndex>{columns, allocator};
     };
+
+// Build the test index of the `config` twice, once with all six permutations
+// and once with only PSO and POS (see `TestIndexConfig::loadAllPermutations`),
+// create an operation for each of them via `makeOperation`, and expect that
+// both operations compute the same rows (in arbitrary order). Return these
+// rows, such that the caller can check that the test is not trivial. Use this
+// to test the fallbacks of operations that prefer other permutations.
+inline std::vector<std::vector<Id>> expectSameResultWithOnlyPsoAndPos(
+    TestIndexConfig config,
+    absl::FunctionRef<std::shared_ptr<Operation>(QueryExecutionContext*)>
+        makeOperation,
+    ad_utility::source_location loc = AD_CURRENT_SOURCE_LOC()) {
+  auto trace = generateLocationTrace(loc);
+  auto computeRows = [&makeOperation](QueryExecutionContext* qec) {
+    Result result = makeOperation(qec)->computeResultOnlyForTesting();
+    std::vector<std::vector<Id>> rows;
+    for (const auto& row : result.idTableView()) {
+      rows.emplace_back(row.begin(), row.end());
+    }
+    return rows;
+  };
+  // The patterns can only be built with all six permutations.
+  config.usePatterns = false;
+  config.loadAllPermutations = true;
+  auto expected = computeRows(getQec(config));
+  config.loadAllPermutations = false;
+  auto actual = computeRows(getQec(std::move(config)));
+  EXPECT_THAT(actual, ::testing::UnorderedElementsAreArray(expected));
+  return actual;
+}
 }  // namespace ad_utility::testing
 
 class StallForeverOperation : public Operation {
   qlm::vector<QueryExecutionTree*> getChildrenImpl() const override {
     return qlm::vector<QueryExecutionTree*>{allocator()};
   }
-  std::string getCacheKeyImpl() const override {
-    return "StallForeverOperation";
+  qlm::string getCacheKeyImpl() const override {
+    return qlm::string{"StallForeverOperation", allocator()};
   }
   std::string getDescriptor() const override {
     return "StallForeverOperationDescriptor";
@@ -46,7 +80,9 @@ class StallForeverOperation : public Operation {
   qlm::vector<ColumnIndex> resultSortedOn() const override {
     return qlm::vector<ColumnIndex>{allocator()};
   }
-  VariableToColumnMap computeVariableToColumnMap() const override { return {}; }
+  VariableToColumnMap computeVariableToColumnMap() const override {
+    return VariableToColumnMap{allocator()};
+  }
 
  public:
   using Operation::Operation;
@@ -76,7 +112,9 @@ class ShallowParentOperation : public Operation {
   explicit ShallowParentOperation(std::shared_ptr<QueryExecutionTree> child)
       : Operation{child->getRootOperation()->getExecutionContext()},
         child_{std::move(child)} {}
-  std::string getCacheKeyImpl() const override { return "ParentOperation"; }
+  qlm::string getCacheKeyImpl() const override {
+    return qlm::string{"ParentOperation", allocator()};
+  }
   std::string getDescriptor() const override {
     return "ParentOperationDescriptor";
   }
@@ -88,7 +126,9 @@ class ShallowParentOperation : public Operation {
   qlm::vector<ColumnIndex> resultSortedOn() const override {
     return qlm::vector<ColumnIndex>{allocator()};
   }
-  VariableToColumnMap computeVariableToColumnMap() const override { return {}; }
+  VariableToColumnMap computeVariableToColumnMap() const override {
+    return VariableToColumnMap{allocator()};
+  }
   qlm::vector<QueryExecutionTree*> getChildrenImpl() const override {
     return {{child_.get()}, allocator()};
   }
@@ -121,9 +161,9 @@ class AlwaysFailOperation : public Operation {
   qlm::vector<QueryExecutionTree*> getChildrenImpl() const override {
     return qlm::vector<QueryExecutionTree*>{allocator()};
   }
-  std::string getCacheKeyImpl() const override {
+  qlm::string getCacheKeyImpl() const override {
     // Because this operation always fails, it should never be cached.
-    return "AlwaysFailOperationCacheKey";
+    return qlm::string{"AlwaysFailOperationCacheKey", allocator()};
   }
   std::string getDescriptor() const override {
     return "AlwaysFailOperationDescriptor";
@@ -137,12 +177,12 @@ class AlwaysFailOperation : public Operation {
     return {{0}, allocator()};
   }
   VariableToColumnMap computeVariableToColumnMap() const override {
-    if (!variable_.has_value()) {
-      return {};
+    VariableToColumnMap map{allocator()};
+    if (variable_.has_value()) {
+      map[variable_.value()] = ColumnIndexAndTypeInfo{
+          0, ColumnIndexAndTypeInfo::UndefStatus::AlwaysDefined};
     }
-    return {{variable_.value(),
-             ColumnIndexAndTypeInfo{
-                 0, ColumnIndexAndTypeInfo::UndefStatus::AlwaysDefined}}};
+    return map;
   }
 
  public:
@@ -176,7 +216,7 @@ class CustomGeneratorOperation : public Operation {
   qlm::vector<QueryExecutionTree*> getChildrenImpl() const override {
     return qlm::vector<QueryExecutionTree*>{allocator()};
   }
-  std::string getCacheKeyImpl() const override { AD_FAIL(); }
+  qlm::string getCacheKeyImpl() const override { AD_FAIL(); }
   std::string getDescriptor() const override {
     return "CustomGeneratorOperationDescriptor";
   }
@@ -188,7 +228,9 @@ class CustomGeneratorOperation : public Operation {
   qlm::vector<ColumnIndex> resultSortedOn() const override {
     return qlm::vector<ColumnIndex>{allocator()};
   }
-  VariableToColumnMap computeVariableToColumnMap() const override { return {}; }
+  VariableToColumnMap computeVariableToColumnMap() const override {
+    return VariableToColumnMap{allocator()};
+  }
 
  public:
   CustomGeneratorOperation(QueryExecutionContext* context,

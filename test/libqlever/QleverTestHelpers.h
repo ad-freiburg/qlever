@@ -38,6 +38,7 @@
 #include "util/CancellationHandle.h"
 #include "util/Exception.h"
 #include "util/File.h"
+#include "util/FilesystemHelpers.h"
 #include "util/SourceLocation.h"
 
 namespace ad_utility::testing {
@@ -59,7 +60,8 @@ inline UpdateMetadata applyUpdateToEngine(qlever::Qlever& engine,
                                           const std::string& update) {
   ad_utility::BlankNodeManager blankNodeManager;
   auto parsedUpdates = SparqlParser::parseUpdate(
-      &blankNodeManager, ad_utility::testing::encodedIriManager(), update);
+      &blankNodeManager, ad_utility::testing::encodedIriManager(),
+      engine.allocator(), update);
   AD_CORRECTNESS_CHECK(parsedUpdates.size() == 1);
   auto plannedUpdate =
       engine.planQuery(engine.bindParsedQuery(std::move(parsedUpdates[0])));
@@ -73,7 +75,9 @@ inline UpdateMetadata applyUpdateToEngine(qlever::Qlever& engine,
 
 // Write `turtleContents` to a turtle file, build an index from it, and return
 // the corresponding `IndexBuilderConfig`. If a vocabulary `type` is given, it
-// is used for the index, otherwise the default one.
+// is used for the index, otherwise the default one. The IRIs with one of the
+// `prefixesForIdEncodedIris` are encoded directly in an `Id` (see
+// `IndexBuilderConfig::prefixesForIdEncodedIris_`).
 //
 // The base name of both the turtle file and the index is derived from the name
 // of the currently running test and the optional `suffix`, so that concurrently
@@ -95,7 +99,8 @@ inline UpdateMetadata applyUpdateToEngine(qlever::Qlever& engine,
 inline qlever::IndexBuilderConfig buildTestIndex(
     std::string_view turtleContents,
     std::optional<ad_utility::VocabularyType> type = std::nullopt,
-    std::string_view suffix = "") {
+    std::string_view suffix = "",
+    std::vector<std::string> prefixesForIdEncodedIris = {}) {
   std::string basename = absl::StrCat(gtestCurrentTestName(), suffix);
   ql::ranges::for_each(IndexImpl::allIndexFiles(basename),
                        [](const auto& f) { ad_utility::deleteFile(f); });
@@ -111,6 +116,7 @@ inline qlever::IndexBuilderConfig buildTestIndex(
   if (type.has_value()) {
     config.vocabType_ = type.value();
   }
+  config.prefixesForIdEncodedIris_ = std::move(prefixesForIdEncodedIris);
   qlever::Qlever::buildIndex(config);
   return config;
 }
@@ -119,8 +125,10 @@ inline qlever::IndexBuilderConfig buildTestIndex(
 inline qlever::EngineConfig buildTestEngineConfig(
     std::string_view turtleContents,
     std::optional<ad_utility::VocabularyType> type = std::nullopt,
-    std::string_view suffix = "") {
-  return qlever::EngineConfig{buildTestIndex(turtleContents, type, suffix)};
+    std::string_view suffix = "",
+    std::vector<std::string> prefixesForIdEncodedIris = {}) {
+  return qlever::EngineConfig{buildTestIndex(
+      turtleContents, type, suffix, std::move(prefixesForIdEncodedIris))};
 }
 
 // Return the decompressed `compressedBlob` (see
@@ -153,8 +161,7 @@ inline void writeTestBlobFile(const std::string& filename) {
   source.queryAndPinResultWithName("blobPin",
                                    "SELECT ?s ?o WHERE { ?s <p> ?o }");
   auto compressedBlob = source.serializeVocabAndNamedCacheToCompressedBlob();
-  ad_utility::File file{filename, "w"};
-  file.write(compressedBlob.data(), compressedBlob.size());
+  qlever::util::writeFileAtomically(filename, compressedBlob);
 }
 
 // The query for the result pinned in the blob of `writeTestBlobFile`, and its

@@ -8,6 +8,11 @@ add_subdirectory(http)
 add_library(stringUtils StringUtils.cpp)
 qlever_target_link_libraries(stringUtils)
 
+# Parsing and resolving of IRI references (RFC 3986 and RFC 3987). This is
+# needed by `rdfTypes`, so it must not be part of `qlever_util`.
+add_library(parsedIri ParsedIri.cpp)
+qlever_target_link_libraries(parsedIri stringUtils)
+
 # The error handling for the ANTLR-generated parsers. This has to be separate
 # from `qlever_util`, because `rdfTypes` (which `qlever_util` depends on) needs
 # it, and a single library would therefore be a cyclic dependency.
@@ -16,7 +21,7 @@ qlever_target_link_libraries(antlrErrorHandling stringUtils antlr4_umbrella)
 
 # The general-purpose utilities. Everything in here may depend on `rdfTypes`,
 # so nothing that `rdfTypes` itself needs must be added to this library.
-add_library(qlever_util GlobalExecutor.cpp BinaryDiffApplier.cpp RegexSet.cpp ParseableDuration.cpp UnitOfMeasurement.cpp Date.cpp DateYearDuration.cpp Duration.cpp CancellationHandle.cpp LazyJsonParser.cpp BlankNodeManager.cpp IoUringManager.cpp FilesystemHelpers.cpp QueryEventLog.cpp ResourceMonitor.cpp KernelBugWorkaround.cpp)
+add_library(qlever_util GlobalExecutor.cpp FairShareExecutor.cpp BinaryDiffApplier.cpp RegexSet.cpp ParseableDuration.cpp UnitOfMeasurement.cpp Date.cpp DateYearDuration.cpp Duration.cpp CancellationHandle.cpp LazyJsonParser.cpp BlankNodeManager.cpp IoUringManager.cpp FilesystemHelpers.cpp QueryEventLog.cpp ResourceMonitor.cpp KernelBugWorkaround.cpp)
 qlever_target_link_libraries(qlever_util antlrErrorHandling s2 pb_util pb_util_geo pb_util_json rdfTypes antlr4_umbrella)
 
 add_subdirectory(metrics)

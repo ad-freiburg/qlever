@@ -9,8 +9,6 @@
 
 #include "index/vocabulary/PolymorphicVocabulary.h"
 
-#include "engine/CallFixedSize.h"
-
 // _____________________________________________________________________________
 void PolymorphicVocabulary::open(const std::string& filename) {
   std::visit([&filename](auto& vocab) { vocab.open(filename); }, vocab_);
@@ -122,8 +120,8 @@ FileSuffixes PolymorphicVocabulary::fileSuffixes(VocabularyType type) {
     AD_CASE(OnDiskCompressedGeoSplit);
     AD_CASE(InMemoryUncompressedWithHoles);
     AD_CASE(InMemoryCompressedWithHoles);
-    default:
-      AD_FAIL();
+    default:      // LCOV_EXCL_LINE
+      AD_FAIL();  // LCOV_EXCL_LINE
   }
 }
 

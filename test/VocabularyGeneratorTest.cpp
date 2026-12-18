@@ -9,7 +9,6 @@
 #include <array>
 #include <cstdlib>
 #include <ctime>
-#include <fstream>
 #include <functional>
 #include <iostream>
 #include <memory>
@@ -29,6 +28,7 @@
 #include "index/vocabulary/VocabularyInternalExternal.h"
 #include "util/Algorithm.h"
 #include "util/GTestHelpers.h"
+#include "util/TestException.h"
 
 using namespace ad_utility::vocabulary_merger;
 using namespace vocabularyMergerTestHelpers;
@@ -167,24 +167,6 @@ class MergeVocabularyTest : public ::testing::Test {
     // Delete the test files (to debug a test failure, comment this out).
     ql::error_code errorCode;
     ql::filesystem::remove_all(basePath_, errorCode);
-  }
-
-  // read all bytes from a file (e.g. to check equality of small test files)
-  static std::pair<bool, std::vector<char>> readAllBytes(
-      const std::string& filename) {
-    using std::ifstream;
-    ifstream ifs(filename, std::ios::binary | std::ios::ate);
-    if (!ifs.is_open()) {
-      return std::make_pair(false, std::vector<char>());
-    }
-    ifstream::pos_type pos = ifs.tellg();
-
-    std::vector<char> result(pos);
-
-    ifs.seekg(0, std::ios::beg);
-    ifs.read(&result[0], pos);
-
-    return std::make_pair(true, result);
   }
 };
 
@@ -484,7 +466,7 @@ TEST(MergeVocabulary, exceptionFromWritingThreadIsPropagated) {
   size_t numCalls = 0;
   auto wordCallback = [&numCalls](std::string_view, bool) -> uint64_t {
     ++numCalls;
-    throw std::runtime_error{"The vocabulary could not be written"};
+    throw TestException{"The vocabulary could not be written"};
   };
   // A block writer with small blocks, so that the words form several blocks.
   class SmallBlockWriter
@@ -499,7 +481,7 @@ TEST(MergeVocabulary, exceptionFromWritingThreadIsPropagated) {
   AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
       mergeVocabulary(partialVocabBasename, filenames.numPartialVocabularies_,
                       std::less{}, writer, 1_GB),
-      ::testing::HasSubstr("could not be written"), std::runtime_error);
+      ::testing::HasSubstr("could not be written"), TestException);
   // The first word of the first block threw, and the second block was skipped.
   EXPECT_EQ(numCalls, 1u);
 }

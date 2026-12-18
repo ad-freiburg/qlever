@@ -11,6 +11,7 @@
 #define QLEVER_SRC_ENGINE_IDTABLE_SPLITLAYOUT_IDCOLUMNITERATOR_H
 
 #include "backports/concepts.h"
+#include "backports/shift.h"
 #include "backports/three_way_comparison.h"
 #include "engine/idTable/splitLayout/IdRef.h"
 
@@ -66,6 +67,14 @@ class BasicIdColumnIterator {
   /*implicit*/ BasicIdColumnIterator(
       const BasicIdColumnIterator<false>& other)  // NOSONAR, intended
       : payload_{other.payload_}, datatype_{other.datatype_} {}
+
+  // `ql::shift_left` for a split column: its payloads and its datatypes are
+  // shifted on their own, each with one `memmove`.
+  BasicIdColumnIterator shiftLeft(BasicIdColumnIterator last,
+                                  difference_type n) const {
+    return {ql::shift_left(payload_, last.payload_, n),
+            ql::shift_left(datatype_, last.datatype_, n)};
+  }
 
   reference_restricted operator*() const { return {payload_, datatype_}; }
   reference_restricted operator[](difference_type n) const {
@@ -124,21 +133,27 @@ class BasicIdColumnIterator {
 
   // Compares only `payload_`: both pointers always advance together, so equal
   // payload pointers imply equal datatype pointers (see the check below).
-  auto compareThreeWay(const BasicIdColumnIterator& rhs) const {
-    AD_EXPENSIVE_CHECK(ql::compareThreeWay(payload_, rhs.payload_) ==
-                       ql::compareThreeWay(datatype_, rhs.datatype_));
-    return ql::compareThreeWay(payload_, rhs.payload_);
+  static auto compareThreeWay(const BasicIdColumnIterator& a,
+                              const BasicIdColumnIterator& b) {
+    AD_EXPENSIVE_CHECK(ql::compareThreeWay(a.payload_, b.payload_) ==
+                       ql::compareThreeWay(a.datatype_, b.datatype_));
+    return ql::compareThreeWay(a.payload_, b.payload_);
   }
-  QL_DEFINE_CUSTOM_THREEWAY_OPERATOR_LOCAL(BasicIdColumnIterator)
+  // The operators of this macro (`<=>`, or `<`, `<=`, `>`, `>=` in C++17) and
+  // `==` and `!=` below are hidden friends, not members, so that a mutable and
+  // a const iterator can be compared in both orders also in C++17.
+  QL_DEFINE_CUSTOM_THREEWAY_OPERATOR(BasicIdColumnIterator)
 
   // Compares only `payload_`, see `compareThreeWay`.
-  bool operator==(const BasicIdColumnIterator& rhs) const {
-    AD_EXPENSIVE_CHECK(payload_ != rhs.payload_ || datatype_ == rhs.datatype_);
-    return payload_ == rhs.payload_;
+  friend bool operator==(const BasicIdColumnIterator& a,
+                         const BasicIdColumnIterator& b) {
+    AD_EXPENSIVE_CHECK(a.payload_ != b.payload_ || a.datatype_ == b.datatype_);
+    return a.payload_ == b.payload_;
   }
 #ifdef QLEVER_CPP_17
-  bool operator!=(const BasicIdColumnIterator& rhs) const {
-    return !(*this == rhs);
+  friend bool operator!=(const BasicIdColumnIterator& a,
+                         const BasicIdColumnIterator& b) {
+    return !(a == b);
   }
 #endif
 };

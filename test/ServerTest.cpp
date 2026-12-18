@@ -223,7 +223,8 @@ TEST(ServerTest, createResponseMetadata) {
   DeltaTriples deltaTriples{index};
   const std::string update = "INSERT DATA { <b> <c> <d> }";
   ad_utility::BlankNodeManager bnm;
-  auto pqs = SparqlParser::parseUpdate(&bnm, encodedIriManager(), update);
+  auto pqs = SparqlParser::parseUpdate(&bnm, encodedIriManager(),
+                                       makeAllocator(), update);
   EXPECT_THAT(pqs, testing::SizeIs(1));
   ParsedQuery pq = std::move(pqs[0]);
   QueryPlanner qp(qec, handle);
@@ -269,6 +270,38 @@ TEST(ServerTest, createResponseMetadata) {
                   "SPARQL 1.1 Update for QLever is experimental."}));
   EXPECT_THAT(metadata["delta-triples"], testing::Eq(deltaTriplesJson));
   EXPECT_THAT(metadata["located-triples"], testing::Eq(locatedTriplesJson));
+
+  // For an index with only the PSO and POS permutations, the located triples
+  // are only reported for these two permutations.
+  {
+    ad_utility::testing::TestIndexConfig config{"<a> <b> <c>"};
+    config.loadAllPermutations = false;
+    config.usePatterns = false;
+    QueryExecutionContext* qec = ad_utility::testing::getQec(config);
+    const Index& index = qec->getIndex();
+    DeltaTriples deltaTriples{index};
+    auto pqs = SparqlParser::parseUpdate(&bnm, encodedIriManager(),
+                                         makeAllocator(), update);
+    ASSERT_THAT(pqs, testing::SizeIs(1));
+    ParsedQuery pq = std::move(pqs[0]);
+    QueryPlanner qp(qec, handle);
+    auto qet = qp.createExecutionTree(pq);
+    const qlever::PlannedQuery plannedQuery{std::move(pq), std::move(qet),
+                                            *qec};
+    DeltaTriplesCount countBefore = deltaTriples.getCounts();
+    UpdateMetadata updateMetadata = ExecuteUpdate::executeUpdate(
+        index, plannedQuery.parsedQuery(), plannedQuery.queryExecutionTree(),
+        deltaTriples, handle);
+    updateMetadata.countBefore_ = countBefore;
+    updateMetadata.countAfter_ = deltaTriples.getCounts();
+    json metadata = Server::createResponseMetadataForUpdate(
+        *deltaTriples.getLocatedTriplesSharedStateReference(), plannedQuery,
+        updateMetadata, tracer2);
+    json locatedTriplesJson{
+        {"PSO", {{"blocks-affected", 1}, {"blocks-total", 1}}},
+        {"POS", {{"blocks-affected", 1}, {"blocks-total", 1}}}};
+    EXPECT_THAT(metadata["located-triples"], testing::Eq(locatedTriplesJson));
+  }
 }
 
 // _____________________________________________________________________________
@@ -803,6 +836,34 @@ TEST(ServerTest, handleHttpRequest) {
       responseBodyToString(std::move(response.body())),
       testing::HasSubstr("User submitted timeout was higher than what is "
                          "currently allowed by this instance (30s)"));
+
+  // A `timeout` that is not strictly positive is rejected before the query
+  // runs, with and without a valid access token: `HttpError` -> bad_request.
+  for (std::string_view timeout : {"0s", "-1s", "-9000000000000000ms"}) {
+    for (std::string_view token : {"", "&access-token=accessToken"}) {
+      response = server.handleHttpRequest(
+          makePostRequest(absl::StrCat("/?timeout=", timeout, token),
+                          "application/sparql-query", "ASK { ?s ?p ?o }"));
+      EXPECT_THAT(response, StatusIs(http::status::bad_request));
+      EXPECT_THAT(
+          responseBodyToString(std::move(response.body())),
+          testing::HasSubstr(absl::StrCat("User submitted timeout '", timeout,
+                                          "' must be strictly positive")));
+    }
+  }
+
+  // A `timeout` that cannot be parsed or that overflows the time limit in
+  // milliseconds is rejected likewise: `HttpError` -> bad_request.
+  for (std::string_view timeout :
+       {"abc", "9300000000000000s", "-9300000000000000s"}) {
+    response = server.handleHttpRequest(
+        makePostRequest(absl::StrCat("/?timeout=", timeout),
+                        "application/sparql-query", "ASK { ?s ?p ?o }"));
+    EXPECT_THAT(response, StatusIs(http::status::bad_request));
+    EXPECT_THAT(responseBodyToString(std::move(response.body())),
+                testing::HasSubstr(absl::StrCat("Failed to convert string '",
+                                                timeout, "' to duration")));
+  }
 }
 
 // _____________________________________________________________________________

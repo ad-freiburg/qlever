@@ -13,16 +13,20 @@
 
 #include "./util/ColumnStrippingTestHelpers.h"
 #include "./util/IdTableHelpers.h"
+#include "./util/LocalVocabTestHelpers.h"
 #include "./util/RuntimeParametersTestHelpers.h"
-#include "engine/Sort.h"
-#include "engine/StripColumns.h"
+#include "engine/SortHelpers.h"
 #include "engine/ValuesForTesting.h"
+#include "engine/operation/Sort.h"
+#include "engine/operation/StripColumns.h"
 #include "global/RuntimeParameters.h"
 #include "global/ValueIdComparators.h"
 #include "index/IdTableUtils.h"
 #include "util/IndexTestHelpers.h"
 #include "util/OperationTestHelpers.h"
 #include "util/Tie.h"
+
+using ad_utility::testing::makeLocalVocab;
 
 using namespace std::string_literals;
 using ad_utility::source_location;
@@ -236,6 +240,19 @@ TEST(Sort, SimpleMemberFunctions) {
   }
 }
 
+// Test that `sortHelpers::makeSortCacheKey` yields the cache key of a `Sort`.
+TEST(Sort, makeSortCacheKey) {
+  using qlever::sortHelpers::makeSortCacheKey;
+  auto alloc = ad_utility::testing::makeAllocator();
+  EXPECT_EQ(makeSortCacheKey(std::vector<ColumnIndex>{2, 0}, "subtree", alloc),
+            "SORT(internal) on columns:asc(2) asc(0) \nsubtree");
+
+  Sort s = makeSort(makeIdTableFromVector({{0, 1}, {0, 2}}), {1, 0});
+  EXPECT_EQ(s.getCacheKey(),
+            makeSortCacheKey(std::vector<ColumnIndex>{1, 0},
+                             s.getChildren().at(0)->getCacheKey(), alloc));
+}
+
 // _____________________________________________________________________________
 TEST(Sort, checkSortedCloneIsProperlyHandled) {
   {
@@ -343,7 +360,7 @@ TEST(Sort, cloneKeepsHiddenVariablesHidden) {
 
 // Test external sorting with lazy input (multiple IdTable blocks). The test
 // uses 4 blocks where block 3 exceeds the threshold, so block 4 exercises the
-// "remaining blocks" loop in `computeResultExternal`.
+// "remaining blocks" loop in `SortContext::sortExternally`.
 TEST(Sort, externalSortLazyInput) {
   // The inputs of this test are so small that the memory limit of the external
   // sorter would report false positives.
@@ -421,7 +438,7 @@ TEST(Sort, externalSortMaterializedInput) {
                                                Variable{"?2"}};
   auto subtree = ad_utility::makeExecutionTree<ValuesForTesting>(
       qec, std::move(inputTable), vars, false, std::vector<ColumnIndex>{},
-      LocalVocab{}, std::nullopt, true);
+      makeLocalVocab(), std::nullopt, true);
 
   // Create the `Sort` operation and get the result.
   Sort externalSort{qec, subtree, colIndices({0, 1, 2})};
@@ -517,7 +534,7 @@ TEST(Sort, inMemorySortMaterializedInput) {
                                                Variable{"?2"}};
   auto subtree = ad_utility::makeExecutionTree<ValuesForTesting>(
       qec, std::move(inputTable), vars, false, std::vector<ColumnIndex>{},
-      LocalVocab{}, std::nullopt, true);
+      makeLocalVocab(), std::nullopt, true);
 
   // Create the `Sort` operation and get the result.
   Sort inMemorySort{qec, subtree, colIndices({0, 1, 2})};

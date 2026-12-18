@@ -3,9 +3,12 @@
 // Author: Johannes Kalmbach(joka921) <johannes.kalmbach@gmail.com>
 //
 
+#include <absl/hash/hash.h>
 #include <gmock/gmock.h>
 
+#include "./util/GTestHelpers.h"
 #include "./util/IdTestHelpers.h"
+#include "./util/LocalVocabTestHelpers.h"
 #include "./util/ParsedQueryTestHelpers.h"
 #include "./util/TripleComponentTestHelpers.h"
 #include "global/Id.h"
@@ -89,6 +92,26 @@ TEST(TripleComponent, setAndGetId) {
   ASSERT_EQ(tc.getId(), id);
   const TripleComponent tcConst = std::move(tc);
   ASSERT_EQ(tcConst.getId(), id);
+}
+
+// Test that a `TripleComponent` constructed from a `BlankNode` holds it, and
+// that `BlankNode::fromSparql` rejects an invalid complete form.
+TEST(TripleComponent, setAndGetBlankNode) {
+  // A blank node is its own alternative, it is neither a string nor an IRI.
+  TripleComponent tc{blankNode("_:u_42_b0")};
+  ASSERT_TRUE(tc.isBlankNode());
+  ASSERT_FALSE(tc.isString());
+  ASSERT_FALSE(tc.isIri());
+  EXPECT_EQ(tc.getBlankNode().toSparql(), "_:u_42_b0");
+  EXPECT_EQ(tc, blankNode("_:u_42_b0"));
+  EXPECT_NE(tc, blankNode("_:u_42_b1"));
+  EXPECT_NE(tc, TripleComponent{"u_42_b0"});
+  EXPECT_EQ(absl::HashOf(tc), absl::HashOf(TripleComponent{tc}));
+
+  // The complete form must start with `_:g_` or `_:u_`.
+  EXPECT_ANY_THROW(blankNode("u_42_b0"));
+  EXPECT_ANY_THROW(blankNode("_:b0"));
+  EXPECT_ANY_THROW(blankNode("<x>"));
 }
 
 // Test that a `TripleComponent` constructed from a `LiteralOrIri` holds the
@@ -181,6 +204,44 @@ TEST(TripleComponent, toRdfLiteral) {
   EXPECT_THAT(result, ::testing::HasSubstr("encodedId: "));
 }
 
+// Test that `toCacheKey` returns different strings for different values, in
+// particular, for numbers that `toRdfLiteral` or `toString` write in the same
+// way.
+TEST(TripleComponent, toCacheKey) {
+  // A string, a literal, an IRI and a variable are returned as they are.
+  EXPECT_EQ(toCacheKey(TripleComponent{"plainString"s}), "plainString");
+  EXPECT_EQ(
+      toCacheKey(TripleComponent{lit("\"aTypedLiteral\"", "^^<someType>")}),
+      "\"aTypedLiteral\"^^<someType>");
+  EXPECT_EQ(toCacheKey(TripleComponent{iri("<x>")}), "<x>");
+  EXPECT_EQ(toCacheKey(TripleComponent{Variable{"?x"}}), "?x");
+
+  // An integer and an undefined value are returned in readable form.
+  EXPECT_EQ(toCacheKey(TripleComponent{42}), "42");
+  EXPECT_EQ(toCacheKey(TripleComponent{TripleComponent::UNDEF{}}), "UNDEF");
+
+  // Every other value is returned as the bits of its `Id`.
+  EXPECT_EQ(toCacheKey(TripleComponent{true}),
+            absl::StrCat("#valueId ", Id::makeFromBool(true).getBits(), "#"));
+
+  // The integer `1` and the double `1.0` are different.
+  EXPECT_NE(toCacheKey(TripleComponent{1}), toCacheKey(TripleComponent{1.0}));
+
+  // Two doubles that agree in the first 13 significant digits are different.
+  EXPECT_NE(toCacheKey(TripleComponent{0.1234567890123}),
+            toCacheKey(TripleComponent{0.1234567890123456}));
+
+  // Two points with different `Id`s that agree in the first six decimal places
+  // are different.
+  GeoPoint point1{1.0000001, 1.0000001};
+  GeoPoint point2{1.0000004, 1.0000004};
+  EXPECT_NE(Id::makeFromGeoPoint(point1), Id::makeFromGeoPoint(point2));
+  EXPECT_EQ(TripleComponent{point1}.toString(),
+            TripleComponent{point2}.toString());
+  EXPECT_NE(toCacheKey(TripleComponent{point1}),
+            toCacheKey(TripleComponent{point2}));
+}
+
 // _____________________________________________________________________________
 TEST(TripleComponent, toRdfLiteralView) {
   // For all `TripleComponent`s that store their string representation, the view
@@ -194,6 +255,7 @@ TEST(TripleComponent, toRdfLiteralView) {
   expectSameAsToRdfLiteral(TripleComponent{"plainString"});
   expectSameAsToRdfLiteral(iri("<someIri>"));
   expectSameAsToRdfLiteral(TripleComponent{Variable{"?alpha"}});
+  expectSameAsToRdfLiteral(blankNode("_:g_3_0"));
 
   // The view points into the `TripleComponent`, it is not a copy.
   TripleComponent iriComponent = iri("<someIri>");
@@ -242,6 +304,8 @@ TEST(TripleComponent, toValueIdIfNotString) {
   ASSERT_FALSE(toValueIdIfNotString(tc, encodedIriManager()).has_value());
   tc = lit("\"a\"");
   ASSERT_FALSE(toValueIdIfNotString(tc, encodedIriManager()).has_value());
+  tc = blankNode("_:u_3_b");
+  ASSERT_FALSE(toValueIdIfNotString(tc, encodedIriManager()).has_value());
 
   tc = Variable{"?x"};
   // Note: we cannot simply write `ASSERT_THROW(toValueIdIfNotString(tc),
@@ -276,7 +340,7 @@ TEST(TripleComponent, toValueId) {
   ASSERT_EQ(toValueId(tc, index).value(),
             getId(std::string{HAS_PATTERN_PREDICATE}));
 
-  auto lv = LocalVocab();
+  auto lv = ad_utility::testing::makeLocalVocab();
   auto expectLocalVocab = [&lv, &index](TripleComponent tc, size_t pos) {
     auto id = toValueId(std::move(tc), index, lv);
     ASSERT_TRUE(id.getDatatype() == Datatype::LocalVocabIndex);
@@ -339,6 +403,11 @@ TEST(TripleComponent, toValueIdOrBounds) {
   expectBounds(iri("<k>"), bounds(5, 5));
   expectBounds(iri("<xx>"), bounds(6, 6));
   expectBounds(iri("<yy>"), bounds(7, 7));
+
+  // Blank nodes from an RDF parser have to be resolved with a
+  // `BlankNodeAdder` first.
+  EXPECT_ANY_THROW([[maybe_unused]] auto x =
+                       toValueIdOrBounds(blankNode("_:u_3_b"), index));
 }
 
 TEST(TripleComponent, settingVariablesAsStringsIsIllegal) {
@@ -394,6 +463,7 @@ TEST(TripleComponent, toString) {
   EXPECT_THAT(Variable("?x"), match("?x"));
   EXPECT_THAT(Tc::Literal::literalWithoutQuotes("hallo"), match("\"hallo\""));
   EXPECT_THAT(Tc::Iri::fromIrirefWithoutBrackets("blim"), match("<blim>"));
+  EXPECT_THAT(blankNode("_:g_1_0"), match("_:g_1_0"));
   EXPECT_THAT(DateYearOrDuration(Date(2000, 1, 1)), match("DATE: 2000-01-01"));
   EXPECT_THAT(true, match("true"));
   EXPECT_THAT(false, match("false"));
@@ -434,4 +504,106 @@ TEST(TripleComponent, toIdOrLocalVocabEntry) {
   expectEntry(LiteralOrIri{Iri::fromIriref("<http://example.org/5a>")});
   expectEntry(
       LiteralOrIri{Literal::literalWithoutQuotes("<http://example.org/69>")});
+}
+
+// Test the construction, access, copy, move, equality, hashing and string
+// output of a `TripleComponent` that holds a nested triple term.
+TEST(TripleComponent, recursiveTripleTerm) {
+  auto makeTerm = [](int64_t value) -> TripleComponent {
+    return TripleComponent::TripleTerm{
+        iri("<s>"), iri("<p>"),
+        TripleComponent::TripleTerm{iri("<inner>"), iri("<q>"), value}};
+  };
+  // The components of the nested term are accessible.
+  auto term = makeTerm(42);
+  ASSERT_TRUE(term.isTripleTerm());
+  const auto& outer = term.getTripleTerm();
+  EXPECT_EQ(outer.subject(), iri("<s>"));
+  EXPECT_EQ(outer.predicate(), iri("<p>"));
+  ASSERT_TRUE(outer.object().isTripleTerm());
+  EXPECT_EQ(outer.object().getTripleTerm().object(), int64_t{42});
+
+  // Copies and moves keep the contents, equality and hashing compare the
+  // contents and not the allocation.
+  auto copy = term;
+  auto moved = std::move(term);
+  term = false;
+  EXPECT_EQ(copy, moved);
+  auto independentlyAllocated = makeTerm(42);
+  EXPECT_EQ(copy, independentlyAllocated);
+  EXPECT_NE(copy, makeTerm(43));
+  EXPECT_EQ(absl::Hash<TripleComponent>{}(copy),
+            absl::Hash<TripleComponent>{}(independentlyAllocated));
+
+  // Overwriting one holder leaves the other intact, the string output is the
+  // Turtle syntax, and a triple term is not a number.
+  copy = true;
+  EXPECT_EQ(moved, independentlyAllocated);
+  EXPECT_EQ(moved.toString(), "<<( <s> <p> <<( <inner> <q> 42 )>> )>>");
+  EXPECT_FALSE(moved.getNumber().has_value());
+
+  // Assignment of a `TripleComponent` that holds a triple term.
+  TripleComponent assigned;
+  assigned = moved;
+  EXPECT_EQ(assigned, moved);
+  assigned = makeTerm(43);
+  EXPECT_EQ(assigned, makeTerm(43));
+}
+
+// Test that moved-from `ParsedTripleTerm`s compare equal to each other and
+// unequal to valid terms, and that they can be assigned again.
+TEST(TripleComponent, tripleTermEqualityAfterMove) {
+  using Term = TripleComponent::TripleTerm;
+  Term first{iri("<s>"), iri("<p>"), iri("<o>")};
+  Term second{iri("<s>"), iri("<p>"), iri("<o>")};
+  // Two moved-from terms are equal, a moved-from and a valid term are not.
+  auto valid = std::move(first);
+  auto otherValid = std::move(second);
+  EXPECT_EQ(first, second);
+  EXPECT_NE(first, valid);
+  EXPECT_NE(valid, first);
+  EXPECT_NE(second, otherValid);
+  EXPECT_EQ(valid, otherValid);
+
+  // A moved-from term can be assigned again, and moving from it again works.
+  first = valid;
+  EXPECT_EQ(first, valid);
+  EXPECT_NE(first, second);
+  second = std::move(first);
+  EXPECT_EQ(second, valid);
+  EXPECT_NE(first, second);
+}
+
+// Test that every conversion of a triple term to an `Id` or to RDF output
+// throws.
+TEST(TripleComponent, tripleTermConversionsAreUnsupported) {
+  TripleComponent term =
+      TripleComponent::TripleTerm{iri("<s>"), iri("<p>"), lit("object")};
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      (void)toValueIdIfNotString(term, encodedIriManager()),
+      ::testing::HasSubstr(
+          "Converting parsed triple terms to IDs is not supported"));
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      (void)toRdfLiteral(term),
+      ::testing::HasSubstr(
+          "Converting parsed triple terms to RDF output is not yet supported"));
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      (void)toRdfLiteralView(term),
+      ::testing::HasSubstr(
+          "Converting parsed triple terms to RDF output is not yet supported"));
+  auto qec = getQec("<s> <p> <o> .");
+  const auto& index = qec->getIndex();
+  LocalVocab localVocab{qec->getAllocator()};
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      (void)toValueId(term, index),
+      ::testing::HasSubstr(
+          "Converting parsed triple terms to IDs is not supported"));
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      (void)toValueIdOrBounds(term, index),
+      ::testing::HasSubstr(
+          "Converting parsed triple terms to IDs is not supported"));
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      (void)toValueId(std::move(term), index, localVocab),
+      ::testing::HasSubstr(
+          "Converting parsed triple terms to IDs is not supported"));
 }

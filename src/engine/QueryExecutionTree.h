@@ -13,13 +13,14 @@
 #include <vector>
 
 #include "backports/span.h"
-#include "engine/Operation.h"
 #include "engine/QueryExecutionContext.h"
+#include "engine/operation/Operation.h"
 #include "parser/ParsedQuery.h"
 #include "parser/data/Types.h"
 #include "util/AllocateShared.h"
 #include "util/ContainersWithAllocator.h"
 #include "util/HashSet.h"
+#include "util/StringWithAllocator.h"
 
 // Strongly typed enum for controlling whether stripped variables are explicitly
 // stored as stripped in this class, or completely hidden. (this is used to
@@ -34,7 +35,7 @@ class QueryExecutionTree {
   QueryExecutionTree(QueryExecutionContext* qec,
                      std::shared_ptr<Operation> operation);
 
-  std::string getCacheKey() const;
+  const qlm::string& getCacheKey() const;
 
   const QueryExecutionContext* getQec() const { return qec_; }
 
@@ -117,11 +118,6 @@ class QueryExecutionTree {
   // preserved.
   std::optional<std::shared_ptr<QueryExecutionTree>> makeTreeWithBindColumn(
       const parsedQuery::Bind& bind) const;
-
-  size_t getDistinctEstimate(size_t col) const {
-    return static_cast<size_t>(rootOperation_->getSizeEstimate() /
-                               rootOperation_->getMultiplicity(col));
-  }
 
   // Check whether the result of this tree has a column for the given variable.
   // Note that this says nothing about whether that column might be UNDEF; use
@@ -207,7 +203,7 @@ class QueryExecutionTree {
 
   // The return type of the `getSortedTreesAndJoinColumns` function below. It is
   // deliberately stored as a tuple vs. a struct with named members, so that we
-  // can use `std::tie` on it (see for example `MultiColumnJoin.cpp`).
+  // can use `std::tie` on it (see for example `Minus.cpp`).
   using SortedTreesAndJoinColumns =
       std::tuple<std::shared_ptr<QueryExecutionTree>,
                  std::shared_ptr<QueryExecutionTree>,
@@ -294,7 +290,7 @@ class QueryExecutionTree {
   std::shared_ptr<Operation> rootOperation_ =
       nullptr;  // Owned child. Will be deleted at deconstruction.
   std::optional<size_t> sizeEstimate_ = std::nullopt;
-  std::optional<std::string> cacheKey_ = std::nullopt;
+  std::optional<qlm::string> cacheKey_ = std::nullopt;
   std::optional<size_t> resultWidth_ = std::nullopt;
   bool isRoot_ = false;  // used to distinguish the root from child
                          // operations/subtrees when pinning only the result.
@@ -319,10 +315,6 @@ class QueryExecutionTree {
           predicate_{std::move(predicate)},
           object_{std::move(object)} {}
     StringTriple() = default;
-
-    bool isEmpty() const {
-      return subject_.empty() && predicate_.empty() && object_.empty();
-    }
   };
 
   // define a `makeShared` member function that has the same interface as

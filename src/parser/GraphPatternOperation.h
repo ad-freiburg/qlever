@@ -12,8 +12,9 @@
 #include <vector>
 
 #include "backports/concepts.h"
-#include "engine/PathSearch.h"
+#include "engine/operation/PathSearch.h"
 #include "engine/sparqlExpressions/SparqlExpressionPimpl.h"
+#include "global/Id.h"
 #include "parser/DatasetClauses.h"
 #include "parser/ExternalValuesQuery.h"
 #include "parser/GraphPattern.h"
@@ -25,6 +26,7 @@
 #include "parser/TextSearchQuery.h"
 #include "parser/TripleComponent.h"
 #include "rdfTypes/Variable.h"
+#include "util/ContainersWithAllocator.h"
 #include "util/TransparentFunctors.h"
 #include "util/VisitMixin.h"
 
@@ -50,9 +52,6 @@ struct SparqlValues {
   std::vector<std::vector<TripleComponent>> _values;
   // The `_variables` as a string, in the format like so: "?x ?y ?z".
   std::string variablesToString() const;
-  // The `_values` as a string, in the format like so: "(<v12> <v12> <v13>)
-  // (<v21> <v22> <v23>)".
-  std::string valuesToString() const;
 };
 
 /// A `SERVICE` clause.
@@ -79,7 +78,7 @@ struct Load {
 
 /// A `BasicGraphPattern` represents a consecutive block of triples.
 struct BasicGraphPattern {
-  std::vector<SparqlTriple> _triples;
+  qlm::vector<SparqlTriple> _triples;
   /// Append the triples from `other` to this `BasicGraphPattern`
   void appendTriples(BasicGraphPattern other);
 
@@ -169,7 +168,7 @@ class Subquery {
   // `Subquery` is like a `ParsedQuery`, just with an own type).
   Subquery(const ParsedQuery&);
   Subquery(ParsedQuery&&) noexcept;
-  Subquery();
+  explicit Subquery(const qlever::Allocator<Id>& allocator);
   ~Subquery();
   Subquery(const Subquery&);
   Subquery(Subquery&&) noexcept;
