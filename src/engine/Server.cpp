@@ -923,9 +923,9 @@ Awaitable<void> Server::processSparqlOperation(
                      &visitOperation](Query query) -> Awaitable<void> {
     // We need to copy the query string because `visitOperation` below also
     // needs it.
-    auto parsedQuery =
-        SparqlParser::parseQuery(&index.encodedIriManager(), allocator(),
-                                 query.query_, query.datasetClauses_);
+    auto parsedQuery = SparqlParser::parseQuery(
+        index.getImpl().sharedEncodedIriManager(), allocator(), query.query_,
+        query.datasetClauses_);
     if (parsedQuery.hasUpdateClause()) {
       throw std::runtime_error(absl::StrCat(
           "SPARQL QUERY was requested via the HTTP request, but the "
@@ -943,8 +943,8 @@ Awaitable<void> Server::processSparqlOperation(
     auto tracer = std::make_shared<ad_utility::timer::TimeTracer>("update");
     tracer->beginTrace("parsing");
     auto parsedUpdates = SparqlParser::parseUpdate(
-        index.getBlankNodeManager(), &index.encodedIriManager(), allocator(),
-        update.update_, update.datasetClauses_);
+        index.getBlankNodeManager(), index.getImpl().sharedEncodedIriManager(),
+        allocator(), update.update_, update.datasetClauses_);
     tracer->endTrace("parsing");
     if (!ql::ranges::all_of(parsedUpdates, &ParsedQuery::hasUpdateClause)) {
       throw std::runtime_error(absl::StrCat(

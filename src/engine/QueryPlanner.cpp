@@ -33,6 +33,7 @@
 #include "engine/QueryExecutionContext.h"
 #include "engine/QueryExecutionTree.h"
 #include "engine/QueryRewriteUtils.h"
+#include "engine/filterFacts/Canonicalizer.h"
 #include "engine/operation/Bind.h"
 #include "engine/operation/CartesianProductJoin.h"
 #include "engine/operation/CountAvailablePredicates.h"
@@ -303,9 +304,12 @@ SubtreePlanVec QueryPlanner::optimize(
     const std::optional<ad_utility::HashSet<Variable>>&
         variablesOfLeftSideOfOptional) {
   // Split each FILTER with a conjunct that is a fact (e.g. a maximum
-  // distance) into its conjuncts, so that the fact can be rewritten on its
-  // own (e.g. to a `SpatialJoin`).
-  splitFiltersWithFacts(rootPattern->_filters);
+  // distance, also one given by a `VALUES` or `BIND` clause of the group) into
+  // its conjuncts, so that the fact can be rewritten on its own (e.g. to a
+  // `SpatialJoin`).
+  rewriteFiltersWithFacts(
+      rootPattern->_filters,
+      filterFacts::collectDefinitions(rootPattern->_graphPatterns));
   QueryPlanner::GraphPatternPlanner optimizer{*this, rootPattern};
   for (auto& child : rootPattern->_graphPatterns) {
     child.visit([&optimizer](auto& arg) {
@@ -426,10 +430,13 @@ uint64_t QueryPlanner::getIdsOfOptionalJoinConditionFilters(
     const ad_utility::HashSet<Variable>& variablesOfLeftSideOfOptional) const {
   auto isAlwaysDefined = makeIsAlwaysDefined(plan);
   // All FILTERs are checked, also those that have been applied before, see
-  // the NOTE in `applyRemainingFilters`.
+  // the NOTE in `applyRemainingFilters`. The only exception are the FILTERs
+  // that are only for a rewrite (they are never applied themselves, so they
+  // are never part of the condition).
   uint64_t ids = 0;
   for (const auto& [i, filterAndSubst] : ::ranges::views::enumerate(filters)) {
-    if (qlever::queryPlanner::isPartOfOptionalJoinCondition(
+    if (!filterAndSubst.filter_.isOnlyForRewrite_ &&
+        qlever::queryPlanner::isPartOfOptionalJoinCondition(
             filterAndSubst.filter_.expression_, variablesOfLeftSideOfOptional,
             isAlwaysDefined)) {
       ids |= uint64_t{1} << i;
@@ -1715,6 +1722,11 @@ void QueryPlanner::applyFiltersIfPossible(
         continue;
       }
 
+      // A FILTER that is only for a rewrite is never applied itself.
+      if (filterAndSubst.filter_.isOnlyForRewrite_) {
+        continue;
+      }
+
       constexpr bool applyAll =
           mode == FilterMode::ApplyAllFiltersAndReplaceUnfiltered;
       if constexpr (mode == FilterMode::SeedSubstitutesOnly) {
@@ -2082,8 +2094,13 @@ QueryPlanner::FiltersAndOptionalSubstitutes QueryPlanner::seedFilterSubstitutes(
         semiJoinVariable = generateUniqueVarName();
       }
       auto plan = makeSubtreePlan(std::move(sj));
-      // Mark that this subtree plan handles (that is, substitutes) the filter.
+      // Mark that this subtree plan handles (that is, substitutes) the filter,
+      // and also the FILTER before it if this one is only for the rewrite.
       plan._idsOfIncludedFilters |= 1ULL << i;
+      if (filterExpression.isOnlyForRewrite_) {
+        AD_CORRECTNESS_CHECK(i > 0);
+        plan._idsOfIncludedFilters |= 1ULL << (i - 1);
+      }
       plan.containsFilterSubstitute_ = true;
       plans.push_back({filterExpression, std::move(plan), forceSubstitution,
                        std::move(semiJoinVariable)});
@@ -2753,12 +2770,13 @@ SubtreePlanVec QueryPlanner::createJoinsWithSubstitutes(
     return newPlans;
   };
 
-  // Join each substitute that is not applied to `a` or `b` yet with both of
-  // them. (An enforced substitute is complete after `a` and gets no join
-  // with `b`, which shares no variable with it.)
-  for (const auto& [i, filterAndSubst] : ::ranges::views::enumerate(filters)) {
+  // Join each substitute none of whose FILTERs is applied to `a` or `b` yet
+  // with both of them. (An enforced substitute is complete after `a` and gets
+  // no join with `b`, which shares no variable with it.)
+  for (const auto& filterAndSubst : filters) {
     if (!filterAndSubst.hasSubstitute() ||
-        (((a._idsOfIncludedFilters | b._idsOfIncludedFilters) >> i) & 1) != 0) {
+        (filterAndSubst.substitute_->_idsOfIncludedFilters &
+         (a._idsOfIncludedFilters | b._idsOfIncludedFilters)) != 0) {
       continue;
     }
     for (const auto& withA : join(filterAndSubst.substitute_.value(), a)) {
