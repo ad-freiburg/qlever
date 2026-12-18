@@ -425,6 +425,32 @@ TEST(Minus, computeMinusWithUndefined) {
   EXPECT_EQ(res, makeIdTableFromVector({{U, U, 10}, {1, U, 12}, {5, 4, 13}}));
 }
 
+// Test that the join columns are part of the cache key, because the cache keys
+// of the children don't determine them.
+TEST(Minus, cacheKeyContainsJoinColumns) {
+  auto* qec = ad_utility::testing::getQec();
+  qec->getQueryTreeCache().clearAll();
+  // The same table (so the same cache key) with different variables or sort
+  // orders.
+  auto makeValues = [qec](VectorTable table, std::vector<std::string> vars,
+                          std::vector<ColumnIndex> sortedOn) {
+    std::vector<std::optional<Variable>> variables;
+    for (const auto& var : vars) {
+      variables.emplace_back(Variable{var});
+    }
+    return ad_utility::makeExecutionTree<ValuesForTesting>(
+        qec, makeIdTableFromVector(table), std::move(variables), false,
+        std::move(sortedOn));
+  };
+  Minus minusA{qec, makeValues({{1, 2}}, {"?a", "?b"}, {0, 1}),
+               makeValues({{1}}, {"?a"}, {0})};
+  Minus minusB{qec, makeValues({{1, 2}}, {"?a", "?b"}, {1, 0}),
+               makeValues({{1}}, {"?b"}, {0})};
+  EXPECT_NE(minusA.getCacheKey(), minusB.getCacheKey());
+  EXPECT_EQ(minusA.getResult()->idTableView().numRows(), 0);
+  EXPECT_EQ(minusB.getResult()->idTableView(), makeIdTableFromVector({{1, 2}}));
+}
+
 // _____________________________________________________________________________
 TEST(Minus, clone) {
   auto* qec = ad_utility::testing::getQec();
