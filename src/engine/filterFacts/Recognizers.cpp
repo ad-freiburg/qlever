@@ -55,6 +55,27 @@ std::optional<DistanceBound> recognizeDistanceBound(const Conjunct& conjunct) {
 }
 
 // _____________________________________________________________________________
+std::optional<VariableComparisonDisjunction>
+recognizeVariableComparisonDisjunction(const Conjunct& conjunct) {
+  if (const auto* disjunction =
+          std::get_if<VariableComparisonDisjunction>(&conjunct.canonical_)) {
+    return *disjunction;
+  }
+  const auto* comparison =
+      std::get_if<VariableComparison>(&conjunct.canonical_);
+  if (comparison == nullptr) {
+    return std::nullopt;
+  }
+  // `?x != c` holds if `?x = c` does not hold.
+  if (comparison->op_ == Comparison::NE) {
+    VariableComparison equal = *comparison;
+    equal.op_ = Comparison::EQ;
+    return VariableComparisonDisjunction{{equal}, true};
+  }
+  return VariableComparisonDisjunction{{*comparison}, false};
+}
+
+// _____________________________________________________________________________
 std::optional<LangIn> recognizeLangIn(const Conjunct& conjunct) {
   const auto* langEquals = std::get_if<LangEquals>(&conjunct.canonical_);
   if (langEquals == nullptr || langEquals->rhs_.empty()) {
