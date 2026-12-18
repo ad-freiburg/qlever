@@ -54,6 +54,13 @@ struct RowAdder {
     }
   }
 
+  template <typename R>
+  void addOptionalRows(const R& rowIndices) {
+    for (auto i : rowIndices) {
+      addOptionalRow(i);
+    }
+  }
+
   void addOptionalRow(size_t leftIndex) {
     auto [x1, x2] = (*left_)[leftIndex];
     target_->emplace_back(std::array{x1, x2, U});
@@ -376,6 +383,13 @@ struct RowAdderWithUndef {
     }
   }
 
+  template <typename R>
+  void addOptionalRows(const R& rowIndices) {
+    for (auto i : rowIndices) {
+      addOptionalRow(i);
+    }
+  }
+
   void addOptionalRow(size_t leftIndex) {
     auto id = (*left_)[leftIndex];
     output_.push_back({id, FakeId{Id::makeUndefined(), "OPTIONAL"}});
@@ -456,6 +470,13 @@ struct BufferingRowAdder {
       for (auto rightRowIdx : right) {
         addRow(leftRowIdx, rightRowIdx);
       }
+    }
+  }
+
+  template <typename R>
+  void addOptionalRows(const R& rowIndices) {
+    for (auto i : rowIndices) {
+      addOptionalRow(i);
     }
   }
 
@@ -875,6 +896,13 @@ struct IdRowAdder {
     AD_CONTRACT_CHECK(x2.isUndefined() || x2 == y2);
     target_->push_back(
         std::array{x1, x2.isUndefined() ? y2 : x2, leftPayload, rightPayload});
+  }
+
+  template <typename R>
+  void addOptionalRows(const R& rowIndices) {
+    for (auto i : rowIndices) {
+      addOptionalRow(i);
+    }
   }
 
   void addOptionalRow(size_t leftIndex) {

@@ -285,10 +285,9 @@ class OptionalJoinConditionFilterOutOfOrder
 // left row. This is not the case if the left input has UNDEF: The join pairs
 // a left row that has UNDEF while it handles the matching right rows.
 //
-// TODO<ninofrey> So far, `OptionalJoin` uses this class only for one join
-// column and if neither input has UNDEF. For UNDEF in the right input, the
-// block-wise join first has to keep the order of the remaining left rows (see
-// #4126). For several join columns, the join with UNDEF is not yet efficient.
+// TODO<ninofrey> The `OptionalJoin` does not use this class yet. It is meant
+// for a lazy join on one join column. For several join columns, the join with
+// UNDEF in the right input is not yet efficient.
 //
 // The left rows of a join value are finished as soon as a row after their last
 // pair is written (a row of a later join value), or with
@@ -390,12 +389,15 @@ class OptionalJoinConditionFilterSortedByJoinValue
 
   // Finish the left rows of the `pairs` of a join value right away, if the
   // join value is complete in this call and the pairs of each left row are
-  // consecutive. Return false and do nothing otherwise. The join value is not
-  // complete if it continues from the previous call (`continuesLastJoinValue`)
-  // or if its last pair is the last written row of this call (it might
-  // continue in the next call). For each left row none of whose pairs is
-  // kept, the first of its pairs becomes its row with UNDEF on the right (taken
-  // from `leftColumns`), and it is marked as kept in `isKept`.
+  // consecutive. Return false and do nothing otherwise.
+  //
+  // For each left row none of whose pairs is kept, the first of its pairs
+  // becomes its row with UNDEF on the right (taken from `leftColumns`), and it
+  // is marked as kept in `isKept`.
+  //
+  // The join value is not complete if it continues from the previous call
+  // (`continuesLastJoinValue`) or if its last pair is the last written row of
+  // this call (it might continue in the next call).
   //
   // NOTE: This is a shortcut for the most common case, which needs neither a
   // state nor candidates. The pairs of each left row are consecutive in a
