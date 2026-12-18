@@ -39,6 +39,9 @@ void setUpGdal() {
   [[maybe_unused]] static const bool isSetUp = [] {
     GDALAllRegister();
     GDALSetCacheMax64(static_cast<GIntBig>(GDAL_BLOCK_CACHE_SIZE.getBytes()));
+    // Do not print GDAL's errors, because the exceptions already contain
+    // them. The handler is global, so it applies to all threads.
+    CPLSetErrorHandler(CPLQuietErrorHandler);
     return true;
   }();
 }
@@ -129,6 +132,9 @@ struct RasterFile::Impl {
 // _____________________________________________________________________________
 RasterFile::Impl::Impl(const std::string& path) {
   setUpGdal();
+  // GDAL keeps the message of the last error of this thread until the next
+  // error. Clear it, so that the message below belongs to this call.
+  CPLErrorReset();
   dataset_.reset(
       GDALDataset::Open(path.c_str(), GDAL_OF_RASTER | GDAL_OF_READONLY));
   if (!dataset_) {
@@ -157,6 +163,7 @@ RasterFile::Impl::Impl(const std::string& path) {
   // order of the CRS definition, which is latitude first for EPSG:4326.
   rasterCrs.SetAxisMappingStrategy(OAMS_TRADITIONAL_GIS_ORDER);
   crs84.SetAxisMappingStrategy(OAMS_TRADITIONAL_GIS_ORDER);
+  CPLErrorReset();
   // The transformations keep their own copies of both CRSs.
   crs84ToRaster_.reset(OGRCreateCoordinateTransformation(&crs84, &rasterCrs));
   rasterToCrs84_.reset(OGRCreateCoordinateTransformation(&rasterCrs, &crs84));
@@ -194,6 +201,7 @@ RasterFile::Impl::Impl(const std::string& path) {
 PixelValue RasterFile::Impl::Band::readPixel(int column, int row) const {
   // GDAL converts the pixel to `type` while reading it into `value`.
   auto read = [this, column, row](auto value, GDALDataType type) {
+    CPLErrorReset();
     // Reading one pixel at a time is cheap. A raster file stores its pixels
     // in blocks, and GDAL keeps each block it has read in its block cache, so
     // pixels near earlier ones are read from memory.
