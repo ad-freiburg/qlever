@@ -41,6 +41,15 @@ TEST(DatatypeTest, isDatatypeTrivial) {
   }
 }
 
+// Test that all datatypes except `LocalVocabIndex`, whose bits are a pointer,
+// can be compared bitwise.
+TEST(DatatypeTest, isDatatypeBitwiseComparable) {
+  static_assert(isOnlyLocalVocabNotBitwiseComparable);
+  for (const Datatype type : qlever::allEnumValues<Datatype>) {
+    EXPECT_EQ(isDatatypeBitwiseComparable(type), type != LocalVocabIndex);
+  }
+}
+
 // Test that `isListOfAllDatatypesInOrder` accepts exactly the complete list of
 // datatypes in the order of their numeric values.
 TEST(DatatypeTest, isListOfAllDatatypesInOrder) {

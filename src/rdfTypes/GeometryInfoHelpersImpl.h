@@ -20,6 +20,7 @@
 #include <spatialjoin/BoxIds.h>
 #include <util/geo/Geo.h>
 
+#include <algorithm>
 #include <array>
 #include <iostream>
 #include <memory>
@@ -348,6 +349,28 @@ inline DBox projectInt32WebMercToDoubleLatLng(const I32Box& box) {
           projectInt32WebMercToDoubleLatLng(box.getUpperRight())};
 }
 
+// The bounding box from a `GeometryInfo` in the web mercator int32
+// coordinates of `sj::WKTParser`, padded such that it contains the geometry,
+// but not beyond the valid coordinates.
+//
+// NOTE: The corners of the bounding box are rounded to the nearest `GeoPoint`
+// (an error of less than `2e-7` degrees). A longitude beyond 180 degrees would
+// wrap around in the projection (see `latLngToWebMerc`).
+inline I32Box paddedBoundingBoxToInt32WebMerc(const BoundingBox& boundingBox) {
+  constexpr double padding = 1e-6;
+  auto pad = [](const DPoint& point, double delta) {
+    return DPoint{std::clamp(point.getX() + delta, -180.0, 180.0),
+                  std::clamp(point.getY() + delta, -90.0, 90.0)};
+  };
+  auto box = boundingBoxToUtilBox(boundingBox);
+  auto lowerLeft = latLngToWebMerc(pad(box.getLowerLeft(), -padding));
+  auto upperRight = latLngToWebMerc(pad(box.getUpperRight(), padding));
+  return {{static_cast<int32_t>(std::floor(lowerLeft.getX() * PREC)),
+           static_cast<int32_t>(std::floor(lowerLeft.getY() * PREC))},
+          {static_cast<int32_t>(std::ceil(upperRight.getX() * PREC)),
+           static_cast<int32_t>(std::ceil(upperRight.getY() * PREC))}};
+}
+
 // Counts the number of geometries in a geometry collection.
 inline uint32_t countChildGeometries(const ParsedWkt& geom) {
   return std::visit(
@@ -400,8 +423,8 @@ inline auto visitAnyGeometry(Visitor visitor, T&& geom) {
       return visitor(AD_FWD(geom).getCollection());
     case MULTIPOINT:
       return visitor(AD_FWD(geom).getMultiPoint());
-    default:
-      AD_FAIL();
+    default:      // LCOV_EXCL_LINE
+      AD_FAIL();  // LCOV_EXCL_LINE
   }
 }
 

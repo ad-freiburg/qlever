@@ -443,20 +443,20 @@ TEST(GraphStoreProtocolTest, convertTriples) {
                                              std::monostate{}}});
   expectConvert(iri("<a>"), {}, {});
   expectConvert(
-      iri("<a>"), {{{iri("<a>")}, {iri("<b>")}, TC("_:a")}},
+      iri("<a>"), {{{iri("<a>")}, {iri("<b>")}, TC(blankNode("_:u_a"))}},
       {SparqlTripleSimpleWithGraph{iri("<a>"), iri("<b>"),
-                                   bn.getBlankNodeIndex("_:a"), iri("<a>")}});
+                                   bn.getBlankNodeIndex("_:u_a"), iri("<a>")}});
 
   expectConvert(
       iri("<a>"),
-      {{TC("_:b"), {iri("<b>")}, iri("<c>")},
-       {TC("_:b"), {iri("<d>")}, iri("<e>")},
-       {TC("_:c"), {iri("<f>")}, iri("<g>")}},
-      {SparqlTripleSimpleWithGraph{bn.getBlankNodeIndex("_:b"), iri("<b>"),
+      {{TC(blankNode("_:u_b")), {iri("<b>")}, iri("<c>")},
+       {TC(blankNode("_:u_b")), {iri("<d>")}, iri("<e>")},
+       {TC(blankNode("_:u_c")), {iri("<f>")}, iri("<g>")}},
+      {SparqlTripleSimpleWithGraph{bn.getBlankNodeIndex("_:u_b"), iri("<b>"),
                                    iri("<c>"), iri("<a>")},
-       SparqlTripleSimpleWithGraph{bn.getBlankNodeIndex("_:b"), iri("<d>"),
+       SparqlTripleSimpleWithGraph{bn.getBlankNodeIndex("_:u_b"), iri("<d>"),
                                    iri("<e>"), iri("<a>")},
-       SparqlTripleSimpleWithGraph{bn.getBlankNodeIndex("_:c"), iri("<f>"),
+       SparqlTripleSimpleWithGraph{bn.getBlankNodeIndex("_:u_c"), iri("<f>"),
                                    iri("<g>"), iri("<a>")}});
 }
 
