@@ -871,26 +871,50 @@ class ConversionOutput {
       return;
     }
     if (!tripleTermOccurrences_) {
-      tripleTermOccurrences_ = std::make_unique<TripleTermOccurrenceSorter>(
-          absl::StrCat(index.getOnDiskBase(),
-                       ".triple-term-occurrences-sorter.dat"),
-          sorterMemory_, index.allocator());
+      tripleTermOccurrences_ =
+          index.makeSorterPtr<SortBySPO, NumColumnsTripleTermOccurrence>(
+              "triple-term-occurrences", sorterMemory_);
     }
     tripleTermOccurrences_->pushBlock(occurrences.asStaticView<0>());
   }
 
-  // Read the `TripleTermOccurrences` rows from the `tripleTermOccurrences_`
-  // sorter (filled by `pushTripleTermOccurrences` during the conversion to
-  // global IDs), sorted by the components {<s>, <p>, <o>} and then by the
-  // graph. Give each distinct triple term {<s>, <p>, <o>} the next
-  // `TripleTermIndex` `T`, starting from 0. For each occurrence
-  // `<subject> <predicate> <<( <s> <p> <o> )>>` in graph `<g>`, add the
-  // ordinary triple `<subject> <predicate> T` in `<g>` to the sorter for the
-  // ordinary triples. For each triple term and each graph in which it occurs,
-  // add the three internal triples `T ql:tt-subject <s>`,
-  // `T ql:tt-predicate <p>`, and `T ql:tt-object <o>` in that graph (the
-  // component triples, with the `componentPredicates`) to the sorter for the
-  // internal triples. Return the number of distinct triple terms.
+  // Turn the triple-term occurrences from `pushTripleTermOccurrences` into
+  // triples and return the number of distinct triple terms. The occurrences
+  // are read sorted by the components {<s>, <p>, <o>} and then by the graph.
+  //
+  // 1. Each distinct triple term {<s>, <p>, <o>} gets the next
+  //    `TripleTermIndex` `T`, starting from 0.
+  // 2. Each occurrence `<subject> <predicate> <<( <s> <p> <o> )>>` in graph
+  //    `<g>` adds the ordinary triple `<subject> <predicate> T` in `<g>` to
+  //    the sorter for the ordinary triples.
+  // 3. Each triple term adds, for each graph in which it occurs, the three
+  //    component triples `T ql:tt-subject <s>`, `T ql:tt-predicate <p>`, and
+  //    `T ql:tt-object <o>` in that graph (with the `componentPredicates`) to
+  //    the sorter for the internal triples.
+  //
+  // For example, the occurrences (already sorted)
+  //   <r1> <says> <<( <a> <p> <b> )>>  in graph <g1>
+  //   <r2> <says> <<( <a> <p> <b> )>>  in graph <g1>
+  //   <r3> <says> <<( <a> <p> <b> )>>  in graph <g2>
+  //   <r4> <says> <<( <a> <p> <c> )>>  in graph <g1>
+  // give the triple term `<<( <a> <p> <b> )>>` the ID T0 and the triple term
+  // `<<( <a> <p> <c> )>>` the ID T1, and the following triples:
+  //   <r1> <says> T0, <r2> <says> T0  in graph <g1> (ordinary triples)
+  //   <r3> <says> T0                  in graph <g2>
+  //   <r4> <says> T1                  in graph <g1>
+  //   T0 ql:tt-subject <a>, T0 ql:tt-predicate <p>, T0 ql:tt-object <b>
+  //                                   in graph <g1> (component triples)
+  //   the same three triples          in graph <g2>
+  //   T1 ql:tt-subject <a>, T1 ql:tt-predicate <p>, T1 ql:tt-object <c>
+  //                                   in graph <g1>
+  //
+  // NOTE: A triple term gets its component triples in each graph in which it
+  // occurs, because a hop that is restricted to a graph (via `GRAPH` or
+  // `FROM`) only sees the component triples of that graph.
+  //
+  // TODO<Prashanth0703> Storing the component triples only once, independent
+  // of the graph, would save space for terms that occur in several graphs, but
+  // it must keep the results of graph-restricted hops unchanged.
   template <typename Func>
   size_t assignTripleTermIdsAndEmitTriples(
       IndexImpl& index, const Func& isQLeverInternalTriple,
@@ -928,38 +952,16 @@ class ConversionOutput {
         }
         std::array<Id, 3> components{record[0], record[1], record[2]};
         Id graph = record[ADDITIONAL_COLUMN_GRAPH_ID];
-        // The records are sorted by the component tuple and then by the graph,
-        // so all the occurrences of one triple term are adjacent. For example,
-        // the occurrences (already sorted)
-        //   <r1> <says> <<( <a> <p> <b> )>>  in graph <g1>
-        //   <r2> <says> <<( <a> <p> <b> )>>  in graph <g1>
-        //   <r3> <says> <<( <a> <p> <b> )>>  in graph <g2>
-        //   <r4> <says> <<( <a> <p> <c> )>>  in graph <g1>
-        // give the triple term `<<( <a> <p> <b> )>>` the ID T0 and the triple
-        // term `<<( <a> <p> <c> )>>` the ID T1, and the following triples:
-        //   <r1> <says> T0, <r2> <says> T0  in graph <g1> (ordinary triples)
-        //   <r3> <says> T0                  in graph <g2>
-        //   <r4> <says> T1                  in graph <g1>
-        //   T0 ql:tt-subject <a>, T0 ql:tt-predicate <p>, T0 ql:tt-object <b>
-        //                                   in graph <g1> (component triples)
-        //   the same three triples          in graph <g2>
-        //   T1 ql:tt-subject <a>, T1 ql:tt-predicate <p>, T1 ql:tt-object <c>
-        //                                   in graph <g1>
-        // That is, a further occurrence of the same triple term in the same
-        // graph only adds its ordinary triple. In each further graph, the
-        // triple term keeps its ID but gets its three component triples again,
-        // because a hop that is restricted to a graph (via `GRAPH` or `FROM`)
-        // only sees the component triples of that graph.
-        // TODO<Prashanth0703> Storing the component triples only once,
-        // independent of the graph, would save space for terms that occur in
-        // several graphs, but it must keep the results of graph-restricted
-        // hops unchanged.
+        // The first occurrence of a triple term gets the next ID (all the
+        // occurrences of one triple term are adjacent).
         if (components != previousTerm) {
           term = Id::makeFromTripleTermIndex(TripleTermIndex::make(numTerms));
           previousTerm = components;
           previousGraph.reset();
           ++numTerms;
         }
+        // The first occurrence of a triple term in a graph adds the three
+        // component triples in that graph.
         if (graph != previousGraph) {
           rows.push_back({term, subjectPredicate, components[0], graph});
           rows.push_back({term, predicatePredicate, components[1], graph});
@@ -967,6 +969,7 @@ class ConversionOutput {
           numComponentTriples += 3;
           previousGraph = graph;
         }
+        // Each occurrence adds its ordinary triple.
         rows.push_back({record[4], record[5], term, graph});
         ++numOccurrences;
       }
@@ -1097,9 +1100,9 @@ auto IndexImpl::convertPartialToGlobalIds(
   // permutations and does not allocate additional term IDs.
   const auto& specialIds = vocabularyMetaData.specialIdMapping();
   const std::array componentPredicates{
-      specialIds.at(std::string{TRIPLE_TERM_SUBJECT_PREDICATE}),
-      specialIds.at(std::string{TRIPLE_TERM_PREDICATE_PREDICATE}),
-      specialIds.at(std::string{TRIPLE_TERM_OBJECT_PREDICATE})};
+      specialIds.at(TRIPLE_TERM_SUBJECT_PREDICATE),
+      specialIds.at(TRIPLE_TERM_PREDICATE_PREDICATE),
+      specialIds.at(TRIPLE_TERM_OBJECT_PREDICATE)};
   configurationJson_["num-triple-terms"] =
       lock->assignTripleTermIdsAndEmitTriples(*this, isQLeverInternalTriple,
                                               componentPredicates,

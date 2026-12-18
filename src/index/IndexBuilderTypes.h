@@ -354,11 +354,13 @@ using IdRow = std::array<Id, NumColumnsIndexBuilding>;
 // `<r3> <link> T` in graph `g2`, all with the same triple term `T`, give one
 // `TripleTermIndex`, three link triples, and six component quads (three in
 // `g1` and three in `g2`).
-//
-// Marks the triple-term occurrence rows of step 1 in the graph column (and the
-// object column of the link). A graph is an IRI or a blank node and hence never
-// a `Bool`.
+
+// The marker of the triple-term occurrence rows of step 1 above, in the graph
+// column of the first row and in the object column of the second row (the
+// link). A graph is an IRI or a blank node and hence never a `Bool`.
 inline constexpr Id TRIPLE_TERM_OCCURRENCE_MARKER = Id::makeFromBool(true);
+
+// The number of rows of step 1 above per triple-term occurrence.
 inline constexpr size_t NUM_ROWS_PER_TRIPLE_TERM_OCCURRENCE = 2;
 
 // Append the two triple-term occurrence rows of step 1 above for the triple

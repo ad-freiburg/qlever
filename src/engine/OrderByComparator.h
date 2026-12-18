@@ -25,14 +25,16 @@
 // The order of `ORDER BY` (https://www.w3.org/TR/sparql11-query/#modOrderBy),
 // which the standard also uses for `MIN` and `MAX`. First by the kind of RDF
 // term: unbound < blank nodes < IRIs < literals < RDF 1.2 triple terms (the
-// SPARQL 1.2 draft puts the triple terms last). Within one kind, numbers
-// (`Int` and `Double`) are compared exactly (see `compareIntAndDouble`), with
-// all NaNs equal to each other and after all other numbers. All other `Id`s
-// with compatible datatypes are compared by `compareIds`, and `Id`s with
-// incompatible datatypes by their datatype (which e.g. puts numbers before
-// strings, the standard leaves that open). Two triple terms are ordered by
-// their `TripleTermIndex`, which is only a deterministic order within one
-// index, not a semantic order (the SPARQL 1.2 draft doesn't define one).
+// SPARQL 1.2 draft puts the triple terms last).
+//
+// Within one kind, numbers (`Int` and `Double`) are compared exactly (see
+// `compareIntAndDouble`), with all NaNs equal to each other and after all
+// other numbers. All other `Id`s with compatible datatypes are compared by
+// `compareIds`, and `Id`s with incompatible datatypes by their datatype (which
+// e.g. puts numbers before strings, the standard leaves that open). Two triple
+// terms are ordered by their `TripleTermIndex`, which is only a deterministic
+// order within one index, not a semantic order (the SPARQL 1.2 draft doesn't
+// define one).
 //
 // NOTE: Encoded IRIs (`EncodedVal`) are ordered by their encoding (#2448),
 // which can even break the strict weak ordering, see

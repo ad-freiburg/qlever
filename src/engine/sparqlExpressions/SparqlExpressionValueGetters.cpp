@@ -176,7 +176,8 @@ std::optional<std::string> StringValueGetter::operator()(
       return absl::StrFormat("%.0f", d);
     }
   }
-  // An unsupported string conversion is an expression error.
+  // A triple term has no string value yet, so the result is undefined (an
+  // expression error).
   if (id.getDatatype() == Datatype::TripleTermIndex) {
     return std::nullopt;
   }
