@@ -16,19 +16,22 @@
 #include "index/CompressedRelationReader.h"
 
 #include <algorithm>
-#include <mutex>
 #include <numeric>
+#include <range/v3/view/chunk_by.hpp>
 
+#include "backports/functional.h"
+#include "engine/idTable/IdColumnByteIO.h"
 #include "global/RuntimeParameters.h"
-#include "index/CompressedRelationWriter.h"
 #include "index/DistinctCol0Ids.h"
 #include "index/LocatedTriples.h"
+#include "index/compressedRelationWriter/CompressedRelationWriter.h"
 #include "util/Algorithm.h"
-#include "util/CompressionUsingZstd/ZstdWrapper.h"
 #include "util/HashSet.h"
 #include "util/Iterators.h"
-#include "util/ThreadSafeQueue.h"
 #include "util/Timer.h"
+#include "util/Views.h"
+#include "util/compressionUsingZstd/ZstdWrapper.h"
+#include "util/views/AsyncTransformView.h"
 
 using namespace std::chrono_literals;
 
@@ -83,175 +86,32 @@ static void pruneBlock(T& block, LimitOffsetClause& limitOffset) {
   }
 }
 
-// ____________________________________________________________________________
-template <typename T>
-CompressedRelationReader::IdTableGeneratorInputRange
-CompressedRelationReader::asyncParallelBlockGenerator(
-    T beginBlock, T endBlock, const ScanImplConfig& scanConfig,
-    CancellationHandle cancellationHandle,
-    LimitOffsetClause& limitOffset) const {
-  // Empty range.
-  if (beginBlock == endBlock) {
-    return IdTableGeneratorInputRange{};
-  }
-
-  struct Generator
-      : public ad_utility::InputRangeFromGet<IdTable, LazyScanMetadata> {
-    const T beginBlock_;
-    const T endBlock_;
-    T blockMetadataIterator_;
-    const ScanImplConfig& scanConfig_;
-    CancellationHandle cancellationHandle_;
-    LimitOffsetClause& limitOffset_;
-    const CompressedRelationReader* reader_;
-    ad_utility::Timer popTimer_{
-        ad_utility::timer::Timer::InitialStatus::Stopped};
-    std::mutex blockIteratorMutex_;
-    ad_utility::InputRangeTypeErased<
-        std::optional<DecompressedBlockAndMetadata>>
-        queue_;
-    bool needsStart_{true};
-
-    Generator(T beginBlock, T endBlock, const ScanImplConfig& scanConfig,
-              CancellationHandle cancellationHandle,
-              LimitOffsetClause& limitOffset,
-              const CompressedRelationReader* reader)
-        : beginBlock_{beginBlock},
-          endBlock_{endBlock},
-          blockMetadataIterator_{beginBlock},
-          scanConfig_{scanConfig},
-          cancellationHandle_{cancellationHandle},
-          limitOffset_{limitOffset},
-          reader_{reader} {}
-
-    void start() {
-      // The rebuild's dedicated reader may override the thread count (to reduce
-      // the rebuild's peak CPU); otherwise use the runtime parameter, which is
-      // what all query scans use.
-      auto numThreads{reader_->lazyScanNumThreadsOverride_.value_or(
-          getRuntimeParameter<&RuntimeParameters::lazyIndexScanNumThreads_>())};
-      auto queueSize{
-          getRuntimeParameter<&RuntimeParameters::lazyIndexScanQueueSize_>()};
-      auto producer{std::bind(&Generator::readAndDecompressBlock, this)};
-
-      // Prepare queue for reading and decompressing blocks concurrently using
-      // `numThreads` threads.
-      queue_ = ad_utility::data_structures::queueManager<
-          ad_utility::data_structures::OrderedThreadSafeQueue<
-              std::optional<DecompressedBlockAndMetadata>>>(
-          queueSize, numThreads, producer);
-    }
-
-    std::optional<
-        std::pair<size_t, std::optional<DecompressedBlockAndMetadata>>>
-    readAndDecompressBlock() {
-      cancellationHandle_->throwIfCancelled();
-      std::unique_lock lock{blockIteratorMutex_};
-      if (blockMetadataIterator_ == endBlock_) {
-        return std::nullopt;
-      }
-
-      // Note: taking a copy here is probably not necessary (the lifetime of
-      // all the blocks is long enough, so a `const&` would suffice), but the
-      // copy is cheap and makes the code more robust.
-      auto blockMetadata = *blockMetadataIterator_;
-      // Note: The order of the following two lines is important: The index
-      // of the current blockMetadata depends on the current value of
-      // `blockMetadataIterator`, so we have to compute it before incrementing
-      // the iterator.
-      auto myIndex = static_cast<size_t>(blockMetadataIterator_ - beginBlock_);
-      ++blockMetadataIterator_;
-      if (scanConfig_.graphFilter_.canBlockBeSkipped(blockMetadata)) {
-        return std::pair{myIndex, std::nullopt};
-      }
-      // Note: the reading of the blockMetadata could also happen without
-      // holding the lock. We still perform it inside the lock to avoid
-      // contention of the file. On a fast SSD we could possibly change this,
-      // but this has to be investigated.
-      auto compressedBlock = reader_->readCompressedBlockFromFile(
-          blockMetadata, scanConfig_.scanColumns_);
-
-      lock.unlock();
-      auto decompressedBlockAndMetadata =
-          reader_->decompressAndPostprocessBlock(compressedBlock,
-                                                 blockMetadata.numRows_,
-                                                 scanConfig_, blockMetadata);
-      return std::pair{myIndex,
-                       std::optional{std::move(decompressedBlockAndMetadata)}};
-    }
-
-    std::optional<IdTable> get() override {
-      if (std::exchange(needsStart_, false)) {
-        start();
-      }
-
-      // Yield the blocks (in the right order) as soon as they become
-      // available. Stop when all the blocks have been yielded or the LIMIT of
-      // the query is reached. Keep track of various statistics.
-      while (true) {
-        popTimer_.cont();
-        auto&& item{queue_.get()};  // copy elision
-        popTimer_.stop();
-
-        details().blockingTime_ = popTimer_.msecs();
-
-        if (item == std::nullopt) {
-          break;
-        }
-
-        if (cancellationHandle_->isCancelled()) {
-          details().blockingTime_ = popTimer_.msecs();
-          cancellationHandle_->throwIfCancelled();
-        }
-
-        auto& optBlock{item.value()};
-
-        details().update(optBlock);
-        if (optBlock.has_value()) {
-          auto block{std::move(optBlock.value().block_)};
-          pruneBlock(block, limitOffset_);
-
-          if (!block.empty()) {
-            details().numElementsYielded_ += block.numRows();
-            return block;
-          }
-
-          if (limitOffset_._limit.value_or(1) == 0) {
-            break;
-          }
-        }
-      }
-
-      return std::nullopt;
-    }
-  };
-
-  // There is a std::mutex in the generator, so we cannot copy or move it,
-  // that's why it is consctucted via a unique_ptr.
-  std::unique_ptr<ad_utility::InputRangeFromGet<IdTable, LazyScanMetadata>>
-      generator{std::make_unique<Generator>(beginBlock, endBlock, scanConfig,
-                                            cancellationHandle, limitOffset,
-                                            this)};
-
-  return ad_utility::InputRangeTypeErased{std::move(generator)};
-}
 // _____________________________________________________________________________
 auto CompressedRelationReader::FilterDuplicatesAndGraphs::isGraphAllowedLambda()
     const {
   return [this](Id graph) { return graphFilter_.isGraphAllowed(graph); };
 }
 
-// _____________________________________________________________________________
-bool CompressedRelationReader::FilterDuplicatesAndGraphs::
-    blockNeedsFilteringByGraph(const CompressedBlockMetadata& metadata) const {
-  if (graphFilter_.areAllGraphsAllowed()) {
+// Return true iff, by its metadata, the block may contain graphs that the
+// `graphFilter` does not allow.
+static bool blockMayContainDisallowedGraphs(
+    const ScanSpecification::GraphFilter& graphFilter,
+    const CompressedBlockMetadata& metadata) {
+  if (graphFilter.areAllGraphsAllowed()) {
     return false;
   }
   if (!metadata.graphInfo_.has_value()) {
     return true;
   }
-  const auto& graphInfo = metadata.graphInfo_.value();
-  return !ql::ranges::all_of(graphInfo, isGraphAllowedLambda());
+  return !ql::ranges::all_of(
+      metadata.graphInfo_.value(),
+      [&graphFilter](Id graph) { return graphFilter.isGraphAllowed(graph); });
+}
+
+// _____________________________________________________________________________
+bool CompressedRelationReader::FilterDuplicatesAndGraphs::
+    blockNeedsFilteringByGraph(const CompressedBlockMetadata& metadata) const {
+  return blockMayContainDisallowedGraphs(graphFilter_, metadata);
 }
 
 // _____________________________________________________________________________
@@ -300,6 +160,13 @@ void CompressedRelationReader::FilterDuplicatesAndGraphs::
 }
 
 // _____________________________________________________________________________
+bool CompressedRelationReader::FilterDuplicatesAndGraphs::blockMightBeFiltered(
+    const CompressedBlockMetadata& blockMetadata) const {
+  return blockNeedsFilteringByGraph(blockMetadata) ||
+         blockMetadata.containsDuplicatesWithDifferentGraphs_;
+}
+
+// _____________________________________________________________________________
 bool CompressedRelationReader::FilterDuplicatesAndGraphs::postprocessBlock(
     IdTable& block, const CompressedBlockMetadata& blockMetadata) const {
   bool filteredByGraph = filterByGraphIfNecessary(block, blockMetadata);
@@ -321,175 +188,135 @@ bool CompressedRelationReader::FilterDuplicatesAndGraphs::canBlockBeSkipped(
 }
 
 // _____________________________________________________________________________
+template <typename Transform>
+auto CompressedRelationReader::readBlocksConcurrently(
+    const ScanSpecification& scanSpec,
+    std::vector<CompressedBlockMetadata> relevantBlockMetadata,
+    ColumnIndicesRef additionalColumns, CancellationHandle cancellationHandle,
+    const LocatedTriplesPerBlock& locatedTriplesPerBlock,
+    qlever::Executor executor, std::optional<ColumnIndices> columnSubset,
+    Transform transform) const {
+  const size_t numBlocks = relevantBlockMetadata.size();
+
+  // Read, decompress, and postprocess the `i`-th of the relevant blocks, apply
+  // the `transform`, and return the result together with the statistics of
+  // reading the block. The result is `std::nullopt` if the block was skipped
+  // because of its graphs. This runs on the `executor`, concurrently for
+  // several blocks.
+  auto readBlock = [this, scanSpec,
+                    config = getScanConfig(scanSpec, additionalColumns,
+                                           locatedTriplesPerBlock,
+                                           std::move(columnSubset)),
+                    cancellationHandle, &locatedTriplesPerBlock,
+                    blocks = std::move(relevantBlockMetadata),
+                    transform = std::move(transform)](size_t i) {
+    using Result = std::optional<std::decay_t<
+        std::invoke_result_t<const Transform&, DecompressedBlock>>>;
+    cancellationHandle->throwIfCancelled();
+    LazyScanMetadata stats;
+    const auto& blockMetadata = blocks.at(i);
+    // Only the first and the last block may contain triples that don't match
+    // the `scanSpec`, all the blocks in between are read completely.
+    if (i == 0 || i + 1 == blocks.size()) {
+      auto block =
+          readPossiblyIncompleteBlock(scanSpec, config, blockMetadata,
+                                      std::ref(stats), locatedTriplesPerBlock);
+      return std::pair{Result{transform(std::move(block))}, stats};
+    }
+    auto block = readAndDecompressBlock(blockMetadata, config);
+    stats.update(block);
+    return std::pair{block.has_value()
+                         ? Result{transform(std::move(block.value().block_))}
+                         : Result{},
+                     stats};
+  };
+  // The block that the consumer is currently processing still counts as in
+  // flight for the `AsyncTransformView`, so one more block is needed to read
+  // and decompress `numBlocksAhead` blocks while the consumer is busy.
+  size_t numBlocksAhead = getRuntimeParameter<
+      &RuntimeParameters::lazyIndexScanNumBlocksInFlight_>();
+  size_t numBlocksInFlight = numBlocksAhead + 1;
+  using BlocksView = ad_utility::AsyncTransformView<
+      decltype(ad_utility::integerRange(numBlocks)), decltype(readBlock)>;
+  return std::make_unique<BlocksView>(
+      ad_utility::integerRange(numBlocks), std::move(readBlock),
+      numBlocksInFlight, std::move(executor),
+      // The `executor` runs at most this many tasks of the query at the same
+      // time, so more runners would only wait in its queue.
+      getRuntimeParameter<&RuntimeParameters::maxNumThreadsPerQuery_>());
+}
+
+// _____________________________________________________________________________
 CompressedRelationReader::IdTableGeneratorInputRange
 CompressedRelationReader::lazyScan(
     const ScanSpecification& scanSpec,
     std::vector<CompressedBlockMetadata> relevantBlockMetadata,
-    ColumnIndices additionalColumns,
-    const CancellationHandle& cancellationHandle,
+    ColumnIndices additionalColumns, CancellationHandle cancellationHandle,
     const LocatedTriplesPerBlock& locatedTriplesPerBlock,
-    const LimitOffsetClause& limitOffset) const {
+    qlever::Executor executor, const LimitOffsetClause& limitOffset,
+    std::optional<ColumnIndices> columnSubset) const {
   AD_CONTRACT_CHECK(cancellationHandle);
 
   if (relevantBlockMetadata.empty()) {
     return IdTableGeneratorInputRange{};
   }
+  const size_t numBlocks = relevantBlockMetadata.size();
+  auto blocks = readBlocksConcurrently(
+      scanSpec, std::move(relevantBlockMetadata), additionalColumns,
+      cancellationHandle, locatedTriplesPerBlock, std::move(executor),
+      std::move(columnSubset), ql::identity{});
+  using BlocksView = typename decltype(blocks)::element_type;
 
+  // Yield the blocks in order, apply the `limitOffset`, and keep track of the
+  // statistics.
   struct Generator : ad_utility::InputRangeFromGet<IdTable, LazyScanMetadata> {
-    enum class State {
-      yieldFirstBlocks,
-      createMiddleBlocksGenerator,
-      yieldMiddleBlocks,
-      yieldLastBlock,
-      afterLastYieldedBlock
-    };
-
-    using CompressedBlockMetadataIterator =
-        std::vector<CompressedBlockMetadata>::iterator;
-
-    ScanSpecification scanSpec_;
-    std::vector<CompressedBlockMetadata> relevantBlockMetadata_;
-    ColumnIndices additionalColumns_;
-    const CancellationHandle& cancellationHandle_;
-    const LocatedTriplesPerBlock& locatedTriplesPerBlock_;
+    std::unique_ptr<BlocksView> blocks_;
+    size_t numBlocks_;
+    CancellationHandle cancellationHandle_;
     LimitOffsetClause limitOffset_;
-    ad_utility::InputRangeTypeErased<IdTable, LazyScanMetadata>
-        blockGenerator_{};
-    State state_{State::yieldFirstBlocks};
-    CompressedBlockMetadataIterator beginBlockMetadata_;
-    CompressedBlockMetadataIterator endBlockMetadata_;
-    const CompressedRelationReader* reader_;
-    ScanImplConfig config_;
-    IdTableGeneratorInputRange middleBlocksGenerator_{};
-    // We will modify `limitOffset` as we go. We make a copy of the original
-    // value for some sanity checks at the end of the function.
-    const LimitOffsetClause originalLimit_{limitOffset_};
-    std::size_t numBlocksTotal_;
+    ad_utility::Timer blockingTimer_{ad_utility::Timer::Stopped};
 
-    Generator(ScanSpecification scanSpec,
-              std::vector<CompressedBlockMetadata> relevantBlockMetadata,
-              ColumnIndices additionalColumns,
-              const CancellationHandle& cancellationHandle,
-              const LocatedTriplesPerBlock& locatedTriplesPerBlock,
-              const LimitOffsetClause& limitOffset,
-              const CompressedRelationReader* reader,
-              const ScanImplConfig& config)
-        : scanSpec_{std::move(scanSpec)},
-          relevantBlockMetadata_{std::move(relevantBlockMetadata)},
-          additionalColumns_{std::move(additionalColumns)},
-          cancellationHandle_{cancellationHandle},
-          locatedTriplesPerBlock_{locatedTriplesPerBlock},
-          limitOffset_{limitOffset},
-          reader_{reader},
-          config_{config} {}
-
-    void start() {
-      beginBlockMetadata_ = ql::ranges::begin(relevantBlockMetadata_);
-      endBlockMetadata_ = ql::ranges::end(relevantBlockMetadata_);
-
-      numBlocksTotal_ = endBlockMetadata_ - beginBlockMetadata_;
-    }
-
-    auto getIncompleteBlock(CompressedBlockMetadataIterator it) {
-      auto result = reader_->readPossiblyIncompleteBlock(
-          scanSpec_, config_, *it, std::ref(details()),
-          locatedTriplesPerBlock_);
-
-      return result;
-    }
-
-    auto getPrunedBlockAndUpdateDetails(CompressedBlockMetadataIterator it) {
-      auto block = getIncompleteBlock(it);
-      pruneBlock(block, limitOffset_);
-      if (!block.empty()) {
-        details().numElementsYielded_ += block.numRows();
-      }
-      return block;
-    }
+    Generator(std::unique_ptr<BlocksView> blocks, size_t numBlocks,
+              CancellationHandle cancellationHandle,
+              LimitOffsetClause limitOffset)
+        : blocks_{std::move(blocks)},
+          numBlocks_{numBlocks},
+          cancellationHandle_{std::move(cancellationHandle)},
+          limitOffset_{std::move(limitOffset)} {}
 
     std::optional<IdTable> get() override {
-      switch (state_) {
-        case State::yieldFirstBlocks: {
-          start();
-          AD_CORRECTNESS_CHECK(beginBlockMetadata_ < endBlockMetadata_);
-
-          // Get and yield the first block.
-          auto block = getPrunedBlockAndUpdateDetails(beginBlockMetadata_);
-
-          state_ = (beginBlockMetadata_ + 1 < endBlockMetadata_)
-                       ? State::createMiddleBlocksGenerator
-                       : State::afterLastYieldedBlock;
-
-          if (!block.empty()) {
-            return block;
-          }
-          // recursively go to next state because there is no data to yield
-          // from this call
-          return get();
+      // Once the LIMIT is reached, no further blocks are read.
+      while (limitOffset_._limit.value_or(1) > 0) {
+        blockingTimer_.cont();
+        auto blockAndStats = blocks_->get();
+        blockingTimer_.stop();
+        details().blockingTime_ = blockingTimer_.value();
+        cancellationHandle_->throwIfCancelled();
+        if (!blockAndStats.has_value()) {
+          AD_CORRECTNESS_CHECK(numBlocks_ ==
+                               details().numBlocksRead_ +
+                                   details().numBlocksSkippedBecauseOfGraph_);
+          return std::nullopt;
         }
-
-        case State::createMiddleBlocksGenerator: {
-          middleBlocksGenerator_ = reader_->asyncParallelBlockGenerator(
-              beginBlockMetadata_ + 1, endBlockMetadata_ - 1, config_,
-              cancellationHandle_, limitOffset_);
-          middleBlocksGenerator_.setDetailsPointer(&details());
-          state_ = State::yieldMiddleBlocks;
+        auto& [optBlock, stats] = blockAndStats.value();
+        details().aggregate(stats);
+        if (!optBlock.has_value()) {
+          continue;
         }
-          [[fallthrough]];
-
-        case State::yieldMiddleBlocks: {
-          auto block{middleBlocksGenerator_.get()};
-          if (block.has_value()) {
-            return std::move(block.value());
-          } else {
-            state_ = State::yieldLastBlock;
-          }
+        auto& block = optBlock.value();
+        pruneBlock(block, limitOffset_);
+        if (!block.empty()) {
+          details().numElementsYielded_ += block.numRows();
+          return std::move(block);
         }
-          [[fallthrough]];
-
-        case State::yieldLastBlock: {
-          {
-            auto block = getPrunedBlockAndUpdateDetails(endBlockMetadata_ - 1);
-            state_ = State::afterLastYieldedBlock;
-
-            if (!block.empty()) {
-              return block;
-            }
-          }
-        }
-          [[fallthrough]];
-
-        case State::afterLastYieldedBlock:
-          checkInvariantsAtEnd();
       }
-
       return std::nullopt;
-    }
-
-    void checkInvariantsAtEnd() {
-      // Some sanity checks.
-      const auto& limit = originalLimit_._limit;
-
-      const LazyScanMetadata& d{details()};
-      AD_CORRECTNESS_CHECK(!limit.has_value() ||
-                           d.numElementsYielded_ <= limit.value());
-      AD_CORRECTNESS_CHECK(
-          numBlocksTotal_ ==
-                  (d.numBlocksRead_ + d.numBlocksSkippedBecauseOfGraph_) ||
-              !limitOffset_.isUnconstrained(),
-          [&]() {
-            return absl::StrCat(numBlocksTotal_, " ", d.numBlocksRead_, " ",
-                                d.numBlocksSkippedBecauseOfGraph_);
-          });
     }
   };
 
-  auto config =
-      getScanConfig(scanSpec, additionalColumns, locatedTriplesPerBlock);
-
-  return IdTableGeneratorInputRange{Generator{
-      scanSpec, std::move(relevantBlockMetadata), additionalColumns,
-      cancellationHandle, locatedTriplesPerBlock, limitOffset, this, config}};
+  return IdTableGeneratorInputRange{Generator{std::move(blocks), numBlocks,
+                                              std::move(cancellationHandle),
+                                              limitOffset}};
 }
 
 // _____________________________________________________________________________
@@ -509,10 +336,14 @@ IdTable CompressedRelationReader::scan(
     ColumnIndicesRef additionalColumns,
     const CancellationHandle& cancellationHandle,
     const LocatedTriplesPerBlock& locatedTriplesPerBlock,
-    const LimitOffsetClause& limitOffset) const {
+    qlever::Executor executor, const LimitOffsetClause& limitOffset,
+    std::optional<ColumnIndices> columnSubset) const {
   const auto& scanSpec = scanSpecAndBlocks.scanSpec_;
-  auto columnIndices = prepareColumnIndices(scanSpec, additionalColumns);
-  IdTable result(columnIndices.size(), allocator_);
+  auto numColumns =
+      columnSubset.has_value()
+          ? columnSubset.value().size()
+          : prepareColumnIndices(scanSpec, additionalColumns).size();
+  IdTable result(numColumns, allocator_);
   // Compute an upper bound for the size and reserve enough space in the
   // result.
   auto sizes = scanSpecAndBlocks.getBlockMetadataView() |
@@ -528,7 +359,8 @@ IdTable CompressedRelationReader::scan(
            scanSpec,
            convertBlockMetadataRangesToVector(scanSpecAndBlocks.blockMetadata_),
            {additionalColumns.begin(), additionalColumns.end()},
-           cancellationHandle, locatedTriplesPerBlock, limitOffset)) {
+           cancellationHandle, locatedTriplesPerBlock, std::move(executor),
+           limitOffset, std::move(columnSubset))) {
     result.insertAtEnd(block);
   }
   cancellationHandle->throwIfCancelled();
@@ -576,7 +408,7 @@ DecompressedBlock CompressedRelationReader::readPossiblyIncompleteBlock(
     if (result.has_value()) {
       return std::move(result.value().block_);
     } else {
-      return DecompressedBlock{config.scanColumns_.size(), allocator_};
+      return DecompressedBlock{config.outputColumns_.size(), allocator_};
     }
   }();
 
@@ -627,6 +459,14 @@ DecompressedBlock CompressedRelationReader::readPossiblyIncompleteBlock(
     indicesToCopy.push_back(3 + i);
   }
 
+  // Copy only the `columnSubset_` of the columns (if any).
+  if (scanConfig.columnSubset_.has_value()) {
+    indicesToCopy = ::ranges::to<std::vector>(
+        scanConfig.columnSubset_.value() |
+        ql::views::transform(
+            [&indicesToCopy](ColumnIndex i) { return indicesToCopy.at(i); }));
+  }
+
   // Now copy the range `[beginIdx, endIdx)` from `block` to `result`.
   DecompressedBlock result{indicesToCopy.size(), allocator_};
   result.insertAtEnd(block, beginIdx, endIdx, indicesToCopy);
@@ -639,7 +479,8 @@ DecompressedBlock CompressedRelationReader::readPossiblyIncompleteBlock(
 template <bool exactSize>
 std::pair<size_t, size_t> CompressedRelationReader::getResultSizeImpl(
     const ScanSpecAndBlocks& scanSpecAndBlocks,
-    const LocatedTriplesPerBlock& locatedTriplesPerBlock) const {
+    const LocatedTriplesPerBlock& locatedTriplesPerBlock,
+    const CancellationHandle& cancellationHandle) const {
   const auto& blocks = scanSpecAndBlocks.getBlockMetadataView();
   auto beginBlock = ql::ranges::begin(blocks);
   auto endBlock = ql::ranges::end(blocks);
@@ -658,6 +499,7 @@ std::pair<size_t, size_t> CompressedRelationReader::getResultSizeImpl(
 
   auto readSizeOfPossiblyIncompleteBlock = [&](const auto& block) {
     if (exactSize) {
+      cancellationHandle->throwIfCancelled();
       numResults +=
           readPossiblyIncompleteBlock(scanSpec, config, block, std::nullopt,
                                       locatedTriplesPerBlock)
@@ -665,8 +507,7 @@ std::pair<size_t, size_t> CompressedRelationReader::getResultSizeImpl(
     } else {
       // If the first and last triple of the block match, then we know that
       // the whole block belongs to the result.
-      bool isComplete = isTripleInSpecification(scanSpec, block.firstTriple_) &&
-                        isTripleInSpecification(scanSpec, block.lastTriple_);
+      bool isComplete = isBlockCompletelyInScan(scanSpec, block);
       size_t divisor =
           isComplete
               ? 1
@@ -698,13 +539,18 @@ std::pair<size_t, size_t> CompressedRelationReader::getResultSizeImpl(
       ql::ranges::subrange{beginBlock, endBlock}, [&](const auto& block) {
         const auto [ins, del] =
             locatedTriplesPerBlock.numTriples(block.blockIndex_);
-        if (!exactSize || (ins == 0 && del == 0)) {
+        // For the exact size, a block with delta triples or with a triple that
+        // occurs in several graphs (which the scan yields only once) has to be
+        // read.
+        if (!exactSize || (ins == 0 && del == 0 &&
+                           !block.containsDuplicatesWithDifferentGraphs_)) {
           inserted += ins;
           deleted += del;
           numResults += block.numRows_;
         } else {
           // TODO<joka921> We could cache the exact size as soon as we
           // have merged the block once since the last update.
+          cancellationHandle->throwIfCancelled();
           auto b = readAndDecompressBlock(block, config);
           numResults += b.has_value() ? b.value().block_.numRows() : 0u;
         }
@@ -716,15 +562,21 @@ std::pair<size_t, size_t> CompressedRelationReader::getResultSizeImpl(
 std::pair<size_t, size_t> CompressedRelationReader::getSizeEstimateForScan(
     const ScanSpecAndBlocks& scanSpecAndBlocks,
     const LocatedTriplesPerBlock& locatedTriplesPerBlock) const {
-  return getResultSizeImpl<false>(scanSpecAndBlocks, locatedTriplesPerBlock);
+  // Without `exactSize`, no blocks are read, so there is nothing to cancel and
+  // a handle that is never cancelled suffices.
+  static const CancellationHandle neverCancelled =
+      std::make_shared<ad_utility::CancellationHandle<>>();
+  return getResultSizeImpl<false>(scanSpecAndBlocks, locatedTriplesPerBlock,
+                                  neverCancelled);
 }
 
 // ____________________________________________________________________________
 size_t CompressedRelationReader::getResultSizeOfScan(
     const ScanSpecAndBlocks& scanSpecAndBlocks,
-    const LocatedTriplesPerBlock& locatedTriplesPerBlock) const {
-  auto [lower, upper] =
-      getResultSizeImpl<true>(scanSpecAndBlocks, locatedTriplesPerBlock);
+    const LocatedTriplesPerBlock& locatedTriplesPerBlock,
+    const CancellationHandle& cancellationHandle) const {
+  auto [lower, upper] = getResultSizeImpl<true>(
+      scanSpecAndBlocks, locatedTriplesPerBlock, cancellationHandle);
   AD_CORRECTNESS_CHECK(lower == upper);
   return lower;
 }
@@ -736,7 +588,8 @@ CompressedRelationReader::getDistinctCol0Ids(
     ScanSpecAndBlocks scanSpecAndBlocks, bool addGraphColumn,
     std::optional<std::vector<Id>> idFilter,
     CancellationHandle cancellationHandle,
-    const LocatedTriplesPerBlock& locatedTriplesPerBlock) const {
+    const LocatedTriplesPerBlock& locatedTriplesPerBlock,
+    qlever::Executor executor) const {
   using namespace distinctCol0Ids;
   AD_CONTRACT_CHECK(cancellationHandle != nullptr);
   AD_CONTRACT_CHECK(scanSpecAndBlocks.scanSpec_.firstFreeColIndex() == 0,
@@ -755,8 +608,8 @@ CompressedRelationReader::getDistinctCol0Ids(
   auto scanConfig = getScanConfig(scanSpecAndBlocks.scanSpec_,
                                   additionalColumns, locatedTriplesPerBlock);
   auto [blocksToRead, fromMetadata] =
-      BlockSelector{scanConfig.graphFilter_, addGraphColumn, idFilter,
-                    locatedTriplesPerBlock, allocator_}
+      BlockSelector{scanConfig.graphFilter_, addGraphColumn,     idFilter,
+                    locatedTriplesPerBlock,  cancellationHandle, allocator_}
           .select(scanSpecAndBlocks);
 
   // Let the inner scan write its statistics (most importantly the number of
@@ -766,7 +619,7 @@ CompressedRelationReader::getDistinctCol0Ids(
   details.numBlocksAll_ = scanSpecAndBlocks.sizeBlockMetadata_;
   auto scan = lazyScan(scanSpecAndBlocks.scanSpec_, std::move(blocksToRead),
                        std::move(additionalColumns), cancellationHandle,
-                       locatedTriplesPerBlock, {});
+                       locatedTriplesPerBlock, std::move(executor));
   scan.setDetailsPointer(&details);
 
   // The IDs are computed by merging two ascending sources: the IDs that are
@@ -823,10 +676,31 @@ bool CompressedRelationReader::columnValuesAreKnownFromMetadata(
 }
 
 // ____________________________________________________________________________
+bool CompressedRelationReader::isBlockCompletelyInScan(
+    const ScanSpecification& scanSpec, const CompressedBlockMetadata& block) {
+  return isTripleInSpecification(scanSpec, block.firstTriple_) &&
+         isTripleInSpecification(scanSpec, block.lastTriple_);
+}
+
+// ____________________________________________________________________________
+size_t CompressedRelationReader::getNumRowsLowerBound(
+    const ScanSpecification& scanSpec, const CompressedBlockMetadata& block,
+    const LocatedTriplesPerBlock& locatedTriples) {
+  if (!isBlockCompletelyInScan(scanSpec, block) ||
+      block.containsDuplicatesWithDifferentGraphs_ ||
+      blockMayContainDisallowedGraphs(scanSpec.graphFilter(), block)) {
+    return 0;
+  }
+  size_t numDeleted = locatedTriples.numTriples(block.blockIndex_).numDeleted_;
+  return block.numRows_ - std::min(block.numRows_, numDeleted);
+}
+
+// ____________________________________________________________________________
 bool CompressedRelationReader::contentsAreKnownFromMetadata(
     const CompressedBlockMetadata& block, size_t numColumns,
     const LocatedTriplesPerBlock& locatedTriples) {
   return !block.containsInconsistentTriples(numColumns) &&
+         !block.containsDuplicatesWithDifferentGraphs_ &&
          !locatedTriples.containsTriples(block.blockIndex_);
 }
 
@@ -835,118 +709,138 @@ IdTable CompressedRelationReader::getDistinctColIdsAndCounts(
     ColumnIndex columnIndex, const ScanSpecAndBlocks& scanSpecAndBlocks,
     const CancellationHandle& cancellationHandle,
     const LocatedTriplesPerBlock& locatedTriplesPerBlock,
-    const LimitOffsetClause& limitOffset) const {
+    qlever::Executor executor, const LimitOffsetClause& limitOffset) const {
   AD_CORRECTNESS_CHECK(columnIndex <= 1, "Only column 0 and 1 are supported");
+  const auto& scanSpec = scanSpecAndBlocks.scanSpec_;
+  AD_CORRECTNESS_CHECK(scanSpec.firstFreeColIndex() == columnIndex);
   // The result has two columns: one for the distinct `Id`s and one for their
   // counts.
   IdTableStatic<2> table(allocator_);
 
-  // The current `colId` and its current count.
-  std::optional<Id> currentColId;
-  size_t currentCount = 0;
-  uint64_t remainingOffset = limitOffset._offset;
-  uint64_t remainingLimit = limitOffset.limitOrDefault();
-
-  // For LIMIT 0 we need to abort early for correctness (and its also more
+  // For LIMIT 0 we need to abort early for correctness (and it is also more
   // efficient).
-  if (remainingLimit == 0) {
+  if (limitOffset.limitOrDefault() == 0) {
     return std::move(table).toDynamic();
   }
 
-  // Helper lambda that processes the next `colId` and a count. If it's new, a
-  // row with the previous `currentColId` and its count are added to the
-  // result, and `currentColId` and its count are updated to the new `colId`.
-  auto processColId = [&table, &currentColId, &currentCount, &remainingOffset,
-                       &remainingLimit](std::optional<Id> colId,
-                                        size_t colIdCount) {
-    bool abort = false;
-    if (colId != currentColId) {
-      if (currentColId.has_value()) {
-        // Handle `OFFSET` clause correctly.
-        if (currentCount > remainingOffset) {
-          currentCount -= remainingOffset;
-          remainingOffset = 0;
-          // Handle `LIMIT` clause correctly.
-          if (remainingLimit >= currentCount) {
-            remainingLimit -= currentCount;
-          } else {
-            currentCount = remainingLimit;
-            remainingLimit = 0;
-          }
-          abort = remainingLimit == 0;
-          table.push_back(
-              {currentColId.value(), Id::makeFromInt(currentCount)});
-        } else {
-          remainingOffset -= currentCount;
-        }
-      }
-      currentColId = colId;
-      currentCount = 0;
+  // Get the `colId` and the count of each block from its metadata if its
+  // contents are known from the metadata (in particular, all its rows have the
+  // same `colId`). Collect the other blocks, which have to be read. Stop after
+  // the blocks that yield at least the rows up to the end of the LIMIT.
+  std::vector<std::pair<Id, size_t>> countsFromMetadata;
+  std::vector<CompressedBlockMetadata> blocksToRead;
+  const uint64_t numRowsNeeded =
+      limitOffset.upperBound(std::numeric_limits<uint64_t>::max());
+  uint64_t numRowsLowerBound = 0;
+  for (const auto& block : scanSpecAndBlocks.getBlockMetadataView()) {
+    if (numRowsLowerBound >= numRowsNeeded) {
+      break;
     }
-    currentCount += colIdCount;
-    return abort;
-  };
-
-  const auto& scanSpec = scanSpecAndBlocks.scanSpec_;
-  const auto& blocks = scanSpecAndBlocks.getBlockMetadataView();
-
-  // TODO<joka921> We have to read the other columns for the merging of the
-  // located triples. We could skip this for blocks with no updates, but that
-  // would require more arguments to the `decompressBlock` function.
-  auto scanConfig = getScanConfig(scanSpec, {}, locatedTriplesPerBlock);
-  // Iterate over the blocks and only read (and decompress) those which
-  // contain more than one different `colId`. For the others, we can determine
-  // the count from the metadata.
-  for (const auto& [i, blockMetadata] : ranges::views::enumerate(blocks)) {
-    // The `numRows_` metadata shortcut is safe iff all rows of the block agree
-    // on the grouped column AND the block has no delta triples.
-    if (contentsAreKnownFromMetadata(blockMetadata, columnIndex + 1,
+    cancellationHandle->throwIfCancelled();
+    numRowsLowerBound +=
+        getNumRowsLowerBound(scanSpec, block, locatedTriplesPerBlock);
+    if (contentsAreKnownFromMetadata(block, columnIndex + 1,
                                      locatedTriplesPerBlock)) {
-      // The whole block has the same `colId` and no delta triples ->
-      // we get all the information from the metadata.
-      const auto& first = blockMetadata.firstTriple_;
-      Id colId =
-          std::array{first.col0Id_, first.col1Id_, first.col2Id_}[columnIndex];
-      bool abort = processColId(colId, blockMetadata.numRows_);
-      if (abort) {
-        return std::move(table).toDynamic();
-      }
+      countsFromMetadata.emplace_back(block.firstTriple_.getId(columnIndex),
+                                      block.numRows_);
     } else {
-      // Multiple `colId`s -> we have to read the block.
-      const auto& optionalBlock = [&]() -> std::optional<DecompressedBlock> {
-        if (i == 0) {
-          return readPossiblyIncompleteBlock(scanSpec, scanConfig,
-                                             blockMetadata, std::nullopt,
-                                             locatedTriplesPerBlock);
-        } else {
-          auto optionalBlock =
-              readAndDecompressBlock(blockMetadata, scanConfig);
-          if (!optionalBlock.has_value()) {
-            return std::nullopt;
-          }
-          return std::move(optionalBlock.value().block_);
-        }
-      }();
-      cancellationHandle->throwIfCancelled();
-      if (!optionalBlock.has_value()) {
-        // The block was skipped because of the graph filter
-        continue;
-      }
-      const auto& block = optionalBlock.value();
-      // TODO<C++23>: use `ql::views::chunk_by`.
-      for (size_t j = 0; j < block.numRows(); ++j) {
-        Id colId = block(j, 0);
-        bool abort = processColId(colId, 1);
-        if (abort) {
-          return std::move(table).toDynamic();
-        }
-      }
+      blocksToRead.push_back(block);
     }
   }
-  // Don't forget to add the last `col1Id` and its count.
-  processColId(std::nullopt, 0);
+
+  // Read and decompress these blocks concurrently on the `executor`, with only
+  // the grouped column. This is the first column of the scan result, because
+  // the `columnIndex` is the first column that the `scanSpec` doesn't fix.
+  // Also on the `executor`, turn each block into its runs of equal `colId`s,
+  // one row with the `colId` and the length of the run per run.
+  auto runsOfBlocks = readBlocksConcurrently(
+      scanSpec, std::move(blocksToRead), {}, cancellationHandle,
+      locatedTriplesPerBlock, std::move(executor), ColumnIndices{0},
+      [this](const DecompressedBlock& block) {
+        IdTableStatic<2> runs(allocator_);
+        for (auto run :
+             ::ranges::views::chunk_by(block.getColumn(0), std::equal_to{})) {
+          runs.push_back({run.front(), Id::makeFromInt(static_cast<int64_t>(
+                                           ::ranges::distance(run)))});
+        }
+        return runs;
+      });
+
+  // Append a run of `count` rows with the given `colId` to the result. If the
+  // last row of the result has the same `colId`, add the `count` to it instead
+  // (a run can continue in the next block).
+  auto appendRun = [&table](Id colId, int64_t count) {
+    size_t numRows = table.numRows();
+    if (numRows > 0 && table(numRows - 1, 0) == colId) {
+      table(numRows - 1, 1) =
+          Id::makeFromInt(table(numRows - 1, 1).getInt() + count);
+    } else {
+      table.push_back({colId, Id::makeFromInt(count)});
+    }
+  };
+
+  // Append the counts from the metadata in order up to (and including) the
+  // `bound` (all of them if it is `std::nullopt`).
+  auto nextFromMetadata = countsFromMetadata.begin();
+  auto appendCountsFromMetadataUpTo = [&nextFromMetadata, &countsFromMetadata,
+                                       &appendRun](std::optional<Id> bound) {
+    for (; nextFromMetadata != countsFromMetadata.end() &&
+           (!bound.has_value() || nextFromMetadata->first <= bound.value());
+         ++nextFromMetadata) {
+      appendRun(nextFromMetadata->first,
+                static_cast<int64_t>(nextFromMetadata->second));
+    }
+  };
+
+  // Append the runs of all `colId`s in ascending order, by merging the counts
+  // from the metadata with the runs of the blocks that were read. Only the
+  // first run of a block can continue a previous run, the others are appended
+  // as a whole.
+  //
+  // NOTE: Before each block that was read, it suffices to append the counts
+  // from the metadata up to its first `colId`, because the blocks are sorted
+  // and only overlap in their first and last `colId`.
+  while (auto runsAndStats = runsOfBlocks->get()) {
+    cancellationHandle->throwIfCancelled();
+    const auto& runs = runsAndStats.value().first;
+    if (!runs.has_value() || runs.value().empty()) {
+      continue;
+    }
+    Id firstColId = runs.value()(0, 0);
+    appendCountsFromMetadataUpTo(firstColId);
+    appendRun(firstColId, runs.value()(0, 1).getInt());
+    table.insertAtEnd(runs.value(), 1);
+  }
+  appendCountsFromMetadataUpTo(std::nullopt);
+
+  // Apply the `limitOffset` to the rows of the scan that the counts stand for.
+  // Each group stands for the rows [groupBegin, groupEnd) of the scan. Keep
+  // the groups that intersect the rows [offset, numRowsNeeded) of the
+  // `limitOffset`, with the size of that intersection as their count.
+  if (limitOffset.isUnconstrained()) {
+    return std::move(table).toDynamic();
+  }
+  const uint64_t offset = limitOffset._offset;
+  auto counts = table.getColumn(1);
+  uint64_t groupBegin = 0;
+  size_t firstRow = 0;
+  size_t endRow = 0;
+  for (; endRow < table.numRows() && groupBegin < numRowsNeeded; ++endRow) {
+    uint64_t groupEnd =
+        groupBegin + static_cast<uint64_t>(counts[endRow].getInt());
+    if (groupEnd <= offset) {
+      firstRow = endRow + 1;
+    } else {
+      counts[endRow] = Id::makeFromInt(static_cast<int64_t>(
+          std::min(groupEnd, numRowsNeeded) - std::max(groupBegin, offset)));
+    }
+    groupBegin = groupEnd;
+  }
+  table.erase(table.begin() + endRow, table.end());
+  table.erase(table.begin(), table.begin() + firstRow);
   return std::move(table).toDynamic();
 }
+
 // _____________________________________________________________________________
 CompressedBlock CompressedRelationReader::readCompressedBlockFromFile(
     const CompressedBlockMetadata& blockMetaData,
@@ -970,8 +864,7 @@ DecompressedBlock CompressedRelationReader::decompressBlock(
   DecompressedBlock decompressedBlock{compressedBlock.size(), allocator_};
   decompressedBlock.resize(numRowsToRead);
   for (size_t i = 0; i < compressedBlock.size(); ++i) {
-    auto col = decompressedBlock.getColumn(i);
-    decompressColumn(compressedBlock[i], numRowsToRead, col.data());
+    decompressColumn(compressedBlock[i], decompressedBlock.getColumn(i));
   }
   return decompressedBlock;
 }
@@ -1001,19 +894,19 @@ CompressedRelationReader::decompressAndPostprocessBlock(
     // extra column.
     scanConfig.graphFilter_.deleteGraphColumnIfNecessary(decompressedBlock);
   }
+  if (scanConfig.columnSubset_.has_value()) {
+    decompressedBlock.setColumnSubset(scanConfig.columnSubset_.value());
+  }
   return {std::move(decompressedBlock), wasPostprocessed, hasUpdates};
 }
 
 // ____________________________________________________________________________
-template <typename Iterator>
 void CompressedRelationReader::decompressColumn(
-    const std::vector<char>& compressedBlock, size_t numRowsToRead,
-    Iterator iterator) {
-  auto numBytesActuallyRead = ZstdWrapper::decompressToBuffer(
-      compressedBlock.data(), compressedBlock.size(), iterator,
-      numRowsToRead * sizeof(*iterator));
-  static_assert(sizeof(Id) == sizeof(*iterator));
-  AD_CORRECTNESS_CHECK(numRowsToRead * sizeof(Id) == numBytesActuallyRead);
+    const std::vector<char>& compressedBlock, IdColumnRef column) const {
+  ad_utility::idColumnByteIO::decode(
+      column, [this, &compressedBlock](const auto& buffers) {
+        zstdContext_->decompressChunks(compressedBlock, buffers);
+      });
 }
 
 // ____________________________________________________________________________
@@ -1024,9 +917,23 @@ CompressedRelationReader::readAndDecompressBlock(
   if (scanConfig.graphFilter_.canBlockBeSkipped(blockMetaData)) {
     return std::nullopt;
   }
-  CompressedBlock compressedColumns =
-      readCompressedBlockFromFile(blockMetaData, scanConfig.scanColumns_);
+
+  // If the block has no located triples and is not filtered by graph or
+  // because of duplicates, read and decompress only the `outputColumns_` (in
+  // particular not the graph column if it is deleted anyway). Otherwise read
+  // all the `scanColumns_` and postprocess the block.
+  bool needsPostprocessing =
+      scanConfig.locatedTriples_.containsTriples(blockMetaData.blockIndex_) ||
+      (useGraphPostProcessing_ &&
+       scanConfig.graphFilter_.blockMightBeFiltered(blockMetaData));
+  CompressedBlock compressedColumns = readCompressedBlockFromFile(
+      blockMetaData, needsPostprocessing ? scanConfig.scanColumns_
+                                         : scanConfig.outputColumns_);
   const auto numRowsToRead = blockMetaData.numRows_;
+  if (!needsPostprocessing) {
+    return DecompressedBlockAndMetadata{
+        decompressBlock(compressedColumns, numRowsToRead), false, false};
+  }
   return decompressAndPostprocessBlock(compressedColumns, numRowsToRead,
                                        scanConfig, blockMetaData);
 }
@@ -1210,13 +1117,17 @@ CompressedRelationReader::getMetadataForSmallRelation(
         scanSpec, config, blockMetadata, std::nullopt, locatedTriplesPerBlock);
 
     numRowsTotal += block.numRows();
-    // The `col1` is sorted, so we compute the multiplicity using
-    // `std::unique`. Note: The distinct count might be off by one in the case
-    // of two blocks, because we perform the `unique` separately for both
-    // blocks. But as the multiplicity is only an approximate measure used for
-    // query planning statistics, this is not an issue.
+    // The `col1` is sorted, so we compute the multiplicity using `unique`.
+    //
+    // NOTE 1: `ql::ranges::unique` does not work because of a discrepancy in
+    // the return types between `std::ranges` and `range-v3`.
+    //
+    // NOTE 2: The distinct count might be off by one in the case of two
+    // blocks, because we perform the `unique` separately for both blocks. But
+    // as the multiplicity is only an approximate measure used for query
+    // planning statistics, this is not an issue.
     const auto& blockCol = block.getColumn(0);
-    auto endOfUnique = std::unique(blockCol.begin(), blockCol.end());
+    auto endOfUnique = ::ranges::unique(blockCol);
     numDistinct += endOfUnique - blockCol.begin();
 
     // The `col2` is unsorted, so we use a hash map.
@@ -1239,8 +1150,29 @@ CompressedRelationReader::getMetadataForSmallRelation(
 // _____________________________________________________________________________
 auto CompressedRelationReader::getScanConfig(
     const ScanSpecification& scanSpec, ColumnIndicesRef additionalColumns,
-    const LocatedTriplesPerBlock& locatedTriples) -> ScanImplConfig {
+    const LocatedTriplesPerBlock& locatedTriples,
+    std::optional<ColumnIndices> columnSubset) -> ScanImplConfig {
   auto columnIndices = prepareColumnIndices(scanSpec, additionalColumns);
+
+  // Determine the columns of the result, that is, the `columnIndices` (which
+  // do not contain the graph column yet) restricted to the `columnSubset`.
+  auto outputColumns = [&columnSubset, &columnIndices]() -> ColumnIndices {
+    if (!columnSubset.has_value()) {
+      return columnIndices;
+    }
+    const auto& subset = columnSubset.value();
+    AD_CONTRACT_CHECK(
+        ql::ranges::adjacent_find(subset, std::greater_equal{}) ==
+                subset.end() &&
+            (subset.empty() || subset.back() < columnIndices.size()),
+        "The `columnSubset` of a scan must be strictly increasing and only "
+        "contain indices of result columns.");
+    return ::ranges::to<std::vector>(
+        subset | ql::views::transform([&columnIndices](ColumnIndex i) {
+          return columnIndices.at(i);
+        }));
+  }();
+
   // Determine the index of the graph column (which we need either for
   // filtering or for the output or both) and whether we we need it for
   // the output or not.
@@ -1261,7 +1193,8 @@ auto CompressedRelationReader::getScanConfig(
   }();
   FilterDuplicatesAndGraphs graphFilter{scanSpec.graphFilter(),
                                         graphColumnIndex, deleteGraphColumn};
-  return {std::move(columnIndices), std::move(graphFilter), locatedTriples};
+  return {std::move(columnIndices), std::move(outputColumns),
+          std::move(columnSubset), std::move(graphFilter), locatedTriples};
 }
 
 // _____________________________________________________________________________

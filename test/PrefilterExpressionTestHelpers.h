@@ -16,6 +16,7 @@
 #include "./engine/sparqlExpressions/LiteralExpression.h"
 #include "./engine/sparqlExpressions/NaryExpression.h"
 #include "./engine/sparqlExpressions/PrefilterExpressionIndex.h"
+#include "./engine/sparqlExpressions/PrefixMatchExpression.h"
 #include "./engine/sparqlExpressions/RegexExpression.h"
 #include "./engine/sparqlExpressions/RelationalExpressions.h"
 #include "./engine/sparqlExpressions/SparqlExpression.h"
@@ -23,6 +24,7 @@
 #include "util/DateYearDuration.h"
 #include "util/IdTestHelpers.h"
 #include "util/IndexTestHelpers.h"
+#include "util/LocalVocabEntryTestHelpers.h"
 
 using ad_utility::testing::DateId;
 
@@ -118,8 +120,8 @@ namespace filterHelper {
 // value with `'`/`'`.
 inline auto LVE = [](std::string litOrIri,
                      const LocalVocabContext& context) -> LocalVocabEntry {
-  return LocalVocabEntry::fromStringRepresentation(std::move(litOrIri),
-                                                   context);
+  return ad_utility::testing::localVocabEntryFromStringRepresentation(
+      std::move(litOrIri), context);
 };
 
 //______________________________________________________________________________
@@ -226,9 +228,24 @@ std::unique_ptr<SparqlExpression> makePrefixRegexExpression(
 }
 
 //______________________________________________________________________________
+std::unique_ptr<SparqlExpression> makePrefixMatchSparqlExpression(
+    VariantArgs varExpr, VariantArgs litExpr) {
+  return sparqlExpression::makePrefixMatchExpression(
+      std::visit(getExpr, std::move(varExpr)),
+      std::visit(getExpr, std::move(litExpr)));
+}
+
+//______________________________________________________________________________
 std::unique_ptr<SparqlExpression> makeStrSparqlExpression(
     VariantArgs childVal) {
   return makeStrExpression(std::visit(getExpr, std::move(childVal)));
+}
+
+//______________________________________________________________________________
+std::unique_ptr<SparqlExpression> makeSameTermSparqlExpression(
+    VariantArgs child0, VariantArgs child1) {
+  return makeSameTermExpression(std::visit(getExpr, std::move(child0)),
+                                std::visit(getExpr, std::move(child1)));
 }
 
 //______________________________________________________________________________
@@ -255,8 +272,8 @@ std::unique_ptr<SparqlExpression> makeIsDatatypeStartsWithExpression(
 //______________________________________________________________________________
 CPP_template(typename... Args)(
     requires(ql::concepts::convertible_to<Args, VariantArgs>&&...))
-    std::unique_ptr<SparqlExpression> inSprqlExpr(VariantArgs first,
-                                                  Args&&... argList) {
+std::unique_ptr<SparqlExpression> inSprqlExpr(VariantArgs first,
+                                              Args&&... argList) {
   std::vector<std::unique_ptr<SparqlExpression>> childrenSparql;
   childrenSparql.reserve(sizeof...(argList));
   (childrenSparql.push_back(
@@ -297,8 +314,12 @@ constexpr inline auto notSprqlExpr = &makeUnaryNegateExpression;
 constexpr inline auto strStartsSprql = &makeStringStartsWithSparqlExpression;
 // Create SparqlExpression `REGEX`.
 constexpr inline auto regexSparql = &makePrefixRegexExpression;
+// Create SparqlExpression `ql:prefix-match`.
+constexpr inline auto prefixMatchSparql = &makePrefixMatchSparqlExpression;
 // Create SparqlExpression `STR`
 constexpr inline auto strSprql = &makeStrSparqlExpression;
+// Create SparqlExpression `sameTerm`
+constexpr inline auto sameTermSprql = &makeSameTermSparqlExpression;
 
 //______________________________________________________________________________
 // Create SparqlExpression `isIri`

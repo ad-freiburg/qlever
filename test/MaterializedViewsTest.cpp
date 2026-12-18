@@ -24,20 +24,21 @@
 #endif
 #include "./util/FileTestHelpers.h"
 #include "./util/HttpRequestHelpers.h"
+#include "./util/OperationTestHelpers.h"
 #include "./util/RuntimeParametersTestHelpers.h"
 #include "./util/TripleComponentTestHelpers.h"
-#include "engine/GroupByImpl.h"
-#include "engine/IndexScan.h"
 #include "engine/MaterializedViews.h"
 #include "engine/MaterializedViewsQueryAnalysis.h"
 #include "engine/QueryExecutionContext.h"
 #include "engine/QueryExecutionTree.h"
+#include "engine/operation/GroupByImpl.h"
+#include "engine/operation/IndexScan.h"
 #ifndef __EMSCRIPTEN__
 #include "engine/Server.h"
 #endif
 #include "engine/SpatialJoinConfig.h"
-#include "engine/StripColumns.h"
 #include "engine/VariableToColumnMap.h"
+#include "engine/operation/StripColumns.h"
 #include "engine/sparqlExpressions/LiteralExpression.h"
 #include "engine/sparqlExpressions/SparqlExpressionPimpl.h"
 #include "global/Constants.h"
@@ -54,8 +55,10 @@
 #include "util/AllocatorWithLimit.h"
 #include "util/CancellationHandle.h"
 #include "util/CompilerWarnings.h"
+#include "util/ContainersWithAllocator.h"
 #include "util/GTestHelpers.h"
 #include "util/IdTableHelpers.h"
+#include "util/VariableToColumnMapTestHelpers.h"
 
 namespace {
 
@@ -230,7 +233,8 @@ TEST_F(MaterializedViewsTest, ParserConfigChecks) {
     auto trace = generateLocationTrace(location);
     EncodedIriManager encodedIriManager;
     AD_EXPECT_THROW_WITH_MESSAGE(
-        SparqlParser::parseQuery(&encodedIriManager, std::move(query), {}),
+        SparqlParser::parseQuery(&encodedIriManager, makeAllocator(),
+                                 std::move(query), {}),
         ::testing::HasSubstr(expectedError));
   };
 
@@ -265,8 +269,8 @@ TEST_F(MaterializedViewsTest, MetadataDependentConfigChecks) {
 
     // Parse query.
     EncodedIriManager encodedIriManager;
-    auto parsed =
-        SparqlParser::parseQuery(&encodedIriManager, std::move(query), {});
+    auto parsed = SparqlParser::parseQuery(&encodedIriManager, makeAllocator(),
+                                           std::move(query), {});
     ASSERT_TRUE(parsed.hasSelectClause());
     ASSERT_EQ(parsed.children().size(), 1);
 
@@ -441,7 +445,7 @@ TEST_F(MaterializedViewsTest, ColumnPermutation) {
     clearLog();
     const std::string presortedQuery =
         "SELECT * { SELECT ?p ?o (?s AS ?x) ?g { ?s ?p ?o . BIND(3 AS ?g) } "
-        "INTERNAL SORT BY ?p ?o ?x }";
+        "INTERNAL SORT BY ?p ?o ?x ?g }";
     manager.writeViewToDisk("testView4",
                             qlv().parseAndPlanQuery(presortedQuery));
     EXPECT_THAT(log_.str(),
@@ -491,9 +495,10 @@ TEST_F(MaterializedViewsTest, ColumnPermutation) {
 
     // `UndefStatus` in `VariableToColumnMap`.
     auto map = view->variableToColumnMap();
-    VariableToColumnMap expected{{V{"?s"}, makeAlwaysDefinedColumn(0)},
+    auto expected =
+        makeVariableToColumnMap({{V{"?s"}, makeAlwaysDefinedColumn(0)},
                                  {V{"?o"}, makeAlwaysDefinedColumn(1)},
-                                 {V{"?u"}, makePossiblyUndefinedColumn(2)}};
+                                 {V{"?u"}, makePossiblyUndefinedColumn(2)}});
     EXPECT_THAT(map, ::testing::UnorderedElementsAreArray(expected));
 
     // `UndefStatus` is stored correctly in `Permutation`.
@@ -522,12 +527,74 @@ TEST_F(MaterializedViewsTest, ColumnPermutation) {
     // should be equal to that of the `MaterializedView` itself.
     EXPECT_THAT(scanMap, ::testing::UnorderedElementsAreArray(expected));
 
-    // Check that `columnOriginatesFromGraphOrUndef` of `IndexScan` is disabled
-    // for the materialized view.
+    // Check that `columnContainsOnlyKnowledgeGraphNodes` of `IndexScan` is
+    // disabled for the materialized view.
     for (const auto& var : expected | ql::views::keys) {
       EXPECT_FALSE(
-          qet.getRootOperation()->columnOriginatesFromGraphOrUndef(var));
+          qet.getRootOperation()->columnContainsOnlyKnowledgeGraphNodes(var));
     }
+  }
+
+  // Test that an `IndexScan` with a fixed first column or a skipped additional
+  // column takes the `UndefStatus` from the view column of each variable.
+  {
+    // In this view, ?s, ?o and ?d are always defined, but ?u and ?v are
+    // undefined for one of the two rows in the view.
+    manager.writeViewToDisk("testView7", qlv().parseAndPlanQuery(R"(
+      SELECT ?s ?o ?u ?d ?v {
+        ?s <p1> ?o .
+        BIND(1 AS ?d)
+        OPTIONAL { ?s <p2> ?u }
+        BIND(?u AS ?v)
+      }
+    )"));
+    auto scanMap = [this](std::string_view triple) {
+      return qlv()
+          .parseAndPlanQuery(
+              absl::StrCat("PREFIX view: <https://qlever.cs.uni-freiburg.de/"
+                           "materializedView/> SELECT * { ",
+                           triple, " }"))
+          .queryExecutionTree()
+          .getVariableColumns();
+    };
+
+    // The first column is fixed, the view column of `?u` is 2.
+    EXPECT_THAT(scanMap("<s1> view:testView7-u ?u"),
+                ::testing::UnorderedElementsAre(
+                    ::testing::Pair(V{"?u"}, makePossiblyUndefinedColumn(0))));
+
+    // The additional column 3 is skipped, the view column of `?v` is 4.
+    EXPECT_THAT(scanMap("?s view:testView7-v ?v"),
+                ::testing::UnorderedElementsAre(
+                    ::testing::Pair(V{"?s"}, makeAlwaysDefinedColumn(0)),
+                    ::testing::Pair(V{"?v"}, makePossiblyUndefinedColumn(1))));
+  }
+}
+
+// Test that views with underscores and hyphens in their name can be written and
+// then queried via the special predicate and via `SERVICE`.
+TEST_F(MaterializedViewsTest, UnderscoresAndHyphensInViewName) {
+  // The expected result is that of the query without materialized views.
+  auto expectedResult =
+      getQueryResultAsIdTable("SELECT ?s ?x { ?s ?p ?o . BIND(1 AS ?x) }");
+
+  for (std::string name : {"test_view", "test-view", "_test-view_1-"}) {
+    SCOPED_TRACE(name);
+    qlv().writeMaterializedView(name, simpleWriteQuery_);
+    EXPECT_TRUE(qlv().isMaterializedViewLoaded(name));
+
+    // The special predicate is split at the last hyphen.
+    std::string prefix =
+        "PREFIX view: <https://qlever.cs.uni-freiburg.de/materializedView/> ";
+    EXPECT_THAT(getQueryResultAsIdTable(absl::StrCat(
+                    prefix, "SELECT ?s ?x { ?s view:", name, "-g ?x }")),
+                matchesIdTable(expectedResult));
+
+    // `SERVICE` uses the name of the view as is.
+    EXPECT_THAT(getQueryResultAsIdTable(absl::StrCat(
+                    prefix, "SELECT ?s ?x { SERVICE view:", name,
+                    " { _:config view:column-s ?s ; view:column-g ?x } }")),
+                matchesIdTable(expectedResult));
   }
 }
 
@@ -571,7 +638,7 @@ TEST_F(MaterializedViewsTest, InvalidInputToWriter) {
                              "may not contain a `LIMIT` or `OFFSET` clause");
 
   // An explicit `ORDER BY` clause is always rejected, because a view is
-  // always stored in the internal order of its first three columns.
+  // always stored in the internal order of its columns.
   expectWriteViewToDiskError(simpleWriteQuery_ + " ORDER BY ?p",
                              "may not contain an `ORDER BY` clause");
   expectWriteViewToDiskError(simpleWriteQuery_ + " ORDER BY DESC(?s)",
@@ -601,6 +668,67 @@ TEST_F(MaterializedViewsTest, InvalidInputToWriter) {
       "testView8",
       qlv().parseAndPlanQuery(
           "SELECT * { { SELECT * { ?s ?p ?o . BIND(1 AS ?g) } LIMIT 2 } }")));
+}
+
+// Test that all scans of a view allocate through the allocator the view was
+// loaded with, directly or via the engine.
+TEST_F(MaterializedViewsTest, ScansAllocateThroughTheGivenAllocator) {
+  // A view and a helper that scans the whole view into an `IdTable`.
+  qlv().writeMaterializedView("limitedView", simpleWriteQuery_);
+  auto scanAll = [](const MaterializedView& view) {
+    auto locatedTriples = view.locatedTriplesState();
+    const auto& permutation = *view.permutation();
+    return permutation.scan(
+        permutation.getScanSpecAndBlocks(
+            ScanSpecification{std::nullopt, std::nullopt, std::nullopt},
+            *locatedTriples),
+        {}, std::make_shared<ad_utility::CancellationHandle<>>(),
+        *locatedTriples, ad_utility::testing::multiThreadExecutor());
+  };
+
+  // Use up all the memory that is left in `allocator`. The memory is released
+  // when the returned vector is destroyed.
+  auto exhaust = [](const ad_utility::AllocatorWithLimit<Id>& allocator) {
+    return std::vector<Id, ad_utility::AllocatorWithLimit<Id>>(
+        allocator.amountMemoryLeft().getBytes() / sizeof(Id), allocator);
+  };
+
+  // The view itself is allocated through the allocator, so the allocator needs
+  // some memory for the view to be loaded. Once the allocator has no memory
+  // left, every scan of the view fails with the memory limit error.
+  auto allocator = ad_utility::makeAllocatorWithLimit<Id>(
+      ad_utility::MemorySize::megabytes(1));
+  MaterializedView limited{testIndexBase_, "limitedView", allocator};
+  {
+    auto blocker = exhaust(allocator);
+    EXPECT_THROW(scanAll(limited),
+                 ad_utility::detail::AllocationExceedsLimitException);
+  }
+  // With the memory released again, the same scan succeeds.
+  EXPECT_GT(scanAll(limited).numRows(), 0u);
+  MaterializedView unlimited{testIndexBase_, "limitedView"};
+  EXPECT_GT(scanAll(unlimited).numRows(), 0u);
+
+  // A view loaded by an engine allocates through the engine's allocator, i.e.
+  // the query memory limit: with the default limit the scan succeeds, once the
+  // engine has no memory left it fails.
+  auto viewFromEngine =
+      qlv().indexAndViewsSnapshot()->materializedViewsManager_.getView(
+          "limitedView", nullptr);
+  EXPECT_GT(scanAll(*viewFromEngine).numRows(), 0u);
+  qlever::EngineConfig config;
+  config.baseName_ = testIndexBase_;
+  config.memoryLimit_ = ad_utility::MemorySize::megabytes(1);
+  // The engine sets `memory-for-queries` to its memory limit.
+  auto restoreMemoryForQueries = restoreRuntimeParameterOnScopeExit<
+      &RuntimeParameters::memoryForQueries_>();
+  qlever::Qlever limitedEngine{config};
+  auto viewFromLimitedEngine =
+      limitedEngine.indexAndViewsSnapshot()->materializedViewsManager_.getView(
+          "limitedView", nullptr);
+  auto blocker = exhaust(limitedEngine.allocator());
+  EXPECT_THROW(scanAll(*viewFromLimitedEngine),
+               ad_utility::detail::AllocationExceedsLimitException);
 }
 
 // _____________________________________________________________________________
@@ -903,11 +1031,9 @@ TEST_F(MaterializedViewsTest, serverIntegration) {
     ad_utility::Timer requestTimer{ad_utility::Timer::InitialStatus::Started};
     auto cancellationHandle =
         std::make_shared<ad_utility::CancellationHandle<>>();
-    static constexpr size_t dummyTimeLimit = 1000 * 60 * 60;  // 1 hour
-    std::chrono::milliseconds timeLimit{dummyTimeLimit};
     server.qlever().writeMaterializedView(
         "testViewFromServer", std::move(query.query_), query.datasetClauses_,
-        std::move(cancellationHandle), timeLimit, requestTimer);
+        std::move(cancellationHandle), requestTimer);
   }
 
   // Test the preloading of materialized views on server start.
@@ -1576,6 +1702,7 @@ TEST_F(MaterializedViewsTestLarge, Multiplicities) {
 
 // _____________________________________________________________________________
 TEST_F(MaterializedViewsTest, BindToColumnMap) {
+  const auto emptyMap = makeVariableToColumnMap();
   qlv().writeMaterializedView("testView1", simpleWriteQuery_);
   MaterializedViewsManager manager{testIndexBase_};
   auto view = manager.getView("testView1", nullptr);
@@ -1587,7 +1714,7 @@ TEST_F(MaterializedViewsTest, BindToColumnMap) {
         std::make_shared<sparqlExpression::IdExpression>(
             ValueId::makeFromInt(1)),
         "1"};
-    auto cacheKey = expr.getCacheKey({});
+    auto cacheKey = expr.getCacheKey(emptyMap);
     EXPECT_THAT(view->lookupBindTargetColumn(cacheKey),
                 ::testing::Optional(::testing::Eq(3)));
   }
@@ -1598,7 +1725,7 @@ TEST_F(MaterializedViewsTest, BindToColumnMap) {
         std::make_shared<sparqlExpression::IdExpression>(
             ValueId::makeFromDouble(5.0)),
         "5.0"};
-    auto cacheKey = expr.getCacheKey({});
+    auto cacheKey = expr.getCacheKey(emptyMap);
     EXPECT_FALSE(view->lookupBindTargetColumn(cacheKey).has_value());
   }
 
@@ -1615,13 +1742,15 @@ TEST_F(MaterializedViewsTest, BindToColumnMap) {
         std::make_shared<sparqlExpression::VariableExpression>(V{"?x"}), "?x"};
 
     // `BIND` is found using correct mapping despite different variable name.
-    VariableToColumnMap correctVarToCol{{V{"?x"}, makeAlwaysDefinedColumn(2)}};
+    auto correctVarToCol =
+        makeVariableToColumnMap({{V{"?x"}, makeAlwaysDefinedColumn(2)}});
     auto cacheKey1 = expr.getCacheKey(correctVarToCol);
     EXPECT_THAT(view2->lookupBindTargetColumn(cacheKey1),
                 ::testing::Optional(::testing::Eq(3)));
 
     // `BIND` is not found with different column index.
-    VariableToColumnMap wrongVarToCol{{V{"?x"}, makeAlwaysDefinedColumn(1)}};
+    auto wrongVarToCol =
+        makeVariableToColumnMap({{V{"?x"}, makeAlwaysDefinedColumn(1)}});
     auto cacheKey2 = expr.getCacheKey(wrongVarToCol);
     EXPECT_FALSE(view2->lookupBindTargetColumn(cacheKey2).has_value());
   }
@@ -1705,6 +1834,120 @@ TEST_F(MaterializedViewsTest, NoDuplicateRemovalOnScan) {
   }
 }
 
+// Test that a view whose defining query is sorted on the first three columns
+// only is still stored sorted on its fourth column, which a scan of the view
+// reports as sorted.
+TEST_F(MaterializedViewsTest, FourthColumnSortedForResultSortedOnThree) {
+  // A view with four columns, the defining query of which is sorted on the
+  // first three columns only, with each row repeated for `?x` = 2, 1, 2.
+  qlv().writeMaterializedView(
+      "sortedOnThree",
+      "SELECT * { SELECT ?s ?p ?o ?x { ?s ?p ?o . VALUES ?x { 2 1 2 } } "
+      "INTERNAL SORT BY ?s ?p ?o }");
+
+  // A scan of all columns of the view returns the rows sorted by all four
+  // columns.
+  auto expected = getQueryResultAsIdTable(
+      "SELECT ?s ?p ?o ?x { ?s ?p ?o . VALUES ?x { 2 1 2 } } "
+      "INTERNAL SORT BY ?s ?p ?o ?x");
+  auto result = getQueryResultAsIdTable(R"(
+    PREFIX view: <https://qlever.cs.uni-freiburg.de/materializedView/>
+    SELECT * {
+      SERVICE view:sortedOnThree {
+        _:config view:column-s ?s ;
+                 view:column-p ?p ;
+                 view:column-o ?o ;
+                 view:column-x ?x .
+      }
+    }
+  )");
+  EXPECT_THAT(result, matchesIdTable(expected));
+}
+
+// Test that a view is stored sorted by all its columns and that a scan of the
+// view reports the longest sorted prefix of its columns.
+TEST_F(MaterializedViewsTest, SortedOnAllColumns) {
+  // A view with five columns, the defining query of which is sorted on the
+  // first four columns only, with each row repeated for `?y` = 2, 1, 2.
+  MaterializedViewsManager manager{testIndexBase_};
+  manager.writeViewToDisk(
+      "sortedOnAll", qlv().parseAndPlanQuery(
+                         "SELECT ?s ?p ?o ?x ?y { ?s ?p ?o . VALUES ?x { 1 } "
+                         "VALUES ?y { 2 1 2 } } INTERNAL SORT BY ?s ?p ?o ?x"));
+  auto qec = getQec();
+  using ViewQuery = parsedQuery::MaterializedViewQuery;
+  const ViewQuery::RequestedColumns allColumns{{V{"?s"}, V{"?S"}},
+                                               {V{"?p"}, V{"?P"}},
+                                               {V{"?o"}, V{"?O"}},
+                                               {V{"?x"}, V{"?X"}},
+                                               {V{"?y"}, V{"?Y"}}};
+
+  // Return the variables by which the result of `scan` is sorted, in order.
+  auto sortedOn = [](const IndexScan& scan) {
+    const auto& varToCol = scan.getExternallyVisibleVariableColumns();
+    std::vector<V> result;
+    for (ColumnIndex col : scan.getResultSortedOn()) {
+      auto it = ql::ranges::find(varToCol, col, [](const auto& varAndCol) {
+        return varAndCol.second.columnIndex_;
+      });
+      result.push_back(it->first);
+    }
+    return result;
+  };
+
+  // A scan of all columns returns the rows sorted by all five columns.
+  auto expected = getQueryResultAsIdTable(
+      "SELECT ?s ?p ?o ?x ?y { ?s ?p ?o . VALUES ?x { 1 } "
+      "VALUES ?y { 2 1 2 } } INTERNAL SORT BY ?s ?p ?o ?x ?y");
+  auto result = getQueryResultAsIdTable(R"(
+    PREFIX view: <https://qlever.cs.uni-freiburg.de/materializedView/>
+    SELECT * {
+      SERVICE view:sortedOnAll {
+        _:config view:column-s ?s ;
+                 view:column-p ?p ;
+                 view:column-o ?o ;
+                 view:column-x ?x ;
+                 view:column-y ?y .
+      }
+    }
+  )");
+  EXPECT_THAT(result, matchesIdTable(expected));
+
+  // A scan of all columns is sorted by all of them.
+  auto scan =
+      manager.makeIndexScan(qec.get(), ViewQuery{"sortedOnAll", allColumns});
+  EXPECT_THAT(sortedOn(*scan), ::testing::ElementsAre(V{"?S"}, V{"?P"}, V{"?O"},
+                                                      V{"?X"}, V{"?Y"}));
+
+  // A scan without the fourth column is only sorted by the first three.
+  scan = manager.makeIndexScan(qec.get(), ViewQuery{"sortedOnAll",
+                                                    {{V{"?s"}, V{"?S"}},
+                                                     {V{"?p"}, V{"?P"}},
+                                                     {V{"?o"}, V{"?O"}},
+                                                     {V{"?y"}, V{"?Y"}}}});
+  EXPECT_THAT(sortedOn(*scan),
+              ::testing::ElementsAre(V{"?S"}, V{"?P"}, V{"?O"}));
+
+  // A view written by an older version of QLever (without the
+  // `sorted_on_all_columns` entry in its info JSON) is only sorted by the first
+  // four columns.
+  auto filename =
+      absl::StrCat(testIndexBase_, ".view.sortedOnAll", VIEW_INFO_SUFFIX);
+  nlohmann::json viewInfo;
+  ad_utility::makeIfstream(filename) >> viewInfo;
+  EXPECT_TRUE(viewInfo.at("sorted_on_all_columns").get<bool>());
+  viewInfo.erase("sorted_on_all_columns");
+  ad_utility::makeOfstream(filename) << viewInfo.dump();
+  auto oldView =
+      std::make_shared<MaterializedView>(testIndexBase_, "sortedOnAll");
+  oldView->connectPermutationBackReference();
+  EXPECT_FALSE(oldView->isSortedOnAllColumns());
+  scan =
+      oldView->makeIndexScan(qec.get(), ViewQuery{"sortedOnAll", allColumns});
+  EXPECT_THAT(sortedOn(*scan),
+              ::testing::ElementsAre(V{"?S"}, V{"?P"}, V{"?O"}, V{"?X"}));
+}
+
 // _____________________________________________________________________________
 TEST_F(MaterializedViewsTest, DistinctIsNotDroppedForViewScan) {
   // For a regular `IndexScan`, a `DISTINCT` over all of the scan's columns is a
@@ -1755,6 +1998,14 @@ constexpr std::string_view bindWriteQuery =
 // _____________________________________________________________________________
 TEST_F(MaterializedViewsTest, BindRewrite) {
   qlv().writeMaterializedView("bindView", std::string{bindWriteQuery});
+  // Like `bindView`, but `?o` might be `UNDEF`.
+  qlv().writeMaterializedView("undefBindView", R"(
+    SELECT ?s ?o ?b2 {
+      ?s <p1> ?x .
+      OPTIONAL { ?s <p2> ?o }
+      BIND(2 * ?o + 1 AS ?b2)
+    }
+  )");
 
   // We fix the first columns of the `IndexScan` matcher because we are only
   // interested in the additional columns. The number of columns after stripping
@@ -1781,6 +2032,14 @@ TEST_F(MaterializedViewsTest, BindRewrite) {
     auto actual = getQueryResultAsIdTable(std::string{simpleBind});
     auto expected = getQueryResultAsIdTable("SELECT (3 AS ?bind) {}");
     EXPECT_THAT(actual, matchesIdTable(expected));
+
+    // No push down if query rewriting using materialized views is disabled.
+    {
+      auto cleanup = setRuntimeParameterForTest<
+          &RuntimeParameters::enableMaterializedViewQueryRewrite_>(false);
+      qpExpect(qlv(), simpleBind,
+               h::Bind(viewScanNoBind, "2 * ?o + 1", V{"?bind"}));
+    }
   }
 
   // A `BIND` is pushed down through a `Join` operation.
@@ -1799,6 +2058,150 @@ TEST_F(MaterializedViewsTest, BindRewrite) {
     qpExpect(qlv(), bindThroughJoin,
              h::Join(h::IndexScanFromStrings("?s", "<p1>", "?x"),
                      bindView(AC{{3, V{"?bind"}}})));
+  }
+
+  // A `BIND` is not pushed down through a `Join` if its target is hidden in
+  // the `Join` by a subquery (with `strip-columns` disabled). Otherwise the
+  // `BIND` would yield the values of the hidden `?bind` (here `"abc"`).
+  {
+    constexpr std::string_view bindTargetHidden = R"(
+      PREFIX view: <https://qlever.cs.uni-freiburg.de/materializedView/>
+      SELECT ?bind {
+        { SELECT ?s ?o { ?s view:bindView-o ?o . ?s <p1> ?bind } }
+        BIND(2 * ?o + 1 AS ?bind)
+      }
+    )";
+    auto actual = getQueryResultAsIdTable(std::string{bindTargetHidden});
+    auto expected = getQueryResultAsIdTable("SELECT (3 AS ?bind) {}");
+    EXPECT_THAT(actual, matchesIdTable(expected));
+  }
+
+  // A `BIND` is pushed down through a `Join` that is the root of a subquery.
+  // The variable hidden by the subquery (here `?x`) stays hidden, so the `?x`
+  // of the outer query is a different variable.
+  {
+    constexpr std::string_view hiddenVarInJoin = R"(
+      PREFIX view: <https://qlever.cs.uni-freiburg.de/materializedView/>
+      SELECT ?s ?bind {
+        { SELECT ?s ?o { ?s view:bindView-o ?o . ?s <p1> ?x } }
+        BIND(2 * ?o + 1 AS ?bind)
+      }
+    )";
+    qpExpect(qlv(), hiddenVarInJoin,
+             h::Join(h::IndexScanFromStrings("?s", "<p1>", "?x"),
+                     bindView(AC{{3, V{"?bind"}}})));
+    auto qet = qlv()
+                   .parseAndPlanQuery(std::string{hiddenVarInJoin})
+                   .sharedQueryExecutionTree();
+    EXPECT_FALSE(qet->getVariableColumns().contains(V{"?x"}));
+
+    constexpr std::string_view hiddenVarInJoinOuterUse = R"(
+      PREFIX view: <https://qlever.cs.uni-freiburg.de/materializedView/>
+      SELECT ?s ?x ?bind {
+        { SELECT ?s ?o { ?s view:bindView-o ?o . ?s <p1> ?x } }
+        BIND(2 * ?o + 1 AS ?bind)
+        ?s <p2> ?x
+      }
+    )";
+    auto actual = getQueryResultAsIdTable(std::string{hiddenVarInJoinOuterUse});
+    auto expected =
+        getQueryResultAsIdTable("SELECT ?s ?x (3 AS ?bind) { ?s <p2> ?x }");
+    EXPECT_THAT(actual, matchesIdTable(expected));
+  }
+
+  // A `BIND` is pushed down into a view scan that is the root of a subquery.
+  // The variable hidden by the subquery (here `?x`) stays hidden.
+  {
+    constexpr std::string_view hiddenVarInScan = R"(
+      PREFIX view: <https://qlever.cs.uni-freiburg.de/materializedView/>
+      SELECT ?s ?bind {
+        { SELECT ?s { ?s view:bindView-o ?x } }
+        BIND(15 AS ?bind)
+      }
+    )";
+    qpExpect(qlv(), hiddenVarInScan,
+             viewScan("bindView", "?s", "?x", "?bind", 3));
+    auto qet = qlv()
+                   .parseAndPlanQuery(std::string{hiddenVarInScan})
+                   .sharedQueryExecutionTree();
+    EXPECT_FALSE(qet->getVariableColumns().contains(V{"?x"}));
+    auto actual = getQueryResultAsIdTable(std::string{hiddenVarInScan});
+    auto expected =
+        getQueryResultAsIdTable("SELECT ?s (15 AS ?bind) { ?s <p2> ?o }");
+    EXPECT_THAT(actual, matchesIdTable(expected));
+  }
+
+  // A `BIND` is not pushed down into a view scan that already reads the target
+  // into a column hidden by a subquery, or stripped away (with `strip-columns`
+  // enabled).
+  {
+    constexpr std::string_view hiddenTargetInScan = R"(
+      PREFIX view: <https://qlever.cs.uni-freiburg.de/materializedView/>
+      SELECT ?bind {
+        { SELECT ?s { ?s view:bindView-o ?bind } }
+        BIND(15 AS ?bind)
+      }
+    )";
+    auto expected = getQueryResultAsIdTable("SELECT (15 AS ?bind) {}");
+    EXPECT_THAT(getQueryResultAsIdTable(std::string{hiddenTargetInScan}),
+                matchesIdTable(expected));
+    auto cleanup =
+        setRuntimeParameterForTest<&RuntimeParameters::stripColumns_>(true);
+    EXPECT_THAT(getQueryResultAsIdTable(std::string{hiddenTargetInScan}),
+                matchesIdTable(expected));
+  }
+
+  // A `BIND` is not pushed down if a variable of its expression (here `?o`) is
+  // hidden by a subquery. The `?o` of the `BIND` is then unbound.
+  {
+    constexpr std::string_view hiddenExprVarInScan = R"(
+      PREFIX view: <https://qlever.cs.uni-freiburg.de/materializedView/>
+      SELECT ?s ?bind {
+        { SELECT ?s { ?s view:bindView-o ?o } }
+        BIND(2 * ?o + 1 AS ?bind)
+      }
+    )";
+    auto expected = getQueryResultAsIdTable(
+        "SELECT ?s ?bind { ?s <p2> ?o . BIND(2 * ?unbound + 1 AS ?bind) }");
+    EXPECT_THAT(getQueryResultAsIdTable(std::string{hiddenExprVarInScan}),
+                matchesIdTable(expected));
+
+    constexpr std::string_view hiddenExprVarInJoin = R"(
+      PREFIX view: <https://qlever.cs.uni-freiburg.de/materializedView/>
+      SELECT ?s ?bind {
+        { SELECT ?s { ?s view:bindView-o ?o . ?s <p1> ?x } }
+        BIND(2 * ?o + 1 AS ?bind)
+      }
+    )";
+    auto expectedJoin = getQueryResultAsIdTable(
+        "SELECT ?s ?bind { ?s <p2> ?o . ?s <p1> ?x . "
+        "BIND(2 * ?unbound + 1 AS ?bind) }");
+    EXPECT_THAT(getQueryResultAsIdTable(std::string{hiddenExprVarInJoin}),
+                matchesIdTable(expectedJoin));
+  }
+
+  // A `BIND` is pushed down if a variable of its expression (here `?b2`) is
+  // visible but may be UNDEF (`?b2` is itself the result of a `BIND`).
+  {
+    qlv().writeMaterializedView(
+        "chainView",
+        "SELECT ?s ?o ?b2 ?b3 { ?s <p2> ?o . BIND(2 * ?o + 1 AS ?b2) "
+        "BIND(?b2 + 1 AS ?b3) }");
+    constexpr std::string_view chainedBind = R"(
+      PREFIX view: <https://qlever.cs.uni-freiburg.de/materializedView/>
+      SELECT ?s ?b2 ?b3 {
+        ?s view:chainView-b2 ?b2 .
+        BIND(?b2 + 1 AS ?b3)
+      }
+    )";
+    qpExpect(qlv(), chainedBind,
+             viewScan("chainView", "?s", "?_ql_materialized_view_p", "?b2", 3,
+                      AC{{3, V{"?b3"}}}));
+    auto expected = getQueryResultAsIdTable(
+        "SELECT ?s ?b2 ?b3 { ?s <p2> ?o . BIND(2 * ?o + 1 AS ?b2) "
+        "BIND(?b2 + 1 AS ?b3) }");
+    EXPECT_THAT(getQueryResultAsIdTable(std::string{chainedBind}),
+                matchesIdTable(expected));
   }
 
   // A `BIND` is pushed down through a `SpatialJoin` operation.
@@ -1832,6 +2235,176 @@ TEST_F(MaterializedViewsTest, BindRewrite) {
                  viewScanWithBind));
   }
 
+  // A `BIND` is not pushed down through a `SpatialJoin` if a variable of its
+  // expression (here `?o2`) is hidden by a subquery.
+  {
+    constexpr std::string_view hiddenExprVarInSpatialJoin = R"(
+      PREFIX geof: <http://www.opengis.net/def/function/geosparql/>
+      PREFIX view: <https://qlever.cs.uni-freiburg.de/materializedView/>
+      SELECT ?s ?o ?bind {
+        {
+          SELECT ?s ?o {
+            ?s view:bindView-o ?o .
+            ?s2 view:bindView-o ?o2 .
+            FILTER(geof:metricDistance(?o, ?o2) <= 100)
+          }
+        }
+        BIND(2 * ?o2 + 1 AS ?bind)
+      }
+    )";
+    auto spatialJoin = h::spatialJoinFilterSubstitute(
+        100, -1, V{"?o"}, V{"?o2"}, std::nullopt, PayloadVariables::all(),
+        SpatialJoinAlgorithm::LIBSPATIALJOIN, SpatialJoinType::WITHIN_DIST,
+        std::nullopt, viewScanNoBind,
+        viewScan("bindView", "?s2", "?o2", "?_ql_materialized_view_o", 2));
+    qpExpect(qlv(), hiddenExprVarInSpatialJoin,
+             h::Bind(spatialJoin, "2 * ?o2 + 1", V{"?bind"}));
+
+    // With `strip-columns` enabled, the subquery strips `?o2` away in a
+    // `StripColumns` operation on top of the `SpatialJoin`.
+    auto cleanup =
+        setRuntimeParameterForTest<&RuntimeParameters::stripColumns_>(true);
+    qpExpect(
+        qlv(), hiddenExprVarInSpatialJoin,
+        h::Bind(h::MatchTypeAndOrderedChildren<::StripColumns>(spatialJoin),
+                "2 * ?o2 + 1", V{"?bind"}));
+  }
+
+  // A `BIND` is not pushed down through a `SpatialJoin` if its target (here
+  // `?d`) is the hidden distance variable of the `SpatialJoin` itself.
+  {
+    constexpr std::string_view hiddenTargetInSpatialJoin = R"(
+      PREFIX spatialSearch: <https://qlever.cs.uni-freiburg.de/spatialSearch/>
+      PREFIX view: <https://qlever.cs.uni-freiburg.de/materializedView/>
+      SELECT ?s ?o ?d {
+        {
+          SELECT ?s ?o {
+            ?s view:bindView-o ?o .
+            SERVICE spatialSearch: {
+              _:config spatialSearch:algorithm spatialSearch:libspatialjoin ;
+                       spatialSearch:left ?o ;
+                       spatialSearch:right ?o2 ;
+                       spatialSearch:joinType spatialSearch:within-dist ;
+                       spatialSearch:maxDistance 100 ;
+                       spatialSearch:bindDistance ?d .
+              { ?s2 view:bindView-o ?o2 }
+            }
+          }
+        }
+        BIND(2 * ?o + 1 AS ?d)
+      }
+    )";
+    qpExpect(
+        qlv(), hiddenTargetInSpatialJoin,
+        h::Bind(h::MatchTypeAndOrderedChildren<::SpatialJoin>(
+                    viewScanNoBind, viewScan("bindView", "?s2", "?o2",
+                                             "?_ql_materialized_view_o", 2)),
+                "2 * ?o + 1", V{"?d"}));
+  }
+
+  // A `BIND` is not pushed down through a `SpatialJoin` if its target (here
+  // `?s2`) is a variable of a child that the `SpatialJoin` drops, because it is
+  // not one of the payload variables.
+  {
+    constexpr std::string_view droppedTargetInSpatialJoin = R"(
+      PREFIX spatialSearch: <https://qlever.cs.uni-freiburg.de/spatialSearch/>
+      PREFIX view: <https://qlever.cs.uni-freiburg.de/materializedView/>
+      SELECT ?s ?o ?s2 {
+        {
+          SELECT ?s ?o {
+            ?s view:bindView-o ?o .
+            SERVICE spatialSearch: {
+              _:config spatialSearch:algorithm spatialSearch:libspatialjoin ;
+                       spatialSearch:left ?o ;
+                       spatialSearch:right ?o2 ;
+                       spatialSearch:joinType spatialSearch:within-dist ;
+                       spatialSearch:maxDistance 100 ;
+                       spatialSearch:payload ?o2 .
+              { ?s2 view:bindView-o ?o2 }
+            }
+          }
+        }
+        BIND(2 * ?o + 1 AS ?s2)
+      }
+    )";
+    qpExpect(
+        qlv(), droppedTargetInSpatialJoin,
+        h::Bind(h::MatchTypeAndOrderedChildren<::SpatialJoin>(
+                    viewScanNoBind, viewScan("bindView", "?s2", "?o2",
+                                             "?_ql_materialized_view_o", 2)),
+                "2 * ?o + 1", V{"?s2"}));
+  }
+
+  // A `BIND` pushed into the right child of a `SpatialJoin` with restricted
+  // payload variables: its target becomes a payload variable, because the
+  // `SpatialJoin` would drop the column otherwise.
+  {
+    constexpr std::string_view bindIntoPayloadChild = R"(
+      PREFIX spatialSearch: <https://qlever.cs.uni-freiburg.de/spatialSearch/>
+      PREFIX view: <https://qlever.cs.uni-freiburg.de/materializedView/>
+      SELECT ?s ?o ?o2 ?bind {
+        ?s view:bindView-o ?o .
+        SERVICE spatialSearch: {
+          _:config spatialSearch:algorithm spatialSearch:libspatialjoin ;
+                   spatialSearch:left ?o ;
+                   spatialSearch:right ?o2 ;
+                   spatialSearch:joinType spatialSearch:within-dist ;
+                   spatialSearch:maxDistance 100 ;
+                   spatialSearch:payload ?o2 .
+          { ?s2 view:bindView-o ?o2 }
+        }
+        BIND(2 * ?o2 + 1 AS ?bind)
+      }
+    )";
+    qpExpect(qlv(), bindIntoPayloadChild,
+             h::spatialJoin(
+                 100, -1, V{"?o"}, V{"?o2"}, std::nullopt,
+                 PayloadVariables{std::vector{V{"?o2"}, V{"?bind"}}},
+                 SpatialJoinAlgorithm::LIBSPATIALJOIN,
+                 SpatialJoinType::WITHIN_DIST, std::nullopt, viewScanNoBind,
+                 viewScan("bindView", "?s2", "?o2", "?_ql_materialized_view_o",
+                          3, AC{{3, V{"?bind"}}})));
+  }
+
+  // A `BIND` that only uses variables of the left child of a `SpatialJoin` is
+  // pushed into the left child.
+  {
+    constexpr std::string_view bindIntoLeftChild = R"(
+      PREFIX spatialSearch: <https://qlever.cs.uni-freiburg.de/spatialSearch/>
+      PREFIX view: <https://qlever.cs.uni-freiburg.de/materializedView/>
+      SELECT ?s ?o ?o2 ?bind {
+        ?s view:bindView-o ?o .
+        SERVICE spatialSearch: {
+          _:config spatialSearch:algorithm spatialSearch:libspatialjoin ;
+                   spatialSearch:left ?o ;
+                   spatialSearch:right ?o2 ;
+                   spatialSearch:joinType spatialSearch:within-dist ;
+                   spatialSearch:maxDistance 100 ;
+                   spatialSearch:payload ?o2 .
+          { ?s2 view:bindView-o ?o2 }
+        }
+        BIND(2 * ?o + 1 AS ?bind)
+      }
+    )";
+    qpExpect(
+        qlv(), bindIntoLeftChild,
+        h::spatialJoin(
+            100, -1, V{"?o"}, V{"?o2"}, std::nullopt,
+            PayloadVariables{std::vector{V{"?o2"}}},
+            SpatialJoinAlgorithm::LIBSPATIALJOIN, SpatialJoinType::WITHIN_DIST,
+            std::nullopt, bindView(AC{{3, V{"?bind"}}}),
+            viewScan("bindView", "?s2", "?o2", "?_ql_materialized_view_o", 2)));
+  }
+
+  // `cloneWithNewChildren` throws for operations that don't implement it.
+  {
+    auto plan = qlv().parseAndPlanQuery("SELECT * { ?s <p1> ?o }");
+    AD_EXPECT_THROW_WITH_MESSAGE(
+        plan.queryExecutionTree().getRootOperation()->cloneWithNewChildren(
+            {{}, plan.queryExecutionContext().getAllocator()}),
+        ::testing::HasSubstr("`cloneWithNewChildren` is not implemented"));
+  }
+
   // The `2 * ?o + 1` expression.
   auto bindExpr = sparqlExpression::makeAddExpression(
       sparqlExpression::makeMultiplyExpression(
@@ -1853,6 +2426,18 @@ TEST_F(MaterializedViewsTest, BindRewrite) {
     // `SpatialJoin` has no children.
     SpatialJoin sj{&plan.queryExecutionContext(), config, std::nullopt,
                    std::nullopt};
+    EXPECT_FALSE(sj.makeTreeWithBindColumn(bind).has_value());
+  }
+
+  // A `BIND` is not pushed down into a `SpatialJoin` with only its left child.
+  // The missing right child is skipped, and the left child does not contain
+  // `?o` (here the right variable of the `SpatialJoin`, hence visible).
+  {
+    SpatialJoinConfiguration config{
+        LibSpatialJoinConfig{SpatialJoinType::INTERSECTS}, V{"?x"}, V{"?o"}};
+    auto plan = qlv().parseAndPlanQuery("SELECT * { ?s ?p ?x }");
+    SpatialJoin sj{&plan.queryExecutionContext(), config,
+                   plan.queryExecutionTree().clone(), std::nullopt};
     EXPECT_FALSE(sj.makeTreeWithBindColumn(bind).has_value());
   }
 
@@ -1882,6 +2467,34 @@ TEST_F(MaterializedViewsTest, BindRewrite) {
                     // only had one.
                     AD_PROPERTY(StripColumns, getResultWidth, ::testing::Eq(2)),
                     h::children(bindView(AC{{3, V{"?bind"}}})))));
+  }
+
+  // A `BIND` that is pushed down keeps the variables that are hidden by a
+  // subquery (with `strip-columns` disabled) hidden, and a `BIND` that uses a
+  // hidden variable is not pushed down.
+  {
+    auto plannedQuery = qlv().parseAndPlanQuery(R"(
+      PREFIX view: <https://qlever.cs.uni-freiburg.de/materializedView/>
+      SELECT * {
+        ?s view:bindView-o ?o .
+      }
+    )");
+    auto qet =
+        std::make_shared<QueryExecutionTree>(plannedQuery.queryExecutionTree());
+    qet->getRootOperation()->setSelectedVariablesForSubquery({V{"?o"}});
+    auto withBind = qet->makeTreeWithBindColumn(bind);
+    ASSERT_TRUE(withBind.has_value());
+    EXPECT_THAT(*withBind.value(), bindView(AC{{3, V{"?bind"}}}));
+    EXPECT_THAT(withBind.value()->getVariableColumns(),
+                ::testing::UnorderedElementsAre(::testing::Key(V{"?o"}),
+                                                ::testing::Key(V{"?bind"})));
+
+    // Now `?o` is hidden. The root operation itself still sees it, but the
+    // `BIND` must not read its values.
+    qet->getRootOperation()->setSelectedVariablesForSubquery({V{"?s"}});
+    EXPECT_TRUE(
+        qet->getRootOperation()->makeTreeWithBindColumn(bind).has_value());
+    EXPECT_FALSE(qet->makeTreeWithBindColumn(bind).has_value());
   }
 
   // A `BIND` cannot be pushed into a regular `IndexScan` (not a materialized
@@ -2027,6 +2640,223 @@ TEST_F(MaterializedViewsTest, BindRewrite) {
                      "2 * ?s", V{"?x1"}));
   }
 
+  // `BIND` push down through the remaining operations: `ExistsJoin`, `Minus`,
+  // `Join` on several columns, `OptionalJoin`, `Union`, `NeutralOptional`,
+  // `Bind`, `CartesianProductJoin`, and `Filter`. Each tree is built manually
+  // (instead of going through the query planner) so that the test is
+  // independent of query planning heuristics.
+  {
+    namespace tc = ad_utility::triple_component;
+    using ad_utility::makeExecutionTree;
+
+    auto planView = [this](std::string_view viewName) {
+      return qlv().parseAndPlanQuery(absl::StrCat(
+          "PREFIX view: <https://qlever.cs.uni-freiburg.de/materializedView/> "
+          "SELECT * { ?s view:",
+          viewName, "-o ?o . }"));
+    };
+    auto pq = planView("bindView");
+    auto pqUndef = planView("undefBindView");
+    auto* qec = &pq.queryExecutionContext();
+    // A view scan exposing `?s ?o` (no `BIND` pushed down yet).
+    auto view = [&pq] {
+      return std::make_shared<QueryExecutionTree>(pq.queryExecutionTree());
+    };
+    // Like `view`, but `?o` might be `UNDEF`.
+    auto undefView = [&pqUndef] {
+      return std::make_shared<QueryExecutionTree>(pqUndef.queryExecutionTree());
+    };
+    // A plain (non-view) scan, which never accepts the push down.
+    auto scan = [qec](std::string s, std::string_view p, std::string o) {
+      return makeExecutionTree<IndexScan>(
+          qec, Permutation::PSO,
+          SparqlTripleSimple{V{std::move(s)}, tc::Iri::fromIriref(p),
+                             V{std::move(o)}});
+    };
+    auto sharesS = [&] { return scan("?s", "<p1>", "?x"); };
+    auto sharesSAndO = [&] { return scan("?s", "<p3>", "?o"); };
+    auto sharesNothing = [&] { return scan("?y", "<p1>", "?z"); };
+    auto sharesSMatcher = h::IndexScanFromStrings("?s", "<p1>", "?x");
+    auto pushedView = bindView(AC{{3, V{"?bind"}}});
+
+    auto exists = [qec](auto left, auto right) {
+      return makeExecutionTree<ExistsJoin>(qec, left, right, V{"?exists"});
+    };
+    auto minus = [qec](auto left, auto right) {
+      return makeExecutionTree<Minus>(qec, left, right);
+    };
+    auto mcj = [qec](auto left, auto right) {
+      return makeExecutionTree<Join>(
+          qec, left, right, QueryExecutionTree::getJoinColumns(*left, *right));
+    };
+    auto optional = [qec](auto left, auto right) {
+      return makeExecutionTree<OptionalJoin>(qec, left, right);
+    };
+    auto unionOf = [qec](auto left, auto right) {
+      return makeExecutionTree<Union>(qec, left, right);
+    };
+    auto cartesian = [qec](auto left, auto right) {
+      return makeExecutionTree<CartesianProductJoin>(
+          qec,
+          CartesianProductJoin::Children{{left, right}, qec->getAllocator()});
+    };
+
+    // Push the `BIND` into `tree` (like the query planner does) and check the
+    // result. `std::nullopt` means refused.
+    auto expectPush = [&bind](const std::shared_ptr<QueryExecutionTree>& tree,
+                              std::optional<h::QetMatcher> expected,
+                              ad_utility::source_location location =
+                                  AD_CURRENT_SOURCE_LOC()) {
+      auto trace = generateLocationTrace(location);
+      auto pushed = tree->makeTreeWithBindColumn(bind);
+      ASSERT_EQ(pushed.has_value(), expected.has_value());
+      if (expected.has_value()) {
+        EXPECT_THAT(*pushed.value(), expected.value());
+      }
+    };
+
+    // `ExistsJoin` and `Minus`: only into the left child. Also refused if the
+    // right child (not visible outside) reuses the `BIND`'s target variable,
+    // because it would then become a join column.
+    expectPush(exists(view(), sharesS()),
+               h::ExistsJoin(pushedView, sharesSMatcher));
+    expectPush(exists(sharesS(), view()), std::nullopt);
+    expectPush(exists(view(), scan("?s", "<p1>", "?bind")), std::nullopt);
+    expectPush(minus(view(), sharesS()), h::Minus(pushedView, sharesSMatcher));
+    expectPush(minus(sharesS(), view()), std::nullopt);
+    expectPush(minus(view(), scan("?s", "<p1>", "?bind")), std::nullopt);
+
+    // `Join` on several columns: succeeds iff a child covering `?o` accepts.
+    expectPush(
+        mcj(view(), sharesSAndO()),
+        h::Join(pushedView, h::IndexScanFromStrings("?s", "<p3>", "?o")));
+    expectPush(mcj(scan("?s", "<p4>", "?w"), scan("?s", "<p5>", "?w")),
+               std::nullopt);
+
+    // `OptionalJoin`: only into the left child. For unmatched rows, the right
+    // child's columns are filled with `UNDEF` instead of evaluating the `BIND`.
+    expectPush(optional(view(), sharesS()),
+               h::OptionalJoin(pushedView, sharesSMatcher));
+    expectPush(optional(sharesS(), view()), std::nullopt);
+    expectPush(optional(sharesS(), sharesS()), std::nullopt);
+    // `keepJoinColumns == false` is preserved, so `?s` stays hidden.
+    expectPush(
+        makeExecutionTree<OptionalJoin>(qec, view(), sharesS(), false),
+        ::testing::AllOf(h::OptionalJoin(pushedView, sharesSMatcher),
+                         AD_PROPERTY(QueryExecutionTree, getVariableColumns,
+                                     ::testing::Not(::testing::Contains(
+                                         ::testing::Key(V{"?s"}))))));
+
+    // `Union`: the push down must succeed in all children. Refused if `?bind`
+    // is already a variable of the `UNION`, if a child doesn't cover `?o` (it
+    // would get `UNDEF` instead of evaluating the `BIND`), if a child rejects,
+    // or if the `UNION` is sorted.
+    expectPush(unionOf(view(), view()), h::Union(pushedView, pushedView));
+    auto bindUnion =
+        unionOf(scan("?s", "<p1>", "?bind"), scan("?s", "<p1>", "?bind"));
+    expectPush(bindUnion, std::nullopt);
+    // Calling the operation directly violates its precondition.
+    EXPECT_ANY_THROW(
+        bindUnion->getRootOperation()->makeTreeWithBindColumn(bind));
+    expectPush(unionOf(view(), sharesS()), std::nullopt);
+    expectPush(unionOf(sharesSAndO(), view()), std::nullopt);
+    expectPush(makeExecutionTree<Union>(qec, view(), view(), colIndices({0})),
+               std::nullopt);
+
+    // `NeutralOptional` refuses: for an empty child it fabricates an
+    // all-`UNDEF` row without evaluating the `BIND`.
+    expectPush(makeExecutionTree<NeutralOptional>(qec, view()), std::nullopt);
+
+    // `Bind` and `Filter`: succeed iff their only child accepts.
+    parsedQuery::Bind innerBind{
+        sparqlExpression::SparqlExpressionPimpl{
+            std::make_shared<sparqlExpression::IdExpression>(
+                ValueId::makeFromInt(1)),
+            "1"},
+        V{"?other"}};
+    expectPush(makeExecutionTree<::Bind>(qec, view(), innerBind),
+               h::Bind(pushedView, "1", V{"?other"}));
+    expectPush(makeExecutionTree<::Bind>(qec, sharesS(), innerBind),
+               std::nullopt);
+    sparqlExpression::SparqlExpressionPimpl trueExpr{
+        std::make_shared<sparqlExpression::IdExpression>(
+            Id::makeFromBool(true)),
+        "true"};
+    expectPush(makeExecutionTree<Filter>(qec, view(), trueExpr),
+               h::Filter("true", pushedView));
+    expectPush(makeExecutionTree<Filter>(qec, sharesS(), trueExpr),
+               std::nullopt);
+    // Refused if their own expression refers to the `BIND`'s target: it sees
+    // the target as unbound, but after the push down it wouldn't.
+    sparqlExpression::SparqlExpressionPimpl targetExpr{
+        std::make_shared<sparqlExpression::VariableExpression>(V{"?bind"}),
+        "?bind"};
+    expectPush(makeExecutionTree<::Bind>(
+                   qec, view(), parsedQuery::Bind{targetExpr, V{"?other"}}),
+               std::nullopt);
+    expectPush(makeExecutionTree<Filter>(qec, view(), targetExpr),
+               std::nullopt);
+
+    // `CartesianProductJoin`: succeeds iff a child covering `?o` accepts.
+    auto sharesNothingMatcher = h::IndexScanFromStrings("?y", "<p1>", "?z");
+    expectPush(cartesian(view(), sharesNothing()),
+               h::CartesianProductJoin(pushedView, sharesNothingMatcher));
+    expectPush(cartesian(sharesNothing(), scan("?a", "<p1>", "?b")),
+               std::nullopt);
+
+    // `?o` might be `UNDEF` in `undefView`. A join on `?o` could fill in the
+    // other child's value, which the original `BIND` would see, but the
+    // pushed-down one wouldn't. (The join is on `?s` and `?o` because the view
+    // is sorted by them, so no `Sort` is added, which would refuse on its own.)
+    expectPush(optional(undefView(), sharesSAndO()), std::nullopt);
+    expectPush(mcj(undefView(), sharesSAndO()), std::nullopt);
+    // Without such a join, the push down is fine. The view only has three
+    // columns, so `?bind` becomes the object.
+    auto pushedUndefView = viewScan("undefBindView", "?s", "?o", "?bind", 3);
+    expectPush(optional(undefView(), sharesS()),
+               h::OptionalJoin(pushedUndefView, sharesSMatcher));
+    expectPush(cartesian(undefView(), sharesNothing()),
+               h::CartesianProductJoin(pushedUndefView, sharesNothingMatcher));
+    expectPush(unionOf(undefView(), undefView()),
+               h::Union(pushedUndefView, pushedUndefView));
+    // The same tree as both children: `?o` might be `UNDEF` in the other child
+    // as well, so this is refused (children are told apart by position).
+    auto sameUndefView = undefView();
+    expectPush(optional(sameUndefView, sameUndefView), std::nullopt);
+
+    // `QueryExecutionTree::makeTreeWithBindColumn` (the entry point used by the
+    // query planner) preserves the `LIMIT` and the visible variables (as
+    // restricted by a subquery's `SELECT ?s ?o`) of the original root, and
+    // exposes the `BIND`'s target.
+    {
+      auto tree = optional(view(), sharesS());
+      tree->applyLimitOffset(LimitOffsetClause{5}, false);
+      tree->getRootOperation()->setSelectedVariablesForSubquery(
+          {V{"?s"}, V{"?o"}});
+      auto result = tree->makeTreeWithBindColumn(bind);
+      ASSERT_TRUE(result.has_value());
+      const auto& root = *result.value()->getRootOperation();
+      EXPECT_EQ(root.getLimitOffset()._limit, 5ul);
+      EXPECT_THAT(root.getExternallyVisibleVariableColumns(),
+                  ::testing::UnorderedElementsAre(::testing::Key(V{"?s"}),
+                                                  ::testing::Key(V{"?o"}),
+                                                  ::testing::Key(V{"?bind"})));
+    }
+
+    // It also preserves the variables stripped from the original tree, so that
+    // they can still be prefiltered.
+    {
+      auto stripped =
+          QueryExecutionTree::makeTreeWithStrippedColumns(view(), {V{"?o"}});
+      ASSERT_THAT(stripped->getStrippedVariables(),
+                  ::testing::UnorderedElementsAre(V{"?s"}));
+      auto result = stripped->makeTreeWithBindColumn(bind);
+      ASSERT_TRUE(result.has_value());
+      EXPECT_THAT(result.value()->getStrippedVariables(),
+                  ::testing::UnorderedElementsAre(V{"?s"}));
+    }
+  }
+
   // Test the variable to permutation column index map.
   {
     // The column `?b3` is the fifth column in the permutation, but the second
@@ -2040,17 +2870,17 @@ TEST_F(MaterializedViewsTest, BindRewrite) {
     auto indexScan = dynamic_cast<IndexScan&>(
         *plannedQuery.queryExecutionTree().getRootOperation());
 
-    VariableToColumnMap expectedVarToColResult{
+    auto expectedVarToColResult = makeVariableToColumnMap({
         {V{"?s"}, makeAlwaysDefinedColumn(0)},
         {V{"?b3"}, makePossiblyUndefinedColumn(1)},
-    };
+    });
     EXPECT_THAT(indexScan.getExternallyVisibleVariableColumns(),
                 ::testing::UnorderedElementsAreArray(expectedVarToColResult));
 
-    VariableToColumnMap expectedVarToColPermutation{
+    auto expectedVarToColPermutation = makeVariableToColumnMap({
         {V{"?s"}, makeAlwaysDefinedColumn(0)},
         {V{"?b3"}, makePossiblyUndefinedColumn(4)},
-    };
+    });
     EXPECT_THAT(
         indexScan.computePermutationColumnIndices(),
         ::testing::UnorderedElementsAreArray(expectedVarToColPermutation));
@@ -2069,17 +2899,17 @@ TEST_F(MaterializedViewsTest, BindRewrite) {
     auto indexScan = dynamic_cast<IndexScan&>(
         *plannedQuery.queryExecutionTree().getRootOperation());
 
-    VariableToColumnMap expectedVarToColResult{
+    auto expectedVarToColResult = makeVariableToColumnMap({
         {V{"?x"}, makeAlwaysDefinedColumn(0)},
-        {V{"?y"}, makeAlwaysDefinedColumn(1)},
-    };
+        {V{"?y"}, makePossiblyUndefinedColumn(1)},
+    });
     EXPECT_THAT(indexScan.getExternallyVisibleVariableColumns(),
                 ::testing::UnorderedElementsAreArray(expectedVarToColResult));
 
-    VariableToColumnMap expectedVarToColPermutation{
+    auto expectedVarToColPermutation = makeVariableToColumnMap({
         {V{"?x"}, makeAlwaysDefinedColumn(1)},
-        {V{"?y"}, makeAlwaysDefinedColumn(4)},
-    };
+        {V{"?y"}, makePossiblyUndefinedColumn(4)},
+    });
     EXPECT_THAT(
         indexScan.computePermutationColumnIndices(),
         ::testing::UnorderedElementsAreArray(expectedVarToColPermutation));
@@ -2145,13 +2975,13 @@ TEST(MaterializedViewsSpatialJoinTest, BoundingBoxBindRewrite) {
   {
     auto plannedQuery =
         qlv.parseAndPlanQuery(std::string{geoBoundingBoxesViewQuery});
-    VariableToColumnMap expected{
-        {V{"?osm_id"}, makeAlwaysDefinedColumn(0)},
-        {V{"?intermediate"}, makeAlwaysDefinedColumn(1)},
-        {V{"?geometry"}, makeAlwaysDefinedColumn(2)},
-        {V{"?lower_left"}, makePossiblyUndefinedColumn(3)},
-        {V{"?upper_right"}, makePossiblyUndefinedColumn(4)},
-        {V{"?centroid"}, makePossiblyUndefinedColumn(5)}};
+    auto expected = makeVariableToColumnMap(
+        {{V{"?osm_id"}, makeAlwaysDefinedColumn(0)},
+         {V{"?intermediate"}, makeAlwaysDefinedColumn(1)},
+         {V{"?geometry"}, makeAlwaysDefinedColumn(2)},
+         {V{"?lower_left"}, makePossiblyUndefinedColumn(3)},
+         {V{"?upper_right"}, makePossiblyUndefinedColumn(4)},
+         {V{"?centroid"}, makePossiblyUndefinedColumn(5)}});
     EXPECT_THAT(plannedQuery.queryExecutionTree().getVariableColumns(),
                 ::testing::UnorderedElementsAreArray(expected));
   }
@@ -2197,6 +3027,26 @@ TEST(MaterializedViewsSpatialJoinTest, BoundingBoxBindRewrite) {
     const auto& runtimeInfo = qet.getRootOperation()->runtimeInfo().details_;
     ASSERT_TRUE(runtimeInfo.contains("num-geoms-dropped-by-prefilter"));
     EXPECT_EQ(runtimeInfo.at("num-geoms-dropped-by-prefilter"), 3);
+  }
+
+  // Return true iff the children of the `SpatialJoin` of the
+  // `spatialJoinQuery` have the bounding box columns.
+  auto hasBoundingBoxColumns = [&]() {
+    auto plannedQuery = qlv.parseAndPlanQuery(spatialJoinQuery);
+    auto children =
+        plannedQuery.queryExecutionTree().getRootOperation()->getChildren();
+    AD_CORRECTNESS_CHECK(children.size() == 2);
+    return children[0]->containsVariable(V{"?_ql_sj_ll_geometry1"}) &&
+           children[1]->containsVariable(V{"?_ql_sj_ll_geometry2"});
+  };
+  EXPECT_TRUE(hasBoundingBoxColumns());
+
+  // No bounding box columns if query rewriting using materialized views is
+  // disabled.
+  {
+    auto cleanup = setRuntimeParameterForTest<
+        &RuntimeParameters::enableMaterializedViewQueryRewrite_>(false);
+    EXPECT_FALSE(hasBoundingBoxColumns());
   }
 }
 
@@ -2244,8 +3094,8 @@ TEST(MaterializedViewsSpatialJoinTest, FixedValueFilterOnFullyCoveredView) {
   // The fixed side becomes the first internal variable.
   V internalVar{absl::StrCat(QLEVER_INTERNAL_VARIABLE_QUERY_PLANNER_PREFIX, 0)};
   auto valuesPoint = h::ValuesClause(
-      absl::StrCat("VALUES (", internalVar.name(),
-                   ") { (G:", GeoPoint{1, 1}.toStringRepresentation(), ") }"));
+      absl::StrCat("VALUES (", internalVar.name(), ") { (",
+                   toCacheKey(TripleComponent{GeoPoint{1, 1}}), ") }"));
   qpExpect(qlv, query,
            h::spatialJoinFilterSubstitute(
                500, -1, internalVar, V{"?geometry"}, std::nullopt,
@@ -2380,6 +3230,26 @@ TEST_F(MaterializedViewsTest, GroupByOptimizations) {
 
   EXPECT_THAT(queryOnMainIndex("COUNT(DISTINCT ?o)"), expectCount(4));
   EXPECT_THAT(queryOnView("COUNT(DISTINCT ?o)"), expectCount(1));
+
+  // Test that the optimizations for a `GROUP BY` on a full scan and on a scan
+  // with a fixed first column read the blocks of the materialized view and not
+  // those of the main index.
+  EXPECT_THAT(getQueryResultAsIdTable(R"(
+    PREFIX view: <https://qlever.cs.uni-freiburg.de/materializedView/>
+    SELECT (COUNT(?p) AS ?c) WHERE {
+      SERVICE view:groupByTestView { [ view:column-s ?s ; view:column-p ?p ] }
+    } GROUP BY ?s
+  )"),
+              expectCount(1));
+  EXPECT_THAT(getQueryResultAsIdTable(R"(
+    PREFIX view: <https://qlever.cs.uni-freiburg.de/materializedView/>
+    SELECT (COUNT(?o) AS ?c) WHERE {
+      SERVICE view:groupByTestView {
+        [ view:column-s <s1> ; view:column-p ?p ; view:column-o ?o ]
+      }
+    } GROUP BY ?p
+  )"),
+              expectCount(1));
 
   // Test the optimization of a join with an `IndexScan` on a materialized view.
   EXPECT_THAT(

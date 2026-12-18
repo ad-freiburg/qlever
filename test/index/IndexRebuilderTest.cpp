@@ -16,10 +16,8 @@
 #include <boost/asio/thread_pool.hpp>
 #include <boost/asio/use_future.hpp>
 #include <chrono>
-#include <deque>
 #include <fstream>
 #include <future>
-#include <iterator>
 #include <memory>
 #include <numeric>
 #include <optional>
@@ -35,8 +33,11 @@
 #include "../util/IdTableHelpers.h"
 #include "../util/IdTestHelpers.h"
 #include "../util/IndexTestHelpers.h"
+#include "../util/LocalVocabEntryTestHelpers.h"
+#include "../util/LocalVocabTestHelpers.h"
 #include "../util/RuntimeParametersTestHelpers.h"
 #include "../util/TripleComponentTestHelpers.h"
+#include "backports/algorithm.h"
 #include "backports/filesystem.h"
 // The `server` library is not built under Emscripten (`Server.cpp` crashes
 // emsdk 6.0.2's clang backend, see `src/engine/CMakeLists.txt`), so the
@@ -56,20 +57,20 @@
 #include "util/FilesystemHelpers.h"
 #include "util/SourceLocation.h"
 
+using ad_utility::testing::makeLocalVocab;
+
+using ad_utility::testing::iriLocalVocabEntry;
+using ad_utility::testing::localVocabEntry;
+
+// Multi-threaded, to exercise the concurrency of the tested code.
+static constexpr auto executor = &ad_utility::testing::multiThreadExecutor;
+
 using namespace qlever::indexRebuilder;
 using namespace std::string_literals;
 
 namespace {
 auto V = ad_utility::testing::VocabId;
 auto B = ad_utility::testing::BlankNodeId;
-
-// Read a file into a buffer.
-std::vector<char> fileToBuffer(const std::string& filename) {
-  std::ifstream f{filename, std::ios::binary};
-  EXPECT_TRUE(f.is_open()) << "Could not open file " << filename;
-  return std::vector(std::istreambuf_iterator<char>(f),
-                     std::istreambuf_iterator<char>());
-}
 
 // Select the correct suffixes.
 std::vector<std::string> getVocabSuffixesForType(
@@ -131,9 +132,9 @@ TEST(IndexRebuilder, materializeEmptyLocalVocab) {
   EXPECT_THAT(localVocabMapping, ::testing::UnorderedElementsAre());
 
   for (const auto& suffix : getVocabSuffixesForType(type.value())) {
-    EXPECT_EQ(
-        fileToBuffer("materializeEmptyLocalVocab"s + VOCAB_SUFFIX + suffix),
-        fileToBuffer(vocabFileName + suffix));
+    EXPECT_EQ(qlever::util::readBinaryFile("materializeEmptyLocalVocab"s +
+                                           VOCAB_SUFFIX + suffix),
+              qlever::util::readBinaryFile(vocabFileName + suffix));
   }
 }
 
@@ -150,8 +151,8 @@ TEST(IndexRebuilder, materializeLocalVocab) {
   }};
 
   auto makeVocabEntry = [&oldIndex](std::string_view str) {
-    return LocalVocabEntry{ad_utility::testing::iri(str),
-                           oldIndex.getLocalVocabContext()};
+    return localVocabEntry(ad_utility::testing::iri(str),
+                           oldIndex.getLocalVocabContext());
   };
 
   auto getId = ad_utility::testing::makeGetId(oldIndex);
@@ -166,7 +167,12 @@ TEST(IndexRebuilder, materializeLocalVocab) {
   auto k = getId("<k>");
   auto l = makeVocabEntry("<l>");
   auto m = makeVocabEntry("<m>");
-  std::vector<LocalVocabIndex> entries{&b, &d, &f, &h, &j, &l, &m};
+  LocalVocab localVocab = makeLocalVocab();
+  auto add = [&localVocab](const LocalVocabEntry& entry) {
+    return localVocab.getIndexAndAddIfNotContained(entry);
+  };
+  std::vector<LocalVocabIndex> entries{add(b), add(d), add(f), add(h),
+                                       add(j), add(l), add(m)};
 
   auto [insertionPositions, localVocabMapping] =
       materializeLocalVocab(entries, oldIndex.getVocab(), vocabPrefix);
@@ -178,8 +184,10 @@ TEST(IndexRebuilder, materializeLocalVocab) {
           k.getVocabIndex(),
           Id::fromBits(l.positionInVocab().upperBound_.get()).getVocabIndex(),
           Id::fromBits(l.positionInVocab().upperBound_.get()).getVocabIndex()));
-  auto toBits = [](const LocalVocabEntry& entry) {
-    return Id::makeFromLocalVocabIndex(&entry).getBits();
+  auto toBits = [&localVocab](const LocalVocabEntry& entry) {
+    return Id::makeFromLocalVocabIndex(
+               localVocab.getIndexOrNullopt(entry).value())
+        .getBits();
   };
   EXPECT_THAT(localVocabMapping,
               ::testing::UnorderedElementsAre(
@@ -240,15 +248,14 @@ TEST(IndexRebuilder, materializeLocalVocabProgressBatches) {
     deleteVocabFiles(vocabPrefix + VOCAB_SUFFIX, type.value());
   }};
 
-  // A `deque` is used for stable addresses, because `materializeLocalVocab`
-  // takes pointers to the entries.
-  std::deque<LocalVocabEntry> entryStorage;
+  // `materializeLocalVocab` takes pointers to the entries, which are stored in
+  // a `LocalVocab`.
+  LocalVocab localVocab = makeLocalVocab();
   std::vector<LocalVocabIndex> entries;
   for (size_t i = 0; i < numEntries; ++i) {
-    entryStorage.emplace_back(
-        ad_utility::testing::iri(absl::StrFormat("<z%06d>", i)),
-        oldIndex.getLocalVocabContext());
-    entries.push_back(&entryStorage.back());
+    entries.push_back(localVocab.getIndexAndAddIfNotContained(
+        localVocabEntry(ad_utility::testing::iri(absl::StrFormat("<z%06d>", i)),
+                        oldIndex.getLocalVocabContext())));
   }
 
   std::vector<size_t> reportedBatches;
@@ -360,6 +367,47 @@ TEST(IndexRebuilder, remapVocabIdHinted) {
   EXPECT_EQ(0, hintE);
 }
 
+// Test that for a split vocabulary, `remapVocabId` (both overloads) shifts an
+// `Id` only by the insertions into its own underlying vocabulary.
+TEST(IndexRebuilder, remapVocabIdForSplitVocabulary) {
+  // Two insertions into the first underlying vocabulary (before the words 1
+  // and 4) and one into the second (before its word 1).
+  uint64_t marker = PolymorphicVocabulary::splitVocabularyMarkerBitMask;
+  std::vector insertionPositions{VocabIndex::make(1), VocabIndex::make(4),
+                                 VocabIndex::make(marker | 1)};
+
+  // The words of the first vocabulary are shifted as without a split.
+  size_t hint = 0;
+  EXPECT_EQ(remapVocabId(V(0), insertionPositions), V(0));
+  EXPECT_EQ(remapVocabId(V(0), insertionPositions, hint), V(0));
+  EXPECT_EQ(remapVocabId(V(5), insertionPositions), V(7));
+  EXPECT_EQ(remapVocabId(V(5), insertionPositions, hint), V(7));
+
+  // The words of the second vocabulary are only shifted by its one insertion.
+  EXPECT_EQ(remapVocabId(V(marker | 0), insertionPositions), V(marker | 0));
+  EXPECT_EQ(remapVocabId(V(marker | 0), insertionPositions, hint),
+            V(marker | 0));
+  EXPECT_EQ(remapVocabId(V(marker | 1), insertionPositions), V(marker | 2));
+  EXPECT_EQ(remapVocabId(V(marker | 1), insertionPositions, hint),
+            V(marker | 2));
+
+  // The hinted overload is also correct when going back to the first
+  // vocabulary.
+  EXPECT_EQ(remapVocabId(V(2), insertionPositions, hint), V(3));
+
+  // The numbers of insertions into the previous vocabularies can be computed
+  // once, and the overload that takes them gives the same results.
+  NumInsertionsIntoPreviousVocabularies numInsertionsBefore{insertionPositions};
+  EXPECT_EQ(numInsertionsBefore(VocabIndex::make(5)), 0);
+  EXPECT_EQ(numInsertionsBefore(VocabIndex::make(marker | 1)), 2);
+  size_t otherHint = 0;
+  for (uint64_t index : std::vector<uint64_t>{0, 5, marker, marker | 1, 2}) {
+    EXPECT_EQ(remapVocabId(V(index), insertionPositions, otherHint,
+                           numInsertionsBefore),
+              remapVocabId(V(index), insertionPositions));
+  }
+}
+
 // _____________________________________________________________________________
 TEST(IndexRebuilder, remapBlankNodeId) {
   std::vector<uint64_t> blankNodeBlocks{4, 42, 77};
@@ -420,11 +468,12 @@ TEST(IndexRebuilder, readIndexAndRemap) {
   index.deltaTriplesManager().modify<void>(
       [&cancellationHandle, g, &index](DeltaTriples& deltaTriples) {
         LocalVocabEntry entry1 =
-            LocalVocabEntry::fromIriref("<a2>", index.getLocalVocabContext());
+            iriLocalVocabEntry("<a2>", index.getLocalVocabContext());
         LocalVocabEntry entry2 =
-            LocalVocabEntry::fromIriref("<d2>", index.getLocalVocabContext());
-        auto a2 = Id::makeFromLocalVocabIndex(&entry1);
-        auto d2 = Id::makeFromLocalVocabIndex(&entry2);
+            iriLocalVocabEntry("<d2>", index.getLocalVocabContext());
+        auto getLocalVocabId = ad_utility::testing::makeGetLocalVocabId();
+        auto a2 = getLocalVocabId(entry1);
+        auto d2 = getLocalVocabId(entry2);
         deltaTriples.insertTriples(
             cancellationHandle,
             {IdTriple<0>{std::array{V(0), a2, Id::makeFromInt(1337), g}},
@@ -437,7 +486,7 @@ TEST(IndexRebuilder, readIndexAndRemap) {
   auto blockMetadataRanges =
       permutation.getAugmentedMetadataForPermutation(*state);
 
-  ql::ranges::sort(vocabEntries, {}, [](const LocalVocabEntry* entry) {
+  ql::ranges::sort(vocabEntries, {}, [](LocalVocabIndex entry) {
     return Id::makeFromLocalVocabIndex(entry);
   });
 
@@ -455,10 +504,12 @@ TEST(IndexRebuilder, readIndexAndRemap) {
       ADDITIONAL_COLUMN_GRAPH_ID, ADDITIONAL_COLUMN_INDEX_SUBJECT_PATTERN,
       ADDITIONAL_COLUMN_INDEX_OBJECT_PATTERN};
 
-  auto range = readIndexAndRemap(permutation, blockMetadataRanges, state,
-                                 localVocabMapping, insertionPositions,
-                                 blankNodeBlocks, minBlankNodeIndex,
-                                 cancellationHandle, additionalColumns);
+  RemappingContext context{
+      state,           localVocabMapping, insertionPositions,
+      blankNodeBlocks, minBlankNodeIndex, cancellationHandle,
+      executor()};
+  auto range = context.readIndexAndRemap(permutation, blockMetadataRanges,
+                                         additionalColumns);
 
   std::vector<IdTableStatic<0>> idTables = ::ranges::to<std::vector>(
       ql::views::transform(range, ad_utility::staticCast<IdTableStatic<0>&&>));
@@ -557,11 +608,12 @@ TEST(IndexRebuilder, createPermutationWriterTask) {
   ad_utility::HashMap<Id::T, Id> localVocabMapping;
   std::vector<VocabIndex> insertionPositions;
   std::vector<uint64_t> blankNodeBlocks;
+  RemappingContext context{
+      state, localVocabMapping,  insertionPositions, blankNodeBlocks,
+      1,     cancellationHandle, executor()};
   auto task = createPermutationWriterTask(
       newIndex, index.getImpl().getPermutation(Permutation::Enum::PSO),
-      index.getImpl().getPermutation(Permutation::Enum::POS), false, state,
-      localVocabMapping, insertionPositions, blankNodeBlocks, 1,
-      cancellationHandle);
+      index.getImpl().getPermutation(Permutation::Enum::POS), false, context);
 
   // Assert nothing has happened yet
   for (std::string_view suffix : suffixes) {
@@ -583,8 +635,8 @@ TEST(IndexRebuilder, createPermutationWriterTask) {
   threadPool.join();
   for (std::string_view suffix : suffixes) {
     EXPECT_TRUE(ql::filesystem::exists(prefix + suffix));
-    EXPECT_EQ(fileToBuffer(index.getOnDiskBase() + suffix),
-              fileToBuffer(prefix + suffix));
+    EXPECT_EQ(qlever::util::readBinaryFile(index.getOnDiskBase() + suffix),
+              qlever::util::readBinaryFile(prefix + suffix));
   }
 }
 
@@ -600,12 +652,20 @@ TEST(IndexRebuilder, materializeToIndex) {
        {std::pair{false, false}, std::pair{false, true},
         std::pair{true, true}}) {
     // Also exercise the fully sequential processing of the permutation pairs
-    // (`rebuild-max-concurrent-permutation-pairs = 1`); the result must be
-    // the same as with the default (0 = no limit).
-    for (size_t maxConcurrentPairs : {size_t{0}, size_t{1}}) {
+    // (`rebuild-max-concurrent-permutation-pairs = 1`) and the limits of the
+    // threads of the whole rebuild (`rebuild-index-max-num-threads`); the
+    // result must be the same as with the defaults (0 = no limit). In
+    // particular, a limit of 1 with all pairs in parallel lets all the scans
+    // and writers of the rebuild share a single thread, which must not
+    // deadlock.
+    for (auto [maxConcurrentPairs, maxNumThreads] :
+         {std::pair<size_t, size_t>{0, 0}, std::pair<size_t, size_t>{1, 0},
+          std::pair<size_t, size_t>{0, 1}, std::pair<size_t, size_t>{0, 2}}) {
       auto cleanupMaxPairs = setRuntimeParameterForTest<
           &RuntimeParameters::rebuildMaxConcurrentPermutationPairs_>(
           maxConcurrentPairs);
+      auto cleanupMaxNumThreads = setRuntimeParameterForTest<
+          &RuntimeParameters::rebuildIndexMaxNumThreads_>(maxNumThreads);
       ad_utility::testing::TestIndexConfig config;
       config.turtleInput = "<a> <b> <c> . <d> <e> _:f .";
       config.loadAllPermutations = loadAllPermutations;
@@ -630,11 +690,10 @@ TEST(IndexRebuilder, materializeToIndex) {
         // `materializeLocalVocab` (regression test for issue #3172). The
         // triple already exists in the index, so the expected counts below
         // are unchanged.
-        LocalVocab outsideVocab;
+        LocalVocab outsideVocab = makeLocalVocab();
         Id localA = Id::makeFromLocalVocabIndex(
             outsideVocab.getIndexAndAddIfNotContained(
-                LocalVocabEntry::fromIriref("<a>",
-                                            index.getLocalVocabContext())));
+                iriLocalVocabEntry("<a>", index.getLocalVocabContext())));
         deltaTriples.insertTriples(
             cancellationHandle,
             {IdTriple<0>{std::array{localA, V(1), V(2), g}}});
@@ -651,7 +710,8 @@ TEST(IndexRebuilder, materializeToIndex) {
       auto sourceDate = index.getImpl().dateOfIndexBuild();
 
       qlever::materializeToIndex(index.getImpl(), newIndexName, state, vocab,
-                                 blankNodes, cancellationHandle, logFile);
+                                 blankNodes, cancellationHandle, executor(),
+                                 logFile);
       EXPECT_TRUE(ql::filesystem::exists(logFile));
 
       // Each phase writes its header (which says what is being processed,
@@ -659,8 +719,7 @@ TEST(IndexRebuilder, materializeToIndex) {
       // progress line (with a percentage and an average speed) to the rebuild's
       // log file.
       {
-        auto logStream = ad_utility::makeIfstream(logFile);
-        std::string logContent{std::istreambuf_iterator<char>{logStream}, {}};
+        auto logContent = qlever::util::readBinaryFile<std::string>(logFile);
         using ::testing::HasSubstr;
         EXPECT_THAT(logContent, HasSubstr("Writing new vocabulary (merging "
                                           "existing and new words) ..."));
@@ -686,8 +745,8 @@ TEST(IndexRebuilder, materializeToIndex) {
 
       IndexImpl newIndex{ad_utility::makeUnlimitedAllocator<Id>()};
       newIndex.usePatterns() = usePatterns;
-      newIndex.loadAllPermutations() = loadAllPermutations;
       newIndex.createFromOnDiskIndex(newIndexName, false);
+      EXPECT_EQ(newIndex.hasAllPermutations(), loadAllPermutations);
 
       // The rebuilt index gets its own, more recent build date. Both dates are
       // recorded with second resolution, so the rebuild may happen within the
@@ -709,14 +768,158 @@ TEST(IndexRebuilder, materializeToIndex) {
       EXPECT_EQ(newIndex.numTriples().internal, usePatterns ? 2 : 0);
       EXPECT_EQ(newIndex.numDistinctPredicates().normal, 3);
       EXPECT_EQ(newIndex.numDistinctPredicates().internal, usePatterns ? 1 : 0);
-      if (newIndex.loadAllPermutations()) {
-        EXPECT_EQ(newIndex.numDistinctSubjects().normal, 4);
-        EXPECT_EQ(newIndex.numDistinctSubjects().internal, 0);
-        EXPECT_EQ(newIndex.numDistinctObjects().normal, 4);
-        EXPECT_EQ(newIndex.numDistinctObjects().internal, 0);
+      if (newIndex.hasAllPermutations()) {
+        EXPECT_EQ(newIndex.numDistinctSubjects().value().normal, 4);
+        EXPECT_EQ(newIndex.numDistinctSubjects().value().internal, 0);
+        EXPECT_EQ(newIndex.numDistinctObjects().value().normal, 4);
+        EXPECT_EQ(newIndex.numDistinctObjects().value().internal, 0);
+      }
+      // The patterns are copied from the old index, and so are their
+      // statistics.
+      if (usePatterns) {
+        const auto& oldImpl = index.getImpl();
+        EXPECT_EQ(newIndex.getNumDistinctSubjectPredicatePairs(),
+                  oldImpl.getNumDistinctSubjectPredicatePairs());
+        EXPECT_EQ(newIndex.getAvgNumDistinctPredicatesPerSubject(),
+                  oldImpl.getAvgNumDistinctPredicatesPerSubject());
+        EXPECT_EQ(newIndex.getAvgNumDistinctSubjectsPerPredicate(),
+                  oldImpl.getAvgNumDistinctSubjectsPerPredicate());
+        EXPECT_EQ(newIndex.getNumDistinctSubjectPredicatePairs(), 2);
       }
     }
   }
+}
+
+// Rebuild an index of which only the `expectedPermutations` are loaded, in
+// particular permutations without their twin (see
+// `createSinglePermutationWriterTask`). The rebuilt index must have exactly the
+// loaded permutations with the same contents (including the delta triples) and
+// multiplicities as an index that is built from scratch. The `suffix` makes
+// the names of the index files unique.
+void testMaterializeToIndexWithSomePermutations(
+    const std::vector<Permutation::Enum>& expectedPermutations,
+    std::string_view suffix) {
+  auto cancellationHandle =
+      std::make_shared<ad_utility::SharedCancellationHandle::element_type>();
+  std::string indexName = absl::StrCat(gtestCurrentTestName(), suffix);
+  std::string baseFolder = absl::StrCat(indexName, "-new");
+  std::string newIndexName = baseFolder + "/index";
+  const std::string originalTriples =
+      "<a> <b> <c> . <a> <b> <d> . <a> <e> <c> . <d> <e> <a> . ";
+  const std::string insertedTriples = "<c> <b> <a> . <a> <b> <a> . ";
+  auto makeIndex = [](std::string name, std::string turtle) {
+    ad_utility::testing::TestIndexConfig config{std::move(turtle)};
+    config.usePatterns = false;
+    return ad_utility::testing::makeTestIndex(name, std::move(config));
+  };
+  // Build an index with all six permutations, but only load some of them.
+  makeIndex(indexName, originalTriples);
+  Index index{ad_utility::makeUnlimitedAllocator<Id>()};
+  index.usePatterns() = false;
+  index.permutationsToBuildOrLoad() = expectedPermutations;
+  index.createFromOnDiskIndex(indexName, false);
+  // An index that is built from scratch from all the triples, for reference.
+  auto reference = makeIndex(absl::StrCat(indexName, "-ref"),
+                             originalTriples + insertedTriples);
+  ASSERT_THAT(::ranges::to_vector(index.loadedPermutations()),
+              ::testing::ElementsAreArray(expectedPermutations));
+
+  index.deltaTriplesManager().modify<void>(
+      [&cancellationHandle, &index](DeltaTriples& deltaTriples) {
+        auto id = ad_utility::testing::makeGetId(index);
+        auto g = id(std::string{DEFAULT_GRAPH_IRI});
+        deltaTriples.insertTriples(
+            cancellationHandle,
+            {IdTriple<0>{std::array{id("<a>"), id("<b>"), id("<a>"), g}},
+             IdTriple<0>{std::array{id("<c>"), id("<b>"), id("<a>"), g}}});
+      });
+  auto [state, vocab, blankNodes] =
+      index.deltaTriplesManager()
+          .getCurrentLocatedTriplesSharedStateWithVocab();
+
+  ql::filesystem::create_directory(baseFolder);
+  absl::Cleanup removeIndexFiles{
+      [&baseFolder] { ql::filesystem::remove_all(baseFolder); }};
+  qlever::materializeToIndex(index.getImpl(), newIndexName, state, vocab,
+                             blankNodes, cancellationHandle, executor(),
+                             newIndexName + ".log");
+
+  IndexImpl newIndex{ad_utility::makeUnlimitedAllocator<Id>()};
+  newIndex.createFromOnDiskIndex(newIndexName, false);
+  EXPECT_THAT(::ranges::to_vector(newIndex.loadedPermutations()),
+              ::testing::ElementsAreArray(expectedPermutations));
+  // The permutations that were not loaded do not exist.
+  for (auto permutation : Permutation::PERMUTATIONS_WITHOUT_GRAPH) {
+    if (ad_utility::contains(expectedPermutations, permutation)) {
+      continue;
+    }
+    for (const auto& file : Permutation::fileNames(permutation, newIndexName)) {
+      EXPECT_FALSE(ql::filesystem::exists(file)) << file;
+    }
+  }
+  // No temporary file of the twins (whose names all start with the name of the
+  // file of the permutation, followed by `.twin`) is left over.
+  for (const auto& entry : ql::filesystem::directory_iterator(baseFolder)) {
+    EXPECT_THAT(entry.path().filename().string(),
+                ::testing::Not(::testing::HasSubstr(".twin")));
+  }
+  EXPECT_EQ(newIndex.numTriples().normal, 6);
+  EXPECT_EQ(newIndex.numDistinctSubjects().value().normal, 3);
+  EXPECT_EQ(newIndex.numDistinctObjects().value().normal, 3);
+
+  // Compare the contents and the metadata of the relations of each
+  // permutation with those of the `reference`. The vocabularies are the same,
+  // so are the IDs.
+  const auto& referenceImpl = reference.getImpl();
+  auto emptyState =
+      newIndex.deltaTriplesManager().getCurrentLocatedTriplesSharedState();
+  auto referenceState =
+      reference.deltaTriplesManager().getCurrentLocatedTriplesSharedState();
+  for (auto permutation : expectedPermutations) {
+    SCOPED_TRACE(Permutation::toString(permutation));
+    const auto& referencePermutation =
+        referenceImpl.getPermutation(permutation);
+    const auto& newPermutation = newIndex.getPermutation(permutation);
+    ScanSpecification fullScan{std::nullopt, std::nullopt, std::nullopt};
+    auto expected = referencePermutation.scan(
+        referencePermutation.getScanSpecAndBlocks(fullScan, *referenceState),
+        {}, cancellationHandle, *referenceState, executor());
+    auto actual = newPermutation.scan(
+        newPermutation.getScanSpecAndBlocks(fullScan, *emptyState), {},
+        cancellationHandle, *emptyState, executor());
+    EXPECT_EQ(actual, expected);
+    for (Id col0 : expected.getColumn(0)) {
+      auto expectedMetadata =
+          referencePermutation.getMetadata(col0, *referenceState);
+      auto actualMetadata = newPermutation.getMetadata(col0, *emptyState);
+      ASSERT_TRUE(expectedMetadata.has_value());
+      ASSERT_TRUE(actualMetadata.has_value());
+      EXPECT_EQ(actualMetadata->numRows_, expectedMetadata->numRows_);
+      EXPECT_EQ(actualMetadata->getCol1Multiplicity(),
+                expectedMetadata->getCol1Multiplicity());
+      EXPECT_EQ(actualMetadata->getCol2Multiplicity(),
+                expectedMetadata->getCol2Multiplicity());
+    }
+  }
+}
+
+// Test `materializeToIndex` for an index of which only some of the
+// permutations are loaded. The single permutations are the second (SOP, OSP)
+// or the first (SPO, OPS) of their pair of twins in `Permutation::TWIN_PAIRS`.
+TEST(IndexRebuilder, materializeToIndexWithSomePermutations) {
+  testMaterializeToIndexWithSomePermutations(
+      {Permutation::PSO, Permutation::POS, Permutation::SOP, Permutation::OSP},
+      "-sop-osp");
+  testMaterializeToIndexWithSomePermutations(
+      {Permutation::PSO, Permutation::POS, Permutation::SPO, Permutation::OPS},
+      "-spo-ops");
+
+  // All the scans and writers share a single thread, which must not deadlock.
+  auto cleanup = setRuntimeParameterForTest<
+      &RuntimeParameters::rebuildIndexMaxNumThreads_>(1);
+  testMaterializeToIndexWithSomePermutations(
+      {Permutation::PSO, Permutation::POS, Permutation::SPO, Permutation::OSP},
+      "-spo-osp-one-thread");
 }
 
 // _____________________________________________________________________________
@@ -761,9 +964,9 @@ TEST(IndexRebuilder, materializeToIndexWithZeroMemorySourceIndex) {
   absl::Cleanup removeIndexFiles{
       [&baseFolder] { ql::filesystem::remove_all(baseFolder); }};
 
-  EXPECT_NO_THROW(qlever::materializeToIndex(index.getImpl(), newIndexName,
-                                             state, vocab, blankNodes,
-                                             cancellationHandle, logFile));
+  EXPECT_NO_THROW(qlever::materializeToIndex(
+      index.getImpl(), newIndexName, state, vocab, blankNodes,
+      cancellationHandle, executor(), logFile));
 
   IndexImpl newIndex{ad_utility::makeUnlimitedAllocator<Id>()};
   newIndex.createFromOnDiskIndex(newIndexName, false);
@@ -823,7 +1026,7 @@ TEST(IndexRebuilder, materializeToIndexKeepsGeoPointEncoding) {
   absl::Cleanup removeIndexFiles{
       [&baseFolder] { ql::filesystem::remove_all(baseFolder); }};
   qlever::materializeToIndex(index.getImpl(), newIndexName, state, vocab,
-                             blankNodes, cancellationHandle,
+                             blankNodes, cancellationHandle, executor(),
                              newIndexName + ".log");
 
   // The rebuilt index is in the current format with the entry `lat-major`, and
@@ -847,6 +1050,120 @@ TEST(IndexRebuilder, materializeToIndexKeepsGeoPointEncoding) {
   EXPECT_NEAR(north.getLng(), 7.8, 1e-6);
 }
 
+// Test that rebuilding an index with a split vocabulary keeps the geometries of
+// the old index intact when new geometries and new other words were inserted
+// (regression test for issue #4178).
+TEST(IndexRebuilder, materializeToIndexWithSplitVocabulary) {
+  // The names of the index and of the rebuilt index.
+  std::string sourceIndexName = gtestCurrentTestName();
+  std::string baseFolder = absl::StrCat(sourceIndexName, "-new");
+  std::string newIndexName = baseFolder + "/index";
+
+  // An index with two geometries that are stored in the vocabulary (unlike
+  // points, which are encoded directly in the `Id`).
+  auto wkt = [](std::string_view coordinates) {
+    return absl::StrCat(
+        "\"LINESTRING(", coordinates,
+        ")\"^^<http://www.opengis.net/ont/geosparql#wktLiteral>");
+  };
+  ad_utility::testing::TestIndexConfig config{absl::StrCat(
+      "<s1> <p> ", wkt("1 1,1 0"), " . <s3> <p> ", wkt("3 3,3 0"), " .")};
+  config.vocabularyType = ad_utility::VocabularyType{
+      ad_utility::VocabularyType::Enum::OnDiskCompressedGeoSplit};
+  auto index =
+      ad_utility::testing::makeTestIndex(sourceIndexName, std::move(config));
+
+  // Insert a triple with a new subject and a new geometry that lies between
+  // the two others, and rebuild the index.
+  auto cancellationHandle =
+      std::make_shared<ad_utility::SharedCancellationHandle::element_type>();
+  LocalVocab localVocab = makeLocalVocab();
+  auto toLocalId = [&localVocab, &index](std::string word) {
+    return Id::makeFromLocalVocabIndex(localVocab.getIndexAndAddIfNotContained(
+        ad_utility::testing::localVocabEntryFromStringRepresentation(
+            std::move(word), index.getLocalVocabContext())));
+  };
+  auto toId = [&index](std::string_view iriref) {
+    return toValueId(
+               TripleComponent{
+                   ad_utility::triple_component::Iri::fromIriref(iriref)},
+               index)
+        .value();
+  };
+  index.deltaTriplesManager().modify<void>([&](DeltaTriples& deltaTriples) {
+    deltaTriples.insertTriples(
+        cancellationHandle,
+        {IdTriple<0>{std::array{toLocalId("<s0>"), toId("<p>"),
+                                toLocalId(wkt("2 2,2 0")),
+                                toId(DEFAULT_GRAPH_IRI)}}});
+  });
+  auto [state, vocab, blankNodes] =
+      index.deltaTriplesManager()
+          .getCurrentLocatedTriplesSharedStateWithVocab();
+  ql::filesystem::create_directory(baseFolder);
+  absl::Cleanup removeIndexFiles{
+      [&baseFolder] { ql::filesystem::remove_all(baseFolder); }};
+  qlever::materializeToIndex(index.getImpl(), newIndexName, state, vocab,
+                             blankNodes, cancellationHandle, executor(),
+                             newIndexName + ".log");
+
+  // The objects of the rebuilt index are the three geometries in their order
+  // (the first and the last one are those of the old index).
+  IndexImpl newIndex{ad_utility::makeUnlimitedAllocator<Id>()};
+  newIndex.createFromOnDiskIndex(newIndexName, false);
+  const auto& blocks =
+      newIndex.getPermutation(Permutation::OSP).metaData().blockData();
+  auto toString = [&newIndex](Id id) {
+    return std::string{newIndex.indexToString(id.getVocabIndex())};
+  };
+  EXPECT_EQ(toString(blocks.front().firstTriple_.col0Id_), wkt("1 1,1 0"));
+  EXPECT_EQ(toString(blocks.back().lastTriple_.col0Id_), wkt("3 3,3 0"));
+  EXPECT_EQ(newIndex.numTriples().normal, 3);
+}
+
+// Test that rebuilding an index with a geometry store gives an index with a
+// geometry store.
+TEST(IndexRebuilder, materializeToIndexKeepsGeometryStore) {
+  // The names of the index and of the rebuilt index.
+  std::string sourceIndexName = gtestCurrentTestName();
+  std::string baseFolder = absl::StrCat(sourceIndexName, "-new");
+  std::string newIndexName = baseFolder + "/index";
+
+  // An index with a polygon in its geo vocabulary and its geometry store.
+  std::string polygon =
+      "\"POLYGON((0 0, 2 0, 2 2, 0 2, 0 0))\"^^"
+      "<http://www.opengis.net/ont/geosparql#wktLiteral>";
+  ad_utility::testing::TestIndexConfig config{
+      absl::StrCat("<a> <b> ", polygon, " .")};
+  config.vocabularyType = ad_utility::VocabularyType::OnDiskCompressedGeoSplit;
+  config.buildGeometryStore = true;
+  ad_utility::testing::makeTestIndex(sourceIndexName, std::move(config));
+
+  // Load it and rebuild it.
+  auto cancellationHandle =
+      std::make_shared<ad_utility::SharedCancellationHandle::element_type>();
+  Index index{ad_utility::makeUnlimitedAllocator<Id>()};
+  index.createFromOnDiskIndex(sourceIndexName, false);
+  auto [state, vocab, blankNodes] =
+      index.deltaTriplesManager()
+          .getCurrentLocatedTriplesSharedStateWithVocab();
+  ql::filesystem::create_directory(baseFolder);
+  absl::Cleanup removeIndexFiles{
+      [&baseFolder] { ql::filesystem::remove_all(baseFolder); }};
+  qlever::materializeToIndex(index.getImpl(), newIndexName, state, vocab,
+                             blankNodes, cancellationHandle, executor(),
+                             newIndexName + ".log");
+
+  // The polygon has an ID in the geometry store of the rebuilt index.
+  Index newIndex{ad_utility::makeUnlimitedAllocator<Id>()};
+  newIndex.createFromOnDiskIndex(newIndexName, false);
+  VocabIndex polygonIndex;
+  ASSERT_TRUE(newIndex.getVocab().getId(polygon, &polygonIndex));
+  auto info = newIndex.getVocab().getGeoInfo(polygonIndex);
+  ASSERT_TRUE(info.has_value());
+  EXPECT_TRUE(info->getGeometryStoreId().has_value());
+}
+
 // _____________________________________________________________________________
 TEST(IndexRebuilder, materializeToIndexNoLogFileName) {
   auto cancellationHandle =
@@ -859,10 +1176,10 @@ TEST(IndexRebuilder, materializeToIndexNoLogFileName) {
       index.deltaTriplesManager()
           .getCurrentLocatedTriplesSharedStateWithVocab();
 
-  EXPECT_THROW(
-      qlever::materializeToIndex(index.getImpl(), "nexIndex", state, vocab,
-                                 blankNodes, cancellationHandle, ""),
-      ad_utility::Exception);
+  EXPECT_THROW(qlever::materializeToIndex(index.getImpl(), "nexIndex", state,
+                                          vocab, blankNodes, cancellationHandle,
+                                          executor(), ""),
+               ad_utility::Exception);
 }
 
 namespace {
@@ -884,44 +1201,6 @@ void cleanDirsWithPrefix(std::string_view prefix) {
   }
 }
 }  // namespace
-
-// _____________________________________________________________________________
-// The thread-count override for the rebuild's scans must be set on the
-// dedicated reader created by `lazyScanWithUnlimitedReader` (and only there);
-// the permutation's shared reader, which is used by the query scans, must
-// never carry an override.
-TEST(IndexRebuilder, lazyScanNumThreadsOverride) {
-  auto index = ad_utility::testing::makeTestIndex(gtestCurrentTestName(),
-                                                  "<a> <b> <c> .");
-  const auto& permutation =
-      index.getImpl().getPermutation(Permutation::Enum::PSO);
-  auto cancellationHandle =
-      std::make_shared<ad_utility::SharedCancellationHandle::element_type>();
-  auto state =
-      index.deltaTriplesManager().getCurrentLocatedTriplesSharedState();
-  ScanSpecification scanSpec{std::nullopt, std::nullopt, std::nullopt};
-  std::array<ColumnIndex, 1> additionalColumns{ADDITIONAL_COLUMN_GRAPH_ID};
-
-  auto scanWithOverride = [&](std::optional<size_t> numThreadsOverride) {
-    return permutation.lazyScanWithUnlimitedReader(
-        permutation.getScanSpecAndBlocks(scanSpec, *state), additionalColumns,
-        cancellationHandle, *state, numThreadsOverride);
-  };
-  auto [reader, scan] = scanWithOverride(3);
-  EXPECT_EQ(reader->lazyScanNumThreadsOverride_, std::optional<size_t>{3});
-  auto [readerDefault, scanDefault] = scanWithOverride(std::nullopt);
-  EXPECT_EQ(readerDefault->lazyScanNumThreadsOverride_, std::nullopt);
-  EXPECT_EQ(permutation.reader().lazyScanNumThreadsOverride_, std::nullopt);
-
-  // Recomputing the statistics with the throttle set must give exactly the
-  // same result as with the default (0, which means "fall back to
-  // `lazy-index-scan-num-threads`"). This exercises the translation of the
-  // runtime parameter to the override at both of its use sites.
-  auto statsDefault = index.getImpl().recomputeStatistics(state);
-  auto cleanup = setRuntimeParameterForTest<
-      &RuntimeParameters::rebuildIndexScanNumThreads_>(2);
-  EXPECT_EQ(index.getImpl().recomputeStatistics(state), statsDefault);
-}
 
 // _____________________________________________________________________________
 // All of the server-integration tests below are compiled out under
@@ -1221,14 +1500,17 @@ TEST(IndexRebuilder, serverIntegrationAutomaticRebuild) {
         .get();
     EXPECT_THAT(
         logStream.str(),
-        ::testing::HasSubstr("Automatic index rebuild skipped, another rebuild "
-                             "started concurrently"));
+        ifLogLevelIsCompiledIn<LogLevel::Enum::INFO>(::testing::HasSubstr(
+            "Automatic index rebuild skipped, another rebuild "
+            "started concurrently")));
     server.server().rebuildInProgress_.store(false);
 
     Server::logAutomaticRebuildFailure(
         std::make_exception_ptr(std::runtime_error{"boom"}));
-    EXPECT_THAT(logStream.str(),
-                ::testing::HasSubstr("Automatic index rebuild failed: boom"));
+    EXPECT_THAT(
+        logStream.str(),
+        ifLogLevelIsCompiledIn<LogLevel::Enum::ERROR>(
+            ::testing::HasSubstr("Automatic index rebuild failed: boom")));
     Server::logAutomaticRebuildFailure(nullptr);
   }
 }

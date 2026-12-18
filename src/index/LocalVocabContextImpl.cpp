@@ -41,7 +41,7 @@ LocalVocabContextImpl::getSecondaryVocabIndex(std::string_view word) const {
 // _____________________________________________________________________________
 std::optional<Id> LocalVocabContextImpl::encodeAsId(
     std::string_view word) const {
-  return encodedIriManager_->encode(word);
+  return (*encodedIriManager_)->encode(word);
 }
 
 // _____________________________________________________________________________
@@ -49,4 +49,10 @@ ad_utility::BlankNodeManager* LocalVocabContextImpl::getBlankNodeManager()
     const {
   AD_CONTRACT_CHECK(*blankNodeManager_);
   return blankNodeManager_->get();
+}
+
+// _____________________________________________________________________________
+std::pair<VocabIndex, VocabIndex>
+LocalVocabContextImpl::getRangeOfIrisInVocabulary() const {
+  return vocabulary_->getRangeOfIris();
 }

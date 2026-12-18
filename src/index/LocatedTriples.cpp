@@ -15,12 +15,14 @@
 #include "backports/algorithm.h"
 #include "global/RuntimeParameters.h"
 #include "index/CompressedRelationMetadata.h"
-#include "index/ConstantsIndexBuilding.h"
 #include "index/GraphComputation.h"
 #include "index/Permutation.h"
 #include "util/ChunkedForLoop.h"
 #include "util/Log.h"
+#include "util/Tie.h"
 #include "util/ValueIdentity.h"
+
+using ad_utility::tieElementsByIndexSequence;
 
 // ____________________________________________________________________________
 std::vector<LocatedTriple> LocatedTriple::locateTriplesInPermutation(
@@ -110,25 +112,14 @@ NumAddedAndDeleted LocatedTriplesPerBlock::numTriples(size_t blockIndex) const {
   return {0, 0};
 }
 
-namespace {
-
-// This code works for `std::integer_sequence` as well as
-// `ad_utility::ValueSequence`.
-template <typename Row, template <typename T, T...> typename Tp, size_t... I>
-auto tieHelper(Row& row, Tp<size_t, I...>) {
-  return std::tie(row[I]...);
-}
-}  // namespace
-
-// Return a `std::tie` of the relevant entries of a row, according to
+// Return an `ad_utility::tie` of the relevant entries of a row, according to
 // `numIndexColumns` and `includeGraphColumn`. For example, if `numIndexColumns`
 // is `2` and `includeGraphColumn` is `true`, the function returns
-// `std::tie(row[0], row[1], row[2])`.
-CPP_template(size_t numIndexColumns, bool includeGraphColumn,
-             typename T)(requires(numIndexColumns >= 1 &&
-                                  numIndexColumns <=
-                                      3)) auto tieIdTableRow(T& row) {
-  return tieHelper(
+// `ad_utility::tie(row[0], row[1], row[2])`.
+CPP_template(size_t numIndexColumns, bool includeGraphColumn, typename T)(
+    requires(numIndexColumns >= 1 && numIndexColumns <= 3))
+auto tieIdTableRow(T& row) {
+  return tieElementsByIndexSequence(
       row, std::make_index_sequence<numIndexColumns +
                                     static_cast<size_t>(includeGraphColumn)>{});
 }
@@ -150,20 +141,18 @@ static constexpr auto tieLocatedTriplesIndices = []() {
 
 // Like `tieLocatedTriple`, but takes a `const LocatedTriple&` value instead of
 // an iterator. Needed for algorithms like `set_intersection` that pass values.
-CPP_template(size_t numIndexColumns, bool includeGraphColumn,
-             typename T)(requires(numIndexColumns >= 1 &&
-                                  numIndexColumns <=
-                                      3)) auto tieLocatedTripleValue(T& lt) {
+CPP_template(size_t numIndexColumns, bool includeGraphColumn, typename T)(
+    requires(numIndexColumns >= 1 && numIndexColumns <= 3))
+auto tieLocatedTripleValue(T& lt) {
   const auto& ids = lt.triple_.ids();
-  return tieHelper(
+  return tieElementsByIndexSequence(
       ids,
       ad_utility::toIntegerSequenceRef<
           tieLocatedTriplesIndices<numIndexColumns, includeGraphColumn>>());
 }
-CPP_template(size_t numIndexColumns, bool includeGraphColumn,
-             typename T)(requires(numIndexColumns >= 1 &&
-                                  numIndexColumns <=
-                                      3)) auto tieLocatedTriple(T& lt) {
+CPP_template(size_t numIndexColumns, bool includeGraphColumn, typename T)(
+    requires(numIndexColumns >= 1 && numIndexColumns <= 3))
+auto tieLocatedTriple(T& lt) {
   return tieLocatedTripleValue<numIndexColumns, includeGraphColumn>(*lt);
 }
 
@@ -183,15 +172,6 @@ IdTable LocatedTriplesPerBlock::mergeTriplesImpl(size_t blockIndex,
   result.resize(block.numRows() + numInsertsAndDeletes.numAdded_);
 
   const auto& locatedTriples = *map_.at(blockIndex);
-
-  auto lessThan = [](const auto& lt, const auto& row) {
-    return tieLocatedTriple<numIndexColumns, includeGraphColumn>(lt) <
-           tieIdTableRow<numIndexColumns, includeGraphColumn>(row);
-  };
-  auto equal = [](const auto& lt, const auto& row) {
-    return tieLocatedTriple<numIndexColumns, includeGraphColumn>(lt) ==
-           tieIdTableRow<numIndexColumns, includeGraphColumn>(row);
-  };
 
   auto rowIt = block.begin();
   auto sortedLocatedTriples = locatedTriples.getSortedView();
@@ -220,13 +200,20 @@ IdTable LocatedTriplesPerBlock::mergeTriplesImpl(size_t blockIndex,
   };
 
   while (rowIt != block.end() && locatedTripleIt != locatedTripleEnd) {
-    if (lessThan(locatedTripleIt, *rowIt)) {
+    // Compare the located triple and the row only once (three-way instead of
+    // `<` and then `==`, always inlined, see `util/Tie.h`).
+    const auto& row = *rowIt;
+    auto order =
+        tieLocatedTriple<numIndexColumns, includeGraphColumn>(locatedTripleIt)
+            .compareThreeWay(
+                tieIdTableRow<numIndexColumns, includeGraphColumn>(row));
+    if (order < 0) {
       if (locatedTripleIt->insertOrDelete_) {
         // Insertion of a non-existent triple.
         writeLocatedTripleToResult(*locatedTripleIt);
       }
       locatedTripleIt++;
-    } else if (equal(locatedTripleIt, *rowIt)) {
+    } else if (order == 0) {
       if (!locatedTripleIt->insertOrDelete_) {
         // Deletion of an existing triple.
         rowIt++;
@@ -288,25 +275,20 @@ namespace {
 // applied).
 VacuumStatistics processBlockForVacuum(
     const IdTable& idTable, const LocatedTriples& locatedTriples,
-    const qlever::KeyOrder::Array& inverseKeys,
+    const qlever::KeyOrder& toSpoKeyOrder,
     std::vector<IdTriple<0>>& allDeletionsToRemove,
     std::vector<IdTriple<0>>& allInsertionsToRemove) {
-  auto toSpo = [&inverseKeys](auto& ids) {
-    return IdTriple<0>{[&]<size_t... I>(std::index_sequence<I...>) {
-      std::array<Id, 4> spo{};
-      ((spo[inverseKeys[I]] = std::get<I>(ids)), ...);
-      return spo;
-    }(std::make_index_sequence<4>{})};
+  auto toSpo = [&toSpoKeyOrder](const auto& ids) {
+    std::array<Id, 4> permuted{std::get<0>(ids), std::get<1>(ids),
+                               std::get<2>(ids), std::get<3>(ids)};
+    return IdTriple<0>{toSpoKeyOrder.permuteTuple(permuted)};
   };
 
   auto ltProj = [](const LocatedTriple& lt)
-      -> std::tuple<const Id&, const Id&, const Id&, const Id&> {
+      -> std::tuple<ConstIdRef, ConstIdRef, ConstIdRef, ConstIdRef> {
     return tieLocatedTripleValue<3, true>(lt);
   };
-  auto rowProj = [](const auto& row)
-      -> std::tuple<const Id&, const Id&, const Id&, const Id&> {
-    return tieIdTableRow<3, true>(row);
-  };
+  auto rowProj = [](const auto& row) { return tieIdTableRow<3, true>(row); };
 
   auto rowsAsTuple = idTable | ql::views::transform(rowProj);
   auto filteredTriples = [&](bool isInsertion) {
@@ -366,10 +348,7 @@ TriplesToVacuum LocatedTriplesPerBlock::identifyTriplesToVacuum(
 
   // The identified triples are output in `SPO` so we need to invert the
   // permutation.
-  qlever::KeyOrder::Array inverseKeys{};
-  for (uint8_t i = 0; i < 4; ++i) {
-    inverseKeys[perm.keyOrder().keys()[i]] = i;
-  }
+  auto toSpoKeyOrder = perm.keyOrder().inverse();
 
   const auto& reader = perm.reader();
   const auto& blockMetadata = perm.metaData().blockData();
@@ -384,7 +363,7 @@ TriplesToVacuum LocatedTriplesPerBlock::identifyTriplesToVacuum(
           ad_utility::makeAllocatorWithLimit<Id>(0_B);
       IdTable idTable(4, allocator);
       totalStats +=
-          processBlockForVacuum(idTable, *map_.at(blockIndex), inverseKeys,
+          processBlockForVacuum(idTable, *map_.at(blockIndex), toSpoKeyOrder,
                                 allDeletionsToRemove, allInsertionsToRemove);
       continue;
     }
@@ -394,7 +373,7 @@ TriplesToVacuum LocatedTriplesPerBlock::identifyTriplesToVacuum(
         std::vector<ColumnIndex>{ADDITIONAL_COLUMN_GRAPH_ID});
 
     totalStats +=
-        processBlockForVacuum(idTable, *map_.at(blockIndex), inverseKeys,
+        processBlockForVacuum(idTable, *map_.at(blockIndex), toSpoKeyOrder,
                               allDeletionsToRemove, allInsertionsToRemove);
     cancellationHandle->throwIfCancelled();
   }
@@ -533,6 +512,12 @@ void LocatedTriplesPerBlock::updateAugmentedMetadata() {
   if (blocksWithUpdatedTriples_.empty()) {
     return;
   }
+
+  // A permutation that is not loaded has neither original metadata nor
+  // located triples.
+  if (!originalMetadata_.has_value() && map_.empty()) {
+    return;
+  }
   if (!originalMetadata_.has_value()) {
     AD_LOG_WARN << "The original metadata has not been set, but updates are "
                    "being performed. This should only happen in unit tests\n";
@@ -637,10 +622,14 @@ bool LocatedTriplesPerBlock::isLocatedTriple(const IdTriple<0>& triple,
 
 // _____________________________________________________________________________
 std::array<std::vector<IdTriple<0>>, 2> LocatedTriplesPerBlock::computeDiff(
-    const LocatedTriplesPerBlock& oldBlocks) const {
+    const LocatedTriplesPerBlock& oldBlocks,
+    const qlever::KeyOrder& keyOrder) const {
   std::array<std::vector<IdTriple<0>>, 2> result;
-  auto addTriple = [&result](const LocatedTriple& lt) {
-    result.at(lt.insertOrDelete_ ? 0 : 1).push_back(lt.triple_);
+  // The located triples are stored in the order of the `keyOrder`, undo this
+  // to obtain triples in SPO order.
+  auto toSpo = keyOrder.inverse();
+  auto addTriple = [&result, &toSpo](const LocatedTriple& lt) {
+    result.at(lt.insertOrDelete_ ? 0 : 1).push_back(lt.triple_.permute(toSpo));
   };
 
   // Compute all `LocatedTriples` that are in the new snapshot, but not in the
@@ -660,8 +649,8 @@ std::array<std::vector<IdTriple<0>>, 2> LocatedTriplesPerBlock::computeDiff(
         currentTriples->getSortedView(), oldTriplesSortedView,
         ad_utility::IteratorForAssigmentOperator(addTriple));
   }
-  // Account for non-deterministic order introduced by hash map. (Or in case a
-  // permutation that is not SPO was used).
+  // Account for the non-deterministic order introduced by the hash map, and
+  // for the permutation not being SPO.
   ql::ranges::for_each(result, ql::ranges::sort);
 
   return result;

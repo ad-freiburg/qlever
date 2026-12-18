@@ -9,6 +9,7 @@
 
 #include "engine/sparqlExpressions/SparqlExpression.h"
 #include "parser/ParsedQuery.h"
+#include "util/ContainersWithAllocator.h"
 
 // The `SparqlExpression` for `EXISTS`. The implementation is straightforward
 // because it only reads the value computed by the special `ExistsJoin`
@@ -42,7 +43,7 @@ class ExistsExpression : public SparqlExpression {
     if (worksOnAggregatedData(context)) {
       const auto& table = context->_inputTable;
       auto columnData = table.getColumn(column.value());
-      auto constantValue = columnData[context->_beginIndex];
+      Id constantValue = columnData[context->_beginIndex];
       AD_EXPENSIVE_CHECK(ql::ranges::all_of(
           columnData.subspan(context->_beginIndex, context->size()),
           [&constantValue](const auto& value) {
@@ -87,14 +88,15 @@ class ExistsExpression : public SparqlExpression {
   // Set the `SELECT` of the argument of this exists expression to all the
   // variables that are visible in the argument AND contained in variables.
   void selectVariables(ql::span<const Variable> variables) {
-    std::vector<parsedQuery::SelectClause::VarOrAlias> intersection;
     const auto& visibleVariables = argument_.getVisibleVariables();
+    qlm::vector<parsedQuery::SelectClause::VarOrAlias> intersection{
+        visibleVariables.get_allocator()};
     for (const auto& var : variables) {
       if (ad_utility::contains(visibleVariables, var)) {
         intersection.emplace_back(var);
       }
     }
-    argument_.selectClause().setSelected(intersection);
+    argument_.selectClause().setSelected(std::move(intersection));
   }
 
   // The result of `EXISTS` is always a valid bool.
@@ -111,8 +113,11 @@ class ExistsExpression : public SparqlExpression {
     return true;
   }
 
-  // EXISTS reads from a column computed by ExistsJoin and is deterministic.
-  [[nodiscard]] bool isDeterministic() const override { return true; }
+  // Check the argument, as the query planner needs this before the
+  // `ExistsJoin` exists.
+  [[nodiscard]] bool isDeterministic() const override {
+    return argument_.isDeterministic();
+  }
 
  private:
   ql::span<Ptr> childrenImpl() override { return {}; }

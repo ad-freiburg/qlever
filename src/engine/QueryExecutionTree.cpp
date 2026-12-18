@@ -13,12 +13,12 @@
 
 #include "backports/StartsWithAndEndsWith.h"
 #include "backports/algorithm.h"
-#include "engine/ColumnStrippingHelpers.h"
-#include "engine/Distinct.h"
-#include "engine/IndexScan.h"
 #include "engine/MaterializedViews.h"
-#include "engine/Sort.h"
-#include "engine/StripColumns.h"
+#include "engine/operation/ColumnStrippingHelpers.h"
+#include "engine/operation/Distinct.h"
+#include "engine/operation/IndexScan.h"
+#include "engine/operation/Sort.h"
+#include "engine/operation/StripColumns.h"
 #include "global/RuntimeParameters.h"
 #include "util/Algorithm.h"
 
@@ -42,7 +42,7 @@ QueryExecutionTree::QueryExecutionTree(QueryExecutionContext* const qec,
 }
 
 // _____________________________________________________________________________
-std::string QueryExecutionTree::getCacheKey() const {
+const qlm::string& QueryExecutionTree::getCacheKey() const {
   return cacheKey_.value();
 }
 
@@ -77,7 +77,8 @@ QueryExecutionTree::selectedVariablesToColumnIndices(
     if (getVariableColumns().contains(var)) {
       auto columnIndex = getVariableColumns().at(var).columnIndex_;
       // Remove the question mark from the variable name if requested.
-      if (!includeQuestionMark && ql::starts_with(varString, '?')) {
+      if (!includeQuestionMark) {
+        AD_CORRECTNESS_CHECK(ql::starts_with(varString, '?'));
         varString = varString.substr(1);
       }
       exportColumns.push_back(
@@ -139,10 +140,73 @@ QueryExecutionTree::getUpdatedQueryExecutionTreeWithPrefilterApplied(
 
   if (prefilterPairs.empty()) {
     return std::nullopt;
-  } else {
-    return rootOperation_->getUpdatedQueryExecutionTreeWithPrefilterApplied(
-        prefilterPairs);
   }
+  auto result =
+      rootOperation_->getUpdatedQueryExecutionTreeWithPrefilterApplied(
+          prefilterPairs);
+  if (result.has_value()) {
+    AD_CORRECTNESS_CHECK(result.value() != nullptr);
+    // The prefiltered tree has a new root operation, on which the variables
+    // that are hidden in this tree would be visible again.
+    rootOperation_->keepHiddenVariablesHidden(
+        *result.value()->getRootOperation());
+    AD_CORRECTNESS_CHECK(result.value()->getVariableColumns() ==
+                         getVariableColumns());
+  }
+  return result;
+}
+
+// _____________________________________________________________________________
+std::optional<std::shared_ptr<QueryExecutionTree>>
+QueryExecutionTree::makeTreeWithBindColumn(
+    const parsedQuery::Bind& bind) const {
+  // The root operation also sees the variables that are hidden in this tree,
+  // so a `BIND` that uses a variable that is not visible must not be pushed
+  // down, because it would read the values of the hidden variable instead of
+  // an unbound one.
+  if (!rootOperation_->areVariablesVisible(
+          bind._expression.containedVariables())) {
+    return std::nullopt;
+  }
+  // The target of a `BIND` can't be bound before the `BIND`, but it might be a
+  // hidden variable of this tree, e.g. one that was not selected by a subquery.
+  // Example: `{ SELECT ?x { ?x <p> ?y } } BIND(1 AS ?y)` is a valid query, and
+  // the root operation of the subquery still has a (hidden) column for `?y`.
+  //
+  // TODO<ullingerc> This case could be supported in the future: Push down the
+  // `BIND` with a fresh internal target variable, and rename it to the actual
+  // target when hiding the variables (e.g. by a cheap `(?internal AS ?y)`,
+  // which requires overriding the check that `?y` is not used before).
+  if (rootOperation_->containsVariableInternally(bind._target)) {
+    return std::nullopt;
+  }
+  auto result = rootOperation_->makeTreeWithBindColumn(bind);
+  if (result.has_value()) {
+    AD_CORRECTNESS_CHECK(result.value() != nullptr);
+    const auto& newRoot = result.value()->getRootOperation();
+    AD_CORRECTNESS_CHECK(
+        newRoot->getLimitOffset().isUnconstrained(),
+        "`LIMIT` and `OFFSET` are applied by "
+        "`QueryExecutionTree::makeTreeWithBindColumn`, not by the individual "
+        "implementations.");
+    // We cannot use `applyLimitOffset` here, for the same reason as in
+    // `makeTreeWithStrippedColumns` below.
+    newRoot->setLimitOffsetDirectlyWithoutTriggeringHooks(
+        rootOperation_->getLimitOffset());
+    // The new root operation is built from scratch, so hide the variables that
+    // are hidden in this tree again, but keep the new `BIND` target visible.
+    //
+    // NOTE: Consider `{ SELECT ?s ?o { ?s <p> ?o . ?s <q> ?x } }` followed by
+    // `BIND(STR(?o) AS ?b)`. The `BIND` is pushed into the subquery, which
+    // then hides `?x` again, but not `?b`. De facto, `?b` is added to the
+    // `SELECT` clause of the subquery.
+    rootOperation_->keepHiddenVariablesHidden(*newRoot, bind._target);
+    AD_CORRECTNESS_CHECK(result.value()->containsVariable(bind._target),
+                         "The `BIND` target was lost during the push down.");
+    // The new tree still strips the same variables (plus it adds the target).
+    result.value()->strippedVariables_ = strippedVariables_;
+  }
+  return result;
 }
 
 // _____________________________________________________________________________
@@ -166,8 +230,9 @@ bool QueryExecutionTree::readFromCache() {
     return false;
   }
   auto& cache = qec_->getQueryTreeCache();
-  auto res =
-      cache.getIfContained({getCacheKey(), qec_->locatedTriplesState().index_});
+  // TODO<RobinTF> Avoid the copy of the cache key, see `QueryCacheKey`.
+  auto res = cache.getIfContained(
+      {std::string{getCacheKey()}, qec_->locatedTriplesState().index_});
   if (res.has_value()) {
     cachedResult_ = res->_resultPointer->resultTablePtr();
     return true;
@@ -198,7 +263,7 @@ void QueryExecutionTree::readFromMaterializedView() {
 std::shared_ptr<QueryExecutionTree>
 QueryExecutionTree::createSortedTreeAnyPermutation(
     std::shared_ptr<QueryExecutionTree> qet,
-    const std::vector<ColumnIndex>& sortColumns) {
+    ql::span<const ColumnIndex> sortColumns) {
   const auto& sortedOn = qet->resultSortedOn();
   ql::span relevantSortedCols{sortedOn.begin(),
                               std::min(sortedOn.size(), sortColumns.size())};
@@ -209,10 +274,20 @@ QueryExecutionTree::createSortedTreeAnyPermutation(
   return isSorted ? qet : createSortedTree(std::move(qet), sortColumns);
 }
 
+// _____________________________________________________________________________
+std::shared_ptr<QueryExecutionTree>
+QueryExecutionTree::createSortedTreeAnyPermutation(
+    std::shared_ptr<QueryExecutionTree> qet,
+    std::initializer_list<ColumnIndex> sortColumns) {
+  return createSortedTreeAnyPermutation(
+      std::move(qet),
+      ql::span<const ColumnIndex>(sortColumns.begin(), sortColumns.size()));
+}
+
 // ________________________________________________________________________________________________________________
 std::shared_ptr<QueryExecutionTree> QueryExecutionTree::createSortedTree(
     std::shared_ptr<QueryExecutionTree> qet,
-    const std::vector<ColumnIndex>& sortColumns, bool explicitSort) {
+    ql::span<const ColumnIndex> sortColumns, bool explicitSort) {
   const auto& rootOperation = qet->getRootOperation();
   if (rootOperation->isSortedBy(sortColumns)) {
     return qet;
@@ -221,6 +296,10 @@ std::shared_ptr<QueryExecutionTree> QueryExecutionTree::createSortedTree(
 
   if (sortedQet.has_value()) {
     AD_CORRECTNESS_CHECK(sortedQet.value() != nullptr);
+    // The new root operation is built from the children of `rootOperation`, so
+    // the variables hidden in the latter would become visible again.
+    rootOperation->keepHiddenVariablesHidden(
+        *sortedQet.value()->getRootOperation());
     AD_CORRECTNESS_CHECK(qet->getVariableColumns() ==
                          sortedQet.value()->getVariableColumns());
     const auto& sortedRootOperation = sortedQet.value()->getRootOperation();
@@ -245,14 +324,26 @@ std::shared_ptr<QueryExecutionTree> QueryExecutionTree::createSortedTree(
   }
 
   return ad_utility::makeExecutionTree<Sort>(
-      rootOperation->getExecutionContext(), std::move(qet), sortColumns,
+      rootOperation->getExecutionContext(), std::move(qet),
+      qlm::vector<ColumnIndex>{sortColumns.begin(), sortColumns.end(),
+                               rootOperation->allocator()},
+      explicitSort);
+}
+
+// _____________________________________________________________________________
+std::shared_ptr<QueryExecutionTree> QueryExecutionTree::createSortedTree(
+    std::shared_ptr<QueryExecutionTree> qet,
+    std::initializer_list<ColumnIndex> sortColumns, bool explicitSort) {
+  return createSortedTree(
+      std::move(qet),
+      ql::span<const ColumnIndex>(sortColumns.begin(), sortColumns.size()),
       explicitSort);
 }
 
 // ________________________________________________________________________________________________________________
 std::shared_ptr<QueryExecutionTree> QueryExecutionTree::createDistinctTree(
     std::shared_ptr<QueryExecutionTree> qet,
-    const std::vector<ColumnIndex>& distinctIndices) {
+    ql::span<const ColumnIndex> distinctIndices) {
   const auto& rootOperation = qet->getRootOperation();
   // If the result is already distinct wrt the `distinctIndices`, the `DISTINCT`
   // would be a no-op and we can simply return the tree unchanged.
@@ -265,10 +356,11 @@ std::shared_ptr<QueryExecutionTree> QueryExecutionTree::createDistinctTree(
   // deduplication, and the limit can terminate the subtree early). We clone
   // before applying the limit, because `qet` (and its root operation) may be
   // shared with other query execution trees and `applyLimitOffset` mutates the
-  // operation in place.
+  // operation in place. The clone is deep, so its children are then exclusively
+  // owned.
   if (distinctIndices.empty()) {
     auto limitedQet = qet->clone();
-    limitedQet->applyLimitOffset(LimitOffsetClause{._limit = 1});
+    limitedQet->applyLimitOffset(LimitOffsetClause{._limit = 1}, true);
     return limitedQet;
   }
 
@@ -277,6 +369,9 @@ std::shared_ptr<QueryExecutionTree> QueryExecutionTree::createDistinctTree(
   auto distinctQet = rootOperation->makeDistinctTree(distinctIndices);
   if (distinctQet.has_value()) {
     AD_CORRECTNESS_CHECK(distinctQet.value() != nullptr);
+    // See the comment in `createSortedTree` above.
+    rootOperation->keepHiddenVariablesHidden(
+        *distinctQet.value()->getRootOperation());
     // Pushing the `DISTINCT` down must preserve the set of visible variables,
     // but the exact column layout may change: e.g. pushing into a
     // `CartesianProductJoin` can collapse a child to a single row, which
@@ -363,9 +458,9 @@ QueryExecutionTree::makeTreeWithStrippedColumns(
 }
 
 // _____________________________________________________________________________
-std::vector<std::array<ColumnIndex, 2>> QueryExecutionTree::getJoinColumns(
+qlm::vector<std::array<ColumnIndex, 2>> QueryExecutionTree::getJoinColumns(
     const QueryExecutionTree& qetA, const QueryExecutionTree& qetB) {
-  std::vector<std::array<ColumnIndex, 2>> jcs;
+  qlm::vector<std::array<ColumnIndex, 2>> jcs{qetA.getQec()->getAllocator()};
   const auto& aVarCols = qetA.getVariableColumns();
   const auto& bVarCols = qetB.getVariableColumns();
   for (const auto& aVarCol : aVarCols) {
@@ -386,7 +481,7 @@ std::pair<std::shared_ptr<QueryExecutionTree>,
 QueryExecutionTree::createSortedTrees(
     std::shared_ptr<QueryExecutionTree> qetA,
     std::shared_ptr<QueryExecutionTree> qetB,
-    const std::vector<std::array<ColumnIndex, 2>>& sortColumns) {
+    ql::span<const std::array<ColumnIndex, 2>> sortColumns) {
   std::vector<ColumnIndex> sortColumnsA, sortColumnsB;
   for (auto [sortColumnA, sortColumnB] : sortColumns) {
     sortColumnsA.push_back(sortColumnA);

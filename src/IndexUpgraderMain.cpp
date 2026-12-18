@@ -24,6 +24,8 @@
 #include "global/RuntimeParameters.h"
 #include "index/IndexFormatConverter.h"
 #include "util/Forward.h"
+#include "util/GlobalExecutor.h"
+#include "util/KernelBugWorkaround.h"
 #include "util/Log.h"
 #include "util/ProgramOptionsHelpers.h"
 
@@ -31,6 +33,8 @@ namespace po = boost::program_options;
 
 // _____________________________________________________________________________
 int main(int argc, char** argv) {
+  // Avoid a bug of some Linux kernels on arm64, see `KernelBugWorkaround.h`.
+  ad_utility::kernelBugWorkaround::applyIfNeeded();
   std::string indexBasename;
 
   ad_utility::ParameterToProgramOptionFactory optionFactory{
@@ -84,7 +88,8 @@ int main(int argc, char** argv) {
               << qlever::version::GitShortHash << EMPH_OFF << std::endl;
 
   try {
-    qlever::indexFormatConverter::upgradeIndexInPlace(indexBasename);
+    qlever::indexFormatConverter::upgradeIndexInPlace(
+        indexBasename, ad_utility::globalExecutor());
   } catch (const std::exception& e) {
     AD_LOG_ERROR << "Upgrading the index failed with the following exception: "
                  << e.what() << std::endl;

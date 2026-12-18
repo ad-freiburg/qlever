@@ -54,6 +54,25 @@ inline void PrintTo(const MetricArea& gt, std::ostream* os) {
 }
 
 // _____________________________________________________________________________
+inline void PrintTo(const SourceCrsType& crs, std::ostream* os) {
+  auto& s = *os;
+  s << "CRSType(" << crs.type() << ", IRI: " << crs.asIri().value_or("-")
+    << ")";
+}
+
+// _____________________________________________________________________________
+inline void PrintTo(const SerializationType& st, std::ostream* os) {
+  auto& s = *os;
+  s << "SerializationType(" << static_cast<uint16_t>(st) << ")";
+}
+
+// _____________________________________________________________________________
+inline void PrintTo(const GeometryStoreId& id, std::ostream* os) {
+  auto& s = *os;
+  s << "GeometryStoreId(" << id.id_ << ")";
+}
+
+// _____________________________________________________________________________
 inline void PrintTo(const GeometryInfo& gi, std::ostream* os) {
   auto& s = *os;
   s << "GeometryInfo(";
@@ -65,9 +84,15 @@ inline void PrintTo(const GeometryInfo& gi, std::ostream* os) {
   s << ",";
   PrintTo(gi.getNumGeometries(), os);
   s << ",";
+  s << ::testing::PrintToString(gi.getSourceCrsType());
+  s << ",";
   PrintTo(gi.getMetricLength(), os);
   s << ",";
   PrintTo(gi.getMetricArea(), os);
+  s << ",";
+  PrintTo(gi.getSerializationType(), os);
+  s << ",";
+  s << ::testing::PrintToString(gi.getGeometryStoreId());
   s << ")";
 }
 

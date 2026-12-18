@@ -10,12 +10,15 @@
 #ifndef QLEVER_SRC_ENGINE_IDTABLE_SPLITLAYOUT_IDCOLUMNVECTOR_H
 #define QLEVER_SRC_ENGINE_IDTABLE_SPLITLAYOUT_IDCOLUMNVECTOR_H
 
+#include <initializer_list>
 #include <memory>
 #include <vector>
 
+#include "backports/algorithm.h"
 #include "engine/idTable/splitLayout/IdColumn.h"
 #include "engine/idTable/splitLayout/IdRef.h"
 #include "global/Id.h"
+#include "util/CompilerWarnings.h"
 #include "util/Exception.h"
 
 namespace columnBasedIdTable::splitLayout {
@@ -25,20 +28,23 @@ namespace columnBasedIdTable::splitLayout {
 // array of packed legacy `Id` objects. The split-layout counterpart of the
 // `std::vector<Id>` in `IdTable`.
 //
-// `Allocator` is `IdTable`'s own `Id` allocator; the two underlying arrays
-// use it rebound to `uint64_t`/`uint8_t`, so both count towards the same
-// memory limit.
+// `Allocator` is an `Id` allocator, in an `IdTable` its own one with a memory
+// limit; the two underlying arrays use it rebound to
+// `PayloadType`/`DatatypeType`, so both count towards the same memory limit.
 template <typename Allocator>
 class IdColumnVector {
  public:
-  using PayloadAllocator =
-      std::allocator_traits<Allocator>::template rebind_alloc<uint64_t>;
-  using DatatypeAllocator =
-      std::allocator_traits<Allocator>::template rebind_alloc<uint8_t>;
+  using PayloadAllocator = typename std::allocator_traits<
+      Allocator>::template rebind_alloc<Id::PayloadType>;
+  using DatatypeAllocator = typename std::allocator_traits<
+      Allocator>::template rebind_alloc<Id::DatatypeType>;
 
   using value_type = Id;
+  // The two reference types, see `BasicIdColumnIterator`.
   using reference = IdRef;
   using const_reference = ConstIdRef;
+  using reference_restricted = IdRef::Base;
+  using const_reference_restricted = ConstIdRef::Base;
   using iterator = IdColumnIterator;
   using const_iterator = ConstIdColumnIterator;
 
@@ -47,11 +53,14 @@ class IdColumnVector {
   // allocators) to preserve the passed-in allocator's exact state (e.g. a
   // shared memory limit).
   Allocator allocator_;
-  std::vector<uint64_t, PayloadAllocator> payloads_;
-  std::vector<uint8_t, DatatypeAllocator> datatypes_;
+  std::vector<Id::PayloadType, PayloadAllocator> payloads_;
+  std::vector<Id::DatatypeType, DatatypeAllocator> datatypes_;
 
  public:
-  explicit IdColumnVector(Allocator allocator = Allocator{})
+  // Not `explicit`, so that `{}` is an empty column, like for `std::vector`.
+  IdColumnVector() : IdColumnVector(Allocator{}) {}
+
+  explicit IdColumnVector(Allocator allocator)
       : allocator_{allocator},
         payloads_{PayloadAllocator{allocator}},
         datatypes_{DatatypeAllocator{allocator}} {}
@@ -62,8 +71,8 @@ class IdColumnVector {
         datatypes_(size, DatatypeAllocator{allocator}) {}
 
   // Construct from a range of elements that are convertible to `Id` (e.g.
-  // `Id` itself, or `IdRef`/`ConstIdRef` as yielded by another column's
-  // iterators). Needed e.g. for `IdTable::clone()` on this storage.
+  // `Id` itself, or the references that the iterators of another column
+  // yield). Needed e.g. for `IdTable::clone()` on this storage.
   //
   // TODO<pas-kes>: This element-wise interface is inefficient as soon as the
   // iterators point into another split column. Check its performance and
@@ -76,11 +85,30 @@ class IdColumnVector {
     }
   }
 
+  // Construct from a list of `Id`s, like `std::vector<Id>`.
+  IdColumnVector(std::initializer_list<Id> ids,
+                 Allocator allocator = Allocator{})
+      : IdColumnVector(ids.begin(), ids.end(), allocator) {}
+
+  // Compare the elements as `Id`s, like `std::vector<Id>`.
+  friend bool operator==(const IdColumnVector& a, const IdColumnVector& b) {
+    return ql::ranges::equal(a, b, [](Id x, Id y) { return x == y; });
+  }
+  friend bool operator!=(const IdColumnVector& a, const IdColumnVector& b) {
+    return !(a == b);
+  }
+
   [[nodiscard]] Allocator get_allocator() const { return allocator_; }
 
   [[nodiscard]] size_t size() const noexcept { return payloads_.size(); }
   [[nodiscard]] bool empty() const noexcept { return payloads_.empty(); }
 
+  // NOTE: GCC 13 reports false `-Wstringop-overflow` positives for the
+  // reallocation of `datatypes_` ("writing 1 byte into a region of size 0"),
+  // when `reserve` or `resize` is inlined into certain callers. These are
+  // middle-end warnings, so they are suppressed by a region around the two
+  // functions.
+  DISABLE_STRINGOP_OVERFLOW_WARNINGS
   void reserve(size_t n) {
     payloads_.reserve(n);
     datatypes_.reserve(n);
@@ -89,6 +117,7 @@ class IdColumnVector {
     payloads_.resize(n);
     datatypes_.resize(n);
   }
+  GCC_REENABLE_WARNINGS
   void clear() {
     payloads_.clear();
     datatypes_.clear();
@@ -99,9 +128,8 @@ class IdColumnVector {
   }
 
   void push_back(const Id id) {
-    auto [datatype, payload] = getBitsCompat(id);
-    payloads_.push_back(payload);
-    datatypes_.push_back(datatype);
+    payloads_.push_back(id.getPayloadBits());
+    datatypes_.push_back(id.getDatatypeBits());
   }
 
   void emplace_back() {
@@ -109,17 +137,17 @@ class IdColumnVector {
     datatypes_.emplace_back();
   }
 
-  [[nodiscard]] reference operator[](size_t i) {
+  [[nodiscard]] reference_restricted operator[](size_t i) {
     return {&payloads_[i], &datatypes_[i]};
   }
-  [[nodiscard]] const_reference operator[](size_t i) const {
+  [[nodiscard]] const_reference_restricted operator[](size_t i) const {
     return {&payloads_[i], &datatypes_[i]};
   }
-  [[nodiscard]] reference at(size_t i) {
+  [[nodiscard]] reference_restricted at(size_t i) {
     AD_CONTRACT_CHECK(i < size());
     return (*this)[i];
   }
-  [[nodiscard]] const_reference at(size_t i) const {
+  [[nodiscard]] const_reference_restricted at(size_t i) const {
     AD_CONTRACT_CHECK(i < size());
     return (*this)[i];
   }
@@ -161,12 +189,12 @@ class IdColumnVector {
   }
   template <typename InputIt>
   void insertImpl(ptrdiff_t offset, InputIt first, InputIt last) {
-    std::vector<uint64_t> newPayloads;
-    std::vector<uint8_t> newDatatypes;
+    std::vector<Id::PayloadType> newPayloads;
+    std::vector<Id::DatatypeType> newDatatypes;
     for (; first != last; ++first) {
-      auto [datatype, payload] = getBitsCompat(static_cast<Id>(*first));
-      newPayloads.push_back(payload);
-      newDatatypes.push_back(datatype);
+      const auto id = static_cast<Id>(*first);
+      newPayloads.push_back(id.getPayloadBits());
+      newDatatypes.push_back(id.getDatatypeBits());
     }
     payloads_.insert(payloads_.begin() + offset, newPayloads.begin(),
                      newPayloads.end());

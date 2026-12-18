@@ -11,14 +11,15 @@
 #define QLEVER_SRC_ENGINE_IDTABLE_SPLITLAYOUT_IDCOLUMNITERATOR_H
 
 #include "backports/concepts.h"
+#include "backports/shift.h"
 #include "backports/three_way_comparison.h"
 #include "engine/idTable/splitLayout/IdRef.h"
 
 namespace columnBasedIdTable::splitLayout {
 
 // A random-access iterator over a `BasicIdColumnView<IsConst>`. Dereferencing
-// yields a `BasicIdRef<IsConst>` proxy computed from the current pointer
-// pair.
+// yields the restricted proxy reference `BasicIdRef<IsConst>::Base` computed
+// from the current pointer pair.
 //
 // NOTE: deliberately does NOT use the generic
 // `ad_utility::IteratorForAccessOperator` (pointer-back-to-container +
@@ -32,13 +33,18 @@ template <bool IsConst>
 class BasicIdColumnIterator {
  public:
   using PayloadPointer =
-      std::conditional_t<IsConst, const uint64_t*, uint64_t*>;
-  using DatatypePointer = std::conditional_t<IsConst, const uint8_t*, uint8_t*>;
+      std::conditional_t<IsConst, const Id::PayloadType*, Id::PayloadType*>;
+  using DatatypePointer =
+      std::conditional_t<IsConst, const Id::DatatypeType*, Id::DatatypeType*>;
 
   using iterator_category = std::random_access_iterator_tag;
   using difference_type = int64_t;
   using value_type = Id;
+  // `reference` is the full `BasicIdRef`, which code has to request explicitly
+  // to write via a variable. Dereferencing yields `reference_restricted`, so
+  // that `auto x = *it; x = id;` does not compile (see `IdRef.h`).
   using reference = BasicIdRef<IsConst>;
+  using reference_restricted = typename BasicIdRef<IsConst>::Base;
   using pointer = void;
 
  private:
@@ -58,12 +64,20 @@ class BasicIdColumnIterator {
   // Implicit conversion from the mutable to the const iterator, like
   // `iterator` -> `const_iterator` of the standard containers.
   CPP_template(typename = void)(requires IsConst)
-      /*implicit*/ BasicIdColumnIterator(
-          const BasicIdColumnIterator<false>& other)  // NOSONAR, intended
+  /*implicit*/ BasicIdColumnIterator(
+      const BasicIdColumnIterator<false>& other)  // NOSONAR, intended
       : payload_{other.payload_}, datatype_{other.datatype_} {}
 
-  reference operator*() const { return {payload_, datatype_}; }
-  reference operator[](difference_type n) const {
+  // `ql::shift_left` for a split column: its payloads and its datatypes are
+  // shifted on their own, each with one `memmove`.
+  BasicIdColumnIterator shiftLeft(BasicIdColumnIterator last,
+                                  difference_type n) const {
+    return {ql::shift_left(payload_, last.payload_, n),
+            ql::shift_left(datatype_, last.datatype_, n)};
+  }
+
+  reference_restricted operator*() const { return {payload_, datatype_}; }
+  reference_restricted operator[](difference_type n) const {
     return {payload_ + n, datatype_ + n};
   }
 
@@ -119,21 +133,27 @@ class BasicIdColumnIterator {
 
   // Compares only `payload_`: both pointers always advance together, so equal
   // payload pointers imply equal datatype pointers (see the check below).
-  auto compareThreeWay(const BasicIdColumnIterator& rhs) const {
-    AD_EXPENSIVE_CHECK(ql::compareThreeWay(payload_, rhs.payload_) ==
-                       ql::compareThreeWay(datatype_, rhs.datatype_));
-    return ql::compareThreeWay(payload_, rhs.payload_);
+  static auto compareThreeWay(const BasicIdColumnIterator& a,
+                              const BasicIdColumnIterator& b) {
+    AD_EXPENSIVE_CHECK(ql::compareThreeWay(a.payload_, b.payload_) ==
+                       ql::compareThreeWay(a.datatype_, b.datatype_));
+    return ql::compareThreeWay(a.payload_, b.payload_);
   }
-  QL_DEFINE_CUSTOM_THREEWAY_OPERATOR_LOCAL(BasicIdColumnIterator)
+  // The operators of this macro (`<=>`, or `<`, `<=`, `>`, `>=` in C++17) and
+  // `==` and `!=` below are hidden friends, not members, so that a mutable and
+  // a const iterator can be compared in both orders also in C++17.
+  QL_DEFINE_CUSTOM_THREEWAY_OPERATOR(BasicIdColumnIterator)
 
   // Compares only `payload_`, see `compareThreeWay`.
-  bool operator==(const BasicIdColumnIterator& rhs) const {
-    AD_EXPENSIVE_CHECK(payload_ != rhs.payload_ || datatype_ == rhs.datatype_);
-    return payload_ == rhs.payload_;
+  friend bool operator==(const BasicIdColumnIterator& a,
+                         const BasicIdColumnIterator& b) {
+    AD_EXPENSIVE_CHECK(a.payload_ != b.payload_ || a.datatype_ == b.datatype_);
+    return a.payload_ == b.payload_;
   }
 #ifdef QLEVER_CPP_17
-  bool operator!=(const BasicIdColumnIterator& rhs) const {
-    return !(*this == rhs);
+  friend bool operator!=(const BasicIdColumnIterator& a,
+                         const BasicIdColumnIterator& b) {
+    return !(a == b);
   }
 #endif
 };

@@ -14,6 +14,7 @@
 
 #include "IdColumnTestHelpers.h"
 #include "backports/algorithm.h"
+#include "backports/shift.h"
 #include "engine/idTable/splitLayout/IdColumn.h"
 #include "engine/idTable/splitLayout/IdColumnIterator.h"
 #include "engine/idTable/splitLayout/IdColumnVector.h"
@@ -25,7 +26,16 @@ using testHelpers::testAllocator;
 
 // Test the iterator traits, dereferencing, and the subscript operator.
 TEST(IdColumnIteratorTest, traitsAndDereference) {
-  static_assert(std::is_same_v<decltype(*IdColumnIterator{}), IdRef>);
+  // Dereferencing yields the restricted reference (what `auto` deduces).
+  static_assert(std::is_same_v<decltype(*IdColumnIterator{}), IdRef::Base>);
+  static_assert(!std::is_same_v<decltype(*IdColumnIterator{}), IdRef>);
+  static_assert(std::is_same_v<decltype(IdColumnIterator{}[0]), IdRef::Base>);
+
+  // Unlike the full `IdRef`, it can only be assigned to as an rvalue: `*it =
+  // id` writes, but `auto ref = *it; ref = id;` does not compile.
+  static_assert(std::is_assignable_v<decltype(*IdColumnIterator{}), Id>);
+  static_assert(!std::is_assignable_v<decltype(*IdColumnIterator{})&, Id>);
+  static_assert(std::is_assignable_v<IdRef&, Id>);
   static_assert(std::is_same_v<IdColumnIterator::value_type, Id>);
   static_assert(std::is_same_v<IdColumnIterator::iterator_category,
                                std::random_access_iterator_tag>);
@@ -106,7 +116,7 @@ TEST(IdColumnIteratorTest, comparisonOperators) {
   EXPECT_TRUE(second >= begin);
   EXPECT_TRUE(begin >= begin);
   EXPECT_FALSE(second < begin);
-  EXPECT_TRUE(begin.compareThreeWay(second) < 0);
+  EXPECT_TRUE(ConstIdColumnIterator::compareThreeWay(begin, second) < 0);
 
   // The third position reached via `+ 2` and via two increments.
   const auto viaArithmetic = begin + 2;
@@ -115,11 +125,12 @@ TEST(IdColumnIteratorTest, comparisonOperators) {
   ++viaIncrement;
   EXPECT_TRUE(viaArithmetic == viaIncrement);
   EXPECT_FALSE(viaArithmetic != viaIncrement);
-  EXPECT_TRUE(viaArithmetic.compareThreeWay(viaIncrement) == 0);
+  EXPECT_TRUE(
+      ConstIdColumnIterator::compareThreeWay(viaArithmetic, viaIncrement) == 0);
 }
 
 // Test that the mutable iterator converts to the const iterator, but not
-// the other way round.
+// the other way round, and that the two can be compared with each other.
 TEST(IdColumnIteratorTest, mutableIteratorConvertsToConstIterator) {
   static_assert(std::is_convertible_v<IdColumnIterator, ConstIdColumnIterator>);
   static_assert(
@@ -134,6 +145,16 @@ TEST(IdColumnIteratorTest, mutableIteratorConvertsToConstIterator) {
   const ConstIdColumnIterator it = vec.asView().begin() + 2;
   EXPECT_EQ(*it, ids.at(2));
   EXPECT_TRUE(it == vec.asConstView().begin() + 2);
+
+  // A mutable and a const iterator can be compared in both orders, like in
+  // the bounds check of `BlockAndSubrange::setSubrange`.
+  const IdColumnIterator mutableBegin = vec.asView().begin();
+  EXPECT_TRUE(mutableBegin < it);
+  EXPECT_TRUE(mutableBegin <= it);
+  EXPECT_TRUE(it > mutableBegin);
+  EXPECT_TRUE(it >= mutableBegin);
+  EXPECT_TRUE(mutableBegin + 2 == it);
+  EXPECT_TRUE(it != mutableBegin);
 }
 
 // Test that `iter_swap` swaps the referenced values.
@@ -160,11 +181,30 @@ TEST(IdColumnIteratorTest, rangeBasedForAndSort) {
 
   // Sorting the mutable view sorts the referenced values like sorting the
   // ids themselves.
-  const auto byBits = [](const Id id) { return getBitsCompat(id); };
   const auto mutableView = vec.asView();
-  ql::ranges::sort(mutableView, {}, byBits);
+  ql::ranges::sort(mutableView, {}, Id::getBitsL);
   std::vector<Id> sortedIds = ids;
-  ql::ranges::sort(sortedIds, {}, byBits);
+  ql::ranges::sort(sortedIds, {}, Id::getBitsL);
   std::vector afterSort(mutableView.begin(), mutableView.end());
   EXPECT_THAT(afterSort, ::testing::ElementsAreArray(sortedIds));
+}
+
+// Test that `ql::shift_left` on a split column (which uses its member
+// `shiftLeft`) shifts it like the ids themselves, for all shifts from none to
+// beyond the end.
+TEST(IdColumnIteratorTest, shiftLeft) {
+  const auto ids = sampleIds();
+  const auto size = static_cast<int64_t>(ids.size());
+  for (int64_t n = 0; n <= size + 1; ++n) {
+    IdColumnVector vec{ids.begin(), ids.end(), testAllocator()};
+    const auto view = vec.asView();
+    std::vector<Id> expected = ids;
+
+    auto end = ql::shift_left(view.begin(), view.end() - 1, n);
+    auto expectedEnd = ql::shift_left(expected.begin(), expected.end() - 1, n);
+
+    EXPECT_EQ(end - view.begin(), expectedEnd - expected.begin());
+    std::vector afterShift(view.begin(), view.end());
+    EXPECT_THAT(afterShift, ::testing::ElementsAreArray(expected));
+  }
 }

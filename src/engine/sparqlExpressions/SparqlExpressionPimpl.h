@@ -8,10 +8,13 @@
 #include <optional>
 #include <vector>
 
+#include "backports/span.h"
 #include "engine/VariableToColumnMap.h"
 #include "engine/sparqlExpressions/PrefilterExpressionIndex.h"
 #include "rdfTypes/Variable.h"
 #include "util/HashSet.h"
+
+class TripleComponent;
 
 namespace sparqlExpression {
 
@@ -91,6 +94,11 @@ class SparqlExpressionPimpl {
   // on every invocation. Delegates to `SparqlExpression::isDeterministic()`.
   [[nodiscard]] bool isDeterministic() const;
 
+  // Return the value of this expression if it is a simple constant (an IRI, a
+  // literal, or an `Id`), else `std::nullopt`. Delegates to
+  // `SparqlExpression::getConstantValue()`.
+  [[nodiscard]] std::optional<TripleComponent> getConstantValue() const;
+
   // Return true if we statically (without evaluating the expression) can
   // determine that its result will never contain undefined values / expression
   // errors.
@@ -147,6 +155,18 @@ class SparqlExpressionPimpl {
 
   // Create a `SparqlExpressionPimpl` from a single variable.
   static SparqlExpressionPimpl makeVariableExpression(const Variable& variable);
+
+  // Split this expression at its top-level `&&` operators, and return one
+  // expression per conjunct (from left to right). The conjuncts share the
+  // subtrees of this expression, which is not changed.
+  std::vector<SparqlExpressionPimpl> splitConjunction() const;
+
+  // The inverse of `splitConjunction`: Return the logical and `&&` of all
+  // `expressions`, which must not be empty. The result shares ownership of the
+  // `expressions` instead of deep-copying them. Splitting the result gives back
+  // the `expressions` themselves (each split at its own top-level `&&`).
+  static SparqlExpressionPimpl makeConjunction(
+      ql::span<const SparqlExpressionPimpl> expressions);
 
   // Convenience functions, that delegate to the respective `SparqlExpression`.
   std::vector<const SparqlExpression*> getExistsExpressions() const;

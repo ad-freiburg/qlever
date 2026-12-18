@@ -17,7 +17,23 @@ if (APPLE)
         message(STATUS "Found Homebrew at: ${HOMEBREW_PREFIX}")
         list(APPEND CMAKE_PREFIX_PATH "${HOMEBREW_PREFIX}")
         link_directories(${HOMEBREW_PREFIX}/lib)
-        include_directories(${HOMEBREW_PREFIX}/include)
+        # Search Homebrew's include directory after all other include
+        # directories (`-idirafter`), like `/usr/include` on Linux. Otherwise
+        # the headers of the dependencies that QLever fetches itself (e.g.
+        # abseil) are shadowed by different versions of the same libraries
+        # installed via Homebrew.
+        #
+        # NOTE 1: The directory is also marked as an implicit include
+        # directory, so that CMake never passes it explicitly, also not when
+        # an imported target like `Boost::headers` requests it.
+        #
+        # NOTE 2: `-idirafter` directories are searched after the SDK's
+        # `/usr/include`, so for headers that ship both in the SDK and in
+        # Homebrew, the SDK headers win.
+        foreach (lang C CXX)
+            list(APPEND CMAKE_${lang}_IMPLICIT_INCLUDE_DIRECTORIES "${HOMEBREW_PREFIX}/include")
+        endforeach ()
+        add_compile_options(-idirafter "${HOMEBREW_PREFIX}/include")
     else()
         message(WARNING "Homebrew not found. You may need to manually set CMAKE_PREFIX_PATH to locate dependencies (Boost, ICU, OpenSSL, etc.)")
     endif()
@@ -194,6 +210,12 @@ else ()
     MESSAGE(FATAL_ERROR "QLever currently only supports the G++, LLVM-Clang++ or AppleClang compilers. Found ${CMAKE_CXX_COMPILER_ID}")
 endif ()
 
+# Clang stores a timestamp in each precompiled header, so `ccache` would never
+# reuse the objects compiled with one. CMake doesn't remove it on its own.
+if (CMAKE_CXX_COMPILER_LAUNCHER MATCHES "ccache" AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    add_compile_options("SHELL:-Xclang -fno-pch-timestamp")
+endif ()
+
 # Additionally fall back to `range-v3` whenever the C++ standard library is
 # libstdc++ older than version 12, independent of the compiler. Such versions
 # (e.g. the libstdc++ of GCC 8-11) do not yet provide `std::ranges::owning_view`,
@@ -225,8 +247,8 @@ set(CMAKE_CXX_FLAGS_ASAN
         FORCE)
 
 # Add colored output for Ninja. Use per-language compiler-ID generator expressions so that
-# flags are only passed to the compiler that actually supports them (e.g. uriparser can be
-# compiled by /usr/bin/cc even when the main build uses Clang).
+# flags are only passed to the compiler that actually supports them (e.g. a C dependency can
+# be compiled by /usr/bin/cc even when the main build uses Clang).
 if ("${CMAKE_GENERATOR}" STREQUAL "Ninja")
     add_compile_options(
         $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:GNU>>:-fdiagnostics-color=always>
@@ -282,6 +304,24 @@ FetchContent_Declare(
         EXCLUDE_FROM_ALL
 )
 
+################################
+# YAML-CPP
+################################
+# Used for the config of the blob diff workflow (see `BlobDiffConfig`). Only the
+# library is needed, not the tools, the tests, or the install targets.
+set(YAML_CPP_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
+set(YAML_CPP_BUILD_CONTRIB OFF CACHE BOOL "" FORCE)
+set(YAML_CPP_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(YAML_CPP_INSTALL OFF CACHE BOOL "" FORCE)
+set(YAML_CPP_FORMAT_SOURCE OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(
+        yaml-cpp
+        URL https://github.com/jbeder/yaml-cpp/archive/refs/tags/yaml-cpp-0.9.0.tar.gz
+        URL_HASH SHA256=25cb043240f828a8c51beb830569634bc7ac603978e0f69d6b63558dadefd49a
+        SYSTEM
+        EXCLUDE_FROM_ALL
+)
+
 ###############################
 # ANTLR CPP RUNTIME FOR THE SPARQL PARSER
 ###############################
@@ -311,7 +351,7 @@ FetchContent_Declare(
         GIT_REPOSITORY https://github.com/joka921/range-v3
         # This branch removes some differences in the interface between `range-v3` and `std::ranges` s.t.
         # the former can be used as an (almost) drop-in replacement for the latter.
-        GIT_TAG 0e2a41b61694e823df1b7d77174b139253c7ac39 # branch fork-for-qlever
+        GIT_TAG aee9ae4edf86f9795697d51e07b184c4129a1777 # branch fork-for-qlever
         SYSTEM
         EXCLUDE_FROM_ALL
 )
@@ -322,7 +362,7 @@ FetchContent_Declare(
 FetchContent_Declare(
         spatialjoin
         GIT_REPOSITORY https://github.com/ad-freiburg/spatialjoin
-        GIT_TAG 6540731c0dd7a0e4335474a5e2df28fbbb07ab8b
+        GIT_TAG 7ff78add15b3b6f136eab8b8111fb5e2bb9eea88
         SYSTEM
         EXCLUDE_FROM_ALL
 )
@@ -451,7 +491,7 @@ function(qlever_target_link_libraries target)
             absl::hash absl::synchronization
             re2 OpenSSL::SSL OpenSSL::Crypto GTest::gtest GTest::gmock
             fsst nlohmann_json::nlohmann_json Boost::container
-            ${QLEVER_BOOST_FILESYSTEM_LIB} uriparser)
+            ${QLEVER_BOOST_FILESYSTEM_LIB})
     if (NOT QLEVER_NO_UNICODE)
         target_link_libraries(${target} PUBLIC ICU::uc ICU::i18n)
     endif()
@@ -482,17 +522,32 @@ set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
 option(QLEVER_ENABLE_LTO "Enable link-time optimization" OFF)
 
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}  -Wall -Wextra")
-# GCC 11–15 emit spurious `-Wmaybe-uninitialized` for template instantiations
+# GCC 11–16 emit spurious `-Wmaybe-uninitialized` for template instantiations
 # that cross the system-header boundary (e.g. absl containers instantiated with
 # user types, std::variant). Suppress for the affected version range so the
 # flag can be re-enabled easily once GCC fixes the false-positive behavior.
 if (CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND
     CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL "11" AND
-    CMAKE_CXX_COMPILER_VERSION VERSION_LESS "16")
+    CMAKE_CXX_COMPILER_VERSION VERSION_LESS "17")
     # False positives from template instantiation crossing system-header boundaries.
     add_compile_options(-Wno-maybe-uninitialized)
     # Unreliable on large translation units; formatting is enforced by clang-format anyway.
     add_compile_options(-Wno-misleading-indentation)
+endif()
+# Enable C++26 static reflection (P2996) if the compiler supports it. QLever
+# doesn't require reflection, but uses it (see `backports/reflection.h`) to
+# check some invariants that the C++17/C++20 code has to state redundantly.
+# Currently, only GCC 16 in C++26 mode supports reflection (behind the
+# `-freflection` flag).
+option(QLEVER_USE_REFLECTION "Use C++26 reflection for additional compile-time checks if the compiler supports it" ON)
+if (QLEVER_USE_REFLECTION AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND
+    CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL "16" AND
+    CMAKE_CXX_STANDARD GREATER_EQUAL 26)
+    MESSAGE(STATUS "C++26 reflection is enabled via `-freflection`")
+    # GCC rejects `-freflection` for C++ standards before C++26, which some of
+    # the dependencies explicitly set for their targets.
+    add_compile_options(
+        "$<$<AND:$<COMPILE_LANGUAGE:CXX>,$<VERSION_GREATER_EQUAL:$<TARGET_PROPERTY:CXX_STANDARD>,26>>:-freflection>")
 endif()
 # Enable the specification of additional compiler flags manually from the commandline
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${ADDITIONAL_COMPILER_FLAGS}")
@@ -659,16 +714,6 @@ FetchContent_Declare(
 )
 
 
-if (USE_PARALLEL)
-    include(FindOpenMP)
-    if (OPENMP_FOUND)
-        set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} ${OpenMP_C_FLAGS}")
-        set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${OpenMP_CXX_FLAGS}")
-        set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} ${OpenMP_EXE_LINKER_FLAGS}")
-        add_compile_definitions(_PARALLEL_SORT)
-    endif ()
-endif ()
-
 OPTION(_NO_TIMING_TESTS "Disable timing tests on platforms where `sleep` is unreliable" OFF)
 if (_NO_TIMING_TESTS)
     add_compile_definitions(_QLEVER_NO_TIMING_TESTS)
@@ -727,24 +772,6 @@ FetchContent_Declare(
 
 
 ################################
-# uriparser
-################################
-FetchContent_Declare(
-        uriparser
-        GIT_REPOSITORY https://github.com/uriparser/uriparser.git
-        GIT_TAG 04d8b8df5e0c6bf6c06e472540c015943a613bd2 # 1.0.0
-        GIT_SHALLOW TRUE
-        OVERRIDE_FIND_PACKAGE
-        SYSTEM
-        EXCLUDE_FROM_ALL
-)
-
-set(URIPARSER_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-set(URIPARSER_BUILD_DOCS OFF CACHE BOOL "" FORCE)
-set(URIPARSER_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
-set(URIPARSER_BUILD_WCHAR_T OFF CACHE BOOL "" FORCE)
-
-################################
 # OpenTelemetry C++ SDK
 ################################
 set(WITH_OTLP_HTTP OFF CACHE BOOL "" FORCE)
@@ -786,7 +813,14 @@ if (EMSCRIPTEN)
     # and profiled with source information in the browser dev tools.
     add_link_options("$<$<CONFIG:Debug,RelWithDebInfo>:-g>")
 endif ()
-FetchContent_MakeAvailable(googletest ctre abseil fsst nlohmann-json antlr range-v3 spatialjoin uriparser opentelemetry-cpp s2 re2)
+FetchContent_MakeAvailable(googletest ctre abseil fsst nlohmann-json yaml-cpp antlr range-v3 spatialjoin opentelemetry-cpp s2 re2)
+
+# The library `pb_util_geo` of `spatialjoin` uses the JSON writer of
+# `pb_util_json`, but does not link against it. With `BUILD_SHARED_LIBS`, the
+# linker of Ubuntu 26.04 (binutils 2.46, and also `mold`) then rejects every
+# executable that links against `libpb_util_geo.so` with "undefined reference
+# to `util::json::Writer::...`".
+target_link_libraries(pb_util_geo PUBLIC pb_util_json)
 
 # Depending on `BUILD_SHARED_LIBS`, the `antlr4` build creates either a shared or
 # a static library target. Define the alias `antlr4_umbrella` such that the rest
@@ -800,10 +834,27 @@ else ()
     add_library(antlr4_umbrella ALIAS antlr4_static)
 endif ()
 # Disable some warnings in RE2 and GTEST
-target_compile_options(s2 PRIVATE -Wno-sign-compare -Wno-unused-parameter -Wno-class-memaccess -Wno-comment -Wno-redundant-move -Wno-unknown-warning-option -Wno-maybe-uninitialized -Wno-class-memaccess -Wno-unused-but-set-variable -Wno-unused-function -Wno-nullability-completeness)
+# NOTE: `-Wno-uninitialized` is needed in addition to `-Wno-maybe-uninitialized`
+# (which it does not imply): GCC 15 and GCC 16 wrongly report the inline storage
+# of the `absl::InlinedVector` inside the priority queue of
+# `S2ClosestPointQueryBase` as definitely used uninitialized.
+target_compile_options(s2 PRIVATE -Wno-sign-compare -Wno-unused-parameter -Wno-class-memaccess -Wno-comment -Wno-redundant-move -Wno-unknown-warning-option -Wno-maybe-uninitialized -Wno-uninitialized -Wno-class-memaccess -Wno-unused-but-set-variable -Wno-unused-function -Wno-nullability-completeness)
 target_compile_options(re2 PRIVATE -Wno-unused-parameter -Wno-deprecated-declarations)
 if (CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     target_compile_options(gtest PRIVATE -Wno-maybe-uninitialized)
+    # Disable `-Wuninitialized` for all targets that use `gmock`, only for
+    # GCC 16 and newer in C++26 mode.
+    #
+    # NOTE: In that mode, GCC wrongly reports the temporary that is bound to the
+    # `const&` in `PropertyMatcher::MatchAndExplainImpl` (`gmock-matchers.h`)
+    # as used uninitialized, for every use of `::testing::Property`. The
+    # warning is emitted in the translation units of the tests, not of `gmock`
+    # itself. This is a bug in GCC, not in `googletest`, see
+    # https://gcc.gnu.org/bugzilla/show_bug.cgi?id=124380.
+    if (CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL "16" AND
+        CMAKE_CXX_STANDARD GREATER_EQUAL 26)
+        target_compile_options(gmock INTERFACE -Wno-uninitialized)
+    endif ()
 endif ()
 include_directories(SYSTEM ${ctre_SOURCE_DIR}/single-header)
 target_compile_options(fsst PRIVATE -Wno-extra -Wno-all -Wno-error)
@@ -889,11 +940,39 @@ if (BRANCHLESS_LOGGING)
     add_compile_definitions(QLEVER_BRANCHLESS_LOGGING)
 endif ()
 
+# The conditions of the `AD_CORRECTNESS_CHECK` macro (see `src/util/Exception.h`)
+# are invariants that never fail, so branches inside these conditions (e.g.
+# from `&&` or `||`) can never be fully covered by unit tests. With this option,
+# the condition is evaluated inside a lambda that is excluded from the coverage
+# instrumentation. It is used for the coverage build; see `src/util/Exception.h`
+# for why this option is not set unconditionally.
+option(COVERAGE_FRIENDLY_CHECKS "Evaluate the conditions of `AD_CORRECTNESS_CHECK` in a way that is friendlier to coverage measurements" OFF)
+if (COVERAGE_FRIENDLY_CHECKS)
+    add_compile_definitions(QLEVER_COVERAGE_FRIENDLY_CHECKS)
+endif ()
+
+# Use the `SplitLayoutId` (a full 64-bit payload and a datatype byte) instead of
+# the legacy `ValueId` as `Id`, see `src/global/Id.h`.
+# TODO<pas-kes> Make this an `option()` once the split layout is usable.
+if (USE_SPLIT_LAYOUT)
+    message(WARNING "USE_SPLIT_LAYOUT is experimental and not usable yet")
+    add_compile_definitions(QLEVER_USE_SPLIT_LAYOUT)
+    # `LocalVocabEntry` caches its position in the vocabulary in atomics of the
+    # bit representation of an `Id`, which has 16 bytes in the split layout.
+    # On Linux (for example with GCC), atomics of 16 bytes are calls into
+    # `libatomic`. Apple Clang inlines them, so no library is needed there.
+    # This is only needed until these atomics are replaced (see the TODO at
+    # `LocalVocabEntry::lowerBoundInVocab_`).
+    if (NOT APPLE AND NOT EMSCRIPTEN)
+        link_libraries(atomic)
+    endif ()
+endif ()
+
 ##################################################
 # Warnings about incorrect combination of CMake variables
 
 if (LOGLEVEL_NAME MATCHES "FATAL|ERROR|WARN|INFO" AND QUERY_CANCELLATION_MODE STREQUAL "ENABLED")
-  message(WARNING "`QUERY_CANCELLATION_MODE` is set to `ENABLED`, but the log level is set to ${LOGLEVEL_NAME}; therefore, cancellation check messages, which have log level `DEBUG`, are not printed (but there is a dedicated thread that decides when to print those messages)")
+  message(WARNING "`QUERY_CANCELLATION_MODE` is set to `ENABLED`, but the log level is set to ${LOGLEVEL_NAME}; therefore, cancellation check messages, which have log level `DEBUG`, are not printed (but the server still runs a watchdog that decides when to print those messages)")
 endif ()
 
 add_subdirectory(src/parser)
@@ -933,7 +1012,7 @@ set(PRECOMPILED_HEADER_FILES_WITH_BEAST
 
 set(PRECOMPILED_HEADER_FILES_ENGINE
     src/util/HashMap.h
-    src/engine/Operation.h
+    src/engine/operation/Operation.h
     src/engine/QueryExecutionTree.h
     ${PRECOMPILED_HEADER_FILES_WITH_BEAST})
 
@@ -974,9 +1053,9 @@ add_subdirectory(test)
 add_library(compilationInfo ${CMAKE_CURRENT_BINARY_DIR}/CompilationInfo.cpp)
 qlever_target_link_libraries(compilationInfo)
 
-OPTION(_EMSCRIPTEN_NO_INDEXBUILDER_AND_SERVER "Don't build some targets when compiling with Emscripten." OFF)
-
-if (NOT _EMSCRIPTEN_NO_INDEXBUILDER_AND_SERVER)
+# The command-line tools are not built for Emscripten (and `qlever-server`
+# cannot be, see `src/engine/CMakeLists.txt`).
+if (NOT EMSCRIPTEN)
     add_executable(qlever-index src/index/IndexBuilderMain.cpp)
     qlever_target_link_libraries(qlever-index qlever index ${CMAKE_THREAD_LIBS_INIT} Boost::program_options compilationInfo global)
 
@@ -991,6 +1070,9 @@ if (NOT _EMSCRIPTEN_NO_INDEXBUILDER_AND_SERVER)
         set_target_properties(engine PROPERTIES DEFINE_SYMBOL "")
     endif()
 
+    add_executable(qlever-blob-diff src/libqlever/blobDiff/BlobDiffRunnerMain.cpp)
+    qlever_target_link_libraries(qlever-blob-diff qlever index ${CMAKE_THREAD_LIBS_INIT} Boost::program_options compilationInfo global)
+
     add_executable(qlever-upgrade-index src/IndexUpgraderMain.cpp)
     qlever_target_link_libraries(qlever-upgrade-index index ${CMAKE_THREAD_LIBS_INIT} Boost::program_options compilationInfo global)
 
@@ -999,16 +1081,22 @@ if (NOT _EMSCRIPTEN_NO_INDEXBUILDER_AND_SERVER)
     qlever_enable_lto(qlever-upgrade-index)
 endif()
 
-add_executable(LibQLeverExample src/libqlever/LibQLeverExample.cpp)
-qlever_target_link_libraries(LibQLeverExample sparqlParser engine qlever_util index qlever)
+# Tools that are only needed natively: `LibQLeverExample` and
+# `VocabularyMergerMain` work on files on the host file system, which a
+# WebAssembly build cannot access, and `PrintIndexVersionMain` is only used by
+# the index version check in CI.
+if (NOT EMSCRIPTEN)
+    add_executable(LibQLeverExample src/libqlever/LibQLeverExample.cpp)
+    qlever_target_link_libraries(LibQLeverExample sparqlParser engine qlever_util index qlever)
 
-add_executable(VocabularyMergerMain src/VocabularyMergerMain.cpp)
-qlever_target_link_libraries(VocabularyMergerMain index sparqlParser ${CMAKE_THREAD_LIBS_INIT})
+    add_executable(VocabularyMergerMain src/VocabularyMergerMain.cpp)
+    qlever_target_link_libraries(VocabularyMergerMain index sparqlParser vocabulary Boost::program_options ${CMAKE_THREAD_LIBS_INIT})
 
-add_executable(PrintIndexVersionMain src/PrintIndexVersionMain.cpp)
-qlever_target_link_libraries(PrintIndexVersionMain qlever_util)
+    add_executable(PrintIndexVersionMain src/PrintIndexVersionMain.cpp)
+    qlever_target_link_libraries(PrintIndexVersionMain qlever_util)
+endif()
 
-if (NOT _EMSCRIPTEN_NO_INDEXBUILDER_AND_SERVER)
+if (NOT EMSCRIPTEN)
     install(TARGETS
         qlever-index
         qlever-server

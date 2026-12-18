@@ -9,11 +9,14 @@
 
 #include <cstring>
 #include <limits>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
 
 #include "index/vocabulary/LocaleManager.h"
+#include "rdfTypes/GeoCellGrid.h"
+#include "rdfTypes/GeometryInfo.h"
 #include "util/Exception.h"
 #include "util/StringUtils.h"
 #include "util/TypeTraits.h"
@@ -79,14 +82,14 @@ class SimpleStringComparatorImpl {
    * CAVEAT: The Level l argument IS IGNORED
    *
    * Since this class only exports WeightStrings on the PRIMARY level via the
-   * transformToFirstPossibleBiggerValue method, we also always use the PRIMARY
-   * level for this function to avoid mistakes
-   * The Level argument is therefore ignored but left in as a dummy to make the
-   * getLowerBoundLambda api of the Vocabulary easier.
+   * transformToFirstPossibleBiggerValueOrNullopt method, we also always use the
+   * PRIMARY level for this function to avoid mistakes. The Level argument is
+   * therefore ignored but left in as a dummy to make the getLowerBoundLambda
+   * api of the Vocabulary easier.
    * @TODO<joka921> Allow prefix ranges on different levels.
    * @param a A UTF-8 encoded string
    * @param b This Weight string has to be obtained by a previous call to
-   * transformToFirstPossibleBiggerValue
+   * transformToFirstPossibleBiggerValueOrNullopt
    * @return true iff a comes before the string whose SortKey is b
    */
   bool operator()(std::string_view a, const LocaleManagerBase::SortKey& b,
@@ -108,9 +111,11 @@ class SimpleStringComparatorImpl {
                   [[maybe_unused]] Level level = Level::PRIMARY) const;
 
   /**
-   * @brief Transform a string s to the SortKey of the first possible
-   * string that compares greater to s according to the held locale on the
-   * PRIMARY level (other levels will cause an assertion fail.
+   * @brief Return the smallest SortKey that is larger than the SortKey of
+   * every string whose SortKey starts with the SortKey of `s` on the PRIMARY
+   * level (other levels will cause an assertion fail), or `std::nullopt` if
+   * there is no such SortKey (then every such string is larger than all other
+   * strings).
    *
    * This is needed for calculating whether one string is a prefix of another
    * CAVEAT: This currently only supports the primary collation Level!!!
@@ -118,20 +123,13 @@ class SimpleStringComparatorImpl {
    * hacking the collation strings
    *
    * @param s A UTF-8 encoded string
-   * @return the PRIMARY level SortKey of the first possible string greater than
-   * s
    */
-  [[nodiscard]] LocaleManagerBase::SortKey transformToFirstPossibleBiggerValue(
-      std::string_view s, const Level level) const {
+  [[nodiscard]] std::optional<LocaleManagerBase::SortKey>
+  transformToFirstPossibleBiggerValueOrNullopt(std::string_view s,
+                                               const Level level) const {
     AD_CONTRACT_CHECK(level == Level::PRIMARY);
-    auto transformed = locManager_.getSortKey(s, Level::PRIMARY);
-    unsigned char last = transformed.get().back();
-    if (last < std::numeric_limits<unsigned char>::max()) {
-      transformed.get().back() += 1;
-    } else {
-      transformed.get().push_back('\0');
-    }
-    return transformed;
+    return locManager_.getSortKey(s, Level::PRIMARY)
+        .upperBoundOfExtensionsOrNullopt();
   }
 
   /// Obtain access to the held `LocaleManagerT`
@@ -265,12 +263,24 @@ class TripleComponentComparatorImpl {
   /// std::strcmp
   [[nodiscard]] int compare(std::string_view a, std::string_view b,
                             const Level level = Level::QUARTERNARY) const {
+    // With a geo cell grid, WKT literals come after all other words and are
+    // ordered by their grid cell (see `geoSortKey`).
+    int cmp = compareGeoSortKeys(a, b);
+    if (cmp != 0) {
+      return cmp;
+    }
+    return compareWithoutGeoCellGrid(a, b, level);
+  }
+
+  // Like `compare` above, but as if no geo cell grid were set. This is the
+  // order among words with equal `geoSortKey`, and among all words without a
+  // grid.
+  [[nodiscard]] int compareWithoutGeoCellGrid(
+      std::string_view a, std::string_view b,
+      const Level level = Level::QUARTERNARY) const {
     auto splitA = extractComparable<SplitValNonOwning>(a, level);
     auto splitB = extractComparable<SplitValNonOwning>(b, level);
-    // We have to have a total ordering of unique elements in the vocabulary,
-    // so if they compare equal according to the locale, use strcmp
-    auto cmp = compare(splitA, splitB, level);
-    return cmp;
+    return compare(splitA, splitB, level);
   }
 
   // Total comparison, using the "is external" flags as a tiebreaker. The
@@ -282,6 +292,72 @@ class TripleComponentComparatorImpl {
                                      std::string_view b,
                                      bool bIsExternal) const {
     int cmp = compare(a, b, Level::TOTAL);
+    if (cmp != 0) {
+      return cmp < 0;
+    }
+    return aIsExternal && !bIsExternal;
+  }
+
+  // The geo cell grid of the vocabulary, if it has one (see `GeoVocabulary`).
+  // With a grid, the vocabulary index of a WKT literal carries its grid cell,
+  // which only works if the WKT literals come after all other words and are
+  // ordered by their cell. This comparator produces that order. The grid must
+  // be the same when building and when reading the index, so it comes from
+  // the index configuration in both cases.
+  void setGeoCellGrid(std::optional<ad_utility::GeoCellGrid> grid) {
+    geoCellGrid_ = grid;
+  }
+  const std::optional<ad_utility::GeoCellGrid>& getGeoCellGrid() const {
+    return geoCellGrid_;
+  }
+
+  // The primary sort key of a word with a geo cell grid: 0 for a word that is
+  // not a WKT literal, otherwise one plus the grid cell of the literal (an
+  // unparsable literal gets the sentinel cell, see `GeoCellGrid`). Without a
+  // grid the key is always 0. Computing the key of a WKT literal means
+  // parsing it, so a sort should compute it once per word and then use
+  // `isLessInTotalWithExternalFlagAndGeoSortKeys`.
+  [[nodiscard]] uint64_t geoSortKey(std::string_view word) const {
+    if (!geoCellGrid_.has_value() || !ad_utility::isWktLiteral(word)) {
+      return 0;
+    }
+    return 1 + geoCellGrid_->cellIndexFromWktLiteral(word);
+  }
+
+  // Compare two words by their geo sort key (see `geoSortKey`), return value
+  // according to `std::strcmp`. The result is 0 whenever the geo cell grid
+  // does not distinguish the two words (there is no grid, neither word is a
+  // WKT literal, or both are and have the same key). The keys are only
+  // computed if both words are WKT literals (if only one of them is, it comes
+  // last whatever its key).
+  [[nodiscard]] int compareGeoSortKeys(std::string_view a,
+                                       std::string_view b) const {
+    if (!geoCellGrid_.has_value()) {
+      return 0;
+    }
+    bool aIsWkt = ad_utility::isWktLiteral(a);
+    bool bIsWkt = ad_utility::isWktLiteral(b);
+    if (aIsWkt != bIsWkt) {
+      return aIsWkt ? 1 : -1;
+    }
+    if (!aIsWkt) {
+      return 0;
+    }
+    auto keyA = geoSortKey(a);
+    auto keyB = geoSortKey(b);
+    return keyA == keyB ? 0 : (keyA < keyB ? -1 : 1);
+  }
+
+  // Like `isLessInTotalWithExternalFlag`, but with the geo sort keys of the
+  // two words provided by the caller (see `geoSortKey`). With both keys 0,
+  // this is the order as if no geo cell grid were set.
+  bool isLessInTotalWithExternalFlagAndGeoSortKeys(
+      std::string_view a, bool aIsExternal, uint64_t geoSortKeyA,
+      std::string_view b, bool bIsExternal, uint64_t geoSortKeyB) const {
+    if (geoSortKeyA != geoSortKeyB) {
+      return geoSortKeyA < geoSortKeyB;
+    }
+    int cmp = compareWithoutGeoCellGrid(a, b, Level::TOTAL);
     if (cmp != 0) {
       return cmp < 0;
     }
@@ -346,27 +422,29 @@ class TripleComponentComparatorImpl {
    *
    * @param s A UTF-8 encoded string that contains an element of an RDF triple
    * @param level must be Level::PRIMARY
-   * @return the PRIMARY level SortKey of the first possible string greater than
-   * s
+   * @return the smallest SplitVal that is larger than every vocabulary string
+   * of the same datatype whose SortKey starts with the SortKey of `s` on the
+   * PRIMARY level. Never `std::nullopt`; the `optional` is only for the
+   * interface shared with the `SimpleStringComparatorImpl`.
    */
-  [[nodiscard]] SplitVal transformToFirstPossibleBiggerValue(
-      std::string_view s, const Level level) const {
+  [[nodiscard]] std::optional<SplitVal>
+  transformToFirstPossibleBiggerValueOrNullopt(std::string_view s,
+                                               const Level level) const {
     AD_CONTRACT_CHECK(level == Level::PRIMARY);
     auto transformed = extractAndTransformComparable(s, Level::PRIMARY);
-    // The `firstOriginalChar_` is either " or < or @
+    if (auto upperBound =
+            transformed.transformedVal_.upperBoundOfExtensionsOrNullopt()) {
+      transformed.transformedVal_ = std::move(upperBound.value());
+      return transformed;
+    }
+    // Every string of the same datatype is an extension, so the bound is the
+    // first string of the next datatype. The `firstOriginalChar_` is either "
+    // or < or @.
     AD_CONTRACT_CHECK(
         static_cast<unsigned char>(transformed.firstOriginalChar_) <
         std::numeric_limits<unsigned char>::max());
-    if (transformed.transformedVal_.get().empty()) {
-      transformed.firstOriginalChar_ += 1;
-    } else {
-      unsigned char last = transformed.transformedVal_.get().back();
-      if (last < std::numeric_limits<unsigned char>::max()) {
-        transformed.transformedVal_.get().back() += 1;
-      } else {
-        transformed.transformedVal_.get().push_back('\1');
-      }
-    }
+    transformed.firstOriginalChar_ += 1;
+    transformed.transformedVal_ = {};
     return transformed;
   }
 
@@ -390,6 +468,12 @@ class TripleComponentComparatorImpl {
  private:
   LocaleManagerT locManager_;
   Level defaultLevel_ = Level::IDENTICAL;
+
+  // See `setGeoCellGrid`.
+  //
+  // NOTE: The overloads above that take a `SplitVal` ignore the geo cell grid.
+  // They serve prefix searches, which never concern WKT literals.
+  std::optional<ad_utility::GeoCellGrid> geoCellGrid_ = std::nullopt;
 
   /* Split a string into its components to prepare collation.
    * SplitValType = SplitVal will transform the inner string according to the
