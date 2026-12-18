@@ -38,6 +38,11 @@ SparqlExpression::Ptr makeOrExpression(SparqlExpression::Ptr child1,
 SparqlExpression::Ptr makeSubtractExpression(SparqlExpression::Ptr child1,
                                              SparqlExpression::Ptr child2);
 
+// Return true iff `expression` is an `&&` (made by `makeAndExpression`).
+bool isAndExpression(const SparqlExpression& expression);
+// Return true iff `expression` is an `||` (made by `makeOrExpression`).
+bool isOrExpression(const SparqlExpression& expression);
+
 SparqlExpression::Ptr makeUnaryMinusExpression(SparqlExpression::Ptr child);
 SparqlExpression::Ptr makeUnaryNegateExpression(SparqlExpression::Ptr child);
 
@@ -78,6 +83,8 @@ SparqlExpression::Ptr makeEnvelopeLowerLeftExpression(
     SparqlExpression::Ptr child);
 SparqlExpression::Ptr makeEnvelopeUpperRightExpression(
     SparqlExpression::Ptr child);
+SparqlExpression::Ptr makeGeometryStoreIdExpression(
+    SparqlExpression::Ptr child);
 SparqlExpression::Ptr makeGeometryTypeExpression(SparqlExpression::Ptr child);
 SparqlExpression::Ptr makeCrsTypeExpression(SparqlExpression::Ptr child);
 SparqlExpression::Ptr makeNumGeometriesExpression(SparqlExpression::Ptr child);
@@ -85,6 +92,8 @@ SparqlExpression::Ptr makeLengthExpression(SparqlExpression::Ptr child1,
                                            SparqlExpression::Ptr child2);
 SparqlExpression::Ptr makeMetricLengthExpression(SparqlExpression::Ptr child);
 SparqlExpression::Ptr makeGeometryNExpression(SparqlExpression::Ptr child1,
+                                              SparqlExpression::Ptr child2);
+SparqlExpression::Ptr makeTransformExpression(SparqlExpression::Ptr child1,
                                               SparqlExpression::Ptr child2);
 SparqlExpression::Ptr makeSimplifyGeometryExpression(
     SparqlExpression::Ptr child1, SparqlExpression::Ptr child2);
@@ -169,6 +178,8 @@ SparqlExpression::Ptr makeConvertToDateExpression(SparqlExpression::Ptr child);
 
 // Implemented in RdfTermExpressions.cpp
 SparqlExpression::Ptr makeDatatypeExpression(SparqlExpression::Ptr child);
+SparqlExpression::Ptr makeSameTermExpression(SparqlExpression::Ptr child1,
+                                             SparqlExpression::Ptr child2);
 
 // Implemented in LangExpression.cpp
 SparqlExpression::Ptr makeLangExpression(SparqlExpression::Ptr child);

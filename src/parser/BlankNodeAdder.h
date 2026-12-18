@@ -44,17 +44,18 @@ struct BlankNodeAdder {
   ad_utility::BlankNodeManager* bnodeManager_;
 
   // Construct from the (global) `bnodeManager` and the `allocator` that
-  // accounts for the memory used by the mapping from labels to IDs. Operations
-  // that resolve blank nodes from an input of unbounded size (`SERVICE` and
-  // `LOAD`) have to pass the allocator of their query, such that the mapping is
-  // part of the memory limit of that query. For blank nodes that come from a
-  // query or update itself, the size of the mapping is bounded by the size of
-  // that query, hence the default of an unlimited allocator.
+  // accounts for the memory used by the mapping from labels to IDs and by the
+  // words that are added to `localVocab_` (e.g. by `LOAD`). Operations that
+  // resolve blank nodes from an input of unbounded size (`SERVICE` and `LOAD`)
+  // have to pass the allocator of their query, such that the mapping and the
+  // words are part of the memory limit of that query. For blank nodes that come
+  // from a query or update itself, the size of the mapping is bounded by the
+  // size of that query, hence the default of an unlimited allocator.
   explicit BlankNodeAdder(
       ad_utility::BlankNodeManager* bnodeManager,
       const Allocator& allocator =
           ad_utility::makeUnlimitedAllocator<Map::value_type>())
-      : map_{allocator}, bnodeManager_{bnodeManager} {}
+      : localVocab_{allocator}, map_{allocator}, bnodeManager_{bnodeManager} {}
 
   // Get an `Id` for the `label`, which has to include the leading `_:` (as
   // blank nodes are written in Turtle and SPARQL). If the same `label` was
@@ -68,12 +69,11 @@ struct BlankNodeAdder {
   Id getBlankNodeIndexForLabelWithoutPrefix(std::string_view label);
 
   // Resolve a `TripleComponent` that was produced by one of the RDF parsers
-  // (see `RdfParser.h`). Those represent blank nodes as plain strings (all
-  // other components are strongly typed), so a `TripleComponent` that holds a
-  // string is converted via `getBlankNodeIndex`, and all others are passed
-  // through unchanged. Every consumer of parsed triples has to call this (or
-  // handle blank nodes itself), because the conversions in
-  // `TripleComponentConversions.h` reject strings.
+  // (see `RdfParser.h`). A `BlankNode` is converted via
+  // `getBlankNodeIndex`, and all other components are passed through
+  // unchanged. Every consumer of parsed triples has to call this (or handle
+  // blank nodes itself), because the conversions in
+  // `TripleComponentConversions.h` reject blank nodes.
   TripleComponent resolveParsedComponent(TripleComponent&& tripleComponent);
 };
 

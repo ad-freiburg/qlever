@@ -13,13 +13,16 @@
 #include "./util/RuntimeParametersTestHelpers.h"
 #include "QueryPlannerTestHelpers.h"
 #include "engine/QueryPlanner.h"
-#include "engine/RowNumber.h"
+#include "engine/operation/HasPredicateScan.h"
+#include "engine/operation/RowNumber.h"
+#include "engine/operation/Service.h"
 #include "parser/GraphPatternOperation.h"
 #include "parser/MagicServiceQuery.h"
 #include "rdfTypes/Variable.h"
 #include "util/AllocatorTestHelpers.h"
 #include "util/ContainersWithAllocator.h"
 #include "util/GTestHelpers.h"
+#include "util/ParseException.h"
 #include "util/ParsedQueryTestHelpers.h"
 #include "util/RuntimeParametersTestHelpers.h"
 #include "util/TripleComponentTestHelpers.h"
@@ -340,9 +343,8 @@ TEST(QueryPlanner, joinOfFullScans) {
             h::Join(scan("?s", "?p", "?x"), scan("?x", "?p2", "?o2")));
 
   // Join between two full index scans on two columns.
-  h::expect(
-      "SELECT * {?s ?p ?x. ?x ?p2 ?s .}",
-      h::MultiColumnJoin(scan("?s", "?p", "?x"), scan("?x", "?p2", "?s")));
+  h::expect("SELECT * {?s ?p ?x. ?x ?p2 ?s .}",
+            h::Join(scan("?s", "?p", "?x"), scan("?x", "?p2", "?s")));
 
   // Join between two full index scans, one of which has a FILTER which can be
   // applied before the JOIN.
@@ -522,12 +524,12 @@ TEST(QueryPlanner, threeVarTriplesTCJ) {
   h::expect(
       "SELECT ?x ?p ?o WHERE {"
       "<s> ?p ?x . ?x ?p ?o }",
-      h::MultiColumnJoin(scan("<s>", "?p", "?x"), scan("?x", "?p", "?o")), qec);
+      h::Join(scan("<s>", "?p", "?x"), scan("?x", "?p", "?o")), qec);
 
   h::expect(
       "SELECT ?s ?p ?o WHERE {"
       "?s ?p ?o . ?s ?p <x> }",
-      h::MultiColumnJoin(scan("?s", "?p", "?o"), scan("?s", "?p", "<x>")), qec);
+      h::Join(scan("?s", "?p", "?o"), scan("?s", "?p", "<x>")), qec);
 }
 
 TEST(QueryPlanner, threeVarXthreeVarException) {
@@ -535,7 +537,7 @@ TEST(QueryPlanner, threeVarXthreeVarException) {
   h::expect(
       "SELECT ?s ?s2 WHERE {"
       "?s ?p ?o . ?s2 ?p ?o }",
-      h::MultiColumnJoin(scan("?s", "?p", "?o"), scan("?s2", "?p", "?o")));
+      h::Join(scan("?s", "?p", "?o"), scan("?s2", "?p", "?o")));
 }
 
 TEST(QueryExecutionTreeTest, testBooksbyNewman) {
@@ -612,115 +614,23 @@ TEST(QueryExecutionTreeTest, testPoliticiansFriendWithScieManHatProj) {
                         wordScan(Var{"?c2"}, "project")));
 }
 
+// A cyclic query requires a join on two columns. Any of the three triples can
+// be the input of this join, the other two are joined first and then sorted.
+// These plans are equally cheap and which one is chosen differs between runs,
+// so all of them are accepted.
 TEST(QueryExecutionTreeTest, testCyclicQuery) {
-  ParsedQuery pq = parseQuery(
-      "SELECT ?x ?y ?m WHERE { ?x <Spouse_(or_domestic_partner)> ?y . "
-      "?x <Film_performance> ?m . ?y <Film_performance> ?m }");
-  QueryPlanner qp = makeQueryPlanner();
-  auto qet = qp.createExecutionTree(pq);
-
-  // There are four possible outcomes of this test with the same size
-  // estimate. It is currently very hard to make the query planning
-  // deterministic in a test scenario, so we allow all four candidates
-
-  // delete all whitespace from the strings to make the matching easier.
-  auto strip = [](std::string s) {
-    s.erase(std::remove_if(s.begin(), s.end(), ::isspace), s.end());
-    return s;
+  auto scan = h::IndexScanFromStrings;
+  auto spouse = scan("?x", "<Spouse_(or_domestic_partner)>", "?y");
+  auto filmX = scan("?x", "<Film_performance>", "?m");
+  auto filmY = scan("?y", "<Film_performance>", "?m");
+  auto plan = [](const auto& a, const auto& b, const auto& c) {
+    return h::Join(h::Sort(h::Join(a, b)), c);
   };
-  std::string possible1 = strip(
-      "{\n  MULTI_COLUMN_JOIN\n    {\n    SCAN PSO with P = "
-      "\"<Film_performance>\"\n    qet-width: 2 \n  }\n  join-columns: [0 & "
-      "1]\n  |X|\n    {\n    SORT(internal) on columns:asc(2) asc(1) \n    "
-      "{\n      JOIN\n      {\n        SCAN PSO with P = "
-      "\"<Film_performance>\"\n        qet-width: 2 \n      } join-column: "
-      "[0]\n      |X|\n      {\n        SCAN PSO with P = "
-      "\"<Spouse_(or_domestic_partner)>\"\n        qet-width: 2 \n      } "
-      "join-column: [0]\n      qet-width: 3 \n    }\n    qet-width: 3 \n  "
-      "}\n  join-columns: [2 & 1]\n  qet-width: 3 \n}");
-  std::string possible2 = strip(
-      "{\n  MULTI_COLUMN_JOIN\n    {\n    SCAN POS with P = "
-      "\"<Film_performance>\"\n    qet-width: 2 \n  }\n  join-columns: [0 & "
-      "1]\n  |X|\n    {\n    SORT(internal) on columns:asc(1) asc(2) \n    "
-      "{\n      JOIN\n      {\n        SCAN PSO with P = "
-      "\"<Film_performance>\"\n        qet-width: 2 \n      } join-column: "
-      "[0]\n      |X|\n      {\n        SCAN PSO with P = "
-      "\"<Spouse_(or_domestic_partner)>\"\n        qet-width: 2 \n      } "
-      "join-column: [0]\n      qet-width: 3 \n    }\n    qet-width: 3 \n  "
-      "}\n  join-columns: [1 & 2]\n  qet-width: 3 \n}");
-  std::string possible3 = strip(
-      "{\n  MULTI_COLUMN_JOIN\n    {\n    SCAN POS with P = "
-      "\"<Spouse_(or_domestic_partner)>\"\n    qet-width: 2 \n  }\n  "
-      "join-columns: [0 & 1]\n  |X|\n    {\n    SORT(internal) on "
-      "columns:asc(1) asc(2) \n    {\n      JOIN\n      {\n        SCAN POS "
-      "with P = \"<Film_performance>\"\n        qet-width: 2 \n      } "
-      "join-column: [0]\n      |X|\n      {\n        SCAN POS with P = "
-      "\"<Film_performance>\"\n        qet-width: 2 \n      } join-column: "
-      "[0]\n      qet-width: 3 \n    }\n    qet-width: 3 \n  }\n  "
-      "join-columns: [1 & 2]\n  qet-width: 3 \n}");
-  std::string possible4 = strip(R"xxx(MULTI_COLUMN_JOIN
-        {
-          SCAN PSO with P = "<Film_performance>"
-          qet-width: 2
-        } join-columns: [0 & 1]
-        |X|
-        {
-          SORT(internal) on columns:asc(1) asc(2)
-          {
-            JOIN
-            {
-              SCAN POS with P = "<Spouse_(or_domestic_partner)>"
-              qet-width: 2
-            } join-column: [0]
-            |X|
-            {
-              SCAN PSO with P = "<Film_performance>"
-              qet-width: 2
-            } join-column: [0]
-            qet-width: 3
-          }
-          qet-width: 3
-        } join-columns: [1 & 2]
-        qet-width: 3
-        })xxx");
-  std::string possible5 = strip(R"xxx(MULTI_COLUMN_JOIN
-{
-  SCAN POS with P = "<Film_performance>"
-  qet-width: 2
-} join-columns: [0 & 1]
-|X|
-{
-  SORT / ORDER BY on columns:asc(2) asc(1)
-  {
-    JOIN
-    {
-      SCAN POS with P = "<Spouse_(or_domestic_partner)>"
-      qet-width: 2
-    } join-column: [0]
-    |X|
-    {
-      SCAN PSO with P = "<Film_performance>"
-      qet-width: 2
-    } join-column: [0]
-    qet-width: 3
-  }
-  qet-width: 3
-} join-columns: [2 & 1]
-qet-width: 3
-}
-)xxx");
-
-  auto actual = strip(qet->getCacheKey());
-
-  if (actual != possible1 && actual != possible2 && actual != possible3 &&
-      actual != possible4 && actual != possible5) {
-    // TODO<joka921> Make this work, there are just too many possibilities.
-    /*
-    FAIL() << "query execution tree is none of the possible trees, it is "
-              "actually "
-           << qet->getCacheKey() << '\n' << actual << '\n'
-           */
-  }
+  h::expect(
+      "SELECT ?x ?y ?m WHERE { ?x <Spouse_(or_domestic_partner)> ?y . "
+      "?x <Film_performance> ?m . ?y <Film_performance> ?m }",
+      ::testing::AnyOf(plan(spouse, filmX, filmY), plan(spouse, filmY, filmX),
+                       plan(filmX, filmY, spouse)));
 }
 
 TEST(QueryExecutionTreeTest, testFormerSegfaultTriFilter) {
@@ -971,6 +881,21 @@ TEST(QueryPlanner, TransitivePathBindRight) {
       ad_utility::testing::getQec("<x> <p> <o>. <x2> <p> <o2>"));
 }
 
+TEST(QueryPlanner, TransitivePathBindBoth) {
+  auto scan = h::IndexScanFromStrings;
+  TransitivePathSide left{std::nullopt, 0, Variable("?x"), 0};
+  TransitivePathSide right{std::nullopt, 1, Variable("?y"), 1};
+  h::expect(
+      "SELECT ?x ?y WHERE {"
+      "?x <p>+ ?y."
+      "?x <p> ?y }",
+      h::transitivePath(
+          left, right, 1, std::numeric_limits<size_t>::max(),
+          scan("?x", "<p>", "?y"),
+          scan(internalVar(0), "<p>", internalVar(1), {Permutation::PSO})),
+      ad_utility::testing::getQec("<x> <p> <o>. <x2> <p> <o2>. <x1> <p> <x2>"));
+}
+
 // Test that two row number services on the same sorted subquery with different
 // offsets (the equivalent of the SQL window function `LAG`) are joined without
 // sorting, and that invalid configurations are rejected.
@@ -996,7 +921,7 @@ TEST(QueryPlanner, RowNumber) {
           rowNumberService("[] <bind> ?n ; <offset> 1 .", "?y2",
                            "INTERNAL SORT BY ?x ?y2"),
           " }"),
-      h::MultiColumnJoin(
+      h::Join(
           rowNumber(h::OrderBy({{Variable{"?x"}, Asc}, {Variable{"?y"}, Desc}},
                                h::IndexScanFromStrings("?x", "<p>", "?y"))),
           rowNumber(h::IndexScanFromStrings("?x", "<p>", "?y2"))),
@@ -1116,8 +1041,8 @@ TEST(QueryPlanner, PathSearchSingleTarget) {
   auto qec = ad_utility::testing::getQec("<x> <p> <y>. <y> <p> <z>");
   auto getId = ad_utility::testing::makeGetId(qec->getIndex());
 
-  std::vector<Id> sources{getId("<x>")};
-  std::vector<Id> targets{getId("<z>")};
+  IdColumn sources{getId("<x>")};
+  IdColumn targets{getId("<z>")};
   PathSearchConfiguration config{PathSearchAlgorithm::ALL_PATHS,
                                  sources,
                                  targets,
@@ -1148,8 +1073,8 @@ TEST(QueryPlanner, PathSearchMultipleTargets) {
   auto qec = ad_utility::testing::getQec("<x> <p> <y>. <y> <p> <z>");
   auto getId = ad_utility::testing::makeGetId(qec->getIndex());
 
-  std::vector<Id> sources{getId("<x>")};
-  std::vector<Id> targets{getId("<y>"), getId("<z>")};
+  IdColumn sources{getId("<x>")};
+  IdColumn targets{getId("<y>"), getId("<z>")};
   PathSearchConfiguration config{PathSearchAlgorithm::ALL_PATHS,
                                  sources,
                                  targets,
@@ -1182,8 +1107,8 @@ TEST(QueryPlanner, PathSearchMultipleSourcesAndTargets) {
       ad_utility::testing::getQec("<x1> <p> <y>. <x2> <p> <y>. <y> <p> <z>");
   auto getId = ad_utility::testing::makeGetId(qec->getIndex());
 
-  std::vector<Id> sources{getId("<x1>"), getId("<x2>")};
-  std::vector<Id> targets{getId("<y>"), getId("<z>")};
+  IdColumn sources{getId("<x1>"), getId("<x2>")};
+  IdColumn targets{getId("<y>"), getId("<z>")};
   PathSearchConfiguration config{PathSearchAlgorithm::ALL_PATHS,
                                  sources,
                                  targets,
@@ -1217,8 +1142,8 @@ TEST(QueryPlanner, PathSearchMultipleSourcesAndTargetsCartesian) {
       ad_utility::testing::getQec("<x1> <p> <y>. <x2> <p> <y>. <y> <p> <z>");
   auto getId = ad_utility::testing::makeGetId(qec->getIndex());
 
-  std::vector<Id> sources{getId("<x1>"), getId("<x2>")};
-  std::vector<Id> targets{getId("<y>"), getId("<z>")};
+  IdColumn sources{getId("<x1>"), getId("<x2>")};
+  IdColumn targets{getId("<y>"), getId("<z>")};
   PathSearchConfiguration config{PathSearchAlgorithm::ALL_PATHS,
                                  sources,
                                  targets,
@@ -1253,8 +1178,8 @@ TEST(QueryPlanner, PathSearchMultipleSourcesAndTargetsNonCartesian) {
       ad_utility::testing::getQec("<x1> <p> <y>. <x2> <p> <y>. <y> <p> <z>");
   auto getId = ad_utility::testing::makeGetId(qec->getIndex());
 
-  std::vector<Id> sources{getId("<x1>"), getId("<x2>")};
-  std::vector<Id> targets{getId("<y>"), getId("<z>")};
+  IdColumn sources{getId("<x1>"), getId("<x2>")};
+  IdColumn targets{getId("<y>"), getId("<z>")};
   PathSearchConfiguration config{PathSearchAlgorithm::ALL_PATHS,
                                  sources,
                                  targets,
@@ -1291,8 +1216,8 @@ TEST(QueryPlanner, numPathsPerTarget) {
       ad_utility::testing::getQec("<x1> <p> <y>. <x2> <p> <y>. <y> <p> <z>");
   auto getId = ad_utility::testing::makeGetId(qec->getIndex());
 
-  std::vector<Id> sources{getId("<x1>"), getId("<x2>")};
-  std::vector<Id> targets{getId("<y>"), getId("<z>")};
+  IdColumn sources{getId("<x1>"), getId("<x2>")};
+  IdColumn targets{getId("<y>"), getId("<z>")};
   PathSearchConfiguration config{PathSearchAlgorithm::ALL_PATHS,
                                  sources,
                                  targets,
@@ -1330,8 +1255,8 @@ TEST(QueryPlanner, maxDepth) {
       ad_utility::testing::getQec("<x1> <p> <y>. <x2> <p> <y>. <y> <p> <z>");
   auto getId = ad_utility::testing::makeGetId(qec->getIndex());
 
-  std::vector<Id> sources{getId("<x1>"), getId("<x2>")};
-  std::vector<Id> targets{getId("<y>"), getId("<z>")};
+  IdColumn sources{getId("<x1>"), getId("<x2>")};
+  IdColumn targets{getId("<y>"), getId("<z>")};
   PathSearchConfiguration config{PathSearchAlgorithm::ALL_PATHS,
                                  sources,
                                  targets,
@@ -1376,8 +1301,8 @@ TEST(QueryPlanner, PathSearchWithEdgeProperties) {
       "<x> <p1> <m1>. <m1> <p2> <y>. <y> <p1> <m2>. <m2> <p2> <z>");
   auto getId = ad_utility::testing::makeGetId(qec->getIndex());
 
-  std::vector<Id> sources{getId("<x>")};
-  std::vector<Id> targets{getId("<z>")};
+  IdColumn sources{getId("<x>")};
+  IdColumn targets{getId("<z>")};
   PathSearchConfiguration config{PathSearchAlgorithm::ALL_PATHS,
                                  sources,
                                  targets,
@@ -1420,8 +1345,8 @@ TEST(QueryPlanner, PathSearchWithMultipleEdgePropertiesAndTargets) {
       "<m2> <p2> <z>");
   auto getId = ad_utility::testing::makeGetId(qec->getIndex());
 
-  std::vector<Id> sources{getId("<x>")};
-  std::vector<Id> targets{getId("<z>"), getId("<y>")};
+  IdColumn sources{getId("<x>")};
+  IdColumn targets{getId("<z>"), getId("<y>")};
   PathSearchConfiguration config{
       PathSearchAlgorithm::ALL_PATHS,
       sources,
@@ -1464,8 +1389,8 @@ TEST(QueryPlanner, PathSearchJoinOnEdgeProperty) {
       "<x> <p1> <m1>. <m1> <p2> <y>. <y> <p1> <m2>. <m2> <p2> <z>");
   auto getId = ad_utility::testing::makeGetId(qec->getIndex());
 
-  std::vector<Id> sources{getId("<x>")};
-  std::vector<Id> targets{getId("<z>")};
+  IdColumn sources{getId("<x>")};
+  IdColumn targets{getId("<z>")};
   PathSearchConfiguration config{PathSearchAlgorithm::ALL_PATHS,
                                  sources,
                                  targets,
@@ -1505,7 +1430,7 @@ TEST(QueryPlanner, PathSearchSourceBound) {
   auto getId = ad_utility::testing::makeGetId(qec->getIndex());
 
   Variable sources{"?source"};
-  std::vector<Id> targets{getId("<z>")};
+  IdColumn targets{getId("<z>")};
   PathSearchConfiguration config{PathSearchAlgorithm::ALL_PATHS,
                                  sources,
                                  targets,
@@ -1514,23 +1439,34 @@ TEST(QueryPlanner, PathSearchSourceBound) {
                                  Variable("?path"),
                                  Variable("?edge"),
                                  {}};
+  auto query = [](std::string_view values) {
+    return absl::StrCat(
+        "PREFIX pathSearch: <https://qlever.cs.uni-freiburg.de/pathSearch/>"
+        "SELECT ?start ?end ?path ?edge WHERE {",
+        values,
+        "SERVICE pathSearch: {"
+        "_:path pathSearch:algorithm pathSearch:allPaths ;"
+        "pathSearch:source ?source ;"
+        "pathSearch:target <z> ;"
+        "pathSearch:pathColumn ?path ;"
+        "pathSearch:edgeColumn ?edge ;"
+        "pathSearch:start ?start;"
+        "pathSearch:end ?end;"
+        "{SELECT * WHERE {"
+        "?start <p> ?end."
+        "}}}}");
+  };
+  h::expect(query("VALUES ?source {<x>}"),
+            h::pathSearch(config, true, true, scan("?start", "<p>", "?end"),
+                          h::ValuesClause("VALUES (?source) { (<x>) }")),
+            qec);
+  // A source that is already bound is not bound again.
   h::expect(
-      "PREFIX pathSearch: <https://qlever.cs.uni-freiburg.de/pathSearch/>"
-      "SELECT ?start ?end ?path ?edge WHERE {"
-      "VALUES ?source {<x>}"
-      "SERVICE pathSearch: {"
-      "_:path pathSearch:algorithm pathSearch:allPaths ;"
-      "pathSearch:source ?source ;"
-      "pathSearch:target <z> ;"
-      "pathSearch:pathColumn ?path ;"
-      "pathSearch:edgeColumn ?edge ;"
-      "pathSearch:start ?start;"
-      "pathSearch:end ?end;"
-      "{SELECT * WHERE {"
-      "?start <p> ?end."
-      "}}}}",
+      query("VALUES ?source {<x>} VALUES ?source {<x> <y>}"),
       h::pathSearch(config, true, true, scan("?start", "<p>", "?end"),
-                    h::ValuesClause("VALUES (?source) { (<x>) }")),
+                    h::UnorderedJoins(
+                        h::ValuesClause("VALUES (?source) { (<x>) }"),
+                        h::ValuesClause("VALUES (?source) { (<x>) (<y>) }"))),
       qec);
 }
 
@@ -1539,7 +1475,7 @@ TEST(QueryPlanner, PathSearchTargetBound) {
   auto qec = ad_utility::testing::getQec("<x> <p> <y>. <y> <p> <z>");
   auto getId = ad_utility::testing::makeGetId(qec->getIndex());
 
-  std::vector<Id> sources{getId("<x>")};
+  IdColumn sources{getId("<x>")};
   Variable targets{"?target"};
   PathSearchConfiguration config{PathSearchAlgorithm::ALL_PATHS,
                                  sources,
@@ -1549,23 +1485,34 @@ TEST(QueryPlanner, PathSearchTargetBound) {
                                  Variable("?path"),
                                  Variable("?edge"),
                                  {}};
+  auto query = [](std::string_view values) {
+    return absl::StrCat(
+        "PREFIX pathSearch: <https://qlever.cs.uni-freiburg.de/pathSearch/>"
+        "SELECT ?start ?end ?path ?edge WHERE {",
+        values,
+        "SERVICE pathSearch: {"
+        "_:path pathSearch:algorithm pathSearch:allPaths ;"
+        "pathSearch:source <x> ;"
+        "pathSearch:target ?target ;"
+        "pathSearch:pathColumn ?path ;"
+        "pathSearch:edgeColumn ?edge ;"
+        "pathSearch:start ?start;"
+        "pathSearch:end ?end;"
+        "{SELECT * WHERE {"
+        "?start <p> ?end."
+        "}}}}");
+  };
+  h::expect(query("VALUES ?target {<z>}"),
+            h::pathSearch(config, true, true, scan("?start", "<p>", "?end"),
+                          h::ValuesClause("VALUES (?target) { (<z>) }")),
+            qec);
+  // A target that is already bound is not bound again.
   h::expect(
-      "PREFIX pathSearch: <https://qlever.cs.uni-freiburg.de/pathSearch/>"
-      "SELECT ?start ?end ?path ?edge WHERE {"
-      "VALUES ?target {<z>}"
-      "SERVICE pathSearch: {"
-      "_:path pathSearch:algorithm pathSearch:allPaths ;"
-      "pathSearch:source <x> ;"
-      "pathSearch:target ?target ;"
-      "pathSearch:pathColumn ?path ;"
-      "pathSearch:edgeColumn ?edge ;"
-      "pathSearch:start ?start;"
-      "pathSearch:end ?end;"
-      "{SELECT * WHERE {"
-      "?start <p> ?end."
-      "}}}}",
+      query("VALUES ?target {<z>} VALUES ?target {<y> <z>}"),
       h::pathSearch(config, true, true, scan("?start", "<p>", "?end"),
-                    h::ValuesClause("VALUES (?target) { (<z>) }")),
+                    h::UnorderedJoins(
+                        h::ValuesClause("VALUES (?target) { (<z>) }"),
+                        h::ValuesClause("VALUES (?target) { (<y>) (<z>) }"))),
       qec);
 }
 
@@ -1638,6 +1585,78 @@ TEST(QueryPlanner, PathSearchBothBoundIndividually) {
       h::pathSearch(config, true, true, scan("?start", "<p>", "?end"),
                     h::ValuesClause("VALUES (?source) { (<x>) }"),
                     h::ValuesClause("VALUES (?target) { (<z>) }")),
+      qec);
+}
+
+// Test that a sibling with columns other than the source or target is not
+// bound, because the path search does not output these columns.
+TEST(QueryPlanner, PathSearchSourceNotBoundToSiblingWithOtherColumns) {
+  auto scan = h::IndexScanFromStrings;
+  auto qec = ad_utility::testing::getQec("<x> <p> <y>. <y> <p> <z>");
+  auto getId = ad_utility::testing::makeGetId(qec->getIndex());
+
+  PathSearchConfiguration config{PathSearchAlgorithm::ALL_PATHS,
+                                 Variable{"?source"},
+                                 IdColumn{getId("<z>")},
+                                 Variable("?start"),
+                                 Variable("?end"),
+                                 Variable("?path"),
+                                 Variable("?edge"),
+                                 {}};
+  h::expect(
+      "PREFIX pathSearch: <https://qlever.cs.uni-freiburg.de/pathSearch/>"
+      "SELECT * WHERE {"
+      "?source <p> ?o ."
+      "SERVICE pathSearch: {"
+      "_:path pathSearch:algorithm pathSearch:allPaths ;"
+      "pathSearch:source ?source ;"
+      "pathSearch:target <z> ;"
+      "pathSearch:pathColumn ?path ;"
+      "pathSearch:edgeColumn ?edge ;"
+      "pathSearch:start ?start;"
+      "pathSearch:end ?end;"
+      "{SELECT * WHERE {"
+      "?start <p> ?end."
+      "}}}}",
+      h::UnorderedJoins(
+          h::pathSearch(config, false, true, scan("?start", "<p>", "?end")),
+          scan("?source", "<p>", "?o")),
+      qec);
+}
+
+// Test that a possibly undefined sibling column is not bound, because an
+// undefined value matches paths from any source.
+TEST(QueryPlanner, PathSearchSourceNotBoundToUndefinedColumn) {
+  auto scan = h::IndexScanFromStrings;
+  auto qec = ad_utility::testing::getQec("<x> <p> <y>. <y> <p> <z>");
+  auto getId = ad_utility::testing::makeGetId(qec->getIndex());
+
+  PathSearchConfiguration config{PathSearchAlgorithm::ALL_PATHS,
+                                 Variable{"?source"},
+                                 IdColumn{getId("<z>")},
+                                 Variable("?start"),
+                                 Variable("?end"),
+                                 Variable("?path"),
+                                 Variable("?edge"),
+                                 {}};
+  h::expect(
+      "PREFIX pathSearch: <https://qlever.cs.uni-freiburg.de/pathSearch/>"
+      "SELECT * WHERE {"
+      "VALUES ?source {<x> UNDEF}"
+      "SERVICE pathSearch: {"
+      "_:path pathSearch:algorithm pathSearch:allPaths ;"
+      "pathSearch:source ?source ;"
+      "pathSearch:target <z> ;"
+      "pathSearch:pathColumn ?path ;"
+      "pathSearch:edgeColumn ?edge ;"
+      "pathSearch:start ?start;"
+      "pathSearch:end ?end;"
+      "{SELECT * WHERE {"
+      "?start <p> ?end."
+      "}}}}",
+      h::UnorderedJoins(
+          h::pathSearch(config, false, true, scan("?start", "<p>", "?end")),
+          h::ValuesClause("VALUES (?source) { (<x>) (UNDEF) }")),
       qec);
 }
 
@@ -2036,6 +2055,34 @@ TEST(QueryPlanner, BindAtBeginningOfQuery) {
       "SELECT * WHERE {"
       " BIND (3 + 5 AS ?x) }",
       h::Bind(h::NeutralElement(), "3 + 5", Variable{"?x"}));
+}
+
+// Test that a `BIND` of a constant that equals a fixed component of a triple is
+// computed by the `IndexScan` of this triple, but not pushed through other
+// operations.
+TEST(QueryPlanner, BindOfFixedComponentOfTriple) {
+  // A knowledge graph with the predicates `<p>` and `<q>`.
+  auto qec = ad_utility::testing::getQec("<x> <p> <o>. <x> <q> <y>.");
+  auto scan = h::IndexScanFromStrings;
+
+  // A `BIND` directly after the triple becomes a constant column of its scan.
+  h::expect("SELECT * { ?s <p> ?o BIND(<p> AS ?x) }",
+            scan("?s", "<p>", "?o", {}, {}, {}, {}, 3), qec);
+
+  // A `BIND` after a join stays on top of the join.
+  h::expect("SELECT * { ?s <p> ?o . ?s <q> ?y BIND(<p> AS ?x) }",
+            h::Bind(h::Join(scan("?s", "<p>", "?o"), scan("?s", "<q>", "?y")),
+                    "<p>", Variable{"?x"}),
+            qec);
+
+  // A `BIND` to a variable that a subquery strips from the scan (here `?o`,
+  // with `strip-columns` enabled) stays on top of the scan.
+  auto cleanup =
+      setRuntimeParameterForTest<&RuntimeParameters::stripColumns_>(true);
+  h::expect("SELECT * { { SELECT ?s { ?s <p> ?o } } BIND(<p> AS ?o) }",
+            h::Bind(scan("?s", "<p>", "?o", {}, {}, {}, {}, 1), "<p>",
+                    Variable{"?o"}),
+            qec);
 }
 
 namespace {
@@ -2686,9 +2733,28 @@ TEST(QueryPlanner, TextLimit) {
       qec);
 }
 
+// Test a `TEXTLIMIT` that can already be applied to a partial plan in the
+// dynamic programming, because all the text operations are part of it.
+TEST(QueryPlanner, TextLimitOnPartialPlan) {
+  auto qec = getQecWithTextIndex();
+  h::expectDynamicProgramming(
+      "SELECT * WHERE { ?text ql:contains-word \"test*\" . ?text "
+      "ql:contains-entity ?sc . ?sc <p> ?o } TEXTLIMIT 5",
+      h::TextLimit(
+          5,
+          h::UnorderedJoins(
+              h::TextIndexScanForWord(Var{"?text"}, "test*"),
+              h::TextIndexScanForEntity(Var{"?text"}, Var{"?sc"}, "test*"),
+              h::IndexScanFromStrings("?sc", "<p>", "?o")),
+          Var{"?text"}, std::vector<Variable>{Var{"?sc"}},
+          std::vector<Variable>{
+              Var{"?text"}.getEntityScoreVariable(Var{"?sc"})}),
+      qec);
+}
+
 TEST(QueryPlanner, NonDistinctVariablesInTriple) {
   auto eq = [](std::string_view l, std::string_view r) {
-    return absl::StrCat(l, "=", r);
+    return absl::StrCat("sameTerm(", l, ", ", r, ")");
   };
 
   h::expect("SELECT * WHERE {?s ?p ?s}",
@@ -2908,28 +2974,28 @@ TEST(QueryPlanner, graphVariablesWithinPattern) {
   // Two variables
   h::expect(
       "SELECT * { GRAPH ?x { ?x ?x <c> } }",
-      h::Filter("?x = ?_QLever_internal_variable_qp_1",
-                h::Filter("?_QLever_internal_variable_qp_0=?x",
+      h::Filter("sameTerm(?_QLever_internal_variable_qp_0, ?x)",
+                h::Filter("?x = ?_QLever_internal_variable_qp_1",
                           scan(internalVar(0), "?x", "<c>", {}, NamedTag{},
                                {Variable{internalVar(1)}}, {3}))));
   h::expect(
       "SELECT * { GRAPH ?x { ?x <b> ?x } }",
-      h::Filter("?x = ?_QLever_internal_variable_qp_1",
-                h::Filter("?_QLever_internal_variable_qp_0=?x",
+      h::Filter("sameTerm(?_QLever_internal_variable_qp_0, ?x)",
+                h::Filter("?x = ?_QLever_internal_variable_qp_1",
                           scan("?x", "<b>", internalVar(0), {}, NamedTag{},
                                {Variable{internalVar(1)}}, {3}))));
   h::expect(
       "SELECT * { GRAPH ?x { <a> ?x ?x } }",
-      h::Filter("?x = ?_QLever_internal_variable_qp_1",
-                h::Filter("?_QLever_internal_variable_qp_0=?x",
+      h::Filter("sameTerm(?_QLever_internal_variable_qp_0, ?x)",
+                h::Filter("?x = ?_QLever_internal_variable_qp_1",
                           scan("<a>", "?x", internalVar(0), {}, NamedTag{},
                                {Variable{internalVar(1)}}, {3}))));
   // Three variables
   h::expect(
       "SELECT * { GRAPH ?x { ?x ?x ?x } }",
-      h::Filter("?x = ?_QLever_internal_variable_qp_2",
-                h::Filter("?_QLever_internal_variable_qp_1=?x",
-                          h::Filter("?_QLever_internal_variable_qp_0=?x",
+      h::Filter("sameTerm(?_QLever_internal_variable_qp_1, ?x)",
+                h::Filter("sameTerm(?_QLever_internal_variable_qp_0, ?x)",
+                          h::Filter("?x = ?_QLever_internal_variable_qp_2",
                                     scan(internalVar(1), "?x", internalVar(0),
                                          {}, NamedTag{},
                                          {Variable{internalVar(2)}}, {3})))));
@@ -3501,10 +3567,8 @@ TEST(QueryPlanner, testDistributiveJoinInUnionWithMultipleJoinColumns) {
   h::expectWithGivenBudgets(
       "SELECT * WHERE { ?s <P31> ?o . "
       "{ ?s <P279> ?o } UNION { ?s <P280> ?o } }",
-      h::Union(h::MultiColumnJoin(
-                   scan, h::IndexScanFromStrings("?s", "<P279>", "?o")),
-               h::MultiColumnJoin(
-                   scan, h::IndexScanFromStrings("?s", "<P280>", "?o"))),
+      h::Union(h::Join(scan, h::IndexScanFromStrings("?s", "<P279>", "?o")),
+               h::Join(scan, h::IndexScanFromStrings("?s", "<P280>", "?o"))),
       ad_utility::testing::getQec(), {4, 16, 64'000'000});
 }
 
@@ -3645,10 +3709,16 @@ TEST(QueryPlanner, distributiveJoinInUnionKeepsHiddenVariablesHidden) {
 
 // _____________________________________________________________________________
 TEST(QueryPlanner, testDistributiveJoinInUnionRecursive) {
-  auto* qec = ad_utility::testing::getQec(
-      "<a> <P279> <b> . <c> <P279> <d> . <e> <P279> <f> . <g> <P279> <h> ."
-      " <i> <P279> <j> . <a> <P31> <b> . <c> <P31> <d> . <e> <P31> <f> ."
-      " <g> <P31> <h> . <i> <P31> <j> .");
+  // Many unrelated `<P31>` triples make the complete hull expensive, so that
+  // joining distributively (which binds the paths) is the better plan.
+  std::string turtle =
+      "<a> <P279> <b> . <c> <P279> <d> . <e> <P279> <f> . <g> <P279> <h> .\n"
+      "<i> <P279> <j> . <a> <P31> <b> . <c> <P31> <d> . <e> <P31> <f> .\n"
+      "<g> <P31> <h> . <i> <P31> <j> .\n";
+  for (size_t i = 0; i < 200; ++i) {
+    absl::StrAppend(&turtle, "<x", i, "> <P31> <y", i, "> .\n");
+  }
+  auto* qec = ad_utility::testing::getQec(turtle);
   TransitivePathSide left1{std::nullopt, 2,
                            Variable("?_QLever_internal_variable_qp_0"), 0};
   TransitivePathSide left2{std::nullopt, 0,
@@ -3660,6 +3730,8 @@ TEST(QueryPlanner, testDistributiveJoinInUnionRecursive) {
                             Variable("?_QLever_internal_variable_qp_3"), 1};
   TransitivePathSide right3{std::nullopt, 1,
                             Variable("?_QLever_internal_variable_qp_12"), 1};
+  auto allEntities = h::EmptyPath(
+      Variable{"?internal_property_path_variable_x"}, std::nullopt);
   std::string query =
       "SELECT * WHERE {\n"
       "  <Q11629> "
@@ -3690,26 +3762,29 @@ TEST(QueryPlanner, testDistributiveJoinInUnionRecursive) {
                            h::IndexScanFromStrings(
                                "?_QLever_internal_variable_qp_8", "<P31>",
                                "?_QLever_internal_variable_qp_9"))))),
+          // The `<P31>` scan contains all start nodes of the `<P31>*` path,
+          // so computing the complete hulls and joining them afterwards is
+          // cheaper than binding them.
           h::transitivePath(
               left1, right1, 0, std::numeric_limits<size_t>::max(),
               h::IndexScanFromStrings("<Q11629>", "<P279>",
                                       "?_QLever_internal_variable_qp_0"),
-              h::Union(h::Sort(h::transitivePath(
-                           left3, right3, 0, std::numeric_limits<size_t>::max(),
-                           h::IndexScanFromStrings(
-                               "?_QLever_internal_variable_qp_11", "<P31>",
-                               "?_QLever_internal_variable_qp_13"),
-                           h::IndexScanFromStrings(
-                               "?_QLever_internal_variable_qp_15", "<P279>",
-                               "?_QLever_internal_variable_qp_16"))),
-                       h::Sort(h::transitivePath(
-                           left3, right3, 0, std::numeric_limits<size_t>::max(),
-                           h::IndexScanFromStrings(
-                               "?_QLever_internal_variable_qp_11", "<P31>",
-                               "?_QLever_internal_variable_qp_13"),
-                           h::IndexScanFromStrings(
-                               "?_QLever_internal_variable_qp_17", "<P31>",
-                               "?_QLever_internal_variable_qp_18")))))),
+              h::Sort(h::Join(
+                  h::Union(h::transitivePath(
+                               left3, right3, 0,
+                               std::numeric_limits<size_t>::max(), allEntities,
+                               h::IndexScanFromStrings(
+                                   "?_QLever_internal_variable_qp_15", "<P279>",
+                                   "?_QLever_internal_variable_qp_16")),
+                           h::transitivePath(
+                               left3, right3, 0,
+                               std::numeric_limits<size_t>::max(), allEntities,
+                               h::IndexScanFromStrings(
+                                   "?_QLever_internal_variable_qp_17", "<P31>",
+                                   "?_QLever_internal_variable_qp_18"))),
+                  h::IndexScanFromStrings(
+                      "?_QLever_internal_variable_qp_11", "<P31>",
+                      "?_QLever_internal_variable_qp_13"))))),
       qec, {4, 16, 64'000'000});
 }
 
@@ -3828,41 +3903,49 @@ TEST(QueryPlanner, PropertyPathWithGraphVariable) {
   {
     TransitivePathSide left{std::nullopt, 0, Var{"?a"}, 0};
     TransitivePathSide right{std::nullopt, 1, Var{"?b"}, 1};
-    h::expect("SELECT * WHERE { GRAPH ?g { ?a <label>+ ?b . ?a <is-a> ?c } }",
-              h::transitivePath(
-                  left, right, 1, std::numeric_limits<size_t>::max(),
-                  h::IndexScanFromStrings("?a", "<is-a>", "?c", {}, NamedTag{},
-                                          {Variable{"?g"}}, {3}),
-                  // Sort by ?g
-                  h::Sort(h::IndexScanFromStrings(
-                      "?_QLever_internal_variable_qp_0", "<label>",
-                      "?_QLever_internal_variable_qp_1", {}, NamedTag{},
-                      {Variable{"?g"}}, {3}))));
+    // The greedy planner (budgets 0 and 1) computes the complete hull for the
+    // small test index, which is cheap here.
+    auto labelScan = h::Sort(
+        h::IndexScanFromStrings("?_QLever_internal_variable_qp_0", "<label>",
+                                "?_QLever_internal_variable_qp_1", {},
+                                NamedTag{}, {Variable{"?g"}}, {3}));
+    auto completeHull = [&](size_t minDist, const auto&... startMatchers) {
+      return h::transitivePath(left, right, minDist,
+                               std::numeric_limits<size_t>::max(),
+                               startMatchers..., labelScan);
+    };
+    std::vector<size_t> dpBudgets{4, 16, 64'000'000};
+    std::vector<size_t> greedyBudgets{0, 1};
+
+    std::string query =
+        "SELECT * WHERE { GRAPH ?g { ?a <label>+ ?b . ?a <is-a> ?c } }";
+    auto isAScan = h::IndexScanFromStrings("?a", "<is-a>", "?c", {}, NamedTag{},
+                                           {Variable{"?g"}}, {3});
+    h::expectWithGivenBudgets(query, completeHull(1, isAScan), std::nullopt,
+                              dpBudgets);
+    h::expectWithGivenBudgets(
+        query, h::Join(h::Sort(isAScan), h::Sort(completeHull(1))),
+        std::nullopt, greedyBudgets);
     // Verify query planning also works when ?g is the first variable.
+    query = "SELECT * { VALUES (?g ?a) { (1 1) } GRAPH ?g { ?a <label>+ ?b } }";
+    auto values = h::ValuesClause("VALUES (?g\t?a) { (1 1) }");
+    h::expectWithGivenBudgets(query, completeHull(1, values), std::nullopt,
+                              dpBudgets);
+    h::expectWithGivenBudgets(
+        query, h::Join(h::Sort(values), h::Sort(completeHull(1))), std::nullopt,
+        greedyBudgets);
+
+    // Ensure join with too many columns doesn't result in an exception and that
+    // both sides are bound at once.
     h::expect(
-        "SELECT * { VALUES (?g ?a) { (1 1) } GRAPH ?g { ?a <label>+ ?b } }",
+        "SELECT * "
+        "{ VALUES (?g ?a ?b) { (1 1 1) } GRAPH ?g { ?a <label>+ ?b } }",
         h::transitivePath(left, right, 1, std::numeric_limits<size_t>::max(),
-                          h::ValuesClause("VALUES (?g\t?a) { (1 1) }"),
-                          // Sort by ?g
+                          h::ValuesClause("VALUES (?g\t?a\t?b) { (1 1 1) }"),
                           h::Sort(h::IndexScanFromStrings(
                               "?_QLever_internal_variable_qp_0", "<label>",
                               "?_QLever_internal_variable_qp_1", {}, NamedTag{},
                               {Variable{"?g"}}, {3}))));
-
-    // Ensure join with too many columns doesn't result in an exception. (This
-    // could be optimized in the future.)
-    h::expect(
-        "SELECT * "
-        "{ VALUES (?g ?a ?b) { (1 1 1) } GRAPH ?g { ?a <label>+ ?b } }",
-        h::MultiColumnJoin(
-            h::Sort(h::ValuesClause("VALUES (?g\t?a\t?b) { (1 1 1) }")),
-            h::Sort(h::transitivePath(
-                left, right, 1, std::numeric_limits<size_t>::max(),
-                // Sort by ?g
-                h::Sort(h::IndexScanFromStrings(
-                    "?_QLever_internal_variable_qp_0", "<label>",
-                    "?_QLever_internal_variable_qp_1", {}, NamedTag{},
-                    {Variable{"?g"}}, {3}))))));
 
     h::expectWithGivenBudgets(
         "SELECT * WHERE { GRAPH ?g { ?a <label>+ ?b . VALUES ?a { UNDEF } } }",
@@ -3886,27 +3969,21 @@ TEST(QueryPlanner, PropertyPathWithGraphVariable) {
         std::nullopt, {4, 16, 64'000'000});
 
     // Verify undef value is joined to graph
-    h::expect(
-        "SELECT * WHERE { GRAPH ?g { ?a <label>* ?b . VALUES ?a { UNDEF } } }",
-        h::transitivePath(
-            left, right, 0, std::numeric_limits<size_t>::max(),
-            h::EmptyPath(Variable{"?a"}, Variable{"?g"},
-                         h::ValuesClause("VALUES (?a) { (UNDEF) }")),
-            // Sort by ?g
-            h::Sort(h::IndexScanFromStrings(
-                "?_QLever_internal_variable_qp_0", "<label>",
-                "?_QLever_internal_variable_qp_1", {}, NamedTag{},
-                {Variable{"?g"}}, {3}))));
-    h::expect(
-        "SELECT * WHERE { GRAPH ?g { ?a <label>* ?b . VALUES ?a { 1 } } }",
-        h::transitivePath(left, right, 0, std::numeric_limits<size_t>::max(),
-                          h::EmptyPath(Variable{"?a"}, Variable{"?g"},
-                                       h::ValuesClause("VALUES (?a) { (1) }")),
-                          // Sort by ?g
-                          h::Sort(h::IndexScanFromStrings(
-                              "?_QLever_internal_variable_qp_0", "<label>",
-                              "?_QLever_internal_variable_qp_1", {}, NamedTag{},
-                              {Variable{"?g"}}, {3}))));
+    auto allEntities = h::EmptyPath(
+        Variable{"?internal_property_path_variable_x"}, Variable{"?g"});
+    for (std::string value : {"UNDEF", "1"}) {
+      query = absl::StrCat("SELECT * WHERE { GRAPH ?g { ?a <label>* ?b . ",
+                           "VALUES ?a { ", value, " } } }");
+      auto values =
+          h::ValuesClause(absl::StrCat("VALUES (?a) { (", value, ") }"));
+      h::expectWithGivenBudgets(
+          query,
+          completeHull(0, h::EmptyPath(Variable{"?a"}, Variable{"?g"}, values)),
+          std::nullopt, dpBudgets);
+      h::expectWithGivenBudgets(
+          query, h::Join(h::Sort(values), completeHull(0, allEntities)),
+          std::nullopt, greedyBudgets);
+    }
 
     h::expectWithGivenBudgets(
         "SELECT * { VALUES (?g ?a) { (1 1) } GRAPH ?g { ?a <label>* ?b } }",
@@ -3964,6 +4041,24 @@ TEST(QueryPlanner, PropertyPathWithGraphIri) {
                     "?_QLever_internal_variable_qp_0",
                     "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>",
                     "?_QLever_internal_variable_qp_1", {}, HS{"<abc>"})));
+}
+
+// Test that the bound side of a `*` path in a `GRAPH <g1>` clause is matched
+// against `<g1>` via an `EmptyPath`, although its values are nodes of the
+// knowledge graph (because they come from an index scan of `<g2>`).
+TEST(QueryPlanner, PropertyPathWithGraphIriBoundByOtherGraph) {
+  using HS = ad_utility::HashSet<std::string>;
+  TransitivePathSide left{std::nullopt, 0, Variable("?x"), 0};
+  TransitivePathSide right{std::nullopt, 1, Variable("?y"), 1};
+  h::expect("SELECT * { GRAPH <g2> { ?x <q> ?z } GRAPH <g1> { ?x <p>* ?y } }",
+            h::transitivePath(
+                left, right, 0, std::numeric_limits<size_t>::max(),
+                h::EmptyPath(
+                    Variable{"?x"}, std::nullopt,
+                    h::IndexScanFromStrings("?x", "<q>", "?z", {}, HS{"<g2>"})),
+                h::IndexScanFromStrings(
+                    "?_QLever_internal_variable_qp_0", "<p>",
+                    "?_QLever_internal_variable_qp_1", {}, HS{"<g1>"})));
 }
 
 // _____________________________________________________________________________
@@ -4265,10 +4360,10 @@ TEST(QueryPlanner, emptyPathWithJoinOptimization) {
                                   "?_QLever_internal_variable_qp_1")),
       qec);
 
-  // The dynamic programming planner binds the path to the join of the `VALUES`
-  // clause and the index scan. The `?var` of that join is guaranteed to be part
-  // of the knowledge graph, so no existence check is required.
-  h::expectWithGivenBudgets(
+  // The path is bound to the join of the `VALUES` clause and the index scan.
+  // The `?var` of that join is guaranteed to be part of the knowledge graph, so
+  // no existence check is required.
+  h::expect(
       "SELECT * { VALUES ?var { 1 } . ?var <c> <d> . ?other <a>* ?var }",
       h::transitivePath(
           left, right, 0, std::numeric_limits<size_t>::max(),
@@ -4276,20 +4371,7 @@ TEST(QueryPlanner, emptyPathWithJoinOptimization) {
                   h::IndexScanFromStrings("?var", "<c>", "<d>")),
           h::IndexScanFromStrings("?_QLever_internal_variable_qp_0", "<a>",
                                   "?_QLever_internal_variable_qp_1")),
-      qec, {16, 64'000'000});
-  // The greedy planner binds the path to the `VALUES` clause directly (which
-  // requires an existence check) and joins the index scan afterwards.
-  h::expectWithGivenBudgets(
-      "SELECT * { VALUES ?var { 1 } . ?var <c> <d> . ?other <a>* ?var }",
-      h::Join(
-          h::Sort(h::transitivePath(
-              left, right, 0, std::numeric_limits<size_t>::max(),
-              h::EmptyPath(Variable{"?var"}, std::nullopt,
-                           h::ValuesClause("VALUES (?var) { (1) }")),
-              h::IndexScanFromStrings("?_QLever_internal_variable_qp_0", "<a>",
-                                      "?_QLever_internal_variable_qp_1"))),
-          h::IndexScanFromStrings("?var", "<c>", "<d>")),
-      qec, {0, 1, 4});
+      qec);
 }
 
 // _____________________________________________________________________________
@@ -4325,18 +4407,16 @@ TEST(QueryPlanner, bindTransitivePathWithGraphTwice) {
                       {Variable{"?g"}}, {3})))),
               h::IndexScanFromStrings("?g", "<b>", "?g2")),
       qec, {16, 64'000'000});
-  // Double bind is currently not supported
-  h::expect("SELECT * { GRAPH ?g { ?s <a>+ ?o } ?s <b> ?o }",
-            h::MultiColumnJoin(
-                h::Sort(h::transitivePath(
-                    left, right1, 1, std::numeric_limits<size_t>::max(),
-                    // The sort is because of missing graph permutations.
-                    h::Sort(h::IndexScanFromStrings(
-                        "?_QLever_internal_variable_qp_0", "<a>",
-                        "?_QLever_internal_variable_qp_1", {}, NamedTag{},
-                        {Variable{"?g"}}, {3})))),
-                h::IndexScanFromStrings("?s", "<b>", "?o")),
-            qec);
+  // This tests double binding (both columns at once).
+  h::expect(
+      "SELECT * { GRAPH ?g { ?s <a>+ ?o } ?s <b> ?o }",
+      h::transitivePath(left, right1, 1, std::numeric_limits<size_t>::max(),
+                        h::IndexScanFromStrings("?s", "<b>", "?o"),
+                        h::Sort(h::IndexScanFromStrings(
+                            "?_QLever_internal_variable_qp_0", "<a>",
+                            "?_QLever_internal_variable_qp_1", {}, NamedTag{},
+                            {Variable{"?g"}}, {3}))),
+      qec);
 
   TransitivePathSide right2{std::nullopt, 1, Variable{"?g"}, 1};
   h::expect("SELECT * { { GRAPH ?g { ?s <a>+ ?g } ?s <b> ?s2 } . ?g <b> ?g2 }",
@@ -4669,4 +4749,210 @@ TEST(QueryPlanner, plannerAllocationsCountTowardsMemoryLimit) {
 
   // When the tree is destroyed, the memory is released again.
   EXPECT_EQ(allocator.amountMemoryLeft(), memoryLeftBefore);
+}
+
+// Test that `choosePermutationForFallback` chooses the permutation with the
+// longest fixed prefix, and the first one in case of a tie.
+TEST(QueryPlanner, choosePermutationForFallback) {
+  using enum Permutation::Enum;
+  auto expectChoice =
+      [](const SparqlTripleSimple& triple,
+         std::vector<Permutation::Enum> permutations,
+         Permutation::Enum expectedPermutation, size_t expectedPrefixLength,
+         ad_utility::source_location l = AD_CURRENT_SOURCE_LOC()) {
+        auto trace = generateLocationTrace(l);
+        auto [permutation, prefixLength] =
+            QueryPlanner::choosePermutationForFallback(triple, permutations);
+        EXPECT_EQ(permutation, expectedPermutation);
+        EXPECT_EQ(prefixLength, expectedPrefixLength);
+      };
+  TripleComponent a = iri("<a>");
+  TripleComponent b = iri("<b>");
+  TripleComponent p = iri("<p>");
+  TripleComponent x = Variable{"?x"};
+  TripleComponent y = Variable{"?y"};
+  TripleComponent z = Variable{"?z"};
+
+  // Only the predicate is fixed, so the permutations that start with the
+  // subject or object have no fixed prefix.
+  expectChoice({x, p, y}, {SPO, OSP}, SPO, 0);
+  expectChoice({x, p, y}, {OSP, SPO}, OSP, 0);
+  // The subject is fixed.
+  expectChoice({a, x, y}, {PSO, SPO}, SPO, 1);
+  // Subject and object are fixed, `SOP` has a longer prefix than `SPO`.
+  expectChoice({a, x, b}, {SPO, OPS, SOP}, SOP, 2);
+  // Everything is fixed.
+  expectChoice({a, p, b}, {OPS, PSO}, OPS, 3);
+  // Nothing is fixed.
+  expectChoice({x, y, z}, {POS, PSO}, POS, 0);
+}
+
+// Test the plans for an index with only the PSO and POS permutations, in
+// particular the plans for triple patterns for which none of the loaded
+// permutations is suitable (see `seedWithoutSuitablePermutation`).
+TEST(QueryPlanner, fallbackForIndexWithOnlyPsoAndPos) {
+  using enum Permutation::Enum;
+  auto scan = h::IndexScanFromStrings;
+  ad_utility::testing::TestIndexConfig config{
+      "<a> <p> <b> . <b> <p> <a> . <a> <a> <a> ."};
+  config.loadAllPermutations = false;
+  config.usePatterns = false;
+  auto* qec = ad_utility::testing::getQec(std::move(config));
+
+  // For a triple pattern with a suitable permutation, there is no fallback.
+  h::expect("SELECT * { ?s <p> ?o }", scan("?s", "<p>", "?o", {PSO, POS}), qec);
+
+  // The subject is fixed, so neither PSO nor POS is suitable. The subject is
+  // replaced by a variable, which is then filtered with `sameTerm`.
+  h::expect("SELECT * { <a> ?p ?o }",
+            h::Filter("sameTerm(" + internalVar(0) + ", <a>)",
+                      scan(internalVar(0), "?p", "?o", {PSO})),
+            qec);
+
+  // The object is fixed, so neither PSO nor POS is suitable either. Both have
+  // no fixed prefix, so the first one (PSO) is chosen.
+  h::expect("SELECT * { ?s ?p <b> }",
+            h::Filter("sameTerm(" + internalVar(0) + ", <b>)",
+                      scan("?s", "?p", internalVar(0), {PSO})),
+            qec);
+
+  // A pattern with a repeated variable and a fixed subject. Both get a new
+  // variable and a `sameTerm` filter.
+  h::expect(
+      "SELECT * { <a> ?x ?x }",
+      h::Filter("sameTerm(" + internalVar(2) + ", ?x)",
+                h::Filter("sameTerm(" + internalVar(1) + ", <a>)",
+                          scan(internalVar(1), "?x", internalVar(2), {PSO}))),
+      qec);
+}
+
+// Test that the `QueryPlanner` rejects a null `CancellationHandle`.
+TEST(QueryPlanner, constructorRequiresCancellationHandle) {
+  EXPECT_ANY_THROW(QueryPlanner(ad_utility::testing::getQec(), nullptr));
+}
+
+// Test the cases in which `TripleGraph::isSimilar` returns `false`. Some of the
+// graphs contain text nodes, which also covers the printing of those nodes.
+TEST(QueryPlanner, tripleGraphIsNotSimilar) {
+  using TripleGraph = QueryPlanner::TripleGraph;
+  using Node = TripleGraph::Node;
+  using Nodes = std::vector<std::pair<Node, std::vector<size_t>>>;
+  auto triple = [](std::string_view predicate) {
+    return SparqlTriple(Var{"?x"}, iri(predicate), Var{"?y"});
+  };
+  auto graph = [](const Nodes& nodes) { return TripleGraph(nodes, alloc()); };
+  auto expectNotSimilar = [](const TripleGraph& a, const TripleGraph& b,
+                             ad_utility::source_location l =
+                                 AD_CURRENT_SOURCE_LOC()) {
+    auto trace = generateLocationTrace(l);
+    EXPECT_FALSE(a.isSimilar(b));
+    EXPECT_FALSE(b.isSimilar(a));
+  };
+  // NOTE: The id of a node has to be its position in the graph.
+  Node a{0, triple("<a>")};
+  Node b{1, triple("<b>")};
+  Node bAtZero{0, triple("<b>")};
+  auto textNode = [&](std::string word) {
+    return Node{0, Var{"?c"}, std::move(word), triple("<a>")};
+  };
+
+  // Different numbers of nodes.
+  expectNotSimilar(graph({{a, {}}}), graph({{a, {1}}, {b, {0}}}));
+
+  // A node without a match in the other graph. The nodes only differ in the
+  // triple, the text variable, the word, or the (graph) variables.
+  expectNotSimilar(graph({{a, {}}}), graph({{bAtZero, {}}}));
+  expectNotSimilar(graph({{a, {}}}), graph({{textNode("word"), {}}}));
+  expectNotSimilar(graph({{textNode("word"), {}}}),
+                   graph({{textNode("other"), {}}}));
+  expectNotSimilar(graph({{a, {}}}),
+                   graph({{Node{0, triple("<a>"), Var{"?g"}}, {}}}));
+
+  // Two nodes match the same node of the other graph.
+  Node a2{1, triple("<a>")};
+  EXPECT_FALSE(graph({{a, {}}, {a2, {}}}).isSimilar(graph({{a, {}}, {b, {}}})));
+
+  // The nodes match, but the edges don't.
+  expectNotSimilar(graph({{a, {1}}, {b, {0}}}), graph({{a, {}}, {b, {}}}));
+
+  // The text node is printed with its text variable and word.
+  EXPECT_THAT(graph({{textNode("word"), {}}}).asString(),
+              HasSubstr("{TextOP for ?c, wordPart: \"word\"}"));
+}
+
+// Test the copy assignment of a `TripleGraph`.
+TEST(QueryPlanner, tripleGraphCopyAssignment) {
+  ParsedQuery pq =
+      parseQuery("SELECT ?x WHERE {?x ?p <X>. ?x ?p2 <Y>. <X> ?p <Y>}");
+  QueryPlanner qp = makeQueryPlanner();
+  auto tg = qp.createTripleGraph(&pq.children()[0].getBasic());
+  QueryPlanner::TripleGraph copy{alloc()};
+  copy = tg;
+  EXPECT_TRUE(copy.isSimilar(tg));
+  EXPECT_EQ(copy.asString(), tg.asString());
+  // The nodes of the copy are independent of the nodes of the original.
+  EXPECT_NE(copy._nodeMap.at(0), tg._nodeMap.at(0));
+}
+
+// Test the planning of `ql:has-predicate` triples that are not handled by the
+// pattern trick.
+TEST(QueryPlanner, hasPredicateScan) {
+  using ScanType = HasPredicateScan::ScanType;
+  auto hasPredicateScan = [](ScanType type) {
+    return h::RootOperation<::HasPredicateScan>(
+        ::testing::Property(&HasPredicateScan::getType, type));
+  };
+  h::expect("SELECT * { ?s ql:has-predicate ?p }",
+            hasPredicateScan(ScanType::FULL_SCAN));
+  // A join with a full `HasPredicateScan` on its subject is planned as a
+  // `HasPredicateScan` for the subjects of the other side.
+  h::expect(
+      "SELECT * { ?s <x> ?o . ?s ql:has-predicate ?p }",
+      ::testing::AnyOf(hasPredicateScan(ScanType::SUBQUERY_S),
+                       h::Join(hasPredicateScan(ScanType::FULL_SCAN),
+                               h::IndexScanFromStrings("?s", "<x>", "?o"))));
+  h::expectDynamicProgramming("SELECT * { ?s <x> ?o . ?s ql:has-predicate ?p }",
+                              hasPredicateScan(ScanType::SUBQUERY_S));
+
+  // With the pattern trick disabled, a `ql:has-predicate` triple in a `GROUP
+  // BY` query is also computed via a `HasPredicateScan`.
+  auto qp = makeQueryPlanner();
+  qp.setEnablePatternTrick(false);
+  auto pq = parseQuery(
+      "SELECT ?p (COUNT(DISTINCT ?s) as ?cnt) WHERE { ?s ql:has-predicate ?p } "
+      "GROUP BY ?p");
+  auto qet = qp.createExecutionTree(pq);
+  EXPECT_THAT(*qet, h::GroupBy({Var{"?p"}}, {"(COUNT(DISTINCT ?s) as ?cnt)"},
+                               h::Sort(hasPredicateScan(ScanType::FULL_SCAN))));
+}
+
+#ifndef QLEVER_REDUCED_FEATURE_SET_FOR_CPP17
+// Test the planning of a `SERVICE` clause.
+TEST(QueryPlanner, service) {
+  h::expect("SELECT * { SERVICE <http://example.org/sparql> { ?x <p> ?y } }",
+            h::RootOperation<::Service>(::testing::_));
+}
+#endif
+
+// Test that a variable that appears in a `MINUS` clause can't be the target of
+// a later `BIND`.
+TEST(QueryPlanner, bindTargetMustNotBeUsedInPrecedingMinus) {
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      h::parseAndPlan(
+          "SELECT * { ?x <p> ?z MINUS { ?x <q> ?y } BIND(1 AS ?y) }",
+          ad_utility::testing::getQec()),
+      HasSubstr("The target variable of a BIND must not be used before the "
+                "BIND clause"));
+}
+
+// Test that at most 64 filters are allowed in a single group graph pattern.
+TEST(QueryPlanner, tooManyFilters) {
+  std::string filters;
+  for (size_t i = 0; i < 65; ++i) {
+    absl::StrAppend(&filters, " FILTER(?o != ", i, ")");
+  }
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      h::parseAndPlan(absl::StrCat("SELECT * { ?s <p> ?o", filters, " }"),
+                      ad_utility::testing::getQec()),
+      HasSubstr("At most 64 filters allowed"));
 }

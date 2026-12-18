@@ -10,7 +10,6 @@
 #ifndef QLEVER_SRC_ENGINE_ORDERBYCOMPARATOR_H
 #define QLEVER_SRC_ENGINE_ORDERBYCOMPARATOR_H
 
-#include <cmath>
 #include <cstdint>
 #include <utility>
 
@@ -55,6 +54,11 @@ class OrderByComparator {
     switch (id.getDatatype()) {
       case Datatype::Undefined:
         return TermKind::Undefined;
+      case Datatype::TripleTermIndex:
+        // TODO<Prashanth0703> Implement semantic ORDER BY support for triple
+        // terms.
+        throw std::runtime_error(
+            "ORDER BY for triple terms is not supported yet");
       case Datatype::BlankNodeIndex:
         return TermKind::BlankNode;
       case Datatype::VocabIndex: {
@@ -67,7 +71,7 @@ class OrderByComparator {
                                              : TermKind::Literal;
       }
       case Datatype::LocalVocabIndex: {
-        const LocalVocabEntry& entry = *id.getLocalVocabIndex();
+        const LocalVocabEntryView& entry = *id.getLocalVocabIndex();
         if (entry.isLiteral()) {
           return TermKind::Literal;
         }
@@ -153,11 +157,8 @@ class OrderByComparator {
 
   // Compare two `Id`s of type `Int` or `Double`.
   static int compareNumbers(Id a, Id b) {
-    auto isNan = [](Id id) {
-      return id.getDatatype() == Datatype::Double && std::isnan(id.getDouble());
-    };
-    bool aIsNan = isNan(a);
-    bool bIsNan = isNan(b);
+    bool aIsNan = a.isNaN();
+    bool bIsNan = b.isNaN();
     if (aIsNan || bIsNan) {
       return static_cast<int>(aIsNan) - static_cast<int>(bIsNan);
     }

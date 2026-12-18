@@ -8,6 +8,8 @@ add_library(sparqlExpressions
         AggregateExpression.cpp
         StdevExpression.cpp
         RegexExpression.cpp
+        RegexHelpers.cpp
+        PrefixMatchExpression.cpp
         NumericUnaryExpressions.cpp
         NumericBinaryExpressions.cpp
         DateExpressions.cpp
@@ -28,9 +30,12 @@ add_library(sparqlExpressions
         CountStarExpression.cpp
         PrefilterExpressionIndex.cpp
         GeoExpression.cpp
+        GeoDistanceExpression.cpp
+        GeoRelationExpression.cpp
         GeometryInfoExpression.cpp
         BlankNodeExpression.cpp
-        GroupConcatExpression.cpp)
+        GroupConcatExpression.cpp
+        TripleComponentExpression.cpp)
 
 qlever_target_link_libraries(sparqlExpressions qlever_util index)
 if (NOT REDUCED_FEATURE_SET_FOR_CPP17)
