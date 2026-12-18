@@ -9,7 +9,6 @@
 #ifndef QLEVER_SRC_UTIL_IPS4OONEXECUTOR_IPS4OSORT_H
 #define QLEVER_SRC_UTIL_IPS4OONEXECUTOR_IPS4OSORT_H
 
-#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -25,63 +24,37 @@
 // `ExecutorThreadPool`), and with a cancellation handle.
 namespace ad_utility::ips4oOnExecutor {
 
-// The number of comparisons of a thread between two checks of the
-// cancellation handle by `CancellableLess`.
-constexpr uint32_t COMPARISONS_PER_CANCELLATION_CHECK = 1 << 10;
-
-namespace detail {
-// The number of comparisons of the calling thread since the last check of a
-// cancellation handle, see `CancellableLess`. Per thread, because the copies
-// of a comparator are used concurrently by several threads.
-inline thread_local uint32_t comparisonsSinceCancellationCheck = 0;
-}  // namespace detail
-
-// A comparator that compares like `Less`, and returns `false` for every
-// comparison once the `cancellationHandle_` has been cancelled (which is
-// checked every `COMPARISONS_PER_CANCELLATION_CHECK` comparisons per thread).
-// So a sort with this comparator finishes quickly after a cancellation: all
-// the remaining elements are then equal, and IPS⁴o detects that a range of
-// equal elements is sorted. The result is then of course not sorted, which the
-// caller has to check (see `sort` below).
-//
-// NOTE: This is safe, because the loops of the sorting algorithms run while the
-// comparator returns `true` (and an element is not less than itself). An
-// exception thrown by the comparator could deadlock IPS⁴o, which waits for
-// all threads at barriers.
-template <typename Less>
-struct CancellableLess {
-  Less less_;
-  CancellationHandle<>* cancellationHandle_;
-  // Set once a check of the `cancellationHandle_` has found it cancelled, so
-  // that all threads stop comparing right away.
-  std::atomic<bool>* isCancelled_;
-
-  template <typename T>
-  bool operator()(const T& a, const T& b) const {
-    if (isCancelled_->load(std::memory_order_relaxed)) [[unlikely]] {
-      return false;
-    }
-    if (++detail::comparisonsSinceCancellationCheck >=
-        COMPARISONS_PER_CANCELLATION_CHECK) [[unlikely]] {
-      detail::comparisonsSinceCancellationCheck = 0;
-      if (cancellationHandle_->isCancelled()) {
-        isCancelled_->store(true, std::memory_order_relaxed);
-        return false;
-      }
-    }
-    return less_(a, b);
-  }
-};
-
 // Sort the `elements` by the `less` comparator in place with IPS⁴o: in
 // parallel on up to `numThreads` threads (including the calling thread) of the
 // `executor` (see `ExecutorThreadPool` for which threads are actually used),
 // or serially if `numThreads` is `1` or there are too few elements for a
 // parallel sort. The sort is not stable.
 //
-// If the `cancellationHandle` (which may be `nullptr`) is cancelled during the
-// sort, the sort stops early, and a `CancellationException` is thrown (the
-// `elements` are then permuted, but not sorted).
+// The `numThreads` are an upper bound that is independent of the number of
+// threads of the `executor`. More threads are not always faster: a sort of
+// many large elements is limited by the memory bandwidth of the machine, and
+// then only uses more CPU time with more threads.
+//
+// Cancellation: The `cancellationHandle` (which may be `nullptr`) is checked
+// before and after the sort, but not during the sort. So if it is already
+// cancelled when the sort starts, a `CancellationException` is thrown, and the
+// `elements` are not modified. If it is cancelled during the sort, the sort
+// runs to its end nevertheless, and the `CancellationException` is thrown
+// afterwards (the `elements` are then sorted).
+//
+// NOTE: A running sort of IPS⁴o cannot be stopped from the outside without
+// modifying IPS⁴o. The only code of the caller that runs during the sort is
+// the comparator, and it can neither throw (the other threads of a parallel
+// sort would wait forever at a barrier for the thread that threw, and a
+// serial sort would lose the elements that are in its buffers), nor can it
+// make the sort finish early by treating all elements as equal from some
+// point on: a partitioning step of IPS⁴o classifies elements several times
+// (when it distributes them to the buckets, and again when it permutes the
+// blocks), and writes out of bounds if these classifications are not
+// consistent. A check of the handle in the comparator would also be
+// expensive compared to a comparator of only a few branch-free instructions.
+// So a caller that needs a sort that reacts quickly to a cancellation has to
+// sort smaller parts, or use another algorithm.
 //
 // NOTE: Don't call this on a thread of the `executor` with `numThreads > 1`
 // if the threads of the executor might all be waiting for the calling thread:
@@ -108,8 +81,8 @@ void sort(ql::span<T> elements, const Less& less,
     sortWith(less);
     return;
   }
-  std::atomic<bool> isCancelled = false;
-  sortWith(CancellableLess<Less>{less, cancellationHandle.get(), &isCancelled});
+  cancellationHandle->throwIfCancelled();
+  sortWith(less);
   cancellationHandle->throwIfCancelled();
 }
 

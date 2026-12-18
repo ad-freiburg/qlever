@@ -27,7 +27,6 @@ using ad_utility::CancellationException;
 using ad_utility::CancellationHandle;
 using ad_utility::CancellationState;
 using ad_utility::SharedCancellationHandle;
-using ad_utility::ips4oOnExecutor::CancellableLess;
 namespace ips4oOnExecutor = ad_utility::ips4oOnExecutor;
 
 namespace {
@@ -106,59 +105,56 @@ TEST(Ips4oSort, customTypeAndComparator) {
   pool.join();
 }
 
-// Test that `CancellableLess` compares like the wrapped comparator until the
-// handle is cancelled, and returns `false` afterwards.
-TEST(Ips4oSort, cancellableLess) {
-  auto handle = std::make_shared<CancellationHandle<>>();
-  std::atomic<bool> isCancelled = false;
-  CancellableLess<std::less<>> less{{}, handle.get(), &isCancelled};
-  for (uint32_t i = 0;
-       i < 2 * ips4oOnExecutor::COMPARISONS_PER_CANCELLATION_CHECK; ++i) {
-    EXPECT_TRUE(less(1, 2));
-    EXPECT_FALSE(less(2, 1));
-  }
-  handle->cancel(CancellationState::MANUAL);
-  // The cancellation is found by the next check.
-  for (uint32_t i = 0; i < ips4oOnExecutor::COMPARISONS_PER_CANCELLATION_CHECK;
-       ++i) {
-    std::ignore = less(1, 2);
-  }
-  EXPECT_TRUE(isCancelled.load());
-  EXPECT_FALSE(less(1, 2));
-  EXPECT_FALSE(less(2, 1));
-}
-
-// Test that a sort with a cancelled handle throws, also if the handle is
-// cancelled during the sort (which then stops early).
-TEST(Ips4oSort, cancellation) {
+// Test that a sort with a handle that is cancelled before the sort throws
+// without touching the elements.
+TEST(Ips4oSort, cancellationBeforeSort) {
   boost::asio::thread_pool pool{8};
-  auto input = randomNumbers(4'000'000, uint64_t{1} << 40, 5);
+  auto input = randomNumbers(1'000'000, uint64_t{1} << 40, 5);
   for (size_t numThreads : {1u, 8u}) {
-    // Cancelled before the sort.
     auto handle = std::make_shared<CancellationHandle<>>();
     handle->cancel(CancellationState::MANUAL);
     auto copy = input;
     EXPECT_THROW(ips4oOnExecutor::sort(ql::span<uint64_t>{copy}, std::less<>{},
                                        pool.get_executor(), numThreads, handle),
                  CancellationException);
-    EXPECT_TRUE(isPermutation(copy, input));
+    EXPECT_EQ(copy, input);
+  }
+  pool.join();
+}
 
-    // Cancelled during the sort, by a comparator that cancels the handle after
-    // some comparisons.
-    handle = std::make_shared<CancellationHandle<>>();
-    std::atomic<size_t> numComparisons = 0;
-    auto cancellingLess = [&handle, &numComparisons](uint64_t a, uint64_t b) {
-      if (++numComparisons == 100'000) {
-        handle->cancel(CancellationState::MANUAL);
-      }
-      return a < b;
-    };
-    copy = input;
-    EXPECT_THROW(ips4oOnExecutor::sort(ql::span<uint64_t>{copy}, cancellingLess,
-                                       pool.get_executor(), numThreads, handle),
-                 CancellationException);
-    // The sort stopped early: a complete sort needs far more comparisons.
-    EXPECT_LT(numComparisons.load(), 10'000'000u);
+// Test that a sort with a handle that is cancelled during the sort (early, or
+// in the middle of the partitioning) completes the sort and throws afterwards.
+//
+// NOTE: This is also a regression test: the sort used to treat all elements as
+// equal after a cancellation, for which IPS⁴o wrote out of bounds when the
+// cancellation came in the middle of a partitioning step.
+TEST(Ips4oSort, cancellationDuringSort) {
+  boost::asio::thread_pool pool{8};
+  auto input = randomNumbers(4'000'000, uint64_t{1} << 40, 5);
+  auto expected = input;
+  std::sort(expected.begin(), expected.end());
+  for (size_t numThreads : {1u, 8u}) {
+    for (size_t numComparisonsBeforeCancellation :
+         {size_t{100'000}, size_t{10'000'000}, size_t{30'000'000}}) {
+      auto handle = std::make_shared<CancellationHandle<>>();
+      std::atomic<size_t> numComparisons = 0;
+      // A comparator that cancels the handle after some comparisons.
+      auto cancellingLess = [&handle, &numComparisons,
+                             numComparisonsBeforeCancellation](uint64_t a,
+                                                               uint64_t b) {
+        if (++numComparisons == numComparisonsBeforeCancellation) {
+          handle->cancel(CancellationState::MANUAL);
+        }
+        return a < b;
+      };
+      auto copy = input;
+      EXPECT_THROW(
+          ips4oOnExecutor::sort(ql::span<uint64_t>{copy}, cancellingLess,
+                                pool.get_executor(), numThreads, handle),
+          CancellationException);
+      EXPECT_TRUE(handle->isCancelled());
+      EXPECT_EQ(copy, expected);
+    }
   }
   pool.join();
 }
