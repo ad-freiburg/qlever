@@ -3148,7 +3148,10 @@ TEST_P(TransitivePathTest, makeTreeWithStrippedColumns) {
     // The `EmptyPath` provides `?g` and the internal helper variable.
     const auto& sideVars = emptyPath->getVariableColumns();
     EXPECT_EQ(sideVars.size(), 2u);
-    EXPECT_TRUE(sideVars.contains(V{"?g"}));
+    // The `EmptyPath` provides `?g` and the internal helper variable.
+    EXPECT_THAT(
+        emptyPath,
+        hasVariables({V{"?g"}, V{"?_Qlever_internal_transitive_path_graph"}}));
   }
 
   // Left side bound, all variables requested: nothing is stripped from the side
