@@ -78,11 +78,12 @@ class RasterFile {
                          const qlm::Allocator<char>& allocator);
 };
 
-// Return the path of the file `<name>.tif` in `folder`. Throw if there is no
-// such file. Only files that are in `folder` can be returned, so a query that
-// passes `name` can never reach a file outside of it.
-std::string findRasterFile(const ql::filesystem::path& folder,
-                           std::string_view name);
+// Return the path of the file `<name>.tif` in `folder`. Throw if `folder` is
+// not a folder or has no such file. Only names of files in `folder` match, so
+// a query that passes `name` cannot choose a path. A symlink in `folder` is
+// followed, so it can lead to a file elsewhere.
+ql::filesystem::path findRasterFile(const ql::filesystem::path& folder,
+                                    std::string_view name);
 
 }  // namespace qlever::raster
 

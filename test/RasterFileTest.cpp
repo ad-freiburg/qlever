@@ -126,7 +126,6 @@ auto isEmptyPixelTable(size_t numBands) {
 
 }  // namespace
 
-// _____________________________________________________________________________
 // Test that a valid GeoTIFF can be opened.
 TEST(RasterFile, opensGeoTiff) {
   auto [path, cleanup] = ad_utility::testing::filenameForTesting();
@@ -134,7 +133,6 @@ TEST(RasterFile, opensGeoTiff) {
   EXPECT_NO_THROW(RasterFile{path.string()});
 }
 
-// _____________________________________________________________________________
 // Test that opening a file that does not exist throws, and that the message
 // names the file.
 TEST(RasterFile, throwsForMissingFile) {
@@ -144,7 +142,6 @@ TEST(RasterFile, throwsForMissingFile) {
       AllOf(HasSubstr("Could not open raster file"), HasSubstr(path.string())));
 }
 
-// _____________________________________________________________________________
 // Test that opening a file that exists but is not a raster throws.
 TEST(RasterFile, throwsForFileThatIsNotARaster) {
   auto [path, cleanup] = ad_utility::testing::filenameForTesting();
@@ -153,7 +150,6 @@ TEST(RasterFile, throwsForFileThatIsNotARaster) {
                                HasSubstr("Could not open raster file"));
 }
 
-// _____________________________________________________________________________
 // Test that a raster without a geotransform is rejected.
 TEST(RasterFile, throwsForMissingGeoTransform) {
   auto [path, cleanup] = ad_utility::testing::filenameForTesting();
@@ -162,7 +158,6 @@ TEST(RasterFile, throwsForMissingGeoTransform) {
                                HasSubstr("has no valid geotransform"));
 }
 
-// _____________________________________________________________________________
 // Test that a raster whose geotransform cannot be inverted is rejected.
 TEST(RasterFile, throwsForGeoTransformThatCannotBeInverted) {
   auto [path, cleanup] = ad_utility::testing::filenameForTesting();
@@ -173,7 +168,6 @@ TEST(RasterFile, throwsForGeoTransformThatCannotBeInverted) {
                                HasSubstr("has no valid geotransform"));
 }
 
-// _____________________________________________________________________________
 // Test that a raster without a CRS is rejected.
 TEST(RasterFile, throwsForMissingCrs) {
   auto [path, cleanup] = ad_utility::testing::filenameForTesting();
@@ -182,7 +176,6 @@ TEST(RasterFile, throwsForMissingCrs) {
                                HasSubstr("has no CRS"));
 }
 
-// _____________________________________________________________________________
 // Test that a raster whose CRS cannot be transformed to CRS84 is rejected.
 TEST(RasterFile, throwsForCrsWithoutTransformationToCrs84) {
   auto [path, cleanup] = ad_utility::testing::filenameForTesting();
@@ -192,7 +185,6 @@ TEST(RasterFile, throwsForCrsWithoutTransformationToCrs84) {
       HasSubstr("Could not transform between CRS84 and the CRS"));
 }
 
-// _____________________________________________________________________________
 // Test that `numBands` returns the number of bands of the file.
 TEST(RasterFile, numBandsCountsAllBands) {
   auto [path, cleanup] = ad_utility::testing::filenameForTesting();
@@ -200,7 +192,6 @@ TEST(RasterFile, numBandsCountsAllBands) {
   EXPECT_EQ(RasterFile{path.string()}.numBands(), 3);
 }
 
-// _____________________________________________________________________________
 // Test that a `RasterFile` that is moved into, by construction or assignment,
 // holds the file of the one it was moved from.
 TEST(RasterFile, movesKeepTheFile) {
@@ -219,7 +210,6 @@ TEST(RasterFile, movesKeepTheFile) {
   EXPECT_EQ(assigned.numBands(), 2);
 }
 
-// _____________________________________________________________________________
 // Test that a band with complex values is rejected, and that the message names
 // the band.
 TEST(RasterFile, throwsForComplexBand) {
@@ -231,7 +221,6 @@ TEST(RasterFile, throwsForComplexBand) {
                                      HasSubstr("unsupported type CInt16")));
 }
 
-// _____________________________________________________________________________
 // Test that a band of type `UInt64` is rejected.
 TEST(RasterFile, throwsForUInt64Band) {
   auto [path, cleanup] = ad_utility::testing::filenameForTesting();
@@ -241,7 +230,6 @@ TEST(RasterFile, throwsForUInt64Band) {
                                HasSubstr("unsupported type UInt64"));
 }
 
-// _____________________________________________________________________________
 // Test that a band of type `Int64` is rejected.
 TEST(RasterFile, throwsForInt64Band) {
   auto [path, cleanup] = ad_utility::testing::filenameForTesting();
@@ -251,7 +239,6 @@ TEST(RasterFile, throwsForInt64Band) {
                                HasSubstr("unsupported type Int64"));
 }
 
-// _____________________________________________________________________________
 // Test that a NoData value outside the range of the band's type is rejected,
 // and that the message names the band and the file.
 TEST(RasterFile, throwsForNoDataOutsideTheTypesRange) {
@@ -268,7 +255,6 @@ TEST(RasterFile, throwsForNoDataOutsideTheTypesRange) {
             HasSubstr("which its type Byte cannot hold")));
 }
 
-// _____________________________________________________________________________
 // Test that a NoData value that is not a whole number is rejected for an
 // integer band.
 TEST(RasterFile, throwsForNoDataThatIsNotAWholeNumber) {
@@ -282,7 +268,6 @@ TEST(RasterFile, throwsForNoDataThatIsNotAWholeNumber) {
                                HasSubstr("which its type Byte cannot hold"));
 }
 
-// _____________________________________________________________________________
 // Test that a band that marks invalid pixels with a mask is rejected.
 TEST(RasterFile, throwsForBandWithMask) {
   auto [path, cleanup] = ad_utility::testing::filenameForTesting();
@@ -296,7 +281,6 @@ TEST(RasterFile, throwsForBandWithMask) {
       HasSubstr("marks invalid pixels with a mask, not with a NoData value"));
 }
 
-// _____________________________________________________________________________
 // Test that `lookupPoint` returns the value and the center of the pixel under
 // the point. Pixel (1, 0) is in column 1 and row 0, so mixing up columns and
 // rows, or latitude and longitude, would give another pixel or none.
@@ -315,7 +299,6 @@ TEST(RasterFile, readsThePixelUnderAPoint) {
                 ElementsAre(ElementsAre(Optional(VariantWith<int64_t>(2)))))));
 }
 
-// _____________________________________________________________________________
 // Test that `lookupPoint` returns one column per entry of `bands`, in the order
 // of `bands`, also if a band is requested more than once.
 TEST(RasterFile, returnsBandsInTheRequestedOrder) {
@@ -333,7 +316,6 @@ TEST(RasterFile, returnsBandsInTheRequestedOrder) {
                            ElementsAre(Optional(VariantWith<int64_t>(20))))));
 }
 
-// _____________________________________________________________________________
 // Test that `lookupPoint` returns no pixel for points just outside each side of
 // the grid.
 TEST(RasterFile, returnsNothingOutsideTheGrid) {
@@ -356,7 +338,6 @@ TEST(RasterFile, returnsNothingOutsideTheGrid) {
   }
 }
 
-// _____________________________________________________________________________
 // Test that `lookupPoint` returns no pixel for a point that cannot be
 // transformed to the CRS of the file. UTM zone 32N is centered on longitude 9,
 // and its transformation fails at longitude 100, which is 91 degrees away.
@@ -394,7 +375,6 @@ TEST(RasterFile, throwsForPixelCenterWithoutLongitudeAndLatitude) {
       HasSubstr("Could not convert the center of pixel (0, 0)"));
 }
 
-// _____________________________________________________________________________
 // Test that `lookupPoint` keeps a pixel that is NoData in only some of the
 // requested bands, and leaves its value empty in those bands.
 TEST(RasterFile, keepsAPixelThatIsNoDataInSomeBands) {
@@ -417,7 +397,6 @@ TEST(RasterFile, keepsAPixelThatIsNoDataInSomeBands) {
                            ElementsAre(Optional(VariantWith<int64_t>(20))))));
 }
 
-// _____________________________________________________________________________
 // Test that `lookupPoint` leaves out a pixel that is NoData in all requested
 // bands.
 TEST(RasterFile, skipsAPixelThatIsNoDataInAllBands) {
@@ -439,7 +418,6 @@ TEST(RasterFile, skipsAPixelThatIsNoDataInAllBands) {
       isEmptyPixelTable(/*numBands=*/2));
 }
 
-// _____________________________________________________________________________
 // Test that `lookupPoint` reads floating point bands as `double`, and that a
 // pixel is NoData if both the pixel and the NoData value are NaN (although NaN
 // is not equal to NaN).
@@ -464,7 +442,6 @@ TEST(RasterFile, readsFloatBandsWithNaNAsNoData) {
                            ElementsAre(Optional(VariantWith<double>(0.5))))));
 }
 
-// _____________________________________________________________________________
 // Test that a pixel of a floating point band is NoData if it equals a NoData
 // value that is not NaN.
 TEST(RasterFile, readsFloatBandsWithNumericNoData) {
@@ -488,7 +465,6 @@ TEST(RasterFile, readsFloatBandsWithNumericNoData) {
                            ElementsAre(Optional(VariantWith<double>(0.5))))));
 }
 
-// _____________________________________________________________________________
 // Test that `lookupPoint` throws if a pixel cannot be read, here because the
 // file ends after its header.
 TEST(RasterFile, throwsForPixelThatCannotBeRead) {
@@ -513,7 +489,6 @@ TEST(RasterFile, throwsForPixelThatCannotBeRead) {
       HasSubstr("Could not read pixel (1, 0)"));
 }
 
-// _____________________________________________________________________________
 // Test that `lookupPoint` rejects an empty list of bands and band numbers that
 // do not exist. Bands are numbered from 1, and the file has only band 1.
 TEST(RasterFile, rejectsInvalidBandNumbers) {
@@ -530,7 +505,6 @@ TEST(RasterFile, rejectsInvalidBandNumbers) {
                ad_utility::Exception);
 }
 
-// _____________________________________________________________________________
 // Test that a `PixelTable` cannot be built from columns of different lengths.
 TEST(PixelTable, rejectsColumnsOfDifferentLengths) {
   auto allocator = qlever::makeUnlimitedAllocator<char>();
@@ -540,7 +514,6 @@ TEST(PixelTable, rejectsColumnsOfDifferentLengths) {
                ad_utility::Exception);
 }
 
-// _____________________________________________________________________________
 // Test that a name gives the path of the file with that name, and not of
 // another file in the folder.
 TEST(FindRasterFile, findsTheFileWithTheGivenName) {
@@ -548,10 +521,10 @@ TEST(FindRasterFile, findsTheFileWithTheGivenName) {
       ad_utility::testing::makeTemporaryDirectory("findRasterFileFinds");
   std::ofstream{folder + "/elevation.tif"}.close();
   std::ofstream{folder + "/slope.tif"}.close();
-  EXPECT_EQ(findRasterFile(folder, "elevation"), folder + "/elevation.tif");
+  EXPECT_EQ(findRasterFile(folder, "elevation").string(),
+            folder + "/elevation.tif");
 }
 
-// _____________________________________________________________________________
 // Test that a name without a file throws, and that the message names the file
 // and the folder.
 TEST(FindRasterFile, throwsForAnUnknownName) {
@@ -564,7 +537,6 @@ TEST(FindRasterFile, throwsForAnUnknownName) {
             HasSubstr(folder)));
 }
 
-// _____________________________________________________________________________
 // Test that a name cannot reach a file outside the folder, even if the file
 // exists.
 TEST(FindRasterFile, throwsForANameThatIsAPath) {
@@ -577,7 +549,6 @@ TEST(FindRasterFile, throwsForANameThatIsAPath) {
       HasSubstr("There is no raster file"));
 }
 
-// _____________________________________________________________________________
 // Test that files with another extension than `.tif` are not found.
 TEST(FindRasterFile, ignoresFilesThatAreNotTif) {
   auto [folder, cleanup] =
@@ -585,4 +556,19 @@ TEST(FindRasterFile, ignoresFilesThatAreNotTif) {
   std::ofstream{folder + "/elevation.txt"}.close();
   AD_EXPECT_THROW_WITH_MESSAGE(findRasterFile(folder, "elevation"),
                                HasSubstr("There is no raster file"));
+}
+
+// Test that a folder that does not exist, and a file in place of the folder,
+// give a clear error and not an error of the file system library.
+TEST(FindRasterFile, throwsForAFolderThatDoesNotExist) {
+  auto [folder, cleanup] =
+      ad_utility::testing::makeTemporaryDirectory("findRasterFileNoFolder");
+  std::ofstream{folder + "/elevation.tif"}.close();
+  for (const std::string& notAFolder :
+       {folder + "/missing", folder + "/elevation.tif"}) {
+    SCOPED_TRACE(notAFolder);
+    AD_EXPECT_THROW_WITH_MESSAGE(
+        findRasterFile(notAFolder, "elevation"),
+        HasSubstr("does not exist or is not a folder"));
+  }
 }

@@ -330,13 +330,19 @@ PixelTable RasterFile::lookupPoint(const GeoPoint& point,
 }
 
 // _____________________________________________________________________________
-std::string findRasterFile(const ql::filesystem::path& folder,
-                           std::string_view name) {
+ql::filesystem::path findRasterFile(const ql::filesystem::path& folder,
+                                    std::string_view name) {
+  if (!ql::filesystem::is_directory(folder)) {
+    throw std::runtime_error(absl::StrCat("The folder of the raster files \"",
+                                          folder.string(),
+                                          "\" does not exist or is not a "
+                                          "folder"));
+  }
   for (const auto& entry : ql::filesystem::directory_iterator(folder)) {
     const ql::filesystem::path& file = entry.path();
     if (ql::filesystem::is_regular_file(file) && file.extension() == ".tif" &&
         file.stem().string() == name) {
-      return file.string();
+      return file;
     }
   }
   throw std::runtime_error(absl::StrCat("There is no raster file \"", name,
