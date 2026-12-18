@@ -42,6 +42,11 @@ struct Quads {
   // twice for the same variable.
   void forAllVariables(absl::FunctionRef<void(const Variable&)> f);
 
+  // Replace each blank node in the quads by the variable that `toVariable`
+  // returns for it.
+  void replaceBlankNodesByVariables(
+      absl::FunctionRef<Variable(const BlankNode&)> toVariable);
+
   // Return the quads in a format for use as an update template.
   // The `defaultGraph` is used for the `freeTriples_`. It for example is set
   // when using a `WITH` clause. It can also be `std::monostate{}`, in which

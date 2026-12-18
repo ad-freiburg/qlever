@@ -389,14 +389,36 @@ TEST(SparqlParser, BlankNodesInUpdate) {
       ElementsAre(m::UpdateClause(m::MatchGraphUpdate(empty, matchBpB()),
                                   ::m::GraphPattern())));
 
-  // Blank nodes in the pattern remain blank nodes, but in the where clause they
-  // become internal variables.
-  Var internalVar{"?_QLever_internal_variable_bn_b"};
-  expectUpdate("INSERT { _:b <p> _:b} WHERE { _:b <p> _:b}",
-               ElementsAre(m::UpdateClause(
-                   m::MatchGraphUpdate(empty, matchBpB()),
-                   m::GraphPattern(m::OrderedTriples(
-                       {{internalVar, iri("<p>"), internalVar}})))));
+  // In the WHERE clause, blank nodes become internal variables. In the INSERT
+  // template, each blank node label becomes an internal variable that is bound
+  // to `BNODE()` at the end of the WHERE clause, so that each solution gets a
+  // new blank node. The label `_:b` of the template is independent from the
+  // label `_:b` of the WHERE clause.
+  Var whereVar{"?_QLever_internal_variable_bn_b"};
+  Var templateVar0{"?_QLever_internal_variable_0"};
+  Var templateVar1{"?_QLever_internal_variable_1"};
+  expectUpdate(
+      "INSERT { _:b <p> _:b} WHERE { _:b <p> _:b}",
+      ElementsAre(m::UpdateClause(
+          m::GraphUpdate(
+              {}, {{templateVar0, iri("<p>"), templateVar0, std::monostate{}}}),
+          m::GraphPattern(m::OrderedTriples({{whereVar, iri("<p>"), whereVar}}),
+                          m::Bind(templateVar0, "BNODE()")))));
+
+  // The same label denotes the same blank node also across `GRAPH` blocks, and
+  // different labels (including each `[]`) denote different blank nodes.
+  expectUpdate(
+      "INSERT { _:b <p> _:c . GRAPH <g> { _:b <p> [] } } WHERE { ?s ?p ?o }",
+      ElementsAre(m::UpdateClause(
+          m::GraphUpdate(
+              {}, {{templateVar0, iri("<p>"), templateVar1, std::monostate{}},
+                   {templateVar0, iri("<p>"),
+                    Var{"?_QLever_internal_variable_2"}, iri("<g>")}}),
+          m::GraphPattern(
+              m::OrderedTriples({{Var{"?s"}, Var{"?p"}, Var{"?o"}}}),
+              m::Bind(templateVar0, "BNODE()"),
+              m::Bind(templateVar1, "BNODE()"),
+              m::Bind(Var{"?_QLever_internal_variable_2"}, "BNODE()")))));
 
   // Test that the blank node mapping is also consistent between different
   // `GRAPH` blocks.

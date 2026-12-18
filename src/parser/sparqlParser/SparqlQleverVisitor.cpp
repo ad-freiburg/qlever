@@ -1113,12 +1113,33 @@ ParsedQuery Visitor::visit(Parser::ModifyContext* ctx) {
                                     " was not bound in the query body."));
     }
   };
-  auto visitTemplateClause = [&ensureVariableIsVisible, this](
-                                 auto* ctx, auto* target,
-                                 const auto& defaultGraph) {
+  // Map each blank node label of the INSERT template to an internal variable
+  // that is bound to `BNODE()` at the end of the WHERE clause. That way, each
+  // solution of the WHERE clause gets a new blank node (as required by the
+  // SPARQL standard), which is the same for all occurrences of the label.
+  ad_utility::HashMap<std::string, Variable> blankNodeVariables;
+  auto blankNodeToVariable = [&blankNodeVariables,
+                              this](const BlankNode& blankNode) {
+    auto label = blankNode.toSparql();
+    if (auto it = blankNodeVariables.find(label);
+        it != blankNodeVariables.end()) {
+      return it->second;
+    }
+    auto variable = getNewInternalVariable();
+    blankNodeVariables.try_emplace(std::move(label), variable);
+    parsedQuery_._rootGraphPattern._graphPatterns.emplace_back(
+        parsedQuery::Bind{
+            {sparqlExpression::makeUniqueBlankNodeExpression(), "BNODE()"},
+            variable});
+    return variable;
+  };
+  auto visitTemplateClause = [&ensureVariableIsVisible, &blankNodeToVariable,
+                              this](auto* ctx, auto* target,
+                                    const auto& defaultGraph) {
     if (ctx) {
       auto quads = this->visit(ctx);
       quads.forAllVariables(ensureVariableIsVisible);
+      quads.replaceBlankNodesByVariables(blankNodeToVariable);
       BlankNodeAdder bn{blankNodeManager_};
       *target = quads.toTriplesWithGraph(defaultGraph, bn, allocator());
     }

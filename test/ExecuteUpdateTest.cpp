@@ -337,6 +337,39 @@ TEST(ExecuteUpdate, computeGraphUpdateQuads) {
         {ElementsAreArray({IdTriple(Id("<x>"), Id("<is-a>"), Id("<y>")),
                            IdTriple(Id("<y>"), Id("<is-a>"), Id("<x>"))})},
         {IsEmpty()});
+    // A blank node in the INSERT template is a new blank node for each
+    // solution of the WHERE clause, and the same blank node for all its
+    // occurrences within one solution. The following function returns, for
+    // each blank node, the subjects that point to it and the objects that it
+    // points to.
+    auto subjectsAndObjectsPerBlankNode = [](const std::vector<::IdTriple<>>&
+                                                 triples) {
+      ad_utility::HashMap<::Id, std::pair<std::vector<::Id>, std::vector<::Id>>>
+          map;
+      for (const auto& triple : triples) {
+        const auto& [s, p, o, g] = triple.ids();
+        if (o.getDatatype() == Datatype::BlankNodeIndex) {
+          map[o].first.push_back(s);
+        }
+        if (s.getDatatype() == Datatype::BlankNodeIndex) {
+          map[s].second.push_back(o);
+        }
+      }
+      std::vector<std::pair<std::vector<::Id>, std::vector<::Id>>> result;
+      for (auto& [blankNode, subjectsAndObjects] : map) {
+        result.push_back(std::move(subjectsAndObjects));
+      }
+      return result;
+    };
+    expectComputeGraphUpdateQuads(
+        "INSERT { ?s <q> _:b . _:b <r> ?o } WHERE { ?s <is-a> ?o }",
+        {AllOf(SizeIs(4),
+               ResultOf(
+                   subjectsAndObjectsPerBlankNode,
+                   UnorderedElementsAre(
+                       Pair(ElementsAre(Id("<x>")), ElementsAre(Id("<y>"))),
+                       Pair(ElementsAre(Id("<y>")), ElementsAre(Id("<x>"))))))},
+        {IsEmpty()});
     auto allTriplesWith = [&Id,
                            &IdTriple](std::optional<::Id> g = std::nullopt) {
       return std::vector{IdTriple(Id("<x>"), Id("<label>"), Id("\"alpha\""), g),
