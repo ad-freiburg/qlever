@@ -295,8 +295,8 @@ class IndexImpl {
   // If true, IRIs in the vocabulary are compared including their closing `>`
   // (see `TripleComponentComparatorImpl`). A new index uses this order iff
   // `legacyIriOrderForIndexBuilding_` is set. An index is loaded with it iff
-  // its configuration has no `IRIS_SORTED_WITHOUT_CLOSING_BRACKET_KEY` or the
-  // value `false` for it.
+  // its critical setting `qlever::iriSortOrderSetting` has the legacy value
+  // (which includes an index without the setting).
   //
   // TODO<RobinTF> Drop this flag as soon as we make the next breaking change
   // to the index format.
@@ -567,6 +567,12 @@ class IndexImpl {
   // by a binary with ICU (`binaryHasIcu`) or without uses the codepoint order.
   // Without ICU, the codepoint order is always used.
   static bool codepointOrderForBuilding(bool codepointOrder, bool binaryHasIcu);
+
+  // Set the critical setting `qlever::iriSortOrderSetting` in the
+  // `configuration` of an index according to `legacyIriOrder` (see
+  // `legacyIriOrder_`).
+  static void setIriSortOrder(nlohmann::json& configuration,
+                              bool legacyIriOrder);
 
   // Return whether a binary with ICU (`binaryHasIcu`) or without uses the
   // codepoint order for an index with the given `configuration`. Throw if the

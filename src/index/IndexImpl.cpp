@@ -1516,6 +1516,10 @@ void IndexImpl::writeConfiguration() const {
   auto configuration = configurationJson_;
   configuration["git-hash"] =
       *qlever::version::gitShortHashWithoutLinking.wlock();
+  // Record whether IRIs are compared without their closing `>` (see
+  // `legacyIriOrder_`). This is a critical setting, so it has to be set before
+  // the index format version, which depends on it.
+  setIriSortOrder(configuration, legacyIriOrder_);
   configuration["index-format-version"] =
       qlever::indexFormatVersionForConfiguration(configuration);
   // Record the encoding of the geo points, which is the encoding of the index
@@ -1529,9 +1533,6 @@ void IndexImpl::writeConfiguration() const {
   // codepoints (`false`), see `applyConfiguration` for how this is used when
   // the index is loaded.
   configuration[HAS_ICU_SUPPORT_KEY] = !codepointOrder_;
-  // Record whether IRIs are compared without their closing `>` (see
-  // `legacyIriOrder_`).
-  configuration[IRIS_SORTED_WITHOUT_CLOSING_BRACKET_KEY] = !legacyIriOrder_;
   // Write the file atomically, so that a failure while it is written (for
   // example when it is rewritten for an existing index that a text index is
   // added to) does not leave an index that cannot be loaded anymore.
@@ -1712,6 +1713,15 @@ void IndexImpl::applyGeoPointEncoding() {
 }
 
 // ___________________________________________________________________________
+void IndexImpl::setIriSortOrder(nlohmann::json& configuration,
+                                bool legacyIriOrder) {
+  const auto& setting = qlever::iriSortOrderSetting;
+  qlever::setCriticalSetting(
+      configuration, setting,
+      legacyIriOrder ? setting.legacyValue_ : "excluding-closing-bracket");
+}
+
+// ___________________________________________________________________________
 bool IndexImpl::codepointOrderForBuilding(bool codepointOrder,
                                           bool binaryHasIcu) {
   return codepointOrder || !binaryHasIcu;
@@ -1764,10 +1774,12 @@ void IndexImpl::applyConfiguration(const nlohmann::json& configuration) {
                 << std::endl;
   }
 
-  // Indexes built before the key existed compare IRIs including their closing
-  // `>` (see `legacyIriOrder_`).
-  legacyIriOrder_ =
-      !configurationJson_.value(IRIS_SORTED_WITHOUT_CLOSING_BRACKET_KEY, false);
+  // Indexes built before the setting existed compare IRIs including their
+  // closing `>` (see `legacyIriOrder_`). The value was already checked by
+  // `checkIndexFormatVersion` above.
+  legacyIriOrder_ = qlever::getCriticalSetting(configurationJson_,
+                                               qlever::iriSortOrderSetting) ==
+                    qlever::iriSortOrderSetting.legacyValue_;
   if (legacyIriOrder_) {
     AD_LOG_INFO << "The IRIs in the vocabulary of this index are sorted "
                    "including their closing `>` (legacy order)"
@@ -2127,8 +2139,7 @@ void IndexImpl::readIndexBuilderSettings() {
     // by `writeConfiguration`), because the configuration is also used
     // directly, for example, as the metadata of a blob.
     configurationJson_[HAS_ICU_SUPPORT_KEY] = !codepointOrder_;
-    configurationJson_[IRIS_SORTED_WITHOUT_CLOSING_BRACKET_KEY] =
-        !legacyIriOrder_;
+    setIriSortOrder(configurationJson_, legacyIriOrder_);
   }
 
   if (j.find("languages-internal") != j.end()) {

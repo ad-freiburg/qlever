@@ -481,7 +481,7 @@ class TripleComponentComparatorImpl {
   // string, see section 15.1 of the SPARQL 1.1 standard). If true, the full IRI
   // is compared, which is the order of all indexes that were built before, with
   // the ICU collation as well as with the codepoint order (see
-  // `IRIS_SORTED_WITHOUT_CLOSING_BRACKET_KEY`). The ICU collation hides this
+  // `qlever::iriSortOrderSetting`). The ICU collation hides this
   // order better, as `>` comes before digits and letters there, but e.g.
   // `<a-b>` still comes before `<a>`.
   //
