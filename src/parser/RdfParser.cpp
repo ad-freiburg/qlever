@@ -160,7 +160,8 @@ std::optional<size_t> findEndOfLastStatement(std::string_view input) {
 // _____________________________________________________________________________
 template <class Tokenizer_T>
 void TurtleParser<Tokenizer_T>::clear() {
-  lastParseResult_ = "";
+  lastParseResult_ = TripleComponent{};
+  lastToken_.clear();
 
   activeSubject_ = TripleComponent::Iri::fromIriref("<>");
   activePredicate_ = TripleComponent::Iri::fromIriref("<>");
@@ -487,7 +488,7 @@ bool TurtleParser<T>::blankNodePropertyList() {
   auto savedSubject = activeSubject_;
   auto savedPredicate = activePredicate_;
   // new triple with blank node as object
-  std::string blank = createAnonNode();
+  auto blank = createAnonNode();
   // the following triples have the blank node as subject
   activeSubject_ = blank;
   check(predicateObjectList());
@@ -496,7 +497,7 @@ bool TurtleParser<T>::blankNodePropertyList() {
   activeSubject_ = savedSubject;
   activePredicate_ = savedPredicate;
   // The parse result is the current
-  lastParseResult_ = blank;
+  lastParseResult_ = std::move(blank);
   return true;
 }
 
@@ -578,8 +579,6 @@ void TurtleParser<T>::parseIntegerConstant(std::string_view input) {
   if (ql::starts_with(input, '+')) {
     input.remove_prefix(1);
   }
-  // We cannot directly store this in `lastParseResult_` because this might
-  // overwrite `input`.
   auto [firstNonMatching, errorCode] =
       std::from_chars(input.data(), input.data() + input.size(), result);
   if (errorCode == std::errc::result_out_of_range) {
@@ -612,7 +611,7 @@ bool TurtleParser<T>::numericLiteral() {
 template <class T>
 bool TurtleParser<T>::integer() {
   if (parseTerminal<TurtleTokenId::Integer>()) {
-    parseIntegerConstant(lastParseResult_.getString());
+    parseIntegerConstant(lastToken_);
     return true;
   } else {
     return false;
@@ -623,7 +622,7 @@ bool TurtleParser<T>::integer() {
 template <class T>
 bool TurtleParser<T>::decimal() {
   if (parseTerminal<TurtleTokenId::Decimal>()) {
-    parseDoubleConstant(lastParseResult_.getString());
+    parseDoubleConstant(lastToken_);
     return true;
   } else {
     return false;
@@ -634,7 +633,7 @@ bool TurtleParser<T>::decimal() {
 template <class T>
 bool TurtleParser<T>::doubleParse() {
   if (parseTerminal<TurtleTokenId::Double>()) {
-    parseDoubleConstant(lastParseResult_.getString());
+    parseDoubleConstant(lastToken_);
     return true;
   } else {
     return false;
@@ -719,19 +718,17 @@ bool TurtleParser<T>::rdfLiteralImpl(bool allowMultilineLiterals) {
     return false;
   }
 
-  // Parsing the language tag or the datatype IRI overwrites
-  // `lastParseResult_`, so the literal has to be moved out of it first, and
-  // moved back in if there is neither. Copying it instead would mean an
-  // additional allocation for every single literal in the input.
-  auto literal = std::move(lastParseResult_.getLiteral());
+  // A language tag is added to the literal in place. Parsing the datatype IRI
+  // overwrites `lastParseResult_`, so the literal has to be moved out of it
+  // first. Copying it instead would mean an additional allocation for every
+  // literal with a datatype.
   if (langtag()) {
-    literal.addLanguageTag(lastParseResult_.getString());
-    lastParseResult_ = std::move(literal);
-  } else if (skip<TurtleTokenId::DoubleCircumflex>() && check(iri())) {
+    lastParseResult_.getLiteral().addLanguageTag(lastToken_);
+  } else if (skip<TurtleTokenId::DoubleCircumflex>()) {
+    auto literal = std::move(lastParseResult_.getLiteral());
+    check(iri());
     literalAndDatatypeToTripleComponentImpl(std::move(literal),
                                             lastParseResult_.getIri());
-  } else {
-    lastParseResult_ = std::move(literal);
   }
 
   // It is okay to neither have a langtag nor an XSD datatype.
@@ -851,7 +848,13 @@ void TurtleParser<Tokenizer_T>::setPrefixOrThrow(
 template <class Tokenizer_T>
 void TurtleParser<Tokenizer_T>::setBaseIriOrThrow(
     const ad_utility::triple_component::Iri& iri) {
-  qlever::util::ParsedUri uri{iri.getContent()};
+  qlever::util::ParsedIri uri{iri.getContent()};
+  // A relative base IRI is resolved against the previous base IRI (if any) by
+  // `iriref()`, so a base IRI without a scheme cannot be used for anything.
+  if (!uri.hasScheme()) {
+    raise(absl::StrCat("The base IRI ", iri.toStringRepresentation(),
+                       " is not an absolute IRI (it has no scheme)"));
+  }
   if (useSimplifiedGrammar_ &&
       (!baseIri().has_value() || baseIri().value() != uri)) {
     raiseDisallowedPrefixOrBaseError();
@@ -985,7 +988,7 @@ bool TurtleParser<T>::prefixedName() {
     parseTerminal<TurtleTokenId::PnLocal, false>();
   }
   lastParseResult_ = TripleComponent::Iri::fromPrefixAndSuffix(
-      expandPrefix(activePrefix_), lastParseResult_.getString());
+      expandPrefix(activePrefix_), lastToken_);
   return true;
 }
 
@@ -1004,7 +1007,7 @@ bool TurtleParser<T>::parseTerminal() {
   }
   auto [success, word] = tok_.template getNextToken<terminal>();
   if (success) {
-    lastParseResult_ = word;
+    lastToken_ = word;
     return true;
   } else {
     return false;
@@ -1047,9 +1050,8 @@ const TripleComponent::Iri& TurtleParser<Tokenizer_T>::expandPrefix(
 
 // _____________________________________________________________________________
 template <class Tokenizer_T>
-std::string TurtleParser<Tokenizer_T>::createAnonNode() {
-  return BlankNode{true, absl::StrCat(blankNodePrefix_, "_", numBlankNodes_++)}
-      .toSparql();
+BlankNode TurtleParser<Tokenizer_T>::createAnonNode() {
+  return {true, absl::StrCat(blankNodePrefix_, "_", numBlankNodes_++)};
 }
 
 // ________________________________________________________________________
@@ -1066,8 +1068,7 @@ bool TurtleParser<T>::blankNodeLabel() {
     // parallel) are treated as the same.
     lastParseResult_ =
         BlankNode{false, absl::StrCat(fileBlankNodePrefix_, "_",
-                                      lastParseResult_.getString().substr(2))}
-            .toSparql();
+                                      std::string_view{lastToken_}.substr(2))};
   }
   return res;
 }
@@ -1087,9 +1088,8 @@ template <class T>
 bool TurtleParser<T>::pnameNS() {
   if (parseTerminal<TurtleTokenId::PnameNS>()) {
     // this also includes a ":" which we do not need, hence the "-1"
-    activePrefix_ = lastParseResult_.getString().substr(
-        0, lastParseResult_.getString().size() - 1);
-    lastParseResult_ = "";
+    activePrefix_ = lastToken_.substr(0, lastToken_.size() - 1);
+    lastToken_.clear();
     return true;
   } else {
     return false;
@@ -1148,12 +1148,24 @@ bool TurtleParser<T>::pnameLnRelaxed() {
     // make tests work
     posEnd = view.size();
   }
-  // TODO<joka921>: Is it allowed to have no space between triples and the
-  // dots? In this case we have to check something here.
+  auto localName = view.substr(pos + 1, posEnd - (pos + 1));
+  // Remove all trailing unescaped dots from the local name. A local name may
+  // contain a `.`, but must not end with one (see `PN_LOCAL` in the Turtle
+  // grammar). A trailing `.` ends the statement, as in `ex:s ex:p ex:o.`.
+  //
+  // NOTE: An escaped backslash is illegal in a prefixed name, so a `\` in
+  // front of a `.` always escapes it.
+  auto endsWithUnescapedDot = [](std::string_view s) {
+    return ql::ends_with(s, '.') &&
+           !ql::ends_with(s.substr(0, s.size() - 1), '\\');
+  };
+  while (endsWithUnescapedDot(localName)) {
+    localName.remove_suffix(1);
+  }
   activePrefix_ = view.substr(0, pos);
-  lastParseResult_ = view.substr(pos + 1, posEnd - (pos + 1));
+  lastToken_ = localName;
   // we do not remove the whitespace or the ,; since they are needed
-  tok_.remove_prefix(posEnd);
+  tok_.remove_prefix(pos + 1 + localName.size());
   return true;
 }
 
@@ -1205,7 +1217,7 @@ bool TurtleParser<T>::iriref() {
         return false;
       }
     }
-    resolveIri(lastParseResult_.getString());
+    resolveIri(lastToken_);
     return true;
   }
 }

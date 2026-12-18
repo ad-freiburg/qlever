@@ -49,18 +49,26 @@ class Distinct : public Operation {
   IdTable outOfPlaceDistinctForTesting(const IdTable& input) const;
 
  private:
-  uint64_t getSizeEstimateBeforeLimit() override {
-    return subtree_->getSizeEstimate();
-  }
+  // The estimated number of distinct rows is the product of the estimated
+  // numbers of distinct values of the columns in `keepIndices_`, but at most
+  // the size estimate of the subtree.
+  //
+  // NOTE: For a single column, this is its number of distinct values. For
+  // several columns, the product assumes that the columns are independent and
+  // is usually larger than the subtree (the estimate is then that of the
+  // subtree).
+  uint64_t getSizeEstimateBeforeLimit() override;
 
  public:
+  // The cost is linear in the size of the subtree (not in the size of the
+  // result).
   size_t getCostEstimate() override {
-    return getSizeEstimateBeforeLimit() + subtree_->getCostEstimate();
+    return subtree_->getSizeEstimate() + subtree_->getCostEstimate();
   }
 
-  float getMultiplicity(size_t col) override {
-    return subtree_->getMultiplicity(col);
-  }
+  // The multiplicity of a column in the subtree, scaled down by the estimated
+  // fraction of rows that remain (and at least one).
+  float getMultiplicity(size_t col) override;
 
   bool knownEmptyResult() override { return subtree_->knownEmptyResult(); }
 

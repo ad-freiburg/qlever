@@ -175,8 +175,8 @@ TEST(SpatialJoinTest, BoundingBoxPrefilterLargeContainsNotContains) {
                          {{{WITHIN_DIST, vIdGermany, vIdUni, 0},
                            {WITHIN_DIST, vIdGermany, vIdMinster, 0},
                            {WITHIN_DIST, vIdGermany, vIdGkAllee, 0},
-                           {WITHIN_DIST, vIdGermany, vIdLondon, 426521.189},
-                           {WITHIN_DIST, vIdGermany, vIdParis, 314975.5984}},
+                           {WITHIN_DIST, vIdGermany, vIdLondon, 426521.2131},
+                           {WITHIN_DIST, vIdGermany, vIdParis, 314975.6111}},
                           {},
                           {},
                           6,
@@ -372,13 +372,13 @@ INSTANTIATE_TEST_SUITE_P(SpatialJoinPrefilterGeoByBoundingBoxTest,
 TEST(SpatialJoinTest, GeometryCacheLimitIsNeverUnlimited) {
   using ad_utility::MemorySize;
 
-  // Half of the memory, divided between 7 caches with 2 buckets each.
+  // Half of the memory, divided between 7 caches.
   EXPECT_EQ(LibspatialjoinAlgorithm::sweeperConfig(2, MemorySize::bytes(2800))
                 .geomCacheMaxSize,
-            100);
+            200);
 
-  // Too little memory for 1 byte per bucket still gives a limit of 1 byte.
-  EXPECT_EQ(LibspatialjoinAlgorithm::sweeperConfig(2, MemorySize::bytes(27))
+  // Too little memory for 1 byte per cache still gives a limit of 1 byte.
+  EXPECT_EQ(LibspatialjoinAlgorithm::sweeperConfig(2, MemorySize::bytes(13))
                 .geomCacheMaxSize,
             1);
 }

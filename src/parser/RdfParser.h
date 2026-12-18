@@ -35,7 +35,7 @@
 #include "util/Iterators.h"
 #include "util/Log.h"
 #include "util/ParseException.h"
-#include "util/ParsedUri.h"
+#include "util/ParsedIri.h"
 #include "util/TaskQueue.h"
 #include "util/ThreadSafeQueue.h"
 
@@ -182,7 +182,7 @@ class RdfParserBase {
 // transfers it to each of the workers that parse the actual triples.
 struct RdfParserHeader {
   ad_utility::HashMap<std::string, TripleComponent::Iri> prefixMap_;
-  std::optional<qlever::util::ParsedUri> baseIri_;
+  std::optional<qlever::util::ParsedIri> baseIri_;
 };
 
 /**
@@ -277,6 +277,12 @@ class TurtleParser : public RdfParserBase {
   // `TripleComponent` since it can hold any parsing result, not only objects.
   TripleComponent lastParseResult_;
 
+  // The raw text of the terminal that was parsed most recently (for example
+  // `12.3` or `@en`). For a prefixed name, this is only the local name, the
+  // prefix is stored in `activePrefix_`. Functions that need the text read it
+  // immediately after parsing the terminal.
+  std::string lastToken_;
+
   // The prefixes and the base IRI that were declared in the input (see
   // `RdfParserHeader`).
   RdfParserHeader header_;
@@ -286,7 +292,7 @@ class TurtleParser : public RdfParserBase {
     return header_.prefixMap_;
   }
 
-  std::optional<qlever::util::ParsedUri>& baseIri() { return header_.baseIri_; }
+  std::optional<qlever::util::ParsedIri>& baseIri() { return header_.baseIri_; }
 
   // There are turtle constructs that reuse prefixes, subjects and predicates
   // so we have to save the last seen ones.
@@ -425,7 +431,7 @@ class TurtleParser : public RdfParserBase {
   }
 
   // if the prefix of the current input position matches the regex argument,
-  // put the matching prefix into lastParseResult_, move the input position
+  // put the matching prefix into `lastToken_`, move the input position
   // forward by the length of the match and return true else return false and do
   // not change the parser's state
   template <TurtleTokenId terminal, bool SkipWhitespaceBefore = true>
@@ -452,8 +458,8 @@ class TurtleParser : public RdfParserBase {
   // a reference into the prefix map, which stays valid until the map changes.
   const TripleComponent::Iri& expandPrefix(const std::string& prefix);
 
-  // create a new, unused, unique blank node string
-  std::string createAnonNode();
+  // Create a new, unused, unique blank node.
+  BlankNode createAnonNode();
 
  public:
   // To get consistent blank node labels when testing, we need to manually set
@@ -507,6 +513,7 @@ class TurtleParser : public RdfParserBase {
   FRIEND_TEST(RdfParserTest, booleanLiteralLongForm);
   FRIEND_TEST(RdfParserTest, collection);
   FRIEND_TEST(RdfParserTest, iriref);
+  FRIEND_TEST(RdfParserTest, irirefWithBase);
   FRIEND_TEST(RdfParserTest, specialPredicateA);
   FRIEND_TEST(RdfParserTest, EncodedIriManagerUsage);
   FRIEND_TEST(RdfParserTest, EncodedIriManagerPrefixedNames);
