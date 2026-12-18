@@ -211,6 +211,7 @@ TEST(RuntimeParameters, allParametersAreRegistered) {
   check(params.sparqlResultsJsonWithMeta_);
   check(params.materializedViewWriterMemory_);
   check(params.defaultQueryTimeout_);
+  check(params.useDeltaTriplesDefault_);
   check(params.sortInMemoryThreshold_);
   check(params.prefilteredOptionalJoin_);
   check(params.enableMaterializedViewQueryRewrite_);

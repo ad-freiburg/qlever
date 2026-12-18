@@ -270,6 +270,14 @@ class LocatedTriplesPerBlock {
     return *originalMetadata_.value();
   }
 
+  // Return a `LocatedTriplesPerBlock` with the same original metadata as this
+  // one, but without located triples.
+  LocatedTriplesPerBlock cloneWithoutLocatedTriples() const {
+    LocatedTriplesPerBlock result;
+    result.originalMetadata_ = originalMetadata_;
+    return result;
+  }
+
   // Remove all located triples.
   void clear() {
     map_.clear();
