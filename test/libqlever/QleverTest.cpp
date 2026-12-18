@@ -323,8 +323,11 @@ TEST(LibQlever, loadIndexWithoutPermutations) {
   EngineConfig ec =
       buildTestEngineConfig("<s> <p> <o>. <s2> <p2> \"literal\".");
 
-  // Load the index with `doNotLoadPermutations` set to true.
+  // Load the index with `doNotLoadPermutations` set to true. The options that
+  // select the permutations are then ignored, even if they are invalid.
   ec.doNotLoadPermutations_ = true;
+  ec.permutations_ = {"garbage"};
+  ec.onlyPsoAndPos_ = true;
   Qlever engine{ec};
 
   // Test that the `setKbName` function silently does nothing, if we have no

@@ -94,6 +94,25 @@ struct CommonConfig {
   // `QueryPlanner::seedWithoutSuitablePermutation`).
   bool onlyPsoAndPos_ = false;
 
+  // The permutations to load (when an index is loaded) or to build (for an
+  // index build), by name (e.g. "SPO" or "PSO", see `Permutation::fromString`).
+  // If not empty, the list must contain PSO and POS, and it must not be
+  // combined with `onlyPsoAndPos_`.
+  //
+  // Load: The index must have all the permutations in the list. If the list is
+  // empty, all permutations of the index are loaded. A rebuild of the index
+  // only writes the loaded permutations, so the rebuilt index no longer has
+  // the others.
+  //
+  // Build: Only all six permutations (also if the list is empty) or only PSO
+  // and POS are currently supported.
+  //
+  // NOTE: This option and `onlyPsoAndPos_` are ignored (and not validated) if
+  // no permutations are loaded, that is, with
+  // `EngineConfig::doNotLoadPermutations_` or
+  // `EngineConfig::compressedBlobFilename_`.
+  std::vector<std::string> permutations_;
+
   // Option to add `ql:has-word` triples for each word in each literal. For
   // each literal, a triple `<literal> ql:has-word "word"` is added for each
   // word in the literal. This is useful for keyword search in literals.
