@@ -1055,3 +1055,41 @@ TEST(PathSearchTest, cacheKeyDependsOnBoundColumns) {
   EXPECT_NE(pathSearch.bindSides(subtree, std::nullopt, 0)->getCacheKey(),
             pathSearch.bindSides(subtree, std::nullopt, 1)->getCacheKey());
 }
+
+// Test that the cache key depends on the `cartesian_` and `numPathsPerTarget_`
+// of the configuration and on which column of the subtree is an edge property.
+TEST(PathSearchTest, cacheKeyDependsOnSettingsAndEdgePropertyColumns) {
+  // The cache key of a path search with the edge property `?x`, for the given
+  // two settings and the given variables of the columns of a fixed subtree.
+  auto qec = getQec();
+  auto getCacheKey = [qec](bool cartesian,
+                           std::optional<uint64_t> numPathsPerTarget,
+                           Vars vars) {
+    PathSearchConfiguration config{PathSearchAlgorithm::ALL_PATHS,
+                                   IdColumn{V(0)},
+                                   IdColumn{V(1)},
+                                   Var{"?start"},
+                                   Var{"?end"},
+                                   Var{"?edgeIndex"},
+                                   Var{"?pathIndex"},
+                                   {Var{"?x"}},
+                                   cartesian,
+                                   numPathsPerTarget};
+    auto subtree = ad_utility::makeExecutionTree<ValuesForTesting>(
+        qec, makeIdTableFromVector({{0, 1, 2, 3}}), std::move(vars));
+    return PathSearch{qec, std::move(subtree), std::move(config)}.getCacheKey();
+  };
+  Vars vars = {Var{"?start"}, Var{"?end"}, Var{"?x"}, Var{"?y"}};
+  auto key = getCacheKey(true, std::nullopt, vars);
+
+  // Pairs of sources and targets instead of their cartesian product.
+  EXPECT_NE(key, getCacheKey(false, std::nullopt, vars));
+
+  // A limit on the number of paths per target, and two different limits.
+  EXPECT_NE(key, getCacheKey(true, 1, vars));
+  EXPECT_NE(getCacheKey(true, 1, vars), getCacheKey(true, 2, vars));
+
+  // The edge property `?x` is the other one of the last two columns.
+  Vars varsSwapped = {Var{"?start"}, Var{"?end"}, Var{"?y"}, Var{"?x"}};
+  EXPECT_NE(key, getCacheKey(true, std::nullopt, varsSwapped));
+}
