@@ -241,7 +241,8 @@ void testRowsAreGroupsReturnsVector() {
       result);
 }
 
-// _____________________________________________________________________________
+// Test that `RAND`, `UUID` and `STRUUID` return one distinct value per row
+// when each row is a separate group.
 TEST(RandomExpression, rowsAreGroupsReturnsVector) {
   testRowsAreGroupsReturnsVector<RandomExpression>();
   testRowsAreGroupsReturnsVector<UuidExpression>();

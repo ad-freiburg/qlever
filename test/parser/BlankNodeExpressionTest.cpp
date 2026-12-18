@@ -58,8 +58,8 @@ void expectDistinctBlankNodes(
 }
 }  // namespace
 
-// Without sharing, `BNODE(label)` creates a new blank node for each row and
-// call, like `BNODE()`.
+// Test that `BNODE(label)` without sharing creates a new blank node for each
+// row and call, like `BNODE()`.
 TEST(BlankNodeExpression, labeledBlankNodesAreNewBlankNodes) {
   TestContext context;
   auto expression1 = makeLabeledBlankNode("Test");
@@ -80,7 +80,8 @@ TEST(BlankNodeExpression, labeledBlankNodesAreNewBlankNodes) {
               VariantWith<Id>(isUndefined()));
 }
 
-// Only simple literals are valid labels, `BNODE` is undefined otherwise.
+// Test that only simple literals are valid labels, and that `BNODE` is
+// undefined otherwise.
 TEST(BlankNodeExpression, onlySimpleLiteralsAreValidLabels) {
   TestContext context;
   const auto& localVocabContext = context.qec->getLocalVocabContext();
@@ -107,7 +108,7 @@ TEST(BlankNodeExpression, onlySimpleLiteralsAreValidLabels) {
               VariantWith<Id>(isUndefined()));
 }
 
-// An undefined label leads to an undefined result in the same row.
+// Test that an undefined label leads to an undefined result in the same row.
 TEST(BlankNodeExpression, undefinedLabels) {
   TestContext context;
   const auto& localVocabContext = context.qec->getLocalVocabContext();
@@ -124,8 +125,8 @@ TEST(BlankNodeExpression, undefinedLabels) {
               ElementsAre(isBlankNode(), isUndefined(), isBlankNode()));
 }
 
-// Calls that share their blank nodes within an evaluation return the same blank
-// node for the same label and row.
+// Test that calls that share their blank nodes within an evaluation return the
+// same blank node for the same label and row.
 TEST(BlankNodeExpression, shareWithinEvaluation) {
   TestContext context;
   auto a1 = makeLabeledBlankNode("a");
@@ -149,9 +150,9 @@ TEST(BlankNodeExpression, shareWithinEvaluation) {
   expectDistinctBlankNodes(all);
 }
 
-// Calls that share their blank nodes via a solution token return the same blank
-// node for the same label and token, also when they are evaluated with
-// different `LocalVocab`s, as long as one is merged into the other.
+// Test that calls that share their blank nodes via a solution token return the
+// same blank node for the same label and token, also when they are evaluated
+// with different `LocalVocab`s, as long as one is merged into the other.
 TEST(BlankNodeExpression, shareViaSolutionToken) {
   TestContext context;
   // The `?ints` column has a distinct value in each row, so it can serve as a
@@ -194,7 +195,8 @@ TEST(BlankNodeExpression, shareViaSolutionToken) {
   expectDistinctBlankNodes(all);
 }
 
-// _____________________________________________________________________________
+// Test that `BNODE` outside of an aggregate returns a single blank node per
+// group of a `GROUP BY`, which shared calls with the same label have in common.
 TEST(BlankNodeExpression, groupByReturnsSingleBlankNodePerGroup) {
   TestContext context;
   context.context._isPartOfGroupBy = true;
@@ -225,7 +227,8 @@ TEST(BlankNodeExpression, groupByReturnsSingleBlankNodePerGroup) {
   expectDistinctBlankNodes(all);
 }
 
-// _____________________________________________________________________________
+// Test that `BNODE` inside of an aggregate returns one blank node per input
+// row, which shared calls with the same label have in common.
 TEST(BlankNodeExpression, insideAggregateReturnsOnePerRow) {
   TestContext context;
   context.context._isPartOfGroupBy = true;
@@ -267,7 +270,8 @@ TEST(BlankNodeExpression, insideAggregateReturnsOnePerRow) {
   }
 }
 
-// _____________________________________________________________________________
+// Test that the cache key is different for each call (`BNODE` is not
+// deterministic) and contains the solution token.
 TEST(BlankNodeExpression, uniqueCacheKey) {
   const auto emptyMap = makeVariableToColumnMap();
   auto expression0 = makeUniqueBlankNodeExpression();
@@ -295,7 +299,7 @@ TEST(BlankNodeExpression, uniqueCacheKey) {
       ::testing::HasSubstr(expression2->children()[1]->getCacheKey(map)));
 }
 
-// _____________________________________________________________________________
+// Test that the children are the label and, if set, the solution token.
 TEST(BlankNodeExpression, correctChildren) {
   auto expression0 = makeUniqueBlankNodeExpression();
   EXPECT_TRUE(expression0->children().empty());
@@ -307,7 +311,7 @@ TEST(BlankNodeExpression, correctChildren) {
               ElementsAre(::testing::Pointee(Variable{"?token"})));
 }
 
-// _____________________________________________________________________________
+// Test that two instances of `BNODE` return different blank nodes.
 TEST(BlankNodeExpression, uniqueValuesAcrossInstances) {
   TestContext context;
   auto expression0 = makeUniqueBlankNodeExpression();
@@ -319,7 +323,7 @@ TEST(BlankNodeExpression, uniqueValuesAcrossInstances) {
   expectDistinctBlankNodes(result);
 }
 
-// _____________________________________________________________________________
+// Test that only `BNODE()` is always defined (a label can be invalid).
 TEST(BlankNodeExpression, isResultAlwaysDefined) {
   const auto emptyMap = makeVariableToColumnMap();
   EXPECT_FALSE(makeBlankNodeExpression(
@@ -515,8 +519,8 @@ TEST(BlankNodeExpression, queries) {
   }
 }
 
-// The `SELECT` expressions of a query with `GROUP BY` share their blank nodes
-// per group for all the strategies of the `GroupBy`.
+// Test that the `SELECT` expressions of a query with `GROUP BY` share their
+// blank nodes per group for all the strategies of the `GroupBy`.
 TEST(BlankNodeExpression, groupByStrategies) {
   // Expect that `BNODE(?x)` and `BNODE("foo")` return the same blank node iff
   // `?x` is "foo", and that all calls return different blank nodes for
@@ -556,8 +560,8 @@ TEST(BlankNodeExpression, groupByStrategies) {
   expectSharedPerGroup(unsortedQuery);
 }
 
-// The `GroupBy` keeps the labels of `BNODE(label)` from one group to the next
-// only if there are few of them, so test with more labels than that.
+// Test the sharing per group with more labels than the `GroupBy` keeps from
+// one group to the next (it keeps them only if there are few).
 TEST(BlankNodeExpression, groupByWithManyLabels) {
   std::string values;
   for (size_t i = 0; i < 40; ++i) {
