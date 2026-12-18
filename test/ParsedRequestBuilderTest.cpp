@@ -169,6 +169,8 @@ TEST(ParsedRequestBuilderTest, isGraphStoreOperationDirect) {
   EXPECT_TRUE(isGraphOpDirect(
       absl::StrCat("/", GSP_DIRECT_GRAPH_IDENTIFICATION_PREFIX, "/a%20b")));
   EXPECT_FALSE(isGraphOpDirect("/a%20b"));
+  // The prefix itself may be percent-encoded.
+  EXPECT_TRUE(isGraphOpDirect("/http%2Dgraph%2Dstore/a"));
   AD_EXPECT_THROW_WITH_MESSAGE(isGraphOpDirect(":"),
                                testing::StrEq("Failed to parse URL: \":\"."));
 }
@@ -244,6 +246,8 @@ TEST(ParsedRequestBuilderTest, extractGraphStoreOperationDirect) {
          Iri(absl::StrCat("<http://example.com/",
                           GSP_DIRECT_GRAPH_IDENTIFICATION_PREFIX,
                           "/a%20b/é~%2F>")));
+  expect(makeGet("/http%2Dgraph%2Dstore/a"),
+         Iri("<http://example.com/http-graph-store/a>"));
   {
     auto builder = ParsedRequestBuilder(makeGetRequest(
         absl::StrCat("/foo/", GSP_DIRECT_GRAPH_IDENTIFICATION_PREFIX)));

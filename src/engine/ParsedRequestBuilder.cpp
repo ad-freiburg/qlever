@@ -33,8 +33,9 @@ bool ParsedRequestBuilder::isGraphStoreOperationDirect() const {
   auto result = boost::urls::parse_path(percentEncodedPath_);
   AD_CORRECTNESS_CHECK(!result.has_error());
   auto segments = result.value();
+  // Compare the decoded segment, like `SparqlProtocol::parseHttpRequest`.
   return !segments.empty() &&
-         segments.front() == GSP_DIRECT_GRAPH_IDENTIFICATION_PREFIX;
+         segments.front().decode() == GSP_DIRECT_GRAPH_IDENTIFICATION_PREFIX;
 }
 
 // ____________________________________________________________________________
