@@ -68,6 +68,7 @@ RuntimeParameters::RuntimeParameters() {
   add(spatialJoinPrefilterMaxSize_);
   add(spatialJoinTmpDir_);
   add(enableDistributiveUnion_);
+  add(optionalJoinConditionEnabled_);
   add(treatDefaultGraphAsNamedGraph_);
   add(sparqlResultsJsonWithMeta_);
   add(materializedViewWriterMemory_);
@@ -138,6 +139,15 @@ RuntimeParameters::RuntimeParameters() {
   permutationWriterNumBlocksInFlight_.setParameterConstraint(
       mustBeStrictlyPositive);
   sortNumTasksInFlight_.setParameterConstraint(mustBeStrictlyPositive);
+  backgroundThreadSharePercent_.setParameterConstraint(
+      [](double value, std::string_view parameterName) {
+        // NOTE: The negated form also rejects NaN.
+        if (!(value > 0 && value < 100)) {
+          throw std::runtime_error{
+              absl::StrCat("Parameter ", parameterName,
+                           " must be strictly between 0 and 100, was ", value)};
+        }
+      });
 
   // The status code for a rejected query must be an error code that Boost.Beast
   // knows (an unknown code would be sent as status 0).
@@ -153,17 +163,6 @@ RuntimeParameters::RuntimeParameters() {
               "Parameter ", parameterName,
               " must be a known HTTP status code of class 4xx or 5xx, was ",
               value)};
-        }
-      });
-
-  // The share of the background class must be a proper percentage.
-  backgroundThreadSharePercent_.setParameterConstraint(
-      [](double value, std::string_view parameterName) {
-        // NOTE: The negated form also rejects NaN.
-        if (!(value > 0 && value < 100)) {
-          throw std::runtime_error{
-              absl::StrCat("Parameter ", parameterName,
-                           " must be strictly between 0 and 100, was ", value)};
         }
       });
 }

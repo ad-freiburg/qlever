@@ -487,7 +487,7 @@ bool TurtleParser<T>::blankNodePropertyList() {
   auto savedSubject = activeSubject_;
   auto savedPredicate = activePredicate_;
   // new triple with blank node as object
-  std::string blank = createAnonNode();
+  auto blank = createAnonNode();
   // the following triples have the blank node as subject
   activeSubject_ = blank;
   check(predicateObjectList());
@@ -496,7 +496,7 @@ bool TurtleParser<T>::blankNodePropertyList() {
   activeSubject_ = savedSubject;
   activePredicate_ = savedPredicate;
   // The parse result is the current
-  lastParseResult_ = blank;
+  lastParseResult_ = std::move(blank);
   return true;
 }
 
@@ -851,7 +851,13 @@ void TurtleParser<Tokenizer_T>::setPrefixOrThrow(
 template <class Tokenizer_T>
 void TurtleParser<Tokenizer_T>::setBaseIriOrThrow(
     const ad_utility::triple_component::Iri& iri) {
-  qlever::util::ParsedUri uri{iri.getContent()};
+  qlever::util::ParsedIri uri{iri.getContent()};
+  // A relative base IRI is resolved against the previous base IRI (if any) by
+  // `iriref()`, so a base IRI without a scheme cannot be used for anything.
+  if (!uri.hasScheme()) {
+    raise(absl::StrCat("The base IRI ", iri.toStringRepresentation(),
+                       " is not an absolute IRI (it has no scheme)"));
+  }
   if (useSimplifiedGrammar_ &&
       (!baseIri().has_value() || baseIri().value() != uri)) {
     raiseDisallowedPrefixOrBaseError();
@@ -1047,9 +1053,8 @@ const TripleComponent::Iri& TurtleParser<Tokenizer_T>::expandPrefix(
 
 // _____________________________________________________________________________
 template <class Tokenizer_T>
-std::string TurtleParser<Tokenizer_T>::createAnonNode() {
-  return BlankNode{true, absl::StrCat(blankNodePrefix_, "_", numBlankNodes_++)}
-      .toSparql();
+BlankNode TurtleParser<Tokenizer_T>::createAnonNode() {
+  return {true, absl::StrCat(blankNodePrefix_, "_", numBlankNodes_++)};
 }
 
 // ________________________________________________________________________
@@ -1064,10 +1069,10 @@ bool TurtleParser<T>::blankNodeLabel() {
     // with the same label from different files are treated as different, but
     // blank nodes with the same label from the same file (even when parsed in
     // parallel) are treated as the same.
-    lastParseResult_ =
-        BlankNode{false, absl::StrCat(fileBlankNodePrefix_, "_",
-                                      lastParseResult_.getString().substr(2))}
-            .toSparql();
+    lastParseResult_ = BlankNode{
+        false,
+        absl::StrCat(fileBlankNodePrefix_, "_",
+                     std::string_view{lastParseResult_.getString()}.substr(2))};
   }
   return res;
 }
@@ -1148,12 +1153,24 @@ bool TurtleParser<T>::pnameLnRelaxed() {
     // make tests work
     posEnd = view.size();
   }
-  // TODO<joka921>: Is it allowed to have no space between triples and the
-  // dots? In this case we have to check something here.
+  auto localName = view.substr(pos + 1, posEnd - (pos + 1));
+  // Remove all trailing unescaped dots from the local name. A local name may
+  // contain a `.`, but must not end with one (see `PN_LOCAL` in the Turtle
+  // grammar). A trailing `.` ends the statement, as in `ex:s ex:p ex:o.`.
+  //
+  // NOTE: An escaped backslash is illegal in a prefixed name, so a `\` in
+  // front of a `.` always escapes it.
+  auto endsWithUnescapedDot = [](std::string_view s) {
+    return ql::ends_with(s, '.') &&
+           !ql::ends_with(s.substr(0, s.size() - 1), '\\');
+  };
+  while (endsWithUnescapedDot(localName)) {
+    localName.remove_suffix(1);
+  }
   activePrefix_ = view.substr(0, pos);
-  lastParseResult_ = view.substr(pos + 1, posEnd - (pos + 1));
+  lastParseResult_ = localName;
   // we do not remove the whitespace or the ,; since they are needed
-  tok_.remove_prefix(posEnd);
+  tok_.remove_prefix(pos + 1 + localName.size());
   return true;
 }
 

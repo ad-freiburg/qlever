@@ -823,6 +823,35 @@ TEST(Minus, MinusRowHandlerKeepsLeftLocalVocabAfterFlush) {
   EXPECT_TRUE(std::move(handler).resultTable().empty());
 }
 
+// Test that `addOptionalRows` keeps exactly the given left rows (which have to
+// be sorted, like for `addOptionalRow`), also mixed with `addOptionalRow` and
+// with an empty range.
+TEST(Minus, MinusRowHandlerAddOptionalRows) {
+  auto qec = ad_utility::testing::getQec();
+  std::vector<IdTable> resultTables;
+  ad_utility::MinusRowHandler handler{
+      1, IdTable{1, qec->getAllocator()},
+      std::make_shared<ad_utility::CancellationHandle<>>(),
+      [&resultTables](IdTable& table, LocalVocab&) {
+        resultTables.push_back(std::move(table));
+      }};
+
+  auto input = makeIdTableFromVector({{1}, {2}, {3}, {4}});
+  LocalVocab leftVocab = makeLocalVocab();
+  Wrapper wrapper{input.asStaticView<0>(), leftVocab};
+  handler.setOnlyLeftInputForOptionalJoin(wrapper);
+
+  // Keep all rows except the second one.
+  handler.addOptionalRow(0);
+  handler.addOptionalRows(ql::views::iota(2u, 4u));
+  handler.addOptionalRows(ql::views::iota(4u, 4u));
+  handler.flush();
+
+  auto expected = makeIdTableFromVector({{1}, {3}, {4}});
+  EXPECT_THAT(resultTables,
+              ::testing::ElementsAre(::testing::Eq(std::cref(expected))));
+}
+
 // _____________________________________________________________________________
 TEST(Minus, resultSortedOn) {
   IdTable bigger = makeIdTableFromVector({

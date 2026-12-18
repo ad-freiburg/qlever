@@ -571,6 +571,33 @@ TEST_F(MaterializedViewsTest, ColumnPermutation) {
   }
 }
 
+// Test that views with underscores and hyphens in their name can be written and
+// then queried via the special predicate and via `SERVICE`.
+TEST_F(MaterializedViewsTest, UnderscoresAndHyphensInViewName) {
+  // The expected result is that of the query without materialized views.
+  auto expectedResult =
+      getQueryResultAsIdTable("SELECT ?s ?x { ?s ?p ?o . BIND(1 AS ?x) }");
+
+  for (std::string name : {"test_view", "test-view", "_test-view_1-"}) {
+    SCOPED_TRACE(name);
+    qlv().writeMaterializedView(name, simpleWriteQuery_);
+    EXPECT_TRUE(qlv().isMaterializedViewLoaded(name));
+
+    // The special predicate is split at the last hyphen.
+    std::string prefix =
+        "PREFIX view: <https://qlever.cs.uni-freiburg.de/materializedView/> ";
+    EXPECT_THAT(getQueryResultAsIdTable(absl::StrCat(
+                    prefix, "SELECT ?s ?x { ?s view:", name, "-g ?x }")),
+                matchesIdTable(expectedResult));
+
+    // `SERVICE` uses the name of the view as is.
+    EXPECT_THAT(getQueryResultAsIdTable(absl::StrCat(
+                    prefix, "SELECT ?s ?x { SERVICE view:", name,
+                    " { _:config view:column-s ?s ; view:column-g ?x } }")),
+                matchesIdTable(expectedResult));
+  }
+}
+
 // _____________________________________________________________________________
 TEST_F(MaterializedViewsTest, InvalidInputToWriter) {
   MaterializedViewsManager manager{testIndexBase_};
@@ -2614,10 +2641,10 @@ TEST_F(MaterializedViewsTest, BindRewrite) {
   }
 
   // `BIND` push down through the remaining operations: `ExistsJoin`, `Minus`,
-  // `MultiColumnJoin`, `OptionalJoin`, `Union`, `NeutralOptional`, `Bind`,
-  // `CartesianProductJoin`, and `Filter`. Each tree is built manually (instead
-  // of going through the query planner) so that the test is independent of
-  // query planning heuristics.
+  // `Join` on several columns, `OptionalJoin`, `Union`, `NeutralOptional`,
+  // `Bind`, `CartesianProductJoin`, and `Filter`. Each tree is built manually
+  // (instead of going through the query planner) so that the test is
+  // independent of query planning heuristics.
   {
     namespace tc = ad_utility::triple_component;
     using ad_utility::makeExecutionTree;
@@ -2659,7 +2686,8 @@ TEST_F(MaterializedViewsTest, BindRewrite) {
       return makeExecutionTree<Minus>(qec, left, right);
     };
     auto mcj = [qec](auto left, auto right) {
-      return makeExecutionTree<MultiColumnJoin>(qec, left, right);
+      return makeExecutionTree<Join>(
+          qec, left, right, QueryExecutionTree::getJoinColumns(*left, *right));
     };
     auto optional = [qec](auto left, auto right) {
       return makeExecutionTree<OptionalJoin>(qec, left, right);
@@ -2698,10 +2726,10 @@ TEST_F(MaterializedViewsTest, BindRewrite) {
     expectPush(minus(sharesS(), view()), std::nullopt);
     expectPush(minus(view(), scan("?s", "<p1>", "?bind")), std::nullopt);
 
-    // `MultiColumnJoin`: succeeds iff a child covering `?o` accepts.
-    expectPush(mcj(view(), sharesSAndO()),
-               h::MultiColumnJoin(pushedView,
-                                  h::IndexScanFromStrings("?s", "<p3>", "?o")));
+    // `Join` on several columns: succeeds iff a child covering `?o` accepts.
+    expectPush(
+        mcj(view(), sharesSAndO()),
+        h::Join(pushedView, h::IndexScanFromStrings("?s", "<p3>", "?o")));
     expectPush(mcj(scan("?s", "<p4>", "?w"), scan("?s", "<p5>", "?w")),
                std::nullopt);
 
