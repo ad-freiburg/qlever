@@ -288,6 +288,13 @@ class RowMajorInPlaceBlockSorter {
         cancellationHandle_);
   }
 
+  // EXPERIMENTAL: Sort the parts of the `block` that the `boundaries` define
+  // separately, see `RowMajorBlock::sortParts`.
+  void sortParts(Block& block, const std::vector<size_t>& boundaries) {
+    block.template sortParts<numKeys>(parallelism_, cancellationHandle_,
+                                      boundaries);
+  }
+
   // Let the following sorts run on the `executor` with `numThreads` threads.
   void setParallelism(ql::any_io_executor executor, size_t numThreads) {
     parallelism_ = rowMajorSort::Parallelism{std::move(executor), numThreads};

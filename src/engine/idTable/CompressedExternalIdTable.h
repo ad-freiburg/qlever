@@ -184,15 +184,24 @@ class CompressedExternalIdTableWriter {
   // column first has to be gathered from the rows of the block, which is
   // cheap only as long as those rows are in the cache of the thread.
   void writeRowMajorBlock(const RowMajorBlock& table) {
-    const BlockLayout layout = prepareWrite(table);
+    writeRowMajorBlock(table, 0, table.numRows());
+  }
+
+  // Store the rows `[beginRow, endRow)` of the `table` as a table of their own.
+  void writeRowMajorBlock(const RowMajorBlock& table, size_t beginRow,
+                          size_t endRow) {
+    if (beginRow == endRow) {
+      return;
+    }
+    const BlockLayout layout = prepareWrite(table, beginRow, endRow);
     ad_utility::runIndexedTasksOnExecutor(
         ad_utility::globalExecutor(), ad_utility::globalExecutorNumThreads(),
-        layout.numBlocks_, [this, &table, &layout](size_t blockIdx) {
+        layout.numBlocks_,
+        [this, &table, &layout, beginRow, endRow](size_t blockIdx) {
           // The columns of the block, one after the other.
           static thread_local std::vector<Id> columns;
-          const size_t lower = blockIdx * layout.blockSize_;
-          const size_t upper =
-              std::min(lower + layout.blockSize_, table.numRows());
+          const size_t lower = beginRow + blockIdx * layout.blockSize_;
+          const size_t upper = std::min(lower + layout.blockSize_, endRow);
           AD_CORRECTNESS_CHECK(lower < upper);
           const size_t numRows = upper - lower;
           columns.resize(numRows * numColumns());
@@ -252,6 +261,10 @@ class CompressedExternalIdTableWriter {
   // only sees a single column.
   template <typename Table>
   BlockLayout prepareWrite(const Table& table) {
+    return prepareWrite(table, 0, table.numRows());
+  }
+  template <typename Table>
+  BlockLayout prepareWrite(const Table& table, size_t beginRow, size_t endRow) {
     if (numActiveGenerators_ != 0) {
       AD_THROW(
           "Trying to call `writeIdTable` on an "
@@ -268,8 +281,7 @@ class CompressedExternalIdTableWriter {
     // needs to split them into disjoint ranges, see
     // `firstAndLastRowPerBlock_`.
     size_t numBlocks = 0;
-    for (auto [lower, upper] :
-         chunkedIotaView(size_t{0}, table.numRows(), blockSize)) {
+    for (auto [lower, upper] : chunkedIotaView(beginRow, endRow, blockSize)) {
       firstAndLastRowPerBlock_.emplace_back(table[lower], table[upper - 1]);
       ++numBlocks;
     }
@@ -1189,7 +1201,31 @@ class CompressedExternalIdTableBase {
       auto& statistics =
           compressedExternalIdTable::TimingStatistics::instance();
       ad_utility::Timer timer{ad_utility::Timer::Started};
-      blockTransformation_(block);
+      // EXPERIMENTAL: If the environment variable `QLEVER_SORT_PARTS` is set
+      // to a value greater than one, sort that many parts of the block
+      // separately (each of them serially, as a task of its own) and write
+      // each of them as a run of its own, instead of sorting the whole block
+      // with a single parallel sort.
+      std::vector<size_t> partBoundaries{0, block.numRows()};
+      static const size_t numSortParts = []() -> size_t {
+        const char* value = std::getenv("QLEVER_SORT_PARTS");
+        return value == nullptr ? 1 : std::max(1, std::atoi(value));
+      }();
+      bool sortedInParts = false;
+      if constexpr (!blockIsIdTable) {
+        if (numSortParts > 1 && !transformInCallingThread_ &&
+            block.numRows() >= 1000 * numSortParts) {
+          partBoundaries.clear();
+          for (size_t i = 0; i <= numSortParts; ++i) {
+            partBoundaries.push_back(block.numRows() * i / numSortParts);
+          }
+          blockTransformation_.sortParts(block, partBoundaries);
+          sortedInParts = true;
+        }
+      }
+      if (!sortedInParts) {
+        blockTransformation_(block);
+      }
       statistics.add(transformInCallingThread_, statistics.transform_, timer);
       timer.start();
       absl::Cleanup addWriteTime{[this, &statistics, &timer]() {
@@ -1204,7 +1240,10 @@ class CompressedExternalIdTableBase {
         dynamicBlock.clear();
         return std::move(dynamicBlock).template toStatic<NumStaticCols>();
       } else {
-        this->writer_.writeRowMajorBlock(block);
+        for (size_t i = 0; i + 1 < partBoundaries.size(); ++i) {
+          this->writer_.writeRowMajorBlock(block, partBoundaries[i],
+                                           partBoundaries[i + 1]);
+        }
         block.clear();
         return std::move(block);
       }

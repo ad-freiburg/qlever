@@ -237,6 +237,37 @@ class RowMajorBlock {
   // Sort the rows in place by their first `NumKeys` entries (which are the key
   // columns that were passed to the constructor). Throw a
   // `CancellationException` if the `cancellationHandle` is cancelled.
+  // EXPERIMENTAL: Sort each of the ranges of rows `[boundaries[i],
+  // boundaries[i + 1])` serially, as independent tasks on the executor of the
+  // `parallelism`. Unlike a single parallel sort of the whole block, this
+  // needs no team of threads that run at the same time, so it also works well
+  // on an executor that is busy with other work.
+  template <size_t NumKeys>
+  void sortParts(const rowMajorSort::Parallelism& parallelism,
+                 const SharedCancellationHandle& cancellationHandle,
+                 const std::vector<size_t>& boundaries) {
+    Id* data = data_.data();
+    ad_utility::runIndexedTasksOnExecutor(
+        parallelism.executor_, parallelism.numThreads_, boundaries.size() - 1,
+        [this, data, &boundaries, &cancellationHandle](size_t partIdx) {
+          const size_t begin = boundaries[partIdx];
+          const size_t numRows = boundaries[partIdx + 1] - begin;
+          dispatchOnNumColumns(
+              numColumns_, [data, begin, numRows, &cancellationHandle](auto n) {
+                constexpr size_t N = decltype(n)::value;
+                if constexpr (N >= NumKeys) {
+                  sortImpl<N, NumKeys>(
+                      ql::span<rowMajorRows::Row<N>>{
+                          reinterpret_cast<rowMajorRows::Row<N>*>(data) + begin,
+                          numRows},
+                      rowMajorSort::Parallelism{}, cancellationHandle);
+                } else {
+                  AD_FAIL();
+                }
+              });
+        });
+  }
+
   template <size_t NumKeys>
   void sort(const rowMajorSort::Parallelism& parallelism,
             const SharedCancellationHandle& cancellationHandle) {
