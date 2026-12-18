@@ -954,11 +954,12 @@ TEST_F(DeltaTriplesTest, internalTriplesGetSameBlankNodes) {
 }
 
 // Test that the language tag triples get the correct predicate when each update
-// has its own `LocalVocab` with a new predicate. The predicates are cached by
-// their `Id`, so this requires that the internal triples are made from the
-// rewritten triples, whose `Id`s are managed by the `localVocab_` of the
-// `DeltaTriples`. The `Id`s of the `LocalVocab` of an update can be reused by
-// the next update for a different predicate.
+// has its own `LocalVocab` with a new predicate.
+//
+// NOTE: The predicates are cached by their `Id`, so this requires that the
+// internal triples are made from the rewritten triples, whose `Id`s are managed
+// by the `localVocab_` of the `DeltaTriples`. The `Id`s of the `LocalVocab` of
+// an update can be reused by the next update for a different predicate.
 TEST_F(DeltaTriplesTest, languageTagTriplesForNewPredicates) {
   const IndexImpl& index = testQec->getIndex().getImpl();
   DeltaTriples deltaTriples(testQec->getIndex());

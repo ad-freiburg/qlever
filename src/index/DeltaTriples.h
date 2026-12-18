@@ -141,6 +141,12 @@ class DeltaTriples {
   // of `makeInternalTriples`. For example in wikidata `wdt:P31`, or `wdt:P279`
   // are frequently used, so we try to avoid an expensive lookup from disk. A
   // predicate that is not an IRI is cached as `std::nullopt`.
+  //
+  // NOTE: The key is the bits of the predicate `Id`, so `makeInternalTriples`
+  // must only be called for triples that are already rewritten (see
+  // `rewriteLocalVocabEntriesAndBlankNodes`). The `Id` of an entry of the
+  // `LocalVocab` of an update is an address, which a later update can reuse
+  // for a different predicate.
   static constexpr size_t predicateCacheSize_ = 1000;
   ad_utility::util::LRUCache<Id::T,
                              std::optional<ad_utility::triple_component::Iri>>
@@ -417,18 +423,19 @@ class DeltaTriples {
   // Rewrite each triple in `triples` such that all local vocab entries and all
   // local blank nodes are managed by the `localVocab_` of this class.
   //
-  // NOTE: This is important for two reasons: (1) It avoids duplicates for
-  // successive insertions referring to the same local vocab entries; (2) It
-  // avoids storing local vocab entries or blank nodes that were created only
-  // temporarily when evaluating the WHERE clause of an update query.
-  // NOTE: Words that already have a non-local `Id` are not stored in the
-  // `localVocab_` at all, see `LocalVocab::getIdAndAddIfNotContained`.
-  //
   // `blankNodeMap` maps each original blank node to the blank node that it was
   // rewritten to. Triples that have to get the same blank nodes have to be
   // rewritten with the same map (see `addFromSnapshotDiff`).
   //
-  // NOTE: The rewrite does not keep the order of the `triples` (the new blank
+  // NOTE 1: This is important for two reasons: (1) It avoids duplicates for
+  // successive insertions referring to the same local vocab entries; (2) It
+  // avoids storing local vocab entries or blank nodes that were created only
+  // temporarily when evaluating the WHERE clause of an update query.
+  //
+  // NOTE 2: Words that already have a non-local `Id` are not stored in the
+  // `localVocab_` at all, see `LocalVocab::getIdAndAddIfNotContained`.
+  //
+  // NOTE 3: The rewrite does not keep the order of the `triples` (the new blank
   // nodes come from randomly placed blocks).
   void rewriteLocalVocabEntriesAndBlankNodes(
       Triples& triples, BlankNodeMap& blankNodeMap,
