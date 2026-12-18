@@ -51,10 +51,17 @@ class QueryExecutionTree {
   // index scans then omit their kept blocks, and `getCacheKey` of each child
   // returns the key without the kept blocks.
   //
-  // NOTE: Never store the result of `getCacheKeyImpl` in an operation and
-  // build it only from the `getCacheKey` of the children, because this flag
-  // relies on both. It is an interim mechanism, the second key should become
-  // an explicit part of the `Operation` interface.
+  // NOTE 1: This flag is an interim mechanism. The clean solution is a second
+  // key function in the `Operation` interface, which each operation builds
+  // explicitly from the corresponding keys of its children. Then remove this
+  // function, the thread-local flag behind it, its use in `getCacheKey`, and
+  // the check in `IndexScan::appendKeptBlocksToCacheKey`.
+  //
+  // NOTE 2: Until then, an operation must never store the result of its
+  // `getCacheKeyImpl`, and must build it only from the `getCacheKey` of its
+  // children. Otherwise, the key without the kept blocks is wrong for every
+  // tree above it, and a materialized view is then not used although it
+  // matches (the results stay correct).
   static bool isComputingCacheKeyWithoutKeptBlocks();
 
   const QueryExecutionContext* getQec() const { return qec_; }

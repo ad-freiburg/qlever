@@ -187,6 +187,8 @@ qlm::string IndexScan::getCacheKeyImpl() const {
 
 // _____________________________________________________________________________
 void IndexScan::appendKeptBlocksToCacheKey(qlm::ostringstream& os) const {
+  // Interim mechanism, see the notes at
+  // `QueryExecutionTree::isComputingCacheKeyWithoutKeptBlocks`.
   if (QueryExecutionTree::isComputingCacheKeyWithoutKeptBlocks()) {
     return;
   }
