@@ -103,6 +103,20 @@ inline bool allVariablesAreRequired(
       });
 }
 
+// If `tree` produces variables that are not contained in
+// `variablesRequestedByParent`, add a `StripColumns` operation on top that
+// removes them. Otherwise return `tree` unchanged.
+inline std::optional<std::shared_ptr<QueryExecutionTree>>
+addStripOperationIfNecessary(
+    QueryExecutionContext* qec, std::shared_ptr<QueryExecutionTree> tree,
+    const std::set<Variable>& variablesRequestedByParent) {
+  if (allVariablesAreRequired(*tree, variablesRequestedByParent)) {
+    return tree;
+  }
+  return ad_utility::makeExecutionTree<StripColumns>(
+      qec, std::move(tree), variablesRequestedByParent);
+}
+
 // Create an execution tree with a new `Operation` (constructed from `qec` and
 // `args`) as its root. If the operation produces variables that are not
 // contained in `variablesRequestedByParent`, add a `StripColumns` operation on
@@ -120,11 +134,8 @@ makeTreeWithOptionalStripOperation(
     const std::set<Variable>& variablesRequestedByParent, Args&&... args) {
   auto tree = ad_utility::makeExecutionTree<Operation>(
       qec, std::forward<Args>(args)...);
-  if (allVariablesAreRequired(*tree, variablesRequestedByParent)) {
-    return tree;
-  }
-  return ad_utility::makeExecutionTree<StripColumns>(
-      qec, std::move(tree), variablesRequestedByParent);
+  return addStripOperationIfNecessary(qec, std::move(tree),
+                                      variablesRequestedByParent);
 }
 }  // namespace columnStrippingHelpers
 
