@@ -216,7 +216,7 @@ TEST_F(DeltaTriplesTest, insertTriplesAndDeleteTriples) {
 
   EXPECT_THAT(deltaTriples, StateIs(0, 0, 0, 0, 0, {}, {}, {}, {}));
 
-  // Inserting triples. The triples being inserted must be sorted.
+  // Inserting triples.
   deltaTriples.insertTriples(
       cancellationHandle,
       makeIdTriples(index, localVocab, {"<A> <B> <C>", "<A> <B> <D>"}));
