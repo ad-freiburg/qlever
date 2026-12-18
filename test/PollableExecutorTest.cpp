@@ -862,7 +862,10 @@ TEST(ThreadPool, destructorRunsQueuedHandlers) {
   {
     ThreadPool pool{1};
     PollableExecutor executor{pool.get_executor()};
-    net::post(executor, [&]() {
+    // The `executor` has to be captured by value, because it is destroyed
+    // before the `pool`, the destructor of which runs this handler.
+    net::post(executor, [executor, &isWaiting, &destructorHasStarted,
+                         &result]() {
       auto future = net::post(executor, net::use_future([]() { return 7; }));
       isWaiting.Notify();
       // Only start waiting after the destructor has (most likely) started.
