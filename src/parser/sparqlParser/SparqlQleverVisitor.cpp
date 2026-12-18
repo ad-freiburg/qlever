@@ -14,7 +14,6 @@
 #include <absl/time/time.h>
 
 #include <ctre-unicode.hpp>
-#include <range/v3/numeric/accumulate.hpp>
 #include <string>
 #include <type_traits>
 #include <unordered_map>
@@ -22,6 +21,7 @@
 #include <vector>
 
 #include "backports/StartsWithAndEndsWith.h"
+#include "backports/algorithm.h"
 #include "engine/SpatialJoinConfig.h"
 #include "engine/sparqlExpressions/BlankNodeExpression.h"
 #include "engine/sparqlExpressions/CountStarExpression.h"
