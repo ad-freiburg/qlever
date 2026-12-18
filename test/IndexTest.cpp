@@ -1548,6 +1548,31 @@ TEST(IndexImpl, loadConfigFromOldIndex) {
   nlohmann::json jsonFromFile;
   in >> jsonFromFile;
   EXPECT_EQ(stats, jsonFromFile);
+
+  // The configuration of the rebuilt index records the IRI order of the
+  // existing index and gets the index format version that matches it, also when
+  // the new statistics contain no critical settings (as for `rebuild-index`).
+  for (bool legacyIriOrder : {false, true}) {
+    // An existing index with the given IRI order, and statistics without
+    // critical settings.
+    other.legacyIriOrder_ = legacyIriOrder;
+    nlohmann::json statsWithoutSettings;
+    statsWithoutSettings["num-triples"] = numTriples;
+    statsWithoutSettings["num-predicates"] = numPredicates;
+
+    // Only an index with the new order gets the version that versions of
+    // QLever from before the critical settings refuse.
+    IndexImpl rebuilt{ad_utility::makeUnlimitedAllocator<Id>()};
+    rebuilt.loadConfigFromOldIndex(onDiskBase, other, statsWithoutSettings);
+    nlohmann::json written;
+    ad_utility::makeIfstream(jsonFile) >> written;
+    EXPECT_EQ(qlever::getCriticalSetting(written, qlever::iriSortOrderSetting),
+              legacyIriOrder ? "including-closing-bracket"
+                             : "excluding-closing-bracket");
+    EXPECT_EQ(written["index-format-version"].get<qlever::IndexFormatVersion>(),
+              legacyIriOrder ? qlever::indexFormatVersion
+                             : qlever::indexFormatVersionWithCriticalSettings);
+  }
 }
 
 // Test that the `has-icu-support` entry of the index configuration determines
