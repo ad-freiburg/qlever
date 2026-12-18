@@ -1,0 +1,6 @@
+# Files that Python and a local build of the wheel (`python -m build`)
+# create.
+__pycache__/
+build/
+dist/
+*.egg-info/

@@ -1,16 +1,22 @@
-name: Portable Linux binaries
+name: Portable binaries
 
-# Build portable binaries of `qlever-index` and `qlever-server` for Linux
-# x86_64 and arm64: statically linked except for glibc, so they run on any
-# distribution with a glibc at least as new as the build runner's (which is
-# why this uses the oldest supported Ubuntu LTS). See
-# `.github/scripts/build-portable-binaries.sh` for the details. After a
+# Build portable binaries of `qlever-index`, `qlever-server`, and
+# `qlever-upgrade-index` for Linux x86_64 and arm64 (statically linked except for glibc, so they run on any
+# distribution with a glibc at least as new as the build runner's, which is
+# why this uses the oldest supported Ubuntu LTS) and for macOS on Apple
+# Silicon (statically linked except for the libraries of macOS itself, built
+# for a deployment target that old Macs still meet). See
+# `.github/scripts/build-portable-binaries.sh` and
+# `build-portable-binaries-macos.sh` for the details. After a
 # successful build of `master`, the binaries also become the assets of the
-# rolling pre-release `latest-master` (see the `release` job below).
+# rolling pre-release `latest-master` (see the `release` job below). After a
+# successful build of a release tag, they become the assets of the stable
+# release of that tag (see the `release-stable` job below).
 
 on:
   push:
     branches: [ master ]
+    tags: [ 'v*.*.*' ]
   pull_request:
     branches: [ master ]
     # Also run when a label is applied, so that applying the `run-ci` or
@@ -28,10 +34,8 @@ permissions:
 
 jobs:
   build:
-    # Only run for PRs with the `run-full-ci` label, see `README.md`.
-    if: >-
-      github.event_name != 'pull_request' ||
-      contains(github.event.pull_request.labels.*.name, 'run-full-ci')
+    # TEMP: Run on every PR push, without a label.
+    if: true
     name: portable-binaries (${{ matrix.arch }})
     # The compiler (also used in the conan cache key below). The default gcc
     # 11 of Ubuntu 22.04 crashes with an internal compiler error on QLever's
@@ -49,9 +53,12 @@ jobs:
             runner: ubuntu-22.04-arm
     runs-on: ${{ matrix.runner }}
     steps:
+      # The full history with all tags, so that the version of the binaries
+      # names the last release (see `GitVersion.cmake`).
       - uses: actions/checkout@v7
         with:
           submodules: 'recursive'
+          fetch-depth: 0
 
       - name: Install dependencies
         run: |
@@ -75,24 +82,85 @@ jobs:
       # (not for pull requests, whose builds stay fast).
       - name: Build, check, and smoke-test the binaries
         env:
-          QLEVER_ENABLE_LTO: ${{ github.event_name != 'pull_request' }}
+          # TEMP: LTO also in PRs, as for a release.
+          QLEVER_ENABLE_LTO: true
         run: .github/scripts/build-portable-binaries.sh
 
       # The binaries of PR builds are only built and smoke-tested, not kept.
       # As a tar archive, uploaded as is, so that the binaries keep their
-      # executable bit (a zipped artifact loses all file permissions).
+      # executable bit (a zipped artifact loses all file permissions). Such an
+      # artifact is named after the file, including `.tar.gz`.
+      # TEMP: Also pack and upload the binaries of PR builds.
       - name: Pack binaries
-        if: github.event_name != 'pull_request'
         run: |
           tar czf qlever-binaries-linux-${{ matrix.arch }}.tar.gz \
-            -C build-portable/dist qlever-index qlever-server
+            -C build-portable/dist qlever-index qlever-server qlever-upgrade-index
 
       - name: Upload binaries
-        if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v7
         with:
-          name: qlever-binaries-linux-${{ matrix.arch }}
           path: qlever-binaries-linux-${{ matrix.arch }}.tar.gz
+          archive: false
+          if-no-files-found: error
+
+  build-macos:
+    # TEMP: Run on every PR push, without a label.
+    if: true
+    name: portable-binaries (macos-arm64)
+    # The oldest macOS that the binaries run on. The build script and the conan
+    # cache key below both use it.
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '11.0'
+    runs-on: macos-15
+    steps:
+      # The full history with all tags (see the Linux job above).
+      - uses: actions/checkout@v7
+        with:
+          submodules: 'recursive'
+          fetch-depth: 0
+
+      - name: Install dependencies
+        run: brew install conan@2
+
+      - name: Print clang version
+        run: clang++ --version
+
+      # Restore and save separately, so that the conan packages (built from
+      # source, about 20 minutes) are kept even when the build below fails. A
+      # cancelled run saves nothing, because its conan packages may be
+      # incomplete.
+      - name: Restore conan packages
+        id: conan-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.conan2
+          key: conan-portable-macos-arm64-${{ env.MACOSX_DEPLOYMENT_TARGET }}-${{ hashFiles('conanfile.txt') }}
+
+      # Link-time optimization only for the binaries published from `master`
+      # (not for pull requests, whose builds stay fast).
+      - name: Build, check, and smoke-test the binaries
+        env:
+          # TEMP: LTO also in PRs, as for a release.
+          QLEVER_ENABLE_LTO: true
+        run: .github/scripts/build-portable-binaries-macos.sh
+
+      - name: Save conan packages
+        if: (success() || failure()) && steps.conan-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.conan2
+          key: ${{ steps.conan-cache.outputs.cache-primary-key }}
+
+      # TEMP: Also pack and upload the binaries of PR builds.
+      - name: Pack binaries
+        run: |
+          tar czf qlever-binaries-macos-arm64.tar.gz \
+            -C build-portable/dist qlever-index qlever-server qlever-upgrade-index
+
+      - name: Upload binaries
+        uses: actions/upload-artifact@v7
+        with:
+          path: qlever-binaries-macos-arm64.tar.gz
           archive: false
           if-no-files-found: error
 
@@ -107,7 +175,10 @@ jobs:
   release:
     name: Update the `latest-master` release
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
-    needs: build
+    # The release waits for all builds, so that its assets always come from the
+    # same commit. A failed macOS build therefore also holds back the Linux
+    # binaries.
+    needs: [build, build-macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -116,7 +187,7 @@ jobs:
 
       - uses: actions/download-artifact@v8
         with:
-          pattern: qlever-binaries-linux-*
+          pattern: qlever-binaries-*
           path: dist
           merge-multiple: true
 
@@ -133,16 +204,250 @@ jobs:
           target_commitish: ${{ github.sha }}
           name: Latest master build
           body: >-
-            Portable Linux binaries (x86_64 and arm64, statically linked except
-            for glibc) of the latest successfully built commit on `master`:
+            Portable binaries for Linux (x86_64 and arm64, statically linked
+            except for glibc) and macOS (Apple Silicon, statically linked except
+            for the libraries of macOS itself) of the latest successfully built
+            commit on `master`:
             ${{ github.sha }} (${{ steps.commit.outputs.subject }}), published
-            ${{ steps.commit.outputs.date }}. This pre-release is replaced by
+            ${{ steps.commit.outputs.date }}. The macOS binaries use the memory
+            allocator of macOS and no OpenMP, so they build large indexes more
+            slowly than the Linux binaries. This pre-release is replaced by
             every successful build of `master`. For a stable download, use one
             of the versioned releases.
           prerelease: true
           make_latest: false
-          files: dist/qlever-binaries-linux-*.tar.gz
+          files: dist/qlever-binaries-*.tar.gz
           fail_on_unmatched_files: true
 
       - name: Move the tag to the built commit
         run: git push --force origin "${{ github.sha }}:refs/tags/latest-master"
+
+  # On a release tag, add the binaries to the stable release of that tag. A
+  # maintainer may already have written its notes, so they stay as they are.
+  release-stable:
+    name: Publish the stable release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build, build-macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: qlever-binaries-*
+          path: dist
+          merge-multiple: true
+
+      - name: Add the binaries to the release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ github.ref_name }}
+          prerelease: false
+          make_latest: true
+          files: dist/qlever-binaries-*.tar.gz
+          fail_on_unmatched_files: true
+
+  # Package the binaries of each platform as a wheel of the Python package
+  # `qlever-bin` (see `python/qlever-bin`). Each platform runs on a matching
+  # runner, because the steps below run the binaries.
+  wheels:
+    name: qlever-bin wheel (${{ matrix.platform }})
+    # TEMP: Also run in PRs.
+    if: true
+    needs: [build, build-macos]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x86_64
+            runner: ubuntu-latest
+          - platform: linux-arm64
+            runner: ubuntu-24.04-arm
+          - platform: macos-arm64
+            runner: macos-15
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        working-directory: python/qlever-bin
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.x'
+
+      - name: Install the packaging tools
+        run: python -m pip install build wheel auditwheel
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: qlever-binaries-${{ matrix.platform }}.tar.gz
+          path: ${{ runner.temp }}/binaries
+
+      - name: Unpack the binaries into the package
+        run: |
+          tar xzf "$RUNNER_TEMP/binaries/qlever-binaries-${{ matrix.platform }}.tar.gz" \
+            -C qlever_bin/bin
+
+      # For a release tag, the package gets the version of the tag, and the
+      # binaries must report the same version. Other builds keep the
+      # placeholder version, because their wheels are never published.
+      - name: Set and check the version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          echo "${GITHUB_REF_NAME#v}" > qlever_bin/VERSION
+          reported=$(qlever_bin/bin/qlever-server --version)
+          if [ "$reported" != "qlever_bin/bin/qlever-server $GITHUB_REF_NAME" ]; then
+            echo "ERROR: the binaries report \"$reported\", not $GITHUB_REF_NAME"
+            exit 1
+          fi
+
+      - name: Build the wheel
+        run: python -m build --wheel
+
+      # The wheel contains no compiled Python code, so it is built as
+      # `py3-none-any`. Label it with the platform that the binaries run on.
+      # On Linux, that is the glibc of the build runner (Ubuntu 22.04). On
+      # macOS, it is the minimum macOS version stored in the binary.
+      - name: Set the platform tag of the wheel
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            minos=$(otool -l qlever_bin/bin/qlever-server | awk '/LC_BUILD_VERSION/{f=1} f && /minos/{print $2; exit}')
+            platform_tag="macosx_${minos/./_}_arm64"
+          else
+            platform_tag="manylinux_2_35_$(uname -m)"
+          fi
+          python -m wheel tags --platform-tag "$platform_tag" --remove dist/*.whl
+          ls dist
+
+      # auditwheel reports the oldest glibc that the binaries really need. It
+      # must not be newer than the glibc in the label set above. This fails if
+      # the build moves to a newer runner and the label is not updated.
+      - name: Check the wheel with auditwheel
+        if: runner.os == 'Linux'
+        run: |
+          auditwheel show dist/*.whl | tee auditwheel.txt
+          needed=$(grep -o 'manylinux_2_[0-9]*' auditwheel.txt | head -n 1)
+          labeled=$(ls dist/*.whl | grep -o 'manylinux_2_[0-9]*')
+          if [ -z "$needed" ] || [ "${needed#manylinux_2_}" -gt "${labeled#manylinux_2_}" ]; then
+            echo "ERROR: the binaries need ${needed:-an unknown platform}, the wheel says $labeled"
+            exit 1
+          fi
+
+      - name: Upload the wheel
+        uses: actions/upload-artifact@v7
+        with:
+          name: qlever-bin-wheel-${{ matrix.platform }}
+          path: python/qlever-bin/dist/*.whl
+          if-no-files-found: error
+
+  # Install each wheel and run the smoke test on the installed binaries. The
+  # Linux binaries only depend on glibc, so the tests cover its edges: Ubuntu
+  # 22.04 has the oldest glibc that the wheels support, and Fedora has the
+  # newest one. On Debian 11, the glibc is too old, so pip must refuse the
+  # wheel there.
+  test-wheels:
+    name: test qlever-bin wheel (${{ matrix.name }})
+    # TEMP: Also run in PRs.
+    if: true
+    needs: wheels
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: ubuntu-22.04
+            runner: ubuntu-latest
+            container: ubuntu:22.04
+            wheel: linux-x86_64
+            setup: apt-get update && apt-get install -y python3 python3-venv curl
+          - name: fedora-latest
+            runner: ubuntu-latest
+            container: fedora:latest
+            wheel: linux-x86_64
+            setup: dnf install -y --allowerasing python3 curl
+          - name: ubuntu-22.04-arm64
+            runner: ubuntu-24.04-arm
+            container: ubuntu:22.04
+            wheel: linux-arm64
+            setup: apt-get update && apt-get install -y python3 python3-venv curl
+          - name: macos-15
+            runner: macos-15
+            wheel: macos-arm64
+          # The default Python of Debian 11 is too old for the package, so use
+          # the Python image based on Debian 11. Then pip can only refuse the
+          # wheel because of glibc.
+          - name: debian-11-refused
+            runner: ubuntu-latest
+            container: python:3.12-slim-bullseye
+            wheel: linux-x86_64
+            refused: true
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.container }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      # Without this, installing Python on Ubuntu and Debian can stop and ask
+      # for a time zone.
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Python and curl
+        if: matrix.setup
+        run: ${{ matrix.setup }}
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: qlever-bin-wheel-${{ matrix.wheel }}
+          path: wheel
+
+      - name: Create a virtual environment
+        run: python3 -m venv "$RUNNER_TEMP/venv"
+
+      - name: Install the wheel and run the smoke test
+        if: ${{ !matrix.refused }}
+        run: |
+          venv="$RUNNER_TEMP/venv"
+          "$venv/bin/pip" install wheel/*.whl
+          "$venv/bin/qlever-server" --version
+          "$venv/bin/qlever-upgrade-index" --help > /dev/null
+          bin_dir=$("$venv/bin/python" -c \
+            'import os, qlever_bin; print(os.path.dirname(qlever_bin.binary_path("qlever-index")))')
+          .github/scripts/smoke-test-portable-binaries.sh "$bin_dir" "$RUNNER_TEMP/smoke-test"
+
+      - name: Check that pip refuses the wheel
+        if: ${{ matrix.refused }}
+        run: |
+          if "$RUNNER_TEMP/venv/bin/pip" install wheel/*.whl 2> pip-error.txt; then
+            echo "ERROR: pip installed the wheel, but this glibc is too old"
+            exit 1
+          fi
+          cat pip-error.txt
+          grep -q "is not a supported wheel on this platform" pip-error.txt
+
+  # On a release tag, upload the tested wheels to PyPI. PyPI accepts the
+  # upload without a token, because it trusts this repository, this workflow,
+  # and the `pypi` environment. This runs last, because a version on PyPI can
+  # never be replaced. A rerun skips the wheels that are already uploaded.
+  publish-pypi:
+    name: Publish qlever-bin to PyPI
+    # Forks have no access to the PyPI project, so they skip this job.
+    if: >-
+      github.repository == 'ad-freiburg/qlever' &&
+      startsWith(github.ref, 'refs/tags/v')
+    needs: [test-wheels, release-stable]
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: qlever-bin-wheel-*
+          path: dist
+          merge-multiple: true
+
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          skip-existing: true
