@@ -18,6 +18,7 @@
 
 #include "backports/asio.h"
 #include "parser/AsyncBlockSource.h"
+#include "util/ParsedIri.h"
 #include "util/http/MediaTypes.h"
 #include "util/memorySize/MemorySize.h"
 
@@ -31,6 +32,18 @@ enum class Filetype { Turtle, NQuad };
 // `nullopt` for any `MediaType` that isn't a supported RDF input format (e.g.
 // `json`, or `csv`).
 std::optional<Filetype> filetypeFromMediaType(ad_utility::MediaType mediaType);
+
+// Return the `file:` IRI (RFC 8089) of the local file at `path` (without angle
+// brackets), for example `file:///data/my%20file.ttl` for `/data/my file.ttl`.
+// A relative `path` is made absolute with respect to the current working
+// directory, and `.` and `..` segments are removed lexically. Symbolic links
+// are not resolved, so for `link/../x.ttl`, where `link` is a symbolic link to
+// another directory, the IRI names `x.ttl` next to `link`, not the file that
+// is actually read. All characters that are not allowed in the path of an IRI,
+// as well as all non-ASCII characters, are percent-encoded. This can be used as
+// the base IRI of the file (see `InputFileSpecification::baseIri_`). Throw in
+// the reduced feature set for C++17, which lacks `Boost::url`.
+std::string fileIriFromPath(std::string_view path);
 
 // Specify a single input file or stream for the index builder. The source of
 // bytes is either a filename or a factory that produces an `AsyncBlockSource`.
@@ -67,6 +80,12 @@ struct InputFileSpecification {
   // Remember if the value for parallel parsing was set explicitly (via the
   // command line).
   bool parseInParallelSetExplicitly_ = false;
+
+  // The initial base IRI (without angle brackets), against which the relative
+  // IRIs of this input are resolved until the input declares its own base IRI
+  // (via `@base` or `BASE`). It must be absolute. If not set, relative IRIs
+  // are kept as they are. Also see `fileIriFromPath`.
+  std::optional<qlever::util::ParsedIri> baseIri_ = std::nullopt;
 
   // Return the filename/description for the `source_`.
   const std::string& filename() const {
