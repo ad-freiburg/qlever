@@ -52,11 +52,11 @@
 // warning is logged and passed to `addWarning` (see the constructor). This
 // keeps the memory bounded.
 //
-// NOTE: Both sides must be consumed from the same thread or with proper
+// NOTE 1: Both sides must be consumed from the same thread or with proper
 // synchronization between the threads (as given by the lazy joins, which never
 // run the producing and the consuming thread at the same time).
 //
-// NOTE: `metaBlocks_` may refer to `blocksMatchingOtherScan_` of the same
+// NOTE 2: `metaBlocks_` may refer to `blocksMatchingOtherScan_` of the same
 // object, so the class can't be copied or moved.
 class RuntimeJoinFilter : public ad_utility::NoCopyNoMove {
  public:

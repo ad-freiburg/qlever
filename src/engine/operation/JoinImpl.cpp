@@ -1084,17 +1084,21 @@ std::optional<Operation::TreeWithStreamedScan> JoinImpl::copyPathToStreamedScan(
   if (joinColumns_.size() > 1) {
     return std::nullopt;
   }
-  // `tryCopyPathToStreamedScan` has checked that this join is sorted on
-  // `variable`, so `variable` is the join variable, and both children are
-  // streamed on it. Only the left child gets the scan for the filter of the
-  // parent: `computeResult` computes it first and then restricts a scan in the
-  // right child by it (see `getLazyResultWithRuntimeJoinFilter`, or the special
-  // cases for a right child that is an `IndexScan`). So the scans of both
-  // children are restricted. The right child must not get the filter of the
-  // parent, because a scan takes only one filter: it would lose the
-  // restriction by the left child, which is often much more selective (e.g. if
-  // the left child is small). A small left child is fully materialized by
-  // `computeResult`, which ignores the filter.
+  // Forward the filter of the parent only to the left child, and only if the
+  // left child is not small. `tryCopyPathToStreamedScan` has checked that this
+  // join is sorted on `variable`, so `variable` is the join variable, and both
+  // children are streamed on it.
+  //
+  // NOTE 1: The scans of both children are restricted nevertheless, because
+  // `computeResult` computes the left child first and then restricts a scan in
+  // the right child by it (see `getLazyResultWithRuntimeJoinFilter`, or the
+  // special cases for a right child that is an `IndexScan`).
+  //
+  // NOTE 2: The right child must not get the filter of the parent, because a
+  // scan takes only one filter. It would lose the restriction by the left
+  // child, which is often much more selective (e.g. if the left child is
+  // small). A small left child is fully materialized by `computeResult`, which
+  // ignores the filter.
   //
   // TODO<RobinTF> Let a scan take several filters and only read the blocks
   // that match all of them. Then the right child could get the filter if the
@@ -1102,9 +1106,9 @@ std::optional<Operation::TreeWithStreamedScan> JoinImpl::copyPathToStreamedScan(
   // ?o . { ?x <a> ?y } UNION { ?x <b> ?z } }`), without losing the restriction
   // by the left child.
   //
-  // If both children are scans, `computeResult` also restricts the left scan
-  // by the right one. If the right scan is small, it is fully materialized and
-  // restricts the left scan to the blocks of its few rows (see
+  // NOTE 3: If both children are scans, `computeResult` also restricts the left
+  // scan by the right one. If the right scan is small, it is fully materialized
+  // and restricts the left scan to the blocks of its few rows (see
   // `computeResultForIndexScanAndIdTable`), which is kept by not forwarding the
   // filter (e.g. for `OPTIONAL { ?x ?p ?o . ?x <rare> <R> }`). Otherwise, the
   // two scans restrict each other by their blocks (see

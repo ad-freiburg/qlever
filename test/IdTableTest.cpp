@@ -1467,7 +1467,8 @@ TEST(IdTable, fromColumns) {
   EXPECT_EQ(memoryOf(staticView.getColumn(1)), memoryOf(col1));
 }
 
-// ____________________________________________________________________________
+// Test that `capacityRows` is the number of rows for which memory is
+// allocated, for both layouts of the table.
 template <typename T>
 class IdTableCapacityTest : public testing::Test {};
 using CapacityTestTypes = testing::Types<IdTable, SplitColumnIdTable>;

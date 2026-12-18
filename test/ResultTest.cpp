@@ -99,7 +99,8 @@ TEST(Result, idTableViewThrowsWhenActuallyLazy) {
   EXPECT_THROW(result.idTableView(), ad_utility::Exception);
 }
 
-// _____________________________________________________________________________
+// Test that `IdTableVocabPair::approximateNumBytes` is the memory allocated
+// for the table, including the unused capacity.
 TEST(Result, approximateNumBytesOfIdTableVocabPair) {
   Result::IdTableVocabPair pair{makeIdTableFromVector({{1, 2}, {3, 4}, {5, 6}}),
                                 makeLocalVocab()};

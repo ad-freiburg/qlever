@@ -841,8 +841,8 @@ TEST(CompressedBlockMetadata, equalityAlsoConsidersTheBaseClass) {
   }
 }
 
-// The memory of a `CompressedBlockMetadata` includes the elements of its
-// vectors.
+// Test that `CompressedBlockMetadata::numBytes` includes the memory allocated
+// by its vectors.
 TEST(CompressedBlockMetadata, numBytes) {
   CompressedBlockMetadata block{{std::nullopt,
                                  12,

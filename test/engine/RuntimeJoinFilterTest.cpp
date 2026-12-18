@@ -268,7 +268,8 @@ class RuntimeJoinFilterTest
   }
 };
 
-// _____________________________________________________________________________
+// Test that an `OptionalJoin` restricts a scan below a `FILTER` in its right
+// child.
 TEST_P(RuntimeJoinFilterTest, optionalJoin) {
   checkSameResult(
       [this]() {
@@ -278,7 +279,7 @@ TEST_P(RuntimeJoinFilterTest, optionalJoin) {
       Expect::FewerBlocks);
 }
 
-// _____________________________________________________________________________
+// Test that a `Join` restricts a scan below a `FILTER` in its right child.
 TEST_P(RuntimeJoinFilterTest, join) {
   checkSameResult(
       [this]() {
@@ -288,7 +289,7 @@ TEST_P(RuntimeJoinFilterTest, join) {
       Expect::FewerBlocks);
 }
 
-// _____________________________________________________________________________
+// Test that a `Minus` restricts a scan below a `FILTER` in its right child.
 TEST_P(RuntimeJoinFilterTest, minus) {
   checkSameResult(
       [this]() {
@@ -298,7 +299,8 @@ TEST_P(RuntimeJoinFilterTest, minus) {
       Expect::FewerBlocks);
 }
 
-// _____________________________________________________________________________
+// Test that an `ExistsJoin` restricts a scan below a `FILTER` in its right
+// child.
 TEST_P(RuntimeJoinFilterTest, existsJoin) {
   checkSameResult(
       [this]() {
@@ -308,7 +310,8 @@ TEST_P(RuntimeJoinFilterTest, existsJoin) {
       Expect::FewerBlocks);
 }
 
-// _____________________________________________________________________________
+// Test that the left scan of a nested join of two scans is restricted by the
+// filter and by the blocks of the right scan.
 TEST_P(RuntimeJoinFilterTest, optionalJoinWithJoinOfTwoScans) {
   // `OPTIONAL { ?x <p> ?y . ?x <q> ?z }`: The left scan (`<p>`) is restricted
   // by the filter and by the blocks of the right scan (`<q>`), as the inner
@@ -326,7 +329,8 @@ TEST_P(RuntimeJoinFilterTest, optionalJoinWithJoinOfTwoScans) {
       Expect::EveryScanFewerBlocks);
 }
 
-// _____________________________________________________________________________
+// Test that the filter is not forwarded into a nested join of a large and a
+// small scan.
 TEST_P(RuntimeJoinFilterTest, optionalJoinWithJoinOfLargeAndSmallScan) {
   // `OPTIONAL { ?x <p> ?y . ?x <q> ?z }`, where the right scan (`<q>`, 4
   // triples) is small: The inner join fully materializes it and restricts the
@@ -343,7 +347,7 @@ TEST_P(RuntimeJoinFilterTest, optionalJoinWithJoinOfLargeAndSmallScan) {
       Expect::NotFiltered);
 }
 
-// _____________________________________________________________________________
+// Test a nested join of two scans where the larger scan is the right child.
 TEST_P(RuntimeJoinFilterTest, optionalJoinWithJoinOfTwoScansLargerRight) {
   // The larger scan (`<r>`) is the right child of the inner join. The left
   // child is restricted by the filter, the inner join then restricts the right
@@ -358,7 +362,7 @@ TEST_P(RuntimeJoinFilterTest, optionalJoinWithJoinOfTwoScansLargerRight) {
       Expect::FewerBlocks);
 }
 
-// _____________________________________________________________________________
+// Test that the filter is forwarded to the left child of a nested `OPTIONAL`.
 TEST_P(RuntimeJoinFilterTest, nestedOptionalJoin) {
   // `OPTIONAL { ?x <p> ?y . OPTIONAL { ?x <q> ?z } }`: The filter is forwarded
   // to the left child of the inner `OPTIONAL`.
@@ -372,7 +376,8 @@ TEST_P(RuntimeJoinFilterTest, nestedOptionalJoin) {
       Expect::FewerBlocks);
 }
 
-// _____________________________________________________________________________
+// Test that the result is correct if the join column of the left input
+// contains UNDEF (then the scan reads all its blocks).
 TEST_P(RuntimeJoinFilterTest, leftWithUndef) {
   // An UNDEF in the join column of the left input disables the restriction of
   // the blocks, but the result is still correct.
@@ -389,7 +394,8 @@ TEST_P(RuntimeJoinFilterTest, leftWithUndef) {
       Expect::AllBlocks);
 }
 
-// _____________________________________________________________________________
+// Test that the filter is not forwarded into a subtree with a `LIMIT` or
+// `OFFSET`.
 TEST_P(RuntimeJoinFilterTest, notForwardedThroughLimit) {
   checkSameResult(
       [this]() {
@@ -401,7 +407,7 @@ TEST_P(RuntimeJoinFilterTest, notForwardedThroughLimit) {
       Expect::NotFiltered);
 }
 
-// _____________________________________________________________________________
+// Test that a scan below the size threshold for lazy scans is not restricted.
 TEST_P(RuntimeJoinFilterTest, notForwardedToSmallScan) {
   auto c = setRuntimeParameterForTest<
       &RuntimeParameters::lazyIndexScanMaxSizeMaterialization_>(1000);
@@ -413,7 +419,8 @@ TEST_P(RuntimeJoinFilterTest, notForwardedToSmallScan) {
       Expect::NotFiltered);
 }
 
-// _____________________________________________________________________________
+// Test that the filter is not forwarded through a `Join`, `OptionalJoin`,
+// `Minus` or `ExistsJoin` on several columns.
 TEST_P(RuntimeJoinFilterTest, notForwardedThroughJoinsOnSeveralColumns) {
   // With several join columns (`?x` and `?y`), these operations fully
   // materialize their left child.
@@ -445,7 +452,8 @@ TEST_P(RuntimeJoinFilterTest, notForwardedThroughJoinsOnSeveralColumns) {
   });
 }
 
-// _____________________________________________________________________________
+// Test that the filter is not forwarded to a small left child of a nested
+// join.
 TEST_P(RuntimeJoinFilterTest, notForwardedToSmallChildOfJoin) {
   // The scan for `<r>` (10 triples) is large enough, but it is below a
   // selective FILTER, which is small and therefore fully materialized by the
@@ -471,7 +479,8 @@ TEST_P(RuntimeJoinFilterTest, notForwardedToSmallChildOfJoin) {
       Expect::NotFiltered);
 }
 
-// _____________________________________________________________________________
+// Test that the scans in both children of a nested join are restricted, for
+// all four kinds of joins.
 TEST_P(RuntimeJoinFilterTest, bothChildrenOfInnerJoinAreRestricted) {
   // The filter restricts the left child of each inner join, and the inner join
   // restricts its right child by the left one (see the NOTE at
@@ -517,7 +526,7 @@ TEST_P(RuntimeJoinFilterTest, bothChildrenOfInnerJoinAreRestricted) {
   }
 }
 
-// _____________________________________________________________________________
+// Test that the filter is forwarded through a `BIND`.
 TEST_P(RuntimeJoinFilterTest, bind) {
   checkSameResult(
       [this]() {
@@ -575,7 +584,8 @@ class BindWithBrokenRebuild : public Bind {
   Mode mode_;
 };
 
-// _____________________________________________________________________________
+// Test that the filter is not forwarded if the rebuilt operation differs from
+// the original one (other child, other columns, or other sort order).
 TEST_P(RuntimeJoinFilterTest, notForwardedIfRebuildDiffers) {
   using Mode = BindWithBrokenRebuild::Mode;
   for (auto mode :
@@ -597,7 +607,7 @@ TEST_P(RuntimeJoinFilterTest, notForwardedIfRebuildDiffers) {
   }
 }
 
-// _____________________________________________________________________________
+// Test that nothing is restricted if the subtree contains no scan.
 TEST_P(RuntimeJoinFilterTest, notForwardedIntoOperationWithoutScan) {
   checkSameResult(
       [this]() {
@@ -619,7 +629,7 @@ TEST_P(RuntimeJoinFilterTest, notForwardedIntoOperationWithoutScan) {
       Expect::NotFiltered);
 }
 
-// _____________________________________________________________________________
+// Test that a scan without blocks is not restricted.
 TEST_P(RuntimeJoinFilterTest, notForwardedToScanWithoutBlocks) {
   checkSameResult(
       [this]() {
@@ -629,7 +639,7 @@ TEST_P(RuntimeJoinFilterTest, notForwardedToScanWithoutBlocks) {
       Expect::NotFiltered);
 }
 
-// _____________________________________________________________________________
+// Test that the rebuilt root of a subquery keeps its hidden variables hidden.
 TEST_P(RuntimeJoinFilterTest, subqueryWithHiddenVariables) {
   auto makeSubquery = [this]() {
     auto subquery = trueFilter(scan("<p>", "?y"));
@@ -652,7 +662,8 @@ TEST_P(RuntimeJoinFilterTest, subqueryWithHiddenVariables) {
       Expect::FewerBlocks);
 }
 
-// _____________________________________________________________________________
+// Test that exactly the new operations on the path to the scan don't store
+// their results in the cache.
 TEST_P(RuntimeJoinFilterTest, newOperationsAreNotStoredInCache) {
   auto tree = trueFilter(ad_utility::makeExecutionTree<Join>(
       qec_, trueFilter(scan("<p>", "?y")), scan("<r>", "?z"), 0, 0));
@@ -683,7 +694,7 @@ TEST_P(RuntimeJoinFilterTest, newOperationsAreNotStoredInCache) {
   EXPECT_FALSE(newTree->scan_->canResultBeCached());
 }
 
-// _____________________________________________________________________________
+// Test that the restricted results don't end up in the cache.
 TEST_P(RuntimeJoinFilterTest, restrictedResultsAreNotInCache) {
   // The operations between the join and the restricted scan only compute the
   // rows that can match the left input, but have the cache keys of the full
@@ -724,7 +735,8 @@ TEST_P(RuntimeJoinFilterTest, restrictedResultsAreNotInCache) {
             ad_utility::CacheStatus::computed);
 }
 
-// _____________________________________________________________________________
+// Test that the filter is only forwarded to a subtree that is sorted on the
+// join variable.
 TEST_P(RuntimeJoinFilterTest, notForwardedToUnsortedSubtree) {
   // The scan is sorted on `?x`, not on `?y`.
   auto scanTree = scan("<p>", "?y");
@@ -742,7 +754,7 @@ TEST_P(RuntimeJoinFilterTest, notForwardedToUnsortedSubtree) {
       Operation::tryCopyPathToStreamedScan(*unsorted, V{"?x"}).has_value());
 }
 
-// _____________________________________________________________________________
+// Test that a nested join never forwards the filter to its right child.
 TEST_P(RuntimeJoinFilterTest, innerJoinDoesNotForwardToRightChild) {
   // `OPTIONAL { VALUES ?x { <b> } ?x <r> ?z }`: The left child of the inner
   // join has no scan for the filter of the `OPTIONAL`, but it restricts the
@@ -782,7 +794,8 @@ TEST_P(RuntimeJoinFilterTest, innerJoinDoesNotForwardToRightChild) {
   }
 }
 
-// _____________________________________________________________________________
+// Test that the filter is not forwarded through an `OPTIONAL` with a
+// condition.
 TEST_P(RuntimeJoinFilterTest, notForwardedThroughOptionalJoinWithCondition) {
   // An `OPTIONAL` with a condition fully materializes its left child.
   checkSameResult(
@@ -800,7 +813,7 @@ TEST_P(RuntimeJoinFilterTest, notForwardedThroughOptionalJoinWithCondition) {
       Expect::NotFiltered);
 }
 
-// _____________________________________________________________________________
+// Test that nothing is restricted if subtrees are pinned in the cache.
 TEST_P(RuntimeJoinFilterTest, notForwardedIfSubtreesArePinned) {
   // With `pinSubtrees`, the right child is computed fully materialized and
   // pinned in the cache. So it must not be replaced by a copy.
@@ -820,7 +833,8 @@ TEST_P(RuntimeJoinFilterTest, notForwardedIfSubtreesArePinned) {
   EXPECT_EQ(cached->_cacheStatus, ad_utility::CacheStatus::cachedPinned);
 }
 
-// _____________________________________________________________________________
+// Test that a cached result of the scan doesn't prevent the restriction if
+// caching is disabled.
 TEST_P(RuntimeJoinFilterTest, cachedResultsAreIgnoredIfCachingIsDisabled) {
   qec_->setDisableCachingOnlyForTesting(true);
   absl::Cleanup cleanup{
@@ -835,7 +849,7 @@ TEST_P(RuntimeJoinFilterTest, cachedResultsAreIgnoredIfCachingIsDisabled) {
       Expect::FewerBlocks);
 }
 
-// _____________________________________________________________________________
+// Test that the filter is disabled if the scan that has it is never read.
 TEST_P(RuntimeJoinFilterTest, scanThatIsNeverReadDisablesFilter) {
   // The inner join has an empty child, so its result is empty, and it never
   // reads the scan in its other child, which has the filter of the `OPTIONAL`.
@@ -856,7 +870,8 @@ TEST_P(RuntimeJoinFilterTest, scanThatIsNeverReadDisablesFilter) {
 }
 
 #ifndef QLEVER_REDUCED_FEATURE_SET_FOR_CPP17
-// _____________________________________________________________________________
+// Test that the filter is not forwarded to the sibling of a `SERVICE` (which
+// the `SERVICE` may precompute).
 TEST_P(RuntimeJoinFilterTest, notForwardedToSiblingOfService) {
   auto service = ad_utility::makeExecutionTree<Service>(
       qec_, parsedQuery::Service{
@@ -891,7 +906,8 @@ TEST_P(RuntimeJoinFilterTest, notForwardedToSiblingOfService) {
 }
 #endif
 
-// _____________________________________________________________________________
+// Test that the filter is not forwarded into a subtree with a precomputed
+// result.
 TEST_P(RuntimeJoinFilterTest, notForwardedIntoPrecomputedSiblingOfService) {
   checkSameResult(
       [this]() {
@@ -904,7 +920,8 @@ TEST_P(RuntimeJoinFilterTest, notForwardedIntoPrecomputedSiblingOfService) {
       Expect::NotFiltered);
 }
 
-// _____________________________________________________________________________
+// Test the interface of `IndexScan` for the filter: a scan takes only one
+// filter, and a fully materialized scan ignores it.
 TEST_P(RuntimeJoinFilterTest, scanWithFilter) {
   auto makeScan = [this]() {
     auto tree = scan("<p>", "?y");
@@ -937,7 +954,8 @@ TEST_P(RuntimeJoinFilterTest, scanWithFilter) {
       unfilteredScan->computeResultOnlyForTesting(false).idTableView().clone());
 }
 
-// _____________________________________________________________________________
+// Test that the filter is disabled with a warning when its buffers exceed
+// `runtime-join-filter-max-buffer-size`.
 TEST_P(RuntimeJoinFilterTest, bufferLimitDisablesFilter) {
   // With a limit of 0 bytes, the filter is disabled as soon as anything is
   // buffered. The blocks that were found until then are still read, and all
@@ -973,13 +991,14 @@ TEST_P(RuntimeJoinFilterTest, bufferLimitDisablesFilter) {
   EXPECT_EQ(disabledWarnings(*tree).size(), materializeLeft() ? 0 : 1);
 }
 
-// _____________________________________________________________________________
+// Test that the filter is disabled when its buffers exceed its share of the
+// memory that is left for queries.
 TEST_P(RuntimeJoinFilterTest, lowMemoryDisablesFilter) {
   if (materializeLeft()) {
     // A fully materialized left input is never buffered.
     return;
   }
-  // A context for the same index, with only 64 kB of memory for queries.
+  // A context for the same index, with only 64 KB of memory for queries.
   QueryResultCache cache;
   NamedResultCache namedCache;
   QueryExecutionContext limitedQec{
@@ -993,7 +1012,7 @@ TEST_P(RuntimeJoinFilterTest, lowMemoryDisablesFilter) {
   auto* originalQec = std::exchange(qec_, &limitedQec);
   absl::Cleanup cleanup{[this, originalQec]() { qec_ = originalQec; }};
   // `{ ?x <p> ?y FILTER(false) }` reads its scan to the end before the join
-  // reads its left input. The first table of the left input (80 kB, allocated
+  // reads its left input. The first table of the left input (80 KB, allocated
   // outside of the limit) matches the blocks of `<a>` and `<c>`, but is larger
   // than the memory that is left, so the filter is disabled after it.
   auto tree = checkSameResult(
@@ -1012,7 +1031,7 @@ TEST_P(RuntimeJoinFilterTest, lowMemoryDisablesFilter) {
   EXPECT_EQ(disabledWarnings(*tree).size(), 1);
 }
 
-// _____________________________________________________________________________
+// Test that there is no warning with the default buffer limit.
 TEST_P(RuntimeJoinFilterTest, noWarningBelowBufferLimit) {
   for (bool keepRows : {true, false}) {
     auto tree = checkSameResult(
@@ -1025,7 +1044,8 @@ TEST_P(RuntimeJoinFilterTest, noWarningBelowBufferLimit) {
   }
 }
 
-// _____________________________________________________________________________
+// Test that nothing is restricted if the result of the right child, or of an
+// operation below it, is in the cache.
 TEST_P(RuntimeJoinFilterTest, notForwardedToCachedSubtree) {
   // Return the result of an `OPTIONAL` with `trueFilter(scan(...))` as its
   // right child, after `fillCache` has put the results of some operations into
@@ -1062,7 +1082,8 @@ TEST_P(RuntimeJoinFilterTest, notForwardedToCachedSubtree) {
   EXPECT_EQ(compute([this]() { scan("<p>", "?y")->getResult(); }), expected);
 }
 
-// _____________________________________________________________________________
+// Test that the join side yields all its rows if the scan is computed fully
+// materialized or is never computed.
 TEST_P(RuntimeJoinFilterTest, unreadScanDisablesFilter) {
   if (materializeLeft()) {
     // A fully materialized left input has no join side.
@@ -1107,7 +1128,7 @@ TEST_P(RuntimeJoinFilterTest, unreadScanDisablesFilter) {
             2);
 }
 
-// _____________________________________________________________________________
+// Test that `disable()` has no effect once the input is exhausted.
 TEST_P(RuntimeJoinFilterTest, disableAfterInputIsExhausted) {
   if (materializeLeft()) {
     // A fully materialized left input has no join side.
@@ -1144,7 +1165,8 @@ TEST_P(RuntimeJoinFilterTest, disableAfterInputIsExhausted) {
   EXPECT_THAT(filter->nextBlocksForScan(), ::testing::IsEmpty());
 }
 
-// _____________________________________________________________________________
+// Test that the blocks that can match the other scan are stored in the filter
+// and count against the memory limit.
 TEST_P(RuntimeJoinFilterTest, blocksOfOtherScanCountAgainstMemoryLimit) {
   auto metaBlocksOf = [this](std::string predicate, std::string variable) {
     auto tree = scan(std::move(predicate), std::move(variable));
