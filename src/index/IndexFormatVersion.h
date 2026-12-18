@@ -131,6 +131,16 @@ struct CriticalSetting {
   ql::span<const std::string_view> supportedValues_;
 };
 
+// Whether the language tags of the index are lowercased (see
+// `rdfTypes/LanguageTag.h`). The legacy value is `keep`, because the versions
+// of QLever before this setting kept the case of the language tags. These
+// versions would not find a literal with a language tag that is lowercased in
+// the index, but not in the query.
+inline constexpr std::array<std::string_view, 2> languageTagCaseValues{
+    "keep", "lowercase"};
+inline constexpr CriticalSetting languageTagCaseSetting{
+    "language-tag-case", "keep", languageTagCaseValues};
+
 // The critical settings that this version of QLever knows. Add each new
 // critical setting here, write it with `setCriticalSetting` when an index is
 // built, and read it with `getCriticalSetting` when an index is loaded.
@@ -138,7 +148,8 @@ struct CriticalSetting {
 // NOTE: Never remove a setting from this list, also when only one of its
 // values is still supported. Without the setting, an index with that value
 // would be refused because of an unknown setting.
-inline constexpr std::array<CriticalSetting, 0> knownCriticalSettings{};
+inline constexpr std::array<CriticalSetting, 1> knownCriticalSettings{
+    languageTagCaseSetting};
 
 // Return `std::nullopt` if this version of QLever can read an index with the
 // given `configuration` as far as the critical settings are concerned, and a

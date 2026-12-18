@@ -265,6 +265,11 @@ class IndexImpl {
   ad_utility::GeoPointEncoding geoPointEncodingForIndexBuilding_{
       ad_utility::GeoPointEncoding::ZOrder};
 
+  // Whether the language tags of the index are lowercased (only relevant
+  // during index building, see `rdfTypes/LanguageTag.h`). When an index is
+  // loaded, this is taken from its configuration.
+  bool lowercaseLanguageTagsForIndexBuilding_ = false;
+
   // Whether the index build parses the WKT literals into the persistent
   // geometry store of the geo vocabulary (see
   // `GeoVocabulary::setBuildGeometryStore`).
@@ -516,6 +521,12 @@ class IndexImpl {
   void setGeoPointEncodingForIndexBuilding(
       ad_utility::GeoPointEncoding encoding) {
     geoPointEncodingForIndexBuilding_ = encoding;
+  }
+
+  // Set whether the language tags of the index are lowercased; see
+  // `rdfTypes/LanguageTag.h` for details.
+  void setLowercaseLanguageTagsForIndexBuilding(bool lowercase) {
+    lowercaseLanguageTagsForIndexBuilding_ = lowercase;
   }
 
   // Set whether the index build parses the WKT literals into the geometry

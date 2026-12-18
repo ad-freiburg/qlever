@@ -14,9 +14,11 @@
 #include <vector>
 
 #include "backports/StartsWithAndEndsWith.h"
+#include "backports/algorithm.h"
 #include "engine/sparqlExpressions/LiteralExpression.h"
 #include "engine/sparqlExpressions/SparqlExpressionPimpl.h"
 #include "global/RuntimeParameters.h"
+#include "rdfTypes/LanguageTag.h"
 #include "util/ParseException.h"
 #include "util/TransparentFunctors.h"
 
@@ -362,6 +364,17 @@ bool ParsedQuery::GraphPattern::addLanguageFilter(
     const Variable& variable,
     const ad_utility::HashSet<std::string>& langTags) {
   AD_CORRECTNESS_CHECK(!langTags.empty());
+  // If the language tags are lowercased (see `rdfTypes/LanguageTag.h`),
+  // `LANG(?x)` is lowercase, so `LANG(?x) = "en-GB"` is always false. The
+  // rewrite would however lowercase the tag and match `"x"@en-gb`, so leave
+  // such filters to the regular evaluation.
+  if (ad_utility::triple_component::lowercaseLanguageTags() &&
+      ql::ranges::any_of(langTags, [](const std::string& langTag) {
+        return ql::ranges::any_of(langTag,
+                                  [](char c) { return c >= 'A' && c <= 'Z'; });
+      })) {
+    return false;
+  }
   // Since most literals have an empty language tag we don't create extra
   // triples for them, so we can't use this optimization.
   if (langTags.contains("")) {
