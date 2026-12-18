@@ -23,7 +23,8 @@ namespace detail {
 
 // CTRE regex patterns for C++17 compatibility
 constexpr ctll::fixed_string csvSpecialCharsRegex = "[\r\n\",]";
-constexpr ctll::fixed_string tsvSpecialCharsRegex = "[\n\t]";
+constexpr ctll::fixed_string tsvSpecialCharsRegex = "[\n\t\r]";
+constexpr ctll::fixed_string tsvLiteralSpecialCharsRegex = "[\\\\\"\n\t\r]";
 constexpr ctll::fixed_string xmlSpecialCharsRegex = "[&\"<>']";
 
 // _____________________________________________________________________________
@@ -332,8 +333,34 @@ std::string escapeForCsv(std::string input) {
 
 // __________________________________________________________________________
 std::string escapeForTsv(std::string input) {
+  // For a literal, escape the special characters in the part between the first
+  // and the last quote and leave the rest unchanged. Return the literal as is
+  // if that part contains no special character (the common case).
+  //
+  // NOTE: The backslash has to be the first replacement in the list. If it
+  // were not, the backslashes added by the other replacements would be escaped
+  // again.
+  size_t posLastQuote = input.rfind('"');
+  if (ql::starts_with(input, '"') && posLastQuote > 0) {
+    std::string_view literal = input;
+    std::string_view content = literal.substr(1, posLastQuote - 1);
+    if (!ctre::search<detail::tsvLiteralSpecialCharsRegex>(content))
+        [[likely]] {
+      return input;
+    }
+    return absl::StrCat("\"",
+                        absl::StrReplaceAll(content, {{R"(\)", R"(\\)"},
+                                                      {R"(")", R"(\")"},
+                                                      {"\n", "\\n"},
+                                                      {"\r", "\\r"},
+                                                      {"\t", "\\t"}}),
+                        literal.substr(posLastQuote));
+  }
+
+  // For all other terms, only escape the characters that would break the
+  // structure of the table.
   if (ctre::search<detail::tsvSpecialCharsRegex>(input)) [[unlikely]] {
-    absl::StrReplaceAll({{"\t", " "}, {"\n", "\\n"}}, &input);
+    absl::StrReplaceAll({{"\n", "\\n"}, {"\r", "\\r"}, {"\t", "\\t"}}, &input);
   }
   return input;
 }

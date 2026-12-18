@@ -915,7 +915,7 @@ TEST(ExportQueryExecutionTrees, LiteralWithLanguageTag) {
       kg, query, 1,
       // TSV
       "?o\n"
-      "\"Some\"Where Over,\"@en-ca\n",
+      "\"Some\\\"Where\\tOver,\"@en-ca\n",
       // CSV
       "o\n"
       "\"Some\"\"Where\tOver,\"\n",
@@ -936,7 +936,7 @@ TEST(ExportQueryExecutionTrees, LiteralWithLanguageTag) {
       1,
       1,
       // TSV
-      "<s>\t<p>\t\"Some\"Where Over,\"@en-ca\n",
+      "<s>\t<p>\t\"Some\\\"Where\\tOver,\"@en-ca\n",
       // CSV
       "<s>,<p>,\"\"\"Some\"\"Where\tOver,\"\"@en-ca\"\n",
       // Turtle
@@ -1069,7 +1069,7 @@ testIriKg</uri></binding>
       kg, objectQuery, 1,
       // TSV
       "?o\n"
-      "<https:// : )\\ntestIriKg>\n",
+      "<https://\\t: )\\ntestIriKg>\n",
       // CSV
       "o\n"
       "\"https://\t: )\ntestIriKg\"\n",
@@ -1085,7 +1085,7 @@ testIriKg</uri></binding>
       1,
       1,
       // TSV
-      "<s>\t<p>\t<https:// : )\\ntestIriKg>\n",
+      "<s>\t<p>\t<https://\\t: )\\ntestIriKg>\n",
       // CSV
       "<s>,<p>,\"<https://\t: )\ntestIriKg>\"\n",
       // Turtle
@@ -1127,7 +1127,7 @@ TEST(ExportQueryExecutionTrees, TestWithIriExtendedEscaped) {
       "?o\n"
       "<iriescaped\x01o\x02"
       "e\x03i\x04o\x05u\x06"
-      "e\ag\bc u\\ne\ve\fa\rd\x0En\x0F?\x10u\x11u\x12u\x13### d>\n",
+      "e\ag\bc\\tu\\ne\ve\fa\\rd\x0En\x0F?\x10u\x11u\x12u\x13### d>\n",
       // CSV
       "o\n"
       "\"iriescaped\x01o\x02"
@@ -1154,7 +1154,7 @@ TEST(ExportQueryExecutionTrees, TestWithIriExtendedEscaped) {
       // TSV
       "<s>\t<p>\t<iriescaped\x01o\x02"
       "e\x03i\x04o\x05u\x06"
-      "e\ag\bc u\\ne\ve\fa\rd\x0En\x0F?\x10u\x11u\x12u\x13### d>\n",
+      "e\ag\bc\\tu\\ne\ve\fa\\rd\x0En\x0F?\x10u\x11u\x12u\x13### d>\n",
       // CSV
       "<s>,<p>,\"<iriescaped\x01o\x02"
       "e\x03i\x04o\x05u\x06"
@@ -1195,7 +1195,7 @@ TEST(ExportQueryExecutionTrees, TestIriWithEscapedIriString) {
       kg, objectQuery, 1,
       // TSV
       "?o\n"
-      "< hallo\\n  welt>\n",
+      "< hallo\\n\\t welt>\n",
       // CSV
       "o\n"
       "\" hallo\n\t welt\"\n",
@@ -1211,7 +1211,7 @@ TEST(ExportQueryExecutionTrees, TestIriWithEscapedIriString) {
       1,
       1,
       // TSV
-      "<s>\t<p>\t\" hallo\\n  welt\"\n",
+      "<s>\t<p>\t\" hallo\\n\\t welt\"\n",
       // CSV
       "<s>,<p>,\"\"\" hallo\n\t welt\"\"\"\n",
       // Turtle
