@@ -198,6 +198,19 @@ TEST_F(LoadTest, computeResult) {
   expectThrowOnlyIfNotSilent(
       pqLoad("https://mundhahs.dev"),
       getResultFunctionFactory("<x> <b> <c>", boost::beast::http::status::ok,
+                               "text/plain; charset=UTF-8"),
+      testing::HasSubstr("Unsupported `Content-Type` of response: "
+                         "\"text/plain; charset=UTF-8\""));
+  expectThrowOnlyIfNotSilent(
+      pqLoad("https://mundhahs.dev"),
+      getResultFunctionFactory("<x> <b> <c>", boost::beast::http::status::ok,
+                               "text/turtle; charset=ISO-8859-1"),
+      testing::HasSubstr(
+          "Unsupported `charset` in the `Content-Type` of response: "
+          "\"text/turtle; charset=ISO-8859-1\""));
+  expectThrowOnlyIfNotSilent(
+      pqLoad("https://mundhahs.dev"),
+      getResultFunctionFactory("<x> <b> <c>", boost::beast::http::status::ok,
                                ""),
       testing::HasSubstr("QLever requires the `Content-Type` header to be "
                          "set for the HTTP response."));
@@ -240,6 +253,17 @@ TEST_F(LoadTest, computeResult) {
       "@prefix foo: <http://mundhahs.dev/rdf/> . foo:bar <is-a> <x>",
       "text/turtle",
       {{Iri("<http://mundhahs.dev/rdf/bar>"), Iri("<is-a>"), Iri("<x>")}});
+
+  // A `Content-Type` with parameters is accepted if the `charset` is UTF-8 (in
+  // any case, quoted or not) or not specified.
+  expectLoad("<x> <b> <c>", "text/turtle; charset=UTF-8",
+             {{Iri("<x>"), Iri("<b>"), Iri("<c>")}});
+  expectLoad("<x> <b> <c>", "Text/Turtle ;charset = \"utf-8\"",
+             {{Iri("<x>"), Iri("<b>"), Iri("<c>")}});
+  expectLoad("<x> <b> <c> .", "application/n-triples; charset=utf-8",
+             {{Iri("<x>"), Iri("<b>"), Iri("<c>")}});
+  expectLoad("<x> <b> <c>", "text/turtle; foo=bar",
+             {{Iri("<x>"), Iri("<b>"), Iri("<c>")}});
 }
 
 // Regression test for https://github.com/ad-freiburg/qlever/issues/3350: Blank

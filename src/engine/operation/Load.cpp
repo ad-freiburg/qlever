@@ -7,6 +7,10 @@
 #ifndef QLEVER_REDUCED_FEATURE_SET_FOR_CPP17
 #include "engine/operation/Load.h"
 
+#include <absl/strings/ascii.h>
+#include <absl/strings/str_split.h>
+#include <absl/strings/strip.h>
+
 #include "global/RuntimeParameters.h"
 #include "index/TripleComponentConversions.h"
 #include "parser/BlankNodeAdder.h"
@@ -128,10 +132,14 @@ Result Load::computeResultImpl([[maybe_unused]] bool requestLaziness) {
         "QLever requires the `Content-Type` header to be set for the HTTP "
         "response.");
   }
-  // If the `Content-Type` is not one of the media types known to QLever, then
-  // std::nullopt is returned by `toMediaType`.
-  std::optional<ad_utility::MediaType> mediaType =
-      ad_utility::toMediaType(response.contentType_);
+  // Split the `Content-Type` into the media type and its parameters (for
+  // example, `text/turtle; charset=UTF-8`). If the media type is not known to
+  // QLever, then `std::nullopt` is returned by `toMediaType`.
+  std::string contentType = ad_utility::utf8ToLower(response.contentType_);
+  std::vector<std::string_view> typeAndParameters =
+      absl::StrSplit(contentType, ';');
+  std::optional<ad_utility::MediaType> mediaType = ad_utility::toMediaType(
+      absl::StripAsciiWhitespace(typeAndParameters.at(0)));
   static const auto supportedMediatypes = ad_utility::lazyStrJoin(
       ql::views::transform(
           SUPPORTED_MEDIATYPES,
@@ -142,6 +150,27 @@ Result Load::computeResultImpl([[maybe_unused]] bool requestLaziness) {
     throwErrorWithContext(absl::StrCat(
         "Unsupported `Content-Type` of response: \"", response.contentType_,
         "\". Supported `Content-Type`s are ", supportedMediatypes));
+  }
+
+  // Check that the `charset` parameter is `UTF-8` if it is present (the value
+  // may be quoted). All other parameters are ignored.
+  //
+  // NOTE: Turtle and N-Triples are always encoded in UTF-8, and according to
+  // the registrations of their media types, a `charset` parameter must have
+  // that value.
+  for (std::string_view parameter : typeAndParameters | ql::views::drop(1)) {
+    std::pair<std::string_view, std::string_view> nameAndValue =
+        absl::StrSplit(parameter, absl::MaxSplits('=', 1));
+    std::string_view value = absl::StripAsciiWhitespace(nameAndValue.second);
+    if (absl::ConsumePrefix(&value, "\"")) {
+      absl::ConsumeSuffix(&value, "\"");
+    }
+    if (absl::StripAsciiWhitespace(nameAndValue.first) == "charset" &&
+        value != "utf-8") {
+      throwErrorWithContext(absl::StrCat(
+          "Unsupported `charset` in the `Content-Type` of response: \"",
+          response.contentType_, "\". The only supported `charset` is UTF-8"));
+    }
   }
   using Re2Parser = RdfStringParser<TurtleParser<Tokenizer>>;
   std::string body;
