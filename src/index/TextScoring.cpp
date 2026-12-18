@@ -68,11 +68,7 @@ void ScoreData::calculateScoreData(const std::string& docsFileName,
   // NOTE: We must iterate via `scanAll()` and not via indices `0, 1, ...,
   // vocab.size() - 1`, because a `SplitVocabulary` (e.g. for geometries) uses
   // non-contiguous, marker-encoded indices for its `operator[]`. We also
-  // classify literals lexically (like `TextIndexBuilder` does), and not via
-  // `vocab.isLiteral()`, because the latter only covers the vocabulary's
-  // default (marker-0) sub-vocabulary and would otherwise wrongly skip
-  // literals (e.g. WKT literals) stored in a `SplitVocabulary`'s other
-  // sub-vocabularies.
+  // classify literals lexically (like `TextIndexBuilder` does).
   for (const auto& [_, text] : vocab.scanAll()) {
     if (!Index::Vocab::stringIsLiteral(text)) {
       continue;
