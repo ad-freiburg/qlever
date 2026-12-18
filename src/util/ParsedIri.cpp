@@ -150,8 +150,9 @@ const CharSet fragmentChars = makeCharSet(":@/?");
 
 // _____________________________________________________________________________
 // scheme = ALPHA *( ALPHA / DIGIT / "+" / "-" / "." )
+// The `scheme` from `splitIriReference` is never empty.
 bool isValidScheme(std::string_view scheme) {
-  return !scheme.empty() && absl::ascii_isalpha(scheme.front()) &&
+  return absl::ascii_isalpha(scheme.front()) &&
          ql::ranges::all_of(scheme, [](char c) {
            return absl::ascii_isalnum(c) || c == '+' || c == '-' || c == '.';
          });
@@ -189,21 +190,19 @@ std::optional<size_t> countIpv6Pieces(std::string_view part,
     return 0;
   }
   size_t count = 0;
-  while (true) {
-    auto colon = part.find(':');
-    auto piece = part.substr(0, colon);
-    if (colon == std::string_view::npos) {
-      if (ipv4AllowedAtEnd && ctre::match<ipv4Address>(piece)) {
-        return count + 2;
-      }
-      return isValidH16(piece) ? std::optional{count + 1} : std::nullopt;
-    }
-    if (!isValidH16(piece)) {
+  for (auto colon = part.find(':'); colon != std::string_view::npos;
+       colon = part.find(':')) {
+    if (!isValidH16(part.substr(0, colon))) {
       return std::nullopt;
     }
     ++count;
     part.remove_prefix(colon + 1);
   }
+  // `part` is now the last piece.
+  if (ipv4AllowedAtEnd && ctre::match<ipv4Address>(part)) {
+    return count + 2;
+  }
+  return isValidH16(part) ? std::optional{count + 1} : std::nullopt;
 }
 
 // IPv6address =                            6( h16 ":" ) ls32

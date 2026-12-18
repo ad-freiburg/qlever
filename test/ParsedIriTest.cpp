@@ -234,6 +234,7 @@ TEST(ParsedIri, InvalidIriReferences) {
            "a%2",
            "a%zz",
            "a%g0",
+           "a%0g",
            "#a#b",
            "a[b",
            "a]b",
@@ -248,6 +249,8 @@ TEST(ParsedIri, InvalidIriReferences) {
            // Invalid authorities.
            "http://a b/",
            "http://a@b@c/",
+           "http://a b@c/",
+           "http://a[@c/",
            "http://a:b:c/",
            "http://a:8a/",
            "http://a/[",
