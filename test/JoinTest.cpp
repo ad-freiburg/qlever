@@ -722,8 +722,8 @@ TEST_P(JoinTestParametrized, joinTwoScansWithSubjectInMultipleBlocks) {
 TEST(JoinTest, invalidJoinVariable) {
   auto qec = ad_utility::testing::getQec(
       "<x> <p> 1. <x2> <p> 2. <x> <p2> 3 . <x2> <p2> 4. <x3> <p2> 7. ");
-  auto valuesTree = makeValuesForSingleVariable(qec, "?s", {"<x>"});
-  auto valuesTree2 = makeValuesForSingleVariable(qec, "?p", {"<x>"});
+  auto valuesTree = makeValuesForSingleVariable(qec, "?s", {iri("<x>")});
+  auto valuesTree2 = makeValuesForSingleVariable(qec, "?p", {iri("<x>")});
 
   ASSERT_ANY_THROW(Join(qec, valuesTree2, valuesTree, 0, 0));
 }
