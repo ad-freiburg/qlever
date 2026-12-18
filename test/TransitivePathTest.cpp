@@ -2837,6 +2837,11 @@ TEST_P(TransitivePathTest, makeTreeWithStrippedColumns) {
     return UnorderedElementsAreArray(makeIdTableFromVector(std::move(table)));
   };
 
+    // Return the children of the root operation of `tree`.
+  auto children = [](const auto& tree) {
+    return tree->getRootOperation()->getChildren();
+  };
+
   // The edges `1->2`, `2->3`, `2->4` and `3->4`, the start of an edge is in
   // the column `?i1`, the target in the column `?i2`. The first column `?i3` is
   // not needed by the transitive path and is therefore always stripped. This
@@ -2867,10 +2872,9 @@ TEST_P(TransitivePathTest, makeTreeWithStrippedColumns) {
                     rows({{1, 2, 10}, {1, 3, 10}, {1, 4, 10}, {3, 4, 11}})));
 
     // The side tree comes first, the `subtree_` last.
-    auto children = tree->getRootOperation()->getChildren();
-    ASSERT_EQ(children.size(), 2u);
-    EXPECT_THAT(children.at(0), hasVariables({V{"?x"}, V{"?start"}}));
-    EXPECT_THAT(children.at(1), hasVariables({V{"?i1"}, V{"?i2"}}));
+    ASSERT_EQ(children(tree).size(), 2u);
+    EXPECT_THAT(children(tree).at(0), hasVariables({V{"?x"}, V{"?start"}}));
+    EXPECT_THAT(children(tree).at(1), hasVariables({V{"?i1"}, V{"?i2"}}));
   }
 
   // Both sides unbound, only `?start` requested: the `subtree_` is stripped to
@@ -2882,7 +2886,7 @@ TEST_P(TransitivePathTest, makeTreeWithStrippedColumns) {
                 isStrippedColumns<StripColumns>(
                     {V{"?start"}}, rows({{1}, {1}, {1}, {2}, {2}, {3}})));
 
-    const auto* path = tree->getRootOperation()->getChildren().at(0);
+    const auto* path = children(tree).at(0);
     EXPECT_THAT(path, AllOf(hasRootOperation<TransitivePathBase>(),
                             hasVariables({V{"?start"}, V{"?target"}})));
     EXPECT_THAT(path->getRootOperation()->getChildren().back(),
@@ -2898,7 +2902,7 @@ TEST_P(TransitivePathTest, makeTreeWithStrippedColumns) {
     EXPECT_THAT(tree.get(), isStrippedColumns<StripColumns>(
                                 {V{"?target"}, V{"?x"}},
                                 rows({{2, 10}, {3, 10}, {4, 10}, {4, 11}})));
-    EXPECT_THAT(tree->getRootOperation()->getChildren().at(0),
+    EXPECT_THAT(children(tree).at(0),
                 isStrippedColumns<TransitivePathBase>(
                     {V{"?start"}, V{"?target"}, V{"?x"}},
                     rows({{1, 2, 10}, {1, 3, 10}, {1, 4, 10}, {3, 4, 11}})));
@@ -2919,10 +2923,10 @@ TEST_P(TransitivePathTest, makeTreeWithStrippedColumns) {
             {V{"?target"}, V{"?x"}},
             rows({{1, 10}, {2, 10}, {3, 10}, {4, 10}, {3, 11}, {4, 11}})));
 
-    const auto* path = tree->getRootOperation()->getChildren().at(0);
-    const auto* emptyPath = path->getRootOperation()->getChildren().at(0);
+    const auto* path = children(tree).at(0);
+    const auto* emptyPath = children(path).at(0);
     EXPECT_THAT(emptyPath, hasRootOperation<EmptyPath>());
-    EXPECT_THAT(emptyPath->getRootOperation()->getChildren().at(0),
+    EXPECT_THAT(children(emptyPath).at(0),
                 hasVariables({V{"?x"}, V{"?start"}}));
   }
 
@@ -2947,11 +2951,11 @@ TEST_P(TransitivePathTest, makeTreeWithStrippedColumns) {
             {V{"?target"}, V{"?x"}},
             rows({{1, 10}, {2, 10}, {3, 10}, {4, 10}, {3, 11}, {4, 11}})));
 
-    const auto* path = tree->getRootOperation()->getChildren().at(0);
-    const auto* emptyPath = path->getRootOperation()->getChildren().at(0);
+    const auto* path = children(tree).at(0);
+    const auto* emptyPath = children(path).at(0);
     EXPECT_THAT(emptyPath, hasRootOperation<EmptyPath>());
-    EXPECT_THAT(emptyPath->getRootOperation()->getChildren().at(0),
-                hasVariables({V{"?x"}, V{"?start"}}));
+    EXPECT_THAT(children(emptyPath).at(0),
+                hasVariables({V{"?x"}, V{"?start"}}));            
   }
 
   // Right side bound to a table with the payload column `?z`, only `?start`
@@ -2984,13 +2988,12 @@ TEST_P(TransitivePathTest, makeTreeWithStrippedColumns) {
                                                 rows({{11, 1}, {13, 4}})));
 
     // One (shared) side tree and the `subtree_`.
-    auto children = tree->getRootOperation()
-                        ->getChildren()
+    auto twoChildren = children(tree)
                         .at(0)
                         ->getRootOperation()
                         ->getChildren();
-    ASSERT_EQ(children.size(), 2u);
-    EXPECT_THAT(children.at(0),
+    ASSERT_EQ(twoChildren.size(), 2u);
+    EXPECT_THAT(twoChildren.at(0),
                 hasVariables({V{"?side1"}, V{"?start"}, V{"?target"}}));
   }
 
@@ -3010,7 +3013,7 @@ TEST_P(TransitivePathTest, makeTreeWithStrippedColumns) {
                 isStrippedColumns<StripColumns>(
                     {V{"?start"}}, rows({{1}, {1}, {2}, {2}, {3}})));
 
-    const auto* path = tree->getRootOperation()->getChildren().at(0);
+    const auto* path = children(tree).at(0);
     EXPECT_THAT(path,
                 AllOf(hasRootOperation<TransitivePathBase>(),
                       hasVariables({V{"?start"}, V{"?target"}, V{"?g"}})));
@@ -3037,15 +3040,15 @@ TEST_P(TransitivePathTest, makeTreeWithStrippedColumns) {
                                 {V{"?target"}, V{"?x"}},
                                 rows({{2, 10}, {3, 10}, {4, 11}})));
 
-    const auto* path = tree->getRootOperation()->getChildren().at(0);
+    const auto* path = children(tree).at(0);
     EXPECT_THAT(
         path,
         AllOf(hasRootOperation<TransitivePathBase>(),
               hasVariables({V{"?start"}, V{"?target"}, V{"?x"}, V{"?g"}})));
-    auto children = path->getRootOperation()->getChildren();
-    ASSERT_EQ(children.size(), 2u);
-    EXPECT_THAT(children.at(0), hasVariables({V{"?x"}, V{"?start"}, V{"?g"}}));
-    EXPECT_THAT(children.at(1), hasVariables({V{"?i1"}, V{"?i2"}, V{"?g"}}));
+    auto twoChildren = children(path);
+    ASSERT_EQ(twoChildren.size(), 2u);
+    EXPECT_THAT(twoChildren.at(0), hasVariables({V{"?x"}, V{"?start"}, V{"?g"}}));
+    EXPECT_THAT(twoChildren.at(1), hasVariables({V{"?i1"}, V{"?i2"}, V{"?g"}}));
   }
 
   // Left side bound, graph variable `?g` that is also the join variable of the
@@ -3076,11 +3079,11 @@ TEST_P(TransitivePathTest, makeTreeWithStrippedColumns) {
                                 {V{"?target"}}, rows({{0}, {0}, {1}, {1}})));
 
     const auto* path = tree->getRootOperation()->getChildren().at(0);
-    auto children = path->getRootOperation()->getChildren();
-    ASSERT_EQ(children.size(), 2u);
-    const auto* emptyPath = children.at(0);
+    auto twoChildren = children(path);
+    ASSERT_EQ(twoChildren.size(), 2u);
+    const auto* emptyPath = twoChildren.at(0);
     EXPECT_THAT(emptyPath, hasRootOperation<EmptyPath>());
-    EXPECT_THAT(emptyPath->getRootOperation()->getChildren().at(0),
+    EXPECT_THAT(children(emptyPath).at(0),
                 hasVariables({V{"?g"}}));
     // The `EmptyPath` provides `?g` and the internal helper variable.
     const auto& sideVars = emptyPath->getVariableColumns();
