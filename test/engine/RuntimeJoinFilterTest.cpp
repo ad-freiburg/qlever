@@ -1024,17 +1024,17 @@ TEST_P(RuntimeJoinFilterTest, lowMemoryDisablesFilter) {
       qec_->executor()};
   auto* originalQec = std::exchange(qec_, &limitedQec);
   absl::Cleanup cleanup{[this, originalQec]() { qec_ = originalQec; }};
-  // `{ ?x <p> ?y FILTER(false) }` reads its scan to the end before the join
-  // reads its left input. The first table of the left input (80 KB, allocated
-  // outside of the limit) matches the blocks of `<a>` and `<c>`, but is larger
-  // than the memory that is left, so the filter is disabled after it.
+  // `{ ?x <p> ?y FILTER(false) }` reads its scan to the end, while the join
+  // only reads the first table of its left input. The second table (80 KB,
+  // allocated outside of the limit) is larger than the memory that is left,
+  // but a single buffered table doesn't count. With the third table, two
+  // tables are buffered, and the filter is disabled.
   auto tree = checkSameResult(
       [this]() {
-        std::vector<TripleComponent> rows(5'000, iri("<a>"));
-        rows.resize(10'000, iri("<c>"));
-        auto large = makeIdTable(std::move(rows));
         std::vector<IdTable> chunks;
-        chunks.push_back(std::move(large));
+        chunks.push_back(makeIdTable({iri("<a>")}));
+        chunks.push_back(
+            makeIdTable(std::vector<TripleComponent>(10'000, iri("<c>"))));
         chunks.push_back(makeIdTable({iri("<e>")}));
         return ad_utility::makeExecutionTree<Join>(
             qec_, makeLeft(std::move(chunks)),
@@ -1055,6 +1055,28 @@ TEST_P(RuntimeJoinFilterTest, noWarningBelowBufferLimit) {
         Expect::FewerBlocks);
     EXPECT_THAT(disabledWarnings(*tree), ::testing::IsEmpty());
   }
+}
+
+// Test that a single table of the left input that is larger than the buffer
+// limit doesn't disable the filter (the join reads this table next anyway, so
+// neither side is ahead of the other).
+TEST_P(RuntimeJoinFilterTest, singleLargeTableDoesNotDisableFilter) {
+  // The limit is larger than the metadata of the four blocks of `<a>` and
+  // `<c>`, but much smaller than the only table of the left input (80 KB).
+  auto c = setRuntimeParameterForTest<
+      &RuntimeParameters::runtimeJoinFilterMaxBufferSize_>(
+      ad_utility::MemorySize::kilobytes(16));
+  auto tree = checkSameResult(
+      [this]() {
+        std::vector<TripleComponent> rows(5'000, iri("<a>"));
+        rows.resize(10'000, iri("<c>"));
+        std::vector<IdTable> chunks;
+        chunks.push_back(makeIdTable(std::move(rows)));
+        return ad_utility::makeExecutionTree<OptionalJoin>(
+            qec_, makeLeft(std::move(chunks)), trueFilter(scan("<p>", "?y")));
+      },
+      Expect::FewerBlocks);
+  EXPECT_THAT(disabledWarnings(*tree), ::testing::IsEmpty());
 }
 
 // Test that nothing is restricted if the result of the right child, or of an

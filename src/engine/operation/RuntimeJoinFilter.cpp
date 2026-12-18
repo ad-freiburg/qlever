@@ -209,7 +209,12 @@ void RuntimeJoinFilter::fetch() {
 
 // _____________________________________________________________________________
 void RuntimeJoinFilter::disableIfBuffersAreTooLarge() {
-  size_t bytesBuffered = bytesOfPrefetchedValues_ + bytesOfPendingBlocks_;
+  // A single buffered table doesn't count, however large it is: the join side
+  // reads it next and then holds it anyway, so neither side is ahead of the
+  // other.
+  size_t bytesBuffered =
+      bytesOfPendingBlocks_ +
+      (prefetchedValues_.size() > 1 ? bytesOfPrefetchedValues_ : 0);
   // The two limits from the class comment. The buffered tables are allocated by
   // the allocator, so the second one is `bytesBuffered <= (bytesBuffered +
   // memoryLeft) / maxShareOfMemoryLeft`, written such that it doesn't overflow
