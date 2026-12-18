@@ -298,7 +298,8 @@ void ExecuteUpdate::removeInvalidRdfTriples(const IndexImpl& index,
   ql::erase_if(triples, [&index](const IdTriple<>& triple) {
     const auto& ids = triple.ids();
     return ql::exportIds::isLiteral(index, ids[0]).value() ||
-           !ql::exportIds::isIri(index, ids[1]).value();
+           !ql::exportIds::isIri(index, ids[1]).value() ||
+           !ql::exportIds::isIri(index, ids[3]).value();
   });
 }
 

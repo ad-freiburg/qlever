@@ -144,6 +144,17 @@ TEST(ExecuteUpdate, executeUpdate) {
                         NumTriples(0, 0, 0));
     expectExecuteUpdate("INSERT { <z> ?l <o> } WHERE { <z> <label> ?l }",
                         NumTriples(0, 0, 0));
+    // The same for a graph that is not an IRI.
+    expectExecuteUpdate(
+        "INSERT { GRAPH ?l { <z> <q> <o> } } WHERE { <z> <label> ?l }",
+        NumTriples(0, 0, 0));
+    expectExecuteUpdate(
+        "INSERT { GRAPH ?g { <z> <q> \"x\"@en } } "
+        "WHERE { BIND(BNODE() AS ?g) }",
+        NumTriples(0, 0, 0));
+    expectExecuteUpdate(
+        "INSERT { GRAPH ?g { <z> <q> <o> } } WHERE { BIND(<g> AS ?g) }",
+        NumTriples(1, 0, 1));
     expectExecuteUpdate(
         "DELETE { ?l <label> <o> } INSERT { ?l <q> <o> . <z> <q> ?l } "
         "WHERE { <z> <label> ?l }",
