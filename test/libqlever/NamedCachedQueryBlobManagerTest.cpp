@@ -35,11 +35,11 @@
 #include "libqlever/NamedCacheSecondaryVocabRewriter.h"
 #include "libqlever/NamedCachedQueryBlobManager.h"
 #include "libqlever/Qlever.h"
-#include "util/CompressionUsingZstd/ZstdWrapper.h"
 #include "util/Exception.h"
 #include "util/File.h"
-#include "util/Serializer/ByteBufferSerializer.h"
+#include "util/compressionUsingZstd/ZstdWrapper.h"
 #include "util/json.h"
+#include "util/serializer/ByteBufferSerializer.h"
 
 using namespace qlever;
 using namespace testing;
@@ -258,11 +258,7 @@ std::vector<std::vector<Id>> columnsOfPinnedResult(const Qlever& qlever,
                                                    const std::string& name) {
   auto view = ExplicitIdTableOperation::viewOf(
       qlever.namedResultCache().get(name)->result_);
-  std::vector<std::vector<Id>> columns;
-  for (const auto& column : view.getColumns()) {
-    columns.emplace_back(column.begin(), column.end());
-  }
-  return columns;
+  return ::ranges::to<std::vector<std::vector<Id>>>(view.getColumns());
 }
 
 // Return the result (as TSV) of the query that selects the `variables` (for
@@ -425,6 +421,73 @@ TEST(NamedCachedQueryBlobManager, compressAndDecompressBlob) {
 
     auto roundTripped = decompressOrFail(compressed);
     EXPECT_THAT(roundTripped, ::testing::ElementsAreArray(original));
+  }
+}
+
+// Test that the compression level is honored by `compressBlob` and by
+// `serialize`, and that a blob can be loaded regardless of its level.
+TEST(NamedCachedQueryBlobManager, compressionLevel) {
+  // Compressible data that is not trivially compressible, so that the levels
+  // make a difference.
+  std::string original;
+  for (size_t i = 0; i < 20'000; ++i) {
+    absl::StrAppend(&original, "<entry", i % 1'000, "> \"literal ", i * 7,
+                    "\" .\n");
+  }
+
+  // Return `original` compressed with the given `level`, and check that it
+  // decompresses to `original` again.
+  auto compressWithLevel = [&original](int level) {
+    auto compressed =
+        Manager::compressBlob(ql::span<const char>{original}, level);
+    EXPECT_THAT(decompressOrFail(compressed),
+                ::testing::ElementsAreArray(original));
+    // The blob is exactly the ZSTD frame of the given level.
+    EXPECT_EQ(compressed,
+              ZstdWrapper::compress(original.data(), original.size(), level));
+    return compressed;
+  };
+
+  // The level makes a difference, and the level of `compressBlob` defaults to
+  // `defaultBlobCompressionLevel`.
+  auto fast = compressWithLevel(-50);
+  auto defaultLevel = compressWithLevel(defaultBlobCompressionLevel);
+  auto strong = compressWithLevel(19);
+  EXPECT_EQ(Manager::compressBlob(ql::span<const char>{original}),
+            defaultLevel);
+  EXPECT_GT(fast.size(), defaultLevel.size());
+  // A higher level does not necessarily give a smaller result (e.g. with
+  // ZSTD 1.4.8, level 19 is larger than level 1 for this input), so only check
+  // that the level makes a difference.
+  EXPECT_NE(strong, defaultLevel);
+
+  // An index with one pinned result, and a function that serializes it with
+  // the given `level`.
+  IndexBuilderConfig config =
+      buildTestIndex("<s> <p> \"a literal\" . <s> <p> \"another literal\" .");
+  Qlever source{EngineConfig{config}};
+  source.queryAndPinResultWithName("pin", "SELECT ?o WHERE { <s> <p> ?o }");
+  auto serialize = [&source](int level) {
+    BlobSerializationConfig serializationConfig;
+    serializationConfig.compressionLevel_ = level;
+    return source.serializeVocabAndNamedCacheToCompressedBlob(
+        serializationConfig);
+  };
+
+  // The level of `serialize` defaults to `defaultBlobCompressionLevel`.
+  auto defaultBlob = source.serializeVocabAndNamedCacheToCompressedBlob();
+  EXPECT_EQ(serialize(defaultBlobCompressionLevel), defaultBlob);
+
+  // Blobs of all levels have the same decompressed content and can be loaded.
+  for (int level : {-50, 1, 19}) {
+    auto blob = serialize(level);
+    EXPECT_EQ(decompressOrFail(blob), decompressOrFail(defaultBlob));
+    Qlever target{EngineConfig{}, /*skipLoading=*/true};
+    target.deserializeVocabAndNamedCacheFromCompressedBlob(blob);
+    EXPECT_EQ(target.query("SELECT ?o WHERE { SERVICE "
+                           "ql:cached-result-with-name-pin {}} ORDER BY ?o",
+                           ad_utility::MediaType::tsv),
+              "?o\n\"a literal\"\n\"another literal\"\n");
   }
 }
 
@@ -1936,7 +1999,8 @@ TEST(NamedCachedQueryBlobManager, blobEntriesAreInCanonicalOrder) {
     auto trace = generateLocationTrace(loc);
     auto entry = qlever.namedResultCache().get(name);
     ASSERT_NE(entry, nullptr) << name;
-    EXPECT_EQ(entry->resultSortedOn_, sortedOn) << name;
+    EXPECT_THAT(entry->resultSortedOn_, ::testing::ElementsAreArray(sortedOn))
+        << name;
     EXPECT_TRUE(canonicalRowOrder::isInCanonicalOrder(
         ExplicitIdTableOperation::viewOf(entry->result_),
         entry->resultSortedOn_))

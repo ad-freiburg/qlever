@@ -15,6 +15,7 @@
 
 #include "../util/GTestHelpers.h"
 #include "../util/IndexTestHelpers.h"
+#include "../util/LocalVocabTestHelpers.h"
 #include "backports/algorithm.h"
 #include "backports/filesystem.h"
 #include "engine/MaterializedViews.h"
@@ -131,7 +132,6 @@ class IndexFormatConverterTest : public ::testing::Test {
   std::pair<Index, LocatedTriplesSharedState> loadConvertedIndex() {
     Index index{ad_utility::makeUnlimitedAllocator<Id>()};
     index.usePatterns() = true;
-    index.loadAllPermutations() = true;
     index.createFromOnDiskIndex(newBasename_, false);
     index.addTextFromOnDiskIndex();
     auto locatedTriples =
@@ -262,7 +262,7 @@ TEST_F(IndexFormatConverterTest, convertedIndexHasTheSameContent) {
             absl::StrCat("_:bn", id.getBlankNodeIndex().get()));
         continue;
       }
-      LocalVocab emptyLocalVocab{};
+      LocalVocab emptyLocalVocab = ad_utility::testing::makeLocalVocab();
       auto word =
           ql::exportIds::idToLiteralOrIri(index.getImpl(), id, emptyLocalVocab);
       components.push_back(word.has_value()
@@ -650,8 +650,8 @@ class MultiBlockIndexFormatConverterTest : public ::testing::Test {
   Index loadConvertedIndex(bool allPermutations = true) const {
     Index index{ad_utility::makeUnlimitedAllocator<Id>()};
     index.usePatterns() = allPermutations;
-    index.loadAllPermutations() = allPermutations;
     index.createFromOnDiskIndex(newBasename_, false);
+    EXPECT_EQ(index.hasAllPermutations(), allPermutations);
     return index;
   }
 

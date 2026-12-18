@@ -14,6 +14,7 @@
 #include "engine/sparqlExpressions/GroupConcatExpression.h"
 #include "engine/sparqlExpressions/NaryExpression.h"
 #include "engine/sparqlExpressions/NowDatetimeExpression.h"
+#include "engine/sparqlExpressions/PrefixMatchExpression.h"
 #include "engine/sparqlExpressions/RandomExpression.h"
 #include "engine/sparqlExpressions/RegexExpression.h"
 #include "engine/sparqlExpressions/RelationalExpressions.h"
@@ -197,8 +198,19 @@ TEST(SparqlParser, builtInCall) {
                      },
                      Eq(std::reference_wrapper(typeid(reference))))));
   expectBuiltInCall("bnode(?x)", matchUnary(&makeBlankNodeExpression));
-  // Not implemented yet
-  expectFails("sameTerm(?a, ?b)");
+
+  expectFails("sameTerm()");
+  expectFails("sameTerm(?a)");
+  expectFails("sameTerm(?a, ?b, ?c)");
+  expectBuiltInCall("sameTerm(?a, ?b)",
+                    matchNary(&makeSameTermExpression, Var{"?a"}, Var{"?b"}));
+  expectBuiltInCall("SAMETERM(?a, ?b)",
+                    matchNary(&makeSameTermExpression, Var{"?a"}, Var{"?b"}));
+  expectBuiltInCall(
+      "sameTerm(?x, <http://example.org/a>)",
+      matchNaryWithChildrenMatchers(
+          &makeSameTermExpression, variableExpressionMatcher(Var{"?x"}),
+          matchLiteralExpression(iri("<http://example.org/a>"))));
 }
 
 TEST(SparqlParser, unaryExpression) {
@@ -247,6 +259,18 @@ TEST(SparqlParser, relationalExpression) {
                        matchPtrWithVariables<InExpression>(x, y, z)));
   // TODO<joka921> Technically the other relational expressions (=, <, >, etc.)
   // are also untested.
+
+  // Test that a less-than directly followed by an IRI is not mistaken for the
+  // `<<` of a reified triple, also as the constraint of a `FILTER`.
+  auto matchLessThanIri = matchPtrWithChildren<LessThanExpression>(
+      variableExpressionMatcher(x), matchPtr<IriExpression>());
+  expectRelational("?x<<http://example.org/a>", matchLessThanIri);
+  expectRelational("?x < <http://example.org/a>", matchLessThanIri);
+  auto expectConstraint = ExpectCompleteParse<&Parser::constraint>{};
+  expectConstraint("(?x<<http://example.org/a>)", matchLessThanIri);
+  expectConstraint("(?x < <http://example.org/a>)", matchLessThanIri);
+  EXPECT_NO_THROW(parse<&Parser::query>(
+      "SELECT * WHERE { ?s <p> ?x FILTER(?x<<http://example.org/a>) }"));
 }
 
 // Return a matcher for an `OperatorAndExpression`.
@@ -345,6 +369,8 @@ TEST(SparqlParser, FunctionCall) {
                      matchUnary(&makeEnvelopeLowerLeftExpression));
   expectFunctionCall(absl::StrCat(ql, "envelopeUpperRight>(?x)"),
                      matchUnary(&makeEnvelopeUpperRightExpression));
+  expectFunctionCall(absl::StrCat(ql, "geometryStoreId>(?x)"),
+                     matchUnary(&makeGeometryStoreIdExpression));
   expectFunctionCall(
       absl::StrCat(ql,
                    "prefix-match>(?x, \"Prefix\""
@@ -433,6 +459,11 @@ TEST(SparqlParser, FunctionCall) {
       absl::StrCat(geof, "geometryN>(?a, ?b)"),
       matchNary(&makeGeometryNExpression, Variable{"?a"}, Variable{"?b"}));
 
+  // Transform
+  expectFunctionCall(
+      absl::StrCat(geof, "transform>(?a, ?b)"),
+      matchNary(&makeTransformExpression, Variable{"?a"}, Variable{"?b"}));
+
   // Simplify geometry (QLever-internal function)
   expectFunctionCall(absl::StrCat(ql, "simplifyGeometry>(?a, ?b)"),
                      matchNary(&makeSimplifyGeometryExpression, Variable{"?a"},
@@ -517,6 +548,24 @@ TEST(SparqlParser, FunctionCall) {
   expectFunctionCallFails(
       absl::StrCat(geof, "relate>(?a, ?b, \"T*T***T**\", ?c)"));
 
+  // The error message names the function with its prefix and a colon, for
+  // the prefixes stored with and without a colon.
+  expectFunctionCallFails(
+      absl::StrCat(ql, "stdev>(?a, ?b)"),
+      ::testing::HasSubstr("Function ql:stdev takes one argument"));
+  expectFunctionCallFails(
+      absl::StrCat(xsd, "integer>()"),
+      ::testing::HasSubstr("Function xsd:integer takes one argument"));
+  expectFunctionCallFails(
+      absl::StrCat(math, "sqrt>(?a, ?b)"),
+      ::testing::HasSubstr("Function math:sqrt takes one argument"));
+
+  // `DISTINCT` before the argument list is only allowed for custom aggregates.
+  expectFunctionCallFails(absl::StrCat(ql, "toEpoch>(DISTINCT ?x)"),
+                          ::testing::HasSubstr("DISTINCT"));
+  expectFunctionCallFails(absl::StrCat(math, "sqrt>(DISTINCT ?x)"),
+                          ::testing::HasSubstr("DISTINCT"));
+
   const std::vector<std::string> unaryGeofFunctionNames = {
       "centroid",      "envelope",     "geometryType", "getSRID",
       "minX",          "minY",         "maxX",         "maxY",
@@ -529,9 +578,9 @@ TEST(SparqlParser, FunctionCall) {
   }
 
   const std::vector<std::string> binaryGeofFunctionNames = {
-      "sfIntersects", "sfContains", "sfCovers",   "sfCrosses",
-      "sfTouches",    "sfEquals",   "sfOverlaps", "sfWithin",
-      "length",       "area",       "geometryN",  "metricDistance",
+      "sfIntersects", "sfContains", "sfCovers",       "sfCrosses", "sfTouches",
+      "sfEquals",     "sfOverlaps", "sfWithin",       "length",    "area",
+      "geometryN",    "transform",  "metricDistance",
   };
   for (const auto& func : binaryGeofFunctionNames) {
     expectFunctionCallFails(absl::StrCat(geof, func, ">()"));
@@ -733,5 +782,13 @@ TEST(SparqlParser, aggregateExpressions) {
   // A distinct stdev is probably not very useful, but should be possible anyway
   expectAggregate("STDEV(DISTINCT ?x)",
                   matchAggregateWithoutChild<StdevExpression>(true));
+
+  // `ql:stdev` is a standard-conforming alias for `STDEV`, also with
+  // `DISTINCT`.
+  auto expectFunctionCall = ExpectCompleteParse<&Parser::functionCall>{};
+  expectFunctionCall(absl::StrCat("<", QL_PREFIX.second, "stdev>(?x)"),
+                     matchAggregateWithoutChild<StdevExpression>(false));
+  expectFunctionCall(absl::StrCat("<", QL_PREFIX.second, "stdev>(DISTINCT ?x)"),
+                     matchAggregateWithoutChild<StdevExpression>(true));
 }
 }  // namespace

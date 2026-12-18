@@ -18,12 +18,12 @@
 #include "global/RuntimeParameters.h"
 #include "libqlever/Qlever.h"
 #include "util/Algorithm.h"
-#include "util/MemorySize/MemorySize.h"
-#include "util/ParseableDuration.h"
+#include "util/KernelBugWorkaround.h"
 #include "util/ProgramOptionsHelpers.h"
 #include "util/ReadableNumberFacet.h"
 #include "util/ResourceMonitor.h"
 #include "util/http/HttpProxyConfig.h"
+#include "util/memorySize/MemorySize.h"
 #include "util/metrics/Metrics.h"
 
 using std::size_t;
@@ -45,6 +45,8 @@ int main(int argc, char** argv) {
   ad_utility::ReadableNumberFacet facet(1);
   std::locale locWithNumberGrouping(loc, &facet);
   ad_utility::Log::imbue(locWithNumberGrouping);
+  // Avoid a bug of some Linux kernels on arm64, see `KernelBugWorkaround.h`.
+  ad_utility::kernelBugWorkaround::applyIfNeeded();
 
   // Init variables that may or may not be
   // filled / set depending on the options.
@@ -146,8 +148,17 @@ int main(int argc, char** argv) {
       "(field `name-text-index`).");
   add("only-pso-and-pos-permutations,o",
       po::bool_switch(&config.onlyPsoAndPos_),
-      "Only load the PSO and POS permutations. This disables queries with "
-      "predicate variables.");
+      "Deprecated, use `--permutations PSO POS` instead. Only load the PSO "
+      "and POS permutations. This makes queries with predicate variables "
+      "very slow.");
+  add("permutations", po::value(&config.permutations_)->multitoken(),
+      "Only load the given permutations, e.g. `PSO POS SPO OSP` "
+      "(case-insensitive). The list must contain PSO and POS, and the index "
+      "must have all the permutations in the list. By default, all "
+      "permutations of the index are loaded. Queries for which none of the "
+      "loaded permutations is a good fit are evaluated with a full scan and a "
+      "filter and can be very slow. A rebuild of the index only writes the "
+      "loaded permutations, so the rebuilt index no longer has the others.");
   add("default-query-timeout,s",
       optionFactory
           .getProgramOption<&RuntimeParameters::defaultQueryTimeout_>(),
@@ -323,10 +334,11 @@ int main(int argc, char** argv) {
     if (optionsMap.count("set-runtime-parameter") &&
         ad_utility::contains(
             optionsMap["set-runtime-parameter"].as<std::vector<std::string>>(),
-            "help")) {
+            std::string_view{"help"})) {
       std::cout << "Available runtime parameters and their default values:\n";
       auto parameters = globalRuntimeParameters.rlock()->toMap();
-      for (const auto& name : globalRuntimeParameters.rlock()->getKeys()) {
+      auto keys = globalRuntimeParameters.rlock()->getKeys();
+      for (const auto& name : keys) {
         std::cout << "  " << name << " = " << parameters.at(name) << '\n';
       }
       return EXIT_SUCCESS;

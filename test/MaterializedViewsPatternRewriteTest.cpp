@@ -371,9 +371,9 @@ TEST_F(MaterializedViewsPatternMatchingTest, restrictingModifiersNotRewritten) {
 // _____________________________________________________________________________
 TEST(MaterializedViewsPatternRewriteRejectionTest,
      emptyGraphPatternNotRewritten) {
-  ParsedQuery parsed;
+  ParsedQuery parsed{alloc()};
   parsed._rootGraphPattern._graphPatterns.emplace_back(
-      parsedQuery::BasicGraphPattern{});
+      parsedQuery::BasicGraphPattern{{{}, alloc()}});
 
   auto result =
       materializedViewsQueryAnalysis::getTriplesForPatternRewrite(parsed);
@@ -477,8 +477,8 @@ TEST_F(MaterializedViewsPatternRewriteContextTest,
   // A degenerate chain (`?a <p1> ?b . ?b <p2> ?a`) must be rejected for
   // rewriting (thus planned normally).
   qpExpect(qlv(), "SELECT * { ?x <p1> ?v . ?v <p2> ?x }",
-           h::MultiColumnJoin(h::IndexScanFromStrings("?x", "<p1>", "?v"),
-                              h::IndexScanFromStrings("?v", "<p2>", "?x")));
+           h::Join(h::IndexScanFromStrings("?x", "<p1>", "?v"),
+                   h::IndexScanFromStrings("?v", "<p2>", "?x")));
 
   // The same holds for a degenerate chain where the middle and the end are
   // the same variable.
@@ -722,4 +722,20 @@ TEST(MaterializedViewsGreedyPlanningTest,
   ASSERT_EQ(nonGreedy.size(), 2);
   EXPECT_THAT(nodeIds(nonGreedy[0]), ::testing::ElementsAre(b, c));
   EXPECT_THAT(nodeIds(nonGreedy[1]), ::testing::ElementsAre(a));
+
+  // Only the plans that are completely contained in the covered nodes (here:
+  // A) are applicable.
+  all = makeAll();
+  auto [restricted, hasRestricted] =
+      QueryPlanner::findApplicableReplacementPlans(all, a, false);
+  EXPECT_TRUE(hasRestricted);
+  ASSERT_EQ(restricted.size(), 2);
+  EXPECT_THAT(nodeIds(restricted[0]), ::testing::IsEmpty());
+  EXPECT_THAT(nodeIds(restricted[1]), ::testing::ElementsAre(a));
+
+  // No plan is applicable.
+  all = makeAll();
+  auto [none, hasNone] =
+      QueryPlanner::findApplicableReplacementPlans(all, 0b1, false);
+  EXPECT_FALSE(hasNone);
 }

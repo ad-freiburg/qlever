@@ -4,6 +4,7 @@
 // Co-Author: Andre Schlegel (November of 2022,
 // schlegea@informatik.uni-freiburg.de)
 
+#include <absl/strings/str_split.h>
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -16,22 +17,32 @@
 #include "./util/GTestHelpers.h"
 #include "./util/IdTableHelpers.h"
 #include "./util/JoinHelpers.h"
+#include "./util/LocalVocabTestHelpers.h"
+#include "./util/VariableToColumnMapTestHelpers.h"
 #include "engine/CallFixedSize.h"
-#include "engine/IndexScan.h"
-#include "engine/Join.h"
 #include "engine/JoinHelpers.h"
-#include "engine/NeutralOptional.h"
 #include "engine/QueryExecutionTree.h"
-#include "engine/Values.h"
 #include "engine/ValuesForTesting.h"
 #include "engine/idTable/IdTable.h"
+#include "engine/operation/IndexScan.h"
+#include "engine/operation/Join.h"
+#include "engine/operation/JoinImpl.h"
+#include "engine/operation/NeutralOptional.h"
+#include "engine/operation/StripColumns.h"
+#include "engine/operation/Values.h"
+#include "global/Constants.h"
 #include "index/IdTableUtils.h"
+#include "util/ColumnStrippingTestHelpers.h"
 #include "util/Forward.h"
+#include "util/IdTestHelpers.h"
 #include "util/IndexTestHelpers.h"
+#include "util/Math.h"
 #include "util/OperationTestHelpers.h"
 #include "util/Random.h"
 #include "util/RuntimeParametersTestHelpers.h"
 #include "util/SourceLocation.h"
+
+using ad_utility::testing::makeLocalVocab;
 
 using ad_utility::testing::makeAllocator;
 namespace {
@@ -78,8 +89,8 @@ void removeJoinColFromVarColMap(const Variable& var, VariableToColumnMap& map) {
  * @param testSet is an array of JoinTestCases, that describe what tests to
  *  do. For an explanation, how to read JoinTestCase, see the definition.
  * @param func the function, that will be used for joining the two tables
- *  together. Look into src/engine/Join.h, or this file, for how it should look
- * like.
+ *  together. Look into src/engine/operation/Join.h, or this file, for how it
+ * should look like.
  */
 template <typename JOIN_FUNCTION>
 void goThroughSetOfTestsWithJoinFunction(
@@ -330,10 +341,10 @@ TEST_P(JoinTestParametrized, joinWithFullScanPSO) {
   auto a = id("<a>");
   auto o = id("<o>");
   auto expected = makeIdTableFromVector({{a, x, I(3)}, {o, x, x}});
-  VariableToColumnMap expectedVariables{
-      {Variable{"?p"}, makeAlwaysDefinedColumn(0)},
-      {Variable{"?s"}, makeAlwaysDefinedColumn(1)},
-      {Variable{"?o"}, makeAlwaysDefinedColumn(2)}};
+  auto expectedVariables =
+      makeVariableToColumnMap({{Variable{"?p"}, makeAlwaysDefinedColumn(0)},
+                               {Variable{"?s"}, makeAlwaysDefinedColumn(1)},
+                               {Variable{"?o"}, makeAlwaysDefinedColumn(2)}});
 
   if (!keepJoinCol) {
     removeJoinColFromVarColMap(Variable{"?p"}, expectedVariables);
@@ -356,12 +367,12 @@ TEST_P(JoinTestParametrized, joinWithFullScanPSO) {
     // The knowledge graph is "<x> <p> 1 . <x> <o> <x> . <x> <a> 3 ."
     auto expected = makeIdTableFromVector(
         {{x, a, I(3), o, x}, {x, o, x, o, x}, {x, p, I(1), o, x}});
-    VariableToColumnMap expectedVariables{
-        {Variable{"?s"}, makeAlwaysDefinedColumn(0)},
-        {Variable{"?p"}, makeAlwaysDefinedColumn(1)},
-        {Variable{"?o"}, makeAlwaysDefinedColumn(2)},
-        {Variable{"?p2"}, makeAlwaysDefinedColumn(3)},
-        {Variable{"?s2"}, makeAlwaysDefinedColumn(4)}};
+    auto expectedVariables = makeVariableToColumnMap(
+        {{Variable{"?s"}, makeAlwaysDefinedColumn(0)},
+         {Variable{"?p"}, makeAlwaysDefinedColumn(1)},
+         {Variable{"?o"}, makeAlwaysDefinedColumn(2)},
+         {Variable{"?p2"}, makeAlwaysDefinedColumn(3)},
+         {Variable{"?s2"}, makeAlwaysDefinedColumn(4)}});
     auto join = Join{qec, fullScanSPO, fullScanOPS, 0, 0, keepJoinCol};
 
     if (!keepJoinCol) {
@@ -394,9 +405,9 @@ TEST_P(JoinTestParametrized, joinWithColumnAndScan) {
     auto getId = ad_utility::testing::makeGetId(qec->getIndex());
     auto idX = getId("<x>");
     auto expected = makeIdTableFromVector({{idX, I(1)}});
-    VariableToColumnMap expectedVariables{
-        {Variable{"?s"}, makeAlwaysDefinedColumn(0)},
-        {Variable{"?o"}, makeAlwaysDefinedColumn(1)}};
+    auto expectedVariables =
+        makeVariableToColumnMap({{Variable{"?s"}, makeAlwaysDefinedColumn(0)},
+                                 {Variable{"?o"}, makeAlwaysDefinedColumn(1)}});
     if (!keepJoinCol) {
       removeJoinColFromVarColMap(Variable{"?s"}, expectedVariables);
       expected.setColumnSubset(std::array{ColumnIndex{1}});
@@ -428,15 +439,15 @@ TEST_P(JoinTestParametrized, joinWithColumnAndScanEmptyInput) {
     auto valuesTree =
         ad_utility::makeExecutionTree<ValuesForTestingNoKnownEmptyResult>(
             qec, IdTable{1, qec->getAllocator()}, Vars{Variable{"?s"}}, false,
-            std::vector<ColumnIndex>{0}, LocalVocab{}, std::nullopt,
+            std::vector<ColumnIndex>{0}, makeLocalVocab(), std::nullopt,
             !lazyJoinValues);
     auto join = Join{qec, fullScanPSO, valuesTree, 0, 0, keepJoinCol};
     EXPECT_EQ(join.getDescriptor(), "Join on ?s");
 
     auto expected = IdTable{2, qec->getAllocator()};
-    VariableToColumnMap expectedVariables{
-        {Variable{"?s"}, makeAlwaysDefinedColumn(0)},
-        {Variable{"?o"}, makeAlwaysDefinedColumn(1)}};
+    auto expectedVariables =
+        makeVariableToColumnMap({{Variable{"?s"}, makeAlwaysDefinedColumn(0)},
+                                 {Variable{"?o"}, makeAlwaysDefinedColumn(1)}});
 
     if (!keepJoinCol) {
       removeJoinColFromVarColMap(Variable{"?s"}, expectedVariables);
@@ -471,7 +482,7 @@ TEST_P(JoinTestParametrized, joinWithColumnAndScanUndefValues) {
     auto U = Id::makeUndefined();
     auto valuesTree = ad_utility::makeExecutionTree<ValuesForTesting>(
         qec, makeIdTableFromVector({{U}}), Vars{Variable{"?s"}}, false,
-        std::vector<ColumnIndex>{0}, LocalVocab{}, std::nullopt,
+        std::vector<ColumnIndex>{0}, makeLocalVocab(), std::nullopt,
         !lazyJoinValues);
     auto join = Join{qec, fullScanPSO, valuesTree, 0, 0, keepJoinCol};
     EXPECT_EQ(join.getDescriptor(), "Join on ?s");
@@ -480,9 +491,9 @@ TEST_P(JoinTestParametrized, joinWithColumnAndScanUndefValues) {
     auto idX = getId("<x>");
     auto idX2 = getId("<x2>");
     auto expected = makeIdTableFromVector({{idX, I(1)}, {idX2, I(2)}});
-    VariableToColumnMap expectedVariables{
-        {Variable{"?s"}, makeAlwaysDefinedColumn(0)},
-        {Variable{"?o"}, makeAlwaysDefinedColumn(1)}};
+    auto expectedVariables =
+        makeVariableToColumnMap({{Variable{"?s"}, makeAlwaysDefinedColumn(0)},
+                                 {Variable{"?o"}, makeAlwaysDefinedColumn(1)}});
     if (!keepJoinCol) {
       removeJoinColFromVarColMap(Variable{"?s"}, expectedVariables);
       expected.setColumnSubset(std::array{ColumnIndex{1}});
@@ -529,10 +540,10 @@ TEST_P(JoinTestParametrized, joinTwoScans) {
     auto id = ad_utility::testing::makeGetId(qec->getIndex());
     auto expected = makeIdTableFromVector(
         {{id("<x>"), I(3), I(1)}, {id("<x2>"), I(4), I(2)}});
-    VariableToColumnMap expectedVariables{
-        {Variable{"?s"}, makeAlwaysDefinedColumn(0)},
-        {Variable{"?q"}, makeAlwaysDefinedColumn(1)},
-        {Variable{"?o"}, makeAlwaysDefinedColumn(2)}};
+    auto expectedVariables =
+        makeVariableToColumnMap({{Variable{"?s"}, makeAlwaysDefinedColumn(0)},
+                                 {Variable{"?q"}, makeAlwaysDefinedColumn(1)},
+                                 {Variable{"?o"}, makeAlwaysDefinedColumn(2)}});
     if (!keepJoinCol) {
       removeJoinColFromVarColMap(Variable{"?s"}, expectedVariables);
       expected.setColumnSubset(std::array{ColumnIndex{1}, ColumnIndex{2}});
@@ -582,8 +593,8 @@ TEST_P(JoinTestParametrized, joinTwoScansWithDifferentGraphs) {
       IndexScan::Graphs::Whitelist({Iri::fromIriref("<g2>")}));
   auto join = Join{qec, scanP2, scanP, 0, 0, keepJoinCol};
 
-  VariableToColumnMap expectedVariables{
-      {Variable{"?s"}, makeAlwaysDefinedColumn(0)}};
+  auto expectedVariables =
+      makeVariableToColumnMap({{Variable{"?s"}, makeAlwaysDefinedColumn(0)}});
   if (!keepJoinCol) {
     removeJoinColFromVarColMap(Variable{"?s"}, expectedVariables);
   }
@@ -638,8 +649,8 @@ TEST_P(JoinTestParametrized, joinWithScanWithoutVariables) {
     for (const auto& graph : expectedGraphs) {
       expected.push_back({getId(graph)});
     }
-    VariableToColumnMap expectedVariables{
-        {Var{"?g"}, makeAlwaysDefinedColumn(0)}};
+    auto expectedVariables =
+        makeVariableToColumnMap({{Var{"?g"}, makeAlwaysDefinedColumn(0)}});
     if (!keepJoinCol) {
       removeJoinColFromVarColMap(Var{"?g"}, expectedVariables);
     }
@@ -689,10 +700,10 @@ TEST_P(JoinTestParametrized, joinTwoScansWithSubjectInMultipleBlocks) {
                                          {id("<x>"), id("<2>"), id("<5>")},
                                          {id("<x>"), id("<3>"), id("<5>")},
                                          {id("<x>"), id("<4>"), id("<5>")}});
-  VariableToColumnMap expectedVariables{
-      {Variable{"?s"}, makeAlwaysDefinedColumn(0)},
-      {Variable{"?o1"}, makeAlwaysDefinedColumn(1)},
-      {Variable{"?o2"}, makeAlwaysDefinedColumn(2)}};
+  auto expectedVariables =
+      makeVariableToColumnMap({{Variable{"?s"}, makeAlwaysDefinedColumn(0)},
+                               {Variable{"?o1"}, makeAlwaysDefinedColumn(1)},
+                               {Variable{"?o2"}, makeAlwaysDefinedColumn(2)}});
   if (!keepJoinCol) {
     removeJoinColFromVarColMap(Variable{"?s"}, expectedVariables);
     expected.setColumnSubset(std::array{ColumnIndex{1}, ColumnIndex{2}});
@@ -736,10 +747,10 @@ TEST_P(JoinTestParametrized, joinTwoLazyOperationsWithAndWithoutUndefValues) {
         auto rightTree = ad_utility::makeExecutionTree<ValuesForTesting>(
             qec, std::move(rightTables), Vars{Variable{"?s"}}, false,
             std::vector<ColumnIndex>{0});
-        VariableToColumnMap expectedVariables{
-            {Variable{"?s"}, expectPossiblyUndefinedResult
-                                 ? makePossiblyUndefinedColumn(0)
-                                 : makeAlwaysDefinedColumn(0)}};
+        auto expectedVariables = makeVariableToColumnMap(
+            {{Variable{"?s"}, expectPossiblyUndefinedResult
+                                  ? makePossiblyUndefinedColumn(0)
+                                  : makeAlwaysDefinedColumn(0)}});
         if (!keepJoinCol) {
           removeJoinColFromVarColMap(Variable{"?s"}, expectedVariables);
           expected.setColumnSubset(std::array<ColumnIndex, 0>{});
@@ -812,46 +823,47 @@ TEST_P(JoinTestParametrized, joinTwoLazyOperationsWithAndWithoutUndefValues) {
 TEST_P(JoinTestParametrized,
        joinLazyAndNonLazyOperationWithAndWithoutUndefValues) {
   auto keepJoinCol = GetParam();
-  auto performJoin =
-      [keepJoinCol](IdTable leftTable, std::vector<IdTable> rightTables,
-                    const IdTable& expectedIn,
-                    bool expectPossiblyUndefinedResult,
-                    ad_utility::source_location loc = AD_CURRENT_SOURCE_LOC()) {
-        auto l = generateLocationTrace(loc);
-        IdTable expected = expectedIn.clone();
-        auto qec = ad_utility::testing::getQec();
-        auto cleanup = setRuntimeParameterForTest<
-            &RuntimeParameters::lazyIndexScanMaxSizeMaterialization_>(0);
-        auto leftTree =
-            ad_utility::makeExecutionTree<ValuesForTestingNoKnownEmptyResult>(
-                qec, std::move(leftTable), Vars{Variable{"?s"}}, false,
-                std::vector<ColumnIndex>{0}, LocalVocab{}, std::nullopt, true);
-        auto rightTree = ad_utility::makeExecutionTree<ValuesForTesting>(
-            qec, std::move(rightTables), Vars{Variable{"?s"}}, false,
-            std::vector<ColumnIndex>{0});
-        VariableToColumnMap expectedVariables{
-            {Variable{"?s"}, expectPossiblyUndefinedResult
-                                 ? makePossiblyUndefinedColumn(0)
-                                 : makeAlwaysDefinedColumn(0)}};
-        if (!keepJoinCol) {
-          removeJoinColFromVarColMap(Variable{"?s"}, expectedVariables);
-          expected.setColumnSubset(std::array<ColumnIndex, 0>{});
-        }
-        auto expectedColumns = makeExpectedColumns(expectedVariables, expected);
-        auto join = Join{qec, leftTree, rightTree, 0, 0, keepJoinCol};
-        EXPECT_EQ(join.getDescriptor(), "Join on ?s");
+  auto performJoin = [keepJoinCol](IdTable leftTable,
+                                   std::vector<IdTable> rightTables,
+                                   const IdTable& expectedIn,
+                                   bool expectPossiblyUndefinedResult,
+                                   ad_utility::source_location loc =
+                                       AD_CURRENT_SOURCE_LOC()) {
+    auto l = generateLocationTrace(loc);
+    IdTable expected = expectedIn.clone();
+    auto qec = ad_utility::testing::getQec();
+    auto cleanup = setRuntimeParameterForTest<
+        &RuntimeParameters::lazyIndexScanMaxSizeMaterialization_>(0);
+    auto leftTree =
+        ad_utility::makeExecutionTree<ValuesForTestingNoKnownEmptyResult>(
+            qec, std::move(leftTable), Vars{Variable{"?s"}}, false,
+            std::vector<ColumnIndex>{0}, makeLocalVocab(), std::nullopt, true);
+    auto rightTree = ad_utility::makeExecutionTree<ValuesForTesting>(
+        qec, std::move(rightTables), Vars{Variable{"?s"}}, false,
+        std::vector<ColumnIndex>{0});
+    auto expectedVariables = makeVariableToColumnMap(
+        {{Variable{"?s"}, expectPossiblyUndefinedResult
+                              ? makePossiblyUndefinedColumn(0)
+                              : makeAlwaysDefinedColumn(0)}});
+    if (!keepJoinCol) {
+      removeJoinColFromVarColMap(Variable{"?s"}, expectedVariables);
+      expected.setColumnSubset(std::array<ColumnIndex, 0>{});
+    }
+    auto expectedColumns = makeExpectedColumns(expectedVariables, expected);
+    auto join = Join{qec, leftTree, rightTree, 0, 0, keepJoinCol};
+    EXPECT_EQ(join.getDescriptor(), "Join on ?s");
 
-        qec->getQueryTreeCache().clearAll();
-        testJoinOperation(join, expectedColumns, true);
-        qec->getQueryTreeCache().clearAll();
-        testJoinOperation(join, expectedColumns, false);
+    qec->getQueryTreeCache().clearAll();
+    testJoinOperation(join, expectedColumns, true);
+    qec->getQueryTreeCache().clearAll();
+    testJoinOperation(join, expectedColumns, false);
 
-        auto joinSwitched = Join{qec, rightTree, leftTree, 0, 0, keepJoinCol};
-        qec->getQueryTreeCache().clearAll();
-        testJoinOperation(joinSwitched, expectedColumns, true);
-        qec->getQueryTreeCache().clearAll();
-        testJoinOperation(joinSwitched, expectedColumns, false);
-      };
+    auto joinSwitched = Join{qec, rightTree, leftTree, 0, 0, keepJoinCol};
+    qec->getQueryTreeCache().clearAll();
+    testJoinOperation(joinSwitched, expectedColumns, true);
+    qec->getQueryTreeCache().clearAll();
+    testJoinOperation(joinSwitched, expectedColumns, false);
+  };
   auto U = Id::makeUndefined();
   std::vector<IdTable> rightTables;
   rightTables.push_back(makeIdTableFromVector({{U}}));
@@ -931,12 +943,12 @@ TEST_P(JoinTestParametrized, verifyColumnPermutationsAreAppliedCorrectly) {
         qec, makeIdTableFromVector({{U, I(10), I(1)}, {U, U, I(2)}}),
         Vars{Variable{"?v"}, Variable{"?w"}, Variable{"?s"}}, false,
         std::vector<ColumnIndex>{2});
-    VariableToColumnMap expectedVariables{
-        {Variable{"?s"}, makeAlwaysDefinedColumn(0)},
-        {Variable{"?t"}, makePossiblyUndefinedColumn(1)},
-        {Variable{"?u"}, makePossiblyUndefinedColumn(2)},
-        {Variable{"?v"}, makePossiblyUndefinedColumn(3)},
-        {Variable{"?w"}, makePossiblyUndefinedColumn(4)}};
+    auto expectedVariables = makeVariableToColumnMap(
+        {{Variable{"?s"}, makeAlwaysDefinedColumn(0)},
+         {Variable{"?t"}, makePossiblyUndefinedColumn(1)},
+         {Variable{"?u"}, makePossiblyUndefinedColumn(2)},
+         {Variable{"?v"}, makePossiblyUndefinedColumn(3)},
+         {Variable{"?w"}, makePossiblyUndefinedColumn(4)}});
     auto expected = makeIdTableFromVector({{I(1), U, U, U, I(10)}});
     if (!keepJoinCol) {
       removeJoinColFromVarColMap(Variable{"?s"}, expectedVariables);
@@ -955,14 +967,14 @@ TEST_P(JoinTestParametrized, verifyColumnPermutationsAreAppliedCorrectly) {
     auto leftTree = ad_utility::makeExecutionTree<ValuesForTesting>(
         qec, makeIdTableFromVector({{I(1), I(2), U}}),
         Vars{Variable{"?p"}, Variable{"?q"}, Variable{"?s"}}, false,
-        std::vector<ColumnIndex>{2}, LocalVocab{}, std::nullopt, true);
+        std::vector<ColumnIndex>{2}, makeLocalVocab(), std::nullopt, true);
     auto fullScanPSO = ad_utility::makeExecutionTree<IndexScan>(
         qec, PSO, SparqlTripleSimple{Var{"?s"}, iri("<p>"), Var{"?o"}});
-    VariableToColumnMap expectedVariables{
-        {Variable{"?s"}, makeAlwaysDefinedColumn(0)},
-        {Variable{"?p"}, makeAlwaysDefinedColumn(1)},
-        {Variable{"?q"}, makeAlwaysDefinedColumn(2)},
-        {Variable{"?o"}, makeAlwaysDefinedColumn(3)}};
+    auto expectedVariables =
+        makeVariableToColumnMap({{Variable{"?s"}, makeAlwaysDefinedColumn(0)},
+                                 {Variable{"?p"}, makeAlwaysDefinedColumn(1)},
+                                 {Variable{"?q"}, makeAlwaysDefinedColumn(2)},
+                                 {Variable{"?o"}, makeAlwaysDefinedColumn(3)}});
     auto id = ad_utility::testing::makeGetId(qec->getIndex());
     auto expected =
         makeIdTableFromVector({{id("<x>"), I(1), I(2), id("<g>")},
@@ -1032,7 +1044,7 @@ TEST(JoinTest, makeTreeWithBindColumnSkipsChildThatAlreadyHasTheTarget) {
 }
 
 // _____________________________________________________________________________
-TEST_P(JoinTestParametrized, columnOriginatesFromGraphOrUndef) {
+TEST_P(JoinTestParametrized, columnContainsOnlyKnowledgeGraphNodes) {
   auto keepJoinCol = GetParam();
   using ad_utility::triple_component::Iri;
   auto* qec = ad_utility::testing::getQec();
@@ -1081,31 +1093,31 @@ TEST_P(JoinTestParametrized, columnOriginatesFromGraphOrUndef) {
 
     Join join{qec, std::move(left), std::move(right), 0, 0, keepJoinCol, false};
     if (keepJoinCol) {
-      EXPECT_EQ(join.columnOriginatesFromGraphOrUndef(Variable{"?a"}), a);
+      EXPECT_EQ(join.columnContainsOnlyKnowledgeGraphNodes(Variable{"?a"}), a);
     } else {
-      EXPECT_THROW(join.columnOriginatesFromGraphOrUndef(Variable{"?a"}),
+      EXPECT_THROW(join.columnContainsOnlyKnowledgeGraphNodes(Variable{"?a"}),
                    ad_utility::Exception);
     }
-    EXPECT_EQ(join.columnOriginatesFromGraphOrUndef(Variable{"?b"}), b);
-    EXPECT_EQ(join.columnOriginatesFromGraphOrUndef(Variable{"?c"}), c);
+    EXPECT_EQ(join.columnContainsOnlyKnowledgeGraphNodes(Variable{"?b"}), b);
+    EXPECT_EQ(join.columnContainsOnlyKnowledgeGraphNodes(Variable{"?c"}), c);
     EXPECT_THROW(
-        join.columnOriginatesFromGraphOrUndef(Variable{"?notExisting"}),
+        join.columnContainsOnlyKnowledgeGraphNodes(Variable{"?notExisting"}),
         ad_utility::Exception);
   };
 
-  testWithTrees(index3, index4, true, true, true);
-  testWithTrees(index3, index2, true, true, true);
-  testWithTrees(index3, values4, false, false, true);
-  testWithTrees(index3, values2, false, false, true);
-  testWithTrees(index1, index4, true, true, true);
+  testWithTrees(index3, index4, false, false, false);
+  testWithTrees(index3, index2, true, true, false);
+  testWithTrees(index3, values4, false, false, false);
+  testWithTrees(index3, values2, false, false, false);
+  testWithTrees(index1, index4, true, false, true);
   testWithTrees(index1, index2, true, true, true);
   testWithTrees(index1, values4, true, false, true);
   testWithTrees(index1, values2, true, false, true);
-  testWithTrees(values4, index3, false, false, true);
+  testWithTrees(values4, index3, false, false, false);
   testWithTrees(values4, index1, true, false, true);
   testWithTrees(values4, values3, false, false, false);
   testWithTrees(values4, values1, false, false, false);
-  testWithTrees(values2, index3, false, false, true);
+  testWithTrees(values2, index3, false, false, false);
   testWithTrees(values2, index1, true, false, true);
   testWithTrees(values2, values3, false, false, false);
   testWithTrees(values2, values1, false, false, false);
@@ -1169,6 +1181,522 @@ TEST(JoinTest, lazyJoinIndexScanDetails) {
   EXPECT_EQ(details2["num-elements-read"].get<size_t>(), 10);
 }
 
+// Test that the cost estimate of a join charges an index scan child that is
+// read lazily at most one block per row of a small sibling (the join reads only
+// the blocks that contain a value of the sibling), and its full cost otherwise.
+TEST(JoinTest, costEstimateOfJoinWithIndexScan) {
+  // Ten triples with the predicate `<p>`, two rows per block in the test index.
+  std::string kg;
+  for (size_t i = 0; i < 10; ++i) {
+    kg += absl::StrCat("<s", i, "> <p> <o", i, "> .\n");
+  }
+  auto qec = ad_utility::testing::getQec(kg);
+  // A sibling with one row is small, the scan with ten rows is not.
+  auto cleanup = setRuntimeParameterForTest<
+      &RuntimeParameters::lazyIndexScanMaxSizeMaterialization_>(2);
+  const size_t rowsPerBlock = qec->getIndex().rowsPerBlock();
+  using V = Variable;
+  auto makeScan = [qec]() {
+    return ad_utility::makeExecutionTree<IndexScan>(
+        qec, Permutation::PSO,
+        SparqlTripleSimple{V{"?s"}, iri("<p>"), V{"?o"}});
+  };
+  auto scan = makeScan();
+  ASSERT_EQ(scan->getSizeEstimate(), 10u);
+
+  // Check the cost of a join of the given `sibling` and `scanTree` against the
+  // formula of `JoinImpl::getCostEstimate`, where the join reads `scanRead`
+  // rows of the scan and charges `scanCost` for it as a subtree.
+  // NOTE: The join sorts the `sibling` (a `Values`), so the sibling that the
+  // formula sees is the join's first child.
+  auto expectCost = [&](std::shared_ptr<QueryExecutionTree> sibling,
+                        std::shared_ptr<QueryExecutionTree> scanTree,
+                        size_t scanRead, size_t scanCost,
+                        ad_utility::source_location l =
+                            AD_CURRENT_SOURCE_LOC()) {
+    auto trace = generateLocationTrace(l);
+    Join join{qec, sibling, scanTree, 0, 0};
+    auto children = join.getChildren();
+    ASSERT_EQ(children.size(), 2u);
+    ASSERT_NE(std::dynamic_pointer_cast<IndexScan>(
+                  children.at(1)->getRootOperation()),
+              nullptr);
+    auto& sorted = *children.at(0);
+    EXPECT_EQ(join.getCostEstimate(), join.getSizeEstimate() +
+                                          sorted.getSizeEstimate() + scanRead +
+                                          sorted.getCostEstimate() + scanCost);
+    bool isOverwritten = scanCost < scanTree->getCostEstimate();
+    EXPECT_THAT(join.getCostEstimatesChargedForChildren(),
+                ::testing::ElementsAre(sorted.getCostEstimate(), scanCost));
+
+    // The runtime information shows the cost that the join charges for the
+    // scan, so the operation cost of the join is what it adds itself.
+    join.createRuntimeInfoFromEstimates(join.getRuntimeInfoPointer());
+    const auto& info = join.runtimeInfo();
+    ASSERT_EQ(info.children_.size(), 2u);
+    const auto& scanInfo = *info.children_.at(1);
+    EXPECT_EQ(scanInfo.costEstimate_, scanCost);
+    EXPECT_EQ(info.getOperationCostEstimate(),
+              join.getSizeEstimate() + sorted.getSizeEstimate() + scanRead);
+    // The standalone cost is shown only if it differs (the `scanTree` is
+    // reused, so a stale detail of a previous call must be gone).
+    if (isOverwritten) {
+      EXPECT_EQ(scanInfo.details_.at("standalone-cost-estimate"),
+                scanTree->getCostEstimate());
+    } else {
+      EXPECT_FALSE(scanInfo.details_.contains("standalone-cost-estimate"));
+    }
+  };
+
+  // One row on the other side: the scan is charged one block (two rows), not
+  // its ten rows.
+  ASSERT_LT(rowsPerBlock, 10u);
+  auto one = makeValuesForSingleVariable(qec, "?s", {iri("<s3>")});
+  expectCost(one, scan, rowsPerBlock, rowsPerBlock);
+
+  // Ten rows on the other side: the sibling is not small, so it is not
+  // materialized, and the scan is charged its size.
+  std::vector<TripleComponent> ten;
+  for (size_t i = 0; i < 10; ++i) {
+    ten.push_back(iri(absl::StrCat("<s", i, ">")));
+  }
+  auto many = makeValuesForSingleVariable(qec, "?s", ten);
+  expectCost(many, scan, 10, 10);
+
+  // A small sibling with more rows than the scan has blocks: the bound would
+  // exceed the scan, so the scan is charged its size.
+  {
+    auto cleanupLarger = setRuntimeParameterForTest<
+        &RuntimeParameters::lazyIndexScanMaxSizeMaterialization_>(10);
+    size_t numSiblingRows = ad_utility::ceilDiv(10, rowsPerBlock) + 1;
+    ASSERT_LT(numSiblingRows, 10u);
+    auto moreThanBlocks = makeValuesForSingleVariable(
+        qec, "?s", std::vector(ten.begin(), ten.begin() + numSiblingRows));
+    expectCost(moreThanBlocks, scan, 10, 10);
+  }
+
+  // A sibling with UNDEF in the join column: the scan reads all blocks.
+  auto undef =
+      makeValuesForSingleVariable(qec, "?s", {TripleComponent::UNDEF{}});
+  expectCost(undef, scan, 10, 10);
+
+  // A scan with a LIMIT and OFFSET reads all blocks. Its size is the limit,
+  // its own cost includes the offset.
+  auto scanWithLimit = makeScan();
+  scanWithLimit->applyLimitOffset({3, 2}, false);
+  ASSERT_EQ(scanWithLimit->getSizeEstimate(), 3u);
+  ASSERT_EQ(scanWithLimit->getCostEstimate(), 5u);
+  expectCost(one, scanWithLimit, 3, 5);
+
+  // A scan that is small itself is materialized and charged its size.
+  {
+    auto cleanupLarge = setRuntimeParameterForTest<
+        &RuntimeParameters::lazyIndexScanMaxSizeMaterialization_>(1'000'000);
+    expectCost(one, scan, 10, 10);
+  }
+
+  // A small scan as the sibling (one row, because the object is fixed): the
+  // join materializes it, so the other scan is charged one block, like for the
+  // `Values` above. The small scan is charged its one row.
+  auto smallScan = ad_utility::makeExecutionTree<IndexScan>(
+      qec, Permutation::POS,
+      SparqlTripleSimple{V{"?s"}, iri("<p>"), iri("<o3>")});
+  ASSERT_EQ(smallScan->getSizeEstimate(), 1u);
+  Join scanAndSmallScan{qec, smallScan, scan, 0, 0};
+  EXPECT_EQ(scanAndSmallScan.getCostEstimate(),
+            scanAndSmallScan.getSizeEstimate() + 2 * (1 + rowsPerBlock));
+  auto children = scanAndSmallScan.getChildren();
+  auto chargedCosts = scanAndSmallScan.getCostEstimatesChargedForChildren();
+  ASSERT_EQ(chargedCosts.size(), 2u);
+  for (size_t i = 0; i < 2; ++i) {
+    bool isSmall = children.at(i)->getSizeEstimate() == 1;
+    EXPECT_EQ(chargedCosts.at(i), isSmall ? 1 : rowsPerBlock);
+  }
+
+  // Two scans that are both not small: no bound, both scans are charged their
+  // size.
+  auto scan2 = ad_utility::makeExecutionTree<IndexScan>(
+      qec, Permutation::PSO, SparqlTripleSimple{V{"?s"}, iri("<p>"), V{"?o2"}});
+  Join twoScans{qec, scan2, scan, 0, 0};
+  EXPECT_EQ(twoScans.getCostEstimate(), twoScans.getSizeEstimate() + 40);
+  EXPECT_THAT(twoScans.getCostEstimatesChargedForChildren(),
+              ::testing::ElementsAre(10, 10));
+
+  // A cached scan with `zero-cost-estimate-for-cached-subtree` keeps its zero
+  // cost, the bound does not raise it.
+  [[maybe_unused]] auto scanResult = makeScan()->getResult();
+  auto cleanupZero = setRuntimeParameterForTest<
+      &RuntimeParameters::zeroCostEstimateForCachedSubtree_>(true);
+  auto cachedScan = makeScan();
+  ASSERT_EQ(cachedScan->getCostEstimate(), 0u);
+  Join withCachedScan{qec, one, cachedScan, 0, 0};
+  EXPECT_EQ(withCachedScan.getCostEstimatesChargedForChildren().at(1), 0u);
+}
+
 // _____________________________________________________________________________
 INSTANTIATE_TEST_SUITE_P(JoinTestWithAndWithoutKeptJoinColumn,
                          JoinTestParametrized, ::testing::Values(true, false));
+
+// Tests for joins on more than one join column.
+namespace {
+auto V = ad_utility::testing::VocabId;
+
+using Tree = std::shared_ptr<QueryExecutionTree>;
+
+// Create a `Join` of `left` and `right` on all their common variables.
+Join joinOnCommonVariables(QueryExecutionContext* qec, Tree left, Tree right,
+                           bool allowSwappingChildren = true) {
+  auto joinColumns = QueryExecutionTree::getJoinColumns(*left, *right);
+  return Join{qec,  std::move(left),      std::move(right), joinColumns,
+              true, allowSwappingChildren};
+}
+
+// Join `left` and `right` on the `joinColumns` via `JoinImpl::join` and return
+// the result.
+IdTable computeJoin(
+    const IdTable& left, const IdTable& right,
+    const std::vector<std::array<ColumnIndex, 2>>& joinColumns) {
+  auto* qec = ad_utility::testing::getQec();
+  IdTable result(left.numColumns() + right.numColumns() - joinColumns.size(),
+                 makeAllocator());
+  // The `JoinImpl` is only needed for calling `join`, its children are
+  // irrelevant.
+  auto tree = idTableToExecutionTree(qec, left);
+  JoinImpl{qec, tree, tree, QueryExecutionTree::getJoinColumns(*tree, *tree)}
+      .join(left.asStaticView<0>(), right.asStaticView<0>(), joinColumns,
+            &result);
+  return result;
+}
+}  // namespace
+
+// Test the join on two columns, for inputs with a static and with a dynamic
+// number of columns.
+TEST(JoinTest, multiColumnJoin) {
+  using std::array;
+  using std::vector;
+
+  IdTable a = makeIdTableFromVector(
+      {{4, 1, 2}, {2, 1, 3}, {1, 1, 4}, {2, 2, 1}, {1, 3, 1}});
+  IdTable b =
+      makeIdTableFromVector({{3, 3, 1}, {1, 8, 1}, {4, 2, 2}, {1, 1, 3}});
+  vector<array<ColumnIndex, 2>> jcls;
+  jcls.push_back(array<ColumnIndex, 2>{{1, 2}});
+  jcls.push_back(array<ColumnIndex, 2>{{2, 1}});
+
+  // Join a and b on the column pairs 1,2 and 2,1 (entries from columns 1 of
+  // a have to equal those of column 2 of b and vice versa).
+  IdTable res = computeJoin(a, b, jcls);
+
+  auto expected = makeIdTableFromVector({{2, 1, 3, 3}, {1, 3, 1, 1}});
+  ASSERT_EQ(expected, res);
+
+  // Test the multi column join with variable sized data.
+  IdTable va(6, makeAllocator());
+  va.push_back({V(1), V(2), V(3), V(4), V(5), V(6)});
+  va.push_back({V(1), V(2), V(3), V(7), V(5), V(6)});
+  va.push_back({V(7), V(6), V(5), V(4), V(3), V(2)});
+
+  IdTable vb(3, makeAllocator());
+  vb.push_back({V(2), V(3), V(4)});
+  vb.push_back({V(2), V(3), V(5)});
+  vb.push_back({V(6), V(7), V(4)});
+
+  jcls.clear();
+  jcls.push_back({1, 0});
+  jcls.push_back({2, 1});
+
+  IdTable vres = computeJoin(va, vb, jcls);
+
+  ASSERT_EQ(4u, vres.size());
+  ASSERT_EQ(7u, vres.numColumns());
+
+  IdTable wantedRes(7, makeAllocator());
+  wantedRes.push_back({V(1), V(2), V(3), V(4), V(5), V(6), V(4)});
+  wantedRes.push_back({V(1), V(2), V(3), V(4), V(5), V(6), V(5)});
+  wantedRes.push_back({V(1), V(2), V(3), V(7), V(5), V(6), V(4)});
+  wantedRes.push_back({V(1), V(2), V(3), V(7), V(5), V(6), V(5)});
+
+  ASSERT_EQ(wantedRes[0], vres[0]);
+  ASSERT_EQ(wantedRes[1], vres[1]);
+  ASSERT_EQ(wantedRes[2], vres[2]);
+  ASSERT_EQ(wantedRes[3], vres[3]);
+}
+
+// Test the join with UNDEF values in the join columns. An UNDEF value matches
+// every value, and the join value of a result row is the one of the side that
+// is not UNDEF. Such inputs take the generic path of `JoinImpl::join` (see
+// `hasUndef` there), because the galloping join cannot handle UNDEF values.
+TEST(JoinTest, multiColumnJoinUndefInJoinColumns) {
+  constexpr auto U = Id::makeUndefined();
+  std::vector<std::array<ColumnIndex, 2>> jcls;
+  jcls.push_back(std::array<ColumnIndex, 2>{{0, 0}});
+  jcls.push_back(std::array<ColumnIndex, 2>{{1, 1}});
+  auto join = [&jcls](const IdTable& left, const IdTable& right) {
+    return computeJoin(left, right, jcls);
+  };
+
+  // UNDEF only in a join column of the right input.
+  {
+    auto left = makeIdTableFromVector({{1, 10}, {2, 20}});
+    auto right = makeIdTableFromVector({{U, 10, 100}, {2, 20, 200}});
+    auto expected = makeIdTableFromVector({{1, 10, 100}, {2, 20, 200}});
+    EXPECT_EQ(expected, join(left, right));
+  }
+  // UNDEF only in a join column of the left input.
+  {
+    auto left = makeIdTableFromVector({{U, 10}, {2, 20}});
+    auto right = makeIdTableFromVector({{1, 10, 100}, {2, 20, 200}});
+    auto expected = makeIdTableFromVector({{1, 10, 100}, {2, 20, 200}});
+    EXPECT_EQ(expected, join(left, right));
+  }
+  // UNDEF in a join column of both inputs.
+  {
+    auto left = makeIdTableFromVector({{U, 10}, {2, 20}});
+    auto right = makeIdTableFromVector({{1, 10, 100}, {2, U, 200}});
+    auto expected =
+        makeIdTableFromVector({{1, 10, 100}, {2, 10, 200}, {2, 20, 200}});
+    EXPECT_EQ(expected, join(left, right));
+  }
+}
+
+// Test the join on several columns when one of the inputs is empty.
+TEST(JoinTest, multiColumnJoinEmptyInput) {
+  std::vector<std::array<ColumnIndex, 2>> jcls{{0, 0}, {1, 1}};
+  IdTable empty(2, makeAllocator());
+  auto nonEmpty = makeIdTableFromVector({{1, 10, 100}, {2, 20, 200}});
+  EXPECT_EQ(computeJoin(empty, nonEmpty, jcls), IdTable(3, makeAllocator()));
+  EXPECT_EQ(computeJoin(nonEmpty, empty, jcls), IdTable(3, makeAllocator()));
+}
+
+// Test that a `Join` without join columns is rejected.
+TEST(JoinTest, joinWithoutJoinColumnsThrows) {
+  auto* qec = ad_utility::testing::getQec();
+  auto tree = idTableToExecutionTree(qec, makeIdTableFromVector({{1}}));
+  std::vector<std::array<ColumnIndex, 2>> noJoinColumns;
+  EXPECT_ANY_THROW(Join(qec, tree, tree, noJoinColumns));
+}
+
+// Test the join when one input is much smaller than the other, s.t. the
+// galloping join is used (see `GALLOP_THRESHOLD`), once with the smaller input
+// on the left and once with the smaller input on the right. Also test that an
+// UNDEF value in the smaller input still matches every value of the larger
+// input, and the join on three columns.
+TEST(JoinTest, multiColumnJoinGalloping) {
+  constexpr auto U = Id::makeUndefined();
+  std::vector<std::array<ColumnIndex, 2>> jcls{{0, 0}, {1, 1}};
+
+  // Each pair `(k, k + 1)` with `k` in `[0, 2500)` occurs twice in `large`.
+  VectorTable largeInput;
+  for (int64_t i = 0; i < 5000; ++i) {
+    largeInput.push_back({i / 2, i / 2 + 1, i});
+  }
+  auto large = makeIdTableFromVector(largeInput);
+  // The second row matches `large` only in the first join column, and the last
+  // row is larger than all rows of `large`.
+  auto small = makeIdTableFromVector(
+      {{3, 4, 10}, {500, 0, 12}, {500, 501, 11}, {2500, 2501, 13}});
+  ASSERT_GT(large.size() / small.size(), GALLOP_THRESHOLD);
+
+  // The smaller input on the left.
+  EXPECT_EQ(computeJoin(small, large, jcls),
+            makeIdTableFromVector({{3, 4, 10, 6},
+                                   {3, 4, 10, 7},
+                                   {500, 501, 11, 1000},
+                                   {500, 501, 11, 1001}}));
+  // The smaller input on the right.
+  EXPECT_EQ(computeJoin(large, small, jcls),
+            makeIdTableFromVector({{3, 4, 6, 10},
+                                   {3, 4, 7, 10},
+                                   {500, 501, 1000, 11},
+                                   {500, 501, 1001, 11}}));
+
+  // An UNDEF value in a join column of the smaller input must match every
+  // value of `large` (the galloping join cannot handle UNDEF values, so the
+  // generic join must be used despite the size ratio).
+  auto smallUndef = makeIdTableFromVector({{U, 2500, 14}, {3, 4, 10}});
+  EXPECT_EQ(computeJoin(smallUndef, large, jcls),
+            makeIdTableFromVector({{3, 4, 10, 6},
+                                   {3, 4, 10, 7},
+                                   {2499, 2500, 14, 4998},
+                                   {2499, 2500, 14, 4999}}));
+  EXPECT_EQ(computeJoin(large, smallUndef, jcls),
+            makeIdTableFromVector({{3, 4, 6, 10},
+                                   {3, 4, 7, 10},
+                                   {2499, 2500, 4998, 14},
+                                   {2499, 2500, 4999, 14}}));
+
+  // Three join columns, where the second row of the smaller input matches
+  // `large` in the first two join columns but not in the third.
+  std::vector<std::array<ColumnIndex, 2>> jcls3{{0, 0}, {1, 1}, {2, 2}};
+  auto small3 = makeIdTableFromVector(
+      {{3, 4, 6, 50}, {3, 4, 8, 51}, {500, 501, 1001, 52}});
+  EXPECT_EQ(computeJoin(small3, large, jcls3),
+            makeIdTableFromVector({{3, 4, 6, 50}, {500, 501, 1001, 52}}));
+  EXPECT_EQ(computeJoin(large, small3, jcls3),
+            makeIdTableFromVector({{3, 4, 6, 50}, {500, 501, 1001, 52}}));
+}
+
+// Test that the clone of a join on several columns is a deep copy with the
+// same descriptor (up to the order of the join variables).
+TEST(JoinTest, multiColumnJoinClone) {
+  auto* qec = ad_utility::testing::getQec();
+  IdTable a = makeIdTableFromVector({{4, 1, 2}});
+  Join join = joinOnCommonVariables(qec, idTableToExecutionTree(qec, a),
+                                    idTableToExecutionTree(qec, a));
+
+  auto clone = join.clone();
+  ASSERT_TRUE(clone);
+  EXPECT_THAT(join, IsDeepCopy(*clone));
+
+  std::string_view prefix = "Join on ";
+  EXPECT_THAT(join.getDescriptor(), ::testing::StartsWith(prefix));
+  EXPECT_THAT(clone->getDescriptor(), ::testing::StartsWith(prefix));
+  // Order of join columns is not deterministic.
+  auto getVars = [prefix](std::string_view string) {
+    string.remove_prefix(prefix.length());
+    std::vector<std::string> vars;
+    for (const auto& split : absl::StrSplit(string, ' ', absl::SkipEmpty())) {
+      vars.emplace_back(split);
+    }
+    ql::ranges::sort(vars);
+    return vars;
+  };
+  EXPECT_EQ(getVars(clone->getDescriptor()), getVars(join.getDescriptor()));
+}
+
+// Test `columnContainsOnlyKnowledgeGraphNodes` for a join on the two columns
+// `?a` and `?c`. A join column contains only nodes of the knowledge graph if
+// that holds for the respective column of at least one of the children.
+TEST(JoinTest, multiColumnJoinColumnContainsOnlyKnowledgeGraphNodes) {
+  using ad_utility::triple_component::Iri;
+  auto* qec = ad_utility::testing::getQec();
+  std::vector<std::optional<Variable>> variables{Variable{"?a"},
+                                                 Variable{"?c"}};
+
+  // Two inputs that are not from the knowledge graph, one without and one
+  // with UNDEF values.
+  auto values = ad_utility::makeExecutionTree<ValuesForTesting>(
+      qec, makeIdTableFromVector({{0, 1}}), variables);
+  auto valuesWithUndef = ad_utility::makeExecutionTree<ValuesForTesting>(
+      qec, makeIdTableFromVector({{Id::makeUndefined(), Id::makeUndefined()}}),
+      variables);
+
+  // An index scan, and the same index scan with possible UNDEF values.
+  auto scan = ad_utility::makeExecutionTree<IndexScan>(
+      qec, Permutation::PSO,
+      SparqlTripleSimple{Variable{"?a"}, Iri::fromIriref("<b>"),
+                         Variable{"?c"}});
+  auto optionalScan =
+      ad_utility::makeExecutionTree<NeutralOptional>(qec, scan->clone());
+
+  // Both join columns contain only nodes of the knowledge graph if and only
+  // if one of the children is the index scan without UNDEF values.
+  std::vector<Tree> trees{values, valuesWithUndef, scan, optionalScan};
+  for (const Tree& left : trees) {
+    for (const Tree& right : trees) {
+      Join join = joinOnCommonVariables(qec, left, right, false);
+      ASSERT_EQ(join.getJoinColumns().size(), 2);
+      bool expected = left == scan || right == scan;
+      EXPECT_EQ(join.columnContainsOnlyKnowledgeGraphNodes(Variable{"?a"}),
+                expected);
+      EXPECT_EQ(join.columnContainsOnlyKnowledgeGraphNodes(Variable{"?c"}),
+                expected);
+      EXPECT_THROW(
+          join.columnContainsOnlyKnowledgeGraphNodes(Variable{"?notExisting"}),
+          ad_utility::Exception);
+    }
+  }
+}
+
+// Test that `makeTreeWithStrippedColumns` strips the subtrees to the requested
+// variables plus the variables that the left and right subtree have in common
+// and adds a `StripColumns` for the join variables that the parent did not
+// request.
+TEST(JoinTest, multiColumnJoinMakeTreeWithStrippedColumns) {
+  using ::column_stripping_test_helpers::isStrippedColumns;
+  using ::testing::Key;
+  using ::testing::UnorderedElementsAre;
+  using V = Variable;
+  auto qec = ad_utility::testing::getQec();
+  auto makeValuesForTesting = [qec](const VectorTable& content,
+                                    std::vector<std::optional<V>> variables) {
+    return ad_utility::makeExecutionTree<ValuesForTesting>(
+        qec, makeIdTableFromVector(content, &Id::makeFromInt), variables);
+  };
+  // The left subtree with the variables `?a`, `?b` and `?c`.
+  auto leftSubtree =
+      makeValuesForTesting({{1, 2, 3}, {1, 2, 5}, {10, 20, 3}, {1, 6, 3}},
+                           {V{"?a"}, V{"?b"}, V{"?c"}});
+  // The right subtree with the variables `?d`, `?a` and `?b`.
+  auto rightSubtree =
+      makeValuesForTesting({{4, 1, 2}, {5, 10, 20}, {4, 4, 5}, {4, 6, 5}},
+                           {V{"?d"}, V{"?a"}, V{"?b"}});
+  // A right subtree whose join values match no row of `leftSubtree`.
+  auto alternativeSubtree =
+      makeValuesForTesting({{4, 8, 2}, {5, 11, 20}, {4, 4, 5}, {4, 6, 5}},
+                           {V{"?d"}, V{"?a"}, V{"?b"}});
+  auto strip = [&](std::set<V> requestedVariables,
+                   std::shared_ptr<QueryExecutionTree> rSubtree) {
+    Join join = joinOnCommonVariables(qec, leftSubtree, rSubtree);
+    // `makeTreeWithStrippedColumns` is only public in the base class.
+    const Operation& operation = join;
+    auto tree = operation.makeTreeWithStrippedColumns(requestedVariables);
+    AD_CONTRACT_CHECK(tree.has_value() && tree.value() != nullptr);
+    return std::move(tree).value();
+  };
+
+  // `?a`, `?b` and `?c` requested: `?d` is stripped.
+  {
+    auto tree = strip({V{"?a"}, V{"?b"}, V{"?c"}}, rightSubtree);
+    EXPECT_THAT(tree.get(),
+                isStrippedColumns<Join>({V{"?a"}, V{"?b"}, V{"?c"}},
+                                        matchesIdTableFromVector(
+                                            {{1, 2, 3}, {1, 2, 5}, {10, 20, 3}},
+                                            &Id::makeFromInt)));
+  }
+
+  // `?a`, `?b`, `?c` and `?d` requested: nothing is stripped.
+  {
+    auto tree = strip({V{"?a"}, V{"?b"}, V{"?c"}, V{"?d"}}, rightSubtree);
+    EXPECT_THAT(tree.get(),
+                isStrippedColumns<Join>(
+                    {V{"?a"}, V{"?b"}, V{"?c"}, V{"?d"}},
+                    matchesIdTableFromVector(
+                        {{1, 2, 3, 4}, {1, 2, 5, 4}, {10, 20, 3, 5}},
+                        &Id::makeFromInt)));
+  }
+
+  // A requested variable that neither subtree has is ignored.
+  {
+    auto tree =
+        strip({V{"?a"}, V{"?b"}, V{"?d"}, V{"?notIncluded"}}, rightSubtree);
+    EXPECT_THAT(tree->getVariableColumns(),
+                UnorderedElementsAre(Key(V{"?a"}), Key(V{"?b"}), Key(V{"?d"})));
+  }
+
+  // `?a` and `?c` requested: the `Join` keeps `?a`, `?b` and `?c`,
+  // a `StripColumns` on top removes `?b`.
+  {
+    auto tree = strip({V{"?a"}, V{"?c"}}, rightSubtree);
+    EXPECT_THAT(tree.get(),
+                isStrippedColumns<StripColumns>(
+                    {V{"?a"}, V{"?c"}},
+                    matchesIdTableFromVector({{1, 3}, {1, 5}, {10, 3}},
+                                             &Id::makeFromInt)));
+
+    EXPECT_THAT(tree->getRootOperation()->getChildren().at(0),
+                isStrippedColumns<Join>({V{"?a"}, V{"?b"}, V{"?c"}},
+                                        matchesIdTableFromVector(
+                                            {{1, 2, 3}, {1, 2, 5}, {10, 20, 3}},
+                                            &Id::makeFromInt)));
+  }
+
+  // `?a`, `?b` and `?c` requested, but no rows match: empty result is
+  // returned.
+  {
+    auto tree = strip({V{"?a"}, V{"?b"}, V{"?c"}}, alternativeSubtree);
+    EXPECT_THAT(tree.get(),
+                isStrippedColumns<Join>({V{"?a"}, V{"?b"}, V{"?c"}},
+                                        matchesIdTableFromVector({})));
+  }
+}
