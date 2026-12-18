@@ -2164,15 +2164,16 @@ PossiblyExternalizedTripleComponent IndexImpl::prepareTripleComponent(
                      (component.isId() &&
                       component.getId().getDatatype() == Datatype::EncodedVal);
   if (position == 0) {
+    // The message is a callable, so that it is only built if the check fails.
     AD_CORRECTNESS_CHECK(isIri || component.isBlankNode(),
                          "The subject of a triple must be an IRI or a blank "
                          "node, but is ",
-                         component.toString());
+                         [&component] { return component.toString(); });
   } else if (position == 1) {
     AD_CORRECTNESS_CHECK(isIri,
                          "The predicate of a triple must be an IRI, "
                          "but is ",
-                         component.toString());
+                         [&component] { return component.toString(); });
   }
   if (auto id = toValueIdIfNotString(component, &encodedIriManager())) {
     return {TripleComponent{*id}, false};
