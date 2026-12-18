@@ -17,7 +17,8 @@ qlever_target_link_libraries(localVocab qlever_util rdfTypes)
 
 add_library(index
         Index.cpp IndexFormatVersion.cpp IndexImpl.cpp IndexImpl.Text.cpp
-        PermutationPairSorter.cpp
+        IndexPermutationWriter.cpp PermutationPairSorter.cpp
+        PermutationsBuilder.cpp
         IndexMetaData.cpp MetaDataHandler.cpp
         LocatedTriples.cpp Permutation.cpp TextMetaData.cpp
         DocsDB.cpp FTSAlgorithms.cpp

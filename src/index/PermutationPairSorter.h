@@ -27,7 +27,7 @@
 // The external sorter from which a pair of permutations is written during the
 // index build, with its sort order and its number of columns erased, such that
 // the order in which the pairs are written can be chosen at runtime (see
-// `IndexImpl::permutationPairsToBuild`).
+// `PermutationsBuilder::permutationPairsToBuild`).
 //
 // NOTE: Every function of this interface handles complete blocks or even the
 // complete sorted output, so the costs of the virtual calls are negligible.
