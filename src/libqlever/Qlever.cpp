@@ -13,7 +13,6 @@
 #include <boost/optional.hpp>
 #include <functional>
 #include <memory>
-#include <range/v3/range/conversion.hpp>
 #include <stdexcept>
 #include <string_view>
 
@@ -34,6 +33,7 @@
 #include "libqlever/blobDiff/TurtleDelta.h"
 #include "parser/SparqlParser.h"
 #include "util/Exception.h"
+#include "util/ExceptionHandling.h"
 #include "util/FairShareExecutor.h"
 #include "util/File.h"
 #include "util/FilesystemHelpers.h"
@@ -51,27 +51,24 @@ namespace {
 std::optional<std::vector<Permutation::Enum>> getPermutationsFromConfig(
     const CommonConfig& config) {
   if (config.onlyPsoAndPos_) {
-    AD_LOG_WARN << "The option to only use the PSO and POS permutations "
-                   "(`--only-pso-and-pos-permutations`) is deprecated, use "
-                   "`--permutations PSO POS` instead"
-                << std::endl;
     if (!config.permutations_.empty()) {
       throw std::runtime_error{
           "The option to only use the PSO and POS permutations must not be "
           "combined with an explicit list of permutations"};
     }
-    return std::vector<Permutation::Enum>{Permutation::PSO, Permutation::POS};
+    return ::ranges::to_vector(Permutation::PSO_AND_POS);
   }
   if (config.permutations_.empty()) {
     return std::nullopt;
   }
-  std::vector<Permutation::Enum> result;
-  for (const auto& name : config.permutations_) {
-    auto permutation = Permutation::fromString(name);
-    if (!ad_utility::contains(result, permutation)) {
-      result.push_back(permutation);
-    }
-  }
+  auto result = ::ranges::to_vector(
+      config.permutations_ | ql::views::transform([](const std::string& name) {
+        return Permutation::fromString(name);
+      }));
+  // The order and duplicates are irrelevant, so normalize them.
+  ql::ranges::sort(result);
+  result.erase(std::unique(result.begin(), result.end()), result.end());
+  Permutation::checkContainsPsoAndPos(result);
   return result;
 }
 }  // namespace
@@ -91,14 +88,29 @@ Qlever::Qlever(const EngineConfig& config, bool skipLoading,
 // _____________________________________________________________________________
 Qlever::Qlever(const EngineConfig& config, bool skipLoading,
                qlever::Executor executor, size_t executorNumThreads)
-    : Qlever(config, skipLoading,
-             qlever::makeAllocatorWithLimit<Id>(
-                 config.memoryLimit_.value_or(DEFAULT_MEM_FOR_QUERIES),
-                 [this](ad_utility::MemorySize numMemoryToAllocate) {
-                   cache_.makeRoomAsMuchAsPossible(MAKE_ROOM_SLACK_FACTOR *
-                                                   numMemoryToAllocate);
-                 }),
-             std::move(executor), executorNumThreads) {
+    : Qlever(config, skipLoading, std::make_shared<CacheForMemoryHook>(nullptr),
+             std::move(executor), executorNumThreads) {}
+
+// _____________________________________________________________________________
+Qlever::Qlever(const EngineConfig& config, bool skipLoading,
+               std::shared_ptr<CacheForMemoryHook> cacheForMemoryHook,
+               qlever::Executor executor, size_t executorNumThreads)
+    : Qlever(
+          config, skipLoading,
+          qlever::makeAllocatorWithLimit<Id>(
+              config.memoryLimit_.value_or(DEFAULT_MEM_FOR_QUERIES),
+              [cacheForMemoryHook](ad_utility::MemorySize numMemoryToAllocate) {
+                auto cache = cacheForMemoryHook->rlock();
+                if (*cache != nullptr) {
+                  (*cache)->makeRoomAsMuchAsPossible(MAKE_ROOM_SLACK_FACTOR *
+                                                     numMemoryToAllocate);
+                }
+              }),
+          std::move(executor), executorNumThreads) {
+  // From now on, allocations that would exceed the memory limit first evict
+  // results from the `cache_`. The destructor ends this again.
+  *cacheForMemoryHook->wlock() = &cache_;
+  cacheForMemoryHook_ = std::move(cacheForMemoryHook);
   // Mirror the configured memory limit in the runtime parameter
   // `memory-for-queries`, and apply later changes of the parameter to the
   // allocator as the difference to the current limit. Registering triggers
@@ -198,7 +210,11 @@ Qlever::Qlever(const EngineConfig& config, bool skipLoading,
     loadedFromBlob_ = true;
   } else {
     index.usePatterns() = enablePatternTrick_;
-    index.permutationsToBuildOrLoad() = getPermutationsFromConfig(config);
+    // Without any permutations, the options that select them are ignored
+    // (see `CommonConfig::permutations_`).
+    if (!config.doNotLoadPermutations_) {
+      index.permutationsToBuildOrLoad() = getPermutationsFromConfig(config);
+    }
     index.doNotLoadPermutations() = config.doNotLoadPermutations_;
     index.createFromOnDiskIndex(config.baseName_, config.persistUpdates_);
     if (config.loadTextIndex_) {
@@ -235,12 +251,25 @@ Qlever::Qlever(const EngineConfig& config, bool skipLoading,
 
 // _____________________________________________________________________________
 Qlever::~Qlever() {
-  auto runtimeParameters = globalRuntimeParameters.wlock();
-  runtimeParameters->cacheMaxNumEntries_.clearOnUpdateAction();
-  runtimeParameters->cacheMaxSize_.clearOnUpdateAction();
-  runtimeParameters->cacheMaxSizeSingleEntry_.clearOnUpdateAction();
-  runtimeParameters->memoryForQueries_.clearOnUpdateAction();
-  runtimeParameters->backgroundThreadSharePercent_.clearOnUpdateAction();
+  // Acquiring the locks might throw in theory, but never does in practice.
+  ad_utility::terminateIfThrows(
+      [this]() {
+        // The memory limit (and thus the hook that evicts from the `cache_`)
+        // may outlive this instance, e.g. in the containers of a `ParsedQuery`
+        // from `parseQuery`. Wait until a concurrent call of the hook has
+        // finished.
+        if (cacheForMemoryHook_ != nullptr) {
+          *cacheForMemoryHook_->wlock() = nullptr;
+        }
+        auto runtimeParameters = globalRuntimeParameters.wlock();
+        runtimeParameters->cacheMaxNumEntries_.clearOnUpdateAction();
+        runtimeParameters->cacheMaxSize_.clearOnUpdateAction();
+        runtimeParameters->cacheMaxSizeSingleEntry_.clearOnUpdateAction();
+        runtimeParameters->memoryForQueries_.clearOnUpdateAction();
+        runtimeParameters->backgroundThreadSharePercent_.clearOnUpdateAction();
+      },
+      "The destructor of `Qlever` failed to detach the instance from the "
+      "memory limit and the runtime parameters.");
 }
 
 // _____________________________________________________________________________
@@ -294,6 +323,8 @@ void Qlever::buildIndex(IndexBuilderConfig config) {
       config.hasWordRestrictPredicates_);
   index.getImpl().setVocabularyTypeForIndexBuilding(config.vocabType_);
   index.getImpl().setGeoPointEncodingForIndexBuilding(config.geoPointEncoding_);
+  index.getImpl().setBuildGeometryStoreForIndexBuilding(
+      config.buildGeometryStore_);
   index.getImpl().setPrefixesForEncodedValues(config.prefixesForIdEncodedIris_,
                                               config.patternsForIdEncodedIris_);
   index.getImpl().setBlankNodeIriRegexes(
@@ -543,8 +574,12 @@ ParsedQueryAndContext Qlever::parseQuery(
       indexAndViewsSnapshot(), executor_, std::move(updateCallback),
       pinSubtrees, pinResult, disableCaching_, std::move(handle));
 
+  // Parse with the owning allocator, so that the `ParsedQuery` keeps the memory
+  // limit of this instance alive. This is required because the `ParsedQuery`
+  // may outlive this instance, see the note on reusing a parsed query in
+  // `Qlever.h`.
   auto parsedQuery = SparqlParser::parseQuery(
-      &qecPtr->getIndex().getImpl().encodedIriManager(), allocator(),
+      qecPtr->getIndex().getImpl().sharedEncodedIriManager(), owningAllocator_,
       std::move(query), datasetClauses);
 
   return ParsedQueryAndContext{std::move(parsedQuery), std::move(qecPtr)};
@@ -557,6 +592,19 @@ ParsedQueryAndContext Qlever::bindParsedQuery(
   auto qecPtr = createQueryExecutionContext(
       indexAndViewsSnapshot(), executor_, std::move(updateCallback),
       pinSubtrees, pinResult, disableCaching_, std::move(handle));
+  // The query may contain IRIs that were encoded directly into an `Id` when it
+  // was parsed, which are only valid for an index that encodes the same IRIs.
+  const auto& encodedIriManager = parsedQuery.encodedIriManager_;
+  AD_CONTRACT_CHECK(encodedIriManager != nullptr,
+                    "The `ParsedQuery` doesn't know the `EncodedIriManager` "
+                    "it was parsed with, so it can't be bound to this "
+                    "instance. Please use the `SparqlParser` or `parseQuery`.");
+  AD_CONTRACT_CHECK(
+      *encodedIriManager == qecPtr->getIndex().getImpl().encodedIriManager(),
+      "The `ParsedQuery` was parsed for an index that encodes different "
+      "IRIs directly in an `Id` than the index of this instance (see "
+      "`IndexBuilderConfig::prefixesForIdEncodedIris_`), so it can't be "
+      "bound to this instance.");
   return ParsedQueryAndContext{std::move(parsedQuery), std::move(qecPtr)};
 }
 

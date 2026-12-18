@@ -152,10 +152,13 @@ int main(int argc, char** argv) {
       "and POS permutations. This makes queries with predicate variables "
       "very slow.");
   add("permutations", po::value(&config.permutations_)->multitoken(),
-      "Only load those of the given permutations that the index has, e.g. "
-      "`SPO OSP` (see `IndexBuilderMain` for the syntax). The PSO and POS "
-      "permutations are always loaded. By default, all permutations of the "
-      "index are loaded.");
+      "Only load the given permutations, e.g. `PSO POS SPO OSP` "
+      "(case-insensitive). The list must contain PSO and POS, and the index "
+      "must have all the permutations in the list. By default, all "
+      "permutations of the index are loaded. Queries for which none of the "
+      "loaded permutations is a good fit are evaluated with a full scan and a "
+      "filter and can be very slow. A rebuild of the index only writes the "
+      "loaded permutations, so the rebuilt index no longer has the others.");
   add("default-query-timeout,s",
       optionFactory
           .getProgramOption<&RuntimeParameters::defaultQueryTimeout_>(),

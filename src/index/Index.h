@@ -241,7 +241,6 @@ class Index {
   std::optional<NumNormalAndInternal> numDistinctObjects() const;
   NumNormalAndInternal numDistinctPredicates() const;
 
-  // Return true iff all six permutations are loaded.
   bool hasAllPermutations() const;
 
   // Return true iff the `permutation` is loaded.

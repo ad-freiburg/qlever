@@ -304,13 +304,14 @@ int main(int argc, char** argv) {
       po::bool_switch(&config.onlyPsoAndPos_),
       "Deprecated, use `--permutations PSO POS` instead. Only build the PSO "
       "and POS permutations. This is faster, but then queries with predicate "
-      "variables are very slow");
+      "variables are very slow.");
   add("permutations", po::value(&config.permutations_)->multitoken(),
-      "The permutations to build, e.g. `SPO OSP`. The PSO and POS "
-      "permutations are always built. By default, all six permutations are "
-      "built. Queries for which none of the built "
-      "permutations is a good fit are evaluated with a full scan and a filter "
-      "and can be very slow.");
+      "Only build the given permutations, e.g. `PSO POS SPO OSP` "
+      "(case-insensitive). The list must contain PSO and POS. By default, all "
+      "six permutations are built. Without all six permutations, the patterns "
+      "can't be built (see `--no-patterns`). Queries for which none of the "
+      "built permutations is a good fit are evaluated with a full scan and a "
+      "filter and can be very slow.");
   add("add-has-word-triples", po::bool_switch(&config.addHasWordTriples_),
       "Add `ql:has-word` triples for each word in each literal. This enables "
       "keyword search in literals via `?literal ql:has-word \"word\"`.");
@@ -344,6 +345,18 @@ int main(int argc, char** argv) {
       "you need to be compatible with software that decodes the IDs of an "
       "index. With it, a spatial prefilter on points can only restrict the "
       "latitude.");
+
+  add("build-geometry-store",
+      po::value(&config.buildGeometryStore_)
+          ->default_value(config.buildGeometryStore_,
+                          config.buildGeometryStore_ ? "true" : "false")
+          ->implicit_value(true, "true"),
+      "Whether to parse the WKT literals into a persistent geometry store "
+      "during the index build (`true` or `false`, `true` if no value is "
+      "given), such that spatial joins "
+      "with `libspatialjoin` do not have to parse them again. Only has an "
+      "effect with a vocabulary type that splits off the geometries "
+      "(`on-disk-compressed-geo-split`).");
 
   add("encode-as-id",
       po::value(&config.prefixesForIdEncodedIris_)->composing()->multitoken(),

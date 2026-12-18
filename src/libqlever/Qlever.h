@@ -87,20 +87,30 @@ struct CommonConfig {
   // } GROUP BY ?p
   bool noPatterns_ = false;
 
-  // Deprecated, equivalent to `permutations_ = {"PSO", "POS"}`.
-  // Option to build (or load) only the PSO and POS permutations of the
-  // triples. These two permutations are sufficient to efficiently answer
-  // queries, where the predicate is fixed in all triple patterns. Other
-  // queries are answered with a full scan and a filter (see
-  // `permutations_`).
+  // Option to build only the PSO and POS permutations of the triples. These
+  // two permutations are sufficient to efficiently answer queries, where the
+  // predicate is fixed in all triple patterns. Other triple patterns are
+  // answered with a scan and a filter (see
+  // `QueryPlanner::seedWithoutSuitablePermutation`).
   bool onlyPsoAndPos_ = false;
 
-  // The permutations to build (for an index build) or to load (when an index
-  // is loaded), by name (e.g. "SPO" or "PSO", see `Permutation::fromString`).
-  // The PSO and POS permutations are always built and loaded. If empty, all
-  // six permutations are built, and
-  // all permutations that the index has are loaded. Must not be combined with
-  // `onlyPsoAndPos_`.
+  // The permutations to load (when an index is loaded) or to build (for an
+  // index build), by name (e.g. "SPO" or "PSO", see `Permutation::fromString`).
+  // If not empty, the list must contain PSO and POS, and it must not be
+  // combined with `onlyPsoAndPos_`.
+  //
+  // Load: The index must have all the permutations in the list. If the list is
+  // empty, all permutations of the index are loaded. A rebuild of the index
+  // only writes the loaded permutations, so the rebuilt index no longer has
+  // the others.
+  //
+  // Build: Exactly the permutations in the list are built (all six if the list
+  // is empty). The patterns (see `noPatterns_`) require all six permutations.
+  //
+  // NOTE: This option and `onlyPsoAndPos_` are ignored (and not validated) if
+  // no permutations are loaded, that is, with
+  // `EngineConfig::doNotLoadPermutations_` or
+  // `EngineConfig::compressedBlobFilename_`.
   std::vector<std::string> permutations_;
 
   // Option to add `ql:has-word` triples for each word in each literal. For
@@ -166,6 +176,11 @@ struct IndexBuilderConfig : CommonConfig {
   // `ad_utility::GeoPointEncoding`. The encoding `LatMajor` is deprecated.
   ad_utility::GeoPointEncoding geoPointEncoding_{
       ad_utility::GeoPointEncoding::ZOrder};
+
+  // If set to true, the WKT literals are parsed into a persistent geometry
+  // store at index build, such that spatial joins do not have to parse them
+  // again (only with a geo split vocabulary, see `GeoVocabulary`).
+  bool buildGeometryStore_ = false;
 
   // If set to true, then certain temporary files which are created while
   // building the index are not deleted. This can be useful for debugging.
@@ -382,6 +397,17 @@ class Qlever : public ad_utility::NoCopyNoMove {
   // that it is destroyed last, after all the members that hold copies of
   // `allocator_` or memory allocated by it (e.g. the results in `cache_`).
   qlever::Allocator<Id> owningAllocator_;
+  using CacheForMemoryHook =
+      ad_utility::Synchronized<QueryResultCache*, std::shared_mutex>;
+  // A pointer to the `cache_` of this instance, from which the hook of the
+  // memory limit of `owningAllocator_` evicts results when the limit would be
+  // exceeded. The destructor sets the pointer to `nullptr`. The member itself
+  // is `nullptr` if this instance uses a caller-provided allocator.
+  //
+  // NOTE: The memory limit is shared with the `ParsedQuery`s from `parseQuery`,
+  // which may outlive this instance, so the hook must not refer to this
+  // instance directly.
+  std::shared_ptr<CacheForMemoryHook> cacheForMemoryHook_;
   // The cache is threadsafe, so making it `mutable` is reasonably safe.
   mutable QueryResultCache cache_;
   // A non-owning copy of `owningAllocator_`, which is passed to the query
@@ -470,8 +496,18 @@ class Qlever : public ad_utility::NoCopyNoMove {
   Qlever(const EngineConfig& config, bool skipLoading, Allocator<Id> allocator,
          qlever::Executor executor, size_t executorNumThreads);
 
+ private:
+  // The implementation of the constructor with an `executor` above. The memory
+  // limit from the `config` evicts results from the `cache_` via the
+  // `cacheForMemoryHook` (see `cacheForMemoryHook_`).
+  Qlever(const EngineConfig& config, bool skipLoading,
+         std::shared_ptr<CacheForMemoryHook> cacheForMemoryHook,
+         qlever::Executor executor, size_t executorNumThreads);
+
+ public:
   // Remove the actions that the constructors registered on the global runtime
-  // parameters, as they refer to this instance.
+  // parameters, as they refer to this instance, and detach the memory limit
+  // from the `cache_` (see `cacheForMemoryHook_`).
   //
   // NOTE: The parameters are global, so only the most recently constructed
   // instance is bound to them, and destroying any instance unbinds all of
@@ -535,9 +571,13 @@ class Qlever : public ad_utility::NoCopyNoMove {
   // *different* context, as long as that context has an equivalent
   // `EncodedIriManager` (see `bindParsedQuery`). This is in particular the case
   // for several `Qlever` instances whose indexes were built with the same
-  // `IndexBuilderConfig::prefixesForIdEncodedIris_`. If the
-  // `EncodedIriManager`s differ, the affected IRIs are silently misinterpreted,
-  // so this has to be ensured by the caller.
+  // `IndexBuilderConfig::prefixesForIdEncodedIris_`; `bindParsedQuery` checks
+  // this.
+  //
+  // The `ParsedQuery` may outlive the instance that parsed it, so it can e.g.
+  // be stored and reused after that instance was destroyed (the containers of
+  // the `ParsedQuery` keep the memory limit of that instance alive, which no
+  // longer evicts from the cache of that instance once it is destroyed).
   //
   // The planning and the execution of the query can be cancelled via `handle`,
   // which is stored in the `QueryExecutionContext`.
@@ -554,7 +594,8 @@ class Qlever : public ad_utility::NoCopyNoMove {
   //
   // PRECONDITION: `parsedQuery` must have been parsed with a context whose
   // `EncodedIriManager` is equivalent to this instance's; see the note on
-  // reusing a parsed query in `parseQuery` above. This is not checked.
+  // reusing a parsed query in `parseQuery` above. Throw an exception if it
+  // isn't (see `ParsedQuery::encodedIriManager_`).
   //
   // For the semantics of `handle`, see `parseQuery` above.
   ParsedQueryAndContext bindParsedQuery(

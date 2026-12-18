@@ -39,8 +39,10 @@ TEST(Permutation, fileNames) {
 // Test the conversions between the permutations and their names.
 TEST(Permutation, namesAndKeyOrders) {
   using P = Permutation;
-  // All permutations have distinct names, and `fromString` is the inverse of
-  // `toString`.
+
+  // All permutations have distinct names, `fromString` is the inverse of
+  // `toString`, is case-insensitive, and accepts a trailing `G`. The name
+  // lists the columns in the order of the key order.
   ad_utility::HashSet<std::string> names;
   for (auto permutation : P::ALL) {
     auto name = std::string{P::toString(permutation)};
@@ -48,22 +50,64 @@ TEST(Permutation, namesAndKeyOrders) {
     EXPECT_EQ(P::fromString(name), permutation);
     EXPECT_EQ(P::fromString(ad_utility::utf8ToLower(name)), permutation);
     EXPECT_EQ(P::fromString(absl::StrCat(name, "G")), permutation);
-    // The name lists the columns in the order of the key order.
     auto keys = P::toKeyOrder(permutation).keys();
     for (size_t i = 0; i < name.size(); ++i) {
       EXPECT_EQ(name.at(i), "SPOG"[keys.at(i)]);
     }
   }
   EXPECT_EQ(names.size(), 6);
-
-  EXPECT_EQ(P::fromString("PSOG"), P::PSO);
   EXPECT_EQ(P::fromString("ospg"), P::OSP);
+
+  // All other names are rejected, in particular those with the graph not as
+  // the last column, and non-ASCII letters with an ASCII uppercase form (the
+  // uppercase form of "ſ" is "S"). The message lists the valid names.
   for (std::string_view invalid :
-       {"", "SP", "SPOO", "SPOGG", "XPO", "GSP", "GSPO"}) {
+       {"", "SP", "SPOO", "SPOGG", "XPO", "GSP", "GSPO", "ſPO"}) {
     AD_EXPECT_THROW_WITH_MESSAGE(
         P::fromString(invalid),
-        ::testing::HasSubstr("is not the name of a permutation"));
+        ::testing::HasSubstr("is not the name of a permutation. Valid names "
+                             "are PSO, POS, SPO, SOP, OPS, OSP "));
   }
+}
+
+// Test the helpers for sets of permutations.
+TEST(Permutation, setsOfPermutations) {
+  using P = Permutation;
+  using V = std::vector<P::Enum>;
+
+  // `toStrings` keeps the order of its input.
+  EXPECT_THAT(P::toStrings(V{P::SPO, P::PSO}),
+              ::testing::ElementsAre("SPO", "PSO"));
+  EXPECT_TRUE(P::toStrings(V{}).empty());
+
+  // PSO and POS must both be contained, in any order and possibly next to
+  // other permutations. The exception lists the given permutations.
+  EXPECT_TRUE(P::containsPsoAndPos(V{P::OSP, P::POS, P::PSO}));
+  EXPECT_FALSE(P::containsPsoAndPos(V{P::OSP, P::POS}));
+  EXPECT_FALSE(P::containsPsoAndPos(V{}));
+  EXPECT_NO_THROW(P::checkContainsPsoAndPos(V{P::POS, P::PSO}));
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      P::checkContainsPsoAndPos(V{P::PSO, P::SPO}),
+      ::testing::HasSubstr("are always required, but the given permutations "
+                           "are: PSO, SPO"));
+
+  // `isSameSet` ignores the order and duplicates, and is false for a proper
+  // subset and for a proper superset.
+  EXPECT_TRUE(P::isSameSet(V{P::POS, P::PSO, P::POS}, P::PSO_AND_POS));
+  EXPECT_FALSE(P::isSameSet(V{P::POS}, P::PSO_AND_POS));
+  EXPECT_FALSE(P::isSameSet(V{P::POS, P::PSO, P::SPO}, P::PSO_AND_POS));
+  EXPECT_TRUE(P::isSameSet(V(P::ALL), P::PERMUTATIONS_WITHOUT_GRAPH));
+
+  // The twin pairs cover each permutation exactly once, and twins have the
+  // same first column.
+  V fromPairs;
+  for (auto [a, b] : P::TWIN_PAIRS) {
+    fromPairs.push_back(a);
+    fromPairs.push_back(b);
+    EXPECT_EQ(P::toKeyOrder(a).keys().at(0), P::toKeyOrder(b).keys().at(0));
+  }
+  EXPECT_EQ(fromPairs.size(), 6);
+  EXPECT_TRUE(P::isSameSet(fromPairs, P::PERMUTATIONS_WITHOUT_GRAPH));
 }
 
 // _____________________________________________________________________________

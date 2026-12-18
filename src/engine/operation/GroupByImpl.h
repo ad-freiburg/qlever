@@ -619,20 +619,14 @@ class GroupByImpl : public Operation {
   // Check if the following is true: the `tree` represents a three variable
   // triple, that contains both `variableByWhichToSort` and
   // `variableThatMustBeContained`. (They might be the same). If this check
-  // fails, an empty optional is returned. Else the permutation corresponding
-  // to `variableByWhichToSort` is returned, for example `SPO` if the
-  // `variableByWhichToSort` is the subject of the triple.
+  // fails, an empty optional is returned. Else the first loaded permutation
+  // that starts with `variableByWhichToSort` is returned, for example `SPO` (or
+  // `SOP` if `SPO` is not loaded) if the `variableByWhichToSort` is the subject
+  // of the triple. If no such permutation is loaded (for example for the
+  // subject with only `PSO` and `POS`), an empty optional is returned.
   boost::optional<const Permutation&> getPermutationForThreeVariableTriple(
       const QueryExecutionTree& tree, const Variable& variableByWhichToSort,
       const Variable& variableThatMustBeContained) const;
-
-  // Fallback for `getPermutationForThreeVariableTriple` if no permutation that
-  // starts with the `variable` is loaded: if the `tree` is a (possibly sorted)
-  // scan of a normal permutation with three variables, no graph filter, and no
-  // LIMIT or OFFSET, and the `variable` is its subject (object), return the PSO
-  // (POS) permutation, the second column of which is the `variable`.
-  boost::optional<const Permutation&> getCol1PermutationForThreeVariableTriple(
-      const QueryExecutionTree& tree, const Variable& variable) const;
 
   // If this GROUP BY has exactly one alias, and that alias is a non-distinct
   // count of a single variable, return that variable. Else return
