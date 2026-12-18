@@ -856,10 +856,17 @@ TEST(CompressedBlockMetadata, numBytes) {
       std::vector<CompressedBlockMetadata::OffsetAndCompressedSize>{{17, 42},
                                                                     {3, 4}};
   block.graphInfo_ = std::vector<Id>{g, g, g};
+  block.graphInfo_->shrink_to_fit();
   EXPECT_EQ(block.numBytes(),
             sizeof(CompressedBlockMetadata) +
                 2 * sizeof(CompressedBlockMetadata::OffsetAndCompressedSize) +
                 3 * sizeof(Id));
+  // The unused capacity is included.
+  block.graphInfo_->reserve(10);
+  EXPECT_EQ(block.numBytes(),
+            sizeof(CompressedBlockMetadata) +
+                2 * sizeof(CompressedBlockMetadata::OffsetAndCompressedSize) +
+                10 * sizeof(Id));
 }
 
 // _____________________________________________________________________________

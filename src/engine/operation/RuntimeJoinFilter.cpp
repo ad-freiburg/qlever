@@ -27,7 +27,7 @@ RuntimeJoinFilter::RuntimeJoinFilter(
       metaBlocks_{std::move(metaBlocks)},
       numBlocksAll_{metaBlocks_.sizeBlockMetadata_},
       blocksMatchingOtherScan_{
-          ad_utility::AllocatorWithLimit<CompressedBlockMetadata>{allocator}},
+          qlm::Allocator<CompressedBlockMetadata>{allocator}},
       filterJoinSide_{filterJoinSide},
       maxBytesBuffered_{
           getRuntimeParameter<
@@ -37,10 +37,14 @@ RuntimeJoinFilter::RuntimeJoinFilter(
   if (!blocksOfOtherScan.has_value()) {
     return;
   }
-  // The blocks are stored in this filter, `metaBlocks_` only refers to them.
+  // `getBlocksForJoin` returns copies of the matching blocks. They are moved
+  // to `blocksMatchingOtherScan_`, so that they count against the memory limit
+  // of the query, and `metaBlocks_` then refers to them instead of the blocks
+  // of the permutation.
   auto blocks = std::move(CompressedRelationReader::getBlocksForJoin(
       metaBlocks_, blocksOfOtherScan.value())[0]);
-  blocksMatchingOtherScan_.assign(blocks.begin(), blocks.end());
+  blocksMatchingOtherScan_.assign(std::make_move_iterator(blocks.begin()),
+                                  std::make_move_iterator(blocks.end()));
   BlockMetadataSpan span{blocksMatchingOtherScan_};
   metaBlocks_.blockMetadata_ = {BlockMetadataRange{span.begin(), span.end()}};
   metaBlocks_.sizeBlockMetadata_ = blocksMatchingOtherScan_.size();
@@ -202,9 +206,10 @@ void RuntimeJoinFilter::fetch() {
 // _____________________________________________________________________________
 void RuntimeJoinFilter::disableIfBuffersAreTooLarge() {
   size_t bytesBuffered = bytesOfPrefetchedValues_ + bytesOfPendingBlocks_;
-  // The buffered tables are allocated by the allocator, so the buffers may take
-  // `bytesBuffered <= (bytesBuffered + memoryLeft) / maxShareOfMemoryLeft`,
-  // written such that it doesn't overflow for an unlimited allocator.
+  // The two limits from the class comment. The buffered tables are allocated by
+  // the allocator, so the second one is `bytesBuffered <= (bytesBuffered +
+  // memoryLeft) / maxShareOfMemoryLeft`, written such that it doesn't overflow
+  // for an unlimited allocator.
   size_t memoryLeft = allocator_.amountMemoryLeft().getBytes();
   if (bytesBuffered <= maxBytesBuffered_ &&
       bytesBuffered * (maxShareOfMemoryLeft - 1) <= memoryLeft) {

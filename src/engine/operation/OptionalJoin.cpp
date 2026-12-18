@@ -841,6 +841,9 @@ OptionalJoin::copyPathToStreamedScan(const Variable& variable) const {
   // `computeResult` restricts the right child by the left one (as in
   // `JoinImpl::copyPathToStreamedScan`). With several join columns or a
   // condition, the left child is fully materialized.
+  //
+  // TODO<ninofrey> Lift the restriction for a condition once the `OPTIONAL`
+  // with a condition is computed lazily again.
   if (_joinColumns.size() != 1 || condition_.has_value()) {
     return std::nullopt;
   }

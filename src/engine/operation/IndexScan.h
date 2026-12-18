@@ -238,11 +238,16 @@ class IndexScan final : public Operation {
   // cache.
   void disableRuntimeJoinFilterIfPresent();
 
-  // Set the other scan of a join of two scans, whose child this scan is. Then
-  // the filter of `addRuntimeJoinFilterIfPresent` also restricts this scan to
-  // the blocks that can match `other`, as the join would do without the filter
-  // (see `JoinImpl::copyPathToStreamedScan`). Only for a scan from
-  // `Operation::tryCopyPathToStreamedScan`.
+  // For a scan that is joined with another scan `other`, and that also gets
+  // the filter of a join further up via `addRuntimeJoinFilterIfPresent`.
+  // Without that filter, the join of the two scans reads only those blocks of
+  // each scan that overlap with the blocks of the other scan (see
+  // `JoinImpl::computeResultForTwoIndexScans`). With this function, the scan
+  // keeps that restriction: it reads only the blocks that the filter allows
+  // and that overlap with the blocks of `other` (see
+  // `JoinImpl::copyPathToStreamedScan`). Only call this on a copy of a scan
+  // made by `Operation::tryCopyPathToStreamedScan`, never on a scan of the
+  // query plan itself.
   void restrictToBlocksOfOtherScan(std::shared_ptr<const IndexScan> other) {
     otherScanOfJoin_ = std::move(other);
   }

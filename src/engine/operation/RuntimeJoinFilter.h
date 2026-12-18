@@ -21,8 +21,8 @@
 #include "engine/Result.h"
 #include "index/Permutation.h"
 #include "util/AllocatorWithLimit.h"
+#include "util/ContainersWithAllocator.h"
 #include "util/NoCopyNoMove.h"
-#include "util/VectorWithMemoryLimit.h"
 
 // The lazy input of a join (the "join side") that restricts an `IndexScan`
 // (the "scan side") to the blocks that can match one of its values in the join
@@ -37,19 +37,27 @@
 // consumed far ahead of the other, e.g. if a selective `FILTER` between the
 // scan and the join discards all rows of many blocks: then the join reads the
 // scan side until the `FILTER` yields a row, and all tables of the input that
-// were needed to find these blocks are buffered. If the buffers grow beyond
-// the runtime parameter `runtime-join-filter-max-buffer-size`, or beyond
-// `1 / maxShareOfMemoryLeft` of the memory that would be left for queries
-// without them, the filter is disabled (see `disable()`), and a warning is
-// logged and added via the callback of `setWarningCallback`. This keeps the
-// memory bounded.
+// were needed to find these blocks are buffered. The memory of the buffers is
+// limited in two ways:
+//
+// 1. By the runtime parameter `runtime-join-filter-max-buffer-size` (default
+//    10 MB), a fixed limit for each filter.
+// 2. By `1 / maxShareOfMemoryLeft` of the memory that the query would have
+//    left without the buffers (see `allocator_`). This limit is smaller than
+//    the first one if the query is close to its memory limit, e.g. because
+//    it already holds large results or the server has little memory for
+//    queries.
+//
+// If either limit is exceeded, the filter is disabled (see `disable()`), and a
+// warning is logged and added via the callback of `setWarningCallback`. This
+// keeps the memory bounded.
 //
 // NOTE: Both sides must be consumed from the same thread or with proper
 // synchronization between the threads (as given by the lazy joins, which never
 // run the producing and the consuming thread at the same time).
 //
-// NOTE: `metaBlocks_` may refer to `blocksMatchingOtherScan_`, so the class
-// can't be copied or moved.
+// NOTE: `metaBlocks_` may refer to `blocksMatchingOtherScan_` of the same
+// object, so the class can't be copied or moved.
 class RuntimeJoinFilter : public ad_utility::NoCopyNoMove {
  public:
   // `input` yields the tables of the join side, `joinColumn` is their join
@@ -133,14 +141,19 @@ class RuntimeJoinFilter : public ad_utility::NoCopyNoMove {
   std::shared_ptr<const Result> materializedInput_;
   // The column index of the join column in the tables of the input.
   ColumnIndex joinColumn_;
-  // Metadata and blocks of the scan that are still to be considered.
+  // Metadata and blocks of the scan that are still to be considered. Its block
+  // ranges don't own the blocks: they refer to the block metadata of the
+  // permutation (owned by the index), or to `blocksMatchingOtherScan_`.
   Permutation::MetadataAndBlocks metaBlocks_;
   // See `numBlocksAll()`.
   size_t numBlocksAll_;
-  // The blocks of the scan that can match the other scan (see the
-  // constructor), to which `metaBlocks_` refers.
-  ad_utility::VectorWithMemoryLimit<CompressedBlockMetadata>
-      blocksMatchingOtherScan_;
+  // Only used if the constructor gets `blocksOfOtherScan`: copies of the blocks
+  // of the scan that can match these blocks, to which `metaBlocks_` then
+  // refers. This takes one `CompressedBlockMetadata` per block, up to all
+  // blocks of the scan if the join with the other scan is not selective. The
+  // join of the two scans without this filter stores the same blocks (see
+  // `JoinImpl::computeResultForTwoIndexScans`).
+  qlm::vector<CompressedBlockMetadata> blocksMatchingOtherScan_;
   // See the constructor.
   bool filterJoinSide_ = true;
   // True once `joinSide()` has been called.

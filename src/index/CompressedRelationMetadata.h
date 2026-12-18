@@ -153,8 +153,8 @@ struct CompressedBlockMetadata : CompressedBlockMetadataNoBlockIndex {
   // blocks is being used.
   size_t blockIndex_;
 
-  // The memory of this metadata, including the elements of its vectors (but
-  // not their unused capacity).
+  // The memory of this metadata, including the memory allocated by its
+  // vectors.
   size_t numBytes() const;
 
   // Two of these are equal if all members are equal (including the members of
