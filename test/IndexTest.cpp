@@ -1871,6 +1871,13 @@ TEST(IndexImpl, criticalSettings) {
   };
   using namespace ::testing;
 
+  // The version for an index with a critical setting that differs from its
+  // legacy value is only correct for the current binary format of the index.
+  EXPECT_EQ(qlever::indexFormatVersion.prNumber_, 3470)
+      << "The index format version has changed. Remove "
+         "`indexFormatVersionWithCriticalSettings` (see the note there) and "
+         "then this check.";
+
   // Without critical settings (an index from before the settings), the check
   // passes, the version is the one from before the settings, and a known
   // setting has its legacy value.

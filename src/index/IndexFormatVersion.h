@@ -56,6 +56,9 @@ struct IndexFormatVersion {
 // longer be converted, but only be rebuilt. The same holds for
 // `indexFormatVersionWithLatMajorGeoPoints`: an index in that format is loaded
 // without conversion only as long as your change does not affect it.
+//
+// NOTE: When you change it, then also remove
+// `indexFormatVersionWithCriticalSettings` below (see there for the reason).
 inline const IndexFormatVersion& indexFormatVersion{
     3470, DateYearOrDuration{Date{2026, 9, 26}}};
 
@@ -64,6 +67,14 @@ inline const IndexFormatVersion& indexFormatVersion{
 // is that of `indexFormatVersion` above. The version only differs so that a
 // version of QLever from before the critical settings, which would silently
 // ignore them, refuses to load such an index.
+//
+// NOTE: This version says nothing about the binary format of the index. When
+// `indexFormatVersion` above changes, remove this version (from
+// `isLoadableIndexFormatVersion` and from `indexFormatVersionForConfiguration`
+// in particular). Every version of QLever that knows the new format also checks
+// the critical settings, so the new `indexFormatVersion` is then written for
+// every index. If this version were kept, an index in the old binary format
+// would be loaded as if it were in the new one, and vice versa.
 inline const IndexFormatVersion& indexFormatVersionWithCriticalSettings{
     4200, DateYearOrDuration{Date{2026, 12, 18}}};
 
@@ -123,6 +134,10 @@ struct CriticalSetting {
 // The critical settings that this version of QLever knows. Add each new
 // critical setting here, write it with `setCriticalSetting` when an index is
 // built, and read it with `getCriticalSetting` when an index is loaded.
+//
+// NOTE: Never remove a setting from this list, also when only one of its
+// values is still supported. Without the setting, an index with that value
+// would be refused because of an unknown setting.
 inline constexpr std::array<CriticalSetting, 0> knownCriticalSettings{};
 
 // Return `std::nullopt` if this version of QLever can read an index with the
@@ -130,8 +145,8 @@ inline constexpr std::array<CriticalSetting, 0> knownCriticalSettings{};
 // message that describes the first problem otherwise. A setting that is not
 // among the `knownSettings` must have its legacy value, and a known setting
 // must have one of its supported values and the legacy value that this version
-// knows. Throw no exception for any
-// `configuration` (except for allocation failures).
+// knows. Throw no exception for any `configuration` (except for allocation
+// failures).
 std::optional<std::string> checkCriticalSettings(
     const nlohmann::json& configuration,
     ql::span<const CriticalSetting> knownSettings = knownCriticalSettings);
