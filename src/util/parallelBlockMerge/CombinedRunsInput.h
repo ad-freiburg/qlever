@@ -34,6 +34,9 @@ class CombinedRunsInput : public ad_utility::NoCopy {
   using OutputBlock = detail::OutputBlockT<Input>;
   using Element = typename Input::Element;
   using value_type = typename Input::value_type;
+  // See `detail::sharesInputBlocks`.
+  static constexpr bool shareInputBlocksBetweenChunks =
+      detail::sharesInputBlocks<Input>;
 
  private:
   std::vector<Input> inputs_;
