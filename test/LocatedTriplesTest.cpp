@@ -1121,16 +1121,19 @@ TEST_F(LocatedTriplesTest, identifyTriplesToVacuum) {
     }
   }
 
-  {
-    // Also has inserts and deletes past the last block with index triples.
+  // Also has inserts and deletes past the last block with index triples. This
+  // is also checked for POS, which (unlike PSO) is not its own inverse, so that
+  // the conversion of the identified triples back to SPO is checked.
+  for (auto permutation : {Permutation::PSO, Permutation::POS}) {
     auto cleanup =
         setRuntimeParameterForTest<&RuntimeParameters::vacuumMinimumBlockSize_>(
             size_t{2});
     DeltaTriples dt(index);
     dt.insertTriples(handle, {tInIdx1, tNotIdx1, tNotIdx3, tNotIdx5});
     dt.deleteTriples(handle, {tNotIdx2, tInIdx2, tNotIdx4});
-    const auto& ltpb4 = dt.getLocatedTriplesForPermutation(Permutation::PSO);
-    auto result = ltpb4.identifyTriplesToVacuum(perm, cancellationHandle);
+    const auto& ltpb4 = dt.getLocatedTriplesForPermutation(permutation);
+    auto result = ltpb4.identifyTriplesToVacuum(
+        index.getPermutation(permutation), cancellationHandle);
     EXPECT_THAT(result.insertionsToRemove_,
                 testing::UnorderedElementsAre(tInIdx1));
     EXPECT_THAT(result.deletionsToRemove_,
@@ -1140,6 +1143,16 @@ TEST_F(LocatedTriplesTest, identifyTriplesToVacuum) {
     EXPECT_EQ(result.stats_.numInsertionsKept_, 3u);
     EXPECT_EQ(result.stats_.numDeletionsKept_, 1u);
   }
+}
+
+// Test that `updateAugmentedMetadata` does nothing for a permutation that is
+// not loaded (which has neither original metadata nor located triples).
+TEST_F(LocatedTriplesTest,
+       updateAugmentedMetadataForPermutationThatIsNotLoaded) {
+  LocatedTriplesPerBlock locatedTriplesPerBlock;
+  locatedTriplesPerBlock.updateAugmentedMetadata();
+  // No augmented metadata was set, so there is still no metadata at all.
+  EXPECT_ANY_THROW(locatedTriplesPerBlock.getAugmentedMetadata());
 }
 
 // _____________________________________________________________________________
@@ -1164,7 +1177,8 @@ TEST_F(LocatedTriplesTest, computeDiff) {
       LocatedTriple{2, IdTriple<0>{std::array{I(4), I(0), I(0), I(0)}}, false});
 
   auto newTriples = makeLocatedTriplesPerBlock(locatedTriples);
-  auto result = newTriples.computeDiff(originalTriples);
+  auto result = newTriples.computeDiff(
+      originalTriples, Permutation::toKeyOrder(Permutation::SPO));
   EXPECT_THAT(result,
               ::testing::ElementsAre(
                   ::testing::ElementsAre(
@@ -1173,4 +1187,20 @@ TEST_F(LocatedTriplesTest, computeDiff) {
                   ::testing::ElementsAre(
                       IdTriple<0>{std::array{I(0), I(0), I(0), I(0)}},
                       IdTriple<0>{std::array{I(4), I(0), I(0), I(0)}})));
+
+  // For a permutation other than SPO, the located triples are stored in the
+  // order of that permutation, and the result is converted back to SPO (and
+  // sorted in SPO order). Here, the same located triples are interpreted as
+  // located triples of the POS permutation, so `(p, o, s)` becomes
+  // `(s, p, o)`.
+  result = newTriples.computeDiff(originalTriples,
+                                  Permutation::toKeyOrder(Permutation::POS));
+  EXPECT_THAT(result,
+              ::testing::ElementsAre(
+                  ::testing::ElementsAre(
+                      IdTriple<0>{std::array{I(0), I(3), I(0), I(0)}},
+                      IdTriple<0>{std::array{I(0), I(3), I(1), I(0)}}),
+                  ::testing::ElementsAre(
+                      IdTriple<0>{std::array{I(0), I(0), I(0), I(0)}},
+                      IdTriple<0>{std::array{I(0), I(4), I(0), I(0)}})));
 }

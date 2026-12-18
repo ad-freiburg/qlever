@@ -28,26 +28,20 @@ auto D = DoubleId;
 auto lit = tripleComponentLiteral;
 }  // namespace
 
-TEST(TripleComponent, setAndGetString) {
-  const char* s = "someString\"%%\\";
-  auto testString = [](auto input) {
-    TripleComponent t{input};
-    ASSERT_TRUE(t.isString());
-    ASSERT_FALSE(t.isDouble());
-    ASSERT_FALSE(t.isInt());
-    ASSERT_FALSE(t.isVariable());
-    ASSERT_EQ(t, input);
-    ASSERT_EQ(t.getString(), input);
-  };
-  testString(s);
-  testString(std::string_view{s});
-  testString(std::string{s});
+// Test that a `TripleComponent` can neither be constructed from nor assigned a
+// plain string, because it only holds typed values.
+TEST(TripleComponent, noPlainStrings) {
+  static_assert(!std::is_constructible_v<TripleComponent, const char*>);
+  static_assert(!std::is_constructible_v<TripleComponent, std::string>);
+  static_assert(!std::is_constructible_v<TripleComponent, std::string_view>);
+  static_assert(!std::is_assignable_v<TripleComponent&, const char*>);
+  static_assert(!std::is_assignable_v<TripleComponent&, std::string>);
+  static_assert(!std::is_assignable_v<TripleComponent&, std::string_view>);
 }
 
 TEST(TripleComponent, setAndGetDouble) {
   double value = 83.12;
   TripleComponent object{value};
-  ASSERT_FALSE(object.isString());
   ASSERT_FALSE(object.isVariable());
   ASSERT_FALSE(object.isInt());
   ASSERT_TRUE(object.isDouble());
@@ -58,7 +52,6 @@ TEST(TripleComponent, setAndGetDouble) {
 TEST(TripleComponent, setAndGetInt) {
   int value = -42;
   TripleComponent object{value};
-  ASSERT_FALSE(object.isString());
   ASSERT_FALSE(object.isDouble());
   ASSERT_FALSE(object.isVariable());
   ASSERT_TRUE(object.isInt());
@@ -69,7 +62,6 @@ TEST(TripleComponent, setAndGetInt) {
 TEST(TripleComponent, setAndGetVariable) {
   TripleComponent tc{Variable{"?x"}};
   ASSERT_TRUE(tc.isVariable());
-  ASSERT_FALSE(tc.isString());
   ASSERT_FALSE(tc.isDouble());
   ASSERT_FALSE(tc.isInt());
   ASSERT_EQ(tc, Variable{"?x"});
@@ -81,7 +73,6 @@ TEST(TripleComponent, setAndGetId) {
   TripleComponent tc{id};
   ASSERT_TRUE(tc.isId());
   ASSERT_FALSE(tc.isVariable());
-  ASSERT_FALSE(tc.isString());
   ASSERT_FALSE(tc.isDouble());
   ASSERT_FALSE(tc.isInt());
   ASSERT_FALSE(tc.isBool());
@@ -92,6 +83,25 @@ TEST(TripleComponent, setAndGetId) {
   ASSERT_EQ(tc.getId(), id);
   const TripleComponent tcConst = std::move(tc);
   ASSERT_EQ(tcConst.getId(), id);
+}
+
+// Test that a `TripleComponent` constructed from a `BlankNode` holds it, and
+// that `BlankNode::fromSparql` rejects an invalid complete form.
+TEST(TripleComponent, setAndGetBlankNode) {
+  // A blank node is its own alternative, it is not an IRI.
+  TripleComponent tc{blankNode("_:u_42_b0")};
+  ASSERT_TRUE(tc.isBlankNode());
+  ASSERT_FALSE(tc.isIri());
+  EXPECT_EQ(tc.getBlankNode().toSparql(), "_:u_42_b0");
+  EXPECT_EQ(tc, blankNode("_:u_42_b0"));
+  EXPECT_NE(tc, blankNode("_:u_42_b1"));
+  EXPECT_NE(tc, iri("<u_42_b0>"));
+  EXPECT_EQ(absl::HashOf(tc), absl::HashOf(TripleComponent{tc}));
+
+  // The complete form must start with `_:g_` or `_:u_`.
+  EXPECT_ANY_THROW(blankNode("u_42_b0"));
+  EXPECT_ANY_THROW(blankNode("_:b0"));
+  EXPECT_ANY_THROW(blankNode("<x>"));
 }
 
 // Test that a `TripleComponent` constructed from a `LiteralOrIri` holds the
@@ -136,14 +146,6 @@ TEST(TripleComponent, assignmentOperator) {
     EXPECT_EQ(std::as_const(object).getLiteral(), literal);
   }
 
-  auto testString = [&object](auto input) {
-    object = input;
-    ASSERT_TRUE(object.isString());
-    ASSERT_EQ(input, object);
-  };
-  testString("<someIri>");
-  testString("aPlainString"s);
-
   object = Variable{"?alpha"};
   ASSERT_TRUE(object.isVariable());
   ASSERT_EQ(object, Variable{"?alpha"});
@@ -152,10 +154,7 @@ TEST(TripleComponent, assignmentOperator) {
 TEST(TripleComponent, toRdfLiteral) {
   TripleComponent literal{lit("\"aTypedLiteral\"", "^^<someType>")};
   EXPECT_EQ(toRdfLiteral(literal), "\"aTypedLiteral\"^^<someType>");
-  std::vector<std::string> strings{"plainString", "<IRI>"};
-  for (const auto& s : strings) {
-    ASSERT_EQ(s, toRdfLiteral(TripleComponent{s}));
-  }
+  EXPECT_EQ(toRdfLiteral(iri("<IRI>")), "<IRI>");
 
   TripleComponent object{42};
   ASSERT_EQ(toRdfLiteral(object),
@@ -184,6 +183,43 @@ TEST(TripleComponent, toRdfLiteral) {
   EXPECT_THAT(result, ::testing::HasSubstr("encodedId: "));
 }
 
+// Test that `toCacheKey` returns different strings for different values, in
+// particular, for numbers that `toRdfLiteral` or `toString` write in the same
+// way.
+TEST(TripleComponent, toCacheKey) {
+  // A literal, an IRI and a variable are returned as they are.
+  EXPECT_EQ(
+      toCacheKey(TripleComponent{lit("\"aTypedLiteral\"", "^^<someType>")}),
+      "\"aTypedLiteral\"^^<someType>");
+  EXPECT_EQ(toCacheKey(TripleComponent{iri("<x>")}), "<x>");
+  EXPECT_EQ(toCacheKey(TripleComponent{Variable{"?x"}}), "?x");
+
+  // An integer and an undefined value are returned in readable form.
+  EXPECT_EQ(toCacheKey(TripleComponent{42}), "42");
+  EXPECT_EQ(toCacheKey(TripleComponent{TripleComponent::UNDEF{}}), "UNDEF");
+
+  // Every other value is returned as the bits of its `Id`.
+  EXPECT_EQ(toCacheKey(TripleComponent{true}),
+            absl::StrCat("#valueId ", Id::makeFromBool(true).getBits(), "#"));
+
+  // The integer `1` and the double `1.0` are different.
+  EXPECT_NE(toCacheKey(TripleComponent{1}), toCacheKey(TripleComponent{1.0}));
+
+  // Two doubles that agree in the first 13 significant digits are different.
+  EXPECT_NE(toCacheKey(TripleComponent{0.1234567890123}),
+            toCacheKey(TripleComponent{0.1234567890123456}));
+
+  // Two points with different `Id`s that agree in the first six decimal places
+  // are different.
+  GeoPoint point1{1.0000001, 1.0000001};
+  GeoPoint point2{1.0000004, 1.0000004};
+  EXPECT_NE(Id::makeFromGeoPoint(point1), Id::makeFromGeoPoint(point2));
+  EXPECT_EQ(TripleComponent{point1}.toString(),
+            TripleComponent{point2}.toString());
+  EXPECT_NE(toCacheKey(TripleComponent{point1}),
+            toCacheKey(TripleComponent{point2}));
+}
+
 // _____________________________________________________________________________
 TEST(TripleComponent, toRdfLiteralView) {
   // For all `TripleComponent`s that store their string representation, the view
@@ -194,9 +230,9 @@ TEST(TripleComponent, toRdfLiteralView) {
     EXPECT_EQ(view.value(), toRdfLiteral(tripleComponent));
   };
   expectSameAsToRdfLiteral(lit("\"aTypedLiteral\"", "^^<someType>"));
-  expectSameAsToRdfLiteral(TripleComponent{"plainString"});
   expectSameAsToRdfLiteral(iri("<someIri>"));
   expectSameAsToRdfLiteral(TripleComponent{Variable{"?alpha"}});
+  expectSameAsToRdfLiteral(blankNode("_:g_3_0"));
 
   // The view points into the `TripleComponent`, it is not a copy.
   TripleComponent iriComponent = iri("<someIri>");
@@ -241,9 +277,11 @@ TEST(TripleComponent, toValueIdIfNotString) {
   tc = date;
   ASSERT_EQ(toValueIdIfNotString(tc, encodedIriManager()).value(),
             Id::makeFromDate(date));
-  tc = "<x>";
+  tc = iri("<x>");
   ASSERT_FALSE(toValueIdIfNotString(tc, encodedIriManager()).has_value());
   tc = lit("\"a\"");
+  ASSERT_FALSE(toValueIdIfNotString(tc, encodedIriManager()).has_value());
+  tc = blankNode("_:u_3_b");
   ASSERT_FALSE(toValueIdIfNotString(tc, encodedIriManager()).has_value());
 
   tc = Variable{"?x"};
@@ -342,28 +380,11 @@ TEST(TripleComponent, toValueIdOrBounds) {
   expectBounds(iri("<k>"), bounds(5, 5));
   expectBounds(iri("<xx>"), bounds(6, 6));
   expectBounds(iri("<yy>"), bounds(7, 7));
-}
 
-TEST(TripleComponent, settingVariablesAsStringsIsIllegal) {
-  ASSERT_THROW(TripleComponent("?x"sv), ad_utility::Exception);
-  ASSERT_THROW(TripleComponent("?x"s), ad_utility::Exception);
-  TripleComponent tc{42};
-  auto assignString = [&]() { tc = "?y"s; };
-  auto assignStringView = [&]() { tc = "?y"sv; };
-
-  ASSERT_THROW(assignString(), ad_utility::Exception);
-  ASSERT_THROW(assignStringView(), ad_utility::Exception);
-}
-
-TEST(TripleComponent, settingLiteralsAsStringsIsIllegal) {
-  ASSERT_THROW(TripleComponent("\"x\""sv), ad_utility::Exception);
-  ASSERT_THROW(TripleComponent("\'x\'"s), ad_utility::Exception);
-  TripleComponent tc{42};
-  auto assignString = [&]() { tc = "'y'"s; };
-  auto assignStringView = [&]() { tc = "\"y\""sv; };
-
-  ASSERT_THROW(assignString(), ad_utility::Exception);
-  ASSERT_THROW(assignStringView(), ad_utility::Exception);
+  // Blank nodes from an RDF parser have to be resolved with a
+  // `BlankNodeAdder` first.
+  EXPECT_ANY_THROW([[maybe_unused]] auto x =
+                       toValueIdOrBounds(blankNode("_:u_3_b"), index));
 }
 
 TEST(TripleComponent, invalidDatatypeForLiteral) {
@@ -389,7 +410,6 @@ TEST(TripleComponent, toString) {
   };
 
   EXPECT_THAT(GeoPoint(13, 14), match(StartsWith("G:POINT(14.")));
-  EXPECT_THAT("hello", match("hello"));
   EXPECT_THAT(12, match("12"));
   EXPECT_THAT(12.3, match("12.3"));
   using Tc = TripleComponent;
@@ -397,6 +417,7 @@ TEST(TripleComponent, toString) {
   EXPECT_THAT(Variable("?x"), match("?x"));
   EXPECT_THAT(Tc::Literal::literalWithoutQuotes("hallo"), match("\"hallo\""));
   EXPECT_THAT(Tc::Iri::fromIrirefWithoutBrackets("blim"), match("<blim>"));
+  EXPECT_THAT(blankNode("_:g_1_0"), match("_:g_1_0"));
   EXPECT_THAT(DateYearOrDuration(Date(2000, 1, 1)), match("DATE: 2000-01-01"));
   EXPECT_THAT(true, match("true"));
   EXPECT_THAT(false, match("false"));

@@ -85,10 +85,13 @@ GeometryInfo::GeometryInfo(uint8_t wktType, const BoundingBox& boundingBox,
 }
 
 // ____________________________________________________________________________
-std::optional<GeometryInfo> GeometryInfo::fromWktLiteral(std::string_view wkt) {
+std::optional<GeometryInfo> GeometryInfo::fromWktLiteral(std::string_view wkt,
+                                                         bool& unsupportedCrs) {
   // Parse WKT and compute info
   using namespace detail;
-  auto [parsed, wktType, crsType, sourceCrs] = parseWkt(wkt);
+  auto [parsed, wktType, crsType, sourceCrs, unsupportedCrsFail] =
+      parseWkt(wkt);
+  unsupportedCrs = unsupportedCrsFail;
   if (!parsed.has_value()) {
     return std::nullopt;
   }
@@ -117,6 +120,12 @@ std::optional<GeometryInfo> GeometryInfo::fromWktLiteral(std::string_view wkt) {
       wktType,         boundingBox.value(),      centroid.value(),
       {numGeom},       SourceCrsType{sourceCrs}, metricLength,
       MetricArea{area}};
+}
+
+// ____________________________________________________________________________
+std::optional<GeometryInfo> GeometryInfo::fromWktLiteral(std::string_view wkt) {
+  bool unsupportedCrs = false;
+  return fromWktLiteral(wkt, unsupportedCrs);
 }
 
 // ____________________________________________________________________________
@@ -326,16 +335,24 @@ MetricArea::MetricArea(double area) : area_{area} {
 
 // ____________________________________________________________________________
 template <BoundingCoordinate RequestedCoordinate>
-double BoundingBox::getBoundingCoordinate() const {
+double BoundingBox::getBoundingCoordinate(SourceCrsType crs) const {
   using enum BoundingCoordinate;
+  auto projCrs = static_cast<util::geo::CRSType>(crs.type());
+  // The projection to an unsupported CRS would throw.
+  if (projCrs == util::geo::CRSType::UNSUPPORTED) {
+    return std::numeric_limits<double>::quiet_NaN();
+  }
+  auto project = [projCrs](const GeoPoint& corner) {
+    return detail::geoPointToUtilPoint(corner, projCrs);
+  };
   if constexpr (RequestedCoordinate == MIN_X) {
-    return lowerLeft_.getLng();
+    return project(lowerLeft_).getX();
   } else if constexpr (RequestedCoordinate == MIN_Y) {
-    return lowerLeft_.getLat();
+    return project(lowerLeft_).getY();
   } else if constexpr (RequestedCoordinate == MAX_X) {
-    return upperRight_.getLng();
+    return project(upperRight_).getX();
   } else if constexpr (RequestedCoordinate == MAX_Y) {
-    return upperRight_.getLat();
+    return project(upperRight_).getY();
   } else {
     // Unfortunately, we cannot use a `static_assert` here because some
     // compiler versions don't like it.
@@ -344,14 +361,14 @@ double BoundingBox::getBoundingCoordinate() const {
 }
 
 // Explicit instantiations
-template double BoundingBox::getBoundingCoordinate<BoundingCoordinate::MIN_X>()
-    const;
-template double BoundingBox::getBoundingCoordinate<BoundingCoordinate::MIN_Y>()
-    const;
-template double BoundingBox::getBoundingCoordinate<BoundingCoordinate::MAX_X>()
-    const;
-template double BoundingBox::getBoundingCoordinate<BoundingCoordinate::MAX_Y>()
-    const;
+template double BoundingBox::getBoundingCoordinate<BoundingCoordinate::MIN_X>(
+    SourceCrsType) const;
+template double BoundingBox::getBoundingCoordinate<BoundingCoordinate::MIN_Y>(
+    SourceCrsType) const;
+template double BoundingBox::getBoundingCoordinate<BoundingCoordinate::MAX_X>(
+    SourceCrsType) const;
+template double BoundingBox::getBoundingCoordinate<BoundingCoordinate::MAX_Y>(
+    SourceCrsType) const;
 
 // ____________________________________________________________________________
 NumGeometries GeometryInfo::getNumGeometries() const {

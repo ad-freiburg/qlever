@@ -35,13 +35,6 @@
 
 using namespace std::chrono_literals;
 
-// Return true iff the two `Id`s are equal. Compare their bits first (equal
-// bits imply equal `Id`s, and the full comparison is much more expensive
-// because of the special cases for `LocalVocabIndex`).
-static bool isSameId(Id a, Id b) {
-  return a.getBits() == b.getBits() || a == b;
-}
-
 // Return true iff the `triple` is contained in the `scanSpec`. For example, the
 // triple ` 42 0 3 ` is contained in the specs `U U U`, `42 U U` and `42 0 U` ,
 // but not in `42 2 U` where `U` means "scan for all possible values".
@@ -766,7 +759,7 @@ IdTable CompressedRelationReader::getDistinctColIdsAndCounts(
       [this](const DecompressedBlock& block) {
         IdTableStatic<2> runs(allocator_);
         for (auto run :
-             ::ranges::views::chunk_by(block.getColumn(0), isSameId)) {
+             ::ranges::views::chunk_by(block.getColumn(0), std::equal_to{})) {
           runs.push_back({run.front(), Id::makeFromInt(static_cast<int64_t>(
                                            ::ranges::distance(run)))});
         }
@@ -778,7 +771,7 @@ IdTable CompressedRelationReader::getDistinctColIdsAndCounts(
   // (a run can continue in the next block).
   auto appendRun = [&table](Id colId, int64_t count) {
     size_t numRows = table.numRows();
-    if (numRows > 0 && isSameId(table(numRows - 1, 0), colId)) {
+    if (numRows > 0 && table(numRows - 1, 0) == colId) {
       table(numRows - 1, 1) =
           Id::makeFromInt(table(numRows - 1, 1).getInt() + count);
     } else {

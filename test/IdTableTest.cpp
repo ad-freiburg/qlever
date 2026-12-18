@@ -615,6 +615,89 @@ TEST(IdTable, erase) {
   ASSERT_EQ(0u, t1.size());
 }
 
+// Test that the rows before `beginIdx` stay, of the others only the kept ones,
+// in order.
+TEST(IdTable, keepOnlyRows) {
+  auto table = makeIdTableFromVector(
+      {{1, 10}, {2, 20}, {3, 30}, {4, 40}, {5, 50}, {6, 60}});
+  table.keepOnlyRows(1, std::vector<char>{1, 0, 0, 1, 1});
+  EXPECT_EQ(table, makeIdTableFromVector({{1, 10}, {2, 20}, {5, 50}, {6, 60}}));
+}
+
+// Test that several runs of kept rows after the first removed row are moved
+// forward one after the other.
+TEST(IdTable, keepOnlyRowsSeveralRuns) {
+  auto table = makeIdTableFromVector({{1}, {2}, {3}, {4}, {5}, {6}, {7}});
+  table.keepOnlyRows(0, std::vector<char>{1, 0, 1, 1, 0, 0, 1});
+  EXPECT_EQ(table, makeIdTableFromVector({{1}, {3}, {4}, {7}}));
+}
+
+// Test that the table stays as it is if all rows are kept.
+TEST(IdTable, keepOnlyRowsAllKept) {
+  auto table = makeIdTableFromVector({{1}, {2}, {3}});
+  table.keepOnlyRows(0, std::vector<char>{1, 1, 1});
+  EXPECT_EQ(table, makeIdTableFromVector({{1}, {2}, {3}}));
+}
+
+// Test that only the rows before `beginIdx` stay.
+TEST(IdTable, keepOnlyRowsNoneKept) {
+  auto table = makeIdTableFromVector({{1}, {2}, {3}});
+  table.keepOnlyRows(1, std::vector<char>{0, 0});
+  EXPECT_EQ(table, makeIdTableFromVector({{1}}));
+}
+
+// Test that `isKept` has to cover all rows from `beginIdx` on.
+TEST(IdTable, keepOnlyRowsWrongSizeThrows) {
+  auto table = makeIdTableFromVector({{1}, {2}, {3}});
+  EXPECT_THROW(table.keepOnlyRows(0, std::vector<char>{1, 1}),
+               ad_utility::Exception);
+}
+
+// Test that each inserted row comes right before the row at its index: at the
+// beginning, in the middle (two rows with the same index, in their order), and
+// at the end.
+TEST(IdTable, insertRows) {
+  auto table = makeIdTableFromVector({{1, 10}, {2, 20}, {3, 30}});
+  table.insertRows(makeIdTableFromVector({{5, 50}, {6, 60}, {7, 70}, {8, 80}}),
+                   std::vector<size_t>{0, 2, 2, 3});
+  EXPECT_EQ(
+      table,
+      makeIdTableFromVector(
+          {{5, 50}, {1, 10}, {2, 20}, {6, 60}, {7, 70}, {3, 30}, {8, 80}}));
+}
+
+// Test that rows can be inserted into an empty table.
+TEST(IdTable, insertRowsIntoEmptyTable) {
+  IdTable table{1, makeAllocator()};
+  table.insertRows(makeIdTableFromVector({{5}, {6}}),
+                   std::vector<size_t>{0, 0});
+  EXPECT_EQ(table, makeIdTableFromVector({{5}, {6}}));
+}
+
+// Test that inserting no rows leaves the table as it is.
+TEST(IdTable, insertNoRows) {
+  auto table = makeIdTableFromVector({{1}, {2}});
+  table.insertRows(IdTable{1, makeAllocator()}, std::vector<size_t>{});
+  EXPECT_EQ(table, makeIdTableFromVector({{1}, {2}}));
+}
+
+// Test that the indices have to be one per row, sorted and at most `size()`,
+// and that the rows need the same number of columns as the table.
+TEST(IdTable, insertRowsThrows) {
+  auto table = makeIdTableFromVector({{1}, {2}});
+  auto rows = makeIdTableFromVector({{5}, {6}});
+  EXPECT_THROW(table.insertRows(rows, std::vector<size_t>{0}),
+               ad_utility::Exception);
+  EXPECT_THROW(table.insertRows(rows, std::vector<size_t>{1, 0}),
+               ad_utility::Exception);
+  EXPECT_THROW(table.insertRows(rows, std::vector<size_t>{0, 3}),
+               ad_utility::Exception);
+  EXPECT_THROW(table.insertRows(makeIdTableFromVector({{5, 50}}),
+                                std::vector<size_t>{0}),
+               ad_utility::Exception);
+  EXPECT_EQ(table, makeIdTableFromVector({{1}, {2}}));
+}
+
 TEST(IdTable, iterating) {
   constexpr size_t NUM_ROWS = 42;
   constexpr size_t NUM_COLS = 17;
