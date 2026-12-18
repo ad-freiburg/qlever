@@ -428,4 +428,29 @@ TEST(AsioHelpers, runOnThreadPoolWithQueueDeadline) {
   release->set_value();
   waitForPool(pool);
   EXPECT_FALSE(functionHasRun);
+
+  // The function is already running when the coroutine is cancelled: the
+  // coroutine waits until the function has returned (it may use objects of the
+  // caller until then).
+  std::atomic<bool> functionIsDone{false};
+  auto slowFunction = [&functionIsDone]() {
+    std::this_thread::sleep_for(300ms);
+    functionIsDone = true;
+    return 42;
+  };
+  handle = std::make_shared<CancellationHandle<>>();
+  std::thread cancelWhileRunning{[&handle]() {
+    std::this_thread::sleep_for(100ms);
+    handle->cancel(CancellationState::MANUAL);
+  }};
+  net::io_context ctx2;
+  AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
+      runAndWaitForAwaitable(
+          interruptible(runOnThreadPoolWithQueueDeadline(
+                            pool, slowFunction, 10s, "deadline passed"),
+                        handle),
+          ctx2),
+      ::testing::_, CancellationException);
+  EXPECT_TRUE(functionIsDone);
+  cancelWhileRunning.join();
 }
