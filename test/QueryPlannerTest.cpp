@@ -3499,7 +3499,6 @@ TEST(QueryPlanner, UnconnectedMinusAndOptionalInGraphClause) {
                             h::Sort(scan("?x", "<q>", "?y"))));
 }
 
-// _____________________________________________________________________________
 // Inside `GRAPH ?g {...}`, the patterns before an OPTIONAL or MINUS and the
 // sides of a UNION must bind `?g`, so that they are evaluated per graph.
 TEST(QueryPlanner, graphVariableBoundBeforeOptionalMinusAndUnion) {
@@ -3566,7 +3565,6 @@ TEST(QueryPlanner, graphVariableBoundBeforeOptionalMinusAndUnion) {
             h::Union(scan("?s", "<p>", "?o"), scan("?a", "<q>", "?b")));
 }
 
-// _____________________________________________________________________________
 // Same as the previous test, but with `FROM NAMED`, where the graphs are a
 // `VALUES` clause (see `DistinctGraphs::makeAllGraphs`). This clause only
 // contains active graphs, so `?g` is not joined with all graphs a second time
