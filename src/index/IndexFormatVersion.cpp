@@ -72,10 +72,23 @@ std::optional<std::string> checkCriticalSettings(
                             " is malformed: ", entry.dump(),
                             ". Please rebuild your index.");
       }
-      bool isKnown = ql::ranges::any_of(
+      auto knownIt = ql::ranges::find_if(
           knownSettings, [&name = name](const CriticalSetting& setting) {
             return setting.name_ == name;
           });
+      bool isKnown = knownIt != knownSettings.end();
+      // The legacy value of a setting must never change. If it differs from
+      // the one that this version of QLever knows, a version that does not
+      // know the setting might have read the index incorrectly.
+      const auto& legacyValue = entry[CRITICAL_SETTING_LEGACY_VALUE_KEY];
+      if (isKnown && legacyValue != std::string{knownIt->legacyValue_}) {
+        return absl::StrCat("The setting \"", name, "\"", inConfiguration(),
+                            " has the legacy value ", legacyValue.dump(),
+                            ", but this version of QLever knows it with the "
+                            "legacy value \"",
+                            knownIt->legacyValue_,
+                            "\". Please rebuild your index.");
+      }
       if (!isKnown && differs.value()) {
         return absl::StrCat(
             "The index was built with the setting \"", name,

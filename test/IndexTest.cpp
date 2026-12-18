@@ -1510,6 +1510,10 @@ TEST(IndexImpl, loadConfigFromOldIndex) {
   stats["num-subjects"] = numSubjects;
   stats["num-objects"] = numObjects;
   stats["i-just-invented-this"] = "🤠";
+  // A rebuilt index keeps the critical settings of the old index and gets the
+  // index format version that matches them.
+  stats["critical-settings"]["future-setting"] = {{"value", "new"},
+                                                  {"legacy-value", "old"}};
 
   IndexImpl index{ad_utility::makeUnlimitedAllocator<Id>()};
   index.loadConfigFromOldIndex(onDiskBase, other, stats);
@@ -1527,7 +1531,8 @@ TEST(IndexImpl, loadConfigFromOldIndex) {
 
   // The version written to disk will also have these fields.
   stats["git-hash"] = *qlever::version::gitShortHashWithoutLinking.wlock();
-  stats["index-format-version"] = qlever::indexFormatVersion;
+  stats["index-format-version"] =
+      qlever::indexFormatVersionWithCriticalSettings;
   stats["geo-point-encoding"] =
       ad_utility::GeoPointEncoding{GeoPoint::encoding()};
   stats["has-icu-support"] = ad_utility::useICUDefault;
@@ -1956,6 +1961,20 @@ TEST(IndexImpl, criticalSettings) {
         AllOf(unsupportedValue("old"),
               Optional(HasSubstr("The supported values are \"new\"."))));
   }
+
+  // A known setting with a legacy value other than the one that this version
+  // knows is refused, also when the value itself is supported.
+  for (std::string_view value : {"old", "new"}) {
+    EXPECT_THAT(qlever::checkCriticalSettings(
+                    withSettings({{"iri-order", entry(value, "new")}}), known),
+                Optional(AllOf(HasSubstr("has the legacy value \"new\""),
+                               HasSubstr("with the legacy value \"old\""))));
+  }
+  EXPECT_THAT(qlever::checkCriticalSettings(
+                  withSettings(
+                      {{"iri-order", {{"value", "new"}, {"legacy-value", 5}}}}),
+                  known),
+              Optional(HasSubstr("has the legacy value 5")));
 
   // Malformed critical settings are refused and get the version that older
   // versions of QLever refuse: settings that are not an object, and an entry

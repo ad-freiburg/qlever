@@ -129,7 +129,8 @@ inline constexpr std::array<CriticalSetting, 0> knownCriticalSettings{};
 // given `configuration` as far as the critical settings are concerned, and a
 // message that describes the first problem otherwise. A setting that is not
 // among the `knownSettings` must have its legacy value, and a known setting
-// must have one of its supported values. Throw no exception for any
+// must have one of its supported values and the legacy value that this version
+// knows. Throw no exception for any
 // `configuration` (except for allocation failures).
 std::optional<std::string> checkCriticalSettings(
     const nlohmann::json& configuration,
