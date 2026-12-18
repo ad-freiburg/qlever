@@ -101,6 +101,10 @@ struct TestIndexConfig {
   // currently used in `GroupByTest.cpp`.
   std::optional<std::string> turtleInput = std::nullopt;
   bool loadAllPermutations = true;
+  // If set, exactly these permutations are built and loaded (see
+  // `IndexImpl::permutationsToBuildOrLoad`), and `loadAllPermutations` is
+  // ignored.
+  std::optional<std::vector<Permutation::Enum>> permutations = std::nullopt;
   bool usePatterns = true;
   bool usePrefixCompression = true;
   size_t rowsPerBlock = 2;
@@ -176,10 +180,23 @@ struct TestIndexConfig {
   explicit TestIndexConfig(std::string turtleKgInput)
       : turtleInput{std::move(turtleKgInput)} {}
 
+  // Return the permutations to build and load according to `permutations` and
+  // `loadAllPermutations`.
+  std::optional<std::vector<Permutation::Enum>> permutationsToBuildOrLoad()
+      const {
+    if (permutations.has_value()) {
+      return permutations;
+    }
+    if (loadAllPermutations) {
+      return std::nullopt;
+    }
+    return ::ranges::to_vector(Permutation::PSO_AND_POS);
+  }
+
   // Hashing.
   QL_DEFINE_DEFAULTED_HASH(TestIndexConfig, turtleInput, loadAllPermutations,
-                           usePatterns, usePrefixCompression, rowsPerBlock,
-                           createTextIndex, addWordsFromLiterals,
+                           permutations, usePatterns, usePrefixCompression,
+                           rowsPerBlock, createTextIndex, addWordsFromLiterals,
                            contentsOfWordsFileAndDocsfile, parserBufferSize,
                            scoringMetric, bAndKParam, indexType, vocabularyType,
                            encodedPrefixesWithoutAngleBrackets,
@@ -189,10 +206,10 @@ struct TestIndexConfig {
                            additionalSettings, geoPointEncoding, codepointOrder,
                            legacyIriOrder, buildGeometryStore)
   QL_DEFINE_DEFAULTED_EQUALITY_OPERATOR_LOCAL(
-      TestIndexConfig, turtleInput, loadAllPermutations, usePatterns,
-      usePrefixCompression, rowsPerBlock, createTextIndex, addWordsFromLiterals,
-      contentsOfWordsFileAndDocsfile, parserBufferSize, scoringMetric,
-      bAndKParam, indexType, vocabularyType,
+      TestIndexConfig, turtleInput, loadAllPermutations, permutations,
+      usePatterns, usePrefixCompression, rowsPerBlock, createTextIndex,
+      addWordsFromLiterals, contentsOfWordsFileAndDocsfile, parserBufferSize,
+      scoringMetric, bAndKParam, indexType, vocabularyType,
       encodedPrefixesWithoutAngleBrackets, encodedIriPatterns,
       addHasWordTriples, hasWordNormalization, hasWordRestrictPredicates,
       secondaryVocabWords, numThreads, parseInParallel, additionalSettings,
