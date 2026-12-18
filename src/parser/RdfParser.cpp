@@ -1461,9 +1461,23 @@ TripleComponent defaultGraphFromSpec(
 std::optional<qlever::util::ParsedIri> initialBaseIriFromSpec(
     const qlever::InputFileSpecification& spec) {
   const auto& baseIri = spec.baseIri_;
+  if (!baseIri.has_value()) {
+    return std::nullopt;
+  }
+  // Angle brackets are not allowed in an IRI. Without this check, the
+  // `<http` of `<http://ex/>` would be taken as the scheme, and every resolved
+  // IRI would start with `<<http://ex/`.
+  const auto& iri = baseIri->iriWithoutAngleBrackets();
+  if (iri.find_first_of("<>") != std::string::npos) {
+    throw std::runtime_error(absl::StrCat(
+        "The base IRI \"", iri, "\" of the input \"", spec.filename(),
+        "\" contains `<` or `>`. Specify the base IRI without angle brackets, "
+        "for example `http://example.org/` instead of "
+        "`<http://example.org/>`"));
+  }
   // Like a base IRI that is declared in the input (see `setBaseIriOrThrow`),
   // the initial base IRI must be absolute.
-  if (baseIri.has_value() && !baseIri->hasScheme()) {
+  if (!baseIri->hasScheme()) {
     throw std::runtime_error(absl::StrCat(
         "The base IRI ", baseIri->toIriString(), " of the input \"",
         spec.filename(), "\" is not an absolute IRI (it has no scheme)"));

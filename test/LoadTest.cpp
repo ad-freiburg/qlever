@@ -241,6 +241,11 @@ TEST_F(LoadTest, computeResult) {
   expectLoad("@prefix foo: <http://mundhahs.dev/rdf/> . foo:bar <is-a> <x>",
              "text/turtle",
              {{Iri("<http://mundhahs.dev/rdf/bar>"), Rel("is-a"), Rel("x")}});
+  // Absolute IRIs are kept as they are, also their dot segments.
+  expectLoad("<http://ex/a/../b> <urn:x:y/../z> <http://ex/./c> .",
+             "application/n-triples",
+             {{Iri("<http://ex/a/../b>"), Iri("<urn:x:y/../z>"),
+               Iri("<http://ex/./c>")}});
   // A base IRI that is declared in the data replaces the initial one.
   expectLoad("@base <http://other/a/> . <x> <../b> <http://ex/c>",
              "text/turtle",

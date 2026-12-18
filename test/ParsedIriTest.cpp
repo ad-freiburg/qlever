@@ -277,6 +277,10 @@ TEST(ParsedIri, ResolveUriSpecialCases) {
   // A base with an authority and an empty path.
   EXPECT_EQ(resolve("http://a", "g"), "http://a/g");
   EXPECT_EQ(resolve("http://a?q", ""), "http://a?q");
+  // The base is not normalized (SPARQL 1.1, section 4.1.1.2), so its dot
+  // segments are kept for an empty reference, but removed after merging.
+  EXPECT_EQ(resolve("http://a/b/../c/", ""), "http://a/b/../c/");
+  EXPECT_EQ(resolve("http://a/b/../c/", "x"), "http://a/c/x");
   // The fragment of the base is never used.
   EXPECT_EQ(resolve("http://a/b#f", ""), "http://a/b");
   EXPECT_EQ(resolve("http://a/b#f", "#g"), "http://a/b#g");

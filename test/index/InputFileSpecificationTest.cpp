@@ -132,8 +132,16 @@ TEST(InputFileSpecification, FileIriFromPath) {
             "file:///data/%C3%A9%23%3F%3C%3E.ttl");
 
   // A relative path is made absolute.
-  EXPECT_EQ(
-      fileIriFromPath("a.ttl"),
-      fileIriFromPath((ql::filesystem::current_path() / "a.ttl").string()));
+  auto cwd = ql::filesystem::current_path();
+  auto expected = fileIriFromPath((cwd / "a.ttl").string());
+  EXPECT_EQ(fileIriFromPath("a.ttl"), expected);
+
+  // `.` and `..` segments are removed.
+  EXPECT_EQ(fileIriFromPath("./a.ttl"), expected);
+  EXPECT_EQ(fileIriFromPath(
+                (ql::filesystem::path{".."} / cwd.filename() / "." / "a.ttl")
+                    .string()),
+            expected);
+  EXPECT_EQ(fileIriFromPath("/data/./b/../a.ttl"), "file:///data/a.ttl");
 #endif
 }

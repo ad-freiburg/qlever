@@ -42,12 +42,15 @@ std::string fileIriFromPath(std::string_view path) {
       "Using the location of an input file as its base IRI is not supported "
       "in the reduced feature set for C++17"};
 #else
+  // Remove `.` and `..` segments, so that `-f ./x.ttl` gets the same base IRI
+  // as `-f x.ttl`, and `<>` and `<x.ttl>` resolve to the same IRI.
+  auto normalizedPath =
+      ql::filesystem::absolute(std::string{path}).lexically_normal();
   // The characters that may appear unencoded in a path segment, plus the `/`
   // that separates segments.
   return absl::StrCat(
       "file://",
-      boost::urls::encode(ql::filesystem::absolute(std::string{path}).string(),
-                          boost::urls::pchars + '/'));
+      boost::urls::encode(normalizedPath.string(), boost::urls::pchars + '/'));
 #endif
 }
 

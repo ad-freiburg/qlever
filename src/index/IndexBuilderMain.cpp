@@ -149,7 +149,7 @@ auto getFileSpecifications = [](const auto& filetype, auto& inputFile,
   check(filetype, "--file-format, -F");
   check(defaultGraphs, "--default-graph, -g");
   check(parseParallel, "--parallel-parsing, p");
-  check(baseIris, "--base-iri, -b");
+  check(baseIris, "--base-iri");
 
   std::vector<qlever::InputFileSpecification> fileSpecs;
   for (size_t i = 0; i < inputFile.size(); ++i) {
@@ -281,7 +281,7 @@ int main(int argc, char** argv) {
       "The graph IRI without angle brackets. Write `-` for the default graph. "
       "Can be omitted (then all files use the default graph), specified once "
       "(then all files use that graph), or once per file.");
-  add("base-iri,b", po::value(&baseIris),
+  add("base-iri", po::value(&baseIris),
       "The initial base IRI without angle brackets, against which the "
       "relative IRIs of the input file are resolved until the file declares "
       "its own base IRI. It must be an absolute IRI (with a scheme like "

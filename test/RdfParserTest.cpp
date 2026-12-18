@@ -1095,7 +1095,9 @@ TEST(RdfParserTest, irirefWithBase) {
     // leniently, the invalid parts are kept as they are.
     EXPECT_EQ(parse(R"(<a\u0020b>)"), "<http://ex/a b>");
     EXPECT_EQ(parse("<a%zz>"), "<http://ex/a%zz>");
-    EXPECT_EQ(parse("<http://[x/../y>"), "<http://[x/y>");
+    EXPECT_EQ(parse("<//[x/../y>"), "<http://[x/y>");
+    // Absolute IRIs are kept as they are.
+    EXPECT_EQ(parse("<http://ex/a/../b>"), "<http://ex/a/../b>");
 
     // A base IRI must be absolute, but it doesn't have to be valid.
     for (std::string input : {"@base <relative> .", "@base <//ex/a> ."}) {
@@ -1258,6 +1260,13 @@ TEST(RdfParserTest, initialBaseIri) {
     AD_EXPECT_THROW_WITH_MESSAGE(
         parse("<a> <b> <c> .\n", "relative/"),
         ::testing::HasSubstr("is not an absolute IRI"));
+
+    // The initial base IRI must not have angle brackets.
+    AD_EXPECT_THROW_WITH_MESSAGE(
+        parse("<a> <b> <c> .\n", "<http://ex/>"),
+        ::testing::HasSubstr("without angle brackets"));
+    AD_EXPECT_THROW_WITH_MESSAGE(parse("<a> <b> <c> .\n", "http://ex/>"),
+                                 ::testing::HasSubstr("contains `<` or `>`"));
   };
   forAllParsers(testWithParser);
 }
