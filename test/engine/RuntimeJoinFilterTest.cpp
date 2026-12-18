@@ -31,6 +31,7 @@
 #include "engine/operation/RuntimeJoinFilter.h"
 #include "engine/operation/Service.h"
 #include "engine/operation/Sort.h"
+#include "engine/operation/StripColumns.h"
 #include "engine/sparqlExpressions/LiteralExpression.h"
 #include "engine/sparqlExpressions/RelationalExpressions.h"
 
@@ -540,6 +541,18 @@ TEST_P(RuntimeJoinFilterTest, bind) {
             qec_, left(),
             ad_utility::makeExecutionTree<Bind>(qec_, scan("<p>", "?y"),
                                                 std::move(bind)));
+      },
+      Expect::FewerBlocks);
+}
+
+// Test that the filter is forwarded through a `StripColumns`.
+TEST_P(RuntimeJoinFilterTest, stripColumns) {
+  checkSameResult(
+      [this]() {
+        auto right = ad_utility::makeExecutionTree<StripColumns>(
+            qec_, trueFilter(scan("<p>", "?y")), std::set<Variable>{V{"?x"}});
+        return ad_utility::makeExecutionTree<OptionalJoin>(qec_, left(),
+                                                           std::move(right));
       },
       Expect::FewerBlocks);
 }
