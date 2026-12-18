@@ -1,15 +1,17 @@
 //  Copyright 2024 - 2025, University of Freiburg,
 //  Chair of Algorithms and Data Structures.
 //  Author: @Jonathan24680
-//  Author: Christoph Ullinger <ullingec@informatik.uni-freiburg.de>
+//  Author: Christoph Ullinger <ullingec@cs.uni-freiburg.de>
 
 #include <absl/strings/str_cat.h>
 #include <gmock/gmock.h>
 #include <s2/s2earth.h>
 #include <s2/s2point.h>
 
+#include <cmath>
 #include <cstdlib>
 #include <fstream>
+#include <limits>
 #include <memory>
 #include <regex>
 #include <sstream>
@@ -20,26 +22,30 @@
 #include "../util/GTestHelpers.h"
 #include "../util/IdTableHelpers.h"
 #include "../util/IndexTestHelpers.h"
+#include "../util/LocalVocabTestHelpers.h"
+#include "../util/RuntimeParametersTestHelpers.h"
+#include "../util/VariableToColumnMapTestHelpers.h"
 #include "./SpatialJoinTestHelpers.h"
 #include "./ValuesForTesting.h"
 #include "engine/ExportQueryExecutionTrees.h"
-#include "engine/IndexScan.h"
-#include "engine/Join.h"
 #include "engine/QueryExecutionContext.h"
 #include "engine/QueryExecutionTree.h"
 #include "engine/QueryPlanner.h"
-#include "engine/SpatialJoin.h"
 #include "engine/SpatialJoinConfig.h"
 #include "engine/VariableToColumnMap.h"
+#include "engine/operation/IndexScan.h"
+#include "engine/operation/Join.h"
+#include "engine/operation/SpatialJoin.h"
 #include "global/Constants.h"
 #include "global/Id.h"
-#include "global/ValueId.h"
 #include "index/ExportIds.h"
 #include "index/LocalVocabEntry.h"
 #include "parser/PayloadVariables.h"
 #include "parser/SparqlParser.h"
 #include "rdfTypes/GeoSparqlHelpers.h"
 #include "rdfTypes/Variable.h"
+
+using ad_utility::testing::makeLocalVocab;
 
 namespace {  // anonymous namespace to avoid linker problems
 
@@ -238,12 +244,12 @@ std::shared_ptr<SpatialJoin> makeSpatialJoinFromValues(
       std::make_shared<ad_utility::CancellationHandle<>>();
   // also include some garbage input geometries
   auto pqLeft = SparqlParser::parseQuery(
-      &encodedIriManager,
+      &encodedIriManager, makeAllocator(),
       "PREFIX geo: <http://www.opengis.net/ont/geosparql#>\nSELECT ?a {VALUES "
       "(?a) {(\"POLYGON((8.529 47.375, 8.549 47.375, 8.549 47.395, 8.529 "
       "47.395, 8.529 47.375))\"^^geo:wktLiteral) (\"garbage\") (5) (<>)}}");
   auto pqRight = SparqlParser::parseQuery(
-      &encodedIriManager,
+      &encodedIriManager, makeAllocator(),
       "PREFIX geo: <http://www.opengis.net/ont/geosparql#>\nSELECT ?b {VALUES "
       "(?b) {(\"POINT(8.542 47.385)\"^^geo:wktLiteral)}}");
   QueryPlanner qp{qec, sharedHandle};
@@ -328,12 +334,14 @@ class SpatialJoinVarColParamTest
                                       : std::nullopt,
                                   std::nullopt};
     }
+    SpatialJoinConfiguration config{
+        task, Variable{"?point1"}, Variable{"?point2"}, dist, pv, alg};
+    if (addDist) {
+      config.distanceUnit_ = UnitOfMeasurement::KILOMETERS;
+    }
     std::shared_ptr<QueryExecutionTree> spatialJoinOperation =
-        ad_utility::makeExecutionTree<SpatialJoin>(
-            qec,
-            SpatialJoinConfiguration{task, Variable{"?point1"},
-                                     Variable{"?point2"}, dist, pv, alg},
-            std::nullopt, std::nullopt);
+        ad_utility::makeExecutionTree<SpatialJoin>(qec, std::move(config),
+                                                   std::nullopt, std::nullopt);
     std::shared_ptr<Operation> op = spatialJoinOperation->getRootOperation();
     SpatialJoin* spatialJoin = static_cast<SpatialJoin*>(op.get());
     auto firstChild = addLeftChildFirst ? leftChild : rightChild;
@@ -400,20 +408,23 @@ class SpatialJoinVarColParamTest
 
         if (tableEntry.getDatatype() == Datatype::VocabIndex) {
           std::string value =
-              ql::exportIds::idToStringAndType(qec->getIndex(), tableEntry, {})
+              ql::exportIds::idToStringAndType(qec->getIndex(), tableEntry,
+                                               LocalVocab{qec->getAllocator()})
                   .value()
                   .first;
           ASSERT_TRUE(value.find(expectedColumns.at(i).second, 0) !=
                       std::string::npos);
         } else if (tableEntry.getDatatype() == Datatype::Int) {
           std::string value =
-              ql::exportIds::idToStringAndType(qec->getIndex(), tableEntry, {})
+              ql::exportIds::idToStringAndType(qec->getIndex(), tableEntry,
+                                               LocalVocab{qec->getAllocator()})
                   .value()
                   .first;
           ASSERT_EQ(value, expectedColumns.at(i).second);
         } else if (tableEntry.getDatatype() == Datatype::GeoPoint) {
           auto [value, type] =
-              ql::exportIds::idToStringAndType(qec->getIndex(), tableEntry, {})
+              ql::exportIds::idToStringAndType(qec->getIndex(), tableEntry,
+                                               LocalVocab{qec->getAllocator()})
                   .value();
           value = absl::StrCat("\"", value, "\"^^<", type, ">");
           ASSERT_TRUE(value.find(expectedColumns.at(i).second, 0) !=
@@ -474,7 +485,8 @@ class SpatialJoinVarColParamTest
         columnEntries.reserve(r->numRows());
         for (const auto& valueId : col) {
           auto [value, type] =
-              ql::exportIds::idToStringAndType(qec->getIndex(), valueId, {})
+              ql::exportIds::idToStringAndType(qec->getIndex(), valueId,
+                                               LocalVocab{qec->getAllocator()})
                   .value();
           if (valueId.getDatatype() == Datatype::GeoPoint) {
             value = absl::StrCat("\"", value, "\"^^<", type, ">");
@@ -512,9 +524,21 @@ class SpatialJoinVarColParamTest
           ASSERT_THAT(
               vc, ::testing::UnorderedElementsAreArray(expectedVarToColMap));
           if (matchWarning) {
-            ASSERT_THAT(spatialJoin->collectWarnings(),
-                        ::testing::Contains(
-                            ::testing::HasSubstr(matchWarning.value())));
+            // The payload variables are also checked when computing the cache
+            // key, which must not add the warning a second time (hence
+            // `Times(1)` below).
+            spatialJoin->getCacheKey();
+            EXPECT_THAT(
+                spatialJoin->collectWarnings(),
+                ::testing::Contains(::testing::HasSubstr(matchWarning.value()))
+                    .Times(1));
+            // With `throw-on-unbound-variables`, the warning becomes an error.
+            auto cleanup = setRuntimeParameterForTest<
+                &RuntimeParameters::throwOnUnboundVariables_>(true);
+            AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
+                spatialJoin->computeVariableToColumnMap(),
+                ::testing::HasSubstr(matchWarning.value()),
+                InvalidSparqlQueryException);
           }
         };
 
@@ -530,7 +554,7 @@ class SpatialJoinVarColParamTest
                             bool addDist, bool withObj, bool withName,
                             bool withGeo) -> VariableToColumnMap {
       size_t currentColumn = 0;
-      VariableToColumnMap expected;
+      auto expected = makeVariableToColumnMap();
 
       auto addV = [&](std::vector<V> vec, bool right = false) {
         for (auto v : vec) {
@@ -727,11 +751,11 @@ TEST(SpatialJoinVarColTest, ChildResultWidth) {
   // The `SpatialJoin`'s `VariableToColumnMap` is expected to include all named
   // columns from the left child and from the right child only the requested
   // ones.
-  VariableToColumnMap expectedVarToCol{
+  auto expectedVarToCol = makeVariableToColumnMap({
       {V{"?a"}, makeAlwaysDefinedColumn(0)},
       {V{"?b"}, makeAlwaysDefinedColumn(1)},
       {V{"?c"}, makeAlwaysDefinedColumn(2)},
-  };
+  });
   EXPECT_THAT(spatialJoin->getVariableColumns(),
               ::testing::UnorderedElementsAreArray(expectedVarToCol));
 }
@@ -779,11 +803,11 @@ TEST(SpatialJoinVarColTest, InvisibleColumnsAndWithinSwap) {
 
   // We expect the three visible columns (two join cols and the payload column)
   // to be in the result, but not the invisible column.
-  VariableToColumnMap expectedVarToCol{
+  auto expectedVarToCol = makeVariableToColumnMap({
       {Variable{"?a"}, makeAlwaysDefinedColumn(0)},
       {Variable{"?b"}, makeAlwaysDefinedColumn(1)},
       {Variable{"?c"}, makeAlwaysDefinedColumn(2)},
-  };
+  });
   EXPECT_THAT(spatialJoin->getVariableColumns(),
               ::testing::UnorderedElementsAreArray(expectedVarToCol));
 
@@ -988,6 +1012,16 @@ TEST(SpatialJoin, getCacheKeyImpl) {
               std::string::npos);
   ASSERT_TRUE(cacheKeyString.find(leftCacheKeyString) != std::string::npos);
   ASSERT_TRUE(cacheKeyString.find(rightCacheKeyString) != std::string::npos);
+
+  // A maximum distance that differs only in the last bit (a `FILTER` with `<`
+  // uses the largest `double` below the constant) gives a different cache key.
+  auto maxDistBelow =
+      std::nextafter(1000.0, -std::numeric_limits<double>::infinity());
+  auto spatialJoinBelow = ad_utility::makeExecutionTree<SpatialJoin>(
+      qec, SpatialJoinConfiguration{MaxDistanceConfig{maxDistBelow}, subj, obj},
+      leftChild, rightChild);
+  ASSERT_NE(spatialJoinBelow->getRootOperation()->getCacheKey(),
+            spJoin2->getCacheKey());
 }
 
 // _____________________________________________________________________________
@@ -1187,16 +1221,11 @@ class SpatialJoinMultiplicityAndSizeEstimateTest
           auto multiplicityChild = inputChild->getMultiplicity(colIndex);
           auto sizeEstimateChild = inputChild->getSizeEstimate();
           double distinctnessChild = sizeEstimateChild / multiplicityChild;
-          auto mult = spatialJoin->getMultiplicity(i);
-          auto sizeEst = std::pow(sizeEstimateChild, 2);
-          double distinctness = sizeEst / mult;
-          // multiplicity, distinctness and size are related via the formula
-          // size = distinctness * multiplicity. Therefore if we have two of
-          // them, we can calculate the third one. Here we check, that this
-          // formula holds true. The distinctness must not change after the
-          // operation, the other two variables can change. Therefore we check
-          // the correctness via distinctness.
-          ASSERT_NEAR(distinctnessChild, distinctness, doubleBound);
+          // The number of distinct values does not change, so the
+          // multiplicity is the size estimate divided by it (at least one).
+          double size = spatialJoin->getSizeEstimate();
+          ASSERT_NEAR(spatialJoin->getMultiplicity(i),
+                      std::max(1.0, size / distinctnessChild), doubleBound);
         }
       }
     } else {
@@ -1246,12 +1275,12 @@ class SpatialJoinMultiplicityAndSizeEstimateTest
       auto rightChild =
           buildIndexScan(qec, {"?geometry2", "<asWKT>", "?point2"});
 
+      SpatialJoinConfiguration config{MaxDistanceConfig{10000000}, subj, obj,
+                                      Variable{"?distanceForTesting"}};
+      config.distanceUnit_ = UnitOfMeasurement::KILOMETERS;
       std::shared_ptr<QueryExecutionTree> spatialJoinOperation =
           ad_utility::makeExecutionTree<SpatialJoin>(
-              qec,
-              SpatialJoinConfiguration{MaxDistanceConfig{10000000}, subj, obj,
-                                       Variable{"?distanceForTesting"}},
-              std::nullopt, std::nullopt);
+              qec, std::move(config), std::nullopt, std::nullopt);
 
       // add children and test, that multiplicity is a dummy return before all
       // children are added
@@ -1289,10 +1318,12 @@ class SpatialJoinMultiplicityAndSizeEstimateTest
         spatialJoin = static_cast<SpatialJoin*>(spJoin2.get());
         auto varColsMap = spatialJoin->getExternallyVisibleVariableColumns();
 
-        assertMultiplicity(subj1.getVariable(), 4.2, spatialJoin, varColsMap);
-        assertMultiplicity(obj1.getVariable(), 3.0, spatialJoin, varColsMap);
-        assertMultiplicity(subj2.getVariable(), 4.2, spatialJoin, varColsMap);
-        assertMultiplicity(obj2.getVariable(), 3.0, spatialJoin, varColsMap);
+        // The size estimate of the `SpatialJoin` is below the numbers of
+        // distinct values, so each multiplicity is one.
+        assertMultiplicity(subj1.getVariable(), 1, spatialJoin, varColsMap);
+        assertMultiplicity(obj1.getVariable(), 1, spatialJoin, varColsMap);
+        assertMultiplicity(subj2.getVariable(), 1, spatialJoin, varColsMap);
+        assertMultiplicity(obj2.getVariable(), 1, spatialJoin, varColsMap);
         ASSERT_TRUE(
             spatialJoin->onlyForTestingGetDistanceVariable().has_value());
         assertMultiplicity(Variable{"?distanceForTesting"}, 1, spatialJoin,
@@ -1322,14 +1353,63 @@ INSTANTIATE_TEST_SUITE_P(
                        ::testing::Values(MultiplicityOrSizeEst::Multiplicity,
                                          MultiplicityOrSizeEst::SizeEstimate)));
 
+// Test that a column of a `SpatialJoin` has as many distinct values as in its
+// child, also when the child has more than 2^32 rows.
+TEST(SpatialJoin, MultiplicityKeepsNumberOfDistinctValues) {
+  auto* qec = ad_utility::testing::getQec();
+  auto child = [qec](Variable variable, size_t size, float multiplicity) {
+    auto values = std::make_shared<ValuesForTesting>(
+        qec, makeIdTableFromVector({{1}}),
+        std::vector<std::optional<Variable>>{std::move(variable)}, false,
+        std::vector<ColumnIndex>{}, makeLocalVocab(), multiplicity);
+    values->sizeEstimate() = size;
+    return std::make_shared<QueryExecutionTree>(qec, std::move(values));
+  };
+
+  // A left child with 10^10 rows and 10^5 distinct values, and a right child
+  // with 10^3 rows and as many distinct values.
+  auto spatialJoin = ad_utility::makeExecutionTree<SpatialJoin>(
+      qec,
+      SpatialJoinConfiguration{
+          LibSpatialJoinConfig{SpatialJoinType::INTERSECTS}, Variable{"?a"},
+          Variable{"?b"}, std::nullopt, PayloadVariables::all(),
+          SpatialJoinAlgorithm::LIBSPATIALJOIN},
+      child(Variable{"?a"}, 10'000'000'000, 100'000),
+      child(Variable{"?b"}, 1'000, 1));
+  auto& op = *spatialJoin->getRootOperation();
+
+  // The size estimate is 10^10 * 10^3 / 1000 = 10^10, so the columns have the
+  // multiplicities 10^10 / 10^5 and 10^10 / 10^3.
+  EXPECT_EQ(op.getSizeEstimate(), 10'000'000'000);
+  EXPECT_FLOAT_EQ(
+      op.getMultiplicity(spatialJoin->getVariableColumn(Variable{"?a"})),
+      100'000);
+  EXPECT_FLOAT_EQ(
+      op.getMultiplicity(spatialJoin->getVariableColumn(Variable{"?b"})),
+      10'000'000);
+}
+
 }  // namespace getMultiplicityAndSizeEstimate
 
 namespace invalidGeometries {
 
 using namespace ::testing;
 
-// Regression test for assertion error caused by only invalid geometries
-// surviving prefiltering:
+// Return the `Id` of the WKT literal `wkt` (which need not be valid WKT),
+// added to `localVocab`.
+Id wktLiteralId(QueryExecutionContext* qec, LocalVocab& localVocab,
+                std::string_view wkt) {
+  static const auto wktLiteralIri =
+      ad_utility::triple_component::Iri::fromIrirefWithoutBrackets(
+          GEO_WKT_LITERAL);
+  auto literal = ad_utility::triple_component::Literal::literalWithoutQuotes(
+      wkt, wktLiteralIri);
+  return Id::makeFromLocalVocabIndex(localVocab.getIndexAndAddIfNotContained(
+      LocalVocabEntry{std::move(literal), qec->getLocalVocabContext()}));
+}
+
+// Test that a side with only invalid geometries after prefiltering counts as
+// empty (instead of causing an assertion error), for example in:
 //
 // PREFIX geo: <http://www.opengis.net/ont/geosparql#>
 // PREFIX geof: <http://www.opengis.net/def/function/geosparql/>
@@ -1343,19 +1423,13 @@ TEST(SpatialJoin, InvalidGeometriesAreExcludedFromNonEmptyCheck) {
   auto* qec = ad_utility::testing::getQec();
 
   // Build the valid and invalid literals.
-  LocalVocab localVocab;
-  auto wktLiteralIri =
-      ad_utility::triple_component::Iri::fromIrirefWithoutBrackets(
-          GEO_WKT_LITERAL);
+  LocalVocab localVocab = makeLocalVocab();
   auto wktId = [&](std::string_view wkt) {
-    auto literal = ad_utility::triple_component::Literal::literalWithoutQuotes(
-        wkt, wktLiteralIri);
-    return Id::makeFromLocalVocabIndex(localVocab.getIndexAndAddIfNotContained(
-        LocalVocabEntry{std::move(literal), qec->getLocalVocabContext()}));
+    return wktLiteralId(qec, localVocab, wkt);
   };
   Id pointLeft = ValueId::makeFromGeoPoint({0, 0});
-  Id invalidLiteralA = wktId("<a>");
-  Id invalidLiteralB = wktId("<b>");
+  Id invalidLiteralA = wktId("POINT(1 2, 3 4)");
+  Id invalidLiteralB = wktId("not wkt");
   Id validLiteral = ValueId::makeFromGeoPoint({1, 1});
 
   // `?a`: a single, valid point.
@@ -1390,13 +1464,253 @@ TEST(SpatialJoin, InvalidGeometriesAreExcludedFromNonEmptyCheck) {
   EXPECT_EQ(result.idTableView().numRows(), 0);
 
   // Only `POINT(0 0)` from `?a` is a valid geometry that was added to the
-  // sweeper; none of the values of `?b` (two invalid literals and one point
+  // event lists; none of the values of `?b` (two invalid literals and one point
   // that is not contained in `?a`) contribute a valid geometry.
   auto details = spatialJoin->runtimeInfo().details_;
   EXPECT_THAT(details, AllOf(HasKeyMatching("num-valid-geoms-parsed", Eq(1)),
-                             HasKeyMatching("num-geoms-parsed", Eq(3))));
+                             HasKeyMatching("num-geoms-parsed", Eq(3)),
+                             HasKeyMatching("num-geoms-invalid", Eq(2))));
+  EXPECT_THAT(spatialJoin->collectWarnings(),
+              Contains(HasSubstr(
+                  "Spatial Join of ?a and ?b using contains: skipped rows with "
+                  "invalid or unsupported geometry literals (?b: 2)")));
+}
+
+// Test that the size estimate of a `SpatialJoin` saturates at a quarter of the
+// largest `uint64_t` if the product of the size estimates of its children is
+// larger than that.
+TEST(SpatialJoin, SizeEstimateSaturates) {
+  auto* qec = ad_utility::testing::getQec();
+  constexpr auto max = std::numeric_limits<uint64_t>::max();
+  constexpr auto saturated = max / 4;
+
+  // Two children with one point each. Return a `SpatialJoin` of them (with at
+  // most `maxResults` results per row of the left child if specified) after
+  // setting their size estimates to `sizeLeft` and `sizeRight`.
+  auto makeSpatialJoin = [&](uint64_t sizeLeft, uint64_t sizeRight,
+                             std::optional<size_t> maxResults = std::nullopt) {
+    auto makeChild = [&](std::string variable, uint64_t sizeEstimate) {
+      auto child = ad_utility::makeExecutionTree<ValuesForTesting>(
+          qec, makeIdTableFromVector({{ValueId::makeFromGeoPoint({0, 0})}}),
+          std::vector<std::optional<Variable>>{Variable{std::move(variable)}});
+      std::dynamic_pointer_cast<ValuesForTesting>(child->getRootOperation())
+          ->sizeEstimate() = sizeEstimate;
+      return child;
+    };
+    auto task =
+        maxResults.has_value()
+            ? SpatialJoinTask{NearestNeighborsConfig{maxResults.value(),
+                                                     std::nullopt}}
+            : SpatialJoinTask{LibSpatialJoinConfig{SpatialJoinType::CONTAINS}};
+    return ad_utility::makeExecutionTree<SpatialJoin>(
+        qec,
+        SpatialJoinConfiguration{
+            std::move(task), Variable{"?a"}, Variable{"?b"}, std::nullopt,
+            PayloadVariables::all(),
+            maxResults.has_value() ? SpatialJoinAlgorithm::S2_GEOMETRY
+                                   : SpatialJoinAlgorithm::LIBSPATIALJOIN},
+        makeChild("?a", sizeLeft), makeChild("?b", sizeRight));
+  };
+
+  // A product that fits is divided by the constant of the estimate.
+  EXPECT_EQ(makeSpatialJoin(1'000'000, 1'000'000)->getSizeEstimate(),
+            1'000'000'000'000 / SPATIAL_JOIN_MAX_DIST_SIZE_ESTIMATE);
+
+  // The product of the numbers of geometries of OSM saturates (it is
+  // `1.5 * 10^20`, which wrapped around to a much smaller number before).
+  constexpr uint64_t numGeometries = 12'263'925'132;
+  EXPECT_EQ(makeSpatialJoin(numGeometries, numGeometries)->getSizeEstimate(),
+            saturated / SPATIAL_JOIN_MAX_DIST_SIZE_ESTIMATE);
+
+  // The same for the estimate with a maximum number of results per row.
+  EXPECT_EQ(makeSpatialJoin(1'000, 1'000, 5)->getSizeEstimate(), 5'000);
+  EXPECT_EQ(makeSpatialJoin(max / 2, 1'000, 5)->getSizeEstimate(), saturated);
+}
+
+// Test that no geometry of the larger side is added if the smaller side has no
+// valid geometry, also for a join type that otherwise adds geometries outside
+// of the bounding box of the smaller side.
+TEST(SpatialJoin, NoValidGeometryOnSmallerSideSkipsLargerSide) {
+  auto* qec = ad_utility::testing::getQec();
+  LocalVocab localVocab = makeLocalVocab();
+  auto wktId = [&](std::string_view wkt) {
+    return wktLiteralId(qec, localVocab, wkt);
+  };
+  auto makeChild = [&](const Variable& var, const VectorTable& rows) {
+    return ad_utility::makeExecutionTree<ValuesForTesting>(
+        qec, makeIdTableFromVector(rows),
+        std::vector<std::optional<Variable>>{var}, false,
+        std::vector<ColumnIndex>{}, localVocab.clone());
+  };
+
+  // `?a`: one invalid literal. `?b`: two valid polygons (as literals, which
+  // are never skipped before parsing).
+  VectorTable a{{wktId("not wkt")}};
+  VectorTable b{{wktId("POLYGON((0 0,1 0,1 1,0 0))")},
+                {wktId("POLYGON((5 5,6 5,6 6,5 5))")}};
+  auto spatialJoinOperation = ad_utility::makeExecutionTree<SpatialJoin>(
+      qec,
+      SpatialJoinConfiguration{LibSpatialJoinConfig{SpatialJoinType::CONTAINS},
+                               Variable{"?a"}, Variable{"?b"}, std::nullopt,
+                               PayloadVariables::all(),
+                               SpatialJoinAlgorithm::LIBSPATIALJOIN},
+      makeChild(Variable{"?a"}, a), makeChild(Variable{"?b"}, b));
+  auto spatialJoin = std::dynamic_pointer_cast<SpatialJoin>(
+      spatialJoinOperation->getRootOperation());
+
+  // The result is empty, and all three literals are parsed, but none of them
+  // is added to the event lists.
+  auto result = spatialJoin->computeResult(false);
+  EXPECT_EQ(result.idTableView().numRows(), 0);
+  EXPECT_THAT(spatialJoin->runtimeInfo().details_,
+              AllOf(HasKeyMatching("num-valid-geoms-parsed", Eq(0)),
+                    HasKeyMatching("num-geoms-parsed", Eq(3))));
+}
+
+// Test that the warning for skipped rows lists the left side before the
+// right side, no matter which of the two is the smaller side (which the
+// algorithm parses first).
+TEST(SpatialJoin, InvalidGeometriesWarningListsLeftSideFirst) {
+  auto* qec = ad_utility::testing::getQec();
+  LocalVocab localVocab = makeLocalVocab();
+  auto wktId = [&](std::string_view wkt) {
+    return wktLiteralId(qec, localVocab, wkt);
+  };
+
+  // Compute the spatial join of the single-column inputs `left` and `right`
+  // and return its warnings.
+  auto warningsOf = [&](const Variable& leftVar, const VectorTable& left,
+                        const Variable& rightVar, const VectorTable& right) {
+    auto makeChild = [&](const Variable& var, const VectorTable& rows) {
+      return ad_utility::makeExecutionTree<ValuesForTesting>(
+          qec, makeIdTableFromVector(rows),
+          std::vector<std::optional<Variable>>{var}, false,
+          std::vector<ColumnIndex>{}, localVocab.clone());
+    };
+    auto tree = ad_utility::makeExecutionTree<SpatialJoin>(
+        qec,
+        SpatialJoinConfiguration{
+            LibSpatialJoinConfig{SpatialJoinType::INTERSECTS}, leftVar,
+            rightVar, std::nullopt, PayloadVariables::all(),
+            SpatialJoinAlgorithm::LIBSPATIALJOIN},
+        makeChild(leftVar, left), makeChild(rightVar, right));
+    auto spatialJoin =
+        std::dynamic_pointer_cast<SpatialJoin>(tree->getRootOperation());
+    auto result = spatialJoin->computeResult(false);
+    return spatialJoin->collectWarnings();
+  };
+
+  // `?a`: a valid point and one invalid literal. `?b`: a valid point and two
+  // invalid literals.
+  VectorTable a{{ValueId::makeFromGeoPoint({0, 0})},
+                {wktId("POINT(1 2, 3 4)")}};
+  VectorTable b{{ValueId::makeFromGeoPoint({1, 1})},
+                {wktId("not wkt")},
+                {wktId("POLYGON((0 0")}};
+
+  // With `?a` on the left, the left side is the smaller one.
+  EXPECT_THAT(warningsOf(Variable{"?a"}, a, Variable{"?b"}, b),
+              Contains(HasSubstr(
+                  "Spatial Join of ?a and ?b using intersects: skipped rows "
+                  "with invalid or unsupported geometry literals (?a: 1, ?b: "
+                  "2)")));
+
+  // With the sides swapped, the right side is the smaller one, and the
+  // warning still lists the left side first.
+  EXPECT_THAT(warningsOf(Variable{"?b"}, b, Variable{"?a"}, a),
+              Contains(HasSubstr(
+                  "Spatial Join of ?b and ?a using intersects: skipped rows "
+                  "with invalid or unsupported geometry literals (?b: 2, ?a: "
+                  "1)")));
+}
+
+// Test that the `s2` algorithm warns about skipped rows whose value is not a
+// `GeoPoint` and the `baseline` algorithm about skipped rows whose value is
+// not a valid geometry, each with the number of skipped rows per side.
+TEST(SpatialJoin, SkippedRowsWarning) {
+  auto* qec = ad_utility::testing::getQec();
+  LocalVocab localVocab = makeLocalVocab();
+  auto wktId = [&](std::string_view wkt) {
+    return wktLiteralId(qec, localVocab, wkt);
+  };
+
+  // `?a`: a point and an invalid literal. `?b`: a point, a linestring (a valid
+  // geometry, but not a point) and an invalid literal.
+  Id point = ValueId::makeFromGeoPoint({0, 0});
+  Id invalid = wktId("not wkt");
+  Id linestring = wktId("LINESTRING(1 1, 2 2)");
+  auto makeChild = [&](IdTable rows, std::string var) {
+    return ad_utility::makeExecutionTree<ValuesForTesting>(
+        qec, std::move(rows),
+        std::vector<std::optional<Variable>>{Variable{var}}, false,
+        std::vector<ColumnIndex>{}, localVocab.clone());
+  };
+
+  // Compute the spatial join of `?a` and `?b` with the given algorithm and
+  // expect a warning about skipped rows that ends with `expected`.
+  auto expectWarning = [&](SpatialJoinAlgorithm algo,
+                           std::string_view expected) {
+    auto spatialJoinOperation = ad_utility::makeExecutionTree<SpatialJoin>(
+        qec,
+        SpatialJoinConfiguration{MaxDistanceConfig{10'000'000}, Variable{"?a"},
+                                 Variable{"?b"}, std::nullopt,
+                                 PayloadVariables::all(), algo},
+        makeChild(makeIdTableFromVector({{point}, {invalid}}), "?a"),
+        makeChild(makeIdTableFromVector({{point}, {linestring}, {invalid}}),
+                  "?b"));
+    auto spatialJoin = std::dynamic_pointer_cast<SpatialJoin>(
+        spatialJoinOperation->getRootOperation());
+    spatialJoin->computeResult(false);
+    EXPECT_THAT(spatialJoin->collectWarnings(),
+                Contains(HasSubstr(absl::StrCat(
+                    "MaxDistJoin ?a to ?b of 1e+07 meter(s): skipped rows "
+                    "with ",
+                    expected))));
+  };
+
+  // The `s2` algorithm also skips the linestring, the `baseline` algorithm
+  // only the invalid literals.
+  expectWarning(SpatialJoinAlgorithm::S2_GEOMETRY,
+                "values that are not points (?a: 1, ?b: 2)");
+  expectWarning(SpatialJoinAlgorithm::BASELINE,
+                "invalid or unsupported geometry literals (?a: 1, ?b: 1)");
 }
 
 }  // namespace invalidGeometries
+
+// Test that a `libspatialjoin` join whose result pairs exceed the memory limit
+// fails with the memory limit exception on the calling thread (the pairs are
+// collected on the worker threads of `libspatialjoin`, which do not forward
+// exceptions, so an exception there would terminate the process).
+TEST(SpatialJoin, libspatialjoinResultExceedsMemoryLimit) {
+  auto* qec = ad_utility::testing::getQec();
+
+  // A grid of 2500 points that all lie within 1000 km of each other.
+  VectorTable points;
+  for (size_t i = 0; i < 2500; ++i) {
+    points.push_back({ValueId::makeFromGeoPoint(
+        {static_cast<double>(i % 50) / 10, static_cast<double>(i / 50) / 10})});
+  }
+  auto makeChild = [&](const Variable& var) {
+    return ad_utility::makeExecutionTree<ValuesForTesting>(
+        qec, makeIdTableFromVector(points),
+        std::vector<std::optional<Variable>>{var});
+  };
+
+  // The `WITHIN_DIST` self join of the points has 6.25 million result pairs,
+  // whose two columns of `Id`s exceed the 100 MB memory limit of `getQec`.
+  auto tree = ad_utility::makeExecutionTree<SpatialJoin>(
+      qec,
+      SpatialJoinConfiguration{
+          LibSpatialJoinConfig{SpatialJoinType::WITHIN_DIST,
+                               std::optional<double>{1'000'000}, std::nullopt},
+          Variable{"?a"}, Variable{"?b"}, std::nullopt, PayloadVariables::all(),
+          SpatialJoinAlgorithm::LIBSPATIALJOIN},
+      makeChild(Variable{"?a"}), makeChild(Variable{"?b"}));
+  auto spatialJoin =
+      std::dynamic_pointer_cast<SpatialJoin>(tree->getRootOperation());
+  EXPECT_THROW(spatialJoin->computeResult(false),
+               ad_utility::detail::AllocationExceedsLimitException);
+}
 
 }  // anonymous namespace

@@ -18,7 +18,6 @@
 #include "backports/StartsWithAndEndsWith.h"
 #include "global/Constants.h"
 #include "index/vocabulary/EncodedIriManager.h"
-#include "parser/NormalizedString.h"
 #include "util/Exception.h"
 
 namespace ql::exportIds {
@@ -83,6 +82,8 @@ std::optional<Literal> idToLiteral(const IndexImpl& index, Id id,
   auto datatype = id.getDatatype();
 
   switch (datatype) {
+    case TripleTermIndex:
+      return std::nullopt;
     case WordVocabIndex:
       return getLiteralOrNullopt(getLiteralOrIriFromWordVocabIndex(index, id));
     case EncodedVal:
@@ -149,7 +150,7 @@ std::optional<LiteralOrIri> getLiteralOrIriFromTextRecordIndex(
   std::string excerpt = index.getTextExcerpt(id.getTextRecordIndex());
   return LiteralOrIri{
       ad_utility::triple_component::Literal::literalWithNormalizedContent(
-          asNormalizedStringViewUnsafe(excerpt))};
+          excerpt)};
 }
 
 // _____________________________________________________________________________
@@ -158,6 +159,8 @@ std::optional<LiteralOrIri> idToLiteralOrIri(const IndexImpl& index, Id id,
                                              bool skipEncodedValues) {
   using enum Datatype;
   switch (id.getDatatype()) {
+    case TripleTermIndex:
+      return std::nullopt;
     case WordVocabIndex:
       return getLiteralOrIriFromWordVocabIndex(index, id);
     case VocabIndex:
@@ -198,7 +201,12 @@ LiteralOrIri getLiteralOrIriFromVocabIndex(const IndexImpl& index, Id id,
                                            const LocalVocab& localVocab) {
   switch (id.getDatatype()) {
     case Datatype::LocalVocabIndex:
-      return localVocab.getWord(id.getLocalVocabIndex()).asLiteralOrIri();
+      // TODO<RobinTF> Avoid this copy, e.g. by returning a
+      // `LiteralOrIriView` (which is only valid as long as the `localVocab`)
+      // where the callers allow it.
+      return localVocab.getWord(id.getLocalVocabIndex())
+          .asLiteralOrIri()
+          .toOwned();
     case Datatype::VocabIndex: {
       auto getEntity = [&index, id]() {
         return index.indexToString(id.getVocabIndex());
@@ -286,6 +294,10 @@ idToStringAndTypeForEncodedValue(Id id) {
       // keys etc. Consider removing it in the future.
     case EncodedVal:
       return std::pair{absl::StrCat("encodedId: ", id.getBits()), nullptr};
+    case TripleTermIndex:
+      // TODO<Prashanth0703> Implement structural serialization of triple terms.
+      throw std::runtime_error(
+          "Export of triple-term references is not supported yet");
     default:
       AD_FAIL();
   }

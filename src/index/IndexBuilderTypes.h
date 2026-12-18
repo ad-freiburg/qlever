@@ -14,6 +14,7 @@
 #ifndef QLEVER_SRC_INDEX_INDEXBUILDERTYPES_H
 #define QLEVER_SRC_INDEX_INDEXBUILDERTYPES_H
 
+#include <algorithm>
 #include <atomic>
 #include <memory>
 #include <string>
@@ -32,8 +33,8 @@
 #include "util/HashMap.h"
 #include "util/NoCopyNoMove.h"
 #include "util/RegexSet.h"
-#include "util/Serializer/Serializer.h"
 #include "util/TypeTraits.h"
+#include "util/serializer/Serializer.h"
 
 // Return true if `word` is a blank node. A word is a blank node if it starts
 // with `_:`, or, when `blankNodeIriRegexes` is given, if it is an IRI that is
@@ -109,28 +110,29 @@ using Triple =
 
 // The index of a word within a partial vocabulary and the corresponding bool
 // that indicates if it belongs to the external vocabulary.
-// The `isExternal` bool is encoded in the most significant bit of the id which
-// can never be used anyway because this is occupied by the datatype bits of the
-// final `Id`.
+// The `isExternal` bool is encoded in the most significant bit, so that both
+// fit into a single 64-bit integer. For the `FoldedValueId`, this bit is one of
+// the datatype bits, for the `SplitLayoutId` it is the highest bit of the
+// payload.
 class PartialVocabIndexWithExternalFlag {
-  uint64_t encodedId_;
+  uint64_t encodedIndex_;
 
  public:
-  PartialVocabIndexWithExternalFlag(uint64_t id, bool isExternal)
-      : encodedId_{(uint64_t(isExternal) << 63) | id} {
-    // The top four bits of any partial-vocab id must be zero: in the final
-    // `Id` they are occupied by the datatype tag (see `ValueId::numDataBits`).
-    // This guard catches future regressions that funnel a tagged value or an
-    // underflowed counter through here, which would otherwise silently
-    // collide with the `isExternal` bit and corrupt the vocabulary mapping.
-    AD_EXPENSIVE_CHECK(id < (uint64_t{1} << ValueId::numDataBits));
+  PartialVocabIndexWithExternalFlag(uint64_t index, bool isExternal)
+      : encodedIndex_{(uint64_t(isExternal) << 63) | index} {
+    // The `index` must not collide with the `isExternal` bit. For the
+    // `FoldedValueId`, it must not reach the datatype bits
+    // (`ValueId::maxIndex`), for the `SplitLayoutId` it must not use the
+    // highest bit of the payload.
+    AD_EXPENSIVE_CHECK(index <= std::min<uint64_t>(ValueId::maxIndex,
+                                                   (uint64_t{1} << 63) - 1));
   }
 
   PartialVocabIndexWithExternalFlag() = default;
 
   // Access the original values.
-  uint64_t id() const { return encodedId_ & (uint64_t(-1) >> 1); }
-  bool isExternal() const { return (encodedId_ >> 63) != 0; }
+  uint64_t index() const { return encodedIndex_ & (uint64_t(-1) >> 1); }
+  bool isExternal() const { return (encodedIndex_ >> 63) != 0; }
 };
 
 // During the first phase of the index building, we use hash maps from entries
@@ -145,9 +147,22 @@ class PartialVocabIndexWithExternalFlag {
 using ItemMap =
     ad_utility::HashMap<std::string_view, PartialVocabIndexWithExternalFlag>;
 
+// An entry of an `ItemVec` (see below): a word of a partial vocabulary with
+// its index and external flag.
+struct ItemVecEntry {
+  ItemVecEntry() = default;
+  ItemVecEntry(std::string_view word,
+               PartialVocabIndexWithExternalFlag indexAndFlag)
+      : word_{word}, indexAndFlag_{indexAndFlag} {}
+  // The word (a view into the buffer of the partial vocabulary).
+  std::string_view word_;
+  // The index of the word in the partial vocabulary and its external flag,
+  // see `PartialVocabIndexWithExternalFlag`.
+  PartialVocabIndexWithExternalFlag indexAndFlag_;
+};
+
 // A vector that stores the same values as the hash map.
-using ItemVec =
-    std::vector<std::pair<std::string_view, PartialVocabIndexWithExternalFlag>>;
+using ItemVec = std::vector<ItemVecEntry>;
 
 // A buffer that very efficiently handles a set of strings that is deallocated
 // at once when the buffer goes out of scope or `clear` is called.
@@ -166,7 +181,7 @@ class MonotonicBuffer {
   // the buffer.
   std::string_view addString(std::string_view input) {
     auto ptr = charAllocator_->allocate(input.size());
-    ql::ranges::copy(input, ptr);
+    std::copy(input.begin(), input.end(), ptr);
     return {ptr, input.size()};
   }
 
@@ -187,13 +202,13 @@ struct ItemMapAndBuffer : public ad_utility::NoCopyNoMove {
   // Remove all the entries and deallocate all the strings, but keep the hash
   // map's memory for the next partial vocabulary.
   //
-  // NOTE: `erase(begin(), end())` is deliberately not `clear()`, which
-  // deallocates the backing array for all but very small maps (see
-  // `ClearBackingArray` in `absl/container/internal/raw_hash_set.cc`).
+  // NOTE: `clear()` keeps the table of the hash map for all the
+  // implementations that `ItemMap` can have (the Boost containers, and the
+  // `std` containers of libstdc++ and libc++), see the test
+  // `HashContainersWithAllocator.clearKeepsTable`. This is not the case for
+  // the Abseil containers.
   void clear() {
-    // The above holds for the Abseil hash maps only.
-    static_assert(ad_utility::isInstantiation<ItemMap, absl::flat_hash_map>);
-    map_.erase(map_.begin(), map_.end());
+    map_.clear();
     buffer_.clear();
   }
 };
@@ -243,7 +258,7 @@ struct alignas(256) ItemMapManager {
     auto& buffer = map_.buffer_;
     // The view always exists here: all values that are directly encoded into
     // an `Id` were handled above, so `key` is a literal, an IRI, or a blank
-    // node string.
+    // node.
     auto repr = toRdfLiteralView(key.tripleComponent_).value();
     auto it = map.find(repr);
     if (it == map.end()) {
@@ -255,7 +270,7 @@ struct alignas(256) ItemMapManager {
                       PartialVocabIndexWithExternalFlag{res, key.isExternal_});
       return Id::makeFromVocabIndex(VocabIndex::make(res));
     } else {
-      return Id::makeFromVocabIndex(VocabIndex::make(it->second.id()));
+      return Id::makeFromVocabIndex(VocabIndex::make(it->second.index()));
     }
   }
 

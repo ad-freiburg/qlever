@@ -18,6 +18,8 @@
 #include "backports/three_way_comparison.h"
 #include "backports/type_traits.h"
 #include "util/CancellationHandle.h"
+#include "util/DefaultedHash.h"
+#include "util/EnumSize.h"
 #include "util/Exception.h"
 #include "util/HashMap.h"
 #include "util/Synchronized.h"
@@ -48,10 +50,7 @@ class QueryId {
   // this is usually a good indicator if the object has been moved out of
   [[nodiscard]] bool empty() const noexcept { return id_.empty(); }
 
-  template <typename H>
-  friend H AbslHashValue(H h, const QueryId& c) {
-    return H::combine(std::move(h), c.id_);
-  }
+  QL_DEFINE_DEFAULTED_HASH(QueryId, id_)
 
   // Starting with gcc 12 and clang 15 this can be constexpr
   QL_DEFINE_DEFAULTED_EQUALITY_OPERATOR_LOCAL(QueryId, id_)
@@ -59,6 +58,7 @@ class QueryId {
 
 // Terminal status of a query, observed at `OwningQueryId` destruction.
 enum class QueryStatus { OK, FAILED, CANCELLED, TIMEOUT };
+QLEVER_ENUM_SIZE(QueryStatus, 4);
 
 inline std::string_view toString(QueryStatus s) noexcept {
   using enum QueryStatus;

@@ -306,10 +306,13 @@ class LocatedTriplesPerBlock {
   bool isLocatedTriple(const IdTriple<0>& triple, bool insertOrDelete) const;
 
   // Compute the located triples that are present in this
-  // `LocatedTriplesPerBlock` instance but not in `oldBlocks`. The result is a
-  // pair of vectors (insertions, deletions), each sorted in SPO order.
+  // `LocatedTriplesPerBlock` instance but not in `oldBlocks`. Both belong to
+  // the permutation with the given `keyOrder`, in which the located triples
+  // are stored. The result is a pair of vectors (insertions, deletions) of
+  // triples in the SPO order of their columns, each sorted in SPO order.
   std::array<std::vector<IdTriple<0>>, 2> computeDiff(
-      const LocatedTriplesPerBlock& oldBlocks) const;
+      const LocatedTriplesPerBlock& oldBlocks,
+      const qlever::KeyOrder& keyOrder) const;
 
   // This operator is only for debugging and testing. It returns a
   // human-readable representation.

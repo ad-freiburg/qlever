@@ -12,12 +12,13 @@
 #include <utility>
 #include <vector>
 
-#include "engine/ExplicitIdTableOperation.h"
 #include "engine/SpatialJoinCachedIndex.h"
+#include "engine/operation/ExplicitIdTableOperation.h"
 #include "index/LocalVocab.h"
 #include "util/Cache.h"
-#include "util/Serializer/Serializer.h"
+#include "util/ContainersWithAllocator.h"
 #include "util/Synchronized.h"
+#include "util/serializer/Serializer.h"
 
 // Forward declarations
 class QueryExecutionContext;
@@ -41,7 +42,7 @@ class NamedResultCache {
     // `Value` (and any `ExplicitIdTableOperation`/`Result` derived from it).
     ExplicitIdTableOperation::IdTableOrView result_;
     VariableToColumnMap varToColMap_;
-    std::vector<ColumnIndex> resultSortedOn_;
+    qlm::vector<ColumnIndex> resultSortedOn_;
     LocalVocab localVocab_;
     std::string cacheKey_;
     std::optional<SpatialJoinCachedIndex> cachedGeoIndex_;
@@ -92,9 +93,16 @@ class NamedResultCache {
   // Get the number of cached results.
   size_t numEntries() const;
 
+  // Check if the cache contains a result with the given `name`.
+  bool contains(const Key& name) const;
+
   // Get a pointer to the cached result with the given `name`. If no such
   // result exists, throw an exception.
   std::shared_ptr<const Value> get(const Key& name) const;
+
+  // Get a pointer to the cached result with the given `name`, or `nullptr` if
+  // no such result exists.
+  std::shared_ptr<const Value> getIfContained(const Key& name) const;
 
   // Get a pointer to the cached result with the given `name`, and convert
   // it into an `ExplicitIdTableOperation` that can be used as part of a
@@ -114,8 +122,8 @@ class NamedResultCache {
 
   // Write the current contents of the result cache to the `serializer`.
   CPP_template(typename Serializer)(
-      requires ad_utility::serialization::WriteSerializer<
-          Serializer>) void writeToSerializer(Serializer& serializer) const;
+      requires ad_utility::serialization::WriteSerializer<Serializer>)
+  void writeToSerializer(Serializer& serializer) const;
 
   // Read the contents of the result cache from the `serializer`.
   // NOTE: This function has to be called after the index has been loaded, but
@@ -124,11 +132,9 @@ class NamedResultCache {
   // contains a local blank node, and the `blankNodeManager` already has handed
   // out randomly allocated blank nodes, an `AD_CORRECTNESS_CHECK` will fail.
   CPP_template(typename Serializer)(
-      requires ad_utility::serialization::ReadSerializer<
-          Serializer>) void readFromSerializer(Serializer& serializer,
-                                               Value::Allocator allocator,
-                                               const LocalVocabContext&
-                                                   context);
+      requires ad_utility::serialization::ReadSerializer<Serializer>)
+  void readFromSerializer(Serializer& serializer, Value::Allocator allocator,
+                          const LocalVocabContext& context);
 };
 
 #endif  // QLEVER_SRC_ENGINE_NAMEDRESULTCACHE_H

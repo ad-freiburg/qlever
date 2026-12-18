@@ -6,10 +6,14 @@
 
 #include <gmock/gmock.h>
 
+#include "./WordsAndDocsFileLineCreator.h"
+#include "./util/LocalVocabTestHelpers.h"
 #include "engine/ExportQueryExecutionTrees.h"
 #include "engine/QueryPlanner.h"
 #include "index/ExportIds.h"
 #include "parser/SparqlParser.h"
+#include "rdfTypes/RdfEscaping.h"
+#include "util/ContainersWithAllocator.h"
 #include "util/GTestHelpers.h"
 #include "util/IdTableHelpers.h"
 #include "util/IdTestHelpers.h"
@@ -17,6 +21,8 @@
 #include "util/ParseableDuration.h"
 #include "util/ParsedQueryTestHelpers.h"
 #include "util/RuntimeParametersTestHelpers.h"
+
+using ad_utility::testing::makeLocalVocab;
 
 using namespace std::string_literals;
 using namespace std::chrono_literals;
@@ -28,14 +34,16 @@ using ::testing::HasSubstr;
 namespace {
 using ad_utility::testing::parseQuery;
 
-// Run the given SPARQL `query` on the given Turtle `kg` and export the result
-// as the `mediaType`. `mediaType` must be TSV or CSV.
+// The empty sort order for the `Result`s constructed in the tests below.
+const qlm::vector<ColumnIndex> noSortedColumns{
+    ad_utility::testing::makeAllocator()};
+
+// Run the given SPARQL `query` on the index that is built from the `config` and
+// export the result as the `mediaType`.
 std::string runQueryStreamableResult(
-    const std::string& kg, const std::string& query,
-    ad_utility::MediaType mediaType, bool useTextIndex = false,
+    ad_utility::testing::TestIndexConfig config, const std::string& query,
+    ad_utility::MediaType mediaType,
     std::optional<size_t> exportLimit = std::nullopt) {
-  ad_utility::testing::TestIndexConfig config{kg};
-  config.createTextIndex = useTextIndex;
   auto qec = ad_utility::testing::getQec(std::move(config));
   // TODO<joka921> There is a bug in the caching that we have yet to trace.
   // This cache clearing should not be necessary.
@@ -55,6 +63,18 @@ std::string runQueryStreamableResult(
     result += block;
   }
   return result;
+}
+
+// Run the given SPARQL `query` on the given Turtle `kg` and export the result
+// as the `mediaType`.
+std::string runQueryStreamableResult(
+    const std::string& kg, const std::string& query,
+    ad_utility::MediaType mediaType, bool useTextIndex = false,
+    std::optional<size_t> exportLimit = std::nullopt) {
+  ad_utility::testing::TestIndexConfig config{kg};
+  config.createTextIndex = useTextIndex;
+  return runQueryStreamableResult(std::move(config), query, mediaType,
+                                  exportLimit);
 }
 
 // Run the given SPARQL `query` on the given Turtle `kg` and export the result
@@ -138,7 +158,7 @@ void runSelectQueryTestCase(
     const TestCaseSelectQuery& testCase, bool useTextIndex = false,
     ad_utility::source_location l = AD_CURRENT_SOURCE_LOC()) {
   auto cleanup = setRuntimeParameterForTest<
-      &RuntimeParameters::sparqlResultsJsonWithTime_>(false);
+      &RuntimeParameters::sparqlResultsJsonWithMeta_>(false);
   auto trace = generateLocationTrace(l, "runSelectQueryTestCase");
   using enum ad_utility::MediaType;
   EXPECT_EQ(
@@ -182,7 +202,7 @@ void runConstructQueryTestCase(
     const TestCaseConstructQuery& testCase,
     ad_utility::source_location l = AD_CURRENT_SOURCE_LOC()) {
   auto cleanup = setRuntimeParameterForTest<
-      &RuntimeParameters::sparqlResultsJsonWithTime_>(false);
+      &RuntimeParameters::sparqlResultsJsonWithMeta_>(false);
   auto trace = generateLocationTrace(l, "runConstructQueryTestCase");
   using enum ad_utility::MediaType;
   EXPECT_EQ(runQueryStreamableResult(testCase.kg, testCase.query, tsv),
@@ -555,8 +575,11 @@ TEST(ExportQueryExecutionTrees, UnusedVariable) {
 
 // ____________________________________________________________________________
 TEST(ExportQueryExecutionTrees, Floats) {
+  // The large double is `-42019234865.781e12` with the lowest 4 bits of the
+  // mantissa cleared, so the legacy `Id` (which drops these bits) and the split
+  // `Id` (which keeps them) export it identically.
   std::string kg =
-      "<s> <p> 42.2 . <s> <p> -42019234865.781e12 ."
+      "<s> <p> 42.2 . <s> <p> -42019234865780982022144e0 ."
       " <s> <p> 100.0 . <s> <p> 960000.06 ."
       " <s> <p> 123456.00000001 . <s> <p> 1e-10 ."
       " <s> <p> 4.012934858173560e-12 ."
@@ -1420,6 +1443,53 @@ TEST(ExportQueryExecutionTrees, TextIndex) {
   runSelectQueryTestCase(testCaseTextIndex, true);
 }
 
+// Test that a text record of the text index that contains quotes is exported
+// in full. The text records are plain text (not the representation of a
+// literal with quotes), so a quote inside must not be taken as the end of a
+// literal in the SPARQL JSON and XML export.
+TEST(ExportQueryExecutionTrees, TextRecordWithQuotes) {
+  // A text index with a single text record that contains quotes and mentions
+  // the entity `<s>`.
+  std::string text = "She said \"alpha\" and left";
+  ad_utility::testing::TestIndexConfig config{"<s> <p> <o> ."};
+  config.createTextIndex = true;
+  config.contentsOfWordsFileAndDocsfile =
+      std::pair{absl::StrCat(createWordsFileLineAsString("alpha", false, 1, 1),
+                             createWordsFileLineAsString("<s>", true, 1, 1)),
+                createDocsFileLineAsString(1, text)};
+  std::string query =
+      "SELECT ?o WHERE { ?o ql:contains-entity <s> . ?o ql:contains-word "
+      "\"alph*\" }";
+  using enum ad_utility::MediaType;
+
+  // The TSV export writes the text verbatim.
+  EXPECT_EQ(runQueryStreamableResult(config, query, tsv),
+            absl::StrCat("?o\n", text, "\n"));
+
+  // The SPARQL JSON and XML exports contain the whole text as a plain literal.
+  auto cleanup = setRuntimeParameterForTest<
+      &RuntimeParameters::sparqlResultsJsonWithMeta_>(false);
+  EXPECT_EQ(
+      nlohmann::json::parse(
+          runQueryStreamableResult(config, query, sparqlJson)),
+      makeExpectedSparqlJSON({makeJSONBinding(std::nullopt, "literal", text)}));
+  EXPECT_EQ(runQueryStreamableResult(config, query, sparqlXml),
+            absl::StrCat(makeXMLHeader({"o"}), R"(
+  <result>
+    <binding name="o"><literal>)",
+                         RdfEscaping::escapeForXml(text),
+                         "</literal></binding>\n  </result>", xmlTrailer));
+}
+
+// Test that a SELECT query can be exported in QLever's binary format.
+TEST(ExportQueryExecutionTrees, BinaryQLeverExport) {
+  // The format itself is tested in `engine/binaryExport/BinaryExportTest.cpp`.
+  auto result = runQueryStreamableResult(
+      "<s> <p> <o> .", "SELECT ?o WHERE { <s> <p> ?o }",
+      ad_utility::MediaType::binaryQleverExport);
+  EXPECT_THAT(result, HasSubstr("QLEVER.EXPORT"));
+}
+
 // ____________________________________________________________________________
 TEST(ExportQueryExecutionTrees, MultipleVariables) {
   std::string kg = "<s> <p> <o>";
@@ -1606,6 +1676,58 @@ TEST(ExportQueryExecutionTrees, TrailingValuesOfSubquery) {
             "?s\t?x\n<a>\t11\n<b>\t11\n");
 }
 
+// Test that `HAVING` and `ORDER BY` expressions with `GROUP BY` also work for
+// queries without a `SELECT` clause (`CONSTRUCT` and `ASK`), where the internal
+// aliases that compute them are stored in the `ParsedQuery`.
+TEST(ExportQueryExecutionTrees, HavingAndOrderByExpressionsWithoutSelect) {
+  // Two triples with subject `<a>` and one with subject `<b>`.
+  std::string kg = "<a> <p> <c> . <a> <p> <f> . <b> <p> <z> .";
+  auto turtle = [&kg](const std::string& query) {
+    return runQueryStreamableResult(kg, query, ad_utility::MediaType::turtle);
+  };
+
+  // `HAVING` and `ORDER BY` expressions in a `CONSTRUCT` query.
+  EXPECT_EQ(turtle("CONSTRUCT { ?s <r> ?s } { ?s <p> ?o } GROUP BY ?s "
+                   "HAVING (COUNT(*) > 1)"),
+            "<a> <r> <a> .\n");
+  EXPECT_EQ(turtle("CONSTRUCT { ?s <r> ?s } { ?s <p> ?o } GROUP BY ?s "
+                   "ORDER BY COUNT(*)"),
+            "<b> <r> <b> .\n<a> <r> <a> .\n");
+  EXPECT_EQ(turtle("CONSTRUCT { ?s <r> ?s } { ?s <p> ?o } GROUP BY ?s "
+                   "ORDER BY DESC(STR(?s))"),
+            "<b> <r> <b> .\n<a> <r> <a> .\n");
+
+  // An `ORDER BY` expression that uses a variable of the trailing `VALUES` is
+  // computed after the join.
+  EXPECT_EQ(turtle("CONSTRUCT { ?s <r> ?n } { ?s <p> ?o } GROUP BY ?s "
+                   "ORDER BY LCASE(?n) VALUES (?s ?n) { (<a> \"B\") "
+                   "(<b> \"a\") }"),
+            "<b> <r> \"a\" .\n<a> <r> \"B\" .\n");
+
+  // The pattern trick also reads the aliases (none, or the count of the
+  // `ORDER BY` expression).
+  EXPECT_EQ(turtle("CONSTRUCT { ?p <r> ?p } { ?s ?p ?o } GROUP BY ?p"),
+            "<p> <r> <p> .\n");
+  EXPECT_EQ(runQueryStreamableResult(
+                kg + " <a> <q> <c> .",
+                "CONSTRUCT { ?p <r> ?p } { ?s ?p ?o } GROUP BY ?p "
+                "ORDER BY DESC(COUNT(DISTINCT ?s))",
+                ad_utility::MediaType::turtle),
+            "<p> <r> <p> .\n<q> <r> <q> .\n");
+
+  // `HAVING` and `ORDER BY` expressions in an `ASK` query.
+  auto ask = [&kg](const std::string& query) {
+    return nlohmann::json::parse(
+               runQueryStreamableResult(kg, query,
+                                        ad_utility::MediaType::sparqlJson))
+        .at("boolean")
+        .get<bool>();
+  };
+  EXPECT_TRUE(ask("ASK { ?s <p> ?o } GROUP BY ?s HAVING (COUNT(*) > 1)"));
+  EXPECT_FALSE(ask("ASK { ?s <p> ?o } GROUP BY ?s HAVING (COUNT(*) > 2)"));
+  EXPECT_TRUE(ask("ASK { ?s <p> ?o } GROUP BY ?s ORDER BY STR(?s)"));
+}
+
 // ____________________________________________________________________________
 TEST(ExportQueryExecutionTrees, BinaryExport) {
   std::string kg = "<s> <p> 31 . <s> <o> 42";
@@ -1671,11 +1793,11 @@ TEST(ExportQueryExecutionTrees, CornerCases) {
   auto qec = ad_utility::testing::getQec(kg);
   AD_EXPECT_THROW_WITH_MESSAGE(
       ql::exportIds::idToStringAndType(qec->getIndex(), Id::max(),
-                                       LocalVocab{}),
+                                       makeLocalVocab()),
       ::testing::ContainsRegex("should be unreachable"));
   AD_EXPECT_THROW_WITH_MESSAGE(
       ql::exportIds::getLiteralOrIriFromVocabIndex(qec->getIndex(), Id::max(),
-                                                   LocalVocab{}),
+                                                   makeLocalVocab()),
       ::testing::ContainsRegex("should be unreachable"));
   AD_EXPECT_THROW_WITH_MESSAGE(
       ql::exportIds::idToStringAndTypeForEncodedValue(
@@ -1772,7 +1894,7 @@ INSTANTIATE_TEST_SUITE_P(StreamableMediaTypes, StreamableMediaTypesFixture,
 TEST(ExportQueryExecutionTrees, getIdTablesReturnsSingletonIterator) {
   auto idTable = makeIdTableFromVector({{42}, {1337}});
 
-  Result result{idTable.clone(), {}, LocalVocab{}};
+  Result result{idTable.clone(), noSortedColumns, makeLocalVocab()};
   auto generator = ExportQueryExecutionTrees::getIdTables(result);
 
   EXPECT_THAT(convertToVector(std::move(generator)), matchesIdTables(idTable));
@@ -1784,12 +1906,12 @@ TEST(ExportQueryExecutionTrees, getIdTablesMirrorsGenerator) {
   IdTable idTable2 = makeIdTableFromVector({{42}, {1337}});
   auto tableGenerator = [](IdTable idTableA,
                            IdTable idTableB) -> Result::Generator {
-    co_yield {std::move(idTableA), LocalVocab{}};
+    co_yield {std::move(idTableA), makeLocalVocab()};
 
-    co_yield {std::move(idTableB), LocalVocab{}};
+    co_yield {std::move(idTableB), makeLocalVocab()};
   }(idTable1.clone(), idTable2.clone());
 
-  Result result{std::move(tableGenerator), {}};
+  Result result{std::move(tableGenerator), noSortedColumns};
   auto generator = ExportQueryExecutionTrees::getIdTables(result);
 
   EXPECT_THAT(convertToVector(std::move(generator)),
@@ -1800,11 +1922,11 @@ TEST(ExportQueryExecutionTrees, getIdTablesMirrorsGenerator) {
 TEST(ExportQueryExecutionTrees, ensureCorrectSlicingOfSingleIdTable) {
   auto tableGenerator = []() -> Result::Generator {
     Result::IdTableVocabPair pair1{makeIdTableFromVector({{1}, {2}, {3}}),
-                                   LocalVocab{}};
+                                   makeLocalVocab()};
     co_yield pair1;
   }();
 
-  Result result{std::move(tableGenerator), {}};
+  Result result{std::move(tableGenerator), noSortedColumns};
   uint64_t resultSizeTotal = 0;
   auto generator = ExportQueryExecutionTrees::getRowIndices(
       LimitOffsetClause{._limit = 1, ._offset = 1}, result, resultSizeTotal);
@@ -1820,15 +1942,15 @@ TEST(ExportQueryExecutionTrees,
      ensureCorrectSlicingOfIdTablesWhenFirstIsSkipped) {
   auto tableGenerator = []() -> Result::Generator {
     Result::IdTableVocabPair pair1{makeIdTableFromVector({{1}, {2}, {3}}),
-                                   LocalVocab{}};
+                                   makeLocalVocab()};
     co_yield pair1;
 
     Result::IdTableVocabPair pair2{makeIdTableFromVector({{4}, {5}}),
-                                   LocalVocab{}};
+                                   makeLocalVocab()};
     co_yield pair2;
   }();
 
-  Result result{std::move(tableGenerator), {}};
+  Result result{std::move(tableGenerator), noSortedColumns};
   uint64_t resultSizeTotal = 0;
   auto generator = ExportQueryExecutionTrees::getRowIndices(
       LimitOffsetClause{._limit = std::nullopt, ._offset = 3}, result,
@@ -1846,15 +1968,15 @@ TEST(ExportQueryExecutionTrees,
      ensureCorrectSlicingOfIdTablesWhenLastIsSkipped) {
   auto tableGenerator = []() -> Result::Generator {
     Result::IdTableVocabPair pair1{makeIdTableFromVector({{1}, {2}, {3}}),
-                                   LocalVocab{}};
+                                   makeLocalVocab()};
     co_yield pair1;
 
     Result::IdTableVocabPair pair2{makeIdTableFromVector({{4}, {5}}),
-                                   LocalVocab{}};
+                                   makeLocalVocab()};
     co_yield pair2;
   }();
 
-  Result result{std::move(tableGenerator), {}};
+  Result result{std::move(tableGenerator), noSortedColumns};
   uint64_t resultSizeTotal = 0;
   auto generator = ExportQueryExecutionTrees::getRowIndices(
       LimitOffsetClause{._limit = 3}, result, resultSizeTotal);
@@ -1871,15 +1993,15 @@ TEST(ExportQueryExecutionTrees,
      ensureCorrectSlicingOfIdTablesWhenFirstAndSecondArePartial) {
   auto tableGenerator = []() -> Result::Generator {
     Result::IdTableVocabPair pair1{makeIdTableFromVector({{1}, {2}, {3}}),
-                                   LocalVocab{}};
+                                   makeLocalVocab()};
     co_yield pair1;
 
     Result::IdTableVocabPair pair2{makeIdTableFromVector({{4}, {5}}),
-                                   LocalVocab{}};
+                                   makeLocalVocab()};
     co_yield pair2;
   }();
 
-  Result result{std::move(tableGenerator), {}};
+  Result result{std::move(tableGenerator), noSortedColumns};
   uint64_t resultSizeTotal = 0;
   auto generator = ExportQueryExecutionTrees::getRowIndices(
       LimitOffsetClause{._limit = 3, ._offset = 1}, result, resultSizeTotal);
@@ -1897,19 +2019,19 @@ TEST(ExportQueryExecutionTrees,
      ensureCorrectSlicingOfIdTablesWhenFirstAndLastArePartial) {
   auto tableGenerator = []() -> Result::Generator {
     Result::IdTableVocabPair pair1{makeIdTableFromVector({{1}, {2}, {3}}),
-                                   LocalVocab{}};
+                                   makeLocalVocab()};
     co_yield pair1;
 
     Result::IdTableVocabPair pair2{makeIdTableFromVector({{4}, {5}}),
-                                   LocalVocab{}};
+                                   makeLocalVocab()};
     co_yield pair2;
 
     Result::IdTableVocabPair pair3{makeIdTableFromVector({{6}, {7}, {8}, {9}}),
-                                   LocalVocab{}};
+                                   makeLocalVocab()};
     co_yield pair3;
   }();
 
-  Result result{std::move(tableGenerator), {}};
+  Result result{std::move(tableGenerator), noSortedColumns};
   uint64_t resultSizeTotal = 0;
   auto generator = ExportQueryExecutionTrees::getRowIndices(
       LimitOffsetClause{._limit = 5, ._offset = 2}, result, resultSizeTotal);
@@ -1933,7 +2055,7 @@ TEST(ExportQueryExecutionTrees, ensureGeneratorIsNotConsumedWhenNotRequired) {
       co_return;
     }();
 
-    Result result{std::move(throwingGenerator), {}};
+    Result result{std::move(throwingGenerator), noSortedColumns};
     uint64_t resultSizeTotal = 0;
     auto generator = ExportQueryExecutionTrees::getRowIndices(
         LimitOffsetClause{._limit = 0, ._offset = 0}, result, resultSizeTotal);
@@ -1943,7 +2065,7 @@ TEST(ExportQueryExecutionTrees, ensureGeneratorIsNotConsumedWhenNotRequired) {
   {
     auto throwAfterYieldGenerator = []() -> Result::Generator {
       Result::IdTableVocabPair pair1{makeIdTableFromVector({{1}}),
-                                     LocalVocab{}};
+                                     makeLocalVocab()};
       co_yield pair1;
 
       std::string message =
@@ -1953,7 +2075,7 @@ TEST(ExportQueryExecutionTrees, ensureGeneratorIsNotConsumedWhenNotRequired) {
       throw std::runtime_error(message);
     }();
 
-    Result result{std::move(throwAfterYieldGenerator), {}};
+    Result result{std::move(throwAfterYieldGenerator), noSortedColumns};
     uint64_t resultSizeTotal = 0;
     auto generator = ExportQueryExecutionTrees::getRowIndices(
         LimitOffsetClause{._limit = 1, ._offset = 0}, result, resultSizeTotal);
@@ -2008,11 +2130,13 @@ TEST(ExportQueryExecutionTrees, verifyQleverJsonContainsValidMetadata) {
   EXPECT_EQ(json["resultsize"], 4);
   auto& timingInformation = json["time"];
   EXPECT_GE(toChrono(timingInformation["total"].get<std::string_view>()), 1ms);
-  // Ensure result is not returned in microseconds and subsequently interpreted
-  // in milliseconds
+#ifndef _QLEVER_NO_TIMING_TESTS
+  // Ensure that the result is not returned in microseconds and subsequently
+  // interpreted in milliseconds.
   EXPECT_LT(
       toChrono(timingInformation["computeResult"].get<std::string_view>()),
       100ms);
+#endif
   EXPECT_GE(
       toChrono(timingInformation["total"].get<std::string_view>()),
       toChrono(timingInformation["computeResult"].get<std::string_view>()));
@@ -2111,8 +2235,8 @@ TEST(ExportQueryExecutionTrees, EncodedIriManagerUsage) {
   auto qec = ad_utility::testing::getQec(std::move(config));
 
   // Parse query with the same EncodedIriManager
-  auto parsedQuery =
-      SparqlParser::parseQuery(encodedIriManager.get(), query, {});
+  auto parsedQuery = SparqlParser::parseQuery(
+      encodedIriManager.get(), ad_utility::testing::makeAllocator(), query, {});
 
   auto cancellationHandle =
       std::make_shared<ad_utility::CancellationHandle<>>();
@@ -2153,39 +2277,47 @@ TEST(ExportQueryExecutionTrees, EncodedIriManagerUsage) {
   EXPECT_THAT(tsvResult, HasSubstr("http://test.com/id/111"));
 }
 
-// _____________________________________________________________________________
-// Test that a `sparql-results+json` export includes a `meta` field if and
-// only if the respective runtime parameter is enabled.
+// Test that a `sparql-results+json` export includes a `meta` field with the
+// query time, the result size, and the warnings if and only if the runtime
+// parameter `sparql-results-json-with-meta` is enabled.
 TEST(ExportQueryExecutionTrees, SparqlJsonWithMetaField) {
+  // A knowledge graph with a single triple, a query that matches it, and the
+  // parameter enabled.
   std::string kg = "<x> <y> <z>";
   std::string query = "SELECT ?s ?p ?o WHERE {?s ?p ?o}";
+  using enum ad_utility::MediaType;
+  auto cleanup = setRuntimeParameterForTest<
+      &RuntimeParameters::sparqlResultsJsonWithMeta_>(true);
 
-  // Case 1: Runtime parameter enabled (default).
-  {
-    auto cleanup = setRuntimeParameterForTest<
-        &RuntimeParameters::sparqlResultsJsonWithTime_>(true);
-    auto result = runJSONQuery(kg, query, ad_utility::MediaType::sparqlJson);
-    ASSERT_TRUE(result.contains("head"));
-    ASSERT_TRUE(result.contains("results"));
-    ASSERT_TRUE(result["head"].contains("vars"));
-    ASSERT_TRUE(result.contains("meta"));
-    ASSERT_TRUE(result["meta"].contains("query-time-ms"));
-    ASSERT_TRUE(result["meta"].contains("result-size-total"));
-    ASSERT_TRUE(result["meta"]["query-time-ms"].is_number());
-    ASSERT_TRUE(result["meta"]["result-size-total"].is_number());
-    EXPECT_GE(result["meta"]["query-time-ms"].get<int64_t>(), 0);
-    EXPECT_EQ(result["meta"]["result-size-total"].get<int64_t>(), 1);
-  }
+  // With the parameter enabled, `meta` contains the query time, the result
+  // size, and an empty list of warnings.
+  auto result = runJSONQuery(kg, query, sparqlJson);
+  const auto& meta = result.at("meta");
+  EXPECT_GE(meta.at("query-time-ms").get<int64_t>(), 0);
+  EXPECT_EQ(meta.at("result-size-total").get<int64_t>(), 1);
+  EXPECT_THAT(meta.at("warnings"), ::testing::IsEmpty());
 
-  // Case 2: Runtime parameter disabled.
+  // A warning from the query planning is part of `meta`.
+  EXPECT_THAT(
+      runJSONQuery(kg, "SELECT (COUNT(?s) AS ?c) WHERE {?s ?p ?o} ORDER BY ?c",
+                   sparqlJson)
+          .at("meta")
+          .at("warnings"),
+      ElementsAre(HasSubstr("The ORDER BY clause has no effect")));
+
+  // A warning that is added during the lazy computation of the result is also
+  // part of `meta` (because `meta` is written after the result).
+  EXPECT_THAT(runJSONQuery(kg, "SELECT * WHERE {VALUES ?s {UNDEF} ?s <y>* ?o}",
+                           sparqlJson)
+                  .at("meta")
+                  .at("warnings"),
+              ElementsAre(HasSubstr("contains UNDEF values")));
+
+  // With the parameter disabled, there is no `meta` field.
   {
-    auto cleanup = setRuntimeParameterForTest<
-        &RuntimeParameters::sparqlResultsJsonWithTime_>(false);
-    auto result = runJSONQuery(kg, query, ad_utility::MediaType::sparqlJson);
-    ASSERT_TRUE(result.contains("head"));
-    ASSERT_TRUE(result.contains("results"));
-    ASSERT_TRUE(result["head"].contains("vars"));
-    ASSERT_FALSE(result.contains("meta"));
+    auto cleanupDisabled = setRuntimeParameterForTest<
+        &RuntimeParameters::sparqlResultsJsonWithMeta_>(false);
+    EXPECT_FALSE(runJSONQuery(kg, query, sparqlJson).contains("meta"));
   }
 }
 

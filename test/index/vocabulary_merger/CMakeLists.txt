@@ -1,9 +1,0 @@
-addLinkAndDiscoverTest(IdMapTest index)
-
-addLinkAndDiscoverTest(IdMapBatchTest index)
-
-addLinkAndDiscoverTest(WordBatchBuilderTest index)
-
-addLinkAndDiscoverTest(VocabularyWriterTest index)
-
-addLinkAndDiscoverTest(VocabularyMergePipelineTest index)

@@ -7,7 +7,7 @@
 #include "index/Index.h"
 
 #include "index/IndexImpl.h"
-#include "util/MemorySize/MemorySize.h"
+#include "util/memorySize/MemorySize.h"
 
 // ____________________________________________________________________________
 Index::Index(ad_utility::AllocatorWithLimit<Id> allocator)
@@ -105,15 +105,17 @@ size_t Index::getSizeOfTextBlocksSum(const std::string& word,
 // ____________________________________________________________________________
 IdTable Index::getWordPostingsForTerm(
     const std::string& term,
-    const ad_utility::AllocatorWithLimit<Id>& allocator) const {
-  return pimpl_->getWordPostingsForTerm(term, allocator);
+    const ad_utility::AllocatorWithLimit<Id>& allocator,
+    const SortConfig& sortConfig) const {
+  return pimpl_->getWordPostingsForTerm(term, allocator, sortConfig);
 }
 
 // ____________________________________________________________________________
 IdTable Index::getEntityMentionsForWord(
     const std::string& term,
-    const ad_utility::AllocatorWithLimit<Id>& allocator) const {
-  return pimpl_->getEntityMentionsForWord(term, allocator);
+    const ad_utility::AllocatorWithLimit<Id>& allocator,
+    const SortConfig& sortConfig) const {
+  return pimpl_->getEntityMentionsForWord(term, allocator, sortConfig);
 }
 
 // ____________________________________________________________________________
@@ -146,7 +148,10 @@ void Index::setTextName(const std::string& name) {
 bool& Index::usePatterns() { return pimpl_->usePatterns(); }
 
 // ____________________________________________________________________________
-bool& Index::loadAllPermutations() { return pimpl_->loadAllPermutations(); }
+std::optional<std::vector<Permutation::Enum>>&
+Index::permutationsToBuildOrLoad() {
+  return pimpl_->permutationsToBuildOrLoad();
+}
 
 // ____________________________________________________________________________
 bool& Index::addHasWordTriples() { return pimpl_->addHasWordTriples(); }
@@ -191,8 +196,8 @@ void Index::setOnDiskBase(const std::string& onDiskBase) {
 }
 
 // ____________________________________________________________________________
-void Index::setSettingsFile(const std::string& filename) {
-  return pimpl_->setSettingsFile(filename);
+void Index::setSettingsJson(nlohmann::json settingsJson) {
+  return pimpl_->setSettingsJson(std::move(settingsJson));
 }
 
 // ____________________________________________________________________________
@@ -243,12 +248,12 @@ size_t Index::getNofNonLiteralsInTextIndex() const {
 }
 
 // ____________________________________________________________________________
-Index::NumNormalAndInternal Index::numDistinctSubjects() const {
+std::optional<Index::NumNormalAndInternal> Index::numDistinctSubjects() const {
   return pimpl_->numDistinctSubjects();
 }
 
 // ____________________________________________________________________________
-Index::NumNormalAndInternal Index::numDistinctObjects() const {
+std::optional<Index::NumNormalAndInternal> Index::numDistinctObjects() const {
   return pimpl_->numDistinctObjects();
 }
 
@@ -261,6 +266,16 @@ Index::NumNormalAndInternal Index::numDistinctPredicates() const {
 bool Index::hasAllPermutations() const { return pimpl_->hasAllPermutations(); }
 
 // ____________________________________________________________________________
+bool Index::hasPermutation(Permutation::Enum permutation) const {
+  return pimpl_->hasPermutation(permutation);
+}
+
+// ____________________________________________________________________________
+ql::span<const Permutation::Enum> Index::loadedPermutations() const {
+  return pimpl_->loadedPermutations();
+}
+
+// ____________________________________________________________________________
 std::vector<float> Index::getMultiplicities(
     const Permutation& permutation) const {
   return pimpl_->getMultiplicities(permutation);
@@ -271,15 +286,6 @@ std::vector<float> Index::getMultiplicities(
     const TripleComponent& key, const Permutation& p,
     const LocatedTriplesState& locatedTriplesState) const {
   return pimpl_->getMultiplicities(key, p, locatedTriplesState);
-}
-
-// ____________________________________________________________________________
-size_t Index::getResultSizeOfScan(
-    const ScanSpecification& scanSpecification,
-    const Permutation::Enum& permutation,
-    const LocatedTriplesState& locatedTriplesState) const {
-  return pimpl_->getResultSizeOfScan(scanSpecification, permutation,
-                                     locatedTriplesState);
 }
 
 // ____________________________________________________________________________

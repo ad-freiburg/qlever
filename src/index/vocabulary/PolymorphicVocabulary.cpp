@@ -9,8 +9,6 @@
 
 #include "index/vocabulary/PolymorphicVocabulary.h"
 
-#include "engine/CallFixedSize.h"
-
 // _____________________________________________________________________________
 void PolymorphicVocabulary::open(const std::string& filename) {
   std::visit([&filename](auto& vocab) { vocab.open(filename); }, vocab_);
@@ -82,6 +80,22 @@ auto PolymorphicVocabulary::makeDiskWriterPtr(const std::string& filename) const
 }
 
 // _____________________________________________________________________________
+auto PolymorphicVocabulary::makeParallelWriterPtr(const std::string& filename)
+    const -> std::unique_ptr<ParallelWordWriterBase> {
+  return std::visit(
+      [&filename](auto& vocab) -> std::unique_ptr<ParallelWordWriterBase> {
+        using T = std::decay_t<decltype(vocab)>;
+        if constexpr (isSplitVocabulary<T>) {
+          return vocab.makeParallelWriterPtr(filename);
+        } else {
+          return std::make_unique<SingleVocabularyParallelWriter>(
+              vocab.makeBlockWriterPtr(filename));
+        }
+      },
+      vocab_);
+}
+
+// _____________________________________________________________________________
 std::unique_ptr<WordWriterBase> PolymorphicVocabulary::makeDiskWriterPtr(
     const std::string& filename, VocabularyType type) {
   PolymorphicVocabulary dummyVocab;
@@ -106,8 +120,8 @@ FileSuffixes PolymorphicVocabulary::fileSuffixes(VocabularyType type) {
     AD_CASE(OnDiskCompressedGeoSplit);
     AD_CASE(InMemoryUncompressedWithHoles);
     AD_CASE(InMemoryCompressedWithHoles);
-    default:
-      AD_FAIL();
+    default:      // LCOV_EXCL_LINE
+      AD_FAIL();  // LCOV_EXCL_LINE
   }
 }
 

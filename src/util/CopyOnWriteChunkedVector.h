@@ -15,6 +15,7 @@
 #include <utility>
 #include <vector>
 
+#include "backports/algorithm.h"
 #include "backports/span.h"
 #include "util/CopyOnWritePtr.h"
 #include "util/Exception.h"
@@ -51,7 +52,7 @@ class CopyOnWriteChunkedVector {
   explicit CopyOnWriteChunkedVector(ql::span<const T> elements) {
     // The number of chunks is `ceil(elements.size() / ChunkSize)`.
     size_t size = elements.size();
-    chunks_.reserve((size + ChunkSize - 1) / ChunkSize);
+    chunks_.reserve(size / ChunkSize + (size % ChunkSize != 0));
     for (size_t begin = 0; begin < size; begin += ChunkSize) {
       size_t end = std::min(begin + ChunkSize, size);
       chunks_.emplace_back(
@@ -77,6 +78,10 @@ class CopyOnWriteChunkedVector {
 
   // Write access to the element with the given index. Clones the chunk of the
   // element if it is shared with a copy of this vector.
+  //
+  // NOTE: This is deliberately not a non-const overload of `operator[]`, which
+  // would be chosen for every access via a non-const vector, also for pure
+  // reads, and then clone a shared chunk (see `CopyOnWritePtr::write`).
   T& mutableAt(size_t i) {
     AD_CONTRACT_CHECK(i < size());
     return chunks_[i / ChunkSize].write()[i % ChunkSize];
@@ -115,12 +120,10 @@ class CopyOnWriteChunkedVector {
   // metadata). There is no single span over all elements, and copying them into
   // one vector would cost what the chunking saves.
   std::vector<ql::span<const T>> chunkSpans() const {
-    std::vector<ql::span<const T>> result;
-    result.reserve(chunks_.size());
-    for (const auto& chunk : chunks_) {
-      result.emplace_back(chunk->data(), chunk->size());
-    }
-    return result;
+    return chunks_ | ql::views::transform([](const auto& chunk) {
+             return ql::span<const T>(chunk->data(), chunk->size());
+           }) |
+           ::ranges::to_vector;
   }
 };
 

@@ -22,7 +22,7 @@
 #include "backports/algorithm.h"
 #include "backports/functional.h"
 #include "backports/type_traits.h"
-#include "global/ValueId.h"
+#include "global/Id.h"
 #include "index/vocabulary/GeoVocabulary.h"
 #include "index/vocabulary/VocabularyTypes.h"
 #include "rdfTypes/GeoCellGrid.h"
@@ -31,9 +31,9 @@
 #include "util/ConstexprUtils.h"
 #include "util/Exception.h"
 #include "util/HashSet.h"
-#include "util/Serializer/Serializer.h"
 #include "util/TypeTraits.h"
 #include "util/Views.h"
+#include "util/serializer/Serializer.h"
 
 // The signature of the SplitFunction for a SplitVocabulary. For each literal or
 // IRI, it should return a marker index which of the underlying vocabularies of
@@ -135,12 +135,12 @@ class SplitVocabulary {
   // Bit masks for extracting and adding marker and vocabIndex bits
   static constexpr uint64_t markerBitMaskSize = ad_utility::bitMaskSizeForValue(
       numberOfVocabs - 1);  // Range of marker: [0..numberOfVocabs-1]
-  static constexpr uint64_t markerBitMask =
-      ad_utility::bitMaskForHigherBits(ValueId::numDatatypeBits +
-                                       markerBitMaskSize) &
-      ad_utility::bitMaskForLowerBits(ValueId::numDataBits);
+  // The marker takes the topmost bits of a vocabulary index (see
+  // `ValueId::numVocabIndexBits`).
   static constexpr uint64_t markerShift =
-      ValueId::numDataBits - markerBitMaskSize;
+      ValueId::numVocabIndexBits - markerBitMaskSize;
+  static constexpr uint64_t markerBitMask =
+      ad_utility::bitMaskForLowerBits(markerBitMaskSize) << markerShift;
   static constexpr uint64_t vocabIndexBitMask =
       ad_utility::bitMaskForLowerBits(markerShift);
 
@@ -363,6 +363,21 @@ class SplitVocabulary {
     }
   }
 
+  // Forward `setBuildGeometryStore` to the underlying `GeoVocabulary`, if
+  // there is one (see there for the effect). No-op otherwise.
+  void setBuildGeometryStore(bool buildGeometryStore) {
+    for (auto& vocab : underlying_) {
+      std::visit(
+          [buildGeometryStore](auto& v) {
+            using T = std::decay_t<decltype(v)>;
+            if constexpr (ad_utility::isInstantiation<T, GeoVocabulary>) {
+              v.setBuildGeometryStore(buildGeometryStore);
+            }
+          },
+          vocab);
+    }
+  }
+
   // The geo cell grid of the underlying `GeoVocabulary` (there is at most
   // one, see the `static_assert` above), or `std::nullopt` if there is none
   // or it has no grid.
@@ -379,6 +394,39 @@ class SplitVocabulary {
           vocab);
     }
     return result;
+  }
+
+  // The prefix of the files of the `sj::GeometryStore` of the underlying
+  // `GeoVocabulary`, or `std::nullopt` if there is none or it has no such
+  // files (see `GeoVocabulary::getGeometryStorePrefix`).
+  std::optional<std::string> getGeometryStorePrefix() const {
+    std::optional<std::string> result = std::nullopt;
+    for (const auto& vocab : underlying_) {
+      std::visit(
+          [&result](const auto& v) {
+            using T = std::decay_t<decltype(v)>;
+            if constexpr (ad_utility::isInstantiation<T, GeoVocabulary>) {
+              result = v.getGeometryStorePrefix();
+            }
+          },
+          vocab);
+    }
+    return result;
+  }
+
+  // The position of the word with the given index in the underlying
+  // `GeoVocabulary` (see `GeoVocabulary::positionFromIndex`), or
+  // `std::nullopt` if the word is in another underlying vocabulary.
+  std::optional<uint64_t> getGeoVocabularyPosition(
+      uint64_t indexWithMarker) const {
+    return ad_utility::visitIf(
+        underlying_[getMarker(indexWithMarker)],
+        CPP_template_lambda(indexWithMarker)(typename T)(const T& v)(
+            requires ad_utility::isInstantiation<T, GeoVocabulary>) {
+          return std::optional<uint64_t>{
+              v.positionFromIndex(getVocabIndex(indexWithMarker))};
+        },
+        [](const auto&) -> std::optional<uint64_t> { return std::nullopt; });
   }
 
   // The past-the-end index of an underlying vocabulary, which is also the
@@ -421,6 +469,40 @@ class SplitVocabulary {
 
     ~WordWriter() override;
   };
+
+  // The parallel writer (see `ParallelWordWriterBase`): one block writer per
+  // underlying vocabulary, the split function decides the sub-vocabulary of a
+  // word, and the index of a word is the index in its underlying vocabulary
+  // plus the marker (exactly as `WordWriter::operator()`).
+  class ParallelWordWriter : public ParallelWordWriterBase {
+   private:
+    std::array<std::unique_ptr<BlockWriterBase>, numberOfVocabs> blockWriters_;
+
+   public:
+    // Construct the block writers of all underlying vocabularies, see
+    // `WordWriter`.
+    ParallelWordWriter(const UnderlyingVocabsArray& underlyingVocabularies,
+                       const std::string& filename);
+
+    uint8_t numSubVocabularies() const override { return numberOfVocabs; }
+    uint8_t subVocabularyOf(std::string_view word) const override {
+      return SplitVocabulary::splitFunction_(word);
+    }
+    uint64_t indexOf(uint8_t sub, uint64_t position,
+                     std::string_view word) const override {
+      return SplitVocabulary::addMarker(
+          blockWriters_.at(sub)->indexOf(position, word), sub);
+    }
+    BlockWriterBase& blockWriter(uint8_t sub) override {
+      return *blockWriters_.at(sub);
+    }
+  };
+
+  // Construct the `ParallelWordWriter` for the given base `filename`.
+  std::unique_ptr<ParallelWordWriter> makeParallelWriterPtr(
+      const std::string& filename) const {
+    return std::make_unique<ParallelWordWriter>(underlying_, filename);
+  }
 
   // The files of all the underlying vocabularies, each prefixed with the
   // respective one of the `FilenameSuffixes`.

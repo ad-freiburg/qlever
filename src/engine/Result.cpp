@@ -42,7 +42,7 @@ auto Result::getMergedLocalVocab(const Result& result1, const Result& result2)
 LocalVocab Result::getCopyOfLocalVocab() const { return localVocab().clone(); }
 
 // _____________________________________________________________________________
-auto compareRowsBySortColumns(const std::vector<ColumnIndex>& sortedBy) {
+auto compareRowsBySortColumns(const qlm::vector<ColumnIndex>& sortedBy) {
   return [&sortedBy](const auto& row1, const auto& row2) {
     for (ColumnIndex col : sortedBy) {
       if (row1[col] != row2[col]) {
@@ -58,7 +58,7 @@ namespace {
 // Check if sort order promised by `sortedBy` is kept within `idTable`.
 template <typename IdTableT>
 void assertSortOrderIsRespected(const IdTableT& idTable,
-                                const std::vector<ColumnIndex>& sortedBy) {
+                                const qlm::vector<ColumnIndex>& sortedBy) {
   static_assert(ad_utility::SameAsAny<IdTableT, IdTable, IdTableView<0>>);
   AD_CONTRACT_CHECK(
       ql::ranges::all_of(sortedBy, [&idTable](ColumnIndex colIndex) {
@@ -71,7 +71,7 @@ void assertSortOrderIsRespected(const IdTableT& idTable,
 }  // namespace
 
 // _____________________________________________________________________________
-Result::Result(IdTable idTable, std::vector<ColumnIndex> sortedBy,
+Result::Result(IdTable idTable, qlm::vector<ColumnIndex> sortedBy,
                SharedLocalVocabWrapper localVocab)
     : data_{IdTableSharedLocalVocabPair{std::move(idTable),
                                         std::move(localVocab.localVocab_)}},
@@ -82,7 +82,7 @@ Result::Result(IdTable idTable, std::vector<ColumnIndex> sortedBy,
 }
 
 // _____________________________________________________________________________
-Result::Result(IdTablePtr idTablePtr, std::vector<ColumnIndex> sortedBy,
+Result::Result(IdTablePtr idTablePtr, qlm::vector<ColumnIndex> sortedBy,
                LocalVocab&& localVocab)
     : data_{IdTableSharedLocalVocabPair{
           std::move(idTablePtr),
@@ -97,13 +97,13 @@ Result::Result(IdTablePtr idTablePtr, std::vector<ColumnIndex> sortedBy,
 }
 
 // _____________________________________________________________________________
-Result::Result(IdTable idTable, std::vector<ColumnIndex> sortedBy,
+Result::Result(IdTable idTable, qlm::vector<ColumnIndex> sortedBy,
                LocalVocab&& localVocab)
     : Result{std::move(idTable), std::move(sortedBy),
              SharedLocalVocabWrapper{std::move(localVocab)}} {}
 
 // _____________________________________________________________________________
-Result::Result(IdTableView<0> view, std::vector<ColumnIndex> sortedBy,
+Result::Result(IdTableView<0> view, qlm::vector<ColumnIndex> sortedBy,
                LocalVocab&& localVocab)
     : data_{IdTableSharedLocalVocabPair{
           std::move(view),
@@ -113,18 +113,18 @@ Result::Result(IdTableView<0> view, std::vector<ColumnIndex> sortedBy,
 }
 
 // _____________________________________________________________________________
-Result::Result(IdTableVocabPair pair, std::vector<ColumnIndex> sortedBy)
+Result::Result(IdTableVocabPair pair, qlm::vector<ColumnIndex> sortedBy)
     : Result{std::move(pair.idTable_), std::move(sortedBy),
              std::move(pair.localVocab_)} {}
 
 #ifndef QLEVER_REDUCED_FEATURE_SET_FOR_CPP17
 // _____________________________________________________________________________
-Result::Result(Generator idTables, std::vector<ColumnIndex> sortedBy)
+Result::Result(Generator idTables, qlm::vector<ColumnIndex> sortedBy)
     : Result{LazyResult{std::move(idTables)}, std::move(sortedBy)} {}
 #endif
 
 // _____________________________________________________________________________
-Result::Result(LazyResult idTables, std::vector<ColumnIndex> sortedBy)
+Result::Result(LazyResult idTables, qlm::vector<ColumnIndex> sortedBy)
     : data_{GenContainer{ad_utility::CachingTransformInputRange(
           std::move(idTables),
           [sortedBy, previousId = std::optional<IdTable::row_type>{}](
@@ -394,9 +394,6 @@ const IdTableView<0>& Result::idTableView() const {
   AD_CONTRACT_CHECK(isFullyMaterialized());
   return std::get<IdTableSharedLocalVocabPair>(data_).idTableView();
 }
-
-// _____________________________________________________________________________
-IdTable Result::cloneIdTable() const { return idTableView().clone(); }
 
 // _____________________________________________________________________________
 Result::LazyResult Result::idTables() const {

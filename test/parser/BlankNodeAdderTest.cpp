@@ -13,8 +13,9 @@
 
 #include <vector>
 
+#include "../util/TripleComponentTestHelpers.h"
 #include "parser/BlankNodeAdder.h"
-#include "util/MemorySize/MemorySize.h"
+#include "util/memorySize/MemorySize.h"
 
 namespace {
 using ad_utility::MemorySize;
@@ -53,13 +54,12 @@ TEST(BlankNodeAdderTest, resolveParsedComponent) {
   ad_utility::BlankNodeManager manager;
   BlankNodeAdder adder{&manager};
 
-  // The RDF parsers represent a blank node as a plain string (including the
-  // leading `_:`), which is resolved to an `Id` consistently with
-  // `getBlankNodeIndex`.
-  TripleComponent resolved =
-      adder.resolveParsedComponent(TripleComponent{"_:b0"});
+  // The RDF parsers represent a blank node as a `BlankNode`, which is resolved
+  // to an `Id` consistently with `getBlankNodeIndex` of its complete form.
+  TripleComponent resolved = adder.resolveParsedComponent(
+      TripleComponent{ad_utility::testing::blankNode("_:u_b0")});
   ASSERT_TRUE(resolved.isId());
-  EXPECT_THAT(resolved.getId(), testing::Eq(adder.getBlankNodeIndex("_:b0")));
+  EXPECT_THAT(resolved.getId(), testing::Eq(adder.getBlankNodeIndex("_:u_b0")));
   EXPECT_THAT(adder.map_, testing::SizeIs(1));
 
   // All other components are strongly typed and are passed through unchanged.

@@ -7,9 +7,12 @@
 
 #include <algorithm>
 #include <array>
+#include <boost/uuid/string_generator.hpp>
 #include <ctre.hpp>
+#include <limits>
 #include <random>
 #include <ranges>
+#include <type_traits>
 #include <unordered_set>
 
 #include "../test/util/RandomTestHelpers.h"
@@ -19,6 +22,7 @@
 #include "util/Random.h"
 #include "util/SourceLocation.h"
 #include "util/TypeTraits.h"
+#include "util/UuidGenerator.h"
 
 namespace ad_utility {
 
@@ -29,9 +33,9 @@ numbers for the same seed.
 @param randomNumberGeneratorFactory An invocable object, that should return a
 random number generator, using the given seed.
 */
-CPP_template(typename T)(requires std::invocable<T, RandomSeed>) void testSeed(
-    T randomNumberGeneratorFactory,
-    ad_utility::source_location l = AD_CURRENT_SOURCE_LOC()) {
+CPP_template(typename T)(requires std::invocable<T, RandomSeed>)
+void testSeed(T randomNumberGeneratorFactory,
+              ad_utility::source_location l = AD_CURRENT_SOURCE_LOC()) {
   // For generating better messages, when failing a test.
   auto trace{generateLocationTrace(l, "testSeed")};
 
@@ -83,6 +87,28 @@ TEST(RandomNumberGeneratorTest, FastRandomIntGenerator) {
       [](RandomSeed seed) { return FastRandomIntGenerator<size_t>{seed}; });
 }
 
+// Test that the `FastRandomIntGenerator` can be used with the distributions of
+// the standard library.
+TEST(RandomNumberGeneratorTest, FastRandomIntGeneratorWithDistribution) {
+  using Generator = FastRandomIntGenerator<uint64_t>;
+  static_assert(std::is_same_v<Generator::result_type, uint64_t>);
+  static_assert(Generator::min() == 0);
+  static_assert(Generator::max() == std::numeric_limits<uint64_t>::max());
+  Generator generator{RandomSeed::make(42)};
+  std::uniform_int_distribution<size_t> distribution{3, 9};
+  std::array<size_t, 7> counts{};
+  for (size_t i = 0; i < 7000; ++i) {
+    size_t value = distribution(generator);
+    ASSERT_GE(value, 3u);
+    ASSERT_LE(value, 9u);
+    ++counts[value - 3];
+  }
+  // Every value occurs (for a uniform distribution, about 1000 times each).
+  for (size_t count : counts) {
+    EXPECT_GT(count, 0u);
+  }
+}
+
 // Describes an inclusive numerical range `[min, max]`.
 template <typename T>
 struct NumericalRange {
@@ -105,14 +131,12 @@ should be `RangeNumberType rangeMin, RangeNumberType rangeMax, Seed seed`.
 @param ranges The ranges, that should be used.
 */
 CPP_template(typename RangeNumberType, typename GeneratorFactory)(
-    requires std::invocable<
-        GeneratorFactory, RangeNumberType, RangeNumberType,
-        RandomSeed>) void testSeedWithRange(GeneratorFactory
-                                                randomNumberGeneratorFactory,
-                                            const std::vector<NumericalRange<
-                                                RangeNumberType>>& ranges,
-                                            ad_utility::source_location l =
-                                                AD_CURRENT_SOURCE_LOC()) {
+    requires std::invocable<GeneratorFactory, RangeNumberType, RangeNumberType,
+                            RandomSeed>)
+void testSeedWithRange(
+    GeneratorFactory randomNumberGeneratorFactory,
+    const std::vector<NumericalRange<RangeNumberType>>& ranges,
+    ad_utility::source_location l = AD_CURRENT_SOURCE_LOC()) {
   // For generating better messages, when failing a test.
   auto trace{generateLocationTrace(l, "testSeedWithRange")};
 
@@ -136,14 +160,11 @@ of the range.
 */
 CPP_template(typename Generator, typename RangeNumberType)(
     requires std::constructible_from<Generator, RangeNumberType,
-                                     RangeNumberType>&&
-        ql::concepts::invocable<Generator>&& ad_utility::isSimilar<
-            std::invoke_result_t<Generator>,
-            RangeNumberType>) void testRange(const std::
-                                                 vector<NumericalRange<
-                                                     RangeNumberType>>& ranges,
-                                             ad_utility::source_location l =
-                                                 AD_CURRENT_SOURCE_LOC()) {
+                                     RangeNumberType> &&
+    ql::concepts::invocable<Generator> &&
+    ad_utility::isSimilar<std::invoke_result_t<Generator>, RangeNumberType>)
+void testRange(const std::vector<NumericalRange<RangeNumberType>>& ranges,
+               ad_utility::source_location l = AD_CURRENT_SOURCE_LOC()) {
   // For generating better messages, when failing a test.
   auto trace{generateLocationTrace(l, "testRange")};
 

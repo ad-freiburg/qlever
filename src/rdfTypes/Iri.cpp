@@ -11,15 +11,14 @@
 
 #include "rdfTypes/Iri.h"
 
-#include <absl/cleanup/cleanup.h>
 #include <absl/strings/str_cat.h>
 
 #include <ctre-unicode.hpp>
 #include <utility>
 
+#include "backports/StartsWithAndEndsWith.h"
 #include "global/Constants.h"
 #include "rdfTypes/RdfEscaping.h"
-#include "util/Log.h"
 
 using namespace std::string_view_literals;
 
@@ -39,8 +38,8 @@ BasicIri<isOwning>::BasicIri(StorageType iri) : iri_{std::move(iri)} {}
 
 // ____________________________________________________________________________
 template <bool isOwning>
-NormalizedStringView BasicIri<isOwning>::getContent() const {
-  return asNormalizedStringViewUnsafe(iri_).substr(1, iri_.size() - 2);
+std::string_view BasicIri<isOwning>::getContent() const {
+  return std::string_view{iri_}.substr(1, iri_.size() - 2);
 }
 
 // ____________________________________________________________________________
@@ -114,7 +113,7 @@ Iri Iri::fromIrirefWithoutBrackets(std::string_view stringWithoutBrackets) {
 
 // ____________________________________________________________________________
 Iri Iri::fromPrefixAndSuffix(const Iri& prefix, std::string_view suffix) {
-  auto prefixContent = asStringViewUnsafe(prefix.getContent());
+  auto prefixContent = prefix.getContent();
   // Fast path: if the suffix contains no escape sequences (by far the most
   // common case), it can be concatenated directly, without materializing the
   // unescaped suffix in a separate string first.
@@ -129,17 +128,17 @@ Iri Iri::fromPrefixAndSuffix(const Iri& prefix, std::string_view suffix) {
 // Resolve `iriSv`, an IRI reference in QLever's internal representation
 // (including the angle brackets), against `baseUri`.
 static Iri resolveNormalizedIri(std::string_view iriSv,
-                                const qlever::util::ParsedUri& baseUri) {
+                                const qlever::util::ParsedIri& baseUri) {
   AD_CORRECTNESS_CHECK(iriSv.size() >= 2);
   AD_CORRECTNESS_CHECK(iriSv[0] == '<' && iriSv[iriSv.size() - 1] == '>');
   iriSv.remove_prefix(1);
   iriSv.remove_suffix(1);
-  return Iri::fromUri(baseUri.resolveUri(iriSv));
+  return Iri::fromUri(baseUri.resolveIri(iriSv));
 }
 
 // ____________________________________________________________________________
 Iri Iri::fromIrirefConsiderBase(std::string_view iriStringWithBrackets,
-                                const qlever::util::ParsedUri& baseUri) {
+                                const qlever::util::ParsedIri& baseUri) {
   // The numeric escapes of an IRI reference are part of its lexical form, so
   // they have to be resolved before the IRI is resolved against the base IRI
   // (this is the same normalization that `fromIriref` applies).
@@ -149,7 +148,7 @@ Iri Iri::fromIrirefConsiderBase(std::string_view iriStringWithBrackets,
 }
 
 // ____________________________________________________________________________
-Iri Iri::resolveAgainstBase(const qlever::util::ParsedUri& baseUri) const {
+Iri Iri::resolveAgainstBase(const qlever::util::ParsedIri& baseUri) const {
   return resolveNormalizedIri(toStringRepresentation(), baseUri);
 }
 
@@ -161,7 +160,7 @@ Iri Iri::withLanguageTag(std::string_view langtag) const {
 }
 
 // ____________________________________________________________________________
-Iri Iri::fromUri(const qlever::util::ParsedUri& uri) {
+Iri Iri::fromUri(const qlever::util::ParsedIri& uri) {
   return fromStringRepresentation(uri.toIriString());
 }
 
