@@ -1,6 +1,6 @@
 //   Copyright 2025, University of Freiburg,
 //   Chair of Algorithms and Data Structures.
-//   Author: Robin Textor-Falconi <textorr@informatik.uni-freiburg.de>
+//   Author: Robin Textor-Falconi <textorr@cs.uni-freiburg.de>
 
 #include "engine/sparqlExpressions/BlankNodeExpression.h"
 
@@ -118,16 +118,20 @@ class BlankNodeExpression final : public BlankNodeExpressionBase {
 //
 // All other calls (e.g. two `BIND`s that are separated by a triple, which
 // is a join in the SPARQL algebra, or calls in different subqueries) return
-// different blank nodes. Case 1 and 3 are implemented by sharing the blank
-// nodes via the `EvaluationContext`. For case 2, the parser inserts a
+// different blank nodes.
+//
+// Cases 1 and 3 are implemented by sharing the blank nodes via the
+// `EvaluationContext`. For case 2, the parser inserts a
 // `BIND(BNODE() AS ?token)` before the first `BIND` with `BNODE(label)`, so
 // that each solution has a unique solution token, and each `BNODE(label)`
 // receives that token as an additional child. The blank node for a pair of a
 // token and a label is then stored in the `LocalVocab` (see
 // `LocalVocab::getOrCreateLabeledBlankNode`), from where the later `BIND`s can
-// find it. The parser only does these things if there actually are several
-// calls of `BNODE(label)` that can share a blank node, all other calls simply
-// create a new blank node like `BNODE()`. For details see
+// find it.
+//
+// NOTE: The parser only does these things if there actually are several calls
+// of `BNODE(label)` that can share a blank node. All other calls simply create
+// a new blank node like `BNODE()`. For details see
 // `GraphPattern::shareLabeledBlankNodes`.
 class LabeledBlankNodeExpression final : public BlankNodeExpressionBase {
   // The first child is the label, and the optional second child is the

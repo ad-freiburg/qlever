@@ -62,6 +62,12 @@ struct LabelEqual {
 // There are usually very few distinct labels, but many solutions, so each label
 // is stored only once, in an outer map that maps it to the blank nodes for that
 // label. All memory is allocated via the given allocator.
+//
+// TODO: With a different label for each solution (e.g. `BNODE(STR(?x))` in two
+// consecutive `BIND`s), each label gets an inner map of its own, which needs
+// several times the memory and more time than a single map keyed by the pair
+// of key and label. Choose between the two layouts depending on the number of
+// labels.
 template <typename Key>
 class LabeledBlankNodes {
   using BlankNodesForLabel = qlm::flat_hash_map<Key, Id>;

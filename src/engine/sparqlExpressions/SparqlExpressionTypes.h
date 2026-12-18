@@ -102,14 +102,14 @@ constexpr static bool isVectorResult =
     ad_utility::SimilarToAnyTypeIn<T, detail::ConstantTypesAsVector> ||
     ad_utility::isSimilar<T, ConstIdColumnRef>;
 
-/// All the additional information which is needed to evaluate a SPARQL
-/// expression.
-///
-/// NOTE: The `GROUP BY` (in `GroupByImpl.cpp`, both the sort-based and the
-/// hash-map implementation) does not create a new context for each group, but
-/// reuses one and manually modifies its members (e.g. the row range, the
-/// grouped variables, the results of previous aliases, and the labeled blank
-/// nodes). When changing this class, check those places for breakages.
+// All the additional information which is needed to evaluate a SPARQL
+// expression.
+//
+// NOTE: The `GROUP BY` (in `GroupByImpl.cpp`, both the sort-based and the
+// hash-map implementation) does not create a new context for each group, but
+// reuses one and manually modifies its members (e.g. the row range, the
+// grouped variables, the results of previous aliases, and the labeled blank
+// nodes). When changing this class, check those places for breakages.
 struct EvaluationContext {
   const QueryExecutionContext& _qec;
   // The VariableToColumnMap of the input
@@ -162,14 +162,16 @@ struct EvaluationContext {
   bool _rowsAreGroups = false;
 
   // The blank nodes that `BNODE` with an argument has created during this
-  // evaluation, keyed by the index of the row. They are used when several calls
-  // of `BNODE` in the same expression or in the aliases of the same GROUP BY
-  // have to return the same blank node for the same label within the same
-  // solution (see `BlankNodeExpression.cpp`). Within a GROUP BY, the solutions
-  // are the input rows inside of an aggregate, and the groups outside of an
-  // aggregate. The `GroupBy` clears `labeledBlankNodesPerGroup_` before it
-  // evaluates the aliases for the next group(s), so the same row index can be
-  // reused for different groups.
+  // evaluation, keyed by the index of the row. With them, several calls of
+  // `BNODE` in the same expression or in the aliases of the same GROUP BY
+  // return the same blank node for the same label within the same solution
+  // (see `BlankNodeExpression.cpp`).
+  //
+  // NOTE: Within a GROUP BY, the solutions are the input rows inside of an
+  // aggregate (first map), and the groups outside of an aggregate (second
+  // map). The `GroupBy` clears `labeledBlankNodesPerGroup_` before it evaluates
+  // the aliases for the next group(s), so the same row index can be reused for
+  // different groups.
   LabeledBlankNodes<size_t> labeledBlankNodesPerRow_;
   LabeledBlankNodes<size_t> labeledBlankNodesPerGroup_;
 
