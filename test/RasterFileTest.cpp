@@ -239,33 +239,42 @@ TEST(RasterFile, throwsForInt64Band) {
                                HasSubstr("unsupported type Int64"));
 }
 
-// Test that a NoData value outside the range of the band's type is rejected,
-// and that the message names the band and the file.
-TEST(RasterFile, throwsForNoDataOutsideTheTypesRange) {
+// Test that a NoData value outside the range of the band's type counts as
+// none. A Byte holds 0 to 255. GDAL would clamp 256 to 255, so a pixel with
+// 255 must still be returned.
+TEST(RasterFile, ignoresNoDataOutsideTheTypesRange) {
   auto [path, cleanup] = ad_utility::testing::filenameForTesting();
   writeTestRaster(path.string());
+  writePixelValues(path.string(), /*bandNumber=*/1, {1, 255, 3, 4});
   {
-    // A Byte holds 0 to 255.
     auto dataset = openRasterForUpdate(path.string());
     ASSERT_EQ(dataset->GetRasterBand(1)->SetNoDataValue(256), CE_None);
   }
-  AD_EXPECT_THROW_WITH_MESSAGE(
-      RasterFile{path.string()},
-      AllOf(HasSubstr("Band 1 of raster file"), HasSubstr(path.string()),
-            HasSubstr("which its type Byte cannot hold")));
+  auto allocator = qlever::makeUnlimitedAllocator<char>();
+  RasterFile file{path.string()};
+  EXPECT_THAT(
+      file.lookupPoint(CENTER_OF_PIXEL_1_0, std::vector{1}, allocator),
+      AD_FIELD(PixelTable, valuesPerBand_,
+               ElementsAre(ElementsAre(Optional(VariantWith<int64_t>(255))))));
 }
 
-// Test that a NoData value that is not a whole number is rejected for an
-// integer band.
-TEST(RasterFile, throwsForNoDataThatIsNotAWholeNumber) {
+// Test that a NoData value that is not a whole number counts as none for an
+// integer band. GDAL would round 1.5 to 2, so a pixel with 2 must still be
+// returned.
+TEST(RasterFile, ignoresNoDataThatIsNotAWholeNumber) {
   auto [path, cleanup] = ad_utility::testing::filenameForTesting();
   writeTestRaster(path.string());
+  writePixelValues(path.string(), /*bandNumber=*/1, {1, 2, 3, 4});
   {
     auto dataset = openRasterForUpdate(path.string());
     ASSERT_EQ(dataset->GetRasterBand(1)->SetNoDataValue(1.5), CE_None);
   }
-  AD_EXPECT_THROW_WITH_MESSAGE(RasterFile{path.string()},
-                               HasSubstr("which its type Byte cannot hold"));
+  auto allocator = qlever::makeUnlimitedAllocator<char>();
+  RasterFile file{path.string()};
+  EXPECT_THAT(
+      file.lookupPoint(CENTER_OF_PIXEL_1_0, std::vector{1}, allocator),
+      AD_FIELD(PixelTable, valuesPerBand_,
+               ElementsAre(ElementsAre(Optional(VariantWith<int64_t>(2))))));
 }
 
 // Test that a band that marks invalid pixels with a mask is rejected.

@@ -47,8 +47,8 @@ void setUpGdal() {
 }
 
 // Return the NoData value of `band` (`int64_t` for integer bands, `double`
-// otherwise), or nothing if it has none. Throws if no pixel of the band's type
-// can hold it.
+// otherwise), or nothing if it has none. A NoData value that no pixel of the
+// band's type can hold counts as none.
 std::optional<PixelValue> readNoData(GDALRasterBand& band) {
   int hasNoData = 0;
   double noData = band.GetNoDataValue(&hasNoData);
@@ -62,11 +62,10 @@ std::optional<PixelValue> readNoData(GDALRasterBand& band) {
   int rounded = 0;
   double noDataInBandType =
       GDALAdjustValueToDataType(type, noData, &clamped, &rounded);
+  // No pixel of this type can hold such a NoData value, so it never marks a
+  // pixel as NoData.
   if (clamped || rounded) {
-    throw std::runtime_error(absl::StrCat(
-        "Band ", band.GetBand(), " of raster file \"",
-        band.GetDataset()->GetDescription(), "\" has the NoData value ", noData,
-        ", which its type ", GDALGetDataTypeName(type), " cannot hold"));
+    return std::nullopt;
   }
   if (GDALDataTypeIsInteger(type)) {
     return PixelValue{static_cast<int64_t>(noDataInBandType)};
