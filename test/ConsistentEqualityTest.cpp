@@ -47,13 +47,14 @@ using Weak = ValueWithOrdering<ql::weak_ordering>;
 
 // A value with only `<` and `==`, which may not be consistent, for example for
 // a case-insensitive `<`.
+//
+// NOTE: The operators of `OnlyLess` and `OwnLess` are members, because Clang
+// warns about unused `friend` functions in an anonymous namespace.
 struct OnlyLess {
   int value_;
-  friend bool operator<(const OnlyLess& a, const OnlyLess& b) {
-    return a.value_ < b.value_;
-  }
-  friend bool operator==(const OnlyLess& a, const OnlyLess& b) {
-    return a.value_ == b.value_;
+  bool operator<(const OnlyLess& other) const { return value_ < other.value_; }
+  bool operator==(const OnlyLess& other) const {
+    return value_ == other.value_;
   }
 };
 
@@ -70,6 +71,17 @@ struct NoEqual {
     return ql::compareThreeWay(value_, other.value_);
   }
   QL_DEFINE_CUSTOM_THREEWAY_OPERATOR_LOCAL(NoEqual)
+};
+
+// A value with a strong `compareThreeWay`, `<`, and `==`, but without `!=`,
+// which C++20 derives from `==`.
+struct NoNotEqual {
+  int value_;
+  ql::strong_ordering compareThreeWay(const NoNotEqual& other) const {
+    return ql::compareThreeWay(value_, other.value_);
+  }
+  QL_DEFINE_CUSTOM_THREEWAY_OPERATOR_LOCAL(NoNotEqual)
+  bool operator==(const NoNotEqual& other) const;
 };
 
 // A value whose `compareThreeWay`, `<`, and `==` accept any type, like those of
@@ -94,8 +106,8 @@ struct AnyCompare {
 // the `compareThreeWay` of `AnyCompare`.
 struct OwnLess {
   int value_;
-  friend bool operator<(const OwnLess& a, const AnyCompare& b) {
-    return a.value_ > b.value_;
+  bool operator<(const AnyCompare& other) const {
+    return value_ > other.value_;
   }
 };
 
@@ -222,4 +234,11 @@ TEST(ConsistentEquality, areRowsWithConsistentEquality) {
                                              std::array<Strong, 1>>()));
   EXPECT_FALSE(
       (areRowsWithConsistentEquality<std::vector<Weak>, std::vector<Weak>>()));
+  // Rows whose elements have a consistent equality, but no `!=` before C++20,
+  // so that `ql::ranges::equal` cannot compare them. C++20 derives `!=` from
+  // `==`, also with the C++17 backports.
+  EXPECT_TRUE((hasConsistentEquality<NoNotEqual, NoNotEqual>));
+  EXPECT_EQ((areRowsWithConsistentEquality<std::vector<NoNotEqual>,
+                                           std::vector<NoNotEqual>>()),
+            __cplusplus >= 202002L);
 }

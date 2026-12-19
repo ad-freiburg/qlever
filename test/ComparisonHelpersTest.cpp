@@ -204,10 +204,19 @@ TEST(ComparisonHelpers, makeEqualityFromLessThanCallsEqualityIfConsistent) {
                       StrongRow{Strong{1}, Strong{2}},
                       StrongRow{Strong{1}, Strong{3}}, false, 2, 0);
 
-  // Elements with only a weak ordering, also inside a pair, are compared via
-  // `<`, twice if they are equal, and once if the first `<` is true.
+  // Elements with only a weak ordering are compared via `<`, twice if they are
+  // equal, and once if the first `<` is true.
   expectCalls<Weak>(eq, Weak{1}, Weak{1}, true, 0, 2);
   expectCalls<Weak>(eq, Weak{1}, Weak{2}, false, 0, 1);
+
+  // Inside a pair, they are also compared via `<`. With the C++17 backports and
+  // a C++20 standard library, `Weak` has no `<=>`, so the `<=>` of `std::pair`
+  // calls the `<` of `Weak` twice per `<` of the pair.
+#if defined(QLEVER_CPP_17) && __cplusplus >= 202002L
+  constexpr size_t numComparesInPair = 4;
+#else
+  constexpr size_t numComparesInPair = 2;
+#endif
   expectCalls<Weak>(eq, std::pair{1, Weak{1}}, std::pair{1, Weak{1}}, true, 0,
-                    2);
+                    numComparesInPair);
 }

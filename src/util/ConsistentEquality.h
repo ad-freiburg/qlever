@@ -148,10 +148,11 @@ constexpr bool tuplesHaveConsistentEquality() {
 // comparable, and they are scalars or types with a strong `compareThreeWay`,
 // or containers, pairs, or tuples of such types.
 //
-// NOTE: For containers, pairs, and tuples, the elements are checked before
-// `AreComparable`, because GCC 9 instantiates the body of the `constexpr` `==`
-// of `std::pair` already when it checks whether `a == b` compiles, which fails
-// for elements without `==`.
+// NOTE: `AreComparable` is checked last, only for types whose kind and
+// elements already fit. Otherwise, GCC 9 fails on elements without `==`,
+// because it instantiates the body of the `constexpr` `==` of `std::pair`
+// already when it checks whether `a == b` compiles, and Clang warns about `<`
+// on pointers to functions.
 template <typename A, typename B>
 constexpr bool hasConsistentEqualityImpl() {
   if constexpr (areLexicographicContainers<A, B>) {
@@ -167,10 +168,11 @@ constexpr bool hasConsistentEqualityImpl() {
     } else {
       return AreComparable<A, B>;
     }
-  } else if constexpr (!AreComparable<A, B>) {
+  } else if constexpr (!areTotallyOrderedScalars<A, B> &&
+                       !haveStrongMemberCompares<A, B>) {
     return false;
   } else {
-    return areTotallyOrderedScalars<A, B> || haveStrongMemberCompares<A, B>;
+    return AreComparable<A, B>;
   }
 }
 }  // namespace detail
@@ -181,12 +183,19 @@ constexpr bool hasConsistentEquality =
 #endif
 
 // True iff `A` and `B` are ranges whose elements have a consistent equality
-// (see `hasConsistentEquality`), for example the rows of an `IdTable`.
+// (see `hasConsistentEquality`), for example the rows of an `IdTable`, and
+// `ql::ranges::equal` can compare them.
+//
+// NOTE: `ql::ranges::equal` compares the elements via `ql::ranges::equal_to`,
+// which also needs `!=` in both directions.
 template <typename A, typename B>
 constexpr bool areRowsWithConsistentEquality() {
   if constexpr (ql::ranges::range<const A&> && ql::ranges::range<const B&>) {
     return hasConsistentEquality<ql::ranges::range_value_t<const A&>,
-                                 ql::ranges::range_value_t<const B&>>;
+                                 ql::ranges::range_value_t<const B&>> &&
+           ql::concepts::equality_comparable_with<
+               ql::ranges::range_reference_t<const A&>,
+               ql::ranges::range_reference_t<const B&>>;
   } else {
     return false;
   }
