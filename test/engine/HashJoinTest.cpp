@@ -22,6 +22,25 @@
 
 namespace ad_utility {
 
+namespace {
+// Add word to localVocab (if not contained) and return its Id. The Id is only
+// valid as long as localVocab lives.
+Id addWordAndGetId(const LocalVocabEntry& lve, LocalVocab& lv) {
+  return Id::makeFromLocalVocabIndex(lv.getIndexAndAddIfNotContained(lve));
+}
+// Build rows shared by the tests `buildHashTable` and `findSlot`.
+// The hashes are chosen by hand to control where each row is inserted: the
+// first 4 hexes are the salt, the next hex the partition. 8 rows lead to
+// 16 slots, so the last hex digit is the start slot. The rows are ordered by
+// partition, so row `i` has the global row number `i + 1`.
+const std::vector<int> testKeys = {22, 22, 22, 1255, 9, 6, 4, 72};
+const std::vector<uint64_t> testHashes = {
+    0xFFFF'0000'0000'000F, 0xFFFF'0000'0000'000F, 0xFFFF'0000'0000'000F,
+    0x1111'1000'0000'000F, 0x1234'A000'0000'0005, 0xF234'B000'0000'0005,
+    0xEEA4'C000'0000'0009, 0xEEA4'D000'0000'0009};
+const size_t numTestRows = testKeys.size();
+}  // namespace
+
 // _____________________________________________________________________________
 TEST(HashJoin, saltBits) {
   static_assert(HashJoin::getSaltBits(0xFFFF'FFFF'FFFF'FFFF) ==
@@ -191,16 +210,13 @@ TEST(HashJoin, addBuildChunkWithLocalVocab) {
   auto iri = triple_component::Iri::fromIriref("<foo>");
   LocalVocabEntry lve1 = testing::localVocabEntry(iri, context);
   LocalVocabEntry lve2 = testing::localVocabEntry(iri, context);
-  auto LVID = [](const LocalVocabEntry& lve, LocalVocab& lv) {
-    return Id::makeFromLocalVocabIndex(lv.getIndexAndAddIfNotContained(lve));
-  };
   HashJoin join = HashJoin(1, testing::makeAllocator());
   uint64_t hash = 0;
   {
     LocalVocab localVocab1 = testing::makeLocalVocab();
     LocalVocab localVocab2 = testing::makeLocalVocab();
-    Id id1 = LVID(lve1, localVocab1);
-    Id id2 = LVID(lve2, localVocab2);
+    Id id1 = addWordAndGetId(lve1, localVocab1);
+    Id id2 = addWordAndGetId(lve2, localVocab2);
     // Premise of this test: the same word from two different `LocalVocab`s
     // gives two `Id`s with different bits that are still equal via
     // `operator==`. Only then does the test show that `HashJoin` hashes by word
@@ -365,20 +381,6 @@ TEST(HashJoin, getJoinKey) {
                                ::testing::HasSubstr("globalRowNumber >= 1"));
 }
 
-namespace {
-// Build rows shared by the tests `buildHashTable` and `findSlot`.
-// The hashes are chosen by hand to control where each row is inserted: the
-// first 4 hexes are the salt, the next hex the partition. 8 rows lead to
-// 16 slots, so the last hex digit is the start slot. The rows are ordered by
-// partition, so row `i` has the global row number `i + 1`.
-const std::vector<int> testKeys = {22, 22, 22, 1255, 9, 6, 4, 72};
-const std::vector<uint64_t> testHashes = {
-    0xFFFF'0000'0000'000F, 0xFFFF'0000'0000'000F, 0xFFFF'0000'0000'000F,
-    0x1111'1000'0000'000F, 0x1234'A000'0000'0005, 0xF234'B000'0000'0005,
-    0xEEA4'C000'0000'0009, 0xEEA4'D000'0000'0009};
-const size_t numTestRows = testKeys.size();
-}  // namespace
-
 // _____________________________________________________________________________
 TEST(HashJoin, buildHashTable) {
   ASSERT_EQ(testKeys.size(), testHashes.size());
@@ -438,6 +440,38 @@ TEST(HashJoin, findSlot) {
   slot = join.findSlot(hash, Id::makeFromInt(key));
   EXPECT_EQ(slot, 11);
   EXPECT_EQ(join.hashTable_[slot], 0);
+}
+
+// _____________________________________________________________________________
+TEST(HashJoin, probeChunkNoMatch) {
+  const auto& context = testing::getQec()->getLocalVocabContext();
+  LocalVocabEntry buildWord = testing::localVocabEntry(
+      triple_component::Iri::fromIriref("<build>"), context);
+  LocalVocabEntry probeWord = testing::localVocabEntry(
+      triple_component::Iri::fromIriref("<probe>"), context);
+
+  // Build side: key 1, the second column holds a word from `buildVocab`.
+  LocalVocab buildVocab = testing::makeLocalVocab();
+  IdTable buildTable = makeIdTableFromVector(
+      VectorTable{{{1, addWordAndGetId(buildWord, buildVocab)}}});
+  // Probe side: keys 2 and 3, none of them matches.
+  LocalVocab probeVocab = testing::makeLocalVocab();
+  Id probeWordId = addWordAndGetId(probeWord, probeVocab);
+  IdTable probeTable = makeIdTableFromVector(
+      VectorTable{{{2, probeWordId}}, {{3, probeWordId}}});
+
+  HashJoin join{buildTable.numColumns(), testing::makeAllocator()};
+  join.addBuildChunk(buildTable.asStaticView<0>(), buildVocab);
+  join.buildHashTable();
+
+  IdTable result{3, testing::makeAllocator()};
+  LocalVocab resultVocab = testing::makeLocalVocab();
+  join.probeChunk(probeTable.asStaticView<0>(), probeVocab, result, resultVocab,
+                  true);
+
+  EXPECT_TRUE(result.empty());
+  // Without a result row, neither vocab must be merged.
+  EXPECT_THAT(resultVocab.getAllWordsForTesting(), ::testing::IsEmpty());
 }
 
 }  // namespace ad_utility
