@@ -442,36 +442,322 @@ TEST(HashJoin, findSlot) {
   EXPECT_EQ(join.hashTable_[slot], 0);
 }
 
-// _____________________________________________________________________________
-TEST(HashJoin, probeChunkNoMatch) {
+namespace {
+// One test case for `probeChunk`. The join column of all tables is column 0.
+// Each case runs twice, once with the left and once with the right side as
+// build side. The expected result is the same in both runs.
+struct ProbeChunkTestCase {
+  std::string name;
+  LocalVocab leftVocab;
+  LocalVocab rightVocab;
+  // The ids in `leftTable` (`rightTable`) point into `leftVocab`
+  // (`rightVocab`).
+  IdTable leftTable;
+  IdTable rightTable;
+  // Layout: join column, non-join columns of left, then those of right.
+  IdTable expectedResult;
+  std::vector<LocalVocabEntry> expectedWords;
+};
+
+// Return the `LocalVocabEntry` for the IRI `iri`, e.g. `<foo>`.
+LocalVocabEntry makeWord(std::string_view iri) {
+  return testing::localVocabEntry(triple_component::Iri::fromIriref(iri),
+                                  testing::getQec()->getLocalVocabContext());
+}
+
+std::vector<ProbeChunkTestCase> createJoinTestSet() {
   const auto& context = testing::getQec()->getLocalVocabContext();
-  LocalVocabEntry buildWord = testing::localVocabEntry(
-      triple_component::Iri::fromIriref("<build>"), context);
-  LocalVocabEntry probeWord = testing::localVocabEntry(
-      triple_component::Iri::fromIriref("<probe>"), context);
+  std::vector<ProbeChunkTestCase> testSet;
+  // Append a test case. `left` and `right` must not be empty (`addBuildChunk`
+  // and `probeChunk` require non-empty chunks), so the number of result columns
+  // can be taken from their first rows. This also works for an empty
+  // `expected`, from which `makeIdTableFromVector` cannot read it.
+  auto addCase = [&testSet](std::string name, LocalVocab leftVocab,
+                            LocalVocab rightVocab, const VectorTable& left,
+                            const VectorTable& right,
+                            const VectorTable& expected,
+                            std::vector<LocalVocabEntry> expectedWords) {
+    size_t numResultColumns = left.at(0).size() + right.at(0).size() - 1;
+    IdTable expectedResult =
+        expected.empty() ? IdTable{numResultColumns, testing::makeAllocator()}
+                         : makeIdTableFromVector(expected);
+    testSet.push_back(ProbeChunkTestCase{
+        std::move(name), std::move(leftVocab), std::move(rightVocab),
+        makeIdTableFromVector(left), makeIdTableFromVector(right),
+        std::move(expectedResult), std::move(expectedWords)});
+  };
 
-  // Build side: key 1, the second column holds a word from `buildVocab`.
+  // No match. Without a result row, neither vocab must be merged.
+  {
+    LocalVocab leftVocab = testing::makeLocalVocab();
+    LocalVocab rightVocab = testing::makeLocalVocab();
+    Id left = addWordAndGetId(makeWord("<left>"), leftVocab);
+    Id right = addWordAndGetId(makeWord("<right>"), rightVocab);
+    addCase("noMatch", std::move(leftVocab), std::move(rightVocab), {{1, left}},
+            {{2, right}, {3, right}}, {}, {});
+  }
+
+  // One match: both vocabs are merged.
+  {
+    LocalVocab leftVocab = testing::makeLocalVocab();
+    LocalVocab rightVocab = testing::makeLocalVocab();
+    Id left = addWordAndGetId(makeWord("<left>"), leftVocab);
+    Id right = addWordAndGetId(makeWord("<right>"), rightVocab);
+    addCase("oneMatch", std::move(leftVocab), std::move(rightVocab),
+            {{1, left}}, {{1, right}}, {{1, left, right}},
+            {makeWord("<left>"), makeWord("<right>")});
+  }
+
+  // Some rows match, some don't. The vocabs are merged as a whole, also the
+  // words of rows without a match.
+  {
+    LocalVocab leftVocab = testing::makeLocalVocab();
+    LocalVocab rightVocab = testing::makeLocalVocab();
+    Id left = addWordAndGetId(makeWord("<left>"), leftVocab);
+    Id leftNoMatch = addWordAndGetId(makeWord("<leftNoMatch>"), leftVocab);
+    Id right = addWordAndGetId(makeWord("<right>"), rightVocab);
+    addCase(
+        "partialMatch", std::move(leftVocab), std::move(rightVocab),
+        {{1, leftNoMatch}, {2, left}, {4, 10}}, {{2, right}, {3, 20}, {4, 21}},
+        {{2, left, right}, {4, 10, 21}},
+        {makeWord("<left>"), makeWord("<leftNoMatch>"), makeWord("<right>")});
+  }
+
+  // Duplicates on one side (3 x 1). Build side left: the chain in `next_` is
+  // walked. Build side right: every probe row finds the same entry again.
+  addCase("duplicatesOnOneSide", testing::makeLocalVocab(),
+          testing::makeLocalVocab(), {{1, 10}, {1, 11}, {1, 12}}, {{1, 20}},
+          {{1, 10, 20}, {1, 11, 20}, {1, 12, 20}}, {});
+
+  // Duplicates on both sides: key 1 is 2 x 3, key 2 is 1 x 1.
+  addCase("duplicatesOnBothSides", testing::makeLocalVocab(),
+          testing::makeLocalVocab(), {{1, 10}, {1, 11}, {2, 12}},
+          {{1, 20}, {1, 21}, {1, 22}, {2, 23}},
+          {{1, 10, 20},
+           {1, 10, 21},
+           {1, 10, 22},
+           {1, 11, 20},
+           {1, 11, 21},
+           {1, 11, 22},
+           {2, 12, 23}},
+          {});
+
+  // All rows have the same key: one long chain, full cross product.
+  addCase("allRowsOneKey", testing::makeLocalVocab(), testing::makeLocalVocab(),
+          {{5, 10}, {5, 11}, {5, 12}, {5, 13}}, {{5, 20}, {5, 21}, {5, 22}},
+          {{5, 10, 20},
+           {5, 10, 21},
+           {5, 10, 22},
+           {5, 11, 20},
+           {5, 11, 21},
+           {5, 11, 22},
+           {5, 12, 20},
+           {5, 12, 21},
+           {5, 12, 22},
+           {5, 13, 20},
+           {5, 13, 21},
+           {5, 13, 22}},
+          {});
+
+  // LocalVocab ids in the join column: the same word in two vocabs gives two
+  // ids with different bits that must still match (hash and `operator==` look
+  // at the word). The result's join column holds the id of the probe side; it
+  // compares equal to `leftShared` in both runs. `<shared>` is expected twice:
+  // `getAllWordsForTesting` lists the words of every merged word set.
+  {
+    LocalVocab leftVocab = testing::makeLocalVocab();
+    LocalVocab rightVocab = testing::makeLocalVocab();
+    Id leftShared = addWordAndGetId(makeWord("<shared>"), leftVocab);
+    Id leftOnly = addWordAndGetId(makeWord("<onlyLeft>"), leftVocab);
+    Id rightShared = addWordAndGetId(makeWord("<shared>"), rightVocab);
+    addCase(
+        "localVocabIdsInJoinColumn", std::move(leftVocab),
+        std::move(rightVocab), {{leftShared, 10}, {leftOnly, 11}},
+        {{rightShared, 20}}, {{leftShared, 10, 20}},
+        {makeWord("<shared>"), makeWord("<onlyLeft>"), makeWord("<shared>")});
+  }
+
+  // Different numbers of columns, so that `buildStartColumn` and
+  // `probeStartColumn` differ in both runs. Left has only the join column: the
+  // copy loop for its non-join columns does not run.
+  addCase("onlyJoinColumnLeft", testing::makeLocalVocab(),
+          testing::makeLocalVocab(), {{1}, {2}}, {{1, 20, 21}, {3, 22, 23}},
+          {{1, 20, 21}}, {});
+
+  // Left has more columns than right.
+  addCase("moreColumnsLeft", testing::makeLocalVocab(),
+          testing::makeLocalVocab(), {{1, 10, 11}, {2, 12, 13}},
+          {{1, 20}, {4, 21}}, {{1, 10, 11, 20}}, {});
+
+  return testSet;
+}
+}  // namespace
+
+// _____________________________________________________________________________
+TEST(HashJoin, probeChunk) {
+  for (const ProbeChunkTestCase& testCase : createJoinTestSet()) {
+    SCOPED_TRACE(testCase.name);
+    for (bool leftIsBuildSide : {true, false}) {
+      SCOPED_TRACE(leftIsBuildSide ? "build side: left" : "build side: right");
+      const auto& [buildTable, buildVocab, probeTable, probeVocab] =
+          leftIsBuildSide ? std::tie(testCase.leftTable, testCase.leftVocab,
+                                     testCase.rightTable, testCase.rightVocab)
+                          : std::tie(testCase.rightTable, testCase.rightVocab,
+                                     testCase.leftTable, testCase.leftVocab);
+
+      HashJoin join{buildTable.numColumns(), testing::makeAllocator()};
+      join.addBuildChunk(buildTable.asStaticView<0>(), buildVocab);
+      join.buildHashTable();
+
+      IdTable result{testCase.expectedResult.numColumns(),
+                     testing::makeAllocator()};
+      LocalVocab resultVocab = testing::makeLocalVocab();
+      join.probeChunk(probeTable.asStaticView<0>(), probeVocab, result,
+                      resultVocab, leftIsBuildSide);
+
+      compareIdTableWithExpectedContent(result, testCase.expectedResult);
+      EXPECT_THAT(resultVocab.getAllWordsForTesting(),
+                  ::testing::UnorderedElementsAreArray(testCase.expectedWords));
+    }
+  }
+}
+
+// _____________________________________________________________________________
+TEST(HashJoin, probeChunkContractChecks) {
+  auto U = Id::makeUndefined();
+  LocalVocab vocab = testing::makeLocalVocab();
+  IdTable buildTable = makeIdTableFromVector({{1, 10}});
+  IdTable probeTable = makeIdTableFromVector({{1, 20}});
+  IdTable result{3, testing::makeAllocator()};
+  LocalVocab resultVocab = testing::makeLocalVocab();
+
+  // `buildHashTable` has not been called yet.
+  HashJoin join{buildTable.numColumns(), testing::makeAllocator()};
+  join.addBuildChunk(buildTable.asStaticView<0>(), vocab);
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      join.probeChunk(probeTable.asStaticView<0>(), vocab, result, resultVocab,
+                      true),
+      ::testing::HasSubstr("hashTable_.size() != 0"));
+  join.buildHashTable();
+
+  // Empty chunk.
+  IdTable emptyChunk{2, testing::makeAllocator()};
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      join.probeChunk(emptyChunk.asStaticView<0>(), vocab, result, resultVocab,
+                      true),
+      ::testing::HasSubstr("Empty chunk not supported"));
+
+  // Wrong number of columns of `result`: 2 + 2 - 1 = 3 are required.
+  IdTable wrongResult{2, testing::makeAllocator()};
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      join.probeChunk(probeTable.asStaticView<0>(), vocab, wrongResult,
+                      resultVocab, true),
+      ::testing::HasSubstr("result must have 3 columns"));
+
+  // UNDEF in the join column. The first row would match, so the check must
+  // run before any row is appended.
+  IdTable undefChunk = makeIdTableFromVector({{1, 20}, {U, 21}});
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      join.probeChunk(undefChunk.asStaticView<0>(), vocab, result, resultVocab,
+                      true),
+      ::testing::HasSubstr("UNDEF values not supported in the join column"));
+
+  // None of the failed calls has appended a row.
+  EXPECT_TRUE(result.empty());
+
+  // UNDEF outside the join column is allowed.
+  IdTable undefOutsideJoinColumn = makeIdTableFromVector({{1, U}});
+  EXPECT_NO_THROW(join.probeChunk(undefOutsideJoinColumn.asStaticView<0>(),
+                                  vocab, result, resultVocab, true));
+  EXPECT_THAT(result, matchesIdTableFromVector({{1, 10, U}}));
+}
+
+// _____________________________________________________________________________
+TEST(HashJoin, probeChunkAppendsToResult) {
   LocalVocab buildVocab = testing::makeLocalVocab();
-  IdTable buildTable = makeIdTableFromVector(
-      VectorTable{{{1, addWordAndGetId(buildWord, buildVocab)}}});
-  // Probe side: keys 2 and 3, none of them matches.
-  LocalVocab probeVocab = testing::makeLocalVocab();
-  Id probeWordId = addWordAndGetId(probeWord, probeVocab);
-  IdTable probeTable = makeIdTableFromVector(
-      VectorTable{{{2, probeWordId}}, {{3, probeWordId}}});
+  Id buildWord = addWordAndGetId(makeWord("<build>"), buildVocab);
+  IdTable buildTable = makeIdTableFromVector({{1, buildWord}});
+  HashJoin join{buildTable.numColumns(), testing::makeAllocator()};
+  join.addBuildChunk(buildTable.asStaticView<0>(), buildVocab);
+  join.buildHashTable();
 
+  // `result` already contains rows, `resultVocab` is still empty.
+  IdTable result = makeIdTableFromVector({{7, 70, 71}, {8, 80, 81}});
+  LocalVocab resultVocab = testing::makeLocalVocab();
+
+  // A chunk without a match leaves `result` unchanged and must not merge any
+  // vocab, even though `result` is not empty.
+  LocalVocab noMatchVocab = testing::makeLocalVocab();
+  Id noMatchWord = addWordAndGetId(makeWord("<noMatch>"), noMatchVocab);
+  IdTable noMatchChunk = makeIdTableFromVector({{2, noMatchWord}});
+  join.probeChunk(noMatchChunk.asStaticView<0>(), noMatchVocab, result,
+                  resultVocab, true);
+  EXPECT_THAT(result, matchesIdTableFromVector({{7, 70, 71}, {8, 80, 81}}));
+  EXPECT_THAT(resultVocab.getAllWordsForTesting(), ::testing::IsEmpty());
+
+  // A chunk with a match appends its rows behind the old ones, which stay
+  // unchanged, and merges both vocabs.
+  LocalVocab matchVocab = testing::makeLocalVocab();
+  Id matchWord = addWordAndGetId(makeWord("<match>"), matchVocab);
+  IdTable matchChunk = makeIdTableFromVector({{1, matchWord}});
+  join.probeChunk(matchChunk.asStaticView<0>(), matchVocab, result, resultVocab,
+                  true);
+  EXPECT_THAT(result,
+              matchesIdTableFromVector(
+                  {{7, 70, 71}, {8, 80, 81}, {1, buildWord, matchWord}}));
+  EXPECT_THAT(resultVocab.getAllWordsForTesting(),
+              ::testing::UnorderedElementsAre(makeWord("<build>"),
+                                              makeWord("<match>")));
+}
+
+// _____________________________________________________________________________
+TEST(HashJoin, probeChunkMultipleChunks) {
+  LocalVocab buildVocab = testing::makeLocalVocab();
+  Id buildWord = addWordAndGetId(makeWord("<build>"), buildVocab);
+  IdTable buildTable = makeIdTableFromVector({{1, buildWord}, {2, 10}});
   HashJoin join{buildTable.numColumns(), testing::makeAllocator()};
   join.addBuildChunk(buildTable.asStaticView<0>(), buildVocab);
   join.buildHashTable();
 
   IdTable result{3, testing::makeAllocator()};
   LocalVocab resultVocab = testing::makeLocalVocab();
-  join.probeChunk(probeTable.asStaticView<0>(), probeVocab, result, resultVocab,
-                  true);
+  // Probe the chunks one after the other, as `hashJoinNew` does with a lazy
+  // probe side. Each chunk and its vocab are destroyed right after
+  // `probeChunk`: the ids in `result` must stay valid via `resultVocab`.
+  Id firstWord;
+  Id thirdWord;
+  {
+    // One match, one row without a match.
+    LocalVocab vocab = testing::makeLocalVocab();
+    firstWord = addWordAndGetId(makeWord("<first>"), vocab);
+    IdTable chunk = makeIdTableFromVector({{1, firstWord}, {3, 30}});
+    join.probeChunk(chunk.asStaticView<0>(), vocab, result, resultVocab, true);
+  }
+  {
+    // No match: `<second>` must not be merged.
+    LocalVocab vocab = testing::makeLocalVocab();
+    Id secondWord = addWordAndGetId(makeWord("<second>"), vocab);
+    IdTable chunk = makeIdTableFromVector({{4, secondWord}});
+    join.probeChunk(chunk.asStaticView<0>(), vocab, result, resultVocab, true);
+  }
+  {
+    // Two matches.
+    LocalVocab vocab = testing::makeLocalVocab();
+    thirdWord = addWordAndGetId(makeWord("<third>"), vocab);
+    IdTable chunk = makeIdTableFromVector({{2, thirdWord}, {1, 31}});
+    join.probeChunk(chunk.asStaticView<0>(), vocab, result, resultVocab, true);
+  }
 
-  EXPECT_TRUE(result.empty());
-  // Without a result row, neither vocab must be merged.
-  EXPECT_THAT(resultVocab.getAllWordsForTesting(), ::testing::IsEmpty());
+  // The rows of each chunk are appended in the order of the chunks.
+  EXPECT_THAT(result, matchesIdTableFromVector({{1, buildWord, firstWord},
+                                                {2, 10, thirdWord},
+                                                {1, buildWord, 31}}));
+  // The build vocab is merged twice (first and third chunk), but its words are
+  // listed only once.
+  EXPECT_THAT(
+      resultVocab.getAllWordsForTesting(),
+      ::testing::UnorderedElementsAre(makeWord("<build>"), makeWord("<first>"),
+                                      makeWord("<third>")));
 }
 
 }  // namespace ad_utility
