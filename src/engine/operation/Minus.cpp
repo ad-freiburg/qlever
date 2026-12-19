@@ -11,6 +11,7 @@
 #include "util/Algorithm.h"
 #include "util/ContainersWithAllocator.h"
 #include "util/Exception.h"
+#include "util/LexicographicLess.h"
 #include "util/joinAlgorithms/IndexNestedLoopJoin.h"
 #include "util/joinAlgorithms/JoinAlgorithms.h"
 
@@ -234,10 +235,9 @@ IdTable Minus::computeMinus(
        handleCompatibleRow = std::move(handleCompatibleRow)](
           auto findUndefLeft, auto findUndefRight) {
         [[maybe_unused]] auto outOfOrder = ad_utility::zipperJoinWithUndef(
-            joinColumnsLeft, joinColumnsRight,
-            ql::ranges::lexicographical_compare, handleCompatibleRow,
-            std::move(findUndefLeft), std::move(findUndefRight), {},
-            cancellationChecker());
+            joinColumnsLeft, joinColumnsRight, ad_utility::lexicographicLess,
+            handleCompatibleRow, std::move(findUndefLeft),
+            std::move(findUndefRight), {}, cancellationChecker());
       },
       makeUndefRangesChecker(true, left), makeUndefRangesChecker(false, right));
 

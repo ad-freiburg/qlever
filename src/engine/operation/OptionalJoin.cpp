@@ -16,6 +16,7 @@
 #include "global/RuntimeParameters.h"
 #include "index/IdTableUtils.h"
 #include "util/Algorithm.h"
+#include "util/LexicographicLess.h"
 #include "util/joinAlgorithms/IndexNestedLoopJoin.h"
 #include "util/joinAlgorithms/JoinAlgorithms.h"
 
@@ -455,7 +456,7 @@ void OptionalJoin::optionalJoin(const IdTableView<0>& left,
   auto rightPermuted =
       right.asColumnSubsetView(joinColumnData.permutationRight());
 
-  auto lessThanBoth = ql::ranges::lexicographical_compare;
+  auto lessThanBoth = ad_utility::lexicographicLess;
 
   auto rowAdder = ad_utility::AddCombinedRowToIdTable(
       _joinColumns.size(), leftPermuted, rightPermuted, std::move(*result),

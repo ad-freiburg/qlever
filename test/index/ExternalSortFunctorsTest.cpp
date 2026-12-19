@@ -124,3 +124,37 @@ TEST(ExternalSortFunctors, sortTripleMatchesThreeWayComparison) {
   testSortTriple<1, 0, 2, false>(4);
   testSortTriple<2, 1, 0, false>(5);
 }
+
+// Test that `SortByColumns` orders rows lexicographically by the given columns
+// (in the given order), and that without any columns no row is smaller.
+TEST(ExternalSortFunctors, sortByColumns) {
+  std::mt19937_64 engine{6};
+  std::vector<std::vector<Id>> rows;
+  for (size_t i = 0; i < 200; ++i) {
+    std::vector<Id> row;
+    for (size_t c = 0; c < 4; ++c) {
+      row.push_back(randomId(engine));
+    }
+    rows.push_back(std::move(row));
+  }
+  auto test = [&rows](std::vector<ColumnIndex> columns) {
+    SortByColumns comparator{columns};
+    auto project = [&columns](const std::vector<Id>& row) {
+      std::vector<Id> result;
+      for (auto col : columns) {
+        result.push_back(row[col]);
+      }
+      return result;
+    };
+    for (const auto& a : rows) {
+      for (const auto& b : rows) {
+        ASSERT_EQ(comparator(a, b), project(a) < project(b));
+      }
+    }
+  };
+  test({});
+  test({2});
+  test({3, 1});
+  test({0, 1, 2});
+  test({3, 0, 2, 1});
+}

@@ -17,7 +17,9 @@
 #include "backports/span.h"
 #include "engine/idTable/IdTable.h"
 #include "global/Id.h"
+#include "util/ComparisonHelpers.h"
 #include "util/InputRangeUtils.h"
+#include "util/LexicographicLess.h"
 #include "util/TransparentFunctors.h"
 #include "util/TypeTraits.h"
 #include "util/joinAlgorithms/FindUndefRanges.h"
@@ -269,15 +271,10 @@ CPP_template(typename Range1, typename Range2, typename LessThan,
 
       // Find the following ranges in `left` and `right` where the elements are
       // equal.
-      // TODO <joka921> Maybe we can pass in the equality operator for increased
-      // performance. We can also use `lessThan` directly, but then the order of
-      // the two loops above is important.
-      auto eq = [&lessThan](const auto& el1, const auto& el2) {
-        return !lessThan(el1, el2) && !lessThan(el2, el1);
-      };
-      auto endSame1 = std::find_if_not(
+      auto eq = ad_utility::makeEqualityFromLessThan(lessThan);
+      auto endSame1 = ql::ranges::find_if_not(
           it1, end1, [&](const auto& row) { return eq(row, *it2); });
-      auto endSame2 = std::find_if_not(
+      auto endSame2 = ql::ranges::find_if_not(
           it2, end2, [&](const auto& row) { return eq(*it1, row); });
       checkCancellation();
 
@@ -386,9 +383,7 @@ void gallopingJoin(
   auto endSmall = std::end(smaller);
   auto itLarge = std::begin(larger);
   auto endLarge = std::end(larger);
-  auto eq = [&lessThan](const auto& el1, const auto& el2) {
-    return !lessThan(el1, el2) && !lessThan(el2, el1);
-  };
+  auto eq = ad_utility::makeEqualityFromLessThan(lessThan);
 
   // Perform an exponential search for the element `*itS` in the range `[itL,
   // endLarge]`. Return a pair `(lower, upper)` of iterators, where the first
@@ -486,8 +481,7 @@ struct CompareAllButLastImpl {
   }
 };
 
-using CompareAllButLast =
-    CompareAllButLastImpl<decltype(ql::ranges::lexicographical_compare)>;
+using CompareAllButLast = CompareAllButLastImpl<ad_utility::LexicographicLess>;
 using CompareEqButLast = CompareAllButLastImpl<decltype(ql::ranges::equal)>;
 
 /**
@@ -935,7 +929,7 @@ struct BlockZipperJoinImplCRTP {
   // Create an equality comparison from the `lessThan` predicate.
   template <typename T1, typename T2>
   bool eq(const T1& el1, const T2& el2) {
-    return !lessThan_(el1, el2) && !lessThan_(el2, el1);
+    return ad_utility::makeEqualityFromLessThan(lessThan_)(el1, el2);
   }
 
   // Recompute the `currentEl`. It is the minimum of the last element in the

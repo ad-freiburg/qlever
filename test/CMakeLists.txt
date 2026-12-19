@@ -446,6 +446,8 @@ addLinkAndDiscoverTest(FoldedValueIdTest qlever_util)
 
 addLinkAndDiscoverTest(TieTest qlever_util)
 
+addLinkAndDiscoverTest(LexicographicLessTest qlever_util)
+
 addLinkAndDiscoverTest(DatatypeTest qlever_util)
 
 addLinkAndDiscoverTestNoLibs(LambdaHelpersTest)
@@ -586,6 +588,10 @@ addLinkAndDiscoverTest(MemorySizeTest memorySize)
 addLinkAndDiscoverTest(JsonUtilTest)
 
 addLinkAndDiscoverTest(JoinAlgorithmsTest)
+
+addLinkAndDiscoverTest(ComparisonHelpersTest)
+
+addLinkAndDiscoverTest(ConsistentEqualityTest)
 
 addLinkAndDiscoverTest(AsioHelpersTest)
 # Emscripten's clang crashes on this file at -O2/-O3, see
