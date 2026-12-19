@@ -155,6 +155,12 @@ class OptionalJoin : public Operation {
   // `condition_`: There has to be exactly one join column, and it must not
   // contain UNDEF on either side. Otherwise, the inputs are materialized and
   // joined by `optionalJoin`.
+  //
+  // TODO<ninofrey> Allow several join columns. The filter already supports
+  // them, but without UNDEF, `lazyOptionalJoin` and `optionalJoinWithIndexScan`
+  // join on a single join column so far. This should be easy to add
+  // (`specialOptionalJoinForBlocks` already joins blocks on two join columns),
+  // and then this function only has to check for `Implementation::NoUndef`.
   bool canEvaluateConditionSortedByJoinValue() const;
 
   // If there is a `condition_`, give the `rowAdder` a filter that evaluates it

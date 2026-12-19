@@ -1679,9 +1679,12 @@ struct BlockZipperJoinImpl
 
   // Implement the `finishPreviousLeftRows` customization point. All rows are
   // already added in `addCartesianProductImpl`, so the only thing to do is to
-  // pass the call on to the `compatibleRowAction_`, if it has a member function
-  // `finishPreviousLeftRows` (like `AddCombinedRowToIdTable`). Other row
-  // actions are not affected.
+  // pass the call on to the `compatibleRowAction_` if it has a member function
+  // `finishPreviousLeftRows`. Every `AddCombinedRowToIdTable` has one, so this
+  // applies to every join that uses it, for example the inner `Join`. Without
+  // a row filter, the call only calls `flush`, which has nothing to write,
+  // because `joinBuffers` has just flushed, so neither the result nor the cost
+  // changes. Other row actions, like the `MinusRowHandler`, are not affected.
   //
   // NOTE: `joinBuffers` calls this before it discards the left blocks of the
   // current element to read the next left block, so a row action may keep a
