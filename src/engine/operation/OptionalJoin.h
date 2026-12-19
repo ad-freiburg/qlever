@@ -160,7 +160,8 @@ class OptionalJoin : public Operation {
   // If there is a `condition_`, give the `rowAdder` a filter that evaluates it
   // and requires the pairs to be sorted by the join value, as the block-wise
   // zipper join in `lazyOptionalJoin` and `optionalJoinWithIndexScan` writes
-  // them, see `canEvaluateConditionSortedByJoinValue`. Otherwise, do nothing.
+  // them, see `canEvaluateConditionSortedByJoinValue`, which has to be true
+  // then. Otherwise, do nothing.
   void setConditionFilterSortedByJoinValue(
       ad_utility::AddCombinedRowToIdTable& rowAdder) const;
 

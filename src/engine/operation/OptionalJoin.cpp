@@ -609,9 +609,7 @@ Result OptionalJoin::lazyOptionalJoin(std::shared_ptr<const Result> left,
               ad_utility::OptionalJoinTag{});
         },
         leftRange, rightRange);
-    auto localVocab = std::move(rowAdder.localVocab());
-    return Result::IdTableVocabPair{std::move(rowAdder).resultTable(),
-                                    std::move(localVocab)};
+    return std::move(rowAdder).toIdTableVocabPair();
   };
   return createResultFromAction(requestLaziness, std::move(action),
                                 resultSortedOn(), std::move(resultPermutation));
@@ -819,11 +817,13 @@ bool OptionalJoin::canEvaluateConditionSortedByJoinValue() const {
 // _____________________________________________________________________________
 void OptionalJoin::setConditionFilterSortedByJoinValue(
     ad_utility::AddCombinedRowToIdTable& rowAdder) const {
-  if (condition_.has_value()) {
-    rowAdder.setRowFilter(
-        makeConditionFilter<OptionalJoinConditionFilterSortedByJoinValue>(
-            _joinColumns.size()));
+  if (!condition_.has_value()) {
+    return;
   }
+  AD_CORRECTNESS_CHECK(canEvaluateConditionSortedByJoinValue());
+  rowAdder.setRowFilter(
+      makeConditionFilter<OptionalJoinConditionFilterSortedByJoinValue>(
+          _joinColumns.size()));
 }
 
 // _____________________________________________________________________________
