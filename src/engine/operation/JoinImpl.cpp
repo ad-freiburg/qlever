@@ -1071,3 +1071,9 @@ std::unique_ptr<Operation> JoinImpl::cloneWithNewChildren(
   return std::make_unique<Join>(_executionContext, std::move(left),
                                 std::move(right), joinColumns, keepJoinColumn_);
 }
+
+// _____________________________________________________________________________
+void JoinImpl::hashJoinNew() const {
+  // TODO: implement
+  return;
+}
