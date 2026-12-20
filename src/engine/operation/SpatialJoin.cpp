@@ -371,10 +371,13 @@ uint64_t SpatialJoin::getSizeEstimateBeforeLimit() {
     // If we don't limit the number of results, we cannot draw conclusions about
     // the size, other than the worst case `|childLeft| * |childRight|`. However
     // to improve query planning for the average case, we apply a constant
-    // factor (the asymptotic behavior remains unchanged).
-    return ad_utility::multiplyWithSaturation(childLeft_->getSizeEstimate(),
+    // factor (the asymptotic behavior remains unchanged). The estimate is at
+    // least one: an estimate of zero makes the multiplicities of the
+    // operations above infinite and their size estimates overflow.
+    return std::max<uint64_t>(
+        1, ad_utility::multiplyWithSaturation(childLeft_->getSizeEstimate(),
                                               childRight_->getSizeEstimate()) /
-           SPATIAL_JOIN_MAX_DIST_SIZE_ESTIMATE;
+               SPATIAL_JOIN_MAX_DIST_SIZE_ESTIMATE);
   }
   return 1;  // dummy return if not both children are added
 }
