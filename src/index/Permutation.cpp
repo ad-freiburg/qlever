@@ -291,7 +291,7 @@ void Permutation::checkContainsPsoAndPos(ql::span<const Enum> permutations) {
 
 // _____________________________________________________________________
 bool Permutation::isSameSet(ql::span<const Enum> permutations,
-                            std::initializer_list<Enum> expected) {
+                            ql::span<const Enum> expected) {
   auto isExpected = [&expected](Enum permutation) {
     return ad_utility::contains(expected, permutation);
   };

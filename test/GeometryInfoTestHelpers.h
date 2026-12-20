@@ -410,7 +410,9 @@ inline auto parseResultNear = liftOptionalMatcher<ParseResult>(
           AD_FIELD(ParseResult, parsedWkt_, parsedWktNear(expected.parsedWkt_)),
           AD_FIELD(ParseResult, wktType_, Eq(expected.wktType_)),
           AD_FIELD(ParseResult, actualCrs_, Eq(expected.actualCrs_)),
-          AD_FIELD(ParseResult, sourceCrs_, Eq(expected.sourceCrs_)));
+          AD_FIELD(ParseResult, sourceCrs_, Eq(expected.sourceCrs_)),
+          AD_FIELD(ParseResult, failedWithUnsupportedCrs_,
+                   Eq(expected.failedWithUnsupportedCrs_)));
     });
 
 // ____________________________________________________________________________
