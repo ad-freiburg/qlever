@@ -1516,7 +1516,8 @@ void IndexImpl::writeConfiguration() const {
   auto configuration = configurationJson_;
   configuration["git-hash"] =
       *qlever::version::gitShortHashWithoutLinking.wlock();
-  configuration["index-format-version"] = qlever::indexFormatVersion;
+  configuration["index-format-version"] =
+      qlever::indexFormatVersionForConfiguration(configuration);
   // Record the encoding of the geo points, which is the encoding of the index
   // that this process builds or has loaded (see `GeoPoint::encoding`). This
   // also adds the entry when the configuration of an index in the previous
@@ -1616,7 +1617,7 @@ std::optional<std::string> IndexImpl::checkIndexFormatVersion(
   }
   const auto& currentVersion = qlever::indexFormatVersion;
   if (*versionIt == nlohmann::json(currentVersion)) {
-    return std::nullopt;
+    return qlever::checkCriticalSettings(configuration);
   }
 
   // The version is not the current one. Parse it (without throwing) to check
@@ -1640,7 +1641,7 @@ std::optional<std::string> IndexImpl::checkIndexFormatVersion(
   qlever::IndexFormatVersion indexFormatVersion{prNumberIt->get<uint64_t>(),
                                                 date.value()};
   if (qlever::isLoadableIndexFormatVersion(indexFormatVersion)) {
-    return std::nullopt;
+    return qlever::checkCriticalSettings(configuration);
   }
   auto versionDescription = absl::StrCat(
       "(PR = ", indexFormatVersion.prNumber_,
