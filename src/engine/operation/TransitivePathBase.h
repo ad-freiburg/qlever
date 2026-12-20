@@ -15,6 +15,7 @@
 #include "backports/functional.h"
 #include "engine/QueryExecutionTree.h"
 #include "engine/operation/Operation.h"
+#include "index/TripleComponentConversions.h"
 #include "util/ContainersWithAllocator.h"
 
 using TreeAndCol = std::pair<std::shared_ptr<QueryExecutionTree>, size_t>;
@@ -38,8 +39,10 @@ struct TransitivePathSide {
 
   qlm::string getCacheKey(const qlm::Allocator<char>& allocator) const {
     qlm::ostringstream os{allocator};
+    // Write a fixed value with `toCacheKey`, so that different values always
+    // give different cache keys.
     if (!isVariable()) {
-      os << "Value " << value_;
+      os << "Value " << toCacheKey(value_);
     }
 
     os << ", subColumn: " << subCol_ << "to " << outputCol_;
