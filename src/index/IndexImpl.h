@@ -7,6 +7,7 @@
 #ifndef QLEVER_SRC_INDEX_INDEXIMPL_H
 #define QLEVER_SRC_INDEX_INDEXIMPL_H
 
+#include <absl/container/inlined_vector.h>
 #include <absl/strings/str_cat.h>
 #include <absl/time/time.h>
 #include <gtest/gtest_prod.h>
@@ -20,16 +21,17 @@
 #include "backports/algorithm.h"
 #include "backports/asio.h"
 #include "backports/filesystem.h"
+#include "backports/span.h"
 #include "engine/Result.h"
 #include "engine/idTable/CompressedExternalIdTable.h"
 #include "global/SpecialIds.h"
-#include "index/CompressedRelationWriter.h"
 #include "index/ConstantsIndexBuilding.h"
 #include "index/DeltaTriples.h"
 #include "index/DocsDB.h"
 #include "index/ExternalSortFunctors.h"
 #include "index/GeoPointEncoding.h"
 #include "index/GraphNameManager.h"
+#include "index/HasWordNormalization.h"
 #include "index/Index.h"
 #include "index/IndexBuilderTypes.h"
 #include "index/IndexMetaData.h"
@@ -40,6 +42,7 @@
 #include "index/TextMetaData.h"
 #include "index/TextScoring.h"
 #include "index/VocabularyMerger.h"
+#include "index/compressedRelationWriter/CompressedRelationWriter.h"
 #include "index/vocabulary/EncodedIriManager.h"
 #include "index/vocabulary/EncodedIriPattern.h"
 #include "index/vocabulary/SecondaryVocabulary.h"
@@ -51,11 +54,11 @@
 #include "util/File.h"
 #include "util/Forward.h"
 #include "util/Iterators.h"
-#include "util/MemorySize/MemorySize.h"
 #include "util/ProgressBar.h"
 #include "util/RegexSet.h"
 #include "util/TransparentFunctors.h"
 #include "util/json.h"
+#include "util/memorySize/MemorySize.h"
 
 // Forward declaration, see `PartialVocabularyBuilder.h`.
 namespace qlever::partialVocabularyBuilder {
@@ -106,10 +109,15 @@ class IndexImpl {
 
   using NumNormalAndInternal = Index::NumNormalAndInternal;
 
+  // A short list of permutations. Up to six of them (that is, all distinct
+  // permutations) are stored without a heap allocation.
+  using PermutationList = absl::InlinedVector<Permutation::Enum, 6>;
+
   // Private data members.
  protected:
   std::string onDiskBase_;
-  std::string settingsFileName_;
+  // The additional settings of the index build, see `setSettingsJson`.
+  nlohmann::json settingsJson_ = nlohmann::json::object();
   bool onlyAsciiTurtlePrefixes_ = false;
   // Note: `std::nullopt` means `not specified by the user`.
   std::optional<bool> useParallelParser_ = std::nullopt;
@@ -124,7 +132,10 @@ class IndexImpl {
   nlohmann::json configurationJson_;
   Index::Vocab vocab_;
   Index::TextVocab textVocab_;
-  EncodedIriManager encodedIriManager_;
+  // Shared, so that a `ParsedQuery` can keep the manager with which it was
+  // parsed (see `Qlever::bindParsedQuery`).
+  std::shared_ptr<const EncodedIriManager> encodedIriManager_ =
+      std::make_shared<const EncodedIriManager>();
   ScoreData scoreData_;
 
   TextMetaData textMeta_;
@@ -132,17 +143,66 @@ class IndexImpl {
   std::vector<WordIndex> blockBoundaries_;
   mutable ad_utility::File textIndexFile_;
 
-  // If false, only PSO and POS permutations are loaded and expected.
-  bool loadAllPermutations_ = true;
+  // The permutations that are built (at index build time) or loaded (when an
+  // index is loaded from disk). If set, it must explicitly contain the PSO and
+  // POS permutations (see `Permutation::checkContainsPsoAndPos`).
+  //
+  // Build: `nullopt` means all six permutations. The only other choice that is
+  // currently supported is `Permutation::PSO_AND_POS` (see
+  // `buildsAllNonGraphPermutations`).
+  //
+  // Load: `nullopt` means all the permutations that are available on disk.
+  // Otherwise exactly the given permutations are loaded, all of which have to
+  // be available on disk (see `permutationsToLoad`).
+  //
+  // TODO<joka921> This member has a different meaning at build time and at load
+  // time. Separate the two (e.g. by splitting the index builder out of
+  // `IndexImpl`) once building arbitrary subsets of the permutations is
+  // supported.
+  //
+  // NOTE: The user-facing entry points (`qlever::Qlever` and thus
+  // `qlever-server`, and `qlever-index`) already reject a list without PSO and
+  // POS with a readable error message, so the checks for this in `IndexImpl`
+  // only guard against programming errors.
+  std::optional<std::vector<Permutation::Enum>> permutationsToBuildOrLoad_;
+  // The permutations that are available on disk for the loaded index (read
+  // from the `permutations` key of its configuration, or from the
+  // `has-all-permutations` key of older indexes).
+  //
+  // NOTE: Loading only some of the permutations never makes the others stale.
+  // Persisted updates are stored as triples (see `DeltaTriples::writeToDisk`)
+  // and are located again in each loaded permutation. A rebuild (see
+  // `materializeToIndex`) writes only the loaded permutations and sets the
+  // `permutations` key accordingly, and the swap of the rebuilt index retires
+  // all files of the old one (see `IndexSwap.h`).
+  std::vector<Permutation::Enum> permutationsAvailableOnDisk_;
+
+  // The normal resp. internal permutations that are loaded, in the order of
+  // `Permutation::ALL`. Both are set in `createFromOnDiskIndex`, see
+  // `loadedPermutations()`.
+  std::vector<Permutation::Enum> loadedPermutations_;
+  std::vector<Permutation::Enum> loadedInternalPermutations_;
 
   // Pattern trick data
   bool usePatterns_ = false;
-  double avgNumDistinctPredicatesPerSubject_;
-  double avgNumDistinctSubjectsPerPredicate_;
-  uint64_t numDistinctSubjectPredicatePairs_;
+  // Always set by building, loading, or rebuilding the index before they are
+  // read; the zeros only guard against a path that forgets to set them.
+  double avgNumDistinctPredicatesPerSubject_ = 0;
+  double avgNumDistinctSubjectsPerPredicate_ = 0;
+  uint64_t numDistinctSubjectPredicatePairs_ = 0;
 
   // If true, add `ql:has-word` triples for each word in each literal.
   bool addHasWordTriples_ = false;
+
+  // The normalization that is applied to the words of the `ql:has-word`
+  // triples.
+  ad_utility::HasWordNormalization hasWordNormalization_{
+      ad_utility::HasWordNormalization::Lowercase};
+
+  // If not empty, the `ql:has-word` triples are only added for literals that
+  // are the object of a triple with one of these predicates (IRIs in the format
+  // of `Iri::toStringRepresentation`, sorted and without duplicates).
+  std::vector<std::string> hasWordRestrictPredicates_;
 
   size_t numTriplesPerBatch_ = NUM_TRIPLES_PER_PARTIAL_VOCAB;
 
@@ -205,6 +265,11 @@ class IndexImpl {
   ad_utility::GeoPointEncoding geoPointEncodingForIndexBuilding_{
       ad_utility::GeoPointEncoding::ZOrder};
 
+  // Whether the index build parses the WKT literals into the persistent
+  // geometry store of the geo vocabulary (see
+  // `GeoVocabulary::setBuildGeometryStore`).
+  bool buildGeometryStoreForIndexBuilding_ = false;
+
   // The encoding of the geo points of the loaded index (see
   // `applyGeoPointEncoding`).
   ad_utility::GeoPointEncoding geoPointEncodingOfLoadedIndex_{
@@ -257,10 +322,11 @@ class IndexImpl {
   auto& SPOForTesting() { return const_cast<Permutation&>(SPO()); }
 
   // For a given `Permutation::Enum` (e.g. `PSO`) return the corresponding
-  // `Permutation` object by reference or shared pointer (`pso_`).
+  // `Permutation` object by reference or shared pointer (`pso_`). Throw if the
+  // permutation does not exist (for example, because the index was loaded with
+  // `doNotLoadPermutations`).
   Permutation& getPermutation(Permutation::Enum p);
   const Permutation& getPermutation(Permutation::Enum p) const;
-  PermutationPtr getPermutationPtr(Permutation::Enum p);
   std::shared_ptr<const Permutation> getPermutationPtr(
       Permutation::Enum p) const;
 
@@ -277,7 +343,7 @@ class IndexImpl {
       size_t numThreads);
 
  private:
-  // Check the configuration and read the settings file, before the input files
+  // Check the configuration and read the settings JSON, before the input files
   // of `createFromFiles` are processed.
   void prepareIndexBuild();
 
@@ -341,19 +407,16 @@ class IndexImpl {
   // access this `IndexImpl`, e.g. right after construction and before the
   // first query is answered.
   CPP_template(typename Serializer)(
-      requires ad_utility::serialization::ZeroCopyReadSerializer<
-          Serializer>) void loadVocabularyFromZeroCopyBlob(Serializer&
-                                                               serializer) {
+      requires ad_utility::serialization::ZeroCopyReadSerializer<Serializer>)
+  void loadVocabularyFromZeroCopyBlob(Serializer& serializer) {
     vocab_.loadFromZeroCopyDeserializer(serializer);
   }
 
   // Serialize the currently loaded vocabulary to `serializer`. See
   // `Vocabulary::writeAsZeroCopyBlob` for details and restrictions.
   CPP_template(typename Serializer)(
-      requires ad_utility::serialization::WriteSerializer<
-          Serializer>) void writeVocabularyToZeroCopyBlob(Serializer&
-                                                              serializer)
-      const {
+      requires ad_utility::serialization::WriteSerializer<Serializer>)
+  void writeVocabularyToZeroCopyBlob(Serializer& serializer) const {
     vocab_.writeAsZeroCopyBlob(serializer);
   }
 
@@ -367,9 +430,10 @@ class IndexImpl {
   // obtained from elsewhere (e.g. a serialized blob) can be applied directly.
   void applyConfiguration(const nlohmann::json& configuration);
 
-  // Check whether the index format version that is stored in the
-  // `configuration` JSON (index metadata) is compatible with this version of
-  // QLever. Return `std::nullopt` if it is, and a message that describes the
+  // Check whether the index format version and the critical settings (see
+  // `qlever::CRITICAL_SETTINGS_KEY`) that are stored in the `configuration`
+  // JSON (index metadata) are compatible with this version of QLever. Return
+  // `std::nullopt` if they are, and a message that describes the
   // incompatibility otherwise. Throw no exception for any `configuration`
   // (except for allocation failures), so that this check can also be used by
   // code that must not throw. `applyConfiguration` throws an exception with the
@@ -402,7 +466,17 @@ class IndexImpl {
   GraphNameManager& graphNameManager() { return graphNameManager_; }
   const GraphNameManager& graphNameManager() const { return graphNameManager_; }
 
-  const auto& encodedIriManager() const { return encodedIriManager_; }
+  const EncodedIriManager& encodedIriManager() const {
+    return *encodedIriManager_;
+  }
+
+  // Return the `EncodedIriManager` of this index as a shared pointer, so that
+  // it can outlive this index (e.g. in a `ParsedQuery`, see
+  // `ParsedQuery::encodedIriManager_`).
+  const std::shared_ptr<const EncodedIriManager>& sharedEncodedIriManager()
+      const {
+    return encodedIriManager_;
+  }
 
   // Return the context of the `LocalVocabEntry`s that belong to this index.
   // Mirror `Index::getLocalVocabContext()`, such that callers can spell this
@@ -444,11 +518,27 @@ class IndexImpl {
     geoPointEncodingForIndexBuilding_ = encoding;
   }
 
-  // __________________________________________________________________________
-  NumNormalAndInternal numDistinctSubjects() const;
+  // Set whether the index build parses the WKT literals into the geometry
+  // store of the geo vocabulary (see `GeoVocabulary::setBuildGeometryStore`).
+  void setBuildGeometryStoreForIndexBuilding(bool buildGeometryStore) {
+    buildGeometryStoreForIndexBuilding_ = buildGeometryStore;
+  }
 
-  // __________________________________________________________________________
-  NumNormalAndInternal numDistinctObjects() const;
+  // Set the normalization of the words of the `ql:has-word` triples; see
+  // `ad_utility::HasWordNormalization` for details.
+  void setHasWordNormalization(ad_utility::HasWordNormalization normalization) {
+    hasWordNormalization_ = normalization;
+  }
+
+  // Set the `hasWordRestrictPredicates_`. Throw if one of them is not a valid
+  // IRI in angle brackets.
+  void setHasWordRestrictPredicates(const std::vector<std::string>& predicates);
+
+  // The number of distinct subjects (objects) is only known if a permutation
+  // that starts with the subject (object) is loaded, otherwise return
+  // `std::nullopt`.
+  std::optional<NumNormalAndInternal> numDistinctSubjects() const;
+  std::optional<NumNormalAndInternal> numDistinctObjects() const;
 
   // __________________________________________________________________________
   NumNormalAndInternal numDistinctPredicates() const;
@@ -548,10 +638,14 @@ class IndexImpl {
   // Returns a set of [textRecord, term] pairs where the term is contained in
   // the textRecord. The term can be either the wordOrPrefix itself or a word
   // that has wordOrPrefix as a prefix. Returned IdTable has columns:
-  // textRecord, word. Sorted by textRecord.
+  // textRecord, word, score (also if there are no postings). Sorted by
+  // textRecord. If several blocks have to be merged, they are sorted using the
+  // `sortConfig`, the cancellation handle of which is also checked once per
+  // block.
   IdTable getWordPostingsForTerm(
       const std::string& wordOrPrefix,
-      const ad_utility::AllocatorWithLimit<Id>& allocator) const;
+      const ad_utility::AllocatorWithLimit<Id>& allocator,
+      const SortConfig& sortConfig) const;
 
   // Returns a set of textRecords and their corresponding entities and
   // scores. Each textRecord contains its corresponding entity and the term.
@@ -559,10 +653,12 @@ class IndexImpl {
   // textRecord.
   // NOTE: This returns a superset because it contains the whole block and
   // unfitting words are filtered out later by the join with the
-  // TextIndexScanForWords operation.
+  // TextIndexScanForWords operation. The `sortConfig` is used as in
+  // `getWordPostingsForTerm`.
   IdTable getEntityMentionsForWord(
       const std::string& term,
-      const ad_utility::AllocatorWithLimit<Id>& allocator) const;
+      const ad_utility::AllocatorWithLimit<Id>& allocator,
+      const SortConfig& sortConfig) const;
 
   size_t getIndexOfBestSuitedElTerm(
       const std::vector<std::string>& terms) const;
@@ -586,9 +682,35 @@ class IndexImpl {
 
   bool usePatterns() const;
 
-  bool& loadAllPermutations();
+  // See `permutationsToBuildOrLoad_`.
+  std::optional<std::vector<Permutation::Enum>>& permutationsToBuildOrLoad() {
+    return permutationsToBuildOrLoad_;
+  }
+
+  // Return the permutations that are built when an index is built with the
+  // current settings (see `permutationsToBuildOrLoad_`).
+  std::vector<Permutation::Enum> permutationsToBuild() const;
+
+  // Return true iff all six permutations of subject, predicate, and object
+  // (`Permutation::PERMUTATIONS_WITHOUT_GRAPH`, which does not include any
+  // permutations with the graph as a key column) are built, and false iff only
+  // the PSO and POS permutations are built (see `permutationsToBuild`). Throw
+  // for any other subset of the permutations, which can not yet be built.
+  bool buildsAllNonGraphPermutations() const;
+
+  // Store the `permutations` that were built in the configuration and write
+  // it.
+  void setPermutationsInConfiguration(
+      const std::vector<Permutation::Enum>& permutations);
+
+  // Store the `permutations` that an index has in its configuration `json`,
+  // also in the format of older versions of QLever.
+  static void writePermutationsToJson(
+      nlohmann::json& json, const std::vector<Permutation::Enum>& permutations);
 
   bool& addHasWordTriples();
+
+  bool addHasWordTriples() const;
 
   bool& doNotLoadPermutations();
 
@@ -630,7 +752,7 @@ class IndexImpl {
   static std::vector<ql::filesystem::path> allIndexFiles(
       std::string_view onDiskBase);
 
-  void setSettingsFile(const std::string& filename);
+  void setSettingsJson(nlohmann::json settingsJson);
 
   void setNumTriplesPerBatch(uint64_t numTriplesPerBatch) {
     numTriplesPerBatch_ = numTriplesPerBatch;
@@ -675,7 +797,40 @@ class IndexImpl {
     return nofNonLiteralsInTextIndex_;
   }
 
-  bool hasAllPermutations() const { return SPO().isLoaded(); }
+  // Return true iff all six permutations are loaded.
+  bool hasAllPermutations() const;
+
+  // Return true iff the `permutation` is loaded.
+  bool hasPermutation(Permutation::Enum permutation) const;
+
+  // Return those of the `Permutation::all<isInternal>()` that are loaded, in
+  // the order of `Permutation::ALL`. The internal permutations are loaded
+  // together with their normal counterparts.
+  template <bool isInternal = false>
+  ql::span<const Permutation::Enum> loadedPermutations() const {
+    if constexpr (isInternal) {
+      return loadedInternalPermutations_;
+    } else {
+      return loadedPermutations_;
+    }
+  }
+
+  // Return the first of the `permutations` that is loaded, or `nullptr` if
+  // none of them is loaded.
+  const Permutation* firstLoadedPermutation(
+      const PermutationList& permutations) const;
+
+  // Return the first of the `permutations` that is loaded. Throw if none of
+  // them is loaded.
+  const Permutation& getFirstLoadedPermutation(
+      const PermutationList& permutations) const;
+
+  // Return the number of distinct first columns (subject, predicate, object)
+  // of the loaded (non-internal) permutations, i.e. the number of distinct
+  // permutations that have to be scanned to count the distinct values of each
+  // column that can be counted. The result is between 1 (only PSO and POS) and
+  // 3, because PSO and POS are always loaded.
+  size_t numDistinctFirstColumnsOfLoadedPermutations() const;
 
   // ___________________________________________________________________________
   std::vector<float> getMultiplicities(
@@ -685,14 +840,14 @@ class IndexImpl {
   // ___________________________________________________________________________
   std::vector<float> getMultiplicities(const Permutation& permutation) const;
 
-  // _____________________________________________________________________________
-  size_t getResultSizeOfScan(
-      const ScanSpecification& scanSpecification,
-      const Permutation::Enum& permutation,
-      const LocatedTriplesState& locatedTriplesState) const;
-
  protected:
   // Private member functions
+
+  // Return the permutations that `createFromOnDiskIndex` loads, in the order
+  // of `Permutation::ALL`: all of `permutationsAvailableOnDisk_` if
+  // `permutationsToBuildOrLoad_` is not set, and otherwise exactly the latter.
+  // Throw a user-facing error if one of these is not available on disk.
+  std::vector<Permutation::Enum> permutationsToLoad() const;
 
   // Create the vocabulary and directly write it to disk. Write all the triples
   // converted to id space to disk, sorted into the first permutation, so that
@@ -770,11 +925,21 @@ class IndexImpl {
 
   // TODO<joka921> Get rid of the `numColumns` by including them into the
   // `sortedTriples` argument.
+  //
+  // The `sortedTriples` are either a sequential range of sorted blocks
+  // (`BlocksOfTriples`), or a `ChunkwiseInput` (see below). Each of the
+  // `callbacks` is invoked for every block of the input. It is either a
+  // `PushToNextSorter` (see `IndexImpl.cpp`), or a callable that takes a
+  // `const IdTableStatic<0>&`. For a `ChunkwiseInput`, the latter is invoked
+  // concurrently for several blocks and in an arbitrary order of the blocks, so
+  // it has to be thread-safe. The blocks are compressed and written on the
+  // `executor` (see `getWriterAndCallback`).
   template <typename T, typename... Callbacks>
   std::tuple<size_t, IndexMetaData, IndexMetaData> createPermutationPairImpl(
       size_t numColumns, const std::string& fileName1,
       const std::string& fileName2, T&& sortedTriples,
-      Permutation::KeyOrder permutation, Callbacks&&... perTripleCallbacks);
+      Permutation::KeyOrder permutation, qlever::Executor executor,
+      Callbacks&&... callbacks);
 
   // Write a single permutation to disk. `numColumns` specifies the number of
   // columns in the relation (usually 4, sometimes 6 with patterns).
@@ -809,10 +974,11 @@ class IndexImpl {
                      const std::string& filename) const;
 
   template <typename SortedTriplesType, typename... CallbackTypes>
-  [[nodiscard]] size_t createPermutationPair(
-      size_t numColumns, SortedTriplesType&& sortedTriples,
-      const Permutation& p1, const Permutation& p2,
-      CallbackTypes&&... perTripleCallbacks);
+  [[nodiscard]] size_t createPermutationPair(size_t numColumns,
+                                             SortedTriplesType&& sortedTriples,
+                                             const Permutation& p1,
+                                             const Permutation& p2,
+                                             CallbackTypes&&... callbacks);
 
   // wrapper for createPermutation that saves a lot of code duplications
   // Writes the permutation that is specified by argument permutation
@@ -826,7 +992,7 @@ class IndexImpl {
   template <typename T, typename... Callbacks>
   std::tuple<size_t, IndexMetaData, IndexMetaData> createPermutations(
       size_t numColumns, T&& sortedTriples, const Permutation& p1,
-      const Permutation& p2, Callbacks&&... perTripleCallbacks);
+      const Permutation& p2, Callbacks&&... callbacks);
 
  public:
   // Write a single permutation to disk. `numColumns` specifies the number of
@@ -839,8 +1005,7 @@ class IndexImpl {
   // `permutation` specifies which permutation to write.
   // `internal` specifies whether this is an internal permutation and adjusts
   // the filename of the generated file on disk accordingly.
-  // The blocks are compressed and written on the `executor`, by at most
-  // `rebuild-permutation-writer-num-threads` threads at the same time.
+  // The blocks are compressed and written on the `executor`.
   // Return the number of distinct values on the first column of the written
   // permutation. (Predicates for PSO/POS, Subjects for SPO/SOP, Objects for
   // OSP/OPS) and the metadata for the written permutation.
@@ -848,6 +1013,24 @@ class IndexImpl {
       size_t numColumns,
       ad_utility::InputRangeTypeErased<IdTableStatic<0>> sortedTriples,
       const Permutation& permutation, bool internal, qlever::Executor executor);
+
+  // Write the (non-internal) `permutation` completely (including its
+  // metadata) from the `sortedTriples`, which have to be sorted by it and
+  // already be in its column order (like the result of a full scan). The
+  // blocks are compressed and written on the `executor`.
+  //
+  // The multiplicities of the last column can only be computed from the twin
+  // (the permutation with the same first column and the other two columns
+  // swapped), so the twin is written to a temporary file as well, which is
+  // deleted afterwards.
+  //
+  // TODO<joka921> Implement a more efficient variant that builds only the
+  // single `permutation`, at the cost of slightly less accurate multiplicity
+  // estimates for its last column.
+  void createPermutationWithoutTwin(
+      size_t numColumns,
+      ad_utility::InputRangeTypeErased<IdTableStatic<0>> sortedTriples,
+      const Permutation& permutation, qlever::Executor executor);
 
   // Finalize the writing of a permutation by appending the metadata to
   // the corresponding file on disk.
@@ -896,6 +1079,8 @@ class IndexImpl {
    *              record. It is checked that no duplicates occur in one block
    *              but when combining multiple blocks they have to be accounted
    *              for.
+   * @param sortConfig: Used to sort the merged blocks. Its cancellation
+   *                    handle is also checked once per block.
    */
   IdTable mergeTextBlockResults(
       absl::FunctionRef<IdTable(const TextBlockMetaData&,
@@ -904,7 +1089,7 @@ class IndexImpl {
           reader,
       const std::vector<TextBlockMetadataAndWordInfo>& tbmds,
       const ad_utility::AllocatorWithLimit<Id>& allocator,
-      TextScanMode textScanMode) const;
+      TextScanMode textScanMode, const SortConfig& sortConfig) const;
 
   TextBlockIndex getWordBlockId(WordIndex wordIndex) const;
 
@@ -920,7 +1105,11 @@ class IndexImpl {
   FRIEND_TEST(IndexImpl, recomputeStatistics);
   FRIEND_TEST(IndexImpl, writePatternsToFile);
   FRIEND_TEST(IndexImpl, loadConfigFromOldIndex);
+  FRIEND_TEST(IndexImpl, applyConfigurationPermutations);
   FRIEND_TEST(IndexImpl, dateOfIndexBuild);
+  FRIEND_TEST(IndexImpl, criticalSettings);
+  FRIEND_TEST(IndexImpl, hasWordNormalizationOfBuiltAndLoadedIndex);
+  FRIEND_TEST(IndexImpl, hasWordRestrictPredicatesOfBuiltAndLoadedIndex);
 
   bool isLiteral(std::string_view object) const;
 
@@ -932,6 +1121,27 @@ class IndexImpl {
   //    together with their term frequencies
   // 3. If the IRI or literal can be encoded directly into an `Id`, do so
   ProcessedTriple processTriple(TurtleTriple&& triple) const;
+
+  // Return the distinct words of the `content` of a literal together with their
+  // term frequencies. These are the words of the `ql:has-word` triples of the
+  // literal, normalized according to `hasWordNormalization_`.
+  ad_utility::HashMap<std::string, size_t> computeHasWordFrequencies(
+      std::string_view content) const;
+
+  // Return true if the `ql:has-word` triples are added for the literals that
+  // are the object of a triple with the predicate returned by `getPredicate`
+  // (in the format of `Iri::toStringRepresentation`), see
+  // `hasWordRestrictPredicates_`.
+  //
+  // NOTE: `getPredicate` is only called if the `ql:has-word` triples are
+  // restricted to certain predicates, so that the predicate is decoded only
+  // when needed.
+  template <typename GetPredicate>
+  bool hasWordTriplesForPredicate(const GetPredicate& getPredicate) const {
+    return hasWordRestrictPredicates_.empty() ||
+           ql::ranges::binary_search(hasWordRestrictPredicates_,
+                                     getPredicate());
+  }
 
  protected:
   /**
@@ -946,11 +1156,15 @@ class IndexImpl {
   static const Permutation& getPermutationImpl(
       const PermutationPtr& permutationPtr, std::string_view permutationName);
 
+  // Return the member (e.g. `pso_`) that stores the permutation `p`. The result
+  // is `nullptr` if the permutation does not exist.
+  const PermutationPtr& permutationMember(Permutation::Enum p) const;
+
   void writeConfiguration() const;
   void readConfiguration();
 
   // initialize the index-build-time settings for the vocabulary
-  void readIndexBuilderSettingsFromFile();
+  void readIndexBuilderSettings();
 
   /**
    * Delete a temporary file unless the keepTempFiles_ flag is set
@@ -969,47 +1183,70 @@ class IndexImpl {
 
   using BlocksOfTriples = ad_utility::InputRangeTypeErased<IdTableStatic<0>>;
 
+  // The sorted input of a pair of permutations that is written directly from
+  // the chunks of the parallel merge of the `sorter_` (instead of from a
+  // sequential range of sorted blocks), see
+  // `index/chunkwisePermutationWriter/ChunkwisePermutationWriter.h`. The
+  // callbacks for such an input are invoked concurrently and in an arbitrary
+  // order of the blocks (see `createPermutationPairImpl`). With
+  // `removeDuplicates_` set to `RemoveDuplicates::True`, consecutive duplicate
+  // rows are removed first (like `ad_utility::uniqueBlockView` does for a
+  // sequential input).
+  enum struct RemoveDuplicates { False, True };
+  template <typename Sorter>
+  struct ChunkwiseInput {
+    Sorter& sorter_;
+    RemoveDuplicates removeDuplicates_;
+
+    // NOTE: This constructor enables the class template argument deduction,
+    // which C++17 doesn't support for aggregates.
+    ChunkwiseInput(Sorter& sorter, RemoveDuplicates removeDuplicates)
+        : sorter_{sorter}, removeDuplicates_{removeDuplicates} {}
+  };
+
   // Functions to create the pairs of permutations during the index build. Each
   // of them takes the following arguments:
   // * `sortedInput`  The input, must be sorted by the first permutation in the
-  //    function name.
-  // * `nextSorter` A callback that is invoked for each row in each of the
-  //    blocks in the input. Typically used to set up the sorting for the
-  //    subsequent pair of permutations.
+  //    function name. It is either a `BlocksOfTriples` or a `ChunkwiseInput`
+  //    (see above and `createPermutationPairImpl`).
+  // * `nextSorter` An external sorter to which all the blocks of the input are
+  //    pushed. Typically used to set up the sorting for the subsequent pair of
+  //    permutations.
 
   // Create the SPO and SOP permutations. Additionally, count the number of
   // distinct actual (not internal) subjects in the input and write it to the
-  // metadata. Also builds the patterns if specified.
-  CPP_template(typename... NextSorter)(requires(sizeof...(NextSorter) <= 1))
-      std::optional<PatternCreator::TripleSorter> createSPOAndSOP(
-          size_t numColumns, BlocksOfTriples sortedTriples,
-          NextSorter&&... nextSorter);
+  // metadata. Also builds the patterns if specified, which is not possible
+  // for a `ChunkwiseInput`, because the pattern creation needs the triples in
+  // order.
+  CPP_template(typename Input, typename... NextSorter)(
+      requires(sizeof...(NextSorter) <= 1))
+  std::optional<PatternCreator::TripleSorter> createSPOAndSOP(
+      size_t numColumns, Input sortedTriples, NextSorter&... nextSorter);
 
   // Create the OSP and OPS permutations. Additionally, count the number of
   // distinct objects and write it to the metadata.
-  CPP_template(typename... NextSorter)(requires(
-      sizeof...(NextSorter) <=
-      1)) void createOSPAndOPS(size_t numColumns, BlocksOfTriples sortedTriples,
-                               NextSorter&&... nextSorter);
+  CPP_template(typename Input, typename... NextSorter)(
+      requires(sizeof...(NextSorter) <= 1))
+  void createOSPAndOPS(size_t numColumns, Input sortedTriples,
+                       NextSorter&... nextSorter);
 
   // Create the PSO and POS permutations. Additionally, count the number of
   // distinct predicates and the number of actual triples and write them to the
   // metadata. The meta-data JSON file for the index statistics will only be
   // written iff `doWriteConfiguration` is true. That parameter is set to
   // `false` when building the additional permutations for the internal triples.
-  CPP_template(typename... NextSorter)(
-      requires(sizeof...(NextSorter) <=
-               1)) void createPSOAndPOSImpl(size_t numColumns,
-                                            BlocksOfTriples sortedTriples,
-                                            bool doWriteConfiguration,
-                                            NextSorter&&... nextSorter);
+  CPP_template(typename Input, typename... NextSorter)(
+      requires(sizeof...(NextSorter) <= 1))
+  void createPSOAndPOSImpl(size_t numColumns, Input sortedTriples,
+                           bool doWriteConfiguration,
+                           NextSorter&... nextSorter);
 
   // Call `createPSOAndPOSImpl` with the given arguments and with
   // `doWriteConfiguration` set to `true` (see above).
-  CPP_template(typename... NextSorter)(requires(
-      sizeof...(NextSorter) <=
-      1)) void createPSOAndPOS(size_t numColumns, BlocksOfTriples sortedTriples,
-                               NextSorter&&... nextSorter);
+  CPP_template(typename Input, typename... NextSorter)(
+      requires(sizeof...(NextSorter) <= 1))
+  void createPSOAndPOS(size_t numColumns, Input sortedTriples,
+                       NextSorter&... nextSorter);
 
   // Create the internal PSO and POS permutations from the sorted internal
   // triples. Return `(numInternalTriples, numInternalPredicates)`.
@@ -1036,21 +1273,18 @@ class IndexImpl {
   // function names are consistent with the aliases for the sorters, i.e. that
   // `createFirstPermutationPair` corresponds to the `FirstPermutation`.
 
-  // The `createFirstPermutationPair` has a special implementation for the case
-  // of only two permutations (where we have to build the Pxx permutations). In
-  // all other cases the Sxx permutations are built first because we need the
-  // patterns.
+  // The `createFirstPermutationPair` must only be called if all the six
+  // permutations are built, in which case the Sxx permutations are built first
+  // because we need the patterns. If only the PSO and POS permutations are
+  // built, `createPSOAndPOS` is called directly instead (see
+  // `createFromFilesAfterPreparation`).
   template <typename... Args>
   std::optional<PatternCreator::TripleSorter> createFirstPermutationPair(
       Args&&... args) {
     static_assert(std::is_same_v<FirstPermutation, SortBySPO>);
     static_assert(std::is_same_v<SecondPermutation, SortByOSP>);
-    if (loadAllPermutations()) {
-      return createSPOAndSOP(AD_FWD(args)...);
-    } else {
-      createPSOAndPOS(AD_FWD(args)...);
-      return std::nullopt;
-    }
+    AD_CORRECTNESS_CHECK(buildsAllNonGraphPermutations());
+    return createSPOAndSOP(AD_FWD(args)...);
   }
 
   template <typename... Args>
@@ -1094,7 +1328,8 @@ class IndexImpl {
 
   // Overwrite the config of this instance of `IndexImpl` with the config of
   // `other`, adjusting the name to `newName` and the statistics to
-  // `newStats`.
+  // `newStats`. The pattern statistics are copied from `other`, matching the
+  // patterns, which the rebuild also copies from `other`.
   void loadConfigFromOldIndex(const std::string& newName,
                               const IndexImpl& other,
                               const nlohmann::json& newStats);
@@ -1110,9 +1345,8 @@ class IndexImpl {
                             const IdTable& table);
 
   // Recompute the statistics about the index based on the passed located
-  // triples shared state. The permutations are scanned on the `executor`, each
-  // scan by at most `rebuild-index-scan-num-threads` threads at the
-  // same time. `progress` is called (possibly from several threads) with the
+  // triples shared state. The permutations are scanned on the `executor`.
+  // `progress` is called (possibly from several threads) with the
   // number of newly scanned rows; this is used by the index rebuild for
   // progress reporting and defaults to a no-op.
   nlohmann::json recomputeStatistics(

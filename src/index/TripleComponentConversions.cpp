@@ -16,6 +16,29 @@
 #include "index/LocalVocabContext.h"
 #include "rdfTypes/GeoPoint.h"
 
+namespace localVocabEntryDetail::onlyForTripleComponentConversions {
+// Calls the private constructors of `LocalVocabEntry`. It is only used by
+// `toIdOrLocalVocabEntry` and `toValueId` below, which make sure that an IRI
+// that can be encoded directly in an `Id` is never stored in a
+// `LocalVocabEntry`. Do NOT use it anywhere else.
+class LocalVocabEntryFactory {
+ public:
+  static LocalVocabEntry make(LocalVocabEntry::Base&& word,
+                              const LocalVocabContext& context) {
+    return LocalVocabEntry{std::move(word), context};
+  }
+
+  static LocalVocabEntry makeWithKnownBounds(LocalVocabEntry::Base&& word,
+                                             Id lower, Id upper,
+                                             const LocalVocabContext& context) {
+    return LocalVocabEntry{std::move(word), lower, upper, context};
+  }
+};
+}  // namespace localVocabEntryDetail::onlyForTripleComponentConversions
+
+using localVocabEntryDetail::onlyForTripleComponentConversions::
+    LocalVocabEntryFactory;
+
 // ____________________________________________________________________________
 std::optional<Id> toValueIdIfNotString(
     const TripleComponent& tripleComponent,
@@ -27,7 +50,9 @@ std::optional<Id> toValueIdIfNotString(
     if constexpr (std::is_same_v<T, Iri>) {
       return encodedIriManager->encode(value.toStringRepresentation());
 
-    } else if constexpr (ad_utility::SameAsAny<T, std::string, Literal>) {
+    } else if constexpr (ad_utility::SameAsAny<T, Literal, BlankNode>) {
+      // Literals and blank nodes (and IRIs that cannot be encoded, see above)
+      // can only be converted to an `Id` via a vocabulary.
       return std::nullopt;
     } else if constexpr (std::is_same_v<T, int64_t>) {
       return Id::makeFromInt(value);
@@ -43,6 +68,9 @@ std::optional<Id> toValueIdIfNotString(
       return Id::makeFromDate(value);
     } else if constexpr (std::is_same_v<T, GeoPoint>) {
       return Id::makeFromGeoPoint(value);
+    } else if constexpr (std::is_same_v<T, TripleComponent::TripleTerm>) {
+      // TODO<Prashanth0703> Implement triple-term indexing and ID conversion.
+      AD_THROW("Converting parsed triple terms to IDs is not supported");
     } else if constexpr (std::is_same_v<T, Variable>) {
       // Cannot turn a variable into a ValueId.
       AD_FAIL();
@@ -51,6 +79,18 @@ std::optional<Id> toValueIdIfNotString(
     }
   };
   return tripleComponent.visit(visitor);
+}
+
+// _____________________________________________________________________________
+IdOrLocalVocabEntry toIdOrLocalVocabEntry(
+    ad_utility::triple_component::LiteralOrIri word,
+    const LocalVocabContext& context) {
+  if (word.isIri()) {
+    if (auto id = context.encodeAsId(word.toStringRepresentation())) {
+      return id.value();
+    }
+  }
+  return LocalVocabEntryFactory::make(std::move(word), context);
 }
 
 // ____________________________________________________________________________
@@ -65,10 +105,27 @@ std::string toRdfLiteral(const TripleComponent& tripleComponent) {
   return absl::StrCat("\"", value, "\"^^<", type, ">");
 }
 
+// ____________________________________________________________________________
+std::string toCacheKey(const TripleComponent& tripleComponent) {
+  if (auto view = toRdfLiteralView(tripleComponent)) {
+    return std::string{view.value()};
+  }
+  if (tripleComponent.isInt()) {
+    return std::to_string(tripleComponent.getInt());
+  }
+  if (tripleComponent.isUndef()) {
+    return "UNDEF";
+  }
+  EncodedIriManager ev;
+  return absl::StrCat(
+      "#valueId ", toValueIdIfNotString(tripleComponent, &ev).value().getBits(),
+      "#");
+}
+
 // _____________________________________________________________________________
 LocalVocabContext::IdOrVocabBounds toValueIdOrBounds(
     const TripleComponent& tripleComponent, const IndexImpl& index) {
-  AD_CONTRACT_CHECK(!tripleComponent.isString());
+  AD_CONTRACT_CHECK(!tripleComponent.isBlankNode());
   std::optional<Id> vid =
       toValueIdIfNotString(tripleComponent, &index.encodedIriManager());
   if (vid != std::nullopt) {
@@ -123,8 +180,8 @@ Id toValueId(TripleComponent&& tripleComponent, const IndexImpl& index,
       return LiteralOrIri{std::move(tripleComponent.getIri())};
     }
   };
-  return Id::makeFromLocalVocabIndex(
-      localVocab.getIndexAndAddIfNotContained(LocalVocabEntry(
+  return Id::makeFromLocalVocabIndex(localVocab.getIndexAndAddIfNotContained(
+      LocalVocabEntryFactory::makeWithKnownBounds(
           moveWord(), Id::makeFromVocabIndex(lower),
           Id::makeFromVocabIndex(upper), index.getLocalVocabContext())));
 }

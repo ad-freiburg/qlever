@@ -15,6 +15,15 @@ class SparqlFilter {
   [[nodiscard]] std::string asString() const;
 
   sparqlExpression::SparqlExpressionPimpl expression_;
+  // If true, this FILTER is only used for a rewrite (e.g. to a `SpatialJoin`)
+  // and never applied itself. It is equivalent to the FILTER directly before it
+  // in its group, but without the definitions of the group (see
+  // `rewriteFiltersWithFacts`), and the rewrite replaces both.
+  //
+  // NOTE: Applying it in addition to that FILTER would be correct, but may
+  // compute the same value twice (e.g. a distance that the FILTER takes from a
+  // `BIND`).
+  bool isOnlyForRewrite_ = false;
   // TODO<joka921> This comparison is only used for the unit tests, maybe it
   // should be defined there, because it is only approximate.
   bool operator==(const SparqlFilter& other) const {

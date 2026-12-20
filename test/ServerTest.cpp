@@ -10,6 +10,7 @@
 #include <optional>
 #include <thread>
 
+#include "./libqlever/QleverTestHelpers.h"
 #include "./util/FileTestHelpers.h"
 #include "./util/MetricsTestHelpers.h"
 #include "./util/ParsedQueryTestHelpers.h"
@@ -21,6 +22,7 @@
 #include "engine/Server.h"
 #include "engine/UpdateMetadata.h"
 #include "parser/SparqlParser.h"
+#include "util/File.h"
 #include "util/GTestHelpers.h"
 #include "util/HttpRequestHelpers.h"
 #include "util/IndexTestHelpers.h"
@@ -73,6 +75,12 @@ TEST(ServerTest, chooseBestFittingMediaType) {
   EXPECT_EQ(choose({tsv, csv}, askQuery), sparqlJson);
   EXPECT_EQ(choose({turtle, json}, selectQuery), sparqlJson);
   EXPECT_EQ(choose({octetStream, sparqlJson}, constructQuery), turtle);
+
+  // QLever's binary format is only supported for SELECT queries.
+  EXPECT_EQ(choose({binaryQleverExport, sparqlJson}, selectQuery),
+            binaryQleverExport);
+  EXPECT_EQ(choose({binaryQleverExport, sparqlJson}, askQuery), sparqlJson);
+  EXPECT_EQ(choose({binaryQleverExport}, constructQuery), turtle);
 }
 
 // _____________________________________________________________________________
@@ -215,7 +223,8 @@ TEST(ServerTest, createResponseMetadata) {
   DeltaTriples deltaTriples{index};
   const std::string update = "INSERT DATA { <b> <c> <d> }";
   ad_utility::BlankNodeManager bnm;
-  auto pqs = SparqlParser::parseUpdate(&bnm, encodedIriManager(), update);
+  auto pqs = SparqlParser::parseUpdate(&bnm, encodedIriManager(),
+                                       makeAllocator(), update);
   EXPECT_THAT(pqs, testing::SizeIs(1));
   ParsedQuery pq = std::move(pqs[0]);
   QueryPlanner qp(qec, handle);
@@ -261,6 +270,38 @@ TEST(ServerTest, createResponseMetadata) {
                   "SPARQL 1.1 Update for QLever is experimental."}));
   EXPECT_THAT(metadata["delta-triples"], testing::Eq(deltaTriplesJson));
   EXPECT_THAT(metadata["located-triples"], testing::Eq(locatedTriplesJson));
+
+  // For an index with only the PSO and POS permutations, the located triples
+  // are only reported for these two permutations.
+  {
+    ad_utility::testing::TestIndexConfig config{"<a> <b> <c>"};
+    config.loadAllPermutations = false;
+    config.usePatterns = false;
+    QueryExecutionContext* qec = ad_utility::testing::getQec(config);
+    const Index& index = qec->getIndex();
+    DeltaTriples deltaTriples{index};
+    auto pqs = SparqlParser::parseUpdate(&bnm, encodedIriManager(),
+                                         makeAllocator(), update);
+    ASSERT_THAT(pqs, testing::SizeIs(1));
+    ParsedQuery pq = std::move(pqs[0]);
+    QueryPlanner qp(qec, handle);
+    auto qet = qp.createExecutionTree(pq);
+    const qlever::PlannedQuery plannedQuery{std::move(pq), std::move(qet),
+                                            *qec};
+    DeltaTriplesCount countBefore = deltaTriples.getCounts();
+    UpdateMetadata updateMetadata = ExecuteUpdate::executeUpdate(
+        index, plannedQuery.parsedQuery(), plannedQuery.queryExecutionTree(),
+        deltaTriples, handle);
+    updateMetadata.countBefore_ = countBefore;
+    updateMetadata.countAfter_ = deltaTriples.getCounts();
+    json metadata = Server::createResponseMetadataForUpdate(
+        *deltaTriples.getLocatedTriplesSharedStateReference(), plannedQuery,
+        updateMetadata, tracer2);
+    json locatedTriplesJson{
+        {"PSO", {{"blocks-affected", 1}, {"blocks-total", 1}}},
+        {"POS", {{"blocks-affected", 1}, {"blocks-total", 1}}}};
+    EXPECT_THAT(metadata["located-triples"], testing::Eq(locatedTriplesJson));
+  }
 }
 
 // _____________________________________________________________________________
@@ -572,7 +613,8 @@ TEST(ServerTest, pingEndpoint) {
   EXPECT_THAT(responseBodyToString(std::move(response.body())),
               testing::StrEq("This QLever server is up and running\n"));
   EXPECT_THAT(logStream.str(),
-              testing::HasSubstr("Alive check without message"));
+              ifLogLevelIsCompiledIn<LogLevel::Enum::INFO>(
+                  testing::HasSubstr("Alive check without message")));
 
   // With a `msg` parameter; the response is the same regardless of the
   // message, which is only used for logging.
@@ -582,7 +624,8 @@ TEST(ServerTest, pingEndpoint) {
   EXPECT_THAT(responseBodyToString(std::move(response.body())),
               testing::StrEq("This QLever server is up and running\n"));
   EXPECT_THAT(logStream.str(),
-              testing::HasSubstr("Alive check with message \"hello\""));
+              ifLogLevelIsCompiledIn<LogLevel::Enum::INFO>(
+                  testing::HasSubstr("Alive check with message \"hello\"")));
 }
 
 // _____________________________________________________________________________
@@ -793,6 +836,34 @@ TEST(ServerTest, handleHttpRequest) {
       responseBodyToString(std::move(response.body())),
       testing::HasSubstr("User submitted timeout was higher than what is "
                          "currently allowed by this instance (30s)"));
+
+  // A `timeout` that is not strictly positive is rejected before the query
+  // runs, with and without a valid access token: `HttpError` -> bad_request.
+  for (std::string_view timeout : {"0s", "-1s", "-9000000000000000ms"}) {
+    for (std::string_view token : {"", "&access-token=accessToken"}) {
+      response = server.handleHttpRequest(
+          makePostRequest(absl::StrCat("/?timeout=", timeout, token),
+                          "application/sparql-query", "ASK { ?s ?p ?o }"));
+      EXPECT_THAT(response, StatusIs(http::status::bad_request));
+      EXPECT_THAT(
+          responseBodyToString(std::move(response.body())),
+          testing::HasSubstr(absl::StrCat("User submitted timeout '", timeout,
+                                          "' must be strictly positive")));
+    }
+  }
+
+  // A `timeout` that cannot be parsed or that overflows the time limit in
+  // milliseconds is rejected likewise: `HttpError` -> bad_request.
+  for (std::string_view timeout :
+       {"abc", "9300000000000000s", "-9300000000000000s"}) {
+    response = server.handleHttpRequest(
+        makePostRequest(absl::StrCat("/?timeout=", timeout),
+                        "application/sparql-query", "ASK { ?s ?p ?o }"));
+    EXPECT_THAT(response, StatusIs(http::status::bad_request));
+    EXPECT_THAT(responseBodyToString(std::move(response.body())),
+                testing::HasSubstr(absl::StrCat("Failed to convert string '",
+                                                timeout, "' to duration")));
+  }
 }
 
 // _____________________________________________________________________________
@@ -858,8 +929,10 @@ TEST(ServerTest, gspGet) {
     if (accept.has_value()) {
       get.set(http::field::accept, accept.value());
     }
-    auto response =
-        makeServerForTesting(qec->getIndex().getOnDiskBase()).process(get);
+    // The body of the response is computed lazily and refers to the server,
+    // so the server has to outlive the response.
+    auto server = makeServerForTesting(qec->getIndex().getOnDiskBase());
+    auto response = server.process(get);
     EXPECT_THAT(response, ContentTypeIs(accept.value_or("text/turtle")));
     EXPECT_THAT(responseBodyToString(std::move(response.body())), bodyMatcher);
   };
@@ -1241,4 +1314,76 @@ TEST(ServerTest, queryEventLogIgnoresUnparsableOperations) {
   });
 
   EXPECT_THAT(lines, testing::IsEmpty());
+}
+
+// Test that a `Server` can be loaded from a blob file, but rejects the
+// operations that it does not support in that mode.
+TEST(ServerTest, readFromBlobFile) {
+  std::string filename = gtestCurrentTestName() + ".blob";
+  writeTestBlobFile(filename);
+  absl::Cleanup cleanup = [&filename] { ad_utility::deleteFile(filename); };
+
+  // The index basename deliberately does not exist, to verify that nothing is
+  // loaded from disk.
+  auto config =
+      serverTestHelpers::getDefaultConfigWithName("nonExistingIndexBasename");
+  config.compressedBlobFilename_ = filename;
+
+  // The named cached query from the blob can be answered.
+  serverTestHelpers::ServerForTesting server{1, "accessToken", config};
+  auto response = server.process(
+      makeRequest(http::verb::post, "/",
+                  {{http::field::content_type, "application/sparql-query"},
+                   {http::field::accept, "text/tab-separated-values"}},
+                  std::string{testBlobFileQuery}));
+  EXPECT_THAT(response, StatusIs(http::status::ok));
+  EXPECT_EQ(serverTestHelpers::responseBodyToString(std::move(response.body())),
+            testBlobFileQueryResult);
+
+  // Updates, materialized views, and index rebuilds are rejected.
+  auto rejectionMessage = [](std::string_view operation) {
+    return absl::StrCat(operation,
+                        " is not supported, because the index of this server "
+                        "was loaded from a blob");
+  };
+  // For an update (like for every SPARQL operation), the error is reported
+  // as a JSON response with the status of the error.
+  auto updateResponse = server.process(
+      makeRequest(http::verb::post, "/",
+                  {{http::field::content_type, "application/sparql-update"},
+                   {http::field::authorization, "Bearer accessToken"}},
+                  "INSERT DATA { <a> <b> <c> }"));
+  EXPECT_THAT(updateResponse, StatusIs(http::status::bad_request));
+  EXPECT_THAT(
+      serverTestHelpers::responseBodyToString(std::move(updateResponse.body())),
+      testing::HasSubstr(rejectionMessage("An update")));
+  // The commands throw an `HttpError` with the error message.
+  auto expectRejected = [&server, &rejectionMessage](
+                            const ReqT& request, std::string_view operation,
+                            ad_utility::source_location l =
+                                AD_CURRENT_SOURCE_LOC()) {
+    auto trace = generateLocationTrace(l);
+    expectHttpError([&] { server.process(request); },
+                    boost::beast::http::status::bad_request,
+                    testing::HasSubstr(rejectionMessage(operation)));
+  };
+  expectRejected(makeGetRequest("/?cmd=rebuild-index", "accessToken"),
+                 "An index rebuild");
+  expectRejected(
+      makeRequest(http::verb::post,
+                  "/?cmd=write-materialized-view&view-name=someView",
+                  {{http::field::content_type, "application/sparql-query"},
+                   {http::field::authorization, "Bearer accessToken"}},
+                  "SELECT * { ?s ?p ?o }"),
+      "Writing a materialized view");
+  expectRejected(
+      makeGetRequest("/?cmd=load-materialized-view&view-name=someView",
+                     "accessToken"),
+      "Loading a materialized view");
+  expectRejected(
+      makeGetRequest("/?cmd=delete-materialized-view&view-name=someView",
+                     "accessToken"),
+      "Deleting a materialized view");
+  expectRejected(makeGetRequest("/?cmd=vacuum-delta-triples", "accessToken"),
+                 "Vacuuming the delta triples");
 }

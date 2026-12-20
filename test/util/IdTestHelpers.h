@@ -5,6 +5,7 @@
 #ifndef QLEVER_TEST_UTIL_IDTESTHELPERS_H
 #define QLEVER_TEST_UTIL_IDTESTHELPERS_H
 
+#include "AllocatorTestHelpers.h"
 #include "IndexTestHelpers.h"
 #include "global/Id.h"
 #include "index/Index.h"
@@ -33,7 +34,8 @@ inline auto BlankNodeId = [](const auto& v) {
 };
 
 inline auto LocalVocabId = [](std::integral auto v) {
-  static ad_utility::Synchronized<LocalVocab> localVocab;
+  static ad_utility::Synchronized<LocalVocab> localVocab{
+      ad_utility::testing::makeAllocator()};
   using namespace ad_utility::triple_component;
   // Use `getQec()` to obtain a valid `LocalVocabContext` reference for creating
   // `LocalVocabEntry` objects. This works because we store the indices in a
@@ -56,6 +58,26 @@ inline auto WordVocabId = [](const auto& t) {
 inline auto GeoPointId = [](const GeoPoint& v) {
   return Id::makeFromGeoPoint(v);
 };
+
+// A matcher for `ValueId`s that also handles floating point comparisons
+// (precision issues as well as NaNs) correctly.
+inline ::testing::Matcher<const ValueId&> matchId(Id id) {
+  if (id.getDatatype() != Datatype::Double) {
+    // Everything that is not `Double` must match exactly.
+    return ::testing::Eq(id);
+  } else {
+    // NaN and NaN are considered equal, and we also use `FloatEq` and not
+    // `DoubleEq` because the precision of a `ValueId` is less than 64 bits
+    // because of the datatype bits.
+    ::testing::Matcher<float> doubleMatcher =
+        ::testing::NanSensitiveFloatEq(static_cast<float>(id.getDouble()));
+    auto doubleMatcherCast =
+        ::testing::MatcherCast<const double&>(doubleMatcher);
+    return ::testing::AllOf(
+        AD_PROPERTY(Id, getDatatype, ::testing::Eq(Datatype::Double)),
+        AD_PROPERTY(Id, getDouble, doubleMatcherCast));
+  }
+}
 
 }  // namespace ad_utility::testing
 

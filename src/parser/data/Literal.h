@@ -29,14 +29,10 @@ class Literal {
 
  public:
   CPP_template_2(typename T)(
-      requires CPP_NOT(ql::concepts::same_as<ql::remove_cvref_t<T>, Literal>)
-          CPP_and_2 ad_utility::Streamable<T>)
+      requires CPP_NOT(ql::concepts::same_as<ql::remove_cvref_t<T>, Literal>) &&
+      ad_utility::Streamable<T>)
   explicit Literal(T&& t)
       : _stringRepresentation(toString(std::forward<T>(t))) {}
-
-  explicit Literal(std::variant<int64_t, double> t) {
-    std::visit([this](auto& x) { _stringRepresentation = toString(x); }, t);
-  }
 
   static_assert(!ad_utility::Streamable<Literal>,
                 "If Literal satisfies the Streamable concept, copy and move "

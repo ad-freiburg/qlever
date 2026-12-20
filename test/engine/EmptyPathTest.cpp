@@ -13,14 +13,18 @@
 #include "../QueryPlannerTestHelpers.h"
 #include "../util/IdTableHelpers.h"
 #include "../util/IndexTestHelpers.h"
+#include "../util/LocalVocabEntryTestHelpers.h"
+#include "../util/LocalVocabTestHelpers.h"
 #include "../util/OperationTestHelpers.h"
 #include "./ValuesForTesting.h"
-#include "engine/EmptyPath.h"
 #include "engine/MaterializedViews.h"
 #include "engine/NamedResultCache.h"
 #include "engine/QueryExecutionTree.h"
+#include "engine/operation/EmptyPath.h"
 #include "index/DeltaTriples.h"
 #include "util/Tie.h"
+
+using ad_utility::testing::makeLocalVocab;
 
 static constexpr auto executor = &ad_utility::testing::singleThreadExecutor;
 
@@ -44,13 +48,18 @@ constexpr std::string_view nquads =
     "<a> <p> <b> <g1> . <b> <p> <a> <g1> . <c> <p> <z> <g2> . "
     "<a> <p> <z> <g2> .";
 
-// Create a `QueryExecutionContext` for one of the knowledge graphs above.
+// Create a `QueryExecutionContext` for one of the knowledge graphs above. If
+// `loadAllPermutations` is false, only PSO and POS are loaded.
 QueryExecutionContext* makeQec(std::string_view turtleInput,
-                               bool isQuads = false) {
+                               bool isQuads = false,
+                               bool loadAllPermutations = true) {
   ad_utility::testing::TestIndexConfig config;
   config.turtleInput = std::string{turtleInput};
   config.indexType =
       isQuads ? qlever::Filetype::NQuad : qlever::Filetype::Turtle;
+  config.loadAllPermutations = loadAllPermutations;
+  // The patterns can only be built with all six permutations.
+  config.usePatterns = loadAllPermutations;
   auto* qec = getQec(std::move(config));
   qec->clearCacheUnpinnedOnly();
   return qec;
@@ -400,7 +409,7 @@ TEST(EmptyPath, clone) {
 }
 
 // _____________________________________________________________________________
-TEST(EmptyPath, columnOriginatesFromGraphOrUndef) {
+TEST(EmptyPath, columnContainsOnlyKnowledgeGraphNodes) {
   auto* qec = makeQec(kg);
   auto getId = ad_utility::testing::makeGetId(qec->getIndex());
   auto emptyPath = makeExistenceCheck(
@@ -409,10 +418,10 @@ TEST(EmptyPath, columnOriginatesFromGraphOrUndef) {
 
   // The checked column always originates from the knowledge graph, even though
   // the values of the child don't.
-  EXPECT_TRUE(emptyPath.columnOriginatesFromGraphOrUndef(Variable{"?x"}));
-  EXPECT_FALSE(emptyPath.columnOriginatesFromGraphOrUndef(Variable{"?y"}));
+  EXPECT_TRUE(emptyPath.columnContainsOnlyKnowledgeGraphNodes(Variable{"?x"}));
+  EXPECT_FALSE(emptyPath.columnContainsOnlyKnowledgeGraphNodes(Variable{"?y"}));
   EXPECT_THROW(
-      emptyPath.columnOriginatesFromGraphOrUndef(Variable{"?notThere"}),
+      emptyPath.columnContainsOnlyKnowledgeGraphNodes(Variable{"?notThere"}),
       ad_utility::Exception);
 }
 
@@ -437,9 +446,10 @@ TEST(EmptyPath, theResultOfTheExistenceCheckCanBeFullyMaterialized) {
   // Use a child with two tables and a local vocab, such that the materialized
   // result is the concatenation of several chunks and the local vocabs of
   // those chunks have to be merged.
-  LocalVocab localVocab;
-  localVocab.getIndexAndAddIfNotContained(LocalVocabEntry::fromIriref(
-      "<notInTheIndex>", qec->getLocalVocabContext()));
+  LocalVocab localVocab = makeLocalVocab();
+  localVocab.getIndexAndAddIfNotContained(
+      ad_utility::testing::iriLocalVocabEntry("<notInTheIndex>",
+                                              qec->getLocalVocabContext()));
   std::vector<IdTable> tables;
   tables.push_back(makeIdTableFromVector({{getId("<a>")}, {getId("<p>")}}));
   tables.push_back(makeIdTableFromVector({{getId("<z>")}}));
@@ -565,7 +575,6 @@ TEST(EmptyPath, deletedTriplesAreRespected) {
                             &cache,
                             ad_utility::testing::makeAllocator(
                                 ad_utility::MemorySize::megabytes(100)),
-                            SortPerformanceEstimator{},
                             &namedCache,
                             materializedViews,
                             executor()};
@@ -602,9 +611,9 @@ TEST(EmptyPath, estimatesAndMultiplicities) {
     // Without a child we have to read both permutations completely, and the
     // size is the (pessimistic) upper bound for the number of distinct
     // entities.
-    EXPECT_EQ(
-        emptyPath.getSizeEstimate(),
-        index.numDistinctSubjects().normal + index.numDistinctObjects().normal);
+    EXPECT_EQ(emptyPath.getSizeEstimate(),
+              index.numDistinctSubjects().value().normal +
+                  index.numDistinctObjects().value().normal);
     EXPECT_EQ(emptyPath.getCostEstimate(), 2 * index.numTriples().normal);
     EXPECT_FLOAT_EQ(emptyPath.getMultiplicity(0), 1.0f);
   }
@@ -630,14 +639,14 @@ TEST(EmptyPath, estimatesAndMultiplicities) {
 }
 
 // _____________________________________________________________________________
-TEST(EmptyPath, theGraphColumnDoesNotOriginateFromTheKnowledgeGraph) {
+TEST(EmptyPath, graphColumnDoesNotQualifyAsKnowledgeGraphNodes) {
   auto* qec = makeQec(nquads, true);
   auto getId = ad_utility::testing::makeGetId(qec->getIndex());
   EmptyPath emptyPath{qec, Variable{"?x"}, Graphs::All(), Variable{"?g"}};
-  EXPECT_TRUE(emptyPath.columnOriginatesFromGraphOrUndef(Variable{"?x"}));
+  EXPECT_TRUE(emptyPath.columnContainsOnlyKnowledgeGraphNodes(Variable{"?x"}));
   // Graph names are not necessarily subjects or objects of the knowledge graph,
   // so the graph column does not qualify (just like for `IndexScan`).
-  EXPECT_FALSE(emptyPath.columnOriginatesFromGraphOrUndef(Variable{"?g"}));
+  EXPECT_FALSE(emptyPath.columnContainsOnlyKnowledgeGraphNodes(Variable{"?g"}));
 
   // The same holds if the graph column is checked instead of added, because
   // then the values are only a subset of those of the child.
@@ -645,8 +654,10 @@ TEST(EmptyPath, theGraphColumnDoesNotOriginateFromTheKnowledgeGraph) {
       makeExistenceCheck(qec, Variable{"?g"},
                          makeIdTableFromVector({{getId("<a>"), getId("<g1>")}}),
                          {Variable{"?x"}, Variable{"?g"}});
-  EXPECT_TRUE(withGraphChild.columnOriginatesFromGraphOrUndef(Variable{"?x"}));
-  EXPECT_FALSE(withGraphChild.columnOriginatesFromGraphOrUndef(Variable{"?g"}));
+  EXPECT_TRUE(
+      withGraphChild.columnContainsOnlyKnowledgeGraphNodes(Variable{"?x"}));
+  EXPECT_FALSE(
+      withGraphChild.columnContainsOnlyKnowledgeGraphNodes(Variable{"?g"}));
 }
 
 // _____________________________________________________________________________
@@ -655,7 +666,7 @@ TEST(EmptyPath, fullyMaterializedChildrenAreSupported) {
   auto getId = ad_utility::testing::makeGetId(qec->getIndex());
   auto child = ad_utility::makeExecutionTree<ValuesForTesting>(
       qec, makeIdTableFromVector({{getId("<a>")}, {getId("<p>")}}),
-      Vars{Variable{"?x"}}, false, std::vector<ColumnIndex>{}, LocalVocab{},
+      Vars{Variable{"?x"}}, false, std::vector<ColumnIndex>{}, makeLocalVocab(),
       std::nullopt, true);
   EmptyPath emptyPath{qec, Variable{"?x"}, Graphs::All(), std::nullopt,
                       EmptyPath::CheckedChild{std::move(child), 0}};
@@ -794,7 +805,6 @@ TEST(EmptyPath, allEntitiesAreYieldedInChunks) {
                             &cache,
                             ad_utility::testing::makeAllocator(
                                 ad_utility::MemorySize::megabytes(100)),
-                            SortPerformanceEstimator{},
                             &namedCache,
                             materializedViews,
                             executor()};
@@ -811,4 +821,19 @@ TEST(EmptyPath, allEntitiesAreYieldedInChunks) {
   // The four entities of `kg` are added to the inserted ones.
   EXPECT_EQ(numRows, numEntities + 4);
   EXPECT_GT(numTables, 1);
+}
+
+// Test that an `EmptyPath` requires a permutation that starts with the subject
+// and one that starts with the object, which an index with only PSO and POS
+// doesn't have.
+TEST(EmptyPath, onlyPsoAndPosIsNotSupported) {
+  EXPECT_TRUE(EmptyPath::hasSubjectAndObjectPermutations(
+      makeQec(kg)->getIndex().getImpl()));
+  auto* qec = makeQec(kg, false, false);
+  EXPECT_FALSE(
+      EmptyPath::hasSubjectAndObjectPermutations(qec->getIndex().getImpl()));
+  EmptyPath emptyPath{qec, Variable{"?x"}, Graphs::All(), std::nullopt};
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      computeResult(emptyPath),
+      ::testing::HasSubstr("hasSubjectAndObjectPermutations"));
 }

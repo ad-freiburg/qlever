@@ -14,17 +14,17 @@
 
 #include "backports/asio.h"
 #include "backports/three_way_comparison.h"
-#include "engine/QueryPlanningCostFactors.h"
 #include "engine/Result.h"
-#include "engine/RuntimeInformation.h"
-#include "engine/SortPerformanceEstimator.h"
+#include "engine/operation/RuntimeInformation.h"
 #include "global/Id.h"
 #include "index/DeltaTriples.h"
 #include "index/Index.h"
 #include "index/SortConfig.h"
 #include "util/AllocateShared.h"
 #include "util/Cache.h"
+#include "util/CancellationHandle.h"
 #include "util/ConcurrentCache.h"
+#include "util/DefaultedHash.h"
 #include "util/Executor.h"
 
 // The value of the `QueryResultCache` below. It consists of a `Result` together
@@ -54,9 +54,8 @@ class CacheValue {
     return runtimeInfo_;
   }
 
-  CPP_template(typename IdTableT)(
-      requires IdTableLike<IdTableT>) static ad_utility::MemorySize
-      getSize(const IdTableT& idTable) {
+  CPP_template(typename IdTableT)(requires IdTableLike<IdTableT>)
+  static ad_utility::MemorySize getSize(const IdTableT& idTable) {
     return ad_utility::MemorySize::bytes(idTable.size() * idTable.numColumns() *
                                          BYTES_PER_ID_COLUMN_ENTRY);
   }
@@ -79,6 +78,11 @@ class CacheValue {
 // That way, two identical trees with different snapshot indices will have a
 // different cache key. This has the (desired!) effect that UPDATE requests
 // correctly invalidate preexisting cache results.
+//
+// TODO<RobinTF> Support heterogeneous lookup in the `QueryResultCache` (e.g.
+// with a key that holds a `std::string_view`), s.t. the lookups (e.g. in
+// `QueryExecutionTree::readFromCache`) don't have to copy the cache key of
+// the operation (which is a `qlm::string`) into a `std::string`.
 struct QueryCacheKey {
   std::string key_;
   size_t locatedTriplesSnapshotIndex_;
@@ -86,10 +90,7 @@ struct QueryCacheKey {
   QL_DEFINE_DEFAULTED_EQUALITY_OPERATOR_LOCAL(QueryCacheKey, key_,
                                               locatedTriplesSnapshotIndex_)
 
-  template <typename H>
-  friend H AbslHashValue(H h, const QueryCacheKey& key) {
-    return H::combine(std::move(h), key.key_, key.locatedTriplesSnapshotIndex_);
-  }
+  QL_DEFINE_DEFAULTED_HASH(QueryCacheKey, key_, locatedTriplesSnapshotIndex_)
 };
 
 // Threadsafe LRU cache for (partial) query results, that
@@ -112,7 +113,6 @@ class QueryExecutionContext
   QueryExecutionContext(
       std::shared_ptr<const Index> index, QueryResultCache* const cache,
       ad_utility::AllocatorWithLimit<Id> allocator,
-      SortPerformanceEstimator sortPerformanceEstimator,
       NamedResultCache* namedResultCache,
       std::shared_ptr<MaterializedViewsManager> materializedViewsManager,
       qlever::Executor executor,
@@ -120,7 +120,9 @@ class QueryExecutionContext
           [](std::string) { /* No-op by default for testing */ },
       bool pinSubtrees = false, bool pinResult = false,
       DisableCaching = DisableCaching::FromRuntimeParameter,
-      bool disableMaterializedViewRewriting = false);
+      bool disableMaterializedViewRewriting = false,
+      ad_utility::SharedCancellationHandle cancellationHandle =
+          std::make_shared<ad_utility::CancellationHandle<>>());
 
   QueryResultCache& getQueryTreeCache() { return *_subtreeCache; }
 
@@ -150,15 +152,6 @@ class QueryExecutionContext
   }
 
   void clearCacheUnpinnedOnly() { getQueryTreeCache().clearUnpinnedOnly(); }
-
-  [[nodiscard]] const SortPerformanceEstimator& getSortPerformanceEstimator()
-      const {
-    return _sortPerformanceEstimator;
-  }
-
-  [[nodiscard]] double getCostFactor(const std::string& key) const {
-    return _costFactors.getCostFactor(key);
-  }
 
   const ad_utility::AllocatorWithLimit<Id>& getAllocator() const {
     return _allocator;
@@ -273,13 +266,25 @@ class QueryExecutionContext
   const qlever::Executor& executor() const { return executor_; }
 
   // How the in-memory sorts of this query run in parallel (see
-  // `IdTableUtils::sort`), created by `makeSortConfig(executor())` when this
-  // context is constructed.
+  // `IdTableUtils::sort`), created by
+  // `makeSortConfig(executor(), cancellationHandle())` when this context is
+  // constructed, such that the sorts can be cancelled together with the query.
   const SortConfig& sortConfig() const { return sortConfig_; }
 
   // Return a `SortConfig` for sorting on the `executor`, the number of tasks
-  // of which is the runtime parameter `sort-num-tasks-in-flight`.
-  static SortConfig makeSortConfig(qlever::Executor executor);
+  // of which is the runtime parameter `sort-num-tasks-in-flight`, and which
+  // checks the `cancellationHandle`.
+  static SortConfig makeSortConfig(
+      qlever::Executor executor,
+      ad_utility::SharedCancellationHandle cancellationHandle);
+
+  // The cancellation handle of the query that is executed using this context.
+  // All operations of the query (including the ones that are created during
+  // its execution) check this handle. By default (see the constructor), this
+  // is a handle that is never cancelled.
+  const ad_utility::SharedCancellationHandle& cancellationHandle() const {
+    return cancellationHandle_;
+  }
 
  private:
   // Helper functions to avoid including `global/RuntimeParameters.h` in this
@@ -300,8 +305,6 @@ class QueryExecutionContext
   QueryResultCache* const _subtreeCache;
   // allocators are copied but hold shared state
   ad_utility::AllocatorWithLimit<Id> _allocator;
-  QueryPlanningCostFactors _costFactors;
-  SortPerformanceEstimator _sortPerformanceEstimator;
   std::function<void(std::string)> updateCallback_;
 
   // Cache the state of both runtime parameters to reduce the contention of the
@@ -355,7 +358,11 @@ class QueryExecutionContext
   qlever::Executor executor_;
 
   // See the documentation for the getter with the same name above.
-  SortConfig sortConfig_ = makeSortConfig(executor_);
+  ad_utility::SharedCancellationHandle cancellationHandle_;
+
+  // See the documentation for the getter with the same name above. Declared
+  // after `executor_` and `cancellationHandle_`, from which it is created.
+  SortConfig sortConfig_ = makeSortConfig(executor_, cancellationHandle_);
 };
 
 #endif  // QLEVER_SRC_ENGINE_QUERYEXECUTIONCONTEXT_H

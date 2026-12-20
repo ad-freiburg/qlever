@@ -17,8 +17,8 @@
 #include "index/vocabulary/VocabularyType.h"
 #include "rdfTypes/GeoCellGrid.h"
 #include "util/GTestHelpers.h"
-#include "util/Serializer/ByteBufferSerializer.h"
 #include "util/json.h"
+#include "util/serializer/ByteBufferSerializer.h"
 
 using json = nlohmann::json;
 using std::string;
@@ -149,10 +149,14 @@ TEST(VocabularyTest, geoCellGrid) {
   ASSERT_TRUE(vocab.getId("<a>", &idx));
   EXPECT_EQ(vocab[idx], "<a>");
 
-  // A vocabulary that cannot hold a `GeoVocabulary` ignores the grid.
+  // A vocabulary that cannot hold a `GeoVocabulary` ignores the grid, and has
+  // no geometry store and no positions in a geo vocabulary.
   TextVocabulary textVocab;
   textVocab.setGeoCellGrid(grid);
   EXPECT_FALSE(textVocab.getGeoCellGrid().has_value());
+  EXPECT_FALSE(textVocab.getGeometryStorePrefix().has_value());
+  EXPECT_FALSE(
+      textVocab.getGeoVocabularyPosition(WordVocabIndex::make(0)).has_value());
 }
 
 // _____________________________________________________________________________
@@ -231,6 +235,15 @@ TEST(VocabularyTest, getIdRangeForFullTextPrefixTest) {
   ad_utility::deleteFile(filename);
 }
 
+// Test that `getIdRangeForFullTextPrefix` finds nothing in an empty text
+// vocabulary (the state on a server without a text index), in particular for
+// the bare `*`, whose range used to underflow to `[0, UINT64_MAX]`.
+TEST(VocabularyTest, getIdRangeForFullTextPrefixEmptyVocabulary) {
+  TextVocabulary v;
+  EXPECT_FALSE(v.getIdRangeForFullTextPrefix("*").has_value());
+  EXPECT_FALSE(v.getIdRangeForFullTextPrefix("word*").has_value());
+}
+
 // _____________________________________________________________________________
 TEST(VocabularyTest, createFromSetTest) {
   ad_utility::HashSet<string> s;
@@ -276,6 +289,40 @@ TEST(Vocabulary, PrefixFilter) {
       {std::pair{VocabIndex::make(1u), VocabIndex::make(2u)}}};
   ASSERT_EQ(ranges, expectedRanges);
   ad_utility::deleteFile(filename);
+}
+
+// Test the prefix range of a prefix whose sort key ends with the byte `0xFF`
+// (see `LocaleManagerBase::SortKey::upperBoundOfExtensionsOrNullopt`).
+TEST(Vocabulary, PrefixFilterSortKeyEndsWithMaxByte) {
+  RdfsVocabulary vocabulary;
+  ad_utility::HashSet<string> words{"\"abc\"", "\"ቻ\"", "\"ቻይና\"", "\"ቻድ\"@am",
+                                    "\"ቼ\""};
+  auto filename = gtestCurrentTestName();
+  absl::Cleanup cleanup{[filename]() { ad_utility::deleteFile(filename); }};
+  vocabulary.createFromSet(words, filename);
+  RdfsVocabulary::PrefixRanges expectedRanges{
+      {std::pair{VocabIndex::make(1u), VocabIndex::make(4u)}}};
+  EXPECT_EQ(vocabulary.prefixRanges("\"ቻ"), expectedRanges);
+}
+
+// Test the same for the `TextVocabulary`, and that a prefix with an empty
+// sort key matches all words.
+TEST(VocabularyTest, getIdRangeForFullTextPrefixSortKeyEndsWithMaxByte) {
+  TextVocabulary v;
+  v.setLocale("en", "US", true);
+  ad_utility::HashSet<string> words{"abc", "ቻ", "ቻይና", "ቻድ", "ቼ"};
+  auto filename = gtestCurrentTestName();
+  absl::Cleanup cleanup{[filename]() { ad_utility::deleteFile(filename); }};
+  v.createFromSet(words, filename);
+  auto range = v.getIdRangeForFullTextPrefix("ቻ*");
+  ASSERT_TRUE(range.has_value());
+  EXPECT_EQ(range.value().first().get(), 1u);
+  EXPECT_EQ(range.value().last().get(), 3u);
+  // The sort key of "-" is empty, because punctuation is ignored.
+  range = v.getIdRangeForFullTextPrefix("-*");
+  ASSERT_TRUE(range.has_value());
+  EXPECT_EQ(range.value().first().get(), 0u);
+  EXPECT_EQ(range.value().last().get(), 4u);
 }
 
 // _____________________________________________________________________________

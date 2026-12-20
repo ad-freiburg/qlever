@@ -15,19 +15,24 @@
 #include "../util/IdTableHelpers.h"
 #include "../util/IdTestHelpers.h"
 #include "../util/IndexTestHelpers.h"
+#include "../util/LocalVocabEntryTestHelpers.h"
+#include "../util/LocalVocabTestHelpers.h"
 #include "../util/OperationTestHelpers.h"
 #include "../util/TripleComponentTestHelpers.h"
 #include "./LazyJoinTestHelpers.h"
 #include "./ValuesForTesting.h"
-#include "engine/Bind.h"
 #include "engine/CallFixedSize.h"
-#include "engine/IndexScan.h"
 #include "engine/JoinHelpers.h"
-#include "engine/NeutralOptional.h"
-#include "engine/OptionalJoin.h"
 #include "engine/QueryExecutionTree.h"
 #include "engine/idTable/IdTable.h"
+#include "engine/operation/Bind.h"
+#include "engine/operation/IndexScan.h"
+#include "engine/operation/NeutralOptional.h"
+#include "engine/operation/OptionalJoin.h"
 #include "index/TripleComponentConversions.h"
+#include "util/joinAlgorithms/IndexNestedLoopJoin.h"
+
+using ad_utility::testing::makeLocalVocab;
 
 using ad_utility::testing::makeAllocator;
 using namespace ad_utility::testing;
@@ -36,48 +41,43 @@ auto V = VocabId;
 constexpr auto U = Id::makeUndefined();
 using JoinColumns = std::vector<std::array<ColumnIndex, 2>>;
 
+// Join `inputA` and `inputB` on the `jcls` and check that the result is the
+// `expectedResult`, once with lazy and once with fully materialized inputs.
+// With a single join column, only the latter reach `optionalJoin` (and with it
+// the galloping join).
 void testOptionalJoin(const IdTable& inputA, const IdTable& inputB,
                       JoinColumns jcls, const IdTable& expectedResult) {
   auto* qec = ad_utility::testing::getQec();
-  {
-    IdTable result{inputA.numColumns() + inputB.numColumns() - jcls.size(),
-                   makeAllocator()};
-    // Join a and b on the column pairs 1,2 and 2,1 (entries from columns 1 of
-    // a have to equal those of column 2 of b and vice versa).
-    OptionalJoin{qec, idTableToExecutionTree(qec, inputA),
-                 idTableToExecutionTree(qec, inputB)}
-        .optionalJoin(inputA.asStaticView<0>(), inputB.asStaticView<0>(), jcls,
-                      &result);
-    ASSERT_EQ(expectedResult, result);
+  std::vector<std::optional<Variable>> varsLeft;
+  for (size_t i = 0; i < inputA.numColumns(); ++i) {
+    varsLeft.emplace_back(absl::StrCat("?left_", i));
   }
-
-  {
-    std::vector<std::optional<Variable>> varsLeft;
-    for (size_t i = 0; i < inputA.numColumns(); ++i) {
-      varsLeft.emplace_back(absl::StrCat("?left_", i));
-    }
-    std::vector<std::optional<Variable>> varsRight;
-    for (size_t i = 0; i < inputB.numColumns(); ++i) {
-      varsRight.emplace_back(absl::StrCat("?right_", i));
-    }
-    std::vector<ColumnIndex> leftSorted;
-    std::vector<ColumnIndex> rightSorted;
-    size_t idx = 0;
-    for (auto [left, right] : jcls) {
-      varsLeft.at(left) = Variable(absl::StrCat("?joinColumn_", idx));
-      varsRight.at(right) = Variable(absl::StrCat("?joinColumn_", idx));
-      leftSorted.push_back(left);
-      rightSorted.push_back(right);
-      ++idx;
-    }
+  std::vector<std::optional<Variable>> varsRight;
+  for (size_t i = 0; i < inputB.numColumns(); ++i) {
+    varsRight.emplace_back(absl::StrCat("?right_", i));
+  }
+  std::vector<ColumnIndex> leftSorted;
+  std::vector<ColumnIndex> rightSorted;
+  size_t idx = 0;
+  for (auto [left, right] : jcls) {
+    varsLeft.at(left) = Variable(absl::StrCat("?joinColumn_", idx));
+    varsRight.at(right) = Variable(absl::StrCat("?joinColumn_", idx));
+    leftSorted.push_back(left);
+    rightSorted.push_back(right);
+    ++idx;
+  }
+  for (bool forceFullyMaterialized : {false, true}) {
     auto left = ad_utility::makeExecutionTree<ValuesForTesting>(
-        qec, inputA.clone(), varsLeft, false, std::move(leftSorted));
+        qec, inputA.clone(), varsLeft, false, leftSorted, makeLocalVocab(),
+        std::nullopt, forceFullyMaterialized);
     auto right = ad_utility::makeExecutionTree<ValuesForTesting>(
-        qec, inputB.clone(), varsRight, false, std::move(rightSorted));
+        qec, inputB.clone(), varsRight, false, rightSorted, makeLocalVocab(),
+        std::nullopt, forceFullyMaterialized);
     OptionalJoin opt{qec, left, right};
 
     auto result = opt.computeResultOnlyForTesting();
-    ASSERT_EQ(result.idTableView(), expectedResult);
+    ASSERT_EQ(result.idTableView(), expectedResult)
+        << "forceFullyMaterialized: " << forceFullyMaterialized;
   }
 }
 
@@ -409,17 +409,54 @@ TEST(OptionalJoin, gallopingJoin) {
   }
 }
 
+// Test that a join column which might contain UNDEF, but doesn't, is joined
+// correctly when there is UNDEF in the join column of the other input.
+//
+// NOTE: The `OptionalJoin` then can't choose the implementation from the
+// variables of its inputs, but only from the data, see
+// `computeImplementationFromIdTables`, which here chooses the
+// `specialOptionalJoin` for UNDEF only in the last join column of the left.
+TEST(OptionalJoin, joinColumnThatMightContainUndefButDoesNot) {
+  using Vars = std::vector<std::optional<Variable>>;
+  auto* qec = ad_utility::testing::getQec();
+  // UNDEF in the only join column `?x`. The input is fully materialized,
+  // because otherwise the lazy join is used.
+  auto left = ad_utility::makeExecutionTree<ValuesForTesting>(
+      qec, makeIdTableFromVector({{U}, {20}}), Vars{Variable{"?x"}}, false,
+      std::vector<ColumnIndex>{0}, makeLocalVocab(), std::nullopt, true);
+  // `?x` comes from the right of an inner `OptionalJoin`, so it might contain
+  // UNDEF, but each left row of that join has a match.
+  auto right = ad_utility::makeExecutionTree<OptionalJoin>(
+      qec,
+      ad_utility::makeExecutionTree<ValuesForTesting>(
+          qec, makeIdTableFromVector({{1}, {2}}), Vars{Variable{"?a"}}, false,
+          std::vector<ColumnIndex>{0}),
+      ad_utility::makeExecutionTree<ValuesForTesting>(
+          qec, makeIdTableFromVector({{1, 10}, {2, 20}}),
+          Vars{Variable{"?a"}, Variable{"?x"}}, false,
+          std::vector<ColumnIndex>{0}));
+  OptionalJoin optionalJoin{qec, left, right};
+  ASSERT_EQ(right->getVariableColumns().at(Variable{"?x"}).mightContainUndef_,
+            ColumnIndexAndTypeInfo::PossiblyUndefined);
+
+  // The UNDEF matches both rows of the right, the `20` only the second one.
+  // The columns are `?x ?a`.
+  auto expected = makeIdTableFromVector({{10, 1}, {20, 2}, {20, 2}});
+  auto result = optionalJoin.computeResultOnlyForTesting();
+  EXPECT_EQ(result.idTableView(), expected);
+}
+
 // _____________________________________________________________________________
 TEST(OptionalJoin, computeOptionalJoinIndexNestedLoopJoinOptimization) {
   auto* qec = ad_utility::testing::getQec();
-  LocalVocabEntry entryA = LocalVocabEntry::fromStringRepresentation(
+  LocalVocabEntry entryA = localVocabEntryFromStringRepresentation(
       "\"a\"", qec->getLocalVocabContext());
-  LocalVocabEntry entryB = LocalVocabEntry::fromStringRepresentation(
+  LocalVocabEntry entryB = localVocabEntryFromStringRepresentation(
       "\"b\"", qec->getLocalVocabContext());
 
-  LocalVocab leftVocab;
+  LocalVocab leftVocab = makeLocalVocab();
   leftVocab.getIndexAndAddIfNotContained(entryA);
-  LocalVocab rightVocab;
+  LocalVocab rightVocab = makeLocalVocab();
   rightVocab.getIndexAndAddIfNotContained(entryB);
 
   // From this table columns 1 and 2 will be used for the join.
@@ -474,14 +511,14 @@ TEST(OptionalJoin, computeOptionalJoinIndexNestedLoopJoinOptimization) {
 // _____________________________________________________________________________
 TEST(OptionalJoin, computeLazyOptionalJoinIndexNestedLoopJoinOptimization) {
   auto* qec = ad_utility::testing::getQec();
-  LocalVocabEntry entryA = LocalVocabEntry::fromStringRepresentation(
+  LocalVocabEntry entryA = localVocabEntryFromStringRepresentation(
       "\"a\"", qec->getLocalVocabContext());
-  LocalVocabEntry entryB = LocalVocabEntry::fromStringRepresentation(
+  LocalVocabEntry entryB = localVocabEntryFromStringRepresentation(
       "\"b\"", qec->getLocalVocabContext());
 
-  LocalVocab leftVocab;
+  LocalVocab leftVocab = makeLocalVocab();
   leftVocab.getIndexAndAddIfNotContained(entryA);
-  LocalVocab rightVocab;
+  LocalVocab rightVocab = makeLocalVocab();
   rightVocab.getIndexAndAddIfNotContained(entryB);
 
   // From this table columns 1 and 2 will be used for the join.
@@ -581,7 +618,7 @@ TEST(OptionalJoin, limitAndOffsetArePushedDownToLeftChild) {
   {
     // The left child only has to supply `limit + offset` rows.
     auto optionalJoin = makeOptionalJoin();
-    optionalJoin.applyLimitOffset({2, 3});
+    optionalJoin.applyLimitOffset({2, 3}, false);
     expectChildLimits(optionalJoin, 5);
   }
   {
@@ -590,23 +627,64 @@ TEST(OptionalJoin, limitAndOffsetArePushedDownToLeftChild) {
     // child too much. Here the result consists of the rows 5 and 6, so the
     // left child still has to supply 7 rows.
     auto optionalJoin = makeOptionalJoin();
-    optionalJoin.applyLimitOffset({10, 5});
+    optionalJoin.applyLimitOffset({10, 5}, false);
     expectChildLimits(optionalJoin, 15);
-    optionalJoin.applyLimitOffset({2, 0});
+    optionalJoin.applyLimitOffset({2, 0}, false);
     expectChildLimits(optionalJoin, 7);
   }
   {
     // Adding up the limit and the offset must not overflow.
     auto optionalJoin = makeOptionalJoin();
-    optionalJoin.applyLimitOffset({std::numeric_limits<uint64_t>::max(), 1});
+    optionalJoin.applyLimitOffset({std::numeric_limits<uint64_t>::max(), 1},
+                                  false);
     expectChildLimits(optionalJoin, std::nullopt);
   }
   {
     // Without a limit there is no bound that could be pushed down.
     auto optionalJoin = makeOptionalJoin();
-    optionalJoin.applyLimitOffset({std::nullopt, 8});
+    optionalJoin.applyLimitOffset({std::nullopt, 8}, false);
     expectChildLimits(optionalJoin, std::nullopt);
   }
+}
+
+// Test that the runtime information of a lazy `OptionalJoin` with a `LIMIT`
+// counts only the rows after the `LIMIT`, has no `LIMIT` row as its parent, and
+// does not count its rows for its left child.
+//
+// NOTE: `OptionalJoin` pushes a `LIMIT` down to its left child, but still
+// applies it to its own result (`LimitOffsetHandling::PARTIAL`).
+TEST(OptionalJoin, lazyResultWithLimitCountsRowsAfterLimit) {
+  using Vars = std::vector<std::optional<Variable>>;
+  auto qec = ad_utility::testing::getQec();
+  auto makeLazyChild = [qec](IdTable table, Vars variables) {
+    std::vector<IdTable> tables;
+    tables.push_back(std::move(table));
+    return ad_utility::makeExecutionTree<ValuesForTesting>(
+        qec, std::move(tables), std::move(variables), false,
+        std::vector<ColumnIndex>{0});
+  };
+  // The runtime information of a lazy result is only updated if the operation
+  // is owned by a `shared_ptr`.
+  auto optionalJoin = std::make_shared<OptionalJoin>(
+      qec, makeLazyChild(makeIdTableFromVector({{1}, {2}}), {Variable{"?x"}}),
+      makeLazyChild(makeIdTableFromVector({{1, 10}, {1, 20}}),
+                    {Variable{"?x"}, Variable{"?y"}}));
+  optionalJoin->applyLimitOffset({1}, false);
+
+  auto result =
+      optionalJoin->getResult(true, ComputationMode::LAZY_IF_SUPPORTED);
+  ASSERT_FALSE(result->isFullyMaterialized());
+  // The left child yields one row because of the pushed-down `LIMIT`, which
+  // has two partners, so the `OptionalJoin` has two rows before its own
+  // `LIMIT` and one after it.
+  EXPECT_EQ(aggregateTables(result->idTables(), 2).first,
+            makeIdTableFromVector({{1, 10}}));
+
+  const auto& rti = optionalJoin->runtimeInfo();
+  EXPECT_EQ(rti.descriptor_, optionalJoin->getDescriptor());
+  EXPECT_EQ(rti.numRows_, 1);
+  ASSERT_EQ(rti.children_.size(), 2);
+  EXPECT_EQ(rti.children_.at(0)->numRows_, 1);
 }
 
 // _____________________________________________________________________________
@@ -627,6 +705,35 @@ TEST(OptionalJoin, lazyOptionalJoin) {
   std::vector<IdTable> rightTables;
   rightTables.push_back(makeIdTableFromVector({{V(2), V(22)}}));
   rightTables.push_back(makeIdTableFromVector({{3, 23}}));
+
+  testLazyOptionalJoin(std::move(leftTables), std::move(rightTables),
+                       std::move(expected));
+}
+
+// Test that a left row is not added a second time with UNDEF when its matches
+// end inside the last of the `FETCH_BLOCKS` (3) right blocks fetched at once
+// and the right input continues beyond that block.
+TEST(OptionalJoin, lazyOptionalJoinMatchesEndInThirdFetchedBlock) {
+  // The number of fetched blocks is based on this constant in the code.
+  static_assert(ad_utility::detail::FETCH_BLOCKS == 3);
+  // One left row and the right blocks [1] [1] [1] [1, 2] [3]. The join reads
+  // the first right block and then fetches three more, so the rows with 1 end
+  // in the last fetched block without the join knowing it, and the next fetch
+  // finds no more rows with 1. Without the block [3], all blocks are read at
+  // once.
+  std::vector<IdTable> leftTables;
+  leftTables.push_back(makeIdTableFromVector({{1, 11}}));
+  std::vector<IdTable> rightTables;
+  rightTables.push_back(makeIdTableFromVector({{1, 21}}));
+  rightTables.push_back(makeIdTableFromVector({{1, 22}}));
+  rightTables.push_back(makeIdTableFromVector({{1, 23}}));
+  rightTables.push_back(makeIdTableFromVector({{1, 24}, {2, 25}}));
+  rightTables.push_back(makeIdTableFromVector({{3, 26}}));
+
+  // The left row is joined with its four matches and nothing else.
+  std::vector<IdTable> expected;
+  expected.push_back(makeIdTableFromVector(
+      {{1, 11, 21}, {1, 11, 22}, {1, 11, 23}, {1, 11, 24}}));
 
   testLazyOptionalJoin(std::move(leftTables), std::move(rightTables),
                        std::move(expected));
@@ -708,7 +815,8 @@ TEST(OptionalJoin, lazyOptionalJoinWithOneMaterializedTable) {
         qec,
         makeIdTableFromVector({{U, V(10)}, {V(1), V(11)}, {2, 12}, {3, 13}}),
         std::vector<std::optional<Variable>>{Variable{"?x"}, Variable{"?y"}},
-        false, std::vector<ColumnIndex>{0}, LocalVocab{}, std::nullopt, true);
+        false, std::vector<ColumnIndex>{0}, makeLocalVocab(), std::nullopt,
+        true);
     auto right = ad_utility::makeExecutionTree<ValuesForTesting>(
         qec, std::move(rightTables),
         std::vector<std::optional<Variable>>{Variable{"?x"}, Variable{"?z"}},
@@ -742,7 +850,8 @@ TEST(OptionalJoin, lazyOptionalJoinWithOneMaterializedTable) {
     auto right = ad_utility::makeExecutionTree<ValuesForTesting>(
         qec, makeIdTableFromVector({{U, V(20)}, {V(2), V(22)}}),
         std::vector<std::optional<Variable>>{Variable{"?x"}, Variable{"?z"}},
-        false, std::vector<ColumnIndex>{0}, LocalVocab{}, std::nullopt, true);
+        false, std::vector<ColumnIndex>{0}, makeLocalVocab(), std::nullopt,
+        true);
     OptionalJoin opt{qec, left, right};
 
     qec->getQueryTreeCache().clearAll();
@@ -783,7 +892,7 @@ TEST(OptionalJoin, lazyOptionalJoinExceedingChunkSize) {
 }
 
 // _____________________________________________________________________________
-TEST(OptionalJoin, columnOriginatesFromGraphOrUndef) {
+TEST(OptionalJoin, columnContainsOnlyKnowledgeGraphNodes) {
   using ad_utility::triple_component::Iri;
   auto* qec = getQec();
   auto values1 = ad_utility::makeExecutionTree<ValuesForTesting>(
@@ -813,27 +922,31 @@ TEST(OptionalJoin, columnOriginatesFromGraphOrUndef) {
         auto trace = generateLocationTrace(location);
 
         OptionalJoin optional{qec, std::move(left), std::move(right)};
-        EXPECT_EQ(optional.columnOriginatesFromGraphOrUndef(Variable{"?a"}), a);
-        EXPECT_EQ(optional.columnOriginatesFromGraphOrUndef(Variable{"?b"}), b);
-        EXPECT_EQ(optional.columnOriginatesFromGraphOrUndef(Variable{"?c"}), c);
-        EXPECT_THROW(
-            optional.columnOriginatesFromGraphOrUndef(Variable{"?notExisting"}),
-            ad_utility::Exception);
+        EXPECT_EQ(
+            optional.columnContainsOnlyKnowledgeGraphNodes(Variable{"?a"}), a);
+        EXPECT_EQ(
+            optional.columnContainsOnlyKnowledgeGraphNodes(Variable{"?b"}), b);
+        EXPECT_EQ(
+            optional.columnContainsOnlyKnowledgeGraphNodes(Variable{"?c"}), c);
+        EXPECT_THROW(optional.columnContainsOnlyKnowledgeGraphNodes(
+                         Variable{"?notExisting"}),
+                     ad_utility::Exception);
       };
 
   OptionalJoin optional{qec, values1, values1};
-  EXPECT_FALSE(optional.columnOriginatesFromGraphOrUndef(Variable{"?a"}));
-  EXPECT_FALSE(optional.columnOriginatesFromGraphOrUndef(Variable{"?b"}));
+  EXPECT_FALSE(optional.columnContainsOnlyKnowledgeGraphNodes(Variable{"?a"}));
+  EXPECT_FALSE(optional.columnContainsOnlyKnowledgeGraphNodes(Variable{"?b"}));
   EXPECT_THROW(
-      optional.columnOriginatesFromGraphOrUndef(Variable{"?notExisting"}),
+      optional.columnContainsOnlyKnowledgeGraphNodes(Variable{"?notExisting"}),
       ad_utility::Exception);
 
   testWithTrees(values1, values2, false, false, false);
   testWithTrees(index1, values1, true, false, true);
-  testWithTrees(values1, index1, false, false, true);
-  testWithTrees(index1, index2, true, true, true);
-  testWithTrees(index3, index2, true, true, true);
-  testWithTrees(index3, values1, false, false, true);
+  // Variables that only occur on the right side might be UNDEF.
+  testWithTrees(values1, index1, false, false, false);
+  testWithTrees(index1, index2, true, false, true);
+  testWithTrees(index3, index2, false, false, false);
+  testWithTrees(index3, values1, false, false, false);
 }
 
 // _____________________________________________________________________________
@@ -850,7 +963,7 @@ TEST(OptionalJoin, limitOffsetIsPropagated) {
         qec, inputTable.clone(), vars);
 
     OptionalJoin optionalJoin{qec, subtree1, subtree2};
-    optionalJoin.applyLimitOffset({2, 1});
+    optionalJoin.applyLimitOffset({2, 1}, false);
 
     EXPECT_EQ(
         optionalJoin.getChildren().at(0)->getRootOperation()->getLimitOffset(),
@@ -875,7 +988,7 @@ TEST(OptionalJoin, limitOffsetIsPropagated) {
         qec, inputTable.clone(), vars);
 
     OptionalJoin optionalJoin{qec, subtree1, subtree2};
-    optionalJoin.applyLimitOffset({std::nullopt, 1337});
+    optionalJoin.applyLimitOffset({std::nullopt, 1337}, false);
 
     EXPECT_TRUE(optionalJoin.getChildren()
                     .at(0)
@@ -902,7 +1015,8 @@ TEST(OptionalJoin, limitOffsetIsPropagated) {
         qec, std::move(inputTable), vars);
 
     OptionalJoin optionalJoin{qec, subtree1, subtree2};
-    optionalJoin.applyLimitOffset({1, std::numeric_limits<uint64_t>::max()});
+    optionalJoin.applyLimitOffset({1, std::numeric_limits<uint64_t>::max()},
+                                  false);
 
     EXPECT_TRUE(optionalJoin.getChildren()
                     .at(0)
@@ -1189,18 +1303,18 @@ TEST_P(OptionalJoinWithIndexScan, twoColumnsLocalVocabPropagation) {
   std::vector<Result::IdTableVocabPair> tAndV;
 
   auto i = [&qec2](int i) {
-    return LocalVocabEntry{iri(absl::StrCat("<local-payload-", i, ">")),
-                           qec2->getLocalVocabContext()};
+    return localVocabEntry(iri(absl::StrCat("<local-payload-", i, ">")),
+                           qec2->getLocalVocabContext());
   };
-  LocalVocab v;
+  LocalVocab v = makeLocalVocab();
   auto l1 = Id::makeFromLocalVocabIndex(v.getIndexAndAddIfNotContained(i(1)));
   tAndV.emplace_back(makeIdTableFromVector({{s1, U, l1}}), std::move(v));
 
-  LocalVocab v2;
+  LocalVocab v2 = makeLocalVocab();
   auto l2 = Id::makeFromLocalVocabIndex(v2.getIndexAndAddIfNotContained(i(2)));
   tAndV.emplace_back(makeIdTableFromVector({{s1, U, l2}}), std::move(v2));
 
-  LocalVocab v3;
+  LocalVocab v3 = makeLocalVocab();
   auto l3 = Id::makeFromLocalVocabIndex(v3.getIndexAndAddIfNotContained(i(3)));
   tAndV.emplace_back(makeIdTableFromVector({{s1, o2, l3}}), std::move(v3));
 
@@ -1318,7 +1432,7 @@ TEST(OptionalJoin, rightIsScanWithoutVariables) {
       auto left = ad_utility::makeExecutionTree<ValuesForTesting>(
           qec, leftTable.clone(),
           std::vector<std::optional<Variable>>{Variable{"?g"}}, false,
-          std::vector<ColumnIndex>{0}, LocalVocab{}, std::nullopt,
+          std::vector<ColumnIndex>{0}, makeLocalVocab(), std::nullopt,
           materializeLeft);
       // `GRAPH ?g { <a> <b> <c> }`
       auto right = ad_utility::makeExecutionTree<IndexScan>(
@@ -1373,10 +1487,34 @@ std::shared_ptr<QueryExecutionTree> makeOptionalJoinThatIsResortedOnLimit(
       qec, std::move(left), std::move(right));
   // Without a limit the left input is the larger one, so the sort order is
   // preserved.
-  EXPECT_TRUE(result->getRootOperation()->isSortedBy({0}));
+  EXPECT_TRUE(
+      result->getRootOperation()->isSortedBy(std::vector<ColumnIndex>{0}));
   return result;
 }
 }  // namespace
+
+// Test that an `OptionalJoin` that drops its join columns is not sorted by any
+// column, while one that keeps them is sorted by the join column.
+TEST(OptionalJoin, resultSortedOnDependsOnKeepJoinColumns) {
+  // Two inputs that share the variable `?a` in their first column and are
+  // sorted by it.
+  using Vars = std::vector<std::optional<Variable>>;
+  auto* qec = ad_utility::testing::getQec();
+  auto makeInput = [&](const Variable& otherVariable) {
+    return ad_utility::makeExecutionTree<ValuesForTesting>(
+        qec, makeIdTableFromVector({{0, 1}, {1, 2}}),
+        Vars{Variable{"?a"}, otherVariable}, false,
+        std::vector<ColumnIndex>{0});
+  };
+  auto left = makeInput(Variable{"?b"});
+  auto right = makeInput(Variable{"?c"});
+
+  // The join on `?a` is sorted by `?a` only if the join column is kept.
+  OptionalJoin keepJoinColumns{qec, left, right};
+  EXPECT_THAT(keepJoinColumns.resultSortedOn(), ::testing::ElementsAre(0));
+  OptionalJoin dropJoinColumns{qec, left, right, false};
+  EXPECT_THAT(dropJoinColumns.resultSortedOn(), ::testing::IsEmpty());
+}
 
 // _____________________________________________________________________________
 // Pushing a `LIMIT` into the left input can change the algorithm and with it
@@ -1407,10 +1545,10 @@ TEST(OptionalJoin, limitPushdownRestoresSortOrderOfLeftInput) {
   OptionalJoin optionalJoin{qec, std::move(left), std::move(right)};
   // The limit is small enough to make the left input of the inner
   // `OptionalJoin` smaller than its right input.
-  optionalJoin.applyLimitOffset({3});
+  optionalJoin.applyLimitOffset({3}, false);
 
-  EXPECT_TRUE(
-      optionalJoin.getChildren().at(0)->getRootOperation()->isSortedBy({0}));
+  EXPECT_TRUE(optionalJoin.getChildren().at(0)->getRootOperation()->isSortedBy(
+      std::vector<ColumnIndex>{0}));
 
   qec->getQueryTreeCache().clearAll();
   // Required because the children apply their `LIMIT` externally, which updates
@@ -1462,10 +1600,10 @@ TEST(OptionalJoin, limitPushdownRestoresSortOrderOfLeftInputThroughBind) {
   OptionalJoin optionalJoin{qec, std::move(left), std::move(right)};
   // The limit is small enough to make the left input of the inner
   // `OptionalJoin` smaller than its right input.
-  optionalJoin.applyLimitOffset({3});
+  optionalJoin.applyLimitOffset({3}, false);
 
-  EXPECT_TRUE(
-      optionalJoin.getChildren().at(0)->getRootOperation()->isSortedBy({0}));
+  EXPECT_TRUE(optionalJoin.getChildren().at(0)->getRootOperation()->isSortedBy(
+      std::vector<ColumnIndex>{0}));
 
   qec->getQueryTreeCache().clearAll();
   // Required because the children apply their `LIMIT` externally, which updates
@@ -1477,5 +1615,91 @@ TEST(OptionalJoin, limitPushdownRestoresSortOrderOfLeftInputThroughBind) {
     for (ConstIdRef id : row) {
       EXPECT_NE(id, Id::makeUndefined());
     }
+  }
+}
+
+// Test that `IndexNestedLoopJoin` requires a cancellation handle.
+TEST(OptionalJoin, indexNestedLoopJoinRequiresCancellationHandle) {
+  auto makeResult = []() {
+    return std::make_shared<const Result>(
+        makeIdTableFromVector({{1}}),
+        qlm::vector<ColumnIndex>(
+            {0}, ad_utility::makeUnlimitedAllocator<ColumnIndex>()),
+        makeLocalVocab());
+  };
+  auto makeJoin = [&makeResult](ad_utility::SharedCancellationHandle handle) {
+    joinAlgorithms::indexNestedLoop::IndexNestedLoopJoin join(
+        {{{0, 0}}, makeAllocator()}, makeResult(), makeResult(),
+        std::move(handle));
+  };
+  EXPECT_NO_THROW(
+      makeJoin(std::make_shared<ad_utility::CancellationHandle<>>()));
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      makeJoin(nullptr),
+      ::testing::HasSubstr("cancellationHandle_ != nullptr"));
+}
+
+// Test that the probe loop of the index nested loop join checks the
+// cancellation handle: with a cancelled handle, `computeLeftExistance` throws
+// instead of finishing the loop.
+TEST(OptionalJoin, indexNestedLoopJoinProbeLoopChecksCancellation) {
+  auto makeResult = []() {
+    return std::make_shared<const Result>(
+        makeIdTableFromVector({{1}, {2}}),
+        qlm::vector<ColumnIndex>(
+            {0}, ad_utility::makeUnlimitedAllocator<ColumnIndex>()),
+        makeLocalVocab());
+  };
+  auto handle = std::make_shared<ad_utility::CancellationHandle<>>();
+  handle->cancel(ad_utility::CancellationState::MANUAL);
+  joinAlgorithms::indexNestedLoop::IndexNestedLoopJoin join(
+      {{{0, 0}}, makeAllocator()}, makeResult(), makeResult(), handle);
+  EXPECT_THROW(join.computeLeftExistance(), ad_utility::CancellationException);
+}
+
+// Test that `makeTreeWithStrippedColumns` keeps only the requested variables
+// and the join variable in the children, and that the new `OptionalJoin` keeps
+// the join column only if the parent requests it.
+TEST(OptionalJoin, makeTreeWithStrippedColumns) {
+  using ::testing::Key;
+  using ::testing::UnorderedElementsAre;
+  auto* qec = getQec();
+  auto makeValues = [qec](std::vector<std::optional<Variable>> variables) {
+    return ad_utility::makeExecutionTree<ValuesForTesting>(
+        qec, makeIdTableFromVector({{1, 10, 100}, {2, 20, 200}}),
+        std::move(variables));
+  };
+  OptionalJoin join{
+      qec, makeValues({Variable{"?x"}, Variable{"?y"}, Variable{"?c"}}),
+      makeValues({Variable{"?x"}, Variable{"?z"}, Variable{"?d"}})};
+  // Return the new `OptionalJoin` for the `requestedVariables`, which has to be
+  // the root of the new tree. The override in `OptionalJoin` is private, so
+  // it is called via `Operation`.
+  auto strip = [&join](std::set<Variable> requestedVariables) {
+    const Operation& operation = join;
+    auto tree =
+        operation.makeTreeWithStrippedColumns(requestedVariables).value();
+    auto newJoin =
+        std::dynamic_pointer_cast<OptionalJoin>(tree->getRootOperation());
+    AD_CONTRACT_CHECK(newJoin != nullptr);
+    return newJoin;
+  };
+
+  // `?x` is not requested, so the join column is not part of the result.
+  {
+    auto newJoin = strip({Variable{"?y"}, Variable{"?z"}});
+    EXPECT_THAT(newJoin->getExternallyVisibleVariableColumns(),
+                UnorderedElementsAre(Key(Variable{"?y"}), Key(Variable{"?z"})));
+    auto newChildren = newJoin->getChildren();
+    EXPECT_THAT(newChildren.at(0)->getVariableColumns(),
+                UnorderedElementsAre(Key(Variable{"?x"}), Key(Variable{"?y"})));
+    EXPECT_THAT(newChildren.at(1)->getVariableColumns(),
+                UnorderedElementsAre(Key(Variable{"?x"}), Key(Variable{"?z"})));
+  }
+  // `?x` is requested, so the join column is part of the result.
+  {
+    auto newJoin = strip({Variable{"?x"}, Variable{"?y"}});
+    EXPECT_THAT(newJoin->getExternallyVisibleVariableColumns(),
+                UnorderedElementsAre(Key(Variable{"?x"}), Key(Variable{"?y"})));
   }
 }

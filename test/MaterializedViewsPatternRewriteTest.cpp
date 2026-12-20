@@ -18,6 +18,7 @@
 #include "engine/MaterializedViews.h"
 #include "engine/MaterializedViewsQueryAnalysis.h"
 #include "libqlever/Qlever.h"
+#include "util/AllocatorTestHelpers.h"
 #include "util/File.h"
 
 namespace {
@@ -25,6 +26,7 @@ namespace {
 using namespace materializedViewsTestHelpers;
 using namespace ad_utility::testing;
 using V = Variable;
+const auto alloc = [] { return makeAllocator(); };
 
 }  // namespace
 
@@ -369,9 +371,9 @@ TEST_F(MaterializedViewsPatternMatchingTest, restrictingModifiersNotRewritten) {
 // _____________________________________________________________________________
 TEST(MaterializedViewsPatternRewriteRejectionTest,
      emptyGraphPatternNotRewritten) {
-  ParsedQuery parsed;
+  ParsedQuery parsed{alloc()};
   parsed._rootGraphPattern._graphPatterns.emplace_back(
-      parsedQuery::BasicGraphPattern{});
+      parsedQuery::BasicGraphPattern{{{}, alloc()}});
 
   auto result =
       materializedViewsQueryAnalysis::getTriplesForPatternRewrite(parsed);
@@ -475,8 +477,8 @@ TEST_F(MaterializedViewsPatternRewriteContextTest,
   // A degenerate chain (`?a <p1> ?b . ?b <p2> ?a`) must be rejected for
   // rewriting (thus planned normally).
   qpExpect(qlv(), "SELECT * { ?x <p1> ?v . ?v <p2> ?x }",
-           h::MultiColumnJoin(h::IndexScanFromStrings("?x", "<p1>", "?v"),
-                              h::IndexScanFromStrings("?v", "<p2>", "?x")));
+           h::Join(h::IndexScanFromStrings("?x", "<p1>", "?v"),
+                   h::IndexScanFromStrings("?v", "<p2>", "?x")));
 
   // The same holds for a degenerate chain where the middle and the end are
   // the same variable.
@@ -513,9 +515,10 @@ TEST_F(MaterializedViewsPatternMatchingTest,
     auto cleanupNumAssignments = setRuntimeParameterForTest<
         &RuntimeParameters::materializedViewPatternMatchNumAssignments_>(1);
     EXPECT_TRUE(match(qpc, query).empty());
-    EXPECT_THAT(logStream.str(),
-                ::testing::HasSubstr(
-                    "materialized-view-pattern-match-num-assignments"));
+    EXPECT_THAT(
+        logStream.str(),
+        ifLogLevelIsCompiledIn<LogLevel::Enum::WARN>(::testing::HasSubstr(
+            "materialized-view-pattern-match-num-assignments")));
   }
   {
     auto cleanupNumAssignments = setRuntimeParameterForTest<
@@ -621,9 +624,10 @@ TEST_F(MaterializedViewsPatternMatchingTest, BookkeepingEdgeCases) {
                     "?s <mp2> ?d }")
                   .size(),
               1u);
-    EXPECT_THAT(logStream.str(),
-                ::testing::HasSubstr(
-                    "materialized-view-pattern-match-num-assignments"));
+    EXPECT_THAT(
+        logStream.str(),
+        ifLogLevelIsCompiledIn<LogLevel::Enum::WARN>(::testing::HasSubstr(
+            "materialized-view-pattern-match-num-assignments")));
   }
 
   // More than 64 triples in the user's query disable pattern-based
@@ -680,7 +684,7 @@ TEST(MaterializedViewsGreedyPlanningTest,
     p._idsOfIncludedNodes = nodes;
     return p;
   };
-  auto nodeIds = [](const std::vector<SubtreePlan>& plans) {
+  auto nodeIds = [](const QueryPlanner::SubtreePlanVec& plans) {
     std::vector<uint64_t> ids;
     for (const auto& p : plans) {
       ids.push_back(p._idsOfIncludedNodes);
@@ -691,7 +695,9 @@ TEST(MaterializedViewsGreedyPlanningTest,
   // C = {4,5}. Larger plans are in later groups.
   constexpr uint64_t a = 0b01110, b = 0b11000, c = 0b110000;
   auto makeAll = [&]() {
-    QueryPlanner::ReplacementPlans all(2);
+    QueryPlanner::ReplacementPlans all{alloc()};
+    all.emplace_back(alloc());
+    all.emplace_back(alloc());
     all[0].push_back(plan(b));
     all[0].push_back(plan(c));
     all[1].push_back(plan(a));
@@ -716,4 +722,20 @@ TEST(MaterializedViewsGreedyPlanningTest,
   ASSERT_EQ(nonGreedy.size(), 2);
   EXPECT_THAT(nodeIds(nonGreedy[0]), ::testing::ElementsAre(b, c));
   EXPECT_THAT(nodeIds(nonGreedy[1]), ::testing::ElementsAre(a));
+
+  // Only the plans that are completely contained in the covered nodes (here:
+  // A) are applicable.
+  all = makeAll();
+  auto [restricted, hasRestricted] =
+      QueryPlanner::findApplicableReplacementPlans(all, a, false);
+  EXPECT_TRUE(hasRestricted);
+  ASSERT_EQ(restricted.size(), 2);
+  EXPECT_THAT(nodeIds(restricted[0]), ::testing::IsEmpty());
+  EXPECT_THAT(nodeIds(restricted[1]), ::testing::ElementsAre(a));
+
+  // No plan is applicable.
+  all = makeAll();
+  auto [none, hasNone] =
+      QueryPlanner::findApplicableReplacementPlans(all, 0b1, false);
+  EXPECT_FALSE(hasNone);
 }
