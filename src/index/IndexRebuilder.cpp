@@ -39,6 +39,7 @@
 #include "index/IndexRebuilderImpl.h"
 #include "index/LocalVocabEntry.h"
 #include "index/Permutation.h"
+#include "index/vocabulary/PolymorphicVocabulary.h"
 #include "util/CancellationHandle.h"
 #include "util/ConcurrencyLimitedExecutor.h"
 #include "util/Exception.h"
@@ -172,32 +173,48 @@ BlankNodeBlocks flattenBlankNodeBlocks(const OwnedBlocks& ownedBlocks) {
 
 // _____________________________________________________________________________
 namespace {
-// Compute by what offset `value` needs to be increased to fit in the new index.
-size_t computeIndexOffset(VocabIndex value,
-                          const InsertionPositions& insertionPositions) {
+// Return the number of `insertionPositions` that are not larger than `value`.
+size_t numInsertionsUpTo(VocabIndex value,
+                         const InsertionPositions& insertionPositions) {
   return ql::ranges::distance(
       insertionPositions.begin(),
       ql::ranges::upper_bound(insertionPositions, value, std::less{}));
+}
+
+// Return the number of `insertionPositions` that belong to another vocabulary
+// than `value`, namely to one of the underlying vocabularies of a split
+// vocabulary that come before the one of `value`. For a vocabulary that is not
+// split, and for the first underlying vocabulary, this is zero.
+//
+// NOTE: Each underlying vocabulary numbers its words on its own, so these
+// insertions must not shift the index of `value`.
+size_t numInsertionsIntoPreviousVocabularies(
+    VocabIndex value, const InsertionPositions& insertionPositions) {
+  uint64_t firstIndexOfVocabulary =
+      value.get() & PolymorphicVocabulary::splitVocabularyMarkerBitMask;
+  if (firstIndexOfVocabulary == 0) [[likely]] {
+    return 0;
+  }
+  return ql::ranges::distance(
+      insertionPositions.begin(),
+      ql::ranges::lower_bound(insertionPositions,
+                              VocabIndex::make(firstIndexOfVocabulary),
+                              std::less{}));
 }
 
 // Apply `offset` to `value` and return the new `Id` resulting from this.
 Id applyOffset(VocabIndex value, size_t offset) {
   return Id::makeFromVocabIndex(VocabIndex::make(value.get() + offset));
 }
-}  // namespace
 
-// _____________________________________________________________________________
-Id remapVocabId(Id original, const InsertionPositions& insertionPositions) {
-  AD_EXPENSIVE_CHECK(
-      original.getDatatype() == Datatype::VocabIndex,
-      "Only ids resembling a vocab index can be remapped with this function.");
-  auto value = original.getVocabIndex();
-  return applyOffset(value, computeIndexOffset(value, insertionPositions));
-}
-
-// _____________________________________________________________________________
-Id remapVocabId(Id original, const InsertionPositions& insertionPositions,
-                size_t& hint) {
+// The implementation of the two overloads of `remapVocabId` with a `hint`.
+// The `numInsertionsBefore` is called with the vocab index of `original` and
+// returns the number of insertions into the underlying vocabularies before
+// its own.
+template <typename F>
+Id remapVocabIdWithHint(Id original,
+                        const InsertionPositions& insertionPositions,
+                        size_t& hint, const F& numInsertionsBefore) {
   AD_EXPENSIVE_CHECK(
       original.getDatatype() == Datatype::VocabIndex,
       "Only ids resembling a vocab index can be remapped with this function.");
@@ -231,10 +248,51 @@ Id remapVocabId(Id original, const InsertionPositions& insertionPositions,
     }
 
     // Fallback and write the hint for the next iteration.
-    hint = computeIndexOffset(value, insertionPositions);
+    hint = numInsertionsUpTo(value, insertionPositions);
   }();
 
-  return applyOffset(value, hint);
+  return applyOffset(value, hint - numInsertionsBefore(value));
+}
+}  // namespace
+
+// _____________________________________________________________________________
+NumInsertionsIntoPreviousVocabularies::NumInsertionsIntoPreviousVocabularies(
+    const InsertionPositions& insertionPositions) {
+  for (size_t i = 0; i < numInsertions_.size(); ++i) {
+    numInsertions_[i] = numInsertionsIntoPreviousVocabularies(
+        VocabIndex::make(
+            i << PolymorphicVocabulary::splitVocabularyMarkerShift),
+        insertionPositions);
+  }
+}
+
+// _____________________________________________________________________________
+Id remapVocabId(Id original, const InsertionPositions& insertionPositions) {
+  AD_EXPENSIVE_CHECK(
+      original.getDatatype() == Datatype::VocabIndex,
+      "Only ids resembling a vocab index can be remapped with this function.");
+  auto value = original.getVocabIndex();
+  return applyOffset(value, numInsertionsUpTo(value, insertionPositions) -
+                                numInsertionsIntoPreviousVocabularies(
+                                    value, insertionPositions));
+}
+
+// _____________________________________________________________________________
+Id remapVocabId(Id original, const InsertionPositions& insertionPositions,
+                size_t& hint) {
+  return remapVocabIdWithHint(original, insertionPositions, hint,
+                              [&insertionPositions](VocabIndex value) {
+                                return numInsertionsIntoPreviousVocabularies(
+                                    value, insertionPositions);
+                              });
+}
+
+// _____________________________________________________________________________
+Id remapVocabId(
+    Id original, const InsertionPositions& insertionPositions, size_t& hint,
+    const NumInsertionsIntoPreviousVocabularies& numInsertionsBefore) {
+  return remapVocabIdWithHint(original, insertionPositions, hint,
+                              numInsertionsBefore);
 }
 
 // _____________________________________________________________________________
@@ -288,8 +346,9 @@ RemappingContext::readIndexAndRemap(
       *locatedTriplesSharedState_, executor_);
 
   auto remapId = [this, lastId = Id::makeUndefined(),
-                  mappedId = Id::makeUndefined(),
-                  vocabHint = size_t{0}](IdRef id) mutable {
+                  mappedId = Id::makeUndefined(), vocabHint = size_t{0},
+                  numInsertionsBefore = NumInsertionsIntoPreviousVocabularies{
+                      insertionPositions_}](IdRef id) mutable {
     if (lastId.getBits() == id.getBits()) {
       id = mappedId;
       return;
@@ -298,7 +357,8 @@ RemappingContext::readIndexAndRemap(
     using enum Datatype;
     auto datatype = id.getDatatype();
     if (datatype == VocabIndex) [[likely]] {
-      id = remapVocabId(id, insertionPositions_, vocabHint);
+      id =
+          remapVocabId(id, insertionPositions_, vocabHint, numInsertionsBefore);
     } else if (datatype == LocalVocabIndex) {
       id = localVocabMapping_.at(id.getBits());
     } else if (datatype == BlankNodeIndex) {
@@ -383,7 +443,7 @@ boost::asio::awaitable<std::invoke_result_t<Func>> asCoroutine(Func func) {
 std::pair<size_t, ad_utility::InputRangeTypeErased<IdTableStatic<0>>>
 RemappingContext::readPermutationWithProgress(
     const Permutation& permutation,
-    const std::function<void(size_t)>& progress) const {
+    absl::FunctionRef<void(size_t)> progress) const {
   auto blockMetadataRanges = permutation.getAugmentedMetadataForPermutation(
       *locatedTriplesSharedState_);
   auto [numColumns, additionalColumns] =
@@ -403,11 +463,14 @@ RemappingContext::readPermutationWithProgress(
 boost::asio::awaitable<void> createPermutationWriterTask(
     IndexImpl& newIndex, const Permutation& permutationA,
     const Permutation& permutationB, bool isInternal,
-    const RemappingContext& context, std::function<void(size_t)> progress) {
+    const RemappingContext& context,
+    absl::AnyInvocable<void(size_t) const> progress) {
   namespace net = boost::asio;
   using namespace net::experimental::awaitable_operators;
+  // NOTE: The tasks refer to `progress`, which lives in the frame of this
+  // coroutine, and are completed before this coroutine finishes.
   auto makeTaskForPermutation = [&](const Permutation& permutation) {
-    return [&newIndex, &permutation, isInternal, &context, progress]() {
+    return [&newIndex, &permutation, isInternal, &context, &progress]() {
       auto [numColumns, countingStream] =
           context.readPermutationWithProgress(permutation, progress);
       return newIndex.createPermutationWithoutMetadata(
@@ -435,6 +498,21 @@ boost::asio::awaitable<void> createPermutationWriterTask(
   };
   co_await (asCoroutine(makeFinalizerTasks(metaA, permutationA)) &&
             asCoroutine(makeFinalizerTasks(metaB, permutationB)));
+}
+
+// _____________________________________________________________________________
+boost::asio::awaitable<void> createSinglePermutationWriterTask(
+    IndexImpl& newIndex, const Permutation& permutation,
+    const RemappingContext& context,
+    absl::AnyInvocable<void(size_t) const> progress) {
+  auto task = [&newIndex, &permutation, &context,
+               progress = std::move(progress)]() {
+    auto [numColumns, countingStream] =
+        context.readPermutationWithProgress(permutation, progress);
+    newIndex.createPermutationWithoutTwin(numColumns, std::move(countingStream),
+                                          permutation, context.executor_);
+  };
+  co_await asCoroutine(std::move(task));
 }
 }  // namespace qlever::indexRebuilder
 
@@ -523,10 +601,11 @@ indexRebuilder::IndexRebuildMapping materializeToIndex(
   // enough for a progress bar.
   // The number of normal (non-internal) permutations; there are always two
   // internal permutations (PSO and POS) in addition.
-  size_t numNormalPermutations = index.hasAllPermutations() ? 6 : 2;
-  // The statistics scan one permutation per normal pair, plus the internal
-  // PSO permutation.
-  size_t numStatsScans = numNormalPermutations / 2;
+  const auto loadedPermutations = index.loadedPermutations();
+  size_t numNormalPermutations = loadedPermutations.size();
+  // The statistics scan one normal permutation per distinct first column of the
+  // loaded permutations, plus the internal PSO permutation.
+  size_t numStatsScans = index.numDistinctFirstColumnsOfLoadedPermutations();
   REBUILD_LOG_INFO << "Recomputing statistics (from " << numStatsScans + 1
                    << " permutations, " << numStatsScans
                    << " normal and 1 internal) ..." << std::endl;
@@ -539,6 +618,10 @@ indexRebuilder::IndexRebuildMapping materializeToIndex(
                                             progressCallbackFor(statsProgress));
   REBUILD_LOG_INFO << statsProgress.getFinalProgressString() << std::flush;
   newStats[DATE_OF_INDEX_BUILD_KEY] = dateOfIndexBuild;
+  // The new index has exactly the permutations that are loaded (which may be
+  // fewer than the old index has, see `IndexImpl::permutationsToBuildOrLoad`).
+  IndexImpl::writePermutationsToJson(newStats,
+                                     ::ranges::to_vector(loadedPermutations));
 
   // Set newer lower bound for dynamic blank node indices.
   auto minBlankNodeIndex = index.getBlankNodeManager()->minIndex_;
@@ -565,9 +648,18 @@ indexRebuilder::IndexRebuildMapping materializeToIndex(
   auto permutationsProgressCallback = progressCallbackFor(permutationsProgress);
 
   auto patternThreads = static_cast<size_t>(index.usePatterns());
-  // The permutations are written as pairs (PSO+POS, SPO+SOP, OPS+OSP, and the
-  // internal PSO+POS), each pair using two threads (one per permutation).
-  size_t numberOfPairs = (numNormalPermutations + 2) / 2;
+  // The loaded permutations are written as pairs of twins (PSO+POS, SPO+SOP,
+  // OPS+OSP, and the internal PSO+POS), each pair using two threads (one per
+  // permutation). A permutation whose twin is not loaded is written on its own
+  // (see `createSinglePermutationWriterTask`), using one thread. So there is
+  // one thread per written permutation.
+  //
+  // TODO<joka921> Currently, `createSinglePermutationWriterTask` also writes
+  // the twin of the permutation to a temporary file (to obtain the
+  // multiplicities of the last column), so it does the work of two
+  // permutations on its one thread. Remove this note once the follow-up writes
+  // a single permutation without its twin.
+  size_t numPermutationThreads = numNormalPermutations + 2;
   // Limit how many pairs run in parallel (see the runtime parameter
   // `rebuild-max-concurrent-permutation-pairs`; 0 means "no limit"). Sizing
   // the thread pool accordingly is all that is needed: with two threads per
@@ -576,8 +668,9 @@ indexRebuilder::IndexRebuildMapping materializeToIndex(
   // concurrent queries and updates.
   size_t maxConcurrentPairs = getRuntimeParameter<
       &RuntimeParameters::rebuildMaxConcurrentPermutationPairs_>();
-  if (maxConcurrentPairs == 0 || maxConcurrentPairs > numberOfPairs) {
-    maxConcurrentPairs = numberOfPairs;
+  if (maxConcurrentPairs != 0) {
+    numPermutationThreads =
+        std::min(numPermutationThreads, 2 * maxConcurrentPairs);
   }
   namespace net = boost::asio;
 
@@ -605,7 +698,7 @@ indexRebuilder::IndexRebuildMapping materializeToIndex(
   // destructor of `threadPool` joins them, and they must still find a live
   // collector.
   ad_utility::ExceptionCollector exceptionCollector;
-  net::thread_pool threadPool{patternThreads + 2 * maxConcurrentPairs};
+  net::thread_pool threadPool{patternThreads + numPermutationThreads};
 
   if (index.usePatterns()) {
     net::post(threadPool, exceptionCollector.wrap([&newIndex, &index,
@@ -618,19 +711,41 @@ indexRebuilder::IndexRebuildMapping materializeToIndex(
     }));
   }
 
-  using enum Permutation::Enum;
-
-  // List of permutation pairs, with the information whether the attached
-  // internal permutation should be used.
+  // The pairs of twins of which both permutations are loaded, with the
+  // information whether the attached internal permutations should be used.
+  // These are written together, the `singlePermutations` (whose twin is not
+  // loaded) one by one (see `createSinglePermutationWriterTask`).
   std::vector<std::pair<std::pair<Permutation::Enum, Permutation::Enum>, bool>>
-      permutationSettings{{{PSO, POS}, false}, {{PSO, POS}, true}};
-
-  if (index.hasAllPermutations()) {
-    permutationSettings.push_back({{SPO, SOP}, false});
-    permutationSettings.push_back({{OPS, OSP}, false});
+      permutationPairs;
+  std::vector<Permutation::Enum> singlePermutations;
+  auto isLoaded = [&loadedPermutations](Permutation::Enum p) {
+    return ad_utility::contains(loadedPermutations, p);
+  };
+  AD_CORRECTNESS_CHECK(Permutation::containsPsoAndPos(loadedPermutations));
+  for (auto [a, b] : Permutation::TWIN_PAIRS) {
+    if (isLoaded(a) && isLoaded(b)) {
+      permutationPairs.push_back({{a, b}, false});
+      // The PSO and POS permutations (which are always loaded) additionally
+      // have internal permutations.
+      if (ad_utility::contains(Permutation::INTERNAL, a)) {
+        AD_CORRECTNESS_CHECK(ad_utility::contains(Permutation::INTERNAL, b));
+        permutationPairs.push_back({{a, b}, true});
+      }
+    } else if (isLoaded(a)) {
+      singlePermutations.push_back(a);
+    } else if (isLoaded(b)) {
+      singlePermutations.push_back(b);
+    }
+  }
+  for (auto permutation : singlePermutations) {
+    net::co_spawn(threadPool,
+                  createSinglePermutationWriterTask(
+                      newIndex, index.getPermutation(permutation),
+                      remappingContext, permutationsProgressCallback),
+                  std::ref(exceptionCollector));
   }
 
-  for (const auto& [permutationEnums, isInternal] : permutationSettings) {
+  for (const auto& [permutationEnums, isInternal] : permutationPairs) {
     auto [a, b] = permutationEnums;
     auto getPermutation =
         [&index, isInternal](Permutation::Enum permEnum) -> const Permutation& {

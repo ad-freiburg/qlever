@@ -181,6 +181,7 @@ add_subdirectory(joinAlgorithms)
 add_subdirectory(libqlever)
 add_subdirectory(parallelBlockMerge)
 add_subdirectory(blockSort)
+add_subdirectory(sampleSort)
 
 # Only register tests whose libraries are built (not the case for Emscripten).
 if (TARGET benchmark)
@@ -439,6 +440,8 @@ addLinkAndDiscoverTest(TripleComponentTest)
 
 addLinkAndDiscoverTest(IdBaseTest qlever_util)
 
+addLinkAndDiscoverTest(IdReadMixinTest qlever_util)
+
 addLinkAndDiscoverTest(FoldedValueIdTest qlever_util)
 
 addLinkAndDiscoverTest(TieTest qlever_util)
@@ -665,6 +668,8 @@ addLinkAndDiscoverTest(GeoCellGridTest vocabulary)
 addLinkAndDiscoverTest(QueryRewriteUtilTest engine)
 
 addLinkAndDiscoverTest(FilterFactsTest filterFacts sparqlParser)
+
+addLinkAndDiscoverTest(QueryPlannerFilterFactsTest engine)
 
 addLinkAndDiscoverTest(HttpErrorTest engine)
 
