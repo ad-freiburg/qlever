@@ -194,7 +194,9 @@ class Index {
 
   bool& usePatterns();
 
-  bool& loadAllPermutations();
+  // The permutations that are built or loaded, see
+  // `IndexImpl::permutationsToBuildOrLoad_`.
+  std::optional<std::vector<Permutation::Enum>>& permutationsToBuildOrLoad();
 
   bool& addHasWordTriples();
 
