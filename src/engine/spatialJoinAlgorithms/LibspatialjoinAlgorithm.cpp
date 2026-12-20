@@ -11,23 +11,66 @@
 
 #include "engine/spatialJoinAlgorithms/LibspatialjoinAlgorithm.h"
 
+#include <absl/strings/numbers.h>
 #include <spatialjoin/BoxIds.h>
 #include <spatialjoin/GeometryCache.h>
 #include <spatialjoin/Sweeper.h>
 
 #include <array>
+#include <limits>
+#include <range/v3/view/unique.hpp>
 #include <thread>
 
 #include "backports/filesystem.h"
 #include "engine/SpatialJoinParser.h"
 #include "global/RuntimeParameters.h"
+#include "index/vocabulary/GeoVocabulary.h"
 #include "rdfTypes/GeometryInfoHelpersImpl.h"
 #include "util/ChunkedForLoop.h"
 #include "util/ContainersWithAllocator.h"
 #include "util/Exception.h"
 #include "util/Timer.h"
 
+using ad_utility::detail::parallel_wkt_parser::GeometryStoreRow;
+
 namespace {
+// The key of a geometry in the results of `libspatialjoin`: the row for a
+// geometry that was parsed for this query, or the position in the geo
+// vocabulary, marked by the `persistedKeyBit`, for a geometry from the
+// persisted store of the index (see `GeometryStoreRow`).
+//
+// NOTE: A `gid` of neither form gives the `invalidResultKey`, which is checked
+// only after the sweep (see `forEachRow`), because an exception on a worker
+// thread of `libspatialjoin` would terminate the program.
+constexpr uint64_t persistedKeyBit = uint64_t{1} << 63;
+constexpr uint64_t invalidResultKey = std::numeric_limits<uint64_t>::max();
+uint64_t resultKey(std::string_view gid) {
+  if (auto position = positionOfGeometryStoreGid(gid)) {
+    return position.value() | persistedKeyBit;
+  }
+  uint64_t row = 0;
+  return absl::SimpleAtoi(gid, &row) ? row : invalidResultKey;
+}
+
+// Call `processRow` for each row with the given `resultKey`: the row itself, or
+// all the rows of a geometry from the persisted store, which are looked up in
+// the `rowsFromGeometryStore` of the side of the key (sorted by position).
+template <typename F>
+void forEachRow(const qlm::vector<GeometryStoreRow>& rowsFromGeometryStore,
+                uint64_t key, const F& processRow) {
+  AD_CORRECTNESS_CHECK(key != invalidResultKey);
+  if ((key & persistedKeyBit) == 0) {
+    processRow(key);
+    return;
+  }
+  uint64_t position = key & ~persistedKeyBit;
+  auto [begin, end] = ql::ranges::equal_range(rowsFromGeometryStore, position,
+                                              {}, &GeometryStoreRow::position_);
+  for (auto it = begin; it != end; ++it) {
+    processRow(it->row_);
+  }
+}
+
 // The number of geometry types for which an `sj::GeometryStore` has a store of
 // its own, and the number of caches per store of an `sj::GeometryCache` (see
 // their members in `libspatialjoin`).
@@ -148,16 +191,19 @@ sj::SpatialJoinCfg LibspatialjoinAlgorithm::sweeperConfig(
 
   sj::SpatialJoinCfg cfg;
   cfg.numThreads = threads;
-  cfg.numCacheBuckets = threads;
+  cfg.numCacheBuckets = 64 * threads;
   // The geometry cache gets half of `totalAllowedMemory` (the other half is
-  // used in `run()`). The limit applies to each bucket of each cache.
+  // used in `run()`), split evenly between its caches. The limits apply to each
+  // cache as a whole, over all its buckets. The number of buckets and the
+  // maximal number of elements grow with the threads, like the defaults of
+  // `libspatialjoin`.
   //
   // NOTE: The limit is at least 1 byte, because `libspatialjoin` treats a
   // limit of 0 as "unlimited". The limit is soft (a geometry that is larger
   // is still cached), so a small limit only makes the cache less effective.
-  cfg.geomCacheMaxSize = std::max<size_t>(
-      1, totalAllowedMemory.getBytes() / 2 / (NUM_TYPED_CACHES * threads));
-  cfg.geomCacheMaxNumElements = 10'000;
+  cfg.geomCacheMaxSize =
+      std::max<size_t>(1, totalAllowedMemory.getBytes() / 2 / NUM_TYPED_CACHES);
+  cfg.geomCacheMaxNumElements = 10'000 * threads;
   cfg.sepIsect = sep(INTERSECTS);
   cfg.sepContains = sep(CONTAINS);
   cfg.sepCovers = sep(COVERS);
@@ -196,8 +242,7 @@ void LibspatialjoinAlgorithm::prepareSweep(
 
 // ____________________________________________________________________________
 LibspatialjoinAlgorithm::ParseMetadata LibspatialjoinAlgorithm::parse(
-    ParseInput input, sj::GeometryStore& store,
-    const sj::PreparedGeomMetaCb& metaCb, size_t numThreads,
+    ParseInput input, ParseTarget target, size_t numThreads,
     std::optional<util::geo::I32Box> prefilterBox) const {
   const auto [idTable, column, boundingBoxes] = input;
 
@@ -232,8 +277,9 @@ LibspatialjoinAlgorithm::ParseMetadata LibspatialjoinAlgorithm::parse(
 
   // Initialize the parser.
   ad_utility::detail::parallel_wkt_parser::WKTParser parser(
-      &store, metaCb, numThreads, usePrefiltering, prefilterLatLngBox,
-      qec_->getIndex());
+      &target.store_, target.events_.addCb(target.storeId_), numThreads,
+      usePrefiltering, prefilterLatLngBox, qec_->getIndex(),
+      target.persistedStoreId_.has_value(), qec_->getAllocator());
 
   // Iterate over all rows in `idTable` and add the geometries from `column`
   // to the parallel WKT parser. Stop early if the query is cancelled or a
@@ -255,11 +301,24 @@ LibspatialjoinAlgorithm::ParseMetadata LibspatialjoinAlgorithm::parse(
   // the geometries parsed so far.
   parser.done();
 
+  // Add each geometry from the persisted store to the events once, also if it
+  // occurs in several rows (which are sorted by the position of the geometry).
+  auto rowsFromGeometryStore = parser.collectRowsFromGeometryStore();
+  auto samePosition = [](const auto& a, const auto& b) {
+    return a.position_ == b.position_;
+  };
+  for (const auto& row :
+       rowsFromGeometryStore | ::ranges::views::unique(samePosition)) {
+    target.events_.add(row.geometryStoreId_, row.boundingBox_,
+                       target.persistedStoreId_.value());
+  }
+
   auto numGeomsDropped = parser.getPrefilterCounter();
   auto numGeomsParsed = idTable->size() - numGeomsDropped;
-  return {parser.getBoundingBox(), numGeomsParsed,
-          numGeomsDropped,         parser.getCellPrefilterCounter(),
-          parser.getNumInvalid(),  numThreads};
+  return {
+      parser.getBoundingBox(),          numGeomsParsed,         numGeomsDropped,
+      parser.getCellPrefilterCounter(), parser.getNumInvalid(), numThreads,
+      std::move(rowsFromGeometryStore)};
 }
 
 // ____________________________________________________________________________
@@ -289,15 +348,22 @@ Result LibspatialjoinAlgorithm::run() {
   }
 
   // Configure `libspatialjoin`. Half of the memory that is left is used for
-  // the geometry cache (see `sweeperConfig`). The other half is split evenly
-  // between the geometries that the store keeps in memory, the write buffers
-  // of the two event lists and the sort of the event lists (each at most the
-  // default of `libspatialjoin`).
+  // the geometry cache (see `sweeperConfig`), split between the caches of its
+  // stores (the store for this query and possibly the persisted store of the
+  // index, see below). The other half is split evenly between the geometries
+  // that the store keeps in memory, the write buffers of the two event lists
+  // and the sort of the event lists (each at most the default of
+  // `libspatialjoin`).
   //
   // NOTE: `libspatialjoin` allocates this memory itself, so it is not counted
   // against the memory limit. It is only derived from it.
   auto memoryLeft = qec_->getAllocator().amountMemoryLeft();
-  sj::SpatialJoinCfg sweeperCfg = sweeperConfig(NUM_THREADS, memoryLeft);
+  auto persistedStorePrefix =
+      qec_->getIndex().getVocab().getGeometryStorePrefix();
+  size_t numStores = persistedStorePrefix.has_value() ? 2 : 1;
+  sj::SpatialJoinCfg sweeperCfg = sweeperConfig(
+      NUM_THREADS,
+      ad_utility::MemorySize::bytes(memoryLeft.getBytes() / numStores));
   size_t memoryPerPart = memoryLeft.getBytes() / 2 / 3;
   size_t storeMemory =
       std::min(sj::DEFAULT_MAX_MEM_CACHE_S, memoryPerPart / NUM_TYPED_STORES);
@@ -320,25 +386,27 @@ Result LibspatialjoinAlgorithm::run() {
   }
   if (joinTypeVal == SpatialJoinType::WITHIN_DIST) {
     sweeperCfg.writeRelCb = [&results, &resultDists](
-                                size_t t, const char* a, size_t, const char* b,
-                                size_t, const char* pred, size_t) {
-      results[t].push_back({std::atoi(a), std::atoi(b)});
+                                size_t t, const char* a, size_t aSize,
+                                const char* b, size_t bSize, const char* pred,
+                                size_t) {
+      results[t].push_back({resultKey({a, aSize}), resultKey({b, bSize})});
       resultDists[t].push_back(atof(pred));
     };
   } else if (joinTypeVal == SpatialJoinType::DE9IM) {
     // `libspatialjoin` only invokes this callback for pairs that already
     // matched `sweeperCfg.de9imFilter`.
-    sweeperCfg.writeRelCb = [&results](size_t t, const char* a, size_t,
-                                       const char* b, size_t, const char*,
+    sweeperCfg.writeRelCb = [&results](size_t t, const char* a, size_t aSize,
+                                       const char* b, size_t bSize, const char*,
                                        size_t) {
-      results[t].push_back({std::atoi(a), std::atoi(b)});
+      results[t].push_back({resultKey({a, aSize}), resultKey({b, bSize})});
     };
   } else {
-    sweeperCfg.writeRelCb = [&results, joinTypeVal](
-                                size_t t, const char* a, size_t, const char* b,
-                                size_t, const char* pred, size_t) {
+    sweeperCfg.writeRelCb = [&results, joinTypeVal](size_t t, const char* a,
+                                                    size_t aSize, const char* b,
+                                                    size_t bSize,
+                                                    const char* pred, size_t) {
       if (pred[0] == static_cast<char>(joinTypeVal.value())) {
-        results[t].push_back({std::atoi(a), std::atoi(b)});
+        results[t].push_back({resultKey({a, aSize}), resultKey({b, bSize})});
       }
     };
   }
@@ -357,6 +425,26 @@ Result LibspatialjoinAlgorithm::run() {
                                        sweeperPrefix, eventBufferSize}};
   sj::GeometryCache cache(sweeperCfg);
   const auto storeId = cache.addStore(&store);
+
+  // The geometries from the persisted store of the index (see `GeoVocabulary`)
+  // are not parsed again. The store is opened for this query only, which is
+  // cheap (it opens its files for reading) and ties its lifetime to the sweep.
+  std::unique_ptr<sj::GeometryStore> persistedStore;
+  std::optional<uint8_t> persistedStoreId;
+  if (persistedStorePrefix.has_value()) {
+    persistedStore = std::make_unique<sj::GeometryStore>(
+        sweeperCfg, "", persistedStorePrefix.value());
+    persistedStoreId = cache.addStore(persistedStore.get());
+  }
+  auto parseTarget = [&](bool side) {
+    return ParseTarget{store, storeId, persistedStoreId, events[side]};
+  };
+
+  // The rows of each side whose geometry is from the persisted store, see
+  // `resultKey`.
+  std::array rowsFromGeometryStore{
+      qlm::vector<GeometryStoreRow>{qec_->getAllocator()},
+      qlm::vector<GeometryStoreRow>{qec_->getAllocator()}};
   ad_utility::Timer tParse{ad_utility::Timer::Started};
 
   // Parse the geometries from the left and right input table, starting with the
@@ -388,8 +476,9 @@ Result LibspatialjoinAlgorithm::run() {
     auto& eventsSmall = events[smallerIsRight];
     auto& eventsLarge = events[!smallerIsRight];
     auto [boxSmall, countSmall, droppedSmall, droppedSmallByCell, invalidSmall,
-          threadsSmall] = parse(smaller, store, eventsSmall.addCb(storeId),
-                                NUM_THREADS, std::nullopt);
+          threadsSmall, storedSmall] =
+        parse(smaller, parseTarget(smallerIsRight), NUM_THREADS, std::nullopt);
+    rowsFromGeometryStore[smallerIsRight] = std::move(storedSmall);
     AD_CORRECTNESS_CHECK(droppedSmall == 0);
     auto numValidGeomsSmall = eventsSmall.numObjects();
 
@@ -405,9 +494,10 @@ Result LibspatialjoinAlgorithm::run() {
     // Parse and add the geometries from the larger side (except for those
     // skipped by bounding box, see above).
     auto [boxLarge, countLarge, droppedLarge, droppedLargeByCell, invalidLarge,
-          threadsLarge] =
-        parse(larger, store, eventsLarge.addCb(storeId), NUM_THREADS,
+          threadsLarge, storedLarge] =
+        parse(larger, parseTarget(!smallerIsRight), NUM_THREADS,
               store.getPaddedBoundingBox(boxSmall));
+    rowsFromGeometryStore[!smallerIsRight] = std::move(storedLarge);
     auto numValidGeomsLarge = eventsLarge.numObjects();
     auto numValidGeomsTotal = numValidGeomsSmall + numValidGeomsLarge;
 
@@ -423,6 +513,9 @@ Result LibspatialjoinAlgorithm::run() {
     numParserThreadsLarger = threadsLarge;
     spatialJoin_.value()->runtimeInfo().addDetail("num-geoms-invalid",
                                                   invalidSmall + invalidLarge);
+    spatialJoin_.value()->runtimeInfo().addDetail(
+        "num-rows-from-geometry-store",
+        rowsFromGeometryStore[0].size() + rowsFromGeometryStore[1].size());
     addSkippedRowsWarning(smallerIsRight ? invalidLarge : invalidSmall,
                           smallerIsRight ? invalidSmall : invalidLarge);
 
@@ -470,18 +563,24 @@ Result LibspatialjoinAlgorithm::run() {
   // Collect the results and add them to the result table. For `WITHIN_DIST`,
   // also add the distance for each pair of objects in the result (which
   // `libspatialjoin` reports in meters).
+  //
+  // NOTE: The cancellation is checked for each pair of rows, because a single
+  // pair of geometries from the persisted store can stand for many of them.
   for (size_t t = 0; t < NUM_THREADS; t++) {
     for (size_t i = 0; i < results[t].size(); i++) {
-      throwIfCancelled();
-
-      const auto& res = results[t][i];
+      const auto& [keyLeft, keyRight] = results[t][i];
       double dist = 0;
       if (joinTypeVal == SpatialJoinType::WITHIN_DIST) {
         dist = resultDists[t][i];
       }
-      addResultTableEntry(&result, idTableLeft, idTableRight, res.first,
-                          res.second, kilometersToDistanceId(dist / 1000),
-                          swapBack);
+      forEachRow(rowsFromGeometryStore[0], keyLeft, [&](size_t rowLeft) {
+        forEachRow(rowsFromGeometryStore[1], keyRight, [&](size_t rowRight) {
+          throwIfCancelled();
+          addResultTableEntry(&result, idTableLeft, idTableRight, rowLeft,
+                              rowRight, kilometersToDistanceId(dist / 1000),
+                              swapBack);
+        });
+      });
     }
   }
   spatialJoin_.value()->runtimeInfo().addDetail(
