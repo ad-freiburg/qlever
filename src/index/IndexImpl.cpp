@@ -493,11 +493,6 @@ void IndexImpl::prepareIndexBuild() {
   configurationJson_["build-geometry-store"] =
       buildGeometryStoreForIndexBuilding_;
 
-  // The same for the minimum length of the WKT literals for which the geo
-  // vocabulary stores the parsed geometry.
-  configurationJson_["parsed-geometries-min-length"] =
-      parsedGeometriesMinLength_;
-
   readIndexBuilderSettings();
 
   // Set the geo cell grid (see `GeoCellGrid`), if one is configured. This must
@@ -1814,12 +1809,6 @@ void IndexImpl::applyConfiguration(const nlohmann::json& configuration) {
   bool buildGeometryStore = false;
   loadDataMember("build-geometry-store", buildGeometryStore, false);
   vocab_.setBuildGeometryStore(buildGeometryStore);
-
-  // The same for the minimum length of the WKT literals for which the geo
-  // vocabulary of this index stores the parsed geometry (an index built before
-  // this key existed has 0 here, so that a rebuild stores none).
-  loadDataMember("parsed-geometries-min-length", parsedGeometriesMinLength_, 0);
-  vocab_.setParsedGeometriesMinLength(parsedGeometriesMinLength_);
 
   // The normalization of the words of the `ql:has-word` triples of this index
   // (an index built before this key existed uses `Lowercase`).
