@@ -88,4 +88,40 @@ inline auto makeJoinLambda() {
       }};
 }
 
+/*
+ * @brief Returns a lambda for calling `JoinImpl::hashJoinNew` via
+ *  `ad_utility::callFixedSize`. Both inputs are passed as fully materialized
+ *  `Result`s and the result is requested fully materialized.
+ *
+ * @param leftIsBuildSide Passed on to `hashJoinNew`.
+ */
+inline auto makeHashJoinNewLambda(bool leftIsBuildSide) {
+  return ad_utility::ApplyAsValueIdentity{
+      [leftIsBuildSide](auto /*valueIdentityA*/, auto /*valueIdentityB*/,
+                        auto /*valueIdentityC*/, const IdTable& a,
+                        ColumnIndex jc1, const IdTable& b, ColumnIndex jc2,
+                        IdTable* result) {
+        std::vector<std::optional<Variable>> leftVariables{{Variable{"?x"}}};
+        leftVariables.resize(a.numColumns());
+        std::vector<std::optional<Variable>> rightVariables{{Variable{"?x"}}};
+        rightVariables.resize(b.numColumns());
+        auto* qec = ad_utility::testing::getQec();
+        auto leftTree = ad_utility::makeExecutionTree<ValuesForTesting>(
+            qec, a.clone(), std::move(leftVariables), false, std::vector{jc1});
+        auto rightTree = ad_utility::makeExecutionTree<ValuesForTesting>(
+            qec, b.clone(), std::move(rightVariables), false, std::vector{jc2});
+        // The last argument forbids swapping the children, otherwise the
+        // column layout of the result would not match the expected one.
+        JoinImpl join{qec, leftTree, rightTree, jc1, jc2, true, false};
+        auto toResult = [qec](const IdTable& table) {
+          return std::make_shared<const Result>(
+              table.clone(), qlm::vector<ColumnIndex>{qec->getAllocator()},
+              LocalVocab{ad_utility::testing::makeAllocator()});
+        };
+        Result joinResult =
+            join.hashJoinNew(toResult(a), toResult(b), false, leftIsBuildSide);
+        *result = joinResult.idTableView().clone();
+      }};
+}
+
 #endif  // QLEVER_TEST_UTIL_JOINHELPERS_H

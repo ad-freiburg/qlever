@@ -113,6 +113,8 @@ void runTestCasesForAllJoinAlgorithms(
   // over to helper functions.
   auto hashJoinLambda = makeHashJoinLambda();
   auto joinLambda = makeJoinLambda();
+  auto hashJoinNewLeftBuildLambda = makeHashJoinNewLambda(true);
+  auto hashJoinNewRightBuildLambda = makeHashJoinNewLambda(false);
 
   // For sorting IdTableAndJoinColumn by their join column.
   auto sortByJoinColumn = [](IdTableAndJoinColumn& idTableAndJC) {
@@ -131,6 +133,10 @@ void runTestCasesForAllJoinAlgorithms(
     testCase.resultMustBeSortedByJoinColumn = false;
   });
   goThroughSetOfTestsWithJoinFunction(testSet, hashJoinLambda);
+  // `hashJoinNew` does not sort its result, so it is only tested while
+  // `resultMustBeSortedByJoinColumn` is false.
+  goThroughSetOfTestsWithJoinFunction(testSet, hashJoinNewLeftBuildLambda);
+  goThroughSetOfTestsWithJoinFunction(testSet, hashJoinNewRightBuildLambda);
 
   // Sort the larger table by join column, run hashJoin, check result (this time
   // it's sorted).
