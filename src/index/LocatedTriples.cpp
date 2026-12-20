@@ -616,6 +616,12 @@ void LocatedTriplesPerBlock::updateAugmentedMetadata() {
   if (blocksWithUpdatedTriples_.empty()) {
     return;
   }
+
+  // A permutation that is not loaded has neither original metadata nor
+  // located triples.
+  if (!originalMetadata_.has_value() && map_.empty()) {
+    return;
+  }
   if (!originalMetadata_.has_value()) {
     AD_LOG_WARN << "The original metadata has not been set, but updates are "
                    "being performed. This should only happen in unit tests\n";
