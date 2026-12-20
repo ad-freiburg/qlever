@@ -176,6 +176,11 @@ std::optional<std::string> StringValueGetter::operator()(
       return absl::StrFormat("%.0f", d);
     }
   }
+  // A triple term has no string value yet, so the result is undefined (an
+  // expression error).
+  if (id.getDatatype() == Datatype::TripleTermIndex) {
+    return std::nullopt;
+  }
   // `true` means that we remove the quotes and angle brackets.
   auto optionalStringAndType = idToStringAndType<true>(id, context);
   if (optionalStringAndType.has_value()) {

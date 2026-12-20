@@ -14,9 +14,9 @@
 
 // GCC 13 produces a false-positive `-Warray-bounds` warning for the
 // `SortTriple::operator()` comparator in `ExternalSortFunctors.h`: when it is
-// instantiated for both `Row<ValueId, 4>` and `Row<ValueId, 5>` in this
+// instantiated for both `Row<ValueId, 4>` and `Row<ValueId, 6>` in this
 // translation unit, GCC folds the two instantiations and then believes the
-// `Row<5>` graph-column access happens on a `Row<4>`. `-Warray-bounds` is a
+// `Row<6>` graph-column access happens on a `Row<4>`. `-Warray-bounds` is a
 // middle-end warning, but GCC walks the inlining chain when deciding whether it
 // is suppressed.
 DISABLE_ARRAY_BOUNDS_WARNINGS
@@ -30,6 +30,8 @@ template class CompressedExternalIdTableSorter<SortByOSP,
                                                NumColumnsIndexBuilding + 1>;
 template class CompressedExternalIdTableSorter<SortBySPO,
                                                NumColumnsIndexBuilding>;
+template class CompressedExternalIdTableSorter<SortBySPO,
+                                               NumColumnsIndexBuilding + 2>;
 template class CompressedExternalIdTableSorter<SortByOSP,
                                                NumColumnsIndexBuilding>;
 template class CompressedExternalIdTableSorter<SortByPSO,
