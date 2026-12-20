@@ -149,7 +149,11 @@ class SortedSequenceManySortedBlocks {
     }
     size_t numBlocks = (n + maxBlockSize - 1) / maxBlockSize;
     size_t perBlock = (n + numBlocks - 1) / numBlocks;
+    // A single block takes over the storage of `elements`, without the unused
+    // capacity that `elements` may have (for example, from growing by
+    // doubling).
     if (numBlocks == 1) {
+      elements.shrink_to_fit();
       out.push_back(std::move(elements));
       return;
     }
@@ -298,9 +302,9 @@ class SortedSequenceManySortedBlocks {
       numItems_ += blocks_[blockIndex].size() - oldSize;
       splitIfNeeded(blockIndex);
     }
-    // Release the memory of the pending buffer. There is one container per
-    // block of a permutation, so keeping the capacity would roughly double
-    // the memory of the stored elements.
+    // Release the memory of the pending buffer (there is one container per
+    // block of a permutation, so keeping the capacity would roughly double the
+    // memory of the stored elements).
     pending_ = std::vector<ValueType>{};
   }
 

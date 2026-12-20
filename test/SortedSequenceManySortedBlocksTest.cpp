@@ -59,27 +59,27 @@ TEST(SortedSequenceManySortedBlocksTest, blockSplitting) {
   EXPECT_EQ(s.sizeForTesting(), 20);
 }
 
-// _____________________________________________________________________________
+// Test that a consolidated sequence holds no heap memory beyond its elements
+// and the block directory.
 TEST(SortedSequenceManySortedBlocksTest, noUnusedCapacityAfterConsolidate) {
-  // Test that a consolidated sequence holds no memory beyond its elements and
-  // the block directory. Insert three elements in three rounds, they all fit
-  // in one block.
+  // Three elements fit in one block, so the directory has one entry.
+  size_t expected = sizeof(std::vector<Pair>) + 3 * sizeof(Pair);
+
+  // Inserted in three rounds (the last two merge into the existing block).
   SV s;
   for (int i = 0; i < 3; ++i) {
     s.insert({i, 0});
     s.consolidate();
   }
-  EXPECT_EQ(s.heapMemoryInBytes(),
-            sizeof(std::vector<Pair>) + 3 * sizeof(Pair));
+  EXPECT_EQ(s.heapMemoryInBytes(), expected);
 
-  // The same when all elements are inserted in one round.
+  // Inserted in one round (the pending buffer becomes the block).
   SV s2;
   for (int i = 0; i < 3; ++i) {
     s2.insert({i, 0});
   }
   s2.consolidate();
-  EXPECT_EQ(s2.heapMemoryInBytes(),
-            sizeof(std::vector<Pair>) + 3 * sizeof(Pair));
+  EXPECT_EQ(s2.heapMemoryInBytes(), expected);
 }
 
 }  // namespace ad_utility
