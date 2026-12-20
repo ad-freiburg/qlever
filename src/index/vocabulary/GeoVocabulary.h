@@ -243,16 +243,6 @@ class GeoVocabulary {
   // `ParsedGeometry`), or `std::nullopt` if none was stored for it.
   std::optional<ParsedGeometry> getParsedGeometry(uint64_t index) const;
 
-  // Parse the words that have a parsed geometry in the opened vocabulary
-  // (according to their `GeometryInfo`) again and write the parsed geometries
-  // with the current `PARSED_GEOMETRY_VERSION` and the geo info with their new
-  // offsets to the two files of a vocabulary with the name `filename` plus
-  // `.new`. This is for an index whose parsed geometries have an older
-  // version, so that it does not have to be rebuilt. The files of the opened
-  // vocabulary are only read.
-  void regenerateParsedGeometries(const std::string& filename,
-                                  size_t numThreads) const;
-
   // Construct a filename for the geo info file by appending a suffix to the
   // given filename.
   static std::string getGeoInfoFilename(std::string_view filename) {
