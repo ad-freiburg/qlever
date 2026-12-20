@@ -11,6 +11,9 @@
 #ifndef QLEVER_SRC_INDEX_VOCABULARY_GEOVOCABULARY_H
 #define QLEVER_SRC_INDEX_VOCABULARY_GEOVOCABULARY_H
 
+#include <absl/strings/numbers.h>
+#include <absl/strings/str_cat.h>
+
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -22,6 +25,7 @@
 #include <utility>
 #include <vector>
 
+#include "backports/StartsWithAndEndsWith.h"
 #include "backports/algorithm.h"
 #include "index/vocabulary/CompressedVocabulary.h"
 #include "index/vocabulary/VocabularyInMemory.h"
@@ -39,6 +43,29 @@ namespace sj {
 class GeometryStore;
 struct WriteBatch;
 }  // namespace sj
+
+// The `gid` of the word at the given position of a `GeoVocabulary` in its
+// `sj::GeometryStore` (see below), which `libspatialjoin` reports for the
+// results of a spatial join.
+//
+// NOTE: The prefix `v` distinguishes these `gid`s from those of geometries
+// that a spatial join parses itself (for example literals from a
+// `LocalVocab`), which are plain numbers.
+inline std::string geometryStoreGid(uint64_t position) {
+  return absl::StrCat("v", position);
+}
+
+// The position of the word with the given `gid` (see `geometryStoreGid`), or
+// `std::nullopt` if the `gid` is not of this form.
+inline std::optional<uint64_t> positionOfGeometryStoreGid(
+    std::string_view gid) {
+  uint64_t position;
+  if (!ql::starts_with(gid, "v") ||
+      !absl::SimpleAtoi(gid.substr(1), &position)) {
+    return std::nullopt;
+  }
+  return position;
+}
 
 // A `GeoVocabulary` holds Well-Known Text (WKT) literals. In contrast to the
 // regular vocabulary classes it does not only store the strings. Instead it
@@ -91,6 +118,9 @@ class GeoVocabulary {
   // The grid, or `std::nullopt` if the index of a word is its position.
   std::optional<GeoCellGrid> grid_;
 
+  // See `getGeometryStorePrefix()`, set when the vocabulary is opened.
+  std::optional<std::string> geometryStorePrefix_;
+
   // Whether the writers parse the geometries into the `sj::GeometryStore`.
   bool buildGeometryStore_ = false;
 
@@ -129,12 +159,14 @@ class GeoVocabulary {
 
   // Compute the serialized `GeometryInfo` of the WKT literal `word`, or the
   // `invalidGeoInfoBuffer` if the `word` cannot be parsed. Increment the
-  // respective counter for an invalid geometry and for a polygon whose area
-  // could not be computed. This is the per-word work that the `WordWriter` and
+  // respective counter for an invalid geometry, for a polygon whose area could
+  // not be computed, and for a geometry with an unsupported CRS (which is not
+  // counted as invalid). This is the per-word work that the `WordWriter` and
   // the `BlockWriter` share.
   static GeometryInfoBuffer computeGeoInfoRecord(
       std::string_view word, std::atomic<size_t>& numInvalidGeometries,
-      std::atomic<size_t>& numInvalidPolygonArea);
+      std::atomic<size_t>& numInvalidPolygonArea,
+      std::atomic<size_t>& numUnsupportedCrs);
 
   // The geometry info records of consecutive words, starting at
   // `firstPosition_`, together with their parsed geometries, which are not yet
@@ -203,20 +235,13 @@ class GeoVocabulary {
     return absl::StrCat(filename, geometryStoreInfix);
   }
 
-  // The `gid` of the word at the given position in the `sj::GeometryStore`,
-  // which `libspatialjoin` reports for the results of a spatial join.
-  //
-  // NOTE: The prefix `v` distinguishes these `gid`s from those of geometries
-  // that a spatial join parses itself (for example literals from a
-  // `LocalVocab`), which are plain numbers.
-  static std::string geometryStoreGid(uint64_t position) {
-    return absl::StrCat("v", position);
+  // The prefix of the files of the `sj::GeometryStore` of the opened
+  // vocabulary (see `getGeometryStorePrefix(filename)`), or `std::nullopt` if
+  // it has no store (see `setBuildGeometryStore`). If it has one, a geometry
+  // is in the store iff its `GeometryInfo` has a `getGeometryStoreId`.
+  const std::optional<std::string>& getGeometryStorePrefix() const {
+    return geometryStorePrefix_;
   }
-
-  // The position of the word with the given `gid` (see `geometryStoreGid`),
-  // or `std::nullopt` if the `gid` is not of this form.
-  static std::optional<uint64_t> positionOfGeometryStoreGid(
-      std::string_view gid);
 
   // Set the grid. Must be called before `open` (when loading a vocabulary
   // that was built with this grid) or before `makeDiskWriterPtr` (when
@@ -234,7 +259,8 @@ class GeoVocabulary {
 
   // Set whether the writers created after this call parse the geometries into
   // the `sj::GeometryStore` (see the class comment). If not, the files of the
-  // store are empty.
+  // store are empty. When loading a vocabulary, it must be called before
+  // `open`, which uses the store only if it was built.
   //
   // NOTE: This is off by default, because the store makes the index build
   // slower and the index considerably larger.
@@ -356,6 +382,7 @@ class GeoVocabulary {
     std::atomic<size_t> numInvalidGeometries_ = 0;
     std::atomic<size_t> numInvalidPolygonArea_ = 0;
     std::atomic<size_t> numRejectedGeometries_ = 0;
+    std::atomic<size_t> numUnsupportedCrs_ = 0;
     // The words whose `GeometryInfo` has not been computed yet, and the
     // position (in the `geoInfoFile_`) of the first of them.
     std::vector<std::string> currentBatch_;
@@ -420,6 +447,7 @@ class GeoVocabulary {
     // `precomputePayload` and `prepare` run on any thread.
     mutable std::atomic<size_t> numInvalidGeometries_ = 0;
     mutable std::atomic<size_t> numInvalidPolygonArea_ = 0;
+    mutable std::atomic<size_t> numUnsupportedCrs_ = 0;
     std::atomic<size_t> numRejectedGeometries_ = 0;
     // The writes of the records that are running on the pool, oldest first;
     // bounded, see `appendRecords`.
