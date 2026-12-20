@@ -113,6 +113,31 @@ std::optional<GeometryStoreRow> WKTParser::geometryStoreRow(
 }
 
 // _____________________________________________________________________________
+bool WKTParser::storedBoundingBoxCanBeSkipped(
+    const ::util::geo::I32Box& boundingBox) const {
+  const auto& prefilterBox = _prefilterLatLngBox.value();
+  auto geomBox =
+      ad_utility::detail::projectInt32WebMercToDoubleLatLng(boundingBox);
+  if (!::util::geo::intersects(prefilterBox, geomBox)) {
+    return true;
+  }
+  if (!_requireContainment) {
+    return false;
+  }
+  // The `boundingBox` is padded (see `paddedBoundingBoxToInt32WebMerc`) and
+  // both boxes went through the integer web mercator projection, so pad the
+  // prefilter box by more than that before the containment test. Otherwise a
+  // geometry that touches the border of the prefilter box (in particular one
+  // equal to the geometry of the other side) could be wrongly discarded.
+  static constexpr double padding = 3e-6;
+  ::util::geo::DBox paddedBox{{prefilterBox.getLowerLeft().getX() - padding,
+                               prefilterBox.getLowerLeft().getY() - padding},
+                              {prefilterBox.getUpperRight().getX() + padding,
+                               prefilterBox.getUpperRight().getY() + padding}};
+  return !::util::geo::contains(geomBox, paddedBox);
+}
+
+// _____________________________________________________________________________
 void WKTParser::processQueue(size_t t) {
   std::vector<SpatialJoinParseJob> batch;
   size_t prefilterCounter = 0;
@@ -136,10 +161,7 @@ void WKTParser::processQueue(size_t t) {
           // Its bounding box serves for the prefilter (no further disk access).
           if (auto stored = geometryStoreRow(job); stored.has_value()) {
             if (_prefilterLatLngBox.has_value() &&
-                !::util::geo::intersects(
-                    _prefilterLatLngBox.value(),
-                    ad_utility::detail::projectInt32WebMercToDoubleLatLng(
-                        stored->boundingBox_))) {
+                storedBoundingBoxCanBeSkipped(stored->boundingBox_)) {
               prefilterCounter++;
               continue;
             }

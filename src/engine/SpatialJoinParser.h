@@ -116,6 +116,13 @@ class WKTParser : public sj::WKTParserBase<SpatialJoinParseJob> {
   std::optional<GeometryStoreRow> geometryStoreRow(
       const SpatialJoinParseJob& job) const;
 
+  // Whether a geometry from the persisted store with the given padded
+  // `boundingBox` can be skipped because of the `_prefilterLatLngBox` (which
+  // must have a value): if it does not intersect that box, or, with
+  // `_requireContainment`, if it does not lie inside it.
+  bool storedBoundingBoxCanBeSkipped(
+      const ::util::geo::I32Box& boundingBox) const;
+
   // Members are named `_member`, not `member_` for consistency with the base
   // class from `libspatialjoin`.
 
