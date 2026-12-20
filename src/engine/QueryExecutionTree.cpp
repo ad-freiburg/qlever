@@ -6,6 +6,8 @@
 
 #include "engine/QueryExecutionTree.h"
 
+#include <absl/cleanup/cleanup.h>
+
 #include <array>
 #include <memory>
 #include <string>
@@ -35,7 +37,7 @@ QueryExecutionTree::QueryExecutionTree(QueryExecutionContext* const qec,
   AD_CONTRACT_CHECK(qec_ != nullptr);
   AD_CONTRACT_CHECK(rootOperation_ != nullptr);
   resultWidth_ = rootOperation_->getResultWidth();
-  cacheKey_ = rootOperation_->getCacheKey();
+  updateCacheKeys();
   if (!readFromCache()) {
     readFromMaterializedView();
   }
@@ -43,7 +45,48 @@ QueryExecutionTree::QueryExecutionTree(QueryExecutionContext* const qec,
 
 // _____________________________________________________________________________
 const qlm::string& QueryExecutionTree::getCacheKey() const {
-  return cacheKey_.value();
+  return isComputingCacheKeyWithoutKeptBlocks() ? getCacheKeyWithoutKeptBlocks()
+                                                : cacheKey_.value();
+}
+
+// _____________________________________________________________________________
+const qlm::string& QueryExecutionTree::getCacheKeyWithoutKeptBlocks() const {
+  return cacheKeyWithoutKeptBlocks_.has_value()
+             ? cacheKeyWithoutKeptBlocks_.value()
+             : cacheKey_.value();
+}
+
+// See `isComputingCacheKeyWithoutKeptBlocks`.
+static thread_local bool computingCacheKeyWithoutKeptBlocks = false;
+
+// _____________________________________________________________________________
+bool QueryExecutionTree::isComputingCacheKeyWithoutKeptBlocks() {
+  return computingCacheKeyWithoutKeptBlocks;
+}
+
+// _____________________________________________________________________________
+void QueryExecutionTree::updateCacheKeys() {
+  AD_CORRECTNESS_CHECK(!computingCacheKeyWithoutKeptBlocks);
+  cacheKey_ = rootOperation_->getCacheKey();
+  cacheKeyWithoutKeptBlocks_.reset();
+
+  // The two keys can only differ if the root is an index scan or if they
+  // differ for a child. For all other trees, the key is computed only once.
+  auto children = std::as_const(*rootOperation_).getChildren();
+  bool keysCanDiffer =
+      dynamic_cast<const IndexScan*>(rootOperation_.get()) != nullptr ||
+      ql::ranges::any_of(children, [](const QueryExecutionTree* child) {
+        return child->cacheKeyWithoutKeptBlocks_.has_value();
+      });
+  if (!keysCanDiffer) {
+    return;
+  }
+  computingCacheKeyWithoutKeptBlocks = true;
+  absl::Cleanup reset{[] { computingCacheKeyWithoutKeptBlocks = false; }};
+  auto key = rootOperation_->getCacheKey();
+  if (key != cacheKey_.value()) {
+    cacheKeyWithoutKeptBlocks_ = std::move(key);
+  }
 }
 
 // _____________________________________________________________________________
@@ -249,13 +292,13 @@ void QueryExecutionTree::readFromMaterializedView() {
     return;
   }
   auto scan = qec_->materializedViewsManager().makeIndexScan(
-      qec_, getCacheKey(), getVariableColumns());
+      qec_, getCacheKeyWithoutKeptBlocks(), getVariableColumns());
   if (scan != nullptr) {
     rootOperation_ = std::static_pointer_cast<Operation>(scan);
     resultWidth_ = rootOperation_->getResultWidth();
     // New cache key is important because of column permutation in materialized
     // view.
-    cacheKey_ = rootOperation_->getCacheKey();
+    updateCacheKeys();
   }
 }
 

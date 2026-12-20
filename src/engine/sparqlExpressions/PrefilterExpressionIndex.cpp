@@ -338,6 +338,7 @@ static BlockMetadataRanges getRangesMixedDatatypeBlocks(
       mixedDatatypeRanges, idRange, blockRange);
 }
 
+// Return `CompOp`s as string.
 static std::string getRelationalOpStr(const CompOp relOp) {
   using enum CompOp;
   switch (relOp) {
