@@ -1221,16 +1221,11 @@ class SpatialJoinMultiplicityAndSizeEstimateTest
           auto multiplicityChild = inputChild->getMultiplicity(colIndex);
           auto sizeEstimateChild = inputChild->getSizeEstimate();
           double distinctnessChild = sizeEstimateChild / multiplicityChild;
-          auto mult = spatialJoin->getMultiplicity(i);
-          auto sizeEst = std::pow(sizeEstimateChild, 2);
-          double distinctness = sizeEst / mult;
-          // multiplicity, distinctness and size are related via the formula
-          // size = distinctness * multiplicity. Therefore if we have two of
-          // them, we can calculate the third one. Here we check, that this
-          // formula holds true. The distinctness must not change after the
-          // operation, the other two variables can change. Therefore we check
-          // the correctness via distinctness.
-          ASSERT_NEAR(distinctnessChild, distinctness, doubleBound);
+          // The number of distinct values does not change, so the
+          // multiplicity is the size estimate divided by it (at least one).
+          double size = spatialJoin->getSizeEstimate();
+          ASSERT_NEAR(spatialJoin->getMultiplicity(i),
+                      std::max(1.0, size / distinctnessChild), doubleBound);
         }
       }
     } else {
@@ -1323,10 +1318,12 @@ class SpatialJoinMultiplicityAndSizeEstimateTest
         spatialJoin = static_cast<SpatialJoin*>(spJoin2.get());
         auto varColsMap = spatialJoin->getExternallyVisibleVariableColumns();
 
-        assertMultiplicity(subj1.getVariable(), 4.2, spatialJoin, varColsMap);
-        assertMultiplicity(obj1.getVariable(), 3.0, spatialJoin, varColsMap);
-        assertMultiplicity(subj2.getVariable(), 4.2, spatialJoin, varColsMap);
-        assertMultiplicity(obj2.getVariable(), 3.0, spatialJoin, varColsMap);
+        // The size estimate of the `SpatialJoin` is below the numbers of
+        // distinct values, so each multiplicity is one.
+        assertMultiplicity(subj1.getVariable(), 1, spatialJoin, varColsMap);
+        assertMultiplicity(obj1.getVariable(), 1, spatialJoin, varColsMap);
+        assertMultiplicity(subj2.getVariable(), 1, spatialJoin, varColsMap);
+        assertMultiplicity(obj2.getVariable(), 1, spatialJoin, varColsMap);
         ASSERT_TRUE(
             spatialJoin->onlyForTestingGetDistanceVariable().has_value());
         assertMultiplicity(Variable{"?distanceForTesting"}, 1, spatialJoin,
@@ -1355,6 +1352,42 @@ INSTANTIATE_TEST_SUITE_P(
     ::testing::Combine(::testing::Bool(),
                        ::testing::Values(MultiplicityOrSizeEst::Multiplicity,
                                          MultiplicityOrSizeEst::SizeEstimate)));
+
+// Test that a column of a `SpatialJoin` has as many distinct values as in its
+// child, also when the child has more than 2^32 rows.
+TEST(SpatialJoin, MultiplicityKeepsNumberOfDistinctValues) {
+  auto* qec = ad_utility::testing::getQec();
+  auto child = [qec](Variable variable, size_t size, float multiplicity) {
+    auto values = std::make_shared<ValuesForTesting>(
+        qec, makeIdTableFromVector({{1}}),
+        std::vector<std::optional<Variable>>{std::move(variable)}, false,
+        std::vector<ColumnIndex>{}, makeLocalVocab(), multiplicity);
+    values->sizeEstimate() = size;
+    return std::make_shared<QueryExecutionTree>(qec, std::move(values));
+  };
+
+  // A left child with 10^10 rows and 10^5 distinct values, and a right child
+  // with 10^3 rows and as many distinct values.
+  auto spatialJoin = ad_utility::makeExecutionTree<SpatialJoin>(
+      qec,
+      SpatialJoinConfiguration{
+          LibSpatialJoinConfig{SpatialJoinType::INTERSECTS}, Variable{"?a"},
+          Variable{"?b"}, std::nullopt, PayloadVariables::all(),
+          SpatialJoinAlgorithm::LIBSPATIALJOIN},
+      child(Variable{"?a"}, 10'000'000'000, 100'000),
+      child(Variable{"?b"}, 1'000, 1));
+  auto& op = *spatialJoin->getRootOperation();
+
+  // The size estimate is 10^10 * 10^3 / 1000 = 10^10, so the columns have the
+  // multiplicities 10^10 / 10^5 and 10^10 / 10^3.
+  EXPECT_EQ(op.getSizeEstimate(), 10'000'000'000);
+  EXPECT_FLOAT_EQ(
+      op.getMultiplicity(spatialJoin->getVariableColumn(Variable{"?a"})),
+      100'000);
+  EXPECT_FLOAT_EQ(
+      op.getMultiplicity(spatialJoin->getVariableColumn(Variable{"?b"})),
+      10'000'000);
+}
 
 }  // namespace getMultiplicityAndSizeEstimate
 
@@ -1441,6 +1474,57 @@ TEST(SpatialJoin, InvalidGeometriesAreExcludedFromNonEmptyCheck) {
               Contains(HasSubstr(
                   "Spatial Join of ?a and ?b using contains: skipped rows with "
                   "invalid or unsupported geometry literals (?b: 2)")));
+}
+
+// Test that the size estimate of a `SpatialJoin` saturates at a quarter of the
+// largest `uint64_t` if the product of the size estimates of its children is
+// larger than that.
+TEST(SpatialJoin, SizeEstimateSaturates) {
+  auto* qec = ad_utility::testing::getQec();
+  constexpr auto max = std::numeric_limits<uint64_t>::max();
+  constexpr auto saturated = max / 4;
+
+  // Two children with one point each. Return a `SpatialJoin` of them (with at
+  // most `maxResults` results per row of the left child if specified) after
+  // setting their size estimates to `sizeLeft` and `sizeRight`.
+  auto makeSpatialJoin = [&](uint64_t sizeLeft, uint64_t sizeRight,
+                             std::optional<size_t> maxResults = std::nullopt) {
+    auto makeChild = [&](std::string variable, uint64_t sizeEstimate) {
+      auto child = ad_utility::makeExecutionTree<ValuesForTesting>(
+          qec, makeIdTableFromVector({{ValueId::makeFromGeoPoint({0, 0})}}),
+          std::vector<std::optional<Variable>>{Variable{std::move(variable)}});
+      std::dynamic_pointer_cast<ValuesForTesting>(child->getRootOperation())
+          ->sizeEstimate() = sizeEstimate;
+      return child;
+    };
+    auto task =
+        maxResults.has_value()
+            ? SpatialJoinTask{NearestNeighborsConfig{maxResults.value(),
+                                                     std::nullopt}}
+            : SpatialJoinTask{LibSpatialJoinConfig{SpatialJoinType::CONTAINS}};
+    return ad_utility::makeExecutionTree<SpatialJoin>(
+        qec,
+        SpatialJoinConfiguration{
+            std::move(task), Variable{"?a"}, Variable{"?b"}, std::nullopt,
+            PayloadVariables::all(),
+            maxResults.has_value() ? SpatialJoinAlgorithm::S2_GEOMETRY
+                                   : SpatialJoinAlgorithm::LIBSPATIALJOIN},
+        makeChild("?a", sizeLeft), makeChild("?b", sizeRight));
+  };
+
+  // A product that fits is divided by the constant of the estimate.
+  EXPECT_EQ(makeSpatialJoin(1'000'000, 1'000'000)->getSizeEstimate(),
+            1'000'000'000'000 / SPATIAL_JOIN_MAX_DIST_SIZE_ESTIMATE);
+
+  // The product of the numbers of geometries of OSM saturates (it is
+  // `1.5 * 10^20`, which wrapped around to a much smaller number before).
+  constexpr uint64_t numGeometries = 12'263'925'132;
+  EXPECT_EQ(makeSpatialJoin(numGeometries, numGeometries)->getSizeEstimate(),
+            saturated / SPATIAL_JOIN_MAX_DIST_SIZE_ESTIMATE);
+
+  // The same for the estimate with a maximum number of results per row.
+  EXPECT_EQ(makeSpatialJoin(1'000, 1'000, 5)->getSizeEstimate(), 5'000);
+  EXPECT_EQ(makeSpatialJoin(max / 2, 1'000, 5)->getSizeEstimate(), saturated);
 }
 
 // Test that no geometry of the larger side is added if the smaller side has no

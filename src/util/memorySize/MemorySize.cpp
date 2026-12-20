@@ -102,9 +102,9 @@ MemorySize MemorySize::parse(std::string_view str) {
         return MemorySize::gigabytes(amount);
       case 't':
         return MemorySize::terabytes(amount);
-      default:
+      default:  // LCOV_EXCL_LINE
         // Whatever this is, it is false.
-        AD_FAIL();
+        AD_FAIL();  // LCOV_EXCL_LINE
     }
   }
   throw std::runtime_error(absl::StrCat(

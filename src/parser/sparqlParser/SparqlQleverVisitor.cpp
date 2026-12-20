@@ -2868,8 +2868,8 @@ ExpressionPtr Visitor::visit(Parser::AdditiveExpressionContext* ctx) {
         result = sparqlExpression::makeSubtractExpression(
             std::move(result), std::move(signAndExpression.expression_));
         break;
-      default:
-        AD_FAIL();
+      default:      // LCOV_EXCL_LINE
+        AD_FAIL();  // LCOV_EXCL_LINE
     }
   }
   return result;
@@ -2935,8 +2935,8 @@ Visitor::OperatorAndExpression Visitor::visit(
         expression = sparqlExpression::makeDivideExpression(
             std::move(expression), std::move(opAndExp.expression_));
         break;
-      default:
-        AD_FAIL();
+      default:      // LCOV_EXCL_LINE
+        AD_FAIL();  // LCOV_EXCL_LINE
     }
   }
   return {op, std::move(expression)};
@@ -2957,8 +2957,8 @@ ExpressionPtr Visitor::visit(Parser::MultiplicativeExpressionContext* ctx) {
         result = sparqlExpression::makeDivideExpression(
             std::move(result), std::move(opAndExp.expression_));
         break;
-      default:
-        AD_FAIL();
+      default:      // LCOV_EXCL_LINE
+        AD_FAIL();  // LCOV_EXCL_LINE
     }
   }
   return result;
@@ -3010,7 +3010,6 @@ ExpressionPtr Visitor::visit(Parser::PrimaryExpressionContext* ctx) {
         RdfStringParser<TurtleParser<TokenizerCtre>>::parseTripleObject(
             visit(ctx->rdfLiteral()));
     AD_CORRECTNESS_CHECK(!tripleComponent.isIri() &&
-                         !tripleComponent.isString() &&
                          !tripleComponent.isBlankNode());
     if (tripleComponent.isLiteral()) {
       return make_unique<StringLiteralExpression>(tripleComponent.getLiteral());

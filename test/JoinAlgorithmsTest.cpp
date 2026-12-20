@@ -54,6 +54,13 @@ struct RowAdder {
     }
   }
 
+  template <typename R>
+  void addOptionalRows(const R& rowIndices) {
+    for (auto i : rowIndices) {
+      addOptionalRow(i);
+    }
+  }
+
   void addOptionalRow(size_t leftIndex) {
     auto [x1, x2] = (*left_)[leftIndex];
     target_->emplace_back(std::array{x1, x2, U});
@@ -338,6 +345,13 @@ struct RowAdderWithUndef {
     }
   }
 
+  template <typename R>
+  void addOptionalRows(const R& rowIndices) {
+    for (auto i : rowIndices) {
+      addOptionalRow(i);
+    }
+  }
+
   void addOptionalRow(size_t leftIndex) {
     auto id = (*left_)[leftIndex];
     output_.push_back({id, FakeId{Id::makeUndefined(), "OPTIONAL"}});
@@ -418,6 +432,13 @@ struct BufferingRowAdder {
       for (auto rightRowIdx : right) {
         addRow(leftRowIdx, rightRowIdx);
       }
+    }
+  }
+
+  template <typename R>
+  void addOptionalRows(const R& rowIndices) {
+    for (auto i : rowIndices) {
+      addOptionalRow(i);
     }
   }
 
@@ -750,6 +771,27 @@ TEST(JoinAlgorithms, OptionalJoinKeepsRemainingRowsWithUndefOnlyOnTheLeft) {
   testOptionalJoinWithUndef(a, b, expectedResult);
 }
 
+// Test that the result stays sorted when the remaining rows of one input are
+// paired with several UNDEF blocks of the other input.
+TEST(JoinAlgorithms, SeveralUndefBlocksAndRemainingValuesStaySorted) {
+  // `b` has two blocks with UNDEF and then a block with the 1. When `b` is
+  // exhausted after the 1, the values 5 and 6 from `a` are left, and they are
+  // paired with the two UNDEF blocks of `b`.
+  auto U = Id::makeUndefined();
+  std::vector<std::vector<FakeId>> a{{{I(5), "a0"}, {I(6), "a1"}}};
+  std::vector<std::vector<FakeId>> b{{{U, "b0"}}, {{U, "b1"}}, {{I(1), "b2"}}};
+
+  // Each row of `a` is paired with both UNDEF blocks before the next row, not
+  // with one block after the other (5, 6, 5, 6), which would not be sorted.
+  std::vector<std::array<FakeId, 2>> expectedResult{
+      {F{I(5), "a0"}, F{U, "b0"}},
+      {F{I(5), "a0"}, F{U, "b1"}},
+      {F{I(6), "a1"}, F{U, "b0"}},
+      {F{I(6), "a1"}, F{U, "b1"}},
+  };
+  testDynamicJoinWithUndef(a, b, expectedResult);
+}
+
 // _____________________________________________________________________________
 TEST(JoinAlgorithm, DefaultIsUndefinedFunctionAlwaysReturnsFalse) {
   // This test is mostly for coverage purposes.
@@ -816,6 +858,13 @@ struct IdRowAdder {
     AD_CONTRACT_CHECK(x2.isUndefined() || x2 == y2);
     target_->push_back(
         std::array{x1, x2.isUndefined() ? y2 : x2, leftPayload, rightPayload});
+  }
+
+  template <typename R>
+  void addOptionalRows(const R& rowIndices) {
+    for (auto i : rowIndices) {
+      addOptionalRow(i);
+    }
   }
 
   void addOptionalRow(size_t leftIndex) {
