@@ -174,9 +174,18 @@ class Vocabulary {
 
   static bool stringIsLiteral(std::string_view s);
 
+  // Return true iff the word with the given `index` is an IRI or a literal,
+  // respectively.
+  //
+  // NOTE: The words of all but the first underlying vocabulary of a split
+  // vocabulary are literals (for example, the WKT literals of a geo-split
+  // vocabulary, see `SplitVocabulary`). Their indices carry a marker bit and
+  // hence lie outside of `prefixRangesLiterals_`.
   bool isIri(IndexT index) const { return prefixRangesIris_.contain(index); }
   bool isLiteral(IndexT index) const {
-    return prefixRangesLiterals_.contain(index);
+    return prefixRangesLiterals_.contain(index) ||
+           (index.get() &
+            PolymorphicVocabulary::splitVocabularyMarkerBitMask) != 0;
   }
 
   // Return the range `[begin, end)` of the indices of the IRIs. The literals
@@ -275,11 +284,15 @@ class Vocabulary {
     }
   }
 
-  // Set the geo cell grid of the geo vocabulary (see `GeoVocabulary`), which
-  // must happen before the vocabulary is opened. No-op unless the underlying
-  // vocabulary might have a grid (see `MaybeProvidesGeoCellGrid`).
+  // Set the geo cell grid on the word comparator (which then orders WKT
+  // literals by their grid cell, see `TripleComponentComparator`) and on the
+  // geo vocabulary (see `GeoVocabulary`). Must happen before the vocabulary
+  // is opened or written, and after `setLocale`, which recreates the
+  // comparator. No-op unless the underlying vocabulary might have a grid (see
+  // `MaybeProvidesGeoCellGrid`).
   void setGeoCellGrid(std::optional<ad_utility::GeoCellGrid> grid) {
     if constexpr (MaybeProvidesGeoCellGrid<UnderlyingVocabulary>) {
+      vocabulary_.getComparator().setGeoCellGrid(grid);
       vocabulary_.getUnderlyingVocabulary().setGeoCellGrid(std::move(grid));
     }
   }
@@ -290,6 +303,17 @@ class Vocabulary {
     if constexpr (MaybeProvidesGeometryInfo<UnderlyingVocabulary>) {
       vocabulary_.getUnderlyingVocabulary().setBuildGeometryStore(
           buildGeometryStore);
+    }
+  }
+
+  // Update the path of the `sj::GeometryStore` of the geo vocabulary (if
+  // there is one) after the files of the vocabulary were moved, see
+  // `GeoVocabulary::relocateGeometryStore`.
+  void relocateGeometryStore(std::string_view oldFilenamePrefix,
+                             std::string_view newFilenamePrefix) {
+    if constexpr (MaybeProvidesGeometryInfo<UnderlyingVocabulary>) {
+      vocabulary_.getUnderlyingVocabulary().relocateGeometryStore(
+          oldFilenamePrefix, newFilenamePrefix);
     }
   }
 

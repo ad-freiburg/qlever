@@ -134,3 +134,53 @@ TEST(CopyOnWriteChunkedVector, copyOnWrite) {
   EXPECT_THAT(elements(original),
               ::testing::ElementsAre(0, 1, 2, 3, 4, 42, 43, 7, 8));
 }
+
+// Test that a vector created with `borrow` refers to the given elements, and
+// that a mutation copies only the chunk that it touches.
+TEST(CopyOnWriteChunkedVector, borrow) {
+  // Ten borrowed elements are three chunks, but adjacent borrowed chunks are
+  // returned as one span that points to the borrowed elements.
+  auto input = iota(10);
+  Vec vec = Vec::borrow(input);
+  EXPECT_EQ(vec.size(), 10u);
+  EXPECT_EQ(vec.numOwnedChunks(), 0u);
+  EXPECT_EQ(vec[9], 9);
+  ASSERT_THAT(chunkSizes(vec), ::testing::ElementsAre(10));
+  EXPECT_EQ(vec.chunkSpans()[0].data(), input.data());
+
+  // Writing an element of the second chunk copies only that chunk and leaves
+  // the borrowed elements unchanged.
+  vec.mutableAt(5) = 42;
+  EXPECT_EQ(vec.numOwnedChunks(), 1u);
+  EXPECT_THAT(chunkSizes(vec), ::testing::ElementsAre(4, 4, 2));
+  EXPECT_EQ(vec.chunkSpans()[0].data(), input.data());
+  EXPECT_EQ(vec.chunkSpans()[2].data(), input.data() + 8);
+  EXPECT_THAT(elements(vec),
+              ::testing::ElementsAre(0, 1, 2, 3, 4, 42, 6, 7, 8, 9));
+  EXPECT_EQ(input, iota(10));
+
+  // A copy shares the copied chunk, and a write through the copy clones it.
+  Vec copy = vec;
+  EXPECT_EQ(copy.chunkSpans()[1].data(), vec.chunkSpans()[1].data());
+  copy.mutableAt(4) = 43;
+  EXPECT_NE(copy.chunkSpans()[1].data(), vec.chunkSpans()[1].data());
+  EXPECT_EQ(vec[4], 4);
+
+  // `push_back` and `pop_back` on the borrowed last chunk copy that chunk.
+  vec.push_back(10);
+  EXPECT_EQ(vec.numOwnedChunks(), 2u);
+  EXPECT_THAT(elements(vec),
+              ::testing::ElementsAre(0, 1, 2, 3, 4, 42, 6, 7, 8, 9, 10));
+  Vec vec2 = Vec::borrow(input);
+  vec2.pop_back();
+  vec2.pop_back();
+  EXPECT_THAT(chunkSizes(vec2), ::testing::ElementsAre(8));
+  EXPECT_EQ(vec2.numOwnedChunks(), 0u);
+  vec2.pop_back();
+  EXPECT_EQ(vec2.numOwnedChunks(), 1u);
+  EXPECT_EQ(elements(vec2), iota(7));
+  EXPECT_EQ(input, iota(10));
+
+  // No elements give an empty vector.
+  EXPECT_TRUE(Vec::borrow({}).empty());
+}

@@ -30,6 +30,20 @@ static IdOrLocalVocabEntry smallestIri(const IndexImpl& index) {
       index.getLocalVocabContext());
 }
 
+// Return the largest possible `Id` of a word of the first underlying
+// vocabulary of a split vocabulary (see `SplitVocabulary`). The `Id`s of the
+// words that are kept apart from it (for example, the WKT literals of a
+// geo-split vocabulary) are larger, in particular, larger than those of all
+// IRIs. All of these words are literals. Without a split vocabulary, there are
+// no such words.
+//
+// NOTE: No word has this `Id` (a vocabulary is never that large), so it never
+// coincides with the first or last `Id` of a block.
+static Id lastIdBeforeSplitOffLiterals() {
+  return Id::makeFromVocabIndex(VocabIndex::make(
+      (uint64_t{1} << PolymorphicVocabulary::splitVocabularyMarkerShift) - 1));
+}
+
 // HELPER FUNCTIONS
 
 // Create and return `std::unique_ptr<PrefilterExpression>(args...)`.
@@ -273,6 +287,17 @@ static BlockMetadataRanges getNegationAwareUnionOfBlockRanges(
     bool isNegated) {
   return isNegated ? getIntersectionOfBlockRanges(r1, r2)
                    : getUnionOfBlockRanges(r1, r2);
+}
+
+// The same for a semantic *conjunction* (`r1 && r2`), which is the
+// intersection without negation and the union under negation. This is used for
+// the vocabulary IRIs, which lie between the literals of the first and those of
+// the other underlying vocabularies of a split vocabulary.
+static BlockMetadataRanges getNegationAwareIntersectionOfBlockRanges(
+    const BlockMetadataRanges& r1, const BlockMetadataRanges& r2,
+    bool isNegated) {
+  return isNegated ? getUnionOfBlockRanges(r1, r2)
+                   : getIntersectionOfBlockRanges(r1, r2);
 }
 }  // namespace logicalOps
 }  // namespace detail
@@ -768,10 +793,16 @@ BlockMetadataRanges IsDatatypeExpression<IsDatatype::IRI>::evaluateImpl(
   //
   // (1) Vocabulary IRIs: Ids containing LITERAL values precede IRI related Ids
   // in order. The smallest possible IRI is represented by "<>", we use its
-  // corresponding ValueId later on as a lower bound.
+  // corresponding ValueId later on as a lower bound. The upper bound excludes
+  // the literals that a split vocabulary keeps apart (see
+  // `lastIdBeforeSplitOffLiterals`).
   auto vocabIriRanges =
-      make<GreaterThanExpression>(smallestIri(index))
-          ->evaluateImpl(index, idRange, blockRange, isNegated_);
+      detail::logicalOps::getNegationAwareIntersectionOfBlockRanges(
+          make<GreaterThanExpression>(smallestIri(index))
+              ->evaluateImpl(index, idRange, blockRange, isNegated_),
+          make<LessEqualExpression>(lastIdBeforeSplitOffLiterals())
+              ->evaluateImpl(index, idRange, blockRange, isNegated_),
+          isNegated_);
   // (2) Encoded IRIs: These sort *after* all vocabulary IRIs, so the `> <>`
   // prefilter above does not cover them and we have to add their datatype range
   // explicitly. Otherwise, blocks that consist entirely of encoded IRIs would
@@ -792,7 +823,9 @@ BlockMetadataRanges IsDatatypeExpression<IsDatatype::LITERAL>::evaluateImpl(
     [[maybe_unused]] bool getTotalComplement) const {
   // For pre-filtering LITERAL related ValueIds we use the ValueId representing
   // the beginning of IRI values as an upper bound and add all the value types
-  // that are literals inlined into a compact representation.
+  // that are literals inlined into a compact representation, as well as the
+  // literals that a split vocabulary keeps apart (see
+  // `lastIdBeforeSplitOffLiterals`).
   //
   // TODO<joka921> Just as for `IsDatatype::IRI` above, the literals of a
   // secondary vocabulary are not covered, because their `Id`s sort after the
@@ -802,14 +835,138 @@ BlockMetadataRanges IsDatatypeExpression<IsDatatype::LITERAL>::evaluateImpl(
   auto nonInlinedRanges =
       make<LessThanExpression>(smallestIri(index))
           ->evaluateImpl(index, idRange, blockRange, isNegated_);
+  auto splitOffRanges =
+      make<GreaterThanExpression>(lastIdBeforeSplitOffLiterals())
+          ->evaluateImpl(index, idRange, blockRange, isNegated_);
 
-  // `LITERAL = inlined || nonInlined` (an intersection under negation, see the
-  // helper for details).
-  return detail::logicalOps::getNegationAwareUnionOfBlockRanges(
-      inlinedRanges, nonInlinedRanges, isNegated_);
+  // `LITERAL = inlined || nonInlined || splitOff` (an intersection under
+  // negation, see the helper for details).
+  using detail::logicalOps::getNegationAwareUnionOfBlockRanges;
+  return getNegationAwareUnionOfBlockRanges(
+      getNegationAwareUnionOfBlockRanges(inlinedRanges, nonInlinedRanges,
+                                         isNegated_),
+      splitOffRanges, isNegated_);
 }
 
 // SECTION IS-IN-EXPRESSION (and NOT-IS-IN-EXPRESSION)
+//______________________________________________________________________________
+std::unique_ptr<PrefilterExpression> GeoRectangleExpression::logicalComplement()
+    const {
+  // The complement ("all geometries outside the rectangle, plus all
+  // non-geometries") cannot be expressed as ID ranges; return the
+  // conservative prefilter that keeps all blocks.
+  return make<IsInExpression>(std::vector<IdOrLocalVocabEntry>{},
+                              /*isNegated=*/true);
+}
+
+//______________________________________________________________________________
+bool GeoRectangleExpression::operator==(
+    const PrefilterExpression& other) const {
+  const auto* otherGeo = dynamic_cast<const GeoRectangleExpression*>(&other);
+  if (!otherGeo) {
+    return false;
+  }
+  return rectangle_ == otherGeo->rectangle_;
+}
+
+//______________________________________________________________________________
+std::unique_ptr<PrefilterExpression> GeoRectangleExpression::clone() const {
+  return make<GeoRectangleExpression>(*this);
+}
+
+//______________________________________________________________________________
+std::string GeoRectangleExpression::asString(
+    [[maybe_unused]] size_t depth) const {
+  return absl::StrCat("Prefilter GeoRectangleExpression on rectangle: [lng ",
+                      rectangle_.minLng_, " to ", rectangle_.maxLng_, ", lat ",
+                      rectangle_.minLat_, " to ", rectangle_.maxLat_, "]\n.");
+}
+
+//______________________________________________________________________________
+BlockMetadataRanges GeoRectangleExpression::evaluateImpl(
+    const IndexImpl& index, const ValueIdSubrange& idRange,
+    BlockMetadataSpan blockRange, bool getTotalComplement) const {
+  // A negation is evaluated via `logicalComplement`, which keeps all blocks.
+  AD_CORRECTNESS_CHECK(!getTotalComplement);
+
+  // Compute the closed intervals `[lowerId, upperId]` of `ValueId`s that may
+  // belong to geometries whose bounding box intersects the rectangle. The
+  // intervals are constructed in ascending order: the `VocabIndex` datatype
+  // first (`Datatype::VocabIndex` < `Datatype::GeoPoint`), then the latitude
+  // band of the `GeoPoint`s. With a geo cell grid, the WKT literals are
+  // restricted to the ID ranges of the cells that the rectangle covers;
+  // without one, the coordinates of a WKT literal cannot be seen from its ID,
+  // so the whole `VocabIndex` region is kept.
+  std::vector<std::pair<ValueId, ValueId>> keepIntervals;
+  const auto& grid = index.getVocab().getGeoCellGrid();
+  if (grid.has_value()) {
+    for (auto [firstCell, lastCell] : grid.value().coveringCellRanges(
+             rectangle_.minLng_, rectangle_.minLat_, rectangle_.maxLng_,
+             rectangle_.maxLat_)) {
+      auto [lower, upper] =
+          grid.value().vocabIndexRangeForCells(firstCell, lastCell);
+      // `upper` is exclusive and can exceed the largest valid index payload
+      // (for the sentinel cell), so convert to a closed interval.
+      keepIntervals.emplace_back(
+          Id::makeFromVocabIndex(VocabIndex::make(lower)),
+          Id::makeFromVocabIndex(VocabIndex::make(upper - 1)));
+    }
+  } else {
+    keepIntervals.emplace_back(
+        Id::makeFromVocabIndex(VocabIndex::make(0)),
+        Id::makeFromVocabIndex(VocabIndex::make(ValueId::maxIndex)));
+  }
+
+  // The `GeoPoint` region: the intervals of the bit representations that
+  // contain all points of the rectangle, which depend on the encoding of the
+  // points (one latitude band for `LatMajor`, the quadtree cells that cover
+  // the rectangle for `ZOrder`, see `GeoPoint::intervalsForRectangle`). The
+  // round trip through `fromBitRepresentation` is exact and turns the bits
+  // into IDs.
+  for (auto [lower, upper] : GeoPoint::intervalsForRectangle(
+           GeoPoint{rectangle_.minLat_, rectangle_.minLng_},
+           GeoPoint{rectangle_.maxLat_, rectangle_.maxLng_},
+           GeoPoint::encoding())) {
+    keepIntervals.emplace_back(
+        Id::makeFromGeoPoint(GeoPoint::fromBitRepresentation(lower)),
+        Id::makeFromGeoPoint(GeoPoint::fromBitRepresentation(upper)));
+  }
+
+  // For each interval, find the corresponding range of block-boundary
+  // `ValueId`s. Search in the order of the `ValueId`s, which is the order of
+  // the block boundaries (for the `VocabIndex` and `GeoPoint` IDs of the
+  // intervals, it is the order of their bits, but an ID of type
+  // `LocalVocabIndex` is ordered by its position in the vocabulary). Empty
+  // ranges are deliberately kept: they indicate a block whose first and last
+  // ID enclose the whole interval, which must survive (same reasoning as for
+  // the `EQ` case of `RelationalExpression`).
+  std::vector<ValueIdItPair> relevantRanges;
+  relevantRanges.reserve(keepIntervals.size());
+  for (const auto& [lower, upper] : keepIntervals) {
+    relevantRanges.emplace_back(ql::ranges::lower_bound(idRange, lower),
+                                ql::ranges::upper_bound(idRange, upper));
+  }
+  auto keptByIntervals = detail::mapping::mapValueIdItRangesToBlockItRanges(
+      relevantRanges, idRange, blockRange);
+
+  // Also keep every block whose first or last ID is of type `LocalVocabIndex`
+  // (a WKT literal inserted by an update). Such an ID has no cell, and its
+  // position in the vocabulary lies between the existing words, which can be
+  // outside the ID range of its cell (when the cell has no words, or the
+  // literal comes after all words of its cell), so the intervals above cannot
+  // decide it.
+  std::vector<ValueIdItPair> localVocabBoundaries;
+  for (auto it = idRange.begin(); it != idRange.end(); it += 2) {
+    if ((*it).getDatatype() == Datatype::LocalVocabIndex ||
+        (*std::next(it)).getDatatype() == Datatype::LocalVocabIndex) {
+      localVocabBoundaries.emplace_back(it, std::next(it));
+    }
+  }
+  return detail::logicalOps::mergeRelevantBlockItRanges<true>(
+      keptByIntervals, detail::mapping::mapValueIdItRangesToBlockItRanges(
+                           localVocabBoundaries, idRange, blockRange));
+}
+
 //______________________________________________________________________________
 std::unique_ptr<PrefilterExpression> IsInExpression::logicalComplement() const {
   return make<IsInExpression>(referenceValues_, !isNegated_);

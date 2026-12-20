@@ -134,4 +134,13 @@ TEST(ResponseJsonTest, composeRebuildSuccess) {
                 "index", "rebuild.tmp/index", "previousIndex",
                 "index"})["previous-index-dir"],
             "");
+
+  // Without the swap, the response reports the directory in which the rebuilt
+  // index was left.
+  EXPECT_THAT(
+      responseJson::composeRebuildSuccess(config, false),
+      testing::Eq(json{{"message",
+                        "Index successfully rebuilt, the server keeps using "
+                        "the current index"},
+                       {"rebuilt-index-dir", "rebuild.tmp"}}));
 }

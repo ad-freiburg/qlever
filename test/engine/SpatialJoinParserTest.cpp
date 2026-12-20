@@ -59,7 +59,8 @@ TEST(SpatialJoinParser, AddValueIdToQueue) {
 
   // Without a prefilter box, all geometries are parsed.
   std::optional<util::geo::DBox> prefilterBox = std::nullopt;
-  WKTParser parser1(&store, events.addCb(0), 5, true, prefilterBox, index);
+  WKTParser parser1(&store, events.addCb(0), 5, true, prefilterBox, false,
+                    index);
   EXPECT_EQ(parser1.getParseCounter(), 0);
   EXPECT_EQ(parser1.getPrefilterCounter(), 0);
   parser1.addValueIdToQueue(idxUni, 0, std::nullopt);
@@ -80,7 +81,8 @@ TEST(SpatialJoinParser, AddValueIdToQueue) {
   std::optional<util::geo::DBox> newYorkUtilBox =
       ad_utility::detail::boundingBoxToUtilBox(newYorkBox.value());
 
-  WKTParser parser2(&store, events.addCb(0), 5, true, newYorkUtilBox, index);
+  WKTParser parser2(&store, events.addCb(0), 5, true, newYorkUtilBox, false,
+                    index);
   EXPECT_EQ(parser2.getParseCounter(), 0);
   EXPECT_EQ(parser2.getPrefilterCounter(), 0);
   parser2.addValueIdToQueue(idxUni, 0, std::nullopt);
@@ -102,7 +104,7 @@ TEST(SpatialJoinParser, AddValueIdToQueue) {
   // The same with more geometries than fit into two batches (of 10'000 each)
   // and a prefilter box around Uni Freiburg and London.
   WKTParser parser3(&store, events.addCb(0), 5, true, boundingBoxUniAndLondon,
-                    index);
+                    false, index);
   EXPECT_EQ(parser3.getParseCounter(), 0);
   EXPECT_EQ(parser3.getPrefilterCounter(), 0);
   for (size_t i = 0; i < 25'000; ++i) {
@@ -118,6 +120,61 @@ TEST(SpatialJoinParser, AddValueIdToQueue) {
   auto actualBox2 = ad_utility::detail::projectInt32WebMercToDoubleLatLng(
       parser3.getBoundingBox());
   checkPrefilterBox(actualBox2, boundingBoxUniAndLondon);
+}
+
+// Test that the ID and the bounding box of a geometry in the persisted geometry
+// store are taken from the job if it has both (as precomputed in a
+// materialized view), and otherwise from the `GeometryInfo`.
+TEST(SpatialJoinParser, StoredGeometryFromPrecomputedColumns) {
+  using enum SpatialJoinType::Enum;
+
+  // An index with a geometry store, and the ID of Uni Freiburg in it.
+  ad_utility::testing::TestIndexConfig config{buildLibSJTestDataset()};
+  config.vocabularyType = ad_utility::VocabularyType{
+      ad_utility::VocabularyType::Enum::OnDiskCompressedGeoSplit};
+  config.buildGeometryStore = true;
+  config.parserBufferSize = 10_kB;
+  auto qec = ad_utility::testing::getQec(std::move(config));
+  const auto& index = qec->getIndex();
+  auto [vMap, nMap] = resolveValIdTable(qec, 6);
+  auto idxUni = getValId(nMap, "uni");
+  auto uniInfo = index.getVocab().getGeoInfo(idxUni.getVocabIndex());
+  ASSERT_TRUE(uniInfo.has_value());
+  auto uniId = uniInfo.value().getGeometryStoreId();
+  ASSERT_TRUE(uniId.has_value());
+  constexpr uint64_t otherId = 4711;
+  ASSERT_NE(uniId.value().id_, otherId);
+
+  // A parser that uses the persisted geometry store.
+  SweeperResult results;
+  SweeperDistResult resultDists;
+  auto cfg = makeSweeperCfg(LibSpatialJoinConfig{INTERSECTS}, results,
+                            resultDists, -1);
+  std::string sweeperPath = qec->getIndex().getOnDiskBase() + ".spatialjoin";
+  sj::GeometryStore store{cfg, ".", sweeperPath, false};
+  sj::SweepEventList events{cfg, ".", sweeperPath};
+  WKTParser parser(&store, events.addCb(0), 1, false, std::nullopt, false,
+                   index, true);
+
+  // Uni Freiburg three times: without precomputed values, with only the ID,
+  // and with the ID and a bounding box that are both not the ones of Uni
+  // Freiburg.
+  ad_utility::BoundingBox otherBox{GeoPoint{1, 2}, GeoPoint{3, 4}};
+  parser.addValueIdToQueue(idxUni, 0, std::nullopt);
+  parser.addValueIdToQueue(idxUni, 1, std::nullopt, otherId);
+  parser.addValueIdToQueue(idxUni, 2, otherBox, otherId);
+  parser.done();
+  auto rows = parser.collectRowsFromGeometryStore();
+  ql::ranges::sort(rows, {}, &GeometryStoreRow::row_);
+  ASSERT_EQ(rows.size(), 3);
+
+  // Only the last row takes the ID and the bounding box from the job (so the
+  // `GeometryInfo` was not read for it).
+  EXPECT_EQ(rows[0].geometryStoreId_, uniId.value().id_);
+  EXPECT_EQ(rows[1].geometryStoreId_, uniId.value().id_);
+  EXPECT_EQ(rows[2].geometryStoreId_, otherId);
+  EXPECT_EQ(rows[1].boundingBox_, rows[0].boundingBox_);
+  EXPECT_NE(rows[2].boundingBox_, rows[0].boundingBox_);
 }
 
 // Test that the rows whose geometry is in the persisted geometry store are
@@ -147,8 +204,8 @@ TEST(SpatialJoinParser, RowsFromGeometryStoreUseAllocator) {
     sj::GeometryStore store{cfg, ".", sweeperPath, false};
     sj::SweepEventList events{cfg, ".", sweeperPath};
     WKTParser parser(
-        &store, events.addCb(0), 1, false, std::nullopt, qec->getIndex(), true,
-        ad_utility::makeAllocatorWithLimit<GeometryStoreRow>(limit));
+        &store, events.addCb(0), 1, false, std::nullopt, false, qec->getIndex(),
+        true, ad_utility::makeAllocatorWithLimit<GeometryStoreRow>(limit));
     parser.addValueIdToQueue(idxUni, 0, std::nullopt);
     parser.addValueIdToQueue(idxUni, 1, std::nullopt);
     parser.done();
@@ -185,7 +242,8 @@ TEST(SpatialJoinParser, DestroyWithoutDone) {
   sj::SweepEventList events{cfg, ".", sweeperPath};
 
   for (size_t numBatches : {0, 1, 5}) {
-    WKTParser parser(&store, events.addCb(0), 4, true, std::nullopt, index);
+    WKTParser parser(&store, events.addCb(0), 4, true, std::nullopt, false,
+                     index);
     for (size_t i = 0; i < numBatches * WKT_PARSER_BATCH_SIZE; ++i) {
       parser.addValueIdToQueue(idxUni, i, std::nullopt);
     }
@@ -218,7 +276,7 @@ TEST(SpatialJoinParser, InvalidWktIsSkipped) {
   std::string sweeperPath = qec->getIndex().getOnDiskBase() + ".spatialjoin";
   sj::GeometryStore store{cfg, ".", sweeperPath, false};
   sj::SweepEventList events{cfg, ".", sweeperPath};
-  WKTParser parser(&store, events.addCb(0), 2, false, std::nullopt,
+  WKTParser parser(&store, events.addCb(0), 2, false, std::nullopt, false,
                    qec->getIndex());
 
   size_t row = 0;
@@ -271,7 +329,7 @@ TEST(SpatialJoinParser, WorkerExceptionIsRethrown) {
   {
     sj::GeometryStore store{cfg, "/nonexistent-directory", sweeperPath, false,
                             0};
-    WKTParser parser(&store, events.addCb(0), 2, true, std::nullopt,
+    WKTParser parser(&store, events.addCb(0), 2, true, std::nullopt, false,
                      qec->getIndex());
     parser.addValueIdToQueue(uni, 0, std::nullopt);
     AD_EXPECT_THROW_WITH_MESSAGE(parser.done(), matcher);
@@ -282,7 +340,7 @@ TEST(SpatialJoinParser, WorkerExceptionIsRethrown) {
   {
     sj::GeometryStore store{cfg, "/nonexistent-directory", sweeperPath, false,
                             0};
-    WKTParser parser(&store, events.addCb(0), 2, true, std::nullopt,
+    WKTParser parser(&store, events.addCb(0), 2, true, std::nullopt, false,
                      qec->getIndex());
     for (size_t row = 0; row < WKT_PARSER_BATCH_SIZE; ++row) {
       parser.addValueIdToQueue(uni, row, std::nullopt);

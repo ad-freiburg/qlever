@@ -26,6 +26,7 @@
 #include <thread>
 
 #include "../ServerTestHelpers.h"
+#include "../libqlever/QleverTestHelpers.h"
 #include "../util/AsioTestHelpers.h"
 #include "../util/FileTestHelpers.h"
 #include "../util/GTestHelpers.h"
@@ -43,6 +44,7 @@
 // emsdk 6.0.2's clang backend, see `src/engine/CMakeLists.txt`), so the
 // server-integration test below is compiled out there.
 #ifndef __EMSCRIPTEN__
+#include "engine/MaterializedViews.h"
 #include "engine/Server.h"
 #include "util/ResourceMonitor.h"
 #endif
@@ -1182,6 +1184,75 @@ TEST(IndexRebuilder, materializeToIndexNoLogFileName) {
                ad_utility::Exception);
 }
 
+// Test that with a geo cell grid, the index of a WKT literal only grows by the
+// number of WKT literals that are inserted before it, and that its grid cell
+// in the bits above the position stays as it is (see
+// `remapVocabIdForSplitVocabulary` for the case without a grid). The end-to-end
+// test for the rebuild of such an index is
+// `LibQlever.rebuildIndexWithGeoVocabulary`.
+TEST(IndexRebuilder, remapVocabIdWithGeoCellGrid) {
+  // The marker bit of an index says to which of the two underlying
+  // vocabularies the word belongs.
+  constexpr uint64_t mask = PolymorphicVocabulary::splitVocabularyMarkerBitMask;
+  auto I = [](uint64_t index) { return VocabIndex::make(index); };
+  // The indices of the second vocabulary additionally have a cell in the bits
+  // from 20 on.
+  auto G = [](uint64_t cell, uint64_t position) {
+    return mask | (cell << 20) | position;
+  };
+
+  // Check both variants of `remapVocabId`, the hinted one with every possible
+  // value for the hint.
+  auto expectRemap = [](const InsertionPositions& insertionPositions,
+                        uint64_t oldIndex, uint64_t newIndex,
+                        ad_utility::source_location location =
+                            AD_CURRENT_SOURCE_LOC()) {
+    auto trace = generateLocationTrace(location);
+    EXPECT_EQ(remapVocabId(V(oldIndex), insertionPositions), V(newIndex));
+    for (size_t i = 0; i <= insertionPositions.size(); ++i) {
+      size_t hint = i;
+      EXPECT_EQ(remapVocabId(V(oldIndex), insertionPositions, hint),
+                V(newIndex));
+    }
+  };
+
+  // Three new words in the first vocabulary (two of them after its last word,
+  // which has the index 9) and four in the second: one before the first word,
+  // two before the word at position 2 (which is the first word of cell 7, the
+  // new words can be in any cell from 3 to 7), and one after the last word.
+  InsertionPositions both{I(3),       I(10),      I(10),     I(G(3, 0)),
+                          I(G(7, 2)), I(G(7, 2)), I(G(9, 5))};
+  expectRemap(both, 0, 0);
+  expectRemap(both, 2, 2);
+  expectRemap(both, 3, 4);
+  expectRemap(both, 9, 10);
+  expectRemap(both, G(3, 0), G(3, 1));
+  expectRemap(both, G(3, 1), G(3, 2));
+  expectRemap(both, G(7, 2), G(7, 5));
+  expectRemap(both, G(7, 3), G(7, 6));
+  expectRemap(both, G(8, 4), G(8, 7));
+
+  // New words only in the first vocabulary leave the second one unchanged.
+  InsertionPositions onlyFirst{I(0), I(3)};
+  expectRemap(onlyFirst, 0, 1);
+  expectRemap(onlyFirst, 3, 5);
+  expectRemap(onlyFirst, G(0, 0), G(0, 0));
+  expectRemap(onlyFirst, G(7, 3), G(7, 3));
+
+  // New words only in the second vocabulary leave the first one unchanged.
+  InsertionPositions onlySecond{I(G(3, 1)), I(G(8, 4))};
+  expectRemap(onlySecond, 0, 0);
+  expectRemap(onlySecond, 9, 9);
+  expectRemap(onlySecond, G(3, 0), G(3, 0));
+  expectRemap(onlySecond, G(3, 1), G(3, 2));
+  expectRemap(onlySecond, G(8, 4), G(8, 6));
+
+  // No new words at all.
+  InsertionPositions none;
+  expectRemap(none, 5, 5);
+  expectRemap(none, G(7, 3), G(7, 3));
+}
+
 namespace {
 // Return the directories in the current directory whose name starts with
 // `prefix`.
@@ -1327,6 +1398,19 @@ TEST(IndexRebuilder, serverIntegration) {
                          (indexName + ".meta-data.json")));
   EXPECT_FALSE(fs::exists("serverIntegration.tmp"));
 
+  // Rebuild with `rebuild-target-dir`. The new index stays in that directory
+  // and can be loaded from there, and the current index is not moved.
+  auto requestTarget =
+      makeRebuildRequest("&rebuild-target-dir=serverIntegration.target");
+  auto responseTarget = performRequest(requestTarget).get();
+  EXPECT_EQ(responseTarget.base().result(), boost::beast::http::status::ok);
+  EXPECT_TRUE(fs::exists(indexName + ".meta-data.json"));
+  EXPECT_EQ(dirsWithPrefix("previous.").size(), 1u);
+  qlever::EngineConfig targetConfig;
+  targetConfig.baseName_ =
+      (fs::path{"serverIntegration.target"} / indexName).string();
+  EXPECT_NO_THROW(qlever::Qlever{targetConfig});
+
   // The directory for the old index must be empty or non-existing.
   auto request4 =
       makeRebuildRequest("&rebuild-previous-index-dir=serverIntegration.old");
@@ -1343,7 +1427,14 @@ TEST(IndexRebuilder, serverIntegration) {
   auto request6 = makeRebuildRequest("&rebuild-tmp-dir=..%2Fother");
   expectRequestFailsWith(request6, ::testing::HasSubstr("not a subdirectory"));
 
-  // These three rebuilds threw after they had started. The cleanup in
+  // With `rebuild-target-dir`, there is no temporary directory and no
+  // directory for the old index.
+  auto request7 = makeRebuildRequest(
+      "&rebuild-target-dir=serverIntegration.target2"
+      "&rebuild-tmp-dir=serverIntegration.tmp");
+  expectRequestFailsWith(request7, ::testing::HasSubstr("cannot be combined"));
+
+  // Three of these rebuilds threw after they had started. The cleanup in
   // `rebuildIndexUnlessInProgress` cleared the ID, which the log would
   // otherwise report forever.
   EXPECT_FALSE(indexRebuildIdTracker->currentId().has_value());
@@ -1374,34 +1465,109 @@ TEST(IndexRebuilder, serverIntegrationDroppedStateWarnings) {
   // Write a materialized view to disk so it can be preloaded below.
   {
     qlever::Qlever engine{config};
-    engine.writeMaterializedView("droppedView", "SELECT * { ?s ?p ?o }");
+    engine.writeMaterializedView("keptView", "SELECT * { ?s ?p ?o }");
   }
 
-  // Load both the text index and the materialized view, so the rebuild warns
-  // that they will be dropped.
+  // Load both the text index and the materialized view. The rebuild warns
+  // that the text index will be dropped, and it keeps the view.
   config.loadTextIndex_ = true;
-  config.preloadMaterializedViews_ = {"droppedView"};
+  config.preloadMaterializedViews_ = {"keptView"};
   Server server{4321, 1, "accessToken", config};
 
   auto [cleanup, logStream] = setGlobalLoggingStreamToStringStream();
-  auto request = ad_utility::testing::makeGetRequest(
-      "/?cmd=rebuild-index&access-token=accessToken"
+  auto performRequest = [&threadPool, &server](std::string_view parameters) {
+    auto request = ad_utility::testing::makeGetRequest(absl::StrCat(
+        "/?cmd=rebuild-index&access-token=accessToken", parameters));
+    return net::co_spawn(
+               threadPool,
+               serverTestHelpers::ServerForTesting::process(server, request),
+               net::use_future)
+        .get();
+  };
+
+  // A rebuild with `rebuild-target-dir` drops nothing, so it does not warn.
+  auto responseTarget =
+      performRequest("&rebuild-target-dir=droppedState.target");
+  EXPECT_EQ(responseTarget.base().result(), boost::beast::http::status::ok);
+  EXPECT_THAT(logStream.str(),
+              ::testing::Not(::testing::HasSubstr("no longer")));
+
+  auto response = performRequest(
       "&rebuild-tmp-dir=droppedState.tmp"
       "&rebuild-previous-index-dir=droppedState.old");
-  auto response = net::co_spawn(threadPool,
-                                serverTestHelpers::ServerForTesting::process(
-                                    server, request),
-                                net::use_future)
-                      .get();
   EXPECT_EQ(response.base().result(), boost::beast::http::status::ok);
 
   EXPECT_THAT(logStream.str(),
               ::testing::HasSubstr("text search will no longer work"));
-  EXPECT_THAT(logStream.str(),
-              ::testing::HasSubstr("Materialized views were loaded"));
+  EXPECT_TRUE(server.qlever().isMaterializedViewLoaded("keptView"));
 
   threadPool.join();
   cleanDirsWithPrefix("droppedState.");
+}
+
+// Test that an index rebuild writes the materialized views again for the
+// rebuilt index and loads those that were loaded for the old index.
+TEST(IndexRebuilder, materializedViews) {
+  // An index with one triple and four views of it: one that is loaded, one
+  // that is not loaded, one that stores no query (like a view written by an
+  // older version of QLever), and one with a query that cannot be parsed.
+  auto cleanup = ad_utility::testing::useFreshWorkingDirectory();
+  std::string indexName = gtestCurrentTestName();
+  ad_utility::testing::makeTestIndex(indexName, "<a> <p> <b> .");
+  qlever::EngineConfig config;
+  config.baseName_ = indexName;
+  config.persistUpdates_ = false;
+  qlever::Qlever engine{config};
+  auto viewInfoFile = [&indexName](std::string_view name) {
+    return absl::StrCat(MaterializedView::getFilenameBase(indexName, name),
+                        VIEW_INFO_SUFFIX);
+  };
+  auto changeViewInfo = [&viewInfoFile](std::string_view name,
+                                        const auto& change) {
+    nlohmann::json viewInfo;
+    ad_utility::makeIfstream(viewInfoFile(name)) >> viewInfo;
+    change(viewInfo);
+    ad_utility::makeOfstream(viewInfoFile(name)) << viewInfo;
+  };
+  for (std::string name : {"loaded", "unloaded", "noQuery", "badQuery"}) {
+    engine.writeMaterializedView(name, "SELECT ?s ?o { ?s <p> ?o }");
+  }
+  for (std::string name : {"unloaded", "noQuery", "badQuery"}) {
+    engine.unloadMaterializedView(name);
+  }
+  changeViewInfo("noQuery", [](auto& viewInfo) { viewInfo.erase("query"); });
+  changeViewInfo("badQuery",
+                 [](auto& viewInfo) { viewInfo["query"] = "SELECT"; });
+
+  // Insert a second triple, then rebuild the index.
+  ad_utility::testing::applyUpdateToEngine(engine,
+                                           "INSERT DATA { <c> <p> <d> }");
+  auto handle = std::make_shared<ad_utility::CancellationHandle<>>();
+  auto old = engine.indexAndViewsSnapshot();
+  auto swapConfig = qlever::Qlever::makeIndexRebuildConfig(
+      old->index_, std::nullopt, std::nullopt);
+  auto rebuildResult = engine.rebuildIndexToDisk(
+      old->index_, old->materializedViewsManager_, swapConfig, handle);
+  engine.swapInRebuiltIndex(old->index_, std::move(rebuildResult), handle,
+                            swapConfig, qlever::KeepPreviousIndexDirs::All);
+
+  // The view that was loaded is loaded again and has both triples.
+  EXPECT_TRUE(engine.isMaterializedViewLoaded("loaded"));
+  EXPECT_EQ(
+      engine.query(
+          "PREFIX view: <https://qlever.cs.uni-freiburg.de/materializedView/> "
+          "SELECT ?s ?o { ?s view:loaded-o ?o } ORDER BY ?s",
+          ad_utility::MediaType::tsv),
+      "?s\t?o\n<a>\t<b>\n<c>\t<d>\n");
+
+  // The view that was not loaded exists for the rebuilt index and is still
+  // not loaded.
+  EXPECT_TRUE(ql::filesystem::exists(viewInfoFile("unloaded")));
+  EXPECT_FALSE(engine.isMaterializedViewLoaded("unloaded"));
+
+  // The two views that cannot be written do not exist for the rebuilt index.
+  EXPECT_FALSE(ql::filesystem::exists(viewInfoFile("noQuery")));
+  EXPECT_FALSE(ql::filesystem::exists(viewInfoFile("badQuery")));
 }
 
 // _____________________________________________________________________________

@@ -211,11 +211,12 @@ TEST(TripleComponent, toCacheKey) {
 
   // Two points with different `Id`s that agree in the first six decimal places
   // are different.
+  //
+  // NOTE: Their strings also differ, because a `GeoPoint` is printed with
+  // seven decimals when six lose information.
   GeoPoint point1{1.0000001, 1.0000001};
   GeoPoint point2{1.0000004, 1.0000004};
   EXPECT_NE(Id::makeFromGeoPoint(point1), Id::makeFromGeoPoint(point2));
-  EXPECT_EQ(TripleComponent{point1}.toString(),
-            TripleComponent{point2}.toString());
   EXPECT_NE(toCacheKey(TripleComponent{point1}),
             toCacheKey(TripleComponent{point2}));
 }

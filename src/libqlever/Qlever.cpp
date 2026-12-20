@@ -12,6 +12,7 @@
 
 #include <boost/optional.hpp>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string_view>
@@ -295,6 +296,7 @@ void Qlever::buildIndex(IndexBuilderConfig config) {
   if (config.memoryLimit_.has_value()) {
     index.memoryLimitIndexBuilding() = config.memoryLimit_.value();
   }
+  index.memoryLimitVocabularyMerge() = config.vocabularyMergeMemoryLimit_;
   if (config.parserBufferSize_.has_value()) {
     index.parserBufferSize() = config.parserBufferSize_.value();
   }
@@ -322,6 +324,11 @@ void Qlever::buildIndex(IndexBuilderConfig config) {
   index.getImpl().setHasWordRestrictPredicates(
       config.hasWordRestrictPredicates_);
   index.getImpl().setVocabularyTypeForIndexBuilding(config.vocabType_);
+  if (config.geoCellGridLevel_ > 0) {
+    index.getImpl().setGeoCellGridForIndexBuilding(
+        ad_utility::GeoCellGrid{static_cast<uint8_t>(config.geoCellGridLevel_),
+                                config.geoCellGridScheme_});
+  }
   index.getImpl().setGeoPointEncodingForIndexBuilding(config.geoPointEncoding_);
   index.getImpl().setBuildGeometryStoreForIndexBuilding(
       config.buildGeometryStore_);
@@ -416,7 +423,9 @@ UpdateMetadata Qlever::applyToDeltaTriplesImpl(
   tracer.beginTrace("clearCache");
   // Clear the cache, because all cache entries have been invalidated by
   // the update anyway (The index of the located triples snapshot is
-  // part of the cache key).
+  // part of the cache key). The only exception are the results of queries
+  // without delta triples (see `use-delta-triples-default`), which are
+  // cleared as well.
   cache_.clearAll();
   namedResultCache_.clear();
   tracer.endTrace("clearCache");
@@ -632,6 +641,17 @@ void IndexBuilderConfig::validate() const {
         "The vocabulary type \"", vocabType_.toString(),
         "\" cannot be used for index building, the supported types are ",
         ad_utility::VocabularyType::getListOfValuesForIndexBuilding()));
+  }
+  if (geoCellGridLevel_ > 0) {
+    if (vocabType_ !=
+        ad_utility::VocabularyType::Enum::OnDiskCompressedGeoSplit) {
+      throw std::invalid_argument(
+          "A geo cell grid (option --geo-cell-grid-level) requires the "
+          "vocabulary type on-disk-compressed-geo-split");
+    }
+    if (geoCellGridLevel_ > std::numeric_limits<uint8_t>::max()) {
+      throw std::invalid_argument("The geo cell grid level is too large");
+    }
   }
   if (numThreads_ == 0) {
     throw std::invalid_argument(
@@ -895,12 +915,57 @@ void Qlever::moveRebuiltIndexIntoPlace(IndexAndViews& newIndexAndViews,
 }
 
 // ___________________________________________________________________________
+std::vector<std::string> Qlever::rewriteMaterializedViews(
+    const std::string& oldOnDiskBase,
+    const std::shared_ptr<IndexAndViews>& newIndexAndViews,
+    const ad_utility::SharedCancellationHandle& handle) const {
+  auto& [newIndex, newManager] = *newIndexAndViews;
+  auto memoryLimit =
+      getRuntimeParameter<&RuntimeParameters::materializedViewWriterMemory_>();
+  std::vector<std::string> writtenViews;
+  for (const auto& [name, query] :
+       MaterializedViewsManager::viewNamesAndQueriesOnDisk(oldOnDiskBase)) {
+    if (!query.has_value()) {
+      AD_LOG_WARN << "The materialized view \"" << name
+                  << "\" does not store its query, so it is not available "
+                     "for the rebuilt index"
+                  << std::endl;
+      continue;
+    }
+
+    // Run the query of the view on the new index and write the result (the
+    // query cache is not used, because it holds results for the old index).
+    try {
+      auto qec = createQueryExecutionContext(
+          newIndexAndViews, executor_, ad_utility::noop, false, false,
+          QueryExecutionContext::DisableCaching::True, handle);
+      auto parsedQuery =
+          SparqlParser::parseQuery(&newIndex.getImpl().encodedIriManager(),
+                                   allocator(), query.value(), {});
+      auto plannedQuery = planQuery(std::move(parsedQuery), *qec, boost::none);
+      newManager.writeViewToDisk(name, plannedQuery, memoryLimit);
+    } catch (const std::exception& e) {
+      AD_LOG_ERROR << "Failed to write the materialized view \"" << name
+                   << "\" for the rebuilt index: " << e.what() << std::endl;
+      continue;
+    }
+
+    // Unload the view again (writing a view also loads it, see NOTE 2 in the
+    // header).
+    newManager.unloadViewIfLoaded(name);
+    writtenViews.push_back(name);
+  }
+  return writtenViews;
+}
+
+// ___________________________________________________________________________
 // The two functions below rely on `materializeToIndex` and
 // `DeltaTriples::addFromSnapshotDiff`, which are only available in the C++20
 // build, so they are not compiled in the reduced C++17 feature set.
 #ifndef QLEVER_REDUCED_FEATURE_SET_FOR_CPP17
 Qlever::RebuildResult Qlever::rebuildIndexToDisk(
-    Index& index, const IndexSwapConfig& config,
+    Index& index, const MaterializedViewsManager& viewsManager,
+    const IndexSwapConfig& config,
     const ad_utility::SharedCancellationHandle& handle) const {
   throwIfLoadedFromBlob("An index rebuild");
   const std::string& indexBaseName = config.newIndexSource();
@@ -930,8 +995,16 @@ Qlever::RebuildResult Qlever::rebuildIndexToDisk(
   AD_CORRECTNESS_CHECK(index.getImpl().encodedIriManager() ==
                        newIndex.getImpl().encodedIriManager());
   newManager.setOnDiskBase(indexBaseName);
+
+  // Write the views of `index` again for the new index, and remember those
+  // that are loaded for `index`.
+  auto viewsToLoad =
+      rewriteMaterializedViews(index.getOnDiskBase(), indexAndViews, handle);
+  ql::erase_if(viewsToLoad, [&viewsManager](const std::string& name) {
+    return !viewsManager.isViewLoaded(name);
+  });
   return {std::move(currentSnapshot), std::move(mapping),
-          std::move(indexAndViews)};
+          std::move(indexAndViews), std::move(viewsToLoad)};
 }
 
 // ___________________________________________________________________________
@@ -940,7 +1013,7 @@ void Qlever::swapInRebuiltIndex(
     const ad_utility::SharedCancellationHandle& handle,
     const IndexSwapConfig& config,
     KeepPreviousIndexDirs keepPreviousIndexDirs) {
-  auto& [oldSnapshot, mapping, newIndexAndViews] = rebuildResult;
+  auto& [oldSnapshot, mapping, newIndexAndViews, viewsToLoad] = rebuildResult;
   auto newSnapshot =
       index.deltaTriplesManager().getCurrentLocatedTriplesSharedState();
 
@@ -966,6 +1039,13 @@ void Qlever::swapInRebuiltIndex(
   // file handles survive the renames), but the on-disk layout has to be
   // repaired manually before the next restart.
   moveRebuiltIndexIntoPlace(*newIndexAndViews, config, keepPreviousIndexDirs);
+
+  // Load the views that were loaded for the old index, so that the index and
+  // its views are swapped in together.
+  auto qec = createQueryExecutionContext(newIndexAndViews, executor_);
+  for (const auto& name : viewsToLoad) {
+    newIndexAndViews->materializedViewsManager_.loadView(name, qec.get());
+  }
   swapIndexAndViews(std::move(newIndexAndViews));
   // Clear the query cache, including pinned entries, to free the memory of
   // the results that were computed against the old index. They can never be

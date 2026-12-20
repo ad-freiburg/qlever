@@ -102,6 +102,9 @@ class ChunkQueue : public NoCopyNoMove,
   std::string filename_;
   CompressedBlockFile::CompressionLevel compressionLevel_;
   size_t maxBufferedBlocks_;
+  // The ZSTD contexts and compression buffers of the spill file, which are
+  // shared by all chunks of a merge, see `CompressedIdTableBlockStorage`.
+  std::shared_ptr<const ThreadLocalZstdContext> zstdContext_;
   EntryChannel entries_;
   // The number of entries in `entries_` that are blocks which are still in
   // memory. The end-of-chunk sentinel does not count, because it occupies no
@@ -125,19 +128,21 @@ class ChunkQueue : public NoCopyNoMove,
   // for the blocks that are read back, the name of the file to spill to (which
   // is overwritten if it already exists and deleted again as soon as this queue
   // is done with it), the `compressionLevel` that the spilled blocks are stored
-  // with, and the number of blocks that are kept in memory before this queue
-  // starts spilling. That number may be zero, in which case every block is
-  // spilled.
+  // with, the number of blocks that are kept in memory before this queue
+  // starts spilling (if it is zero, every block is spilled), and the
+  // `zstdContext` that the spill file uses.
   ChunkQueue(net::any_io_executor ioExecutor, AllocatorWithLimit<Id> allocator,
              std::string filename,
              CompressedBlockFile::CompressionLevel compressionLevel,
-             size_t maxBufferedBlocks)
+             size_t maxBufferedBlocks,
+             std::shared_ptr<const ThreadLocalZstdContext> zstdContext)
       : ioExecutor_{std::move(ioExecutor)},
         strand_{net::make_strand(ioExecutor_)},
         allocator_{std::move(allocator)},
         filename_{std::move(filename)},
         compressionLevel_{compressionLevel},
         maxBufferedBlocks_{maxBufferedBlocks},
+        zstdContext_{std::move(zstdContext)},
         entries_{strand_, std::numeric_limits<size_t>::max()} {}
 
   // Append the `block` (or the end-of-chunk sentinel) to this queue, spilling
@@ -323,8 +328,8 @@ class ChunkQueue : public NoCopyNoMove,
   SharedSpillFile getOrCreateSpillFile() {
     AD_CORRECTNESS_CHECK(strand_.running_in_this_thread());
     if (spillFile_ == nullptr) {
-      spillFile_ =
-          std::make_shared<CompressedBlockFile>(filename_, compressionLevel_);
+      spillFile_ = std::make_shared<CompressedBlockFile>(
+          filename_, compressionLevel_, zstdContext_);
     }
     return spillFile_;
   }

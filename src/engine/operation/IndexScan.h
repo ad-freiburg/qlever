@@ -1,6 +1,11 @@
-// Copyright 2015, University of Freiburg,
-// Chair of Algorithms and Data Structures.
-// Author: Björn Buchhold (buchhold@informatik.uni-freiburg.de)
+// Copyright 2015 The QLever Authors, in particular:
+//
+// 2015 Björn Buchhold <buchhold@informatik.uni-freiburg.de>, UFR
+//
+// UFR = University of Freiburg, Chair of Algorithms and Data Structures
+//
+// You may not use this file except in compliance with the Apache 2.0 License,
+// which can be found in the `LICENSE` file at the root of the QLever project.
 
 #ifndef QLEVER_SRC_ENGINE_OPERATION_INDEXSCAN_H
 #define QLEVER_SRC_ENGINE_OPERATION_INDEXSCAN_H
@@ -27,6 +32,10 @@ class IndexScan final : public Operation {
   using PermutationPtr = std::shared_ptr<const Permutation>;
   using ConstantColumns = std::vector<std::pair<Id, Variable>>;
 
+  // A prefiltered scan with more ranges of kept blocks has their hash in its
+  // cache key (see `appendKeptBlocksToCacheKey`).
+  static constexpr size_t maxVerbatimRangesInCacheKey = 16;
+
  private:
   using ScanSpecAndBlocks = Permutation::ScanSpecAndBlocks;
 
@@ -39,6 +48,11 @@ class IndexScan final : public Operation {
   Graphs graphsToFilter_;
   ScanSpecAndBlocks scanSpecAndBlocks_;
   bool scanSpecAndBlocksIsPrefiltered_;
+  // If this scan is a prefiltered copy (see
+  // `makeCopyWithPrefilteredScanSpecAndBlocks`), the total number of rows of
+  // the blocks of the original, unprefiltered scan. Used for runtime
+  // statistics (e.g. the geo prefilter funnel of the spatial join).
+  std::optional<uint64_t> numBlockRowsBeforePrefilter_ = std::nullopt;
   size_t numVariables_;
   size_t sizeEstimate_;
   bool sizeEstimateIsExact_;
@@ -240,6 +254,11 @@ class IndexScan final : public Operation {
   // Return the internal flag for testing purposes.
   bool sizeEstimateIsExactForTesting() const { return sizeEstimateIsExact_; }
 
+  // True iff this scan was created with the blocks that a prefilter kept.
+  bool isPrefilteredForTesting() const {
+    return scanSpecAndBlocksIsPrefiltered_;
+  }
+
   bool knownEmptyResult() override {
     return sizeEstimateIsExact_ && sizeEstimate_ == 0;
   }
@@ -297,6 +316,10 @@ class IndexScan final : public Operation {
   // Retrieve the `Permutation` entity for this `IndexScan`.
   const Permutation& permutation() const;
 
+  // The number of rows per block that the permutation of this scan was written
+  // with. For a materialized view this may differ from the value of the index.
+  size_t rowsPerBlock() const;
+
  private:
   [[nodiscard]] bool isDeterministicImpl() const override { return true; }
 
@@ -322,13 +345,39 @@ class IndexScan final : public Operation {
   // is not a lot of redundant triples in different graphs in the data set.
   std::pair<bool, size_t> computeSizeEstimate() const;
 
+  // For a prefiltered scan with a fixed first column that keeps most of the
+  // blocks of its relation (e.g. after a `!=` prefilter), the number of rows of
+  // the relation (from its `metadata`) minus the rows of the dropped blocks.
+  // This is cheap when few blocks were dropped, whereas summing the rows of the
+  // kept blocks walks almost the whole relation. Like `computeSizeEstimate`,
+  // the `bool` is true iff the estimate is exact, which is the case iff the
+  // relation has no updates. `std::nullopt` if the relation lost at least as
+  // many blocks as it kept; the caller then sums the kept blocks.
+  std::optional<std::pair<bool, size_t>> sizeEstimateFromDroppedBlocks(
+      const CompressedRelationMetadata& metadata) const;
+
+  // For a scan with two fixed columns, none of whose blocks lies completely in
+  // the scan, return the multiplicity of the second column in the relation of
+  // the first column, if that relation has an entry in the per-relation
+  // metadata. Otherwise return `std::nullopt`.
+  std::optional<float> col1MultiplicityIfNoBlockIsCompletelyInScan() const;
+
   qlm::string getCacheKeyImpl() const override;
 
-  // If `ScanSpecAndBlocks` contains prefiltered `BlockMetadataRanges`, the
-  // result of this `IndexScan` is only a subset of the result associated with
-  // its cache key (which is that of the unfiltered scan). Thus, this method
-  // returns `false` if prefiltered `BlockMetadataRanges` are contained.
-  bool resultDoesMatchCacheKey() const override;
+  // Append the blocks kept by a prefilter to the cache key `os`, so that a
+  // prefiltered scan, and every operation above it, has a key of its own.
+  // Nothing is appended if all blocks of the unfiltered scan are kept. Up to
+  // `maxVerbatimRangesInCacheKey` ranges of block indices are written as they
+  // are, more as their number and the SHA-256 of their bounds, which keeps the
+  // key short for scans of millions of blocks.
+  void appendKeptBlocksToCacheKey(qlm::ostringstream& os) const;
+
+ public:
+  // See `numBlockRowsBeforePrefilter_` above; `nullopt` if this scan was not
+  // prefiltered.
+  const std::optional<uint64_t>& numBlockRowsBeforePrefilter() const {
+    return numBlockRowsBeforePrefilter_;
+  }
 
   VariableToColumnMap computeVariableToColumnMap() const override;
 
@@ -416,7 +465,6 @@ class IndexScan final : public Operation {
     };
   }
 
- public:
   std::optional<std::shared_ptr<QueryExecutionTree>>
   makeTreeWithStrippedColumns(
       const std::set<Variable>& variables) const override;

@@ -17,13 +17,22 @@
 #include <variant>
 
 #include "engine/SpatialJoinConfig.h"
+#include "engine/idTable/IdTable.h"
 #include "engine/operation/Operation.h"
 #include "global/Id.h"
+#include "index/Index.h"
+#include "rdfTypes/GeoRectangle.h"
 #include "rdfTypes/Variable.h"
 #include "util/ContainersWithAllocator.h"
 
-using SpatialJoinBoundingBoxColumns =
-    std::optional<std::pair<ColumnIndex, ColumnIndex>>;
+// The columns of a child of a `SpatialJoin` with precomputed information about
+// the geometries in its join column: the corners of their bounding boxes and
+// their IDs in the persisted `sj::GeometryStore`, each if available (see
+// `SpatialJoin::cloneWithPrecomputedColumns`).
+struct SpatialJoinPrecomputedColumns {
+  std::optional<std::pair<ColumnIndex, ColumnIndex>> boundingBox_;
+  std::optional<ColumnIndex> geometryStoreId_;
+};
 
 // Helper providing the left and right input tables and column indices to
 // each spatial join algorithm.
@@ -37,6 +46,17 @@ struct PreparedSpatialJoinParams {
   qlm::vector<ColumnIndex> leftSelectedCols_;
   qlm::vector<ColumnIndex> rightSelectedCols_;
   size_t numColumns_;
+  // If a side was produced by a block-prefiltered index scan (at planning
+  // time or by the runtime geo block prefilter of `prepareJoin`), the row
+  // total of the unprefiltered blocks; used for the geometry funnel in the
+  // runtime details.
+  std::optional<uint64_t> numRowsBeforeBlockPrefilterLeft_ = std::nullopt;
+  std::optional<uint64_t> numRowsBeforeBlockPrefilterRight_ = std::nullopt;
+  // Time spent by the runtime geo block prefilter of `prepareJoin`
+  // (computing the small side's rectangle and pruning the blocks), without
+  // the materialization of the small side (which is needed anyway and
+  // reported by the child operation).
+  std::chrono::milliseconds timeBlockPrefilter_ = std::chrono::milliseconds{0};
 };
 
 // This class is implementing a SpatialJoin operation. This operations joins
@@ -164,9 +184,9 @@ class SpatialJoin : public Operation {
     return prepareJoin();
   }
 
-  std::pair<SpatialJoinBoundingBoxColumns, SpatialJoinBoundingBoxColumns>
-  onlyForTestingGetLibspatialjoinBoundingBoxCols() const {
-    return prepareLibspatialjoinBoundingBoxCols();
+  std::pair<SpatialJoinPrecomputedColumns, SpatialJoinPrecomputedColumns>
+  onlyForTestingGetLibspatialjoinPrecomputedCols() const {
+    return prepareLibspatialjoinPrecomputedCols();
   }
 
   void checkCancellationWrapperForSpatialJoinAlgorithms() const {
@@ -190,15 +210,71 @@ class SpatialJoin : public Operation {
   static std::pair<Variable, Variable> getBoundingBoxColumnNames(
       const Variable& joinVar);
 
-  // Check if the child provides bounding boxes and if yes, return the column
-  // indices.
-  SpatialJoinBoundingBoxColumns getBoundingBoxColumnIndices(
-      std::shared_ptr<QueryExecutionTree> child, const Variable& joinVar) const;
+  // Get the internal variable name of the column with the IDs of the
+  // geometries in the persisted `sj::GeometryStore`.
+  static Variable getGeometryStoreIdColumnName(const Variable& joinVar);
+
+  // The columns of the child with the precomputed bounding boxes and geometry
+  // store IDs, each if available.
+  static SpatialJoinPrecomputedColumns getPrecomputedColumnIndices(
+      std::shared_ptr<QueryExecutionTree> child, const Variable& joinVar);
 
   // Make a clone of this `SpatialJoin` which uses precomputed bounding boxes of
-  // the geometries from an underlying `MaterializedView` if possible.
-  std::optional<std::shared_ptr<SpatialJoin>> cloneWithBoundingBoxColumns()
+  // the geometries from an underlying `MaterializedView` if possible, and also
+  // their IDs in the persisted `sj::GeometryStore` if the view has them.
+  std::optional<std::shared_ptr<SpatialJoin>> cloneWithPrecomputedColumns()
       const;
+
+  // Set the estimated fraction of the geometry side's rows that lie in the
+  // rectangle of a fixed other side, see `geometrySideSelectivity_`. Called
+  // by the query planner when it prefilters the scans of the geometry side.
+  void setGeometrySideSelectivity(double selectivity) {
+    geometrySideSelectivity_ = selectivity;
+  }
+
+  // The bounding rectangle of all geometries in the given column, computed
+  // from the `GeoPoint` encodings and the precomputed geometry info (no
+  // parsing). Rows without geometry information are skipped (they cannot
+  // contribute join results). Returns `std::nullopt` if no row has one.
+  static std::optional<ad_utility::GeoRectangle> boundingRectangleOfColumn(
+      const IdTableView<0>& table, ColumnIndex column, const Index& index);
+
+  // Return whether the blocks of a scan in `tree` can be pruned with a
+  // rectangle for the geometries of `variable`. This is the case for a scan
+  // that is sorted by `variable`, also below a `Sort` or `Join`, but not, for
+  // example, below a `DISTINCT`.
+  //
+  // NOTE: This applies a rectangle that covers the whole world, which is cheap
+  // compared to `boundingRectangleOfColumn` for a large table.
+  static bool hasScanForGeoBlockPrefilter(const QueryExecutionTree& tree,
+                                          const Variable& variable);
+
+  // The children of the join after `applyRuntimeGeoBlockPrefilter` below
+  // (one of them possibly replaced by a tree with pruned blocks), and the
+  // result of the side that was materialized for its bounding rectangle
+  // (`nullptr` for the other side), so that `prepareJoin` does not compute
+  // that side a second time (which would be a cache hit, but one that
+  // overwrites the runtime information of the side with the time of the
+  // cache lookup).
+  struct ChildrenAfterRuntimeGeoBlockPrefilter {
+    std::shared_ptr<QueryExecutionTree> childLeft_;
+    std::shared_ptr<QueryExecutionTree> childRight_;
+    std::shared_ptr<const Result> resultLeft_;
+    std::shared_ptr<const Result> resultRight_;
+  };
+
+  // For joins whose sides are only known at execution time: materialize the
+  // (estimated) smaller side, compute the padded bounding rectangle of its
+  // geometries from the precomputed geometry info, and prune the blocks of
+  // the other side's index scan before it is read. Returns the (possibly
+  // replaced) children and the materialized side. Conservative and
+  // result-preserving; a no-op if the other side is not an index scan sorted
+  // by its geometry variable.
+  ChildrenAfterRuntimeGeoBlockPrefilter applyRuntimeGeoBlockPrefilter(
+      std::shared_ptr<QueryExecutionTree> childLeft,
+      std::shared_ptr<QueryExecutionTree> childRight, const Variable& varLeft,
+      const Variable& varRight,
+      std::chrono::milliseconds& timeBlockPrefilter) const;
 
  private:
   [[nodiscard]] bool isDeterministicImpl() const override { return true; }
@@ -212,7 +288,7 @@ class SpatialJoin : public Operation {
 
   // The left/right children and join variables, swapped for a `WITHIN` join
   // (which is computed using `CONTAINS` on swapped tables, see `prepareJoin()`
-  // and `prepareLibspatialjoinBoundingBoxCols()`, the two places that need
+  // and `prepareLibspatialjoinPrecomputedCols()`, the two places that need
   // this swap).
   struct SwappedJoinSides {
     std::shared_ptr<QueryExecutionTree> childLeft_;
@@ -225,11 +301,12 @@ class SpatialJoin : public Operation {
   // helper function, to initialize various required objects for all algorithms
   PreparedSpatialJoinParams prepareJoin() const;
 
-  // Column indices of precomputed bounding boxes for both sides of the join,
-  // only needed by `LibspatialjoinAlgorithm`. Computed separately from
-  // `prepareJoin()` so the other algorithms don't pay for it.
-  std::pair<SpatialJoinBoundingBoxColumns, SpatialJoinBoundingBoxColumns>
-  prepareLibspatialjoinBoundingBoxCols() const;
+  // The precomputed columns of both sides of the join (see
+  // `getPrecomputedColumnIndices`), only needed by `LibspatialjoinAlgorithm`.
+  // Computed separately from `prepareJoin()` so the other algorithms don't pay
+  // for it.
+  std::pair<SpatialJoinPrecomputedColumns, SpatialJoinPrecomputedColumns>
+  prepareLibspatialjoinPrecomputedCols() const;
 
   std::shared_ptr<QueryExecutionTree> childLeft_ = nullptr;
   std::shared_ptr<QueryExecutionTree> childRight_ = nullptr;
@@ -237,6 +314,13 @@ class SpatialJoin : public Operation {
   SpatialJoinConfiguration config_;
 
   bool substitutesFilterOp_ = false;
+
+  // Set iff the rectangle of one side was known at planning time and the
+  // scans of the other side were prefiltered with it (see
+  // `QueryPlanner::applyGeoRectanglePrefilters`): the estimated fraction
+  // of the other side's remaining rows that lie in the rectangle. The size
+  // estimate then uses it instead of the generic selectivity constant.
+  std::optional<double> geometrySideSelectivity_;
 };
 
 #endif  // QLEVER_SRC_ENGINE_OPERATION_SPATIALJOIN_H

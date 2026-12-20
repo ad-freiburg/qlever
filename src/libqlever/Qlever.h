@@ -42,6 +42,7 @@
 #include "index/vocabulary/EncodedIriPattern.h"
 #include "libqlever/NamedCachedQueryBlobManager.h"
 #include "libqlever/QleverTypes.h"
+#include "rdfTypes/GeoCellGrid.h"
 #include "util/Allocator.h"
 #include "util/Executor.h"
 #include "util/GlobalExecutor.h"
@@ -74,6 +75,13 @@ struct CommonConfig {
   // building and query processing. If more memory is required, an exception
   // is thrown.
   std::optional<ad_utility::MemorySize> memoryLimit_ = std::nullopt;
+
+  // The amount of memory that the merge of the partial vocabularies may use
+  // during index building, `std::nullopt` means the `memoryLimit_`. With
+  // thousands of partial vocabularies, the merge is faster with more memory
+  // (see `inputPerChunkOfVocabularyMerge` in `index/VocabularyMergerImpl.h`).
+  std::optional<ad_utility::MemorySize> vocabularyMergeMemoryLimit_ =
+      std::nullopt;
 
   // Option to disable the pre-computation of QLever's so-called "patterns". If
   // enabled, QLever pre-computes the set of distinct predicates for each
@@ -171,6 +179,16 @@ struct IndexBuilderConfig : CommonConfig {
   // IDs. See `src/index/vocabulary/VocabularyType.h` for the possible options.
   ad_utility::VocabularyType vocabType_{
       ad_utility::VocabularyType::Enum::OnDiskCompressed};
+
+  // The level of the geo cell grid for WKT literals (see `GeoCellGrid`), 0
+  // means no grid. A grid requires the `OnDiskCompressedGeoSplit` vocabulary
+  // type and is the basis for the geo cell prefilter of spatial joins.
+  size_t geoCellGridLevel_ = 0;
+
+  // The scheme of the geo cell grid (see `GeoCellGridScheme`), only relevant
+  // with a grid level > 0.
+  ad_utility::GeoCellGridScheme geoCellGridScheme_ =
+      ad_utility::GeoCellGridScheme::Flat;
 
   // How geo points are encoded in the `Id`s of the index, see
   // `ad_utility::GeoPointEncoding`. The encoding `LatMajor` is deprecated.
@@ -871,6 +889,24 @@ class Qlever : public ad_utility::NoCopyNoMove {
   static void cleanUpPreviousIndexDirsImpl(const std::string& indexBaseName,
                                            KeepPreviousIndexDirs policy);
 
+  // Write each materialized view that exists on disk for the index with the
+  // base name `oldOnDiskBase` again for the index in `newIndexAndViews`, by
+  // running the query of the view on that index. Return the names of the
+  // views that were written.
+  //
+  // NOTE 1: The `Id`s in the files of a view refer to the vocabulary of the
+  // index the view was written for, so the files cannot be reused for a
+  // rebuilt index.
+  //
+  // NOTE 2: A view that cannot be written (it stores no query, or its query
+  // fails) is skipped with a message in the log, so that the rebuild as a
+  // whole still succeeds. The views are not loaded when this function
+  // returns, because `moveRebuiltIndexIntoPlace` requires that.
+  std::vector<std::string> rewriteMaterializedViews(
+      const std::string& oldOnDiskBase,
+      const std::shared_ptr<IndexAndViews>& newIndexAndViews,
+      const ad_utility::SharedCancellationHandle& handle) const;
+
  public:
   // Move a freshly rebuilt index into the place of the old one. There are two
   // indices involved, both with base names given by `config`: the old index
@@ -923,11 +959,12 @@ class Qlever : public ad_utility::NoCopyNoMove {
   // The result of the first phase of an index rebuild (see
   // `rebuildIndexToDisk`): a snapshot of the delta triples taken at the start
   // of the rebuild, the mapping from the old vocabulary `Id`s to the new ones,
-  // and the freshly built index (loaded from disk) paired with a fresh, empty
-  // `MaterializedViewsManager`.
+  // the freshly built index (loaded from disk) paired with a
+  // `MaterializedViewsManager` without loaded views, and the names of the
+  // views that `swapInRebuiltIndex` has to load (see `rebuildIndexToDisk`).
   using RebuildResult =
       std::tuple<LocatedTriplesSharedState, indexRebuilder::IndexRebuildMapping,
-                 std::shared_ptr<IndexAndViews>>;
+                 std::shared_ptr<IndexAndViews>, std::vector<std::string>>;
 
   // The two functions below implement an index rebuild. They are only available
   // in the C++20 build. They rely on `materializeToIndex` and
@@ -943,8 +980,14 @@ class Qlever : public ad_utility::NoCopyNoMove {
   // to the new index. `handle` can be used to cancel the rebuild. The reason
   // why `index` has to be passed in manually instead of using
   // `indexAndViewsSnapshot()` is to avoid a TOCTOU class of bugs.
+  //
+  // The materialized views of `index` are written again for the new index (see
+  // `rewriteMaterializedViews`). Those of them that are loaded in
+  // `viewsManager`, which has to be the manager that belongs to `index`, are
+  // loaded for the new index by `swapInRebuiltIndex`.
   [[nodiscard]] RebuildResult rebuildIndexToDisk(
-      Index& index, const IndexSwapConfig& config,
+      Index& index, const MaterializedViewsManager& viewsManager,
+      const IndexSwapConfig& config,
       const ad_utility::SharedCancellationHandle& handle) const;
 
   // Remap the delta triples that accumulated on the old `index` (which has to
@@ -963,7 +1006,8 @@ class Qlever : public ad_utility::NoCopyNoMove {
   // new index from `config.newIndexSource()` to `config.newIndexTarget()` (by
   // default the place of the old index), removes the directory in which the
   // new index was built, and applies the policy from `keepPreviousIndexDirs`
-  // for which `previous.*` index directories to keep.
+  // for which `previous.*` index directories to keep. Then the views that
+  // were loaded for the old index are loaded for the new one.
   void swapInRebuiltIndex(const Index& index, RebuildResult rebuildResult,
                           const ad_utility::SharedCancellationHandle& handle,
                           const IndexSwapConfig& config,

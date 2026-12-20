@@ -36,6 +36,7 @@
 #include "engine/operation/IndexScan.h"
 #include "engine/operation/Join.h"
 #include "engine/operation/SpatialJoin.h"
+#include "engine/operation/Values.h"
 #include "global/Constants.h"
 #include "global/Id.h"
 #include "index/ExportIds.h"
@@ -1107,6 +1108,32 @@ TEST(SpatialJoin, clone) {
 
 }  // namespace stringRepresentation
 
+// Children whose size estimate is zero (here, empty `VALUES`) must not make
+// the size estimate of the spatial join zero, nor its multiplicities
+// infinite: both propagate to the operations above, where a join then
+// estimates 2^63 rows and the planner avoids the small side at all costs.
+TEST(SpatialJoin, sizeEstimateAndMultiplicityWithEmptyChildren) {
+  auto* qec = buildTestQEC();
+  auto emptyValues = [qec](const Variable& var) {
+    parsedQuery::SparqlValues values;
+    values._variables = {var};
+    return ad_utility::makeExecutionTree<Values>(qec, std::move(values));
+  };
+  auto left = emptyValues(Variable{"?point1"});
+  auto right = emptyValues(Variable{"?point2"});
+  ASSERT_EQ(left->getSizeEstimate(), 0u);
+  auto spatialJoin = ad_utility::makeExecutionTree<SpatialJoin>(
+      qec,
+      SpatialJoinConfiguration{MaxDistanceConfig{1000}, Variable{"?point1"},
+                               Variable{"?point2"}},
+      left, right);
+  EXPECT_GE(spatialJoin->getSizeEstimate(), 1u);
+  for (size_t i = 0; i < spatialJoin->getResultWidth(); ++i) {
+    EXPECT_TRUE(std::isfinite(spatialJoin->getMultiplicity(i))) << i;
+    EXPECT_GE(spatialJoin->getMultiplicity(i), 1) << i;
+  }
+}
+
 namespace getMultiplicityAndSizeEstimate {
 
 // Represents addLeftChildFirst, MultiplicityOrSizeEst
@@ -1220,7 +1247,10 @@ class SpatialJoinMultiplicityAndSizeEstimateTest
           }
           auto multiplicityChild = inputChild->getMultiplicity(colIndex);
           auto sizeEstimateChild = inputChild->getSizeEstimate();
-          double distinctnessChild = sizeEstimateChild / multiplicityChild;
+          // At least one, like in `SpatialJoin::getMultiplicity` (the size
+          // estimate of a child can be smaller than its multiplicity).
+          double distinctnessChild = std::max(
+              1.0, static_cast<double>(sizeEstimateChild / multiplicityChild));
           // The number of distinct values does not change, so the
           // multiplicity is the size estimate divided by it (at least one).
           double size = spatialJoin->getSizeEstimate();
@@ -1467,9 +1497,13 @@ TEST(SpatialJoin, InvalidGeometriesAreExcludedFromNonEmptyCheck) {
   // event lists; none of the values of `?b` (two invalid literals and one point
   // that is not contained in `?a`) contribute a valid geometry.
   auto details = spatialJoin->runtimeInfo().details_;
-  EXPECT_THAT(details, AllOf(HasKeyMatching("num-valid-geoms-parsed", Eq(1)),
-                             HasKeyMatching("num-geoms-parsed", Eq(3)),
-                             HasKeyMatching("num-geoms-invalid", Eq(2))));
+  // Of the three values of `?b` (the larger side), the point outside `?a`'s
+  // box is dropped by the prefilter; the two invalid literals survive it (they
+  // are never prefiltered) but fail to parse.
+  EXPECT_THAT(details,
+              AllOf(HasKeyMatching("num-valid-geoms-parsed", Eq(1)),
+                    HasKeyMatching("num-geoms-after-bbox-prefilter", Eq(2)),
+                    HasKeyMatching("num-geoms-invalid", Eq(2))));
   EXPECT_THAT(spatialJoin->collectWarnings(),
               Contains(HasSubstr(
                   "Spatial Join of ?a and ?b using contains: skipped rows with "
@@ -1527,6 +1561,46 @@ TEST(SpatialJoin, SizeEstimateSaturates) {
   EXPECT_EQ(makeSpatialJoin(max / 2, 1'000, 5)->getSizeEstimate(), saturated);
 }
 
+// Test that the size estimate of a `SpatialJoin` with a selectivity for its
+// prefiltered geometry side saturates if it does not fit into 64 bits.
+TEST(SpatialJoin, SizeEstimateWithGeometrySideSelectivitySaturates) {
+  auto* qec = ad_utility::testing::getQec();
+
+  // Two children with one point each. Return the size estimate of a
+  // `SpatialJoin` of them with the given `selectivity` after setting the size
+  // estimates of both children to `sizeOfChildren`.
+  auto getSizeEstimate = [&](uint64_t sizeOfChildren, double selectivity) {
+    auto makeChild = [&](std::string variable) {
+      auto child = ad_utility::makeExecutionTree<ValuesForTesting>(
+          qec, makeIdTableFromVector({{ValueId::makeFromGeoPoint({0, 0})}}),
+          std::vector<std::optional<Variable>>{Variable{std::move(variable)}});
+      std::dynamic_pointer_cast<ValuesForTesting>(child->getRootOperation())
+          ->sizeEstimate() = sizeOfChildren;
+      return child;
+    };
+    auto spatialJoin = ad_utility::makeExecutionTree<SpatialJoin>(
+        qec,
+        SpatialJoinConfiguration{
+            LibSpatialJoinConfig{SpatialJoinType::CONTAINS}, Variable{"?a"},
+            Variable{"?b"}, std::nullopt, PayloadVariables::all(),
+            SpatialJoinAlgorithm::LIBSPATIALJOIN},
+        makeChild("?a"), makeChild("?b"));
+    std::dynamic_pointer_cast<SpatialJoin>(spatialJoin->getRootOperation())
+        ->setGeometrySideSelectivity(selectivity);
+    return spatialJoin->getSizeEstimate();
+  };
+
+  // An estimate that fits is the product of the sizes and the selectivity,
+  // and at least one.
+  EXPECT_EQ(getSizeEstimate(1'000'000, 0.5), 500'000'000'000);
+  EXPECT_EQ(getSizeEstimate(10, 0.001), 1);
+
+  // For all geometries of OSM on both sides, the estimate is `2.7 * 10^19`,
+  // which is more than the largest `uint64_t` (and was cast to zero before).
+  EXPECT_EQ(getSizeEstimate(12'263'925'132, 0.18),
+            std::numeric_limits<uint64_t>::max());
+}
+
 // Test that no geometry of the larger side is added if the smaller side has no
 // valid geometry, also for a join type that otherwise adds geometries outside
 // of the bounding box of the smaller side.
@@ -1558,13 +1632,13 @@ TEST(SpatialJoin, NoValidGeometryOnSmallerSideSkipsLargerSide) {
   auto spatialJoin = std::dynamic_pointer_cast<SpatialJoin>(
       spatialJoinOperation->getRootOperation());
 
-  // The result is empty, and all three literals are parsed, but none of them
-  // is added to the event lists.
+  // The result is empty, and none of the three literals is added to the event
+  // lists (the larger side `?b` has two of them).
   auto result = spatialJoin->computeResult(false);
   EXPECT_EQ(result.idTableView().numRows(), 0);
   EXPECT_THAT(spatialJoin->runtimeInfo().details_,
               AllOf(HasKeyMatching("num-valid-geoms-parsed", Eq(0)),
-                    HasKeyMatching("num-geoms-parsed", Eq(3))));
+                    HasKeyMatching("num-geoms-after-block-prefilter", Eq(2))));
 }
 
 // Test that the warning for skipped rows lists the left side before the

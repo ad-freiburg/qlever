@@ -24,20 +24,28 @@
 #include <variant>
 
 #include "backports/type_traits.h"
+#include "engine/ExportQueryExecutionTrees.h"
 #include "engine/NamedResultCache.h"
 #include "engine/QueryExecutionTree.h"
 #include "engine/SpatialJoinConfig.h"
 #include "engine/VariableToColumnMap.h"
+#include "engine/operation/IndexScan.h"
 #include "engine/sparqlExpressions/LiteralExpression.h"
 #include "engine/sparqlExpressions/NaryExpression.h"
+#include "engine/sparqlExpressions/PrefilterExpressionIndex.h"
 #include "engine/sparqlExpressions/QueryRewriteExpressionHelpers.h"
 #include "engine/sparqlExpressions/SparqlExpressionPimpl.h"
 #include "engine/spatialJoinAlgorithms/BaselineAlgorithm.h"
 #include "engine/spatialJoinAlgorithms/BoundingBoxAlgorithm.h"
+#include "engine/spatialJoinAlgorithms/FixedGeometryAlgorithm.h"
 #include "engine/spatialJoinAlgorithms/LibspatialjoinAlgorithm.h"
 #include "engine/spatialJoinAlgorithms/S2GeometryAlgorithm.h"
 #include "engine/spatialJoinAlgorithms/S2PointPolylineAlgorithm.h"
 #include "global/Id.h"
+#include "global/RuntimeParameters.h"
+#include "parser/ParsedQuery.h"
+#include "rdfTypes/GeoSparqlHelpers.h"
+#include "util/AllocatorWithLimit.h"
 #include "util/ContainersWithAllocator.h"
 #include "util/Exception.h"
 #include "util/Math.h"
@@ -112,12 +120,17 @@ std::shared_ptr<SpatialJoin> SpatialJoin::addChild(
   }
 
   // If the `SpatialJoin` is now fully constructed, try to push down `BIND`s to
-  // retrieve bounding box columns from the children.
+  // retrieve precomputed columns from the children.
   if (sj->isConstructed()) {
-    if (auto sjWithBoundingBoxes = sj->cloneWithBoundingBoxColumns()) {
-      sj = sjWithBoundingBoxes.value();
+    if (auto sjWithPrecomputedColumns = sj->cloneWithPrecomputedColumns()) {
+      sj = sjWithPrecomputedColumns.value();
     }
   }
+
+  // The selectivity of a prefiltered geometry side is a property of the join
+  // (see `geometrySideSelectivity_`), so every partial or complete
+  // `SpatialJoin` derived from this one carries it.
+  sj->geometrySideSelectivity_ = geometrySideSelectivity_;
 
   // The new spatial join after adding a child needs to inherit the warnings of
   // its predecessor.
@@ -327,10 +340,16 @@ size_t SpatialJoin::getCostEstimate() {
       // most 10'000, so for all practical purposes we can consider `log M` to
       // be a constant of 4.
       //
-      // The actual cost of comparing the candidate cannot be meaningfully
-      // estimated here, as we know nothing about the invidiual geometries.
+      // The candidate pairs found by the sweep are then tested exactly, which
+      // is much more expensive per pair than the sweep is per object (see
+      // `SPATIAL_JOIN_COST_PER_CANDIDATE`). The number of pairs is taken to
+      // be the size estimate, which for a prefiltered geometry side counts the
+      // candidates directly. Without this term, a spatial join over millions
+      // of candidates looked as cheap as sorting them, and the planner ran it
+      // before selective joins.
       auto numObjects = n + m;
-      return numObjects * 4;
+      return numObjects * 4 +
+             SPATIAL_JOIN_COST_PER_CANDIDATE * getSizeEstimateBeforeLimit();
     } else {
       AD_CORRECTNESS_CHECK(
           ad_utility::contains(
@@ -368,13 +387,36 @@ uint64_t SpatialJoin::getSizeEstimateBeforeLimit() {
                                                 maxResults.value());
     }
 
+    // If the rectangle of one side was known at planning time and the scans
+    // of the other side were prefiltered with it, the estimated fraction of
+    // the remaining rows inside the rectangle replaces the generic selectivity
+    // constant (see `geometrySideSelectivity_`). This is what makes the
+    // planner restrict first when the rectangle is large and join spatially
+    // first when it is small.
+    if (geometrySideSelectivity_.has_value()) {
+      auto estimate = static_cast<double>(childLeft_->getSizeEstimate()) *
+                      static_cast<double>(childRight_->getSizeEstimate()) *
+                      geometrySideSelectivity_.value();
+      // An estimate beyond the range of `uint64_t` saturates. Casting it would
+      // be undefined behavior (and gives zero with GCC, so that the join of
+      // two huge inputs would look like the cheapest plan of all).
+      constexpr auto max = std::numeric_limits<uint64_t>::max();
+      if (estimate >= static_cast<double>(max)) {
+        return max;
+      }
+      return std::max<uint64_t>(1, static_cast<uint64_t>(estimate));
+    }
+
     // If we don't limit the number of results, we cannot draw conclusions about
     // the size, other than the worst case `|childLeft| * |childRight|`. However
     // to improve query planning for the average case, we apply a constant
-    // factor (the asymptotic behavior remains unchanged).
-    return ad_utility::multiplyWithSaturation(childLeft_->getSizeEstimate(),
+    // factor (the asymptotic behavior remains unchanged). The estimate is at
+    // least one: an estimate of zero makes the multiplicities of the
+    // operations above infinite and their size estimates overflow.
+    return std::max<uint64_t>(
+        1, ad_utility::multiplyWithSaturation(childLeft_->getSizeEstimate(),
                                               childRight_->getSizeEstimate()) /
-           SPATIAL_JOIN_MAX_DIST_SIZE_ESTIMATE;
+               SPATIAL_JOIN_MAX_DIST_SIZE_ESTIMATE);
   }
   return 1;  // dummy return if not both children are added
 }
@@ -487,9 +529,145 @@ SpatialJoin::SwappedJoinSides SpatialJoin::getSwappedJoinSides() const {
 }
 
 // ____________________________________________________________________________
+std::optional<ad_utility::GeoRectangle> SpatialJoin::boundingRectangleOfColumn(
+    const IdTableView<0>& table, ColumnIndex column, const Index& index) {
+  std::optional<ad_utility::GeoRectangle> result = std::nullopt;
+  auto extend = [&result](double lng, double lat) {
+    if (!result.has_value()) {
+      result = ad_utility::GeoRectangle{lng, lat, lng, lat};
+    } else {
+      result->minLng_ = std::min(result->minLng_, lng);
+      result->minLat_ = std::min(result->minLat_, lat);
+      result->maxLng_ = std::max(result->maxLng_, lng);
+      result->maxLat_ = std::max(result->maxLat_, lat);
+    }
+  };
+  auto extendByBox = [&extend](const auto& box) {
+    extend(box.lowerLeft().getLng(), box.lowerLeft().getLat());
+    extend(box.upperRight().getLng(), box.upperRight().getLat());
+  };
+  for (Id id : table.getColumn(column)) {
+    auto datatype = id.getDatatype();
+    if (datatype == Datatype::GeoPoint) {
+      // A point, whose coordinates are encoded in the `Id`.
+      auto point = id.getGeoPoint();
+      extend(point.getLng(), point.getLat());
+    } else if (datatype == Datatype::VocabIndex) {
+      // A literal of the vocabulary, with its precomputed geometry info.
+      if (auto geoInfo = index.getVocab().getGeoInfo(id.getVocabIndex())) {
+        extendByBox(geoInfo.value().getBoundingBox());
+      }
+    } else if (datatype == Datatype::LocalVocabIndex) {
+      // A literal of the local vocabulary, whose bounding box is computed.
+      const auto& literalOrIri = *id.getLocalVocabIndex();
+      if (literalOrIri.isLiteral()) {
+        if (auto box = ad_utility::GeometryInfo::getBoundingBox(
+                literalOrIri.toStringRepresentation())) {
+          extendByBox(box.value());
+        }
+      }
+    }
+  }
+  return result;
+}
+
+// ____________________________________________________________________________
+bool SpatialJoin::hasScanForGeoBlockPrefilter(const QueryExecutionTree& tree,
+                                              const Variable& variable) {
+  std::vector<PrefilterVariablePair> pairs;
+  pairs.emplace_back(
+      std::make_unique<prefilterExpressions::GeoRectangleExpression>(
+          ad_utility::GeoRectangle{-180.0, -90.0, 180.0, 90.0}),
+      variable);
+  return tree.getUpdatedQueryExecutionTreeWithPrefilterApplied(std::move(pairs))
+      .has_value();
+}
+
+// ____________________________________________________________________________
+SpatialJoin::ChildrenAfterRuntimeGeoBlockPrefilter
+SpatialJoin::applyRuntimeGeoBlockPrefilter(
+    std::shared_ptr<QueryExecutionTree> childLeft,
+    std::shared_ptr<QueryExecutionTree> childRight, const Variable& varLeft,
+    const Variable& varRight,
+    std::chrono::milliseconds& timeBlockPrefilter) const {
+  // Only for libspatialjoin joins (whose semantics are box-intersection
+  // based, like the existing per-row prefilter), and only if prefiltering is
+  // enabled.
+  if (config_.algo_ != SpatialJoinAlgorithm::LIBSPATIALJOIN ||
+      std::get_if<LibSpatialJoinConfig>(&config_.task_) == nullptr ||
+      !getRuntimeParameter<
+          &RuntimeParameters::enablePrefilterOnIndexScans_>()) {
+    return {std::move(childLeft), std::move(childRight), nullptr, nullptr};
+  }
+  double padding =
+      std::get<LibSpatialJoinConfig>(config_.task_).maxDist_.value_or(0.0);
+
+  // The (estimated) smaller side gets materialized (its result is returned,
+  // so that `prepareJoin` reuses it) and provides the bounding rectangle; the
+  // other side's scan gets its blocks pruned.
+  //
+  // NOTE: The rectangle is computed from the precomputed geometry info, which
+  // is cheap compared to the join, which reads and tests all geometries of
+  // the smaller side anyway.
+  std::shared_ptr<const Result> smallResult;
+  auto tryPrefilter = [&](const std::shared_ptr<QueryExecutionTree>& smallChild,
+                          const Variable& smallVar,
+                          const std::shared_ptr<QueryExecutionTree>& bigChild,
+                          const Variable& bigVar)
+      -> std::optional<std::shared_ptr<QueryExecutionTree>> {
+    smallResult = smallChild->getResult();
+    const auto& smallTable = smallResult->idTableView();
+    ad_utility::Timer timer{ad_utility::Timer::Started};
+
+    // The rectangle needs the geometry info of every row of the smaller side.
+    // If that side is large, first check whether the other side has a scan
+    // whose blocks can be pruned at all.
+    static constexpr size_t minNumRowsForCheck = 10'000;
+    if (smallTable.size() >= minNumRowsForCheck &&
+        !hasScanForGeoBlockPrefilter(*bigChild, bigVar)) {
+      return std::nullopt;
+    }
+    auto rectangle = boundingRectangleOfColumn(
+        smallTable, smallChild->getVariableColumn(smallVar),
+        getExecutionContext()->getIndex());
+    if (!rectangle.has_value()) {
+      return std::nullopt;
+    }
+    std::vector<PrefilterVariablePair> pairs;
+    pairs.emplace_back(
+        std::make_unique<prefilterExpressions::GeoRectangleExpression>(
+            ad_utility::padGeoRectangle(rectangle.value(), padding)),
+        bigVar);
+    auto prefiltered =
+        bigChild->getUpdatedQueryExecutionTreeWithPrefilterApplied(
+            std::move(pairs));
+    timeBlockPrefilter = timer.msecs();
+    return prefiltered;
+  };
+
+  bool leftIsSmaller =
+      childLeft->getSizeEstimate() <= childRight->getSizeEstimate();
+  const auto& smallChild = leftIsSmaller ? childLeft : childRight;
+  const auto& smallVar = leftIsSmaller ? varLeft : varRight;
+  const auto& bigChild = leftIsSmaller ? childRight : childLeft;
+  const auto& bigVar = leftIsSmaller ? varRight : varLeft;
+  auto prefiltered = tryPrefilter(smallChild, smallVar, bigChild, bigVar);
+  if (prefiltered.has_value()) {
+    (leftIsSmaller ? childRight : childLeft) = std::move(prefiltered.value());
+  }
+  return {std::move(childLeft), std::move(childRight),
+          leftIsSmaller ? smallResult : nullptr,
+          leftIsSmaller ? nullptr : smallResult};
+}
+
+// ____________________________________________________________________________
 PreparedSpatialJoinParams SpatialJoin::prepareJoin() const {
-  auto getIdTable = [](std::shared_ptr<QueryExecutionTree> child) {
-    std::shared_ptr<const Result> resTable = child->getResult();
+  // The result of a child, or `precomputed` if the child was already
+  // materialized by the runtime block prefilter below.
+  auto getIdTable = [](const std::shared_ptr<QueryExecutionTree>& child,
+                       std::shared_ptr<const Result> precomputed) {
+    std::shared_ptr<const Result> resTable =
+        precomputed != nullptr ? std::move(precomputed) : child->getResult();
     auto idTablePtr = &resTable->idTableView();
     return std::pair{idTablePtr, std::move(resTable)};
   };
@@ -497,9 +675,72 @@ PreparedSpatialJoinParams SpatialJoin::prepareJoin() const {
   auto [childLeft, childRight, joinVarLeft, joinVarRight] =
       getSwappedJoinSides();
 
+  // Prune the blocks of one side's scan using the bounding rectangle of the
+  // other (smaller) side, which is only known at execution time.
+  std::chrono::milliseconds timeBlockPrefilter{0};
+  auto originalLeft = childLeft;
+  auto originalRight = childRight;
+  auto prefilterResult = applyRuntimeGeoBlockPrefilter(
+      childLeft, childRight, joinVarLeft, joinVarRight, timeBlockPrefilter);
+  childLeft = std::move(prefilterResult.childLeft_);
+  childRight = std::move(prefilterResult.childRight_);
+
+  // If a side was replaced by a tree with prefiltered blocks, the replacement
+  // does the actual work, but the parent's runtime information keeps pointing
+  // to the original's object (`Operation::updateRuntimeInformationOnSuccess`
+  // re-links the children from `getChildren()`). So the replacement gets its
+  // own runtime information for the computation, which is copied into the
+  // original's object afterwards (see `adoptRuntimeInfo` below); otherwise the
+  // side would be shown as "not yet started".
+  auto prepareRuntimeInfo =
+      [this](const std::shared_ptr<QueryExecutionTree>& original,
+             const std::shared_ptr<QueryExecutionTree>& replacement) {
+        if (original != replacement) {
+          replacement->getRootOperation()->createRuntimeInfoFromEstimates(
+              rootRuntimeInfo());
+        }
+      };
+  prepareRuntimeInfo(originalLeft, childLeft);
+  prepareRuntimeInfo(originalRight, childRight);
+  auto adoptRuntimeInfo =
+      [](const std::shared_ptr<QueryExecutionTree>& original,
+         const std::shared_ptr<QueryExecutionTree>& replacement) {
+        if (original != replacement) {
+          original->getRootOperation()->runtimeInfo() =
+              replacement->getRootOperation()->runtimeInfo();
+        }
+      };
+
+  // If a side contains a block-prefiltered scan (the prefilter may have been
+  // forwarded through sorts and joins), remember the unprefiltered row total
+  // of that scan for the runtime statistics.
+  auto numRowsBeforePrefilter =
+      [](const std::shared_ptr<QueryExecutionTree>& child) {
+        auto impl = [](const QueryExecutionTree& tree,
+                       const auto& self) -> std::optional<uint64_t> {
+          const auto* scan =
+              dynamic_cast<const IndexScan*>(tree.getRootOperation().get());
+          if (scan != nullptr) {
+            return scan->numBlockRowsBeforePrefilter();
+          }
+          const auto& op = std::as_const(*tree.getRootOperation());
+          for (const QueryExecutionTree* subtree : op.getChildren()) {
+            if (auto result = self(*subtree, self)) {
+              return result;
+            }
+          }
+          return std::nullopt;
+        };
+        return impl(*child, impl);
+      };
+
   // Input tables.
-  auto [idTableLeft, resultLeft] = getIdTable(childLeft);
-  auto [idTableRight, resultRight] = getIdTable(childRight);
+  auto [idTableLeft, resultLeft] =
+      getIdTable(childLeft, std::move(prefilterResult.resultLeft_));
+  auto [idTableRight, resultRight] =
+      getIdTable(childRight, std::move(prefilterResult.resultRight_));
+  adoptRuntimeInfo(originalLeft, childLeft);
+  adoptRuntimeInfo(originalRight, childRight);
 
   // Input table columns for the join.
   ColumnIndex leftJoinCol = childLeft->getVariableColumn(joinVarLeft);
@@ -533,16 +774,19 @@ PreparedSpatialJoinParams SpatialJoin::prepareJoin() const {
                                    rightJoinCol,
                                    std::move(leftSelectedCols),
                                    std::move(rightSelectedCols),
-                                   numColumns};
+                                   numColumns,
+                                   numRowsBeforePrefilter(childLeft),
+                                   numRowsBeforePrefilter(childRight),
+                                   timeBlockPrefilter};
 }
 
 // ____________________________________________________________________________
-std::pair<SpatialJoinBoundingBoxColumns, SpatialJoinBoundingBoxColumns>
-SpatialJoin::prepareLibspatialjoinBoundingBoxCols() const {
+std::pair<SpatialJoinPrecomputedColumns, SpatialJoinPrecomputedColumns>
+SpatialJoin::prepareLibspatialjoinPrecomputedCols() const {
   auto [childLeft, childRight, joinVarLeft, joinVarRight] =
       getSwappedJoinSides();
-  return {getBoundingBoxColumnIndices(childLeft, joinVarLeft),
-          getBoundingBoxColumnIndices(childRight, joinVarRight)};
+  return {getPrecomputedColumnIndices(childLeft, joinVarLeft),
+          getPrecomputedColumnIndices(childRight, joinVarRight)};
 }
 
 // ____________________________________________________________________________
@@ -556,10 +800,18 @@ Result SpatialJoin::computeResult([[maybe_unused]] bool requestLaziness) {
   } else if (config_.algo_ == SpatialJoinAlgorithm::S2_GEOMETRY) {
     return S2GeometryAlgorithm{_executionContext, params, config_, this}.run();
   } else if (config_.algo_ == SpatialJoinAlgorithm::LIBSPATIALJOIN) {
-    auto [bbLeft, bbRight] = prepareLibspatialjoinBoundingBoxCols();
-    return LibspatialjoinAlgorithm{_executionContext, params,
-                                   config_,           this,
-                                   std::move(bbLeft), std::move(bbRight)}
+    // If one side is a single point or polygon and the other side consists
+    // of points, check the points directly instead of running the sweep of
+    // `libspatialjoin` (which costs more than the checks for small inputs).
+    if (auto result =
+            FixedGeometryAlgorithm{_executionContext, params, config_, this}
+                .runIfApplicable()) {
+      return std::move(result.value());
+    }
+    auto [colsLeft, colsRight] = prepareLibspatialjoinPrecomputedCols();
+    return LibspatialjoinAlgorithm{
+        _executionContext,   params, config_, this, std::move(colsLeft),
+        std::move(colsRight)}
         .run();
   } else if (config_.algo_ == SpatialJoinAlgorithm::S2_POINT_POLYLINE) {
     return S2PointPolylineAlgorithm{_executionContext, params, config_, this}
@@ -660,9 +912,11 @@ std::unique_ptr<Operation> SpatialJoin::cloneWithNewChildren(
     }
     return std::move(child);
   };
-  return std::make_unique<SpatialJoin>(
+  auto result = std::make_unique<SpatialJoin>(
       _executionContext, config_, toOptional(children.at(0)),
       toOptional(children.at(1)), substitutesFilterOp_);
+  result->geometrySideSelectivity_ = geometrySideSelectivity_;
+  return result;
 }
 
 // _____________________________________________________________________________
@@ -748,23 +1002,30 @@ std::pair<Variable, Variable> SpatialJoin::getBoundingBoxColumnNames(
 }
 
 // _____________________________________________________________________________
-std::optional<std::pair<ColumnIndex, ColumnIndex>>
-SpatialJoin::getBoundingBoxColumnIndices(
-    std::shared_ptr<QueryExecutionTree> child, const Variable& joinVar) const {
+Variable SpatialJoin::getGeometryStoreIdColumnName(const Variable& joinVar) {
+  return Variable{absl::StrCat("?_ql_sj_gsid_", joinVar.name().substr(1))};
+}
+
+// _____________________________________________________________________________
+SpatialJoinPrecomputedColumns SpatialJoin::getPrecomputedColumnIndices(
+    std::shared_ptr<QueryExecutionTree> child, const Variable& joinVar) {
+  // The bounding box needs both of its columns.
   auto [lowerLeft, upperRight] = getBoundingBoxColumnNames(joinVar);
   auto colLowerLeft = child->getVariableColumnOrNullopt(lowerLeft);
   auto colUpperRight = child->getVariableColumnOrNullopt(upperRight);
-  if (!colLowerLeft.has_value() || !colUpperRight.has_value()) {
-    return std::nullopt;
+  std::optional<std::pair<ColumnIndex, ColumnIndex>> boundingBox;
+  if (colLowerLeft.has_value() && colUpperRight.has_value()) {
+    boundingBox = std::pair{colLowerLeft.value(), colUpperRight.value()};
   }
-  return std::pair<ColumnIndex, ColumnIndex>{colLowerLeft.value(),
-                                             colUpperRight.value()};
+  return SpatialJoinPrecomputedColumns{
+      boundingBox,
+      child->getVariableColumnOrNullopt(getGeometryStoreIdColumnName(joinVar))};
 }
 
 // _____________________________________________________________________________
 std::optional<std::shared_ptr<SpatialJoin>>
-SpatialJoin::cloneWithBoundingBoxColumns() const {
-  // Only the `libspatialjoin` algorithm benefits from bounding box columns.
+SpatialJoin::cloneWithPrecomputedColumns() const {
+  // Only the `libspatialjoin` algorithm benefits from precomputed columns.
   if (config_.algo_ != SpatialJoinAlgorithm::LIBSPATIALJOIN) {
     return std::nullopt;
   }
@@ -791,28 +1052,37 @@ SpatialJoin::cloneWithBoundingBoxColumns() const {
       singleBindPushDown, &sparqlExpression::makeEnvelopeLowerLeftExpression);
   auto bindUpperRight = absl::bind_front(
       singleBindPushDown, &sparqlExpression::makeEnvelopeUpperRightExpression);
+  auto bindGeometryStoreId = absl::bind_front(
+      singleBindPushDown, &sparqlExpression::makeGeometryStoreIdExpression);
 
-  // Try to push down both lower left and upper right `BIND`s into a child.
-  // Return the new child if it was successful and `nullopt` otherwise.
-  auto tryPushDown = [bindLowerLeft, bindUpperRight](
+  // Try to push down both lower left and upper right `BIND`s into a child, and
+  // independently the `BIND` of the geometry store ID. Return the new child if
+  // at least one of the two was successful and `nullopt` otherwise.
+  auto tryPushDown = [bindLowerLeft, bindUpperRight, bindGeometryStoreId](
                          std::shared_ptr<QueryExecutionTree> child,
                          const Variable& geomVar)
       -> std::optional<std::shared_ptr<QueryExecutionTree>> {
     AD_CORRECTNESS_CHECK(child != nullptr);
 
-    // Try to push down `ql:envelopeLowerLeft`.
+    // Try to push down `ql:envelopeLowerLeft` and then
+    // `ql:envelopeUpperRight` (the bounding box needs both).
     auto [varLowerLeft, varUpperRight] = getBoundingBoxColumnNames(geomVar);
-    auto pushDownLowerLeft = bindLowerLeft(child, geomVar, varLowerLeft);
-    if (!pushDownLowerLeft.has_value()) {
-      return std::nullopt;
+    auto pushDownBoundingBox = bindLowerLeft(child, geomVar, varLowerLeft);
+    if (pushDownBoundingBox.has_value()) {
+      pushDownBoundingBox =
+          bindUpperRight(pushDownBoundingBox.value(), geomVar, varUpperRight);
     }
 
-    // Try to push down `ql:envelopeUpperRight`.
-    return bindUpperRight(pushDownLowerLeft.value(), geomVar, varUpperRight);
+    // Try to push down `ql:geometryStoreId`, also without the bounding box.
+    auto pushDownGeometryStoreId =
+        bindGeometryStoreId(pushDownBoundingBox.value_or(child), geomVar,
+                            getGeometryStoreIdColumnName(geomVar));
+    return pushDownGeometryStoreId.has_value() ? pushDownGeometryStoreId
+                                               : pushDownBoundingBox;
   };
 
-  // Try to push down both `BIND`s into each of the children. If at least one of
-  // them accepts the `BIND`s return a new `QueryExecutionTree`.
+  // Try to push down the `BIND`s into each of the children. If at least one of
+  // them accepts them, return a new `QueryExecutionTree`.
   auto left = tryPushDown(childLeft_, config_.left_);
   auto right = tryPushDown(childRight_, config_.right_);
   if (!left.has_value() && !right.has_value()) {

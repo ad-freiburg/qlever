@@ -1,6 +1,11 @@
-// Copyright 2025, University of Freiburg,
-// Chair of Algorithms and Data Structures.
-// Author: Christoph Ullinger <ullingec@cs.uni-freiburg.de>
+// Copyright 2025 The QLever Authors, in particular:
+//
+// 2025 Christoph Ullinger <ullingec@cs.uni-freiburg.de>, UFR
+//
+// UFR = University of Freiburg, Chair of Algorithms and Data Structures
+//
+// You may not use this file except in compliance with the Apache 2.0 License,
+// which can be found in the `LICENSE` file at the root of the QLever project.
 
 #ifndef QLEVER_SRC_ENGINE_SPATIALJOINPARSER_H_
 #define QLEVER_SRC_ENGINE_SPATIALJOINPARSER_H_
@@ -12,6 +17,7 @@
 
 #include "global/Id.h"
 #include "index/Index.h"
+#include "rdfTypes/GeoRectangle.h"
 #include "util/AllocatorWithLimit.h"
 #include "util/ContainersWithAllocator.h"
 
@@ -26,12 +32,14 @@ struct SpatialJoinParseJob {
   size_t line;
   std::string wkt;
   std::optional<BoundingBox> boundingBox;
+  std::optional<uint64_t> geometryStoreId;
 };
 
 // Compare two `SpatialJoinParseJob` objects. The member attribute `wkt` is used
 // only as an internal buffer during processing and is otherwise empty,
-// therefore it is not compared here. The `boundingBox` is used for internal
-// prefiltering and is therefore also not compared here.
+// therefore it is not compared here. The `boundingBox` and `geometryStoreId`
+// only save lookups in the `GeoVocabulary` and are therefore also not compared
+// here.
 inline bool operator==(const SpatialJoinParseJob& a,
                        const SpatialJoinParseJob& b) {
   return a.line == b.line && a.valueId == b.valueId;
@@ -63,10 +71,14 @@ struct GeometryStoreRow {
 // count against the memory limit of the query).
 class WKTParser : public sj::WKTParserBase<SpatialJoinParseJob> {
  public:
+  // If `requireContainment` is set, the prefilter discards every geometry
+  // whose bounding box does not lie inside `prefilterLatLngBox` (see
+  // `LibspatialjoinAlgorithm::prefilterGeoByBoundingBox`).
   WKTParser(sj::GeometryStore* store, sj::PreparedGeomMetaCb metaCb,
             size_t numThreads, bool usePrefiltering,
             const std::optional<::util::geo::DBox>& prefilterLatLngBox,
-            const Index& index, bool usePersistedGeometries = false,
+            bool requireContainment, const Index& index,
+            bool usePersistedGeometries = false,
             qlm::Allocator<GeometryStoreRow> allocator =
                 ad_utility::makeUnlimitedAllocator<GeometryStoreRow>());
 
@@ -86,9 +98,11 @@ class WKTParser : public sj::WKTParserBase<SpatialJoinParseJob> {
   // Enqueue a new row from the input table (given the `ValueId` of the
   // geometry: `GeoPoint` or `VocabIndex` or `LocalVocabIndex` and the
   // `rowIndex` in the input table). If available as part of the `IdTable`,
-  // this function accepts a precomputed bounding box for prefiltering.
-  void addValueIdToQueue(ValueId valueId, size_t rowIndex,
-                         std::optional<BoundingBox> boundingBox);
+  // this function accepts a precomputed bounding box for prefiltering and the
+  // ID of the geometry in the persisted `sj::GeometryStore`.
+  void addValueIdToQueue(
+      ValueId valueId, size_t rowIndex, std::optional<BoundingBox> boundingBox,
+      std::optional<uint64_t> geometryStoreId = std::nullopt);
 
   // The rows whose geometry is in the persisted store (see
   // `usePersistedGeometries`), sorted by the position of the geometry and
@@ -103,22 +117,43 @@ class WKTParser : public sj::WKTParserBase<SpatialJoinParseJob> {
   // The number of parsed geometries that were skipped as invalid WKT is given
   // by `getNumInvalid` of the base class.
 
+  // The number of geometries skipped by the geo cell test on their `ValueId`
+  // alone (a subset of `getPrefilterCounter`, see `GeoRectangleIdPrefilter`).
+  size_t getCellPrefilterCounter();
+
  protected:
   void processQueue(size_t t) override;
 
  private:
   // The `GeometryStoreRow` of a job with a `VocabIndex`, or `std::nullopt` if
-  // its geometry is not in the persisted store (or that is not used).
+  // its geometry is not in the persisted store (or that is not used). If the
+  // job has a precomputed bounding box and geometry store ID, the
+  // `GeometryInfo` is not read from the `GeoVocabulary`.
   std::optional<GeometryStoreRow> geometryStoreRow(
       const SpatialJoinParseJob& job) const;
+
+  // Whether a geometry from the persisted store with the given padded
+  // `boundingBox` can be skipped because of the `_prefilterLatLngBox` (which
+  // must have a value): if it does not intersect that box, or, with
+  // `_requireContainment`, if it does not lie inside it.
+  bool storedBoundingBoxCanBeSkipped(
+      const ::util::geo::I32Box& boundingBox) const;
 
   // Members are named `_member`, not `member_` for consistency with the base
   // class from `libspatialjoin`.
 
   // The vectors `_numSkipped` and `_numParsed` hold the number of geometries
   // that were skipped by prefilter or actually parsed for each of the threads.
+  // `_numSkippedByCell` counts the subset of the skipped geometries that were
+  // already skipped by the geo cell test on their `ValueId` (without reading
+  // their bounding box).
   std::vector<size_t> _numSkipped;
+  std::vector<size_t> _numSkippedByCell;
   std::vector<size_t> _numParsed;
+
+  // Prefilter on the geo cell bits of `ValueId`s; only set if the vocabulary
+  // was built with a geo cell grid and we have a prefilter box.
+  std::optional<GeoRectangleIdPrefilter> _geoCellPrefilter;
 
   // See `collectRowsFromGeometryStore`, per thread.
   bool _usePersistedGeometries;
@@ -128,6 +163,7 @@ class WKTParser : public sj::WKTParserBase<SpatialJoinParseJob> {
   // Configure prefiltering geometries by bounding box.
   bool _usePrefiltering;
   std::optional<::util::geo::DBox> _prefilterLatLngBox;
+  bool _requireContainment;
 
   // A reference to QLever's index is needed to access precomputed geometry
   // bounding boxes and to resolve `ValueId`s into WKT literals.

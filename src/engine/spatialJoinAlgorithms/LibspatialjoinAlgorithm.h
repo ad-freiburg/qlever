@@ -37,12 +37,12 @@ class LibspatialjoinAlgorithm : public SpatialJoinAlgorithmBase {
                           PreparedSpatialJoinParams params,
                           SpatialJoinConfiguration config,
                           std::optional<SpatialJoin*> spatialJoin,
-                          SpatialJoinBoundingBoxColumns boundingBoxColsLeft,
-                          SpatialJoinBoundingBoxColumns boundingBoxColsRight)
+                          SpatialJoinPrecomputedColumns precomputedColsLeft,
+                          SpatialJoinPrecomputedColumns precomputedColsRight)
       : SpatialJoinAlgorithmBase(qec, std::move(params), std::move(config),
                                  spatialJoin),
-        boundingBoxColsLeft_{std::move(boundingBoxColsLeft)},
-        boundingBoxColsRight_{std::move(boundingBoxColsRight)} {}
+        precomputedColsLeft_{std::move(precomputedColsLeft)},
+        precomputedColsRight_{std::move(precomputedColsRight)} {}
 
   Result run() override;
 
@@ -68,10 +68,14 @@ class LibspatialjoinAlgorithm : public SpatialJoinAlgorithmBase {
   //
   // NOTE 2: For a proximity search, the bounding box of each geometry is
   // padded by half the distance (see `sj::GeometryStore::add`).
+  //
+  // NOTE 3: If additionally `requireContainment` is set, only geometries whose
+  // precomputed bounding box lies inside `prefilterBox` are parsed (see
+  // `prefilterGeoByBoundingBox`).
   struct ParseInput {
     const IdTableView<0>* idTable_;
     ColumnIndex geomsCol_;
-    SpatialJoinBoundingBoxColumns boundingBoxCols_;
+    SpatialJoinPrecomputedColumns precomputedCols_;
   };
   struct ParseMetadata {
     // Aggregated bounding box of all parsed geometries
@@ -80,6 +84,9 @@ class LibspatialjoinAlgorithm : public SpatialJoinAlgorithmBase {
     size_t numGeomsParsed_;
     // Number of geometries dropped by prefilter
     size_t numGeomsDropped_;
+    // Subset of the dropped geometries that were dropped by the geo cell test
+    // on their `ValueId` alone (see `GeoRectangleIdPrefilter`)
+    size_t numGeomsDroppedByCell_;
     // Number of parsed geometries skipped because they are invalid WKT
     size_t numGeomsInvalid_;
     // Actual number of threads used (might be lower than result of
@@ -99,9 +106,14 @@ class LibspatialjoinAlgorithm : public SpatialJoinAlgorithmBase {
     // or `std::nullopt` if it is not used.
     std::optional<uint8_t> persistedStoreId_;
     sj::SweepEventList& events_;
+    // For a self-join, the event list of the other side. Each geometry is
+    // then added to both event lists, so that the geometries are read, parsed
+    // and stored only once.
+    sj::SweepEventList* otherEvents_ = nullptr;
   };
   ParseMetadata parse(ParseInput input, ParseTarget target, size_t numThreads,
-                      std::optional<util::geo::I32Box> prefilterBox) const;
+                      std::optional<util::geo::I32Box> prefilterBox,
+                      bool requireContainment = false) const;
 
   // Prepare a libspatialjoin `SpatialJoinCfg`. The result doesn't have any of
   // its callbacks set yet. Before constructing the `sj::GeometryStore`, the
@@ -125,17 +137,25 @@ class LibspatialjoinAlgorithm : public SpatialJoinAlgorithmBase {
 
   // Check the bounding box (only if available from a `GeoVocabulary`) of a
   // given vocabulary entry against `prefilterLatLngBox`. Returns `true` if
-  // the geometry can be discarded just by the bounding box. If a
-  // `precomputedBoundingBox` is already available (for example from an
-  // `IdTable` with dedicated bounding-box columns), it is used instead of
-  // looking up the `GeoVocabulary`. Otherwise this should only be called if
+  // the geometry can be discarded just by the bounding box: by default, if
+  // the two boxes do not intersect; if `requireContainment` is set, already if
+  // the geometry's bounding box does not lie inside `prefilterLatLngBox`. The
+  // latter is correct for the join types that require the geometry to be
+  // inside a geometry of the other side (`CONTAINS`, `COVERS`, `WITHIN`,
+  // `EQUALS`), and it discards the large geometries whose bounding box merely
+  // overlaps the prefilter box (a country or ocean polygon of many megabytes
+  // that a `sfContains` query with a small polygon would otherwise parse in
+  // full). If a `precomputedBoundingBox` is already available (for example
+  // from an `IdTable` with dedicated bounding-box columns), it is used instead
+  // of looking up the `GeoVocabulary`. Otherwise this should only be called if
   // the index is known to be built on a `GeoVocabulary`. Used by
   // `ad_utility::detail::parallel_wkt_parser::WKTParser` (see
   // `SpatialJoinParser.cpp`), which only ever parses WKT for this algorithm.
   static bool prefilterGeoByBoundingBox(
       const std::optional<::util::geo::DBox>& prefilterLatLngBox,
       const Index& index, VocabIndex vocabIndex,
-      const std::optional<ad_utility::BoundingBox>& precomputedBoundingBox);
+      const std::optional<ad_utility::BoundingBox>& precomputedBoundingBox,
+      bool requireContainment = false);
 
  private:
   // Directory and filename prefix for the temporary files written by
@@ -159,7 +179,13 @@ class LibspatialjoinAlgorithm : public SpatialJoinAlgorithmBase {
   // available.
   static std::optional<ad_utility::BoundingBox> getBoundingBoxFromIdTable(
       const IdTableView<0>* idTable,
-      const SpatialJoinBoundingBoxColumns& boundingBoxes, size_t row);
+      const SpatialJoinPrecomputedColumns& precomputedCols, size_t row);
+
+  // Helper for `parse` to get the ID of the geometry in the persisted
+  // `sj::GeometryStore` from an `IdTable` if available.
+  static std::optional<uint64_t> getGeometryStoreIdFromIdTable(
+      const IdTableView<0>* idTable,
+      const SpatialJoinPrecomputedColumns& precomputedCols, size_t row);
 
   // Retrieve the number of threads to be used for `parse` and `run`.
   static size_t getNumThreads();
@@ -168,8 +194,8 @@ class LibspatialjoinAlgorithm : public SpatialJoinAlgorithmBase {
   // if the user has cancelled their query.
   static constexpr size_t wktParserChunkSizeForCancellationCheck = 10'000;
 
-  SpatialJoinBoundingBoxColumns boundingBoxColsLeft_;
-  SpatialJoinBoundingBoxColumns boundingBoxColsRight_;
+  SpatialJoinPrecomputedColumns precomputedColsLeft_;
+  SpatialJoinPrecomputedColumns precomputedColsRight_;
 };
 
 #endif  // QLEVER_SRC_ENGINE_LIBSPATIALJOINALGORITHM_H

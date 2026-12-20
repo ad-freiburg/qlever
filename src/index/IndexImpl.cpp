@@ -495,6 +495,19 @@ void IndexImpl::prepareIndexBuild() {
       buildGeometryStoreForIndexBuilding_;
 
   readIndexBuilderSettings();
+
+  // Set the geo cell grid (see `GeoCellGrid`), if one is configured. This must
+  // happen after `readIndexBuilderSettings`, which sets the locale and
+  // thereby recreates the word comparator, and before any parsing, which
+  // already sorts words.
+  if (geoCellGridForIndexBuilding_.has_value()) {
+    checkVocabularyTypeForGeoCellGrid(vocabularyTypeForIndexBuilding_);
+    const auto& grid = geoCellGridForIndexBuilding_.value();
+    vocab_.setGeoCellGrid(grid);
+    AD_LOG_INFO << "Using a geo cell grid for WKT literals, level "
+                << static_cast<int>(grid.level()) << ", scheme "
+                << grid.scheme() << std::endl;
+  }
 }
 
 // _____________________________________________________________________________
@@ -700,15 +713,26 @@ IndexBuilderDataAsExternalVector IndexImpl::passFileForVocabulary(
 
   AD_LOG_INFO << "Merging partial vocabularies ..." << std::endl;
   ad_utility::vocabulary_merger::VocabularyMetaData mergeRes = [&]() {
-    auto sortPred = [&cmp = vocab_.getCaseComparator()](std::string_view a,
-                                                        std::string_view b) {
-      return cmp(a, b, TripleComponentComparator::Level::TOTAL);
+    // The merger orders the words by their geo sort keys, which it computes
+    // once per word (see `mergeVocabulary`), so the comparator here is the
+    // one without the geo cell layer. Without a grid, no keys are computed.
+    const auto& cmp = vocab_.getCaseComparator();
+    auto sortPred = [&cmp](std::string_view a, std::string_view b) {
+      return cmp.compareWithoutGeoCellGrid(
+                 a, b, TripleComponentComparator::Level::TOTAL) < 0;
     };
+    std::function<uint64_t(std::string_view)> geoSortKeyFn = nullptr;
+    if (cmp.getGeoCellGrid().has_value()) {
+      geoSortKeyFn = [&cmp](std::string_view word) {
+        return cmp.geoSortKey(word);
+      };
+    }
     auto writer = vocab_.makeParallelWriterPtr(onDiskBase_ + VOCAB_SUFFIX);
     writer->readableName() = "internal vocabulary";
     return ad_utility::vocabulary_merger::mergeVocabulary(
         onDiskBase_, numPartialVocabularies, sortPred, *writer,
-        memoryLimitIndexBuilding(), blankNodeIriRegexes_);
+        memoryLimitVocabularyMerge_.value_or(memoryLimitIndexBuilding()),
+        blankNodeIriRegexes_, geoSortKeyFn);
   }();
   AD_LOG_DEBUG << "Finished merging partial vocabularies" << std::endl;
   idOfHasPatternDuringIndexBuilding_ =
@@ -1318,18 +1342,24 @@ bool IndexImpl::mayContainGeoPoints() const {
   // of it. The first and last object of each block include the updates.
   auto locatedTriplesState =
       deltaTriplesManager().getCurrentLocatedTriplesSharedState();
-  BlockMetadataSpan blocks =
-      osp_->getLocatedTriplesForPermutation(*locatedTriplesState)
-          .getAugmentedMetadata();
+  auto chunks = osp_->getLocatedTriplesForPermutation(*locatedTriplesState)
+                    .getAugmentedMetadata();
 
   // Find the first block whose last object is not of a datatype before
-  // `GeoPoint`. Return false if there is none or if its first object is of a
-  // datatype after `GeoPoint`.
-  auto block = ql::ranges::find_if(blocks, [](const auto& block) {
+  // `GeoPoint` (the metadata comes in contiguous chunks, see
+  // `LocatedTriplesPerBlock::getAugmentedMetadata`). Return false if there is
+  // none or if its first object is of a datatype after `GeoPoint`.
+  auto isAtOrAfterPoints = [](const CompressedBlockMetadata& block) {
     return block.lastTriple_.col0Id_.getDatatype() >= Datatype::GeoPoint;
+  };
+  auto chunk = ql::ranges::find_if(chunks, [&](BlockMetadataSpan chunk) {
+    return ql::ranges::any_of(chunk, isAtOrAfterPoints);
   });
-  if (block == blocks.end() ||
-      block->firstTriple_.col0Id_.getDatatype() > Datatype::GeoPoint) {
+  if (chunk == chunks.end()) {
+    return false;
+  }
+  auto block = ql::ranges::find_if(*chunk, isAtOrAfterPoints);
+  if (block->firstTriple_.col0Id_.getDatatype() > Datatype::GeoPoint) {
     return false;
   }
 
@@ -1425,6 +1455,9 @@ void IndexImpl::setKbName(const std::string& name) {
 
 // ____________________________________________________________________________
 void IndexImpl::setOnDiskBase(const std::string& onDiskBase) {
+  // If the vocabulary is already open, its files have moved with the index
+  // (see `Qlever::moveRebuiltIndexIntoPlace`).
+  vocab_.relocateGeometryStore(onDiskBase_, onDiskBase);
   onDiskBase_ = onDiskBase;
 }
 
@@ -1710,6 +1743,17 @@ void IndexImpl::applyGeoPointEncoding() {
 }
 
 // _____________________________________________________________________________
+void IndexImpl::checkVocabularyTypeForGeoCellGrid(
+    ad_utility::VocabularyType vocabularyType) {
+  if (vocabularyType !=
+      ad_utility::VocabularyType::Enum::OnDiskCompressedGeoSplit) {
+    throw std::runtime_error{
+        "A geo cell grid requires the vocabulary type "
+        "`on-disk-compressed-geo-split`"};
+  }
+}
+
+// _____________________________________________________________________________
 void IndexImpl::applyConfiguration(const nlohmann::json& configuration) {
   configurationJson_ = configuration;
   if (configurationJson_.find("git-hash") != configurationJson_.end()) {
@@ -1888,6 +1932,7 @@ void IndexImpl::applyConfiguration(const nlohmann::json& configuration) {
           "Invalid value ", geoCellGridLevel,
           " for the key \"geo-cell-grid-level\" in the `meta-data.json`")};
     }
+    checkVocabularyTypeForGeoCellGrid(vocabType);
     ad_utility::GeoCellGridScheme geoCellGridScheme =
         ad_utility::GeoCellGridScheme::Flat;
     loadDataMember("geo-cell-grid-scheme", geoCellGridScheme,
@@ -2159,7 +2204,12 @@ void IndexImpl::writePartialVocabulary(
 
   auto vec = [&]() {
     ad_utility::TimeBlockAndLog l{"vocab map to vector"};
-    return vocabMapsToVector(items);
+    // The geo sort key of each word is computed here, once, so that the sort
+    // below does not parse WKT literals for every comparison.
+    return vocabMapsToVector(
+        items, [&c = vocab_.getCaseComparator()](std::string_view word) {
+          return c.geoSortKey(word);
+        });
   }();
   {
     ad_utility::TimeBlockAndLog l{"sorting by unicode order"};
@@ -2170,9 +2220,9 @@ void IndexImpl::writePartialVocabulary(
     boost::sort::pdqsort(
         vec.begin(), vec.end(),
         [&c = vocab_.getCaseComparator()](const auto& a, const auto& b) {
-          return c.isLessInTotalWithExternalFlag(
-              a.word_, a.indexAndFlag_.isExternal(), b.word_,
-              b.indexAndFlag_.isExternal());
+          return c.isLessInTotalWithExternalFlagAndGeoSortKeys(
+              a.word_, a.indexAndFlag_.isExternal(), a.geoSortKey_, b.word_,
+              b.indexAndFlag_.isExternal(), b.geoSortKey_);
         });
   }
   auto mapping = [&]() {

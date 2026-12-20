@@ -378,6 +378,22 @@ class SplitVocabulary {
     }
   }
 
+  // Forward `relocateGeometryStore` to the underlying `GeoVocabulary`, if
+  // there is one (see there for the effect). No-op otherwise.
+  void relocateGeometryStore(std::string_view oldFilenamePrefix,
+                             std::string_view newFilenamePrefix) {
+    for (auto& vocab : underlying_) {
+      std::visit(
+          [&](auto& v) {
+            using T = std::decay_t<decltype(v)>;
+            if constexpr (ad_utility::isInstantiation<T, GeoVocabulary>) {
+              v.relocateGeometryStore(oldFilenamePrefix, newFilenamePrefix);
+            }
+          },
+          vocab);
+    }
+  }
+
   // The geo cell grid of the underlying `GeoVocabulary` (there is at most
   // one, see the `static_assert` above), or `std::nullopt` if there is none
   // or it has no grid.

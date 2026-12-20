@@ -19,6 +19,7 @@
 #include <optional>
 #include <stdexcept>
 
+#include "backports/StartsWithAndEndsWith.h"
 #include "backports/filesystem.h"
 #include "engine/MaterializedViewsQueryAnalysis.h"
 #include "engine/QueryExecutionContext.h"
@@ -58,7 +59,9 @@ MaterializedViewWriter::MaterializedViewWriter(
       qec_{plannedQuery.sharedQueryExecutionContext()},
       parsedQuery_{plannedQuery.parsedQuery()},
       memoryLimit_{std::move(memoryLimit)},
-      allocator_{std::move(allocator)} {
+      allocator_{std::move(allocator)},
+      rowsPerBlock_{getRuntimeParameter<
+          &RuntimeParameters::materializedViewRowsPerBlock_>()} {
   MaterializedView::throwIfInvalidName(name_);
   throwIfLimitOffset();
 
@@ -332,12 +335,12 @@ MaterializedViewWriter::RangeOfIdTables MaterializedViewWriter::getSortedBlocks(
 IndexMetaData MaterializedViewWriter::writePermutation(
     RangeOfIdTables sortedBlocksSPO) const {
   std::string spoFilename = absl::StrCat(getFilenameBase(), VIEW_SPO_SUFFIX);
-  // NOTE: The block size of an index is not necessarily the default, see
-  // `INDEX_ROWS_PER_BLOCK_KEY`. The blocks are written on the executor of the
-  // query that computes the view.
+  // NOTE: The block size of a view is independent of that of the index, see
+  // `materializedViewRowsPerBlock_`. The blocks are written on the executor of
+  // the query that computes the view.
   auto spoWriter = std::make_unique<CompressedRelationWriter>(
-      numCols(), ad_utility::File{spoFilename, "w"},
-      qec_->getIndex().rowsPerBlock(), qec_->executor());
+      numCols(), ad_utility::File{spoFilename, "w"}, rowsPerBlock_,
+      qec_->executor());
 
   qlever::KeyOrder spoKeyOrder{0, 1, 2, 3};
   IndexMetaData spoMetaData;
@@ -386,6 +389,7 @@ void MaterializedViewWriter::writeViewMetadata(
   nlohmann::json viewInfo = {{"version", MATERIALIZED_VIEWS_VERSION},
                              {"columns", std::move(columns)},
                              {"sorted_on_all_columns", true},
+                             {"rows_per_block", rowsPerBlock_},
                              {"query", parsedQuery_._originalString}};
   std::string serializedViewInfo = absl::StrCat(viewInfo.dump(), "\n");
   qlever::util::writeFileAtomically(
@@ -542,6 +546,12 @@ MaterializedView::MaterializedView(std::string onDiskBase, std::string name,
   // first four columns.
   isSortedOnAllColumns_ = viewInfoJson.value("sorted_on_all_columns", false);
 
+  // Restore the block size of the view. Views written by older versions of
+  // QLever have no such entry.
+  if (viewInfoJson.contains("rows_per_block")) {
+    rowsPerBlock_ = viewInfoJson.at("rows_per_block").get<size_t>();
+  }
+
   // Restore original query string and parse it for query analysis.
   if (viewInfoJson.contains("query")) {
     originalQuery_ = viewInfoJson.at("query").get<std::string>();
@@ -681,16 +691,40 @@ bool MaterializedViewsManager::isViewLoaded(const std::string& name) const {
 }
 
 // _____________________________________________________________________________
-bool MaterializedViewsManager::hasLoadedViews() const {
-  return !loadedViews_.rlock()->views_.empty();
-}
-
-// _____________________________________________________________________________
 std::vector<ql::filesystem::path> MaterializedViewsManager::viewFilesOnDisk(
     const ql::filesystem::path& onDiskBase) {
   // View files are named `<base>.view.<name>...`, so let the shared helper
   // enumerate the files with that infix in the directory of `onDiskBase`.
   return qlever::util::filesWithBaseNameAndSuffix(onDiskBase, VIEW_FILE_INFIX);
+}
+
+// _____________________________________________________________________________
+std::vector<std::pair<std::string, std::optional<std::string>>>
+MaterializedViewsManager::viewNamesAndQueriesOnDisk(
+    const ql::filesystem::path& onDiskBase) {
+  // Each view has exactly one file `<base>.view.<name>.viewinfo.json`, and the
+  // part before `<name>` is the same for all views.
+  size_t prefixLength =
+      MaterializedView::getFilenameBase(onDiskBase.filename().string(), "")
+          .size();
+  std::vector<std::pair<std::string, std::optional<std::string>>> result;
+  for (const auto& file : viewFilesOnDisk(onDiskBase)) {
+    std::string filename = file.filename().string();
+    if (!ql::ends_with(filename, VIEW_INFO_SUFFIX)) {
+      continue;
+    }
+    std::string name = filename.substr(
+        prefixLength, filename.size() - prefixLength - VIEW_INFO_SUFFIX.size());
+    nlohmann::json viewInfoJson;
+    ad_utility::makeIfstream(file.string()) >> viewInfoJson;
+    std::optional<std::string> query;
+    if (viewInfoJson.contains("query")) {
+      query = viewInfoJson.at("query").get<std::string>();
+    }
+    result.emplace_back(std::move(name), std::move(query));
+  }
+  ql::ranges::sort(result);
+  return result;
 }
 
 // _____________________________________________________________________________
@@ -1037,8 +1071,9 @@ MaterializedView::computeCacheKey(
       }
       mapping.insert({col.columnIndex_, it->second.columnIndex_});
     }
-    return CacheKeyAndColumnMapping{std::string{executionTree->getCacheKey()},
-                                    std::move(mapping)};
+    return CacheKeyAndColumnMapping{
+        std::string{executionTree->getCacheKeyWithoutKeptBlocks()},
+        std::move(mapping)};
   };
 
   // Needs to be passed by value as `qp.createExecutionTree` modifies the parsed

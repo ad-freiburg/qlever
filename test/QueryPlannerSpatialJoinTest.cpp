@@ -22,6 +22,7 @@
 #include "rdfTypes/GeoSparqlHelpers.h"
 #include "util/ColumnStrippingTestHelpers.h"
 #include "util/IdTableHelpers.h"
+#include "util/RuntimeParametersTestHelpers.h"
 #include "util/TripleComponentTestHelpers.h"
 
 namespace h = queryPlannerTestHelpers;
@@ -1856,8 +1857,8 @@ TEST(QueryPlanner, SpatialJoinCycleAsSemiJoin) {
                   {{id("<f1>"), id("<f1>"), id("<r1>"), id("<t1>")}}));
 
   // A plan that is not deterministic (here because of `RAND()`): no
-  // semi-join, because its clones could have other rows, so the regular
-  // filter fails.
+  // semi-join, because its clones could have other rows. The regular filter
+  // evaluates the relation on the two geometries of each row (see #4061).
   auto random = h::parseAndPlan(
       "PREFIX geof: <http://www.opengis.net/def/function/geosparql/> "
       "SELECT * WHERE { { SELECT ?fg ?rg (RAND() AS ?x) WHERE { "
@@ -1865,8 +1866,7 @@ TEST(QueryPlanner, SpatialJoinCycleAsSemiJoin) {
       "FILTER geof:sfContains(?fg, ?rg) }",
       qec);
   EXPECT_EQ(countOperations<ExistsJoin>(*random), 0);
-  AD_EXPECT_THROW_WITH_MESSAGE(random->getResult(),
-                               ::testing::HasSubstr("only implemented"));
+  EXPECT_NO_THROW(random->getResult());
 
   // Two relations with the same region but without a cycle: no semi-join.
   auto chain = plan(
@@ -2235,13 +2235,16 @@ TEST(QueryPlanner, FilterWithoutForcedSubstituteInSingleSeedComponent) {
                 h::ExistsJoin(scan("?a", "<p>", "?b"), ::testing::_)),
       qec);
 
-  // The same for a `geof:distance` filter, which is evaluated regularly.
+  // The same for a `geof:distance` filter (although it could be evaluated
+  // regularly).
   h::expect(
       "PREFIX geof: <http://www.opengis.net/def/function/geosparql/> "
       "SELECT * WHERE {"
       "?a <p> ?b ."
       "FILTER(geof:distance(?b, ?a) <= 5) }",
-      h::Filter("geof:distance(?b, ?a) <= 5", scan("?a", "<p>", "?b")), qec);
+      h::Filter("geof:distance(?b, ?a) <= 5",
+                h::ExistsJoin(scan("?a", "<p>", "?b"), ::testing::_)),
+      qec);
 }
 
 // Test that an enforced filter substitute with a fixed side is applied after
@@ -2258,6 +2261,13 @@ TEST(QueryPlanner, ForcedSubstituteAfterSelectiveJoin) {
         ")\"^^<http://www.opengis.net/ont/geosparql#wktLiteral> .\n");
   }
   auto* qec = ad_utility::testing::getQec(kb);
+
+  // Disable the prefilter of the index scans. With it, the scan of the
+  // geometries is pruned by the constant point at planning time, which makes
+  // the `SpatialJoin` cheap also when it is applied to the scan directly.
+  auto resetPrefilter = setRuntimeParameterForTest<
+      &RuntimeParameters::enablePrefilterOnIndexScans_>(false);
+
   Var internalVar{
       absl::StrCat(QLEVER_INTERNAL_VARIABLE_QUERY_PLANNER_PREFIX, 0)};
   auto valuesPoint = h::ValuesClause(

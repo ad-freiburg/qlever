@@ -12,6 +12,7 @@
 
 #include <atomic>
 #include <cstddef>
+#include <memory>
 #include <optional>
 #include <shared_mutex>
 #include <stdexcept>
@@ -90,16 +91,24 @@ class CompressedBlockFile {
   // The offset at which the next block is appended, see `appendBytes`.
   std::atomic<off_t> nextOffset_{0};
   // The ZSTD context and compression buffer of each thread that appends or
-  // reads blocks.
-  ThreadLocalZstdContext zstdContext_;
+  // reads blocks. Several files can share them, such that their number does
+  // not grow with the number of files.
+  std::shared_ptr<const ThreadLocalZstdContext> zstdContext_;
 
  public:
   // Create the file at `filename`, overwriting it if it already exists, and
-  // store its blocks with the given `compressionLevel`.
+  // store its blocks with the given `compressionLevel`. If a `zstdContext` is
+  // given, the file shares it with all other files that were created with it,
+  // otherwise the file has a context of its own.
   explicit CompressedBlockFile(
       std::string filename,
-      CompressionLevel compressionLevel = ZSTD_DEFAULT_LEVEL)
-      : filename_{std::move(filename)}, compressionLevel_{compressionLevel} {}
+      CompressionLevel compressionLevel = ZSTD_DEFAULT_LEVEL,
+      std::shared_ptr<const ThreadLocalZstdContext> zstdContext = nullptr)
+      : filename_{std::move(filename)},
+        compressionLevel_{compressionLevel},
+        zstdContext_{zstdContext != nullptr
+                         ? std::move(zstdContext)
+                         : std::make_shared<const ThreadLocalZstdContext>()} {}
 
   // Close and delete the file. If the deletion fails, only warn, because a
   // destructor must not throw.
@@ -145,7 +154,7 @@ class CompressedBlockFile {
       return {uncompressedSize, uncompressedSize, appendBytes(chunks)};
     }
     auto compressed =
-        zstdContext_.compressChunks(chunks, compressionLevel_.value());
+        zstdContext_->compressChunks(chunks, compressionLevel_.value());
     std::array compressedChunks{ql::as_bytes(compressed)};
     return {compressed.size(), uncompressedSize, appendBytes(compressedChunks)};
   }
@@ -159,7 +168,7 @@ class CompressedBlockFile {
           ql::make_unique_for_overwrite<char[]>(metadata.compressedSize_);
       ql::span compressed{buffer.get(), metadata.compressedSize_};
       readBytes(metadata.offsetInFile_, ql::as_writable_bytes(compressed));
-      zstdContext_.decompressChunks(compressed, targets);
+      zstdContext_->decompressChunks(compressed, targets);
       return;
     }
     // Without compression, the chunks are stored one after the other.

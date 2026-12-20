@@ -25,6 +25,7 @@
 #include "engine/SpatialJoinParser.h"
 #include "global/RuntimeParameters.h"
 #include "index/vocabulary/GeoVocabulary.h"
+#include "rdfTypes/GeoSparqlHelpers.h"
 #include "rdfTypes/GeometryInfoHelpersImpl.h"
 #include "util/ChunkedForLoop.h"
 #include "util/ContainersWithAllocator.h"
@@ -88,12 +89,13 @@ double LibspatialjoinAlgorithm::maxAreaPrefilterBox() {
 std::optional<ad_utility::BoundingBox>
 LibspatialjoinAlgorithm::getBoundingBoxFromIdTable(
     const IdTableView<0>* idTable,
-    const SpatialJoinBoundingBoxColumns& boundingBoxes, size_t row) {
-  if (!boundingBoxes.has_value()) {
+    const SpatialJoinPrecomputedColumns& precomputedCols, size_t row) {
+  if (!precomputedCols.boundingBox_.has_value()) {
     return std::nullopt;
   }
-  auto idLowerLeft = idTable->at(row, boundingBoxes.value().first);
-  auto idUpperRight = idTable->at(row, boundingBoxes.value().second);
+  auto [colLowerLeft, colUpperRight] = precomputedCols.boundingBox_.value();
+  auto idLowerLeft = idTable->at(row, colLowerLeft);
+  auto idUpperRight = idTable->at(row, colUpperRight);
   if (idLowerLeft.getDatatype() != Datatype::GeoPoint ||
       idUpperRight.getDatatype() != Datatype::GeoPoint) {
     return std::nullopt;
@@ -103,28 +105,53 @@ LibspatialjoinAlgorithm::getBoundingBoxFromIdTable(
 }
 
 // ____________________________________________________________________________
+std::optional<uint64_t> LibspatialjoinAlgorithm::getGeometryStoreIdFromIdTable(
+    const IdTableView<0>* idTable,
+    const SpatialJoinPrecomputedColumns& precomputedCols, size_t row) {
+  if (!precomputedCols.geometryStoreId_.has_value()) {
+    return std::nullopt;
+  }
+  return ad_utility::geometryStoreIdFromValueId(
+      idTable->at(row, precomputedCols.geometryStoreId_.value()));
+}
+
+// ____________________________________________________________________________
 bool LibspatialjoinAlgorithm::prefilterGeoByBoundingBox(
     const std::optional<::util::geo::DBox>& prefilterLatLngBox,
     const Index& index, VocabIndex vocabIndex,
-    const std::optional<ad_utility::BoundingBox>& precomputedBoundingBox) {
+    const std::optional<ad_utility::BoundingBox>& precomputedBoundingBox,
+    bool requireContainment) {
   if (prefilterLatLngBox.has_value()) {
-    auto hasNoIntersection =
-        [&prefilterLatLngBox](const ad_utility::BoundingBox& geomBoundingBox) {
-          return !::util::geo::intersects(
-              prefilterLatLngBox.value(),
-              ad_utility::detail::boundingBoxToUtilBox(geomBoundingBox));
-        };
+    auto canBeSkipped = [&prefilterLatLngBox, requireContainment](
+                            const ad_utility::BoundingBox& geomBoundingBox) {
+      auto geomBox = ad_utility::detail::boundingBoxToUtilBox(geomBoundingBox);
+      if (!requireContainment) {
+        return !::util::geo::intersects(prefilterLatLngBox.value(), geomBox);
+      }
+      // The prefilter box went through the integer web mercator projection of
+      // `libspatialjoin` and back, so pad it slightly before the containment
+      // test. Otherwise a geometry that touches the border of the prefilter
+      // box (in particular one equal to the geometry of the other side) could
+      // be wrongly discarded.
+      static constexpr double padding = 1e-6;
+      const auto& box = prefilterLatLngBox.value();
+      ::util::geo::DBox paddedBox{{box.getLowerLeft().getX() - padding,
+                                   box.getLowerLeft().getY() - padding},
+                                  {box.getUpperRight().getX() + padding,
+                                   box.getUpperRight().getY() + padding}};
+      return !::util::geo::contains(geomBox, paddedBox);
+    };
 
     // Use the `precomputedBoundingBox` for filtering if available.
     if (precomputedBoundingBox.has_value()) {
-      return hasNoIntersection(precomputedBoundingBox.value());
+      return canBeSkipped(precomputedBoundingBox.value());
     }
 
     // Otherwise, use the `GeoVocabulary` for filtering.
     auto geoInfo = index.getVocab().getGeoInfo(vocabIndex);
     if (geoInfo.has_value()) {
-      // We have a bounding box: Check intersection with prefilter box.
-      return hasNoIntersection(geoInfo.value().getBoundingBox());
+      // We have a bounding box: Check it against the prefilter box.
+      return canBeSkipped(geoInfo.value().getBoundingBox());
     } else {
       // Since we know that this function is only called if we have a
       // `GeoVocabulary`, we know that a geometry without precomputed bounding
@@ -243,18 +270,30 @@ void LibspatialjoinAlgorithm::prepareSweep(
 // ____________________________________________________________________________
 LibspatialjoinAlgorithm::ParseMetadata LibspatialjoinAlgorithm::parse(
     ParseInput input, ParseTarget target, size_t numThreads,
-    std::optional<util::geo::I32Box> prefilterBox) const {
-  const auto [idTable, column, boundingBoxes] = input;
+    std::optional<util::geo::I32Box> prefilterBox,
+    bool requireContainment) const {
+  const auto [idTable, column, precomputedCols] = input;
 
   // Convert prefilter box to lat lng coordinates for comparing against geometry
   // info from vocabulary.
   std::optional<util::geo::DBox> prefilterLatLngBox = std::nullopt;
   if (prefilterBox.has_value()) {
-    prefilterLatLngBox = ad_utility::detail::projectInt32WebMercToDoubleLatLng(
+    // The coordinates of the `prefilterBox` are truncated to integers, so the
+    // box can end slightly before the geometry that defines its border. Pad
+    // it by more than that. Otherwise the prefilter wrongly discards a point
+    // on the border (in particular, a point of the larger side that is also
+    // the outermost point of the smaller side).
+    static constexpr double padding = 1e-6;
+    auto box = ad_utility::detail::projectInt32WebMercToDoubleLatLng(
         prefilterBox.value());
+    prefilterLatLngBox =
+        util::geo::DBox{{box.getLowerLeft().getX() - padding,
+                         box.getLowerLeft().getY() - padding},
+                        {box.getUpperRight().getX() + padding,
+                         box.getUpperRight().getY() + padding}};
   }
   bool usePrefiltering = prefilterLatLngBox.has_value() &&
-                         (boundingBoxes.has_value() ||
+                         (precomputedCols.boundingBox_.has_value() ||
                           qec_->getIndex().getVocab().isGeoInfoAvailable());
 
   // If the prefilter box is too large, the prefiltering overhead (cost of
@@ -266,6 +305,10 @@ LibspatialjoinAlgorithm::ParseMetadata LibspatialjoinAlgorithm::parse(
     spatialJoin_.value()->runtimeInfo().addDetail(
         "prefilter-disabled-by-bounding-box-area", true);
   }
+  if (usePrefiltering && requireContainment) {
+    spatialJoin_.value()->runtimeInfo().addDetail(
+        "prefilter-requires-containment", true);
+  }
 
   // If the input is smaller than one batch for every thread, reduce the number
   // of threads accordingly to avoid spawning threads that will never be used.
@@ -275,10 +318,23 @@ LibspatialjoinAlgorithm::ParseMetadata LibspatialjoinAlgorithm::parse(
   size_t requiredBatches = (idTable->size() + batchSize - 1ULL) / batchSize;
   numThreads = std::min(numThreads, requiredBatches);
 
+  // Each parsed geometry is added to the event list of the target, and for a
+  // self-join also to the event list of the other side.
+  sj::PreparedGeomMetaCb metaCb = target.events_.addCb(target.storeId_);
+  if (target.otherEvents_ != nullptr) {
+    metaCb = [addToFirst = std::move(metaCb),
+              addToOther = target.otherEvents_->addCb(target.storeId_)](
+                 size_t thread, const std::string& id,
+                 const sj::PreparedGeomMeta& meta) {
+      addToFirst(thread, id, meta);
+      addToOther(thread, id, meta);
+    };
+  }
+
   // Initialize the parser.
   ad_utility::detail::parallel_wkt_parser::WKTParser parser(
-      &target.store_, target.events_.addCb(target.storeId_), numThreads,
-      usePrefiltering, prefilterLatLngBox, qec_->getIndex(),
+      &target.store_, std::move(metaCb), numThreads, usePrefiltering,
+      prefilterLatLngBox, requireContainment, qec_->getIndex(),
       target.persistedStoreId_.has_value(), qec_->getAllocator());
 
   // Iterate over all rows in `idTable` and add the geometries from `column`
@@ -287,10 +343,11 @@ LibspatialjoinAlgorithm::ParseMetadata LibspatialjoinAlgorithm::parse(
   const auto& geoms = idTable->getColumn(column);
   ad_utility::chunkedForLoop<wktParserChunkSizeForCancellationCheck>(
       0, idTable->size(),
-      [&parser, &geoms, &idTable, &boundingBoxes](size_t row) {
+      [&parser, &geoms, &idTable, &precomputedCols](size_t row) {
         parser.addValueIdToQueue(
             geoms[row], row,
-            getBoundingBoxFromIdTable(idTable, boundingBoxes, row));
+            getBoundingBoxFromIdTable(idTable, precomputedCols, row),
+            getGeometryStoreIdFromIdTable(idTable, precomputedCols, row));
       },
       [this, &parser]() {
         throwIfCancelled();
@@ -311,23 +368,26 @@ LibspatialjoinAlgorithm::ParseMetadata LibspatialjoinAlgorithm::parse(
        rowsFromGeometryStore | ::ranges::views::unique(samePosition)) {
     target.events_.add(row.geometryStoreId_, row.boundingBox_,
                        target.persistedStoreId_.value());
+    if (target.otherEvents_ != nullptr) {
+      target.otherEvents_->add(row.geometryStoreId_, row.boundingBox_,
+                               target.persistedStoreId_.value());
+    }
   }
 
   auto numGeomsDropped = parser.getPrefilterCounter();
   auto numGeomsParsed = idTable->size() - numGeomsDropped;
-  return {parser.getBoundingBox(),
-          numGeomsParsed,
-          numGeomsDropped,
-          parser.getNumInvalid(),
-          numThreads,
-          std::move(rowsFromGeometryStore)};
+  return {
+      parser.getBoundingBox(),          numGeomsParsed,         numGeomsDropped,
+      parser.getCellPrefilterCounter(), parser.getNumInvalid(), numThreads,
+      std::move(rowsFromGeometryStore)};
 }
 
 // ____________________________________________________________________________
 Result LibspatialjoinAlgorithm::run() {
   const auto [idTableLeft, resultLeft, idTableRight, resultRight, leftJoinCol,
-              rightJoinCol, leftSelectedCols, rightSelectedCols, numColumns] =
-      params_;
+              rightJoinCol, leftSelectedCols, rightSelectedCols, numColumns,
+              numRowsBeforeBlockPrefilterLeft, numRowsBeforeBlockPrefilterRight,
+              timeBlockPrefilter] = params_;
   // Setup.
   IdTable result{numColumns, qec_->getAllocator()};
   size_t NUM_THREADS = getNumThreads();
@@ -342,15 +402,28 @@ Result LibspatialjoinAlgorithm::run() {
   std::vector<std::vector<double>> resultDists(NUM_THREADS);
   AD_CORRECTNESS_CHECK(config_.getJoinType().has_value());
   auto joinTypeVal = config_.getJoinType().value();
-  // Within should be replaced by contains on swapped tables.
+  // Within should be replaced by contains on swapped tables. NOTE: The tables
+  // in `params_` are already swapped for `WITHIN` (see
+  // `SpatialJoin::getSwappedJoinSides`), only the result rows have to be
+  // swapped back below.
   auto swapBack = joinTypeVal == SpatialJoinType::WITHIN;
   if (swapBack) {
     joinTypeVal = SpatialJoinType::CONTAINS;
   }
 
-  // Add number of threads to runtime information.
-  spatialJoin_.value()->runtimeInfo().addDetail("num-sweeper-threads",
-                                                NUM_THREADS);
+  // For these join types, a geometry of the given side (`true` for the right
+  // side, as in `parse`) can only be part of a result if it lies inside a
+  // geometry of the other side, so its bounding box has to lie inside the
+  // bounding box of the other side. The prefilter for that side may then
+  // require containment instead of mere intersection, see
+  // `prefilterGeoByBoundingBox`.
+  auto sideMustBeContained = [joinTypeVal](bool isRightSide) {
+    using enum SpatialJoinType::Enum;
+    if (joinTypeVal == CONTAINS || joinTypeVal == COVERS) {
+      return isRightSide;
+    }
+    return joinTypeVal == EQUALS;
+  };
 
   // Configure `libspatialjoin`. Half of the memory that is left is used for
   // the geometry cache (see `sweeperConfig`), split between the caches of its
@@ -377,8 +450,6 @@ Result LibspatialjoinAlgorithm::run() {
   if (joinTypeVal == SpatialJoinType::WITHIN_DIST) {
     AD_CORRECTNESS_CHECK(maxDist_.has_value());
     sweeperCfg.withinDist = maxDist_.value();
-    spatialJoin_.value()->runtimeInfo().addDetail("within-dist",
-                                                  sweeperCfg.withinDist);
   }
   // For the `DE9IM` join type, let `libspatialjoin` compute the full DE-9IM
   // matrix for every candidate pair and only report those matching the
@@ -454,23 +525,53 @@ Result LibspatialjoinAlgorithm::run() {
       qlm::vector<GeometryStoreRow>{qec_->getAllocator()}};
   ad_utility::Timer tParse{ad_utility::Timer::Started};
 
+  // A self-join has the same table and the same column on both sides (the
+  // results of two children with the same cache key are one shared table).
+  bool isSelfJoin =
+      idTableLeft == idTableRight && leftJoinCol == rightJoinCol &&
+      precomputedColsLeft_.boundingBox_ == precomputedColsRight_.boundingBox_ &&
+      precomputedColsLeft_.geometryStoreId_ ==
+          precomputedColsRight_.geometryStoreId_;
+
   // Parse the geometries from the left and right input table, starting with the
   // smaller one. Use the bounding box of the smaller table (appropriately
   // inflated for `WITHIN_DIST` joins) to skip geometries of the larger table
   // that cannot have a result, where possible (see `parse` and the filter box
   // below).
+  size_t numParserThreadsSmaller = 0;
+  size_t numParserThreadsLarger = 0;
   auto runParser = [&](ParseInput smaller, ParseInput larger,
                        bool smallerIsRight) {
-    // Parse and add all geometries of the smaller side
+    // Report the geometry funnel of the larger side in the chronological
+    // order of the pruning stages: how many geometries survive each stage.
+    // The "before block prefilter" value is only exactly known when the
+    // larger side is a (possibly view-backed) index scan whose blocks were
+    // pruned; otherwise it equals the delivered row count.
+    uint64_t numGeomsAfterBlockPrefilter = larger.idTable_->size();
+    // The larger side is the left one iff the smaller side is the right one.
+    uint64_t numGeomsBeforeBlockPrefilter =
+        (smallerIsRight ? numRowsBeforeBlockPrefilterLeft
+                        : numRowsBeforeBlockPrefilterRight)
+            .value_or(numGeomsAfterBlockPrefilter);
+    spatialJoin_.value()->runtimeInfo().addDetail(
+        "num-geoms-before-block-prefilter", numGeomsBeforeBlockPrefilter);
+    spatialJoin_.value()->runtimeInfo().addDetail(
+        "num-geoms-after-block-prefilter", numGeomsAfterBlockPrefilter);
+
+    // Parse and add all geometries of the smaller side. For a self-join, each
+    // geometry is added to the event lists of both sides right away, so that
+    // the geometries are read, parsed and stored only once.
     auto& eventsSmall = events[smallerIsRight];
     auto& eventsLarge = events[!smallerIsRight];
-    auto [boxSmall, countSmall, droppedSmall, invalidSmall, threadsSmall,
-          storedSmall] =
-        parse(smaller, parseTarget(smallerIsRight), NUM_THREADS, std::nullopt);
+    auto targetSmall = parseTarget(smallerIsRight);
+    if (isSelfJoin) {
+      targetSmall.otherEvents_ = &eventsLarge;
+    }
+    auto [boxSmall, countSmall, droppedSmall, droppedSmallByCell, invalidSmall,
+          threadsSmall, storedSmall] =
+        parse(smaller, targetSmall, NUM_THREADS, std::nullopt);
     rowsFromGeometryStore[smallerIsRight] = std::move(storedSmall);
     AD_CORRECTNESS_CHECK(droppedSmall == 0);
-    spatialJoin_.value()->runtimeInfo().addDetail(
-        "num-parser-threads-smaller-side", threadsSmall);
     auto numValidGeomsSmall = eventsSmall.numObjects();
 
     // Filtering by bounding box *after* parsing is only necessary if
@@ -482,24 +583,52 @@ Result LibspatialjoinAlgorithm::run() {
       store.setFilterBox(boxSmall);
     }
 
-    // Parse and add the geometries from the larger side (except for those
-    // skipped by bounding box, see above).
-    auto [boxLarge, countLarge, droppedLarge, invalidLarge, threadsLarge,
-          storedLarge] =
-        parse(larger, parseTarget(!smallerIsRight), NUM_THREADS,
-              store.getPaddedBoundingBox(boxSmall));
+    // Parse and add the geometries from the larger side, except for those
+    // skipped by bounding box (see above): those whose bounding box does not
+    // intersect the bounding box of the smaller side, or does not lie inside
+    // it if the join type requires that (see `sideMustBeContained`).
+    //
+    // NOTE: For a self-join, the larger side is the smaller side, which was
+    // already added to both event lists above. None of its geometries can be
+    // skipped, and its invalid geometries and its rows from the persisted
+    // store are the same.
+    auto [boxLarge, countLarge, droppedLarge, droppedLargeByCell, invalidLarge,
+          threadsLarge, storedLarge] =
+        isSelfJoin ? ParseMetadata{boxSmall,
+                                   countSmall,
+                                   0,
+                                   0,
+                                   invalidSmall,
+                                   0,
+                                   rowsFromGeometryStore[smallerIsRight]}
+                   : parse(larger, parseTarget(!smallerIsRight), NUM_THREADS,
+                           store.getPaddedBoundingBox(boxSmall),
+                           sideMustBeContained(!smallerIsRight));
     rowsFromGeometryStore[!smallerIsRight] = std::move(storedLarge);
     auto numValidGeomsLarge = eventsLarge.numObjects();
-    auto numValidGeomsTotal = numValidGeomsSmall + numValidGeomsLarge;
+    auto numValidGeomsTotal = isSelfJoin
+                                  ? numValidGeomsSmall
+                                  : numValidGeomsSmall + numValidGeomsLarge;
+    if (isSelfJoin) {
+      spatialJoin_.value()->runtimeInfo().addDetail("self-join-parsed-once",
+                                                    true);
+    }
 
     spatialJoin_.value()->runtimeInfo().addDetail(
-        "num-parser-threads-larger-side", threadsLarge);
+        "num-geoms-after-cell-prefilter",
+        numGeomsAfterBlockPrefilter - droppedLargeByCell);
+    spatialJoin_.value()->runtimeInfo().addDetail(
+        "num-geoms-after-bbox-prefilter",
+        numGeomsAfterBlockPrefilter - droppedLarge);
+    // The same two numbers as on master, next to the funnel above.
     spatialJoin_.value()->runtimeInfo().addDetail("num-geoms-parsed",
                                                   countSmall + countLarge);
-    spatialJoin_.value()->runtimeInfo().addDetail("num-valid-geoms-parsed",
-                                                  numValidGeomsTotal);
     spatialJoin_.value()->runtimeInfo().addDetail(
         "num-geoms-dropped-by-prefilter", droppedLarge);
+    spatialJoin_.value()->runtimeInfo().addDetail("num-valid-geoms-parsed",
+                                                  numValidGeomsTotal);
+    numParserThreadsSmaller = threadsSmall;
+    numParserThreadsLarger = threadsLarge;
     spatialJoin_.value()->runtimeInfo().addDetail("num-geoms-invalid",
                                                   invalidSmall + invalidLarge);
     spatialJoin_.value()->runtimeInfo().addDetail(
@@ -513,13 +642,18 @@ Result LibspatialjoinAlgorithm::run() {
     return numValidGeomsSmall > 0 && numValidGeomsLarge > 0;
   };
 
-  ParseInput leftTableAndCol{idTableLeft, leftJoinCol, boundingBoxColsLeft_};
+  ParseInput leftTableAndCol{idTableLeft, leftJoinCol, precomputedColsLeft_};
   ParseInput rightTableAndCol{idTableRight, rightJoinCol,
-                              boundingBoxColsRight_};
+                              precomputedColsRight_};
   bool nonEmptyChildren =
       idTableLeft->size() < idTableRight->size()
           ? runParser(leftTableAndCol, rightTableAndCol, false)
           : runParser(rightTableAndCol, leftTableAndCol, true);
+
+  // The four time details come after the geometry funnel, in the
+  // chronological order of the steps they time.
+  spatialJoin_.value()->runtimeInfo().addDetail("time-for-prefiltering-blocks",
+                                                timeBlockPrefilter.count());
 
   // Prepare the store and the event lists for the sweep (unless it is skipped,
   // see below). Add the time for parsing and processing the geometries to the
@@ -569,6 +703,18 @@ Result LibspatialjoinAlgorithm::run() {
   }
   spatialJoin_.value()->runtimeInfo().addDetail(
       "time-for-collecting-results-from-threads", tCollect.msecs().count());
+
+  // The configuration details (thread counts, distance) come last.
+  spatialJoin_.value()->runtimeInfo().addDetail("num-sweeper-threads",
+                                                NUM_THREADS);
+  if (joinTypeVal == SpatialJoinType::WITHIN_DIST) {
+    spatialJoin_.value()->runtimeInfo().addDetail("within-dist",
+                                                  sweeperCfg.withinDist);
+  }
+  spatialJoin_.value()->runtimeInfo().addDetail(
+      "num-parser-threads-smaller-side", numParserThreadsSmaller);
+  spatialJoin_.value()->runtimeInfo().addDetail(
+      "num-parser-threads-larger-side", numParserThreadsLarger);
 
   // Return the result.
   return Result(std::move(result),
