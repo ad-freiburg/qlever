@@ -265,8 +265,19 @@ LibspatialjoinAlgorithm::ParseMetadata LibspatialjoinAlgorithm::parse(
   // info from vocabulary.
   std::optional<util::geo::DBox> prefilterLatLngBox = std::nullopt;
   if (prefilterBox.has_value()) {
-    prefilterLatLngBox = ad_utility::detail::projectInt32WebMercToDoubleLatLng(
+    // The coordinates of the `prefilterBox` are truncated to integers, so the
+    // box can end slightly before the geometry that defines its border. Pad
+    // it by more than that. Otherwise the prefilter wrongly discards a point
+    // on the border (in particular, a point of the larger side that is also
+    // the outermost point of the smaller side).
+    static constexpr double padding = 1e-6;
+    auto box = ad_utility::detail::projectInt32WebMercToDoubleLatLng(
         prefilterBox.value());
+    prefilterLatLngBox =
+        util::geo::DBox{{box.getLowerLeft().getX() - padding,
+                         box.getLowerLeft().getY() - padding},
+                        {box.getUpperRight().getX() + padding,
+                         box.getUpperRight().getY() + padding}};
   }
   bool usePrefiltering = prefilterLatLngBox.has_value() &&
                          (boundingBoxes.has_value() ||
@@ -593,6 +604,11 @@ Result LibspatialjoinAlgorithm::run() {
     spatialJoin_.value()->runtimeInfo().addDetail(
         "num-geoms-after-bbox-prefilter",
         numGeomsAfterBlockPrefilter - droppedLarge);
+    // The same two numbers as on master, next to the funnel above.
+    spatialJoin_.value()->runtimeInfo().addDetail("num-geoms-parsed",
+                                                  countSmall + countLarge);
+    spatialJoin_.value()->runtimeInfo().addDetail(
+        "num-geoms-dropped-by-prefilter", droppedLarge);
     spatialJoin_.value()->runtimeInfo().addDetail("num-valid-geoms-parsed",
                                                   numValidGeomsTotal);
     numParserThreadsSmaller = threadsSmall;

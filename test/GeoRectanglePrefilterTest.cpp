@@ -449,7 +449,9 @@ TEST(GeoRectanglePrefilter, rowFilterOnPrefilteredScan) {
                              ->getResult()
                              ->idTableView()
                              .numRows();
-  EXPECT_FALSE(rowFilter->canResultBeCached());
+  // The cache key of the prefiltered scan contains the kept blocks, so the
+  // result of the row filter on top of it can be cached.
+  EXPECT_TRUE(rowFilter->canResultBeCached());
   EXPECT_EQ(rowFilter->getResultWidth(), scan->getResultWidth());
   EXPECT_EQ(rowFilter->getResultSortedOn(), scan->resultSortedOn());
 
@@ -1392,10 +1394,10 @@ TEST(GeoRectanglePrefilter, plannerEvaluatesComponentWithFixedSpatialJoin) {
                                GeoRectangle{10, 10, 11, 10.01}, query);
   EXPECT_THAT(rowFilterRectangles(qet, Variable{"?g1"}), ::testing::IsEmpty());
 
-  // The result (`<lineA>` intersects itself) is the same as without the
-  // prefilters.
+  // The result (`<lineA>` and `<pointNear>` each intersect themselves) is the
+  // same as without the prefilters.
   auto numRows = qet->getRootOperation()->getResult()->idTableView().size();
-  EXPECT_EQ(numRows, 1u);
+  EXPECT_EQ(numRows, 2u);
   EXPECT_EQ(numResultRowsWithoutPrefilter(qec, query), numRows);
 }
 

@@ -23,8 +23,11 @@ GeoRectangleRowFilter::GeoRectangleRowFilter(
       prefilter_{getIndex().getVocab().getGeoCellGrid(), rectangle},
       sizeEstimate_{sizeEstimate} {
   AD_CONTRACT_CHECK(geometryColumn_ < child_->getResultWidth());
-  // The result of a block-prefiltered scan does not match its cache key, and
-  // neither does the result of this filter on top of it.
+  // If the result of the child cannot be cached, neither can the result of
+  // this filter on top of it.
+  //
+  // NOTE: A block-prefiltered scan can be cached, its cache key contains the
+  // kept blocks (see `IndexScan::appendKeptBlocksToCacheKey`).
   if (!child_->getRootOperation()->canResultBeCached()) {
     disableStoringInCache();
   }
