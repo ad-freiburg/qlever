@@ -367,6 +367,18 @@ TEST(ReifiedTripleTermIndex, unsupportedInput) {
   expectFailure(absl::StrCat(r, "<<( <a> <p> <<( <a> <p> <b> )>> )>> ."),
                 "the object of a triple term referenced by <r1> is a nested "
                 "triple term");
+
+  // The message for a nested triple term also names a subject that is a blank
+  // node or an IRI that the parser has already encoded as an `Id`.
+  std::string nested = " <<( <a> <p> <<( <a> <p> <b> )>> )>> .";
+  expectFailure(absl::StrCat("_:b ", reifies, nested),
+                "referenced by a blank node is a nested triple term");
+  TestIndexConfig encoded{absl::StrCat("<http://x.org/Q1> ", reifies, nested)};
+  encoded.encodedPrefixesWithoutAngleBrackets =
+      std::vector<std::string>{"http://x.org/Q"};
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      makeTestIndex("ReifiedTripleTermIndex_unsupported", encoded),
+      HasSubstr("referenced by <http://x.org/Q1> is a nested triple term"));
 }
 
 // Test that component rows stay in their own graphs while the term ID is
