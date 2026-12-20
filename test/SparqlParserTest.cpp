@@ -1704,7 +1704,7 @@ TEST(ParserTest, BaseDeclaration) {
   // throwing an exception, which is consistent with how QLever treats such IRIs
   // when no base IRI is given. Also see `qlever::util::ParsedIri`.
   auto query5 = parseQuery(
-      "BASE <http://ex/> SELECT * WHERE { <a%zz> <http://[x/../p> <../%> }");
+      "BASE <http://ex/> SELECT * WHERE { <a%zz> <//[x/../p> <../%> }");
   EXPECT_EQ(getFirstTriple(query5),
             "{s: <http://ex/a%zz>, p: <http://[x/p>, o: <http://ex/%>}");
 }
