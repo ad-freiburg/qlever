@@ -347,6 +347,51 @@ TEST(ReifiedTripleTermIndex, handWrittenHopQueries) {
               UnorderedElementsAreArray({"4\t3"}));
 }
 
+// Test that the SPARQL 1.2 forms for a triple term, a reified triple and an
+// annotation give the same result as the query with explicit component hops.
+TEST(ReifiedTripleTermIndex, sparql12Syntax) {
+  // `<a> <p> <b>` is asserted and reified by `<r1>` and `<r2>`, `<c> <p> <d>`
+  // is only reified. `<r1>` has a property.
+  std::string kb = absl::StrCat(
+      "<a> <p> <b> .\n", "<r1> ", reifies, " <<( <a> <p> <b> )>> .\n", "<r2> ",
+      reifies, " <<( <a> <p> <b> )>> .\n", "<r3> ", reifies,
+      " <<( <c> <p> <d> )>> .\n", "<r1> <since> 2020 .\n");
+
+  // A triple term with variables and with fixed components.
+  EXPECT_THAT(runQuery(kb,
+                       "SELECT ?r ?s ?o WHERE { ?r rdf:reifies "
+                       "<<( ?s <p> ?o )>> }"),
+              UnorderedElementsAreArray(
+                  {"<r1>\t<a>\t<b>", "<r2>\t<a>\t<b>", "<r3>\t<c>\t<d>"}));
+  EXPECT_THAT(runQuery(kb,
+                       "SELECT ?r WHERE { ?r rdf:reifies "
+                       "<<( <a> <p> <b> )>> }"),
+              UnorderedElementsAreArray({"<r1>", "<r2>"}));
+
+  // A reified triple does not require that the triple is asserted.
+  EXPECT_THAT(runQuery(kb,
+                       "SELECT ?s ?year WHERE { << ?s <p> ?o >> "
+                       "<since> ?year }"),
+              UnorderedElementsAreArray({"<a>\t2020"}));
+  EXPECT_THAT(
+      runQuery(kb, "SELECT ?r ?s WHERE { << ?s <p> ?o ~ ?r >> }"),
+      UnorderedElementsAreArray({"<r1>\t<a>", "<r2>\t<a>", "<r3>\t<c>"}));
+
+  // The internal variable for the triple term is not part of `SELECT *`.
+  EXPECT_THAT(runQuery(kb,
+                       "SELECT * WHERE { << ?s <p> ?o ~ ?r >> "
+                       "<since> ?year }"),
+              UnorderedElementsAreArray({"<a>\t<b>\t<r1>\t2020"}));
+
+  // An annotation requires that the triple is asserted.
+  EXPECT_THAT(runQuery(kb, "SELECT ?r ?s WHERE { ?s <p> ?o ~ ?r }"),
+              UnorderedElementsAreArray({"<r1>\t<a>", "<r2>\t<a>"}));
+  EXPECT_THAT(runQuery(kb,
+                       "SELECT ?s ?o ?year WHERE { ?s <p> ?o "
+                       "{| <since> ?year |} }"),
+              UnorderedElementsAreArray({"<a>\t<b>\t2020"}));
+}
+
 // Test that indexing reports unsupported components and that the parser only
 // accepts literals as the object of a triple term.
 TEST(ReifiedTripleTermIndex, unsupportedInput) {

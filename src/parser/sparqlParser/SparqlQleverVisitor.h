@@ -108,6 +108,11 @@ class SparqlQleverVisitor {
   // `getNewInternalVariable` to ensure distinctness.
   int64_t numInternalVariables_ = 0;
   int64_t numGraphPatterns_ = 0;
+  // The triple terms of the annotated triples for which the subject is not
+  // yet known. The annotation of a triple is visited together with the object
+  // of the triple, before the subject is combined with its predicates and
+  // objects in `addTriplesWithSubject`.
+  std::vector<Variable> tripleTermsWithoutSubject_;
   // The visible variables in the order in which they are encountered in the
   // query. This may contain duplicates. A variable is added via
   // `addVisibleVariable`.
@@ -572,8 +577,61 @@ class SparqlQleverVisitor {
 
   GraphTerm visit(Parser::VarOrTermContext* ctx);
 
-  // Recognize `tripleTerm` syntax and explicitly reject its translation.
+  // Reject a triple term at a position where it is not supported (see the
+  // comment in the definition).
   [[noreturn]] static GraphTerm visit(const Parser::TripleTermContext* ctx);
+
+  // Translate a triple term `<<( s p o )>>` that is the object of a triple
+  // pattern. Return an internal variable that stands for the triple term and
+  // the triples that link it to its components (via the internal predicates
+  // `ql:tt-subject`, `ql:tt-predicate`, `ql:tt-object`, which is how the index
+  // stores a triple term).
+  SubjectOrObjectAndPathTriples visitTripleTermPattern(
+      Parser::TripleTermContext* ctx);
+
+  // Translate a reified triple `<< s p o ~ r >>` in a triple pattern. Return
+  // the reifier (an internal variable if none is given) and the triples that
+  // match `r rdf:reifies <<( s p o )>>`.
+  SubjectOrObjectAndPathTriples visit(Parser::ReifiedTripleContext* ctx);
+
+  // Return the term of a reifier `~ r` (an internal variable for a plain `~`).
+  GraphTerm visit(Parser::ReifierContext* ctx);
+
+  // Translate the annotation of a triple pattern with the given `predicate`
+  // and `object`, for example `~ ?r {| <since> ?year |}`. Return the triples
+  // that match `?r rdf:reifies <<( s p o )>>` and `?r <since> ?year`.
+  std::vector<TripleWithPropertyPath> visitAnnotation(
+      Parser::AnnotationPathContext* ctx,
+      const ad_utility::sparql_types::VarOrPath& predicate,
+      const GraphTerm& object);
+
+  // Return the subject or the object of a triple term or of a reified triple
+  // if it is a variable, an IRI, a literal, or a blank node. Throw if it is a
+  // triple term (nested triple terms are not supported).
+  template <typename Context>
+  GraphTerm visitTripleTermComponent(Context* ctx);
+
+  // Add the triples that link a triple term to the given components to
+  // `triples` and return the internal variable that stands for the triple
+  // term. Without a `subject`, the triple for the subject is added by the
+  // next call of `addTriplesWithSubject`.
+  Variable addTripleTermPattern(std::vector<TripleWithPropertyPath>& triples,
+                                std::optional<GraphTerm> subject,
+                                GraphTerm predicate, GraphTerm object);
+
+  // Add the triples with the given `subject` and the given pairs of predicate
+  // and object to `triples`. If one of these triples has an annotation, also
+  // add the subject of its triple term (see `tripleTermsWithoutSubject_`).
+  void addTriplesWithSubject(std::vector<TripleWithPropertyPath>& triples,
+                             const GraphTerm& subject,
+                             PathObjectPairs predicateObjectPairs);
+
+  // Return the triples of the given property list for a `subject` that is
+  // nested inside another triple (a blank node property list or the reifier
+  // of an annotation). The triple terms that still wait for the subject of
+  // the outer triple are kept for it.
+  std::vector<TripleWithPropertyPath> visitPropertyListOfNestedSubject(
+      const GraphTerm& subject, Parser::PropertyListPathNotEmptyContext* ctx);
 
   VarOrIri visit(Parser::VarOrIriContext* ctx);
 

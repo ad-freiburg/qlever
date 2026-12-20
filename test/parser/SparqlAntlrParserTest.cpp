@@ -264,48 +264,69 @@ TEST(SparqlParser, InvalidTripleTermGrammar) {
   }
 }
 
-// Test that a syntactically valid triple term in a `WHERE` pattern or in a
-// `CONSTRUCT` template is rejected with a `NotSupportedException`.
+// Test that a triple term is rejected with a `NotSupportedException` where it
+// is not translated: in the subject position, in a `CONSTRUCT` template, and
+// inside another triple term.
 TEST(SparqlParser, TripleTermTranslationNotSupported) {
+  auto fails = testing::HasSubstr(
+      "A triple term <<( ... )>> that is not the object of a triple pattern "
+      "in a WHERE clause is currently not supported by QLever.");
+  auto expectNotSupported = [&fails](const std::string& query) {
+    SCOPED_TRACE(query);
+    AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(parse<&Parser::query>(query), fails,
+                                          NotSupportedException);
+  };
+
+  // A triple term outside of the object position of a `WHERE` pattern.
   for (const std::string input :
        {"<<(?subject <predicate> <object>)>>", "<<( <s> a ?o )>>",
-        "<<( _:s ?p \"object\" )>>", "<<( <<(?s <p> ?o)>> <p> ?o )>>",
-        "<<( ?s <p> <<(?s <p> ?o)>> )>>"}) {
-    SCOPED_TRACE(input);
-    auto fails = testing::HasSubstr(
-        "The triple-term syntax <<( ... )>> is currently not supported by "
-        "QLever.");
+        "<<( _:s ?p \"object\" )>>"}) {
     AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(parse<&Parser::varOrTerm>(input),
                                           fails, NotSupportedException);
-    AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
-        parse<&Parser::query>("SELECT * WHERE { ?s <p> " + input + " }"), fails,
-        NotSupportedException);
-    AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
-        parse<&Parser::query>("SELECT * WHERE { " + input + " <p> ?o }"), fails,
-        NotSupportedException);
-    AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
-        parse<&Parser::query>("CONSTRUCT { ?s <p> " + input +
-                              " } WHERE { ?s <p> ?o }"),
-        fails, NotSupportedException);
+    expectNotSupported("SELECT * WHERE { " + input + " <p> ?o }");
+    expectNotSupported("CONSTRUCT { ?s <p> " + input +
+                       " } WHERE { ?s <p> ?o }");
   }
+
+  // A triple term inside a triple term or inside a reified triple.
+  expectNotSupported(
+      "SELECT * WHERE { ?s <p> <<( <<(?s <p> ?o)>> <p> ?o )>> }");
+  expectNotSupported(
+      "SELECT * WHERE { ?s <p> <<( ?s <p> <<(?s <p> ?o)>> )>> }");
+  expectNotSupported("SELECT * WHERE { << ?s <p> <<(?a <b> ?c)>> >> <q> ?o }");
 }
 
 // Test that the SPARQL 1.2 forms for reified triples, annotations and triple
-// terms are parsed without a syntax error and then rejected by the visitor
-// with a `NotSupportedException`. The form `< < ... > >` is not valid SPARQL
-// 1.2, but accepted by our grammar (see the comment for `reifiedTriple` in
-// `SparqlAutomatic.g4`).
+// terms are parsed without a syntax error, and that those which are not
+// translated are rejected by the visitor with a `NotSupportedException`. The
+// form `< < ... > >` is not valid SPARQL 1.2, but accepted by our grammar (see
+// the comment for `reifiedTriple` in `SparqlAutomatic.g4`).
 TEST(SparqlParser, ReificationGrammar) {
+  auto expectNoSyntaxError = [](const std::string& input) {
+    sparqlParserHelpers::ParserAndVisitorBase<int> parser{input};
+    ASSERT_NO_THROW(parser.parser_.query());
+    EXPECT_EQ(parser.parser_.getNumberOfSyntaxErrors(), 0);
+  };
+
+  // Forms in a `WHERE` pattern, which are translated.
   for (const std::string input :
        {"SELECT * WHERE { <<?s ?p ?o>> . }",
         "SELECT * WHERE { << <s> a true ~ ?r >> <q>/<r> ?v }",
         "SELECT * WHERE { ?s <q> << _:b <p> \"literal\" ~ <r> >> }",
         "SELECT * WHERE { ?s <p> ( << ?a <b> ?c >> ) }",
-        "SELECT * WHERE { << <<?s <p> 42>> <q> <<(?a <b> ?c)>> ~ >> }",
-        "SELECT * WHERE { <<(?s <p> ?o)>> <q> << ?a <b> <<?c <d> ?e>> >> }",
         "SELECT * WHERE { < < ?s <p> ?o > > }",
         "SELECT * WHERE { ?s <p> ?o ~ _:r {| <q>/<r> ?v |} ~ }",
-        "SELECT * WHERE { ?s <p> ?o ; <q> ?v {| <r>/<t> ?a |} }",
+        "SELECT * WHERE { ?s <p> ?o ; <q> ?v {| <r>/<t> ?a |} }"}) {
+    SCOPED_TRACE(input);
+    expectNoSyntaxError(input);
+    EXPECT_NO_THROW(parse<&Parser::query>(input));
+  }
+
+  // Forms in a template, in `VALUES`, in an expression, and with a nested
+  // triple term, which are not translated.
+  for (const std::string input :
+       {"SELECT * WHERE { << <<?s <p> 42>> <q> <<(?a <b> ?c)>> ~ >> }",
+        "SELECT * WHERE { <<(?s <p> ?o)>> <q> << ?a <b> <<?c <d> ?e>> >> }",
         "CONSTRUCT { <<?s <p> ?o>> } WHERE { ?s <p> ?o }",
         "CONSTRUCT { ?s <p> <<?s <q> ?o>> } WHERE { ?s <p> ?o }",
         "CONSTRUCT { ?s <p> ( << ?a <b> ?c >> ) } WHERE { ?s <p> ?o }",
@@ -313,14 +334,121 @@ TEST(SparqlParser, ReificationGrammar) {
         "SELECT * WHERE {} VALUES ?t { <<(<s> a <<(<a> <b> true)>>)>> }",
         "SELECT * WHERE { BIND(<<(?s <p> <<(<a> <b> 1)>>)>> AS ?t) }"}) {
     SCOPED_TRACE(input);
-    sparqlParserHelpers::ParserAndVisitorBase<int> parser{input};
-    ASSERT_NO_THROW(parser.parser_.query());
-    EXPECT_EQ(parser.parser_.getNumberOfSyntaxErrors(), 0);
+    expectNoSyntaxError(input);
     AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
         parse<&Parser::query>(input),
         testing::HasSubstr("currently not supported by QLever"),
         NotSupportedException);
   }
+}
+
+// Test the translation of triple terms, reified triples and annotations in a
+// `WHERE` pattern into triples with `rdf:reifies` and the internal predicates
+// for the components of a triple term.
+TEST(SparqlParser, ReificationTranslation) {
+  auto expectTriples = ExpectCompleteParse<&Parser::triplesSameSubjectPath>{};
+  auto internal = [](int i) {
+    return Var{absl::StrCat(QLEVER_INTERNAL_VARIABLE_PREFIX, i)};
+  };
+  auto reifies =
+      PathIri("<http://www.w3.org/1999/02/22-rdf-syntax-ns#reifies>");
+  auto ttSubject = PathIri(TRIPLE_TERM_SUBJECT_PREDICATE);
+  auto ttPredicate = PathIri(TRIPLE_TERM_PREDICATE_PREDICATE);
+  auto ttObject = PathIri(TRIPLE_TERM_OBJECT_PREDICATE);
+
+  // A triple term as an object is an internal variable with one triple for
+  // each component.
+  expectTriples("?r <p> <<( ?s <q> 42 )>>",
+                {{internal(0), ttSubject, Var{"?s"}},
+                 {internal(0), ttPredicate, iri("<q>")},
+                 {internal(0), ttObject, Literal("42")},
+                 {Var{"?r"}, PathIri("<p>"), internal(0)}});
+
+  // A reified triple stands for its reifier, as a subject and as an object,
+  // with and without an explicit reifier.
+  expectTriples("<< ?s <q> ?o ~ ?r >> <since> ?year",
+                {{internal(0), ttSubject, Var{"?s"}},
+                 {internal(0), ttPredicate, iri("<q>")},
+                 {internal(0), ttObject, Var{"?o"}},
+                 {Var{"?r"}, reifies, internal(0)},
+                 {Var{"?r"}, PathIri("<since>"), Var{"?year"}}});
+  expectTriples("?x <p> << ?s <q> ?o >>",
+                {{internal(1), ttSubject, Var{"?s"}},
+                 {internal(1), ttPredicate, iri("<q>")},
+                 {internal(1), ttObject, Var{"?o"}},
+                 {internal(0), reifies, internal(1)},
+                 {Var{"?x"}, PathIri("<p>"), internal(0)}});
+
+  // A reified triple as the subject of a reified triple.
+  expectTriples("<< << ?a <b> ?c ~ ?r1 >> <q> ?o ~ ?r2 >>",
+                {{internal(0), ttSubject, Var{"?a"}},
+                 {internal(0), ttPredicate, iri("<b>")},
+                 {internal(0), ttObject, Var{"?c"}},
+                 {Var{"?r1"}, reifies, internal(0)},
+                 {internal(1), ttSubject, Var{"?r1"}},
+                 {internal(1), ttPredicate, iri("<q>")},
+                 {internal(1), ttObject, Var{"?o"}},
+                 {Var{"?r2"}, reifies, internal(1)}});
+
+  // An annotation matches the triple itself, a reifier of its triple term,
+  // and the properties of the reifier.
+  expectTriples("?s <p> ?o ~ ?r {| <since> ?year |}",
+                {{Var{"?r"}, PathIri("<since>"), Var{"?year"}},
+                 {internal(0), ttPredicate, iri("<p>")},
+                 {internal(0), ttObject, Var{"?o"}},
+                 {Var{"?r"}, reifies, internal(0)},
+                 {Var{"?s"}, PathIri("<p>"), Var{"?o"}},
+                 {internal(0), ttSubject, Var{"?s"}}});
+
+  // Two reifiers and an annotation block without a reifier of its own, which
+  // gets a new one. All three reify the same triple term.
+  expectTriples("?s ?p ?o ~ ?r1 ~ {| <a> 1 |} {| <b> 2 |}",
+                {{internal(0), PathIri("<a>"), Literal("1")},
+                 {internal(1), PathIri("<b>"), Literal("2")},
+                 {internal(2), ttPredicate, Var{"?p"}},
+                 {internal(2), ttObject, Var{"?o"}},
+                 {Var{"?r1"}, reifies, internal(2)},
+                 {internal(0), reifies, internal(2)},
+                 {internal(1), reifies, internal(2)},
+                 {Var{"?s"}, Var{"?p"}, Var{"?o"}},
+                 {internal(2), ttSubject, Var{"?s"}}});
+
+  // The subject of the triple term of an annotation is the subject of the
+  // annotated triple, also when a blank node property list or an annotation
+  // of another object follows.
+  expectTriples("?s <p> ?a ~ ?r1 ; <q> [ <y> ?b ] , ?c ~ ?r2",
+                {{internal(0), ttPredicate, iri("<p>")},
+                 {internal(0), ttObject, Var{"?a"}},
+                 {Var{"?r1"}, reifies, internal(0)},
+                 {internal(1), PathIri("<y>"), Var{"?b"}},
+                 {internal(2), ttPredicate, iri("<q>")},
+                 {internal(2), ttObject, Var{"?c"}},
+                 {Var{"?r2"}, reifies, internal(2)},
+                 {Var{"?s"}, PathIri("<p>"), Var{"?a"}},
+                 {Var{"?s"}, PathIri("<q>"), internal(1)},
+                 {Var{"?s"}, PathIri("<q>"), Var{"?c"}},
+                 {internal(0), ttSubject, Var{"?s"}},
+                 {internal(2), ttSubject, Var{"?s"}}});
+
+  // An annotation inside an annotation block annotates a triple of the
+  // reifier.
+  expectTriples("?s <p> ?o ~ ?r {| <a> ?b ~ ?r2 |}",
+                {{internal(0), ttPredicate, iri("<a>")},
+                 {internal(0), ttObject, Var{"?b"}},
+                 {Var{"?r2"}, reifies, internal(0)},
+                 {Var{"?r"}, PathIri("<a>"), Var{"?b"}},
+                 {internal(0), ttSubject, Var{"?r"}},
+                 {internal(1), ttPredicate, iri("<p>")},
+                 {internal(1), ttObject, Var{"?o"}},
+                 {Var{"?r"}, reifies, internal(1)},
+                 {Var{"?s"}, PathIri("<p>"), Var{"?o"}},
+                 {internal(1), ttSubject, Var{"?s"}}});
+
+  // The predicate of an annotated triple must not be a property path.
+  AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
+      parse<&Parser::triplesSameSubjectPath>("?s <p>/<q> ?o ~ ?r"),
+      testing::HasSubstr("must be a variable or an IRI"),
+      InvalidSparqlQueryException);
 }
 
 // Test that malformed reification syntax is still a syntax error.

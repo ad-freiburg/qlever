@@ -101,6 +101,20 @@ namespace {
 const ad_utility::triple_component::Iri a =
     ad_utility::triple_component::Iri::fromIriref(
         "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>");
+
+PropertyPath iriToPath(std::string_view iriref) {
+  return PropertyPath::fromIri(
+      ad_utility::triple_component::Iri::fromIriref(iriref));
+}
+
+// The predicate `rdf:reifies` of RDF 1.2 and the internal predicates that link
+// a triple term to its components, as predicates of a triple pattern.
+const PropertyPath rdfReifies =
+    iriToPath("<http://www.w3.org/1999/02/22-rdf-syntax-ns#reifies>");
+const PropertyPath tripleTermSubject = iriToPath(TRIPLE_TERM_SUBJECT_PREDICATE);
+const PropertyPath tripleTermPredicate =
+    iriToPath(TRIPLE_TERM_PREDICATE_PREDICATE);
+const PropertyPath tripleTermObject = iriToPath(TRIPLE_TERM_OBJECT_PREDICATE);
 }  // namespace
 
 namespace {
@@ -2321,9 +2335,6 @@ void Visitor::setMatchingWordAndScoreVisibleIfPresent(
 // ___________________________________________________________________________
 std::vector<TripleWithPropertyPath> Visitor::visit(
     Parser::TriplesSameSubjectPathContext* ctx) {
-  if (auto* block = ctx->reifiedTripleBlockPath()) {
-    reportNotSupported(block->reifiedTriple(), "Reified triples are");
-  }
   /*
   // If a triple `?var ql:contains-word "words"` or `?var ql:contains-entity
   // <entity>` is contained in the query, then the variable `?ql_textscore_var`
@@ -2373,9 +2384,7 @@ std::vector<TripleWithPropertyPath> Visitor::visit(
   auto assembleResult = [this, ctx](TripleVec triples, GraphTerm subject,
                                     PathObjectPairs predicateObjectPairs,
                                     TripleVec additionalTriples) {
-    for (auto&& [predicate, object] : std::move(predicateObjectPairs)) {
-      triples.push_back({subject, std::move(predicate), std::move(object)});
-    }
+    addTriplesWithSubject(triples, subject, std::move(predicateObjectPairs));
     ql::ranges::copy(additionalTriples, std::back_inserter(triples));
     for (const auto& triple : triples) {
       setMatchingWordAndScoreVisibleIfPresent(ctx, triple);
@@ -2388,9 +2397,14 @@ std::vector<TripleWithPropertyPath> Visitor::visit(
     return assembleResult(std::move(triples), std::move(subject),
                           std::move(tuples), {});
   } else {
-    AD_CORRECTNESS_CHECK(ctx->triplesNodePath());
-    auto [subject, result] = visit(ctx->triplesNodePath());
-    auto additionalTriples = visit(ctx->propertyListPath());
+    // A blank node property list, a collection, or a reified triple, each
+    // followed by an optional property list.
+    auto* block = ctx->reifiedTripleBlockPath();
+    AD_CORRECTNESS_CHECK(block || ctx->triplesNodePath());
+    auto [subject, result] =
+        block ? visit(block->reifiedTriple()) : visit(ctx->triplesNodePath());
+    auto additionalTriples =
+        visit(block ? block->propertyListPath() : ctx->propertyListPath());
     if (additionalTriples.has_value()) {
       auto& [tuples, triples] = additionalTriples.value();
       return assembleResult(std::move(result), std::move(subject),
@@ -2434,6 +2448,18 @@ Variable Visitor::visit(Parser::VerbSimpleContext* ctx) {
 PathObjectPairsAndTriples Visitor::visit(Parser::TupleWithPathContext* ctx) {
   VarOrPath predicate = visit(ctx->verbPathOrSimple());
   ObjectsAndPathTriples objectList = visit(ctx->objectListPath());
+  // Add the triples for the annotations of the objects (SPARQL 1.2).
+  auto objectContexts = ctx->objectListPath()->objectPath();
+  for (size_t i = 0; i < objectContexts.size(); ++i) {
+    // The `annotationPath` rule also matches the empty input, so the context
+    // always exists and has children only if there is an annotation.
+    if (auto* annotation = objectContexts[i]->annotationPath();
+        !annotation->children.empty()) {
+      ad_utility::appendVector(
+          objectList.second,
+          visitAnnotation(annotation, predicate, objectList.first[i]));
+    }
+  }
   auto predicateObjectPairs = joinPredicateAndObject(predicate, objectList);
   return {predicateObjectPairs, std::move(objectList.second)};
 }
@@ -2464,11 +2490,8 @@ ObjectsAndPathTriples Visitor::visit(Parser::ObjectListPathContext* ctx) {
 
 // ____________________________________________________________________________________
 SubjectOrObjectAndPathTriples Visitor::visit(Parser::ObjectPathContext* ctx) {
-  // See the comment in the visitor for `ObjectRContext`.
-  if (const auto* annotation = ctx->annotationPath();
-      !annotation->children.empty()) {
-    reportNotSupported(annotation, "Triple annotations are");
-  }
+  // The annotation needs the subject and the predicate of the triple and is
+  // translated by the visitor for `TupleWithPathContext`.
   return visit(ctx->graphNodePath());
 }
 
@@ -2648,11 +2671,9 @@ SubjectOrObjectAndPathTriples Visitor::visit(
 SubjectOrObjectAndPathTriples Visitor::visit(
     Parser::BlankNodePropertyListPathContext* ctx) {
   auto subject = getNewInternalVariable();
-  auto [predicateObjects, triples] = visit(ctx->propertyListPathNotEmpty());
-  for (auto& [predicate, object] : predicateObjects) {
-    triples.push_back({subject, std::move(predicate), std::move(object)});
-  }
-  return {std::move(subject), triples};
+  auto triples = visitPropertyListOfNestedSubject(
+      subject, ctx->propertyListPathNotEmpty());
+  return {std::move(subject), std::move(triples)};
 }
 
 // _____________________________________________________________________________
@@ -2714,10 +2735,13 @@ SubjectOrObjectAndTriples Visitor::visit(Parser::GraphNodeContext* ctx) {
 // ____________________________________________________________________________________
 SubjectOrObjectAndPathTriples Visitor::visit(
     Parser::GraphNodePathContext* ctx) {
-  if (const auto* triple = ctx->reifiedTriple()) {
-    reportNotSupported(triple, "Reified triples are");
+  if (auto* triple = ctx->reifiedTriple()) {
+    return visit(triple);
   }
   if (ctx->varOrTerm()) {
+    if (auto* tripleTerm = ctx->varOrTerm()->tripleTerm()) {
+      return visitTripleTermPattern(tripleTerm);
+    }
     return {visit(ctx->varOrTerm()), {}};
   } else {
     AD_CORRECTNESS_CHECK(ctx->triplesNodePath());
@@ -2733,12 +2757,172 @@ GraphTerm Visitor::visit(Parser::VarOrTermContext* ctx) {
 
 // ____________________________________________________________________________________
 GraphTerm Visitor::visit(const Parser::TripleTermContext* ctx) {
-  // TODO<Prashanth0703> Translate the triple term once `GraphTerm` can
-  // represent one. A triple term in a pattern only matches a triple term in
-  // the data, it does not assert the contained triple. A triple term in the
-  // subject position never matches, because an RDF triple cannot have a
+  // TODO<Prashanth0703> Translate the remaining triple terms: in a template
+  // (needs a `GraphTerm` that can represent a triple term) and inside another
+  // triple term (the index does not store nested triple terms). A triple term
+  // in the subject position never matches, because an RDF triple cannot have a
   // triple term as its subject (SPARQL 1.2, definition of a triple pattern).
-  reportNotSupported(ctx, "The triple-term syntax <<( ... )>> is");
+  reportNotSupported(ctx,
+                     "A triple term <<( ... )>> that is not the object of a "
+                     "triple pattern in a WHERE clause is");
+}
+
+// ____________________________________________________________________________________
+template <typename Context>
+GraphTerm Visitor::visitTripleTermComponent(Context* ctx) {
+  if (ctx->var()) {
+    return visit(ctx->var());
+  } else if (ctx->iri()) {
+    return visit(ctx->iri());
+  } else if (ctx->blankNode()) {
+    return visit(ctx->blankNode());
+  } else if (ctx->tripleTerm()) {
+    // Not supported, this call throws.
+    visit(ctx->tripleTerm());
+  }
+  return visitAlternative<Literal>(ctx->numericLiteral(), ctx->booleanLiteral(),
+                                   ctx->rdfLiteral());
+}
+
+// ____________________________________________________________________________________
+Variable Visitor::addTripleTermPattern(
+    std::vector<TripleWithPropertyPath>& triples,
+    std::optional<GraphTerm> subject, GraphTerm predicate, GraphTerm object) {
+  auto tripleTerm = getNewInternalVariable();
+  if (subject.has_value()) {
+    triples.push_back({tripleTerm, tripleTermSubject, std::move(*subject)});
+  } else {
+    tripleTermsWithoutSubject_.push_back(tripleTerm);
+  }
+  triples.push_back({tripleTerm, tripleTermPredicate, std::move(predicate)});
+  triples.push_back({tripleTerm, tripleTermObject, std::move(object)});
+  return tripleTerm;
+}
+
+// ____________________________________________________________________________________
+void Visitor::addTriplesWithSubject(
+    std::vector<TripleWithPropertyPath>& triples, const GraphTerm& subject,
+    PathObjectPairs predicateObjectPairs) {
+  for (auto& [predicate, object] : predicateObjectPairs) {
+    triples.push_back({subject, std::move(predicate), std::move(object)});
+  }
+  for (auto& tripleTerm : tripleTermsWithoutSubject_) {
+    triples.push_back({std::move(tripleTerm), tripleTermSubject, subject});
+  }
+  tripleTermsWithoutSubject_.clear();
+}
+
+// ____________________________________________________________________________________
+std::vector<TripleWithPropertyPath> Visitor::visitPropertyListOfNestedSubject(
+    const GraphTerm& subject, Parser::PropertyListPathNotEmptyContext* ctx) {
+  auto outerTripleTerms = std::exchange(tripleTermsWithoutSubject_, {});
+  auto [predicateObjects, triples] = visit(ctx);
+  addTriplesWithSubject(triples, subject, std::move(predicateObjects));
+  tripleTermsWithoutSubject_ = std::move(outerTripleTerms);
+  return triples;
+}
+
+// ____________________________________________________________________________________
+SubjectOrObjectAndPathTriples Visitor::visitTripleTermPattern(
+    Parser::TripleTermContext* ctx) {
+  std::vector<TripleWithPropertyPath> triples;
+  auto subject = visitTripleTermComponent(ctx->tripleTermSubject());
+  auto object = visitTripleTermComponent(ctx->tripleTermObject());
+  auto tripleTerm = addTripleTermPattern(triples, std::move(subject),
+                                         visit(ctx->verb()), std::move(object));
+  return {std::move(tripleTerm), std::move(triples)};
+}
+
+// ____________________________________________________________________________________
+SubjectOrObjectAndPathTriples Visitor::visit(
+    Parser::ReifiedTripleContext* ctx) {
+  // The subject or the object can be a reified triple, which then stands for
+  // its reifier and has triples of its own.
+  std::vector<TripleWithPropertyPath> triples;
+  auto visitComponent = [this, &triples](auto* component) -> GraphTerm {
+    if (auto* reifiedTriple = component->reifiedTriple()) {
+      auto [reifier, reifierTriples] = visit(reifiedTriple);
+      ad_utility::appendVector(triples, std::move(reifierTriples));
+      return reifier;
+    }
+    return visitTripleTermComponent(component);
+  };
+  auto subject = visitComponent(ctx->reifiedTripleSubject());
+  auto object = visitComponent(ctx->reifiedTripleObject());
+
+  // The reified triple stands for its reifier, which reifies the triple term
+  // with the given components.
+  GraphTerm reifier = ctx->reifier() ? visit(ctx->reifier())
+                                     : GraphTerm{getNewInternalVariable()};
+  auto tripleTerm = addTripleTermPattern(triples, std::move(subject),
+                                         visit(ctx->verb()), std::move(object));
+  triples.push_back({reifier, rdfReifies, std::move(tripleTerm)});
+  return {std::move(reifier), std::move(triples)};
+}
+
+// ____________________________________________________________________________________
+GraphTerm Visitor::visit(Parser::ReifierContext* ctx) {
+  auto* id = ctx->varOrReifierId();
+  if (!id) {
+    return getNewInternalVariable();
+  }
+  if (id->var()) {
+    return visit(id->var());
+  }
+  return id->iri() ? GraphTerm{visit(id->iri())} : visit(id->blankNode());
+}
+
+// ____________________________________________________________________________________
+std::vector<TripleWithPropertyPath> Visitor::visitAnnotation(
+    Parser::AnnotationPathContext* ctx, const VarOrPath& predicate,
+    const GraphTerm& object) {
+  // The predicate of the annotated triple is the predicate of a triple term,
+  // so it must be a variable or an IRI.
+  auto predicateOfTripleTerm = [ctx, &predicate]() -> GraphTerm {
+    if (const auto* var = std::get_if<Variable>(&predicate)) {
+      return *var;
+    }
+    const auto& path = std::get<PropertyPath>(predicate);
+    if (!path.isIri()) {
+      reportError(ctx,
+                  "The predicate of an annotated triple pattern must be a "
+                  "variable or an IRI, but not a property path");
+    }
+    return Iri::fromIrirefValidated(path.getIri().toStringRepresentation());
+  };
+  auto predicateTerm = predicateOfTripleTerm();
+
+  // Each reifier reifies the triple term of the annotated triple. An
+  // annotation block states properties of the reifier directly before it, or
+  // of a new reifier if there is none.
+  //
+  // NOTE: The subject of the annotated triple is not known here, so the
+  // triple term gets its subject later, see `tripleTermsWithoutSubject_`.
+  std::vector<TripleWithPropertyPath> triples;
+  std::vector<GraphTerm> reifiers;
+  bool previousIsReifier = false;
+  for (auto* child : ctx->children) {
+    if (auto* reifier = dynamic_cast<Parser::ReifierContext*>(child)) {
+      reifiers.push_back(visit(reifier));
+      previousIsReifier = true;
+      continue;
+    }
+    auto* block = dynamic_cast<Parser::AnnotationBlockPathContext*>(child);
+    AD_CORRECTNESS_CHECK(block);
+    if (!previousIsReifier) {
+      reifiers.emplace_back(getNewInternalVariable());
+    }
+    ad_utility::appendVector(
+        triples, visitPropertyListOfNestedSubject(
+                     reifiers.back(), block->propertyListPathNotEmpty()));
+    previousIsReifier = false;
+  }
+  auto tripleTerm = addTripleTermPattern(triples, std::nullopt,
+                                         std::move(predicateTerm), object);
+  for (auto& reifier : reifiers) {
+    triples.push_back({std::move(reifier), rdfReifies, tripleTerm});
+  }
+  return triples;
 }
 
 // ____________________________________________________________________________________
