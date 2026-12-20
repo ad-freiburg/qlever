@@ -15,6 +15,7 @@
 #include <set>
 
 #include "../../GeometryInfoTestHelpers.h"
+#include "../../util/GTestHelpers.h"
 #include "VocabularyTestHelpers.h"
 #include "gmock/gmock.h"
 #include "index/vocabulary/CompressedVocabulary.h"
@@ -82,6 +83,12 @@ class GeoVocabularyUnderlyingVocabTypedTest : public ::testing::Test {
         "^^<http://www.opengis.net/ont/geosparql#wktLiteral>",
         "\"POLYGON((1 1, 2 2, 3 3))\""
         "^^<http://www.opengis.net/ont/geosparql#wktLiteral>",
+        "\"<http://www.opengis.net/def/crs/OGC/1.3/CRS84> POLYGON((1 2, 2 3, 3 "
+        "4))\""
+        "^^<http://www.opengis.net/ont/geosparql#wktLiteral>",
+        "\"<http://www.opengis.net/def/crs/EPSG/0/2154> POLYGON((1 4, 2 4, 3 "
+        "4))\""
+        "^^<http://www.opengis.net/ont/geosparql#wktLiteral>",
     };
     ql::ranges::sort(testLiterals);
 
@@ -125,7 +132,7 @@ class GeoVocabularyUnderlyingVocabTypedTest : public ::testing::Test {
               testLiterals.size());
 
     auto wI = geoVocab.lower_bound("\"LINE"sv, ql::ranges::less{});
-    ASSERT_EQ(wI.index(), 3);
+    ASSERT_EQ(wI.index(), 5);
     ASSERT_EQ(wI.word(),
               "\"LINESTRING(1 1, 2 2, 3 3)\""
               "^^<http://www.opengis.net/ont/geosparql#wktLiteral>");
@@ -560,10 +567,44 @@ TYPED_TEST(GeoVocabularyUnderlyingVocabTypedTest, GeoCellGridIndices) {
   }
 }
 
+// Test that the `WordWriter` logs the number of invalid WKT literals and of
+// literals with an unsupported CRS.
+TYPED_TEST(GeoVocabularyUnderlyingVocabTypedTest, LogWarnings) {
+  ENFORCE_LOG_LEVEL_OR_SKIP(WARN);
+  using ad_utility::detail::addDatatype;
+  auto cleanup = this->getFileCleanup();
+
+  // One invalid literal, two literals with an unsupported CRS IRI, and two
+  // valid literals (one of them with a supported CRS IRI).
+  std::vector<std::string> literals{
+      addDatatype("LINESTRING(1 1, 2 2, 3 3)"), addDatatype("Invalid"),
+      addDatatype("<http://www.opengis.net/def/crs/EPSG/0/4326> POINT(3 4)"),
+      addDatatype("<http://www.opengis.net/def/crs/EPSG/0/2154> POINT(8 3)"),
+      addDatatype("<http://example.org/crs> POINT(1 7)")};
+  ql::ranges::sort(literals);
+
+  // Write all literals.
+  auto [logCleanup, logStream] = setGlobalLoggingStreamToStringStream();
+  GeoVocabulary<TypeParam> geoVocab;
+  auto writer = geoVocab.makeDiskWriterPtr(this->filename());
+  for (const auto& literal : literals) {
+    (*writer)(literal, true);
+  }
+  writer->finish();
+
+  // Each kind is counted separately.
+  EXPECT_THAT(
+      logStream.str(),
+      ::testing::AllOf(::testing::HasSubstr("skipped 1 invalid WKT literal\n"),
+                       ::testing::HasSubstr("skipped 2 WKT literals with an "
+                                            "unsupported CRS IRI\n")));
+}
+
 // Test that the `WordWriter` parses the valid geometries into the geometry
 // store under their position, except for points and short lines with two
 // points, such that a spatial join can use them via the ID and the bounding
-// box in their `GeometryInfo`, without parsing.
+// box in their `GeometryInfo`, without parsing. An opened vocabulary uses the
+// store only if the index was built with it and all its files exist.
 TEST(GeoVocabularyTest, GeometryStore) {
   // Two overlapping squares, a line that crosses both, a multipolygon with one
   // part inside the second square, a square far away, a point, a short line
@@ -588,8 +629,8 @@ TEST(GeoVocabularyTest, GeometryStore) {
                                     point, segment, trailing, invalid};
   ql::ranges::sort(literals);
   auto gidOf = [&literals](const std::string& literal) {
-    return AnyGeoVocab::geometryStoreGid(ql::ranges::find(literals, literal) -
-                                         literals.begin());
+    return geometryStoreGid(ql::ranges::find(literals, literal) -
+                            literals.begin());
   };
 
   // Write the literals with the `WordWriter` and open the vocabulary.
@@ -621,11 +662,9 @@ TEST(GeoVocabularyTest, GeometryStore) {
   }
 
   // The `gid` of a position is translated back, other strings are not.
-  EXPECT_EQ(AnyGeoVocab::positionOfGeometryStoreGid(
-                AnyGeoVocab::geometryStoreGid(42)),
-            42u);
-  EXPECT_EQ(AnyGeoVocab::positionOfGeometryStoreGid("42"), std::nullopt);
-  EXPECT_EQ(AnyGeoVocab::positionOfGeometryStoreGid("vx"), std::nullopt);
+  EXPECT_EQ(positionOfGeometryStoreGid(geometryStoreGid(42)), 42u);
+  EXPECT_EQ(positionOfGeometryStoreGid("42"), std::nullopt);
+  EXPECT_EQ(positionOfGeometryStoreGid("vx"), std::nullopt);
 
   // A spatial join that collects the pairs of different geometries that
   // intersect, by their `gid`s.
@@ -670,6 +709,23 @@ TEST(GeoVocabularyTest, GeometryStore) {
       std::minmax(gidOf(square1), gidOf(square2)),
       std::minmax(gidOf(multi), gidOf(square2))};
   EXPECT_EQ(intersecting, expected);
+
+  // The prefix of the store of the vocabulary when opened with the given
+  // `buildGeometryStore`.
+  const std::string prefix = AnyGeoVocab::getGeometryStorePrefix(filename);
+  auto prefixWhenOpened = [&filename](bool buildGeometryStore) {
+    AnyGeoVocab vocab;
+    vocab.setBuildGeometryStore(buildGeometryStore);
+    vocab.open(filename);
+    return vocab.getGeometryStorePrefix();
+  };
+
+  // The store is used if the index was built with it, but not if one of its
+  // files is missing.
+  EXPECT_EQ(prefixWhenOpened(false), std::nullopt);
+  EXPECT_EQ(prefixWhenOpened(true), std::optional{prefix});
+  ad_utility::deleteFile(absl::StrCat(prefix, "areas"));
+  EXPECT_EQ(prefixWhenOpened(true), std::nullopt);
 }
 
 }  // namespace
