@@ -58,6 +58,7 @@
 #include "util/ContainersWithAllocator.h"
 #include "util/GTestHelpers.h"
 #include "util/IdTableHelpers.h"
+#include "util/VariableToColumnMapTestHelpers.h"
 
 namespace {
 
@@ -494,9 +495,10 @@ TEST_F(MaterializedViewsTest, ColumnPermutation) {
 
     // `UndefStatus` in `VariableToColumnMap`.
     auto map = view->variableToColumnMap();
-    VariableToColumnMap expected{{V{"?s"}, makeAlwaysDefinedColumn(0)},
+    auto expected =
+        makeVariableToColumnMap({{V{"?s"}, makeAlwaysDefinedColumn(0)},
                                  {V{"?o"}, makeAlwaysDefinedColumn(1)},
-                                 {V{"?u"}, makePossiblyUndefinedColumn(2)}};
+                                 {V{"?u"}, makePossiblyUndefinedColumn(2)}});
     EXPECT_THAT(map, ::testing::UnorderedElementsAreArray(expected));
 
     // `UndefStatus` is stored correctly in `Permutation`.
@@ -566,6 +568,33 @@ TEST_F(MaterializedViewsTest, ColumnPermutation) {
                 ::testing::UnorderedElementsAre(
                     ::testing::Pair(V{"?s"}, makeAlwaysDefinedColumn(0)),
                     ::testing::Pair(V{"?v"}, makePossiblyUndefinedColumn(1))));
+  }
+}
+
+// Test that views with underscores and hyphens in their name can be written and
+// then queried via the special predicate and via `SERVICE`.
+TEST_F(MaterializedViewsTest, UnderscoresAndHyphensInViewName) {
+  // The expected result is that of the query without materialized views.
+  auto expectedResult =
+      getQueryResultAsIdTable("SELECT ?s ?x { ?s ?p ?o . BIND(1 AS ?x) }");
+
+  for (std::string name : {"test_view", "test-view", "_test-view_1-"}) {
+    SCOPED_TRACE(name);
+    qlv().writeMaterializedView(name, simpleWriteQuery_);
+    EXPECT_TRUE(qlv().isMaterializedViewLoaded(name));
+
+    // The special predicate is split at the last hyphen.
+    std::string prefix =
+        "PREFIX view: <https://qlever.cs.uni-freiburg.de/materializedView/> ";
+    EXPECT_THAT(getQueryResultAsIdTable(absl::StrCat(
+                    prefix, "SELECT ?s ?x { ?s view:", name, "-g ?x }")),
+                matchesIdTable(expectedResult));
+
+    // `SERVICE` uses the name of the view as is.
+    EXPECT_THAT(getQueryResultAsIdTable(absl::StrCat(
+                    prefix, "SELECT ?s ?x { SERVICE view:", name,
+                    " { _:config view:column-s ?s ; view:column-g ?x } }")),
+                matchesIdTable(expectedResult));
   }
 }
 
@@ -1673,6 +1702,7 @@ TEST_F(MaterializedViewsTestLarge, Multiplicities) {
 
 // _____________________________________________________________________________
 TEST_F(MaterializedViewsTest, BindToColumnMap) {
+  const auto emptyMap = makeVariableToColumnMap();
   qlv().writeMaterializedView("testView1", simpleWriteQuery_);
   MaterializedViewsManager manager{testIndexBase_};
   auto view = manager.getView("testView1", nullptr);
@@ -1684,7 +1714,7 @@ TEST_F(MaterializedViewsTest, BindToColumnMap) {
         std::make_shared<sparqlExpression::IdExpression>(
             ValueId::makeFromInt(1)),
         "1"};
-    auto cacheKey = expr.getCacheKey({});
+    auto cacheKey = expr.getCacheKey(emptyMap);
     EXPECT_THAT(view->lookupBindTargetColumn(cacheKey),
                 ::testing::Optional(::testing::Eq(3)));
   }
@@ -1695,7 +1725,7 @@ TEST_F(MaterializedViewsTest, BindToColumnMap) {
         std::make_shared<sparqlExpression::IdExpression>(
             ValueId::makeFromDouble(5.0)),
         "5.0"};
-    auto cacheKey = expr.getCacheKey({});
+    auto cacheKey = expr.getCacheKey(emptyMap);
     EXPECT_FALSE(view->lookupBindTargetColumn(cacheKey).has_value());
   }
 
@@ -1712,13 +1742,15 @@ TEST_F(MaterializedViewsTest, BindToColumnMap) {
         std::make_shared<sparqlExpression::VariableExpression>(V{"?x"}), "?x"};
 
     // `BIND` is found using correct mapping despite different variable name.
-    VariableToColumnMap correctVarToCol{{V{"?x"}, makeAlwaysDefinedColumn(2)}};
+    auto correctVarToCol =
+        makeVariableToColumnMap({{V{"?x"}, makeAlwaysDefinedColumn(2)}});
     auto cacheKey1 = expr.getCacheKey(correctVarToCol);
     EXPECT_THAT(view2->lookupBindTargetColumn(cacheKey1),
                 ::testing::Optional(::testing::Eq(3)));
 
     // `BIND` is not found with different column index.
-    VariableToColumnMap wrongVarToCol{{V{"?x"}, makeAlwaysDefinedColumn(1)}};
+    auto wrongVarToCol =
+        makeVariableToColumnMap({{V{"?x"}, makeAlwaysDefinedColumn(1)}});
     auto cacheKey2 = expr.getCacheKey(wrongVarToCol);
     EXPECT_FALSE(view2->lookupBindTargetColumn(cacheKey2).has_value());
   }
@@ -2609,10 +2641,10 @@ TEST_F(MaterializedViewsTest, BindRewrite) {
   }
 
   // `BIND` push down through the remaining operations: `ExistsJoin`, `Minus`,
-  // `MultiColumnJoin`, `OptionalJoin`, `Union`, `NeutralOptional`, `Bind`,
-  // `CartesianProductJoin`, and `Filter`. Each tree is built manually (instead
-  // of going through the query planner) so that the test is independent of
-  // query planning heuristics.
+  // `Join` on several columns, `OptionalJoin`, `Union`, `NeutralOptional`,
+  // `Bind`, `CartesianProductJoin`, and `Filter`. Each tree is built manually
+  // (instead of going through the query planner) so that the test is
+  // independent of query planning heuristics.
   {
     namespace tc = ad_utility::triple_component;
     using ad_utility::makeExecutionTree;
@@ -2654,7 +2686,8 @@ TEST_F(MaterializedViewsTest, BindRewrite) {
       return makeExecutionTree<Minus>(qec, left, right);
     };
     auto mcj = [qec](auto left, auto right) {
-      return makeExecutionTree<MultiColumnJoin>(qec, left, right);
+      return makeExecutionTree<Join>(
+          qec, left, right, QueryExecutionTree::getJoinColumns(*left, *right));
     };
     auto optional = [qec](auto left, auto right) {
       return makeExecutionTree<OptionalJoin>(qec, left, right);
@@ -2693,10 +2726,10 @@ TEST_F(MaterializedViewsTest, BindRewrite) {
     expectPush(minus(sharesS(), view()), std::nullopt);
     expectPush(minus(view(), scan("?s", "<p1>", "?bind")), std::nullopt);
 
-    // `MultiColumnJoin`: succeeds iff a child covering `?o` accepts.
-    expectPush(mcj(view(), sharesSAndO()),
-               h::MultiColumnJoin(pushedView,
-                                  h::IndexScanFromStrings("?s", "<p3>", "?o")));
+    // `Join` on several columns: succeeds iff a child covering `?o` accepts.
+    expectPush(
+        mcj(view(), sharesSAndO()),
+        h::Join(pushedView, h::IndexScanFromStrings("?s", "<p3>", "?o")));
     expectPush(mcj(scan("?s", "<p4>", "?w"), scan("?s", "<p5>", "?w")),
                std::nullopt);
 
@@ -2837,17 +2870,17 @@ TEST_F(MaterializedViewsTest, BindRewrite) {
     auto indexScan = dynamic_cast<IndexScan&>(
         *plannedQuery.queryExecutionTree().getRootOperation());
 
-    VariableToColumnMap expectedVarToColResult{
+    auto expectedVarToColResult = makeVariableToColumnMap({
         {V{"?s"}, makeAlwaysDefinedColumn(0)},
         {V{"?b3"}, makePossiblyUndefinedColumn(1)},
-    };
+    });
     EXPECT_THAT(indexScan.getExternallyVisibleVariableColumns(),
                 ::testing::UnorderedElementsAreArray(expectedVarToColResult));
 
-    VariableToColumnMap expectedVarToColPermutation{
+    auto expectedVarToColPermutation = makeVariableToColumnMap({
         {V{"?s"}, makeAlwaysDefinedColumn(0)},
         {V{"?b3"}, makePossiblyUndefinedColumn(4)},
-    };
+    });
     EXPECT_THAT(
         indexScan.computePermutationColumnIndices(),
         ::testing::UnorderedElementsAreArray(expectedVarToColPermutation));
@@ -2866,17 +2899,17 @@ TEST_F(MaterializedViewsTest, BindRewrite) {
     auto indexScan = dynamic_cast<IndexScan&>(
         *plannedQuery.queryExecutionTree().getRootOperation());
 
-    VariableToColumnMap expectedVarToColResult{
+    auto expectedVarToColResult = makeVariableToColumnMap({
         {V{"?x"}, makeAlwaysDefinedColumn(0)},
         {V{"?y"}, makePossiblyUndefinedColumn(1)},
-    };
+    });
     EXPECT_THAT(indexScan.getExternallyVisibleVariableColumns(),
                 ::testing::UnorderedElementsAreArray(expectedVarToColResult));
 
-    VariableToColumnMap expectedVarToColPermutation{
+    auto expectedVarToColPermutation = makeVariableToColumnMap({
         {V{"?x"}, makeAlwaysDefinedColumn(1)},
         {V{"?y"}, makePossiblyUndefinedColumn(4)},
-    };
+    });
     EXPECT_THAT(
         indexScan.computePermutationColumnIndices(),
         ::testing::UnorderedElementsAreArray(expectedVarToColPermutation));
@@ -2942,13 +2975,13 @@ TEST(MaterializedViewsSpatialJoinTest, BoundingBoxBindRewrite) {
   {
     auto plannedQuery =
         qlv.parseAndPlanQuery(std::string{geoBoundingBoxesViewQuery});
-    VariableToColumnMap expected{
-        {V{"?osm_id"}, makeAlwaysDefinedColumn(0)},
-        {V{"?intermediate"}, makeAlwaysDefinedColumn(1)},
-        {V{"?geometry"}, makeAlwaysDefinedColumn(2)},
-        {V{"?lower_left"}, makePossiblyUndefinedColumn(3)},
-        {V{"?upper_right"}, makePossiblyUndefinedColumn(4)},
-        {V{"?centroid"}, makePossiblyUndefinedColumn(5)}};
+    auto expected = makeVariableToColumnMap(
+        {{V{"?osm_id"}, makeAlwaysDefinedColumn(0)},
+         {V{"?intermediate"}, makeAlwaysDefinedColumn(1)},
+         {V{"?geometry"}, makeAlwaysDefinedColumn(2)},
+         {V{"?lower_left"}, makePossiblyUndefinedColumn(3)},
+         {V{"?upper_right"}, makePossiblyUndefinedColumn(4)},
+         {V{"?centroid"}, makePossiblyUndefinedColumn(5)}});
     EXPECT_THAT(plannedQuery.queryExecutionTree().getVariableColumns(),
                 ::testing::UnorderedElementsAreArray(expected));
   }
@@ -3061,8 +3094,8 @@ TEST(MaterializedViewsSpatialJoinTest, FixedValueFilterOnFullyCoveredView) {
   // The fixed side becomes the first internal variable.
   V internalVar{absl::StrCat(QLEVER_INTERNAL_VARIABLE_QUERY_PLANNER_PREFIX, 0)};
   auto valuesPoint = h::ValuesClause(
-      absl::StrCat("VALUES (", internalVar.name(),
-                   ") { (G:", GeoPoint{1, 1}.toStringRepresentation(), ") }"));
+      absl::StrCat("VALUES (", internalVar.name(), ") { (",
+                   toCacheKey(TripleComponent{GeoPoint{1, 1}}), ") }"));
   qpExpect(qlv, query,
            h::spatialJoinFilterSubstitute(
                500, -1, internalVar, V{"?geometry"}, std::nullopt,

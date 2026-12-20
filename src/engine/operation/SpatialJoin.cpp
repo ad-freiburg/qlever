@@ -40,6 +40,7 @@
 #include "global/Id.h"
 #include "util/ContainersWithAllocator.h"
 #include "util/Exception.h"
+#include "util/Math.h"
 
 // ____________________________________________________________________________
 SpatialJoin::SpatialJoin(
@@ -363,14 +364,16 @@ uint64_t SpatialJoin::getSizeEstimateBeforeLimit() {
     // result can be at most `|childLeft| * k`
     auto maxResults = getMaxResults();
     if (maxResults.has_value()) {
-      return childLeft_->getSizeEstimate() * maxResults.value();
+      return ad_utility::multiplyWithSaturation(childLeft_->getSizeEstimate(),
+                                                maxResults.value());
     }
 
     // If we don't limit the number of results, we cannot draw conclusions about
     // the size, other than the worst case `|childLeft| * |childRight|`. However
     // to improve query planning for the average case, we apply a constant
     // factor (the asymptotic behavior remains unchanged).
-    return (childLeft_->getSizeEstimate() * childRight_->getSizeEstimate()) /
+    return ad_utility::multiplyWithSaturation(childLeft_->getSizeEstimate(),
+                                              childRight_->getSizeEstimate()) /
            SPATIAL_JOIN_MAX_DIST_SIZE_ESTIMATE;
   }
   return 1;  // dummy return if not both children are added
@@ -378,11 +381,12 @@ uint64_t SpatialJoin::getSizeEstimateBeforeLimit() {
 
 // ____________________________________________________________________________
 float SpatialJoin::getMultiplicity(size_t col) {
+  // Return the estimated number of distinct values in column `ind` of `child`
+  // (at least one).
   auto getDistinctness = [](std::shared_ptr<QueryExecutionTree> child,
                             ColumnIndex ind) {
-    auto size = (u_int)child->getSizeEstimate();
-    auto multiplicity = child->getMultiplicity(ind);
-    return static_cast<float>(size) / multiplicity;
+    auto size = static_cast<double>(child->getSizeEstimate());
+    return std::max(1.0, size / child->getMultiplicity(ind));
   };
 
   if (col >= getResultWidth()) {
@@ -412,10 +416,12 @@ float SpatialJoin::getMultiplicity(size_t col) {
       auto filteredColumns = copySortedByColumnIndex(getVarColMapPayloadVars());
       column = filteredColumns.at(column - widthLeft).second.columnIndex_;
     }
-    auto distinctnessChild = getDistinctness(child, column);
-    return static_cast<float>(childLeft_->getSizeEstimate() *
-                              childRight_->getSizeEstimate()) /
-           distinctnessChild;
+    // The column has as many distinct values as in `child` (see the comment in
+    // the header), so its multiplicity is the size estimate of this
+    // `SpatialJoin` divided by that number (and at least one).
+    auto size = static_cast<double>(getSizeEstimateBeforeLimit());
+    return static_cast<float>(
+        std::max(1.0, size / getDistinctness(child, column)));
   } else {
     return 1;
   }
@@ -446,7 +452,7 @@ VariableToColumnMap SpatialJoin::getVarColMapPayloadVars() const {
                     "column map can be computed.");
 
   const auto& varColMap = childRight_->getVariableColumns();
-  VariableToColumnMap newVarColMap;
+  VariableToColumnMap newVarColMap{allocator()};
 
   if (config_.payloadVariables_.isAll()) {
     newVarColMap = VariableToColumnMap{varColMap};
@@ -579,7 +585,7 @@ Result SpatialJoin::computeResult([[maybe_unused]] bool requestLaziness) {
 
 // ____________________________________________________________________________
 VariableToColumnMap SpatialJoin::computeVariableToColumnMap() const {
-  VariableToColumnMap variableToColumnMap;
+  VariableToColumnMap variableToColumnMap{allocator()};
   auto makeUndefCol = makePossiblyUndefinedColumn;
 
   if (!(childLeft_ || childRight_)) {

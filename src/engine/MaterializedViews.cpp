@@ -474,6 +474,7 @@ MaterializedView::MaterializedView(std::string onDiskBase, std::string name,
       name_{std::move(name)},
       permutation_{std::allocate_shared<Permutation>(
           allocator, Permutation::Enum::SPO, allocator, name_)},
+      varToColMap_{allocator},
       locatedTriplesState_{makeEmptyLocatedTriplesState(allocator)} {
   AD_CORRECTNESS_CHECK(onDiskBase_ != "",
                        "The index base filename was not set.");
@@ -825,7 +826,8 @@ SparqlTripleSimple MaterializedView::makeScanConfig(
 }
 
 namespace string_constants::detail {
-static constexpr auto validViewName = ctll::fixed_string{R"(^[a-zA-Z0-9\-]+$)"};
+static constexpr auto validViewName =
+    ctll::fixed_string{R"(^[a-zA-Z0-9_\-]+$)"};
 }
 
 // _____________________________________________________________________________
@@ -839,7 +841,8 @@ void MaterializedView::throwIfInvalidName(std::string_view name) {
     throw MaterializedViewConfigException(
         absl::StrCat("'", name,
                      "' is not a valid name for a materialized view. Only "
-                     "alphanumeric characters and hyphens are allowed."));
+                     "alphanumeric characters, underscores, and hyphens are "
+                     "allowed."));
   }
 }
 
