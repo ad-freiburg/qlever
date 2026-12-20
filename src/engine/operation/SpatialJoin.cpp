@@ -47,6 +47,7 @@
 #include "util/AllocatorWithLimit.h"
 #include "util/ContainersWithAllocator.h"
 #include "util/Exception.h"
+#include "util/Math.h"
 
 // ____________________________________________________________________________
 SpatialJoin::SpatialJoin(
@@ -374,22 +375,6 @@ size_t SpatialJoin::getCostEstimate() {
          childRight_->getCostEstimate();
 }
 
-namespace {
-// Return `a * b`, or a quarter of the largest `uint64_t` if the product is
-// larger than that.
-//
-// NOTE 1: A product that wraps around can become arbitrarily small. The query
-// planner then prefers a `SpatialJoin` of two huge inputs (for example, all
-// geometries of OSM with all geometries of OSM) to every reasonable plan.
-//
-// NOTE 2: The limit leaves room for adding up the estimates of several
-// operations (like `toSaturatedInt` in `TransitivePathBase.cpp`).
-uint64_t multiplyWithSaturation(uint64_t a, uint64_t b) {
-  constexpr auto max = std::numeric_limits<uint64_t>::max() / 4;
-  return b != 0 && a > max / b ? max : a * b;
-}
-}  // namespace
-
 // ____________________________________________________________________________
 uint64_t SpatialJoin::getSizeEstimateBeforeLimit() {
   if (childLeft_ && childRight_) {
@@ -397,8 +382,8 @@ uint64_t SpatialJoin::getSizeEstimateBeforeLimit() {
     // result can be at most `|childLeft| * k`
     auto maxResults = getMaxResults();
     if (maxResults.has_value()) {
-      return multiplyWithSaturation(childLeft_->getSizeEstimate(),
-                                    maxResults.value());
+      return ad_utility::multiplyWithSaturation(childLeft_->getSizeEstimate(),
+                                                maxResults.value());
     }
 
     // If the rectangle of one side was known at planning time and the scans
@@ -425,8 +410,8 @@ uint64_t SpatialJoin::getSizeEstimateBeforeLimit() {
     // the size, other than the worst case `|childLeft| * |childRight|`. However
     // to improve query planning for the average case, we apply a constant
     // factor (the asymptotic behavior remains unchanged).
-    return multiplyWithSaturation(childLeft_->getSizeEstimate(),
-                                  childRight_->getSizeEstimate()) /
+    return ad_utility::multiplyWithSaturation(childLeft_->getSizeEstimate(),
+                                              childRight_->getSizeEstimate()) /
            SPATIAL_JOIN_MAX_DIST_SIZE_ESTIMATE;
   }
   return 1;  // dummy return if not both children are added
@@ -434,11 +419,12 @@ uint64_t SpatialJoin::getSizeEstimateBeforeLimit() {
 
 // ____________________________________________________________________________
 float SpatialJoin::getMultiplicity(size_t col) {
+  // Return the estimated number of distinct values in column `ind` of `child`
+  // (at least one).
   auto getDistinctness = [](std::shared_ptr<QueryExecutionTree> child,
                             ColumnIndex ind) {
-    auto size = (u_int)child->getSizeEstimate();
-    auto multiplicity = child->getMultiplicity(ind);
-    return static_cast<float>(size) / multiplicity;
+    auto size = static_cast<double>(child->getSizeEstimate());
+    return std::max(1.0, size / child->getMultiplicity(ind));
   };
 
   if (col >= getResultWidth()) {
@@ -468,10 +454,12 @@ float SpatialJoin::getMultiplicity(size_t col) {
       auto filteredColumns = copySortedByColumnIndex(getVarColMapPayloadVars());
       column = filteredColumns.at(column - widthLeft).second.columnIndex_;
     }
-    auto distinctnessChild = getDistinctness(child, column);
-    return static_cast<float>(childLeft_->getSizeEstimate() *
-                              childRight_->getSizeEstimate()) /
-           distinctnessChild;
+    // The column has as many distinct values as in `child` (see the comment in
+    // the header), so its multiplicity is the size estimate of this
+    // `SpatialJoin` divided by that number (and at least one).
+    auto size = static_cast<double>(getSizeEstimateBeforeLimit());
+    return static_cast<float>(
+        std::max(1.0, size / getDistinctness(child, column)));
   } else {
     return 1;
   }

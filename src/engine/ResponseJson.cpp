@@ -26,7 +26,9 @@ json composeIndexStats(const Index& index) {
       *qlever::version::gitShortHashWithoutLinking.wlock();
   result["version-server"] =
       *qlever::version::projectVersionWithoutLinking.wlock();
-  result["num-permutations"] = (index.hasAllPermutations() ? 6 : 2);
+  auto permutations = index.loadedPermutations();
+  result["num-permutations"] = permutations.size();
+  result["permutations"] = Permutation::toStrings(permutations);
   result["num-predicates-normal"] = index.numDistinctPredicates().normal;
   result["num-predicates-internal"] = index.numDistinctPredicates().internal;
   if (auto numSubjects = index.numDistinctSubjects()) {
