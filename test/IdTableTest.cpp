@@ -653,6 +653,51 @@ TEST(IdTable, keepOnlyRowsWrongSizeThrows) {
                ad_utility::Exception);
 }
 
+// Test that each inserted row comes right before the row at its index: at the
+// beginning, in the middle (two rows with the same index, in their order), and
+// at the end.
+TEST(IdTable, insertRows) {
+  auto table = makeIdTableFromVector({{1, 10}, {2, 20}, {3, 30}});
+  table.insertRows(makeIdTableFromVector({{5, 50}, {6, 60}, {7, 70}, {8, 80}}),
+                   std::vector<size_t>{0, 2, 2, 3});
+  EXPECT_EQ(
+      table,
+      makeIdTableFromVector(
+          {{5, 50}, {1, 10}, {2, 20}, {6, 60}, {7, 70}, {3, 30}, {8, 80}}));
+}
+
+// Test that rows can be inserted into an empty table.
+TEST(IdTable, insertRowsIntoEmptyTable) {
+  IdTable table{1, makeAllocator()};
+  table.insertRows(makeIdTableFromVector({{5}, {6}}),
+                   std::vector<size_t>{0, 0});
+  EXPECT_EQ(table, makeIdTableFromVector({{5}, {6}}));
+}
+
+// Test that inserting no rows leaves the table as it is.
+TEST(IdTable, insertNoRows) {
+  auto table = makeIdTableFromVector({{1}, {2}});
+  table.insertRows(IdTable{1, makeAllocator()}, std::vector<size_t>{});
+  EXPECT_EQ(table, makeIdTableFromVector({{1}, {2}}));
+}
+
+// Test that the indices have to be one per row, sorted and at most `size()`,
+// and that the rows need the same number of columns as the table.
+TEST(IdTable, insertRowsThrows) {
+  auto table = makeIdTableFromVector({{1}, {2}});
+  auto rows = makeIdTableFromVector({{5}, {6}});
+  EXPECT_THROW(table.insertRows(rows, std::vector<size_t>{0}),
+               ad_utility::Exception);
+  EXPECT_THROW(table.insertRows(rows, std::vector<size_t>{1, 0}),
+               ad_utility::Exception);
+  EXPECT_THROW(table.insertRows(rows, std::vector<size_t>{0, 3}),
+               ad_utility::Exception);
+  EXPECT_THROW(table.insertRows(makeIdTableFromVector({{5, 50}}),
+                                std::vector<size_t>{0}),
+               ad_utility::Exception);
+  EXPECT_EQ(table, makeIdTableFromVector({{1}, {2}}));
+}
+
 TEST(IdTable, iterating) {
   constexpr size_t NUM_ROWS = 42;
   constexpr size_t NUM_COLS = 17;

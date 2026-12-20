@@ -97,6 +97,88 @@ TEST_P(RowAdderTest, AddRows) {
   testAdder(adder, expected, expectedUndefined, 1, keepJoinColumns);
 }
 
+// Test that `addOptionalRows` adds the given left rows with UNDEF on the right,
+// also after a matching row, for an empty range, and across a `flush`.
+TEST_P(RowAdderTest, AddOptionalRows) {
+  auto [bufferSize, keepJoinColumns] = GetParam();
+  auto left = makeIdTableFromVector({{3, 4}, {7, 8}, {7, 10}, {14, 11}});
+  auto right = makeIdTableFromVector({{7, 14, 0}, {33, 5, 3}});
+  auto result = makeIdTableFromVector({});
+  size_t numColsResult = keepJoinColumns ? 4 : 3;
+  result.setNumColumns(numColsResult);
+  auto adder = ad_utility::AddCombinedRowToIdTable(
+      1, left.asStaticView<0>(), right.asStaticView<0>(), std::move(result),
+      std::make_shared<ad_utility::CancellationHandle<>>(), keepJoinColumns,
+      bufferSize);
+
+  // One matching row, then the left rows 2, 3, and 0 without a partner. With a
+  // buffer size of 1, there is a `flush` within the first range.
+  adder.addRow(1, 0);
+  adder.setOnlyLeftInputForOptionalJoin(left);
+  adder.addOptionalRows(ql::views::iota(2u, 4u));
+  adder.addOptionalRows(ql::views::iota(0u, 0u));
+  adder.addOptionalRows(ql::views::iota(0u, 1u));
+
+  auto expected = makeIdTableFromVector(
+      {{7, 8, 14, 0}, {7, 10, U, U}, {14, 11, U, U}, {3, 4, U, U}});
+  auto expectedUndefined = std::vector<size_t>{0, 0, 3, 3};
+  testAdder(adder, expected, expectedUndefined, 1, keepJoinColumns);
+}
+
+// Test that `addOptionalRows` gives the same result as `addOptionalRow` for
+// each index, also for indices that are not sorted or repeat, and for ranges
+// that go over several `flush`es and start in the middle of the buffer.
+TEST_P(RowAdderTest, AddOptionalRowsSameAsSingleRows) {
+  auto [bufferSize, keepJoinColumns] = GetParam();
+  auto left = makeIdTableFromVector({{1, 10},
+                                     {2, 20},
+                                     {3, 30},
+                                     {4, 40},
+                                     {5, 50},
+                                     {6, 60},
+                                     {7, 70},
+                                     {8, 80},
+                                     {9, 90},
+                                     {10, 100}});
+  auto right = makeIdTableFromVector({{2, 200, 2000}});
+  const std::vector<size_t> unsortedRows{9, 0, 4, 4, 7, 2, 8};
+
+  // Add the same rows, either with `addOptionalRows` or one by one. Return the
+  // result and the number of UNDEF values per column.
+  auto addRows = [&](bool asRanges) {
+    auto result = makeIdTableFromVector({});
+    result.setNumColumns(keepJoinColumns ? 4 : 3);
+    auto adder = ad_utility::AddCombinedRowToIdTable(
+        1, left.asStaticView<0>(), right.asStaticView<0>(), std::move(result),
+        std::make_shared<ad_utility::CancellationHandle<>>(), keepJoinColumns,
+        bufferSize);
+    adder.addRow(1, 0);
+    adder.setOnlyLeftInputForOptionalJoin(left);
+    if (asRanges) {
+      adder.addOptionalRows(unsortedRows);
+      adder.addOptionalRow(3);
+      adder.addOptionalRows(ql::views::iota(5u, 10u));
+    } else {
+      for (size_t row : unsortedRows) {
+        adder.addOptionalRow(row);
+      }
+      adder.addOptionalRow(3);
+      for (size_t row = 5; row < 10; ++row) {
+        adder.addOptionalRow(row);
+      }
+    }
+    auto numUndefined = adder.numUndefinedPerColumn();
+    return std::pair{std::move(adder).resultTable(), numUndefined};
+  };
+
+  // One matching row and 7 + 1 + 5 rows without a partner.
+  auto [resultFromRanges, undefinedFromRanges] = addRows(true);
+  auto [resultFromSingleRows, undefinedFromSingleRows] = addRows(false);
+  EXPECT_EQ(resultFromRanges.numRows(), 14u);
+  EXPECT_EQ(resultFromRanges, resultFromSingleRows);
+  EXPECT_EQ(undefinedFromRanges, undefinedFromSingleRows);
+}
+
 // _______________________________________________________________________________
 TEST_P(RowAdderTest, AddRowsZeroColumns) {
   auto [bufferSize, keepJoinColumns] = GetParam();
@@ -463,7 +545,9 @@ struct TestRowFilter
   std::vector<LeftRowId> firstLeftRows_;
   std::vector<TargetIndexAndRowIndices> matches_;
   std::vector<std::uintptr_t> leftTableIdentifiers_;
+  std::vector<const LocalVocab*> localVocabsOfLeftInput_;
   std::optional<IdTable> leftColumns_;
+  std::optional<IdTable> leftInput_;
 
   void beforeWritingRows(IdTable& result, LeftRowId firstLeftRow) override {
     firstLeftRows_.push_back(firstLeftRow);
@@ -476,10 +560,14 @@ struct TestRowFilter
                          ql::span<const TargetIndexAndRowIndices> matches,
                          std::uintptr_t leftTableIdentifier,
                          const IdTableView<0>& leftColumns,
-                         const LocalVocab&) override {
+                         const IdTableView<0>& leftInput,
+                         const LocalVocab* localVocabOfLeftInput,
+                         LocalVocab&) override {
     ql::ranges::copy(matches, std::back_inserter(matches_));
+    localVocabsOfLeftInput_.push_back(localVocabOfLeftInput);
     leftTableIdentifiers_.push_back(leftTableIdentifier);
     leftColumns_ = leftColumns.clone();
+    leftInput_ = leftInput.clone();
     std::vector<char> isKept(result.size() - beginIdx, 1);
     for (const auto& [targetIdx, rowIndices] : matches) {
       if (ad_utility::contains(removedLeftRows_, rowIndices[0])) {
@@ -523,8 +611,9 @@ ad_utility::AddCombinedRowToIdTable makeAdderWithThreeColumns(
 }
 
 // Test that the `OptionalJoinRowFilter` gets the pairs (not the rows from
-// `addOptionalRow`), the identifier of the left input, and the columns of the
-// left input that are part of the result (here without the join column).
+// `addOptionalRow`), the identifier of the left input, the columns of the left
+// input that are part of the result (here without the join column), and the
+// whole left input (with the join column).
 TEST(AddCombinedRowToTable, rowFilterGetsThePairs) {
   auto left = makeIdTableFromVector({{1, 10}, {2, 20}});
   auto right = makeIdTableFromVector({{1, 100}});
@@ -547,6 +636,31 @@ TEST(AddCombinedRowToTable, rowFilterGetsThePairs) {
               ElementsAre(reinterpret_cast<std::uintptr_t>(
                   memoryOf(left.getColumn(0)))));
   EXPECT_EQ(filter.leftColumns_, makeIdTableFromVector({{10}, {20}}));
+  EXPECT_EQ(filter.leftInput_, left);
+  // The left input is an `IdTable` without a local vocab.
+  EXPECT_THAT(filter.localVocabsOfLeftInput_, ElementsAre(nullptr));
+}
+
+// Test that the `OptionalJoinRowFilter` gets the local vocab of the current
+// left input, also with the last `flush` for a left input, which happens when
+// the next input is set.
+TEST(AddCombinedRowToTable, rowFilterGetsTheLocalVocabOfTheLeftInput) {
+  IdTableWithVocab left1{makeIdTableFromVector({{1, 10}})};
+  IdTableWithVocab left2{makeIdTableFromVector({{2, 20}})};
+  IdTableWithVocab right{makeIdTableFromVector({{1, 100}, {2, 200}})};
+  ad_utility::AddCombinedRowToIdTable adder{
+      1, IdTable{3, ad_utility::testing::makeAllocator()},
+      std::make_shared<ad_utility::CancellationHandle<>>(), true, 100};
+  auto& filter = setTestRowFilter(adder);
+  adder.setInput(left1, right);
+  adder.addRow(0, 0);
+  // The row with `left1` is written when the input changes.
+  adder.setInput(left2, right);
+  adder.addRow(0, 1);
+  EXPECT_EQ(std::move(adder).resultTable(),
+            makeIdTableFromVector({{1, 10, 100}, {2, 20, 200}}));
+  EXPECT_THAT(filter.localVocabsOfLeftInput_,
+              ElementsAre(&left1.localVocab_, &left2.localVocab_));
 }
 
 // Test that before the rows of a `flush` are written, the
@@ -565,6 +679,21 @@ TEST(AddCombinedRowToTable, beforeWritingRowsGetsTheFirstLeftRow) {
               ElementsAre(FieldsAre(leftInput, 1u), FieldsAre(leftInput, 0u)));
 }
 
+// Test that a `flush` in the middle of `addOptionalRows` also tells the
+// `OptionalJoinRowFilter` the first left row of each written chunk.
+TEST(AddCombinedRowToTable, addOptionalRowsGivesTheFirstLeftRowOfEachChunk) {
+  auto left = makeIdTableFromVector({{1, 10}, {2, 20}, {3, 30}});
+  auto right = makeIdTableFromVector({{1, 100}});
+  auto adder = makeAdderWithThreeColumns(left, right, 2);
+  auto& filter = setTestRowFilter(adder);
+  adder.addOptionalRows(ql::views::iota(0u, 3u));
+  adder.addRow(0, 0);
+  const auto leftInput =
+      reinterpret_cast<std::uintptr_t>(memoryOf(left.getColumn(0)));
+  EXPECT_THAT(filter.firstLeftRows_,
+              ElementsAre(FieldsAre(leftInput, 0u), FieldsAre(leftInput, 2u)));
+}
+
 // Test that the rows that the `OptionalJoinRowFilter` appends before the rows
 // of a `flush` are written come before them and are not filtered.
 TEST(AddCombinedRowToTable, rowsAppendedBeforeWritingComeFirst) {
@@ -572,7 +701,9 @@ TEST(AddCombinedRowToTable, rowsAppendedBeforeWritingComeFirst) {
   auto right = makeIdTableFromVector({{1, 100}});
   auto adder = makeAdderWithThreeColumns(left, right);
   auto& filter = setTestRowFilter(adder);
-  filter.removedLeftRows_ = {0};
+  // The explicit `std::vector<size_t>` avoids a false positive of GCC 12's
+  // `-Warray-bounds`.
+  filter.removedLeftRows_ = std::vector<size_t>{0};
   filter.rowsToAppendBeforeWriting_ = makeIdTableFromVector({{0, 5, U}});
   adder.addRow(0, 0);
   adder.addRow(1, 0);
@@ -588,7 +719,9 @@ TEST(AddCombinedRowToTable, rowFilterRemovesRows) {
   // With a small buffer, the filter gets the rows in several calls.
   for (size_t bufferSize : {1, 2, 100}) {
     auto adder = makeAdderWithThreeColumns(left, right, bufferSize);
-    setTestRowFilter(adder).removedLeftRows_ = {1};
+    // The explicit `std::vector<size_t>` avoids a false positive of GCC 12's
+    // `-Warray-bounds`.
+    setTestRowFilter(adder).removedLeftRows_ = std::vector<size_t>{1};
     adder.addRows(std::vector<size_t>{0, 1, 2}, std::vector<size_t>{0});
     EXPECT_EQ(std::move(adder).resultTable(),
               makeIdTableFromVector({{1, 10, 100}, {1, 30, 100}}))

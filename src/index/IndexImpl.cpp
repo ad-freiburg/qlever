@@ -12,6 +12,7 @@
 #include <absl/time/time.h>
 #include <sys/stat.h>
 
+#include <array>
 #include <atomic>
 #include <cstdio>
 #include <functional>
@@ -446,7 +447,7 @@ void IndexImpl::createFromFiles(
 
 // _____________________________________________________________________________
 void IndexImpl::prepareIndexBuild() {
-  if (!loadAllPermutations_ && usePatterns_) {
+  if (!buildsAllNonGraphPermutations() && usePatterns_) {
     throw std::runtime_error{
         "The patterns can only be built when all 6 permutations are created"};
   }
@@ -526,7 +527,7 @@ void IndexImpl::createFromFilesAfterPreparation(
   // permutations are built, and by SPO otherwise (see
   // `IndexBuilderDataAsFirstPermutationSorter`). The chunkwise writer needs
   // the concrete sorter, so it is cast back here.
-  if (!loadAllPermutations_) {
+  if (!buildsAllNonGraphPermutations()) {
     createInternalPsoAndPosAndSetMetadata();
     // Only two permutations, no patterns, in this case the `firstSorter` is a
     // PSO sorter, and `createPSOAndPOS` creates PSO/POS permutations.
@@ -536,7 +537,6 @@ void IndexImpl::createFromFilesAfterPreparation(
     // writer of the first pair of permutations (also below).
     createPSOAndPOS(NumColumnsIndexBuilding,
                     ChunkwiseInput{firstSorterPso, RemoveDuplicates::True});
-    configurationJson_["has-all-permutations"] = false;
   } else if (!usePatterns_) {
     createInternalPsoAndPosAndSetMetadata();
     // Without patterns, we explicitly have to pass in the next sorters to all
@@ -558,7 +558,6 @@ void IndexImpl::createFromFilesAfterPreparation(
     createThirdPermutationPair(
         NumColumnsIndexBuilding,
         ChunkwiseInput{thirdSorter, RemoveDuplicates::False});
-    configurationJson_["has-all-permutations"] = true;
   } else {
     // Load all permutations and also load the patterns. In this case the
     // `createFirstPermutationPair` function returns the next sorter, already
@@ -581,8 +580,8 @@ void IndexImpl::createFromFilesAfterPreparation(
     createThirdPermutationPair(
         NumColumnsIndexBuilding + 2,
         ChunkwiseInput{*thirdSorterPtr, RemoveDuplicates::False});
-    configurationJson_["has-all-permutations"] = true;
   }
+  setPermutationsInConfiguration(permutationsToBuild());
 
   configurationJson_[BLANK_NODE_ALLOCATION_START] =
       indexBuilderData.vocabularyMetaData_.getNextBlankNodeIndex();
@@ -605,6 +604,37 @@ void IndexImpl::addInternalStatisticsToConfiguration(
   numPredicates.internal = numPredicatesInternal;
   configurationJson_["num-triples"] = numTriples;
   configurationJson_["num-predicates"] = numPredicates;
+  writeConfiguration();
+}
+
+// _____________________________________________________________________________
+bool IndexImpl::buildsAllNonGraphPermutations() const {
+  auto permutations = permutationsToBuild();
+  if (Permutation::isSameSet(permutations,
+                             Permutation::PERMUTATIONS_WITHOUT_GRAPH)) {
+    return true;
+  }
+  if (Permutation::isSameSet(permutations, Permutation::PSO_AND_POS)) {
+    return false;
+  }
+  throw std::runtime_error{
+      "Building an index with only some of the permutations is currently only "
+      "supported for the PSO and POS permutations (or all six)"};
+}
+
+// _____________________________________________________________________________
+void IndexImpl::writePermutationsToJson(
+    nlohmann::json& json, const std::vector<Permutation::Enum>& permutations) {
+  json["permutations"] = Permutation::toStrings(permutations);
+  // Also write the key that older versions of QLever use.
+  json["has-all-permutations"] = Permutation::isSameSet(
+      permutations, Permutation::PERMUTATIONS_WITHOUT_GRAPH);
+}
+
+// _____________________________________________________________________________
+void IndexImpl::setPermutationsInConfiguration(
+    const std::vector<Permutation::Enum>& permutations) {
+  writePermutationsToJson(configurationJson_, permutations);
   writeConfiguration();
 }
 
@@ -737,11 +767,11 @@ class ConversionOutput {
                                        "Triples converted: "};
 
   // The sorter for the first permutation. Its type is erased, because its
-  // comparator depends on `loadAllPermutations()` and hence is only known at
-  // runtime.
+  // comparator depends on the subset of permutations that is built and hence
+  // is only known at runtime.
   static Sorters::SorterPtr makeFirstPermutationSorter(
       IndexImpl& index, std::string_view permutationName) {
-    if (index.loadAllPermutations()) {
+    if (index.buildsAllNonGraphPermutations()) {
       return index.makeSorterPtr<FirstPermutation>(permutationName);
     }
     return index.makeSorterPtr<SortByPSO>(permutationName);
@@ -975,6 +1005,7 @@ IndexImpl::createPermutationPairImpl(size_t numColumns,
                                      const std::string& fileName2,
                                      T&& sortedTriples,
                                      Permutation::KeyOrder permutation,
+                                     qlever::Executor executor,
                                      Callbacks&&... callbacks) {
   constexpr bool isChunkwise =
       ad_utility::isInstantiation<std::decay_t<T>, ChunkwiseInput>;
@@ -985,17 +1016,17 @@ IndexImpl::createPermutationPairImpl(size_t numColumns,
   // `chunkwisePermutationWriter::createPermutationPair`), so the sorted blocks
   // are consumed sequentially by the classical writer.
   if constexpr (isChunkwise) {
-    return createPermutationPairImpl(numColumns, fileName1, fileName2,
-                                     toSequentialInput(sortedTriples),
-                                     permutation, AD_FWD(callbacks)...);
+    return createPermutationPairImpl(
+        numColumns, fileName1, fileName2, toSequentialInput(sortedTriples),
+        permutation, std::move(executor), AD_FWD(callbacks)...);
   }
 #endif
   IndexMetaData metaData1;
-  auto writerAndCallback1 = getWriterAndCallback(
-      metaData1, numColumns, fileName1, ad_utility::globalExecutor());
+  auto writerAndCallback1 =
+      getWriterAndCallback(metaData1, numColumns, fileName1, executor);
   IndexMetaData metaData2;
   auto writerAndCallback2 = getWriterAndCallback(
-      metaData2, numColumns, fileName2, ad_utility::globalExecutor());
+      metaData2, numColumns, fileName2, std::move(executor));
 
   auto writePermutations = [&]() {
     if constexpr (isChunkwise) {
@@ -1073,7 +1104,7 @@ std::tuple<size_t, IndexMetaData, IndexMetaData> IndexImpl::createPermutations(
   auto metaData = createPermutationPairImpl(
       numColumns, getFilenameForPermutation(p1, false),
       getFilenameForPermutation(p2, false), AD_FWD(sortedTriples),
-      p1.keyOrder(), AD_FWD(callbacks)...);
+      p1.keyOrder(), ad_utility::globalExecutor(), AD_FWD(callbacks)...);
 
   auto& [numDistinctCol0, meta1, meta2] = metaData;
   meta1.calculateStatistics(numDistinctCol0);
@@ -1140,6 +1171,28 @@ size_t IndexImpl::createPermutationPair(size_t numColumns,
 }
 
 // _____________________________________________________________________________
+void IndexImpl::createPermutationWithoutTwin(size_t numColumns,
+                                             BlocksOfTriples sortedTriples,
+                                             const Permutation& permutation,
+                                             qlever::Executor executor) {
+  AD_LOG_INFO << "Creating permutation " << permutation.readableName() << " ..."
+              << std::endl;
+  auto fileName = getFilenameForPermutation(permutation, false);
+  auto twinFileName = absl::StrCat(fileName, ".twin-tmp");
+  absl::Cleanup deleteTwin = [&twinFileName]() {
+    ad_utility::deleteFile(twinFileName, false);
+  };
+  // The `sortedTriples` are already in the column order of the `permutation`.
+  auto [numDistinctCol0, metaData, twinMetaData] = createPermutationPairImpl(
+      numColumns, fileName, twinFileName, std::move(sortedTriples),
+      qlever::KeyOrder{0, 1, 2, 3}, std::move(executor));
+  metaData.calculateStatistics(numDistinctCol0);
+  AD_LOG_INFO << "Statistics for " << permutation.readableName() << ": "
+              << metaData.statistics() << std::endl;
+  writeMetaData(metaData, fileName);
+}
+
+// _____________________________________________________________________________
 void IndexImpl::createFromOnDiskIndex(const std::string& onDiskBase,
                                       bool persistUpdatesOnDisk) {
   setOnDiskBase(onDiskBase);
@@ -1182,18 +1235,11 @@ void IndexImpl::createFromOnDiskIndex(const std::string& onDiskBase,
            "can be executed."
         << std::endl;
   } else {
-    load(pso_, true);
-    load(pos_, true);
-    if (loadAllPermutations_) {
-      load(ops_);
-      load(osp_);
-      load(spo_);
-      load(sop_);
-    } else {
-      AD_LOG_INFO
-          << "Only the PSO and POS permutation were loaded, SPARQL queries "
-             "with predicate variables will therefore be very slow"
-          << std::endl;
+    // The permutations in `Permutation::INTERNAL` are loaded together with
+    // their internal permutations.
+    for (auto permutation : permutationsToLoad()) {
+      load(permutationMember(permutation),
+           ad_utility::contains(Permutation::INTERNAL, permutation));
     }
   }
 
@@ -1209,6 +1255,16 @@ void IndexImpl::createFromOnDiskIndex(const std::string& onDiskBase,
   recordLoadedPermutations(Permutation::all<false>(), loadedPermutations_);
   recordLoadedPermutations(Permutation::all<true>(),
                            loadedInternalPermutations_);
+  if (!doNotLoadPermutations_ && !hasAllPermutations()) {
+    AD_LOG_INFO << "Loaded permutations: "
+                << absl::StrJoin(loadedPermutations(), ", ",
+                                 [](std::string* out, Permutation::Enum p) {
+                                   out->append(Permutation::toString(p));
+                                 })
+                << "; queries for which none of these permutations is a "
+                   "good fit will be slow"
+                << std::endl;
+  }
 
   // We have to load the patterns first to figure out if the patterns were built
   // at all.
@@ -1253,7 +1309,7 @@ void IndexImpl::createFromOnDiskIndex(const std::string& onDiskBase,
 bool IndexImpl::mayContainGeoPoints() const {
   // Return true if the `OSP` permutation is not loaded (without it, there is
   // no cheap way to tell).
-  if (doNotLoadPermutations_ || !loadAllPermutations_) {
+  if (doNotLoadPermutations_ || !hasPermutation(Permutation::OSP)) {
     return true;
   }
 
@@ -1431,9 +1487,6 @@ bool& IndexImpl::usePatterns() { return usePatterns_; }
 bool IndexImpl::usePatterns() const { return usePatterns_; }
 
 // _____________________________________________________________________________
-bool& IndexImpl::loadAllPermutations() { return loadAllPermutations_; }
-
-// _____________________________________________________________________________
 bool& IndexImpl::addHasWordTriples() { return addHasWordTriples_; }
 
 // _____________________________________________________________________________
@@ -1463,7 +1516,8 @@ void IndexImpl::writeConfiguration() const {
   auto configuration = configurationJson_;
   configuration["git-hash"] =
       *qlever::version::gitShortHashWithoutLinking.wlock();
-  configuration["index-format-version"] = qlever::indexFormatVersion;
+  configuration["index-format-version"] =
+      qlever::indexFormatVersionForConfiguration(configuration);
   // Record the encoding of the geo points, which is the encoding of the index
   // that this process builds or has loaded (see `GeoPoint::encoding`). This
   // also adds the entry when the configuration of an index in the previous
@@ -1563,7 +1617,7 @@ std::optional<std::string> IndexImpl::checkIndexFormatVersion(
   }
   const auto& currentVersion = qlever::indexFormatVersion;
   if (*versionIt == nlohmann::json(currentVersion)) {
-    return std::nullopt;
+    return qlever::checkCriticalSettings(configuration);
   }
 
   // The version is not the current one. Parse it (without throwing) to check
@@ -1587,7 +1641,7 @@ std::optional<std::string> IndexImpl::checkIndexFormatVersion(
   qlever::IndexFormatVersion indexFormatVersion{prNumberIt->get<uint64_t>(),
                                                 date.value()};
   if (qlever::isLoadableIndexFormatVersion(indexFormatVersion)) {
-    return std::nullopt;
+    return qlever::checkCriticalSettings(configuration);
   }
   auto versionDescription = absl::StrCat(
       "(PR = ", indexFormatVersion.prNumber_,
@@ -1744,7 +1798,33 @@ void IndexImpl::applyConfiguration(const nlohmann::json& configuration) {
   };
 
   loadDataMember("git-hash", gitShortHash_);
-  loadDataMember("has-all-permutations", loadAllPermutations_, true);
+  // Read the permutations of the index from the key `permutations`. Older
+  // indexes do not have it, they only store whether they have all six
+  // permutations or only PSO and POS.
+  if (auto it = configurationJson_.find("permutations");
+      it != configurationJson_.end()) {
+    permutationsAvailableOnDisk_ =
+        ::ranges::to_vector(it->get<std::vector<std::string>>() |
+                            ql::views::transform([](const std::string& name) {
+                              return Permutation::fromString(name);
+                            }));
+  } else {
+    bool hasAllPermutations = true;
+    loadDataMember("has-all-permutations", hasAllPermutations, true);
+    permutationsAvailableOnDisk_ =
+        hasAllPermutations
+            ? ::ranges::to_vector(Permutation::PERMUTATIONS_WITHOUT_GRAPH)
+            : ::ranges::to_vector(Permutation::PSO_AND_POS);
+  }
+  AD_CORRECTNESS_CHECK(
+      Permutation::containsPsoAndPos(permutationsAvailableOnDisk_), [this]() {
+        return absl::StrCat(
+            "The configuration of the index is corrupt: every index has the "
+            "PSO and POS permutations, but its key `permutations` only "
+            "contains ",
+            absl::StrJoin(Permutation::toStrings(permutationsAvailableOnDisk_),
+                          ", "));
+      });
   loadDataMember("num-predicates", numPredicates_);
   // These might be missing if there are only two permutations.
   loadDataMember("num-subjects", numSubjects_, NumNormalAndInternal{});
@@ -1829,8 +1909,10 @@ void IndexImpl::applyConfiguration(const nlohmann::json& configuration) {
   blankNodeManager_ =
       std::make_unique<ad_utility::BlankNodeManager>(numBlankNodesTotal);
 
-  loadDataMember("encoded-iri-prefixes", encodedIriManager_,
+  auto encodedIriManager = std::make_shared<EncodedIriManager>();
+  loadDataMember("encoded-iri-prefixes", *encodedIriManager,
                  EncodedIriManager{});
+  encodedIriManager_ = std::move(encodedIriManager);
   loadDataMember("graphNameManager", graphNameManager_,
                  GraphNameManager(std::string(QLEVER_NEW_GRAPH_PREFIX), 1));
 }
@@ -1980,13 +2062,14 @@ void IndexImpl::readIndexBuilderSettings() {
 
     if (lang != LOCALE_DEFAULT_LANG || country != LOCALE_DEFAULT_COUNTRY) {
       AD_LOG_WARN
-          << "You are using Locale settings that differ from the default "
-             "language or country.\n\t"
-          << "This should work but is untested by the QLever team. If "
-             "you are running into unexpected problems,\n\t"
-          << "Please make sure to also report your used locale when "
-             "filing a bug report. Also note that changing the\n\t"
-          << "locale requires to completely rebuild the index\n";
+          << "You are using a locale other than the default "
+          << LOCALE_DEFAULT_LANG << "_" << LOCALE_DEFAULT_COUNTRY
+          << ". Other locales are not tested by the QLever team.\n\t"
+          << "In particular, prefix filters (`STRSTARTS` or `REGEX` with "
+             "`^`) may miss matching values for some of them.\n\t"
+          << "When you report a bug, please mention the locale. Note that "
+             "changing the locale requires a complete rebuild of the index."
+          << std::endl;
     }
     vocab_.setLocale(lang, country, ignorePunctuation);
     textVocab_.setLocale(lang, country, ignorePunctuation);
@@ -2175,6 +2258,13 @@ bool IndexImpl::hasPermutation(Permutation::Enum permutation) const {
 }
 
 // ____________________________________________________________________________
+bool IndexImpl::hasAllPermutations() const {
+  return ql::ranges::all_of(Permutation::ALL, [this](auto permutation) {
+    return hasPermutation(permutation);
+  });
+}
+
+// ____________________________________________________________________________
 const Permutation* IndexImpl::firstLoadedPermutation(
     const PermutationList& permutations) const {
   for (auto permutation : permutations) {
@@ -2183,6 +2273,15 @@ const Permutation* IndexImpl::firstLoadedPermutation(
     }
   }
   return nullptr;
+}
+
+// _____________________________________________________________________________
+size_t IndexImpl::numDistinctFirstColumnsOfLoadedPermutations() const {
+  std::array<bool, 3> isFirstColumn{};
+  for (auto permutation : loadedPermutations()) {
+    isFirstColumn.at(Permutation::toKeyOrder(permutation).keys()[0]) = true;
+  }
+  return static_cast<size_t>(ql::ranges::count(isFirstColumn, true));
 }
 
 // ____________________________________________________________________________
@@ -2201,23 +2300,53 @@ const Permutation& IndexImpl::getFirstLoadedPermutation(
   return *result;
 }
 
+// _____________________________________________________________________________
+std::vector<Permutation::Enum> IndexImpl::permutationsToBuild() const {
+  auto result = permutationsToBuildOrLoad_.value_or(
+      ::ranges::to_vector(Permutation::PERMUTATIONS_WITHOUT_GRAPH));
+  AD_CORRECTNESS_CHECK(Permutation::containsPsoAndPos(result));
+  return result;
+}
+
+// _____________________________________________________________________________
+std::vector<Permutation::Enum> IndexImpl::permutationsToLoad() const {
+  const auto& toLoad =
+      permutationsToBuildOrLoad_.value_or(permutationsAvailableOnDisk_);
+  AD_CORRECTNESS_CHECK(Permutation::containsPsoAndPos(toLoad));
+  for (auto permutation : toLoad) {
+    if (!ad_utility::contains(permutationsAvailableOnDisk_, permutation)) {
+      throw std::runtime_error{absl::StrCat(
+          "The permutation ", Permutation::toString(permutation),
+          " was requested to be loaded, but the index only has the "
+          "permutations ",
+          absl::StrJoin(Permutation::toStrings(permutationsAvailableOnDisk_),
+                        ", "))};
+    }
+  }
+  // Normalize to the order of `Permutation::ALL` and remove duplicates, as
+  // documented for `loadedPermutations_`. The `toLoad` can be in any order
+  // (e.g. the order of the `permutations` key of the configuration).
+  return ::ranges::to_vector(Permutation::ALL |
+                             ql::views::filter([&toLoad](auto permutation) {
+                               return ad_utility::contains(toLoad, permutation);
+                             }));
+}
+
 // __________________________________________________________________________
-Index::NumNormalAndInternal IndexImpl::numDistinctSubjects() const {
-  AD_CONTRACT_CHECK(
-      hasAllPermutations(),
-      "Can only get # distinct subjects if all 6 permutations "
-      "have been registered on sever start (and index build time) "
-      "with the -a option.");
+std::optional<Index::NumNormalAndInternal> IndexImpl::numDistinctSubjects()
+    const {
+  if (firstLoadedPermutation({Permutation::SPO, Permutation::SOP}) == nullptr) {
+    return std::nullopt;
+  }
   return numSubjects_;
 }
 
 // __________________________________________________________________________
-Index::NumNormalAndInternal IndexImpl::numDistinctObjects() const {
-  AD_CONTRACT_CHECK(
-      hasAllPermutations(),
-      "Can only get # distinct objects if all 6 permutations "
-      "have been registered on sever start (and index build time) "
-      "with the -a option.");
+std::optional<Index::NumNormalAndInternal> IndexImpl::numDistinctObjects()
+    const {
+  if (firstLoadedPermutation({Permutation::OSP, Permutation::OPS}) == nullptr) {
+    return std::nullopt;
+  }
   return numObjects_;
 }
 
@@ -2232,10 +2361,10 @@ Index::NumNormalAndInternal IndexImpl::numDistinctCol0(
   switch (permutation) {
     case Permutation::SOP:
     case Permutation::SPO:
-      return numDistinctSubjects();
+      return numDistinctSubjects().value();
     case Permutation::OPS:
     case Permutation::OSP:
-      return numDistinctObjects();
+      return numDistinctObjects().value();
     case Permutation::POS:
     case Permutation::PSO:
       return numDistinctPredicates();
@@ -2280,21 +2409,18 @@ std::vector<float> IndexImpl::getMultiplicities(
 std::vector<float> IndexImpl::getMultiplicities(
     const Permutation& permutation) const {
   auto numTriples = static_cast<float>(this->numTriples().normal);
-  // The number of distinct subjects (objects) is only known if a permutation
-  // that starts with the subject (object) is loaded. Otherwise, we
+  // If the number of distinct subjects (objects) is not known, we
   // (optimistically) assume that they are all distinct.
-  auto multiplicity = [this, numTriples](const PermutationList& perms,
-                                         auto getNumDistinct) {
-    if (firstLoadedPermutation(perms) == nullptr) {
-      return 1.0f;
-    }
-    return numTriples / std::invoke(getNumDistinct, this).normal;
-  };
-  std::array multiplicities{multiplicity({Permutation::SPO, Permutation::SOP},
-                                         &IndexImpl::numDistinctSubjects),
-                            numTriples / numDistinctPredicates().normal,
-                            multiplicity({Permutation::OSP, Permutation::OPS},
-                                         &IndexImpl::numDistinctObjects)};
+  auto multiplicity =
+      [numTriples](const std::optional<NumNormalAndInternal>& numDistinct) {
+        return numDistinct.has_value()
+                   ? numTriples / static_cast<float>(numDistinct->normal)
+                   : 1.0f;
+      };
+  std::array multiplicities{
+      multiplicity(numDistinctSubjects()),
+      numTriples / static_cast<float>(numDistinctPredicates().normal),
+      multiplicity(numDistinctObjects())};
   auto permuted = permutation.keyOrder().permuteTriple(multiplicities);
   return {permuted.begin(), permuted.end()};
 }
@@ -2325,7 +2451,7 @@ void IndexImpl::createPSOAndPOSImpl(size_t numColumns, Input sortedTriples,
   };
   std::atomic<uint64_t> nextAvailableIndex = 1;
   auto newGraphPrefixIdx = [this]() {
-    auto prefix = encodedIriManager_.getIndexOfPrefix(QLEVER_NEW_GRAPH_PREFIX);
+    auto prefix = encodedIriManager_->getIndexOfPrefix(QLEVER_NEW_GRAPH_PREFIX);
     AD_CORRECTNESS_CHECK(prefix.has_value());
     return std::move(prefix).value();
   }();
@@ -2433,7 +2559,6 @@ void IndexImpl::createOSPAndOPS(size_t numColumns, Input sortedTriples,
                             pushToNextSorter(nextSorter)...);
   configurationJson_["num-objects"] =
       NumNormalAndInternal::fromNormal(numObjects);
-  configurationJson_["has-all-permutations"] = true;
   writeConfiguration();
 }
 
@@ -2476,8 +2601,8 @@ ad_utility::BlankNodeManager* IndexImpl::getBlankNodeManager() const {
 void IndexImpl::setPrefixesForEncodedValues(
     std::vector<std::string> prefixesWithoutAngleBrackets,
     std::vector<encodedIri::Pattern> patterns) {
-  encodedIriManager_ = EncodedIriManager{
-      std::move(prefixesWithoutAngleBrackets), std::move(patterns)};
+  encodedIriManager_ = std::make_shared<const EncodedIriManager>(
+      std::move(prefixesWithoutAngleBrackets), std::move(patterns));
 }
 
 // _____________________________________________________________________________
@@ -2639,21 +2764,37 @@ nlohmann::json IndexImpl::recomputeStatistics(
                                    numTriplesInternal += table.numRows();
                                  }));
 
-  if (hasAllPermutations()) {
-    tasks.push_back(getCounterTask(numSubjects, *spo_, ad_utility::noop));
-    tasks.push_back(getCounterTask(numObjects, *osp_, ad_utility::noop));
-  }
+  // The distinct subjects (objects) can be counted on any loaded permutation
+  // that starts with the subject (object). Add a task that counts into
+  // `counter` on the first loaded of the `permutations`, if there is one, and
+  // return that permutation (or `nullptr`).
+  auto addCounterTaskIfLoaded =
+      [this, &tasks, &getCounterTask](
+          size_t& counter,
+          const PermutationList& permutations) -> const Permutation* {
+    const Permutation* permutation = firstLoadedPermutation(permutations);
+    if (permutation) {
+      tasks.push_back(getCounterTask(counter, *permutation, ad_utility::noop));
+    }
+    return permutation;
+  };
+  const Permutation* subjectPermutation =
+      addCounterTaskIfLoaded(numSubjects, {Permutation::SPO, Permutation::SOP});
+  const Permutation* objectPermutation =
+      addCounterTaskIfLoaded(numObjects, {Permutation::OSP, Permutation::OPS});
   ad_utility::runTasksInParallel(std::move(tasks));
   auto configuration = configurationJson_;
   configuration["num-triples"] =
       NumNormalAndInternal{numTriples, numTriplesInternal};
   configuration["num-predicates"] =
       NumNormalAndInternal{numPredicates, numPredicatesInternal};
-  if (hasAllPermutations()) {
-    // These are unused.
-    AD_CORRECTNESS_CHECK(numSubjects_.internal == 0);
-    AD_CORRECTNESS_CHECK(numObjects_.internal == 0);
+  // These are unused.
+  AD_CORRECTNESS_CHECK(numSubjects_.internal == 0);
+  AD_CORRECTNESS_CHECK(numObjects_.internal == 0);
+  if (subjectPermutation) {
     configuration["num-subjects"] = NumNormalAndInternal{numSubjects, 0};
+  }
+  if (objectPermutation) {
     configuration["num-objects"] = NumNormalAndInternal{numObjects, 0};
   }
   // Note: We don't update the key represented by `BLANK_NODE_ALLOCATION_START`,
