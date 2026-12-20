@@ -106,10 +106,16 @@ class ParsedIri {
   // RFC 3986, section 5.2.2 in its strict form. The result always has a
   // scheme. Throw an `ad_utility::Exception` if this IRI reference has no
   // scheme, so check `hasScheme()` first.
+  //
+  // NOTE: This also removes the dot segments of an absolute `iriReference`,
+  // which SPARQL and Turtle keep (see `Iri::fromIrirefConsiderBase`).
   ParsedIri resolveIri(std::string_view iriReference) const;
 
   // Serialize a string representation of this IRI with `<>`.
   std::string toIriString() const;
+
+  // Return the IRI reference without angle brackets.
+  const std::string& iriWithoutAngleBrackets() const { return iri_; }
 
  private:
   std::string iri_;
