@@ -495,8 +495,13 @@ inline bool areTypesCompatible(Datatype typeA, Datatype typeB) {
 //    every local vocab entry that is in neither vocabulary, see the detailed
 //    note in `index/LocalVocabEntry.h`.
 // So with a secondary vocabulary present, all kinds of semantic comparisons
-// (`FILTER`, `ORDER BY`, the range filters above, and the prefilters in
-// `PrefilterExpressionIndex.cpp`) silently yield wrong results.
+// (`FILTER`, `ORDER BY`, and the range filters above) silently yield wrong
+// results. The prefilters in `PrefilterExpressionIndex.cpp` keep all blocks
+// that contain words of a secondary vocabulary, so they never wrongly prune
+// such a block. They are still affected when the value that they compare with
+// is itself a word of a secondary vocabulary, because they then judge the
+// blocks of the main vocabulary by the internal order (for example, `> <b>`
+// with `<b>` from a secondary vocabulary prunes all those blocks).
 //
 // This is a known limitation for now: apart from unit tests, a secondary
 // vocabulary is only created when a blob of `NamedCachedQueryBlobManager` that
