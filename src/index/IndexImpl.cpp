@@ -1455,6 +1455,9 @@ void IndexImpl::setKbName(const std::string& name) {
 
 // ____________________________________________________________________________
 void IndexImpl::setOnDiskBase(const std::string& onDiskBase) {
+  // If the vocabulary is already open, its files have moved with the index
+  // (see `Qlever::moveRebuiltIndexIntoPlace`).
+  vocab_.relocateGeometryStore(onDiskBase_, onDiskBase);
   onDiskBase_ = onDiskBase;
 }
 

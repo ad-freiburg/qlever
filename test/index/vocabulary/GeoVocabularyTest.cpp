@@ -376,6 +376,39 @@ TEST(GeoVocabularyTest, ReadVersion5) {
   }
 }
 
+// Test that `relocateGeometryStore` moves the prefix of the files of the
+// geometry store with the files of the vocabulary, and only if the old prefix
+// matches.
+TEST(GeoVocabularyTest, RelocateGeometryStore) {
+  const std::string filename = absl::StrCat(gtestCurrentTestName(), ".dat");
+  auto cleanup = vocabulary_test::makeVocabFileCleanup<AnyGeoVocab>(filename);
+  {
+    AnyGeoVocab writerVocab;
+    writerVocab.setBuildGeometryStore(true);
+    auto ww = writerVocab.makeDiskWriterPtr(filename);
+    (*ww)(
+        "\"POLYGON((0 0, 2 0, 2 2, 0 2, 0 0))\""
+        "^^<http://www.opengis.net/ont/geosparql#wktLiteral>",
+        true);
+    ww->finish();
+  }
+  AnyGeoVocab geoVocab;
+  geoVocab.setBuildGeometryStore(true);
+  geoVocab.open(filename);
+  auto prefix = AnyGeoVocab::getGeometryStorePrefix(filename);
+  ASSERT_EQ(geoVocab.getGeometryStorePrefix(), prefix);
+
+  // Another prefix than that of the files changes nothing.
+  geoVocab.relocateGeometryStore("other", "new");
+  EXPECT_EQ(geoVocab.getGeometryStorePrefix(), prefix);
+
+  // The matching part of the prefix is replaced.
+  geoVocab.relocateGeometryStore(filename, "dir/Moved.dat");
+  EXPECT_EQ(geoVocab.getGeometryStorePrefix(),
+            AnyGeoVocab::getGeometryStorePrefix("dir/Moved.dat"));
+  geoVocab.close();
+}
+
 // _____________________________________________________________________________
 TEST(GeoVocabularyTest, WordWriterDestructor) {
   const std::string lit =

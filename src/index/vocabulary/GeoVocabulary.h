@@ -244,6 +244,25 @@ class GeoVocabulary {
     return geometryStorePrefix_;
   }
 
+  // Update the prefix of the files of the `sj::GeometryStore` (if there is
+  // one) after the files of the vocabulary were moved such that the prefix
+  // `oldFilenamePrefix` of their names became `newFilenamePrefix` (for
+  // example, when a rebuilt index is moved from its temporary directory into
+  // its final place).
+  //
+  // NOTE: The other files stay open across the move, but the store is opened
+  // by its filenames for each spatial join.
+  void relocateGeometryStore(std::string_view oldFilenamePrefix,
+                             std::string_view newFilenamePrefix) {
+    if (geometryStorePrefix_.has_value() &&
+        ql::starts_with(geometryStorePrefix_.value(), oldFilenamePrefix)) {
+      geometryStorePrefix_ =
+          absl::StrCat(newFilenamePrefix,
+                       std::string_view{geometryStorePrefix_.value()}.substr(
+                           oldFilenamePrefix.size()));
+    }
+  }
+
   // Set the grid. Must be called before `open` (when loading a vocabulary
   // that was built with this grid) or before `makeDiskWriterPtr` (when
   // building one). Changing the grid of an opened vocabulary would change the

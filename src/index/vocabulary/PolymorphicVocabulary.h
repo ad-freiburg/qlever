@@ -122,6 +122,22 @@ class PolymorphicVocabulary {
         });
   }
 
+  // Forward `relocateGeometryStore` to the currently active vocabulary if it
+  // is a `SplitVocabulary` (see `GeoVocabulary::relocateGeometryStore`);
+  // no-op otherwise.
+  void relocateGeometryStore(std::string_view oldFilenamePrefix,
+                             std::string_view newFilenamePrefix) {
+    ad_utility::visitIf(
+        vocab_,
+        [&](OnDiskCompressedGeoSplit& vocab) {
+          vocab.relocateGeometryStore(oldFilenamePrefix, newFilenamePrefix);
+        },
+        [](const auto& vocab) {
+          static_assert(
+              NeverProvidesGeometryInfo<std::decay_t<decltype(vocab)>>);
+        });
+  }
+
   // The geo cell grid of an underlying `GeoVocabulary`, or `std::nullopt` if
   // the active vocabulary is not a `SplitVocabulary` holding one with a grid.
   std::optional<ad_utility::GeoCellGrid> getGeoCellGrid() const {

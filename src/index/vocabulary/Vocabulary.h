@@ -297,6 +297,17 @@ class Vocabulary {
     }
   }
 
+  // Update the path of the `sj::GeometryStore` of the geo vocabulary (if
+  // there is one) after the files of the vocabulary were moved, see
+  // `GeoVocabulary::relocateGeometryStore`.
+  void relocateGeometryStore(std::string_view oldFilenamePrefix,
+                             std::string_view newFilenamePrefix) {
+    if constexpr (MaybeProvidesGeometryInfo<UnderlyingVocabulary>) {
+      vocabulary_.getUnderlyingVocabulary().relocateGeometryStore(
+          oldFilenamePrefix, newFilenamePrefix);
+    }
+  }
+
   // The geo cell grid of the geo vocabulary, or `std::nullopt` if there is
   // none.
   std::optional<ad_utility::GeoCellGrid> getGeoCellGrid() const {
