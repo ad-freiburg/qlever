@@ -190,9 +190,10 @@ class Iri : public BasicIri<true> {
   static Iri fromPrefixAndSuffix(const Iri& prefix, std::string_view suffix);
 
   // Create a new `Iri` object, considering the base IRI, following the
-  // specification of RFC 3986 and RFC 3987 (see `ParsedIri::resolveIri`). For
-  // absolute IRIs with a scheme (like `<http://...>`), this is the same as
-  // `fromIriref`, except that dot segments (like `/../`) are removed.
+  // specification of RFC 3986 and RFC 3987 (see `ParsedIri::resolveIri`). An
+  // absolute IRI with a scheme (like `<http://ex/a/../b>`) is not resolved
+  // (as specified by SPARQL and Turtle), so the result is the same as for
+  // `fromIriref`, including the dot segments.
   static Iri fromIrirefConsiderBase(std::string_view iriStringWithBrackets,
                                     const qlever::util::ParsedIri& baseUri);
 
