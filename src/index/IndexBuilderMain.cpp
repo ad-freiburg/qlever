@@ -223,6 +223,8 @@ int main(int argc, char** argv) {
   std::vector<string> defaultGraphs;
   std::vector<bool> parseParallel;
   std::string materializedViewsJson;
+  // The file with the content of `config.settingsJson_`.
+  std::string settingsFile;
   // NOTE: Not parsed into `config.indexRowsPerBlock_` directly, because
   // `boost::program_options` cannot parse a `std::optional<size_t>` (see the
   // `validate` functions in `util/ProgramOptionsHelpers.h`). `NonNegative` also
@@ -293,7 +295,7 @@ int main(int argc, char** argv) {
       R"(and "bm25" for bm25. The default is "explicit".)");
 
   // Options for the knowledge graph index.
-  add("settings-file,s", po::value(&config.settingsFile_),
+  add("settings-file,s", po::value(&settingsFile),
       "A JSON file, where various settings can be specified (see the QLever "
       "documentation).");
   add("no-patterns", po::bool_switch(&config.noPatterns_),
@@ -301,7 +303,7 @@ int main(int argc, char** argv) {
   add("only-pso-and-pos-permutations,o",
       po::bool_switch(&config.onlyPsoAndPos_),
       "Only build the PSO and POS permutations. This is faster, but then "
-      "queries with predicate variables are not supported");
+      "queries with predicate variables are very slow");
   add("add-has-word-triples", po::bool_switch(&config.addHasWordTriples_),
       "Add `ql:has-word` triples for each word in each literal. This enables "
       "keyword search in literals via `?literal ql:has-word \"word\"`.");
@@ -335,6 +337,18 @@ int main(int argc, char** argv) {
       "you need to be compatible with software that decodes the IDs of an "
       "index. With it, a spatial prefilter on points can only restrict the "
       "latitude.");
+
+  add("build-geometry-store",
+      po::value(&config.buildGeometryStore_)
+          ->default_value(config.buildGeometryStore_,
+                          config.buildGeometryStore_ ? "true" : "false")
+          ->implicit_value(true, "true"),
+      "Whether to parse the WKT literals into a persistent geometry store "
+      "during the index build (`true` or `false`, `true` if no value is "
+      "given), such that spatial joins "
+      "with `libspatialjoin` do not have to parse them again. Only has an "
+      "effect with a vocabulary type that splits off the geometries "
+      "(`on-disk-compressed-geo-split`).");
 
   add("encode-as-id",
       po::value(&config.prefixesForIdEncodedIris_)->composing()->multitoken(),
@@ -457,6 +471,18 @@ int main(int argc, char** argv) {
                                                defaultGraphs, parseParallel);
     config.writeMaterializedViews_ =
         parseMaterializedViewsJson(materializedViewsJson);
+    // Read the settings file, whatever its name (`ad_utility::fileToJson`
+    // rejects every filename that does not end with `.json`).
+    if (!settingsFile.empty()) {
+      try {
+        config.settingsJson_ =
+            nlohmann::json::parse(ad_utility::makeIfstream(settingsFile));
+      } catch (const nlohmann::json::exception& e) {
+        throw std::runtime_error{
+            absl::StrCat("The settings file `", settingsFile,
+                         "` could not be parsed as JSON: ", e.what())};
+      }
+    }
     if (indexRowsPerBlock.has_value()) {
       config.indexRowsPerBlock_ = indexRowsPerBlock.value();
     }

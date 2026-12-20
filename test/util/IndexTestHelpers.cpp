@@ -160,12 +160,12 @@ void checkConsistencyBetweenPatternPredicateAndAdditionalColumn(
   };
 
   auto predicates = index.getImpl().PSO().getDistinctCol0IdsAndCounts(
-      cancellationDummy, locatedTriplesSnapshot, {});
+      cancellationDummy, locatedTriplesSnapshot, multiThreadExecutor(), {});
   for (const auto& predicate : predicates.getColumn(0)) {
     checkConsistencyForPredicate(predicate);
   }
   auto objects = index.getImpl().OSP().getDistinctCol0IdsAndCounts(
-      cancellationDummy, locatedTriplesSnapshot, {});
+      cancellationDummy, locatedTriplesSnapshot, multiThreadExecutor(), {});
   for (const auto& object : objects.getColumn(0)) {
     checkConsistencyForObject(object);
   }
@@ -251,18 +251,13 @@ Index makeTestIndex(const std::string& indexBasename, TestIndexConfig c) {
     f << c.turtleInput.value();
     f.close();
   }
-  {
-    std::fstream settingsFile(inputFilename + ".settings.json",
-                              std::ios_base::out);
-    nlohmann::json settingsJson;
-    if (!c.createTextIndex) {
-      settingsJson["prefixes-external"] = std::vector<std::string>{""};
-      settingsJson["languages-internal"] = std::vector<std::string>{""};
-    }
-    for (const auto& [key, value] : c.additionalSettings) {
-      settingsJson[key] = nlohmann::json::parse(value);
-    }
-    settingsFile << settingsJson.dump();
+  nlohmann::json settingsJson = nlohmann::json::object();
+  if (!c.createTextIndex) {
+    settingsJson["prefixes-external"] = std::vector<std::string>{""};
+    settingsJson["languages-internal"] = std::vector<std::string>{""};
+  }
+  for (const auto& [key, value] : c.additionalSettings) {
+    settingsJson[key] = nlohmann::json::parse(value);
   }
   {
     Index index = makeIndexWithTestSettings(c.parserBufferSize);
@@ -273,8 +268,8 @@ Index makeTestIndex(const std::string& indexBasename, TestIndexConfig c) {
     index.rowsPerBlock() = c.rowsPerBlock;
     index.setOnDiskBase(indexBasename);
     index.usePatterns() = c.usePatterns;
-    index.setSettingsFile(inputFilename + ".settings.json");
-    index.loadAllPermutations() = c.loadAllPermutations;
+    index.setSettingsJson(std::move(settingsJson));
+    index.permutationsToBuildOrLoad() = c.permutationsToBuildOrLoad();
     index.addHasWordTriples() = c.addHasWordTriples;
     index.getImpl().setHasWordNormalization(c.hasWordNormalization);
     index.getImpl().setHasWordRestrictPredicates(c.hasWordRestrictPredicates);
@@ -286,6 +281,7 @@ Index makeTestIndex(const std::string& indexBasename, TestIndexConfig c) {
     }
     index.getImpl().setVocabularyTypeForIndexBuilding(vocabularyType);
     index.getImpl().setGeoPointEncodingForIndexBuilding(c.geoPointEncoding);
+    index.getImpl().setBuildGeometryStoreForIndexBuilding(c.buildGeometryStore);
     if (c.encodedPrefixesWithoutAngleBrackets.has_value() ||
         !c.encodedIriPatterns.empty()) {
       index.getImpl().setPrefixesForEncodedValues(
@@ -349,21 +345,21 @@ Index makeTestIndex(const std::string& indexBasename, TestIndexConfig c) {
 #endif
     }
   }
-  if (!c.usePatterns || !c.loadAllPermutations) {
-    // If we have no patterns, or only two permutations, then check the graceful
-    // fallback even if the options were not explicitly specified during the
-    // loading of the server.
+  auto permutations = c.permutationsToBuildOrLoad();
+  if (!c.usePatterns || permutations.has_value()) {
+    // If we have no patterns, or only some permutations, then check the
+    // graceful fallback even if the options were not explicitly specified
+    // during the loading of the server.
     Index index{ad_utility::makeUnlimitedAllocator<Id>()};
     index.usePatterns() = true;
-    index.loadAllPermutations() = true;
     EXPECT_NO_THROW(index.createFromOnDiskIndex(indexBasename, false));
-    EXPECT_EQ(index.loadAllPermutations(), c.loadAllPermutations);
+    EXPECT_EQ(index.hasAllPermutations(), !permutations.has_value());
     EXPECT_EQ(index.usePatterns(), c.usePatterns);
   }
 
   Index index{ad_utility::makeUnlimitedAllocator<Id>()};
   index.usePatterns() = c.usePatterns;
-  index.loadAllPermutations() = c.loadAllPermutations;
+  index.permutationsToBuildOrLoad() = permutations;
   index.createFromOnDiskIndex(indexBasename, false);
   if (c.createTextIndex) {
     index.addTextFromOnDiskIndex();
@@ -374,7 +370,7 @@ Index makeTestIndex(const std::string& indexBasename, TestIndexConfig c) {
         std::make_shared<SecondaryVocabulary>(c.secondaryVocabWords.value()));
   }
 
-  if (c.usePatterns && c.loadAllPermutations) {
+  if (c.usePatterns && index.hasAllPermutations()) {
     checkConsistencyBetweenPatternPredicateAndAdditionalColumn(index);
   }
   return index;

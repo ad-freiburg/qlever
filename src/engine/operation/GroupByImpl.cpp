@@ -951,7 +951,12 @@ std::optional<IdTable> GroupByImpl::computeGroupByForSingleIndexScan() const {
     }
     auto permutation =
         getPermutationForThreeVariableTriple(*_subtree, var, var);
-    AD_CONTRACT_CHECK(permutation.has_value());
+    // If no permutation that starts with the counted variable is loaded (e.g.
+    // `COUNT(DISTINCT ?s)` with only PSO and POS), compute the result
+    // regularly.
+    if (!permutation.has_value()) {
+      return std::nullopt;
+    }
     return idTableFromInt(
         getIndex()
             .getImpl()
@@ -1025,7 +1030,7 @@ std::optional<IdTable> GroupByImpl::computeGroupByObjectWithCount() const {
   const auto& permutation = indexScan->permutation();
   auto result = permutation.getDistinctCol1IdsAndCounts(
       col0Id.value(), cancellationHandle(), indexScan->locatedTriplesState(),
-      indexScan->getLimitOffset());
+      executor(), indexScan->getLimitOffset());
 
   indexScan->updateRuntimeInformationWhenOptimizedOut({});
 
@@ -1085,7 +1090,7 @@ std::optional<IdTable> GroupByImpl::computeGroupByForFullIndexScan() const {
   // NOTE: Use the `LocatedTriplesState` of the `IndexScan` (see
   // `computeGroupByForSingleIndexScan` for details).
   auto table = permutation.value().getDistinctCol0IdsAndCounts(
-      cancellationHandle(), operation->locatedTriplesState(),
+      cancellationHandle(), operation->locatedTriplesState(), executor(),
       operation->getLimitOffset());
   if (numCounts == 0) {
     table.setColumnSubset(std::array{ColumnIndex{0}});
@@ -1126,12 +1131,22 @@ GroupByImpl::getPermutationForThreeVariableTriple(
   // correctly or we can't use it.
 
   if (indexScan->permutation().permutationType() == Permutation::Type::NORMAL) {
+    // Return the first of the `permutations` that is loaded, if any.
+    auto firstLoaded = [this](const IndexImpl::PermutationList& permutations)
+        -> boost::optional<const Permutation&> {
+      const auto* permutation =
+          getIndex().getImpl().firstLoadedPermutation(permutations);
+      if (permutation == nullptr) {
+        return boost::none;
+      }
+      return *permutation;
+    };
     if (variableByWhichToSort == indexScan->subject()) {
-      return getIndex().getImpl().getPermutation(Permutation::SPO);
+      return firstLoaded({Permutation::SPO, Permutation::SOP});
     } else if (variableByWhichToSort == indexScan->predicate()) {
-      return getIndex().getImpl().getPermutation(Permutation::POS);
+      return firstLoaded({Permutation::POS, Permutation::PSO});
     } else if (variableByWhichToSort == indexScan->object()) {
-      return getIndex().getImpl().getPermutation(Permutation::OSP);
+      return firstLoaded({Permutation::OSP, Permutation::OPS});
     }
   } else if (indexScan->permutation().permutationType() ==
                  Permutation::Type::MATERIALIZED_VIEW &&
@@ -1145,6 +1160,10 @@ GroupByImpl::getPermutationForThreeVariableTriple(
 std::optional<GroupByImpl::OptimizedGroupByData>
 GroupByImpl::checkIfJoinWithFullScan(const Join& join) const {
   if (_groupByVariables.size() != 1) {
+    return std::nullopt;
+  }
+  // The optimization is only valid for a join on a single column.
+  if (join.getJoinColumns().size() != 1) {
     return std::nullopt;
   }
   const Variable& groupByVariable = _groupByVariables.front();
@@ -1833,6 +1852,14 @@ void GroupByImpl::evaluateAlias(
         allocator, info, substitutions);
   }
 }
+
+// Explicit instantiation for `LazyGroupBy`, which doesn't see the definition.
+template void GroupByImpl::evaluateAlias<0>(
+    HashMapAliasInformation& alias, IdTable* result,
+    sparqlExpression::EvaluationContext& evaluationContext,
+    const HashMapAggregationData<0>& aggregationData,
+    const LocalVocabContext& context, LocalVocab* localVocab,
+    const Allocator& allocator);
 
 // _____________________________________________________________________________
 sparqlExpression::ExpressionResult

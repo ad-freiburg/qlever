@@ -29,6 +29,16 @@ class ExecuteUpdate {
       ad_utility::timer::TimeTracer& tracer =
           ad_utility::timer::DEFAULT_TIME_TRACER);
 
+  // After the operation the vector is sorted and contains no duplicate
+  // elements.
+  static void sortAndRemoveDuplicates(std::vector<IdTriple<>>& container);
+
+  // For two sorted vectors `A` and `B` return a new vector
+  // that contains the element of `A\B`.
+  // Precondition: the inputs must be sorted.
+  static std::vector<IdTriple<>> setMinus(const std::vector<IdTriple<>>& a,
+                                          const std::vector<IdTriple<>>& b);
+
  private:
   // Resolve all `TripleComponent`s and `Graph`s in a vector of
   // `SparqlTripleSimpleWithGraph` into `Variable`s or `Id`s.
@@ -56,6 +66,13 @@ class ExecuteUpdate {
       uint64_t rowIdx);
   FRIEND_TEST(ExecuteUpdate, computeAndAddQuadsForResultRow);
 
+  // Remove the triples that are not valid RDF because their subject is a
+  // literal or their predicate or graph is not an IRI (SPARQL 1.1 Update §3.1.3
+  // and §4.2.3). Only applied to the triples to insert, see the call in
+  // `computeGraphUpdateQuads`.
+  static void removeInvalidRdfTriples(const IndexImpl& index,
+                                      std::vector<IdTriple<>>& triples);
+
   struct IdTriplesAndLocalVocab {
     std::vector<IdTriple<>> idTriples_;
     LocalVocab localVocab_;
@@ -72,18 +89,6 @@ class ExecuteUpdate {
                           ad_utility::timer::TimeTracer& tracer =
                               ad_utility::timer::DEFAULT_TIME_TRACER);
   FRIEND_TEST(ExecuteUpdate, computeGraphUpdateQuads);
-
-  // After the operation the vector is sorted and contains no duplicate
-  // elements.
-  static void sortAndRemoveDuplicates(std::vector<IdTriple<>>& container);
-  FRIEND_TEST(ExecuteUpdate, sortAndRemoveDuplicates);
-
-  // For two sorted vectors `A` and `B` return a new vector
-  // that contains the element of `A\B`.
-  // Precondition: the inputs must be sorted.
-  static std::vector<IdTriple<>> setMinus(const std::vector<IdTriple<>>& a,
-                                          const std::vector<IdTriple<>>& b);
-  FRIEND_TEST(ExecuteUpdate, setMinus);
 };
 
 #endif  // QLEVER_SRC_ENGINE_EXECUTEUPDATE_H

@@ -31,6 +31,7 @@
 #include "backports/filesystem.h"
 #include "util/Coverage.h"
 #include "util/File.h"
+#include "util/Log.h"
 #include "util/Random.h"
 
 namespace qlever::util {
@@ -153,6 +154,58 @@ namespace {
                                         "\": ", std::strerror(errorNumber))};
 }
 
+// Create the file `path` (or truncate it if it already exists) for writing,
+// with the default permissions, and return its file descriptor. Throw if this
+// fails.
+int openForWriting(const fs::path& path) {
+  int fd = ::open(path.string().c_str(),
+                  O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+  if (fd < 0) {
+    throwFileError("open", path, errno);
+  }
+  return fd;
+}
+
+// Write all of `bytes` to the file descriptor `fd`, which belongs to the file
+// `path` (used for the error message). Throw if a `write` fails.
+void writeAllBytes(int fd, const fs::path& path, ql::span<const char> bytes) {
+  const char* data = bytes.data();
+  size_t numBytesLeft = bytes.size();
+  while (numBytesLeft > 0) {
+    // Retry a `write` that is interrupted by a signal. This practically never
+    // happens for a regular file and cannot be provoked reliably in a unit
+    // test, so the retry is excluded from the coverage instrumentation.
+    auto writeRetryingOnInterrupt = [fd, data,
+                                     numBytesLeft]() QL_EXCLUDE_FROM_COVERAGE {
+      ssize_t result;
+      do {
+        result = ::write(fd, data, numBytesLeft);
+      } while (result < 0 && errno == EINTR);
+      return result;
+    };
+    ssize_t numBytesWritten = writeRetryingOnInterrupt();
+    if (numBytesWritten < 0) {
+      throwFileError("write", path, errno);
+    }
+    data += numBytesWritten;
+    numBytesLeft -= static_cast<size_t>(numBytesWritten);
+  }
+}
+
+// Close the file descriptor `fd`, which belongs to the file `path` (used for
+// the error message). Throw if `close` fails.
+void closeFile(int fd, const fs::path& path) {
+  // `close` only fails on rare errors of the file system (e.g. a deferred write
+  // error of a network file system), which cannot be provoked in a unit test
+  // without mocking the POSIX functions, so the check is excluded from the
+  // coverage instrumentation.
+  [fd, &path]() QL_EXCLUDE_FROM_COVERAGE {
+    if (::close(fd) != 0) {
+      throwFileError("close", path, errno);
+    }
+  }();
+}
+
 // Return the path that `path` refers to after following all symbolic links of
 // its last component (also if the final target does not exist yet). The
 // directories of `path` are not resolved, as they do not matter for where the
@@ -251,15 +304,32 @@ void writeFileAtomically(
   };
   writeTemporaryFile(temporary);
   // An existing file keeps its permissions (the temporary file is a new file
-  // and has the default permissions). `status` reports an error (instead of
-  // throwing) if the file cannot be examined, in particular if it does not
-  // exist, so without an error the file exists and its permissions are known.
-  ql::error_code statusError;
-  auto status = fs::status(target, statusError);
-  if (!statusError) {
-    fs::permissions(temporary, status.permissions());
-  }
+  // and has the default permissions), if the file system supports that
+  // (otherwise only a warning is logged, see `copyPermissionsIfPossible`).
+  detail::copyPermissionsIfPossible(target, temporary);
   fs::rename(temporary, target);
+}
+
+// _____________________________________________________________________________
+void detail::copyPermissionsIfPossible(const fs::path& from,
+                                       const fs::path& to) {
+  // `status` reports an error (instead of throwing) if the file cannot be
+  // examined, in particular if it does not exist, so without an error the file
+  // exists and its permissions are known.
+  ql::error_code statusError;
+  auto status = fs::status(from, statusError);
+  if (statusError) {
+    return;
+  }
+  // Not all file systems support setting permissions (for example some network
+  // or FAT file systems), so a failure is only reported, but not propagated.
+  ql::error_code permissionsError;
+  fs::permissions(to, status.permissions(), permissionsError);
+  if (permissionsError) {
+    AD_LOG_WARN << "Could not give the file " << to
+                << " the permissions of the file " << from << ": "
+                << permissionsError.message() << std::endl;
+  }
 }
 
 // _____________________________________________________________________________
@@ -268,54 +338,55 @@ void writeFileAtomically(const fs::path& path, ql::span<const char> bytes) {
   // failure is detected, including one that is only reported when the file is
   // closed, and that its reason (`errno`) is reported.
   writeFileAtomically(path, [bytes](const fs::path& temporary) {
-    int fd = ::open(temporary.string().c_str(),
-                    O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
-    if (fd < 0) {
-      throwFileError("open", temporary, errno);
-    }
+    int fd = openForWriting(temporary);
     absl::Cleanup closeOnError = [fd] { ::close(fd); };
-    const char* data = bytes.data();
-    size_t numBytesLeft = bytes.size();
-    while (numBytesLeft > 0) {
-      // Retry a `write` that is interrupted by a signal. This practically never
-      // happens for a regular file and cannot be provoked reliably in a unit
-      // test, so the retry is excluded from the coverage instrumentation.
-      auto writeRetryingOnInterrupt =
-          [fd, data, numBytesLeft]() QL_EXCLUDE_FROM_COVERAGE {
-            ssize_t result;
-            do {
-              result = ::write(fd, data, numBytesLeft);
-            } while (result < 0 && errno == EINTR);
-            return result;
-          };
-      ssize_t numBytesWritten = writeRetryingOnInterrupt();
-      if (numBytesWritten < 0) {
-        throwFileError("write", temporary, errno);
-      }
-      data += numBytesWritten;
-      numBytesLeft -= static_cast<size_t>(numBytesWritten);
-    }
+    writeAllBytes(fd, temporary, bytes);
     std::move(closeOnError).Cancel();
-    // `close` only fails on rare errors of the file system (e.g. a deferred
-    // write error of a network file system), which cannot be provoked in a unit
-    // test without mocking the POSIX functions, so the check is excluded from
-    // the coverage instrumentation.
-    [fd, &temporary]() QL_EXCLUDE_FROM_COVERAGE {
-      if (::close(fd) != 0) {
-        throwFileError("close", temporary, errno);
-      }
-    }();
+    closeFile(fd, temporary);
   });
 }
 
 // _____________________________________________________________________________
 void copyFileAtomically(const fs::path& from, const fs::path& to) {
-  // The temporary file has a fresh random name and therefore does not exist
-  // yet, so no option to overwrite an existing file is needed (the spelling of
-  // that option differs between `std::filesystem` and older versions of
-  // `boost::filesystem`).
+  // Copy the contents with the POSIX functions in chunks (and not with
+  // `fs::copy_file`, which also copies the permissions and fails if the file
+  // system does not support that, see `detail::copyPermissionsIfPossible`).
   writeFileAtomically(to, [&from](const fs::path& temporary) {
-    fs::copy_file(from, temporary);
+    int in = ::open(from.string().c_str(), O_RDONLY | O_CLOEXEC);
+    if (in < 0) {
+      throwFileError("open", from, errno);
+    }
+    absl::Cleanup closeInput = [in] { ::close(in); };
+    int out = openForWriting(temporary);
+    absl::Cleanup closeOutputOnError = [out] { ::close(out); };
+    constexpr size_t chunkSize = 1 << 20;
+    std::vector<char> buffer(chunkSize);
+    for (;;) {
+      // Retry a `read` that is interrupted by a signal (see the corresponding
+      // comment in `writeAllBytes`).
+      auto readRetryingOnInterrupt = [in, &buffer]() QL_EXCLUDE_FROM_COVERAGE {
+        ssize_t result;
+        do {
+          result = ::read(in, buffer.data(), buffer.size());
+        } while (result < 0 && errno == EINTR);
+        return result;
+      };
+      ssize_t numBytesRead = readRetryingOnInterrupt();
+      if (numBytesRead < 0) {
+        throwFileError("read", from, errno);
+      }
+      if (numBytesRead == 0) {
+        break;
+      }
+      writeAllBytes(out, temporary,
+                    {buffer.data(), static_cast<size_t>(numBytesRead)});
+    }
+    std::move(closeOutputOnError).Cancel();
+    closeFile(out, temporary);
+    // A newly created file `to` gets the permissions of `from` (if the file
+    // system supports that). If `to` already exists, `writeFileAtomically`
+    // afterwards replaces them by the permissions of `to`.
+    detail::copyPermissionsIfPossible(from, temporary);
   });
 }
 
