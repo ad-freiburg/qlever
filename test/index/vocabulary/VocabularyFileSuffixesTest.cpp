@@ -168,10 +168,10 @@ TEST(VocabularyFileSuffixes, allVocabularyTypesForIndexBuilding) {
        ".words.external.offsets", ".codebooks", ".geometry.words.internal",
        ".geometry.words.internal.ids", ".geometry.words.external",
        ".geometry.words.external.offsets", ".geometry.codebooks",
-       ".geometry.geoinfo", ".geometry.parsedgeoms",
-       ".geometry.geostore.points", ".geometry.geostore.areas",
-       ".geometry.geostore.simpleareas", ".geometry.geostore.lines",
-       ".geometry.geostore.simplelines", ".geometry.geostore.multis"});
+       ".geometry.geoinfo", ".geometry.geostore.points",
+       ".geometry.geostore.areas", ".geometry.geostore.simpleareas",
+       ".geometry.geostore.lines", ".geometry.geostore.simplelines",
+       ".geometry.geostore.multis"});
 
   // All the vocabulary types that can be used for index building are covered
   // by the checks above.

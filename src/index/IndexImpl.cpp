@@ -697,7 +697,6 @@ IndexBuilderDataAsExternalVector IndexImpl::passFileForVocabulary(
         return cmp.geoSortKey(word);
       };
     }
-    vocab_.setParsedGeometriesMinLength(parsedGeometriesMinLength_);
     auto writer = vocab_.makeParallelWriterPtr(onDiskBase_ + VOCAB_SUFFIX);
     writer->readableName() = "internal vocabulary";
     return ad_utility::vocabulary_merger::mergeVocabulary(
@@ -2018,9 +2017,8 @@ void IndexImpl::readIndexBuilderSettings() {
                   << std::endl;
     }
     AD_LOG_INFO << "You specified \"locale = " << lang << "_" << country
-                << "\" "
-                << "and \"ignore-punctuation = " << ignorePunctuation << "\""
-                << std::endl;
+                << "\" " << "and \"ignore-punctuation = " << ignorePunctuation
+                << "\"" << std::endl;
 
     if (lang != LOCALE_DEFAULT_LANG || country != LOCALE_DEFAULT_COUNTRY) {
       AD_LOG_WARN

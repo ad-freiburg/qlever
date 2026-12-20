@@ -291,8 +291,7 @@ inline void runParsingAndSweeper(
 
   // Run first parsing step (left side)
   auto [aggBoundingBoxLeft, numGeomAddedLeft, numGeomDroppedLeft,
-        numGeomDroppedByCellLeft, numGeomInvalidLeft, numThreadsLeft,
-        numGeomFromIndexLeft] =
+        numGeomDroppedByCellLeft, numGeomInvalidLeft, numThreadsLeft] =
       sjAlgo.parse({prepared.idTableLeft_, prepared.leftJoinCol_, std::nullopt},
                    store, eventsLeft.addCb(storeId), 1, std::nullopt);
   // Only the prefilter of the parser is tested here, so the filter box of the
@@ -304,8 +303,7 @@ inline void runParsingAndSweeper(
     prefilterBox = store.getPaddedBoundingBox(aggBoundingBoxLeft);
   }
   auto [aggBoundingBoxRight, numGeomAddedRight, numGeomDroppedRight,
-        numGeomDroppedByCellRight, numGeomInvalidRight, numThreadsRight,
-        numGeomFromIndexRight] =
+        numGeomDroppedByCellRight, numGeomInvalidRight, numThreadsRight] =
       sjAlgo.parse(
           {prepared.idTableRight_, prepared.rightJoinCol_, std::nullopt}, store,
           eventsRight.addCb(storeId), 1, prefilterBox);

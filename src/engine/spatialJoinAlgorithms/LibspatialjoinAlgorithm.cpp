@@ -22,7 +22,6 @@
 #include "engine/SpatialJoinParser.h"
 #include "global/RuntimeParameters.h"
 #include "rdfTypes/GeometryInfoHelpersImpl.h"
-#include "rdfTypes/ParsedGeometry.h"
 #include "util/ChunkedForLoop.h"
 #include "util/ContainersWithAllocator.h"
 #include "util/Exception.h"
@@ -161,10 +160,7 @@ sj::SpatialJoinCfg LibspatialjoinAlgorithm::sweeperConfig(
   };
   AD_CORRECTNESS_CHECK(threads > 0);
 
-  // The geometry options come from `ParsedGeometry::spatialJoinConfig`,
-  // because the parsed geometries stored in the index were computed with them
-  // and can only be used by a spatial join with the same options.
-  sj::SpatialJoinCfg cfg = ad_utility::ParsedGeometry::spatialJoinConfig();
+  sj::SpatialJoinCfg cfg;
   cfg.numThreads = threads;
   cfg.numCacheBuckets = threads;
   // The geometry cache gets half of `totalAllowedMemory` (the other half is
@@ -183,6 +179,21 @@ sj::SpatialJoinCfg LibspatialjoinAlgorithm::sweeperConfig(
   cfg.sepEquals = sep(EQUALS);
   cfg.sepOverlaps = sep(OVERLAPS);
   cfg.sepCrosses = sep(CROSSES);
+  cfg.useBoxIds = true;
+  cfg.useDiagBox = true;
+  cfg.noGeometryChecks = false;
+  cfg.euclideanDist = false;
+  cfg.haversineApprox = false;
+  cfg.computeDE9IM = false;
+  cfg.de9imFilter = ::util::geo::FANY;
+  // This has to be set to a value < 0 to disable the `WITHIN_DIST`
+  // calculation in `libspatialjoin`.
+  cfg.withinDist = -1;
+  cfg.writeRelCb = {};
+  cfg.logCb = {};
+  cfg.statsCb = {};
+  cfg.sweepProgressCb = {};
+  cfg.sweepCancellationCb = {};
   return cfg;
 }
 
@@ -265,10 +276,9 @@ LibspatialjoinAlgorithm::ParseMetadata LibspatialjoinAlgorithm::parse(
 
   auto numGeomsDropped = parser.getPrefilterCounter();
   auto numGeomsParsed = idTable->size() - numGeomsDropped;
-  return {
-      parser.getBoundingBox(),          numGeomsParsed,         numGeomsDropped,
-      parser.getCellPrefilterCounter(), parser.getNumInvalid(), numThreads,
-      parser.getFromIndexCounter()};
+  return {parser.getBoundingBox(), numGeomsParsed,
+          numGeomsDropped,         parser.getCellPrefilterCounter(),
+          parser.getNumInvalid(),  numThreads};
 }
 
 // ____________________________________________________________________________
@@ -431,7 +441,7 @@ Result LibspatialjoinAlgorithm::run() {
       };
     }
     auto [boxSmall, countSmall, droppedSmall, droppedSmallByCell, invalidSmall,
-          threadsSmall, fromIndexSmall] =
+          threadsSmall] =
         parse(smaller, store, addToSmall, NUM_THREADS, std::nullopt);
     AD_CORRECTNESS_CHECK(droppedSmall == 0);
     auto numValidGeomsSmall = eventsSmall.numObjects();
@@ -454,12 +464,11 @@ Result LibspatialjoinAlgorithm::run() {
     // already added to both event lists above. None of its geometries can be
     // skipped, and its invalid geometries are the same.
     auto [boxLarge, countLarge, droppedLarge, droppedLargeByCell, invalidLarge,
-          threadsLarge, fromIndexLarge] =
-        isSelfJoin
-            ? ParseMetadata{boxSmall, countSmall, 0, 0, invalidSmall, 0, 0}
-            : parse(larger, store, eventsLarge.addCb(storeId), NUM_THREADS,
-                    store.getPaddedBoundingBox(boxSmall),
-                    sideMustBeContained(!smallerIsRight));
+          threadsLarge] =
+        isSelfJoin ? ParseMetadata{boxSmall, countSmall, 0, 0, invalidSmall, 0}
+                   : parse(larger, store, eventsLarge.addCb(storeId),
+                           NUM_THREADS, store.getPaddedBoundingBox(boxSmall),
+                           sideMustBeContained(!smallerIsRight));
     auto numValidGeomsLarge = eventsLarge.numObjects();
     auto numValidGeomsTotal = isSelfJoin
                                   ? numValidGeomsSmall
@@ -475,8 +484,6 @@ Result LibspatialjoinAlgorithm::run() {
     spatialJoin_.value()->runtimeInfo().addDetail(
         "num-geoms-after-bbox-prefilter",
         numGeomsAfterBlockPrefilter - droppedLarge);
-    spatialJoin_.value()->runtimeInfo().addDetail(
-        "num-geoms-from-index", fromIndexSmall + fromIndexLarge);
     spatialJoin_.value()->runtimeInfo().addDetail("num-valid-geoms-parsed",
                                                   numValidGeomsTotal);
     numParserThreadsSmaller = threadsSmall;
