@@ -18,12 +18,38 @@
 #include "index/DeltaTriples.h"
 #include "index/IndexImpl.h"
 #include "index/IndexRebuilderTypes.h"
+#include "index/vocabulary/PolymorphicVocabulary.h"
 #include "util/CancellationHandle.h"
 #include "util/Executor.h"
 
 namespace qlever {
 
 namespace indexRebuilder {
+
+// For each underlying vocabulary of a split vocabulary (see `SplitVocabulary`),
+// the number of `insertionPositions` that belong to the underlying
+// vocabularies before it. For a vocabulary that is not split, and for the first
+// underlying vocabulary, this is zero.
+//
+// NOTE: Each underlying vocabulary numbers its words on its own, so these
+// insertions must not shift the index of a word. The numbers only depend on the
+// `insertionPositions`, so they can be computed once for all `Id`s.
+class NumInsertionsIntoPreviousVocabularies {
+ public:
+  explicit NumInsertionsIntoPreviousVocabularies(
+      const InsertionPositions& insertionPositions);
+
+  // Return the number for the underlying vocabulary of `value`.
+  size_t operator()(VocabIndex value) const {
+    return numInsertions_
+        [(value.get() & PolymorphicVocabulary::splitVocabularyMarkerBitMask) >>
+         PolymorphicVocabulary::splitVocabularyMarkerShift];
+  }
+
+ private:
+  std::array<size_t, PolymorphicVocabulary::maxNumUnderlyingVocabularies>
+      numInsertions_;
+};
 
 // Map old vocab `Id`s to new vocab `Id`s according to the given
 // `insertionPositions`. This is the most performance critical code of the
@@ -34,9 +60,19 @@ namespace indexRebuilder {
 // remapping when there are long sequences of ids that are mostly monotonically
 // increasing. Once the call returns, `hint` will be updated to the position of
 // the remapped id, so that the next call can use it as a hint.
+//
+// NOTE: For a split vocabulary (see `SplitVocabulary`), an `Id` is only shifted
+// by the insertions into its own underlying vocabulary.
+//
+// The last overload takes the numbers from a
+// `NumInsertionsIntoPreviousVocabularies` (see below) instead of computing
+// them for each `Id`.
 Id remapVocabId(Id original, const InsertionPositions& insertionPositions);
 Id remapVocabId(Id original, const InsertionPositions& insertionPositions,
                 size_t& hint);
+Id remapVocabId(
+    Id original, const InsertionPositions& insertionPositions, size_t& hint,
+    const NumInsertionsIntoPreviousVocabularies& numInsertionsBefore);
 
 // Remaps a blank node `Id` to another blank node `Id` to reduce the gaps in the
 // id space left by random allocation of blank node ids. Return an empty
