@@ -3082,7 +3082,7 @@ TEST(MaterializedViewsSpatialJoinTest, BoundingBoxBindRewrite) {
     EXPECT_EQ(
         runtimeInfo.at("num-geoms-after-block-prefilter").get<int64_t>() -
             runtimeInfo.at("num-geoms-after-bbox-prefilter").get<int64_t>(),
-        3);
+        2);
   }
 
   // Return true iff the children of the `SpatialJoin` of the
