@@ -7,8 +7,10 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include "backports/algorithm.h"
 #include "backports/iterator.h"
@@ -44,6 +46,15 @@ bool isLanguageMatch(std::string& languageTag, std::string& languageRange);
 constexpr bool isUnicodeScalarValue(uint32_t codepoint) {
   return codepoint <= 0x10FFFF && (codepoint < 0xD800 || codepoint > 0xDFFF);
 }
+
+// Decode the UTF-8 sequence at the beginning of `s` and return its codepoint
+// together with its length in bytes. Return `std::nullopt` if `s` is empty or
+// does not start with a well-formed UTF-8 sequence (invalid lead or
+// continuation bytes, overlong encodings, surrogates, or values beyond
+// U+10FFFF), exactly like ICU's `U8_NEXT`. This function does not depend on
+// ICU.
+std::optional<std::pair<uint32_t, size_t>> decodeUtf8Codepoint(
+    std::string_view s);
 
 // Encode the single Unicode `codepoint` as UTF-8 and append the resulting bytes
 // to `output`. Codepoints that are not valid Unicode scalar values (larger than
