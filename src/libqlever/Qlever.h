@@ -49,6 +49,7 @@
 #include "util/Synchronized.h"
 #include "util/TimeTracer.h"
 #include "util/TransparentFunctors.h"
+#include "util/UnicodeSupport.h"
 #include "util/http/MediaTypes.h"
 #include "util/json.h"
 #include "util/memorySize/MemorySize.h"
@@ -176,6 +177,24 @@ struct IndexBuilderConfig : CommonConfig {
   // `ad_utility::GeoPointEncoding`. The encoding `LatMajor` is deprecated.
   ad_utility::GeoPointEncoding geoPointEncoding_{
       ad_utility::GeoPointEncoding::ZOrder};
+
+  // If set to true, the vocabulary is sorted by the Unicode codepoints of the
+  // IRIs and literals instead of by the ICU collation of the locale. Then
+  // prefix filters match strictly (case- and accent-sensitive), and the order
+  // does not depend on the version of ICU.
+  //
+  // NOTE: The index records this, and a server that loads the index then uses
+  // the same order. Without ICU (`QLEVER_NO_UNICODE`), the codepoint order is
+  // always used, so `false` has no effect then.
+  bool codepointOrder_ = false;
+
+  // If set to true, IRIs are sorted including their closing `>`, as by older
+  // versions of QLever, which can then load the index. This order is wrong for
+  // SPARQL (e.g. `<a-b>` comes before `<a>`), so this option is deprecated and
+  // only meant for compatibility. It is the default only without ICU
+  // (`QLEVER_NO_UNICODE`), as older versions of QLever without ICU then still
+  // load the index correctly.
+  bool legacyIriOrder_ = !ad_utility::useICUDefault;
 
   // If set to true, the WKT literals are parsed into a persistent geometry
   // store at index build, such that spatial joins do not have to parse them

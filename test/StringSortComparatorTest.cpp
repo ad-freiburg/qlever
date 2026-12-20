@@ -5,17 +5,20 @@
 #include <absl/strings/str_cat.h>
 #include <gtest/gtest.h>
 
+#include <tuple>
+
 #include "./util/GTestHelpers.h"
 #include "backports/StartsWithAndEndsWith.h"
 #include "global/Constants.h"
 #include "index/vocabulary/StringSortComparator.h"
 #include "rdfTypes/GeoCellGrid.h"
+#include "util/Exception.h"
 using namespace std::literals;
 using ad_utility::source_location;
 
 // ______________________________________________________________________________________________
 TEST(StringSortComparatorTest, TripleComponentComparatorQuarternary) {
-  TripleComponentComparator comp("en", "US", false);
+  TripleComponentComparator comp(LocaleConfig{"en", "US", false});
 
   // strange casings must not affect order
   ASSERT_TRUE(comp("\"ALPHA\"", "\"beta\""));
@@ -62,7 +65,7 @@ TEST(StringSortComparatorTest, TripleComponentComparatorQuarternary) {
 }
 
 TEST(StringSortComparatorTest, TripleComponentComparatorTotal) {
-  TripleComponentComparator comparator("en", "US", false);
+  TripleComponentComparator comparator(LocaleConfig{"en", "US", false});
   auto comp = [&comparator](const auto& a, const auto& b) {
     return comparator(a, b, TripleComponentComparator::Level::TOTAL);
   };
@@ -145,7 +148,7 @@ TEST(StringSortComparatorTest, TripleComponentComparatorTotal) {
 // and by their grid cell, and that the variants with precomputed geo sort
 // keys and the purely lexicographic variants behave as documented.
 TEST(StringSortComparatorTest, GeoCellGridOrder) {
-  TripleComponentComparator comp("en", "US", false);
+  TripleComponentComparator comp(LocaleConfig{"en", "US", false});
   auto wkt = [](std::string_view content) {
     return absl::StrCat("\"", content, GEO_LITERAL_SUFFIX);
   };
@@ -214,7 +217,7 @@ TEST(StringSortComparatorTest, GeoCellGridOrder) {
 }
 
 TEST(StringSortComparatorTest, IsLessInTotalWithExternalFlag) {
-  TripleComponentComparator comp("en", "US", false);
+  TripleComponentComparator comp(LocaleConfig{"en", "US", false});
 
   // When the strings differ on the TOTAL level, the external flags must not
   // influence the result.
@@ -264,7 +267,7 @@ TEST(StringSortComparatorTest, IsLessInTotalWithExternalFlag) {
 
 // ______________________________________________________________________________________________
 TEST(StringSortComparatorTest, SimpleStringComparator) {
-  SimpleStringComparator comp("en", "US", true);
+  SimpleStringComparator comp(LocaleConfig{"en", "US", true});
 
   // strange casings must not affect order
   ASSERT_TRUE(comp("ALPHA", "beta"));
@@ -298,7 +301,7 @@ TEST(StringSortComparatorTest, SimpleStringComparator) {
 TEST(StringSortComparatorTest, transformToFirstPossibleBiggerValueOrNullopt) {
   using L = TripleComponentComparator::Level;
   for (bool ignorePunctuation : {false, true}) {
-    TripleComponentComparator comp("en", "US", ignorePunctuation);
+    TripleComponentComparator comp(LocaleConfig{"en", "US", ignorePunctuation});
     ASSERT_EQ(comp.getLocaleManager().getSortKey("ቻ", L::PRIMARY).get().back(),
               0xFF);
     auto upperBound =
@@ -309,7 +312,8 @@ TEST(StringSortComparatorTest, transformToFirstPossibleBiggerValueOrNullopt) {
     EXPECT_TRUE(comp("\"ቻድ\"@am", upperBound.value(), L::PRIMARY));
     EXPECT_FALSE(comp("\"ቼ\"", upperBound.value(), L::PRIMARY));
 
-    SimpleStringComparator simpleComp("en", "US", ignorePunctuation);
+    SimpleStringComparator simpleComp(
+        LocaleConfig{"en", "US", ignorePunctuation});
     auto simpleUpperBound =
         simpleComp.transformToFirstPossibleBiggerValueOrNullopt("ቻ",
                                                                 L::PRIMARY);
@@ -320,13 +324,13 @@ TEST(StringSortComparatorTest, transformToFirstPossibleBiggerValueOrNullopt) {
 
   // If punctuation is ignored, the sort key of "-" is empty. Then the upper
   // bound is the first string of the next datatype, or there is none.
-  TripleComponentComparator comp("en", "US", true);
+  TripleComponentComparator comp(LocaleConfig{"en", "US", true});
   auto upperBound =
       comp.transformToFirstPossibleBiggerValueOrNullopt("\"-", L::PRIMARY);
   ASSERT_TRUE(upperBound.has_value());
   EXPECT_TRUE(comp("\"zzz\"", upperBound.value(), L::PRIMARY));
   EXPECT_FALSE(comp("<a>", upperBound.value(), L::PRIMARY));
-  SimpleStringComparator simpleComp("en", "US", true);
+  SimpleStringComparator simpleComp(LocaleConfig{"en", "US", true});
   EXPECT_FALSE(
       simpleComp.transformToFirstPossibleBiggerValueOrNullopt("-", L::PRIMARY)
           .has_value());
@@ -338,7 +342,7 @@ TEST(StringSortComparatorTest, transformToFirstPossibleBiggerValueOrNullopt) {
 
 // ______________________________________________________________________________
 TEST(StringSortComparatorNoICU, SimpleStringComparator) {
-  SimpleStringComparatorNoICU comp("en", "US", true);
+  SimpleStringComparatorNoICU comp(LocaleConfig{"en", "US", true});
 
   // Bytewise ordering: uppercase letters come before lowercase ones.
   EXPECT_TRUE(comp("ALPHA", "alpha"));
@@ -358,7 +362,7 @@ TEST(StringSortComparatorNoICU, SimpleStringComparator) {
 
 // ______________________________________________________________________________
 TEST(StringSortComparatorNoICU, TripleComponentComparator) {
-  TripleComponentComparatorNoICU comp("en", "US", false);
+  TripleComponentComparatorNoICU comp(LocaleConfig{"en", "US", false});
   using L = TripleComponentComparatorNoICU::Level;
 
   // The inner value is compared bytewise, so casing DOES affect the order
@@ -383,7 +387,133 @@ TEST(StringSortComparatorNoICU, TripleComponentComparator) {
       comp.isLessInTotalWithExternalFlag("\"beta\"", true, "\"beta\"", false));
   EXPECT_FALSE(
       comp.isLessInTotalWithExternalFlag("\"beta\"", false, "\"beta\"", true));
+}
 
-  // `normalizeUtf8` is a no-op in the ICU-free variant.
-  EXPECT_EQ(comp.normalizeUtf8("\xc3\xa9"), "\xc3\xa9");
+// Test that IRIs are compared without their closing `>` by default, so that an
+// IRI comes before the IRIs that it is a prefix of (as SPARQL requires), and
+// that the full IRIs are compared with `legacyIriOrder_` (the order of indexes
+// built before).
+TEST(StringSortComparatorTest, IriOrderWithoutClosingBracket) {
+  // Expect that `comp` sorts the words strictly in the order of `expected`.
+  auto expectOrder = [](const auto& comp, std::vector<std::string> expected,
+                        source_location l = AD_CURRENT_SOURCE_LOC()) {
+    auto trace = generateLocationTrace(l);
+    using L = LocaleManagerBase::Level;
+    for (auto level : {L::PRIMARY, L::IDENTICAL, L::TOTAL}) {
+      for (size_t i = 0; i + 1 < expected.size(); ++i) {
+        EXPECT_TRUE(comp(expected[i], expected[i + 1], level))
+            << expected[i] << " " << expected[i + 1];
+        EXPECT_FALSE(comp(expected[i + 1], expected[i], level))
+            << expected[i + 1] << " " << expected[i];
+      }
+    }
+  };
+  std::vector<std::string> numbers{"<x/1>", "<x/10>", "<x/100>"};
+  // NOTE: `-` comes before `/` in both the codepoint order and the ICU
+  // collation.
+  std::vector<std::string> punctuation{"<x/a>", "<x/a-b>", "<x/a/b>", "<x/ab>"};
+
+  auto test = [&](const auto& comp, const auto& legacyComp,
+                  std::vector<std::string> legacyNumbers,
+                  std::vector<std::string> legacyPunctuation) {
+    EXPECT_FALSE(comp.usesLegacyIriOrder());
+    EXPECT_TRUE(legacyComp.usesLegacyIriOrder());
+    expectOrder(comp, numbers);
+    expectOrder(comp, punctuation);
+    expectOrder(legacyComp, legacyNumbers);
+    expectOrder(legacyComp, legacyPunctuation);
+    // Only the closing `>` of IRIs is ignored, IRIs still come after literals.
+    expectOrder(comp, {"\"x/1\"", "<x/1>"});
+  };
+
+  // Codepoint order: `>` (0x3E) comes after the digits, `-`, and `/`.
+  using NoIcu = TripleComponentComparatorNoICU;
+  test(NoIcu(LocaleConfig{"en", "US", false}),
+       NoIcu(LocaleConfig{"en", "US", false, true, true}),
+       {"<x/100>", "<x/10>", "<x/1>"},
+       {"<x/a-b>", "<x/a/b>", "<x/a>", "<x/ab>"});
+
+#ifndef QLEVER_NO_UNICODE
+  // ICU collation (the default): `>` is a symbol, which comes after
+  // punctuation, but before digits and letters.
+  using Icu = TripleComponentComparatorImpl<LocaleManagerICU>;
+  test(Icu(LocaleConfig{"en", "US", false}),
+       Icu(LocaleConfig{"en", "US", false, false, true}), numbers,
+       {"<x/a-b>", "<x/a/b>", "<x/a>", "<x/ab>"});
+  // The codepoint order of a binary with ICU is the same as without ICU.
+  test(Icu(LocaleConfig{"en", "US", false, true}),
+       Icu(LocaleConfig{"en", "US", false, true, true}),
+       {"<x/100>", "<x/10>", "<x/1>"},
+       {"<x/a-b>", "<x/a/b>", "<x/a>", "<x/ab>"});
+#endif  // QLEVER_NO_UNICODE
+}
+
+// Test that the range of an IRI prefix contains exactly the IRIs whose string
+// (as returned by `STR`) starts with the prefix. In particular, a prefix that
+// ends with `>` matches no IRI (with the legacy order, it matches the IRI that
+// it equals).
+TEST(StringSortComparatorTest, IriPrefixKeepsTrailingBracket) {
+  using L = LocaleManagerBase::Level;
+  auto test = [](const auto& comp, const auto& legacyComp) {
+    // Return true iff `word` is in the range of `prefix` according to `c`.
+    auto inRange = [](const auto& c, std::string_view word,
+                      std::string_view prefix) {
+      auto lower = c.getSortKeyOfPrefix(prefix, L::PRIMARY);
+      auto upper =
+          c.transformToFirstPossibleBiggerValueOrNullopt(prefix, L::PRIMARY)
+              .value();
+      return !c(word, lower, L::PRIMARY) && c(word, upper, L::PRIMARY);
+    };
+    for (std::string_view word : {"<x/a>", "<x/a/b>", "<x/ab>"}) {
+      EXPECT_FALSE(inRange(comp, word, "<x/a>")) << word;
+      EXPECT_TRUE(inRange(comp, word, "<x/a")) << word;
+    }
+    EXPECT_FALSE(inRange(comp, "<x/b>", "<x/a"));
+
+    EXPECT_TRUE(inRange(legacyComp, "<x/a>", "<x/a>"));
+    EXPECT_FALSE(inRange(legacyComp, "<x/a/b>", "<x/a>"));
+    EXPECT_FALSE(inRange(legacyComp, "<x/ab>", "<x/a>"));
+  };
+  using NoIcu = TripleComponentComparatorNoICU;
+  test(NoIcu(LocaleConfig{"en", "US", false}),
+       NoIcu(LocaleConfig{"en", "US", false, true, true}));
+#ifndef QLEVER_NO_UNICODE
+  using Icu = TripleComponentComparatorImpl<LocaleManagerICU>;
+  test(Icu(LocaleConfig{"en", "US", false}),
+       Icu(LocaleConfig{"en", "US", false, false, true}));
+#endif  // QLEVER_NO_UNICODE
+}
+
+// Test that a word that starts with `<` but has no closing `>` is compared as
+// is, and that it comes before the IRI with the closing `>` on the TOTAL level.
+TEST(StringSortComparatorTest, IriWithoutClosingBracket) {
+  using L = LocaleManagerBase::Level;
+  auto test = [](const auto& comp) {
+    EXPECT_FALSE(comp("<x/a", "<x/a>", L::PRIMARY));
+    EXPECT_FALSE(comp("<x/a>", "<x/a", L::PRIMARY));
+    EXPECT_TRUE(comp("<x/a", "<x/a>", L::TOTAL));
+    EXPECT_FALSE(comp("<x/a>", "<x/a", L::TOTAL));
+    EXPECT_TRUE(comp("<x/a", "<x/ab>", L::PRIMARY));
+  };
+  test(TripleComponentComparatorNoICU(LocaleConfig{"en", "US", false}));
+#ifndef QLEVER_NO_UNICODE
+  test(TripleComponentComparatorImpl<LocaleManagerICU>(
+      LocaleConfig{"en", "US", false}));
+#endif  // QLEVER_NO_UNICODE
+}
+
+// Test that `getSortKeyOfPrefix` only supports the PRIMARY level.
+TEST(StringSortComparatorTest, GetSortKeyOfPrefixRequiresPrimaryLevel) {
+  using L = LocaleManagerBase::Level;
+  auto test = [](const auto& comp) {
+    EXPECT_NO_THROW(std::ignore = comp.getSortKeyOfPrefix("<x/a", L::PRIMARY));
+    for (auto level : {L::IDENTICAL, L::TOTAL}) {
+      AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
+          std::ignore = comp.getSortKeyOfPrefix("<x/a", level),
+          ::testing::HasSubstr("level == Level::PRIMARY"),
+          ad_utility::Exception);
+    }
+  };
+  test(SimpleStringComparatorNoICU(LocaleConfig{"en", "US", false}));
+  test(TripleComponentComparatorNoICU(LocaleConfig{"en", "US", false}));
 }

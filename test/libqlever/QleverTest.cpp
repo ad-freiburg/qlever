@@ -29,6 +29,7 @@
 #include "util/BlankNodeManager.h"
 #include "util/FilesystemHelpers.h"
 #include "util/GlobalExecutor.h"
+#include "util/UnicodeSupport.h"
 
 using namespace qlever;
 using namespace testing;
@@ -141,6 +142,71 @@ TEST(LibQlever, buildIndexAndRunQuery) {
   ec.loadTextIndex_ = true;
   Qlever engine{ec};
 #endif
+}
+
+// Test that queries on an index built with `codepointOrder_` sort and filter
+// strings by their Unicode codepoints.
+TEST(LibQlever, codepointOrder) {
+  // Four literals with the codepoint order "B" < "Z" < "a" < "b" (with the ICU
+  // collation, the order would be "a" < "b" < "B" < "Z").
+  std::string filename = "libQleverCodepointOrder.ttl";
+  {
+    auto ofs = ad_utility::makeOfstream(filename);
+    ofs << R"(<s> <p> "a", "b", "B", "Z" .)";
+  }
+  IndexBuilderConfig c;
+  c.inputFiles_.push_back({filename, Filetype::Turtle, std::nullopt});
+  c.baseName_ = "LibQlever.codepointOrder";
+  c.codepointOrder_ = true;
+  Qlever::buildIndex(c);
+  EngineConfig ec{c};
+  Qlever engine{ec};
+  auto tsv = ad_utility::MediaType::tsv;
+
+  // `ORDER BY` and `<` follow the codepoint order.
+  EXPECT_EQ(engine.query("SELECT ?o { <s> <p> ?o } ORDER BY ?o", tsv),
+            "?o\n\"B\"\n\"Z\"\n\"a\"\n\"b\"\n");
+  EXPECT_EQ(engine.query(R"(SELECT ?o { <s> <p> ?o FILTER(?o < "a") })", tsv),
+            "?o\n\"B\"\n\"Z\"\n");
+
+  // A prefix filter matches exactly (with the ICU collation, it would also
+  // match "B").
+  EXPECT_EQ(
+      engine.query(R"(SELECT ?o { <s> <p> ?o FILTER REGEX(?o, "^b") })", tsv),
+      "?o\n\"b\"\n");
+}
+
+// Test that `legacyIriOrder_` builds an index that sorts IRIs including their
+// closing `>` (as older versions of QLever do), and warns about it. Without
+// ICU, this is the default.
+TEST(LibQlever, legacyIriOrder) {
+  std::string filename = absl::StrCat(gtestCurrentTestName(), ".ttl");
+  ad_utility::makeOfstream(filename) << "<s> <p> <x/a>, <x/a-b> .";
+  absl::Cleanup cleanup = [&filename] { ad_utility::deleteFile(filename); };
+  auto tsv = ad_utility::MediaType::tsv;
+  auto query = "SELECT ?o { <s> <p> ?o } ORDER BY ?o";
+  for (bool legacyIriOrder : {false, true}) {
+    IndexBuilderConfig c;
+    EXPECT_EQ(c.legacyIriOrder_, !ad_utility::useICUDefault);
+    c.inputFiles_.push_back({filename, Filetype::Turtle, std::nullopt});
+    c.baseName_ = absl::StrCat(gtestCurrentTestName(), legacyIriOrder);
+    c.legacyIriOrder_ = legacyIriOrder;
+    auto [logCleanup, logStream] = setGlobalLoggingStreamToStringStream();
+    Qlever::buildIndex(c);
+    auto warning = HasSubstr("legacy order is deprecated");
+    if (legacyIriOrder) {
+      EXPECT_THAT(logStream.str(),
+                  ifLogLevelIsCompiledIn<LogLevel::Enum::WARN>(warning));
+    } else {
+      EXPECT_THAT(logStream.str(), Not(warning));
+    }
+    EngineConfig ec{c};
+    Qlever engine{ec};
+    // `-` comes before `>` (with the codepoint order and the ICU collation),
+    // but the string `x/a` comes before `x/a-b`.
+    EXPECT_EQ(engine.query(query, tsv),
+              legacyIriOrder ? "?o\n<x/a-b>\n<x/a>\n" : "?o\n<x/a>\n<x/a-b>\n");
+  }
 }
 
 // _____________________________________________________________________________

@@ -131,6 +131,21 @@ struct CriticalSetting {
   ql::span<const std::string_view> supportedValues_;
 };
 
+// Whether the IRIs of the vocabulary are compared including their closing `>`
+// (the legacy value, which is the order of the versions of QLever before this
+// setting) or without it, so that an IRI comes before all IRIs that it is a
+// prefix of, as SPARQL requires (see `TripleComponentComparatorImpl`). A
+// version of QLever that compares the full IRIs would compute wrong ranges for
+// IRI prefixes on an index without them.
+//
+// TODO<RobinTF> Drop the value `including-closing-bracket` as soon as we make
+// the next breaking change to the index format (but keep the setting, see the
+// note at `knownCriticalSettings`).
+inline constexpr std::array<std::string_view, 2> iriSortOrderValues{
+    "including-closing-bracket", "excluding-closing-bracket"};
+inline constexpr CriticalSetting iriSortOrderSetting{
+    "iri-sort-order", "including-closing-bracket", iriSortOrderValues};
+
 // The critical settings that this version of QLever knows. Add each new
 // critical setting here, write it with `setCriticalSetting` when an index is
 // built, and read it with `getCriticalSetting` when an index is loaded.
@@ -138,7 +153,8 @@ struct CriticalSetting {
 // NOTE: Never remove a setting from this list, also when only one of its
 // values is still supported. Without the setting, an index with that value
 // would be refused because of an unknown setting.
-inline constexpr std::array<CriticalSetting, 0> knownCriticalSettings{};
+inline constexpr std::array<CriticalSetting, 1> knownCriticalSettings{
+    iriSortOrderSetting};
 
 // Return `std::nullopt` if this version of QLever can read an index with the
 // given `configuration` as far as the critical settings are concerned, and a

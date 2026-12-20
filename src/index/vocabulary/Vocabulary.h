@@ -214,8 +214,9 @@ class Vocabulary {
   template <class StringRange>
   void initializeInternalizedLangs(const StringRange& prefixes);
 
-  void setLocale(const std::string& language, const std::string& country,
-                 bool ignorePunctuation);
+  // Set the locale according to which the words are compared (see
+  // `LocaleConfig`).
+  void setLocale(const LocaleConfig& config);
 
   // _____________________________________________________________________
   const ComparatorType& getCaseComparator() const {

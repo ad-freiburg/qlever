@@ -377,7 +377,7 @@ find_package(Threads REQUIRED)
 #################################
 # ICU (for proper collation
 ################################
-option(QLEVER_NO_UNICODE "Build QLever without a dependency on ICU (International Components for Unicode). When ON, `find_package(ICU)` is skipped, the ICU libraries are not linked, and the `QLEVER_NO_UNICODE` macro is defined. In this mode all string comparisons, sorting, case conversion and normalization operate on plain ASCII bytes instead of proper Unicode collation. This is intended for minimal or embedded builds where ICU is unavailable; do not enable it if you need correct Unicode handling." OFF)
+option(QLEVER_NO_UNICODE "Build QLever without a dependency on ICU (International Components for Unicode). When ON, `find_package(ICU)` is skipped, the ICU libraries are not linked, and the `QLEVER_NO_UNICODE` macro is defined. This makes the binary considerably smaller (the Unicode data of ICU alone has about 30 MB), which matters for embedded environments. Without ICU, the conversion to upper- or lowercase only applies to ASCII characters, there is no Unicode normalization, the operations that need the Unicode data throw an exception, and the vocabulary is sorted by Unicode codepoints. Note that the codepoint order is also available with ICU (`qlever-index --codepoint-order`), so this option is only needed to remove the dependency on ICU." OFF)
 if (QLEVER_NO_UNICODE)
   add_compile_definitions(QLEVER_NO_UNICODE)
 endif()

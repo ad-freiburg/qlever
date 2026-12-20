@@ -280,6 +280,12 @@ constexpr std::string_view SF_PREFIX = "http://www.opengis.net/ont/sf#";
 constexpr inline std::string_view DATE_OF_INDEX_BUILD_KEY =
     "date-of-index-build";
 
+// The key under which the index configuration stores whether the vocabulary is
+// sorted by ICU collation (`true`) or by Unicode codepoints (`false`). The name
+// is historical: the codepoint order was first only used by binaries without
+// ICU (Unicode) support.
+constexpr inline std::string_view HAS_ICU_SUPPORT_KEY = "has-icu-support";
+
 // The datetime format used for the `date-of-index-build` entry in the index
 // configuration (the time when the build started), e.g.
 // `2026-07-12T14:03:52Z` (UTC).
