@@ -22,6 +22,7 @@
 
 #include <cmath>
 #include <limits>
+#include <optional>
 #include <random>
 #include <string>
 #include <type_traits>
@@ -561,6 +562,26 @@ TYPED_TEST(IdBaseTest, Hashing) {
          Id::makeFromBool(true), Id::makeFromBool(false),
          Id::makeUndefined()}));
   }
+}
+
+// Test that two `Id`s with the same `LocalVocabIndex` are equal without
+// reading the entry, so also after their local vocab is destroyed.
+//
+// NOTE: Reading the entry of a destroyed local vocab is only reported by a
+// build with AddressSanitizer.
+TEST(IdBase, equalLocalVocabIdsAfterTheirLocalVocabIsDestroyed) {
+  const auto& context = ad_utility::testing::getQec()->getLocalVocabContext();
+  auto localVocab = std::make_optional(makeLocalVocab());
+  const Id id =
+      Id::makeFromLocalVocabIndex(localVocab->getIndexAndAddIfNotContained(
+          iriLocalVocabEntry("<x>", context)));
+  const Id copy = id;
+  EXPECT_FALSE(id == Id::makeFromInt(1));
+  // After the local vocab is destroyed, only `Id`s with equal bits can still be
+  // compared.
+  localVocab.reset();
+  EXPECT_TRUE(id == copy);
+  EXPECT_FALSE(id != copy);
 }
 
 // Test that an `Id` is trivially copyable.

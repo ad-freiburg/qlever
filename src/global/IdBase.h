@@ -284,6 +284,11 @@ class IdBase : public IdReadMixin<Derived, Derived, PayloadTypeT> {
     const auto type = getDatatype();
     const auto otherType = other.getDatatype();
     if (type == LocalVocabIndex && otherType == LocalVocabIndex) [[unlikely]] {
+      // The same pointer is the same entry, which is then not read. So `Id`s
+      // can still be compared after their local vocab is destroyed.
+      if (getLocalVocabIndex() == other.getLocalVocabIndex()) {
+        return ql::strong_ordering::equal;
+      }
       return ql::compareThreeWay(*getLocalVocabIndex(),
                                  *other.getLocalVocabIndex());
     }
