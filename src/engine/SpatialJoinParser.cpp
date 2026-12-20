@@ -1,6 +1,12 @@
-// Copyright 2025, University of Freiburg,
-// Chair of Algorithms and Data Structures.
-// Author: Christoph Ullinger <ullingec@cs.uni-freiburg.de>
+// Copyright 2025 - 2026 The QLever Authors, in particular:
+//
+// 2025 Christoph Ullinger <ullingec@cs.uni-freiburg.de>, UFR
+// 2026 Hannah Bast <bast@cs.uni-freiburg.de>, UFR
+//
+// UFR = University of Freiburg, Chair of Algorithms and Data Structures
+//
+// You may not use this file except in compliance with the Apache 2.0 License,
+// which can be found in the `LICENSE` file at the root of the QLever project.
 
 #include "engine/SpatialJoinParser.h"
 
@@ -23,6 +29,7 @@ WKTParser::WKTParser(sj::GeometryStore* store, sj::PreparedGeomMetaCb metaCb,
     : sj::WKTParserBase<SpatialJoinParseJob>(store, std::move(metaCb),
                                              numThreads),
       _numSkipped(numThreads),
+      _numSkippedByCell(numThreads),
       _numParsed(numThreads),
       _usePersistedGeometries(usePersistedGeometries),
       _allocator(allocator),
@@ -31,6 +38,19 @@ WKTParser::WKTParser(sj::GeometryStore* store, sj::PreparedGeomMetaCb metaCb,
       _usePrefiltering(usePrefiltering),
       _prefilterLatLngBox(prefilterLatLngBox),
       _index(index) {
+  // If the vocabulary carries a geo cell grid, geometries can additionally be
+  // prefiltered by the cell bits of their `ValueId`s alone (without reading
+  // their bounding box from disk).
+  if (_usePrefiltering && _prefilterLatLngBox.has_value()) {
+    const auto& grid = index.getVocab().getGeoCellGrid();
+    if (grid.has_value()) {
+      const auto& box = _prefilterLatLngBox.value();
+      _geoCellPrefilter.emplace(
+          grid,
+          GeoRectangle{box.getLowerLeft().getX(), box.getLowerLeft().getY(),
+                       box.getUpperRight().getX(), box.getUpperRight().getY()});
+    }
+  }
   for (size_t i = 0; i < _thrds.size(); i++) {
     _thrds[i] = std::thread(&WKTParser::processQueue, this, i);
   }
@@ -66,6 +86,11 @@ void WKTParser::throwIfWorkerFailed() {
 // _____________________________________________________________________________
 size_t WKTParser::getPrefilterCounter() {
   return ::ranges::accumulate(_numSkipped, 0);
+}
+
+// _____________________________________________________________________________
+size_t WKTParser::getCellPrefilterCounter() {
+  return ::ranges::accumulate(_numSkippedByCell, 0);
 }
 
 // _____________________________________________________________________________
@@ -114,6 +139,7 @@ std::optional<GeometryStoreRow> WKTParser::geometryStoreRow(
 void WKTParser::processQueue(size_t t) {
   std::vector<SpatialJoinParseJob> batch;
   size_t prefilterCounter = 0;
+  size_t cellPrefilterCounter = 0;
   size_t parseCounter = 0;
   while ((batch = _jobs.get()).size()) {
     // An exception on this worker thread (for example, if `_store` cannot
@@ -130,6 +156,17 @@ void WKTParser::processQueue(size_t t) {
 
         auto dt = job.valueId.getDatatype();
         if (dt == Datatype::VocabIndex) {
+          // Cheapest test first: if the `ValueId` carries geo cell bits and its
+          // cell does not intersect the prefilter box, skip the geometry
+          // without reading anything from disk.
+          if (_geoCellPrefilter.has_value() &&
+              _geoCellPrefilter->canBeSkipped(
+                  job.valueId.getVocabIndex().get())) {
+            prefilterCounter++;
+            cellPrefilterCounter++;
+            continue;
+          }
+
           // A geometry from the persisted store is collected instead of parsed.
           // Its bounding box serves for the prefilter (no further disk access).
           if (auto stored = geometryStoreRow(job); stored.has_value()) {
@@ -213,6 +250,7 @@ void WKTParser::processQueue(size_t t) {
   }
 
   _numSkipped[t] = prefilterCounter;
+  _numSkippedByCell[t] = cellPrefilterCounter;
   _numParsed[t] = parseCounter;
 }
 
