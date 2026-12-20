@@ -221,8 +221,11 @@ class JoinImpl : public Operation {
   ad_utility::AddCombinedRowToIdTable makeRowAdder(
       std::function<void(IdTable&, LocalVocab&)> callback) const;
 
+ public:
   // implementation using HashJoin Class.
-  void hashJoinNew() const;
+  Result hashJoinNew(std::shared_ptr<const Result> left,
+                     std::shared_ptr<const Result> right, bool requestLaziness,
+                     bool leftIsBuildSide) const;
 };
 
 #endif  // QLEVER_SRC_ENGINE_OPERATION_JOINIMPL_H
