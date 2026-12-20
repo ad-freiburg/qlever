@@ -149,8 +149,8 @@ TEST(SpatialJoinParser, RowsFromGeometryStoreUseAllocator) {
     sj::GeometryStore store{cfg, ".", sweeperPath, false};
     sj::SweepEventList events{cfg, ".", sweeperPath};
     WKTParser parser(
-        &store, events.addCb(0), 1, false, std::nullopt, qec->getIndex(), true,
-        ad_utility::makeAllocatorWithLimit<GeometryStoreRow>(limit));
+        &store, events.addCb(0), 1, false, std::nullopt, false, qec->getIndex(),
+        true, ad_utility::makeAllocatorWithLimit<GeometryStoreRow>(limit));
     parser.addValueIdToQueue(idxUni, 0, std::nullopt);
     parser.addValueIdToQueue(idxUni, 1, std::nullopt);
     parser.done();
