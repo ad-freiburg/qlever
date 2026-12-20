@@ -122,6 +122,49 @@ TEST(SpatialJoinParser, AddValueIdToQueue) {
   checkPrefilterBox(actualBox2, boundingBoxUniAndLondon);
 }
 
+// Test that the rows whose geometry is in the persisted geometry store are
+// allocated with the allocator of the parser, so that they count against the
+// memory limit.
+TEST(SpatialJoinParser, RowsFromGeometryStoreUseAllocator) {
+  using enum SpatialJoinType::Enum;
+
+  // An index with a geometry store, which contains Uni Freiburg.
+  ad_utility::testing::TestIndexConfig config{buildLibSJTestDataset()};
+  config.vocabularyType = ad_utility::VocabularyType{
+      ad_utility::VocabularyType::Enum::OnDiskCompressedGeoSplit};
+  config.buildGeometryStore = true;
+  config.parserBufferSize = 10_kB;
+  auto qec = ad_utility::testing::getQec(std::move(config));
+  auto [vMap, nMap] = resolveValIdTable(qec, 6);
+  auto idxUni = getValId(nMap, "uni");
+  SweeperResult results;
+  SweeperDistResult resultDists;
+  auto cfg = makeSweeperCfg(LibSpatialJoinConfig{INTERSECTS}, results,
+                            resultDists, -1);
+  std::string sweeperPath = qec->getIndex().getOnDiskBase() + ".spatialjoin";
+
+  // Parse Uni Freiburg twice with a parser that uses the persisted store and
+  // the given memory limit, and return its rows from the store.
+  auto parse = [&](ad_utility::MemorySize limit) {
+    sj::GeometryStore store{cfg, ".", sweeperPath, false};
+    sj::SweepEventList events{cfg, ".", sweeperPath};
+    WKTParser parser(
+        &store, events.addCb(0), 1, false, std::nullopt, false, qec->getIndex(),
+        true, ad_utility::makeAllocatorWithLimit<GeometryStoreRow>(limit));
+    parser.addValueIdToQueue(idxUni, 0, std::nullopt);
+    parser.addValueIdToQueue(idxUni, 1, std::nullopt);
+    parser.done();
+    return parser.collectRowsFromGeometryStore();
+  };
+
+  // With enough memory, both rows are collected. With only enough memory for
+  // the outer vector of the per-thread rows, the parsing throws.
+  EXPECT_EQ(parse(1_MB).size(), 2);
+  EXPECT_THROW(parse(ad_utility::MemorySize::bytes(
+                   sizeof(qlm::vector<GeometryStoreRow>))),
+               ad_utility::detail::AllocationExceedsLimitException);
+}
+
 // Test that a parser can be destroyed without `done()` while its worker
 // threads still have work, as happens when a query is cancelled during the
 // parsing. The threads must stop before the members of the parser that they
