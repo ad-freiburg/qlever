@@ -148,7 +148,14 @@ TEST(IriTest, fromIrirefConsiderBase) {
             "<http://example.com/a b>");
   EXPECT_EQ(fromIrirefConsiderBase("<../a%zz/./b>"),
             "<http://example.com/a%zz/b>");
-  EXPECT_EQ(fromIrirefConsiderBase("<http://[x/../y>"), "<http://[x/y>");
+  EXPECT_EQ(fromIrirefConsiderBase("<//[x/../y>"), "<http://[x/y>");
+
+  // Absolute IRIs are kept as they are, including their dot segments, but the
+  // dot segments of a reference without a scheme are removed.
+  EXPECT_EQ(fromIrirefConsiderBase("<http://x/y/../z/./w#f>"),
+            "<http://x/y/../z/./w#f>");
+  EXPECT_EQ(fromIrirefConsiderBase("<urn:x:y/../z>"), "<urn:x:y/../z>");
+  EXPECT_EQ(fromIrirefConsiderBase("<//x/../y>"), "<http://x/y>");
 }
 
 // _____________________________________________________________________________
@@ -169,6 +176,8 @@ TEST(IriTest, resolveAgainstBase) {
   EXPECT_EQ(resolve(Iri::fromIriref("<http://example.org/a>")),
             "<http://example.org/a>");
   EXPECT_EQ(resolve(Iri::fromIriref("<>")), "<http://example.com/uniprot>");
+  EXPECT_EQ(resolve(Iri::fromIriref("<http://example.org/a/../b>")),
+            "<http://example.org/a/../b>");
 
   // The input is already in the internal representation, so a backslash in it
   // is an ordinary character and not the start of an escape sequence. Such an
