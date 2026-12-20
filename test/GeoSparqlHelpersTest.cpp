@@ -15,6 +15,7 @@
 #include "rdfTypes/GeoSparqlHelpers.h"
 #include "rdfTypes/Iri.h"
 #include "util/GTestHelpers.h"
+#include "util/IdTestHelpers.h"
 
 namespace {
 
@@ -411,6 +412,44 @@ TEST(GeoSparqlHelpers, WktTypeIri) {
   EXPECT_EQ(WktCrsType{}(std::nullopt), undef);
   EXPECT_EQ(WktGeometryType{}(GeometryType{8}), undef);
   EXPECT_EQ(WktCrsType{}(SourceCrsType{4}), undef);
+}
+
+// Test that the bounding coordinates of a geometry are returned in the CRS of
+// the geometry.
+TEST(GeoSparqlHelpers, WktBoundingCoordinate) {
+  using ad_utility::BoundingBox;
+  using ad_utility::SourceCrsType;
+  using ad_utility::WithSourceCrs;
+  using ad_utility::WktBoundingCoordinate;
+  using ad_utility::testing::matchId;
+  using enum ad_utility::BoundingCoordinate;
+  using util::geo::CRSType;
+  auto D = ad_utility::testing::DoubleId;
+
+  // The same bounding box (latitudes 2 to 4, longitudes 1 to 3) of a geometry
+  // in CRS84 and of a geometry in WGS84.
+  BoundingBox box{{2, 1}, {4, 3}};
+  WithSourceCrs<BoundingBox> crs84{box, SourceCrsType{CRSType::CRS84}};
+  WithSourceCrs<BoundingBox> wgs84{box, SourceCrsType{CRSType::WGS84}};
+
+  // In CRS84, X is the longitude.
+  EXPECT_THAT(WktBoundingCoordinate<MIN_X>{}(crs84), matchId(D(1.0)));
+  EXPECT_THAT(WktBoundingCoordinate<MIN_Y>{}(crs84), matchId(D(2.0)));
+  EXPECT_THAT(WktBoundingCoordinate<MAX_X>{}(crs84), matchId(D(3.0)));
+  EXPECT_THAT(WktBoundingCoordinate<MAX_Y>{}(crs84), matchId(D(4.0)));
+
+  // In WGS84, X is the latitude.
+  EXPECT_THAT(WktBoundingCoordinate<MIN_X>{}(wgs84), matchId(D(2.0)));
+  EXPECT_THAT(WktBoundingCoordinate<MIN_Y>{}(wgs84), matchId(D(1.0)));
+  EXPECT_THAT(WktBoundingCoordinate<MAX_X>{}(wgs84), matchId(D(4.0)));
+  EXPECT_THAT(WktBoundingCoordinate<MAX_Y>{}(wgs84), matchId(D(3.0)));
+
+  // Without a bounding box, the result is `UNDEF`.
+  ValueId undef = ValueId::makeUndefined();
+  EXPECT_EQ(WktBoundingCoordinate<MIN_X>{}(std::nullopt), undef);
+  EXPECT_EQ(WktBoundingCoordinate<MIN_Y>{}(std::nullopt), undef);
+  EXPECT_EQ(WktBoundingCoordinate<MAX_X>{}(std::nullopt), undef);
+  EXPECT_EQ(WktBoundingCoordinate<MAX_Y>{}(std::nullopt), undef);
 }
 
 // Test that a `GeoPoint` or a WKT literal is projected to the CRS specified by

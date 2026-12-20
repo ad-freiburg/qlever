@@ -277,10 +277,9 @@ static BlockMetadataRanges getNegationAwareUnionOfBlockRanges(
 }  // namespace logicalOps
 }  // namespace detail
 
-// This function retrieves the `BlockRange`s for `CompressedBlockMetadata`
-// values that contain bounding `ValueId`s with different underlying datatypes,
-// and of those that contain words of a secondary vocabulary. All of these are
-// kept by every prefilter.
+// Return the ranges of the blocks whose first and last `ValueId` have different
+// datatypes, and of the blocks that contain words of a secondary vocabulary.
+// All of these blocks are kept by every prefilter.
 static BlockMetadataRanges getRangesMixedDatatypeBlocks(
     const ValueIdSubrange& idRange, BlockMetadataSpan blockRange) {
   using enum Datatype;
@@ -289,45 +288,46 @@ static BlockMetadataRanges getRangesMixedDatatypeBlocks(
   }
   AD_CORRECTNESS_CHECK(idRange.size() % 2 == 0);
 
-  // `VocabIndex`, `LocalVocabIndex`, and `SecondaryVocabIndex` count as one
-  // datatype here: `LocalVocabIndex` IDs are interleaved with the IDs of both
-  // vocabularies, so only the three together form a contiguous run.
-  auto group = [](Datatype datatype) {
-    return datatype == LocalVocabIndex || datatype == SecondaryVocabIndex
-               ? VocabIndex
-               : datatype;
+  // `LocalVocabIndex` IDs are interleaved with the IDs of both vocabularies, so
+  // they belong to the run of `VocabIndex` or of `SecondaryVocabIndex`,
+  // depending on their position relative to the first word of the secondary
+  // vocabulary.
+  static constexpr auto firstSecondaryVocabId =
+      ValueId::makeFromSecondaryVocabIndex(SecondaryVocabIndex::make(0));
+  auto group = [](const ValueId& id) {
+    auto datatype = id.getDatatype();
+    if (datatype != LocalVocabIndex) {
+      return datatype;
+    }
+    return id < firstSecondaryVocabId ? VocabIndex : SecondaryVocabIndex;
   };
 
-  // The IDs in `idRange` (first and last ID of each block) are sorted, and the
-  // datatype is the most significant part of an ID, so the datatypes form
-  // sorted runs. Find the end of each run by binary search, which costs
-  // O(#datatypes * log #blocks) instead of a pass over all blocks. A block has
-  // mixed datatypes iff a run ends between its first ID (even position) and
-  // its last ID (odd position).
+  // Find the end of each run of IDs with the same datatype by binary search. A
+  // block has mixed datatypes if and only if a run ends between its first ID
+  // (even position) and its last ID (odd position).
+  //
+  // NOTE: The IDs in `idRange` (the first and last ID of each block) are
+  // sorted, and the datatype is the most significant part of an ID, so the IDs
+  // of each datatype form one run. This takes time O(#datatypes * log #blocks)
+  // instead of one pass over all blocks, which matters for the query planning
+  // time when a relation has millions of blocks.
   std::vector<ValueIdItPair> mixedDatatypeRanges;
   auto begin = idRange.begin();
   auto end = idRange.end();
   auto runBegin = begin;
   while (runBegin != end) {
-    auto currentGroup = group((*runBegin).getDatatype());
+    auto currentGroup = group(*runBegin);
     auto runEnd = ql::ranges::partition_point(
         runBegin, end, [&group, currentGroup](const ValueId& id) {
-          return group(id.getDatatype()) == currentGroup;
+          return group(id) == currentGroup;
         });
-    if (currentGroup == VocabIndex) {
-      // The IDs of the secondary vocabulary (and the local vocab entries stored
-      // in it) are sorted after all words of the main vocabulary, but by their
-      // insertion order, not by their string value (see
-      // `index/vocabulary/SecondaryVocabulary.h`). No prefilter can judge
-      // them, so keep all blocks from the first of them to the end of the run.
-      static constexpr auto firstSecondaryVocabId =
-          ValueId::makeFromSecondaryVocabIndex(SecondaryVocabIndex::make(0));
-      auto secondaryBegin = ql::ranges::partition_point(
-          runBegin, runEnd,
-          [](const ValueId& id) { return id < firstSecondaryVocabId; });
-      if (secondaryBegin != runEnd) {
-        mixedDatatypeRanges.emplace_back(secondaryBegin, runEnd);
-      }
+    if (currentGroup == SecondaryVocabIndex) {
+      // Keep all blocks of this run. The IDs of the secondary vocabulary (and
+      // the local vocab entries stored in it) are sorted by their insertion
+      // order and not by their string value (see
+      // `index/vocabulary/SecondaryVocabulary.h`), so a prefilter that compares
+      // by the string value cannot judge them.
+      mixedDatatypeRanges.emplace_back(runBegin, runEnd);
     }
     if (runEnd != end && (runEnd - begin) % 2 == 1) {
       mixedDatatypeRanges.emplace_back(std::prev(runEnd), runEnd);
@@ -495,41 +495,13 @@ std::string PrefixRegexExpression::asString(
       ".\nExpression is negated: ", isNegated_ ? "true.\n" : "false.\n");
 }
 
-//______________________________________________________________________________
-BlockMetadataRanges PrefixRegexExpression::evaluateImpl(
-    const IndexImpl& index, const ValueIdSubrange& idRange,
-    BlockMetadataSpan blockRange, bool getTotalComplement) const {
-  static_assert(Datatype::LocalVocabIndex > Datatype::VocabIndex);
-  static_assert(Vocab::PrefixRanges::Ranges{}.size() == 1);
-  // The local vocab holds at most the one prefix word, so it needs no memory
-  // limit.
-  LocalVocab localVocab{ad_utility::makeUnlimitedAllocator<Id>()};
-  auto prefixQuoted = absl::StrCat("\"", prefixLiteral_.getContent());
-  auto [lowerVocabIndex, upperVocabIndex] =
-      index.getVocab().prefixRanges(prefixQuoted).ranges().front();
-
-  // Set lower reference.
+// Return the prefilter `?var > Id(prev("prefix)) && ?var < Id(next("prefix))`
+// for the vocab entries in `[lowerVocabIndex, upperVocabIndex)`, the prefix
+// range of a "prefix".
+static std::unique_ptr<PrefilterExpression> makePrefixRangeExpression(
+    const IndexImpl& index, VocabIndex lowerVocabIndex,
+    VocabIndex upperVocabIndex, const Id& beginIdIri) {
   const auto& lowerIdVocab = Id::makeFromVocabIndex(lowerVocabIndex);
-  const auto& beginIdIri =
-      getValueIdFromIdOrLocalVocabEntry(smallestIri(index), localVocab);
-
-  // The `vocab.prefixRanges` returns the correct bounds only for preindexed
-  // vocab entries, there might be local vocab entries in `(lowerVocabIndex-1,
-  // lowerVocabIndex]` which still match the prefix.
-  if (isNegated_) {
-    const auto& upperIdAdjusted =
-        upperVocabIndex.get() == 0
-            ? Id::makeFromVocabIndex(upperVocabIndex)
-            : Id::makeFromVocabIndex(upperVocabIndex.decremented());
-    // Case `!STRSTARTS(?var, "prefix")` or `!REGEX(?var, "^prefix")`.
-    // Prefilter ?var >= Id(prev("prefix)) || ?var < Id("prefix).
-    return OrExpression(
-               make<LessThanExpression>(lowerIdVocab),
-               make<AndExpression>(make<GreaterThanExpression>(upperIdAdjusted),
-                                   make<LessThanExpression>(beginIdIri)))
-        .evaluateImpl(index, idRange, blockRange, getTotalComplement);
-  }
-
   // Set expression associated with the lower reference.
   auto lowerRefExpr = lowerVocabIndex.get() == 0
                           ? make<GreaterEqualExpression>(lowerIdVocab)
@@ -540,10 +512,65 @@ BlockMetadataRanges PrefixRegexExpression::evaluateImpl(
       upperVocabIndex.get() == index.getVocab().size()
           ? make<LessThanExpression>(beginIdIri)
           : make<LessThanExpression>(Id::makeFromVocabIndex(upperVocabIndex));
+  return make<AndExpression>(std::move(lowerRefExpr), std::move(upperRefExpr));
+}
+
+//______________________________________________________________________________
+BlockMetadataRanges PrefixRegexExpression::evaluateImpl(
+    const IndexImpl& index, const ValueIdSubrange& idRange,
+    BlockMetadataSpan blockRange, bool getTotalComplement) const {
+  static_assert(Datatype::LocalVocabIndex > Datatype::VocabIndex);
+  static_assert(Vocab::PrefixRanges::Ranges{}.size() == 1);
+  // The local vocab holds at most the one prefix word, so it needs no memory
+  // limit.
+  LocalVocab localVocab{ad_utility::makeUnlimitedAllocator<Id>()};
+  const auto& vocab = index.getVocab();
+  auto getVocabRange = [&vocab](std::string_view prefix) {
+    return vocab.prefixRanges(absl::StrCat("\"", prefix)).ranges().front();
+  };
+  const auto& beginIdIri =
+      getValueIdFromIdOrLocalVocabEntry(smallestIri(index), localVocab);
+
+  // The `vocab.prefixRanges` returns the correct bounds only for preindexed
+  // vocab entries, there might be local vocab entries in `(lowerVocabIndex-1,
+  // lowerVocabIndex]` which still match the prefix.
+  if (isNegated_) {
+    auto [lowerVocabIndex, upperVocabIndex] =
+        getVocabRange(prefixLiteral_.getContent());
+    // An empty range at the begin of the vocabulary excludes nothing.
+    auto upperRefExpr =
+        upperVocabIndex.get() == 0
+            ? make<GreaterEqualExpression>(
+                  Id::makeFromVocabIndex(upperVocabIndex))
+            : make<GreaterThanExpression>(
+                  Id::makeFromVocabIndex(upperVocabIndex.decremented()));
+    // Case `!STRSTARTS(?var, "prefix")` or `!REGEX(?var, "^prefix")`.
+    // Prefilter ?var >= Id(next("prefix)) || ?var < Id("prefix).
+    return OrExpression(
+               make<LessThanExpression>(
+                   Id::makeFromVocabIndex(lowerVocabIndex)),
+               make<AndExpression>(std::move(upperRefExpr),
+                                   make<LessThanExpression>(beginIdIri)))
+        .evaluateImpl(index, idRange, blockRange, getTotalComplement);
+  }
+
   // Case `STRSTARTS(?var, "prefix")` or `REGEX(?var, "^prefix")`.
-  // Prefilter ?var > Id(prev("prefix)) && ?var < Id(next("prefix)).
-  return AndExpression(std::move(lowerRefExpr), std::move(upperRefExpr))
-      .evaluateImpl(index, idRange, blockRange, getTotalComplement);
+  // Prefilter ?var > Id(prev("prefix)) && ?var < Id(next("prefix)) for each of
+  // the prefixes whose ranges together contain all matching vocab entries
+  // (more than one only because of contractions, see
+  // `getPrefixesCoveringExtensions`).
+  BlockMetadataRanges result;
+  for (const auto& prefix :
+       vocab.getLocaleManager().getPrefixesCoveringExtensions(
+           prefixLiteral_.getContent())) {
+    auto [lowerVocabIndex, upperVocabIndex] = getVocabRange(prefix);
+    result = detail::logicalOps::getUnionOfBlockRanges(
+        result,
+        makePrefixRangeExpression(index, lowerVocabIndex, upperVocabIndex,
+                                  beginIdIri)
+            ->evaluateImpl(index, idRange, blockRange, getTotalComplement));
+  }
+  return result;
 }
 
 // SECTION RELATIONAL OPERATIONS
@@ -902,7 +929,7 @@ BlockMetadataRanges GeoRectangleExpression::evaluateImpl(
 
 //______________________________________________________________________________
 std::unique_ptr<PrefilterExpression> IsInExpression::logicalComplement() const {
-  return make<IsInExpression>(referenceValues_, true);
+  return make<IsInExpression>(referenceValues_, !isNegated_);
 }
 
 //______________________________________________________________________________

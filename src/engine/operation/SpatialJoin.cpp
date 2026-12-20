@@ -48,6 +48,7 @@
 #include "util/AllocatorWithLimit.h"
 #include "util/ContainersWithAllocator.h"
 #include "util/Exception.h"
+#include "util/Math.h"
 
 // ____________________________________________________________________________
 SpatialJoin::SpatialJoin(
@@ -382,7 +383,8 @@ uint64_t SpatialJoin::getSizeEstimateBeforeLimit() {
     // result can be at most `|childLeft| * k`
     auto maxResults = getMaxResults();
     if (maxResults.has_value()) {
-      return childLeft_->getSizeEstimate() * maxResults.value();
+      return ad_utility::multiplyWithSaturation(childLeft_->getSizeEstimate(),
+                                                maxResults.value());
     }
 
     // If the rectangle of one side was known at planning time and the scans
@@ -412,7 +414,8 @@ uint64_t SpatialJoin::getSizeEstimateBeforeLimit() {
     // least one: an estimate of zero makes the multiplicities of the
     // operations above infinite and their size estimates overflow.
     return std::max<uint64_t>(
-        1, (childLeft_->getSizeEstimate() * childRight_->getSizeEstimate()) /
+        1, ad_utility::multiplyWithSaturation(childLeft_->getSizeEstimate(),
+                                              childRight_->getSizeEstimate()) /
                SPATIAL_JOIN_MAX_DIST_SIZE_ESTIMATE);
   }
   return 1;  // dummy return if not both children are added

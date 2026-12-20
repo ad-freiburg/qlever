@@ -38,6 +38,7 @@
 #include "../util/LocalVocabTestHelpers.h"
 #include "../util/RuntimeParametersTestHelpers.h"
 #include "../util/TripleComponentTestHelpers.h"
+#include "backports/algorithm.h"
 #include "backports/filesystem.h"
 // The `server` library is not built under Emscripten (`Server.cpp` crashes
 // emsdk 6.0.2's clang backend, see `src/engine/CMakeLists.txt`), so the
@@ -395,6 +396,18 @@ TEST(IndexRebuilder, remapVocabIdForSplitVocabulary) {
   // The hinted overload is also correct when going back to the first
   // vocabulary.
   EXPECT_EQ(remapVocabId(V(2), insertionPositions, hint), V(3));
+
+  // The numbers of insertions into the previous vocabularies can be computed
+  // once, and the overload that takes them gives the same results.
+  NumInsertionsIntoPreviousVocabularies numInsertionsBefore{insertionPositions};
+  EXPECT_EQ(numInsertionsBefore(VocabIndex::make(5)), 0);
+  EXPECT_EQ(numInsertionsBefore(VocabIndex::make(marker | 1)), 2);
+  size_t otherHint = 0;
+  for (uint64_t index : std::vector<uint64_t>{0, 5, marker, marker | 1, 2}) {
+    EXPECT_EQ(remapVocabId(V(index), insertionPositions, otherHint,
+                           numInsertionsBefore),
+              remapVocabId(V(index), insertionPositions));
+  }
 }
 
 // _____________________________________________________________________________
@@ -493,10 +506,12 @@ TEST(IndexRebuilder, readIndexAndRemap) {
       ADDITIONAL_COLUMN_GRAPH_ID, ADDITIONAL_COLUMN_INDEX_SUBJECT_PATTERN,
       ADDITIONAL_COLUMN_INDEX_OBJECT_PATTERN};
 
-  auto range = readIndexAndRemap(
-      permutation, blockMetadataRanges, state, localVocabMapping,
-      insertionPositions, blankNodeBlocks, minBlankNodeIndex,
-      cancellationHandle, additionalColumns, executor());
+  RemappingContext context{
+      state,           localVocabMapping, insertionPositions,
+      blankNodeBlocks, minBlankNodeIndex, cancellationHandle,
+      executor()};
+  auto range = context.readIndexAndRemap(permutation, blockMetadataRanges,
+                                         additionalColumns);
 
   std::vector<IdTableStatic<0>> idTables = ::ranges::to<std::vector>(
       ql::views::transform(range, ad_utility::staticCast<IdTableStatic<0>&&>));
@@ -595,11 +610,12 @@ TEST(IndexRebuilder, createPermutationWriterTask) {
   ad_utility::HashMap<Id::T, Id> localVocabMapping;
   std::vector<VocabIndex> insertionPositions;
   std::vector<uint64_t> blankNodeBlocks;
+  RemappingContext context{
+      state, localVocabMapping,  insertionPositions, blankNodeBlocks,
+      1,     cancellationHandle, executor()};
   auto task = createPermutationWriterTask(
       newIndex, index.getImpl().getPermutation(Permutation::Enum::PSO),
-      index.getImpl().getPermutation(Permutation::Enum::POS), false, state,
-      localVocabMapping, insertionPositions, blankNodeBlocks, 1,
-      cancellationHandle, executor());
+      index.getImpl().getPermutation(Permutation::Enum::POS), false, context);
 
   // Assert nothing has happened yet
   for (std::string_view suffix : suffixes) {
@@ -731,8 +747,8 @@ TEST(IndexRebuilder, materializeToIndex) {
 
       IndexImpl newIndex{ad_utility::makeUnlimitedAllocator<Id>()};
       newIndex.usePatterns() = usePatterns;
-      newIndex.loadAllPermutations() = loadAllPermutations;
       newIndex.createFromOnDiskIndex(newIndexName, false);
+      EXPECT_EQ(newIndex.hasAllPermutations(), loadAllPermutations);
 
       // The rebuilt index gets its own, more recent build date. Both dates are
       // recorded with second resolution, so the rebuild may happen within the
@@ -754,7 +770,7 @@ TEST(IndexRebuilder, materializeToIndex) {
       EXPECT_EQ(newIndex.numTriples().internal, usePatterns ? 2 : 0);
       EXPECT_EQ(newIndex.numDistinctPredicates().normal, 3);
       EXPECT_EQ(newIndex.numDistinctPredicates().internal, usePatterns ? 1 : 0);
-      if (newIndex.loadAllPermutations()) {
+      if (newIndex.hasAllPermutations()) {
         EXPECT_EQ(newIndex.numDistinctSubjects().value().normal, 4);
         EXPECT_EQ(newIndex.numDistinctSubjects().value().internal, 0);
         EXPECT_EQ(newIndex.numDistinctObjects().value().normal, 4);
@@ -774,6 +790,138 @@ TEST(IndexRebuilder, materializeToIndex) {
       }
     }
   }
+}
+
+// Rebuild an index of which only the `expectedPermutations` are loaded, in
+// particular permutations without their twin (see
+// `createSinglePermutationWriterTask`). The rebuilt index must have exactly the
+// loaded permutations with the same contents (including the delta triples) and
+// multiplicities as an index that is built from scratch. The `suffix` makes
+// the names of the index files unique.
+void testMaterializeToIndexWithSomePermutations(
+    const std::vector<Permutation::Enum>& expectedPermutations,
+    std::string_view suffix) {
+  auto cancellationHandle =
+      std::make_shared<ad_utility::SharedCancellationHandle::element_type>();
+  std::string indexName = absl::StrCat(gtestCurrentTestName(), suffix);
+  std::string baseFolder = absl::StrCat(indexName, "-new");
+  std::string newIndexName = baseFolder + "/index";
+  const std::string originalTriples =
+      "<a> <b> <c> . <a> <b> <d> . <a> <e> <c> . <d> <e> <a> . ";
+  const std::string insertedTriples = "<c> <b> <a> . <a> <b> <a> . ";
+  auto makeIndex = [](std::string name, std::string turtle) {
+    ad_utility::testing::TestIndexConfig config{std::move(turtle)};
+    config.usePatterns = false;
+    return ad_utility::testing::makeTestIndex(name, std::move(config));
+  };
+  // Build an index with all six permutations, but only load some of them.
+  makeIndex(indexName, originalTriples);
+  Index index{ad_utility::makeUnlimitedAllocator<Id>()};
+  index.usePatterns() = false;
+  index.permutationsToBuildOrLoad() = expectedPermutations;
+  index.createFromOnDiskIndex(indexName, false);
+  // An index that is built from scratch from all the triples, for reference.
+  auto reference = makeIndex(absl::StrCat(indexName, "-ref"),
+                             originalTriples + insertedTriples);
+  ASSERT_THAT(::ranges::to_vector(index.loadedPermutations()),
+              ::testing::ElementsAreArray(expectedPermutations));
+
+  index.deltaTriplesManager().modify<void>(
+      [&cancellationHandle, &index](DeltaTriples& deltaTriples) {
+        auto id = ad_utility::testing::makeGetId(index);
+        auto g = id(std::string{DEFAULT_GRAPH_IRI});
+        deltaTriples.insertTriples(
+            cancellationHandle,
+            {IdTriple<0>{std::array{id("<a>"), id("<b>"), id("<a>"), g}},
+             IdTriple<0>{std::array{id("<c>"), id("<b>"), id("<a>"), g}}});
+      });
+  auto [state, vocab, blankNodes] =
+      index.deltaTriplesManager()
+          .getCurrentLocatedTriplesSharedStateWithVocab();
+
+  ql::filesystem::create_directory(baseFolder);
+  absl::Cleanup removeIndexFiles{
+      [&baseFolder] { ql::filesystem::remove_all(baseFolder); }};
+  qlever::materializeToIndex(index.getImpl(), newIndexName, state, vocab,
+                             blankNodes, cancellationHandle, executor(),
+                             newIndexName + ".log");
+
+  IndexImpl newIndex{ad_utility::makeUnlimitedAllocator<Id>()};
+  newIndex.createFromOnDiskIndex(newIndexName, false);
+  EXPECT_THAT(::ranges::to_vector(newIndex.loadedPermutations()),
+              ::testing::ElementsAreArray(expectedPermutations));
+  // The permutations that were not loaded do not exist.
+  for (auto permutation : Permutation::PERMUTATIONS_WITHOUT_GRAPH) {
+    if (ad_utility::contains(expectedPermutations, permutation)) {
+      continue;
+    }
+    for (const auto& file : Permutation::fileNames(permutation, newIndexName)) {
+      EXPECT_FALSE(ql::filesystem::exists(file)) << file;
+    }
+  }
+  // No temporary file of the twins (whose names all start with the name of the
+  // file of the permutation, followed by `.twin`) is left over.
+  for (const auto& entry : ql::filesystem::directory_iterator(baseFolder)) {
+    EXPECT_THAT(entry.path().filename().string(),
+                ::testing::Not(::testing::HasSubstr(".twin")));
+  }
+  EXPECT_EQ(newIndex.numTriples().normal, 6);
+  EXPECT_EQ(newIndex.numDistinctSubjects().value().normal, 3);
+  EXPECT_EQ(newIndex.numDistinctObjects().value().normal, 3);
+
+  // Compare the contents and the metadata of the relations of each
+  // permutation with those of the `reference`. The vocabularies are the same,
+  // so are the IDs.
+  const auto& referenceImpl = reference.getImpl();
+  auto emptyState =
+      newIndex.deltaTriplesManager().getCurrentLocatedTriplesSharedState();
+  auto referenceState =
+      reference.deltaTriplesManager().getCurrentLocatedTriplesSharedState();
+  for (auto permutation : expectedPermutations) {
+    SCOPED_TRACE(Permutation::toString(permutation));
+    const auto& referencePermutation =
+        referenceImpl.getPermutation(permutation);
+    const auto& newPermutation = newIndex.getPermutation(permutation);
+    ScanSpecification fullScan{std::nullopt, std::nullopt, std::nullopt};
+    auto expected = referencePermutation.scan(
+        referencePermutation.getScanSpecAndBlocks(fullScan, *referenceState),
+        {}, cancellationHandle, *referenceState, executor());
+    auto actual = newPermutation.scan(
+        newPermutation.getScanSpecAndBlocks(fullScan, *emptyState), {},
+        cancellationHandle, *emptyState, executor());
+    EXPECT_EQ(actual, expected);
+    for (Id col0 : expected.getColumn(0)) {
+      auto expectedMetadata =
+          referencePermutation.getMetadata(col0, *referenceState);
+      auto actualMetadata = newPermutation.getMetadata(col0, *emptyState);
+      ASSERT_TRUE(expectedMetadata.has_value());
+      ASSERT_TRUE(actualMetadata.has_value());
+      EXPECT_EQ(actualMetadata->numRows_, expectedMetadata->numRows_);
+      EXPECT_EQ(actualMetadata->getCol1Multiplicity(),
+                expectedMetadata->getCol1Multiplicity());
+      EXPECT_EQ(actualMetadata->getCol2Multiplicity(),
+                expectedMetadata->getCol2Multiplicity());
+    }
+  }
+}
+
+// Test `materializeToIndex` for an index of which only some of the
+// permutations are loaded. The single permutations are the second (SOP, OSP)
+// or the first (SPO, OPS) of their pair of twins in `Permutation::TWIN_PAIRS`.
+TEST(IndexRebuilder, materializeToIndexWithSomePermutations) {
+  testMaterializeToIndexWithSomePermutations(
+      {Permutation::PSO, Permutation::POS, Permutation::SOP, Permutation::OSP},
+      "-sop-osp");
+  testMaterializeToIndexWithSomePermutations(
+      {Permutation::PSO, Permutation::POS, Permutation::SPO, Permutation::OPS},
+      "-spo-ops");
+
+  // All the scans and writers share a single thread, which must not deadlock.
+  auto cleanup = setRuntimeParameterForTest<
+      &RuntimeParameters::rebuildIndexMaxNumThreads_>(1);
+  testMaterializeToIndexWithSomePermutations(
+      {Permutation::PSO, Permutation::POS, Permutation::SPO, Permutation::OSP},
+      "-spo-osp-one-thread");
 }
 
 // _____________________________________________________________________________

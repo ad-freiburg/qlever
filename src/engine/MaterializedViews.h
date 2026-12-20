@@ -275,8 +275,8 @@ class MaterializedView : public std::enable_shared_from_this<MaterializedView> {
   LocatedTriplesSharedState locatedTriplesState() const;
 
   // Checks if the given name is allowed for a materialized view. Currently only
-  // alphanumerics and hyphens are allowed. This is relevant for safe filenames
-  // and for correctly splitting the special predicate.
+  // alphanumerics, underscores, and hyphens are allowed. This is relevant for
+  // safe filenames and for correctly splitting the special predicate.
   static bool isValidName(std::string_view name);
   static void throwIfInvalidName(std::string_view name);
 
@@ -515,8 +515,9 @@ class MaterializedViewsManager {
       const VariableToColumnMap& varToCol) const;
 
   // Write a `MaterializedView` given a valid `name` (consisting only of
-  // alphanumerics and hyphens) and a `plannedQuery` to be executed. The query's
-  // result is written to the view. The view is then loaded automatically.
+  // alphanumerics, underscores, and hyphens) and a `plannedQuery` to be
+  // executed. The query's result is written to the view. The view is then
+  // loaded automatically.
   //
   // If a view with the same name is already loaded, it is unloaded before
   // writing.

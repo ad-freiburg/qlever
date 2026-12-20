@@ -20,6 +20,7 @@
 #include <spatialjoin/BoxIds.h>
 #include <util/geo/Geo.h>
 
+#include <algorithm>
 #include <array>
 #include <iostream>
 #include <memory>
@@ -65,6 +66,10 @@ struct ParseResult {
   CRSType actualCrs_;
   // The CRS named by the IRI of the WKT literal (before the projection).
   CRSType sourceCrs_;
+  // Whether there is no `parsedWkt_` because of an unsupported CRS IRI. This
+  // cannot be seen from `sourceCrs_`, which is `UNSUPPORTED` for every literal
+  // without a `parsedWkt_`.
+  bool failedWithUnsupportedCrs_ = false;
 };
 constexpr inline CRSType defaultCrs = CRSType::CRS84;
 
@@ -196,13 +201,16 @@ inline ParseResult parseWktOrThrow(const std::string_view& wkt,
   }
 
   // Without a geometry (invalid WKT type or a parse error), there is no CRS to
-  // report either.
+  // report either, only whether the CRS was the reason.
+  const bool failedWithUnsupportedCrs =
+      !parsed.has_value() && crsType == CRSType::UNSUPPORTED;
   if (!parsed.has_value()) {
     type = WKTType::NONE;
     projCrs = CRSType::UNSUPPORTED;
     crsType = CRSType::UNSUPPORTED;
   }
-  return ParseResult{std::move(parsed), type, projCrs, crsType};
+  return ParseResult{std::move(parsed), type, projCrs, crsType,
+                     failedWithUnsupportedCrs};
 }
 
 // Like `parseWktOrThrow`, but invalid WKT yields a `ParseResult` without a
@@ -348,6 +356,28 @@ inline DPoint projectInt32WebMercToDoubleLatLng(const I32Point& p) {
 inline DBox projectInt32WebMercToDoubleLatLng(const I32Box& box) {
   return {projectInt32WebMercToDoubleLatLng(box.getLowerLeft()),
           projectInt32WebMercToDoubleLatLng(box.getUpperRight())};
+}
+
+// The bounding box from a `GeometryInfo` in the web mercator int32
+// coordinates of `sj::WKTParser`, padded such that it contains the geometry,
+// but not beyond the valid coordinates.
+//
+// NOTE: The corners of the bounding box are rounded to the nearest `GeoPoint`
+// (an error of less than `2e-7` degrees). A longitude beyond 180 degrees would
+// wrap around in the projection (see `latLngToWebMerc`).
+inline I32Box paddedBoundingBoxToInt32WebMerc(const BoundingBox& boundingBox) {
+  constexpr double padding = 1e-6;
+  auto pad = [](const DPoint& point, double delta) {
+    return DPoint{std::clamp(point.getX() + delta, -180.0, 180.0),
+                  std::clamp(point.getY() + delta, -90.0, 90.0)};
+  };
+  auto box = boundingBoxToUtilBox(boundingBox);
+  auto lowerLeft = latLngToWebMerc(pad(box.getLowerLeft(), -padding));
+  auto upperRight = latLngToWebMerc(pad(box.getUpperRight(), padding));
+  return {{static_cast<int32_t>(std::floor(lowerLeft.getX() * PREC)),
+           static_cast<int32_t>(std::floor(lowerLeft.getY() * PREC))},
+          {static_cast<int32_t>(std::ceil(upperRight.getX() * PREC)),
+           static_cast<int32_t>(std::ceil(upperRight.getY() * PREC))}};
 }
 
 // Counts the number of geometries in a geometry collection.
@@ -1094,9 +1124,10 @@ struct UtilGeomProjectionVisitor {
     // A `GeoPointOrWkt` carries its own source CRS (the IRI of the literal),
     // so `sourceCrs_` is ignored and the projection to `targetCrs_` is done
     // while parsing.
-    auto [parsed, wktType, crsType, sourceCrs] =
+    auto [parsed, wktType, crsType, sourceCrs, unsupportedCrsFail] =
         ParseGeoPointOrWktVisitor{}(geoPointOrWkt, targetCrs_);
-    return ParseResult{std::move(parsed), wktType, targetCrs_, sourceCrs};
+    return ParseResult{std::move(parsed), wktType, targetCrs_, sourceCrs,
+                       unsupportedCrsFail};
   }
 };
 

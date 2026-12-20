@@ -51,7 +51,7 @@ LocalVocabContextImpl::getSecondaryVocabIndex(std::string_view word) const {
 // _____________________________________________________________________________
 std::optional<Id> LocalVocabContextImpl::encodeAsId(
     std::string_view word) const {
-  return encodedIriManager_->encode(word);
+  return (*encodedIriManager_)->encode(word);
 }
 
 // _____________________________________________________________________________
