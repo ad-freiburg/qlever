@@ -19,6 +19,7 @@
 
 #include "backports/algorithm.h"
 #include "backports/numeric.h"
+#include "engine/idTable/rowMajorSort/CompareIds.h"
 #include "index/KeyOrder.h"
 #include "index/compressedRelationWriter/CompressedRelationWriter.h"
 #include "util/Algorithm.h"
@@ -75,11 +76,20 @@ inline constexpr auto pickBitsOfColumns =
 // any payload columns). The comparison is performed on the bits of the `Id`s,
 // see `pickBitsOfColumns` above.
 struct ComparatorForConstCol0 {
-  // The columns whose bits are compared, see `ad_utility::sortByBitwiseKeys`
-  // in `BitwiseKeySort.h`. The constant column `c0Idx` is added as the last
-  // key, so that the keys of a table without payload columns are complete rows
-  // (which that function sorts without an additional index).
-  static constexpr std::array<size_t, 4> bitwiseKeyColumns{
+  // The columns whose bits are compared, see
+  // `ad_utility::rowMajorSort::hasRowMajorKeyColumns`.
+  //
+  // NOTE 1: As for `SortTriple`, these two members make the twin sorters of the
+  // permutation writer sort their blocks with the much faster
+  // `rowMajorSort::sortIdTable` (see `BlockSorterFor`), so they must describe
+  // exactly the order of the comparison below.
+  //
+  // NOTE 2: The constant column `c0Idx` is added as the last key, so that the
+  // keys of a table without payload columns are complete rows (which an
+  // `Unstable` `sortIdTable` sorts without the index of the row, and therefore
+  // more efficiently).
+  using RowMajorCompareId = ad_utility::rowMajorSort::CompareIdsByBits;
+  static constexpr std::array<size_t, 4> rowMajorKeyColumns{
       c1Idx, c2Idx, ADDITIONAL_COLUMN_GRAPH_ID, c0Idx};
   template <typename A, typename B>
   constexpr bool operator()(const A& a, const B& b) const {

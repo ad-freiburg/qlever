@@ -1,6 +1,6 @@
 addLinkAndDiscoverTest(AsyncIdTablePusherTest engine testUtil)
 
-addLinkAndDiscoverTest(BitwiseKeySortTest engine testUtil)
+addLinkAndDiscoverTest(BlockSorterTest engine index testUtil)
 
 addLinkAndDiscoverTest(CompressedExternalIdTableTest engine index testUtil)
 
