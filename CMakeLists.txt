@@ -362,7 +362,7 @@ FetchContent_Declare(
 FetchContent_Declare(
         spatialjoin
         GIT_REPOSITORY https://github.com/ad-freiburg/spatialjoin
-        GIT_TAG 9d8ff6f0925d52ca77c32160d3f4ac70dff8a1d1
+        GIT_TAG 7ff78add15b3b6f136eab8b8111fb5e2bb9eea88
         SYSTEM
         EXCLUDE_FROM_ALL
 )
