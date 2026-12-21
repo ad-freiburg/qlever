@@ -157,10 +157,26 @@ constexpr inline std::string_view ENTAILED_GRAPH_IRI =
     makeQleverInternalIriConst<string_constants::detail::entailed_graph>();
 
 // The names of materialized views that are used for entailment.
-constexpr inline std::string_view ENTAILMENT_VIEW_RDFS9_SO =
+constexpr inline std::string_view ENTAILMENT_VIEW_RDFS9_SO_NAME =
     "entailment-rdfs9-so";
-constexpr inline std::string_view ENTAILMENT_VIEW_RDFS9_OS =
+constexpr inline std::string_view ENTAILMENT_VIEW_RDFS9_OS_NAME =
     "entailment-rdfs9-os";
+
+// The queries used when building the materialized views for entailment.
+constexpr inline std::string_view ENTAILMENT_VIEW_RDFS9_SO_QUERY =
+    "SELECT DISTINCT ?s ?o WHERE { { ?s "
+    "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>/<http://www.w3.org/2000/"
+    "01/rdf-schema#subClassOf>* ?o } UNION { GRAPH "
+    "<http://qlever.cs.uni-freiburg.de/builtin-functions/entailed-graph> { ?s "
+    "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>/<http://www.w3.org/2000/"
+    "01/rdf-schema#subClassOf>* ?o } } }";
+constexpr inline std::string_view ENTAILMENT_VIEW_RDFS9_OS_QUERY =
+    "SELECT DISTINCT ?o ?s WHERE { { ?s "
+    "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>/<http://www.w3.org/2000/"
+    "01/rdf-schema#subClassOf>* ?o } UNION { GRAPH "
+    "<http://qlever.cs.uni-freiburg.de/builtin-functions/entailed-graph> { ?s "
+    "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>/<http://www.w3.org/2000/"
+    "01/rdf-schema#subClassOf>* ?o } } }";
 
 namespace string_constants::detail {
 constexpr inline std::string_view blank_node_prefix = "blank-node/";

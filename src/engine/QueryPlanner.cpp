@@ -3654,28 +3654,41 @@ void QueryPlanner::GraphPatternPlanner::visitBasicGraphPattern(
   // Then collect the triples. Transform each triple with a property path to
   // an equivalent form without property path (using `seedFromPropertyPath`).
   for (const auto& t : v._triples) {
+    planner_.checkCancellation();
     auto triple = t;
 
     // If entailment is enabled, alter the query: If the predicate is "rdf:type"
     // or "rdf:type/rdfs:subClassOf*", get the result from the entailment view
     // instead.
-    if (qec_->enableEntailment() &&
-        (triple.getSimplePredicate() == "<http://www.w3.org/1999/02/"
-                                        "22-rdf-syntax-ns#type>" ||
-         (std::get_if<PropertyPath>(&triple.p_) &&
-          std::get<PropertyPath>(triple.p_) == typeSubClassOfStar)) &&
-        !(triple.s_ == triple.o_ && triple.s_.isVariable())) {
-      // There are two views for ?s rdf:type/rdfs:subClassOf* ?o: One sorted by
-      // its subjects (rdfs9-so), one sorted by its objects (rdfs9-os):
-      std::string_view entailmentView = triple.o_.isVariable()
-                                            ? ENTAILMENT_VIEW_RDFS9_SO
-                                            : ENTAILMENT_VIEW_RDFS9_OS;
-      ad_utility::HashMap<Variable, TripleComponent> requestedColumns = {
-          {Variable("?s"), triple.s_}, {Variable("?o"), triple.o_}};
-      visitMaterializedViewQuery(parsedQuery::MaterializedViewQuery(
-          std::string{entailmentView}, requestedColumns));
-    } else if (std::holds_alternative<Variable>(triple.p_) ||
-               triple.getSimplePredicate().has_value()) {
+    if (qec_->enableEntailment() && !planner_.isInsideEntailmentRewrite_) {
+      const auto* p = std::get_if<Variable>(&triple.p_);
+      if (p && triple.s_ != TripleComponent{*p} &&
+          triple.o_ != TripleComponent{*p}) {
+        // Instead of the triple 's ?p o', visit
+        // '{ s ?p o . FILTER(?p != rdf:type) } UNION
+        // { s rdf:type o . BIND(rdf:type AS ?p) }'
+        candidatePlans_.push_back(
+            singlePlanVec(makeEntailmentUnion(triple, *p)));
+        continue;
+      } else if ((triple.getSimplePredicate() == "<http://www.w3.org/1999/02/"
+                                                 "22-rdf-syntax-ns#type>" ||
+                  (std::get_if<PropertyPath>(&triple.p_) &&
+                   std::get<PropertyPath>(triple.p_) == typeSubClassOfStar)) &&
+                 !(triple.s_ == triple.o_ && triple.s_.isVariable())) {
+        // There are two views for ?s rdf:type/rdfs:subClassOf* ?o: One sorted
+        // by its subjects (rdfs9-so), one sorted by its objects (rdfs9-os):
+        std::string_view entailmentView = triple.o_.isVariable()
+                                              ? ENTAILMENT_VIEW_RDFS9_SO_NAME
+                                              : ENTAILMENT_VIEW_RDFS9_OS_NAME;
+        ad_utility::HashMap<Variable, TripleComponent> requestedColumns = {
+            {Variable("?s"), triple.s_}, {Variable("?o"), triple.o_}};
+        visitMaterializedViewQuery(parsedQuery::MaterializedViewQuery(
+            std::string{entailmentView}, requestedColumns));
+        continue;
+      }
+    }
+    if (std::holds_alternative<Variable>(triple.p_) ||
+        triple.getSimplePredicate().has_value()) {
       candidateTriples_._triples.push_back(triple);
     } else {
       auto children = planner_.seedFromPropertyPath(
@@ -3689,7 +3702,6 @@ void QueryPlanner::GraphPatternPlanner::visitBasicGraphPattern(
       ql::ranges::move(children._filters,
                        std::back_inserter(rootPattern_->_filters));
     }
-    planner_.checkCancellation();
   }
 }
 
@@ -3935,6 +3947,50 @@ void QueryPlanner::GraphPatternPlanner::visitUnion(parsedQuery::Union& arg) {
   SubtreePlan candidate =
       makeSubtreePlan<Union>(planner_._qec, left._qet, right._qet);
   visitGroupOptionalOrMinus(singlePlanVec(std::move(candidate)));
+}
+
+// _______________________________________________________________
+SubtreePlan QueryPlanner::GraphPatternPlanner::makeEntailmentUnion(
+    const SparqlTriple& triple, const Variable& p) {
+  using sparqlExpression::SparqlExpressionPimpl;
+  constexpr std::string_view rdfType =
+      "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>";
+
+  // Left side: { s ?p o.  FILTER(?p != rdf:type) }. The `rdf:type` triples are
+  // removed, because the entailment view on the right side contains them.
+  ParsedQuery::GraphPattern left{allocator()};
+  parsedQuery::BasicGraphPattern leftBgp{{{}, allocator()}};
+  leftBgp._triples.push_back(triple);
+  left._graphPatterns.emplace_back(std::move(leftBgp));
+  left._filters.push_back(SparqlFilter{
+      SparqlExpressionPimpl{makeNotEqualExpression(p, rdfType),
+                            absl::StrCat(rdfType, " != ", p.name())}});
+
+  // Right side: { s rdf:type o. BIND(rdf:type AS ?p) }. The triple is
+  // rewritten to a scan of the entailment view in `visitBasicGraphPattern`.
+  ParsedQuery::GraphPattern right{allocator()};
+  parsedQuery::BasicGraphPattern rightBgp{{{}, allocator()}};
+  rightBgp._triples.emplace_back(
+      triple.s_,
+      PropertyPath::fromIri(TripleComponent::Iri::fromIriref(rdfType)),
+      triple.o_);
+  right._graphPatterns.emplace_back(std::move(rightBgp));
+  right._graphPatterns.emplace_back(parsedQuery::Bind{
+      SparqlExpressionPimpl{std::make_unique<sparqlExpression::IriExpression>(
+                                TripleComponent::Iri::fromIriref(rdfType)),
+                            std::string{rdfType}},
+      p});
+
+  // Only the left side must not be rewritten again (otherwise the rewriting
+  // would recurse endlessly).
+  SubtreePlan leftPlan = [&]() {
+    planner_.isInsideEntailmentRewrite_ = true;
+    absl::Cleanup reset{
+        [this]() { planner_.isInsideEntailmentRewrite_ = false; }};
+    return optimizeSingle(&left);
+  }();
+  SubtreePlan rightPlan = optimizeSingle(&right);
+  return makeSubtreePlan<Union>(planner_._qec, leftPlan._qet, rightPlan._qet);
 }
 
 // _______________________________________________________________

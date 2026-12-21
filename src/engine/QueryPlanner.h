@@ -47,6 +47,10 @@ class QueryPlanner {
   parsedQuery::GroupGraphPattern::GraphVariableBehaviour
       defaultGraphBehaviour_ =
           parsedQuery::GroupGraphPattern::GraphVariableBehaviour::ALL;
+  // True while the left side of the entailment union (`s ?p o` without
+  // `rdf:type`) is planned, so that it is not rewritten again (see
+  // `GraphPatternPlanner::makeEntailmentUnion`).
+  bool isInsideEntailmentRewrite_ = false;
 
  public:
   using JoinColumns = qlm::vector<std::array<ColumnIndex, 2>>;
@@ -833,6 +837,13 @@ class QueryPlanner {
     void visitMaterializedViewQuery(
         const parsedQuery::MaterializedViewQuery& viewQuery);
     void visitUnion(parsedQuery::Union& un);
+    // For entailment: Return a plan for the triple `s ?p o` (with variable
+    // predicate `?p`) that also contains the triples entailed by rdfs9:
+    // '{ s ?p o FILTER(?p != rdf:type) }
+    //  UNION { s rdf:type o BIND(rdf:type AS ?p) }'.
+    // The right side is rewritten to a scan of the entailment view.
+    SubtreePlan makeEntailmentUnion(const SparqlTriple& triple,
+                                    const Variable& p);
     void visitSubquery(parsedQuery::Subquery& subquery);
     void visitDescribe(parsedQuery::Describe& describe);
 
