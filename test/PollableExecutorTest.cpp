@@ -679,15 +679,55 @@ TEST(WaitOnExecutor, nothingIsPolledIfAlreadyReady) {
   EXPECT_TRUE(otherWasRun);
 }
 
+// Test that a waiting task of a client at its limit continues soon after the
+// work it waits for is done, although another client always has more tasks
+// queued. The waiting thread runs the tasks of the scheduler, and not the
+// workers that are queued in the underlying pool, so it can lend its slot to
+// the task that it waits for.
+TEST(WaitOnExecutor, waitingTaskIsNotStarvedByOtherClient) {
+  ThreadPool pool{1};
+  // With a second slot, the scheduler posts a second worker to the pool, which
+  // is queued while the waiting task runs.
+  auto scheduler =
+      std::make_shared<ad_utility::FairScheduler>(pool.get_executor(), 2);
+  auto makeExecutor = [&scheduler](size_t maxConcurrency) -> PollableExecutor {
+    return ad_utility::FairShareExecutor{
+        scheduler, ad_utility::FairScheduler::makeClient(
+                       ad_utility::FairShareClass::Background, maxConcurrency)};
+  };
+  PollableExecutor limited = makeExecutor(1);
+  PollableExecutor other = makeExecutor(std::numeric_limits<size_t>::max());
+  constexpr size_t numOtherTasks = 1000;
+  std::atomic<size_t> numRun = 0;
+  size_t numRunWhenWaitReturned = runOnExecutorAndWait(limited, [&]() {
+    for (size_t i = 0; i < numOtherTasks; ++i) {
+      net::post(other, [&numRun]() {
+        std::this_thread::sleep_for(10us);
+        ++numRun;
+      });
+    }
+    auto future = net::post(limited, net::use_future([]() { return 5; }));
+    EXPECT_EQ(ad_utility::getFutureOnExecutor(limited, std::move(future)), 5);
+    return numRun.load();
+  });
+  EXPECT_LT(numRunWhenWaitReturned, numOtherTasks / 2);
+  pool.join();
+  EXPECT_EQ(numRun, numOtherTasks);
+}
+
 // Test that a waiting task continues soon after the work it waits for is done,
 // even if a worker of its scheduler runs on top of it while the scheduler
 // always has more tasks queued. Such a worker only runs a single task, so the
-// waiting task doesn't have to wait until the queue is empty.
+// waiting task doesn't have to wait until the queue is empty. A worker runs on
+// top of a waiting task if the task waits on the underlying pool (or if the
+// scheduler had no task to run when the task polled it, see
+// `FairScheduler::pollOne`).
 TEST(WaitOnExecutor, workerOnTopOfWaitingTaskRunsOneTask) {
   ThreadPool pool{1};
   // With a second slot, the scheduler posts a second worker to the pool, which
   // then runs on top of the waiting task.
   PollableExecutor executor = makeFairShareClient(pool.get_executor(), 2);
+  PollableExecutor underlying{pool.get_executor()};
   // A stream of tasks, each of which posts the next one.
   constexpr size_t numStreamTasks = 1000;
   std::atomic<size_t> numRun = 0;
@@ -699,7 +739,8 @@ TEST(WaitOnExecutor, workerOnTopOfWaitingTaskRunsOneTask) {
   size_t numRunWhenWaitReturned = runOnExecutorAndWait(executor, [&]() {
     net::post(executor, streamTask);
     auto future = net::post(executor, net::use_future([]() { return 5; }));
-    EXPECT_EQ(ad_utility::getFutureOnExecutor(executor, std::move(future)), 5);
+    EXPECT_EQ(ad_utility::getFutureOnExecutor(underlying, std::move(future)),
+              5);
     return numRun.load();
   });
   EXPECT_LT(numRunWhenWaitReturned, 10u);

@@ -243,11 +243,13 @@ void FairScheduler::runWorker() {
       postWorker();
       std::rethrow_exception(exception);
     }
-    // If this worker runs on top of a waiting task, then that task can only
-    // continue after this worker returns. Without the following, the waiting
-    // task would have to wait until the queue is empty, which might never
-    // happen under steady load, even if the work it waits for is long done. So
-    // only run one task, and hand the slot of this worker over to a new one.
+    // If this worker runs on top of a waiting task (because the waiting thread
+    // has polled the underlying executor, see `pollOne`), then that task can
+    // only continue after this worker returns. Without the following, the
+    // waiting task would have to wait until the queue is empty, which might
+    // never happen under steady load, even if the work it waits for is long
+    // done. So only run one task, and hand the slot of this worker over to a
+    // new one.
     if (qlever::isRunningInsideWait()) {
       state_.wlock()->recordFinishedTask(*client, seconds);
       postWorker();
@@ -266,13 +268,6 @@ size_t FairScheduler::pollOne() {
   AD_CONTRACT_CHECK(underlyingPoller_.pollOne_ != nullptr,
                     "The underlying executor of the `FairScheduler` is not "
                     "pollable");
-  // Prefer the handlers of the underlying executor, which are typically short
-  // (e.g. completion handlers or the resumption of coroutines).
-  if (size_t numHandlers =
-          underlyingPoller_.pollOne_(underlyingPoller_.context_);
-      numHandlers > 0) {
-    return numHandlers;
-  }
   // The tasks of this scheduler that the calling thread currently runs (if any)
   // are suspended while it polls, but `Client::numRunning_` still counts them.
   // We call the next task `B`. If this thread runs a suspended task `A` of the
@@ -316,7 +311,15 @@ size_t FairScheduler::pollOne() {
     return result;
   });
   if (!next.has_value()) {
-    return 0;
+    // Only if this scheduler has no task that may run, run a handler of the
+    // underlying executor, which may be needed for the work that the calling
+    // thread waits for (e.g. an operation of `boost::asio` that was not posted
+    // via this scheduler). It is not preferred, because the handlers of the
+    // underlying executor include the workers of this scheduler. They choose
+    // their tasks without the slots that the calling thread could lend, so a
+    // waiting task of a client at its limit could only continue after all the
+    // queued tasks of the other clients are done.
+    return underlyingPoller_.pollOne_(underlyingPoller_.context_);
   }
   auto& [client, task] = next.value();
   auto [seconds, exception] = runAndDestroy(this, *client, std::move(task));

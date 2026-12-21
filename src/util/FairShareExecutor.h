@@ -267,9 +267,9 @@ class FairScheduler : public std::enable_shared_from_this<FairScheduler>,
   void submit(const std::shared_ptr<Client>& client, Task task);
 
   // Run at most one ready handler in the calling thread without blocking, and
-  // return the number of handlers that were run. This is either a ready handler
-  // of the underlying executor (see `qlever::PollableExecutor::poll_one`), or,
-  // if there is none, the next task of this scheduler that may run. The latter
+  // return the number of handlers that were run. This is the next task of this
+  // scheduler that may run, or, only if there is none, a ready handler of the
+  // underlying executor (see `qlever::PollableExecutor::poll_one`). The former
   // is also possible if all the slots are occupied, because the calling thread
   // is supposed to be a thread of the underlying executor that waits for other
   // work (see `util/WaitOnExecutor.h`), so it lends its slot to the task. The
