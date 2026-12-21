@@ -290,6 +290,25 @@ void Permutation::checkContainsPsoAndPos(ql::span<const Enum> permutations) {
 }
 
 // _____________________________________________________________________
+Permutation::Enum Permutation::twin(Enum permutation) {
+  switch (permutation) {  // LCOV_EXCL_BR_LINE
+    case Enum::PSO:
+      return Enum::POS;
+    case Enum::POS:
+      return Enum::PSO;
+    case Enum::SPO:
+      return Enum::SOP;
+    case Enum::SOP:
+      return Enum::SPO;
+    case Enum::OPS:
+      return Enum::OSP;
+    case Enum::OSP:
+      return Enum::OPS;
+  }
+  AD_FAIL();  // LCOV_EXCL_LINE
+}  // LCOV_EXCL_LINE
+
+// _____________________________________________________________________
 bool Permutation::isSameSet(ql::span<const Enum> permutations,
                             ql::span<const Enum> expected) {
   auto isExpected = [&expected](Enum permutation) {
