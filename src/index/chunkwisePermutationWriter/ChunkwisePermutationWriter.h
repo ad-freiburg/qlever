@@ -78,9 +78,10 @@
 //
 // IMPORTANT: The callbacks that are invoked for the input blocks (see
 // `ConcurrentBlockCallback`) are invoked concurrently and in an arbitrary order
-// of the blocks. This writer can therefore not be used if a callback needs the
-// blocks in order (as for example the pattern creation does), the classical
-// writer has to be used then.
+// of the blocks. A consumer that needs the blocks in order (as for example the
+// pattern creation does) has to use a `ChunkHook` instead (see
+// `Options::hook_`), which sees the blocks of every chunk in order and the
+// chunks in order during the consolidation.
 namespace chunkwisePermutationWriter {
 
 #ifndef QLEVER_REDUCED_FEATURE_SET_FOR_CPP17
@@ -130,6 +131,9 @@ class ChunkwisePermutationWriter
   // `chunkWriter`). The vector has one slot per chunk and is never resized.
   const size_t numChunks_;
   std::vector<std::unique_ptr<ChunkWriter>> chunkWriters_;
+
+  // The optional hook, see `Options::hook_`.
+  ChunkHook* hook_;
 
   struct PrivateTag {};
 
@@ -237,6 +241,10 @@ class ChunkwisePermutationWriter
   // The bodies of `asyncPush` and `asyncFinishChunk`.
   net::awaitable<bool> pushImpl(size_t chunkIndex, Block block);
   net::awaitable<bool> finishChunkImpl(size_t chunkIndex);
+
+  // Pass the `block` on to the callbacks (if it is not `nullptr`). Return
+  // `false` iff the dispatcher was cancelled.
+  net::awaitable<bool> dispatchToCallbacks(SharedBlock block);
 
   // Store the `exception` (if it is the first one) and stop the merge.
   void storeException(std::exception_ptr exception);

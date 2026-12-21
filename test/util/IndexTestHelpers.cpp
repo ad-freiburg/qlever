@@ -245,7 +245,7 @@ Index makeTestIndex(const std::string& indexBasename, TestIndexConfig c) {
                                    : VocabularyType::randomForIndexBuilding();
   SCOPED_TRACE(absl::StrCat("vocabulary type ", vocabularyType.toString()));
 
-  BUFFER_SIZE_JOIN_PATTERNS_WITH_OSP() = 2;
+  MAX_BUFFERED_ROWS_PER_SUBJECT_FOR_PATTERNS() = 2;
   {
     std::fstream f(inputFilename, std::ios_base::out);
     f << c.turtleInput.value();

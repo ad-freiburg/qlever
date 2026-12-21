@@ -1217,15 +1217,19 @@ class IndexImpl {
   // rows are removed first (like `ad_utility::uniqueBlockView` does for a
   // sequential input).
   enum struct RemoveDuplicates { False, True };
+  // The optional `hook_` sees the blocks of every chunk in order, see
+  // `chunkwisePermutationWriter::ChunkHook`. It is not owned.
   template <typename Sorter>
   struct ChunkwiseInput {
     Sorter& sorter_;
     RemoveDuplicates removeDuplicates_;
+    chunkwisePermutationWriter::ChunkHook* hook_ = nullptr;
 
     // NOTE: This constructor enables the class template argument deduction,
     // which C++17 doesn't support for aggregates.
-    ChunkwiseInput(Sorter& sorter, RemoveDuplicates removeDuplicates)
-        : sorter_{sorter}, removeDuplicates_{removeDuplicates} {}
+    ChunkwiseInput(Sorter& sorter, RemoveDuplicates removeDuplicates,
+                   chunkwisePermutationWriter::ChunkHook* hook = nullptr)
+        : sorter_{sorter}, removeDuplicates_{removeDuplicates}, hook_{hook} {}
   };
 
   // Functions to create the pairs of permutations during the index build. Each
@@ -1239,13 +1243,15 @@ class IndexImpl {
 
   // Create the SPO and SOP permutations. Additionally, count the number of
   // distinct actual (not internal) subjects in the input and write it to the
-  // metadata. Also builds the patterns if specified, which is not possible
-  // for a `ChunkwiseInput`, because the pattern creation needs the triples in
-  // order.
+  // metadata. Also build the patterns if specified (which requires a
+  // `ChunkwiseInput`) and return the patterns of the subjects. In that case
+  // the triples that are pushed to the `nextSorter` have the additional
+  // column for the patterns of the subjects, see `PatternCreator`.
   CPP_template(typename Input, typename... NextSorter)(
       requires(sizeof...(NextSorter) <= 1))
-  std::optional<PatternCreator::TripleSorter> createSPOAndSOP(
-      size_t numColumns, Input sortedTriples, NextSorter&... nextSorter);
+  std::unique_ptr<SubjectPatterns> createSPOAndSOP(size_t numColumns,
+                                                   Input sortedTriples,
+                                                   NextSorter&... nextSorter);
 
   // Create the OSP and OPS permutations. Additionally, count the number of
   // distinct objects and write it to the metadata.
@@ -1307,8 +1313,7 @@ class IndexImpl {
   // built, `createPSOAndPOS` is called directly instead (see
   // `createFromFilesAfterPreparation`).
   template <typename... Args>
-  std::optional<PatternCreator::TripleSorter> createFirstPermutationPair(
-      Args&&... args) {
+  std::unique_ptr<SubjectPatterns> createFirstPermutationPair(Args&&... args) {
     static_assert(std::is_same_v<FirstPermutation, SortBySPO>);
     static_assert(std::is_same_v<SecondPermutation, SortByOSP>);
     AD_CORRECTNESS_CHECK(buildsAllNonGraphPermutations());
@@ -1327,16 +1332,11 @@ class IndexImpl {
     return createPSOAndPOS(AD_FWD(args)...);
   }
 
-  // Build the OSP and OPS permutations from the output of the `PatternCreator`.
-  // The permutations will have two additional columns: The subject pattern of
-  // the subject (which is already created by the `PatternCreator`) and the
-  // subject pattern of the object (which is created by this function). Return
-  // these five columns sorted by PSO, to be used as an input for building the
-  // PSO and POS permutations.
+  // Push the `ql:has-pattern` triples of all the subjects of the
+  // `subjectPatterns` to the `internalTripleSorter`.
   template <typename InternalTripleSorter>
-  std::unique_ptr<ExternalSorter<SortByPSO, NumColumnsIndexBuilding + 2>>
-  buildOspWithPatterns(PatternCreator::TripleSorter sortersFromPatternCreator,
-                       InternalTripleSorter& internalTripleSorter);
+  void addHasPatternTriples(const SubjectPatterns& subjectPatterns,
+                            InternalTripleSorter& internalTripleSorter);
 
   // During the index, building add the number of internal triples and internal
   // predicates to the configuration. Note: the number of internal objects and

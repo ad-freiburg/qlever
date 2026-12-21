@@ -11,10 +11,12 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <boost/asio/use_future.hpp>
 #include <exception>
 #include <future>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -154,6 +156,107 @@ TEST(ChunkwisePermutationWriter, failingCallbackPropagates) {
         writeRows(rows, basename, config, Mode::Chunkwise),
         ::testing::HasSubstr("callback failed"));
   }
+}
+
+namespace {
+// A `ChunkHook` that checks the guarantees of the writer for the calls of a
+// hook (see `chunkwisePermutationWriter::ChunkHook`). It transforms the input
+// blocks by setting the graph column of all the rows to `V(0)`, passes on only
+// every second block of each chunk, and an additional block of one row per
+// chunk (from `finishChunk`).
+struct CheckingHook : chunkwisePermutationWriter::ChunkHook {
+  using Block = chunkwisePermutationWriter::Block;
+  using SharedBlock = chunkwisePermutationWriter::SharedBlock;
+  struct Chunk {
+    std::atomic<bool> inCall_ = false;
+    bool isFinished_ = false;
+    size_t numBlocks_ = 0;
+    std::optional<Id> lastCol0_;
+  };
+  std::vector<std::unique_ptr<Chunk>> chunks_;
+  std::atomic<size_t> numRowsPassedOn_ = 0;
+  size_t numChunksConsolidated_ = 0;
+
+  void start(size_t numChunks) override {
+    EXPECT_TRUE(chunks_.empty());
+    for (size_t i = 0; i < numChunks; ++i) {
+      chunks_.push_back(std::make_unique<Chunk>());
+    }
+  }
+
+  Block transformInputBlock(size_t chunkIndex, Block block) override {
+    Chunk& chunk = *chunks_.at(chunkIndex);
+    EXPECT_FALSE(chunk.isFinished_);
+    // The calls for the same chunk are never concurrent.
+    EXPECT_FALSE(chunk.inCall_.exchange(true));
+    // The blocks of a chunk arrive in order.
+    EXPECT_FALSE(block.empty());
+    if (chunk.lastCol0_.has_value()) {
+      EXPECT_LE(chunk.lastCol0_->getBits(), block(0, 0).getBits());
+    }
+    chunk.lastCol0_ = block(block.numRows() - 1, 0);
+    ql::ranges::fill(block.getColumn(ADDITIONAL_COLUMN_GRAPH_ID), V(0));
+    chunk.inCall_ = false;
+    return block;
+  }
+
+  SharedBlock processBlock(size_t chunkIndex, SharedBlock block) override {
+    Chunk& chunk = *chunks_.at(chunkIndex);
+    EXPECT_FALSE(chunk.isFinished_);
+    EXPECT_FALSE(chunk.inCall_.exchange(true));
+    // The block has been transformed before.
+    EXPECT_THAT(block->getColumn(ADDITIONAL_COLUMN_GRAPH_ID),
+                ::testing::Each(V(0)));
+    chunk.inCall_ = false;
+    if (chunk.numBlocks_++ % 2 == 1) {
+      return nullptr;
+    }
+    numRowsPassedOn_ += block->numRows();
+    return block;
+  }
+
+  SharedBlock finishChunk(size_t chunkIndex) override {
+    Chunk& chunk = *chunks_.at(chunkIndex);
+    EXPECT_FALSE(chunk.isFinished_);
+    chunk.isFinished_ = true;
+    numRowsPassedOn_ += 1;
+    return std::make_shared<const Block>(makeBlock({{1, 2, 3, 0}}));
+  }
+
+  void consolidateChunk(size_t chunkIndex) override {
+    // The chunks are consolidated in order, after they are finished.
+    EXPECT_EQ(chunkIndex, numChunksConsolidated_++);
+    EXPECT_TRUE(chunks_.at(chunkIndex)->isFinished_);
+  }
+};
+}  // namespace
+
+// Test a `ChunkHook`: the guarantees for its calls (see `CheckingHook`), the
+// transformation of the input blocks, and the replacement of the blocks that
+// are passed on to the callbacks.
+TEST(ChunkwisePermutationWriter, hook) {
+  ScopedIgnoreMemoryLimit ignoreMemoryLimit;
+  auto [basename, cleanup] =
+      permutationFilesWithCleanup(gtestCurrentTestName());
+  auto rows = randomRows(100'000, 4, 49);
+  CheckingHook hook;
+  Config config;
+  config.options_.hook_ = &hook;
+  auto result = writeRows(rows, basename, config, Mode::Chunkwise);
+  EXPECT_GT(hook.chunks_.size(), 1);
+  EXPECT_EQ(hook.numChunksConsolidated_, hook.chunks_.size());
+  EXPECT_EQ(result.numRowsSeenByCallbacks_, hook.numRowsPassedOn_.load());
+
+  // The permutations contain the transformed rows.
+  for (auto& row : rows) {
+    row.at(ADDITIONAL_COLUMN_GRAPH_ID) = 0;
+  }
+  auto expected = expectedRows(rows, config.permutation_);
+  EXPECT_EQ(result.result_.numDistinctCol0_, numDistinctCol0(expected));
+  checkPermutation(basename + ".perm1", result.result_.blockMetadata_, expected,
+                   config.numColumns_);
+  checkPermutation(basename + ".perm2", result.result_.blockMetadataSwitched_,
+                   twinRows(expected), config.numColumns_);
 }
 
 // Test that a writer needs at least one chunk and a (non-empty) executor.
