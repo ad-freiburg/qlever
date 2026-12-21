@@ -10,12 +10,13 @@
 #include <gmock/gmock.h>
 
 #include <boost/asio/thread_pool.hpp>
-#include <filesystem>
 #include <fstream>
 
+#include "../util/GTestHelpers.h"
+#include "backports/filesystem.h"
 #include "index/InputFileSpecification.h"
 #include "parser/AsyncBlockSource.h"
-#include "util/MemorySize/MemorySize.h"
+#include "util/memorySize/MemorySize.h"
 
 using namespace qlever;
 using namespace testing;
@@ -23,10 +24,10 @@ using namespace ad_utility::memory_literals;
 
 namespace {
 // Minimal concrete `AsyncBlockSource` for use in factory-based tests.
-struct DummyAsyncBlockSource : qlever::parser::AsyncBlockSource {
+struct DummyAsyncBlockSource : qlever::parser::BlockingBlockSource {
   explicit DummyAsyncBlockSource(boost::asio::any_io_executor exec,
                                  ad_utility::MemorySize blocksize)
-      : AsyncBlockSource{exec, blocksize} {}
+      : BlockingBlockSource{exec, blocksize} {}
 
  protected:
   std::optional<qlever::parser::ByteBlock> getNextBlockImpl() override {
@@ -71,18 +72,17 @@ TEST(InputFileSpecification, FiletypeFromMediaType) {
 
 // _____________________________________________________________________________
 TEST(InputFileSpecification, MakeAsyncBlockSourceFileBased) {
-  std::filesystem::path tmpFile =
-      std::filesystem::temp_directory_path() / "qlever_ifs_test.ttl";
-  std::ofstream{tmpFile} << "<s> <p> <o> .\n";
+  ql::filesystem::path tmpFile =
+      ql::filesystem::temp_directory_path() / "qlever_ifs_test.ttl";
+  std::ofstream{tmpFile.string()} << "<s> <p> <o> .\n";
 
   boost::asio::thread_pool pool{1};
   InputFileSpecification spec{tmpFile.string(), Filetype::Turtle, std::nullopt};
   auto src = spec.makeAsyncBlockSource(pool.get_executor(), 1024_B);
   EXPECT_NE(src, nullptr);
-  EXPECT_NE(dynamic_cast<qlever::parser::AsyncFileBlockSource*>(src.get()),
-            nullptr);
+  EXPECT_NE(dynamic_cast<qlever::parser::FileBlockSource*>(src.get()), nullptr);
 
-  std::filesystem::remove(tmpFile);
+  ql::filesystem::remove(tmpFile);
 }
 
 // _____________________________________________________________________________
@@ -109,4 +109,39 @@ TEST(InputFileSpecification, MakeAsyncBlockSourceFactoryBased) {
   EXPECT_EQ(receivedBlocksize, 4096_B);
   EXPECT_EQ(receivedDescription, "my-desc");
   EXPECT_NE(src, nullptr);
+}
+
+// Test that `fileIriFromPath` creates the `file:` IRI of an absolute or
+// relative path, and percent-encodes all characters that are not allowed in
+// the path of an IRI, as well as all non-ASCII characters. In the reduced
+// feature set for C++17, it throws.
+TEST(InputFileSpecification, FileIriFromPath) {
+#ifdef QLEVER_REDUCED_FEATURE_SET_FOR_CPP17
+  AD_EXPECT_THROW_WITH_MESSAGE(fileIriFromPath("/data/a.ttl"),
+                               ::testing::HasSubstr("not supported"));
+#else
+  // Characters that are allowed in the path of an IRI are kept.
+  EXPECT_EQ(fileIriFromPath("/data/a.ttl"), "file:///data/a.ttl");
+  EXPECT_EQ(fileIriFromPath("/a/b:c@d!$&'()*+,;=~-._/e"),
+            "file:///a/b:c@d!$&'()*+,;=~-._/e");
+
+  // All other characters are percent-encoded.
+  EXPECT_EQ(fileIriFromPath("/data/my file%.ttl"),
+            "file:///data/my%20file%25.ttl");
+  EXPECT_EQ(fileIriFromPath("/data/é#?<>.ttl"),
+            "file:///data/%C3%A9%23%3F%3C%3E.ttl");
+
+  // A relative path is made absolute.
+  auto cwd = ql::filesystem::current_path();
+  auto expected = fileIriFromPath((cwd / "a.ttl").string());
+  EXPECT_EQ(fileIriFromPath("a.ttl"), expected);
+
+  // `.` and `..` segments are removed.
+  EXPECT_EQ(fileIriFromPath("./a.ttl"), expected);
+  EXPECT_EQ(fileIriFromPath(
+                (ql::filesystem::path{".."} / cwd.filename() / "." / "a.ttl")
+                    .string()),
+            expected);
+  EXPECT_EQ(fileIriFromPath("/data/./b/../a.ttl"), "file:///data/a.ttl");
+#endif
 }

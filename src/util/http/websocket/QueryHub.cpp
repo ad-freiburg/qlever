@@ -4,8 +4,6 @@
 
 #include "util/http/websocket/QueryHub.h"
 
-#include "util/AsioHelpers.h"
-
 namespace ad_utility::websocket {
 
 // Return a lambda that deletes the `queryId` from the `socketDistributors`, but
@@ -67,7 +65,7 @@ QueryHub::createOrAcquireDistributorInternal(const QueryId& queryId) {
   };
 
   auto distributor = std::make_shared<QueryToSocketDistributor>(
-      ioContext_, std::move(cleanupCall));
+      ioExecutor_, std::move(cleanupCall));
   distributors->insert_or_assign(queryId,
                                  WeakReferenceHolder{distributor, isSender});
   return distributor;

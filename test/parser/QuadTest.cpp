@@ -5,8 +5,10 @@
 #include <gtest/gtest.h>
 
 #include "../util/GTestHelpers.h"
+#include "../util/TripleComponentTestHelpers.h"
 #include "./SparqlAntlrParserTestHelpers.h"
 #include "parser/Quads.h"
+#include "util/ContainersWithAllocator.h"
 
 using namespace ad_utility::testing;
 // _____________________________________________________________________________
@@ -20,9 +22,10 @@ TEST(QuadTest, getQuads) {
         // For this test, there are no blank nodes. Below you find a dedicated
         // test with blank nodes.
         ad_utility::BlankNodeManager manager;
-        Quads::BlankNodeAdder bn{{}, {}, &manager};
+        BlankNodeAdder bn{&manager};
         const Quads quads{std::move(triples), std::move(graphs)};
-        auto res = quads.toTriplesWithGraph(std::monostate{}, bn);
+        auto res =
+            quads.toTriplesWithGraph(std::monostate{}, bn, makeAllocator());
         EXPECT_THAT(res.triples_, testing::UnorderedElementsAreArray(expected));
         EXPECT_EQ(manager.numBlocksUsed(), 0);
       };
@@ -56,9 +59,9 @@ TEST(QuadTest, getQuadsWithBlankNodes) {
 
   std::array tr{bn("a"), bn("b"), bn("a")};
   ad_utility::BlankNodeManager manager;
-  Quads::BlankNodeAdder adder{{}, {}, &manager};
+  BlankNodeAdder adder{&manager};
   const Quads quads{{tr}, {}};
-  auto res = quads.toTriplesWithGraph(std::monostate{}, adder);
+  auto res = quads.toTriplesWithGraph(std::monostate{}, adder, makeAllocator());
   EXPECT_EQ(res.triples_.size(), 1ul);
   const auto& triple = res.triples_.at(0);
   EXPECT_EQ(triple.s_, triple.o_);
@@ -81,11 +84,11 @@ TEST(QuadTest, getOperations) {
       [](ad_utility::sparql_types::Triples triples,
          std::vector<Quads::GraphBlock> graphs,
          const testing::Matcher<
-             std::vector<parsedQuery::GraphPatternOperation>>& m,
+             qlm::vector<parsedQuery::GraphPatternOperation>>& m,
          ad_utility::source_location l = AD_CURRENT_SOURCE_LOC()) {
         auto t = generateLocationTrace(l);
         const Quads quads{std::move(triples), std::move(graphs)};
-        EXPECT_THAT(quads.toGraphPatternOperations(), m);
+        EXPECT_THAT(quads.toGraphPatternOperations(makeAllocator()), m);
       };
   auto TripleOf = [](const GraphTerm& t) -> std::array<GraphTerm, 3> {
     return {t, t, t};
@@ -129,7 +132,7 @@ TEST(QuadTest, forAllVariables) {
         });
         EXPECT_THAT(calledVariables, testing::Eq(expectVariables));
       };
-  auto TCIri = ad_utility::triple_component::Iri::fromIriref;
+  auto TCIri = ad_utility::testing::iri;
   using Var = Variable;
 
   using Triple = std::array<GraphTerm, 3>;
@@ -154,4 +157,33 @@ TEST(QuadTest, forAllVariables) {
   expectForAllVariables(
       {{noVars, differentVars, sameVar}, {{{Var("?d"), {differentVars}}}}},
       {Var("?a"), Var("?b"), Var("?c"), Var("?d")});
+}
+
+// _____________________________________________________________________________
+// Two `SparqlTripleSimpleWithGraph` are only equal if all their members are
+// equal, including those of the base class `SparqlTripleSimple`.
+TEST(QuadTest, equalityOfSparqlTripleSimpleWithGraph) {
+  using Graph = SparqlTripleSimpleWithGraph::Graph;
+  using Triple = SparqlTripleSimpleWithGraph;
+  auto makeTriple =
+      [](std::string_view s, std::string_view p, std::string_view o,
+         const Graph& g,
+         Triple::AdditionalScanColumns additionalScanColumns = {}) {
+        return Triple{iri(s), iri(p), iri(o), g,
+                      std::move(additionalScanColumns)};
+      };
+  const Graph graph{iri("<d>")};
+  const Triple triple = makeTriple("<a>", "<b>", "<c>", graph);
+
+  EXPECT_EQ(triple, makeTriple("<a>", "<b>", "<c>", graph));
+  // Differences in the subject, predicate, object, and additional scan columns
+  // (which are all stored in the base class) must not be ignored.
+  EXPECT_NE(triple, makeTriple("<x>", "<b>", "<c>", graph));
+  EXPECT_NE(triple, makeTriple("<a>", "<x>", "<c>", graph));
+  EXPECT_NE(triple, makeTriple("<a>", "<b>", "<x>", graph));
+  EXPECT_NE(triple,
+            makeTriple("<a>", "<b>", "<c>", graph, {{0, Variable{"?x"}}}));
+  // A difference in the graph of course also makes them unequal.
+  EXPECT_NE(triple, makeTriple("<a>", "<b>", "<c>", Graph{std::monostate{}}));
+  EXPECT_NE(triple, makeTriple("<a>", "<b>", "<c>", Graph{iri("<x>")}));
 }

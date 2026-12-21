@@ -6,13 +6,14 @@
 
 #include "index/Index.h"
 #include "index/IndexImpl.h"
+#include "index/TripleComponentConversions.h"
 
 namespace {
 
 // Helper function to turn a triple component into a `ValueId`.
 Id getNonOptionalId(TripleComponent tripleComponent, const IndexImpl& index,
                     LocalVocab& localVocab) {
-  return std::move(tripleComponent).toValueId(index, localVocab);
+  return toValueId(std::move(tripleComponent), index, localVocab);
 }
 
 }  // namespace
@@ -20,7 +21,7 @@ Id getNonOptionalId(TripleComponent tripleComponent, const IndexImpl& index,
 // ____________________________________________________________________________
 ScanSpecification ScanSpecificationAsTripleComponent::toScanSpecification(
     const IndexImpl& index) const {
-  LocalVocab localVocab;
+  LocalVocab localVocab{index.allocator()};
   auto getId =
       [&index, &localVocab](
           const std::optional<TripleComponent>& tc) -> std::optional<Id> {

@@ -19,6 +19,11 @@ class SparqlAutomaticListener : public antlr4::tree::ParseTreeListener {
   virtual void enterPrologue(SparqlAutomaticParser::PrologueContext* ctx) = 0;
   virtual void exitPrologue(SparqlAutomaticParser::PrologueContext* ctx) = 0;
 
+  virtual void enterNamedSubqueryDefinition(
+      SparqlAutomaticParser::NamedSubqueryDefinitionContext* ctx) = 0;
+  virtual void exitNamedSubqueryDefinition(
+      SparqlAutomaticParser::NamedSubqueryDefinitionContext* ctx) = 0;
+
   virtual void enterBaseDecl(SparqlAutomaticParser::BaseDeclContext* ctx) = 0;
   virtual void exitBaseDecl(SparqlAutomaticParser::BaseDeclContext* ctx) = 0;
 
@@ -272,6 +277,11 @@ class SparqlAutomaticListener : public antlr4::tree::ParseTreeListener {
   virtual void exitGraphPatternNotTriples(
       SparqlAutomaticParser::GraphPatternNotTriplesContext* ctx) = 0;
 
+  virtual void enterIncludeClause(
+      SparqlAutomaticParser::IncludeClauseContext* ctx) = 0;
+  virtual void exitIncludeClause(
+      SparqlAutomaticParser::IncludeClauseContext* ctx) = 0;
+
   virtual void enterOptionalGraphPattern(
       SparqlAutomaticParser::OptionalGraphPatternContext* ctx) = 0;
   virtual void exitOptionalGraphPattern(
@@ -408,11 +418,6 @@ class SparqlAutomaticListener : public antlr4::tree::ParseTreeListener {
   virtual void exitVerbSimple(
       SparqlAutomaticParser::VerbSimpleContext* ctx) = 0;
 
-  virtual void enterTupleWithoutPath(
-      SparqlAutomaticParser::TupleWithoutPathContext* ctx) = 0;
-  virtual void exitTupleWithoutPath(
-      SparqlAutomaticParser::TupleWithoutPathContext* ctx) = 0;
-
   virtual void enterTupleWithPath(
       SparqlAutomaticParser::TupleWithPathContext* ctx) = 0;
   virtual void exitTupleWithPath(
@@ -524,6 +529,26 @@ class SparqlAutomaticListener : public antlr4::tree::ParseTreeListener {
   virtual void exitCollectionPath(
       SparqlAutomaticParser::CollectionPathContext* ctx) = 0;
 
+  virtual void enterAnnotationPath(
+      SparqlAutomaticParser::AnnotationPathContext* ctx) = 0;
+  virtual void exitAnnotationPath(
+      SparqlAutomaticParser::AnnotationPathContext* ctx) = 0;
+
+  virtual void enterAnnotationBlockPath(
+      SparqlAutomaticParser::AnnotationBlockPathContext* ctx) = 0;
+  virtual void exitAnnotationBlockPath(
+      SparqlAutomaticParser::AnnotationBlockPathContext* ctx) = 0;
+
+  virtual void enterAnnotation(
+      SparqlAutomaticParser::AnnotationContext* ctx) = 0;
+  virtual void exitAnnotation(
+      SparqlAutomaticParser::AnnotationContext* ctx) = 0;
+
+  virtual void enterAnnotationBlock(
+      SparqlAutomaticParser::AnnotationBlockContext* ctx) = 0;
+  virtual void exitAnnotationBlock(
+      SparqlAutomaticParser::AnnotationBlockContext* ctx) = 0;
+
   virtual void enterGraphNode(SparqlAutomaticParser::GraphNodeContext* ctx) = 0;
   virtual void exitGraphNode(SparqlAutomaticParser::GraphNodeContext* ctx) = 0;
 
@@ -534,6 +559,84 @@ class SparqlAutomaticListener : public antlr4::tree::ParseTreeListener {
 
   virtual void enterVarOrTerm(SparqlAutomaticParser::VarOrTermContext* ctx) = 0;
   virtual void exitVarOrTerm(SparqlAutomaticParser::VarOrTermContext* ctx) = 0;
+
+  virtual void enterTripleTerm(
+      SparqlAutomaticParser::TripleTermContext* ctx) = 0;
+  virtual void exitTripleTerm(
+      SparqlAutomaticParser::TripleTermContext* ctx) = 0;
+
+  virtual void enterTripleTermSubject(
+      SparqlAutomaticParser::TripleTermSubjectContext* ctx) = 0;
+  virtual void exitTripleTermSubject(
+      SparqlAutomaticParser::TripleTermSubjectContext* ctx) = 0;
+
+  virtual void enterTripleTermObject(
+      SparqlAutomaticParser::TripleTermObjectContext* ctx) = 0;
+  virtual void exitTripleTermObject(
+      SparqlAutomaticParser::TripleTermObjectContext* ctx) = 0;
+
+  virtual void enterReifiedTripleBlock(
+      SparqlAutomaticParser::ReifiedTripleBlockContext* ctx) = 0;
+  virtual void exitReifiedTripleBlock(
+      SparqlAutomaticParser::ReifiedTripleBlockContext* ctx) = 0;
+
+  virtual void enterReifiedTripleBlockPath(
+      SparqlAutomaticParser::ReifiedTripleBlockPathContext* ctx) = 0;
+  virtual void exitReifiedTripleBlockPath(
+      SparqlAutomaticParser::ReifiedTripleBlockPathContext* ctx) = 0;
+
+  virtual void enterReifier(SparqlAutomaticParser::ReifierContext* ctx) = 0;
+  virtual void exitReifier(SparqlAutomaticParser::ReifierContext* ctx) = 0;
+
+  virtual void enterVarOrReifierId(
+      SparqlAutomaticParser::VarOrReifierIdContext* ctx) = 0;
+  virtual void exitVarOrReifierId(
+      SparqlAutomaticParser::VarOrReifierIdContext* ctx) = 0;
+
+  virtual void enterReifiedTriple(
+      SparqlAutomaticParser::ReifiedTripleContext* ctx) = 0;
+  virtual void exitReifiedTriple(
+      SparqlAutomaticParser::ReifiedTripleContext* ctx) = 0;
+
+  virtual void enterReifiedTripleSubject(
+      SparqlAutomaticParser::ReifiedTripleSubjectContext* ctx) = 0;
+  virtual void exitReifiedTripleSubject(
+      SparqlAutomaticParser::ReifiedTripleSubjectContext* ctx) = 0;
+
+  virtual void enterReifiedTripleObject(
+      SparqlAutomaticParser::ReifiedTripleObjectContext* ctx) = 0;
+  virtual void exitReifiedTripleObject(
+      SparqlAutomaticParser::ReifiedTripleObjectContext* ctx) = 0;
+
+  virtual void enterTripleTermData(
+      SparqlAutomaticParser::TripleTermDataContext* ctx) = 0;
+  virtual void exitTripleTermData(
+      SparqlAutomaticParser::TripleTermDataContext* ctx) = 0;
+
+  virtual void enterTripleTermDataSubject(
+      SparqlAutomaticParser::TripleTermDataSubjectContext* ctx) = 0;
+  virtual void exitTripleTermDataSubject(
+      SparqlAutomaticParser::TripleTermDataSubjectContext* ctx) = 0;
+
+  virtual void enterTripleTermDataObject(
+      SparqlAutomaticParser::TripleTermDataObjectContext* ctx) = 0;
+  virtual void exitTripleTermDataObject(
+      SparqlAutomaticParser::TripleTermDataObjectContext* ctx) = 0;
+
+  virtual void enterExprTripleTerm(
+      SparqlAutomaticParser::ExprTripleTermContext* ctx) = 0;
+  virtual void exitExprTripleTerm(
+      SparqlAutomaticParser::ExprTripleTermContext* ctx) = 0;
+
+  virtual void enterExprTripleTermSubject(
+      SparqlAutomaticParser::ExprTripleTermSubjectContext* ctx) = 0;
+  virtual void exitExprTripleTermSubject(
+      SparqlAutomaticParser::ExprTripleTermSubjectContext* ctx) = 0;
+
+  virtual void enterExprTripleTermObject(
+      SparqlAutomaticParser::ExprTripleTermObjectContext* ctx) = 0;
+  virtual void exitExprTripleTermObject(
+      SparqlAutomaticParser::ExprTripleTermObjectContext* ctx) = 0;
 
   virtual void enterVarOrIri(SparqlAutomaticParser::VarOrIriContext* ctx) = 0;
   virtual void exitVarOrIri(SparqlAutomaticParser::VarOrIriContext* ctx) = 0;

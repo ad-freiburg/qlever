@@ -7,13 +7,17 @@
 #include <bitset>
 
 #include "./util/GTestHelpers.h"
+#include "./util/IndexTestHelpers.h"
+#include "./util/ParsedQueryTestHelpers.h"
 #include "global/Constants.h"
+#include "index/TripleComponentConversions.h"
 #include "parser/RdfParser.h"
 #include "parser/TokenizerCtre.h"
 #include "util/DateYearDuration.h"
 #include "util/Random.h"
 
 using ad_utility::source_location;
+using ad_utility::testing::encodedIriManager;
 
 namespace {
 
@@ -24,11 +28,6 @@ ad_utility::SlowRandomIntGenerator hourGenerator{0, 23};
 ad_utility::SlowRandomIntGenerator minuteGenerator{0, 59};
 ad_utility::RandomDoubleGenerator secondGenerator{0, 59.9999};
 ad_utility::SlowRandomIntGenerator timeZoneGenerator{-23, 23};
-
-auto encodedIriManager = []() -> const EncodedIriManager* {
-  static EncodedIriManager encodedIriManager_;
-  return &encodedIriManager_;
-};
 }  // namespace
 
 TEST(Date, Size) {
@@ -315,7 +314,7 @@ auto testDatetimeImpl(F parseFunction, std::string_view input, const char* type,
   TripleComponent parsedAsTurtle =
       RdfStringParser<TurtleParser<TokenizerCtre>>::parseTripleObject(
           absl::StrCat("\"", input, "\"^^<", type, ">"));
-  auto optionalId = parsedAsTurtle.toValueIdIfNotString(encodedIriManager());
+  auto optionalId = toValueIdIfNotString(parsedAsTurtle, encodedIriManager());
   ASSERT_TRUE(optionalId.has_value());
   ASSERT_TRUE(optionalId.value().getDatatype() == Datatype::Date);
   ASSERT_EQ(optionalId.value().getDate(), dateLarge);
@@ -435,7 +434,7 @@ auto testLargeYearImpl(F parseFunction, std::string_view input,
   TripleComponent parsedAsTurtle =
       RdfStringParser<TurtleParser<TokenizerCtre>>::parseTripleObject(
           absl::StrCat("\"", input, "\"^^<", type, ">"));
-  auto optionalId = parsedAsTurtle.toValueIdIfNotString(encodedIriManager());
+  auto optionalId = toValueIdIfNotString(parsedAsTurtle, encodedIriManager());
   ASSERT_TRUE(optionalId.has_value());
   ASSERT_TRUE(optionalId.value().getDatatype() == Datatype::Date);
   ASSERT_EQ(optionalId.value().getDate(), dateLarge);

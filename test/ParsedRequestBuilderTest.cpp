@@ -9,6 +9,7 @@
 #include "engine/ParsedRequestBuilder.h"
 #include "util/GTestHelpers.h"
 #include "util/HttpRequestHelpers.h"
+#include "util/TripleComponentTestHelpers.h"
 #include "util/TypeIdentity.h"
 #include "util/http/HttpUtils.h"
 #include "util/http/UrlParser.h"
@@ -86,7 +87,7 @@ TEST(ParsedRequestBuilderTest, extractDatasetClause) {
                 testing::VariantWith<T>(
                     AD_FIELD(T, datasetClauses_, testing::Eq(expected))));
   };
-  auto Iri = ad_utility::triple_component::Iri::fromIriref;
+  auto Iri = ad_utility::testing::iri;
   expect(makeGetRequest("/"), ti<Query>, {});
   expect(makeGetRequest("/?default-graph-uri=foo"), ti<Query>,
          {{Iri("<foo>"), false}});
@@ -164,13 +165,19 @@ TEST(ParsedRequestBuilderTest, isGraphStoreOperationDirect) {
       absl::StrCat("/", GSP_DIRECT_GRAPH_IDENTIFICATION_PREFIX, "/foo?bar")));
   EXPECT_FALSE(isGraphOpDirect(
       absl::StrCat("/foo/", GSP_DIRECT_GRAPH_IDENTIFICATION_PREFIX)));
+  // Percent-encodings that make the decoded path invalid (here a space).
+  EXPECT_TRUE(isGraphOpDirect(
+      absl::StrCat("/", GSP_DIRECT_GRAPH_IDENTIFICATION_PREFIX, "/a%20b")));
+  EXPECT_FALSE(isGraphOpDirect("/a%20b"));
+  // The prefix itself may be percent-encoded.
+  EXPECT_TRUE(isGraphOpDirect("/http%2Dgraph%2Dstore/a"));
   AD_EXPECT_THROW_WITH_MESSAGE(isGraphOpDirect(":"),
                                testing::StrEq("Failed to parse URL: \":\"."));
 }
 
 // _____________________________________________________________________________________________
 TEST(ParsedRequestBuilderTest, extractGraphStoreOperationIndirect) {
-  auto Iri = ad_utility::triple_component::Iri::fromIriref;
+  auto Iri = ad_utility::testing::iri;
   auto expect = [](const auto& request, const GraphOrDefault& graph,
                    const ad_utility::source_location l =
                        AD_CURRENT_SOURCE_LOC()) {
@@ -204,7 +211,7 @@ TEST(ParsedRequestBuilderTest, extractGraphStoreOperationIndirect) {
 
 // _____________________________________________________________________________________________
 TEST(ParsedRequestBuilderTest, extractGraphStoreOperationDirect) {
-  auto Iri = ad_utility::triple_component::Iri::fromIriref;
+  auto Iri = ad_utility::testing::iri;
   auto makeGet = [](const std::string_view target = "/",
                     const std::string& host = "example.com") {
     return makeRequest(http::verb::get, target, {{http::field::host, host}});
@@ -232,6 +239,15 @@ TEST(ParsedRequestBuilderTest, extractGraphStoreOperationDirect) {
           "qlever.dev"),
       Iri(absl::StrCat("<http://qlever.dev/",
                        GSP_DIRECT_GRAPH_IDENTIFICATION_PREFIX, "/baz.ttl>")));
+  // The graph IRI is the IRI of the request URI (see `uriToIri`): only the
+  // percent-encodings of unreserved and non-ASCII characters are decoded.
+  expect(makeGet(absl::StrCat("/", GSP_DIRECT_GRAPH_IDENTIFICATION_PREFIX,
+                              "/a%20b/%C3%A9%7E%2F")),
+         Iri(absl::StrCat("<http://example.com/",
+                          GSP_DIRECT_GRAPH_IDENTIFICATION_PREFIX,
+                          "/a%20b/é~%2F>")));
+  expect(makeGet("/http%2Dgraph%2Dstore/a"),
+         Iri("<http://example.com/http-graph-store/a>"));
   {
     auto builder = ParsedRequestBuilder(makeGetRequest(
         absl::StrCat("/foo/", GSP_DIRECT_GRAPH_IDENTIFICATION_PREFIX)));
@@ -293,7 +309,7 @@ TEST(ParsedRequestBuilderTest, parameterIsContainedExactlyOnce) {
 
 // _____________________________________________________________________________________________
 TEST(ParsedRequestBuilderTest, extractTargetGraph) {
-  auto Iri = ad_utility::triple_component::Iri::fromIriref;
+  auto Iri = ad_utility::testing::iri;
   const auto extractTargetGraph = ParsedRequestBuilder::extractTargetGraph;
   // Equivalent to `/?default`
   EXPECT_THAT(extractTargetGraph({{"default", {""}}}), DEFAULT{});

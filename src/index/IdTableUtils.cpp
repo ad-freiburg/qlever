@@ -5,14 +5,17 @@
 #include "index/IdTableUtils.h"
 
 #include "engine/CallFixedSize.h"
-#include "engine/idTable/IdColumnAlgorithms.h"
+#ifdef QLEVER_USE_SPLIT_LAYOUT
+#include "engine/idTable/splitLayout/IdColumnAlgorithms.h"
+#endif
 #include "util/ChunkedForLoop.h"
 #include "util/Exception.h"
+#include "util/VectorWithMemoryLimit.h"
 
 // The actual implementation of sorting an `IdTable` according to the
 // `sortCols`.
-void IdTableUtils::sort(IdTable& idTable,
-                        const std::vector<ColumnIndex>& sortCols) {
+void IdTableUtils::sort(IdTable& idTable, ql::span<const ColumnIndex> sortCols,
+                        const SortConfig& sortConfig) {
   size_t width = idTable.numColumns();
 
   // Instantiate specialized comparison lambdas for one and two sort columns
@@ -24,17 +27,27 @@ void IdTableUtils::sort(IdTable& idTable,
   // TODO<joka921> Also experiment with sorting algorithms that take the
   // column-based structure of the `IdTable` into account.
   if (sortCols.size() == 1) {
-    // Fast path: If the key column contains no `LocalVocabIndex` IDs (which
-    // don't compare bitwise), sort a (payload, rowIndex) permutation
-    // (partitioned by datatype) and apply it to the columns. This is much
-    // faster than the comparison sort on the row proxies, which has to touch
-    // all payload and datatype buffers of the table for every swap.
-    if (columnBasedIdTable::trySortBySingleKeyColumn(idTable, sortCols[0])) {
+#ifdef QLEVER_USE_SPLIT_LAYOUT
+    // Fast path for the split layout: If the key column contains no
+    // `LocalVocabIndex` IDs (which don't compare bitwise), sort a (payload,
+    // rowIndex) permutation (partitioned by datatype) and apply it to the
+    // columns. This is much faster than the comparison sort on the row proxies,
+    // which has to touch all payload and datatype arrays for every swap.
+    auto sortPartition = [&sortConfig](auto partition, auto comparator) {
+      sortConfig.sort(partition, comparator);
+    };
+    auto checkCancellation = [&sortConfig]() {
+      sortConfig.cancellationHandle_->throwIfCancelled();
+    };
+    if (columnBasedIdTable::splitLayout::trySortBySingleKeyColumn(
+            idTable, sortCols[0], sortPartition, checkCancellation)) {
       return;
     }
-    ad_utility::callFixedSizeVi(width, [&idTable, col = sortCols[0]](auto I) {
-      IdTableUtils::sort<I>(&idTable, col);
-    });
+#endif
+    ad_utility::callFixedSizeVi(
+        width, [&idTable, col = sortCols[0], &sortConfig](auto numColumns) {
+          IdTableUtils::sort<numColumns>(&idTable, col, sortConfig);
+        });
   } else if (sortCols.size() == 2) {
     auto comparison = [c0 = sortCols[0], c1 = sortCols[1]](const auto& row1,
                                                            const auto& row2) {
@@ -44,10 +57,11 @@ void IdTableUtils::sort(IdTable& idTable,
         return row1[c1] < row2[c1];
       }
     };
-    ad_utility::callFixedSizeVi(idTable.numColumns(),
-                                [&idTable, comparison](auto I) {
-                                  IdTableUtils::sort<I>(&idTable, comparison);
-                                });
+    ad_utility::callFixedSizeVi(
+        idTable.numColumns(),
+        [&idTable, comparison, &sortConfig](auto numColumns) {
+          IdTableUtils::sort<numColumns>(&idTable, comparison, sortConfig);
+        });
   } else {
     auto comparison = [&sortCols](const auto& row1, const auto& row2) {
       for (auto& col : sortCols) {
@@ -57,10 +71,11 @@ void IdTableUtils::sort(IdTable& idTable,
       }
       return false;
     };
-    ad_utility::callFixedSizeVi(idTable.numColumns(),
-                                [&idTable, comparison](auto I) {
-                                  IdTableUtils::sort<I>(&idTable, comparison);
-                                });
+    ad_utility::callFixedSizeVi(
+        idTable.numColumns(),
+        [&idTable, comparison, &sortConfig](auto numColumns) {
+          IdTableUtils::sort<numColumns>(&idTable, comparison, sortConfig);
+        });
   }
 }
 
@@ -75,7 +90,7 @@ size_t IdTableUtils::countDistinct(
   }
   // Store whether the `i`-th entry in the `input` is equal to the `i+1`-th
   // entry in the columns that have already been checked.
-  std::vector<char, ad_utility::AllocatorWithLimit<char>> counter(
+  ad_utility::VectorWithMemoryLimit<char> counter(
       input.numRows() - 1, static_cast<char>(true), input.getAllocator());
 
   // For each column, set the entries in `counter` to 0 where there's a

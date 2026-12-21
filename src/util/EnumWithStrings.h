@@ -14,18 +14,20 @@
 #include <absl/strings/str_join.h>
 
 #include <array>
-#include <boost/program_options.hpp>
 #include <ostream>
 #include <stdexcept>
 #include <string_view>
 
 #include "backports/keywords.h"
 #include "backports/three_way_comparison.h"
+#include "util/EnumSize.h"
 #include "util/Exception.h"
 #include "util/Random.h"
-// Use the raw nlohmann header rather than `util/json.h` to avoid pulling in
-// `util/File.h` (which uses AD_LOG macros) during the processing of Log.h.
-#include <nlohmann/json.hpp>
+// Only the forward declarations of `nlohmann::json`, because the full header
+// is expensive to compile and this header is included almost everywhere (via
+// `util/Log.h`). The JSON hooks below are templates, so they only need the full
+// header where they are actually used.
+#include <nlohmann/json_fwd.hpp>
 
 namespace ad_utility {
 
@@ -33,10 +35,12 @@ namespace ad_utility {
 // conversion, JSON serialization, and related utilities.
 //
 // Derived classes must provide:
-// - `static constexpr std::array<std::pair<Enum, std::string_view>, numValues>
-// descriptions_`;
+// - `static constexpr std::array<std::pair<Enum, std::string_view>,
+//   qlever::enumSize<Enum>> descriptions_`;
 //   Note: `descriptions[i][0] == Enum{i}` must always hold. this is technically
 //   redundant, but improves the safety, as we can detect invalid usages.
+//   The size of the enum has to be stated via `QLEVER_ENUM_SIZE` (see
+//   `util/EnumSize.h`), such that a missing description is detected.
 // - `static constexpr std::string_view typeName()` (for error messages)
 // - `using EnumWithStrings::EnumWithStrings;` (to inherit constructors)
 // - using enum Enum (not required, but makes conversion easier).
@@ -51,9 +55,9 @@ namespace ad_utility {
 // compile time
 struct EnumWithStringsBaseTag {};
 
-CPP_template(typename Derived,
-             typename Enum)(requires std::is_enum_v<Enum>) class EnumWithStrings
-    : public EnumWithStringsBaseTag {
+CPP_template(typename Derived, typename Enum)(
+    requires std::is_enum_v<Enum>)
+class EnumWithStrings : public EnumWithStringsBaseTag {
  private:
   Enum value_{};
 
@@ -74,10 +78,13 @@ CPP_template(typename Derived,
     static_assert(ql::concepts::same_as<ql::ranges::range_value_t<D>,
                                         std::pair<Enum, std::string_view>>);
     static_assert(checkIndices());
+    static_assert(Derived::descriptions_.size() == qlever::enumSize<Enum>,
+                  "`descriptions_` must contain exactly one entry for each "
+                  "value of the enum");
   }
 
   // Constructors.
-  EnumWithStrings() noexcept { check(); };
+  EnumWithStrings() noexcept { check(); }
   // Deliberately implicit, s.t. we can directly construct from the underlying
   // enum.
   QL_EXPLICIT(false) EnumWithStrings(Enum value) : value_{value} { check(); }
@@ -97,11 +104,22 @@ CPP_template(typename Derived,
 
   // Convert the enum to the corresponding string.
   constexpr std::string_view toString() const {
-    return descriptions()[static_cast<size_t>(value_)];
+    // Index `descriptions_` directly instead of going through the
+    // `descriptions()` view, which is much more expensive to compile. This is
+    // correct because of `checkIndices()`.
+    return Derived::descriptions_[static_cast<size_t>(value_)].second;
   }
 
   friend std::ostream& operator<<(std::ostream& stream, const Derived& d) {
     return stream << d.toString();
+  }
+
+  // Enable `absl::StrCat`, `absl::StrAppend`, and `absl::StrFormat` to format
+  // this type directly (as its string representation), without an explicit
+  // call to `toString()`.
+  template <typename Sink>
+  friend void AbslStringify(Sink& sink, const Derived& d) {
+    sink.Append(d.toString());
   }
 
   // Create from a string. Throws if the string doesn't match any description.
@@ -142,16 +160,20 @@ CPP_template(typename Derived,
   }
 
   // JSON serialization.
-  friend void to_json(nlohmann::json& j, const Derived& e) { j = e.toString(); }
+  template <typename BasicJson>
+  friend void to_json(BasicJson& j, const Derived& e) {
+    j = e.toString();
+  }
 
-  friend void from_json(const nlohmann::json& j, Derived& e) {
+  template <typename BasicJson>
+  friend void from_json(const BasicJson& j, Derived& e) {
     e = Derived::fromString(static_cast<std::string>(j));
   }
 
   // Hashing
   CPP_template_2(typename H, typename D)(
-      requires ql::concepts::same_as<D, Derived>) friend H
-      AbslHashValue(H h, const D& derived) {
+      requires ql::concepts::same_as<D, Derived>)
+  friend H AbslHashValue(H h, const D& derived) {
     return H::combine(std::move(h), static_cast<Enum>(derived));
   }
 
@@ -159,26 +181,6 @@ CPP_template(typename Derived,
   // equality and other comparisons are handled by the implicit conversion to
   // the underlying enum.
 };
-
-// The following function enables enables support for the `EnumWithStrings`
-// classes within `boost::program_options`. The values are parsed via the
-// `fromString` method.
-CPP_template(typename E)(
-    requires std::is_base_of_v<ad_utility::EnumWithStringsBaseTag,
-                               E>) void validate(boost::any& v,
-                                                 const std::vector<std::string>&
-                                                     values,
-                                                 E*, int) {
-  // First parse as the command line argument as a string.
-  // Note: `validate` stores the result in `v`.
-  std::string* dummy = nullptr;
-  using namespace boost::program_options;
-  boost::program_options::validate(v, values, dummy, 0);
-
-  // Convert from string to enum.
-  AD_CONTRACT_CHECK(!v.empty());
-  v = E::fromString(boost::any_cast<std::string>(v));
-}
 
 }  // namespace ad_utility
 

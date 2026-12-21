@@ -1,7 +1,13 @@
-//  Copyright 2023, University of Freiburg,
-//                  Chair of Algorithms and Data Structures.
-//  Author: Johannes Kalmbach <kalmbach@cs.uni-freiburg.de>
+// Copyright 2023 - 2026 The QLever Authors, in particular:
+//
+// 2023 - 2026 Johannes Kalmbach <kalmbach@cs.uni-freiburg.de>, UFR
+//
+// UFR = University of Freiburg, Chair of Algorithms and Data Structures
 
+// You may not use this file except in compliance with the Apache 2.0 License,
+// which can be found in the `LICENSE` file at the root of the QLever project.
+
+#include <absl/strings/str_cat.h>
 #include <gtest/gtest.h>
 
 #include <memory>
@@ -10,13 +16,22 @@
 #include "../util/GTestHelpers.h"
 #include "../util/IdTableHelpers.h"
 #include "../util/IndexTestHelpers.h"
+#include "../util/LocalVocabEntryTestHelpers.h"
+#include "../util/LocalVocabTestHelpers.h"
 #include "../util/TripleComponentTestHelpers.h"
+#include "../util/VariableToColumnMapTestHelpers.h"
 #include "./LazyJoinTestHelpers.h"
-#include "engine/IndexScan.h"
 #include "engine/MaterializedViews.h"
 #include "engine/NamedResultCache.h"
+#include "engine/operation/IndexScan.h"
+#include "engine/sparqlExpressions/LiteralExpression.h"
 #include "index/IndexImpl.h"
+#include "index/TripleComponentConversions.h"
 #include "parser/ParsedQuery.h"
+
+using ad_utility::testing::makeLocalVocab;
+
+static constexpr auto executor = &ad_utility::testing::singleThreadExecutor;
 
 using namespace ad_utility::testing;
 using namespace std::chrono_literals;
@@ -100,8 +115,7 @@ void testLazyScanForJoinOfTwoScans(
     const std::string& kgTurtle, const SparqlTripleSimple& tripleLeft,
     const SparqlTripleSimple& tripleRight,
     const std::vector<IndexPair>& leftRows,
-    const std::vector<IndexPair>& rightRows,
-    ad_utility::MemorySize blocksizePermutations = 16_B,
+    const std::vector<IndexPair>& rightRows, size_t rowsPerBlock = 2,
     source_location l = AD_CURRENT_SOURCE_LOC()) {
   auto t = generateLocationTrace(l);
   // As soon as there is a LIMIT clause present, we cannot use the prefiltered
@@ -109,10 +123,10 @@ void testLazyScanForJoinOfTwoScans(
   std::vector<LimitOffsetClause> limits{{}, {12, 3}, {2, 3}};
   for (const auto& limit : limits) {
     TestIndexConfig config{kgTurtle};
-    config.blocksizePermutations = blocksizePermutations;
+    config.rowsPerBlock = rowsPerBlock;
     auto qec = getQec(std::move(config));
     IndexScan s1{qec, Permutation::PSO, tripleLeft};
-    s1.applyLimitOffset(limit);
+    s1.applyLimitOffset(limit, false);
     IndexScan s2{qec, Permutation::PSO, tripleRight};
     auto implForSwitch = [](IndexScan& l, IndexScan& r, const auto& expectedL,
                             const auto& expectedR,
@@ -152,9 +166,9 @@ void testLazyScanForJoinWithColumn(
   auto t = generateLocationTrace(l);
   auto qec = getQec(kg);
   IndexScan scan{qec, Permutation::PSO, scanTriple};
-  columnBasedIdTable::IdColumnVector<> column;
+  IdColumn column;
   for (const auto& entry : columnEntries) {
-    column.push_back(entry.toValueId(qec->getIndex()).value());
+    column.push_back(toValueId(entry, qec->getIndex()).value());
   }
 
   auto lazyScan = scan.lazyScanForJoinOfColumnWithScan(column);
@@ -170,9 +184,9 @@ void testLazyScanWithColumnThrows(
   auto t = generateLocationTrace(l);
   auto qec = getQec(kg);
   IndexScan s1{qec, Permutation::PSO, scanTriple};
-  columnBasedIdTable::IdColumnVector<> column;
+  IdColumn column;
   for (const auto& entry : columnEntries) {
-    column.push_back(entry.toValueId(qec->getIndex()).value());
+    column.push_back(toValueId(entry, qec->getIndex()).value());
   }
 
   // We need this to suppress the warning about a [[nodiscard]] return value
@@ -291,7 +305,7 @@ TEST(IndexScan, lazyScanForJoinOfTwoScans) {
     testLazyScanForJoinOfTwoScans(kg, bpx, xqz, {{1, 5}}, {{0, 4}});
   }
   {
-    // In this example we use 3 triples per block (24 bytes) and the `<p>`
+    // In this example we use 3 triples per block and the `<p>`
     // permutation is standing in a single block together with the previous
     // `<o>` relation. The lazy scans are however still aware that the relevant
     // part of the block (`<b> <p> ?x`) only  goes from `<x80>` through `<x90>`,
@@ -301,7 +315,7 @@ TEST(IndexScan, lazyScanForJoinOfTwoScans) {
         "<a> <o> <a1>. <b> <p> <x80>. <b> <p> <x90>. "
         "<x2> <q> <xb>. <x5> <q> <xb2> . <x5> <q> <xb>. "
         "<x9> <q> <xb2> . <x91> <q> <xb>. <x93> <q> <xb2> .";
-    testLazyScanForJoinOfTwoScans(kg, bpx, xqz, {{0, 2}}, {{3, 6}}, 24_B);
+    testLazyScanForJoinOfTwoScans(kg, bpx, xqz, {{0, 2}}, {{3, 6}}, 3);
   }
   {
     std::string kg =
@@ -434,10 +448,10 @@ TEST(IndexScan, additionalColumn) {
   auto scan = IndexScan{qec, Permutation::PSO, triple};
   ASSERT_EQ(scan.getResultWidth(), 4);
   auto col = makeAlwaysDefinedColumn;
-  VariableToColumnMap expected = {{V{"?x"}, col(0)},
-                                  {V{"?z"}, col(1)},
-                                  {V("?xpattern"), col(2)},
-                                  {V("?ypattern"), col(3)}};
+  auto expected = makeVariableToColumnMap({{V{"?x"}, col(0)},
+                                           {V{"?z"}, col(1)},
+                                           {V("?xpattern"), col(2)},
+                                           {V("?ypattern"), col(3)}});
   ASSERT_THAT(scan.getExternallyVisibleVariableColumns(),
               ::testing::UnorderedElementsAreArray(expected));
   ASSERT_THAT(scan.getCacheKey(),
@@ -450,6 +464,178 @@ TEST(IndexScan, additionalColumn) {
   auto exp = makeIdTableFromVector(
       {{getId("<x>"), getId("<z>"), I(0), I(Pattern::NoPattern)}});
   EXPECT_THAT(res.idTableView(), ::testing::ElementsAreArray(exp));
+}
+
+// Test that a `BIND` of a constant that equals a fixed component of the scan
+// triple is pushed into the `IndexScan` as a constant column.
+TEST(IndexScan, makeTreeWithBindColumnOfConstant) {
+  // A scan `?s <p> ?o` with two rows, and `BIND`s of constants to `?c`.
+  auto qec = getQec("<x> <p> <o1>, <o2>. <y> <q> <o1>.");
+  auto getId = makeGetId(qec->getIndex());
+  auto [x, p, o1, o2] =
+      std::tuple{getId("<x>"), getId("<p>"), getId("<o1>"), getId("<o2>")};
+  using V = Variable;
+  IndexScan scan{qec, Permutation::PSO,
+                 SparqlTripleSimple{V{"?s"}, iri("<p>"), V{"?o"}}};
+  auto bind = [](std::shared_ptr<sparqlExpression::SparqlExpression> expr,
+                 V target = V{"?c"}) {
+    return parsedQuery::Bind{
+        sparqlExpression::SparqlExpressionPimpl{std::move(expr), "constant"},
+        std::move(target)};
+  };
+  auto bindIri = [&bind](std::string_view s, V target = V{"?c"}) {
+    return bind(std::make_shared<sparqlExpression::IriExpression>(iri(s)),
+                std::move(target));
+  };
+
+  // `BIND(<p> AS ?c)` adds an always defined column with `<p>` in each row,
+  // also when the result is computed lazily.
+  auto tree = scan.makeTreeWithBindColumn(bindIri("<p>"));
+  ASSERT_TRUE(tree.has_value());
+  auto col = makeAlwaysDefinedColumn;
+  EXPECT_THAT(tree.value()->getVariableColumns(),
+              ::testing::UnorderedElementsAreArray(makeVariableToColumnMap(
+                  {{V{"?s"}, col(0)}, {V{"?o"}, col(1)}, {V{"?c"}, col(2)}})));
+  EXPECT_THAT(
+      tree.value()->getCacheKey(),
+      ::testing::HasSubstr(absl::StrCat("Constant Columns: ", p.getBits())));
+  auto expected = makeIdTableFromVector({{x, o1, p}, {x, o2, p}});
+  auto& op = *tree.value()->getRootOperation();
+  EXPECT_EQ(op.computeResultOnlyForTesting().idTableView(), expected);
+  EXPECT_EQ(
+      aggregateTables(op.computeResultOnlyForTesting(true).idTables(), 3).first,
+      expected);
+
+  // A constant that is not a fixed component (`<q>`), is not in the
+  // vocabulary (`<notInVocab>`), or an expression that is not a constant is
+  // not pushed down.
+  EXPECT_FALSE(scan.makeTreeWithBindColumn(bindIri("<q>")).has_value());
+  EXPECT_FALSE(
+      scan.makeTreeWithBindColumn(bindIri("<notInVocab>")).has_value());
+  EXPECT_FALSE(
+      scan
+          .makeTreeWithBindColumn(bind(
+              std::make_shared<sparqlExpression::VariableExpression>(V{"?s"})))
+          .has_value());
+
+  // A blank node is not pushed down, even if it is a fixed component (its `Id`
+  // might have to be kept alive by a `LocalVocab`).
+  auto blankNode = Id::makeFromBlankNodeIndex(BlankNodeIndex::make(0));
+  IndexScan scanWithBlankNode{
+      qec, Permutation::POS,
+      SparqlTripleSimple{V{"?s"}, iri("<p>"), TripleComponent{blankNode}}};
+  EXPECT_FALSE(
+      scanWithBlankNode
+          .makeTreeWithBindColumn(
+              bind(std::make_shared<sparqlExpression::IdExpression>(blankNode)))
+          .has_value());
+
+  // The second fixed component of `?s <p> <o1>` is also a constant column.
+  IndexScan scanWithTwoFixed{
+      qec, Permutation::POS,
+      SparqlTripleSimple{V{"?s"}, iri("<p>"), iri("<o1>")}};
+  auto treeWithObject =
+      scanWithTwoFixed.makeTreeWithBindColumn(bindIri("<o1>"));
+  ASSERT_TRUE(treeWithObject.has_value());
+  EXPECT_EQ(treeWithObject.value()
+                ->getRootOperation()
+                ->computeResultOnlyForTesting()
+                .idTableView(),
+            makeIdTableFromVector({{x, o1}}));
+
+  // A `BIND` to a variable of the triple that is stripped away (`?o`) is not
+  // pushed down (the stripped column must not come back).
+  auto strippedTree = scan.makeTreeWithStrippedColumns({V{"?s"}});
+  ASSERT_TRUE(strippedTree.has_value());
+  EXPECT_FALSE(strippedTree.value()
+                   ->makeTreeWithBindColumn(bindIri("<p>", V{"?o"}))
+                   .has_value());
+
+  // A constant column added to a scan with stripped columns is kept, and
+  // comes after the remaining variables.
+  auto strippedWithConstant =
+      strippedTree.value()->makeTreeWithBindColumn(bindIri("<p>"));
+  ASSERT_TRUE(strippedWithConstant.has_value());
+  EXPECT_EQ(strippedWithConstant.value()
+                ->getRootOperation()
+                ->computeResultOnlyForTesting()
+                .idTableView(),
+            makeIdTableFromVector({{x, p}, {x, p}}));
+
+  // Stripping a constant column removes it from the scan, keeping it yields
+  // the column after the remaining variables.
+  const auto& scanWithConstant =
+      dynamic_cast<const IndexScan&>(*tree.value()->getRootOperation());
+  auto withoutConstant =
+      scanWithConstant.makeTreeWithStrippedColumns({V{"?s"}});
+  ASSERT_TRUE(withoutConstant.has_value());
+  EXPECT_TRUE(dynamic_cast<const IndexScan&>(
+                  *withoutConstant.value()->getRootOperation())
+                  .constantColumns()
+                  .empty());
+  auto withConstant =
+      scanWithConstant.makeTreeWithStrippedColumns({V{"?s"}, V{"?c"}});
+  ASSERT_TRUE(withConstant.has_value());
+  EXPECT_EQ(withConstant.value()
+                ->getRootOperation()
+                ->computeResultOnlyForTesting()
+                .idTableView(),
+            makeIdTableFromVector({{x, p}, {x, p}}));
+}
+
+// Test the cases in which `makeCopyWithSelectedBlocks` does not restrict the
+// scan. Only in the last case is the selector called (and declines).
+TEST(IndexScan, makeCopyWithSelectedBlocksWithoutRestriction) {
+  // A relation `<p>` with four numeric objects in one block, and a selector
+  // that counts its calls and never restricts.
+  TestIndexConfig config{"<a> <p> 1 . <b> <p> 2 . <c> <p> 4 . <d> <p> 5 ."};
+  config.rowsPerBlock = 4;
+  auto* qec = getQec(std::move(config));
+  size_t numCalls = 0;
+  auto selector = [&numCalls](const IndexScan::BlocksOfSortedVariable&)
+      -> std::optional<std::vector<size_t>> {
+    ++numCalls;
+    return std::nullopt;
+  };
+  auto makeCopy = [qec, &selector](const SparqlTripleSimple& triple,
+                                   const LimitOffsetClause& limitOffset = {}) {
+    IndexScan scan{qec, Permutation::POS, triple};
+    scan.applyLimitOffset(limitOffset, true);
+    return scan.makeCopyWithSelectedBlocks(selector);
+  };
+
+  // The scan has a `LIMIT` of its own.
+  EXPECT_FALSE(makeCopy({Var{"?s"}, iri("<p>"), Var{"?x"}},
+                        LimitOffsetClause{._limit = 1})
+                   .has_value());
+  // No blocks, because `<a>` is not a predicate.
+  EXPECT_FALSE(makeCopy({Var{"?s"}, iri("<a>"), Var{"?x"}}).has_value());
+  // No variable.
+  EXPECT_FALSE(makeCopy({iri("<a>"), iri("<p>"), Tc{int64_t{1}}}).has_value());
+  // An empty result, although the block of `<p>` covers the value `3`.
+  EXPECT_FALSE(makeCopy({Var{"?s"}, iri("<p>"), Tc{int64_t{3}}}).has_value());
+  EXPECT_EQ(numCalls, 0);
+
+  // A scan with a variable and a non-empty result calls the selector, which
+  // declines.
+  EXPECT_FALSE(makeCopy({Var{"?s"}, iri("<p>"), Var{"?x"}}).has_value());
+  EXPECT_EQ(numCalls, 1);
+}
+
+// Test that the cache keys of two `IndexScan`s are different if their objects
+// are doubles that agree in the first 13 significant digits.
+TEST(IndexScan, cacheKeyOfDoubles) {
+  // The cache key of the scan `?x <y> object` on a small index.
+  auto qec = getQec("<x> <y> <z>.");
+  auto cacheKey = [&qec](double object) {
+    SparqlTripleSimple triple{Variable{"?x"}, iri("<y>"), object};
+    return std::string{IndexScan{qec, Permutation::POS, triple}.getCacheKey()};
+  };
+
+  // Equal doubles have the same cache key, doubles that only differ after the
+  // 13th significant digit have different cache keys.
+  EXPECT_EQ(cacheKey(0.1234567890123), cacheKey(0.1234567890123));
+  EXPECT_NE(cacheKey(0.1234567890123), cacheKey(0.1234567890123456));
 }
 
 // Test that the graphs by which an `IndexScan` is to be filtered is correctly
@@ -559,6 +745,76 @@ TEST(IndexScan, getResultSizeOfScan) {
   }
 }
 
+// Test that the size estimate of a scan with two variables is taken from the
+// per-relation metadata if the relation has an entry there, and that it is
+// exact iff no block of the relation has located triples.
+TEST(IndexScan, getResultSizeOfScanFromRelationMetadata) {
+  // A large relation `<p>` and two small relations `<q>` and `<r>`. With two
+  // rows per block, `<p>` is stored in blocks of its own and has a metadata
+  // entry, `<q>` and `<r>` share one block and have none.
+  std::string kg;
+  for (size_t i = 0; i < 50; ++i) {
+    kg += absl::StrCat("<x", i, "> <p> <y", i, "> . ");
+  }
+  kg += "<x0> <q> <y0> . <x0> <r> <y0> .";
+  TestIndexConfig config{kg};
+  config.rowsPerBlock = 2;
+  auto index = std::make_shared<Index>(makeTestIndex(std::move(config)));
+  auto getId = makeGetId(*index);
+  const auto& pso = index->getImpl().getPermutation(Permutation::PSO);
+  ASSERT_TRUE(pso.metaData().getMetaDataIfPresent(getId("<p>")).has_value());
+  ASSERT_FALSE(pso.metaData().getMetaDataIfPresent(getId("<q>")).has_value());
+
+  // The size estimate of the scan `?x <predicate> ?y` and whether it is exact.
+  // Each scan needs a new `QueryExecutionContext`, because the located triples
+  // are read from the snapshot taken at its creation.
+  QueryResultCache cache;
+  NamedResultCache namedCache;
+  auto materializedViewsManager = std::make_shared<MaterializedViewsManager>();
+  std::unique_ptr<QueryExecutionContext> qec = nullptr;
+  auto sizeEstimate = [&](const std::string& predicate) {
+    qec = std::make_unique<QueryExecutionContext>(
+        index, &cache, makeAllocator(ad_utility::MemorySize::megabytes(100)),
+        &namedCache, materializedViewsManager, executor());
+    SparqlTripleSimple scanTriple{Variable{"?x"},
+                                  TripleComponent::Iri::fromIriref(predicate),
+                                  Variable{"?y"}};
+    IndexScan scan{qec.get(), Permutation::PSO, scanTriple};
+    return std::pair{scan.getSizeEstimate(),
+                     scan.sizeEstimateIsExactForTesting()};
+  };
+  using EstimateAndExact = std::pair<size_t, bool>;
+
+  // Without updates, both estimates are exact, that of `<p>` from the
+  // metadata and that of `<q>` from its block.
+  EXPECT_EQ(sizeEstimate("<p>"), EstimateAndExact(50, true));
+  EXPECT_EQ(sizeEstimate("<q>"), EstimateAndExact(1, true));
+
+  // A triple inserted into a block of `<p>` leaves the estimate of `<p>`
+  // unchanged, but makes it inexact.
+  auto cancellationHandle =
+      std::make_shared<ad_utility::SharedCancellationHandle::element_type>();
+  auto g = qlever::specialIds().at(QLEVER_INTERNAL_GRAPH_IRI);
+  auto p = getId("<p>");
+  auto r = getId("<r>");
+  auto x0 = getId("<x0>");
+  auto y0 = getId("<y0>");
+  index->deltaTriplesManager().modify<void>([&](DeltaTriples& deltaTriples) {
+    deltaTriples.insertTriples(cancellationHandle,
+                               {IdTriple<0>{std::array{x0, p, x0, g}}});
+  });
+  EXPECT_EQ(sizeEstimate("<p>"), EstimateAndExact(50, false));
+
+  // A triple deleted from a block that does not belong to `<p>` keeps the
+  // estimate of `<p>` exact.
+  index->deltaTriplesManager().modify<void>([&](DeltaTriples& deltaTriples) {
+    deltaTriples.clear();
+    deltaTriples.deleteTriples(cancellationHandle,
+                               {IdTriple<0>{std::array{x0, r, y0, g}}});
+  });
+  EXPECT_EQ(sizeEstimate("<p>"), EstimateAndExact(50, true));
+}
+
 // _____________________________________________________________________________
 TEST(IndexScan, getResultSizeOfScanWithDeltaTriples) {
   auto index = std::make_shared<Index>(
@@ -578,7 +834,7 @@ TEST(IndexScan, getResultSizeOfScanWithDeltaTriples) {
   auto makeScan = [&]() {
     qec = std::make_unique<QueryExecutionContext>(
         index, &cache, makeAllocator(ad_utility::MemorySize::megabytes(100)),
-        SortPerformanceEstimator{}, &namedCache, materializedViewsManager);
+        &namedCache, materializedViewsManager, executor());
 
     SparqlTripleSimple scanTriple{V{"?x"}, V("?y"), V{"?z"}};
     return IndexScan{qec.get(), Permutation::Enum::PSO, scanTriple};
@@ -691,7 +947,7 @@ TEST(IndexScan, unlikelyToFitInCacheCalculatesSizeCorrectly) {
     auto locationTrace = generateLocationTrace(l);
 
     EXPECT_TRUE(scan.unlikelyToFitInCache(MemorySize::bytes(0)));
-    size_t byteCount = numRows * numCols * sizeof(Id);
+    size_t byteCount = numRows * numCols * BYTES_PER_ID_COLUMN_ENTRY;
     EXPECT_TRUE(scan.unlikelyToFitInCache(MemorySize::bytes(byteCount - 1)));
     EXPECT_FALSE(scan.unlikelyToFitInCache(MemorySize::bytes(byteCount)));
   };
@@ -815,6 +1071,29 @@ TEST(IndexScan, verifyThatPrefilteredIndexScanResultIsNotCacheable) {
   EXPECT_TRUE(qet->getRootOperation()->canResultBeCached());
 }
 
+// Test that the prefiltered `IndexScan` keeps the variables hidden by a
+// subquery hidden.
+TEST(IndexScan, prefilteringKeepsHiddenVariablesHidden) {
+  using namespace makeFilterExpression;
+  using namespace filterHelper;
+  using V = Variable;
+  auto qec = getQec("<x> <y> <z>.");
+  SparqlTripleSimple triple{V{"?x"}, iri("<y>"), V{"?z"}};
+  auto qet =
+      ad_utility::makeExecutionTree<IndexScan>(qec, Permutation::PSO, triple);
+  // `?z` is hidden by a subquery (with `strip-columns` disabled).
+  qet->getRootOperation()->setSelectedVariablesForSubquery({V{"?x"}});
+
+  // The prefiltered `IndexScan` is a new operation, but `?z` must still be
+  // hidden.
+  auto updatedQet = qet->getUpdatedQueryExecutionTreeWithPrefilterApplied(
+      makePrefilterVec(pr(lt(IntId(5)), V{"?x"})));
+  ASSERT_TRUE(updatedQet.has_value());
+  EXPECT_FALSE(updatedQet.value()->getRootOperation()->canResultBeCached());
+  EXPECT_THAT(updatedQet.value()->getVariableColumns(),
+              ::testing::UnorderedElementsAre(::testing::Key(V{"?x"})));
+}
+
 // _____________________________________________________________________________
 TEST(IndexScan, checkEvaluationWithPrefiltering) {
   using namespace makeFilterExpression;
@@ -908,6 +1187,92 @@ TEST(IndexScan, checkEvaluationWithPrefiltering) {
       {I(10), I(12), I(18), I(22), I(25), I(147), I(189), I(194)}, true);
 }
 
+// _____________________________________________________________________________
+// Regression test for the bug reported by @hannahbast in the review of PR #3069
+// (https://github.com/ad-freiburg/qlever/pull/3069): When a
+// `FILTER(ql:isIRI(?o))` or `FILTER(ql:isEncodedIri(?o))` is applied to an
+// index scan sorted by `?o`, blocks that consist entirely of encoded IRIs
+// (datatype `EncodedVal`) must not be pruned. This is an end-to-end check on a
+// real index scan (as opposed to the block-metadata level test in
+// `PrefilterExpressionIndexTest.cpp`).
+TEST(IndexScan, prefilterIsIriAndIsEncodedIriKeepEncodedIriBlocks) {
+  using namespace makeFilterExpression;
+  using namespace filterHelper;
+  auto I = ad_utility::testing::IntId;
+  // The predicate `<p>` is a regular IRI. In the `POS` permutation (sorted by
+  // the object `?o`), the objects appear in ascending `ValueId` order: numeric
+  // literals, then regular vocabulary IRIs, then encoded IRIs (prefix
+  // `http://example.org/`, which sort after all vocabulary IRIs). With the
+  // small default test block size, the encoded IRIs form blocks that contain
+  // only `EncodedVal` ids.
+  std::string kg =
+      "<s1> <p> 10 . <s2> <p> 20 . "
+      "<s3> <p> <a> . <s4> <p> <b> . "
+      "<s5> <p> <http://example.org/1> . "
+      "<s6> <p> <http://example.org/2> . "
+      "<s7> <p> <http://example.org/3> . "
+      "<s8> <p> <http://example.org/4> .";
+  ad_utility::testing::TestIndexConfig config{kg};
+  config.encodedPrefixesWithoutAngleBrackets =
+      std::vector<std::string>{"http://example.org/"};
+  auto* qec = ad_utility::testing::getQec(std::move(config));
+  auto getId = ad_utility::testing::makeGetId(qec->getIndex());
+
+  const Id iriA = getId("<a>");
+  const Id iriB = getId("<b>");
+  const Id enc1 = getId("<http://example.org/1>");
+  const Id enc2 = getId("<http://example.org/2>");
+  const Id enc3 = getId("<http://example.org/3>");
+  const Id enc4 = getId("<http://example.org/4>");
+  // Sanity check that the setup is as intended: the encoded IRIs really are of
+  // datatype `EncodedVal` and sort after the regular vocabulary IRIs.
+  ASSERT_EQ(enc1.getDatatype(), Datatype::EncodedVal);
+  ASSERT_EQ(iriA.getDatatype(), Datatype::VocabIndex);
+  ASSERT_LT(iriB, enc1);
+
+  SparqlTripleSimple triple{Tc{Variable{"?s"}}, iri("<p>"), Tc{Variable{"?o"}}};
+  const Variable varO{"?o"};
+
+  // Apply the given prefilter to a `POS` scan (sorted by `?o`) and return the
+  // ids of the object column. Note: prefiltering works at block granularity, so
+  // the result contains all rows of the *kept* blocks (not just the matching
+  // rows); we therefore assert on containment rather than exact equality, which
+  // keeps the test robust against the concrete block boundaries.
+  auto scanWithPrefilter =
+      [&](std::unique_ptr<prefilterExpressions::PrefilterExpression>
+              prefilter) {
+        IndexScan scan{qec, Permutation::POS, triple};
+        auto optUpdatedQet =
+            scan.getUpdatedQueryExecutionTreeWithPrefilterApplied(
+                makePrefilterVec(pr(std::move(prefilter), varO)));
+        // The prefilter has to be applicable for a `POS` scan sorted by `?o`.
+        EXPECT_TRUE(optUpdatedQet.has_value());
+        auto updatedQet = optUpdatedQet.value();
+        IdTable table = updatedQet->getRootOperation()
+                            ->computeResultOnlyForTesting()
+                            .cloneIdTable();
+        auto col = table.getColumn(updatedQet->getVariableColumn(varO));
+        return std::vector<Id>(col.begin(), col.end());
+      };
+
+  // `isIri` must keep the regular *and* the encoded IRIs. Before the fix, the
+  // blocks containing only encoded IRIs were pruned, so the encoded IRIs were
+  // missing from the result.
+  EXPECT_THAT(scanWithPrefilter(isIri()),
+              ::testing::IsSupersetOf({iriA, iriB, enc1, enc2, enc3, enc4}));
+
+  // `isEncodedIri` must keep exactly the blocks with encoded IRIs. Before the
+  // fix, it used the same `> <>` prefilter as `isIri`, which kept the regular
+  // vocabulary IRI block and pruned the encoded IRI blocks.
+  auto encodedIriResult = scanWithPrefilter(isEncodedIri());
+  EXPECT_THAT(encodedIriResult,
+              ::testing::IsSupersetOf({enc1, enc2, enc3, enc4}));
+  // The purely-numeric blocks are pruned, so the numeric literals never appear.
+  EXPECT_THAT(encodedIriResult,
+              ::testing::AllOf(::testing::Not(::testing::Contains(I(10))),
+                               ::testing::Not(::testing::Contains(I(20)))));
+}
+
 class IndexScanWithLazyJoin : public ::testing::TestWithParam<bool>,
                               public ad_utility::testing::LazyJoinTestHelper {
  protected:
@@ -929,10 +1294,11 @@ class IndexScanWithLazyJoin : public ::testing::TestWithParam<bool>,
 
   // Consume range `first` first and store it in a vector, then do the same
   // with `second`.
+  template <typename PostCondition>
   static std::pair<std::vector<Result::IdTableVocabPair>,
                    std::vector<Result::IdTableVocabPair>>
   consumeSequentially(Result::LazyResult first, Result::LazyResult second,
-                      auto postCondition) {
+                      PostCondition postCondition) {
     std::vector<Result::IdTableVocabPair> firstResult;
     std::vector<Result::IdTableVocabPair> secondResult;
 
@@ -977,14 +1343,15 @@ TEST_P(IndexScanWithLazyJoin, prefilterTablesDoesFilterCorrectly) {
 
   auto makeJoinSide = [this]() {
     using P = Result::IdTableVocabPair;
-    LocalVocab vocab;
+    LocalVocab vocab = makeLocalVocab();
     vocab.getIndexAndAddIfNotContained(LocalVocabEntry{
         ad_utility::triple_component::Literal::literalWithoutQuotes("Test"),
         qec_->getLocalVocabContext()});
-    return std::array{P{makeIdTable({iri("<a>"), iri("<c>")}), LocalVocab{}},
-                      P{makeIdTable({iri("<c>")}), LocalVocab{}},
-                      P{makeIdTable({iri("<c>"), iri("<q>"), iri("<xb>")}),
-                        std::move(vocab)}};
+    return std::array{
+        P{makeIdTable({iri("<a>"), iri("<c>")}), makeLocalVocab()},
+        P{makeIdTable({iri("<c>")}), makeLocalVocab()},
+        P{makeIdTable({iri("<c>"), iri("<q>"), iri("<xb>")}),
+          std::move(vocab)}};
   };
 
   auto [joinSideResults, scanResults] = consumeRanges(
@@ -1042,6 +1409,77 @@ TEST_P(IndexScanWithLazyJoin, prefilterTablesDoesFilterCorrectly) {
   EXPECT_EQ(rti.details_["num-elements-read"], 4);
 }
 
+// Test that the runtime info of the scan side is up to date even if the
+// consumer stops right after the last row, without requesting the end.
+TEST_P(IndexScanWithLazyJoin, prefilterTablesUpdatesRuntimeInfoWithoutEnd) {
+  // A join side with one table, which matches two of the three blocks of the
+  // scan, with two rows each.
+  IndexScan scan = makeScan();
+  std::array joinSide{Result::IdTableVocabPair{
+      makeIdTable({iri("<a>"), iri("<c>")}), makeLocalVocab()}};
+  auto [joinSideRange, scanRange] =
+      scan.prefilterTables(LazyResult{std::move(joinSide)}, 0);
+
+  // Read the scan side up to and including its last table, but do not advance
+  // the iterator to the end.
+  size_t numRows = 0;
+  auto it = scanRange.begin();
+  while (true) {
+    ASSERT_NE(it, scanRange.end());
+    numRows += it->idTable_.numRows();
+    if (numRows >= 4) {
+      break;
+    }
+    ++it;
+  }
+  EXPECT_EQ(numRows, 4);
+
+  // The runtime info already contains all the rows and blocks that were read.
+  const auto& rti = scan.runtimeInfo();
+  EXPECT_EQ(rti.numRows_, 4);
+  EXPECT_EQ(rti.details_["num-blocks-read"], 2);
+  EXPECT_EQ(rti.details_["num-blocks-all"], 3);
+  EXPECT_EQ(rti.details_["num-elements-read"], 4);
+}
+
+// Test that for a scan with a LIMIT or OFFSET, the scan side of
+// `prefilterTables` is the complete limited scan, read once, and the join side
+// is passed through unfiltered (`getLazyScan` ignores the prefiltered blocks
+// for such a scan, so reading it per batch would repeat it).
+TEST_P(IndexScanWithLazyJoin, prefilterTablesWithLimitYieldsEachRowOnce) {
+  // Rows 3-5 of the six `<p>` rows, join side with two matching values from
+  // different blocks and a value (`<xb>`) that matches no block.
+  IndexScan scan = makeScan();
+  scan.applyLimitOffset(LimitOffsetClause{._limit = 3, ._offset = 2}, false);
+
+  auto makeJoinSide = [this]() {
+    using P = Result::IdTableVocabPair;
+    return std::array{P{makeIdTable({iri("<a>")}), makeLocalVocab()},
+                      P{makeIdTable({iri("<c>")}), makeLocalVocab()},
+                      P{makeIdTable({iri("<xb>")}), makeLocalVocab()}};
+  };
+
+  auto [joinSideResults, scanResults] =
+      consumeRanges(scan.prefilterTables(LazyResult{makeJoinSide()}, 0));
+
+  // The join side is passed through unchanged, including the non-matching
+  // table.
+  ASSERT_EQ(joinSideResults.size(), 3);
+  EXPECT_EQ(joinSideResults.at(0).idTable_, makeIdTable({iri("<a>")}));
+  EXPECT_EQ(joinSideResults.at(1).idTable_, makeIdTable({iri("<c>")}));
+  EXPECT_EQ(joinSideResults.at(2).idTable_, makeIdTable({iri("<xb>")}));
+
+  // The scan side is exactly the limited scan, each row once.
+  IdTable scanTable{2, qec_->getAllocator()};
+  for (const auto& [table, vocab] : scanResults) {
+    scanTable.insertAtEnd(table);
+  }
+  EXPECT_EQ(scanTable, tableFromTriples({{iri("<b>"), iri("<B>")},
+                                         {iri("<b>"), iri("<B2>")},
+                                         {iri("<c>"), iri("<C>")}}));
+  EXPECT_EQ(scan.runtimeInfo().details_["num-blocks-all"], 3);
+}
+
 // _____________________________________________________________________________
 TEST_P(IndexScanWithLazyJoin,
        prefilterTablesDoesFilterCorrectlyWithOverlappingValues) {
@@ -1051,8 +1489,8 @@ TEST_P(IndexScanWithLazyJoin,
 
   auto makeJoinSide = [this]() {
     using P = Result::IdTableVocabPair;
-    return std::array{P{makeIdTable({iri("<a>")}), LocalVocab{}},
-                      P{makeIdTable({iri("<b>")}), LocalVocab{}}};
+    return std::array{P{makeIdTable({iri("<a>")}), makeLocalVocab()},
+                      P{makeIdTable({iri("<b>")}), makeLocalVocab()}};
   };
 
   auto [joinSideResults, scanResults] =
@@ -1081,9 +1519,9 @@ TEST_P(IndexScanWithLazyJoin, prefilterTablesDoesSkipNonMatchingTables) {
 
   using P = Result::IdTableVocabPair;
   std::array joinSide{
-      P{makeIdTableFromVector({{Id::makeFromBool(true)}}), LocalVocab{}},
-      P{makeIdTable({iri("<a>")}), LocalVocab{}},
-      P{makeIdTable({iri("<b>")}), LocalVocab{}}};
+      P{makeIdTableFromVector({{Id::makeFromBool(true)}}), makeLocalVocab()},
+      P{makeIdTable({iri("<a>")}), makeLocalVocab()},
+      P{makeIdTable({iri("<b>")}), makeLocalVocab()}};
 
   auto [joinSideResults, scanResults] =
       consumeRanges(scan.prefilterTables(LazyResult{std::move(joinSide)}, 0));
@@ -1113,8 +1551,8 @@ TEST_P(IndexScanWithLazyJoin,
   auto makeJoinSide = []() {
     using P = Result::IdTableVocabPair;
     return std::array{
-        P{makeIdTableFromVector({{Id::makeFromBool(true)}}), LocalVocab{}},
-        P{makeIdTableFromVector({{Id::makeFromBool(true)}}), LocalVocab{}}};
+        P{makeIdTableFromVector({{Id::makeFromBool(true)}}), makeLocalVocab()},
+        P{makeIdTableFromVector({{Id::makeFromBool(true)}}), makeLocalVocab()}};
   };
 
   auto [joinSideResults, scanResults] =
@@ -1138,16 +1576,16 @@ TEST_P(IndexScanWithLazyJoin, prefilterTablesDoesNotSkipOnRepeatingBlock) {
   // a and b are supposed to share one block and c and d.
   config.turtleInput =
       "<a> <p> <A> . <b> <p> <B> . <c> <p> <C> . <d> <p> <D> . ";
-  config.blocksizePermutations = 16_B;
+  config.rowsPerBlock = 2;
   qec_ = getQec(std::move(config));
   IndexScan scan = makeScan();
 
   // This is a regression test for an issue introduced in
   // https://github.com/ad-freiburg/qlever/pull/2252
   using P = Result::IdTableVocabPair;
-  std::array pairs{P{makeIdTable({iri("<a>")}), LocalVocab{}},
-                   P{makeIdTable({iri("<b>")}), LocalVocab{}},
-                   P{makeIdTable({iri("<c>")}), LocalVocab{}}};
+  std::array pairs{P{makeIdTable({iri("<a>")}), makeLocalVocab()},
+                   P{makeIdTable({iri("<b>")}), makeLocalVocab()},
+                   P{makeIdTable({iri("<c>")}), makeLocalVocab()}};
 
   auto [joinSideResults, scanResults] =
       consumeRanges(scan.prefilterTables(LazyResult{std::move(pairs)}, 0));
@@ -1163,20 +1601,20 @@ TEST_P(IndexScanWithLazyJoin,
   // a and b are supposed to share one block and c and d.
   config.turtleInput =
       "<a> <p> <A> . <b> <p> <B> . <c> <p> <C> . <d> <p> <D> . ";
-  config.blocksizePermutations = 16_B;
+  config.rowsPerBlock = 2;
   qec_ = getQec(std::move(config));
   IndexScan scan = makeScan();
-  LocalVocab extraVocab;
+  LocalVocab extraVocab = makeLocalVocab();
   const auto& localVocabContext = qec_->getLocalVocabContext();
   auto indexE = extraVocab.getIndexAndAddIfNotContained(
-      LocalVocabEntry{iri("<e>"), localVocabContext});
+      localVocabEntry(iri("<e>"), localVocabContext));
   auto indexG = extraVocab.getIndexAndAddIfNotContained(
-      LocalVocabEntry{iri("<g>"), localVocabContext});
+      localVocabEntry(iri("<g>"), localVocabContext));
 
   using P = Result::IdTableVocabPair;
   std::array pairs{
-      P{makeIdTable({iri("<a>")}), LocalVocab{}},
-      P{makeIdTable({iri("<c>")}), LocalVocab{}},
+      P{makeIdTable({iri("<a>")}), makeLocalVocab()},
+      P{makeIdTable({iri("<c>")}), makeLocalVocab()},
       P{makeIdTable({Id::makeFromLocalVocabIndex(indexE)}), extraVocab.clone()},
       P{makeIdTable({Id::makeFromLocalVocabIndex(indexG)}),
         extraVocab.clone()}};
@@ -1208,20 +1646,20 @@ TEST_P(IndexScanWithLazyJoin, prefilterTablesDoesNotFilterOnUndefined) {
 
   auto makeJoinSide = [](auto* self) -> Result::Generator {
     using P = Result::IdTableVocabPair;
-    P p1{IdTable{1, makeAllocator()}, LocalVocab{}};
+    P p1{IdTable{1, makeAllocator()}, makeLocalVocab()};
     co_yield p1;
-    P p2{makeIdTableFromVector({{Id::makeUndefined()}}), LocalVocab{}};
+    P p2{makeIdTableFromVector({{Id::makeUndefined()}}), makeLocalVocab()};
     co_yield p2;
-    P p3{makeIdTableFromVector({{Id::makeUndefined()}}), LocalVocab{}};
+    P p3{makeIdTableFromVector({{Id::makeUndefined()}}), makeLocalVocab()};
     co_yield p3;
-    P p4{IdTable{1, makeAllocator()}, LocalVocab{}};
+    P p4{IdTable{1, makeAllocator()}, makeLocalVocab()};
     co_yield p4;
-    P p5{self->makeIdTable({iri("<a>"), iri("<c>")}), LocalVocab{}};
+    P p5{self->makeIdTable({iri("<a>"), iri("<c>")}), makeLocalVocab()};
     co_yield p5;
     P p6{self->makeIdTable({iri("<c>"), iri("<q>"), iri("<xb>")}),
-         LocalVocab{}};
+         makeLocalVocab()};
     co_yield p6;
-    P p7{IdTable{1, makeAllocator()}, LocalVocab{}};
+    P p7{IdTable{1, makeAllocator()}, makeLocalVocab()};
     co_yield p7;
   };
 
@@ -1260,7 +1698,7 @@ TEST_P(IndexScanWithLazyJoin, prefilterTablesDoesNotFilterWithSingleUndefined) {
 
   auto makeJoinSide = []() -> Result::Generator {
     using P = Result::IdTableVocabPair;
-    P p1{makeIdTableFromVector({{Id::makeUndefined()}}), LocalVocab{}};
+    P p1{makeIdTableFromVector({{Id::makeUndefined()}}), makeLocalVocab()};
     co_yield p1;
   };
 
@@ -1291,7 +1729,7 @@ TEST_P(IndexScanWithLazyJoin, prefilterTablesWorksWithSingleEmptyTable) {
 
   auto makeJoinSide = []() -> Result::Generator {
     using P = Result::IdTableVocabPair;
-    P p{IdTable{1, makeAllocator()}, LocalVocab{}};
+    P p{IdTable{1, makeAllocator()}, makeLocalVocab()};
     co_yield p;
   };
 
@@ -1393,33 +1831,33 @@ TEST(IndexScan, clone) {
 }
 
 // _____________________________________________________________________________
-TEST(IndexScan, columnOriginatesFromGraphOrUndef) {
+TEST(IndexScan, columnContainsOnlyKnowledgeGraphNodes) {
   auto* qec = getQec();
   IndexScan scan1{qec, Permutation::PSO,
                   SparqlTripleSimple{Var{"?x"}, Var{"?y"}, Var{"?z"}}};
-  EXPECT_TRUE(scan1.columnOriginatesFromGraphOrUndef(Var{"?x"}));
-  EXPECT_FALSE(scan1.columnOriginatesFromGraphOrUndef(Var{"?y"}));
-  EXPECT_TRUE(scan1.columnOriginatesFromGraphOrUndef(Var{"?z"}));
-  EXPECT_THROW(scan1.columnOriginatesFromGraphOrUndef(Var{"?notExisting"}),
+  EXPECT_TRUE(scan1.columnContainsOnlyKnowledgeGraphNodes(Var{"?x"}));
+  EXPECT_FALSE(scan1.columnContainsOnlyKnowledgeGraphNodes(Var{"?y"}));
+  EXPECT_TRUE(scan1.columnContainsOnlyKnowledgeGraphNodes(Var{"?z"}));
+  EXPECT_THROW(scan1.columnContainsOnlyKnowledgeGraphNodes(Var{"?notExisting"}),
                ad_utility::Exception);
 
   IndexScan scan2{
       qec, Permutation::PSO,
       SparqlTripleSimple{
           Var{"?x"}, Var{"?y"}, Var{"?z"}, {std::pair{3, Var{"?g"}}}}};
-  EXPECT_TRUE(scan2.columnOriginatesFromGraphOrUndef(Var{"?x"}));
-  EXPECT_FALSE(scan2.columnOriginatesFromGraphOrUndef(Var{"?y"}));
-  EXPECT_TRUE(scan2.columnOriginatesFromGraphOrUndef(Var{"?z"}));
-  EXPECT_FALSE(scan2.columnOriginatesFromGraphOrUndef(Var{"?g"}));
-  EXPECT_THROW(scan2.columnOriginatesFromGraphOrUndef(Var{"?notExisting"}),
+  EXPECT_TRUE(scan2.columnContainsOnlyKnowledgeGraphNodes(Var{"?x"}));
+  EXPECT_FALSE(scan2.columnContainsOnlyKnowledgeGraphNodes(Var{"?y"}));
+  EXPECT_TRUE(scan2.columnContainsOnlyKnowledgeGraphNodes(Var{"?z"}));
+  EXPECT_FALSE(scan2.columnContainsOnlyKnowledgeGraphNodes(Var{"?g"}));
+  EXPECT_THROW(scan2.columnContainsOnlyKnowledgeGraphNodes(Var{"?notExisting"}),
                ad_utility::Exception);
 
   IndexScan scan3{qec, Permutation::OSP,
                   SparqlTripleSimple{iri("<a>"), Var{"?y"}, iri("<c>")}};
-  EXPECT_THROW(scan3.columnOriginatesFromGraphOrUndef(Var{"?x"}),
+  EXPECT_THROW(scan3.columnContainsOnlyKnowledgeGraphNodes(Var{"?x"}),
                ad_utility::Exception);
-  EXPECT_FALSE(scan3.columnOriginatesFromGraphOrUndef(Var{"?y"}));
-  EXPECT_THROW(scan3.columnOriginatesFromGraphOrUndef(Var{"?z"}),
+  EXPECT_FALSE(scan3.columnContainsOnlyKnowledgeGraphNodes(Var{"?y"}));
+  EXPECT_THROW(scan3.columnContainsOnlyKnowledgeGraphNodes(Var{"?z"}),
                ad_utility::Exception);
 }
 
@@ -1447,7 +1885,7 @@ TEST(IndexScanTest, StripColumns) {
   TestIndexConfig config;
   using namespace ad_utility::memory_literals;
   // Each triple will be in a separate block.
-  config.blocksizePermutations = 8_B;
+  config.rowsPerBlock = 1;
   config.turtleInput = "<s> <p> <o>. <s2> <p> <o>. <s2> <p2> <o2>";
   auto qec = ad_utility::testing::getQec(config);
 
@@ -1484,7 +1922,7 @@ TEST(IndexScanTest, StripColumns) {
         baseScan.makeTreeWithStrippedColumns(varsWithNonExistent).value();
     EXPECT_EQ(subsetScan->getResultWidth(), varsToKeep.size());
 
-    auto [_, wasNew] = cacheKeys.insert(subsetScan->getCacheKey());
+    auto [_, wasNew] = cacheKeys.insert(std::string{subsetScan->getCacheKey()});
     EXPECT_TRUE(wasNew);
 
     using namespace ::testing;
@@ -1495,7 +1933,7 @@ TEST(IndexScanTest, StripColumns) {
         getVarsAndColumnIndices(varsToKeep, baseScan);
     // Build expected variable to column mapping with dense, ordered column
     // indices
-    VariableToColumnMap expected;
+    auto expected = makeVariableToColumnMap();
     std::vector<ColumnIndex> originalColumnIndices;
     for (size_t i = 0; i < columnOrigins.size(); ++i) {
       expected[columnOrigins[i].first] = def(i);
@@ -1533,7 +1971,7 @@ TEST(IndexScanTest, StripColumns) {
       return resultTable;
     };
     EXPECT_THAT(lazyResToTable(
-                    ad_utility::OwningView{res->idTables()} |
+                    res->idTables() |
                     ql::views::transform(&Result::IdTableVocabPair::idTable_)),
                 matchesIdTable(expectedResult.clone()));
 
@@ -1629,8 +2067,8 @@ TEST(IndexScanTest, StripColumns) {
 
     // Test column origin function for variables that exist in both scans
     for (const auto& var : varsToKeep) {
-      EXPECT_EQ(strippedScanOp.columnOriginatesFromGraphOrUndef(var),
-                baseScan.columnOriginatesFromGraphOrUndef(var));
+      EXPECT_EQ(strippedScanOp.columnContainsOnlyKnowledgeGraphNodes(var),
+                baseScan.columnContainsOnlyKnowledgeGraphNodes(var));
     }
   };
 
@@ -1779,7 +2217,7 @@ TEST(IndexScanTest, StripColumns) {
 TEST(IndexScanTest, StripColumnsWithPrefiltering) {
   TestIndexConfig config;
   using namespace ad_utility::memory_literals;
-  config.blocksizePermutations = 8_B;
+  config.rowsPerBlock = 1;
   config.turtleInput = "<s> <p> <o>. <s2> <p> <o>. <s2> <p2> <o2>";
   auto qec = ad_utility::testing::getQec(config);
 
@@ -1801,7 +2239,7 @@ TEST(IndexScanTest, StripColumnsWithPrefiltering) {
   // Create prefilter condition: ?x < <s2>
   auto prefilterPairs = [&qec]() {
     return makePrefilterVec(
-        pr(lt(LocalVocabEntry::fromIriref("<s2>", qec->getLocalVocabContext())),
+        pr(lt(iriLocalVocabEntry("<s2>", qec->getLocalVocabContext())),
            Var{"?x"}));
   };
 
@@ -1898,14 +2336,15 @@ TEST_P(IndexScanWithLazyJoin, prefilterTablesDoesFilterCorrectlyOptionalJoin) {
 
   auto makeJoinSide = [this]() {
     using P = Result::IdTableVocabPair;
-    LocalVocab vocab;
+    LocalVocab vocab = makeLocalVocab();
     vocab.getIndexAndAddIfNotContained(LocalVocabEntry{
         ad_utility::triple_component::Literal::literalWithoutQuotes("Test"),
         qec_->getLocalVocabContext()});
-    return std::array{P{makeIdTable({iri("<a>"), iri("<c>")}), LocalVocab{}},
-                      P{makeIdTable({iri("<c>")}), LocalVocab{}},
-                      P{makeIdTable({iri("<c>"), iri("<q>"), iri("<xb>")}),
-                        std::move(vocab)}};
+    return std::array{
+        P{makeIdTable({iri("<a>"), iri("<c>")}), makeLocalVocab()},
+        P{makeIdTable({iri("<c>")}), makeLocalVocab()},
+        P{makeIdTable({iri("<c>"), iri("<q>"), iri("<xb>")}),
+          std::move(vocab)}};
   };
 
   auto [joinSideResults, scanResults] = consumeRanges(
@@ -1972,9 +2411,9 @@ TEST_P(IndexScanWithLazyJoin,
 
   using P = Result::IdTableVocabPair;
   std::array joinSide{
-      P{makeIdTableFromVector({{Id::makeFromBool(true)}}), LocalVocab{}},
-      P{makeIdTable({iri("<a>")}), LocalVocab{}},
-      P{makeIdTable({iri("<b>")}), LocalVocab{}}};
+      P{makeIdTableFromVector({{Id::makeFromBool(true)}}), makeLocalVocab()},
+      P{makeIdTable({iri("<a>")}), makeLocalVocab()},
+      P{makeIdTable({iri("<b>")}), makeLocalVocab()}};
 
   auto [joinSideResults, scanResults] = consumeRanges(
       scan.prefilterTables(LazyResult{std::move(joinSide)}, 0, false));
@@ -2007,14 +2446,14 @@ TEST_P(IndexScanWithLazyJoin,
 
   using P = Result::IdTableVocabPair;
   std::array joinSide{
-      P{makeIdTableFromVector({{Id::makeFromBool(true)}}), LocalVocab{}},
-      P{makeIdTable({iri("<a>")}), LocalVocab{}},
+      P{makeIdTableFromVector({{Id::makeFromBool(true)}}), makeLocalVocab()},
+      P{makeIdTable({iri("<a>")}), makeLocalVocab()},
       P{makeIdTableFromVector(
             {{Id::makeFromBlankNodeIndex(BlankNodeIndex::make(0))}}),
-        LocalVocab{}},
+        makeLocalVocab()},
       P{makeIdTableFromVector(
             {{Id::makeFromBlankNodeIndex(BlankNodeIndex::make(1))}}),
-        LocalVocab{}}};
+        makeLocalVocab()}};
 
   auto [joinSideResults, scanResults] = consumeRanges(
       scan.prefilterTables(LazyResult{std::move(joinSide)}, 0, false));
@@ -2060,14 +2499,14 @@ TEST_P(IndexScanWithLazyJoin,
   // hand side. This should now be fixed.
   static constexpr size_t numBlocksJoinSide = 20;
   for (size_t i = 0; i < numBlocksJoinSide; ++i) {
-    joinSide.push_back(P{makeIdTable({iri("<a>")}), LocalVocab{}});
+    joinSide.push_back(P{makeIdTable({iri("<a>")}), makeLocalVocab()});
   };
 
   // Assert that, because we don't have new blocks on the scan side, we
   // immediately re-yield the left side if it is consumed first.
   size_t numBlocksReadJoinSide = 0;
   auto joinSideWithCounter =
-      ad_utility::OwningView{std::move(joinSide)} |
+      std::move(joinSide) |
       ql::views::transform([&numBlocksReadJoinSide](P& block) {
         ++numBlocksReadJoinSide;
         return std::move(block);
@@ -2113,12 +2552,12 @@ TEST_P(IndexScanWithLazyJoin, prefilterTablesDoesEventuallyPushDummyBlock) {
 
   using P = Result::IdTableVocabPair;
   std::array joinSide{
-      P{makeIdTableFromVector({{Id::makeFromBool(true)}}), LocalVocab{}},
-      P{makeIdTableFromVector({{Id::makeFromBool(true)}}), LocalVocab{}},
-      P{makeIdTableFromVector({{Id::makeFromBool(true)}}), LocalVocab{}},
-      P{makeIdTableFromVector({{Id::makeFromBool(true)}}), LocalVocab{}},
-      P{makeIdTableFromVector({{Id::makeFromBool(true)}}), LocalVocab{}},
-      P{makeIdTableFromVector({{Id::makeFromBool(true)}}), LocalVocab{}}};
+      P{makeIdTableFromVector({{Id::makeFromBool(true)}}), makeLocalVocab()},
+      P{makeIdTableFromVector({{Id::makeFromBool(true)}}), makeLocalVocab()},
+      P{makeIdTableFromVector({{Id::makeFromBool(true)}}), makeLocalVocab()},
+      P{makeIdTableFromVector({{Id::makeFromBool(true)}}), makeLocalVocab()},
+      P{makeIdTableFromVector({{Id::makeFromBool(true)}}), makeLocalVocab()},
+      P{makeIdTableFromVector({{Id::makeFromBool(true)}}), makeLocalVocab()}};
 
   auto [joinSideResults, scanResults] = consumeRanges(
       scan.prefilterTables(LazyResult{std::move(joinSide)}, 0, false));
@@ -2149,4 +2588,61 @@ TEST(IndexScan, additionalVariablesInDescriptor) {
       SparqlTripleSimple{
           Var{"?s"}, Var{"?p"}, Var{"?o"}, {std::pair{3, Var{"?g"}}}}};
   EXPECT_EQ(scan2.getDescriptor(), "IndexScan PSO ?s ?p ?o ?g");
+}
+
+// _____________________________________________________________________________
+TEST(IndexScan, isDistinctBy) {
+  using TC = TripleComponent;
+  using SC = std::vector<ColumnIndex>;
+  auto qec = getQec();
+
+  // A full scan `?s ?p ?o` yields each triple exactly once, so it is distinct
+  // exactly when all of its columns are covered (in any order).
+  auto scan = ad_utility::makeExecutionTree<IndexScan>(
+      qec, Permutation::Enum::PSO,
+      SparqlTripleSimple{TC{Variable{"?s"}}, TC{Variable{"?p"}},
+                         TC{Variable{"?o"}}});
+  const auto& scanOp = *scan->getRootOperation();
+  EXPECT_TRUE(scanOp.isDistinctBy(SC{0, 1, 2}));
+  EXPECT_TRUE(scanOp.isDistinctBy(SC{2, 0, 1}));
+  EXPECT_FALSE(scanOp.isDistinctBy(SC{0}));
+  EXPECT_FALSE(scanOp.isDistinctBy(SC{0, 1}));
+
+  // If an identifying column (`?o`) is stripped away, the remaining columns no
+  // longer identify a row uniquely, so the scan is not distinct even over all
+  // of them.
+  auto stripped = QueryExecutionTree::makeTreeWithStrippedColumns(
+      scan, {Variable{"?s"}, Variable{"?p"}});
+  ASSERT_TRUE(
+      std::dynamic_pointer_cast<IndexScan>(stripped->getRootOperation()));
+  EXPECT_FALSE(stripped->getRootOperation()->isDistinctBy(SC{0, 1}));
+
+  // The graph column is an identifying column, whereas payload columns (like
+  // the pattern column) are functionally determined by the identifying columns
+  // and therefore need not be covered.
+  auto scanWithAdditionalColumns = ad_utility::makeExecutionTree<IndexScan>(
+      qec, Permutation::Enum::PSO,
+      SparqlTripleSimple{TC{Variable{"?s"}},
+                         TC{Variable{"?p"}},
+                         TC{Variable{"?o"}},
+                         {std::pair{ADDITIONAL_COLUMN_GRAPH_ID, Variable{"?g"}},
+                          std::pair{ADDITIONAL_COLUMN_INDEX_SUBJECT_PATTERN,
+                                    Variable{"?pattern"}}}});
+  // The columns are `?s`, `?p`, `?o`, `?g`, `?pattern` in this order.
+  const auto& scanWithColumnsOp =
+      *scanWithAdditionalColumns->getRootOperation();
+  EXPECT_TRUE(scanWithColumnsOp.isDistinctBy(SC{0, 1, 2, 3}));
+  EXPECT_TRUE(scanWithColumnsOp.isDistinctBy(SC{0, 1, 2, 3, 4}));
+  // Without the graph column, quads that only differ in their graph become
+  // duplicates, so the pattern column can't make up for it.
+  EXPECT_FALSE(scanWithColumnsOp.isDistinctBy(SC{0, 1, 2, 4}));
+
+  // The same holds if the graph column is stripped away instead of missing from
+  // the `distinctIndices`.
+  auto strippedGraph = QueryExecutionTree::makeTreeWithStrippedColumns(
+      scanWithAdditionalColumns,
+      {Variable{"?s"}, Variable{"?p"}, Variable{"?o"}, Variable{"?pattern"}});
+  ASSERT_TRUE(
+      std::dynamic_pointer_cast<IndexScan>(strippedGraph->getRootOperation()));
+  EXPECT_FALSE(strippedGraph->getRootOperation()->isDistinctBy(SC{0, 1, 2, 3}));
 }

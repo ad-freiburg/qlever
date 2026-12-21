@@ -7,7 +7,6 @@
 
 #include "engine/sparqlExpressions/AggregateExpression.h"
 
-#include "engine/sparqlExpressions/GroupConcatExpression.h"
 #include "engine/sparqlExpressions/StdevExpression.h"
 
 namespace sparqlExpression::detail {
@@ -35,8 +34,8 @@ struct EvaluateOnChildOperand {
       return std::move(optionalResult.value());
     }
 
-    // The number of values we aggregate.
-    auto inputSize = getResultSize(*context, operand);
+    // The number of values we aggregate (one per row, also for constants).
+    size_t inputSize = context->size();
 
     // If there are no values, return the neutral element. It is important to
     // handle this case separately, because the following code only works if
@@ -92,8 +91,11 @@ struct EvaluateOnChildOperand {
       size_t numValues = 1;
 
       for (++it; it != inputs.end(); ++it) {
+        // Named, because `*it` is a prvalue for a split column (see
+        // `resultGeneratorImpl`) and moving a prvalue prevents copy elision.
+        decltype(auto) input = *it;
         result = aggregateTwoValues(std::move(result),
-                                    valueGetter(std::move(*it), context));
+                                    valueGetter(std::move(input), context));
         checkCancellation();
         ++numValues;
       }
@@ -190,9 +192,9 @@ template class DeviationAggExpression<AvgOperation, StdevFinalOperation>;
 // Explicit instantiations for the other aggregate expressions.
 #define INSTANTIATE_AGG_EXP(Function, ValueGetter) \
   template class AggregateExpression<              \
-      Operation<2, FunctionAndValueGetters<Function, ValueGetter>>>;
+      Operation<2, FunctionAndValueGetters<Function, ValueGetter>>>
 INSTANTIATE_AGG_EXP(AddForSum, NumericValueGetter);
 INSTANTIATE_AGG_EXP(Count, IsValidValueGetter);
-INSTANTIATE_AGG_EXP(MinLambdaForAllTypes, ActualValueGetter);
-INSTANTIATE_AGG_EXP(MaxLambdaForAllTypes, ActualValueGetter);
+INSTANTIATE_AGG_EXP(MinForAllTypes, ActualValueGetter);
+INSTANTIATE_AGG_EXP(MaxForAllTypes, ActualValueGetter);
 }  // namespace sparqlExpression::detail

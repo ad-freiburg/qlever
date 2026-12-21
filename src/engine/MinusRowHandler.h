@@ -15,6 +15,7 @@
 #include "index/LocalVocab.h"
 #include "util/CancellationHandle.h"
 #include "util/ChunkedForLoop.h"
+#include "util/UninitializedAllocator.h"
 
 namespace ad_utility {
 
@@ -29,11 +30,13 @@ class MinusRowHandler {
   // Output `IdTable`.
   IdTable resultTable_;
   // Output `LocalVocab`.
-  LocalVocab mergedVocab_{};
+  LocalVocab mergedVocab_{resultTable_.getAllocator()};
   // Pointer to the current `LocalVocab` of the left input.
   const LocalVocab* currentVocab_ = nullptr;
   // Non-matching indices of the left input, the ones to copy to the result.
-  std::vector<size_t> indexBuffer_{};
+  // The allocator leaves new elements uninitialized, so `addOptionalRows` can
+  // grow the buffer with `resize` and then write each element only once.
+  UninitializedVector<size_t> indexBuffer_{};
   // This callback is called with the result as an argument each time `flush()`
   // is called. It can be used to consume parts of the result early, before the
   // complete operation has finished.
@@ -88,7 +91,7 @@ class MinusRowHandler {
       // optimize this case (clear the local vocab more often, but still
       // correctly) by considering the situation after all the relevant inputs
       // have been processed.
-      mergedVocab_ = LocalVocab{};
+      mergedVocab_ = LocalVocab{mergedVocab_.allocator()};
     }
   }
 
@@ -118,6 +121,18 @@ class MinusRowHandler {
   void addOptionalRow(size_t rowIndexA) {
     AD_EXPENSIVE_CHECK(inputLeft_.has_value());
     indexBuffer_.push_back(rowIndexA);
+  }
+
+  // Same as calling `addOptionalRow` for each element of `rowIndicesA`, but
+  // the buffer grows only once and the rows are written without a call to
+  // `push_back` per row.
+  CPP_template(typename R)(requires ql::ranges::sized_range<R>)
+  void addOptionalRows(const R& rowIndicesA) {
+    AD_EXPENSIVE_CHECK(inputLeft_.has_value());
+    const size_t oldSize = indexBuffer_.size();
+    indexBuffer_.resize(oldSize + ql::ranges::size(rowIndicesA));
+    std::copy(ql::ranges::begin(rowIndicesA), ql::ranges::end(rowIndicesA),
+              indexBuffer_.begin() + oldSize);
   }
 
   // Move the result out after the last write. The function ensures, that the
@@ -158,7 +173,7 @@ class MinusRowHandler {
     // local vocabs again if all other sets were moved-out.
     if (resultTable_.empty()) {
       // Make sure to reset `mergedVocab_` so it is in a valid state again.
-      mergedVocab_ = LocalVocab{};
+      mergedVocab_ = LocalVocab{mergedVocab_.allocator()};
       // Only merge non-null vocabs.
       if (currentVocab_) {
         mergedVocab_.mergeWith(*currentVocab_);

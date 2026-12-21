@@ -1,13 +1,48 @@
 include(GoogleTest)
 
-# Needed for creating the `testUil`-library.
+# The test binaries are not shipped and link without LTO (see
+# `QLEVER_ENABLE_LTO` in the top-level `CMakeLists.txt`). With GCC, also compile
+# them without LTO, so that no (unused) GIMPLE bytecode is generated for them.
+#
+# NOTE: `add_compile_options` sets a directory property that applies to all
+# targets created afterwards in this directory and its subdirectories (in
+# particular `testUtil` below, which is why this block comes first), and never
+# to the parent directory.
+if (QLEVER_ENABLE_LTO AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    add_compile_options(-fno-lto)
+endif()
+
+# Emscripten link options for all test binaries:
+# - `-sPROXY_TO_PTHREAD`: run `main` on a pthread. Emscripten starts threads
+#   and frees the stacks of finished threads on the main JavaScript thread, so a
+#   test that blocks the main thread would otherwise starve both.
+# - `-sEXIT_RUNTIME=1`: exit when `main` returns (required with the above).
+# - `-sGROWABLE_ARRAYBUFFERS=2`: avoid a check for memory growth on every memory
+#   access from JavaScript (requires Node.js >= 26).
+# - `-O1`: link without `wasm-opt -O3` (the objects are still compiled with
+#   `-O3`). This makes linking ~35x faster, and the tests even run faster.
+if (EMSCRIPTEN)
+    add_link_options(
+            -sPROXY_TO_PTHREAD -sEXIT_RUNTIME=1 -sGROWABLE_ARRAYBUFFERS=2 -O1)
+endif ()
+
+# Needed for creating the `testUtil` library.
 add_subdirectory(util EXCLUDE_FROM_ALL)
 
-# Link binary ${basename} against `gmock_main`, the threading library, the
-# general test utilities and all libraries that are specified as additional
-# arguments.
+# Link binary ${basename} against QLever's own `main` function (see
+# `util/QleverTestMain.cpp`, it also checks that the tests reset the runtime
+# parameters), the threading library, the general test utilities and all
+# libraries that are specified as additional arguments.
 function(linkTest basename)
-    qlever_target_link_libraries(${basename} ${ARGN} GTest::gtest GTest::gmock_main ${CMAKE_THREAD_LIBS_INIT} global)
+    qlever_target_link_libraries(${basename} ${ARGN} GTest::gtest GTest::gmock qleverTestMain ${CMAKE_THREAD_LIBS_INIT} global)
+    # Reuse the precompiled headers of `testUtil`. This requires the same
+    # compiler flags and definitions as `testUtil`, so only tests that link
+    # against `testUtil` qualify (otherwise, e.g., the definitions of
+    # OpenTelemetry are missing, and GCC ignores the precompiled header, but
+    # still includes all its headers).
+    if (USE_PRECOMPILED_HEADERS AND "testUtil" IN_LIST ARGN)
+        target_precompile_headers(${basename} REUSE_FROM testUtil)
+    endif ()
 endfunction()
 
 # Add the executable ${basename} that is compiled from the source file
@@ -17,14 +52,20 @@ function(addTest basename)
 endfunction()
 
 # Usage: `linkAndDiscoverTest(basename, [additionalLibraries...]`
-# Link the executable `basename` against `gmock_main`,threading library,
+# Link the executable `basename` against a `main` function (see `linkTest`), the threading library,
 # and all `additionLibraries` which are passed as arguments.
-# Then run `gtest_discover_tests` to add the tests cases from the executable.
+# Then register the test cases from the executable with `ctest` (see
+# `QLEVER_ONE_TEST_CASE_PER_FILE` in the top-level `CMakeLists.txt` for the two
+# possible regimes).
 # Typically you should use `addAndLinkTest` (below) but this function can be used,
 # if a test binary requires multiple sources
 function(linkAndDiscoverTest basename)
     linkTest(${basename} ${ARGN})
-    gtest_discover_tests(${basename} ${basename} DISCOVERY_TIMEOUT 600 PROPERTIES LABELS "${basename}")
+    if (QLEVER_ONE_TEST_CASE_PER_FILE)
+        add_test(NAME ${basename} COMMAND ${basename})
+    else ()
+        gtest_discover_tests(${basename} ${basename} DISCOVERY_TIMEOUT 600 PROPERTIES LABELS "${basename}")
+    endif ()
 endfunction()
 
 # Same as `linkAndDiscoverTest`, but marks the discovered tests as
@@ -35,16 +76,21 @@ endfunction()
 # issues should be fixed via per-test unique filenames instead.
 function(linkAndDiscoverTestSerial basename)
     linkTest(${basename} ${ARGN})
-    gtest_discover_tests(${basename} ${basename} DISCOVERY_TIMEOUT 600 PROPERTIES RUN_SERIAL
-            TRUE LABELS "${basename}")
+    if (QLEVER_ONE_TEST_CASE_PER_FILE)
+        add_test(NAME ${basename} COMMAND ${basename})
+        set_tests_properties(${basename} PROPERTIES RUN_SERIAL TRUE)
+    else ()
+        gtest_discover_tests(${basename} ${basename} DISCOVERY_TIMEOUT 600 PROPERTIES RUN_SERIAL
+                TRUE LABELS "${basename}")
+    endif ()
 endfunction()
 
 if (SINGLE_TEST_BINARY)
     message(STATUS "All tests are linked into a single executable `QLeverAllUnitTestsMain`")
     add_executable(QLeverAllUnitTestsMain)
-    qlever_target_link_libraries(QLeverAllUnitTestsMain gtest gmock_main testUtil ${CMAKE_THREAD_LIBS_INIT})
+    qlever_target_link_libraries(QLeverAllUnitTestsMain gtest gmock qleverTestMain testUtil ${CMAKE_THREAD_LIBS_INIT})
     # The following line (as opposed to using `gtest_discover_tests`) has the effect that `ctest` will treat all the
-    # unit tests as a single test case and will simply run the executable (using the main function from `gtest_main`.
+    # unit tests as a single test case and will simply run the executable (using the main function from `qleverTestMain`).
     # This decreases the runtime overhead per unit tests in particular for sanitizer builds.
     add_test(NAME QLeverAllUnitTests COMMAND $<TARGET_FILE:QLeverAllUnitTestsMain>)
 else ()
@@ -69,7 +115,7 @@ endfunction()
 
 # Usage: `addAndLinkTest[NoLibs](basename, [additionalLibraries...]`
 # Add a GTest/GMock test case that is called `basename` and compiled from a file called
-# `basename.cpp`. All tests are linked against `gmock_main` and the threading library.
+# `basename.cpp`. All tests are linked against a `main` function (see `linkTest`) and the threading library.
 # additional libraries against which the test case has to be linked can be specified as
 # additional arguments after the `basename`
 
@@ -86,7 +132,7 @@ endfunction()
 
 
 # Add a GTest/GMock test case that is called `basename` and compiled from a file called
-# `basename.cpp`. All tests are linked against `gmock_main` and the threading library.
+# `basename.cpp`. All tests are linked against a `main` function (see `linkTest`) and the threading library.
 # In contrast to `addLinkAndDiscoverTest` this doesn't let ctest run all subtests individually,
 # but all at once to reduce overhead in the CI pipeline.
 function(addLinkAndRunAsSingleTest basename)
@@ -118,6 +164,14 @@ function(addAndLinkTest basename)
     linkTest(${basename} ${ARGN})
 endfunction()
 
+# The directory with the test data that is checked in (currently only an index
+# in the previous index format, see `data/oldIndexFormat/README.md`). Tests must
+# only read from this directory; anything they write belongs into their working
+# directory. Emscripten tests cannot access the host filesystem, so tests that
+# read from it have to embed it into their binary (see `index/CMakeLists.txt`).
+set(QLEVER_TEST_DATA_DIR "${CMAKE_CURRENT_SOURCE_DIR}/data")
+add_compile_definitions(QLEVER_TEST_DATA_DIR="${QLEVER_TEST_DATA_DIR}")
+
 add_subdirectory(engine)
 add_subdirectory(parser)
 add_subdirectory(index)
@@ -125,38 +179,50 @@ add_subdirectory(backports)
 add_subdirectory(rdfTypes)
 add_subdirectory(joinAlgorithms)
 add_subdirectory(libqlever)
+add_subdirectory(parallelBlockMerge)
+add_subdirectory(blockSort)
+add_subdirectory(sampleSort)
 
-OPTION(_DISABLE_EMSCRIPTEN_PROBLEMATIC_TESTS "Disable some tests that cause undefined symbol errors when building with Emscripten." OFF)
-
-if (NOT _DISABLE_EMSCRIPTEN_PROBLEMATIC_TESTS)
+# Only register tests whose libraries are built (not the case for Emscripten).
+if (TARGET benchmark)
     addLinkAndDiscoverTestSerial(BenchmarkMeasurementContainerTest benchmark testUtil)
 
     addLinkAndDiscoverTest(ResultTableColumnOperationsTest benchmark testUtil)
-
-    addLinkAndDiscoverTest(ServerTest engine server)
-
-    addLinkAndDiscoverTest(SparqlProtocolTest engine)
-
-    addLinkAndDiscoverTest(UrlParserTest)
-
-    addLinkAndDiscoverTest(GraphStoreProtocolTest engine server)
-
-    addLinkAndDiscoverTest(ParsedRequestBuilderTest engine)
-
-    addLinkAndDiscoverTest(ExceptionHandlingTest)
 endif ()
 
-addLinkAndDiscoverTest(ValueIdComparatorsTest util)
+if (TARGET server)
+    addLinkAndDiscoverTest(ServerTest engine server)
 
-addLinkAndDiscoverTest(SparqlParserTest parser engine sparqlExpressions)
+    addLinkAndDiscoverTest(HttpApiHelpersTest server)
 
-addLinkAndDiscoverTest(VariableCounterTest parser engine)
+    addLinkAndDiscoverTest(GraphStoreProtocolTest engine server)
+endif ()
 
-addLinkAndDiscoverTest(StringUtilsTest util)
+addLinkAndDiscoverTest(SparqlProtocolTest engine)
+
+addLinkAndDiscoverTest(UrlParserTest)
+
+addLinkAndDiscoverTest(ParsedRequestBuilderTest engine)
+
+addLinkAndDiscoverTest(ExceptionHandlingTest)
+
+addLinkAndDiscoverTest(ValueIdComparatorsTest qlever_util)
+
+addLinkAndDiscoverTest(SparqlParserTest sparqlParser engine sparqlExpressions)
+
+addLinkAndDiscoverTest(VariableCounterTest sparqlParser engine)
+
+addLinkAndDiscoverTest(StringUtilsTest qlever_util)
+
+addLinkAndDiscoverTest(RegexSetTest qlever_util)
+
+addLinkAndDiscoverTest(BinaryDiffApplierTest qlever_util)
 
 addLinkAndDiscoverTestNoLibs(ConstexprSmallStringTest)
 
-addLinkAndDiscoverTest(CryptographicHashUtilsTest util)
+addLinkAndDiscoverTestNoLibs(ReusableBufferTest)
+
+addLinkAndDiscoverTest(CryptographicHashUtilsTest qlever_util)
 
 addLinkAndDiscoverTest(CacheTest)
 
@@ -167,19 +233,29 @@ addLinkAndDiscoverTest(FileTest)
 
 addLinkAndDiscoverTest(Simple8bTest)
 
-addLinkAndDiscoverTest(WordsAndDocsFileParserTest parser)
+addLinkAndDiscoverTest(WordsAndDocsFileParserTest sparqlParser)
 
 addLinkAndDiscoverTest(IndexMetaDataTest index)
 
 addLinkAndDiscoverTest(IndexTest index)
 
+addLinkAndDiscoverTest(ReifiedTripleTermIndexTest index engine sparqlParser)
+
+addLinkAndDiscoverTest(PermutationTest index)
+
 addLinkAndDiscoverTest(LocatedTriplesTest index)
 
 addLinkAndDiscoverTest(IdTripleTest index)
 
+addLinkAndDiscoverTest(TextMetaDataTest index)
+
 addLinkAndDiscoverTestNoLibs(ZipMergeUniqueViewTest)
 
 addLinkAndDiscoverTestNoLibs(SortedSequenceTest)
+
+addLinkAndDiscoverTest(RebuildIndexStrategyTest qlever_util)
+
+addLinkAndDiscoverTest(KeepPreviousIndexDirsTest qlever)
 
 addLinkAndDiscoverTest(DeltaTriplesTest index)
 
@@ -201,32 +277,36 @@ addLinkAndDiscoverTestNoLibs(StringPairHashMapTest)
 
 addLinkAndDiscoverTest(HashSetTest)
 
+addLinkAndDiscoverTest(HashContainersWithAllocatorTest)
+# Emscripten's clang crashes on this file at -O2/-O3 (in `Instruction::clone`
+# in a loop pass on `testExceptionSafety`). The precompiled header is compiled
+# with -O3 and hence cannot be used.
+if (EMSCRIPTEN)
+    set_source_files_properties(HashContainersWithAllocatorTest.cpp PROPERTIES
+            COMPILE_OPTIONS "-O1" SKIP_PRECOMPILE_HEADERS ON)
+endif ()
+
 addLinkAndDiscoverTest(GroupByTest engine)
 
 addLinkAndDiscoverTest(VocabularyGeneratorTest index)
 
 addLinkAndDiscoverTest(HasPredicateScanTest engine)
 
-addLinkAndDiscoverTest(MmapVectorTest)
-
-# BufferedVectorTest also uses conflicting filenames.
-addLinkAndDiscoverTest(BufferedVectorTest)
+addLinkAndDiscoverTest(ExternalOverflowStorageTest)
 
 addLinkAndDiscoverTest(UnionTest engine)
 
 if (SINGLE_TEST_BINARY)
     target_sources(QLeverAllUnitTestsMain PUBLIC TokenTest.cpp TokenTestCtreHelper.cpp)
-    qlever_target_link_libraries(QLeverAllUnitTestsMain parser re2 util)
+    qlever_target_link_libraries(QLeverAllUnitTestsMain sparqlParser qlever_util)
 else ()
     add_executable(TokenTest TokenTest.cpp TokenTestCtreHelper.cpp)
-    linkAndDiscoverTest(TokenTest parser re2 util)
+    linkAndDiscoverTest(TokenTest sparqlParser qlever_util)
 endif ()
 
-addLinkAndDiscoverTest(RdfParserTest parser re2)
+addLinkAndDiscoverTestNoLibs(RdfParserTest index)
 
-addLinkAndDiscoverTest(MultiColumnJoinTest engine)
-
-addLinkAndDiscoverTest(IdTableTest util)
+addLinkAndDiscoverTest(IdTableTest qlever_util)
 
 addLinkAndDiscoverTest(TransitivePathTest engine)
 
@@ -236,11 +316,11 @@ addLinkAndDiscoverTest(PathSearchTest engine)
 
 addLinkAndDiscoverTest(TupleHelpersTest)
 
-addLinkAndDiscoverTest(UriParserUriTest)
+addLinkAndDiscoverTest(ParsedIriTest)
 
-addLinkAndDiscoverTest(ParsedUriTest)
+addLinkAndDiscoverTestNoLibs(StringSortComparatorTest qlever_util)
 
-addLinkAndDiscoverTestNoLibs(StringSortComparatorTest)
+addLinkAndDiscoverTestNoLibs(LocaleManagerTest stringUtils)
 
 addLinkAndDiscoverTestNoLibs(GenericCharTraitsTest)
 
@@ -248,33 +328,57 @@ addLinkAndDiscoverTest(PriorityQueueTest)
 
 addLinkAndDiscoverTestNoLibs(SynchronizedTest)
 
-addLinkAndDiscoverTest(AllocatorWithLimitTest)
+addLinkAndDiscoverTest(VectorWithMemoryLimitTest)
+
+addLinkAndDiscoverTest(ContainersWithAllocatorTest)
+
+addLinkAndDiscoverTest(StringWithAllocatorTest)
+
+addLinkAndDiscoverTestNoLibs(AllocatorPmrTest)
+
+addLinkAndDiscoverTestNoLibs(AllocateSharedTest)
+
+addLinkAndDiscoverTestNoLibs(AllocatorMemoryResourceTest)
+
+addLinkAndDiscoverTestNoLibs(AllocatorBackendTest)
+
+addLinkAndDiscoverTestNoLibs(MemoryLimitTrackerTest)
+
+addLinkAndDiscoverTestNoLibs(MaybeOwningPtrTest)
+
+addLinkAndDiscoverTestNoLibs(ThreadLocalMemberTest)
 
 addLinkAndDiscoverTestNoLibs(AlignedAllocatorTest)
 
 addLinkAndDiscoverTest(MinusTest engine)
 
-# this test runs for quite some time and might have spurious failures!
-# Therefore it is compiled, but not run. If you want to run it,
-# change the following two lines.
-addAndLinkTest(SortPerformanceEstimatorTest SortPerformanceEstimator)
-#addLinkAndDiscoverTest(SortPerformanceEstimatorTest SortPerformanceEstimator)
-
 addLinkAndDiscoverTestNoLibs(SerializerTest)
 
-addLinkAndDiscoverTestNoLibs(ParametersTest)
+addLinkAndDiscoverTestNoLibs(ParametersTest qlever_util)
 
 addLinkAndDiscoverTestNoLibs(ConstructDeduplicationModeTest)
 
 addLinkAndDiscoverTest(ZstdCompressionTest zstd ${cmake_thread_libs_init})
 
+addLinkAndDiscoverTest(CompressedBlockFileTest zstd ${cmake_thread_libs_init})
+
 addLinkAndDiscoverTest(TaskQueueTest)
+
+addLinkAndDiscoverTest(TaskQueueOnExecutorTest)
+
+addLinkAndDiscoverTest(ConcurrencyLimitedExecutorTest)
+
+addLinkAndDiscoverTest(FairShareExecutorTest)
 
 addLinkAndDiscoverTest(SetOfIntervalsTest sparqlExpressions)
 
 addLinkAndDiscoverTestNoLibs(TypeTraitsTest)
 
+addLinkAndDiscoverTestNoLibs(DefaultedHashTest)
+
 addLinkAndDiscoverTest(SparqlExpressionTest sparqlExpressions index engine)
+
+addLinkAndDiscoverTest(SparqlExpressionPimplTest sparqlExpressions index engine)
 
 addLinkAndDiscoverTest(SparqlExpressionMemberFunctionsTest sparqlExpressions index engine)
 
@@ -286,7 +390,9 @@ addLinkAndDiscoverTestNoLibs(StringBatcherTest)
 
 addLinkAndDiscoverTest(AcceptHeaderTest mediaTypes httpParser)
 
-addLinkAndDiscoverTestNoLibs(CompactStringVectorTest parser)
+addLinkAndDiscoverTestNoLibs(CompactStringVectorTest sparqlParser)
+
+addLinkAndDiscoverTestNoLibs(OwnedOrViewedVectorTest)
 
 addLinkAndDiscoverTest(SparqlDataTypesTest engine)
 
@@ -294,13 +400,19 @@ addLinkAndDiscoverTest(ContentEncodingHelperTest http)
 
 addLinkAndDiscoverTest(PrefixCompressorTest)
 
-addLinkAndDiscoverTest(VocabularyTest index)
+addLinkAndDiscoverTest(VocabularyTest vocabulary)
 
 addLinkAndDiscoverTestNoLibs(IteratorTest)
 
 addLinkAndDiscoverTestNoLibs(ViewsTest)
 
+addLinkAndDiscoverTestNoLibs(UniqueBlockViewTest qlever_util)
+
+addLinkAndDiscoverTestNoLibs(AsyncTransformViewTest qlever_util)
+
 addLinkAndDiscoverTestNoLibs(TakeUntilInclusiveViewTest)
+
+addLinkAndDiscoverTestNoLibs(ChunkedIotaViewTest)
 
 addLinkAndDiscoverTest(ForwardTest)
 
@@ -310,37 +422,57 @@ addLinkAndDiscoverTestNoLibs(AsyncStreamTest)
 
 addLinkAndDiscoverTest(BitUtilsTest)
 
+addLinkAndDiscoverTest(HyperLogLogTest)
+
 addLinkAndDiscoverTest(NBitIntegerTest)
 
-addLinkAndDiscoverTest(GeoPointTest)
+addLinkAndDiscoverTestNoLibs(GeoPointTest rdfTypes)
 
-addLinkAndDiscoverTest(GeoSparqlHelpersTest util)
+addLinkAndDiscoverTest(GeoSparqlHelpersTest rdfTypes)
 
-addLinkAndDiscoverTest(HttpUtilsTest util http)
+addLinkAndDiscoverTest(GeoConvertersTest qlever_util)
 
-addLinkAndDiscoverTest(DateYearDurationTest util parser)
+addLinkAndDiscoverTest(HttpUtilsTest qlever_util http)
 
-addLinkAndDiscoverTest(DurationTest util)
+addLinkAndDiscoverTest(DateYearDurationTest qlever_util sparqlParser)
 
-addLinkAndDiscoverTest(TripleComponentTest parser)
+addLinkAndDiscoverTest(DurationTest qlever_util)
 
-addLinkAndDiscoverTest(ValueIdTest util)
+addLinkAndDiscoverTest(TripleComponentTest)
+
+addLinkAndDiscoverTest(IdBaseTest qlever_util)
+
+addLinkAndDiscoverTest(IdReadMixinTest qlever_util)
+
+addLinkAndDiscoverTest(FoldedValueIdTest qlever_util)
+
+addLinkAndDiscoverTest(TieTest qlever_util)
+
+addLinkAndDiscoverTest(DatatypeTest qlever_util)
 
 addLinkAndDiscoverTestNoLibs(LambdaHelpersTest)
 
-addLinkAndDiscoverTest(ParseExceptionTest parser engine)
+addLinkAndDiscoverTest(ParseExceptionTest sparqlParser engine)
 
 addLinkAndDiscoverTest(TransparentFunctorsTest)
 
-addLinkAndDiscoverTest(SelectClauseTest parser engine)
+addLinkAndDiscoverTest(SelectClauseTest sparqlParser engine)
 
-addLinkAndDiscoverTest(RelationalExpressionTest parser sparqlExpressions index engine)
+addLinkAndDiscoverTest(RelationalExpressionTest sparqlParser sparqlExpressions index engine)
 
-addLinkAndDiscoverTest(CheckUsePatternTrickTest parser engine)
+addLinkAndDiscoverTest(CheckUsePatternTrickTest sparqlParser engine)
 
-addLinkAndDiscoverTest(RegexExpressionTest parser sparqlExpressions index engine parser)
+addLinkAndDiscoverTest(RegexExpressionTest sparqlParser sparqlExpressions index engine sparqlParser)
+
+addLinkAndDiscoverTest(RegexHelpersTest sparqlExpressions)
+
+addLinkAndDiscoverTest(PrefixMatchExpressionTest sparqlExpressions index engine)
 
 addLinkAndDiscoverTest(LocalVocabTest engine)
+
+addLinkAndDiscoverTest(LocalVocabEntryTest index)
+
+addLinkAndDiscoverTest(SecondaryVocabularyTest index engine sparqlParser)
 
 addLinkAndDiscoverTest(ValuesTest engine)
 
@@ -348,11 +480,19 @@ addLinkAndDiscoverTest(ServiceTest engine)
 
 addLinkAndDiscoverTest(LoadTest engine)
 
-# HttpTest is disabled for Emscripten: emsdk 6.0.2 miscompiles the boost::beast
-# websocket coroutine code under both Wasm EH modes (legacy: wasm-opt rejects an
-# invalid `rethrow`; standard EH: the WebAssemblyLateEHPrepare backend pass segfaults).
-if (NOT _DISABLE_EMSCRIPTEN_PROBLEMATIC_TESTS)
+# Not for Emscripten: it tests the native HTTP client (Emscripten uses `fetch`)
+# and triggers https://github.com/llvm/llvm-project/issues/208409.
+if (NOT EMSCRIPTEN)
     addLinkAndDiscoverTest(HttpTest Boost::iostreams http)
+endif ()
+
+addLinkAndDiscoverTest(HttpProxyConfigTest http)
+
+# The `fetch`-based implementation of the HTTP client that replaces the
+# Boost.Beast-based one for Emscripten (see `HttpClientEmscripten.cpp`) can of
+# course only be tested in a WebAssembly build.
+if (EMSCRIPTEN)
+    addLinkAndDiscoverTest(HttpClientEmscriptenTest http)
 endif ()
 
 addLinkAndDiscoverTestNoLibs(CallFixedSizeTest)
@@ -360,6 +500,12 @@ addLinkAndDiscoverTestNoLibs(CallFixedSizeTest)
 addLinkAndDiscoverTestNoLibs(ConstexprUtilsTest)
 
 addLinkAndDiscoverTestNoLibs(ResetWhenMovedTest)
+
+addLinkAndDiscoverTestNoLibs(NoCopyNoMoveTest)
+
+addLinkAndDiscoverTestNoLibs(CopyOnWritePtrTest)
+
+addLinkAndDiscoverTestNoLibs(CopyOnWriteChunkedVectorTest)
 
 addLinkAndDiscoverTestSerial(TimerTest)
 
@@ -385,13 +531,13 @@ addLinkAndDiscoverTest(OrderByTest engine)
 
 addLinkAndDiscoverTest(ValuesForTestingTest index)
 
-addLinkAndDiscoverTest(ExportQueryExecutionTreesTest index engine parser)
+addLinkAndDiscoverTest(ExportQueryExecutionTreesTest index engine sparqlParser)
 
-addLinkAndDiscoverTest(AggregateExpressionTest parser sparqlExpressions index engine)
+addLinkAndDiscoverTest(AggregateExpressionTest sparqlParser sparqlExpressions index engine)
 
 addLinkAndDiscoverTest(OnDestructionDontThrowDuringStackUnwindingTest)
 
-addLinkAndDiscoverTest(SparqlExpressionTypesTest sparqlExpressions util)
+addLinkAndDiscoverTest(SparqlExpressionTypesTest sparqlExpressions qlever_util)
 
 addLinkAndDiscoverTest(LimitOffsetClauseTest)
 
@@ -399,7 +545,7 @@ addLinkAndDiscoverTest(OperationTest engine)
 
 addLinkAndDiscoverTest(RuntimeInformationTest engine index)
 
-addLinkAndDiscoverTest(VariableToColumnMapTest parser)
+addLinkAndDiscoverTest(VariableToColumnMapTest sparqlParser)
 
 addLinkAndDiscoverTest(CopyableUniquePtrTest)
 
@@ -419,13 +565,19 @@ addLinkAndDiscoverTest(RandomTest)
 
 addLinkAndDiscoverTest(FindUndefRangesTest engine)
 
-addLinkAndDiscoverTest(AddCombinedRowToTableTest engine util)
+addLinkAndDiscoverTest(AddCombinedRowToTableTest engine qlever_util)
 
 addLinkAndDiscoverTest(CtreHelpersTest)
 
 addLinkAndDiscoverTest(ComparisonWithNanTest)
 
+addLinkAndDiscoverTest(ComparisonOfIntAndDoubleTest)
+
+addLinkAndDiscoverTest(OrderByComparatorTest engine)
+
 addLinkAndDiscoverTestNoLibs(ThreadSafeQueueTest)
+
+addLinkAndDiscoverTestNoLibs(RecyclingPoolTest)
 
 addLinkAndDiscoverTest(IdTableHelpersTest)
 
@@ -438,12 +590,17 @@ addLinkAndDiscoverTest(JsonUtilTest)
 addLinkAndDiscoverTest(JoinAlgorithmsTest)
 
 addLinkAndDiscoverTest(AsioHelpersTest)
-# With `-fwasm-exceptions`, clang's `correlated-propagation` pass (run at -O2/-O3)
-# crashes on the coroutine `.resume` body in this file. Compiling just this
-# translation unit at -O1 avoids the crashing pass.
+# Emscripten's clang crashes on this file at -O2/-O3, see
+# https://github.com/llvm/llvm-project/issues/226735. The precompiled header is
+# compiled with -O3 and hence cannot be used.
 if (EMSCRIPTEN)
-    set_source_files_properties(AsioHelpersTest.cpp PROPERTIES COMPILE_OPTIONS "-O1")
+    set_source_files_properties(AsioHelpersTest.cpp PROPERTIES
+            COMPILE_OPTIONS "-O1" SKIP_PRECOMPILE_HEADERS ON)
 endif ()
+
+addLinkAndDiscoverTest(AsyncResourcePoolTest)
+
+addLinkAndDiscoverTest(ThreadSafeReorderBufferTest)
 
 addLinkAndDiscoverTest(UniqueCleanupTest)
 
@@ -459,17 +616,16 @@ addLinkAndDiscoverTest(UpdateFetcherTest http)
 
 addLinkAndDiscoverTest(MessageSenderTest http)
 
-addLinkAndDiscoverTestNoLibs(CancellationHandleTest util)
+addLinkAndDiscoverTestNoLibs(CancellationHandleTest qlever_util)
 
-addLinkAndDiscoverTestSerial(ProgressBarTest util)
+addLinkAndDiscoverTestSerial(ProgressBarTest qlever_util)
 
-addLinkAndDiscoverTest(CachingMemoryResourceTest)
-
-addLinkAndDiscoverTestNoLibs(ParallelMultiwayMergeTest)
 
 addLinkAndDiscoverTest(ParseableDurationTest)
 
 addLinkAndDiscoverTest(ConstantsTest)
+
+addLinkAndDiscoverTest(RuntimeParametersTest global)
 
 addLinkAndDiscoverTest(JThreadTest)
 
@@ -487,13 +643,15 @@ addLinkAndDiscoverTest(FilterTest engine)
 
 addLinkAndDiscoverTest(ResultTest engine)
 
+addLinkAndDiscoverTest(ResultPrefixTest engine)
+
 addLinkAndDiscoverTest(BlankNodeManagerTest)
 
 addLinkAndDiscoverTest(SparqlExpressionGeneratorsTest engine)
 
 addLinkAndDiscoverTest(ExecuteUpdateTest engine)
 
-addLinkAndDiscoverTest(ValueGetterTest engine)
+addLinkAndDiscoverTest(ValueGetterTest engine index)
 
 addLinkAndDiscoverTest(LruCacheTest)
 
@@ -501,11 +659,19 @@ addLinkAndDiscoverTest(LruCacheWithStatisticsTest)
 
 addLinkAndDiscoverTestNoLibs(InputRangeUtilsTest)
 
+addLinkAndDiscoverTestNoLibs(RangeThatReleasesOnEndTest)
+
 addLinkAndDiscoverTest(TripleSerializerTest)
 
-addLinkAndDiscoverTest(GeometryInfoTest util)
+addLinkAndDiscoverTest(GeometryInfoTest qlever_util)
+
+addLinkAndDiscoverTest(GeoCellGridTest vocabulary)
 
 addLinkAndDiscoverTest(QueryRewriteUtilTest engine)
+
+addLinkAndDiscoverTest(FilterFactsTest filterFacts sparqlParser)
+
+addLinkAndDiscoverTest(QueryPlannerFilterFactsTest engine)
 
 addLinkAndDiscoverTest(HttpErrorTest engine)
 
@@ -513,17 +679,28 @@ addLinkAndDiscoverTest(TimeTracerTest)
 
 addLinkAndDiscoverTestNoLibs(SourceLocationTest)
 
-addLinkAndDiscoverTest(UnitOfMeasurementTest util)
+addLinkAndDiscoverTest(UnitOfMeasurementTest qlever_util)
 
-addLinkAndDiscoverTest(MaterializedViewsTest qlever engine server)
+# When the `server` library is not built (Emscripten, see
+# `src/engine/CMakeLists.txt`), the server-integration test is compiled out
+# via `#ifndef __EMSCRIPTEN__` in the test file and all other tests still run.
+if (TARGET server)
+    addLinkAndDiscoverTest(MaterializedViewsTest qlever engine server)
+else ()
+    addLinkAndDiscoverTest(MaterializedViewsTest qlever engine)
+endif ()
 
-addLinkAndDiscoverTest(MaterializedViewsStarRewriteTest qlever engine server)
+addLinkAndDiscoverTest(MaterializedViewsPatternRewriteTest qlever engine)
+
+addLinkAndDiscoverTest(MaterializedViewsCacheKeyRewriteTest qlever engine)
 
 addLinkAndDiscoverTestNoLibs(ConstexprMapTest)
 
-addLinkAndDiscoverTestNoLibs(ParallelExecutorTest)
+addLinkAndDiscoverTest(ParallelExecutorTest)
 
-addLinkAndDiscoverTestNoLibs(IoUringManagerTest util)
+addLinkAndDiscoverTest(MathTest)
+
+addLinkAndDiscoverTestNoLibs(IoUringManagerTest qlever_util)
 
 addLinkAndDiscoverTestNoLibs(VariantRangeFilterTest)
 
@@ -534,14 +711,28 @@ addLinkAndDiscoverTest(ExternalValuesTest engine)
 
 addLinkAndDiscoverTest(ConstructBatchEvaluatorTest engine)
 
-addLinkAndDiscoverTest(ExportIdsTest engine parser)
+addLinkAndDiscoverTest(ExportIdsTest engine sparqlParser)
 
 addLinkAndDiscoverTestNoLibs(EnumWithStringsTest Boost::program_options)
 
+addLinkAndDiscoverTestNoLibs(EnumSizeTest)
+
 addLinkAndDiscoverTest(ConstructTripleGeneratorTest engine)
 
-addLinkAndDiscoverTest(FilesystemHelpersTest util)
+addLinkAndDiscoverTest(ConstructDeduplicatorTest engine)
+
+addLinkAndDiscoverTest(FilesystemHelpersTest qlever_util)
 
 addLinkAndDiscoverTest(LogTest)
 
-addLinkAndDiscoverTest(QueryEventLogTest util)
+addLinkAndDiscoverTest(QueryEventLogTest qlever_util)
+
+addLinkAndDiscoverTestNoLibs(GlobalExecutorTest qlever_util)
+
+addLinkAndDiscoverTest(MetricsTest metrics)
+
+addLinkAndDiscoverTest(InstrumentedExecutorTest metrics)
+
+addLinkAndDiscoverTest(ResourceMonitorTest qlever_util)
+
+addLinkAndDiscoverTest(KernelBugWorkaroundTest qlever_util)

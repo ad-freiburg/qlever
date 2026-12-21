@@ -8,9 +8,10 @@
 #include "../util/IdTableHelpers.h"
 #include "../util/IndexTestHelpers.h"
 #include "../util/OperationTestHelpers.h"
+#include "../util/VariableToColumnMapTestHelpers.h"
 #include "./TextIndexScanTestHelpers.h"
-#include "engine/IndexScan.h"
-#include "engine/TextIndexScanForEntity.h"
+#include "engine/operation/IndexScan.h"
+#include "engine/operation/TextIndexScanForEntity.h"
 #include "parser/ParsedQuery.h"
 
 using namespace ad_utility::testing;
@@ -70,10 +71,10 @@ TEST(TextIndexScanForEntity, EntityScanBasic) {
             h::getEntityFromResultTable(qec, result, 2));
 
   using enum ColumnIndexAndTypeInfo::UndefStatus;
-  VariableToColumnMap expectedVariables{
-      {Variable{"?text2"}, {0, AlwaysDefined}},
-      {Variable{"?entityVar2"}, {1, AlwaysDefined}},
-      {Variable{"?ql_score_text2_var_entityVar2"}, {2, AlwaysDefined}}};
+  auto expectedVariables = makeVariableToColumnMap(
+      {{Variable{"?text2"}, {0, AlwaysDefined}},
+       {Variable{"?entityVar2"}, {1, AlwaysDefined}},
+       {Variable{"?ql_score_text2_var_entityVar2"}, {2, AlwaysDefined}}});
   EXPECT_THAT(s2.getExternallyVisibleVariableColumns(),
               ::testing::UnorderedElementsAreArray(expectedVariables));
 }
@@ -90,11 +91,11 @@ TEST(TextIndexScanForEntity, FixedEntityScan) {
   ASSERT_EQ(result.idTableView().size(), 1);
 
   using enum ColumnIndexAndTypeInfo::UndefStatus;
-  VariableToColumnMap expectedVariables = {
-      {Variable{"?text3"}, {0, AlwaysDefined}},
-      {Variable{
-           "?ql_score_text3_fixedEntity__34_some_32_other_32_sentence_34_"},
-       {1, AlwaysDefined}}};
+  auto expectedVariables = makeVariableToColumnMap(
+      {{Variable{"?text3"}, {0, AlwaysDefined}},
+       {Variable{
+            "?ql_score_text3_fixedEntity__34_some_32_other_32_sentence_34_"},
+        {1, AlwaysDefined}}});
   EXPECT_THAT(s3.getExternallyVisibleVariableColumns(),
               ::testing::UnorderedElementsAreArray(expectedVariables));
 
@@ -181,6 +182,28 @@ TEST(TextIndexScanForEntity, KnownEmpty) {
   TextIndexScanForEntity s3{qec, Variable{"?text"}, Variable{"?entityVar"},
                             "test"};
   ASSERT_TRUE(!s3.knownEmptyResult());
+}
+
+// Regression test: With a `SplitVocabulary` the `VocabIndex`
+// of an entity from a non-default sub-vocabulary (like a WKT literal) has its
+// marker bit set. Writing such an entity to the text index previously
+// overflowed the signed 60-bit `Id::makeFromInt` used for its index.
+TEST(TextIndexScanForEntity, EntityFromSplitVocabulary) {
+  TestIndexConfig config{
+      "<s> <geometry> \"POLYGON((0 0, 1 0, 1 1, 0 1, 0 0))\"^^<http://www."
+      "opengis.net/ont/geosparql#wktLiteral> ."};
+  config.createTextIndex = true;
+  config.vocabularyType = ad_utility::VocabularyType::OnDiskCompressedGeoSplit;
+  auto qec = getQec(std::move(config));
+
+  TextIndexScanForEntity s{qec, Variable{"?text"}, Variable{"?entity"},
+                           "polygon"};
+  auto result = s.computeResultOnlyForTesting();
+  ASSERT_EQ(result.idTableView().size(), 1);
+  EXPECT_EQ(
+      "\"POLYGON((0 0, 1 0, 1 1, 0 1, 0 0))\"^^<http://www.opengis.net/ont/"
+      "geosparql#wktLiteral>",
+      h::getEntityFromResultTable(qec, result, 0));
 }
 
 // _____________________________________________________________________________

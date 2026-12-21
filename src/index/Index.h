@@ -10,15 +10,17 @@
 #include <string>
 #include <vector>
 
+#include "backports/span.h"
 #include "backports/three_way_comparison.h"
 #include "global/Id.h"
 #include "index/GraphNameManager.h"
 #include "index/InputFileSpecification.h"
 #include "index/Permutation.h"
-#include "index/StringSortComparator.h"
 #include "index/TextScanMode.h"
 #include "index/TextScoringEnum.h"
-#include "index/Vocabulary.h"
+#include "index/vocabulary/EncodedIriManager.h"
+#include "index/vocabulary/StringSortComparator.h"
+#include "index/vocabulary/Vocabulary.h"
 #include "parser/TripleComponent.h"
 #include "util/CancellationHandle.h"
 #include "util/json.h"
@@ -27,7 +29,9 @@
 class IdTable;
 class TextBlockMetaData;
 class IndexImpl;
+class LocalVocabContext;
 struct LocatedTriplesState;
+struct SortConfig;
 class DeltaTriplesManager;
 
 class Index {
@@ -52,7 +56,10 @@ class Index {
     static NumNormalAndInternal fromNormal(size_t normal) {
       return {normal, 0};
     }
-    NLOHMANN_DEFINE_TYPE_INTRUSIVE(NumNormalAndInternal, normal, internal);
+    // Note: The expansion of `NLOHMANN_DEFINE_TYPE_INTRUSIVE` ends in complete
+    // `friend` function definitions, so a trailing `;` would be an extra one,
+    // which is ill-formed (and rejected with `-pedantic-errors`).
+    NLOHMANN_DEFINE_TYPE_INTRUSIVE(NumNormalAndInternal, normal, internal)
   };
 
   // Store all information about possible search results from the text index in
@@ -90,9 +97,12 @@ class Index {
   const IndexImpl& getPimpl() const { return *pimpl_; }
 
   // Create an index from a file. Will write vocabulary and on-disk index data.
+  // `numThreads` is the number of threads used during the index build; it must
+  // be at least 1.
   // NOTE: The index can not directly be used after this call, but has to be
   // setup by `createFromOnDiskIndex` after this call.
-  void createFromFiles(const std::vector<InputFileSpecification>& files);
+  void createFromFiles(const std::vector<InputFileSpecification>& files,
+                       size_t numThreads);
 
   // Create an index object from an on-disk index that has previously been
   // constructed using the `createFromFile` method which is typically called via
@@ -160,13 +170,16 @@ class Index {
   [[nodiscard]] size_t getSizeOfTextBlocksSum(const std::string& word,
                                               TextScanMode textScanMode) const;
 
+  // See the corresponding functions in `IndexImpl.h`.
   IdTable getWordPostingsForTerm(
       const std::string& term,
-      const ad_utility::AllocatorWithLimit<Id>& allocator) const;
+      const ad_utility::AllocatorWithLimit<Id>& allocator,
+      const SortConfig& sortConfig) const;
 
   IdTable getEntityMentionsForWord(
       const std::string& term,
-      const ad_utility::AllocatorWithLimit<Id>& allocator) const;
+      const ad_utility::AllocatorWithLimit<Id>& allocator,
+      const SortConfig& sortConfig) const;
 
   size_t getIndexOfBestSuitedElTerm(
       const std::vector<std::string>& terms) const;
@@ -181,7 +194,9 @@ class Index {
 
   bool& usePatterns();
 
-  bool& loadAllPermutations();
+  // The permutations that are built or loaded, see
+  // `IndexImpl::permutationsToBuildOrLoad_`.
+  std::optional<std::vector<Permutation::Enum>>& permutationsToBuildOrLoad();
 
   bool& addHasWordTriples();
 
@@ -195,11 +210,14 @@ class Index {
   ad_utility::MemorySize& parserBufferSize();
   const ad_utility::MemorySize& parserBufferSize() const;
 
-  ad_utility::MemorySize& blocksizePermutationsPerColumn();
+  size_t& rowsPerBlock();
+  const size_t& rowsPerBlock() const;
 
   void setOnDiskBase(const std::string& onDiskBase);
 
-  void setSettingsFile(const std::string& filename);
+  // Set the additional settings of the index build, see
+  // `IndexBuilderConfig::settingsJson_` in `Qlever.h`.
+  void setSettingsJson(nlohmann::json settingsJson);
 
   void setNumTriplesPerBatch(uint64_t numTriplesPerBatch);
 
@@ -216,11 +234,20 @@ class Index {
   size_t getNofEntityPostings() const;
   size_t getNofNonLiteralsInTextIndex() const;
 
-  NumNormalAndInternal numDistinctSubjects() const;
-  NumNormalAndInternal numDistinctObjects() const;
+  // The number of distinct subjects (objects) is only known if a permutation
+  // that starts with the subject (object) is loaded, otherwise return
+  // `std::nullopt`.
+  std::optional<NumNormalAndInternal> numDistinctSubjects() const;
+  std::optional<NumNormalAndInternal> numDistinctObjects() const;
   NumNormalAndInternal numDistinctPredicates() const;
 
   bool hasAllPermutations() const;
+
+  // Return true iff the `permutation` is loaded.
+  bool hasPermutation(Permutation::Enum permutation) const;
+
+  // Return the loaded permutations, in the order of `Permutation::ALL`.
+  ql::span<const Permutation::Enum> loadedPermutations() const;
 
   // ___________________________________________________________________________
   std::vector<float> getMultiplicities(
@@ -230,13 +257,6 @@ class Index {
   // ___________________________________________________________________________
   std::vector<float> getMultiplicities(const Permutation& permutation) const;
 
-  // Similar to the previous overload of `scan`, but only get the exact size of
-  // the scan result.
-  size_t getResultSizeOfScan(
-      const ScanSpecification& scanSpecification,
-      const Permutation::Enum& permutation,
-      const LocatedTriplesState& locatedTriplesState) const;
-
   // Get access to the implementation. This should be used rarely as it
   // requires including the rather expensive `IndexImpl.h` header
   IndexImpl& getImpl() { return *pimpl_; }
@@ -244,6 +264,12 @@ class Index {
 
   // Allow implicit conversions to `const IndexImpl&`.
   operator const IndexImpl&() const { return getImpl(); }
+
+  // Return this index as the context of the `LocalVocabEntry`s that belong to
+  // it. Defined out of line, such that the callers only need the forward
+  // declaration of `LocalVocabContext` above and not the complete type (which
+  // would require the rather expensive `IndexImpl.h`).
+  const LocalVocabContext& getLocalVocabContext() const;
 };
 
 #endif  // QLEVER_SRC_INDEX_INDEX_H

@@ -7,7 +7,7 @@
 #include "index/Index.h"
 
 #include "index/IndexImpl.h"
-#include "util/MemorySize/MemorySize.h"
+#include "util/memorySize/MemorySize.h"
 
 // ____________________________________________________________________________
 Index::Index(ad_utility::AllocatorWithLimit<Id> allocator)
@@ -17,7 +17,18 @@ Index::Index(Index&&) noexcept = default;
 // Needs to be in the .cpp file because of the unique_ptr to a forwarded class.
 // See
 // https://stackoverflow.com/questions/13414652/forward-declaration-with-unique-ptr
-Index::~Index() = default;
+Index::~Index() {
+  // NOTE: The message is only logged for an index that was loaded from disk.
+  // It is useful when a process unloads an index and keeps running, in
+  // particular when the runtime index rebuild retires the old index as soon
+  // as the last query on it has finished (see `Qlever::swapInRebuiltIndex`).
+  // For an index that was merely built (`qlever-index`), it would be
+  // confusing, because that index was never loaded in the first place.
+  if (pimpl_ && pimpl_->wasLoadedFromDisk()) {
+    AD_LOG_INFO << "Index with basename \"" << pimpl_->getOnDiskBase()
+                << "\" was unloaded" << std::endl;
+  }
+}
 
 // ____________________________________________________________________________
 void Index::createFromOnDiskIndex(const std::string& onDiskBase,
@@ -94,15 +105,17 @@ size_t Index::getSizeOfTextBlocksSum(const std::string& word,
 // ____________________________________________________________________________
 IdTable Index::getWordPostingsForTerm(
     const std::string& term,
-    const ad_utility::AllocatorWithLimit<Id>& allocator) const {
-  return pimpl_->getWordPostingsForTerm(term, allocator);
+    const ad_utility::AllocatorWithLimit<Id>& allocator,
+    const SortConfig& sortConfig) const {
+  return pimpl_->getWordPostingsForTerm(term, allocator, sortConfig);
 }
 
 // ____________________________________________________________________________
 IdTable Index::getEntityMentionsForWord(
     const std::string& term,
-    const ad_utility::AllocatorWithLimit<Id>& allocator) const {
-  return pimpl_->getEntityMentionsForWord(term, allocator);
+    const ad_utility::AllocatorWithLimit<Id>& allocator,
+    const SortConfig& sortConfig) const {
+  return pimpl_->getEntityMentionsForWord(term, allocator, sortConfig);
 }
 
 // ____________________________________________________________________________
@@ -135,7 +148,10 @@ void Index::setTextName(const std::string& name) {
 bool& Index::usePatterns() { return pimpl_->usePatterns(); }
 
 // ____________________________________________________________________________
-bool& Index::loadAllPermutations() { return pimpl_->loadAllPermutations(); }
+std::optional<std::vector<Permutation::Enum>>&
+Index::permutationsToBuildOrLoad() {
+  return pimpl_->permutationsToBuildOrLoad();
+}
 
 // ____________________________________________________________________________
 bool& Index::addHasWordTriples() { return pimpl_->addHasWordTriples(); }
@@ -169,9 +185,10 @@ const ad_utility::MemorySize& Index::parserBufferSize() const {
 }
 
 // ____________________________________________________________________________
-ad_utility::MemorySize& Index::blocksizePermutationsPerColumn() {
-  return pimpl_->blocksizePermutationPerColumn();
-}
+size_t& Index::rowsPerBlock() { return pimpl_->rowsPerBlock(); }
+
+// ____________________________________________________________________________
+const size_t& Index::rowsPerBlock() const { return pimpl_->rowsPerBlock(); }
 
 // ____________________________________________________________________________
 void Index::setOnDiskBase(const std::string& onDiskBase) {
@@ -179,8 +196,8 @@ void Index::setOnDiskBase(const std::string& onDiskBase) {
 }
 
 // ____________________________________________________________________________
-void Index::setSettingsFile(const std::string& filename) {
-  return pimpl_->setSettingsFile(filename);
+void Index::setSettingsJson(nlohmann::json settingsJson) {
+  return pimpl_->setSettingsJson(std::move(settingsJson));
 }
 
 // ____________________________________________________________________________
@@ -231,12 +248,12 @@ size_t Index::getNofNonLiteralsInTextIndex() const {
 }
 
 // ____________________________________________________________________________
-Index::NumNormalAndInternal Index::numDistinctSubjects() const {
+std::optional<Index::NumNormalAndInternal> Index::numDistinctSubjects() const {
   return pimpl_->numDistinctSubjects();
 }
 
 // ____________________________________________________________________________
-Index::NumNormalAndInternal Index::numDistinctObjects() const {
+std::optional<Index::NumNormalAndInternal> Index::numDistinctObjects() const {
   return pimpl_->numDistinctObjects();
 }
 
@@ -247,6 +264,16 @@ Index::NumNormalAndInternal Index::numDistinctPredicates() const {
 
 // ____________________________________________________________________________
 bool Index::hasAllPermutations() const { return pimpl_->hasAllPermutations(); }
+
+// ____________________________________________________________________________
+bool Index::hasPermutation(Permutation::Enum permutation) const {
+  return pimpl_->hasPermutation(permutation);
+}
+
+// ____________________________________________________________________________
+ql::span<const Permutation::Enum> Index::loadedPermutations() const {
+  return pimpl_->loadedPermutations();
+}
 
 // ____________________________________________________________________________
 std::vector<float> Index::getMultiplicities(
@@ -262,17 +289,9 @@ std::vector<float> Index::getMultiplicities(
 }
 
 // ____________________________________________________________________________
-size_t Index::getResultSizeOfScan(
-    const ScanSpecification& scanSpecification,
-    const Permutation::Enum& permutation,
-    const LocatedTriplesState& locatedTriplesState) const {
-  return pimpl_->getResultSizeOfScan(scanSpecification, permutation,
-                                     locatedTriplesState);
-}
-
-// ____________________________________________________________________________
-void Index::createFromFiles(const std::vector<InputFileSpecification>& files) {
-  return pimpl_->createFromFiles(files);
+void Index::createFromFiles(const std::vector<InputFileSpecification>& files,
+                            size_t numThreads) {
+  return pimpl_->createFromFiles(files, numThreads);
 }
 
 // ____________________________________________________________________________
@@ -292,4 +311,9 @@ GraphNameManager& Index::graphNameManager() {
 // ____________________________________________________________________________
 const GraphNameManager& Index::graphNameManager() const {
   return pimpl_->graphNameManager();
+}
+
+// ____________________________________________________________________________
+const LocalVocabContext& Index::getLocalVocabContext() const {
+  return pimpl_->getLocalVocabContext();
 }

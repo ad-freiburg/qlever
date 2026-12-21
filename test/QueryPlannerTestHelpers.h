@@ -12,46 +12,48 @@
 #include <variant>
 
 #include "./util/GTestHelpers.h"
+#include "./util/ParsedQueryTestHelpers.h"
+#include "./util/RuntimeParametersTestHelpers.h"
 #include "backports/StartsWithAndEndsWith.h"
-#include "engine/Bind.h"
-#include "engine/CartesianProductJoin.h"
-#include "engine/CountAvailablePredicates.h"
-#include "engine/Describe.h"
-#include "engine/Distinct.h"
-#include "engine/ExistsJoin.h"
-#include "engine/ExplicitIdTableOperation.h"
-#include "engine/Filter.h"
-#include "engine/GroupBy.h"
-#include "engine/IndexScan.h"
-#include "engine/Join.h"
 #include "engine/MaterializedViews.h"
-#include "engine/Minus.h"
-#include "engine/MultiColumnJoin.h"
-#include "engine/NeutralElementOperation.h"
-#include "engine/NeutralOptional.h"
-#include "engine/OptionalJoin.h"
-#include "engine/OrderBy.h"
-#include "engine/PathSearch.h"
 #include "engine/QueryExecutionTree.h"
 #include "engine/QueryPlanner.h"
-#include "engine/Sort.h"
-#include "engine/SpatialJoin.h"
-#include "engine/TextIndexScanForEntity.h"
-#include "engine/TextIndexScanForWord.h"
-#include "engine/TextLimit.h"
-#include "engine/TransitivePathBase.h"
-#include "engine/Union.h"
-#include "engine/Values.h"
-#include "engine/sparqlExpressions/LiteralExpression.h"
+#include "engine/operation/Bind.h"
+#include "engine/operation/CartesianProductJoin.h"
+#include "engine/operation/CountAvailablePredicates.h"
+#include "engine/operation/Describe.h"
+#include "engine/operation/Distinct.h"
+#include "engine/operation/DistinctGraphs.h"
+#include "engine/operation/EmptyPath.h"
+#include "engine/operation/ExistsJoin.h"
+#include "engine/operation/ExplicitIdTableOperation.h"
+#include "engine/operation/Filter.h"
+#include "engine/operation/GroupBy.h"
+#include "engine/operation/IndexScan.h"
+#include "engine/operation/Join.h"
+#include "engine/operation/Minus.h"
+#include "engine/operation/NeutralElementOperation.h"
+#include "engine/operation/NeutralOptional.h"
+#include "engine/operation/OptionalJoin.h"
+#include "engine/operation/OrderBy.h"
+#include "engine/operation/PathSearch.h"
+#include "engine/operation/Sort.h"
+#include "engine/operation/SpatialJoin.h"
+#include "engine/operation/TextIndexScanForEntity.h"
+#include "engine/operation/TextIndexScanForWord.h"
+#include "engine/operation/TextLimit.h"
+#include "engine/operation/TransitivePathBase.h"
+#include "engine/operation/Union.h"
+#include "engine/operation/Values.h"
 #include "engine/sparqlExpressions/RelationalExpressions.h"
 #include "global/RuntimeParameters.h"
-#include "parser/SparqlParser.h"
 #include "rdfTypes/Iri.h"
 #include "util/Exception.h"
 #include "util/IndexTestHelpers.h"
 #include "util/TypeTraits.h"
 
 using ad_utility::source_location;
+using ad_utility::testing::parseQuery;
 
 namespace queryPlannerTestHelpers {
 using namespace ::testing;
@@ -81,8 +83,7 @@ QetMatcher RootOperation(M matcher) {
 CPP_template(typename... ChildArgs)(
     requires(...&& ql::concepts::same_as<QetMatcher,
                                          ChildArgs>))  //
-    inline Matcher<const ::Operation&> children(
-        const ChildArgs&... childMatchers) {
+inline Matcher<const ::Operation&> children(const ChildArgs&... childMatchers) {
   return Property("getChildren", &Operation::getChildren,
                   ElementsAre(Pointee(childMatchers)...));
 }
@@ -93,8 +94,8 @@ CPP_template(typename... ChildArgs)(
 template <typename OperationType>
 struct MatchTypeAndUnorderedChildrenImpl {
   CPP_template(typename... ChildArgs)(
-      requires(...&& ql::concepts::same_as<QetMatcher, ChildArgs>)) auto
-  operator()(const ChildArgs&... childMatchers) const {
+      requires(...&& ql::concepts::same_as<QetMatcher, ChildArgs>))
+  auto operator()(const ChildArgs&... childMatchers) const {
     return RootOperation<OperationType>(
         AllOf(Property("getChildren", &Operation::getChildren,
                        UnorderedElementsAre(Pointee(childMatchers)...))));
@@ -110,8 +111,8 @@ auto MatchTypeAndUnorderedChildren =
 template <typename OperationType>
 struct MatchTypeAndOrderedChildrenImpl {
   CPP_template(typename... ChildArgs)(
-      requires(...&& ql::concepts::same_as<QetMatcher, ChildArgs>)) auto
-  operator()(const ChildArgs&... childMatchers) const {
+      requires(...&& ql::concepts::same_as<QetMatcher, ChildArgs>))
+  auto operator()(const ChildArgs&... childMatchers) const {
     return RootOperation<OperationType>(AllOf(children(childMatchers...)));
   }
 };
@@ -289,7 +290,9 @@ inline auto IndexScanFromStrings =
     } else if (ql::starts_with(s, '<')) {
       return TripleComponent::Iri::fromIriref(s);
     }
-    return s;
+    AD_THROW(
+        "Only variables and IRIs are supported by this test helper, got: " +
+        std::string{s});
   };
 
   IndexScan::Graphs graphsOut = IndexScan::Graphs::All();
@@ -311,7 +314,6 @@ inline auto IndexScanFromStrings =
 
 // For the following Join algorithms the order of the children is not
 // important.
-inline auto MultiColumnJoin = MatchTypeAndUnorderedChildren<::MultiColumnJoin>;
 inline auto Join = MatchTypeAndUnorderedChildren<::Join>;
 
 constexpr auto OptionalJoin = MatchTypeAndOrderedChildren<::OptionalJoin>;
@@ -319,6 +321,17 @@ constexpr auto OptionalJoin = MatchTypeAndOrderedChildren<::OptionalJoin>;
 constexpr auto NeutralOptional = MatchTypeAndOrderedChildren<::NeutralOptional>;
 
 constexpr auto Minus = MatchTypeAndOrderedChildren<::Minus>;
+
+// Match an `EmptyPath` operation with the given `variable`, the given optional
+// `graphVariable` and the given (optional) child.
+inline auto EmptyPath = [](const Variable& variable,
+                           const std::optional<Variable>& graphVariable,
+                           const auto&... childMatchers) -> QetMatcher {
+  return RootOperation<::EmptyPath>(
+      AllOf(children(childMatchers...),
+            AD_PROPERTY(::EmptyPath, variable, Eq(variable)),
+            AD_PROPERTY(::EmptyPath, graphVariable, Eq(graphVariable))));
+};
 
 // Return a matcher that matches a query execution tree that consists of
 // multiple JOIN operations that join the `children`. The `INTERNAL SORT BY`
@@ -329,13 +342,12 @@ inline auto UnorderedJoins = [](auto&&... children) -> QetMatcher {
                                      Vec& children, const auto& self) -> void {
     const Operation* operation = tree.getRootOperation().get();
     auto join = dynamic_cast<const ::Join*>(operation);
-    auto multiColJoin = dynamic_cast<const ::MultiColumnJoin*>(operation);
     // Also allow the INTERNAL SORT BY operations that are needed for the
     // joins.
     // TODO<joka921> is this the right place to also check that those have
     // the correct columns?
     auto sort = dynamic_cast<const ::Sort*>(operation);
-    if (!join && !sort && !multiColJoin) {
+    if (!join && !sort) {
       children.push_back(tree);
     } else {
       for (const auto& child : operation->getChildren()) {
@@ -414,7 +426,7 @@ constexpr inline PathSearch pathSearch;
 
 inline auto ValuesClause = [](std::string cacheKey) {
   return RootOperation<::Values>(
-      AllOf(AD_PROPERTY(Values, getCacheKey, cacheKey)));
+      AllOf(AD_PROPERTY(Values, getCacheKey, ::testing::StrEq(cacheKey))));
 };
 
 // Match a SpatialJoin operation, set arguments to ignore to -1
@@ -427,6 +439,7 @@ struct SpatialJoinMatcher {
                   PayloadVariables payloadVariables,
                   SpatialJoinAlgorithm algorithm,
                   std::optional<SpatialJoinType> joinType,
+                  std::optional<De9imFilterString> de9imFilter,
                   const ChildArgs&... childMatchers) const {
     return RootOperation<::SpatialJoin>(AllOf(
         children(childMatchers...),
@@ -440,6 +453,7 @@ struct SpatialJoinMatcher {
                     Eq(payloadVariables)),
         AD_PROPERTY(::SpatialJoin, getAlgorithm, Eq(algorithm)),
         AD_PROPERTY(::SpatialJoin, getJoinType, Eq(joinType)),
+        AD_PROPERTY(::SpatialJoin, getDe9imFilter, Eq(de9imFilter)),
         AD_PROPERTY(::SpatialJoin, getSubstitutesFilterOp, Eq(Substitute))));
   }
 };
@@ -492,6 +506,15 @@ constexpr auto OrderBy = [](const ::OrderBy::SortedVariables& sortedVariables,
 // Match a `UNION` operation.
 constexpr auto Union = MatchTypeAndOrderedChildren<::Union>;
 
+// Match a subtree that matches the `actualMatcher` and additionally has the
+// given `LIMIT`/`OFFSET` attached to its root operation.
+inline QetMatcher WithLimitOffset(const LimitOffsetClause& limitOffset,
+                                  const QetMatcher& actualMatcher) {
+  return AllOf(RootOperationBase(
+                   AD_PROPERTY(::Operation, getLimitOffset, Eq(limitOffset))),
+               actualMatcher);
+}
+
 // Match a `DISTINCT` operation.
 constexpr auto Distinct = [](const std::vector<ColumnIndex>& distinctColumns,
                              const QetMatcher& childMatcher) {
@@ -499,6 +522,11 @@ constexpr auto Distinct = [](const std::vector<ColumnIndex>& distinctColumns,
       AllOf(children(childMatcher),
             AD_PROPERTY(::Distinct, getDistinctColumns,
                         UnorderedElementsAreArray(distinctColumns))));
+};
+
+// Match a `DistinctGraphs` operation.
+constexpr auto DistinctGraphs = []() -> QetMatcher {
+  return MatchTypeAndOrderedChildren<::DistinctGraphs>();
 };
 
 // Match a `DESCRIBE` operation
@@ -574,8 +602,8 @@ class QueryPlannerWithMockFilterSubstitute : public QueryPlanner {
   using QueryPlanner::QueryPlanner;
 
   FiltersAndOptionalSubstitutes seedFilterSubstitutes(
-      const std::vector<SparqlFilter>& filters) const override {
-    FiltersAndOptionalSubstitutes plans;
+      ql::span<const SparqlFilter> filters) override {
+    FiltersAndOptionalSubstitutes plans{getQec()->getAllocator()};
     plans.reserve(filters.size());
 
     const auto equalTo =
@@ -615,17 +643,16 @@ class QueryPlannerWithMockFilterSubstitute : public QueryPlanner {
 /// Parse the given SPARQL `query`, pass it to a `QueryPlanner` with empty
 /// execution context, and return the resulting `QueryExecutionTree`
 template <typename QueryPlannerClass = QueryPlanner>
-inline QueryExecutionTree parseAndPlan(std::string query,
-                                       QueryExecutionContext* qec) {
-  static EncodedIriManager ev;
-  ParsedQuery pq = SparqlParser::parseQuery(&ev, std::move(query));
+inline std::shared_ptr<QueryExecutionTree> parseAndPlan(
+    std::string query, QueryExecutionContext* qec) {
+  ParsedQuery pq = parseQuery(std::move(query));
   // TODO<joka921> make it impossible to pass `nullptr` here, properly mock
   // a queryExecutionContext.
   auto tree =
       QueryPlannerClass{qec,
                         std::make_shared<ad_utility::CancellationHandle<>>()}
           .createExecutionTree(pq);
-  tree.isRoot() = true;
+  tree->isRoot() = true;
   return tree;
 }
 
@@ -634,18 +661,14 @@ inline QueryExecutionTree parseAndPlan(std::string query,
 // be controlled to choose between the greedy and the dynamic programming
 // planner. This function only serves as a common implementation, for the
 // actual tests the three functions below should be used.
-template <typename QueryPlannerClass = QueryPlanner>
-void expectWithGivenBudget(std::string query, auto matcher,
+template <typename QueryPlannerClass = QueryPlanner, typename MatcherT>
+void expectWithGivenBudget(std::string query, MatcherT matcher,
                            std::optional<QueryExecutionContext*> optQec,
                            size_t queryPlanningBudget,
                            source_location l = AD_CURRENT_SOURCE_LOC()) {
-  auto budgetBackup =
-      getRuntimeParameter<&RuntimeParameters::queryPlanningBudget_>();
-  setRuntimeParameter<&RuntimeParameters::queryPlanningBudget_>(
-      queryPlanningBudget);
-  auto cleanup = absl::Cleanup{[budgetBackup]() {
-    setRuntimeParameter<&RuntimeParameters::queryPlanningBudget_>(budgetBackup);
-  }};
+  auto cleanup =
+      setRuntimeParameterForTest<&RuntimeParameters::queryPlanningBudget_>(
+          queryPlanningBudget);
   auto trace = generateLocationTrace(
       l, absl::StrCat("expect with budget ", queryPlanningBudget));
   // Note: we cannot use `value_or` here, because it eagerly evaluates `getQec`
@@ -655,14 +678,14 @@ void expectWithGivenBudget(std::string query, auto matcher,
   QueryExecutionContext* qec =
       optQec.has_value() ? *optQec : ad_utility::testing::getQec();
   auto qet = parseAndPlan<QueryPlannerClass>(std::move(query), qec);
-  qet.getRootOperation()->createRuntimeInfoFromEstimates(
-      qet.getRootOperation()->getRuntimeInfoPointer());
-  EXPECT_THAT(qet, matcher);
+  qet->getRootOperation()->createRuntimeInfoFromEstimates(
+      qet->getRootOperation()->getRuntimeInfoPointer());
+  EXPECT_THAT(*qet, matcher);
 }
 
 // Same as `expectWithGivenBudget` but allows multiple budgets to be tested.
-template <typename QueryPlannerClass = QueryPlanner>
-void expectWithGivenBudgets(std::string query, auto matcher,
+template <typename QueryPlannerClass = QueryPlanner, typename MatcherT>
+void expectWithGivenBudgets(std::string query, MatcherT matcher,
                             std::optional<QueryExecutionContext*> optQec,
                             std::vector<size_t> queryPlanningBudgets,
                             source_location l = AD_CURRENT_SOURCE_LOC()) {
@@ -673,8 +696,8 @@ void expectWithGivenBudgets(std::string query, auto matcher,
 
 // Same as `expectWithGivenBudget` above, but always use the greedy query
 // planner.
-template <typename QueryPlannerClass = QueryPlanner>
-void expectGreedy(std::string query, auto matcher,
+template <typename QueryPlannerClass = QueryPlanner, typename MatcherT>
+void expectGreedy(std::string query, MatcherT matcher,
                   std::optional<QueryExecutionContext*> optQec = std::nullopt,
                   source_location l = AD_CURRENT_SOURCE_LOC()) {
   expectWithGivenBudget<QueryPlannerClass>(std::move(query), std::move(matcher),
@@ -682,9 +705,9 @@ void expectGreedy(std::string query, auto matcher,
 }
 // Same as `expectWithGivenBudget` above, but always use the dynamic
 // programming query planner.
-template <typename QueryPlannerClass = QueryPlanner>
+template <typename QueryPlannerClass = QueryPlanner, typename MatcherT>
 void expectDynamicProgramming(
-    std::string query, auto matcher,
+    std::string query, MatcherT matcher,
     std::optional<QueryExecutionContext*> optQec = std::nullopt,
     source_location l = AD_CURRENT_SOURCE_LOC()) {
   expectWithGivenBudget<QueryPlannerClass>(
@@ -695,8 +718,8 @@ void expectDynamicProgramming(
 // Same as `expectWithGivenBudget` above, but run the test for different
 // query planning budgets. This is guaranteed to run with both the greedy
 // query planner and the dynamic-programming based query planner.
-template <typename QueryPlannerClass = QueryPlanner>
-void expect(std::string query, auto matcher,
+template <typename QueryPlannerClass = QueryPlanner, typename MatcherT>
+void expect(std::string query, MatcherT matcher,
             std::optional<QueryExecutionContext*> optQec = std::nullopt,
             source_location l = AD_CURRENT_SOURCE_LOC()) {
   expectWithGivenBudgets<QueryPlannerClass>(

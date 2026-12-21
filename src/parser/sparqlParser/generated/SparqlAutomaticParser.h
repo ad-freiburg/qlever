@@ -38,317 +38,345 @@ class SparqlAutomaticParser : public antlr4::Parser {
     T__26 = 27,
     T__27 = 28,
     T__28 = 29,
-    BASE = 30,
-    PREFIX = 31,
-    SELECT = 32,
-    DISTINCT = 33,
-    REDUCED = 34,
-    AS = 35,
-    CONSTRUCT = 36,
-    WHERE = 37,
-    DESCRIBE = 38,
-    ASK = 39,
-    FROM = 40,
-    NAMED = 41,
-    GROUPBY = 42,
-    GROUP_CONCAT = 43,
-    HAVING = 44,
-    ORDERBY = 45,
-    INTERNALSORTBY = 46,
-    ASC = 47,
-    DESC = 48,
-    LIMIT = 49,
-    OFFSET = 50,
-    TEXTLIMIT = 51,
-    VALUES = 52,
-    LOAD = 53,
-    SILENT = 54,
-    INTO = 55,
-    CLEAR = 56,
-    DROP = 57,
-    CREATE = 58,
-    ADD = 59,
-    TO = 60,
-    DATA = 61,
-    MOVE = 62,
-    COPY = 63,
-    INSERT = 64,
-    DELETE = 65,
-    WITH = 66,
-    USING = 67,
-    DEFAULT = 68,
-    GRAPH = 69,
-    ALL = 70,
-    OPTIONAL = 71,
-    SERVICE = 72,
-    BIND = 73,
-    UNDEF = 74,
-    MINUS = 75,
-    UNION = 76,
-    FILTER = 77,
-    NOT = 78,
-    IN = 79,
-    STR = 80,
-    LANG = 81,
-    LANGMATCHES = 82,
-    DATATYPE = 83,
-    BOUND = 84,
-    IRI = 85,
-    URI = 86,
-    BNODE = 87,
-    RAND = 88,
-    ABS = 89,
-    CEIL = 90,
-    FLOOR = 91,
-    ROUND = 92,
-    CONCAT = 93,
-    STRLEN = 94,
-    UCASE = 95,
-    LCASE = 96,
-    ENCODE_FOR_URI = 97,
-    FOR = 98,
-    CONTAINS = 99,
-    STRSTARTS = 100,
-    STRENDS = 101,
-    STRBEFORE = 102,
-    STRAFTER = 103,
-    YEAR = 104,
-    MONTH = 105,
-    DAY = 106,
-    HOURS = 107,
-    MINUTES = 108,
-    SECONDS = 109,
-    TIMEZONE = 110,
-    TZ = 111,
-    NOW = 112,
-    UUID = 113,
-    STRUUID = 114,
-    SHA1 = 115,
-    SHA256 = 116,
-    SHA384 = 117,
-    SHA512 = 118,
-    MD5 = 119,
-    COALESCE = 120,
-    IF = 121,
-    STRLANG = 122,
-    STRDT = 123,
-    SAMETERM = 124,
-    ISIRI = 125,
-    ISURI = 126,
-    ISBLANK = 127,
-    ISLITERAL = 128,
-    ISNUMERIC = 129,
-    REGEX = 130,
-    SUBSTR = 131,
-    REPLACE = 132,
-    EXISTS = 133,
-    COUNT = 134,
-    SUM = 135,
-    MIN = 136,
-    MAX = 137,
-    AVG = 138,
-    STDEV = 139,
-    SAMPLE = 140,
-    SEPARATOR = 141,
-    IRI_REF = 142,
-    PNAME_NS = 143,
-    PNAME_LN = 144,
-    BLANK_NODE_LABEL = 145,
-    VAR1 = 146,
-    VAR2 = 147,
-    LANGTAG = 148,
-    PREFIX_LANGTAG = 149,
-    INTEGER = 150,
-    DECIMAL = 151,
-    DOUBLE = 152,
-    INTEGER_POSITIVE = 153,
-    DECIMAL_POSITIVE = 154,
-    DOUBLE_POSITIVE = 155,
-    INTEGER_NEGATIVE = 156,
-    DECIMAL_NEGATIVE = 157,
-    DOUBLE_NEGATIVE = 158,
-    EXPONENT = 159,
-    STRING_LITERAL1 = 160,
-    STRING_LITERAL2 = 161,
-    STRING_LITERAL_LONG1 = 162,
-    STRING_LITERAL_LONG2 = 163,
-    ECHAR = 164,
-    NIL = 165,
-    ANON = 166,
-    PN_CHARS_U = 167,
-    VARNAME = 168,
-    PN_PREFIX = 169,
-    PN_LOCAL = 170,
-    PLX = 171,
-    PERCENT = 172,
-    HEX = 173,
-    PN_LOCAL_ESC = 174,
-    WS = 175,
-    COMMENTS = 176
+    T__29 = 30,
+    T__30 = 31,
+    T__31 = 32,
+    BASE = 33,
+    PREFIX = 34,
+    SELECT = 35,
+    DISTINCT = 36,
+    REDUCED = 37,
+    AS = 38,
+    CONSTRUCT = 39,
+    WHERE = 40,
+    DESCRIBE = 41,
+    ASK = 42,
+    FROM = 43,
+    NAMED = 44,
+    GROUPBY = 45,
+    GROUP_CONCAT = 46,
+    HAVING = 47,
+    ORDERBY = 48,
+    INTERNALSORTBY = 49,
+    ASC = 50,
+    DESC = 51,
+    LIMIT = 52,
+    OFFSET = 53,
+    TEXTLIMIT = 54,
+    VALUES = 55,
+    LOAD = 56,
+    SILENT = 57,
+    INTO = 58,
+    CLEAR = 59,
+    DROP = 60,
+    CREATE = 61,
+    ADD = 62,
+    TO = 63,
+    DATA = 64,
+    MOVE = 65,
+    COPY = 66,
+    INSERT = 67,
+    DELETE = 68,
+    WITH = 69,
+    INCLUDE = 70,
+    USING = 71,
+    DEFAULT = 72,
+    GRAPH = 73,
+    ALL = 74,
+    OPTIONAL = 75,
+    SERVICE = 76,
+    BIND = 77,
+    UNDEF = 78,
+    MINUS = 79,
+    UNION = 80,
+    FILTER = 81,
+    NOT = 82,
+    IN = 83,
+    STR = 84,
+    LANG = 85,
+    LANGMATCHES = 86,
+    DATATYPE = 87,
+    BOUND = 88,
+    IRI = 89,
+    URI = 90,
+    BNODE = 91,
+    RAND = 92,
+    ABS = 93,
+    CEIL = 94,
+    FLOOR = 95,
+    ROUND = 96,
+    CONCAT = 97,
+    STRLEN = 98,
+    UCASE = 99,
+    LCASE = 100,
+    ENCODE_FOR_URI = 101,
+    FOR = 102,
+    CONTAINS = 103,
+    STRSTARTS = 104,
+    STRENDS = 105,
+    STRBEFORE = 106,
+    STRAFTER = 107,
+    YEAR = 108,
+    MONTH = 109,
+    DAY = 110,
+    HOURS = 111,
+    MINUTES = 112,
+    SECONDS = 113,
+    TIMEZONE = 114,
+    TZ = 115,
+    NOW = 116,
+    UUID = 117,
+    STRUUID = 118,
+    SHA1 = 119,
+    SHA256 = 120,
+    SHA384 = 121,
+    SHA512 = 122,
+    MD5 = 123,
+    COALESCE = 124,
+    IF = 125,
+    STRLANG = 126,
+    STRDT = 127,
+    SAMETERM = 128,
+    ISIRI = 129,
+    ISURI = 130,
+    ISBLANK = 131,
+    ISLITERAL = 132,
+    ISNUMERIC = 133,
+    REGEX = 134,
+    SUBSTR = 135,
+    REPLACE = 136,
+    EXISTS = 137,
+    COUNT = 138,
+    SUM = 139,
+    MIN = 140,
+    MAX = 141,
+    AVG = 142,
+    STDEV = 143,
+    SAMPLE = 144,
+    SEPARATOR = 145,
+    BOOL_TRUE = 146,
+    BOOL_FALSE = 147,
+    IRI_REF = 148,
+    PNAME_NS = 149,
+    PNAME_LN = 150,
+    BLANK_NODE_LABEL = 151,
+    VAR1 = 152,
+    VAR2 = 153,
+    LANGTAG = 154,
+    PREFIX_LANGTAG = 155,
+    INTEGER = 156,
+    DECIMAL = 157,
+    DOUBLE = 158,
+    INTEGER_POSITIVE = 159,
+    DECIMAL_POSITIVE = 160,
+    DOUBLE_POSITIVE = 161,
+    INTEGER_NEGATIVE = 162,
+    DECIMAL_NEGATIVE = 163,
+    DOUBLE_NEGATIVE = 164,
+    EXPONENT = 165,
+    STRING_LITERAL1 = 166,
+    STRING_LITERAL2 = 167,
+    STRING_LITERAL_LONG1 = 168,
+    STRING_LITERAL_LONG2 = 169,
+    ECHAR = 170,
+    NIL = 171,
+    ANON = 172,
+    PN_CHARS_U = 173,
+    VARNAME = 174,
+    NAMED_SUBQUERY_NAME = 175,
+    PN_PREFIX = 176,
+    PN_LOCAL = 177,
+    PLX = 178,
+    PERCENT = 179,
+    HEX = 180,
+    PN_LOCAL_ESC = 181,
+    WS = 182,
+    COMMENTS = 183
   };
 
   enum {
     RuleQuery = 0,
     RulePrologue = 1,
-    RuleBaseDecl = 2,
-    RulePrefixDecl = 3,
-    RuleSelectQuery = 4,
-    RuleSubSelect = 5,
-    RuleSelectClause = 6,
-    RuleVarOrAlias = 7,
-    RuleAlias = 8,
-    RuleAliasWithoutBrackets = 9,
-    RuleConstructQuery = 10,
-    RuleDescribeQuery = 11,
-    RuleAskQuery = 12,
-    RuleDatasetClause = 13,
-    RuleDefaultGraphClause = 14,
-    RuleNamedGraphClause = 15,
-    RuleSourceSelector = 16,
-    RuleWhereClause = 17,
-    RuleSolutionModifier = 18,
-    RuleGroupClause = 19,
-    RuleGroupCondition = 20,
-    RuleHavingClause = 21,
-    RuleHavingCondition = 22,
-    RuleOrderClause = 23,
-    RuleOrderCondition = 24,
-    RuleLimitOffsetClauses = 25,
-    RuleLimitClause = 26,
-    RuleOffsetClause = 27,
-    RuleTextLimitClause = 28,
-    RuleValuesClause = 29,
-    RuleUpdate = 30,
-    RuleUpdate1 = 31,
-    RuleLoad = 32,
-    RuleClear = 33,
-    RuleDrop = 34,
-    RuleCreate = 35,
-    RuleAdd = 36,
-    RuleMove = 37,
-    RuleCopy = 38,
-    RuleInsertData = 39,
-    RuleDeleteData = 40,
-    RuleDeleteWhere = 41,
-    RuleModify = 42,
-    RuleDeleteClause = 43,
-    RuleInsertClause = 44,
-    RuleUsingClause = 45,
-    RuleGraphOrDefault = 46,
-    RuleGraphRef = 47,
-    RuleGraphRefAll = 48,
-    RuleQuadPattern = 49,
-    RuleQuadData = 50,
-    RuleQuads = 51,
-    RuleQuadsNotTriples = 52,
-    RuleTriplesTemplate = 53,
-    RuleGroupGraphPattern = 54,
-    RuleGroupGraphPatternSub = 55,
-    RuleGraphPatternNotTriplesAndMaybeTriples = 56,
-    RuleTriplesBlock = 57,
-    RuleGraphPatternNotTriples = 58,
-    RuleOptionalGraphPattern = 59,
-    RuleGraphGraphPattern = 60,
-    RuleServiceGraphPattern = 61,
-    RuleBind = 62,
-    RuleInlineData = 63,
-    RuleDataBlock = 64,
-    RuleInlineDataOneVar = 65,
-    RuleInlineDataFull = 66,
-    RuleDataBlockSingle = 67,
-    RuleDataBlockValue = 68,
-    RuleMinusGraphPattern = 69,
-    RuleGroupOrUnionGraphPattern = 70,
-    RuleFilterR = 71,
-    RuleConstraint = 72,
-    RuleFunctionCall = 73,
-    RuleArgList = 74,
-    RuleExpressionList = 75,
-    RuleConstructTemplate = 76,
-    RuleConstructTriples = 77,
-    RuleTriplesSameSubject = 78,
-    RulePropertyList = 79,
-    RulePropertyListNotEmpty = 80,
-    RuleVerb = 81,
-    RuleObjectList = 82,
-    RuleObjectR = 83,
-    RuleTriplesSameSubjectPath = 84,
-    RulePropertyListPath = 85,
-    RulePropertyListPathNotEmpty = 86,
-    RuleVerbPath = 87,
-    RuleVerbSimple = 88,
-    RuleTupleWithoutPath = 89,
-    RuleTupleWithPath = 90,
-    RuleVerbPathOrSimple = 91,
-    RuleObjectListPath = 92,
-    RuleObjectPath = 93,
-    RulePath = 94,
-    RulePathAlternative = 95,
-    RulePathSequence = 96,
-    RulePathElt = 97,
-    RulePathEltOrInverse = 98,
-    RulePathMod = 99,
-    RulePathSyntaxExtension = 100,
-    RuleExactLength = 101,
-    RuleOnlyMin = 102,
-    RuleMinMax = 103,
-    RuleOnlyMax = 104,
-    RulePathPrimary = 105,
-    RulePathNegatedPropertySet = 106,
-    RulePathOneInPropertySet = 107,
-    RuleInteger = 108,
-    RuleTriplesNode = 109,
-    RuleBlankNodePropertyList = 110,
-    RuleTriplesNodePath = 111,
-    RuleBlankNodePropertyListPath = 112,
-    RuleCollection = 113,
-    RuleCollectionPath = 114,
-    RuleGraphNode = 115,
-    RuleGraphNodePath = 116,
-    RuleVarOrTerm = 117,
-    RuleVarOrIri = 118,
-    RuleVar = 119,
-    RuleGraphTerm = 120,
-    RuleExpression = 121,
-    RuleConditionalOrExpression = 122,
-    RuleConditionalAndExpression = 123,
-    RuleValueLogical = 124,
-    RuleRelationalExpression = 125,
-    RuleNumericExpression = 126,
-    RuleAdditiveExpression = 127,
-    RuleMultiplicativeExpressionWithSign = 128,
-    RulePlusSubexpression = 129,
-    RuleMinusSubexpression = 130,
-    RuleMultiplicativeExpressionWithLeadingSignButNoSpace = 131,
-    RuleMultiplicativeExpression = 132,
-    RuleMultiplyOrDivideExpression = 133,
-    RuleMultiplyExpression = 134,
-    RuleDivideExpression = 135,
-    RuleUnaryExpression = 136,
-    RulePrimaryExpression = 137,
-    RuleBrackettedExpression = 138,
-    RuleBuiltInCall = 139,
-    RuleRegexExpression = 140,
-    RuleLangExpression = 141,
-    RuleSubstringExpression = 142,
-    RuleStrReplaceExpression = 143,
-    RuleExistsFunc = 144,
-    RuleNotExistsFunc = 145,
-    RuleAggregate = 146,
-    RuleIriOrFunction = 147,
-    RuleRdfLiteral = 148,
-    RuleNumericLiteral = 149,
-    RuleNumericLiteralUnsigned = 150,
-    RuleNumericLiteralPositive = 151,
-    RuleNumericLiteralNegative = 152,
-    RuleBooleanLiteral = 153,
-    RuleString = 154,
-    RuleIri = 155,
-    RulePrefixedName = 156,
-    RuleBlankNode = 157,
-    RuleIriref = 158,
-    RulePnameLn = 159,
-    RulePnameNs = 160
+    RuleNamedSubqueryDefinition = 2,
+    RuleBaseDecl = 3,
+    RulePrefixDecl = 4,
+    RuleSelectQuery = 5,
+    RuleSubSelect = 6,
+    RuleSelectClause = 7,
+    RuleVarOrAlias = 8,
+    RuleAlias = 9,
+    RuleAliasWithoutBrackets = 10,
+    RuleConstructQuery = 11,
+    RuleDescribeQuery = 12,
+    RuleAskQuery = 13,
+    RuleDatasetClause = 14,
+    RuleDefaultGraphClause = 15,
+    RuleNamedGraphClause = 16,
+    RuleSourceSelector = 17,
+    RuleWhereClause = 18,
+    RuleSolutionModifier = 19,
+    RuleGroupClause = 20,
+    RuleGroupCondition = 21,
+    RuleHavingClause = 22,
+    RuleHavingCondition = 23,
+    RuleOrderClause = 24,
+    RuleOrderCondition = 25,
+    RuleLimitOffsetClauses = 26,
+    RuleLimitClause = 27,
+    RuleOffsetClause = 28,
+    RuleTextLimitClause = 29,
+    RuleValuesClause = 30,
+    RuleUpdate = 31,
+    RuleUpdate1 = 32,
+    RuleLoad = 33,
+    RuleClear = 34,
+    RuleDrop = 35,
+    RuleCreate = 36,
+    RuleAdd = 37,
+    RuleMove = 38,
+    RuleCopy = 39,
+    RuleInsertData = 40,
+    RuleDeleteData = 41,
+    RuleDeleteWhere = 42,
+    RuleModify = 43,
+    RuleDeleteClause = 44,
+    RuleInsertClause = 45,
+    RuleUsingClause = 46,
+    RuleGraphOrDefault = 47,
+    RuleGraphRef = 48,
+    RuleGraphRefAll = 49,
+    RuleQuadPattern = 50,
+    RuleQuadData = 51,
+    RuleQuads = 52,
+    RuleQuadsNotTriples = 53,
+    RuleTriplesTemplate = 54,
+    RuleGroupGraphPattern = 55,
+    RuleGroupGraphPatternSub = 56,
+    RuleGraphPatternNotTriplesAndMaybeTriples = 57,
+    RuleTriplesBlock = 58,
+    RuleGraphPatternNotTriples = 59,
+    RuleIncludeClause = 60,
+    RuleOptionalGraphPattern = 61,
+    RuleGraphGraphPattern = 62,
+    RuleServiceGraphPattern = 63,
+    RuleBind = 64,
+    RuleInlineData = 65,
+    RuleDataBlock = 66,
+    RuleInlineDataOneVar = 67,
+    RuleInlineDataFull = 68,
+    RuleDataBlockSingle = 69,
+    RuleDataBlockValue = 70,
+    RuleMinusGraphPattern = 71,
+    RuleGroupOrUnionGraphPattern = 72,
+    RuleFilterR = 73,
+    RuleConstraint = 74,
+    RuleFunctionCall = 75,
+    RuleArgList = 76,
+    RuleExpressionList = 77,
+    RuleConstructTemplate = 78,
+    RuleConstructTriples = 79,
+    RuleTriplesSameSubject = 80,
+    RulePropertyList = 81,
+    RulePropertyListNotEmpty = 82,
+    RuleVerb = 83,
+    RuleObjectList = 84,
+    RuleObjectR = 85,
+    RuleTriplesSameSubjectPath = 86,
+    RulePropertyListPath = 87,
+    RulePropertyListPathNotEmpty = 88,
+    RuleVerbPath = 89,
+    RuleVerbSimple = 90,
+    RuleTupleWithPath = 91,
+    RuleVerbPathOrSimple = 92,
+    RuleObjectListPath = 93,
+    RuleObjectPath = 94,
+    RulePath = 95,
+    RulePathAlternative = 96,
+    RulePathSequence = 97,
+    RulePathElt = 98,
+    RulePathEltOrInverse = 99,
+    RulePathMod = 100,
+    RulePathSyntaxExtension = 101,
+    RuleExactLength = 102,
+    RuleOnlyMin = 103,
+    RuleMinMax = 104,
+    RuleOnlyMax = 105,
+    RulePathPrimary = 106,
+    RulePathNegatedPropertySet = 107,
+    RulePathOneInPropertySet = 108,
+    RuleInteger = 109,
+    RuleTriplesNode = 110,
+    RuleBlankNodePropertyList = 111,
+    RuleTriplesNodePath = 112,
+    RuleBlankNodePropertyListPath = 113,
+    RuleCollection = 114,
+    RuleCollectionPath = 115,
+    RuleAnnotationPath = 116,
+    RuleAnnotationBlockPath = 117,
+    RuleAnnotation = 118,
+    RuleAnnotationBlock = 119,
+    RuleGraphNode = 120,
+    RuleGraphNodePath = 121,
+    RuleVarOrTerm = 122,
+    RuleTripleTerm = 123,
+    RuleTripleTermSubject = 124,
+    RuleTripleTermObject = 125,
+    RuleReifiedTripleBlock = 126,
+    RuleReifiedTripleBlockPath = 127,
+    RuleReifier = 128,
+    RuleVarOrReifierId = 129,
+    RuleReifiedTriple = 130,
+    RuleReifiedTripleSubject = 131,
+    RuleReifiedTripleObject = 132,
+    RuleTripleTermData = 133,
+    RuleTripleTermDataSubject = 134,
+    RuleTripleTermDataObject = 135,
+    RuleExprTripleTerm = 136,
+    RuleExprTripleTermSubject = 137,
+    RuleExprTripleTermObject = 138,
+    RuleVarOrIri = 139,
+    RuleVar = 140,
+    RuleGraphTerm = 141,
+    RuleExpression = 142,
+    RuleConditionalOrExpression = 143,
+    RuleConditionalAndExpression = 144,
+    RuleValueLogical = 145,
+    RuleRelationalExpression = 146,
+    RuleNumericExpression = 147,
+    RuleAdditiveExpression = 148,
+    RuleMultiplicativeExpressionWithSign = 149,
+    RulePlusSubexpression = 150,
+    RuleMinusSubexpression = 151,
+    RuleMultiplicativeExpressionWithLeadingSignButNoSpace = 152,
+    RuleMultiplicativeExpression = 153,
+    RuleMultiplyOrDivideExpression = 154,
+    RuleMultiplyExpression = 155,
+    RuleDivideExpression = 156,
+    RuleUnaryExpression = 157,
+    RulePrimaryExpression = 158,
+    RuleBrackettedExpression = 159,
+    RuleBuiltInCall = 160,
+    RuleRegexExpression = 161,
+    RuleLangExpression = 162,
+    RuleSubstringExpression = 163,
+    RuleStrReplaceExpression = 164,
+    RuleExistsFunc = 165,
+    RuleNotExistsFunc = 166,
+    RuleAggregate = 167,
+    RuleIriOrFunction = 168,
+    RuleRdfLiteral = 169,
+    RuleNumericLiteral = 170,
+    RuleNumericLiteralUnsigned = 171,
+    RuleNumericLiteralPositive = 172,
+    RuleNumericLiteralNegative = 173,
+    RuleBooleanLiteral = 174,
+    RuleString = 175,
+    RuleIri = 176,
+    RulePrefixedName = 177,
+    RuleBlankNode = 178,
+    RuleIriref = 179,
+    RulePnameLn = 180,
+    RulePnameNs = 181
   };
 
   explicit SparqlAutomaticParser(antlr4::TokenStream* input);
@@ -370,6 +398,7 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
   class QueryContext;
   class PrologueContext;
+  class NamedSubqueryDefinitionContext;
   class BaseDeclContext;
   class PrefixDeclContext;
   class SelectQueryContext;
@@ -427,6 +456,7 @@ class SparqlAutomaticParser : public antlr4::Parser {
   class GraphPatternNotTriplesAndMaybeTriplesContext;
   class TriplesBlockContext;
   class GraphPatternNotTriplesContext;
+  class IncludeClauseContext;
   class OptionalGraphPatternContext;
   class GraphGraphPatternContext;
   class ServiceGraphPatternContext;
@@ -457,7 +487,6 @@ class SparqlAutomaticParser : public antlr4::Parser {
   class PropertyListPathNotEmptyContext;
   class VerbPathContext;
   class VerbSimpleContext;
-  class TupleWithoutPathContext;
   class TupleWithPathContext;
   class VerbPathOrSimpleContext;
   class ObjectListPathContext;
@@ -483,9 +512,29 @@ class SparqlAutomaticParser : public antlr4::Parser {
   class BlankNodePropertyListPathContext;
   class CollectionContext;
   class CollectionPathContext;
+  class AnnotationPathContext;
+  class AnnotationBlockPathContext;
+  class AnnotationContext;
+  class AnnotationBlockContext;
   class GraphNodeContext;
   class GraphNodePathContext;
   class VarOrTermContext;
+  class TripleTermContext;
+  class TripleTermSubjectContext;
+  class TripleTermObjectContext;
+  class ReifiedTripleBlockContext;
+  class ReifiedTripleBlockPathContext;
+  class ReifierContext;
+  class VarOrReifierIdContext;
+  class ReifiedTripleContext;
+  class ReifiedTripleSubjectContext;
+  class ReifiedTripleObjectContext;
+  class TripleTermDataContext;
+  class TripleTermDataSubjectContext;
+  class TripleTermDataObjectContext;
+  class ExprTripleTermContext;
+  class ExprTripleTermSubjectContext;
+  class ExprTripleTermObjectContext;
   class VarOrIriContext;
   class VarContext;
   class GraphTermContext;
@@ -541,9 +590,13 @@ class SparqlAutomaticParser : public antlr4::Parser {
     ConstructQueryContext* constructQuery();
     DescribeQueryContext* describeQuery();
     AskQueryContext* askQuery();
+    std::vector<NamedSubqueryDefinitionContext*> namedSubqueryDefinition();
+    NamedSubqueryDefinitionContext* namedSubqueryDefinition(size_t i);
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   QueryContext* query();
@@ -559,9 +612,29 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   PrologueContext* prologue();
+
+  class NamedSubqueryDefinitionContext : public antlr4::ParserRuleContext {
+   public:
+    NamedSubqueryDefinitionContext(antlr4::ParserRuleContext* parent,
+                                   size_t invokingState);
+    virtual size_t getRuleIndex() const override;
+    antlr4::tree::TerminalNode* WITH();
+    antlr4::tree::TerminalNode* NAMED_SUBQUERY_NAME();
+    antlr4::tree::TerminalNode* AS();
+    GroupGraphPatternContext* groupGraphPattern();
+
+    virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
+    virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
+  };
+
+  NamedSubqueryDefinitionContext* namedSubqueryDefinition();
 
   class BaseDeclContext : public antlr4::ParserRuleContext {
    public:
@@ -572,6 +645,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   BaseDeclContext* baseDecl();
@@ -586,6 +661,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   PrefixDeclContext* prefixDecl();
@@ -602,6 +679,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   SelectQueryContext* selectQuery();
@@ -617,6 +696,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   SubSelectContext* subSelect();
@@ -635,6 +716,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   SelectClauseContext* selectClause();
@@ -648,6 +731,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   VarOrAliasContext* varOrAlias();
@@ -660,6 +745,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   AliasContext* alias();
@@ -675,6 +762,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   AliasWithoutBracketsContext* aliasWithoutBrackets();
@@ -695,6 +784,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   ConstructQueryContext* constructQuery();
@@ -714,6 +805,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   DescribeQueryContext* describeQuery();
@@ -730,6 +823,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   AskQueryContext* askQuery();
@@ -745,6 +840,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   DatasetClauseContext* datasetClause();
@@ -758,6 +855,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   DefaultGraphClauseContext* defaultGraphClause();
@@ -772,6 +871,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   NamedGraphClauseContext* namedGraphClause();
@@ -785,6 +886,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   SourceSelectorContext* sourceSelector();
@@ -798,6 +901,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   WhereClauseContext* whereClause();
@@ -814,6 +919,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   SolutionModifierContext* solutionModifier();
@@ -828,6 +935,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   GroupClauseContext* groupClause();
@@ -845,6 +954,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   GroupConditionContext* groupCondition();
@@ -860,6 +971,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   HavingClauseContext* havingClause();
@@ -873,6 +986,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   HavingConditionContext* havingCondition();
@@ -890,6 +1005,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   OrderClauseContext* orderClause();
@@ -907,6 +1024,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   OrderConditionContext* orderCondition();
@@ -922,6 +1041,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   LimitOffsetClausesContext* limitOffsetClauses();
@@ -935,6 +1056,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   LimitClauseContext* limitClause();
@@ -949,6 +1072,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   OffsetClauseContext* offsetClause();
@@ -963,6 +1088,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   TextLimitClauseContext* textLimitClause();
@@ -977,6 +1104,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   ValuesClauseContext* valuesClause();
@@ -993,6 +1122,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   UpdateContext* update();
@@ -1015,6 +1146,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   Update1Context* update1();
@@ -1031,6 +1164,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   LoadContext* load();
@@ -1045,6 +1180,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   ClearContext* clear();
@@ -1059,6 +1196,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   DropContext* drop();
@@ -1073,6 +1212,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   CreateContext* create();
@@ -1089,6 +1230,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   AddContext* add();
@@ -1105,6 +1248,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   MoveContext* move();
@@ -1121,6 +1266,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   CopyContext* copy();
@@ -1135,6 +1282,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   InsertDataContext* insertData();
@@ -1149,6 +1298,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   DeleteDataContext* deleteData();
@@ -1163,6 +1314,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   DeleteWhereContext* deleteWhere();
@@ -1182,6 +1335,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   ModifyContext* modify();
@@ -1196,6 +1351,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   DeleteClauseContext* deleteClause();
@@ -1210,6 +1367,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   InsertClauseContext* insertClause();
@@ -1224,6 +1383,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   UsingClauseContext* usingClause();
@@ -1239,6 +1400,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   GraphOrDefaultContext* graphOrDefault();
@@ -1252,6 +1415,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   GraphRefContext* graphRef();
@@ -1267,6 +1432,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   GraphRefAllContext* graphRefAll();
@@ -1279,6 +1446,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   QuadPatternContext* quadPattern();
@@ -1291,6 +1460,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   QuadDataContext* quadData();
@@ -1306,6 +1477,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   QuadsContext* quads();
@@ -1321,6 +1494,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   QuadsNotTriplesContext* quadsNotTriples();
@@ -1335,6 +1510,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   TriplesTemplateContext* triplesTemplate();
@@ -1349,6 +1526,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   GroupGraphPatternContext* groupGraphPattern();
@@ -1366,6 +1545,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   GroupGraphPatternSubContext* groupGraphPatternSub();
@@ -1381,6 +1562,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   GraphPatternNotTriplesAndMaybeTriplesContext*
@@ -1396,6 +1579,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   TriplesBlockContext* triplesBlock();
@@ -1413,12 +1598,31 @@ class SparqlAutomaticParser : public antlr4::Parser {
     FilterRContext* filterR();
     BindContext* bind();
     InlineDataContext* inlineData();
+    IncludeClauseContext* includeClause();
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   GraphPatternNotTriplesContext* graphPatternNotTriples();
+
+  class IncludeClauseContext : public antlr4::ParserRuleContext {
+   public:
+    IncludeClauseContext(antlr4::ParserRuleContext* parent,
+                         size_t invokingState);
+    virtual size_t getRuleIndex() const override;
+    antlr4::tree::TerminalNode* INCLUDE();
+    antlr4::tree::TerminalNode* NAMED_SUBQUERY_NAME();
+
+    virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
+    virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
+  };
+
+  IncludeClauseContext* includeClause();
 
   class OptionalGraphPatternContext : public antlr4::ParserRuleContext {
    public:
@@ -1430,6 +1634,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   OptionalGraphPatternContext* optionalGraphPattern();
@@ -1445,6 +1651,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   GraphGraphPatternContext* graphGraphPattern();
@@ -1461,6 +1669,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   ServiceGraphPatternContext* serviceGraphPattern();
@@ -1476,6 +1686,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   BindContext* bind();
@@ -1489,6 +1701,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   InlineDataContext* inlineData();
@@ -1502,6 +1716,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   DataBlockContext* dataBlock();
@@ -1517,6 +1733,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   InlineDataOneVarContext* inlineDataOneVar();
@@ -1534,6 +1752,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   InlineDataFullContext* inlineDataFull();
@@ -1549,6 +1769,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   DataBlockSingleContext* dataBlockSingle();
@@ -1563,9 +1785,12 @@ class SparqlAutomaticParser : public antlr4::Parser {
     NumericLiteralContext* numericLiteral();
     BooleanLiteralContext* booleanLiteral();
     antlr4::tree::TerminalNode* UNDEF();
+    TripleTermDataContext* tripleTermData();
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   DataBlockValueContext* dataBlockValue();
@@ -1580,6 +1805,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   MinusGraphPatternContext* minusGraphPattern();
@@ -1596,6 +1823,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   GroupOrUnionGraphPatternContext* groupOrUnionGraphPattern();
@@ -1609,6 +1838,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   FilterRContext* filterR();
@@ -1623,6 +1854,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   ConstraintContext* constraint();
@@ -1637,6 +1870,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   FunctionCallContext* functionCall();
@@ -1652,6 +1887,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   ArgListContext* argList();
@@ -1667,6 +1904,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   ExpressionListContext* expressionList();
@@ -1680,6 +1919,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   ConstructTemplateContext* constructTemplate();
@@ -1694,6 +1935,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   ConstructTriplesContext* constructTriples();
@@ -1707,9 +1950,12 @@ class SparqlAutomaticParser : public antlr4::Parser {
     PropertyListNotEmptyContext* propertyListNotEmpty();
     TriplesNodeContext* triplesNode();
     PropertyListContext* propertyList();
+    ReifiedTripleBlockContext* reifiedTripleBlock();
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   TriplesSameSubjectContext* triplesSameSubject();
@@ -1723,6 +1969,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   PropertyListContext* propertyList();
@@ -1739,6 +1987,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   PropertyListNotEmptyContext* propertyListNotEmpty();
@@ -1751,6 +2001,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   VerbContext* verb();
@@ -1764,6 +2016,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   ObjectListContext* objectList();
@@ -1773,9 +2027,12 @@ class SparqlAutomaticParser : public antlr4::Parser {
     ObjectRContext(antlr4::ParserRuleContext* parent, size_t invokingState);
     virtual size_t getRuleIndex() const override;
     GraphNodeContext* graphNode();
+    AnnotationContext* annotation();
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   ObjectRContext* objectR();
@@ -1789,9 +2046,12 @@ class SparqlAutomaticParser : public antlr4::Parser {
     PropertyListPathNotEmptyContext* propertyListPathNotEmpty();
     TriplesNodePathContext* triplesNodePath();
     PropertyListPathContext* propertyListPath();
+    ReifiedTripleBlockPathContext* reifiedTripleBlockPath();
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   TriplesSameSubjectPathContext* triplesSameSubjectPath();
@@ -1805,6 +2065,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   PropertyListPathContext* propertyListPath();
@@ -1814,12 +2076,13 @@ class SparqlAutomaticParser : public antlr4::Parser {
     PropertyListPathNotEmptyContext(antlr4::ParserRuleContext* parent,
                                     size_t invokingState);
     virtual size_t getRuleIndex() const override;
-    TupleWithPathContext* tupleWithPath();
-    std::vector<TupleWithoutPathContext*> tupleWithoutPath();
-    TupleWithoutPathContext* tupleWithoutPath(size_t i);
+    std::vector<TupleWithPathContext*> tupleWithPath();
+    TupleWithPathContext* tupleWithPath(size_t i);
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   PropertyListPathNotEmptyContext* propertyListPathNotEmpty();
@@ -1832,6 +2095,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   VerbPathContext* verbPath();
@@ -1844,23 +2109,11 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   VerbSimpleContext* verbSimple();
-
-  class TupleWithoutPathContext : public antlr4::ParserRuleContext {
-   public:
-    TupleWithoutPathContext(antlr4::ParserRuleContext* parent,
-                            size_t invokingState);
-    virtual size_t getRuleIndex() const override;
-    VerbPathOrSimpleContext* verbPathOrSimple();
-    ObjectListContext* objectList();
-
-    virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
-    virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
-  };
-
-  TupleWithoutPathContext* tupleWithoutPath();
 
   class TupleWithPathContext : public antlr4::ParserRuleContext {
    public:
@@ -1872,6 +2125,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   TupleWithPathContext* tupleWithPath();
@@ -1886,6 +2141,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   VerbPathOrSimpleContext* verbPathOrSimple();
@@ -1900,6 +2157,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   ObjectListPathContext* objectListPath();
@@ -1909,9 +2168,12 @@ class SparqlAutomaticParser : public antlr4::Parser {
     ObjectPathContext(antlr4::ParserRuleContext* parent, size_t invokingState);
     virtual size_t getRuleIndex() const override;
     GraphNodePathContext* graphNodePath();
+    AnnotationPathContext* annotationPath();
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   ObjectPathContext* objectPath();
@@ -1924,6 +2186,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   PathContext* path();
@@ -1938,6 +2202,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   PathAlternativeContext* pathAlternative();
@@ -1952,6 +2218,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   PathSequenceContext* pathSequence();
@@ -1965,6 +2233,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   PathEltContext* pathElt();
@@ -1979,6 +2249,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   PathEltOrInverseContext* pathEltOrInverse();
@@ -1991,6 +2263,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   PathModContext* pathMod();
@@ -2007,6 +2281,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   PathSyntaxExtensionContext* pathSyntaxExtension();
@@ -2019,6 +2295,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   ExactLengthContext* exactLength();
@@ -2031,6 +2309,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   OnlyMinContext* onlyMin();
@@ -2044,6 +2324,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   MinMaxContext* minMax();
@@ -2056,6 +2338,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   OnlyMaxContext* onlyMax();
@@ -2070,6 +2354,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   PathPrimaryContext* pathPrimary();
@@ -2084,6 +2370,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   PathNegatedPropertySetContext* pathNegatedPropertySet();
@@ -2097,6 +2385,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   PathOneInPropertySetContext* pathOneInPropertySet();
@@ -2109,6 +2399,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   IntegerContext* integer();
@@ -2122,6 +2414,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   TriplesNodeContext* triplesNode();
@@ -2135,6 +2429,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   BlankNodePropertyListContext* blankNodePropertyList();
@@ -2149,6 +2445,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   TriplesNodePathContext* triplesNodePath();
@@ -2162,6 +2460,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   BlankNodePropertyListPathContext* blankNodePropertyListPath();
@@ -2175,6 +2475,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   CollectionContext* collection();
@@ -2189,9 +2491,76 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   CollectionPathContext* collectionPath();
+
+  class AnnotationPathContext : public antlr4::ParserRuleContext {
+   public:
+    AnnotationPathContext(antlr4::ParserRuleContext* parent,
+                          size_t invokingState);
+    virtual size_t getRuleIndex() const override;
+    std::vector<ReifierContext*> reifier();
+    ReifierContext* reifier(size_t i);
+    std::vector<AnnotationBlockPathContext*> annotationBlockPath();
+    AnnotationBlockPathContext* annotationBlockPath(size_t i);
+
+    virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
+    virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
+  };
+
+  AnnotationPathContext* annotationPath();
+
+  class AnnotationBlockPathContext : public antlr4::ParserRuleContext {
+   public:
+    AnnotationBlockPathContext(antlr4::ParserRuleContext* parent,
+                               size_t invokingState);
+    virtual size_t getRuleIndex() const override;
+    PropertyListPathNotEmptyContext* propertyListPathNotEmpty();
+
+    virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
+    virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
+  };
+
+  AnnotationBlockPathContext* annotationBlockPath();
+
+  class AnnotationContext : public antlr4::ParserRuleContext {
+   public:
+    AnnotationContext(antlr4::ParserRuleContext* parent, size_t invokingState);
+    virtual size_t getRuleIndex() const override;
+    std::vector<ReifierContext*> reifier();
+    ReifierContext* reifier(size_t i);
+    std::vector<AnnotationBlockContext*> annotationBlock();
+    AnnotationBlockContext* annotationBlock(size_t i);
+
+    virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
+    virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
+  };
+
+  AnnotationContext* annotation();
+
+  class AnnotationBlockContext : public antlr4::ParserRuleContext {
+   public:
+    AnnotationBlockContext(antlr4::ParserRuleContext* parent,
+                           size_t invokingState);
+    virtual size_t getRuleIndex() const override;
+    PropertyListNotEmptyContext* propertyListNotEmpty();
+
+    virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
+    virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
+  };
+
+  AnnotationBlockContext* annotationBlock();
 
   class GraphNodeContext : public antlr4::ParserRuleContext {
    public:
@@ -2199,9 +2568,12 @@ class SparqlAutomaticParser : public antlr4::Parser {
     virtual size_t getRuleIndex() const override;
     VarOrTermContext* varOrTerm();
     TriplesNodeContext* triplesNode();
+    ReifiedTripleContext* reifiedTriple();
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   GraphNodeContext* graphNode();
@@ -2213,9 +2585,12 @@ class SparqlAutomaticParser : public antlr4::Parser {
     virtual size_t getRuleIndex() const override;
     VarOrTermContext* varOrTerm();
     TriplesNodePathContext* triplesNodePath();
+    ReifiedTripleContext* reifiedTriple();
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   GraphNodePathContext* graphNodePath();
@@ -2226,12 +2601,302 @@ class SparqlAutomaticParser : public antlr4::Parser {
     virtual size_t getRuleIndex() const override;
     VarContext* var();
     GraphTermContext* graphTerm();
+    TripleTermContext* tripleTerm();
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   VarOrTermContext* varOrTerm();
+
+  class TripleTermContext : public antlr4::ParserRuleContext {
+   public:
+    TripleTermContext(antlr4::ParserRuleContext* parent, size_t invokingState);
+    virtual size_t getRuleIndex() const override;
+    TripleTermSubjectContext* tripleTermSubject();
+    VerbContext* verb();
+    TripleTermObjectContext* tripleTermObject();
+
+    virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
+    virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
+  };
+
+  TripleTermContext* tripleTerm();
+
+  class TripleTermSubjectContext : public antlr4::ParserRuleContext {
+   public:
+    TripleTermSubjectContext(antlr4::ParserRuleContext* parent,
+                             size_t invokingState);
+    virtual size_t getRuleIndex() const override;
+    VarContext* var();
+    IriContext* iri();
+    RdfLiteralContext* rdfLiteral();
+    NumericLiteralContext* numericLiteral();
+    BooleanLiteralContext* booleanLiteral();
+    BlankNodeContext* blankNode();
+    TripleTermContext* tripleTerm();
+
+    virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
+    virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
+  };
+
+  TripleTermSubjectContext* tripleTermSubject();
+
+  class TripleTermObjectContext : public antlr4::ParserRuleContext {
+   public:
+    TripleTermObjectContext(antlr4::ParserRuleContext* parent,
+                            size_t invokingState);
+    virtual size_t getRuleIndex() const override;
+    VarContext* var();
+    IriContext* iri();
+    RdfLiteralContext* rdfLiteral();
+    NumericLiteralContext* numericLiteral();
+    BooleanLiteralContext* booleanLiteral();
+    BlankNodeContext* blankNode();
+    TripleTermContext* tripleTerm();
+
+    virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
+    virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
+  };
+
+  TripleTermObjectContext* tripleTermObject();
+
+  class ReifiedTripleBlockContext : public antlr4::ParserRuleContext {
+   public:
+    ReifiedTripleBlockContext(antlr4::ParserRuleContext* parent,
+                              size_t invokingState);
+    virtual size_t getRuleIndex() const override;
+    ReifiedTripleContext* reifiedTriple();
+    PropertyListContext* propertyList();
+
+    virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
+    virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
+  };
+
+  ReifiedTripleBlockContext* reifiedTripleBlock();
+
+  class ReifiedTripleBlockPathContext : public antlr4::ParserRuleContext {
+   public:
+    ReifiedTripleBlockPathContext(antlr4::ParserRuleContext* parent,
+                                  size_t invokingState);
+    virtual size_t getRuleIndex() const override;
+    ReifiedTripleContext* reifiedTriple();
+    PropertyListPathContext* propertyListPath();
+
+    virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
+    virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
+  };
+
+  ReifiedTripleBlockPathContext* reifiedTripleBlockPath();
+
+  class ReifierContext : public antlr4::ParserRuleContext {
+   public:
+    ReifierContext(antlr4::ParserRuleContext* parent, size_t invokingState);
+    virtual size_t getRuleIndex() const override;
+    VarOrReifierIdContext* varOrReifierId();
+
+    virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
+    virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
+  };
+
+  ReifierContext* reifier();
+
+  class VarOrReifierIdContext : public antlr4::ParserRuleContext {
+   public:
+    VarOrReifierIdContext(antlr4::ParserRuleContext* parent,
+                          size_t invokingState);
+    virtual size_t getRuleIndex() const override;
+    VarContext* var();
+    IriContext* iri();
+    BlankNodeContext* blankNode();
+
+    virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
+    virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
+  };
+
+  VarOrReifierIdContext* varOrReifierId();
+
+  class ReifiedTripleContext : public antlr4::ParserRuleContext {
+   public:
+    ReifiedTripleContext(antlr4::ParserRuleContext* parent,
+                         size_t invokingState);
+    virtual size_t getRuleIndex() const override;
+    ReifiedTripleSubjectContext* reifiedTripleSubject();
+    VerbContext* verb();
+    ReifiedTripleObjectContext* reifiedTripleObject();
+    ReifierContext* reifier();
+
+    virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
+    virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
+  };
+
+  ReifiedTripleContext* reifiedTriple();
+
+  class ReifiedTripleSubjectContext : public antlr4::ParserRuleContext {
+   public:
+    ReifiedTripleSubjectContext(antlr4::ParserRuleContext* parent,
+                                size_t invokingState);
+    virtual size_t getRuleIndex() const override;
+    VarContext* var();
+    IriContext* iri();
+    RdfLiteralContext* rdfLiteral();
+    NumericLiteralContext* numericLiteral();
+    BooleanLiteralContext* booleanLiteral();
+    BlankNodeContext* blankNode();
+    ReifiedTripleContext* reifiedTriple();
+    TripleTermContext* tripleTerm();
+
+    virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
+    virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
+  };
+
+  ReifiedTripleSubjectContext* reifiedTripleSubject();
+
+  class ReifiedTripleObjectContext : public antlr4::ParserRuleContext {
+   public:
+    ReifiedTripleObjectContext(antlr4::ParserRuleContext* parent,
+                               size_t invokingState);
+    virtual size_t getRuleIndex() const override;
+    VarContext* var();
+    IriContext* iri();
+    RdfLiteralContext* rdfLiteral();
+    NumericLiteralContext* numericLiteral();
+    BooleanLiteralContext* booleanLiteral();
+    BlankNodeContext* blankNode();
+    ReifiedTripleContext* reifiedTriple();
+    TripleTermContext* tripleTerm();
+
+    virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
+    virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
+  };
+
+  ReifiedTripleObjectContext* reifiedTripleObject();
+
+  class TripleTermDataContext : public antlr4::ParserRuleContext {
+   public:
+    TripleTermDataContext(antlr4::ParserRuleContext* parent,
+                          size_t invokingState);
+    virtual size_t getRuleIndex() const override;
+    TripleTermDataSubjectContext* tripleTermDataSubject();
+    TripleTermDataObjectContext* tripleTermDataObject();
+    IriContext* iri();
+
+    virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
+    virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
+  };
+
+  TripleTermDataContext* tripleTermData();
+
+  class TripleTermDataSubjectContext : public antlr4::ParserRuleContext {
+   public:
+    TripleTermDataSubjectContext(antlr4::ParserRuleContext* parent,
+                                 size_t invokingState);
+    virtual size_t getRuleIndex() const override;
+    IriContext* iri();
+
+    virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
+    virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
+  };
+
+  TripleTermDataSubjectContext* tripleTermDataSubject();
+
+  class TripleTermDataObjectContext : public antlr4::ParserRuleContext {
+   public:
+    TripleTermDataObjectContext(antlr4::ParserRuleContext* parent,
+                                size_t invokingState);
+    virtual size_t getRuleIndex() const override;
+    IriContext* iri();
+    RdfLiteralContext* rdfLiteral();
+    NumericLiteralContext* numericLiteral();
+    BooleanLiteralContext* booleanLiteral();
+    TripleTermDataContext* tripleTermData();
+
+    virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
+    virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
+  };
+
+  TripleTermDataObjectContext* tripleTermDataObject();
+
+  class ExprTripleTermContext : public antlr4::ParserRuleContext {
+   public:
+    ExprTripleTermContext(antlr4::ParserRuleContext* parent,
+                          size_t invokingState);
+    virtual size_t getRuleIndex() const override;
+    ExprTripleTermSubjectContext* exprTripleTermSubject();
+    VerbContext* verb();
+    ExprTripleTermObjectContext* exprTripleTermObject();
+
+    virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
+    virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
+  };
+
+  ExprTripleTermContext* exprTripleTerm();
+
+  class ExprTripleTermSubjectContext : public antlr4::ParserRuleContext {
+   public:
+    ExprTripleTermSubjectContext(antlr4::ParserRuleContext* parent,
+                                 size_t invokingState);
+    virtual size_t getRuleIndex() const override;
+    IriContext* iri();
+    VarContext* var();
+
+    virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
+    virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
+  };
+
+  ExprTripleTermSubjectContext* exprTripleTermSubject();
+
+  class ExprTripleTermObjectContext : public antlr4::ParserRuleContext {
+   public:
+    ExprTripleTermObjectContext(antlr4::ParserRuleContext* parent,
+                                size_t invokingState);
+    virtual size_t getRuleIndex() const override;
+    IriContext* iri();
+    RdfLiteralContext* rdfLiteral();
+    NumericLiteralContext* numericLiteral();
+    BooleanLiteralContext* booleanLiteral();
+    VarContext* var();
+    ExprTripleTermContext* exprTripleTerm();
+
+    virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
+    virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
+  };
+
+  ExprTripleTermObjectContext* exprTripleTermObject();
 
   class VarOrIriContext : public antlr4::ParserRuleContext {
    public:
@@ -2242,6 +2907,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   VarOrIriContext* varOrIri();
@@ -2255,6 +2922,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   VarContext* var();
@@ -2272,6 +2941,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   GraphTermContext* graphTerm();
@@ -2284,6 +2955,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   ExpressionContext* expression();
@@ -2298,6 +2971,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   ConditionalOrExpressionContext* conditionalOrExpression();
@@ -2312,6 +2987,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   ConditionalAndExpressionContext* conditionalAndExpression();
@@ -2325,6 +3002,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   ValueLogicalContext* valueLogical();
@@ -2343,6 +3022,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   RelationalExpressionContext* relationalExpression();
@@ -2356,6 +3037,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   NumericExpressionContext* numericExpression();
@@ -2373,6 +3056,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   AdditiveExpressionContext* additiveExpression();
@@ -2390,6 +3075,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   MultiplicativeExpressionWithSignContext* multiplicativeExpressionWithSign();
@@ -2403,6 +3090,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   PlusSubexpressionContext* plusSubexpression();
@@ -2416,6 +3105,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   MinusSubexpressionContext* minusSubexpression();
@@ -2434,6 +3125,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   MultiplicativeExpressionWithLeadingSignButNoSpaceContext*
@@ -2451,6 +3144,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   MultiplicativeExpressionContext* multiplicativeExpression();
@@ -2465,6 +3160,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   MultiplyOrDivideExpressionContext* multiplyOrDivideExpression();
@@ -2478,6 +3175,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   MultiplyExpressionContext* multiplyExpression();
@@ -2491,6 +3190,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   DivideExpressionContext* divideExpression();
@@ -2504,6 +3205,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   UnaryExpressionContext* unaryExpression();
@@ -2520,9 +3223,12 @@ class SparqlAutomaticParser : public antlr4::Parser {
     NumericLiteralContext* numericLiteral();
     BooleanLiteralContext* booleanLiteral();
     VarContext* var();
+    ExprTripleTermContext* exprTripleTerm();
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   PrimaryExpressionContext* primaryExpression();
@@ -2536,6 +3242,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   BrackettedExpressionContext* brackettedExpression();
@@ -2607,6 +3315,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   BuiltInCallContext* builtInCall();
@@ -2622,6 +3332,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   RegexExpressionContext* regexExpression();
@@ -2636,6 +3348,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   LangExpressionContext* langExpression();
@@ -2651,6 +3365,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   SubstringExpressionContext* substringExpression();
@@ -2666,6 +3382,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   StrReplaceExpressionContext* strReplaceExpression();
@@ -2679,6 +3397,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   ExistsFuncContext* existsFunc();
@@ -2694,6 +3414,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   NotExistsFuncContext* notExistsFunc();
@@ -2717,6 +3439,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   AggregateContext* aggregate();
@@ -2731,6 +3455,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   IriOrFunctionContext* iriOrFunction();
@@ -2745,6 +3471,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   RdfLiteralContext* rdfLiteral();
@@ -2760,6 +3488,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   NumericLiteralContext* numericLiteral();
@@ -2775,6 +3505,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   NumericLiteralUnsignedContext* numericLiteralUnsigned();
@@ -2790,6 +3522,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   NumericLiteralPositiveContext* numericLiteralPositive();
@@ -2805,6 +3539,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   NumericLiteralNegativeContext* numericLiteralNegative();
@@ -2814,9 +3550,13 @@ class SparqlAutomaticParser : public antlr4::Parser {
     BooleanLiteralContext(antlr4::ParserRuleContext* parent,
                           size_t invokingState);
     virtual size_t getRuleIndex() const override;
+    antlr4::tree::TerminalNode* BOOL_TRUE();
+    antlr4::tree::TerminalNode* BOOL_FALSE();
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   BooleanLiteralContext* booleanLiteral();
@@ -2832,6 +3572,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   StringContext* string();
@@ -2846,6 +3588,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   IriContext* iri();
@@ -2860,6 +3604,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   PrefixedNameContext* prefixedName();
@@ -2873,6 +3619,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   BlankNodeContext* blankNode();
@@ -2885,6 +3633,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   IrirefContext* iriref();
@@ -2897,6 +3647,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   PnameLnContext* pnameLn();
@@ -2909,6 +3661,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor* visitor) override;
   };
 
   PnameNsContext* pnameNs();

@@ -9,29 +9,56 @@
 #include <exception>
 #include <regex>
 
+#include "./util/LocalVocabTestHelpers.h"
 #include "backports/StartsWithAndEndsWith.h"
-#include "engine/Service.h"
-#include "engine/Sort.h"
-#include "engine/Values.h"
+#include "engine/MaterializedViews.h"
+#include "engine/NamedResultCache.h"
+#include "engine/ValuesForTesting.h"
+#include "engine/binaryExport/BinaryExport.h"
+#include "engine/operation/Join.h"
+#include "engine/operation/Minus.h"
+#include "engine/operation/OptionalJoin.h"
+#include "engine/operation/Service.h"
+#include "engine/operation/Sort.h"
+#include "engine/operation/StripColumns.h"
+#include "engine/operation/Values.h"
 #include "global/Constants.h"
 #include "global/IndexTypes.h"
 #include "global/RuntimeParameters.h"
+#include "index/TripleComponentConversions.h"
+#include "parser/BlankNodeAdder.h"
 #include "parser/GraphPatternOperation.h"
 #include "util/AllocatorWithLimit.h"
 #include "util/CancellationHandle.h"
+#include "util/ColumnStrippingTestHelpers.h"
 #include "util/GTestHelpers.h"
 #include "util/HttpClientTestHelpers.h"
 #include "util/IdTableHelpers.h"
 #include "util/IndexTestHelpers.h"
+#include "util/LocalVocabEntryTestHelpers.h"
 #include "util/OperationTestHelpers.h"
 #include "util/RuntimeParametersTestHelpers.h"
 #include "util/TripleComponentTestHelpers.h"
+#include "util/VariableToColumnMapTestHelpers.h"
 #include "util/http/HttpUtils.h"
+
+using ad_utility::testing::makeLocalVocab;
+
+using ad_utility::testing::colIndices;
+using ad_utility::testing::iriLocalVocabEntry;
 
 // Fixture that sets up a test index and a factory for producing mocks for the
 // `getResultFunction` needed by the `Service` operation.
 class ServiceTest : public ::testing::Test {
  protected:
+  // Disable the binary service export for these tests, as the test mocks
+  // expect a plain JSON accept header.
+  decltype(setRuntimeParameterForTest<
+           &RuntimeParameters::binaryServiceEnabled_>(
+      false)) disableBinaryService_ =
+      setRuntimeParameterForTest<&RuntimeParameters::binaryServiceEnabled_>(
+          false);
+
   // Query execution context (with small test index) and allocator for testing,
   // see `IndexTestHelpers.h`. Note that `getQec` returns a pointer to a static
   // `QueryExecutionContext`, so no need to ever delete `testQec`.
@@ -111,7 +138,7 @@ class ServiceTest : public ::testing::Test {
   static Service::SiblingInfo siblingInfoFromOp(std::shared_ptr<Operation> op) {
     return Service::SiblingInfo{op->getResult(),
                                 op->getExternallyVisibleVariableColumns(),
-                                op->getCacheKey()};
+                                std::string{op->getCacheKey()}};
   };
 };
 
@@ -142,9 +169,9 @@ TEST_F(ServiceTest, basicMethods) {
   ASSERT_EQ(serviceOp.getCostEstimate(), 1'000'000);
   using V = Variable;
   ASSERT_THAT(serviceOp.computeVariableToColumnMap(),
-              ::testing::UnorderedElementsAreArray(VariableToColumnMap{
-                  {V{"?x"}, makePossiblyUndefinedColumn(0)},
-                  {V{"?y"}, makePossiblyUndefinedColumn(1)}}));
+              ::testing::UnorderedElementsAreArray(makeVariableToColumnMap(
+                  {{V{"?x"}, makePossiblyUndefinedColumn(0)},
+                   {V{"?y"}, makePossiblyUndefinedColumn(1)}})));
   ASSERT_FALSE(serviceOp.knownEmptyResult());
   ASSERT_TRUE(serviceOp.getChildren().empty());
 }
@@ -181,14 +208,14 @@ TEST_F(ServiceTest, computeResult) {
         [&](const std::string& result,
             boost::beast::http::status status = boost::beast::http::status::ok,
             std::string contentType = "application/sparql-results+json",
-            bool silent = false,
+            bool silent = false, bool requestLaziness = false,
             ad_utility::source_location loc =
                 AD_CURRENT_SOURCE_LOC()) -> Result {
       Service s{
           testQec, silent ? parsedServiceClauseSilent : parsedServiceClause,
           getResultFunctionFactory(expectedUrl, expectedSparqlQuery, result,
                                    status, contentType, nullptr, loc)};
-      return s.computeResultOnlyForTesting();
+      return s.computeResultOnlyForTesting(requestLaziness);
     };
 
     // Compute the Result lazily for the given Service and check that the
@@ -210,9 +237,8 @@ TEST_F(ServiceTest, computeResult) {
           auto get = [this, &localVocabs](
                          std::string_view s) -> std::optional<LocalVocabIndex> {
             for (const LocalVocab& localVocab : localVocabs) {
-              auto index =
-                  localVocab.getIndexOrNullopt(LocalVocabEntry::fromIriref(
-                      s, testQec->getLocalVocabContext()));
+              auto index = localVocab.getIndexOrNullopt(
+                  iriLocalVocabEntry(s, testQec->getLocalVocabContext()));
               if (index.has_value()) {
                 return index;
               }
@@ -252,6 +278,15 @@ TEST_F(ServiceTest, computeResult) {
               runComputeResult(result, status, contentType, false),
               ::testing::HasSubstr(errorMsg));
           EXPECT_NO_THROW(runComputeResult(result, status, contentType, true));
+
+          // With `SILENT`, a lazily requested result is computed eagerly, so
+          // that the error is silenced, too, and yields the neutral element.
+          auto silentLazyResult =
+              runComputeResult(result, status, contentType, true, true);
+          ASSERT_TRUE(silentLazyResult.isFullyMaterialized());
+          EXPECT_EQ(silentLazyResult.idTableView(),
+                    makeIdTableFromVector(
+                        {{Id::makeUndefined(), Id::makeUndefined()}}));
 
           // In the syntax test mode, all services (so also the failing ones)
           // return the neutral result.
@@ -383,7 +418,7 @@ TEST_F(ServiceTest, computeResult) {
     const auto& localVocabContext = testQec->getLocalVocabContext();
     auto get = [&localVocab, &localVocabContext](std::string_view s) {
       return localVocab.getIndexOrNullopt(
-          LocalVocabEntry::fromIriref(s, localVocabContext));
+          iriLocalVocabEntry(s, localVocabContext));
     };
     std::optional<LocalVocabIndex> idxBla = get("<bla>");
     std::optional<LocalVocabIndex> idxBli = get("<bli>");
@@ -477,6 +512,28 @@ TEST_F(ServiceTest, computeResult) {
     AD_EXPECT_THROW_WITH_MESSAGE(
         checkLazyResult(service8b, {}),
         ::testing::HasSubstr("Parser failed with error"));
+
+    // Check 8c: A truncated result must lead to an error, and not silently to
+    // only the rows before the truncation. This is how QLever truncates its
+    // result when the computation fails while the result is being sent (for
+    // example, because of a timeout).
+    const std::string completeResult = genJsonResult(
+        {"x", "y"}, {{"bla", "bli"}, {"blu", "bla"}, {"bli", "blu"}});
+    const std::string truncatedResult = absl::StrCat(
+        completeResult.substr(0, completeResult.rfind("blu")),
+        "\n !!!!>># An error has occurred while exporting the query result. "
+        "The error message was:\nOperation timed out.");
+    Service service8c{testQec, parsedServiceClause,
+                      getResultFunctionFactory(expectedUrl, expectedSparqlQuery,
+                                               truncatedResult)};
+    AD_EXPECT_THROW_WITH_MESSAGE(
+        service8c.computeResultOnlyForTesting(),
+        ::testing::AllOf(::testing::HasSubstr("Parser failed with error"),
+                         ::testing::HasSubstr("ended before it was complete"),
+                         ::testing::HasSubstr("Operation timed out.'")));
+    AD_EXPECT_THROW_WITH_MESSAGE(
+        checkLazyResult(service8c, {{"bla", "bli"}, {"blu", "bla"}}),
+        ::testing::HasSubstr("ended before it was complete"));
   }
 }
 
@@ -527,6 +584,63 @@ TEST_F(ServiceTest, pushDownValuesPlacesValuesAtEnd) {
   EXPECT_EQ(
       Service::pushDownValues("{ BIND (1 AS ?x) }", "VALUES (?x) { (1) } "),
       "{\n BIND (1 AS ?x) \nVALUES (?x) { (1) } \n}");
+}
+
+// Test that columns of the sibling that contain `UNDEF` are not pushed down,
+// as their rows would match overlapping sets of remote rows (see #4010).
+TEST_F(ServiceTest, siblingValuesClauseSkipsColumnsWithUndef) {
+  auto iri = ad_utility::testing::iri;
+  using TC = TripleComponent;
+  auto valuesClause = [&](parsedQuery::SparqlValues siblingValues,
+                          bool markAllPossiblyUndefined = false) {
+    Service service{
+        testQec,
+        parsedQuery::Service{
+            {Variable{"?x"}, Variable{"?y"}},
+            TripleComponent::Iri::fromIriref("<http://localhorst/api>"),
+            "",
+            "{ ?x <p> ?y }",
+            false},
+        getResultFunctionFactory("http://localhorst:80/api", "", "")};
+    auto siblingInfo = siblingInfoFromOp(
+        std::make_shared<Values>(testQec, std::move(siblingValues)));
+    if (markAllPossiblyUndefined) {
+      for (auto& [var, info] : siblingInfo.variables_) {
+        info.mightContainUndef_ = ColumnIndexAndTypeInfo::PossiblyUndefined;
+      }
+    }
+    service.siblingInfo_.emplace(std::move(siblingInfo));
+    service.runtimeInfo().addDetail("optimized-with-sibling-result", "yes");
+    auto result = service.getSiblingValuesClause();
+    EXPECT_EQ(service.runtimeInfo().details_["optimized-with-sibling-result"],
+              result.has_value() ? "yes" : "no");
+    return result;
+  };
+
+  // Only `?y` contains `UNDEF`, so only `?x` is pushed down, and the rows that
+  // are then duplicates are removed.
+  EXPECT_EQ(valuesClause({{Variable{"?x"}, Variable{"?y"}},
+                          {{TC(iri("<x>")), TC::UNDEF()},
+                           {TC(iri("<x>")), TC(iri("<y>"))},
+                           {TC(iri("<x2>")), TC(iri("<y>"))}}}),
+            "VALUES (?x) { (<x>) (<x2>) } ");
+
+  // If every common column contains `UNDEF`, no `VALUES` clause is sent.
+  EXPECT_EQ(valuesClause({{Variable{"?x"}, Variable{"?z"}},
+                          {{TC::UNDEF(), TC(iri("<z>"))},
+                           {TC(iri("<x>")), TC(iri("<z>"))}}}),
+            std::nullopt);
+
+  // Without `UNDEF`, all common columns are pushed down.
+  EXPECT_EQ(valuesClause({{Variable{"?x"}, Variable{"?y"}},
+                          {{TC(iri("<x>")), TC(iri("<y>"))}}}),
+            "VALUES (?x ?y) { (<x> <y>) } ");
+
+  // A column that is only marked as possibly undefined is still pushed down.
+  EXPECT_EQ(valuesClause({{Variable{"?x"}, Variable{"?y"}},
+                          {{TC(iri("<x>")), TC(iri("<y>"))}}},
+                         true),
+            "VALUES (?x ?y) { (<x> <y>) } ");
 }
 
 // _____________________________________________________________________________
@@ -607,6 +721,7 @@ TEST_F(ServiceTest, getCacheKeyWithCaching) {
                 AllOf(StartsWith("SERVICE"), Not(HasSubstr("SILENT")),
                       HasSubstr("<http://localhorst/api>"),
                       HasSubstr("PREFIX doof: <http://doof.org>"),
+                      HasSubstr("SELECT ?x ?y"),
                       HasSubstr(parsedServiceClause.graphPatternAsString_)));
   }
   {
@@ -630,13 +745,55 @@ TEST_F(ServiceTest, getCacheKeyWithCaching) {
                 AllOf(StartsWith("SERVICE"), HasSubstr("SILENT"),
                       HasSubstr("<http://localhorst/api>"),
                       HasSubstr("PREFIX doof: <http://doof.org>"),
+                      HasSubstr("SELECT ?x ?y"),
                       HasSubstr(parsedServiceClause.graphPatternAsString_)));
+  }
+  {
+    SendRequestType getResultFunction = getResultFunctionFactory(
+        "http://localhorst:80/api",
+        "PREFIX doof: <http://doof.org> SELECT ?x ?y WHERE { }",
+        genJsonResult(
+            {"x", "y"},
+            {{"x", "y"}, {"bla", "bli"}, {"blu", "bla"}, {"bli", "blu"}}));
+
+    Service service1{
+        testQec,
+        {{Variable{"?x"}, Variable{"?y"}, Variable{"?z"}},
+         TripleComponent::Iri::fromIriref("<http://localhorst/api>"),
+         "PREFIX doof: <http://doof.org>",
+         "{ }",
+         false},
+        getResultFunction};
+
+    Service service2{
+        testQec,
+        {{Variable{"?x"}, Variable{"?y"}},
+         TripleComponent::Iri::fromIriref("<http://localhorst/api>"),
+         "PREFIX doof: <http://doof.org>",
+         "{ }",
+         false},
+        getResultFunction};
+
+    // Two `Service`s that differ only in their visible variables have
+    // different cache keys.
+    EXPECT_NE(service1.getCacheKey(), service2.getCacheKey());
+  }
+  {
+    parsedQuery::Service parsedServiceClause{
+        {},
+        TripleComponent::Iri::fromIriref("<http://localhorst/api>"),
+        "PREFIX doof: <http://doof.org>",
+        "{ }",
+        false};
+    Service service{
+        testQec, parsedServiceClause,
+        getResultFunctionFactory("http://localhorst:80/api", "", "{}")};
+    EXPECT_THAT(service.getCacheKey(), HasSubstr("SELECT * "));
   }
 }
 
 // Test that bindingToTripleComponent behaves as expected.
 TEST_F(ServiceTest, bindingToTripleComponent) {
-  ad_utility::HashMap<std::string, Id> blankNodeMap;
   parsedQuery::Service parsedServiceClause{
       {Variable{"?x"}, Variable{"?y"}},
       TripleComponent::Iri::fromIriref("<http://localhorst/api>"),
@@ -644,11 +801,12 @@ TEST_F(ServiceTest, bindingToTripleComponent) {
       "{ }",
       false};
   Service service{testQec, parsedServiceClause};
-  LocalVocab localVocab{};
+  BlankNodeAdder blankNodeAdder{testQec->getIndex().getBlankNodeManager(),
+                                testQec->getAllocator()};
 
-  auto bTTC = [&service, &blankNodeMap,
-               &localVocab](const nlohmann::json& binding) -> TripleComponent {
-    return service.bindingToTripleComponent(binding, blankNodeMap, &localVocab);
+  auto bTTC = [&service, &blankNodeAdder](
+                  const nlohmann::json& binding) -> TripleComponent {
+    return service.bindingToTripleComponent(binding, blankNodeAdder);
   };
 
   // Missing type or value.
@@ -665,8 +823,8 @@ TEST_F(ServiceTest, bindingToTripleComponent) {
       bTTC({{"type", "literal"}, {"value", "Hallo Welt"}, {"xml:lang", "de"}}),
       TripleComponent::Literal::literalWithoutQuotes("Hallo Welt", "@de"));
 
-  // See the comment in `src/engine/Service.cpp` regarding the support of the
-  // deprecated `typed-literal` type.
+  // See the comment in `src/engine/operation/Service.cpp` regarding the support
+  // of the deprecated `typed-literal` type.
   EXPECT_EQ(
       bTTC({{"type", "typed-literal"},
             {"value", "Hallo Welt"},
@@ -694,24 +852,24 @@ TEST_F(ServiceTest, bindingToTripleComponent) {
             TripleComponent::Iri::fromIrirefWithoutBrackets("http://doof.org"));
 
   // Blank Nodes.
-  EXPECT_EQ(blankNodeMap.size(), 0);
+  EXPECT_EQ(blankNodeAdder.map_.size(), 0);
 
   const EncodedIriManager encodedIriManager;
-  Id a = bTTC({{"type", "bnode"}, {"value", "A"}})
-             .toValueIdIfNotString(&encodedIriManager)
+  Id a = toValueIdIfNotString(bTTC({{"type", "bnode"}, {"value", "A"}}),
+                              &encodedIriManager)
              .value();
-  Id b = bTTC({{"type", "bnode"}, {"value", "B"}})
-             .toValueIdIfNotString(&encodedIriManager)
+  Id b = toValueIdIfNotString(bTTC({{"type", "bnode"}, {"value", "B"}}),
+                              &encodedIriManager)
              .value();
   EXPECT_EQ(a.getDatatype(), Datatype::BlankNodeIndex);
   EXPECT_EQ(b.getDatatype(), Datatype::BlankNodeIndex);
   EXPECT_NE(a, b);
 
-  EXPECT_EQ(blankNodeMap.size(), 2);
+  EXPECT_EQ(blankNodeAdder.map_.size(), 2);
 
   // This BlankNode exists already, known Id will be used.
-  Id a2 = bTTC({{"type", "bnode"}, {"value", "A"}})
-              .toValueIdIfNotString(&encodedIriManager)
+  Id a2 = toValueIdIfNotString(bTTC({{"type", "bnode"}, {"value", "A"}}),
+                               &encodedIriManager)
               .value();
   EXPECT_EQ(a, a2);
 
@@ -722,9 +880,123 @@ TEST_F(ServiceTest, bindingToTripleComponent) {
 }
 
 // ____________________________________________________________________________
+// Regression test: The labels of blank nodes are scoped to the complete result
+// set of a SERVICE, but the `LazyJsonParser` splits that result set into one
+// part per chunk of the response. The blank nodes used to be resolved per part,
+// such that the same label yielded different blank node `Id`s in different
+// parts of the same result.
+TEST_F(ServiceTest, blankNodesAcrossResponseChunks) {
+  // A mock for the `getResultFunction` that yields the response body in exactly
+  // the given `chunks`. In contrast to the `getResultFunctionFactory` of the
+  // fixture, which slices the body randomly, this gives us control over the
+  // parts that the `LazyJsonParser` produces.
+  auto getResultFunctionWithChunks =
+      [](std::vector<std::string> chunks) -> SendRequestType {
+    auto body = [](std::vector<std::string> chunks)
+        -> cppcoro::generator<ql::span<std::byte>> {
+      for (std::string& chunk : chunks) {
+        co_yield ql::as_writable_bytes(ql::span{chunk});
+      }
+    };
+    return [body, chunks = std::move(chunks)](
+               const ad_utility::httpUtils::Url&,
+               ad_utility::SharedCancellationHandle,
+               const boost::beast::http::verb&, std::string_view,
+               std::string_view, std::string_view, size_t) {
+      return HttpOrHttpsResponse{
+          .status_ = boost::beast::http::status::ok,
+          .contentType_ = "application/sparql-results+json",
+          .location_ = "",
+          .body_ = body(chunks)};
+    };
+  };
+
+  // The blank node `_:b` occurs in both chunks (as the 2nd and the 4th
+  // binding), the blank node `_:c` only in the second chunk.
+  const std::vector<std::string> chunks{
+      R"({"head":{"vars":["x"]},"results":{"bindings":[)"
+      R"({"x":{"type":"uri","value":"http://ex.org/1"}},)"
+      R"({"x":{"type":"bnode","value":"b"}},)",
+      R"({"x":{"type":"bnode","value":"c"}},)"
+      R"({"x":{"type":"bnode","value":"b"}}]}})"};
+
+  parsedQuery::Service parsedServiceClause{
+      {Variable{"?x"}},
+      TripleComponent::Iri::fromIriref("<http://localhorst/api>"),
+      "",
+      "{ ?x <p> <o> }",
+      false};
+
+  // Check the four `Id`s of the single column, which are the same for the lazy
+  // and the fully materialized result.
+  auto expectIdsAreConsistent = [](const std::vector<Id>& ids) {
+    ASSERT_THAT(ids, testing::SizeIs(4));
+    EXPECT_THAT(ids[0].getDatatype(), testing::Ne(Datatype::BlankNodeIndex));
+    for (size_t rowIdx : {1, 2, 3}) {
+      EXPECT_THAT(ids[rowIdx].getDatatype(),
+                  testing::Eq(Datatype::BlankNodeIndex))
+          << "row " << rowIdx;
+    }
+    // The same label in different chunks yields the same `Id`, different
+    // labels yield different `Id`s.
+    EXPECT_THAT(ids[3], testing::Eq(ids[1]));
+    EXPECT_THAT(ids[2], testing::Ne(ids[1]));
+  };
+
+  // The lazy result, where each part becomes its own block.
+  std::vector<Id> lazyIds;
+  {
+    Service service{testQec, parsedServiceClause,
+                    getResultFunctionWithChunks(chunks)};
+    auto result = service.computeResultOnlyForTesting(true);
+    size_t numBlocks = 0;
+    for (auto& pair : result.idTables()) {
+      ++numBlocks;
+      for (size_t rowIdx = 0; rowIdx < pair.idTable_.numRows(); ++rowIdx) {
+        Id id = pair.idTable_(rowIdx, 0);
+        lazyIds.push_back(id);
+        // The `LocalVocab` of a block has to keep all the blank nodes of that
+        // block alive, also those that were created for a previous block.
+        if (id.getDatatype() == Datatype::BlankNodeIndex) {
+          EXPECT_THAT(pair.localVocab_.isBlankNodeIndexContained(
+                          id.getBlankNodeIndex()),
+                      testing::IsTrue());
+        }
+      }
+    }
+    // One block per chunk, otherwise this test wouldn't test anything.
+    EXPECT_THAT(numBlocks, testing::Eq(2));
+  }
+  expectIdsAreConsistent(lazyIds);
+
+  // The fully materialized result, where all the parts end up in a single
+  // `IdTable`.
+  {
+    Service service{testQec, parsedServiceClause,
+                    getResultFunctionWithChunks(chunks)};
+    auto result = service.computeResultOnlyForTesting();
+    const auto& idTable = result.idTableView();
+    std::vector<Id> ids;
+    for (size_t rowIdx = 0; rowIdx < idTable.numRows(); ++rowIdx) {
+      ids.push_back(idTable(rowIdx, 0));
+      if (ids.back().getDatatype() == Datatype::BlankNodeIndex) {
+        EXPECT_THAT(result.localVocab().isBlankNodeIndexContained(
+                        ids.back().getBlankNodeIndex()),
+                    testing::IsTrue());
+      }
+    }
+    expectIdsAreConsistent(ids);
+
+    // Blank nodes with the same label, but from a different SERVICE operation
+    // are distinct.
+    EXPECT_THAT(ids[1], testing::Ne(lazyIds[1]));
+  }
+}
+
+// ____________________________________________________________________________
 TEST_F(ServiceTest, idToValueForValuesClause) {
   auto idToVc = Service::idToValueForValuesClause;
-  LocalVocab localVocab{};
+  LocalVocab localVocab = makeLocalVocab();
   auto index = ad_utility::testing::makeIndexWithTestSettings();
 
   // blanknode -> nullopt
@@ -739,10 +1011,20 @@ TEST_F(ServiceTest, idToValueForValuesClause) {
   EXPECT_EQ(idToVc(index, Id::makeFromDouble(3.14), localVocab), "3.14");
   EXPECT_EQ(idToVc(index, Id::makeFromBool(true), localVocab), "true");
 
+  // Non-finite doubles have no bare SPARQL syntax -> typed literal.
+  auto xsdDouble = absl::StrCat("\"^^<", XSD_DOUBLE_TYPE, ">");
+  EXPECT_EQ(idToVc(index, Id::makeFromDouble(INFINITY), localVocab),
+            absl::StrCat("\"INF", xsdDouble));
+  EXPECT_EQ(idToVc(index, Id::makeFromDouble(-INFINITY), localVocab),
+            absl::StrCat("\"-INF", xsdDouble));
+  EXPECT_EQ(idToVc(index, Id::makeFromDouble(NAN), localVocab),
+            absl::StrCat("\"NaN", xsdDouble));
+
   // Escape Quotes within literals.
-  auto str = LocalVocabEntry::literalWithoutQuotes("a\"b\"c", index);
-  EXPECT_EQ(idToVc(index, Id::makeFromLocalVocabIndex(&str), localVocab),
-            "\"a\\\"b\\\"c\"");
+  auto getLocalVocabId = ad_utility::testing::makeGetLocalVocabId();
+  auto str = LocalVocabEntry::literalWithoutQuotes(
+      "a\"b\"c", index.getLocalVocabContext());
+  EXPECT_EQ(idToVc(index, getLocalVocabId(str), localVocab), "\"a\\\"b\\\"c\"");
 
   // value with xsd-type
   EXPECT_EQ(
@@ -799,7 +1081,7 @@ TEST_F(ServiceTest, precomputeSiblingResultDoesNotWorkWithLimit) {
             genJsonResult({"x", "y"}, {{"a", "b"}}),
             boost::beast::http::status::ok, "application/sparql-results+json"));
 
-    service->applyLimitOffset(limitOffset);
+    service->applyLimitOffset(limitOffset, false);
 
     auto sibling =
         std::make_shared<AlwaysFailOperation>(testQec, Variable{"?x"});
@@ -850,7 +1132,8 @@ TEST_F(ServiceTest, precomputeSiblingResult) {
                             ad_utility::makeUnlimitedAllocator<IdTable>()};
                 for (size_t i = 0; i < clone.size(); ++i) {
                   idt.push_back(clone[i]);
-                  Result::IdTableVocabPair pair{std::move(idt), LocalVocab{}};
+                  Result::IdTableVocabPair pair{std::move(idt),
+                                                makeLocalVocab()};
                   co_yield pair;
                   idt.clear();
                 }
@@ -867,7 +1150,7 @@ TEST_F(ServiceTest, precomputeSiblingResult) {
                                           {TC(iri("<z>")), TC(iri("<a>"))}}});
   auto sibling = std::make_shared<Sort>(
       testQec, std::make_shared<QueryExecutionTree>(testQec, siblingOperation),
-      std::vector<ColumnIndex>{});
+      colIndices({}));
 
   // Reset the computed results, to reuse the mock-operations.
   auto reset = [&]() {
@@ -913,19 +1196,19 @@ TEST_F(ServiceTest, precomputeSiblingResult) {
   reset();
 
   // Compute (large) sibling -> sibling result is computed
-  const auto maxValueRowsDefault =
-      getRuntimeParameter<&RuntimeParameters::serviceMaxValueRows_>();
-  setRuntimeParameter<&RuntimeParameters::serviceMaxValueRows_>(0);
-  Service::precomputeSiblingResult(sibling, service, true, false);
-  ASSERT_TRUE(
-      siblingOperation->precomputedResultBecauseSiblingOfService().has_value());
-  EXPECT_TRUE(siblingOperation->precomputedResultBecauseSiblingOfService()
-                  .value()
-                  ->isFullyMaterialized());
-  EXPECT_FALSE(service->siblingInfo_.has_value());
-  EXPECT_FALSE(service->precomputedResultBecauseSiblingOfService().has_value());
-  setRuntimeParameter<&RuntimeParameters::serviceMaxValueRows_>(
-      maxValueRowsDefault);
+  {
+    auto cleanup =
+        setRuntimeParameterForTest<&RuntimeParameters::serviceMaxValueRows_>(0);
+    Service::precomputeSiblingResult(sibling, service, true, false);
+    ASSERT_TRUE(siblingOperation->precomputedResultBecauseSiblingOfService()
+                    .has_value());
+    EXPECT_TRUE(siblingOperation->precomputedResultBecauseSiblingOfService()
+                    .value()
+                    ->isFullyMaterialized());
+    EXPECT_FALSE(service->siblingInfo_.has_value());
+    EXPECT_FALSE(
+        service->precomputedResultBecauseSiblingOfService().has_value());
+  }
   reset();
 
   // Lazy compute (small) sibling -> sibling result is fully materialized and
@@ -942,23 +1225,144 @@ TEST_F(ServiceTest, precomputeSiblingResult) {
 
   // Lazy compute (large) sibling -> partially materialized result is passed
   // back to sibling
-  setRuntimeParameter<&RuntimeParameters::serviceMaxValueRows_>(0);
-  Service::precomputeSiblingResult(service, sibling, false, true);
-  ASSERT_TRUE(
-      siblingOperation->precomputedResultBecauseSiblingOfService().has_value());
-  EXPECT_FALSE(siblingOperation->precomputedResultBecauseSiblingOfService()
-                   .value()
-                   ->isFullyMaterialized());
-  EXPECT_FALSE(service->siblingInfo_.has_value());
-  EXPECT_FALSE(service->precomputedResultBecauseSiblingOfService().has_value());
-  setRuntimeParameter<&RuntimeParameters::serviceMaxValueRows_>(
-      maxValueRowsDefault);
+  {
+    auto cleanup =
+        setRuntimeParameterForTest<&RuntimeParameters::serviceMaxValueRows_>(0);
+    Service::precomputeSiblingResult(service, sibling, false, true);
+    ASSERT_TRUE(siblingOperation->precomputedResultBecauseSiblingOfService()
+                    .has_value());
+    EXPECT_FALSE(siblingOperation->precomputedResultBecauseSiblingOfService()
+                     .value()
+                     ->isFullyMaterialized());
+    EXPECT_FALSE(service->siblingInfo_.has_value());
+    EXPECT_FALSE(
+        service->precomputedResultBecauseSiblingOfService().has_value());
+  }
 
   // consume the sibling result-generator
   for ([[maybe_unused]] auto& _ :
        siblingOperation->precomputedResultBecauseSiblingOfService()
            .value()
            ->idTables()) {
+  }
+}
+
+// ____________________________________________________________________________
+// The query planner puts a `StripColumns` (and a `Sort`) on top of a `Service`
+// when not all of its variables are needed further up, e.g. for a `GROUP BY`.
+// The sibling optimization must look through these operations (see #2967).
+TEST_F(ServiceTest, precomputeSiblingResultWithStripColumns) {
+  auto makeService = [&]() {
+    return std::make_shared<Service>(
+        testQec,
+        parsedQuery::Service{
+            {Variable{"?x"}, Variable{"?y"}},
+            TripleComponent::Iri::fromIriref("<http://localhorst/api>"),
+            "PREFIX doof: <http://doof.org>",
+            "{ }",
+            true},
+        getResultFunctionFactory(
+            "http://localhorst:80/api",
+            "PREFIX doof: <http://doof.org> SELECT ?x ?y { }",
+            genJsonResult({"x", "y"}, {{"a", "b"}}),
+            boost::beast::http::status::ok, "application/sparql-results+json"));
+  };
+  auto iri = ad_utility::testing::iri;
+  using TC = TripleComponent;
+  auto makeValues = [&]() {
+    return std::make_shared<Values>(
+        testQec, parsedQuery::SparqlValues{{Variable{"?x"}, Variable{"?y"}},
+                                           {{TC(iri("<x>")), TC(iri("<y>"))}}});
+  };
+  // Wrap `op` into a `StripColumns` that only keeps `?x`, and that into a
+  // `Sort`, which is the shape the query planner produces.
+  auto makeTree = [&](std::shared_ptr<Operation> op) {
+    return std::make_shared<QueryExecutionTree>(testQec, std::move(op));
+  };
+  auto wrap = [&](std::shared_ptr<Operation> op,
+                  std::optional<LimitOffsetClause> limitForStripColumns =
+                      std::nullopt) -> std::shared_ptr<Operation> {
+    auto strip = std::make_shared<StripColumns>(
+        testQec, makeTree(std::move(op)), std::set<Variable>{Variable{"?x"}});
+    if (limitForStripColumns.has_value()) {
+      strip->applyLimitOffset(limitForStripColumns.value(), false);
+    }
+    return std::make_shared<Sort>(testQec, makeTree(std::move(strip)),
+                                  colIndices({0}));
+  };
+  // The `VALUES` clause that is expected when only `?x` is pushed down.
+  const std::string valuesClauseX = "VALUES (?x) { (<x>) } ";
+
+  // `Sort(StripColumns(Service))` on the right: the `Service` is found, the
+  // sibling result is precomputed, and only `?x`, which is visible above the
+  // `StripColumns`, is used for the `VALUES` clause (`?y` is hidden, so the
+  // sibling's `?y` is a different variable).
+  {
+    auto service = makeService();
+    auto sibling = makeValues();
+    Service::precomputeSiblingResult(sibling, wrap(service), true, false);
+    ASSERT_TRUE(service->siblingInfo_.has_value());
+    EXPECT_EQ(service->getSiblingValuesClause(), valuesClauseX);
+    EXPECT_TRUE(
+        sibling->precomputedResultBecauseSiblingOfService().has_value());
+  }
+
+  // Same, but the sibling is wrapped (`?y` hidden on the sibling's side), once
+  // with the `Service` on the left and once on the right.
+  {
+    auto service = makeService();
+    auto sibling = makeValues();
+    Service::precomputeSiblingResult(service, wrap(sibling), false, false);
+    ASSERT_TRUE(service->siblingInfo_.has_value());
+    EXPECT_EQ(service->getSiblingValuesClause(), valuesClauseX);
+    EXPECT_TRUE(
+        sibling->precomputedResultBecauseSiblingOfService().has_value());
+  }
+  {
+    auto service = makeService();
+    auto sibling = makeValues();
+    Service::precomputeSiblingResult(wrap(sibling), service, true, false);
+    ASSERT_TRUE(service->siblingInfo_.has_value());
+    EXPECT_EQ(service->getSiblingValuesClause(), valuesClauseX);
+    EXPECT_TRUE(
+        sibling->precomputedResultBecauseSiblingOfService().has_value());
+  }
+
+  // A `LIMIT` on a skipped operation disables the optimization, on either
+  // side.
+  {
+    auto service = makeService();
+    auto sibling = makeValues();
+    Service::precomputeSiblingResult(
+        sibling, wrap(service, LimitOffsetClause{1}), true, false);
+    EXPECT_FALSE(service->siblingInfo_.has_value());
+    EXPECT_FALSE(
+        sibling->precomputedResultBecauseSiblingOfService().has_value());
+  }
+  {
+    auto service = makeService();
+    auto sibling = makeValues();
+    Service::precomputeSiblingResult(wrap(service, LimitOffsetClause{1}),
+                                     sibling, false, false);
+    EXPECT_FALSE(service->siblingInfo_.has_value());
+    EXPECT_FALSE(
+        sibling->precomputedResultBecauseSiblingOfService().has_value());
+  }
+
+  // Also for nested `Sort`s (as for a subquery with `ORDER BY ... LIMIT`),
+  // where the `LIMIT` sits on the inner `Sort`.
+  {
+    auto service = makeService();
+    auto sibling = makeValues();
+    auto innerSort =
+        std::make_shared<Sort>(testQec, makeTree(service), colIndices({0}));
+    innerSort->applyLimitOffset(LimitOffsetClause{1}, false);
+    auto outerSort =
+        std::make_shared<Sort>(testQec, makeTree(innerSort), colIndices({0}));
+    Service::precomputeSiblingResult(sibling, outerSort, true, false);
+    EXPECT_FALSE(service->siblingInfo_.has_value());
+    EXPECT_FALSE(
+        sibling->precomputedResultBecauseSiblingOfService().has_value());
   }
 }
 
@@ -1102,5 +1506,331 @@ TEST_F(ServiceTest, redirectsIntegration) {
                         result, "application/sparql-results+json",
                         boost::beast::http::status::ok, matchers)};
     EXPECT_NO_THROW(service.computeResultOnlyForTesting());
+  }
+}
+
+// Test that a `Service` requests QLever's binary format if the runtime
+// parameter `binary-service-enabled` is set, and that it correctly reads a
+// result in that format.
+TEST_F(ServiceTest, binaryFormat) {
+  auto enableBinaryService =
+      setRuntimeParameterForTest<&RuntimeParameters::binaryServiceEnabled_>(
+          true);
+  const auto& binaryMediaType =
+      ad_utility::toString(ad_utility::MediaType::binaryQleverExport);
+
+  // The result of the remote endpoint, which has the columns in a different
+  // order than the `Service`.
+  auto remoteResult = [this]() {
+    QueryExecutionTree qet{
+        testQec,
+        std::make_shared<ValuesForTesting>(
+            testQec, makeIdTableFromVector({{1, 2}, {3, 4}}, &Id::makeFromInt),
+            std::vector<std::optional<Variable>>{Variable{"?y"},
+                                                 Variable{"?x"}})};
+    auto allocator = ad_utility::testing::makeAllocator();
+    parsedQuery::SelectClause selectClause{allocator};
+    selectClause.setSelected(
+        qlm::vector<Variable>{{Variable{"?y"}, Variable{"?x"}}, allocator});
+    std::string bytes;
+    for (std::string_view chunk : qlever::binary_export::exportAsQLeverBinary(
+             qet, selectClause, {},
+             std::make_shared<ad_utility::CancellationHandle<>>())) {
+      bytes.append(chunk);
+    }
+    return bytes;
+  }();
+
+  parsedQuery::Service parsedServiceClause{
+      {Variable{"?x"}, Variable{"?y"}},
+      TripleComponent::Iri::fromIriref("<http://localhorst/api>"),
+      "",
+      "{ }",
+      false};
+  httpClientTestHelpers::RequestMatchers matchers{
+      .accept_ = testing::Eq(absl::StrCat(
+          binaryMediaType, ",application/sparql-results+json;q=0.9"))};
+  Service service{testQec, parsedServiceClause,
+                  httpClientTestHelpers::getResultFunctionFactory(
+                      remoteResult, binaryMediaType,
+                      boost::beast::http::status::ok, matchers)};
+  auto result = service.computeResultOnlyForTesting();
+  EXPECT_EQ(result.idTableView(),
+            makeIdTableFromVector({{2, 1}, {4, 3}}, &Id::makeFromInt));
+
+  // A different media type is not accepted.
+  Service serviceWithWrongType{
+      testQec, parsedServiceClause,
+      httpClientTestHelpers::getResultFunctionFactory(
+          remoteResult, absl::StrCat(binaryMediaType, "x"),
+          boost::beast::http::status::ok, matchers)};
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      serviceWithWrongType.computeResultOnlyForTesting(),
+      ::testing::HasSubstr("QLever requires the endpoint of a SERVICE"));
+}
+
+// Test that the unconsumed lazy result of a `Service` sibling, which is
+// destroyed together with the sibling, does not call back into the already
+// destroyed sibling (this used to crash).
+TEST_F(ServiceTest, unconsumedLazySiblingResultDoesNotCrash) {
+  // A `Service` whose request fails, joined with a sibling whose lazy result is
+  // precomputed, exceeds `serviceMaxValueRows_` and is therefore handed back to
+  // the sibling, where the `Join` never consumes it.
+  auto cleanup =
+      setRuntimeParameterForTest<&RuntimeParameters::serviceMaxValueRows_>(0);
+  auto service = std::make_shared<Service>(
+      testQec,
+      parsedQuery::Service{
+          {Variable{"?x"}, Variable{"?y"}},
+          TripleComponent::Iri::fromIriref("<http://localhorst/api>"),
+          "PREFIX doof: <http://doof.org>",
+          "{ }",
+          false},
+      getResultFunctionFactory(
+          "http://localhorst:80/api",
+          "PREFIX doof: <http://doof.org> SELECT ?x ?y { }", "service failed",
+          boost::beast::http::status::internal_server_error, "text/plain"));
+  auto sibling = std::make_shared<ValuesForTesting>(
+      testQec, makeIdTableFromVector({{1, 2}, {3, 4}}),
+      std::vector<std::optional<Variable>>{Variable{"?x"}, Variable{"?z"}});
+  auto join = std::make_shared<Join>(
+      testQec, std::make_shared<QueryExecutionTree>(testQec, service),
+      std::make_shared<QueryExecutionTree>(testQec, sibling), 0, 0, true,
+      false);
+
+  // The `Service` is the left child, so it is computed (and fails) before the
+  // sibling's precomputed result is consumed.
+  EXPECT_ANY_THROW(join->computeResult(true));
+
+  // Destroying the sibling destroys its unconsumed lazy result, whose cleanup
+  // callback must not touch the operation anymore.
+  join.reset();
+  sibling.reset();
+}
+
+// Test that `OptionalJoin` and `Minus` with two join columns work next to a
+// `Service` whose sibling result is not pushed down. They request fully
+// materialized inputs, even if their own result is requested lazily (see
+// #4025).
+TEST_F(ServiceTest, precomputeSiblingResultForMultiColumnOptionalAndMinus) {
+  // The sibling result is too large to be pushed down, so it is handed back to
+  // the sibling.
+  auto cleanup =
+      setRuntimeParameterForTest<&RuntimeParameters::serviceMaxValueRows_>(0);
+  auto makeTree = [&](std::shared_ptr<Operation> op) {
+    return std::make_shared<QueryExecutionTree>(testQec, std::move(op));
+  };
+  auto makeService = [&]() {
+    return makeTree(std::make_shared<Service>(
+        testQec,
+        parsedQuery::Service{
+            {Variable{"?x"}, Variable{"?y"}},
+            TripleComponent::Iri::fromIriref("<http://localhorst/api>"),
+            "PREFIX doof: <http://doof.org>",
+            "{ }",
+            false},
+        getResultFunctionFactory(
+            "http://localhorst:80/api",
+            "PREFIX doof: <http://doof.org> SELECT ?x ?y { }",
+            genJsonResult({"x", "y"}, {{"a", "b"}}),
+            boost::beast::http::status::ok,
+            "application/sparql-results+json")));
+  };
+  auto makeSibling = [&]() {
+    return makeTree(std::make_shared<ValuesForTesting>(
+        testQec, makeIdTableFromVector({{1, 2}, {3, 4}}),
+        std::vector<std::optional<Variable>>{Variable{"?x"}, Variable{"?y"}},
+        false, std::vector<ColumnIndex>{0, 1}));
+  };
+  auto expected = makeIdTableFromVector({{1, 2}, {3, 4}});
+
+  OptionalJoin optionalJoin{testQec, makeSibling(), makeService()};
+  auto optionalResult = optionalJoin.computeResultOnlyForTesting(true);
+  ASSERT_TRUE(optionalResult.isFullyMaterialized());
+  EXPECT_EQ(optionalResult.idTableView(), expected);
+
+  Minus minus{testQec, makeSibling(), makeService()};
+  auto minusResult = minus.computeResultOnlyForTesting(true);
+  ASSERT_TRUE(minusResult.isFullyMaterialized());
+  EXPECT_EQ(minusResult.idTableView(), expected);
+}
+
+// Test that a lazy precomputed sibling result is materialized when the caller
+// requests a fully materialized result, and passed on as is when the caller
+// requests a lazy result. Without the former, e.g. a `Sort` that is skipped by
+// `precomputeSiblingResult` and requests a materialized input breaks (#2375).
+TEST_F(ServiceTest, lazyPrecomputedSiblingResultIsMaterializedOnRequest) {
+  auto cleanup =
+      setRuntimeParameterForTest<&RuntimeParameters::serviceMaxValueRows_>(0);
+  auto service = std::make_shared<Service>(
+      testQec,
+      parsedQuery::Service{
+          {Variable{"?x"}, Variable{"?y"}},
+          TripleComponent::Iri::fromIriref("<http://localhorst/api>"),
+          "PREFIX doof: <http://doof.org>",
+          "{ }",
+          false},
+      getResultFunctionFactory(
+          "http://localhorst:80/api",
+          "PREFIX doof: <http://doof.org> SELECT ?x ?y { }",
+          genJsonResult({"x", "y"}, {{"a", "b"}}),
+          boost::beast::http::status::ok, "application/sparql-results+json"));
+  auto makeSibling = [&]() {
+    std::vector<IdTable> chunks;
+    chunks.push_back(makeIdTableFromVector({{1, 2}}));
+    chunks.push_back(makeIdTableFromVector({{3, 4}}));
+    return std::make_shared<ValuesForTesting>(
+        testQec, std::move(chunks),
+        std::vector<std::optional<Variable>>{Variable{"?x"}, Variable{"?y"}},
+        false, std::vector<ColumnIndex>{0, 1});
+  };
+
+  // Requested fully materialized: the chunks are concatenated.
+  auto sibling = makeSibling();
+  Service::precomputeSiblingResult(sibling, service, true, true);
+  ASSERT_TRUE(sibling->precomputedResultBecauseSiblingOfService().has_value());
+  ASSERT_FALSE(sibling->precomputedResultBecauseSiblingOfService()
+                   .value()
+                   ->isFullyMaterialized());
+  auto result = sibling->getResult();
+  ASSERT_TRUE(result->isFullyMaterialized());
+  EXPECT_EQ(result->idTableView(), makeIdTableFromVector({{1, 2}, {3, 4}}));
+  EXPECT_THAT(result->sortedBy(), ::testing::ElementsAre(0, 1));
+  EXPECT_FALSE(sibling->precomputedResultBecauseSiblingOfService().has_value());
+  EXPECT_EQ(
+      sibling->runtimeInfo().details_["lazy-result-materialized-for-parent"],
+      true);
+
+  // Requested lazily: the lazy result is passed on as is. The consumed lazy
+  // result above was cached, so clear the cache.
+  testQec->clearCacheUnpinnedOnly();
+  sibling = makeSibling();
+  Service::precomputeSiblingResult(sibling, service, true, true);
+  result = sibling->getResult(false, ComputationMode::LAZY_IF_SUPPORTED);
+  ASSERT_FALSE(result->isFullyMaterialized());
+  EXPECT_FALSE(sibling->runtimeInfo().details_.contains(
+      "lazy-result-materialized-for-parent"));
+  std::vector<IdTable> chunks;
+  for (auto& pair : result->idTables()) {
+    chunks.push_back(pair.idTable_.clone());
+  }
+  EXPECT_THAT(chunks,
+              ::testing::ElementsAre(matchesIdTableFromVector({{1, 2}}),
+                                     matchesIdTableFromVector({{3, 4}})));
+}
+
+// Test that an error during the conversion of a lazy precomputed sibling
+// result (here because of the memory limit) is propagated, and that the
+// incomplete result is neither cached nor kept for later.
+TEST_F(ServiceTest, failedMaterializationOfLazyPrecomputedSiblingResult) {
+  auto cleanup =
+      setRuntimeParameterForTest<&RuntimeParameters::serviceMaxValueRows_>(0);
+  // Each chunk is 1.6 MB, so the concatenation of both exceeds the 2 MB limit.
+  // The chunks are allocated without a limit, so only the conversion fails.
+  auto index = std::make_shared<Index>(ad_utility::testing::makeTestIndex(
+      ad_utility::testing::TestIndexConfig{}));
+  QueryResultCache cache;
+  NamedResultCache namedCache;
+  QueryExecutionContext qec{
+      index,
+      &cache,
+      ad_utility::testing::makeAllocator(ad_utility::MemorySize::megabytes(2)),
+      &namedCache,
+      std::make_shared<MaterializedViewsManager>(),
+      ad_utility::testing::singleThreadExecutor()};
+
+  auto service = std::make_shared<Service>(
+      &qec,
+      parsedQuery::Service{
+          {Variable{"?x"}, Variable{"?y"}},
+          TripleComponent::Iri::fromIriref("<http://localhorst/api>"),
+          "PREFIX doof: <http://doof.org>",
+          "{ }",
+          false},
+      getResultFunctionFactory(
+          "http://localhorst:80/api",
+          "PREFIX doof: <http://doof.org> SELECT ?x ?y { }",
+          genJsonResult({"x", "y"}, {{"a", "b"}}),
+          boost::beast::http::status::ok, "application/sparql-results+json"));
+  std::vector<IdTable> chunks;
+  for (size_t i = 0; i < 2; ++i) {
+    IdTable chunk{2, ad_utility::makeUnlimitedAllocator<Id>()};
+    chunk.resize(100'000);
+    ql::ranges::fill(chunk.getColumn(0), Id::makeFromInt(1));
+    ql::ranges::fill(chunk.getColumn(1), Id::makeFromInt(2));
+    chunks.push_back(std::move(chunk));
+  }
+  auto sibling = std::make_shared<ValuesForTesting>(
+      &qec, std::move(chunks),
+      std::vector<std::optional<Variable>>{Variable{"?x"}, Variable{"?y"}});
+
+  Service::precomputeSiblingResult(sibling, service, true, true);
+  ASSERT_TRUE(sibling->precomputedResultBecauseSiblingOfService().has_value());
+  EXPECT_THROW(sibling->getResult(),
+               ad_utility::detail::AllocationExceedsLimitException);
+  EXPECT_FALSE(sibling->precomputedResultBecauseSiblingOfService().has_value());
+  EXPECT_EQ(
+      sibling->runtimeInfo().details_["lazy-result-materialized-for-parent"],
+      true);
+  EXPECT_EQ(sibling->getResult(false, ComputationMode::ONLY_IF_CACHED),
+            nullptr);
+}
+
+// Test that `makeTreeWithStrippedColumns` returns a `Service` with only the
+// requested variables, which requests only these from the remote endpoint, and
+// `std::nullopt` if nothing is to be stripped.
+TEST_F(ServiceTest, makeTreeWithStrippedColumns) {
+  using ::column_stripping_test_helpers::hasVariables;
+  using ::column_stripping_test_helpers::isStrippedColumns;
+  using V = Variable;
+
+  // A `SERVICE` with the visible variables `?x`, `?y` and `?z`.
+  parsedQuery::Service parsedServiceClause{
+      {V{"?x"}, V{"?y"}, V{"?z"}},
+      TripleComponent::Iri::fromIriref("<http://localhorst/api>"),
+      "PREFIX doof: <http://doof.org>",
+      "{ }",
+      false};
+  auto strip = [&](const std::set<V>& requestedVariables) {
+    Service service{testQec, parsedServiceClause};
+    return service.makeTreeWithStrippedColumns(requestedVariables);
+  };
+
+  // Only `?x` and `?z` requested: `?y` is stripped.
+  {
+    auto tree = strip({V{"?x"}, V{"?z"}});
+    ASSERT_TRUE(tree.has_value());
+    EXPECT_THAT(tree->get(), hasVariables({V{"?x"}, V{"?z"}}));
+  }
+
+  // A requested variable that the `Service` does not have is ignored.
+  {
+    auto tree = strip({V{"?x"}, V{"?z"}, V{"?notIncluded"}});
+    ASSERT_TRUE(tree.has_value());
+    EXPECT_THAT(tree->get(), hasVariables({V{"?x"}, V{"?z"}}));
+  }
+
+  // All variables requested: nothing is stripped.
+  EXPECT_EQ(strip({V{"?x"}, V{"?y"}, V{"?z"}}), std::nullopt);
+  EXPECT_EQ(strip({V{"?x"}, V{"?y"}, V{"?z"}, V{"?notIncluded"}}),
+            std::nullopt);
+
+  // None of the variables requested: the `Service` is kept, since a `SELECT`
+  // without variables cannot be sent to the remote endpoint.
+  EXPECT_EQ(strip({}), std::nullopt);
+  EXPECT_EQ(strip({V{"?notIncluded"}}), std::nullopt);
+
+  // The stripped `Service` requests only the remaining variables from the
+  // remote endpoint.
+  {
+    Service service{testQec, parsedServiceClause,
+                    getResultFunctionFactory(
+                        "http://localhorst:80/api",
+                        "PREFIX doof: <http://doof.org> SELECT ?y { }",
+                        genJsonResult({"y"}, {{"bla"}, {"bli"}, {"blu"}}))};
+    auto tree = service.makeTreeWithStrippedColumns({V{"?y"}});
+    ASSERT_TRUE(tree.has_value());
+    EXPECT_THAT(tree->get(),
+                isStrippedColumns<Service>({V{"?y"}}, ::testing::SizeIs(3)));
   }
 }

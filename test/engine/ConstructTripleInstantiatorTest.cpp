@@ -7,12 +7,17 @@
 // You may not use this file except in compliance with the Apache 2.0 License,
 // which can be found in the `LICENSE` file at the root of the QLever project.
 
+#include <absl/strings/str_cat.h>
 #include <gtest/gtest.h>
 
+#include "../util/AllocatorTestHelpers.h"
 #include "../util/GTestHelpers.h"
+#include "../util/LocalVocabTestHelpers.h"
 #include "engine/ConstructTripleInstantiator.h"
 #include "engine/ConstructTypes.h"
 #include "global/Constants.h"
+
+using ad_utility::testing::makeLocalVocab;
 
 namespace {
 using namespace qlever::constructExport;
@@ -175,7 +180,8 @@ TEST(InstantiateBatch, EmptyTemplate) {
   // verify that, if the construct triple template is empty, then the result
   // of instantiating all terms of the construct triple template leads to an
   // empty result.
-  PreprocessedConstructTemplate tmpl = {};
+  PreprocessedConstructTemplate tmpl{.localVocabForConstants_ =
+                                         makeLocalVocab()};
   auto batchResult = BatchEvaluationResult{{}, 3};
 
   auto result = instantiateBatch(tmpl, batchResult, dummyOffsetForRowIdxTotal);
@@ -188,7 +194,8 @@ TEST(InstantiateBatch, EmptyBatch) {
   auto s = makeTerm("<http://s>");
   auto p = makeTerm("<http://p>");
   auto o = makeTerm("<http://o>");
-  PreprocessedConstructTemplate tmpl;
+  PreprocessedConstructTemplate tmpl{.localVocabForConstants_ =
+                                         makeLocalVocab()};
   tmpl.preprocessedTriples_ = {
       {PrecomputedConstant{s}, PrecomputedConstant{p}, PrecomputedConstant{o}}};
   auto batchResult = BatchEvaluationResult{{}, 0};
@@ -203,7 +210,8 @@ TEST(InstantiateBatch, ConstantTripleReplicatedAcrossRows) {
   auto s = makeTerm("<http://s>");
   auto p = makeTerm("<http://p>");
   auto o = makeTerm("<http://o>");
-  PreprocessedConstructTemplate tmpl;
+  PreprocessedConstructTemplate tmpl{.localVocabForConstants_ =
+                                         makeLocalVocab()};
   tmpl.preprocessedTriples_ = {
       {PrecomputedConstant{s}, PrecomputedConstant{p}, PrecomputedConstant{o}}};
   auto batchResult = BatchEvaluationResult{{}, 3};
@@ -235,7 +243,8 @@ TEST(InstantiateBatch, UnboundVariableDropsTriple) {
   auto batchResult = BatchEvaluationResult{{{variableColumnIndex, vals}}, 3};
   auto p = makeTerm("<http://p>");
   auto o = makeTerm("<http://o>");
-  PreprocessedConstructTemplate tmpl;
+  PreprocessedConstructTemplate tmpl{.localVocabForConstants_ =
+                                         makeLocalVocab()};
   tmpl.preprocessedTriples_ = {{PrecomputedVariable{variableColumnIndex},
                                 PrecomputedConstant{p},
                                 PrecomputedConstant{o}}};
@@ -253,11 +262,61 @@ TEST(InstantiateBatch, UnboundVariableDropsTriple) {
   EXPECT_EQ(result[0].object_.get(), result[1].object_.get());
 }
 
+// Test that a triple with a literal (stored in the vocabulary or encoded in the
+// `Id`) as subject or predicate, or with a blank node as predicate, is dropped
+// (SPARQL 1.1 Query §16.2). Literals and blank nodes as object, blank nodes as
+// subject, and IRIs in all positions are kept.
+TEST(InstantiateBatch, InvalidSubjectOrPredicateDropsTriple) {
+  // One column with a literal from the vocabulary, a literal encoded in the
+  // `Id`, an IRI, and a blank node.
+  const ColumnIndex col = 0;
+  EvaluatedVariableValues vals = {makeTerm("\"a\"@en"),
+                                  makeTerm("42", XSD_INT_TYPE),
+                                  makeTerm("<http://a>"), makeTerm("_:b")};
+  auto batchResult = BatchEvaluationResult{{{col, vals}}, 4};
+  auto iri = makeTerm("<http://p>");
+  PreprocessedConstructTemplate tmpl{.localVocabForConstants_ =
+                                         makeLocalVocab()};
+
+  // Three template triples with the variable as subject, predicate, and object
+  // (in this order).
+  tmpl.preprocessedTriples_ = {
+      {PrecomputedVariable{col}, PrecomputedConstant{iri},
+       PrecomputedConstant{iri}},
+      {PrecomputedConstant{iri}, PrecomputedVariable{col},
+       PrecomputedConstant{iri}},
+      {PrecomputedConstant{iri}, PrecomputedConstant{iri},
+       PrecomputedVariable{col}}};
+
+  // Of the twelve instantiated triples, the five that are not valid are
+  // dropped.
+  auto result = instantiateBatch(tmpl, batchResult, 0);
+  auto matchesWithObject = [](const std::string& o, const char* type) {
+    return ::testing::AllOf(
+        AD_FIELD(EvaluatedTriple, subject_,
+                 matchesEvaluatedTerm("<http://p>", nullptr)),
+        AD_FIELD(EvaluatedTriple, predicate_,
+                 matchesEvaluatedTerm("<http://p>", nullptr)),
+        AD_FIELD(EvaluatedTriple, object_, matchesEvaluatedTerm(o, type)));
+  };
+  EXPECT_THAT(
+      result,
+      ElementsAre(
+          matchesWithObject("\"a\"@en", nullptr),
+          matchesWithObject("42", XSD_INT_TYPE),
+          matchesEvaluatedTriple("<http://a>", "<http://p>", "<http://p>"),
+          matchesEvaluatedTriple("<http://p>", "<http://a>", "<http://p>"),
+          matchesEvaluatedTriple("<http://p>", "<http://p>", "<http://a>"),
+          matchesEvaluatedTriple("_:b", "<http://p>", "<http://p>"),
+          matchesEvaluatedTriple("<http://p>", "<http://p>", "_:b")));
+}
+
 // _____________________________________________________________________________
 TEST(InstantiateBatch, BlankNodeIdIncludesBatchOffset) {
   auto p = makeTerm("<http://p>");
   auto o = makeTerm("<http://o>");
-  PreprocessedConstructTemplate tmpl;
+  PreprocessedConstructTemplate tmpl{.localVocabForConstants_ =
+                                         makeLocalVocab()};
   tmpl.preprocessedTriples_ = {{PrecomputedBlankNode{"_:g", ""},
                                 PrecomputedConstant{p},
                                 PrecomputedConstant{o}}};
@@ -282,7 +341,8 @@ TEST(InstantiateBatch, MultipleTriples) {
   auto o1 = makeTerm("<http://o1>");
   auto p2 = makeTerm("<http://p2>");
   auto o2 = makeTerm("<http://o2>");
-  PreprocessedConstructTemplate tmpl;
+  PreprocessedConstructTemplate tmpl{.localVocabForConstants_ =
+                                         makeLocalVocab()};
   tmpl.preprocessedTriples_ = {{PrecomputedConstant{s}, PrecomputedConstant{p1},
                                 PrecomputedConstant{o1}},
                                {PrecomputedConstant{s}, PrecomputedConstant{p2},
@@ -479,7 +539,7 @@ TEST(FormatTriple, TsvTabInPredicate) {
 TEST(FormatTriple, UnsupportedMediaType) {
   auto triple = EvaluatedTriple{makeTerm("<http://s>"), makeTerm("<http://p>"),
                                 makeTerm("<http://o>")};
-  EXPECT_ANY_THROW(formatTriple(triple, ad_utility::MediaType::ntriples));
+  EXPECT_ANY_THROW(formatTriple(triple, ad_utility::MediaType::qleverJson));
 }
 
 // ============================================================================
@@ -494,6 +554,89 @@ TEST(CreateStringTriple, ReturnsFormattedTerms) {
   EXPECT_EQ(result.subject_, "<http://s>");
   EXPECT_EQ(result.predicate_, "<http://p>");
   EXPECT_EQ(result.object_, "<http://o>");
+}
+
+//==============================================================================
+// N-TRIPLES FORMATTING VIA `formatTriple
+//==============================================================================
+// `formatTriple` selects the serialization from the `ad_utility::MediaType`.
+// For `ntriples` every literal whose datatype is not xsd:string must explicitly
+// carry its datatype IRI ("value"^^<datatype>); only string and language-tagged
+// literals are written without a datatype tag.
+//
+// This follows from the W3C RDF N-Triples grammar: a literal with neither a
+// language tag (`@...`) nor a datatype IRI (`^^<...>`) is a *simple literal*
+// whose datatype is DEFINED to be xsd:string. Emitting a string which is not of
+// type xsd:string as a bare quoted value (e.g. "42") would lead to that literal
+// being defined to have datatype xsd:string. A string literal needs no
+// annotation because xsd:string is already that default. A language-tagged
+// literal is defined to be of datatype
+// http://www.w3.org/1999/02/22-rdf-syntax-ns#langString.
+
+// _____________________________________________________________________________
+TEST(FormatTriple, NTriplesPlainStringObjectCarriesNoDatatypeAnnotation) {
+  auto triple = EvaluatedTriple{makeTerm("<http://s>"), makeTerm("<http://p>"),
+                                makeTerm("\"hello\"")};
+  const std::string expected = "<http://s> <http://p> \"hello\" .\n";
+  EXPECT_EQ(expected, formatTriple(triple, ad_utility::MediaType::ntriples));
+}
+
+// _____________________________________________________________________________
+TEST(FormatTriple, NTriplesLanguageTaggedObjectCarriesNoDatatypeAnnotation) {
+  auto triple = EvaluatedTriple{makeTerm("<http://s>"), makeTerm("<http://p>"),
+                                makeTerm("\"hello\"@en")};
+  const std::string expected = "<http://s> <http://p> \"hello\"@en .\n";
+  EXPECT_EQ(expected, formatTriple(triple, ad_utility::MediaType::ntriples));
+}
+
+// _____________________________________________________________________________
+TEST(FormatTriple, NTriplesCustomDatatypeObjectPreservedVerbatim) {
+  auto triple = EvaluatedTriple{makeTerm("<http://s>"), makeTerm("<http://p>"),
+                                makeTerm("\"blubb\"^^<http://example.org/dt>")};
+  const std::string expected =
+      "<http://s> <http://p> \"blubb\"^^<http://example.org/dt> .\n";
+  EXPECT_EQ(expected, formatTriple(triple, ad_utility::MediaType::ntriples));
+}
+
+// Exhaustive check that N-Triples qualifies every literal that reaches
+// `formatTerm` with a non-null datatype (i.e. all values encoded directly in a
+// `ValueId`). The lexical form is irrelevant to the datatype handling, so a
+// fixed placeholder is used. `xsd:string` and `rdf:langString` are
+// intentionally absent: they are the simple- and language-tagged-literal cases,
+// which never reach `formatTerm` with a non-null datatype (see the tests
+// above).
+TEST(FormatTriple, NTriplesQualifiesEveryTypedDatatype) {
+  auto expectQualified = [](const char* datatype) {
+    auto triple =
+        EvaluatedTriple{makeTerm("<http://s>"), makeTerm("<http://p>"),
+                        makeTerm("v", datatype)};
+    EXPECT_EQ(absl::StrCat("<http://s> <http://p> \"v\"^^<", datatype, "> .\n"),
+              formatTriple(triple, ad_utility::MediaType::ntriples))
+        << "datatype = " << datatype;
+  };
+  expectQualified(XSD_DATETIME_TYPE);
+  expectQualified(XSD_DATE_TYPE);
+  expectQualified(XSD_GYEAR_TYPE);
+  expectQualified(XSD_GYEARMONTH_TYPE);
+  expectQualified(XSD_DAYTIME_DURATION_TYPE);
+  expectQualified(XSD_INT_TYPE);
+  expectQualified(XSD_INTEGER_TYPE);
+  expectQualified(XSD_FLOAT_TYPE);
+  expectQualified(XSD_DOUBLE_TYPE);
+  expectQualified(XSD_DECIMAL_TYPE);
+  expectQualified(XSD_NON_POSITIVE_INTEGER_TYPE);
+  expectQualified(XSD_NEGATIVE_INTEGER_TYPE);
+  expectQualified(XSD_LONG_TYPE);
+  expectQualified(XSD_SHORT_TYPE);
+  expectQualified(XSD_BYTE_TYPE);
+  expectQualified(XSD_NON_NEGATIVE_INTEGER_TYPE);
+  expectQualified(XSD_UNSIGNED_LONG_TYPE);
+  expectQualified(XSD_UNSIGNED_INT_TYPE);
+  expectQualified(XSD_UNSIGNED_SHORT_TYPE);
+  expectQualified(XSD_POSITIVE_INTEGER_TYPE);
+  expectQualified(XSD_BOOLEAN_TYPE);
+  expectQualified(XSD_ANYURI_TYPE);
+  expectQualified(GEO_WKT_LITERAL.data());
 }
 
 }  // namespace

@@ -10,9 +10,12 @@
 
 #include "index/Permutation.h"
 
+#include <absl/strings/ascii.h>
 #include <absl/strings/str_cat.h>
+#include <absl/strings/str_join.h>
 
 #include "engine/VariableToColumnMap.h"
+#include "global/FileSuffixConstants.h"
 #include "index/ConstantsIndexBuilding.h"
 #include "index/DeltaTriples.h"
 #include "util/StringUtils.h"
@@ -29,9 +32,18 @@ Permutation::Permutation(Enum permutation, Allocator allocator,
       permutation_{permutation} {}
 
 // _____________________________________________________________________
+void Permutation::throwIfNotLoaded() const {
+  if (!isLoaded_) {
+    throw std::runtime_error("This query requires the permutation " +
+                             readableName_ + ", which was not loaded");
+  }
+}
+
+// _____________________________________________________________________
 CompressedRelationReader::ScanSpecAndBlocks Permutation::getScanSpecAndBlocks(
     const ScanSpecification& scanSpec,
     const LocatedTriplesState& locatedTriplesState) const {
+  throwIfNotLoaded();
   return {scanSpec, BlockMetadataRanges(getAugmentedMetadataForPermutation(
                         locatedTriplesState))};
 }
@@ -40,7 +52,8 @@ CompressedRelationReader::ScanSpecAndBlocks Permutation::getScanSpecAndBlocks(
 void Permutation::loadFromDisk(
     const std::string& onDiskBase, bool loadInternalPermutation,
     Type permutationType,
-    ad_utility::HashSet<ColumnIndex> possiblyUndefinedColumns) {
+    ad_utility::HashSet<ColumnIndex> possiblyUndefinedColumns,
+    bool logRegistration) {
   onDiskBase_ = onDiskBase;
   permutationType_ = permutationType;
   if (loadInternalPermutation) {
@@ -48,11 +61,12 @@ void Permutation::loadFromDisk(
     internalPermutation_ =
         std::make_unique<Permutation>(permutation_, allocator_);
     internalPermutation_->loadFromDisk(
-        absl::StrCat(onDiskBase, QLEVER_INTERNAL_INDEX_INFIX), false);
+        absl::StrCat(onDiskBase, QLEVER_INTERNAL_INDEX_INFIX), false,
+        Type::NORMAL, {}, logRegistration);
     internalPermutation_->permutationType_ = Type::INTERNAL;
   }
   possiblyUndefinedColumns_ = std::move(possiblyUndefinedColumns);
-  auto filename = absl::StrCat(onDiskBase, ".index", fileSuffix_);
+  auto filename = absl::StrCat(onDiskBase, PERMUTATION_FILE_INFIX, fileSuffix_);
   ad_utility::File file;
   try {
     file.open(filename, "r");
@@ -69,8 +83,10 @@ void Permutation::loadFromDisk(
   // internal permutations always use it.
   bool useGraphPostProcessing = permutationType != Type::MATERIALIZED_VIEW;
   reader_.emplace(allocator_, std::move(file), useGraphPostProcessing);
-  AD_LOG_INFO << "Registered " << readableName_
-              << " permutation: " << meta_.statistics() << std::endl;
+  if (logRegistration) {
+    AD_LOG_INFO << "Registered " << readableName_
+                << " permutation: " << meta_.statistics() << std::endl;
+  }
   isLoaded_ = true;
 }
 
@@ -89,22 +105,24 @@ IdTable Permutation::scan(const ScanSpecAndBlocks& scanSpecAndBlocks,
                           ColumnIndicesRef additionalColumns,
                           const CancellationHandle& cancellationHandle,
                           const LocatedTriplesState& locatedTriplesState,
-                          const LimitOffsetClause& limitOffset) const {
-  if (!isLoaded_) {
-    throw std::runtime_error("This query requires the permutation " +
-                             readableName_ + ", which was not loaded");
-  }
+                          qlever::Executor executor,
+                          const LimitOffsetClause& limitOffset,
+                          std::optional<ColumnIndices> columnSubset) const {
+  throwIfNotLoaded();
   return reader().scan(scanSpecAndBlocks, additionalColumns, cancellationHandle,
                        getLocatedTriplesForPermutation(locatedTriplesState),
-                       limitOffset);
+                       std::move(executor), limitOffset,
+                       std::move(columnSubset));
 }
 
 // _____________________________________________________________________
 size_t Permutation::getResultSizeOfScan(
     const ScanSpecAndBlocks& scanSpecAndBlocks,
-    const LocatedTriplesState& locatedTriplesState) const {
+    const LocatedTriplesState& locatedTriplesState,
+    const CancellationHandle& cancellationHandle) const {
   return reader().getResultSizeOfScan(
-      scanSpecAndBlocks, getLocatedTriplesForPermutation(locatedTriplesState));
+      scanSpecAndBlocks, getLocatedTriplesForPermutation(locatedTriplesState),
+      cancellationHandle);
 }
 
 // _____________________________________________________________________
@@ -118,7 +136,7 @@ std::pair<size_t, size_t> Permutation::getSizeEstimateForScan(
 // ____________________________________________________________________________
 IdTable Permutation::getDistinctCol1IdsAndCounts(
     Id col0Id, const CancellationHandle& cancellationHandle,
-    const LocatedTriplesState& locatedTriplesState,
+    const LocatedTriplesState& locatedTriplesState, qlever::Executor executor,
     const LimitOffsetClause& limitOffset) const {
   return reader().getDistinctColIdsAndCounts(
       1,
@@ -126,25 +144,42 @@ IdTable Permutation::getDistinctCol1IdsAndCounts(
           ScanSpecification{col0Id, std::nullopt, std::nullopt},
           locatedTriplesState),
       cancellationHandle, getLocatedTriplesForPermutation(locatedTriplesState),
-      limitOffset);
+      std::move(executor), limitOffset);
 }
 
 // ____________________________________________________________________________
 IdTable Permutation::getDistinctCol0IdsAndCounts(
     const CancellationHandle& cancellationHandle,
-    const LocatedTriplesState& locatedTriplesState,
+    const LocatedTriplesState& locatedTriplesState, qlever::Executor executor,
     const LimitOffsetClause& limitOffset) const {
   ScanSpecification scanSpec{std::nullopt, std::nullopt, std::nullopt};
   return reader().getDistinctColIdsAndCounts(
       0, getScanSpecAndBlocks(scanSpec, locatedTriplesState),
       cancellationHandle, getLocatedTriplesForPermutation(locatedTriplesState),
-      limitOffset);
+      std::move(executor), limitOffset);
 }
+
+#ifndef QLEVER_REDUCED_FEATURE_SET_FOR_CPP17
+// ____________________________________________________________________________
+cppcoro::generator<IdTable, CompressedRelationReader::LazyScanMetadata>
+Permutation::getDistinctCol0Ids(const ScanSpecification& scanSpec,
+                                bool addGraphColumn,
+                                std::optional<std::vector<Id>> idFilter,
+                                const CancellationHandle& cancellationHandle,
+                                const LocatedTriplesState& locatedTriplesState,
+                                qlever::Executor executor) const {
+  return reader().getDistinctCol0Ids(
+      getScanSpecAndBlocks(scanSpec, locatedTriplesState), addGraphColumn,
+      std::move(idFilter), cancellationHandle,
+      getLocatedTriplesForPermutation(locatedTriplesState),
+      std::move(executor));
+}
+#endif
 
 // _____________________________________________________________________
 auto Permutation::toKeyOrder(Permutation::Enum permutation) -> KeyOrder {
   using enum Permutation::Enum;
-  switch (permutation) {
+  switch (permutation) {  // LCOV_EXCL_BR_LINE
     case POS:
       return {1, 2, 0, 3};
     case PSO:
@@ -158,13 +193,22 @@ auto Permutation::toKeyOrder(Permutation::Enum permutation) -> KeyOrder {
     case OSP:
       return {2, 0, 1, 3};
   }
-  AD_FAIL();
+  AD_FAIL();  // LCOV_EXCL_LINE
+}  // LCOV_EXCL_LINE
+
+// _____________________________________________________________________
+std::vector<ql::filesystem::path> Permutation::fileNames(
+    Enum permutation, std::string_view onDiskBase) {
+  ql::filesystem::path filename =
+      absl::StrCat(onDiskBase, PERMUTATION_FILE_INFIX, ".",
+                   ad_utility::utf8ToLower(toString(permutation)));
+  return {filename, absl::StrCat(filename.string(), META_FILE_SUFFIX)};
 }
 
 // _____________________________________________________________________
 std::string_view Permutation::toString(Permutation::Enum permutation) {
   using enum Permutation::Enum;
-  switch (permutation) {
+  switch (permutation) {  // LCOV_EXCL_BR_LINE
     case POS:
       return "POS";
     case PSO:
@@ -178,8 +222,8 @@ std::string_view Permutation::toString(Permutation::Enum permutation) {
     case OSP:
       return "OSP";
   }
-  AD_FAIL();
-}
+  AD_FAIL();  // LCOV_EXCL_LINE
+}  // LCOV_EXCL_LINE
 
 // _____________________________________________________________________
 std::optional<CompressedRelationMetadata> Permutation::getMetadata(
@@ -193,6 +237,69 @@ std::optional<CompressedRelationMetadata> Permutation::getMetadata(
           ScanSpecification{col0Id, std::nullopt, std::nullopt},
           locatedTriplesState),
       col0Id, getLocatedTriplesForPermutation(locatedTriplesState));
+}
+
+// _____________________________________________________________________
+Permutation::Enum Permutation::fromString(std::string_view name) {
+  // Strip a trailing graph column, which is implicit in the names of the
+  // permutations (the graph is always their last column).
+  std::string upper = absl::AsciiStrToUpper(name);
+  std::string_view withoutTrailingGraph = upper;
+  if (withoutTrailingGraph.size() == 4 && withoutTrailingGraph.back() == 'G') {
+    withoutTrailingGraph.remove_suffix(1);
+  }
+  for (auto permutation : ALL) {
+    if (toString(permutation) == withoutTrailingGraph) {
+      return permutation;
+    }
+  }
+  auto validNames = ALL | ql::views::transform([](Enum permutation) {
+                      return toString(permutation);
+                    });
+  throw std::runtime_error{absl::StrCat(
+      "\"", name, "\" is not the name of a permutation. Valid names are ",
+      absl::StrJoin(validNames, ", "),
+      " (case-insensitive), optionally followed by G for the graph, which is "
+      "always the last column")};
+}
+
+// _____________________________________________________________________
+std::vector<std::string> Permutation::toStrings(
+    ql::span<const Enum> permutations) {
+  return ::ranges::to_vector(permutations |
+                             ql::views::transform([](Enum permutation) {
+                               return std::string{toString(permutation)};
+                             }));
+}
+
+// _____________________________________________________________________
+bool Permutation::containsPsoAndPos(ql::span<const Enum> permutations) {
+  return ql::ranges::all_of(PSO_AND_POS, [&permutations](Enum permutation) {
+    return ad_utility::contains(permutations, permutation);
+  });
+}
+
+// _____________________________________________________________________
+void Permutation::checkContainsPsoAndPos(ql::span<const Enum> permutations) {
+  if (!containsPsoAndPos(permutations)) {
+    throw std::runtime_error{absl::StrCat(
+        "The PSO and POS permutations are always required, but the given "
+        "permutations are: ",
+        absl::StrJoin(toStrings(permutations), ", "))};
+  }
+}
+
+// _____________________________________________________________________
+bool Permutation::isSameSet(ql::span<const Enum> permutations,
+                            ql::span<const Enum> expected) {
+  auto isExpected = [&expected](Enum permutation) {
+    return ad_utility::contains(expected, permutation);
+  };
+  auto isContained = [&permutations](Enum permutation) {
+    return ad_utility::contains(permutations, permutation);
+  };
+  return ql::ranges::all_of(permutations, isExpected) &&
+         ql::ranges::all_of(expected, isContained);
 }
 
 // _____________________________________________________________________
@@ -214,11 +321,13 @@ CompressedRelationReader::IdTableGeneratorInputRange Permutation::lazyScan(
     std::optional<std::vector<CompressedBlockMetadata>> optBlocks,
     ColumnIndicesRef additionalColumns,
     const CancellationHandle& cancellationHandle,
-    const LocatedTriplesState& locatedTriplesState,
-    const LimitOffsetClause& limitOffset) const {
+    const LocatedTriplesState& locatedTriplesState, qlever::Executor executor,
+    const LimitOffsetClause& limitOffset,
+    std::optional<ColumnIndices> columnSubset) const {
   return lazyScanImpl(reader(), scanSpecAndBlocks, std::move(optBlocks),
                       additionalColumns, cancellationHandle,
-                      locatedTriplesState, limitOffset);
+                      locatedTriplesState, std::move(executor), limitOffset,
+                      std::move(columnSubset));
 }
 
 // _____________________________________________________________________________
@@ -228,8 +337,9 @@ CompressedRelationReader::IdTableGeneratorInputRange Permutation::lazyScanImpl(
     std::optional<std::vector<CompressedBlockMetadata>> optBlocks,
     ColumnIndicesRef additionalColumns,
     const CancellationHandle& cancellationHandle,
-    const LocatedTriplesState& locatedTriplesState,
-    const LimitOffsetClause& limitOffset) const {
+    const LocatedTriplesState& locatedTriplesState, qlever::Executor executor,
+    const LimitOffsetClause& limitOffset,
+    std::optional<ColumnIndices> columnSubset) const {
   ColumnIndices columns{additionalColumns.begin(), additionalColumns.end()};
   if (!optBlocks.has_value()) {
     optBlocks = CompressedRelationReader::convertBlockMetadataRangesToVector(
@@ -238,7 +348,8 @@ CompressedRelationReader::IdTableGeneratorInputRange Permutation::lazyScanImpl(
   return reader.lazyScan(
       scanSpecAndBlocks.scanSpec_, std::move(optBlocks.value()),
       std::move(columns), cancellationHandle,
-      getLocatedTriplesForPermutation(locatedTriplesState), limitOffset);
+      getLocatedTriplesForPermutation(locatedTriplesState), std::move(executor),
+      limitOffset, std::move(columnSubset));
 }
 
 // _____________________________________________________________________________
@@ -246,13 +357,15 @@ Permutation::LazyScanWithReader Permutation::lazyScanWithUnlimitedReader(
     const ScanSpecAndBlocks& scanSpecAndBlocks,
     ColumnIndicesRef additionalColumns,
     const CancellationHandle& cancellationHandle,
-    const LocatedTriplesState& locatedTriplesState) const {
+    const LocatedTriplesState& locatedTriplesState,
+    qlever::Executor executor) const {
   auto independentReader = std::make_unique<CompressedRelationReader>(
       reader().makeReaderWithReboundAllocator(
           ad_utility::makeUnlimitedAllocator<Id>()));
-  auto blocks = lazyScanImpl(*independentReader, scanSpecAndBlocks,
-                             std::nullopt, additionalColumns,
-                             cancellationHandle, locatedTriplesState, {});
+  auto blocks =
+      lazyScanImpl(*independentReader, scanSpecAndBlocks, std::nullopt,
+                   additionalColumns, cancellationHandle, locatedTriplesState,
+                   std::move(executor), {}, std::nullopt);
   return {std::move(independentReader), std::move(blocks)};
 }
 
@@ -276,6 +389,7 @@ BlockMetadataRanges Permutation::getAugmentedMetadataForPermutation(
 
 // ______________________________________________________________________
 const Permutation& Permutation::internalPermutation() const {
+  throwIfNotLoaded();
   AD_CONTRACT_CHECK(internalPermutation_ != nullptr);
   return *internalPermutation_;
 }

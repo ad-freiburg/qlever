@@ -6,7 +6,9 @@
 
 #include "engine/ExportQueryExecutionTrees.h"
 #include "engine/UpdateMetadata.h"
+#include "index/ExportIds.h"
 #include "index/IndexImpl.h"
+#include "index/TripleComponentConversions.h"
 
 // _____________________________________________________________________________
 UpdateMetadata ExecuteUpdate::executeUpdate(
@@ -53,7 +55,7 @@ UpdateMetadata ExecuteUpdate::executeUpdate(
 std::pair<std::vector<ExecuteUpdate::TransformedTriple>, LocalVocab>
 ExecuteUpdate::transformTriplesTemplate(
     const IndexImpl& index, const VariableToColumnMap& variableColumns,
-    const std::vector<SparqlTripleSimpleWithGraph>& triples) {
+    ql::span<const SparqlTripleSimpleWithGraph> triples) {
   const auto& encodedIriManager = index.encodedIriManager();
   // We collect all `TripleComponent`s from `triples` in a hash set.
   ad_utility::HashSet<TripleComponent> lookupItems;
@@ -112,7 +114,7 @@ ExecuteUpdate::transformTriplesTemplate(
   // NOTE: Not necessarily all of these will be added to the `LocalVocab` of
   // the `DeltaTriple`. For example, with `<a> <b> ?c` in an `INSERT` template,
   // `<a>` and `<b>` would not become part of it if `?c` has no solutions.
-  LocalVocab localVocab{};
+  LocalVocab localVocab{index.allocator()};
 
   // Lookup the `TripleComponent`s in sorted order.
   //
@@ -123,7 +125,7 @@ ExecuteUpdate::transformTriplesTemplate(
   for (auto& tc : lookupVec) {
     TripleComponent copy{tc};
     lookupMap.emplace(std::move(tc),
-                      std::move(copy).toValueId(index, localVocab));
+                      toValueId(std::move(copy), index, localVocab));
   }
 
   // Lookup the given `TripleComponent` in `lookupMap`. For a variable, return
@@ -134,7 +136,7 @@ ExecuteUpdate::transformTriplesTemplate(
       AD_CORRECTNESS_CHECK(variableColumns.contains(tc.getVariable()));
       return variableColumns.at(tc.getVariable()).columnIndex_;
     }
-    if (auto optionalId = tc.toValueIdIfNotString(&encodedIriManager)) {
+    if (auto optionalId = toValueIdIfNotString(tc, &encodedIriManager)) {
       return optionalId.value();
     }
     auto found = lookupMap.find(tc);
@@ -233,8 +235,8 @@ ExecuteUpdate::computeGraphUpdateQuads(
   tracer.beginTrace("computeIds");
 
   auto prepareTemplateAndResultContainer =
-      [&index, &variableColumns, &result](
-          const std::vector<SparqlTripleSimpleWithGraph>& tripleTemplates) {
+      [&index, &variableColumns,
+       &result](ql::span<const SparqlTripleSimpleWithGraph> tripleTemplates) {
         auto [transformedTripleTemplates, localVocab] =
             transformTriplesTemplate(index, variableColumns, tripleTemplates);
         std::vector<IdTriple<>> updateTriples;
@@ -274,6 +276,11 @@ ExecuteUpdate::computeGraphUpdateQuads(
   tracer.beginTrace("deduplication");
   sortAndRemoveDuplicates(toInsert);
   sortAndRemoveDuplicates(toDelete);
+  // Only the triples to insert are filtered: invalid triples to delete can only
+  // match data that an older version of QLever has inserted, and removing that
+  // data is desired, although SPARQL 1.1 Update §3.1.3 says that such triples
+  // are not deleted.
+  removeInvalidRdfTriples(index.getImpl(), toInsert);
   metadata.inUpdate_ = DeltaTriplesCount{static_cast<int64_t>(toInsert.size()),
                                          static_cast<int64_t>(toDelete.size())};
   toDelete = setMinus(toDelete, toInsert);
@@ -283,6 +290,17 @@ ExecuteUpdate::computeGraphUpdateQuads(
   return {
       IdTriplesAndLocalVocab{std::move(toInsert), std::move(localVocabInsert)},
       IdTriplesAndLocalVocab{std::move(toDelete), std::move(localVocabDelete)}};
+}
+
+// _____________________________________________________________________________
+void ExecuteUpdate::removeInvalidRdfTriples(const IndexImpl& index,
+                                            std::vector<IdTriple<>>& triples) {
+  ql::erase_if(triples, [&index](const IdTriple<>& triple) {
+    const auto& ids = triple.ids();
+    return ql::exportIds::isLiteral(index, ids[0]).value() ||
+           !ql::exportIds::isIri(index, ids[1]).value() ||
+           !ql::exportIds::isIri(index, ids[3]).value();
+  });
 }
 
 // _____________________________________________________________________________

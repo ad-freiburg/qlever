@@ -25,10 +25,16 @@ inline const ad_utility::HashMap<std::string, Id>& specialIds() {
   static const auto ids = []() {
     using S = std::string;
     ad_utility::HashMap<std::string, Id> result{
-        {S{HAS_PREDICATE_PREDICATE}, Id::fromBits({0, 1})},
-        {S{HAS_PATTERN_PREDICATE}, Id::fromBits({0, 2})},
-        {S{DEFAULT_GRAPH_IRI}, Id::fromBits({0, 3})},
-        {S{QLEVER_INTERNAL_GRAPH_IRI}, Id::fromBits({0, 4})}};
+        {S{HAS_PREDICATE_PREDICATE}, Id::fromBits(Datatype::Undefined, 1)},
+        {S{HAS_PATTERN_PREDICATE}, Id::fromBits(Datatype::Undefined, 2)},
+        {S{DEFAULT_GRAPH_IRI}, Id::fromBits(Datatype::Undefined, 3)},
+        {S{QLEVER_INTERNAL_GRAPH_IRI}, Id::fromBits(Datatype::Undefined, 4)},
+        {S{TRIPLE_TERM_SUBJECT_PREDICATE},
+         Id::fromBits(Datatype::Undefined, 5)},
+        {S{TRIPLE_TERM_PREDICATE_PREDICATE},
+         Id::fromBits(Datatype::Undefined, 6)},
+        {S{TRIPLE_TERM_OBJECT_PREDICATE},
+         Id::fromBits(Datatype::Undefined, 7)}};
 
     // Perform the following checks: All the special IDs are unique, all of them
     // have the `Undefined` datatype, but none of them is equal to the "actual"
@@ -46,18 +52,6 @@ inline const ad_utility::HashMap<std::string, Id>& specialIds() {
     return result;
   }();
   return ids;
-};
-
-// Return the [lowerBound, upperBound) for the special Ids.
-// This range can be used to filter them out in cases where we want to ignore
-// triples that were added by QLever for internal reasons.
-constexpr std::pair<Id, Id> getBoundsForSpecialIds() {
-  constexpr auto upperBound = Id::makeFromBool(false);
-  static_assert(static_cast<int>(Datatype::Undefined) == 0);
-  // The `upperBound` is the smallest ID that does not have the `Undefined`
-  // datatype.
-  static_assert(upperBound.getBits() == ValueId::BitRepresentation{1, 0});
-  return {Id::fromBits({0, 1}), upperBound};
 }
 }  // namespace qlever
 

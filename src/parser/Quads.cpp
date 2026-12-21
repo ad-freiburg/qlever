@@ -4,26 +4,13 @@
 
 #include "parser/Quads.h"
 
-#include "backports/StartsWithAndEndsWith.h"
 #include "parser/UpdateClause.h"
 
-// ____________________________________________________________________________________
-Id Quads::BlankNodeAdder::getBlankNodeIndex(std::string_view label) {
-  AD_CORRECTNESS_CHECK(ql::starts_with(label, "_:"));
-  auto [it, isNew] = map_.try_emplace(label.substr(2), Id::makeUndefined());
-  auto& id = it->second;
-  if (isNew) {
-    id = Id::makeFromBlankNodeIndex(
-        localVocab_.getBlankNodeIndex(bnodeManager_));
-  }
-  return id;
-}
-
 // Transform the triples and sets the graph on all triples.
-static std::vector<SparqlTripleSimpleWithGraph> transformTriplesTemplate(
+static qlm::vector<SparqlTripleSimpleWithGraph> transformTriplesTemplate(
     ad_utility::sparql_types::Triples triples,
     const SparqlTripleSimpleWithGraph::Graph& graph,
-    Quads::BlankNodeAdder& blankNodeAdder) {
+    BlankNodeAdder& blankNodeAdder, const qlever::Allocator<Id>& allocator) {
   auto toTc = [&blankNodeAdder](const GraphTerm& t) -> TripleComponent {
     if (auto blank = std::get_if<BlankNode>(&t)) {
       return blankNodeAdder.getBlankNodeIndex(blank->toSparql());
@@ -36,42 +23,43 @@ static std::vector<SparqlTripleSimpleWithGraph> transformTriplesTemplate(
     return {toTc(triple[0]), toTc(triple[1]), toTc(triple[2]), graph};
   };
 
-  return ad_utility::transform(triples, convertTriple);
+  return ad_utility::transform(triples, convertTriple, allocator);
 }
 
 // Re-wraps the value into a variant `T` which has additional values.
 template <typename T>
 static T expandVariant(const ad_utility::sparql_types::VarOrIri& graph) {
   return std::visit([](const auto& graph) -> T { return graph; }, graph);
-};
+}
 
 // ____________________________________________________________________________________
 updateClause::GraphUpdate::Triples Quads::toTriplesWithGraph(
     const SparqlTripleSimpleWithGraph::Graph& defaultGraph,
-    BlankNodeAdder& blankNodeAdder) const {
-  std::vector<SparqlTripleSimpleWithGraph> quads;
+    BlankNodeAdder& blankNodeAdder,
+    const qlever::Allocator<Id>& allocator) const {
+  qlm::vector<SparqlTripleSimpleWithGraph> quads{allocator};
   size_t numTriplesInGraphs = std::accumulate(
       graphTriples_.begin(), graphTriples_.end(), 0,
       [](size_t acc, const GraphBlock& block) {
         return acc + std::get<ad_utility::sparql_types::Triples>(block).size();
       });
   quads.reserve(numTriplesInGraphs + freeTriples_.size());
-  ad_utility::appendVector(
-      quads,
-      transformTriplesTemplate(freeTriples_, defaultGraph, blankNodeAdder));
+  ad_utility::appendVector(quads,
+                           transformTriplesTemplate(freeTriples_, defaultGraph,
+                                                    blankNodeAdder, allocator));
   for (const auto& [graph, triples] : graphTriples_) {
     ad_utility::appendVector(
         quads,
         transformTriplesTemplate(
             triples, expandVariant<SparqlTripleSimpleWithGraph::Graph>(graph),
-            blankNodeAdder));
+            blankNodeAdder, allocator));
   }
   return {std::move(quads), blankNodeAdder.localVocab_.clone()};
 }
 
 // ____________________________________________________________________________________
-std::vector<parsedQuery::GraphPatternOperation>
-Quads::toGraphPatternOperations() const {
+qlm::vector<parsedQuery::GraphPatternOperation> Quads::toGraphPatternOperations(
+    const qlever::Allocator<Id>& allocator) const {
   auto toSparqlTriple = [](const std::array<GraphTerm, 3>& triple) {
     return SparqlTriple::fromSimple(SparqlTripleSimple(
         triple[0].toTripleComponent(), triple[1].toTripleComponent(),
@@ -79,16 +67,16 @@ Quads::toGraphPatternOperations() const {
   };
 
   using namespace parsedQuery;
-  std::vector<GraphPatternOperation> operations;
-  operations.emplace_back(
-      BasicGraphPattern{ad_utility::transform(freeTriples_, toSparqlTriple)});
+  qlm::vector<GraphPatternOperation> operations{allocator};
+  operations.emplace_back(BasicGraphPattern{
+      ad_utility::transform(freeTriples_, toSparqlTriple, allocator)});
 
   for (const auto& [graph, triples] : graphTriples_) {
     // We need a `GroupGraphPattern` where the graph is set. This contains the
     // triples inside another `GraphPattern`.
-    GraphPattern tripleSubPattern;
-    tripleSubPattern._graphPatterns.emplace_back(
-        BasicGraphPattern{ad_utility::transform(triples, toSparqlTriple)});
+    GraphPattern tripleSubPattern{allocator};
+    tripleSubPattern._graphPatterns.emplace_back(BasicGraphPattern{
+        ad_utility::transform(triples, toSparqlTriple, allocator)});
     operations.emplace_back(std::visit(
         [&tripleSubPattern](auto graphValue) mutable {
           if constexpr (ad_utility::isSimilar<decltype(graphValue), Variable>) {

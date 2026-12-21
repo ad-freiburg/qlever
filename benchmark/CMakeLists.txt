@@ -7,7 +7,7 @@ if (NOT _NO_BENCHMARK)
     # This part compiles 'just' the benchmark infrastructure and doesn't provide a main function.
     add_library(benchmark infrastructure/Benchmark.cpp infrastructure/BenchmarkMeasurementContainer.cpp
         infrastructure/BenchmarkToJson.cpp infrastructure/BenchmarkToString.cpp)
-    qlever_target_link_libraries(benchmark Boost::program_options absl::str_format parser util configManager)
+    qlever_target_link_libraries(benchmark Boost::program_options absl::str_format sparqlParser qlever_util configManager)
 
     # This provides the library of the benchmark infrastructure together with its default main function.
     add_library(benchmarkWithMain infrastructure/BenchmarkMain.cpp)
@@ -32,9 +32,23 @@ if (NOT _NO_BENCHMARK)
 
     addAndLinkBenchmark(JoinAlgorithmBenchmark testUtil memorySize)
 
-    addAndLinkBenchmark(ParallelMergeBenchmark testUtil)
+    addAndLinkBenchmark(BlockIndirectSortBenchmark)
 
     addAndLinkBenchmark(GroupByHashMapBenchmark engine testUtil gtest gmock)
+
+    addAndLinkBenchmark(SparqlExpressionBenchmark engine testUtil gtest gmock)
+
+    addAndLinkBenchmark(OptionalJoinConditionBenchmark engine testUtil gtest gmock)
+
+    addAndLinkBenchmark(IdColumnBenchmark engine testUtil)
+
+    addAndLinkBenchmark(TieVsArrayBenchmark engine testUtil)
+
+    addAndLinkBenchmark(IdCompareThreeWayBenchmark engine testUtil)
+
+    addAndLinkBenchmark(AllocatorWithLimitBenchmark memorySize)
+
+    addAndLinkBenchmark(RowMajorSortBenchmark engine testUtil)
 
     # Standalone microbenchmark binary (with its own `main`, deliberately not
     # using the benchmark infrastructure, s.t. single kernels can be isolated

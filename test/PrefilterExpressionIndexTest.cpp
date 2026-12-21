@@ -1,6 +1,12 @@
-//  Copyright 2024, University of Freiburg,
-//                  Chair of Algorithms and Data Structures
-//  Author: Hannes Baumann <baumannh@informatik.uni-freiburg.de>
+// Copyright 2024 - 2026 The QLever Authors, in particular:
+//
+// 2024 Hannes Baumann <baumannh@informatik.uni-freiburg.de>, UFR
+// 2026 Johannes Kalmbach <kalmbach@cs.uni-freiburg.de>, UFR
+//
+// UFR = University of Freiburg, Chair of Algorithms and Data Structures
+
+// You may not use this file except in compliance with the Apache 2.0 License,
+// which can be found in the `LICENSE` file at the root of the QLever project.
 
 #include <gmock/gmock.h>
 
@@ -8,11 +14,22 @@
 
 #include "./PrefilterExpressionTestHelpers.h"
 #include "./SparqlExpressionTestHelpers.h"
+// The prefiltering takes the `IndexImpl` itself (it needs the vocabulary), and
+// converting it to a `LocalVocabContext` for `LVE` below requires the complete
+// type.
+#include "engine/ExportQueryExecutionTrees.h"
+#include "engine/QueryPlanner.h"
+#include "index/IndexImpl.h"
+#include "rdfTypes/GeoPoint.h"
 #include "util/GTestHelpers.h"
+#include "util/IndexTestHelpers.h"
+#include "util/LocalVocabEntryTestHelpers.h"
+#include "util/ParsedQueryTestHelpers.h"
 
 using ad_utility::testing::BlankNodeId;
 using ad_utility::testing::BoolId;
 using ad_utility::testing::DoubleId;
+using ad_utility::testing::GeoPointId;
 using ad_utility::testing::IntId;
 using ad_utility::testing::UndefId;
 using ad_utility::testing::VocabId;
@@ -29,8 +46,7 @@ constexpr auto getId = PrefilterExpression::getValueIdFromIdOrLocalVocabEntry;
 //______________________________________________________________________________
 // make `Literal`
 const auto L = [](std::string_view content) {
-  return TripleComponent::Literal::literalWithNormalizedContent(
-      asNormalizedStringViewUnsafe(content));
+  return TripleComponent::Literal::literalWithNormalizedContent(content);
 };
 
 //______________________________________________________________________________
@@ -118,9 +134,11 @@ class PrefilterExpressionOnMetadataTest : public ::testing::Test {
   // active Index + global vocabulary is required.
   QueryExecutionContext* qet = ad_utility::testing::getQec(turtleInput);
   const LocalVocabContext& lvc = qet->getLocalVocabContext();
+  // The prefiltering itself needs the vocabulary and therefore the `IndexImpl`.
+  const IndexImpl& indexImpl = qet->getIndex().getImpl();
   std::function<Id(const std::string&)> getVocabId =
       ad_utility::testing::makeGetId(qet->getIndex());
-  LocalVocab vocab{};
+  LocalVocab vocab{ad_utility::testing::makeAllocator()};
   const Id referenceDate1 = DateId(DateParser, "1999-11-11");
   const Id referenceDate2 = DateId(DateParser, "2005-02-27");
   const Id undef = Id::makeUndefined();
@@ -227,6 +245,44 @@ class PrefilterExpressionOnMetadataTest : public ::testing::Test {
       DateId(DateParser, "2024-10-08"), DateId(DateParser, "2025-10-08"),
       VocabId(0), VocabId(0), VocabId(1), VocabId(0));
 
+  // Geo point related blocks. The `Id`s of datatype `GeoPoint` sort between
+  // the dates and the blank nodes (see `Datatype`). The order of the `Id`s of
+  // the four points depends on the encoding, so they are sorted here.
+  static std::array<Id, 4> sortedGeoPointIds() {
+    std::array ids{
+        GeoPointId(GeoPoint{-33.5, 151.2}), GeoPointId(GeoPoint{48.0, 7.8}),
+        GeoPointId(GeoPoint{52.5, 13.4}), GeoPointId(GeoPoint{40.7, -74.0})};
+    ql::ranges::sort(ids);
+    return ids;
+  }
+  const std::array<Id, 4> geoPointIds = sortedGeoPointIds();
+  // Mixed block: dates and geo points.
+  const CompressedBlockMetadata bDateGeoPointGap =
+      makeBlock(DateId(DateParser, "2024-10-08"), geoPointIds[0]);
+  // Blocks with geo points only.
+  const CompressedBlockMetadata bGeoPoint1 =
+      makeBlock(geoPointIds[0], geoPointIds[1]);
+  const CompressedBlockMetadata bGeoPoint2 =
+      makeBlock(geoPointIds[1], geoPointIds[2]);
+  // Third block of points, for an input of point blocks only (fewer than three
+  // blocks are never prefiltered, see `PrefilterExpression::evaluate`).
+  const CompressedBlockMetadata bGeoPoint3 =
+      makeBlock(geoPointIds[2], geoPointIds[3]);
+  // Mixed block: geo points and blank nodes.
+  const CompressedBlockMetadata bGeoPointBlankGap =
+      makeBlock(geoPointIds[3], BlankNodeId(10));
+  // Block with blank nodes only.
+  const CompressedBlockMetadata bBlank =
+      makeBlock(BlankNodeId(11), BlankNodeId(12));
+  // The mixed input of the geo point tests (points among dates and blank
+  // nodes), in sorted order. The third point-only block `bGeoPoint3` is not
+  // part of it, it is only used for the input of point blocks only.
+  const std::vector<CompressedBlockMetadata> allTestBlocksIsGeoPoint = {
+      b1,         b2,         b6,
+      b19,        b27,        bDateGeoPointGap,
+      bGeoPoint1, bGeoPoint2, bGeoPointBlankGap,
+      bBlank};
+
   // Date related blocks.
   const CompressedBlockMetadata b1Date =
       makeBlock(makeIdForLYearDate(-17546), makeIdForLYearDate(-17545));
@@ -326,6 +382,48 @@ class PrefilterExpressionOnMetadataTest : public ::testing::Test {
       b1Date, b2Date, b3Date, b4Date,  b5Date,  b6Date,
       b7Date, b8Date, b9Date, b10Date, b11Date, b12Date};
 
+  // Blocks over numeric values where a single block spans the boundary
+  // between non-negative and negative values. Negative `Int`s are sorted
+  // after all non-negative `Int`s (2s-complement bit order, so ascending from
+  // the most negative value to -1), negative `Double`s after all non-negative
+  // `Double`s (and NaN), in the order of their bits, i.e. from -0.0 down to
+  // the most negative value. Thus `bNegInt3` contains all `Int`s > 62950 and
+  // all `Int`s <= -10, and `bNegDouble3` all `Double`s > 61.0 and all
+  // negative `Double`s >= -1.0.
+  const CompressedBlockMetadata bNegInt1 = makeBlock(IntId(0), IntId(50));
+  const CompressedBlockMetadata bNegInt2 = makeBlock(IntId(51), IntId(62900));
+  const CompressedBlockMetadata bNegInt3 = makeBlock(IntId(62950), IntId(-10));
+  const CompressedBlockMetadata bNegInt4 = makeBlock(IntId(-10), IntId(-1));
+  const std::vector<CompressedBlockMetadata> negIntBlocks = {
+      bNegInt1, bNegInt2, bNegInt3, bNegInt4};
+  // Blocks over booleans. The booleans written as "0" and "1" are sorted
+  // after `false` and `true` (see `ValueId::makeBoolFromZeroOrOne`), so the
+  // order is [false, true, "0", "1"], and `bBool3` contains values that are
+  // equal to `true` and values that are equal to `false` (see issue #4052).
+  const Id zeroId = Id::makeBoolFromZeroOrOne(false);
+  const Id oneId = Id::makeBoolFromZeroOrOne(true);
+  const CompressedBlockMetadata bBool1 = makeBlock(falseId, falseId);
+  const CompressedBlockMetadata bBool2 = makeBlock(trueId, trueId);
+  const CompressedBlockMetadata bBool3 = makeBlock(trueId, zeroId);
+  const CompressedBlockMetadata bBool4 = makeBlock(oneId, oneId);
+  const std::vector<CompressedBlockMetadata> boolBlocks = {bBool1, bBool2,
+                                                           bBool3, bBool4};
+  // Blocks whose first and last ID are equal booleans of different spellings,
+  // with a value of the other boolean in between.
+  const CompressedBlockMetadata bBoolFalseToZero = makeBlock(falseId, zeroId);
+  const CompressedBlockMetadata bBoolTrueToOne = makeBlock(trueId, oneId);
+  const CompressedBlockMetadata bBoolOnes = makeBlock(oneId, oneId);
+  const CompressedBlockMetadata bNegDouble1 =
+      makeBlock(DoubleId(0.5), DoubleId(2.5));
+  const CompressedBlockMetadata bNegDouble2 =
+      makeBlock(DoubleId(2.5), DoubleId(60.0));
+  const CompressedBlockMetadata bNegDouble3 =
+      makeBlock(DoubleId(61.0), DoubleId(-1.0));
+  const CompressedBlockMetadata bNegDouble4 =
+      makeBlock(DoubleId(-1.0), DoubleId(-3.0));
+  const std::vector<CompressedBlockMetadata> negDoubleBlocks = {
+      bNegDouble1, bNegDouble2, bNegDouble3, bNegDouble4};
+
   const std::vector<CompressedBlockMetadata> blocksIncomplete = {
       bFirstIncomplete,
       b2,
@@ -409,7 +507,7 @@ class PrefilterExpressionOnMetadataTest : public ::testing::Test {
                           size_t evaluationColumn = 2) {
     std::vector<CompressedBlockMetadata> testBlocks = input;
     AD_EXPECT_THROW_WITH_MESSAGE(
-        expr->evaluate(lvc, testBlocks, evaluationColumn),
+        expr->evaluate(indexImpl, testBlocks, evaluationColumn),
         ::testing::HasSubstr(expected));
   }
 
@@ -433,7 +531,7 @@ class PrefilterExpressionOnMetadataTest : public ::testing::Test {
     }
     std::vector<CompressedBlockMetadata> testBlocks =
         useBlocksIncomplete ? blocksIncomplete : blocks;
-    ASSERT_EQ(toVec(expr->evaluate(lvc, testBlocks, 2)),
+    ASSERT_EQ(toVec(expr->evaluate(indexImpl, testBlocks, 2)),
               addMixedBlocks ? expectedAdjusted : expected);
   }
 
@@ -458,9 +556,10 @@ class PrefilterExpressionOnMetadataTest : public ::testing::Test {
         testIsIriOrIsLit
             ? addBlocksMixedDatatype(expected, mixedBlocksTestIsDatatype)
             : expected;
-    ASSERT_EQ(toVec(expr->evaluate(
-                  lvc, input.empty() ? allTestBlocksIsDatatype : input, 2)),
-              adjustedExpected);
+    ASSERT_EQ(
+        toVec(expr->evaluate(
+            indexImpl, input.empty() ? allTestBlocksIsDatatype : input, 2)),
+        adjustedExpected);
   }
 
   // Check if `BlockMetadataRanges r1` and `BlockMetadataRanges r2` contain
@@ -502,13 +601,22 @@ class PrefilterExpressionOnMetadataTest : public ::testing::Test {
   // Simple `ASSERT_EQ` on date blocks
   auto makeTestDate(std::unique_ptr<PrefilterExpression> expr,
                     std::vector<CompressedBlockMetadata>&& expected) {
-    ASSERT_EQ(toVec(expr->evaluate(lvc, dateBlocks, 2)), expected);
+    ASSERT_EQ(toVec(expr->evaluate(indexImpl, dateBlocks, 2)), expected);
+  }
+
+  // Simple `ASSERT_EQ` on the given `testBlocks` (for example `negIntBlocks`,
+  // `negDoubleBlocks`, or `boolBlocks`).
+  auto makeTestNegativeBoundary(
+      std::unique_ptr<PrefilterExpression> expr,
+      const std::vector<CompressedBlockMetadata>& testBlocks,
+      std::vector<CompressedBlockMetadata>&& expected) {
+    ASSERT_EQ(toVec(expr->evaluate(indexImpl, testBlocks, 2)), expected);
   }
 
   // Simple `ASSERT_EQ` VocabIdBlocks
   auto makeTestPrefixRegex(std::unique_ptr<PrefilterExpression> expr,
                            std::vector<CompressedBlockMetadata>&& expected) {
-    ASSERT_EQ(toVec(expr->evaluate(lvc, blocksRegexTest, 2)), expected);
+    ASSERT_EQ(toVec(expr->evaluate(indexImpl, blocksRegexTest, 2)), expected);
   }
 
   // Test `PrefilterExpression` helper `mergeRelevantBlockItRanges<bool>`.
@@ -582,8 +690,8 @@ TEST_F(PrefilterExpressionOnMetadataTest, testValueIdItToBlockItRangeMapping) {
   makeTestDetailIndexMapping(CompOp::LE, IntId(5), {{2, 5}, {6, 15}}, false);
   makeTestDetailIndexMapping(CompOp::LE, IntId(5),
                              {{0, 3}, {4, 6}, {10, 11}, {14, 23}}, true);
-  // This will yield an empty range. However, in the actual evaluation those
-  // empty ranges will be removed by valueIdComparators::detail::simplifyRanges
+  // This will yield an empty range (which is kept in the actual evaluation,
+  // see `RelationalExpression::evaluateImpl`).
   makeTestDetailIndexMapping(CompOp::GT, DoubleId(10.00), {}, false);
   makeTestDetailIndexMapping(CompOp::GT, DoubleId(10.00), {{0, 23}}, true);
   // b11 is also relevant. But given that this block contains mixed
@@ -701,6 +809,154 @@ TEST_F(PrefilterExpressionOnMetadataTest, testGreaterThanExpression) {
   makeTest(gt(referenceDateEqual), {b28});
   makeTest(gt(referenceDate1), {b26, b27, bLastIncomplete}, true);
   makeTest(gt(referenceDate2), {bLastIncomplete}, true);
+}
+
+// Test the relational expressions on blocks that span the boundary between
+// non-negative and negative numbers (`negIntBlocks` and `negDoubleBlocks`).
+TEST_F(PrefilterExpressionOnMetadataTest, testNegativeNumberBoundaryBlocks) {
+  // Bounds above the largest value of `bNegInt2`. The relevant `ValueId`
+  // range is empty (it starts and ends at the last ID of `bNegInt3`), but
+  // `bNegInt3` may contain matching values and has to be returned.
+  makeTestNegativeBoundary(gt(IntId(63000)), negIntBlocks, {bNegInt3});
+  makeTestNegativeBoundary(ge(IntId(63000)), negIntBlocks, {bNegInt3});
+  makeTestNegativeBoundary(gt(DoubleId(63000.5)), negIntBlocks, {bNegInt3});
+
+  // Bounds inside `bNegInt2` select that block as well.
+  makeTestNegativeBoundary(gt(IntId(62800)), negIntBlocks,
+                           {bNegInt2, bNegInt3});
+  makeTestNegativeBoundary(gt(IntId(50)), negIntBlocks, {bNegInt2, bNegInt3});
+
+  // Negative bounds: `bNegInt3` holds the `Int`s <= -10, `bNegInt4` the
+  // `Int`s from -10 to -1.
+  makeTestNegativeBoundary(lt(IntId(-20)), negIntBlocks, {bNegInt3});
+  makeTestNegativeBoundary(le(IntId(-20)), negIntBlocks, {bNegInt3});
+  makeTestNegativeBoundary(lt(IntId(-10)), negIntBlocks, {bNegInt3});
+  makeTestNegativeBoundary(lt(IntId(0)), negIntBlocks, {bNegInt3, bNegInt4});
+  makeTestNegativeBoundary(lt(IntId(-5)), negIntBlocks, {bNegInt3, bNegInt4});
+
+  // Equality and inequality on the boundary block.
+  makeTestNegativeBoundary(eq(IntId(70000)), negIntBlocks, {bNegInt3});
+  makeTestNegativeBoundary(eq(IntId(-20)), negIntBlocks, {bNegInt3});
+  makeTestNegativeBoundary(neq(IntId(70000)), negIntBlocks,
+                           {bNegInt1, bNegInt2, bNegInt3, bNegInt4});
+
+  // The same for `Double`s, where the negative values are ordered from -0.0
+  // downwards: `bNegDouble3` holds the `Double`s > 61.0 and those in
+  // [-1.0, -0.0], `bNegDouble4` those from -1.0 down to -3.0.
+  makeTestNegativeBoundary(gt(DoubleId(70.0)), negDoubleBlocks, {bNegDouble3});
+  makeTestNegativeBoundary(ge(IntId(70)), negDoubleBlocks, {bNegDouble3});
+  makeTestNegativeBoundary(gt(DoubleId(60.5)), negDoubleBlocks, {bNegDouble3});
+  makeTestNegativeBoundary(gt(DoubleId(59.0)), negDoubleBlocks,
+                           {bNegDouble2, bNegDouble3});
+  makeTestNegativeBoundary(lt(DoubleId(-0.5)), negDoubleBlocks,
+                           {bNegDouble3, bNegDouble4});
+  makeTestNegativeBoundary(lt(DoubleId(-2.0)), negDoubleBlocks, {bNegDouble4});
+  makeTestNegativeBoundary(lt(DoubleId(-4.0)), negDoubleBlocks, {});
+  makeTestNegativeBoundary(eq(DoubleId(70.0)), negDoubleBlocks, {bNegDouble3});
+}
+
+// Test the prefiltering of blocks of booleans, some of which are written as "0"
+// and "1" and are therefore sorted after `false` and `true` (see issue #4052).
+TEST_F(PrefilterExpressionOnMetadataTest, testZeroOrOneBooleans) {
+  // The blocks must be valid input for the prefilter, which is only checked
+  // with expensive checks enabled.
+  EXPECT_NO_THROW(
+      CompressedRelationReader::ScanSpecAndBlocks::checkBlockMetadataInvariant(
+          boolBlocks, 2));
+  // The blocks that may contain values equal to `false` and `true`.
+  auto falseBlocks = [this] {
+    return std::vector<CompressedBlockMetadata>{bBool1, bBool3};
+  };
+  auto trueBlocks = [this] {
+    return std::vector<CompressedBlockMetadata>{bBool2, bBool3, bBool4};
+  };
+  makeTestNegativeBoundary(eq(falseId), boolBlocks, falseBlocks());
+  makeTestNegativeBoundary(eq(zeroId), boolBlocks, falseBlocks());
+  makeTestNegativeBoundary(lt(trueId), boolBlocks, falseBlocks());
+  makeTestNegativeBoundary(neq(trueId), boolBlocks, falseBlocks());
+  makeTestNegativeBoundary(eq(trueId), boolBlocks, trueBlocks());
+  makeTestNegativeBoundary(eq(oneId), boolBlocks, trueBlocks());
+  makeTestNegativeBoundary(gt(falseId), boolBlocks, trueBlocks());
+  makeTestNegativeBoundary(neq(falseId), boolBlocks, trueBlocks());
+
+  // `NOT IN` prefilters the complement of `=`. The adjacent ranges for `=` in
+  // the two parts of a block must not be merged, the block may contain the
+  // other boolean. With fewer than three blocks, all blocks are returned.
+  makeTestNegativeBoundary(inExpr({trueId}, true),
+                           {bBool1, bBool2, bBoolTrueToOne},
+                           {bBool1, bBoolTrueToOne});
+  makeTestNegativeBoundary(inExpr({falseId}, true),
+                           {bBool1, bBoolFalseToZero, bBoolOnes},
+                           {bBoolFalseToZero, bBoolOnes});
+
+  // `!(?b NOT IN (true))` is `?b IN (true)`.
+  makeTestNegativeBoundary(notExpr(inExpr({trueId}, true)), boolBlocks,
+                           trueBlocks());
+  makeTestNegativeBoundary(notExpr(inExpr({falseId}, true)), boolBlocks,
+                           falseBlocks());
+}
+
+// Test the prefiltering of blocks of doubles where `NaN` is the first or the
+// last value of a block. `NaN` is sorted between the positive and the negative
+// numbers.
+TEST_F(PrefilterExpressionOnMetadataTest, testNaNAtBlockBoundary) {
+  // Four blocks of doubles: only non-negative numbers, from a positive number
+  // to `NaN`, from `NaN` to a negative number (may contain `-0.0`), and only
+  // negative numbers.
+  const Id nan = DoubleId(std::numeric_limits<double>::quiet_NaN());
+  const CompressedBlockMetadata bPositive =
+      makeBlock(DoubleId(0.0), DoubleId(1.0));
+  const CompressedBlockMetadata bPositiveToNaN = makeBlock(DoubleId(2.0), nan);
+  const CompressedBlockMetadata bNaNToNegative = makeBlock(nan, DoubleId(-0.5));
+  const CompressedBlockMetadata bNegative =
+      makeBlock(DoubleId(-1.0), DoubleId(-2.0));
+
+  // `NaN` is the last value of a block.
+  const std::vector<CompressedBlockMetadata> nanLast = {
+      bPositive, bPositiveToNaN, bNegative};
+  makeTestNegativeBoundary(gt(DoubleId(0.0)), nanLast,
+                           {bPositive, bPositiveToNaN});
+  makeTestNegativeBoundary(ge(DoubleId(0.0)), nanLast,
+                           {bPositive, bPositiveToNaN});
+  makeTestNegativeBoundary(neq(DoubleId(0.0)), nanLast,
+                           {bPositive, bPositiveToNaN, bNegative});
+  makeTestNegativeBoundary(lt(DoubleId(0.0)), nanLast, {bNegative});
+
+  // `NaN` is the first value of a block. That block may contain `-0.0`, which
+  // is equal to zero.
+  const std::vector<CompressedBlockMetadata> nanFirst = {
+      bPositive, bNaNToNegative, bNegative};
+  makeTestNegativeBoundary(gt(DoubleId(0.0)), nanFirst, {bPositive});
+  makeTestNegativeBoundary(ge(DoubleId(0.0)), nanFirst,
+                           {bPositive, bNaNToNegative});
+  makeTestNegativeBoundary(neq(DoubleId(0.0)), nanFirst,
+                           {bPositive, bNaNToNegative, bNegative});
+  makeTestNegativeBoundary(lt(DoubleId(0.0)), nanFirst,
+                           {bNaNToNegative, bNegative});
+}
+
+// Test that `NOT IN (0)` keeps a block from `0.0` to `-0.0`. Its first and its
+// last ID are both equal to zero, but the positive numbers are sorted between
+// them.
+TEST_F(PrefilterExpressionOnMetadataTest,
+       testNotInForBlockFromZeroToMinusZero) {
+  // Three blocks of doubles, in this order: only `0.0`, from `0.0` to `-0.0`
+  // (may contain positive numbers), and only negative numbers.
+  const CompressedBlockMetadata bZeros =
+      makeBlock(DoubleId(0.0), DoubleId(0.0));
+  const CompressedBlockMetadata bZeroToMinusZero =
+      makeBlock(DoubleId(0.0), DoubleId(-0.0));
+  const CompressedBlockMetadata bNegative =
+      makeBlock(DoubleId(-1.5), DoubleId(-2.5));
+  const std::vector<CompressedBlockMetadata> zeroBlocks = {
+      bZeros, bZeroToMinusZero, bNegative};
+
+  // The two ranges for `= 0` (one for `0.0`, one for `-0.0`) are adjacent in
+  // the middle block and must not be merged.
+  makeTestNegativeBoundary(inExpr({DoubleId(0.0)}, true), zeroBlocks,
+                           {bZeroToMinusZero, bNegative});
+  makeTestNegativeBoundary(inExpr({IntId(0)}, true), zeroBlocks,
+                           {bZeroToMinusZero, bNegative});
 }
 
 //______________________________________________________________________________
@@ -955,6 +1211,150 @@ TEST_F(PrefilterExpressionOnMetadataTest, testIsDatatypeExpression) {
                      {b18GapIriAndLiteral, b27, b28});
 }
 
+// Test that `isLiteral` and `isIri` treat the words that a split vocabulary
+// keeps apart from its first underlying vocabulary (for example, the WKT
+// literals of a geo-split vocabulary) as literals.
+TEST_F(PrefilterExpressionOnMetadataTest, isLiteralAndIsIriWithSplitOffWords) {
+  // Two blocks of plain literals, two blocks of IRIs, and two blocks of
+  // split-off words, whose `Id`s have a marker bit and are larger than those
+  // of the IRIs.
+  auto splitOffId = [](uint64_t i) {
+    return VocabId(
+        (uint64_t{1} << PolymorphicVocabulary::splitVocabularyMarkerShift) | i);
+  };
+  const CompressedBlockMetadata bSplitOff1 =
+      makeBlock(splitOffId(0), splitOffId(1));
+  const CompressedBlockMetadata bSplitOff2 =
+      makeBlock(splitOffId(2), splitOffId(3));
+  const std::vector<CompressedBlockMetadata> input = {
+      b19, b21, b23, b24, bSplitOff1, bSplitOff2};
+  const std::vector<CompressedBlockMetadata> literals = {b19, b21, bSplitOff1,
+                                                         bSplitOff2};
+  const std::vector<CompressedBlockMetadata> iris = {b23, b24};
+
+  // `isLiteral` and `!isIri` keep exactly the blocks of the literals.
+  EXPECT_EQ(toVec(isLit()->evaluate(indexImpl, input, 2)), literals);
+  EXPECT_EQ(toVec(notExpr(isIri())->evaluate(indexImpl, input, 2)), literals);
+
+  // `isIri` and `!isLiteral` keep exactly the blocks of the IRIs.
+  EXPECT_EQ(toVec(isIri()->evaluate(indexImpl, input, 2)), iris);
+  EXPECT_EQ(toVec(notExpr(isLit())->evaluate(indexImpl, input, 2)), iris);
+
+  // A block that starts with a plain literal and ends with an IRI and a block
+  // that starts with an IRI and ends with a split-off word are kept by all
+  // four filters. The blocks after `b19` are created in the order of the
+  // input and end with different `Id`s because the block indices and the last
+  // triples have to increase strictly.
+  const CompressedBlockMetadata bLiteralToIri = makeBlock(idHamburg, idIri1);
+  const CompressedBlockMetadata bIris = makeBlock(idIri1, idIri3);
+  const CompressedBlockMetadata bIriToSplitOff =
+      makeBlock(idIri3, splitOffId(1));
+  const CompressedBlockMetadata bSplitOff3 =
+      makeBlock(splitOffId(2), splitOffId(3));
+  const std::vector<CompressedBlockMetadata> mixedInput = {
+      b19, bLiteralToIri, bIris, bIriToSplitOff, bSplitOff3};
+  const std::vector<CompressedBlockMetadata> mixedLiterals = {
+      b19, bLiteralToIri, bIriToSplitOff, bSplitOff3};
+  const std::vector<CompressedBlockMetadata> mixedIris = {bLiteralToIri, bIris,
+                                                          bIriToSplitOff};
+  EXPECT_EQ(toVec(isLit()->evaluate(indexImpl, mixedInput, 2)), mixedLiterals);
+  EXPECT_EQ(toVec(notExpr(isIri())->evaluate(indexImpl, mixedInput, 2)),
+            mixedLiterals);
+  EXPECT_EQ(toVec(isIri()->evaluate(indexImpl, mixedInput, 2)), mixedIris);
+  EXPECT_EQ(toVec(notExpr(isLit())->evaluate(indexImpl, mixedInput, 2)),
+            mixedIris);
+}
+
+// Regression test for the bug reported by @hannahbast in the review of PR #3069
+// (https://github.com/ad-freiburg/qlever/pull/3069): When a
+// `FILTER(ql:isIRI(?x))` or `FILTER(ql:isEncodedIri(?x))` is applied to an
+// index scan that is sorted by `?x`, blocks that consist entirely of encoded
+// IRIs (that is, `ValueId`s of datatype `EncodedVal`) must not be pruned.
+// Encoded IRIs are IRIs, so `isIri` has to keep them, and `isEncodedIri`
+// selects exactly these blocks. The bug was that both used a prefilter of the
+// form `?x >
+// <>`, which only covers the `VocabIndex` range and hence incorrectly discarded
+// blocks that contain only `EncodedVal` ids (these sort *after* all vocabulary
+// IRIs).
+//______________________________________________________________________________
+TEST_F(PrefilterExpressionOnMetadataTest, isIriAndIsEncodedIriKeepEncodedIris) {
+  // Two `EncodedVal` ids that represent encoded IRIs. Their concrete payload is
+  // irrelevant for the prefilter; only their datatype and order matter.
+  const Id encodedIri1 = Id::makeFromEncodedVal(1);
+  const Id encodedIri2 = Id::makeFromEncodedVal(100);
+  const Id vocabIri0 = getVocabId("<x0>");
+  const Id vocabIri1 = getVocabId("<x1>");
+  // Blocks in ascending `ValueId` order over the evaluation column (column 2):
+  // numeric < vocabulary IRIs < encoded IRIs. In addition to the "pure" blocks
+  // (whose two bounding `ValueId`s have the same datatype), we also add
+  // "mixed" blocks whose bounding `ValueId`s have different datatypes. A mixed
+  // block might "hide" a matching value of any datatype in between its bounds,
+  // so it is conservatively kept by *every* prefilter; in particular it is part
+  // of the result of a prefilter as well as of its negation.
+  const CompressedBlockMetadata blockInt = makeBlock(IntId(0), IntId(5));
+  // A mixed block spanning a numeric literal and a regular vocabulary IRI.
+  const CompressedBlockMetadata blockIntAndVocabIri =
+      makeBlock(IntId(5), vocabIri0);
+  // A block that consists entirely of regular vocabulary IRIs.
+  const CompressedBlockMetadata blockVocabIri = makeBlock(vocabIri0, vocabIri1);
+  // A mixed block spanning a regular vocabulary IRI and an encoded IRI.
+  const CompressedBlockMetadata blockVocabAndEncodedIri =
+      makeBlock(vocabIri1, encodedIri1);
+  // A block that consists entirely of encoded IRIs.
+  const CompressedBlockMetadata blockEncodedIri =
+      makeBlock(encodedIri1, encodedIri2);
+  const std::vector<CompressedBlockMetadata> blocks = {
+      blockInt, blockIntAndVocabIri, blockVocabIri, blockVocabAndEncodedIri,
+      blockEncodedIri};
+
+  // `isIri` must keep the regular vocabulary IRI block and the encoded IRI
+  // block (before the fix, `blockEncodedIri` was incorrectly pruned), as well
+  // as both mixed blocks.
+  EXPECT_EQ(toVec(isIri()->evaluate(indexImpl, blocks, 2)),
+            (std::vector<CompressedBlockMetadata>{
+                blockIntAndVocabIri, blockVocabIri, blockVocabAndEncodedIri,
+                blockEncodedIri}));
+
+  // `isEncodedIri` must keep the encoded IRI block and the two mixed blocks,
+  // but prune the pure numeric and pure vocabulary IRI blocks. We build the
+  // prefilter via the same path as the query engine (from the SPARQL
+  // expression), which is where the datatype of the prefilter is chosen. Before
+  // the fix, this produced a `> <>` prefilter that kept `blockVocabIri` and
+  // pruned `blockEncodedIri`.
+  auto isEncodedIriSparqlExpr = sparqlExpression::makeIsEncodedIriExpression(
+      std::make_unique<sparqlExpression::VariableExpression>(Variable{"?x"}));
+  auto prefilterVec =
+      isEncodedIriSparqlExpr->getPrefilterExpressionForMetadata(lvc);
+  ASSERT_EQ(prefilterVec.size(), 1u);
+  const auto& isEncodedIriPrefilter = prefilterVec.at(0).first;
+  EXPECT_EQ(
+      toVec(isEncodedIriPrefilter->evaluate(indexImpl, blocks, 2)),
+      (std::vector<CompressedBlockMetadata>{
+          blockIntAndVocabIri, blockVocabAndEncodedIri, blockEncodedIri}));
+
+  // Negated cases. Negated prefilters are easy to get wrong (they combine the
+  // sub-ranges via De Morgan, so a union becomes an intersection), hence we
+  // check them explicitly.
+
+  // `!isIri` must prune *both* pure IRI blocks: the regular vocabulary IRI
+  // block and the encoded IRI block (encoded IRIs are IRIs, so `!isIri`
+  // excludes them too). It keeps the numeric block and, as always, the mixed
+  // blocks. Note that `blockIntAndVocabIri` and `blockVocabAndEncodedIri` are
+  // part of the result of both `isIri` and `!isIri`.
+  EXPECT_EQ(toVec(isIri(true)->evaluate(indexImpl, blocks, 2)),
+            (std::vector<CompressedBlockMetadata>{blockInt, blockIntAndVocabIri,
+                                                  blockVocabAndEncodedIri}));
+
+  // `!isEncodedIri` must prune only the pure encoded IRI block and keep
+  // everything else, in particular the pure vocabulary IRI block and the mixed
+  // blocks. Note that `blockIntAndVocabIri` and `blockVocabAndEncodedIri` are
+  // part of the result of both `isEncodedIri` and `!isEncodedIri`.
+  EXPECT_EQ(toVec(isEncodedIri(true)->evaluate(indexImpl, blocks, 2)),
+            (std::vector<CompressedBlockMetadata>{blockInt, blockIntAndVocabIri,
+                                                  blockVocabIri,
+                                                  blockVocabAndEncodedIri}));
+}
+
 // Test InExpression
 //______________________________________________________________________________
 TEST_F(PrefilterExpressionOnMetadataTest, testIsInExpression) {
@@ -1173,8 +1573,12 @@ TEST_F(PrefilterExpressionOnMetadataTest, testRelationalPrefilteringDates) {
 }
 
 //______________________________________________________________________________
-// Test that correct errors are thrown for invalid input (condition)
+// Test that correct errors are thrown for invalid input (condition). The check
+// is only run when the expensive checks are enabled.
 TEST_F(PrefilterExpressionOnMetadataTest, testInputConditionCheck) {
+  if constexpr (!ad_utility::areExpensiveChecksEnabled) {
+    GTEST_SKIP() << "The input condition check is an expensive check";
+  }
   makeTestErrorCheck(le(IntId(5)), blocksWithDuplicate1,
                      "Found block metadata duplicates");
   makeTestErrorCheck(andExpr(gt(VocabId(10)), le(VocabId(20))),
@@ -1195,7 +1599,7 @@ TEST_F(PrefilterExpressionOnMetadataTest, testInputConditionCheck) {
 // Test the (full) invariant check of `ScanSpecAndBlocks` constructor.
 TEST_F(PrefilterExpressionOnMetadataTest,
        testScanSpecAndBlocksConstructionFromPrefilteredBlocks) {
-  auto blockRanges = gt(IntId(0))->evaluate(lvc, blocks, 2);
+  auto blockRanges = gt(IntId(0))->evaluate(indexImpl, blocks, 2);
   ASSERT_NO_THROW(CompressedRelationReader::ScanSpecAndBlocks(
       ScanSpecification{VocabId10, DoubleId33, std::nullopt}, blockRanges));
   ASSERT_NO_THROW(CompressedRelationReader::ScanSpecAndBlocks(
@@ -1211,28 +1615,137 @@ TEST_F(PrefilterExpressionOnMetadataTest,
   }
 }
 
+// Test the prefilter of `STRSTARTS` for prefixes that end with the start of a
+// contraction of the collation (see `getPrefixesCoveringExtensions`). Each
+// block holds a single word, so the result shows exactly which words the
+// prefilter keeps: all words that start with the prefix, and a few others that
+// lie in the same ranges of the `PRIMARY` level.
+TEST_F(PrefilterExpressionOnMetadataTest, testPrefixRegexWithContractions) {
+  // Words in Latin, Thai, Cyrillic, and Arabic script, some of which start
+  // with a contraction.
+  std::vector<std::string> words{"a",   "z",  "ก",  "กข", "เก", "เข", "ข",
+                                 "ขเก", "ขเ", "и",  "иб", "й",  "йа", "к",
+                                 "ا",   "اب", "آب", "ب",  "بِ"};
+
+  // An index with one triple per word. The IRIs are encoded in their `Id`s, so
+  // the vocabulary ends with the last word.
+  std::string turtle;
+  for (size_t i = 0; i < words.size(); ++i) {
+    absl::StrAppend(&turtle, "<http://ex/", i + 1, "> <http://ex/0> \"",
+                    words[i], "\" .\n");
+  }
+  ad_utility::testing::TestIndexConfig config{turtle};
+  config.encodedPrefixesWithoutAngleBrackets =
+      std::vector<std::string>{"http://ex/"};
+  auto* qec = ad_utility::testing::getQec(std::move(config));
+
+  // One block per word, in the order of the `Id`s of the words.
+  auto getId = ad_utility::testing::makeGetId(qec->getIndex());
+  std::vector<std::pair<Id, std::string>> idsAndWords;
+  for (const auto& word : words) {
+    idsAndWords.emplace_back(getId(absl::StrCat("\"", word, "\"")), word);
+  }
+  ql::ranges::sort(idsAndWords);
+  std::vector<CompressedBlockMetadata> blocks;
+  for (const auto& [id, word] : idsAndWords) {
+    blocks.push_back(makeBlock(id, id));
+  }
+
+  // Return the words of the blocks that the prefilter for the `prefix` keeps.
+  auto keptWords = [&](std::string_view prefix, bool isNegated = false) {
+    std::vector<std::string> result;
+    for (const auto& block :
+         toVec(prefixRegex(L(prefix), isNegated)
+                   ->evaluate(qec->getIndex().getImpl(), blocks, 2))) {
+      auto it = ql::ranges::find(blocks, block);
+      result.push_back(idsAndWords.at(it - blocks.begin()).second);
+    }
+    ql::ranges::sort(result);
+    return result;
+  };
+  using ::testing::UnorderedElementsAre;
+
+  // The Thai vowel "เ" sorts after the consonant that follows it, so the words
+  // that start with "เ" are not in the range of "เ", but in the ranges of the
+  // contractions "เก" and "เข". The latter also contains "ขเ", which is equal
+  // to "เข" on the `PRIMARY` level.
+  EXPECT_THAT(keptWords("เ"), UnorderedElementsAre("ขเ", "เก", "เข"));
+  EXPECT_THAT(keptWords("ขเ"), UnorderedElementsAre("ขเ", "ขเก", "เข"));
+
+  // "เก" sorts like "กเ", so it is in the range of "ก".
+  EXPECT_THAT(keptWords("ก"), UnorderedElementsAre("ก", "กข", "เก"));
+
+  // "и" + U+0306 is a contraction, the decomposed "й".
+  EXPECT_THAT(keptWords("и"), UnorderedElementsAre("и", "иб", "й", "йа"));
+
+  // "ا" + U+0653 (madda) is a contraction, the decomposed "آ".
+  EXPECT_THAT(keptWords("ا"), UnorderedElementsAre("ا", "اب", "آب"));
+
+  // Trailing combining marks are removed: "ب" + U+0650 (kasra) keeps "ب".
+  EXPECT_THAT(keptWords("بِ"), UnorderedElementsAre("ب", "بِ"));
+
+  // The ranges at the begin and at the end of the vocabulary.
+  EXPECT_THAT(keptWords("ข"), UnorderedElementsAre("ข", "ขเ", "ขเก", "เข"));
+  EXPECT_THAT(keptWords("0"), UnorderedElementsAre());
+
+  // The negated prefilter keeps all blocks if no word is in the range of the
+  // prefix, and drops the block of "a" for the prefix "a".
+  EXPECT_THAT(keptWords("0", true), ::testing::SizeIs(words.size()));
+  EXPECT_THAT(keptWords("a", true), ::testing::SizeIs(words.size() - 1));
+}
+
 //______________________________________________________________________________
 // Check for correctness given only one CompressedBlockMetadata value is
 // provided.
 TEST_F(PrefilterExpressionOnMetadataTest, testWithFewBlockMetadataValues) {
   auto expr = orExpr(eq(DoubleId(-6.25)), eq(IntId(0)));
   std::vector<CompressedBlockMetadata> input = {b16};
-  EXPECT_EQ(toVec(expr->evaluate(lvc, input, 0)), input);
-  EXPECT_EQ(toVec(expr->evaluate(lvc, input, 1)), input);
-  EXPECT_EQ(toVec(expr->evaluate(lvc, input, 2)), input);
+  EXPECT_EQ(toVec(expr->evaluate(indexImpl, input, 0)), input);
+  EXPECT_EQ(toVec(expr->evaluate(indexImpl, input, 1)), input);
+  EXPECT_EQ(toVec(expr->evaluate(indexImpl, input, 2)), input);
   expr = eq(DoubleId(-6.25));
   input = {b15, b16, b17};
-  EXPECT_EQ(toVec(expr->evaluate(lvc, input, 2)),
+  EXPECT_EQ(toVec(expr->evaluate(indexImpl, input, 2)),
             (std::vector<CompressedBlockMetadata>{b15, b16}));
-  EXPECT_EQ(toVec(expr->evaluate(lvc, input, 1)),
+  EXPECT_EQ(toVec(expr->evaluate(indexImpl, input, 1)),
             std::vector<CompressedBlockMetadata>{});
-  EXPECT_EQ(toVec(expr->evaluate(lvc, input, 0)),
+  EXPECT_EQ(toVec(expr->evaluate(indexImpl, input, 0)),
             std::vector<CompressedBlockMetadata>{});
 }
 
 //______________________________________________________________________________
+// Test the prefilter for `ql:isGeoPoint` and `!ql:isGeoPoint`. The geo points
+// that are encoded in the `Id` sort in one contiguous range between the dates
+// and the blank nodes.
+TEST_F(PrefilterExpressionOnMetadataTest, testIsGeoPointPrefilter) {
+  // Keep the blocks of points and the mixed blocks at both ends of their range
+  // (`b2` has mixed datatypes too, which `evaluate` always keeps).
+  makeTestIsDatatype(
+      isGeoPoint(),
+      {b2, bDateGeoPointGap, bGeoPoint1, bGeoPoint2, bGeoPointBlankGap}, false,
+      std::vector<CompressedBlockMetadata>(allTestBlocksIsGeoPoint));
+  // The negation keeps everything but the blocks of points only.
+  makeTestIsDatatype(
+      notExpr(isGeoPoint()),
+      {b1, b2, b6, b19, b27, bDateGeoPointGap, bGeoPointBlankGap, bBlank},
+      false, std::vector<CompressedBlockMetadata>(allTestBlocksIsGeoPoint));
+
+  // For blocks of points only, keep all of them, and none for the negation.
+  makeTestIsDatatype(isGeoPoint(), {bGeoPoint1, bGeoPoint2, bGeoPoint3}, false,
+                     {bGeoPoint1, bGeoPoint2, bGeoPoint3});
+  makeTestIsDatatype(notExpr(isGeoPoint()), {}, false,
+                     {bGeoPoint1, bGeoPoint2, bGeoPoint3});
+
+  // A block that spans the whole range of the points (from the dates to the
+  // blank nodes) is kept in both cases.
+  makeTestIsDatatype(isGeoPoint(), {b28}, false, {b19, b27, b28});
+  makeTestIsDatatype(notExpr(isGeoPoint()), {b19, b27, b28}, false,
+                     {b19, b27, b28});
+}
+
 // Test method clone. clone() creates a copy of the complete PrefilterExpression
 // tree.
+//______________________________________________________________________________
 TEST_F(PrefilterExpressionOnMetadataTest, testMethodClonePrefilterExpression) {
   makeTestClone(lt(VocabId(10)));
   makeTestClone(gt(referenceDate2));
@@ -1241,6 +1754,7 @@ TEST_F(PrefilterExpressionOnMetadataTest, testMethodClonePrefilterExpression) {
   makeTestClone(isIri(false));
   makeTestClone(isNum(false));
   makeTestClone(isBlank(true));
+  makeTestClone(isGeoPoint(true));
   makeTestClone(andExpr(lt(VocabId(20)), gt(VocabId(10))));
   makeTestClone(neq(IntId(10)));
   makeTestClone(le(LVE("\"Hello World\"", lvc)));
@@ -1279,6 +1793,9 @@ TEST_F(PrefilterExpressionOnMetadataTest, testEqualityOperator) {
   ASSERT_FALSE(*isLit() == *isNum());
   ASSERT_TRUE(*isIri(true) == *isIri(true));
   ASSERT_FALSE(*isNum(true) == *isNum(false));
+  ASSERT_TRUE(*isGeoPoint() == *isGeoPoint());
+  ASSERT_FALSE(*isGeoPoint() == *isBlank());
+  ASSERT_FALSE(*isGeoPoint(true) == *isGeoPoint(false));
   // NotExpression
   ASSERT_TRUE(*notExpr(eq(IntId(0))) == *notExpr(eq(IntId(0))));
   ASSERT_TRUE(*notExpr(notExpr(ge(VocabId(0)))) ==
@@ -1430,9 +1947,15 @@ TEST_F(PrefilterExpressionOnMetadataTest,
   EXPECT_THAT(*isNum(),
               matcher("Prefilter IsDatatypeExpression:\nPrefilter "
                       "for datatype: Numeric\nis negated: false.\n.\n"));
+  EXPECT_THAT(*isEncodedIri(),
+              matcher("Prefilter IsDatatypeExpression:\nPrefilter "
+                      "for datatype: EncodedIri\nis negated: false.\n.\n"));
   EXPECT_THAT(*isBlank(true),
               matcher("Prefilter IsDatatypeExpression:\nPrefilter "
                       "for datatype: Blank\nis negated: true.\n.\n"));
+  EXPECT_THAT(*isGeoPoint(),
+              matcher("Prefilter IsDatatypeExpression:\nPrefilter "
+                      "for datatype: GeoPoint\nis negated: false.\n.\n"));
   EXPECT_THAT(*notExpr(isNum()),
               matcher("Prefilter NotExpression:\nchild {Prefilter "
                       "IsDatatypeExpression:\nPrefilter for datatype: "
@@ -1465,4 +1988,116 @@ TEST(PrefilterExpressionExpressionOnMetadataTest,
       ::testing::HasSubstr(
           "Set unknown (relational) comparison operator for the creation of "
           "PrefilterExpression on date-values: Undefined CompOp value: 10."));
+}
+
+// Test numeric `FILTER`s on an index. With three rows per block, the values
+// of `<p>` form the blocks [1, 2, 3], [4, 5, 6], [7, 8, -5], [-4, -3, -2]; the
+// third block spans the boundary between non-negative and negative numbers and
+// is neither the first nor the last block of the relation, so that only the
+// prefilter decides whether it is read (the same for `<q>` with `Double`s).
+TEST(PrefilterExpressionIndex, negativeNumberBoundaryEndToEnd) {
+  std::string turtle;
+  for (int i : {1, 2, 3, 4, 5, 6, 7, 8, -5, -4, -3, -2}) {
+    absl::StrAppend(&turtle, "<s", i, "> <p> ", i, " . <t", i, "> <q> ", i,
+                    ".5 . ");
+  }
+  ad_utility::testing::TestIndexConfig config{turtle};
+  config.rowsPerBlock = 3;
+  auto* qec = ad_utility::testing::getQec(std::move(config));
+  // The `ORDER BY ?x` makes the planner choose the scan that is sorted by
+  // `?x`, which is the one the prefilter applies to.
+  auto query = [qec](std::string_view predicate, std::string_view filter) {
+    auto cancellationHandle =
+        std::make_shared<ad_utility::CancellationHandle<>>();
+    QueryPlanner planner{qec, cancellationHandle};
+    auto parsedQuery = ad_utility::testing::parseQuery(
+        absl::StrCat("SELECT ?s WHERE { ?s <", predicate, "> ?x . FILTER(?x ",
+                     filter, ") } ORDER BY ?x"));
+    auto tree = planner.createExecutionTree(parsedQuery);
+    ad_utility::Timer timer{ad_utility::Timer::Started};
+    std::string result;
+    for (const auto& block : ExportQueryExecutionTrees::computeResult(
+             parsedQuery, *tree, ad_utility::MediaType::tsv, timer,
+             std::move(cancellationHandle))) {
+      result += block;
+    }
+    return result;
+  };
+
+  // Bounds between the two non-negative values of the boundary block: the
+  // relevant ID range is empty, but the block has to be read.
+  EXPECT_EQ(query("p", "> 7"), "?s\n<s8>\n");
+  EXPECT_EQ(query("p", ">= 8"), "?s\n<s8>\n");
+  EXPECT_EQ(query("q", "> 7.5"), "?s\n<t8>\n");
+  EXPECT_EQ(query("q", ">= 8.5"), "?s\n<t8>\n");
+
+  // Bounds inside an earlier block, and negative bounds.
+  EXPECT_EQ(query("p", "> 5"), "?s\n<s6>\n<s7>\n<s8>\n");
+  EXPECT_EQ(query("p", "<= -4"), "?s\n<s-5>\n<s-4>\n");
+  EXPECT_EQ(query("p", "< -4"), "?s\n<s-5>\n");
+  EXPECT_EQ(query("q", "<= -4.5"), "?s\n<t-5>\n<t-4>\n");
+}
+
+// Test that every prefilter keeps the blocks that contain words of a secondary
+// vocabulary. Their `Id`s are sorted after all words of the main vocabulary,
+// but not by their string value (see `index/vocabulary/SecondaryVocabulary.h`),
+// so no prefilter can judge them. This holds for the `Id`s of the secondary
+// vocabulary itself and for local vocab entries that are stored in it.
+TEST(PrefilterExpressionIndex, blocksWithSecondaryVocabularyAreKept) {
+  // The main vocabulary holds `<a>`, `<c>`, `<p>`, and `<s>`, the secondary one
+  // `"a"`, `<b>`, and `<d>` (at the indices 0, 1, and 2).
+  ad_utility::testing::TestIndexConfig config{"<s> <p> <a> . <s> <p> <c> ."};
+  config.secondaryVocabWords = std::vector<std::string>{"\"a\"", "<b>", "<d>"};
+  auto index = ad_utility::testing::makeTestIndex(std::move(config));
+  const auto& indexImpl = index.getImpl();
+  auto getVocabId = ad_utility::testing::makeGetId(index);
+  auto secondaryVocabId = [](uint64_t i) {
+    return Id::makeFromSecondaryVocabIndex(SecondaryVocabIndex::make(i));
+  };
+
+  // A local vocab entry for `<b>`, which is stored in the secondary vocabulary.
+  auto getLocalVocabId = ad_utility::testing::makeGetLocalVocabId();
+  Id localVocabIdB = getLocalVocabId(ad_utility::testing::iriLocalVocabEntry(
+      "<b>", indexImpl.getLocalVocabContext()));
+  ASSERT_EQ(localVocabIdB, secondaryVocabId(1));
+
+  // Three blocks without a word of the secondary vocabulary (the first, the
+  // second, and the last one), and three blocks with such a word.
+  auto makeBlock = [blockIndex = size_t{0}](
+                       Id first, Id last) mutable -> CompressedBlockMetadata {
+    return {{{},
+             0,
+             {VocabId10, DoubleId33, first, GraphId},
+             {VocabId10, DoubleId33, last, GraphId},
+             {},
+             false},
+            blockIndex++};
+  };
+  auto blockInt = makeBlock(IntId(1), IntId(2));
+  auto blockVocab = makeBlock(getVocabId("<a>"), getVocabId("<c>"));
+  auto blockVocabAndSecondary =
+      makeBlock(getVocabId("<p>"), secondaryVocabId(0));
+  auto blockLocalVocabInSecondary = makeBlock(localVocabIdB, localVocabIdB);
+  auto blockSecondary = makeBlock(secondaryVocabId(2), secondaryVocabId(2));
+  auto blockBlankNodes = makeBlock(BlankNodeId(1), BlankNodeId(2));
+  const std::vector<CompressedBlockMetadata> blocks{blockInt,
+                                                    blockVocab,
+                                                    blockVocabAndSecondary,
+                                                    blockLocalVocabInSecondary,
+                                                    blockSecondary,
+                                                    blockBlankNodes};
+
+  // A prefilter that has nothing to do with the vocabularies keeps the three
+  // blocks with a word of the secondary vocabulary.
+  EXPECT_EQ(toVec(eq(IntId(1))->evaluate(indexImpl, blocks, 2)),
+            (std::vector<CompressedBlockMetadata>{
+                blockInt, blockVocabAndSecondary, blockLocalVocabInSecondary,
+                blockSecondary}));
+
+  // `isIri` keeps the IRIs of the main vocabulary, and those of the secondary
+  // vocabulary, which its own ranges do not cover.
+  EXPECT_EQ(toVec(isIri()->evaluate(indexImpl, blocks, 2)),
+            (std::vector<CompressedBlockMetadata>{
+                blockVocab, blockVocabAndSecondary, blockLocalVocabInSecondary,
+                blockSecondary}));
 }

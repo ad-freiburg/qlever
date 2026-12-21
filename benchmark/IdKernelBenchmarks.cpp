@@ -38,19 +38,22 @@
 #include "../test/engine/ValuesForTesting.h"
 #include "../test/util/IndexTestHelpers.h"
 #include "engine/AddCombinedRowToTable.h"
-#include "engine/Distinct.h"
-#include "engine/ExistsJoin.h"
-#include "engine/Filter.h"
-#include "engine/GroupBy.h"
 #include "engine/QueryExecutionTree.h"
+#include "engine/operation/Distinct.h"
+#include "engine/operation/ExistsJoin.h"
+#include "engine/operation/Filter.h"
+#include "engine/operation/GroupBy.h"
 #include "engine/sparqlExpressions/AggregateExpression.h"
 #include "engine/sparqlExpressions/LiteralExpression.h"
 #include "engine/sparqlExpressions/RelationalExpressions.h"
 #include "global/Id.h"
 #include "index/IdTableUtils.h"
 #include "util/AllocatorWithLimit.h"
-#include "util/JoinAlgorithms/JoinAlgorithms.h"
-#include "util/JoinAlgorithms/JoinColumnMapping.h"
+#include "util/joinAlgorithms/JoinAlgorithms.h"
+#include "util/joinAlgorithms/JoinColumnMapping.h"
+#ifdef QLEVER_USE_SPLIT_LAYOUT
+#include "engine/idTable/splitLayout/IdColumnAlgorithms.h"
+#endif
 
 namespace {
 
@@ -133,7 +136,7 @@ constexpr std::array<size_t, 3> typeSortOrder{1, 2, 0};
 
 ad_utility::AllocatorWithLimit<Id>& allocator() {
   static ad_utility::AllocatorWithLimit<Id> alloc{
-      ad_utility::makeAllocationMemoryLeftThreadsafeObject(
+      ad_utility::makeAllocatorWithLimit<Id>(
           ad_utility::MemorySize::gigabytes(20))};
   return alloc;
 }
@@ -141,16 +144,18 @@ ad_utility::AllocatorWithLimit<Id>& allocator() {
 // A pool that owns `LocalVocabEntry`s for the benchmark (the entries must
 // outlive all tables that contain IDs pointing to them).
 struct LocalVocabPool {
-  std::deque<LocalVocabEntry> entries_;
-  ad_utility::HashMap<uint64_t, const LocalVocabEntry*> byKey_;
+  LocalVocab vocab_{allocator()};
+  ad_utility::HashMap<uint64_t, LocalVocabIndex> byKey_;
 
   Id getId(uint64_t key, const LocalVocabContext& context) {
     auto it = byKey_.find(key);
     if (it == byKey_.end()) {
       std::string word = absl::StrFormat("\"lv%012d\"", key);
-      entries_.push_back(
-          LocalVocabEntry::fromStringRepresentation(std::move(word), context));
-      it = byKey_.emplace(key, &entries_.back()).first;
+      auto index = vocab_.getIndexAndAddIfNotContained(LocalVocabEntry{
+          ad_utility::triple_component::Literal::fromStringRepresentation(
+              std::move(word)),
+          context});
+      it = byKey_.emplace(key, index).first;
     }
     return Id::makeFromLocalVocabIndex(it->second);
   }
@@ -281,8 +286,9 @@ void benchJoin(const Options& opts) {
   auto kernel = [&](int) {
     auto a = left.asStaticView<0>();
     auto b = right.asStaticView<0>();
-    ad_utility::JoinColumnMapping joinColumnData{
-        {{0, 0}}, a.numColumns(), b.numColumns()};
+    std::array<std::array<ColumnIndex, 2>, 1> joinColumns{{{0, 0}}};
+    ad_utility::JoinColumnMapping joinColumnData{joinColumns, a.numColumns(),
+                                                 b.numColumns()};
     auto joinColumnL = a.getColumn(0);
     auto joinColumnR = b.getColumn(0);
     auto aPermuted = a.asColumnSubsetView(joinColumnData.permutationLeft());
@@ -296,9 +302,21 @@ void benchJoin(const Options& opts) {
                    &rowAdder](const auto& itLeft, const auto& itRight) {
       rowAdder.addRow(itLeft - beginLeft, itRight - beginRight);
     };
+#ifdef QLEVER_USE_SPLIT_LAYOUT
+    // The same code path as `JoinImpl::join` with the split layout.
+    (void)addRow;
+    columnBasedIdTable::splitLayout::zipperJoinIdColumns(
+        joinColumnL, joinColumnR,
+        [&rowAdder](size_t l, size_t r) { rowAdder.addRow(l, r); },
+        [&rowAdder](size_t bl, size_t el, size_t br, size_t er) {
+          rowAdder.addRows(ql::views::iota(bl, el), ql::views::iota(br, er));
+        },
+        ad_utility::noop, ad_utility::noop);
+#else
     [[maybe_unused]] auto numOutOfOrder = ad_utility::zipperJoinWithUndef(
         joinColumnL, joinColumnR, ql::ranges::less{}, addRow, ad_utility::noop,
         ad_utility::noop, {}, ad_utility::noop);
+#endif
     auto resultTable = std::move(rowAdder).resultTable();
     resultTable.setColumnSubset(joinColumnData.permutationResult());
     return checksum(resultTable);
@@ -322,8 +340,8 @@ void benchJoinBlocks(const Options& opts) {
       size_t size = std::min(opts.blockSize_, table.numRows() - begin);
       IdTable block{table.numColumns(), allocator()};
       block.insertAtEnd(table, begin, begin + size);
-      blocks.push_back(ad_utility::makeIdTableAndFirstCols<1>(std::move(block),
-                                                              LocalVocab{}));
+      blocks.push_back(ad_utility::makeIdTableAndFirstCols<1>(
+          std::move(block), LocalVocab{allocator()}));
     }
     return blocks;
   };
@@ -350,7 +368,9 @@ void benchSort(const Options& opts) {
 
   auto setup = [&]() { return input.clone(); };
   auto kernel = [&](IdTable table) {
-    IdTableUtils::sort(table, std::vector<ColumnIndex>{0});
+    std::vector<ColumnIndex> sortColumns{0};
+    IdTableUtils::sort(table, sortColumns,
+                       ad_utility::testing::getQec()->sortConfig());
     return checksum(table);
   };
   runAndReport("sort", opts.reps_, setup, kernel);
@@ -366,7 +386,7 @@ std::vector<Result::IdTableVocabPair> splitIntoBlocks(const IdTable& table,
     size_t size = std::min(blockSize, table.numRows() - begin);
     IdTable block{table.numColumns(), allocator()};
     block.insertAtEnd(table, begin, begin + size);
-    blocks.emplace_back(std::move(block), LocalVocab{});
+    blocks.emplace_back(std::move(block), LocalVocab{allocator()});
   }
   return blocks;
 }
@@ -397,8 +417,8 @@ std::shared_ptr<QueryExecutionTree> makeInputTree(
         sortedColumns);
   }
   return ad_utility::makeExecutionTree<ValuesForTesting>(
-      qec, table.clone(), std::move(vars), false, sortedColumns, LocalVocab{},
-      std::nullopt, true);
+      qec, table.clone(), std::move(vars), false, sortedColumns,
+      LocalVocab{allocator()}, std::nullopt, true);
 }
 
 // _____________________________________________________________________________
@@ -509,7 +529,7 @@ void benchGroupBy(const Options& opts, bool lazy) {
     std::vector<std::optional<Variable>> vars{varA, varB};
     auto valuesTree = ad_utility::makeExecutionTree<ValuesForTesting>(
         qec, input.clone(), vars, false, std::vector<ColumnIndex>{0},
-        LocalVocab{}, std::nullopt, !lazy);
+        LocalVocab{allocator()}, std::nullopt, !lazy);
     auto sumExpr = std::make_unique<SumExpression>(
         false, std::make_unique<VariableExpression>(varB));
     Alias alias{SparqlExpressionPimpl{std::move(sumExpr), "SUM(?b)"},

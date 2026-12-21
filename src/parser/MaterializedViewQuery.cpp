@@ -76,7 +76,10 @@ MaterializedViewQuery::MaterializedViewQuery(
 MaterializedViewQuery::MaterializedViewQuery(const SparqlTriple& triple) {
   auto simpleTriple = triple.getSimple();
   auto predicate = extractParameterName(simpleTriple.p_, MATERIALIZED_VIEW_IRI);
-  auto sep = predicate.find("-");
+
+  // Split at the last hyphen (the name of a view may contain hyphens, but the
+  // name of a column, which is a variable name, can not).
+  auto sep = predicate.rfind('-');
 
   if (sep == std::string::npos) {
     throw MaterializedViewConfigException(absl::StrCat(
@@ -96,7 +99,7 @@ MaterializedViewQuery::MaterializedViewQuery(const SparqlTriple& triple) {
 MaterializedViewQuery::MaterializedViewQuery(std::string name,
                                              RequestedColumns requestedColumns)
     : viewName_{std::move(name)},
-      requestedColumns_{std::move(requestedColumns)} {};
+      requestedColumns_{std::move(requestedColumns)} {}
 
 // _____________________________________________________________________________
 ad_utility::HashSet<Variable> MaterializedViewQuery::getVarsToKeep() const {

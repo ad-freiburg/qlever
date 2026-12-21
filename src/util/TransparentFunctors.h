@@ -61,14 +61,14 @@ struct GetImpl {
 // Implementation of `getIf` (see below).
 template <typename T>
 struct GetIfImpl {
-  CPP_template(typename Ptr)(requires std::is_pointer_v<
-                             ql::remove_cvref_t<Ptr>>) constexpr decltype(auto)
-  operator()(Ptr& variantPtr) const {
+  CPP_template(typename Ptr)(
+      requires std::is_pointer_v<ql::remove_cvref_t<Ptr>>)
+  constexpr decltype(auto) operator()(Ptr& variantPtr) const {
     return std::get_if<T>(variantPtr);
   }
-  CPP_template(typename Ptr)(requires CPP_NOT(
-      std::is_pointer_v<ql::remove_cvref_t<Ptr>>)) constexpr decltype(auto)
-  operator()(Ptr& variant) const {
+  CPP_template(typename Ptr)(
+      requires CPP_NOT(std::is_pointer_v<ql::remove_cvref_t<Ptr>>))
+  constexpr decltype(auto) operator()(Ptr& variant) const {
     return std::get_if<T>(&variant);
   }
 };
@@ -95,6 +95,14 @@ struct DereferenceImpl {
   template <typename X>
   constexpr decltype(auto) operator()(X&& x) const {
     return *AD_FWD(x);
+  }
+};
+
+// Implementation of `addressOf` (see below).
+struct AddressOfImpl {
+  template <typename X>
+  constexpr decltype(auto) operator()(X&& x) const {
+    return &AD_FWD(x);
   }
 };
 
@@ -151,6 +159,9 @@ static constexpr detail::StaticCastImpl<T> staticCast{};
 
 // Transparent functor that dereferences a pointer or smart pointer.
 static constexpr detail::DereferenceImpl dereference;
+
+// Transparent functor that gets the address of an object via `operator&`.
+static constexpr detail::AddressOfImpl addressOf;
 
 // Transparent functor for `std::optional::has_value`.
 static constexpr detail::HasValueImpl hasValue;

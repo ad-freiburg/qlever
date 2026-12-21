@@ -17,13 +17,14 @@
 
 #include "backports/StartsWithAndEndsWith.h"
 #include "global/Constants.h"
-#include "index/EncodedIriManager.h"
+#include "index/vocabulary/EncodedIriManager.h"
 #include "util/Exception.h"
 
 namespace ql::exportIds {
 
 using LiteralOrIri = ad_utility::triple_component::LiteralOrIri;
 using Iri = ad_utility::triple_component::Iri;
+using IriView = ad_utility::triple_component::IriView;
 using Literal = ad_utility::triple_component::Literal;
 
 // _____________________________________________________________________________
@@ -81,6 +82,8 @@ std::optional<Literal> idToLiteral(const IndexImpl& index, Id id,
   auto datatype = id.getDatatype();
 
   switch (datatype) {
+    case TripleTermIndex:
+      return std::nullopt;
     case WordVocabIndex:
       return getLiteralOrNullopt(getLiteralOrIriFromWordVocabIndex(index, id));
     case EncodedVal:
@@ -88,6 +91,7 @@ std::optional<Literal> idToLiteral(const IndexImpl& index, Id id,
                                 onlyReturnLiteralsWithXsdString);
     case VocabIndex:
     case LocalVocabIndex:
+    case SecondaryVocabIndex:
       return handleIriOrLiteral(
           getLiteralOrIriFromVocabIndex(index, id, localVocab),
           onlyReturnLiteralsWithXsdString);
@@ -105,7 +109,7 @@ std::optional<Literal> getLiteralOrNullopt(
     return std::move(litOrIri.value().getLiteral());
   }
   return std::nullopt;
-};
+}
 
 // _____________________________________________________________________________
 std::optional<LiteralOrIri> idToLiteralOrIriForEncodedValue(Id id) {
@@ -134,15 +138,20 @@ LiteralOrIri getLiteralOrIriFromWordVocabIndex(const IndexImpl& index, Id id) {
   return LiteralOrIri{
       ad_utility::triple_component::Literal::literalWithoutQuotes(
           index.indexToString(id.getWordVocabIndex()))};
-};
+}
 
 // _____________________________________________________________________________
 std::optional<LiteralOrIri> getLiteralOrIriFromTextRecordIndex(
     const IndexImpl& index, Id id) {
+  // `TextIndexBuilder::buildDocsDB` stores the text of a docsfile line
+  // verbatim, so the excerpt is plain text and becomes the literal's content as
+  // it is. Unescaping it would reinterpret a backslash in the text, e.g. in a
+  // Windows path.
+  std::string excerpt = index.getTextExcerpt(id.getTextRecordIndex());
   return LiteralOrIri{
-      ad_utility::triple_component::Literal::literalWithoutQuotes(
-          index.getTextExcerpt(id.getTextRecordIndex()))};
-};
+      ad_utility::triple_component::Literal::literalWithNormalizedContent(
+          excerpt)};
+}
 
 // _____________________________________________________________________________
 std::optional<LiteralOrIri> idToLiteralOrIri(const IndexImpl& index, Id id,
@@ -150,10 +159,13 @@ std::optional<LiteralOrIri> idToLiteralOrIri(const IndexImpl& index, Id id,
                                              bool skipEncodedValues) {
   using enum Datatype;
   switch (id.getDatatype()) {
+    case TripleTermIndex:
+      return std::nullopt;
     case WordVocabIndex:
       return getLiteralOrIriFromWordVocabIndex(index, id);
     case VocabIndex:
     case LocalVocabIndex:
+    case SecondaryVocabIndex:
     case EncodedVal:
       return ql::exportIds::getLiteralOrIriFromVocabIndex(index, id,
                                                           localVocab);
@@ -168,16 +180,83 @@ std::optional<LiteralOrIri> idToLiteralOrIri(const IndexImpl& index, Id id,
 }
 
 // _____________________________________________________________________________
-std::optional<std::string> blankNodeIriToString(const Iri& iri) {
-  const auto& representation = iri.toStringRepresentation();
+template <typename IriType>
+std::optional<std::string_view> blankNodeIriToString(const IriType& iri) {
+  std::string_view representation = iri.toStringRepresentation();
   if (ql::starts_with(representation, QLEVER_INTERNAL_BLANK_NODE_IRI_PREFIX)) {
-    std::string_view view = representation;
-    view.remove_prefix(QLEVER_INTERNAL_BLANK_NODE_IRI_PREFIX.size());
-    view.remove_suffix(1);
-    AD_CORRECTNESS_CHECK(ql::starts_with(view, "_:"));
-    return std::string{view};
+    representation.remove_prefix(QLEVER_INTERNAL_BLANK_NODE_IRI_PREFIX.size());
+    representation.remove_suffix(1);
+    AD_CORRECTNESS_CHECK(ql::starts_with(representation, "_:"));
+    return representation;
   }
   return std::nullopt;
+}
+
+template std::optional<std::string_view> blankNodeIriToString<Iri>(const Iri&);
+template std::optional<std::string_view> blankNodeIriToString<IriView>(
+    const IriView&);
+
+namespace {
+// Return the word of the secondary vocabulary of `index` that `id` (which must
+// be of type `SecondaryVocabIndex`) refers to.
+std::string_view getSecondaryVocabWord(const IndexImpl& index, Id id) {
+  const auto* secondaryVocab = index.secondaryVocab();
+  AD_CORRECTNESS_CHECK(secondaryVocab != nullptr,
+                       "Encountered an `Id` of a secondary vocabulary, but "
+                       "the index has no secondary vocabulary");
+  return (*secondaryVocab)[id.getSecondaryVocabIndex()];
+}
+
+// The common implementation of `isIri` (`checkIri == true`) and `isLiteral`
+// (`checkIri == false`), see there.
+template <bool checkIri>
+std::optional<bool> isIriOrLiteral(const IndexImpl& index, Id id) {
+  // The words of the local and secondary vocabulary are IRIs or literals in
+  // their string representation, which starts with this character.
+  static constexpr char firstChar = checkIri ? '<' : '"';
+  using enum Datatype;
+  switch (id.getDatatype()) {  // LCOV_EXCL_BR_LINE
+    case Undefined:
+      return std::nullopt;
+    case VocabIndex:
+      return checkIri ? index.getVocab().isIri(id.getVocabIndex())
+                      : index.getVocab().isLiteral(id.getVocabIndex());
+    case LocalVocabIndex:
+      return ql::starts_with(
+          std::string_view{id.getLocalVocabIndex()->toStringRepresentation()},
+          firstChar);
+    case SecondaryVocabIndex:
+      return ql::starts_with(getSecondaryVocabWord(index, id), firstChar);
+    case EncodedVal:
+      // We currently only encode IRIs in an `Id` of type `EncodedVal`.
+      return checkIri;
+    case Bool:
+    case Int:
+    case Double:
+    case Date:
+    case GeoPoint:
+      return !checkIri;
+    case TripleTermIndex:
+      // A triple term is neither an IRI nor a literal (SPARQL 1.2 sections
+      // 17.4.2.3 and 17.4.2.5).
+      return false;
+    case TextRecordIndex:
+    case WordVocabIndex:
+    case BlankNodeIndex:
+      return false;
+  }
+  AD_FAIL();  // LCOV_EXCL_LINE
+}  // LCOV_EXCL_LINE
+}  // namespace
+
+// _____________________________________________________________________________
+std::optional<bool> isIri(const IndexImpl& index, Id id) {
+  return isIriOrLiteral<true>(index, id);
+}
+
+// _____________________________________________________________________________
+std::optional<bool> isLiteral(const IndexImpl& index, Id id) {
+  return isIriOrLiteral<false>(index, id);
 }
 
 // _____________________________________________________________________________
@@ -185,7 +264,12 @@ LiteralOrIri getLiteralOrIriFromVocabIndex(const IndexImpl& index, Id id,
                                            const LocalVocab& localVocab) {
   switch (id.getDatatype()) {
     case Datatype::LocalVocabIndex:
-      return localVocab.getWord(id.getLocalVocabIndex()).asLiteralOrIri();
+      // TODO<RobinTF> Avoid this copy, e.g. by returning a
+      // `LiteralOrIriView` (which is only valid as long as the `localVocab`)
+      // where the callers allow it.
+      return localVocab.getWord(id.getLocalVocabIndex())
+          .asLiteralOrIri()
+          .toOwned();
     case Datatype::VocabIndex: {
       auto getEntity = [&index, id]() {
         return index.indexToString(id.getVocabIndex());
@@ -199,6 +283,9 @@ LiteralOrIri getLiteralOrIriFromVocabIndex(const IndexImpl& index, Id id,
                                           std::string_view>);
       return LiteralOrIri::fromStringRepresentation(std::string(getEntity()));
     }
+    case Datatype::SecondaryVocabIndex:
+      return LiteralOrIri::fromStringRepresentation(
+          std::string{getSecondaryVocabWord(index, id)});
     case Datatype::EncodedVal:
       return encodedIdToLiteralOrIri(id, index);
     default:
@@ -265,6 +352,10 @@ idToStringAndTypeForEncodedValue(Id id) {
       // keys etc. Consider removing it in the future.
     case EncodedVal:
       return std::pair{absl::StrCat("encodedId: ", id.getBits()), nullptr};
+    case TripleTermIndex:
+      // TODO<Prashanth0703> Implement structural serialization of triple terms.
+      throw std::runtime_error(
+          "Export of triple-term references is not supported yet");
     default:
       AD_FAIL();
   }
@@ -274,6 +365,20 @@ idToStringAndTypeForEncodedValue(Id id) {
 LiteralOrIri encodedIdToLiteralOrIri(Id id, const IndexImpl& index) {
   const auto& mgr = index.encodedIriManager();
   return LiteralOrIri::fromStringRepresentation(mgr.toString(id));
+}
+
+// _____________________________________________________________________________
+PartitionedIdPositions partitionIdPositions(ql::span<const Id> ids) {
+  PartitionedIdPositions positions;
+  positions.vocabIndexIndices_.reserve(ids.size());
+  positions.nonVocabIndexIndices_.reserve(ids.size());
+  ql::ranges::partition_copy(
+      ql::views::iota(size_t{0}, ids.size()),
+      std::back_inserter(positions.vocabIndexIndices_),
+      std::back_inserter(positions.nonVocabIndexIndices_), [&ids](size_t i) {
+        return ids[i].getDatatype() == Datatype::VocabIndex;
+      });
+  return positions;
 }
 
 }  // namespace ql::exportIds

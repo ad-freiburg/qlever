@@ -31,6 +31,19 @@ class UnicodeVocabulary {
 
   auto operator[](uint64_t id) const { return _underlyingVocabulary[id]; }
 
+  // Delegate to `scanAll` of the underlying vocabulary.
+  auto scanAll() const { return _underlyingVocabulary.scanAll(); }
+
+  //____________________________________________________________________________
+  VocabBatchLookupResult lookupBatch(ql::span<const size_t> indices) const {
+    return _underlyingVocabulary.lookupBatch(indices);
+  }
+
+  //____________________________________________________________________________
+  VocabLookupOutput lookupBatchesStreamed(VocabLookupInput input) const {
+    return _underlyingVocabulary.lookupBatchesStreamed(std::move(input));
+  }
+
   [[nodiscard]] uint64_t size() const { return _underlyingVocabulary.size(); }
 
   /// Return a `WordAndIndex` that points to the first entry that is equal or
@@ -93,16 +106,17 @@ class UnicodeVocabulary {
       return {std::nullopt, std::nullopt};
     }
 
-    auto lb = lower_bound(prefix, SortLevel::PRIMARY);
-    auto transformed = _comparator.transformToFirstPossibleBiggerValue(
-        prefix, SortLevel::PRIMARY);
-
-    auto ub = lower_bound(transformed, SortLevel::PRIMARY);
-
     auto toOptionalIndex = [](const WordAndIndex& wi) {
       return wi.isEnd() ? std::nullopt : std::optional{wi.index()};
     };
 
+    auto lb = lower_bound(prefix, SortLevel::PRIMARY);
+    auto transformed = _comparator.transformToFirstPossibleBiggerValueOrNullopt(
+        prefix, SortLevel::PRIMARY);
+    if (!transformed.has_value()) {
+      return {toOptionalIndex(lb), std::nullopt};
+    }
+    auto ub = lower_bound(transformed.value(), SortLevel::PRIMARY);
     return {toOptionalIndex(lb), toOptionalIndex(ub)};
   }
 

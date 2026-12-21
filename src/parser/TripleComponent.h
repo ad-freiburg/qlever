@@ -10,47 +10,38 @@
 #include <string>
 #include <variant>
 
-#include "backports/StartsWithAndEndsWith.h"
 #include "backports/three_way_comparison.h"
 #include "backports/type_traits.h"
 #include "global/Constants.h"
 #include "global/Id.h"
 #include "global/SpecialIds.h"
-#include "index/EncodedIriManager.h"
-#include "index/LocalVocab.h"
-#include "parser/LiteralOrIri.h"
+#include "parser/ParsedTripleTerm.h"
+#include "parser/data/BlankNode.h"
+#include "rdfTypes/LiteralOrIri.h"
 #include "rdfTypes/RdfEscaping.h"
 #include "rdfTypes/Variable.h"
 #include "util/Date.h"
+#include "util/DefaultedHash.h"
 #include "util/Exception.h"
 #include "util/Forward.h"
 
-class IndexImpl;
-
-namespace ad_utility::detail {
-
-template <typename T, typename U>
-CPP_requires(MoveAssignableWithRequires, requires(T t, U&& u)(t = u));
-
-template <typename T, typename U>
-CPP_concept MoveAssignableWith =
-    CPP_requires_ref(MoveAssignableWithRequires, T, U);
-
-}  // namespace ad_utility::detail
-
 // A wrapper around a `std::variant` that can hold the different types that the
 // subject, predicate, or object of a triple can have in the Turtle Parser.
-// Those currently are `double` (xsd:double and xsd:decimal), `int64_t`
-// (xsd:int and xsd:integer) and `std::string` (variables, IRIs, and literals
-// of any other type).
+// This includes scalar RDF terms, variables, encoded values, and recursive
+// parsed triple terms.
 class TripleComponent {
  public:
   using Literal = ad_utility::triple_component::Literal;
   using Iri = ad_utility::triple_component::Iri;
+  using TripleTerm = ParsedTripleTerm;
+  // A blank node from an RDF document. Blank nodes in SPARQL queries and
+  // updates never become a `BlankNode` here, they are turned into (internal)
+  // variables by the SPARQL parser.
+  using BlankNode = ::BlankNode;
   // Own class for the UNDEF value.
   struct UNDEF {
     // Default equality operator.
-    QL_DEFINE_DEFAULTED_EQUALITY_OPERATOR_LOCAL(UNDEF)
+    QL_DEFINE_DEFAULTED_EQUALITY_OPERATOR_LOCAL(UNDEF, )
     // Hash to arbitrary (fixed) value. For example, needed in
     // `Values::computeMultiplicities`.
     template <typename H>
@@ -62,8 +53,8 @@ class TripleComponent {
  private:
   // The underlying variant type.
   using Variant =
-      std::variant<Id, std::string, double, int64_t, bool, UNDEF, Variable,
-                   Literal, Iri, DateYearOrDuration, GeoPoint>;
+      std::variant<Id, double, int64_t, bool, UNDEF, Variable, Literal, Iri,
+                   BlankNode, DateYearOrDuration, GeoPoint, TripleTerm>;
   Variant _variant;
 
  public:
@@ -75,24 +66,16 @@ class TripleComponent {
   CPP_template(typename FirstArg, typename... Args)(
       requires CPP_NOT(ql::concepts::same_as<ql::remove_cvref_t<FirstArg>,
                                              TripleComponent>) &&
-      std::is_constructible_v<Variant, FirstArg&&, Args&&...>)
-      TripleComponent(FirstArg&& firstArg, Args&&... args)
-      : _variant(AD_FWD(firstArg), AD_FWD(args)...) {
-    if (isString()) {
-      // Storing variables and literals as strings is deprecated. The following
-      // checks help find places, where this is accidentally still done.
-      AD_CONTRACT_CHECK(!ql::starts_with(getString(), "?"));
-      AD_CONTRACT_CHECK(!ql::starts_with(getString(), '"'));
-      AD_CONTRACT_CHECK(!ql::starts_with(getString(), "'"));
-    }
-  }
+      std::is_constructible_v<Variant, FirstArg &&, Args && ...>)
+  TripleComponent(FirstArg&& firstArg, Args&&... args)
+      : _variant(AD_FWD(firstArg), AD_FWD(args)...) {}
 
-  /// Construct from `string_view`s. We need to explicitly implement this
-  /// constructor because  `string_views` are not implicitly convertible to
-  /// `std::string`. Note that this constructor is deliberately NOT explicit.
-  TripleComponent(std::string_view sv) : _variant{std::string{sv}} {
-    checkThatStringIsValid();
-  }
+  // Construct from a `LiteralOrIri`, which becomes a `Literal` or an `Iri`.
+  explicit TripleComponent(
+      ad_utility::triple_component::LiteralOrIri literalOrIri)
+      : _variant{literalOrIri.isIri()
+                     ? Variant{std::move(literalOrIri.getIri())}
+                     : Variant{std::move(literalOrIri.getLiteral())}} {}
 
   /// Defaulted copy and move constructors.
   TripleComponent(const TripleComponent&) = default;
@@ -100,18 +83,9 @@ class TripleComponent {
 
   /// Assignment for types that can be directly assigned to the underlying
   /// variant.
-  CPP_template(typename T)(requires std::is_assignable_v<Variant, T&&>)
-      TripleComponent&
-      operator=(T&& value) {
+  CPP_template(typename T)(requires std::is_assignable_v<Variant, T &&>)
+  TripleComponent& operator=(T&& value) {
     _variant = AD_FWD(value);
-    checkThatStringIsValid();
-    return *this;
-  }
-
-  /// Assign a `std::string` to the variant that is constructed from `value`.
-  TripleComponent& operator=(std::string_view value) {
-    _variant = std::string{value};
-    checkThatStringIsValid();
     return *this;
   }
 
@@ -121,8 +95,8 @@ class TripleComponent {
 
   /// Make a `TripleComponent` directly comparable to the underlying types.
   CPP_template(typename T)(
-      requires ad_utility::SameAsAnyTypeIn<T, Variant>) bool
-  operator==(const T& other) const {
+      requires ad_utility::SameAsAnyTypeIn<T, Variant>)
+  bool operator==(const T& other) const {
     auto ptr = std::get_if<T>(&_variant);
     return ptr && *ptr == other;
   }
@@ -130,21 +104,24 @@ class TripleComponent {
   /// Equality comparison between two `TripleComponent`s.
   QL_DEFINE_DEFAULTED_EQUALITY_OPERATOR(TripleComponent, _variant)
 
-  /// Hash value for `TripleComponent` object.
-  /// Note: It is important to use `ql::concepts::same_as` because otherwise
-  /// this overload would also be eligible for the contained types that are
-  /// implicitly convertible to `TripleComponent` which would lead to strange
-  /// bugs.
-  CPP_template(typename H, typename TC)(
-      requires ql::concepts::same_as<TC, TripleComponent>) friend H
-      AbslHashValue(H h, const TC& tc) {
-    return H::combine(std::move(h), tc._variant);
+  // Apply `visitor` to the value that is currently stored. Used by code that
+  // has to handle all the alternatives exhaustively, but cannot be a member
+  // function, for example the conversions in
+  // `index/TripleComponentConversions.h`.
+  template <typename Visitor>
+  decltype(auto) visit(Visitor&& visitor) const {
+    return std::visit(AD_FWD(visitor), _variant);
   }
 
+  // Hash value for a `TripleComponent` object.
+  //
+  // NOTE: It is important that the hash function of the macro only accepts a
+  // `TripleComponent` itself. Otherwise it would also be eligible for the
+  // contained types, which are implicitly convertible to `TripleComponent`,
+  // and that would lead to strange bugs.
+  QL_DEFINE_DEFAULTED_HASH(TripleComponent, _variant)
+
   /// Check which type the underlying variants hold.
-  [[nodiscard]] bool isString() const {
-    return std::holds_alternative<std::string>(_variant);
-  }
   [[nodiscard]] bool isDouble() const {
     return std::holds_alternative<double>(_variant);
   }
@@ -171,17 +148,24 @@ class TripleComponent {
   Iri& getIri() { return std::get<Iri>(_variant); }
   const Iri& getIri() const { return std::get<Iri>(_variant); }
 
+  bool isTripleTerm() const {
+    return std::holds_alternative<TripleTerm>(_variant);
+  }
+  const TripleTerm& getTripleTerm() const {
+    return std::get<TripleTerm>(_variant);
+  }
+
   bool isUndef() const { return std::holds_alternative<UNDEF>(_variant); }
+
+  bool isBlankNode() const {
+    return std::holds_alternative<BlankNode>(_variant);
+  }
+  const BlankNode& getBlankNode() const {
+    return std::get<BlankNode>(_variant);
+  }
 
   /// Access the value. If one of those methods is called but the variant
   /// doesn't hold the correct type, an exception is thrown.
-  [[nodiscard]] const std::string& getString() const {
-    return std::get<std::string>(_variant);
-  }
-
-  // Non-const overload. TODO<C++23> Deducing this.
-  std::string& getString() { return std::get<std::string>(_variant); }
-
   [[nodiscard]] const double& getDouble() const {
     return std::get<double>(_variant);
   }
@@ -198,43 +182,30 @@ class TripleComponent {
   const Id& getId() const { return std::get<Id>(_variant); }
   Id& getId() { return std::get<Id>(_variant); }
 
+  // Return the value if this is a number (an `int64_t` or `double`, or an `Int`
+  // or `Double` `Id`), and `std::nullopt` otherwise (e.g. for the string
+  // "500").
+  std::optional<double> getNumber() const {
+    if (isInt()) {
+      return static_cast<double>(getInt());
+    } else if (isDouble()) {
+      return getDouble();
+    } else if (isId() && getId().getDatatype() == Datatype::Int) {
+      return static_cast<double>(getId().getInt());
+    } else if (isId() && getId().getDatatype() == Datatype::Double) {
+      return getId().getDouble();
+    }
+    return std::nullopt;
+  }
+
   // Access the underlying variant (mostly used for testing)
   const auto& getVariant() const { return _variant; }
 
-  /// Convert to an RDF literal. `std::strings` will be emitted directly,
-  /// `int64_t` is converted to a `xsd:integer` literal, and a `double` is
-  /// converted to a `xsd:double`.
-  // TODO<joka921> This function is used in only few places and  ignores the
-  // strong typing of `Literal`s etc. It should be removed and its calls be
-  // replaced by calls that work on the strongly typed `TripleComponent`
-  // directly.
-  [[nodiscard]] std::string toRdfLiteral() const;
-
-  /// Convert the `TripleComponent` to an ID if it is not a string. In case of a
-  /// string return `std::nullopt`. This is used in `toValueId` below and during
-  /// the index building when we haven't built the vocabulary yet.
-  [[nodiscard]] std::optional<Id> toValueIdIfNotString(
-      const EncodedIriManager* encodedIriManager) const;
-
-  // Convert the `TripleComponent` to an `Id`. If the `TripleComponent` is a
-  // literal or IRI, resolve using the `vocabulary`. If they are not found in
-  // the vocabulary, return the positions of the two neighboring entries.
-  [[nodiscard]] std::variant<Id, std::pair<VocabIndex, VocabIndex>>
-  toValueIdOrBounds(const IndexImpl& index) const;
-
-  // Like `toValueIdOrBounds`, but returns `std::nullopt` if not found.
-  [[nodiscard]] std::optional<Id> toValueId(const IndexImpl& index) const;
-
-  // Like `toValueIdOrBounds`, but also take the given `LocalVocab` into
-  // account. If this `TripleComponent` is neither found in `vocabulary` nor in
-  // `localVocab`, it will be added to `localVocab`. That way, we always get a
-  // valid `Id`.
-  //
-  // NOTE: The modifier is `&&` because in our uses of this method, the
-  // `TripleComponent` object is created solely to call this method and we want
-  // to avoid copying the literal or IRI when passing it to the local
-  // vocabulary.
-  [[nodiscard]] Id toValueId(const IndexImpl& index, LocalVocab& localVocab) &&;
+  // NOTE: The conversions that require an index (`toValueIdIfNotString`,
+  // `toValueIdOrBounds`, `toValueId`, and `toRdfLiteral`) used to be member
+  // functions here. They are free functions in
+  // `index/TripleComponentConversions.h` now, so that this purely syntactic
+  // parser type does not depend on the `index` library.
 
   // Human-readable output. Is used for debugging, testing, and for the creation
   // of descriptors and cache keys.
@@ -243,26 +214,6 @@ class TripleComponent {
 
   // Return as string.
   [[nodiscard]] std::string toString() const;
-
- private:
-  // The `std::string` alternative of the  underlying variant previously
-  // was also used for variables and literals, which now have their
-  // own alternative. This function checks that a stored `std::string` does not
-  // store a literal or a variable.
-  // TODO<joka921> In most parts of the code, the `std::string` case only stores
-  // IRIs and blank nodes. It would be desirable to check that we are indeed in
-  // one of these cases. However, the `TurtleParser` currently uses a
-  // `TripleComponent` to store literals like `true`, `false`, `12.3` etc. in a
-  // TripleComponent as an intermediate step. Change the turtle parser to make
-  // these cases unnecessary.
-  void checkThatStringIsValid() {
-    if (isString()) {
-      const auto& s = getString();
-      AD_CONTRACT_CHECK(!ql::starts_with(s, '?'));
-      AD_CONTRACT_CHECK(!ql::starts_with(s, '"'));
-      AD_CONTRACT_CHECK(!ql::starts_with(s, '\''));
-    }
-  }
 };
 
 #endif  // QLEVER_SRC_PARSER_TRIPLECOMPONENT_H
