@@ -384,7 +384,7 @@ TEST(GeoVocabularyTest, ReadVersion5) {
       // The centroid keeps its lower 60 bits. With the split layout, the 60-bit
       // points of a real version 5 file are not converted (see
       // `GeometryInfo::fromSerialized` and the test
-      // `GeometryInfoTest.FromSerializedVersion5Centroid`).
+      // `GeometryInfoTest.FromSerializedBeforeVersion8`).
       uint64_t centroid;
       std::memcpy(&centroid, expectedBytes.data() + 16, sizeof(centroid));
       centroid &= bitMaskForLowerBits(60);
