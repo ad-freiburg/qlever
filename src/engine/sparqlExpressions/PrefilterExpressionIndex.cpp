@@ -30,6 +30,20 @@ static IdOrLocalVocabEntry smallestIri(const IndexImpl& index) {
       index.getLocalVocabContext());
 }
 
+// Return the largest possible `Id` of a word of the first underlying
+// vocabulary of a split vocabulary (see `SplitVocabulary`). The `Id`s of the
+// words that are kept apart from it (for example, the WKT literals of a
+// geo-split vocabulary) are larger, in particular, larger than those of all
+// IRIs. All of these words are literals. Without a split vocabulary, there are
+// no such words.
+//
+// NOTE: No word has this `Id` (a vocabulary is never that large), so it never
+// coincides with the first or last `Id` of a block.
+static Id lastIdBeforeSplitOffLiterals() {
+  return Id::makeFromVocabIndex(VocabIndex::make(
+      (uint64_t{1} << PolymorphicVocabulary::splitVocabularyMarkerShift) - 1));
+}
+
 // HELPER FUNCTIONS
 
 // Create and return `std::unique_ptr<PrefilterExpression>(args...)`.
@@ -273,6 +287,17 @@ static BlockMetadataRanges getNegationAwareUnionOfBlockRanges(
     bool isNegated) {
   return isNegated ? getIntersectionOfBlockRanges(r1, r2)
                    : getUnionOfBlockRanges(r1, r2);
+}
+
+// The same for a semantic *conjunction* (`r1 && r2`), which is the
+// intersection without negation and the union under negation. This is used for
+// the vocabulary IRIs, which lie between the literals of the first and those of
+// the other underlying vocabularies of a split vocabulary.
+static BlockMetadataRanges getNegationAwareIntersectionOfBlockRanges(
+    const BlockMetadataRanges& r1, const BlockMetadataRanges& r2,
+    bool isNegated) {
+  return isNegated ? getUnionOfBlockRanges(r1, r2)
+                   : getIntersectionOfBlockRanges(r1, r2);
 }
 }  // namespace logicalOps
 }  // namespace detail
@@ -768,10 +793,16 @@ BlockMetadataRanges IsDatatypeExpression<IsDatatype::IRI>::evaluateImpl(
   //
   // (1) Vocabulary IRIs: Ids containing LITERAL values precede IRI related Ids
   // in order. The smallest possible IRI is represented by "<>", we use its
-  // corresponding ValueId later on as a lower bound.
+  // corresponding ValueId later on as a lower bound. The upper bound excludes
+  // the literals that a split vocabulary keeps apart (see
+  // `lastIdBeforeSplitOffLiterals`).
   auto vocabIriRanges =
-      make<GreaterThanExpression>(smallestIri(index))
-          ->evaluateImpl(index, idRange, blockRange, isNegated_);
+      detail::logicalOps::getNegationAwareIntersectionOfBlockRanges(
+          make<GreaterThanExpression>(smallestIri(index))
+              ->evaluateImpl(index, idRange, blockRange, isNegated_),
+          make<LessEqualExpression>(lastIdBeforeSplitOffLiterals())
+              ->evaluateImpl(index, idRange, blockRange, isNegated_),
+          isNegated_);
   // (2) Encoded IRIs: These sort *after* all vocabulary IRIs, so the `> <>`
   // prefilter above does not cover them and we have to add their datatype range
   // explicitly. Otherwise, blocks that consist entirely of encoded IRIs would
@@ -792,7 +823,9 @@ BlockMetadataRanges IsDatatypeExpression<IsDatatype::LITERAL>::evaluateImpl(
     [[maybe_unused]] bool getTotalComplement) const {
   // For pre-filtering LITERAL related ValueIds we use the ValueId representing
   // the beginning of IRI values as an upper bound and add all the value types
-  // that are literals inlined into a compact representation.
+  // that are literals inlined into a compact representation, as well as the
+  // literals that a split vocabulary keeps apart (see
+  // `lastIdBeforeSplitOffLiterals`).
   //
   // TODO<joka921> Just as for `IsDatatype::IRI` above, the literals of a
   // secondary vocabulary are not covered, because their `Id`s sort after the
@@ -802,11 +835,17 @@ BlockMetadataRanges IsDatatypeExpression<IsDatatype::LITERAL>::evaluateImpl(
   auto nonInlinedRanges =
       make<LessThanExpression>(smallestIri(index))
           ->evaluateImpl(index, idRange, blockRange, isNegated_);
+  auto splitOffRanges =
+      make<GreaterThanExpression>(lastIdBeforeSplitOffLiterals())
+          ->evaluateImpl(index, idRange, blockRange, isNegated_);
 
-  // `LITERAL = inlined || nonInlined` (an intersection under negation, see the
-  // helper for details).
-  return detail::logicalOps::getNegationAwareUnionOfBlockRanges(
-      inlinedRanges, nonInlinedRanges, isNegated_);
+  // `LITERAL = inlined || nonInlined || splitOff` (an intersection under
+  // negation, see the helper for details).
+  using detail::logicalOps::getNegationAwareUnionOfBlockRanges;
+  return getNegationAwareUnionOfBlockRanges(
+      getNegationAwareUnionOfBlockRanges(inlinedRanges, nonInlinedRanges,
+                                         isNegated_),
+      splitOffRanges, isNegated_);
 }
 
 // SECTION IS-IN-EXPRESSION (and NOT-IS-IN-EXPRESSION)
