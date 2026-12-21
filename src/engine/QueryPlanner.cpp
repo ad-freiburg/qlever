@@ -36,6 +36,7 @@
 #include "engine/filterFacts/Canonicalizer.h"
 #include "engine/operation/Bind.h"
 #include "engine/operation/CartesianProductJoin.h"
+#include "engine/operation/ColumnStrippingHelpers.h"
 #include "engine/operation/CountAvailablePredicates.h"
 #include "engine/operation/Describe.h"
 #include "engine/operation/Distinct.h"
@@ -2837,17 +2838,19 @@ std::optional<SubtreePlan> QueryPlanner::createSemiJoinWithSubstitute(
   // would occur `k` times in a column, and the `SpatialJoin` would return each
   // pair of values as often as the product of their numbers of occurrences.
   //
-  // NOTE 2: Each column is stripped from a clone of `base` (see
-  // `makeTreeWithStrippedColumns`), so that each operation occurs only once in
-  // the tree (for example, with its own runtime information). If the stripping
-  // adds a `StripColumns` on top, the clone has the same cache key as `base`,
-  // so `base` is usually computed only once (not if its result is too large
-  // for the cache).
+  // NOTE 2: Each column is stripped from a clone of `base`, so that each
+  // operation occurs only once in the tree (for example, with its own runtime
+  // information). The other columns are removed by a `StripColumns` on top of
+  // the clone, and not via `makeTreeWithStrippedColumns`. That way, the clone
+  // has the same cache key as `base`, so `base` (often an expensive
+  // `SpatialJoin`) is usually computed only once (not if its result is too
+  // large for the cache).
   SubtreePlan substitute = filterAndSubst.substitute_.value();
   for (const auto* variable :
        filterAndSubst.filter_.expression_.containedVariables()) {
-    auto stripped = QueryExecutionTree::makeTreeWithStrippedColumns(
-        base->clone(), std::set<Variable>{*variable});
+    auto stripped = columnStrippingHelpers::addStripOperationIfNecessary(
+                        _qec, base->clone(), std::set<Variable>{*variable})
+                        .value();
     SubtreePlan column{QueryExecutionTree::createDistinctTree(
         stripped,
         std::array<ColumnIndex, 1>{stripped->getVariableColumn(*variable)})};
