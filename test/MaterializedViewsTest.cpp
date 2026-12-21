@@ -3052,8 +3052,8 @@ TEST(MaterializedViewsSpatialJoinTest, BoundingBoxBindRewrite) {
 }
 
 // Test that a `SpatialJoin` also adds the column of `ql:geometryStoreId` to
-// its child `IndexScan`s if the materialized view has it, with or without the
-// bounding box.
+// its child `IndexScan`s if the materialized view has it, but only together
+// with the bounding box.
 TEST(MaterializedViewsSpatialJoinTest, GeometryStoreIdBindRewrite) {
   const std::string onDiskBase = gtestCurrentTestName();
   const std::string viewName = "geoms";
@@ -3102,7 +3102,7 @@ TEST(MaterializedViewsSpatialJoinTest, GeometryStoreIdBindRewrite) {
   }
 
   // With a view of the geometries with only their geometry store IDs, the
-  // children read only that column.
+  // children read neither column (the ID alone saves no lookup).
   qlv.writeMaterializedView("ids", R"(
     PREFIX geo: <http://www.opengis.net/ont/geosparql#>
     SELECT ?osm_id ?intermediate ?geometry ?id {
@@ -3124,7 +3124,7 @@ TEST(MaterializedViewsSpatialJoinTest, GeometryStoreIdBindRewrite) {
       plannedIdOnly.queryExecutionTree().getRootOperation()->getChildren();
   ASSERT_EQ(childrenIdOnly.size(), 2);
   auto geometry1 = V{"?geometry1"};
-  EXPECT_TRUE(childrenIdOnly[0]->containsVariable(
+  EXPECT_FALSE(childrenIdOnly[0]->containsVariable(
       SpatialJoin::getGeometryStoreIdColumnName(geometry1)));
   EXPECT_FALSE(childrenIdOnly[0]->containsVariable(
       SpatialJoin::getBoundingBoxColumnNames(geometry1).first));

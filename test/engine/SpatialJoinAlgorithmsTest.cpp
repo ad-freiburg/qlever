@@ -2435,13 +2435,6 @@ TEST(SpatialJoin, LibspatialJoinWithGeometryStoreIdColumns) {
   EXPECT_FALSE(rowsWith.empty());
   EXPECT_EQ(rowsWith, rowsWithout);
 
-  // The same with the geometry store ID column alone (the bounding boxes are
-  // then read from the `GeoVocabulary`).
-  auto [rowsIdOnly, storedIdOnly, idColumnsIdOnly] = run(false, true);
-  EXPECT_TRUE(idColumnsIdOnly);
-  EXPECT_EQ(storedIdOnly, storedWithout);
-  EXPECT_EQ(rowsIdOnly, rowsWithout);
-
   // The column of only one corner of the bounding box is not used.
   Variable geo{"?geo1"};
   auto onlyLowerLeft = makeChild("1", false, true);

@@ -98,11 +98,12 @@ std::optional<GeometryStoreRow> WKTParser::geometryStoreRow(
   // both (precomputed in a materialized view, see
   // `SpatialJoin::cloneWithPrecomputedColumns`), otherwise from the
   // `GeometryInfo` (a random access to disk).
-  auto idAndBox = [&]() -> std::optional<std::pair<uint64_t, BoundingBox>> {
+  auto idAndBox = [this,
+                   &job]() -> std::optional<std::pair<uint64_t, BoundingBox>> {
     if (job.geometryStoreId.has_value() && job.boundingBox.has_value()) {
       return std::pair{job.geometryStoreId.value(), job.boundingBox.value()};
     }
-    auto info = _index.getVocab().getGeoInfo(vocabIndex);
+    auto info = _index.getVocab().getGeoInfo(job.valueId.getVocabIndex());
     if (!info.has_value() || !info->getGeometryStoreId().has_value()) {
       return std::nullopt;
     }

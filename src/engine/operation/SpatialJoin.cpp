@@ -802,8 +802,12 @@ SpatialJoin::cloneWithPrecomputedColumns() const {
       singleBindPushDown, &sparqlExpression::makeGeometryStoreIdExpression);
 
   // Try to push down both lower left and upper right `BIND`s into a child, and
-  // independently the `BIND` of the geometry store ID. Return the new child if
-  // at least one of the two was successful and `nullopt` otherwise.
+  // then the `BIND` of the geometry store ID. Return the new child if the
+  // bounding box was pushed down and `nullopt` otherwise.
+  //
+  // NOTE: The geometry store ID alone is not pushed down, because
+  // `libspatialjoin` needs the bounding box of every geometry, so the
+  // `GeometryInfo` is read anyway (see `WKTParser::geometryStoreRow`).
   auto tryPushDown = [bindLowerLeft, bindUpperRight, bindGeometryStoreId](
                          std::shared_ptr<QueryExecutionTree> child,
                          const Variable& geomVar)
@@ -813,15 +817,19 @@ SpatialJoin::cloneWithPrecomputedColumns() const {
     // Try to push down `ql:envelopeLowerLeft` and then
     // `ql:envelopeUpperRight` (the bounding box needs both).
     auto [varLowerLeft, varUpperRight] = getBoundingBoxColumnNames(geomVar);
-    auto pushDownBoundingBox = bindLowerLeft(child, geomVar, varLowerLeft);
-    if (pushDownBoundingBox.has_value()) {
-      pushDownBoundingBox =
-          bindUpperRight(pushDownBoundingBox.value(), geomVar, varUpperRight);
+    auto pushDownLowerLeft = bindLowerLeft(child, geomVar, varLowerLeft);
+    if (!pushDownLowerLeft.has_value()) {
+      return std::nullopt;
+    }
+    auto pushDownBoundingBox =
+        bindUpperRight(pushDownLowerLeft.value(), geomVar, varUpperRight);
+    if (!pushDownBoundingBox.has_value()) {
+      return std::nullopt;
     }
 
-    // Try to push down `ql:geometryStoreId`, also without the bounding box.
+    // Try to push down `ql:geometryStoreId`.
     auto pushDownGeometryStoreId =
-        bindGeometryStoreId(pushDownBoundingBox.value_or(child), geomVar,
+        bindGeometryStoreId(pushDownBoundingBox.value(), geomVar,
                             getGeometryStoreIdColumnName(geomVar));
     return pushDownGeometryStoreId.has_value() ? pushDownGeometryStoreId
                                                : pushDownBoundingBox;
