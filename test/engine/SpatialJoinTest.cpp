@@ -1957,6 +1957,15 @@ TEST(SpatialJoin, makeTreeWithStrippedColumns) {
     EXPECT_EQ(newJoin->onlyForTestingGetLibspatialjoinBoundingBoxCols(),
               std::pair(firstTwoColumns, firstTwoColumns));
   }
+
+  // A `SpatialJoin` that lacks a child cannot be stripped.
+  {
+    SpatialJoin incomplete{qec,
+                           SpatialJoinConfiguration{MaxDistanceConfig{1000},
+                                                    V{"?geo_a"}, V{"?geo_c"}},
+                           leftSubtree, std::nullopt};
+    EXPECT_ANY_THROW(incomplete.makeTreeWithStrippedColumns({V{"?b"}}));
+  }
 }
 
 }  // anonymous namespace
