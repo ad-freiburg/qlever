@@ -69,9 +69,10 @@ class GeoPoint {
 
   QL_DEFINE_DEFAULTED_HASH(GeoPoint, lat_, lng_)
 
-  // A GeoPoint stores two values (lat and lng), each quantized to 30 bits.
-  // How the two 30-bit values are arranged in the 60 data bits depends on the
-  // encoding (see `GeoPointEncodingEnum` and `encoding()` below):
+  // A GeoPoint stores two values (lat and lng), each quantized to
+  // `numDataBitsCoordinate` bits. How the two values are arranged in the
+  // `numDataBits` data bits depends on the encoding (see `GeoPointEncodingEnum`
+  // and `encoding()` below):
   //
   // `ZOrder`: The bits are interleaved (Morton or Z-order code): bit `i` of the
   // latitude sits at position `2 * i + 1`, bit `i` of the longitude at
@@ -81,29 +82,34 @@ class GeoPoint {
   // geographic rectangle maps to a small set of ranges. This is what makes a
   // prefilter on the `Id`s of points effective.
   //
-  // `LatMajor`: The latitude is in the upper 30, the longitude in the lower 30
-  // of the 60 bits. A geographic rectangle then only maps to one range per
+  // `LatMajor`: The latitude is in the upper, the longitude in the lower half
+  // of the data bits. A geographic rectangle then only maps to one range per
   // quantized latitude, or, as a single range, to the whole latitude band.
   //
-  // TODO<pas-kes> Use all 64 bits with the split layout. This needs a new place
-  // for the WKT type, which `GeometryInfo` stores in the upper 4 bits of the
-  // centroid.
+  // With the legacy layout, a point uses 60 bits (30 per coordinate), because
+  // the `Id` has only 60 bits for the payload. With the split layout, a point
+  // uses the whole 64-bit payload of an `Id` (32 bits per coordinate).
+#ifdef QLEVER_USE_SPLIT_LAYOUT
+  static constexpr T numDataBits = 64;
+#else
   static constexpr T numDataBits = 60;
-  // The remaining upper bits of the 64-bit representation. They are zero in
-  // the result of `toBitRepresentation()` and hold the datatype when a point is
-  // stored as an `Id`. `GeometryInfo` uses them for the WKT type of a geometry.
+#endif
+  // The remaining upper bits of the 64-bit representation (none with the split
+  // layout). They are zero in the result of `toBitRepresentation()` and hold
+  // the datatype when a point is stored as a legacy `ValueId`.
   static constexpr T numTypeBits = sizeof(T) * 8 - numDataBits;
   static constexpr T numDataBitsCoordinate = numDataBits / 2;
   static constexpr T coordinateMaskFreeBits =
       ad_utility::bitMaskForHigherBits(numTypeBits);
-  // The largest quantized coordinate value (30 one-bits).
+  // The largest quantized coordinate value (`numDataBitsCoordinate` one-bits).
   static constexpr T maxCoordinateEncoded =
       ad_utility::bitMaskForLowerBits(numDataBitsCoordinate);
 
   // Quantize a coordinate in `[-maxValue, maxValue]` to an integer in
   // `[0, maxCoordinateEncoded]` and back. The quantization step is
-  // `2 * maxValue / maxCoordinateEncoded` (about 1.7e-7 degrees for the
-  // latitude, 3.4e-7 degrees for the longitude, i.e. a few centimeters).
+  // `2 * maxValue / maxCoordinateEncoded` (with 30 bits about 1.7e-7 degrees
+  // for the latitude, 3.4e-7 degrees for the longitude, i.e. a few
+  // centimeters, and a quarter of that with 32 bits).
   static T quantizeCoordinate(double value, double maxValue);
   static double dequantizeCoordinate(T quantized, double maxValue);
 
@@ -166,14 +172,13 @@ class GeoPoint {
   // Convert the value of this GeoPoint object to a single bitstring.
   // The conversion will reduce the precision and thus change the value.
   // However the lost precision should only be in the range of centimeters.
-  // Guarantees to only use the lower `numDataBits` (currently 60 bits), with
-  // the quantized lat and lng arranged according to `encoding()` (see above).
+  // Guarantees to only use the lower `numDataBits`, with the quantized lat and
+  // lng arranged according to `encoding()` (see above).
   T toBitRepresentation() const;
 
   // Restore a GeoPoint object from a single bitstring produced by the above
   // function. Due to the reduction of precision this object will not have the
-  // identical value. Ignores the upper 4 bits (only uses the lower
-  // `numDataBits`)
+  // identical value. Ignores the bits above the lower `numDataBits`.
   static GeoPoint fromBitRepresentation(T bits);
 
   // Construct a GeoPoint from a Literal if this Literal represents a WKT POINT,
@@ -191,8 +196,8 @@ class GeoPoint {
  private:
   static inline std::atomic encoding_{GeoPointEncodingEnum::ZOrder};
 
-  // Spread the lower 30 bits of `x` to the even bit positions 0, 2, ..., 58,
-  // and the inverse (which ignores the odd bits).
+  // Spread the lower `numDataBitsCoordinate` bits of `x` to the even bit
+  // positions, and the inverse (which ignores the odd bits).
   static constexpr T spreadBits(T x) {
     x &= maxCoordinateEncoded;
     x = (x | (x << 16)) & 0x0000FFFF0000FFFFULL;

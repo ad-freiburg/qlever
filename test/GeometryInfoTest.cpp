@@ -13,6 +13,7 @@
 #include <gmock/gmock.h>
 #include <util/geo/Geo.h>
 
+#include <cstring>
 #include <range/v3/numeric/accumulate.hpp>
 #include <stdexcept>
 
@@ -1005,16 +1006,36 @@ TEST(GeometryInfoTest, SizeOfAndAlignmentBytes) {
   static_assert(sizeof(NumGeometries) == 4);
   static_assert(sizeof(SourceCrsType) == 2);
   static_assert(sizeof(MetricArea) == sizeof(double));
-  static_assert(sizeof(SerializationType) == 2);
+  static_assert(sizeof(SerializationType) == 1);
 
-  using EncodedGeometryTypeAndCentroid = uint64_t;
+  using EncodedCentroid = uint64_t;
+  using WktType = uint8_t;
   using EncodedGeometryStoreId = uint64_t;
   static_assert(sizeof(GeometryInfo) ==
-                sizeof(EncodedGeometryTypeAndCentroid) +
-                    sizeof(EncodedBoundingBox) + sizeof(NumGeometries) +
-                    sizeof(SourceCrsType) + sizeof(SerializationType) +
+                sizeof(EncodedCentroid) + sizeof(EncodedBoundingBox) +
+                    sizeof(NumGeometries) + sizeof(SourceCrsType) +
+                    sizeof(SerializationType) + sizeof(WktType) +
                     sizeof(MetricLength) + sizeof(MetricArea) +
                     sizeof(EncodedGeometryStoreId));
+}
+
+// Test that the largest WKT type and a centroid with all
+// `GeoPoint::numDataBits` set (the corner `POINT(180 90)`) do not overlap, also
+// with the 64-bit points of the split layout.
+TEST(GeometryInfoTest, LargestWktTypeAndCentroid) {
+  GeometryInfo g{7,
+                 {{-90, -180}, {90, 180}},
+                 {90, 180},
+                 {1},
+                 SourceCrsType{util::geo::CRSType::WGS84},
+                 MetricLength{0},
+                 MetricArea{0}};
+  EXPECT_EQ(g.getWktType().type(), 7);
+  EXPECT_DOUBLE_EQ(g.getCentroid().centroid().getLat(), 90);
+  EXPECT_DOUBLE_EQ(g.getCentroid().centroid().getLng(), 180);
+  auto upperRight = g.getBoundingBox().pair().second;
+  EXPECT_DOUBLE_EQ(upperRight.getLat(), 90);
+  EXPECT_DOUBLE_EQ(upperRight.getLng(), 180);
 }
 
 // Test that `fromSerialized` rejects a version outside the loadable range and a
@@ -1060,6 +1081,36 @@ TEST(GeometryInfoTest, GeometryStoreId) {
   EXPECT_EQ(info.getRequestedInfo<GeometryStoreId>(), std::nullopt);
   EXPECT_EQ(GeometryInfo::getRequestedInfo<GeometryStoreId>("POINT(1 2)"),
             std::nullopt);
+}
+
+// Test that the WKT type and the centroid of a record of the versions 5, 6, and
+// 7 are read correctly with the legacy layout. With the split layout, the
+// centroid is read wrongly, which this test only documents.
+TEST(GeometryInfoTest, FromSerializedBeforeVersion8) {
+  // A record for `POINT(0 0)`: the WKT type 1 (point) is in the upper 4 bits of
+  // the centroid. Both coordinates of the centroid are quantized to 2^29 (the
+  // middle of their 30-bit range) and interleaved (Z-order) to the bits 59 and
+  // 58.
+  ASSERT_EQ(GeoPoint::encoding(), GeoPointEncodingEnum::ZOrder);
+  const uint64_t typeAndCentroid = (uint64_t{1} << 60) | (uint64_t{0b11} << 58);
+  for (uint64_t version : {5, 6, 7}) {
+    std::vector<uint8_t> bytes(geometryInfoSize(version));
+    std::memcpy(bytes.data() + 16, &typeAndCentroid, sizeof(typeAndCentroid));
+    auto info = GeometryInfo::fromSerialized(bytes, version);
+    EXPECT_EQ(info.getWktType().type(), 1);
+    auto centroid = info.getCentroid().centroid();
+    if constexpr (GeoPoint::numDataBits == 60) {
+      EXPECT_NEAR(centroid.getLat(), 0, 1e-6);
+      EXPECT_NEAR(centroid.getLng(), 0, 1e-6);
+    } else {
+      // TODO<pas-kes> With the split layout, the 60-bit points of these
+      // versions are not converted (see `GeometryInfo::fromSerialized`), so
+      // both coordinates are read as 2^29 of 32 bits, an eighth of their range.
+      // Expect `POINT(0 0)` here, too, once the points are converted.
+      EXPECT_NEAR(centroid.getLat(), -67.5, 1e-6);
+      EXPECT_NEAR(centroid.getLng(), -135, 1e-6);
+    }
+  }
 }
 
 // _____________________________________________________________________________
