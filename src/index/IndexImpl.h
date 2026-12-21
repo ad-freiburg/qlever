@@ -905,11 +905,14 @@ class IndexImpl {
   // file per partial vocabulary) back from disk, convert their partial to
   // global IDs using the corresponding partial-vocabulary mappings, and feed
   // them into the sorter for the first permutation. Use at most `numThreads`
-  // workers for the conversion.
+  // workers for the conversion. Assign triple-term indices after conversion
+  // (see `appendTripleTermOccurrenceRows` in `IndexBuilderTypes.h`).
   template <typename Func>
   FirstPermutationSorterAndInternalTriplesAsPso convertPartialToGlobalIds(
-      const BuildPartialVocabulariesResult& data, Func isQLeverInternalTriple,
-      size_t numThreads);
+      const BuildPartialVocabulariesResult& data,
+      const ad_utility::vocabulary_merger::VocabularyMetaData&
+          vocabularyMetaData,
+      Func isQLeverInternalTriple, size_t numThreads);
 
   // Helper function to get the filename for a given permutation.
   std::string getFilenameForPermutation(const Permutation& permutation,
@@ -1120,7 +1123,28 @@ class IndexImpl {
   // 2. If the object is a literal, store the distinct words contained in it
   //    together with their term frequencies
   // 3. If the IRI or literal can be encoded directly into an `Id`, do so
+  // 4. If the object is an RDF 1.2 triple term, store its components and
+  //    replace it by the `TRIPLE_TERM_OCCURRENCE_MARKER` (see
+  //    `extractTripleTermComponents`). If the object of the triple term has a
+  //    language tag, extract and store it (but not the words).
   ProcessedTriple processTriple(TurtleTriple&& triple) const;
+
+  // Fold a component to an ID when possible, or decide where to store it
+  // in the vocabulary. Language and text-index rows are handled separately.
+  // The `position` of the `component` in its triple (or triple term) is 0 for
+  // the subject, 1 for the predicate, 2 for the object, and 3 for the graph. A
+  // subject must be an IRI or a blank node, and a predicate must be an IRI,
+  // which the parser already guarantees (checked).
+  PossiblyExternalizedTripleComponent prepareTripleComponent(
+      TripleComponent component, size_t position) const;
+
+  // For a `triple` of the form `<r> <link> <<( <s> <p> <o> )>>`, replace
+  // the object by the `TRIPLE_TERM_OCCURRENCE_MARKER` and return the three
+  // components, prepared like the components of an ordinary triple. Throw if
+  // a component is unsupported. See `appendTripleTermOccurrenceRows` in
+  // `IndexBuilderTypes.h` for the overall approach.
+  std::array<PossiblyExternalizedTripleComponent, 3>
+  extractTripleTermComponents(TurtleTriple& triple) const;
 
   // Return the distinct words of the `content` of a literal together with their
   // term frequencies. These are the words of the `ql:has-word` triples of the
@@ -1260,13 +1284,17 @@ class IndexImpl {
   template <typename Comparator, size_t N = NumColumnsIndexBuilding>
   ExternalSorter<Comparator, N> makeSorter(
       std::string_view permutationName) const;
-  // Same as the same function, but return a `unique_ptr`.
+  // Same as the same function, but return a `unique_ptr`. If `memory` is
+  // given, it replaces the default share of the memory limit.
   template <typename Comparator, size_t N = NumColumnsIndexBuilding>
   std::unique_ptr<ExternalSorter<Comparator, N>> makeSorterPtr(
-      std::string_view permutationName) const;
+      std::string_view permutationName,
+      std::optional<ad_utility::MemorySize> memory = std::nullopt) const;
   // The common implementation of the above two functions.
   template <typename Comparator, size_t N, bool returnPtr>
-  auto makeSorterImpl(std::string_view permutationName) const;
+  auto makeSorterImpl(
+      std::string_view permutationName,
+      std::optional<ad_utility::MemorySize> memory = std::nullopt) const;
 
   // Aliases for the three functions above that should be consistently used.
   // They assert that the order of the permutations as communicated by the
