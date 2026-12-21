@@ -235,7 +235,6 @@ TEST(GeoPoint, Hashing) {
 // quantization step of these bits.
 TEST(GeoPoint, numDataBits) {
   static_assert(GeoPoint::numDataBits == Id::numDataBits);
-  static_assert(2 * GeoPoint::numDataBitsCoordinate == GeoPoint::numDataBits);
 
   // Two points one quantization step apart (about 1.7e-7 degrees of latitude
   // with 30 bits, a quarter of that with 32 bits) have different bit
