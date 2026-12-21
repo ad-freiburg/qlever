@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "global/Constants.h"
+#include "global/Id.h"
 #include "index/GeoPointEncoding.h"
 #include "rdfTypes/GeoPoint.h"
 #include "rdfTypes/GeoSparqlHelpers.h"
@@ -227,6 +228,26 @@ TEST(GeoPoint, Hashing) {
   GeoPoint g2{10.5, 80.5};
   ad_utility::HashSet<GeoPoint> set{g1, g2};
   EXPECT_THAT(set, ::testing::UnorderedElementsAre(g1, g2));
+}
+
+// Test that a point uses the whole payload of an `Id` (60 bits with the legacy
+// layout, 64 bits with the split layout), and that it is decoded up to the
+// quantization step of these bits.
+TEST(GeoPoint, numDataBits) {
+  static_assert(GeoPoint::numDataBits == Id::numDataBits);
+  static_assert(2 * GeoPoint::numDataBitsCoordinate == GeoPoint::numDataBits);
+
+  // Two points one quantization step apart (about 1.7e-7 degrees of latitude
+  // with 30 bits, a quarter of that with 32 bits) have different bit
+  // representations, and both are decoded up to one step.
+  const double step = 2 * 90.0 / GeoPoint::maxCoordinateEncoded;
+  for (double lat : {48.0, 48.0 + step}) {
+    auto g = GeoPoint::fromBitRepresentation(
+        GeoPoint{lat, 7.8}.toBitRepresentation());
+    EXPECT_NEAR(g.getLat(), lat, step);
+  }
+  EXPECT_NE(GeoPoint(48.0, 7.8).toBitRepresentation(),
+            GeoPoint(48.0 + step, 7.8).toBitRepresentation());
 }
 
 // _____________________________________________________________________________
