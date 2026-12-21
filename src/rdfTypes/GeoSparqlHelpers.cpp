@@ -57,8 +57,7 @@ static constexpr double webMercatorMaxLatitude = 85.05112878;
 
 // ____________________________________________________________________________
 std::pair<double, double> parseWktPoint(const std::string& point) {
-  static constexpr std::pair<double, double> invalid{invalidCoordinate,
-                                                     invalidCoordinate};
+  static constexpr std::pair invalid{invalidCoordinate, invalidCoordinate};
 
   auto c = point.c_str();
   ::util::geo::CRSType sourceCrs = ::util::geo::getCRSType(c, &c);
@@ -73,8 +72,8 @@ std::pair<double, double> parseWktPoint(const std::string& point) {
           return std::pair(utilPoint.getX(), utilPoint.getY());
         }
       } catch (const ::util::geo::WKTParseException&) {
-        // Strict `util` parsing in `pointFromWKT` will cause an exception
-        // for invalid WKTs. In that case return `invalidCoordinate`s.
+        // The strict parsing of `pointFromWKT` throws for an invalid WKT.
+        return invalid;
       }
     }
   }
