@@ -931,7 +931,9 @@ class IndexImpl {
   //
   // The `sortedTriples` are either a sequential range of sorted blocks
   // (`BlocksOfTriples`), or a `ChunkwiseInput` (see below). Each of the
-  // `callbacks` is invoked for every block of the input. It is either a
+  // `callbacks` is invoked for every block of the input (or, if the
+  // `ChunkwiseInput` has a `hook_`, for every block that the hook passes on,
+  // see `ChunkHook`). It is either a
   // `PushToNextSorter` (see `IndexImpl.cpp`), or a callable that takes a
   // `const IdTableStatic<0>&`. For a `ChunkwiseInput`, the latter is invoked
   // concurrently for several blocks and in an arbitrary order of the blocks, so
@@ -963,14 +965,6 @@ class IndexImpl {
   // OSP-OPS, SPO-SOP).  First creates the permutation and then exchanges the
   // multiplicities and also writes the MetaData to disk. So we end up with
   // fully functional permutations.
-  //
-  // TODO: The rest of this comment looks outdated.
-  //
-  // performUnique must be set for the first pair created using vec to enforce
-  // RDF standard (no duplicate triples).
-  // createPatternsAfterFirst is only valid when  the pair is SPO-SOP because
-  // the SPO permutation is also needed for patterns (see usage in
-  // IndexImpl::createFromFile function)
 
   // Write `metaData` to the provided file.
   void writeMetaData(IndexMetaData& metaData,

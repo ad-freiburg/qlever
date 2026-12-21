@@ -12,7 +12,6 @@
 
 #include <cstddef>
 #include <memory>
-#include <utility>
 
 #include "engine/idTable/IdTable.h"
 
@@ -43,7 +42,9 @@ using SharedBlock = std::shared_ptr<const Block>;
 // If the writer is stopped by an exception, then the remaining calls may be
 // missing. In the C++17 mode of the build, where there is no chunkwise writer,
 // the sequential fallback calls the functions in the same way for a single
-// chunk (see `IndexImpl::createPermutationPairImpl`).
+// chunk (see `IndexImpl::createPermutationPairImpl`), except that it calls
+// `transformInputBlock` after the duplicates have been removed, which makes
+// no difference for a transformation that maps equal rows to equal rows.
 class ChunkHook {
  public:
   virtual ~ChunkHook() = default;

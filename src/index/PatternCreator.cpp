@@ -23,21 +23,41 @@ namespace {
 constexpr size_t RECORDS_PER_IO = 1 << 16;
 
 // The number of patterns that the cache of a chunk may hold before it is
-// cleared, see `PatternCreator::ChunkState::cache_`.
-constexpr size_t MAX_CACHED_PATTERNS_PER_CHUNK = 100'000;
+// cleared, see `PatternCreator::ChunkState::cache_`. The caches are not part
+// of the memory budget of the index build, so this limit is kept small.
+constexpr size_t MAX_CACHED_PATTERNS_PER_CHUNK = 10'000;
 
 // Compare two `Id`s the way the sorters of the index build do, see
 // `SortTriple`.
 bool idLess(Id a, Id b) { return a.getBits() < b.getBits(); }
 
+// Append the `predicate` (not smaller than the last element of the `pattern`)
+// to the `pattern`, unless it is already its last element.
+void appendPredicate(Pattern& pattern, Id predicate) {
+  if (pattern.empty() || pattern.back() != predicate) {
+    pattern.push_back(predicate);
+  }
+}
+
 // Append the `predicates` (sorted, each of them not smaller than the last
 // element of the `pattern`) to the `pattern`, without duplicates.
 void appendPredicates(Pattern& pattern, const Pattern& predicates) {
   for (Id predicate : predicates) {
-    if (pattern.empty() || pattern.back() != predicate) {
-      pattern.push_back(predicate);
-    }
+    appendPredicate(pattern, predicate);
   }
+}
+
+// Read the records `[begin, min(begin + RECORDS_PER_IO, numRecords))` of the
+// `file` of the `SubjectPatterns` into the `buffer`.
+void readRecords(const ad_utility::File& file, size_t begin, size_t numRecords,
+                 std::vector<SubjectPatterns::Record>& buffer) {
+  AD_CORRECTNESS_CHECK(begin < numRecords);
+  buffer.resize(std::min(RECORDS_PER_IO, numRecords - begin));
+  auto numBytes =
+      static_cast<ssize_t>(buffer.size() * sizeof(SubjectPatterns::Record));
+  AD_CORRECTNESS_CHECK(file.read(buffer.data(), numBytes,
+                                 begin * sizeof(SubjectPatterns::Record)) ==
+                       numBytes);
 }
 }  // namespace
 
@@ -125,11 +145,7 @@ class SubjectPatterns::Reader {
 
   // Fill the buffer with the records starting at the record `begin`.
   void fillBuffer(size_t begin) {
-    AD_CORRECTNESS_CHECK(begin < numRecords_);
-    buffer_.resize(std::min(RECORDS_PER_IO, numRecords_ - begin));
-    auto numBytes = static_cast<ssize_t>(buffer_.size() * sizeof(Record));
-    AD_CORRECTNESS_CHECK(file_.read(buffer_.data(), numBytes,
-                                    begin * sizeof(Record)) == numBytes);
+    readRecords(file_, begin, numRecords_, buffer_);
     bufferBegin_ = begin;
     positionInBuffer_ = 0;
   }
@@ -160,10 +176,7 @@ void SubjectPatterns::forEachSubject(
     absl::FunctionRef<void(Id, PatternId)> function) const {
   std::vector<Record> buffer;
   for (size_t begin = 0; begin < numRecords_; begin += RECORDS_PER_IO) {
-    buffer.resize(std::min(RECORDS_PER_IO, numRecords_ - begin));
-    auto numBytes = static_cast<ssize_t>(buffer.size() * sizeof(Record));
-    AD_CORRECTNESS_CHECK(file_.read(buffer.data(), numBytes,
-                                    begin * sizeof(Record)) == numBytes);
+    readRecords(file_, begin, numRecords_, buffer);
     for (const auto& [subject, provisionalId] : buffer) {
       function(subject, finalIdOfProvisionalId_.at(provisionalId.getInt()));
     }
@@ -232,7 +245,8 @@ SharedBlock SubjectPatterns::finishChunk(size_t chunkIndex) {
 
 // The state of a single chunk of the merge that the `PatternCreator` is the
 // `ChunkHook` of. It is only used by the thread that currently drives the
-// chunk, see `ChunkHook`.
+// chunk (see `ChunkHook`), and afterwards by
+// `PatternCreator::consolidateChunk`.
 //
 // The rows of the chunk are passed on in the order in which they arrive, with
 // an additional `PatternOfS` column, which is initialized with the
@@ -245,6 +259,28 @@ SharedBlock SubjectPatterns::finishChunk(size_t chunkIndex) {
 // subject becomes "pending": its rows keep the `pendingPatternId()` and are
 // passed on right away.
 class PatternCreator::ChunkState {
+ public:
+  // The results of the chunk, see `PatternCreator::consolidateChunk`:
+  //
+  // The (partial) pattern of the first subject of the chunk, which may have
+  // started in the previous chunk. Absent for the first chunk (whose first
+  // subject is handled like any other subject) and for a chunk without rows.
+  std::optional<SubjectAndPattern> firstPart_;
+  // If `true`, then the chunk consists of a single subject, which is both its
+  // first and its last subject: the `firstPart_` may then also continue in the
+  // next chunk.
+  bool spansWholeChunk_ = false;
+  // The (partial) pattern of the last subject of the chunk, which may continue
+  // in the next chunk. Absent for the last chunk, for a chunk without rows,
+  // and if `spansWholeChunk_` is `true`.
+  std::optional<SubjectAndPattern> lastPart_;
+  // The subjects that start and end inside the chunk, with their provisional
+  // pattern IDs, in order, and the ones among them which are pending.
+  std::vector<SubjectPatterns::Record> subjects_;
+  std::vector<std::pair<Id, PatternId>> pendingSubjects_;
+  // The sum of the pattern sizes of the `subjects_`.
+  uint64_t numSubjectPredicatePairs_ = 0;
+
  private:
   PatternCreator& creator_;
   const bool isLastChunk_;
@@ -268,27 +304,6 @@ class PatternCreator::ChunkState {
   ad_utility::HashMap<Pattern, PatternId> cache_;
 
  public:
-  // The results of the chunk, see `PatternCreator::consolidateChunk`:
-  //
-  // The (partial) pattern of the first subject of the chunk, which may have
-  // started in the previous chunk. Absent for the first chunk (whose first
-  // subject is handled like any other subject) and for a chunk without rows.
-  std::optional<SubjectAndPattern> firstPart_;
-  // If `true`, then the chunk consists of a single subject, which is both its
-  // first and its last subject: the `firstPart_` may then also continue in the
-  // next chunk.
-  bool spansWholeChunk_ = false;
-  // The (partial) pattern of the last subject of the chunk, which may continue
-  // in the next chunk. Absent for the last chunk, for a chunk without rows,
-  // and if the chunk consists of a single subject (see `spansWholeChunk_`).
-  std::optional<SubjectAndPattern> lastPart_;
-  // The subjects that start and end inside the chunk, with their provisional
-  // pattern IDs, in order, and the ones among them which are pending.
-  std::vector<SubjectPatterns::Record> subjects_;
-  std::vector<std::pair<Id, PatternId>> pendingSubjects_;
-  // The sum of the pattern sizes of the `subjects_`.
-  uint64_t numSubjectPredicatePairs_ = 0;
-
   ChunkState(PatternCreator& creator, size_t chunkIndex, size_t numChunks)
       : creator_{creator},
         isLastChunk_{chunkIndex + 1 == numChunks},
@@ -322,9 +337,7 @@ class PatternCreator::ChunkState {
         currentIsPending_ = inFirstSubject_;
         currentSubjectBegin_ = offset + i;
       }
-      if (currentPattern_.empty() || currentPattern_.back() != predicates[i]) {
-        currentPattern_.push_back(predicates[i]);
-      }
+      appendPredicate(currentPattern_, predicates[i]);
     }
     if (!currentIsPending_ && output_.numRows() - currentSubjectBegin_ >
                                   creator_.maxBufferedRowsPerSubject_) {
@@ -350,13 +363,16 @@ class PatternCreator::ChunkState {
       }
       currentSubject_.reset();
     }
+    // The cache is no longer needed, and the state of the chunk lives until
+    // its consolidation.
+    cache_ = {};
     currentIsPending_ = true;
     return takeCompleteRows();
   }
 
  private:
-  // The current subject is complete, and its rows end before the row `end` of
-  // the `output_`: determine its pattern.
+  // Determine the pattern of the current subject, which is complete and whose
+  // rows end before the row `end` of the `output_`.
   void finishCurrentSubject(size_t end) {
     Id subject = currentSubject_.value();
     if (inFirstSubject_) {
@@ -481,14 +497,7 @@ void PatternCreator::consolidateChunk(size_t chunkIndex) {
   ++numChunksConsolidated_;
   ChunkState& chunk = chunkState(chunkIndex);
   if (chunk.firstPart_.has_value()) {
-    auto& firstPart = chunk.firstPart_.value();
-    if (openSubject_.has_value() &&
-        openSubject_->subject_ == firstPart.subject_) {
-      appendPredicates(openSubject_->pattern_, firstPart.pattern_);
-    } else {
-      finishOpenSubject();
-      openSubject_ = std::move(firstPart);
-    }
+    addOpenPart(std::move(chunk.firstPart_.value()));
     if (!chunk.spansWholeChunk_) {
       finishOpenSubject();
     }
@@ -506,10 +515,19 @@ void PatternCreator::consolidateChunk(size_t chunkIndex) {
   }
   numDistinctSubjectPredicatePairs_ += chunk.numSubjectPredicatePairs_;
   if (chunk.lastPart_.has_value()) {
-    finishOpenSubject();
-    openSubject_ = std::move(chunk.lastPart_);
+    addOpenPart(std::move(chunk.lastPart_.value()));
   }
   chunks_.at(chunkIndex).reset();
+}
+
+// _____________________________________________________________________________
+void PatternCreator::addOpenPart(SubjectAndPattern part) {
+  if (openSubject_.has_value() && openSubject_->subject_ == part.subject_) {
+    appendPredicates(openSubject_->pattern_, part.pattern_);
+  } else {
+    finishOpenSubject();
+    openSubject_ = std::move(part);
+  }
 }
 
 // _____________________________________________________________________________

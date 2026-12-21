@@ -1161,9 +1161,9 @@ TEST(CompressedExternalIdTable, clearDirectlyAfterParallelMerge) {
 // _____________________________________________________________________________
 // Regression test: a sorter may also be `clear()`ed while the range with its
 // sorted output is *still alive*, as long as that range was consumed to its
-// end. `IndexImpl::buildOspWithPatterns` does exactly that: it exhausts the
-// range in a background thread, joins that thread, and then clears the sorter,
-// while the range itself is still a local of the enclosing function. This holds
+// end, for example when a consumer exhausts the range in a background thread,
+// joins that thread, and then clears the sorter, while the range itself is
+// still a local of the enclosing function. This holds
 // because reaching the end of the range releases the merge (and hence the
 // reader that it registered with the `CompressedExternalIdTableWriter`), see
 // `parallelBlockMerge::detail::ParallelMergeRange::releaseEverything`.

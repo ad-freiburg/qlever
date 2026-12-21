@@ -29,7 +29,8 @@ namespace chunkwisePermutationWriter {
 using WriterAndCallback = CompressedRelationWriter::WriterAndCallback;
 using PermutationPairResult = CompressedRelationWriter::PermutationPairResult;
 
-// A callback that is invoked for every input block, from the thread of the
+// A callback that is invoked for every input block (or for every block that
+// the `ChunkHook` passes on, see `Options::hook_`), from the thread of the
 // chunk that the block belongs to. It has to be thread-safe, because it is
 // invoked for several blocks at the same time, and it is invoked for the
 // blocks in an arbitrary order (so it can't be used for anything that needs

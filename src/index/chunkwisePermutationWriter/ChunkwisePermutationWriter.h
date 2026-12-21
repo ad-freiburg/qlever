@@ -176,7 +176,7 @@ class ChunkwisePermutationWriter
   // `shared_ptr` until the last of its coroutines is done (possibly after the
   // driving thread has returned from `finish`), and the callbacks that are
   // still in flight keep the writer alive via `shared_from_this()` (see
-  // `pushImpl`).
+  // `dispatchToCallbacks`).
   static std::shared_ptr<ChunkwisePermutationWriter> create(
       size_t numChunks, const std::string& basename,
       WriterAndCallback writerAndCallback1,
@@ -269,7 +269,8 @@ class ChunkwisePermutationWriter
 // `sortedInput`, which has to be sorted by the `permutation`. The sorter is
 // consumed (see `CompressedExternalIdTableSorter::mergeToSink`) and is released
 // again when this function returns. The `callbacks` are invoked for every
-// input block, concurrently and in an arbitrary order, see
+// input block (or, if `options.hook_` is set, for every block that the hook
+// passes on, see `ChunkHook`), concurrently and in an arbitrary order, see
 // `ConcurrentBlockCallback`. The `executor` is the one of the writer, see
 // `ChunkwisePermutationWriter::create`. It should typically be the executor
 // that the merge of the `sortedInput` runs on (see

@@ -17,7 +17,6 @@
 #include <cstdio>
 #include <functional>
 #include <future>
-#include <numeric>
 #include <optional>
 #include <type_traits>
 #include <utility>
@@ -2622,26 +2621,25 @@ CPP_template_def(typename Input, typename... NextSorter)(
 std::unique_ptr<SubjectPatterns> IndexImpl::createSPOAndSOP(
     size_t numColumns, Input sortedTriples, NextSorter&... nextSorter) {
   static_assert(sizeof...(nextSorter) == 1);
-  std::unique_ptr<SubjectPatterns> result;
-  size_t numSubjects = 0;
+  static_assert(ad_utility::isInstantiation<Input, ChunkwiseInput>,
+                "The SPO and SOP permutations are written from a "
+                "`ChunkwiseInput`");
+  // The pattern creation needs the triples in order, which it gets as the hook
+  // of the writer. It also replaces the blocks that are passed on to the
+  // `nextSorter` by blocks with the additional column for the patterns of the
+  // subjects.
+  std::optional<PatternCreator> patternCreator;
   if (usePatterns_) {
-    // The pattern creation needs the triples in order, which it gets as the
-    // hook of the writer. It also replaces the blocks that are passed on to
-    // the `nextSorter` by blocks with the additional column for the patterns
-    // of the subjects.
-    static_assert(ad_utility::isInstantiation<Input, ChunkwiseInput>,
-                  "The patterns can only be built from a `ChunkwiseInput`");
-    PatternCreator patternCreator{getPatternFilename(),
-                                  MAX_BUFFERED_ROWS_PER_SUBJECT_FOR_PATTERNS()};
-    sortedTriples.hook_ = &patternCreator;
-    numSubjects =
-        createPermutationPair(numColumns, std::move(sortedTriples), *spo_,
-                              *sop_, pushToNextSorter(nextSorter)...);
-    result = patternCreator.finish();
-  } else {
-    numSubjects =
-        createPermutationPair(numColumns, std::move(sortedTriples), *spo_,
-                              *sop_, pushToNextSorter(nextSorter)...);
+    patternCreator.emplace(getPatternFilename(),
+                           MAX_BUFFERED_ROWS_PER_SUBJECT_FOR_PATTERNS());
+    sortedTriples.hook_ = &patternCreator.value();
+  }
+  size_t numSubjects =
+      createPermutationPair(numColumns, std::move(sortedTriples), *spo_, *sop_,
+                            pushToNextSorter(nextSorter)...);
+  std::unique_ptr<SubjectPatterns> result;
+  if (patternCreator.has_value()) {
+    result = patternCreator->finish();
   }
   configurationJson_["num-subjects"] =
       NumNormalAndInternal::fromNormal(numSubjects);

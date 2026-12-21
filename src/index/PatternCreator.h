@@ -82,7 +82,8 @@ struct PatternStatistics {
 // `S P O G PatternOfS PatternOfO`, which have the final pattern IDs. As the
 // input of each chunk is sorted by the object, the patterns of the objects are
 // looked up via a merge join of the objects of the chunk with the subjects in
-// the file, without random accesses.
+// the file, which reads the file in large consecutive pieces (a binary search
+// in the file only skips the subjects that no object of the chunk refers to).
 class SubjectPatterns : public chunkwisePermutationWriter::ChunkHook,
                         public ad_utility::NoCopyNoMove {
  public:
@@ -117,7 +118,7 @@ class SubjectPatterns : public chunkwisePermutationWriter::ChunkHook,
   // Delete the file.
   ~SubjectPatterns() override;
 
-  // The number of subjects (each of which has a pattern).
+  // Return the number of subjects (each of which has a pattern).
   size_t numSubjects() const { return numRecords_; }
 
   // Call `function(subject, finalPatternId)` for all the subjects, in the
@@ -178,8 +179,8 @@ class PatternCreator : public chunkwisePermutationWriter::ChunkHook,
       ad_utility::CompressedExternalIdTableSorter<SortByOSP,
                                                   NumColumnsIndexBuilding + 1>;
 
-  // The ID in the `PatternOfS` column of a row whose subject's pattern is
-  // determined later, see above.
+  // Return the ID in the `PatternOfS` column of a row whose subject's pattern
+  // is determined later, see above.
   static constexpr Id pendingPatternId() { return Id::makeUndefined(); }
 
  private:
@@ -274,9 +275,12 @@ class PatternCreator : public chunkwisePermutationWriter::ChunkHook,
   // Return the provisional ID of the `pattern` of the `subject` (thread-safe).
   PatternId getProvisionalId(const Pattern& pattern, Id subject);
 
-  // The functions of the consolidation. Finish the `openSubject_` (if any),
-  // append a record to the file of the subjects, and write the buffered
-  // records.
+  // The functions of the consolidation. Add the `part` of a subject that may
+  // continue in a neighboring chunk (merge it into the `openSubject_` if that
+  // is the same subject, otherwise finish the `openSubject_` and replace it),
+  // finish the `openSubject_` (if any), append a record to the file of the
+  // subjects, and write the buffered records.
+  void addOpenPart(SubjectAndPattern part);
   void finishOpenSubject();
   void appendRecord(Id subject, PatternId provisionalId);
   void flushRecords();

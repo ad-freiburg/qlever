@@ -177,6 +177,13 @@ struct CheckingHook : chunkwisePermutationWriter::ChunkHook {
   std::atomic<size_t> numRowsPassedOn_ = 0;
   size_t numChunksConsolidated_ = 0;
 
+  // Return the chunk with the given `chunkIndex`, which must not be finished.
+  Chunk& unfinishedChunk(size_t chunkIndex) {
+    Chunk& chunk = *chunks_.at(chunkIndex);
+    EXPECT_FALSE(chunk.isFinished_);
+    return chunk;
+  }
+
   void start(size_t numChunks) override {
     EXPECT_TRUE(chunks_.empty());
     for (size_t i = 0; i < numChunks; ++i) {
@@ -185,8 +192,7 @@ struct CheckingHook : chunkwisePermutationWriter::ChunkHook {
   }
 
   Block transformInputBlock(size_t chunkIndex, Block block) override {
-    Chunk& chunk = *chunks_.at(chunkIndex);
-    EXPECT_FALSE(chunk.isFinished_);
+    Chunk& chunk = unfinishedChunk(chunkIndex);
     // The calls for the same chunk are never concurrent.
     EXPECT_FALSE(chunk.inCall_.exchange(true));
     // The blocks of a chunk arrive in order.
@@ -201,8 +207,7 @@ struct CheckingHook : chunkwisePermutationWriter::ChunkHook {
   }
 
   SharedBlock processBlock(size_t chunkIndex, SharedBlock block) override {
-    Chunk& chunk = *chunks_.at(chunkIndex);
-    EXPECT_FALSE(chunk.isFinished_);
+    Chunk& chunk = unfinishedChunk(chunkIndex);
     EXPECT_FALSE(chunk.inCall_.exchange(true));
     // The block has been transformed before.
     EXPECT_THAT(block->getColumn(ADDITIONAL_COLUMN_GRAPH_ID),
@@ -216,8 +221,7 @@ struct CheckingHook : chunkwisePermutationWriter::ChunkHook {
   }
 
   SharedBlock finishChunk(size_t chunkIndex) override {
-    Chunk& chunk = *chunks_.at(chunkIndex);
-    EXPECT_FALSE(chunk.isFinished_);
+    Chunk& chunk = unfinishedChunk(chunkIndex);
     chunk.isFinished_ = true;
     numRowsPassedOn_ += 1;
     return std::make_shared<const Block>(makeBlock({{1, 2, 3, 0}}));
