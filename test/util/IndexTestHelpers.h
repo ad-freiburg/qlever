@@ -25,6 +25,7 @@
 #include "index/GeoPointEncoding.h"
 #include "index/HasWordNormalization.h"
 #include "index/Index.h"
+#include "index/IndexFormatVersion.h"
 #include "index/vocabulary/EncodedIriManager.h"
 #include "index/vocabulary/EncodedIriPattern.h"
 #include "util/DefaultedHash.h"
@@ -211,6 +212,22 @@ struct TestIndexConfig {
 
 // Create a test index at the given `indexBasename` and with the given `config`.
 Index makeTestIndex(const std::string& indexBasename, TestIndexConfig config);
+
+// Return the index format version of an index that this version of QLever
+// builds with the default settings.
+//
+// NOTE: In such an index, each known critical setting has its only supported
+// value (like the `id-layout`), or else its legacy value.
+inline const qlever::IndexFormatVersion& indexFormatVersionOfBuiltIndex() {
+  nlohmann::json configuration;
+  for (const auto& setting : qlever::knownCriticalSettings) {
+    qlever::setCriticalSetting(configuration, setting,
+                               setting.supportedValues_.size() == 1
+                                   ? setting.supportedValues_.front()
+                                   : setting.legacyValue_);
+  }
+  return qlever::indexFormatVersionForConfiguration(configuration);
+}
 
 // Create a test index at the given `indexBasename` and with the given `turtle`
 // as input, leave all other settings at the default.
