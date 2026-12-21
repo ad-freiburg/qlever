@@ -1242,15 +1242,20 @@ TEST_F(PrefilterExpressionOnMetadataTest, isLiteralAndIsIriWithSplitOffWords) {
 
   // A block that starts with a plain literal and ends with an IRI and a block
   // that starts with an IRI and ends with a split-off word are kept by all
-  // four filters.
+  // four filters. The blocks after `b19` are created in the order of the
+  // input and end with different `Id`s because the block indices and the last
+  // triples have to increase strictly.
   const CompressedBlockMetadata bLiteralToIri = makeBlock(idHamburg, idIri1);
+  const CompressedBlockMetadata bIris = makeBlock(idIri1, idIri3);
   const CompressedBlockMetadata bIriToSplitOff =
-      makeBlock(idIri2, splitOffId(1));
+      makeBlock(idIri3, splitOffId(1));
+  const CompressedBlockMetadata bSplitOff3 =
+      makeBlock(splitOffId(2), splitOffId(3));
   const std::vector<CompressedBlockMetadata> mixedInput = {
-      b19, bLiteralToIri, b23, bIriToSplitOff, bSplitOff2};
+      b19, bLiteralToIri, bIris, bIriToSplitOff, bSplitOff3};
   const std::vector<CompressedBlockMetadata> mixedLiterals = {
-      b19, bLiteralToIri, bIriToSplitOff, bSplitOff2};
-  const std::vector<CompressedBlockMetadata> mixedIris = {bLiteralToIri, b23,
+      b19, bLiteralToIri, bIriToSplitOff, bSplitOff3};
+  const std::vector<CompressedBlockMetadata> mixedIris = {bLiteralToIri, bIris,
                                                           bIriToSplitOff};
   EXPECT_EQ(toVec(isLit()->evaluate(indexImpl, mixedInput, 2)), mixedLiterals);
   EXPECT_EQ(toVec(notExpr(isIri())->evaluate(indexImpl, mixedInput, 2)),
