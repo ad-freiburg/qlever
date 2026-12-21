@@ -240,6 +240,32 @@ TEST(JoinTest, joinTest) {
   runTestCasesForAllJoinAlgorithms(createJoinTestSet());
 };
 
+// Test that the hash join respects the memory limit of the allocator of the
+// result.
+TEST(JoinTest, hashJoinRespectsTheMemoryLimitOfTheResultAllocator) {
+  // The inputs have no join entry in common, so the result stays empty and only
+  // the hash map needs memory.
+  auto makeTable = [](int64_t firstJoinEntry) {
+    IdTable table{2, makeAllocator()};
+    table.resize(1000);
+    for (size_t i = 0; i < table.size(); ++i) {
+      table(i, 0) = Id::makeFromInt(firstJoinEntry + static_cast<int64_t>(i));
+      table(i, 1) = Id::makeFromInt(static_cast<int64_t>(i));
+    }
+    return table;
+  };
+  IdTable left = makeTable(0);
+  IdTable right = makeTable(1000);
+  auto hashJoin = [&](ad_utility::MemorySize limit) {
+    IdTable result{3, makeAllocator(limit)};
+    JoinImpl::hashJoin(left, 0, right, 0, &result);
+    return result.size();
+  };
+  EXPECT_EQ(hashJoin(ad_utility::MemorySize::megabytes(10)), 0u);
+  EXPECT_THROW(hashJoin(ad_utility::MemorySize::kilobytes(1)),
+               ad_utility::detail::AllocationExceedsLimitException);
+}
+
 // Several helpers for the test cases below.
 namespace {
 
@@ -722,8 +748,8 @@ TEST_P(JoinTestParametrized, joinTwoScansWithSubjectInMultipleBlocks) {
 TEST(JoinTest, invalidJoinVariable) {
   auto qec = ad_utility::testing::getQec(
       "<x> <p> 1. <x2> <p> 2. <x> <p2> 3 . <x2> <p2> 4. <x3> <p2> 7. ");
-  auto valuesTree = makeValuesForSingleVariable(qec, "?s", {"<x>"});
-  auto valuesTree2 = makeValuesForSingleVariable(qec, "?p", {"<x>"});
+  auto valuesTree = makeValuesForSingleVariable(qec, "?s", {iri("<x>")});
+  auto valuesTree2 = makeValuesForSingleVariable(qec, "?p", {iri("<x>")});
 
   ASSERT_ANY_THROW(Join(qec, valuesTree2, valuesTree, 0, 0));
 }

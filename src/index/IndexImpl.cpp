@@ -12,6 +12,7 @@
 #include <absl/time/time.h>
 #include <sys/stat.h>
 
+#include <array>
 #include <atomic>
 #include <cstdio>
 #include <functional>
@@ -95,7 +96,8 @@ IndexBuilderDataAsFirstPermutationSorter IndexImpl::createIdTriplesAndVocab(
   };
 
   auto firstSorter = convertPartialToGlobalIds(
-      indexBuilderData.parsedTriples_, isQleverInternalTriple, numThreads);
+      indexBuilderData.parsedTriples_, indexBuilderData.vocabularyMetaData_,
+      isQleverInternalTriple, numThreads);
 
   return {std::move(indexBuilderData.vocabularyMetaData_),
           std::move(firstSorter)};
@@ -446,7 +448,7 @@ void IndexImpl::createFromFiles(
 
 // _____________________________________________________________________________
 void IndexImpl::prepareIndexBuild() {
-  if (!loadAllPermutations_ && usePatterns_) {
+  if (!buildsAllNonGraphPermutations() && usePatterns_) {
     throw std::runtime_error{
         "The patterns can only be built when all 6 permutations are created"};
   }
@@ -526,7 +528,7 @@ void IndexImpl::createFromFilesAfterPreparation(
   // permutations are built, and by SPO otherwise (see
   // `IndexBuilderDataAsFirstPermutationSorter`). The chunkwise writer needs
   // the concrete sorter, so it is cast back here.
-  if (!loadAllPermutations_) {
+  if (!buildsAllNonGraphPermutations()) {
     createInternalPsoAndPosAndSetMetadata();
     // Only two permutations, no patterns, in this case the `firstSorter` is a
     // PSO sorter, and `createPSOAndPOS` creates PSO/POS permutations.
@@ -580,10 +582,7 @@ void IndexImpl::createFromFilesAfterPreparation(
         NumColumnsIndexBuilding + 2,
         ChunkwiseInput{*thirdSorterPtr, RemoveDuplicates::False});
   }
-  setPermutationsInConfiguration(
-      loadAllPermutations_
-          ? ::ranges::to_vector(Permutation::PERMUTATIONS_WITHOUT_GRAPH)
-          : ::ranges::to_vector(Permutation::PSO_AND_POS));
+  setPermutationsInConfiguration(permutationsToBuild());
 
   configurationJson_[BLANK_NODE_ALLOCATION_START] =
       indexBuilderData.vocabularyMetaData_.getNextBlankNodeIndex();
@@ -607,6 +606,21 @@ void IndexImpl::addInternalStatisticsToConfiguration(
   configurationJson_["num-triples"] = numTriples;
   configurationJson_["num-predicates"] = numPredicates;
   writeConfiguration();
+}
+
+// _____________________________________________________________________________
+bool IndexImpl::buildsAllNonGraphPermutations() const {
+  auto permutations = permutationsToBuild();
+  if (Permutation::isSameSet(permutations,
+                             Permutation::PERMUTATIONS_WITHOUT_GRAPH)) {
+    return true;
+  }
+  if (Permutation::isSameSet(permutations, Permutation::PSO_AND_POS)) {
+    return false;
+  }
+  throw std::runtime_error{
+      "Building an index with only some of the permutations is currently only "
+      "supported for the PSO and POS permutations (or all six)"};
 }
 
 // _____________________________________________________________________________
@@ -659,8 +673,9 @@ BuildPartialVocabulariesResult IndexImpl::buildPartialVocabularies(
 
   // The task chains have claimed all the indices below the counter, and each
   // of them exactly once (see `BuildPartialVocabulariesResult`).
-  BuildPartialVocabulariesResult result{shared.nextPartialVocabIdx_.load(),
-                                        shared.numTriples_.load()};
+  BuildPartialVocabulariesResult result{
+      shared.nextPartialVocabIdx_.load(), shared.numTriples_.load(),
+      shared.numTripleTermOccurrences_.load()};
 
   shared.progressBar_.logFinalProgressString();
   AD_LOG_INFO << "Number of triples created (including QLever-internal ones): "
@@ -668,6 +683,12 @@ BuildPartialVocabulariesResult IndexImpl::buildPartialVocabularies(
   if (addHasWordTriples_) {
     AD_LOG_INFO << "Number of `ql:has-word` triples created: "
                 << shared.numHasWordTriples_.load() << std::endl;
+  }
+  if (result.numTripleTermOccurrences_ > 0) {
+    AD_LOG_INFO << "Number of RDF 1.2 triple-term occurrences: "
+                << result.numTripleTermOccurrences_
+                << " [their triples are created after the vocabulary merge]"
+                << std::endl;
   }
   AD_LOG_INFO << "Number of partial vocabularies created: "
               << result.numPartialVocabularies_ << std::endl;
@@ -740,6 +761,50 @@ void transformTriples(Buffer& triples,
   }
 }
 
+// The occurrences of RDF 1.2 triple terms, with global IDs. The input triple
+// `<subject> <predicate> <<( <s> <p> <o> )>>` in graph `<g>` is one
+// occurrence, stored as the row {<s>, <p>, <o>, <g>, <subject>, <predicate>}:
+// the three components of the triple term, the graph, and the subject and
+// predicate of the triple that has the triple term as its object.
+constexpr size_t NumColumnsTripleTermOccurrence = NumColumnsIndexBuilding + 2;
+using TripleTermOccurrences = IdTableStatic<NumColumnsTripleTermOccurrence>;
+
+// The `triples` of a batch (with global IDs) contain the two adjacent triple-
+// term occurrence rows {<s>, <p>, <o>, M} and {<subject>, <predicate>, M, <g>}
+// for each occurrence (`M` is the `TRIPLE_TERM_OCCURRENCE_MARKER`, see
+// `appendTripleTermOccurrenceRows` in `IndexBuilderTypes.h`). Return one
+// `TripleTermOccurrences` row per occurrence, and the number of the other rows.
+// The `triples` are reordered such that the other rows come first (in an
+// unspecified order); the occurrence rows behind them are no longer needed.
+std::pair<TripleTermOccurrences, size_t> extractTripleTermOccurrences(
+    Buffer& triples, const ad_utility::AllocatorWithLimit<Id>& allocator) {
+  static constexpr auto marker = TRIPLE_TERM_OCCURRENCE_MARKER;
+  static constexpr size_t g = ADDITIONAL_COLUMN_GRAPH_ID;
+  static_assert(g == 3, "The occurrence records are sorted by `SortBySPO`");
+  TripleTermOccurrences result{allocator};
+  size_t numRows = triples.numRows();
+  for (size_t i = 0; i < numRows; ++i) {
+    if (triples(i, g) != marker) {
+      continue;
+    }
+    const size_t link = i + 1;
+    AD_CORRECTNESS_CHECK(link < numRows && triples(link, 2) == marker &&
+                         triples(link, g) != marker);
+    result.push_back({triples(i, 0), triples(i, 1), triples(i, 2),
+                      triples(link, g), triples(link, 0), triples(link, 1)});
+    triples(link, g) = marker;
+    ++i;
+  }
+  if (result.empty()) {
+    return {std::move(result), numRows};
+  }
+  const size_t numRowsWithoutTripleTermOccurrences =
+      std::partition(triples.begin(), triples.end(),
+                     [](const auto& row) { return row[g] != marker; }) -
+      triples.begin();
+  return {std::move(result), numRowsWithoutTripleTermOccurrences};
+}
+
 // The output of `IndexImpl::convertPartialToGlobalIds`: the sorter for the
 // normal triples, the sorter for the QLever-internal triples, and the progress
 // bar. None of them is thread-safe, and they always have to be updated
@@ -749,29 +814,41 @@ class ConversionOutput {
  private:
   using Sorters = FirstPermutationSorterAndInternalTriplesAsPso;
   Sorters sorters_;
+  // The records of the RDF 1.2 triple-term occurrences, sorted by the triple
+  // term and then by the graph (see `extractTripleTermOccurrences`). Created
+  // when the first occurrence is found.
+  using TripleTermOccurrenceSorter =
+      ExternalSorter<SortBySPO, NumColumnsTripleTermOccurrence>;
+  std::unique_ptr<TripleTermOccurrenceSorter> tripleTermOccurrences_;
+  ad_utility::MemorySize sorterMemory_;
   size_t numTriplesConverted_ = 0;
   ad_utility::ProgressBar progressBar_{numTriplesConverted_,
                                        "Triples converted: "};
 
   // The sorter for the first permutation. Its type is erased, because its
-  // comparator depends on `loadAllPermutations()` and hence is only known at
-  // runtime.
+  // comparator depends on the subset of permutations that is built and hence
+  // is only known at runtime.
   static Sorters::SorterPtr makeFirstPermutationSorter(
-      IndexImpl& index, std::string_view permutationName) {
-    if (index.loadAllPermutations()) {
-      return index.makeSorterPtr<FirstPermutation>(permutationName);
+      IndexImpl& index, std::string_view permutationName,
+      ad_utility::MemorySize memory) {
+    if (index.buildsAllNonGraphPermutations()) {
+      return index.makeSorterPtr<FirstPermutation>(permutationName, memory);
     }
-    return index.makeSorterPtr<SortByPSO>(permutationName);
+    return index.makeSorterPtr<SortByPSO>(permutationName, memory);
   }
 
  public:
   // Create the two sorters. The names have to be unique for one index build
-  // (see `IndexImpl::makeSorter`).
+  // (see `IndexImpl::makeSorter`). Each sorter, including the one for the
+  // RDF 1.2 triple-term occurrences, gets `sorterMemory`.
   ConversionOutput(IndexImpl& index, std::string_view firstPermutationName,
-                   std::string_view internalTriplesName)
-      : sorters_{makeFirstPermutationSorter(index, firstPermutationName),
+                   std::string_view internalTriplesName,
+                   ad_utility::MemorySize sorterMemory)
+      : sorters_{makeFirstPermutationSorter(index, firstPermutationName,
+                                            sorterMemory),
                  index.makeSorterPtr<SortByPSO, NumColumnsIndexBuilding>(
-                     internalTriplesName)} {}
+                     internalTriplesName, sorterMemory)},
+        sorterMemory_{sorterMemory} {}
 
   // Push a block of normal `triples` and a block of `internalTriples` to their
   // respective sorters and report the progress. Both blocks are views, because
@@ -786,6 +863,128 @@ class ConversionOutput {
     }
   }
 
+  // Push the RDF 1.2 triple-term `occurrences` of one partial vocabulary (see
+  // `extractTripleTermOccurrences`) to the occurrence sorter.
+  void pushTripleTermOccurrences(IndexImpl& index,
+                                 const TripleTermOccurrences& occurrences) {
+    if (occurrences.empty()) {
+      return;
+    }
+    if (!tripleTermOccurrences_) {
+      tripleTermOccurrences_ =
+          index.makeSorterPtr<SortBySPO, NumColumnsTripleTermOccurrence>(
+              "triple-term-occurrences", sorterMemory_);
+    }
+    tripleTermOccurrences_->pushBlock(occurrences.asStaticView<0>());
+  }
+
+  // Turn the triple-term occurrences from `pushTripleTermOccurrences` into
+  // triples and return the number of distinct triple terms. The occurrences
+  // are read sorted by the components {<s>, <p>, <o>} and then by the graph.
+  //
+  // 1. Each distinct triple term {<s>, <p>, <o>} gets the next
+  //    `TripleTermIndex` `T`, starting from 0.
+  // 2. Each occurrence `<subject> <predicate> <<( <s> <p> <o> )>>` in graph
+  //    `<g>` adds the ordinary triple `<subject> <predicate> T` in `<g>` to
+  //    the sorter for the ordinary triples.
+  // 3. Each triple term adds, for each graph in which it occurs, the three
+  //    component triples `T ql:tt-subject <s>`, `T ql:tt-predicate <p>`, and
+  //    `T ql:tt-object <o>` in that graph (with the `componentPredicates`) to
+  //    the sorter for the internal triples.
+  //
+  // For example, the occurrences (already sorted)
+  //   <r1> <says> <<( <a> <p> <b> )>>  in graph <g1>
+  //   <r2> <says> <<( <a> <p> <b> )>>  in graph <g1>
+  //   <r3> <says> <<( <a> <p> <b> )>>  in graph <g2>
+  //   <r4> <says> <<( <a> <p> <c> )>>  in graph <g1>
+  // give the triple term `<<( <a> <p> <b> )>>` the ID T0 and the triple term
+  // `<<( <a> <p> <c> )>>` the ID T1, and the following triples:
+  //   <r1> <says> T0, <r2> <says> T0  in graph <g1> (ordinary triples)
+  //   <r3> <says> T0                  in graph <g2>
+  //   <r4> <says> T1                  in graph <g1>
+  //   T0 ql:tt-subject <a>, T0 ql:tt-predicate <p>, T0 ql:tt-object <b>
+  //                                   in graph <g1> (component triples)
+  //   the same three triples          in graph <g2>
+  //   T1 ql:tt-subject <a>, T1 ql:tt-predicate <p>, T1 ql:tt-object <c>
+  //                                   in graph <g1>
+  //
+  // NOTE: A triple term gets its component triples in each graph in which it
+  // occurs, because a hop that is restricted to a graph (via `GRAPH` or
+  // `FROM`) only sees the component triples of that graph.
+  //
+  // TODO<Prashanth0703> Storing the component triples only once, independent
+  // of the graph, would save space for terms that occur in several graphs, but
+  // it must keep the results of graph-restricted hops unchanged.
+  template <typename Func>
+  size_t assignTripleTermIdsAndEmitTriples(
+      IndexImpl& index, const Func& isQLeverInternalTriple,
+      const std::array<Id, 3>& componentPredicates,
+      size_t numTripleTermOccurrences) {
+    if (!tripleTermOccurrences_) {
+      AD_CORRECTNESS_CHECK(numTripleTermOccurrences == 0);
+      return 0;
+    }
+    const auto [subjectPredicate, predicatePredicate, objectPredicate] =
+        componentPredicates;
+    // A single sorted block can be much larger than this output buffer.
+    constexpr size_t maxBufferedRows = 16'384;
+    Buffer rows{index.allocator()};
+    rows.reserve(maxBufferedRows);
+    auto pushRows = [this, &rows, &isQLeverInternalTriple]() {
+      auto normalTriples =
+          std::partition(rows.begin(), rows.end(), isQLeverInternalTriple);
+      size_t numInternalTriples = normalTriples - rows.begin();
+      push(
+          rows.subView(numInternalTriples, rows.numRows() - numInternalTriples),
+          rows.subView(0, numInternalTriples));
+      rows.clear();
+    };
+    size_t numOccurrences = 0;
+    size_t numTerms = 0;
+    size_t numComponentTriples = 0;
+    std::optional<std::array<Id, 3>> previousTerm;
+    std::optional<Id> previousGraph;
+    Id term = Id::makeUndefined();
+    for (const auto& block : tripleTermOccurrences_->getSortedBlocks()) {
+      for (const auto& record : block) {
+        if (rows.numRows() + 4 > maxBufferedRows) {
+          pushRows();
+        }
+        std::array<Id, 3> components{record[0], record[1], record[2]};
+        Id graph = record[ADDITIONAL_COLUMN_GRAPH_ID];
+        // The first occurrence of a triple term gets the next ID (all the
+        // occurrences of one triple term are adjacent).
+        if (components != previousTerm) {
+          term = Id::makeFromTripleTermIndex(TripleTermIndex::make(numTerms));
+          previousTerm = components;
+          previousGraph.reset();
+          ++numTerms;
+        }
+        // The first occurrence of a triple term in a graph adds the three
+        // component triples in that graph.
+        if (graph != previousGraph) {
+          rows.push_back({term, subjectPredicate, components[0], graph});
+          rows.push_back({term, predicatePredicate, components[1], graph});
+          rows.push_back({term, objectPredicate, components[2], graph});
+          numComponentTriples += 3;
+          previousGraph = graph;
+        }
+        // Each occurrence adds its ordinary triple.
+        rows.push_back({record[4], record[5], term, graph});
+        ++numOccurrences;
+      }
+    }
+    if (!rows.empty()) {
+      pushRows();
+    }
+    tripleTermOccurrences_.reset();
+    AD_CORRECTNESS_CHECK(numOccurrences == numTripleTermOccurrences);
+    AD_LOG_INFO << "Number of RDF 1.2 triple terms: " << numTerms
+                << " [created " << numOccurrences << " outer triples and "
+                << numComponentTriples << " `ql:tt-*` triples]" << std::endl;
+    return numTerms;
+  }
+
   // Log the final progress and hand out the sorters with all the blocks that
   // were pushed. After this, no more blocks may be pushed.
   Sorters finish() {
@@ -798,13 +997,21 @@ class ConversionOutput {
 // _____________________________________________________________________________
 template <typename Func>
 auto IndexImpl::convertPartialToGlobalIds(
-    const BuildPartialVocabulariesResult& data, Func isQLeverInternalTriple,
+    const BuildPartialVocabulariesResult& data,
+    const ad_utility::vocabulary_merger::VocabularyMetaData& vocabularyMetaData,
+    Func isQLeverInternalTriple,
     size_t numThreads) -> FirstPermutationSorterAndInternalTriplesAsPso {
   AD_LOG_INFO << "Converting triples from local IDs to global IDs ..."
               << std::endl;
 
-  ad_utility::Synchronized<ConversionOutput> output{*this, "first",
-                                                    "internalTriples"};
+  // The two sorters of the output share the memory limit like every pair of
+  // sorters that are alive at the same time. If there are triple-term
+  // objects, their occurrence sorter gets an equal share.
+  size_t numSorters = NUM_EXTERNAL_SORTERS_AT_SAME_TIME +
+                      (data.numTripleTermOccurrences_ > 0 ? 1 : 0);
+  ad_utility::Synchronized<ConversionOutput> output{
+      *this, "first", "internalTriples",
+      memoryLimitIndexBuilding() / numSorters};
 
   // Convert the triples that were mapped using the partial vocabulary with
   // index `partialVocabIdx` and push them to the sorters. The partial
@@ -831,15 +1038,24 @@ auto IndexImpl::convertPartialToGlobalIds(
 
     transformTriples(triples, idMap);
 
+    // The RDF 1.2 triple-term occurrences are removed here and only become
+    // triples once all of them are known (see
+    // `assignTripleTermIdsAndEmitTriples`).
+    auto [tripleTermOccurrences, numRowsWithoutTripleTermOccurrences] =
+        extractTripleTermOccurrences(triples, allocator());
     // Partitioning makes each of the two kinds of triples contiguous, so that
     // each of them can be copied to its sorter in one go. The QLever-internal
     // triples come first.
-    auto normalTriples =
-        std::partition(triples.begin(), triples.end(), isQLeverInternalTriple);
+    auto normalTriples = std::partition(
+        triples.begin(), triples.begin() + numRowsWithoutTripleTermOccurrences,
+        isQLeverInternalTriple);
     size_t numInternalTriples = normalTriples - triples.begin();
-    size_t numNormalTriples = triples.size() - numInternalTriples;
-    output.wlock()->push(triples.subView(numInternalTriples, numNormalTriples),
-                         triples.subView(0, numInternalTriples));
+    size_t numNormalTriples =
+        numRowsWithoutTripleTermOccurrences - numInternalTriples;
+    auto lock = output.wlock();
+    lock->pushTripleTermOccurrences(*this, tripleTermOccurrences);
+    lock->push(triples.subView(numInternalTriples, numNormalTriples),
+               triples.subView(0, numInternalTriples));
   };
 
   // Each worker repeatedly claims the next partial vocabulary from a shared
@@ -879,7 +1095,19 @@ auto IndexImpl::convertPartialToGlobalIds(
   // them has thrown.
   ad_utility::runTasksInParallel(std::move(tasks));
 
-  return output.wlock()->finish();
+  auto lock = output.wlock();
+  // Record the allocated count. Reopening reads the typed IDs from the
+  // permutations and does not allocate additional term IDs.
+  const auto& specialIds = vocabularyMetaData.specialIdMapping();
+  const std::array componentPredicates{
+      specialIds.at(TRIPLE_TERM_SUBJECT_PREDICATE),
+      specialIds.at(TRIPLE_TERM_PREDICATE_PREDICATE),
+      specialIds.at(TRIPLE_TERM_OBJECT_PREDICATE)};
+  configurationJson_["num-triple-terms"] =
+      lock->assignTripleTermIdsAndEmitTriples(*this, isQLeverInternalTriple,
+                                              componentPredicates,
+                                              data.numTripleTermOccurrences_);
+  return lock->finish();
 }
 
 // _____________________________________________________________________________
@@ -992,6 +1220,7 @@ IndexImpl::createPermutationPairImpl(size_t numColumns,
                                      const std::string& fileName2,
                                      T&& sortedTriples,
                                      Permutation::KeyOrder permutation,
+                                     qlever::Executor executor,
                                      Callbacks&&... callbacks) {
   constexpr bool isChunkwise =
       ad_utility::isInstantiation<std::decay_t<T>, ChunkwiseInput>;
@@ -1002,17 +1231,17 @@ IndexImpl::createPermutationPairImpl(size_t numColumns,
   // `chunkwisePermutationWriter::createPermutationPair`), so the sorted blocks
   // are consumed sequentially by the classical writer.
   if constexpr (isChunkwise) {
-    return createPermutationPairImpl(numColumns, fileName1, fileName2,
-                                     toSequentialInput(sortedTriples),
-                                     permutation, AD_FWD(callbacks)...);
+    return createPermutationPairImpl(
+        numColumns, fileName1, fileName2, toSequentialInput(sortedTriples),
+        permutation, std::move(executor), AD_FWD(callbacks)...);
   }
 #endif
   IndexMetaData metaData1;
-  auto writerAndCallback1 = getWriterAndCallback(
-      metaData1, numColumns, fileName1, ad_utility::globalExecutor());
+  auto writerAndCallback1 =
+      getWriterAndCallback(metaData1, numColumns, fileName1, executor);
   IndexMetaData metaData2;
   auto writerAndCallback2 = getWriterAndCallback(
-      metaData2, numColumns, fileName2, ad_utility::globalExecutor());
+      metaData2, numColumns, fileName2, std::move(executor));
 
   auto writePermutations = [&]() {
     if constexpr (isChunkwise) {
@@ -1090,7 +1319,7 @@ std::tuple<size_t, IndexMetaData, IndexMetaData> IndexImpl::createPermutations(
   auto metaData = createPermutationPairImpl(
       numColumns, getFilenameForPermutation(p1, false),
       getFilenameForPermutation(p2, false), AD_FWD(sortedTriples),
-      p1.keyOrder(), AD_FWD(callbacks)...);
+      p1.keyOrder(), ad_utility::globalExecutor(), AD_FWD(callbacks)...);
 
   auto& [numDistinctCol0, meta1, meta2] = metaData;
   meta1.calculateStatistics(numDistinctCol0);
@@ -1157,6 +1386,28 @@ size_t IndexImpl::createPermutationPair(size_t numColumns,
 }
 
 // _____________________________________________________________________________
+void IndexImpl::createPermutationWithoutTwin(size_t numColumns,
+                                             BlocksOfTriples sortedTriples,
+                                             const Permutation& permutation,
+                                             qlever::Executor executor) {
+  AD_LOG_INFO << "Creating permutation " << permutation.readableName() << " ..."
+              << std::endl;
+  auto fileName = getFilenameForPermutation(permutation, false);
+  auto twinFileName = absl::StrCat(fileName, ".twin-tmp");
+  absl::Cleanup deleteTwin = [&twinFileName]() {
+    ad_utility::deleteFile(twinFileName, false);
+  };
+  // The `sortedTriples` are already in the column order of the `permutation`.
+  auto [numDistinctCol0, metaData, twinMetaData] = createPermutationPairImpl(
+      numColumns, fileName, twinFileName, std::move(sortedTriples),
+      qlever::KeyOrder{0, 1, 2, 3}, std::move(executor));
+  metaData.calculateStatistics(numDistinctCol0);
+  AD_LOG_INFO << "Statistics for " << permutation.readableName() << ": "
+              << metaData.statistics() << std::endl;
+  writeMetaData(metaData, fileName);
+}
+
+// _____________________________________________________________________________
 void IndexImpl::createFromOnDiskIndex(const std::string& onDiskBase,
                                       bool persistUpdatesOnDisk) {
   setOnDiskBase(onDiskBase);
@@ -1201,11 +1452,9 @@ void IndexImpl::createFromOnDiskIndex(const std::string& onDiskBase,
   } else {
     // The permutations in `Permutation::INTERNAL` are loaded together with
     // their internal permutations.
-    for (auto permutation : Permutation::ALL) {
-      if (ad_utility::contains(permutationsAvailableOnDisk_, permutation)) {
-        load(permutationMember(permutation),
-             ad_utility::contains(Permutation::INTERNAL, permutation));
-      }
+    for (auto permutation : permutationsToLoad()) {
+      load(permutationMember(permutation),
+           ad_utility::contains(Permutation::INTERNAL, permutation));
     }
   }
 
@@ -1453,9 +1702,6 @@ bool& IndexImpl::usePatterns() { return usePatterns_; }
 bool IndexImpl::usePatterns() const { return usePatterns_; }
 
 // _____________________________________________________________________________
-bool& IndexImpl::loadAllPermutations() { return loadAllPermutations_; }
-
-// _____________________________________________________________________________
 bool& IndexImpl::addHasWordTriples() { return addHasWordTriples_; }
 
 // _____________________________________________________________________________
@@ -1485,7 +1731,8 @@ void IndexImpl::writeConfiguration() const {
   auto configuration = configurationJson_;
   configuration["git-hash"] =
       *qlever::version::gitShortHashWithoutLinking.wlock();
-  configuration["index-format-version"] = qlever::indexFormatVersion;
+  configuration["index-format-version"] =
+      qlever::indexFormatVersionForConfiguration(configuration);
   // Record the encoding of the geo points, which is the encoding of the index
   // that this process builds or has loaded (see `GeoPoint::encoding`). This
   // also adds the entry when the configuration of an index in the previous
@@ -1585,7 +1832,7 @@ std::optional<std::string> IndexImpl::checkIndexFormatVersion(
   }
   const auto& currentVersion = qlever::indexFormatVersion;
   if (*versionIt == nlohmann::json(currentVersion)) {
-    return std::nullopt;
+    return qlever::checkCriticalSettings(configuration);
   }
 
   // The version is not the current one. Parse it (without throwing) to check
@@ -1609,7 +1856,7 @@ std::optional<std::string> IndexImpl::checkIndexFormatVersion(
   qlever::IndexFormatVersion indexFormatVersion{prNumberIt->get<uint64_t>(),
                                                 date.value()};
   if (qlever::isLoadableIndexFormatVersion(indexFormatVersion)) {
-    return std::nullopt;
+    return qlever::checkCriticalSettings(configuration);
   }
   auto versionDescription = absl::StrCat(
       "(PR = ", indexFormatVersion.prNumber_,
@@ -1793,8 +2040,6 @@ void IndexImpl::applyConfiguration(const nlohmann::json& configuration) {
             absl::StrJoin(Permutation::toStrings(permutationsAvailableOnDisk_),
                           ", "));
       });
-  loadAllPermutations_ = Permutation::isSameSet(
-      permutationsAvailableOnDisk_, Permutation::PERMUTATIONS_WITHOUT_GRAPH);
   loadDataMember("num-predicates", numPredicates_);
   // These might be missing if there are only two permutations.
   loadDataMember("num-subjects", numSubjects_, NumNormalAndInternal{});
@@ -1879,8 +2124,10 @@ void IndexImpl::applyConfiguration(const nlohmann::json& configuration) {
   blankNodeManager_ =
       std::make_unique<ad_utility::BlankNodeManager>(numBlankNodesTotal);
 
-  loadDataMember("encoded-iri-prefixes", encodedIriManager_,
+  auto encodedIriManager = std::make_shared<EncodedIriManager>();
+  loadDataMember("encoded-iri-prefixes", *encodedIriManager,
                  EncodedIriManager{});
+  encodedIriManager_ = std::move(encodedIriManager);
   loadDataMember("graphNameManager", graphNameManager_,
                  GraphNameManager(std::string(QLEVER_NEW_GRAPH_PREFIX), 1));
 }
@@ -1909,14 +2156,102 @@ ad_utility::HashMap<std::string, size_t> IndexImpl::computeHasWordFrequencies(
 }
 
 // ___________________________________________________________________________
+PossiblyExternalizedTripleComponent IndexImpl::prepareTripleComponent(
+    TripleComponent component, size_t position) const {
+  // An IRI is either stored as such or, if it matches one of the prefixes for
+  // encoded IRIs, already encoded as an `Id` by the parser.
+  const bool isIri = component.isIri() ||
+                     (component.isId() &&
+                      component.getId().getDatatype() == Datatype::EncodedVal);
+  if (position == 0) {
+    // The message is a callable, so that it is only built if the check fails.
+    AD_CORRECTNESS_CHECK(isIri || component.isBlankNode(),
+                         "The subject of a triple must be an IRI or a blank "
+                         "node, but is ",
+                         [&component] { return component.toString(); });
+  } else if (position == 1) {
+    AD_CORRECTNESS_CHECK(isIri,
+                         "The predicate of a triple must be an IRI, "
+                         "but is ",
+                         [&component] { return component.toString(); });
+  }
+  if (auto id = toValueIdIfNotString(component, &encodedIriManager())) {
+    return {TripleComponent{*id}, false};
+  }
+  // TODO<joka921> Perform this normalization right at the beginning of the
+  // parsing. component =
+  // vocab_.getLocaleManager().normalizeUtf8(component);
+  const bool isExternal =
+      vocab_.shouldBeExternalized(toRdfLiteralView(component).value());
+  return {std::move(component), isExternal};
+}
+
+// ___________________________________________________________________________
+std::array<PossiblyExternalizedTripleComponent, 3>
+IndexImpl::extractTripleTermComponents(TurtleTriple& triple) const {
+  AD_CONTRACT_CHECK(triple.object_.isTripleTerm());
+  // Return the IRI `component` as a string, or `std::nullopt` if it is not an
+  // IRI. The parser may already have encoded an IRI as an `Id`.
+  auto iriString =
+      [this](const TripleComponent& component) -> std::optional<std::string> {
+    if (component.isIri()) {
+      return component.getIri().toStringRepresentation();
+    }
+    if (component.isId() &&
+        component.getId().getDatatype() == Datatype::EncodedVal) {
+      return encodedIriManager().toString(component.getId());
+    }
+    return std::nullopt;
+  };
+  const auto& term = triple.object_.getTripleTerm();
+  // The parser accepts a nested triple term as the object of a triple term,
+  // but indexing it is not supported yet.
+  // TODO<Prashanth0703> Assign the IDs of inner triple terms before those of
+  // the outer ones to support nested triple terms.
+  if (term.object().isTripleTerm()) {
+    throw std::runtime_error{absl::StrCat(
+        "QLever currently doesn't support nested RDF 1.2 triple terms (triple "
+        "terms which are the objects of other triple terms), but the object "
+        "of a triple term referenced by ",
+        iriString(triple.subject_).value_or("a blank node"),
+        " is a nested triple term")};
+  }
+  // The positions of the subject and the predicate are checked by
+  // `prepareTripleComponent`, just like for an ordinary triple.
+  // A literal object has been parsed and is prepared exactly like the
+  // literal object of an ordinary triple, so it gets the same ID. For
+  // example, `"01"^^xsd:integer` and `"1"^^xsd:integer` give the same
+  // component and hence the same triple term.
+  std::array<PossiblyExternalizedTripleComponent, 3> result{
+      prepareTripleComponent(term.subject(), 0),
+      prepareTripleComponent(term.predicate(), 1),
+      prepareTripleComponent(term.object(), 2)};
+
+  // The triple-term node is only assigned after the vocabulary merge (see
+  // `appendTripleTermOccurrenceRows` in `IndexBuilderTypes.h`).
+  triple.object_ = TripleComponent{TRIPLE_TERM_OCCURRENCE_MARKER};
+  return result;
+}
+
+// ___________________________________________________________________________
 ProcessedTriple IndexImpl::processTriple(TurtleTriple&& triple) const {
   ProcessedTriple result;
+  // Store the language tag of the `object` if it is a literal that has one.
+  auto addLangtagIfPresent = [&result](const TripleComponent& object) {
+    if (object.isLiteral() && object.getLiteral().hasLanguageTag()) {
+      result.langtag_ = std::string(object.getLiteral().getLanguageTag());
+    }
+  };
+  if (triple.object_.isTripleTerm()) {
+    // The language tag of a literal object of the triple term is needed for
+    // its `ql:langtag` triple (see `mapTripleToIds`).
+    addLangtagIfPresent(triple.object_.getTripleTerm().object());
+    result.tripleTermComponents_ = extractTripleTermComponents(triple);
+  }
   auto& resultTriple = result.triple_;
   if (triple.object_.isLiteral()) {
+    addLangtagIfPresent(triple.object_);
     const auto& lit = triple.object_.getLiteral();
-    if (lit.hasLanguageTag()) {
-      result.langtag_ = std::string(lit.getLanguageTag());
-    }
     // Return the predicate as a string. The predicate is an `Id` if the parser
     // has encoded it, see `EncodedIriManager`. In this case,
     // `decodedPredicate` owns its string, so that the result is a reference in
@@ -1938,53 +2273,15 @@ ProcessedTriple IndexImpl::processTriple(TurtleTriple&& triple) const {
     }
   }
 
-  // The following lambda deals with triple elements that might be strings
-  // (literals or IRIs) as well as values that can be encoded into the IRI
-  // directly. These currently are the object and the graph ID of the triple.
-  // The `index` is the index of the element within the triple. For example if
-  // the `getter` is `subject_` then the index has to be `0`.
-  auto handleStringOrId = [this, &triple, &resultTriple](auto getter,
-                                                         size_t index) {
-    // If the object of the triple can be directly folded into an ID, do so.
-    // Note that the actual folding is done by the `TripleComponent`.
-    auto& el = std::invoke(getter, triple);
-    std::optional<Id> idIfNotString =
-        toValueIdIfNotString(el, &encodedIriManager());
-
-    // TODO<joka921> The following statement could be simplified by a helper
-    // function "optionalCast";
-    resultTriple[index] =
-        idIfNotString.has_value()
-            ? TripleComponent{idIfNotString.value()}
-            // `toRdfLiteral` handles literals as well as IRIs correctly.
-            : std::move(el);
-  };
-  handleStringOrId(&TurtleTriple::subject_, 0);
-  handleStringOrId(&TurtleTriple::predicate_, 1);
-  handleStringOrId(&TurtleTriple::object_, 2);
-  handleStringOrId(&TurtleTriple::graphIri_, 3);
   // If we ever add additional elements to the triples then we have to change
   // this position.
   static_assert(NumColumnsIndexBuilding == 4,
                 "This place probably has to be changed when additional payload "
                 "columns are added to the index");
-
-  for (auto& component : resultTriple) {
-    if (component.tripleComponent_.isId()) {
-      // If we already have an ID, we can just continue;
-      continue;
-    }
-    const auto& iriOrLiteral = component.tripleComponent_;
-    // TODO<joka921> Perform this normalization right at the beginning of the
-    // parsing. iriOrLiteral =
-    // vocab_.getLocaleManager().normalizeUtf8(iriOrLiteral);
-    // The view always exists here: `handleStringOrId` above has turned all
-    // values that can be directly encoded into an `Id` into one, so what is
-    // left is a literal, an IRI, or a blank node.
-    if (vocab_.shouldBeExternalized(toRdfLiteralView(iriOrLiteral).value())) {
-      component.isExternal_ = true;
-    }
-  }
+  resultTriple = {prepareTripleComponent(std::move(triple.subject_), 0),
+                  prepareTripleComponent(std::move(triple.predicate_), 1),
+                  prepareTripleComponent(std::move(triple.object_), 2),
+                  prepareTripleComponent(std::move(triple.graphIri_), 3)};
   return result;
 }
 
@@ -2243,6 +2540,15 @@ const Permutation* IndexImpl::firstLoadedPermutation(
   return nullptr;
 }
 
+// _____________________________________________________________________________
+size_t IndexImpl::numDistinctFirstColumnsOfLoadedPermutations() const {
+  std::array<bool, 3> isFirstColumn{};
+  for (auto permutation : loadedPermutations()) {
+    isFirstColumn.at(Permutation::toKeyOrder(permutation).keys()[0]) = true;
+  }
+  return static_cast<size_t>(ql::ranges::count(isFirstColumn, true));
+}
+
 // ____________________________________________________________________________
 const Permutation& IndexImpl::getFirstLoadedPermutation(
     const PermutationList& permutations) const {
@@ -2257,6 +2563,38 @@ const Permutation& IndexImpl::getFirstLoadedPermutation(
         " is loaded, but one of them is required for this operation")};
   }
   return *result;
+}
+
+// _____________________________________________________________________________
+std::vector<Permutation::Enum> IndexImpl::permutationsToBuild() const {
+  auto result = permutationsToBuildOrLoad_.value_or(
+      ::ranges::to_vector(Permutation::PERMUTATIONS_WITHOUT_GRAPH));
+  AD_CORRECTNESS_CHECK(Permutation::containsPsoAndPos(result));
+  return result;
+}
+
+// _____________________________________________________________________________
+std::vector<Permutation::Enum> IndexImpl::permutationsToLoad() const {
+  const auto& toLoad =
+      permutationsToBuildOrLoad_.value_or(permutationsAvailableOnDisk_);
+  AD_CORRECTNESS_CHECK(Permutation::containsPsoAndPos(toLoad));
+  for (auto permutation : toLoad) {
+    if (!ad_utility::contains(permutationsAvailableOnDisk_, permutation)) {
+      throw std::runtime_error{absl::StrCat(
+          "The permutation ", Permutation::toString(permutation),
+          " was requested to be loaded, but the index only has the "
+          "permutations ",
+          absl::StrJoin(Permutation::toStrings(permutationsAvailableOnDisk_),
+                        ", "))};
+    }
+  }
+  // Normalize to the order of `Permutation::ALL` and remove duplicates, as
+  // documented for `loadedPermutations_`. The `toLoad` can be in any order
+  // (e.g. the order of the `permutations` key of the configuration).
+  return ::ranges::to_vector(Permutation::ALL |
+                             ql::views::filter([&toLoad](auto permutation) {
+                               return ad_utility::contains(toLoad, permutation);
+                             }));
 }
 
 // __________________________________________________________________________
@@ -2340,12 +2678,14 @@ std::vector<float> IndexImpl::getMultiplicities(
   // (optimistically) assume that they are all distinct.
   auto multiplicity =
       [numTriples](const std::optional<NumNormalAndInternal>& numDistinct) {
-        return numDistinct.has_value() ? numTriples / numDistinct->normal
-                                       : 1.0f;
+        return numDistinct.has_value()
+                   ? numTriples / static_cast<float>(numDistinct->normal)
+                   : 1.0f;
       };
-  std::array multiplicities{multiplicity(numDistinctSubjects()),
-                            numTriples / numDistinctPredicates().normal,
-                            multiplicity(numDistinctObjects())};
+  std::array multiplicities{
+      multiplicity(numDistinctSubjects()),
+      numTriples / static_cast<float>(numDistinctPredicates().normal),
+      multiplicity(numDistinctObjects())};
   auto permuted = permutation.keyOrder().permuteTriple(multiplicities);
   return {permuted.begin(), permuted.end()};
 }
@@ -2376,7 +2716,7 @@ void IndexImpl::createPSOAndPOSImpl(size_t numColumns, Input sortedTriples,
   };
   std::atomic<uint64_t> nextAvailableIndex = 1;
   auto newGraphPrefixIdx = [this]() {
-    auto prefix = encodedIriManager_.getIndexOfPrefix(QLEVER_NEW_GRAPH_PREFIX);
+    auto prefix = encodedIriManager_->getIndexOfPrefix(QLEVER_NEW_GRAPH_PREFIX);
     AD_CORRECTNESS_CHECK(prefix.has_value());
     return std::move(prefix).value();
   }();
@@ -2489,7 +2829,9 @@ void IndexImpl::createOSPAndOPS(size_t numColumns, Input sortedTriples,
 
 // _____________________________________________________________________________
 template <typename Comparator, size_t I, bool returnPtr>
-auto IndexImpl::makeSorterImpl(std::string_view permutationName) const {
+auto IndexImpl::makeSorterImpl(
+    std::string_view permutationName,
+    std::optional<ad_utility::MemorySize> memory) const {
   using Sorter = ExternalSorter<Comparator, I>;
   auto apply = [](auto&&... args) {
     if constexpr (returnPtr) {
@@ -2499,7 +2841,8 @@ auto IndexImpl::makeSorterImpl(std::string_view permutationName) const {
     }
   };
   return apply(absl::StrCat(onDiskBase_, ".", permutationName, "-sorter.dat"),
-               memoryLimitIndexBuilding() / NUM_EXTERNAL_SORTERS_AT_SAME_TIME,
+               memory.value_or(memoryLimitIndexBuilding() /
+                               NUM_EXTERNAL_SORTERS_AT_SAME_TIME),
                allocator_);
 }
 
@@ -2512,8 +2855,9 @@ ExternalSorter<Comparator, I> IndexImpl::makeSorter(
 // _____________________________________________________________________________
 template <typename Comparator, size_t I>
 std::unique_ptr<ExternalSorter<Comparator, I>> IndexImpl::makeSorterPtr(
-    std::string_view permutationName) const {
-  return makeSorterImpl<Comparator, I, true>(permutationName);
+    std::string_view permutationName,
+    std::optional<ad_utility::MemorySize> memory) const {
+  return makeSorterImpl<Comparator, I, true>(permutationName, memory);
 }
 
 // _____________________________________________________________________________
@@ -2526,8 +2870,8 @@ ad_utility::BlankNodeManager* IndexImpl::getBlankNodeManager() const {
 void IndexImpl::setPrefixesForEncodedValues(
     std::vector<std::string> prefixesWithoutAngleBrackets,
     std::vector<encodedIri::Pattern> patterns) {
-  encodedIriManager_ = EncodedIriManager{
-      std::move(prefixesWithoutAngleBrackets), std::move(patterns)};
+  encodedIriManager_ = std::make_shared<const EncodedIriManager>(
+      std::move(prefixesWithoutAngleBrackets), std::move(patterns));
 }
 
 // _____________________________________________________________________________

@@ -828,6 +828,105 @@ TEST(IndexTest, processTripleHasWordNormalization) {
               UnorderedElementsAre(Pair("cafe", 3), Pair("cafes", 1)));
 }
 
+// Test that a literal object of an RDF 1.2 triple term is prepared exactly like
+// the literal object of an ordinary triple, with the same language tag (for its
+// `ql:langtag` triple), but without the words for the `ql:has-word` triples,
+// because the components of a triple term are not asserted.
+TEST(IndexTest, processTripleWithLiteralInTripleTerm) {
+  IndexImpl index{ad_utility::makeUnlimitedAllocator<Id>()};
+  index.getNonConstVocabForTesting().initializeExternalizePrefixes(
+      std::vector{"\"ext"s});
+  index.getNonConstVocabForTesting().initializeInternalizedLangs(
+      nlohmann::json::array({"en"}));
+  index.addHasWordTriples() = true;
+  auto inTripleTerm = [](const TripleComponent& object) {
+    return TurtleTriple{
+        iri("<r>"), iri("<link>"),
+        TripleComponent::TripleTerm{iri("<s>"), iri("<p>"), object}};
+  };
+
+  // Each literal, and whether it is stored in the external vocabulary.
+  std::vector<std::pair<TripleComponent, bool>> literals{
+      {lit("\"internal word\""), false},
+      {lit("\"external word\""), true},
+      {lit("\"word\"", "@en"), false},
+      {lit("\"word\"", "@fr"), true},
+      {int64_t{42}, false},
+      {3.5, false},
+      {true, false}};
+  for (const auto& [literal, isExternal] : literals) {
+    SCOPED_TRACE(literal.toString());
+    ProcessedTriple ordinary =
+        index.processTriple(TurtleTriple{iri("<s>"), iri("<p>"), literal});
+    EXPECT_EQ(ordinary.triple_[2].isExternal_, isExternal);
+
+    ProcessedTriple term = index.processTriple(inTripleTerm(literal));
+    ASSERT_TRUE(term.tripleTermComponents_.has_value());
+    EXPECT_THAT(term.tripleTermComponents_.value()[2],
+                IsPossiblyExternalString(ordinary.triple_[2].tripleComponent_,
+                                         isExternal));
+    EXPECT_EQ(term.langtag_, ordinary.langtag_);
+    EXPECT_TRUE(term.wordFrequencies_.empty());
+  }
+
+  // The ordinary literal object with a language tag does get the words.
+  ProcessedTriple ordinary = index.processTriple(
+      TurtleTriple{iri("<s>"), iri("<p>"), lit("\"word\"", "@fr")});
+  EXPECT_EQ(ordinary.langtag_, "fr");
+  EXPECT_FALSE(ordinary.wordFrequencies_.empty());
+}
+
+// Test that the subject of an ordinary triple and of an RDF 1.2 triple term
+// must be an IRI (also an encoded one) or a blank node, and the predicate must
+// be an IRI. The parser already guarantees this, so violating it is a bug.
+TEST(IndexTest, processTripleChecksPositions) {
+  IndexImpl index{ad_utility::makeUnlimitedAllocator<Id>()};
+  index.setPrefixesForEncodedValues({"http://e/"});
+  TripleComponent encodedIri{
+      index.encodedIriManager().encode("<http://e/1>").value()};
+  // Make an ordinary triple, or a triple with a triple-term object, from the
+  // given subject and predicate.
+  using MakeTriple =
+      std::function<TurtleTriple(TripleComponent, TripleComponent)>;
+  std::vector<MakeTriple> makeTriples{
+      [](TripleComponent subject, TripleComponent predicate) {
+        return TurtleTriple{std::move(subject), std::move(predicate),
+                            iri("<o>")};
+      },
+      [](TripleComponent subject, TripleComponent predicate) {
+        return TurtleTriple{
+            iri("<r>"), iri("<link>"),
+            TripleComponent::TripleTerm{std::move(subject),
+                                        std::move(predicate), iri("<o>")}};
+      }};
+  std::vector<TripleComponent> validSubjects{
+      iri("<s>"), TripleComponent{blankNode("_:u_0_b")}, encodedIri};
+
+  // Valid subjects and predicates.
+  for (const auto& makeTriple : makeTriples) {
+    for (const auto& subject : validSubjects) {
+      EXPECT_NO_THROW(index.processTriple(makeTriple(subject, iri("<p>"))));
+    }
+    EXPECT_NO_THROW(index.processTriple(makeTriple(iri("<s>"), encodedIri)));
+  }
+
+  // A literal is not a valid subject or predicate, and a blank node is not a
+  // valid predicate.
+  for (const auto& makeTriple : makeTriples) {
+    AD_EXPECT_THROW_WITH_MESSAGE(
+        index.processTriple(makeTriple(lit("\"x\""), iri("<p>"))),
+        ::testing::HasSubstr(
+            "The subject of a triple must be an IRI or a blank node"));
+    AD_EXPECT_THROW_WITH_MESSAGE(
+        index.processTriple(makeTriple(iri("<s>"), lit("\"x\""))),
+        ::testing::HasSubstr("The predicate of a triple must be an IRI"));
+    AD_EXPECT_THROW_WITH_MESSAGE(
+        index.processTriple(
+            makeTriple(iri("<s>"), TripleComponent{blankNode("_:u_0_b")})),
+        ::testing::HasSubstr("The predicate of a triple must be an IRI"));
+  }
+}
+
 // Test the names of the normalizations in the option of `qlever-index`.
 TEST(IndexTest, hasWordNormalizationNames) {
   using ad_utility::HasWordNormalization;
@@ -1308,10 +1407,11 @@ TEST(IndexImpl, recomputeStatistics) {
       executor());
   EXPECT_EQ(result, indexImpl.configurationJson_);
 
+  auto getId = makeGetId(index);
   // Now, modify the index by adding triples.
   Id blankNodeId = Id::makeFromBlankNodeIndex(BlankNodeIndex::make(42));
   index.deltaTriplesManager().modify<void>([&cancellationHandle, blankNodeId,
-                                            &indexImpl](
+                                            &indexImpl, &getId](
                                                DeltaTriples& deltaTriples) {
     LocalVocabEntry zzz =
         iriLocalVocabEntry("<zzz>", indexImpl.getLocalVocabContext());
@@ -1321,9 +1421,9 @@ TEST(IndexImpl, recomputeStatistics) {
     Id zzzId = getLocalVocabId(zzz);
     Id literalId = getLocalVocabId(literal);
     // Create duplicate in different graph.
-    Id x = Id::makeFromVocabIndex(VocabIndex::make(11));
-    Id label = Id::makeFromVocabIndex(VocabIndex::make(10));
-    Id alpha = Id::makeFromVocabIndex(VocabIndex::make(1));
+    Id x = getId("<x>");
+    Id label = getId("<label>");
+    Id alpha = getId("\"alpha\"");
     deltaTriples.insertTriples(
         cancellationHandle, {IdTriple{{x, label, alpha, x}},
                              IdTriple{{blankNodeId, zzzId, literalId, zzzId}}});
@@ -1510,6 +1610,10 @@ TEST(IndexImpl, loadConfigFromOldIndex) {
   stats["num-subjects"] = numSubjects;
   stats["num-objects"] = numObjects;
   stats["i-just-invented-this"] = "🤠";
+  // A rebuilt index keeps the critical settings of the old index and gets the
+  // index format version that matches them.
+  stats["critical-settings"]["future-setting"] = {{"value", "new"},
+                                                  {"legacy-value", "old"}};
 
   IndexImpl index{ad_utility::makeUnlimitedAllocator<Id>()};
   index.loadConfigFromOldIndex(onDiskBase, other, stats);
@@ -1527,7 +1631,8 @@ TEST(IndexImpl, loadConfigFromOldIndex) {
 
   // The version written to disk will also have these fields.
   stats["git-hash"] = *qlever::version::gitShortHashWithoutLinking.wlock();
-  stats["index-format-version"] = qlever::indexFormatVersion;
+  stats["index-format-version"] =
+      qlever::indexFormatVersionWithCriticalSettings;
   stats["geo-point-encoding"] =
       ad_utility::GeoPointEncoding{GeoPoint::encoding()};
   stats["has-icu-support"] = ad_utility::useICUDefault;
@@ -1656,9 +1761,9 @@ TEST(IndexImpl, applyConfigurationPermutations) {
   // Apply a configuration and return whether all permutations are loaded.
   auto loadsAllPermutations = [](const nlohmann::json& configuration) {
     IndexImpl indexImpl{ad_utility::makeUnlimitedAllocator<Id>()};
-    indexImpl.loadAllPermutations() = false;
     indexImpl.applyConfiguration(configuration);
-    return indexImpl.loadAllPermutations();
+    return Permutation::isSameSet(indexImpl.permutationsToLoad(),
+                                  Permutation::PERMUTATIONS_WITHOUT_GRAPH);
   };
   // Without any of the keys, the index has all permutations.
   EXPECT_TRUE(loadsAllPermutations(minimalValidConfiguration()));
@@ -1680,6 +1785,18 @@ TEST(IndexImpl, applyConfigurationPermutations) {
     EXPECT_TRUE(loadsAllPermutations(configuration));
     configuration["permutations"] = {"PSO", "POS", "SOP", "OSP"};
     EXPECT_FALSE(loadsAllPermutations(configuration));
+  }
+
+  // The permutations are loaded in the order of `Permutation::ALL` and without
+  // duplicates, whatever the order of the key `permutations`.
+  {
+    auto configuration = minimalValidConfiguration();
+    configuration["permutations"] = {"OSP", "POS", "pso", "SPO", "PSO", "OSP"};
+    IndexImpl indexImpl{ad_utility::makeUnlimitedAllocator<Id>()};
+    indexImpl.applyConfiguration(configuration);
+    using enum Permutation::Enum;
+    EXPECT_THAT(indexImpl.permutationsToLoad(),
+                ::testing::ElementsAre(PSO, POS, SPO, OSP));
   }
 
   // Every index has the PSO and POS permutations.
@@ -1731,6 +1848,11 @@ TEST(IndexImpl, applyConfigurationIndexFormatVersion) {
     auto configuration = minimalValidConfiguration();
     configuration["index-format-version"] =
         qlever::indexFormatVersionWithLatMajorGeoPoints;
+    EXPECT_EQ(indexImpl.checkIndexFormatVersion(configuration), std::nullopt);
+    // The format of an index with critical settings is accepted as well.
+    configuration = minimalValidConfiguration();
+    configuration["index-format-version"] =
+        qlever::indexFormatVersionWithCriticalSettings;
     EXPECT_EQ(indexImpl.checkIndexFormatVersion(configuration), std::nullopt);
   }
 
@@ -1833,6 +1955,193 @@ TEST(IndexImpl, applyConfigurationGeoPointEncoding) {
   configuration["geo-point-encoding"] = "lng-major";
   AD_EXPECT_THROW_WITH_MESSAGE(apply(configuration),
                                ::testing::HasSubstr("lng-major"));
+}
+
+// Test that an index is refused iff it has a critical setting that this version
+// of QLever does not know and that differs from its legacy value, or a known
+// one with a value that is not supported, and that an index gets the format
+// version `indexFormatVersionWithCriticalSettings` iff a critical setting
+// differs from its legacy value.
+TEST(IndexImpl, criticalSettings) {
+  // The setting `iri-order` with the two values `old` (legacy) and `new`, of
+  // which the checks below support either both or only `new`. The setting
+  // `id-layout` is not known in the checks below.
+  static constexpr std::array<std::string_view, 2> bothValues{"old", "new"};
+  static constexpr std::array<std::string_view, 1> onlyNew{"new"};
+  qlever::CriticalSetting iriOrder{"iri-order", "old", bothValues};
+  std::array known{iriOrder};
+  std::array knownWithoutLegacy{
+      qlever::CriticalSetting{"iri-order", "old", onlyNew}};
+  auto entry = [](std::string_view value, std::string_view legacyValue) {
+    return nlohmann::json{{"value", std::string{value}},
+                          {"legacy-value", std::string{legacyValue}}};
+  };
+  auto withSettings = [](const nlohmann::json& settings) {
+    auto configuration = minimalValidConfiguration();
+    configuration["critical-settings"] = settings;
+    return configuration;
+  };
+  using namespace ::testing;
+
+  // The version for an index with a critical setting that differs from its
+  // legacy value is only correct for the current binary format of the index.
+  EXPECT_EQ(qlever::indexFormatVersion.prNumber_, 3470)
+      << "The index format version has changed. Remove "
+         "`indexFormatVersionWithCriticalSettings` (see the note there) and "
+         "then this check.";
+
+  // Without critical settings (an index from before the settings), the check
+  // passes, the version is the one from before the settings, and a known
+  // setting has its legacy value.
+  for (const auto& configuration :
+       {minimalValidConfiguration(), withSettings(nlohmann::json::object())}) {
+    EXPECT_EQ(qlever::checkCriticalSettings(configuration), std::nullopt);
+    EXPECT_EQ(qlever::checkCriticalSettings(configuration, known),
+              std::nullopt);
+    EXPECT_EQ(qlever::indexFormatVersionForConfiguration(configuration),
+              qlever::indexFormatVersion);
+    EXPECT_EQ(qlever::getCriticalSetting(configuration, iriOrder), "old");
+  }
+
+  // `setCriticalSetting` writes the value together with the legacy value, and
+  // `getCriticalSetting` reads the value back. A value that is not supported
+  // cannot be set.
+  auto legacyConfiguration = minimalValidConfiguration();
+  qlever::setCriticalSetting(legacyConfiguration, iriOrder, "old");
+  EXPECT_EQ(legacyConfiguration["critical-settings"]["iri-order"],
+            entry("old", "old"));
+  EXPECT_EQ(qlever::getCriticalSetting(legacyConfiguration, iriOrder), "old");
+  auto newConfiguration = minimalValidConfiguration();
+  qlever::setCriticalSetting(newConfiguration, iriOrder, "new");
+  EXPECT_EQ(newConfiguration["critical-settings"]["iri-order"],
+            entry("new", "old"));
+  EXPECT_EQ(qlever::getCriticalSetting(newConfiguration, iriOrder), "new");
+  EXPECT_ANY_THROW(
+      qlever::setCriticalSetting(newConfiguration, iriOrder, "newer"));
+
+  // A setting with its legacy value keeps the version from before the
+  // settings, and the index is loaded by a version of QLever whether it knows
+  // the setting or not.
+  EXPECT_EQ(qlever::indexFormatVersionForConfiguration(legacyConfiguration),
+            qlever::indexFormatVersion);
+  EXPECT_EQ(qlever::checkCriticalSettings(legacyConfiguration), std::nullopt);
+  EXPECT_EQ(qlever::checkCriticalSettings(legacyConfiguration, known),
+            std::nullopt);
+
+  // A setting that differs from its legacy value gets the version that older
+  // versions of QLever refuse. The index is loaded by a version that knows the
+  // setting, and refused with the legacy value as a hint by one that does not.
+  EXPECT_EQ(qlever::indexFormatVersionForConfiguration(newConfiguration),
+            qlever::indexFormatVersionWithCriticalSettings);
+  EXPECT_EQ(qlever::checkCriticalSettings(newConfiguration, known),
+            std::nullopt);
+  auto unknownSetting = Optional(
+      AllOf(HasSubstr("the setting \"iri-order\" = \"new\""),
+            HasSubstr("which this version of QLever does not know"),
+            HasSubstr("rebuild the index with \"iri-order\" = \"old\".")));
+  EXPECT_THAT(qlever::checkCriticalSettings(newConfiguration), unknownSetting);
+
+  // With several settings, one unknown setting that differs from its legacy
+  // value is enough for a refusal.
+  auto twoSettings = withSettings(
+      {{"iri-order", entry("new", "old")}, {"id-layout", entry("a", "a")}});
+  EXPECT_EQ(qlever::checkCriticalSettings(twoSettings, known), std::nullopt);
+  twoSettings["critical-settings"]["id-layout"] = entry("b", "a");
+  EXPECT_THAT(
+      qlever::checkCriticalSettings(twoSettings, known),
+      Optional(HasSubstr("rebuild the index with \"id-layout\" = \"a\".")));
+  EXPECT_EQ(qlever::indexFormatVersionForConfiguration(twoSettings),
+            qlever::indexFormatVersionWithCriticalSettings);
+
+  // A known setting with a value that is not supported is refused. This
+  // includes an index without the setting when the legacy value is no longer
+  // supported.
+  auto unsupportedValue = [](std::string_view value) {
+    return Optional(
+        AllOf(HasSubstr(absl::StrCat("\"iri-order\" = \"", value, "\"")),
+              HasSubstr("which this version of QLever does not support")));
+  };
+  EXPECT_THAT(qlever::checkCriticalSettings(
+                  withSettings({{"iri-order", entry("newer", "old")}}), known),
+              unsupportedValue("newer"));
+  EXPECT_THAT(qlever::checkCriticalSettings(
+                  withSettings(
+                      {{"iri-order", {{"value", 5}, {"legacy-value", "old"}}}}),
+                  known),
+              Optional(AllOf(
+                  HasSubstr("\"iri-order\" = 5"),
+                  HasSubstr("which this version of QLever does not support"))));
+  EXPECT_EQ(qlever::checkCriticalSettings(newConfiguration, knownWithoutLegacy),
+            std::nullopt);
+  for (const auto& configuration :
+       {legacyConfiguration, minimalValidConfiguration()}) {
+    EXPECT_THAT(
+        qlever::checkCriticalSettings(configuration, knownWithoutLegacy),
+        AllOf(unsupportedValue("old"),
+              Optional(HasSubstr("The supported values are \"new\"."))));
+  }
+
+  // A known setting with a legacy value other than the one that this version
+  // knows is refused, also when the value itself is supported.
+  for (std::string_view value : {"old", "new"}) {
+    EXPECT_THAT(qlever::checkCriticalSettings(
+                    withSettings({{"iri-order", entry(value, "new")}}), known),
+                Optional(AllOf(HasSubstr("has the legacy value \"new\""),
+                               HasSubstr("with the legacy value \"old\""))));
+  }
+  EXPECT_THAT(qlever::checkCriticalSettings(
+                  withSettings(
+                      {{"iri-order", {{"value", "new"}, {"legacy-value", 5}}}}),
+                  known),
+              Optional(HasSubstr("has the legacy value 5")));
+
+  // Malformed critical settings are refused and get the version that older
+  // versions of QLever refuse: settings that are not an object, and an entry
+  // without a value or a legacy value.
+  for (const nlohmann::json& settings :
+       {nlohmann::json("new"), nlohmann::json{{"iri-order", "new"}},
+        nlohmann::json{{"iri-order", {{"value", "new"}}}},
+        nlohmann::json{{"iri-order", {{"legacy-value", "old"}}}}}) {
+    EXPECT_THAT(qlever::checkCriticalSettings(withSettings(settings), known),
+                Optional(HasSubstr("is malformed")));
+    EXPECT_EQ(
+        qlever::indexFormatVersionForConfiguration(withSettings(settings)),
+        qlever::indexFormatVersionWithCriticalSettings);
+  }
+
+  // An unknown setting that differs from its legacy value is refused when an
+  // index is loaded, with each format version that can be loaded.
+  for (const auto& version : {qlever::indexFormatVersion,
+                              qlever::indexFormatVersionWithCriticalSettings}) {
+    auto configuration = newConfiguration;
+    configuration["index-format-version"] = version;
+    IndexImpl indexImpl{ad_utility::makeUnlimitedAllocator<Id>()};
+    EXPECT_THAT(indexImpl.checkIndexFormatVersion(configuration),
+                unknownSetting);
+    AD_EXPECT_THROW_WITH_MESSAGE(
+        indexImpl.applyConfiguration(configuration),
+        HasSubstr("which this version of QLever does not know"));
+  }
+
+  // The written configuration of an index keeps its critical settings and has
+  // the version that matches them.
+  for (const auto& [configuration, version] :
+       {std::pair{legacyConfiguration, qlever::indexFormatVersion},
+        std::pair{newConfiguration,
+                  qlever::indexFormatVersionWithCriticalSettings}}) {
+    std::string basename = "criticalSettings.written";
+    absl::Cleanup cleanup{
+        [&basename] { ad_utility::deleteFile(basename + CONFIGURATION_FILE); }};
+    IndexImpl indexImpl{ad_utility::makeUnlimitedAllocator<Id>()};
+    indexImpl.setOnDiskBase(basename);
+    indexImpl.configurationJson_ = configuration;
+    indexImpl.writeConfiguration();
+    nlohmann::json written;
+    ad_utility::makeIfstream(basename + CONFIGURATION_FILE) >> written;
+    EXPECT_EQ(written["critical-settings"], configuration["critical-settings"]);
+    EXPECT_EQ(written["index-format-version"].get<qlever::IndexFormatVersion>(),
+              version);
+  }
 }
 
 // Test the encoding of the geo points of a built index and of a loaded index in

@@ -194,9 +194,9 @@ TEST(RdfParserTest, prefixedName) {
     ASSERT_EQ(parser.getPosition(), size_t(3));
 
     parser.setInputStream("<wd.de> rest");
-    parser.lastParseResult_ = "comp1";
+    parser.lastParseResult_ = iri("<comp1>");
     ASSERT_FALSE(parser.prefixedName());
-    ASSERT_EQ(parser.lastParseResult_, "comp1");
+    ASSERT_EQ(parser.lastParseResult_, iri("<comp1>"));
     ASSERT_EQ(parser.getPosition(), 0u);
 
     parser.setInputStream("unregistered:bla");
@@ -327,9 +327,9 @@ TEST(RdfParserTest, prefixID) {
 
     s = "@prefxxix bla<www.bla.org/>.";
     p.setInputStream(s);
-    p.lastParseResult_ = "comp1";
+    p.lastParseResult_ = iri("<comp1>");
     ASSERT_FALSE(p.prefixID());
-    ASSERT_EQ(p.lastParseResult_, "comp1");
+    ASSERT_EQ(p.lastParseResult_, iri("<comp1>"));
     ASSERT_EQ(p.getPosition(), 0u);
   };
 
@@ -1095,7 +1095,9 @@ TEST(RdfParserTest, irirefWithBase) {
     // leniently, the invalid parts are kept as they are.
     EXPECT_EQ(parse(R"(<a\u0020b>)"), "<http://ex/a b>");
     EXPECT_EQ(parse("<a%zz>"), "<http://ex/a%zz>");
-    EXPECT_EQ(parse("<http://[x/../y>"), "<http://[x/y>");
+    EXPECT_EQ(parse("<//[x/../y>"), "<http://[x/y>");
+    // Absolute IRIs are kept as they are.
+    EXPECT_EQ(parse("<http://ex/a/../b>"), "<http://ex/a/../b>");
 
     // A base IRI must be absolute, but it doesn't have to be valid.
     for (std::string input : {"@base <relative> .", "@base <//ex/a> ."}) {
@@ -1139,21 +1141,24 @@ CPP_concept isMultifileParser =
 // is 1 kB (which is much less than the default value
 // `DEFAULT_PARSER_BUFFER_SIZE` defined in `src/global/Constants.h`).
 // `Filetype::Turtle` is hardcoded because all `Parser` instantiations used
-// below are Turtle-based.
+// below are Turtle-based. The `baseIri` is the initial base IRI of the file
+// (see `InputFileSpecification::baseIri_`).
 template <typename Parser>
 std::vector<TurtleTriple> parseFromFile(
-    const std::string& filename, ad_utility::MemorySize bufferSize = 1_kB) {
+    const std::string& filename, ad_utility::MemorySize bufferSize = 1_kB,
+    std::optional<std::string> baseIri = std::nullopt) {
+  qlever::InputFileSpecification spec{filename, qlever::Filetype::Turtle,
+                                      std::nullopt};
+  if (baseIri.has_value()) {
+    spec.baseIri_ = qlever::util::ParsedIri{baseIri.value()};
+  }
   auto parser = [&]() {
     if constexpr (isMultifileParser<Parser>) {
-      return Parser{
-          ad_utility::InputRangeTypeErased{
-              std::vector<qlever::InputFileSpecification>{
-                  {filename, qlever::Filetype::Turtle, std::nullopt}}},
-          encodedIriManager(), bufferSize};
+      return Parser{ad_utility::InputRangeTypeErased{
+                        std::vector<qlever::InputFileSpecification>{spec}},
+                    encodedIriManager(), bufferSize};
     } else {
-      return Parser{qlever::InputFileSpecification{
-                        filename, qlever::Filetype::Turtle, std::nullopt},
-                    bufferSize, encodedIriManager()};
+      return Parser{spec, bufferSize, encodedIriManager()};
     }
   }();
 
@@ -1212,6 +1217,79 @@ TEST(RdfParserTest, TurtleStreamAndParallelParser) {
   forAllParsers(testWithParser);
   forAllMultifileParsers(testWithParser);
   ad_utility::deleteFile(filename);
+}
+
+// Test that all the parsers resolve relative IRIs against the initial base IRI
+// of the input (see `InputFileSpecification::baseIri_`) until the input
+// declares its own base IRI, and that the initial base IRI must be absolute.
+TEST(RdfParserTest, initialBaseIri) {
+  std::string filename = absl::StrCat(gtestCurrentTestName(), ".ttl");
+  absl::Cleanup cleanup = [&filename] { ad_utility::deleteFile(filename); };
+  auto testWithParser = [&filename](auto t) {
+    using Parser = typename decltype(t)::type;
+    auto parse = [&filename](std::string_view input,
+                             std::optional<std::string> baseIri) {
+      ad_utility::makeOfstream(filename) << input;
+      return parseFromFile<Parser>(filename, 1_kB, std::move(baseIri));
+    };
+    using ::testing::ElementsAre;
+
+    // Relative IRIs, also in a prefix declaration, are resolved against the
+    // initial base IRI.
+    EXPECT_THAT(parse("@prefix p: <p/> .\n<a> p:b <../c> .\n", "http://ex/d/"),
+                ElementsAre(IsRdfTriple(iri("<http://ex/d/a>"),
+                                        iri("<http://ex/d/p/b>"),
+                                        iri("<http://ex/c>"))));
+
+    // A base IRI that is declared in the input replaces the initial one (a
+    // relative one is resolved against it).
+    EXPECT_THAT(parse("@base <http://other/> .\n<a> <b> <c> .\n", "http://ex/"),
+                ElementsAre(IsRdfTriple(iri("<http://other/a>"),
+                                        iri("<http://other/b>"),
+                                        iri("<http://other/c>"))));
+    EXPECT_THAT(parse("@base <sub/> .\n<a> <b> <c> .\n", "http://ex/"),
+                ElementsAre(IsRdfTriple(iri("<http://ex/sub/a>"),
+                                        iri("<http://ex/sub/b>"),
+                                        iri("<http://ex/sub/c>"))));
+
+    // Without an initial base IRI, relative IRIs are kept as they are.
+    EXPECT_THAT(parse("<a> <b> <c> .\n", std::nullopt),
+                ElementsAre(IsRdfTriple(iri("<a>"), iri("<b>"), iri("<c>"))));
+
+    // The initial base IRI must be absolute.
+    AD_EXPECT_THROW_WITH_MESSAGE(
+        parse("<a> <b> <c> .\n", "relative/"),
+        ::testing::HasSubstr("is not an absolute IRI"));
+
+    // The initial base IRI must not have angle brackets.
+    AD_EXPECT_THROW_WITH_MESSAGE(
+        parse("<a> <b> <c> .\n", "<http://ex/>"),
+        ::testing::HasSubstr("without angle brackets"));
+    AD_EXPECT_THROW_WITH_MESSAGE(parse("<a> <b> <c> .\n", "http://ex/>"),
+                                 ::testing::HasSubstr("contains `<` or `>`"));
+  };
+  forAllParsers(testWithParser);
+}
+
+// Test that `parseTriplesFromString` resolves relative IRIs against the given
+// initial base IRI, also for N-Quads.
+TEST(RdfParserTest, parseTriplesFromStringWithInitialBaseIri) {
+  using ::testing::ElementsAre;
+  qlever::util::ParsedIri base{"http://ex/a/"};
+
+  // Turtle.
+  EXPECT_THAT(
+      Re2Parser::parseTriplesFromString("<b> <../c> <d> .", encodedIriManager(),
+                                        {}, std::nullopt, base),
+      ElementsAre(IsRdfTriple(iri("<http://ex/a/b>"), iri("<http://ex/c>"),
+                              iri("<http://ex/a/d>"))));
+
+  // N-Quads, where the graph IRI is resolved too.
+  EXPECT_THAT(
+      NQuadRe2Parser::parseTriplesFromString(
+          "<b> <c> <d> <g> .", encodedIriManager(), {}, std::nullopt, base),
+      ElementsAre(IsRdfTriple(iri("<http://ex/a/b>"), iri("<http://ex/a/c>"),
+                              iri("<http://ex/a/d>"), iri("<http://ex/a/g>"))));
 }
 
 // _______________________________________________________________________

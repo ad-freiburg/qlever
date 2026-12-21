@@ -157,7 +157,8 @@ TEST_F(HasPredicateScanTest, fullScan) {
   // Triples without any variables also aren't supported currently.
   auto makeIllegalScan2 = [this] {
     return HasPredicateScan{
-        qec, SparqlTriple{"<x>", iri(HAS_PREDICATE_PREDICATE), "<y>"}};
+        qec,
+        SparqlTriple{iri("<x>"), iri(HAS_PREDICATE_PREDICATE), iri("<y>")}};
   };
   EXPECT_ANY_THROW(makeIllegalScan2());
 }

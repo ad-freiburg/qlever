@@ -2387,15 +2387,19 @@ TEST_F(GroupByOptimizations, computeGroupByForFullIndexScan) {
 
 // _____________________________________________________________________________
 TEST_F(GroupByOptimizations, computeGroupByForFullIndexScanWithLimitAndOffset) {
-  auto V = VocabId;
+  // Rows 3 to 10 of the scan sorted by `?x` are one `<b>`, two `<c>`, and five
+  // `<x>` (see the previous test for the counts of all the subjects).
+  auto getId = makeGetId(qec->getIndex());
+  Id b = getId("<b>");
+  Id c = getId("<c>");
+  Id x = getId("<x>");
   {
     auto clone = xyzScanSortedByX->clone();
     clone->applyLimitOffset({8, 3}, false);
     GroupByImpl groupBy{qec, variablesOnlyX, aliasesCountX, std::move(clone)};
 
     auto optional = groupBy.computeGroupByForFullIndexScan();
-    EXPECT_THAT(optional,
-                optionalHasTable({{V(6), I(1)}, {V(7), I(2)}, {V(19), I(5)}}));
+    EXPECT_THAT(optional, optionalHasTable({{b, I(1)}, {c, I(2)}, {x, I(5)}}));
   }
   {
     auto clone = xyzScanSortedByX->clone();
@@ -2412,8 +2416,7 @@ TEST_F(GroupByOptimizations, computeGroupByForFullIndexScanWithLimitAndOffset) {
                         std::move(clone)};
 
     auto optional = groupBy.computeGroupByForFullIndexScan();
-    EXPECT_THAT(optional,
-                optionalHasTable({{V(6), I(0)}, {V(7), I(0)}, {V(19), I(0)}}));
+    EXPECT_THAT(optional, optionalHasTable({{b, I(0)}, {c, I(0)}, {x, I(0)}}));
   }
 }
 

@@ -176,6 +176,11 @@ std::optional<std::string> StringValueGetter::operator()(
       return absl::StrFormat("%.0f", d);
     }
   }
+  // A triple term has no string value yet, so the result is undefined (an
+  // expression error).
+  if (id.getDatatype() == Datatype::TripleTermIndex) {
+    return std::nullopt;
+  }
   // `true` means that we remove the quotes and angle brackets.
   auto optionalStringAndType = idToStringAndType<true>(id, context);
   if (optionalStringAndType.has_value()) {
@@ -272,45 +277,17 @@ std::optional<std::string> ReplacementStringGetter::convertToReplacementString(
 template <auto isSomethingFunction, const auto& prefix>
 Id IsSomethingValueGetter<isSomethingFunction, prefix>::operator()(
     ValueId id, const EvaluationContext* context) const {
-  switch (id.getDatatype()) {  // LCOV_EXCL_BR_LINE
-    case Datatype::Undefined:
-      // An unbound argument is an error, see `IsValueIdValueGetter`.
-      return Id::makeUndefined();
-    case Datatype::VocabIndex:
-      // See instantiations below for what `isSomethingFunction` is.
-      return Id::makeFromBool(std::invoke(isSomethingFunction,
-                                          context->_qec.getIndex().getVocab(),
-                                          id.getVocabIndex()));
-    case Datatype::LocalVocabIndex:
-    case Datatype::SecondaryVocabIndex: {
-      auto word = idToStringAndType<false>(id, context);
-      return Id::makeFromBool(word.has_value() &&
-                              ql::starts_with(word.value().first, prefix));
-    }
-    case Datatype::EncodedVal:
-      // We currently only encode IRIs.
-      return Id::makeFromBool(prefix == isIriPrefix);
-    case Datatype::Bool:
-    case Datatype::Int:
-    case Datatype::Double:
-    case Datatype::Date:
-    case Datatype::GeoPoint:
-      return Id::makeFromBool(prefix == isLiteralPrefix);
-    case Datatype::TripleTermIndex:
-      // A triple term is neither an IRI nor a literal (SPARQL 1.2 sections
-      // 17.4.2.3 and 17.4.2.5).
-      return Id::makeFromBool(false);
-    case Datatype::TextRecordIndex:
-    case Datatype::WordVocabIndex:
-    case Datatype::BlankNodeIndex:
-      return Id::makeFromBool(false);
-  }
-  AD_FAIL();  // LCOV_EXCL_LINE
-}  // LCOV_EXCL_LINE
+  // See the instantiations below for what `isSomethingFunction` is.
+  std::optional<bool> result =
+      std::invoke(isSomethingFunction, context->_qec.getIndex().getImpl(), id);
+  // An unbound argument is an error, see `IsValueIdValueGetter`.
+  return result.has_value() ? Id::makeFromBool(result.value())
+                            : Id::makeUndefined();
+}
 template struct sparqlExpression::detail::IsSomethingValueGetter<
-    &Index::Vocab::isIri, isIriPrefix>;
+    &ql::exportIds::isIri, isIriPrefix>;
 template struct sparqlExpression::detail::IsSomethingValueGetter<
-    &Index::Vocab::isLiteral, isLiteralPrefix>;
+    &ql::exportIds::isLiteral, isLiteralPrefix>;
 
 // _____________________________________________________________________________
 std::optional<std::string> LiteralFromIdGetter::operator()(
