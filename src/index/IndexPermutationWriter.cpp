@@ -17,11 +17,13 @@
 #include "global/FileSuffixConstants.h"
 #include "index/ConstantsIndexBuilding.h"
 #include "index/chunkwisePermutationWriter/Options.h"
-#include "util/Exception.h"
 #include "util/File.h"
 #include "util/GlobalExecutor.h"
 #include "util/Log.h"
+
+#ifdef QLEVER_REDUCED_FEATURE_SET_FOR_CPP17
 #include "util/views/UniqueBlockView.h"
+#endif
 
 namespace {
 #ifdef QLEVER_REDUCED_FEATURE_SET_FOR_CPP17
@@ -39,6 +41,16 @@ IndexPermutationWriter::SequentialInput toSequentialInput(
   return {std::move(blocks), input.sorter_.numColumns()};
 }
 #endif
+
+// Calculate the statistics of the `metaData` of the permutation with the given
+// `name`, which has `numDistinctCol0` distinct IDs in its first column, and log
+// them.
+void calculateAndLogStatistics(IndexMetaData& metaData, size_t numDistinctCol0,
+                               std::string_view name) {
+  metaData.calculateStatistics(numDistinctCol0);
+  AD_LOG_INFO << "Statistics for " << name << ": " << metaData.statistics()
+              << std::endl;
+}
 
 // Return the number of columns of the `sortedTriples`.
 size_t numColumnsOf(
@@ -75,12 +87,8 @@ size_t IndexPermutationWriter::writePermutationPair(
       fileName, twinFileName, std::move(sortedTriples),
       Permutation::toKeyOrder(permutation), ad_utility::globalExecutor(),
       nextSorter, std::move(callbacks));
-  metaData.calculateStatistics(numDistinctCol0);
-  twinMetaData.calculateStatistics(numDistinctCol0);
-  AD_LOG_INFO << "Statistics for " << name << ": " << metaData.statistics()
-              << std::endl;
-  AD_LOG_INFO << "Statistics for " << twinName << ": "
-              << twinMetaData.statistics() << std::endl;
+  calculateAndLogStatistics(metaData, numDistinctCol0, name);
+  calculateAndLogStatistics(twinMetaData, numDistinctCol0, twinName);
   AD_LOG_DEBUG << "Writing meta data for " << name << " and " << twinName
                << " ..." << std::endl;
   writeMetaDataToFile(metaData, fileName);
@@ -108,9 +116,7 @@ IndexPermutationWriter::writePermutationWithoutMetaData(
                                                   std::move(sortedTriples),
                                                   {0, 1, 2, 3}, {});
   metaData.blockData() = std::move(blockData);
-  metaData.calculateStatistics(numDistinctCol0);
-  AD_LOG_INFO << "Statistics for " << name << ": " << metaData.statistics()
-              << std::endl;
+  calculateAndLogStatistics(metaData, numDistinctCol0, name);
   return {numDistinctCol0, std::move(metaData)};
 }
 
@@ -137,9 +143,7 @@ void IndexPermutationWriter::writePermutationWithoutTwin(
       fileName, twinFileName,
       SequentialInput{std::move(sortedTriples), numColumns},
       qlever::KeyOrder{0, 1, 2, 3}, std::move(executor));
-  metaData.calculateStatistics(numDistinctCol0);
-  AD_LOG_INFO << "Statistics for " << name << ": " << metaData.statistics()
-              << std::endl;
+  calculateAndLogStatistics(metaData, numDistinctCol0, name);
   writeMetaDataToFile(metaData, fileName);
 }
 

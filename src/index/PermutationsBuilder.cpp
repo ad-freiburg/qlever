@@ -14,11 +14,11 @@
 #include <atomic>
 #include <utility>
 
-#include "global/RuntimeParameters.h"
 #include "index/PatternJoinHelpers.h"
 #include "index/vocabulary/EncodedIriManager.h"
+#include "util/Algorithm.h"
 #include "util/Exception.h"
-#include "util/InputRangeUtils.h"
+#include "util/Iterators.h"
 #include "util/Log.h"
 #include "util/ThreadSafeQueue.h"
 #include "util/Views.h"
@@ -65,9 +65,7 @@ PermutationsBuilder::makeInputSorters(
     ad_utility::MemorySize memoryPerSorter) const {
   auto firstPair = permutationPairsToBuild().front();
   return {
-      makePermutationSorter(firstPair, NumColumnsIndexBuilding,
-                            sorterFilename(Permutation::toString(firstPair)),
-                            memoryPerSorter, config_.allocator_),
+      makeSorterForPair(firstPair, NumColumnsIndexBuilding, memoryPerSorter),
       std::make_unique<InternalTriplesSorter>(sorterFilename("internalTriples"),
                                               memoryPerSorter,
                                               config_.allocator_)};
@@ -79,8 +77,10 @@ PermutationsBuilder::Statistics PermutationsBuilder::build(
   auto& firstSorter = sorters.firstPermutationSorter_;
   auto& internalTriplesSorter = *sorters.internalTriplesPso_;
   if (config_.patterns_.has_value()) {
-    // The `createSPOAndSOP` returns the next sorter, already enriched with the
-    // patterns of the subjects in the triple.
+    // The `createSPOAndSOP` returns the sorters of the pattern creation, from
+    // which `buildOspWithPatterns` writes the OSP and OPS permutations. That
+    // function returns the sorter for the PSO and POS permutations, already
+    // enriched with the patterns of the subjects and objects.
     //
     // NOTE: The pattern creation needs the triples in order, so the first
     // pair of permutations is written from the sequential (deduplicated)
@@ -129,10 +129,11 @@ std::string PermutationsBuilder::sorterFilename(std::string_view name) const {
 
 // _____________________________________________________________________________
 std::unique_ptr<PermutationSorter> PermutationsBuilder::makeSorterForPair(
-    Permutation::Enum pair, size_t numColumns) const {
+    Permutation::Enum pair, size_t numColumns,
+    std::optional<ad_utility::MemorySize> memory) const {
   return makePermutationSorter(
       pair, numColumns, sorterFilename(Permutation::toString(pair)),
-      config_.writer_.maxMemPerSorter_, config_.allocator_);
+      memory.value_or(config_.writer_.maxMemPerSorter_), config_.allocator_);
 }
 
 // _____________________________________________________________________________
@@ -297,8 +298,8 @@ std::unique_ptr<PermutationSorter> PermutationsBuilder::buildOspWithPatterns(
   // That is, when we are done with the join (which we now explicitly wait
   // for before starting the second generator, see below), the generator is
   // destroyed.
-  auto getLazyPatternScan = [&]() {
-    return lazyScanWithPermutedColumns(hasPatternPredicateSortedByPSO,
+  auto getLazyPatternScan = [&sorter = hasPatternPredicateSortedByPSO]() {
+    return lazyScanWithPermutedColumns(sorter,
                                        std::array<ColumnIndex, 2>{0, 2});
   };
 
@@ -323,20 +324,24 @@ std::unique_ptr<PermutationSorter> PermutationsBuilder::buildOspWithPatterns(
         // them to the queue.
         IdTable outputBufferTable{NumColumnsIndexBuilding + 2,
                                   ad_utility::makeUnlimitedAllocator<Id>()};
-        auto pushToQueue = [&, bufferSize =
-                                   BUFFER_SIZE_JOIN_PATTERNS_WITH_OSP().load()](
+        // Push the buffered results (if any) to the queue.
+        auto flushBuffer = [&queue, &outputBufferTable]() {
+          if (!outputBufferTable.empty()) {
+            queue.push(std::move(outputBufferTable));
+            outputBufferTable.clear();
+          }
+        };
+        auto pushToQueue = [&queue, &outputBufferTable, &flushBuffer,
+                            bufferSize =
+                                BUFFER_SIZE_JOIN_PATTERNS_WITH_OSP().load()](
                                IdTable& table, LocalVocab&) {
           if (table.numRows() >= bufferSize) {
-            if (!outputBufferTable.empty()) {
-              queue.push(std::move(outputBufferTable));
-              outputBufferTable.clear();
-            }
+            flushBuffer();
             queue.push(std::move(table));
           } else {
             outputBufferTable.insertAtEnd(table);
             if (outputBufferTable.size() >= bufferSize) {
-              queue.push(std::move(outputBufferTable));
-              outputBufferTable.clear();
+              flushBuffer();
             }
           }
           table.clear();
@@ -347,10 +352,7 @@ std::unique_ptr<PermutationSorter> PermutationsBuilder::buildOspWithPatterns(
 
         // We still might have some buffered results left, push them to the
         // queue and then finish the queue.
-        if (!outputBufferTable.empty()) {
-          queue.push(std::move(outputBufferTable));
-          outputBufferTable.clear();
-        }
+        flushBuffer();
         queue.finish();
       }};
 

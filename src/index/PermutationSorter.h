@@ -21,7 +21,7 @@
 #include "index/chunkwisePermutationWriter/Options.h"
 #include "index/compressedRelationWriter/CompressedRelationWriter.h"
 #include "util/AllocatorWithLimit.h"
-#include "util/InputRangeUtils.h"
+#include "util/Iterators.h"
 #include "util/memorySize/MemorySize.h"
 
 // The external sorter for a permutation during the index build, with its

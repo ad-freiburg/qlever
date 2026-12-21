@@ -43,7 +43,6 @@
 #include "index/TextMetaData.h"
 #include "index/TextScoring.h"
 #include "index/VocabularyMerger.h"
-#include "index/compressedRelationWriter/CompressedRelationWriter.h"
 #include "index/vocabulary/EncodedIriManager.h"
 #include "index/vocabulary/EncodedIriPattern.h"
 #include "index/vocabulary/SecondaryVocabulary.h"
@@ -53,7 +52,6 @@
 #include "parser/TripleComponent.h"
 #include "util/Executor.h"
 #include "util/File.h"
-#include "util/Forward.h"
 #include "util/Iterators.h"
 #include "util/ProgressBar.h"
 #include "util/RegexSet.h"
@@ -925,17 +923,8 @@ class IndexImpl {
 
   // Write the (non-internal) `permutation` completely (including its
   // metadata) from the `sortedTriples`, which have to be sorted by it and
-  // already be in its column order (like the result of a full scan). The
-  // blocks are compressed and written on the `executor`.
-  //
-  // The multiplicities of the last column can only be computed from the twin
-  // (the permutation with the same first column and the other two columns
-  // swapped), so the twin is written to a temporary file as well, which is
-  // deleted afterwards.
-  //
-  // TODO<joka921> Implement a more efficient variant that builds only the
-  // single `permutation`, at the cost of slightly less accurate multiplicity
-  // estimates for its last column.
+  // already be in its column order, see
+  // `IndexPermutationWriter::writePermutationWithoutTwin`.
   void createPermutationWithoutTwin(
       size_t numColumns,
       ad_utility::InputRangeTypeErased<IdTableStatic<0>> sortedTriples,

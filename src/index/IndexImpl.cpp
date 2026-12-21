@@ -42,13 +42,11 @@
 #include "util/FilesystemHelpers.h"
 #include "util/GlobalExecutor.h"
 #include "util/HashMap.h"
-#include "util/InputRangeUtils.h"
 #include "util/Iterators.h"
 #include "util/ParallelExecutor.h"
 #include "util/ProgressBar.h"
 #include "util/Synchronized.h"
 #include "util/Timer.h"
-#include "util/TypeTraits.h"
 #include "util/UnicodeSupport.h"
 #include "util/Views.h"
 #include "util/blockSort/BoostSortHeaders.h"
@@ -780,8 +778,6 @@ auto IndexImpl::convertPartialToGlobalIds(
                                               data.numTripleTermOccurrences_);
   return lock->finish();
 }
-
-// _____________________________________________________________________________
 
 // _____________________________________________________________________________
 IndexPermutationWriter::Config IndexImpl::permutationWriterConfig() const {

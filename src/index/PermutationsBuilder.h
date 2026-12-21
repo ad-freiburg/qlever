@@ -27,6 +27,7 @@
 #include "index/Permutation.h"
 #include "index/PermutationSorter.h"
 #include "util/AllocatorWithLimit.h"
+#include "util/memorySize/MemorySize.h"
 
 // The sorter for the QLever-internal triples of the index build, sorted by
 // PSO.
@@ -130,10 +131,11 @@ class PermutationsBuilder {
 
   // Set up the sorter for the pair of permutations that starts with `pair`
   // with `numColumns` columns (see `makePermutationSorter`), named after
-  // the `pair`.
+  // the `pair`. It gets the `memory` if specified, and the
+  // `maxMemPerSorter_` of the writer otherwise.
   std::unique_ptr<PermutationSorter> makeSorterForPair(
-      Permutation::Enum pair,
-      size_t numColumns = NumColumnsIndexBuilding) const;
+      Permutation::Enum pair, size_t numColumns = NumColumnsIndexBuilding,
+      std::optional<ad_utility::MemorySize> memory = std::nullopt) const;
 
   // Functions to create the pairs of permutations. Each of them takes the
   // following arguments:

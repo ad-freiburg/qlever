@@ -49,8 +49,9 @@ auto lazyScanWithPermutedColumns(T1& sorterPtr, T2 columnIndices) {
 
 // Perform a lazy optional block join on the first column of `leftInput` and
 // `rightInput`. The `resultCallback` will be called for each block of resulting
-// rows. Assumes that `leftInput` and `rightInput` have 6 columns in total, so
-// the result will have 5 columns.
+// rows. The `leftInput` and `rightInput` must have 7 columns in total (5 from
+// the OSP sorter with the patterns of the subjects and 2 from the `has-pattern`
+// relation), so the result has 6 columns (one join column).
 template <typename T1, typename T2, typename F>
 void lazyOptionalJoinOnFirstColumn(T1& leftInput, T2& rightInput,
                                    F resultCallback) {
@@ -87,7 +88,7 @@ void lazyOptionalJoinOnFirstColumn(T1& leftInput, T2& rightInput,
   rowAdder.flush();
 }
 
-// Return the array {2, 1, 0, 3, 4, 5, ..., numColumns - 1};
+// Return the array `{2, 1, 0, 3, 4, 5, ..., numColumns - 1}`.
 template <size_t numColumns>
 inline constexpr auto makePermutationFirstThirdSwitched = []() {
   static_assert(numColumns >= 3);

@@ -24,7 +24,7 @@
 #include "index/PermutationSorter.h"
 #include "index/compressedRelationWriter/CompressedRelationWriter.h"
 #include "util/Executor.h"
-#include "util/InputRangeUtils.h"
+#include "util/Iterators.h"
 #include "util/memorySize/MemorySize.h"
 
 // Write the permutations of an index to disk, including their metadata. Most
@@ -98,7 +98,9 @@ class IndexPermutationWriter {
   // `nullptr`), and each of the `callbacks` is invoked for every block of the
   // input. For a `ChunkwiseInput`, this happens concurrently for several blocks
   // and in an arbitrary order of the blocks, so the `callbacks` have to be
-  // thread-safe. Return the number of distinct values in the first column.
+  // thread-safe. With `internal` set, the permutations of the QLever-internal
+  // triples are written. Return the number of distinct values in the first
+  // column.
   size_t writePermutationPair(SortedTriples sortedTriples,
                               Permutation::Enum permutation, bool internal,
                               PermutationSorter* nextSorter = nullptr,
