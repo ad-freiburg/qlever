@@ -85,13 +85,11 @@ class GeoPoint {
   // of the 60 bits. A geographic rectangle then only maps to one range per
   // quantized latitude, or, as a single range, to the whole latitude band.
   //
-  // TODO<pas-kes> Use all 64 bits with the split layout. This needs a new place
-  // for the WKT type, which `GeometryInfo` stores in the upper 4 bits of the
-  // centroid.
+  // TODO<pas-kes> Use all 64 bits with the split layout.
   static constexpr T numDataBits = 60;
   // The remaining upper bits of the 64-bit representation. They are zero in
   // the result of `toBitRepresentation()` and hold the datatype when a point is
-  // stored as an `Id`. `GeometryInfo` uses them for the WKT type of a geometry.
+  // stored as an `Id`.
   static constexpr T numTypeBits = sizeof(T) * 8 - numDataBits;
   static constexpr T numDataBitsCoordinate = numDataBits / 2;
   static constexpr T coordinateMaskFreeBits =

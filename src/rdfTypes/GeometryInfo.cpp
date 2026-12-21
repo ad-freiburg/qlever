@@ -47,24 +47,15 @@ GeometryInfo::GeometryInfo(uint8_t wktType, const BoundingBox& boundingBox,
   // The binary representation must not contain implicit padding, see the
   // `static_assert` after the class in `GeometryInfo.h`.
   static_assert(sizeof(GeometryInfo) ==
-                sizeof(boundingBox_) + sizeof(geometryTypeAndCentroid_) +
+                sizeof(boundingBox_) + sizeof(centroid_) +
                     sizeof(numGeometries_) + sizeof(sourceCrs_) +
-                    sizeof(serializationType_) + sizeof(metricLength_) +
-                    sizeof(metricArea_) + sizeof(geometryStoreId_));
-  // The WKT type has only 8 different values, and the bit representation of a
-  // `GeoPoint` leaves its upper `GeoPoint::numTypeBits` bits free (they hold
-  // the datatype when the point is stored as an `Id`). Therefore we fold the
-  // two attributes together, which saves about 1 GB of index size on OSM
-  // planet.
-  AD_CORRECTNESS_CHECK(
-      wktType <= 7 && wktType < (1 << GeoPoint::numTypeBits) - 1,
-      "WKT Type out of range");
+                    sizeof(serializationType_) + sizeof(wktType_) +
+                    sizeof(metricLength_) + sizeof(metricArea_) +
+                    sizeof(geometryStoreId_));
+  AD_CORRECTNESS_CHECK(wktType <= 7, "WKT Type out of range");
   AD_CORRECTNESS_CHECK(wktType > 0, "WKT Type indicates invalid geometry");
-  uint64_t typeBits = static_cast<uint64_t>(wktType) << GeoPoint::numDataBits;
-  uint64_t centroidBits = centroid.centroid().toBitRepresentation();
-  AD_CORRECTNESS_CHECK((centroidBits & bitMaskGeometryType) == 0,
-                       "Centroid bit representation exceeds available bits.");
-  geometryTypeAndCentroid_ = typeBits | centroidBits;
+  wktType_ = wktType;
+  centroid_ = centroid.centroid().toBitRepresentation();
 
   AD_CORRECTNESS_CHECK(
       sourceCrs.type() <=
@@ -181,6 +172,12 @@ GeometryInfo GeometryInfo::fromSerialized(ql::span<const uint8_t> bytes,
     info.sourceCrs_ = SourceCrsType{0};
     info.serializationType_ = SerializationType::WKT;
   }
+  // Before version 8, the WKT type was in the upper 4 bits of the centroid,
+  // which had 60 bits in both layouts.
+  if (version < 8) {
+    info.wktType_ = static_cast<uint8_t>(info.centroid_ >> 60);
+    info.centroid_ &= bitMaskForLowerBits(60);
+  }
   return info;
 }
 
@@ -206,11 +203,7 @@ GeometryInfo GeometryInfo::fromGeoPoint(const GeoPoint& point) {
 }
 
 // ____________________________________________________________________________
-GeometryType GeometryInfo::getWktType() const {
-  return GeometryType{
-      static_cast<uint8_t>((geometryTypeAndCentroid_ & bitMaskGeometryType) >>
-                           GeoPoint::numDataBits)};
-}
+GeometryType GeometryInfo::getWktType() const { return GeometryType{wktType_}; }
 
 // ____________________________________________________________________________
 std::optional<SourceCrsType> GeometryInfo::getSourceCrsType() const {
@@ -240,8 +233,7 @@ std::optional<std::string_view> SourceCrsType::asIri() const {
 
 // ____________________________________________________________________________
 Centroid GeometryInfo::getCentroid() const {
-  return Centroid{GeoPoint::fromBitRepresentation(geometryTypeAndCentroid_ &
-                                                  bitMaskCentroid)};
+  return Centroid{GeoPoint::fromBitRepresentation(centroid_)};
 }
 
 // ____________________________________________________________________________
