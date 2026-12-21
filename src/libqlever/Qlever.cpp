@@ -295,8 +295,10 @@ void Qlever::buildIndex(IndexBuilderConfig config) {
 #endif
   }
 
-  // Build materialized views if requested.
-  if (!config.writeMaterializedViews_.empty()) {
+  // Build materialized views if requested. Build materialized views for
+  // entailment if config.materializeEntailment_ is set to true.
+  if (!config.writeMaterializedViews_.empty() ||
+      config.materializeEntailment_) {
     std::cout << std::endl;
     AD_LOG_INFO << "Loading the new index to execute materialized view write "
                    "queries ..."
@@ -304,6 +306,12 @@ void Qlever::buildIndex(IndexBuilderConfig config) {
     Qlever engine{EngineConfig{config}};
     for (auto& [viewName, query] : config.writeMaterializedViews_) {
       engine.writeMaterializedView(viewName, query);
+    }
+    if (config.materializeEntailment_) {
+      engine.writeMaterializedView(std::string(ENTAILMENT_VIEW_RDFS9_SO_NAME),
+                                   std::string(ENTAILMENT_VIEW_RDFS9_SO_QUERY));
+      engine.writeMaterializedView(std::string(ENTAILMENT_VIEW_RDFS9_OS_NAME),
+                                   std::string(ENTAILMENT_VIEW_RDFS9_OS_QUERY));
     }
     AD_LOG_INFO << "All materialized views written successfully" << std::endl;
   }
