@@ -16,6 +16,7 @@
 #include <optional>
 #include <variant>
 
+#include "backports/three_way_comparison.h"
 #include "engine/SpatialJoinConfig.h"
 #include "engine/operation/Operation.h"
 #include "global/Id.h"
@@ -29,6 +30,8 @@
 struct SpatialJoinPrecomputedColumns {
   std::optional<std::pair<ColumnIndex, ColumnIndex>> boundingBox_;
   std::optional<ColumnIndex> geometryStoreId_;
+  QL_DEFINE_DEFAULTED_EQUALITY_OPERATOR(SpatialJoinPrecomputedColumns,
+                                        boundingBox_, geometryStoreId_)
 };
 
 // Helper providing the left and right input tables and column indices to

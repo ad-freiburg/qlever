@@ -864,7 +864,8 @@ SpatialJoin::makeTreeWithStrippedColumns(
   AD_CONTRACT_CHECK(isConstructed());
 
   // The subtrees have to provide the requested variables plus the join
-  // variables and the precomputed bounding box columns (if present).
+  // variables and the precomputed columns (if present, see
+  // `getPrecomputedColumnIndices`).
   columnStrippingHelpers::VarsRequiredFromSubtree varsRequiredFromSubtree(
       &requestedVariables);
   for (const auto& joinVar : {config_.left_, config_.right_}) {
@@ -872,6 +873,7 @@ SpatialJoin::makeTreeWithStrippedColumns(
     auto [lowerLeft, upperRight] = getBoundingBoxColumnNames(joinVar);
     varsRequiredFromSubtree.add(lowerLeft);
     varsRequiredFromSubtree.add(upperRight);
+    varsRequiredFromSubtree.add(getGeometryStoreIdColumnName(joinVar));
   }
 
   // Strip the left and right subtree.

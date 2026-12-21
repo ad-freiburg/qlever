@@ -1925,10 +1925,12 @@ TEST(SpatialJoin, makeTreeWithStrippedColumns) {
                               V{"?geo_c"}}));
   }
 
-  // With `LIBSPATIALJOIN` and bounding box columns on both sides, the new
-  // `SpatialJoin` still finds the bounding box columns in its stripped
-  // children. They are now the first two columns (see the note on the order
-  // above) instead of the columns 3 and 4.
+  // With `LIBSPATIALJOIN`, bounding box columns on both sides and a geometry
+  // store ID column on the right side, the new `SpatialJoin` still finds these
+  // columns in its stripped children. On the left side, the bounding box is now
+  // in the first two columns (see the note on the order above) instead of the
+  // columns 3 and 4. On the right side, the ID is in the first column and the
+  // bounding box in the next two.
   //
   // NOTE: The indices have to be checked explicitly, because the bounding boxes
   // don't affect the result for points. The result itself is only checked in
@@ -1936,13 +1938,15 @@ TEST(SpatialJoin, makeTreeWithStrippedColumns) {
   {
     auto [lowerLeftRight, upperRightRight] =
         SpatialJoin::getBoundingBoxColumnNames(V{"?geo_c"});
+    auto U = Id::makeUndefined();
     auto rightSubtreeWithBoundingBoxes =
         ad_utility::makeExecutionTree<ValuesForTesting>(
             qec,
             makeIdTableFromVector(
-                {{q1, I(3), I(4), q1, q1}, {q2, I(5), I(6), q2, q2}}),
-            std::vector<std::optional<V>>{V{"?geo_c"}, V{"?d"}, V{"?e"},
-                                          lowerLeftRight, upperRightRight});
+                {{q1, I(3), I(4), q1, q1, U}, {q2, I(5), I(6), q2, q2, U}}),
+            std::vector<std::optional<V>>{
+                V{"?geo_c"}, V{"?d"}, V{"?e"}, lowerLeftRight, upperRightRight,
+                SpatialJoin::getGeometryStoreIdColumnName(V{"?geo_c"})});
     auto tree = strip({V{"?b"}, V{"?d"}}, PayloadVariables::all(), std::nullopt,
                       leftSubtreeWithBoundingBoxes,
                       rightSubtreeWithBoundingBoxes, true);
@@ -1953,9 +1957,9 @@ TEST(SpatialJoin, makeTreeWithStrippedColumns) {
         std::dynamic_pointer_cast<SpatialJoin>(child->getRootOperation());
     ASSERT_NE(newJoin, nullptr);
     EXPECT_EQ(newJoin->getAlgorithm(), SpatialJoinAlgorithm::LIBSPATIALJOIN);
-    SpatialJoinBoundingBoxColumns firstTwoColumns{{0, 1}};
-    EXPECT_EQ(newJoin->onlyForTestingGetLibspatialjoinBoundingBoxCols(),
-              std::pair(firstTwoColumns, firstTwoColumns));
+    EXPECT_EQ(newJoin->onlyForTestingGetLibspatialjoinPrecomputedCols(),
+              std::pair(SpatialJoinPrecomputedColumns{{{0, 1}}, std::nullopt},
+                        SpatialJoinPrecomputedColumns{{{1, 2}}, 0}));
   }
 
   // A `SpatialJoin` that lacks a child cannot be stripped.
