@@ -310,7 +310,8 @@ TEST(GeoVocabularyTest, InvalidGeometryInfoVersion) {
 
 // Test that a geoinfo file of version 5, whose padding bytes may hold arbitrary
 // content, is read with the source CRS zeroed, the serialization type `WKT`, no
-// geometry store ID, and the WKT type from the upper 4 bits of the centroid.
+// geometry store ID, the WKT type from the upper 4 bits of the centroid, and
+// the lower 60 bits of the centroid.
 TEST(GeoVocabularyTest, ReadVersion5) {
   // Write a `GeoVocabulary` of the current version.
   const std::string filename = absl::StrCat(gtestCurrentTestName(), ".dat");
@@ -352,7 +353,10 @@ TEST(GeoVocabularyTest, ReadVersion5) {
                     [](char c) { return c != 0; })) {
       uint64_t centroid;
       std::memcpy(&centroid, record.data() + 16, sizeof(centroid));
-      centroid |= uint64_t{static_cast<uint8_t>(record[31])} << 60;
+      // Keep the lower 60 bits of the centroid, which are all of its bits with
+      // the legacy layout, and put the WKT type above them.
+      centroid = (centroid & bitMaskForLowerBits(60)) |
+                 (uint64_t{static_cast<uint8_t>(record[31])} << 60);
       std::memcpy(record.data() + 16, &centroid, sizeof(centroid));
       std::fill(record.begin() + 28, record.begin() + 32, '\xab');
     }
@@ -377,6 +381,14 @@ TEST(GeoVocabularyTest, ReadVersion5) {
       EXPECT_EQ(actual.value().getGeometryStoreId(), std::nullopt);
       auto expectedBytes = absl::bit_cast<Bytes>(expected.value());
       std::fill(expectedBytes.begin() + 28, expectedBytes.begin() + 31, 0);
+      // The centroid keeps its lower 60 bits. With the split layout, the 60-bit
+      // points of a real version 5 file are not converted (see
+      // `GeometryInfo::fromSerialized` and the test
+      // `GeometryInfoTest.FromSerializedVersion5Centroid`).
+      uint64_t centroid;
+      std::memcpy(&centroid, expectedBytes.data() + 16, sizeof(centroid));
+      centroid &= bitMaskForLowerBits(60);
+      std::memcpy(expectedBytes.data() + 16, &centroid, sizeof(centroid));
       EXPECT_EQ(absl::bit_cast<Bytes>(actual.value()), expectedBytes);
     }
   }
