@@ -129,7 +129,8 @@ TEST(ComparisonHelpers, makeEqualityFromLessThanForIds) {
 // floating point, where `NaN` is equal to every value, because it is neither
 // smaller nor greater).
 TEST(ComparisonHelpers, makeEqualityFromLessThanForOtherTypes) {
-  auto eq = makeEqualityFromLessThan(std::less{});
+  std::less<> less;
+  auto eq = makeEqualityFromLessThan(less);
   // Integers, also of different types, and enums.
   EXPECT_TRUE(eq(3, 3));
   EXPECT_FALSE(eq(3, 13));
@@ -192,7 +193,8 @@ TEST(ComparisonHelpers, makeEqualityFromLessThanForOtherTypes) {
 TEST(ComparisonHelpers, makeEqualityFromLessThanCallsEqualityIfConsistent) {
   // Elements with a strong ordering, also inside a pair, a tuple, and a
   // vector, are compared once via `operator==` and never via `<`.
-  auto eq = makeEqualityFromLessThan(std::less{});
+  std::less<> less;
+  auto eq = makeEqualityFromLessThan(less);
   expectCalls<Strong>(eq, Strong{1}, Strong{1}, true, 1, 0);
   expectCalls<Strong>(eq, Strong{1}, Strong{2}, false, 1, 0);
   expectCalls<Strong>(eq, std::pair{1, Strong{1}}, std::pair{1, Strong{1}},

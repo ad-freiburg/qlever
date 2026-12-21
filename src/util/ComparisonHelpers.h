@@ -38,9 +38,13 @@ constexpr bool isLexicographicLess =
 // for the lexicographic `<` on ranges of such elements, this is done via
 // `operator==`, otherwise via `lessThan`.
 //
-// NOTE: Comparing two `Id`s via `operator==` is cheaper than calling `<` twice,
-// which needs two comparisons and two branches. GCC only merges them into one
-// comparison if `<` is derived from `operator<=>`.
+// NOTE 1: Comparing two `Id`s via `operator==` is cheaper than calling `<`
+// twice, which needs two comparisons and two branches. GCC only merges them
+// into one comparison if `<` is derived from `operator<=>`.
+//
+// NOTE 2: The returned function holds a reference to `lessThan`, which
+// therefore has to outlive it. A temporary `lessThan` is rejected by the
+// deleted overload below.
 template <typename LessThan>
 auto makeEqualityFromLessThan(const LessThan& lessThan) {
   return [&lessThan](const auto& a, const auto& b) -> bool {
@@ -56,6 +60,10 @@ auto makeEqualityFromLessThan(const LessThan& lessThan) {
     }
   };
 }
+
+// A temporary `lessThan` would dangle, see `NOTE 2` above.
+template <typename LessThan>
+void makeEqualityFromLessThan(const LessThan&&) = delete;
 
 }  // namespace ad_utility
 
