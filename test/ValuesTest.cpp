@@ -2,6 +2,7 @@
 //  Chair of Algorithms and Data Structures.
 //  Author: Hannah Bast <bast@cs.uni-freiburg.de>
 
+#include <absl/strings/str_cat.h>
 #include <gtest/gtest.h>
 
 #include <vector>
@@ -12,6 +13,7 @@
 #include "engine/Result.h"
 #include "engine/idTable/IdTable.h"
 #include "engine/operation/Values.h"
+#include "index/TripleComponentConversions.h"
 #include "rdfTypes/GeoPoint.h"
 #include "util/IndexTestHelpers.h"
 #include "util/LocalVocabEntryTestHelpers.h"
@@ -81,6 +83,23 @@ TEST(Values, cacheKeyOfNumbers) {
   // cache keys.
   EXPECT_NE(cacheKey(TC{GeoPoint{1.0000001, 1.0000001}}),
             cacheKey(TC{GeoPoint{1.0000004, 1.0000004}}));
+}
+
+// Test the cache key of a `Values` operation with several rows and columns.
+TEST(Values, cacheKeyOfSeveralRows) {
+  // A `VALUES` clause with two variables and three rows.
+  QueryExecutionContext* testQec = ad_utility::testing::getQec();
+  ValuesComponents values{{TC{1}, TC{2}}, {TC{3}, TC{4}}, {TC{5}, TC{6}}};
+  Values valuesOp{testQec, {{Variable{"?x"}, Variable{"?y"}}, values}};
+
+  // The cache key lists the rows in their order, each with its values in
+  // parentheses.
+  auto row = [](const TC& first, const TC& second) {
+    return absl::StrCat("(", toCacheKey(first), " ", toCacheKey(second), ")");
+  };
+  EXPECT_EQ(std::string{valuesOp.getCacheKey()},
+            absl::StrCat("VALUES (?x\t?y) { ", row(TC{1}, TC{2}), " ",
+                         row(TC{3}, TC{4}), " ", row(TC{5}, TC{6}), " }"));
 }
 
 // Check some corner cases for an empty VALUES clause.

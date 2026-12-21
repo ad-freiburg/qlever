@@ -37,15 +37,21 @@ std::shared_ptr<QueryExecutionTree> makeValuesForSingleValue(
 qlm::string Values::getCacheKeyImpl() const {
   // Write each value with `toCacheKey`, so that different values always give
   // different cache keys.
-  auto rowToString = [](const std::vector<TripleComponent>& row) {
-    return absl::StrCat(
-        "(", absl::StrJoin(row | ql::views::transform(&toCacheKey), " "), ")");
+  //
+  // NOTE: The rows are joined with `qlm::StrJoin` and not with
+  // `absl::StrJoin`. The latter appends each row with `absl::StrAppend`, which
+  // with GCC 13 fills the whole unused capacity of the target string on each
+  // call. This takes quadratic time in the number of rows (45 s for 500,000
+  // rows).
+  auto appendRow = [](std::string* target,
+                      const std::vector<TripleComponent>& row) {
+    absl::StrAppend(target, "(",
+                    absl::StrJoin(row | ql::views::transform(&toCacheKey), " "),
+                    ")");
   };
   return qlm::StrCat(
       allocator(), "VALUES (", parsedValues_.variablesToString(), ") { ",
-      absl::StrJoin(parsedValues_._values | ql::views::transform(rowToString),
-                    " "),
-      " }");
+      qlm::StrJoin(allocator(), parsedValues_._values, " ", appendRow), " }");
 }
 
 // ____________________________________________________________________________
