@@ -1239,6 +1239,25 @@ TEST_F(PrefilterExpressionOnMetadataTest, isLiteralAndIsIriWithSplitOffWords) {
   // `isIri` and `!isLiteral` keep exactly the blocks of the IRIs.
   EXPECT_EQ(toVec(isIri()->evaluate(indexImpl, input, 2)), iris);
   EXPECT_EQ(toVec(notExpr(isLit())->evaluate(indexImpl, input, 2)), iris);
+
+  // A block that starts with a plain literal and ends with an IRI and a block
+  // that starts with an IRI and ends with a split-off word are kept by all
+  // four filters.
+  const CompressedBlockMetadata bLiteralToIri = makeBlock(idHamburg, idIri1);
+  const CompressedBlockMetadata bIriToSplitOff =
+      makeBlock(idIri2, splitOffId(1));
+  const std::vector<CompressedBlockMetadata> mixedInput = {
+      b19, bLiteralToIri, b23, bIriToSplitOff, bSplitOff2};
+  const std::vector<CompressedBlockMetadata> mixedLiterals = {
+      b19, bLiteralToIri, bIriToSplitOff, bSplitOff2};
+  const std::vector<CompressedBlockMetadata> mixedIris = {bLiteralToIri, b23,
+                                                          bIriToSplitOff};
+  EXPECT_EQ(toVec(isLit()->evaluate(indexImpl, mixedInput, 2)), mixedLiterals);
+  EXPECT_EQ(toVec(notExpr(isIri())->evaluate(indexImpl, mixedInput, 2)),
+            mixedLiterals);
+  EXPECT_EQ(toVec(isIri()->evaluate(indexImpl, mixedInput, 2)), mixedIris);
+  EXPECT_EQ(toVec(notExpr(isLit())->evaluate(indexImpl, mixedInput, 2)),
+            mixedIris);
 }
 
 // Regression test for the bug reported by @hannahbast in the review of PR #3069
