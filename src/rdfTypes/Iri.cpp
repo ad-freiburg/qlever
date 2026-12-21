@@ -131,9 +131,15 @@ static Iri resolveNormalizedIri(std::string_view iriSv,
                                 const qlever::util::ParsedIri& baseUri) {
   AD_CORRECTNESS_CHECK(iriSv.size() >= 2);
   AD_CORRECTNESS_CHECK(iriSv[0] == '<' && iriSv[iriSv.size() - 1] == '>');
-  iriSv.remove_prefix(1);
-  iriSv.remove_suffix(1);
-  return Iri::fromUri(baseUri.resolveIri(iriSv));
+  auto reference = iriSv.substr(1, iriSv.size() - 2);
+  // SPARQL 1.1 (section 4.1.1.2) and Turtle (section 6.3) only resolve
+  // relative IRIs, so an absolute IRI is kept as it is. Strict RFC 3986 (see
+  // `ParsedIri::resolveIri`) would remove its dot segments, but RDF compares
+  // IRIs character by character (RDF 1.1 Concepts, section 3.2).
+  if (qlever::util::detail::splitIriReference(reference).scheme_.has_value()) {
+    return Iri::fromStringRepresentation(std::string{iriSv});
+  }
+  return Iri::fromUri(baseUri.resolveIri(reference));
 }
 
 // ____________________________________________________________________________
