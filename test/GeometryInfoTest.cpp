@@ -1019,6 +1019,25 @@ TEST(GeometryInfoTest, SizeOfAndAlignmentBytes) {
                     sizeof(EncodedGeometryStoreId));
 }
 
+// Test that the largest WKT type and a centroid with all
+// `GeoPoint::numDataBits` set (the corner `POINT(180 90)`) do not overlap, also
+// with the 64-bit points of the split layout.
+TEST(GeometryInfoTest, LargestWktTypeAndCentroid) {
+  GeometryInfo g{7,
+                 {{-90, -180}, {90, 180}},
+                 {90, 180},
+                 {1},
+                 SourceCrsType{util::geo::CRSType::WGS84},
+                 MetricLength{0},
+                 MetricArea{0}};
+  EXPECT_EQ(g.getWktType().type(), 7);
+  EXPECT_DOUBLE_EQ(g.getCentroid().centroid().getLat(), 90);
+  EXPECT_DOUBLE_EQ(g.getCentroid().centroid().getLng(), 180);
+  auto upperRight = g.getBoundingBox().pair().second;
+  EXPECT_DOUBLE_EQ(upperRight.getLat(), 90);
+  EXPECT_DOUBLE_EQ(upperRight.getLng(), 180);
+}
+
 // Test that `fromSerialized` rejects a version outside the loadable range and a
 // record of the wrong size.
 TEST(GeometryInfoTest, FromSerializedInvalidInput) {
