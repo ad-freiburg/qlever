@@ -2262,13 +2262,21 @@ TEST_F(MaterializedViewsTest, BindRewrite) {
              h::Bind(spatialJoin, "2 * ?o2 + 1", V{"?bind"}));
 
     // With `strip-columns` enabled, the subquery strips `?o2` away in a
-    // `StripColumns` operation on top of the `SpatialJoin`.
+    // `StripColumns` operation on top of the `SpatialJoin`. The `SpatialJoin`
+    // itself is stripped, too: it has no payload variables, and its right child
+    // only provides the join variable `?o2`.
     auto cleanup =
         setRuntimeParameterForTest<&RuntimeParameters::stripColumns_>(true);
-    qpExpect(
-        qlv(), hiddenExprVarInSpatialJoin,
-        h::Bind(h::MatchTypeAndOrderedChildren<::StripColumns>(spatialJoin),
-                "2 * ?o2 + 1", V{"?bind"}));
+    auto strippedSpatialJoin = h::spatialJoinFilterSubstitute(
+        100, -1, V{"?o"}, V{"?o2"}, std::nullopt,
+        PayloadVariables{std::vector<Variable>{}},
+        SpatialJoinAlgorithm::LIBSPATIALJOIN, SpatialJoinType::WITHIN_DIST,
+        std::nullopt, viewScanNoBind,
+        viewScan("bindView", "?s2", "?o2", "?_ql_materialized_view_o", 1));
+    qpExpect(qlv(), hiddenExprVarInSpatialJoin,
+             h::Bind(h::MatchTypeAndOrderedChildren<::StripColumns>(
+                         strippedSpatialJoin),
+                     "2 * ?o2 + 1", V{"?bind"}));
   }
 
   // A `BIND` is not pushed down through a `SpatialJoin` if its target (here

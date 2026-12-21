@@ -189,6 +189,12 @@ class SpatialJoin : public Operation {
   std::optional<std::shared_ptr<QueryExecutionTree>>
   makeTreeWithDistanceVariable(const parsedQuery::Bind& bind) const;
 
+  // Strip the children, restrict the payload variables to the requested
+  // variables, and drop the distance column if it is not requested.
+  std::optional<std::shared_ptr<QueryExecutionTree>>
+  makeTreeWithStrippedColumns(
+      const std::set<Variable>& requestedVariables) const override;
+
   std::unique_ptr<Operation> cloneWithNewChildren(
       qlm::vector<std::shared_ptr<QueryExecutionTree>> children) const override;
 
@@ -242,6 +248,12 @@ class SpatialJoin : public Operation {
   // for it.
   std::pair<SpatialJoinPrecomputedColumns, SpatialJoinPrecomputedColumns>
   prepareLibspatialjoinPrecomputedCols() const;
+
+  // Copy the warnings of this operation to `target`. This is needed whenever a
+  // `SpatialJoin` is replaced by a new one (see `addChild` and
+  // `makeTreeWithStrippedColumns`), because some of its warnings are already
+  // added during query planning and would otherwise be lost.
+  void copyWarningsTo(Operation& target) const;
 
   std::shared_ptr<QueryExecutionTree> childLeft_ = nullptr;
   std::shared_ptr<QueryExecutionTree> childRight_ = nullptr;

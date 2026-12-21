@@ -28,6 +28,7 @@
 #include "engine/QueryExecutionTree.h"
 #include "engine/SpatialJoinConfig.h"
 #include "engine/VariableToColumnMap.h"
+#include "engine/operation/ColumnStrippingHelpers.h"
 #include "engine/sparqlExpressions/LiteralExpression.h"
 #include "engine/sparqlExpressions/NaryExpression.h"
 #include "engine/sparqlExpressions/QueryRewriteExpressionHelpers.h"
@@ -121,10 +122,7 @@ std::shared_ptr<SpatialJoin> SpatialJoin::addChild(
 
   // The new spatial join after adding a child needs to inherit the warnings of
   // its predecessor.
-  auto warnings = getWarnings().rlock();
-  for (const auto& warning : *warnings) {
-    sj->addWarning(warning);
-  }
+  copyWarningsTo(*sj);
 
   return sj;
 }
@@ -847,4 +845,71 @@ SpatialJoin::cloneWithPrecomputedColumns() const {
       // Potentially unchanged child retrieved with `value_or`.
       left.value_or(childLeft_), right.value_or(childRight_),
       substitutesFilterOp_);
+}
+
+// _____________________________________________________________________________
+void SpatialJoin::copyWarningsTo(Operation& target) const {
+  auto warnings = getWarnings().rlock();
+  for (const auto& warning : *warnings) {
+    target.addWarning(warning);
+  }
+}
+
+// _____________________________________________________________________________
+std::optional<std::shared_ptr<QueryExecutionTree>>
+SpatialJoin::makeTreeWithStrippedColumns(
+    const std::set<Variable>& requestedVariables) const {
+  // Column stripping is only applied to completely planned trees, so both
+  // children must be present.
+  AD_CONTRACT_CHECK(isConstructed());
+
+  // The subtrees have to provide the requested variables plus the join
+  // variables and the precomputed bounding box columns (if present).
+  columnStrippingHelpers::VarsRequiredFromSubtree varsRequiredFromSubtree(
+      &requestedVariables);
+  for (const auto& joinVar : {config_.left_, config_.right_}) {
+    varsRequiredFromSubtree.add(joinVar);
+    auto [lowerLeft, upperRight] = getBoundingBoxColumnNames(joinVar);
+    varsRequiredFromSubtree.add(lowerLeft);
+    varsRequiredFromSubtree.add(upperRight);
+  }
+
+  // Strip the left and right subtree.
+  auto left = varsRequiredFromSubtree.stripSubtree(childLeft_);
+  auto right = varsRequiredFromSubtree.stripSubtree(childRight_);
+
+  // Restrict the payload variables to the requested variables that the right
+  // subtree provides (the right join variable is always part of the result and
+  // therefore never an explicit payload variable).
+  auto config = config_;
+  std::vector<Variable> payloadVariables;
+  for (const auto& var : requestedVariables) {
+    if (var != config_.right_ && right->getVariableColumns().contains(var) &&
+        (config_.payloadVariables_.isAll() ||
+         ad_utility::contains(config_.payloadVariables_.getVariables(), var))) {
+      payloadVariables.push_back(var);
+    }
+  }
+  config.payloadVariables_ = PayloadVariables{std::move(payloadVariables)};
+
+  // The distance column only has to be computed if it is requested.
+  if (config.distanceVariable_.has_value() &&
+      !ad_utility::contains(requestedVariables,
+                            config.distanceVariable_.value())) {
+    config.distanceVariable_ = std::nullopt;
+    config.distanceUnit_ = std::nullopt;
+  }
+
+  // Create the new `SpatialJoin` and copy the warnings of this one to it.
+  //
+  // NOTE: The new `SpatialJoin` also exports the join variables and all
+  // variables of the left subtree (including the bounding box columns), even if
+  // the parent did not request them. A `StripColumns` operation on top removes
+  // them.
+  auto newTree = ad_utility::makeExecutionTree<SpatialJoin>(
+      getExecutionContext(), std::move(config), std::optional{std::move(left)},
+      std::optional{std::move(right)}, substitutesFilterOp_);
+  copyWarningsTo(*(newTree->getRootOperation()));
+  return columnStrippingHelpers::addStripOperationIfNecessary(
+      getExecutionContext(), std::move(newTree), requestedVariables);
 }
