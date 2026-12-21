@@ -695,8 +695,12 @@ TEST(WaitOnExecutor, waitingTaskIsNotStarvedByOtherClient) {
         scheduler, ad_utility::FairScheduler::makeClient(
                        ad_utility::FairShareClass::Background, maxConcurrency)};
   };
+  // A client with limit 1 for the waiting task and the task it waits for, and
+  // a client without a limit for the load.
   PollableExecutor limited = makeExecutor(1);
   PollableExecutor other = makeExecutor(std::numeric_limits<size_t>::max());
+  // The waiting task first queues all the tasks of the other client, then
+  // posts a task of its own client and waits for it.
   constexpr size_t numOtherTasks = 1000;
   std::atomic<size_t> numRun = 0;
   size_t numRunWhenWaitReturned = runOnExecutorAndWait(limited, [&]() {
@@ -710,6 +714,8 @@ TEST(WaitOnExecutor, waitingTaskIsNotStarvedByOtherClient) {
     EXPECT_EQ(ad_utility::getFutureOnExecutor(limited, std::move(future)), 5);
     return numRun.load();
   });
+  // The wait returns long before the tasks of the other client are done, and
+  // these all run eventually.
   EXPECT_LT(numRunWhenWaitReturned, numOtherTasks / 2);
   pool.join();
   EXPECT_EQ(numRun, numOtherTasks);

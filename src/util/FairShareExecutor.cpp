@@ -243,13 +243,15 @@ void FairScheduler::runWorker() {
       postWorker();
       std::rethrow_exception(exception);
     }
-    // If this worker runs on top of a waiting task (because the waiting thread
-    // has polled the underlying executor, see `pollOne`), then that task can
-    // only continue after this worker returns. Without the following, the
-    // waiting task would have to wait until the queue is empty, which might
+    // If this worker runs on top of a waiting task, only run this one task and
+    // hand the slot of this worker over to a new one (the waiting task can only
+    // continue after this worker returns).
+    //
+    // NOTE: A worker runs on top of a waiting task if the waiting thread has
+    // polled the underlying executor (see `pollOne`). Without the hand-over,
+    // the waiting task would have to wait until the queue is empty, which might
     // never happen under steady load, even if the work it waits for is long
-    // done. So only run one task, and hand the slot of this worker over to a
-    // new one.
+    // done.
     if (qlever::isRunningInsideWait()) {
       state_.wlock()->recordFinishedTask(*client, seconds);
       postWorker();
@@ -312,13 +314,15 @@ size_t FairScheduler::pollOne() {
   });
   if (!next.has_value()) {
     // Only if this scheduler has no task that may run, run a handler of the
-    // underlying executor, which may be needed for the work that the calling
+    // underlying executor. It may be needed for the work that the calling
     // thread waits for (e.g. an operation of `boost::asio` that was not posted
-    // via this scheduler). It is not preferred, because the handlers of the
-    // underlying executor include the workers of this scheduler. They choose
-    // their tasks without the slots that the calling thread could lend, so a
-    // waiting task of a client at its limit could only continue after all the
-    // queued tasks of the other clients are done.
+    // via this scheduler).
+    //
+    // NOTE: The handlers of the underlying executor are not preferred, because
+    // they include the workers of this scheduler. These choose their tasks
+    // without the slots that the calling thread could lend, so a waiting task
+    // of a client at its limit could only continue after all the queued tasks
+    // of the other clients are done.
     return underlyingPoller_.pollOne_(underlyingPoller_.context_);
   }
   auto& [client, task] = next.value();
