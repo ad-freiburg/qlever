@@ -7,40 +7,50 @@
 // You may not use this file except in compliance with the Apache 2.0 License,
 // which can be found in the `LICENSE` file at the root of the QLever project.
 
-#include "index/PermutationPairSorter.h"
+#include "index/PermutationSorter.h"
 
 #include "engine/idTable/CompressedExternalIdTable.h"
 #include "index/ConstantsIndexBuilding.h"
 #include "index/ExternalSortFunctors.h"
 #include "index/chunkwisePermutationWriter/ChunkwisePermutationWriter.h"
 #include "util/Exception.h"
+#include "util/TypeIdentity.h"
+#include "util/ValueIdentity.h"
 
 namespace {
-// The implementation of the `PermutationPairSorter` for the given `Comparator`
+// The implementation of the `PermutationSorter` for the given `Comparator`
 // and number of columns.
 template <typename Comparator, size_t NumColumns>
-class PermutationPairSorterImpl final : public PermutationPairSorter {
+class PermutationSorterImpl final : public PermutationSorter {
  private:
   ad_utility::CompressedExternalIdTableSorter<Comparator, NumColumns> sorter_;
 
  public:
-  PermutationPairSorterImpl(std::string filename, ad_utility::MemorySize memory,
-                            ad_utility::AllocatorWithLimit<Id> allocator)
+  // Construct the underlying `CompressedExternalIdTableSorter`.
+  PermutationSorterImpl(std::string filename, ad_utility::MemorySize memory,
+                        ad_utility::AllocatorWithLimit<Id> allocator)
       : sorter_{std::move(filename), memory, std::move(allocator)} {}
 
+  // ___________________________________________________________________________
+  size_t numColumns() const override { return NumColumns; }
+
+  // ___________________________________________________________________________
   void pushBlock(const IdTableView<0>& block) override {
     sorter_.pushBlock(block);
   }
 
+  // ___________________________________________________________________________
   chunkwisePermutationWriter::ConcurrentBlockCallback
   makeAsyncPushBlockCallback() override {
     return sorter_.makeAsyncPushBlockCallback();
   }
 
+  // ___________________________________________________________________________
   ad_utility::InputRangeTypeErased<Block> getSortedBlocks() override {
     return sorter_.template getSortedBlocks<0>();
   }
 
+  // ___________________________________________________________________________
   CompressedRelationWriter::PermutationPairResult writePermutationPairChunkwise(
       const std::string& basename,
       CompressedRelationWriter::WriterAndCallback writerAndCallback1,
@@ -54,44 +64,44 @@ class PermutationPairSorterImpl final : public PermutationPairSorter {
         sorter_, permutation, std::move(callbacks), options);
   }
 
+  // ___________________________________________________________________________
   void clear() override { sorter_.clear(); }
 };
-
-// Create a `PermutationPairSorterImpl` with the given template arguments.
-template <typename Comparator, size_t NumColumns>
-std::unique_ptr<PermutationPairSorter> makeSorter(
-    std::string filename, ad_utility::MemorySize memory,
-    ad_utility::AllocatorWithLimit<Id> allocator) {
-  return std::make_unique<PermutationPairSorterImpl<Comparator, NumColumns>>(
-      std::move(filename), memory, std::move(allocator));
-}
 }  // namespace
 
 // _____________________________________________________________________________
-std::unique_ptr<PermutationPairSorter> makePermutationPairSorter(
-    Permutation::Enum pair, size_t numColumns, std::string filename,
+std::unique_ptr<PermutationSorter> makePermutationSorter(
+    Permutation::Enum permutation, size_t numColumns, std::string filename,
     ad_utility::MemorySize memory,
     ad_utility::AllocatorWithLimit<Id> allocator) {
+  using namespace ad_utility::use_type_identity;
+  using namespace ad_utility::use_value_identity;
+  // Create a `PermutationSorterImpl` with the `Comparator` and the number of
+  // columns that are given as a `TI` and a `VI`, respectively.
+  auto makeSorter = [&filename, memory, &allocator](
+                        auto comparator,
+                        auto numCols) -> std::unique_ptr<PermutationSorter> {
+    using Comparator = typename decltype(comparator)::type;
+    return std::make_unique<
+        PermutationSorterImpl<Comparator, decltype(numCols)::value>>(
+        std::move(filename), memory, std::move(allocator));
+  };
   constexpr size_t N = NumColumnsIndexBuilding;
   if (numColumns == N + 2) {
     // Only the PSO and POS permutations have the additional columns of the
     // patterns.
-    AD_CONTRACT_CHECK(pair == Permutation::PSO);
-    return makeSorter<SortByPSO, N + 2>(std::move(filename), memory,
-                                        std::move(allocator));
+    AD_CONTRACT_CHECK(permutation == Permutation::PSO);
+    return makeSorter(ti<SortByPSO>, vi<N + 2>);
   }
   AD_CONTRACT_CHECK(numColumns == N);
-  switch (pair) {
+  switch (permutation) {
     case Permutation::SPO:
-      return makeSorter<SortBySPO, N>(std::move(filename), memory,
-                                      std::move(allocator));
+      return makeSorter(ti<SortBySPO>, vi<N>);
     case Permutation::OSP:
-      return makeSorter<SortByOSP, N>(std::move(filename), memory,
-                                      std::move(allocator));
+      return makeSorter(ti<SortByOSP>, vi<N>);
     case Permutation::PSO:
-      return makeSorter<SortByPSO, N>(std::move(filename), memory,
-                                      std::move(allocator));
-    default:
-      AD_FAIL();
+      return makeSorter(ti<SortByPSO>, vi<N>);
+    default:      // LCOV_EXCL_LINE
+      AD_FAIL();  // LCOV_EXCL_LINE
   }
 }

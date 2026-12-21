@@ -25,7 +25,7 @@
 #include "index/IndexPermutationWriter.h"
 #include "index/PatternCreator.h"
 #include "index/Permutation.h"
-#include "index/PermutationPairSorter.h"
+#include "index/PermutationSorter.h"
 #include "util/AllocatorWithLimit.h"
 
 // The sorter for the QLever-internal triples of the index build, sorted by
@@ -37,7 +37,7 @@ using InternalTriplesSorter =
 // Store the "normal" triples sorted by the first permutation, together with
 // the additional "internal" triples, sorted by PSO.
 struct FirstPermutationSorterAndInternalTriplesAsPso {
-  using SorterPtr = std::unique_ptr<PermutationPairSorter>;
+  using SorterPtr = std::unique_ptr<PermutationSorter>;
   SorterPtr firstPermutationSorter_;
   std::unique_ptr<InternalTriplesSorter> internalTriplesPso_;
 };
@@ -49,6 +49,7 @@ class PermutationsBuilder {
  public:
   using SortedTriples = IndexPermutationWriter::SortedTriples;
   using BlocksOfTriples = IndexPermutationWriter::BlocksOfTriples;
+  using SequentialInput = IndexPermutationWriter::SequentialInput;
   using ChunkwiseInput = IndexPermutationWriter::ChunkwiseInput;
   using RemoveDuplicates = IndexPermutationWriter::RemoveDuplicates;
 
@@ -95,7 +96,7 @@ class PermutationsBuilder {
 
   // The pairs of permutations that are written, each identified by the
   // permutation with the sort order of its sorter (see
-  // `makePermutationPairSorter`), in the order in which they are written.
+  // `makePermutationSorter`), in the order in which they are written.
   static constexpr std::array<Permutation::Enum, 3> PERMUTATION_PAIRS{
       Permutation::SPO, Permutation::OSP, Permutation::PSO};
 
@@ -126,9 +127,9 @@ class PermutationsBuilder {
   std::string sorterFilename(std::string_view name) const;
 
   // Set up the sorter for the pair of permutations that starts with `pair`
-  // with `numColumns` columns (see `makePermutationPairSorter`), named after
+  // with `numColumns` columns (see `makePermutationSorter`), named after
   // the `pair`.
-  std::unique_ptr<PermutationPairSorter> makeSorterForPair(
+  std::unique_ptr<PermutationSorter> makeSorterForPair(
       Permutation::Enum pair,
       size_t numColumns = NumColumnsIndexBuilding) const;
 
@@ -147,28 +148,25 @@ class PermutationsBuilder {
   // possible for a `ChunkwiseInput`, because the pattern creation needs the
   // triples in order.
   std::optional<PatternCreator::TripleSorter> createSPOAndSOP(
-      size_t numColumns, SortedTriples sortedTriples,
-      PermutationPairSorter* nextSorter = nullptr);
+      SortedTriples sortedTriples, PermutationSorter* nextSorter = nullptr);
 
   // Create the OSP and OPS permutations and count the number of distinct
   // objects.
-  void createOSPAndOPS(size_t numColumns, SortedTriples sortedTriples,
-                       PermutationPairSorter* nextSorter = nullptr);
+  void createOSPAndOPS(SortedTriples sortedTriples,
+                       PermutationSorter* nextSorter = nullptr);
 
   // Create the PSO and POS permutations and count the number of distinct
   // predicates and the number of triples. With `internal` set, these are the
   // permutations of the QLever-internal triples.
-  void createPSOAndPOS(size_t numColumns, SortedTriples sortedTriples,
-                       bool internal,
-                       PermutationPairSorter* nextSorter = nullptr);
+  void createPSOAndPOS(SortedTriples sortedTriples, bool internal,
+                       PermutationSorter* nextSorter = nullptr);
 
   // Create the pair of permutations that starts with `pair` (one of the
   // `PERMUTATION_PAIRS`) via `createSPOAndSOP`, `createOSPAndOPS`, or
   // `createPSOAndPOS`, respectively.
   void createPermutationPairStartingWith(Permutation::Enum pair,
-                                         size_t numColumns,
                                          SortedTriples sortedTriples,
-                                         PermutationPairSorter* nextSorter);
+                                         PermutationSorter* nextSorter);
 
   // Write the `permutationPairsToBuild` for an index build without patterns,
   // starting with the `firstSorter`, which has to be the sorter of the first
@@ -177,8 +175,7 @@ class PermutationsBuilder {
   // pairs are written directly from the chunks of the merge of their sorter.
   // Only the first sorter can yield duplicate triples, which are removed by
   // the writer of the first pair.
-  void createPermutationPairs(
-      std::unique_ptr<PermutationPairSorter> firstSorter);
+  void createPermutationPairs(std::unique_ptr<PermutationSorter> firstSorter);
 
   // Create the internal PSO and POS permutations from the sorted internal
   // triples.
@@ -190,7 +187,7 @@ class PermutationsBuilder {
   // subject pattern of the object (which is created by this function). Return
   // these five columns sorted by PSO, to be used as an input for building the
   // PSO and POS permutations.
-  std::unique_ptr<PermutationPairSorter> buildOspWithPatterns(
+  std::unique_ptr<PermutationSorter> buildOspWithPatterns(
       PatternCreator::TripleSorter sortersFromPatternCreator,
       InternalTriplesSorter& internalTripleSorter);
 

@@ -21,7 +21,7 @@
 #include "index/IndexMetaData.h"
 #include "index/KeyOrder.h"
 #include "index/Permutation.h"
-#include "index/PermutationPairSorter.h"
+#include "index/PermutationSorter.h"
 #include "index/compressedRelationWriter/CompressedRelationWriter.h"
 #include "util/Executor.h"
 #include "util/InputRangeUtils.h"
@@ -36,6 +36,13 @@ class IndexPermutationWriter {
  public:
   using BlocksOfTriples = ad_utility::InputRangeTypeErased<IdTableStatic<0>>;
 
+  // The sorted input of a pair of permutations as a sequential range of sorted
+  // blocks, each of which has `numColumns_` columns.
+  struct SequentialInput {
+    BlocksOfTriples blocks_;
+    size_t numColumns_;
+  };
+
   // The sorted input of a pair of permutations that is written directly from
   // the chunks of the parallel merge of the `sorter_` (instead of from a
   // sequential range of sorted blocks), see
@@ -44,15 +51,16 @@ class IndexPermutationWriter {
   // order of the blocks (see `writePermutationPair`). With `removeDuplicates_`
   // set to `RemoveDuplicates::True`, consecutive duplicate rows are removed
   // first (like `ad_utility::uniqueBlockView` does for a sequential input).
+  // The number of columns is that of the `sorter_`.
   enum struct RemoveDuplicates { False, True };
   struct ChunkwiseInput {
-    PermutationPairSorter& sorter_;
+    PermutationSorter& sorter_;
     RemoveDuplicates removeDuplicates_;
   };
 
-  // The sorted input of a pair of permutations: either a sequential range of
-  // sorted blocks, or a `ChunkwiseInput`.
-  using SortedTriples = std::variant<BlocksOfTriples, ChunkwiseInput>;
+  // The sorted input of a pair of permutations: either a `SequentialInput`, or
+  // a `ChunkwiseInput`.
+  using SortedTriples = std::variant<SequentialInput, ChunkwiseInput>;
 
   // A callback that is invoked for every block of the input of a pair of
   // permutations, see `writePermutationPair`.
@@ -70,7 +78,7 @@ class IndexPermutationWriter {
     // The memory of a single external sorter of the index build. The chunkwise
     // writer of a pair of permutations uses it for its twin sorters, because
     // they share the memory of the sorter that is being consumed.
-    ad_utility::MemorySize sorterMemory_;
+    ad_utility::MemorySize maxMemPerSorter_;
   };
 
  private:
@@ -91,12 +99,9 @@ class IndexPermutationWriter {
   // input. For a `ChunkwiseInput`, this happens concurrently for several blocks
   // and in an arbitrary order of the blocks, so the `callbacks` have to be
   // thread-safe. Return the number of distinct values in the first column.
-  //
-  // TODO<joka921> Get rid of the `numColumns` by including them into the
-  // `sortedTriples` argument.
-  size_t writePermutationPair(size_t numColumns, SortedTriples sortedTriples,
+  size_t writePermutationPair(SortedTriples sortedTriples,
                               Permutation::Enum permutation, bool internal,
-                              PermutationPairSorter* nextSorter = nullptr,
+                              PermutationSorter* nextSorter = nullptr,
                               std::vector<BlockCallback> callbacks = {}) const;
 
   // Write the single `permutation` from the `sortedTriples`, which have to be
@@ -150,10 +155,9 @@ class IndexPermutationWriter {
   // `executor`. Return the number of distinct values in the first column and
   // the metadata of the two permutations.
   std::tuple<size_t, IndexMetaData, IndexMetaData> writePermutationPairImpl(
-      size_t numColumns, const std::string& fileName1,
-      const std::string& fileName2, SortedTriples sortedTriples,
-      qlever::KeyOrder permutation, qlever::Executor executor,
-      PermutationPairSorter* nextSorter = nullptr,
+      const std::string& fileName1, const std::string& fileName2,
+      SortedTriples sortedTriples, qlever::KeyOrder permutation,
+      qlever::Executor executor, PermutationSorter* nextSorter = nullptr,
       std::vector<BlockCallback> callbacks = {}) const;
 
   // Append the `metaData` to the permutation file with the given `filename`.

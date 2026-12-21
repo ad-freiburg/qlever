@@ -105,6 +105,8 @@ TEST(Permutation, setsOfPermutations) {
     fromPairs.push_back(a);
     fromPairs.push_back(b);
     EXPECT_EQ(P::toKeyOrder(a).keys().at(0), P::toKeyOrder(b).keys().at(0));
+    EXPECT_EQ(P::twin(a), b);
+    EXPECT_EQ(P::twin(b), a);
   }
   EXPECT_EQ(fromPairs.size(), 6);
   EXPECT_TRUE(P::isSameSet(fromPairs, P::PERMUTATIONS_WITHOUT_GRAPH));

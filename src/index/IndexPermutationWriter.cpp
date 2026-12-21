@@ -28,7 +28,7 @@ namespace {
 // Return the blocks of the `input` as a sequential range, with the duplicates
 // removed if `removeDuplicates_` is `RemoveDuplicates::True`. Only needed in
 // the C++17 mode, which has no chunkwise writer.
-IndexPermutationWriter::BlocksOfTriples toSequentialInput(
+IndexPermutationWriter::SequentialInput toSequentialInput(
     const IndexPermutationWriter::ChunkwiseInput& input) {
   IndexPermutationWriter::BlocksOfTriples blocks =
       input.sorter_.getSortedBlocks();
@@ -36,21 +36,19 @@ IndexPermutationWriter::BlocksOfTriples toSequentialInput(
       IndexPermutationWriter::RemoveDuplicates::True) {
     blocks = ad_utility::uniqueBlockView(std::move(blocks));
   }
-  return blocks;
+  return {std::move(blocks), input.sorter_.numColumns()};
 }
 #endif
 
-// Return the twin of the `permutation`, see `Permutation::TWIN_PAIRS`.
-Permutation::Enum twinOf(Permutation::Enum permutation) {
-  for (const auto& [first, second] : Permutation::TWIN_PAIRS) {
-    if (first == permutation) {
-      return second;
-    }
-    if (second == permutation) {
-      return first;
-    }
+// Return the number of columns of the `sortedTriples`.
+size_t numColumnsOf(
+    const IndexPermutationWriter::SortedTriples& sortedTriples) {
+  if (auto* chunkwise =
+          std::get_if<IndexPermutationWriter::ChunkwiseInput>(&sortedTriples)) {
+    return chunkwise->sorter_.numColumns();
   }
-  AD_FAIL();
+  return std::get<IndexPermutationWriter::SequentialInput>(sortedTriples)
+      .numColumns_;
 }
 }  // namespace
 
@@ -64,11 +62,9 @@ std::string IndexPermutationWriter::filename(Permutation::Enum permutation,
 
 // _____________________________________________________________________________
 size_t IndexPermutationWriter::writePermutationPair(
-    size_t numColumns, SortedTriples sortedTriples,
-    Permutation::Enum permutation, bool internal,
-    PermutationPairSorter* nextSorter,
-    std::vector<BlockCallback> callbacks) const {
-  auto twin = twinOf(permutation);
+    SortedTriples sortedTriples, Permutation::Enum permutation, bool internal,
+    PermutationSorter* nextSorter, std::vector<BlockCallback> callbacks) const {
+  auto twin = Permutation::twin(permutation);
   auto name = Permutation::toString(permutation);
   auto twinName = Permutation::toString(twin);
   AD_LOG_INFO << "Creating permutations " << name << " and " << twinName
@@ -76,7 +72,7 @@ size_t IndexPermutationWriter::writePermutationPair(
   auto fileName = filename(permutation, internal);
   auto twinFileName = filename(twin, internal);
   auto [numDistinctCol0, metaData, twinMetaData] = writePermutationPairImpl(
-      numColumns, fileName, twinFileName, std::move(sortedTriples),
+      fileName, twinFileName, std::move(sortedTriples),
       Permutation::toKeyOrder(permutation), ad_utility::globalExecutor(),
       nextSorter, std::move(callbacks));
   metaData.calculateStatistics(numDistinctCol0);
@@ -138,7 +134,8 @@ void IndexPermutationWriter::writePermutationWithoutTwin(
   };
   // The `sortedTriples` are already in the column order of the `permutation`.
   auto [numDistinctCol0, metaData, twinMetaData] = writePermutationPairImpl(
-      numColumns, fileName, twinFileName, std::move(sortedTriples),
+      fileName, twinFileName,
+      SequentialInput{std::move(sortedTriples), numColumns},
       qlever::KeyOrder{0, 1, 2, 3}, std::move(executor));
   metaData.calculateStatistics(numDistinctCol0);
   AD_LOG_INFO << "Statistics for " << name << ": " << metaData.statistics()
@@ -166,10 +163,9 @@ IndexPermutationWriter::getWriterAndCallback(IndexMetaData& metaData,
 // _____________________________________________________________________________
 std::tuple<size_t, IndexMetaData, IndexMetaData>
 IndexPermutationWriter::writePermutationPairImpl(
-    size_t numColumns, const std::string& fileName1,
-    const std::string& fileName2, SortedTriples sortedTriples,
-    qlever::KeyOrder permutation, qlever::Executor executor,
-    PermutationPairSorter* nextSorter,
+    const std::string& fileName1, const std::string& fileName2,
+    SortedTriples sortedTriples, qlever::KeyOrder permutation,
+    qlever::Executor executor, PermutationSorter* nextSorter,
     std::vector<BlockCallback> callbacks) const {
 #ifdef QLEVER_REDUCED_FEATURE_SET_FOR_CPP17
   // There is no chunkwise writer in this mode (see
@@ -179,6 +175,7 @@ IndexPermutationWriter::writePermutationPairImpl(
     sortedTriples = toSequentialInput(*chunkwise);
   }
 #endif
+  const size_t numColumns = numColumnsOf(sortedTriples);
   IndexMetaData metaData1;
   auto writerAndCallback1 =
       getWriterAndCallback(metaData1, numColumns, fileName1, executor);
@@ -208,7 +205,7 @@ IndexPermutationWriter::writePermutationPairImpl(
     // being consumed, and the consolidation of the boundary relations (which
     // runs while the chunks are suspended) may use all of it, see
     // `CHUNKWISE_WRITER_MIN_TWIN_SORTER_MEMORY_PER_CHUNK`.
-    const auto sorterMemory = config_.sorterMemory_;
+    const auto sorterMemory = config_.maxMemPerSorter_;
     options.twinSorterMemoryPerChunk_ =
         std::clamp(sorterMemory / ad_utility::globalExecutorNumThreads(),
                    CHUNKWISE_WRITER_MIN_TWIN_SORTER_MEMORY_PER_CHUNK,
@@ -229,8 +226,8 @@ IndexPermutationWriter::writePermutationPairImpl(
     }
     result = CompressedRelationWriter::createPermutationPair(
         fileName1, std::move(writerAndCallback1), std::move(writerAndCallback2),
-        std::move(std::get<BlocksOfTriples>(sortedTriples)), permutation,
-        callbacks);
+        std::move(std::get<SequentialInput>(sortedTriples).blocks_),
+        permutation, callbacks);
   }
   metaData1.blockData() = std::move(result.blockMetadata_);
   metaData2.blockData() = std::move(result.blockMetadataSwitched_);

@@ -148,8 +148,8 @@ FirstPermutationSorterAndInternalTriplesAsPso
 PermutationsBuilder::makeInputSorters() const {
   return {makeSorterForPair(permutationPairsToBuild().front()),
           std::make_unique<InternalTriplesSorter>(
-              sorterFilename("internalTriples"), config_.writer_.sorterMemory_,
-              config_.allocator_)};
+              sorterFilename("internalTriples"),
+              config_.writer_.maxMemPerSorter_, config_.allocator_)};
 }
 
 // _____________________________________________________________________________
@@ -168,8 +168,8 @@ PermutationsBuilder::Statistics PermutationsBuilder::build(
     // written directly from the chunks of the merge of its sorter.
     BlocksOfTriples firstSorterWithUnique =
         ad_utility::uniqueBlockView(firstSorter->getSortedBlocks());
-    auto patternOutput = createSPOAndSOP(NumColumnsIndexBuilding,
-                                         std::move(firstSorterWithUnique));
+    auto patternOutput = createSPOAndSOP(SequentialInput{
+        std::move(firstSorterWithUnique), NumColumnsIndexBuilding});
     firstSorter->clear();
     auto thirdSorter = buildOspWithPatterns(std::move(patternOutput.value()),
                                             internalTriplesSorter);
@@ -177,8 +177,7 @@ PermutationsBuilder::Statistics PermutationsBuilder::build(
     // added to the `internalTriplesSorter`, in particular, after the patterns
     // have been created.
     createInternalPSOandPOS(internalTriplesSorter);
-    createPSOAndPOS(NumColumnsIndexBuilding + 2,
-                    ChunkwiseInput{*thirdSorter, RemoveDuplicates::False},
+    createPSOAndPOS(ChunkwiseInput{*thirdSorter, RemoveDuplicates::False},
                     false);
   } else {
     createInternalPSOandPOS(internalTriplesSorter);
@@ -197,11 +196,7 @@ std::vector<Permutation::Enum> PermutationsBuilder::permutationPairsToBuild()
   };
   auto result = ::ranges::to_vector(
       PERMUTATION_PAIRS | ql::views::filter([&isBuilt](auto pair) {
-        auto twins = *ql::ranges::find_if(
-            Permutation::TWIN_PAIRS, [pair](const auto& twinPair) {
-              return twinPair.first == pair || twinPair.second == pair;
-            });
-        return isBuilt(twins.first) || isBuilt(twins.second);
+        return isBuilt(pair) || isBuilt(Permutation::twin(pair));
       }));
   AD_CORRECTNESS_CHECK(!result.empty() && result.back() == Permutation::PSO);
   return result;
@@ -213,23 +208,21 @@ std::string PermutationsBuilder::sorterFilename(std::string_view name) const {
 }
 
 // _____________________________________________________________________________
-std::unique_ptr<PermutationPairSorter> PermutationsBuilder::makeSorterForPair(
+std::unique_ptr<PermutationSorter> PermutationsBuilder::makeSorterForPair(
     Permutation::Enum pair, size_t numColumns) const {
-  return makePermutationPairSorter(
+  return makePermutationSorter(
       pair, numColumns, sorterFilename(Permutation::toString(pair)),
-      config_.writer_.sorterMemory_, config_.allocator_);
+      config_.writer_.maxMemPerSorter_, config_.allocator_);
 }
 
 // _____________________________________________________________________________
 std::optional<PatternCreator::TripleSorter>
-PermutationsBuilder::createSPOAndSOP(size_t numColumns,
-                                     SortedTriples sortedTriples,
-                                     PermutationPairSorter* nextSorter) {
+PermutationsBuilder::createSPOAndSOP(SortedTriples sortedTriples,
+                                     PermutationSorter* nextSorter) {
   if (!config_.patterns_.has_value()) {
     AD_CORRECTNESS_CHECK(nextSorter != nullptr);
-    statistics_.numSubjects_ =
-        writer_.writePermutationPair(numColumns, std::move(sortedTriples),
-                                     Permutation::SPO, false, nextSorter);
+    statistics_.numSubjects_ = writer_.writePermutationPair(
+        std::move(sortedTriples), Permutation::SPO, false, nextSorter);
     return std::nullopt;
   }
   // The pattern creation needs the triples in order.
@@ -244,7 +237,7 @@ PermutationsBuilder::createSPOAndSOP(size_t numColumns,
   const auto& patterns = config_.patterns_.value();
   PatternCreator patternCreator{patterns.filename_,
                                 patterns.hasPatternPredicate_,
-                                config_.writer_.sorterMemory_};
+                                config_.writer_.maxMemPerSorter_};
   auto pushTriplesToPatterns =
       [&patternCreator](const IdTableStatic<0>& block) {
         static_assert(NumColumnsIndexBuilding == 4,
@@ -256,27 +249,24 @@ PermutationsBuilder::createSPOAndSOP(size_t numColumns,
           patternCreator.processTriple(tripleArr);
         }
       };
-  statistics_.numSubjects_ = writer_.writePermutationPair(
-      numColumns, std::move(sortedTriples), Permutation::SPO, false, nullptr,
-      {pushTriplesToPatterns});
+  statistics_.numSubjects_ =
+      writer_.writePermutationPair(std::move(sortedTriples), Permutation::SPO,
+                                   false, nullptr, {pushTriplesToPatterns});
   patternCreator.finish();
   return std::move(patternCreator).getTripleSorter();
 }
 
 // _____________________________________________________________________________
-void PermutationsBuilder::createOSPAndOPS(size_t numColumns,
-                                          SortedTriples sortedTriples,
-                                          PermutationPairSorter* nextSorter) {
-  statistics_.numObjects_ =
-      writer_.writePermutationPair(numColumns, std::move(sortedTriples),
-                                   Permutation::OSP, false, nextSorter);
+void PermutationsBuilder::createOSPAndOPS(SortedTriples sortedTriples,
+                                          PermutationSorter* nextSorter) {
+  statistics_.numObjects_ = writer_.writePermutationPair(
+      std::move(sortedTriples), Permutation::OSP, false, nextSorter);
 }
 
 // _____________________________________________________________________________
-void PermutationsBuilder::createPSOAndPOS(size_t numColumns,
-                                          SortedTriples sortedTriples,
+void PermutationsBuilder::createPSOAndPOS(SortedTriples sortedTriples,
                                           bool internal,
-                                          PermutationPairSorter* nextSorter) {
+                                          PermutationSorter* nextSorter) {
   // NOTE: For a `ChunkwiseInput` the callbacks are invoked concurrently, hence
   // the atomics (which are only accessed once per block).
   std::atomic<size_t> numTriples = 0;
@@ -303,8 +293,7 @@ void PermutationsBuilder::createPSOAndPOS(size_t numColumns,
                   EncodedIriManager::decodeDecimalFrom64Bit(payload) + 1);
       };
   size_t numPredicates = writer_.writePermutationPair(
-      numColumns, std::move(sortedTriples), Permutation::PSO, internal,
-      nextSorter,
+      std::move(sortedTriples), Permutation::PSO, internal, nextSorter,
       {countTriples, liftCallback(determineNextAvailableInternalGraph)});
   if (internal) {
     statistics_.numPredicatesInternal_ = numPredicates;
@@ -318,26 +307,26 @@ void PermutationsBuilder::createPSOAndPOS(size_t numColumns,
 
 // _____________________________________________________________________________
 void PermutationsBuilder::createPermutationPairStartingWith(
-    Permutation::Enum pair, size_t numColumns, SortedTriples sortedTriples,
-    PermutationPairSorter* nextSorter) {
+    Permutation::Enum pair, SortedTriples sortedTriples,
+    PermutationSorter* nextSorter) {
   switch (pair) {
     case Permutation::SPO:
-      createSPOAndSOP(numColumns, std::move(sortedTriples), nextSorter);
+      createSPOAndSOP(std::move(sortedTriples), nextSorter);
       return;
     case Permutation::OSP:
-      createOSPAndOPS(numColumns, std::move(sortedTriples), nextSorter);
+      createOSPAndOPS(std::move(sortedTriples), nextSorter);
       return;
     case Permutation::PSO:
-      createPSOAndPOS(numColumns, std::move(sortedTriples), false, nextSorter);
+      createPSOAndPOS(std::move(sortedTriples), false, nextSorter);
       return;
-    default:
-      AD_FAIL();
+    default:      // LCOV_EXCL_LINE
+      AD_FAIL();  // LCOV_EXCL_LINE
   }
 }
 
 // _____________________________________________________________________________
 void PermutationsBuilder::createPermutationPairs(
-    std::unique_ptr<PermutationPairSorter> firstSorter) {
+    std::unique_ptr<PermutationSorter> firstSorter) {
   auto pairs = permutationPairsToBuild();
   auto sorter = std::move(firstSorter);
   auto removeDuplicates = RemoveDuplicates::True;
@@ -345,7 +334,7 @@ void PermutationsBuilder::createPermutationPairs(
     // The last pair doesn't need a sorter for a next pair.
     bool isLastPair = i + 1 == pairs.size();
     auto nextSorter = isLastPair ? nullptr : makeSorterForPair(pairs.at(i + 1));
-    createPermutationPairStartingWith(pairs.at(i), NumColumnsIndexBuilding,
+    createPermutationPairStartingWith(pairs.at(i),
                                       ChunkwiseInput{*sorter, removeDuplicates},
                                       nextSorter.get());
     sorter->clear();
@@ -359,13 +348,13 @@ void PermutationsBuilder::createInternalPSOandPOS(
     InternalTriplesSorter& internalTriplesSorter) {
   BlocksOfTriples internalTriplesUnique =
       ad_utility::uniqueBlockView(internalTriplesSorter.getSortedBlocks<0>());
-  createPSOAndPOS(NumColumnsIndexBuilding, std::move(internalTriplesUnique),
+  createPSOAndPOS(SequentialInput{std::move(internalTriplesUnique),
+                                  NumColumnsIndexBuilding},
                   true);
 }
 
 // _____________________________________________________________________________
-std::unique_ptr<PermutationPairSorter>
-PermutationsBuilder::buildOspWithPatterns(
+std::unique_ptr<PermutationSorter> PermutationsBuilder::buildOspWithPatterns(
     PatternCreator::TripleSorter sortersFromPatternCreator,
     InternalTriplesSorter& internalTripleSorter) {
   auto&& [hasPatternPredicateSortedByPSO, secondSorter] =
@@ -463,8 +452,9 @@ PermutationsBuilder::buildOspWithPatterns(
   // Actually create the permutations.
   auto thirdSorter =
       makeSorterForPair(Permutation::PSO, NumColumnsIndexBuilding + 2);
-  createOSPAndOPS(NumColumnsIndexBuilding + 2, std::move(blockGenerator),
-                  thirdSorter.get());
+  createOSPAndOPS(
+      SequentialInput{std::move(blockGenerator), NumColumnsIndexBuilding + 2},
+      thirdSorter.get());
   joinWithPatternThread.join();
   secondSorter->clear();
   // Add the `ql:has-pattern` predicate to the sorter such that it will become
