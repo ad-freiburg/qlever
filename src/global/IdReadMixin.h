@@ -261,13 +261,13 @@ class IdReadMixin {
   // `IdType`. The rest is in `compareWithLocalVocab` below, so that the inlined
   // comparison stays small.
   //
-  // NOTE: Unlike in `isLess` below, the check for `LocalVocabIndex` is
+  // NOTE 1: Unlike in `isLess` below, the check for `LocalVocabIndex` is
   // short-circuiting here. With the non-short-circuiting `|`, GCC compiles
   // `ql::compareThreeWay(a, b) < 0` into code with a branch on the equality of
   // the bits, which is several times slower if that branch is hard to predict.
   //
-  // NOTE: This is only `constexpr` in C++20 mode. GCC 8, which the C++17 CI job
-  // uses, rejects the branches below in a relaxed-constexpr function
+  // NOTE 2: This is only `constexpr` in C++20 mode. GCC 8, which the C++17 CI
+  // job uses, rejects the branches below in a relaxed-constexpr function
   // ("expression `<statement>` is not a constant expression"), and nothing
   // compares `Id`s at compile time anyway.
   template <typename A, typename B>
@@ -327,6 +327,7 @@ class IdReadMixin {
   // on the underlying bits, which allows much better code generation (e.g.
   // vectorization). In particular, this method should for example be used
   // during index building.
+  //
   // NOTE: This is only `constexpr` in C++20 mode, for the same reason as
   // `compareThreeWay` above.
   template <typename Other>

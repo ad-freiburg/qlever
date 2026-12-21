@@ -3,6 +3,9 @@
 // 2026 Pascal Keßler <kesslerp@cs.uni-freiburg.de>, UFR
 //
 // UFR = University of Freiburg, Chair of Algorithms and Data Structures
+//
+// You may not use this file except in compliance with the Apache 2.0 License,
+// which can be found in the `LICENSE` file at the root of the QLever project.
 
 #ifndef QLEVER_SRC_UTIL_CONSISTENTEQUALITY_H
 #define QLEVER_SRC_UTIL_CONSISTENTEQUALITY_H
@@ -34,15 +37,15 @@ namespace ad_utility {
 // floating point (`NaN` is neither smaller, greater, nor equal). For types
 // that are not comparable with `<` and `==`, it is false.
 //
-// NOTE: A false only costs the faster `==`, so the check may be false for
+// NOTE 1: A false only costs the faster `==`, so the check may be false for
 // consistent types that it does not recognize, for example in C++20 for an
 // `int` and an `unsigned` (`<=>` is ill-formed), and in C++17 for a
 // `std::string` and a `const char*` or for a `std::optional<int>`.
 //
-// NOTE: For a type with a `<=>` or a `compareThreeWay`, the check relies on
+// NOTE 2: For a type with a `<=>` or a `compareThreeWay`, the check relies on
 // `<` and `==` being defined by it, as with the comparison macros of QLever.
 //
-// NOTE: This checks the result of `<=>` and not
+// NOTE 3: This checks the result of `<=>` and not
 // `std::three_way_comparable_with`, because the latter also requires a
 // `std::common_reference` of `A` and `B`, which libstdc++ does not find for
 // `Id` and `IdRef`. `QLEVER_CPP_17` is also defined for C++20 builds with the
