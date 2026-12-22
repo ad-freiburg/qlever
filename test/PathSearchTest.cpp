@@ -106,6 +106,36 @@ TEST(PathSearchTest, cacheKeyContainsColumnsOfSubtree) {
   EXPECT_EQ(propertySecond.getResult()->idTableView()(0, 4), V(6));
 }
 
+// Test that the cache key contains the settings `cartesian_` and
+// `numPathsPerTarget_`, because they change the result.
+TEST(PathSearchTest, cacheKeyContainsCartesianAndNumPathsPerTarget) {
+  auto qec = getQec();
+  PathSearchConfiguration config{PathSearchAlgorithm::ALL_PATHS,
+                                 IdColumn{V(0)},
+                                 IdColumn{V(1)},
+                                 Var{"?start"},
+                                 Var{"?end"},
+                                 Var{"?edgeIndex"},
+                                 Var{"?pathIndex"},
+                                 {}};
+  auto getKey = [&qec](PathSearchConfiguration config) {
+    return PathSearch{qec,
+                      ad_utility::makeExecutionTree<ValuesForTesting>(
+                          qec, makeIdTableFromVector({{0, 1}}),
+                          Vars{Var{"?start"}, Var{"?end"}}),
+                      std::move(config)}
+        .getCacheKey();
+  };
+
+  auto notCartesian = config;
+  notCartesian.cartesian_ = false;
+  EXPECT_NE(getKey(config), getKey(notCartesian));
+
+  auto onePathPerTarget = config;
+  onePathPerTarget.numPathsPerTarget_ = 1;
+  EXPECT_NE(getKey(config), getKey(onePathPerTarget));
+}
+
 TEST(PathSearchTest, emptyGraph) {
   auto sub = makeIdTableFromVector({});
   sub.setNumColumns(2);
