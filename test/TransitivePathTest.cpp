@@ -2077,69 +2077,77 @@ TEST_P(TransitivePathTest, columnContainsOnlyActiveGraphs) {
           iri("<b>"),
           Variable{"?internal2"},
           {std::pair{ADDITIONAL_COLUMN_GRAPH_ID, Variable{"?g"}}}});
-  auto makePathOnScan = [&](const Variable& start, const Variable& target) {
+  auto makePathOnScan = [&](const Variable& start, const Variable& target,
+                            size_t minDist = 1) {
     return TransitivePathBase::makeTransitivePath(
         qec, scan, TransitivePathSide{std::nullopt, 0, start, 0},
-        TransitivePathSide{std::nullopt, 1, target, 1}, 1,
+        TransitivePathSide{std::nullopt, 1, target, 1}, minDist,
         std::numeric_limits<size_t>::max(), useBinSearch, Graphs::All(),
         Variable{"?g"});
   };
 
-  {
-    // `GRAPH ?g { ?start <b>+ ?target }`: the graph IDs of the result are
-    // copied from the graph column of the scan. The two sides are nodes, which
-    // are not necessarily graphs.
-    auto T = makePathOnScan(Variable{"?start"}, Variable{"?target"});
-    EXPECT_TRUE(T->columnContainsOnlyActiveGraphs(Variable{"?g"}));
-    EXPECT_FALSE(T->columnContainsOnlyActiveGraphs(Variable{"?start"}));
-    EXPECT_FALSE(T->columnContainsOnlyActiveGraphs(Variable{"?target"}));
-    EXPECT_THROW(T->columnContainsOnlyActiveGraphs(Variable{"?internal1"}),
-                 ad_utility::Exception);
-    EXPECT_THROW(T->columnContainsOnlyActiveGraphs(Variable{"?notExisting"}),
-                 ad_utility::Exception);
-  }
+  // Check the guarantees of the `path` for the variables `?start`, `?target`,
+  // `?g` and `?other`. `start` and `other` are `std::nullopt` if the variable
+  // is not part of the result, then the call has to throw. The internal
+  // variables of the subtree are never part of the result.
+  auto testWithPath = [](const std::shared_ptr<TransitivePathBase>& path,
+                         std::optional<bool> start, bool target, bool g,
+                         std::optional<bool> other,
+                         ad_utility::source_location location =
+                             AD_CURRENT_SOURCE_LOC()) {
+    auto trace = generateLocationTrace(location);
+    auto check = [&path](const Variable& var, std::optional<bool> expected) {
+      SCOPED_TRACE(var.name());
+      if (expected.has_value()) {
+        EXPECT_EQ(path->columnContainsOnlyActiveGraphs(var), *expected);
+      } else {
+        EXPECT_THROW(path->columnContainsOnlyActiveGraphs(var),
+                     ad_utility::Exception);
+      }
+    };
+    check(Variable{"?start"}, start);
+    check(Variable{"?target"}, target);
+    check(Variable{"?g"}, g);
+    check(Variable{"?other"}, other);
+    check(Variable{"?internal1"}, std::nullopt);
+    check(Variable{"?notExisting"}, std::nullopt);
+  };
 
-  {
-    // `GRAPH ?g { ?g <b>+ ?x }`: `?g` is also the start node, but the
-    // implementation only keeps the start nodes that are equal to the graph, so
-    // it still only contains active graphs.
-    auto T = makePathOnScan(Variable{"?g"}, Variable{"?x"});
-    EXPECT_TRUE(T->columnContainsOnlyActiveGraphs(Variable{"?g"}));
-    EXPECT_FALSE(T->columnContainsOnlyActiveGraphs(Variable{"?x"}));
-  }
+  // `GRAPH ?g { ?start <b>+ ?target }`: the graph IDs of the result are copied
+  // from the graph column of the scan. The two sides are nodes, which are not
+  // necessarily graphs.
+  testWithPath(makePathOnScan(Variable{"?start"}, Variable{"?target"}), false,
+               false, true, std::nullopt);
 
-  {
-    // If the graph column of the subtree comes from arbitrary values, the
-    // guarantee is lost.
-    auto T = makePathUnbound(
-        makeIdTableFromVector({{0, 2, 0}}),
-        {Variable{"?internal1"}, Variable{"?internal2"}, Variable{"?g"}},
-        TransitivePathSide{std::nullopt, 0, Variable{"?start"}, 0},
-        TransitivePathSide{std::nullopt, 1, Variable{"?target"}, 1}, 1,
-        std::numeric_limits<size_t>::max(), std::nullopt, Variable{"?g"});
-    EXPECT_FALSE(T->columnContainsOnlyActiveGraphs(Variable{"?g"}));
-  }
+  // `GRAPH ?g { ?g <b>+ ?target }`: `?g` is also the start node, but the
+  // implementation only keeps the start nodes that are equal to the graph, so
+  // it still only contains active graphs.
+  testWithPath(makePathOnScan(Variable{"?g"}, Variable{"?target"}),
+               std::nullopt, false, true, std::nullopt);
 
-  {
-    // `GRAPH ?g { ?g <b>* ?x }`, where `?g` is bound by another operation:
-    // the empty path matches the values of `?g` against the knowledge graph and
-    // stores the graphs in which they occur in an internal helper column, which
-    // takes precedence over the column of `?g` (see
-    // `matchWithKnowledgeGraph`). The payload column `?other` is copied from
-    // the other operation, which doesn't guarantee anything.
-    auto T = TransitivePathBase::makeTransitivePath(
-        qec, scan, TransitivePathSide{std::nullopt, 0, Variable{"?g"}, 0},
-        TransitivePathSide{std::nullopt, 1, Variable{"?x"}, 1}, 0,
-        std::numeric_limits<size_t>::max(), useBinSearch, Graphs::All(),
-        Variable{"?g"});
-    auto side = ad_utility::makeExecutionTree<ValuesForTesting>(
-        qec, makeIdTableFromVector({{0, 1}}),
-        Vars{Variable{"?g"}, Variable{"?other"}});
-    auto boundPath = T->bindSides(side, 0);
-    EXPECT_TRUE(boundPath->columnContainsOnlyActiveGraphs(Variable{"?g"}));
-    EXPECT_FALSE(boundPath->columnContainsOnlyActiveGraphs(Variable{"?x"}));
-    EXPECT_FALSE(boundPath->columnContainsOnlyActiveGraphs(Variable{"?other"}));
-  }
+  // If the graph column of the subtree comes from arbitrary values, the
+  // guarantee is lost.
+  testWithPath(
+      makePathUnbound(
+          makeIdTableFromVector({{0, 2, 0}}),
+          {Variable{"?internal1"}, Variable{"?internal2"}, Variable{"?g"}},
+          TransitivePathSide{std::nullopt, 0, Variable{"?start"}, 0},
+          TransitivePathSide{std::nullopt, 1, Variable{"?target"}, 1}, 1,
+          std::numeric_limits<size_t>::max(), std::nullopt, Variable{"?g"}),
+      false, false, false, std::nullopt);
+
+  // `GRAPH ?g { ?g <b>* ?target }`, where `?g` is bound by another operation:
+  // the empty path matches the values of `?g` against the knowledge graph and
+  // stores the graphs in which they occur in an internal helper column, which
+  // takes precedence over the column of `?g` (see `matchWithKnowledgeGraph`).
+  // The payload column `?other` is copied from the other operation, which
+  // doesn't guarantee anything.
+  auto side = ad_utility::makeExecutionTree<ValuesForTesting>(
+      qec, makeIdTableFromVector({{0, 1}}),
+      Vars{Variable{"?g"}, Variable{"?other"}});
+  testWithPath(makePathOnScan(Variable{"?g"}, Variable{"?target"}, 0)
+                   ->bindSides(side, 0),
+               std::nullopt, false, true, false);
 }
 
 // _____________________________________________________________________________
